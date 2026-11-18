@@ -136,6 +136,47 @@ describe('lecture board cleanup', () => {
     expect(board.elements).toHaveLength(1);
   });
 
+  it('drops a lecture drawing whose auto-open wait is fenced by a seek or a scene switch', async () => {
+    const engine = actionEngine();
+    const late = engine.execute(draw('late'), lecture); // closed board: auto-open waits
+    await vi.advanceTimersByTimeAsync(10);
+    engine.resetPlaybackVisualState(); // seek
+    await engine.execute(draw('rebuilt'), { ...lecture, silent: true });
+    await run(late);
+    expect(board.elements).toEqual([
+      expect.objectContaining({ content: expect.stringContaining('rebuilt') }),
+    ]);
+
+    board.open = false;
+    const stale = engine.execute(draw('stale'), lecture);
+    await vi.advanceTimersByTimeAsync(10);
+    endLectureBoard(); // scene switch
+    const next = actionEngine();
+    await next.execute(draw('next-scene'), { ...lecture, silent: true });
+    await run(stale);
+    expect(board.elements.map((e) => JSON.stringify(e))).toEqual([
+      expect.stringContaining('next-scene'),
+    ]);
+  });
+
+  it('keeps a tutor drawing after a seek or a question closed the lecture board', async () => {
+    const engine = actionEngine();
+    await run(engine.execute({ id: 'o', type: 'wb_open' } as Action, lecture));
+    await run(engine.execute(draw('step-1'), lecture));
+    engine.resetPlaybackVisualState(); // seek back before the phase
+    await run(engine.execute(draw('tutor-1'))); // the tutor draws
+    endLectureBoard(); // next slide
+    expect(board.elements).toHaveLength(1);
+
+    board.open = false;
+    board.elements = [];
+    await run(engine.execute({ id: 'o2', type: 'wb_open' } as Action, lecture));
+    playback([]).handleEndDiscussion(); // a question ended inside the phase
+    await run(engine.execute(draw('tutor-2')));
+    endLectureBoard();
+    expect(board.elements).toHaveLength(1);
+  });
+
   it('runs lecture-origin board Actions on both execute sites and ends the board on stop', async () => {
     const execute = vi.fn(async () => {});
     const engine = playback(

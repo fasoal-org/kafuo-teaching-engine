@@ -36,7 +36,11 @@ import type {
 import type { AudioPlayer } from '@/lib/utils/audio-player';
 import type { LegacySpeechAction } from '@/lib/types/action';
 import { ActionEngine } from '@/lib/action/engine';
-import { endLectureBoard, fenceLectureBoard } from '@/lib/action/lecture-board';
+import {
+  endLectureBoard,
+  fenceLectureBoard,
+  markLectureBoardClosed,
+} from '@/lib/action/lecture-board';
 import {
   resolvePlaybackCursor,
   estimateSpeechDurationMs,
@@ -406,6 +410,7 @@ export class PlaybackEngine {
 
     // Close whiteboard if it was open during the discussion
     useCanvasStore.getState().setWhiteboardOpen(false);
+    markLectureBoardClosed(); // a later tutor drawing is never ended as the lecture's
 
     // Restore the interrupted lecture cursor before notifying consumers. The
     // callback may inspect isExhausted() to decide whether playback completed.
@@ -433,6 +438,7 @@ export class PlaybackEngine {
     this.invalidatePlaybackGeneration();
     this.actionEngine.clearEffects();
     useCanvasStore.getState().setWhiteboardOpen(false);
+    markLectureBoardClosed();
     this.currentTopicState = 'closed';
     this.currentTrigger = null;
     this.restoreSavedLectureState();

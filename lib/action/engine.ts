@@ -270,7 +270,11 @@ export class ActionEngine {
 
     // Auto-open whiteboard if a draw/clear/delete action is attempted while it's closed
     if (action.type.startsWith('wb_') && action.type !== 'wb_open' && action.type !== 'wb_close') {
+      const fence = lectureBoardEpoch();
       await this.ensureWhiteboardOpen(options);
+      // §5.7: a lecture drawing whose auto-open wait was fenced (seek, interrupt, scene
+      // switch) never lands on the rebuilt or next board.
+      if (options.origin === 'lecture' && fence !== lectureBoardEpoch()) return;
     }
 
     switch (action.type) {
@@ -343,6 +347,8 @@ export class ActionEngine {
     this.clearEffects();
     useCanvasStore.getState().pauseVideo();
     useCanvasStore.getState().setWhiteboardOpen(false);
+    // The seek closed the board: a prefix replay into a phase marks it held again.
+    markLectureBoardClosed();
     useCanvasStore.getState().setWhiteboardClearing(false);
     this.emptyWhiteboard();
   }
