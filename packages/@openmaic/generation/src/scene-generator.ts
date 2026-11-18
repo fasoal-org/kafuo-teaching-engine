@@ -72,6 +72,7 @@ import {
   parseActionsFromStructuredOutput,
   type ScientificIssueReportInput,
 } from './action-parser.js';
+import { normalizeLectureBoard } from './whiteboard-phase-guard.js';
 import { parseJsonResponse } from './json-repair.js';
 import {
   buildCourseContext,
@@ -292,6 +293,13 @@ export interface SceneActionsOptions {
    * the context, never objectives or a big idea. Absent → unchanged.
    */
   bookPartOpener?: boolean;
+  /**
+   * Slide only: g5.v11 MATH (lecture whiteboard plan rev 4 §5.2). An explanation or
+   * worked-example slide is taught the lecture board and its Actions pass the board
+   * guard; any other slide keeps today's prompt and loses any board Action. Absent →
+   * the slide branch is unchanged.
+   */
+  boardTeaching?: true;
   /**
    * ONE resolved Teaching Model Flow position (Module 3/4 W1, TAE-RQ-009) —
    * the WHEN this scene teaches, resolved by orchestration. The generator
@@ -2556,7 +2564,12 @@ export async function generateSceneActions(
       isLessonBudget && Array.isArray(outline.narrationPoints)
         ? outline.narrationPoints.map((p) => p.trim()).filter((p) => p.length > 0)
         : [];
+    const boardTeaching = options.boardTeaching === true;
+    const boardEligible =
+      boardTeaching &&
+      (outline.contentRole === 'explanation' || outline.contentRole === 'worked_example');
     const prompts = buildPrompt(PROMPT_IDS.SLIDE_ACTIONS, {
+      ...(boardEligible ? { hasBoardTeaching: true } : {}),
       ...spokenLanguagePolicyVars(options.spokenLanguagePolicy),
       ...spokenScriptVars(options, outline),
       ...learnerFirstNarrationVars(learnerFirst, outline.contentRole),
@@ -2614,26 +2627,34 @@ export async function generateSceneActions(
       const speech = actions.map((action) => ('text' in action ? String(action.text ?? '') : ''));
       const leaks = findInternalLeaks(speech);
       if (leaks.length === 0) {
-        if (
-          options.scientificIssueReporting &&
-          scientificIssueReports.length > 0 &&
-          options.onScientificIssueReports
-        ) {
-          const allowedUnitIds = new Set(sourceContext.shownUnitIds);
-          const sanitized = sanitizeScientificIssueReports(
-            scientificIssueReports,
-            content.elements,
-            allowedUnitIds,
-            log,
-          );
-          if (sanitized.length > 0) {
-            options.onScientificIssueReports(sanitized);
+        // Lecture whiteboard plan §5.4: at most one checked board phase, before the
+        // spotlight and discussion repairs; a list left with no speech takes the defaults.
+        const guarded = boardTeaching
+          ? normalizeLectureBoard(actions, { eligible: boardEligible, logger: log })
+          : actions;
+        if (!boardTeaching || guarded.some((action) => action.type === 'speech')) {
+          if (
+            options.scientificIssueReporting &&
+            scientificIssueReports.length > 0 &&
+            options.onScientificIssueReports
+          ) {
+            const allowedUnitIds = new Set(sourceContext.shownUnitIds);
+            const sanitized = sanitizeScientificIssueReports(
+              scientificIssueReports,
+              content.elements,
+              allowedUnitIds,
+              log,
+            );
+            if (sanitized.length > 0) {
+              options.onScientificIssueReports(sanitized);
+            }
           }
+          // Validate and fill in Action IDs
+          return processActions(guarded, content.elements, agents, log);
         }
-        // Validate and fill in Action IDs
-        return processActions(actions, content.elements, agents, log);
+      } else {
+        log.error(`Narration for "${outline.title}" exposes internal text (${leaks.join(', ')})`);
       }
-      log.error(`Narration for "${outline.title}" exposes internal text (${leaks.join(', ')})`);
     }
 
     options.onFallback?.({ code: 'invalid-model-output' });

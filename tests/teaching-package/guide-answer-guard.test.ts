@@ -285,6 +285,26 @@ describe('the try-it leak guard', () => {
     expect(instance.correction(tryIt, spoken)).not.toContain('12');
   });
 
+  it('reads the lecture board too: an answer written before the try is a leak (whiteboard F-19)', () => {
+    const board = (action: Record<string, unknown>) =>
+      instance
+        .checkNarration(tryIt, [{ type: 'speech', text: 'فكّر في النمط' }, action as never])
+        .map((finding) => finding.item.label);
+    expect(board({ type: 'wb_draw_text', content: 'الحد التالي 12', x: 60, y: 40 })).toEqual([
+      '1A',
+    ]);
+    expect(
+      board({
+        type: 'wb_draw_table',
+        data: [
+          ['الحد', 'القيمة'],
+          ['التالي', '12'],
+        ],
+      }),
+    ).toEqual(['1A']);
+    expect(board({ type: 'wb_draw_text', content: '3، 6، 9 …', x: 60, y: 40 })).toEqual([]);
+  });
+
   it('checks the narration of a try-it slide, never of a solution slide', () => {
     const speech = [{ type: 'speech', text: 'الجواب هو 12' }];
     const { instance: solution } = guard({ sol: SOLUTION });

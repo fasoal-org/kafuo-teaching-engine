@@ -110,7 +110,12 @@ vi.mock('@/lib/store/canvas', () => ({
       whiteboardOpen: () => false,
       setWhiteboardOpenManually: () => vi.fn(),
     },
-    getState: () => ({ whiteboardOpen: false }),
+    // Scene entry ends a lecture board (whiteboard plan §5.7) through these setters.
+    getState: () => ({
+      whiteboardOpen: false,
+      setWhiteboardOpen: vi.fn(),
+      setWhiteboardClearing: vi.fn(),
+    }),
   },
 }));
 

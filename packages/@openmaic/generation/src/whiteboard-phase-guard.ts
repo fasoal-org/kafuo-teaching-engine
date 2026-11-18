@@ -1,0 +1,371 @@
+/**
+ * The lecture whiteboard guard (whiteboard plan rev 4 §5.4–§5.5, W1,
+ * `lesson-whiteboard-explanation-plan-te-only-2026-11-18.md`).
+ *
+ * A board-taught slide's parsed Actions become at most ONE phase:
+ * `wb_open, (1–4 drawings, then speech)×1..6, wb_clear, wb_close`, with every board
+ * Action rebuilt from allowlisted, checked fields and given an app-minted id. The
+ * `[open, close]` interval is the ownership record: a learner read removes every
+ * `wb_*` Action and the speech still teaches each step (owner decision D-5).
+ * Positions are list indices; a model `action_id` is never used for a board Action.
+ * Diagnostics carry codes and counts only.
+ */
+import type { Action } from '@openmaic/dsl';
+import { nanoid } from 'nanoid';
+
+import { findInternalLeaks } from './learner-facing.js';
+import { noopGenerationLogger, type GenerationLogger } from './logger.js';
+
+const MAX_STEPS = 6;
+const MAX_DRAWINGS = 12;
+const MAX_STEP_DRAWINGS = 4;
+/** The safe zone of the 1000 × 562.5 board. */
+const SAFE = { left: 20, top: 20, right: 980, bottom: 542 } as const;
+const CONTROLS: ReadonlySet<string> = new Set(['wb_open', 'wb_clear', 'wb_close']);
+const DRAWINGS: ReadonlySet<string> = new Set([
+  'wb_draw_text',
+  'wb_draw_latex',
+  'wb_draw_table',
+  'wb_draw_line',
+  'wb_draw_shape',
+]);
+const HEX = /^#[0-9a-fA-F]{6}$/;
+/** §5.5: a control character, `://`, `\`, `$`, `^{`, `_{`, `&`, a `<…>` span, ﴾ or ﴿. */
+const FORBIDDEN_TEXT = /[\u0000-\u001f\u007f-\u009f\\$&﴾﴿]|:\/\/|\^\{|_\{|<[\s\S]*>/;
+const LINE_POINTS = [
+  ['', ''],
+  ['', 'arrow'],
+  ['arrow', ''],
+  ['arrow', 'arrow'],
+] as const;
+const TEX_SYMBOLS: ReadonlySet<string> = new Set(
+  'times div cdot pm le ge ne approx rightarrow % circ pi'.split(' '),
+);
+
+type Fields = Record<string, unknown>;
+
+const isBoard = (action: Action): boolean => action.type.startsWith('wb_');
+const finite = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isFinite(value);
+const clamp = (value: number, low: number, high: number): number =>
+  Math.min(Math.max(value, low), high);
+const colour = (key: string, value: unknown): Fields =>
+  typeof value === 'string' && HEX.test(value) ? { [key]: value } : {};
+
+/** A learner-visible board string under the §5.5 text rules, trimmed; null when rejected. */
+function boardString(value: unknown, min: number, max: number): string | null {
+  if (typeof value !== 'string') return null;
+  const text = value.trim();
+  if (text.length < min || text.length > max || FORBIDDEN_TEXT.test(text)) return null;
+  return findInternalLeaks([text]).length === 0 ? text : null;
+}
+
+/** Defaults first, then the box is clamped inside the safe zone; null on a bad number. */
+function box(x: unknown, y: unknown, width: unknown, height: unknown, fallback: [number, number]) {
+  const w = width === undefined ? fallback[0] : width;
+  const h = height === undefined ? fallback[1] : height;
+  if (!finite(x) || !finite(y) || !finite(w) || !finite(h) || w <= 0 || h <= 0) return null;
+  const boxWidth = Math.min(w, SAFE.right - SAFE.left);
+  const boxHeight = Math.min(h, SAFE.bottom - SAFE.top);
+  return {
+    x: clamp(x, SAFE.left, SAFE.right - boxWidth),
+    y: clamp(y, SAFE.top, SAFE.bottom - boxHeight),
+    width: boxWidth,
+    height: boxHeight,
+  };
+}
+
+/** 2–6 rows of 1–4 cells, every row the same length, every cell 0–40 characters. */
+function tableData(value: unknown): string[][] | null {
+  if (!Array.isArray(value) || value.length < 2 || value.length > 6) return null;
+  const width = Array.isArray(value[0]) ? value[0].length : 0;
+  if (width < 1 || width > 4) return null;
+  const rows: string[][] = [];
+  for (const row of value) {
+    if (!Array.isArray(row) || row.length !== width) return null;
+    const cells = row.map((cell) => boardString(cell, 0, 40));
+    if (cells.some((cell) => cell === null)) return null;
+    rows.push(cells as string[]);
+  }
+  return rows;
+}
+
+/**
+ * §5.5 TeX grammar: atoms (a digit run, one Latin letter, a balanced `( )`, `[ ]` or
+ * `{ }` group, an allowlisted command), the operators `+ - = < > , . /`, at most one
+ * `_` and one `^` per atom, `\frac{A}{B}`, `\sqrt{A}` and `\mathrm{…}`. Everything else
+ * is rejected, Arabic letters included: the web board shows TeX left to right.
+ */
+export function isBoardTex(tex: string): boolean {
+  if (tex.length === 0 || tex.length > 160 || /<[\s\S]*>/.test(tex)) return false;
+  let i = 0;
+  const skip = () => {
+    while (tex[i] === ' ') i++;
+  };
+  const command = (): string | null => {
+    const match = /^\\([A-Za-z]+|%)/.exec(tex.slice(i));
+    if (!match) return null;
+    i += match[0].length;
+    return match[1]!;
+  };
+  const group = (close: string): boolean => {
+    i++;
+    return expression(close);
+  };
+  const braced = (): boolean => {
+    skip();
+    return tex[i] === '{' && group('}');
+  };
+  const atom = (): boolean => {
+    const c = tex[i] ?? '';
+    if (/[0-9]/.test(c)) {
+      while (/[0-9]/.test(tex[i] ?? '')) i++;
+      return true;
+    }
+    if (/[A-Za-z]/.test(c)) {
+      i++;
+      return true;
+    }
+    if (c === '(') return group(')');
+    if (c === '[') return group(']');
+    if (c === '{') return group('}');
+    if (c !== '\\') return false;
+    const name = command();
+    if (name === null) return false;
+    if (TEX_SYMBOLS.has(name)) return true;
+    if (name === 'frac') return braced() && braced();
+    if (name === 'sqrt') return braced();
+    const mathrm = name === 'mathrm' ? /^\{[A-Za-z0-9]+\}/.exec(tex.slice(i)) : null;
+    if (mathrm) i += mathrm[0].length;
+    return mathrm !== null;
+  };
+  // One character, a `{}` group or a symbol command; `x^10` must be `x^{10}`.
+  const scriptArgument = (): boolean => {
+    skip();
+    const c = tex[i] ?? '';
+    if (c === '{') return group('}');
+    if (c === '\\') return TEX_SYMBOLS.has(command() ?? '');
+    if (!/[0-9A-Za-z]/.test(c)) return false;
+    i++;
+    return !(/[0-9]/.test(c) && /[0-9]/.test(tex[i] ?? ''));
+  };
+  const term = (): boolean => {
+    if (!atom()) return false;
+    const used = new Set<string>();
+    for (;;) {
+      skip();
+      const c = tex[i] ?? '';
+      if (c !== '_' && c !== '^') return true;
+      if (used.has(c)) return false;
+      used.add(c);
+      i++;
+      if (!scriptArgument()) return false;
+    }
+  };
+  function expression(close: string | null): boolean {
+    for (;;) {
+      skip();
+      if (i >= tex.length) return close === null;
+      const c = tex[i]!;
+      if (c === close) {
+        i++;
+        return true;
+      }
+      if (')]}'.includes(c)) return false;
+      if ('+-=<>,./'.includes(c)) i++;
+      else if (!term()) return false;
+    }
+  }
+  return expression(null);
+}
+
+/** One allowed drawing rebuilt from allowlisted, checked fields (id and elementId later). */
+function projectDrawing(action: Action): Fields | null {
+  const p = action as unknown as Fields;
+  if (action.type === 'wb_draw_text') {
+    const content = boardString(p.content, 1, 120);
+    const at = box(p.x, p.y, p.width, p.height, [400, 100]);
+    if (content === null || !at) return null;
+    const size = p.fontSize;
+    const fontSize = Number.isInteger(size) && (size as number) >= 16 && (size as number) <= 32;
+    return { content, ...at, fontSize: fontSize ? size : 24, ...colour('color', p.color) };
+  }
+  if (action.type === 'wb_draw_latex') {
+    const latex = typeof p.latex === 'string' ? p.latex.trim() : '';
+    const at = box(p.x, p.y, p.width, p.height, [400, 80]);
+    if (!isBoardTex(latex) || findInternalLeaks([latex]).length > 0 || !at) return null;
+    return { latex, ...at, ...colour('color', p.color) };
+  }
+  if (action.type === 'wb_draw_table') {
+    const data = tableData(p.data);
+    if (!data || (p.height !== undefined && !finite(p.height))) return null;
+    const height = Math.max(finite(p.height) ? p.height : 0, data.length * 36);
+    const at = box(p.x, p.y, p.width, height, [400, height]);
+    return at ? { ...at, data } : null;
+  }
+  if (action.type === 'wb_draw_line') {
+    const ends = [p.startX, p.startY, p.endX, p.endY];
+    if (!ends.every(finite)) return null;
+    const [startX, startY, endX, endY] = ends as number[];
+    const given: unknown[] = Array.isArray(p.points) ? p.points : [];
+    const points = LINE_POINTS.find((pair) => pair[0] === given[0] && pair[1] === given[1]);
+    return {
+      startX: clamp(startX!, SAFE.left, SAFE.right),
+      startY: clamp(startY!, SAFE.top, SAFE.bottom),
+      endX: clamp(endX!, SAFE.left, SAFE.right),
+      endY: clamp(endY!, SAFE.top, SAFE.bottom),
+      width: finite(p.width) ? clamp(p.width, 1, 4) : 2,
+      style: p.style === 'dashed' ? 'dashed' : 'solid',
+      points: [...(points ?? LINE_POINTS[0])],
+      ...colour('color', p.color),
+    };
+  }
+  if (action.type === 'wb_draw_shape') {
+    // A point marker only: a circle 8–24 wide, width equal to height.
+    const size = p.width;
+    if (p.shape !== 'circle' || !finite(size) || size !== p.height || size < 8 || size > 24) {
+      return null;
+    }
+    const at = box(p.x, p.y, size, size, [size, size]);
+    return at ? { shape: 'circle', ...at, ...colour('fillColor', p.fillColor) } : null;
+  }
+  return null;
+}
+
+/**
+ * §5.4 step 9: 0 or 1 phase; `open < (drawing | speech)… < clear < close` with nothing
+ * else inside; every `wb_*` inside that interval; at most 6 steps and 12 drawings; no
+ * phase after a `play_video`; board ids unique across the scene. Returns issue codes.
+ */
+export function checkLectureBoardPhase(actions: readonly Action[]): string[] {
+  const board = actions.flatMap((action, index) => (isBoard(action) ? [index] : []));
+  if (board.length === 0) return [];
+  const open = board[0]!;
+  const close = board[board.length - 1]!;
+  const issues: string[] = [];
+  if (actions[open]!.type !== 'wb_open' || actions[close]!.type !== 'wb_close') {
+    issues.push('WB_PHASE_BOUNDS');
+  } else if (close - 2 <= open || actions[close - 1]!.type !== 'wb_clear') {
+    issues.push('WB_PHASE_CLEAR');
+  }
+  let steps = 0;
+  let drawings = 0;
+  for (let index = open + 1; index < close - 1; index++) {
+    const type = actions[index]!.type;
+    if (DRAWINGS.has(type)) {
+      drawings += 1;
+      if (!DRAWINGS.has(actions[index - 1]!.type)) steps += 1;
+    } else if (type !== 'speech') issues.push('WB_PHASE_FOREIGN_ACTION');
+  }
+  if (steps > MAX_STEPS || drawings > MAX_DRAWINGS) issues.push('WB_PHASE_CAP');
+  if (actions.slice(0, open).some((action) => action.type === 'play_video')) {
+    issues.push('WB_PHASE_AFTER_VIDEO');
+  }
+  const ids = actions.map((action) => action.id);
+  const shared = (id: string) => ids.filter((other) => other === id).length !== 1;
+  if (board.some((index) => !ids[index] || shared(ids[index]!))) {
+    issues.push('WB_PHASE_ID');
+  }
+  return [...new Set(issues)];
+}
+
+interface Step {
+  drawings: number[];
+  speech: number[];
+}
+
+/** §5.4 step 1: a run of drawing verbs plus the speech that follows it. */
+function stepsOf(actions: readonly Action[]): Step[] {
+  const steps: Step[] = [];
+  let current: Step | null = null;
+  actions.forEach((action, index) => {
+    if (action.type === 'speech') {
+      current?.speech.push(index);
+    } else if (isBoard(action) && !CONTROLS.has(action.type)) {
+      if (!current || current.speech.length > 0)
+        steps.push((current = { drawings: [], speech: [] }));
+      current.drawings.push(index);
+    } else {
+      // A cue or a model open/clear/close: the speech after it is not a step's.
+      current = null;
+    }
+  });
+  return steps;
+}
+
+const minted = (type: string, fields: Fields = {}): Action =>
+  ({ ...fields, id: `action_${nanoid(8)}`, type }) as unknown as Action;
+
+/** §5.4 steps 1–9 on a board-taught slide's parsed Actions. */
+export function normalizeLectureBoard(
+  actions: readonly Action[],
+  options: { eligible: boolean; logger?: GenerationLogger },
+): Action[] {
+  const log = options.logger ?? noopGenerationLogger;
+  const steps = stepsOf(actions);
+  const removed = new Set<number>();
+  const drop = (step: Step) => [...step.drawings, ...step.speech].forEach((i) => removed.add(i));
+  actions.forEach((action, index) => isBoard(action) && removed.add(index));
+  if (!options.eligible) {
+    steps.forEach(drop);
+    if (steps.length > 0) log.warn(`[Lecture board] WB_INELIGIBLE steps=${steps.length}`);
+    return actions.filter((_, index) => !removed.has(index));
+  }
+
+  const rebuilt = new Map<number, Fields>();
+  let kept = steps.filter((step) => {
+    const projected = step.drawings.map((index) => projectDrawing(actions[index]!));
+    projected.forEach((fields, n) => fields && rebuilt.set(step.drawings[n]!, fields));
+    return (
+      step.speech.length > 0 &&
+      step.drawings.length <= MAX_STEP_DRAWINGS &&
+      projected.every((fields) => fields !== null)
+    );
+  });
+  const start = kept[0]?.drawings[0];
+  if (start !== undefined) {
+    // Step 4: the phase ends at the first cue after it; step 5: one phase, never after a video.
+    const end = actions.findIndex((a, i) => i > start && a.type !== 'speech' && !isBoard(a));
+    const videoBefore = actions.slice(0, start).some((action) => action.type === 'play_video');
+    kept = videoBefore ? [] : kept.filter((step) => end === -1 || step.drawings[0]! < end);
+    // Step 6: the first step past a cap goes, with every later step.
+    let drawings = 0;
+    const capped = kept.findIndex(
+      (step, n) => n >= MAX_STEPS || (drawings += step.drawings.length) > MAX_DRAWINGS,
+    );
+    if (capped !== -1) kept = kept.slice(0, capped);
+  }
+  const keptSet = new Set(kept);
+  steps.filter((step) => !keptSet.has(step)).forEach(drop);
+  kept.forEach((step) => step.drawings.forEach((index) => removed.delete(index)));
+
+  // Step 8: open before the first drawing; clear, close after the last step's last speech.
+  const first = kept[0]?.drawings[0];
+  const last = kept.length > 0 ? kept[kept.length - 1]!.speech.at(-1) : undefined;
+  const result: Action[] = [];
+  let element = 0;
+  actions.forEach((action, index) => {
+    if (index === first) result.push(minted('wb_open'));
+    if (!removed.has(index)) {
+      const fields = rebuilt.get(index);
+      result.push(
+        fields ? minted(action.type, { ...fields, elementId: `wb_${++element}` }) : action,
+      );
+    }
+    if (index === last) result.push(minted('wb_clear'), minted('wb_close'));
+  });
+
+  const issues = checkLectureBoardPhase(result);
+  if (issues.length > 0) {
+    log.warn(`[Lecture board] WB_SEQUENCE_INVALID ${issues.join(',')}`);
+    const open = result.findIndex((action) => action.type === 'wb_open');
+    const close = result.findIndex((action) => action.type === 'wb_close');
+    return result.filter(
+      (action, index) => !isBoard(action) && !(open !== -1 && index > open && index < close),
+    );
+  }
+  log.info(
+    `[Lecture board] steps=${kept.length} drawings=${element} removedSteps=${steps.length - kept.length}`,
+  );
+  return result;
+}

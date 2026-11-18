@@ -44,6 +44,7 @@ import {
   learnerDeliveryError,
   type LearnerAccessScope,
 } from '@/lib/server/tutor/learner-access';
+import { withoutLectureBoardDelivery } from '@/lib/server/teaching-package/lecture-board-delivery';
 import { sanitizeLearnerDelivery } from '@/lib/server/teaching-package/learner-quiz-delivery';
 import { getVerdictStore } from '@/lib/server/visual-compliance';
 import { applyComplianceOverlay } from '@/lib/server/visual-compliance/delivery-hold';
@@ -878,6 +879,9 @@ async function withLearnerDelivery(
   // the unsanitized bytes); grading happens server-side via
   // `POST /api/teaching-packages/{versionId}/quiz-grades`.
   if (learner) delivered = sanitizeLearnerDelivery(delivered) as typeof delivered;
+  // (1c) Owner D-5 (lecture whiteboard plan §5.8): a LEARNER grant reads every scene
+  // without its `wb_*` Actions; the speech stands alone. Editor grants read it unchanged.
+  if (learner) delivered = withoutLectureBoardDelivery(delivered) as typeof delivered;
   let overlaid = await applyComplianceOverlay(delivered, await getVerdictStore());
   if (learner && process.env.ACCESS_CODE) {
     overlaid = signLearnerMediaUrls(overlaid, Math.floor(grantExpMs / 1000), scope);

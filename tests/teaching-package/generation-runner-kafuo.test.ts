@@ -448,6 +448,22 @@ describe('teaching package generation runner — Kafuo Layer B', () => {
     vi.restoreAllMocks();
   });
 
+  it('hands generation boardTeaching for g5.v11 MATH only (lecture whiteboard plan §5.2)', async () => {
+    const v11 = { key: 'g5', version: 'g5.v11' };
+    await startKafuo({ ...kafuoContext(), teachingModel: v11 });
+    expect(mocks.generateClassroom.mock.calls[0]![0]).toMatchObject({ boardTeaching: true });
+    const physics = { ...kafuoContext().subjectOffering!, code: 'PHYSICS' };
+    for (const context of [
+      { ...kafuoContext(), teachingModel: { key: 'g5', version: 'g5.v10' } },
+      { ...kafuoContext(), teachingModel: v11, subjectCode: 'PHYSICS', subjectOffering: physics },
+    ]) {
+      mocks.generateClassroom.mockClear();
+      await startKafuo(context);
+      expect(mocks.generateClassroom).toHaveBeenCalledTimes(1);
+      expect(mocks.generateClassroom.mock.calls[0]![0]).not.toHaveProperty('boardTeaching');
+    }
+  });
+
   it('hands generation the configured narration route only when the request carried one', async () => {
     const ttsRoute = {
       routeId: 'configured' as const,

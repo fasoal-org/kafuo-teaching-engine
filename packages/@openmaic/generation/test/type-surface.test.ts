@@ -56,6 +56,7 @@ type _SceneActionKeys = Assert<
     | 'languageDirective'
     | 'learnerFirst'
     | 'bookPartOpener'
+    | 'boardTeaching'
     | 'flowContext'
     | 'resolvedSkills'
     | 'onFallback'

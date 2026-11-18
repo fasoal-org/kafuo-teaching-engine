@@ -55,6 +55,12 @@ import {
 } from '@/lib/choreography';
 import katex from 'katex';
 import { createLogger } from '@/lib/logger';
+import {
+  fenceLectureBoard,
+  lectureBoardEpoch,
+  markLectureBoardClosed,
+  markLectureBoardOpen,
+} from './lecture-board';
 
 const log = createLogger('ActionEngine');
 
@@ -112,6 +118,38 @@ function getLikelyLatexMath(content: string): string | null {
 
   const commandCharacters = commands.reduce((total, command) => total + command.length, 0);
   return commandCharacters / trimmed.length >= 0.15 ? trimmed : null;
+}
+
+// ==================== Lecture-origin board values (whiteboard plan rev 4 §5.6) ====================
+
+const HEX_COLOUR = /^#[0-9a-fA-F]{6}$/;
+const LINE_POINTS = new Set(['|', '|arrow', 'arrow|', 'arrow|arrow']);
+
+/** Lecture text is always text: `& < > " '` are escaped before any HTML sink. */
+function escapeBoardText(text: string): string {
+  return text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+}
+
+const colourOr = (value: unknown, fallback: string): string =>
+  typeof value === 'string' && HEX_COLOUR.test(value) ? value : fallback;
+
+/** Every required geometry field finite, and every optional one absent or finite. */
+function finiteGeometry(action: object, required: string[], optional: string[] = []): boolean {
+  const fields = action as Record<string, unknown>;
+  const finite = (key: string) => typeof fields[key] === 'number' && Number.isFinite(fields[key]);
+  return (
+    required.every(finite) && optional.every((key) => fields[key] === undefined || finite(key))
+  );
+}
+
+/** A rectangular table of strings, checked before any row is mapped. */
+function isStringTable(data: unknown): data is string[][] {
+  if (!Array.isArray(data) || data.length === 0 || !Array.isArray(data[0])) return false;
+  const width = (data[0] as unknown[]).length;
+  return data.every(
+    (row) =>
+      Array.isArray(row) && row.length === width && row.every((cell) => typeof cell === 'string'),
+  );
 }
 
 /** Convert raw code string to CodeLine array with unique IDs */
@@ -173,6 +211,12 @@ export type WidgetMessageCallback = (type: string, payload: Record<string, unkno
 export interface ActionExecutionOptions {
   silent?: boolean;
   signal?: AbortSignal;
+  /**
+   * Set only by `PlaybackEngine` (whiteboard plan rev 4 §5.6): lecture board Actions
+   * render from checked values and escaped text, and own the board (§5.7). The chat
+   * engine never sets it, so its rendering is unchanged.
+   */
+  origin?: 'lecture';
 }
 
 export class ActionEngine {
@@ -294,10 +338,16 @@ export class ActionEngine {
   }
 
   resetPlaybackVisualState(): void {
+    // A seek: no lecture clear still waiting may land after this reset.
+    fenceLectureBoard();
     this.clearEffects();
     useCanvasStore.getState().pauseVideo();
     useCanvasStore.getState().setWhiteboardOpen(false);
     useCanvasStore.getState().setWhiteboardClearing(false);
+    this.emptyWhiteboard();
+  }
+
+  private emptyWhiteboard(): void {
     const wb = this.stageAPI.whiteboard.get();
     if (wb.success && wb.data) {
       this.stageAPI.whiteboard.update({ elements: [] }, wb.data.id);
@@ -450,6 +500,7 @@ export class ActionEngine {
     // Ensure a whiteboard exists
     this.stageAPI.whiteboard.get();
     useCanvasStore.getState().setWhiteboardOpen(true);
+    if (options.origin === 'lecture') markLectureBoardOpen(() => this.emptyWhiteboard());
     if (options.silent) return;
     // Wait for open animation to complete (slow spring: stiffness 120, damping 18, mass 1.2)
     await delay(WB_OPEN_MS);
@@ -459,10 +510,20 @@ export class ActionEngine {
     action: WbDrawTextAction,
     options: ActionExecutionOptions = {},
   ): Promise<void> {
+    const lecture = options.origin === 'lecture';
+    if (
+      lecture &&
+      (typeof action.content !== 'string' ||
+        !finiteGeometry(action, ['x', 'y'], ['width', 'height']))
+    ) {
+      log.warn('WB_DRAW_INVALID');
+      return;
+    }
     let htmlContent = action.content ?? '';
     if (!htmlContent) return; // nothing to draw
 
-    const latex = getLikelyLatexMath(htmlContent);
+    // Lecture text is never re-read as TeX: the guard sends formulas as wb_draw_latex.
+    const latex = lecture ? null : getLikelyLatexMath(htmlContent);
     if (latex !== null) {
       return this.executeWbDrawLatex(
         {
@@ -477,8 +538,13 @@ export class ActionEngine {
     const wb = this.stageAPI.whiteboard.get();
     if (!wb.success || !wb.data) return;
 
-    const fontSize = action.fontSize ?? 18;
-    if (!htmlContent.startsWith('<')) {
+    const size = action.fontSize;
+    const lectureSize =
+      typeof size === 'number' && Number.isInteger(size) && size >= 16 && size <= 32 ? size : 18;
+    const fontSize = lecture ? lectureSize : (action.fontSize ?? 18);
+    if (lecture) {
+      htmlContent = `<p style="font-size: ${fontSize}px;">${escapeBoardText(htmlContent)}</p>`;
+    } else if (!htmlContent.startsWith('<')) {
       htmlContent = `<p style="font-size: ${fontSize}px;">${htmlContent}</p>`;
     }
 
@@ -493,7 +559,7 @@ export class ActionEngine {
         height: action.height ?? 100,
         rotate: 0,
         defaultFontName: 'Microsoft YaHei',
-        defaultColor: action.color ?? '#333333',
+        defaultColor: lecture ? colourOr(action.color, '#333333') : (action.color ?? '#333333'),
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
       } as any,
       wb.data.id,
@@ -509,6 +575,11 @@ export class ActionEngine {
     action: WbDrawShapeAction,
     options: ActionExecutionOptions = {},
   ): Promise<void> {
+    const lecture = options.origin === 'lecture';
+    if (lecture && !finiteGeometry(action, ['x', 'y', 'width', 'height'])) {
+      log.warn('WB_DRAW_INVALID');
+      return;
+    }
     const wb = this.stageAPI.whiteboard.get();
     if (!wb.success || !wb.data) return;
 
@@ -523,7 +594,7 @@ export class ActionEngine {
         width: action.width,
         height: action.height,
         rotate: 0,
-        fill: action.fillColor ?? '#5b9bd5',
+        fill: lecture ? colourOr(action.fillColor, '#5b9bd5') : (action.fillColor ?? '#5b9bd5'),
         fixedRatio: false,
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
       } as any,
@@ -567,6 +638,14 @@ export class ActionEngine {
     action: WbDrawLatexAction,
     options: ActionExecutionOptions = {},
   ): Promise<void> {
+    const lecture = options.origin === 'lecture';
+    if (
+      lecture &&
+      (typeof action.latex !== 'string' || !finiteGeometry(action, ['x', 'y'], ['width', 'height']))
+    ) {
+      log.warn('WB_DRAW_INVALID');
+      return;
+    }
     const wb = this.stageAPI.whiteboard.get();
     if (!wb.success || !wb.data) return;
 
@@ -588,14 +667,16 @@ export class ActionEngine {
           rotate: 0,
           latex: action.latex,
           html,
-          color: action.color ?? '#000000',
+          color: lecture ? colourOr(action.color, '#000000') : (action.color ?? '#000000'),
           fixedRatio: true,
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
         } as any,
         wb.data.id,
       );
     } catch (err) {
-      log.warn(`Failed to render latex "${action.latex}":`, err);
+      // §5.11: a lecture formula is never logged, only the code.
+      if (lecture) log.warn('WB_LATEX_RENDER_FAILED');
+      else log.warn(`Failed to render latex "${action.latex}":`, err);
       return;
     }
 
@@ -606,6 +687,14 @@ export class ActionEngine {
     action: WbDrawTableAction,
     options: ActionExecutionOptions = {},
   ): Promise<void> {
+    const lecture = options.origin === 'lecture';
+    if (
+      lecture &&
+      (!isStringTable(action.data) || !finiteGeometry(action, ['x', 'y', 'width', 'height']))
+    ) {
+      log.warn('WB_TABLE_INVALID');
+      return;
+    }
     const wb = this.stageAPI.whiteboard.get();
     if (!wb.success || !wb.data) return;
 
@@ -623,9 +712,12 @@ export class ActionEngine {
         id: `cell_${cellId++}`,
         colspan: 1,
         rowspan: 1,
-        text,
+        text: lecture ? escapeBoardText(text) : text,
       })),
     );
+    // A lecture table always has the default outline and no theme.
+    const outline = lecture ? undefined : action.outline;
+    const theme = lecture ? undefined : action.theme;
 
     this.stageAPI.whiteboard.addElement(
       {
@@ -639,14 +731,14 @@ export class ActionEngine {
         colWidths,
         cellMinHeight: 36,
         data: tableData,
-        outline: action.outline ?? {
+        outline: outline ?? {
           width: 2,
           style: 'solid',
           color: '#eeece1',
         },
-        theme: action.theme
+        theme: theme
           ? {
-              color: action.theme.color,
+              color: theme.color,
               rowHeader: true,
               rowFooter: false,
               colHeader: false,
@@ -665,8 +757,14 @@ export class ActionEngine {
     action: WbDrawLineAction,
     options: ActionExecutionOptions = {},
   ): Promise<void> {
+    const lecture = options.origin === 'lecture';
+    if (lecture && !finiteGeometry(action, ['startX', 'startY', 'endX', 'endY'], ['width'])) {
+      log.warn('WB_DRAW_INVALID');
+      return;
+    }
     const wb = this.stageAPI.whiteboard.get();
     if (!wb.success || !wb.data) return;
+    const points = Array.isArray(action.points) ? action.points.join('|') : '';
 
     // Calculate bounding box — left/top is the minimum of start/end coordinates
     const left = Math.min(action.startX, action.endX);
@@ -685,9 +783,9 @@ export class ActionEngine {
         width: action.width ?? 2,
         start,
         end,
-        style: action.style ?? 'solid',
-        color: action.color ?? '#333333',
-        points: action.points ?? ['', ''],
+        style: lecture && action.style !== 'dashed' ? 'solid' : (action.style ?? 'solid'),
+        color: lecture ? colourOr(action.color, '#333333') : (action.color ?? '#333333'),
+        points: lecture && !LINE_POINTS.has(points) ? ['', ''] : (action.points ?? ['', '']),
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
       } as any,
       wb.data.id,
@@ -843,7 +941,11 @@ export class ActionEngine {
 
     // Wait for cascade (base 380ms + 55ms/element, capped at 1400ms)
     const animMs = wbClearMs(elementCount);
+    const fence = lectureBoardEpoch();
     await delay(animMs);
+    // F-4: a lecture clear fenced by a seek, interrupt or scene switch never empties
+    // the board that was drawn after it.
+    if (options.origin === 'lecture' && fence !== lectureBoardEpoch()) return;
 
     // Actually remove elements
     this.stageAPI.whiteboard.update({ elements: [] }, wb.data.id);
@@ -852,6 +954,7 @@ export class ActionEngine {
 
   private async executeWbClose(options: ActionExecutionOptions = {}): Promise<void> {
     useCanvasStore.getState().setWhiteboardOpen(false);
+    if (options.origin === 'lecture') markLectureBoardClosed();
     if (options.silent) return;
     // Wait for close animation (500ms ease-out tween)
     await delay(WB_CLOSE_MS);

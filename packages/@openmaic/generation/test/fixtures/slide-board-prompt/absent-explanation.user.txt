@@ -1,0 +1,25 @@
+## VISIBLE SLIDE — what the learner sees
+Elements: - id: "title", type: "text", Content: "الدالة الخطية"
+- id: "rule", type: "text", Content: "ص = 3س + 8"
+Title: Dependency Injection
+Key Points: 1. Caller owns dependencies
+2. Pure generation seam
+
+## PLANNING GUIDANCE — for your understanding only; never read it out or quote it
+Planner's note: Explain dependency injection with one concrete example.
+
+
+### What this slide is for
+
+**Purpose of this slide.** Present new knowledge — one idea, term, rule or observation — so the learner genuinely understands it.
+
+Narration elaborates what is visible on the slide, in keeping with this purpose. It may explain more than the slide shows, but must stay consistent with the visible content.
+
+
+
+
+
+**Language Directive**: 
+
+Output as a JSON array directly (no explanation, no code fences; typically 5-10 segments — as many as the slide genuinely needs):
+[{"type":"action","name":"spotlight","params":{"elementId":"text_xxx"}},{"type":"text","content":"Opening speech content"}]

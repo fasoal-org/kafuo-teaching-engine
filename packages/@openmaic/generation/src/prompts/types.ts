@@ -31,7 +31,8 @@ export type SnippetId =
   | 'slide-video-instructions'
   | 'spoken-language-policy'
   | 'sacred-text-policy'
-  | 'sacred-text-short-line';
+  | 'sacred-text-short-line'
+  | 'slide-whiteboard';
 
 /** Loaded prompt template. */
 export interface LoadedPrompt {

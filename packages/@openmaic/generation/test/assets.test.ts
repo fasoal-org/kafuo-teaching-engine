@@ -46,6 +46,7 @@ const SNIPPET_IDS = [
   'spoken-language-policy',
   'sacred-text-policy',
   'sacred-text-short-line',
+  'slide-whiteboard',
 ] as const satisfies readonly SnippetId[];
 
 const GRANDFATHERED_NON_CAMEL_CASE_PLACEHOLDERS = [

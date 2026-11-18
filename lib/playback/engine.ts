@@ -36,6 +36,7 @@ import type {
 import type { AudioPlayer } from '@/lib/utils/audio-player';
 import type { LegacySpeechAction } from '@/lib/types/action';
 import { ActionEngine } from '@/lib/action/engine';
+import { endLectureBoard, fenceLectureBoard } from '@/lib/action/lecture-board';
 import {
   resolvePlaybackCursor,
   estimateSpeechDurationMs,
@@ -198,7 +199,7 @@ export class PlaybackEngine {
       if (!this.isCurrentGeneration(generation)) return false;
       const action = actions[i];
       if (isWhiteboardPlaybackAction(action)) {
-        await this.actionEngine.execute(action, { silent: true });
+        await this.actionEngine.execute(action, { silent: true, origin: 'lecture' });
       }
     }
 
@@ -316,6 +317,8 @@ export class PlaybackEngine {
   /** → idle */
   stop(): void {
     this.invalidatePlaybackGeneration();
+    // Whiteboard plan §5.7 (W1): a stopped lecture never leaves its board open.
+    endLectureBoard();
     // Set mode BEFORE stopping audio to prevent spurious processNext from
     // synchronous onend callbacks (see handleUserInterrupt for details).
     this.setMode('idle');
@@ -439,6 +442,7 @@ export class PlaybackEngine {
   /** User sends a message during playback → interrupt → live mode */
   handleUserInterrupt(text: string): void {
     this.invalidatePlaybackGeneration();
+    fenceLectureBoard();
     if (this.mode === 'playing' || this.mode === 'paused') {
       // Save lecture state BEFORE stopping audio — actionIndex was already
       // incremented by processNext, so subtract 1 to replay the interrupted
@@ -732,7 +736,7 @@ export class PlaybackEngine {
       case 'widget_annotation':
       case 'widget_reveal': {
         // Synchronous actions — await completion, then continue
-        await this.actionEngine.execute(action);
+        await this.actionEngine.execute(action, { origin: 'lecture' });
         if (!this.isCurrentGeneration(generation)) return;
         if (this.mode === 'playing') {
           this.processNext(generation);

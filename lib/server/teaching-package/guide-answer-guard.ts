@@ -805,11 +805,20 @@ function keyedValues(question: QuizQuestionLike): string[] {
   return Array.isArray(question.answer) ? (question.answer as unknown[]).map(String) : [];
 }
 
+/** The speech, plus the lecture board's text, formulas and cell rows (whiteboard plan F-19). */
 function spoken(actions: ReadonlyArray<{ type: string; text?: unknown }>): string {
   return actions
-    .flatMap((action) =>
-      action.type === 'speech' && typeof action.text === 'string' ? [action.text] : [],
-    )
+    .flatMap((action) => {
+      const board = action as { content?: unknown; latex?: unknown; data?: unknown };
+      if (action.type === 'speech') return typeof action.text === 'string' ? [action.text] : [];
+      if (action.type === 'wb_draw_text' && typeof board.content === 'string')
+        return [board.content];
+      if (action.type === 'wb_draw_latex' && typeof board.latex === 'string') return [board.latex];
+      if (action.type !== 'wb_draw_table' || !Array.isArray(board.data)) return [];
+      return (board.data as unknown[]).map((row) =>
+        Array.isArray(row) ? row.filter((cell) => typeof cell === 'string').join(' | ') : '',
+      );
+    })
     .join('\n');
 }
 

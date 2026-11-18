@@ -237,6 +237,20 @@ export function isLessonBudgetModel(
   );
 }
 
+/** Lecture whiteboard plan rev 4 (owner D-3, 18 Nov 2026): MATH first. */
+export const BOARD_TEACHING_SUBJECTS: readonly string[] = ['MATH'];
+
+/**
+ * The lecture board's ONE switch (owner D-1): g5.v11 exactly, on a board subject. Both
+ * values come from the stored request, so a replay or resume reads the same answer.
+ */
+export function isBoardTeachingModel(
+  model: { key?: string | null; version?: string | null } | null | undefined,
+  subjectCode: string | null | undefined,
+): boolean {
+  return isGuideAnswerModel(model) && BOARD_TEACHING_SUBJECTS.includes(subjectCode ?? '');
+}
+
 /**
  * g5.v10 quality plan W4: the outline checks' learner-first visual rules, with the
  * book's exercise units («تمارين»; never the checks): an exercise slide shows no
