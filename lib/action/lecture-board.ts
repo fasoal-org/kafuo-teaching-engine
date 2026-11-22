@@ -6,6 +6,13 @@
  */
 import { useCanvasStore } from '@/lib/store/canvas';
 
+/**
+ * Owner, 22 Nov 2026 («the teacher voice is delayed than the board writing»): the lecture
+ * board opens quickly, and a step's drawings land one by one while its speech plays.
+ */
+export const LECTURE_WB_OPEN_MS = 500;
+export const LECTURE_DRAW_STAGGER_MS = 900;
+
 let active = false;
 let epoch = 0;
 /** Empties the board through the ActionEngine that opened it (its own Stage API). */

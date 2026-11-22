@@ -39,8 +39,19 @@ import { ActionEngine } from '@/lib/action/engine';
 import {
   endLectureBoard,
   fenceLectureBoard,
+  LECTURE_DRAW_STAGGER_MS,
+  lectureBoardEpoch,
   markLectureBoardClosed,
 } from '@/lib/action/lecture-board';
+
+/** The drawing verbs a lecture board step is built from (whiteboard plan §5.1). */
+const LECTURE_DRAWINGS: ReadonlySet<string> = new Set([
+  'wb_draw_text',
+  'wb_draw_shape',
+  'wb_draw_latex',
+  'wb_draw_table',
+  'wb_draw_line',
+]);
 import {
   resolvePlaybackCursor,
   estimateSpeechDurationMs,
@@ -724,14 +735,21 @@ export class PlaybackEngine {
         break;
       }
 
-      case 'play_video':
-      case 'wb_open':
       case 'wb_draw_text':
       case 'wb_draw_shape':
-      case 'wb_draw_chart':
       case 'wb_draw_latex':
       case 'wb_draw_table':
-      case 'wb_draw_line':
+      case 'wb_draw_line': {
+        if (this.drawWhileSpeaking(action, generation)) break;
+        await this.actionEngine.execute(action, { origin: 'lecture' });
+        if (!this.isCurrentGeneration(generation)) return;
+        if (this.mode === 'playing') this.processNext(generation);
+        break;
+      }
+
+      case 'play_video':
+      case 'wb_open':
+      case 'wb_draw_chart':
       case 'wb_draw_code':
       case 'wb_edit_code':
       case 'wb_clear':
@@ -755,6 +773,43 @@ export class PlaybackEngine {
         this.processNext(generation);
         break;
     }
+  }
+
+  /**
+   * Owner, 22 Nov 2026: the teacher writes while speaking. A run of lecture drawings that
+   * its speech follows starts that speech at once: the first drawing lands now and the
+   * rest one by one while the speech plays. A seek, interrupt, scene switch or stop (a new
+   * generation or a fenced board) drops the drawings not yet drawn. Returns false, and
+   * changes nothing, when no speech follows the run.
+   */
+  private drawWhileSpeaking(first: Action, generation: number): boolean {
+    const actions = this.scenes[this.sceneIndex]?.actions ?? [];
+    let end = this.actionIndex; // the cursor is already past `first`
+    while (end < actions.length && LECTURE_DRAWINGS.has(actions[end].type)) end++;
+    if (actions[end]?.type !== 'speech') return false;
+
+    const rest = actions.slice(this.actionIndex, end);
+    this.actionIndex = end;
+    const fence = lectureBoardEpoch();
+    const draw = (drawing: Action) => {
+      void this.actionEngine.execute(drawing, { origin: 'lecture', silent: true });
+    };
+    draw(first);
+    rest.forEach((drawing, i) => {
+      setTimeout(
+        () => {
+          if (!this.isCurrentGeneration(generation) || fence !== lectureBoardEpoch()) return;
+          draw(drawing);
+        },
+        (i + 1) * LECTURE_DRAW_STAGGER_MS,
+      );
+    });
+    queueMicrotask(() => {
+      if (this.isCurrentGeneration(generation) && this.mode === 'playing') {
+        this.processNext(generation);
+      }
+    });
+    return true;
   }
 
   // ==================== Browser Native TTS ====================

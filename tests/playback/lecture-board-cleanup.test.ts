@@ -177,6 +177,58 @@ describe('lecture board cleanup', () => {
     expect(board.elements).toHaveLength(1);
   });
 
+  it('starts the speech with the first drawing and draws the rest while it plays', async () => {
+    const execute = vi.fn(async () => {});
+    const onSpeechStart = vi.fn();
+    const speech = { id: 's', type: 'speech', text: 'the step' } as Action;
+    const engine = playback([draw('d1'), draw('d2'), draw('d3'), speech], execute, {
+      onSpeechStart,
+    });
+    engine.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(execute.mock.calls).toEqual([[draw('d1'), { origin: 'lecture', silent: true }]]);
+    expect(onSpeechStart).toHaveBeenCalledWith('the step');
+    await vi.advanceTimersByTimeAsync(900);
+    expect(execute).toHaveBeenLastCalledWith(draw('d2'), { origin: 'lecture', silent: true });
+    await vi.advanceTimersByTimeAsync(900);
+    expect(execute).toHaveBeenLastCalledWith(draw('d3'), { origin: 'lecture', silent: true });
+    expect(execute).toHaveBeenCalledTimes(3);
+  });
+
+  it('drops the drawings not yet drawn when the lecture stops or seeks', async () => {
+    const execute = vi.fn(async () => {});
+    const speech = { id: 's', type: 'speech', text: 'the step' } as Action;
+    const stopped = playback([draw('d1'), draw('d2'), draw('d3'), speech], execute);
+    stopped.start();
+    await vi.advanceTimersByTimeAsync(0);
+    stopped.stop();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(execute).toHaveBeenCalledTimes(1);
+
+    execute.mockClear();
+    const sought = playback([draw('d1'), draw('d2'), speech, speech], execute);
+    sought.start();
+    await vi.advanceTimersByTimeAsync(0);
+    await sought.jumpToAction(3, { autoplay: false }); // its prefix replays d1 and d2 silently
+    const replayed = execute.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(execute).toHaveBeenCalledTimes(replayed); // the scheduled d2 never lands twice
+  });
+
+  it('draws a run with no speech after it one by one, as before', async () => {
+    const execute = vi.fn(async () => {});
+    const engine = playback(
+      [draw('d1'), draw('d2'), { id: 'x', type: 'wb_clear' } as Action],
+      execute,
+    );
+    engine.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(execute.mock.calls.slice(0, 2)).toEqual([
+      [draw('d1'), { origin: 'lecture' }],
+      [draw('d2'), { origin: 'lecture' }],
+    ]);
+  });
+
   it('runs lecture-origin board Actions on both execute sites and ends the board on stop', async () => {
     const execute = vi.fn(async () => {});
     const engine = playback(
@@ -200,7 +252,11 @@ describe('lecture board cleanup', () => {
   });
 });
 
-function playback(actions: Action[], execute = vi.fn(async () => {})): PlaybackEngine {
+function playback(
+  actions: Action[],
+  execute = vi.fn(async () => {}),
+  callbacks: ConstructorParameters<typeof PlaybackEngine>[3] = {},
+): PlaybackEngine {
   const scene = {
     id: 'scene-1',
     stageId: 'stage-1',
@@ -212,7 +268,7 @@ function playback(actions: Action[], execute = vi.fn(async () => {})): PlaybackE
   } as unknown as Scene;
   const engine = { execute, clearEffects: vi.fn(), resetPlaybackVisualState: vi.fn() };
   const audio = {
-    play: vi.fn(async () => false),
+    play: vi.fn(async () => true),
     onEnded: vi.fn(),
     stop: vi.fn(),
     pause: vi.fn(),
@@ -220,5 +276,5 @@ function playback(actions: Action[], execute = vi.fn(async () => {})): PlaybackE
     isPlaying: vi.fn(() => false),
     hasActiveAudio: vi.fn(() => false),
   } as unknown as AudioPlayer;
-  return new PlaybackEngine([scene], engine as unknown as ActionEngine, audio, {});
+  return new PlaybackEngine([scene], engine as unknown as ActionEngine, audio, callbacks);
 }

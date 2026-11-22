@@ -57,6 +57,7 @@ import katex from 'katex';
 import { createLogger } from '@/lib/logger';
 import {
   fenceLectureBoard,
+  LECTURE_WB_OPEN_MS,
   lectureBoardEpoch,
   markLectureBoardClosed,
   markLectureBoardOpen,
@@ -508,8 +509,9 @@ export class ActionEngine {
     useCanvasStore.getState().setWhiteboardOpen(true);
     if (options.origin === 'lecture') markLectureBoardOpen(() => this.emptyWhiteboard());
     if (options.silent) return;
-    // Wait for open animation to complete (slow spring: stiffness 120, damping 18, mass 1.2)
-    await delay(WB_OPEN_MS);
+    // Wait for open animation to complete (slow spring: stiffness 120, damping 18, mass 1.2).
+    // The lecture starts writing sooner, so the teacher is not silent while it opens.
+    await delay(options.origin === 'lecture' ? LECTURE_WB_OPEN_MS : WB_OPEN_MS);
   }
 
   private async executeWbDrawText(
