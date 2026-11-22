@@ -266,6 +266,51 @@ function spaceStackedLines(
 }
 
 /**
+ * Owner, 22 Nov 2026 (the rise arrow was drawn on top of the y-axis and could not be
+ * seen): a straight line that lies along an earlier one (both vertical or both
+ * horizontal, within 3 of each other, overlapping) moves `LINE_SHIFT` beside it, a
+ * vertical line to the right and a horizontal line upwards.
+ */
+const LINE_SHIFT = 10;
+function shiftOverlappingLines(
+  order: readonly number[],
+  fieldsAt: (index: number) => Fields | undefined,
+) {
+  const n = (fields: Fields, key: string) => fields[key] as number;
+  const vertical = (f: Fields) => Math.abs(n(f, 'startX') - n(f, 'endX')) <= 2;
+  const horizontal = (f: Fields) => Math.abs(n(f, 'startY') - n(f, 'endY')) <= 2;
+  const overlaps = (a0: number, a1: number, b0: number, b1: number) =>
+    Math.min(Math.max(a0, a1), Math.max(b0, b1)) > Math.max(Math.min(a0, a1), Math.min(b0, b1));
+  const drawn: Fields[] = [];
+  for (const index of order) {
+    const line = fieldsAt(index);
+    if (!line || line.startX === undefined) continue;
+    for (const earlier of drawn) {
+      if (
+        vertical(line) &&
+        vertical(earlier) &&
+        Math.abs(n(line, 'startX') - n(earlier, 'startX')) <= 3 &&
+        overlaps(n(line, 'startY'), n(line, 'endY'), n(earlier, 'startY'), n(earlier, 'endY'))
+      ) {
+        const x = Math.min(n(line, 'startX') + LINE_SHIFT, SAFE.right);
+        line.startX = x;
+        line.endX = x;
+      } else if (
+        horizontal(line) &&
+        horizontal(earlier) &&
+        Math.abs(n(line, 'startY') - n(earlier, 'startY')) <= 3 &&
+        overlaps(n(line, 'startX'), n(line, 'endX'), n(earlier, 'startX'), n(earlier, 'endX'))
+      ) {
+        const y = Math.max(n(line, 'startY') - LINE_SHIFT, SAFE.top);
+        line.startY = y;
+        line.endY = y;
+      }
+    }
+    drawn.push(line);
+  }
+}
+
+/**
  * §5.4 step 9: 0 or 1 phase; `open < (drawing | speech)… < clear < close` with nothing
  * else inside; every `wb_*` inside that interval; at most 6 steps and 12 drawings; no
  * phase after a `play_video`; board ids unique across the scene. Returns issue codes.
@@ -371,10 +416,9 @@ export function normalizeLectureBoard(
   const keptSet = new Set(kept);
   steps.filter((step) => !keptSet.has(step)).forEach(drop);
   kept.forEach((step) => step.drawings.forEach((index) => removed.delete(index)));
-  spaceStackedLines(
-    kept.flatMap((step) => step.drawings),
-    (index) => rebuilt.get(index),
-  );
+  const keptDrawings = kept.flatMap((step) => step.drawings);
+  spaceStackedLines(keptDrawings, (index) => rebuilt.get(index));
+  shiftOverlappingLines(keptDrawings, (index) => rebuilt.get(index));
 
   // Step 8: open before the first drawing; clear, close after the last step's last speech.
   const first = kept[0]?.drawings[0];

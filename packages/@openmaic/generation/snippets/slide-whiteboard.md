@@ -27,6 +27,7 @@ A line graph is two axes, the points, rise-and-run arrows, the joined line and s
 - Write text and formula lines in the left half (x 40–480), one under another, each at least 80 below the one before (y 40, 120, 200, …).
 - Draw a graph in the right half (x 520–960). Use 40–60 for one unit, so the rise and the run are long enough to see, and draw them as arrows (`"points": ["", "arrow"]`).
 - Put a label beside its point or its line, never on an axis or across the line.
+- Draw the axes and the joined line in dark grey (`"color": "#333333"`), and the rise and the run arrows in one bright colour that stands out from them (`"color": "#e5484d"`). Never draw an arrow on top of an axis: start it just beside the axis.
 
 ### What the board shows
 

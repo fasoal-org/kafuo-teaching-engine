@@ -71,6 +71,31 @@ describe('normalizeLectureBoard', () => {
     expect(checkLectureBoardPhase(out)).toEqual([]);
   });
 
+  it('moves an arrow drawn on top of an axis just beside it, and leaves other lines alone', () => {
+    const line = (startX: number, startY: number, endX: number, endY: number): Action =>
+      ({ id: `model_${++n}`, type: 'wb_draw_line', startX, startY, endX, endY }) as Action;
+    const out = eligible([
+      speech('intro'),
+      ...step(line(680, 100, 680, 520), line(540, 330, 900, 330)), // the two axes
+      ...step(line(680, 430, 680, 290), line(680, 290, 727, 290)), // rise on the y-axis, run
+      ...step(line(600, 330, 640, 330), line(655, 505, 760, 190)), // run on the x-axis, slanted
+    ]);
+    const ends = board(out)
+      .filter((action) => action.type === 'wb_draw_line')
+      .map((a) => {
+        const l = a as unknown as { startX: number; startY: number; endX: number; endY: number };
+        return [l.startX, l.startY, l.endX, l.endY];
+      });
+    expect(ends).toEqual([
+      [680, 100, 680, 520],
+      [540, 330, 900, 330],
+      [690, 430, 690, 290],
+      [680, 290, 727, 290],
+      [600, 320, 640, 320],
+      [655, 505, 760, 190],
+    ]);
+  });
+
   it('replaces model controls, keeps speech after a mid-list wb_close and closes after the last step', () => {
     const unowned = speech('after a model close');
     const input = [
