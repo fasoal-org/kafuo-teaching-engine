@@ -748,6 +748,9 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
           !!currentScene?.actions &&
           (currentScene.actions.length > 0 || currentScene.type === 'slide');
         if (!currentScene || !hasPlayableActions) {
+          // Whiteboard plan §5.7 (W2, F-12): the dropped engine is stopped, so none of its
+          // timers or callbacks play on after the switch.
+          engineRef.current?.stop();
           engineRef.current = null;
           setEngineMode('idle');
           activeSceneIdRef.current = currentSceneId;
@@ -907,6 +910,8 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
             const { autoPlayLecture } = useSettingsStore.getState();
             if (autoPlayLecture) {
               setTimeout(() => {
+                // W2: a switch or teardown during the pause owns the next move, not this engine.
+                if (engineRef.current !== engine) return;
                 const stageState = useStageStore.getState();
                 if (!useSettingsStore.getState().autoPlayLecture) return;
                 const allScenes = stageState.scenes;
@@ -953,9 +958,15 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
           (async () => {
             if (currentScene && chatAreaRef.current) {
               const sessionId = await chatAreaRef.current.startLecture(currentScene.id);
+              // W2 (F-12): a switch during the await replaced this engine; it never starts.
+              if (cancelled || engineRef.current !== engine) {
+                await chatAreaRef.current?.endSession(sessionId);
+                return;
+              }
               lectureSessionIdRef.current = sessionId;
               lectureActionCounterRef.current = 0;
             }
+            if (cancelled || engineRef.current !== engine) return;
             engine.start();
           })();
         } else {
@@ -1170,6 +1181,11 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
         // Starting playback - create/reuse lecture session
         if (currentScene && chatAreaRef.current) {
           const sessionId = await chatAreaRef.current.startLecture(currentScene.id);
+          // W2 (F-12): a switch during the await replaced this engine; it never starts.
+          if (engineRef.current !== engine) {
+            await chatAreaRef.current?.endSession(sessionId);
+            return;
+          }
           lectureSessionIdRef.current = sessionId;
         }
         if (wasCompleted) {
