@@ -10,6 +10,7 @@ import type { Action } from '@/lib/types/action';
  */
 const mocks = vi.hoisted(() => ({
   addElement: vi.fn(),
+  stageGet: vi.fn(() => ({ success: true, data: { id: 'wb-1', elements: [] } })),
   warn: vi.fn(),
   renderToString: vi.fn((latex: string) => {
     if (latex === 'THROW') throw new Error('katex failed on THROW');
@@ -24,13 +25,20 @@ vi.mock('@/lib/logger', () => ({
 vi.mock('@/lib/api/stage-api', () => ({
   createStageAPI: () => ({
     whiteboard: {
-      get: () => ({ success: true, data: { id: 'wb-1', elements: [] } }),
+      get: mocks.stageGet,
       addElement: mocks.addElement,
     },
   }),
 }));
 vi.mock('@/lib/store/canvas', () => ({
   useCanvasStore: { getState: () => ({ whiteboardOpen: true }) },
+}));
+// W2 (§5.7): a lecture drawing lands on the lecture's own board, never on the Stage's.
+vi.mock('@/lib/action/lecture-board', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/action/lecture-board')>()),
+  isLectureBoardOpen: () => true,
+  lectureBoardElements: () => [],
+  addLectureBoardElement: mocks.addElement,
 }));
 vi.mock('@/lib/store/whiteboard-history', () => ({
   useWhiteboardHistoryStore: { getState: () => ({ pushSnapshot: vi.fn() }) },
@@ -78,6 +86,7 @@ describe('lecture-origin board rendering', () => {
   beforeEach(() => {
     vi.useFakeTimers();
     mocks.addElement.mockClear();
+    mocks.stageGet.mockClear();
     mocks.warn.mockClear();
     mocks.renderToString.mockClear();
   });
@@ -99,6 +108,7 @@ describe('lecture-origin board rendering', () => {
     expect(tex?.content).toBe('<p style="font-size: 24px;">\\frac{1}{2}</p>');
     expect(mocks.renderToString).not.toHaveBeenCalled();
     expect((await draw(text('x', { fontSize: 40 }), LECTURE))?.content).toContain('18px');
+    expect(mocks.stageGet).not.toHaveBeenCalled(); // F-20: no Stage whiteboard is touched
   });
 
   test('skips text with a non-string content or a non-finite number, logging the code only', async () => {

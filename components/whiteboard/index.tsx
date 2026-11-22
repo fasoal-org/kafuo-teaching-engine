@@ -13,6 +13,7 @@ import { createStageAPI } from '@/lib/api/stage-api';
 import { toast } from 'sonner';
 import { useI18n } from '@/lib/hooks/use-i18n';
 import { refreshWhiteboardRuntimeProjection } from '@/lib/whiteboard/runtime/browser-projection';
+import { useShownBoard } from '@/lib/whiteboard/shown-board';
 
 interface WhiteboardProps {
   readonly isOpen: boolean;
@@ -25,48 +26,49 @@ interface WhiteboardProps {
 export function Whiteboard({ isOpen, onClose }: WhiteboardProps) {
   const { t } = useI18n();
   const stage = useStageStore.use.stage();
-  const isClearing = useCanvasStore.use.whiteboardClearing();
   const clearingRef = useRef(false);
   const previousStageIdRef = useRef<string | undefined>(undefined);
   const wasOpenRef = useRef(isOpen);
+  const wasTutorRef = useRef(true);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [viewModified, setViewModified] = useState(false);
   const canvasRef = useRef<WhiteboardCanvasHandle>(null);
   const snapshotCount = useWhiteboardHistoryStore((s) => s.snapshots.length);
-  const runtimeProjection = useCanvasStore.use.runtimeWhiteboardProjection();
 
-  // Get element count for indicator
-  const runtimeAuthoritative =
-    runtimeProjection !== null &&
-    runtimeProjection.stageId === stage?.id &&
-    runtimeProjection.lastSeq !== null;
-  const whiteboard = runtimeAuthoritative ? runtimeProjection!.whiteboard : stage?.whiteboard?.[0];
+  // Whiteboard plan rev 4 §5.7 (W2): the lecture's board or the tutor's, never both.
+  const shown = useShownBoard();
+  const lectureShown = shown.source === 'lecture';
+  const { runtimeAuthoritative, whiteboard, clearing: isClearing } = shown;
   const elementCount = whiteboard?.elements?.length || 0;
 
   useEffect(() => {
     const stageId = stage?.id;
     const stageChanged = previousStageIdRef.current !== stageId;
     const opened = !wasOpenRef.current && isOpen;
+    // A return from the lecture's board to the tutor's reads the tutor's projection again.
+    const backToTutor = !wasTutorRef.current && !lectureShown && isOpen;
     previousStageIdRef.current = stageId;
     wasOpenRef.current = isOpen;
+    wasTutorRef.current = !lectureShown;
 
     if (!stageId) {
       useCanvasStore.getState().clearRuntimeWhiteboardProjection();
       return;
     }
-    if (stageChanged || opened) {
+    if (stageChanged || (opened && !lectureShown) || backToTutor) {
       void refreshWhiteboardRuntimeProjection(stageId);
     }
-  }, [isOpen, stage?.id]);
+  }, [isOpen, lectureShown, stage?.id]);
 
   useEffect(() => {
-    if (runtimeAuthoritative) setHistoryOpen(false);
-  }, [runtimeAuthoritative]);
+    // The eraser and history act on the tutor's own board only.
+    if (runtimeAuthoritative || lectureShown) setHistoryOpen(false);
+  }, [runtimeAuthoritative, lectureShown]);
 
   const stageAPI = createStageAPI(useStageStore);
 
   const handleClear = async () => {
-    if (!whiteboard || elementCount === 0 || clearingRef.current) return;
+    if (lectureShown || !whiteboard || elementCount === 0 || clearingRef.current) return;
     clearingRef.current = true;
 
     // Save snapshot before clearing
@@ -148,7 +150,7 @@ export function Whiteboard({ isOpen, onClose }: WhiteboardProps) {
                     </motion.button>
                   )}
                 </AnimatePresence>
-                {!runtimeAuthoritative && (
+                {!runtimeAuthoritative && !lectureShown && (
                   <>
                     <motion.button
                       type="button"
@@ -206,6 +208,7 @@ export function Whiteboard({ isOpen, onClose }: WhiteboardProps) {
               <WhiteboardCanvas
                 ref={canvasRef}
                 whiteboard={whiteboard}
+                clearing={isClearing}
                 onViewModifiedChange={setViewModified}
               />
             </div>

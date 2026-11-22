@@ -2,48 +2,42 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { StageStore } from '@/lib/api/stage-api';
 import { ActionEngine } from '@/lib/action/engine';
-import { endLectureBoard, lectureBoardEpoch } from '@/lib/action/lecture-board';
+import {
+  endLectureBoard,
+  lectureBoardEpoch,
+  setLectureBoardMinimized,
+} from '@/lib/action/lecture-board';
 import { PlaybackEngine } from '@/lib/playback/engine';
+import { useCanvasStore } from '@/lib/store/canvas';
 import type { Action } from '@/lib/types/action';
 import type { Scene } from '@/lib/types/stage';
 import type { AudioPlayer } from '@/lib/utils/audio-player';
 
 /**
- * Lecture whiteboard plan rev 4 §5.7 (W1): the lecture board never rides into the next
- * scene, and a lecture clear waiting on its animation never empties a later board.
+ * Lecture whiteboard plan rev 4 §5.7. W1: the lecture board never rides into the next
+ * scene, and a lecture clear waiting on its animation never empties a later board. W2:
+ * the lecture draws on its own board, so the tutor's (Stage) board is never touched.
  */
-const board = vi.hoisted(() => ({
-  open: false,
+const tutor = vi.hoisted(() => ({
   elements: [] as unknown[],
   update: vi.fn(),
-  setOpen: vi.fn(),
+  get: vi.fn(),
 }));
 
 vi.mock('@/lib/api/stage-api', () => ({
   createStageAPI: () => ({
     whiteboard: {
-      get: () => ({ success: true, data: { id: 'wb-1', elements: board.elements } }),
-      addElement: (element: unknown) => board.elements.push(element),
+      get: () => {
+        tutor.get();
+        return { success: true, data: { id: 'wb-1', elements: tutor.elements } };
+      },
+      addElement: (element: unknown) => tutor.elements.push(element),
       update: (patch: { elements: unknown[] }) => {
-        board.update(patch);
-        board.elements = patch.elements;
+        tutor.update(patch);
+        tutor.elements = patch.elements;
       },
     },
   }),
-}));
-vi.mock('@/lib/store/canvas', () => ({
-  useCanvasStore: {
-    getState: () => ({
-      whiteboardOpen: board.open,
-      setWhiteboardOpen: (open: boolean) => {
-        board.setOpen(open);
-        board.open = open;
-      },
-      setWhiteboardClearing: vi.fn(),
-      clearAllEffects: vi.fn(),
-      pauseVideo: vi.fn(),
-    }),
-  },
 }));
 vi.mock('@/lib/store/whiteboard-history', () => ({
   useWhiteboardHistoryStore: { getState: () => ({ pushSnapshot: vi.fn() }) },
@@ -61,6 +55,9 @@ const lecture = { origin: 'lecture' } as const;
 const draw = (id: string): Action =>
   ({ id, type: 'wb_draw_text', content: id, x: 60, y: 40 }) as Action;
 const actionEngine = () => new ActionEngine({ getState: vi.fn() } as unknown as StageStore);
+const lectureBoard = () => useCanvasStore.getState().lectureBoard;
+const lectureTexts = () =>
+  (lectureBoard()?.whiteboard.elements ?? []).map((el) => (el as { content?: string }).content);
 
 async function run(promise: Promise<void>) {
   await vi.advanceTimersByTimeAsync(5000);
@@ -71,33 +68,36 @@ describe('lecture board cleanup', () => {
   beforeEach(() => {
     vi.useFakeTimers();
     endLectureBoard();
-    board.open = false;
-    board.elements = [];
-    board.update.mockClear();
-    board.setOpen.mockClear();
+    useCanvasStore.setState({ whiteboardOpen: false, whiteboardClearing: false });
+    tutor.elements = [];
+    tutor.update.mockClear();
+    tutor.get.mockClear();
   });
   afterEach(() => vi.useRealTimers());
 
-  it('closes and empties a board the lecture opened when the scene ends mid-phase', async () => {
+  it('draws on the lecture board only, and drops it when the scene ends mid-phase', async () => {
     const engine = actionEngine();
     await run(engine.execute({ id: 'o', type: 'wb_open' } as Action, lecture));
     await run(engine.execute(draw('step-1'), lecture));
+    expect(lectureBoard()).toMatchObject({ open: true, minimized: false });
+    expect(lectureTexts()).toEqual([expect.stringContaining('step-1')]);
+    expect(tutor.get).not.toHaveBeenCalled(); // F-20: no Stage whiteboard is created
+    expect(useCanvasStore.getState().whiteboardOpen).toBe(false);
     endLectureBoard();
-    expect(board.open).toBe(false);
-    expect(board.elements).toEqual([]);
-    board.update.mockClear();
-    endLectureBoard(); // the next scene's entry: nothing is held any more
-    expect(board.update).not.toHaveBeenCalled();
+    expect(lectureBoard()).toBeNull();
+    expect(tutor.update).not.toHaveBeenCalled();
   });
 
-  it('leaves a board alone after a lecture close, and a chat-opened board alone', async () => {
+  it('closes the lecture board on a lecture close, and leaves a chat-opened board alone', async () => {
     const engine = actionEngine();
     await run(engine.execute({ id: 'o', type: 'wb_open' } as Action, lecture));
     await run(engine.execute({ id: 'c', type: 'wb_close' } as Action, lecture));
+    expect(lectureBoard()?.open).toBe(false);
     await run(engine.execute(draw('tutor')));
     endLectureBoard();
-    expect(board.elements).toHaveLength(1);
-    expect(board.update).not.toHaveBeenCalled();
+    expect(tutor.elements).toHaveLength(1);
+    expect(useCanvasStore.getState().whiteboardOpen).toBe(true);
+    expect(tutor.update).not.toHaveBeenCalled();
   });
 
   it('never lets a stale lecture clear empty the next scene’s board', async () => {
@@ -106,15 +106,15 @@ describe('lecture board cleanup', () => {
     await run(engine.execute(draw('scene-a'), lecture));
     const clear = engine.execute({ id: 'x', type: 'wb_clear' } as Action, lecture);
     await vi.advanceTimersByTimeAsync(10); // the clear is now waiting on its animation
+    expect(lectureBoard()?.clearing).toBe(true);
     endLectureBoard(); // skip to the next slide while the clear animates
     const next = actionEngine();
     // The next scene draws before the old clear's wait ends (its prefix, silently).
     await next.execute({ id: 'o2', type: 'wb_open' } as Action, { ...lecture, silent: true });
     await next.execute(draw('scene-b'), { ...lecture, silent: true });
     await run(clear);
-    expect(board.elements).toEqual([
-      expect.objectContaining({ content: expect.stringContaining('scene-b') }),
-    ]);
+    expect(lectureTexts()).toEqual([expect.stringContaining('scene-b')]);
+    expect(lectureBoard()?.clearing).toBe(false);
   });
 
   it('fences a waiting clear on seek and on interrupt', async () => {
@@ -125,15 +125,16 @@ describe('lecture board cleanup', () => {
     engine.resetPlaybackVisualState();
     await engine.execute(draw('rebuilt'), { ...lecture, silent: true });
     await run(seekClear);
-    expect(board.elements).toHaveLength(1);
+    expect(lectureTexts()).toHaveLength(1);
 
     const interruptClear = engine.execute({ id: 'y', type: 'wb_clear' } as Action, lecture);
     await vi.advanceTimersByTimeAsync(10);
     const before = lectureBoardEpoch();
     playback([]).handleUserInterrupt('a question');
     expect(lectureBoardEpoch()).toBe(before + 1);
+    expect(lectureBoard()?.clearing).toBe(false);
     await run(interruptClear);
-    expect(board.elements).toHaveLength(1);
+    expect(lectureTexts()).toHaveLength(1);
   });
 
   it('drops a lecture drawing whose auto-open wait is fenced by a seek or a scene switch', async () => {
@@ -143,38 +144,34 @@ describe('lecture board cleanup', () => {
     engine.resetPlaybackVisualState(); // seek
     await engine.execute(draw('rebuilt'), { ...lecture, silent: true });
     await run(late);
-    expect(board.elements).toEqual([
-      expect.objectContaining({ content: expect.stringContaining('rebuilt') }),
-    ]);
+    expect(lectureTexts()).toEqual([expect.stringContaining('rebuilt')]);
 
-    board.open = false;
+    endLectureBoard();
     const stale = engine.execute(draw('stale'), lecture);
     await vi.advanceTimersByTimeAsync(10);
     endLectureBoard(); // scene switch
     const next = actionEngine();
     await next.execute(draw('next-scene'), { ...lecture, silent: true });
     await run(stale);
-    expect(board.elements.map((e) => JSON.stringify(e))).toEqual([
-      expect.stringContaining('next-scene'),
-    ]);
+    expect(lectureTexts()).toEqual([expect.stringContaining('next-scene')]);
   });
 
-  it('keeps a tutor drawing after a seek or a question closed the lecture board', async () => {
+  it('keeps a tutor drawing through a lecture phase, a seek, a minimize and a question', async () => {
     const engine = actionEngine();
+    await run(engine.execute(draw('tutor-1'))); // the tutor's board, open
     await run(engine.execute({ id: 'o', type: 'wb_open' } as Action, lecture));
+    // W2 acceptance 6: the lecture hides the tutor's board, which stays saved.
+    expect(useCanvasStore.getState().whiteboardOpen).toBe(false);
     await run(engine.execute(draw('step-1'), lecture));
-    engine.resetPlaybackVisualState(); // seek back before the phase
-    await run(engine.execute(draw('tutor-1'))); // the tutor draws
-    endLectureBoard(); // next slide
-    expect(board.elements).toHaveLength(1);
-
-    board.open = false;
-    board.elements = [];
+    setLectureBoardMinimized(true);
+    expect(lectureBoard()).toMatchObject({ open: true, minimized: true });
+    engine.resetPlaybackVisualState(); // seek
     await run(engine.execute({ id: 'o2', type: 'wb_open' } as Action, lecture));
     playback([]).handleEndDiscussion(); // a question ended inside the phase
-    await run(engine.execute(draw('tutor-2')));
-    endLectureBoard();
-    expect(board.elements).toHaveLength(1);
+    expect(lectureBoard()).toBeNull();
+    endLectureBoard(); // next slide
+    expect(tutor.elements).toHaveLength(1);
+    expect(tutor.update).not.toHaveBeenCalled();
   });
 
   it('starts the speech with the first drawing and draws the rest while it plays', async () => {
@@ -248,7 +245,7 @@ describe('lecture board cleanup', () => {
     const real = actionEngine();
     await run(real.execute({ id: 'o', type: 'wb_open' } as Action, lecture));
     linear.stop();
-    expect(board.open).toBe(false);
+    expect(lectureBoard()).toBeNull();
   });
 });
 

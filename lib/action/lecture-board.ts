@@ -1,10 +1,12 @@
 /**
- * Lecture whiteboard ownership, W1 (whiteboard plan rev 4 §5.7). The lecture draws on
- * the shared `stage.whiteboard` like chat does; this module only records whether a
- * lecture phase holds the board (`active`) and a fence `epoch` that a delayed lecture
- * write rechecks. Module state, no store change. W2 replaces it with a lecture board.
+ * The lecture board (whiteboard plan rev 4 §5.7). W2: the lecture draws on its own
+ * playback-local board in the canvas store, never on `stage.whiteboard`, so a seek, a
+ * minimize, a Stage save or the tutor's runtime projection never mixes the two boards.
+ * A fence `epoch` (module state) is what a delayed lecture write rechecks after a wait.
  */
-import { useCanvasStore } from '@/lib/store/canvas';
+import type { PPTElement, Whiteboard } from '@openmaic/dsl';
+import { generateId } from '@/lib/api/stage-api-defaults';
+import { useCanvasStore, type LectureBoardState } from '@/lib/store/canvas';
 
 /**
  * Owner, 22 Nov 2026 («the teacher voice is delayed than the board writing»): the lecture
@@ -13,38 +15,110 @@ import { useCanvasStore } from '@/lib/store/canvas';
 export const LECTURE_WB_OPEN_MS = 500;
 export const LECTURE_DRAW_STAGGER_MS = 900;
 
-let active = false;
 let epoch = 0;
-/** Empties the board through the ActionEngine that opened it (its own Stage API). */
-let emptyBoard: (() => void) | null = null;
 
 /** The current fence; a lecture write after a wait skips when it changed. */
 export function lectureBoardEpoch(): number {
   return epoch;
 }
 
-/** A lecture-origin open, explicit or implicit. */
-export function markLectureBoardOpen(empty: () => void): void {
-  active = true;
-  emptyBoard = empty;
+function current(): LectureBoardState | null {
+  return useCanvasStore.getState().lectureBoard;
 }
 
-/** A lecture-origin close. */
-export function markLectureBoardClosed(): void {
-  active = false;
+function write(board: LectureBoardState | null): void {
+  useCanvasStore.getState().setLectureBoard(board);
+}
+
+function patch(change: Partial<LectureBoardState>): void {
+  const board = current();
+  if (board) write({ ...board, ...change });
+}
+
+function setElements(elements: PPTElement[]): void {
+  const board = current();
+  if (board) write({ ...board, whiteboard: { ...board.whiteboard, elements } });
+}
+
+function emptyWhiteboard(): Whiteboard {
+  return {
+    id: generateId('lecture-board'),
+    viewportSize: 1000,
+    // viewportRatio is height/width, so a 16:9 landscape sheet is 9/16 (as the Stage's).
+    viewportRatio: 9 / 16,
+    elements: [],
+    background: { type: 'solid', color: '#ffffff' },
+    animations: [],
+  };
+}
+
+/** Whether a lecture phase holds the board now. */
+export function isLectureBoardOpen(): boolean {
+  return current()?.open === true;
+}
+
+/**
+ * A lecture-origin open, explicit or implicit. The slide's board shows the lecture's
+ * drawings; a tutor board left open is hidden (it stays saved), so the slide shows again
+ * when the phase closes (W2 acceptance 6). A reopen on the same scene keeps its drawings.
+ */
+export function openLectureBoard(sceneId: string | null): void {
+  const canvas = useCanvasStore.getState();
+  if (canvas.whiteboardOpen) canvas.setWhiteboardOpen(false);
+  const board = current();
+  write(
+    board && board.sceneId === sceneId
+      ? { ...board, open: true, minimized: false }
+      : { sceneId, whiteboard: emptyWhiteboard(), open: true, clearing: false, minimized: false },
+  );
+}
+
+/** A lecture-origin close: the slide shows again; the drawings stay for a reopen. */
+export function closeLectureBoard(): void {
+  patch({ open: false, clearing: false });
+}
+
+/** The learner hides or brings back the lecture board (never the tutor's). */
+export function setLectureBoardMinimized(minimized: boolean): void {
+  patch({ minimized });
+}
+
+export function setLectureBoardClearing(clearing: boolean): void {
+  patch({ clearing });
+}
+
+export function lectureBoardElements(): readonly PPTElement[] | null {
+  return current()?.whiteboard.elements ?? null;
+}
+
+export function addLectureBoardElement(element: PPTElement): void {
+  const elements = lectureBoardElements();
+  if (!elements) return;
+  setElements([...elements, { ...element, id: element.id || generateId(element.type) }]);
+}
+
+export function updateLectureBoardElement(element: PPTElement): void {
+  const elements = lectureBoardElements();
+  if (elements) setElements(elements.map((el) => (el.id === element.id ? element : el)));
+}
+
+export function deleteLectureBoardElement(elementId: string): void {
+  const elements = lectureBoardElements();
+  if (elements) setElements(elements.filter((el) => el.id !== elementId));
+}
+
+export function emptyLectureBoard(): void {
+  setElements([]);
 }
 
 /** Seek and interrupt: no earlier lecture write lands after this point. */
 export function fenceLectureBoard(): void {
   epoch += 1;
-  useCanvasStore.getState().setWhiteboardClearing(false);
+  setLectureBoardClearing(false);
 }
 
-/** Scene entry and engine stop: fence, then close and empty a board the lecture holds. */
+/** Scene entry, seek reset and engine stop: fence, then drop the lecture board. */
 export function endLectureBoard(): void {
-  fenceLectureBoard();
-  if (!active) return;
-  active = false;
-  useCanvasStore.getState().setWhiteboardOpen(false);
-  emptyBoard?.();
+  epoch += 1;
+  if (current()) write(null);
 }

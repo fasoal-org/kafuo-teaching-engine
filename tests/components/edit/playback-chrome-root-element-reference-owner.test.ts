@@ -98,6 +98,7 @@ vi.mock('@/lib/store', () => {
     use: {
       failedOutlines: () => [],
       generationComplete: () => true,
+      stage: () => null,
     },
     getState: () => stageState,
   });
@@ -106,13 +107,18 @@ vi.mock('@/lib/store', () => {
 
 vi.mock('@/lib/store/canvas', () => ({
   useCanvasStore: {
+    // The shown board (whiteboard plan §5.7 W2) reads these.
     use: {
       whiteboardOpen: () => false,
-      setWhiteboardOpenManually: () => vi.fn(),
+      whiteboardClearing: () => false,
+      runtimeWhiteboardProjection: () => null,
+      lectureBoard: () => null,
     },
     // Scene entry ends a lecture board (whiteboard plan §5.7) through these setters.
     getState: () => ({
       whiteboardOpen: false,
+      lectureBoard: null,
+      setLectureBoard: vi.fn(),
       setWhiteboardOpen: vi.fn(),
       setWhiteboardClearing: vi.fn(),
     }),

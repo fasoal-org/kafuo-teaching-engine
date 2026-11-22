@@ -41,7 +41,6 @@ import {
   fenceLectureBoard,
   LECTURE_DRAW_STAGGER_MS,
   lectureBoardEpoch,
-  markLectureBoardClosed,
 } from '@/lib/action/lecture-board';
 
 /** The drawing verbs a lecture board step is built from (whiteboard plan §5.1). */
@@ -421,7 +420,7 @@ export class PlaybackEngine {
 
     // Close whiteboard if it was open during the discussion
     useCanvasStore.getState().setWhiteboardOpen(false);
-    markLectureBoardClosed(); // a later tutor drawing is never ended as the lecture's
+    endLectureBoard(); // W2: the lecture board never outlives the question
 
     // Restore the interrupted lecture cursor before notifying consumers. The
     // callback may inspect isExhausted() to decide whether playback completed.
@@ -449,7 +448,7 @@ export class PlaybackEngine {
     this.invalidatePlaybackGeneration();
     this.actionEngine.clearEffects();
     useCanvasStore.getState().setWhiteboardOpen(false);
-    markLectureBoardClosed();
+    endLectureBoard();
     this.currentTopicState = 'closed';
     this.currentTrigger = null;
     this.restoreSavedLectureState();
