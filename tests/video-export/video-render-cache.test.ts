@@ -58,6 +58,7 @@ const makeZip = () => ({
   stageName: 'Course',
   missingCount: 2,
   errorCount: 1,
+  lectureBoardRemoved: true as const,
 });
 const stage = (id: string) =>
   ({ id, name: 'Course' }) as NonNullable<ReturnType<typeof useStageStore.getState>['stage']>;
@@ -220,6 +221,18 @@ describe('video render ZIP retry cache', () => {
     await pending;
     expect(mocks.build).toHaveBeenCalledTimes(2);
     expect(mocks.fetch).toHaveBeenCalledTimes(2);
+  });
+
+  // Lecture whiteboard plan rev 4 W3 (D-5): only an archive built without the board.
+  it('never reuses an archive built before the board was removed from export', async () => {
+    const { lectureBoardRemoved: _removed, ...preW3 } = makeZip();
+    mocks.build.mockResolvedValueOnce(preW3);
+    rejectSubmit();
+    await start();
+    await start();
+    expect(mocks.build).toHaveBeenCalledTimes(2);
+    await start(); // The rebuilt, board-free archive is reused.
+    expect(mocks.build).toHaveBeenCalledTimes(2);
   });
 
   it('also compares the passed export locale, and keeps identical options reusable', async () => {

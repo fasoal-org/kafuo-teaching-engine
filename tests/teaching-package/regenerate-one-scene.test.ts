@@ -2,8 +2,14 @@ import { createHash } from 'node:crypto';
 
 import { describe, expect, it, vi } from 'vitest';
 
+import { checkLectureBoardPhase } from '@openmaic/generation';
+
 import type { AppDocumentOutline, AppStage } from '@/lib/document-store/persistence-types';
 import { resolveSpeechRegisterPolicy } from '@/lib/server/speech/register-policy';
+import {
+  buildSceneAlignmentBaseline,
+  deriveSceneAlignment,
+} from '@/lib/server/teaching-package/alignment';
 import { guideAnswerContextOf } from '@/lib/server/teaching-package/guide-answer-context';
 import { guideWrittenQuestionId } from '@/lib/server/teaching-package/guide-written-attempts';
 import type { CheckQuizReference } from '@/lib/server/teaching-package/check-quiz-keys';
@@ -1803,5 +1809,86 @@ describe('regenerateOneScene — g5.v12 bookPartOpener', () => {
     const v11 = await regenerate(V11, true);
     expect(v11.actions.length).toBeGreaterThan(0);
     for (const options of v11.actions) expect(options).not.toHaveProperty('bookPartOpener');
+  });
+});
+
+// Lecture whiteboard plan rev 4 W3: full-slide and narration-only regeneration of a
+// g5.v11 MATH explanation slide teach on the board, as the run does.
+describe('regenerateOneScene — lecture board (W3)', () => {
+  const V11 = { key: 'g5', version: 'g5.v11' };
+  const BOARD = '## Lecture Whiteboard';
+  const boardAnswer = JSON.stringify([
+    { type: 'text', content: SAUDI },
+    { type: 'action', name: 'wb_draw_latex', params: { latex: 'y = 3x + 8', x: 60, y: 120 } },
+    { type: 'text', content: SAUDI },
+  ]);
+  const explained = (): AppScene => {
+    const base = preImage();
+    const scene = {
+      ...base,
+      content: { ...base.content, contentRole: 'explanation' },
+      teachingSkills: { classification: 'non-instructional' },
+    } as unknown as AppScene;
+    return {
+      ...scene,
+      alignmentBaseline: buildSceneAlignmentBaseline(scene, { origin: 'generation', now: 1 })!,
+    };
+  };
+  async function regenerate(
+    teachingModel: { key: string; version: string },
+    options: { narrationOnly?: boolean; role?: string } = {},
+  ) {
+    const pre = explained();
+    const systems: string[] = [];
+    const result = await regenerateOneScene({
+      scene: pre,
+      scenes: [pre],
+      stage,
+      outlineSnapshot: snapshot({ contentRole: options.role ?? 'explanation' }),
+      instruction: INSTRUCTION,
+      teachingModel,
+      ...(options.narrationOnly ? { narrationOnly: true } : {}),
+      aiCallFor: () => async (system: string) => {
+        if (!ACTIONS_PROMPT.test(system)) return content([image('src-3', 'x')]);
+        systems.push(system);
+        return boardAnswer;
+      },
+      registerPolicy: policy,
+      refuseFallbackActions: true,
+      now: () => 42,
+    });
+    return { result, systems };
+  }
+  const types = (scene: AppScene) => (scene.actions ?? []).map((action) => action.type);
+  const PHASE = ['speech', 'wb_open', 'wb_draw_latex', 'speech', 'wb_clear', 'wb_close'];
+
+  it('a narration-only regeneration yields a phase and goes stale/material-change as today', async () => {
+    const { result, systems } = await regenerate(V11, { narrationOnly: true });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(systems[0]).toContain(BOARD);
+    expect(types(result.scene)).toEqual(PHASE);
+    expect(checkLectureBoardPhase(result.scene.actions ?? [])).toEqual([]);
+    expect(deriveSceneAlignment(result.scene)).toMatchObject({
+      state: 'stale',
+      reason: 'material-change',
+    });
+  });
+
+  it('a full-slide regeneration yields a phase too', async () => {
+    const { result, systems } = await regenerate(V11);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(systems[0]).toContain(BOARD);
+    expect(types(result.scene)).toEqual(PHASE);
+  });
+
+  it('g5.v10 keeps the board-free prompt; a v11 example slide loses any board step', async () => {
+    const v10 = await regenerate({ key: 'g5', version: 'g5.v10' }, { narrationOnly: true });
+    expect(v10.systems[0]).not.toContain(BOARD);
+    const example = await regenerate(V11, { narrationOnly: true, role: 'example' });
+    expect(example.systems[0]).not.toContain(BOARD);
+    // The guard (W1) drops an ineligible slide's board step with its speech.
+    expect(example.result.ok && types(example.result.scene)).toEqual(['speech']);
   });
 });

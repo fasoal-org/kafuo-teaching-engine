@@ -66,6 +66,7 @@ import {
   stageHasNarrationAudio,
 } from '@/lib/server/teaching-package/narration-audio-issue';
 import {
+  isBoardTeachingModel,
   isBookPartPlacementModel,
   isLearnerFirstModel,
   isLessonBudgetModel,
@@ -335,6 +336,10 @@ export async function insertOneScene(input: InsertOneSceneInput): Promise<Insert
                 : {}),
               ...(isLearnerFirstModel(input.teachingModel) ? { learnerFirst: true } : {}),
               ...(isBookPartPlacementModel(input.teachingModel) ? { bookPartOpener: true } : {}),
+              // Lecture whiteboard plan rev 4 §5.2 (W3): g5.v11 MATH, as in the run.
+              ...(isBoardTeachingModel(input.teachingModel, stage.subjectCode)
+                ? { boardTeaching: true }
+                : {}),
               ...sacredPrompt,
               onFallback: (info) => {
                 fellBack = info;

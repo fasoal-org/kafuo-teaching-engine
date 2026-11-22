@@ -2,7 +2,12 @@ import { createHash } from 'node:crypto';
 
 import { describe, expect, it, vi } from 'vitest';
 
-import type { PdfImage, SceneOutline } from '@openmaic/generation';
+import {
+  checkLectureBoardPhase,
+  generateSceneActions,
+  type PdfImage,
+  type SceneOutline,
+} from '@openmaic/generation';
 
 import type { AppStage } from '@/lib/document-store/persistence-types';
 import { guideAnswerContextOf } from '@/lib/server/teaching-package/guide-answer-context';
@@ -375,5 +380,61 @@ describe('insertOneScene — g5.v11 try-it slide still stating the answer', () =
     const inserted = await plain.result;
     expect(plain.generateContent).toHaveBeenCalledTimes(1);
     expect(inserted.ok && inserted.scene.generationIssues).toBeFalsy();
+  });
+});
+
+// Lecture whiteboard plan rev 4 W3: an inserted g5.v11 MATH slide teaches on the board.
+describe('insertOneScene — lecture board (W3)', () => {
+  const V11 = { key: 'g5', version: 'g5.v11' };
+  const math = { ...stage, subjectCode: 'MATH' } as AppStage;
+  const boardOptionOf = async (teachingModel: { key: string; version: string }, on = math) => {
+    const { input, generateActions } = run({ teachingModel, stage: on });
+    await insertOneScene(input);
+    return (generateActions.mock.calls[0] as unknown as [0, 0, 0, Record<string, unknown>])[3]
+      .boardTeaching;
+  };
+
+  it('passes boardTeaching for g5.v11 MATH only', async () => {
+    expect(await boardOptionOf(V11)).toBe(true);
+    expect(await boardOptionOf({ key: 'g5', version: 'g5.v10' })).toBeUndefined();
+    expect(await boardOptionOf(V11, stage)).toBeUndefined();
+  });
+
+  it('yields one phase through the real generator and marks it for the audio repair', async () => {
+    const prompts: string[] = [];
+    const answer = JSON.stringify([
+      { type: 'text', content: 'Friction slows things.' },
+      { type: 'action', name: 'wb_draw_latex', params: { latex: 'F = ma', x: 60, y: 120 } },
+      { type: 'text', content: 'Force equals mass times acceleration.' },
+    ]);
+    const voiced = {
+      ...makeSlideScene('s1', STAGE, 1),
+      actions: [{ id: 'sp', type: 'speech', text: 'hello', audioId: 'aud-1' }],
+    } as unknown as AppScene;
+    const { input } = run({
+      teachingModel: V11,
+      stage: math,
+      scenes: [voiced],
+      generateActions: generateSceneActions,
+      aiCallFor: () => async (system: string) => {
+        prompts.push(system);
+        return answer;
+      },
+    });
+    const result = await insertOneScene(input);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(prompts.some((system) => system.includes('## Lecture Whiteboard'))).toBe(true);
+    const actions = result.scene.actions ?? [];
+    expect(checkLectureBoardPhase(actions)).toEqual([]);
+    expect(actions.map((action) => action.type)).toEqual([
+      'speech',
+      'wb_open',
+      'wb_draw_latex',
+      'speech',
+      'wb_clear',
+      'wb_close',
+    ]);
+    expect(result.scene.generationIssues?.[0]?.code).toBe('NARRATION_AUDIO_FAILED');
   });
 });

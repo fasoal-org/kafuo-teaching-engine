@@ -95,6 +95,7 @@ import {
   withGuideWrittenQuestions,
 } from '@/lib/server/teaching-package/guide-written-attempts';
 import {
+  isBoardTeachingModel,
   isBookPartPlacementModel,
   isGuideAnswerModel,
   isLearnerFirstModel,
@@ -1095,6 +1096,11 @@ async function slideActions(
             ...(imageNotes ? { imageNotes } : {}),
             ...(options.learnerFirst ? { learnerFirst: true } : {}),
             ...(isBookPartPlacementModel(input.teachingModel) ? { bookPartOpener: true } : {}),
+            // Lecture whiteboard plan rev 4 §5.2 (W3): full-slide and narration-only
+            // regeneration of a g5.v11 MATH slide, as in the run (never the quiz path).
+            ...(isBoardTeachingModel(input.teachingModel, input.stage.subjectCode)
+              ? { boardTeaching: true }
+              : {}),
             ...sacredPromptOf(input),
             scientificIssueReporting: true,
             onScientificIssueReports: (reports) => {

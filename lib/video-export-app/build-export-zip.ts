@@ -17,6 +17,7 @@
 import { compileVideoTimeline, emitHyperframes, toSrt, toVtt } from '@/lib/video-export';
 import { useStageStore } from '@/lib/store';
 import type { Locale } from '@/lib/i18n';
+import { withoutLectureBoard } from '@/lib/server/teaching-package/lecture-board-delivery';
 import { resolveExportStageName } from './resolve-stage-name';
 import { createVideoTimelineDeps } from './timeline-deps';
 import { collectVideoAssets } from './collect';
@@ -43,6 +44,8 @@ export interface BuildExportZipResult {
   missingCount: number;
   /** Non-info diagnostics from the compiler. */
   errorCount: number;
+  /** Built without any `wb_*` Action (D-5): the render retry slot reuses only this form. */
+  lectureBoardRemoved: true;
 }
 
 let warnedInvalidVideoExportCta = false;
@@ -83,7 +86,11 @@ async function compileStageIr(options: {
   scenes: ReturnType<typeof useStageStore.getState>['scenes'];
   deps: Awaited<ReturnType<typeof createVideoTimelineDeps>>;
 }> {
-  const { stage, scenes } = useStageStore.getState();
+  const { stage, scenes: stored } = useStageStore.getState();
+  // Lecture whiteboard plan rev 4 W3 (owner D-5): the export plays the same speech
+  // without the lecture board, so every consumer below reads each scene without its
+  // `wb_*` Actions (a board-free scene is the same object).
+  const scenes = stored.map((scene) => withoutLectureBoard(scene));
   if (!stage?.id || scenes.length === 0) {
     throw new NoScenesError('No scenes to export');
   }
@@ -177,6 +184,7 @@ export async function buildExportZip(
     stageName,
     missingCount: missing.length,
     errorCount,
+    lectureBoardRemoved: true,
   };
 }
 
