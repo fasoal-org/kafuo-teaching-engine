@@ -247,16 +247,33 @@ export class ActionEngine {
   private audioPlayer: AudioPlayer | null;
   private effectTimer: ReturnType<typeof setTimeout> | null = null;
   private widgetMessageCallback: WidgetMessageCallback | null = null;
+  /**
+   * The scene this playback engine plays (whiteboard plan §5.7 W2). The previous scene's
+   * engine keeps playing for a moment after a switch, until the new scene stops it: its
+   * lecture writes never land once another scene is current. Null for the chat engine.
+   */
+  private lectureSceneId: string | null;
 
   constructor(
     stageStore: StageStore,
     audioPlayer?: AudioPlayer | null,
     widgetMessageCallback?: WidgetMessageCallback | null,
+    lectureSceneId?: string | null,
   ) {
     this.stageStore = stageStore;
     this.stageAPI = createStageAPI(stageStore);
     this.audioPlayer = audioPlayer ?? null;
     this.widgetMessageCallback = widgetMessageCallback ?? null;
+    this.lectureSceneId = lectureSceneId ?? null;
+  }
+
+  private currentSceneId(): string | null {
+    return this.stageStore.getState()?.currentSceneId ?? null;
+  }
+
+  /** A lecture write of a scene that is no longer current (see `lectureSceneId`). */
+  private isStaleLectureScene(): boolean {
+    return this.lectureSceneId !== null && this.lectureSceneId !== this.currentSceneId();
   }
 
   /** Set callback for sending messages to widget iframe */
@@ -375,7 +392,7 @@ export class ActionEngine {
 
   private board(options: ActionExecutionOptions): BoardTarget | null {
     if (options.origin === 'lecture') {
-      const elements = lectureBoardElements();
+      const elements = this.isStaleLectureScene() ? null : lectureBoardElements();
       if (!elements) return null;
       return {
         elements,
@@ -552,7 +569,8 @@ export class ActionEngine {
   private async executeWbOpen(options: ActionExecutionOptions = {}): Promise<void> {
     if (options.origin === 'lecture') {
       // W2 (F-20): the lecture never creates or writes a Stage whiteboard.
-      openLectureBoard(this.stageStore.getState()?.currentSceneId ?? null);
+      if (this.isStaleLectureScene()) return;
+      openLectureBoard(this.lectureSceneId ?? this.currentSceneId());
     } else {
       // Ensure a whiteboard exists
       this.stageAPI.whiteboard.get();
@@ -989,8 +1007,9 @@ export class ActionEngine {
   }
 
   private async executeWbClose(options: ActionExecutionOptions = {}): Promise<void> {
-    if (options.origin === 'lecture') closeLectureBoard();
-    else useCanvasStore.getState().setWhiteboardOpen(false);
+    if (options.origin === 'lecture') {
+      if (!this.isStaleLectureScene()) closeLectureBoard();
+    } else useCanvasStore.getState().setWhiteboardOpen(false);
     if (options.silent) return;
     // Wait for close animation (500ms ease-out tween)
     await delay(WB_CLOSE_MS);

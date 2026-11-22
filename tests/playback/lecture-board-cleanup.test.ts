@@ -22,6 +22,7 @@ const tutor = vi.hoisted(() => ({
   elements: [] as unknown[],
   update: vi.fn(),
   get: vi.fn(),
+  pushSnapshot: vi.fn(),
 }));
 
 vi.mock('@/lib/api/stage-api', () => ({
@@ -40,7 +41,7 @@ vi.mock('@/lib/api/stage-api', () => ({
   }),
 }));
 vi.mock('@/lib/store/whiteboard-history', () => ({
-  useWhiteboardHistoryStore: { getState: () => ({ pushSnapshot: vi.fn() }) },
+  useWhiteboardHistoryStore: { getState: () => ({ pushSnapshot: tutor.pushSnapshot }) },
 }));
 vi.mock('@/lib/store/media-generation', () => ({
   isMediaPlaceholder: () => false,
@@ -72,6 +73,7 @@ describe('lecture board cleanup', () => {
     tutor.elements = [];
     tutor.update.mockClear();
     tutor.get.mockClear();
+    tutor.pushSnapshot.mockClear();
   });
   afterEach(() => vi.useRealTimers());
 
@@ -115,6 +117,7 @@ describe('lecture board cleanup', () => {
     await run(clear);
     expect(lectureTexts()).toEqual([expect.stringContaining('scene-b')]);
     expect(lectureBoard()?.clearing).toBe(false);
+    expect(tutor.pushSnapshot).not.toHaveBeenCalled(); // the tutor's history never holds it
   });
 
   it('fences a waiting clear on seek and on interrupt', async () => {
@@ -246,6 +249,27 @@ describe('lecture board cleanup', () => {
     await run(real.execute({ id: 'o', type: 'wb_open' } as Action, lecture));
     linear.stop();
     expect(lectureBoard()).toBeNull();
+  });
+
+  it('drops the previous scene’s lecture writes while it plays on after a switch', async () => {
+    const stage = { currentSceneId: 'scene-a' };
+    const engine = new ActionEngine(
+      { getState: () => stage } as unknown as StageStore,
+      null,
+      null,
+      'scene-a',
+    );
+    await run(engine.execute({ id: 'o', type: 'wb_open' } as Action, lecture));
+    await run(engine.execute(draw('a-1'), lecture));
+    expect(lectureBoard()?.sceneId).toBe('scene-a');
+
+    stage.currentSceneId = 'scene-b'; // the switch: scene entry ends the board first
+    endLectureBoard();
+    useCanvasStore.setState({ whiteboardOpen: true }); // a tutor board shown on the new slide
+    await run(engine.execute(draw('a-2'), lecture)); // the old engine has not stopped yet
+    await run(engine.execute({ id: 'c', type: 'wb_close' } as Action, lecture));
+    expect(lectureBoard()).toBeNull();
+    expect(useCanvasStore.getState().whiteboardOpen).toBe(true);
   });
 });
 

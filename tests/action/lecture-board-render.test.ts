@@ -10,6 +10,7 @@ import type { Action } from '@/lib/types/action';
  */
 const mocks = vi.hoisted(() => ({
   addElement: vi.fn(),
+  lectureAdd: vi.fn(),
   stageGet: vi.fn(() => ({ success: true, data: { id: 'wb-1', elements: [] } })),
   warn: vi.fn(),
   renderToString: vi.fn((latex: string) => {
@@ -38,7 +39,7 @@ vi.mock('@/lib/action/lecture-board', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/action/lecture-board')>()),
   isLectureBoardOpen: () => true,
   lectureBoardElements: () => [],
-  addLectureBoardElement: mocks.addElement,
+  addLectureBoardElement: mocks.lectureAdd,
 }));
 vi.mock('@/lib/store/whiteboard-history', () => ({
   useWhiteboardHistoryStore: { getState: () => ({ pushSnapshot: vi.fn() }) },
@@ -57,11 +58,12 @@ const engine = () => new ActionEngine({ getState: vi.fn() } as unknown as StageS
 
 /** The element this one Action added, or undefined when it was skipped. */
 async function draw(action: Record<string, unknown>, options: ActionExecutionOptions = {}) {
-  const before = mocks.addElement.mock.calls.length;
+  const sink = options.origin === 'lecture' ? mocks.lectureAdd : mocks.addElement;
+  const before = sink.mock.calls.length;
   const execution = engine().execute({ id: 'a-1', ...action } as unknown as Action, options);
   await vi.advanceTimersByTimeAsync(1000);
   await execution;
-  const calls = mocks.addElement.mock.calls;
+  const calls = sink.mock.calls;
   return calls.length > before ? (calls.at(-1)![0] as Record<string, unknown>) : undefined;
 }
 
@@ -86,6 +88,7 @@ describe('lecture-origin board rendering', () => {
   beforeEach(() => {
     vi.useFakeTimers();
     mocks.addElement.mockClear();
+    mocks.lectureAdd.mockClear();
     mocks.stageGet.mockClear();
     mocks.warn.mockClear();
     mocks.renderToString.mockClear();
@@ -109,6 +112,7 @@ describe('lecture-origin board rendering', () => {
     expect(mocks.renderToString).not.toHaveBeenCalled();
     expect((await draw(text('x', { fontSize: 40 }), LECTURE))?.content).toContain('18px');
     expect(mocks.stageGet).not.toHaveBeenCalled(); // F-20: no Stage whiteboard is touched
+    expect(mocks.addElement).not.toHaveBeenCalled();
   });
 
   test('skips text with a non-string content or a non-finite number, logging the code only', async () => {

@@ -778,6 +778,7 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
           useStageStore,
           audioPlayerRef.current,
           widgetSendMessage,
+          currentScene.id, // W2: its lecture board writes stop when another scene is current
         );
 
         // Create new PlaybackEngine
