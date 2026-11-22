@@ -37,8 +37,10 @@ import type { AudioPlayer } from '@/lib/utils/audio-player';
 import type { LegacySpeechAction } from '@/lib/types/action';
 import { ActionEngine } from '@/lib/action/engine';
 import {
+  closeLectureBoard,
   endLectureBoard,
   fenceLectureBoard,
+  isLectureBoardOpen,
   LECTURE_DRAW_STAGGER_MS,
   lectureBoardEpoch,
 } from '@/lib/action/lecture-board';
@@ -58,6 +60,9 @@ import {
 } from '@/lib/choreography';
 import {
   canJumpWithinReconstructablePrefix,
+  getSafeSpeechAtOrBeforeActionIndex,
+  isInsideLectureBoardPhase,
+  isLectureBoardCue,
   isWhiteboardPlaybackAction,
 } from '@/lib/playback/action-navigation';
 import { useCanvasStore } from '@/lib/store/canvas';
@@ -109,6 +114,9 @@ export class PlaybackEngine {
   private browserTTSPausedChunks: string[] = []; // remaining chunks saved on pause (for cancel+re-speak)
   private speechTimerRemaining: number = 0; // remaining ms (set on pause)
   private playbackGeneration: number = 0;
+  // Whiteboard plan §5.10 (W2, R3-09): a question ended inside a board phase; the next
+  // continue rebuilds the board from the safe line before it plays on.
+  private rebuildLectureBoardOnContinue = false;
 
   constructor(
     scenes: Scene[],
@@ -170,6 +178,7 @@ export class PlaybackEngine {
 
     this.sceneIndex = 0;
     this.actionIndex = 0;
+    this.rebuildLectureBoardOnContinue = false;
     this.invalidatePlaybackGeneration();
     this.setMode('playing');
     this.processNext();
@@ -180,6 +189,14 @@ export class PlaybackEngine {
     if (this.mode !== 'idle') {
       log.warn('Cannot continue: not idle, current mode:', this.mode);
       return;
+    }
+    if (this.rebuildLectureBoardOnContinue) {
+      this.rebuildLectureBoardOnContinue = false;
+      // §5.10 (R3-09): replay the prefix with a fresh owner, then play on from the line.
+      if (this.canJumpToAction(this.actionIndex)) {
+        void this.jumpToAction(this.actionIndex, { autoplay: true });
+        return;
+      }
     }
     this.invalidatePlaybackGeneration();
     this.setMode('playing');
@@ -200,6 +217,7 @@ export class PlaybackEngine {
 
     const autoplay = options.autoplay ?? this.mode === 'playing';
     const generation = this.invalidatePlaybackGeneration();
+    this.rebuildLectureBoardOnContinue = false; // a jump rebuilds the board itself
     this.cancelActivePlaybackWork();
     this.sceneIndex = 0;
     this.actionIndex = 0;
@@ -214,6 +232,8 @@ export class PlaybackEngine {
       const action = actions[i];
       if (isWhiteboardPlaybackAction(action)) {
         await this.actionEngine.execute(action, { silent: true, origin: 'lecture' });
+      } else {
+        this.closeLectureBoardAtCue(action); // R3-08: the same rule as linear play
       }
     }
 
@@ -354,6 +374,7 @@ export class PlaybackEngine {
     this.savedActionIndex = null;
     this.currentTopicState = null;
     this.currentTrigger = null;
+    this.rebuildLectureBoardOnContinue = false;
   }
 
   /**
@@ -550,6 +571,28 @@ export class PlaybackEngine {
     }
     this.savedSceneIndex = null;
     this.savedActionIndex = null;
+    this.prepareLectureBoardResume();
+  }
+
+  /**
+   * Whiteboard plan §5.10 (W2, R3-09). A question ended (or failed) inside a board phase:
+   * the lecture board was dropped with the question, so the cursor moves to the nearest
+   * jumpable speech at or before it, and the next continue rebuilds the board from that
+   * prefix. The engine stays idle and a failed question stays retryable, as before.
+   */
+  private prepareLectureBoardResume(): void {
+    this.rebuildLectureBoardOnContinue = false;
+    const actions = this.scenes[this.sceneIndex]?.actions ?? [];
+    if (!isInsideLectureBoardPhase(actions, this.actionIndex)) return;
+    const safe = getSafeSpeechAtOrBeforeActionIndex(actions, this.actionIndex);
+    if (safe === null) return;
+    this.actionIndex = safe;
+    this.rebuildLectureBoardOnContinue = true;
+  }
+
+  /** §5.4 step 4 (R3-08): a slide cue inside a board phase closes the lecture board. */
+  private closeLectureBoardAtCue(action: Action): void {
+    if (isLectureBoardCue(action) && isLectureBoardOpen()) closeLectureBoard();
   }
 
   /**
@@ -599,6 +642,7 @@ export class PlaybackEngine {
     this.callbacks.onProgress?.(this.getSnapshot());
 
     this.actionIndex++;
+    this.closeLectureBoardAtCue(action);
 
     switch (action.type) {
       case 'speech': {

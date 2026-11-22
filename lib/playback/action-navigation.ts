@@ -120,6 +120,47 @@ export function getPreviousSafeSpeechActionIndex(
   return target?.actionIndex ?? null;
 }
 
+/**
+ * A slide cue (spotlight, laser, video, discussion, widget) that ends a lecture board
+ * phase: the board closes so the slide it points at shows (whiteboard plan §5.4 step 4,
+ * R3-08). Generated lists close the phase before any cue; edited or legacy lists may not.
+ */
+export function isLectureBoardCue(action: Action): boolean {
+  return action.type !== 'speech' && !isWhiteboardPlaybackAction(action);
+}
+
+/**
+ * Whether a lecture board phase holds the board just before `actionIndex`, by the same
+ * rule linear play and prefix replay use: `wb_open` and any other board verb open it,
+ * `wb_close` and a slide cue close it.
+ */
+export function isInsideLectureBoardPhase(
+  actions: readonly Action[],
+  actionIndex: number,
+): boolean {
+  let open = false;
+  for (let i = 0; i < Math.min(actionIndex, actions.length); i++) {
+    const action = actions[i];
+    if (action.type === 'wb_close' || isLectureBoardCue(action)) open = false;
+    else if (isWhiteboardPlaybackAction(action)) open = true;
+  }
+  return open;
+}
+
+/**
+ * The jumpable speech at or before `actionIndex` (§5.10, R3-09): a question asked inside
+ * a phase resumes there, so its prefix rebuilds the board as it was.
+ */
+export function getSafeSpeechAtOrBeforeActionIndex(
+  actions: readonly Action[],
+  actionIndex: number,
+): number | null {
+  const target = [...buildActionNavigationTargets(actions)]
+    .reverse()
+    .find((candidate) => candidate.canJump && candidate.actionIndex <= actionIndex);
+  return target?.actionIndex ?? null;
+}
+
 export function getNextSafeSpeechActionIndex(
   actions: readonly Action[],
   currentActionIndex: number | null | undefined,
