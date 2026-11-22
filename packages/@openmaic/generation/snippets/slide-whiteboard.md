@@ -22,6 +22,12 @@ The board is 1000 wide and 562 high. Keep every drawing inside x 20–980 and y 
 
 A line graph is two axes, the points, rise-and-run arrows, the joined line and short labels.
 
+### Layout
+
+- Write text and formula lines in the left half (x 40–480), one under another, each at least 80 below the one before (y 40, 120, 200, …).
+- Draw a graph in the right half (x 520–960). Use 40–60 for one unit, so the rise and the run are long enough to see, and draw them as arrows (`"points": ["", "arrow"]`).
+- Put a label beside its point or its line, never on an axis or across the line.
+
 ### What the board shows
 
 - On a worked-example slide the board writes the same steps the slide shows, one at a time. Never a different method or new numbers.
@@ -37,7 +43,11 @@ Every `text` must make full sense with the board removed. Never say "the board",
   { "type": "action", "name": "spotlight", "params": { "elementId": "text_rule" } },
   { "type": "text", "content": "Let's work this example one step at a time." },
   { "type": "action", "name": "wb_draw_latex", "params": { "latex": "x = 0", "x": 60, "y": 40 } },
-  { "type": "action", "name": "wb_draw_latex", "params": { "latex": "y = 3(0) + 8 = 8", "x": 60, "y": 100 } },
+  {
+    "type": "action",
+    "name": "wb_draw_latex",
+    "params": { "latex": "y = 3(0) + 8 = 8", "x": 60, "y": 100 }
+  },
   { "type": "text", "content": "When x is zero, y is three times zero plus eight, which is eight." }
 ]
 ```

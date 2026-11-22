@@ -233,6 +233,39 @@ function projectDrawing(action: Action): Fields | null {
 }
 
 /**
+ * Owner, 22 Nov 2026 (formulas written one under another touched on the board): a text or
+ * formula line that overlaps an earlier one in the same column starts at least `LINE_GAP`
+ * below it. Lines side by side, lines and circles are never moved.
+ */
+const LINE_GAP = 80;
+function spaceStackedLines(
+  order: readonly number[],
+  fieldsAt: (index: number) => Fields | undefined,
+) {
+  const placed: Fields[] = [];
+  for (const index of order) {
+    const line = fieldsAt(index);
+    if (!line || (line.content === undefined && line.latex === undefined)) continue;
+    for (let moved = true, guard = 0; moved && guard < placed.length + 1; guard++) {
+      moved = false;
+      for (const above of placed) {
+        const sideBySide =
+          (line.x as number) >= (above.x as number) + (above.width as number) ||
+          (above.x as number) >= (line.x as number) + (line.width as number);
+        const lineY = line.y as number;
+        const aboveY = above.y as number;
+        if (!sideBySide && lineY >= aboveY - LINE_GAP / 2 && lineY < aboveY + LINE_GAP) {
+          line.y = aboveY + LINE_GAP;
+          moved = true;
+        }
+      }
+    }
+    line.y = Math.min(line.y as number, SAFE.bottom - (line.height as number));
+    placed.push(line);
+  }
+}
+
+/**
  * §5.4 step 9: 0 or 1 phase; `open < (drawing | speech)… < clear < close` with nothing
  * else inside; every `wb_*` inside that interval; at most 6 steps and 12 drawings; no
  * phase after a `play_video`; board ids unique across the scene. Returns issue codes.
@@ -338,6 +371,10 @@ export function normalizeLectureBoard(
   const keptSet = new Set(kept);
   steps.filter((step) => !keptSet.has(step)).forEach(drop);
   kept.forEach((step) => step.drawings.forEach((index) => removed.delete(index)));
+  spaceStackedLines(
+    kept.flatMap((step) => step.drawings),
+    (index) => rebuilt.get(index),
+  );
 
   // Step 8: open before the first drawing; clear, close after the last step's last speech.
   const first = kept[0]?.drawings[0];

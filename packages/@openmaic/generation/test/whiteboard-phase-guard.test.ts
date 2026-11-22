@@ -56,6 +56,21 @@ describe('normalizeLectureBoard', () => {
     expect(out[3]).toMatchObject({ content: 'ص = 3س + 8', width: 400, height: 100, fontSize: 24 });
   });
 
+  it('moves a line written under another one at least 80 lower, never a line beside it', () => {
+    const at = (y: number, x = 60): Action =>
+      ({ id: `model_${++n}`, type: 'wb_draw_latex', latex: 'y = mx + b', x, y }) as Action;
+    const out = eligible([
+      speech('intro'),
+      ...step(at(110), at(170), at(230)),
+      ...step(at(170, 600)),
+    ]);
+    const ys = board(out)
+      .filter((action) => action.type === 'wb_draw_latex')
+      .map((action) => (action as unknown as { y: number }).y);
+    expect(ys).toEqual([110, 190, 270, 170]);
+    expect(checkLectureBoardPhase(out)).toEqual([]);
+  });
+
   it('replaces model controls, keeps speech after a mid-list wb_close and closes after the last step', () => {
     const unowned = speech('after a model close');
     const input = [
