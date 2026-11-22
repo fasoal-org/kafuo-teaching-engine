@@ -7,6 +7,9 @@ import {
   openLectureBoard,
   setLectureBoardMinimized,
 } from '@/lib/action/lecture-board';
+import { ActionEngine } from '@/lib/action/engine';
+import { useStageStore } from '@/lib/store/stage';
+import type { Action } from '@/lib/types/action';
 import { useCanvasStore } from '@/lib/store/canvas';
 import {
   resolveShownBoard,
@@ -114,5 +117,30 @@ describe('the shown board', () => {
     expect(useCanvasStore.getState().lectureBoard?.whiteboard.elements).toHaveLength(1);
     openLectureBoard('scene-2');
     expect(useCanvasStore.getState().lectureBoard?.whiteboard.elements).toHaveLength(0);
+  });
+
+  it('draws and shows the lecture board with the real stage store of the playing scene', async () => {
+    useStageStore.setState({ currentSceneId: 'scene-1' });
+    const engine = new ActionEngine(useStageStore, null, null, 'scene-1');
+    await engine.execute({ id: 'o', type: 'wb_open' } as Action, {
+      origin: 'lecture',
+      silent: true,
+    });
+    await engine.execute(
+      {
+        id: 'd',
+        type: 'wb_draw_text',
+        elementId: 'd1',
+        content: 'y = mx + b',
+        x: 60,
+        y: 40,
+      } as Action,
+      { origin: 'lecture', silent: true },
+    );
+    const shown = resolveShownBoard(
+      inputs({ currentSceneId: useStageStore.getState().currentSceneId }),
+    );
+    expect(shown).toMatchObject({ source: 'lecture', visible: true });
+    expect(shown.whiteboard?.elements.map((el) => el.id)).toEqual(['d1']);
   });
 });
