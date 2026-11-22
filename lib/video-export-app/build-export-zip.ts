@@ -17,7 +17,7 @@
 import { compileVideoTimeline, emitHyperframes, toSrt, toVtt } from '@/lib/video-export';
 import { useStageStore } from '@/lib/store';
 import type { Locale } from '@/lib/i18n';
-import { withoutLectureBoard } from '@/lib/server/teaching-package/lecture-board-delivery';
+import { withoutLectureBoard } from '@/lib/whiteboard/lecture-board-delivery';
 import { resolveExportStageName } from './resolve-stage-name';
 import { createVideoTimelineDeps } from './timeline-deps';
 import { collectVideoAssets } from './collect';

@@ -161,8 +161,9 @@ export function parseActionsAndReportsFromStructuredOutput(
           jsonStr,
           Allow.ARR | Allow.OBJ | Allow.STR | Allow.NUM | Allow.BOOL | Allow.NULL,
         );
-      } catch (e) {
-        log.warn('Failed to parse JSON array:', (e as Error).message);
+      } catch {
+        // §5.11: the JSON error message can quote the model's text, so only a code is logged.
+        log.warn('ACTION_JSON_UNPARSEABLE');
         return { actions: [], scientificIssueReports: [] };
       }
     }
