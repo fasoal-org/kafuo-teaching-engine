@@ -13,9 +13,10 @@ On this slide you may work the example step by step on a whiteboard while you sp
 
 The board is 1000 wide and 562 high. Keep every drawing inside x 20–980 and y 20–542.
 
-- `wb_draw_text` — one plain line: `{ "content": "ص = 3س + 8", "x": 60, "y": 40, "fontSize": 24 }`. At most 120 characters. No HTML, no entities, no `$`, no backslash, no TeX. Write an equation with Arabic letters as a text line (`ص = 3س + 8`, a square as `²`).
+- **Use the book's own notation.** When the book writes a formula with Latin letters (`y = mx + b`, `y - y_1 = m(x - x_1)`), draw every equation with `wb_draw_latex` in those same letters. Never turn a Latin letter into an Arabic one: no ص، س، م، ب for y, x, m, b, on the board or in the `text`. Write an equation as a text line only when the book itself prints it with Arabic letters.
+- `wb_draw_text` — one plain line of words, numbers and short labels: `{ "content": "نقطة المقطع: (0، 8)", "x": 60, "y": 40, "fontSize": 24 }`. At most 120 characters. No HTML, no entities, no `$`, no backslash, no TeX.
 - `wb_draw_latex` — a formula with no Arabic letters: `{ "latex": "y = \\frac{3}{4}x + 2", "x": 60, "y": 120 }`. Use only digits, Latin letters, `+ - = < > , . /`, `( )`, `[ ]`, `{ }`, one `_` and one `^` per symbol (`x^{10}`, never `x^2^3`), `\\frac{a}{b}`, `\\sqrt{a}`, `\\mathrm{cm}` and `\\times \\div \\cdot \\pm \\le \\ge \\ne \\approx \\rightarrow \\% \\circ \\pi`. Nothing else (no `\\text`, `\\left`, `&`, `$`). Double every backslash in the JSON.
-- `wb_draw_table` — a small table of values, 2–6 rows of 1–4 short cells, the first row the header, columns in logical order as on slides: `{ "data": [["س", "ص"], ["0", "8"], ["1", "11"]], "x": 60, "y": 200, "width": 300, "height": 120 }`.
+- `wb_draw_table` — a small table of values, 2–6 rows of 1–4 short cells, the first row the header, columns in logical order as on slides: `{ "data": [["x", "y"], ["0", "8"], ["1", "11"]], "x": 60, "y": 200, "width": 300, "height": 120 }`.
 - `wb_draw_line` — an axis, an arrow or a joined line: `{ "startX": 100, "startY": 480, "endX": 500, "endY": 480, "points": ["", "arrow"] }`.
 - `wb_draw_shape` with `"shape": "circle"` only, as a point marker 8–24 wide (width equal to height): `{ "shape": "circle", "x": 196, "y": 396, "width": 10, "height": 10, "fillColor": "#1f6feb" }`.
 
@@ -35,8 +36,8 @@ Every `text` must make full sense with the board removed. Never say "the board",
 [
   { "type": "action", "name": "spotlight", "params": { "elementId": "text_rule" } },
   { "type": "text", "content": "Let's work this example one step at a time." },
-  { "type": "action", "name": "wb_draw_text", "params": { "content": "x = 0", "x": 60, "y": 40 } },
-  { "type": "action", "name": "wb_draw_text", "params": { "content": "y = 3(0) + 8 = 8", "x": 60, "y": 100 } },
+  { "type": "action", "name": "wb_draw_latex", "params": { "latex": "x = 0", "x": 60, "y": 40 } },
+  { "type": "action", "name": "wb_draw_latex", "params": { "latex": "y = 3(0) + 8 = 8", "x": 60, "y": 100 } },
   { "type": "text", "content": "When x is zero, y is three times zero plus eight, which is eight." }
 ]
 ```
