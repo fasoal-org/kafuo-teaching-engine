@@ -130,21 +130,21 @@ export function isLectureBoardCue(action: Action): boolean {
 }
 
 /**
- * Whether a lecture board phase holds the board just before `actionIndex`, by the same
- * rule linear play and prefix replay use: `wb_open` and any other board verb open it,
- * `wb_close` and a slide cue close it.
+ * Whether the lecture board holds drawings just before `actionIndex` (drawn since the
+ * last `wb_clear`), open or closed by a `wb_close` or a slide cue: a resume there must
+ * rebuild them, since a later drawing reopens the board with them on it.
  */
-export function isInsideLectureBoardPhase(
+export function hasLectureBoardDrawingsBefore(
   actions: readonly Action[],
   actionIndex: number,
 ): boolean {
-  let open = false;
+  let drawn = false;
   for (let i = 0; i < Math.min(actionIndex, actions.length); i++) {
-    const action = actions[i];
-    if (action.type === 'wb_close' || isLectureBoardCue(action)) open = false;
-    else if (isWhiteboardPlaybackAction(action)) open = true;
+    const type = actions[i].type;
+    if (type === 'wb_clear') drawn = false;
+    else if (type.startsWith('wb_draw_')) drawn = true;
   }
-  return open;
+  return drawn;
 }
 
 /**

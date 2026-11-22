@@ -5,7 +5,7 @@ import { ActionEngine } from '@/lib/action/engine';
 import { endLectureBoard } from '@/lib/action/lecture-board';
 import {
   getSafeSpeechAtOrBeforeActionIndex,
-  isInsideLectureBoardPhase,
+  hasLectureBoardDrawingsBefore,
 } from '@/lib/playback/action-navigation';
 import { PlaybackEngine } from '@/lib/playback/engine';
 import { useCanvasStore } from '@/lib/store/canvas';
@@ -14,10 +14,11 @@ import type { Scene } from '@/lib/types/stage';
 import type { AudioPlayer } from '@/lib/utils/audio-player';
 
 /**
- * Lecture whiteboard plan rev 4 W2. §5.10 (R3-09): a question asked inside a board phase,
- * also during its clear, resumes at a safe line with the board rebuilt; a failed question
- * stays idle and retryable. §5.4 (R3-08): a slide cue inside a phase closes the board in
- * linear play and in prefix replay alike.
+ * Lecture whiteboard plan rev 4 W2. §5.10 (R3-09): a question asked while lecture drawings
+ * are on the board, also during the clear, resumes at a safe line with the board rebuilt,
+ * never back past a video; a failed question stays idle and retryable. §5.4 (R3-08): a
+ * slide cue inside a phase closes the board in linear play and in prefix replay alike, and
+ * a step's drawings that had not landed when its speech ended land before the next Action.
  */
 vi.mock('@/lib/api/stage-api', () => ({
   createStageAPI: () => ({
@@ -40,6 +41,7 @@ const speech = (id: string): Action => ({ id, type: 'speech', text: `line ${id}`
 const draw = (id: string): Action =>
   ({ id, type: 'wb_draw_text', elementId: id, content: id, x: 60, y: 40 }) as Action;
 const verb = (id: string, type: string): Action => ({ id, type }) as Action;
+const spotlight = { id: 'sp', type: 'spotlight', elementId: 'el-1' } as Action;
 
 // intro, open, [d1 s1], [d2 s2], clear, close, outro
 const PHASE: Action[] = [
@@ -56,6 +58,7 @@ const PHASE: Action[] = [
 
 const lectureBoard = () => useCanvasStore.getState().lectureBoard;
 const drawnIds = () => (lectureBoard()?.whiteboard.elements ?? []).map((el) => el.id);
+const boardState = () => ({ open: lectureBoard()?.open ?? false, drawn: drawnIds() });
 
 function harness(actions: Action[]) {
   let ended: (() => void) | null = null;
@@ -78,15 +81,18 @@ function harness(actions: Action[]) {
     content: { type: 'slide', canvas: {} },
     actions,
   } as unknown as Scene;
-  const actionEngine = new ActionEngine({ getState: vi.fn() } as unknown as StageStore, audio);
+  const stage = { getState: () => ({ stage: null, scenes: [], currentSceneId: null }) };
+  const actionEngine = new ActionEngine(stage as unknown as StageStore, audio);
   const engine = new PlaybackEngine([scene], actionEngine, audio, {
     onSpeechStart: (text) => spoken.push(text),
   });
-  const endSpeech = async () => {
+  /** End the playing speech; `ms` covers a lecture open (500 ms) or a clear animation. */
+  const endSpeech = async (ms = 600) => {
     ended?.();
-    await vi.advanceTimersByTimeAsync(600); // a lecture open waits 500 ms
+    await vi.advanceTimersByTimeAsync(ms);
   };
-  return { engine, spoken, endSpeech };
+  const times = (line: string) => spoken.filter((text) => text === `line ${line}`).length;
+  return { engine, spoken, endSpeech, times };
 }
 
 describe('lecture board resume and cues', () => {
@@ -97,21 +103,21 @@ describe('lecture board resume and cues', () => {
   });
   afterEach(() => vi.useRealTimers());
 
-  it('maps a cursor inside a phase to the safe speech at or before it', () => {
-    expect(isInsideLectureBoardPhase(PHASE, 3)).toBe(true); // s1
-    expect(isInsideLectureBoardPhase(PHASE, 1)).toBe(false); // the open itself
-    expect(isInsideLectureBoardPhase(PHASE, 8)).toBe(false); // after the close
+  it('maps a cursor with drawings on the board to the safe speech at or before it', () => {
+    expect(hasLectureBoardDrawingsBefore(PHASE, 3)).toBe(true); // s1
+    expect(hasLectureBoardDrawingsBefore(PHASE, 6)).toBe(true); // the clear
+    expect(hasLectureBoardDrawingsBefore(PHASE, 2)).toBe(false); // d1: nothing drawn yet
+    expect(hasLectureBoardDrawingsBefore(PHASE, 7)).toBe(false); // the close, after the clear
     expect(getSafeSpeechAtOrBeforeActionIndex(PHASE, 3)).toBe(3);
     expect(getSafeSpeechAtOrBeforeActionIndex(PHASE, 6)).toBe(5); // the clear → s2
-    expect(getSafeSpeechAtOrBeforeActionIndex(PHASE, 2)).toBe(0); // d1 → the intro
   });
 
   it('resumes a question asked during a step at its line with the board rebuilt', async () => {
-    const { engine, spoken, endSpeech } = harness(PHASE);
+    const { engine, endSpeech, times } = harness(PHASE);
     engine.start();
     await vi.advanceTimersByTimeAsync(0);
     await endSpeech(); // s0 → open → d1 with s1
-    expect(spoken.at(-1)).toBe('line s1');
+    expect(times('s1')).toBe(1);
     expect(drawnIds()).toEqual(['d1']);
 
     engine.handleUserInterrupt('why?');
@@ -122,34 +128,32 @@ describe('lecture board resume and cues', () => {
     engine.continuePlayback();
     await vi.advanceTimersByTimeAsync(0);
     expect(engine.getMode()).toBe('playing');
-    expect(drawnIds()).toEqual(['d1']);
-    expect(lectureBoard()?.open).toBe(true);
-    expect(spoken.at(-1)).toBe('line s1'); // the interrupted line plays again
+    expect(boardState()).toEqual({ open: true, drawn: ['d1'] });
+    expect(times('s1')).toBe(2); // the interrupted line plays again
   });
 
   it('resumes a question asked during the clear at the last step with every drawing back', async () => {
-    const { engine, spoken, endSpeech } = harness(PHASE);
+    const { engine, endSpeech, times } = harness(PHASE);
     engine.start();
     await vi.advanceTimersByTimeAsync(0);
     await endSpeech(); // → s1
     await endSpeech(); // → d2 with s2
     expect(drawnIds()).toEqual(['d1', 'd2']);
-    ended(engine);
-    await vi.advanceTimersByTimeAsync(10); // s2 ended: the clear now animates
+    await endSpeech(10); // s2 ended: the clear now animates
     expect(lectureBoard()?.clearing).toBe(true);
 
     engine.handleUserInterrupt('wait');
     engine.handleEndDiscussion();
     engine.continuePlayback();
     await vi.advanceTimersByTimeAsync(0);
-    expect(spoken.at(-1)).toBe('line s2');
+    expect(times('s2')).toBe(2);
     expect(drawnIds()).toEqual(['d1', 'd2']);
     await vi.advanceTimersByTimeAsync(3000); // the old clear's wait ends, fenced
     expect(drawnIds()).toEqual(['d1', 'd2']);
   });
 
   it('keeps a failed question idle and retryable, and still rebuilds on continue', async () => {
-    const { engine, spoken, endSpeech } = harness(PHASE);
+    const { engine, endSpeech, times } = harness(PHASE);
     engine.start();
     await vi.advanceTimersByTimeAsync(0);
     await endSpeech();
@@ -160,7 +164,56 @@ describe('lecture board resume and cues', () => {
     engine.continuePlayback();
     await vi.advanceTimersByTimeAsync(0);
     expect(drawnIds()).toEqual(['d1']);
-    expect(spoken.at(-1)).toBe('line s1');
+    expect(times('s1')).toBe(2);
+  });
+
+  it('resumes in place, never back past a video, when the prefix cannot be replayed', async () => {
+    const list: Action[] = [
+      speech('s0'),
+      { id: 'v', type: 'play_video', elementId: 'vid' } as Action,
+      speech('s1'),
+      verb('o', 'wb_open'),
+      draw('d1'),
+      speech('s2'),
+    ];
+    expect(getSafeSpeechAtOrBeforeActionIndex(list, 5)).toBe(0); // only the intro is jumpable
+    const { engine, endSpeech, times } = harness(list);
+    engine.start();
+    await vi.advanceTimersByTimeAsync(0);
+    await endSpeech(); // → the video plays
+    useCanvasStore.getState().pauseVideo(); // it ends
+    await vi.advanceTimersByTimeAsync(0); // → s1
+    await endSpeech(); // → open → d1 with s2
+    expect(times('s2')).toBe(1);
+    engine.handleUserInterrupt('why?');
+    engine.handleEndDiscussion();
+    engine.continuePlayback();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(times('s0')).toBe(1); // never replayed from the start
+    expect(times('s2')).toBe(2);
+  });
+
+  it('rebuilds drawings a cue had closed, so the next drawing reopens with them', async () => {
+    const list: Action[] = [
+      verb('o', 'wb_open'),
+      draw('d1'),
+      speech('s1'),
+      spotlight,
+      speech('s2'),
+      draw('d2'),
+      speech('s3'),
+    ];
+    const { engine, endSpeech } = harness(list);
+    engine.start();
+    await vi.advanceTimersByTimeAsync(600);
+    await endSpeech(); // → spotlight → s2, board closed with d1
+    engine.handleUserInterrupt('why?');
+    engine.handleEndDiscussion();
+    engine.continuePlayback();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(boardState()).toEqual({ open: false, drawn: ['d1'] });
+    await endSpeech(); // → d2 with s3
+    expect(boardState()).toEqual({ open: true, drawn: ['d1', 'd2'] });
   });
 
   it('closes the board at a slide cue the same way in linear play and after a seek', async () => {
@@ -168,7 +221,7 @@ describe('lecture board resume and cues', () => {
       verb('o', 'wb_open'),
       draw('d1'),
       speech('s1'),
-      { id: 'sp', type: 'spotlight', elementId: 'el-1' } as Action,
+      spotlight,
       speech('s2'),
       draw('d2'),
       speech('s3'),
@@ -177,27 +230,48 @@ describe('lecture board resume and cues', () => {
     linear.engine.start();
     await vi.advanceTimersByTimeAsync(600); // open → d1 with s1
     await linear.endSpeech(); // → spotlight → s2
-    expect(linear.spoken.at(-1)).toBe('line s2');
-    const atS2 = { open: lectureBoard()?.open, drawn: drawnIds() };
+    const atS2 = boardState();
     expect(atS2).toEqual({ open: false, drawn: ['d1'] }); // the slide shows for the cue
+    await linear.endSpeech(); // → d2 with s3: the next drawing reopens the board
+    const atS3 = boardState();
+    expect(atS3).toEqual({ open: true, drawn: ['d1', 'd2'] });
+    linear.engine.stop();
 
-    endLectureBoard();
     const sought = harness(legacy);
     expect(await sought.engine.jumpToAction(4, { autoplay: false })).toBe(true);
-    expect({ open: lectureBoard()?.open, drawn: drawnIds() }).toEqual(atS2);
+    expect(boardState()).toEqual(atS2);
+    expect(await sought.engine.jumpToAction(6, { autoplay: false })).toBe(true);
+    expect(boardState()).toEqual(atS3);
+  });
 
-    await linear.endSpeech(); // → d2 with s3: the next drawing reopens the board
-    expect({ open: lectureBoard()?.open, drawn: drawnIds() }).toEqual({
-      open: true,
-      drawn: ['d1', 'd2'],
-    });
+  it('leaves a lesson without a board alone at a cue', async () => {
+    const { engine, endSpeech, times } = harness([speech('s1'), spotlight, speech('s2')]);
+    engine.start();
+    await vi.advanceTimersByTimeAsync(0);
+    await endSpeech();
+    expect(times('s2')).toBe(1);
+    expect(lectureBoard()).toBeNull();
+  });
+
+  it('draws a step’s late drawings when its speech ends, before the clear and close', async () => {
+    const list: Action[] = [
+      verb('o', 'wb_open'),
+      draw('d1'),
+      draw('d2'),
+      draw('d3'),
+      speech('s1'), // shorter than its drawings: d2 and d3 have not landed when it ends
+      verb('c', 'wb_clear'),
+      verb('x', 'wb_close'),
+      speech('s2'),
+    ];
+    const { engine, endSpeech, times } = harness(list);
+    engine.start();
+    await vi.advanceTimersByTimeAsync(600); // open → d1 with s1
+    expect(drawnIds()).toEqual(['d1']);
+    await endSpeech(5000); // s1 ends at once: d2, d3 land, then the clear and the close
+    expect(times('s2')).toBe(1);
+    expect(boardState()).toEqual({ open: false, drawn: [] });
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(boardState()).toEqual({ open: false, drawn: [] }); // no drawing reopens it
   });
 });
-
-/** End the current speech of an engine whose audio mock holds the last onEnded. */
-function ended(engine: PlaybackEngine) {
-  const audio = (
-    engine as unknown as { audioPlayer: { onEnded: { mock: { calls: unknown[][] } } } }
-  ).audioPlayer;
-  (audio.onEnded.mock.calls.at(-1)?.[0] as (() => void) | undefined)?.();
-}

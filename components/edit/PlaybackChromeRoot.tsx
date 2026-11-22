@@ -911,8 +911,9 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
             const { autoPlayLecture } = useSettingsStore.getState();
             if (autoPlayLecture) {
               setTimeout(() => {
-                // W2: a switch or teardown during the pause owns the next move, not this engine.
-                if (engineRef.current !== engine) return;
+                // W2: a switch during the pause owns the next move (an edit of the same slide
+                // rebuilds the engine and still advances).
+                if (useStageStore.getState().currentSceneId !== currentScene.id) return;
                 const stageState = useStageStore.getState();
                 if (!useSettingsStore.getState().autoPlayLecture) return;
                 const allScenes = stageState.scenes;

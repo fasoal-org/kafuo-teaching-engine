@@ -24,6 +24,7 @@ const mocks = vi.hoisted(() => ({
   endSession: vi.fn(),
   engines: [] as unknown[],
   started: [] as unknown[],
+  stopped: [] as unknown[],
 }));
 
 const textElement = {
@@ -287,7 +288,9 @@ vi.mock('@/lib/playback', () => ({
       mocks.engines.push(this);
       options.onModeChange?.(mocks.engineMode);
     }
-    stop() {}
+    stop() {
+      mocks.stopped.push(this);
+    }
     getMode() {
       return mocks.engineMode;
     }
@@ -393,6 +396,7 @@ describe('PlaybackChromeRoot element-reference ownership', () => {
     mocks.endSession.mockResolvedValue(undefined);
     mocks.engines = [];
     mocks.started = [];
+    mocks.stopped = [];
     stageState.scenes = [scene, secondScene];
     stageState.currentSceneId = scene.id;
     stageState.setCurrentSceneId.mockClear();
@@ -885,6 +889,41 @@ describe('PlaybackChromeRoot element-reference ownership', () => {
       });
       expect(mocks.started).not.toContain(first);
       expect(mocks.endSession).toHaveBeenCalledWith('lecture-3');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('stops the engine it drops on a slide with nothing to play', async () => {
+    vi.useFakeTimers();
+    const quiz = { ...secondScene, id: 'scene-quiz', type: 'quiz' };
+    stageState.scenes = [scene, quiz as typeof scene];
+    try {
+      await renderOwner();
+      const first = mocks.engines.at(-1);
+      stageState.setCurrentSceneId(quiz.id);
+      await rerenderOwner();
+      await settle();
+      expect(mocks.stopped).toContain(first);
+      expect(mocks.engines.at(-1)).toBe(first); // no engine for the quiz
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('still auto-advances after an edit rebuilt the same slide’s engine in the pause', async () => {
+    vi.useFakeTimers();
+    settingsState.autoPlayLecture = true;
+    try {
+      await renderOwner();
+      act(() => mocks.engineOptions?.onComplete?.());
+      stageState.scenes = [{ ...scene, title: 'Renamed' }, secondScene]; // the same slide, edited
+      await rerenderOwner();
+      await settle();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1500);
+      });
+      expect(stageState.setCurrentSceneId).toHaveBeenCalledWith(secondScene.id);
     } finally {
       vi.useRealTimers();
     }

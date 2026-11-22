@@ -61,7 +61,7 @@ import {
 import {
   canJumpWithinReconstructablePrefix,
   getSafeSpeechAtOrBeforeActionIndex,
-  isInsideLectureBoardPhase,
+  hasLectureBoardDrawingsBefore,
   isLectureBoardCue,
   isWhiteboardPlaybackAction,
 } from '@/lib/playback/action-navigation';
@@ -117,6 +117,13 @@ export class PlaybackEngine {
   // Whiteboard plan §5.10 (W2, R3-09): a question ended inside a board phase; the next
   // continue rebuilds the board from the safe line before it plays on.
   private rebuildLectureBoardOnContinue = false;
+  // Drawings of the step whose speech is playing that have not landed yet (owner, 22 Nov).
+  private pendingDrawings: {
+    speechIndex: number;
+    fence: number;
+    drawings: Action[];
+    timers: ReturnType<typeof setTimeout>[];
+  } | null = null;
 
   constructor(
     scenes: Scene[],
@@ -575,17 +582,20 @@ export class PlaybackEngine {
   }
 
   /**
-   * Whiteboard plan §5.10 (W2, R3-09). A question ended (or failed) inside a board phase:
-   * the lecture board was dropped with the question, so the cursor moves to the nearest
-   * jumpable speech at or before it, and the next continue rebuilds the board from that
-   * prefix. The engine stays idle and a failed question stays retryable, as before.
+   * Whiteboard plan §5.10 (W2, R3-09). A question ended (or failed) while lecture drawings
+   * were on the board (open, or closed by a cue): the board was dropped with the question,
+   * so the cursor moves to the nearest jumpable speech at or before it, and the next
+   * continue rebuilds the board from that prefix. The engine stays idle and a failed
+   * question stays retryable, as before.
    */
   private prepareLectureBoardResume(): void {
     this.rebuildLectureBoardOnContinue = false;
     const actions = this.scenes[this.sceneIndex]?.actions ?? [];
-    if (!isInsideLectureBoardPhase(actions, this.actionIndex)) return;
-    const safe = getSafeSpeechAtOrBeforeActionIndex(actions, this.actionIndex);
-    if (safe === null) return;
+    const cursor = this.actionIndex;
+    if (!hasLectureBoardDrawingsBefore(actions, cursor)) return;
+    const safe = getSafeSpeechAtOrBeforeActionIndex(actions, cursor);
+    // Never back past a video, widget or discussion: resume in place there, as before.
+    if (safe === null || !canJumpWithinReconstructablePrefix(actions, cursor, safe)) return;
     this.actionIndex = safe;
     this.rebuildLectureBoardOnContinue = true;
   }
@@ -614,6 +624,7 @@ export class PlaybackEngine {
    */
   private async processNext(generation: number = this.playbackGeneration): Promise<void> {
     if (this.mode !== 'playing' || !this.isCurrentGeneration(generation)) return;
+    this.flushPendingDrawings();
 
     // Check for scene boundary (fire scene change callback at start of each new scene)
     if (this.actionIndex === 0 && this.sceneIndex < this.scenes.length) {
@@ -825,26 +836,53 @@ export class PlaybackEngine {
    * generation or a fenced board) drops the drawings not yet drawn. Returns false, and
    * changes nothing, when no speech follows the run.
    */
+  private drawLecture(drawing: Action): void {
+    void this.actionEngine.execute(drawing, { origin: 'lecture', silent: true });
+  }
+
+  /**
+   * W2 review: a step whose speech ends before all its drawings landed draws the rest at
+   * once, before the next Action runs. A late drawing therefore never reopens the board
+   * after its clear, close or a slide cue, and linear play keeps every drawing a prefix
+   * replay has. A seek, interrupt, scene switch or stop (a new fence) drops them instead.
+   */
+  private flushPendingDrawings(): void {
+    const pending = this.pendingDrawings;
+    if (!pending || this.actionIndex <= pending.speechIndex) return;
+    this.pendingDrawings = null;
+    pending.timers.forEach(clearTimeout);
+    if (pending.fence !== lectureBoardEpoch()) return;
+    pending.drawings.splice(0).forEach((drawing) => this.drawLecture(drawing));
+  }
+
   private drawWhileSpeaking(first: Action, generation: number): boolean {
     const actions = this.scenes[this.sceneIndex]?.actions ?? [];
     let end = this.actionIndex; // the cursor is already past `first`
     while (end < actions.length && LECTURE_DRAWINGS.has(actions[end].type)) end++;
     if (actions[end]?.type !== 'speech') return false;
 
-    const rest = actions.slice(this.actionIndex, end);
-    this.actionIndex = end;
-    const fence = lectureBoardEpoch();
-    const draw = (drawing: Action) => {
-      void this.actionEngine.execute(drawing, { origin: 'lecture', silent: true });
+    const pending = {
+      speechIndex: end,
+      fence: lectureBoardEpoch(),
+      drawings: actions.slice(this.actionIndex, end),
+      timers: [] as ReturnType<typeof setTimeout>[],
     };
-    draw(first);
-    rest.forEach((drawing, i) => {
-      setTimeout(
-        () => {
-          if (!this.isCurrentGeneration(generation) || fence !== lectureBoardEpoch()) return;
-          draw(drawing);
-        },
-        (i + 1) * LECTURE_DRAW_STAGGER_MS,
+    this.actionIndex = end;
+    this.pendingDrawings = pending;
+    this.drawLecture(first);
+    pending.drawings.forEach((_, i) => {
+      pending.timers.push(
+        setTimeout(
+          () => {
+            // A pause skips the timer: the drawing then lands when the speech ends.
+            if (!this.isCurrentGeneration(generation) || pending.fence !== lectureBoardEpoch()) {
+              return;
+            }
+            const drawing = pending.drawings.shift();
+            if (drawing) this.drawLecture(drawing);
+          },
+          (i + 1) * LECTURE_DRAW_STAGGER_MS,
+        ),
       );
     });
     queueMicrotask(() => {
