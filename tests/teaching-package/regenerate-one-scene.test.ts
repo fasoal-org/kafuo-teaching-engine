@@ -1922,4 +1922,60 @@ describe('regenerateOneScene — lecture board (W3)', () => {
     if (!result.ok) return;
     expect(types(result.scene)).toEqual(['speech', 'speech']);
   });
+
+  it('screens a full-slide regeneration with a verse pinned on another slide (W4 review)', async () => {
+    const VERSE = '﴿هُوَ الَّذِي أَنزَلَ عَلَيْكَ الْكِتَابَ مِنْهُ آيَاتٌ مُّحْكَمَاتٌ﴾';
+    const pre = explained();
+    const other = {
+      ...preImage([{ ...image(SRC_3), id: 'v' }]),
+      id: 'scene-other',
+      content: {
+        type: 'slide',
+        canvas: {
+          ...(preImage().content as { canvas: object }).canvas,
+          elements: [{ id: 'v1', type: 'text', content: `<p>${VERSE}</p>`, left: 60, top: 200 }],
+        },
+      },
+    } as unknown as AppScene;
+    const pins = {
+      ...snapshot({ contentRole: 'explanation' }),
+      sacredQuotes: [
+        {
+          kind: 'quran',
+          sha256: createHash('sha256').update(VERSE, 'utf8').digest('hex'),
+          sourceBlockId: '41',
+          contentUnitId: 'cu-1',
+          reference: 'سورة آل عمران الآية: 7',
+          used: true,
+        },
+      ],
+    } as unknown as AppDocumentOutline;
+    const copied = 'هو الذي أنزل عليك الكتاب منه آيات محكمات';
+    const result = await regenerateOneScene({
+      scene: pre,
+      scenes: [pre, other],
+      stage,
+      outlineSnapshot: pins,
+      instruction: INSTRUCTION,
+      teachingModel: V11,
+      aiCallFor: () => async (system: string) =>
+        ACTIONS_PROMPT.test(system)
+          ? JSON.stringify([
+              { type: 'text', content: SAUDI },
+              {
+                type: 'action',
+                name: 'wb_draw_text',
+                params: { content: copied, x: 60, y: 40 },
+              },
+              { type: 'text', content: SAUDI },
+            ])
+          : content([image('src-3', 'x')]),
+      registerPolicy: policy,
+      refuseFallbackActions: true,
+      now: () => 42,
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(types(result.scene)).toEqual(['speech', 'speech']);
+  });
 });

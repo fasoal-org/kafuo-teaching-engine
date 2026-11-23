@@ -284,8 +284,12 @@ function sacredPromptOf(input: RegenerateOneSceneInput) {
  * that shows a verse or hadith is removed (its speech stays). A copy when it changed.
  */
 function sacredScreenedBoard(input: RegenerateOneSceneInput, candidate: AppScene): AppScene {
-  const sacred = sacredContextOf(input);
-  const quotes = sacred ? withCandidateQuotes(candidate, sacred.pins, sacred.quotes) : [];
+  // The run's source quotes: every pinned quote the package shows on any slide, not only
+  // this one's, plus the candidate's own (W4 review).
+  const pins = readSacredQuotePins(input.outlineSnapshot?.sacredQuotes);
+  const quotes = pins
+    ? withCandidateQuotes(candidate, pins, pinnedQuotesIn(shownSceneTexts(input.scenes), pins))
+    : [];
   const copy = { ...candidate };
   return screenLectureBoardSacredText(copy, quotes) ? copy : candidate;
 }

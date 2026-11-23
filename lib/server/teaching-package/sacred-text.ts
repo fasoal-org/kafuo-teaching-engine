@@ -1707,12 +1707,27 @@ export function lectureBoardShowsSacredText(
   actions: unknown,
   quotes: readonly SacredQuote[],
 ): boolean {
-  const texts = actionsOf({ id: '', actions })
-    .filter((action) => isWhiteboardContent(action.type))
-    .map((action) => stringsOf(action).join(' '));
-  if (texts.length === 0) return false;
+  const board = actionsOf({ id: '', actions }).filter((action) => isWhiteboardContent(action.type));
+  if (board.length === 0) return false;
+  const texts = board.map((action) => stringsOf(action).join(' '));
+  // Joined: only the words a learner reads in order (text lines, table cells), so a
+  // point, a line or a formula between two halves of a quote never breaks its run.
+  const words = board.flatMap(boardWords).join(' ');
   const runs = quoteRuns(quotes, true);
-  return [...texts, texts.join(' ')].some((text) => spokenQuoteKind(text, runs) !== null);
+  return [...texts, words].some(
+    (text) =>
+      spokenQuoteKind(text, runs) !== null ||
+      // S-3 and the completion rule, before audio too: the board never explains a
+      // verse or hadith, nor asks to complete one.
+      explainedAnywhere(text) ||
+      VERSE_COMPLETION_ITEM.some((pattern) => pattern.test(stripMarks(text))),
+  );
+}
+
+function boardWords(action: Record<string, unknown>): string[] {
+  if (typeof action.content === 'string') return [htmlToText(action.content)];
+  if (Array.isArray(action.data)) return stringsOf(action.data);
+  return [];
 }
 
 // ---------------------------------------------------------------------------

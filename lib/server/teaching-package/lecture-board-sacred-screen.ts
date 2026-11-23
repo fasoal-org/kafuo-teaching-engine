@@ -7,6 +7,7 @@
  * alignment stamp, so a board quote never reaches audio, a stamp or a package.
  */
 import { createLogger } from '@/lib/logger';
+import { withoutLectureBoard } from '@/lib/whiteboard/lecture-board-delivery';
 import { lectureBoardShowsSacredText, type SacredQuote } from './sacred-text';
 
 const log = createLogger('LectureBoardSacredScreen');
@@ -16,12 +17,11 @@ export function screenLectureBoardSacredText(
   scene: { actions?: unknown },
   quotes: readonly SacredQuote[],
 ): boolean {
-  const actions = scene.actions;
-  if (!Array.isArray(actions) || !lectureBoardShowsSacredText(actions, quotes)) return false;
-  scene.actions = actions.filter((action) => {
-    const type = (action as { type?: unknown } | null)?.type;
-    return !(typeof type === 'string' && type.startsWith('wb_'));
-  });
+  if (!Array.isArray(scene.actions) || !lectureBoardShowsSacredText(scene.actions, quotes)) {
+    return false;
+  }
+  // The same removal as a learner read and the video export (D-5).
+  scene.actions = withoutLectureBoard(scene).actions;
   // §5.11: a code only, never the board text.
   log.warn('WB_SACRED_TEXT_REMOVED');
   return true;

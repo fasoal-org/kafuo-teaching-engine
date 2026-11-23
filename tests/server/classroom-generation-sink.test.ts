@@ -363,5 +363,26 @@ describe('generateClassroom persistence sink', () => {
       const clean = await persistedScene({ enableTTS: true });
       expect(clean.actions?.map((action) => action.type)).toContain('wb_draw_text');
     });
+
+    it('screens the board with the run’s own source quotes', async () => {
+      const { shownQuotesIn } = await import('@/lib/server/teaching-package/sacred-text');
+      const quotes = shownQuotesIn([
+        '﴿ وَأَنزَلْنَا الْحَدِيدَ فِيهِ بَأْسٌ شَدِيدٌ وَمَنَافِعُ لِلنَّاسِ ﴾',
+      ]);
+      const copied = [
+        { id: 'a1', type: 'speech', text: 'first line' },
+        { id: 'o', type: 'wb_open' },
+        { id: 'd', type: 'wb_draw_text', content: 'وأنزلنا الحديد فيه بأس شديد', x: 60, y: 40 },
+        { id: 'a2', type: 'speech', text: 'second line' },
+        { id: 'x', type: 'wb_close' },
+      ];
+      mocks.generateSceneActions.mockResolvedValue(structuredClone(copied));
+      const without = await persistedScene({ enableTTS: false });
+      expect(without.actions?.map((action) => action.type)).toContain('wb_draw_text');
+
+      mocks.generateSceneActions.mockResolvedValue(structuredClone(copied));
+      const screened = await persistedScene({ enableTTS: false, sacredText: { quotes } });
+      expect(screened.actions?.map((action) => action.type)).toEqual(['speech', 'speech']);
+    });
   });
 });

@@ -36,6 +36,7 @@ describe('screenLectureBoardSacredText', () => {
     expect(scene.actions).toBe(actions);
   });
 
+  // Defence in depth: the guard already rejects a drawing with ﴿ or ﴾.
   it('removes the whole board, keeping speech and cues, when a drawing shows a verse', () => {
     const scene = { actions: phase(text('﴿ وَجَعَلْنَا مِنَ الْمَاءِ كُلَّ شَيْءٍ حَيٍّ ﴾')) };
     expect(screenLectureBoardSacredText(scene, [])).toBe(true);
@@ -60,6 +61,24 @@ describe('screenLectureBoardSacredText', () => {
     const scene = { actions: phase(text('وأنزلنا الحديد فيه بأس شديد ومنافع للناس')) };
     expect(screenLectureBoardSacredText({ actions: scene.actions }, [])).toBe(false);
     expect(screenLectureBoardSacredText(scene, quotes)).toBe(true);
+  });
+
+  it('catches a quote split around a formula, which neither half shows alone', () => {
+    const quotes = shownQuotesIn([
+      '﴿ وَأَنزَلْنَا الْحَدِيدَ فِيهِ بَأْسٌ شَدِيدٌ وَمَنَافِعُ لِلنَّاسِ ﴾',
+    ]);
+    const first = text('وأنزلنا الحديد فيه');
+    const second = text('بأس شديد ومنافع للناس');
+    expect(screenLectureBoardSacredText({ actions: phase(first) }, quotes)).toBe(false);
+    expect(screenLectureBoardSacredText({ actions: phase(second) }, quotes)).toBe(false);
+    const split = { actions: phase(first, latex('F = ma'), second) };
+    expect(screenLectureBoardSacredText(split, quotes)).toBe(true);
+  });
+
+  it('removes a board that explains a verse or asks to complete one', () => {
+    for (const line of ['معنى الآية أن الحديد قوي', 'أكمل الآية: وأنزلنا الحديد']) {
+      expect(screenLectureBoardSacredText({ actions: phase(text(line)) }, []), line).toBe(true);
+    }
   });
 
   it('leaves a Scene without a board, or without actions, alone', () => {
