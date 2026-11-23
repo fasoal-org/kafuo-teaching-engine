@@ -327,6 +327,24 @@ describe('isBoardTex (§5.5 grammar)', () => {
     }
   });
 
+  it('accepts the physics and chemistry formulas of W4', () => {
+    for (const tex of [
+      '2\\mathrm{H}_2 + \\mathrm{O}_2 \\rightarrow 2\\mathrm{H}_2\\mathrm{O}',
+      'N_2 + 3H_2 \\rightleftharpoons 2NH_3',
+      '\\mathrm{SO}_4^{2-}',
+      '\\Delta v = a \\Delta t',
+      'g = 9.8 \\mathrm{m}/\\mathrm{s}^{2}',
+      'v = f\\lambda',
+      'R = 5 \\Omega',
+    ]) {
+      expect(isBoardTex(tex), tex).toBe(true);
+    }
+    // A charge needs braces; a unit is never one \mathrm with a slash.
+    for (const tex of ['\\mathrm{Na}^+', '\\mathrm{m/s}', '\\gamma']) {
+      expect(isBoardTex(tex), tex).toBe(false);
+    }
+  });
+
   it('rejects everything outside the grammar', () => {
     for (const tex of [
       '',

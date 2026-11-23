@@ -38,8 +38,15 @@ const LINE_POINTS = [
   ['arrow', ''],
   ['arrow', 'arrow'],
 ] as const;
+// W4 (physics and chemistry, 23 Nov 2026): the Greek letters of their formulas and the
+// equilibrium arrow; a charge is a braced script (`^{2-}`), a unit `\mathrm{m}/\mathrm{s}`.
 const TEX_SYMBOLS: ReadonlySet<string> = new Set(
-  'times div cdot pm le ge ne approx rightarrow % circ pi'.split(' '),
+  [
+    'times div cdot pm le ge ne approx rightarrow % circ pi',
+    'rightleftharpoons Delta alpha beta theta lambda mu rho omega Omega',
+  ]
+    .join(' ')
+    .split(' '),
 );
 
 type Fields = Record<string, unknown>;

@@ -216,6 +216,15 @@ describe('the §5.5 TeX grammar on the real KaTeX', () => {
     '(2, 5) [0, 1] {a}',
     'a < b',
     'H_2O',
+    // W4: physics and chemistry.
+    '2\\mathrm{H}_2 + \\mathrm{O}_2 \\rightarrow 2\\mathrm{H}_2\\mathrm{O}',
+    'N_2 + 3H_2 \\rightleftharpoons 2NH_3',
+    '\\mathrm{Na}^{+} + \\mathrm{Cl}^{-}',
+    '\\mathrm{SO}_4^{2-}',
+    '\\Delta v = a \\Delta t',
+    'g = 9.8 \\mathrm{m}/\\mathrm{s}^{2}',
+    'v = f\\lambda, \\rho = \\frac{m}{V}',
+    'R = 5 \\Omega, \\theta = 30^\\circ',
   ];
 
   test('every grammar sample passes the guard and renders with the board options, no error node', async () => {

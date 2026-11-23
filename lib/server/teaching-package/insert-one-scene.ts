@@ -87,6 +87,7 @@ import {
   withCandidateQuotes,
   type SacredQuotePin,
 } from '@/lib/server/teaching-package/sacred-text';
+import { screenLectureBoardSacredText } from '@/lib/server/teaching-package/lecture-board-sacred-screen';
 import type { AppScene, Scene } from '@/lib/types/stage';
 import type { TeachingModelLineage } from '@/lib/types/teaching-package';
 
@@ -410,6 +411,15 @@ export async function insertOneScene(input: InsertOneSceneInput): Promise<Insert
   } catch (error) {
     return failure('SCENE_CONTENT_GENERATION_FAILED', (error as Error).message);
   }
+
+  // Lecture whiteboard plan W4 (§5.9): a board that shows a verse or hadith is removed
+  // (its speech stays) before the repair, the checks and the stamp.
+  screenLectureBoardSacredText(
+    assembled,
+    input.sacred && sacredQuotes
+      ? withCandidateQuotes(assembled, input.sacred.pins, sacredQuotes)
+      : (sacredQuotes ?? []),
+  );
 
   // 4. Validation (repeated in T2 on the exact snapshot).
   if (input.sacred && sacredQuotes) {

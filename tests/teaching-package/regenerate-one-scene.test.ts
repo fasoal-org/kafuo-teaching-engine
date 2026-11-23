@@ -1891,4 +1891,35 @@ describe('regenerateOneScene — lecture board (W3)', () => {
     // The guard (W1) drops an ineligible slide's board step with its speech.
     expect(example.result.ok && types(example.result.scene)).toEqual(['speech']);
   });
+
+  it('removes a board that shows a verse before the stamp and checks, keeping the speech (W4)', async () => {
+    const pre = explained();
+    const result = await regenerateOneScene({
+      scene: pre,
+      scenes: [pre],
+      stage,
+      outlineSnapshot: snapshot({ contentRole: 'explanation' }),
+      instruction: INSTRUCTION,
+      teachingModel: V11,
+      narrationOnly: true,
+      aiCallFor: () => async (system: string) =>
+        ACTIONS_PROMPT.test(system)
+          ? JSON.stringify([
+              { type: 'text', content: SAUDI },
+              {
+                type: 'action',
+                name: 'wb_draw_text',
+                params: { content: 'قال تعالى: وأنزلنا الحديد فيه بأس شديد', x: 60, y: 40 },
+              },
+              { type: 'text', content: SAUDI },
+            ])
+          : content([image('src-3', 'x')]),
+      registerPolicy: policy,
+      refuseFallbackActions: true,
+      now: () => 42,
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(types(result.scene)).toEqual(['speech', 'speech']);
+  });
 });

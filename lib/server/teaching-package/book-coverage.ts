@@ -237,8 +237,12 @@ export function isLessonBudgetModel(
   );
 }
 
-/** Lecture whiteboard plan rev 4 (owner D-3, 18 Nov 2026): MATH first. */
-export const BOARD_TEACHING_SUBJECTS: readonly string[] = ['MATH'];
+/**
+ * Lecture whiteboard plan rev 4 (owner D-3, 18 Nov 2026): MATH first; physics and
+ * chemistry in W4 (owner, 23 Nov 2026), now that a board showing a verse or hadith is
+ * removed before audio (`screenLectureBoardSacredText`).
+ */
+export const BOARD_TEACHING_SUBJECTS: readonly string[] = ['MATH', 'PHYSICS', 'CHEMISTRY'];
 
 /**
  * The lecture board's ONE switch (owner D-1): g5.v11 exactly, on a board subject. Both

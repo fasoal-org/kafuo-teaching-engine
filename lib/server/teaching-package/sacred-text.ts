@@ -1696,6 +1696,25 @@ export function stripSacredNarration(
   return changed;
 }
 
+/**
+ * Lecture whiteboard plan rev 4 W4 (§5.9, R3-10): whether a Scene's board drawings show a
+ * verse or hadith, read as S-6 reads them (every `wb_draw_*` / `wb_edit_*` string). Each
+ * drawing's text, and all of them joined (a quote split across drawings), goes through
+ * the narration's one predicate (S-4): a verse bracket, an attributed hadith, a verse or
+ * hadith introduction, or a run of a source quote's words.
+ */
+export function lectureBoardShowsSacredText(
+  actions: unknown,
+  quotes: readonly SacredQuote[],
+): boolean {
+  const texts = actionsOf({ id: '', actions })
+    .filter((action) => isWhiteboardContent(action.type))
+    .map((action) => stringsOf(action).join(' '));
+  if (texts.length === 0) return false;
+  const runs = quoteRuns(quotes, true);
+  return [...texts, texts.join(' ')].some((text) => spokenQuoteKind(text, runs) !== null);
+}
+
 // ---------------------------------------------------------------------------
 // Image prompts (Q-11)
 // ---------------------------------------------------------------------------

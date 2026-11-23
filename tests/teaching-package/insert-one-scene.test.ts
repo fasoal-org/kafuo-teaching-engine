@@ -394,10 +394,38 @@ describe('insertOneScene — lecture board (W3)', () => {
       .boardTeaching;
   };
 
-  it('passes boardTeaching for g5.v11 MATH only', async () => {
+  it('passes boardTeaching for g5.v11 MATH, PHYSICS and CHEMISTRY only', async () => {
     expect(await boardOptionOf(V11)).toBe(true);
+    for (const subjectCode of ['PHYSICS', 'CHEMISTRY']) {
+      expect(await boardOptionOf(V11, { ...stage, subjectCode } as AppStage)).toBe(true);
+    }
     expect(await boardOptionOf({ key: 'g5', version: 'g5.v10' })).toBeUndefined();
     expect(await boardOptionOf(V11, stage)).toBeUndefined();
+    expect(
+      await boardOptionOf(V11, { ...stage, subjectCode: 'BIOLOGY' } as AppStage),
+    ).toBeUndefined();
+  });
+
+  it('removes an inserted board that shows a verse, keeping its speech (W4)', async () => {
+    const answer = JSON.stringify([
+      { type: 'text', content: 'Iron is a strong metal.' },
+      {
+        type: 'action',
+        name: 'wb_draw_text',
+        params: { content: 'قال تعالى: وأنزلنا الحديد فيه بأس شديد', x: 60, y: 40 },
+      },
+      { type: 'text', content: 'Iron is used to build bridges.' },
+    ]);
+    const { input } = run({
+      teachingModel: V11,
+      stage: { ...stage, subjectCode: 'CHEMISTRY' } as AppStage,
+      generateActions: generateSceneActions,
+      aiCallFor: () => async () => answer,
+    });
+    const result = await insertOneScene(input);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect((result.scene.actions ?? []).map((action) => action.type)).toEqual(['speech', 'speech']);
   });
 
   it('yields one phase through the real generator and marks it for the audio repair', async () => {

@@ -135,6 +135,7 @@ import {
   verifyCheckQuizKeys,
   type CheckQuizReference,
 } from '@/lib/server/teaching-package/check-quiz-keys';
+import { screenLectureBoardSacredText } from '@/lib/server/teaching-package/lecture-board-sacred-screen';
 import type { SceneOutline } from '@/lib/types/generation';
 import type { TeachingModelLineage } from '@/lib/types/teaching-package';
 import type { AppScene, QuizQuestion, Scene } from '@/lib/types/stage';
@@ -276,6 +277,17 @@ function sacredPromptOf(input: RegenerateOneSceneInput) {
   // package pins any book quote or the Stage is ARABIC, else the short line.
   const mode = sacredPolicyModeFor({ subjectCode: input.stage.subjectCode, pins: sacred.pins });
   return { sacredText: { quotes: sacredQuotesForPrompt(sacred.quotes), mode } };
+}
+
+/**
+ * Lecture whiteboard plan W4 (§5.9): before the alignment stamp and the checks, a board
+ * that shows a verse or hadith is removed (its speech stays). A copy when it changed.
+ */
+function sacredScreenedBoard(input: RegenerateOneSceneInput, candidate: AppScene): AppScene {
+  const sacred = sacredContextOf(input);
+  const quotes = sacred ? withCandidateQuotes(candidate, sacred.pins, sacred.quotes) : [];
+  const copy = { ...candidate };
+  return screenLectureBoardSacredText(copy, quotes) ? copy : candidate;
 }
 
 /** Narration stripped of quotes, then the one-scene checks; a finding writes nothing. */
@@ -916,6 +928,7 @@ export async function regenerateOneScene(
       } as AppScene;
     }
   }
+  candidate = sacredScreenedBoard(input, candidate);
   if (input.governed) {
     // A governed regeneration is a fresh generation-origin baseline (W4.4).
     const stamped = buildSceneAlignmentBaseline(candidate, { origin: 'generation', now: now() });
@@ -1233,7 +1246,11 @@ async function regenerateSlideNarration(
     updatedAt: now(),
     ...(remaining.length > 0 ? { generationIssues: remaining } : {}),
   } as AppScene;
-  return validatedSlideCandidate(input, candidate, generated.scientificIssueReports);
+  return validatedSlideCandidate(
+    input,
+    sacredScreenedBoard(input, candidate),
+    generated.scientificIssueReports,
+  );
 }
 
 /**
