@@ -4200,6 +4200,8 @@ describe('teaching package generation runner — Kafuo Layer B', () => {
         second?: () => SceneOutline[];
         /** A-32: the check quiz the pipeline drops (no Scene; its plan entry marked). */
         dropCheckQuiz?: string;
+        /** The key points of a planned slide, read from what the planner was asked; `undefined`: the double's own. */
+        keyPointsFor?: (user: string) => string[] | undefined;
       },
       seen: Seen,
     ) {
@@ -4218,7 +4220,11 @@ describe('teaching package generation runner — Kafuo Layer B', () => {
             slideType: 'content',
             title: 'شريحة من الكتاب',
             description: 'شرح من الكتاب',
-            keyPoints: ['النقطة الأولى', 'النقطة الثانية', 'النقطة الثالثة'],
+            keyPoints: plans.keyPointsFor?.(user) ?? [
+              'النقطة الأولى',
+              'النقطة الثانية',
+              'النقطة الثالثة',
+            ],
             contentRole: role,
             ...(role === 'explanation' ? { contentKind: 'concept' } : {}),
           });
@@ -4336,18 +4342,22 @@ describe('teaching package generation runner — Kafuo Layer B', () => {
       };
     }
 
-    async function startBook(context: ReturnType<typeof bookContext>, pages: unknown[] = []) {
+    async function startBook(
+      context: ReturnType<typeof bookContext>,
+      pages: unknown[] = [],
+      units: typeof UNITS = UNITS,
+    ) {
       mocks.acquireNormalizedContentResource.mockResolvedValue({
-        text: UNITS.map((unit) => `[[CONTENT_UNIT id=${unit.id}]] ${unit.normalizedText}`).join(
-          '\n',
-        ),
+        text: units
+          .map((unit) => `[[CONTENT_UNIT id=${unit.id}]] ${unit.normalizedText}`)
+          .join('\n'),
         images: [],
         normalizedImages: [],
         visionImages: [],
         visionMapping: {},
         measuredBytes: 100,
         measuredSha256: 'b'.repeat(64),
-        manifest: { contentRevisionId: 'rev-1', contentUnits: UNITS },
+        manifest: { contentRevisionId: 'rev-1', contentUnits: units },
         blockCount: 1,
         pages,
       });
@@ -4569,6 +4579,85 @@ describe('teaching package generation runner — Kafuo Layer B', () => {
       await startBook(bookContext('g5.v11'));
       expect(attemptOf(v11.final!, 'try1')).toBeDefined();
       expect(attemptOf(v11.final!, 'try1')?.keyPoints).toEqual([]);
+    });
+
+    it('fact coverage (28 Nov 2026): g5.v12 checks the plan for the unit’s printed facts, repairs once and records the rest; g5.v11 does neither', async () => {
+      // u1 prints lesson 309's unit 5693 as the book prints it: how ozone forms, how it is
+      // measured, the scientist Dobson, the unit DU. c1 cites it and names none of that.
+      const lesson309 = JSON.parse(
+        readFileSync(
+          path.join(__dirname, '..', 'fixtures', 'fact-coverage', 'lesson-309-book.json'),
+          'utf8',
+        ),
+      ) as { texts: Record<string, string> };
+      const units = UNITS.map((unit) =>
+        unit.id === 'u1' ? { ...unit, normalizedText: lesson309.texts['5693']! } : unit,
+      );
+      // A planner that teaches what it was asked to for a paragraph's facts (every other
+      // slide it plans as the double always does).
+      const namedFacts = (user: string): string[] | undefined =>
+        user.includes('Its key points must name these printed facts')
+          ? [...user.matchAll(/«([^»]+)»/gu)].map((match) => match[1]!)
+          : undefined;
+      const v12: Seen = {};
+      mockBookRun({ first: planWithGaps, keyPointsFor: namedFacts }, v12);
+      const attemptId = await startBook(bookContext('g5.v12'), [], units);
+      expect((await readAttemptByIdFor(attemptId)).status).toBe('succeeded');
+      const snapshot = await snapshotOf(attemptId);
+      // Seven paragraph groups, none with a slide: the insert planner gave each one its slide.
+      expect(snapshot.factCoverage).toMatchObject({ checked: 16, inserted: 7, amended: 0 });
+      expect((snapshot.factCoverage as { missing: unknown[] }).missing).toEqual([]);
+      const inserted = v12.final!.filter((outline) =>
+        outline.id.startsWith('c1-book-missing_fact_group'),
+      );
+      expect(inserted).toHaveLength(7);
+      // After the repair the facts are in the key points of the slides that cite the unit.
+      const printed = inserted.map((outline) => (outline.keyPoints ?? []).join(' ')).join('\n');
+      for (const fact of ['دوبسون', '300 دوبسون', 'بالونات', 'أقمار اصطناعية', 'مطياف بريور']) {
+        expect(printed).toContain(fact);
+      }
+      expect(inserted.every((outline) => outline.sourceContentUnitIds?.join() === 'u1')).toBe(true);
+      // g5.v11 is unchanged: no check, no repair, no record.
+      const v11: Seen = {};
+      mockBookRun({ first: planWithGaps }, v11);
+      const v11Attempt = await startBook(bookContext('g5.v11'), [], units);
+      expect((await snapshotOf(v11Attempt)).factCoverage).toBeUndefined();
+      expect(v11.final!.some((outline) => outline.id.includes('missing_fact_group'))).toBe(false);
+    });
+
+    it('fact coverage: a miss the repair cannot close is a record, never a gate', async () => {
+      const lesson309 = JSON.parse(
+        readFileSync(
+          path.join(__dirname, '..', 'fixtures', 'fact-coverage', 'lesson-309-book.json'),
+          'utf8',
+        ),
+      ) as { texts: Record<string, string> };
+      const units = UNITS.map((unit) =>
+        unit.id === 'u1' ? { ...unit, normalizedText: lesson309.texts['5693']! } : unit,
+      );
+      // A planner that answers the asked role and no fact (the double's own points).
+      const seen: Seen = {};
+      mockBookRun({ first: planWithGaps }, seen);
+      const attemptId = await startBook(bookContext('g5.v12'), [], units);
+      // The run succeeds: a lexical miss alone never blocks.
+      expect((await readAttemptByIdFor(attemptId)).status).toBe('succeeded');
+      const record = (await snapshotOf(attemptId)).factCoverage as {
+        checked: number;
+        taught: number;
+        missing: Array<{ unitId: string; groupIndex: number; kind: string; fact: string }>;
+        inserted: number;
+      };
+      expect(record.checked).toBe(16);
+      expect(record.inserted).toBe(7);
+      expect(record.missing.length).toBeGreaterThan(0);
+      expect(record.missing[0]).toMatchObject({ unitId: 'u1' });
+      expect(record.missing.map((entry) => entry.fact)).toEqual(
+        expect.arrayContaining(['دوبسون', 'مطياف بريور']),
+      );
+      // Nothing else of the plan changed shape: the slides the plan started with are all there.
+      expect(
+        seen.final!.filter((outline) => !outline.id.includes('missing_fact_group')).length,
+      ).toBeGreaterThan(0);
     });
 
     it('M4 (wave 1 review): a book map whose parts cannot be laid on the blocks fails closed before any model call', async () => {

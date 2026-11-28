@@ -2255,48 +2255,65 @@ export function factGapsInScenes(
 }
 
 /**
- * How much of a paragraph group's own words a slide must share to be the group's slide. A
- * slide of the same unit is a safe place for a sentence the group prints; a wrong "no
- * slide" costs a planner call, so the bar is low: one sentence of a long paragraph is enough
- * (lesson 309: the Dobson slide shares a fifth of its paragraph's words).
+ * How much of a slide's own words a paragraph group must print for the slide to be the
+ * group's: read on the slide, not on the paragraph, so a short slide about one sentence of
+ * a long paragraph still is its slide (lesson 309: the Dobson slide covers a fifth of its
+ * paragraph's words, and all of its own are the paragraph's).
  */
-export const GROUP_SLIDE_MIN_OVERLAP = 0.2;
+export const GROUP_SLIDE_MIN_OVERLAP = 0.5;
+
+/**
+ * How much a slide must share with a group before it can be its slide: a weight, where a
+ * word every group prints («الأوزون») counts for little. A slide of two common words
+ * belongs to no group.
+ */
+export const GROUP_SLIDE_MIN_SHARED = 1.5;
 
 /**
  * For each paragraph group of a unit, the slide (its index in `slides`, the teaching slides
- * of its part) that teaches it: the one sharing most of the group's own words. A word every
- * group prints («الأوزون») weighs little; `undefined` when the group has no slide.
+ * of its part) that teaches it: the slide whose own words the group prints most of, among
+ * those that share enough with it. `undefined` when the group has no slide.
  */
 export function groupSlidesOf(
   unitText: string,
   slides: readonly FactSlide[],
 ): Array<number | undefined> {
-  const weight = new Map<string, number>();
-  const wordsOf = factGroupsOf(unitText).map((group) => {
+  // A word's weight is the inverse of how many of the unit's groups print it.
+  const groups = factGroupsOf(unitText).map((group) => {
     const words = new Set(
       fold(group.text)
         .split(' ')
         .filter((word) => word.length >= 4 && !BOUNDARY.has(word) && !GENERIC.has(word)),
     );
-    for (const word of words) weight.set(word, (weight.get(word) ?? 0) + 1);
     return words;
   });
-  const slideWords = slides.map((slide) => new Set(fold(slide.text).split(' ')));
-  return wordsOf.map((words) => {
-    const total = [...words].reduce((sum, word) => sum + 1 / (weight.get(word) ?? 1), 0);
+  const printedBy = new Map<string, number>();
+  for (const words of groups) {
+    for (const word of words) printedBy.set(word, (printedBy.get(word) ?? 0) + 1);
+  }
+  const weightOf = (word: string): number => 1 / (printedBy.get(word) ?? 1);
+  const slideWords = slides.map((slide) => {
+    const words = new Set(
+      fold(slide.text)
+        .split(' ')
+        .filter((word) => word.length >= 4 && !BOUNDARY.has(word) && !GENERIC.has(word)),
+    );
+    return { words, total: [...words].reduce((sum, word) => sum + weightOf(word), 0) };
+  });
+  return groups.map((words) => {
     let best: number | undefined;
     let bestScore = 0;
-    if (total > 0) {
-      slides.forEach((_, index) => {
-        const shared = [...words].filter((word) => slideWords[index]!.has(word));
-        if (shared.length < 2) return;
-        const score = shared.reduce((sum, word) => sum + 1 / (weight.get(word) ?? 1), 0) / total;
-        if (score > bestScore) {
-          bestScore = score;
-          best = index;
-        }
-      });
-    }
+    slides.forEach((_, index) => {
+      const { words: own, total } = slideWords[index]!;
+      const shared = [...own].filter((word) => words.has(word));
+      const weight = shared.reduce((sum, word) => sum + weightOf(word), 0);
+      if (shared.length < 2 || weight < GROUP_SLIDE_MIN_SHARED || total === 0) return;
+      const score = weight / total;
+      if (score > bestScore) {
+        bestScore = score;
+        best = index;
+      }
+    });
     return bestScore >= GROUP_SLIDE_MIN_OVERLAP ? best : undefined;
   });
 }

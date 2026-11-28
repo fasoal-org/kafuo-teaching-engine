@@ -177,6 +177,17 @@ export function instructionFor(gap: PlacedGap, parity = false): string {
       `for the learner, without its answer.`
     );
   }
+  if (gap.kind === 'missing_fact_group') {
+    // g5.v12 (fact coverage): a paragraph group that prints facts no slide carries and
+    // has no slide of its own gets one, naming those facts in its key points.
+    const paragraph = gap.factGroupIndex === undefined ? '' : ` ${gap.factGroupIndex + 1}`;
+    const facts = (gap.facts ?? []).map((fact) => `«${fact.text}»`).join(', ');
+    return (
+      `Plan the slide (contentRole ${roleFor(gap)}) that teaches paragraph${paragraph} of content unit ${id} as the book prints it.` +
+      (facts ? ` Its key points must name these printed facts: ${facts}.` : '') +
+      ' Take every word and value from the unit: never invent a fact it does not print.'
+    );
+  }
   if (gap.kind === 'missing_example') {
     // Lesson 2-5 (17 Nov 2026, g5.v11): the book example a check is tried after.
     return (
@@ -842,8 +853,10 @@ export async function repairBookCoverageGaps(
    * Lesson 2-5 (17 Nov 2026, g5.v11): `examples` plans ONLY the book examples with no
    * slide of their own before their check (`missingExampleGaps`), in ONE round, on a
    * plan that passed the gates; nothing else is restructured.
+   * g5.v12 (fact coverage, 28 Nov 2026): `factGaps` plans ONLY the paragraph groups
+   * `book-fact-repair.ts` made (`missing_fact_group`), in ONE round, the same way.
    */
-  options: { examples?: boolean } = {},
+  options: { examples?: boolean; factGaps?: readonly PlacedGap[] } = {},
 ): Promise<BookCoverageRepairResult> {
   let outlines = [...candidate];
   let open = [...blocking];
@@ -973,7 +986,9 @@ export async function repairBookCoverageGaps(
     }
   }
 
-  const rounds = options.examples === true ? 1 : BOOK_COVERAGE_REPAIR_ROUNDS;
+  // g5.v12 (fact coverage): one round for the paragraph groups with no slide (`book-fact-repair.ts`).
+  const rounds =
+    options.examples === true || options.factGaps !== undefined ? 1 : BOOK_COVERAGE_REPAIR_ROUNDS;
   for (let round = 1; round <= rounds; round += 1) {
     const placed =
       options.examples === true
@@ -984,7 +999,9 @@ export async function repairBookCoverageGaps(
         ? placed!.length > 0
           ? placed
           : null
-        : repairableGaps(outlines, open, context.book, context.flow);
+        : options.factGaps !== undefined
+          ? options.factGaps
+          : repairableGaps(outlines, open, context.book, context.flow);
     if (!found) break;
     // 21 Nov 2026 (review): the try-it of a check whose «جرّب» repeat was dropped goes in
     // that slide's place — right after the slide that preceded it — not after the last

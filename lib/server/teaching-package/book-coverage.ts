@@ -413,7 +413,10 @@ export type BookCoverageGapKind =
   | 'missing_recall'
   | 'missing_exercises'
   // g5.v11 only (`missingExampleGaps`, never a diagnosis: planned once, else logged):
-  | 'missing_example';
+  | 'missing_example'
+  // g5.v12 only (`book-fact-repair.ts`, never a diagnosis): a paragraph group of a unit
+  // that prints facts no slide carries and has no slide of its own.
+  | 'missing_fact_group';
 
 /**
  * g5.v12 (EN-6): the coverage gaps Submit re-checks on the live Stage — those the pinned
@@ -451,6 +454,12 @@ export interface BookCoverageGap {
    * - a teaching slide goes after the last slide citing an earlier unit of its part.
    */
   anchorIndex?: number;
+  /**
+   * g5.v12, `missing_fact_group` only: the printed facts the new slide's key points must
+   * name, and the paragraph group of the unit they lie in.
+   */
+  facts?: readonly { text: string }[];
+  factGroupIndex?: number;
 }
 
 function lastIndexWhere(
