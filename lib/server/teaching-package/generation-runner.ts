@@ -1053,6 +1053,14 @@ async function runKafuoAttempt(
     checkQuizFactUnits ??= factUnitsOf(book, factUnitTexts());
     return factUnitsOfParts(book, outline.sourceContentUnitIds, checkQuizFactUnits);
   };
+  // g5.v12 (fact coverage F-W2, the written slide; A4): the lesson's fact units, for the
+  // check right after a teaching slide's content is written (the quiz's own units, all).
+  const lessonFactUnits = (): FactUnit[] => {
+    const book = coverageBook?.bookPartPlacement === true ? coverageBook : null;
+    if (!book) return [];
+    checkQuizFactUnits ??= factUnitsOf(book, factUnitTexts());
+    return checkQuizFactUnits;
+  };
   // g5.v12 (QZ-2): the retained units' prompt text, read once, for a reference's book question.
   let checkQuizTexts: Map<string, string> | null = null;
   const checkQuizUnitTexts = (): Map<string, string> => {
@@ -1166,6 +1174,12 @@ async function runKafuoAttempt(
                 : null,
           },
         }
+      : {}),
+    // g5.v12 (fact coverage F-W2, the written slide; A4): right after a teaching slide's
+    // content is written, the facts its plan named and its canvas dropped are written once
+    // more, with the book's own sentences as the correction. Absent for every other version.
+    ...(bookPartMap && coverageBook?.bookPartPlacement === true
+      ? { writtenFactUnits: lessonFactUnits() }
       : {}),
     // g5.v8 (teacher-parity plan): solutions write every hidden step on the
     // canvas, and a split unit's textbook image stays on the slide it
@@ -2315,6 +2329,20 @@ async function runKafuoAttempt(
             `Teaching package attempt ${attemptId}: ${quizUnitsNotTested.reduce((sum, entry) => sum + entry.unitIds.length, 0)} unit(s) of a check quiz's lesson part test no printed fact (QUIZ_UNIT_NOT_TESTED, recorded): ${quizUnitsNotTested.map((entry) => entry.outlineId).join(', ')}`,
           );
         }
+        // g5.v12 (fact coverage F-W2, the written slide): the facts a teaching slide's plan
+        // named and its written canvas still leaves out after the one regeneration in the
+        // run (FACT_NOT_TAUGHT). A record for the reviewer, never a gate: the fact as the
+        // book prints it, with its unit and the slide's plan entry.
+        const writtenFactGaps = result.outlines.flatMap((outline) =>
+          outline.writtenFactsDropped && withScene.has(outline.id)
+            ? outline.writtenFactsDropped.map((gap) => ({ outlineId: outline.id, ...gap }))
+            : [],
+        );
+        if (writtenFactGaps.length > 0) {
+          log.warn(
+            `Teaching package attempt ${attemptId}: ${writtenFactGaps.length} printed fact(s) a written slide still leaves out after its one regeneration (recorded, never a gate): ${[...new Set(writtenFactGaps.map((gap) => gap.outlineId))].join(', ')}`,
+          );
+        }
         // A record never fails a run (Wave 3 review L4): on any error it is left empty.
         let numberFindings: ReturnType<typeof slideNumberFindings> = [];
         try {
@@ -2373,6 +2401,9 @@ async function runKafuoAttempt(
           droppedCheckQuizzes,
           // g5.v12 (fact coverage F-W4): the units a check quiz tests no printed fact of.
           ...(quizUnitsNotTested.length > 0 ? { quizUnitsNotTested } : {}),
+          // g5.v12 (fact coverage F-W2, the written slide): the facts still missing after
+          // the one regeneration in the run.
+          ...(writtenFactGaps.length > 0 ? { writtenFactGaps } : {}),
         }));
       }
       // The Submit coverage gate's authority: which sections are essential and

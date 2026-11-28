@@ -29,8 +29,12 @@ import {
   factSlidesOfOutlines,
   factSlidesOfScenes,
   factUnitsOf,
+  factsDroppedByWriter,
   groupSlidesOf,
+  writtenFactsDirective,
   type BookFact,
+  type FactGap,
+  type FactSceneLike,
   type FactSlide,
 } from '@/lib/server/teaching-package/book-fact-coverage';
 import type { SceneOutline } from '@/lib/types/generation';
@@ -535,6 +539,91 @@ describe('F-W2 acceptance: lesson 309, a plan whose only slide on 5693 is about 
     expect(
       factSlidesOfScenes(orientation as never[], outlines).map(({ teaches }) => teaches),
     ).toEqual([false]);
+  });
+});
+
+describe('A4, the written slide: the facts the plan named and the canvas dropped', () => {
+  const { book, texts } = BOOKS['309']!;
+  const units = factUnitsOf(book, texts);
+  /** The book's own sentence of the unit and its normal value, as a slide's plan carries it. */
+  const SENTENCE =
+    'لقد ساعدت قياسات دوبسون العلماء على تقدير كمية غاز الأوزون التي يجب أن توجد في الجو، وهي 300 دوبسون (DU)';
+  const plan = slide('s1', 'قياس الأوزون', [SENTENCE], ['5693']);
+  const canvas = (lines: string[], role = 'explanation'): FactSceneLike => ({
+    id: 'c1',
+    outlineId: 's1',
+    title: 'قياس الأوزون',
+    sourceContentUnitIds: ['5693'],
+    content: {
+      type: 'slide',
+      contentRole: role,
+      elements: lines.map((content) => ({ type: 'text', content })),
+    },
+  });
+  const withoutTheUnit = canvas(['ساعدت قياسات دوبسون العلماء على تقدير كمية غاز الأوزون في الجو']);
+
+  it('a fact the plan carries and the canvas dropped is FACT_NOT_TAUGHT of its unit', () => {
+    // The canvas kept the scientist and dropped the unit with its normal value.
+    const gaps = factsDroppedByWriter(plan, withoutTheUnit, units);
+    expect(gaps.map((gap) => [gap.code, gap.unitId, label(gap.fact)])).toEqual([
+      [FACT_NOT_TAUGHT, '5693', '300 دوبسون (DU)'],
+      [FACT_NOT_TAUGHT, '5693', 'DU'],
+    ]);
+    expect(gaps[0]!.fact.sentence).toContain('300 دوبسون (DU)');
+    // The canvas shows it: nothing is dropped.
+    expect(factsDroppedByWriter(plan, canvas([`${SENTENCE}.`]), units)).toEqual([]);
+  });
+
+  it('a fact the plan itself never carried is not the writer’s', () => {
+    // The plan names neither the instrument nor the balloons: their absence is the plan's
+    // own finding (`factGapsInPlan`), never a regeneration of this slide.
+    expect(factsDroppedByWriter(plan, withoutTheUnit, units).map((gap) => label(gap.fact))).toEqual(
+      ['300 دوبسون (DU)', 'DU'],
+    );
+    expect(factGapsInPlan([plan], book, texts).map((gap) => label(gap.fact))).toEqual(
+      expect.arrayContaining(['مطياف بريور', 'بالونات']),
+    );
+  });
+
+  it('only a teaching slide is read, and only the units it cites', () => {
+    // An opener, a summary or a check with the same plan and canvas: never rewritten.
+    for (const role of ['orientation', 'summary', 'check_understanding']) {
+      const asRole = {
+        ...plan,
+        contentRole: role,
+        sourceContentUnitIds: ['5693'],
+      } as SceneOutline;
+      const canvasAsRole: FactSceneLike = {
+        ...withoutTheUnit,
+        content: { ...withoutTheUnit.content!, contentRole: role },
+      };
+      expect(factsDroppedByWriter(asRole, canvasAsRole, units)).toEqual([]);
+    }
+    // The same canvas under a slide that cites another unit: nothing of 5693 is its own.
+    const otherUnit = { ...plan, sourceContentUnitIds: ['5691'] };
+    expect(factsDroppedByWriter(otherUnit, withoutTheUnit, units)).toEqual([]);
+  });
+
+  it('the correction is the book’s own sentence, once, however many facts it prints', () => {
+    const gaps = factsDroppedByWriter(plan, withoutTheUnit, units);
+    expect(writtenFactsDirective(gaps).split('\n')).toEqual([
+      'اكتب على هذه الشريحة ما يطبعه الكتاب ولم تكتبه الشريحة، بجمل الكتاب نفسها كما هي، ولا تغيّر شيئًا غير ذلك:',
+      `- «${SENTENCE}.»`,
+    ]);
+    // Never more than three sentences.
+    const many: FactGap[] = units
+      .flatMap(({ facts }) => facts)
+      .slice(0, 6)
+      .map(
+        (fact): FactGap => ({
+          code: FACT_NOT_TAUGHT,
+          unitId: '5693',
+          groupIndex: 0,
+          fact,
+          message: '',
+        }),
+      );
+    expect(writtenFactsDirective(many).split('\n')).toHaveLength(4);
   });
 });
 

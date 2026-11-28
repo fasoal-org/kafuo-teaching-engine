@@ -2340,8 +2340,11 @@ export interface FactSceneLike {
   id: string;
   outlineId?: string | null;
   title?: string;
-  /** A Scene's type where it lives: its content (`slide`, `quiz`), as the reviewer reads it. */
-  content?: { type?: unknown; contentRole?: unknown };
+  /**
+   * A Scene's type where it lives: its content (`slide`, `quiz`), as the reviewer reads it;
+   * with what its canvas shows (`canvas.elements`, or a written slide's `elements`).
+   */
+  content?: { type?: unknown; contentRole?: unknown; canvas?: unknown; elements?: unknown };
   sourceContentUnitIds?: readonly string[] | null;
   /** The Scene's narration actions (`speech`); a fact the learner only hears is taught. */
   actions?: readonly unknown[];
@@ -2439,6 +2442,62 @@ export function factGapsInScenes(
   unitTexts: ReadonlyMap<string, string>,
 ): FactGap[] {
   return findFactGaps(factSlidesOfScenes(scenes, outlines), book, unitTexts);
+}
+
+// ── The written slide (fact coverage F-W2; A4) ───────────────────────────────────────────
+
+/** The most book sentences the one regeneration's directive names. */
+export const WRITTEN_FACT_DIRECTIVE_MAX = 3;
+
+/**
+ * The facts a slide's PLAN named -- in its title or key points -- that its WRITTEN canvas
+ * dropped (`FACT_NOT_TAUGHT`): the writer's miss, read right after the content is written.
+ * Only a teaching slide is read, and only the units it cites. A fact the plan itself does
+ * not carry is none of the writer's: the plan's own check reports it.
+ */
+export function factsDroppedByWriter(
+  outline: SceneOutline,
+  written: FactSceneLike,
+  factUnits: readonly FactUnit[],
+): FactGap[] {
+  const [plan] = factSlidesOfOutlines([outline]);
+  const [canvas] = factSlidesOfScenes([written]);
+  if (!plan.teaches || !canvas.teaches) return [];
+  const planned = new FactHaystack([plan.text]);
+  const shown = new FactHaystack([canvas.text]);
+  const cited = new Set(plan.unitIds);
+  const gaps: FactGap[] = [];
+  for (const { unit, facts } of factUnits) {
+    const unitId = String(unit.contentUnitId);
+    if (!cited.has(unitId)) continue;
+    for (const fact of facts) {
+      if (shown.taught(fact) || !planned.taught(fact)) continue;
+      gaps.push({
+        code: FACT_NOT_TAUGHT,
+        unitId,
+        groupIndex: fact.groupIndex,
+        fact,
+        message: `slide ${outline.id} plans «${fact.text}» of unit ${unitId}, and its written canvas does not show it`,
+      });
+    }
+  }
+  return gaps;
+}
+
+/**
+ * The correction of the one regeneration: the book's own sentences of the dropped facts,
+ * verbatim, so the writer adds what the book prints and invents nothing (F-4). One sentence
+ * once, however many facts it prints; at most {@link WRITTEN_FACT_DIRECTIVE_MAX}.
+ */
+export function writtenFactsDirective(gaps: readonly FactGap[]): string {
+  const sentences = [...new Set(gaps.map((gap) => gap.fact.sentence))].slice(
+    0,
+    WRITTEN_FACT_DIRECTIVE_MAX,
+  );
+  return [
+    'اكتب على هذه الشريحة ما يطبعه الكتاب ولم تكتبه الشريحة، بجمل الكتاب نفسها كما هي، ولا تغيّر شيئًا غير ذلك:',
+    ...sentences.map((sentence) => `- «${sentence}»`),
+  ].join('\n');
 }
 
 /**

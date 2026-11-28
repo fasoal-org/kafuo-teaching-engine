@@ -244,6 +244,12 @@ export interface SceneOutline {
    * one regeneration. A record for the run and the reviewer, never a gate.
    */
   checkQuizUntested?: string[];
+  /**
+   * g5.v12 only (fact coverage, the written slide): the printed facts this teaching slide's
+   * plan named and its written canvas still leaves out after the one regeneration, as
+   * `{ unitId, fact }`. A record for the run, never a gate. Never set on any other model.
+   */
+  writtenFactsDropped?: Array<{ unitId: string; fact: string }>;
 }
 
 // ==================== Stage 3 Output: Generated Content ====================

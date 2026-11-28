@@ -100,6 +100,12 @@ import {
   type CheckQuizReference,
 } from '@/lib/server/teaching-package/check-quiz-keys';
 import { isBookPartPlacementModel } from '@/lib/server/teaching-package/book-coverage';
+import {
+  factsDroppedByWriter,
+  writtenFactsDirective,
+  type FactGap,
+  type FactUnit,
+} from '@/lib/server/teaching-package/book-fact-coverage';
 import { subjectTeachingSkillFor } from '@/lib/server/teaching-package/subject-teaching-skills';
 import { withoutHiddenAnswerKey } from '@/lib/server/teaching-package/guide-answers';
 import { withGuideWrittenQuestions } from '@/lib/server/teaching-package/guide-written-attempts';
@@ -667,6 +673,15 @@ export interface GenerateClassroomInput {
    * `CHECK_QUIZ_KEY_UNVERIFIED`. Absent → every quiz is generated exactly as before.
    */
   checkQuizKeys?: { referencesOf: (outline: SceneOutline) => CheckQuizReference[] | null };
+  /**
+   * g5.v12 only (fact coverage F-W2, the written slide; A4): the lesson's fact units
+   * (`factUnitsOf`). Right after a teaching slide's content is written, the facts its plan
+   * named and its canvas dropped are written ONCE more, with the book's own sentences as the
+   * correction; what the new canvas still leaves out is recorded on the plan entry
+   * (`writtenFactsDropped`), never a gate. Set by the runner from the Teaching Model;
+   * absent → no slide is checked and no prompt changes.
+   */
+  writtenFactUnits?: readonly FactUnit[];
   /**
    * g5.v8 (teacher-parity plan I-2): worked-example canvases write every
    * hidden step from the plan as a visible line. Set by the caller from the
@@ -2699,6 +2714,18 @@ export async function generateClassroom(
         return rest;
       });
     }
+    // g5.v12 (fact coverage, the written slide): the same for the facts a slide's canvas
+    // still left out after its one regeneration.
+    if (outlines.some((outline) => outline.writtenFactsDropped)) {
+      outlines = outlines.map((outline) => {
+        if (!outline.writtenFactsDropped) return outline;
+        if (resumeScenes && !regenerate.has(outline.id) && retainedByOutline.has(outline.id)) {
+          return outline;
+        }
+        const { writtenFactsDropped: _stale, ...rest } = outline;
+        return rest;
+      });
+    }
 
     // Pre-pass, before ANY content spend (the prefetch below starts calls at once):
     // a caller-prohibited widget (Kafuo Release 1 defers games) is refused, and on a
@@ -3002,6 +3029,42 @@ export async function generateClassroom(
             content = unverified(`no usable quiz answer (${contentFailure?.code ?? 'no content'})`);
           }
         }
+        // g5.v12 (fact coverage F-W2, the written slide; A4): a teaching slide whose canvas
+        // dropped facts its plan named is written ONCE more, right here, with the book's own
+        // sentences as the correction -- before its narration, which is written from the new
+        // canvas. What the new canvas still leaves out is recorded on the plan entry: never a
+        // gate (the package review checks the written slides again).
+        const droppedByWriter = (written: unknown): FactGap[] =>
+          factsDroppedByWriter(
+            safeOutline,
+            {
+              id: safeOutline.id,
+              outlineId: safeOutline.id,
+              title: safeOutline.title,
+              sourceContentUnitIds: safeOutline.sourceContentUnitIds,
+              content: {
+                type: 'slide',
+                contentRole: safeOutline.contentRole,
+                elements: (written as { elements?: unknown } | null)?.elements,
+              },
+            },
+            input.writtenFactUnits!,
+          );
+        let writtenFactsDropped: Array<{ unitId: string; fact: string }> | undefined;
+        let factsDirective: string | undefined;
+        if (input.writtenFactUnits && content && routeFailure === null) {
+          const dropped = droppedByWriter(content);
+          if (dropped.length > 0) {
+            log.warn(
+              `Scene ${index + 1}/${outlines.length}: ${dropped.length} printed fact(s) its plan named and its canvas dropped (units ${[...new Set(dropped.map((gap) => gap.unitId))].join(', ')}); regenerating once: ${safeOutline.title}`,
+            );
+            factsDirective = writtenFactsDirective(dropped);
+            const again = await generateContent(factsDirective);
+            assertRouteAvailable();
+            // A route that failed, or an unusable answer, keeps the first canvas.
+            if (again && 'elements' in again) content = again;
+          }
+        }
         // g5.v11 (teacher-guide plan §8.3–8.5): the approved answers are checked by
         // code. A finding regenerates THIS scene once, with a correction naming only the
         // correct final answers; what is still wrong is settled by D-19 (an attempt
@@ -3018,7 +3081,13 @@ export async function generateClassroom(
               const generated =
                 fromOutline.type === 'quiz'
                   ? await generateContent(undefined, correction, fromOutline)
-                  : await generateContent(correction, undefined, fromOutline);
+                  : // The facts the canvas had dropped stay in the correction, so this
+                    // regeneration does not drop them again.
+                    await generateContent(
+                      [correction, factsDirective].filter(Boolean).join('\n\n'),
+                      undefined,
+                      fromOutline,
+                    );
               assertRouteAvailable();
               return generated;
             },
@@ -3037,6 +3106,16 @@ export async function generateClassroom(
           // learner's try is kept (D-19) and marked, so the reviewer's fix loop sees it.
           if (checked.leaks.length > 0) sceneIssues.push(guideLeakIssue(checked.leaks));
         }
+        if (factsDirective) {
+          const left = droppedByWriter(content);
+          if (left.length > 0) {
+            // Units only: a fact is lesson text and is never logged.
+            log.warn(
+              `Scene ${index + 1}/${outlines.length}: ${left.length} printed fact(s) its canvas still leaves out after the one regeneration (recorded, never a gate): units ${[...new Set(left.map((gap) => gap.unitId))].join(', ')}`,
+            );
+            writtenFactsDropped = left.map((gap) => ({ unitId: gap.unitId, fact: gap.fact.text }));
+          }
+        }
         return {
           bankQuiz,
           content,
@@ -3046,6 +3125,7 @@ export async function generateClassroom(
           ...(guideOutline ? { guideOutline } : {}),
           ...(checkQuizDropped ? { checkQuizDropped } : {}),
           ...(checkQuizUntested ? { checkQuizUntested } : {}),
+          ...(writtenFactsDropped ? { writtenFactsDropped } : {}),
         };
       };
       return contentRefusalScopes.run(
@@ -3211,6 +3291,16 @@ export async function generateClassroom(
           outlines = outlines.map((planned) =>
             planned.id === safeOutline.id
               ? { ...planned, checkQuizUntested: untestedUnits }
+              : planned,
+          );
+        }
+        // g5.v12 (fact coverage, the written slide): the facts its plan named and its canvas
+        // still leaves out after the one regeneration, recorded for the run (never a gate).
+        const droppedFacts = produced.writtenFactsDropped;
+        if (droppedFacts) {
+          outlines = outlines.map((planned) =>
+            planned.id === safeOutline.id
+              ? { ...planned, writtenFactsDropped: droppedFacts }
               : planned,
           );
         }
