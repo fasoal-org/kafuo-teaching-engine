@@ -3,9 +3,9 @@
 | Attribute | Value |
 |---|---|
 | Date | 2026-11-28 |
-| Scope | Fact-coverage plan, items F-W1 … F-W5 |
+| Scope | Fact-coverage plan, items F-W1 … F-W5, and its follow-ups A1–A4 |
 | Branches | TE `slot-5` (`worktrees/OpenMAIC-5`), from `origin/staging` at `58be392d`; backend `slot-5` (`worktrees/zakrly-backend-5`), from `origin/staging` at `38ce95ee` |
-| Status | Implemented and committed locally (9 TE commits: 7 of code and 2 for this note; 2 backend commits). One independent review (19 findings), one re-check of its fixes (8 more); each real one is fixed with a test (§8). Nothing is pushed or deployed; no CI and no full suite ran (§7). | No paid model call was made: every "after" below comes from tests on the lessons' approved book text, with hand-made "before" slides shaped after the teacher's report. |
+| Status | Implemented and committed locally (13 TE commits: 10 of code and 3 for this note; 3 backend commits). One independent review (19 findings), one re-check of its fixes (8 more); each real one is fixed with a test (§8). Nothing is pushed or deployed; no CI and no full suite ran (§7). | No paid model call was made: every "after" below comes from tests on the lessons' approved book text, with hand-made "before" slides shaped after the teacher's report. |
 | Case | Chemistry lesson 309 «قصة مادتين», approved snapshot 59 (unit 5688 «لماذا ندرس الكيمياء؟», part 1; unit 5693, kind-less, part 2: formation, discovery, measurement methods, Dobson, the unit DU, «ثقب الأوزون») |
 
 ## 1. What changed for a lesson
@@ -18,6 +18,7 @@
 |---|---|---|
 | The plan | One slide could cite a whole unit. Unit 5693 counted as taught with one slide on how ozone forms. | One teaching slide per paragraph group, each naming its printed facts (numbers with units, names, methods, lists, definitions). |
 | The plan's check | None. | The facts no slide carries are repaired once an attempt: the book's own sentence is added to the teaching slide of that paragraph (at most 3 a slide); a paragraph with no slide gets one through the existing insert path (at most 8 a round). What is left is recorded (`factCoverage`), never a gate. |
+| The written slide | Nothing checked a slide against its own plan: the writer could drop a fact the plan named. | Right after a teaching slide is written, the facts its plan named and its canvas dropped are written once more, with the book's own sentences as the correction (at most 3). What the new canvas still leaves out is recorded (`writtenFactGaps`), never a gate. |
 | The review | The reviewer read the slides; nothing checked a fact was taught. | The server states every printed fact no written slide carries (S8). The fix loop regenerates that slide once with the book's sentence, or inserts one slide for a paragraph that has none (at most 8 a run). The AI reviewer gets the same rubric item and the server's list as hints. |
 | The check quiz | Written from the model's own questions; on g5.v12 keyed only from the teacher guide's items, and dropped when the guide keyed nothing. | Each unit of the quiz's lesson part that no keyed item tests adds its most askable printed fact as a reference (a second one where the planned question count has room). The quiz asks one question a reference, never fewer. The approved answer is the fact as the book prints it, checked by code exactly as a book item's answer (A-32). A unit left untested is named in the run's one regeneration, then recorded (`QUIZ_UNIT_NOT_TESTED`). |
 
@@ -33,6 +34,8 @@ Read from `tests/teaching-package/generation-runner-kafuo.test.ts`, `book-fact-r
 **A slide that teaches its paragraph.** The slide on 5688 «لماذا ندرس الكيمياء؟» that names the comfort of life without what chemistry does for it gains three book sentences, verbatim: «وتوفر دراستها الكثير من الراحة والرفاهية للناس.», «ومن ذلك استعمالها في التبريد، كما في الثلاجات التي تستعمل في حفظ الأطعمة من التلف، والمكيفات في المنازل والمدارس وأماكن العمل.», «كما تُعنى الكيمياء بصناعة الكريمات التي تستعمل في الوقاية من بعض أشعة الشمس الضارة.» The rest of that paragraph's facts are left for the review (the cap).
 
 **The written slides.** On a Stage shaped after the teacher's report (a cover; the 5688 slide; the one formation slide on 5693; a check quiz), the review's word-for-word check states 47 facts no written slide carries: 4 on the 5688 slide (it is regenerated once with the book's sentences) and the facts of the paragraph groups of 5693 with no slide («دوبسون», «300 دوبسون (DU)», «أجهزة موجودة على الأرض», «بالونات», «أقمار اصطناعية», «صواريخ», «مطياف بريور», …), for which the fix loop inserts one slide per paragraph, after the unit's last slide, in book order. A fact the narration only says is taught.
+
+**In the run itself (A4).** A slide of 5693 whose plan carries «… وهي 300 دوبسون (DU)» and whose canvas drops the unit is rewritten once, its correction `- «…»`, the book's own sentence; the narration is then written from the new canvas. Written without the unit again, it is still one rewrite and the missing facts are recorded on the plan entry (`classroom-generation-written-facts.test.ts`).
 
 **The check quiz of part 2.** The lesson has no keyed teacher guide in the pilot data, so on g5.v12 its check quiz was dropped. It is now written from references: `FACT_1` «90%» (unit 5691), `FACT_2` «300 دوبسون (DU)» (unit 5693), then a second fact of each where the planned count has room — «المخلوقات الحية» and «دوبسون». A question's correct option must be the fact as printed; «300 وحدة دوبسون» is refused as a paraphrase.
 
@@ -58,7 +61,7 @@ Read from `tests/teaching-package/generation-runner-kafuo.test.ts`, `book-fact-r
 | Item | Status | What was done | Acceptance |
 |---|---|---|---|
 | F-W1 planner rule | Done | TE `BOOK_PART_RULES` and the backend's `g5_v12.py` carry the same words: one slide per paragraph group, its printed facts named. The parts list and the unit markers name the paragraph count. | The planner-prompt test on 309's real book shows the rule on v12 and not on v11; the coverage gate passes a plan giving 5693 three slides. Backend: the v7–v11 stage texts are pinned by hash and unchanged. |
-| F-W2 deterministic gate | Done, with one deviation | The pure module (`book-fact-coverage.ts`) extracts and matches the facts; `findFactGaps` names `{ unitId, fact, groupIndex }`; one repair round on the plan (insert only when the paragraph has no slide); the record on the attempt. **Deviation:** the written-text check runs after the Scenes are written, but its single-scene regeneration is in the package review's fix loop, not in the generation run: an in-run regeneration goes through pause-and-resume, which would make a lexical miss block the run. | Acceptance on 309 (§2). |
+| F-W2 deterministic gate | Done | The pure module (`book-fact-coverage.ts`) extracts and matches the facts; `findFactGaps` names `{ unitId, fact, groupIndex }`; one repair round on the plan (insert only when the paragraph has no slide); the record on the attempt. **The written slide (A4, `a1643de9`):** right after a teaching slide's content is written, the facts its plan named and its canvas dropped are rewritten once in the generation run, through the pipeline's existing single-scene regeneration, with the book's own sentences as the correction; what is still missing is recorded (`writtenFactGaps`), never a gate. The review's fix loop stays as the second net. | Acceptance on 309 (§2). A4: the writer drops «300 DU» from a slide whose plan carries the book's sentence, and there is exactly one regeneration, its correction that sentence. |
 | F-W3 AI reviewer | Done | Rubric item **S8** in `package-review-v12` only (S6 was the brief's example; S6 is taken). Severity high when the fact could be examined. Its fix may add the fact to the slide or add one slide through the insert path; the "must not add slides" rule is relaxed for S8 alone. The server states S8 findings on the written slides and the reviewer reads them, with the plan's record as hints. | A reviewer-input test on 309 shows the S8 item and the hints on v12 only; on v11 there is no S8, no fact block and no stated finding. The fix loop adds a slide for an S8 finding (one per paragraph, after the unit's last slide). |
 | F-W4 quiz coverage | Done | Printed facts as references; the writer sentence; `QUIZ_UNIT_NOT_TESTED`; one regeneration; a non-blocking record on the attempt; the same references in a regeneration. | 309's part-2 quiz has questions keyed on «300 دوبسون (DU)» and «دوبسون». |
 | F-W5 independent review | Done | One read-only reviewer over both ranges (19 findings), and one re-check of the fixes (8 more: one it introduced itself); each real one fixed with a test (§8). | — |
@@ -67,7 +70,7 @@ Decisions kept: no extra paid call in a check itself; repairs use the existing i
 
 ## 5. Commits
 
-**Teaching Engine** (`worktrees/OpenMAIC-5`, branch `slot-5`, 9 commits on `origin/staging` `58be392d`: 7 of code, then this note in two commits):
+**Teaching Engine** (`worktrees/OpenMAIC-5`, branch `slot-5`, 13 commits on `origin/staging` `58be392d`: 10 of code, then this note in three commits):
 
 | Commit | Item |
 |---|---|
@@ -79,18 +82,25 @@ Decisions kept: no extra paid call in a check itself; repairs use the existing i
 | `fe2f9dd4` | F-W5: the independent review's fixes, each with a test |
 | `cf087f2f` | F-W5: this note |
 | `5258aad5` | F-W5: the re-check's fixes, each with a test |
+| `b9ea06a0` | A1: the v12 planner rule is the agreed sentence itself, word for word |
+| `e73a3e9c` | A2: `extractUnitFacts` and `factTaught`, a thin surface over the one extractor and matcher |
+| `a1643de9` | A4: the written slide's dropped facts are rewritten once in the run, and recorded when still missing |
 
-**Backend** (`worktrees/zakrly-backend-5`, branch `slot-5`, 2 commits on `origin/staging` `38ce95ee`):
+A3 (the fact gate on the plan and its one repair) needed no commit: the work was already on the branch, from `877e88ba` and the review's fixes; its acceptance items were read against the code and its tests at `e73a3e9c`.
+
+**Backend** (`worktrees/zakrly-backend-5`, branch `slot-5`, 3 commits on `origin/staging` `38ce95ee`):
 
 | Commit | Item |
 |---|---|
 | `47da80ba` | F-W1: the v12 planner words, with the v7–v11 stage texts pinned |
 | `21721806` | The Agent API's evaluation check reads `SLIDE_NOT_INSERTED` as a teacher decision |
+| `79f776c2` | A1: the v12 planner rule is the agreed sentence itself, word for word; v7–v11 pinned unchanged |
 
 ## 6. Byte identity of v7–v11
 
 - **Backend flows.** 45 flows fingerprinted before and after `47da80ba`: exactly one differs, the g5.v12 teaching flow (sha256 `f45e3e36…` → `726be6c9…`, 8235 → 8515 characters). v7–v11 are identical, and `tests/unit/teaching_engine/test_g5_v12_paragraph_groups.py` pins their stage texts.
 - **TE prompts and requests.** The pinned tests pass unchanged: `kafuo-request` (70), `learner-first-model` (13), `book-coverage` (15), `book-coverage-v8` (54), `book-part-placement` (24), `book-part-rules-v12` (49), and `generation-runner-kafuo`'s "g5.v11 is unchanged".
+- **A4.** The written-slide check hangs on an input the runner sets under the v12 book-part gate only; `generation-runner-kafuo` pins that g5.v11 is handed none, and the pipeline's test pins that a run without it writes the canvas as given, in one prompt. No prompt template, package or backend file changed.
 - **The reviewer rubric.** sha256 of `package-review-v1`, `-v2` and the g5.v11 rubric are pinned in `package-review-v12-figures.test.ts` and unchanged: `e6d48f61…`, `72f0be06…`, `20760c0d…`.
 - **The quiz prompt.** The generation package's prompt golden (`scene-prompt-golden.test.ts.snap`) is byte-unchanged: a quiz written without the book context, which is every model before g5.v12, renders as before. The new sentence is a sibling `{{#if}}` block — the template renderer nests no conditional; a nested block leaked a literal `{{/if}}` into every such prompt, and the golden caught it.
 
@@ -154,6 +164,25 @@ After the re-check's fixes (`5258aad5`):
 | `book-coverage`, `book-coverage-v8`, `plan-inserted-slide` | 82 |
 | `correction-insert-book-slide`, `package-review-v2`, `package-review-freshness` | 38 |
 
+After A4 (`a1643de9`), every test file that imports a changed module, and the files that pin the requests and gates around them (40 files, sized first with `vitest list`: 877 cases); one line a command:
+
+| Files | Tests |
+|---|---|
+| `classroom-generation-written-facts` (4), `classroom-generation-bank-quiz` (22), `classroom-generation-guide-answers` (13) | 39 |
+| `classroom-generation-governed-failures` (10), `classroom-generation-planner-reask` (12), `classroom-generation-outline-reroll` (7) | 29 |
+| `book-fact-coverage` (36), `book-fact-extractor` (21), `package-review-fact-coverage` (30) | 87 |
+| `generation-runner-kafuo` | 115 |
+| `exact-flow` (17), `flow-problem-details` (8), `submit-book-rules` (15) | 40 |
+| `kafuo-request` (70), `learner-first-model` (13), `book-part-rules-v12` (49) | 132 |
+| `classroom-generation-action-repair` (2), `classroom-generation-governed-flow-context` (2), `classroom-generation-outline-gate` (21) | 25 |
+| `classroom-generation-retry` (12), `classroom-generation-sink` (11), `classroom-generation-source-visual-resolution` (2) | 25 |
+| `classroom-generation-source-visuals` (23), `classroom-generation-speech-register` (12), `classroom-generation-subject-routing` (29) | 64 |
+| `classroom-generation-teaching-skills-persistence` (2), `governed-flow-context` (7), `outline-answer-capture` (2) | 11 |
+| `routed-call-options` (2), `learner-first-narration` (22), `agent-correction-routes` (20) | 44 |
+| `book-fact-repair` (9), `check-quiz-keys` (22), `correction-routes` (62) | 93 |
+| `generate-route` (49), `generation-correction` (33), `routed-plan-review-call` (4) | 86 |
+| `generation` (39), `scene-narration-audio` (20), `submit-skill-gate` (28) | 87 |
+
 Static checks on every changed file: `tsc --noEmit` — 69 errors, all the known ones under `packages/`, none elsewhere; `eslint` — 0 errors (the warnings are pre-existing); `prettier --check` clean; `node scripts/check-package-version-bumps.mjs 58be392d` passed (generation `0.3.20`); backend `ruff check` on its two files passed. No UI text changed, so `check:i18n-keys` was not needed.
 
 **Not run:** the `.pg.test.ts` files (they need a database), CI, and any full suite. The merge gates stay pending.
@@ -204,11 +233,11 @@ The reviewer also confirmed, from the code: v7–v11 bytes unchanged on every ne
 - **Quiz questions from printed facts.** On g5.v12 a check quiz asks at most two fact questions for each unit of its lesson part that the teacher guide does not key. A lesson with no keyed guide keeps its check quiz when its units print facts (it was dropped before). The key is the fact as printed; a distractor is the model's own, as for a keyed item.
 - **New findings and reasons.** The review can report `S8` (a printed fact taught nowhere) and `QUIZ_UNIT_NOT_TESTED` (a unit's facts no question tests); a fix can end `FACT_SLIDE_INSERTED`; a refused insertion leaves `SLIDE_NOT_INSERTED` (the teacher's; a press does not pay for it again).
 - **Prompt sizes.** The planner rule adds 280 characters to the g5.v12 teaching flow. The reviewer's v12 system prompt gains about 810 characters (the S8 rule and its two relaxations); a first review adds one fact block after the slides: 390 characters plus at most 60 lines a list. The quiz writer gains one sentence, g5.v12 only.
-- **Paid calls.** No check calls a model. A repair is bounded: at most 8 paragraph groups a plan round and 8 slides a review run get an inserted slide (the rest wait for the next press or the reviewer); one regeneration per flagged slide, one per flagged quiz, and at most one re-review of each. The plan's repair round runs once an attempt.
+- **Paid calls.** No check calls a model. A repair is bounded: at most 8 paragraph groups a plan round and 8 slides a review run get an inserted slide (the rest wait for the next press or the reviewer); one regeneration per flagged slide, one per flagged quiz, and at most one re-review of each. The plan's repair round runs once an attempt. In the run itself, a teaching slide whose canvas drops a fact its plan named is rewritten at most once more (g5.v12); its correction names at most 3 book sentences.
 
 ## 10. Pending
 
 - CI, the full suites, push and deploy: the owner's.
 - M7 (§8): if the owner wants a number fact to verify by its value and unit rather than by its printed words, that is a comparator decision to take deliberately.
-- The written-text check in the generation run itself (F-W2's deviation, §4) if the owner wants a lexical miss to regenerate a Scene before the review.
+- The in-run check (A4) reads the canvas alone, before the narration exists, and its correction names at most 3 book sentences: a slide that drops more is rewritten for three and the rest is recorded. The review (S8) remains the second net, narration included.
 - The extractor's recall (§3): 58–77 % on the chemistry lessons. A missed fact is repaired by nobody but the reviewer.
