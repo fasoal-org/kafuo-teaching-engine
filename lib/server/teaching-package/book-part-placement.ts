@@ -262,12 +262,11 @@ const BOOK_PART_RULES: readonly string[] = [
   '- EVERY LISTED UNIT IS TAUGHT: each unit listed above gets its own teaching slide, in',
   '  its part and in book order. A unit the template names no kind for continues the',
   '  explanation before it: teach it too, on its own slide, where the book prints it.',
-  // Fact coverage (28 Nov 2026): the backend's v12 core text says this in the same words
-  // (`g5_v12.py`, MI-5).
-  '- ONE SLIDE PER PARAGRAPH GROUP: a listed unit with several paragraphs, or with headed',
-  "  sub-sections, gets one teaching slide per paragraph group, in book order. Each slide's",
-  "  keyPoints name that group's printed facts: numbers with their units, names, methods,",
-  '  lists and definitions.',
+  // Fact coverage (28 Nov 2026, F-W1): the backend's v12 core text says this in the same
+  // words (`g5_v12.py`, MI-5).
+  '- A listed unit with several paragraphs, or with headed sub-sections, gets one teaching',
+  "  slide per paragraph group, in book order. Each slide's keyPoints name that group's",
+  '  printed facts: numbers with their units, names, methods, lists and definitions.',
   '- ONE IDEA PER SLIDE: a teaching slide teaches ONE listed unit. Never two key concepts',
   '  on one slide, and never a key-concept box together with an example. A side note (a',
   '  supporting unit) stays on the slide of the element it explains.',

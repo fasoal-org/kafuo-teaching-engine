@@ -73,10 +73,9 @@ const V11 = { key: 'g5', version: 'g5.v11' } as const;
 
 /** The rule, word for word as the backend's v12 core text says it (`g5_v12.py`). */
 const RULE =
-  'ONE SLIDE PER PARAGRAPH GROUP: a listed unit with several paragraphs, or with headed ' +
-  "sub-sections, gets one teaching slide per paragraph group, in book order. Each slide's " +
-  "keyPoints name that group's printed facts: numbers with their units, names, methods, " +
-  'lists and definitions.';
+  'A listed unit with several paragraphs, or with headed sub-sections, gets one teaching ' +
+  "slide per paragraph group, in book order. Each slide's keyPoints name that group's " +
+  'printed facts: numbers with their units, names, methods, lists and definitions.';
 
 /** The planner text of a run on this lesson, the way `generation-runner` assembles it. */
 function plannerText(model: typeof V12 | typeof V11): string {
@@ -119,10 +118,10 @@ describe('paragraph groups of a unit', () => {
 });
 
 describe('F-W1: one slide per paragraph group, the facts named (g5.v12 only)', () => {
-  it('tells a g5.v12 planner the rule, with each long unit’s paragraph count', () => {
+  it('shows the sentence in a g5.v12 planner prompt, once, with each long unit’s paragraph count', () => {
     // The rule is printed on the rule block's own lines; read here as one sentence.
     const text = plannerText(V12).replace(/\n {2}/g, ' ');
-    expect(text).toContain(`- ${RULE}`);
+    expect(text.split(`- ${RULE}`).length).toBe(2);
     expect(text).toContain('5691 (5 paragraphs)');
     expect(text).toContain('5693 (7 paragraphs)');
     // One paragraph shows no count.
@@ -132,8 +131,9 @@ describe('F-W1: one slide per paragraph group, the facts named (g5.v12 only)', (
     expect(text).toContain('ONE IDEA PER SLIDE');
   });
 
-  it('tells a g5.v11 planner none of it: byte for byte, the parts list is not even built', () => {
+  it('shows a g5.v11 planner none of it: byte for byte, the parts list is not even built', () => {
     expect(plannerText(V11)).toBe('');
+    expect(plannerText(V11)).not.toContain(RULE);
     expect(bookPartMapFor(V11, BOOK(), lesson().objectives, FLOW)).toBeNull();
   });
 

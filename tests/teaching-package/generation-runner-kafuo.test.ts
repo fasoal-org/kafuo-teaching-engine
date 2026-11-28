@@ -4425,7 +4425,14 @@ describe('teaching package generation runner — Kafuo Layer B', () => {
       expect(requirement).not.toContain('paragraphs)');
       // …the untyped practice unit the runner typed as an exercise is not.
       expect(requirement).not.toMatch(/units [^\n]*\bu8\b/);
-      expect(requirement).toContain('ONE SLIDE PER PARAGRAPH GROUP');
+      // …and the rule itself, word for word (its lines read as one sentence).
+      expect(
+        requirement
+          .slice(requirement.indexOf('- A listed unit with several paragraphs'))
+          .replace(/\n {2}/g, ' '),
+      ).toMatch(
+        /^- A listed unit with several paragraphs, or with headed sub-sections, gets one teaching slide per paragraph group, in book order\. Each slide's keyPoints name that group's printed facts: numbers with their units, names, methods, lists and definitions\./u,
+      );
       // The count is on the unit's own marker too, never on a one-paragraph unit's.
       // Review L8: a check unit's question lines are no paragraphs: its marker names none.
       expect(seen.pdfText).toMatch(/\[\[CONTENT_UNIT id=u2 [^\]]* part=1\]\]/u);
