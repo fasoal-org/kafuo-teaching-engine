@@ -47,7 +47,6 @@ import {
   resolveVersionWarnings,
   type WarningSource,
 } from '@/lib/server/teaching-package/gate-warning-sources';
-import { getOwnerScopedDocumentStore } from '@/lib/server/agent-runtime/owner-scoped-documents';
 import { stampGenerationAlignmentBaselines } from '@/lib/server/teaching-package/alignment';
 import { approve, submitBlockers, submitForReview } from '@/lib/server/teaching-package/lifecycle';
 import { TEACHING_PACKAGE_STAGE_OWNER } from '@/lib/server/teaching-package/owner';
@@ -159,11 +158,13 @@ const APPROVE_WARNING: Omit<GateWarning, 'scope'> = {
   reasonRequired: true,
 };
 
-/** The submit warning about slide s2, its digest read from the live Stage like a real source. */
+/**
+ * The submit warning about slide s2, its digest read from the live slides the context
+ * hands over (the same connection as the gate), as a real source does. Never through the
+ * owner-scoped document store: inside Approve's transaction that hangs the request.
+ */
 const submitSource: WarningSource = async (context) => {
-  const store = await getOwnerScopedDocumentStore(TEACHING_PACKAGE_STAGE_OWNER);
-  const document = await store.loadDocument(context.version.currentStageId);
-  const scope = (document?.scenes ?? []).filter((scene) => scene.id === 's2');
+  const scope = (await context.scenes()).filter((scene) => scene.id === 's2');
   return [
     {
       ...SUBMIT_WARNING,
@@ -216,12 +217,13 @@ async function refusalOf(promise: Promise<unknown>): Promise<TeachingPackageErro
 }
 
 let acceptances = 0;
-/** What the admin sends back: the refusal's warning, by its identity and digest. */
+/** What the admin sends back: the refusal's warning, by its identity, role and digest. */
 function acceptanceOf(warning: ResolvedWarning): WarningAcceptanceRef {
   acceptances += 1;
   return {
     acceptanceId: `acc-${acceptances}`,
     code: warning.code,
+    accepterRole: warning.accepterRole,
     scope: warning.scope,
   };
 }
@@ -237,6 +239,7 @@ describe('the rule (gate-warnings.ts)', () => {
   const acceptance = (overrides: Partial<WarningAcceptanceRef> = {}): WarningAcceptanceRef => ({
     acceptanceId: 'acc-1',
     code: warning.code,
+    accepterRole: warning.accepterRole,
     scope: warning.scope,
     ...overrides,
   });
@@ -246,7 +249,7 @@ describe('the rule (gate-warnings.ts)', () => {
     expect(resolved).toMatchObject({ accepted: false, acceptanceId: null });
   });
 
-  it('covers a warning whose code, scope and digest an acceptance repeats', () => {
+  it('covers a warning whose code, role, scope and digest an acceptance repeats', () => {
     const [resolved] = resolveGateWarnings([warning], [acceptance()]);
     expect(resolved).toMatchObject({ accepted: true, acceptanceId: 'acc-1' });
   });
@@ -254,6 +257,30 @@ describe('the rule (gate-warnings.ts)', () => {
   it('does not cover it when the digest moved: the scope changed after the acceptance', () => {
     const [resolved] = resolveGateWarnings([warning], [acceptance({ scope: scope('digest-B') })]);
     expect(resolved.accepted).toBe(false);
+  });
+
+  it('does not cover it when it was accepted as another role', () => {
+    // The same warning about the same slides, reserved for the reviewer: a teacher's
+    // acceptance never stands in for the reviewer's own decision.
+    const reviewers: GateWarning = {
+      ...warning,
+      gate: 'approve',
+      accepterRole: 'reviewer',
+    };
+    const [resolved] = resolveGateWarnings([reviewers], [acceptance({ accepterRole: 'teacher' })]);
+    expect(resolved.accepted).toBe(false);
+  });
+
+  it('tells apart two warnings about the same slides by the scope key', () => {
+    const first: GateWarning = { ...warning, scope: { ...scope('digest-A'), key: 'finding-1' } };
+    const second: GateWarning = { ...warning, scope: { ...scope('digest-A'), key: 'finding-2' } };
+    const plain: GateWarning = warning;
+
+    const [a, b, c] = resolveGateWarnings(
+      [first, second, plain],
+      [acceptance({ scope: { ...scope('digest-A'), key: 'finding-1' } })],
+    );
+    expect([a!.accepted, b!.accepted, c!.accepted]).toEqual([true, false, false]);
   });
 
   it('does not cover another code, another slide, or another kind of scope', () => {
@@ -356,20 +383,28 @@ describe('the rule (gate-warnings.ts)', () => {
   });
 
   describe('acceptedWarnings on the wire', () => {
-    it('reads a well-formed list', () => {
+    it('reads a well-formed list, with the role it was accepted as and a scope key', () => {
       expect(
         parseAcceptedWarnings([
           {
             acceptanceId: 'acc-1',
             code: 'C',
-            scope: { kind: 'slides', sceneIds: ['s2'], digest: 'd' },
+            accepterRole: 'teacher',
+            scope: { kind: 'slides', sceneIds: ['s2'], digest: 'd', key: 'finding-1' },
           },
         ]),
       ).toEqual([
         {
           acceptanceId: 'acc-1',
           code: 'C',
-          scope: { kind: 'slides', sceneIds: ['s2'], unitIds: [], digest: 'd' },
+          accepterRole: 'teacher',
+          scope: {
+            kind: 'slides',
+            sceneIds: ['s2'],
+            unitIds: [],
+            digest: 'd',
+            key: 'finding-1',
+          },
         },
       ]);
     });
@@ -378,20 +413,84 @@ describe('the rule (gate-warnings.ts)', () => {
       expect(parseAcceptedWarnings(undefined)).toEqual([]);
     });
 
+    it('takes a scope with more slides than there are acceptances', () => {
+      // A scope this engine raised must always come back: a cap here could lock a package.
+      const many = Array.from({ length: MAX_ACCEPTED_WARNINGS + 50 }, (_, index) => `s${index}`);
+      const [read] = parseAcceptedWarnings([
+        {
+          acceptanceId: 'acc-1',
+          code: 'C',
+          accepterRole: 'teacher',
+          scope: { kind: 'slides', sceneIds: many, digest: 'd' },
+        },
+      ]);
+      expect(read!.scope.sceneIds).toHaveLength(many.length);
+    });
+
     it.each([
       ['not a list', 'nope'],
       ['a list that is too long', Array.from({ length: MAX_ACCEPTED_WARNINGS + 1 }, () => ({}))],
       ['an entry that is not an object', ['nope']],
-      ['an entry without a scope', [{ acceptanceId: 'a', code: 'C' }]],
+      ['an entry without a scope', [{ acceptanceId: 'a', code: 'C', accepterRole: 'teacher' }]],
       [
         'an unknown scope kind',
-        [{ acceptanceId: 'a', code: 'C', scope: { kind: 'pages', digest: 'd' } }],
+        [
+          {
+            acceptanceId: 'a',
+            code: 'C',
+            accepterRole: 'teacher',
+            scope: { kind: 'pages', digest: 'd' },
+          },
+        ],
       ],
-      ['a missing digest', [{ acceptanceId: 'a', code: 'C', scope: { kind: 'slides' } }]],
-      ['an empty code', [{ acceptanceId: 'a', code: '', scope: { kind: 'slides', digest: 'd' } }]],
+      [
+        'a missing digest',
+        [{ acceptanceId: 'a', code: 'C', accepterRole: 'teacher', scope: { kind: 'slides' } }],
+      ],
+      [
+        'an empty code',
+        [
+          {
+            acceptanceId: 'a',
+            code: '',
+            accepterRole: 'teacher',
+            scope: { kind: 'slides', digest: 'd' },
+          },
+        ],
+      ],
       [
         'a list of ids that is not one',
-        [{ acceptanceId: 'a', code: 'C', scope: { kind: 'slides', sceneIds: 's2', digest: 'd' } }],
+        [
+          {
+            acceptanceId: 'a',
+            code: 'C',
+            accepterRole: 'teacher',
+            scope: { kind: 'slides', sceneIds: 's2', digest: 'd' },
+          },
+        ],
+      ],
+      ['no role', [{ acceptanceId: 'a', code: 'C', scope: { kind: 'slides', digest: 'd' } }]],
+      [
+        'a role that is not one of the three',
+        [
+          {
+            acceptanceId: 'a',
+            code: 'C',
+            accepterRole: 'robot',
+            scope: { kind: 'slides', digest: 'd' },
+          },
+        ],
+      ],
+      [
+        'a blank key',
+        [
+          {
+            acceptanceId: 'a',
+            code: 'C',
+            accepterRole: 'teacher',
+            scope: { kind: 'slides', digest: 'd', key: '   ' },
+          },
+        ],
       ],
     ])('refuses %s as INVALID_REQUEST: never read as "none"', async (_name, value) => {
       const error = await refusalOf(Promise.resolve().then(() => parseAcceptedWarnings(value)));
@@ -595,6 +694,7 @@ describe('the gates with fake warnings', () => {
           {
             acceptanceId: 'acc-x',
             code: 'SLIDE_FAKE_ORDER',
+            accepterRole: 'teacher',
             scope: { kind: 'slides', sceneIds: ['s2'], unitIds: [], digest: 'whatever' },
           },
         ]),
@@ -612,6 +712,25 @@ describe('the gates with fake warnings', () => {
       await refusalOf(submitForReview(txPool(), command(versionId)));
 
       expect(asked.approve).toBe(0);
+    });
+
+    it('belongs a mislabelled warning to the gate that raised it', async () => {
+      // A source that writes the other gate's name: the admin would drop its warning as
+      // not this refusal's. The gate stamps its own name on every warning it raises.
+      WARNING_SOURCES.submit.push(async () => [
+        {
+          ...APPROVE_WARNING,
+          gate: 'approve',
+          scope: { kind: 'units', sceneIds: [], unitIds: [], digest: 'd' },
+        },
+      ]);
+      const { versionId } = await seed(V12);
+
+      const error = await refusalOf(submitForReview(txPool(), command(versionId)));
+
+      const { gate, warnings } = detailsOf(error);
+      expect(gate).toBe('submit');
+      expect(warnings.map((entry) => entry.gate)).toEqual(['submit']);
     });
   });
 

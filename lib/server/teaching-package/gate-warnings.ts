@@ -53,6 +53,11 @@ export interface WarningScope {
   unitIds: string[];
   /** The digest of the scope's content when the warning was raised. */
   digest: string;
+  /**
+   * What tells apart two warnings about the same slides or units (two findings on one
+   * slide). Absent for most warnings; part of the scope's identity when present.
+   */
+  key?: string;
 }
 
 export interface WarningFixAction {
@@ -101,10 +106,15 @@ export interface GateWarning {
   reasonRequired: boolean;
 }
 
-/** What Kafuo's backend sends back: one recorded decision, by its identity. */
+/**
+ * What Kafuo's backend sends back: one recorded decision, by its identity. The role it
+ * was accepted as travels with it, so an acceptance made as a teacher never covers a
+ * warning the owner reserved for the reviewer.
+ */
 export interface WarningAcceptanceRef {
   acceptanceId: string;
   code: string;
+  accepterRole: WarningAccepterRole;
   scope: WarningScope;
 }
 
@@ -112,11 +122,13 @@ export interface WarningAcceptanceRef {
 export type ResolvedWarning = GateWarning & { accepted: boolean; acceptanceId: string | null };
 
 const SCOPE_KINDS: readonly string[] = ['slides', 'units', 'review'];
+const ACCEPTER_ROLES: readonly string[] = ['teacher', 'reviewer', 'content_reviewer'];
 
-/** More than any package raises; a longer list is not a transition's business. */
+/** The most acceptances a transition carries; Kafuo's backend sends the newest this many. */
 export const MAX_ACCEPTED_WARNINGS = 200;
 const ID_MAX_LENGTH = 128;
 const DIGEST_MAX_LENGTH = 64;
+const KEY_MAX_LENGTH = 128;
 
 // ------------------------------------------------------------------ scope digests
 
@@ -151,19 +163,27 @@ export function unitScopeDigest(unitIds: readonly string[]): string {
 
 // ------------------------------------------------------------------ the rule
 
-/** The same kind and the same slides or units, whatever the order they are named in. */
+/**
+ * The same kind, the same slides or units whatever the order they are named in, and the
+ * same key: two findings on one slide are two scopes.
+ */
 export function scopeMatches(left: WarningScope, right: WarningScope): boolean {
   return (
     left.kind === right.kind &&
     canonicalJson([...left.sceneIds].sort()) === canonicalJson([...right.sceneIds].sort()) &&
-    canonicalJson([...left.unitIds].sort()) === canonicalJson([...right.unitIds].sort())
+    canonicalJson([...left.unitIds].sort()) === canonicalJson([...right.unitIds].sort()) &&
+    (left.key ?? '') === (right.key ?? '')
   );
 }
 
-/** An acceptance covers a warning while the code, the scope and the digest are the same. */
+/**
+ * An acceptance covers a warning while the code, the role it was accepted as, the scope
+ * and the digest are the same.
+ */
 export function acceptanceCovers(acceptance: WarningAcceptanceRef, warning: GateWarning): boolean {
   return (
     acceptance.code === warning.code &&
+    acceptance.accepterRole === warning.accepterRole &&
     scopeMatches(acceptance.scope, warning.scope) &&
     acceptance.scope.digest === warning.scope.digest
   );
@@ -207,7 +227,8 @@ export function warningAcceptanceRequired(
 
 // ------------------------------------------------------------------ the wire in
 
-const WIRE_SHAPE = '{ acceptanceId, code, scope: { kind, sceneIds, unitIds, digest } }';
+const WIRE_SHAPE =
+  '{ acceptanceId, code, accepterRole, scope: { kind, sceneIds, unitIds, digest, key? } }';
 
 function refuse(detail: string): never {
   throw new TeachingPackageError(
@@ -229,11 +250,11 @@ function identifier(value: unknown, field: string): string {
   return value as string;
 }
 
+/** A list of ids. Not capped by count: a scope this engine raised must always be sent back. */
 function idList(value: unknown, field: string): string[] {
   if (value === undefined) return [];
   if (
     !Array.isArray(value) ||
-    value.length > MAX_ACCEPTED_WARNINGS ||
     !value.every(
       (item) => typeof item === 'string' && item.length > 0 && item.length <= ID_MAX_LENGTH,
     )
@@ -265,14 +286,27 @@ export function parseAcceptedWarnings(value: unknown): WarningAcceptanceRef[] {
     if (typeof digest !== 'string' || digest.length === 0 || digest.length > DIGEST_MAX_LENGTH) {
       refuse('scope.digest must be a non-empty string');
     }
+    const key = scope.key;
+    if (
+      key !== undefined &&
+      (typeof key !== 'string' || key.trim() === '' || key.length > KEY_MAX_LENGTH)
+    ) {
+      refuse('scope.key must be a non-empty string when present');
+    }
+    const accepterRole = raw.accepterRole;
+    if (typeof accepterRole !== 'string' || !ACCEPTER_ROLES.includes(accepterRole)) {
+      refuse('accepterRole must be teacher, reviewer or content_reviewer');
+    }
     return {
       acceptanceId: identifier(raw.acceptanceId, 'acceptanceId'),
       code: identifier(raw.code, 'code'),
+      accepterRole: accepterRole as WarningAccepterRole,
       scope: {
         kind: kind as WarningScopeKind,
         sceneIds: idList(scope.sceneIds, 'scope.sceneIds'),
         unitIds: idList(scope.unitIds, 'scope.unitIds'),
         digest: digest as string,
+        ...(typeof key === 'string' ? { key: key.trim() } : {}),
       },
     };
   });

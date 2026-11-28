@@ -184,6 +184,7 @@ describe('POST /api/teaching-packages/[id]/transitions', () => {
     {
       acceptanceId: 'acc-1',
       code: 'SLIDE_OUT_OF_BOOK_ORDER',
+      accepterRole: 'teacher',
       scope: { kind: 'slides', sceneIds: ['s7'], unitIds: [], digest: 'digest-A' },
     },
   ];
@@ -211,6 +212,24 @@ describe('POST /api/teaching-packages/[id]/transitions', () => {
     expect(response.status).toBe(400);
     await expect(response.json()).resolves.toMatchObject({ error: { code: 'INVALID_REQUEST' } });
     expect(mocks.approve).not.toHaveBeenCalled();
+    expect(mocks.submitForReview).not.toHaveBeenCalled();
+  });
+
+  it('refuses an acceptance that does not say which role it was accepted as', async () => {
+    // Without its role an acceptance could cover a warning reserved for someone else.
+    const response = await post({
+      ...submitted,
+      acceptedWarnings: [
+        {
+          acceptanceId: 'acc-1',
+          code: 'SLIDE_OUT_OF_BOOK_ORDER',
+          scope: { kind: 'slides', sceneIds: ['s7'], unitIds: [], digest: 'digest-A' },
+        },
+      ],
+    });
+
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toMatchObject({ error: { code: 'INVALID_REQUEST' } });
     expect(mocks.submitForReview).not.toHaveBeenCalled();
   });
 

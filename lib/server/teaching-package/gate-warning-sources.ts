@@ -13,9 +13,15 @@
  * calls `resolveGateWarnings` where it sits in the gate. The sources are the seam the
  * gate tests use with fake warnings.
  *
- * A source MUST be a pure read of the Stage: no paid call, no write, no lock. The resolve
- * read answers a person's «سيبها كده» and the reviewer's list, and Submit runs its sources
- * on every attempt.
+ * A source MUST be a pure read: no paid call, no write, no lock. The resolve read answers a
+ * person's «سيبها كده» and the reviewer's list, and Submit runs its sources on every attempt.
+ *
+ * A source reads the slides through `context.scenes()`, never through the owner-scoped
+ * document store. Approve runs its sources inside the lifecycle transaction, which holds
+ * `stage_meta FOR UPDATE`; the store opens a second connection that waits on that very row
+ * and the request hangs until the client times out (`lifecycle.ts`, "WHY OUTSIDE"). PGlite
+ * hides it, because its pool hands every caller the same connection, so a test cannot catch
+ * it: the rule lives here.
  *
  * g5.v12 only (`isBookPartPlacementModel`). Every other Teaching Model keeps today's
  * refusals, raises no warning, and never reads an acceptance.
@@ -31,14 +37,20 @@ import {
   type WarningAcceptanceRef,
   type WarningGate,
 } from '@/lib/server/teaching-package/gate-warnings';
+import { readStageScenesOn } from '@/lib/server/teaching-package/package-review-freshness';
 import type { TeachingPackageVersion } from '@/lib/types/teaching-package';
+import type { AppScene } from '@/lib/types/stage';
 
-/** What a source is given: the gate it serves, the version, and a read-only queryable. */
+/** What a source is given: the gate it serves, the version, and the version's live slides. */
 export interface WarningContext {
   gate: WarningGate;
   version: TeachingPackageVersion;
-  /** The pool outside a transaction, the transaction inside one: read-only either way. */
-  queryable: Queryable;
+  /**
+   * The live slides of the version's current Stage, read once on the caller's own
+   * connection (the pool outside a transaction, the transaction inside one: never a second
+   * one). Read on the first call only, so a gate with no source never loads the document.
+   */
+  scenes(): Promise<readonly AppScene[]>;
 }
 
 /** The current warnings of one gate for one version. Empty when it has none. */
@@ -60,11 +72,25 @@ async function resolveGate(
   acceptances: readonly WarningAcceptanceRef[],
 ): Promise<ResolvedWarning[]> {
   if (!isBookPartPlacementModel(version.teachingModel)) return [];
-  const context: WarningContext = { gate, version, queryable };
+  const context: WarningContext = {
+    gate,
+    version,
+    scenes: (() => {
+      let read: Promise<readonly AppScene[]> | null = null;
+      return () => {
+        read ??= readStageScenesOn(queryable, version.currentStageId);
+        return read;
+      };
+    })(),
+  };
   const raised = await Promise.all(
     WARNING_SOURCES[gate].map(async (source) => (await source(context)) ?? []),
   );
-  return resolveGateWarnings(raised.flat(), acceptances);
+  // The gate a source serves is the gate its warnings belong to, whatever it wrote.
+  return resolveGateWarnings(
+    raised.flat().map((warning) => ({ ...warning, gate })),
+    acceptances,
+  );
 }
 
 /**

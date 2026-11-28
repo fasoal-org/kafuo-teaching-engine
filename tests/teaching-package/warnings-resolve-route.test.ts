@@ -38,6 +38,7 @@ const ACCEPTED = [
   {
     acceptanceId: 'acc-1',
     code: 'SLIDE_OUT_OF_BOOK_ORDER',
+    accepterRole: 'teacher',
     scope: { kind: 'slides', sceneIds: ['s7'], unitIds: [], digest: 'digest-A' },
   },
 ];
