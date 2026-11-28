@@ -3,9 +3,9 @@
 | Attribute | Value |
 |---|---|
 | Date | 2026-11-28 |
-| Scope | Fact-coverage plan, items F-W1 … F-W5, and its follow-ups A1–A4 |
+| Scope | Fact-coverage plan, items F-W1 … F-W5, and its follow-ups A1–A7 |
 | Branches | TE `slot-5` (`worktrees/OpenMAIC-5`), from `origin/staging` at `58be392d`; backend `slot-5` (`worktrees/zakrly-backend-5`), from `origin/staging` at `38ce95ee` |
-| Status | Implemented and committed locally (13 TE commits: 10 of code and 3 for this note; 3 backend commits). One independent review (19 findings), one re-check of its fixes (8 more); each real one is fixed with a test (§8). Nothing is pushed or deployed; no CI and no full suite ran (§7). | No paid model call was made: every "after" below comes from tests on the lessons' approved book text, with hand-made "before" slides shaped after the teacher's report. |
+| Status | Implemented and committed locally (15 TE commits: 11 of code and tests, and 4 for this note; 3 backend commits). One independent review (19 findings), one re-check of its fixes (8 more); each real one is fixed with a test (§8). Nothing is pushed or deployed; no CI and no full suite ran (§7). | No paid model call was made: every "after" below comes from tests on the lessons' approved book text, with hand-made "before" slides shaped after the teacher's report. |
 | Case | Chemistry lesson 309 «قصة مادتين», approved snapshot 59 (unit 5688 «لماذا ندرس الكيمياء؟», part 1; unit 5693, kind-less, part 2: formation, discovery, measurement methods, Dobson, the unit DU, «ثقب الأوزون») |
 
 ## 1. What changed for a lesson
@@ -26,6 +26,14 @@
 
 Read from `tests/teaching-package/generation-runner-kafuo.test.ts`, `book-fact-repair.test.ts`, `package-review-fact-coverage.test.ts` and `check-quiz-keys.test.ts`, on the real approved text of snapshot 59.
 
+**The teacher's three points (the case), before and after.**
+
+| The teacher's point | Before | After |
+|---|---|---|
+| «دور الكيمياء في رفاهية الحياة»: refrigeration, air conditioning, sunscreen creams (unit 5688) | One slide named the comfort of life without what chemistry does for it; 4 of the paragraph's printed facts were on no slide. | The slide gains the book's own sentences (the plan's repair, then the review). The check reads «الراحة», «الرفاهية», «التبريد», «الثلاجات», «المكيفات» and «الكريمات» as printed facts of the unit. |
+| How ozone is measured, and by which methods (unit 5693) | One slide on how ozone forms passed for the whole unit. | One slide a paragraph group: the repair inserts 7 slides and leaves no fact missing. The slides name «أجهزة موجودة على الأرض», «بالونات», «أقمار اصطناعية», «صواريخ» and «مطياف بريور». |
+| The scientist Dobson and the unit DU (300 DU is normal, 125–200 DU over Antarctica) | On no slide. | Slides name «دوبسون», «300 دوبسون (DU)», «DU» and «125-200 DU». The part-2 check quiz asks a question keyed on «300 دوبسون (DU)» and one on «دوبسون». |
+
 **The plan.** With the real text of unit 5693 on a run whose one slide on it is about how ozone forms:
 
 - before: 1 slide on the unit; the facts of six of its seven paragraph groups are on no slide;
@@ -41,20 +49,30 @@ Read from `tests/teaching-package/generation-runner-kafuo.test.ts`, `book-fact-r
 
 ## 3. The fact check against a hand check
 
-`tests/fixtures/fact-coverage/hand-check.json`: every fact the extractor prints on the five test lessons, read by hand against each unit's approved text. Precision = printed facts ÷ everything it prints; recall = printed facts ÷ (printed facts + facts the hand check found and it missed).
+**The run (A7).** `extractUnitFacts` (A2) was run again on the five test lessons, read fresh and read-only from `kafuo_s5_pilot` on 28 Nov 2026: chemistry 309 (snapshot 59), 349 (79), biology 310 (45), maths 329 (61) and 334 (66). The text is byte-identical to the fixtures the tests read, and A2 prints exactly what the module prints on each unit. The lessons have 22 fact units (a required concept unit of a lesson part, 200 characters or more), and A2 prints 158 facts on them. All 158 are the book's own words: 124 are a literal part of the text, 18 are the same with a formula or a unit rendered from LaTeX (`O_3` → O₃, `1085^\circ C` → 1085 °C), and 16 are a definition whose bold term is joined to its sentence.
 
-| Lesson | Subject | Facts extracted | Precision | Recall | Missed |
-|---|---|---|---|---|---|
-| 309 | Chemistry | 55 | 98 % (54/55) | 77 % (54/70) | 16 |
-| 349 | Chemistry / Biology | 58 | 100 % | 75 % (58/77) | 19 |
-| 310 | Chemistry / Biology | 39 | 100 % | 58 % (39/67) | 28 |
-| 329 | Maths | 1 | 100 % | 33 % (1/3) | 2 |
-| 334 | Maths | 5 | 100 % | 56 % (5/9) | 4 |
+`tests/fixtures/fact-coverage/hand-check.json`: every fact the extractor prints, read by hand against each unit's text. Precision = printed facts ÷ everything it prints; recall = printed facts ÷ (printed facts + facts the hand check found and it missed), over the units the check reads.
+
+| Lesson | Subject | Fact units | Facts extracted | Precision | Recall | Hand-checked in the units read | Outside the units read |
+|---|---|---|---|---|---|---|---|
+| 309 | Chemistry | 5 | 55 | 98 % (54/55) | 77 % (54/70) | 71 | — |
+| 349 | Chemistry / Biology | 9 | 58 | 100 % (58/58) | 75 % (58/77) | 77 | — |
+| 310 | Chemistry / Biology | 5 | 39 | 100 % (39/39) | 58 % (39/67) | 67 | — |
+| 329 | Maths | 1 | 1 | 100 % (1/1) | 25 % (1/4) | 4 | 10 concept facts, 7 of exercises |
+| 334 | Maths | 2 | 5 | 100 % (5/5) | 29 % (5/17) | 17 | 8 concept facts |
 
 - The one false positive on the five lessons is 309's «المخلوقات الحية».
-- Maths does not flood: 1 and 5 facts. A maths lesson prints few facts of the kinds checked; its recall is low because the hand check counts statements and givens the extractor does not read as facts.
+- **20 facts a lesson.** The sciences were hand-checked whole (71, 77 and 67 facts). The maths lessons print fewer than 20 in the units the check reads (4 and 17), so each was read whole there and then beyond: 21 and 25 facts for the two lessons. The maths hand check was corrected in the doing: the first one counted 3 and 9, and one "missed" fact of 329 sat in a unit the check never reads.
 - A missed fact is a fact the checks never see: it is neither repaired nor reported. The AI reviewer's S8 is the second net for it.
 - Known limits of the matcher: a synonym is not a match («اصطناعية» printed, «الصناعية» written reads as missing, and the slide is regenerated with the book's sentence — harmless, one regeneration).
+
+**Maths: what the hand check found.** Maths does not flood (1 and 5 facts), but not because a maths lesson prints few facts. The check reads almost none of a maths lesson's named results:
+
+1. **By shape, the extractor reads none of them.** A theorem with a numbered label («1.6 نظرية تطابق المكملات: …»), a property heading («خاصية التماثل للتطابق»), a postulate name («مسلمة المنقلة»), a definition with «هو» («التبرير الاستقرائي هو تبرير …») and a bare theorem statement («جميع الزوايا القائمة متطابقة») all print nothing: 0 of 8 shapes tried. It reads a term after «يُسمى» and a number with its unit.
+2. **Unit 6359 of 334 prints nothing.** It is a key concept of 994 characters with five numbered theorems, and it is in scope.
+3. **The scope leaves out the rest.** In the maths template a lesson's concept development, its theorems and its study guidance are `supporting` units: 329's «التخمين» (6190) and «برهان» (6201), 334's theorems 1.3 and 1.4 (6345) and the vertical-angles theorem inside a check (6353). Two key-concept postulates are under 200 characters (329's 6202, 334's 6343). `outOfScope` in the fixture lists them: 10 facts for 329 and 8 for 334.
+
+A precision of 100 % on 1 and 5 facts is no evidence. On a maths lesson the fact check covers a «يُسمى» term and degree numbers today; its theorems and postulates are repaired by nobody but the reviewer.
 
 ## 4. Per item
 
@@ -70,7 +88,7 @@ Decisions kept: no extra paid call in a check itself; repairs use the existing i
 
 ## 5. Commits
 
-**Teaching Engine** (`worktrees/OpenMAIC-5`, branch `slot-5`, 13 commits on `origin/staging` `58be392d`: 10 of code, then this note in three commits):
+**Teaching Engine** (`worktrees/OpenMAIC-5`, branch `slot-5`, 15 commits on `origin/staging` `58be392d`: 11 of code and tests, and 4 for this note):
 
 | Commit | Item |
 |---|---|
@@ -85,8 +103,9 @@ Decisions kept: no extra paid call in a check itself; repairs use the existing i
 | `b9ea06a0` | A1: the v12 planner rule is the agreed sentence itself, word for word |
 | `e73a3e9c` | A2: `extractUnitFacts` and `factTaught`, a thin surface over the one extractor and matcher |
 | `a1643de9` | A4: the written slide's dropped facts are rewritten once in the run, and recorded when still missing |
+| `70ca7089` | A7: the hand check of the maths lessons, read whole; its recall with it |
 
-A3 (the fact gate on the plan and its one repair) needed no commit: the work was already on the branch, from `877e88ba` and the review's fixes; its acceptance items were read against the code and its tests at `e73a3e9c`.
+A3 (the fact gate on the plan and its one repair), A5 (the reviewer item) and A6 (the quiz coverage) needed no commit: all three were already on the branch — A3 from `877e88ba`, A5 from `e43140e9`, A6 from `85c89719`, each with the review's fixes — and their acceptance was run again against it (§7). A5 was assigned to slot-4, which has none of this work; it was closed on this branch instead, and slot-4 was left as it was.
 
 **Backend** (`worktrees/zakrly-backend-5`, branch `slot-5`, 3 commits on `origin/staging` `38ce95ee`):
 
@@ -183,6 +202,18 @@ After A4 (`a1643de9`), every test file that imports a changed module, and the fi
 | `generate-route` (49), `generation-correction` (33), `routed-plan-review-call` (4) | 86 |
 | `generation` (39), `scene-narration-audio` (20), `submit-skill-gate` (28) | 87 |
 
+The follow-ups A5–A7, 28 Nov 2026 (sized first with `vitest list`):
+
+| For | Files | Tests |
+|---|---|---|
+| A5, the reviewer item | `package-review-fact-coverage` (30), `package-review-v12-figures` (43), `package-review-fix-loop` (44) | 117 |
+| A5 | `package-review-v11` (24), `package-review-v2` (6), `package-review` (30) | 60 |
+| A6, the quiz coverage | `check-quiz-keys` (22), `classroom-generation-bank-quiz` (22), `generation-runner-kafuo` (115) | 159 |
+| A6 | package `source-unit-context`, `scene-prompt-golden`, `template-unconditional-golden` | 25 |
+| A7, the maths hand check (`70ca7089`) | `book-fact-coverage` (36), `book-fact-extractor` (21) | 57 |
+
+A7's static checks on its two changed files: `tsc --noEmit` at the same 69, all under `packages/`; `eslint` 0 errors; `prettier --check` clean. No UI text changed, so `check:i18n-keys` was not needed.
+
 Static checks on every changed file: `tsc --noEmit` — 69 errors, all the known ones under `packages/`, none elsewhere; `eslint` — 0 errors (the warnings are pre-existing); `prettier --check` clean; `node scripts/check-package-version-bumps.mjs 58be392d` passed (generation `0.3.20`); backend `ruff check` on its two files passed. No UI text changed, so `check:i18n-keys` was not needed.
 
 **Not run:** the `.pg.test.ts` files (they need a database), CI, and any full suite. The merge gates stay pending.
@@ -234,10 +265,12 @@ The reviewer also confirmed, from the code: v7–v11 bytes unchanged on every ne
 - **New findings and reasons.** The review can report `S8` (a printed fact taught nowhere) and `QUIZ_UNIT_NOT_TESTED` (a unit's facts no question tests); a fix can end `FACT_SLIDE_INSERTED`; a refused insertion leaves `SLIDE_NOT_INSERTED` (the teacher's; a press does not pay for it again).
 - **Prompt sizes.** The planner rule adds 280 characters to the g5.v12 teaching flow. The reviewer's v12 system prompt gains about 810 characters (the S8 rule and its two relaxations); a first review adds one fact block after the slides: 390 characters plus at most 60 lines a list. The quiz writer gains one sentence, g5.v12 only.
 - **Paid calls.** No check calls a model. A repair is bounded: at most 8 paragraph groups a plan round and 8 slides a review run get an inserted slide (the rest wait for the next press or the reviewer); one regeneration per flagged slide, one per flagged quiz, and at most one re-review of each. The plan's repair round runs once an attempt. In the run itself, a teaching slide whose canvas drops a fact its plan named is rewritten at most once more (g5.v12); its correction names at most 3 book sentences.
+- **A maths lesson is hardly covered by the fact check today (§3).** The extractor reads none of its theorems, postulates or properties, and the maths template keeps many of them in units the check does not read.
 
 ## 10. Pending
 
 - CI, the full suites, push and deploy: the owner's.
 - M7 (§8): if the owner wants a number fact to verify by its value and unit rather than by its printed words, that is a comparator decision to take deliberately.
 - The in-run check (A4) reads the canvas alone, before the narration exists, and its correction names at most 3 book sentences: a slide that drops more is rewritten for three and the rest is recorded. The review (S8) remains the second net, narration included.
-- The extractor's recall (§3): 58–77 % on the chemistry lessons. A missed fact is repaired by nobody but the reviewer.
+- The extractor's recall (§3): 58–77 % on the science lessons. A missed fact is repaired by nobody but the reviewer.
+- **Maths recall (A7, §3).** Two decisions are the owner's: (a) whether the extractor reads the shapes a maths lesson prints its named results in (a numbered or labelled theorem, a property heading, a postulate name, a definition with «هو»); (b) which maths units are concept units — a `THEOREM`, a maths `CONCEPT_DEVELOPMENT`, a theorem stated inside a check — and whether a key-concept unit under 200 characters is read (334's postulate 1.11 has 140). Until then, the fact check on a maths lesson covers a «يُسمى» term and its numbers.
