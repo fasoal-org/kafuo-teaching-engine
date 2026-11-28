@@ -187,6 +187,14 @@ export interface SceneInsertionRequest extends InsertionAnchors {
    * deadline) still replays. Optional here for direct service callers.
    */
   admitBy?: number;
+  /**
+   * g5.v12 (fact coverage, 28 Nov 2026): the slide is for ONE paragraph group of a unit
+   * the lesson already cites for its other paragraphs, so that unit being "already
+   * taught by a slide" does not refuse it. Set by the package review's fix loop only
+   * (`insertFactSlide`): never read from an editor's or an agent's body. Part of the
+   * digest: the same key with and without it is a different request.
+   */
+  factGroup?: { unitId: string; groupIndex: number };
 }
 
 /**
@@ -311,6 +319,7 @@ export function sceneInsertionRequestDigest(
         teachingStage: request.teachingStage,
         instruction: request.instruction,
         reason: request.reason,
+        ...(request.factGroup ? { factGroup: request.factGroup } : {}),
       }),
     )
     .digest('hex');
@@ -581,7 +590,9 @@ export function checkPositionAndUnits(
         },
       );
     }
-    if (unit.covered) {
+    // g5.v12 (fact coverage): a slide for one paragraph group of a cited unit is the one
+    // insertion a taught unit allows; the lesson cites the unit for its other paragraphs.
+    if (unit.covered && request.factGroup?.unitId !== unitId) {
       throw refusal(
         'INSERTION_UNIT_ALREADY_COVERED',
         `lesson part ${JSON.stringify(unitId)} is already taught by a slide`,

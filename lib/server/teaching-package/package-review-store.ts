@@ -47,7 +47,13 @@ export type TeacherReason =
   | 'VERSION_CHANGED'
   | 'NOT_ATTEMPTED'
   | 'NARRATION_AUDIO_FAILED'
-  | 'REREVIEW_UNAVAILABLE';
+  | 'REREVIEW_UNAVAILABLE'
+  /**
+   * g5.v12 (fact coverage): an S8 finding naming a paragraph with no slide, whose one
+   * slide the insert path refused or could not generate. The teacher's, like a refused
+   * regeneration: a press does not pay for it again.
+   */
+  | 'SLIDE_NOT_INSERTED';
 
 export interface StoredFinding {
   id: string;
@@ -85,6 +91,22 @@ export interface StoredFinding {
    * show (an unread or refused figure). TE row only: `packageReviewWire` never sends it.
    */
   heldFor?: 'recheck' | 'audio' | 'person';
+  /**
+   * g5.v12 (fact coverage): an S8 the server stated from the written slides -- the
+   * printed fact, its unit and its paragraph group, and the book's sentence of it. The
+   * fix loop decides it from the live slide (`FixLoopContext.factGapsOf`), never by the
+   * reviewer's re-review alone, and reads the sentence when it inserts a slide. TE row
+   * only: `packageReviewWire` never sends it.
+   */
+  factOf?: {
+    unitId: string;
+    groupIndex: number;
+    kind: string;
+    /** As the book prints it. */
+    fact: string;
+    /** The book's sentence the fact is printed in, verbatim. */
+    sentence: string;
+  };
 }
 
 export interface StoredFix {
@@ -701,9 +723,10 @@ export function packageReviewWire(review: PackageReview) {
     provider: review.provider,
     model: review.model,
     summary: review.summary,
-    // `recheckOnly` and `heldFor` are TE's own (dead end (b)): the wire keeps its fields.
+    // `recheckOnly`, `heldFor` and `factOf` are TE's own (dead end (b), fact coverage):
+    // the wire keeps its fields.
     findings: review.findings.map(
-      ({ recheckOnly: _recheckOnly, heldFor: _heldFor, ...finding }) => finding,
+      ({ recheckOnly: _recheckOnly, heldFor: _heldFor, factOf: _factOf, ...finding }) => finding,
     ),
     fixes: review.fixes.map((fix) => ({
       sceneId: fix.sceneId,

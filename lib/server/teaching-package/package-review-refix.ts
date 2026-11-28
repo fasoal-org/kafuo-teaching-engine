@@ -193,7 +193,13 @@ export function seedRefixFindings(
   for (let index = reasoned.length - 1; index >= 0; index -= 1) {
     const finding = reasoned[index]!;
     if (finding.status !== 'open' || finding.teacherReason !== null) continue;
-    const key = `${finding.targetId}\u0000${finding.check}`;
+    // g5.v12 (fact coverage): two facts the server stated on one slide are two
+    // problems, never two copies of one.
+    const key = `${finding.targetId}\u0000${finding.check}${
+      finding.factOf
+        ? `\u0000${finding.factOf.unitId} ${finding.factOf.groupIndex} ${finding.factOf.fact}`
+        : ''
+    }`;
     if (seen.has(key)) dropped.add(index);
     else seen.add(key);
   }

@@ -2108,6 +2108,19 @@ export function factIsTaught(fact: BookFact, slideTexts: readonly string[]): boo
   return new FactHaystack(slideTexts).taught(fact);
 }
 
+/**
+ * Whether a free text names a fact as the book prints it: the fact itself, one of its
+ * other printed forms, or the term of a definition long enough to be a name. The
+ * reviewer's own S8 is read with it, so a fact the server already states is reported once.
+ */
+export function factNamedIn(fact: Pick<BookFact, 'text' | 'aliases'>, text: string): boolean {
+  const hay = fold(text);
+  const term = (fact.text.split(':')[0] ?? '').trim();
+  return [fact.text, ...(term.length >= 8 ? [term] : []), ...fact.aliases].some(
+    (form) => form.length >= 3 && hay.includes(fold(form)),
+  );
+}
+
 // ── Scope, slides and gaps ────────────────────────────────────────────────────────────────
 
 /** A unit whose facts are checked: a required concept unit of a lesson part (F-5). */
@@ -2168,12 +2181,27 @@ export interface FactSceneLike {
   id: string;
   outlineId?: string | null;
   title?: string;
-  type: string;
-  content?: unknown;
+  /** A Scene's type where it lives: its content (`slide`, `quiz`), as the reviewer reads it. */
+  content?: { type?: unknown; contentRole?: unknown };
   sourceContentUnitIds?: readonly string[] | null;
+  /** The Scene's narration actions (`speech`); a fact the learner only hears is taught. */
+  actions?: readonly unknown[];
 }
 
-/** The written slides: a Scene's title and what its canvas shows. */
+/** A slide's spoken lines, as the reviewer reads them (`sceneToReviewSlide`). */
+function speechLines(actions: readonly unknown[] | undefined): string[] {
+  return (actions ?? [])
+    .map((action) => action as { type?: unknown; text?: unknown } | null)
+    .filter((action) => action?.type === 'speech' && typeof action.text === 'string')
+    .map((action) => (action!.text as string).trim())
+    .filter(Boolean);
+}
+
+/**
+ * The written slides: a Scene's title, what its canvas shows and what its narration says.
+ * A Scene is a teaching slide when its content is a slide its plan entry does not make
+ * structural (a cover, a transition) and its role is not a non-teaching one.
+ */
 export function factSlidesOfScenes(
   scenes: readonly FactSceneLike[],
   outlines: readonly SceneOutline[] = [],
@@ -2186,12 +2214,12 @@ export function factSlidesOfScenes(
   return scenes.map((scene) => ({
     unitIds: (scene.sourceContentUnitIds ?? []).map(String),
     teaches:
-      scene.type === 'slide' &&
+      scene.content?.type === 'slide' &&
       !structural.has(String(scene.outlineId ?? '')) &&
-      !NON_TEACHING_ROLE.has(
-        String((scene.content as { contentRole?: unknown } | undefined)?.contentRole ?? ''),
-      ),
-    text: [scene.title ?? '', ...canvasLines(scene.content)].join('\n'),
+      !NON_TEACHING_ROLE.has(String(scene.content?.contentRole ?? '')),
+    text: [scene.title ?? '', ...canvasLines(scene.content), ...speechLines(scene.actions)].join(
+      '\n',
+    ),
   }));
 }
 

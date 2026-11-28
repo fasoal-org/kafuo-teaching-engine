@@ -111,15 +111,24 @@ import {
   bookFigureLabel,
   PACKAGE_REVIEW_SCHEMA,
   PACKAGE_REVIEW_SCHEMA_V2,
+  PACKAGE_REVIEW_SCHEMA_V12,
   PACKAGE_REVIEW_SYSTEM,
   PACKAGE_REVIEW_SYSTEM_V2,
   PACKAGE_REVIEW_SYSTEM_V11,
   PACKAGE_REVIEW_SYSTEM_V12,
   parseReviewerAnswer,
   renderBookBlock,
+  renderFactCheck,
   renderSlidesBlock,
   type ReviewerAnswer,
+  type ReviewFactCheck,
 } from '@/lib/server/teaching-package/package-review-prompt';
+import {
+  duplicateStatedFact,
+  loadFactCheck,
+  type FactCheckOf,
+} from '@/lib/server/teaching-package/package-review-facts';
+import type { FactGap } from '@/lib/server/teaching-package/book-fact-coverage';
 import {
   claimReview,
   finishReview,
@@ -138,6 +147,7 @@ import {
 } from '@/lib/server/teaching-package/package-review-store';
 import { describeErrorSafely } from '@/lib/server/teaching-package/safe-error';
 import { enqueueWebhookEvent } from '@/lib/server/teaching-package/webhook-events';
+import type { SceneOutline } from '@/lib/types/generation';
 import type { AppScene } from '@/lib/types/stage';
 
 const log = createLogger('PackageReview');
@@ -173,6 +183,12 @@ export interface ReviewCallRequest {
   figures?: readonly ReviewFigure[];
   /** RV-1: a figure this call wanted is not sent (the figures' heading says so). */
   figuresIncomplete?: boolean;
+  /**
+   * g5.v12 (fact coverage F-W3, a first review only): what the server's word-for-word
+   * check of the written slides already states and what it only hints, after the slides.
+   * Absent on every other package and on every re-check.
+   */
+  factCheck?: ReviewFactCheck;
   /**
    * RV-1/RV-4 (set by the fix loop on a re-check): the figures the slide's findings were
    * read from (`namedFigures` of their quotes), wanted even when another unit owns them.
@@ -225,6 +241,14 @@ export interface FixLoopContext {
    * Absent on every other package.
    */
   figureRoom?: (request: FigureRoomRequest) => boolean;
+  /**
+   * g5.v12 (fact coverage only): the printed facts no teaching slide of these Scenes
+   * carries. The fix loop decides the server's own S8 findings from it, as it decides
+   * G1 and G2 from the live scene. Absent on every other package.
+   */
+  factGapsOf?: (scenes: readonly AppScene[]) => FactGap[];
+  /** g5.v12 (fact coverage only): unit id → its lesson part, for the place of a new slide. */
+  factParts?: ReadonlyMap<string, number>;
 }
 
 /**
@@ -258,6 +282,8 @@ export interface PackageReviewDeps {
   /** Phase 3: regenerate and re-review. Absent → every finding goes to the teacher. */
   fixLoop?: FixLoop;
   loadScenes?: (pool: ConnectableQueryable, stageId: string) => Promise<AppScene[] | null>;
+  /** g5.v12 fact coverage test seam: the Stage's plan (production: `loadLiveOutlines`). */
+  loadOutlines?: (pool: ConnectableQueryable, stageId: string) => Promise<SceneOutline[]>;
   /** A-34 test seam: the Stage's revision now (production: `readStageFreshnessManifest`). */
   readStageRev?: (pool: ConnectableQueryable, stageId: string) => Promise<number>;
   /** RV-1 test seam: the g5.v12 book figures (`null`: all of the Stage's). */
@@ -287,6 +313,18 @@ export async function loadLiveScenes(
 ): Promise<AppScene[] | null> {
   const document = (await documentStore(pool).loadDocument(stageId)) as AppDocument | null;
   return document ? (document.scenes as AppScene[]) : null;
+}
+
+/**
+ * The Stage's plan entries. g5.v12 fact coverage reads them to know which written slides
+ * are structural (a cover, a transition): no fact is taught by one of those.
+ */
+export async function loadLiveOutlines(
+  pool: ConnectableQueryable,
+  stageId: string,
+): Promise<SceneOutline[]> {
+  const document = (await documentStore(pool).loadDocument(stageId)) as AppDocument | null;
+  return (document?.outline as { outlines?: SceneOutline[] } | null | undefined)?.outlines ?? [];
 }
 
 /**
@@ -427,6 +465,14 @@ export async function callPackageReviewer(
   // carries the figures the job picked for it. Every other package is unchanged.
   const bookFigures = isBookPartPlacementModel(attempt?.teachingModel);
   const figures = bookFigures ? (request.figures ?? []) : [];
+  // g5.v12 (fact coverage F-W3): a first review reads the server's fact check after
+  // the slides. A re-check judges one slide, and S8 is judged over the whole lesson,
+  // so it gets no block.
+  const slidesBlock = renderSlidesBlock(reviewed, focusIds, learnerFirst ? { learnerFirst } : {});
+  const prompt =
+    bookFigures && request.factCheck
+      ? `${slidesBlock}\n\n${renderFactCheck(request.factCheck)}`
+      : slidesBlock;
   const call = await runReviewerCall({
     pool: request.pool,
     tenantId: review.tenantId,
@@ -453,7 +499,8 @@ export async function callPackageReviewer(
     ...(figures.length > 0
       ? { images: figureImages(figures, request.figuresIncomplete === true) }
       : {}),
-    prompt: renderSlidesBlock(reviewed, focusIds, learnerFirst ? { learnerFirst } : {}),
+    // g5.v12 (fact coverage F-W3): its rubric and codes carry S8 (`PACKAGE_REVIEW_SYSTEM_V12`).
+    prompt,
     output: {
       kind: 'json',
       validate: (text) =>
@@ -462,8 +509,13 @@ export async function callPackageReviewer(
           quizIds,
           ...(focusIds ? { focusIds } : {}),
           ...(learnerFirst ? { learnerFirst } : {}),
+          ...(bookFigures ? { bookFacts: true } : {}),
         }),
-      jsonSchema: learnerFirst ? PACKAGE_REVIEW_SCHEMA_V2 : PACKAGE_REVIEW_SCHEMA,
+      jsonSchema: bookFigures
+        ? PACKAGE_REVIEW_SCHEMA_V12
+        : learnerFirst
+          ? PACKAGE_REVIEW_SCHEMA_V2
+          : PACKAGE_REVIEW_SCHEMA,
     },
     ...(request.signal ? { signal: request.signal } : {}),
   });
@@ -907,6 +959,26 @@ export async function runPackageReview(
       )
       .catch(() => null);
     const bookFigures = isBookPartPlacementModel(attempt?.teachingModel);
+    // g5.v12 (fact coverage F-W2/F-W3): the printed facts no written slide carries. The
+    // check runs on every run of a v12 review (a resume re-checks its own findings with
+    // it); its findings are stated with the first answer only. A failed read states
+    // nothing and hints nothing -- never a new failure point: the review runs as before.
+    let factCheck: FactCheckOf | null = null;
+    if (bookFigures && attempt) {
+      try {
+        // The plan tells a cover or a transition from a teaching slide; without it (an
+        // unreadable Stage) every written slide counts as teaching.
+        const outlines = await (deps.loadOutlines ?? loadLiveOutlines)(pool, claimed.stageId).catch(
+          () => [],
+        );
+        factCheck = await loadFactCheck(pool, claimed, attempt, sourceAttemptId, scenes, outlines);
+      } catch (error) {
+        log.warn(
+          `package review ${claimed.id}: the printed facts could not be checked; reviewed without them`,
+          JSON.stringify(describeErrorSafely(error)),
+        );
+      }
+    }
     // What a fresh first run may send (a hold within it is curable), and this run's share.
     const freshRunBudget = bookFigures ? reviewImageTokenBudget() : 0;
     const figureBudget = claimed.runAttempts === 1 ? freshRunBudget : 0;
@@ -1104,11 +1176,18 @@ export async function runPackageReview(
         review: claimed,
         units: book.units,
         slides,
+        ...(factCheck ? { factCheck: factCheck.check } : {}),
       });
       // An answer that arrives after the eviction is the resumed run's to get.
       if (deps.signal?.aborted) return null;
+      // g5.v12 (fact coverage): the server states what no written slide carries (ids
+      // `b<n>`), and the reviewer's own S8 is kept only for a fact it does not name again.
+      const statedFacts = factCheck?.stated ?? [];
       findings = [
-        ...toStoredFindings(answer, slides),
+        ...toStoredFindings(answer, slides).filter(
+          (finding) => !duplicateStatedFact(finding, statedFacts),
+        ),
+        ...statedFacts,
         ...leakFindings,
         ...issueFindings,
         ...labelFindings,
@@ -1197,6 +1276,7 @@ export async function runPackageReview(
         findings,
         ...(learnerFirst ? { learnerFirst: true } : {}),
         ...(figureSet ? { figureRoom } : {}),
+        ...(factCheck ? { factGapsOf: factCheck.gapsOf, factParts: factCheck.parts } : {}),
         heartbeat,
         callReviewer: async (request) => {
           const answered = await callReviewer(request);

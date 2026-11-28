@@ -25,6 +25,7 @@ import { TeachingPackageError } from '@/lib/server/teaching-package/errors';
 import {
   checkPositionAndUnits,
   readInsertionContext,
+  sceneInsertionRequestDigest,
 } from '@/lib/server/teaching-package/scene-insertion';
 import { stagesOwnedByPart } from '@/lib/server/teaching-package/content-unit-coverage';
 import type { SceneInsertionRequest } from '@/lib/server/teaching-package/scene-insertion';
@@ -283,6 +284,29 @@ describe('an inserted slide at a block boundary (checkPositionAndUnits)', () => 
         null,
       ),
     ).toMatchObject({ at: 3 });
+  });
+
+  it('g5.v12 fact coverage: a slide for one paragraph group of a cited unit is allowed, the unit itself covered', () => {
+    const scenes = lesson('stage-x');
+    const plain = request(['u1'], { after: 's1', before: 'q1' }, O1);
+    const check = (request: SceneInsertionRequest) =>
+      checkPositionAndUnits(request, scenes, OUTLINE, UNITS, FLOW, false, undefined, BLOCKS);
+    // u1 is taught by s1: the editor's and the agent's insertion is refused as before.
+    expect(() => check(plain)).toThrowError(
+      expect.objectContaining({ code: 'INSERTION_UNIT_ALREADY_COVERED' }),
+    );
+    // The package review's fix loop asks for one of u1's paragraph groups: allowed.
+    const forGroup = { ...plain, factGroup: { unitId: 'u1', groupIndex: 2 } };
+    expect(check(forGroup)).toMatchObject({ at: 2, after: { id: 's1' }, before: { id: 'q1' } });
+    // A group of another unit opens nothing.
+    expect(() => check({ ...plain, factGroup: { unitId: 'u3', groupIndex: 0 } })).toThrowError(
+      expect.objectContaining({ code: 'INSERTION_UNIT_ALREADY_COVERED' }),
+    );
+    // Part of the digest: the same key with and without it is a different request, and a
+    // request without it digests exactly as before.
+    expect(sceneInsertionRequestDigest(forGroup)).not.toBe(sceneInsertionRequestDigest(plain));
+    const { factGroup: _factGroup, ...without } = forGroup;
+    expect(sceneInsertionRequestDigest(without)).toBe(sceneInsertionRequestDigest(plain));
   });
 });
 

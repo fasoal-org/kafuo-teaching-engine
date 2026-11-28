@@ -24,6 +24,15 @@
  * Teacher-only, never regenerated: S5 (a slide cannot be added or moved after
  * Scenes exist), a bank quiz, and a quiz check on a non-quiz Scene.
  *
+ * g5.v12 (fact coverage, 28 Nov 2026): S8, a printed fact taught nowhere, is fixed
+ * like any other finding -- the slide that teaches the paragraph is regenerated once
+ * with the book's own sentence -- with two differences. A paragraph with no slide gets
+ * ONE slide first, through the insertion service (`insertSlide`, the path the editor
+ * and the Agent API use); the new slide is then judged as written, never regenerated.
+ * And a fact the server stated itself (`factOf`) is decided by the word-for-word
+ * re-check of the live slides (`factGapsOf`), as G1 and G2 are, never by the
+ * reviewer's re-review alone.
+ *
  * Stops cleanly — before any further paid call — when the version is no
  * longer the `draft` on the reviewed Stage, or a slide changed since the
  * review read it; every finding not yet handled stays open (`VERSION_CHANGED`).
@@ -33,18 +42,26 @@
 import type { ConnectableQueryable } from '@openmaic/storage/server/reference';
 
 import { labelScriptChanged } from '@/lib/server/teaching-package/label-script-check';
+import { factSlidesOfScenes } from '@/lib/server/teaching-package/book-fact-coverage';
 import { createLogger } from '@/lib/logger';
 import { readVersionById } from '@/lib/persistence/teaching-package';
 import { TeachingPackageError } from '@/lib/server/teaching-package/errors';
 import {
   namedBookImages,
   namedPages,
+  reviewSlidesOf,
   sceneEditDigest,
   sceneToReviewSlide,
   type ReviewFigureEvidence,
   type ReviewSlide,
 } from '@/lib/server/teaching-package/package-review-input';
 import {
+  duplicateStatedFact,
+  insertFactSlide,
+  type InsertFactSlide,
+} from '@/lib/server/teaching-package/package-review-facts';
+import {
+  BOOK_FACT_CHECK,
   GENERATION_ISSUE_CHECK,
   LABEL_SCRIPT_CHECK,
   PACKAGE_QUIZ_CHECKS,
@@ -98,6 +115,9 @@ const AUTO_FIX_CHECKS: ReadonlySet<string> = new Set([
   'S4',
   'S6',
   'S7',
+  // g5.v12 (fact coverage): a printed fact taught nowhere; a slide is regenerated with
+  // the book's sentence, or one is inserted for a paragraph that has none.
+  'S8',
   'Q1',
   'Q2',
   'Q5',
@@ -108,9 +128,90 @@ const SEVERITY_RANK: Readonly<Record<string, number>> = { low: 1, medium: 2, hig
 /**
  * RV-4: the server's own findings, each closed by a deterministic re-check of the
  * live scene (G1: no kept generation issue; G2: the book's Latin labels), never by
- * the reviewer's re-review alone.
+ * the reviewer's re-review alone. g5.v12: a stated fact (`StoredFinding.factOf`) is one
+ * of them (its re-check is `FixLoopContext.factGapsOf`).
  */
 const SERVER_CHECKS: ReadonlySet<string> = new Set([GENERATION_ISSUE_CHECK, LABEL_SCRIPT_CHECK]);
+const isServerCheck = (finding: StoredFinding): boolean =>
+  SERVER_CHECKS.has(finding.check) || finding.factOf !== undefined;
+
+/** g5.v12 (fact coverage): the fix code of a slide the loop inserted (S8) and kept. */
+export const FACT_SLIDE_INSERTED = 'FACT_SLIDE_INSERTED';
+
+/** The service's own limit on an insertion instruction. */
+const FACT_INSERT_INSTRUCTION_MAX = 2_000;
+
+/**
+ * g5.v12 (fact coverage): where a slide for a paragraph the lesson has none goes, in
+ * book order: after the last teaching slide citing its unit, else after the last
+ * teaching slide of its lesson part, else after the last teaching slide of the lesson.
+ */
+export function factInsertAnchor(
+  unitId: string,
+  scenes: readonly AppScene[],
+  parts?: ReadonlyMap<string, number>,
+): string | null {
+  const written = factSlidesOfScenes(scenes);
+  const teaching = scenes
+    .map((scene, index) => ({ scene, slide: written[index]! }))
+    .filter((one) => one.slide.teaches)
+    .sort((a, b) => (a.scene.order ?? 0) - (b.scene.order ?? 0))
+    .reverse();
+  const lastCiting = (test: (unitIds: readonly string[]) => boolean): string | null => {
+    const found = teaching.find((one) => test(one.slide.unitIds));
+    return found ? found.scene.id : null;
+  };
+  const part = parts?.get(unitId);
+  return (
+    lastCiting((unitIds) => unitIds.includes(unitId)) ??
+    (part === undefined
+      ? null
+      : lastCiting((unitIds) => unitIds.some((id) => parts?.get(id) === part))) ??
+    // The list runs newest first: its head is the lesson's last teaching slide.
+    teaching[0]?.scene.id ??
+    null
+  );
+}
+
+/** Deterministic (the rules of `fixIdempotencyKey`): one insertion per review and paragraph. */
+export function factInsertIdempotencyKey(reviewId: string, unitId: string, groupIndex?: number) {
+  const key = `rvf-${reviewId}-${unitId}-${groupIndex === undefined ? 'p' : groupIndex}`.replace(
+    /[^A-Za-z0-9_-]/g,
+    '_',
+  );
+  return key.length > 128 ? key.slice(0, 128) : key;
+}
+
+/** The instruction the insert planner reads for one paragraph (the plan repair's words). */
+export function factInsertInstruction(
+  unitId: string,
+  groupIndex: number | undefined,
+  findings: readonly StoredFinding[],
+): string {
+  const facts = [
+    ...new Set(findings.flatMap((finding) => (finding.factOf ? [finding.factOf.fact] : []))),
+  ];
+  const lines =
+    facts.length > 0
+      ? [
+          `Plan the slide (contentRole explanation) that teaches paragraph ${
+            groupIndex === undefined ? '?' : groupIndex + 1
+          } of content unit ${unitId} as the book prints it.`,
+          `Its key points must name these printed facts: ${facts.map((fact) => `«${fact}»`).join(', ')}.`,
+        ]
+      : [
+          `Plan the slide (contentRole explanation) that teaches what the book prints in content unit ${unitId}: ${findings
+            .map((finding) => `«${finding.bookEvidence.quote}»`)
+            .join(' ')
+            .trim()}.`,
+          ...findings.map((finding) => `The reviewer found: ${finding.whatIsWrong}`),
+          ...findings.map((finding) => finding.fixNote),
+        ];
+  const text = `${lines.join(' ')} Take every word and value from the unit: never invent a fact it does not print.`;
+  return text.length > FACT_INSERT_INSTRUCTION_MAX
+    ? `${text.slice(0, FACT_INSERT_INSTRUCTION_MAX - 1)}…`
+    : text;
+}
 
 /**
  * RV-1/RV-4 (g5.v12): the fix code of a slide whose re-check did not see book figures
@@ -152,7 +253,9 @@ export function teacherOnlyReason(
 ): TeacherReason | null {
   if (finding.check === 'S5') return 'S5_TEACHER_ONLY';
   const slide = slides.find((candidate) => candidate.id === finding.targetId);
-  if (!slide) return 'S5_TEACHER_ONLY';
+  // g5.v12 (fact coverage): an S8 with no slide names a paragraph the lesson has no
+  // slide for. Nothing is regenerated: the fix loop inserts one.
+  if (!slide) return finding.check === BOOK_FACT_CHECK ? null : 'S5_TEACHER_ONLY';
   if (slide.bankQuiz) return 'BANK_QUIZ_NOT_REGENERABLE';
   const isQuizCheck = (PACKAGE_QUIZ_CHECKS as readonly string[]).includes(finding.check);
   if (isQuizCheck && slide.sceneType !== 'quiz') return 'REGENERATION_REFUSED';
@@ -290,6 +393,11 @@ export interface FixLoopDeps {
     stageId: string,
     sceneId: string,
   ) => Promise<{ rev: number; scene: AppScene } | null>;
+  /**
+   * g5.v12 (fact coverage): one slide for a paragraph the lesson has none (production:
+   * `insertFactSlide`, the insertion service).
+   */
+  insertSlide?: InsertFactSlide;
 }
 
 export function createPackageReviewFixLoop(deps: FixLoopDeps = {}): FixLoop {
@@ -299,9 +407,13 @@ export function createPackageReviewFixLoop(deps: FixLoopDeps = {}): FixLoop {
   const readVersion = deps.readVersion ?? readVersionById;
   const readScene =
     deps.readScene ?? ((pool, stageId, sceneId) => readLiveScene(pool, stageId, sceneId));
+  const insertSlide = deps.insertSlide ?? insertFactSlide;
 
   return async (context: FixLoopContext) => {
-    const { pool, review, slides } = context;
+    const { pool, review } = context;
+    // g5.v12: a slide the loop inserts joins the list, in its place (its re-review reads
+    // its real neighbours).
+    let slides = context.slides;
     const findings = context.findings.map((finding) => ({ ...finding }));
     const fixes: StoredFix[] = [...review.fixes];
     const handled = new Set(fixes.map((fix) => fix.sceneId));
@@ -311,12 +423,91 @@ export function createPackageReviewFixLoop(deps: FixLoopDeps = {}): FixLoop {
       stageId: review.stageId,
       learnerKey: PACKAGE_REVIEWER_ACTOR,
     };
+    const scenesById = new Map(context.scenes.map((scene) => [scene.id, scene]));
+    /** g5.v12: the slides this run inserted (their fix entry names it). */
+    const insertedIds = new Set<string>();
 
     // 1. Teacher-only findings are marked first and never regenerated.
     for (const finding of findings) {
       if (finding.status !== 'open' || finding.teacherReason !== null) continue;
       const reason = teacherOnlyReason(finding, slides);
       if (reason) finding.teacherReason = reason;
+    }
+
+    // 1b. g5.v12 (fact coverage): an S8 with no slide names a paragraph the lesson has
+    // no slide for. ONE slide is inserted for it, by paragraph; its findings then wait
+    // only for the re-check of the new slide (2), never for a regeneration.
+    const orphans = findings.filter(
+      (finding) =>
+        finding.status === 'open' &&
+        finding.teacherReason === null &&
+        finding.check === BOOK_FACT_CHECK &&
+        !slides.some((slide) => slide.id === finding.targetId),
+    );
+    // The lease, right before a paid step. Under a lost lease nothing is inserted and
+    // the findings wait, unattempted, for the run that resumes.
+    if (orphans.length > 0 && (await context.heartbeat())) {
+      const groups = new Map<string, StoredFinding[]>();
+      for (const finding of orphans) {
+        const unitId = finding.factOf?.unitId ?? finding.bookEvidence.unitId ?? '';
+        const key = `${unitId}\u0000${finding.factOf?.groupIndex ?? ''}`;
+        const group = groups.get(key) ?? [];
+        group.push(finding);
+        groups.set(key, group);
+      }
+      const inserted: AppScene[] = [];
+      for (const group of groups.values()) {
+        const first = group[0]!;
+        const unitId = first.factOf?.unitId ?? first.bookEvidence.unitId;
+        const groupIndex = first.factOf?.groupIndex;
+        const findingIds = group.map((finding) => finding.id);
+        // A finding naming no unit of the book has no place in book order.
+        const attempted = await settle(
+          unitId
+            ? insertSlide({
+                review,
+                unitId,
+                ...(groupIndex !== undefined ? { groupIndex } : {}),
+                afterSceneId: factInsertAnchor(unitId, [...scenesById.values()], context.factParts),
+                idempotencyKey: factInsertIdempotencyKey(review.id, unitId, groupIndex),
+                instruction: factInsertInstruction(unitId, groupIndex, group),
+                reason: `مراجعة الذكاء الاصطناعي ${review.id}: S8، شريحة لفقرة لا توجد لها شريحة`,
+                actorRef: PACKAGE_REVIEWER_ACTOR,
+              })
+            : Promise.reject(
+                new TeachingPackageError('INSERTION_UNIT_INVALID', 'the finding names no unit'),
+              ),
+        );
+        if (!attempted.ok) {
+          const code =
+            attempted.error instanceof TeachingPackageError
+              ? attempted.error.code
+              : 'INSERTION_PERSISTENCE_FAILED';
+          // No book text and no reviewer text in the log (the code says what happened).
+          log.warn(
+            `review ${review.id}: the slide for a paragraph of unit ${unitId || '?'} could not be inserted (${code})`,
+          );
+          for (const finding of group) finding.teacherReason = 'SLIDE_NOT_INSERTED';
+          // No slide was touched: the entry names none, so no slide counts as handled.
+          fixes.push({ sceneId: '', findingIds, outcome: 'refused', code });
+          await context.recordProgress(findings, fixes);
+          continue;
+        }
+        inserted.push(attempted.value);
+        insertedIds.add(attempted.value.id);
+        scenesById.set(attempted.value.id, attempted.value);
+        for (const finding of group) {
+          finding.targetId = attempted.value.id;
+          finding.targetTitle = attempted.value.title ?? '';
+          finding.targetOrder = attempted.value.order ?? null;
+          // Judged as it was written, once; a press that finds it still wrong regenerates it.
+          finding.recheckOnly = true;
+        }
+        log.info(
+          `review ${review.id}: a slide was inserted for a paragraph of unit ${unitId} (${findingIds.length} S8 finding(s))`,
+        );
+      }
+      if (inserted.length > 0) slides = reviewSlidesOf([...context.scenes, ...inserted]);
     }
 
     // 2. One regeneration per slide, in display order.
@@ -328,7 +519,6 @@ export function createPackageReviewFixLoop(deps: FixLoopDeps = {}): FixLoop {
           finding.teacherReason === null,
       ),
     );
-    const scenesById = new Map(context.scenes.map((scene) => [scene.id, scene]));
     // L-3: the slides as they are now — a slide regenerated earlier in this loop
     // is shown to a later re-review in its new form.
     const currentSlides = new Map(slides.map((candidate) => [candidate.id, candidate]));
@@ -362,6 +552,12 @@ export function createPackageReviewFixLoop(deps: FixLoopDeps = {}): FixLoop {
         delete finding.heldFor;
       }
       /** What a finding left `REREVIEW_UNAVAILABLE` here waits for (`StoredFinding.heldFor`). */
+      /**
+       * g5.v12 (fact coverage): the re-review's own findings, less an S8 that names a
+       * fact this fix already targets (the server's own re-check decides that one).
+       */
+      const ownRechecks = (list: readonly ReviewerFinding[]): ReviewerFinding[] =>
+        list.filter((finding) => !duplicateStatedFact(finding, sceneFindings));
       const holdFor = (kind: NonNullable<StoredFinding['heldFor']>) => {
         for (const finding of sceneFindings) {
           if (finding.teacherReason === 'REREVIEW_UNAVAILABLE') finding.heldFor = kind;
@@ -450,7 +646,7 @@ export function createPackageReviewFixLoop(deps: FixLoopDeps = {}): FixLoop {
       // its findings wait, never attempted, for the next fresh run (Regenerate flagged).
       const needsFigures = sceneFindings.some(
         (finding) =>
-          !SERVER_CHECKS.has(finding.check) &&
+          !isServerCheck(finding) &&
           (finding.severity === 'high' || namedBookImages(finding.bookEvidence?.quote).length > 0),
       );
       if (
@@ -625,7 +821,9 @@ export function createPackageReviewFixLoop(deps: FixLoopDeps = {}): FixLoop {
               ...(alsoFigures.length > 0 ? { alsoFigures } : {}),
             });
             noteServed(answered);
-            return answered.answer.findings.filter((finding) => finding.targetId === slide.id);
+            return ownRechecks(
+              answered.answer.findings.filter((finding) => finding.targetId === slide.id),
+            );
           } catch (error) {
             log.warn(
               `review ${review.id}: re-review of ${slide.id} failed`,
@@ -801,7 +999,9 @@ export function createPackageReviewFixLoop(deps: FixLoopDeps = {}): FixLoop {
             ...(alsoFigures.length > 0 ? { alsoFigures } : {}),
           });
           noteServed(answered);
-          rereview = answered.answer.findings.filter((finding) => finding.targetId === slide.id);
+          rereview = ownRechecks(
+            answered.answer.findings.filter((finding) => finding.targetId === slide.id),
+          );
         } catch (error) {
           log.warn(
             `review ${review.id}: re-review of ${slide.id} failed`,
@@ -846,6 +1046,18 @@ export function createPackageReviewFixLoop(deps: FixLoopDeps = {}): FixLoop {
       // canvas either kept the book's Latin labels or rewrote them again.
       const liveSlide = sceneToReviewSlide(regenerated);
       const unitTextOf = new Map(context.units.map((unit) => [String(unit.id), unit.text ?? '']));
+      // g5.v12 (fact coverage): a fact the server stated is decided from the live slides,
+      // as G1 and G2 are -- the regenerated slide prints the book's fact, or it does not.
+      const liveFactGaps = context.factGapsOf ? context.factGapsOf([...scenesById.values()]) : null;
+      const factStillMissing = (finding: StoredFinding): boolean =>
+        finding.factOf !== undefined &&
+        liveFactGaps !== null &&
+        liveFactGaps.some(
+          (gap) =>
+            gap.unitId === finding.factOf?.unitId &&
+            gap.groupIndex === finding.factOf?.groupIndex &&
+            gap.fact.text === finding.factOf?.fact,
+        );
       const liveLabelWrong = sceneFindings.some(
         (finding) =>
           finding.check === 'G2' &&
@@ -877,7 +1089,7 @@ export function createPackageReviewFixLoop(deps: FixLoopDeps = {}): FixLoop {
       const rereviewHasHigh = rereview.some(
         (finding) => finding.severity === 'high' && !openOutside.has(finding.check),
       );
-      const reviewerCheck = (finding: StoredFinding) => !SERVER_CHECKS.has(finding.check);
+      const reviewerCheck = (finding: StoredFinding) => !isServerCheck(finding);
       const reviewerHigh = (finding: StoredFinding) =>
         finding.severity === 'high' && reviewerCheck(finding);
       const highStillOpen = (finding: StoredFinding) => reviewerHigh(finding) && rereviewHasHigh;
@@ -915,6 +1127,9 @@ export function createPackageReviewFixLoop(deps: FixLoopDeps = {}): FixLoop {
           finding.teacherReason = 'STILL_WRONG';
           stillWrong = true;
         } else if (finding.check === 'G2' && liveLabelWrong) {
+          finding.teacherReason = 'STILL_WRONG';
+          stillWrong = true;
+        } else if (factStillMissing(finding)) {
           finding.teacherReason = 'STILL_WRONG';
           stillWrong = true;
         } else if (
@@ -992,7 +1207,10 @@ export function createPackageReviewFixLoop(deps: FixLoopDeps = {}): FixLoop {
         sceneId: slide.id,
         findingIds: sceneFindings.map((f) => f.id),
         outcome: stillWrong || heldOpen ? 'still_wrong' : 'fixed',
-        code: heldOpen ? REREVIEW_FIGURES_HELD : audioCode,
+        // A slide this run inserted and kept says so; one still wrong names why.
+        code: heldOpen
+          ? REREVIEW_FIGURES_HELD
+          : (audioCode ?? (!stillWrong && insertedIds.has(slide.id) ? FACT_SLIDE_INSERTED : null)),
         regenerationId,
         ...served,
         // Only the curable holds: `seedRefixFindings` retries exactly these.
