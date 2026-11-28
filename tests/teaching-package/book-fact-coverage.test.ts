@@ -55,6 +55,10 @@ interface HandCheck {
   real: string[];
   falsePositives: string[];
   missed: string[];
+  /** A7, the maths lessons: concept-level facts in units the scope leaves out (never counted). */
+  outOfScope?: Array<{ text: string; unitId: string; unit: string; why: string }>;
+  /** A7, the maths lessons: numbers of an example or an exercise, no printed fact of the lesson. */
+  exerciseData?: string[];
 }
 
 const lesson309 = fixture<LessonBook>('lesson-309-book.json');
@@ -102,8 +106,10 @@ describe('the facts a lesson prints (hand check on the five test lessons)', () =
     '309': { extracted: 55, precision: 54 / 55, recall: 54 / 70 },
     '349': { extracted: 58, precision: 1, recall: 58 / 77 },
     '310': { extracted: 39, precision: 1, recall: 39 / 67 },
-    '329': { extracted: 1, precision: 1, recall: 1 / 3 },
-    '334': { extracted: 5, precision: 1, recall: 5 / 9 },
+    // The maths lessons, read whole for A7: every printed fact of the units the check reads.
+    // What the scope leaves out is `outOfScope` in the fixture, and is counted in neither.
+    '329': { extracted: 1, precision: 1, recall: 1 / 4 },
+    '334': { extracted: 5, precision: 1, recall: 5 / 17 },
   };
 
   for (const lesson of Object.keys(PINNED)) {
@@ -176,6 +182,10 @@ describe('the facts a lesson prints (hand check on the five test lessons)', () =
         .map(({ fact }) => label(fact))
         .sort(),
     ).toEqual(['0°', '180°', '180°', '90°', 'الانعكاس للتطابق'].sort());
+    // A7: the cost of it. 334's unit 6359, a key concept of 994 characters and five numbered
+    // theorems, is in scope and prints nothing; the lessons' other named results sit in units
+    // the scope leaves out. `hand-check.json` records both (`missed`, `outOfScope`).
+    expect(factsOf('334').map(({ unit }) => unit)).not.toContain('6359');
   });
 });
 
