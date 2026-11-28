@@ -593,4 +593,39 @@ describe('F-W4: a printed fact as a reference (lesson 309, part 2)', () => {
       checkQuizReferences(PART2, guide, texts, part2(), 2).map((reference) => reference.tag),
     ).toEqual(['ITEM_1', 'FACT_1']);
   });
+
+  it('re-check N1: a unit that prints no fact a question can be keyed on adds nothing, and never breaks the builder', () => {
+    const [ozoneLayer, ozone] = part2();
+    const keyable = checkQuizReferences(PART2, null, texts, part2(), 2);
+    // A unit of the same part whose only facts are too long for an option, or not examinable.
+    const bare = {
+      unit: { ...ozone.unit, contentUnitId: 'x1' },
+      facts: [
+        {
+          ...ozone.facts[0]!,
+          text: 'المادة الصلبة: حالة من حالات المادة تكون فيها الجزيئات متقاربة ومرتبة في مواضع ثابتة',
+          key: 'long',
+          examinable: true,
+        },
+        { ...ozone.facts[1]!, key: 'not-examinable', examinable: false },
+      ],
+    };
+    const units = [ozoneLayer, bare, ozone];
+    // No throw, and the same references as without it.
+    const references = checkQuizReferences(PART2, null, texts, units, 2);
+    expect(references).toEqual(keyable);
+    expect(references.map((reference) => reference.fact?.text)).toEqual(['90%', '300 دوبسون (DU)']);
+    expect(keyedQuestionCount(2, references)).toBe(references.length);
+  });
+
+  it('re-check N3: with facts the count is the references’ own — never a spare question beyond them', () => {
+    const keyed = checkQuizReferences(checkQuiz(['u2', 'u5', 'u9']), GUIDE);
+    const mixed = [...keyed.slice(0, 1), checkQuizReferences(PART2, null, texts, part2())[0]!];
+    // The plan said five; two references are two questions.
+    expect(keyedQuestionCount(5, mixed)).toBe(2);
+    // The room beyond one question a unit becomes second facts, never a spare question.
+    const wide = checkQuizReferences(PART2, null, texts, part2(), 5);
+    expect(wide).toHaveLength(4);
+    expect(keyedQuestionCount(5, wide)).toBe(4);
+  });
 });

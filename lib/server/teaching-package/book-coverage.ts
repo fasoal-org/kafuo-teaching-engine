@@ -460,6 +460,11 @@ export interface BookCoverageGap {
    */
   facts?: readonly { text: string }[];
   factGroupIndex?: number;
+  /**
+   * g5.v12 fact coverage: that paragraph group's own text, as the fact check grouped the
+   * unit — what a fallback slide for the group is built from.
+   */
+  factGroupText?: string;
 }
 
 function lastIndexWhere(

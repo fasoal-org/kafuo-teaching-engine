@@ -52,6 +52,7 @@ import {
   factUnitsOf,
   factUnitsOfParts,
   groupSlidesOf,
+  structuralSceneIds,
   type FactGap,
   type FactUnit,
 } from '@/lib/server/teaching-package/book-fact-coverage';
@@ -96,6 +97,8 @@ export interface FactCheckOf {
    * lesson part whose printed facts none of its questions names (the fix loop's re-check).
    */
   quizUntestedOf: (scenes: readonly AppScene[]) => QuizUntested[];
+  /** The Scenes whose plan entry is structural: never the anchor of an inserted slide. */
+  structuralSceneIds: ReadonlySet<string>;
 }
 
 /** A check quiz and the units of its lesson part it tests no printed fact of. */
@@ -350,6 +353,7 @@ export async function loadFactCheck(
     gapsOf,
     parts: partOf,
     quizUntestedOf,
+    structuralSceneIds: structuralSceneIds(scenes, outlines),
   };
 }
 

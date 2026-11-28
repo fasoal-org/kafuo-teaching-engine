@@ -32,6 +32,7 @@ import {
   type BookCoverageRepairContext,
 } from '@/lib/server/teaching-package/book-coverage-repair';
 import {
+  factGroupsOf,
   factSlidesOfOutlines,
   groupSlidesOf,
   type FactGap,
@@ -82,6 +83,7 @@ type FactGapSlide = BookCoverageGap & {
   itemLabel: string;
   facts: readonly { text: string }[];
   factGroupIndex: number;
+  factGroupText: string;
 };
 
 /**
@@ -173,6 +175,9 @@ export async function repairFactGaps(
         itemLabel: `g${groupIndex}`,
         facts,
         factGroupIndex: groupIndex,
+        // The paragraph as THIS text groups it (the text the facts were read in): the
+        // fallback slide is built from it, never from another grouping (re-check N4).
+        factGroupText: factGroupsOf(text)[groupIndex]?.text ?? '',
       });
     }
   }

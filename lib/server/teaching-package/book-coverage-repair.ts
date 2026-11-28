@@ -58,7 +58,7 @@ import {
   type PlannerUnit,
 } from '@/lib/server/teaching-package/plan-inserted-slide';
 import { withoutSacredItems } from '@/lib/server/teaching-package/sacred-text';
-import { factGroupsOf } from '@/lib/server/teaching-package/book-fact-coverage';
+
 import type { SceneOutline } from '@/lib/types/generation';
 import type { TeachingFlowEntry } from '@/lib/types/teaching-package';
 
@@ -1333,8 +1333,9 @@ function bookCheckSlide(input: {
   if (gap.kind === 'missing_fact_group' && gap.factGroupIndex !== undefined) {
     // g5.v12 fact coverage (review H2): a paragraph group's slide is built from ITS OWN
     // lines, as the book prints them -- never the whole unit once per group.
-    // The same grouping the facts were read in (`factGroupsOf`).
-    const group = factGroupsOf(input.text)[gap.factGroupIndex]?.text ?? '';
+    // The paragraph as the fact check grouped it (carried on the gap): never a grouping
+    // of another text (re-check N4).
+    const group = gap.factGroupText ?? '';
     const sentences = group
       .split(/(?<=[.؟!…])(?=\s|$)/u)
       .map((line) => line.trim())

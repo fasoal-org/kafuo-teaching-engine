@@ -73,6 +73,7 @@ import {
   factNamedIn,
   factUnitsOf,
   factUnitsOfParts,
+  structuralSceneIds,
 } from '@/lib/server/teaching-package/book-fact-coverage';
 import { teacherParityBook } from '@/lib/server/teaching-package/book-coverage';
 import {
@@ -1237,6 +1238,7 @@ describe('F-W3: the fix loop on lesson 309', () => {
       'SCENE_INSERTION_IN_PROGRESS',
       'INSERTION_LEASE_LOST',
       'IDEMPOTENCY_KEY_REUSED',
+      'INSERTION_STAGE_BUSY',
     ]) {
       const waiting = loop(first, {
         insert: () => {
@@ -1268,7 +1270,7 @@ describe('F-W3: the fix loop on lesson 309', () => {
       ['5693'],
       ['قياس الأوزون', 'بدأ العالم دوبسون قياس كمية غاز الأوزون في الغلاف الجوي'],
     );
-    const { run, insertSlide, callReviewer } = loop([dobson], {
+    const { run, insertSlide, callReviewer, regenerate } = loop([dobson], {
       scenes: [COVER, COMFORT, FORMATION, QUIZ, earlier],
       review: {
         ...CLAIMED,
@@ -1281,6 +1283,9 @@ describe('F-W3: the fix loop on lesson 309', () => {
     });
     const result = await run();
     expect(insertSlide).not.toHaveBeenCalled();
+    // It is on the Stage already: listed once, never regenerated (re-check N2).
+    expect(regenerate).not.toHaveBeenCalled();
+    expect(result.fixes.filter((fix) => fix.sceneId === 'ins-earlier')).toHaveLength(1);
     expect(callReviewer).toHaveBeenCalledTimes(1);
     expect([...callReviewer.mock.calls[0]![0].focusIds!]).toEqual(['ins-earlier']);
     expect(result.findings[0]).toMatchObject({ status: 'fixed', targetId: 'ins-earlier' });
@@ -1388,6 +1393,11 @@ describe('F-W3: the fix loop on lesson 309', () => {
       status: 'open',
       teacherReason: 'REREVIEW_UNAVAILABLE',
       heldFor: 'recheck',
+    });
+    // A plain re-check on the next press, never a figure hold (re-check N8).
+    expect(result.fixes[0]).toMatchObject({
+      outcome: 'still_wrong',
+      code: 'REREVIEW_UNAVAILABLE',
     });
   });
 
@@ -1577,5 +1587,20 @@ describe('F-W3: the fix loop on lesson 309', () => {
     expect(factInsertAnchor('5693', scenes)).toBe('p2');
     // The quiz and the cover teach nothing.
     expect(factInsertAnchor('9999', [COVER, QUIZ], partOf)).toBeNull();
+    // A transition's plan entry makes it no anchor either, though its role says teaching
+    // (re-check N8): the slide goes after the formation slide.
+    const transition = {
+      ...scene('tr1', 4.5, 'explanation', ['5693'], ['إلى ما بعد']),
+      outlineId: 'o-tr1',
+    } as AppScene;
+    const withTransition = [COVER, COMFORT, FORMATION, transition, QUIZ];
+    const plan = [
+      { id: 'o-tr1', slideType: 'transition' },
+      { id: 'o-s2', slideType: 'content' },
+    ] as never[];
+    const structural = structuralSceneIds(withTransition, plan);
+    expect([...structural]).toEqual(['tr1']);
+    expect(factInsertAnchor('5693', withTransition, partOf, structural)).toBe('s2');
+    expect(factInsertAnchor('5693', withTransition, partOf)).toBe('tr1');
   });
 });

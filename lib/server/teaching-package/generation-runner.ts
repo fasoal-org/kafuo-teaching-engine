@@ -1235,6 +1235,9 @@ async function runKafuoAttempt(
     let planWarnings: PlanWarning[] = [];
     // g5.v12 (fact coverage): what the plan's one repair round left; a record, never a gate.
     let factCoverage: FactCoverageRecord | null = null;
+    // True when this run read the plan's missing facts itself (a resume of an attempt
+    // already repaired): its record is the live one, never the first run's (re-check N7).
+    let factCoverageFresh = false;
     let untaughtListedUnits: string[] = [];
     const guideGuard = createRunGuideGuard(run);
     // Review finding 9: the attempts this run dropped before a pause stay out.
@@ -1807,6 +1810,7 @@ async function runKafuoAttempt(
                         // Review M4: the round already ran for this attempt. Nothing is
                         // repaired a second time over a person's edit; what is still
                         // missing is recorded for the reviewer.
+                        factCoverageFresh = true;
                         factCoverage = {
                           checked,
                           taught: checked - gaps.length,
@@ -2357,9 +2361,12 @@ async function runKafuoAttempt(
           // Listed, but with no text a slide could teach (H1): named, not required.
           ...(listedUnitsWithoutText.length > 0 ? { listedUnitsWithoutText } : {}),
           // g5.v12 (fact coverage): the printed facts the plan's own repair left — a
-          // record for the reviewer, never a gate. Any resumed run keeps what the run
-          // that planned recorded.
-          factCoverage: resume && snapshot.factCoverage ? snapshot.factCoverage : factCoverage,
+          // record for the reviewer, never a gate. A resumed run keeps what the run that
+          // planned recorded, unless it read the plan's missing facts itself.
+          factCoverage:
+            resume && snapshot.factCoverage && !factCoverageFresh
+              ? snapshot.factCoverage
+              : factCoverage,
           slideNumberFindings: numberFindings,
           // QZ-2 (decision A-32): the check quizzes dropped for a key code could not
           // verify — a non-blocking record, so the count is visible.

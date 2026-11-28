@@ -602,7 +602,10 @@ describe('review L1 and L9: whole words, and one slide', () => {
     };
     expect(factIsTaught(fact, ['عن طريق أقمار اصطناعية'])).toBe(true);
     // Split across two slides: taught by neither.
-    expect(factIsTaught(fact, ['قياس الأوزون بأقمار', 'اصطناعية في الفضاء'])).toBe(false);
-    expect(factIsTaught(fact, ['قياس الأوزون بأقمار'])).toBe(false);
+    // Split across two slides -- «أقمار» the last word of one, «اصطناعية» the first of
+    // the next -- and across three with an extra word between: taught by neither.
+    expect(factIsTaught(fact, ['عن طريق أقمار', 'اصطناعية في الفضاء'])).toBe(false);
+    expect(factIsTaught(fact, ['أقمار'])).toBe(false);
+    expect(factIsTaught(fact, ['عن طريق أقمار'])).toBe(false);
   });
 });

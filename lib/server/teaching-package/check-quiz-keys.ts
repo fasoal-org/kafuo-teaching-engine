@@ -129,44 +129,52 @@ function factRank(fact: BookFact): number {
 }
 
 /**
+ * A unit's facts a question can be keyed on, best first: examinable, short enough to be an
+ * option, one of a kind -- or `undefined` for a unit a keyed item tests.
+ */
+function keyableFactsOf(
+  { unit, facts }: FactUnit,
+  testedByKeyed: ReadonlySet<string>,
+): Array<{ unitId: string; fact: BookFact; key: string }> | undefined {
+  const unitId = String(unit.contentUnitId);
+  // A unit a keyed item tests is tested by the book's own question.
+  if (testedByKeyed.has(unitId)) return undefined;
+  const seen = new Set<string>();
+  const kinds = new Set<number>();
+  const chosen: Array<{ unitId: string; fact: BookFact; key: string }> = facts
+    .filter((fact) => fact.examinable)
+    .map((fact) => ({ fact, key: factKey(fact) }))
+    .filter(({ key }) => key.length >= 2 && key.length <= FACT_OPTION_MAX_CHARS)
+    .sort((a, b) => factRank(a.fact) - factRank(b.fact))
+    .filter(({ fact, key }) => {
+      // One fact of a kind, and one printing of a fact.
+      if (seen.has(key) || kinds.has(factRank(fact))) return false;
+      seen.add(key);
+      kinds.add(factRank(fact));
+      return true;
+    })
+    .slice(0, FACT_REFERENCES_PER_UNIT)
+    .map(({ fact, key }) => ({ unitId, fact, key }));
+  return chosen.length > 0 ? chosen : undefined;
+}
+
+/**
  * g5.v12 (F-W4): the printed facts of `units` as references, for the units no keyed item
  * tests (`testedByKeyed`), in book order. Every such unit gets its most askable fact first;
  * a second one (another kind: a name beside a number) only where `secondRoom` allows -- the
  * room a quiz's planned question count has beyond one question a unit (review H1). The kinds
  * a learner is best asked first: a number with its unit, then a name, an instrument, a list
- * member, … one fact of a kind. Never a fact the book does not print (F-4): the key is the
- * book's own words.
+ * member, … one fact of a kind. A unit that prints no fact a question can be keyed on adds
+ * nothing. Never a fact the book does not print (F-4): the key is the book's own words.
  */
 export function factQuizReferences(
   units: readonly FactUnit[],
   testedByKeyed: ReadonlySet<string>,
   secondRoom = Number.POSITIVE_INFINITY,
 ): CheckQuizReference[] {
-  /** Each unit's keyable facts, best first; `undefined` for a unit a keyed item tests. */
-  const perUnit = units.map(({ unit, facts }) => {
-    const unitId = String(unit.contentUnitId);
-    if (testedByKeyed.has(unitId)) return undefined;
-    const seen = new Set<string>();
-    const kinds = new Set<number>();
-    const chosen: Array<{ unitId: string; fact: BookFact; key: string }> = facts
-      .filter((fact) => fact.examinable)
-      .map((fact) => ({ fact, key: factKey(fact) }))
-      .filter(({ key }) => key.length >= 2 && key.length <= FACT_OPTION_MAX_CHARS)
-      .sort((a, b) => factRank(a.fact) - factRank(b.fact))
-      .filter(({ fact, key }) => {
-        // One fact of a kind, and one printing of a fact.
-        if (seen.has(key) || kinds.has(factRank(fact))) return false;
-        seen.add(key);
-        kinds.add(factRank(fact));
-        return true;
-      })
-      .slice(0, FACT_REFERENCES_PER_UNIT)
-      .map(({ fact, key }) => ({ unitId, fact, key }));
-    return chosen;
-  });
-  const needing = perUnit.filter(
-    (chosen): chosen is NonNullable<typeof chosen> => chosen !== undefined,
-  );
+  const needing = units
+    .map((unit) => keyableFactsOf(unit, testedByKeyed))
+    .filter((chosen): chosen is NonNullable<typeof chosen> => chosen !== undefined);
   // A unit's first fact is always a reference; its second only where every second fits
   // (then each unit's two stay together), or as many as the room holds, in book order.
   const seconds = needing.map((chosen) => chosen[1]).filter((second) => second !== undefined);
@@ -191,18 +199,28 @@ export function factQuizReferences(
 }
 
 /**
+ * The units of `units` that become fact references: not tested by a keyed item, and
+ * printing a fact a question can be keyed on.
+ */
+function unitsNeedingFacts(units: readonly FactUnit[], testedByKeyed: ReadonlySet<string>): number {
+  return units.filter((unit) => keyableFactsOf(unit, testedByKeyed) !== undefined).length;
+}
+
+/**
  * The questions a keyed check quiz asks: one a reference. Never more than the plan said --
- * unless printed facts are references: then every reference has its question, whatever the
- * plan said, or a unit of the lesson part could never be tested (review H1).
+ * and with printed facts among the references never fewer either, or a unit of the lesson
+ * part could never be tested (review H1). With facts the count is the references' own: the
+ * plan's room decides how many second facts became references, never a spare question
+ * (re-check N3).
  */
 export function keyedQuestionCount(
   planned: number | undefined,
   references: readonly CheckQuizReference[],
 ): number {
-  if (planned === undefined) return references.length;
-  return references.some((reference) => reference.fact !== undefined)
-    ? Math.max(planned, references.length)
-    : Math.min(planned, references.length);
+  if (planned === undefined || references.some((reference) => reference.fact !== undefined)) {
+    return references.length;
+  }
+  return Math.min(planned, references.length);
 }
 
 /** A check quiz the question bank imports: a quiz at the check stage, never an attempt. */
@@ -250,9 +268,7 @@ export function checkQuizReferences(
   if (!factUnits) return keyed;
   const testedByKeyed = new Set(keyed.map((reference) => String(reference.item.contentUnitId)));
   // The room beyond one question for each unit that needs a fact reference.
-  const needing = factUnits.filter(
-    ({ unit }) => !testedByKeyed.has(String(unit.contentUnitId)),
-  ).length;
+  const needing = unitsNeedingFacts(factUnits, testedByKeyed);
   const secondRoom =
     plannedCount === undefined ? Number.POSITIVE_INFINITY : plannedCount - keyed.length - needing;
   return [...keyed, ...factQuizReferences(factUnits, testedByKeyed, secondRoom)];

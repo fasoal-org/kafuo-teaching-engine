@@ -2087,12 +2087,14 @@ export class FactHaystack {
   /** Every word of the phrase, in order, with one word allowed between two of them. */
   private phrase(tokens: readonly string[]): boolean {
     const words = this.tokens;
-    for (let at = 0; at < words.length; at += 1) {
+    outer: for (let at = 0; at < words.length; at += 1) {
       const end = Math.min(words.length, at + tokens.length + 1);
       let cursor = at;
       let matched = 0;
       for (let k = 0; k < tokens.length && cursor < end; k += 1) {
         for (let j = cursor; j < end; j += 1) {
+          // A slide's end is never the one word a phrase may skip (re-check N5).
+          if (words[j] === SLIDE_BOUNDARY) continue outer;
           if (!tokenMatches(tokens[k]!, words[j]!)) continue;
           matched += 1;
           cursor = j + 1;
@@ -2201,6 +2203,26 @@ export function factSlidesOfOutlines(outlines: readonly SceneOutline[]): FactSli
       .filter((line): line is string => typeof line === 'string')
       .join('\n'),
   }));
+}
+
+/**
+ * The Scenes whose plan entry is structural (a cover, a transition, an end): they teach
+ * nothing, and a slide is never inserted after one (re-check N8).
+ */
+export function structuralSceneIds(
+  scenes: readonly { id: string; outlineId?: string | null }[],
+  outlines: readonly SceneOutline[],
+): ReadonlySet<string> {
+  const structural = new Set(
+    outlines
+      .filter((outline) => STRUCTURAL_SLIDE.has(String(outline.slideType ?? '')))
+      .map((outline) => outline.id),
+  );
+  return new Set(
+    scenes
+      .filter((scene) => structural.has(String(scene.outlineId ?? '')))
+      .map((scene) => scene.id),
+  );
 }
 
 export interface FactSceneLike {

@@ -256,6 +256,11 @@ export interface FixLoopContext {
    * server's QUIZ_UNIT_NOT_TESTED findings from it. Absent on every other package.
    */
   quizUntestedOf?: (scenes: readonly AppScene[]) => QuizUntested[];
+  /**
+   * g5.v12 (fact coverage only): the Scenes whose plan entry is a cover or a transition.
+   * An inserted slide never goes after one. Absent on every other package.
+   */
+  structuralSceneIds?: ReadonlySet<string>;
 }
 
 /**
@@ -1288,6 +1293,7 @@ export async function runPackageReview(
               factGapsOf: factCheck.gapsOf,
               factParts: factCheck.parts,
               quizUntestedOf: factCheck.quizUntestedOf,
+              structuralSceneIds: factCheck.structuralSceneIds,
             }
           : {}),
         heartbeat,

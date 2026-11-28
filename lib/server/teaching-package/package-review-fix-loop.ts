@@ -158,11 +158,13 @@ export function factInsertAnchor(
   unitId: string,
   scenes: readonly AppScene[],
   parts?: ReadonlyMap<string, number>,
+  /** The Scenes whose plan entry is a cover or a transition: never an anchor. */
+  structural?: ReadonlySet<string>,
 ): string | null {
   const written = factSlidesOfScenes(scenes);
   const teaching = scenes
     .map((scene, index) => ({ scene, slide: written[index]! }))
-    .filter((one) => one.slide.teaches)
+    .filter((one) => one.slide.teaches && !structural?.has(one.scene.id))
     .sort((a, b) => (a.scene.order ?? 0) - (b.scene.order ?? 0))
     .reverse();
   const lastCiting = (test: (unitIds: readonly string[]) => boolean): string | null => {
@@ -200,6 +202,7 @@ const RETRIABLE_INSERT_CODES: ReadonlySet<string> = new Set([
   'SCENE_INSERTION_IN_PROGRESS',
   'INSERTION_LEASE_LOST',
   'IDEMPOTENCY_KEY_REUSED',
+  'INSERTION_STAGE_BUSY',
   'STAGE_LOCKED',
   'DOCUMENT_NOT_CURRENT',
 ]);
@@ -554,9 +557,8 @@ export function createPackageReviewFixLoop(deps: FixLoopDeps = {}): FixLoop {
               })
             : undefined;
         if (earlier) {
+          // Already among the run's scenes: only its findings move to it (re-check N2).
           insertedCount += 1;
-          scenesById.set(earlier.id, earlier);
-          inserted.push(earlier);
           for (const finding of group) {
             finding.targetId = earlier.id;
             finding.targetTitle = earlier.title ?? '';
@@ -572,7 +574,12 @@ export function createPackageReviewFixLoop(deps: FixLoopDeps = {}): FixLoop {
                 review,
                 unitId,
                 groupIndex,
-                afterSceneId: factInsertAnchor(unitId, [...scenesById.values()], context.factParts),
+                afterSceneId: factInsertAnchor(
+                  unitId,
+                  [...scenesById.values()],
+                  context.factParts,
+                  context.structuralSceneIds,
+                ),
                 idempotencyKey: factInsertIdempotencyKey(review.id, unitId, groupIndex),
                 instruction: factInsertInstruction(
                   unitId,
@@ -629,7 +636,11 @@ export function createPackageReviewFixLoop(deps: FixLoopDeps = {}): FixLoop {
         // resumes on a re-check of it -- never on a second insertion.
         await context.recordProgress(findings, fixes);
       }
-      if (inserted.length > 0) slides = reviewSlidesOf([...context.scenes, ...inserted]);
+      if (inserted.length > 0) {
+        // One slide once, whatever list brought it (re-check N2).
+        const unique = new Map([...context.scenes, ...inserted].map((scene) => [scene.id, scene]));
+        slides = reviewSlidesOf([...unique.values()]);
+      }
     }
 
     // 2. One regeneration per slide, in display order.
@@ -664,6 +675,9 @@ export function createPackageReviewFixLoop(deps: FixLoopDeps = {}): FixLoop {
           finding.status === 'open' &&
           finding.teacherReason === null,
       );
+      // Nothing left open for it at its turn (handled under another listing of the same
+      // slide): there is nothing to fix, and nothing is paid for.
+      if (sceneFindings.length === 0) continue;
       // Dead end (b), 27 Nov 2026: every finding of this slide waits only for the re-check
       // its regenerated slide never got (`seedRefixFindings`): re-check the live slide, and
       // pay for no regeneration and no narration audio. The marker is used once.
@@ -1370,9 +1384,15 @@ export function createPackageReviewFixLoop(deps: FixLoopDeps = {}): FixLoop {
         sceneId: slide.id,
         findingIds: sceneFindings.map((f) => f.id),
         outcome: stillWrong || heldOpen ? 'still_wrong' : 'fixed',
-        // A slide this run inserted and kept says so; one still wrong names why.
+        // A slide this run inserted and kept says so; one still wrong names why. A hold that
+        // waits for no figure and no audio is a plain re-check (re-check N8).
         code: heldOpen
-          ? REREVIEW_FIGURES_HELD
+          ? retryForFigures.length > 0 ||
+            sceneFindings.some(
+              (finding) => finding.heldFor === 'audio' || finding.heldFor === 'person',
+            )
+            ? REREVIEW_FIGURES_HELD
+            : 'REREVIEW_UNAVAILABLE'
           : (audioCode ?? (!stillWrong && insertedIds.has(slide.id) ? FACT_SLIDE_INSERTED : null)),
         regenerationId,
         ...served,
