@@ -26,11 +26,14 @@ import {
   EXERCISE_UNUSABLE_CITED,
   EXERCISES_MISPLACED,
   duplicateSolutionSlides,
+  exercisesAfterSummaryInBook,
   findBookCoverageGaps,
   IDEAS_MERGED,
   ideasMergedSlides,
+  isExercisesTransitionSlide,
   isIdeaUnit,
   isSacredExerciseElement,
+  isSummaryUnit,
   mergedCheckSlides,
   missingExampleGaps,
   RECALL_NOT_FIRST,
@@ -639,6 +642,7 @@ const BOOK_PART_RESTRUCTURES: ReadonlySet<string> = new Set([
   CHECKS_MERGED,
   IDEAS_MERGED,
   TITLE_ONLY_SLIDE,
+  EXERCISES_MISPLACED,
 ]);
 
 /**
@@ -821,7 +825,101 @@ export function restructuredByBookParts(
   if (titleOnlyTransitions(next, book).length > 0) {
     next = dropTitleOnlyTransitions(next, book).outlines;
   }
+  next = placeExercisesBlock(next, book).outlines;
   return next.map((outline, at) => ({ ...outline, order: at + 1 }));
+}
+
+/**
+ * g5.v12 (D1, 28 Nov 2026), deterministic, no model call: moves the exercises block
+ * (any «تمارين» transition slide first, then every exercise solution slide in their
+ * current order) to its book-order place — right after the closing summary when the book
+ * prints the exercises after the summary, otherwise right before the closing summary (and
+ * always after the last non-summary teaching slide). Off g5.v12, returns unchanged.
+ */
+export function placeExercisesBlock(
+  outlines: readonly SceneOutline[],
+  book: CoverageBookStructure,
+): { outlines: SceneOutline[]; moved: boolean } {
+  const unchanged = { outlines: [...outlines], moved: false };
+  if (book.bookPartPlacement !== true) return unchanged;
+  const exerciseIds = new Set(
+    book.units
+      .filter((unit) => unit.element === 'exercise')
+      .map((unit) => String(unit.contentUnitId)),
+  );
+  if (exerciseIds.size === 0) return unchanged;
+  const isSolution = (outline: SceneOutline) =>
+    teaches(outline) &&
+    (outline.sourceContentUnitIds ?? []).some((id) => exerciseIds.has(String(id)));
+  const transitions: SceneOutline[] = [];
+  const solutions: SceneOutline[] = [];
+  const remaining: SceneOutline[] = [];
+  const usedExerciseIds = new Set<string>();
+  for (const outline of outlines) {
+    if (isSolution(outline)) {
+      solutions.push(outline);
+      for (const id of outline.sourceContentUnitIds ?? []) {
+        if (exerciseIds.has(String(id))) usedExerciseIds.add(String(id));
+      }
+    } else if (isExercisesTransitionSlide(outline, exerciseIds)) {
+      transitions.push(outline);
+    } else {
+      remaining.push(outline);
+    }
+  }
+  if (solutions.length === 0) return unchanged;
+  const placedByRule = new Set(['prior_knowledge', 'exercise']);
+  let lastTaught = -1;
+  let summary = -1;
+  remaining.forEach((outline, index) => {
+    if (outline.contentRole === 'summary') summary = index;
+    if (
+      teaches(outline) &&
+      outline.contentRole !== 'summary' &&
+      book.units.some(
+        (unit) =>
+          unit.partIndex !== undefined &&
+          !placedByRule.has(String(unit.element)) &&
+          !isSummaryUnit(unit) &&
+          (outline.sourceContentUnitIds ?? []).some((id) => String(id) === unit.contentUnitId),
+      )
+    ) {
+      lastTaught = index;
+    }
+  });
+  const afterSummary = exercisesAfterSummaryInBook(book, usedExerciseIds);
+  let insertAt: number;
+  let stageSource: SceneOutline | undefined;
+  if (afterSummary) {
+    const anchor = Math.max(lastTaught, summary);
+    insertAt = anchor >= 0 ? anchor + 1 : remaining.length;
+    stageSource = anchor >= 0 ? remaining[anchor] : undefined;
+  } else if (summary >= 0 && (lastTaught < 0 || lastTaught < summary)) {
+    insertAt = summary;
+    stageSource = lastTaught >= 0 ? remaining[lastTaught] : remaining[summary];
+  } else if (lastTaught >= 0) {
+    insertAt = lastTaught + 1;
+    stageSource = remaining[lastTaught];
+  } else {
+    insertAt = remaining.length;
+  }
+  const stage = stageSource?.teachingStage;
+  const block = [...transitions, ...solutions].map((outline) =>
+    stage && outline.teachingStage?.flowIndex !== stage.flowIndex
+      ? { ...outline, teachingStage: { ...stage } }
+      : outline,
+  );
+  const result = [...remaining.slice(0, insertAt), ...block, ...remaining.slice(insertAt)].map(
+    (outline, at) => ({ ...outline, order: at + 1 }),
+  );
+  const sameOrder =
+    result.length === outlines.length &&
+    result.every(
+      (outline, at) =>
+        outline.id === outlines[at]!.id &&
+        outline.teachingStage?.flowIndex === outlines[at]!.teachingStage?.flowIndex,
+    );
+  return sameOrder ? unchanged : { outlines: result, moved: true };
 }
 
 /**
@@ -938,13 +1036,19 @@ export async function repairBookCoverageGaps(
         ? dropTitleOnlyTransitions(outlines, context.book)
         : null;
     const dropKept = dropped !== null && dropped.dropped > 0 && accept(dropped.outlines);
-    if (split !== null || unmerged !== null || dropped !== null) {
+    const placedExercises =
+      bookParts && partOpen(EXERCISES_MISPLACED)
+        ? placeExercisesBlock(outlines, context.book)
+        : null;
+    const exercisesKept =
+      placedExercises !== null && placedExercises.moved && accept(placedExercises.outlines);
+    if (split !== null || unmerged !== null || dropped !== null || placedExercises !== null) {
       log.info(
         `book coverage repair (g5.v12): ${
           splitKept
             ? `${split.split} check(s) split onto their own try-it slide, ${split.removed} merged solution(s) taken out`
             : 'checks not split'
-        }; ${unmergeKept ? `${unmerged.removed} slide(s) teaching several ideas taken out to be planned one per idea` : 'ideas not unmerged'}; ${dropKept ? `${dropped.dropped} title-only transition slide(s) dropped` : 'no title-only slide dropped'}`,
+        }; ${unmergeKept ? `${unmerged.removed} slide(s) teaching several ideas taken out to be planned one per idea` : 'ideas not unmerged'}; ${dropKept ? `${dropped.dropped} title-only transition slide(s) dropped` : 'no title-only slide dropped'}; ${exercisesKept ? 'exercises block moved to book order' : 'exercises block unchanged'}`,
       );
     }
     // 21 Nov 2026: the repeats of an example taught twice go first — the merges below
@@ -976,6 +1080,7 @@ export async function repairBookCoverageGaps(
       (splitKept ? split.split + split.removed : 0) +
       (unmergeKept ? unmerged.removed : 0) +
       (dropKept ? dropped.dropped : 0) +
+      (exercisesKept ? 1 : 0) +
       (dedupKept ? deduped.dropped : 0) +
       (mergeKept ? merged.merged + merged.recited : 0) +
       (moveKept ? 1 : 0) +

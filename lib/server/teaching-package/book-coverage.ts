@@ -501,9 +501,11 @@ export function findBookCoverageGaps(
   // g5.v12 (m-A): a side note (`supporting`) cited only on the orientation, the closing
   // summary or a try-it slide is not taught either — unless it explains the very check
   // that try-it sets (its `attachesToUnitId`), where the book prints it.
+  // D2 (28 Nov 2026): a summary unit (`SECTION_SUMMARY`, etc.) IS satisfied by a summary
+  // slide that cites it, so the coverage repair never inserts a duplicate teaching slide.
   const sideNoteNotTaughtOn = (outline: SceneOutline, unit: KafuoBookStructureUnit): boolean =>
     outline.contentRole === 'orientation' ||
-    outline.contentRole === 'summary' ||
+    (outline.contentRole === 'summary' && !isSummaryUnit(unit)) ||
     (outline.contentRole === 'check_understanding' &&
       !(unit.attachesToUnitId !== undefined && cites(outline, unit.attachesToUnitId)));
   const taughtOn = (outline: SceneOutline, unit: KafuoBookStructureUnit): boolean =>
@@ -513,7 +515,7 @@ export function findBookCoverageGaps(
       checkIds !== null &&
       isIdeaUnit(unit) &&
       (outline.contentRole === 'orientation' ||
-        outline.contentRole === 'summary' ||
+        (outline.contentRole === 'summary' && !isSummaryUnit(unit)) ||
         citedIds(outline).some((id) => checkIds.has(id)))
     ) &&
     !(checkIds !== null && unit.element === 'supporting' && sideNoteNotTaughtOn(outline, unit));
@@ -731,9 +733,44 @@ function sameStage(a: SceneOutline | undefined, b: SceneOutline | undefined): bo
 
 const PLACED_BY_RULE: ReadonlySet<string> = new Set(['prior_knowledge', 'exercise']);
 
+/**
+ * g5.v12 (D2, 28 Nov 2026): a unit whose kind is a lesson/section summary
+ * (`SECTION_SUMMARY`, or any summary kind the template names). Satisfied by a summary
+ * slide that cites it, and ignored by `lastTaught` so a summary-only slide never shifts
+ * the exercises block's boundary.
+ */
+export function isSummaryUnit(unit: Pick<KafuoBookStructureUnit, 'kind' | 'element'>): boolean {
+  return unit.element === 'summary' || /SUMMARY/i.test(String(unit.kind ?? ''));
+}
+
 /** A usable exercise: an `exercise` unit not marked unusable. */
 function isUsableExercise(unit: KafuoBookStructureUnit): boolean {
   return unit.element === 'exercise' && unit.exerciseUsable !== false;
+}
+
+/**
+ * g5.v12 (D1, 28 Nov 2026): whether the book prints the exercises block's usable
+ * exercise unit(s) after its summary unit. When `usedExerciseIds` is given and non-empty,
+ * checks those usable exercise units; otherwise all usable exercise units in the book.
+ */
+export function exercisesAfterSummaryInBook(
+  book: Pick<KafuoBookStructure, 'units'>,
+  usedExerciseIds?: ReadonlySet<string>,
+): boolean {
+  let summaryPos = -1;
+  book.units.forEach((unit, index) => {
+    if (isSummaryUnit(unit)) summaryPos = index;
+  });
+  if (summaryPos < 0) return false;
+  const usedPositions: number[] = [];
+  book.units.forEach((unit, index) => {
+    if (!isUsableExercise(unit)) return;
+    if (usedExerciseIds && usedExerciseIds.size > 0 && !usedExerciseIds.has(unit.contentUnitId)) {
+      return;
+    }
+    usedPositions.push(index);
+  });
+  return usedPositions.length > 0 && usedPositions.every((pos) => pos > summaryPos);
 }
 
 /** Elements that are never part 1's own teaching (recall, exercises, cover material). */
@@ -968,6 +1005,22 @@ const TITLE_ONLY_MAX_CHARS = 160;
 
 /** The exercises block's own transition title, «تمارين» (or «التمارين»). */
 const EXERCISES_TITLE = /^\s*[«"(]?\s*(?:ال)?تمارين/u;
+
+/**
+ * The «تمارين» transition slide opening the exercises block: a transition slide titled
+ * «تمارين» / «التمارين», or one citing an exercise unit.
+ */
+export function isExercisesTransitionSlide(
+  outline: SceneOutline,
+  exerciseIds: ReadonlySet<string>,
+): boolean {
+  return (
+    outline.type === 'slide' &&
+    outline.slideType === 'transition' &&
+    (EXERCISES_TITLE.test(outline.title ?? '') ||
+      (outline.sourceContentUnitIds ?? []).some((id) => exerciseIds.has(String(id))))
+  );
+}
 
 /**
  * g5.v12 (decision D-2): the transition slides that hold a title and one line at most.
@@ -1339,7 +1392,11 @@ function teacherParityDiagnostics(
   }
 
   // The block closes the lesson: after every slide teaching a book part, and
-  // before the closing summary slide.
+  // before the closing summary slide — except on g5.v12 when the book itself
+  // prints the exercise unit(s) after the summary unit (D1, 28 Nov 2026).
+  // On g5.v12, `lastTaught` ignores slides whose only cited units are summary
+  // units (D2), and the exercises block must stay contiguous («تمارين» first,
+  // then its solution slides).
   const lastTaught = lastIndexWhere(
     outlines,
     (outline) =>
@@ -1350,14 +1407,27 @@ function teacherParityDiagnostics(
         (unit) =>
           unit.partIndex !== undefined &&
           !PLACED_BY_RULE.has(String(unit.element)) &&
+          !(book.bookPartPlacement === true && isSummaryUnit(unit)) &&
           cites(outline, unit.contentUnitId),
       ),
   );
   const summary = lastIndexWhere(outlines, (outline) => outline.contentRole === 'summary');
-  for (const index of exerciseSlides) {
+  const allowAfterSummary =
+    book.bookPartPlacement === true && exercisesAfterSummaryInBook(book, cited);
+  const firstExercise = exerciseSlides[0];
+  const exercisesTransitions =
+    book.bookPartPlacement === true && exerciseSlides.length > 0
+      ? outlines.flatMap((outline, index) =>
+          isExercisesTransitionSlide(outline, exerciseIds) ? [index] : [],
+        )
+      : [];
+  for (let pos = 0; pos < exerciseSlides.length; pos += 1) {
+    const index = exerciseSlides[pos]!;
     const early = lastTaught !== undefined && index < lastTaught;
-    const late = summary !== undefined && index > summary;
-    if (!early && !late) continue;
+    const late = !allowAfterSummary && summary !== undefined && index > summary;
+    const split =
+      book.bookPartPlacement === true && pos > 0 && index !== exerciseSlides[pos - 1]! + 1;
+    if (!early && !late && !split) continue;
     const outline = outlines[index]!;
     diagnostics.push({
       code: EXERCISES_MISPLACED,
@@ -1365,8 +1435,26 @@ function teacherParityDiagnostics(
       outlineIndex: index,
       ...(outline.id ? { outlineId: outline.id } : {}),
       field: 'sourceContentUnitIds',
-      message: `outline #${index + 1} solves exercises outside the exercises block, which closes the last part before its summary slide`,
+      message: split
+        ? `outline #${index + 1} splits the exercises block; keep the «تمارين» slide first, followed contiguously by its solution slides`
+        : allowAfterSummary
+          ? `outline #${index + 1} solves exercises before the last teaching slide; the exercises block must follow all teaching slides in book order`
+          : `outline #${index + 1} solves exercises outside the exercises block, which closes the last part before its summary slide`,
     });
+  }
+  if (firstExercise !== undefined) {
+    for (const transitionIndex of exercisesTransitions) {
+      if (transitionIndex === firstExercise - 1) continue;
+      const outline = outlines[transitionIndex]!;
+      diagnostics.push({
+        code: EXERCISES_MISPLACED,
+        disposition: 'admin_correctable',
+        outlineIndex: transitionIndex,
+        ...(outline.id ? { outlineId: outline.id } : {}),
+        field: 'sourceContentUnitIds',
+        message: `outline #${transitionIndex + 1} opens the exercises block out of place; the «تمارين» slide must sit immediately before the exercise solution slides`,
+      });
+    }
   }
 
   // Visible working (I-2): the detectable hidden steps of a check or a cited
@@ -1786,7 +1874,9 @@ function learnerFirstRequirement(
       : policy
         ? [
             'EXERCISES: element=exercise units are not taught one by one. Only in the last part,',
-            'just before the closing summary slide, comes the exercises block: one transition slide',
+            bookPartPlacement && exercisesAfterSummaryInBook(book)
+              ? 'after the closing summary slide (following the book order), comes the exercises block: one transition slide'
+              : 'just before the closing summary slide, comes the exercises block: one transition slide',
             '«تمارين», a title only (a study tip is taught where the book prints it, in book order,',
             'never moved onto this slide), then the exercise slides (contentRole worked_example). The engine fixes',
             'which exercise units the block solves and on which slide (EXERCISES BLOCK below), easiest',

@@ -41,8 +41,10 @@
  */
 import type { OutlineDiagnostic } from '@openmaic/generation';
 import {
+  exercisesAfterSummaryInBook,
   findBookCoverageGaps,
   isBookPartPlacementModel,
+  isExercisesTransitionSlide,
   type CoverageBookStructure,
 } from '@/lib/server/teaching-package/book-coverage';
 import type { SceneOutline } from '@/lib/types/generation';
@@ -113,6 +115,8 @@ export interface BookPartMap {
   statements: ReadonlyMap<number, string>;
   /** The book's exercise units (the exercises block, placed by rule). */
   exerciseUnitIds: ReadonlySet<string>;
+  /** D1 (28 Nov 2026): whether the book prints the exercises after its summary unit. */
+  exercisesAfterSummary?: boolean;
 }
 
 /**
@@ -206,7 +210,11 @@ function bookParts(
   const statements = new Map(
     blocks.map((flowIndex, index) => [flowIndex, objectives[index]!.snapshot.statement] as const),
   );
-  return { map: { units, parts, blocks, statements, exerciseUnitIds }, refused: null };
+  const exercisesAfterSummary = exercisesAfterSummaryInBook(book);
+  return {
+    map: { units, parts, blocks, statements, exerciseUnitIds, exercisesAfterSummary },
+    refused: null,
+  };
 }
 
 /**
@@ -383,6 +391,27 @@ function teachingPlacement(
     : null;
 }
 
+/** Whether a slide solves exercises (any cited exercise unit, as the parity gate counts). */
+function solvesExercises(
+  candidate: SceneOutline | undefined,
+  map: Pick<BookPartMap, 'exerciseUnitIds'>,
+): boolean {
+  const ids = (candidate?.sourceContentUnitIds ?? []).map(String);
+  return ids.some((id) => map.exerciseUnitIds.has(id));
+}
+
+/** Whether a slide is the «تمارين» transition opening the exercises block. */
+function isExercisesTransition(
+  outline: SceneOutline,
+  next: SceneOutline | undefined,
+  map: Pick<BookPartMap, 'exerciseUnitIds'>,
+): boolean {
+  return (
+    isExercisesTransitionSlide(outline, map.exerciseUnitIds) ||
+    (outline.slideType === 'transition' && solvesExercises(next, map))
+  );
+}
+
 /** The exercises block and the closing slide: kept at the end of their own block. */
 function isBlockTail(
   outline: SceneOutline,
@@ -390,14 +419,57 @@ function isBlockTail(
   map: BookPartMap,
 ): boolean {
   if (outline.slideType === 'end' || outline.contentRole === 'summary') return true;
-  const solvesExercises = (candidate: SceneOutline | undefined) => {
-    const ids = (candidate?.sourceContentUnitIds ?? []).map(String);
-    // Any exercise cited makes an exercise slide, as the teacher-parity gate counts it.
-    return ids.some((id) => map.exerciseUnitIds.has(id));
-  };
-  if (solvesExercises(outline)) return true;
+  if (solvesExercises(outline, map)) return true;
   // The «تمارين» transition opens the exercises block.
-  return outline.slideType === 'transition' && solvesExercises(next);
+  return isExercisesTransition(outline, next, map);
+}
+
+/**
+ * Tail placement inside a block's end (`group: 2`): keeps the exercises block contiguous
+ * («تمارين» transition then exercise solution slides) in the last objective block, before
+ * or after the closing summary according to book order (`map.exercisesAfterSummary`), and
+ * any `end` slide last.
+ */
+function tailPlacement(
+  outline: SceneOutline,
+  next: SceneOutline | undefined,
+  own: number,
+  index: number,
+  map: BookPartMap,
+): Placement {
+  const lastBlock = map.blocks[map.blocks.length - 1] ?? own;
+  const afterSummary = map.exercisesAfterSummary === true;
+  if (outline.slideType === 'end') {
+    return { flowIndex: own, group: 2, key: 3, rank: 1, tie: index, sub: 0 };
+  }
+  if (outline.contentRole === 'summary') {
+    return {
+      flowIndex: own,
+      group: 2,
+      key: afterSummary ? 0 : 2,
+      rank: 1,
+      tie: index,
+      sub: 0,
+    };
+  }
+  if (isExercisesTransition(outline, next, map)) {
+    return {
+      flowIndex: lastBlock,
+      group: 2,
+      key: afterSummary ? 1 : 0,
+      rank: 1,
+      tie: index,
+      sub: 0,
+    };
+  }
+  return {
+    flowIndex: lastBlock,
+    group: 2,
+    key: afterSummary ? 2 : 1,
+    rank: 1,
+    tie: index,
+    sub: 0,
+  };
 }
 
 /**
@@ -579,11 +651,10 @@ export function placeOutlinesByBookPart(
     if (previousBlock !== own) previous = null;
     previousBlock = own;
     const lead: Placement = { flowIndex: own, group: 0, key: index, rank: 1, tie: index, sub: 0 };
-    const tail: Placement = { flowIndex: own, group: 2, key: index, rank: 1, tie: index, sub: 0 };
     let placement: Placement;
     const teaching = teachingPlacement(outline, map);
     if (isBlockTail(outline, outlines[index + 1], map)) {
-      placement = tail;
+      placement = tailPlacement(outline, outlines[index + 1], own, index, map);
     } else if (teaching) {
       if (teaching.mixed) mixedOutlineIds.push(outline.id);
       taughtSoFar.add(own);
@@ -608,7 +679,8 @@ export function placeOutlinesByBookPart(
         const candidate = outlines[next]!;
         if (!ownBlock(candidate, own)) break;
         if (isBlockTail(candidate, outlines[next + 1], map)) {
-          target = tail;
+          const tailTarget = tailPlacement(candidate, outlines[next + 1], own, next, map);
+          target = { ...tailTarget, key: tailTarget.key - 0.5, rank: 0, tie: index, sub: 0 };
           break;
         }
         const opened = teachingPlacement(candidate, map);
