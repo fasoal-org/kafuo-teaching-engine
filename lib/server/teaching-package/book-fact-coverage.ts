@@ -2115,6 +2115,117 @@ export function factIsTaught(fact: BookFact, slideTexts: readonly string[]): boo
   return new FactHaystack(slideTexts).taught(fact);
 }
 
+// ── The pure extractor's surface (fact coverage F-W2, "extracting facts"; A2) ───────────
+
+/**
+ * A printed fact as the pure extractor hands it on: its kind, the book's own words, and the
+ * same text normalised for matching.
+ */
+export interface Fact {
+  kind: BookFactKind;
+  /** As the book prints it («300 دوبسون (DU)», «مطياف بريور»). */
+  text: string;
+  /**
+   * `text` normalised, the form a slide's text is read in too: no diacritics or tatweel,
+   * one alef and one ta-marbuta form, Western digits, a lower-case Latin.
+   */
+  normalized: string;
+}
+
+/**
+ * The facts ONE unit's text prints, in book order, and nothing else (F-4: a fact is never
+ * invented). It reads:
+ * - a number with its unit or a per cent («300 دوبسون (DU)», «90%», «125-200 DU»), and a
+ *   year or a date in words;
+ * - a Latin acronym or formula («DU», «UVB», «CFCs», «O₃»);
+ * - a scientist's name after a title («العالم البريطاني دوبسون» → «دوبسون»);
+ * - an instrument («مطياف بريور»);
+ * - a member of a printed list («عن طريق بالونات أو أقمار اصطناعية أو صواريخ»);
+ * - a definition («المادة: كل شيء له كتلة ويشغل حيزًا») and a key statement.
+ *
+ * Pure on the text: no unit kind or length is read here. Which units are checked at all --
+ * a concept unit, never a worked example or a check, and at least {@link FACT_UNIT_MIN_CHARS}
+ * long -- is decided by {@link factUnitsOf} on the book's own units.
+ */
+export function extractUnitFacts(unitText: string): Fact[] {
+  return extractBookFacts(unitText).map((fact) => ({
+    kind: fact.kind,
+    text: fact.text,
+    normalized: fold(fact.text),
+  }));
+}
+
+/**
+ * Whether a teaching slide's text prints a {@link Fact}. The slide is read in the fact's
+ * normalised form, with a light morphology: the article, and the singular or plural of a
+ * list member («بالونات» is «البالونات» and «بالون»); a number is taught by its value with
+ * either of its printed units.
+ */
+export function factTaught(fact: Fact, slideTexts: readonly string[]): boolean {
+  return new FactHaystack(slideTexts).taught(factAsBookFact(fact));
+}
+
+/** The content words of a text (a definition's words), four letters at least, as the matcher reads them. */
+function contentWords(text: string): string[] {
+  return align(text)
+    .tokens.map((token) => core(token))
+    .filter(
+      (word) =>
+        word.length >= 4 && !BOUNDARY.has(word) && !GENERIC.has(word) && !NOT_A_MEMBER.has(word),
+    );
+}
+
+/** No slide prints this: a fact whose text has no word at all is taught by nothing. */
+const NOTHING = '\u0000';
+
+/**
+ * A {@link Fact} as the matcher reads it. The book's own match is read again from the fact's
+ * text where the extractor can (a number with its unit, a per cent, a year, an acronym, an
+ * instrument); otherwise the kind decides: a name by any of its distinctive words, a list
+ * member or a term by its words in order, a definition by its term and most of its words, a
+ * statement by most of its words.
+ */
+function factAsBookFact(fact: Fact): BookFact {
+  const again = extractBookFacts(fact.text).find((own) => own.kind === fact.kind);
+  const tokens = align(fact.text)
+    .tokens.map((token) => core(token))
+    .filter((token) => token !== '');
+  let match: FactMatch;
+  if (again) {
+    match = again.match;
+  } else if (tokens.length === 0) {
+    match = { type: 'statement', words: [NOTHING] };
+  } else if (fact.kind === 'name') {
+    const distinctive = tokens.filter((token) => token.length >= 4);
+    match = { type: 'token', anyOf: distinctive.length > 0 ? distinctive : tokens };
+  } else if (fact.kind === 'acronym') {
+    match = { type: 'acronym', token: soft(fact.text) };
+  } else if (fact.kind === 'definition') {
+    const colon = fact.text.indexOf(':');
+    const words = colon < 0 ? [] : contentWords(fact.text.slice(colon + 1));
+    const term = colon < 0 ? [] : align(fact.text.slice(0, colon)).tokens.map(core).filter(Boolean);
+    // Without its defining words or its term, a definition is read by its words in order.
+    match =
+      words.length > 0 && term.length > 0
+        ? { type: 'definition', tokens: term, words }
+        : { type: 'phrase', tokens };
+  } else if (fact.kind === 'statement') {
+    match = { type: 'statement', words: tokens.filter((token) => ARABIC_ONLY.test(token)) };
+  } else {
+    match = { type: 'phrase', tokens };
+  }
+  return {
+    kind: fact.kind,
+    text: fact.text,
+    aliases: [],
+    key: '',
+    groupIndex: 0,
+    sentence: fact.text,
+    examinable: fact.kind !== 'year',
+    match,
+  };
+}
+
 export function factNamedIn(fact: Pick<BookFact, 'text' | 'aliases'>, text: string): boolean {
   const hay = fold(text).split(/\s+/);
   const term = (fact.text.split(':')[0] ?? '').trim();
