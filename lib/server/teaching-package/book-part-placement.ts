@@ -45,6 +45,7 @@ import {
   findBookCoverageGaps,
   isBookPartPlacementModel,
   isExercisesTransitionSlide,
+  teaches,
   type CoverageBookStructure,
 } from '@/lib/server/teaching-package/book-coverage';
 import type { SceneOutline } from '@/lib/types/generation';
@@ -115,8 +116,10 @@ export interface BookPartMap {
   statements: ReadonlyMap<number, string>;
   /** The book's exercise units (the exercises block, placed by rule). */
   exerciseUnitIds: ReadonlySet<string>;
-  /** D1 (28 Nov 2026): whether the book prints the exercises after its summary unit. */
+  /** D1 (28 Nov 2026): whether the book prints all usable exercises after its summary unit. */
   exercisesAfterSummary?: boolean;
+  /** D1 (28 Nov 2026): book units in book order, to check cited exercises vs. summary. */
+  bookUnits?: readonly KafuoBookStructureUnit[];
 }
 
 /**
@@ -212,7 +215,15 @@ function bookParts(
   );
   const exercisesAfterSummary = exercisesAfterSummaryInBook(book);
   return {
-    map: { units, parts, blocks, statements, exerciseUnitIds, exercisesAfterSummary },
+    map: {
+      units,
+      parts,
+      blocks,
+      statements,
+      exerciseUnitIds,
+      exercisesAfterSummary,
+      bookUnits: book.units,
+    },
     refused: null,
   };
 }
@@ -391,12 +402,13 @@ function teachingPlacement(
     : null;
 }
 
-/** Whether a slide solves exercises (any cited exercise unit, as the parity gate counts). */
+/** Whether a teaching slide solves exercises (any cited exercise unit, as the parity gate counts). */
 function solvesExercises(
   candidate: SceneOutline | undefined,
   map: Pick<BookPartMap, 'exerciseUnitIds'>,
 ): boolean {
-  const ids = (candidate?.sourceContentUnitIds ?? []).map(String);
+  if (!candidate || !teaches(candidate)) return false;
+  const ids = (candidate.sourceContentUnitIds ?? []).map(String);
   return ids.some((id) => map.exerciseUnitIds.has(id));
 }
 
@@ -436,9 +448,9 @@ function tailPlacement(
   own: number,
   index: number,
   map: BookPartMap,
+  afterSummary: boolean,
 ): Placement {
   const lastBlock = map.blocks[map.blocks.length - 1] ?? own;
-  const afterSummary = map.exercisesAfterSummary === true;
   if (outline.slideType === 'end') {
     return { flowIndex: own, group: 2, key: 3, rank: 1, tie: index, sub: 0 };
   }
@@ -633,6 +645,19 @@ export function placeOutlinesByBookPart(
   const ownBlock = (outline: SceneOutline, flowIndex: number) =>
     inBlock(outline) && outline.teachingStage!.flowIndex === flowIndex;
 
+  // Evaluate exercises-after-summary against the exercise unit(s) this plan actually cites,
+  // matching `findBookCoverageDiagnostics` and `placeExercisesBlock` (review finding 1).
+  const citedExerciseIds = new Set<string>();
+  for (const outline of outlines) {
+    if (!solvesExercises(outline, map)) continue;
+    for (const id of outline.sourceContentUnitIds ?? []) {
+      if (map.exerciseUnitIds.has(String(id))) citedExerciseIds.add(String(id));
+    }
+  }
+  const afterSummary = map.bookUnits
+    ? exercisesAfterSummaryInBook({ units: map.bookUnits }, citedExerciseIds)
+    : map.exercisesAfterSummary === true;
+
   const placements: Placement[] = [];
   const mixedOutlineIds: string[] = [];
   // The blocks in which a teaching slide was already planned (before the current one).
@@ -654,7 +679,7 @@ export function placeOutlinesByBookPart(
     let placement: Placement;
     const teaching = teachingPlacement(outline, map);
     if (isBlockTail(outline, outlines[index + 1], map)) {
-      placement = tailPlacement(outline, outlines[index + 1], own, index, map);
+      placement = tailPlacement(outline, outlines[index + 1], own, index, map, afterSummary);
     } else if (teaching) {
       if (teaching.mixed) mixedOutlineIds.push(outline.id);
       taughtSoFar.add(own);
@@ -679,7 +704,14 @@ export function placeOutlinesByBookPart(
         const candidate = outlines[next]!;
         if (!ownBlock(candidate, own)) break;
         if (isBlockTail(candidate, outlines[next + 1], map)) {
-          const tailTarget = tailPlacement(candidate, outlines[next + 1], own, next, map);
+          const tailTarget = tailPlacement(
+            candidate,
+            outlines[next + 1],
+            own,
+            next,
+            map,
+            afterSummary,
+          );
           target = { ...tailTarget, key: tailTarget.key - 0.5, rank: 0, tie: index, sub: 0 };
           break;
         }

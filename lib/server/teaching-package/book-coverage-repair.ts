@@ -891,7 +891,12 @@ export function placeExercisesBlock(
   let insertAt: number;
   let stageSource: SceneOutline | undefined;
   if (afterSummary) {
-    const anchor = Math.max(lastTaught, summary);
+    const sameStageAsTaught =
+      lastTaught < 0 ||
+      summary < 0 ||
+      remaining[summary]?.teachingStage?.flowIndex ===
+        remaining[lastTaught]?.teachingStage?.flowIndex;
+    const anchor = sameStageAsTaught ? Math.max(lastTaught, summary) : lastTaught;
     insertAt = anchor >= 0 ? anchor + 1 : remaining.length;
     stageSource = anchor >= 0 ? remaining[anchor] : undefined;
   } else if (summary >= 0 && (lastTaught < 0 || lastTaught < summary)) {

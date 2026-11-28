@@ -355,6 +355,30 @@ describe('D1: g5.v12 exercises block follows book order', () => {
     expect(repaired.restructured).toBeGreaterThan(0);
     expect(repaired.blocking.filter((d) => d.code === EXERCISES_MISPLACED)).toEqual([]);
   });
+
+  it('placeOutlinesByBookPart checks cited exercise units, not unrelated pre-summary usable exercises', () => {
+    const mixedBook: KafuoBookStructure = {
+      ...LESSON_309_BOOK,
+      units: [
+        LESSON_309_BOOK.units[0]!,
+        LESSON_309_BOOK.units[1]!,
+        // Usable exercise BEFORE summary, not cited by the plan:
+        {
+          contentUnitId: '6816',
+          kind: 'SECTION_ASSESSMENT',
+          element: 'exercise',
+          required: false,
+          partIndex: 4,
+        },
+        LESSON_309_BOOK.units[3]!, // 6817 SECTION_SUMMARY
+        LESSON_309_BOOK.units[4]!, // 6818 SECTION_ASSESSMENT (cited by the plan)
+      ],
+    };
+    const map = buildBookPartMap(mixedBook, OBJECTIVES, FLOW)!;
+    // The happy plan cites only 6818 (after summary): placeOutlinesByBookPart must keep it after summary.
+    const placed = placeOutlinesByBookPart(lesson309HappyPlan(), map, FLOW);
+    expect(placed).toBeNull();
+  });
 });
 
 describe('D2: summary unit coverage and lastTaught on g5.v12', () => {
