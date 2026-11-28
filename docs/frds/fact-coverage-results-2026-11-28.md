@@ -5,7 +5,7 @@
 | Date | 2026-11-28 |
 | Scope | Fact-coverage plan, items F-W1 … F-W5 |
 | Branches | TE `slot-5` (`worktrees/OpenMAIC-5`), from `origin/staging` at `58be392d`; backend `slot-5` (`worktrees/zakrly-backend-5`), from `origin/staging` at `38ce95ee` |
-| Status | Implemented and committed locally (6 TE commits, 2 backend commits). One independent review, its findings fixed. The independent re-check of the fixes is **pending** (§8). Nothing is pushed or deployed; no CI and no full suite ran (§7). | No paid model call was made: every "after" below comes from tests on the lessons' approved book text, with hand-made "before" slides shaped after the teacher's report. |
+| Status | Implemented and committed locally (9 TE commits: 7 of code and 2 for this note; 2 backend commits). One independent review (19 findings), one re-check of its fixes (8 more); each real one is fixed with a test (§8). Nothing is pushed or deployed; no CI and no full suite ran (§7). | No paid model call was made: every "after" below comes from tests on the lessons' approved book text, with hand-made "before" slides shaped after the teacher's report. |
 | Case | Chemistry lesson 309 «قصة مادتين», approved snapshot 59 (unit 5688 «لماذا ندرس الكيمياء؟», part 1; unit 5693, kind-less, part 2: formation, discovery, measurement methods, Dobson, the unit DU, «ثقب الأوزون») |
 
 ## 1. What changed for a lesson
@@ -61,13 +61,13 @@ Read from `tests/teaching-package/generation-runner-kafuo.test.ts`, `book-fact-r
 | F-W2 deterministic gate | Done, with one deviation | The pure module (`book-fact-coverage.ts`) extracts and matches the facts; `findFactGaps` names `{ unitId, fact, groupIndex }`; one repair round on the plan (insert only when the paragraph has no slide); the record on the attempt. **Deviation:** the written-text check runs after the Scenes are written, but its single-scene regeneration is in the package review's fix loop, not in the generation run: an in-run regeneration goes through pause-and-resume, which would make a lexical miss block the run. | Acceptance on 309 (§2). |
 | F-W3 AI reviewer | Done | Rubric item **S8** in `package-review-v12` only (S6 was the brief's example; S6 is taken). Severity high when the fact could be examined. Its fix may add the fact to the slide or add one slide through the insert path; the "must not add slides" rule is relaxed for S8 alone. The server states S8 findings on the written slides and the reviewer reads them, with the plan's record as hints. | A reviewer-input test on 309 shows the S8 item and the hints on v12 only; on v11 there is no S8, no fact block and no stated finding. The fix loop adds a slide for an S8 finding (one per paragraph, after the unit's last slide). |
 | F-W4 quiz coverage | Done | Printed facts as references; the writer sentence; `QUIZ_UNIT_NOT_TESTED`; one regeneration; a non-blocking record on the attempt; the same references in a regeneration. | 309's part-2 quiz has questions keyed on «300 دوبسون (DU)» and «دوبسون». |
-| F-W5 independent review | Partly | One read-only reviewer over both ranges (19 findings); each real one fixed with a test. The one re-check of the fixes is pending: the reviewer's run stopped on a usage limit (§8). | — |
+| F-W5 independent review | Done | One read-only reviewer over both ranges (19 findings), and one re-check of the fixes (8 more: one it introduced itself); each real one fixed with a test (§8). | — |
 
 Decisions kept: no extra paid call in a check itself; repairs use the existing insert and regeneration paths (with a bound of 8 paragraph groups a plan round and 8 slides a review run); facts only from the approved book text (the repair adds the book's own sentence, a quiz key is the fact as printed, exactly — a paraphrase is refused); opening boxes and `ignore` units are out of scope; a unit's own figure captions count as its text.
 
 ## 5. Commits
 
-**Teaching Engine** (`worktrees/OpenMAIC-5`, branch `slot-5`, 6 commits on `origin/staging` `58be392d`):
+**Teaching Engine** (`worktrees/OpenMAIC-5`, branch `slot-5`, 9 commits on `origin/staging` `58be392d`: 7 of code, then this note in two commits):
 
 | Commit | Item |
 |---|---|
@@ -77,6 +77,8 @@ Decisions kept: no extra paid call in a check itself; repairs use the existing i
 | `e43140e9` | F-W3 and the written-text check: S8, the server's findings, the fix loop's insert, the insertion service's `factGroup` |
 | `85c89719` | F-W4: printed facts as check-quiz references, `QUIZ_UNIT_NOT_TESTED`, the review and the fix loop; generation `0.3.20` |
 | `fe2f9dd4` | F-W5: the independent review's fixes, each with a test |
+| `cf087f2f` | F-W5: this note |
+| `5258aad5` | F-W5: the re-check's fixes, each with a test |
 
 **Backend** (`worktrees/zakrly-backend-5`, branch `slot-5`, 2 commits on `origin/staging` `38ce95ee`):
 
@@ -139,6 +141,19 @@ After the review's fixes (`fe2f9dd4`):
 | `classroom-generation-guide-answers`, `question-review`, `agent-book-review` | 70 |
 | `generation-runner-kafuo` (113), `classroom-generation-bank-quiz` (22), `book-fact-repair` | 143 |
 
+After the re-check's fixes (`5258aad5`):
+
+| Files | Tests |
+|---|---|
+| `check-quiz-keys` (22), `book-fact-coverage` (32), `package-review-fact-coverage` (30) | 84 |
+| `package-review-fix-loop`, `package-review-dead-ends`, `package-review-v12-figures` | 120 |
+| `book-fact-repair` (9), `fact-coverage-planner-rule`, `book-coverage-repair` | 47 |
+| `classroom-generation-bank-quiz` (22), `regenerate-one-scene`, `scene-regeneration-route` | 115 |
+| `generation-runner-kafuo` (113), `package-review-v11`, `package-review` | 167 |
+| `kafuo-request`, `learner-first-model`, `book-part-rules-v12` | 132 |
+| `book-coverage`, `book-coverage-v8`, `plan-inserted-slide` | 82 |
+| `correction-insert-book-slide`, `package-review-v2`, `package-review-freshness` | 38 |
+
 Static checks on every changed file: `tsc --noEmit` — 69 errors, all the known ones under `packages/`, none elsewhere; `eslint` — 0 errors (the warnings are pre-existing); `prettier --check` clean; `node scripts/check-package-version-bumps.mjs 58be392d` passed (generation `0.3.20`); backend `ruff check` on its two files passed. No UI text changed, so `check:i18n-keys` was not needed.
 
 **Not run:** the `.pg.test.ts` files (they need a database), CI, and any full suite. The merge gates stay pending.
@@ -166,7 +181,22 @@ One read-only reviewer (`general-purpose` agent) read both ranges from the code,
 
 **Found while testing, and fixed:** a stated fact that the regenerated slide carried was left `STILL_WRONG` when the re-check reported an unrelated S8. A server-stated finding is now decided by its word-for-word re-check alone.
 
-**The re-check is pending.** The same reviewer was asked to re-check `fe2f9dd4` once; its run stopped on its provider's usage limit (it resets at 19:03:57 on 28 Nov 2026) before it read the commit. The author then verified each fix against its finding in the code and by the tests above. That is not an independent re-check: it is still owed, on `fe2f9dd4`, before merge.
+**The re-check (`5258aad5`).** The same reviewer then read the fix commit once, from the code. Its verdict: 12 findings fixed, 3 fixed in part (H1, M2, L9), M7 kept by design and agreed to leave no correctness defect. It found 8 defects the fix commit had left or introduced, each fixed with a test:
+
+| Finding | What was wrong | The fix |
+|---|---|---|
+| N1 (HIGH) | A check quiz whose part had a fact unit printing no fact a question can be keyed on threw while building its references — in the run, outside any catch. | Such a unit adds nothing. |
+| N2 (MEDIUM) | The slide a resumed review found as an earlier run's insertion was listed twice; the second listing was regenerated with an empty instruction. | Listed once; a slide with nothing left open is skipped. |
+| N3 | With facts the quiz's question count could exceed its references, a spare question that is dropped and paid for again. | The count is the references' own. |
+| N4 | The fallback slide read its paragraph from another grouping of the unit's text. | The paragraph's own text, as the fact check grouped it, is carried on the gap. |
+| N5 | A phrase could still cross two slides through the one word a phrase may skip; the test could not fail. | The slide's end is never that word. |
+| N6 | An insertion refused because the Stage kept changing read as final. | It waits for the next press. |
+| N7 | On a corrected-plan resume the record of missing facts was the first run's. | It is the live one. |
+| N8 | A hold that waited for no figure was recorded as a figure hold; a transition could be the anchor of a new slide. | A plain re-check; never a structural anchor. |
+
+**Accepted residual (N7, second half).** The repair round is marked once an attempt has kept a repaired plan. A plan of a *later* run of the same attempt that never had the round would then go without it, its missing facts recorded. That needs a second generation run in one attempt, which the runner does not do today (`MAX_GENERATION_RUNS = 1`); it is noted here for if that changes.
+
+The reviewer also confirmed, from the code: v7–v11 bytes unchanged on every new path, no lesson text in any new log line, `packageReviewWire` still keeping the TE-only fields off the wire, and the extra `decidedByRecheck` fix correct.
 
 ## 9. What an owner sees
 
@@ -178,7 +208,6 @@ One read-only reviewer (`general-purpose` agent) read both ranges from the code,
 
 ## 10. Pending
 
-- The independent re-check of `fe2f9dd4` (the review's fixes): owed, once the reviewer can run again.
 - CI, the full suites, push and deploy: the owner's.
 - M7 (§8): if the owner wants a number fact to verify by its value and unit rather than by its printed words, that is a comparator decision to take deliberately.
 - The written-text check in the generation run itself (F-W2's deviation, §4) if the owner wants a lexical miss to regenerate a Scene before the review.
