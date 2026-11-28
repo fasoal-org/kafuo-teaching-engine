@@ -798,7 +798,7 @@ export async function regenerateSlideScene(
           guideAnswers?.resolved,
           guideAnswers?.unitTexts,
           // g5.v12 (fact coverage F-W4): its lesson part's printed facts, as in the run,
-          // so a unit no keyed item tests is tested here too.
+          // so a unit no keyed item tests is tested here too -- and its planned count.
           await versionPartFactUnits(
             pool,
             version,
@@ -806,6 +806,14 @@ export async function regenerateSlideScene(
             retainedUnits ?? [],
             checkQuizCited,
           ),
+          // The quiz's plan entry on the Stage says how many questions were planned.
+          (
+            stageDocument.outline as
+              | { outlines?: Array<{ id: string; quizConfig?: { questionCount?: number } }> }
+              | null
+              | undefined
+          )?.outlines?.find((entry) => entry.id === (previous.outlineId ?? previous.id))?.quizConfig
+            ?.questionCount,
         )
       : null;
     const generated = await (deps.regenerate ?? regenerateOneScene)({

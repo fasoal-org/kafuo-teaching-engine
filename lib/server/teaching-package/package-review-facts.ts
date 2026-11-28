@@ -37,6 +37,7 @@ import {
 } from '@/lib/persistence/teaching-package';
 import { versionCoverageBook } from '@/lib/server/teaching-package/book-fact-context';
 import {
+  checkQuizReferences,
   factQuizReferences,
   isBankedCheckQuiz,
   quizUnitsNotTestedOf,
@@ -174,9 +175,11 @@ export function bookFactFindingsOf(
   gaps: readonly FactGap[],
   scenes: readonly AppScene[],
   unitTexts: ReadonlyMap<string, string>,
+  outlines: readonly SceneOutline[] = [],
 ): StoredFinding[] {
   const positions = scenePlayPositions(scenes);
-  const written = factSlidesOfScenes(scenes);
+  // The same reading as the gap check's: a cover or a transition teaches nothing (review L5).
+  const written = factSlidesOfScenes(scenes, outlines);
   const findings: StoredFinding[] = [];
   for (const gap of gaps) {
     const text = unitTexts.get(gap.unitId);
@@ -301,28 +304,32 @@ export async function loadFactCheck(
   const unitTexts = new Map(texts.map((unit) => [String(unit.unitId), unit.normalizedText]));
   const gapsOf = (live: readonly AppScene[]) =>
     factGapsInScenes(live, outlines, coverageBook, unitTexts);
-  const slideFindings = bookFactFindingsOf(gapsOf(scenes), scenes, unitTexts);
+  const slideFindings = bookFactFindingsOf(gapsOf(scenes), scenes, unitTexts, outlines);
   // g5.v12 (fact coverage F-W4): each check quiz tests a printed fact of each unit of its
-  // lesson part. A unit a keyed guide item tests is tested by the book's own question.
+  // lesson part. A unit one of ITS OWN keyed items tests (a cited, non-choice item, as in
+  // the run) is tested by the book's own question.
   const factUnits = factUnitsOf(coverageBook, unitTexts);
-  const keyedUnits = new Set(
-    (
-      guideAnswerContextOf({
-        teachingModel: attempt.teachingModel,
-        snapshot,
-        units: texts as never,
-        // Only the resolved items are read here, never the unit texts.
-        language: null,
-      })?.resolved.keyed ?? []
-    ).map((item) => String(item.contentUnitId)),
-  );
+  const guide = guideAnswerContextOf({
+    teachingModel: attempt.teachingModel,
+    snapshot,
+    units: texts as never,
+    // Only the resolved items are read here, never the unit texts.
+    language: null,
+  })?.resolved;
   const quizUntestedOf = (live: readonly AppScene[]): QuizUntested[] =>
     live.flatMap((scene) => {
       if (!bankedCheckQuizOf(scene)) return [];
       const unitIds = quizUnitsNotTestedOf(
         (scene.content as { questions?: WrittenQuestionText[] } | undefined)?.questions,
         factUnitsOfParts(coverageBook, scene.sourceContentUnitIds, factUnits),
-        keyedUnits,
+        new Set(
+          (
+            checkQuizReferences(
+              { sourceContentUnitIds: scene.sourceContentUnitIds ?? [] },
+              guide,
+            ) as Array<{ item: { contentUnitId: string } }>
+          ).map((reference) => String(reference.item.contentUnitId)),
+        ),
       );
       return unitIds.length > 0 ? [{ sceneId: scene.id, unitIds }] : [];
     });
@@ -351,7 +358,7 @@ export interface FactSlideInsertRequest {
   review: Pick<PackageReview, 'id' | 'tenantId' | 'versionId' | 'stageId'>;
   /** The unit whose paragraph has no slide. */
   unitId: string;
-  /** The paragraph group of the unit (0-based); absent when the reviewer named no paragraph. */
+  /** The paragraph group of the unit (0-based); absent when the reviewer's quote named none. */
   groupIndex?: number;
   /** The slide the new one goes after (`null`: the service places it). */
   afterSceneId: string | null;
@@ -421,9 +428,9 @@ export async function insertFactSlide(request: FactSlideInsertRequest): Promise<
     {
       ...parsed,
       // The one insertion a cited unit allows: a slide for one of its paragraph groups.
-      ...(request.groupIndex !== undefined
-        ? { factGroup: { unitId: request.unitId, groupIndex: request.groupIndex } }
-        : {}),
+      // The reviewer's own finding may name no paragraph (-1): it is still a printed
+      // fact's slide, and a unit that already has slides must not refuse it (review M1).
+      factGroup: { unitId: request.unitId, groupIndex: request.groupIndex ?? -1 },
     },
     { pool, actor: { actorRef: request.actorRef, sessionRef: null } },
   );

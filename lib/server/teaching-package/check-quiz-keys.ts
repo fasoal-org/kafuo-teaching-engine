@@ -130,22 +130,25 @@ function factRank(fact: BookFact): number {
 
 /**
  * g5.v12 (F-W4): the printed facts of `units` as references, for the units no keyed item
- * tests (`testedByKeyed`), in book order: at most {@link FACT_REFERENCES_PER_UNIT} a unit,
- * the kinds a learner is best asked first -- a number with its unit, then a name, an
- * instrument, a list member, … -- one fact of a kind. Never a fact the book does not print
- * (F-4): the key is the book's own words.
+ * tests (`testedByKeyed`), in book order. Every such unit gets its most askable fact first;
+ * a second one (another kind: a name beside a number) only where `secondRoom` allows -- the
+ * room a quiz's planned question count has beyond one question a unit (review H1). The kinds
+ * a learner is best asked first: a number with its unit, then a name, an instrument, a list
+ * member, … one fact of a kind. Never a fact the book does not print (F-4): the key is the
+ * book's own words.
  */
 export function factQuizReferences(
   units: readonly FactUnit[],
   testedByKeyed: ReadonlySet<string>,
+  secondRoom = Number.POSITIVE_INFINITY,
 ): CheckQuizReference[] {
-  const references: CheckQuizReference[] = [];
-  for (const { unit, facts } of units) {
+  /** Each unit's keyable facts, best first; `undefined` for a unit a keyed item tests. */
+  const perUnit = units.map(({ unit, facts }) => {
     const unitId = String(unit.contentUnitId);
-    if (testedByKeyed.has(unitId)) continue;
+    if (testedByKeyed.has(unitId)) return undefined;
     const seen = new Set<string>();
     const kinds = new Set<number>();
-    const chosen = facts
+    const chosen: Array<{ unitId: string; fact: BookFact; key: string }> = facts
       .filter((fact) => fact.examinable)
       .map((fact) => ({ fact, key: factKey(fact) }))
       .filter(({ key }) => key.length >= 2 && key.length <= FACT_OPTION_MAX_CHARS)
@@ -157,22 +160,49 @@ export function factQuizReferences(
         kinds.add(factRank(fact));
         return true;
       })
-      .slice(0, FACT_REFERENCES_PER_UNIT);
-    for (const { fact, key } of chosen) {
-      references.push({
-        tag: `FACT_${references.length + 1}`,
-        item: {
-          contentUnitId: unitId,
-          display: 'printed fact',
-          number: null,
-          answer: { type: 'text', value: key },
-        },
-        question: null,
-        fact: { unitId, kind: fact.kind, text: key },
-      });
-    }
-  }
-  return references;
+      .slice(0, FACT_REFERENCES_PER_UNIT)
+      .map(({ fact, key }) => ({ unitId, fact, key }));
+    return chosen;
+  });
+  const needing = perUnit.filter(
+    (chosen): chosen is NonNullable<typeof chosen> => chosen !== undefined,
+  );
+  // A unit's first fact is always a reference; its second only where every second fits
+  // (then each unit's two stay together), or as many as the room holds, in book order.
+  const seconds = needing.map((chosen) => chosen[1]).filter((second) => second !== undefined);
+  const room = Number.isFinite(secondRoom)
+    ? Math.max(0, Math.floor(secondRoom))
+    : Number.POSITIVE_INFINITY;
+  const ordered =
+    seconds.length <= room
+      ? needing.flatMap((chosen) => chosen.slice(0, 2))
+      : [...needing.map((chosen) => chosen[0]!), ...seconds.slice(0, room)];
+  return ordered.map(({ unitId, fact, key }, index) => ({
+    tag: `FACT_${index + 1}`,
+    item: {
+      contentUnitId: unitId,
+      display: 'printed fact',
+      number: null,
+      answer: { type: 'text', value: key },
+    },
+    question: null,
+    fact: { unitId, kind: fact.kind, text: key },
+  }));
+}
+
+/**
+ * The questions a keyed check quiz asks: one a reference. Never more than the plan said --
+ * unless printed facts are references: then every reference has its question, whatever the
+ * plan said, or a unit of the lesson part could never be tested (review H1).
+ */
+export function keyedQuestionCount(
+  planned: number | undefined,
+  references: readonly CheckQuizReference[],
+): number {
+  if (planned === undefined) return references.length;
+  return references.some((reference) => reference.fact !== undefined)
+    ? Math.max(planned, references.length)
+    : Math.min(planned, references.length);
 }
 
 /** A check quiz the question bank imports: a quiz at the check stage, never an attempt. */
@@ -192,13 +222,17 @@ export function isBankedCheckQuiz(
  *
  * g5.v12 (fact coverage F-W4): with `factUnits` -- the printed facts of the quiz's lesson
  * part -- every unit no keyed item tests adds its facts as references, so the quiz tests
- * each of its units. Absent on every other model, and wherever the facts are not read.
+ * each of its units. `plannedCount` (the quiz's planned question count) leaves room for a
+ * second fact of a unit only beyond one question a unit; the quiz itself asks one question
+ * a reference ({@link keyedQuestionCount}). Absent on every other model, and wherever the
+ * facts are not read.
  */
 export function checkQuizReferences(
   outline: Pick<SceneOutline, 'sourceContentUnitIds'>,
   guide: Pick<ResolvedTeacherGuide, 'keyed'> | null | undefined,
   unitTexts?: ReadonlyMap<string, string>,
   factUnits?: readonly FactUnit[],
+  plannedCount?: number,
 ): CheckQuizReference[] {
   const cited = new Set((outline.sourceContentUnitIds ?? []).map(String));
   const keyed: CheckQuizReference[] = guide
@@ -214,13 +248,14 @@ export function checkQuizReferences(
         })
     : [];
   if (!factUnits) return keyed;
-  return [
-    ...keyed,
-    ...factQuizReferences(
-      factUnits,
-      new Set(keyed.map((reference) => String(reference.item.contentUnitId))),
-    ),
-  ];
+  const testedByKeyed = new Set(keyed.map((reference) => String(reference.item.contentUnitId)));
+  // The room beyond one question for each unit that needs a fact reference.
+  const needing = factUnits.filter(
+    ({ unit }) => !testedByKeyed.has(String(unit.contentUnitId)),
+  ).length;
+  const secondRoom =
+    plannedCount === undefined ? Number.POSITIVE_INFINITY : plannedCount - keyed.length - needing;
+  return [...keyed, ...factQuizReferences(factUnits, testedByKeyed, secondRoom)];
 }
 
 function describeReference(reference: CheckQuizReference): string {
@@ -295,8 +330,9 @@ export function quizUnitsNotTested(
 /** What the re-check reads of a written question: its stem, its explanation, its options' labels. */
 export interface WrittenQuestionText {
   question?: string | null;
-  analysis?: string | null;
-  options?: ReadonlyArray<{ label?: string | null }> | null;
+  /** The correct options' values: only their labels are read (never a distractor's). */
+  answer?: readonly (string | number)[] | null;
+  options?: ReadonlyArray<{ label?: string | null; value?: string | number | null }> | null;
 }
 
 /**
@@ -309,13 +345,15 @@ export function quizUnitsNotTestedOf(
   units: readonly FactUnit[],
   testedByKeyed: ReadonlySet<string>,
 ): string[] {
-  const shown = (questions ?? []).map((question) =>
-    [
-      question.question ?? '',
-      question.analysis ?? '',
-      ...(question.options ?? []).map((option) => option.label ?? ''),
-    ].join('\n'),
-  );
+  const shown = (questions ?? []).map((question) => {
+    // The stem and the correct options' labels: a distractor naming a fact tests nothing
+    // (review L2). With no key read, every option is read.
+    const key = new Set((question.answer ?? []).map(String));
+    const correct = (question.options ?? []).filter(
+      (option) => key.size === 0 || key.has(String(option.value)),
+    );
+    return [question.question ?? '', ...correct.map((option) => option.label ?? '')].join('\n');
+  });
   return units
     .filter(
       ({ unit, facts }) =>

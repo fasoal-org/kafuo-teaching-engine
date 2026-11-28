@@ -4352,10 +4352,12 @@ describe('teaching package generation runner — Kafuo Layer B', () => {
       };
     }
 
+    /** `marked` (review M4): the attempt already had its fact repair round. */
     async function startBook(
       context: ReturnType<typeof bookContext>,
       pages: unknown[] = [],
       units: typeof UNITS = UNITS,
+      marked = false,
     ) {
       mocks.acquireNormalizedContentResource.mockResolvedValue({
         text: units
@@ -4385,6 +4387,16 @@ describe('teaching package generation runner — Kafuo Layer B', () => {
         bookStructure: context.bookStructure,
         contentResource: { id: 'cs-1', mimeType: 'application/pdf' },
       });
+      if (marked) {
+        await (
+          qp() as unknown as { query: (sql: string, params?: unknown[]) => Promise<unknown> }
+        ).query(
+          `UPDATE teaching_package_generation_attempts
+              SET input_snapshot = input_snapshot || '{"factRepairDone": true}'::jsonb
+            WHERE id = $1`,
+          [started.attempt.id],
+        );
+      }
       await runner.runGenerationAttempt(started.attempt.id, started.execution, context);
       return started.attempt.id;
     }
@@ -4405,13 +4417,18 @@ describe('teaching package generation runner — Kafuo Layer B', () => {
       const requirement = seen.requirement!;
       // Kind-less units are listed in their book place… (u2 and u5 print two paragraphs: the
       // planner is told how many, one teaching slide per paragraph group)
-      expect(requirement).toContain('units u1, u2 (2 paragraphs), u3');
-      expect(requirement).toContain('units u4, u5 (2 paragraphs), u6');
+      // Review L8: only a concept unit's paragraphs are counted. The only multi-line units
+      // here are the checks u2 and u5, whose question lines are no paragraphs a slide is
+      // planned for, so no part prints a count.
+      expect(requirement).toContain('units u1, u2, u3');
+      expect(requirement).toContain('units u4, u5, u6');
+      expect(requirement).not.toContain('paragraphs)');
       // …the untyped practice unit the runner typed as an exercise is not.
       expect(requirement).not.toMatch(/units [^\n]*\bu8\b/);
       expect(requirement).toContain('ONE SLIDE PER PARAGRAPH GROUP');
       // The count is on the unit's own marker too, never on a one-paragraph unit's.
-      expect(seen.pdfText).toMatch(/\[\[CONTENT_UNIT id=u2 [^\]]* part=1 paragraphs=2\]\]/u);
+      // Review L8: a check unit's question lines are no paragraphs: its marker names none.
+      expect(seen.pdfText).toMatch(/\[\[CONTENT_UNIT id=u2 [^\]]* part=1\]\]/u);
       expect(seen.pdfText).toMatch(/\[\[CONTENT_UNIT id=u1 [^\]]* part=1\]\]/u);
       expect(requirement).toContain('ONE CHECK PER SLIDE');
       expect(requirement).toContain('never checks of two parts');
@@ -4668,6 +4685,68 @@ describe('teaching package generation runner — Kafuo Layer B', () => {
       expect(
         seen.final!.filter((outline) => !outline.id.includes('missing_fact_group')).length,
       ).toBeGreaterThan(0);
+    });
+
+    /** Lesson 309's unit 5693 on u1, as the fact tests read it. */
+    const unitsWith5693 = () => {
+      const lesson309 = JSON.parse(
+        readFileSync(
+          path.join(__dirname, '..', 'fixtures', 'fact-coverage', 'lesson-309-book.json'),
+          'utf8',
+        ),
+      ) as { texts: Record<string, string> };
+      return UNITS.map((unit) =>
+        unit.id === 'u1' ? { ...unit, normalizedText: lesson309.texts['5693']! } : unit,
+      );
+    };
+    /** A planner that teaches what it was asked to for a paragraph's facts. */
+    const namedFacts = (user: string): string[] | undefined =>
+      user.includes('Its key points must name these printed facts')
+        ? [...user.matchAll(/«([^»]+)»/gu)].map((match) => match[1]!)
+        : undefined;
+
+    it('review M4: the fact repair round runs once an attempt; an attempt already repaired is never repaired again, and what is missing is recorded', async () => {
+      // An attempt whose round ran: its plan is a person's edit now.
+      const marked: Seen = {};
+      mockBookRun({ first: planWithGaps, keyPointsFor: namedFacts }, marked);
+      const attemptId = await startBook(bookContext('g5.v12'), [], unitsWith5693(), true);
+      expect((await readAttemptByIdFor(attemptId)).status).toBe('succeeded');
+      const snapshot = await snapshotOf(attemptId);
+      expect(snapshot.factRepairDone).toBe(true);
+      expect(snapshot.factCoverage).toMatchObject({ checked: 16, amended: 0, inserted: 0 });
+      expect((snapshot.factCoverage as { missing: unknown[] }).missing.length).toBeGreaterThan(0);
+      // No sentence added, no slide inserted: the plan is the person's.
+      expect(marked.final!.some((outline) => outline.id.includes('missing_fact_group'))).toBe(
+        false,
+      );
+      expect(marked.final!.find((outline) => outline.id === 'c1')!.keyPoints).toEqual([]);
+      // A fresh attempt: the round runs, and the attempt is marked.
+      const fresh: Seen = {};
+      mockBookRun({ first: planWithGaps, keyPointsFor: namedFacts }, fresh);
+      const freshAttempt = await startBook(bookContext('g5.v12'), [], unitsWith5693());
+      expect((await snapshotOf(freshAttempt)).factRepairDone).toBe(true);
+      expect((await snapshotOf(freshAttempt)).factCoverage).toMatchObject({ inserted: 7 });
+    });
+
+    it('review L8: only a concept unit’s paragraphs are counted for the planner', async () => {
+      const base = unitsWith5693();
+      // u2 is the check (try-it) unit: three question lines are no three paragraphs a
+      // slide is planned for.
+      const units = base.map((unit) =>
+        unit.id === 'u2'
+          ? {
+              ...unit,
+              normalizedText: '(١) السؤال الأول\n(٢) السؤال الثاني\n(٣) السؤال الثالث',
+            }
+          : unit,
+      );
+      const seen: Seen = {};
+      mockBookRun({ first: planWithGaps, keyPointsFor: namedFacts }, seen);
+      await startBook(bookContext('g5.v12'), [], units);
+      const pdf = seen.pdfText ?? '';
+      // The concept unit's marker names its seven paragraph groups; the check's names none.
+      expect(pdf).toMatch(/id=u1[^\n]*paragraphs=7/);
+      expect(pdf).not.toMatch(/id=u2[^\n]*paragraphs=/);
     });
 
     it('F-W4 (fact coverage): g5.v12 gives a check quiz its lesson part’s printed facts as references; g5.v11 keys no quiz', async () => {

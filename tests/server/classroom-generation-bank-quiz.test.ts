@@ -442,6 +442,52 @@ describe('generateClassroom — g5.v12 check quiz keys (QZ-2, Q-AK)', () => {
     expect(untestedOf(result)).toEqual(['u3']);
   });
 
+  it('review H1: a check quiz asks one question a reference, never fewer than the references', async () => {
+    // The plan said ONE question; the quiz has three references (a book item, two units' facts).
+    mocks.generateSceneOutlinesFromRequirements.mockResolvedValue({
+      success: true,
+      data: {
+        languageDirective: 'English.',
+        outlines: outlines.map((outline) =>
+          outline.id === 'w6o2'
+            ? { ...outline, quizConfig: { ...outline.quizConfig, questionCount: 1 } }
+            : outline,
+        ),
+      },
+    });
+    const FACT2 = {
+      ...FACT,
+      tag: 'FACT_2',
+      item: {
+        ...FACT.item,
+        contentUnitId: 'u4',
+        answer: { type: 'text' as const, value: 'Davis' },
+      },
+      fact: { unitId: 'u4', kind: 'name', text: 'Davis' },
+    };
+    const routed = scripted([
+      [
+        onItem,
+        onFact,
+        {
+          ...onFact,
+          id: 'q3',
+          reference: 'FACT_2',
+          options: [option('A', 'Davis'), option('B', 'Dobson')],
+          answer: ['A'],
+        },
+      ],
+    ]);
+
+    const result = await run({ ...baseInput, checkQuizKeys: gated([REFERENCE, FACT, FACT2]) });
+
+    // One call: every reference has its question, so no unit is left untested.
+    expect(routed.quizCalls()).toBe(1);
+    expect(routed.users[0]).toContain('Question Count: 3');
+    expect(quizOf(result)).toHaveLength(3);
+    expect(untestedOf(result)).toBeUndefined();
+  });
+
   it('F-W4: every unit tested in the first answer — one call, no record', async () => {
     const routed = scripted([
       [

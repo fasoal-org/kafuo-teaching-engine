@@ -14,6 +14,7 @@ import {
   checkQuizReferences,
   FACT_REFERENCES_PER_UNIT,
   isBankedCheckQuiz,
+  keyedQuestionCount,
   keyCorrection,
   QUIZ_UNIT_NOT_TESTED,
   quizUnitsNotTested,
@@ -494,31 +495,102 @@ describe('F-W4: a printed fact as a reference (lesson 309, part 2)', () => {
     expect(keyCorrection([], references)).not.toContain('No question tests');
   });
 
-  it('on a written quiz, whose questions carry no tag: a unit is untested when no question names a fact of it', () => {
+  it('on a written quiz, whose questions carry no tag: a unit is untested when no stem or correct option names a fact of it', () => {
     const questions = [
       {
         question: 'من العالم الذي بدأ قياس غاز الأوزون في الغلاف الجوي؟',
-        options: [{ label: 'دوبسون' }, { label: 'ديفي' }],
+        answer: ['A'],
+        options: [
+          { label: 'دوبسون', value: 'A' },
+          { label: 'ديفي', value: 'B' },
+        ],
       },
-      { question: 'سؤال آخر', options: [{ label: 'شيء آخر' }] },
+      {
+        question: 'سؤال آخر',
+        answer: ['B'],
+        options: [
+          { label: 'x', value: 'A' },
+          { label: 'y', value: 'B' },
+        ],
+      },
     ];
     expect(quizUnitsNotTestedOf(questions, part2(), new Set())).toEqual(['5691']);
-    // An explanation names the fact: tested. A unit a keyed item tests: never untested here.
+    // «90%» as a distractor tests nothing: a stem or a correct option names the fact.
     expect(
       quizUnitsNotTestedOf(
         [
           ...questions,
           {
             question: 'كم نسبة الأوزون في الستراتوسفير؟',
-            options: [{ label: 'x' }],
-            analysis: '90%',
+            answer: ['B'],
+            options: [
+              { label: '90%', value: 'A' },
+              { label: '10%', value: 'B' },
+            ],
+          },
+        ],
+        part2(),
+        new Set(),
+      ),
+    ).toEqual(['5691']);
+    expect(
+      quizUnitsNotTestedOf(
+        [
+          ...questions,
+          {
+            question: 'كم نسبة الأوزون في الستراتوسفير؟',
+            answer: ['A'],
+            options: [
+              { label: '90%', value: 'A' },
+              { label: '10%', value: 'B' },
+            ],
           },
         ],
         part2(),
         new Set(),
       ),
     ).toEqual([]);
+    // A unit a keyed item tests: never untested here.
     expect(quizUnitsNotTestedOf([], part2(), new Set(['5691', '5693']))).toEqual([]);
     expect(quizUnitsNotTestedOf(questions, part2(), new Set(['5691']))).toEqual([]);
+  });
+
+  it('review H1: a quiz asks one question a reference, and never fewer than its references', () => {
+    const references = checkQuizReferences(PART2, null, texts, part2());
+    // The plan said two questions; four references (two units' facts) each have their
+    // question, or a unit of the part could never be tested.
+    expect(keyedQuestionCount(2, references)).toBe(4);
+    // Keyed items only, as before: never more than planned, one a reference at most.
+    const keyed = checkQuizReferences(checkQuiz(['u2', 'u5', 'u9']), GUIDE);
+    expect(keyedQuestionCount(2, keyed)).toBe(2);
+    expect(keyedQuestionCount(undefined, keyed)).toBe(3);
+    // The planned count's room decides a second fact: none beyond one a unit.
+    expect(
+      checkQuizReferences(PART2, null, texts, part2(), 2).map((reference) => [
+        reference.tag,
+        reference.fact?.text,
+      ]),
+    ).toEqual([
+      ['FACT_1', '90%'],
+      ['FACT_2', '300 دوبسون (DU)'],
+    ]);
+    // One room: the first unit's second fact, in book order.
+    expect(checkQuizReferences(PART2, null, texts, part2(), 3).map((r) => r.fact?.text)).toEqual([
+      '90%',
+      '300 دوبسون (DU)',
+      'المخلوقات الحية',
+    ]);
+    // Room for all, or no planned count: each unit's two stay together.
+    expect(checkQuizReferences(PART2, null, texts, part2(), 4).map((r) => r.fact?.text)).toEqual([
+      '90%',
+      'المخلوقات الحية',
+      '300 دوبسون (DU)',
+      'دوبسون',
+    ]);
+    // A keyed item counts: the one question the plan has room for beyond it is 5693's first.
+    const guide = { keyed: [item('5691', '3', { type: 'number', value: 50, unit: 'km' })] };
+    expect(
+      checkQuizReferences(PART2, guide, texts, part2(), 2).map((reference) => reference.tag),
+    ).toEqual(['ITEM_1', 'FACT_1']);
   });
 });

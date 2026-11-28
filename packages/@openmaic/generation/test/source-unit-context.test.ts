@@ -203,7 +203,7 @@ describe('scene prompts', () => {
     const store: { user?: string } = {};
     await generateSceneContent(quiz(), capture(store, QUIZ_RESPONSE), {
       sourceUnits: WITH_CHECK,
-      bookGroundedQuestions: questions,
+      bookGroundedQuestions: { ...questions, printedFacts: true },
     });
     expect(store.user).toContain(
       'Every Test Point names a printed fact from the cited text. The answer key is that fact as the book prints it.',
@@ -213,6 +213,15 @@ describe('scene prompts', () => {
       /never invent a value, an example or a fact\.\nEvery Test Point names a printed fact from the cited text\. The answer key is that fact as the book prints it\.\n\n## Language Directive/u,
     );
     expect(store.user).not.toContain('{{');
+    // Only a keyed check quiz is told so (the caller's option): the book's text alone, for
+    // an attempt quiz, leaves the prompt as it was.
+    const attempt: { user?: string } = {};
+    await generateSceneContent(quiz(), capture(attempt, QUIZ_RESPONSE), {
+      sourceUnits: WITH_CHECK,
+      bookGroundedQuestions: questions,
+    });
+    expect(attempt.user).toContain('## Approved textbook source these questions test');
+    expect(attempt.user).not.toContain('Every Test Point names a printed fact');
   });
 
   it('QZ-6: a try-it slide sets only its check unit’s own text, never the worked example', async () => {

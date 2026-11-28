@@ -26,7 +26,7 @@ import type { AICallFn, OutlineDiagnostic } from '@openmaic/generation';
 
 import { createLogger } from '@/lib/logger';
 
-import { teaches, type BookCoverageGap } from '@/lib/server/teaching-package/book-coverage';
+import type { BookCoverageGap } from '@/lib/server/teaching-package/book-coverage';
 import {
   repairBookCoverageGaps,
   type BookCoverageRepairContext,
@@ -56,6 +56,13 @@ export interface FactCoverageRecord {
 
 /** The most book sentences one slide gains in a round. */
 export const FACT_AMEND_MAX_POINTS = 3;
+
+/**
+ * The most paragraph groups one round hands to the insert planner, in book order. A
+ * planner that ignored the one-slide-a-group rule leaves many; the rest stay missing on the
+ * record and the reviewer inserts them, a few a press.
+ */
+export const FACT_GROUPS_MAX_PER_ROUND = 8;
 
 export interface FactRepairResult {
   outlines: SceneOutline[];
@@ -90,6 +97,7 @@ export async function repairFactGaps(
   unitTexts: ReadonlyMap<string, string>,
 ): Promise<FactRepairResult> {
   const current: SceneOutline[] = [...outlines];
+  const written = factSlidesOfOutlines(current);
   let amended = 0;
   const byUnit = new Map<string, FactGap[]>();
   for (const gap of gaps) {
@@ -102,15 +110,18 @@ export async function repairFactGaps(
     const unit = context.book.units.find((candidate) => String(candidate.contentUnitId) === unitId);
     const text = unitTexts.get(unitId);
     if (!unit || text === undefined) continue;
-    // The slides that teach this unit, and which paragraph group of it each one teaches.
-    const citing = current.flatMap((outline, index) =>
-      teaches(outline) && (outline.sourceContentUnitIds ?? []).some((id) => String(id) === unitId)
-        ? [{ outline, index }]
-        : [],
-    );
+    // The slides that TEACH this unit (never an orientation, a summary or a check: the
+    // same rule the gap check and the review read), and which paragraph group each one teaches.
+    const citing = current.flatMap((outline, index) => {
+      const slide = written[index]!;
+      return slide.teaches &&
+        (outline.sourceContentUnitIds ?? []).some((id) => String(id) === unitId)
+        ? [{ outline, index, slide }]
+        : [];
+    });
     const owners = groupSlidesOf(
       text,
-      citing.map(({ outline }) => factSlidesOfOutlines([outline])[0]!),
+      citing.map(({ slide }) => slide),
     );
     const additions = new Map<number, string[]>();
     const orphans = new Map<number, FactGap[]>();
@@ -143,7 +154,7 @@ export async function repairFactGaps(
     for (let index = current.length - 1; index >= 0; index -= 1) {
       const outline = current[index]!;
       if (
-        teaches(outline) &&
+        written[index]!.teaches &&
         (outline.sourceContentUnitIds ?? []).some((id) => String(id) === unitId)
       ) {
         anchorIndex = index;
@@ -168,20 +179,23 @@ export async function repairFactGaps(
   if (amended === 0 && toPlan.length === 0) {
     return { outlines: current, blocking: [], amended, inserted: 0, toPlan: 0 };
   }
+  // A round plans at most {@link FACT_GROUPS_MAX_PER_ROUND} groups, in book order; the rest
+  // stay missing on the record, for the reviewer (review M8).
+  const planned = toPlan.slice(0, FACT_GROUPS_MAX_PER_ROUND);
   // The existing insert path: each group's slide is planned after its anchor, last anchor
   // first, and the plan is diagnosed again.
   const repaired =
-    toPlan.length > 0
-      ? await repairBookCoverageGaps(current, [], aiCall, context, { factGaps: toPlan })
+    planned.length > 0
+      ? await repairBookCoverageGaps(current, [], aiCall, context, { factGaps: planned })
       : null;
   log.info(
-    `fact coverage repair: ${amended} book sentence(s) added to slide(s) that teach their paragraph, ${toPlan.length} paragraph group(s) with no slide handed to the insert planner, ${repaired?.inserted ?? 0} slide(s) inserted`,
+    `fact coverage repair: ${amended} book sentence(s) added to slide(s) that teach their paragraph, ${planned.length} paragraph group(s) with no slide handed to the insert planner (${toPlan.length - planned.length} left for the reviewer), ${repaired?.inserted ?? 0} slide(s) inserted`,
   );
   return {
     outlines: repaired?.outlines ?? current,
     blocking: repaired?.blocking ?? [],
     amended,
     inserted: repaired?.inserted ?? 0,
-    toPlan: toPlan.length,
+    toPlan: planned.length,
   };
 }

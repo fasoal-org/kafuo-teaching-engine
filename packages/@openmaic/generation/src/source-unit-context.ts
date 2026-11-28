@@ -69,6 +69,12 @@ export function buildSceneSourceContext(
 export interface BookGroundedQuestions {
   /** The book's check (try-it) units: the only text a try-it slide is given. */
   checkUnitIds: readonly string[];
+  /**
+   * Fact coverage (g5.v12, 28 Nov 2026): the quiz's Test Points name printed facts and its
+   * keys are those facts as printed. Set for a keyed check quiz only, never for an attempt
+   * quiz (whose keys the guide checks). Absent → the prompt is unchanged.
+   */
+  printedFacts?: true;
 }
 
 /**

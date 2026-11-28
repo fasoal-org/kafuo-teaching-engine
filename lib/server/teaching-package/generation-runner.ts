@@ -998,14 +998,33 @@ async function runKafuoAttempt(
   // g5.v12 (fact coverage): how many paragraph groups each retained unit prints. The
   // planner is asked for one teaching slide per group, so it is told the count: beside the
   // unit in the parts list, and on the unit's own marker.
+  // Only a concept unit's: a check's question lines are no paragraphs a slide is planned
+  // for (review L8).
+  const conceptUnitIds = new Set(
+    (kafuo.bookStructure?.units ?? [])
+      .filter((unit) => unit.element === 'key_concept' || unit.element === null)
+      .map((unit) => String(unit.contentUnitId)),
+  );
   const unitParagraphs =
     bookPartMap && normalizedSource
       ? new Map(
           retainableContentUnits({
             contentUnits: normalizedSource.manifest.contentUnits,
-          }).map((unit) => [String(unit.unitId), paragraphCountOf(unit.normalizedText)]),
+          })
+            .filter((unit) => conceptUnitIds.has(String(unit.unitId)))
+            .map((unit) => [String(unit.unitId), paragraphCountOf(unit.normalizedText)]),
         )
       : null;
+  // g5.v12 (review M4): the fact repair round runs ONCE an attempt. When it ran and its
+  // plan was kept, the attempt is marked; a corrected-plan resume (a person edited the
+  // plan) never runs it again over their edit -- what is still missing is recorded.
+  const factsRepaired =
+    (attemptRow?.inputSnapshot as { factRepairDone?: unknown } | undefined)?.factRepairDone ===
+    true;
+  const markFactRepairRound = () =>
+    patchSnapshot(pool, attemptId, (snapshot) => ({ ...snapshot, factRepairDone: true })).catch(
+      () => {},
+    );
   // g5.v12: the parts in book order, from the typed book — the same map the gates and
   // the placement read — right after the book rules and before the exercises block.
   const lessonParts = bookPartMap
@@ -1139,8 +1158,10 @@ async function runKafuoAttempt(
                     outline,
                     guideAnswers,
                     checkQuizUnitTexts(),
-                    // g5.v12 (fact coverage F-W4): the printed facts of its lesson part.
+                    // g5.v12 (fact coverage F-W4): the printed facts of its lesson part,
+                    // within the room its planned question count has.
                     checkQuizFactUnitsOf(outline),
+                    outline.quizConfig?.questionCount,
                   )
                 : null,
           },
@@ -1782,6 +1803,24 @@ async function runKafuoAttempt(
                         };
                         return null;
                       }
+                      if (factsRepaired) {
+                        // Review M4: the round already ran for this attempt. Nothing is
+                        // repaired a second time over a person's edit; what is still
+                        // missing is recorded for the reviewer.
+                        factCoverage = {
+                          checked,
+                          taught: checked - gaps.length,
+                          missing: gaps.map((gap) => ({
+                            unitId: gap.unitId,
+                            groupIndex: gap.groupIndex,
+                            kind: gap.fact.kind,
+                            fact: gap.fact.text,
+                          })),
+                          amended: 0,
+                          inserted: 0,
+                        };
+                        return null;
+                      }
                       const repaired = await repairFactGaps(
                         plan,
                         gaps,
@@ -1812,6 +1851,8 @@ async function runKafuoAttempt(
                         );
                       }
                       if (!kept) return null;
+                      // Review M4: the round ran and its plan was kept -- once an attempt.
+                      await markFactRepairRound();
                       // §3b (P1): each sentence it added and each slide it inserted is recorded.
                       await recordPlanFixes(bookRepairFixes(plan, repaired.outlines));
                       // An inserted slide is placed in book order like any other; on any
@@ -2316,10 +2357,9 @@ async function runKafuoAttempt(
           // Listed, but with no text a slide could teach (H1): named, not required.
           ...(listedUnitsWithoutText.length > 0 ? { listedUnitsWithoutText } : {}),
           // g5.v12 (fact coverage): the printed facts the plan's own repair left — a
-          // record for the reviewer, never a gate. A resumed run (scenes phase) keeps
-          // what the run that planned recorded.
-          factCoverage:
-            resumeScenes && snapshot.factCoverage ? snapshot.factCoverage : factCoverage,
+          // record for the reviewer, never a gate. Any resumed run keeps what the run
+          // that planned recorded.
+          factCoverage: resume && snapshot.factCoverage ? snapshot.factCoverage : factCoverage,
           slideNumberFindings: numberFindings,
           // QZ-2 (decision A-32): the check quizzes dropped for a key code could not
           // verify — a non-blocking record, so the count is visible.

@@ -25,6 +25,7 @@ import {
   factGapsInPlan,
   factGapsInScenes,
   factIsTaught,
+  factNamedIn,
   factSlidesOfOutlines,
   factSlidesOfScenes,
   factUnitsOf,
@@ -567,5 +568,41 @@ describe('which slide a paragraph group belongs to (for a repair)', () => {
     // A group no slide is about has none: it needs a slide of its own.
     expect(owners[1]).toBeUndefined();
     expect(owners[5]).toBeUndefined();
+  });
+});
+
+describe('review L1 and L9: whole words, and one slide', () => {
+  it('a free text names a fact by its whole words, never by a word that contains it', () => {
+    // «الكيمياء» does not name «الكريمات»; «العالم دوبسون» names «دوبسون».
+    expect(factNamedIn({ text: 'الكريمات', aliases: [] }, 'الكيمياء')).toBe(false);
+    expect(factNamedIn({ text: 'الكريمات', aliases: [] }, 'صناعة الكريمات التي')).toBe(true);
+    expect(factNamedIn({ text: 'دوبسون', aliases: [] }, 'بدأ العالم دوبسون قياس الأوزون')).toBe(
+      true,
+    );
+    expect(factNamedIn({ text: '300 دوبسون (DU)', aliases: [] }, '300 دوبسون DU')).toBe(true);
+    // A definition is named by its term, and a two-word fact needs both words in order.
+    expect(factNamedIn({ text: 'المادة: كل شيء له كتلة', aliases: [] }, 'المادة الصلبة')).toBe(
+      false,
+    );
+    expect(factNamedIn({ text: 'أقمار اصطناعية', aliases: [] }, 'الأقمار الاصطناعية')).toBe(false);
+    expect(factNamedIn({ text: 'أقمار اصطناعية', aliases: [] }, 'بالأقمار اصطناعيةً')).toBe(false);
+    expect(factNamedIn({ text: 'أقمار اصطناعية', aliases: [] }, 'أقمار اصطناعية')).toBe(true);
+  });
+
+  it('a phrase is taught by ONE slide, never by the last words of one and the first of the next', () => {
+    const fact: BookFact = {
+      kind: 'list',
+      text: 'أقمار اصطناعية',
+      aliases: [],
+      key: 'phrase:x',
+      groupIndex: 0,
+      sentence: 'عن طريق الأقمار الاصطناعية',
+      examinable: true,
+      match: { type: 'phrase', tokens: ['اقمار', 'اصطناعيه'] },
+    };
+    expect(factIsTaught(fact, ['عن طريق أقمار اصطناعية'])).toBe(true);
+    // Split across two slides: taught by neither.
+    expect(factIsTaught(fact, ['قياس الأوزون بأقمار', 'اصطناعية في الفضاء'])).toBe(false);
+    expect(factIsTaught(fact, ['قياس الأوزون بأقمار'])).toBe(false);
   });
 });

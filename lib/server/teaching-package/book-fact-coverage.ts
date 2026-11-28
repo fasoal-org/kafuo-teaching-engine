@@ -1995,12 +1995,17 @@ const range = (value: string, to?: string): string =>
 const NOT_A_NUMBER_PART = '(?<![\\d.])';
 
 /** A part's teaching slides, folded: the one place a fact may appear in. */
+/** Between two slides' words in a `FactHaystack`: matches no word of any fact. */
+const SLIDE_BOUNDARY = '\u0000';
+
 export class FactHaystack {
   private readonly text: string;
   private readonly tokens: string[];
 
   constructor(slideTexts: readonly string[]) {
-    this.text = slideTexts.map((text) => fold(text)).join('\n');
+    // A marker no word equals sits between two slides: a phrase is taught by ONE slide,
+    // never by the last words of one and the first of the next (review L9).
+    this.text = slideTexts.map((text) => fold(text)).join(`\n${SLIDE_BOUNDARY}\n`);
     this.tokens = this.text.split(/\s+/).filter((token) => token !== '');
   }
 
@@ -2108,17 +2113,17 @@ export function factIsTaught(fact: BookFact, slideTexts: readonly string[]): boo
   return new FactHaystack(slideTexts).taught(fact);
 }
 
-/**
- * Whether a free text names a fact as the book prints it: the fact itself, one of its
- * other printed forms, or the term of a definition long enough to be a name. The
- * reviewer's own S8 is read with it, so a fact the server already states is reported once.
- */
 export function factNamedIn(fact: Pick<BookFact, 'text' | 'aliases'>, text: string): boolean {
-  const hay = fold(text);
+  const hay = fold(text).split(/\s+/);
   const term = (fact.text.split(':')[0] ?? '').trim();
-  return [fact.text, ...(term.length >= 8 ? [term] : []), ...fact.aliases].some(
-    (form) => form.length >= 3 && hay.includes(fold(form)),
-  );
+  return [fact.text, ...(term.length >= 8 ? [term] : []), ...fact.aliases].some((form) => {
+    // Whole words, in order: «الكريمات» is not named by «الكيمياء» (review L1).
+    const need = fold(form)
+      .split(/\s+/)
+      .filter((word) => word !== '');
+    if (need.length === 0 || form.length < 3) return false;
+    return hay.some((_, at) => need.every((word, offset) => hay[at + offset] === word));
+  });
 }
 
 // ── Scope, slides and gaps ────────────────────────────────────────────────────────────────

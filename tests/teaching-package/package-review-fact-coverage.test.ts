@@ -70,6 +70,7 @@ vi.mock('@openmaic/storage/server/reference', async (importOriginal) => ({
 import {
   factGapsInScenes,
   factIsTaught,
+  factNamedIn,
   factUnitsOf,
   factUnitsOfParts,
 } from '@/lib/server/teaching-package/book-fact-coverage';
@@ -87,6 +88,8 @@ import {
 } from '@/lib/server/teaching-package/package-review-facts';
 import {
   createPackageReviewFixLoop,
+  FACT_INSERTS_HELD,
+  FACT_INSERTS_MAX_PER_RUN,
   FACT_SLIDE_INSERTED,
   factInsertAnchor,
   factInsertIdempotencyKey,
@@ -95,6 +98,7 @@ import {
 import {
   reviewSlidesOf,
   sceneToReviewSlide,
+  type ReviewBookUnit,
 } from '@/lib/server/teaching-package/package-review-input';
 import {
   runPackageReview,
@@ -121,6 +125,7 @@ import {
   packageReviewWire,
   type PackageReview,
   type StoredFinding,
+  type StoredFix,
 } from '@/lib/server/teaching-package/package-review-store';
 import { seedRefixFindings } from '@/lib/server/teaching-package/package-review-refix';
 import { TeachingPackageError } from '@/lib/server/teaching-package/errors';
@@ -355,6 +360,23 @@ describe('F-W2, written: the facts no written slide of lesson 309 carries, as S8
     expect(stated.map((finding) => finding.id)).toEqual(stated.map((_, index) => `b${index + 1}`));
   });
 
+  it('review L5: a slide whose plan entry is a cover or a transition is never named the paragraph’s slide', () => {
+    const gaps = factGapsInScenes(SCENES, [], book, texts);
+    // s1 is the uses paragraph's slide, as long as its plan entry is a teaching slide's.
+    expect(
+      bookFactFindingsOf(gaps, SCENES, texts, [{ id: 'o-s1', slideType: 'content' } as never])
+        .filter((finding) => finding.factOf?.unitId === '5688' && finding.factOf.groupIndex === 2)
+        .every((finding) => finding.targetId === 's1'),
+    ).toBe(true);
+    // The same canvas behind a cover's plan entry teaches nothing: no slide is named.
+    const cover = [{ id: 'o-s1', slideType: 'cover' } as never];
+    expect(
+      bookFactFindingsOf(gaps, SCENES, texts, cover)
+        .filter((finding) => finding.factOf?.unitId === '5688' && finding.factOf.groupIndex === 2)
+        .map((finding) => finding.targetId),
+    ).toEqual(['', '', '', '']);
+  });
+
   it('the plan’s record is the reviewer’s hints, less what is stated here', () => {
     const hints = planFactHintsOf(
       {
@@ -445,7 +467,10 @@ const NEUTRAL_QUESTION = {
   options: [{ label: 'الستراتوسفير', value: 'A' }],
   answer: ['A'],
 };
-const QUIZ_OF = (id: string, unitId: string) => ({
+const QUIZ_OF = (
+  id: string,
+  unitId: string,
+): Omit<StoredFinding, 'bookEvidence' | 'whatIsWrong' | 'fixNote'> => ({
   id,
   targetId: 'q2',
   targetTitle: 'اختبر فهمك',
@@ -811,6 +836,16 @@ describe('F-W3: the fix loop on lesson 309', () => {
       /** The slide `s1` as its regeneration leaves it. */
       regenerated?: AppScene;
       recheck?: ReviewerFinding[];
+      /** The review's book (the units the reviewer read). */
+      units?: ReviewBookUnit[];
+      /** The Stage as the run started (default: the lesson's four scenes). */
+      scenes?: AppScene[];
+      /** The claimed review row (default: a first run). */
+      review?: PackageReview;
+      /** Every progress save, in order. */
+      onProgress?: (findings: StoredFinding[], fixes: StoredFix[]) => void;
+      /** A resumed run whose fact check could not be read: no word-for-word re-check. */
+      noFactCheck?: true;
     } = {},
   ) {
     const inserted: AppScene[] = [];
@@ -876,23 +911,32 @@ describe('F-W3: the fix loop on lesson 309', () => {
         const found =
           options.regenerated && regeneratedIds.has(sceneId)
             ? options.regenerated
-            : [...SCENES, ...inserted].find((candidate) => candidate.id === sceneId);
+            : [...(options.scenes ?? SCENES), ...inserted].find(
+                (candidate) => candidate.id === sceneId,
+              );
         return found ? { rev: 1, scene: found } : null;
       },
     });
+    const scenes = options.scenes ?? SCENES;
     const context: FixLoopContext = {
       pool: {} as never,
-      review: CLAIMED,
-      units: [],
-      slides: reviewSlidesOf(SCENES),
-      scenes: SCENES,
+      review: options.review ?? CLAIMED,
+      units: options.units ?? [],
+      slides: reviewSlidesOf(scenes),
+      scenes,
       findings,
       learnerFirst: true,
       heartbeat: async () => true,
       callReviewer: callReviewer as never,
-      recordProgress: async () => {},
+      recordProgress: async (nextFindings, nextFixes) =>
+        options.onProgress?.(
+          nextFindings.map((finding) => ({ ...finding })),
+          nextFixes.map((fix) => ({ ...fix })),
+        ),
       now: () => 5,
-      factGapsOf: (live) => factGapsInScenes(live, [], book, texts),
+      ...(options.noFactCheck
+        ? {}
+        : { factGapsOf: (live) => factGapsInScenes(live, [], book, texts) }),
       factParts: partOf,
     };
     return { run: () => fix(context), insertSlide, regenerate, callReviewer };
@@ -1093,6 +1137,8 @@ describe('F-W3: the fix loop on lesson 309', () => {
   });
 
   it('the reviewer’s own S8 with no slide gets its slide too, from the book it quotes', async () => {
+    // A sentence the book prints in paragraph 3 of unit 5693.
+    const quote = 'قياس كمية غاز الأوزون في الغلاف الجوي';
     const reviewer: StoredFinding = {
       id: 'f1',
       targetId: '',
@@ -1100,26 +1146,290 @@ describe('F-W3: the fix loop on lesson 309', () => {
       targetOrder: null,
       check: 'S8',
       severity: 'high',
-      bookEvidence: {
-        quote: 'بدأ العالم دوبسون قياس كمية غاز الأوزون في الغلاف الجوي',
-        unitId: '5693',
-      },
-      whatIsWrong: 'الدرس لا يذكر العالم دوبسون',
-      fixNote: 'أضف شريحة عن دوبسون',
+      bookEvidence: { quote, unitId: '5693' },
+      whatIsWrong: 'الدرس لا يذكر كيف قاس دوبسون الأوزون',
+      fixNote: 'أضف شريحة عن قياس الأوزون',
       status: 'open',
       teacherReason: null,
     };
-    const { run, insertSlide } = loop([reviewer]);
+    const units = [{ id: '5693', title: null, role: null, text: texts.get('5693')! }];
+    const { run, insertSlide } = loop([reviewer], { units });
     const result = await run();
     const request = insertSlide.mock.calls[0]![0];
-    expect(request).toMatchObject({ unitId: '5693', afterSceneId: 's2' });
-    expect(request.groupIndex).toBeUndefined();
-    expect(request.idempotencyKey).toBe('rvf-review-1-5693-p');
-    expect(request.instruction).toContain(
-      '«بدأ العالم دوبسون قياس كمية غاز الأوزون في الغلاف الجوي»',
-    );
+    expect(request).toMatchObject({ unitId: '5693', groupIndex: 2, afterSceneId: 's2' });
+    expect(request.idempotencyKey).toBe('rvf-review-1-5693-2');
+    expect(request.instruction).toContain(`«${quote}»`);
     expect(request.instruction).toContain(reviewer.fixNote);
     expect(result.findings[0]).toMatchObject({ status: 'fixed', targetId: 'ins-1' });
+    // Without the book in the run, the quote is not called the book's: no paragraph is
+    // named, and the planner reads only what the reviewer found (review L6).
+    const blind = loop([reviewer], { units: [] });
+    await blind.run();
+    const bare = blind.insertSlide.mock.calls[0]![0];
+    expect(bare.groupIndex).toBeUndefined();
+    expect(bare.idempotencyKey).toBe('rvf-review-1-5693-p');
+    expect(bare.instruction).not.toContain(`«${quote}»`);
+    expect(bare.instruction).toContain(reviewer.fixNote);
+  });
+
+  /** The review's book for the loop: lesson 309's units as the reviewer reads them. */
+  const reviewUnits = (): ReviewBookUnit[] =>
+    Object.entries(lesson().texts).map(([id, text]) => ({ id, title: null, role: null, text }));
+
+  it('review M1 and L6: the reviewer’s own S8 with no slide gets its paragraph from its quote; only a quote the unit prints reaches the planner', async () => {
+    const printed = 'قياس كمية غاز الأوزون في الغلاف الجوي';
+    const unprinted = 'اخترع دوبسون جهازًا لقياس الأوزون من الفضاء';
+    expect(factNamedIn({ text: printed, aliases: [] }, texts.get('5693')!)).toBe(true);
+    expect(factNamedIn({ text: unprinted, aliases: [] }, texts.get('5693')!)).toBe(false);
+    const reviewer = (id: string, quote: string): StoredFinding => ({
+      id,
+      targetId: '',
+      targetTitle: '',
+      targetOrder: null,
+      check: 'S8',
+      severity: 'high',
+      bookEvidence: { quote, unitId: '5693' },
+      whatIsWrong: `الدرس لا يذكر الحقيقة رقم ${id}`,
+      fixNote: `أضف شريحة عن الحقيقة رقم ${id}`,
+      status: 'open',
+      teacherReason: null,
+    });
+    const { run, insertSlide } = loop([reviewer('f1', printed), reviewer('f2', unprinted)], {
+      units: reviewUnits(),
+    });
+    await run();
+    expect(insertSlide).toHaveBeenCalledTimes(2);
+    // The printed sentence lies in the unit's third paragraph: the slide is for it, and the
+    // planner is told the sentence as the book prints it.
+    const [quoted, bare] = insertSlide.mock.calls.map(([request]) => request);
+    expect(quoted).toMatchObject({ unitId: '5693', groupIndex: 2 });
+    expect(quoted!.instruction).toContain(`«${printed}»`);
+    // A quote the book does not print is never called the book's (F-4): the planner reads
+    // only what the reviewer found, and is told to take everything from the unit.
+    expect(bare!.groupIndex).toBeUndefined();
+    expect(bare!.instruction).not.toContain(`«${unprinted}»`);
+    expect(bare!.instruction).toContain('what the book prints in content unit 5693.');
+    expect(bare!.instruction).toContain(reviewer('f2', unprinted).whatIsWrong);
+    expect(bare!.instruction).toContain('never invent a fact it does not print');
+    // Two paragraphs, two keys.
+    expect(new Set(insertSlide.mock.calls.map(([request]) => request.idempotencyKey)).size).toBe(2);
+  });
+
+  it('review M2: a successful insertion is saved at once; an insertion this run cannot judge waits for the next press', async () => {
+    const saves: Array<{ findings: StoredFinding[]; fixes: StoredFix[] }> = [];
+    const first = orphans().slice(0, 1);
+    const { run, callReviewer } = loop(first, {
+      onProgress: (f, x) => void saves.push({ findings: f, fixes: x }),
+    });
+    await run();
+    // The first save comes right after the insertion, before its re-check: the finding
+    // already names the new slide and waits only for a re-check of it -- so a run evicted
+    // before that re-check never asks for the insertion a second time.
+    expect(saves[0]!.findings[0]).toMatchObject({
+      id: first[0]!.id,
+      targetId: 'ins-1',
+      recheckOnly: true,
+    });
+    expect(saves[0]!.fixes).toEqual([]);
+    expect(callReviewer).toHaveBeenCalledTimes(1);
+    // A run evicted mid-insertion, an insertion still running, a lost lease: not a refusal.
+    for (const code of [
+      'SCENE_INSERTION_IN_PROGRESS',
+      'INSERTION_LEASE_LOST',
+      'IDEMPOTENCY_KEY_REUSED',
+    ]) {
+      const waiting = loop(first, {
+        insert: () => {
+          throw new TeachingPackageError(code as never, 'not now');
+        },
+      });
+      const result = await waiting.run();
+      expect(result.findings[0]).toMatchObject({ status: 'open', teacherReason: 'NOT_ATTEMPTED' });
+      expect(result.fixes[0]).toMatchObject({ sceneId: '', outcome: 'stopped', code });
+    }
+    // A real refusal stays the teacher's.
+    const refused = loop(first, {
+      insert: () => {
+        throw new TeachingPackageError('INSERTION_POSITION_NOT_ALLOWED', 'no');
+      },
+    });
+    expect((await refused.run()).findings[0]).toMatchObject({
+      teacherReason: 'SLIDE_NOT_INSERTED',
+    });
+  });
+
+  it('review M2: a resumed run finds the slide an earlier run of this review inserted, and only re-checks it', async () => {
+    const dobson = orphans().find((finding) => finding.factOf?.fact === 'دوبسون')!;
+    // The first answer read four slides; a fifth citing 5693 and carrying «دوبسون» is this
+    // review's own insert, whose progress was lost before its re-check.
+    const earlier = makeScene(
+      'ins-earlier',
+      4.5,
+      ['5693'],
+      ['قياس الأوزون', 'بدأ العالم دوبسون قياس كمية غاز الأوزون في الغلاف الجوي'],
+    );
+    const { run, insertSlide, callReviewer } = loop([dobson], {
+      scenes: [COVER, COMFORT, FORMATION, QUIZ, earlier],
+      review: {
+        ...CLAIMED,
+        reviewBaseline: {
+          digest: 'd'.repeat(32),
+          sequence: ['cover', 's1', 's2', 'q1'],
+          slides: {},
+        },
+      },
+    });
+    const result = await run();
+    expect(insertSlide).not.toHaveBeenCalled();
+    expect(callReviewer).toHaveBeenCalledTimes(1);
+    expect([...callReviewer.mock.calls[0]![0].focusIds!]).toEqual(['ins-earlier']);
+    expect(result.findings[0]).toMatchObject({ status: 'fixed', targetId: 'ins-earlier' });
+  });
+
+  it('review M8: a run inserts at most eight slides; the rest wait for the next press', async () => {
+    const every = stated().filter((finding) => finding.targetId === '');
+    // More than eight paragraph groups across the lesson's units have no slide.
+    expect(
+      new Set(every.map((finding) => `${finding.factOf?.unitId} ${finding.factOf?.groupIndex}`))
+        .size,
+    ).toBeGreaterThan(FACT_INSERTS_MAX_PER_RUN);
+    const { run, insertSlide, callReviewer } = loop(every);
+    const result = await run();
+    expect(insertSlide).toHaveBeenCalledTimes(FACT_INSERTS_MAX_PER_RUN);
+    expect(callReviewer).toHaveBeenCalledTimes(FACT_INSERTS_MAX_PER_RUN);
+    const waiting = result.fixes.filter((fix) => fix.code === FACT_INSERTS_HELD);
+    expect(waiting.length).toBeGreaterThan(0);
+    expect(waiting.every((fix) => fix.outcome === 'stopped')).toBe(true);
+    for (const fix of waiting) {
+      for (const id of fix.findingIds) {
+        expect(result.findings.find((finding) => finding.id === id)).toMatchObject({
+          status: 'open',
+          teacherReason: 'NOT_ATTEMPTED',
+        });
+      }
+    }
+  });
+
+  it('review M6: a re-review’s S8 never rolls a fix back, and never repeats a fact the server states elsewhere', async () => {
+    const dobson = orphans().find((finding) => finding.factOf?.fact === 'دوبسون')!;
+    const before = uses();
+    // The re-check of s1 reports an S8 about Dobson -- a fact the server already states
+    // for another paragraph: a duplicate, dropped; the fix of s1 stands.
+    const duplicate: ReviewerFinding = {
+      targetId: 's1',
+      check: 'S8',
+      severity: 'high',
+      bookEvidence: { quote: 'بدأ العالم دوبسون قياس الأوزون', unitId: '5693' },
+      whatIsWrong: 'الشريحة لا تذكر دوبسون',
+      fixNote: 'أضف دوبسون',
+    };
+    const kept = loop([dobson, ...before], {
+      regenerated: makeScene(
+        's1',
+        2,
+        ['5688'],
+        before.map((finding) => finding.factOf!.sentence),
+      ),
+      recheck: [duplicate],
+    });
+    const result = await kept.run();
+    expect(kept.regenerate).toHaveBeenCalledTimes(1);
+    expect(result.fixes.filter((fix) => fix.sceneId === 's1')).toEqual([
+      expect.objectContaining({ outcome: 'fixed', code: null }),
+    ]);
+    expect(result.findings.filter((finding) => finding.check === 'S8')).toHaveLength(
+      before.length + 1,
+    );
+    // An S8 about a fact nobody stated is a finding of its own -- never a reason to undo
+    // the fix and pay for a second one.
+    const fresh: ReviewerFinding = {
+      targetId: 's1',
+      check: 'S8',
+      severity: 'high',
+      bookEvidence: {
+        quote: 'وهي تمتص معظم الأشعة فوق البنفسجية قبل أن تصل إلى الأرض',
+        unitId: '5693',
+      },
+      whatIsWrong: 'الشريحة لا توضح أهمية الأوزون في حماية الأرض',
+      fixNote: 'وضّح أهمية الأوزون',
+    };
+    const own = loop(before, {
+      regenerated: makeScene(
+        's1',
+        2,
+        ['5688'],
+        before.map((finding) => finding.factOf!.sentence),
+      ),
+      recheck: [fresh],
+    });
+    const added = await own.run();
+    expect(own.regenerate).toHaveBeenCalledTimes(1);
+    expect(added.fixes).toEqual([expect.objectContaining({ sceneId: 's1', outcome: 'fixed' })]);
+    expect(added.findings.filter((finding) => finding.check === 'S8')).toHaveLength(
+      before.length + 1,
+    );
+    expect(added.findings.at(-1)).toMatchObject({
+      targetId: 's1',
+      check: 'S8',
+      status: 'open',
+      whatIsWrong: fresh.whatIsWrong,
+    });
+  });
+
+  it('review L7: with no word-for-word re-check, a fact the server stated is never closed by the reviewer’s silence', async () => {
+    const before = uses().slice(0, 1);
+    const { run, callReviewer } = loop(before, {
+      regenerated: makeScene('s1', 2, ['5688'], ['نص آخر']),
+      noFactCheck: true,
+    });
+    const result = await run();
+    expect(callReviewer).toHaveBeenCalledTimes(1);
+    expect(result.findings[0]).toMatchObject({
+      status: 'open',
+      teacherReason: 'REREVIEW_UNAVAILABLE',
+      heldFor: 'recheck',
+    });
+  });
+
+  it('review L3 and L4: a press may fix an S8 with no slide, and keeps two findings of one quiz apart', () => {
+    const slides = reviewSlidesOf(SCENES);
+    const dobson = orphans().find((finding) => finding.factOf?.fact === 'دوبسون')!;
+    expect(
+      seedRefixFindings([{ ...dobson, teacherReason: 'NOT_ATTEMPTED' }], slides),
+    ).toMatchObject({
+      insertable: true,
+      sceneIds: [],
+    });
+    expect(seedRefixFindings(uses(), slides).insertable).toBe(false);
+    const quizFindings = [QUIZ_OF('b1', '5691'), QUIZ_OF('b2', '5693')].map((finding) => ({
+      ...finding,
+      bookEvidence: { quote: '', unitId: finding.quizOf!.unitId },
+      whatIsWrong: 'w',
+      fixNote: 'f',
+    }));
+    expect(seedRefixFindings(quizFindings, slides).findings.map((finding) => finding.id)).toEqual([
+      'b1',
+      'b2',
+    ]);
+    const quoted = (id: string, quote: string): StoredFinding => ({
+      id,
+      targetId: '',
+      targetTitle: '',
+      targetOrder: null,
+      check: 'S8',
+      severity: 'high',
+      bookEvidence: { quote, unitId: '5693' },
+      whatIsWrong: 'w',
+      fixNote: 'f',
+      status: 'open',
+      teacherReason: null,
+    });
+    expect(
+      seedRefixFindings(
+        [quoted('f1', 'بدأ العالم دوبسون'), quoted('f2', 'عن طريق الأقمار الاصطناعية')],
+        slides,
+      ).findings.map((finding) => finding.id),
+    ).toEqual(['f1', 'f2']);
   });
 
   it('a later press keeps two stated facts of one slide apart', () => {

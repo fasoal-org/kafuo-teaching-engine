@@ -41,6 +41,7 @@ import {
   REREVIEW_FIGURES_HELD,
   teacherOnlyReason,
 } from '@/lib/server/teaching-package/package-review-fix-loop';
+import { BOOK_FACT_CHECK } from '@/lib/server/teaching-package/package-review-prompt';
 import {
   reviewInputDigest,
   reviewSlidesOf,
@@ -76,6 +77,8 @@ export interface RefixSeed {
   findings: StoredFinding[];
   /** The slides the fix loop will regenerate, in display order. */
   sceneIds: string[];
+  /** g5.v12: an S8 with no slide waits for the slide the fix loop inserts. */
+  insertable: boolean;
 }
 
 /**
@@ -193,13 +196,18 @@ export function seedRefixFindings(
   for (let index = reasoned.length - 1; index >= 0; index -= 1) {
     const finding = reasoned[index]!;
     if (finding.status !== 'open' || finding.teacherReason !== null) continue;
-    // g5.v12 (fact coverage): two facts the server stated on one slide are two
-    // problems, never two copies of one.
-    const key = `${finding.targetId}\u0000${finding.check}${
-      finding.factOf
-        ? `\u0000${finding.factOf.unitId} ${finding.factOf.groupIndex} ${finding.factOf.fact}`
-        : ''
-    }`;
+    // g5.v12 (fact coverage): two facts the server stated on one slide (or one quiz) are
+    // two problems, never two copies of one; so are two of the reviewer's own findings
+    // with no slide, each quoting its own book sentence (review L4).
+    const own =
+      finding.factOf !== undefined
+        ? `${finding.factOf.unitId} ${finding.factOf.groupIndex} ${finding.factOf.fact}`
+        : finding.quizOf !== undefined
+          ? `quiz ${finding.quizOf.unitId}`
+          : finding.targetId === ''
+            ? `orphan ${finding.bookEvidence.unitId ?? ''} ${finding.bookEvidence.quote}`
+            : '';
+    const key = `${finding.targetId}\u0000${finding.check}${own ? `\u0000${own}` : ''}`;
     if (seen.has(key)) dropped.add(index);
     else seen.add(key);
   }
@@ -214,7 +222,16 @@ export function seedRefixFindings(
       ),
     )
     .map((slide) => slide.id);
-  return { findings: seeded, sceneIds };
+  // g5.v12 (fact coverage): a finding with no slide waits for a slide the fix loop
+  // inserts -- a press may fix it, though nothing on the Stage is regenerated (review L3).
+  const insertable = seeded.some(
+    (finding) =>
+      finding.targetId === '' &&
+      finding.status === 'open' &&
+      finding.teacherReason === null &&
+      finding.check === BOOK_FACT_CHECK,
+  );
+  return { findings: seeded, sceneIds, insertable };
 }
 
 /**
@@ -542,7 +559,7 @@ export async function queueFlaggedSlideRefix(
       new Map(scenes.map((scene) => [scene.id, sceneEditDigest(scene)])),
       review.fixes,
     );
-    if (seed.sceneIds.length === 0) {
+    if (seed.sceneIds.length === 0 && !seed.insertable) {
       throw new TeachingPackageError(
         'NO_REGENERABLE_SLIDES',
         'no open issue sits on a slide a regeneration may fix',

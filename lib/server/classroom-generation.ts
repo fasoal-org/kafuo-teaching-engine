@@ -92,6 +92,7 @@ import {
 } from '@/lib/server/teaching-package/guide-answer-guard';
 import {
   isBankedCheckQuiz,
+  keyedQuestionCount,
   keyCorrection,
   quizUnitsNotTested,
   referenceDirective,
@@ -657,7 +658,7 @@ export interface GenerateClassroomInput {
    * its check units' own text (`checkUnitIds`: the book's try-it units). Set by the runner
    * from the Teaching Model; absent → every prompt is byte-identical.
    */
-  bookGroundedQuestions?: { checkUnitIds: readonly string[] };
+  bookGroundedQuestions?: { checkUnitIds: readonly string[]; printedFacts?: true };
   /**
    * g5.v12 only (critical items 27 Nov 2026, QZ-2, decision Q-AK): the reference answers
    * of each check quiz the question bank imports (`check-quiz-keys.ts`). `referencesOf`
@@ -2770,16 +2771,18 @@ export async function generateClassroom(
         const keyReferences =
           !bankQuiz && input.checkQuizKeys ? input.checkQuizKeys.referencesOf(safeOutline) : null;
         const keyDirective = keyReferences?.length ? referenceDirective(keyReferences) : undefined;
-        // One question per reference, single-answer, so every key can be checked.
+        // One question per reference, single-answer, so every key can be checked. With
+        // printed facts among the references, never fewer questions than references
+        // (`keyedQuestionCount`): each unit of the lesson part gets its question.
         const keyedOutline: SceneOutline =
           keyReferences?.length && safeOutline.type === 'quiz'
             ? {
                 ...safeOutline,
                 quizConfig: {
                   ...(safeOutline.quizConfig ?? { difficulty: 'medium' }),
-                  questionCount: Math.min(
-                    safeOutline.quizConfig?.questionCount ?? keyReferences.length,
-                    keyReferences.length,
+                  questionCount: keyedQuestionCount(
+                    safeOutline.quizConfig?.questionCount,
+                    keyReferences,
                   ),
                   questionTypes: ['single'],
                 } as NonNullable<SceneOutline['quizConfig']>,
@@ -2833,8 +2836,14 @@ export async function generateClassroom(
                   ...(resolvedSkills ? { resolvedSkills } : {}),
                   ...(input.sourceUnits?.length ? { sourceUnits: input.sourceUnits } : {}),
                   // g5.v12 (QZ-1, QZ-6): quizzes and try-its are written from the book.
+                  // Fact coverage F-W4: the line about printed facts is for a keyed check
+                  // quiz only (never an attempt quiz, whose keys the guide checks).
                   ...(input.sourceUnits?.length && input.bookGroundedQuestions
-                    ? { bookGroundedQuestions: input.bookGroundedQuestions }
+                    ? {
+                        bookGroundedQuestions: keyReferences?.length
+                          ? { ...input.bookGroundedQuestions, printedFacts: true }
+                          : input.bookGroundedQuestions,
+                      }
                     : {}),
                   ...(sacredPrompt ? { sacredText: sacredPrompt } : {}),
                   ...(input.visibleWorkingSteps ? { visibleWorkingSteps: true } : {}),

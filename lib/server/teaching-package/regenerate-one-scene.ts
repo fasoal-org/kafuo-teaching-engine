@@ -112,6 +112,7 @@ import {
 import {
   CHECK_QUIZ_KEY_UNVERIFIED,
   keyCorrection,
+  keyedQuestionCount,
   referenceDirective,
   verifyCheckQuizKeys,
   type CheckQuizReference,
@@ -1001,10 +1002,8 @@ async function regenerateQuizScene(
         ...guidedOutline,
         quizConfig: {
           ...(guidedOutline.quizConfig ?? { difficulty: 'medium' }),
-          questionCount: Math.min(
-            guidedOutline.quizConfig?.questionCount ?? keyReferences.length,
-            keyReferences.length,
-          ),
+          // Fact coverage F-W4: never fewer questions than references.
+          questionCount: keyedQuestionCount(guidedOutline.quizConfig?.questionCount, keyReferences),
           questionTypes: ['single'],
         } as NonNullable<SceneOutline['quizConfig']>,
       }

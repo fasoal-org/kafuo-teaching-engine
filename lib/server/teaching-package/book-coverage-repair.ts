@@ -58,6 +58,7 @@ import {
   type PlannerUnit,
 } from '@/lib/server/teaching-package/plan-inserted-slide';
 import { withoutSacredItems } from '@/lib/server/teaching-package/sacred-text';
+import { factGroupsOf } from '@/lib/server/teaching-package/book-fact-coverage';
 import type { SceneOutline } from '@/lib/types/generation';
 import type { TeachingFlowEntry } from '@/lib/types/teaching-package';
 
@@ -1281,6 +1282,18 @@ function tryItTitle(topicSource: string, language: string): string {
 /** The most key points a deterministic try-it slide carries. */
 const TRY_IT_MAX_POINTS = 6;
 
+/** The most lines of a paragraph group its fallback slide prints. */
+const FACT_GROUP_MAX_POINTS = 6;
+
+/** A fallback slide's title: the paragraph's own first sentence, cut at a word. */
+function slideTitleOf(sentence: string): string {
+  const trimmed = sentence.trim();
+  if (trimmed.length <= 60) return trimmed;
+  const cut = trimmed.slice(0, 60);
+  const at = cut.lastIndexOf(' ');
+  return `${at > 30 ? cut.slice(0, at) : cut}…`;
+}
+
 /** The lines, in order, grouped into at most `max` points (a point joins its lines). */
 function spreadOverPoints(lines: readonly string[], max: number): string[] {
   if (lines.length <= max) return [...lines];
@@ -1317,7 +1330,18 @@ function bookCheckSlide(input: {
   const unitId = gap.unit.contentUnitId;
   let title: string;
   let keyPoints: string[];
-  if (gap.placedRole !== undefined) {
+  if (gap.kind === 'missing_fact_group' && gap.factGroupIndex !== undefined) {
+    // g5.v12 fact coverage (review H2): a paragraph group's slide is built from ITS OWN
+    // lines, as the book prints them -- never the whole unit once per group.
+    // The same grouping the facts were read in (`factGroupsOf`).
+    const group = factGroupsOf(input.text)[gap.factGroupIndex]?.text ?? '';
+    const sentences = group
+      .split(/(?<=[.؟!…])(?=\s|$)/u)
+      .map((line) => line.trim())
+      .filter((line) => line !== '' && !/^\[\[/.test(line));
+    title = slideTitleOf((sentences[0] ?? input.unitTitle?.trim()) || unitId);
+    keyPoints = spreadOverPoints(sentences, FACT_GROUP_MAX_POINTS);
+  } else if (gap.placedRole !== undefined) {
     // A placed teaching gap: the unit's own lines, as the book prints them.
     title = input.unitTitle?.trim() || unitId;
     keyPoints = spreadOverPoints(

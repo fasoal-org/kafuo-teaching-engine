@@ -20,8 +20,14 @@ import {
 } from '@/lib/server/teaching-package/book-fact-coverage';
 import {
   FACT_AMEND_MAX_POINTS,
+  FACT_GROUPS_MAX_PER_ROUND,
   repairFactGaps,
 } from '@/lib/server/teaching-package/book-fact-repair';
+import {
+  factGroupsOf,
+  factSlidesOfOutlines,
+} from '@/lib/server/teaching-package/book-fact-coverage';
+import { normalizeGuideText } from '@/lib/server/teaching-package/guide-answer-compare';
 import {
   teacherParityBook,
   type CoverageBookStructure,
@@ -365,5 +371,98 @@ describe('F-W2 repair, lesson 309: one round, then the facts are in the key poin
       inserted: 0,
       toPlan: 0,
     });
+  });
+});
+
+describe('review fixes on the plan-stage repair (lesson 309)', () => {
+  it('review H2: when the insert planner fails, each paragraph’s fallback slide is built from its own lines — never the whole unit once per group', async () => {
+    const double = plannerDouble({ fail: true });
+    const { book, texts, context } = setup(double.plan);
+    const text = texts.get('5693')!;
+    const repaired = await repairFactGaps(
+      [FORMATION],
+      factGapsInPlan([FORMATION], book, texts),
+      aiCall,
+      context,
+      texts,
+    );
+    const inserted = repaired.outlines.filter((outline) => outline.id !== 's1');
+    expect(inserted).toHaveLength(6);
+    // Six paragraphs, six different slides: each titled by its own first sentence.
+    expect(new Set(inserted.map((outline) => outline.title)).size).toBe(6);
+    expect(inserted.every((outline) => outline.title !== 'قياس الأوزون')).toBe(true);
+    const groups = factGroupsOf(text).map((group) => normalizeGuideText(group.text));
+    // Every slide's lines are the book's own and come from ONE paragraph of the unit; the
+    // six paragraphs come in book order.
+    const paragraphOf = inserted.map((outline) => {
+      const points = (outline.keyPoints ?? []).map((point) => normalizeGuideText(point));
+      expect(points.length).toBeGreaterThan(0);
+      expect(points.length).toBeLessThanOrEqual(6);
+      const owners = groups
+        .map((group, index) => ({ group, index }))
+        .filter(({ group }) => points.every((point) => group.includes(point)));
+      expect(owners).toHaveLength(1);
+      return owners[0]!.index;
+    });
+    expect(paragraphOf).toEqual([1, 2, 3, 4, 5, 6]);
+    // No slide prints the whole unit.
+    for (const outline of inserted) {
+      expect((outline.keyPoints ?? []).join(' ').length).toBeLessThan(text.length / 3);
+    }
+  });
+
+  it('review M3: an orientation or a check slide is never the slide that gains the book’s sentences', async () => {
+    const double = plannerDouble();
+    const { book, texts, context } = setup(double.plan);
+    // Its words come from the uses paragraph, but it only opens the part.
+    const orientation = {
+      ...slide('o1', 'هيا نتعرف', ['وتوفر دراستها الكثير من الراحة والرفاهية للناس'], ['5688']),
+      contentRole: 'orientation',
+    } as SceneOutline;
+    const comfort = slide('c1', 'المادة', ['المادة كل شيء له كتلة ويشغل حيزًا'], ['5688']);
+    expect(factSlidesOfOutlines([orientation])[0]!.teaches).toBe(false);
+    const plan = [orientation, comfort];
+    const repaired = await repairFactGaps(
+      plan,
+      factGapsInPlan(plan, book, texts),
+      aiCall,
+      context,
+      texts,
+    );
+    // The orientation slide is untouched, and nothing is amended anywhere: the uses
+    // paragraph has no teaching slide, so it gets one through the insert path.
+    expect(repaired.outlines.find((outline) => outline.id === 'o1')!.keyPoints).toEqual(
+      orientation.keyPoints,
+    );
+    // (The comfort slide, which teaches, may gain a sentence of its own paragraph.)
+    expect(repaired.inserted).toBeGreaterThan(0);
+    // Each new slide goes after a TEACHING slide citing the unit, never after the opener.
+    expect(double.calls.every((call) => call.order >= 2)).toBe(true);
+    expect(
+      factGapsInPlan(repaired.outlines, book, texts).some(
+        (gap) => gap.unitId === '5688' && gap.groupIndex === 2,
+      ),
+    ).toBe(false);
+  });
+
+  it('review M8: a round hands the insert planner at most eight paragraph groups; the rest are left for the reviewer', async () => {
+    const double = plannerDouble();
+    const { book, texts, context } = setup(double.plan);
+    // A slide a unit, on four units: their other paragraphs have no slide.
+    const plan = [
+      FORMATION,
+      slide('t1', 'الأشعة فوق البنفسجية', ['توجد طبقة الأوزون في الستراتوسفير'], ['5691']),
+      slide('t2', 'مركبات الكلوروفلوروكربون', ['طوّرت مركبات جديدة'], ['5695']),
+      slide('t3', 'بيانات الجدول', ['يبين الجدول كميات'], ['5697']),
+    ];
+    const gaps = factGapsInPlan(plan, book, texts);
+    expect(gaps.length).toBeGreaterThan(FACT_GROUPS_MAX_PER_ROUND);
+    const repaired = await repairFactGaps(plan, gaps, aiCall, context, texts);
+    expect(double.calls).toHaveLength(FACT_GROUPS_MAX_PER_ROUND);
+    expect(repaired.toPlan).toBe(FACT_GROUPS_MAX_PER_ROUND);
+    // The planner is asked for the first groups in book order (unit 5691 before 5693).
+    expect(double.calls[0]!.unitIds).toEqual(['5691']);
+    // What the round could not take is still missing: the record the runner keeps.
+    expect(factGapsInPlan(repaired.outlines, book, texts).length).toBeGreaterThan(0);
   });
 });

@@ -42,7 +42,11 @@
 import type { ConnectableQueryable } from '@openmaic/storage/server/reference';
 
 import { labelScriptChanged } from '@/lib/server/teaching-package/label-script-check';
-import { factSlidesOfScenes } from '@/lib/server/teaching-package/book-fact-coverage';
+import {
+  factGroupsOf,
+  factNamedIn,
+  factSlidesOfScenes,
+} from '@/lib/server/teaching-package/book-fact-coverage';
 import { createLogger } from '@/lib/logger';
 import { readVersionById } from '@/lib/persistence/teaching-package';
 import { TeachingPackageError } from '@/lib/server/teaching-package/errors';
@@ -177,6 +181,29 @@ export function factInsertAnchor(
   );
 }
 
+/**
+ * Review M8: the most slides one run inserts for paragraphs with none. A press inserts
+ * the next few; the rest wait, unattempted.
+ */
+export const FACT_INSERTS_MAX_PER_RUN = 8;
+
+/** The fix code of an S8 orphan a run left for the next press (the cap above). */
+export const FACT_INSERTS_HELD = 'FACT_INSERTS_HELD';
+
+/**
+ * Review M2: an insertion whose outcome this run cannot know -- evicted mid-insertion, its
+ * key already naming a run (`IDEMPOTENCY_KEY_REUSED`), still running on the Stage, or its
+ * lease lost -- is not a refusal. The finding is left unattempted, and the next press
+ * tries again (a fresh first review states nothing for a fact a live slide already carries).
+ */
+const RETRIABLE_INSERT_CODES: ReadonlySet<string> = new Set([
+  'SCENE_INSERTION_IN_PROGRESS',
+  'INSERTION_LEASE_LOST',
+  'IDEMPOTENCY_KEY_REUSED',
+  'STAGE_LOCKED',
+  'DOCUMENT_NOT_CURRENT',
+]);
+
 /** Deterministic (the rules of `fixIdempotencyKey`): one insertion per review and paragraph. */
 export function factInsertIdempotencyKey(reviewId: string, unitId: string, groupIndex?: number) {
   const key = `rvf-${reviewId}-${unitId}-${groupIndex === undefined ? 'p' : groupIndex}`.replace(
@@ -186,14 +213,27 @@ export function factInsertIdempotencyKey(reviewId: string, unitId: string, group
   return key.length > 128 ? key.slice(0, 128) : key;
 }
 
-/** The instruction the insert planner reads for one paragraph (the plan repair's words). */
+/**
+ * The instruction the insert planner reads for one paragraph (the plan repair's words).
+ * For the reviewer's own finding, its quote is called the book's only when the unit
+ * prints it (`printedQuotes`, review L6): the planner is never handed an unprinted fact.
+ */
 export function factInsertInstruction(
   unitId: string,
   groupIndex: number | undefined,
   findings: readonly StoredFinding[],
+  printedQuotes: ReadonlySet<string> = new Set(),
 ): string {
   const facts = [
     ...new Set(findings.flatMap((finding) => (finding.factOf ? [finding.factOf.fact] : []))),
+  ];
+  // A quote the unit prints, in order and once.
+  const quotes = [
+    ...new Set(
+      findings
+        .map((finding) => finding.bookEvidence.quote.trim())
+        .filter((quote) => quote !== '' && printedQuotes.has(quote)),
+    ),
   ];
   const lines =
     facts.length > 0
@@ -204,10 +244,9 @@ export function factInsertInstruction(
           `Its key points must name these printed facts: ${facts.map((fact) => `«${fact}»`).join(', ')}.`,
         ]
       : [
-          `Plan the slide (contentRole explanation) that teaches what the book prints in content unit ${unitId}: ${findings
-            .map((finding) => `«${finding.bookEvidence.quote}»`)
-            .join(' ')
-            .trim()}.`,
+          `Plan the slide (contentRole explanation) that teaches what the book prints in content unit ${unitId}${
+            quotes.length > 0 ? `: ${quotes.map((quote) => `«${quote}»`).join(' ')}` : ''
+          }.`,
           ...findings.map((finding) => `The reviewer found: ${finding.whatIsWrong}`),
           ...findings.map((finding) => finding.fixNote),
         ];
@@ -451,30 +490,100 @@ export function createPackageReviewFixLoop(deps: FixLoopDeps = {}): FixLoop {
     // The lease, right before a paid step. Under a lost lease nothing is inserted and
     // the findings wait, unattempted, for the run that resumes.
     if (orphans.length > 0 && (await context.heartbeat())) {
-      const groups = new Map<string, StoredFinding[]>();
+      /**
+       * The paragraph the reviewer's finding quotes, read off the unit's text as the
+       * review's book prints it: the group that prints its quote. `undefined` when the
+       * quote names none (the book text the review read is clipped).
+       */
+      const paragraphOf = (finding: StoredFinding, unitId: string): number | undefined => {
+        const quote = finding.bookEvidence.quote.trim();
+        const unit = context.units.find((candidate) => String(candidate.id) === unitId);
+        if (quote === '' || !unit) return undefined;
+        const index = factGroupsOf(unit.text ?? '').findIndex((group) =>
+          factNamedIn({ text: quote, aliases: [] }, group.text),
+        );
+        return index >= 0 ? index : undefined;
+      };
+      /** The unit's text prints this quote (review L6): only then is it called the book's. */
+      const printedIn = (quote: string, unitId: string): boolean => {
+        const unit = context.units.find((candidate) => String(candidate.id) === unitId);
+        return unit !== undefined && factNamedIn({ text: quote, aliases: [] }, unit.text ?? '');
+      };
+      const groups = new Map<
+        string,
+        { unitId: string; groupIndex?: number; findings: StoredFinding[] }
+      >();
       for (const finding of orphans) {
         const unitId = finding.factOf?.unitId ?? finding.bookEvidence.unitId ?? '';
-        const key = `${unitId}\u0000${finding.factOf?.groupIndex ?? ''}`;
-        const group = groups.get(key) ?? [];
-        group.push(finding);
+        // The server's finding names its paragraph; the reviewer's quotes it.
+        const groupIndex =
+          finding.factOf?.groupIndex ?? (unitId ? paragraphOf(finding, unitId) : undefined);
+        const key = `${unitId}\u0000${groupIndex ?? ''}`;
+        const group = groups.get(key) ?? { unitId, groupIndex, findings: [] };
+        group.findings.push(finding);
         groups.set(key, group);
       }
+      // The first answer's slides: a slide not among them is this review's own insert.
+      const baseline = new Set(review.reviewBaseline?.sequence ?? []);
       const inserted: AppScene[] = [];
-      for (const group of groups.values()) {
-        const first = group[0]!;
-        const unitId = first.factOf?.unitId ?? first.bookEvidence.unitId;
-        const groupIndex = first.factOf?.groupIndex;
+      let insertedCount = 0;
+      for (const { unitId, groupIndex, findings: group } of groups.values()) {
         const findingIds = group.map((finding) => finding.id);
-        // A finding naming no unit of the book has no place in book order.
+        if (insertedCount >= FACT_INSERTS_MAX_PER_RUN) {
+          // Review M8: a press inserts the next few; nothing is paid for them now.
+          for (const finding of group) finding.teacherReason = 'NOT_ATTEMPTED';
+          fixes.push({ sceneId: '', findingIds, outcome: 'stopped', code: FACT_INSERTS_HELD });
+          await context.recordProgress(findings, fixes);
+          continue;
+        }
+        /** A slide an earlier run of this review inserted for this paragraph (its progress was lost): not in the first answer's slides, citing the unit, carrying one of the group's facts. */
+        const earlier =
+          review.reviewBaseline !== null
+            ? [...scenesById.values()].find((scene) => {
+                if (baseline.has(scene.id)) return false;
+                if (!(scene.sourceContentUnitIds ?? []).some((id) => String(id) === unitId)) {
+                  return false;
+                }
+                const written = factSlidesOfScenes([scene])[0]!;
+                return group.some((finding) =>
+                  factNamedIn(
+                    { text: finding.factOf?.fact ?? finding.bookEvidence.quote, aliases: [] },
+                    written.text,
+                  ),
+                );
+              })
+            : undefined;
+        if (earlier) {
+          insertedCount += 1;
+          scenesById.set(earlier.id, earlier);
+          inserted.push(earlier);
+          for (const finding of group) {
+            finding.targetId = earlier.id;
+            finding.targetTitle = earlier.title ?? '';
+            finding.targetOrder = earlier.order ?? null;
+            finding.recheckOnly = true;
+          }
+          await context.recordProgress(findings, fixes);
+          continue;
+        }
         const attempted = await settle(
           unitId
             ? insertSlide({
                 review,
                 unitId,
-                ...(groupIndex !== undefined ? { groupIndex } : {}),
+                groupIndex,
                 afterSceneId: factInsertAnchor(unitId, [...scenesById.values()], context.factParts),
                 idempotencyKey: factInsertIdempotencyKey(review.id, unitId, groupIndex),
-                instruction: factInsertInstruction(unitId, groupIndex, group),
+                instruction: factInsertInstruction(
+                  unitId,
+                  groupIndex,
+                  group,
+                  new Set(
+                    group
+                      .map((finding) => finding.bookEvidence.quote.trim())
+                      .filter((quote) => printedIn(quote, unitId)),
+                  ),
+                ),
                 reason: `مراجعة الذكاء الاصطناعي ${review.id}: S8، شريحة لفقرة لا توجد لها شريحة`,
                 actorRef: PACKAGE_REVIEWER_ACTOR,
               })
@@ -491,12 +600,18 @@ export function createPackageReviewFixLoop(deps: FixLoopDeps = {}): FixLoop {
           log.warn(
             `review ${review.id}: the slide for a paragraph of unit ${unitId || '?'} could not be inserted (${code})`,
           );
-          for (const finding of group) finding.teacherReason = 'SLIDE_NOT_INSERTED';
+          // Review M2: a run that was evicted mid-insertion, an insertion still running on
+          // this Stage, or a lost lease is not a refusal -- the next press tries again.
+          const retriable = RETRIABLE_INSERT_CODES.has(code);
+          for (const finding of group) {
+            finding.teacherReason = retriable ? 'NOT_ATTEMPTED' : 'SLIDE_NOT_INSERTED';
+          }
           // No slide was touched: the entry names none, so no slide counts as handled.
-          fixes.push({ sceneId: '', findingIds, outcome: 'refused', code });
+          fixes.push({ sceneId: '', findingIds, outcome: retriable ? 'stopped' : 'refused', code });
           await context.recordProgress(findings, fixes);
           continue;
         }
+        insertedCount += 1;
         inserted.push(attempted.value);
         insertedIds.add(attempted.value.id);
         scenesById.set(attempted.value.id, attempted.value);
@@ -510,6 +625,9 @@ export function createPackageReviewFixLoop(deps: FixLoopDeps = {}): FixLoop {
         log.info(
           `review ${review.id}: a slide was inserted for a paragraph of unit ${unitId} (${findingIds.length} S8 finding(s))`,
         );
+        // Review M2: saved at once, so a run evicted before the new slide's re-check
+        // resumes on a re-check of it -- never on a second insertion.
+        await context.recordProgress(findings, fixes);
       }
       if (inserted.length > 0) slides = reviewSlidesOf([...context.scenes, ...inserted]);
     }
@@ -557,11 +675,12 @@ export function createPackageReviewFixLoop(deps: FixLoopDeps = {}): FixLoop {
       }
       /** What a finding left `REREVIEW_UNAVAILABLE` here waits for (`StoredFinding.heldFor`). */
       /**
-       * g5.v12 (fact coverage): the re-review's own findings, less an S8 that names a
-       * fact this fix already targets (the server's own re-check decides that one).
+       * g5.v12 (fact coverage): the re-review's own findings, less an S8 that names a fact
+       * the server already states, on this slide or any other (the server's own re-check
+       * decides those; a re-check of three slides sees no fact block, review M6).
        */
       const ownRechecks = (list: readonly ReviewerFinding[]): ReviewerFinding[] =>
-        list.filter((finding) => !duplicateStatedFact(finding, sceneFindings));
+        list.filter((finding) => !duplicateStatedFact(finding, findings));
       const holdFor = (kind: NonNullable<StoredFinding['heldFor']>) => {
         for (const finding of sceneFindings) {
           if (finding.teacherReason === 'REREVIEW_UNAVAILABLE') finding.heldFor = kind;
@@ -869,7 +988,15 @@ export function createPackageReviewFixLoop(deps: FixLoopDeps = {}): FixLoop {
         // it goes straight to the one retry (whose `-w` replay returns and checks any
         // retry that run left unchecked).
         const first = replayedAway ? null : await rereviewOf(regenerated);
-        const firstWorse = first ? worseningFindings(first, sceneFindings, openOutside) : [];
+        // Review M6: an S8 is about the whole lesson, not about this fix -- it never
+        // rolls a fix back (it is added as a finding of its own).
+        const firstWorse = first
+          ? worseningFindings(
+              first.filter((finding) => finding.check !== BOOK_FACT_CHECK),
+              sceneFindings,
+              openOutside,
+            )
+          : [];
         if (first && firstWorse.length === 0) {
           rereview = first;
           reviewed = true;
@@ -896,7 +1023,13 @@ export function createPackageReviewFixLoop(deps: FixLoopDeps = {}): FixLoop {
                   }
                 : null;
             const second = retried ? await rereviewOf(retried.scene) : null;
-            const secondWorse = second ? worseningFindings(second, sceneFindings, openOutside) : [];
+            const secondWorse = second
+              ? worseningFindings(
+                  second.filter((finding) => finding.check !== BOOK_FACT_CHECK),
+                  sceneFindings,
+                  openOutside,
+                )
+              : [];
             if (retried && second && secondWorse.length === 0) {
               regenerated = retried.scene;
               regenerationId = retried.id;
@@ -1064,6 +1197,8 @@ export function createPackageReviewFixLoop(deps: FixLoopDeps = {}): FixLoop {
         liveUntested.some(
           (quiz) => quiz.sceneId === slide.id && quiz.unitIds.includes(finding.quizOf!.unitId),
         );
+      const decidedByRecheck = (finding: StoredFinding): boolean =>
+        finding.factOf !== undefined || finding.quizOf !== undefined;
       const factStillMissing = (finding: StoredFinding): boolean =>
         finding.factOf !== undefined &&
         liveFactGaps !== null &&
@@ -1148,9 +1283,22 @@ export function createPackageReviewFixLoop(deps: FixLoopDeps = {}): FixLoop {
           finding.teacherReason = 'STILL_WRONG';
           stillWrong = true;
         } else if (
-          reportedChecks.has(finding.check) ||
-          fixBrokeNarration ||
-          highStillOpen(finding)
+          (finding.factOf !== undefined || finding.quizOf !== undefined) &&
+          liveFactGaps === null &&
+          liveUntested === null
+        ) {
+          // Review L7: with no word-for-word re-check (the facts could not be read on a
+          // resumed run), the server's own finding waits for one -- the reviewer's
+          // silence alone never closes it.
+          finding.teacherReason = 'REREVIEW_UNAVAILABLE';
+          finding.heldFor = 'recheck';
+          heldOpen = true;
+        } else if (
+          // g5.v12 (fact coverage): a fact the server stated is decided by the
+          // word-for-word re-check alone (above). A re-check's own S8 about another fact is
+          // a finding of its own, never a reason to keep this one open.
+          !decidedByRecheck(finding) &&
+          (reportedChecks.has(finding.check) || fixBrokeNarration || highStillOpen(finding))
         ) {
           finding.teacherReason = 'STILL_WRONG';
           stillWrong = true;
