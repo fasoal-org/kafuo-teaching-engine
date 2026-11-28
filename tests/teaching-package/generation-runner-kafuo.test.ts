@@ -4183,6 +4183,8 @@ describe('teaching package generation runner — Kafuo Layer B', () => {
       final?: SceneOutline[];
       /** QZ-1/QZ-6: the execution's book-grounded questions option. */
       bookGroundedQuestions?: unknown;
+      /** The source text the planner reads, its unit markers annotated. */
+      pdfText?: string;
     }
 
     /**
@@ -4204,6 +4206,7 @@ describe('teaching package generation runner — Kafuo Layer B', () => {
       mocks.generateClassroom.mockImplementation(async (execution, options) => {
         const correction = options.correction!;
         seen.requirement = execution.requirement;
+        seen.pdfText = execution.pdfContent?.text;
         seen.bookGroundedQuestions = (
           execution as { bookGroundedQuestions?: unknown }
         ).bookGroundedQuestions;
@@ -4380,11 +4383,16 @@ describe('teaching package generation runner — Kafuo Layer B', () => {
       mockBookRun({ first: planWithGaps }, seen);
       const attemptId = await startBook(bookContext('g5.v12'));
       const requirement = seen.requirement!;
-      // Kind-less units are listed in their book place…
-      expect(requirement).toContain('units u1, u2, u3');
-      expect(requirement).toContain('units u4, u5, u6');
+      // Kind-less units are listed in their book place… (u2 and u5 print two paragraphs: the
+      // planner is told how many, one teaching slide per paragraph group)
+      expect(requirement).toContain('units u1, u2 (2 paragraphs), u3');
+      expect(requirement).toContain('units u4, u5 (2 paragraphs), u6');
       // …the untyped practice unit the runner typed as an exercise is not.
       expect(requirement).not.toMatch(/units [^\n]*\bu8\b/);
+      expect(requirement).toContain('ONE SLIDE PER PARAGRAPH GROUP');
+      // The count is on the unit's own marker too, never on a one-paragraph unit's.
+      expect(seen.pdfText).toMatch(/\[\[CONTENT_UNIT id=u2 [^\]]* part=1 paragraphs=2\]\]/u);
+      expect(seen.pdfText).toMatch(/\[\[CONTENT_UNIT id=u1 [^\]]* part=1\]\]/u);
       expect(requirement).toContain('ONE CHECK PER SLIDE');
       expect(requirement).toContain('never checks of two parts');
       expect(requirement).toContain('NO TITLE-ONLY SLIDE');

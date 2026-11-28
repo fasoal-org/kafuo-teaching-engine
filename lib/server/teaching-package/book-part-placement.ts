@@ -262,6 +262,12 @@ const BOOK_PART_RULES: readonly string[] = [
   '- EVERY LISTED UNIT IS TAUGHT: each unit listed above gets its own teaching slide, in',
   '  its part and in book order. A unit the template names no kind for continues the',
   '  explanation before it: teach it too, on its own slide, where the book prints it.',
+  // Fact coverage (28 Nov 2026): the backend's v12 core text says this in the same words
+  // (`g5_v12.py`, MI-5).
+  '- ONE SLIDE PER PARAGRAPH GROUP: a listed unit with several paragraphs, or with headed',
+  "  sub-sections, gets one teaching slide per paragraph group, in book order. Each slide's",
+  "  keyPoints name that group's printed facts: numbers with their units, names, methods,",
+  '  lists and definitions.',
   '- ONE IDEA PER SLIDE: a teaching slide teaches ONE listed unit. Never two key concepts',
   '  on one slide, and never a key-concept box together with an example. A side note (a',
   '  supporting unit) stays on the slide of the element it explains.',
@@ -279,11 +285,14 @@ const BOOK_PART_RULES: readonly string[] = [
  * its slides must carry, then the rules above. Given to a g5.v12 planner only. With
  * `withText`, only the units the planner can read are listed (wave 1 review, H1): a
  * figure-only or textless unit is never asked for, and a part with none is not listed.
+ * With `paragraphs` (a unit id → how many paragraph groups its text prints), a unit of two
+ * or more groups is listed with its count, so the planner knows how many slides to give it.
  */
 export function bookPartsRequirement(
   map: BookPartMap,
   flow: readonly TeachingFlowEntry[],
   withText?: ReadonlySet<string> | null,
+  paragraphs?: ReadonlyMap<string, number> | null,
 ): string {
   const listed = map.parts
     .map((part) => ({
@@ -291,6 +300,10 @@ export function bookPartsRequirement(
       unitIds: withText ? part.unitIds.filter((id) => withText.has(id)) : part.unitIds,
     }))
     .filter(({ unitIds }) => unitIds.length > 0);
+  const shown = (id: string): string => {
+    const count = paragraphs?.get(id);
+    return count !== undefined && count >= 2 ? `${id} (${count} paragraphs)` : id;
+  };
   return [
     '',
     'LESSON PARTS IN BOOK ORDER (authoritative). The lesson follows the book part by part,',
@@ -301,7 +314,7 @@ export function bookPartsRequirement(
     'keep their own rules.',
     ...listed.map(
       ({ part, unitIds }) =>
-        `- Part ${part.partIndex} → teachingStage { "key": "${flow[part.flowIndex]!.stage}", "flowIndex": ${part.flowIndex} } (objective [${part.objectiveRef}]): units ${unitIds.join(', ')}`,
+        `- Part ${part.partIndex} → teachingStage { "key": "${flow[part.flowIndex]!.stage}", "flowIndex": ${part.flowIndex} } (objective [${part.objectiveRef}]): units ${unitIds.map(shown).join(', ')}`,
     ),
     ...BOOK_PART_RULES,
   ].join('\n');

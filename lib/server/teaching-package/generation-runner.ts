@@ -129,6 +129,7 @@ import {
   type PlacedCandidate,
   untaughtListedPartUnits,
 } from '@/lib/server/teaching-package/book-part-placement';
+import { paragraphCountOf } from '@/lib/server/teaching-package/book-paragraphs';
 import {
   repairBookCoverageGaps,
   restructuredByBookParts,
@@ -984,10 +985,21 @@ async function runKafuoAttempt(
       guard.restore(pinnedGuideSettlements.filter((record) => record.generationRun === run));
     return guard;
   };
+  // g5.v12 (fact coverage): how many paragraph groups each retained unit prints. The
+  // planner is asked for one teaching slide per group, so it is told the count: beside the
+  // unit in the parts list, and on the unit's own marker.
+  const unitParagraphs =
+    bookPartMap && normalizedSource
+      ? new Map(
+          retainableContentUnits({
+            contentUnits: normalizedSource.manifest.contentUnits,
+          }).map((unit) => [String(unit.unitId), paragraphCountOf(unit.normalizedText)]),
+        )
+      : null;
   // g5.v12: the parts in book order, from the typed book — the same map the gates and
   // the placement read — right after the book rules and before the exercises block.
   const lessonParts = bookPartMap
-    ? bookPartsRequirement(bookPartMap, kafuo.teachingFlow, unitsWithText)
+    ? bookPartsRequirement(bookPartMap, kafuo.teachingFlow, unitsWithText, unitParagraphs)
     : '';
   // g5.v12 (QZ-2): the retained units' prompt text, read once, for a reference's book question.
   let checkQuizTexts: Map<string, string> | null = null;
@@ -1011,6 +1023,7 @@ async function runKafuoAttempt(
       text: annotateBookMarkers(
         learnerFirst ? stripProviderImageDescriptions(source.text, kafuo.language) : source.text,
         kafuo.bookStructure,
+        unitParagraphs,
       ),
       images: source.images,
       // Only screened-and-approved source visuals are ever offered.

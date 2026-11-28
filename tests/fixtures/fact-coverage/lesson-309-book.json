@@ -1,0 +1,426 @@
+{
+  "lessonId": 309,
+  "approvedSnapshotId": 59,
+  "note": "Chemistry lesson 309 «قصة مادتين», approved snapshot 59: the g5.v12 bookStructure the backend builds for it, and each unit's approved text (its printed blocks, one per line). Read-only export of the local throwaway DB kafuo_s5_pilot.",
+  "rules": [
+    {
+      "kind": "LESSON_TITLE",
+      "element": "ignore",
+      "required": false
+    },
+    {
+      "kind": "MAIN_IDEA",
+      "element": "supporting",
+      "required": false
+    },
+    {
+      "kind": "REAL_WORLD_LINK",
+      "element": "ignore",
+      "required": false
+    },
+    {
+      "kind": "LEARNING_GOALS",
+      "element": "objective_source",
+      "required": false
+    },
+    {
+      "kind": "VOCABULARY_REVIEW",
+      "element": "prior_knowledge",
+      "required": false
+    },
+    {
+      "kind": "VOCABULARY",
+      "element": "supporting",
+      "required": false
+    },
+    {
+      "kind": "CONCEPT_DEVELOPMENT",
+      "element": "key_concept",
+      "required": true
+    },
+    {
+      "kind": "UNDERSTANDING_CHECK",
+      "element": "try_it",
+      "required": true
+    },
+    {
+      "kind": "GRAPH_CHECK",
+      "element": "supporting",
+      "required": false
+    },
+    {
+      "kind": "WORKED_EXAMPLE",
+      "element": "worked_example",
+      "required": true
+    },
+    {
+      "kind": "PRACTICE_PROBLEMS",
+      "element": "try_it",
+      "required": true
+    },
+    {
+      "kind": "MINI_LAB",
+      "element": "supporting",
+      "required": false
+    },
+    {
+      "kind": "QUICK_LAB",
+      "element": "ignore",
+      "required": false
+    },
+    {
+      "kind": "DATA_ANALYSIS_LAB",
+      "element": "supporting",
+      "required": false
+    },
+    {
+      "kind": "PROBLEM_SOLVING_LAB",
+      "element": "supporting",
+      "required": false
+    },
+    {
+      "kind": "WORD_ORIGIN",
+      "element": "ignore",
+      "required": false
+    },
+    {
+      "kind": "CHEMISTRY_IN_LIFE",
+      "element": "supporting",
+      "required": false
+    },
+    {
+      "kind": "CAREER_LINK",
+      "element": "ignore",
+      "required": false
+    },
+    {
+      "kind": "VISION_2030_LINK",
+      "element": "ignore",
+      "required": false
+    },
+    {
+      "kind": "CROSS_CURRICULAR_LINK",
+      "element": "supporting",
+      "required": false
+    },
+    {
+      "kind": "SCIENCE_BACKGROUND",
+      "element": "supporting",
+      "required": false
+    },
+    {
+      "kind": "FOLDABLES",
+      "element": "ignore",
+      "required": false
+    },
+    {
+      "kind": "SECTION_SUMMARY",
+      "element": "supporting",
+      "required": false
+    },
+    {
+      "kind": "SECTION_ASSESSMENT",
+      "element": "exercise",
+      "required": false
+    },
+    {
+      "kind": "CRITICAL_THINKING",
+      "element": "ignore",
+      "required": false
+    },
+    {
+      "kind": "BIG_IDEA",
+      "element": "ignore",
+      "required": false
+    },
+    {
+      "kind": "CHEMISTRY_FACTS",
+      "element": "ignore",
+      "required": false
+    },
+    {
+      "kind": "CHAPTER_OPENER_ACTIVITY",
+      "element": "ignore",
+      "required": false
+    },
+    {
+      "kind": "CHEMISTRY_LAB",
+      "element": "ignore",
+      "required": false
+    },
+    {
+      "kind": "CHAPTER_FEATURE",
+      "element": "ignore",
+      "required": false
+    },
+    {
+      "kind": "CHEMISTRY_WRITING",
+      "element": "ignore",
+      "required": false
+    },
+    {
+      "kind": "CHAPTER_REVIEW",
+      "element": "ignore",
+      "required": false
+    },
+    {
+      "kind": "CHAPTER_ASSESSMENT",
+      "element": "ignore",
+      "required": false
+    },
+    {
+      "kind": "CONCEPT_MASTERY",
+      "element": "ignore",
+      "required": false
+    },
+    {
+      "kind": "PROBLEM_SOLVING_MASTERY",
+      "element": "ignore",
+      "required": false
+    },
+    {
+      "kind": "GENERAL_REVIEW",
+      "element": "ignore",
+      "required": false
+    },
+    {
+      "kind": "CHALLENGE_PROBLEMS",
+      "element": "ignore",
+      "required": false
+    },
+    {
+      "kind": "CUMULATIVE_REVIEW",
+      "element": "ignore",
+      "required": false
+    },
+    {
+      "kind": "ADDITIONAL_ASSESSMENT",
+      "element": "ignore",
+      "required": false
+    },
+    {
+      "kind": "DOCUMENT_QUESTIONS",
+      "element": "ignore",
+      "required": false
+    },
+    {
+      "kind": "STANDARDIZED_TEST",
+      "element": "ignore",
+      "required": false
+    },
+    {
+      "kind": "MULTIPLE_CHOICE",
+      "element": "ignore",
+      "required": false
+    },
+    {
+      "kind": "SHORT_ANSWER",
+      "element": "ignore",
+      "required": false
+    },
+    {
+      "kind": "OPEN_RESPONSE",
+      "element": "ignore",
+      "required": false
+    }
+  ],
+  "units": [
+    {
+      "contentUnitId": "5682",
+      "kind": "LESSON_TITLE",
+      "element": "ignore",
+      "required": false
+    },
+    {
+      "contentUnitId": "5686",
+      "kind": "MAIN_IDEA",
+      "element": "supporting",
+      "required": false,
+      "partIndex": 1,
+      "attachesToUnitId": "5688"
+    },
+    {
+      "contentUnitId": "5688",
+      "kind": "CONCEPT_DEVELOPMENT",
+      "element": "key_concept",
+      "required": true,
+      "partIndex": 1
+    },
+    {
+      "contentUnitId": "5687",
+      "kind": "REAL_WORLD_LINK",
+      "element": "supporting",
+      "required": false,
+      "partIndex": 1,
+      "attachesToUnitId": "5688"
+    },
+    {
+      "contentUnitId": "5689",
+      "kind": "WORD_ORIGIN",
+      "element": "supporting",
+      "required": false,
+      "partIndex": 2,
+      "attachesToUnitId": "5691"
+    },
+    {
+      "contentUnitId": "5690",
+      "kind": "CHEMISTRY_IN_LIFE",
+      "element": "supporting",
+      "required": false,
+      "partIndex": 2,
+      "attachesToUnitId": "5691"
+    },
+    {
+      "contentUnitId": "5691",
+      "kind": "CONCEPT_DEVELOPMENT",
+      "element": "key_concept",
+      "required": true,
+      "partIndex": 2
+    },
+    {
+      "contentUnitId": "5692",
+      "kind": "UNDERSTANDING_CHECK",
+      "element": "try_it",
+      "required": true,
+      "partIndex": 2
+    },
+    {
+      "contentUnitId": "5693",
+      "kind": null,
+      "element": null,
+      "required": false,
+      "partIndex": 2
+    },
+    {
+      "contentUnitId": "5694",
+      "kind": "CAREER_LINK",
+      "element": "supporting",
+      "required": false,
+      "partIndex": 2,
+      "attachesToUnitId": "5691"
+    },
+    {
+      "contentUnitId": "5695",
+      "kind": "CONCEPT_DEVELOPMENT",
+      "element": "key_concept",
+      "required": true,
+      "partIndex": 3
+    },
+    {
+      "contentUnitId": "5696",
+      "kind": "UNDERSTANDING_CHECK",
+      "element": "try_it",
+      "required": true,
+      "partIndex": 3
+    },
+    {
+      "contentUnitId": "5697",
+      "kind": null,
+      "element": null,
+      "required": false,
+      "partIndex": 3
+    },
+    {
+      "contentUnitId": "5698",
+      "kind": "GRAPH_CHECK",
+      "element": "supporting",
+      "required": false,
+      "partIndex": 3,
+      "attachesToUnitId": "5695"
+    },
+    {
+      "contentUnitId": "5699",
+      "kind": "SECTION_ASSESSMENT",
+      "element": "exercise",
+      "required": false,
+      "partIndex": 3,
+      "exerciseUsable": false,
+      "exerciseUnusableReason": "instructions_only"
+    },
+    {
+      "contentUnitId": "5700",
+      "kind": "SECTION_SUMMARY",
+      "element": "supporting",
+      "required": false,
+      "partIndex": 3,
+      "attachesToUnitId": "5695"
+    },
+    {
+      "contentUnitId": "5701",
+      "kind": "SECTION_ASSESSMENT",
+      "element": "exercise",
+      "required": false,
+      "partIndex": 3
+    }
+  ],
+  "exercisePolicy": {
+    "maxExercises": 6,
+    "maxExerciseSlides": 3,
+    "minExercises": 4,
+    "minExerciseSlides": 2
+  },
+  "objectives": [
+    {
+      "objectiveRef": "210",
+      "snapshot": {
+        "statement": "تُعرّف المادة الكيميائية."
+      },
+      "contentUnitIds": [
+        "5686",
+        "5687",
+        "5688"
+      ]
+    },
+    {
+      "objectiveRef": "211",
+      "snapshot": {
+        "statement": "تُوضّح كيف يتكون الأوزون، وأهميته."
+      },
+      "contentUnitIds": [
+        "5689",
+        "5690",
+        "5691",
+        "5692",
+        "5693",
+        "5694"
+      ]
+    },
+    {
+      "objectiveRef": "212",
+      "snapshot": {
+        "statement": "تصف تطـور مركبات الكلوروفلوروكربون."
+      },
+      "contentUnitIds": [
+        "5695",
+        "5696",
+        "5697",
+        "5698",
+        "5699",
+        "5700",
+        "5701"
+      ]
+    }
+  ],
+  "texts": {
+    "5682": "قصة مادتين A Story of Two Substances",
+    "5683": "الأهداف\n● تُعرّف المادة الكيميائية.\n\n● تُوضّح كيف يتكون الأوزون، وأهميته.\n\n● تصف تطور مركبات الكلوروفلوروكربون.",
+    "5684": "مراجعة المفردات\nالمادة: كل ما يشغل حيزًا وله كتلة.",
+    "5685": "المفردات الجديدة\nالكيمياء\nالمادة الكيميائية",
+    "5686": "الفكرة الرئيسة الكيمياء هي دراسة المادة والتغيرات التي تطرأ عليها.",
+    "5687": "الربط مع الحياة قد تحاول أن تحل مشكلة ما فيؤدي ذلك إلى حدوث مشكلة أخرى. هل حركت يومًا قطعة أثاث من مكانها، فاكتشفت أن المكان الجديد غير مناسب؟ قد يؤدي نقل الأثاث إلى حدوث مشكلة جديدة، كعدم إمكان فتح باب، أو عدم إمكان إيصال سلك كهربائي إلى القابس. مثل هذا قد يحدث في العلوم أيضًا.",
+    "5688": "لماذا ندرس الكيمياء؟ Why Study Chemistry?\nتأمل الأشياء من حولك، وكذلك الأشياء الموضحة في الشكل 1-1. من أين جاءت كل هذه المواد؟ إن كل المواد في العالم مكونة من وحدات بنائية. وهذه الوحدات والأشياء المصنوعة منها يسمّيها العلماء \"مادة\". لكن كيف تعرّف المادة؟ المادة كل شيء له كتلة ويشغل حيزًا. قد تتساءل وأنت تدرس الكيمياء عن أهميتها بالنسبة لنا.\nتدرس الكيمياء المادة والتغيرات التي تطرأ عليها. وتوفر دراستها الكثير من الراحة والرفاهية للناس. ومن ذلك استعمالها في التبريد، كما في الثلاجات التي تستعمل في حفظ الأطعمة من التلف، والمكيفات في المنازل والمدارس وأماكن العمل. كما تُعنى الكيمياء بصناعة الكريمات التي تستعمل في الوقاية من بعض أشعة الشمس الضارة. . وغيرها.\nالشكل 1-1 كل شيء في الكون مكون من مادة، ومن ذلك الأجسام والأشياء المحيطة بنا.\nالشكل 2-1 يتكون الغلاف الجوي من عدة طبقات. وتقع طبقة الأوزون الواقية في طبقة الستراتوسفير.",
+    "5689": "المفردات\nأصل الكلمة\nأوزون Ozone\nأصل هذه الكلمة إغريقي، وتعني يشم.",
+    "5690": "الكيمياء في واقع الحياة\nطبقة الأوزون\n(كريم) الحماية من أشعة الشمس لأن أجواء المملكة حارة ومشمسة تظهر بعض التصبغات في البشرة. ولتوفير بعض الحماية من الأشعة فوق البنفسجية (UV) الضارة يمكن دهن الجلد بـ (كريم) يساعد على الوقاية من حروق الشمس وسرطان الجلد. وينصح خبراء الصحة باستعمال الكريمات الواقية قبل التعرض لأشعة الشمس التي قد تحتوي على الأشعة فوق البنفسجية.",
+    "5691": "طبقة الأوزون The Ozone Layer\nإن التعرض الزائد للأشعة فوق البنفسجية (Ultraviolet) UV مؤذٍ للنباتات والحيوانات. كما أن المستويات العالية لأحد أنواع الأشعة فوق البنفسجية - والذي يرمز إليه بالرمز UVB - يمكن أن تسبب إعتامًا في العين، وسرطانًا في الجلد عند الإنسان، وتقلل من نواتج المحاصيل الزراعية، وتسبب خللًا في سلاسل الغذاء في الطبيعة.\nلقد نشأت المخلوقات الحية رغم تعرضها لـ UVB؛ فقد هيأ الله عز وجل لخلايا المخلوقات الحية بعض القدرة على إصلاح نفسها عند التعرض لمستويات منخفضة من هذه الأشعة. ويعتقد بعض العلماء أن وصول مستوى هذه الأشعة حدًّا معينًا يجعل الخلايا غير قادرة على المقاومة، وعندها يموت الكثير من المخلوقات الحية.\nالغلاف الجوي للأرض تستطيع المخلوقات الحية البقاء على الأرض بفضل طبقة الأوزون التي خلقها الله تبارك وتعالى لتحميها من المستويات العالية من الأشعة فوق البنفسجية UVB. وغاز الأوزون (\\text{O}_3) - المكون من ذرات الأكسجين - مادة كيميائية توجد في الغلاف الجوي، والمادة الكيميائية لها تركيب محدد وثابت وتسمى بالمادة النقية. ويمتص غاز الأوزون معظم الأشعة الضارة قبل وصولها إلى الأرض. ينتشر حوالي 90% من غاز الأوزون في طبقة تحيط بالأرض وتحميها؛ حيث يتكون الغلاف الجوي للأرض - كما ترى في الشكل (1-2) - من عدة طبقات، تسمى الطبقة الدنيا، منها طبقة التروبوسفير التي تحتوي على الهواء الذي نتنفسه، ويكون فيها الغيوم، وفيها تحدث تقلبات الطقس. وتسمى الطبقة التي فوقها ستراتوسفير، وتمتد بين 10 - 50 km فوق سطح الأرض، وفيها طبقة الأوزون التي تحمي الأرض، وهي تمتص معظم الأشعة فوق البنفسجية قبل أن تصل إلى الأرض.\nالشكل 3-1 الأشعة فوق البنفسجية\nالصادرة عن الشمس تجعل جزءا من جزيئات غاز الأكسجين \\text{O}_2 يتحلل إلى ذرات أكسجين \\text{O}، وهذه الذرات المنفردة تتحد مع جزيئات أخرى من غاز الأكسجين \\text{O}_2 وتكوّن غاز الأوزون \\text{O}_3.\nفسر ما سبب التوازن بين غازي الأكسجين والأوزون في طبقة الستراتوسفير؟",
+    "5692": "✓ ماذا قرأت؟ وضح فوائد وجود طبقة الأوزون في الغلاف الجوي.",
+    "5693": "تكوُّن الأوزون كيف يتكوّن غاز الأوزون في طبقة الستراتوسفير؟ عندما يتعرض غاز الأكسجين \\text{O}_2 للأشعة فوق البنفسجية في الأجزاء العليا من الستراتوسفير تتحلل جزيئاته إلى ذرات منفردة \\text{O} تتفاعل بدورها مع جزيئات غاز الأكسجين \\text{O}_2 ليتكون غاز الأوزون \\text{O}_3، كما هو موضح في الشكل 3-1. ويمكن لغاز الأوزون أن يمتص الأشعة فوق البنفسجية ويتحلل مكونًا غاز الأكسجين، لذلك يحدث نوع من التوازن بين غازي الأكسجين والأوزون في طبقة الستراتوسفير.\nتم اكتشاف غاز الأوزون وقياس كميته في أواخر القرن التاسع عشر. وقد أثار اهتمام العلماء؛ فهو يتكون فوق خط الاستواء؛ لأن أشعة الشمس تكون عمودية وقوية هناك، ثم يتحرك حول الأرض بفعل تيارات الهواء في الستراتوسفير. لذا يعد مؤشرًا مناسبًا يساعدنا على تتبع حركة الرياح في طبقة الستراتوسفير.\nفي عشرينيات القرن الماضي بدأ العالم البريطاني دوبسون (1976-1889م) قياس كمية غاز الأوزون في الغلاف الجوي. ورغم أن غاز الأوزون يتشكل في المناطق العليا من طبقة الستراتوسفير، إلا أنه يتجمع في الجزء الأسفل منها. وتقاس كمية غاز الأوزون الموجودة في طبقة الستراتوسفير عن طريق أجهزة موجودة على الأرض، أو عن طريق بالونات أو أقمار اصطناعية أو صواريخ. لقد ساعدت قياسات دوبسون العلماء على تقدير كمية غاز الأوزون التي يجب أن توجد في الجو، وهي 300 دوبسون (DU). وتستعمل أجهزة -منها الموجودة في الشكل 4-1- لمراقبة كمية غاز الأوزون في الغلاف الجوي.\nالشكل 4-1 يستعمل العلماء أنواعًا\nمختلفة من الأجهزة، ومنها مطياف بريور لقياس كمية غاز الأوزون في الجو.\nالشكل 5-1 أكدت صور الأقمار الاصطناعية قياسات فريق القارة المتجمدة الجنوبية التي أشارت إلى تقلُّص سُمك طبقة الأوزون فوق هذه القارة. في هذه الصورة تظهر طبقة الأوزون بلون زهري وبنفسجي وأسود. ويشير دليل الألوان عن يسار الصورة أن مستوى الأوزون يتراوح بين 125-200 DU، وهو أقل من المستوى الطبيعي الذي يبلغ 300 DU.\nA polar projection map of the Southern Hemisphere, centered on Antarctica, showing a color-coded data field. The color scale on the left, labeled in dB, ranges from 125 (dark purple/black) to 525 (white). The map shows a high-value (red/white) region centered over Antarctica, with lower values (blue/green) towards the edges. Color scale (dB): 525 325 125 A circular polar map is centered on Antarctica, with white coastlines and radial and circular grid lines overlaid on a colored field. The colors form roughly concentric bands: black and dark red near the center, surrounded by blue, green, yellow, and orange regions, with dark blue and teal toward the outer edge. A vertical color scale at left is labeled “DU” and shows 125, 325, and 525; no dB label appears.\nوجد فريق بحث بريطاني انخفاض كمية غاز الأوزون في طبقة الستراتوسفير، واستنتجوا أن سُمك طبقة الأوزون يتناقص. ويبين الشكل 5-1 كيف ظهرت طبقة الأوزون في أكتوبر من عام 1990م.\nورغم أن تقلّص سُمك طبقة الأوزون يسمى عادة \"ثقب الأوزون\" إلا أنه ليس ثقبًا؛ فغاز الأوزون ما زال موجودًا، لكن سمك الطبقة أقل كثيرًا من المعدل الطبيعي. وهذه الحقيقة سببت قلقًا للعلماء، وخصوصًا بعد أن أيدتها القياسات التي قامت بها البالونات والطائرات والأقمار الاصطناعية. فما سبب ثقب الأوزون؟",
+    "5694": "مهن في الكيمياء\nكيميائي البيئة يستعمل كيميائي البيئة أدوات من الكيمياء والعلوم الأخرى لدراسة كيفية تفاعل المواد الكيميائية مع البيئة ومكوناتها. وهذا يتضمن تحديد مصادر التلوث، ودراسة تأثيراتها في المخلوقات الحية.",
+    "5695": "مركبات الكلوروفلوروكربون Chlorofluorocarbons (CFCs)\nبدأت قصتها في عشرينيات القرن الماضي؛ حيث ازداد إنتاج الثلاجات التي استَعملت في البداية غازات ضارة - منها الأمونيا- للتبريد. ولأن أبخرة الأمونيا قد تتسرب من الثلاجة وتؤذي أفراد البيت فقد بدأ الكيميائيون البحث عن مبردات أكثر أمنًا. وقد حضّر العالم توماس ميجلي Thomas Midgley عام 1928م أول مركّب من مركبات الكلوروفلوروكربون التي يرمز إليها بـ CFCs، وهو مادة مكونة من الكلور والفلور والكربون.\nويحضَّر الآن عدد من هذه المركبات - التي لا تتكون طبيعيًّا - في المختبر، وهي غير سامة؛ لأنها لا تتفاعل مباشرة مع المواد الأخرى. وقد ظهر مع الوقت أن هذه الغازات مبردات مثالية. في عام 1935م بدأ استعمال هذه المواد في صناعة أجهزة التكييف المنزلية، كما دخلت في صناعة الثلاجات، بالإضافة إلى استعمالها في تصنيع البوليمرات، وفي دفع الرذاذ من علب الرش كما في علب ملطفات الجو أو علب المبيدات الحشرية المنزلية.",
+    "5696": "ماذا قرأت؟ فسر لماذا فكّر العلماء أن مركبات الكلوروفلوروكربون CFCs آمنة للبيئة؟",
+    "5697": "تركيز CFCs في الغلاف الجوي CFC-11 (ppt) السنة (م) السنة (م)CFC-11 (ppt) 1977140 1979158 1981174 1983190 1985208 1987228 1989248 1991265 1993269 1995271\nالشكل 1-6 جمع العلماء معلومات عن الاستعمال العالمي لمركبات الكلوروفلوروكربون CFCs وتراكمها فوق القارة المتجمدة الجنوبية. 11-CFC أحد أنواع CFC.\nبدأ العلماء الكشف عن وجود مركبات الكلوروفلوروكربون CFCs في الجو في سبعينيات القرن الماضي، فقاموا بقياس كميتها في الغلاف الجوي، ووجدوا أنها تزداد عاماً بعد آخر. وبحلول سنة 1995م وجدوا أن كمياتها وصلت مستوى عاليًا، كما هو مبين في الشكل 1-6. وعلى أي حال فقد كان شائعاً على نطاق واسع أنها لا تشكل خطراً على البيئة؛ لأنها مستقرة، لذا لم تشكل مصدر قلق لكثير من العلماء.\nلاحظ العلماء بعد ذلك أن سمك طبقة الأوزون يتناقص، وأن كميات متزايدة من CFCs تصل إلى الغلاف الجوي. فهل هناك علاقة بين الحدين؟\nقبل أن تعرف إجابة هذا السؤال، لا بد أن تفهم بعض الأفكار الأساسية في الكيمياء، وتعرف أيضاً كيف يحل الكيميائيون وغيرهم من العلماء المشكلات العلمية.",
+    "5698": "اختبار الرسم البياني\nصف كيف تغيرت كمية مركبات الكلوروفلوروكربون في الفترة بين عامي 1977 و 1995م؟\n*ppt: وحدة قياس تركيز، تعني جزء من تريليون Part per trillion",
+    "5699": "التقويم 1-1",
+    "5700": "الخلاصة\n● الكيمياء هي دراسة المادة والتغيرات التي تطرأ عليها.\n\n● المادة الكيميائية لها تركيب محدد وثابت وتسمى بالمادة النقية.\n\n● غاز الأوزون يوجد في طبقة الستراتوسفير ويكوّن طبقة واقية للأرض من الأشعة فوق البنفسجية.\n\n● CFCs مواد مصنعة مكونة من الكلور والفلور والكربون، وتعمل على تقليل سمك طبقة الأوزون.",
+    "5701": "1. الفكرة الرئيسة وضح أهمية دراسة الكيمياء للإنسان.\n\n2. عرّف المادة الكيميائية، وأعط مثالين لمادتين كيميائيتين.\n\n3. صف كيف يتكون الأوزون؟ ولماذا يعد مهمًا؟\n\n4. وضح لماذا طُورت مركبات الكلوروفلوروكربون؟ وفيم تستعمل؟\n\n5. فسّر سبب قلق العلماء من تزايد أشعة UVB في الجو.\n\n6. فسّر سبب ازدياد تركيز CFCs في الغلاف الجوي.\n\n7. قوم لماذا كان من المهم تأكيد بيانات دوبسون عن طريق صور الأقمار الاصطناعية؟"
+  }
+}

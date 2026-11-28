@@ -1501,8 +1501,16 @@ export function findBookCoverageDiagnostics(
  * Add each unit's book kind and part to its `[[CONTENT_UNIT ...]]` marker
  * (`kind=WORKED_EXAMPLE part=2`). Text and ids are unchanged, so grounding and
  * citation work exactly as before. Without a book map the text is returned as is.
+ *
+ * With `paragraphs` (g5.v12 only: a unit id → how many paragraph groups its text prints),
+ * a unit of two or more groups also shows `paragraphs=N`: the planner is asked for one
+ * teaching slide per group. No earlier model passes it, so their markers are unchanged.
  */
-export function annotateBookMarkers(text: string, book: KafuoBookStructure | undefined): string {
+export function annotateBookMarkers(
+  text: string,
+  book: KafuoBookStructure | undefined,
+  paragraphs?: ReadonlyMap<string, number> | null,
+): string {
   if (!book) return text;
   const byId = new Map(book.units.map((unit) => [unit.contentUnitId, unit] as const));
   return text.replace(
@@ -1513,7 +1521,9 @@ export function annotateBookMarkers(text: string, book: KafuoBookStructure | und
       const kind = unit.kind ? ` kind=${unit.kind}` : '';
       const part = unit.partIndex !== undefined ? ` part=${unit.partIndex}` : '';
       const element = unit.element ? ` element=${unit.element}` : '';
-      return `[[CONTENT_UNIT id=${id}${rest}${kind}${element}${part}${exerciseMarker(unit)}]]`;
+      const groups = paragraphs?.get(id);
+      const count = groups !== undefined && groups >= 2 ? ` paragraphs=${groups}` : '';
+      return `[[CONTENT_UNIT id=${id}${rest}${kind}${element}${part}${count}${exerciseMarker(unit)}]]`;
     },
   );
 }
