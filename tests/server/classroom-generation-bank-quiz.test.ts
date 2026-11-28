@@ -324,6 +324,143 @@ describe('generateClassroom — g5.v12 check quiz keys (QZ-2, Q-AK)', () => {
     expect(droppedPlan(result)).toMatchObject({ reason: 'unverified_answer_key' });
   });
 
+  // g5.v12 (fact coverage F-W4): a printed fact of a unit no keyed item tests is a
+  // reference too; the quiz must test each unit of its lesson part, QUIZ_UNIT_NOT_TESTED.
+  const FACT = {
+    tag: 'FACT_1',
+    item: {
+      contentUnitId: 'u3',
+      display: 'printed fact' as const,
+      number: null,
+      answer: { type: 'text' as const, value: 'Dobson' },
+    },
+    question: null,
+    fact: { unitId: 'u3', kind: 'name', text: 'Dobson' },
+  };
+  const option = (value: string, label: string) => ({ value, label });
+  /** A question keyed on the book item, verified. */
+  const onItem = {
+    id: 'q1',
+    type: 'single',
+    question: 'Pick one',
+    reference: 'ITEM_1',
+    options: [option('A', 'One'), option('B', 'Two')],
+    answer: ['A'],
+  };
+  /** A question keyed on the printed fact, verified. */
+  const onFact = {
+    id: 'q2',
+    type: 'single',
+    question: 'Who measured it?',
+    reference: 'FACT_1',
+    options: [option('A', 'Dobson'), option('B', 'Davis')],
+    answer: ['A'],
+  };
+  /** The quiz model's answer on each call: `perCall[n]`, the last one repeating. */
+  const scripted = (perCall: Array<Array<Record<string, unknown>>>) => {
+    const users: string[] = [];
+    let quizCalls = 0;
+    mocks.callLLM.mockImplementation(
+      async (request: { messages: Array<{ role: string; content: string }> }) => {
+        const system = request.messages.find((m) => m.role === 'system')?.content ?? '';
+        if (/Action Generator/.test(system)) return { text: ACTIONS };
+        if (/^# Quiz Content Generator/m.test(system)) {
+          users.push(request.messages.find((m) => m.role === 'user')?.content ?? '');
+          const answer = perCall[Math.min(quizCalls, perCall.length - 1)]!;
+          quizCalls += 1;
+          return { text: JSON.stringify(answer) };
+        }
+        return { text: SLIDE_CONTENT };
+      },
+    );
+    return { quizCalls: () => quizCalls, users };
+  };
+  const quizOf = (result: { scenes: Array<{ type: string; content: unknown }> }) =>
+    (
+      result.scenes.find((scene) => scene.type === 'quiz')!.content as unknown as {
+        questions: unknown[];
+      }
+    ).questions;
+  const untestedOf = (result: { outlines: Array<{ id: string; checkQuizUntested?: unknown }> }) =>
+    result.outlines.find((outline) => outline.id === 'w6o2')?.checkQuizUntested;
+
+  it('F-W4: every key verified but a unit untested — regenerated once naming its facts; tested then, no record', async () => {
+    const routed = scripted([
+      [onItem],
+      [
+        onItem,
+        {
+          ...onFact,
+          options: [option('A', 'Dobson'), option('B', 'Davis')],
+          answer: ['A'],
+        },
+      ],
+    ]);
+
+    const result = await run({ ...baseInput, checkQuizKeys: gated([REFERENCE, FACT]) });
+
+    expect(routed.quizCalls()).toBe(2);
+    // The one regeneration names the facts no question tested, beside the book item.
+    expect(routed.users[1]).toContain('No question tests these printed facts');
+    expect(routed.users[1]).toContain('FACT_1 «Dobson»');
+    // The fact's question is verified against the fact as printed, and kept without its tag.
+    expect(quizOf(result)).toHaveLength(2);
+    expect(quizOf(result)[1]).toMatchObject({ question: 'Who measured it?', answer: ['A'] });
+    expect(quizOf(result)[1]).not.toHaveProperty('reference');
+    expect(untestedOf(result)).toBeUndefined();
+  });
+
+  it('F-W4: a unit still untested after the one regeneration is recorded on the plan entry — the quiz is kept', async () => {
+    const routed = scripted([[onItem], [onItem]]);
+
+    const result = await run({ ...baseInput, checkQuizKeys: gated([REFERENCE, FACT]) });
+
+    expect(routed.quizCalls()).toBe(2);
+    expect(quizOf(result)).toHaveLength(1);
+    // A record, never a gate: the quiz is on the Stage with its verified question.
+    expect(untestedOf(result)).toEqual(['u3']);
+    expect(droppedPlan(result)).toBeUndefined();
+  });
+
+  it('F-W4: a fact question whose key is not the fact as printed is dropped, and its unit recorded untested', async () => {
+    const scripted_ = scripted([
+      [
+        onItem,
+        { ...onFact, options: [option('A', 'Davis'), option('B', 'Dobson')], answer: ['A'] },
+      ],
+      [
+        onItem,
+        { ...onFact, options: [option('A', 'Davis'), option('B', 'Dobson')], answer: ['A'] },
+      ],
+    ]);
+
+    const result = await run({ ...baseInput, checkQuizKeys: gated([REFERENCE, FACT]) });
+
+    expect(scripted_.quizCalls()).toBe(2);
+    // «Davis» keys nothing: the question never reaches the Stage (no unverified key).
+    expect(quizOf(result)).toHaveLength(1);
+    expect(untestedOf(result)).toEqual(['u3']);
+  });
+
+  it('F-W4: every unit tested in the first answer — one call, no record', async () => {
+    const routed = scripted([
+      [
+        onItem,
+        { ...onFact, options: [option('A', 'Dobson'), option('B', 'Davis')], answer: ['A'] },
+      ],
+    ]);
+
+    const result = await run({ ...baseInput, checkQuizKeys: gated([REFERENCE, FACT]) });
+
+    expect(routed.quizCalls()).toBe(1);
+    expect(quizOf(result)).toHaveLength(2);
+    expect(untestedOf(result)).toBeUndefined();
+    // The writer is told what a printed fact is.
+    expect(routed.users[0]).toContain(
+      'A printed fact (FACT_1, …) is a fact the book prints in its text',
+    );
+  });
+
   it('A-32: a later slide’s narration never counts the dropped quiz as a page', async () => {
     const closing = {
       ...outlines[0]!,

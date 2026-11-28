@@ -127,6 +127,7 @@ import {
   duplicateStatedFact,
   loadFactCheck,
   type FactCheckOf,
+  type QuizUntested,
 } from '@/lib/server/teaching-package/package-review-facts';
 import type { FactGap } from '@/lib/server/teaching-package/book-fact-coverage';
 import {
@@ -249,6 +250,12 @@ export interface FixLoopContext {
   factGapsOf?: (scenes: readonly AppScene[]) => FactGap[];
   /** g5.v12 (fact coverage only): unit id → its lesson part, for the place of a new slide. */
   factParts?: ReadonlyMap<string, number>;
+  /**
+   * g5.v12 (fact coverage F-W4 only): each check quiz of these Scenes with the units of its
+   * lesson part whose printed facts none of its questions names. The fix loop decides the
+   * server's QUIZ_UNIT_NOT_TESTED findings from it. Absent on every other package.
+   */
+  quizUntestedOf?: (scenes: readonly AppScene[]) => QuizUntested[];
 }
 
 /**
@@ -1276,7 +1283,13 @@ export async function runPackageReview(
         findings,
         ...(learnerFirst ? { learnerFirst: true } : {}),
         ...(figureSet ? { figureRoom } : {}),
-        ...(factCheck ? { factGapsOf: factCheck.gapsOf, factParts: factCheck.parts } : {}),
+        ...(factCheck
+          ? {
+              factGapsOf: factCheck.gapsOf,
+              factParts: factCheck.parts,
+              quizUntestedOf: factCheck.quizUntestedOf,
+            }
+          : {}),
         heartbeat,
         callReviewer: async (request) => {
           const answered = await callReviewer(request);

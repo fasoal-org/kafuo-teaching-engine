@@ -3,16 +3,26 @@
  * checked by code against the approved answers of the book items it cites; what is not
  * verified is dropped, and nothing unverified is ever kept.
  */
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
 import { describe, expect, it } from 'vitest';
 
+import { teacherParityBook } from '@/lib/server/teaching-package/book-coverage';
+import { factUnitsOf, factUnitsOfParts } from '@/lib/server/teaching-package/book-fact-coverage';
 import {
   checkQuizReferences,
+  FACT_REFERENCES_PER_UNIT,
   isBankedCheckQuiz,
   keyCorrection,
+  QUIZ_UNIT_NOT_TESTED,
+  quizUnitsNotTested,
+  quizUnitsNotTestedOf,
   referenceDirective,
   verifyCheckQuizKeys,
 } from '@/lib/server/teaching-package/check-quiz-keys';
 import type { KeyedGuideItem } from '@/lib/server/teaching-package/guide-answers';
+import type { KafuoBookStructure, KafuoBookStructureUnit } from '@/lib/types/teaching-package';
 import type { SceneOutline } from '@/lib/types/generation';
 import type { QuizQuestion } from '@/lib/types/stage';
 
@@ -291,5 +301,224 @@ describe('verifyCheckQuizKeys', () => {
     );
     expect(correction).toContain('question 1: its key is not the approved answer');
     expect(correction).toContain('300 Pa');
+  });
+});
+
+describe('F-W4: a printed fact as a reference (lesson 309, part 2)', () => {
+  const lesson = () =>
+    JSON.parse(
+      readFileSync(
+        join(__dirname, '..', 'fixtures', 'fact-coverage', 'lesson-309-book.json'),
+        'utf8',
+      ),
+    ) as {
+      rules: KafuoBookStructure['rules'];
+      units: KafuoBookStructureUnit[];
+      texts: Record<string, string>;
+    };
+  const { rules, units, texts: printed } = lesson();
+  // The book as a g5.v12 run requires it: every listed unit with text is required.
+  const book = teacherParityBook(
+    {
+      templateVersionId: '7',
+      rules,
+      units: units.map((unit) =>
+        unit.partIndex !== undefined ? { ...unit, required: true } : unit,
+      ),
+    },
+    { key: 'g5', version: 'g5.v12' },
+    undefined,
+  )!;
+  const texts = new Map(Object.entries(printed));
+  const everyFactUnit = factUnitsOf(book, texts);
+  /** Part 2 (objective 211): the units its check quiz cites. */
+  const PART2_UNITS = ['5690', '5691', '5692', '5693', '5694'];
+  const PART2 = checkQuiz(PART2_UNITS);
+  const part2 = () => factUnitsOfParts(book, PART2_UNITS, everyFactUnit);
+
+  it('the facts of the quiz’s lesson part, and of no other', () => {
+    expect(part2().map(({ unit }) => String(unit.contentUnitId))).toEqual(['5691', '5693']);
+    // Part 1 (objective 210): its own unit only.
+    expect(
+      factUnitsOfParts(book, ['5686', '5688'], everyFactUnit).map(({ unit }) =>
+        String(unit.contentUnitId),
+      ),
+    ).toEqual(['5688']);
+    // A unit of no lesson part brings none.
+    expect(factUnitsOfParts(book, ['5682'], everyFactUnit)).toEqual([]);
+  });
+
+  it('each unit no keyed item tests adds its two most askable facts — Dobson and the DU for 5693', () => {
+    const references = checkQuizReferences(PART2, null, texts, part2());
+    expect(references.map((reference) => [reference.tag, reference.item.contentUnitId])).toEqual([
+      ['FACT_1', '5691'],
+      ['FACT_2', '5691'],
+      ['FACT_3', '5693'],
+      ['FACT_4', '5693'],
+    ]);
+    // The key is the fact as the book prints it (a definition by its term).
+    expect(references.map((reference) => reference.item.answer)).toEqual([
+      { type: 'text', value: '90%' },
+      { type: 'text', value: 'المخلوقات الحية' },
+      { type: 'text', value: '300 دوبسون (DU)' },
+      { type: 'text', value: 'دوبسون' },
+    ]);
+    expect(references.every((reference) => reference.question === null)).toBe(true);
+    expect(references.every((reference) => reference.item.display === 'printed fact')).toBe(true);
+    expect(references[2]!.fact).toEqual({
+      unitId: '5693',
+      kind: 'number',
+      text: '300 دوبسون (DU)',
+    });
+    // Two a unit at most.
+    expect(FACT_REFERENCES_PER_UNIT).toBe(2);
+  });
+
+  it('a unit a keyed item tests adds no fact; without fact units nothing changes', () => {
+    const guide = { keyed: [item('5691', '3', { type: 'number', value: 50, unit: 'km' })] };
+    const references = checkQuizReferences(PART2, guide, texts, part2());
+    expect(references.map((reference) => [reference.tag, reference.item.contentUnitId])).toEqual([
+      ['ITEM_1', '5691'],
+      ['FACT_1', '5693'],
+      ['FACT_2', '5693'],
+    ]);
+    // Every model before g5.v12, and a run that read no facts: the references as they were.
+    expect(checkQuizReferences(PART2, null, texts)).toEqual([]);
+    expect(checkQuizReferences(PART2, guide, texts).map((reference) => reference.tag)).toEqual([
+      'ITEM_1',
+    ]);
+  });
+
+  it('the directive names the facts and says what a fact entry is; with none it is the old directive', () => {
+    const references = checkQuizReferences(PART2, null, texts, part2());
+    const directive = referenceDirective(references);
+    expect(directive).toContain(
+      'Write the questions ONLY from the book items and the printed facts below, at most one question per entry:',
+    );
+    expect(directive).toContain(
+      '- FACT_3 (a printed fact of the lesson)\n   Printed fact: 300 دوبسون (DU)\n   Approved answer: 300 دوبسون (DU)',
+    );
+    expect(directive).toContain('naming its entry ("ITEM_1", "FACT_1", …)');
+    expect(directive).toContain(
+      'A printed fact (FACT_1, …) is a fact the book prints in its text, with no question of its own: write one question a learner answers with that fact, its correct option being the fact as printed.',
+    );
+    // No fact among the references: word for word the directive of a quiz keyed from book items.
+    const old = referenceDirective(checkQuizReferences(checkQuiz(['u2', 'u5', 'u9']), GUIDE));
+    expect(old).toContain(
+      'Write the questions ONLY from the book items below, at most one question per item:',
+    );
+    expect(old).toContain('naming its item ("ITEM_1", …)');
+    expect(old).not.toContain('FACT');
+    expect(old).not.toContain('printed fact');
+    // No id and no unit number reaches the writer.
+    expect(directive).not.toContain('5693');
+  });
+
+  it('a fact’s key is the fact as printed, exactly — never a paraphrase, never a leaked tag', () => {
+    const references = checkQuizReferences(PART2, null, texts, part2());
+    const verified = verifyCheckQuizKeys(
+      [question('FACT_3', ['300 دوبسون (DU)', '400 دوبسون (DU)'], ['A'])],
+      references,
+    );
+    expect(verified.failed).toEqual([]);
+    expect(verified.verifiedTags).toEqual(['FACT_3']);
+    expect(verified.verified[0]).not.toHaveProperty('reference');
+    // The same words whatever their brackets: normalization, not a byte compare.
+    expect(
+      verifyCheckQuizKeys([question('FACT_3', ['300 دوبسون DU', 'x'], ['A'])], references).failed,
+    ).toEqual([]);
+    // «300 وحدة دوبسون» is a paraphrase: never mere containment (review M1).
+    expect(
+      verifyCheckQuizKeys(
+        [question('FACT_3', ['300 وحدة دوبسون', 'x'], ['A'])],
+        references,
+      ).failed.map((entry) => entry.reason),
+    ).toEqual(['its key is not the approved answer']);
+    // The key names no option; another option also states the fact.
+    expect(
+      verifyCheckQuizKeys(
+        [
+          question('FACT_4', ['دوبسون', 'ميجلي'], ['C']),
+          question('FACT_4', ['دوبسون', 'دوبسون'], ['A']),
+        ],
+        references,
+      ).failed.map((entry) => entry.reason),
+    ).toEqual(['its key names no option', 'another option also states the approved answer']);
+    // Nothing internal reaches a learner: a fact tag shown is a leak.
+    expect(
+      verifyCheckQuizKeys([question('FACT_4', ['FACT_4', 'ميجلي'], ['A'])], references).failed.map(
+        (entry) => entry.reason,
+      ),
+    ).toEqual(['it shows an internal item tag']);
+  });
+
+  it('names the units the quiz tests no printed fact of (QUIZ_UNIT_NOT_TESTED)', () => {
+    const references = checkQuizReferences(PART2, null, texts, part2());
+    const untested = (questions: Parameters<typeof verifyCheckQuizKeys>[0]) =>
+      quizUnitsNotTested(verifyCheckQuizKeys(questions, references), references);
+    expect(QUIZ_UNIT_NOT_TESTED).toBe('QUIZ_UNIT_NOT_TESTED');
+    // Both units of the part, when nothing was written for their facts.
+    expect(untested([])).toEqual(['5691', '5693']);
+    // One verified question on a unit tests it.
+    expect(untested([question('FACT_3', ['300 دوبسون (DU)', 'x'], ['A'])])).toEqual(['5691']);
+    expect(untested([question('FACT_2', ['المخلوقات الحية', 'x'], ['A'])])).toEqual(['5693']);
+    expect(
+      untested([
+        question('FACT_1', ['90%', 'x'], ['A']),
+        question('FACT_4', ['دوبسون', 'x'], ['A']),
+      ]),
+    ).toEqual([]);
+    // A question whose key was not verified tests nothing.
+    expect(
+      untested([
+        question('FACT_2', ['المخلوقات', 'x'], ['A']),
+        question('FACT_3', ['300 دوبسون (DU)', 'x'], ['A']),
+      ]),
+    ).toEqual(['5691']);
+    // No fact reference at all (a quiz keyed from book items only): nothing to test.
+    expect(
+      quizUnitsNotTested(
+        { verified: [], failed: [], verifiedTags: [] },
+        checkQuizReferences(checkQuiz(['u2']), GUIDE),
+      ),
+    ).toEqual([]);
+  });
+
+  it('the one regeneration names the facts no question tested; with none, the correction as it was', () => {
+    const references = checkQuizReferences(PART2, null, texts, part2());
+    const untested = references.filter((reference) => reference.tag === 'FACT_3');
+    const correction = keyCorrection([], references, untested);
+    expect(correction).toContain(
+      'No question tests these printed facts: write one question for each, its correct option being the fact as printed: FACT_3 «300 دوبسون (DU)».',
+    );
+    expect(keyCorrection([], references)).not.toContain('No question tests');
+  });
+
+  it('on a written quiz, whose questions carry no tag: a unit is untested when no question names a fact of it', () => {
+    const questions = [
+      {
+        question: 'من العالم الذي بدأ قياس غاز الأوزون في الغلاف الجوي؟',
+        options: [{ label: 'دوبسون' }, { label: 'ديفي' }],
+      },
+      { question: 'سؤال آخر', options: [{ label: 'شيء آخر' }] },
+    ];
+    expect(quizUnitsNotTestedOf(questions, part2(), new Set())).toEqual(['5691']);
+    // An explanation names the fact: tested. A unit a keyed item tests: never untested here.
+    expect(
+      quizUnitsNotTestedOf(
+        [
+          ...questions,
+          {
+            question: 'كم نسبة الأوزون في الستراتوسفير؟',
+            options: [{ label: 'x' }],
+            analysis: '90%',
+          },
+        ],
+        part2(),
+        new Set(),
+      ),
+    ).toEqual([]);
+    expect(quizUnitsNotTestedOf([], part2(), new Set(['5691', '5693']))).toEqual([]);
+    expect(quizUnitsNotTestedOf(questions, part2(), new Set(['5691']))).toEqual([]);
   });
 });

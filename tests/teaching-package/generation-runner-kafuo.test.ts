@@ -4185,6 +4185,8 @@ describe('teaching package generation runner — Kafuo Layer B', () => {
       bookGroundedQuestions?: unknown;
       /** The source text the planner reads, its unit markers annotated. */
       pdfText?: string;
+      /** F-W4: the run's keyed check-quiz option (`referencesOf`). */
+      checkQuizKeys?: { referencesOf: (outline: SceneOutline) => unknown } | undefined;
     }
 
     /**
@@ -4202,6 +4204,8 @@ describe('teaching package generation runner — Kafuo Layer B', () => {
         dropCheckQuiz?: string;
         /** The key points of a planned slide, read from what the planner was asked; `undefined`: the double's own. */
         keyPointsFor?: (user: string) => string[] | undefined;
+        /** F-W4: the check quiz the pipeline left with a unit no question tests (its record on the plan entry). */
+        untestedQuiz?: { outlineId: string; unitIds: string[] };
       },
       seen: Seen,
     ) {
@@ -4209,6 +4213,7 @@ describe('teaching package generation runner — Kafuo Layer B', () => {
         const correction = options.correction!;
         seen.requirement = execution.requirement;
         seen.pdfText = execution.pdfContent?.text;
+        seen.checkQuizKeys = (execution as { checkQuizKeys?: Seen['checkQuizKeys'] }).checkQuizKeys;
         seen.bookGroundedQuestions = (
           execution as { bookGroundedQuestions?: unknown }
         ).bookGroundedQuestions;
@@ -4271,17 +4276,22 @@ describe('teaching package generation runner — Kafuo Layer B', () => {
         const finalized: SceneOutline[] =
           correction.finalizeOutlines?.(refined ?? outlines) ?? refined ?? outlines;
         // A-32: the dropped check quiz keeps its plan entry, marked, with no Scene.
-        const final: SceneOutline[] = finalized.map((outline) =>
-          outline.id === plans.dropCheckQuiz
-            ? {
-                ...outline,
-                checkQuizDropped: {
-                  reason: 'unverified_answer_key' as const,
-                  sceneId: `dropped-${outline.id}`,
-                },
-              }
-            : outline,
-        );
+        const final: SceneOutline[] = finalized.map((outline) => {
+          if (outline.id === plans.dropCheckQuiz) {
+            return {
+              ...outline,
+              checkQuizDropped: {
+                reason: 'unverified_answer_key' as const,
+                sceneId: `dropped-${outline.id}`,
+              },
+            };
+          }
+          // F-W4: a quiz kept on the Stage, with the units its questions test no fact of.
+          if (plans.untestedQuiz?.outlineId === outline.id) {
+            return { ...outline, checkQuizUntested: plans.untestedQuiz.unitIds };
+          }
+          return outline;
+        });
         seen.final = final;
         mocks.sceneGenerationReached();
         const reserved = await options.persistence.reserve((id: string) => ({
@@ -4658,6 +4668,83 @@ describe('teaching package generation runner — Kafuo Layer B', () => {
       expect(
         seen.final!.filter((outline) => !outline.id.includes('missing_fact_group')).length,
       ).toBeGreaterThan(0);
+    });
+
+    it('F-W4 (fact coverage): g5.v12 gives a check quiz its lesson part’s printed facts as references; g5.v11 keys no quiz', async () => {
+      const lesson309 = JSON.parse(
+        readFileSync(
+          path.join(__dirname, '..', 'fixtures', 'fact-coverage', 'lesson-309-book.json'),
+          'utf8',
+        ),
+      ) as { texts: Record<string, string> };
+      const units = UNITS.map((unit) =>
+        unit.id === 'u1' ? { ...unit, normalizedText: lesson309.texts['5693']! } : unit,
+      );
+      const seen: Seen = {};
+      mockBookRun({ first: planWithGaps }, seen);
+      await startBook(bookContext('g5.v12'), [], units);
+      const referencesOf = seen.checkQuizKeys!.referencesOf as (outline: SceneOutline) => unknown;
+      const [q1, q2] = ['q1', 'q2'].map(
+        (id) => planWithGaps().find((outline) => outline.id === id)!,
+      );
+      // q1 cites its block's check unit u2; its lesson part prints Dobson and the DU in u1,
+      // and no keyed item tests u1: two printed facts are references the quiz must test.
+      expect(
+        (referencesOf(q1) as Array<{ tag: string; fact?: { unitId: string; text: string } }>).map(
+          (reference) => [reference.tag, reference.fact?.unitId, reference.fact?.text],
+        ),
+      ).toEqual([
+        ['FACT_1', 'u1', '300 دوبسون (DU)'],
+        ['FACT_2', 'u1', 'دوبسون'],
+      ]);
+      // A lesson part the book prints no fact in: no reference there.
+      expect(referencesOf(q2)).toEqual([]);
+      // Only a quiz is keyed: a slide never.
+      expect(referencesOf(planWithGaps().find((outline) => outline.id === 'c1')!)).toBeNull();
+      // g5.v11 is unchanged: no keyed check quiz at all.
+      const v11: Seen = {};
+      mockBookRun({ first: planWithGaps }, v11);
+      await startBook(bookContext('g5.v11'), [], units);
+      expect(v11.checkQuizKeys).toBeUndefined();
+    });
+
+    it('F-W4 (fact coverage): a check quiz left with a unit no question tests is recorded on the attempt, never a gate', async () => {
+      const lesson309 = JSON.parse(
+        readFileSync(
+          path.join(__dirname, '..', 'fixtures', 'fact-coverage', 'lesson-309-book.json'),
+          'utf8',
+        ),
+      ) as { texts: Record<string, string> };
+      const units = UNITS.map((unit) =>
+        unit.id === 'u1' ? { ...unit, normalizedText: lesson309.texts['5693']! } : unit,
+      );
+      // A planner that teaches what it was asked to for a paragraph's facts.
+      const namedFacts = (user: string): string[] | undefined =>
+        user.includes('Its key points must name these printed facts')
+          ? [...user.matchAll(/«([^»]+)»/gu)].map((match) => match[1]!)
+          : undefined;
+      const seen: Seen = {};
+      mockBookRun(
+        {
+          first: planWithGaps,
+          keyPointsFor: namedFacts,
+          untestedQuiz: { outlineId: 'q1', unitIds: ['u1'] },
+        },
+        seen,
+      );
+      const attemptId = await startBook(bookContext('g5.v12'), [], units);
+      // The run succeeds: an untested unit alone never blocks.
+      expect((await readAttemptByIdFor(attemptId)).status).toBe('succeeded');
+      // The record names the quiz's plan entry and the unit, never book text.
+      expect((await snapshotOf(attemptId)).quizUnitsNotTested).toEqual([
+        { outlineId: 'q1', unitIds: ['u1'] },
+      ]);
+      // Every unit tested: no record at all.
+      const clean: Seen = {};
+      mockBookRun({ first: planWithGaps, keyPointsFor: namedFacts }, clean);
+      const cleanAttempt = await startBook(bookContext('g5.v12'), [], units);
+      expect((await readAttemptByIdFor(cleanAttempt)).status).toBe('succeeded');
+      expect((await snapshotOf(cleanAttempt)).quizUnitsNotTested).toBeUndefined();
     });
 
     it('M4 (wave 1 review): a book map whose parts cannot be laid on the blocks fails closed before any model call', async () => {

@@ -41,6 +41,7 @@ import {
   checkQuizReferences,
   isBankedCheckQuiz,
 } from '@/lib/server/teaching-package/check-quiz-keys';
+import { versionPartFactUnits } from '@/lib/server/teaching-package/book-fact-context';
 import {
   bookPartBlocksFor,
   type BookPartBlocks,
@@ -755,23 +756,30 @@ export async function regenerateSlideScene(
         : request.instruction;
     // g5.v11 (review finding 2): the producing attempt's pinned guide, so the editor's
     // and the AI reviewer's regenerations are checked like the run. Read for g5.v11 only.
-    const guideAnswers =
+    // The version's retained units, read once: the guide's context, and (g5.v12 fact
+    // coverage F-W4) the printed facts a check quiz is regenerated with.
+    const retainedUnits =
       retained && isGuideAnswerModel(version.teachingModel)
+        ? (
+            await readAllContentUnitsForVersion(pool, grant.versionId, {
+              tenantId: grant.tenantId,
+            })
+          ).units
+        : null;
+    const guideAnswers =
+      retained && retainedUnits
         ? guideAnswerContextOf({
             teachingModel: version.teachingModel,
             snapshot: retained.inputSnapshot,
-            units: (
-              await readAllContentUnitsForVersion(pool, grant.versionId, {
-                tenantId: grant.tenantId,
-              })
-            ).units,
+            units: retainedUnits,
             language: stage.language,
           })
         : null;
     // g5.v12 (QZ-2, Q-AK): a check quiz the question bank imports is regenerated from its
     // references and checked by code, as in the run; none → refused, nothing written.
     const previous = row.previousScene;
-    const checkQuizKeyReferences =
+    // A package Scene may be stored without its citations; its plan entry has them.
+    const checkQuizCited =
       isBookPartPlacementModel(version.teachingModel) &&
       request.mode !== 'narration' &&
       isBankedCheckQuiz({
@@ -779,18 +787,27 @@ export async function regenerateSlideScene(
         type: previous.type,
         teachingStage: previous.teachingStage,
       })
-        ? checkQuizReferences(
-            // A package Scene may be stored without its citations; its plan entry has them.
-            {
-              sourceContentUnitIds: citedContentUnitIds(
-                previous,
-                stageDocument.outline as Parameters<typeof citedContentUnitIds>[1],
-              ),
-            },
-            guideAnswers?.resolved,
-            guideAnswers?.unitTexts,
+        ? citedContentUnitIds(
+            previous,
+            stageDocument.outline as Parameters<typeof citedContentUnitIds>[1],
           )
         : null;
+    const checkQuizKeyReferences = checkQuizCited
+      ? checkQuizReferences(
+          { sourceContentUnitIds: checkQuizCited },
+          guideAnswers?.resolved,
+          guideAnswers?.unitTexts,
+          // g5.v12 (fact coverage F-W4): its lesson part's printed facts, as in the run,
+          // so a unit no keyed item tests is tested here too.
+          await versionPartFactUnits(
+            pool,
+            version,
+            retained?.inputSnapshot,
+            retainedUnits ?? [],
+            checkQuizCited,
+          ),
+        )
+      : null;
     const generated = await (deps.regenerate ?? regenerateOneScene)({
       scene: row.previousScene,
       ...(sacredExerciseUnitIds ? { sacredExerciseUnitIds } : {}),

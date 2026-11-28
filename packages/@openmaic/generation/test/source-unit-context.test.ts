@@ -194,6 +194,25 @@ describe('scene prompts', () => {
     });
     expect(withUnits.user).toBe(bare.user);
     expect(bare.user).not.toContain('Approved textbook source');
+    expect(bare.user).not.toContain('Every Test Point names a printed fact');
+    // The template renderer nests no conditional: nothing of a marker may leak either way.
+    expect(bare.user).not.toContain('{{');
+  });
+
+  it('F-W4 (g5.v12): a quiz written from the book keys every Test Point by the fact as printed', async () => {
+    const store: { user?: string } = {};
+    await generateSceneContent(quiz(), capture(store, QUIZ_RESPONSE), {
+      sourceUnits: WITH_CHECK,
+      bookGroundedQuestions: questions,
+    });
+    expect(store.user).toContain(
+      'Every Test Point names a printed fact from the cited text. The answer key is that fact as the book prints it.',
+    );
+    // Right after the source's own grounding sentence, before the language directive.
+    expect(store.user).toMatch(
+      /never invent a value, an example or a fact\.\nEvery Test Point names a printed fact from the cited text\. The answer key is that fact as the book prints it\.\n\n## Language Directive/u,
+    );
+    expect(store.user).not.toContain('{{');
   });
 
   it('QZ-6: a try-it slide sets only its check unit’s own text, never the worked example', async () => {

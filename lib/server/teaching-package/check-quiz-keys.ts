@@ -47,6 +47,11 @@ import {
   type ResolvedTeacherGuide,
 } from '@/lib/server/teaching-package/guide-answers';
 import { isAttemptOutline } from '@/lib/server/teaching-package/attempt-quizzes';
+import {
+  factNamedIn,
+  type BookFact,
+  type FactUnit,
+} from '@/lib/server/teaching-package/book-fact-coverage';
 import type { SceneOutline } from '@/lib/types/generation';
 import type { KafuoTeacherGuideAnswer } from '@/lib/types/teaching-package';
 import type { QuizQuestion } from '@/lib/types/stage';
@@ -54,18 +59,120 @@ import type { QuizQuestion } from '@/lib/types/stage';
 /** Why a single-scene regeneration of a check quiz with no verifiable key is refused. */
 export const CHECK_QUIZ_KEY_UNVERIFIED = 'CHECK_QUIZ_KEY_UNVERIFIED';
 
+/** g5.v12 (fact coverage F-W4): a check quiz tests no printed fact of this unit. */
+export const QUIZ_UNIT_NOT_TESTED = 'QUIZ_UNIT_NOT_TESTED';
+
 /** The flow stage whose quiz the question bank imports. */
 const CHECK_QUIZ_STAGE = 'outcome_check_understanding';
 
 /** The field a question names its reference in (stripped before anything is saved). */
 const REFERENCE_FIELD = 'reference';
 
+/**
+ * g5.v12 (fact coverage F-W4, 28 Nov 2026): a printed fact as a reference. The book prints
+ * no question for it; its approved answer is the fact as the book prints it, so a question
+ * on it is keyed and checked exactly like one on a keyed book item (decision Q-AK).
+ */
+export interface FactReferenceItem {
+  contentUnitId: string;
+  /** How it is named to the writers. */
+  display: 'printed fact';
+  /** Never a check item: no number. */
+  number: null;
+  /** The fact as the book prints it. */
+  answer: { type: 'text'; value: string };
+}
+
 export interface CheckQuizReference {
   /** The tag a question names it by: `ITEM_1`, `ITEM_2`, … in the quiz's own order. */
   tag: string;
-  item: KeyedGuideItem;
+  item: KeyedGuideItem | FactReferenceItem;
   /** The book's own question text for the item, when its unit text is known. */
   question: string | null;
+  /** Set on a printed-fact reference: the fact's unit, its kind and its text. */
+  fact?: { unitId: string; kind: string; text: string };
+}
+
+/** The most printed facts one unit adds to a check quiz. */
+export const FACT_REFERENCES_PER_UNIT = 2;
+
+/** A fact longer than this is no option a learner reads (a definition's words, a statement). */
+const FACT_OPTION_MAX_CHARS = 40;
+
+/** The key a question on a fact is checked against: a definition by its term, the rest as printed. */
+function factKey(fact: BookFact): string {
+  return fact.match.type === 'definition' ? (fact.text.split(':')[0] ?? '').trim() : fact.text;
+}
+
+/** What a fact question is best asked on first, by the fact's kind. */
+function factRank(fact: BookFact): number {
+  switch (fact.kind) {
+    case 'number':
+    case 'percent':
+      return 0;
+    case 'name':
+    case 'instrument':
+      return 1;
+    case 'list':
+      return 2;
+    case 'acronym':
+      return 3;
+    case 'term':
+      return 4;
+    case 'definition':
+      return 5;
+    case 'year':
+      return 6;
+    default:
+      return 7;
+  }
+}
+
+/**
+ * g5.v12 (F-W4): the printed facts of `units` as references, for the units no keyed item
+ * tests (`testedByKeyed`), in book order: at most {@link FACT_REFERENCES_PER_UNIT} a unit,
+ * the kinds a learner is best asked first -- a number with its unit, then a name, an
+ * instrument, a list member, … -- one fact of a kind. Never a fact the book does not print
+ * (F-4): the key is the book's own words.
+ */
+export function factQuizReferences(
+  units: readonly FactUnit[],
+  testedByKeyed: ReadonlySet<string>,
+): CheckQuizReference[] {
+  const references: CheckQuizReference[] = [];
+  for (const { unit, facts } of units) {
+    const unitId = String(unit.contentUnitId);
+    if (testedByKeyed.has(unitId)) continue;
+    const seen = new Set<string>();
+    const kinds = new Set<number>();
+    const chosen = facts
+      .filter((fact) => fact.examinable)
+      .map((fact) => ({ fact, key: factKey(fact) }))
+      .filter(({ key }) => key.length >= 2 && key.length <= FACT_OPTION_MAX_CHARS)
+      .sort((a, b) => factRank(a.fact) - factRank(b.fact))
+      .filter(({ fact, key }) => {
+        // One fact of a kind, and one printing of a fact.
+        if (seen.has(key) || kinds.has(factRank(fact))) return false;
+        seen.add(key);
+        kinds.add(factRank(fact));
+        return true;
+      })
+      .slice(0, FACT_REFERENCES_PER_UNIT);
+    for (const { fact, key } of chosen) {
+      references.push({
+        tag: `FACT_${references.length + 1}`,
+        item: {
+          contentUnitId: unitId,
+          display: 'printed fact',
+          number: null,
+          answer: { type: 'text', value: key },
+        },
+        question: null,
+        fact: { unitId, kind: fact.kind, text: key },
+      });
+    }
+  }
+  return references;
 }
 
 /** A check quiz the question bank imports: a quiz at the check stage, never an attempt. */
@@ -82,39 +189,70 @@ export function isBankedCheckQuiz(
 /**
  * The references of a check quiz: the guide's keyed items of the units it cites, in book
  * order. Empty without a guide, or when none of its items is cited.
+ *
+ * g5.v12 (fact coverage F-W4): with `factUnits` -- the printed facts of the quiz's lesson
+ * part -- every unit no keyed item tests adds its facts as references, so the quiz tests
+ * each of its units. Absent on every other model, and wherever the facts are not read.
  */
 export function checkQuizReferences(
   outline: Pick<SceneOutline, 'sourceContentUnitIds'>,
   guide: Pick<ResolvedTeacherGuide, 'keyed'> | null | undefined,
   unitTexts?: ReadonlyMap<string, string>,
+  factUnits?: readonly FactUnit[],
 ): CheckQuizReference[] {
-  if (!guide) return [];
   const cited = new Set((outline.sourceContentUnitIds ?? []).map(String));
-  return (
-    guide.keyed
-      .filter((item) => cited.has(String(item.contentUnitId)))
-      // A book choice names the book's own options by letter, which code cannot tie to a
-      // generated question's options: never a reference (review H1).
-      .filter((item) => item.answer.type !== 'choice')
-      .map((item, index) => {
-        const text = unitTexts?.get(String(item.contentUnitId));
-        const question = text ? guideItemQuestionText(text, item).trim() : '';
-        return { tag: `ITEM_${index + 1}`, item, question: question || null };
-      })
-  );
+  const keyed: CheckQuizReference[] = guide
+    ? guide.keyed
+        .filter((item) => cited.has(String(item.contentUnitId)))
+        // A book choice names the book's own options by letter, which code cannot tie to a
+        // generated question's options: never a reference (review H1).
+        .filter((item) => item.answer.type !== 'choice')
+        .map((item, index) => {
+          const text = unitTexts?.get(String(item.contentUnitId));
+          const question = text ? guideItemQuestionText(text, item).trim() : '';
+          return { tag: `ITEM_${index + 1}`, item, question: question || null };
+        })
+    : [];
+  if (!factUnits) return keyed;
+  return [
+    ...keyed,
+    ...factQuizReferences(
+      factUnits,
+      new Set(keyed.map((reference) => String(reference.item.contentUnitId))),
+    ),
+  ];
 }
 
 function describeReference(reference: CheckQuizReference): string {
+  if (reference.fact) {
+    return `- ${reference.tag} (a printed fact of the lesson)\n   Printed fact: ${reference.fact.text}\n   Approved answer: ${reference.item.answer.value}`;
+  }
   const question = reference.question ? `\n   Book question: ${reference.question}` : '';
   return `- ${reference.tag} (book item ${reference.item.display})${question}\n   Approved answer: ${formatGuideAnswer(reference.item.answer)}`;
 }
 
-/** The instruction every generation of a keyed check quiz carries. */
+/**
+ * The instruction every generation of a keyed check quiz carries. With a printed fact
+ * among the references it says what a fact entry is; without one it is word for word the
+ * instruction of a quiz keyed from book items alone.
+ */
 export function referenceDirective(references: readonly CheckQuizReference[]): string {
+  const facts = references.some((reference) => reference.fact !== undefined);
+  const rules = facts
+    ? `Every question: "type": "single", exactly one correct option, and a "${REFERENCE_FIELD}" field naming its entry ("ITEM_1", "FACT_1", …). Its correct option must state that entry's approved answer exactly (the same number and unit, the same truth value, the same words), and no other option may state it. A true/false question states the book's own statement word for word, never negated. Never write an entry tag (ITEM_1, FACT_1, …) in a question, an option or an explanation. A question that names no entry, names an unknown entry, or keys anything but the approved answer is removed.`
+    : `Every question: "type": "single", exactly one correct option, and a "${REFERENCE_FIELD}" field naming its item ("ITEM_1", …). Its correct option must state that item's approved answer exactly (the same number and unit, the same truth value, the same words), and no other option may state it. A true/false question states the book's own statement word for word, never negated. Never write an item tag (ITEM_1, …) in a question, an option or an explanation. A question that names no item, names an unknown item, or keys anything but the approved answer is removed.`;
   return [
-    'ANSWER KEYS ARE CHECKED BY CODE. Write the questions ONLY from the book items below, at most one question per item:',
+    facts
+      ? 'ANSWER KEYS ARE CHECKED BY CODE. Write the questions ONLY from the book items and the printed facts below, at most one question per entry:'
+      : 'ANSWER KEYS ARE CHECKED BY CODE. Write the questions ONLY from the book items below, at most one question per item:',
     ...references.map(describeReference),
-    `Every question: "type": "single", exactly one correct option, and a "${REFERENCE_FIELD}" field naming its item ("ITEM_1", …). Its correct option must state that item's approved answer exactly (the same number and unit, the same truth value, the same words), and no other option may state it. A true/false question states the book's own statement word for word, never negated. Never write an item tag (ITEM_1, …) in a question, an option or an explanation. A question that names no item, names an unknown item, or keys anything but the approved answer is removed.`,
+    rules,
+    // g5.v12 (fact coverage F-W4): a printed fact is the book's, with no question of its own.
+    ...(facts
+      ? [
+          'A printed fact (FACT_1, …) is a fact the book prints in its text, with no question of its own: write one question a learner answers with that fact, its correct option being the fact as printed. Take the question from the cited text, and never test anything that text does not print.',
+        ]
+      : []),
   ].join('\n');
 }
 
@@ -123,6 +261,68 @@ export interface CheckQuizVerification {
   verified: QuizQuestion[];
   /** The removed questions: their position, their tag (if any) and why (no answer text). */
   failed: Array<{ index: number; tag: string | null; reason: string }>;
+  /** The tag of each reference a verified question keyed (g5.v12: which units the quiz tests). */
+  verifiedTags: string[];
+}
+
+/**
+ * g5.v12 (fact coverage F-W4): the units whose printed facts no verified question of the
+ * quiz tests ({@link QUIZ_UNIT_NOT_TESTED}). A unit is tested when a reference of it was
+ * verified; a fact reference exists only for a unit no keyed item tests.
+ */
+export function quizUnitsNotTested(
+  checked: CheckQuizVerification,
+  references: readonly CheckQuizReference[],
+): string[] {
+  const verified = new Set(checked.verifiedTags);
+  const tested = new Set(
+    references
+      .filter((reference) => verified.has(reference.tag))
+      .map((reference) => String(reference.item.contentUnitId)),
+  );
+  return [
+    ...new Set(
+      references
+        .filter(
+          (reference) =>
+            reference.fact !== undefined && !tested.has(String(reference.item.contentUnitId)),
+        )
+        .map((reference) => String(reference.item.contentUnitId)),
+    ),
+  ];
+}
+
+/** What the re-check reads of a written question: its stem, its explanation, its options' labels. */
+export interface WrittenQuestionText {
+  question?: string | null;
+  analysis?: string | null;
+  options?: ReadonlyArray<{ label?: string | null }> | null;
+}
+
+/**
+ * g5.v12 (fact coverage F-W4), on a written quiz (the package review's re-check): the units
+ * whose printed facts no question of the quiz names. The live questions carry no tag (it is
+ * stripped), so a fact is read by its words here.
+ */
+export function quizUnitsNotTestedOf(
+  questions: readonly WrittenQuestionText[] | undefined | null,
+  units: readonly FactUnit[],
+  testedByKeyed: ReadonlySet<string>,
+): string[] {
+  const shown = (questions ?? []).map((question) =>
+    [
+      question.question ?? '',
+      question.analysis ?? '',
+      ...(question.options ?? []).map((option) => option.label ?? ''),
+    ].join('\n'),
+  );
+  return units
+    .filter(
+      ({ unit, facts }) =>
+        !testedByKeyed.has(String(unit.contentUnitId)) &&
+        !facts.some((fact) => shown.some((text) => factNamedIn(fact, text))),
+    )
+    .map(({ unit }) => String(unit.contentUnitId));
 }
 
 /** Each question's key against its reference; only a verified question is kept. */
@@ -133,6 +333,7 @@ export function verifyCheckQuizKeys(
   const byTag = new Map(references.map((reference) => [reference.tag, reference] as const));
   const used = new Set<string>();
   const verified: QuizQuestion[] = [];
+  const verifiedTags: string[] = [];
   const failed: CheckQuizVerification['failed'] = [];
   questions.forEach((question, index) => {
     const raw = (question as unknown as Record<string, unknown>)[REFERENCE_FIELD];
@@ -202,15 +403,16 @@ export function verifyCheckQuizKeys(
     used.add(reference.tag);
     const { [REFERENCE_FIELD]: _tag, ...rest } = question as unknown as Record<string, unknown>;
     verified.push(rest as unknown as QuizQuestion);
+    verifiedTags.push(reference.tag);
   });
-  return { verified, failed };
+  return { verified, failed, verifiedTags };
 }
 
 /**
  * «ITEM_1», «book item 3أ»: the directive's internal tags, never for a learner. A scheme
  * no textbook prints (a physics book names resistors R1 and R2: re-review).
  */
-const INTERNAL_TAG = /\bITEM_\d+\b|book item/i;
+const INTERNAL_TAG = /\bITEM_\d+\b|\bFACT_\d+\b|book item/i;
 
 /** A negation word: a key or a statement that carries one says the opposite. */
 const NEGATION = /(?:^|\s)(?:لا|ليس|ليست|لم|لن|غير|not|no|never)(?=\s|$)/gu;
@@ -253,10 +455,15 @@ function statesApproved(
   return compareGuideAnswer(approved, label);
 }
 
-/** The correction of the ONE regeneration: what failed, and each reference's approved answer. */
+/**
+ * The correction of the ONE regeneration: what failed, and each reference's approved answer.
+ * g5.v12 (fact coverage F-W4): `untested` names the printed facts no question was written
+ * for (`quizUnitsNotTested`); empty → the correction is word for word what it was.
+ */
 export function keyCorrection(
   failed: CheckQuizVerification['failed'],
   references: readonly CheckQuizReference[],
+  untested: readonly CheckQuizReference[] = [],
 ): string {
   return [
     `The previous answer had ${failed.length} question(s) whose key could not be verified (${failed
@@ -264,5 +471,12 @@ export function keyCorrection(
       .join('; ')}).`,
     'Write the quiz again. Each question names its book item and keys exactly its approved answer:',
     ...references.map(describeReference),
+    ...(untested.length > 0
+      ? [
+          `No question tests these printed facts: write one question for each, its correct option being the fact as printed: ${untested
+            .map((reference) => `${reference.tag} «${reference.fact?.text ?? ''}»`)
+            .join(', ')}.`,
+        ]
+      : []),
   ].join('\n');
 }

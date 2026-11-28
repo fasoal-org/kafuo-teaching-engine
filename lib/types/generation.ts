@@ -238,6 +238,12 @@ export interface SceneOutline {
    * be empty and the drop stays visible. Never set on any other model.
    */
   checkQuizDropped?: { reason: 'unverified_answer_key'; sceneId: string };
+  /**
+   * g5.v12 only (fact coverage, 28 Nov 2026): the units of this check quiz's lesson part
+   * whose printed facts no verified question of it tests (QUIZ_UNIT_NOT_TESTED) after its
+   * one regeneration. A record for the run and the reviewer, never a gate.
+   */
+  checkQuizUntested?: string[];
 }
 
 // ==================== Stage 3 Output: Generated Content ====================

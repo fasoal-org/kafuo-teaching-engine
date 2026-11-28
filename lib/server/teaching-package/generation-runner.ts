@@ -130,7 +130,12 @@ import {
   untaughtListedPartUnits,
 } from '@/lib/server/teaching-package/book-part-placement';
 import { paragraphCountOf } from '@/lib/server/teaching-package/book-paragraphs';
-import { factGapsInPlan, factUnitsOf } from '@/lib/server/teaching-package/book-fact-coverage';
+import {
+  factGapsInPlan,
+  factUnitsOf,
+  factUnitsOfParts,
+  type FactUnit,
+} from '@/lib/server/teaching-package/book-fact-coverage';
 import {
   repairFactGaps,
   type FactCoverageRecord,
@@ -1019,6 +1024,16 @@ async function runKafuoAttempt(
     );
     return factTexts;
   };
+  // g5.v12 (fact coverage F-W4): the printed facts of a check quiz's lesson part, so each
+  // of its units is a reference the quiz tests (the ones no keyed item tests). Read with the
+  // plan's own fact check: the same book, the same text; nowhere else.
+  let checkQuizFactUnits: FactUnit[] | null = null;
+  const checkQuizFactUnitsOf = (outline: SceneOutline): FactUnit[] => {
+    const book = coverageBook?.bookPartPlacement === true ? coverageBook : null;
+    if (!book) return [];
+    checkQuizFactUnits ??= factUnitsOf(book, factUnitTexts());
+    return factUnitsOfParts(book, outline.sourceContentUnitIds, checkQuizFactUnits);
+  };
   // g5.v12 (QZ-2): the retained units' prompt text, read once, for a reference's book question.
   let checkQuizTexts: Map<string, string> | null = null;
   const checkQuizUnitTexts = (): Map<string, string> => {
@@ -1120,7 +1135,13 @@ async function runKafuoAttempt(
           checkQuizKeys: {
             referencesOf: (outline: SceneOutline) =>
               isBankedCheckQuiz(outline)
-                ? checkQuizReferences(outline, guideAnswers, checkQuizUnitTexts())
+                ? checkQuizReferences(
+                    outline,
+                    guideAnswers,
+                    checkQuizUnitTexts(),
+                    // g5.v12 (fact coverage F-W4): the printed facts of its lesson part.
+                    checkQuizFactUnitsOf(outline),
+                  )
                 : null,
           },
         }
@@ -2236,6 +2257,19 @@ async function runKafuoAttempt(
             `Teaching package attempt ${attemptId}: ${droppedCheckQuizzes.length} check quiz(zes) dropped for an answer key code could not verify: ${droppedCheckQuizzes.map((entry) => entry.sceneId).join(', ')}`,
           );
         }
+        // g5.v12 (fact coverage F-W4): the units whose printed facts a check quiz tests no
+        // question of after its one regeneration (QUIZ_UNIT_NOT_TESTED). A record for the
+        // reviewer, never a gate: unit ids and the quiz's plan entry, never book text.
+        const quizUnitsNotTested = result.outlines.flatMap((outline) =>
+          outline.checkQuizUntested && withScene.has(outline.id)
+            ? [{ outlineId: outline.id, unitIds: [...outline.checkQuizUntested] }]
+            : [],
+        );
+        if (quizUnitsNotTested.length > 0) {
+          log.warn(
+            `Teaching package attempt ${attemptId}: ${quizUnitsNotTested.reduce((sum, entry) => sum + entry.unitIds.length, 0)} unit(s) of a check quiz's lesson part test no printed fact (QUIZ_UNIT_NOT_TESTED, recorded): ${quizUnitsNotTested.map((entry) => entry.outlineId).join(', ')}`,
+          );
+        }
         // A record never fails a run (Wave 3 review L4): on any error it is left empty.
         let numberFindings: ReturnType<typeof slideNumberFindings> = [];
         try {
@@ -2290,6 +2324,8 @@ async function runKafuoAttempt(
           // QZ-2 (decision A-32): the check quizzes dropped for a key code could not
           // verify — a non-blocking record, so the count is visible.
           droppedCheckQuizzes,
+          // g5.v12 (fact coverage F-W4): the units a check quiz tests no printed fact of.
+          ...(quizUnitsNotTested.length > 0 ? { quizUnitsNotTested } : {}),
         }));
       }
       // The Submit coverage gate's authority: which sections are essential and

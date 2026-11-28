@@ -63,6 +63,7 @@ import {
 import {
   BOOK_FACT_CHECK,
   GENERATION_ISSUE_CHECK,
+  QUIZ_UNIT_CHECK,
   LABEL_SCRIPT_CHECK,
   PACKAGE_QUIZ_CHECKS,
   type ReviewerFinding,
@@ -118,6 +119,9 @@ const AUTO_FIX_CHECKS: ReadonlySet<string> = new Set([
   // g5.v12 (fact coverage): a printed fact taught nowhere; a slide is regenerated with
   // the book's sentence, or one is inserted for a paragraph that has none.
   'S8',
+  // g5.v12 (fact coverage F-W4): a check quiz tests no printed fact of one of its units;
+  // the quiz is regenerated once from the unit's facts.
+  QUIZ_UNIT_CHECK,
   'Q1',
   'Q2',
   'Q5',
@@ -133,7 +137,7 @@ const SEVERITY_RANK: Readonly<Record<string, number>> = { low: 1, medium: 2, hig
  */
 const SERVER_CHECKS: ReadonlySet<string> = new Set([GENERATION_ISSUE_CHECK, LABEL_SCRIPT_CHECK]);
 const isServerCheck = (finding: StoredFinding): boolean =>
-  SERVER_CHECKS.has(finding.check) || finding.factOf !== undefined;
+  SERVER_CHECKS.has(finding.check) || finding.factOf !== undefined || finding.quizOf !== undefined;
 
 /** g5.v12 (fact coverage): the fix code of a slide the loop inserted (S8) and kept. */
 export const FACT_SLIDE_INSERTED = 'FACT_SLIDE_INSERTED';
@@ -1049,6 +1053,17 @@ export function createPackageReviewFixLoop(deps: FixLoopDeps = {}): FixLoop {
       // g5.v12 (fact coverage): a fact the server stated is decided from the live slides,
       // as G1 and G2 are -- the regenerated slide prints the book's fact, or it does not.
       const liveFactGaps = context.factGapsOf ? context.factGapsOf([...scenesById.values()]) : null;
+      // g5.v12 (fact coverage F-W4): the same for a quiz and the unit none of whose facts
+      // it asked -- read off the live quiz's questions.
+      const liveUntested = context.quizUntestedOf
+        ? context.quizUntestedOf([...scenesById.values()])
+        : null;
+      const quizStillUntested = (finding: StoredFinding): boolean =>
+        finding.quizOf !== undefined &&
+        liveUntested !== null &&
+        liveUntested.some(
+          (quiz) => quiz.sceneId === slide.id && quiz.unitIds.includes(finding.quizOf!.unitId),
+        );
       const factStillMissing = (finding: StoredFinding): boolean =>
         finding.factOf !== undefined &&
         liveFactGaps !== null &&
@@ -1129,7 +1144,7 @@ export function createPackageReviewFixLoop(deps: FixLoopDeps = {}): FixLoop {
         } else if (finding.check === 'G2' && liveLabelWrong) {
           finding.teacherReason = 'STILL_WRONG';
           stillWrong = true;
-        } else if (factStillMissing(finding)) {
+        } else if (factStillMissing(finding) || quizStillUntested(finding)) {
           finding.teacherReason = 'STILL_WRONG';
           stillWrong = true;
         } else if (

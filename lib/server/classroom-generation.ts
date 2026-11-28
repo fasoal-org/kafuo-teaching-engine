@@ -93,6 +93,7 @@ import {
 import {
   isBankedCheckQuiz,
   keyCorrection,
+  quizUnitsNotTested,
   referenceDirective,
   verifyCheckQuizKeys,
   type CheckQuizReference,
@@ -2685,6 +2686,18 @@ export async function generateClassroom(
         return rest;
       });
     }
+    // g5.v12 (fact coverage F-W4): the same for a check quiz's units left untested
+    // (QUIZ_UNIT_NOT_TESTED): a record kept with its retained Scene, dropped otherwise.
+    if (outlines.some((outline) => outline.checkQuizUntested)) {
+      outlines = outlines.map((outline) => {
+        if (!outline.checkQuizUntested) return outline;
+        if (resumeScenes && !regenerate.has(outline.id) && retainedByOutline.has(outline.id)) {
+          return outline;
+        }
+        const { checkQuizUntested: _stale, ...rest } = outline;
+        return rest;
+      });
+    }
 
     // Pre-pass, before ANY content spend (the prefetch below starts calls at once):
     // a caller-prohibited widget (Kafuo Release 1 defers games) is refused, and on a
@@ -2912,7 +2925,11 @@ export async function generateClassroom(
         // answer. One regeneration names the answers; what is still unverified is dropped.
         // No reference, no question left, or no usable answer at all: the quiz is DROPPED
         // as a Scene (decision A-32) — never a placeholder, never an unverified key.
+        // g5.v12 (fact coverage F-W4): a unit of the quiz's lesson part whose printed facts
+        // no verified question tests (QUIZ_UNIT_NOT_TESTED) gets its facts named in that one
+        // regeneration; what is still untested is recorded on the plan entry, never a gate.
         let checkQuizDropped: string | undefined;
+        let checkQuizUntested: string[] | undefined;
         if (keyReferences) {
           const unverified = (reason: string) => {
             checkQuizDropped = reason;
@@ -2926,13 +2943,22 @@ export async function generateClassroom(
             content = unverified('no approved answer for the book items it tests');
           } else if (content && 'questions' in content) {
             let checked = verifyCheckQuizKeys(content.questions, keyReferences);
-            if (checked.failed.length > 0 && routeFailure === null) {
+            let untested = quizUnitsNotTested(checked, keyReferences);
+            if ((checked.failed.length > 0 || untested.length > 0) && routeFailure === null) {
               log.warn(
-                `Scene ${index + 1}/${outlines.length} check quiz: ${checked.failed.length} key(s) not verified; regenerating once: ${safeOutline.title}`,
+                `Scene ${index + 1}/${outlines.length} check quiz: ${checked.failed.length} key(s) not verified, ${untested.length} unit(s) with no question on their facts; regenerating once: ${safeOutline.title}`,
               );
               const again = await generateContent(
                 undefined,
-                keyCorrection(checked.failed, keyReferences),
+                keyCorrection(
+                  checked.failed,
+                  keyReferences,
+                  keyReferences.filter(
+                    (reference) =>
+                      reference.fact !== undefined &&
+                      untested.includes(String(reference.item.contentUnitId)),
+                  ),
+                ),
               );
               assertRouteAvailable();
               if (again && 'questions' in again) {
@@ -2940,6 +2966,7 @@ export async function generateClassroom(
                 if (second.verified.length >= checked.verified.length) {
                   checked = second;
                   content = again;
+                  untested = quizUnitsNotTested(checked, keyReferences);
                 }
               }
             }
@@ -2952,6 +2979,12 @@ export async function generateClassroom(
                     .map((entry) => entry.reason)
                     .join('; ')}): ${safeOutline.title}`,
                 );
+              }
+              if (untested.length > 0) {
+                log.warn(
+                  `Scene ${index + 1}/${outlines.length} check quiz tests no printed fact of ${untested.length} unit(s) of its lesson part (QUIZ_UNIT_NOT_TESTED, recorded): ${untested.join(', ')}`,
+                );
+                checkQuizUntested = untested;
               }
               content = { ...content, questions: checked.verified };
             }
@@ -3003,6 +3036,7 @@ export async function generateClassroom(
           contentRefusals,
           ...(guideOutline ? { guideOutline } : {}),
           ...(checkQuizDropped ? { checkQuizDropped } : {}),
+          ...(checkQuizUntested ? { checkQuizUntested } : {}),
         };
       };
       return contentRefusalScopes.run(
@@ -3160,6 +3194,16 @@ export async function generateClassroom(
         if (produced.guideOutline) {
           const settled = produced.guideOutline;
           outlines = outlines.map((planned) => (planned.id === settled.id ? settled : planned));
+        }
+        // g5.v12 (fact coverage F-W4): the units whose printed facts this check quiz tests
+        // no question of, recorded on its plan entry for the run (never a gate).
+        const untestedUnits = produced.checkQuizUntested;
+        if (untestedUnits) {
+          outlines = outlines.map((planned) =>
+            planned.id === safeOutline.id
+              ? { ...planned, checkQuizUntested: untestedUnits }
+              : planned,
+          );
         }
         if (content && guideGuard) {
           const pruned = guideGuard.pruneAttempt(safeOutline, content);

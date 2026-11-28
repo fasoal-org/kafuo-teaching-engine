@@ -35,24 +35,26 @@ import {
   readAllContentUnitsForVersion,
   readContentUnitsForAttempt,
 } from '@/lib/persistence/teaching-package';
+import { versionCoverageBook } from '@/lib/server/teaching-package/book-fact-context';
 import {
-  isBookPartPlacementModel,
-  isGuideAnswerModel,
-  withTypedPracticeUnits,
-} from '@/lib/server/teaching-package/book-coverage';
+  factQuizReferences,
+  isBankedCheckQuiz,
+  quizUnitsNotTestedOf,
+  QUIZ_UNIT_NOT_TESTED,
+  type WrittenQuestionText,
+} from '@/lib/server/teaching-package/check-quiz-keys';
+import { guideAnswerContextOf } from '@/lib/server/teaching-package/guide-answer-context';
 import {
   factGapsInScenes,
   factNamedIn,
   factSlidesOfScenes,
+  factUnitsOf,
+  factUnitsOfParts,
   groupSlidesOf,
   type FactGap,
+  type FactUnit,
 } from '@/lib/server/teaching-package/book-fact-coverage';
-import {
-  bookPartMapFor,
-  listedPartUnitIds,
-} from '@/lib/server/teaching-package/book-part-placement';
 import { TeachingPackageError } from '@/lib/server/teaching-package/errors';
-import { correctionCoverageBook } from '@/lib/server/teaching-package/outline-correction';
 import { insertionRequestFor } from '@/lib/server/teaching-package/agent-ops';
 import {
   BOOK_FACT_CHECK,
@@ -71,7 +73,6 @@ import {
   type InsertionGrant,
 } from '@/lib/server/teaching-package/scene-insertion';
 import { readLiveScene } from '@/lib/server/teaching-package/scene-regeneration-store';
-import { readSectionCoverageForVersion } from '@/lib/server/teaching-package/successor-model';
 import { TEACHING_PACKAGE_STAGE_OWNER } from '@/lib/server/teaching-package/owner';
 import type { GenerationInputSnapshot, TeachingModelLineage } from '@/lib/types/teaching-package';
 import type { AppScene } from '@/lib/types/stage';
@@ -89,6 +90,68 @@ export interface FactCheckOf {
   gapsOf: (scenes: readonly AppScene[]) => FactGap[];
   /** unit id → the lesson part that owns it: the place of a slide the loop inserts. */
   parts: ReadonlyMap<string, number>;
+  /**
+   * g5.v12 (fact coverage F-W4): for each check quiz among these Scenes, the units of its
+   * lesson part whose printed facts none of its questions names (the fix loop's re-check).
+   */
+  quizUntestedOf: (scenes: readonly AppScene[]) => QuizUntested[];
+}
+
+/** A check quiz and the units of its lesson part it tests no printed fact of. */
+export interface QuizUntested {
+  sceneId: string;
+  unitIds: string[];
+}
+
+/** A quiz the question bank imports, as a written Scene (its plan entry names it). */
+function bankedCheckQuizOf(scene: AppScene): boolean {
+  return (
+    (scene.content as { type?: unknown } | undefined)?.type === 'quiz' &&
+    isBankedCheckQuiz({
+      id: scene.outlineId ?? scene.id,
+      type: (scene as { type?: unknown }).type as 'quiz',
+      teachingStage: scene.teachingStage,
+    })
+  );
+}
+
+export function quizFindingsOf(
+  untested: readonly QuizUntested[],
+  scenes: readonly AppScene[],
+  factUnits: readonly FactUnit[],
+  idStart: number,
+): StoredFinding[] {
+  const positions = scenePlayPositions(scenes);
+  const byId = new Map(scenes.map((scene) => [scene.id, scene]));
+  const findings: StoredFinding[] = [];
+  for (const quiz of untested) {
+    const scene = byId.get(quiz.sceneId);
+    const position = scene ? (positions.get(scene.id) ?? scene.order ?? 0) : null;
+    const title = scene?.title ?? '';
+    for (const unitId of quiz.unitIds) {
+      const unit = factUnits.find(({ unit }) => String(unit.contentUnitId) === unitId);
+      if (!unit) continue;
+      // The facts a run keys the quiz on for this unit.
+      const facts = factQuizReferences([unit], new Set()).map((own) => own.fact!.text);
+      if (facts.length === 0) continue;
+      const printed = facts.map((fact) => `«${fact}»`).join('، ');
+      findings.push({
+        id: `b${idStart + findings.length + 1}`,
+        targetId: quiz.sceneId,
+        targetTitle: title,
+        targetOrder: scene?.order ?? null,
+        check: QUIZ_UNIT_NOT_TESTED,
+        severity: 'high',
+        bookEvidence: { quote: '', unitId },
+        whatIsWrong: `الاختبار ${position}: «${title}» لا يسأل عن ما يطبعه الكتاب: ${printed}.`,
+        fixNote: `أعد كتابة الاختبار ليسأل سؤالًا إجابته كما يطبعها الكتاب: ${printed}. لا تسأل عن أي شيء لا يطبعه الكتاب.`,
+        status: 'open',
+        teacherReason: null,
+        quizOf: { unitId },
+      });
+    }
+  }
+  return findings;
 }
 
 const hintOf = (finding: StoredFinding): ReviewFactHint | null =>
@@ -221,53 +284,52 @@ export async function loadFactCheck(
   scenes: readonly AppScene[],
   outlines: readonly SceneOutline[],
 ): Promise<FactCheckOf | null> {
-  if (!attempt || !isBookPartPlacementModel(attempt.teachingModel)) return null;
+  if (!attempt) return null;
   const snapshot = attempt.inputSnapshot;
-  const flow = snapshot.teachingFlow;
-  if (!snapshot.bookStructure || !flow || flow.length === 0) return null;
   const scope = { tenantId: review.tenantId };
-  const [coverage, retained, texts] = await Promise.all([
-    readSectionCoverageForVersion(pool as unknown as Queryable, review.versionId),
+  const [retained, texts] = await Promise.all([
     readAllContentUnitsForVersion(pool as unknown as Queryable, review.versionId, scope),
     readContentUnitsForAttempt(pool as unknown as Queryable, sourceAttemptId, scope),
   ]);
-  // The same typed book the run read (an untyped practice unit is an exercise).
-  const book = isGuideAnswerModel(attempt.teachingModel)
-    ? withTypedPracticeUnits(
-        snapshot.bookStructure,
-        retained.units.map((unit) => ({ id: unit.unitId, role: unit.role, subtype: unit.subtype })),
-      )
-    : snapshot.bookStructure;
-  const parts =
-    retained.units.length > 0
-      ? bookPartMapFor(attempt.teachingModel, book, snapshot.learningObjectives, flow)
-      : null;
-  // A listed unit is required taught only when it has retainable text (the run's rule).
-  const retainedIds = new Set(retained.units.map((unit) => String(unit.unitId)));
-  const taughtContentUnitIds = parts
-    ? [
-        ...new Set([
-          ...listedPartUnitIds(parts).filter((id) => retainedIds.has(id)),
-          ...(coverage?.essentialContentUnitIds ?? []).map(String),
-        ]),
-      ]
-    : undefined;
-  const coverageBook = correctionCoverageBook(
-    {
-      essentialContentUnitIds: coverage?.essentialContentUnitIds,
-      bookUnitFacts: undefined,
-      ...(taughtContentUnitIds ? { taughtContentUnitIds } : {}),
-    },
-    book,
-    attempt.teachingModel,
-    undefined,
-    parts,
+  const coverageBook = await versionCoverageBook(
+    pool as unknown as Queryable,
+    { id: review.versionId, tenantId: review.tenantId, teachingModel: attempt.teachingModel },
+    snapshot,
+    retained.units,
   );
   if (!coverageBook) return null;
   const unitTexts = new Map(texts.map((unit) => [String(unit.unitId), unit.normalizedText]));
   const gapsOf = (live: readonly AppScene[]) =>
     factGapsInScenes(live, outlines, coverageBook, unitTexts);
-  const stated = bookFactFindingsOf(gapsOf(scenes), scenes, unitTexts);
+  const slideFindings = bookFactFindingsOf(gapsOf(scenes), scenes, unitTexts);
+  // g5.v12 (fact coverage F-W4): each check quiz tests a printed fact of each unit of its
+  // lesson part. A unit a keyed guide item tests is tested by the book's own question.
+  const factUnits = factUnitsOf(coverageBook, unitTexts);
+  const keyedUnits = new Set(
+    (
+      guideAnswerContextOf({
+        teachingModel: attempt.teachingModel,
+        snapshot,
+        units: texts as never,
+        // Only the resolved items are read here, never the unit texts.
+        language: null,
+      })?.resolved.keyed ?? []
+    ).map((item) => String(item.contentUnitId)),
+  );
+  const quizUntestedOf = (live: readonly AppScene[]): QuizUntested[] =>
+    live.flatMap((scene) => {
+      if (!bankedCheckQuizOf(scene)) return [];
+      const unitIds = quizUnitsNotTestedOf(
+        (scene.content as { questions?: WrittenQuestionText[] } | undefined)?.questions,
+        factUnitsOfParts(coverageBook, scene.sourceContentUnitIds, factUnits),
+        keyedUnits,
+      );
+      return unitIds.length > 0 ? [{ sceneId: scene.id, unitIds }] : [];
+    });
+  const stated = [
+    ...slideFindings,
+    ...quizFindingsOf(quizUntestedOf(scenes), scenes, factUnits, slideFindings.length),
+  ];
   const partOf = new Map<string, number>();
   for (const unit of coverageBook.units) {
     if (unit.partIndex !== undefined) partOf.set(String(unit.contentUnitId), unit.partIndex);
@@ -280,6 +342,7 @@ export async function loadFactCheck(
     },
     gapsOf,
     parts: partOf,
+    quizUntestedOf,
   };
 }
 

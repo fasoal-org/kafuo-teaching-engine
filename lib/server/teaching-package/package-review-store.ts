@@ -107,6 +107,13 @@ export interface StoredFinding {
     /** The book's sentence the fact is printed in, verbatim. */
     sentence: string;
   };
+  /**
+   * g5.v12 (fact coverage F-W4): a QUIZ_UNIT_NOT_TESTED the server stated -- the unit of
+   * the quiz's lesson part whose printed facts none of its questions names. The fix loop
+   * decides it from the live quiz (`FixLoopContext.quizUntestedOf`). TE row only:
+   * `packageReviewWire` never sends it.
+   */
+  quizOf?: { unitId: string };
 }
 
 export interface StoredFix {
@@ -723,10 +730,16 @@ export function packageReviewWire(review: PackageReview) {
     provider: review.provider,
     model: review.model,
     summary: review.summary,
-    // `recheckOnly`, `heldFor` and `factOf` are TE's own (dead end (b), fact coverage):
-    // the wire keeps its fields.
+    // `recheckOnly`, `heldFor`, `factOf` and `quizOf` are TE's own (dead end (b), fact
+    // coverage): the wire keeps its fields.
     findings: review.findings.map(
-      ({ recheckOnly: _recheckOnly, heldFor: _heldFor, factOf: _factOf, ...finding }) => finding,
+      ({
+        recheckOnly: _recheckOnly,
+        heldFor: _heldFor,
+        factOf: _factOf,
+        quizOf: _quizOf,
+        ...finding
+      }) => finding,
     ),
     fixes: review.fixes.map((fix) => ({
       sceneId: fix.sceneId,

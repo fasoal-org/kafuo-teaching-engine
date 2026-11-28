@@ -390,8 +390,14 @@ function questionSourceVars(
       `Source text for the questions of "${outline.title}" exceeds ${MAX_SCENE_SOURCE_CHARS} characters; ${context.clippedUnitIds.length} cited unit(s) shown in part or not at all`,
     );
   }
+  // g5.v12 (fact coverage F-W4): a quiz's Test Points name printed facts, its keys are
+  // those facts as printed (the template's `hasPrintedFacts` line; absent → unchanged).
   return outline.type === 'quiz'
-    ? { hasSourceContext: true, sourceContextText: context.sourceContextText }
+    ? {
+        hasSourceContext: true,
+        sourceContextText: context.sourceContextText,
+        hasPrintedFacts: true,
+      }
     : { hasQuestionSourceContext: true, questionSourceText: context.sourceContextText };
 }
 

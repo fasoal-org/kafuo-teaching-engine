@@ -11,6 +11,7 @@
  * unknown check, or targets a slide that was not sent is `unusable_output`,
  * which the executor answers with the fallback route.
  */
+import { QUIZ_UNIT_NOT_TESTED } from '@/lib/server/teaching-package/check-quiz-keys';
 import type {
   ReviewBookUnit,
   ReviewSlide,
@@ -55,6 +56,13 @@ export const LABEL_SCRIPT_CHECK = 'G2' as const;
  * `S6` was the plan's example code; S6 is the screen-and-narration check, so this is S8.
  */
 export const BOOK_FACT_CHECK = 'S8' as const;
+/**
+ * g5.v12 (fact coverage F-W4): a check quiz tests no printed fact of one of its lesson
+ * part's units. Stated by the server only (`quizFindingsOf`) -- it is in no reviewer's
+ * checklist, so an answer that names it is refused -- and fixed by the fix loop, which
+ * regenerates the quiz once from the unit's facts.
+ */
+export const QUIZ_UNIT_CHECK = QUIZ_UNIT_NOT_TESTED;
 /** The question checks a package quiz Scene is reviewed with (plan §4.3). */
 export const PACKAGE_QUIZ_CHECKS = ['Q1', 'Q2', 'Q5'] as const;
 export type PackageReviewCheck =
@@ -63,7 +71,8 @@ export type PackageReviewCheck =
   | (typeof PACKAGE_QUIZ_CHECKS)[number]
   | typeof GENERATION_ISSUE_CHECK
   | typeof LABEL_SCRIPT_CHECK
-  | typeof BOOK_FACT_CHECK;
+  | typeof BOOK_FACT_CHECK
+  | typeof QUIZ_UNIT_CHECK;
 /** The `package-review-v1` codes (every package but g5.v10). */
 export const PACKAGE_REVIEW_CHECKS: readonly PackageReviewCheck[] = [
   ...SLIDE_CHECKS,

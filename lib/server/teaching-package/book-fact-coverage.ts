@@ -2155,6 +2155,27 @@ export function factUnitsOf(
   return units;
 }
 
+/**
+ * The fact units of the lesson parts the `cited` units belong to (g5.v12: a check quiz
+ * cites its objective block's units, so its part's printed facts are what it must test).
+ */
+export function factUnitsOfParts(
+  book: Pick<KafuoBookStructure, 'units'>,
+  cited: readonly (string | number)[] | null | undefined,
+  units: readonly FactUnit[],
+): FactUnit[] {
+  const partOf = new Map<string, number>();
+  for (const unit of book.units) {
+    if (unit.partIndex !== undefined) partOf.set(String(unit.contentUnitId), unit.partIndex);
+  }
+  const parts = new Set(
+    (cited ?? [])
+      .map((id) => partOf.get(String(id)))
+      .filter((part): part is number => part !== undefined),
+  );
+  return units.filter(({ unit }) => parts.has(unit.partIndex!));
+}
+
 /** Never a teaching slide: it opens a part, closes the lesson or sets a check. */
 const NON_TEACHING_ROLE: ReadonlySet<string> = new Set([
   'orientation',

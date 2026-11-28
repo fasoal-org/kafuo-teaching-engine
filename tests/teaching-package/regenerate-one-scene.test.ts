@@ -582,6 +582,70 @@ describe('regenerateOneScene — quiz', () => {
     });
     expect(wrong.prompts.filter((prompt) => prompt.stage === 'scene-content:quiz')).toHaveLength(2);
   });
+
+  // g5.v12 (fact coverage F-W4): a printed fact as a reference; its key is the fact as printed.
+  const FACT = {
+    tag: 'FACT_1',
+    item: {
+      contentUnitId: 'u3',
+      display: 'printed fact' as const,
+      number: null,
+      answer: { type: 'text' as const, value: 'Dobson' },
+    },
+    question: null,
+    fact: { unitId: 'u3', kind: 'name', text: 'Dobson' },
+  };
+  const factQuestion = (label: string) =>
+    JSON.stringify([
+      {
+        id: 'q1',
+        type: 'single',
+        question: 'Who measured ozone?',
+        reference: 'FACT_1',
+        options: [
+          { value: 'A', label },
+          { value: 'B', label: 'Davis' },
+        ],
+        answer: ['A'],
+      },
+    ]);
+
+  it('F-W4: a question keyed on a printed fact is verified against the fact as printed, and written without its tag', async () => {
+    const { result, prompts } = await run(factQuestion('Dobson'), {
+      pre: quizPre(),
+      outline: quizOutline(),
+      checkQuizReferences: [REFERENCE, FACT],
+    });
+    expect(result.ok).toBe(true);
+    const contentPrompts = prompts.filter((prompt) => prompt.stage === 'scene-content:quiz');
+    expect(contentPrompts).toHaveLength(1);
+    // The writer is told what a printed fact is, and the fact itself.
+    expect(contentPrompts[0]!.user).toContain(
+      'A printed fact (FACT_1, …) is a fact the book prints in its text',
+    );
+    expect(contentPrompts[0]!.user).toContain('Printed fact: Dobson');
+    if (result.ok && result.scene.content.type === 'quiz') {
+      expect(result.scene.content.questions[0]).toMatchObject({
+        question: 'Who measured ozone?',
+        answer: ['A'],
+      });
+      expect(result.scene.content.questions[0]).not.toHaveProperty('reference');
+    }
+    // A paraphrase of the fact keys nothing (never mere containment): one corrected
+    // regeneration, then nothing is written (A-32).
+    const paraphrase = await run(factQuestion('the scientist Dobson'), {
+      pre: quizPre(),
+      outline: quizOutline(),
+      checkQuizReferences: [REFERENCE, FACT],
+    });
+    expect(paraphrase.result).toMatchObject({
+      ok: false,
+      details: { failure: 'CHECK_QUIZ_KEY_UNVERIFIED' },
+    });
+    expect(
+      paraphrase.prompts.filter((prompt) => prompt.stage === 'scene-content:quiz'),
+    ).toHaveLength(2);
+  });
 });
 
 // 4 Oct 2026: package Scenes are stored without `sourceContentUnitIds` while

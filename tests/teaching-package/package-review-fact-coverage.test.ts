@@ -67,13 +67,23 @@ vi.mock('@openmaic/storage/server/reference', async (importOriginal) => ({
   nodePostgresTransaction: () => (work: (tx: unknown) => unknown) => work({}),
 }));
 
-import { factGapsInScenes, factIsTaught } from '@/lib/server/teaching-package/book-fact-coverage';
+import {
+  factGapsInScenes,
+  factIsTaught,
+  factUnitsOf,
+  factUnitsOfParts,
+} from '@/lib/server/teaching-package/book-fact-coverage';
 import { teacherParityBook } from '@/lib/server/teaching-package/book-coverage';
+import {
+  QUIZ_UNIT_NOT_TESTED,
+  quizUnitsNotTestedOf,
+} from '@/lib/server/teaching-package/check-quiz-keys';
 import {
   bookFactFindingsOf,
   duplicateStatedFact,
   planFactHintsOf,
   type FactSlideInsertRequest,
+  type QuizUntested,
 } from '@/lib/server/teaching-package/package-review-facts';
 import {
   createPackageReviewFixLoop,
@@ -95,6 +105,7 @@ import {
   BOOK_FACT_CHECK,
   BOOK_FACT_RULE,
   FACT_CHECK_HEADING,
+  QUIZ_UNIT_CHECK,
   PACKAGE_REVIEW_CHECKS_V12,
   PACKAGE_REVIEW_SCHEMA_V2,
   PACKAGE_REVIEW_SCHEMA_V12,
@@ -413,6 +424,39 @@ describe('F-W2, written: the facts no written slide of lesson 309 carries, as S8
   });
 });
 
+/** The lesson's units of part 2 (objective 211), which its check quiz cites. */
+const PART2 = ['5690', '5691', '5692', '5693', '5694'];
+/** A check quiz the question bank imports, at the check stage, with its written questions. */
+const checkQuiz = (id: string, order: number, questions: unknown[]): AppScene =>
+  ({
+    id,
+    order,
+    outlineId: `o-${id}`,
+    title: 'اختبر فهمك',
+    type: 'quiz',
+    teachingStage: { key: 'outcome_check_understanding', flowIndex: 2 },
+    sourceContentUnitIds: PART2,
+    content: { type: 'quiz', questions },
+    actions: [],
+  }) as never;
+/** A question naming none of the printed facts of 5691 and 5693. */
+const NEUTRAL_QUESTION = {
+  question: 'ما اسم الغلاف الجوي الذي توجد فيه طبقة الأوزون؟',
+  options: [{ label: 'الستراتوسفير', value: 'A' }],
+  answer: ['A'],
+};
+const QUIZ_OF = (id: string, unitId: string) => ({
+  id,
+  targetId: 'q2',
+  targetTitle: 'اختبر فهمك',
+  targetOrder: 5,
+  check: QUIZ_UNIT_NOT_TESTED,
+  severity: 'high',
+  status: 'open',
+  teacherReason: null,
+  quizOf: { unitId },
+});
+
 /** A review row as a run claims it. */
 const CLAIMED: PackageReview = {
   id: 'review-1',
@@ -447,7 +491,7 @@ const CLAIMED: PackageReview = {
 
 describe('F-W3: the review job on lesson 309', () => {
   /** The job with lesson 309's real book, units and slides; the reviewer answers `reviewer`. */
-  function job(version: string, reviewerFindings: unknown[] = []) {
+  function job(version: string, reviewerFindings: unknown[] = [], scenes: AppScene[] = SCENES) {
     const { rules, units, objectives, texts } = lesson();
     mocks.readAttemptById.mockReset().mockResolvedValue({
       teachingModel: { ...V12, version },
@@ -520,7 +564,7 @@ describe('F-W3: the review job on lesson 309', () => {
         pool: {} as never,
         now: () => 5,
         workerId: 'w',
-        loadScenes: async () => SCENES,
+        loadScenes: async () => scenes,
         loadOutlines: async () => [],
         readStageRev: async () => Promise.reject(new Error('no revision')),
       });
@@ -662,6 +706,60 @@ describe('F-W3: the review job on lesson 309', () => {
     expect(packageReviewWire(finished!).findings.some((finding) => 'factOf' in finding)).toBe(
       false,
     );
+  });
+
+  it('g5.v12, F-W4: a check quiz that tests no printed fact of one of its units is a finding on it, one a unit', async () => {
+    const { run, firstSave } = job(
+      'g5.v12',
+      [],
+      [COVER, COMFORT, FORMATION, checkQuiz('q2', 5, [NEUTRAL_QUESTION])],
+    );
+    const finished = await run();
+    const stored = firstSave().findings;
+    const quizzes = stored.filter((finding) => finding.check === QUIZ_UNIT_CHECK);
+    // One finding for each unit of the quiz's lesson part whose facts no question names:
+    // 5691 and 5693 print facts (5690, 5692 and 5694 print none).
+    expect(quizzes.map((finding) => [finding.id, finding.quizOf?.unitId])).toEqual([
+      ['b48', '5691'],
+      ['b49', '5693'],
+    ]);
+    expect(quizzes[1]).toMatchObject(QUIZ_OF('b49', '5693'));
+    expect(quizzes[1]!.whatIsWrong).toBe(
+      'الاختبار 4: «اختبر فهمك» لا يسأل عن ما يطبعه الكتاب: «300 دوبسون (DU)»، «دوبسون».',
+    );
+    expect(quizzes[1]!.fixNote).toContain('«300 دوبسون (DU)»، «دوبسون»');
+    // No unit id reaches the teacher's note.
+    expect(quizzes[1]!.whatIsWrong).not.toContain('5693');
+    // The wire never sends the server's own marker.
+    expect(packageReviewWire(finished!).findings.some((finding) => 'quizOf' in finding)).toBe(
+      false,
+    );
+  });
+
+  it('g5.v12, F-W4: a question that names a fact of a unit tests it', async () => {
+    const { run, firstSave } = job(
+      'g5.v12',
+      [],
+      [
+        COVER,
+        COMFORT,
+        FORMATION,
+        checkQuiz('q2', 5, [
+          NEUTRAL_QUESTION,
+          {
+            question: 'من العالم الذي بدأ قياس غاز الأوزون في الغلاف الجوي؟',
+            options: [
+              { label: 'دوبسون', value: 'A' },
+              { label: 'ديفي', value: 'B' },
+            ],
+            answer: ['A'],
+          },
+        ]),
+      ],
+    );
+    await run();
+    const quizzes = firstSave().findings.filter((finding) => finding.check === QUIZ_UNIT_CHECK);
+    expect(quizzes.map((finding) => finding.quizOf?.unitId)).toEqual(['5691']);
   });
 
   it('g5.v11: no S8, no fact block, no stated finding — the review is exactly as before', async () => {
@@ -1038,6 +1136,122 @@ describe('F-W3: the fix loop on lesson 309', () => {
     expect(
       seedRefixFindings(copies, reviewSlidesOf(SCENES)).findings.map((finding) => finding.id),
     ).toEqual(['f2']);
+  });
+
+  it('F-W4: a check quiz that tests no fact of a unit is regenerated once from the facts; the live quiz decides', async () => {
+    const part2 = factUnitsOfParts(book, PART2, factUnitsOf(book, texts));
+    const quizScene = (questions: unknown[]): AppScene =>
+      ({
+        ...checkQuiz('q2', 5, questions),
+        actions: [{ id: 'a', type: 'speech', text: 'شرح' }],
+      }) as AppScene;
+    const before = quizScene([NEUTRAL_QUESTION]);
+    /** The re-check the job hands the loop: read off the live quiz's questions. */
+    const quizUntestedOf = (live: readonly AppScene[]): QuizUntested[] =>
+      live.flatMap((scene) => {
+        if (scene.id !== 'q2') return [];
+        const unitIds = quizUnitsNotTestedOf(
+          (scene.content as { questions?: unknown[] }).questions as never,
+          part2,
+          new Set(),
+        );
+        return unitIds.length > 0 ? [{ sceneId: scene.id, unitIds }] : [];
+      });
+    expect(quizUntestedOf([before]).map((quiz) => quiz.unitIds)).toEqual([['5691', '5693']]);
+    const run = async (regenerated: AppScene) => {
+      let replaced = false;
+      const regenerate = vi.fn(
+        async (_grant: unknown, sceneId: string, _request: { instruction: string }) => {
+          replaced = true;
+          return {
+            status: 200,
+            body: {
+              regenerationId: `tpsr-${sceneId}`,
+              status: 'succeeded',
+              replayed: false,
+              sceneId,
+              scene: regenerated,
+              resultSceneRev: 2,
+              current: { rev: 2, scene: regenerated },
+            },
+          };
+        },
+      );
+      const callReviewer = vi.fn(async () => ({
+        answer: { summary: 's', findings: [] },
+        call: {
+          provider: 'anthropic' as const,
+          modelString: 'anthropic:claude-opus-5-5',
+          usage: null,
+        },
+      }));
+      const fix = createPackageReviewFixLoop({
+        regenerate: regenerate as never,
+        regenerateAudio: (async (_grant: unknown, sceneId: string) => ({
+          sceneId,
+          scene: regenerated,
+          rev: 3,
+          generated: 1,
+          missing: 0,
+        })) as never,
+        readVersion: (async () => ({
+          id: 'version-1',
+          tenantId: 'tenant-1',
+          status: 'draft',
+          currentStageId: 'stage-1',
+        })) as never,
+        readScene: async () => ({ rev: 1, scene: replaced ? regenerated : before }),
+      });
+      const result = await fix({
+        pool: {} as never,
+        review: CLAIMED,
+        units: [],
+        slides: reviewSlidesOf([COVER, before]),
+        scenes: [COVER, before],
+        findings: [
+          {
+            ...QUIZ_OF('b1', '5693'),
+            bookEvidence: { quote: '', unitId: '5693' },
+            whatIsWrong: 'الاختبار لا يسأل عن ما يطبعه الكتاب: «300 دوبسون (DU)»، «دوبسون».',
+            fixNote: 'أعد كتابة الاختبار ليسأل عن «300 دوبسون (DU)» و«دوبسون».',
+          },
+        ],
+        learnerFirst: true,
+        heartbeat: async () => true,
+        callReviewer: callReviewer as never,
+        recordProgress: async () => {},
+        now: () => 5,
+        quizUntestedOf,
+      } as never);
+      return { result, regenerate };
+    };
+    // The regenerated quiz asks about Dobson: the unit is tested, the finding fixed.
+    const fixed = await run(
+      quizScene([
+        NEUTRAL_QUESTION,
+        {
+          question: 'من العالم الذي بدأ قياس غاز الأوزون في الغلاف الجوي؟',
+          options: [
+            { label: 'دوبسون', value: 'A' },
+            { label: 'ديفي', value: 'B' },
+          ],
+          answer: ['A'],
+        },
+      ]),
+    );
+    expect(fixed.regenerate).toHaveBeenCalledTimes(1);
+    expect((fixed.regenerate.mock.calls[0]![2] as { instruction: string }).instruction).toContain(
+      '(QUIZ_UNIT_NOT_TESTED) أعد كتابة الاختبار ليسأل عن «300 دوبسون (DU)» و«دوبسون»',
+    );
+    expect(fixed.result.findings[0]).toMatchObject({ status: 'fixed', teacherReason: null });
+    expect(fixed.result.fixes[0]).toMatchObject({ sceneId: 'q2', outcome: 'fixed' });
+    // The regenerated quiz still asks nothing of the unit: STILL_WRONG, the teacher's.
+    const still = await run(quizScene([NEUTRAL_QUESTION]));
+    expect(still.regenerate).toHaveBeenCalledTimes(1);
+    expect(still.result.findings[0]).toMatchObject({
+      status: 'open',
+      teacherReason: 'STILL_WRONG',
+    });
   });
 
   it('where a new slide goes when its unit has no slide at all: after its lesson part’s last slide', () => {
