@@ -38,6 +38,8 @@ import { tombstoneStageMeta } from '@/lib/persistence/stage-meta';
 import { createLogger } from '@/lib/logger';
 import { isPgUniqueViolation, TeachingPackageError } from '@/lib/server/teaching-package/errors';
 import { refuseStaleReview } from '@/lib/server/teaching-package/package-review-freshness';
+import { refuseUnacceptedGateWarnings } from '@/lib/server/teaching-package/gate-warning-sources';
+import type { WarningAcceptanceRef } from '@/lib/server/teaching-package/gate-warnings';
 import { describeErrorSafely } from '@/lib/server/teaching-package/safe-error';
 import { TEACHING_PACKAGE_STAGE_OWNER } from '@/lib/server/teaching-package/owner';
 import { getOwnerScopedDocumentStore } from '@/lib/server/agent-runtime/owner-scoped-documents';
@@ -111,6 +113,12 @@ export interface LifecycleCommandContext {
   /** When supplied, must equal the locked row's status (409 STALE_STATE). */
   expectedStatus?: TeachingPackageStatus;
   comment?: string;
+  /**
+   * The warnings a person accepted on this version («سيبها كده», owner, 28 Nov 2026), as
+   * Kafuo's backend recorded them. Read by Submit and Approve on g5.v12 only: a warning
+   * one of them still covers does not block; every other action ignores the field.
+   */
+  acceptedWarnings?: readonly WarningAcceptanceRef[];
 }
 
 function assertActorRef(actorRef: string): string {
@@ -493,6 +501,7 @@ async function prepareSubmitValidation(
   pool: ConnectableQueryable,
   versionId: string,
   tenantId: string,
+  acceptedWarnings: readonly WarningAcceptanceRef[] = [],
 ): Promise<PreparedSubmitValidation | null> {
   const version = await readVersion(pool, versionId, { tenantId });
   // Absent/cross-tenant: let the locked transaction raise the one NOT_FOUND.
@@ -667,6 +676,15 @@ async function prepareSubmitValidation(
     }
     await enforceGovernedSkillGate(document.scenes, flow, version, pool);
   }
+  // Owner, 28 Nov 2026 (the code does not have the last word): last of all, the warnings a
+  // person may accept. Every refusal above is a hard one and comes first; only a package
+  // with nothing else wrong reaches its warnings. The same point in `submitBlockers`.
+  await refuseUnacceptedGateWarnings(
+    pool as unknown as Queryable,
+    'submit',
+    version,
+    acceptedWarnings,
+  );
   // The revision the proof is tied to. Read through the same store so the read
   // stays owner-scoped; the transaction re-reads it and refuses a mismatch.
   const manifest = await store.readFreshnessManifest(version.currentStageId);
@@ -702,11 +720,23 @@ export interface SubmitBlocker {
  * Read-only: no lock, no transaction, no write. The one divergence: the visual
  * gate reads stored compliance verdicts only (no vision call, no verdict write),
  * so a never-screened image reads as unresolved here — fail closed.
+ *
+ * Owner, 28 Nov 2026: the warnings a person may accept are listed like every other
+ * blocker, at the same point where Submit refuses on them. Given the same acceptances as
+ * Submit, the FIRST blocker is still the refusal `submitForReview` throws. Without any (the
+ * agent-read readiness, whose caller can waive nothing) a warning is a blocker: it says a
+ * person must decide.
  */
+export interface SubmitBlockersOptions {
+  /** The acceptances `submitForReview` would be given. */
+  acceptedWarnings?: readonly WarningAcceptanceRef[];
+}
+
 export async function submitBlockers(
   pool: ConnectableQueryable,
   versionId: string,
   tenantId: string,
+  options: SubmitBlockersOptions = {},
 ): Promise<SubmitBlocker[]> {
   const version = await readVersion(pool, versionId, { tenantId });
   if (!version) {
@@ -906,6 +936,15 @@ export async function submitBlockers(
     });
     await collect(() => enforceGovernedSkillGate(document.scenes, flow, version, pool));
   }
+  // The same point as Submit's `prepareSubmitValidation`, last of all.
+  await collect(() =>
+    refuseUnacceptedGateWarnings(
+      pool as unknown as Queryable,
+      'submit',
+      version,
+      options.acceptedWarnings,
+    ),
+  );
   await collect(stageMetaLive);
   await collect(reviewFresh);
   return blockers;
@@ -1012,7 +1051,12 @@ export async function submitForReview(
   // re-proves it, so a concurrent Editor save costs a retry, not a failure.
   const MAX_VALIDATION_ATTEMPTS = 2;
   for (let attempt = 1; ; attempt += 1) {
-    const prepared = await prepareSubmitValidation(pool, command.versionId, command.tenantId);
+    const prepared = await prepareSubmitValidation(
+      pool,
+      command.versionId,
+      command.tenantId,
+      command.acceptedWarnings,
+    );
     const outcome = await runLifecycleCommand<SubmitAttempt>(
       pool,
       command,
@@ -1228,6 +1272,9 @@ export async function approve(
     }
     // A-34, the defence on the TE side of Approve: the same stale-verdict rule as submit.
     await refuseStaleReview(tx, locked, currentRev);
+    // Owner, 28 Nov 2026: the warnings a person may accept, after every hard refusal, so
+    // the approval never turns on them before the Stage is the submitted one and reviewed.
+    await refuseUnacceptedGateWarnings(tx, 'approve', locked, command.acceptedWarnings);
 
     const predecessor = await readApprovedVersion(tx, {
       tenantId: locked.tenantId,

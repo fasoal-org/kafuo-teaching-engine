@@ -1,9 +1,9 @@
 /**
  * POST /api/teaching-packages/[id]/transitions — one route, one service switch
  * for every lifecycle transition (submit | start_edit | reject | approve |
- * discard). Body: `{ action, actorRef, expectedStatus?, reason?, comment? }`.
- * The response is the updated version row; transition logic lives entirely in
- * `lib/server/teaching-package/lifecycle.ts`.
+ * discard). Body: `{ action, actorRef, expectedStatus?, reason?, comment?,
+ * acceptedWarnings? }`. The response is the updated version row; transition logic
+ * lives entirely in `lib/server/teaching-package/lifecycle.ts`.
  */
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
@@ -18,6 +18,7 @@ import {
   startReviewEdit,
   submitForReview,
 } from '@/lib/server/teaching-package/lifecycle';
+import { parseAcceptedWarnings } from '@/lib/server/teaching-package/gate-warnings';
 import {
   parseTenantContext,
   readJsonObject,
@@ -70,12 +71,17 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     }
     const expectedStatus = body.expectedStatus as TeachingPackageStatus | undefined;
     const comment = typeof body.comment === 'string' ? body.comment : undefined;
+    // Owner, 28 Nov 2026: the warnings a person accepted, as Kafuo's backend recorded them.
+    // Only submit and approve read them, and only on g5.v12; a malformed list is refused
+    // here rather than read as "none".
+    const acceptedWarnings = parseAcceptedWarnings(body.acceptedWarnings);
     const context = {
       versionId: id,
       tenantId: parseTenantContext(body),
       actorRef,
       ...(expectedStatus === undefined ? {} : { expectedStatus }),
       ...(comment === undefined ? {} : { comment }),
+      ...(acceptedWarnings.length === 0 ? {} : { acceptedWarnings }),
     };
 
     const { pool } = await getServerPersistenceProvider(process.env.DATABASE_URL ?? '');

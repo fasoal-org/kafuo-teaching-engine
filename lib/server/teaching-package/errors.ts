@@ -158,6 +158,16 @@ export type TeachingPackageErrorCode =
    */
   | 'SKILL_ALIGNMENT_UNRESOLVED'
   | 'SLIDES_NEED_REGENERATION'
+  // --- Warnings a person accepts (owner, 28 Nov 2026: the code does not have the last word) ---
+  /**
+   * Submit or Approve carries a warning nobody accepted: a problem a check found and
+   * could not fix, which a person may waive («سيبها كده») with a reason instead of fix.
+   * `details` is `{ gate, warnings }`, one entry per warning not covered by a valid
+   * acceptance: its code, scope (the slides or units and the digest of their content),
+   * message key, fix actions, who may accept it and whether a reason is mandatory.
+   * Never raised for a refusal that is not converted to a warning, and never off g5.v12.
+   */
+  | 'WARNING_ACCEPTANCE_REQUIRED'
   // --- Teaching Actions + Action Engine (Module 3/4 W1, plan §7.1.2) ---
   /**
    * A governed run could not resolve a Scene's authoritative Flow context:
@@ -595,6 +605,7 @@ const CODE_STATUSES: Record<TeachingPackageErrorCode, number> = {
   SCENE_CLASSIFICATION_INVALID: 422,
   SKILL_ALIGNMENT_UNRESOLVED: 409,
   SLIDES_NEED_REGENERATION: 409,
+  WARNING_ACCEPTANCE_REQUIRED: 409,
   GOVERNED_FLOW_CONTEXT_UNRESOLVED: 422,
   GOVERNED_SCENE_GENERATION_FAILED: 422,
   GOVERNED_ACTION_GENERATION_FAILED: 422,

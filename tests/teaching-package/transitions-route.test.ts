@@ -172,4 +172,64 @@ describe('POST /api/teaching-packages/[id]/transitions', () => {
     );
     expect(response.status).toBe(400);
   });
+
+  // Owner, 28 Nov 2026 (warning acceptance): the warnings a person accepted travel with
+  // the transition, as Kafuo's backend recorded them.
+  const submitted = {
+    action: 'submit',
+    tenantContext: { tenantId: 'tenant-route' },
+    actorRef: 'a1',
+  };
+  const acceptedWarnings = [
+    {
+      acceptanceId: 'acc-1',
+      code: 'SLIDE_OUT_OF_BOOK_ORDER',
+      scope: { kind: 'slides', sceneIds: ['s7'], unitIds: [], digest: 'digest-A' },
+    },
+  ];
+
+  it('carries acceptedWarnings to the command', async () => {
+    mocks.submitForReview.mockResolvedValue({ id: 'tpv-route-1', status: 'in_review' });
+
+    const response = await post({ ...submitted, acceptedWarnings });
+
+    expect(response.status).toBe(200);
+    expect(mocks.submitForReview.mock.calls[0]![1]).toMatchObject({ acceptedWarnings });
+  });
+
+  it('sends no acceptedWarnings when the body has none: the command is what it always was', async () => {
+    mocks.submitForReview.mockResolvedValue({ id: 'tpv-route-1', status: 'in_review' });
+
+    await post(submitted);
+
+    expect(mocks.submitForReview.mock.calls[0]![1]).not.toHaveProperty('acceptedWarnings');
+  });
+
+  it('refuses a malformed acceptedWarnings with 400 and runs no command', async () => {
+    const response = await post({ ...submitted, action: 'approve', acceptedWarnings: 'yes' });
+
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toMatchObject({ error: { code: 'INVALID_REQUEST' } });
+    expect(mocks.approve).not.toHaveBeenCalled();
+    expect(mocks.submitForReview).not.toHaveBeenCalled();
+  });
+
+  it('maps a WARNING_ACCEPTANCE_REQUIRED refusal to 409 with its details unchanged', async () => {
+    const details = {
+      gate: 'submit',
+      warnings: [
+        { code: 'SLIDE_OUT_OF_BOOK_ORDER', accepterRole: 'teacher', reasonRequired: true },
+      ],
+    };
+    mocks.submitForReview.mockRejectedValue(
+      new TeachingPackageError('WARNING_ACCEPTANCE_REQUIRED', 'one warning', details),
+    );
+
+    const response = await post(submitted);
+
+    expect(response.status).toBe(409);
+    await expect(response.json()).resolves.toEqual({
+      error: { code: 'WARNING_ACCEPTANCE_REQUIRED', message: 'one warning', details },
+    });
+  });
 });
