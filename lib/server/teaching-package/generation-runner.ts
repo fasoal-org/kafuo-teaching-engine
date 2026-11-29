@@ -1891,6 +1891,9 @@ async function runKafuoAttempt(
                         })),
                         amended: kept ? repaired.amended : 0,
                         inserted: kept ? repaired.inserted : 0,
+                        ...(kept && repaired.warnings?.length
+                          ? { warnings: repaired.warnings }
+                          : {}),
                       };
                       if (left.length > 0) {
                         // Units only: a fact is lesson text and is never logged.

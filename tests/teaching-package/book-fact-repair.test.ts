@@ -19,9 +19,11 @@ import {
   type BookFact,
 } from '@/lib/server/teaching-package/book-fact-coverage';
 import {
+  cleanBookFactLine,
   FACT_AMEND_MAX_POINTS,
   FACT_GROUPS_MAX_PER_ROUND,
   repairFactGaps,
+  V13_MAX_VISIBLE_KEY_POINTS,
 } from '@/lib/server/teaching-package/book-fact-repair';
 import {
   factGroupsOf,
@@ -464,5 +466,203 @@ describe('review fixes on the plan-stage repair (lesson 309)', () => {
     expect(double.calls[0]!.unitIds).toEqual(['5691']);
     // What the round could not take is still missing: the record the runner keeps.
     expect(factGapsInPlan(repaired.outlines, book, texts).length).toBeGreaterThan(0);
+  });
+
+  it('P2 (g5.v13): lesson-187 unit 6810 puts measuring tools, DU, and مطياف بريور into narrationPoints, avoids duplicates, strips captions/headings, caps keyPoints at 6, and passes coverage', async () => {
+    const unit6810Text =
+      'طبقة الأوزون The Ozone Layer إن التعرض الزائد للأشعة فوق البنفسجية يضر بالكائنات الحية. ' +
+      'الشكل 3-1 الأشعة فوق البنفسجية الصادرة عن الشمس تمتص منها طبقة الأوزون نحو 90% على ارتفاع 10–50 km. ' +
+      'وتقاس كمية غاز الأوزون بوحدة دوبسون (DU) التي وضعها العالم دوبسون، والكمية الطبيعية 300 دوبسون (DU)، وتنخفض في ثقب الأوزون إلى 125–200 DU عن طريق أجهزة موجودة على الأرض، أو بالونات، أو أقمار اصطناعية، أو صواريخ، باستخدام جهاز مطياف بريور.';
+    const v13Book: CoverageBookStructure = {
+      rules: [],
+      units: [
+        {
+          contentUnitId: '6810',
+          element: 'key_concept',
+          required: true,
+          partIndex: 0,
+        },
+      ],
+      bookPartPlacement: true,
+      lessonBudget: true,
+    };
+    const texts = new Map([['6810', unit6810Text]]);
+    const existingSlide: SceneOutline = {
+      id: 'scene_6',
+      type: 'slide',
+      order: 1,
+      slideType: 'content',
+      contentRole: 'explanation',
+      title: 'قياس كمية غاز الأوزون',
+      description: 'قياس الأوزون',
+      keyPoints: [
+        'الأوزون يمتص الأشعة فوق البنفسجية',
+        'الكمية الطبيعية لغاز الأوزون ثلاثمئة دوبسون',
+        'العالم دوبسون وضع وحدة قياس الأوزون',
+        'تنخفض في ثقب الأوزون إلى 125–200 DU',
+      ],
+      sourceContentUnitIds: ['6810'],
+      teachingStage: { key: 'outcome_visual_explanations', flowIndex: 1 },
+      visualPlan: { mode: 'omitted', omissionReason: 'Text explanation only.' },
+    };
+    const ctx: BookCoverageRepairContext = {
+      book: v13Book,
+      flow: FLOW,
+      visuals: [],
+      units: [
+        { id: '6810', order: 0, role: 'concept', title: 'تكوّن الأوزون وقياسه', text: unit6810Text },
+      ],
+      language: 'ar',
+      diagnose: (outlines: SceneOutline[]) => ({ outlines, blocking: [] }),
+    };
+
+    const gaps = factGapsInPlan([existingSlide], v13Book, texts, { includeNarrationPoints: true });
+    expect(gaps.length).toBeGreaterThan(0);
+
+    const repaired = await repairFactGaps([existingSlide], gaps, aiCall, ctx, texts);
+    const updated = repaired.outlines[0]!;
+    const kp: string[] = updated.keyPoints ?? [];
+    const np: string[] = (updated as SceneOutline & { narrationPoints?: string[] }).narrationPoints ?? [];
+
+    // Visible keyPoints stay <= 6.
+    expect(kp.length).toBeLessThanOrEqual(V13_MAX_VISIBLE_KEY_POINTS);
+    // Measuring tools / DU / مطياف بريور go to narrationPoints (not crowding keyPoints).
+    const allNp = np.join(' | ');
+    expect(allNp).toContain('مطياف بريور');
+    expect(allNp).toMatch(/أجهزة موجودة على الأرض|بالونات|أقمار اصطناعية|صواريخ/);
+    // No raw figure caption or English heading pasted into keyPoints or narrationPoints.
+    const allPoints = [...kp, ...np].join('\n');
+    expect(allPoints).not.toContain('الشكل 3-1');
+    expect(allPoints).not.toContain('The Ozone Layer');
+    // No duplicate Dobson / 300 DU / 125–200 DU lines added (300 matched «ثلاثمئة» via W1).
+    expect(kp.filter((p: string) => p.includes('300'))).toHaveLength(0);
+    expect(np.filter((p: string) => p.includes('300'))).toHaveLength(0);
+    expect(kp.filter((p: string) => p.includes('125–200'))).toHaveLength(1);
+    expect(np.filter((p: string) => p.includes('125–200'))).toHaveLength(0);
+    // Plan coverage gate still passes after the move (counts keyPoints + narrationPoints).
+    expect(
+      factGapsInPlan(repaired.outlines, v13Book, texts, { includeNarrationPoints: true }),
+    ).toEqual([]);
+
+    // Sanity check on cleanBookFactLine for raw captions, English headings, and leading connectors.
+    expect(cleanBookFactLine('الشكل 3-1 The Ozone Layer حيث وتقاس كمية الأوزون')).toBe(
+      'تقاس كمية الأوزون',
+    );
+  });
+
+  it('P2 (g5.v13): required-visible fact exceeding 6 keyPoints moves to narrationPoints with a plan warning; v12 stays unchanged', async () => {
+    const unitText =
+      'تعرف طبقة الأوزون بأنها طبقة غازية في الستراتوسفير تحمي الأرض من الأشعة فوق البنفسجية الضارة، وتقاس كميتها بواسطة جهاز مطياف بريور الذي يرصد التغيرات الموسمية بدقة عالية في الغلاف الجوي العلوي للأرض على ارتفاعات شاهقة فوق القطب الجنوبي.';
+    const texts = new Map([['6811', unitText]]);
+    const sixPoints = [
+      'طبقة الأوزون توجد في الستراتوسفير',
+      'تحمي الأرض من الأشعة الضارة',
+      'نقطة 3',
+      'نقطة 4',
+      'نقطة 5',
+      'نقطة 6',
+    ];
+    const baseSlide: SceneOutline = {
+      id: 'scene_4',
+      type: 'slide',
+      order: 1,
+      slideType: 'content',
+      contentRole: 'explanation',
+      title: 'طبقة الأوزون',
+      description: 'شرح',
+      keyPoints: [...sixPoints],
+      sourceContentUnitIds: ['6811'],
+      teachingStage: { key: 'outcome_visual_explanations', flowIndex: 1 },
+    };
+    const quiz: SceneOutline = {
+      id: 'quiz_1',
+      type: 'quiz',
+      order: 2,
+      title: 'اختبار',
+      description: 'quiz',
+      keyPoints: [],
+      sourceContentUnitIds: ['6811'],
+      teachingStage: { key: 'outcome_check_understanding', flowIndex: 2 },
+      quizConfig: { questionCount: 1, difficulty: 'medium', questionTypes: ['single'] },
+    };
+
+    // v13: slide already has 6 keyPoints -> quiz-cited fact moves to narrationPoints + warning.
+    const v13Book: CoverageBookStructure = {
+      rules: [],
+      units: [
+        {
+          contentUnitId: '6811',
+          element: 'key_concept',
+          required: true,
+          partIndex: 0,
+        },
+      ],
+      bookPartPlacement: true,
+      lessonBudget: true,
+    };
+    const v13Gaps = factGapsInPlan([baseSlide, quiz], v13Book, texts, {
+      includeNarrationPoints: true,
+    });
+    const v13Repaired = await repairFactGaps(
+      [baseSlide, quiz],
+      v13Gaps,
+      aiCall,
+      {
+        book: v13Book,
+        flow: FLOW,
+        visuals: [],
+        units: [{ id: '6811', order: 0, role: 'concept', title: 'طبقة الأوزون', text: unitText }],
+        language: 'ar',
+        diagnose: (outlines: SceneOutline[]) => ({ outlines, blocking: [] }),
+      },
+      texts,
+    );
+    expect(v13Repaired.outlines[0]!.keyPoints).toHaveLength(V13_MAX_VISIBLE_KEY_POINTS);
+    expect(
+      (
+        (v13Repaired.outlines[0]! as SceneOutline & { narrationPoints?: string[] })
+          .narrationPoints ?? []
+      ).length,
+    ).toBeGreaterThan(0);
+    expect(v13Repaired.warnings?.some((w) => w.code === 'VISIBLE_KEY_POINTS_CAP_REACHED')).toBe(
+      true,
+    );
+    expect(
+      factGapsInPlan(v13Repaired.outlines, v13Book, texts, { includeNarrationPoints: true }),
+    ).toEqual([]);
+
+    // v12: unchanged behaviour (pastes sentence into keyPoints, no narrationPoints, no warnings).
+    const v12Book: CoverageBookStructure = {
+      rules: [],
+      units: [
+        {
+          contentUnitId: '6811',
+          element: 'key_concept',
+          required: true,
+          partIndex: 0,
+        },
+      ],
+      bookPartPlacement: true,
+    };
+    const v12Gaps = factGapsInPlan([baseSlide], v12Book, texts);
+    const v12Repaired = await repairFactGaps(
+      [baseSlide],
+      v12Gaps,
+      aiCall,
+      {
+        book: v12Book,
+        flow: FLOW,
+        visuals: [],
+        units: [{ id: '6811', order: 0, role: 'concept', title: 'طبقة الأوزون', text: unitText }],
+        language: 'ar',
+        diagnose: (outlines: SceneOutline[]) => ({ outlines, blocking: [] }),
+      },
+      texts,
+    );
+    expect((v12Repaired.outlines[0]!.keyPoints ?? []).length).toBeGreaterThan(6);
+    expect(
+      (v12Repaired.outlines[0]! as SceneOutline & { narrationPoints?: string[] }).narrationPoints,
+    ).toBeUndefined();
+    expect(v12Repaired.warnings).toBeUndefined();
   });
 });
