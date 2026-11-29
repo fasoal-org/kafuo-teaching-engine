@@ -1529,6 +1529,10 @@ describe('W6: g5.v13 S8 repair ladder', () => {
       slides: reviewSlidesOf([s1]),
       scenes: [s1],
       findings: [orphanFinding],
+      factParts: new Map([
+        ['u1', 0],
+        ['u2', 0],
+      ]),
       heartbeat: async () => true,
       callReviewer: vi.fn(async () => ({ findings: [], call: {} })) as never,
       recordProgress: vi.fn(async () => {}),
@@ -1586,6 +1590,10 @@ describe('W6: g5.v13 S8 repair ladder', () => {
       slides: reviewSlidesOf([s1]),
       scenes: [s1],
       findings: [orphanFinding],
+      factParts: new Map([
+        ['u1', 0],
+        ['u2', 0],
+      ]),
       heartbeat: async () => true,
       callReviewer: vi.fn(async () => ({ findings: [], call: {} })) as never,
       recordProgress: vi.fn(async () => {}),
@@ -1638,6 +1646,10 @@ describe('W6: g5.v13 S8 repair ladder', () => {
       slides: reviewSlidesOf([s1]),
       scenes: [s1],
       findings: [orphanFinding],
+      factParts: new Map([
+        ['u1', 0],
+        ['u2', 0],
+      ]),
       heartbeat: async () => true,
       callReviewer: vi.fn(async () => ({ findings: [], call: {} })) as never,
       recordProgress: vi.fn(async () => {}),
@@ -1690,6 +1702,10 @@ describe('W6: g5.v13 S8 repair ladder', () => {
       slides: reviewSlidesOf([s1]),
       scenes: [s1],
       findings: [orphanFinding],
+      factParts: new Map([
+        ['u1', 0],
+        ['u2', 0],
+      ]),
       heartbeat: async () => true,
       callReviewer: vi.fn(async () => ({ findings: [], call: {} })) as never,
       recordProgress: vi.fn(async () => {}),
@@ -1698,5 +1714,91 @@ describe('W6: g5.v13 S8 repair ladder', () => {
     // On v12, orphan S8 goes directly to insertSlide (old behaviour untouched)
     expect(insertSlide).toHaveBeenCalledTimes(1);
     expect(regenerate).not.toHaveBeenCalled();
+  });
+
+  it('F2: a fact said on a scene of another book part (or on cover/summary/check-solution) does not close the finding', async () => {
+    const unitText = 'تُقدّر كمية غاز الأوزون الطبيعية بنحو 300 دوبسون (DU) في الغلاف الجوي.';
+    const otherPartScene = {
+      id: 's-other-part',
+      order: 1,
+      type: 'slide',
+      title: 'جزء آخر',
+      sourceContentUnitIds: ['u2'],
+      content: { type: 'slide', contentRole: 'explanation', elements: [] },
+      actions: [{ type: 'speech', text: 'تبلغ الكمية الطبيعية ثلاثمئة وحدة دوبسون.' }],
+    } as unknown as AppScene;
+    const summarySceneSamePart = {
+      id: 's-summary',
+      order: 2,
+      type: 'slide',
+      title: 'ملخص',
+      sourceContentUnitIds: ['u1'],
+      content: { type: 'slide', contentRole: 'summary', elements: [] },
+      actions: [{ type: 'speech', text: 'الكمية الطبيعية 300 دوبسون (DU).' }],
+    } as unknown as AppScene;
+    const attemptQuiz = {
+      id: 'q-attempt',
+      outlineId: 's-sol-attempt',
+      order: 3,
+      type: 'quiz',
+      title: 'جرّب بنفسك',
+      sourceContentUnitIds: ['u1'],
+      content: { type: 'quiz', questions: [] },
+      actions: [],
+    } as unknown as AppScene;
+    const checkSolutionSamePart = {
+      id: 's-sol',
+      order: 4,
+      type: 'slide',
+      title: 'حل التحقق',
+      sourceContentUnitIds: ['u1'],
+      content: { type: 'slide', contentRole: 'worked_example', elements: [] },
+      actions: [{ type: 'speech', text: 'الكمية الطبيعية 300 دوبسون (DU).' }],
+    } as unknown as AppScene;
+
+    const allScenes = [otherPartScene, summarySceneSamePart, attemptQuiz, checkSolutionSamePart];
+    const insertSlide = vi.fn(async () => ({
+      ok: false as const,
+      code: 'REFUSED',
+      message: 'reached insert as expected',
+    }));
+    const loop = createPackageReviewFixLoop({
+      regenerate: vi.fn() as never,
+      insertSlide: insertSlide as never,
+      regenerateAudio: vi.fn(async () => ({ ok: true })) as never,
+      readVersion: (async () => ({
+        id: 'tpv-1',
+        tenantId: 't-1',
+        status: 'draft',
+        currentStageId: 'stage-1',
+        teachingModel: { key: 'g5', version: 'g5.v13' },
+      })) as never,
+      readScene: async () => null,
+    });
+    const orphanFinding = {
+      ...finding('f-s8-cross-part', 'missing-target', 'S8'),
+      bookEvidence: { unitId: 'u1', quote: '300 دوبسون (DU)' },
+      factOf: { unitId: 'u1', groupIndex: 0, kind: 'number', fact: '300 دوبسون (DU)' },
+    };
+    const result = await loop({
+      pool: {} as never,
+      review: REVIEW,
+      units: [{ id: 'u1', title: null, role: null, text: unitText }],
+      slides: reviewSlidesOf(allScenes),
+      scenes: allScenes,
+      findings: [orphanFinding],
+      factParts: new Map([
+        ['u1', 0],
+        ['u2', 1],
+      ]),
+      heartbeat: async () => true,
+      callReviewer: vi.fn(async () => ({ findings: [], call: {} })) as never,
+      recordProgress: vi.fn(async () => {}),
+      now: () => 1,
+    });
+    // Must NOT be closed as ALREADY_COVERED or relinked from part 1 / summary / check-solution
+    expect(result.findings[0]?.status).toBe('open');
+    expect(result.fixes.some((fx) => fx.code === 'ALREADY_COVERED')).toBe(false);
+    expect(insertSlide).toHaveBeenCalledTimes(1);
   });
 });

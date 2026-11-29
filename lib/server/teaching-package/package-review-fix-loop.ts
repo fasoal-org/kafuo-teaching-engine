@@ -507,6 +507,48 @@ export interface S8RepairLadderInput {
   quizCitedFact?: boolean;
 }
 
+const NON_TEACHING_SLIDE_TYPES = new Set(['cover', 'contents', 'transition', 'end']);
+
+/**
+ * F2 (g5.v13): filter scenes to teaching slides in the SAME book part as `unitId`,
+ * matching the scope of `book-fact-coverage.ts` (`findFactGaps`) and excluding
+ * cover, summary, orientation, check_understanding, structural slides, and check-solution
+ * slides (a `worked_example` preceded by its attempt quiz).
+ */
+export function sameBookPartTeachingScenes(
+  scenes: readonly AppScene[],
+  unitId: string,
+  factParts?: ReadonlyMap<string, number>,
+): AppScene[] {
+  const ordered = [...scenes].sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+  const targetPart = factParts?.get(unitId);
+
+  return ordered.filter((scene, idx) => {
+    const written = factSlidesOfScenes([scene])[0];
+    if (!written || !written.teaches) return false;
+    const content = scene.content as { slideType?: unknown; contentRole?: unknown } | undefined;
+    if (NON_TEACHING_SLIDE_TYPES.has(String(content?.slideType ?? ''))) return false;
+    // Exclude check-solution slides preceded by an attempt quiz sharing their cited units.
+    if (content?.contentRole === 'worked_example' && idx > 0) {
+      const prev = ordered[idx - 1];
+      const cited = new Set((scene.sourceContentUnitIds ?? []).map(String));
+      if (
+        prev?.type === 'quiz' &&
+        ((prev.outlineId?.endsWith('-attempt') ?? false) ||
+          (prev.sourceContentUnitIds ?? []).some((id) => cited.has(String(id))))
+      ) {
+        return false;
+      }
+    }
+    const sceneUnits = (scene.sourceContentUnitIds ?? []).map(String);
+    if (targetPart !== undefined && factParts) {
+      return sceneUnits.some((cited) => factParts.get(cited) === targetPart);
+    }
+    // Without factParts, only match scenes that cite this unit directly (never whole-lesson).
+    return sceneUnits.includes(unitId);
+  });
+}
+
 export function chooseS8RepairAction(input: S8RepairLadderInput): S8RepairStep {
   const {
     unitId,
@@ -689,6 +731,7 @@ export function createPackageReviewFixLoop(deps: FixLoopDeps = {}): FixLoop {
         if (isLessonBudget) {
           const unitText = context.units.find((u) => String(u.id) === unitId)?.text;
           const allScenes = [...scenesById.values()];
+          const partScenes = sameBookPartTeachingScenes(allScenes, unitId, context.factParts);
           const firstFact = group[0]?.factOf?.fact ?? group[0]?.bookEvidence.quote ?? '';
           const visualRequired = group.some(
             (f) =>
@@ -704,7 +747,7 @@ export function createPackageReviewFixLoop(deps: FixLoopDeps = {}): FixLoop {
             unitId,
             factText: firstFact,
             unitText,
-            samePartScenes: allScenes,
+            samePartScenes: partScenes,
             totalSceneCount: scenesById.size,
             visualRequired,
             quizCitedFact,
