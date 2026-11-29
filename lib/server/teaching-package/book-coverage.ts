@@ -111,6 +111,9 @@ const TEACHER_PARITY_VERSIONS: ReadonlySet<string> = new Set([
   // g5.v12 (book section order plan `docs/frds/book-section-order-fix-plan-2026-11-25.md`)
   // is g5.v11 plus the engine placing every teaching slide by its book part.
   'g5.v12',
+  // g5.v13 (lesson budget build plan `docs/frds/g5-v13-lesson-budget-build-plan-2026-11-29.md`)
+  // inherits every g5.v12 behaviour and adds lesson budget + concept-based planning.
+  'g5.v13',
 ]);
 
 /** The ONE g5.v8–g5.v12 teacher-parity switch: an explicit Teaching Model identity check. */
@@ -146,20 +149,36 @@ export const GUIDE_ANSWER_TEACHING_MODEL = { key: 'g5', version: 'g5.v11' } as c
  */
 export const BOOK_PART_PLACEMENT_TEACHING_MODEL = { key: 'g5', version: 'g5.v12' } as const;
 
+/**
+ * g5.v13 (lesson budget build plan, owner 29 Nov 2026): g5.v12 plus concept-based
+ * planning, narrationPoints, attempt-quiz check consolidation, and the 20-scene / 20-min
+ * lesson budget. Its own behaviour ships behind {@link isLessonBudgetModel} only; every
+ * g5.v12 behaviour applies to it unchanged.
+ */
+export const LESSON_BUDGET_TEACHING_MODEL = { key: 'g5', version: 'g5.v13' } as const;
+
 /** The Teaching Model versions that get every g5.v10 learner-first behaviour. */
 const LEARNER_FIRST_VERSIONS: ReadonlySet<string> = new Set([
   LEARNER_FIRST_TEACHING_MODEL.version,
   GUIDE_ANSWER_TEACHING_MODEL.version,
   BOOK_PART_PLACEMENT_TEACHING_MODEL.version,
+  LESSON_BUDGET_TEACHING_MODEL.version,
 ]);
 
 /** The Teaching Model versions that get every g5.v11 guide-answer behaviour. */
 const GUIDE_ANSWER_VERSIONS: ReadonlySet<string> = new Set([
   GUIDE_ANSWER_TEACHING_MODEL.version,
   BOOK_PART_PLACEMENT_TEACHING_MODEL.version,
+  LESSON_BUDGET_TEACHING_MODEL.version,
 ]);
 
-/** The ONE g5.v10–g5.v12 learner-first switch: an explicit Teaching Model identity check. */
+/** The Teaching Model versions that get every g5.v12 book-part placement behaviour. */
+const BOOK_PART_PLACEMENT_VERSIONS: ReadonlySet<string> = new Set([
+  BOOK_PART_PLACEMENT_TEACHING_MODEL.version,
+  LESSON_BUDGET_TEACHING_MODEL.version,
+]);
+
+/** The ONE g5.v10–g5.v13 learner-first switch: an explicit Teaching Model identity check. */
 export function isLearnerFirstModel(
   model: { key?: string | null; version?: string | null } | null | undefined,
 ): boolean {
@@ -170,7 +189,7 @@ export function isLearnerFirstModel(
   );
 }
 
-/** The ONE g5.v11/g5.v12 switch (the approved teacher-guide answers): an explicit identity check. */
+/** The ONE g5.v11–g5.v13 switch (the approved teacher-guide answers): an explicit identity check. */
 export function isGuideAnswerModel(
   model: { key?: string | null; version?: string | null } | null | undefined,
 ): boolean {
@@ -181,13 +200,24 @@ export function isGuideAnswerModel(
   );
 }
 
-/** The ONE g5.v12 switch (book-part placement): an explicit Teaching Model identity check. */
+/** The ONE g5.v12–g5.v13 switch (book-part placement): an explicit Teaching Model identity check. */
 export function isBookPartPlacementModel(
   model: { key?: string | null; version?: string | null } | null | undefined,
 ): boolean {
   return (
     model?.key === BOOK_PART_PLACEMENT_TEACHING_MODEL.key &&
-    model?.version === BOOK_PART_PLACEMENT_TEACHING_MODEL.version
+    typeof model?.version === 'string' &&
+    BOOK_PART_PLACEMENT_VERSIONS.has(model.version)
+  );
+}
+
+/** The ONE g5.v13 switch (lesson budget & concept-based planning): v13 only. */
+export function isLessonBudgetModel(
+  model: { key?: string | null; version?: string | null } | null | undefined,
+): boolean {
+  return (
+    model?.key === LESSON_BUDGET_TEACHING_MODEL.key &&
+    model?.version === LESSON_BUDGET_TEACHING_MODEL.version
   );
 }
 
