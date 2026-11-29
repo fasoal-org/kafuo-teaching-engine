@@ -34,4 +34,8 @@ Output as a JSON array directly (no explanation, no code fences; typically 5-10 
 
 ## Protected quotes (copy exactly, never explain) / النصوص المحمية (تُنقل حرفيًا ولا تُشرح)
 
-{{sacredQuotesText}}{{/if}}
+{{sacredQuotesText}}{{/if}}{{#if hasSceneTransition}}
+
+## This scene's place in the lesson
+
+{{sceneTransitionText}}{{/if}}

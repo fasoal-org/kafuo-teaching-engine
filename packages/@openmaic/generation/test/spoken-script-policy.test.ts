@@ -58,22 +58,35 @@ const SCENES: Array<[string, SceneOutline, unknown]> = [
   ['pbl', { ...base, type: 'pbl', title: 'مشروع القوة المحصلة' }, {}],
 ];
 
+async function capturePrompts(
+  outline: SceneOutline,
+  content: unknown,
+  options: {
+    spokenScript?: SpokenScriptOptions;
+    spokenLanguagePolicy?: string;
+    ctx?: SceneGenerationContext;
+    resolvedSkills?: Array<{ skillId: string; version: string; definition: string }>;
+  },
+): Promise<{ system: string; user: string }> {
+  let captured = { system: '', user: '' };
+  const aiCall: AICallFn = async (system, user) => {
+    captured = { system, user };
+    return JSON.stringify([{ type: 'text', content: 'طيب، الحين ننتقل لموضوع القوة المحصلة.' }]);
+  };
+  await generateSceneActions(outline, content as never, aiCall, {
+    ctx: options.ctx ?? ctx,
+    languageDirective: options.spokenLanguagePolicy ?? 'Teach in English.',
+    ...options,
+  });
+  return captured;
+}
+
 async function systemPrompt(
   outline: SceneOutline,
   content: unknown,
   options: { spokenScript?: SpokenScriptOptions; spokenLanguagePolicy?: string },
 ): Promise<string> {
-  let captured = '';
-  const aiCall: AICallFn = async (system) => {
-    captured = system;
-    return JSON.stringify([{ type: 'text', content: 'طيب، الحين ننتقل لموضوع القوة المحصلة.' }]);
-  };
-  await generateSceneActions(outline, content as never, aiCall, {
-    ctx,
-    languageDirective: options.spokenLanguagePolicy ?? 'Teach in English.',
-    ...options,
-  });
-  return captured;
+  return (await capturePrompts(outline, content, options)).system;
 }
 
 const saudi = {
@@ -83,9 +96,9 @@ const saudi = {
 
 describe('all four Action prompts receive the ONE shared spoken-script policy', () => {
   test.each(SCENES)(
-    '%s: spoken script + signposting, after the register policy',
+    '%s: spoken script + signposting in system (after register policy); scene transition in user',
     async (_type, outline, content) => {
-      const system = await systemPrompt(outline, content, saudi);
+      const { system, user } = await capturePrompts(outline, content, saudi);
       const register = system.indexOf('## Spoken Language — Server Policy (highest priority)');
       const script = system.indexOf('## Spoken Script — TTS-ready narration');
       const signposting = system.indexOf('## Topic Signposting');
@@ -94,8 +107,11 @@ describe('all four Action prompts receive the ONE shared spoken-script policy', 
       expect(register).toBeLessThan(script);
       expect(script).toBeLessThan(signposting);
       expect(system).toContain('«إف يساوي إم في إيه»');
-      expect(system).toContain('**This Scene:**');
+      expect(system).not.toContain('**This Scene:**');
       expect(system).not.toContain('{{');
+      expect(user).toContain("## This scene's place in the lesson");
+      expect(user).toContain('**This Scene:**');
+      expect(user).not.toContain('{{');
     },
   );
 
@@ -207,11 +223,138 @@ describe('the scene transition the prompt announces', () => {
     expect(classifySceneTransition(outline('x'), undefined)).toBeNull();
   });
 
-  test("the prompt names this scene's transition and the previous opening to avoid repeating it", async () => {
+  test("the prompt names this scene's transition and the previous opening in user, not system", async () => {
     const [, slide, slideContent] = SCENES[0]!;
-    const system = await systemPrompt(slide, slideContent, saudi);
-    expect(system).toContain('NEW TOPIC (page 3 of 5)');
-    expect(system).toContain('«قانون نيوتن الأول»');
-    expect(system).toContain('open this scene with different wording');
+    const { system, user } = await capturePrompts(slide, slideContent, saudi);
+    expect(system).not.toContain('**This Scene:**');
+    expect(system).not.toContain('NEW TOPIC (page 3 of 5)');
+    expect(system).not.toContain('open this scene with different wording');
+    expect(user).toContain('**This Scene:** NEW TOPIC (page 3 of 5)');
+    expect(user).toContain('«قانون نيوتن الأول»');
+    expect(user).toContain('open this scene with different wording');
+  });
+
+  test('consecutive slides with the same policy and skills share an identical system prompt while scene lines live in user', async () => {
+    const resolvedSkills = [
+      { skillId: 'lecture-style', version: 'v1', definition: '# Lecture Style\nTeach clearly.' },
+    ];
+    const slide2: SceneOutline = {
+      ...base,
+      id: 's2',
+      type: 'slide',
+      slideType: 'content',
+      contentRole: 'explanation',
+      contentKind: 'concept',
+      title: 'قانون نيوتن الأول',
+      order: 2,
+      teachingSkills: {
+        classification: 'instructional',
+        primary: { skillId: 'lecture-style', version: 'v1' },
+        supporting: [],
+      },
+    };
+    const slide3: SceneOutline = {
+      ...slide2,
+      id: 's3',
+      title: 'القوة المحصلة',
+      order: 3,
+    };
+
+    const p2 = await capturePrompts(
+      slide2,
+      { elements: [] },
+      {
+        ...saudi,
+        resolvedSkills,
+        ctx: { ...ctx, pageIndex: 2, previousSpeeches: ['أهلاً يا شباب في درس اليوم.'] },
+      },
+    );
+    const p3 = await capturePrompts(
+      slide3,
+      { elements: [] },
+      {
+        ...saudi,
+        resolvedSkills,
+        ctx: {
+          ...ctx,
+          pageIndex: 3,
+          previousSpeeches: ['طيب، خلونا الحين نتعرف على قانون نيوتن الأول.'],
+        },
+      },
+    );
+
+    expect(p2.system).toBe(p3.system);
+    expect(p2.system).not.toContain('**This Scene:**');
+    expect(p3.system).not.toContain('**This Scene:**');
+    expect(p2.user).toContain('**This Scene:** NEW TOPIC (page 2 of 5)');
+    expect(p2.user).toContain('أهلاً يا شباب في درس اليوم.');
+    expect(p3.user).toContain('**This Scene:** NEW TOPIC (page 3 of 5)');
+    expect(p3.user).toContain('طيب، خلونا الحين نتعرف على قانون نيوتن الأول.');
+  });
+
+  test('consecutive slides with different skills share an identical system prefix up to Teaching Skill Authority', async () => {
+    const resolvedSkills = [
+      { skillId: 'lecture-style', version: 'v1', definition: '# Lecture Style\nTeach clearly.' },
+      { skillId: 'feynman-learning', version: 'v1', definition: '# Feynman\nUse analogies.' },
+    ];
+    const slide2: SceneOutline = {
+      ...base,
+      id: 's2',
+      type: 'slide',
+      slideType: 'content',
+      contentRole: 'explanation',
+      contentKind: 'concept',
+      title: 'قانون نيوتن الأول',
+      order: 2,
+      teachingSkills: {
+        classification: 'instructional',
+        primary: { skillId: 'lecture-style', version: 'v1' },
+        supporting: [],
+      },
+    };
+    const slide3: SceneOutline = {
+      ...slide2,
+      id: 's3',
+      title: 'القوة المحصلة',
+      order: 3,
+      teachingSkills: {
+        classification: 'instructional',
+        primary: { skillId: 'feynman-learning', version: 'v1' },
+        supporting: [],
+      },
+    };
+
+    const p2 = await capturePrompts(
+      slide2,
+      { elements: [] },
+      {
+        ...saudi,
+        resolvedSkills,
+        ctx: { ...ctx, pageIndex: 2, previousSpeeches: ['أهلاً يا شباب في درس اليوم.'] },
+      },
+    );
+    const p3 = await capturePrompts(
+      slide3,
+      { elements: [] },
+      {
+        ...saudi,
+        resolvedSkills,
+        ctx: {
+          ...ctx,
+          pageIndex: 3,
+          previousSpeeches: ['طيب، خلونا الحين نتعرف على قانون نيوتن الأول.'],
+        },
+      },
+    );
+
+    const skillIdx2 = p2.system.indexOf('## Teaching Skill Authority');
+    const skillIdx3 = p3.system.indexOf('## Teaching Skill Authority');
+    expect(skillIdx2).toBeGreaterThan(0);
+    expect(skillIdx2).toBe(skillIdx3);
+    expect(p2.system.slice(0, skillIdx2)).toBe(p3.system.slice(0, skillIdx3));
+    expect(p2.system).not.toContain('**This Scene:**');
+    expect(p3.system).not.toContain('**This Scene:**');
+    expect(p2.user).toContain('**This Scene:**');
+    expect(p3.user).toContain('**This Scene:**');
   });
 });

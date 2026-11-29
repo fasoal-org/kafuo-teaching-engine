@@ -257,11 +257,15 @@ export const SPOKEN_SCRIPT_ASSETS: readonly string[] = [
 export interface SpokenScriptContext {
   hasSpokenScriptPolicy: boolean;
   spokenScriptPolicy: string;
+  hasSceneTransition: boolean;
+  sceneTransitionText: string;
 }
 
 const NO_SPOKEN_SCRIPT: SpokenScriptContext = {
   hasSpokenScriptPolicy: false,
   spokenScriptPolicy: '',
+  hasSceneTransition: false,
+  sceneTransitionText: '',
 };
 
 /**
@@ -298,6 +302,10 @@ export function buildSpokenScriptContext(
           : []),
       ].join('\n')
     : '**This Scene:** no page position is known; open naturally without greeting unless this is clearly the lesson opening.';
-  parts.push(scene);
-  return { hasSpokenScriptPolicy: true, spokenScriptPolicy: parts.join('\n\n') };
+  return {
+    hasSpokenScriptPolicy: true,
+    spokenScriptPolicy: parts.join('\n\n'),
+    hasSceneTransition: true,
+    sceneTransitionText: scene,
+  };
 }
