@@ -37,6 +37,7 @@ import {
   findBookCoverageDiagnostics,
   findBookCoverageGaps,
   isBookPartPlacementModel,
+  isLessonBudgetModel,
   SUBMIT_RECHECKED_GAP_KINDS,
   isGuideAnswerModel,
   learnerFirstVisualsOf,
@@ -156,6 +157,11 @@ export interface OutlineDiagnosisContext {
    * and when the request cannot carry the parts; then no slide is checked for order.
    */
   bookParts?: BookPartMap;
+  /**
+   * g5.v13 only (W3, decision D-4): allow slide outlines to carry
+   * `narrationPoints: string[]`. Absent/false → v12 and older reject them.
+   */
+  allowNarrationPoints?: boolean;
 }
 
 const positionLabel = (flow: readonly TeachingFlowEntry[], outline: SceneOutline | undefined) => {
@@ -290,6 +296,10 @@ export function diagnoseCandidateOutlines(
     ...(context.bookStructure?.learnerFirst
       ? { learnerFirstVisuals: learnerFirstVisualsOf(context.bookStructure) }
       : {}),
+    // g5.v13 only (W3, decision D-4): allow slide outlines to carry narrationPoints.
+    ...(context.allowNarrationPoints || context.bookStructure?.lessonBudget
+      ? { allowNarrationPoints: true }
+      : {}),
   });
   const normalized = analysis.outlines.map((outline, index) => ({ ...outline, order: index + 1 }));
   return {
@@ -378,6 +388,7 @@ export function diagnosisContextFromCheckpoint(
   return {
     ...(coverageBook ? { bookStructure: coverageBook } : {}),
     ...(parts && checkpoint.phase !== 'scenes' ? { bookParts: parts } : {}),
+    ...(isLessonBudgetModel(teachingModel) ? { allowNarrationPoints: true } : {}),
     flow,
     contentUnitIds: checkpoint.sourceRefs.contentUnitIds,
     sourceImages: checkpoint.sourceRefs.sourceImages.map((image) => ({

@@ -730,6 +730,11 @@ export interface GenerateClassroomInput {
    */
   learnerFirstVisuals?: { exerciseUnitIds: readonly string[] };
   /**
+   * g5.v13 only (W3, decision D-4): allow slide outlines to carry
+   * `narrationPoints: string[]`. Absent/false → v12 and older reject them.
+   */
+  allowNarrationPoints?: boolean;
+  /**
    * g5.v11 (teacher-guide answer referee plan §8.3–8.5): the code check of the approved
    * answers. A solution slide or attempt whose answer disagrees, or a try-it slide or
    * attempt that states it before the try, is regenerated ONCE with a correction; what
@@ -1909,6 +1914,7 @@ export async function generateClassroom(
         : {}),
       ...(input.keyedQuizzesOnly ? { keyedQuizzesOnly: true } : {}),
       ...(input.learnerFirstVisuals ? { learnerFirstVisuals: input.learnerFirstVisuals } : {}),
+      ...(input.allowNarrationPoints ? { allowNarrationPoints: true } : {}),
     });
     outlines = analysis.outlines;
     outlineRepairs = analysis.repairs;
@@ -2001,6 +2007,7 @@ export async function generateClassroom(
             : {}),
           ...(input.keyedQuizzesOnly ? { keyedQuizzesOnly: true } : {}),
           ...(input.learnerFirstVisuals ? { learnerFirstVisuals: input.learnerFirstVisuals } : {}),
+          ...(input.allowNarrationPoints ? { allowNarrationPoints: true } : {}),
           // W1: the outline contract boolean DERIVES from the single governed-mode
           // predicate — no second discriminator exists anywhere in the pipeline.
           ...(input.governed ? { skillPolicy: true } : {}),
@@ -2197,6 +2204,7 @@ export async function generateClassroom(
           : {}),
         ...(input.keyedQuizzesOnly ? { keyedQuizzesOnly: true } : {}),
         ...(input.learnerFirstVisuals ? { learnerFirstVisuals: input.learnerFirstVisuals } : {}),
+        ...(input.allowNarrationPoints ? { allowNarrationPoints: true } : {}),
       });
     const reasonsById = new Map<string, string[]>();
     // Outlines whose image SELECTION is in question (not only its notes).

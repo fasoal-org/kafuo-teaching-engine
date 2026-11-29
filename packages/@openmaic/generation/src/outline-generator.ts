@@ -85,6 +85,8 @@ export interface OutlinePromptContext {
   keyedQuizzesOnly?: boolean;
   /** See {@link OutlineAnalysisContext.learnerFirstVisuals}. */
   learnerFirstVisuals?: LearnerFirstVisualOptions;
+  /** See {@link OutlineAnalysisContext.allowNarrationPoints}. */
+  allowNarrationPoints?: boolean;
   /**
    * The rejection reason of the previous attempt, fed back on a bounded
    * re-roll so the model corrects that answer instead of repeating it.
@@ -885,6 +887,7 @@ export async function generateSceneOutlinesFromRequirements(
         : {}),
       ...(context.keyedQuizzesOnly ? { keyedQuizzesOnly: true } : {}),
       ...(context.learnerFirstVisuals ? { learnerFirstVisuals: context.learnerFirstVisuals } : {}),
+      ...(context.allowNarrationPoints ? { allowNarrationPoints: true } : {}),
     });
     const enriched = analysis.outlines;
     for (const repair of analysis.repairs) {

@@ -812,6 +812,7 @@ async function runKafuoAttempt(
     if (!essentialUnitIds) return;
     for (const id of findUncoveredContentUnits(outlines, essentialUnitIds)) coverageGaps.add(id);
   };
+  const isLessonBudget = isLessonBudgetModel(kafuo.teachingModel);
   const diagnosisContext: OutlineDiagnosisContext = {
     flow: kafuo.teachingFlow,
     contentUnitIds,
@@ -822,6 +823,8 @@ async function runKafuoAttempt(
     ...(coverageBook ? { bookStructure: coverageBook } : {}),
     // g5.v12: the book-order gate (W1.4). Absent on every earlier version.
     ...(bookPartMap ? { bookParts: bookPartMap } : {}),
+    // g5.v13: slide outlines may carry narrationPoints (W3, decision D-4).
+    ...(isLessonBudget ? { allowNarrationPoints: true } : {}),
   };
   const attemptRow = await readAttemptById(pool, attemptId);
   const sourceRefsFor = (run: number): GenerationCheckpointSourceRefs => ({
@@ -1038,7 +1041,6 @@ async function runKafuoAttempt(
     );
   // g5.v12 / g5.v13: the parts in book order, from the typed book — the same map the gates and
   // the placement read — right after the book rules and before the exercises block.
-  const isLessonBudget = isLessonBudgetModel(kafuo.teachingModel);
   const reservedAttemptQuizzes =
     isLessonBudget && coverageBook
       ? reservedAttemptQuizCount(coverageBook, bookFacts, guideUnitTexts ?? undefined)
@@ -1215,6 +1217,8 @@ async function runKafuoAttempt(
     ...(learnerFirst ? { learnerFirst: true } : {}),
     // Quality plan W4: the learner-first visual rules, with the book's exercise units.
     ...(learnerFirst ? { learnerFirstVisuals: learnerFirstVisualsOf(kafuo.bookStructure) } : {}),
+    // g5.v13 only (W3, decision D-4): slide outlines may carry narrationPoints.
+    ...(isLessonBudget ? { allowNarrationPoints: true } : {}),
     // g5.v11 only: the approved answers' code check is added per run (`runExecution`).
     // Module 3/4 W1: the governed authority travels as ONE value built here,
     // from the marker alone — `input.governed !== undefined` is the pipeline's
