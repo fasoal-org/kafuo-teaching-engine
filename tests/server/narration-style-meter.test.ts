@@ -171,4 +171,101 @@ describe('measureNarrationStyle', () => {
     const table = formatNarrationStyleTable(report);
     expect(table).toContain('Opening mentions prev title');
   });
+
+  it('separates explanation vs solution slides, reports measured and estimated durations, and flags budget', () => {
+    const words60 = Array.from({ length: 60 }, (_, i) => `كلمة${i}`).join(' ');
+    const words120 = Array.from({ length: 120 }, (_, i) => `حل${i}`).join(' ');
+
+    const scenes: MeterSceneInput[] = [
+      {
+        id: 's1',
+        order: 1,
+        type: 'slide',
+        contentRole: 'explanation',
+        sourceContentUnitIds: ['u1'],
+        sourceContentUnitRoles: ['CONCEPT_EXPLANATION'],
+        actions: [{ type: 'speech', text: words60, durationSeconds: 30 }],
+      },
+      {
+        id: 's2',
+        order: 2,
+        type: 'slide',
+        contentRole: 'worked_example',
+        sourceContentUnitIds: ['u2'],
+        sourceContentUnitRoles: ['WORKED_EXAMPLE'],
+        // Not preceded by an attempt quiz -> counts as explanation, not solution
+        actions: [{ type: 'speech', text: words60, durationSeconds: 30 }],
+      },
+      {
+        id: 'q1',
+        outlineId: 'scene_3-attempt',
+        order: 3,
+        type: 'quiz',
+        sourceContentUnitIds: ['u3'],
+        actions: [{ type: 'speech', text: 'جرّب بنفسك' }],
+      },
+      {
+        id: 's4',
+        order: 4,
+        type: 'slide',
+        contentRole: 'worked_example',
+        sourceContentUnitIds: ['u3'],
+        sourceContentUnitRoles: ['UNDERSTANDING_CHECK'],
+        actions: [{ type: 'speech', text: words120, durationSeconds: 60 }],
+      },
+    ];
+
+    const report = measureNarrationStyle(scenes);
+    expect(report.sceneCount).toEqual({ total: 4, slides: 3, quizzes: 1, other: 0 });
+    expect(report.explanation.slideCount).toBe(2);
+    expect(report.explanation.words).toBe(120);
+    expect(report.explanation.duration.measuredMinutes).toBe(1);
+    expect(report.explanation.duration.estimatedMinutes).toBe(1);
+    expect(report.explanation.duration.effectiveSource).toBe('measured');
+
+    expect(report.solution.slideCount).toBe(1);
+    expect(report.solution.slideOrders).toEqual([4]);
+    expect(report.solution.words).toBe(120);
+    expect(report.solution.duration.measuredMinutes).toBe(1);
+    expect(report.solution.duration.estimatedMinutes).toBe(1);
+    expect(report.budget.overBudget).toBe(false);
+
+    const table = formatNarrationStyleTable(report);
+    expect(table).toContain('Scenes (slides + quizzes)');
+    expect(table).toContain('Explanation narration');
+    expect(table).toContain('Solution narration');
+    expect(table).toContain('Over budget');
+    expect(table).toContain('measured');
+    expect(table).toContain('estimated');
+  });
+
+  it('flags overBudget when scenes > 20 or explanation duration > 20 min (estimated fallback)', () => {
+    const longWords = Array.from({ length: 2520 }, (_, i) => `كلمة${i}`).join(' ');
+    const report = measureNarrationStyle([
+      {
+        id: 's1',
+        order: 1,
+        type: 'slide',
+        contentRole: 'explanation',
+        actions: [{ type: 'speech', text: longWords }],
+      },
+    ]);
+    expect(report.explanation.duration.measuredMinutes).toBeNull();
+    expect(report.explanation.duration.estimatedMinutes).toBe(21);
+    expect(report.explanation.duration.effectiveSource).toBe('estimated');
+    expect(report.budget.overBudget).toBe(true);
+    expect(report.budget.overDurationBudget).toBe(true);
+    expect(report.budget.overSceneBudget).toBe(false);
+
+    const manyScenes: MeterSceneInput[] = Array.from({ length: 21 }, (_, idx) => ({
+      id: `s${idx + 1}`,
+      order: idx + 1,
+      type: idx % 5 === 4 ? 'quiz' : 'slide',
+      actions: [{ type: 'speech', text: 'شرح قصير ومختصر' }],
+    }));
+    const manyReport = measureNarrationStyle(manyScenes);
+    expect(manyReport.sceneCount.total).toBe(21);
+    expect(manyReport.budget.overBudget).toBe(true);
+    expect(manyReport.budget.overSceneBudget).toBe(true);
+  });
 });

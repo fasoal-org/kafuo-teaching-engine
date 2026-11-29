@@ -1,15 +1,54 @@
+export const LESSON_BUDGET_MAX_SCENES = 20;
+export const LESSON_BUDGET_MAX_EXPLANATION_MINUTES = 20;
+export const WORDS_PER_MINUTE_ESTIMATE = 120;
+
 export interface MeterActionInput {
   type?: string;
   text?: string;
+  /** Optional measured audio duration in seconds for this speech action. */
+  durationSeconds?: number | null;
 }
 
 export interface MeterSceneInput {
   id?: string;
+  outlineId?: string;
   order?: number;
   type?: string;
   title?: string;
+  contentRole?: string;
+  sourceContentUnitIds?: string[];
+  sourceContentUnitRoles?: string[];
+  /** Optional explicit override when caller already classified solution slides. */
+  isSolutionSlide?: boolean;
+  /** Optional total measured audio duration in seconds for this scene. */
+  audioDurationSeconds?: number | null;
   actions?: MeterActionInput[];
   speechSegments?: string[];
+}
+
+export interface DurationEstimate {
+  measuredSeconds: number | null;
+  measuredMinutes: number | null;
+  measuredSceneCount: number;
+  estimatedMinutes: number;
+  effectiveMinutes: number;
+  effectiveSource: 'measured' | 'estimated';
+}
+
+export interface NarrationBucketMetrics {
+  slideCount: number;
+  words: number;
+  slideOrders: number[];
+  duration: DurationEstimate;
+}
+
+export interface LessonBudgetReport {
+  maxScenes: number;
+  maxExplanationMinutes: number;
+  overBudget: boolean;
+  overSceneBudget: boolean;
+  overDurationBudget: boolean;
+  reasons: string[];
 }
 
 export interface PhraseMetric {
@@ -35,6 +74,15 @@ export interface CrossSlideRepeatPair {
 
 export interface NarrationStyleReport {
   slideCount: number;
+  sceneCount: {
+    total: number;
+    slides: number;
+    quizzes: number;
+    other: number;
+  };
+  explanation: NarrationBucketMetrics;
+  solution: NarrationBucketMetrics;
+  budget: LessonBudgetReport;
   endQuestions: {
     count: number;
     share: number;
@@ -236,14 +284,138 @@ function build6Grams(words: string[]): Set<string> {
   return grams;
 }
 
+const SOLUTION_UNIT_ROLES = new Set([
+  'try_it',
+  'exercise',
+  'understanding_check',
+  'check_understanding',
+  'practice_set',
+]);
+
+function extractSceneAudioDurationSeconds(scene: MeterSceneInput): number | null {
+  if (typeof scene.audioDurationSeconds === 'number' && Number.isFinite(scene.audioDurationSeconds)) {
+    return scene.audioDurationSeconds;
+  }
+  if (!Array.isArray(scene.actions)) return null;
+  const speechActions = scene.actions.filter(
+    (action) => action?.type === 'speech' && typeof action.text === 'string' && action.text.trim().length > 0,
+  );
+  if (speechActions.length === 0) return null;
+  let sum = 0;
+  for (const action of speechActions) {
+    if (typeof action.durationSeconds !== 'number' || !Number.isFinite(action.durationSeconds)) {
+      return null;
+    }
+    sum += action.durationSeconds;
+  }
+  return sum;
+}
+
+function citesTryItOrExerciseUnit(scene: MeterSceneInput): boolean {
+  if (!Array.isArray(scene.sourceContentUnitRoles) || scene.sourceContentUnitRoles.length === 0) {
+    return false;
+  }
+  return scene.sourceContentUnitRoles.some((role) =>
+    SOLUTION_UNIT_ROLES.has(role.trim().toLowerCase()),
+  );
+}
+
+function isAttemptQuizForScene(candidate: MeterSceneInput, targetUnitIds: Set<string>): boolean {
+  if (candidate.type !== 'quiz') return false;
+  if (targetUnitIds.size > 0 && Array.isArray(candidate.sourceContentUnitIds)) {
+    if (candidate.sourceContentUnitIds.some((id) => targetUnitIds.has(id))) {
+      return true;
+    }
+  }
+  if (typeof candidate.outlineId === 'string' && candidate.outlineId.endsWith('-attempt')) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * A solution slide is a `worked_example` slide citing a `try_it` / `exercise`
+ * unit and preceded by its attempt quiz (plan §5 W0).
+ */
+export function isSolutionAfterAttemptSlide(scenes: MeterSceneInput[], index: number): boolean {
+  const scene = scenes[index];
+  if (!scene) return false;
+  if (typeof scene.isSolutionSlide === 'boolean') return scene.isSolutionSlide;
+  if (scene.type !== undefined && scene.type !== 'slide') return false;
+  if (scene.contentRole !== 'worked_example') return false;
+  if (!citesTryItOrExerciseUnit(scene)) return false;
+
+  const targetUnits = new Set(scene.sourceContentUnitIds ?? []);
+  for (let i = index - 1; i >= 0; i -= 1) {
+    const prev = scenes[i];
+    if (!prev) continue;
+    if (prev.type === 'quiz') {
+      return isAttemptQuizForScene(prev, targetUnits);
+    }
+    // Allow consecutive solution slides after a shared attempt quiz (e.g. grouped checks).
+    if (
+      prev.contentRole === 'worked_example' &&
+      citesTryItOrExerciseUnit(prev) &&
+      (targetUnits.size === 0 ||
+        (prev.sourceContentUnitIds ?? []).some((id) => targetUnits.has(id)))
+    ) {
+      continue;
+    }
+    return false;
+  }
+  return false;
+}
+
+function buildDurationEstimate(
+  words: number,
+  slideCount: number,
+  measuredSecondsSum: number,
+  measuredSceneCount: number,
+): DurationEstimate {
+  const estimatedMinutes = round(words / WORDS_PER_MINUTE_ESTIMATE, 2);
+  const hasFullMeasured = slideCount > 0 && measuredSceneCount === slideCount;
+  const measuredSeconds = hasFullMeasured ? round(measuredSecondsSum, 2) : null;
+  const measuredMinutes = measuredSeconds !== null ? round(measuredSeconds / 60, 2) : null;
+  if (measuredMinutes !== null) {
+    return {
+      measuredSeconds,
+      measuredMinutes,
+      measuredSceneCount,
+      estimatedMinutes,
+      effectiveMinutes: measuredMinutes,
+      effectiveSource: 'measured',
+    };
+  }
+  return {
+    measuredSeconds: measuredSceneCount > 0 ? round(measuredSecondsSum, 2) : null,
+    measuredMinutes: measuredSceneCount > 0 ? round(measuredSecondsSum / 60, 2) : null,
+    measuredSceneCount,
+    estimatedMinutes,
+    effectiveMinutes: estimatedMinutes,
+    effectiveSource: 'estimated',
+  };
+}
+
 export function measureNarrationStyle(scenes: MeterSceneInput[]): NarrationStyleReport {
+  let totalSlides = 0;
+  let totalQuizzes = 0;
+  let totalOther = 0;
+  for (const scene of scenes) {
+    if (scene.type === undefined || scene.type === 'slide') totalSlides += 1;
+    else if (scene.type === 'quiz') totalQuizzes += 1;
+    else totalOther += 1;
+  }
+
   const slideEntries = scenes
-    .filter((scene) => scene.type === undefined || scene.type === 'slide')
-    .map((scene, idx) => ({
+    .map((scene, rawIndex) => ({ scene, rawIndex }))
+    .filter(({ scene }) => scene.type === undefined || scene.type === 'slide')
+    .map(({ scene, rawIndex }, idx) => ({
       id: scene.id,
       order: typeof scene.order === 'number' ? scene.order : idx + 1,
       title: scene.title,
       segments: extractSpeechSegments(scene),
+      isSolution: isSolutionAfterAttemptSlide(scenes, rawIndex),
+      audioDurationSeconds: extractSceneAudioDurationSeconds(scene),
     }))
     .filter((entry) => entry.segments.length > 0);
 
@@ -277,6 +449,16 @@ export function measureNarrationStyle(scenes: MeterSceneInput[]): NarrationStyle
   let totalWords = 0;
   let minWords = slideCount > 0 ? Number.POSITIVE_INFINITY : 0;
   let maxWords = 0;
+
+  let explanationWords = 0;
+  const explanationOrders: number[] = [];
+  let explanationMeasuredSeconds = 0;
+  let explanationMeasuredCount = 0;
+
+  let solutionWords = 0;
+  const solutionOrders: number[] = [];
+  let solutionMeasuredSeconds = 0;
+  let solutionMeasuredCount = 0;
 
   const slide6Grams: Array<{ order: number; id?: string; grams: Set<string> }> = [];
 
@@ -361,6 +543,22 @@ export function measureNarrationStyle(scenes: MeterSceneInput[]): NarrationStyle
     if (words < minWords) minWords = words;
     if (words > maxWords) maxWords = words;
 
+    if (slide.isSolution) {
+      solutionWords += words;
+      solutionOrders.push(slide.order);
+      if (slide.audioDurationSeconds !== null) {
+        solutionMeasuredSeconds += slide.audioDurationSeconds;
+        solutionMeasuredCount += 1;
+      }
+    } else {
+      explanationWords += words;
+      explanationOrders.push(slide.order);
+      if (slide.audioDurationSeconds !== null) {
+        explanationMeasuredSeconds += slide.audioDurationSeconds;
+        explanationMeasuredCount += 1;
+      }
+    }
+
     slide6Grams.push({
       order: slide.order,
       id: slide.id,
@@ -419,8 +617,61 @@ export function measureNarrationStyle(scenes: MeterSceneInput[]): NarrationStyle
 
   const safeDiv = (num: number, den: number): number => (den > 0 ? round(num / den, 3) : 0);
 
+  const explanationDuration = buildDurationEstimate(
+    explanationWords,
+    explanationOrders.length,
+    explanationMeasuredSeconds,
+    explanationMeasuredCount,
+  );
+  const solutionDuration = buildDurationEstimate(
+    solutionWords,
+    solutionOrders.length,
+    solutionMeasuredSeconds,
+    solutionMeasuredCount,
+  );
+
+  const totalSceneCount = totalSlides + totalQuizzes + totalOther;
+  const overSceneBudget = totalSceneCount > LESSON_BUDGET_MAX_SCENES;
+  const overDurationBudget =
+    explanationDuration.effectiveMinutes > LESSON_BUDGET_MAX_EXPLANATION_MINUTES;
+  const budgetReasons: string[] = [];
+  if (overSceneBudget) {
+    budgetReasons.push(`scenes ${totalSceneCount} > ${LESSON_BUDGET_MAX_SCENES}`);
+  }
+  if (overDurationBudget) {
+    budgetReasons.push(
+      `explanation ${explanationDuration.effectiveMinutes} min (${explanationDuration.effectiveSource}) > ${LESSON_BUDGET_MAX_EXPLANATION_MINUTES} min`,
+    );
+  }
+
   return {
     slideCount,
+    sceneCount: {
+      total: totalSceneCount,
+      slides: totalSlides,
+      quizzes: totalQuizzes,
+      other: totalOther,
+    },
+    explanation: {
+      slideCount: explanationOrders.length,
+      words: explanationWords,
+      slideOrders: explanationOrders,
+      duration: explanationDuration,
+    },
+    solution: {
+      slideCount: solutionOrders.length,
+      words: solutionWords,
+      slideOrders: solutionOrders,
+      duration: solutionDuration,
+    },
+    budget: {
+      maxScenes: LESSON_BUDGET_MAX_SCENES,
+      maxExplanationMinutes: LESSON_BUDGET_MAX_EXPLANATION_MINUTES,
+      overBudget: overSceneBudget || overDurationBudget,
+      overSceneBudget,
+      overDurationBudget,
+      reasons: budgetReasons,
+    },
     endQuestions: {
       count: endQuestionOrders.length,
       share: safeDiv(endQuestionOrders.length, slideCount),
@@ -482,8 +733,32 @@ export function formatNarrationStyleTable(report: NarrationStyleReport): string 
     .map((p) => `${p.phrase}: ${p.occurrences} (${p.slideCount} slides)`)
     .join(', ');
 
+  const formatDuration = (d: DurationEstimate): string => {
+    const measured =
+      d.measuredMinutes !== null ? `measured ${d.measuredMinutes} min` : 'measured n/a';
+    return `${measured}, estimated ${d.estimatedMinutes} min (words/120)`;
+  };
+
   const rows: Array<[string, string]> = [
+    [
+      'Scenes (slides + quizzes)',
+      `${report.sceneCount.total} (${report.sceneCount.slides} slides + ${report.sceneCount.quizzes} quizzes)`,
+    ],
     ['Slides measured', String(report.slideCount)],
+    [
+      'Explanation narration',
+      `${report.explanation.slideCount} slides, ${report.explanation.words} words (${formatDuration(report.explanation.duration)})`,
+    ],
+    [
+      'Solution narration',
+      `${report.solution.slideCount} slides, ${report.solution.words} words (${formatDuration(report.solution.duration)})`,
+    ],
+    [
+      'Over budget',
+      report.budget.overBudget
+        ? `yes (${report.budget.reasons.join('; ')})`
+        : `no (<= ${report.budget.maxScenes} scenes, <= ${report.budget.maxExplanationMinutes} min explanation)`,
+    ],
     [
       'Last-segment question',
       `${report.endQuestions.count}/${report.slideCount} (${pct(report.endQuestions.share)})`,
