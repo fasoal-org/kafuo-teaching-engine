@@ -232,4 +232,27 @@ describe('W5: g5.v13 lesson budget gates', () => {
     expect(v13Warnings[0]?.code).toBe(LESSON_OVER_BUDGET);
     expect(v13Warnings[0]?.reasonRequired).toBe(true);
   });
+
+  it('F3: 21-scene v13 plan produces awaiting_admin_correction diagnostic with scene count, max, and estimated minutes; 20-scene plan does not', () => {
+    const outlines20 = Array.from({ length: 20 }, (_, i) => makeSlide(`s${i + 1}`, i + 1));
+    const eval20 = evaluatePlanBudget(outlines20);
+    expect(eval20.overBudget).toBe(false);
+    expect(eval20.diagnostic).toBeNull();
+
+    const outlines21 = Array.from({ length: 21 }, (_, i) => makeSlide(`s${i + 1}`, i + 1));
+    const eval21 = evaluatePlanBudget(outlines21);
+    expect(eval21.overBudget).toBe(true);
+    expect(eval21.sceneCount).toBe(21);
+    expect(eval21.maxScenes).toBe(20);
+    expect(eval21.estimatedExplanationMinutes).toBe(21);
+    expect(eval21.diagnostic).toMatchObject({
+      code: LESSON_OVER_BUDGET,
+      disposition: 'admin_correctable',
+    });
+    expect(eval21.diagnostic?.message).toContain('21 scenes');
+    expect(eval21.diagnostic?.message).toContain('maximum 20');
+    expect(eval21.diagnostic?.message).toContain('21 min');
+    // Nothing removed from the plan
+    expect(outlines21.length).toBe(21);
+  });
 });

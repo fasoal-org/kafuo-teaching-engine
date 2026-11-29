@@ -1716,20 +1716,6 @@ async function runKafuoAttempt(
                   // the attempts' hidden keys, never to a try-it slide. Rebuilt on every
                   // outline from the current plans (re-review finding 2); a resumed run's
                   // settled items (D-19) stay without them, its removed ones left out.
-                  // W5 (g5.v13): check total scene count after repair and attempt injection.
-                  // Over 20 -> generate as planned (nothing removed) and record LESSON_OVER_BUDGET.
-                  if (isLessonBudget) {
-                    const planBudget = evaluatePlanBudget(withAttempts);
-                    if (planBudget.overBudget && planBudget.diagnostic) {
-                      log.warn(
-                        `Teaching package attempt ${attemptId}: ${LESSON_OVER_BUDGET} (${planBudget.sceneCount} scenes > ${planBudget.maxScenes})`,
-                      );
-                      void patchSnapshot(pool, attemptId, (snapshot) => ({
-                        ...snapshot,
-                        lessonBudgetDiagnostic: planBudget.diagnostic,
-                      })).catch(() => {});
-                    }
-                  }
                   if (!guideAnswers || !kafuo.bookStructure || !guideGuard) return withAttempts;
                   const plans = guideOutlinePlans(withAttempts, kafuo.bookStructure, guideAnswers, {
                     ...(slideQuestions ? { slideQuestions } : {}),
@@ -2461,6 +2447,50 @@ async function runKafuoAttempt(
             gapContentUnitIds: [...coverageGaps],
           },
         }));
+      }
+
+      // F3 / W5 (g5.v13): after generation finishes as planned (nothing removed), if total
+      // scenes exceed 20, record LESSON_OVER_BUDGET (awaited, errors logged) and land the
+      // attempt in awaiting_admin_correction through the standard correction path.
+      if (isLessonBudget) {
+        const planBudget = evaluatePlanBudget(result.outlines);
+        if (planBudget.overBudget && planBudget.diagnostic) {
+          log.warn(
+            `Teaching package attempt ${attemptId} run ${run}: ${LESSON_OVER_BUDGET} (${planBudget.sceneCount} scenes > ${planBudget.maxScenes}, estimated ~${planBudget.estimatedExplanationMinutes} min)`,
+          );
+          try {
+            await patchSnapshot(pool, attemptId, (snapshot) => ({
+              ...snapshot,
+              lessonBudgetDiagnostic: planBudget.diagnostic,
+            }));
+          } catch (snapshotErr) {
+            log.warn(
+              `Teaching package attempt ${attemptId} run ${run}: failed to persist ${LESSON_OVER_BUDGET} on snapshot: ${snapshotErr instanceof Error ? snapshotErr.message : String(snapshotErr)}`,
+            );
+          }
+          const { paused } = await pauseAttemptForCorrection(
+            pool,
+            attemptId,
+            {
+              phase: 'scenes',
+              outlines: result.outlines,
+              courseTitle: result.stage.name ?? null,
+              languageDirective: result.stage.languageDirective ?? '',
+              diagnostics: [planBudget.diagnostic],
+              repairs: outlineRepairs,
+              reservedStageId: result.id,
+              pendingOutlineIds: [],
+            },
+            sourceRefsFor(run),
+            planFixes.slice(-MAX_PLAN_FIXES),
+          );
+          if (paused) {
+            log.warn(
+              `Teaching package attempt ${attemptId} run ${run} paused in awaiting_admin_correction (${LESSON_OVER_BUDGET}: ${planBudget.sceneCount}/${planBudget.maxScenes} scenes)`,
+            );
+            return;
+          }
+        }
       }
 
       // Valid Stage → the ONLY binding path. AI reviewer layer (plan §4.1): the
