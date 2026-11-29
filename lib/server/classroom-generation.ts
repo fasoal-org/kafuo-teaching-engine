@@ -103,7 +103,10 @@ import {
   verifyCheckQuizKeys,
   type CheckQuizReference,
 } from '@/lib/server/teaching-package/check-quiz-keys';
-import { isBookPartPlacementModel } from '@/lib/server/teaching-package/book-coverage';
+import {
+  isBookPartPlacementModel,
+  isLessonBudgetModel,
+} from '@/lib/server/teaching-package/book-coverage';
 import {
   factsDroppedByWriter,
   writtenFactsDirective,
@@ -290,6 +293,8 @@ export async function generateRegisterCompliantActions<T extends { type: string;
    * Not called on a clean first-try success, leaving the ledger column NULL.
    */
   onAttemptIssues?: (codes: string[]) => void | Promise<void>,
+  /** I4 (g5.v13 only): catch Arabic «أو» written as chemical symbol O when canvas has O/O₂/O₃. */
+  v13ChemicalSymbolCheck?: { canvasText: string },
 ): Promise<T[]> {
   if (!policy && !learnerFirst) return generate();
   let correctiveContext: string | undefined;
@@ -304,7 +309,15 @@ export async function generateRegisterCompliantActions<T extends { type: string;
     const actions = await generate(correctiveContext);
     last = actions;
     const texts = spokenTexts(actions);
-    issues = policy ? validateSpeechRegister(texts, policy) : [];
+    issues = policy
+      ? validateSpeechRegister(
+          texts,
+          policy,
+          v13ChemicalSymbolCheck
+            ? { v13ChemicalSymbolCheck: true, canvasText: v13ChemicalSymbolCheck.canvasText }
+            : undefined,
+        )
+      : [];
     const allStructure =
       policy && signposting ? validateNarrationSignposting(texts, signposting) : [];
     structure = allStructure.filter(isSignpostingRerollIssue);
@@ -1882,9 +1895,17 @@ export async function generateClassroom(
     language: input.language,
     subjectCode: input.subjectCode,
   });
+  // I4 (g5.v13 only): spoken chemical-symbol policy & validator gate.
+  const isLessonBudgetRun =
+    Boolean(input.allowNarrationPoints) ||
+    (input.governed !== undefined && isLessonBudgetModel(input.governed.teachingModel));
   // The shared TTS-ready spoken-script + signposting policy, from the same
   // authoritative inputs (absent → Action prompts render exactly as before).
-  const spokenScript = resolveSpokenScriptOptions(input.language, registerPolicy);
+  const spokenScript = resolveSpokenScriptOptions(
+    input.language,
+    registerPolicy,
+    isLessonBudgetRun ? { chemicalSymbolsByName: true } : undefined,
+  );
   // Quran and hadith (Q-4, S-9): the fixed policy and the protected quotes for
   // every learner-text prompt (`full`), or only the one short line (`short`);
   // absent → every prompt renders exactly as before.
@@ -3665,6 +3686,16 @@ export async function generateClassroom(
                   safeOutline.contentRole,
                 ),
                 recordSceneActionsIssues,
+                isLessonBudgetRun
+                  ? {
+                      canvasText: [
+                        narrationOutline.title,
+                        ...(narrationOutline.keyPoints ?? []),
+                        ...(narrationOutline.narrationPoints ?? []),
+                        JSON.stringify(content ?? ''),
+                      ].join('\n'),
+                    }
+                  : undefined,
               );
         let actions = await produceActions();
         // g5.v11 (plan §8.5): a try-it slide's or an attempt's narration never states a
@@ -4125,6 +4156,16 @@ export async function generateClassroom(
                 safeOutline.contentRole,
               ),
               recordSceneActionsIssues,
+              isLessonBudgetRun
+                ? {
+                    canvasText: [
+                      narrationOutline.title,
+                      ...(narrationOutline.keyPoints ?? []),
+                      ...(narrationOutline.narrationPoints ?? []),
+                      JSON.stringify(sceneContent ?? ''),
+                    ].join('\n'),
+                  }
+                : undefined,
             );
             if (validatorFailed || fellBack || !trimmed || trimmed.length === 0) {
               return null;

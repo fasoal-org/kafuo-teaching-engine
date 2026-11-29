@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
+import { buildSpokenScriptContext } from '@openmaic/generation';
 import type { SceneOutline } from '@/lib/types/generation';
+import { generateRegisterCompliantActions } from '@/lib/server/classroom-generation';
+import {
+  resolveSpeechRegisterPolicy,
+  resolveSpokenScriptOptions,
+  validateSpeechRegister,
+} from '@/lib/server/speech/register-policy';
 import {
   bookStructureRequirement,
   EXERCISES_MISPLACED,
@@ -204,7 +211,7 @@ describe('g5.v13 chemistry package review fixes (I1–I4)', () => {
         { contentUnitId: '6818', kind: 'EXERCISES', element: 'exercise', required: false, partIndex: 0 },
         { contentUnitId: '6817', kind: 'SECTION_SUMMARY', element: 'summary', required: true, partIndex: 0 },
       ],
-      exercisePolicy: { minExercises: 1, maxExercises: 6, maxExercisesPerSlide: 3 },
+      exercisePolicy: { minExercises: 1, maxExercises: 6, maxExerciseSlides: 3 },
       teacherParity: true,
       bookPartPlacement: true,
       lessonBudget: true,
@@ -303,5 +310,66 @@ describe('g5.v13 chemistry package review fixes (I1–I4)', () => {
       bookPartPlacement: true,
     });
     expect(v12Prompt).toContain('one transition slide\n«تمارين», a title only');
+  });
+
+  it('I4 (g5.v13): spoken-script policy and validator catch «أو اثنين» / «أو ثلاثة» / «، أو.» on O₂/O₃ chemistry slide and re-roll cleanly; v12 unchanged', async () => {
+    const policy = resolveSpeechRegisterPolicy({ language: 'ar-SA', subjectCode: 'CHEMISTRY' })!;
+    const v13Spoken = resolveSpokenScriptOptions('ar-SA', policy, { chemicalSymbolsByName: true });
+    const v12Spoken = resolveSpokenScriptOptions('ar-SA', policy);
+
+    const v13Ctx = buildSpokenScriptContext(v13Spoken, null);
+    const v12Ctx = buildSpokenScriptContext(v12Spoken, null);
+    expect(v13Ctx.spokenScriptPolicy).toContain('«الأكسجين» for O₂');
+    expect(v13Ctx.spokenScriptPolicy).toContain('Never write «أو» in Arabic for the letter O');
+    expect(v12Ctx.spokenScriptPolicy).not.toContain('Never write «أو»');
+
+    const canvasText = 'جزيء الأكسجين O₂ يتفكك إلى ذرتين O لتكوين جزيء الأوزون O₃';
+    const badNarration = [
+      'خلّينا نشوف جزيء الأوزون، أو ثلاثة، يتكوّن من جزيئات الأكسجين، أو اثنين، مع ذرات أكسجين منفردة، أو.',
+    ];
+
+    // v13 validator catches «أو ثلاثة», «أو اثنين», and «، أو.»
+    const v13Issues = validateSpeechRegister(badNarration, policy, {
+      v13ChemicalSymbolCheck: true,
+      canvasText,
+    });
+    expect(v13Issues.map((i) => i.code)).toContain('ARABIC_O_CHEMICAL_SYMBOL');
+
+    // v13 allows substance names and English «O two» / «O three» without LATIN_SCRIPT error
+    const cleanNarration = [
+      'خلّينا نشوف الحين كيف جزيء الأكسجين يتفكك إلى ذرات أكسجين منفردة عشان تتحد وتكوّن جزيء الأوزون O three.',
+    ];
+    expect(
+      validateSpeechRegister(cleanNarration, policy, {
+        v13ChemicalSymbolCheck: true,
+        canvasText,
+      }),
+    ).toEqual([]);
+
+    // Re-roll loop via generateRegisterCompliantActions rejects bad narration and accepts clean one
+    let attempts = 0;
+    const result = await generateRegisterCompliantActions(
+      async () => {
+        attempts += 1;
+        if (attempts === 1) {
+          return [{ id: 'a1', type: 'speech' as const, text: badNarration[0]! }];
+        }
+        return [{ id: 'a2', type: 'speech' as const, text: cleanNarration[0]! }];
+      },
+      policy,
+      { title: 'تكوّن الأوزون', outlineId: 'scene_7' },
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { canvasText },
+    );
+    expect(attempts).toBe(2);
+    expect(result[0]?.text).not.toContain('أو اثنين');
+    expect(result[0]?.text).not.toContain('أو ثلاثة');
+    expect(result[0]?.text).not.toContain('، أو.');
+
+    // v12 narration rules are completely unchanged (no ARABIC_O_CHEMICAL_SYMBOL check)
+    expect(validateSpeechRegister(badNarration, policy)).toEqual([]);
   });
 });
