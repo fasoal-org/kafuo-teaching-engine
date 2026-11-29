@@ -198,14 +198,72 @@ export function factGroupsOf(unitText: string): FactGroup[] {
 /** A credit under a figure or a table («* المصدر: …»): where a fact is taken from, not one. */
 const SOURCE_LINE = /^\*?\s*المصدر/u;
 
+/** A structured content block from the normalized manifest (W1: block-type filtering). */
+export interface FactTextBlock {
+  blockType?: string | null;
+  role?: string | null;
+  text?: string | null;
+  disposition?: 'included' | 'excluded';
+}
+
+const IMAGE_DESCRIPTION_BLOCK_TYPES = new Set([
+  'figure',
+  'image',
+  'picture',
+  'photo',
+  'image_description',
+  'figure_description',
+  'visual_description',
+  'picture_description',
+  'alt_text',
+]);
+
+const IMAGE_DESCRIPTION_BLOCK_ROLES = new Set([
+  'image_description',
+  'figure_description',
+  'visual_description',
+  'picture_description',
+  'alt_text',
+  'generated_description',
+]);
+
+/**
+ * W1 (all flow versions, D-1): exclude generated image-description text from fact evidence
+ * by block type, not by text pattern. Printed captions (`caption`, `figure_caption`) and
+ * printed data (`table`, `text`, `paragraph`, `heading`, etc.) stay.
+ */
+export function isGeneratedImageDescriptionBlock(block: FactTextBlock): boolean {
+  if (block.disposition === 'excluded') return true;
+  const blockType = (block.blockType ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/[\s-]+/g, '_');
+  if (IMAGE_DESCRIPTION_BLOCK_TYPES.has(blockType)) return true;
+  const role = (block.role ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/[\s-]+/g, '_');
+  return IMAGE_DESCRIPTION_BLOCK_ROLES.has(role);
+}
+
+/** Join non-image-description blocks into fact-extractor prose text. */
+export function factTextFromBlocks(blocks: readonly FactTextBlock[]): string {
+  return blocks
+    .filter((block) => !isGeneratedImageDescriptionBlock(block))
+    .map((block) => (block.text ?? '').trim())
+    .filter((text) => text.length > 0)
+    .join('\n');
+}
+
 /** The sentences of a text, verbatim, in order. */
 function sentencesOf(text: string): string[] {
   const sentences: string[] = [];
   let start = 0;
   for (let at = 0; at < text.length; at += 1) {
     if (!'.؟!…؛;?'.includes(text[at]!)) continue;
-    // A point between digits is a decimal («0.0014»), never the end of a sentence.
-    if (text[at] === '.' && (/\d/u.test(text[at - 1] ?? '') || /\d/u.test(text[at + 1] ?? ''))) {
+    // A point between two digits is a decimal («0.0014»), never the end of a sentence.
+    // A full stop after a number followed by a space/letter («30. A street lamp») DOES end the sentence.
+    if (text[at] === '.' && /\d/u.test(text[at - 1] ?? '') && /\d/u.test(text[at + 1] ?? '')) {
       continue;
     }
     const rest = text.slice(at + 1);
@@ -974,7 +1032,9 @@ function termKey(tokens: readonly string[]): string {
  * The facts a unit's text prints, in book order. Every fact names the paragraph group it
  * lies in and the sentence the book prints it in.
  */
-export function extractBookFacts(unitText: string): BookFact[] {
+export function extractBookFacts(unitText: string, blocks?: readonly FactTextBlock[]): BookFact[] {
+  const effectiveText =
+    Array.isArray(blocks) && blocks.length > 0 ? factTextFromBlocks(blocks) : unitText;
   const facts: BookFact[] = [];
   const seen = new Set<string>();
   const printed = new Set<string>();
@@ -1011,7 +1071,7 @@ export function extractBookFacts(unitText: string): BookFact[] {
     });
   };
 
-  factGroupsOf(unitText).forEach((group, groupIndex) => {
+  factGroupsOf(effectiveText).forEach((group, groupIndex) => {
     const lines = group.text
       .split('\n')
       .filter((line) => !isAltTextLine(line) && !SOURCE_LINE.test(line));
@@ -1130,6 +1190,9 @@ function numberFacts(
     }
     // «300 دوبسون (DU)»: the unit's words are the next ones that are words; a bracket
     // between them is a token of its own and is stepped over.
+    // W1: a full stop after a number («30. A», «25. A») ends the number; a Latin letter
+    // starting the next sentence is never a unit.
+    const numberEndedSentence = /\.\s*$/u.test(a.raw[end] ?? '');
     let afterUnit = end + 1;
     while (afterUnit < a.tokens.length && at(afterUnit) === '') afterUnit += 1;
     let afterArabic = afterUnit + 1;
@@ -1137,7 +1200,7 @@ function numberFacts(
     const next = at(afterUnit);
     const after = at(afterArabic);
     const arabicWord = ARABIC_ONLY.test(next);
-    if (isLatinUnit(next)) {
+    if (!numberEndedSentence && isLatinUnit(next)) {
       add(
         'number',
         printed(a, index, end + 1),
@@ -1994,6 +2057,294 @@ const range = (value: string, to?: string): string =>
 /** Never inside a longer number («1250» is not «125»). */
 const NOT_A_NUMBER_PART = '(?<![\\d.])';
 
+// ── W1: Arabic spoken cardinal number words ↔ digits (0–1000 + common hundreds/thousands) ──
+
+const AR_UNITS: Record<string, number> = {
+  صفر: 0,
+  واحد: 1,
+  واحده: 1,
+  احد: 1,
+  احدي: 1,
+  اثنان: 2,
+  اثنين: 2,
+  اثنتان: 2,
+  اثنتين: 2,
+  تنين: 2,
+  ثنتين: 2,
+  ثلاث: 3,
+  ثلاثه: 3,
+  تلات: 3,
+  تلاته: 3,
+  اربع: 4,
+  اربعه: 4,
+  خمس: 5,
+  خمسه: 5,
+  ست: 6,
+  سته: 6,
+  سبع: 7,
+  سبعه: 7,
+  ثمان: 8,
+  ثماني: 8,
+  ثمانيه: 8,
+  تسع: 9,
+  تسعه: 9,
+};
+
+const AR_TENS: Record<string, number> = {
+  عشر: 10,
+  عشره: 10,
+  عشرون: 20,
+  عشرين: 20,
+  ثلاثون: 30,
+  ثلاثين: 30,
+  تلاتون: 30,
+  تلاتين: 30,
+  اربعون: 40,
+  اربعين: 40,
+  خمسون: 50,
+  خمسين: 50,
+  ستون: 60,
+  ستين: 60,
+  سبعون: 70,
+  سبعين: 70,
+  ثمانون: 80,
+  ثمانين: 80,
+  تسعون: 90,
+  تسعين: 90,
+};
+
+const AR_HUNDREDS: Record<string, number> = {
+  مئه: 100,
+  مائه: 100,
+  ميه: 100,
+  مايه: 100,
+  مئتان: 200,
+  مئتين: 200,
+  مائتان: 200,
+  مائتين: 200,
+  ميتان: 200,
+  ميتين: 200,
+  مايتان: 200,
+  مايتين: 200,
+  مئتا: 200,
+  ميتا: 200,
+  مائتا: 200,
+  مايتا: 200,
+  ثلاثمئه: 300,
+  ثلاثمائه: 300,
+  ثلاثميه: 300,
+  ثلاثمايه: 300,
+  تلاتمئه: 300,
+  تلاتمائه: 300,
+  تلاتميه: 300,
+  تلاتمايه: 300,
+  اربعمئه: 400,
+  اربعمائه: 400,
+  اربعميه: 400,
+  اربعمايه: 400,
+  خمسمئه: 500,
+  خمسمائه: 500,
+  خمسميه: 500,
+  خمسمايه: 500,
+  ستمئه: 600,
+  ستمائه: 600,
+  ستميه: 600,
+  ستمايه: 600,
+  سبعمئه: 700,
+  سبعمائه: 700,
+  سبعميه: 700,
+  سبعمايه: 700,
+  ثمانمئه: 800,
+  ثمانمائه: 800,
+  ثمانميه: 800,
+  ثمانمايه: 800,
+  ثمانيمئه: 800,
+  ثمانيمائه: 800,
+  ثمانيميه: 800,
+  ثمانيمايه: 800,
+  تسعمئه: 900,
+  تسعمائه: 900,
+  تسعميه: 900,
+  تسعمايه: 900,
+};
+
+const AR_HUNDRED_BASE = new Set(['مئه', 'مائه', 'ميه', 'مايه']);
+const AR_THOUSAND_SINGULAR = new Set(['الف']);
+const AR_THOUSAND_DUAL = new Set(['الفان', 'الفين']);
+const AR_THOUSAND_PLURAL = new Set(['الاف']);
+const AR_TEEN_ELEVEN_TWELVE: Record<string, number> = {
+  احد: 1,
+  احدي: 1,
+  اثنا: 2,
+  اثني: 2,
+  اثنتا: 2,
+  اثنتي: 2,
+};
+
+type NumberToken =
+  | { kind: 'unit'; value: number }
+  | { kind: 'ten'; value: number }
+  | { kind: 'hundred'; value: number }
+  | { kind: 'thousand'; value: number; plural?: boolean }
+  | { kind: 'teenPrefix'; value: number };
+
+function classifyArabicNumberWord(word: string): NumberToken | null {
+  if (word in AR_HUNDREDS) return { kind: 'hundred', value: AR_HUNDREDS[word]! };
+  if (AR_THOUSAND_SINGULAR.has(word)) return { kind: 'thousand', value: 1000 };
+  if (AR_THOUSAND_DUAL.has(word)) return { kind: 'thousand', value: 2000 };
+  if (AR_THOUSAND_PLURAL.has(word)) return { kind: 'thousand', value: 1000, plural: true };
+  if (word in AR_TENS) return { kind: 'ten', value: AR_TENS[word]! };
+  if (word in AR_UNITS) return { kind: 'unit', value: AR_UNITS[word]! };
+  if (word in AR_TEEN_ELEVEN_TWELVE) return { kind: 'teenPrefix', value: AR_TEEN_ELEVEN_TWELVE[word]! };
+  return null;
+}
+
+/**
+ * Replace Arabic cardinal number words (0–1000 plus common hundreds/thousands) in folded
+ * Arabic text with their ASCII digit equivalents («ثلاثمئه وحده دوبسون» -> «300 وحده دوبسون»).
+ */
+export function arabicNumberWordsToDigits(foldedText: string): string {
+  const rawTokens = foldedText.split(/\s+/).filter(Boolean);
+  if (rawTokens.length === 0) return foldedText;
+
+  const out: string[] = [];
+  let i = 0;
+
+  while (i < rawTokens.length) {
+    // Parse a single Arabic number phrase starting at i.
+    let total = 0;
+    let current = 0;
+    let consumed = 0;
+    let hasValue = false;
+    let j = i;
+
+    while (j < rawTokens.length) {
+      let token = rawTokens[j]!;
+      let precededByWa = false;
+
+      if (hasValue && token === 'و' && j + 1 < rawTokens.length) {
+        precededByWa = true;
+        j += 1;
+        token = rawTokens[j]!;
+      } else if (hasValue && token.startsWith('و') && token.length > 2) {
+        const stripped = token.slice(1);
+        if (classifyArabicNumberWord(stripped) !== null) {
+          precededByWa = true;
+          token = stripped;
+        }
+      }
+
+      const cls = classifyArabicNumberWord(token);
+      if (!cls) {
+        if (precededByWa) {
+          // Backtrack the standalone 'و'
+          j -= 1;
+        }
+        break;
+      }
+
+      // First token cannot be bare 'الاف' or a teen prefix without following 'عشر/عشره'.
+      if (!hasValue && cls.kind === 'thousand' && cls.plural) break;
+
+      // Two-word hundred: «ثلاث مئه» / «اربع مائه» (3..9 + مئه/مائه)
+      if (
+        cls.kind === 'unit' &&
+        cls.value >= 3 &&
+        cls.value <= 9 &&
+        j + 1 < rawTokens.length &&
+        AR_HUNDRED_BASE.has(rawTokens[j + 1]!)
+      ) {
+        current += cls.value * 100;
+        hasValue = true;
+        j += 2;
+        consumed = j - i;
+        continue;
+      }
+
+      // Two-word teen: «احد عشر», «اثني عشر», «خمسه عشر» (1..9 + عشر/عشره)
+      if (
+        (cls.kind === 'unit' || cls.kind === 'teenPrefix') &&
+        cls.value >= 1 &&
+        cls.value <= 9 &&
+        j + 1 < rawTokens.length &&
+        (rawTokens[j + 1] === 'عشر' || rawTokens[j + 1] === 'عشره')
+      ) {
+        current += 10 + cls.value;
+        hasValue = true;
+        j += 2;
+        consumed = j - i;
+        continue;
+      }
+
+      if (cls.kind === 'teenPrefix') {
+        if (precededByWa) j -= 1;
+        break;
+      }
+
+      if (cls.kind === 'thousand') {
+        if (cls.value === 2000) {
+          total += 2000;
+        } else if (current > 0) {
+          total += current * 1000;
+          current = 0;
+        } else if (!cls.plural) {
+          total += 1000;
+        } else {
+          break;
+        }
+        hasValue = true;
+        j += 1;
+        consumed = j - i;
+        continue;
+      }
+
+      if (cls.kind === 'hundred') {
+        if (hasValue && !precededByWa && current > 0) {
+          // Unjoined hundred after a number ends the previous phrase unless multiplied (handled above).
+          break;
+        }
+        current += cls.value;
+        hasValue = true;
+        j += 1;
+        consumed = j - i;
+        continue;
+      }
+
+      if (cls.kind === 'ten') {
+        if (hasValue && !precededByWa) {
+          break;
+        }
+        current += cls.value;
+        hasValue = true;
+        j += 1;
+        consumed = j - i;
+        continue;
+      }
+
+      if (cls.kind === 'unit') {
+        if (hasValue && !precededByWa) {
+          break;
+        }
+        current += cls.value;
+        hasValue = true;
+        j += 1;
+        consumed = j - i;
+        continue;
+      }
+    }
+
+    if (hasValue && consumed > 0) {
+      out.push(String(total + current));
+      i += consumed;
+    } else {
+      out.push(rawTokens[i]!);
+      i += 1;
+    }
+  }
+
+  return out.join(' ');
+}
+
 /** A part's teaching slides, folded: the one place a fact may appear in. */
 /** Between two slides' words in a `FactHaystack`: matches no word of any fact. */
 const SLIDE_BOUNDARY = '\u0000';
@@ -2005,7 +2356,15 @@ export class FactHaystack {
   constructor(slideTexts: readonly string[]) {
     // A marker no word equals sits between two slides: a phrase is taught by ONE slide,
     // never by the last words of one and the first of the next (review L9).
-    this.text = slideTexts.map((text) => fold(text)).join(`\n${SLIDE_BOUNDARY}\n`);
+    // W1: append a digit-normalized copy of any slide containing spoken Arabic number words
+    // so «ثلاثمئة وحدة دوبسون» matches «300 دوبسون (DU)» without altering word-based matching.
+    this.text = slideTexts
+      .map((text) => {
+        const folded = fold(text);
+        const withDigits = arabicNumberWordsToDigits(folded);
+        return withDigits === folded ? folded : `${folded}\n${withDigits}`;
+      })
+      .join(`\n${SLIDE_BOUNDARY}\n`);
     this.tokens = this.text.split(/\s+/).filter((token) => token !== '');
   }
 
@@ -2261,13 +2620,16 @@ export interface FactUnit {
 export function factUnitsOf(
   book: KafuoBookStructure,
   unitTexts: ReadonlyMap<string, string>,
+  unitBlocks?: ReadonlyMap<string, readonly FactTextBlock[]>,
 ): FactUnit[] {
   const units: FactUnit[] = [];
   for (const unit of book.units) {
     if (!isFactUnit(unit)) continue;
-    const text = unitTexts.get(String(unit.contentUnitId)) ?? '';
-    if (text.trim().length < FACT_UNIT_MIN_CHARS) continue;
-    const facts = extractBookFacts(text);
+    const unitId = String(unit.contentUnitId);
+    const text = unitTexts.get(unitId) ?? '';
+    const blocks = unitBlocks?.get(unitId);
+    if (text.trim().length < FACT_UNIT_MIN_CHARS && (!blocks || blocks.length === 0)) continue;
+    const facts = extractBookFacts(text, blocks);
     if (facts.length > 0) units.push({ unit, facts });
   }
   return units;

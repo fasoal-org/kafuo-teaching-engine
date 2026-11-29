@@ -18,6 +18,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 import {
+  arabicNumberWordsToDigits,
   DEFINITION_TAUGHT_SHARE,
   extractBookFacts,
   FACT_NOT_TAUGHT,
@@ -28,6 +29,8 @@ import {
   factNamedIn,
   factSlidesOfOutlines,
   factSlidesOfScenes,
+  factTextFromBlocks,
+  isGeneratedImageDescriptionBlock,
   factUnitsOf,
   factsDroppedByWriter,
   groupSlidesOf,
@@ -706,5 +709,91 @@ describe('review L1 and L9: whole words, and one slide', () => {
     expect(factIsTaught(fact, ['عن طريق أقمار', 'اصطناعية في الفضاء'])).toBe(false);
     expect(factIsTaught(fact, ['أقمار'])).toBe(false);
     expect(factIsTaught(fact, ['عن طريق أقمار'])).toBe(false);
+  });
+});
+
+describe('W1: fact-extractor defects (every flow version, D-1)', () => {
+  it('excludes generated image-description blocks by block type while keeping printed captions and data', () => {
+    expect(isGeneratedImageDescriptionBlock({ blockType: 'figure', text: '30 m' })).toBe(true);
+    expect(isGeneratedImageDescriptionBlock({ blockType: 'image_description', text: '25 A' })).toBe(
+      true,
+    );
+    expect(isGeneratedImageDescriptionBlock({ blockType: 'picture', text: 'runner' })).toBe(true);
+    expect(isGeneratedImageDescriptionBlock({ blockType: 'caption', text: 'الشكل 1-2: 300 DU' })).toBe(
+      false,
+    );
+    expect(
+      isGeneratedImageDescriptionBlock({ blockType: 'table', text: 'الكتلة 25 g' }),
+    ).toBe(false);
+    expect(isGeneratedImageDescriptionBlock({ blockType: 'paragraph', text: 'نص الكتاب' })).toBe(
+      false,
+    );
+
+    const blocks = [
+      { blockType: 'paragraph', text: 'تبلغ كمية الأوزون الطبيعية 300 دوبسون (DU) في الجو.' },
+      {
+        blockType: 'image_description',
+        text: 'A diagram showing a runner at 25 meters and a lamp at 30 meters with 999 ppm.',
+      },
+      { blockType: 'figure', text: 'Generated alt text mentioning 888 km and 777 kg.' },
+      { blockType: 'caption', text: 'الشكل 1-3: طبقة الأوزون على ارتفاع 25 km.' },
+      { blockType: 'table', text: 'القيمة المطبوعة 150 DU في الجدول.' },
+    ];
+    const joined = factTextFromBlocks(blocks);
+    expect(joined).not.toContain('999 ppm');
+    expect(joined).not.toContain('888 km');
+    expect(joined).toContain('300 دوبسون');
+    expect(joined).toContain('25 km');
+    expect(joined).toContain('150 DU');
+
+    const facts = extractBookFacts('', blocks);
+    const texts = facts.map((f) => f.text);
+    expect(texts.some((t) => t.includes('999'))).toBe(false);
+    expect(texts.some((t) => t.includes('888'))).toBe(false);
+    expect(texts.some((t) => t.includes('300'))).toBe(true);
+    expect(texts.some((t) => t.includes('25'))).toBe(true);
+    expect(texts.some((t) => t.includes('150'))).toBe(true);
+  });
+
+  it('does not read «30. A» or «25. A» (unit 6866) as number + ampere unit', () => {
+    const unit6866Snippet =
+      'The positions are marked on a horizontal axis with values 0, 5, 10, 15, 20, 25, and 30. A street lamp is visible at the mark 25. A yellow triangle is in the corner.';
+    const facts = extractBookFacts(unit6866Snippet);
+    const bogusAmpere = facts.filter(
+      (f) => f.kind === 'number' && f.match.type === 'number' && f.match.unit === 'a',
+    );
+    expect(bogusAmpere).toEqual([]);
+
+    // Genuine ampere measurement (no full stop after the number) still extracts normally.
+    const realAmpere = extractBookFacts('يمر تيار كهربائي شدته 30 A في الدائرة الكهربائية.');
+    expect(
+      realAmpere.some(
+        (f) =>
+          f.kind === 'number' &&
+          f.match.type === 'number' &&
+          f.match.value === '30' &&
+          f.match.unit === 'a',
+      ),
+    ).toBe(true);
+  });
+
+  it('matches Arabic spoken cardinal number words against digits («ثلاثمئة وحدة دوبسون» = 300)', () => {
+    expect(arabicNumberWordsToDigits('ثلاثمئه وحده دوبسون')).toBe('300 وحده دوبسون');
+    expect(arabicNumberWordsToDigits('خمسه وعشرون متر')).toBe('25 متر');
+    expect(arabicNumberWordsToDigits('مئتان وخمسون جرام')).toBe('250 جرام');
+    expect(arabicNumberWordsToDigits('الف ومئتان كيلو')).toBe('1200 كيلو');
+    expect(arabicNumberWordsToDigits('صفر درجه')).toBe('0 درجه');
+
+    const bookText = 'تُقدّر كمية غاز الأوزون الطبيعية بنحو 300 دوبسون (DU) في الغلاف الجوي.';
+    const facts = extractBookFacts(bookText);
+    const ozoneFact = facts.find(
+      (f) => f.kind === 'number' && f.match.type === 'number' && f.match.value === '300',
+    );
+    expect(ozoneFact).toBeDefined();
+    expect(factIsTaught(ozoneFact!, ['الكمية الطبيعية لغاز الأوزون هي ثلاثمئة وحدة دوبسون.'])).toBe(
+      true,
+    );
+    expect(factIsTaught(ozoneFact!, ['الكمية الطبيعية هي ثلاثمائة دوبسون تقريبًا.'])).toBe(true);
+    expect(factIsTaught(ozoneFact!, ['الكمية الطبيعية هي مئتا وحدة دوبسون.'])).toBe(false);
   });
 });
