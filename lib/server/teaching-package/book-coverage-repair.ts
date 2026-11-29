@@ -39,6 +39,7 @@ import {
   RECALL_NOT_FIRST,
   recallPlacement,
   SOLUTION_SLIDES_DUPLICATED,
+  SUMMARY_DUPLICATED,
   EXAMPLE_TAUGHT_TWICE,
   examplesTaughtTwice,
   teaches,
@@ -643,6 +644,7 @@ const BOOK_PART_RESTRUCTURES: ReadonlySet<string> = new Set([
   IDEAS_MERGED,
   TITLE_ONLY_SLIDE,
   EXERCISES_MISPLACED,
+  SUMMARY_DUPLICATED,
 ]);
 
 /**
@@ -928,6 +930,58 @@ export function placeExercisesBlock(
 }
 
 /**
+ * I2 (g5.v13 only): drop any non-summary slide whose only cited units are lesson summary
+ * units already covered by a summary slide (or strip the summary unit id if the slide also
+ * teaches another non-summary unit). No-op on v12 and older.
+ */
+export function dropDuplicateSummarySlides(
+  outlines: readonly SceneOutline[],
+  book: CoverageBookStructure,
+): { outlines: SceneOutline[]; dropped: number } {
+  if (book.lessonBudget !== true) return { outlines: [...outlines], dropped: 0 };
+  const summaryUnitIds = new Set(
+    book.units.filter((u) => isSummaryUnit(u)).map((u) => String(u.contentUnitId)),
+  );
+  if (summaryUnitIds.size === 0) return { outlines: [...outlines], dropped: 0 };
+  const coveredSummaryUnits = new Set<string>();
+  for (const outline of outlines) {
+    if (outline.type === 'slide' && outline.contentRole === 'summary') {
+      for (const id of outline.sourceContentUnitIds ?? []) {
+        if (summaryUnitIds.has(String(id))) coveredSummaryUnits.add(String(id));
+      }
+    }
+  }
+  if (coveredSummaryUnits.size === 0) return { outlines: [...outlines], dropped: 0 };
+
+  let dropped = 0;
+  const kept: SceneOutline[] = [];
+  for (const outline of outlines) {
+    if (outline.type !== 'slide' || outline.contentRole === 'summary') {
+      kept.push(outline);
+      continue;
+    }
+    const cited = (outline.sourceContentUnitIds ?? []).map(String);
+    const hasCoveredSummary = cited.some((id) => coveredSummaryUnits.has(id));
+    if (!hasCoveredSummary) {
+      kept.push(outline);
+      continue;
+    }
+    const nonSummary = cited.filter((id) => !coveredSummaryUnits.has(id));
+    if (nonSummary.length === 0) {
+      dropped += 1;
+      continue;
+    }
+    dropped += 1;
+    kept.push({ ...outline, sourceContentUnitIds: nonSummary });
+  }
+  if (dropped === 0) return { outlines: [...outlines], dropped: 0 };
+  return {
+    outlines: kept.map((outline, index) => ({ ...outline, order: index + 1 })),
+    dropped,
+  };
+}
+
+/**
  * g5.v12 (decision D-2), deterministic: the transition slides that hold only a title and
  * one line are taken out; the first teaching slide of the part names it. Never every
  * slide of a plan. Returns the new list and how many it dropped.
@@ -1047,6 +1101,12 @@ export async function repairBookCoverageGaps(
         : null;
     const exercisesKept =
       placedExercises !== null && placedExercises.moved && accept(placedExercises.outlines);
+    const dupSummary =
+      context.book.lessonBudget === true && partOpen(SUMMARY_DUPLICATED)
+        ? dropDuplicateSummarySlides(outlines, context.book)
+        : null;
+    const dupSummaryKept =
+      dupSummary !== null && dupSummary.dropped > 0 && accept(dupSummary.outlines);
     if (split !== null || unmerged !== null || dropped !== null || placedExercises !== null) {
       log.info(
         `book coverage repair (g5.v12): ${
@@ -1086,6 +1146,7 @@ export async function repairBookCoverageGaps(
       (unmergeKept ? unmerged.removed : 0) +
       (dropKept ? dropped.dropped : 0) +
       (exercisesKept ? 1 : 0) +
+      (dupSummaryKept ? dupSummary.dropped : 0) +
       (dedupKept ? deduped.dropped : 0) +
       (mergeKept ? merged.merged + merged.recited : 0) +
       (moveKept ? 1 : 0) +
@@ -1114,10 +1175,26 @@ export async function repairBookCoverageGaps(
           ? options.factGaps
           : repairableGaps(outlines, open, context.book, context.flow);
     if (!found) break;
+    // I2 (g5.v13 only): never insert a second slide for a summary unit when a summary
+    // slide already cites it.
+    const filteredFound =
+      context.book.lessonBudget === true
+        ? found.filter((gap) => {
+            if (!isSummaryUnit(gap.unit)) return true;
+            const summaryId = String(gap.unit.contentUnitId);
+            return !outlines.some(
+              (o) =>
+                o.type === 'slide' &&
+                o.contentRole === 'summary' &&
+                (o.sourceContentUnitIds ?? []).some((id) => String(id) === summaryId),
+            );
+          })
+        : found;
+    if (filteredFound.length === 0) break;
     // 21 Nov 2026 (review): the try-it of a check whose «جرّب» repeat was dropped goes in
     // that slide's place — right after the slide that preceded it — not after the last
     // slide citing the example (usually the check's own solution).
-    const gaps: PlacedGap[] = found.map((gap) => {
+    const gaps: PlacedGap[] = filteredFound.map((gap) => {
       if (gap.kind !== 'missing_try_it') return gap;
       const anchorId = tryItAfter.get(gap.unit.contentUnitId);
       const at = anchorId === undefined ? -1 : outlines.findIndex((o) => o.id === anchorId);

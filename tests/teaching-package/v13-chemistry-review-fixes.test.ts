@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import type { SceneOutline } from '@/lib/types/generation';
-import type { CoverageBookStructure } from '@/lib/server/teaching-package/book-coverage';
+import {
+  findBookCoverageDiagnostics,
+  SUMMARY_DUPLICATED,
+  type CoverageBookStructure,
+} from '@/lib/server/teaching-package/book-coverage';
+import {
+  dropDuplicateSummarySlides,
+  repairBookCoverageGaps,
+} from '@/lib/server/teaching-package/book-coverage-repair';
 import { dedupeCrossPartPrintedFacts } from '@/lib/server/teaching-package/v13-plan-dedupe';
 
 describe('g5.v13 chemistry package review fixes (I1–I4)', () => {
@@ -86,5 +94,100 @@ describe('g5.v13 chemistry package review fixes (I1–I4)', () => {
     const v12Res = dedupeCrossPartPrintedFacts([slide4, slide7], v12Book, unitTexts);
     expect(v12Res.removed).toBe(0);
     expect(v12Res.outlines[0]?.keyPoints).toEqual(slide4.keyPoints);
+  });
+
+  it('I2 (g5.v13): lesson-187 shape flags duplicate summary unit 6817 and keeps one summary slide; v12 unchanged', async () => {
+    const v13Book: CoverageBookStructure = {
+      templateVersionId: 'tv-1',
+      rules: [],
+      units: [
+        { contentUnitId: '6808', kind: 'concept', element: 'key_concept', required: true, partIndex: 0 },
+        { contentUnitId: '6817', kind: 'SECTION_SUMMARY', element: 'summary', required: true, partIndex: 4 },
+      ],
+      teacherParity: true,
+      bookPartPlacement: true,
+      lessonBudget: true,
+    };
+    const teachingSlide: SceneOutline = {
+      id: 'scene_4',
+      type: 'slide',
+      order: 1,
+      slideType: 'content',
+      contentRole: 'explanation',
+      title: 'طبقة الأوزون',
+      description: 'شرح',
+      keyPoints: ['طبقة الأوزون تحمي الأرض'],
+      sourceContentUnitIds: ['6808'],
+      teachingStage: { key: 'outcome_visual_explanations', flowIndex: 1 },
+    };
+    const dupSummarySlide: SceneOutline = {
+      id: 'scene_14',
+      type: 'slide',
+      order: 2,
+      slideType: 'content',
+      contentRole: 'explanation',
+      title: 'الكيمياء والمادة وطبقة الأوزون',
+      description: 'ملخص إضافي',
+      keyPoints: ['الكيمياء دراسة المادة وتغيراتها', 'الأوزون يحمي الأرض'],
+      sourceContentUnitIds: ['6817'],
+      teachingStage: { key: 'outcome_visual_explanations', flowIndex: 1 },
+    };
+    const realSummarySlide: SceneOutline = {
+      id: 'scene_20',
+      type: 'slide',
+      order: 3,
+      slideType: 'end',
+      contentRole: 'summary',
+      title: 'خلاصة قصة مادتين',
+      description: 'الخلاصة',
+      keyPoints: ['الكيمياء دراسة المادة', 'طبقة الأوزون تمتص الأشعة فوق البنفسجية'],
+      sourceContentUnitIds: ['6817'],
+      teachingStage: { key: 'lesson_summary', flowIndex: 2 },
+    };
+    const plan = [teachingSlide, dupSummarySlide, realSummarySlide];
+
+    // v13 emits SUMMARY_DUPLICATED on scene_14
+    const v13Diagnostics = findBookCoverageDiagnostics(plan, v13Book);
+    expect(v13Diagnostics.some((d) => d.code === SUMMARY_DUPLICATED && d.outlineId === 'scene_14')).toBe(true);
+
+    // Restructure drops the duplicate explanation slide and keeps one summary slide
+    const dropped = dropDuplicateSummarySlides(plan, v13Book);
+    expect(dropped.dropped).toBe(1);
+    expect(dropped.outlines.map((o) => o.id)).toEqual(['scene_4', 'scene_20']);
+    expect(findBookCoverageDiagnostics(dropped.outlines, v13Book).some((d) => d.code === SUMMARY_DUPLICATED)).toBe(false);
+
+    // Full repairBookCoverageGaps runs the restructure and never inserts a second summary slide
+    const repaired = await repairBookCoverageGaps(
+      plan,
+      v13Diagnostics,
+      async () => '',
+      {
+        book: v13Book,
+        flow: [
+          { stage: 'lesson_opener', instructions: 'cover' },
+          { stage: 'outcome_visual_explanations', instructions: 'teach' },
+          { stage: 'lesson_summary', instructions: 'summary' },
+        ],
+        visuals: [],
+        units: [
+          { id: '6808', order: 0, role: 'concept', title: 'طبقة الأوزون', text: 'طبقة الأوزون' },
+          { id: '6817', order: 1, role: 'summary', title: 'الخلاصة', text: 'خلاصة قصة مادتين' },
+        ],
+        language: 'ar',
+        languageDirective: '',
+        skillOptions: null,
+        diagnose: (outlines: SceneOutline[]) => ({
+          outlines,
+          blocking: findBookCoverageDiagnostics(outlines, v13Book),
+        }),
+      },
+    );
+    expect(repaired.outlines.filter((o) => (o.sourceContentUnitIds ?? []).includes('6817'))).toHaveLength(1);
+    expect(repaired.outlines.find((o) => o.id === 'scene_20')?.contentRole).toBe('summary');
+
+    // v12 unchanged: does not emit SUMMARY_DUPLICATED and dropDuplicateSummarySlides is a no-op
+    const v12Book: CoverageBookStructure = { ...v13Book, lessonBudget: undefined };
+    expect(findBookCoverageDiagnostics(plan, v12Book).some((d) => d.code === SUMMARY_DUPLICATED)).toBe(false);
+    expect(dropDuplicateSummarySlides(plan, v12Book).dropped).toBe(0);
   });
 });
