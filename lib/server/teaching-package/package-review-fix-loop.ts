@@ -79,6 +79,7 @@ import type {
 } from '@/lib/server/teaching-package/package-review-store';
 import { describeErrorSafely } from '@/lib/server/teaching-package/safe-error';
 import { regenerateSceneNarrationAudio } from '@/lib/server/teaching-package/scene-narration-audio';
+import type { ReviewEvidenceItem } from '@/lib/server/teaching-package/regenerate-one-scene';
 import {
   regenerateSlideScene,
   restoreSlideScene,
@@ -325,6 +326,25 @@ export function fixInstruction(
   }
   const { max } = SCENE_REGENERATION_LIMITS.instruction;
   return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+}
+
+/**
+ * Variant C (scientific evidence propagation): extract non-empty reviewer `bookEvidence`
+ * items for the findings targeting one slide, deduplicated and preserving order.
+ */
+export function reviewEvidenceOf(findings: readonly StoredFinding[]): ReviewEvidenceItem[] {
+  const seen = new Set<string>();
+  const items: ReviewEvidenceItem[] = [];
+  for (const finding of findings) {
+    const quote = finding.bookEvidence?.quote?.trim() ?? '';
+    if (!quote) continue;
+    const unitId = finding.bookEvidence.unitId?.trim() || null;
+    const key = `${finding.check}|${unitId ?? ''}|${quote}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    items.push({ check: finding.check, unitId, quote });
+  }
+  return items;
 }
 
 /** Deterministic, within the key rules (`[A-Za-z0-9_-]`, 8–128). */
@@ -841,12 +861,14 @@ export function createPackageReviewFixLoop(deps: FixLoopDeps = {}): FixLoop {
       // W2 resume (review MED-3): this slide's fix is a replay whose live slide is no
       // longer its result — an evicted run already restored it (or retried it).
       let replayedAway = false;
+      const reviewEvidence = reviewEvidenceOf(sceneFindings);
       const regenerateWith = (idempotencyKey: string, avoid: readonly ReviewerFinding[] = []) =>
         regenerate(
           grant,
           slide.id,
           {
             instruction: fixInstruction(sceneFindings, avoid),
+            ...(reviewEvidence.length > 0 ? { reviewEvidence } : {}),
             reason: `مراجعة الذكاء الاصطناعي ${review.id}: ${[...new Set(sceneFindings.map((f) => f.check))].join(', ')}`,
             idempotencyKey,
           },

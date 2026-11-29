@@ -21,10 +21,12 @@ import {
   buildNarrationImageNotes,
   generateSceneActions,
   generateSceneContent,
+  MAX_SCENE_SOURCE_CHARS,
   type AICallFn,
   type GeneratedSlideContent,
   type NarrationImageNote,
   type SceneActionsFallback,
+  type SourceUnitText,
   type VisualPlan,
 } from '@openmaic/generation';
 
@@ -121,6 +123,16 @@ import type { SceneOutline } from '@/lib/types/generation';
 import type { TeachingModelLineage } from '@/lib/types/teaching-package';
 import type { AppScene, QuizQuestion, Scene } from '@/lib/types/stage';
 
+/**
+ * Reviewer `bookEvidence` item propagated during scientific correction (Variant C,
+ * validated in `docs/frds/evidence-propagation-exp-2026-11-29/`).
+ */
+export interface ReviewEvidenceItem {
+  check?: string;
+  unitId?: string | null;
+  quote: string;
+}
+
 export interface RegenerateOneSceneInput {
   /** The pre-image (a slide Scene). */
   scene: AppScene;
@@ -130,6 +142,25 @@ export interface RegenerateOneSceneInput {
   outlineSnapshot?: AppDocumentOutline;
   /** The reviewer's requirements for the AI — the edit directive. */
   instruction: string;
+  /**
+   * Variant C: relevant `bookEvidence` quotes from the reviewer's findings for this slide.
+   * Absent or empty → prompts stay unchanged.
+   */
+  reviewEvidence?: readonly ReviewEvidenceItem[];
+  /**
+   * Variant C: original Content Units from the Teaching Package's pinned generation
+   * attempt (`readAllContentUnitsForVersion`). Filtered strictly to this slide's cited
+   * units plus any `reviewEvidence[].unitId` present in the same attempt — never newer
+   * revisions or unrelated units. Absent or empty → prompts stay unchanged.
+   */
+  sourceUnits?: readonly SourceUnitText[];
+  /**
+   * Variant C: when true (automatic scientific correction), `summary` slides also receive
+   * their relevant original Content Units under the standard source heading, matching the
+   * experimentally validated E05/E06 behavior without relaxing `SOURCE_CONTEXT_ROLES` for
+   * initial generation.
+   */
+  allowSummarySourceContext?: boolean;
   /**
    * D-5 A (2 Nov 2026): regenerate the slide's narration (its Actions) only.
    * The canvas is kept exactly as stored — no content model call, no image
@@ -451,6 +482,92 @@ function posesTryOnSolution(
   return (actions ?? []).some((action) => action.type === 'speech' && asksForTry(action.text));
 }
 
+/**
+ * Format reviewer `bookEvidence` quotes for regeneration context (Variant C).
+ * Empty quotes are skipped; identical entries are deduplicated; missing evidence
+ * returns `''` without inventing content.
+ */
+export function formatReviewEvidenceBlock(
+  evidence: readonly ReviewEvidenceItem[] | undefined,
+): string {
+  if (!evidence?.length) return '';
+  const seen = new Set<string>();
+  const lines: string[] = [];
+  for (const item of evidence) {
+    const quote = item.quote?.trim() ?? '';
+    if (!quote) continue;
+    const check = item.check?.trim() ?? '';
+    const unitId = item.unitId?.trim() ?? '';
+    const key = `${check}|${unitId}|${quote}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const meta = [check, unitId ? `الوحدة ${unitId}` : ''].filter(Boolean).join('، ');
+    lines.push(meta ? `- (${meta}) «${quote}»` : `- «${quote}»`);
+  }
+  if (lines.length === 0) return '';
+  return `الدليل المصدري المعتمد من الكتاب (التزم به حرفيًا ولا تخترع قيمًا أو صيغًا غير موجودة فيه):\n${lines.join('\n')}`;
+}
+
+/**
+ * Filter caller-supplied original-attempt Content Units strictly to those relevant to
+ * this slide: its cited `sourceContentUnitIds` plus any `reviewEvidence[].unitId` that
+ * exists in the same pinned attempt. Never includes unrelated units or invents missing ones.
+ */
+export function resolveRegenerationSourceUnits(
+  outline: SceneOutline,
+  sourceUnits: readonly SourceUnitText[] | undefined,
+  reviewEvidence: readonly ReviewEvidenceItem[] | undefined,
+): { relevantUnits: SourceUnitText[]; outlineForSource: SceneOutline } {
+  if (!sourceUnits?.length) {
+    return { relevantUnits: [], outlineForSource: outline };
+  }
+  const byId = new Map<string, SourceUnitText>();
+  for (const unit of sourceUnits) {
+    const id = String(unit.id ?? '').trim();
+    if (id && unit.text?.trim()) byId.set(id, unit);
+  }
+  const wantedIds: string[] = [];
+  const seen = new Set<string>();
+  const addId = (raw: string | null | undefined) => {
+    const id = String(raw ?? '').trim();
+    if (!id || seen.has(id) || !byId.has(id)) return;
+    seen.add(id);
+    wantedIds.push(id);
+  };
+  for (const id of outline.sourceContentUnitIds ?? []) addId(id);
+  for (const item of reviewEvidence ?? []) addId(item.unitId);
+  if (wantedIds.length === 0) {
+    return { relevantUnits: [], outlineForSource: outline };
+  }
+  const relevantUnits = wantedIds.map((id) => byId.get(id)!);
+  const outlineForSource: SceneOutline = {
+    ...outline,
+    sourceContentUnitIds: wantedIds,
+  };
+  return { relevantUnits, outlineForSource };
+}
+
+/**
+ * Render relevant original Content Units for a `summary` slide during scientific
+ * correction (Variant C: E05/E06). Uses titles only (no internal IDs) and respects
+ * `MAX_SCENE_SOURCE_CHARS`.
+ */
+export function formatSummarySourceBlock(units: readonly SourceUnitText[]): string {
+  if (!units.length) return '';
+  const blocks: string[] = [];
+  let remaining = MAX_SCENE_SOURCE_CHARS;
+  for (const unit of units) {
+    const text = unit.text.trim();
+    if (!text || remaining <= 0) continue;
+    const heading = unit.title?.trim() ? `#### ${unit.title.trim()}\n` : '';
+    const slice = text.slice(0, remaining);
+    remaining -= slice.length;
+    blocks.push(`${heading}${slice}`);
+  }
+  if (blocks.length === 0) return '';
+  return `### Approved textbook source this slide teaches\n${blocks.join('\n\n')}`;
+}
+
 export async function regenerateOneScene(
   input: RegenerateOneSceneInput,
 ): Promise<RegenerateOneSceneResult> {
@@ -526,8 +643,27 @@ export async function regenerateOneScene(
   // g5.v11 (review finding 2): the regenerated slide is checked like the run's.
   const guard = guided?.guard ?? null;
   let settledOutline = outline;
-  const generateSlide = (fromOutline: SceneOutline, correctiveNote?: string) =>
-    generateContent(fromOutline, input.aiCallFor(sceneContentStage('slide')), {
+  const evidenceBlock = formatReviewEvidenceBlock(input.reviewEvidence);
+  const isSummaryRole = outline.contentRole === 'summary';
+  const { relevantUnits, outlineForSource } = resolveRegenerationSourceUnits(
+    outline,
+    input.sourceUnits,
+    input.reviewEvidence,
+  );
+  const summarySourceBlock =
+    input.allowSummarySourceContext && isSummaryRole && relevantUnits.length > 0
+      ? formatSummarySourceBlock(relevantUnits)
+      : '';
+  const effectiveEditDirective = [input.instruction, evidenceBlock, summarySourceBlock]
+    .filter(Boolean)
+    .join('\n\n');
+
+  const generateSlide = (fromOutline: SceneOutline, correctiveNote?: string) => {
+    const usePromptSourceUnits = !isSummaryRole && relevantUnits.length > 0;
+    const contentOutline = usePromptSourceUnits
+      ? { ...fromOutline, sourceContentUnitIds: outlineForSource.sourceContentUnitIds }
+      : fromOutline;
+    return generateContent(contentOutline, input.aiCallFor(sceneContentStage('slide')), {
       agents,
       languageDirective,
       ...(stage.textDirection ? { textDirection: stage.textDirection } : {}),
@@ -536,7 +672,8 @@ export async function regenerateOneScene(
       ...(hasImageMapping ? { imageMapping } : {}),
       // A re-planned slide is generated fresh from its plan, as an inserted slide
       // is; every other regeneration edits the current slide.
-      ...(replanned ? {} : { editDirective: input.instruction, baselineContent: baseline }),
+      ...(replanned ? {} : { editDirective: effectiveEditDirective, baselineContent: baseline }),
+      ...(usePromptSourceUnits ? { sourceUnits: relevantUnits } : {}),
       ...(input.governed ? { resolvedSkills: input.governed.resolvedSkills } : {}),
       ...(isTeacherParityModel(input.teachingModel) ? { visibleWorkingSteps: true } : {}),
       // g5.v10 (learner-first plan W4): the same canvas rules as the run.
@@ -549,6 +686,7 @@ export async function regenerateOneScene(
         contentFailure = event;
       },
     });
+  };
   try {
     content = await generateSlide(outline);
     if (guard && content && 'elements' in content) {
@@ -809,16 +947,32 @@ async function slideActions(
     ? 'GOVERNED_ACTION_GENERATION_FAILED'
     : 'SCENE_ACTION_GENERATION_FAILED';
   const { imageNotes, directive, guard } = options;
+  const evidenceBlock = formatReviewEvidenceBlock(input.reviewEvidence);
+  const isSummaryRole = outline.contentRole === 'summary';
+  const { relevantUnits, outlineForSource } = resolveRegenerationSourceUnits(
+    outline,
+    input.sourceUnits,
+    input.reviewEvidence,
+  );
+  const summarySourceBlock =
+    input.allowSummarySourceContext && isSummaryRole && relevantUnits.length > 0
+      ? formatSummarySourceBlock(relevantUnits)
+      : '';
+  const usePromptSourceUnits = !isSummaryRole && relevantUnits.length > 0;
+  const actionsOutline = usePromptSourceUnits ? outlineForSource : outline;
+
   const narrationOf = (narrationDirective: string | undefined) => {
     const sceneCtx = actionContext(input.scenes as Scene[], pre as Scene);
     const spokenScript = resolveSpokenScriptOptions(input.stage.language, input.registerPolicy);
     return generateRegisterCompliantActions(
       async (registerCorrection) => {
         const correctiveContext =
-          [narrationDirective, registerCorrection].filter(Boolean).join('\n\n') || undefined;
+          [narrationDirective, evidenceBlock, summarySourceBlock, registerCorrection]
+            .filter(Boolean)
+            .join('\n\n') || undefined;
         let fellBack: SceneActionsFallback | undefined;
         const generated = await generateActions(
-          outline,
+          actionsOutline,
           content,
           input.aiCallFor('scene-actions'),
           {
@@ -830,6 +984,7 @@ async function slideActions(
               : {}),
             ...(spokenScript ? { spokenScript } : {}),
             ...(correctiveContext ? { correctiveContext } : {}),
+            ...(usePromptSourceUnits ? { sourceUnits: relevantUnits } : {}),
             ...(input.governed ? { flowContext: input.governed.flowContext } : {}),
             ...(input.governed ? { resolvedSkills: input.governed.resolvedSkills } : {}),
             ...(imageNotes ? { imageNotes } : {}),

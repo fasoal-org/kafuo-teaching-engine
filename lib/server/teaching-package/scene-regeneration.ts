@@ -70,7 +70,10 @@ import {
 } from '@/lib/server/teaching-package/errors';
 import { resolveGovernedRegenerationContext } from '@/lib/server/teaching-package/governed-regeneration';
 import { TEACHING_PACKAGE_STAGE_OWNER } from '@/lib/server/teaching-package/owner';
-import { regenerateOneScene } from '@/lib/server/teaching-package/regenerate-one-scene';
+import {
+  regenerateOneScene,
+  type ReviewEvidenceItem,
+} from '@/lib/server/teaching-package/regenerate-one-scene';
 import {
   replanMovedSlide,
   REPLAN_PLANNER_STAGE,
@@ -141,6 +144,12 @@ export interface SceneRegenerationRequest {
    * `contentUnitChange`; the editor's own parser never sets it.
    */
   imageAddition?: SlideImageAddition;
+  /**
+   * Variant C (scientific evidence propagation): reviewer `bookEvidence` items attached
+   * by the automatic review fix loop (`package-review-fix-loop.ts`). Server-internal —
+   * never parsed from editor HTTP requests.
+   */
+  reviewEvidence?: readonly ReviewEvidenceItem[];
 }
 
 export interface ContentUnitChange {
@@ -754,20 +763,34 @@ export async function regenerateSlideScene(
       unitChange && !replannedOutline
         ? `${request.instruction}\n\n${unitChange.directive}`
         : request.instruction;
-    // g5.v11 (review finding 2): the producing attempt's pinned guide, so the editor's
-    // and the AI reviewer's regenerations are checked like the run. Read for g5.v11 only.
-    // The version's retained units, read once: the guide's context, and (g5.v12 fact
-    // coverage F-W4) the printed facts a check quiz is regenerated with.
+    // The version's retained original-attempt Content Units, read once from the pinned
+    // lineage (`readAllContentUnitsForVersion`, never a newer textbook revision):
+    // - Variant C (scientific evidence propagation): supplies relevant original Content
+    //   Units for slide regeneration when lineage is available.
+    // - g5.v11+: supplies guide answers (`guideAnswerContextOf`).
+    // - g5.v12 (fact coverage F-W4): supplies printed facts for check-quiz regeneration.
+    const needsRetainedUnits =
+      Boolean(retained) &&
+      (isGuideAnswerModel(version.teachingModel) || row.previousScene.type === 'slide');
+    const retainedUnitsResult = needsRetainedUnits
+      ? await readAllContentUnitsForVersion(pool, grant.versionId, {
+          tenantId: grant.tenantId,
+        })
+      : null;
     const retainedUnits =
-      retained && isGuideAnswerModel(version.teachingModel)
-        ? (
-            await readAllContentUnitsForVersion(pool, grant.versionId, {
-              tenantId: grant.tenantId,
-            })
-          ).units
+      retainedUnitsResult && retainedUnitsResult.lineageStatus !== 'unavailable'
+        ? retainedUnitsResult.units
         : null;
+    const slideSourceUnits =
+      row.previousScene.type === 'slide' && retainedUnits
+        ? retainedUnits.map((unit) => ({
+            id: unit.unitId,
+            title: unit.title,
+            text: unit.normalizedText,
+          }))
+        : [];
     const guideAnswers =
-      retained && retainedUnits
+      retained && retainedUnits && isGuideAnswerModel(version.teachingModel)
         ? guideAnswerContextOf({
             teachingModel: version.teachingModel,
             snapshot: retained.inputSnapshot,
@@ -830,6 +853,10 @@ export async function regenerateSlideScene(
       // directive when no re-plan was possible; the moved part's list replaces the
       // slide's.
       instruction,
+      ...(request.reviewEvidence?.length
+        ? { reviewEvidence: request.reviewEvidence, allowSummarySourceContext: true }
+        : {}),
+      ...(slideSourceUnits.length > 0 ? { sourceUnits: slideSourceUnits } : {}),
       ...(unitChange ? { sourceContentUnitIds: unitChange.unitIds } : {}),
       // An added image keeps the slide's own part list (the re-plan drops it otherwise).
       ...(request.imageAddition && row.previousScene.sourceContentUnitIds
