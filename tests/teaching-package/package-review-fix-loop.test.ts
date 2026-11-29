@@ -1385,3 +1385,103 @@ describe('g5.v10 quality plan W2: a fix never leaves a slide worse', () => {
     expect(worseningFindings([of('S2', 'high')], fixed, new Set(['S2']))).toHaveLength(0);
   });
 });
+
+describe('W6: g5.v13 S8 repair ladder', () => {
+  it('follows the exact 5-step ladder: W1 re-check -> relink -> narration -> full -> insert (<20) / admin (>=20)', async () => {
+    const { chooseS8RepairAction } = await import(
+      '@/lib/server/teaching-package/package-review-fix-loop'
+    );
+    const { LESSON_OVER_BUDGET } = await import('@/lib/server/teaching-package/lesson-budget');
+    const unitText = 'تُقدّر كمية غاز الأوزون الطبيعية بنحو 300 دوبسون (DU) في الغلاف الجوي.';
+    const makeScene = (id: string, units: string[], speech: string) =>
+      ({
+        id,
+        order: 1,
+        type: 'slide',
+        title: 'الأوزون',
+        sourceContentUnitIds: units,
+        content: { type: 'slide', contentRole: 'explanation', elements: [] },
+        actions: [{ type: 'speech', text: speech }],
+      }) as unknown as AppScene;
+
+    // 1. Covered in narration via W1 Arabic number-word normalisation on same unit -> already_covered
+    const s1Covered = makeScene('s1', ['u1'], 'تبلغ الكمية الطبيعية ثلاثمئة وحدة دوبسون.');
+    expect(
+      chooseS8RepairAction({
+        unitId: 'u1',
+        factText: '300 دوبسون (DU)',
+        unitText,
+        samePartScenes: [s1Covered],
+        totalSceneCount: 15,
+      }),
+    ).toMatchObject({ step: 'already_covered', sceneId: 's1' });
+
+    // 2. Covered on a fitting scene citing sibling unit -> relink_source
+    const s2Sibling = makeScene('s2', ['u2'], 'تبلغ الكمية الطبيعية ثلاثمئة وحدة دوبسون.');
+    expect(
+      chooseS8RepairAction({
+        unitId: 'u1',
+        factText: '300 دوبسون (DU)',
+        unitText,
+        samePartScenes: [s2Sibling],
+        totalSceneCount: 15,
+      }),
+    ).toEqual({ step: 'relink_source', targetSceneId: 's2', unitId: 'u1' });
+
+    // 3. Source is right, fact missing in speech only -> regenerate_narration
+    const s3Missing = makeScene('s3', ['u1'], 'طبقة الأوزون تحمي الأرض.');
+    expect(
+      chooseS8RepairAction({
+        unitId: 'u1',
+        factText: '300 دوبسون (DU)',
+        unitText,
+        samePartScenes: [s3Missing],
+        totalSceneCount: 15,
+      }),
+    ).toEqual({ step: 'regenerate_narration', targetSceneId: 's3' });
+
+    // 4. Visual required / quiz-cited fact -> regenerate_full
+    expect(
+      chooseS8RepairAction({
+        unitId: 'u1',
+        factText: '300 دوبسون (DU)',
+        unitText,
+        samePartScenes: [s3Missing],
+        totalSceneCount: 15,
+        visualRequired: true,
+      }),
+    ).toEqual({ step: 'regenerate_full', targetSceneId: 's3', reason: 'VISUAL_REQUIRED' });
+    expect(
+      chooseS8RepairAction({
+        unitId: 'u1',
+        factText: '300 دوبسون (DU)',
+        unitText,
+        samePartScenes: [s3Missing],
+        totalSceneCount: 15,
+        quizCitedFact: true,
+      }),
+    ).toEqual({ step: 'regenerate_full', targetSceneId: 's3', reason: 'QUIZ_CITED_FACT' });
+
+    // 5a. No fitting scene & below 20 -> insert_slide
+    expect(
+      chooseS8RepairAction({
+        unitId: 'u1',
+        factText: '300 دوبسون (DU)',
+        unitText,
+        samePartScenes: [],
+        totalSceneCount: 19,
+      }),
+    ).toEqual({ step: 'insert_slide', unitId: 'u1' });
+
+    // 5b. No fitting scene & at 20 -> record_for_admin (LESSON_OVER_BUDGET)
+    expect(
+      chooseS8RepairAction({
+        unitId: 'u1',
+        factText: '300 دوبسون (DU)',
+        unitText,
+        samePartScenes: [],
+        totalSceneCount: 20,
+      }),
+    ).toMatchObject({ step: 'record_for_admin', code: LESSON_OVER_BUDGET });
+  });
+});

@@ -43,10 +43,17 @@ import type { ConnectableQueryable } from '@openmaic/storage/server/reference';
 
 import { labelScriptChanged } from '@/lib/server/teaching-package/label-script-check';
 import {
+  extractBookFacts,
   factGroupsOf,
+  factIsTaught,
   factNamedIn,
   factSlidesOfScenes,
 } from '@/lib/server/teaching-package/book-fact-coverage';
+import { isLessonBudgetModel } from '@/lib/server/teaching-package/book-coverage';
+import {
+  canInsertSceneWithinBudget,
+  LESSON_OVER_BUDGET,
+} from '@/lib/server/teaching-package/lesson-budget';
 import { createLogger } from '@/lib/logger';
 import { readVersionById } from '@/lib/persistence/teaching-package';
 import { TeachingPackageError } from '@/lib/server/teaching-package/errors';
@@ -466,6 +473,125 @@ export interface FixLoopDeps {
   insertSlide?: InsertFactSlide;
 }
 
+/**
+ * W6 (g5.v13 lesson budget build plan, 29 Nov 2026): S8 repair ladder.
+ * Strict order:
+ *   1. re-check both channels (canvas + narration) in the same book part with W1 normalisation;
+ *   2. re-link the source (`contentUnitChange`) if said on a fitting scene citing a sibling unit;
+ *   3. `mode: 'narration'` regeneration if source is right and fact is missing in speech only;
+ *   4. full regeneration when a visual is required (`VISUAL_REQUIRED`, quiz-cited fact);
+ *   5. insert only when no fitting scene exists AND the lesson is below 20 scenes, else record for admin.
+ */
+export type S8RepairStep =
+  | { step: 'already_covered'; sceneId: string; reason: string }
+  | { step: 'relink_source'; targetSceneId: string; unitId: string }
+  | { step: 'regenerate_narration'; targetSceneId: string }
+  | { step: 'regenerate_full'; targetSceneId: string; reason: string }
+  | { step: 'insert_slide'; unitId: string }
+  | { step: 'record_for_admin'; code: typeof LESSON_OVER_BUDGET; reason: string };
+
+export interface S8RepairLadderInput {
+  unitId: string;
+  factText: string;
+  /** Book text of the unit (for W1-normalised fact extraction/matching). */
+  unitText?: string;
+  /** Scenes belonging to the same book part (teaching slides). */
+  samePartScenes: readonly AppScene[];
+  /** Optional explicit fitting target scene id when already identified. */
+  fittingSceneId?: string | null;
+  /** Total scene count of the lesson (slides + quizzes). */
+  totalSceneCount: number;
+  /** True when VISUAL_REQUIRED or a quiz-cited fact requires visible canvas changes. */
+  visualRequired?: boolean;
+  /** True when a quiz cites this fact (must be visible on canvas). */
+  quizCitedFact?: boolean;
+}
+
+export function chooseS8RepairAction(input: S8RepairLadderInput): S8RepairStep {
+  const {
+    unitId,
+    factText,
+    unitText,
+    samePartScenes,
+    fittingSceneId,
+    totalSceneCount,
+    visualRequired = false,
+    quizCitedFact = false,
+  } = input;
+
+  // Extract matching BookFact using W1 rules if unitText is available.
+  const extractedFacts = unitText ? extractBookFacts(unitText) : [];
+  const matchedFact =
+    extractedFacts.find(
+      (f) =>
+        f.text === factText ||
+        factNamedIn({ text: factText, aliases: [] }, f.text) ||
+        factNamedIn({ text: f.text, aliases: f.aliases }, factText),
+    ) ?? null;
+
+  const sceneCoversFact = (scene: AppScene): boolean => {
+    const written = factSlidesOfScenes([scene])[0];
+    if (!written || !written.teaches) return false;
+    if (matchedFact && factIsTaught(matchedFact, [written.text])) return true;
+    return factNamedIn({ text: factText, aliases: [] }, written.text);
+  };
+
+  // Step 1: re-check both channels (canvas + narration) in the same book part with W1 normalisation.
+  for (const scene of samePartScenes) {
+    if (!sceneCoversFact(scene)) continue;
+    const citesUnit = (scene.sourceContentUnitIds ?? []).some((id) => String(id) === unitId);
+    if (citesUnit) {
+      return {
+        step: 'already_covered',
+        sceneId: scene.id,
+        reason: `fact «${factText}» is already covered across canvas+narration on scene ${scene.id}`,
+      };
+    }
+    // Step 2: said on a fitting scene in the same book part citing a sibling unit -> re-link source.
+    return {
+      step: 'relink_source',
+      targetSceneId: scene.id,
+      unitId,
+    };
+  }
+
+  // Find a fitting scene citing this unit (or explicit target).
+  const targetScene =
+    (fittingSceneId ? samePartScenes.find((s) => s.id === fittingSceneId) : undefined) ??
+    samePartScenes.find(
+      (s) =>
+        factSlidesOfScenes([s])[0]?.teaches === true &&
+        (s.sourceContentUnitIds ?? []).some((id) => String(id) === unitId),
+    );
+
+  if (targetScene) {
+    // Step 4: visual required or quiz-cited fact -> full scene regeneration.
+    if (visualRequired || quizCitedFact) {
+      return {
+        step: 'regenerate_full',
+        targetSceneId: targetScene.id,
+        reason: visualRequired ? 'VISUAL_REQUIRED' : 'QUIZ_CITED_FACT',
+      };
+    }
+    // Step 3: source is right and fact is missing in speech only -> mode=narration regeneration.
+    return {
+      step: 'regenerate_narration',
+      targetSceneId: targetScene.id,
+    };
+  }
+
+  // Step 5: insert only when no fitting scene exists AND lesson is below 20 scenes.
+  const budget = canInsertSceneWithinBudget(totalSceneCount, true);
+  if (budget.allowed) {
+    return { step: 'insert_slide', unitId };
+  }
+  return {
+    step: 'record_for_admin',
+    code: LESSON_OVER_BUDGET,
+    reason: budget.message,
+  };
+}
+
 export function createPackageReviewFixLoop(deps: FixLoopDeps = {}): FixLoop {
   const regenerate = deps.regenerate ?? regenerateSlideScene;
   const restore = deps.restore ?? restoreSlideScene;
@@ -490,6 +616,8 @@ export function createPackageReviewFixLoop(deps: FixLoopDeps = {}): FixLoop {
       learnerKey: PACKAGE_REVIEWER_ACTOR,
     };
     const scenesById = new Map(context.scenes.map((scene) => [scene.id, scene]));
+    const initialVersion = await readVersion(pool, review.versionId);
+    const isLessonBudget = isLessonBudgetModel(initialVersion?.teachingModel);
     /** g5.v12: the slides this run inserted (their fix entry names it). */
     const insertedIds = new Set<string>();
 
@@ -552,6 +680,42 @@ export function createPackageReviewFixLoop(deps: FixLoopDeps = {}): FixLoop {
       let insertedCount = 0;
       for (const { unitId, groupIndex, findings: group } of groups.values()) {
         const findingIds = group.map((finding) => finding.id);
+        // W6 (g5.v13): check S8 repair ladder before inserting — re-check both channels
+        // with W1 normalisation, and never insert past 20 scenes (record for admin instead).
+        if (isLessonBudget) {
+          const unitText = context.units.find((u) => String(u.id) === unitId)?.text;
+          const allScenes = [...scenesById.values()];
+          const firstFact = group[0]?.factOf?.fact ?? group[0]?.bookEvidence.quote ?? '';
+          const step = chooseS8RepairAction({
+            unitId,
+            factText: firstFact,
+            unitText,
+            samePartScenes: allScenes,
+            totalSceneCount: scenesById.size,
+          });
+          if (step.step === 'already_covered') {
+            for (const finding of group) finding.status = 'fixed';
+            fixes.push({
+              sceneId: step.sceneId,
+              findingIds,
+              outcome: 'fixed',
+              code: 'ALREADY_COVERED',
+            });
+            await context.recordProgress(findings, fixes);
+            continue;
+          }
+          if (step.step === 'record_for_admin') {
+            for (const finding of group) finding.teacherReason = LESSON_OVER_BUDGET;
+            fixes.push({
+              sceneId: '',
+              findingIds,
+              outcome: 'stopped',
+              code: LESSON_OVER_BUDGET,
+            });
+            await context.recordProgress(findings, fixes);
+            continue;
+          }
+        }
         if (insertedCount >= FACT_INSERTS_MAX_PER_RUN) {
           // Review M8: a press inserts the next few; nothing is paid for them now.
           for (const finding of group) finding.teacherReason = 'NOT_ATTEMPTED';
@@ -862,11 +1026,17 @@ export function createPackageReviewFixLoop(deps: FixLoopDeps = {}): FixLoop {
       // longer its result — an evicted run already restored it (or retried it).
       let replayedAway = false;
       const reviewEvidence = reviewEvidenceOf(sceneFindings);
+      const s8NarrationOnly =
+        isLessonBudget &&
+        sceneFindings.length > 0 &&
+        sceneFindings.every((f) => f.check === BOOK_FACT_CHECK) &&
+        !needsFigures;
       const regenerateWith = (idempotencyKey: string, avoid: readonly ReviewerFinding[] = []) =>
         regenerate(
           grant,
           slide.id,
           {
+            ...(s8NarrationOnly ? { mode: 'narration' as const } : {}),
             instruction: fixInstruction(sceneFindings, avoid),
             ...(reviewEvidence.length > 0 ? { reviewEvidence } : {}),
             reason: `مراجعة الذكاء الاصطناعي ${review.id}: ${[...new Set(sceneFindings.map((f) => f.check))].join(', ')}`,
