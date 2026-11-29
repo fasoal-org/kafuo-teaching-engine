@@ -366,7 +366,7 @@ export function bookPartsRequirement(
     const reserved = Math.max(0, options.reservedAttemptQuizzes ?? 0);
     const maxOther = Math.max(1, maxScenes - reserved);
     budgetLines.push(
-      `LESSON SCENE BUDGET (g5.v13): plan at most ${maxScenes} scenes total including the ${reserved} attempt quiz${reserved === 1 ? '' : 'zes'} that will be injected after planning (this lesson reserves ${reserved} attempt quiz${reserved === 1 ? '' : 'zes'}; plan at most ${maxOther} other scenes; aim for 10–15 total).`,
+      `LESSON SCENE BUDGET (g5.v13): plan at most ${maxScenes} scenes total including the ${reserved} attempt quiz${reserved === 1 ? '' : 'zes'} that will be injected after planning (this lesson reserves ${reserved} attempt quiz${reserved === 1 ? '' : 'zes'}; plan at most ${maxOther} other scenes; aim for 10–15 total). This lesson budget replaces any general duration or scenes-per-minute guidance.`,
     );
   }
   return [

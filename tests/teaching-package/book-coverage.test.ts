@@ -375,6 +375,10 @@ describe('W4: g5.v13 same-part concept consolidation and check-slide rules', () 
     });
     expect(v13Text).toContain('6810 (7 paragraphs, one concept group may cover several)');
     expect(v13Text).toContain('at most 20 scenes total including the 4 attempt quizzes');
+    expect(v13Text).toContain(
+      'This lesson budget replaces any general duration or scenes-per-minute guidance.',
+    );
+    expect(v12Text).not.toContain('This lesson budget replaces any general duration');
 
     // No missing_try_it on v13 when check has a worked_example solution slide
     const checkBook = {
