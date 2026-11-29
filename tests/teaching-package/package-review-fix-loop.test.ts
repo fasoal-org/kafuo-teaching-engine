@@ -1484,4 +1484,219 @@ describe('W6: g5.v13 S8 repair ladder', () => {
       }),
     ).toMatchObject({ step: 'record_for_admin', code: LESSON_OVER_BUDGET });
   });
+
+  it('F1: relink_source runs contentUnitChange add on target scene, re-checks, and never calls insertSlide', async () => {
+    const unitText = 'تُقدّر كمية غاز الأوزون الطبيعية بنحو 300 دوبسون (DU) في الغلاف الجوي.';
+    const s1 = {
+      id: 's1',
+      order: 1,
+      type: 'slide',
+      title: 'الأوزون',
+      sourceContentUnitIds: ['u2'],
+      content: { type: 'slide', contentRole: 'explanation', elements: [] },
+      actions: [{ type: 'speech', text: 'تبلغ الكمية الطبيعية ثلاثمئة وحدة دوبسون.' }],
+    } as unknown as AppScene;
+    let relinkedScene: AppScene = s1;
+    const insertSlide = vi.fn();
+    const regenerate = vi.fn(async (_grant, _sceneId, req: { contentUnitChange?: { op: string; unitId: string } }) => {
+      if (req.contentUnitChange?.op === 'add') {
+        relinkedScene = { ...s1, sourceContentUnitIds: ['u2', req.contentUnitChange.unitId] } as AppScene;
+      }
+      return { status: 200, body: { regenerationId: 'reg-relink' } };
+    });
+    const loop = createPackageReviewFixLoop({
+      regenerate: regenerate as never,
+      insertSlide: insertSlide as never,
+      regenerateAudio: vi.fn(async () => ({ ok: true })) as never,
+      readVersion: (async () => ({
+        id: 'tpv-1',
+        tenantId: 't-1',
+        status: 'draft',
+        currentStageId: 'stage-1',
+        teachingModel: { key: 'g5', version: 'g5.v13' },
+      })) as never,
+      readScene: async () => ({ rev: 2, scene: relinkedScene }),
+    });
+    const orphanFinding = {
+      ...finding('f-s8', 'missing-target', 'S8'),
+      bookEvidence: { unitId: 'u1', quote: '300 دوبسون (DU)' },
+      factOf: { unitId: 'u1', groupIndex: 0, kind: 'number', fact: '300 دوبسون (DU)' },
+    };
+    const result = await loop({
+      pool: {} as never,
+      review: REVIEW,
+      units: [{ id: 'u1', title: null, role: null, text: unitText }],
+      slides: reviewSlidesOf([s1]),
+      scenes: [s1],
+      findings: [orphanFinding],
+      heartbeat: async () => true,
+      callReviewer: vi.fn(async () => ({ findings: [], call: {} })) as never,
+      recordProgress: vi.fn(async () => {}),
+      now: () => 1,
+    });
+    expect(insertSlide).not.toHaveBeenCalled();
+    expect(regenerate).toHaveBeenCalledTimes(1);
+    expect(regenerate.mock.calls[0]![2]).toMatchObject({
+      contentUnitChange: { op: 'add', unitId: 'u1' },
+    });
+    expect(result.findings[0]?.status).toBe('fixed');
+    expect(result.fixes.some((fx) => fx.code === 'RELINKED_SOURCE' && fx.outcome === 'fixed')).toBe(
+      true,
+    );
+  });
+
+  it('F1: regenerate_narration routes to target scene with mode=narration and never calls insertSlide', async () => {
+    const unitText = 'تُقدّر كمية غاز الأوزون الطبيعية بنحو 300 دوبسون (DU) في الغلاف الجوي.';
+    const s1 = {
+      id: 's1',
+      order: 1,
+      type: 'slide',
+      title: 'الأوزون',
+      sourceContentUnitIds: ['u1'],
+      content: { type: 'slide', contentRole: 'explanation', elements: [] },
+      actions: [{ type: 'speech', text: 'طبقة الأوزون تحمي الأرض.' }],
+    } as unknown as AppScene;
+    const insertSlide = vi.fn();
+    const regenerate = vi.fn(async () => ({
+      status: 200,
+      body: { regenerationId: 'reg-nar', scene: s1 },
+    }));
+    const loop = createPackageReviewFixLoop({
+      regenerate: regenerate as never,
+      insertSlide: insertSlide as never,
+      regenerateAudio: vi.fn(async () => ({ ok: true })) as never,
+      readVersion: (async () => ({
+        id: 'tpv-1',
+        tenantId: 't-1',
+        status: 'draft',
+        currentStageId: 'stage-1',
+        teachingModel: { key: 'g5', version: 'g5.v13' },
+      })) as never,
+      readScene: async () => ({ rev: 1, scene: s1 }),
+    });
+    const orphanFinding = {
+      ...finding('f-s8-nar', 'missing-target', 'S8'),
+      bookEvidence: { unitId: 'u1', quote: '300 دوبسون (DU)' },
+      factOf: { unitId: 'u1', groupIndex: 0, kind: 'number', fact: '300 دوبسون (DU)' },
+    };
+    await loop({
+      pool: {} as never,
+      review: REVIEW,
+      units: [{ id: 'u1', title: null, role: null, text: unitText }],
+      slides: reviewSlidesOf([s1]),
+      scenes: [s1],
+      findings: [orphanFinding],
+      heartbeat: async () => true,
+      callReviewer: vi.fn(async () => ({ findings: [], call: {} })) as never,
+      recordProgress: vi.fn(async () => {}),
+      now: () => 1,
+    });
+    expect(insertSlide).not.toHaveBeenCalled();
+    expect(regenerate).toHaveBeenCalledTimes(1);
+    expect(regenerate.mock.calls[0]![2]).toMatchObject({ mode: 'narration' });
+  });
+
+  it('F1: regenerate_full routes to target scene without mode=narration when VISUAL_REQUIRED, and never calls insertSlide', async () => {
+    const unitText = 'تُقدّر كمية غاز الأوزون الطبيعية بنحو 300 دوبسون (DU) في الغلاف الجوي.';
+    const s1 = {
+      id: 's1',
+      order: 1,
+      type: 'slide',
+      title: 'الأوزون',
+      sourceContentUnitIds: ['u1'],
+      content: { type: 'slide', contentRole: 'explanation', elements: [] },
+      actions: [{ type: 'speech', text: 'طبقة الأوزون تحمي الأرض.' }],
+    } as unknown as AppScene;
+    const insertSlide = vi.fn();
+    const regenerate = vi.fn(async () => ({
+      status: 200,
+      body: { regenerationId: 'reg-full', scene: s1 },
+    }));
+    const loop = createPackageReviewFixLoop({
+      regenerate: regenerate as never,
+      insertSlide: insertSlide as never,
+      regenerateAudio: vi.fn(async () => ({ ok: true })) as never,
+      readVersion: (async () => ({
+        id: 'tpv-1',
+        tenantId: 't-1',
+        status: 'draft',
+        currentStageId: 'stage-1',
+        teachingModel: { key: 'g5', version: 'g5.v13' },
+      })) as never,
+      readScene: async () => ({ rev: 1, scene: s1 }),
+    });
+    const orphanFinding = {
+      ...finding('f-s8-vis', 'missing-target', 'S8'),
+      fixNote: 'VISUAL_REQUIRED: show 300 DU on canvas',
+      bookEvidence: { unitId: 'u1', quote: '300 دوبسون (DU)' },
+      factOf: { unitId: 'u1', groupIndex: 0, kind: 'number', fact: '300 دوبسون (DU)' },
+    };
+    await loop({
+      pool: {} as never,
+      review: REVIEW,
+      units: [{ id: 'u1', title: null, role: null, text: unitText }],
+      slides: reviewSlidesOf([s1]),
+      scenes: [s1],
+      findings: [orphanFinding],
+      heartbeat: async () => true,
+      callReviewer: vi.fn(async () => ({ findings: [], call: {} })) as never,
+      recordProgress: vi.fn(async () => {}),
+      now: () => 1,
+    });
+    expect(insertSlide).not.toHaveBeenCalled();
+    expect(regenerate).toHaveBeenCalledTimes(1);
+    expect(regenerate.mock.calls[0]![2]).not.toHaveProperty('mode');
+  });
+
+  it('F1: v12 keeps the original S8 insert path unchanged', async () => {
+    const unitText = 'تُقدّر كمية غاز الأوزون الطبيعية بنحو 300 دوبسون (DU) في الغلاف الجوي.';
+    const s1 = {
+      id: 's1',
+      order: 1,
+      type: 'slide',
+      title: 'الأوزون',
+      sourceContentUnitIds: ['u1'],
+      content: { type: 'slide', contentRole: 'explanation', elements: [] },
+      actions: [{ type: 'speech', text: 'طبقة الأوزون تحمي الأرض.' }],
+    } as unknown as AppScene;
+    const insertSlide = vi.fn(async () => ({
+      ok: false as const,
+      code: 'REFUSED',
+      message: 'test stop',
+    }));
+    const regenerate = vi.fn();
+    const loop = createPackageReviewFixLoop({
+      regenerate: regenerate as never,
+      insertSlide: insertSlide as never,
+      regenerateAudio: vi.fn(async () => ({ ok: true })) as never,
+      readVersion: (async () => ({
+        id: 'tpv-1',
+        tenantId: 't-1',
+        status: 'draft',
+        currentStageId: 'stage-1',
+        teachingModel: { key: 'g5', version: 'g5.v12' },
+      })) as never,
+      readScene: async () => ({ rev: 1, scene: s1 }),
+    });
+    const orphanFinding = {
+      ...finding('f-s8-v12', 'missing-target', 'S8'),
+      bookEvidence: { unitId: 'u1', quote: '300 دوبسون (DU)' },
+      factOf: { unitId: 'u1', groupIndex: 0, kind: 'number', fact: '300 دوبسون (DU)' },
+    };
+    await loop({
+      pool: {} as never,
+      review: REVIEW,
+      units: [{ id: 'u1', title: null, role: null, text: unitText }],
+      slides: reviewSlidesOf([s1]),
+      scenes: [s1],
+      findings: [orphanFinding],
+      heartbeat: async () => true,
+      callReviewer: vi.fn(async () => ({ findings: [], call: {} })) as never,
+      recordProgress: vi.fn(async () => {}),
+      now: () => 1,
+    });
+    // On v12, orphan S8 goes directly to insertSlide (old behaviour untouched)
+    expect(insertSlide).toHaveBeenCalledTimes(1);
+    expect(regenerate).not.toHaveBeenCalled();
+  });
 });

@@ -618,6 +618,9 @@ export function createPackageReviewFixLoop(deps: FixLoopDeps = {}): FixLoop {
     const scenesById = new Map(context.scenes.map((scene) => [scene.id, scene]));
     const initialVersion = await readVersion(pool, review.versionId);
     const isLessonBudget = isLessonBudgetModel(initialVersion?.teachingModel);
+    /** W6 (g5.v13): scenes explicitly routed by the S8 repair ladder to narration vs full regen. */
+    const s8NarrationTargets = new Set<string>();
+    const s8FullTargets = new Set<string>();
     /** g5.v12: the slides this run inserted (their fix entry names it). */
     const insertedIds = new Set<string>();
 
@@ -680,18 +683,31 @@ export function createPackageReviewFixLoop(deps: FixLoopDeps = {}): FixLoop {
       let insertedCount = 0;
       for (const { unitId, groupIndex, findings: group } of groups.values()) {
         const findingIds = group.map((finding) => finding.id);
-        // W6 (g5.v13): check S8 repair ladder before inserting — re-check both channels
-        // with W1 normalisation, and never insert past 20 scenes (record for admin instead).
+        // W6 (g5.v13): check S8 repair ladder before inserting — only `insert_slide` may
+        // reach the insert path below. Every non-insert step runs its own guarded path,
+        // records a fix entry, and re-checks the changed scene.
         if (isLessonBudget) {
           const unitText = context.units.find((u) => String(u.id) === unitId)?.text;
           const allScenes = [...scenesById.values()];
           const firstFact = group[0]?.factOf?.fact ?? group[0]?.bookEvidence.quote ?? '';
+          const visualRequired = group.some(
+            (f) =>
+              namedBookImages(f.bookEvidence?.quote).length > 0 ||
+              /VISUAL_REQUIRED/i.test(`${f.fixNote ?? ''} ${f.summary ?? ''}`),
+          );
+          const quizCitedFact = group.some((f) =>
+            /QUIZ_UNIT_NOT_TESTED|NARRATION_ONLY_QUIZ_FACT/i.test(
+              `${f.fixNote ?? ''} ${f.summary ?? ''}`,
+            ),
+          );
           const step = chooseS8RepairAction({
             unitId,
             factText: firstFact,
             unitText,
             samePartScenes: allScenes,
             totalSceneCount: scenesById.size,
+            visualRequired,
+            quizCitedFact,
           });
           if (step.step === 'already_covered') {
             for (const finding of group) finding.status = 'fixed';
@@ -701,6 +717,93 @@ export function createPackageReviewFixLoop(deps: FixLoopDeps = {}): FixLoop {
               outcome: 'fixed',
               code: 'ALREADY_COVERED',
             });
+            await context.recordProgress(findings, fixes);
+            continue;
+          }
+          if (step.step === 'relink_source') {
+            const relinkAttempt = await settle(
+              regenerate(
+                grant,
+                step.targetSceneId,
+                {
+                  instruction: fixInstruction(group),
+                  contentUnitChange: { op: 'add', unitId: step.unitId },
+                  reason: `مراجعة الذكاء الاصطناعي ${review.id}: S8 relink unit ${step.unitId}`,
+                  idempotencyKey: `${fixIdempotencyKey(review.id, step.targetSceneId)}:relink:${step.unitId}`,
+                },
+                {
+                  pool,
+                  actor: { actorRef: PACKAGE_REVIEWER_ACTOR, sessionRef: null },
+                  ...(context.signal ? { signal: context.signal } : {}),
+                  leaseSeconds: reviewerRegenerationLeaseSeconds(),
+                  voice: async (candidate) => candidate,
+                  originPath: 'auto_fix',
+                  existingFindings: findings,
+                  existingReviewId: review.id,
+                },
+              ),
+            );
+            const relinkOk =
+              relinkAttempt.ok && relinkAttempt.value.status === 200;
+            const liveAfter = relinkOk
+              ? await readScene(pool, review.stageId, step.targetSceneId)
+              : null;
+            const changedScene = liveAfter?.scene ?? scenesById.get(step.targetSceneId);
+            if (liveAfter?.scene) scenesById.set(step.targetSceneId, liveAfter.scene);
+            // Re-run the S8 server check on the changed scene.
+            const recheckFacts = unitText ? extractBookFacts(unitText) : [];
+            const matchedFact =
+              recheckFacts.find(
+                (f) =>
+                  f.text === firstFact ||
+                  factNamedIn({ text: firstFact, aliases: [] }, f.text) ||
+                  factNamedIn({ text: f.text, aliases: f.aliases }, firstFact),
+              ) ?? null;
+            const writtenAfter = changedScene ? factSlidesOfScenes([changedScene])[0] : undefined;
+            const coveredAfter =
+              relinkOk &&
+              writtenAfter?.teaches === true &&
+              (changedScene?.sourceContentUnitIds ?? []).some((id) => String(id) === step.unitId) &&
+              ((matchedFact !== null && factIsTaught(matchedFact, [writtenAfter.text])) ||
+                factNamedIn({ text: firstFact, aliases: [] }, writtenAfter.text));
+            if (coveredAfter) {
+              for (const finding of group) {
+                finding.targetId = step.targetSceneId;
+                finding.status = 'fixed';
+              }
+              fixes.push({
+                sceneId: step.targetSceneId,
+                findingIds,
+                outcome: 'fixed',
+                code: 'RELINKED_SOURCE',
+              });
+            } else {
+              for (const finding of group) {
+                finding.targetId = step.targetSceneId;
+                finding.teacherReason = relinkOk ? 'STILL_WRONG' : 'REFUSED';
+              }
+              fixes.push({
+                sceneId: step.targetSceneId,
+                findingIds,
+                outcome: relinkOk ? 'still_wrong' : 'refused',
+                code: relinkOk ? 'STILL_WRONG' : 'RELINK_FAILED',
+              });
+            }
+            await context.recordProgress(findings, fixes);
+            continue;
+          }
+          if (step.step === 'regenerate_narration' || step.step === 'regenerate_full') {
+            const target = scenesById.get(step.targetSceneId);
+            if (step.step === 'regenerate_narration') {
+              s8NarrationTargets.add(step.targetSceneId);
+            } else {
+              s8FullTargets.add(step.targetSceneId);
+            }
+            for (const finding of group) {
+              finding.targetId = step.targetSceneId;
+              finding.targetTitle = target?.title ?? finding.targetTitle;
+              finding.targetOrder = target?.order ?? finding.targetOrder;
+            }
             await context.recordProgress(findings, fixes);
             continue;
           }
@@ -1028,9 +1131,11 @@ export function createPackageReviewFixLoop(deps: FixLoopDeps = {}): FixLoop {
       const reviewEvidence = reviewEvidenceOf(sceneFindings);
       const s8NarrationOnly =
         isLessonBudget &&
-        sceneFindings.length > 0 &&
-        sceneFindings.every((f) => f.check === BOOK_FACT_CHECK) &&
-        !needsFigures;
+        !s8FullTargets.has(slide.id) &&
+        (s8NarrationTargets.has(slide.id) ||
+          (sceneFindings.length > 0 &&
+            sceneFindings.every((f) => f.check === BOOK_FACT_CHECK) &&
+            !needsFigures));
       const regenerateWith = (idempotencyKey: string, avoid: readonly ReviewerFinding[] = []) =>
         regenerate(
           grant,
