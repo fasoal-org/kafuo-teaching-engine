@@ -31,7 +31,7 @@ export function buildCourseContext(
   if (ctx.pageIndex === 1) {
     lines.push(
       options.bookPartOpener
-        ? "Position: This is the FIRST page, the lesson's short opening: at most three short sentences, no course introduction."
+        ? "Position: This is the FIRST page, the lesson's light intro: about 4–6 sentences (roughly 20–35 seconds), no course introduction."
         : 'Position: This is the FIRST page. Open with a greeting and course introduction.',
     );
   } else if (ctx.pageIndex === ctx.totalPages) {

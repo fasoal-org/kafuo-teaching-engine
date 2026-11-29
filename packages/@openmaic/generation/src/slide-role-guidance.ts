@@ -194,11 +194,12 @@ export function buildSlideRoleContext(
 }
 
 /**
- * g5.v12 (Wave 2, W2.5): the opening slide of a book-part lesson, aligned with the
- * backend's g5.v12 opener (`G5_V12_OPENER_INSTRUCTIONS`, MI-6): one short intro slide
- * with the lesson title, one sentence on what the lesson teaches today and, only when a
- * unit states it, a one-line recall. No hook (the book's «لماذا؟» is taught after the
- * first idea), no objectives list, no invented big idea, no new content.
+ * g5.v12 (Wave 2, W2.5; updated by Natural narration W4b, D-5a): the opening slide of
+ * a book-part lesson, aligned with the backend's g5.v12 opener
+ * (`G5_V12_OPENER_INSTRUCTIONS`): one short intro slide with the lesson title, one
+ * sentence on what the lesson teaches today, one short line naming 2–3 ideas of the
+ * lesson in book order, and, only when a unit states it, a one-line recall. No
+ * objectives list, no vocabulary list, no invented story or big idea, no new content.
  */
 export const BOOK_PART_ORIENTATION_GUIDANCE = [
   '**Purpose of this slide.** Open the lesson the way a teacher does, on one short intro slide that says what the lesson teaches today; the explanation starts on the next slide.',
@@ -206,14 +207,15 @@ export const BOOK_PART_ORIENTATION_GUIDANCE = [
     '**It must contain:**',
     '- the lesson title',
     "- one sentence saying what the lesson teaches today: the book's own main-idea sentence («الفكرة الرئيسة») exactly as the book prints it when this slide is given it; otherwise one sentence naming the new ideas or rules the lesson teaches, never a list of objectives",
+    '- one short line under the main sentence naming 2–3 ideas of the lesson in book order',
     '- only when this slide is given the one earlier idea the lesson needs, a one-line recall of it',
     '- one simple visual',
   ].join('\n'),
   "**Every word from the given content.** Take every word, example and value from this slide's key points and source content: never invent a recall, an example or a value they do not give.",
   [
     '**Must NOT appear:**',
-    "- an opening story, or the book's hook question (the lesson answers it later)",
-    '- a list of objectives, vocabulary or a lesson journey',
+    '- an invented opening story, example or value',
+    '- a list of objectives or vocabulary (only the one short line naming the 2–3 ideas is allowed)',
     "- a 'big idea' the book does not print",
     "- teaching of the lesson's new content",
   ].join('\n'),
@@ -221,10 +223,10 @@ export const BOOK_PART_ORIENTATION_GUIDANCE = [
   'Arrangement is yours to design: choose the hierarchy, grouping and visual structure that serve this purpose best — no fixed arrangement is expected.',
 ].join('\n\n');
 
-/** g5.v12 (W2.5): the opening's narration, as the backend's g5.v12 opener states it. */
+/** g5.v12 (W4b, D-5a): the light lesson intro narration, aligned with the backend opener. */
 const BOOK_PART_NARRATION_RULES: Readonly<Record<string, string>> = {
   orientation:
-    "At most three short sentences: the lesson's title, what it teaches today and, only when the slide shows it, the one earlier idea it needs. Never tell an opening story or ask the book's hook question, never list objectives, vocabulary or a lesson journey, never invent a 'big idea' the book does not print, and never teach the lesson's new content.",
+    "About 4–6 sentences (roughly 20–35 seconds): the greeting (already required on page 1), the lesson name, one reason to listen from the given content (the book's own hook question or situation, posed and not answered, or one everyday use the content prints), what we will learn in one spoken sentence naming 2–3 ideas of the lesson in book order (never a list of objectives, never read mechanically from the screen), a one-line link to the earlier idea only when the slide is given it, and a natural handoff to the first idea. Still forbidden: teaching new content, invented stories, values or examples, and any list of objectives or vocabulary.",
 };
 
 const EXPLANATION_VISUAL_GROUNDING =

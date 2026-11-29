@@ -20,7 +20,9 @@ const OBJECTIVES = 'concise learning objectives';
 const BIG_IDEA = "the lesson's big idea";
 const HOOK = 'a hook or framing question';
 const TODAY = 'one sentence saying what the lesson teaches today';
-const NARRATION = "At most three short sentences: the lesson's title, what it teaches today";
+const IDEAS_LINE = 'one short line under the main sentence naming 2–3 ideas of the lesson in book order';
+const NARRATION =
+  'About 4–6 sentences (roughly 20–35 seconds): the greeting (already required on page 1), the lesson name, one reason to listen from the given content';
 
 const opener = (visualPlan: { mode: string } = { mode: 'omitted' }): SceneOutline =>
   ({
@@ -59,26 +61,34 @@ describe('g5.v12 opener guidance (W2.5, aligned with the backend opener)', () =>
     }
     expect(v12).toContain(BOOK_PART_ORIENTATION_GUIDANCE);
     expect(v12).toContain(TODAY);
+    expect(v12).toContain(IDEAS_LINE);
     expect(v12).toContain('«الفكرة الرئيسة»');
     expect(v12).toContain('a one-line recall of it');
-    expect(v12).toContain("the book's hook question (the lesson answers it later)");
     expect(v12).toContain("a 'big idea' the book does not print");
-    expect(BOOK_PART_ORIENTATION_GUIDANCE).not.toMatch(/\bhook\b(?! question)/);
-    // Another role is unchanged by the flag.
-    const explain = { contentRole: 'explanation' } as never;
-    expect(buildSlideRoleContext(explain, { bookPartOpener: true })).toEqual(
-      buildSlideRoleContext(explain),
-    );
+    expect(v12).not.toContain('a lesson journey');
+    // Non-first part opener (explanation), try-it (check_understanding), and summary are unchanged.
+    for (const role of ['explanation', 'check_understanding', 'summary'] as const) {
+      const other = { contentRole: role } as never;
+      expect(buildSlideRoleContext(other, { bookPartOpener: true })).toEqual(
+        buildSlideRoleContext(other),
+      );
+      expect(buildSlideNarrationRoleContext(other, { bookPartOpener: true })).toEqual(
+        buildSlideNarrationRoleContext(other),
+      );
+    }
   });
 
-  it('the narration is at most three short sentences and never opens with the hook', () => {
+  it('the narration renders the W4b light lesson intro shape (D-5a)', () => {
     const plain = buildSlideNarrationRoleContext(OPENER).roleGuidance;
     const v12 = buildSlideNarrationRoleContext(OPENER, { bookPartOpener: true }).roleGuidance;
     expect(plain).toContain('Open with the hook');
     expect(v12).not.toContain('Open with the hook');
     expect(v12).not.toContain('direction and curiosity');
     expect(v12).toContain(NARRATION);
-    expect(v12).toContain("Never tell an opening story or ask the book's hook question");
+    expect(v12).toContain('posed and not answered');
+    expect(v12).toContain('naming 2–3 ideas of the lesson in book order');
+    expect(v12).toContain('natural handoff to the first idea');
+    expect(v12).toContain('Still forbidden: teaching new content');
   });
 
   it('reaches the slide-content and slide-actions prompts; absent, they are byte-identical', async () => {
@@ -124,13 +134,13 @@ describe('g5.v12 opener guidance (W2.5, aligned with the backend opener)', () =>
     const v12Text = v12.prompts.join('\n');
     const intro = 'Position: This is the FIRST page. Open with a greeting and course introduction.';
     const rule =
-      'On this lesson the first page is its short opening slide instead: at most three short sentences and no course introduction.';
+      'On this lesson the first page is its light lesson intro instead: about 4–6 sentences (roughly 20–35 seconds), naming the lesson, one reason to listen from the given content, what we will learn in one spoken sentence, and a natural handoff — no course introduction and no new teaching.';
     expect(plainText).toContain(intro);
     expect(plainText).not.toContain(rule);
     expect(v12Text).not.toContain(intro);
     expect(v12Text).toContain(rule);
     expect(v12Text).toContain(
-      "Position: This is the FIRST page, the lesson's short opening: at most three short sentences, no course introduction.",
+      "Position: This is the FIRST page, the lesson's light intro: about 4–6 sentences (roughly 20–35 seconds), no course introduction.",
     );
   });
 
