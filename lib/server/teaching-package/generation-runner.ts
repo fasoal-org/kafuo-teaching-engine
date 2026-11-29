@@ -172,6 +172,7 @@ import {
   evaluateLessonNarrationBudget,
   evaluatePlanBudget,
   LESSON_OVER_BUDGET,
+  reservedAttemptQuizCount,
   runLessonBudgetNarrationTrimPass,
 } from '@/lib/server/teaching-package/lesson-budget';
 import { insertAttemptQuizzes } from '@/lib/server/teaching-package/attempt-quizzes';
@@ -1040,8 +1041,7 @@ async function runKafuoAttempt(
   const isLessonBudget = isLessonBudgetModel(kafuo.teachingModel);
   const reservedAttemptQuizzes =
     isLessonBudget && coverageBook
-      ? coverageBook.units.filter((unit) => unit.element === 'try_it').length +
-        (selectExercises(coverageBook, coverageBook.unitFacts)?.slides.length ?? 0)
+      ? reservedAttemptQuizCount(coverageBook, bookFacts, guideUnitTexts ?? undefined)
       : 0;
   const lessonParts = bookPartMap
     ? bookPartsRequirement(

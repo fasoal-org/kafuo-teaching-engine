@@ -18,7 +18,7 @@ import {
   WORDS_PER_MINUTE_ESTIMATE,
   type MeterSceneInput,
 } from '@/lib/server/speech/narration-style-meter';
-import { selectExercises } from '@/lib/server/teaching-package/exercise-selection';
+import { planAttemptQuizCount } from '@/lib/server/teaching-package/attempt-quizzes';
 import type {
   BookUnitFacts,
   CoverageBookStructure,
@@ -64,17 +64,23 @@ export interface PlanBudgetEvaluation {
 }
 
 /**
- * Compute how many attempt quizzes the engine will inject after planning:
- * one per try_it check plus one per selected exercise slide.
+ * F5 (g5.v13): compute how many attempt quizzes `insertAttemptQuizzes` will inject for
+ * this book on v13 (including W4 grouping of two small same-part checks and exercise
+ * slide splits), delegated to the single shared helper `planAttemptQuizCount`.
  */
 export function reservedAttemptQuizCount(
   book: CoverageBookStructure | undefined,
   unitFacts?: Record<string, BookUnitFacts>,
+  unitTexts?: ReadonlyMap<string, string>,
 ): number {
   if (!book) return 0;
-  const tryItCount = book.units.filter((unit) => unit.element === 'try_it').length;
-  const exerciseSlides = selectExercises(book, unitFacts ?? book.unitFacts)?.slides.length ?? 0;
-  return tryItCount + exerciseSlides;
+  return planAttemptQuizCount(book, {
+    facts: unitFacts ?? book.unitFacts,
+    ...(unitTexts ? { unitTexts } : {}),
+    lessonBudget: true,
+    bookTextOnly: true,
+    inlineQuestions: true,
+  });
 }
 
 /**
