@@ -2056,12 +2056,11 @@ async function runKafuoAttempt(
                   ]),
                 );
                 const trimResult = await runLessonBudgetNarrationTrimPass({
-                  scenes: scenes as never,
+                  scenes,
                   outlines,
                   factUnits: lessonFactUnits(),
                   unitRolesByUnitId,
-                  regenerateNarration: async (scene, outline, fixNote) =>
-                    (await regenerateNarration(scene as never, outline, fixNote)) as never,
+                  regenerateNarration,
                 });
                 if (trimResult.ran) {
                   log.info(

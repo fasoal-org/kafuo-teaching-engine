@@ -11,6 +11,8 @@ import {
   diagnosisContextFromCheckpoint,
   GenerationCorrectionRequiredError,
 } from '@/lib/server/teaching-package/outline-correction';
+import { extractBookFacts } from '@/lib/server/teaching-package/book-fact-coverage';
+import { runLessonBudgetNarrationTrimPass } from '@/lib/server/teaching-package/lesson-budget';
 
 const mocks = vi.hoisted(() => ({
   resolveModel: vi.fn(),
@@ -120,6 +122,7 @@ describe('g5.v13 narrationPoints real outline-generation and correction path', (
         type: sceneOutline.type,
         title: sceneOutline.title,
         order: sceneOutline.order,
+        outlineId: sceneOutline.id,
         content: {
           type: 'slide',
           canvas: {
@@ -256,5 +259,121 @@ describe('g5.v13 narrationPoints real outline-generation and correction path', (
     );
     expect(resumed.id).toBe('stage-test-1');
     expect(resumedOutlines[0]?.narrationPoints).toEqual([NARRATION_POINT]);
+  });
+
+  it('Part A: real postNarrationTrim path passes a function aiCall through generateRegisterCompliantActions, accepts valid trim, and keeps original when fact lost or register fails', async () => {
+    const unitText = 'الكمية الطبيعية لغاز الأوزون هي 300 دوبسون (DU).';
+    const factUnits = [
+      {
+        unit: { contentUnitId: 'u-ozone', element: 'key_concept' as const, required: true, partIndex: 0 },
+        facts: extractBookFacts(unitText),
+      },
+    ];
+    const longArabicSpeech =
+      'خلّينا نشوف الحين كيف نقيس غاز الأوزون، الكمية الطبيعية في الجو تبلغ 300 دوبسون (DU) يعني هذا المعدل الطبيعي عشان نعرف التوازن ' +
+      Array.from({ length: 2450 }, (_, i) => `كلمة${i}`).join(' ') +
+      '.';
+    const ozoneOutline: SceneOutline = {
+      id: 'scene_1',
+      type: 'slide',
+      order: 1,
+      title: 'قياس غاز الأوزون',
+      description: 'شرح قياس الأوزون',
+      keyPoints: ['قياس غاز الأوزون في الجو'],
+      narrationPoints: ['الكمية الطبيعية لغاز الأوزون 300 دوبسون (DU)'],
+      sourceContentUnitIds: ['u-ozone'],
+      contentRole: 'explanation',
+      slideType: 'content',
+      visualPlan: { mode: 'omitted', omissionReason: 'Text definition only.' },
+    };
+
+    const runTrimCase = async (trimSpeechText: string) => {
+      mocks.generateSceneActions.mockReset();
+      let trimCalls = 0;
+      mocks.generateSceneActions.mockImplementation(
+        async (_outline: unknown, _content: unknown, _aiCall: unknown, opts?: { correctiveContext?: string }) => {
+          if (opts?.correctiveContext?.includes("Shorten this slide's narration")) {
+            trimCalls += 1;
+            return [{ id: 'act-trim', type: 'speech', text: trimSpeechText }];
+          }
+          return [{ id: 'act-orig', type: 'speech', text: longArabicSpeech }];
+        },
+      );
+      let trimResult: Awaited<ReturnType<typeof runLessonBudgetNarrationTrimPass>> | undefined;
+      const { generateClassroom } = await import('@/lib/server/classroom-generation');
+      const res = await generateClassroom(
+        {
+          requirement: 'اشرح درس الأوزون',
+          language: 'ar',
+          subjectCode: 'chemistry',
+          allowNarrationPoints: true,
+        },
+        {
+          baseUrl: '',
+          persistence: makeSink(),
+          correction: {
+            resumeOutlines: {
+              outlines: [ozoneOutline],
+              languageDirective: 'Teach in Modern Standard Arabic.',
+              courseTitle: 'الأوزون',
+            },
+            finalizeOutlines: (outlines) => outlines,
+          },
+          postNarrationTrim: async ({ scenes, outlines, regenerateNarration }) => {
+            trimResult = await runLessonBudgetNarrationTrimPass({
+              scenes,
+              outlines,
+              factUnits,
+              regenerateNarration,
+            });
+          },
+        },
+      );
+      return { res, trimResult, trimCalls };
+    };
+
+    // 1. Valid Saudi-white-spoken trim preserving 300 دوبسون (DU) -> accepted, aiCall is a function.
+    const accepted = await runTrimCase(
+      'الحين خلّينا نشوف كيف نقيس غاز الأوزون، يعني الكمية الطبيعية في الجو هي 300 دوبسون (DU) عشان نعرف المعدل.',
+    );
+    expect(accepted.trimResult?.ran).toBe(true);
+    expect(accepted.trimResult?.trimmedSceneIds).toHaveLength(1);
+    expect(accepted.trimCalls).toBeGreaterThanOrEqual(1);
+    const trimCall = mocks.generateSceneActions.mock.calls.find((call) =>
+      (call[3] as { correctiveContext?: string } | undefined)?.correctiveContext?.includes(
+        "Shorten this slide's narration",
+      ),
+    );
+    expect(trimCall).toBeDefined();
+    expect(typeof trimCall![2]).toBe('function');
+    expect((accepted.res.scenes[0]?.actions?.[0] as { text?: string })?.text).toContain(
+      '300 دوبسون (DU)',
+    );
+    expect((accepted.res.scenes[0]?.actions?.[0] as { text?: string })?.text?.length).toBeLessThan(
+      300,
+    );
+
+    // 2. Saudi-white-spoken trim dropping 300 دوبسون (DU) -> rejected by trimPreservesPlannedFacts, original kept.
+    const factLost = await runTrimCase(
+      'الحين خلّينا نشوف كيف طبقة الأوزون مهمة جداً عشان تحمي الأرض من الأشعة.',
+    );
+    expect(factLost.trimResult?.ran).toBe(true);
+    expect(factLost.trimResult?.trimmedSceneIds).toEqual([]);
+    expect(factLost.trimResult?.rejectedSceneIds).toHaveLength(1);
+    expect((factLost.res.scenes[0]?.actions?.[0] as { text?: string })?.text).toBe(
+      longArabicSpeech,
+    );
+
+    // 3. Register validator failure (pure MSA in saudi-white-spoken chemistry lesson) ->
+    // generateRegisterCompliantActions rejects it and original narration is kept.
+    const registerFailed = await runTrimCase(
+      'إن الكمية الطبيعية لغاز الأوزون في الغلاف الجوي تبلغ 300 دوبسون (DU)، حيث يقوم هذا الغاز بحماية الكائنات الحية من الأشعة فوق البنفسجية الضارة الصادرة عن الشمس، ولذلك فإن الحفاظ على توازنه أمر بالغ الأهمية للبيئة.',
+    );
+    expect(registerFailed.trimResult?.ran).toBe(true);
+    expect(registerFailed.trimResult?.trimmedSceneIds).toEqual([]);
+    expect(registerFailed.trimResult?.rejectedSceneIds).toHaveLength(1);
+    expect((registerFailed.res.scenes[0]?.actions?.[0] as { text?: string })?.text).toBe(
+      longArabicSpeech,
+    );
   });
 });

@@ -227,15 +227,22 @@ export interface NarrationTrimPassResult {
   rejectedSceneIds: string[];
 }
 
-export interface NarrationTrimSceneLike {
+export interface NarrationTrimActionLike {
+  type?: string;
+  text?: string;
+}
+
+export interface NarrationTrimSceneLike<
+  TAction extends NarrationTrimActionLike = NarrationTrimActionLike,
+> {
   id: string;
   outlineId?: string;
   order?: number;
   type?: string;
   title?: string;
-  content?: { type?: string; contentRole?: string; elements?: unknown; canvas?: unknown };
+  content?: { type?: string; contentRole?: string };
   sourceContentUnitIds?: string[];
-  actions?: Array<{ type?: string; text?: string; [k: string]: unknown }>;
+  actions?: TAction[];
 }
 
 /**
@@ -245,7 +252,10 @@ export interface NarrationTrimSceneLike {
  * keyPoints + narrationPoints fact and shorten the rest. Accepts the trimmed narration
  * ONLY when `trimPreservesPlannedFacts` holds; otherwise keeps the original narration.
  */
-export async function runLessonBudgetNarrationTrimPass<T extends NarrationTrimSceneLike>(input: {
+export async function runLessonBudgetNarrationTrimPass<
+  TAction extends NarrationTrimActionLike = NarrationTrimActionLike,
+  T extends NarrationTrimSceneLike<TAction> = NarrationTrimSceneLike<TAction>,
+>(input: {
   scenes: T[];
   outlines: readonly SceneOutline[];
   factUnits: readonly FactUnit[];
@@ -255,7 +265,7 @@ export async function runLessonBudgetNarrationTrimPass<T extends NarrationTrimSc
     scene: T,
     outline: SceneOutline,
     fixNote: string,
-  ) => Promise<Array<{ type?: string; text?: string; [k: string]: unknown }> | null>;
+  ) => Promise<TAction[] | null>;
 }): Promise<NarrationTrimPassResult> {
   const { scenes, outlines, factUnits, unitRolesByUnitId, regenerateNarration } = input;
   const maxSlideWords = input.maxSlideWords ?? LESSON_BUDGET_MAX_SLIDE_WORDS;

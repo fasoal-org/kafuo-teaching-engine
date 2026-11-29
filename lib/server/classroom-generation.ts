@@ -75,7 +75,7 @@ import {
   generateTTSForClassroom,
 } from '@/lib/server/classroom-media-generation';
 import { buildVideoManifestFromOutlines } from '@/lib/media/video-manifest';
-import type { SpeechAction } from '@/lib/types/action';
+import type { Action, SpeechAction } from '@/lib/types/action';
 import type { SceneOutline, UserRequirements } from '@/lib/types/generation';
 import {
   resolveTextDirection,
@@ -3276,6 +3276,81 @@ export async function generateClassroom(
 
     let refusedScenes = 0;
     let firstRefusal: TeachingModelUnavailableError | undefined;
+
+    // Shared helper used by BOTH the main narration pass and the F4 v13 postNarrationTrim
+    // pass so the two cannot drift apart on register, spokenScript, flowContext, skills,
+    // sourceUnits, sacredText, learnerFirst, bookPartOpener, or imageNotes.
+    type SceneActionsOptionsInput = {
+      sceneCtx: {
+        pageIndex: number;
+        totalPages: number;
+        allTitles: string[];
+        previousSpeeches: string[];
+      };
+      safeOutline: SceneOutline;
+      flowContext: ReturnType<typeof resolveGovernedSceneFlowContext>;
+      resolvedSkills: ReturnType<typeof resolveSceneSkillDirectives>;
+      bookPartOpener: boolean;
+      hasSlideImages: boolean;
+      slideImages: PdfImage[];
+      correctiveParts: Array<string | undefined>;
+      onScientificIssueReports?: (reports: ScientificIssueReportInput[]) => void;
+      onFallback?: (info: SceneActionsFallback) => void;
+    };
+    const buildSceneActionsOptions = (params: SceneActionsOptionsInput) => {
+      const joinedCorrective = params.correctiveParts.filter(Boolean).join('\n\n');
+      return {
+        ctx: params.sceneCtx,
+        agents,
+        languageDirective,
+        ...(registerPolicy ? { spokenLanguagePolicy: registerPolicy.directive } : {}),
+        ...(spokenScript ? { spokenScript } : {}),
+        ...(joinedCorrective ? { correctiveContext: joinedCorrective } : {}),
+        // W1: the ONE resolved Flow position — the generator never sees the
+        // array and never performs the lookup itself.
+        ...(params.flowContext ? { flowContext: params.flowContext } : {}),
+        ...(params.resolvedSkills ? { resolvedSkills: params.resolvedSkills } : {}),
+        ...(input.sourceUnits?.length ? { sourceUnits: input.sourceUnits } : {}),
+        ...(sacredPrompt ? { sacredText: sacredPrompt } : {}),
+        ...(input.learnerFirst ? { learnerFirst: true } : {}),
+        ...(params.bookPartOpener ? { bookPartOpener: true } : {}),
+        ...(params.safeOutline.type === 'slide' && params.hasSlideImages
+          ? {
+              imageNotes: buildNarrationImageNotes(
+                params.safeOutline,
+                params.slideImages,
+                sourceServingMapping,
+              ),
+            }
+          : {}),
+        ...(input.governed
+          ? {
+              scientificIssueReporting: true,
+              ...(params.onScientificIssueReports
+                ? { onScientificIssueReports: params.onScientificIssueReports }
+                : {}),
+              ...(params.onFallback ? { onFallback: params.onFallback } : {}),
+            }
+          : {}),
+      };
+    };
+
+    // Per-scene narration context captured during the main pass so postNarrationTrim
+    // reuses the exact same flowContext, resolvedSkills, images, content, and page context.
+    const sceneNarrationContextByOutlineId = new Map<
+      string,
+      {
+        narrationOutline: SceneOutline;
+        safeOutline: SceneOutline;
+        content: Parameters<typeof generateSceneActions>[1];
+        sceneCtx: SceneActionsOptionsInput['sceneCtx'];
+        flowContext: SceneActionsOptionsInput['flowContext'];
+        resolvedSkills: SceneActionsOptionsInput['resolvedSkills'];
+        bookPartOpener: boolean;
+        hasSlideImages: boolean;
+        slideImages: PdfImage[];
+      }
+    >();
     try {
       for (const [index, outline] of outlines.entries()) {
         loopSceneId = null;
@@ -3499,6 +3574,19 @@ export async function generateClassroom(
         const sceneIssuesBeforeActions = sceneIssues.length;
         // W6: the bank placeholder's narration is model-free and deterministic —
         // a successful Scene, never a fallback and never marked for review.
+        if (options.postNarrationTrim) {
+          sceneNarrationContextByOutlineId.set(safeOutline.id, {
+            narrationOutline,
+            safeOutline,
+            content,
+            sceneCtx,
+            flowContext,
+            resolvedSkills,
+            bookPartOpener,
+            hasSlideImages,
+            slideImages,
+          });
+        }
         const produceActions = async () =>
           !actionsAiCall
             ? bankQuizActions(input.language, input.subjectCode)
@@ -3510,54 +3598,31 @@ export async function generateClassroom(
                     () => {
                       attemptProducedFallback = false;
                       latestSceneScientificReports = [];
-                      return generateSceneActions(narrationOutline, content, actionsAiCall, {
-                        ctx: sceneCtx,
-                        agents,
-                        languageDirective,
-                        ...(registerPolicy
-                          ? { spokenLanguagePolicy: registerPolicy.directive }
-                          : {}),
-                        ...(spokenScript ? { spokenScript } : {}),
-                        ...(guideNarrationNote || correctiveContext
-                          ? {
-                              correctiveContext: [guideNarrationNote, correctiveContext]
-                                .filter(Boolean)
-                                .join('\n\n'),
-                            }
-                          : {}),
-                        // W1: the ONE resolved Flow position — the generator never sees the
-                        // array and never performs the lookup itself.
-                        ...(flowContext ? { flowContext } : {}),
-                        ...(resolvedSkills ? { resolvedSkills } : {}),
-                        ...(input.sourceUnits?.length ? { sourceUnits: input.sourceUnits } : {}),
-                        ...(sacredPrompt ? { sacredText: sacredPrompt } : {}),
-                        ...(input.learnerFirst ? { learnerFirst: true } : {}),
-                        ...(bookPartOpener ? { bookPartOpener: true } : {}),
-                        ...(safeOutline.type === 'slide' && hasSlideImages
-                          ? {
-                              imageNotes: buildNarrationImageNotes(
-                                safeOutline,
-                                slideImages,
-                                sourceServingMapping,
-                              ),
-                            }
-                          : {}),
-                        ...(input.governed
-                          ? {
-                              scientificIssueReporting: true,
-                              onScientificIssueReports: (reports: ScientificIssueReportInput[]) => {
-                                latestSceneScientificReports = reports;
-                              },
-                              onFallback: (info: SceneActionsFallback) => {
-                                attemptProducedFallback = true;
-                                latestSceneScientificReports = [];
-                                log.warn(
-                                  `Scene "${safeOutline.title}" actions fell back (${info.code}) on a governed run`,
-                                );
-                              },
-                            }
-                          : {}),
-                      });
+                      return generateSceneActions(
+                        narrationOutline,
+                        content,
+                        actionsAiCall,
+                        buildSceneActionsOptions({
+                          sceneCtx,
+                          safeOutline,
+                          flowContext,
+                          resolvedSkills,
+                          bookPartOpener,
+                          hasSlideImages,
+                          slideImages,
+                          correctiveParts: [guideNarrationNote, correctiveContext],
+                          onScientificIssueReports: (reports) => {
+                            latestSceneScientificReports = reports;
+                          },
+                          onFallback: (info) => {
+                            attemptProducedFallback = true;
+                            latestSceneScientificReports = [];
+                            log.warn(
+                              `Scene "${safeOutline.title}" actions fell back (${info.code}) on a governed run`,
+                            );
+                          },
+                        }),
+                      );
                     },
                     {
                       label: `scene ${index + 1}/${outlines.length} actions`,
@@ -3990,33 +4055,88 @@ export async function generateClassroom(
         outlines,
         regenerateNarration: async (scene, outline, fixNote) => {
           if (scene.type !== 'slide' || scene.content?.type !== 'slide') return null;
+          const actionsAiCall = await getSceneActionsAiCall();
+          const saved = sceneNarrationContextByOutlineId.get(outline.id);
           const idx = outlines.findIndex((o) => o.id === outline.id);
-          const trimmed = await generateSceneActions(
-            outline,
-            scene.content.canvas,
-            {
-              currentPageIndex: idx >= 0 ? idx : 0,
-              totalPages: outlines.length,
-              allTitles: outlines.map((o) => o.title),
-            },
-            agents,
-            getSceneActionsAiCall(),
-            undefined,
-            languageDirective,
-            {
-              sourceUnits: input.sourceUnits,
-              flowContext: input.teachingFlow
-                ? {
-                    teachingModelKey: input.teachingModelKey,
-                    teachingModelVersion: input.teachingModelVersion,
-                    flow: input.teachingFlow,
+          const sceneCtx = saved?.sceneCtx ?? {
+            pageIndex: (idx >= 0 ? idx : 0) + 1,
+            totalPages: outlines.length,
+            allTitles: outlines.map((o) => o.title),
+            previousSpeeches: [],
+          };
+          const safeOutline = saved?.safeOutline ?? outline;
+          const narrationOutline = saved?.narrationOutline ?? outline;
+          const sceneContent = saved?.content ?? scene.content.canvas;
+          const flowContext =
+            saved?.flowContext ?? resolveGovernedSceneFlowContext(input.governed, safeOutline);
+          const resolvedSkills = saved?.resolvedSkills;
+          const bookPartOpener = saved?.bookPartOpener ?? false;
+          const hasSlideImages = saved?.hasSlideImages ?? false;
+          const slideImages = saved?.slideImages ?? [];
+
+          let validatorFailed = false;
+          let fellBack = false;
+          try {
+            const trimmed = await generateRegisterCompliantActions(
+              async (correctiveContext) => {
+                fellBack = false;
+                return generateSceneActions(
+                  narrationOutline,
+                  sceneContent,
+                  actionsAiCall,
+                  buildSceneActionsOptions({
+                    sceneCtx,
+                    safeOutline,
+                    flowContext,
+                    resolvedSkills,
+                    bookPartOpener,
+                    hasSlideImages,
+                    slideImages,
+                    correctiveParts: [fixNote, correctiveContext],
+                    onFallback: (info) => {
+                      fellBack = true;
+                      log.warn(
+                        `Scene "${safeOutline.title}" narration trim fell back (${info.code}); keeping original narration`,
+                      );
+                    },
+                  }),
+                );
+              },
+              registerPolicy,
+              { title: safeOutline.title, outlineId: safeOutline.id },
+              { outline: narrationOutline, ctx: sceneCtx },
+              (error) => {
+                validatorFailed = true;
+                log.warn(
+                  `Scene "${safeOutline.title}" narration trim failed register check (${error.code}); keeping original narration`,
+                );
+              },
+              learnerFirstNarrationCheck(
+                input.learnerFirst && safeOutline.type === 'slide',
+                sceneContent,
+                (issues) => {
+                  if (issues.length > 0) {
+                    validatorFailed = true;
+                    log.warn(
+                      `Scene "${safeOutline.title}" narration trim failed learner-first check (${issues.map((i) => i.code).join(', ')}); keeping original narration`,
+                    );
                   }
-                : undefined,
-              correctiveContext: fixNote,
-              useCanvasKeyPoints: true,
-            },
-          );
-          return trimmed && trimmed.length > 0 ? trimmed : null;
+                },
+                safeOutline.contentRole,
+              ),
+              recordSceneActionsIssues,
+            );
+            if (validatorFailed || fellBack || !trimmed || trimmed.length === 0) {
+              return null;
+            }
+            return trimmed;
+          } catch (error) {
+            log.warn(
+              `Scene "${safeOutline.title}" narration trim rejected by validators; keeping original narration:`,
+              error,
+            );
+            return null;
+          }
         },
       });
     }
