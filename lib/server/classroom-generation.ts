@@ -137,6 +137,7 @@ import {
 } from '@/lib/server/speech/register-policy';
 import {
   formatNarrationSignpostingCorrection,
+  isSignpostingRerollIssue,
   validateNarrationSignposting,
   type NarrationSceneContext,
   type NarrationSignpostingIssue,
@@ -304,13 +305,23 @@ export async function generateRegisterCompliantActions<T extends { type: string;
     last = actions;
     const texts = spokenTexts(actions);
     issues = policy ? validateSpeechRegister(texts, policy) : [];
-    structure = policy && signposting ? validateNarrationSignposting(texts, signposting) : [];
+    const allStructure =
+      policy && signposting ? validateNarrationSignposting(texts, signposting) : [];
+    structure = allStructure.filter(isSignpostingRerollIssue);
+    const structureWarnings = allStructure.filter((issue) => !isSignpostingRerollIssue(issue));
     firstIssues = learnerFirst ? learnerFirst.check(actions) : [];
     const attemptCodes = Array.from(
-      new Set([...issues, ...structure, ...firstIssues].map((issue) => issue.code)),
+      new Set([...issues, ...allStructure, ...firstIssues].map((issue) => issue.code)),
     );
     if (attemptCodes.length > 0) {
       await onAttemptIssues?.(attemptCodes);
+    }
+    if (structureWarnings.length > 0) {
+      log.warn(
+        `Scene "${scene.title}" narration signposting warning (${structureWarnings
+          .map((issue) => issue.code)
+          .join(', ')}); no re-roll (W2)`,
+      );
     }
     if (issues.length === 0 && structure.length === 0 && firstIssues.length === 0) return actions;
     if (issues.length === 0 && structure.length === 0) {
