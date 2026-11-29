@@ -209,6 +209,116 @@ export function trimPreservesPlannedFacts(
   return true;
 }
 
+export interface NarrationTrimCandidate {
+  id: string;
+  order: number;
+  words: number;
+}
+
+export interface NarrationTrimPassResult {
+  ran: boolean;
+  trimmedSceneIds: string[];
+  rejectedSceneIds: string[];
+}
+
+export interface NarrationTrimSceneLike {
+  id: string;
+  outlineId?: string;
+  order?: number;
+  type?: string;
+  title?: string;
+  content?: { type?: string; contentRole?: string; elements?: unknown; canvas?: unknown };
+  sourceContentUnitIds?: string[];
+  actions?: Array<{ type?: string; text?: string; [k: string]: unknown }>;
+}
+
+/**
+ * F4 / W5 (g5.v13): single narration-trim pass after the actions stage.
+ * If estimated explanation minutes exceed 20, regenerates narration (mode: 'narration')
+ * once for each explanation slide over 220 words with a fix note asking it to keep every
+ * keyPoints + narrationPoints fact and shorten the rest. Accepts the trimmed narration
+ * ONLY when `trimPreservesPlannedFacts` holds; otherwise keeps the original narration.
+ */
+export async function runLessonBudgetNarrationTrimPass<T extends NarrationTrimSceneLike>(input: {
+  scenes: T[];
+  outlines: readonly SceneOutline[];
+  factUnits: readonly FactUnit[];
+  unitRolesByUnitId?: ReadonlyMap<string, string>;
+  maxSlideWords?: number;
+  regenerateNarration: (
+    scene: T,
+    outline: SceneOutline,
+    fixNote: string,
+  ) => Promise<Array<{ type?: string; text?: string; [k: string]: unknown }> | null>;
+}): Promise<NarrationTrimPassResult> {
+  const { scenes, outlines, factUnits, unitRolesByUnitId, regenerateNarration } = input;
+  const maxSlideWords = input.maxSlideWords ?? LESSON_BUDGET_MAX_SLIDE_WORDS;
+  const outlineById = new Map(outlines.map((o) => [o.id, o]));
+
+  const meterInput: MeterSceneInput[] = scenes.map((scene, idx) => {
+    const outline = scene.outlineId ? outlineById.get(scene.outlineId) : undefined;
+    const unitIds = scene.sourceContentUnitIds ?? outline?.sourceContentUnitIds ?? [];
+    const unitRoles = unitIds
+      .map((id) => unitRolesByUnitId?.get(String(id)))
+      .filter((r): r is string => Boolean(r));
+    return {
+      id: scene.id,
+      outlineId: scene.outlineId,
+      order: typeof scene.order === 'number' ? scene.order : idx + 1,
+      type: scene.type,
+      title: scene.title,
+      contentRole: scene.content?.contentRole ?? outline?.contentRole,
+      sourceContentUnitIds: unitIds,
+      sourceContentUnitRoles: unitRoles,
+      actions: (scene.actions ?? []).map((a) => ({ type: a.type, text: a.text })),
+    };
+  });
+
+  const candidates = slidesOverWordCapForTrim(meterInput, maxSlideWords);
+  if (candidates.length === 0) {
+    return { ran: false, trimmedSceneIds: [], rejectedSceneIds: [] };
+  }
+
+  const trimmedSceneIds: string[] = [];
+  const rejectedSceneIds: string[] = [];
+  const sceneById = new Map(scenes.map((s) => [s.id, s]));
+
+  for (const candidate of candidates) {
+    const scene = sceneById.get(candidate.id);
+    if (!scene) continue;
+    const outline = scene.outlineId ? outlineById.get(scene.outlineId) : undefined;
+    if (!outline) continue;
+
+    const mustKeep = [...(outline.keyPoints ?? []), ...(outline.narrationPoints ?? [])]
+      .filter((p) => typeof p === 'string' && p.trim().length > 0)
+      .join(' | ');
+    const fixNote =
+      `Shorten this slide's narration to under ${maxSlideWords} words (currently ${candidate.words} words). ` +
+      `Keep every required fact from keyPoints and narrationPoints intact (${mustKeep}); trim only filler, repetition, and wordiness.`;
+
+    const nextActions = await regenerateNarration(scene, outline, fixNote);
+    if (!nextActions || nextActions.length === 0) {
+      rejectedSceneIds.push(scene.id);
+      continue;
+    }
+
+    const trimmedSpeechText = nextActions
+      .filter((a) => a.type === 'speech' && typeof a.text === 'string')
+      .map((a) => a.text!.trim())
+      .join(' ');
+    const visibleCanvasText = (outline.keyPoints ?? []).join('\n');
+
+    if (trimPreservesPlannedFacts(outline, visibleCanvasText, trimmedSpeechText, factUnits)) {
+      scene.actions = nextActions;
+      trimmedSceneIds.push(scene.id);
+    } else {
+      rejectedSceneIds.push(scene.id);
+    }
+  }
+
+  return { ran: true, trimmedSceneIds, rejectedSceneIds };
+}
+
 /**
  * Guard for manual scene insertion and S8 fix-loop insertion (W5):
  * on g5.v13, refuse any insert that would push total scene count past 20.

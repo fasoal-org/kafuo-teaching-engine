@@ -900,6 +900,8 @@ export interface GenerateClassroomResult {
    * or `scene.generationIssues`.
    */
   scientificIssueReports?: Record<string, ScientificIssueReportInput[]>;
+  /** F4 (g5.v13): real synthesized TTS audio duration in seconds, keyed by scene.id. */
+  sceneAudioDurationsSeconds?: Record<string, number>;
 }
 
 /**
@@ -1220,6 +1222,19 @@ export async function generateClassroom(
     validateOutlines?: (outlines: SceneOutline[]) => void | Promise<void>;
     /** Pause-for-correction and resume support; absent → unchanged behaviour. */
     correction?: GenerationCorrectionOptions;
+    /**
+     * F4 / W5 (g5.v13 only): optional single narration-trim pass after actions generation
+     * and before TTS. Absent on v12 and older.
+     */
+    postNarrationTrim?: (args: {
+      scenes: Scene[];
+      outlines: SceneOutline[];
+      regenerateNarration: (
+        scene: Scene,
+        outline: SceneOutline,
+        fixNote: string,
+      ) => Promise<Action[] | null>;
+    }) => Promise<void>;
   },
 ): Promise<GenerateClassroomResult> {
   const { requirement, pdfContent } = input;
@@ -3959,6 +3974,45 @@ export async function generateClassroom(
       }
     }
 
+    // F4 / W5 (g5.v13 only): optional single narration-trim pass on slides > 220 words
+    // when estimated explanation duration exceeds 20 min, before action repair and TTS.
+    if (options.postNarrationTrim) {
+      await options.postNarrationTrim({
+        scenes,
+        outlines,
+        regenerateNarration: async (scene, outline, fixNote) => {
+          if (scene.type !== 'slide' || scene.content?.type !== 'slide') return null;
+          const idx = outlines.findIndex((o) => o.id === outline.id);
+          const trimmed = await generateSceneActions(
+            outline,
+            scene.content.canvas,
+            {
+              currentPageIndex: idx >= 0 ? idx : 0,
+              totalPages: outlines.length,
+              allTitles: outlines.map((o) => o.title),
+            },
+            agents,
+            getSceneActionsAiCall(),
+            undefined,
+            languageDirective,
+            {
+              sourceUnits: input.sourceUnits,
+              flowContext: input.teachingFlow
+                ? {
+                    teachingModelKey: input.teachingModelKey,
+                    teachingModelVersion: input.teachingModelVersion,
+                    flow: input.teachingFlow,
+                  }
+                : undefined,
+              correctiveContext: fixNote,
+              useCanvasKeyPoints: true,
+            },
+          );
+          return trimmed && trimmed.length > 0 ? trimmed : null;
+        },
+      });
+    }
+
     // 3 Oct 2026: on a governed run an invalid Action no longer pauses the
     // attempt for an admin after persisting — it is removed here and its scene
     // is marked, so the runner's Action gate finds nothing and the package
@@ -4016,6 +4070,7 @@ export async function generateClassroom(
     }
 
     // Phase: TTS generation
+    let sceneAudioDurationsSeconds: Record<string, number> | undefined;
     if (input.enableTTS) {
       await options.onProgress?.({
         step: 'generating_tts',
@@ -4036,6 +4091,9 @@ export async function generateClassroom(
               }
             : undefined,
         });
+        if (ttsSummary?.sceneDurationsSeconds) {
+          sceneAudioDurationsSeconds = ttsSummary.sceneDurationsSeconds;
+        }
         log.info('TTS generation complete', ttsSummary ? JSON.stringify(ttsSummary) : '');
       } catch (err) {
         log.warn('TTS generation phase failed, continuing:', err);
@@ -4097,6 +4155,9 @@ export async function generateClassroom(
       createdAt: persisted.createdAt,
       ...(sceneScientificReports.size > 0
         ? { scientificIssueReports: Object.fromEntries(sceneScientificReports) }
+        : {}),
+      ...(sceneAudioDurationsSeconds && Object.keys(sceneAudioDurationsSeconds).length > 0
+        ? { sceneAudioDurationsSeconds }
         : {}),
     };
   } finally {

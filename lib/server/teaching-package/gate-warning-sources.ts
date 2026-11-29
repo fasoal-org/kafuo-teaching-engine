@@ -34,8 +34,12 @@ import {
 } from '@/lib/server/teaching-package/book-coverage';
 import {
   evaluateLessonNarrationBudget,
+  LESSON_BUDGET_MAX_EXPLANATION_MINUTES,
+  LESSON_BUDGET_MAX_SCENES,
   LESSON_OVER_BUDGET,
+  type LessonBudgetSnapshotMetrics,
 } from '@/lib/server/teaching-package/lesson-budget';
+import { readRetainedVersionContext } from '@/lib/persistence/teaching-package';
 import {
   resolveGateWarnings,
   slideScopeDigest,
@@ -146,21 +150,55 @@ export const lessonBudgetWarningSource: WarningSource = async (context) => {
       text: (a as { text?: string }).text,
     })),
   }));
-  const { metrics } = evaluateLessonNarrationBudget(meterInput);
-  if (!metrics.overBudget) return [];
+  const { metrics: estimatedMetrics } = evaluateLessonNarrationBudget(meterInput);
+
+  // F4 (g5.v13): prefer stored measured TTS minutes from the attempt snapshot when present.
+  let storedMeasured: LessonBudgetSnapshotMetrics | undefined;
+  if (typeof (context.queryable as { query?: unknown })?.query === 'function') {
+    try {
+      const retained = await readRetainedVersionContext(context.queryable, context.version.id, {
+        tenantId: context.version.tenantId,
+      });
+      storedMeasured = (
+        retained?.inputSnapshot as { lessonBudgetMeasured?: LessonBudgetSnapshotMetrics } | undefined
+      )?.lessonBudgetMeasured;
+    } catch {
+      // Fall back to estimated duration if snapshot cannot be read.
+    }
+  }
+
+  const measuredExplanation = storedMeasured?.measuredExplanationMinutes ?? null;
+  const measuredSolution = storedMeasured?.measuredSolutionMinutes ?? null;
+  const effectiveMinutes =
+    measuredExplanation !== null ? measuredExplanation : estimatedMetrics.estimatedExplanationMinutes;
+  const durationSource: 'measured' | 'estimated' =
+    measuredExplanation !== null ? 'measured' : 'estimated';
+
+  const reasons: string[] = [];
+  if (scenes.length > LESSON_BUDGET_MAX_SCENES) {
+    reasons.push(`scenes ${scenes.length} > ${LESSON_BUDGET_MAX_SCENES}`);
+  }
+  if (effectiveMinutes > LESSON_BUDGET_MAX_EXPLANATION_MINUTES) {
+    reasons.push(
+      `explanation ${effectiveMinutes} min (${durationSource}) > ${LESSON_BUDGET_MAX_EXPLANATION_MINUTES} min`,
+    );
+  }
+  if (reasons.length === 0) return [];
   return [
     {
       code: LESSON_OVER_BUDGET,
       gate: context.gate,
       targetKey: `lesson:${context.version.id}`,
       scopeDigest: slideScopeDigest(scenes),
-      message: `Lesson exceeds g5.v13 budget (${metrics.reasons.join('; ')})`,
+      message: `Lesson exceeds g5.v13 budget (${reasons.join('; ')})`,
       details: {
-        sceneCount: metrics.sceneCount,
-        explanationWords: metrics.explanationWords,
-        estimatedExplanationMinutes: metrics.estimatedExplanationMinutes,
-        measuredExplanationMinutes: metrics.measuredExplanationMinutes,
-        reasons: metrics.reasons,
+        sceneCount: scenes.length,
+        explanationWords: estimatedMetrics.explanationWords,
+        estimatedExplanationMinutes: estimatedMetrics.estimatedExplanationMinutes,
+        measuredExplanationMinutes: measuredExplanation,
+        measuredSolutionMinutes: measuredSolution,
+        durationSource,
+        reasons,
       },
       scenes: [],
       accepterRole: context.gate === 'approve' ? 'reviewer' : 'teacher',

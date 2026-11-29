@@ -169,8 +169,10 @@ import {
   stripProviderImageDescriptions,
 } from '@/lib/server/teaching-package/learner-first-source';
 import {
+  evaluateLessonNarrationBudget,
   evaluatePlanBudget,
   LESSON_OVER_BUDGET,
+  runLessonBudgetNarrationTrimPass,
 } from '@/lib/server/teaching-package/lesson-budget';
 import { insertAttemptQuizzes } from '@/lib/server/teaching-package/attempt-quizzes';
 import {
@@ -2037,6 +2039,31 @@ async function runKafuoAttempt(
             return { servingMapping, manifest, failedIds: [] };
           },
         },
+        ...(isLessonBudget
+          ? {
+              postNarrationTrim: async ({ scenes, outlines, regenerateNarration }) => {
+                const unitRolesByUnitId = new Map(
+                  (coverageBook?.units ?? []).map((u) => [
+                    String(u.contentUnitId),
+                    u.element ?? u.kind ?? '',
+                  ]),
+                );
+                const trimResult = await runLessonBudgetNarrationTrimPass({
+                  scenes: scenes as never,
+                  outlines,
+                  factUnits: lessonFactUnits(),
+                  unitRolesByUnitId,
+                  regenerateNarration: async (scene, outline, fixNote) =>
+                    (await regenerateNarration(scene as never, outline, fixNote)) as never,
+                });
+                if (trimResult.ran) {
+                  log.info(
+                    `Teaching package attempt ${attemptId}: F4 narration trim pass trimmed ${trimResult.trimmedSceneIds.length} slide(s), kept original on ${trimResult.rejectedSceneIds.length} slide(s)`,
+                  );
+                }
+              },
+            }
+          : {}),
       });
 
       // g5.v11 (plan §8.3–8.5, review finding 9): what the code check settled is pinned
@@ -2449,19 +2476,64 @@ async function runKafuoAttempt(
         }));
       }
 
-      // F3 / W5 (g5.v13): after generation finishes as planned (nothing removed), if total
-      // scenes exceed 20, record LESSON_OVER_BUDGET (awaited, errors logged) and land the
-      // attempt in awaiting_admin_correction through the standard correction path.
+      // F3 + F4 / W5 (g5.v13): compute and store measured TTS durations on the attempt
+      // snapshot as `lessonBudgetMeasured`, and if over budget (scenes > 20 or measured
+      // explanation > 20 min), record LESSON_OVER_BUDGET (awaited, errors logged) and land
+      // the attempt in awaiting_admin_correction through the standard correction path.
       if (isLessonBudget) {
-        const planBudget = evaluatePlanBudget(result.outlines);
-        if (planBudget.overBudget && planBudget.diagnostic) {
+        const outlineById = new Map(result.outlines.map((o) => [o.id, o]));
+        const unitRolesByUnitId = new Map(
+          (coverageBook?.units ?? []).map((u) => [
+            String(u.contentUnitId),
+            u.element ?? u.kind ?? '',
+          ]),
+        );
+        const meterInput = result.scenes.map((scene, idx) => {
+          const outline = scene.outlineId ? outlineById.get(scene.outlineId) : undefined;
+          const unitIds = scene.sourceContentUnitIds ?? outline?.sourceContentUnitIds ?? [];
+          const unitRoles = unitIds
+            .map((id) => unitRolesByUnitId.get(String(id)))
+            .filter((r): r is string => Boolean(r));
+          return {
+            id: scene.id,
+            outlineId: scene.outlineId,
+            order: typeof scene.order === 'number' ? scene.order : idx + 1,
+            type: scene.type,
+            title: scene.title,
+            contentRole:
+              (scene.content as { contentRole?: string } | undefined)?.contentRole ??
+              outline?.contentRole,
+            sourceContentUnitIds: unitIds,
+            sourceContentUnitRoles: unitRoles,
+            audioDurationSeconds: result.sceneAudioDurationsSeconds?.[scene.id] ?? null,
+            actions: (scene.actions ?? []).map((a) => ({
+              type: a.type,
+              text: (a as { text?: string }).text,
+            })),
+          };
+        });
+        const measuredEval = evaluateLessonNarrationBudget(meterInput);
+        try {
+          await patchSnapshot(pool, attemptId, (snapshot) => ({
+            ...snapshot,
+            lessonBudgetMeasured: measuredEval.metrics,
+          }));
+        } catch (snapshotErr) {
           log.warn(
-            `Teaching package attempt ${attemptId} run ${run}: ${LESSON_OVER_BUDGET} (${planBudget.sceneCount} scenes > ${planBudget.maxScenes}, estimated ~${planBudget.estimatedExplanationMinutes} min)`,
+            `Teaching package attempt ${attemptId} run ${run}: failed to persist lessonBudgetMeasured: ${snapshotErr instanceof Error ? snapshotErr.message : String(snapshotErr)}`,
+          );
+        }
+
+        const planBudget = evaluatePlanBudget(result.outlines);
+        const budgetDiagnostic = planBudget.diagnostic ?? measuredEval.diagnostic;
+        if (budgetDiagnostic) {
+          log.warn(
+            `Teaching package attempt ${attemptId} run ${run}: ${LESSON_OVER_BUDGET} (${budgetDiagnostic.message})`,
           );
           try {
             await patchSnapshot(pool, attemptId, (snapshot) => ({
               ...snapshot,
-              lessonBudgetDiagnostic: planBudget.diagnostic,
+              lessonBudgetDiagnostic: budgetDiagnostic,
             }));
           } catch (snapshotErr) {
             log.warn(
@@ -2476,7 +2548,7 @@ async function runKafuoAttempt(
               outlines: result.outlines,
               courseTitle: result.stage.name ?? null,
               languageDirective: result.stage.languageDirective ?? '',
-              diagnostics: [planBudget.diagnostic],
+              diagnostics: [budgetDiagnostic],
               repairs: outlineRepairs,
               reservedStageId: result.id,
               pendingOutlineIds: [],
@@ -2486,7 +2558,7 @@ async function runKafuoAttempt(
           );
           if (paused) {
             log.warn(
-              `Teaching package attempt ${attemptId} run ${run} paused in awaiting_admin_correction (${LESSON_OVER_BUDGET}: ${planBudget.sceneCount}/${planBudget.maxScenes} scenes)`,
+              `Teaching package attempt ${attemptId} run ${run} paused in awaiting_admin_correction (${LESSON_OVER_BUDGET})`,
             );
             return;
           }

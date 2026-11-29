@@ -7,6 +7,7 @@ import {
   LESSON_BUDGET_MAX_SCENES,
   LESSON_OVER_BUDGET,
   reservedAttemptQuizCount,
+  runLessonBudgetNarrationTrimPass,
   slidesOverWordCapForTrim,
   trimPreservesPlannedFacts,
 } from '@/lib/server/teaching-package/lesson-budget';
@@ -254,5 +255,163 @@ describe('W5: g5.v13 lesson budget gates', () => {
     expect(eval21.diagnostic?.message).toContain('21 min');
     // Nothing removed from the plan
     expect(outlines21.length).toBe(21);
+  });
+
+  it('F4: narration trim pass accepts trim when facts are kept, rejects when a fact is lost, and skips when within budget', async () => {
+    const unitText = 'تُقدّر كمية غاز الأوزون الطبيعية بنحو 300 دوبسون (DU) في الغلاف الجوي.';
+    const facts = extractBookFacts(unitText);
+    const factUnits = [
+      {
+        unit: {
+          contentUnitId: 'u1',
+          kind: 'CORE',
+          element: 'key_concept' as const,
+          required: true,
+          partIndex: 0,
+        },
+        facts,
+      },
+    ];
+    const outline: SceneOutline = {
+      ...makeSlide('s1', 1, ['u1']),
+      keyPoints: ['كمية الأوزون'],
+      narrationPoints: ['300 دوبسون (DU)'],
+    };
+
+    // 1. Within budget (<=20 min): no trim call
+    let calls = 0;
+    const shortScene = {
+      id: 'sc1',
+      outlineId: 's1',
+      order: 1,
+      type: 'slide',
+      content: { type: 'slide', contentRole: 'explanation' },
+      sourceContentUnitIds: ['u1'],
+      actions: [{ type: 'speech', text: 'شرح قصير يحتوي 300 دوبسون (DU).' }],
+    };
+    const withinRes = await runLessonBudgetNarrationTrimPass({
+      scenes: [shortScene],
+      outlines: [outline],
+      factUnits,
+      regenerateNarration: async () => {
+        calls += 1;
+        return null;
+      },
+    });
+    expect(withinRes.ran).toBe(false);
+    expect(calls).toBe(0);
+
+    // 2. Over 20 min (>2400 words) + slide >220 words: trim ACCEPTED when facts are preserved
+    const longWords = `${Array.from({ length: 2500 }, (_, i) => `كلمة${i}`).join(' ')} 300 دوبسون (DU)`;
+    const longSceneAccept = {
+      ...shortScene,
+      actions: [{ type: 'speech', text: longWords }],
+    };
+    const acceptRes = await runLessonBudgetNarrationTrimPass({
+      scenes: [longSceneAccept],
+      outlines: [outline],
+      factUnits,
+      regenerateNarration: async () => [
+        { type: 'speech', text: 'الكمية الطبيعية لغاز الأوزون هي 300 دوبسون (DU) في الجو.' },
+      ],
+    });
+    expect(acceptRes.ran).toBe(true);
+    expect(acceptRes.trimmedSceneIds).toEqual(['sc1']);
+    expect(acceptRes.rejectedSceneIds).toEqual([]);
+    expect(longSceneAccept.actions[0]?.text).toContain('300 دوبسون (DU)');
+
+    // 3. Over 20 min + slide >220 words: trim REJECTED when a planned fact is dropped -> keeps original
+    const longSceneReject = {
+      ...shortScene,
+      actions: [{ type: 'speech', text: longWords }],
+    };
+    const rejectRes = await runLessonBudgetNarrationTrimPass({
+      scenes: [longSceneReject],
+      outlines: [outline],
+      factUnits,
+      regenerateNarration: async () => [
+        { type: 'speech', text: 'كمية الأوزون متوازنة في الغلاف الجوي.' },
+      ],
+    });
+    expect(rejectRes.ran).toBe(true);
+    expect(rejectRes.trimmedSceneIds).toEqual([]);
+    expect(rejectRes.rejectedSceneIds).toEqual(['sc1']);
+    expect(longSceneReject.actions[0]?.text).toBe(longWords);
+  });
+
+  it('F4: Submit prefers stored measured TTS minutes over words/120 estimate', async () => {
+    // 2520 words -> estimated 21 min (>20), but stored measured TTS is 18.5 min (<=20) -> no warning!
+    const words2520 = Array.from({ length: 2520 }, (_, i) => `كلمة${i}`).join(' ');
+    const scenes = [
+      {
+        id: 'sc1',
+        order: 1,
+        type: 'slide',
+        title: 'الأوزون',
+        content: { type: 'slide', contentRole: 'explanation', elements: [] },
+        actions: [{ type: 'speech', text: words2520 }],
+      },
+    ];
+    const mockQueryable = (measuredExplanationMinutes: number) => ({
+      query: async () => ({
+        rows: [
+          {
+            current_attempt_id: 'att-1',
+            predecessor_version_id: null,
+            attempt_id: 'att-1',
+            input_snapshot: {
+              lessonBudgetMeasured: {
+                sceneCount: 1,
+                slideCount: 1,
+                quizCount: 0,
+                explanationWords: 2520,
+                solutionWords: 0,
+                estimatedExplanationMinutes: 21,
+                estimatedSolutionMinutes: 0,
+                measuredExplanationMinutes,
+                measuredSolutionMinutes: 0,
+                overBudget: measuredExplanationMinutes > 20,
+                reasons: [],
+              },
+            },
+            source_text: null,
+            source_truncated: false,
+          },
+        ],
+      }),
+    });
+
+    // Measured 18.5 min <= 20 -> overrides 21-min estimate -> no warning
+    const okWarnings = await lessonBudgetWarningSource({
+      gate: 'submit',
+      version: {
+        id: 'v-measured-ok',
+        tenantId: 't1',
+        currentStageId: 'st1',
+        teachingModel: { key: 'g5', version: 'g5.v13' },
+      } as never,
+      queryable: mockQueryable(18.5) as never,
+      scenes: async () => scenes as never,
+    });
+    expect(okWarnings).toEqual([]);
+
+    // Measured 22.4 min > 20 -> raises LESSON_OVER_BUDGET labelled 'measured'
+    const overWarnings = await lessonBudgetWarningSource({
+      gate: 'submit',
+      version: {
+        id: 'v-measured-over',
+        tenantId: 't1',
+        currentStageId: 'st1',
+        teachingModel: { key: 'g5', version: 'g5.v13' },
+      } as never,
+      queryable: mockQueryable(22.4) as never,
+      scenes: async () => scenes as never,
+    });
+    expect(overWarnings.length).toBe(1);
+    expect(overWarnings[0]?.code).toBe(LESSON_OVER_BUDGET);
+    expect(overWarnings[0]?.message).toContain('22.4 min (measured)');
+    expect((overWarnings[0]?.details as { durationSource?: string })?.durationSource).toBe(
+      'measured',
+    );
   });
 });
