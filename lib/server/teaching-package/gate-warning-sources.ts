@@ -31,6 +31,7 @@ import type { Queryable } from '@openmaic/storage/document/pg';
 import { isBookPartPlacementModel } from '@/lib/server/teaching-package/book-coverage';
 import {
   resolveGateWarnings,
+  slideScopeDigest,
   warningAcceptanceRequired,
   type GateWarning,
   type ResolvedWarning,
@@ -38,13 +39,17 @@ import {
   type WarningGate,
 } from '@/lib/server/teaching-package/gate-warnings';
 import { readStageScenesOn } from '@/lib/server/teaching-package/package-review-freshness';
+import { scenePlayPositions } from '@/lib/server/teaching-package/scene-position';
+import { listInconclusiveScientificIssueReports } from '@/lib/server/teaching-package/scientific-issue-reports';
 import type { TeachingPackageVersion } from '@/lib/types/teaching-package';
 import type { AppScene } from '@/lib/types/stage';
 
-/** What a source is given: the gate it serves, the version, and the version's live slides. */
+/** What a source is given: the gate it serves, the version, the caller's queryable, and the version's live slides. */
 export interface WarningContext {
   gate: WarningGate;
   version: TeachingPackageVersion;
+  /** The caller's own queryable (pool outside a tx, tx inside Approve: never a second connection). */
+  queryable: Queryable;
   /**
    * The live slides of the version's current Stage, read once on the caller's own
    * connection (the pool outside a transaction, the transaction inside one: never a second
@@ -56,13 +61,70 @@ export interface WarningContext {
 /** The current warnings of one gate for one version. Empty when it has none. */
 export type WarningSource = (context: WarningContext) => Promise<GateWarning[]>;
 
+export const SCIENTIFIC_ISSUE_REPORT_INCONCLUSIVE_WARNING_CODE =
+  'SCIENTIFIC_ISSUE_REPORT_INCONCLUSIVE';
+
 /**
- * Each gate's warning sources, in the order the gate reads them. Empty until a check is
- * converted; the gate tests add a fake and clear it again.
+ * SCI-02 (29 Nov 2026): inconclusive scientific issue reports surface as gate
+ * warnings on g5.v12 only (`isBookPartPlacementModel` in `resolveGate`). On
+ * every other Teaching Model, an `inconclusive` report neither refuses nor
+ * warns — it remains stored and visible to the reviewer.
+ *
+ * Pure read: no paid call, no write, no lock. Reads slides ONLY through
+ * `context.scenes()` (never through the owner-scoped document store) and names
+ * only the slide position, title, and category (never `suspectedContent`).
+ */
+export const inconclusiveScientificIssueReportsSource: WarningSource = async (context) => {
+  const scenes = await context.scenes();
+  if (scenes.length === 0) return [];
+  const reports = await listInconclusiveScientificIssueReports(context.queryable, {
+    tenantId: context.version.tenantId,
+    versionId: context.version.id,
+    scenes,
+  });
+  if (reports.length === 0) return [];
+  const positions = scenePlayPositions(scenes);
+  const byId = new Map(scenes.map((scene) => [scene.id, scene]));
+  const warnings: GateWarning[] = [];
+  for (const report of reports) {
+    const scene = byId.get(report.sceneId);
+    if (!scene) continue;
+    const position = positions.get(scene.id) ?? 1;
+    const title = scene.title ?? '';
+    warnings.push({
+      code: SCIENTIFIC_ISSUE_REPORT_INCONCLUSIVE_WARNING_CODE,
+      gate: context.gate,
+      scope: {
+        kind: 'slides',
+        sceneIds: [scene.id],
+        unitIds: [],
+        digest: slideScopeDigest([scene]),
+        key: report.id,
+      },
+      messageKey: 'teachingPackage.warnings.scientificIssueReportInconclusive',
+      message: `Slide ${position} ("${title}") has an inconclusive scientific issue report (${report.category}) that could not be verified automatically.`,
+      params: {
+        position,
+        title,
+        category: report.category,
+        reportId: report.id,
+      },
+      scenes: [{ id: scene.id, position, title: scene.title ?? null }],
+      accepterRole: context.gate === 'approve' ? 'reviewer' : 'teacher',
+      reasonRequired: true,
+    });
+  }
+  return warnings;
+};
+
+/**
+ * Each gate's warning sources, in the order the gate reads them.
+ * SCI-02 (29 Nov 2026): `inconclusiveScientificIssueReportsSource` is registered
+ * on both `submit` and `approve` (g5.v12 only, gated by `resolveGate`).
  */
 export const WARNING_SOURCES: Record<WarningGate, WarningSource[]> = {
-  submit: [],
-  approve: [],
+  submit: [inconclusiveScientificIssueReportsSource],
+  approve: [inconclusiveScientificIssueReportsSource],
 };
 
 async function resolveGate(
@@ -75,6 +137,7 @@ async function resolveGate(
   const context: WarningContext = {
     gate,
     version,
+    queryable,
     scenes: (() => {
       let read: Promise<readonly AppScene[]> | null = null;
       return () => {

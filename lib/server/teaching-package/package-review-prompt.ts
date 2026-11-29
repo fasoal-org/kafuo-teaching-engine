@@ -16,6 +16,7 @@ import type {
   ReviewBookUnit,
   ReviewSlide,
 } from '@/lib/server/teaching-package/package-review-input';
+import type { CandidateScientificIssueReport } from '@/lib/server/teaching-package/scientific-issue-reports';
 
 export const PACKAGE_REVIEW_PROMPT_VERSION = 'package-review-v1';
 
@@ -428,6 +429,46 @@ export function renderFactCheck(check: ReviewFactCheck): string {
     hints.length > 0
       ? `- TO JUDGE (missing from the plan, perhaps taught by a written slide; report under S8 only what is taught nowhere):\n${hints.map(factLine).join('\n')}`
       : '- TO JUDGE: (nothing else.)',
+  ].join('\n');
+}
+
+/** SCI-02: heading for unverified candidate scientific error reports handed to the reviewer. */
+export const CANDIDATE_REPORTS_HEADING =
+  'UNVERIFIED CANDIDATE SCIENTIFIC ISSUE REPORTS (emitted by the narration generator — NOT authoritative findings):';
+
+/**
+ * SCI-02: render active `pending_verification` candidate reports for the
+ * Scientific Reviewer to verify independently against the book text, book
+ * figures/pages, and live slide content. Never rendered when `reports` is empty.
+ */
+export function renderCandidateReports(reports: readonly CandidateScientificIssueReport[]): string {
+  if (reports.length === 0) return '';
+  const items = reports.map((report) => {
+    const meta = [
+      `report_id=${report.id}`,
+      `slide_id=${report.sceneId}`,
+      `category=${report.category}`,
+      report.elementId ? `element_id=${report.elementId}` : null,
+      report.sourceUnitIds.length > 0 ? `source_unit_ids=${report.sourceUnitIds.join(',')}` : null,
+    ]
+      .filter(Boolean)
+      .join(' | ');
+    const lines = [
+      `- [${meta}]`,
+      `  suspected_content: ${report.suspectedContent}`,
+      `  proposed_correction: ${report.proposedCorrection}`,
+      `  explanation: ${report.explanation}`,
+      ...(report.sourceEvidence ? [`  source_evidence: ${report.sourceEvidence}`] : []),
+    ];
+    return lines.join('\n');
+  });
+  return [
+    CANDIDATE_REPORTS_HEADING,
+    '- Treat every item below strictly as an UNVERIFIED CANDIDATE, never as a confirmed error.',
+    '- Independently verify each candidate against the BOOK TEXT, BOOK FIGURES/PAGES (when provided), and the slide VISIBLE TEXT and NARRATION.',
+    '- If the slide genuinely contains the reported scientific error, emit a normal confirmed finding (S1, S2, S3, or S6) with exact book_evidence and fix_note. Do not emit a duplicate if you already reported the exact same error.',
+    '- If the slide is scientifically valid (false positive), do NOT report an error against the slide content. Instead, check whether the slide NARRATION introduced an incorrect correction or contradicted the valid slide/book; if so, report that narration error under S1/S2/S6 with a fix_note that corrects only the narration while preserving the valid slide.',
+    ...items,
   ].join('\n');
 }
 

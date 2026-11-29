@@ -58,6 +58,9 @@ import {
   recordSubjectRoute,
 } from '@/lib/server/teaching-package/generation';
 import { resolveSpeechRegisterPolicy } from '@/lib/server/speech/register-policy';
+import { sceneEditDigest } from '@/lib/server/teaching-package/package-review-input';
+import { persistScientificIssueReports } from '@/lib/server/teaching-package/scientific-issue-reports';
+import type { AppScene } from '@/lib/types/stage';
 import { retainableContentUnits } from '@/lib/server/teaching-package/content-units';
 import { TeachingPackageError } from '@/lib/server/teaching-package/errors';
 import {
@@ -2428,9 +2431,41 @@ async function runKafuoAttempt(
       // binding queues the package review in the same transaction; the
       // in-process review sweep runs it after this attempt is done, so the
       // review never holds a generation slot or races the stale reclaim.
-      await completeGenerationAttempt(pool, attemptId, result.id, {
+      const completedAttempt = await completeGenerationAttempt(pool, attemptId, result.id, {
         review: { subjectCode: kafuo.subjectCode ?? null },
       });
+      // SCI-02: persist validated scientific issue reports ONLY after the Stage
+      // is accepted and bound to the Teaching Package version.
+      if (
+        completedAttempt?.versionId &&
+        result.scientificIssueReports &&
+        Object.keys(result.scientificIssueReports).length > 0
+      ) {
+        try {
+          for (const scene of result.scenes) {
+            const reports = result.scientificIssueReports[scene.id];
+            if (!reports || reports.length === 0) continue;
+            await persistScientificIssueReports(
+              pool,
+              {
+                tenantId: kafuo.aggregate.tenantId,
+                versionId: completedAttempt.versionId,
+                attemptId,
+                stageId: result.id,
+                sceneId: scene.id,
+                sceneDigest: sceneEditDigest(scene as unknown as AppScene),
+                originPath: 'initial_generation',
+              },
+              reports,
+            );
+          }
+        } catch (reportError) {
+          log.warn(
+            `Teaching package attempt ${attemptId}: failed to persist initial scientific issue reports`,
+            JSON.stringify(describeErrorSafely(reportError)),
+          );
+        }
+      }
       return;
     } catch (error) {
       if (isGenerationCorrectionRequired(error)) {

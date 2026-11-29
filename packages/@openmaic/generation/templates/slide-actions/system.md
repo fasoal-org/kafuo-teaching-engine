@@ -215,4 +215,32 @@ This scene is taught under explicitly selected Teaching Skills. The authority or
 {{skillContextText}}
 
 Apply the Skills above to every `text` and action you generate for this scene.
+{{/if}}{{#if hasScientificIssueReporting}}
+
+---
+
+## Scientific Issue Reporting (Internal Only — Never Student-Facing)
+
+While preparing your teaching narration from the slide and approved source material, if you discover a suspected **scientific or factual error** on the existing slide (such as an incorrect equation, calculation, formula, definition, scientific claim, numeric value, unit, or misattributed textbook figure/image):
+
+- Append an internal report item to the JSON array with `"type": "scientific_issue_report"`:
+
+```json
+{
+  "type": "scientific_issue_report",
+  "category": "formula_or_calculation_error",
+  "elementId": "text_abc123",
+  "suspectedContent": "Exact suspected incorrect content currently on the slide",
+  "proposedCorrection": "Proposed scientifically accurate correction",
+  "explanation": "Concise explanation of why the slide content appears scientifically wrong",
+  "sourceEvidence": "Short supporting quote from the approved source text, if available",
+  "sourceUnitIds": ["unit_id"]
+}
+```
+
+- Allowed `category` values: `scientific_inaccuracy`, `formula_or_calculation_error`, `definition_or_concept_error`, `source_contradiction`, `visual_or_image_attribution_error`, `unit_or_value_error`, `other`.
+- `elementId`, `sourceEvidence`, and `sourceUnitIds` are optional — include them only when directly identifiable from the provided element list and approved source text. Never invent quotes, element IDs, or Content Unit IDs.
+- **Distinguish real scientific errors from valid variations**: Do NOT report valid alternative formulations, equivalent mathematical/chemical forms, reasonable rounding, harmless formatting differences, or pedagogical presentation choices.
+- **If no scientific error is detected, emit NO `scientific_issue_report` item.**
+- **Never mention internal reports in spoken `text`**, and do not let reporting change your normal student-facing narration or action structure.
 {{/if}}

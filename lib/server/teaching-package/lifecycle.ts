@@ -37,7 +37,11 @@ import {
 import { tombstoneStageMeta } from '@/lib/persistence/stage-meta';
 import { createLogger } from '@/lib/logger';
 import { isPgUniqueViolation, TeachingPackageError } from '@/lib/server/teaching-package/errors';
-import { refuseStaleReview } from '@/lib/server/teaching-package/package-review-freshness';
+import { listPendingScientificIssueReports } from '@/lib/server/teaching-package/scientific-issue-reports';
+import {
+  readStageScenesOn,
+  refuseStaleReview,
+} from '@/lib/server/teaching-package/package-review-freshness';
 import { refuseUnacceptedGateWarnings } from '@/lib/server/teaching-package/gate-warning-sources';
 import type { WarningAcceptanceRef } from '@/lib/server/teaching-package/gate-warnings';
 import { describeErrorSafely } from '@/lib/server/teaching-package/safe-error';
@@ -457,6 +461,53 @@ async function refuseStageWithGenerationIssues(stageId: string): Promise<void> {
   const store = await getOwnerScopedDocumentStore(TEACHING_PACKAGE_STAGE_OWNER);
   const document = await store.loadDocument(stageId);
   if (document) refuseSlidesNeedingRegeneration(document.scenes);
+}
+
+/**
+ * SCI-02 publication safety gate (updated 29 Nov 2026): refuses Submit and
+ * Approve ONLY while active `pending_verification` scientific issue reports
+ * remain on the live Stage's current scene revisions (meaning the scheduled
+ * review has not run yet).
+ *
+ * `inconclusive` reports do NOT refuse here: on g5.v12 they surface as
+ * acceptable gate warnings through `gate-warning-sources.ts` so a person can
+ * fix the slide or waive the warning with a reason; on every other Teaching
+ * Model an `inconclusive` report neither refuses nor warns and stays visible
+ * to the reviewer.
+ */
+export async function refuseUnverifiedScientificIssueReports(
+  queryable: Queryable,
+  scope: { tenantId: string; versionId: string; stageId: string; scenes?: readonly AppScene[] },
+): Promise<void> {
+  const scenes =
+    scope.scenes ??
+    (
+      await (
+        await getOwnerScopedDocumentStore(TEACHING_PACKAGE_STAGE_OWNER)
+      ).loadDocument(scope.stageId)
+    )?.scenes;
+  if (!scenes || scenes.length === 0) return;
+  const pending = await listPendingScientificIssueReports(queryable, {
+    tenantId: scope.tenantId,
+    versionId: scope.versionId,
+    scenes,
+  });
+  if (pending.length === 0) return;
+  const positions = scenePlayPositions(scenes);
+  const byId = new Map(scenes.map((scene) => [scene.id, scene]));
+  const items = pending.map((report) => ({
+    reportId: report.id,
+    sceneId: report.sceneId,
+    position: positions.get(report.sceneId) ?? null,
+    title: byId.get(report.sceneId)?.title ?? '',
+    status: report.status,
+    category: report.category,
+  }));
+  throw new TeachingPackageError(
+    'UNVERIFIED_SCIENTIFIC_ISSUE_REPORTS',
+    `لا يمكن إرسال أو اعتماد الحزمة قبل التحقق من ${pending.length} بلاغ علمي معلّق`,
+    { reports: items },
+  );
 }
 
 /** Throws the 409 `SLIDES_NEED_REGENERATION` refusal when any scene still carries one. */
@@ -1109,6 +1160,14 @@ export async function submitForReview(
         // verdict, or a row from before A-34) is no verdict on what is submitted:
         // PACKAGE_REVIEW_STALE (409); Regenerate flagged asks a fresh review.
         await refuseStaleReview(tx, locked, currentRev);
+        // SCI-02 (29 Nov 2026): after the stale-review check so the teacher sees
+        // PACKAGE_REVIEW_STALE first when a fresh review can settle the report.
+        await refuseUnverifiedScientificIssueReports(tx, {
+          tenantId: locked.tenantId,
+          versionId: locked.id,
+          stageId: locked.currentStageId,
+          scenes: await readStageScenesOn(tx, locked.currentStageId),
+        });
         const updated = await updateVersionStatus(tx, locked.id, {
           status: 'in_review',
           submittedAt: now,
@@ -1272,6 +1331,13 @@ export async function approve(
     }
     // A-34, the defence on the TE side of Approve: the same stale-verdict rule as submit.
     await refuseStaleReview(tx, locked, currentRev);
+    // SCI-02 (29 Nov 2026): after stale-review, reading slides on `tx` (never the document store).
+    await refuseUnverifiedScientificIssueReports(tx, {
+      tenantId: locked.tenantId,
+      versionId: locked.id,
+      stageId: locked.currentStageId,
+      scenes: await readStageScenesOn(tx, locked.currentStageId),
+    });
     // Owner, 28 Nov 2026: the warnings a person may accept, after every hard refusal, so
     // the approval never turns on them before the Stage is the submitted one and reviewed.
     await refuseUnacceptedGateWarnings(tx, 'approve', locked, command.acceptedWarnings);

@@ -883,6 +883,11 @@ export function createPackageReviewFixLoop(deps: FixLoopDeps = {}): FixLoop {
             // loop voices a fix only after its re-review keeps it (no TTS paid for a fix
             // that is undone), so the regeneration itself stays silent here.
             voice: async (candidate) => candidate,
+            // SCI-02: tag automatic-correction narration reports so they match existing
+            // findings first and never auto-trigger another independent correction cycle.
+            originPath: 'auto_fix',
+            existingFindings: findings,
+            existingReviewId: review.id,
           },
         );
       if (!recheckOnly) {

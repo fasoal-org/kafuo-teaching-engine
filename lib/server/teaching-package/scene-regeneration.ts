@@ -97,6 +97,14 @@ import {
 import { sceneRegenerationSessionRef } from '@/lib/server/teaching-package/editor-grant';
 import type { SceneOutline } from '@/lib/types/generation';
 import type { TeachingPackageStatus } from '@/lib/types/teaching-package';
+import type { ScientificIssueReportInput } from '@openmaic/generation';
+import { sceneEditDigest } from '@/lib/server/teaching-package/package-review-input';
+import type { StoredFinding } from '@/lib/server/teaching-package/package-review-store';
+import {
+  markObsoleteScientificIssueReports,
+  persistScientificIssueReports,
+  type ScientificIssueOriginPath,
+} from '@/lib/server/teaching-package/scientific-issue-reports';
 import type { AppScene } from '@/lib/types/stage';
 import { createLogger } from '@/lib/logger';
 
@@ -455,6 +463,19 @@ export interface SceneRegenerationDeps {
    * calls stop with it (`ABORTED`). Absent (the editor) → exactly as before.
    */
   signal?: AbortSignal;
+  /**
+   * SCI-02: authoritative origin path for persisted scientific issue reports
+   * (e.g. `'auto_fix'` from `package-review-fix-loop.ts`). Defaults to
+   * `'narration_regeneration'` when `request.mode === 'narration'` else
+   * `'full_regeneration'`.
+   */
+  originPath?: ScientificIssueOriginPath;
+  /**
+   * SCI-02: existing findings/review id during automatic correction so reports
+   * matching an already-known finding link immediately and never loop.
+   */
+  existingFindings?: readonly StoredFinding[];
+  existingReviewId?: string | null;
 }
 
 function documentStore(pool: ConnectableQueryable) {
@@ -674,6 +695,7 @@ export async function regenerateSlideScene(
 
   // Generation — no transaction is open while the model runs.
   let candidate: AppScene;
+  let candidateReports: ScientificIssueReportInput[] = [];
   /** An added textbook image's serving path: the candidate must show it (F3.3). */
   let addedImagePath: string | null = null;
   /** Every image an added-image run must leave on the slide (old ones + the new one). */
@@ -880,6 +902,7 @@ export async function regenerateSlideScene(
       });
     }
     candidate = generated.scene;
+    candidateReports = generated.scientificIssueReports ?? [];
     // The generator only guarantees SOME authorized visual: an added image that did not
     // reach the canvas is a failed op, never a "done" without the image.
     if (addedImagePath && !slideShowsVisual(candidate, addedImagePath)) {
@@ -951,6 +974,44 @@ export async function regenerateSlideScene(
       },
       candidate,
     );
+    // SCI-02: only AFTER commit succeeds, obsolete reports from older scene
+    // revisions and persist any new reports bound to the committed scene digest.
+    const committedDigest = sceneEditDigest(committed.resultScene);
+    try {
+      await markObsoleteScientificIssueReports(pool, {
+        tenantId: grant.tenantId,
+        versionId: grant.versionId,
+        sceneId: row.sceneId,
+        currentSceneDigest: committedDigest,
+        now: clock(),
+      });
+      if (candidateReports.length > 0) {
+        const originPath: ScientificIssueOriginPath =
+          deps.originPath ??
+          (request.mode === 'narration' ? 'narration_regeneration' : 'full_regeneration');
+        await persistScientificIssueReports(
+          pool,
+          {
+            tenantId: grant.tenantId,
+            versionId: grant.versionId,
+            attemptId: version.currentAttemptId,
+            stageId: grant.stageId,
+            sceneId: row.sceneId,
+            sceneDigest: committedDigest,
+            originPath,
+            existingFindings: deps.existingFindings,
+            existingReviewId: deps.existingReviewId,
+            now: clock(),
+          },
+          candidateReports,
+        );
+      }
+    } catch (reportError) {
+      log.warn(
+        `regeneration ${row.id}: could not sync scientific issue reports after commit`,
+        reportError,
+      );
+    }
     return {
       status: 200,
       body: {
@@ -1071,6 +1132,21 @@ export async function restoreSlideScene(
     actorRef: sceneRegenerationActorRef(grant.stageId),
     ...(now ? { now } : {}),
   });
+  // SCI-02: mark reports emitted by the rolled-back candidate revision obsolete.
+  try {
+    await markObsoleteScientificIssueReports(pool, {
+      tenantId: grant.tenantId,
+      versionId: grant.versionId,
+      sceneId: status.sceneId,
+      currentSceneDigest: sceneEditDigest(restored.scene),
+      now: (now ?? Date.now)(),
+    });
+  } catch (reportError) {
+    log.warn(
+      `restore ${status.regenerationId}: could not mark rolled-back scientific issue reports obsolete`,
+      reportError,
+    );
+  }
   return {
     regenerationId: status.regenerationId,
     sceneId: status.sceneId,

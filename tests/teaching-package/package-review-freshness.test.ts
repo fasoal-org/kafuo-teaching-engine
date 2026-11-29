@@ -17,7 +17,12 @@ import { validateAppScene, validateAppStage } from '@/lib/document-store/validat
 import type { AppStage } from '@/lib/document-store/persistence-types';
 import { createOwnerBoundDocumentStore } from '@/lib/persistence/owner-bound-document-store';
 import { ensureStageMetaSchema } from '@/lib/persistence/stage-meta';
-import { ensureTeachingPackageSchema, insertVersion } from '@/lib/persistence/teaching-package';
+import {
+  ensureTeachingPackageSchema,
+  insertAttempt,
+  insertVersion,
+  upsertContentUnits,
+} from '@/lib/persistence/teaching-package';
 import { TEACHING_PACKAGE_STAGE_OWNER } from '@/lib/server/teaching-package/owner';
 import {
   readStageScenesOn,
@@ -28,8 +33,15 @@ import {
   reviewBaselineOf,
   reviewInputDigest,
   reviewSlidesOf,
+  sceneEditDigest,
 } from '@/lib/server/teaching-package/package-review-input';
+import { runPackageReview } from '@/lib/server/teaching-package/package-review';
 import { queueFlaggedSlideRefix } from '@/lib/server/teaching-package/package-review-refix';
+import {
+  listScientificIssueReportsForVersion,
+  persistScientificIssueReports,
+} from '@/lib/server/teaching-package/scientific-issue-reports';
+import { refuseUnverifiedScientificIssueReports } from '@/lib/server/teaching-package/lifecycle';
 import {
   claimReview,
   finishReview,
@@ -398,5 +410,141 @@ describe('A-34b: a verdict is stale only when what the reviewer reads changed', 
     await finished('unavailable', 'none');
     await editText();
     await expect(refuse()).resolves.toBeUndefined();
+  });
+
+  it('SCI-02 Gap 1: finished review + post-review regeneration report refuses PACKAGE_REVIEW_STALE (not UNVERIFIED), fresh flagged review settles it, then gates pass', async () => {
+    await finished('passed');
+    const scenes = await readStageScenesOn(qp(), STAGE);
+    const scene1 = scenes.find((s) => s.id === 'scene-1')!;
+    // Persist a post-review pending_verification report (even with unchanged slide text).
+    await persistScientificIssueReports(
+      qp(),
+      {
+        tenantId: TENANT,
+        versionId: VERSION,
+        stageId: STAGE,
+        sceneId: scene1.id,
+        sceneDigest: sceneEditDigest(scene1),
+        originPath: 'full_regeneration',
+        now: 100,
+      },
+      [
+        {
+          category: 'scientific_inaccuracy',
+          suspectedContent: 'الماء يغلي عند 100',
+          proposedCorrection: 'الماء يغلي عند 100 درجة مئوية عند الضغط الجوي القياسي',
+          explanation: 'بلاغ بعد المراجعة.',
+        },
+      ],
+    );
+
+    // Gate order: stale-review fires first (PACKAGE_REVIEW_STALE), never UNVERIFIED_SCIENTIFIC_ISSUE_REPORTS.
+    await expect(refuse()).rejects.toMatchObject({ code: 'PACKAGE_REVIEW_STALE' });
+
+    // Regenerate flagged sees the same staleness and queues ONE fresh first review (reviewedAt === null).
+    const queued = await queueFlaggedSlideRefix(cp(), {
+      tenantId: TENANT,
+      versionId: VERSION,
+      idempotencyKey: 'sci02-fresh-after-report',
+    });
+    expect(queued.review.reviewedAt).toBeNull();
+
+    // Insert the producing attempt and one retained book unit so the fresh review runs cleanly.
+    await insertAttempt(qp(), {
+      id: queued.review.attemptId,
+      aggregate: { tenantId: TENANT, learningItem: ITEM },
+      versionId: VERSION,
+      kind: 'initial',
+      status: 'succeeded',
+      requestedByActorRef: 'system:test',
+      teachingModel: { key: 'g5', version: 'g5.v11' },
+      inputSnapshot: { lessonTitle: 'الغليان' } as never,
+      now: 1,
+    });
+    await upsertContentUnits(qp(), {
+      tenantId: TENANT,
+      attemptId: queued.review.attemptId,
+      units: [
+        {
+          unitId: 'u-1',
+          orderIndex: 1,
+          role: 'concept',
+          title: 'الغليان',
+          normalizedText: 'الماء يغلي عند 100 درجة مئوية.',
+        },
+      ],
+      now: 1,
+    });
+
+    const ran = await runPackageReview(queued.review.id, {
+      pool: cp(),
+      workerId: 'w-sci02',
+      loadScenes: async () => readStageScenesOn(qp(), STAGE),
+      readStageRev: async () => currentRev(),
+      callReviewer: async () => ({
+        answer: { summary: 'الشريحة سليمة.', findings: [] },
+        call: { provider: 'openai', modelString: 'openai:mock', usage: null },
+      }),
+    });
+    expect(ran?.status).toBe('passed');
+
+    // Report is now settled (`rejected`), so neither stale-review nor unverified-reports refuses.
+    const reports = await listScientificIssueReportsForVersion(qp(), {
+      tenantId: TENANT,
+      versionId: VERSION,
+    });
+    expect(reports).toHaveLength(1);
+    expect(reports[0]!.status).toBe('rejected');
+    await expect(refuse()).resolves.toBeUndefined();
+    await expect(
+      refuseUnverifiedScientificIssueReports(qp(), {
+        tenantId: TENANT,
+        versionId: VERSION,
+        stageId: STAGE,
+        scenes: await readStageScenesOn(qp(), STAGE),
+      }),
+    ).resolves.toBeUndefined();
+  });
+
+  it('SCI-02 Gap 1: narration-only regeneration changes reviewInputDigest, triggers PACKAGE_REVIEW_STALE, and fresh review settles its report', async () => {
+    await finished('passed');
+    const beforeDigest = await liveDigest();
+    // Narration-only regeneration updates only `actions` (spoken text), leaving canvas untouched.
+    await update(
+      `data = jsonb_set(data, '{actions}', '[{"id":"a-narr","type":"speech","text":"شرح جديد بعد إعادة توليد السرد"}]'::jsonb)`,
+    );
+    const afterDigest = await liveDigest();
+    expect(afterDigest).not.toBe(beforeDigest);
+
+    const scenes = await readStageScenesOn(qp(), STAGE);
+    const scene1 = scenes.find((s) => s.id === 'scene-1')!;
+    await persistScientificIssueReports(
+      qp(),
+      {
+        tenantId: TENANT,
+        versionId: VERSION,
+        stageId: STAGE,
+        sceneId: scene1.id,
+        sceneDigest: sceneEditDigest(scene1),
+        originPath: 'narration_regeneration',
+        now: 200,
+      },
+      [
+        {
+          category: 'source_contradiction',
+          suspectedContent: 'الماء يغلي عند 100',
+          proposedCorrection: 'تصحيح',
+          explanation: 'بلاغ أثناء إعادة توليد السرد فقط.',
+        },
+      ],
+    );
+
+    await expect(refuse()).rejects.toMatchObject({ code: 'PACKAGE_REVIEW_STALE' });
+    const queued = await queueFlaggedSlideRefix(cp(), {
+      tenantId: TENANT,
+      versionId: VERSION,
+      idempotencyKey: 'sci02-narration-only-fresh',
+    });
+    expect(queued.review.reviewedAt).toBeNull();
   });
 });

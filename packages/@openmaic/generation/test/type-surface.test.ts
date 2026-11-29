@@ -62,6 +62,8 @@ type _SceneActionKeys = Assert<
     | 'sourceUnits'
     | 'imageNotes'
     | 'sacredText'
+    | 'scientificIssueReporting'
+    | 'onScientificIssueReports'
     | 'logger'
   >
 >;

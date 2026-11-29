@@ -33,6 +33,7 @@ import {
   type OutlineDiagnostic,
   type PdfImage,
   type SceneActionsFallback,
+  type ScientificIssueReportInput,
   type SceneFlowContext,
   type SourceUnitText,
   type TeachingFlowEntry,
@@ -867,6 +868,12 @@ export interface GenerateClassroomResult {
   outlineRepairs: OutlineDiagnostic[];
   scenesCount: number;
   createdAt: string;
+  /**
+   * SCI-02: validated scientific issue reports emitted during governed slide
+   * narration generation, keyed by `scene.id`. Never persisted into `Action[]`
+   * or `scene.generationIssues`.
+   */
+  scientificIssueReports?: Record<string, ScientificIssueReportInput[]>;
 }
 
 /**
@@ -2661,6 +2668,7 @@ export async function generateClassroom(
 
     log.info('Stage 2: Generating scene content and actions...');
     let generatedScenes = 0;
+    const sceneScientificReports = new Map<string, ScientificIssueReportInput[]>();
     let previousSpeeches: string[] = [];
 
     // Resume of a `scenes` checkpoint: every valid Scene of the retained Stage is
@@ -3416,6 +3424,7 @@ export async function generateClassroom(
           previousSpeeches,
         };
         let actionsFellBack = false;
+        let latestSceneScientificReports: ScientificIssueReportInput[] = [];
         // g5.v11 (teacher-guide plan §8.5): a narration that states a checked answer
         // before the try is asked once more with this note. Unset on every other run.
         let guideNarrationNote: string | undefined;
@@ -3428,9 +3437,11 @@ export async function generateClassroom(
             : await generateRegisterCompliantActions(
                 async (correctiveContext) => {
                   let attemptProducedFallback = false;
+                  latestSceneScientificReports = [];
                   const generated = await withGenerationRetry(
                     () => {
                       attemptProducedFallback = false;
+                      latestSceneScientificReports = [];
                       return generateSceneActions(narrationOutline, content, actionsAiCall, {
                         ctx: sceneCtx,
                         agents,
@@ -3465,8 +3476,13 @@ export async function generateClassroom(
                           : {}),
                         ...(input.governed
                           ? {
+                              scientificIssueReporting: true,
+                              onScientificIssueReports: (reports: ScientificIssueReportInput[]) => {
+                                latestSceneScientificReports = reports;
+                              },
                               onFallback: (info: SceneActionsFallback) => {
                                 attemptProducedFallback = true;
+                                latestSceneScientificReports = [];
                                 log.warn(
                                   `Scene "${safeOutline.title}" actions fell back (${info.code}) on a governed run`,
                                 );
@@ -3597,6 +3613,9 @@ export async function generateClassroom(
           continue;
         }
         if (bankQuiz) markBankQuizScene(store, sceneId);
+        if (!actionsFellBack && latestSceneScientificReports.length > 0) {
+          sceneScientificReports.set(sceneId, latestSceneScientificReports);
+        }
 
         if (sceneRefusals.length > 0) {
           refusedScenes += 1;
@@ -4027,6 +4046,9 @@ export async function generateClassroom(
       outlineRepairs,
       scenesCount: persisted.scenes.length,
       createdAt: persisted.createdAt,
+      ...(sceneScientificReports.size > 0
+        ? { scientificIssueReports: Object.fromEntries(sceneScientificReports) }
+        : {}),
     };
   } finally {
     if (!persisted) {

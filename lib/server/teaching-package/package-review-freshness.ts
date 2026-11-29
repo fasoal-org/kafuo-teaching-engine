@@ -35,6 +35,7 @@ import {
   readStageReview,
   type PackageReview,
 } from '@/lib/server/teaching-package/package-review-store';
+import { hasPendingScientificIssueReportAfter } from '@/lib/server/teaching-package/scientific-issue-reports';
 import type { AppScene } from '@/lib/types/stage';
 
 /** The finished verdicts a Stage revision belongs to. */
@@ -71,6 +72,43 @@ export async function readStageScenesOn(tx: Queryable, stageId: string): Promise
 }
 
 /**
+ * SCI-02 (29 Nov 2026): shared staleness check used by Submit, Approve, and
+ * Regenerate flagged. A finished verdict is stale when either:
+ * 1. `reviewIsStale` is true (the review input changed since the verdict), OR
+ * 2. an active `pending_verification` scientific issue report exists on a live
+ *    scene digest created at or after the review's `reviewedAt` (so a post-review
+ *    regeneration report leads the teacher to `PACKAGE_REVIEW_STALE` → fresh review).
+ */
+export async function isReviewStaleOn(
+  tx: Queryable,
+  review: Pick<PackageReview, 'status' | 'reviewedStageRev' | 'reviewedStageDigest' | 'reviewedAt'>,
+  currentRev: number,
+  version: { id: string; tenantId: string; currentStageId: string },
+): Promise<boolean> {
+  if (!VERDICT_STATUSES.has(review.status)) return false;
+  let cachedScenes: AppScene[] | null = null;
+  const loadScenes = async (): Promise<AppScene[]> => {
+    cachedScenes ??= await readStageScenesOn(tx, version.currentStageId);
+    return cachedScenes;
+  };
+  const inputStale = await reviewIsStale(review, currentRev, async () =>
+    reviewInputDigest(await loadScenes()),
+  );
+  if (inputStale) return true;
+  try {
+    const scenes = await loadScenes();
+    return await hasPendingScientificIssueReportAfter(tx, {
+      tenantId: version.tenantId,
+      versionId: version.id,
+      afterMs: review.reviewedAt ?? 0,
+      scenes,
+    });
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Refuse `PACKAGE_REVIEW_STALE` (409, `{ reviewedStageRev, currentRev }`) when the version's
  * newest review of its current Stage is a finished verdict on what the reviewer no longer
  * sees. For `submitForReview` and `approve`, inside their transaction, under the aggregate
@@ -87,9 +125,7 @@ export async function refuseStaleReview(
     stageId: version.currentStageId,
   });
   if (!review) return;
-  const stale = await reviewIsStale(review, currentRev, async () =>
-    reviewInputDigest(await readStageScenesOn(tx, version.currentStageId)),
-  );
+  const stale = await isReviewStaleOn(tx, review, currentRev, version);
   if (!stale) return;
   // Review MEDIUM-1: the refusal names the remedy that applies to this status -- a version
   // in review (an Approve) takes Start Edit first, since a press asks again only for a

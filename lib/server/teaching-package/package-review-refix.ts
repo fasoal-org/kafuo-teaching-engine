@@ -33,17 +33,13 @@ import { readProducingAttemptId } from '@/lib/server/teaching-package/successor-
 import type { TeachingPackageVersion } from '@/lib/types/teaching-package';
 import { TeachingPackageError } from '@/lib/server/teaching-package/errors';
 import { loadLiveScenes } from '@/lib/server/teaching-package/package-review';
-import {
-  readStageScenesOn,
-  reviewIsStale,
-} from '@/lib/server/teaching-package/package-review-freshness';
+import { isReviewStaleOn } from '@/lib/server/teaching-package/package-review-freshness';
 import {
   REREVIEW_FIGURES_HELD,
   teacherOnlyReason,
 } from '@/lib/server/teaching-package/package-review-fix-loop';
 import { BOOK_FACT_CHECK } from '@/lib/server/teaching-package/package-review-prompt';
 import {
-  reviewInputDigest,
   reviewSlidesOf,
   sceneEditDigest,
   type ReviewSlide,
@@ -199,6 +195,8 @@ export function seedRefixFindings(
     // g5.v12 (fact coverage): two facts the server stated on one slide (or one quiz) are
     // two problems, never two copies of one; so are two of the reviewer's own findings
     // with no slide, each quoting its own book sentence (review L4).
+    // SCI-02 (E07 & E08): two distinct S1/S2/S3/S6 errors on the same slide are also
+    // distinct problems and must NOT be collapsed solely by `(targetId, check)`.
     const own =
       finding.factOf !== undefined
         ? `${finding.factOf.unitId} ${finding.factOf.groupIndex} ${finding.factOf.fact}`
@@ -206,7 +204,7 @@ export function seedRefixFindings(
           ? `quiz ${finding.quizOf.unitId}`
           : finding.targetId === ''
             ? `orphan ${finding.bookEvidence.unitId ?? ''} ${finding.bookEvidence.quote}`
-            : '';
+            : `${finding.whatIsWrong.trim().toLowerCase()}\u0000${finding.bookEvidence.unitId ?? ''}`;
     const key = `${finding.targetId}\u0000${finding.check}${own ? `\u0000${own}` : ''}`;
     if (seen.has(key)) dropped.add(index);
     else seen.add(key);
@@ -423,9 +421,7 @@ export async function queueFlaggedSlideRefix(
     // AND a rejected version a teacher edits, before the draft-only flagged-slide path.
     if (review && STALE_REMEDY_STATUSES.has(version.status)) {
       const currentRev = (await readStageFreshnessManifest(version.currentStageId, tx))?.rev ?? 0;
-      const stale = await reviewIsStale(review, currentRev, async () =>
-        reviewInputDigest(await readStageScenesOn(tx, version.currentStageId)),
-      );
+      const stale = await isReviewStaleOn(tx, review, currentRev, version);
       if (stale) {
         if (
           await generationInFlight(tx, {

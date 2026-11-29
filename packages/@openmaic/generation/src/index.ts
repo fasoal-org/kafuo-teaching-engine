@@ -38,7 +38,16 @@ export {
   withGenerationRetry,
 } from './generation-retry.js';
 export type { GenerationRetryEvent, GenerationRetryOptions } from './generation-retry.js';
-export { parseActionsFromStructuredOutput } from './action-parser.js';
+export {
+  SCIENTIFIC_ISSUE_CATEGORIES,
+  parseActionsAndReportsFromStructuredOutput,
+  parseActionsFromStructuredOutput,
+} from './action-parser.js';
+export type {
+  ParsedStructuredSceneActions,
+  ScientificIssueCategory,
+  ScientificIssueReportInput,
+} from './action-parser.js';
 export { postProcessInteractiveHtml } from './interactive-post-processor.js';
 export {
   KAFUO_DRAG_RUNTIME_MARKER,

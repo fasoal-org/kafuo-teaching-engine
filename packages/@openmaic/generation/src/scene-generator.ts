@@ -65,7 +65,11 @@ import {
   validateGameDragContract,
   withGameDragCorrection,
 } from './game-drag-runtime.js';
-import { parseActionsFromStructuredOutput } from './action-parser.js';
+import {
+  parseActionsAndReportsFromStructuredOutput,
+  parseActionsFromStructuredOutput,
+  type ScientificIssueReportInput,
+} from './action-parser.js';
 import { parseJsonResponse } from './json-repair.js';
 import {
   buildCourseContext,
@@ -345,6 +349,20 @@ export interface SceneActionsOptions {
    * quote), with the protected quotes of the cited units. Absent → unchanged.
    */
   sacredText?: SacredTextPromptContext;
+  /**
+   * SCI-02 (29 Nov 2026; @openmaic/generation 0.3.22 — 0.3.21 is reserved by
+   * `experiment/narration-v2.1`): enable structured scientific error reporting
+   * instructions in the slide narration system prompt. The prompt is unchanged
+   * only for callers that do not pass `scientificIssueReporting`; every
+   * production path passes it, so every production narration prompt changes.
+   */
+  scientificIssueReporting?: boolean;
+  /**
+   * SCI-02: callback invoked ONLY when slide narration succeeds (non-fallback,
+   * no internal leaks) and the model emitted one or more valid, sanitized
+   * `scientific_issue_report` items. Reports are never emitted into `Action[]`.
+   */
+  onScientificIssueReports?: (reports: ScientificIssueReportInput[]) => void;
   logger?: GenerationLogger;
 }
 
@@ -2404,6 +2422,48 @@ function buildPBLProjectSummary(outline: SceneOutline, project: PBLProject | und
 }
 
 /**
+ * SCI-02: strip invalid element and Content Unit references from model-emitted
+ * scientific issue reports so nonexistent IDs never enter storage.
+ */
+function sanitizeScientificIssueReports(
+  reports: readonly ScientificIssueReportInput[],
+  elements: readonly PPTElement[],
+  allowedUnitIds: ReadonlySet<string>,
+  log: GenerationLogger,
+): ScientificIssueReportInput[] {
+  if (reports.length === 0) return [];
+  const validElementIds = new Set(elements.map((el) => el.id).filter(Boolean));
+  return reports.map((report) => {
+    let elementId = report.elementId;
+    if (elementId && !validElementIds.has(elementId)) {
+      log.warn(
+        `Stripping invalid elementId from scientific_issue_report: ${JSON.stringify(elementId)}`,
+      );
+      elementId = undefined;
+    }
+    let sourceUnitIds = report.sourceUnitIds;
+    if (sourceUnitIds && sourceUnitIds.length > 0) {
+      const filtered = sourceUnitIds.filter((id) => allowedUnitIds.has(id));
+      if (filtered.length < sourceUnitIds.length) {
+        log.warn(
+          `Stripped ${sourceUnitIds.length - filtered.length} invalid sourceUnitId(s) from scientific_issue_report`,
+        );
+      }
+      sourceUnitIds = filtered.length > 0 ? filtered : undefined;
+    }
+    return {
+      ...(elementId ? { elementId } : {}),
+      category: report.category,
+      suspectedContent: report.suspectedContent,
+      proposedCorrection: report.proposedCorrection,
+      explanation: report.explanation,
+      ...(report.sourceEvidence ? { sourceEvidence: report.sourceEvidence } : {}),
+      ...(sourceUnitIds ? { sourceUnitIds } : {}),
+    };
+  });
+}
+
+/**
  * Step 3.2: Generate Actions based on content and script
  */
 export async function generateSceneActions(
@@ -2474,6 +2534,7 @@ export async function generateSceneActions(
       }),
       ...sceneSourceVars(outline, options.sourceUnits, log),
       ...sceneSacredVars(outline, options.sacredText),
+      ...(options.scientificIssueReporting ? { hasScientificIssueReporting: true } : {}),
     });
 
     if (!prompts) {
@@ -2487,7 +2548,12 @@ export async function generateSceneActions(
         ? withActionsCorrection(prompts.user, options.correctiveContext)
         : prompts.user,
     );
-    const actions = parseActionsFromStructuredOutput(response, outline.type, undefined, log);
+    const { actions, scientificIssueReports } = parseActionsAndReportsFromStructuredOutput(
+      response,
+      outline.type,
+      undefined,
+      log,
+    );
 
     if (actions.length > 0) {
       // Defence in depth: speech that reads out an internal identifier is a bad
@@ -2495,6 +2561,21 @@ export async function generateSceneActions(
       const speech = actions.map((action) => ('text' in action ? String(action.text ?? '') : ''));
       const leaks = findInternalLeaks(speech);
       if (leaks.length === 0) {
+        if (scientificIssueReports.length > 0 && options.onScientificIssueReports) {
+          const allowedUnitIds = new Set<string>([
+            ...(outline.sourceContentUnitIds ?? []).map(String),
+            ...(options.sourceUnits ?? []).map((u) => String(u.id)),
+          ]);
+          const sanitized = sanitizeScientificIssueReports(
+            scientificIssueReports,
+            content.elements,
+            allowedUnitIds,
+            log,
+          );
+          if (sanitized.length > 0) {
+            options.onScientificIssueReports(sanitized);
+          }
+        }
         // Validate and fill in Action IDs
         return processActions(actions, content.elements, agents, log);
       }

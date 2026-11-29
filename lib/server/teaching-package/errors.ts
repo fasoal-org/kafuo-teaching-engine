@@ -468,6 +468,8 @@ export type TeachingPackageErrorCode =
   // --- Kafuo Agent API phase 2 wave F2: direct package edits (agent-edit-ops.ts) ---
   /** A bank quiz shows Kafuo's approved questions; TE holds none to edit. */
   | 'BANK_QUIZ_NOT_EDITABLE'
+  /** SCI-02: submit/approve refused while active scientific issue reports remain unverified/inconclusive. */
+  | 'UNVERIFIED_SCIENTIFIC_ISSUE_REPORTS'
   /** D-8: an engine-written question (`q_guide_…`) is rebuilt from the guide on every regeneration. */
   | 'ENGINE_QUESTION_NOT_EDITABLE'
   /** The quiz item shows a Quran verse or hadith (the exercise rule): left to a person. */
@@ -689,6 +691,7 @@ const CODE_STATUSES: Record<TeachingPackageErrorCode, number> = {
   ORIGINAL_ROUTE_UNAVAILABLE: 409,
   SACRED_TEXT_ALTERED: 502,
   SACRED_TEXT_CANONICAL_MISMATCH: 422,
+  UNVERIFIED_SCIENTIFIC_ISSUE_REPORTS: 409,
 };
 
 export class TeachingPackageError extends Error {

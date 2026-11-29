@@ -747,6 +747,50 @@ CREATE INDEX IF NOT EXISTS tpr_open_idx
   ON teaching_package_reviews (status, lease_until)
   WHERE status IN ('queued','running');
 
+-- SCI-02: structured scientific error reports emitted by the narration generator.
+-- Kept strictly separate from confirmed Scientific Findings and scene.generationIssues.
+CREATE TABLE IF NOT EXISTS teaching_package_scientific_issue_reports (
+  id TEXT PRIMARY KEY,
+  ${TENANT_CHECK},
+  version_id TEXT NOT NULL REFERENCES teaching_package_versions(id) ON DELETE RESTRICT,
+  attempt_id TEXT,
+  stage_id TEXT NOT NULL,
+  scene_id TEXT NOT NULL,
+  scene_digest TEXT NOT NULL,
+  origin_path TEXT NOT NULL CHECK (
+    origin_path IN (
+      'initial_generation',
+      'full_regeneration',
+      'narration_regeneration',
+      'auto_fix'
+    )
+  ),
+  element_id TEXT,
+  category TEXT NOT NULL,
+  suspected_content TEXT NOT NULL,
+  proposed_correction TEXT NOT NULL,
+  explanation TEXT NOT NULL,
+  source_evidence TEXT,
+  source_unit_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
+  fingerprint TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (
+    status IN ('pending_verification','confirmed','rejected','inconclusive','obsolete')
+  ),
+  linked_finding_id TEXT,
+  linked_review_id TEXT,
+  verification_note TEXT,
+  auto_trigger_blocked BOOLEAN NOT NULL DEFAULT FALSE,
+  created_at DOUBLE PRECISION NOT NULL,
+  updated_at DOUBLE PRECISION NOT NULL
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS tpsir_dedup_unique
+  ON teaching_package_scientific_issue_reports (tenant_id, version_id, scene_id, scene_digest, fingerprint);
+CREATE INDEX IF NOT EXISTS tpsir_version_status_idx
+  ON teaching_package_scientific_issue_reports (tenant_id, version_id, status);
+CREATE INDEX IF NOT EXISTS tpsir_stage_scene_idx
+  ON teaching_package_scientific_issue_reports (tenant_id, stage_id, scene_id);
+
 -- One AI review of one generated question set (plan §4.7): asked for by Kafuo
 -- after it saved the set (202), run by the same in-process sweep under a
 -- lease, answered by 'teaching_question_set.review_completed'. 'request_id' is

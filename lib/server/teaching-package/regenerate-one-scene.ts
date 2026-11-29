@@ -26,6 +26,7 @@ import {
   type GeneratedSlideContent,
   type NarrationImageNote,
   type SceneActionsFallback,
+  type ScientificIssueReportInput,
   type SourceUnitText,
   type VisualPlan,
 } from '@openmaic/generation';
@@ -220,7 +221,7 @@ export interface RegenerateOneSceneInput {
 }
 
 export type RegenerateOneSceneResult =
-  | { ok: true; scene: AppScene }
+  | { ok: true; scene: AppScene; scientificIssueReports?: ScientificIssueReportInput[] }
   | { ok: false; code: TeachingPackageErrorCode; message: string; details?: unknown };
 
 function failure(
@@ -843,7 +844,7 @@ export async function regenerateOneScene(
   }
 
   // 6. Validation (repeated inside the store write).
-  return validatedSlideCandidate(input, candidate);
+  return validatedSlideCandidate(input, candidate, generatedActions.scientificIssueReports);
 }
 
 /**
@@ -879,6 +880,7 @@ function logicNotationNormalized(input: RegenerateOneSceneInput, candidate: AppS
 function validatedSlideCandidate(
   input: RegenerateOneSceneInput,
   candidate: AppScene,
+  scientificIssueReports?: ScientificIssueReportInput[],
 ): RegenerateOneSceneResult {
   const pre = input.scene;
   const sacredRefusal = sacredTextRefusal(input, candidate);
@@ -908,12 +910,22 @@ function validatedSlideCandidate(
         .join('; ')}`,
     );
   }
-  return { ok: true, scene: storable };
+  return {
+    ok: true,
+    scene: storable,
+    ...(scientificIssueReports && scientificIssueReports.length > 0
+      ? { scientificIssueReports }
+      : {}),
+  };
 }
 
 type RegenerationFailure = Extract<RegenerateOneSceneResult, { ok: false }>;
 type SlideActionsResult =
-  | { ok: true; actions: ReturnType<typeof filterKnownActions> }
+  | {
+      ok: true;
+      actions: ReturnType<typeof filterKnownActions>;
+      scientificIssueReports?: ScientificIssueReportInput[];
+    }
   | RegenerationFailure;
 
 /**
@@ -961,11 +973,13 @@ async function slideActions(
   const usePromptSourceUnits = !isSummaryRole && relevantUnits.length > 0;
   const actionsOutline = usePromptSourceUnits ? outlineForSource : outline;
 
+  let latestReports: ScientificIssueReportInput[] = [];
   const narrationOf = (narrationDirective: string | undefined) => {
     const sceneCtx = actionContext(input.scenes as Scene[], pre as Scene);
     const spokenScript = resolveSpokenScriptOptions(input.stage.language, input.registerPolicy);
     return generateRegisterCompliantActions(
       async (registerCorrection) => {
+        latestReports = [];
         const correctiveContext =
           [narrationDirective, evidenceBlock, summarySourceBlock, registerCorrection]
             .filter(Boolean)
@@ -991,8 +1005,13 @@ async function slideActions(
             ...(options.learnerFirst ? { learnerFirst: true } : {}),
             ...(isBookPartPlacementModel(input.teachingModel) ? { bookPartOpener: true } : {}),
             ...sacredPromptOf(input),
+            scientificIssueReporting: true,
+            onScientificIssueReports: (reports) => {
+              latestReports = reports;
+            },
             onFallback: (info) => {
               fellBack = info;
+              latestReports = [];
             },
           },
         );
@@ -1039,7 +1058,11 @@ async function slideActions(
     throw error;
   }
   assertRoute();
-  return { ok: true, actions };
+  return {
+    ok: true,
+    actions,
+    ...(latestReports.length > 0 ? { scientificIssueReports: latestReports } : {}),
+  };
 }
 
 /**
@@ -1113,7 +1136,7 @@ async function regenerateSlideNarration(
     updatedAt: now(),
     ...(remaining.length > 0 ? { generationIssues: remaining } : {}),
   } as AppScene;
-  return validatedSlideCandidate(input, candidate);
+  return validatedSlideCandidate(input, candidate, generated.scientificIssueReports);
 }
 
 /**

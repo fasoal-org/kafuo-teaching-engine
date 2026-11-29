@@ -118,11 +118,20 @@ import {
   PACKAGE_REVIEW_SYSTEM_V12,
   parseReviewerAnswer,
   renderBookBlock,
+  renderCandidateReports,
   renderFactCheck,
   renderSlidesBlock,
   type ReviewerAnswer,
   type ReviewFactCheck,
 } from '@/lib/server/teaching-package/package-review-prompt';
+import {
+  listActivePendingScientificIssueReports,
+  markObsoleteReportsForStageScenes,
+  markPendingReportsInconclusiveOnUnavailable,
+  reconcileScientificIssueReportsAfterReview,
+  type CandidateScientificIssueReport,
+  type StoredScientificIssueReport,
+} from '@/lib/server/teaching-package/scientific-issue-reports';
 import {
   duplicateStatedFact,
   loadFactCheck,
@@ -195,6 +204,12 @@ export interface ReviewCallRequest {
    * read from (`namedFigures` of their quotes), wanted even when another unit owns them.
    */
   alsoFigures?: readonly string[];
+  /**
+   * SCI-02: active unverified scientific issue reports emitted during narration
+   * generation, handed to the reviewer as candidate items to verify independently.
+   * Absent or empty → reviewer prompt renders byte-identically.
+   */
+  candidateReports?: readonly CandidateScientificIssueReport[];
 }
 
 export interface ReviewCallAnswer {
@@ -481,10 +496,16 @@ export async function callPackageReviewer(
   // the slides. A re-check judges one slide, and S8 is judged over the whole lesson,
   // so it gets no block.
   const slidesBlock = renderSlidesBlock(reviewed, focusIds, learnerFirst ? { learnerFirst } : {});
-  const prompt =
-    bookFigures && request.factCheck
-      ? `${slidesBlock}\n\n${renderFactCheck(request.factCheck)}`
-      : slidesBlock;
+  const candidateBlock =
+    request.candidateReports && request.candidateReports.length > 0
+      ? renderCandidateReports(request.candidateReports)
+      : '';
+  const promptParts = [
+    slidesBlock,
+    ...(bookFigures && request.factCheck ? [renderFactCheck(request.factCheck)] : []),
+    ...(candidateBlock ? [candidateBlock] : []),
+  ];
+  const prompt = promptParts.join('\n\n');
   const call = await runReviewerCall({
     pool: request.pool,
     tenantId: review.tenantId,
@@ -932,7 +953,23 @@ export async function runPackageReview(
       return null;
     }
   };
-  const unavailable = (errorCode: string) => end({ status: 'unavailable', errorCode });
+  const unavailable = async (errorCode: string) => {
+    if (!deps.signal?.aborted) {
+      await markPendingReportsInconclusiveOnUnavailable(pool as unknown as Queryable, {
+        tenantId: claimed.tenantId,
+        versionId: claimed.versionId,
+        reviewId: claimed.id,
+        errorCode,
+        now: now(),
+      }).catch((reconcileError) => {
+        log.warn(
+          `package review ${claimed.id}: failed to reconcile scientific issue reports on unavailable (${errorCode})`,
+          JSON.stringify(describeErrorSafely(reconcileError)),
+        );
+      });
+    }
+    return end({ status: 'unavailable', errorCode });
+  };
 
   try {
     if (claimed.runAttempts > MAX_REVIEW_RUN_ATTEMPTS) {
@@ -1157,6 +1194,45 @@ export async function runPackageReview(
 
     let review = claimed;
     let findings: StoredFinding[];
+    // SCI-02 (29 Nov 2026): load active pending candidate reports on EVERY run
+    // (first, refix, flagged, and successor), not only when `reviewedAt === null`.
+    // Wrapped best-effort so a read error never blocks the review itself.
+    let pendingCandidateReports: StoredScientificIssueReport[] = [];
+    const toCandidateReport = (
+      report: StoredScientificIssueReport,
+    ): CandidateScientificIssueReport => ({
+      id: report.id,
+      sceneId: report.sceneId,
+      elementId: report.elementId,
+      category: report.category,
+      suspectedContent: report.suspectedContent,
+      proposedCorrection: report.proposedCorrection,
+      explanation: report.explanation,
+      sourceEvidence: report.sourceEvidence,
+      sourceUnitIds: report.sourceUnitIds,
+    });
+    try {
+      await markObsoleteReportsForStageScenes(pool as unknown as Queryable, {
+        tenantId: claimed.tenantId,
+        versionId: claimed.versionId,
+        scenes,
+        now: now(),
+      });
+      pendingCandidateReports = await listActivePendingScientificIssueReports(
+        pool as unknown as Queryable,
+        {
+          tenantId: claimed.tenantId,
+          versionId: claimed.versionId,
+          scenes,
+        },
+      );
+    } catch (reportError) {
+      log.warn(
+        `package review ${claimed.id}: pending scientific issue reports could not be loaded; reviewing without them`,
+        JSON.stringify(describeErrorSafely(reportError)),
+      );
+      pendingCandidateReports = [];
+    }
     if (claimed.reviewedAt === null) {
       // The run's one attempt read (above) gates both deterministic findings (a failed
       // read adds nothing -- never a new failure point):
@@ -1183,12 +1259,26 @@ export async function runPackageReview(
         log.warn(`package review ${claimed.id}: the lease moved on before the first call`);
         return null;
       }
+      const candidateReports: CandidateScientificIssueReport[] = pendingCandidateReports.map(
+        (report) => ({
+          id: report.id,
+          sceneId: report.sceneId,
+          elementId: report.elementId,
+          category: report.category,
+          suspectedContent: report.suspectedContent,
+          proposedCorrection: report.proposedCorrection,
+          explanation: report.explanation,
+          sourceEvidence: report.sourceEvidence,
+          sourceUnitIds: report.sourceUnitIds,
+        }),
+      );
       // The paid first review: the whole package in one call.
       const { answer, call, figureEvidence } = await callReviewer({
         review: claimed,
         units: book.units,
         slides,
         ...(factCheck ? { factCheck: factCheck.check } : {}),
+        ...(candidateReports.length > 0 ? { candidateReports } : {}),
       });
       // An answer that arrives after the eviction is the resumed run's to get.
       if (deps.signal?.aborted) return null;
@@ -1225,6 +1315,30 @@ export async function runPackageReview(
         );
       }
       const bookTruncated = book.truncated || figuresCut;
+      // SCI-02: reconcile every active candidate report evaluated by this review.
+      if (pendingCandidateReports.length > 0) {
+        try {
+          const reviewedUnitIds = new Set(
+            book.sourceKind === 'content_units' ? book.units.map((unit) => String(unit.id)) : [],
+          );
+          await reconcileScientificIssueReportsAfterReview(pool as unknown as Queryable, {
+            tenantId: claimed.tenantId,
+            versionId: claimed.versionId,
+            reviewId: claimed.id,
+            reports: pendingCandidateReports,
+            findings,
+            scenes,
+            reviewedUnitIds,
+            bookTruncated,
+            now: now(),
+          });
+        } catch (reconcileError) {
+          log.warn(
+            `package review ${claimed.id}: failed to reconcile scientific issue reports`,
+            JSON.stringify(describeErrorSafely(reconcileError)),
+          );
+        }
+      }
       await recordUsage(call, {
         summary: answer.summary,
         findings,
@@ -1279,6 +1393,10 @@ export async function runPackageReview(
       // A failed read (the run's one read, above) keeps the v1 flow (review LOW: never a
       // new failure point).
       const learnerFirst = isLearnerFirstModel(attempt?.teachingModel);
+      const fixLoopReviewedSceneIds = new Set<string>();
+      const fixLoopSentReportIds = new Set<string>();
+      const runStartCandidateIds = new Set(pendingCandidateReports.map((report) => report.id));
+      const fixLoopFindings: StoredFinding[] = [];
       const result = await deps.fixLoop({
         pool,
         review,
@@ -1298,7 +1416,42 @@ export async function runPackageReview(
           : {}),
         heartbeat,
         callReviewer: async (request) => {
-          const answered = await callReviewer(request);
+          const focusIds = request.focusIds;
+          let focusedCandidates: CandidateScientificIssueReport[] = [];
+          if (focusIds && focusIds.size > 0) {
+            for (const id of focusIds) fixLoopReviewedSceneIds.add(id);
+            // SCI-02 (29 Nov 2026): re-read live pending reports at call time so
+            // any report emitted by an earlier auto-fix step reaches the reviewer
+            // on the next focused check. Best-effort: falls back to run-start list.
+            let candidatesAtCall: readonly StoredScientificIssueReport[] = pendingCandidateReports;
+            try {
+              const liveAtCall =
+                (await (deps.loadScenes ?? loadLiveScenes)(pool, claimed.stageId)) ?? scenes;
+              candidatesAtCall = await listActivePendingScientificIssueReports(
+                pool as unknown as Queryable,
+                {
+                  tenantId: claimed.tenantId,
+                  versionId: claimed.versionId,
+                  scenes: liveAtCall,
+                },
+              );
+            } catch (callReportError) {
+              log.warn(
+                `package review ${claimed.id}: could not reload pending scientific issue reports at focused check; using run-start list`,
+                JSON.stringify(describeErrorSafely(callReportError)),
+              );
+            }
+            const focusedReports = candidatesAtCall.filter((report) =>
+              focusIds.has(report.sceneId),
+            );
+            for (const report of focusedReports) fixLoopSentReportIds.add(report.id);
+            focusedCandidates = focusedReports.map(toCandidateReport);
+          }
+          const answered = await callReviewer({
+            ...request,
+            ...(focusedCandidates.length > 0 ? { candidateReports: focusedCandidates } : {}),
+          });
+          fixLoopFindings.push(...toStoredFindings(answered.answer, request.slides));
           await recordUsage(answered.call, {});
           return answered;
         },
@@ -1318,6 +1471,54 @@ export async function runPackageReview(
       findings = result.findings;
       fixes = result.fixes;
       seenScenes = result.seenScenes ?? scenes;
+      // SCI-02 (29 Nov 2026): reconcile ONLY reports actually sent to the reviewer
+      // in this run, plus run-start candidates on slides this run reviewed. Any
+      // report emitted by auto-fix that no later focused check saw stays
+      // `pending_verification` so the next review settles it.
+      if (fixLoopReviewedSceneIds.size > 0) {
+        try {
+          await markObsoleteReportsForStageScenes(pool as unknown as Queryable, {
+            tenantId: claimed.tenantId,
+            versionId: claimed.versionId,
+            scenes: seenScenes,
+            now: now(),
+          });
+          const livePending = await listActivePendingScientificIssueReports(
+            pool as unknown as Queryable,
+            {
+              tenantId: claimed.tenantId,
+              versionId: claimed.versionId,
+              scenes: seenScenes,
+            },
+          );
+          const reviewedReports = livePending.filter(
+            (report) =>
+              fixLoopSentReportIds.has(report.id) ||
+              (runStartCandidateIds.has(report.id) && fixLoopReviewedSceneIds.has(report.sceneId)),
+          );
+          if (reviewedReports.length > 0) {
+            const reviewedUnitIds = new Set(
+              book.sourceKind === 'content_units' ? book.units.map((unit) => String(unit.id)) : [],
+            );
+            await reconcileScientificIssueReportsAfterReview(pool as unknown as Queryable, {
+              tenantId: claimed.tenantId,
+              versionId: claimed.versionId,
+              reviewId: claimed.id,
+              reports: reviewedReports,
+              findings: [...findings.filter((f) => f.status === 'open'), ...fixLoopFindings],
+              scenes: seenScenes,
+              reviewedUnitIds,
+              bookTruncated: review.bookTruncated,
+              now: now(),
+            });
+          }
+        } catch (reconcileError) {
+          log.warn(
+            `package review ${claimed.id}: failed to reconcile fix-loop scientific issue reports`,
+            JSON.stringify(describeErrorSafely(reconcileError)),
+          );
+        }
+      }
     } else {
       // No fix loop: every finding is the teacher's (Phase 2 behaviour).
       findings = teacherOwnedFindings(findings, slides);

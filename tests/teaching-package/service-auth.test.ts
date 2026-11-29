@@ -306,6 +306,7 @@ describe('teaching package service auth', () => {
       SLIDE_IMAGES_NOT_CARRIED: 422,
       SLIDE_IMAGE_LIMIT: 422,
       VISUAL_NOT_KEPT: 502,
+      UNVERIFIED_SCIENTIFIC_ISSUE_REPORTS: 409,
     };
 
     it('maps every code onto the folders envelope with its status', async () => {
