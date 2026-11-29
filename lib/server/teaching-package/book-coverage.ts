@@ -1113,17 +1113,22 @@ export function titleOnlyTransitions(
   outlines: readonly SceneOutline[],
   book: KafuoBookStructure,
 ): number[] {
+  const lessonBudget = (book as CoverageBookStructure).lessonBudget === true;
   const exercises = new Set(
     book.units.filter((unit) => unit.element === 'exercise').map((unit) => unit.contentUnitId),
   );
   return outlines.flatMap((outline, index) => {
     if (outline.type !== 'slide' || outline.slideType !== 'transition') return [];
-    if (citedIds(outlines[index + 1] ?? ({} as SceneOutline)).some((id) => exercises.has(id))) {
-      return [];
+    // I3 (g5.v13 only): NO title-only «تمارين» transition slide — the exercises block opens
+    // directly with its first exercise slide titled «تمارين: …». v12 keeps the exemption.
+    if (!lessonBudget) {
+      if (citedIds(outlines[index + 1] ?? ({} as SceneOutline)).some((id) => exercises.has(id))) {
+        return [];
+      }
+      // Wave 2: the «تمارين» transition is a title by design, wherever it sits (its next
+      // slide may be an attempt or carry no exercise citation yet).
+      if (EXERCISES_TITLE.test(outline.title ?? '')) return [];
     }
-    // Wave 2: the «تمارين» transition is a title by design, wherever it sits (its next
-    // slide may be an attempt or carry no exercise citation yet).
-    if (EXERCISES_TITLE.test(outline.title ?? '')) return [];
     if ((outline.suggestedImageIds ?? []).length > 0) return [];
     const lines = [...(outline.keyPoints ?? []), outline.description ?? '']
       .map((line) => line.trim())
@@ -1516,7 +1521,9 @@ function teacherParityDiagnostics(
       ...(outline.id ? { outlineId: outline.id } : {}),
       field: 'sourceContentUnitIds',
       message: split
-        ? `outline #${index + 1} splits the exercises block; keep the «تمارين» slide first, followed contiguously by its solution slides`
+        ? book.lessonBudget === true
+          ? `outline #${index + 1} splits the exercises block; keep the exercise solution slides contiguous (opening with «تمارين: …»)`
+          : `outline #${index + 1} splits the exercises block; keep the «تمارين» slide first, followed contiguously by its solution slides`
         : allowAfterSummary
           ? `outline #${index + 1} solves exercises before the last teaching slide; the exercises block must follow all teaching slides in book order`
           : `outline #${index + 1} solves exercises outside the exercises block, which closes the last part before its summary slide`,
@@ -1998,11 +2005,21 @@ function learnerFirstRequirement(
       : policy
         ? [
             'EXERCISES: element=exercise units are not taught one by one. Only in the last part,',
-            bookPartPlacement && exercisesAfterSummaryInBook(book)
-              ? 'after the closing summary slide (following the book order), comes the exercises block: one transition slide'
-              : 'just before the closing summary slide, comes the exercises block: one transition slide',
-            '«تمارين», a title only (a study tip is taught where the book prints it, in book order,',
-            'never moved onto this slide), then the exercise slides (contentRole worked_example). The engine fixes',
+            ...(lessonBudget
+              ? [
+                  bookPartPlacement && exercisesAfterSummaryInBook(book)
+                    ? 'after the closing summary slide (following the book order), comes the exercises block: open directly'
+                    : 'just before the closing summary slide, comes the exercises block: open directly',
+                  'with the first exercise slide titled «تمارين: …» (NO separate title-only «تمارين» transition slide),',
+                  'followed by any remaining exercise slides (contentRole worked_example). The engine fixes',
+                ]
+              : [
+                  bookPartPlacement && exercisesAfterSummaryInBook(book)
+                    ? 'after the closing summary slide (following the book order), comes the exercises block: one transition slide'
+                    : 'just before the closing summary slide, comes the exercises block: one transition slide',
+                  '«تمارين», a title only (a study tip is taught where the book prints it, in book order,',
+                  'never moved onto this slide), then the exercise slides (contentRole worked_example). The engine fixes',
+                ]),
             'which exercise units the block solves and on which slide (EXERCISES BLOCK below), easiest',
             "first, and adds the learner's attempt before each exercise slide. Plan EXACTLY the",
             'exercise slides the EXERCISES BLOCK lists, each citing exactly its listed units: one',
@@ -2045,8 +2062,12 @@ export function exerciseBlockRequirement(book: CoverageBookStructure | undefined
   return [
     '',
     '',
-    `EXERCISES BLOCK (fixed by the engine): one «تمارين» transition slide, then exactly ${count}`,
-    `exercise slide${count === 1 ? '' : 's'} (contentRole worked_example), in this order:`,
+    book.lessonBudget === true
+      ? `EXERCISES BLOCK (fixed by the engine): NO separate title-only «تمارين» slide; open directly with the first exercise slide titled «تمارين: …» (${count} exercise slide${count === 1 ? '' : 's'}, contentRole worked_example), in this order:`
+      : `EXERCISES BLOCK (fixed by the engine): one «تمارين» transition slide, then exactly ${count}`,
+    ...(book.lessonBudget === true
+      ? []
+      : [`exercise slide${count === 1 ? '' : 's'} (contentRole worked_example), in this order:`]),
     ...selection.slides.map((ids, index) => {
       const questions = selection.slideQuestions?.[index] ?? {};
       const units = ids.map((id) => {

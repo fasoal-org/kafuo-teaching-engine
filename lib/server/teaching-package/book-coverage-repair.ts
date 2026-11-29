@@ -991,13 +991,34 @@ export function dropTitleOnlyTransitions(
   book: CoverageBookStructure,
 ): { outlines: SceneOutline[]; dropped: number } {
   const drop = new Set(titleOnlyTransitions(outlines, book));
-  if (drop.size === 0 || drop.size === outlines.length) {
+  if (drop.size === 0 || drop.size >= outlines.length) {
     return { outlines: [...outlines], dropped: 0 };
   }
+  const exerciseIds = new Set(
+    book.units.filter((u) => u.element === 'exercise').map((u) => String(u.contentUnitId)),
+  );
+  const droppedExercisesTransition =
+    book.lessonBudget === true &&
+    [...drop].some((idx) => isExercisesTransitionSlide(outlines[idx]!, exerciseIds));
+  let titledFirstExercise = false;
   return {
     outlines: outlines
       .filter((_outline, index) => !drop.has(index))
-      .map((outline, at) => ({ ...outline, order: at + 1 })),
+      .map((outline, at) => {
+        if (
+          droppedExercisesTransition &&
+          !titledFirstExercise &&
+          outline.type === 'slide' &&
+          (outline.sourceContentUnitIds ?? []).some((id) => exerciseIds.has(String(id)))
+        ) {
+          titledFirstExercise = true;
+          const title = outline.title ?? '';
+          if (!/^\s*(?:ال)?تمارين/u.test(title)) {
+            return { ...outline, title: `تمارين: ${title}`, order: at + 1 };
+          }
+        }
+        return { ...outline, order: at + 1 };
+      }),
     dropped: drop.size,
   };
 }
