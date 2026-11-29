@@ -13,6 +13,7 @@ import type {
   PPTElement,
   QuizQuestion,
   SlideBackground,
+  SlideContentRole,
   TextDirection,
   WidgetType,
 } from '@openmaic/dsl';
@@ -25,6 +26,7 @@ import {
   type VisibleSlideInput,
 } from './slide-generation-inputs.js';
 import { buildSlideNarrationRoleContext, buildSlideRoleContext } from './slide-role-guidance.js';
+import { flowInstructionsForRole } from './flow-role-instructions.js';
 import { generateSlideAssistance, visibleCanvasText } from './slide-assistance.js';
 import {
   canvasKeyPoints,
@@ -514,8 +516,12 @@ const NO_FLOW_CONTEXT: SceneFlowPromptContext = { hasFlowContext: false, flowCon
  */
 export function buildSceneFlowContext(
   flowContext: SceneFlowContext | undefined,
+  options?: { role?: SlideContentRole },
 ): SceneFlowPromptContext {
   if (!flowContext) return NO_FLOW_CONTEXT;
+  const instructions = options?.role
+    ? flowInstructionsForRole(flowContext.instructions, options.role)
+    : flowContext.instructions;
   return {
     hasFlowContext: true,
     flowContextText: [
@@ -523,7 +529,7 @@ export function buildSceneFlowContext(
       `Teaching Model: ${flowContext.teachingModelKey}@${flowContext.teachingModelVersion}`,
       `Flow position:  ${flowContext.stageKey} (position ${flowContext.flowIndex + 1})`,
       'Authoritative Flow Instructions for this position:',
-      flowContext.instructions,
+      instructions,
       [
         'These instructions outrank every pedagogical default in this prompt and every',
         'Teaching Skill below. Generate Actions ONLY for this flow position. Do not',
@@ -711,7 +717,7 @@ export async function generateSceneContent(
       // hidden `assistancePlan` is structurally absent from its inputs.
       const guidance = toPlannerGuidance(outline);
       const contextVars = {
-        ...buildSceneFlowContext(options.flowContext),
+        ...buildSceneFlowContext(options.flowContext, { role: outline.contentRole }),
         ...(options.scientificCorrection ? { hasScientificCorrection: true } : {}),
         // A part opener or contents slide must not re-teach its part's first unit.
         ...(options.learnerFirst && isLearnerFirstFrameSlide(outline)
@@ -2550,7 +2556,7 @@ export async function generateSceneActions(
       agents: agentsText,
       userProfile: userProfile || '',
       languageDirective: languageDirective || '',
-      ...buildSceneFlowContext(options.flowContext),
+      ...buildSceneFlowContext(options.flowContext, { role: outline.contentRole }),
       ...buildSceneSkillContext(guidance, options.resolvedSkills),
       ...buildSlideNarrationRoleContext(guidance, {
         ...(learnerFirst ? { learnerFirst } : {}),

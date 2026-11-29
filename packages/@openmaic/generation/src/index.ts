@@ -30,6 +30,7 @@ export type {
   SceneSkillPromptContext,
 } from './scene-generator.js';
 export { buildSceneFlowContext, buildNarrationImageNotes } from './scene-generator.js';
+export { flowInstructionsForRole } from './flow-role-instructions.js';
 export { assertGeneratedSlideScene, buildCompleteScene } from './scene-builder.js';
 export type { BuildCompleteSceneOptions } from './scene-builder.js';
 export {
