@@ -140,22 +140,25 @@ describe('all four Action prompts receive the ONE shared spoken-script policy', 
 describe('language and register', () => {
   const [, slide, slideContent] = SCENES[0]!;
 
-  test('Saudi lessons get Saudi transition examples', async () => {
+  test('Saudi lessons get Saudi opening guidance (W3)', async () => {
     const system = await systemPrompt(slide, slideContent, saudi);
-    expect(system).toContain('«طيب، الحين ننتقل لموضوع القوة المحصلة.»');
+    expect(system).toContain('How to open naturally in educated white Saudi Arabic');
+    expect(system).toContain('example of the idea, not a phrase to copy');
+    expect(system).toContain('«شوفوا معاي الرسمة: هذي القوة المحصلة لما تتعاكس القوى.»');
     expect(system).toContain(SAUDI_POLICY);
   });
 
-  test('subject ARABIC stays MSA: MSA examples, no Saudi transition phrases', async () => {
+  test('subject ARABIC stays MSA: MSA opening guidance, no Saudi opening guidance (W3)', async () => {
     const system = await systemPrompt(slide, slideContent, {
       spokenScript: { language: 'arabic', register: 'msa' },
       spokenLanguagePolicy: MSA_POLICY,
     });
     expect(system).toContain(MSA_POLICY);
-    expect(system).toContain('«ننتقل الآن إلى موضوع جديد هو …»');
-    expect(system).not.toContain('الحين ننتقل');
-    expect(system).not.toContain('Natural Saudi openings');
-    expect(system).not.toContain('«خلونا الحين نتعرف على …»');
+    expect(system).toContain('How to open naturally in clear Modern Standard Arabic');
+    expect(system).toContain('example of the idea, not a phrase to copy');
+    expect(system).not.toContain('educated white Saudi Arabic');
+    expect(system).not.toContain('شوفوا معاي');
+    expect(system).not.toContain('خلونا نشوف');
     expect(system).not.toContain('white Saudi dialect');
   });
 
