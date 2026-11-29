@@ -21,7 +21,7 @@ Planner's note: {{description}}
 
 {{sourceContextText}}
 
-Explain the slide from this source: the definitions, reasoning and worked-example steps the slide covers must be spoken accurately and in full, in natural speech. Do not read the source out word for word, never mention "source sections", and do not go beyond this slide's key points.
+Teach this slide's part of the source: the definitions, reasoning and worked-example steps the slide covers, accurately and in full, in natural speech. Do not read the source out word for word, never mention "source sections", and leave the parts of the source that belong to other slides.
 {{/if}}
 {{courseContext}}
 {{agents}}

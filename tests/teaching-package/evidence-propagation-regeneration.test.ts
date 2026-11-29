@@ -4,7 +4,6 @@ import type { AppDocumentOutline, AppStage } from '@/lib/document-store/persiste
 import type { AppScene } from '@/lib/types/stage';
 import {
   formatReviewEvidenceBlock,
-  formatSummarySourceBlock,
   regenerateOneScene,
   resolveRegenerationSourceUnits,
   type ReviewEvidenceItem,
@@ -247,6 +246,142 @@ function mockAiCapture(captured: Array<{ stage: string; system: string; user: st
 }
 
 describe('Variant C — Scientific Evidence Propagation in Regeneration', () => {
+  it('E03 correction scopes the ratio to part b and retains the original givens for part a', async () => {
+    const captured: Array<{ stage: string; system: string; user: string }> = [];
+    const source = '(a) l/h = 1.8. (b) l/h = 2.1; 5 ≤ l ≤ 11.5 inches.';
+    const result = await regenerateOneScene({
+      scene: { ...E02_PRE_SCENE, sourceContentUnitIds: ['5527'] },
+      scenes: [E02_PRE_SCENE],
+      stage: STAGE,
+      outlineSnapshot: E02_OUTLINE,
+      instruction: 'Correct part b to [50/21, 115/21] inches. Preserve the correct part a.',
+      reviewEvidence: [{ check: 'S2', unitId: '5527', quote: '(b) l/h = 2.1.' }],
+      sourceUnits: [{ id: '5527', contentRevisionId: '594', text: source }],
+      aiCallFor: mockAiCapture(captured),
+      registerPolicy: null,
+      refuseFallbackActions: true,
+    });
+    expect(result.ok).toBe(true);
+    for (const { user } of captured) {
+      expect(user).toContain(source);
+      expect(user).toContain('Correct part b to [50/21, 115/21]');
+      expect(user).toContain('Preserve unaffected parts, their own givens and conditions');
+    }
+  });
+
+  it.each([false, true])(
+    'E07/E08 scientific correction with narrationOnly=%s uses the printed caption and scoped source ahead of stale plan content',
+    async (narrationOnly) => {
+      const path = '/api/classroom-media/stage-exp/src_8.jpg';
+      const image = {
+        id: 'photo',
+        type: 'image',
+        src: path,
+        left: 500,
+        top: 100,
+        width: 100,
+        height: 100,
+        rotate: 0,
+      };
+      const scene = {
+        ...E02_PRE_SCENE,
+        sourceContentUnitIds: ['6754'],
+        content: {
+          type: 'slide',
+          contentRole: 'worked_example',
+          canvas: { ...BASE_CANVAS, elements: [image] },
+        },
+      } as unknown as AppScene;
+      const plan = {
+        ...E02_OUTLINE,
+        outlines: [
+          {
+            ...E02_OUTLINE.outlines[0]!,
+            description:
+              'Teach through a factual comparison. Draft hypothesis: purity guarantees predictable properties.',
+            suggestedImageIds: ['src-8', 'src-2'],
+            imagePlans: [
+              {
+                imageId: 'src-8',
+                shows: 'STALE_MINE_IDENTITY',
+                teachingPoint: 'STALE_IMAGE_INTERPRETATION',
+              },
+            ],
+          },
+        ],
+        sourceVisuals: [
+          {
+            id: 'src-8',
+            servingPath: path,
+            pageNumber: 2,
+            contentResourceId: '659',
+            sha256: 'hash',
+            mimeType: 'image/jpeg',
+            figureLabel: '2-2',
+            caption: 'Solid material has a definite shape.',
+            sourceContentUnitIds: ['6754'],
+          },
+          {
+            id: 'src-2',
+            servingPath: '/api/classroom-media/stage-exp/src_2.jpg',
+            pageNumber: 1,
+            contentResourceId: '659',
+            sha256: 'another-hash',
+            mimeType: 'image/jpeg',
+            caption: 'STALE_REMOVED_IMAGE',
+          },
+        ],
+      } as unknown as AppDocumentOutline;
+      const captured: Array<{ stage: string; system: string; user: string }> = [];
+      const result = await regenerateOneScene({
+        scene,
+        scenes: [scene],
+        stage: STAGE,
+        outlineSnapshot: plan,
+        instruction:
+          'Keep the comparison, correct the figure attribution and remove the unsupported prediction.',
+        reviewEvidence: [
+          {
+            check: 'S1',
+            unitId: '6754',
+            quote: 'Figure 2-2 illustrates shape, not a salt sample identity.',
+          },
+        ],
+        sourceUnits: [
+          {
+            id: '6754',
+            contentRevisionId: '636',
+            text: 'The book focuses on the compositions and reactions of pure substances.',
+          },
+        ],
+        narrationOnly,
+        aiCallFor: (stage) => async (system, user) => {
+          captured.push({ stage, system, user });
+          return stage === 'scene-content:slide'
+            ? JSON.stringify({ elements: [{ ...image, src: 'src-8' }] })
+            : JSON.stringify([{ type: 'text', content: 'شرح المواد النقية.' }]);
+        },
+        registerPolicy: null,
+        refuseFallbackActions: true,
+      });
+      expect(result.ok).toBe(true);
+      expect(captured.map(({ stage }) => stage)).toEqual(
+        narrationOnly ? ['scene-actions'] : ['scene-content:slide', 'scene-actions'],
+      );
+      for (const { user } of captured) {
+        expect(user).toContain('Solid material has a definite shape.');
+        expect(user).toContain('Figure 2-2 illustrates shape');
+        expect(user).toContain('The book focuses on the compositions and reactions');
+        expect(user).toContain('Teach through a factual comparison.');
+        expect(user).not.toContain('STALE_MINE_IDENTITY');
+        expect(user).not.toContain('STALE_IMAGE_INTERPRETATION');
+        expect(user).not.toContain('STALE_REMOVED_IMAGE');
+      }
+      expect(captured.at(-1)!.user).toContain('[[CONTENT_UNIT id="6754" revision="636"]]');
+      if (narrationOnly && result.ok) expect(result.scene.content).toEqual(scene.content);
+    },
+  );
+
   it('E02 primary regression: propagates reviewer bookEvidence and all three original functions to both scene-content and scene-actions while excluding unrelated units', async () => {
     const captured: Array<{ stage: string; system: string; user: string }> = [];
     const instruction = fixInstruction([E02_FINDING]);
@@ -353,7 +488,6 @@ describe('Variant C — Scientific Evidence Propagation in Regeneration', () => 
   it('handles missing/empty evidence and unavailable source units safely without inventing content', async () => {
     expect(formatReviewEvidenceBlock(undefined)).toBe('');
     expect(formatReviewEvidenceBlock([{ check: 'S1', unitId: '1', quote: '   ' }])).toBe('');
-    expect(formatSummarySourceBlock([])).toBe('');
 
     const captured: Array<{ stage: string; system: string; user: string }> = [];
     const result = await regenerateOneScene({
@@ -378,28 +512,36 @@ describe('Variant C — Scientific Evidence Propagation in Regeneration', () => 
     expect(aUser).not.toContain('Approved textbook source');
   });
 
-  it('narration-only regeneration receives original cited Content Units without modifying the canvas', async () => {
-    const captured: Array<{ stage: string; system: string; user: string }> = [];
-    const result = await regenerateOneScene({
-      scene: E02_PRE_SCENE,
-      scenes: [E02_PRE_SCENE],
-      stage: STAGE,
-      outlineSnapshot: E02_OUTLINE,
-      instruction: 'أعد كتابة الشرح الصوتي بوضوح.',
-      narrationOnly: true,
-      sourceUnits: E02_SOURCE_UNITS,
-      aiCallFor: mockAiCapture(captured),
-      registerPolicy: null,
-      refuseFallbackActions: true,
-    });
+  it.each([false, true])(
+    'narration-only uses pinned source without modifying the canvas (legacy citations=%s)',
+    async (legacy) => {
+      const scene = legacy ? { ...E02_PRE_SCENE, sourceContentUnitIds: undefined } : E02_PRE_SCENE;
+      const captured: Array<{ stage: string; system: string; user: string }> = [];
+      const result = await regenerateOneScene({
+        scene,
+        scenes: [scene],
+        stage: STAGE,
+        outlineSnapshot: E02_OUTLINE,
+        instruction: 'أعد كتابة الشرح الصوتي بوضوح.',
+        narrationOnly: true,
+        sourceUnits: E02_SOURCE_UNITS,
+        aiCallFor: mockAiCapture(captured),
+        registerPolicy: null,
+        refuseFallbackActions: true,
+      });
 
-    expect(result.ok).toBe(true);
-    expect(captured.some((c) => c.stage.startsWith('scene-content'))).toBe(false);
-    const aUser = captured.find((c) => c.stage === 'scene-actions')!.user;
-    expect(aUser).toContain('Approved textbook source this slide teaches');
-    expect(aUser).toContain('f(x) = \\frac{2+x}{x^2-7x}');
-    expect(aUser).not.toContain('UNRELATED_UNIT_MARKER_DO_NOT_INJECT');
-  });
+      expect(result.ok).toBe(true);
+      expect(captured.some((c) => c.stage.startsWith('scene-content'))).toBe(false);
+      const aUser = captured.find((c) => c.stage === 'scene-actions')!.user;
+      expect(aUser).toContain('Approved textbook source this slide teaches');
+      expect(aUser).toContain('f(x) = \\frac{2+x}{x^2-7x}');
+      expect(aUser).not.toContain('UNRELATED_UNIT_MARKER_DO_NOT_INJECT');
+      if (result.ok) {
+        expect(result.scene.content).toEqual(scene.content);
+        expect(result.scene.sourceContentUnitIds).toEqual(scene.sourceContentUnitIds);
+      }
+    },
+  );
 
   it('resolveRegenerationSourceUnits filters strictly to original-attempt cited + evidence units and skips unavailable IDs', () => {
     const { relevantUnits, outlineForSource } = resolveRegenerationSourceUnits(

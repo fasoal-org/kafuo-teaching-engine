@@ -754,7 +754,7 @@ function isUsableExercise(unit: KafuoBookStructureUnit): boolean {
  * checks those usable exercise units; otherwise all usable exercise units in the book.
  */
 export function exercisesAfterSummaryInBook(
-  book: Pick<KafuoBookStructure, 'units'>,
+  book: { units: readonly KafuoBookStructureUnit[] },
   usedExerciseIds?: ReadonlySet<string>,
 ): boolean {
   let summaryPos = -1;

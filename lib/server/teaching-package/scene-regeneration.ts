@@ -34,6 +34,7 @@ import {
 import {
   isBookPartPlacementModel,
   isGuideAnswerModel,
+  isLearnerFirstModel,
   isTeacherParityModel,
   resolveSacredExerciseUnitIds,
 } from '@/lib/server/teaching-package/book-coverage';
@@ -51,6 +52,8 @@ import {
   voiceRegeneratedScene,
 } from '@/lib/server/teaching-package/regenerated-scene-voice';
 import { guideAnswerContextOf } from '@/lib/server/teaching-package/guide-answer-context';
+import { stripProviderImageDescriptions } from '@/lib/server/teaching-package/learner-first-source';
+import { withoutSacredItems } from '@/lib/server/teaching-package/sacred-text';
 import {
   checkSlideImageAddition,
   replanSlideWithImage,
@@ -799,17 +802,34 @@ export async function regenerateSlideScene(
           tenantId: grant.tenantId,
         })
       : null;
+    if (
+      retainedUnitsResult?.resolvedAttemptId &&
+      retainedUnitsResult.resolvedAttemptId !== retained?.attemptId
+    ) {
+      throw new TeachingPackageError(
+        'STAGE_NOT_LIVE',
+        'the package source changed while preparing regeneration; retry against the current stage',
+      );
+    }
     const retainedUnits =
       retainedUnitsResult && retainedUnitsResult.lineageStatus !== 'unavailable'
         ? retainedUnitsResult.units
         : null;
     const slideSourceUnits =
       row.previousScene.type === 'slide' && retainedUnits
-        ? retainedUnits.map((unit) => ({
-            id: unit.unitId,
-            title: unit.title,
-            text: unit.normalizedText,
-          }))
+        ? retainedUnits.map((unit) => {
+            const text = sacredExerciseUnitIds?.includes(unit.unitId)
+              ? withoutSacredItems(unit.normalizedText)
+              : unit.normalizedText;
+            return {
+              id: unit.unitId,
+              title: unit.title,
+              contentRevisionId: unit.contentRevisionId,
+              text: isLearnerFirstModel(version.teachingModel)
+                ? stripProviderImageDescriptions(text, stage.language)
+                : text,
+            };
+          })
         : [];
     const guideAnswers =
       retained && retainedUnits && isGuideAnswerModel(version.teachingModel)
@@ -994,7 +1014,7 @@ export async function regenerateSlideScene(
           {
             tenantId: grant.tenantId,
             versionId: grant.versionId,
-            attemptId: version.currentAttemptId,
+            attemptId: retained?.attemptId ?? version.currentAttemptId,
             stageId: grant.stageId,
             sceneId: row.sceneId,
             sceneDigest: committedDigest,

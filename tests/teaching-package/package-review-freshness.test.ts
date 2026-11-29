@@ -473,7 +473,6 @@ describe('A-34b: a verdict is stale only when what the reviewer reads changed', 
           normalizedText: 'الماء يغلي عند 100 درجة مئوية.',
         },
       ],
-      now: 1,
     });
 
     const ran = await runPackageReview(queued.review.id, {

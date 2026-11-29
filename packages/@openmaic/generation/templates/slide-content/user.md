@@ -9,7 +9,15 @@
 ## PLANNING GUIDANCE — for your understanding only; nothing in this block is slide text
 
 - **Planner's note**: {{description}}
-{{#if hasRoleGuidance}}
+{{#if hasScientificCorrection}}
+
+Preserve the planner's teaching purpose and the Flow, but verify scientific statements against the original source and the scoped reviewer evidence. Where they conflict, correct only the affected claim. Keep unrelated parts, values, conditions and valid alternative formulations. Use the source's own figure labels and captions for attribution. An image with no established identity must not be given a textbook figure number or scientific identity inferred from the planner's description.
+{{/if}}{{#if hasFlowContext}}
+
+### Teaching Model Flow — this scene's phase
+
+{{flowContextText}}
+{{/if}}{{#if hasRoleGuidance}}
 
 ### What this slide is for
 

@@ -114,6 +114,21 @@ describe('buildSceneSourceContext', () => {
     expect(context.sourceContextText).toContain('[the rest of this section is not shown');
     expect(context.sourceContextText).toContain('Source section 2: After\n[not shown');
   });
+
+  it('stops at a complete line and gives SCI-02 only citations whose text is shown', () => {
+    const complete = 'Given a point (3, 11), use y - 11 = 2(x - 3).';
+    const oversized = `Next line: ${'x'.repeat(MAX_SCENE_SOURCE_CHARS)}`;
+    const context = buildSceneSourceContext(
+      teaching({}),
+      [{ id: '10', contentRevisionId: '625', text: `${complete}\n${oversized}` }, UNITS[1]!],
+      { includeCitations: true },
+    );
+    expect(context.sourceContextText).toContain(complete);
+    expect(context.sourceContextText).not.toContain('Next line:');
+    expect(context.sourceContextText).toContain('[[CONTENT_UNIT id="10" revision="625"]]');
+    expect(context.sourceContextText).not.toContain('id="11"');
+    expect(context.shownUnitIds).toEqual(['10']);
+  });
 });
 
 describe('scene prompts', () => {
@@ -143,9 +158,10 @@ describe('scene prompts', () => {
       teaching({ contentRole: 'check_understanding' }),
       SLIDE_CONTENT,
       capture(store, ACTIONS_RESPONSE),
-      { sourceUnits: UNITS },
+      { sourceUnits: UNITS, scientificIssueReporting: true },
     );
     expect(store.user).not.toContain(WORKED);
+    expect(store.user).not.toContain('[[CONTENT_UNIT');
   });
 
   // g5.v12 (critical items 27 Nov 2026, QZ-1 and QZ-6): the questions written from the book.

@@ -63,6 +63,9 @@ function toPdfImage(entry: SourceVisualManifestEntry): PdfImage {
     src: entry.servingPath,
     pageNumber: entry.pageNumber ?? 0,
     ...(entry.description !== undefined ? { description: entry.description } : {}),
+    ...(entry.caption ? { caption: entry.caption } : {}),
+    ...(entry.figureLabel ? { figureLabel: entry.figureLabel } : {}),
+    ...(entry.sourceContentUnitIds ? { sourceContentUnitIds: entry.sourceContentUnitIds } : {}),
     ...(entry.width !== undefined ? { width: entry.width } : {}),
     ...(entry.height !== undefined ? { height: entry.height } : {}),
   };

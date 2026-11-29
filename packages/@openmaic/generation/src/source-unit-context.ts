@@ -14,8 +14,8 @@
  *   introduction or recap does not need the full text.
  * - Bounded: at most {@link MAX_SCENE_SOURCE_CHARS} characters per slide. A
  *   cut is stated in the prompt and reported to the caller — never silent.
- * - No ids or markers: unit titles only, so nothing internal can be echoed
- *   into slide text or speech (`findInternalLeaks`).
+ * - Unit titles only by default. SCI-02 can attach internal citations to
+ *   the source sections whose text the model actually receives.
  *
  * Absent `sourceUnits` → `{ hasSourceContext: false }` and every prompt
  * renders byte-identically to before.
@@ -27,6 +27,7 @@ export interface SourceUnitText {
   id: string;
   title?: string | null;
   text: string;
+  contentRevisionId?: string | null;
 }
 
 /** Per-slide budget for source text (characters), shared by content and narration. */
@@ -45,21 +46,32 @@ export interface SceneSourceContext {
   sourceContextText: string;
   /** Units (ids) that did not fit the budget in full; empty when nothing was cut. */
   clippedUnitIds: string[];
+  shownUnitIds: string[];
 }
 
 const NONE: SceneSourceContext = {
   hasSourceContext: false,
   sourceContextText: '',
   clippedUnitIds: [],
+  shownUnitIds: [],
 };
 
 export function buildSceneSourceContext(
   outline: Pick<SceneOutline, 'type' | 'contentRole' | 'sourceContentUnitIds'>,
   sourceUnits: readonly SourceUnitText[] | undefined,
+  options: { allowSummary?: boolean; includeCitations?: boolean } = {},
 ): SceneSourceContext {
   if (!sourceUnits?.length || outline.type !== 'slide') return NONE;
-  if (outline.contentRole && !SOURCE_CONTEXT_ROLES.has(outline.contentRole)) return NONE;
-  return renderCitedUnits(outline.sourceContentUnitIds, sourceUnits, null);
+  const role = outline.contentRole;
+  if (role && !SOURCE_CONTEXT_ROLES.has(role) && !(options.allowSummary && role === 'summary')) {
+    return NONE;
+  }
+  return renderCitedUnits(
+    outline.sourceContentUnitIds,
+    sourceUnits,
+    null,
+    options.includeCitations,
+  );
 }
 
 /**
@@ -133,6 +145,7 @@ function renderCitedUnits(
   citedIds: readonly string[] | undefined,
   sourceUnits: readonly SourceUnitText[],
   only: ReadonlySet<string> | null,
+  includeCitations = false,
 ): SceneSourceContext {
   const byId = new Map(sourceUnits.map((unit) => [String(unit.id), unit]));
   const cited = [...new Set((citedIds ?? []).map(String))]
@@ -147,6 +160,7 @@ function renderCitedUnits(
   let budget = MAX_SCENE_SOURCE_CHARS;
   const sections: string[] = [];
   const clippedUnitIds: string[] = [];
+  const shownUnitIds: string[] = [];
   for (const [index, unit] of cited.entries()) {
     const heading = `Source section ${index + 1}${unit.title?.trim() ? `: ${unit.title.trim()}` : ''}`;
     const text = unit.text.trim();
@@ -155,16 +169,26 @@ function renderCitedUnits(
       sections.push(`${heading}\n[not shown: the source for this slide exceeds the length limit]`);
       continue;
     }
+    const citation = includeCitations
+      ? `\n[[CONTENT_UNIT id=${JSON.stringify(String(unit.id))}${unit.contentRevisionId ? ` revision=${JSON.stringify(unit.contentRevisionId)}` : ''}]]`
+      : '';
+    shownUnitIds.push(String(unit.id));
     if (text.length > budget) {
       clippedUnitIds.push(String(unit.id));
+      const lastCompleteLine = text.lastIndexOf('\n', budget);
       sections.push(
-        `${heading}\n${text.slice(0, budget)}\n[the rest of this section is not shown: length limit]`,
+        `${heading}${citation}\n${text.slice(0, lastCompleteLine > 0 ? lastCompleteLine : budget)}\n[the rest of this section is not shown: length limit]`,
       );
       budget = 0;
       continue;
     }
-    sections.push(`${heading}\n${text}`);
+    sections.push(`${heading}${citation}\n${text}`);
     budget -= text.length;
   }
-  return { hasSourceContext: true, sourceContextText: sections.join('\n\n'), clippedUnitIds };
+  return {
+    hasSourceContext: true,
+    sourceContextText: sections.join('\n\n'),
+    clippedUnitIds,
+    shownUnitIds,
+  };
 }

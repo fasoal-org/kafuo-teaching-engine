@@ -1136,6 +1136,7 @@ async function runKafuoAttempt(
             // solves a verse or hadith item, so its unit text drops them.
             // g5.v10: and never carries the parser's figure descriptions.
             text: promptUnitText(unit),
+            contentRevisionId: kafuo.normalizedContentResource?.contentRevisionId,
           })),
         }
       : {}),

@@ -420,6 +420,7 @@ function makeSlideScene(id: string, bodyText: string, speechText = 'شرح ال�
 const BASE_OUTLINE: SceneOutline = {
   id: 'scene-1',
   type: 'slide',
+  order: 1,
   title: 'معدل التفاعل',
   description: 'شرح قانون سرعة التفاعل الكيميائي',
   keyPoints: ['قانون سرعة التفاعل'],
@@ -1200,8 +1201,9 @@ describe('SCI-02 — Scientific Error Reporting During Generation', () => {
       scenes: [scene],
       stage: BASE_STAGE,
       outlineSnapshot: {
-        stageId: BASE_STAGE.id,
         outlines: [BASE_OUTLINE],
+        createdAt: 1,
+        updatedAt: 1,
       },
       instruction: 'صحح معادلة سرعة التفاعل لتصبح Δ[A] / Δt.',
       reviewEvidence: [
@@ -1722,7 +1724,6 @@ describe('SCI-02 — Scientific Error Reporting During Generation', () => {
             normalizedText: 'نص الكتاب الصحيح',
           },
         ],
-        now: 1,
       });
 
       // Seed a flagged/refix review whose `reviewedAt` is ALREADY non-null (first review done).
@@ -2244,7 +2245,6 @@ describe('SCI-02 — Scientific Error Reporting During Generation', () => {
             normalizedText: 'نص الكتاب الصحيح',
           },
         ],
-        now: 1,
       });
       await insertQueuedReview(qp, {
         id: 'tpr-af1',
@@ -2404,7 +2404,6 @@ describe('SCI-02 — Scientific Error Reporting During Generation', () => {
             normalizedText: 'نص الكتاب الصحيح',
           },
         ],
-        now: 1,
       });
       await insertQueuedReview(qp, {
         id: 'tpr-af2',

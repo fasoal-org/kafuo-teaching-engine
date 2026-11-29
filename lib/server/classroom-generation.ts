@@ -2861,6 +2861,7 @@ export async function generateClassroom(
             return await withGenerationRetry(
               () =>
                 generateSceneContent(fromOutline, contentCall.aiCall, {
+                  flowContext: prepared[index]?.flowContext,
                   agents,
                   languageDirective,
                   ...(textDirection !== undefined ? { textDirection } : {}),

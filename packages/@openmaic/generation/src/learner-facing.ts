@@ -27,6 +27,8 @@ const INTERNAL_IDENTIFIERS = [
   'higher_order',
   'PLANNING GUIDANCE',
   'LEARNER CONTENT',
+  '[[CONTENT_UNIT',
+  'scientific_issue_report',
 ] as const;
 
 const INTERNAL_PATTERN = new RegExp(

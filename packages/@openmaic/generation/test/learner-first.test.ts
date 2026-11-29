@@ -108,11 +108,19 @@ describe('g5.v10 learner-first prompts', () => {
 
   it('states every owner rule in the narration and slide rules', () => {
     const narration = learnerFirstNarrationRules();
-    expect(narration).toContain('spotlight its element id');
+    expect(narration).toContain('spotlighting its element id');
     expect(narration).toContain('Never say "right" where the slide says "left"');
     expect(narration).toContain('A/a = «إيه»');
     expect(narration).toContain('«المتغير إن»');
-    expect(narration).toContain('Never describe colours, line styles or positions');
+    // Narration prompt rewrite (28 Nov 2026, V2): the image rule is maths-only, the canvas
+    // never overrides the source, and the Latin-letter reading wins over «سين»/«صاد».
+    expect(narration).toContain('In mathematics, explain an image or diagram');
+    expect(narration).toContain('never describe where something sits on the page');
+    expect(narration).not.toContain('explained as mathematics');
+    expect(narration).not.toContain('follow the element');
+    expect(narration).toContain('Neither overrides the approved source on scientific content');
+    expect(narration).toContain('those names belong to the Arabic letters س and ص only');
+    expect(narration).toContain('«جزيء الأكسجين، أو اثنين»');
     expect(narration).toContain('say the claim itself in full');
     // Quality plan W4: a structural slide gets its own two rules, no definition box.
     const structural = learnerFirstSlideVars(true, true).learnerFirstSlideRules as string;
@@ -156,6 +164,7 @@ describe('g5.v10 learner-first prompts', () => {
     const task = learnerFirstNarrationRules('check_understanding');
     expect(task).toContain('Read EVERY item the slide shows aloud');
     expect(task).toContain('never solve an item');
+    expect(task).toContain('never steer the learner towards it');
     expect(task).not.toContain('to its final answer');
     expect(learnerFirstNarrationRules('worked_example')).toContain('to its final answer');
     expect(learnerFirstNarrationRules('practice')).toContain('never solve an item');

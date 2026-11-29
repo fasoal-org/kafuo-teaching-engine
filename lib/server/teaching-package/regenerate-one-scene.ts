@@ -21,7 +21,6 @@ import {
   buildNarrationImageNotes,
   generateSceneActions,
   generateSceneContent,
-  MAX_SCENE_SOURCE_CHARS,
   type AICallFn,
   type GeneratedSlideContent,
   type NarrationImageNote,
@@ -53,6 +52,8 @@ import {
 } from '@/lib/server/speech/register-policy';
 import { validateSceneActionStructure } from '@/lib/server/teaching-package/action-validation';
 import { buildSceneAlignmentBaseline } from '@/lib/server/teaching-package/alignment';
+import { citedContentUnitIds } from '@/lib/server/teaching-package/content-unit-coverage';
+import { namedFigures } from '@/lib/server/teaching-package/package-review-input';
 import {
   TeachingPackageError,
   type TeachingPackageErrorCode,
@@ -506,7 +507,7 @@ export function formatReviewEvidenceBlock(
     lines.push(meta ? `- (${meta}) «${quote}»` : `- «${quote}»`);
   }
   if (lines.length === 0) return '';
-  return `الدليل المصدري المعتمد من الكتاب (التزم به حرفيًا ولا تخترع قيمًا أو صيغًا غير موجودة فيه):\n${lines.join('\n')}`;
+  return `الدليل المصدري المعتمد من الكتاب (التزم به حرفيًا ولا تخترع قيمًا أو صيغًا غير موجودة فيه):\n${lines.join('\n')}\n\nUse the source and reviewer evidence for the affected scientific claim. Treat the old planner's note, visual interpretation and prior slide as context for the teaching purpose and the edit, not as evidence against the source. Preserve unaffected parts, their own givens and conditions, and valid equivalent formulations. Keep the Flow, Skills and learner answer boundaries.`;
 }
 
 /**
@@ -548,25 +549,11 @@ export function resolveRegenerationSourceUnits(
   return { relevantUnits, outlineForSource };
 }
 
-/**
- * Render relevant original Content Units for a `summary` slide during scientific
- * correction (Variant C: E05/E06). Uses titles only (no internal IDs) and respects
- * `MAX_SCENE_SOURCE_CHARS`.
- */
-export function formatSummarySourceBlock(units: readonly SourceUnitText[]): string {
-  if (!units.length) return '';
-  const blocks: string[] = [];
-  let remaining = MAX_SCENE_SOURCE_CHARS;
-  for (const unit of units) {
-    const text = unit.text.trim();
-    if (!text || remaining <= 0) continue;
-    const heading = unit.title?.trim() ? `#### ${unit.title.trim()}\n` : '';
-    const slice = text.slice(0, remaining);
-    remaining -= slice.length;
-    blocks.push(`${heading}${slice}`);
-  }
-  if (blocks.length === 0) return '';
-  return `### Approved textbook source this slide teaches\n${blocks.join('\n\n')}`;
+/** Legacy scenes can read their linked plan's citations without changing saved scene identity. */
+function sourceOutlineOf(input: RegenerateOneSceneInput, outline: SceneOutline): SceneOutline {
+  return outline.sourceContentUnitIds !== undefined
+    ? outline
+    : { ...outline, sourceContentUnitIds: citedContentUnitIds(input.scene, input.outlineSnapshot) };
 }
 
 export async function regenerateOneScene(
@@ -619,6 +606,27 @@ export async function regenerateOneScene(
     outline.slideType === undefined &&
     outline.contentRole === undefined &&
     outline.contentKind === undefined;
+  const evidenceBlock = formatReviewEvidenceBlock(input.reviewEvidence);
+  const sourceVisuals = input.outlineSnapshot?.sourceVisuals;
+  let suggestedImageIds = outline.suggestedImageIds;
+  if (evidenceBlock && !replanned) {
+    const shownSources = new Set(
+      pre.content.canvas.elements.flatMap((element) =>
+        element.type === 'image' ? [element.src] : [],
+      ),
+    );
+    const reviewedFigures = new Set(
+      (input.reviewEvidence ?? []).flatMap(({ quote }) => namedFigures(quote)),
+    );
+    // Older selections may point at a deleted or misattributed asset. A correction
+    // can reuse what is visible or a figure explicitly identified by the reviewer.
+    suggestedImageIds = sourceVisuals
+      ?.filter(
+        ({ id, servingPath }) =>
+          shownSources.has(servingPath) || reviewedFigures.has(id.replace(/^src-/, 'src_')),
+      )
+      .map(({ id }) => id);
+  }
 
   // 2. Book images (§7.4). A re-planned slide starts from an empty canvas: only the
   //    visuals its new plan selects are offered, never the old slide's images.
@@ -626,8 +634,8 @@ export async function regenerateOneScene(
     canvas: replanned
       ? { elements: [], background: pre.content.canvas.background }
       : pre.content.canvas,
-    sourceVisuals: input.outlineSnapshot?.sourceVisuals,
-    suggestedImageIds: outline.suggestedImageIds,
+    sourceVisuals,
+    suggestedImageIds,
     // The app outline type predates the planner field; the stored plan carries it.
     visualPlan: (outline as { visualPlan?: VisualPlan }).visualPlan,
   });
@@ -644,26 +652,26 @@ export async function regenerateOneScene(
   // g5.v11 (review finding 2): the regenerated slide is checked like the run's.
   const guard = guided?.guard ?? null;
   let settledOutline = outline;
-  const evidenceBlock = formatReviewEvidenceBlock(input.reviewEvidence);
-  const isSummaryRole = outline.contentRole === 'summary';
+  const sourceOutline = sourceOutlineOf(input, outline);
   const { relevantUnits, outlineForSource } = resolveRegenerationSourceUnits(
-    outline,
+    sourceOutline,
     input.sourceUnits,
     input.reviewEvidence,
   );
-  const summarySourceBlock =
-    input.allowSummarySourceContext && isSummaryRole && relevantUnits.length > 0
-      ? formatSummarySourceBlock(relevantUnits)
-      : '';
-  const effectiveEditDirective = [input.instruction, evidenceBlock, summarySourceBlock]
-    .filter(Boolean)
-    .join('\n\n');
+  const effectiveEditDirective = [input.instruction, evidenceBlock].filter(Boolean).join('\n\n');
 
   const generateSlide = (fromOutline: SceneOutline, correctiveNote?: string) => {
-    const usePromptSourceUnits = !isSummaryRole && relevantUnits.length > 0;
-    const contentOutline = usePromptSourceUnits
-      ? { ...fromOutline, sourceContentUnitIds: outlineForSource.sourceContentUnitIds }
-      : fromOutline;
+    const contentOutline: SceneOutline = {
+      ...fromOutline,
+      ...(relevantUnits.length > 0
+        ? { sourceContentUnitIds: outlineForSource.sourceContentUnitIds }
+        : {}),
+      // A finding can invalidate a stored interpretation without changing the asset identity.
+      ...(evidenceBlock ? { imagePlans: undefined } : {}),
+    };
+    const correction = [replanned ? evidenceBlock : '', correctiveNote]
+      .filter(Boolean)
+      .join('\n\n');
     return generateContent(contentOutline, input.aiCallFor(sceneContentStage('slide')), {
       agents,
       languageDirective,
@@ -674,15 +682,19 @@ export async function regenerateOneScene(
       // A re-planned slide is generated fresh from its plan, as an inserted slide
       // is; every other regeneration edits the current slide.
       ...(replanned ? {} : { editDirective: effectiveEditDirective, baselineContent: baseline }),
-      ...(usePromptSourceUnits ? { sourceUnits: relevantUnits } : {}),
-      ...(input.governed ? { resolvedSkills: input.governed.resolvedSkills } : {}),
+      sourceUnits: relevantUnits,
+      allowSummarySourceContext: input.allowSummarySourceContext,
+      scientificCorrection: Boolean(evidenceBlock),
+      ...(input.governed
+        ? { resolvedSkills: input.governed.resolvedSkills, flowContext: input.governed.flowContext }
+        : {}),
       ...(isTeacherParityModel(input.teachingModel) ? { visibleWorkingSteps: true } : {}),
       // g5.v10 (learner-first plan W4): the same canvas rules as the run.
       ...(isLearnerFirstModel(input.teachingModel) ? { learnerFirst: true } : {}),
       // g5.v12 (W2.5): the opener carries no objectives and no big idea, as in the run.
       ...(isBookPartPlacementModel(input.teachingModel) ? { bookPartOpener: true } : {}),
       ...sacredPromptOf(input),
-      ...(correctiveNote ? { correctiveNote } : {}),
+      ...(correction ? { correctiveNote: correction } : {}),
       onFailure: (event) => {
         contentFailure = event;
       },
@@ -754,7 +766,14 @@ export async function regenerateOneScene(
   // 4. Actions under the register policy; fallback defaults refused.
   // Each lifted book image reaches narration with its own planned note.
   const imageNotes = hasImageMapping
-    ? buildNarrationImageNotes(outline, assignedImages, imageMapping)
+    ? buildNarrationImageNotes(
+        {
+          suggestedImageIds: assignedImages.map(({ id }) => id),
+          ...(evidenceBlock ? {} : { imagePlans: outline.imagePlans }),
+        },
+        assignedImages,
+        imageMapping,
+      )
     : undefined;
   // A moved lesson part (owner, 14 Nov 2026): the narration follows the move too,
   // so the narration model gets the same directive as the content model.
@@ -763,7 +782,9 @@ export async function regenerateOneScene(
   // slide 21), and the narration is checked against the new canvas.
   const learnerFirst = isLearnerFirstModel(input.teachingModel);
   const narrationDirective =
-    input.sourceContentUnitIds || (learnerFirst && !replanned) ? input.instruction : undefined;
+    evidenceBlock || input.sourceContentUnitIds || (learnerFirst && !replanned)
+      ? input.instruction
+      : undefined;
   const generatedActions = await slideActions(input, settledOutline, content, {
     imageNotes,
     ...(narrationDirective ? { directive: narrationDirective } : {}),
@@ -960,18 +981,15 @@ async function slideActions(
     : 'SCENE_ACTION_GENERATION_FAILED';
   const { imageNotes, directive, guard } = options;
   const evidenceBlock = formatReviewEvidenceBlock(input.reviewEvidence);
-  const isSummaryRole = outline.contentRole === 'summary';
+  const sourceOutline = sourceOutlineOf(input, outline);
   const { relevantUnits, outlineForSource } = resolveRegenerationSourceUnits(
-    outline,
+    sourceOutline,
     input.sourceUnits,
     input.reviewEvidence,
   );
-  const summarySourceBlock =
-    input.allowSummarySourceContext && isSummaryRole && relevantUnits.length > 0
-      ? formatSummarySourceBlock(relevantUnits)
-      : '';
-  const usePromptSourceUnits = !isSummaryRole && relevantUnits.length > 0;
-  const actionsOutline = usePromptSourceUnits ? outlineForSource : outline;
+  const actionsOutline = evidenceBlock
+    ? { ...outlineForSource, visualPlan: undefined }
+    : outlineForSource;
 
   let latestReports: ScientificIssueReportInput[] = [];
   const narrationOf = (narrationDirective: string | undefined) => {
@@ -981,9 +999,8 @@ async function slideActions(
       async (registerCorrection) => {
         latestReports = [];
         const correctiveContext =
-          [narrationDirective, evidenceBlock, summarySourceBlock, registerCorrection]
-            .filter(Boolean)
-            .join('\n\n') || undefined;
+          [narrationDirective, evidenceBlock, registerCorrection].filter(Boolean).join('\n\n') ||
+          undefined;
         let fellBack: SceneActionsFallback | undefined;
         const generated = await generateActions(
           actionsOutline,
@@ -998,7 +1015,9 @@ async function slideActions(
               : {}),
             ...(spokenScript ? { spokenScript } : {}),
             ...(correctiveContext ? { correctiveContext } : {}),
-            ...(usePromptSourceUnits ? { sourceUnits: relevantUnits } : {}),
+            sourceUnits: relevantUnits,
+            allowSummarySourceContext: input.allowSummarySourceContext,
+            useCanvasKeyPoints: true,
             ...(input.governed ? { flowContext: input.governed.flowContext } : {}),
             ...(input.governed ? { resolvedSkills: input.governed.resolvedSkills } : {}),
             ...(imageNotes ? { imageNotes } : {}),
@@ -1094,20 +1113,17 @@ async function regenerateSlideNarration(
   const shown = (input.outlineSnapshot?.sourceVisuals ?? []).filter((entry) =>
     shownSources.has(entry.servingPath),
   );
-  const shownIds = new Set(shown.map((entry) => entry.id));
   const seeded = seededOutline(pre, input.outlineSnapshot, input.scenes);
   // The outline keeps only the images still shown: a deleted one has no note.
   const outline: SceneOutline = {
     ...seeded,
-    ...(seeded.suggestedImageIds
-      ? { suggestedImageIds: seeded.suggestedImageIds.filter((id) => shownIds.has(id)) }
-      : {}),
+    suggestedImageIds: shown.map(({ id }) => id),
   };
   const notes =
     shown.length > 0
       ? buildNarrationImageNotes(
-          outline,
-          shown.map((entry) => ({ id: entry.id })),
+          input.reviewEvidence?.length ? { ...outline, imagePlans: undefined } : outline,
+          shown,
           Object.fromEntries(shown.map((entry) => [entry.id, entry.servingPath])),
         )
       : {};
