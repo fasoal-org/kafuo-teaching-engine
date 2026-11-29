@@ -28,7 +28,14 @@
  */
 import type { Queryable } from '@openmaic/storage/document/pg';
 
-import { isBookPartPlacementModel } from '@/lib/server/teaching-package/book-coverage';
+import {
+  isBookPartPlacementModel,
+  isLessonBudgetModel,
+} from '@/lib/server/teaching-package/book-coverage';
+import {
+  evaluateLessonNarrationBudget,
+  LESSON_OVER_BUDGET,
+} from '@/lib/server/teaching-package/lesson-budget';
 import {
   resolveGateWarnings,
   slideScopeDigest,
@@ -118,13 +125,60 @@ export const inconclusiveScientificIssueReportsSource: WarningSource = async (co
 };
 
 /**
+ * W5 (g5.v13 only): surface an open LESSON_OVER_BUDGET warning on Submit and Approve
+ * so the admin must correct the lesson or explicitly accept the budget overrun using
+ * the existing warning-acceptance path. Never fires on g5.v12 or older.
+ */
+export const lessonBudgetWarningSource: WarningSource = async (context) => {
+  if (!isLessonBudgetModel(context.version.teachingModel)) return [];
+  const scenes = await context.scenes();
+  if (scenes.length === 0) return [];
+  const meterInput = scenes.map((scene, idx) => ({
+    id: scene.id,
+    outlineId: scene.outlineId,
+    order: typeof scene.order === 'number' ? scene.order : idx + 1,
+    type: scene.type,
+    title: scene.title,
+    contentRole: (scene.content as { contentRole?: string } | undefined)?.contentRole,
+    sourceContentUnitIds: scene.sourceContentUnitIds,
+    actions: (scene.actions ?? []).map((a) => ({
+      type: a.type,
+      text: (a as { text?: string }).text,
+    })),
+  }));
+  const { metrics } = evaluateLessonNarrationBudget(meterInput);
+  if (!metrics.overBudget) return [];
+  return [
+    {
+      code: LESSON_OVER_BUDGET,
+      gate: context.gate,
+      targetKey: `lesson:${context.version.id}`,
+      scopeDigest: slideScopeDigest(scenes),
+      message: `Lesson exceeds g5.v13 budget (${metrics.reasons.join('; ')})`,
+      details: {
+        sceneCount: metrics.sceneCount,
+        explanationWords: metrics.explanationWords,
+        estimatedExplanationMinutes: metrics.estimatedExplanationMinutes,
+        measuredExplanationMinutes: metrics.measuredExplanationMinutes,
+        reasons: metrics.reasons,
+      },
+      scenes: [],
+      accepterRole: context.gate === 'approve' ? 'reviewer' : 'teacher',
+      reasonRequired: true,
+    },
+  ];
+};
+
+/**
  * Each gate's warning sources, in the order the gate reads them.
  * SCI-02 (29 Nov 2026): `inconclusiveScientificIssueReportsSource` is registered
  * on both `submit` and `approve` (g5.v12 only, gated by `resolveGate`).
+ * W5 (29 Nov 2026): `lessonBudgetWarningSource` is registered on both `submit` and
+ * `approve` (g5.v13 only).
  */
 export const WARNING_SOURCES: Record<WarningGate, WarningSource[]> = {
-  submit: [inconclusiveScientificIssueReportsSource],
-  approve: [inconclusiveScientificIssueReportsSource],
+  submit: [inconclusiveScientificIssueReportsSource, lessonBudgetWarningSource],
+  approve: [inconclusiveScientificIssueReportsSource, lessonBudgetWarningSource],
 };
 
 async function resolveGate(

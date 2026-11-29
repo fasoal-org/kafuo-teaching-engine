@@ -168,6 +168,10 @@ import {
   providerSafeImageDescription,
   stripProviderImageDescriptions,
 } from '@/lib/server/teaching-package/learner-first-source';
+import {
+  evaluatePlanBudget,
+  LESSON_OVER_BUDGET,
+} from '@/lib/server/teaching-package/lesson-budget';
 import { insertAttemptQuizzes } from '@/lib/server/teaching-package/attempt-quizzes';
 import {
   checkQuizReferences,
@@ -1712,6 +1716,20 @@ async function runKafuoAttempt(
                   // the attempts' hidden keys, never to a try-it slide. Rebuilt on every
                   // outline from the current plans (re-review finding 2); a resumed run's
                   // settled items (D-19) stay without them, its removed ones left out.
+                  // W5 (g5.v13): check total scene count after repair and attempt injection.
+                  // Over 20 -> generate as planned (nothing removed) and record LESSON_OVER_BUDGET.
+                  if (isLessonBudget) {
+                    const planBudget = evaluatePlanBudget(withAttempts);
+                    if (planBudget.overBudget && planBudget.diagnostic) {
+                      log.warn(
+                        `Teaching package attempt ${attemptId}: ${LESSON_OVER_BUDGET} (${planBudget.sceneCount} scenes > ${planBudget.maxScenes})`,
+                      );
+                      void patchSnapshot(pool, attemptId, (snapshot) => ({
+                        ...snapshot,
+                        lessonBudgetDiagnostic: planBudget.diagnostic,
+                      })).catch(() => {});
+                    }
+                  }
                   if (!guideAnswers || !kafuo.bookStructure || !guideGuard) return withAttempts;
                   const plans = guideOutlinePlans(withAttempts, kafuo.bookStructure, guideAnswers, {
                     ...(slideQuestions ? { slideQuestions } : {}),

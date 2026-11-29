@@ -32,6 +32,10 @@ import {
   type BookCoverageRepairContext,
 } from '@/lib/server/teaching-package/book-coverage-repair';
 import {
+  LESSON_BUDGET_MAX_SCENES,
+  reservedAttemptQuizCount,
+} from '@/lib/server/teaching-package/lesson-budget';
+import {
   factGroupsOf,
   factSlidesOfOutlines,
   groupSlidesOf,
@@ -188,7 +192,53 @@ export async function repairFactGaps(
       }
     }
     if (anchorIndex < 0) continue;
+    const budgetHeadroom = lessonBudget
+      ? Math.max(
+          0,
+          LESSON_BUDGET_MAX_SCENES -
+            reservedAttemptQuizCount(context.book) -
+            current.length -
+            toPlan.length,
+        )
+      : Number.POSITIVE_INFINITY;
+    let plannedForUnit = 0;
     for (const [groupIndex, group] of orphans) {
+      // W5 (g5.v13): plan repairs never pass 20 scenes; add the fact to the existing
+      // slide's keyPoints / narrationPoints instead of inserting a new slide.
+      if (lessonBudget && plannedForUnit >= budgetHeadroom) {
+        const target = current[anchorIndex]!;
+        const kpAdds: string[] = [];
+        const npAdds: string[] = [];
+        for (const gap of group) {
+          if (gap.fact.kind === 'statement') {
+            npAdds.push(gap.fact.sentence);
+          } else {
+            kpAdds.push(gap.fact.sentence);
+          }
+        }
+        const freshKp = [...new Set(kpAdds)]
+          .filter((s) => !(target.keyPoints ?? []).includes(s))
+          .slice(0, FACT_AMEND_MAX_POINTS);
+        const freshNp = [...new Set(npAdds)]
+          .filter(
+            (s) =>
+              !(target.keyPoints ?? []).includes(s) &&
+              !(target.narrationPoints ?? []).includes(s),
+          )
+          .slice(0, FACT_AMEND_MAX_POINTS);
+        if (freshKp.length > 0 || freshNp.length > 0) {
+          current[anchorIndex] = {
+            ...target,
+            ...(freshKp.length > 0 ? { keyPoints: [...(target.keyPoints ?? []), ...freshKp] } : {}),
+            ...(freshNp.length > 0
+              ? { narrationPoints: [...(target.narrationPoints ?? []), ...freshNp] }
+              : {}),
+          };
+          amended += freshKp.length + freshNp.length;
+        }
+        continue;
+      }
+      plannedForUnit += 1;
       const facts = [...new Set(group.map((gap) => gap.fact.text))].map((text) => ({ text }));
       toPlan.push({
         kind: 'missing_fact_group',

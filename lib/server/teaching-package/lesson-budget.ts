@@ -1,0 +1,228 @@
+/**
+ * W5 (g5.v13 lesson budget build plan, 29 Nov 2026): pure budget checks and helpers.
+ *
+ * Rules (§1 & §5 W5):
+ * - Scenes (slides + quizzes): target 10–15, maximum 20.
+ * - Explanation narration: target 10–15 min, maximum 20 min (measured when stored audio
+ *   exists, else words / 120).
+ * - Solution narration after an attempt (checks, exercises): outside the 20 min duration
+ *   budget, but those slides count toward the 20 scenes.
+ * - Over budget: generate as planned, flag LESSON_OVER_BUDGET -> awaiting_admin_correction.
+ *   No content cut, no compression call (owner D-2), no subject-specific cap.
+ */
+import type { OutlineDiagnostic, SceneOutline } from '@openmaic/generation';
+import {
+  LESSON_BUDGET_MAX_EXPLANATION_MINUTES,
+  LESSON_BUDGET_MAX_SCENES,
+  measureNarrationStyle,
+  WORDS_PER_MINUTE_ESTIMATE,
+  type MeterSceneInput,
+} from '@/lib/server/speech/narration-style-meter';
+import { selectExercises } from '@/lib/server/teaching-package/exercise-selection';
+import type {
+  BookUnitFacts,
+  CoverageBookStructure,
+} from '@/lib/server/teaching-package/book-coverage';
+import {
+  FactHaystack,
+  factSlidesOfOutlines,
+  type FactUnit,
+} from '@/lib/server/teaching-package/book-fact-coverage';
+
+export {
+  LESSON_BUDGET_MAX_EXPLANATION_MINUTES,
+  LESSON_BUDGET_MAX_SCENES,
+  WORDS_PER_MINUTE_ESTIMATE,
+};
+
+/** Diagnostic and warning code for a g5.v13 lesson exceeding scene or duration budget. */
+export const LESSON_OVER_BUDGET = 'LESSON_OVER_BUDGET';
+
+/** Owner decision D-3: slides over 220 words get one trim pass when explanation > 20 min. */
+export const LESSON_BUDGET_MAX_SLIDE_WORDS = 220;
+
+export interface LessonBudgetSnapshotMetrics {
+  sceneCount: number;
+  slideCount: number;
+  quizCount: number;
+  explanationWords: number;
+  solutionWords: number;
+  estimatedExplanationMinutes: number;
+  estimatedSolutionMinutes: number;
+  measuredExplanationMinutes: number | null;
+  measuredSolutionMinutes: number | null;
+  overBudget: boolean;
+  reasons: string[];
+}
+
+export interface PlanBudgetEvaluation {
+  sceneCount: number;
+  maxScenes: number;
+  estimatedExplanationMinutes: number;
+  overBudget: boolean;
+  diagnostic: OutlineDiagnostic | null;
+}
+
+/**
+ * Compute how many attempt quizzes the engine will inject after planning:
+ * one per try_it check plus one per selected exercise slide.
+ */
+export function reservedAttemptQuizCount(
+  book: CoverageBookStructure | undefined,
+  unitFacts?: Record<string, BookUnitFacts>,
+): number {
+  if (!book) return 0;
+  const tryItCount = book.units.filter((unit) => unit.element === 'try_it').length;
+  const exerciseSlides = selectExercises(book, unitFacts ?? book.unitFacts)?.slides.length ?? 0;
+  return tryItCount + exerciseSlides;
+}
+
+/**
+ * After-plan scene-count check (W5, D-2: check only, no compression call, nothing removed).
+ * Over 20 scenes -> LESSON_OVER_BUDGET (admin_correctable).
+ */
+export function evaluatePlanBudget(
+  outlines: readonly SceneOutline[],
+  maxScenes: number = LESSON_BUDGET_MAX_SCENES,
+): PlanBudgetEvaluation {
+  const sceneCount = outlines.length;
+  // Rough pre-narration estimate: ~120 words/slide (1 min/slide) for non-quiz scenes.
+  const slideCount = outlines.filter((o) => o.type === 'slide').length;
+  const estimatedExplanationMinutes = slideCount;
+  if (sceneCount <= maxScenes) {
+    return {
+      sceneCount,
+      maxScenes,
+      estimatedExplanationMinutes,
+      overBudget: false,
+      diagnostic: null,
+    };
+  }
+  return {
+    sceneCount,
+    maxScenes,
+    estimatedExplanationMinutes,
+    overBudget: true,
+    diagnostic: {
+      code: LESSON_OVER_BUDGET,
+      disposition: 'admin_correctable',
+      field: 'outlines',
+      message: `Lesson plan has ${sceneCount} scenes (maximum ${maxScenes}; estimated ~${estimatedExplanationMinutes} min); requires admin correction or explicit acceptance`,
+    },
+  };
+}
+
+/**
+ * Evaluate narration and/or measured TTS budget using the W0 meter.
+ * Separates explanation vs solution slides; solution narration is outside the 20-min cap.
+ */
+export function evaluateLessonNarrationBudget(
+  scenes: MeterSceneInput[],
+): {
+  metrics: LessonBudgetSnapshotMetrics;
+  diagnostic: OutlineDiagnostic | null;
+} {
+  const report = measureNarrationStyle(scenes);
+  const metrics: LessonBudgetSnapshotMetrics = {
+    sceneCount: report.sceneCount.total,
+    slideCount: report.sceneCount.slides,
+    quizCount: report.sceneCount.quizzes,
+    explanationWords: report.explanation.words,
+    solutionWords: report.solution.words,
+    estimatedExplanationMinutes: report.explanation.duration.estimatedMinutes,
+    estimatedSolutionMinutes: report.solution.duration.estimatedMinutes,
+    measuredExplanationMinutes: report.explanation.duration.measuredMinutes,
+    measuredSolutionMinutes: report.solution.duration.measuredMinutes,
+    overBudget: report.budget.overBudget,
+    reasons: report.budget.reasons,
+  };
+  const diagnostic: OutlineDiagnostic | null = report.budget.overBudget
+    ? {
+        code: LESSON_OVER_BUDGET,
+        disposition: 'admin_correctable',
+        field: 'outlines',
+        message: `Lesson is over g5.v13 budget (${report.budget.reasons.join('; ')}); requires admin correction or explicit acceptance`,
+      }
+    : null;
+  return { metrics, diagnostic };
+}
+
+/**
+ * Identify explanation slides above 220 words (sorted longest first) for the single
+ * narration-trim pass when estimated explanation duration exceeds 20 minutes.
+ * Solution slides after an attempt are excluded (outside the 20-min duration budget).
+ */
+export function slidesOverWordCapForTrim(
+  scenes: MeterSceneInput[],
+  maxSlideWords: number = LESSON_BUDGET_MAX_SLIDE_WORDS,
+): Array<{ id: string; order: number; words: number }> {
+  const report = measureNarrationStyle(scenes);
+  if (report.explanation.duration.estimatedMinutes <= LESSON_BUDGET_MAX_EXPLANATION_MINUTES) {
+    return [];
+  }
+  const solutionOrders = new Set(report.solution.slideOrders);
+  const candidates: Array<{ id: string; order: number; words: number }> = [];
+  scenes.forEach((scene, idx) => {
+    if (scene.type !== undefined && scene.type !== 'slide') return;
+    const order = typeof scene.order === 'number' ? scene.order : idx + 1;
+    if (solutionOrders.has(order)) return;
+    const text = Array.isArray(scene.speechSegments)
+      ? scene.speechSegments.join(' ')
+      : (scene.actions ?? [])
+          .filter((a) => a?.type === 'speech' && typeof a.text === 'string')
+          .map((a) => a.text!.trim())
+          .join(' ');
+    const words = text.trim() ? text.trim().split(/\s+/).length : 0;
+    if (words > maxSlideWords) {
+      candidates.push({ id: scene.id ?? `slide-${order}`, order, words });
+    }
+  });
+  candidates.sort((a, b) => b.words - a.words || a.order - b.order);
+  return candidates;
+}
+
+/**
+ * Guard for the single narration-trim pass: verify that every fact planned in the slide's
+ * `title + keyPoints + narrationPoints` is still covered across `visibleCanvasText + trimmedSpeech`.
+ * If any fact would be lost, reject the trim and keep the original narration.
+ */
+export function trimPreservesPlannedFacts(
+  outline: SceneOutline,
+  visibleCanvasText: string,
+  trimmedSpeechText: string,
+  factUnits: readonly FactUnit[],
+): boolean {
+  const [planned] = factSlidesOfOutlines([outline], { includeNarrationPoints: true });
+  if (!planned || !planned.teaches) return true;
+  const cited = new Set(planned.unitIds);
+  if (cited.size === 0) return true;
+  const plannedHaystack = new FactHaystack([planned.text]);
+  const afterHaystack = new FactHaystack([`${outline.title ?? ''}\n${visibleCanvasText}\n${trimmedSpeechText}`]);
+  for (const { unit, facts } of factUnits) {
+    if (!cited.has(String(unit.contentUnitId))) continue;
+    for (const fact of facts) {
+      if (plannedHaystack.taught(fact) && !afterHaystack.taught(fact)) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+/**
+ * Guard for manual scene insertion and S8 fix-loop insertion (W5):
+ * on g5.v13, refuse any insert that would push total scene count past 20.
+ */
+export function canInsertSceneWithinBudget(
+  currentSceneCount: number,
+  lessonBudget: boolean,
+  maxScenes: number = LESSON_BUDGET_MAX_SCENES,
+): { allowed: true } | { allowed: false; code: typeof LESSON_OVER_BUDGET; message: string } {
+  if (!lessonBudget) return { allowed: true };
+  if (currentSceneCount + 1 <= maxScenes) return { allowed: true };
+  return {
+    allowed: false,
+    code: LESSON_OVER_BUDGET,
+    message: `Cannot insert another scene: lesson already has ${currentSceneCount} scenes and g5.v13 caps total scenes at ${maxScenes}`,
+  };
+}
