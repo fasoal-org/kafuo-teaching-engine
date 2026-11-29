@@ -124,14 +124,14 @@ type PlacedGap = BookCoverageGap & {
 };
 
 /** The content role the missing slide must carry. */
-function roleFor(gap: PlacedGap): string {
+function roleFor(gap: PlacedGap, oneSlideChecks = false): string {
   if (gap.placedRole) return gap.placedRole;
   if (gap.kind === 'missing_solution') return 'worked_example';
-  if (gap.kind === 'missing_try_it') return 'check_understanding';
+  if (gap.kind === 'missing_try_it') return oneSlideChecks ? 'worked_example' : 'check_understanding';
   // g5.v8: the recall slide is an explanation (kind definition), not a new kind.
   if (gap.kind === 'missing_recall') return 'explanation';
   if (gap.unit.element === 'worked_example') return 'worked_example';
-  if (gap.unit.element === 'try_it') return 'check_understanding';
+  if (gap.unit.element === 'try_it') return oneSlideChecks ? 'worked_example' : 'check_understanding';
   return 'explanation';
 }
 
@@ -139,7 +139,7 @@ function roleFor(gap: PlacedGap): string {
  * The planner instruction for a gap; also the description of an admin-inserted
  * slide. `parity` (g5.v8) selects the one-solution-slide wording.
  */
-export function instructionFor(gap: PlacedGap, parity = false): string {
+export function instructionFor(gap: PlacedGap, parity = false, oneSlideChecks = false): string {
   const id = gap.unit.contentUnitId;
   const example = gap.unit.pairedExampleUnitId;
   if (gap.kind === 'missing_solution' && gap.itemLabel) {
@@ -177,6 +177,13 @@ export function instructionFor(gap: PlacedGap, parity = false): string {
     );
   }
   if (gap.kind === 'missing_try_it') {
+    if (oneSlideChecks) {
+      return (
+        `Plan ONE check slide (contentRole worked_example) for the book check in content unit ${id}: ` +
+        'state every one of its items verbatim, invite the learner to pause and try solving it, ' +
+        'and then work ALL of its items step by step to a final answer.'
+      );
+    }
     return (
       `Plan the try-it slide (contentRole check_understanding) that sets the book check in content unit ${id} ` +
       `for the learner, without its answer.`
@@ -371,7 +378,7 @@ function placeAnchorlessTeaching(
   const allowed: readonly string[] | undefined =
     entry.stage === stage.key ? scenePolicyFor(entry)?.contentRoles : undefined;
   const intro = INTRO_KIND.test(String(gap.unit.kind ?? ''));
-  const base = roleFor(gap);
+  const base = roleFor(gap, book.oneSlideChecks === true);
   // g5.v12: an orientation slide never teaches an idea (M1), so an idea's slide is an
   // explanation or it is not placed — never an orientation the gate would still count
   // as a gap (wave 1 re-review, N1).
@@ -769,8 +776,8 @@ export function splitMergedChecks(
       result.push(outline);
       return;
     }
-    // A slide that solves several checks.
-    if (outline.contentRole !== 'check_understanding') {
+    // A slide that solves several checks (or a merged check slide on MATH v13 one-slide checks).
+    if (outline.contentRole !== 'check_understanding' || book.oneSlideChecks === true) {
       removed += 1;
       return;
     }
@@ -1303,7 +1310,8 @@ export async function repairBookCoverageGaps(
         return unit ? [unit] : [];
       });
       if (!units.some((unit) => unit.id === unitId)) return null;
-      const role = roleFor(gap);
+      const oneSlideChecks = context.book.oneSlideChecks === true;
+      const role = roleFor(gap, oneSlideChecks);
       const policy = flowEntry.stage === stage.key ? scenePolicyFor(flowEntry) : undefined;
       const unitVisuals = context.visuals.filter((visual) =>
         (visual.sourceContentUnitIds ?? []).some((id) => unitIds.includes(String(id))),
@@ -1364,7 +1372,7 @@ export async function repairBookCoverageGaps(
           ...(visual.width !== undefined ? { width: visual.width } : {}),
           ...(visual.height !== undefined ? { height: visual.height } : {}),
         })),
-        instruction: instructionFor(gap, context.book.teacherParity === true),
+        instruction: instructionFor(gap, context.book.teacherParity === true, oneSlideChecks),
         outlineId,
         order: gap.anchorIndex! + 2,
         check,

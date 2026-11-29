@@ -170,6 +170,7 @@ import {
 } from '@/lib/server/teaching-package/learner-first-source';
 import { dedupeCrossPartPrintedFacts } from '@/lib/server/teaching-package/v13-plan-dedupe';
 import {
+  evaluateHardPlanCap,
   evaluateLessonNarrationBudget,
   evaluatePlanBudget,
   LESSON_OVER_BUDGET,
@@ -751,6 +752,8 @@ async function runKafuoAttempt(
     bookFacts,
     // g5.v11 (teacher-guide plan §8.1): the guide marks steer the exercise selection.
     kafuo.teacherGuide,
+    // g5.v13 MATH only (C1/C2): one-slide checks.
+    kafuo.subjectCode,
   );
   // g5.v11 only (an explicit Teaching Model check): the approved guide answers, resolved
   // against OUR book items. Null for every other model, and without a book map or guide.
@@ -1042,9 +1045,12 @@ async function runKafuoAttempt(
     );
   // g5.v12 / g5.v13: the parts in book order, from the typed book — the same map the gates and
   // the placement read — right after the book rules and before the exercises block.
+  const isMathLessonBudget = coverageBook?.oneSlideChecks === true;
   const reservedAttemptQuizzes =
     isLessonBudget && coverageBook
-      ? reservedAttemptQuizCount(coverageBook, bookFacts ?? undefined, guideUnitTexts ?? undefined)
+      ? reservedAttemptQuizCount(coverageBook, bookFacts ?? undefined, guideUnitTexts ?? undefined, {
+          oneSlideChecks: isMathLessonBudget,
+        })
       : 0;
   const lessonParts = bookPartMap
     ? bookPartsRequirement(
@@ -1052,7 +1058,14 @@ async function runKafuoAttempt(
         kafuo.teachingFlow,
         unitsWithText,
         unitParagraphs,
-        isLessonBudget ? { lessonBudget: true, reservedAttemptQuizzes, maxScenes: 20 } : {},
+        isLessonBudget
+          ? {
+              lessonBudget: true,
+              ...(isMathLessonBudget ? { oneSlideChecks: true } : {}),
+              reservedAttemptQuizzes,
+              maxScenes: 20,
+            }
+          : {},
       )
     : '';
   // g5.v12 (fact coverage): the retained units' approved text, read once, for the facts
@@ -1444,37 +1457,52 @@ async function runKafuoAttempt(
      * run. Anything else stays for the book repair and the plan review, as before.
      */
     const reaskPlan = async (outlines: SceneOutline[]): Promise<OutlineDiagnostic[] | null> => {
-      if (!placing || reaskUsed) return null;
-      const ruled = applyPlanAutoFixes(outlines, diagnoseOpen(outlines).blocking, {
-        flow: kafuo.teachingFlow,
-        diagnose: diagnoseOpen,
-      });
-      // The book repair's own restructures too (a merged check split, a slide of several
-      // ideas taken out, a title-only transition dropped), so an order break that only a
-      // merged slide made never costs a second planner call (wave 1 review, M2).
-      const restructured =
-        coverageBook && normalizedSource
-          ? restructuredByBookParts(ruled.outlines, coverageRepairContext())
-          : ruled.outlines;
-      const placed = placeCandidate(restructured, placing, kafuo.teachingFlow, diagnoseOpen);
-      const left = placed.placement
-        ? placed.blocking
-        : restructured === ruled.outlines
-          ? ruled.blocking
-          : diagnoseOpen(restructured).blocking;
-      const unplaceable = coverageBook
-        ? new Set(
-            unplaceableBookGaps(placed.outlines, coverageBook, kafuo.teachingFlow).map(
-              (gap) => gap.message,
-            ),
-          )
-        : new Set<string>();
-      const violations = left.filter(
-        (issue) =>
-          issue.code === SLIDE_OUT_OF_BOOK_ORDER ||
-          issue.code === CHECK_BEFORE_ITS_PART ||
-          (issue.code === BOOK_COVERAGE_INCOMPLETE && unplaceable.has(issue.message)),
-      );
+      if ((!placing && !isLessonBudget) || reaskUsed) return null;
+      const violations: OutlineDiagnostic[] = [];
+      let candidateOutlines = outlines;
+      if (placing) {
+        const ruled = applyPlanAutoFixes(outlines, diagnoseOpen(outlines).blocking, {
+          flow: kafuo.teachingFlow,
+          diagnose: diagnoseOpen,
+        });
+        // The book repair's own restructures too (a merged check split, a slide of several
+        // ideas taken out, a title-only transition dropped), so an order break that only a
+        // merged slide made never costs a second planner call (wave 1 review, M2).
+        const restructured =
+          coverageBook && normalizedSource
+            ? restructuredByBookParts(ruled.outlines, coverageRepairContext())
+            : ruled.outlines;
+        const placed = placeCandidate(restructured, placing, kafuo.teachingFlow, diagnoseOpen);
+        candidateOutlines = placed.outlines;
+        const left = placed.placement
+          ? placed.blocking
+          : restructured === ruled.outlines
+            ? ruled.blocking
+            : diagnoseOpen(restructured).blocking;
+        const unplaceable = coverageBook
+          ? new Set(
+              unplaceableBookGaps(placed.outlines, coverageBook, kafuo.teachingFlow).map(
+                (gap) => gap.message,
+              ),
+            )
+          : new Set<string>();
+        violations.push(
+          ...left.filter(
+            (issue) =>
+              issue.code === SLIDE_OUT_OF_BOOK_ORDER ||
+              issue.code === CHECK_BEFORE_ITS_PART ||
+              (issue.code === BOOK_COVERAGE_INCOMPLETE && unplaceable.has(issue.message)),
+          ),
+        );
+      }
+      // C3 (g5.v13 hard 20-scene plan cap, all subjects): a plan whose scenes plus
+      // reserved attempt quizzes exceed 20 re-plans through the same bounded re-roll.
+      if (isLessonBudget) {
+        const hardCap = evaluateHardPlanCap(candidateOutlines, reservedAttemptQuizzes, {
+          oneSlideChecks: isMathLessonBudget,
+        });
+        if (hardCap) violations.push(hardCap);
+      }
       if (violations.length === 0) return null;
       reaskUsed = true;
       reaskViolations = violations.map((issue) => issue.code);
@@ -1718,6 +1746,7 @@ async function runKafuoAttempt(
                       ? { bookTextOnly: true }
                       : {}),
                     ...(isLessonBudget ? { lessonBudget: true } : {}),
+                    ...(isMathLessonBudget ? { oneSlideChecks: true } : {}),
                   });
                   // g5.v11 (plan §8): the approved answers go to the solution slides and
                   // the attempts' hidden keys, never to a try-it slide. Rebuilt on every
@@ -1728,6 +1757,7 @@ async function runKafuoAttempt(
                     ...(slideQuestions ? { slideQuestions } : {}),
                     facts: bookFacts,
                     ...(guideUnitTexts ? { unitTexts: guideUnitTexts } : {}),
+                    ...(isMathLessonBudget ? { oneSlideChecks: true } : {}),
                   });
                   guideGuard.usePlans(plans);
                   // Owner (17 Nov 2026): a proof or «إجابة ممكنة» item a solution slide
@@ -1767,9 +1797,9 @@ async function runKafuoAttempt(
             if (fixed.fixes.length > 0) await recordPlanFixes(fixed.fixes);
             return placed ?? { outlines: fixed.outlines, blocking: fixed.blocking };
           },
-          // g5.v12 (EN-4): one bounded re-ask of the planner with the book-rule
-          // violations no deterministic fix repairs (the hook decides; never a resume).
-          ...(placing ? { reaskPlan } : {}),
+          // g5.v12 (EN-4) + g5.v13 (C3 hard 20-scene cap): one bounded re-ask of the planner
+          // with the book-rule or hard-cap violations no deterministic fix repairs.
+          ...(placing || isLessonBudget ? { reaskPlan } : {}),
           // g5.v7 (P-6): a slide the book-coverage gate found missing is
           // re-planned before the run pauses for a person; anything still
           // open after two rounds pauses exactly as before.

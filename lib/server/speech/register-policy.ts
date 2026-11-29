@@ -118,13 +118,14 @@ export function resolveSpeechRegisterPolicy(input: {
 export function resolveSpokenScriptOptions(
   language: string | null | undefined,
   policy: SpeechRegisterPolicy | null,
-  options?: { chemicalSymbolsByName?: boolean },
+  options?: { chemicalSymbolsByName?: boolean; oneSlideCheckPauseRule?: boolean },
 ): SpokenScriptOptions | undefined {
   if (policy) {
     return {
       language: 'arabic',
       register: policy.register,
       ...(options?.chemicalSymbolsByName ? { chemicalSymbolsByName: true } : {}),
+      ...(options?.oneSlideCheckPauseRule ? { oneSlideCheckPauseRule: true } : {}),
     };
   }
   if (language?.trim() && !isArabicLanguage(language)) return { language: 'other' };
@@ -411,4 +412,35 @@ export function formatSpeechRegisterCorrection(
     }
   });
   return `${lines.join('\n')}\n\nThe language policy is:\n${policy.directive}`;
+}
+
+const ONE_SLIDE_CHECK_PAUSE_RE =
+  /(?:وقف|أوقف|اوقف|توقف|توقّف|جرّب|جرب|حاول\s+بنفسك|خذ\s+(?:لحظة|ثواني|ثوانٍ|دقيقة|وقتك))/u;
+
+/**
+ * C2 (g5.v13 MATH only): verify a one-slide check's narration respects the answer boundary:
+ * items stated -> explicit spoken pause invitation -> solution (never revealing an expected
+ * answer before the pause).
+ */
+export function validateOneSlideCheckAnswerBoundary(
+  speechTexts: readonly string[],
+  expectedAnswers: readonly string[] = [],
+): { ok: boolean; reason?: 'missing_pause' | 'answer_before_pause' | 'missing_solution_after_pause' } {
+  const joined = speechTexts.map((t) => t.trim()).filter(Boolean).join(' ');
+  const match = ONE_SLIDE_CHECK_PAUSE_RE.exec(joined);
+  if (!match || match.index === undefined) {
+    return { ok: false, reason: 'missing_pause' };
+  }
+  const beforePause = joined.slice(0, match.index);
+  const afterPause = joined.slice(match.index + match[0].length).trim();
+  for (const answer of expectedAnswers) {
+    const token = answer.trim();
+    if (token.length >= 2 && beforePause.includes(token)) {
+      return { ok: false, reason: 'answer_before_pause' };
+    }
+  }
+  if (afterPause.length === 0) {
+    return { ok: false, reason: 'missing_solution_after_pause' };
+  }
+  return { ok: true };
 }

@@ -321,9 +321,33 @@ const BOOK_PART_RULES_V13: readonly string[] = [
   '  The first teaching slide of each part names the part in its title.',
 ];
 
+const BOOK_PART_RULES_V13_MATH: readonly string[] = [
+  'g5.v13 RULES (the engine checks each one before any slide is generated):',
+  '- EVERY LISTED UNIT IS TAUGHT: teach every unit listed above inside its part and in book',
+  '  order. A unit the template names no kind for continues the explanation before it.',
+  '- ONE SLIDE PER CONCEPT (NOT PER PARAGRAPH): paragraph counts above show content size,',
+  '  not a slide count. Plan one teaching slide per coherent concept: one idea, or several',
+  '  related paragraphs of the same book part and the same objective that teach one idea',
+  '  together. Never merge across book parts or objectives. Keep book order.',
+  '- VISIBLE VS SPOKEN: put definitions, equations, numbers with units, names and dates a',
+  '  quiz asks about, and solution steps in keyPoints; supporting printed facts may go in',
+  '  narrationPoints. Never put a quiz-cited fact in narrationPoints only.',
+  '- ONE-SLIDE CHECKS (g5.v13 MATH): each check («تحقق من فهمك») gets ONE slide',
+  '  (contentRole worked_example) that states every item verbatim, invites the learner to',
+  '  pause and try it in narration, and then solves every item step by step. Do NOT plan a',
+  '  separate check_understanding slide and do NOT expect an attempt quiz for checks. One',
+  '  check per slide; never merge checks across parts.',
+  '- NO CHECK BEFORE ITS PART: a check is asked only after every slide that teaches a',
+  '  unit the book prints before that check in its part.',
+  '- NO TITLE-ONLY SLIDE: plan no transition slide that holds only a title and one line.',
+  '  The first teaching slide of each part names the part in its title.',
+];
+
 export interface BookPartsRequirementOptions {
   /** g5.v13 only (W4/W5): content-size paragraph labels, concept consolidation, budget line. */
   lessonBudget?: boolean;
+  /** g5.v13 MATH only (C1/C2): one-slide checks with no check attempt quiz. */
+  oneSlideChecks?: boolean;
   /** g5.v13 only (W5): number of attempt quizzes the engine will inject after planning. */
   reservedAttemptQuizzes?: number;
   /** g5.v13 only (W5): total scene cap (default 20). */
@@ -382,7 +406,11 @@ export function bookPartsRequirement(
         `- Part ${part.partIndex} → teachingStage { "key": "${flow[part.flowIndex]!.stage}", "flowIndex": ${part.flowIndex} } (objective [${part.objectiveRef}]): units ${unitIds.map(shown).join(', ')}`,
     ),
     ...budgetLines,
-    ...(lessonBudget ? BOOK_PART_RULES_V13 : BOOK_PART_RULES),
+    ...(lessonBudget
+      ? options.oneSlideChecks === true
+        ? BOOK_PART_RULES_V13_MATH
+        : BOOK_PART_RULES_V13
+      : BOOK_PART_RULES),
   ].join('\n');
 }
 

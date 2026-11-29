@@ -104,6 +104,11 @@ export interface AttemptQuizContext {
    * book part may share one attempt quiz (with one solution slide each).
    */
   lessonBudget?: boolean;
+  /**
+   * g5.v13 MATH only (C1/C2): checks are one-slide (`worked_example` with spoken pause),
+   * so no attempt quiz is injected for any `try_it` check unit. Exercises still get attempts.
+   */
+  oneSlideChecks?: boolean;
 }
 
 /** At most this many book lines in one attempt's key points. */
@@ -575,6 +580,8 @@ export function canGroupSmallSamePartChecks(
 export type PlanAttemptQuizBook = Pick<KafuoBookStructure, 'units' | 'exercisePolicy'> & {
   unitFacts?: Record<string, BookUnitFacts> | null;
   exerciseGuide?: ExerciseGuideStatuses;
+  /** g5.v13 MATH only (C1/C2): checks are one-slide with no attempt quiz. */
+  oneSlideChecks?: boolean;
 };
 
 export interface PlanAttemptQuizCountOptions {
@@ -584,6 +591,8 @@ export interface PlanAttemptQuizCountOptions {
   unitTexts?: ReadonlyMap<string, string>;
   /** W4 (g5.v13) grouping of two consecutive small same-part checks. Defaults to `true`. */
   lessonBudget?: boolean;
+  /** g5.v13 MATH only (C1/C2): checks get no attempt quiz (only exercises do). */
+  oneSlideChecks?: boolean;
   /** g5.v12/v13 book-text-only attempt rule when `unitTexts` is provided. Defaults to `lessonBudget`. */
   bookTextOnly?: boolean;
   /** g5.v11+ inline-question splitting when deriving facts or reading exercise statements. */
@@ -647,32 +656,35 @@ export function planAttemptQuizCount(
   }
 
   let checkAttempts = 0;
-  let pendingCheckId: string | null = null;
-  for (const unit of book.units) {
-    const id = String(unit.contentUnitId);
-    if (unit.element === 'try_it') {
-      if (effectiveFacts?.[id]?.noItemsLeft === true) continue;
-      if (options.unitTexts && bookTextOnly) {
-        const lines = bookLinesByUnit([id], {
-          facts: effectiveFacts,
-          unitTexts: options.unitTexts,
-        });
-        if ((lines[0]?.lines.length ?? 0) === 0) continue;
+  const oneSlideChecks = options.oneSlideChecks ?? book.oneSlideChecks === true;
+  if (!oneSlideChecks) {
+    let pendingCheckId: string | null = null;
+    for (const unit of book.units) {
+      const id = String(unit.contentUnitId);
+      if (unit.element === 'try_it') {
+        if (effectiveFacts?.[id]?.noItemsLeft === true) continue;
+        if (options.unitTexts && bookTextOnly) {
+          const lines = bookLinesByUnit([id], {
+            facts: effectiveFacts,
+            unitTexts: options.unitTexts,
+          });
+          if ((lines[0]?.lines.length ?? 0) === 0) continue;
+        }
+        if (
+          lessonBudget &&
+          pendingCheckId !== null &&
+          canGroupSmallSamePartChecks([pendingCheckId], [id], partByUnit, effectiveFacts)
+        ) {
+          pendingCheckId = null;
+        } else {
+          checkAttempts += 1;
+          pendingCheckId = lessonBudget ? id : null;
+        }
+        continue;
       }
-      if (
-        lessonBudget &&
-        pendingCheckId !== null &&
-        canGroupSmallSamePartChecks([pendingCheckId], [id], partByUnit, effectiveFacts)
-      ) {
+      if (!NON_INTERVENING_ELEMENTS.has(String(unit.element))) {
         pendingCheckId = null;
-      } else {
-        checkAttempts += 1;
-        pendingCheckId = lessonBudget ? id : null;
       }
-      continue;
-    }
-    if (!NON_INTERVENING_ELEMENTS.has(String(unit.element))) {
-      pendingCheckId = null;
     }
   }
 
@@ -760,8 +772,11 @@ export function insertAttemptQuizzes(
 
     // W4 (g5.v13): check solution slide without a separate check_understanding slide ->
     // inject attempt quiz before the solution slide using the book lines.
+    // C2 (g5.v13 MATH only): one-slide checks have no attempt quiz for checks.
+    const skipCheckAttempts = Boolean(context.lessonBudget && context.oneSlideChecks);
     if (
       context.lessonBudget &&
+      !skipCheckAttempts &&
       isSlide &&
       outline.contentRole === 'worked_example' &&
       exerciseUnits.length === 0
@@ -792,7 +807,9 @@ export function insertAttemptQuizzes(
 
     result.push(outline);
     const checkUnits =
-      isSlide && outline.contentRole === 'check_understanding' ? citesAny(outline, tryIts) : [];
+      !skipCheckAttempts && isSlide && outline.contentRole === 'check_understanding'
+        ? citesAny(outline, tryIts)
+        : [];
     if (checkUnits.length > 0 && !present.has(`${outline.id}${ATTEMPT_OUTLINE_SUFFIX}`)) {
       const attempt = checkAttempt(outline, checkUnits, context);
       if (attempt) {

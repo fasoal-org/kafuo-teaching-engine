@@ -1899,12 +1899,20 @@ export async function generateClassroom(
   const isLessonBudgetRun =
     Boolean(input.allowNarrationPoints) ||
     (input.governed !== undefined && isLessonBudgetModel(input.governed.teachingModel));
+  // C2 (g5.v13 MATH only): one-slide check narration pause/answer-boundary rule.
+  const isMathLessonBudgetRun =
+    isLessonBudgetRun && (input.subjectCode ?? '').trim().toUpperCase() === 'MATH';
   // The shared TTS-ready spoken-script + signposting policy, from the same
   // authoritative inputs (absent → Action prompts render exactly as before).
   const spokenScript = resolveSpokenScriptOptions(
     input.language,
     registerPolicy,
-    isLessonBudgetRun ? { chemicalSymbolsByName: true } : undefined,
+    isLessonBudgetRun
+      ? {
+          chemicalSymbolsByName: true,
+          ...(isMathLessonBudgetRun ? { oneSlideCheckPauseRule: true } : {}),
+        }
+      : undefined,
   );
   // Quran and hadith (Q-4, S-9): the fixed policy and the protected quotes for
   // every learner-text prompt (`full`), or only the one short line (`short`);

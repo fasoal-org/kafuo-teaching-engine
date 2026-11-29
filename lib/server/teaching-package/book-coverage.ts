@@ -278,6 +278,12 @@ export interface CoverageBookStructure extends KafuoBookStructure {
    * narrationPoints, attempt-quiz check consolidation, and the 20-scene / 20-min budget.
    */
   lessonBudget?: true;
+  /**
+   * g5.v13 MATH only (30 Nov 2026, C1/C2): each «تحقق من فهمك» check is taught on ONE
+   * `worked_example` slide (items verbatim, spoken pause, then step-by-step solution),
+   * with no separate `check_understanding` slide and no check attempt quiz.
+   */
+  oneSlideChecks?: true;
 }
 
 /** The units whose text the g5.v8 gates read: checks and exercises. */
@@ -398,12 +404,29 @@ export function bookUnitFactsOf(
  * Mark the coverage book of a g5.v8 attempt. Any other Teaching Model gets the
  * book back unchanged (same object), so every earlier version is untouched.
  */
+/**
+ * g5.v13 MATH only (30 Nov 2026, C1/C2): one-slide checks apply exclusively to MATH
+ * lessons on g5.v13. Chemistry, physics and every other subject keep v13's attempt-quiz +
+ * solution-slide check behaviour.
+ */
+export function isOneSlideCheckLesson(
+  teachingModel: { key?: string | null; version?: string | null } | null | undefined,
+  subjectCode: string | null | undefined,
+): boolean {
+  return (
+    isLessonBudgetModel(teachingModel) &&
+    (subjectCode ?? '').trim().toUpperCase() === 'MATH'
+  );
+}
+
 export function teacherParityBook(
   book: KafuoBookStructure | undefined,
   teachingModel: { key?: string | null; version?: string | null } | null | undefined,
   unitFacts?: Record<string, BookUnitFacts> | null,
   /** g5.v11 only: the attempt's guide items; ignored on every other Teaching Model. */
   teacherGuide?: KafuoTeacherGuide | null,
+  /** g5.v13 only (C1/C2): subject routing code; `MATH` enables one-slide checks. */
+  subjectCode?: string | null,
 ): CoverageBookStructure | undefined {
   if (!book || !isTeacherParityModel(teachingModel)) return book;
   return {
@@ -417,6 +440,9 @@ export function teacherParityBook(
     ...(isGuideAnswerModel(teachingModel) ? { examplesKept: true as const } : {}),
     ...(isBookPartPlacementModel(teachingModel) ? { bookPartPlacement: true as const } : {}),
     ...(isLessonBudgetModel(teachingModel) ? { lessonBudget: true as const } : {}),
+    ...(isOneSlideCheckLesson(teachingModel, subjectCode)
+      ? { oneSlideChecks: true as const }
+      : {}),
   };
 }
 
@@ -1821,15 +1847,30 @@ export function bookStructureRequirement(
  * g5.v8: every check that follows a worked example, by id — the planner
  * skipped «مسائل تدريبية» checks after examples (lessons 308, 314, 315, 318).
  */
-function checkListLine(book: KafuoBookStructure): string[] {
+function checkListLine(
+  book: KafuoBookStructure,
+  lessonBudget = false,
+  oneSlideChecks = false,
+): string[] {
   const checks = book.units.filter(
     (unit) => unit.element === 'try_it' && unit.pairedExampleUnitId !== undefined,
   );
   if (checks.length === 0) return [];
+  const list = checks
+    .map((unit) => `${unit.contentUnitId} (after example ${unit.pairedExampleUnitId})`)
+    .join(', ');
+  if (oneSlideChecks) {
+    return [
+      `Each of these checks gets ONE check slide (contentRole worked_example: items verbatim, pause, then solution) right after its example's slide: ${list}.`,
+    ];
+  }
+  if (lessonBudget) {
+    return [
+      `Each of these checks gets its solution slide (contentRole worked_example) right after its example's slide: ${list}.`,
+    ];
+  }
   return [
-    `Each of these checks needs its try-it slide AND its solution slide(s) right after its example's slide: ${checks
-      .map((unit) => `${unit.contentUnitId} (after example ${unit.pairedExampleUnitId})`)
-      .join(', ')}.`,
+    `Each of these checks needs its try-it slide AND its solution slide(s) right after its example's slide: ${list}.`,
   ];
 }
 
@@ -1860,18 +1901,27 @@ const SAME_IDEA_RULE =
 const ONE_IDEA_RULE =
   ' ONE IDEA PER SLIDE: a teaching slide teaches one unit of its part. Never two key concepts on one slide, and never a key-concept box together with an example (each book example has a slide of its own); a side note stays on the slide of the element it explains.';
 
+const V13_CONCEPT_RULE =
+  ' ONE SLIDE PER CONCEPT (g5.v13): several related units of the same book part and objective may share one teaching slide; never merge across book parts or objectives.';
+
 /**
  * g5.v10 (learner-first plan W3, owner decisions D-1, D-2, D-4, D-5, D-8 of 15 Nov
  * 2026): the lines the planner gets on top of — or instead of — g5.v8's.
  * `oneIdea` (g5.v12) swaps v10's shared key-concept slide for one idea per slide.
  */
-function learnerFirstLines(book: KafuoBookStructure, oneIdea = false, maths = true): string[] {
+function learnerFirstLines(
+  book: KafuoBookStructure,
+  oneIdea = false,
+  maths = true,
+  lessonBudget = false,
+): string[] {
   const reading = book.units.some((unit) =>
     /MATH_READING|VOCABULARY_LINK/.test(String(unit.kind ?? '')),
   );
   return [
-    `LEARNER-FIRST (${oneIdea ? 'g5.v12' : 'g5.v10'}), for a weak student:`,
-    DEFINITION_BOX_RULE + (oneIdea ? ONE_IDEA_RULE : SAME_IDEA_RULE),
+    `LEARNER-FIRST (${lessonBudget ? 'g5.v13' : oneIdea ? 'g5.v12' : 'g5.v10'}), for a weak student:`,
+    DEFINITION_BOX_RULE +
+      (lessonBudget ? V13_CONCEPT_RULE : oneIdea ? ONE_IDEA_RULE : SAME_IDEA_RULE),
     ...(reading
       ? [
           '- Teach each kind=MATH_READING («قراءة الرياضيات») and kind=VOCABULARY_LINK («ربط المفردات») unit where the book prints it, on the slide that first uses its notation or term (cite it there).',
@@ -1971,26 +2021,61 @@ function learnerFirstRequirement(
   // g5.v12 (Wave 2, MI-2 / W2.6): the maths-only lines go to a MATH lesson alone.
   const maths = !bookPartPlacement || subjectCode === 'MATH';
   const versionLabel = lessonBudget ? 'g5.v13' : bookPartPlacement ? 'g5.v12' : 'g5.v10';
+  const isMathV13 =
+    lessonBudget && (subjectCode ?? '').trim().toUpperCase() === 'MATH';
   return [
     '',
     `BOOK-STRUCTURED LESSON (${versionLabel}). Each [[CONTENT_UNIT]] marker shows the kind the book`,
     `printed it as and its lesson part. The lesson template maps kinds to elements: ${rules}.`,
-    'Plan in the book order: every required unit gets its own instructional slide that cites it.',
-    'CHECKS: every try_it unit gets ONE try-it slide (contentRole check_understanding) that states',
-    "every one of the check's items (1A, 1B, …) verbatim, without answers and without solving.",
-    "The engine adds the learner's attempt right after it. Then ONE solution slide (contentRole",
-    "worked_example) PER CHECK that cites the check's unit and solves and explains EVERY item, in",
-    "the book order, each to a final answer from the given data. Never split a check's solution",
-    'across slides: each check has exactly one solution slide.',
-    ...(bookPartPlacement
+    ...(lessonBudget
       ? [
-          'ONE CHECK PER SLIDE: a try-it slide and its solution slide each cite ONE check unit.',
-          'Never two checks on one slide, and never checks of two lesson parts.',
+          'Plan in the book order: every required unit is taught and cited; several related units of',
+          'the same part and objective may share one teaching slide.',
         ]
-      : []),
-    "Never solve a try_it unit before its try-it slide: an example's own slide cites only",
-    'the example, not the check that follows it.',
-    ...checkListLine(book),
+      : [
+          'Plan in the book order: every required unit gets its own instructional slide that cites it.',
+        ]),
+    ...(isMathV13
+      ? [
+          'CHECKS (g5.v13 MATH — one-slide check): every try_it unit gets ONE slide (contentRole',
+          "worked_example) that states every one of the check's items (1A, 1B, …) verbatim, invites",
+          'the learner to pause and try it, and then solves and explains EVERY item step by step in',
+          'the book order, each to a final answer from the given data. Plan NO separate try-it slide',
+          '(contentRole check_understanding) and NO separate solution slide; the engine does NOT add',
+          'an attempt quiz for checks.',
+          'ONE CHECK PER SLIDE: each check slide cites ONE check unit. Never two checks on one slide,',
+          'and never checks of two lesson parts.',
+          "An example's own slide cites only the example, not the check that follows it.",
+        ]
+      : lessonBudget
+        ? [
+            'CHECKS (g5.v13): do NOT plan a separate check_understanding slide where the engine adds',
+            "the learner's attempt quiz; plan ONE solution slide (contentRole worked_example) PER CHECK",
+            "that cites the check's unit, states every item verbatim, and solves and explains EVERY item",
+            'in the book order, each to a final answer from the given data. Keep a separate',
+            'check_understanding slide only when the check needs a figure that the quiz cannot show.',
+            'Never split a check across slides: each check has exactly one solution slide.',
+            'ONE CHECK PER SLIDE: each solution slide cites ONE check unit. Never two checks on one',
+            'slide, and never checks of two lesson parts.',
+            "An example's own slide cites only the example, not the check that follows it.",
+          ]
+        : [
+            'CHECKS: every try_it unit gets ONE try-it slide (contentRole check_understanding) that states',
+            "every one of the check's items (1A, 1B, …) verbatim, without answers and without solving.",
+            "The engine adds the learner's attempt right after it. Then ONE solution slide (contentRole",
+            "worked_example) PER CHECK that cites the check's unit and solves and explains EVERY item, in",
+            "the book order, each to a final answer from the given data. Never split a check's solution",
+            'across slides: each check has exactly one solution slide.',
+            ...(bookPartPlacement
+              ? [
+                  'ONE CHECK PER SLIDE: a try-it slide and its solution slide each cite ONE check unit.',
+                  'Never two checks on one slide, and never checks of two lesson parts.',
+                ]
+              : []),
+            "Never solve a try_it unit before its try-it slide: an example's own slide cites only",
+            'the example, not the check that follows it.',
+          ]),
+    ...checkListLine(book, lessonBudget, isMathV13),
     ...(maths
       ? [
           'VISIBLE WORKING: every solution plans each hidden step as its own key point, by type:',
@@ -2033,7 +2118,7 @@ function learnerFirstRequirement(
             'paired with the same example.',
           ]
         : []),
-    ...learnerFirstLines(book, bookPartPlacement, maths),
+    ...learnerFirstLines(book, bookPartPlacement, maths, lessonBudget),
     ...(lessonBudget
       ? [
           'VISIBLE VS SPOKEN (g5.v13): put facts the learner must see on the slide in keyPoints',

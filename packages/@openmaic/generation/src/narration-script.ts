@@ -24,6 +24,12 @@ export interface SpokenScriptOptions {
    * «O three»); never write «أو» for the letter O. Absent/false → v12 byte-identical.
    */
   chemicalSymbolsByName?: boolean;
+  /**
+   * C2 (g5.v13 MATH only): one-slide check narration answer boundary — state every item
+   * verbatim first, explicitly invite the learner to pause and try it, and only then walk
+   * through the step-by-step solution. Absent/false → v12 & non-MATH byte-identical.
+   */
+  oneSlideCheckPauseRule?: boolean;
 }
 
 export type SceneTransitionKind =
@@ -301,6 +307,11 @@ export function buildSpokenScriptContext(
   if (options.language === 'arabic' && options.chemicalSymbolsByName === true) {
     parts.push(
       '**Chemical formulas and symbols (g5.v13):** When speaking a chemical formula or symbol in Arabic narration, say the substance name — «الأكسجين» for O₂, «الأوزون» for O₃, «ذرة أكسجين» for O. When the formula itself must be read aloud, read its letters in English («O two», «O three»). Never write «أو» in Arabic for the letter O (never «أو اثنين»، «أو ثلاثة»، or «، أو.»).',
+    );
+  }
+  if (options.language === 'arabic' && options.oneSlideCheckPauseRule === true) {
+    parts.push(
+      '**One-slide check narration (g5.v13 MATH):** On a «تحقق من فهمك» slide, follow this strict order: (1) read every check item verbatim from the slide without hinting or revealing any answer; (2) explicitly invite the learner to pause and try solving it first (e.g. «وقف الفيديو الحين وجرّب تحل بنفسك قبل ما نشوف الحل»); (3) only AFTER that pause invitation, walk through each item step by step to the final answer.',
     );
   }
   const scene = transition

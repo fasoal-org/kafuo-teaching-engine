@@ -70,15 +70,49 @@ export function reservedAttemptQuizCount(
   book: CoverageBookStructure | undefined,
   unitFacts?: Record<string, BookUnitFacts>,
   unitTexts?: ReadonlyMap<string, string>,
+  options?: { oneSlideChecks?: boolean },
 ): number {
   if (!book) return 0;
+  const oneSlideChecks = options?.oneSlideChecks ?? book.oneSlideChecks === true;
   return planAttemptQuizCount(book, {
     facts: unitFacts ?? book.unitFacts,
     ...(unitTexts ? { unitTexts } : {}),
     lessonBudget: true,
+    ...(oneSlideChecks ? { oneSlideChecks: true } : {}),
     bookTextOnly: true,
     inlineQuestions: true,
   });
+}
+
+/**
+ * C3 (g5.v13 hard plan cap, 30 Nov 2026): a v13 plan whose planned scenes plus
+ * engine-reserved attempt quizzes exceed 20 is a plan error. Returns a corrective
+ * diagnostic for the existing bounded outline re-roll (`reaskPlan`), or `null` when
+ * within the 20-scene cap.
+ */
+export function evaluateHardPlanCap(
+  outlines: readonly SceneOutline[],
+  reservedAttemptQuizzes: number,
+  options: { maxScenes?: number; oneSlideChecks?: boolean } = {},
+): OutlineDiagnostic | null {
+  const maxScenes = options.maxScenes ?? LESSON_BUDGET_MAX_SCENES;
+  const reserved = Math.max(0, reservedAttemptQuizzes);
+  const planned = outlines.length;
+  const total = planned + reserved;
+  if (total <= maxScenes) return null;
+  const maxPlanned = Math.max(1, maxScenes - reserved);
+  const checkHint = options.oneSlideChecks
+    ? 'keep each check on ONE worked_example slide with no separate try-it slide'
+    : 'plan no separate check_understanding slide where an attempt quiz asks the check';
+  return {
+    code: LESSON_OVER_BUDGET,
+    disposition: 'admin_correctable',
+    field: 'outlines',
+    message:
+      `Plan has ${planned} scenes plus ${reserved} reserved attempt quiz${reserved === 1 ? '' : 'zes'} = ${total} total (hard maximum ${maxScenes}). ` +
+      `Re-plan with at most ${maxPlanned} scenes total: merge related units of the same book part and objective onto shared concept slides, ` +
+      `${checkHint}, move supporting details to narrationPoints, and keep every required book unit and fact.`,
+  };
 }
 
 /**
