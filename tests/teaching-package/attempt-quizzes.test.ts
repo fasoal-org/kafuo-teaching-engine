@@ -446,4 +446,71 @@ describe('engine-placed attempt quizzes', () => {
     });
     expect(resumed).toBe(lesson);
   });
+
+  it('W4 (g5.v13): injects attempt quiz before solution slide from book lines when no check slide exists', () => {
+    const solOnly = [
+      slide('sol1', 'worked_example', ['6234'], ['الحل السري: 42']),
+    ];
+    const withAttempt = insertAttemptQuizzes(solOnly, BOOK, {
+      lessonBudget: true,
+      bookTextOnly: true,
+      unitTexts: new Map([['6234', '1A) اكتب معادلة المستقيم بصيغة الميل والمقطع.']]),
+    });
+    expect(withAttempt.map((o) => `${o.type}:${o.id}`)).toEqual([
+      `quiz:sol1${ATTEMPT_OUTLINE_SUFFIX}`,
+      'slide:sol1',
+    ]);
+    // Must take items from book lines, never from the solution slide's keyPoints
+    expect(withAttempt[0]!.keyPoints.join(' ')).toContain('اكتب معادلة المستقيم');
+    expect(withAttempt[0]!.keyPoints.join(' ')).not.toContain('42');
+  });
+
+  it('W4 (g5.v13): groups two consecutive small checks of the same book part into one attempt quiz', () => {
+    const twoCheckBook = {
+      units: [
+        { contentUnitId: 'c1', kind: 'CHECK', element: 'try_it' as const, required: true, partIndex: 0 },
+        { contentUnitId: 'c2', kind: 'CHECK', element: 'try_it' as const, required: true, partIndex: 0 },
+        { contentUnitId: 'c3', kind: 'CHECK', element: 'try_it' as const, required: true, partIndex: 1 },
+      ],
+    };
+    const samePart = [
+      slide('sol1', 'worked_example', ['c1'], ['حل 1']),
+      slide('sol2', 'worked_example', ['c2'], ['حل 2']),
+    ];
+    const grouped = insertAttemptQuizzes(samePart, twoCheckBook, {
+      lessonBudget: true,
+      bookTextOnly: true,
+      unitTexts: new Map([
+        ['c1', 'سؤال التحقق الأول'],
+        ['c2', 'سؤال التحقق الثاني'],
+      ]),
+    });
+    // One shared attempt quiz before sol1, then sol1 and sol2 each stay separate
+    expect(grouped.map((o) => `${o.type}:${o.id}`)).toEqual([
+      `quiz:sol1${ATTEMPT_OUTLINE_SUFFIX}`,
+      'slide:sol1',
+      'slide:sol2',
+    ]);
+    expect(grouped[0]!.sourceContentUnitIds).toEqual(['c1', 'c2']);
+
+    // Across different parts: never grouped
+    const diffPart = [
+      slide('sol1', 'worked_example', ['c1'], ['حل 1']),
+      slide('sol3', 'worked_example', ['c3'], ['حل 3']),
+    ];
+    const separate = insertAttemptQuizzes(diffPart, twoCheckBook, {
+      lessonBudget: true,
+      bookTextOnly: true,
+      unitTexts: new Map([
+        ['c1', 'سؤال 1'],
+        ['c3', 'سؤال 3'],
+      ]),
+    });
+    expect(separate.map((o) => `${o.type}:${o.id}`)).toEqual([
+      `quiz:sol1${ATTEMPT_OUTLINE_SUFFIX}`,
+      'slide:sol1',
+      `quiz:sol3${ATTEMPT_OUTLINE_SUFFIX}`,
+      'slide:sol3',
+    ]);
+  });
 });

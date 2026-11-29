@@ -106,6 +106,7 @@ import {
   isBookPartPlacementModel,
   isGuideAnswerModel,
   isLearnerFirstModel,
+  isLessonBudgetModel,
   isSacredExerciseElement,
   isTeacherParityModel,
   learnerFirstVisualsOf,
@@ -1028,10 +1029,22 @@ async function runKafuoAttempt(
     patchSnapshot(pool, attemptId, (snapshot) => ({ ...snapshot, factRepairDone: true })).catch(
       () => {},
     );
-  // g5.v12: the parts in book order, from the typed book — the same map the gates and
+  // g5.v12 / g5.v13: the parts in book order, from the typed book — the same map the gates and
   // the placement read — right after the book rules and before the exercises block.
+  const isLessonBudget = isLessonBudgetModel(kafuo.teachingModel);
+  const reservedAttemptQuizzes =
+    isLessonBudget && coverageBook
+      ? coverageBook.units.filter((unit) => unit.element === 'try_it').length +
+        (selectExercises(coverageBook, coverageBook.unitFacts)?.slides.length ?? 0)
+      : 0;
   const lessonParts = bookPartMap
-    ? bookPartsRequirement(bookPartMap, kafuo.teachingFlow, unitsWithText, unitParagraphs)
+    ? bookPartsRequirement(
+        bookPartMap,
+        kafuo.teachingFlow,
+        unitsWithText,
+        unitParagraphs,
+        isLessonBudget ? { lessonBudget: true, reservedAttemptQuizzes, maxScenes: 20 } : {},
+      )
     : '';
   // g5.v12 (fact coverage): the retained units' approved text, read once, for the facts
   // the plan's slides must carry.
@@ -1693,6 +1706,7 @@ async function runKafuoAttempt(
                     ...(isBookPartPlacementModel(kafuo.teachingModel)
                       ? { bookTextOnly: true }
                       : {}),
+                    ...(isLessonBudget ? { lessonBudget: true } : {}),
                   });
                   // g5.v11 (plan §8): the approved answers go to the solution slides and
                   // the attempts' hidden keys, never to a try-it slide. Rebuilt on every

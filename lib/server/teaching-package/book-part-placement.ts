@@ -298,20 +298,55 @@ const BOOK_PART_RULES: readonly string[] = [
   '  The first teaching slide of each part names the part in its title.',
 ];
 
+const BOOK_PART_RULES_V13: readonly string[] = [
+  'g5.v13 RULES (the engine checks each one before any slide is generated):',
+  '- EVERY LISTED UNIT IS TAUGHT: teach every unit listed above inside its part and in book',
+  '  order. A unit the template names no kind for continues the explanation before it.',
+  '- ONE SLIDE PER CONCEPT (NOT PER PARAGRAPH): paragraph counts above show content size,',
+  '  not a slide count. Plan one teaching slide per coherent concept: one idea, or several',
+  '  related paragraphs of the same book part and the same objective that teach one idea',
+  '  together. Never merge across book parts or objectives. Keep book order.',
+  '- VISIBLE VS SPOKEN: put definitions, equations, numbers with units, names and dates a',
+  '  quiz asks about, and solution steps in keyPoints; supporting printed facts may go in',
+  '  narrationPoints. Never put a quiz-cited fact in narrationPoints only.',
+  '- CHECKS WITH ATTEMPT QUIZZES: where an attempt quiz asks a check, do NOT plan a',
+  '  separate check_understanding slide; plan the solution slide (contentRole worked_example)',
+  '  which states the question and then solves it. Keep a separate check_understanding slide',
+  '  only when the check needs a figure that the attempt quiz cannot show. Two small checks',
+  '  of the same book part may share one attempt quiz (with one solution slide each); never',
+  '  merge checks across parts.',
+  '- NO CHECK BEFORE ITS PART: a check is asked only after every slide that teaches a',
+  '  unit the book prints before that check in its part.',
+  '- NO TITLE-ONLY SLIDE: plan no transition slide that holds only a title and one line.',
+  '  The first teaching slide of each part names the part in its title.',
+];
+
+export interface BookPartsRequirementOptions {
+  /** g5.v13 only (W4/W5): content-size paragraph labels, concept consolidation, budget line. */
+  lessonBudget?: boolean;
+  /** g5.v13 only (W5): number of attempt quizzes the engine will inject after planning. */
+  reservedAttemptQuizzes?: number;
+  /** g5.v13 only (W5): total scene cap (default 20). */
+  maxScenes?: number;
+}
+
 /**
  * The planner text: the parts in book order, each with its units and the objective block
- * its slides must carry, then the rules above. Given to a g5.v12 planner only. With
+ * its slides must carry, then the rules above. Given to a g5.v12/v13 planner only. With
  * `withText`, only the units the planner can read are listed (wave 1 review, H1): a
  * figure-only or textless unit is never asked for, and a part with none is not listed.
- * With `paragraphs` (a unit id → how many paragraph groups its text prints), a unit of two
- * or more groups is listed with its count, so the planner knows how many slides to give it.
+ * With `paragraphs` (a unit id → how many paragraph groups its text prints): on v12 a unit
+ * of two or more groups shows `(N paragraphs)`; on v13 it shows content size rather than a
+ * slide count (`(N paragraphs, one concept group may cover several)`).
  */
 export function bookPartsRequirement(
   map: BookPartMap,
   flow: readonly TeachingFlowEntry[],
   withText?: ReadonlySet<string> | null,
   paragraphs?: ReadonlyMap<string, number> | null,
+  options: BookPartsRequirementOptions = {},
 ): string {
+  const lessonBudget = options.lessonBudget === true;
   const listed = map.parts
     .map((part) => ({
       part,
@@ -320,8 +355,20 @@ export function bookPartsRequirement(
     .filter(({ unitIds }) => unitIds.length > 0);
   const shown = (id: string): string => {
     const count = paragraphs?.get(id);
-    return count !== undefined && count >= 2 ? `${id} (${count} paragraphs)` : id;
+    if (count === undefined || count < 2) return id;
+    return lessonBudget
+      ? `${id} (${count} paragraphs, one concept group may cover several)`
+      : `${id} (${count} paragraphs)`;
   };
+  const budgetLines: string[] = [];
+  if (lessonBudget) {
+    const maxScenes = options.maxScenes ?? 20;
+    const reserved = Math.max(0, options.reservedAttemptQuizzes ?? 0);
+    const maxOther = Math.max(1, maxScenes - reserved);
+    budgetLines.push(
+      `LESSON SCENE BUDGET (g5.v13): plan at most ${maxScenes} scenes total including the ${reserved} attempt quiz${reserved === 1 ? '' : 'zes'} that will be injected after planning (this lesson reserves ${reserved} attempt quiz${reserved === 1 ? '' : 'zes'}; plan at most ${maxOther} other scenes; aim for 10–15 total).`,
+    );
+  }
   return [
     '',
     'LESSON PARTS IN BOOK ORDER (authoritative). The lesson follows the book part by part,',
@@ -334,7 +381,8 @@ export function bookPartsRequirement(
       ({ part, unitIds }) =>
         `- Part ${part.partIndex} → teachingStage { "key": "${flow[part.flowIndex]!.stage}", "flowIndex": ${part.flowIndex} } (objective [${part.objectiveRef}]): units ${unitIds.map(shown).join(', ')}`,
     ),
-    ...BOOK_PART_RULES,
+    ...budgetLines,
+    ...(lessonBudget ? BOOK_PART_RULES_V13 : BOOK_PART_RULES),
   ].join('\n');
 }
 

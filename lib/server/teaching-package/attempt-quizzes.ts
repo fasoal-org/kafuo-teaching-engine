@@ -90,6 +90,13 @@ export interface AttemptQuizContext {
    * g5.v11 (items, counts, guide plans). Off for every earlier model.
    */
   bookTextOnly?: boolean;
+  /**
+   * g5.v13 only (W4): where an attempt quiz exists for a check, no separate check slide is
+   * required — inject the attempt quiz directly before the check's solution slide using the
+   * book's own lines (never the solution slide's keyPoints). Two small checks of the same
+   * book part may share one attempt quiz (with one solution slide each).
+   */
+  lessonBudget?: boolean;
 }
 
 /** At most this many book lines in one attempt's key points. */
@@ -513,6 +520,25 @@ function exerciseAttempt(
   return attemptFor(slide, cited, [slide.title], fromFacts);
 }
 
+function checkAttemptFromBookLines(
+  slide: SceneOutline,
+  cited: readonly string[],
+  context: AttemptQuizContext,
+): SceneOutline | null {
+  const byUnit = bookLinesByUnit(cited, context).filter((unit) => unit.lines.length > 0);
+  if (byUnit.length === 0) return null;
+  const count = byUnit.reduce(
+    (total, unit) => total + Math.max(context.facts?.[unit.id]?.itemLabels.length ?? 0, 1),
+    0,
+  );
+  return attemptFor(
+    slide,
+    cited,
+    byUnit.flatMap((unit) => unit.lines),
+    count,
+  );
+}
+
 /**
  * The outline with every attempt quiz in place. Returns the SAME array when nothing is
  * inserted (no book map, no check or exercise slide, or every attempt already present).
@@ -527,10 +553,28 @@ export function insertAttemptQuizzes(
   if (tryIts.size === 0 && exercises.size === 0) return outlines;
   const present = new Set(outlines.map((outline) => outline.id));
   for (const id of context.skipAttemptIds ?? []) present.add(id);
+
+  // W4 (g5.v13): track which try_it units already have a check_understanding slide
+  // (e.g. when a figure is required that the quiz cannot show).
+  const tryItsWithCheckSlide = new Set<string>();
+  if (context.lessonBudget) {
+    for (const outline of outlines) {
+      if (outline.type === 'slide' && outline.contentRole === 'check_understanding') {
+        for (const id of citesAny(outline, tryIts)) tryItsWithCheckSlide.add(id);
+      }
+    }
+  }
+  const partByUnit = new Map<string, number | undefined>();
+  for (const unit of book?.units ?? []) {
+    partByUnit.set(String(unit.contentUnitId), unit.partIndex);
+  }
+  const attemptedTryItUnits = new Set<string>();
+
   const result: SceneOutline[] = [];
   let inserted = false;
   let exerciseSlide = 0;
-  for (const outline of outlines) {
+  for (let i = 0; i < outlines.length; i += 1) {
+    const outline = outlines[i]!;
     const isSlide = outline.type === 'slide';
     const exerciseUnits =
       isSlide && outline.contentRole === 'worked_example' ? citesAny(outline, exercises) : [];
@@ -545,6 +589,57 @@ export function insertAttemptQuizzes(
         }
       }
     }
+
+    // W4 (g5.v13): check solution slide without a separate check_understanding slide ->
+    // inject attempt quiz before the solution slide using the book lines.
+    if (
+      context.lessonBudget &&
+      isSlide &&
+      outline.contentRole === 'worked_example' &&
+      exerciseUnits.length === 0
+    ) {
+      const solutionTryIts = citesAny(outline, tryIts).filter(
+        (id) => !tryItsWithCheckSlide.has(id) && !attemptedTryItUnits.has(id),
+      );
+      if (solutionTryIts.length > 0 && !present.has(`${outline.id}${ATTEMPT_OUTLINE_SUFFIX}`)) {
+        const groupedUnits = [...solutionTryIts];
+        // Group two small consecutive checks of the same book part into one shared attempt quiz.
+        const thisPart = partByUnit.get(solutionTryIts[0]!);
+        const thisCount = solutionTryIts.reduce(
+          (sum, id) => sum + Math.max(context.facts?.[id]?.itemLabels.length ?? 0, 1),
+          0,
+        );
+        const next = outlines[i + 1];
+        if (
+          thisPart !== undefined &&
+          thisCount <= 2 &&
+          next?.type === 'slide' &&
+          next.contentRole === 'worked_example'
+        ) {
+          const nextTryIts = citesAny(next, tryIts).filter(
+            (id) => !tryItsWithCheckSlide.has(id) && !attemptedTryItUnits.has(id),
+          );
+          const nextCount = nextTryIts.reduce(
+            (sum, id) => sum + Math.max(context.facts?.[id]?.itemLabels.length ?? 0, 1),
+            0,
+          );
+          if (
+            nextTryIts.length > 0 &&
+            nextCount <= 2 &&
+            nextTryIts.every((id) => partByUnit.get(id) === thisPart)
+          ) {
+            groupedUnits.push(...nextTryIts);
+          }
+        }
+        const attempt = checkAttemptFromBookLines(outline, groupedUnits, context);
+        if (attempt) {
+          result.push(attempt);
+          inserted = true;
+          for (const id of groupedUnits) attemptedTryItUnits.add(id);
+        }
+      }
+    }
+
     result.push(outline);
     const checkUnits =
       isSlide && outline.contentRole === 'check_understanding' ? citesAny(outline, tryIts) : [];
@@ -553,6 +648,7 @@ export function insertAttemptQuizzes(
       if (attempt) {
         result.push(attempt);
         inserted = true;
+        for (const id of checkUnits) attemptedTryItUnits.add(id);
       }
     }
   }

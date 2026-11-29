@@ -596,6 +596,30 @@ export function findBookCoverageGaps(
         cites(outline, unit.contentUnitId),
     );
     if (tryIt < 0) {
+      // W4 (g5.v13): where an attempt quiz asks the check, no separate check_understanding
+      // slide is required — the solution slide states the question and solves it (after the
+      // attempt quiz). Keep requiring a check slide on v12 and older.
+      if (book.lessonBudget === true) {
+        const solutionIdx = outlines.findIndex(
+          (outline) =>
+            teaches(outline) &&
+            outline.contentRole === 'worked_example' &&
+            cites(outline, unit.contentUnitId),
+        );
+        if (solutionIdx >= 0) {
+          const attemptIdx = outlines.findIndex(
+            (outline) => outline.type === 'quiz' && cites(outline, unit.contentUnitId),
+          );
+          if (attemptIdx > solutionIdx) {
+            gaps.push({
+              kind: 'solution_before_try_it',
+              unit,
+              message: `${describe(unit)} is solved before its attempt quiz`,
+            });
+          }
+          continue;
+        }
+      }
       gaps.push({
         kind: 'missing_try_it',
         unit,
@@ -1007,13 +1031,14 @@ export function isIdeaUnit(unit: Pick<KafuoBookStructureUnit, 'element' | 'partI
  */
 export function ideasMergedSlides(
   outlines: readonly SceneOutline[],
-  book: KafuoBookStructure,
+  book: CoverageBookStructure,
 ): MergedSlide[] {
   const byRule = new Set(
     book.units
       .filter((unit) => unit.element === 'try_it' || unit.element === 'exercise')
       .map((unit) => unit.contentUnitId),
   );
+  const lessonBudget = book.lessonBudget === true;
   const merged: MergedSlide[] = [];
   outlines.forEach((outline, index) => {
     if (
@@ -1031,7 +1056,24 @@ export function ideasMergedSlides(
     const ideas = book.units.filter(
       (unit) => unit.required && isIdeaUnit(unit) && ids.includes(unit.contentUnitId),
     );
-    if (ideas.length >= 2) merged.push({ index, outline, units: ideas });
+    if (ideas.length < 2) return;
+    if (lessonBudget) {
+      // W4 (g5.v13): never merge two worked examples, and never merge across book parts
+      // or objectives. Compatible concept units in the same book part and objective are allowed.
+      const workedExampleCount = ideas.filter((u) => u.element === 'worked_example').length;
+      const parts = new Set(ideas.map((u) => u.partIndex));
+      const samePart = parts.size === 1 && !parts.has(undefined);
+      const objectives = new Set(
+        ideas
+          .map((u) => (u as { objectiveRef?: string }).objectiveRef)
+          .filter((ref): ref is string => typeof ref === 'string'),
+      );
+      const sameObjective = objectives.size <= 1;
+      if (workedExampleCount < 2 && samePart && sameObjective) {
+        return;
+      }
+    }
+    merged.push({ index, outline, units: ideas });
   });
   return merged;
 }
