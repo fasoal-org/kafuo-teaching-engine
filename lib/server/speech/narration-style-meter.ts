@@ -53,7 +53,13 @@ export interface NarrationStyleReport {
   recapOpenings: {
     slideCount: number;
     share: number;
+    slideOrders: number[];
     byPhrase: PhraseMetric[];
+  };
+  openingMentionsPrevTitle: {
+    slideCount: number;
+    share: number;
+    slideOrders: number[];
   };
   fixedLeadIns: {
     slideCount: number;
@@ -91,11 +97,71 @@ interface PhraseSpec {
 }
 
 const RECAP_OPENING_SPECS: PhraseSpec[] = [
-  { label: 'عرفنا إن', pattern: /(?<![\p{L}\p{N}])عرفنا\s+ان(?![\p{L}\p{N}])/gu, useNormalized: true },
+  { label: 'عرفنا إن', pattern: /(?<![\p{L}\p{N}])(?:و)?عرفنا\s+ان(?![\p{L}\p{N}])/gu, useNormalized: true },
   { label: 'بعد ما عرفنا', pattern: /(?<![\p{L}\p{N}])بعد\s+ما\s+عرفنا(?![\p{L}\p{N}])/gu, useNormalized: true },
-  { label: 'زي ما قلنا', pattern: /(?<![\p{L}\p{N}])زي\s+ما\s+قلنا(?![\p{L}\p{N}])/gu, useNormalized: true },
+  { label: 'زي ما قلنا', pattern: /(?<![\p{L}\p{N}])(?:و)?زي\s+ما\s+قلنا(?![\p{L}\p{N}])/gu, useNormalized: true },
   { label: 'قبل شوي', pattern: /(?<![\p{L}\p{N}])قبل\s+شوي(?![\p{L}\p{N}])/gu, useNormalized: true },
+  { label: 'تكلمنا', pattern: /(?<![\p{L}\p{N}])(?:و)?تكلمنا(?![\p{L}\p{N}])/gu, useNormalized: true },
+  { label: 'شفنا', pattern: /(?<![\p{L}\p{N}])(?:و)?شفنا(?![\p{L}\p{N}])/gu, useNormalized: true },
+  { label: 'تعرفنا', pattern: /(?<![\p{L}\p{N}])(?:و)?تعرفنا(?![\p{L}\p{N}])/gu, useNormalized: true },
+  { label: 'عرفناها', pattern: /(?<![\p{L}\p{N}])(?:و)?عرفناها(?![\p{L}\p{N}])/gu, useNormalized: true },
+  { label: 'اللي عرفناه', pattern: /(?<![\p{L}\p{N}])اللي\s+عرفناه(?![\p{L}\p{N}])/gu, useNormalized: true },
+  { label: 'ومثل ما شفنا', pattern: /(?<![\p{L}\p{N}])(?:و)?مثل\s+ما\s+شفنا(?![\p{L}\p{N}])/gu, useNormalized: true },
+  {
+    label: 'بعد ما + فعل ماضٍ',
+    pattern: /(?<![\p{L}\p{N}])بعد\s+ما\s+[\p{L}]{2,}(?:نا|ناه|ناها|ت|تم)(?![\p{L}\p{N}])/gu,
+    useNormalized: true,
+  },
 ];
+
+const TITLE_STOP_WORDS = new Set([
+  'في',
+  'من',
+  'علي',
+  'الي',
+  'عن',
+  'ما',
+  'هو',
+  'هي',
+  'ان',
+  'مع',
+  'بين',
+  'كيف',
+  'لماذا',
+  'ماذا',
+  'هل',
+  'هذا',
+  'هذه',
+  'التي',
+  'الذي',
+  'او',
+  'و',
+  'لا',
+  'كل',
+  'درس',
+  'مثال',
+  'تطبيق',
+  'سوال',
+  'تحقق',
+  'فهمك',
+]);
+
+function stemArabicToken(token: string): string {
+  if (token.startsWith('وال') && token.length >= 6) return token.slice(3);
+  if (token.startsWith('بال') && token.length >= 6) return token.slice(3);
+  if (token.startsWith('كال') && token.length >= 6) return token.slice(3);
+  if (token.startsWith('لل') && token.length >= 5) return token.slice(2);
+  if (token.startsWith('ال') && token.length >= 5) return token.slice(2);
+  return token;
+}
+
+function titleContentTokens(title: string | undefined): Set<string> {
+  if (!title) return new Set();
+  const tokens = tokenizeWords(title)
+    .map(stemArabicToken)
+    .filter((t) => t.length >= 3 && !TITLE_STOP_WORDS.has(t));
+  return new Set(tokens);
+}
 
 const FIXED_LEAD_IN_SPECS: PhraseSpec[] = [
   { label: 'خلونا', pattern: /(?<![\p{L}\p{N}])خلونا(?![\p{L}\p{N}])/gu, useNormalized: true },
@@ -176,6 +242,7 @@ export function measureNarrationStyle(scenes: MeterSceneInput[]): NarrationStyle
     .map((scene, idx) => ({
       id: scene.id,
       order: typeof scene.order === 'number' ? scene.order : idx + 1,
+      title: scene.title,
       segments: extractSpeechSegments(scene),
     }))
     .filter((entry) => entry.segments.length > 0);
@@ -194,6 +261,8 @@ export function measureNarrationStyle(scenes: MeterSceneInput[]): NarrationStyle
     slideCount: 0,
   }));
   let recapSlideCount = 0;
+  const recapSlideOrders: number[] = [];
+  const prevTitleMentionOrders: number[] = [];
 
   const leadInCounts = FIXED_LEAD_IN_SPECS.map((spec) => ({
     phrase: spec.label,
@@ -211,7 +280,9 @@ export function measureNarrationStyle(scenes: MeterSceneInput[]): NarrationStyle
 
   const slide6Grams: Array<{ order: number; id?: string; grams: Set<string> }> = [];
 
-  for (const slide of slideEntries) {
+  for (let slideIdx = 0; slideIdx < slideEntries.length; slideIdx += 1) {
+    const slide = slideEntries[slideIdx]!;
+    const prevSlide = slideIdx > 0 ? slideEntries[slideIdx - 1] : undefined;
     const fullText = slide.segments.join(' ');
     const firstSegment = slide.segments[0] ?? '';
     const lastSegment = slide.segments[slide.segments.length - 1] ?? '';
@@ -232,8 +303,12 @@ export function measureNarrationStyle(scenes: MeterSceneInput[]): NarrationStyle
       openingPrefixMap.set(prefix, list);
     }
 
-    const normalizedOpening = normalizeArabicForMeter(firstSegment);
-    const strippedOpening = normalizeKeepHamzaStripped(firstSegment);
+    const opening20Words = tokenizeWords(fullText).slice(0, 20);
+    const normalizedOpening = opening20Words.join(' ');
+    const strippedOpening = normalizeKeepHamzaStripped(firstSegment)
+      .split(/\s+/)
+      .slice(0, 20)
+      .join(' ');
     let hasRecap = false;
     RECAP_OPENING_SPECS.forEach((spec, i) => {
       const target = spec.useNormalized ? normalizedOpening : strippedOpening;
@@ -244,7 +319,22 @@ export function measureNarrationStyle(scenes: MeterSceneInput[]): NarrationStyle
         hasRecap = true;
       }
     });
-    if (hasRecap) recapSlideCount += 1;
+    if (hasRecap) {
+      recapSlideCount += 1;
+      recapSlideOrders.push(slide.order);
+    }
+
+    if (prevSlide?.title) {
+      const prevTokens = titleContentTokens(prevSlide.title);
+      const currTokens = titleContentTokens(slide.title);
+      const uniquePrevTokens = Array.from(prevTokens).filter((t) => !currTokens.has(t));
+      if (uniquePrevTokens.length > 0) {
+        const openingStems = new Set(opening20Words.map(stemArabicToken));
+        if (uniquePrevTokens.some((t) => openingStems.has(t))) {
+          prevTitleMentionOrders.push(slide.order);
+        }
+      }
+    }
 
     const normalizedFull = normalizeArabicForMeter(fullText);
     const strippedFull = normalizeKeepHamzaStripped(fullText);
@@ -349,7 +439,13 @@ export function measureNarrationStyle(scenes: MeterSceneInput[]): NarrationStyle
     recapOpenings: {
       slideCount: recapSlideCount,
       share: safeDiv(recapSlideCount, slideCount),
+      slideOrders: recapSlideOrders,
       byPhrase: recapCounts,
+    },
+    openingMentionsPrevTitle: {
+      slideCount: prevTitleMentionOrders.length,
+      share: safeDiv(prevTitleMentionOrders.length, slideCount),
+      slideOrders: prevTitleMentionOrders,
     },
     fixedLeadIns: {
       slideCount: leadInSlideCount,
@@ -379,6 +475,7 @@ export function measureNarrationStyle(scenes: MeterSceneInput[]): NarrationStyle
 export function formatNarrationStyleTable(report: NarrationStyleReport): string {
   const pct = (share: number): string => `${Math.round(share * 1000) / 10}%`;
   const recapSummary = report.recapOpenings.byPhrase
+    .filter((p) => p.slideCount > 0)
     .map((p) => `${p.phrase}: ${p.slideCount}`)
     .join(', ');
   const leadInSummary = report.fixedLeadIns.byPhrase
@@ -402,6 +499,10 @@ export function formatNarrationStyleTable(report: NarrationStyleReport): string 
     [
       'Recap openings',
       `${report.recapOpenings.slideCount}/${report.slideCount} (${pct(report.recapOpenings.share)}) [${recapSummary}]`,
+    ],
+    [
+      'Opening mentions prev title',
+      `${report.openingMentionsPrevTitle.slideCount}/${report.slideCount} (${pct(report.openingMentionsPrevTitle.share)})`,
     ],
     [
       'Fixed lead-ins',

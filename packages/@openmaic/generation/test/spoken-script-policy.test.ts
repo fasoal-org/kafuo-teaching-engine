@@ -233,7 +233,9 @@ describe('the scene transition the prompt announces', () => {
     expect(system).not.toContain('NEW TOPIC (page 3 of 5)');
     expect(system).not.toContain('open this scene with different wording');
     expect(user).toContain('**This Scene:** NEW TOPIC (page 3 of 5)');
-    expect(user).toContain('«قانون نيوتن الأول»');
+    expect(user).toContain('This is a new topic: «القوة المحصلة»');
+    expect(user).not.toContain('The previous scene was «قانون نيوتن الأول»');
+    expect(user).toContain('Do not restate or summarise the previous slide');
     expect(user).toContain('open this scene with different wording');
   });
 

@@ -87,5 +87,88 @@ describe('measureNarrationStyle', () => {
     expect(report.endQuestions.share).toBe(0);
     expect(report.wordsPerSlide.avg).toBe(0);
     expect(report.crossSlideRepeats.pairCount).toBe(0);
+    expect(report.openingMentionsPrevTitle.slideCount).toBe(0);
+  });
+
+  it('counts F4 widened recap openings (slides 13, 14, 16) and prev-title mentions, and excludes content questions', () => {
+    const scenes: MeterSceneInput[] = [
+      {
+        id: 's12',
+        order: 12,
+        type: 'slide',
+        title: 'الخلايا ومستويات التعرض',
+        actions: [{ type: 'speech', text: 'كيف تتأثر الخلايا بالتعرض للأشعة فوق البنفسجية؟' }],
+      },
+      {
+        id: 's13',
+        order: 13,
+        type: 'slide',
+        title: 'الأوزون مادة كيميائية',
+        actions: [
+          {
+            type: 'speech',
+            text: 'بعد ما تكلمنا عن التعرض للأشعة فوق البنفسجية، نبي نفهم ممّ يتكوّن الأوزون.',
+          },
+        ],
+      },
+      {
+        id: 's14',
+        order: 14,
+        type: 'slide',
+        title: 'طبقات الغلاف الجوي',
+        actions: [
+          {
+            type: 'speech',
+            text: 'بعد ما عرفنا تركيب الأوزون، ننتقل إلى طبقات الغلاف الجوي ونشوف ترتيبها.',
+          },
+        ],
+      },
+      {
+        id: 's15',
+        order: 15,
+        type: 'slide',
+        title: 'كيف تحمي طبقة الأوزون الأرض؟',
+        actions: [
+          {
+            type: 'speech',
+            text: 'شوفوا معاي الرسمة: طبقة الأوزون تمتص معظم الأشعة الضارة قبل ما توصل للأرض.',
+          },
+        ],
+      },
+      {
+        id: 's16',
+        order: 16,
+        type: 'slide',
+        title: 'كيف يتكوّن غاز الأوزون؟',
+        actions: [
+          {
+            type: 'speech',
+            text: 'بعد ما عرفنا دور طبقة الأوزون في حماية الأرض، نتتبع الحين خطوات تكوّنه.',
+          },
+        ],
+      },
+      {
+        id: 's17',
+        order: 17,
+        type: 'slide',
+        title: 'قياس كمية الأوزون',
+        actions: [
+          {
+            type: 'speech',
+            text: 'كيف يقيس العلماء كمية الأوزون في الغلاف الجوي؟ يستخدمون أجهزة دقيقة مثل مطياف بريور.',
+          },
+        ],
+      },
+    ];
+
+    const report = measureNarrationStyle(scenes);
+    expect(report.recapOpenings.slideOrders).toEqual([13, 14, 16]);
+    expect(report.recapOpenings.slideCount).toBe(3);
+    // s13 mentions التعرض (from s12), s14 mentions الأوزون (from s13), s16 mentions طبقة/الأرض (from s15); s17 does not mention يتكوّن/غاز
+    expect(report.openingMentionsPrevTitle.slideOrders).toEqual([13, 14, 16]);
+    expect(report.openingMentionsPrevTitle.slideCount).toBe(3);
+
+    const table = formatNarrationStyleTable(report);
+    expect(table).toContain('Opening mentions prev title');
   });
 });

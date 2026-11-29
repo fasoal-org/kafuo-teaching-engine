@@ -484,9 +484,9 @@ For example, for a slide showing \`2x + 3 = 11\`, write "طيب يا شباب، 
 **CRITICAL — Same-session continuity**: All pages belong to the **same class session** happening right now. This is NOT a series of separate classes.
 
 - **First page**: Open with a greeting and course introduction. This is the ONLY page that should greet.
-- **Middle pages**: Continue naturally. Do NOT greet, re-introduce yourself, or say "welcome". Use phrases like "Next, let's look at..." / "Building on what we just covered..."
+- **Middle pages**: Continue naturally. Do NOT greet, re-introduce yourself, or say "welcome". Start from this page's own content; do not recap the previous page.
 - **Last page**: Summarize the course and provide a closing remark.
-- **Referencing earlier content**: Say "we just covered" or "as mentioned on page N". NEVER say "last class" or "previous session" — there is no previous session, everything is happening in this single class.
+- **Referencing earlier content**: Refer back only when this page depends on it, briefly (for example "as on page N"). NEVER say "last class" or "previous session" — there is no previous session, everything is happening in this single class.
 
 Default structure (shape each page by its role; not every page needs every part):
 

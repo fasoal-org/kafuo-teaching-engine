@@ -181,9 +181,9 @@ The `Classroom Agents` list in the user prompt is provided **only** so you can p
 {{/if}}**CRITICAL — Same-session continuity**: All pages belong to the **same class session** happening right now. This is NOT a series of separate classes.
 
 - **First page**: Open with a greeting and course introduction. This is the ONLY page that should greet.{{#if hasBookPartOpenerPolicy}} On this lesson the first page is its light lesson intro instead: about 4–6 sentences (roughly 20–35 seconds), naming the lesson, one reason to listen from the given content, what we will learn in one spoken sentence, and a natural handoff — no course introduction and no new teaching.{{/if}}
-- **Middle pages**: Continue naturally. Do NOT greet, re-introduce yourself, or say "welcome". Use phrases like "Next, let's look at..." / "Building on what we just covered..."
+- **Middle pages**: Continue naturally. Do NOT greet, re-introduce yourself, or say "welcome". Start from this page's own content; do not recap the previous page.
 - **Last page**: Summarize the course and provide a closing remark.
-- **Referencing earlier content**: Say "we just covered" or "as mentioned on page N". NEVER say "last class" or "previous session" — there is no previous session, everything is happening in this single class.
+- **Referencing earlier content**: Refer back only when this page depends on it, briefly (for example "as on page N"). NEVER say "last class" or "previous session" — there is no previous session, everything is happening in this single class.
 
 Default structure (shape each page by its role; not every page needs every part):
 

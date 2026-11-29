@@ -228,15 +228,15 @@ const TRANSITION_INSTRUCTIONS: Readonly<
   opening: (t) =>
     `OPENING SCENE (page 1 of ${t.totalPages}). Greet once and introduce the lesson or its first topic («${t.title}») by name, said in spoken form.`,
   'new-topic': (t) =>
-    `NEW TOPIC (page ${t.pageIndex} of ${t.totalPages}). The previous scene was «${t.previousTitle ?? ''}»; this scene starts «${t.title}». Your FIRST spoken \`text\` must announce the move to this topic and name it in spoken form before explaining anything. Do not greet.`,
+    `NEW TOPIC (page ${t.pageIndex} of ${t.totalPages}). This is a new topic: «${t.title}». Open from this slide's own content: a question it answers, something visible on it, or the problem it solves. Make the new topic clear in your own words. Do not restate or summarise the previous slide; link back in a few words only when this slide cannot be understood without it. Do not greet.`,
   continuation: (t) =>
-    `CONTINUATION (page ${t.pageIndex} of ${t.totalPages}) of the same topic. Open with a short continuation phrase; do not repeat the full title «${t.title}» mechanically and do not call it a new topic. Do not greet.`,
+    `CONTINUATION (page ${t.pageIndex} of ${t.totalPages}) of the same topic. Carry on from the next step, number, case or part of the picture; do not open with a recap or a stock continuation phrase; do not repeat the full title «${t.title}» mechanically and do not call it a new topic. Do not greet.`,
   'worked-example': (t) =>
-    `WORKED EXAMPLE (page ${t.pageIndex} of ${t.totalPages}): «${t.title}». Your FIRST spoken \`text\` must introduce it as an example and say what it demonstrates. Do not greet.`,
+    `WORKED EXAMPLE (page ${t.pageIndex} of ${t.totalPages}): «${t.title}». Your FIRST spoken \`text\` must introduce it as an example and say what it demonstrates. Do not restate the previous slide first. Do not greet.`,
   practice: (t) =>
-    `PRACTICE (page ${t.pageIndex} of ${t.totalPages}): «${t.title}». Your FIRST spoken \`text\` must clearly announce that it is time to practise. Do not greet.`,
+    `PRACTICE (page ${t.pageIndex} of ${t.totalPages}): «${t.title}». Your FIRST spoken \`text\` must clearly announce that it is time to practise. Do not restate the previous slide first. Do not greet.`,
   summary: (t) =>
-    `SUMMARY (page ${t.pageIndex} of ${t.totalPages}): «${t.title}». Your FIRST spoken \`text\` must clearly announce the summary before recapping. Do not greet.`,
+    `SUMMARY (page ${t.pageIndex} of ${t.totalPages}): «${t.title}». Your FIRST spoken \`text\` must clearly announce the summary before recapping. Do not restate the previous slide first. Do not greet.`,
 };
 
 /** The one-line instruction for this scene's opening (also reused by corrective prompts). */

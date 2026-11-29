@@ -46,6 +46,8 @@
  * the recipe) and slide-actions wraps its own Arabic formula rules in the
  * default-on `{{#if legacySpokenScriptRule}}` (unwrapped, like every
  * `legacy*` flag), so callers without the policy still match the goldens.
+ *
+ * 29 Nov 2026 (owner): lines Middle pages / Referencing earlier content reworded to stop recap openings.
  */
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
