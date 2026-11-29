@@ -39,6 +39,7 @@ import {
   isBookPartPlacementModel,
   isGuideAnswerModel,
   isLearnerFirstModel,
+  isLessonBudgetModel,
   isTeacherParityModel,
 } from '@/lib/server/teaching-package/book-coverage';
 import { buildDeterministicKafuoRequirement } from '@/lib/server/teaching-package/kafuo-requirement';
@@ -1679,6 +1680,8 @@ export function buildKafuoStartRequest(
     // g5.v10 (learner-first plan W3): its own planner text on top of v8's structure.
     learnerFirst: isLearnerFirstModel(request.teachingModel),
     bookPartPlacement: isBookPartPlacementModel(request.teachingModel),
+    // g5.v13 only (lesson budget build plan, 29 Nov 2026).
+    lessonBudget: isLessonBudgetModel(request.teachingModel),
     // g5.v12 only (Wave 2, MI-2): the maths-only lines go to a MATH lesson alone.
     subjectCode: subjectCodeOf(request),
   });

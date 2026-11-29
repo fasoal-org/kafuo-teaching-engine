@@ -380,6 +380,12 @@ export interface OutlineAnalysisContext {
    * unit's book image once per lesson. Absent → the rules are unchanged.
    */
   learnerFirstVisuals?: LearnerFirstVisualOptions;
+  /**
+   * g5.v13 only (W3, decision D-4): when true, slide outlines may carry
+   * `narrationPoints: string[]`. When false/absent (v12 and older), any outline
+   * carrying `narrationPoints` is rejected, never silently dropped.
+   */
+  allowNarrationPoints?: boolean;
 }
 
 /** Diagnostic code recorded when an open-answer type is removed from a quiz plan. */
@@ -478,9 +484,49 @@ export function analyzeOutlines(
   const normalized = visualRepair.outlines;
 
   const semanticsRaw = outlineSemanticsDiagnostics(normalized);
-  const semantics = flow
-    ? narrowDiagnosticsToPositionPolicy(semanticsRaw, normalized, flow)
-    : semanticsRaw;
+  const narrationPointDiagnostics: OutlineDiagnostic[] = [];
+  normalized.forEach((outline, index) => {
+    const raw = (outline as { narrationPoints?: unknown }).narrationPoints;
+    if (raw === undefined) return;
+    if (context.allowNarrationPoints !== true) {
+      narrationPointDiagnostics.push({
+        code: 'NARRATION_POINTS_NOT_ALLOWED',
+        disposition: 'admin_correctable',
+        outlineIndex: index,
+        ...(outline.id ? { outlineId: outline.id } : {}),
+        field: 'narrationPoints',
+        message: `outline ${outline.id || index} carries narrationPoints, which is accepted on g5.v13 only`,
+      });
+      return;
+    }
+    if (outline.type !== 'slide') {
+      narrationPointDiagnostics.push({
+        code: 'NARRATION_POINTS_INVALID',
+        disposition: 'admin_correctable',
+        outlineIndex: index,
+        ...(outline.id ? { outlineId: outline.id } : {}),
+        field: 'narrationPoints',
+        message: `outline ${outline.id || index} carries narrationPoints on non-slide type "${outline.type}"`,
+      });
+      return;
+    }
+    if (!Array.isArray(raw) || raw.some((item) => typeof item !== 'string')) {
+      narrationPointDiagnostics.push({
+        code: 'NARRATION_POINTS_INVALID',
+        disposition: 'admin_correctable',
+        outlineIndex: index,
+        ...(outline.id ? { outlineId: outline.id } : {}),
+        field: 'narrationPoints',
+        message: `outline ${outline.id || index} narrationPoints must be an array of strings`,
+      });
+    }
+  });
+  const semantics = [
+    ...(flow
+      ? narrowDiagnosticsToPositionPolicy(semanticsRaw, normalized, flow)
+      : semanticsRaw),
+    ...narrationPointDiagnostics,
+  ];
   const sceneConfig: OutlineDiagnostic[] = validateOutlineSceneConfigs(normalized).map((issue) => ({
     code: 'SCENE_CONFIG_INVALID',
     disposition: 'admin_correctable' as const,
@@ -515,6 +561,12 @@ export function analyzeOutlines(
  */
 function legacyRejectionMessage(analysis: OutlineAnalysis): string | null {
   if (analysis.semantics.length > 0) {
+    const narrationIssue = analysis.semantics.find(
+      (d) => d.code === 'NARRATION_POINTS_NOT_ALLOWED' || d.code === 'NARRATION_POINTS_INVALID',
+    );
+    if (narrationIssue) {
+      return `${narrationIssue.code}: ${narrationIssue.message}`;
+    }
     return formatOutlineSemanticsIssues(validateOutlineSlideSemantics(analysis.outlines));
   }
   if (analysis.sceneConfig.length > 0) {

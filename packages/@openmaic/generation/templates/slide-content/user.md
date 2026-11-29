@@ -33,7 +33,8 @@ Preserve the planner's teaching purpose and the Flow, but verify scientific stat
 
 {{sourceContextText}}
 
-This is the authority for what this slide's key points cover. Keep its definitions, explanations, reasoning and worked-example steps accurate and complete on the slide, in concise slide wording; do not paste it as one block, and do not add parts of it that this slide's title and key points do not cover.
+{{/if}}{{#if hasLessonBudgetSourceScope}}This is the authority for what this slide's key points cover. Keep its definitions, explanations, reasoning and worked-example steps accurate and complete across this slide and its narration: the key points stay on the slide, in concise slide wording; do not paste it as one block, and do not add parts of it that this slide's title and key points do not cover.
+{{/if}}{{#if hasLegacySourceScope}}This is the authority for what this slide's key points cover. Keep its definitions, explanations, reasoning and worked-example steps accurate and complete on the slide, in concise slide wording; do not paste it as one block, and do not add parts of it that this slide's title and key points do not cover.
 {{/if}}{{#if hasQuestionSourceContext}}
 
 ### The textbook's own question this slide sets

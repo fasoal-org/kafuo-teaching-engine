@@ -2664,15 +2664,23 @@ const NON_TEACHING_ROLE: ReadonlySet<string> = new Set([
 ]);
 const STRUCTURAL_SLIDE: ReadonlySet<string> = new Set(['cover', 'contents', 'transition', 'end']);
 
-/** The planned slides: a slide's title and key points are what it will print. */
-export function factSlidesOfOutlines(outlines: readonly SceneOutline[]): FactSlide[] {
+/** The planned slides: title + key points (plus narrationPoints on g5.v13 when requested). */
+export function factSlidesOfOutlines(
+  outlines: readonly SceneOutline[],
+  options?: { includeNarrationPoints?: boolean },
+): FactSlide[] {
+  const includeNarration = options?.includeNarrationPoints === true;
   return outlines.map((outline) => ({
     unitIds: (outline.sourceContentUnitIds ?? []).map(String),
     teaches:
       outline.type === 'slide' &&
       !STRUCTURAL_SLIDE.has(String(outline.slideType ?? '')) &&
       !NON_TEACHING_ROLE.has(String(outline.contentRole ?? '')),
-    text: [outline.title ?? '', ...(outline.keyPoints ?? [])]
+    text: [
+      outline.title ?? '',
+      ...(outline.keyPoints ?? []),
+      ...(includeNarration ? (outline.narrationPoints ?? []) : []),
+    ]
       .filter((line): line is string => typeof line === 'string')
       .join('\n'),
   }));
@@ -2787,13 +2795,95 @@ export function findFactGaps(
   return gaps;
 }
 
-/** g5.v12, on the plan: the facts no slide's title or key points carry. */
+/** g5.v12/v13, on the plan: the facts no slide's title, key points (or narrationPoints on v13) carry. */
 export function factGapsInPlan(
   outlines: readonly SceneOutline[],
   book: KafuoBookStructure,
   unitTexts: ReadonlyMap<string, string>,
+  options?: { includeNarrationPoints?: boolean },
 ): FactGap[] {
-  return findFactGaps(factSlidesOfOutlines(outlines), book, unitTexts);
+  return findFactGaps(factSlidesOfOutlines(outlines, options), book, unitTexts);
+}
+
+/** W3 (g5.v13): a quiz-cited examinable fact placed in narrationPoints only (not visible in keyPoints). */
+export const NARRATION_ONLY_QUIZ_FACT = 'NARRATION_ONLY_QUIZ_FACT';
+
+export interface NarrationOnlyQuizFactIssue {
+  code: typeof NARRATION_ONLY_QUIZ_FACT;
+  unitId: string;
+  quizOutlineId: string;
+  fact: BookFact;
+  message: string;
+}
+
+/**
+ * W3 guard (g5.v13): a fact cited by a quiz of the same objective/part (`QUIZ_UNIT_NOT_TESTED`
+ * source) cannot sit in `narrationPoints` only — it must be visible in `title` or `keyPoints`.
+ */
+export function findNarrationOnlyQuizFacts(
+  outlines: readonly SceneOutline[],
+  book: KafuoBookStructure,
+  unitTexts: ReadonlyMap<string, string>,
+): NarrationOnlyQuizFactIssue[] {
+  const partOf = new Map<string, number>();
+  for (const unit of book.units) {
+    if (unit.partIndex !== undefined) partOf.set(String(unit.contentUnitId), unit.partIndex);
+  }
+  const factUnits = factUnitsOf(book, unitTexts);
+  if (factUnits.length === 0) return [];
+
+  const visibleSlides = factSlidesOfOutlines(outlines, { includeNarrationPoints: false });
+  const narrationOnlySlides: FactSlide[] = outlines.map((outline, index) => ({
+    unitIds: visibleSlides[index]!.unitIds,
+    teaches: visibleSlides[index]!.teaches,
+    text: (outline.narrationPoints ?? [])
+      .filter((line): line is string => typeof line === 'string')
+      .join('\n'),
+  }));
+
+  const issues: NarrationOnlyQuizFactIssue[] = [];
+  const seen = new Set<string>();
+
+  for (const quiz of outlines) {
+    if (quiz.type !== 'quiz') continue;
+    const quizFactUnits = factUnitsOfParts(book, quiz.sourceContentUnitIds, factUnits);
+    for (const { unit, facts } of quizFactUnits) {
+      const unitId = String(unit.contentUnitId);
+      const part = unit.partIndex;
+      if (part === undefined) continue;
+
+      const visiblePool = visibleSlides.filter(
+        (slide) => slide.teaches && slide.unitIds.some((cited) => partOf.get(cited) === part),
+      );
+      const narrationPool = narrationOnlySlides.filter(
+        (slide) =>
+          slide.teaches &&
+          slide.text.trim().length > 0 &&
+          slide.unitIds.some((cited) => partOf.get(cited) === part),
+      );
+      if (narrationPool.length === 0) continue;
+
+      const visibleHaystack = new FactHaystack(visiblePool.map((slide) => slide.text));
+      const narrationHaystack = new FactHaystack(narrationPool.map((slide) => slide.text));
+
+      for (const fact of facts) {
+        if (!fact.examinable) continue;
+        if (visibleHaystack.taught(fact)) continue;
+        if (!narrationHaystack.taught(fact)) continue;
+        const dedupeKey = `${quiz.id}:${unitId}:${fact.key}`;
+        if (seen.has(dedupeKey)) continue;
+        seen.add(dedupeKey);
+        issues.push({
+          code: NARRATION_ONLY_QUIZ_FACT,
+          unitId,
+          quizOutlineId: quiz.id,
+          fact,
+          message: `quiz ${quiz.id} cites unit ${unitId}, whose examinable fact «${fact.text}» sits in narrationPoints only; move it to keyPoints`,
+        });
+      }
+    }
+  }
+  return issues;
 }
 
 /** g5.v12, after the Scenes are written: the facts no slide shows. */

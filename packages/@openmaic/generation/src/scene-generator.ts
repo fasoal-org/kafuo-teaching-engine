@@ -716,9 +716,11 @@ export async function generateSceneContent(
       // content and the planner guidance — never the whole outline, so the
       // hidden `assistancePlan` is structurally absent from its inputs.
       const guidance = toPlannerGuidance(outline);
+      const isLessonBudget = options.flowContext?.teachingModelVersion === 'g5.v13';
       const contextVars = {
         ...buildSceneFlowContext(options.flowContext, { role: outline.contentRole }),
         ...(options.scientificCorrection ? { hasScientificCorrection: true } : {}),
+        ...(isLessonBudget ? { hasLessonBudgetScope: true } : {}),
         // A part opener or contents slide must not re-teach its part's first unit.
         ...(options.learnerFirst && isLearnerFirstFrameSlide(outline)
           ? {}
@@ -1415,6 +1417,10 @@ async function generateSlideContent(
       ...(sourceVars.hasLearnerFirstSlide === true ? { learnerFirst: true } : {}),
       ...(bookPartOpener ? { bookPartOpener: true } : {}),
     }),
+    hasLessonBudgetSourceScope:
+      sourceVars.hasSourceContext === true && sourceVars.hasLessonBudgetScope === true,
+    hasLegacySourceScope:
+      sourceVars.hasSourceContext === true && sourceVars.hasLessonBudgetScope !== true,
     ...sourceVars,
   });
 
@@ -2539,12 +2545,23 @@ export async function generateSceneActions(
         includeCitations: options.scientificIssueReporting,
       },
     );
+    const isLessonBudget = options.flowContext?.teachingModelVersion === 'g5.v13';
+    const narrationPoints =
+      isLessonBudget && Array.isArray(outline.narrationPoints)
+        ? outline.narrationPoints.map((p) => p.trim()).filter((p) => p.length > 0)
+        : [];
     const prompts = buildPrompt(PROMPT_IDS.SLIDE_ACTIONS, {
       ...spokenLanguagePolicyVars(options.spokenLanguagePolicy),
       ...spokenScriptVars(options, outline),
       ...learnerFirstNarrationVars(learnerFirst, outline.contentRole),
       title: visible.title,
       keyPoints: keyPoints.map((p, i) => `${i + 1}. ${p}`).join('\n'),
+      ...(narrationPoints.length > 0
+        ? {
+            hasNarrationPoints: true,
+            narrationPointsText: narrationPoints.map((p, i) => `${i + 1}. ${p}`).join('\n'),
+          }
+        : {}),
       description: guidance.description,
       elements: elementsText,
       // g5.v12 (W2.5, re-review NIT-c): page 1 is the short opener, not a course intro.

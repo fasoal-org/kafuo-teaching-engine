@@ -98,8 +98,9 @@ export async function repairFactGaps(
   context: BookCoverageRepairContext,
   unitTexts: ReadonlyMap<string, string>,
 ): Promise<FactRepairResult> {
+  const lessonBudget = context.book.lessonBudget === true;
   const current: SceneOutline[] = [...outlines];
-  const written = factSlidesOfOutlines(current);
+  const written = factSlidesOfOutlines(current, { includeNarrationPoints: lessonBudget });
   let amended = 0;
   const byUnit = new Map<string, FactGap[]>();
   for (const gap of gaps) {
@@ -125,7 +126,7 @@ export async function repairFactGaps(
       text,
       citing.map(({ slide }) => slide),
     );
-    const additions = new Map<number, string[]>();
+    const additions = new Map<number, { keyPoints: string[]; narrationPoints: string[] }>();
     const orphans = new Map<number, FactGap[]>();
     for (const gap of own) {
       const owner = owners[gap.groupIndex];
@@ -136,19 +137,42 @@ export async function repairFactGaps(
         continue;
       }
       const slide = citing[owner]!.index;
-      const sentences = additions.get(slide) ?? [];
-      sentences.push(gap.fact.sentence);
-      additions.set(slide, sentences);
+      const bucket = additions.get(slide) ?? { keyPoints: [], narrationPoints: [] };
+      // W3 (g5.v13): supporting non-examinable / statement facts may go into narrationPoints
+      // instead of crowding keyPoints. Numbers, definitions, terms, acronyms, lists stay visible.
+      if (lessonBudget && gap.fact.kind === 'statement') {
+        bucket.narrationPoints.push(gap.fact.sentence);
+      } else {
+        bucket.keyPoints.push(gap.fact.sentence);
+      }
+      additions.set(slide, bucket);
     }
-    for (const [index, sentences] of additions) {
+    for (const [index, bucket] of additions) {
       const outline = current[index]!;
       // One sentence once, however many facts it prints.
-      const fresh = [...new Set(sentences)]
+      const freshKeyPoints = [...new Set(bucket.keyPoints)]
         .filter((sentence) => !(outline.keyPoints ?? []).includes(sentence))
         .slice(0, FACT_AMEND_MAX_POINTS);
-      if (fresh.length === 0) continue;
-      current[index] = { ...outline, keyPoints: [...(outline.keyPoints ?? []), ...fresh] };
-      amended += fresh.length;
+      const freshNarrationPoints = lessonBudget
+        ? [...new Set(bucket.narrationPoints)]
+            .filter(
+              (sentence) =>
+                !(outline.keyPoints ?? []).includes(sentence) &&
+                !(outline.narrationPoints ?? []).includes(sentence),
+            )
+            .slice(0, FACT_AMEND_MAX_POINTS)
+        : [];
+      if (freshKeyPoints.length === 0 && freshNarrationPoints.length === 0) continue;
+      current[index] = {
+        ...outline,
+        ...(freshKeyPoints.length > 0
+          ? { keyPoints: [...(outline.keyPoints ?? []), ...freshKeyPoints] }
+          : {}),
+        ...(freshNarrationPoints.length > 0
+          ? { narrationPoints: [...(outline.narrationPoints ?? []), ...freshNarrationPoints] }
+          : {}),
+      };
+      amended += freshKeyPoints.length + freshNarrationPoints.length;
     }
     if (orphans.size === 0) continue;
     // A group with no slide goes after the last teaching slide citing the unit.

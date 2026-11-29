@@ -271,6 +271,11 @@ export interface CoverageBookStructure extends KafuoBookStructure {
    * one idea per slide; no title-only transition slide.
    */
   bookPartPlacement?: true;
+  /**
+   * g5.v13 only (lesson budget build plan, 29 Nov 2026): concept-based planning,
+   * narrationPoints, attempt-quiz check consolidation, and the 20-scene / 20-min budget.
+   */
+  lessonBudget?: true;
 }
 
 /** The units whose text the g5.v8 gates read: checks and exercises. */
@@ -409,6 +414,7 @@ export function teacherParityBook(
       : {}),
     ...(isGuideAnswerModel(teachingModel) ? { examplesKept: true as const } : {}),
     ...(isBookPartPlacementModel(teachingModel) ? { bookPartPlacement: true as const } : {}),
+    ...(isLessonBudgetModel(teachingModel) ? { lessonBudget: true as const } : {}),
   };
 }
 
@@ -1686,6 +1692,8 @@ export function bookStructureRequirement(
     teacherParity?: boolean;
     learnerFirst?: boolean;
     bookPartPlacement?: boolean;
+    /** g5.v13 only (lesson budget build plan, 29 Nov 2026). */
+    lessonBudget?: boolean;
     /**
      * g5.v12 only (Wave 2, MI-2 / W2.6): the routing subject code. The maths-only lines
      * (CLAIMS, DATA, CYCLES, the conjecture caution, the hidden-step catalogue) go to a
@@ -1703,6 +1711,7 @@ export function bookStructureRequirement(
       options.learnerFirst === true,
       options.bookPartPlacement === true,
       options.subjectCode ?? null,
+      options.lessonBudget === true,
     );
   }
   return [
@@ -1806,9 +1815,12 @@ function teacherParityRequirement(
   learnerFirst = false,
   bookPartPlacement = false,
   subjectCode: string | null = null,
+  lessonBudget = false,
 ): string {
   const policy = book.exercisePolicy;
-  if (learnerFirst) return learnerFirstRequirement(book, rules, bookPartPlacement, subjectCode);
+  if (learnerFirst) {
+    return learnerFirstRequirement(book, rules, bookPartPlacement, subjectCode, lessonBudget);
+  }
   return [
     '',
     'BOOK-STRUCTURED LESSON (g5.v8). Each [[CONTENT_UNIT]] marker shows the kind the book',
@@ -1866,13 +1878,15 @@ function learnerFirstRequirement(
   rules: string,
   bookPartPlacement = false,
   subjectCode: string | null = null,
+  lessonBudget = false,
 ): string {
   const policy = book.exercisePolicy;
   // g5.v12 (Wave 2, MI-2 / W2.6): the maths-only lines go to a MATH lesson alone.
   const maths = !bookPartPlacement || subjectCode === 'MATH';
+  const versionLabel = lessonBudget ? 'g5.v13' : bookPartPlacement ? 'g5.v12' : 'g5.v10';
   return [
     '',
-    `BOOK-STRUCTURED LESSON (${bookPartPlacement ? 'g5.v12' : 'g5.v10'}). Each [[CONTENT_UNIT]] marker shows the kind the book`,
+    `BOOK-STRUCTURED LESSON (${versionLabel}). Each [[CONTENT_UNIT]] marker shows the kind the book`,
     `printed it as and its lesson part. The lesson template maps kinds to elements: ${rules}.`,
     'Plan in the book order: every required unit gets its own instructional slide that cites it.',
     'CHECKS: every try_it unit gets ONE try-it slide (contentRole check_understanding) that states',
@@ -1923,6 +1937,15 @@ function learnerFirstRequirement(
           ]
         : []),
     ...learnerFirstLines(book, bookPartPlacement, maths),
+    ...(lessonBudget
+      ? [
+          'VISIBLE VS SPOKEN (g5.v13): put facts the learner must see on the slide in keyPoints',
+          '(definitions, equations, numbers with units, names and dates a quiz asks about, and',
+          'solution steps). Supporting printed textbook facts that must be said in narration',
+          'without crowding the slide may go in narrationPoints (g5.v13 slide outlines only).',
+          'Never put a fact cited by a quiz in narrationPoints only.',
+        ]
+      : []),
     'Transition slides never count as teaching a unit.',
   ].join('\n');
 }

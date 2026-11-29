@@ -22,6 +22,10 @@ Planner's note: {{description}}
 {{sourceContextText}}
 
 Teach this slide's part of the source: the definitions, reasoning and worked-example steps the slide covers, accurately and in full, in natural speech. Do not read the source out word for word, never mention "source sections", and leave the parts of the source that belong to other slides.
+{{/if}}{{#if hasNarrationPoints}}
+
+### Must say (printed textbook facts for narration — grounded in the approved source above, not shown on the slide)
+{{narrationPointsText}}
 {{/if}}
 {{courseContext}}
 {{agents}}

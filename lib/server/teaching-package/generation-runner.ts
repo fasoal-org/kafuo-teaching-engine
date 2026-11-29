@@ -1813,7 +1813,8 @@ async function runKafuoAttempt(
                         (sum, { facts }) => sum + facts.length,
                         0,
                       );
-                      const gaps = factGapsInPlan(plan, book, texts);
+                      const includeNarrationPoints = book.lessonBudget === true;
+                      const gaps = factGapsInPlan(plan, book, texts, { includeNarrationPoints });
                       if (gaps.length === 0) {
                         factCoverage = {
                           checked,
@@ -1852,7 +1853,9 @@ async function runKafuoAttempt(
                       );
                       const kept =
                         repaired.amended + repaired.inserted > 0 && repaired.blocking.length === 0;
-                      const left = factGapsInPlan(kept ? repaired.outlines : plan, book, texts);
+                      const left = factGapsInPlan(kept ? repaired.outlines : plan, book, texts, {
+                        includeNarrationPoints,
+                      });
                       factCoverage = {
                         checked,
                         taught: checked - left.length,

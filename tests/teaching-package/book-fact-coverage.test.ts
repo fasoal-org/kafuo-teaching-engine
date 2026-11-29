@@ -30,7 +30,9 @@ import {
   factSlidesOfOutlines,
   factSlidesOfScenes,
   factTextFromBlocks,
+  findNarrationOnlyQuizFacts,
   isGeneratedImageDescriptionBlock,
+  NARRATION_ONLY_QUIZ_FACT,
   factUnitsOf,
   factsDroppedByWriter,
   groupSlidesOf,
@@ -795,5 +797,81 @@ describe('W1: fact-extractor defects (every flow version, D-1)', () => {
     );
     expect(factIsTaught(ozoneFact!, ['الكمية الطبيعية هي ثلاثمائة دوبسون تقريبًا.'])).toBe(true);
     expect(factIsTaught(ozoneFact!, ['الكمية الطبيعية هي مئتا وحدة دوبسون.'])).toBe(false);
+  });
+});
+
+describe('W3: narrationPoints plan coverage and quiz-cited-fact guard (g5.v13)', () => {
+  const unitText =
+    'تُقدّر كمية غاز الأوزون الطبيعية بنحو 300 دوبسون (DU) في الغلاف الجوي. ' +
+    'ويقاس غاز الأوزون بواسطة أجهزة أرضية وبالونات وأقمار اصطناعية في طبقات الجو العليا لحماية الكائنات الحية من الأشعة فوق البنفسجية الضارة.';
+  const book = {
+    templateId: 't1',
+    templateVersion: 1,
+    rules: [],
+    units: [
+      {
+        contentUnitId: 'u1',
+        orderIndex: 0,
+        kind: 'CORE_CONCEPT',
+        element: 'key_concept',
+        required: true,
+        partIndex: 0,
+      },
+    ],
+  } as unknown as Parameters<typeof factGapsInPlan>[1];
+
+  it('plan coverage reads narrationPoints on v13 only, while v12 reads title + keyPoints only', () => {
+    const outlines = [
+      {
+        id: 's1',
+        type: 'slide' as const,
+        order: 1,
+        title: 'قياس الأوزون',
+        description: 'شرح',
+        keyPoints: ['يقاس الأوزون بأجهزة أرضية وبالونات وأقمار اصطناعية'],
+        narrationPoints: ['الكمية الطبيعية 300 دوبسون (DU)'],
+        slideType: 'content' as const,
+        contentRole: 'explanation' as const,
+        sourceContentUnitIds: ['u1'],
+      },
+    ];
+    const unitTexts = new Map([['u1', unitText]]);
+
+    const v12Gaps = factGapsInPlan(outlines, book, unitTexts, { includeNarrationPoints: false });
+    expect(v12Gaps.some((g) => g.fact.text.includes('300'))).toBe(true);
+
+    const v13Gaps = factGapsInPlan(outlines, book, unitTexts, { includeNarrationPoints: true });
+    expect(v13Gaps.some((g) => g.fact.text.includes('300'))).toBe(false);
+  });
+
+  it('rejects a quiz-cited examinable fact sitting in narrationPoints only', () => {
+    const outlines = [
+      {
+        id: 's1',
+        type: 'slide' as const,
+        order: 1,
+        title: 'قياس الأوزون',
+        description: 'شرح',
+        keyPoints: ['يقاس الأوزون بأجهزة أرضية'],
+        narrationPoints: ['تبلغ الكمية الطبيعية 300 دوبسون (DU)'],
+        slideType: 'content' as const,
+        contentRole: 'explanation' as const,
+        sourceContentUnitIds: ['u1'],
+      },
+      {
+        id: 'q1',
+        type: 'quiz' as const,
+        order: 2,
+        title: 'تقويم الهدف',
+        description: 'اختبار',
+        keyPoints: ['اختبار الأوزون'],
+        sourceContentUnitIds: ['u1'],
+      },
+    ];
+    const unitTexts = new Map([['u1', unitText]]);
+    const issues = findNarrationOnlyQuizFacts(outlines, book, unitTexts);
+    expect(issues.some((i) => i.code === NARRATION_ONLY_QUIZ_FACT && i.fact.text.includes('300'))).toBe(
+      true,
+    );
   });
 });

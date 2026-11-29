@@ -30,6 +30,8 @@ export interface VisibleSlideInput {
   readonly keyPoints: readonly string[];
   /** The solution path is never display input. */
   readonly assistancePlan?: never;
+  /** g5.v13 narration-only facts are never display input. */
+  readonly narrationPoints?: never;
 }
 
 /** The outline fields that steer generation but are never displayed. */

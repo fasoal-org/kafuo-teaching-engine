@@ -290,6 +290,12 @@ export interface SceneOutline {
   title: string;
   description: string;
   keyPoints: string[];
+  /**
+   * g5.v13 only (W3, decision D-4): supporting printed textbook facts that must be
+   * spoken in narration rather than shown on the slide canvas. Accepted on g5.v13
+   * slide outlines only; rejected on v12 and older versions.
+   */
+  narrationPoints?: string[];
   teachingObjective?: string;
   estimatedDuration?: number;
   order: number;
