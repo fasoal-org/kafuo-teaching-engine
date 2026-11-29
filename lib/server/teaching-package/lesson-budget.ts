@@ -19,10 +19,8 @@ import {
   type MeterSceneInput,
 } from '@/lib/server/speech/narration-style-meter';
 import { planAttemptQuizCount } from '@/lib/server/teaching-package/attempt-quizzes';
-import type {
-  BookUnitFacts,
-  CoverageBookStructure,
-} from '@/lib/server/teaching-package/book-coverage';
+import type { CoverageBookStructure } from '@/lib/server/teaching-package/book-coverage';
+import type { BookUnitFacts } from '@/lib/server/teaching-package/hidden-step-types';
 import {
   FactHaystack,
   factSlidesOfOutlines,

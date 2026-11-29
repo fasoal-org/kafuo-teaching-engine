@@ -216,6 +216,8 @@ describe('g5.v13 narrationPoints real outline-generation and correction path', (
         contentUnitIds: null,
         essentialContentUnitIds: null,
         coverageGapUnitIds: [],
+        contentUnits: [],
+        visualVerdicts: { approved: [], withheld: [] },
         sourceImages: [],
       },
     };
@@ -265,7 +267,13 @@ describe('g5.v13 narrationPoints real outline-generation and correction path', (
     const unitText = 'الكمية الطبيعية لغاز الأوزون هي 300 دوبسون (DU).';
     const factUnits = [
       {
-        unit: { contentUnitId: 'u-ozone', element: 'key_concept' as const, required: true, partIndex: 0 },
+        unit: {
+          contentUnitId: 'u-ozone',
+          kind: 'concept',
+          element: 'key_concept' as const,
+          required: true,
+          partIndex: 0,
+        },
         facts: extractBookFacts(unitText),
       },
     ];

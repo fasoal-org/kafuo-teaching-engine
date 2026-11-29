@@ -474,10 +474,12 @@ describe('review fixes on the plan-stage repair (lesson 309)', () => {
       'الشكل 3-1 الأشعة فوق البنفسجية الصادرة عن الشمس تمتص منها طبقة الأوزون نحو 90% على ارتفاع 10–50 km. ' +
       'وتقاس كمية غاز الأوزون بوحدة دوبسون (DU) التي وضعها العالم دوبسون، والكمية الطبيعية 300 دوبسون (DU)، وتنخفض في ثقب الأوزون إلى 125–200 DU عن طريق أجهزة موجودة على الأرض، أو بالونات، أو أقمار اصطناعية، أو صواريخ، باستخدام جهاز مطياف بريور.';
     const v13Book: CoverageBookStructure = {
+      templateVersionId: 'tv-1',
       rules: [],
       units: [
         {
           contentUnitId: '6810',
+          kind: 'concept',
           element: 'key_concept',
           required: true,
           partIndex: 0,
@@ -513,6 +515,8 @@ describe('review fixes on the plan-stage repair (lesson 309)', () => {
         { id: '6810', order: 0, role: 'concept', title: 'تكوّن الأوزون وقياسه', text: unit6810Text },
       ],
       language: 'ar',
+      languageDirective: '',
+      skillOptions: null,
       diagnose: (outlines: SceneOutline[]) => ({ outlines, blocking: [] }),
     };
 
@@ -588,10 +592,12 @@ describe('review fixes on the plan-stage repair (lesson 309)', () => {
 
     // v13: slide already has 6 keyPoints -> quiz-cited fact moves to narrationPoints + warning.
     const v13Book: CoverageBookStructure = {
+      templateVersionId: 'tv-1',
       rules: [],
       units: [
         {
           contentUnitId: '6811',
+          kind: 'concept',
           element: 'key_concept',
           required: true,
           partIndex: 0,
@@ -613,6 +619,8 @@ describe('review fixes on the plan-stage repair (lesson 309)', () => {
         visuals: [],
         units: [{ id: '6811', order: 0, role: 'concept', title: 'طبقة الأوزون', text: unitText }],
         language: 'ar',
+        languageDirective: '',
+        skillOptions: null,
         diagnose: (outlines: SceneOutline[]) => ({ outlines, blocking: [] }),
       },
       texts,
@@ -633,10 +641,12 @@ describe('review fixes on the plan-stage repair (lesson 309)', () => {
 
     // v12: unchanged behaviour (pastes sentence into keyPoints, no narrationPoints, no warnings).
     const v12Book: CoverageBookStructure = {
+      templateVersionId: 'tv-1',
       rules: [],
       units: [
         {
           contentUnitId: '6811',
+          kind: 'concept',
           element: 'key_concept',
           required: true,
           partIndex: 0,
@@ -655,6 +665,8 @@ describe('review fixes on the plan-stage repair (lesson 309)', () => {
         visuals: [],
         units: [{ id: '6811', order: 0, role: 'concept', title: 'طبقة الأوزون', text: unitText }],
         language: 'ar',
+        languageDirective: '',
+        skillOptions: null,
         diagnose: (outlines: SceneOutline[]) => ({ outlines, blocking: [] }),
       },
       texts,

@@ -736,11 +736,11 @@ export function createPackageReviewFixLoop(deps: FixLoopDeps = {}): FixLoop {
           const visualRequired = group.some(
             (f) =>
               namedBookImages(f.bookEvidence?.quote).length > 0 ||
-              /VISUAL_REQUIRED/i.test(`${f.fixNote ?? ''} ${f.summary ?? ''}`),
+              /VISUAL_REQUIRED/i.test(`${f.fixNote ?? ''} ${f.whatIsWrong ?? ''}`),
           );
           const quizCitedFact = group.some((f) =>
             /QUIZ_UNIT_NOT_TESTED|NARRATION_ONLY_QUIZ_FACT/i.test(
-              `${f.fixNote ?? ''} ${f.summary ?? ''}`,
+              `${f.fixNote ?? ''} ${f.whatIsWrong ?? ''}`,
             ),
           );
           const step = chooseS8RepairAction({
@@ -823,7 +823,7 @@ export function createPackageReviewFixLoop(deps: FixLoopDeps = {}): FixLoop {
             } else {
               for (const finding of group) {
                 finding.targetId = step.targetSceneId;
-                finding.teacherReason = relinkOk ? 'STILL_WRONG' : 'REFUSED';
+                finding.teacherReason = relinkOk ? 'STILL_WRONG' : 'REGENERATION_REFUSED';
               }
               fixes.push({
                 sceneId: step.targetSceneId,
@@ -851,7 +851,7 @@ export function createPackageReviewFixLoop(deps: FixLoopDeps = {}): FixLoop {
             continue;
           }
           if (step.step === 'record_for_admin') {
-            for (const finding of group) finding.teacherReason = LESSON_OVER_BUDGET;
+            for (const finding of group) finding.teacherReason = 'SLIDE_NOT_INSERTED';
             fixes.push({
               sceneId: '',
               findingIds,

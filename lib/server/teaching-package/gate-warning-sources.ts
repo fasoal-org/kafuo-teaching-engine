@@ -188,17 +188,23 @@ export const lessonBudgetWarningSource: WarningSource = async (context) => {
     {
       code: LESSON_OVER_BUDGET,
       gate: context.gate,
-      targetKey: `lesson:${context.version.id}`,
-      scopeDigest: slideScopeDigest(scenes),
+      scope: {
+        kind: 'slides',
+        sceneIds: scenes.map((s) => s.id),
+        unitIds: [],
+        digest: slideScopeDigest(scenes),
+        key: `lesson:${context.version.id}`,
+      },
+      messageKey: 'teachingPackage.warnings.lessonOverBudget',
       message: `Lesson exceeds g5.v13 budget (${reasons.join('; ')})`,
-      details: {
+      params: {
         sceneCount: scenes.length,
         explanationWords: estimatedMetrics.explanationWords,
         estimatedExplanationMinutes: estimatedMetrics.estimatedExplanationMinutes,
         measuredExplanationMinutes: measuredExplanation,
         measuredSolutionMinutes: measuredSolution,
         durationSource,
-        reasons,
+        reasons: reasons.join('; '),
       },
       scenes: [],
       accepterRole: context.gate === 'approve' ? 'reviewer' : 'teacher',

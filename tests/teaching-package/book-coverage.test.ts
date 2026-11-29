@@ -304,6 +304,7 @@ describe('W4: g5.v13 same-part concept consolidation and check-slide rules', () 
     const baseBook = {
       templateId: 't1',
       templateVersion: 1,
+      templateVersionId: 'tv-1',
       rules: [],
       teacherParity: true as const,
       bookPartPlacement: true as const,
@@ -384,6 +385,7 @@ describe('W4: g5.v13 same-part concept consolidation and check-slide rules', () 
     const checkBook = {
       templateId: 't1',
       templateVersion: 1,
+      templateVersionId: 'tv-1',
       rules: [],
       teacherParity: true as const,
       bookPartPlacement: true as const,

@@ -1043,7 +1043,7 @@ async function runKafuoAttempt(
   // the placement read — right after the book rules and before the exercises block.
   const reservedAttemptQuizzes =
     isLessonBudget && coverageBook
-      ? reservedAttemptQuizCount(coverageBook, bookFacts, guideUnitTexts ?? undefined)
+      ? reservedAttemptQuizCount(coverageBook, bookFacts ?? undefined, guideUnitTexts ?? undefined)
       : 0;
   const lessonParts = bookPartMap
     ? bookPartsRequirement(

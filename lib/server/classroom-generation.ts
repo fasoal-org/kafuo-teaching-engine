@@ -3289,10 +3289,10 @@ export async function generateClassroom(
       };
       safeOutline: SceneOutline;
       flowContext: ReturnType<typeof resolveGovernedSceneFlowContext>;
-      resolvedSkills: ReturnType<typeof resolveSceneSkillDirectives>;
+      resolvedSkills: typeof resolvedSkills;
       bookPartOpener: boolean;
       hasSlideImages: boolean;
-      slideImages: PdfImage[];
+      slideImages: PdfImage[] | undefined;
       correctiveParts: Array<string | undefined>;
       onScientificIssueReports?: (reports: ScientificIssueReportInput[]) => void;
       onFallback?: (info: SceneActionsFallback) => void;
@@ -3318,7 +3318,7 @@ export async function generateClassroom(
           ? {
               imageNotes: buildNarrationImageNotes(
                 params.safeOutline,
-                params.slideImages,
+                params.slideImages ?? [],
                 sourceServingMapping,
               ),
             }
@@ -3348,7 +3348,7 @@ export async function generateClassroom(
         resolvedSkills: SceneActionsOptionsInput['resolvedSkills'];
         bookPartOpener: boolean;
         hasSlideImages: boolean;
-        slideImages: PdfImage[];
+        slideImages: PdfImage[] | undefined;
       }
     >();
     try {

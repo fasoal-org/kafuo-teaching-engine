@@ -205,7 +205,7 @@ describe('W5: g5.v13 lesson budget gates', () => {
         flow: [],
         sourceUnits: [],
         eligibleImages: [],
-        diagnose: (o) => ({ outlines: [...o], blocking: [] }),
+        diagnose: (o: SceneOutline[]) => ({ outlines: [...o], blocking: [] }),
       } as unknown as Parameters<typeof repairFactGaps>[3],
       new Map([['u1', unitText]]),
     );
@@ -420,7 +420,7 @@ describe('W5: g5.v13 lesson budget gates', () => {
     expect(overWarnings.length).toBe(1);
     expect(overWarnings[0]?.code).toBe(LESSON_OVER_BUDGET);
     expect(overWarnings[0]?.message).toContain('22.4 min (measured)');
-    expect((overWarnings[0]?.details as { durationSource?: string })?.durationSource).toBe(
+    expect((overWarnings[0]?.params as { durationSource?: string } | undefined)?.durationSource).toBe(
       'measured',
     );
   });
@@ -430,15 +430,15 @@ describe('W5: g5.v13 lesson budget gates', () => {
       {
         stage: 'lesson_opener',
         instructions: 'cover',
-        scenePolicy: { sceneTypes: ['slide'], visualPolicy: 'optional' },
+        scenePolicy: { sceneTypes: ['slide'], cardinality: 'exactly_one' },
       },
       {
         stage: 'outcome_visual_explanations',
         instructions: 'teach',
         scenePolicy: {
           sceneTypes: ['slide'],
-          allowedRoles: ['explanation', 'worked_example', 'check_understanding', 'transition'],
-          visualPolicy: 'optional',
+          cardinality: 'one_or_more',
+          contentRoles: ['explanation', 'worked_example', 'check_understanding'],
         },
       },
       { stage: 'outcome_check_understanding', instructions: 'quiz' },
@@ -481,7 +481,7 @@ describe('W5: g5.v13 lesson budget gates', () => {
       keyPoints: ['سؤال'],
       sourceContentUnitIds: unitIds,
       teachingStage: { key: 'outcome_visual_explanations', flowIndex: 1 },
-      quizConfig: { questionCount: 1, questionTypes: ['single'] },
+      quizConfig: { questionCount: 1, difficulty: 'medium', questionTypes: ['single'] },
     });
 
     // 21 total scenes: 1 cover + 12 explanations + 1 check solution + 1 attempt +
@@ -527,7 +527,7 @@ describe('W5: g5.v13 lesson budget gates', () => {
         keyPoints: ['سؤال'],
         sourceContentUnitIds: ['u-concept'],
         teachingStage: { key: 'outcome_check_understanding', flowIndex: 2 },
-        quizConfig: { questionCount: 2, questionTypes: ['single'] },
+        quizConfig: { questionCount: 2, difficulty: 'medium', questionTypes: ['single'] },
       },
     ];
     expect(outlines).toHaveLength(21);
@@ -544,6 +544,8 @@ describe('W5: g5.v13 lesson budget gates', () => {
         contentUnitIds: ['u-concept', 'u-try', 'u-ex'],
         essentialContentUnitIds: null,
         coverageGapUnitIds: [],
+        contentUnits: [],
+        visualVerdicts: { approved: [], withheld: [] },
         sourceImages: [],
       },
     };

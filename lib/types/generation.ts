@@ -163,6 +163,9 @@ export interface SceneOutline {
   title: string;
   description: string; // 1-2 sentences describing the purpose
   keyPoints: string[]; // 3-5 core key points
+  // g5.v13 only (W3, decision D-4): supporting facts the teacher must say in narration
+  // without rendering on the slide canvas. Never rendered by the slide writer.
+  narrationPoints?: string[];
   teachingObjective?: string;
   estimatedDuration?: number; // seconds
   order: number;

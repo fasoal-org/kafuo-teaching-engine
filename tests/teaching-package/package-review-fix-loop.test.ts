@@ -1520,7 +1520,13 @@ describe('W6: g5.v13 S8 repair ladder', () => {
     const orphanFinding = {
       ...finding('f-s8', 'missing-target', 'S8'),
       bookEvidence: { unitId: 'u1', quote: '300 دوبسون (DU)' },
-      factOf: { unitId: 'u1', groupIndex: 0, kind: 'number', fact: '300 دوبسون (DU)' },
+      factOf: {
+        unitId: 'u1',
+        groupIndex: 0,
+        kind: 'number',
+        fact: '300 دوبسون (DU)',
+        sentence: unitText,
+      },
     };
     const result = await loop({
       pool: {} as never,
@@ -1561,10 +1567,12 @@ describe('W6: g5.v13 S8 repair ladder', () => {
       actions: [{ type: 'speech', text: 'طبقة الأوزون تحمي الأرض.' }],
     } as unknown as AppScene;
     const insertSlide = vi.fn();
-    const regenerate = vi.fn(async () => ({
-      status: 200,
-      body: { regenerationId: 'reg-nar', scene: s1 },
-    }));
+    const regenerate = vi.fn(
+      async (_grant: unknown, _sceneId: unknown, body: Record<string, unknown>) => ({
+        status: 200,
+        body: { regenerationId: 'reg-nar', scene: s1, received: body },
+      }),
+    );
     const loop = createPackageReviewFixLoop({
       regenerate: regenerate as never,
       insertSlide: insertSlide as never,
@@ -1581,7 +1589,13 @@ describe('W6: g5.v13 S8 repair ladder', () => {
     const orphanFinding = {
       ...finding('f-s8-nar', 'missing-target', 'S8'),
       bookEvidence: { unitId: 'u1', quote: '300 دوبسون (DU)' },
-      factOf: { unitId: 'u1', groupIndex: 0, kind: 'number', fact: '300 دوبسون (DU)' },
+      factOf: {
+        unitId: 'u1',
+        groupIndex: 0,
+        kind: 'number',
+        fact: '300 دوبسون (DU)',
+        sentence: unitText,
+      },
     };
     await loop({
       pool: {} as never,
@@ -1601,7 +1615,9 @@ describe('W6: g5.v13 S8 repair ladder', () => {
     });
     expect(insertSlide).not.toHaveBeenCalled();
     expect(regenerate).toHaveBeenCalledTimes(1);
-    expect(regenerate.mock.calls[0]![2]).toMatchObject({ mode: 'narration' });
+    const narCallBody = regenerate.mock.calls[0]![2] as { mode?: string; instruction?: string };
+    expect(narCallBody).toMatchObject({ mode: 'narration' });
+    expect(narCallBody.instruction).toContain(orphanFinding.fixNote);
   });
 
   it('F1: regenerate_full routes to target scene without mode=narration when VISUAL_REQUIRED, and never calls insertSlide', async () => {
@@ -1616,10 +1632,12 @@ describe('W6: g5.v13 S8 repair ladder', () => {
       actions: [{ type: 'speech', text: 'طبقة الأوزون تحمي الأرض.' }],
     } as unknown as AppScene;
     const insertSlide = vi.fn();
-    const regenerate = vi.fn(async () => ({
-      status: 200,
-      body: { regenerationId: 'reg-full', scene: s1 },
-    }));
+    const regenerate = vi.fn(
+      async (_grant: unknown, _sceneId: unknown, body: Record<string, unknown>) => ({
+        status: 200,
+        body: { regenerationId: 'reg-full', scene: s1, received: body },
+      }),
+    );
     const loop = createPackageReviewFixLoop({
       regenerate: regenerate as never,
       insertSlide: insertSlide as never,
@@ -1635,9 +1653,16 @@ describe('W6: g5.v13 S8 repair ladder', () => {
     });
     const orphanFinding = {
       ...finding('f-s8-vis', 'missing-target', 'S8'),
-      fixNote: 'VISUAL_REQUIRED: show 300 DU on canvas',
+      whatIsWrong: 'VISUAL_REQUIRED: missing diagram for 300 DU',
+      fixNote: 'أضف قيمة 300 دوبسون (DU) على الشريحة بوضوح',
       bookEvidence: { unitId: 'u1', quote: '300 دوبسون (DU)' },
-      factOf: { unitId: 'u1', groupIndex: 0, kind: 'number', fact: '300 دوبسون (DU)' },
+      factOf: {
+        unitId: 'u1',
+        groupIndex: 0,
+        kind: 'number',
+        fact: '300 دوبسون (DU)',
+        sentence: unitText,
+      },
     };
     await loop({
       pool: {} as never,
@@ -1657,7 +1682,9 @@ describe('W6: g5.v13 S8 repair ladder', () => {
     });
     expect(insertSlide).not.toHaveBeenCalled();
     expect(regenerate).toHaveBeenCalledTimes(1);
-    expect(regenerate.mock.calls[0]![2]).not.toHaveProperty('mode');
+    const fullCallBody = regenerate.mock.calls[0]![2] as { mode?: string; instruction?: string };
+    expect(fullCallBody).not.toHaveProperty('mode');
+    expect(fullCallBody.instruction).toContain('أضف قيمة 300 دوبسون (DU) على الشريحة بوضوح');
   });
 
   it('F1: v12 keeps the original S8 insert path unchanged', async () => {
@@ -1693,7 +1720,13 @@ describe('W6: g5.v13 S8 repair ladder', () => {
     const orphanFinding = {
       ...finding('f-s8-v12', 'missing-target', 'S8'),
       bookEvidence: { unitId: 'u1', quote: '300 دوبسون (DU)' },
-      factOf: { unitId: 'u1', groupIndex: 0, kind: 'number', fact: '300 دوبسون (DU)' },
+      factOf: {
+        unitId: 'u1',
+        groupIndex: 0,
+        kind: 'number',
+        fact: '300 دوبسون (DU)',
+        sentence: unitText,
+      },
     };
     await loop({
       pool: {} as never,
@@ -1778,7 +1811,13 @@ describe('W6: g5.v13 S8 repair ladder', () => {
     const orphanFinding = {
       ...finding('f-s8-cross-part', 'missing-target', 'S8'),
       bookEvidence: { unitId: 'u1', quote: '300 دوبسون (DU)' },
-      factOf: { unitId: 'u1', groupIndex: 0, kind: 'number', fact: '300 دوبسون (DU)' },
+      factOf: {
+        unitId: 'u1',
+        groupIndex: 0,
+        kind: 'number',
+        fact: '300 دوبسون (DU)',
+        sentence: unitText,
+      },
     };
     const result = await loop({
       pool: {} as never,

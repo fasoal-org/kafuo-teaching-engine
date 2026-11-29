@@ -11,7 +11,7 @@ import { resolveSpeechRegisterPolicy } from '@/lib/server/speech/register-policy
 const policy = resolveSpeechRegisterPolicy({ language: 'ar-SA', subjectCode: 'CHEMISTRY' })!;
 
 const newTopicScene: NarrationSceneContext = {
-  outline: { id: 'o2', type: 'slide', title: 'تكوين غاز الأوزون', order: 2 },
+  outline: { type: 'slide', title: 'تكوين غاز الأوزون', keyPoints: [] },
   ctx: {
     pageIndex: 2,
     totalPages: 5,
