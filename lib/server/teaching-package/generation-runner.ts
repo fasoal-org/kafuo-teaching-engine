@@ -168,6 +168,7 @@ import {
   providerSafeImageDescription,
   stripProviderImageDescriptions,
 } from '@/lib/server/teaching-package/learner-first-source';
+import { dedupeCrossPartPrintedFacts } from '@/lib/server/teaching-package/v13-plan-dedupe';
 import {
   evaluateLessonNarrationBudget,
   evaluatePlanBudget,
@@ -1937,7 +1938,21 @@ async function runKafuoAttempt(
                     bookPartMap && coverageBook?.bookPartPlacement === true
                       ? await refineFacts(final)
                       : null;
-                  const settled = afterFacts ?? final;
+                  const afterFactsPlan = afterFacts ?? final;
+                  // I1 (g5.v13 only): remove duplicated cross-part mechanism explanations
+                  // when another book part's unit prints them as body text and teaches them.
+                  const crossPartDeduped = isLessonBudget
+                    ? dedupeCrossPartPrintedFacts(afterFactsPlan, coverageBook, factUnitTexts())
+                    : null;
+                  if (crossPartDeduped && crossPartDeduped.removed > 0) {
+                    log.info(
+                      `Teaching package attempt ${attemptId}: I1 cross-part dedupe removed ${crossPartDeduped.removed} duplicated mechanism line(s)`,
+                    );
+                  }
+                  const settled =
+                    crossPartDeduped && crossPartDeduped.removed > 0
+                      ? crossPartDeduped.outlines
+                      : afterFactsPlan;
                   // g5.v12 (EN-8): a listed unit of the lesson's parts with no teaching
                   // slide of its own is never skipped silently. The plan cannot reach a
                   // Scene while such a unit is a blocking gap, so this is one a person
