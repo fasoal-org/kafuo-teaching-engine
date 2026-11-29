@@ -24,6 +24,7 @@ import {
   createOwnerBoundDocumentStore,
   type TransactionSource,
 } from '@/lib/persistence/owner-bound-document-store';
+import { recordNarrationRejectionCodes } from '@/lib/persistence/teaching-model-attempts';
 import {
   readAllContentUnitsForVersion,
   readAttemptById,
@@ -909,6 +910,19 @@ export async function regenerateSlideScene(
       teachingModel: version.teachingModel,
       aiCallFor: route.aiCallFor,
       assertRouteAvailable: route.assertAvailable,
+      onNarrationIssues: async (codes) => {
+        const attemptId = route.lastAttemptIdFor?.('scene-actions');
+        if (!attemptId || codes.length === 0) return;
+        try {
+          await recordNarrationRejectionCodes(pool, attemptId, codes);
+        } catch (err) {
+          log.warn(
+            `Failed to record narration rejection codes on regeneration attempt ${attemptId}: ${
+              err instanceof Error ? err.message : String(err)
+            }`,
+          );
+        }
+      },
       registerPolicy,
       ...(governed ? { governed } : {}),
       refuseFallbackActions: true,

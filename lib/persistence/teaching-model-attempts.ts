@@ -143,6 +143,7 @@ CREATE TABLE IF NOT EXISTS teaching_model_attempts (
   review_id TEXT,
   provider_request_id TEXT,
   provider_response_id TEXT,
+  narration_rejection_codes JSONB,
   worker_id TEXT NOT NULL,
   late_completion BOOLEAN NOT NULL DEFAULT FALSE,
   created_at DOUBLE PRECISION NOT NULL,
@@ -274,6 +275,9 @@ $$;
 -- id), NULL when the provider sent none. Nullable, never back-filled.
 ALTER TABLE teaching_model_attempts ADD COLUMN IF NOT EXISTS provider_request_id TEXT;
 ALTER TABLE teaching_model_attempts ADD COLUMN IF NOT EXISTS provider_response_id TEXT;
+-- Natural narration W1: validator issue codes recorded on a rejected narration attempt
+-- (or warning-only signposting code under W2). Codes only; NULL on clean first-try success.
+ALTER TABLE teaching_model_attempts ADD COLUMN IF NOT EXISTS narration_rejection_codes JSONB;
 `;
 
 export const TEACHING_MODEL_ATTEMPTS_SCHEMA = `${TEACHING_MODEL_ATTEMPT_TABLES}
@@ -665,6 +669,39 @@ export async function completeAttempt(
   );
   const row = result.rows[0];
   return { updated: Boolean(row), lateCompletion: Boolean(row?.late_completion) };
+}
+
+const NARRATION_REJECTION_CODE_RE = /^[A-Z][A-Z0-9_]{0,80}$/;
+
+/**
+ * Natural narration W1: persist only sanitized validator issue codes on the
+ * ledger row of a narration attempt that triggered a re-roll (or logged a
+ * warning-only code). Never writes text or student data; never called on a
+ * clean first-try success (column remains NULL).
+ */
+export async function recordNarrationRejectionCodes(
+  queryable: Queryable,
+  attemptId: string,
+  codes: readonly string[],
+): Promise<void> {
+  if (!attemptId) return;
+  const sanitized = Array.from(
+    new Set(
+      codes.map((code) => code.trim()).filter((code) => NARRATION_REJECTION_CODE_RE.test(code)),
+    ),
+  );
+  if (sanitized.length === 0) return;
+  await queryable.query(
+    `UPDATE teaching_model_attempts
+        SET narration_rejection_codes = (
+          SELECT jsonb_agg(DISTINCT code ORDER BY code)
+            FROM jsonb_array_elements_text(
+              COALESCE(narration_rejection_codes, '[]'::jsonb) || $2::jsonb
+            ) AS code
+        )
+      WHERE id = $1`,
+    [attemptId, JSON.stringify(sanitized)],
+  );
 }
 
 // ---------------------------------------------------------------------------

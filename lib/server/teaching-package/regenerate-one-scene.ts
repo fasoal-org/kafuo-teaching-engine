@@ -211,6 +211,8 @@ export interface RegenerateOneSceneInput {
   aiCallFor: (stage: string) => AICallFn;
   /** Re-raise a route failure the generators swallowed (routed runs). */
   assertRouteAvailable?: () => void;
+  /** Natural narration W1: persist sanitized validator codes on the scene-actions ledger row. */
+  onNarrationIssues?: (codes: readonly string[]) => void | Promise<void>;
   registerPolicy: SpeechRegisterPolicy | null;
   governed?: GovernedRegenerationContext;
   /** Refuse model-free fallback Actions (every package regeneration does). */
@@ -1049,6 +1051,7 @@ async function slideActions(
       { outline, ctx: sceneCtx },
       undefined,
       learnerFirstNarrationCheck(options.learnerFirst, content, undefined, outline.contentRole),
+      input.onNarrationIssues,
     );
   };
   let actions;
@@ -1056,11 +1059,13 @@ async function slideActions(
     actions = await narrationOf(directive);
     const leaks = guard ? guard.checkNarration(outline, actions) : [];
     if (guard && leaks.length > 0) {
+      await input.onNarrationIssues?.(['GUIDE_ANSWER_LEAK']);
       actions = await narrationOf(
         [directive, guard.correction(outline, leaks)].filter(Boolean).join('\n\n'),
       );
       const left = guard.checkNarration(outline, actions);
       if (left.length > 0) {
+        await input.onNarrationIssues?.(['GUIDE_ANSWER_LEAK']);
         guard.settleNarration(outline, left);
         // Re-review finding 5c: the slide stays as it was before this regeneration.
         throw new TeachingPackageError(
@@ -1342,14 +1347,21 @@ async function regenerateQuizScene(
         input.registerPolicy,
         { title: pre.title, outlineId: outline.id },
         { outline: narrationOutline, ctx: sceneCtx },
+        undefined,
+        undefined,
+        input.onNarrationIssues,
       );
     actions = await narrate();
     // g5.v11: an attempt's narration never states a checked answer (D-19: one more
     // narration with a correction naming no value, then the model-free one).
     const leaks = guard ? guard.checkNarration(settledOutline, actions) : [];
     if (guard && leaks.length > 0) {
+      await input.onNarrationIssues?.(['GUIDE_ANSWER_LEAK']);
       actions = await narrate(guard.correction(settledOutline, leaks));
       const left = guard.checkNarration(settledOutline, actions);
+      if (left.length > 0) {
+        await input.onNarrationIssues?.(['GUIDE_ANSWER_LEAK']);
+      }
       if (left.length > 0 && guard.settleNarration(settledOutline, left) === 'model_free') {
         actions = bankQuizActions(input.stage.language, input.stage.subjectCode);
       }

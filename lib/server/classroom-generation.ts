@@ -47,6 +47,9 @@ import {
 import { generatePBLV2Project } from '@/lib/pbl/v2/agents/planner';
 import { getDefaultAgents } from '@/lib/orchestration/registry/store';
 import { createLogger } from '@/lib/logger';
+import { getServerPersistenceProvider } from '@/lib/persistence/server-provider';
+import { recordNarrationRejectionCodes } from '@/lib/persistence/teaching-model-attempts';
+import type { Queryable } from '@openmaic/storage/document/pg';
 import { isProviderKeyRequired } from '@/lib/ai/providers';
 import { resolveClassroomWebSearchConfig } from '@/lib/server/web-search-config';
 import { resolveModel } from '@/lib/server/resolve-model';
@@ -280,6 +283,12 @@ export async function generateRegisterCompliantActions<T extends { type: string;
    * `onUnresolved` (the scene is marked for the reviewer). Absent → unchanged.
    */
   learnerFirst?: LearnerFirstNarrationCheck<T>,
+  /**
+   * Natural narration W1: persist the sanitized issue codes of each attempt
+   * that fails validation (or emits a warning-only signposting code under W2).
+   * Not called on a clean first-try success, leaving the ledger column NULL.
+   */
+  onAttemptIssues?: (codes: string[]) => void | Promise<void>,
 ): Promise<T[]> {
   if (!policy && !learnerFirst) return generate();
   let correctiveContext: string | undefined;
@@ -297,6 +306,12 @@ export async function generateRegisterCompliantActions<T extends { type: string;
     issues = policy ? validateSpeechRegister(texts, policy) : [];
     structure = policy && signposting ? validateNarrationSignposting(texts, signposting) : [];
     firstIssues = learnerFirst ? learnerFirst.check(actions) : [];
+    const attemptCodes = Array.from(
+      new Set([...issues, ...structure, ...firstIssues].map((issue) => issue.code)),
+    );
+    if (attemptCodes.length > 0) {
+      await onAttemptIssues?.(attemptCodes);
+    }
     if (issues.length === 0 && structure.length === 0 && firstIssues.length === 0) return actions;
     if (issues.length === 0 && structure.length === 0) {
       registerClean = { actions, issues: firstIssues };
@@ -1341,6 +1356,21 @@ export async function generateClassroom(
       },
     };
   };
+  let lastSceneActionsAttemptId: string | null = null;
+  const recordSceneActionsIssues = async (codes: readonly string[]): Promise<void> => {
+    const attemptId = lastSceneActionsAttemptId;
+    if (!routed || !attemptId || codes.length === 0) return;
+    try {
+      const provider = await getServerPersistenceProvider(process.env.DATABASE_URL ?? '');
+      await recordNarrationRejectionCodes(provider.pool as unknown as Queryable, attemptId, codes);
+    } catch (error) {
+      log.warn(
+        `Failed to record narration rejection codes on attempt ${attemptId}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
+  };
   const routedCall = async (
     stage: string,
     systemPrompt: string,
@@ -1367,6 +1397,9 @@ export async function generateClassroom(
         },
         routedCallOptions(stage, withImages ? images : undefined),
       );
+      if (stage === 'scene-actions') {
+        lastSceneActionsAttemptId = result.attemptIds.at(-1) ?? null;
+      }
       return result.text;
     } catch (error) {
       if (error instanceof TeachingModelUnavailableError) {
@@ -3532,6 +3565,7 @@ export async function generateClassroom(
                     ),
                   safeOutline.contentRole,
                 ),
+                recordSceneActionsIssues,
               );
         let actions = await produceActions();
         // g5.v11 (plan §8.5): a try-it slide's or an attempt's narration never states a
@@ -3541,6 +3575,7 @@ export async function generateClassroom(
         if (actionsAiCall && guideGuard?.planOf(safeOutline.id)) {
           const leaks = guideGuard.checkNarration(safeOutline, actions);
           if (leaks.length > 0) {
+            await recordSceneActionsIssues(['GUIDE_ANSWER_LEAK']);
             log.warn(
               `Scene "${safeOutline.title}" narration states a checked answer before the try; asking once more`,
             );
@@ -3550,6 +3585,7 @@ export async function generateClassroom(
             actions = await produceActions();
             const left = guideGuard.checkNarration(safeOutline, actions);
             if (left.length > 0) {
+              await recordSceneActionsIssues(['GUIDE_ANSWER_LEAK']);
               if (guideGuard.settleNarration(safeOutline, left) === 'model_free') {
                 sceneIssues.length = sceneIssuesBeforeActions;
                 actionsFellBack = false;
@@ -3864,6 +3900,7 @@ export async function generateClassroom(
             ),
           nativeOutline.contentRole,
         ),
+        recordSceneActionsIssues,
       );
       assertRouteAvailable();
       sceneRefusalScope = null;
