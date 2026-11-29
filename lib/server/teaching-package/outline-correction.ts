@@ -32,6 +32,11 @@ import {
 } from '@openmaic/generation';
 
 import {
+  ATTEMPT_MAX_QUESTIONS,
+  ATTEMPT_OUTLINE_SUFFIX,
+  isAttemptOutline,
+} from '@/lib/server/teaching-package/attempt-quizzes';
+import {
   BOOK_COVERAGE_INCOMPLETE,
   CHECKS_MERGED,
   findBookCoverageDiagnostics,
@@ -48,6 +53,7 @@ import {
   type BookCoverageGap,
   type CoverageBookStructure,
 } from '@/lib/server/teaching-package/book-coverage';
+import { evaluatePlanBudget } from '@/lib/server/teaching-package/lesson-budget';
 import {
   bookPartMapFor,
   CHECK_BEFORE_ITS_PART,
@@ -162,6 +168,8 @@ export interface OutlineDiagnosisContext {
    * `narrationPoints: string[]`. Absent/false → v12 and older reject them.
    */
   allowNarrationPoints?: boolean;
+  /** Checkpoint phase when re-diagnosing a paused attempt (`'outline'` or `'scenes'`). */
+  phase?: GenerationCheckpointPhase;
 }
 
 const positionLabel = (flow: readonly TeachingFlowEntry[], outline: SceneOutline | undefined) => {
@@ -279,12 +287,92 @@ export interface CandidateDiagnosis {
   blocking: OutlineDiagnostic[];
 }
 
+function remapOutlineIndex(
+  diagnostics: readonly OutlineDiagnostic[],
+  plannedIndices: readonly number[],
+): OutlineDiagnostic[] {
+  return diagnostics.map((diagnostic) => {
+    if (diagnostic.outlineIndex === undefined) return diagnostic;
+    const mapped = plannedIndices[diagnostic.outlineIndex];
+    return mapped !== undefined ? { ...diagnostic, outlineIndex: mapped } : diagnostic;
+  });
+}
+
+/**
+ * P1 (g5.v13): consistency checks for engine-injected attempt quizzes (count, keys, target
+ * slide) when re-diagnosing a scenes-phase checkpoint without running plan-only rules on them.
+ */
+function attemptQuizConsistencyDiagnostics(
+  outlines: readonly SceneOutline[],
+  plannedIds: ReadonlySet<string>,
+): OutlineDiagnostic[] {
+  const diagnostics: OutlineDiagnostic[] = [];
+  outlines.forEach((outline, index) => {
+    if (!isAttemptOutline(outline)) return;
+    const baseId = outline.id.slice(0, -ATTEMPT_OUTLINE_SUFFIX.length);
+    if (!plannedIds.has(baseId)) {
+      diagnostics.push({
+        code: 'SCENE_CONFIG_INVALID',
+        disposition: 'admin_correctable',
+        outlineIndex: index,
+        outlineId: outline.id,
+        field: 'quizConfig',
+        message: `attempt quiz ${outline.id} references missing slide ${baseId}`,
+      });
+      return;
+    }
+    const cfg = outline.quizConfig;
+    const count = cfg?.questionCount ?? 0;
+    const types = cfg?.questionTypes ?? [];
+    if (count < 1 || count > ATTEMPT_MAX_QUESTIONS) {
+      diagnostics.push({
+        code: 'SCENE_CONFIG_INVALID',
+        disposition: 'admin_correctable',
+        outlineIndex: index,
+        outlineId: outline.id,
+        field: 'quizConfig',
+        message: `attempt quiz ${outline.id} questionCount (${count}) must be between 1 and ${ATTEMPT_MAX_QUESTIONS}`,
+      });
+    }
+    if (types.length === 0 || types.includes('text')) {
+      diagnostics.push({
+        code: 'SCENE_CONFIG_INVALID',
+        disposition: 'admin_correctable',
+        outlineIndex: index,
+        outlineId: outline.id,
+        field: 'quizConfig',
+        message: `attempt quiz ${outline.id} must use keyed questionTypes (no unkeyed text)`,
+      });
+    }
+  });
+  return diagnostics;
+}
+
 /** The ONE diagnosis of a candidate outline list (package analysis + app authority). */
 export function diagnoseCandidateOutlines(
   outlines: readonly SceneOutline[],
   context: OutlineDiagnosisContext,
 ): CandidateDiagnosis {
-  const analysis = analyzeOutlines(outlines, {
+  const lessonBudget =
+    context.allowNarrationPoints === true || context.bookStructure?.lessonBudget === true;
+
+  // P1 (g5.v13): engine-injected attempt quizzes (and guide-written attempts attached to
+  // them) are injected AFTER the plan gate, so the plan rules (`analyzeOutlines` flow check
+  // and `EXERCISES_MISPLACED`) must judge only the planned outlines while keeping the
+  // injected attempts unchanged in the stored outline list.
+  const hasInjectedAttempts = lessonBudget && outlines.some((outline) => isAttemptOutline(outline));
+  const plannedIndices: number[] = [];
+  const plannedInput: SceneOutline[] = [];
+  if (hasInjectedAttempts) {
+    outlines.forEach((outline, index) => {
+      if (!isAttemptOutline(outline)) {
+        plannedIndices.push(index);
+        plannedInput.push(outline);
+      }
+    });
+  }
+
+  const analysis = analyzeOutlines(hasInjectedAttempts ? plannedInput : outlines, {
     teachingFlow: context.flow,
     sourceImages: context.sourceImages,
     // Correction exists only for Kafuo attempts: Kafuo Release 1 defers games,
@@ -297,17 +385,48 @@ export function diagnoseCandidateOutlines(
       ? { learnerFirstVisuals: learnerFirstVisualsOf(context.bookStructure) }
       : {}),
     // g5.v13 only (W3, decision D-4): allow slide outlines to carry narrationPoints.
-    ...(context.allowNarrationPoints || context.bookStructure?.lessonBudget
-      ? { allowNarrationPoints: true }
-      : {}),
+    ...(lessonBudget ? { allowNarrationPoints: true } : {}),
   });
-  const normalized = analysis.outlines.map((outline, index) => ({ ...outline, order: index + 1 }));
+
+  if (!hasInjectedAttempts) {
+    const normalized = analysis.outlines.map((outline, index) => ({ ...outline, order: index + 1 }));
+    const budgetDiagnostic =
+      lessonBudget && context.phase === 'scenes'
+        ? evaluatePlanBudget(normalized).diagnostic
+        : undefined;
+    return {
+      outlines: normalized,
+      repairs: analysis.repairs,
+      blocking: [
+        ...blockingOutlineDiagnostics(analysis),
+        ...appOutlineDiagnostics(normalized, context),
+        ...(budgetDiagnostic ? [budgetDiagnostic] : []),
+      ],
+    };
+  }
+
+  const normalizedPlanned = analysis.outlines.map((outline, index) => ({
+    ...outline,
+    order: index + 1,
+  }));
+  const appDiagnostics = appOutlineDiagnostics(normalizedPlanned, context);
+  const recombined = [...outlines];
+  plannedIndices.forEach((origIndex, plannedIdx) => {
+    recombined[origIndex] = normalizedPlanned[plannedIdx]!;
+  });
+  const ordered = recombined.map((outline, index) => ({ ...outline, order: index + 1 }));
+  const plannedIds = new Set(normalizedPlanned.map((outline) => outline.id));
+  const budgetDiagnostic =
+    context.phase === 'scenes' ? evaluatePlanBudget(ordered).diagnostic : undefined;
+
   return {
-    outlines: normalized,
-    repairs: analysis.repairs,
+    outlines: ordered,
+    repairs: remapOutlineIndex(analysis.repairs, plannedIndices),
     blocking: [
-      ...blockingOutlineDiagnostics(analysis),
-      ...appOutlineDiagnostics(normalized, context),
+      ...remapOutlineIndex(blockingOutlineDiagnostics(analysis), plannedIndices),
+      ...remapOutlineIndex(appDiagnostics, plannedIndices),
+      ...attemptQuizConsistencyDiagnostics(ordered, plannedIds),
+      ...(budgetDiagnostic ? [budgetDiagnostic] : []),
     ],
   };
 }
@@ -389,6 +508,7 @@ export function diagnosisContextFromCheckpoint(
     ...(coverageBook ? { bookStructure: coverageBook } : {}),
     ...(parts && checkpoint.phase !== 'scenes' ? { bookParts: parts } : {}),
     ...(isLessonBudgetModel(teachingModel) ? { allowNarrationPoints: true } : {}),
+    ...(checkpoint.phase ? { phase: checkpoint.phase } : {}),
     flow,
     contentUnitIds: checkpoint.sourceRefs.contentUnitIds,
     sourceImages: checkpoint.sourceRefs.sourceImages.map((image) => ({

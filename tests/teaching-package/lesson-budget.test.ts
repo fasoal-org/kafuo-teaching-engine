@@ -15,6 +15,16 @@ import { extractBookFacts } from '@/lib/server/teaching-package/book-fact-covera
 import { repairFactGaps } from '@/lib/server/teaching-package/book-fact-repair';
 import type { CoverageBookStructure } from '@/lib/server/teaching-package/book-coverage';
 import { lessonBudgetWarningSource } from '@/lib/server/teaching-package/gate-warning-sources';
+import {
+  diagnoseCandidateOutlines,
+  diagnosisContextFromCheckpoint,
+  diagnosticKey,
+  ignoredIssueKeys,
+  isIgnorableIssueOnPlan,
+  withoutIgnoredIssues,
+} from '@/lib/server/teaching-package/outline-correction';
+import { ATTEMPT_OUTLINE_SUFFIX } from '@/lib/server/teaching-package/attempt-quizzes';
+import type { TeachingFlowEntry } from '@/lib/types/teaching-package';
 
 function makeSlide(id: string, order: number, unitIds: string[] = ['u1']): SceneOutline {
   return {
@@ -413,5 +423,168 @@ describe('W5: g5.v13 lesson budget gates', () => {
     expect((overWarnings[0]?.details as { durationSource?: string })?.durationSource).toBe(
       'measured',
     );
+  });
+
+  it('P1: v13 scenes-phase checkpoint with injected attempts and exercises block re-diagnoses with only LESSON_OVER_BUDGET, and clears after ignore', () => {
+    const flow: TeachingFlowEntry[] = [
+      {
+        stage: 'lesson_opener',
+        instructions: 'cover',
+        scenePolicy: { sceneTypes: ['slide'], visualPolicy: 'optional' },
+      },
+      {
+        stage: 'outcome_visual_explanations',
+        instructions: 'teach',
+        scenePolicy: {
+          sceneTypes: ['slide'],
+          allowedRoles: ['explanation', 'worked_example', 'check_understanding', 'transition'],
+          visualPolicy: 'optional',
+        },
+      },
+      { stage: 'outcome_check_understanding', instructions: 'quiz' },
+    ];
+    const book = {
+      rules: [],
+      units: [
+        { contentUnitId: 'u-concept', element: 'concept', title: 'الأوزون', partIndex: 0 },
+        { contentUnitId: 'u-try', element: 'try_it', title: 'تحقق', partIndex: 0 },
+        { contentUnitId: 'u-ex', element: 'exercise', title: 'تمارين', partIndex: 0 },
+      ],
+    };
+    const mkSlide = (
+      id: string,
+      order: number,
+      opts: Partial<SceneOutline>,
+    ): SceneOutline => ({
+      id,
+      type: 'slide',
+      order,
+      title: `Slide ${order}`,
+      description: 'desc',
+      keyPoints: ['point'],
+      slideType: 'content',
+      contentRole: 'explanation',
+      visualPlan: {
+        mode: 'native',
+        diagram: { shows: 'Concept diagram', teachingPoint: 'Main relationship' },
+      },
+      sourceContentUnitIds: ['u-concept'],
+      teachingStage: { key: 'outcome_visual_explanations', flowIndex: 1 },
+      ...opts,
+    });
+    const mkAttempt = (slideId: string, order: number, unitIds: string[]): SceneOutline => ({
+      id: `${slideId}${ATTEMPT_OUTLINE_SUFFIX}`,
+      type: 'quiz',
+      order,
+      title: 'جرّب بنفسك',
+      description: 'attempt',
+      keyPoints: ['سؤال'],
+      sourceContentUnitIds: unitIds,
+      teachingStage: { key: 'outcome_visual_explanations', flowIndex: 1 },
+      quizConfig: { questionCount: 1, questionTypes: ['single'] },
+    });
+
+    // 21 total scenes: 1 cover + 12 explanations + 1 check solution + 1 attempt +
+    // 1 «تمارين» slide + 2 exercise solutions + 2 exercise attempts + 1 end quiz = 21
+    const outlines: SceneOutline[] = [
+      mkSlide('scene_1', 1, {
+        slideType: 'cover',
+        contentRole: 'orientation',
+        visualPlan: { mode: 'omitted', omissionReason: 'Lesson cover slide.' },
+        teachingStage: { key: 'lesson_opener', flowIndex: 0 },
+      }),
+      ...Array.from({ length: 12 }, (_, i) => mkSlide(`scene_${i + 2}`, i + 2, {})),
+      mkAttempt('scene_14', 14, ['u-try']),
+      mkSlide('scene_14', 15, {
+        contentRole: 'worked_example',
+        sourceContentUnitIds: ['u-try'],
+      }),
+      mkSlide('scene_15', 16, {
+        title: 'تمارين',
+        slideType: 'content',
+        contentRole: 'check_understanding',
+        visualPlan: { mode: 'omitted', omissionReason: 'Exercise prompt only.' },
+        sourceContentUnitIds: ['u-ex'],
+      }),
+      mkAttempt('scene_16', 17, ['u-ex']),
+      mkSlide('scene_16', 18, {
+        contentRole: 'worked_example',
+        visualPlan: { mode: 'omitted', omissionReason: 'Exercise solution text.' },
+        sourceContentUnitIds: ['u-ex'],
+      }),
+      mkAttempt('scene_17', 19, ['u-ex']),
+      mkSlide('scene_17', 20, {
+        contentRole: 'worked_example',
+        visualPlan: { mode: 'omitted', omissionReason: 'Exercise solution text.' },
+        sourceContentUnitIds: ['u-ex'],
+      }),
+      {
+        id: 'scene_18',
+        type: 'quiz',
+        order: 21,
+        title: 'اختبار الهدف',
+        description: 'quiz',
+        keyPoints: ['سؤال'],
+        sourceContentUnitIds: ['u-concept'],
+        teachingStage: { key: 'outcome_check_understanding', flowIndex: 2 },
+        quizConfig: { questionCount: 2, questionTypes: ['single'] },
+      },
+    ];
+    expect(outlines).toHaveLength(21);
+
+    const checkpoint = {
+      phase: 'scenes' as const,
+      sourceRefs: {
+        flowDigest: 'd',
+        requestDigest: null,
+        generationRun: 1,
+        sourceKind: 'kafuo_normalized' as const,
+        contentResourceId: 'res-1',
+        measuredSha256: 'sha',
+        contentUnitIds: ['u-concept', 'u-try', 'u-ex'],
+        essentialContentUnitIds: null,
+        coverageGapUnitIds: [],
+        sourceImages: [],
+      },
+    };
+    const ctx = diagnosisContextFromCheckpoint(
+      checkpoint,
+      flow,
+      false,
+      book as never,
+      { key: 'g5', version: 'g5.v13' },
+    );
+
+    const diagnosed = diagnoseCandidateOutlines(outlines, ctx);
+    const codes = diagnosed.blocking.map((d) => d.code);
+    expect(codes).not.toContain('SCENE_TYPE_NOT_ALLOWED');
+    expect(codes).not.toContain('EXERCISES_MISPLACED');
+    expect(codes).toEqual([LESSON_OVER_BUDGET]);
+    // Injected attempt quizzes stay in the stored outlines unchanged.
+    expect(diagnosed.outlines).toHaveLength(21);
+    expect(diagnosed.outlines.filter((o) => o.id.endsWith(ATTEMPT_OUTLINE_SUFFIX))).toHaveLength(3);
+
+    // LESSON_OVER_BUDGET is ignorable; accepting it leaves zero blocking issues so resume is allowed.
+    const budgetIssue = diagnosed.blocking[0]!;
+    expect(
+      isIgnorableIssueOnPlan(budgetIssue, {
+        outlines: diagnosed.outlines,
+        bookStructure: ctx.bookStructure,
+      }),
+    ).toBe(true);
+    const ignored = ignoredIssueKeys([], [
+      { op: 'ignore_issue', issueKey: diagnosticKey(budgetIssue) },
+    ]);
+    expect(withoutIgnoredIssues(diagnosed.blocking, ignored)).toEqual([]);
+
+    // A real planner-written misplaced exercise slide (non-attempt slide sitting between
+    // «تمارين» and the exercise solution slides) is STILL caught with EXERCISES_MISPLACED.
+    const misplaced = [
+      ...outlines.slice(0, 16), // up through scene_15 («تمارين»)
+      mkSlide('scene_intruder', 17, { sourceContentUnitIds: ['u-concept'] }),
+      ...outlines.slice(16),
+    ];
+    const misplacedDiagnosis = diagnoseCandidateOutlines(misplaced, ctx);
+    expect(misplacedDiagnosis.blocking.map((d) => d.code)).toContain('EXERCISES_MISPLACED');
   });
 });

@@ -2544,27 +2544,36 @@ async function runKafuoAttempt(
               `Teaching package attempt ${attemptId} run ${run}: failed to persist ${LESSON_OVER_BUDGET} on snapshot: ${snapshotErr instanceof Error ? snapshotErr.message : String(snapshotErr)}`,
             );
           }
-          const { paused } = await pauseAttemptForCorrection(
-            pool,
-            attemptId,
-            {
-              phase: 'scenes',
-              outlines: result.outlines,
-              courseTitle: result.stage.name ?? null,
-              languageDirective: result.stage.languageDirective ?? '',
-              diagnostics: [budgetDiagnostic],
-              repairs: outlineRepairs,
-              reservedStageId: result.id,
-              pendingOutlineIds: [],
-            },
-            sourceRefsFor(run),
-            planFixes.slice(-MAX_PLAN_FIXES),
-          );
-          if (paused) {
-            log.warn(
-              `Teaching package attempt ${attemptId} run ${run} paused in awaiting_admin_correction (${LESSON_OVER_BUDGET})`,
+          const budgetAccepted =
+            resume !== null &&
+            ignoredIssueKeys(resume.editLog).has(diagnosticKey(budgetDiagnostic));
+          if (budgetAccepted) {
+            log.info(
+              `Teaching package attempt ${attemptId} run ${run}: ${LESSON_OVER_BUDGET} was accepted by admin on resume; completing Stage`,
             );
-            return;
+          } else {
+            const { paused } = await pauseAttemptForCorrection(
+              pool,
+              attemptId,
+              {
+                phase: 'scenes',
+                outlines: result.outlines,
+                courseTitle: result.stage.name ?? null,
+                languageDirective: result.stage.languageDirective ?? '',
+                diagnostics: [budgetDiagnostic],
+                repairs: outlineRepairs,
+                reservedStageId: result.id,
+                pendingOutlineIds: [],
+              },
+              sourceRefsFor(run),
+              planFixes.slice(-MAX_PLAN_FIXES),
+            );
+            if (paused) {
+              log.warn(
+                `Teaching package attempt ${attemptId} run ${run} paused in awaiting_admin_correction (${LESSON_OVER_BUDGET})`,
+              );
+              return;
+            }
           }
         }
       }
