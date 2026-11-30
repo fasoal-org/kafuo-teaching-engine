@@ -62,12 +62,12 @@ const METHOD_HEADING: Record<Subject, string> = {
 const skillOf = (subject: Subject): TeachingSkillRef => SUBJECT_TEACHING_SKILLS[subject]!;
 
 describe('the five subject Teaching Skills are canonical and versioned', () => {
-  it.each(SUBJECTS)('%s: resolves at v1, byte-identical to the shipped file', (subject) => {
-    const { skillId } = skillOf(subject);
-    const resolved = resolveCanonicalSkillVersion(skillId, 'v1', CATALOG);
+  it.each(SUBJECTS)('%s: resolves at its pin, byte-identical to the shipped file', (subject) => {
+    const { skillId, version } = skillOf(subject);
+    const resolved = resolveCanonicalSkillVersion(skillId, version, CATALOG);
     const active = readFileSync(join(CATALOG, skillId, 'SKILL.md'), 'utf8');
 
-    expect(resolved).toMatchObject({ skillId, version: 'v1' });
+    expect(resolved).toMatchObject({ skillId, version });
     expect(resolved.content).toBe(active);
     expect(resolved.digest).toBe(skillSourceHash(active));
     expect(resolved.content).toContain(`name: ${skillId}\n`);
@@ -85,7 +85,7 @@ describe('the five subject Teaching Skills are canonical and versioned', () => {
 
   it.each(SUBJECTS)('%s: no other version resolves (exact version only)', (subject) => {
     const { skillId } = skillOf(subject);
-    expect(() => resolveCanonicalSkillVersion(skillId, 'v2', CATALOG)).toThrow(
+    expect(() => resolveCanonicalSkillVersion(skillId, 'v3', CATALOG)).toThrow(
       TeachingPackageError,
     );
   });
@@ -108,7 +108,7 @@ describe('subject → Skill map', () => {
   it('selects by the routing subject code, as `subjectCodeOf` normalises it', () => {
     expect(subjectTeachingSkillFor('MATH')).toEqual({
       skillId: 'mathematics-academic-teaching',
-      version: 'v1',
+      version: 'v2',
     });
     expect(subjectTeachingSkillFor(' arabic ')).toEqual(skillOf('ARABIC'));
     for (const none of ['SOCIAL_STUDIES', 'ENGLISH', '', null, undefined]) {
@@ -218,9 +218,9 @@ describe('g5.v9 selection respects the Primary/Supporting rules', () => {
 
   it.each(SUBJECTS)('%s: every policy reference resolves in the registry', (subject) => {
     const resolved = resolveFlowSkillPolicies(g5V9Flow(subject), CATALOG);
-    expect(resolved.get(`${skillOf(subject).skillId}@v1`)?.content).toContain(
-      METHOD_HEADING[subject],
-    );
+    expect(
+      resolved.get(`${skillOf(subject).skillId}@${skillOf(subject).version}`)?.content,
+    ).toContain(METHOD_HEADING[subject]);
     // Only the lesson's own subject Skill is resolved for its prompts.
     const subjectIds = new Set(SUBJECTS.map((s) => skillOf(s).skillId));
     expect([...resolved.values()].filter((d) => subjectIds.has(d.skillId))).toHaveLength(1);

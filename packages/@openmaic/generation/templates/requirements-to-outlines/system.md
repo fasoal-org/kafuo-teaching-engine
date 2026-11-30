@@ -84,9 +84,9 @@ Produce a **`courseTitle`** (required): a concise, human-readable name for the *
 {{#if hasSubjectSkill}}
 ---
 
-## The subject's Teaching Skill (ranked ABOVE the flow instructions below)
+## The subject's Teaching Skill (HOW this subject is taught)
 
-This lesson's subject is taught with this Skill. Where a flow instruction below and this Skill differ on how to teach the subject, follow the Skill; the flow still decides the order and positions.
+This lesson's subject is taught with this Skill. Each layer owns its own part: the binding constraints (accuracy, source fidelity, scope, language policy, answer protection, budgets, output format) always hold; the flow below decides what is taught and when (required activities, structure, coverage and order); your plan builds on both and gives each scene its role; this Skill decides how each scene teaches its content; Supporting Skills add compatible techniques only where relevant.
 
 {{subjectSkillText}}
 {{/if}}{{#if hasTeachingFlow}}
@@ -136,7 +136,7 @@ Rules — NON-NEGOTIABLE:
 
 ## Teaching Skill Policy — Selection Authority (MANDATORY)
 
-This course is generated under an explicit Teaching Skill Policy for every flow position. The authority order for HOW each outline is taught is fixed: **Teaching Model Flow and its flow instructions first, then the outline's Primary Teaching Skill, then its Supporting Teaching Skills, then this prompt's global defaults.** When a global pedagogical default in this prompt — for example the "Teaching Style | Interactive (engaging)" course-profile default below — conflicts with a selected Skill's HOW-to-teach behavior, the selected Skill wins. Safety, source grounding, factual integrity, the language directive, the output format, and every system constraint always stay binding and never yield to a Skill.
+This course is generated under an explicit Teaching Skill Policy for every flow position. The responsibilities are fixed: **the Teaching Model Flow and its flow instructions decide what each outline teaches and when; within them, the outline's Primary Teaching Skill decides how it is taught, its Supporting Teaching Skills add compatible techniques only where relevant, and this prompt's global defaults apply last.** When a global pedagogical default in this prompt — for example the "Teaching Style | Interactive (engaging)" course-profile default below — conflicts with a selected Skill's HOW-to-teach behavior, the selected Skill wins. Safety, source grounding, factual integrity, the language directive, the output format, and every system constraint always stay binding and never yield to a Skill.
 
 Each flow position's permitted Skills (exact `skillId@version` — no other Skill and no other version may ever be selected):
 

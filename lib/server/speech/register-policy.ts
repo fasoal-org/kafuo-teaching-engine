@@ -402,7 +402,7 @@ export function formatSpeechRegisterCorrection(
       case 'FORMAL_NARRATION':
         return `- The spoken text is mostly formal narration (${issue.evidence.map((e) => `«${e}»`).join('، ')}); a Saudi word at the start does not change that. Rewrite the whole narration as natural white Saudi classroom speech, without forcing a connector into every sentence.`;
       case 'RAW_SPOKEN_NOTATION':
-        return `- The spoken text contains raw notation the voice cannot read: ${issue.evidence.map((e) => `\`${e}\``).join(', ')}. Rewrite each one as spoken Arabic words exactly as it is pronounced, without changing its values, order or meaning (for example \`x² + 5 = 14\` → «سين تربيع زائد خمسة يساوي أربعة عشر»، \`H₂O\` → «إتش اثنين أو»). The visible content keeps its notation.`;
+        return `- The spoken text contains raw notation the voice cannot read: ${issue.evidence.map((e) => `\`${e}\``).join(', ')}. Rewrite each one as spoken Arabic words exactly as it is pronounced, without changing its values, order or meaning (for example \`x² + 5 = 14\` → «إكس تربيع زائد خمسة يساوي أربعة عشر»، \`F = ma\` → «إف يساوي إم في إيه»). The visible content keeps its notation.`;
       case 'LATIN_SCRIPT':
         return `- The spoken text contains Latin-script words (${issue.evidence.join(', ')}). Say them in Arabic.`;
       case 'CJK_SCRIPT':

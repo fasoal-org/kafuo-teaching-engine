@@ -54,8 +54,9 @@ it('renders the exact instruction text, model key@version, stage key, and 1-base
       'Authoritative Flow Instructions for this position:',
       'Open the lesson by connecting the goal to the learner.',
       [
-        'These instructions outrank every pedagogical default in this prompt and every',
-        'Teaching Skill below. Generate Actions ONLY for this flow position. Do not',
+        'These instructions decide what this position teaches and when; they outrank',
+        'every pedagogical default in this prompt, and within them the Teaching Skills',
+        'below decide how it is taught. Generate Actions ONLY for this flow position. Do not',
         "teach another position's material, do not choose a different position, do not",
         'add or reorder positions, and do not emit Actions that navigate, advance,',
         'skip, re-enter, or select a flow position — the system owns ordering, not the',

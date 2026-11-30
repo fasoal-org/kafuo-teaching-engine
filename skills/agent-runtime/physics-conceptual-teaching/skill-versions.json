@@ -1,9 +1,12 @@
 {
   "recordVersion": 1,
-  "currentVersion": "v1",
+  "currentVersion": "v2",
   "versions": {
     "v1": {
       "digest": "6deb5692d2c9025b"
+    },
+    "v2": {
+      "digest": "a2c70d84349e4d11"
     }
   }
 }

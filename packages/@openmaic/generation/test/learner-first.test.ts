@@ -119,8 +119,8 @@ describe('g5.v10 learner-first prompts', () => {
     expect(narration).not.toContain('explained as mathematics');
     expect(narration).not.toContain('follow the element');
     expect(narration).toContain('Neither overrides the approved source on scientific content');
-    expect(narration).toContain('those names belong to the Arabic letters س and ص only');
-    expect(narration).toContain('«جزيء الأكسجين، أو اثنين»');
+    expect(narration).toContain('س «سين»، ص «صاد»');
+    expect(narration).not.toContain('«جزيء الأكسجين، أو اثنين»');
     expect(narration).toContain('say the claim itself in full');
     // Quality plan W4: a structural slide gets its own two rules, no definition box.
     const structural = learnerFirstSlideVars(true, true).learnerFirstSlideRules as string;

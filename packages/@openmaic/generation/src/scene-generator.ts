@@ -531,8 +531,9 @@ export function buildSceneFlowContext(
       'Authoritative Flow Instructions for this position:',
       instructions,
       [
-        'These instructions outrank every pedagogical default in this prompt and every',
-        'Teaching Skill below. Generate Actions ONLY for this flow position. Do not',
+        'These instructions decide what this position teaches and when; they outrank',
+        'every pedagogical default in this prompt, and within them the Teaching Skills',
+        'below decide how it is taught. Generate Actions ONLY for this flow position. Do not',
         "teach another position's material, do not choose a different position, do not",
         'add or reorder positions, and do not emit Actions that navigate, advance,',
         'skip, re-enter, or select a flow position — the system owns ordering, not the',
@@ -573,7 +574,7 @@ export function buildSceneSkillContext(
   for (const ref of carrier.supporting ?? []) {
     const definition = find(ref);
     sections.push(
-      `SUPPORTING SKILL: ${ref.skillId}@${ref.version} — supplements the primary strategy without replacing it\n\n${definition?.definition ?? '(definition was not supplied for this exact version)'}`,
+      `SUPPORTING SKILL: ${ref.skillId}@${ref.version} — a technique that supplements the primary strategy without replacing it. Use only the parts that fit this scene: it adds no scenes, projects, assessments or activities, never simulates learner answers or assumes understanding, and uses interaction methods (such as a teach-back cycle) only where this scene really has interaction.\n\n${definition?.definition ?? '(definition was not supplied for this exact version)'}`,
     );
   }
   if (sections.length === 0) return NO_SKILL_CONTEXT;

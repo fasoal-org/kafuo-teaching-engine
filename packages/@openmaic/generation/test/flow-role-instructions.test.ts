@@ -164,7 +164,7 @@ describe('rendered prompts: narration (Wave 3), slide writer (Wave 4), and plann
     expect(capturedSystem).toContain('Teaching Model: g5@g5.v12');
     expect(capturedSystem).toContain('Flow position:  outcome_visual_explanations (position 2)');
     expect(capturedSystem).toContain(
-      'These instructions outrank every pedagogical default in this prompt',
+      'These instructions decide what this position teaches and when; they outrank',
     );
     expect(capturedSystem).toContain('For each key concept, explain it');
     expect(capturedSystem).not.toContain('For Learning Objective 260');
@@ -188,7 +188,7 @@ describe('rendered prompts: narration (Wave 3), slide writer (Wave 4), and plann
 
     expect(slideWriterUser).toContain('Teaching Model: g5@g5.v12');
     expect(slideWriterUser).toContain(
-      'These instructions outrank every pedagogical default in this prompt',
+      'These instructions decide what this position teaches and when; they outrank',
     );
     expect(slideWriterUser).toContain('For each key concept, explain it');
     expect(slideWriterUser).not.toContain('For Learning Objective 260');
