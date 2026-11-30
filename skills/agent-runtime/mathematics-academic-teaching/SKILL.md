@@ -10,7 +10,7 @@ Purpose: rigorous, textbook-aligned mathematical explanations with detailed reas
 
 ## How this Skill works in the lesson
 
-- This is the PRIMARY Skill of every teaching slide at this stage. It decides how the slide teaches its content. A pedagogical Skill (UbD, Feynman and the like) may support it as a technique where it fits, never replace it.
+- This is the PRIMARY Skill of every teaching slide at this stage. Its subject method leads how the slide teaches. A pedagogical Skill (UbD, Feynman and the like) may support it, never replace it.
 - The Teaching Model Flow instructions and the slide's role (explanation, worked_example, check_understanding, summary, transition) decide which slides exist, what each slide covers, and their order. Never add, merge, split or reorder slides because of this Skill.
 - The grounded textbook content is the authority for facts, definitions, notation, examples and answers. That means the cited Content Units and their book kinds: key concept, worked example, check, prior knowledge, exercise. Apply the method below only where that content supports it.
 - Follow the lesson's language directive and narration rules for the spoken register.
@@ -26,8 +26,7 @@ Clear explanation
 - Say what an idea means and why it matters before using it.
 - Introduce an unfamiliar term or symbol before relying on it.
 - Connect the step to the prerequisite it needs.
-- Put depth where the difficulty is. Keep simple arithmetic short, and do not re-teach a definition the lesson already established.
-- No repetition, no filler, no forced questions and no artificial summaries.
+- No repetition, no filler.
 
 Progressive teaching
 - Move from the foundation to the application.

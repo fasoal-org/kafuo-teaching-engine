@@ -132,7 +132,7 @@ describe.each(SUBJECTS)('%s lesson', (subject) => {
     });
 
     expect(content.system).toContain('Teaching Skills — HOW this slide teaches');
-    expect(content.system).toContain(`PRIMARY SKILL: ${skill.skillId}@v1`);
+    expect(content.system).toContain(`PRIMARY SKILL: ${skill.skillId}@${skill.version}`);
     expect(content.system).toContain('SUPPORTING SKILL: understanding-by-design@v1');
     expect(content.system).toContain(OWN_INSTRUCTION[subject]);
     expect(content.system).toContain('Never invent a misconception to fill a slot.');
@@ -152,7 +152,7 @@ describe.each(SUBJECTS)('%s lesson', (subject) => {
     );
 
     expect(actions.system).toContain('Teaching Skill Authority — HOW this scene teaches');
-    expect(actions.system).toContain(`PRIMARY SKILL: ${skill.skillId}@v1`);
+    expect(actions.system).toContain(`PRIMARY SKILL: ${skill.skillId}@${skill.version}`);
     expect(actions.system).toContain(OWN_INSTRUCTION[subject]);
     for (const other of otherSubjects(subject)) {
       expect(actions.system).not.toContain(SUBJECT_TEACHING_SKILLS[other]!.skillId);
@@ -173,14 +173,15 @@ describe.each(SUBJECTS)('%s lesson', (subject) => {
         teachingStage: { key: 'outcome_check_understanding', flowIndex: QUIZ_FLOW_INDEX },
         teachingSkills: {
           classification: 'instructional',
-          primary: { skillId: 'feynman-learning', version: 'v1' },
+          primary: { skillId: 'feynman-learning', version: 'v2' },
         },
       },
       capture(quiz, QUIZ_CONTENT_RESPONSE),
       { languageDirective: 'Teach in Arabic.', resolvedSkills: resolvedSkillsFor(subject) },
     );
 
-    expect(quiz.system).toContain('PRIMARY SKILL: feynman-learning@v1');
+    expect(quiz.system).toContain('PRIMARY SKILL: feynman-learning@v2');
+    expect(quiz.system).not.toContain('create_stage');
     expect(quiz.system).not.toContain(skill.skillId);
     expect(quiz.system).not.toContain(OWN_INSTRUCTION[subject]);
   });

@@ -29,7 +29,7 @@ import { normaliseInput } from '@/lib/speech/scientific/normalise';
 import { physicsHooks } from '@/lib/speech/scientific/physics/grammar';
 
 /** Bumped whenever the directive wording or the validation rules change. */
-export const SPEECH_REGISTER_POLICY_VERSION = 'ar-speech-register-2';
+export const SPEECH_REGISTER_POLICY_VERSION = 'ar-speech-register-3';
 
 export type SpeechRegister = 'saudi-white-spoken' | 'msa';
 

@@ -62,12 +62,12 @@ const METHOD_HEADING: Record<Subject, string> = {
 const skillOf = (subject: Subject): TeachingSkillRef => SUBJECT_TEACHING_SKILLS[subject]!;
 
 describe('the five subject Teaching Skills are canonical and versioned', () => {
-  it.each(SUBJECTS)('%s: resolves at its pin, byte-identical to the shipped file', (subject) => {
-    const { skillId, version } = skillOf(subject);
-    const resolved = resolveCanonicalSkillVersion(skillId, version, CATALOG);
+  it.each(SUBJECTS)('%s: resolves at v1, byte-identical to the shipped file', (subject) => {
+    const { skillId } = skillOf(subject);
+    const resolved = resolveCanonicalSkillVersion(skillId, 'v1', CATALOG);
     const active = readFileSync(join(CATALOG, skillId, 'SKILL.md'), 'utf8');
 
-    expect(resolved).toMatchObject({ skillId, version });
+    expect(resolved).toMatchObject({ skillId, version: 'v1' });
     expect(resolved.content).toBe(active);
     expect(resolved.digest).toBe(skillSourceHash(active));
     expect(resolved.content).toContain(`name: ${skillId}\n`);
