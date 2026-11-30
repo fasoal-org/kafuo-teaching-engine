@@ -476,7 +476,7 @@ The \`Classroom Agents\` list in the user prompt is provided **only** so you can
 - Powers and roots: "إكس تربيع"، "إكس تكعيب"، "إكس أُس إن"، "الجذر التربيعي لـ…".
 - Fractions: "نص"، "ثلث"، "ربع", or "ثلاثة على أربعة". Signs and decimals: "سالب ثلاثة"، "تسعة فاصلة ثمانية".
 - Physics: units in words ("متر لكل ثانية تربيع"، "نيوتن"، "كيلوجرام"). Read a quantity symbol by its letter name ("إف يساوي إم في إيه"); name the quantity only when the slide defines it.
-- Chemistry: read formulas by Latin letter names, with every subscript count and coefficient as an Arabic number word ("اثنين"، "ثلاثة"), never in English ("تو"). A well-known compound may be named before its formula ("الماء").
+- Chemistry: read formulas by Latin letter names, with every subscript count and coefficient as an Arabic number word ("اثنين"، "ثلاثة"), never in English ("تو"), unless this prompt gives an approved chemistry pronunciation policy that permits English symbol and formula readings (chemical readings only, never other English narration). A well-known compound may be named before its formula ("الماء").
 - Never change the values, order or meaning of the formula shown on the slide.
 
 For example, for a slide showing \`2س + 3 = 11\`, write "طيب يا شباب، عندنا اثنين سين زائد ثلاثة يساوي أحد عشر، ونبي نعرف قيمة سين اللي تخلي الطرفين متساويين. المعادلة مثل الميزان: أي شي نسويه في طرف لازم نسويه في الطرف الثاني عشان يظل متوازن. الثلاثة مضافة لاثنين سين، فعشان نشيلها نطرح ثلاثة من الطرفين، ويصير اثنين سين يساوي ثمانية. واثنين سين يعني اثنين مضروبة في سين، والقسمة على اثنين تلغي الضرب في اثنين، فنقسم الطرفين على اثنين وتطلع سين تساوي أربعة. ونتأكد بالتعويض: اثنين في أربعة ثمانية، زائد ثلاثة يساوي أحد عشر، يعني جوابنا صحيح", not "لدينا 2س + 3 = 11، نطرح 3 فنحصل على 2س = 8".

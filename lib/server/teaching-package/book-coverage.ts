@@ -1913,7 +1913,7 @@ function learnerFirstLines(
     /MATH_READING|VOCABULARY_LINK/.test(String(unit.kind ?? '')),
   );
   return [
-    `LEARNER-FIRST (${oneSlideChecks ? 'g5.v13' : oneIdea ? 'g5.v12' : 'g5.v10'}), for a weak student:`,
+    `LEARNER-FIRST (${oneSlideChecks ? 'g5.v13' : oneIdea ? 'g5.v12' : 'g5.v10'}). Teach clearly and accessibly without assuming the learner's ability level. Adapt explanation depth to conceptual difficulty, prerequisite knowledge, and reasoning complexity. Explain difficult steps thoroughly while keeping straightforward content concise.`,
     DEFINITION_BOX_RULE +
       (oneSlideChecks ? V13_CONCEPT_RULE : oneIdea ? ONE_IDEA_RULE : SAME_IDEA_RULE),
     ...(reading

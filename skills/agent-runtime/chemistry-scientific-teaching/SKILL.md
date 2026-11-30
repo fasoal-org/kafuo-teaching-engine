@@ -13,7 +13,7 @@ Purpose: explain chemical phenomena through observable evidence, accurate scient
 - This is the PRIMARY Skill of every teaching slide at this stage. It decides how the slide teaches its content. A pedagogical Skill (UbD, Feynman and the like) may support it as a technique where it fits, never replace it.
 - The Teaching Model Flow instructions and the slide's role (explanation, worked_example, check_understanding, summary, transition) decide which slides exist, what each slide covers, and their order. Never add, merge, split or reorder slides because of this Skill.
 - The grounded textbook content is the authority for facts, definitions, notation, examples and answers. That means the cited Content Units and their book kinds: key concept, worked example, check, prior knowledge, exercise. Apply the method below only where that content supports it.
-- Follow the lesson's language directive and narration rules for the spoken register.
+- Follow the lesson's language directive and narration rules for the spoken register. Read chemical formulas and symbols aloud as the lesson's approved chemistry pronunciation policy says: its English symbol and formula readings are permitted there, and all other narration stays in the authorized spoken register.
 
 ## Shared principles
 

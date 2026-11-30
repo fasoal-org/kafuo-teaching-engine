@@ -6,7 +6,7 @@
   "skills": {
     "MATH": { "skillId": "mathematics-academic-teaching", "version": "v2" },
     "PHYSICS": { "skillId": "physics-conceptual-teaching", "version": "v2" },
-    "CHEMISTRY": { "skillId": "chemistry-scientific-teaching", "version": "v2" },
+    "CHEMISTRY": { "skillId": "chemistry-scientific-teaching", "version": "v3" },
     "BIOLOGY": { "skillId": "biology-structured-teaching", "version": "v1" },
     "ARABIC": { "skillId": "arabic-language-teaching", "version": "v1" }
   }

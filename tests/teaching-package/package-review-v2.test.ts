@@ -58,7 +58,9 @@ describe('package-review-v2 (g5.v10)', () => {
       '- S6: The narration agrees with what the slide shows',
     );
     expect(PACKAGE_REVIEW_SYSTEM_V2).toContain('explains EVERY item');
-    expect(PACKAGE_REVIEW_SYSTEM_V2).toContain('- S7: The slide serves a weak student');
+    expect(PACKAGE_REVIEW_SYSTEM_V2).toContain(
+      "- S7: The slide is clear and accessible without assuming the learner's ability level",
+    );
     expect(PACKAGE_REVIEW_SYSTEM_V2).toContain('never report those as missing');
     expect(PACKAGE_REVIEW_SYSTEM_V2).toContain('«فيما سبق», «والآن» and «المفردات»');
     expect(enumOf(PACKAGE_REVIEW_SCHEMA_V2)).toEqual([...PACKAGE_REVIEW_CHECKS_V2]);

@@ -73,7 +73,7 @@ const EXPECTED_NON_MATH_V13_AT_33BC23AB = [
   'visible working. Never cite a unit marked exerciseUsable=false, except a',
   'reason=instructions_only unit, which is only the instruction line of the exercises',
   'paired with the same example.',
-  'LEARNER-FIRST (g5.v12), for a weak student:',
+  "LEARNER-FIRST (g5.v12). Teach clearly and accessibly without assuming the learner's ability level. Adapt explanation depth to conceptual difficulty, prerequisite knowledge, and reasoning complexity. Explain difficult steps thoroughly while keeping straightforward content concise.",
   "- DEFINITIONS: the first slide that uses a term this lesson teaches shows a definition box with the term and the book's own definition sentence, verbatim (cite that concept unit). ONE IDEA PER SLIDE: a teaching slide teaches one unit of its part. Never two key concepts on one slide, and never a key-concept box together with an example (each book example has a slide of its own); a side note stays on the slide of the element it explains.",
   "- PICTURES: a unit's book picture is shown once, on the slide whose item it shows. A slide that only solves exercises shows no picture of the exercise list.",
   "- ATTEMPT: never plan a quiz for a check or an exercise; the engine adds the learner's attempt itself, right after each try-it slide and before each exercise slide.",

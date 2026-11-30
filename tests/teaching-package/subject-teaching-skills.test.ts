@@ -85,7 +85,7 @@ describe('the five subject Teaching Skills are canonical and versioned', () => {
 
   it.each(SUBJECTS)('%s: no other version resolves (exact version only)', (subject) => {
     const { skillId } = skillOf(subject);
-    expect(() => resolveCanonicalSkillVersion(skillId, 'v3', CATALOG)).toThrow(
+    expect(() => resolveCanonicalSkillVersion(skillId, 'v9', CATALOG)).toThrow(
       TeachingPackageError,
     );
   });

@@ -51,7 +51,7 @@ export function isAttemptOutline(outline: Pick<SceneOutline, 'id' | 'type'>): bo
 const ATTEMPT_TITLE = 'جرّب بنفسك';
 
 const ATTEMPT_DESCRIPTION =
-  'Practice attempt for a weak student, before the solution is shown (never graded for marks). ' +
+  'Practice attempt for the learner, before the solution is shown (never graded for marks). ' +
   'Write ONE single-choice question per item listed in the key points, in clear Arabic, from the ' +
   "item's own givens and wording; four options, exactly one correct, and the wrong options are " +
   'the common mistakes for that item. An item that asks to write a conjecture becomes "which ' +
