@@ -108,7 +108,7 @@ describe('subject → Skill map', () => {
   it('selects by the routing subject code, as `subjectCodeOf` normalises it', () => {
     expect(subjectTeachingSkillFor('MATH')).toEqual({
       skillId: 'mathematics-academic-teaching',
-      version: 'v2',
+      version: 'v3',
     });
     expect(subjectTeachingSkillFor(' arabic ')).toEqual(skillOf('ARABIC'));
     for (const none of ['SOCIAL_STUDIES', 'ENGLISH', '', null, undefined]) {

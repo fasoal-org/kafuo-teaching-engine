@@ -1,11 +1,11 @@
 **Purpose of this slide.** Solve ONE specific problem completely, showing the reasoning.
 
 **It must contain:**
-- the complete problem or context
-- the complete solution, step by step
+- the complete problem or context, with its givens and what is required
+- the complete solution, step by step, with the method the book uses
 - for each meaningful step: what is being done, why it is being done, and how it relates to the governing concept or rule
-- the final result, clearly marked
-- a concise takeaway about the reasoning pattern
+- the final result, clearly marked, and a check of it when the data allow one
+- a concise takeaway naming the reusable principle and how to recognise when it applies (never the answer of a later practice item)
 
 **What leads, what supports.** The problem leads; the ordered steps form the body; the result and takeaway close it. Use a stepwise structure so each step's what/why is scannable.
 

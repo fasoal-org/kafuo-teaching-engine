@@ -404,8 +404,8 @@ describe('generateClassroom: one bounded re-ask of the planner (g5.v12, EN-4)', 
       );
       return outlineCalls()[0]![4].subjectSkillText as string | undefined;
     };
-    const physics = await skillTextFor('PHYSICS', 'physics-conceptual-teaching', 'v2');
-    const chemistry = await skillTextFor('CHEMISTRY', 'chemistry-scientific-teaching', 'v3');
+    const physics = await skillTextFor('PHYSICS', 'physics-conceptual-teaching', 'v3');
+    const chemistry = await skillTextFor('CHEMISTRY', 'chemistry-scientific-teaching', 'v4');
     expect(physics).toBeTruthy();
     expect(chemistry).toBeTruthy();
     expect(physics).not.toBe(chemistry);

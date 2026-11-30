@@ -88,7 +88,7 @@ Open-ended question requiring a written response. No options or predefined answe
 ### Option Design
 
 - Options should be similar in length
-- Distractors should be plausible but clearly incorrect
+- Distractors should be plausible but clearly incorrect, each reflecting a real, likely misunderstanding of this content (never an invented one)
 - Avoid "all of the above" or "none of the above" options
 - Randomize correct answer position
 
