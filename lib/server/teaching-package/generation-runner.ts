@@ -58,6 +58,9 @@ import {
   recordSubjectRoute,
 } from '@/lib/server/teaching-package/generation';
 import { resolveSpeechRegisterPolicy } from '@/lib/server/speech/register-policy';
+import { sceneEditDigest } from '@/lib/server/teaching-package/package-review-input';
+import { persistScientificIssueReports } from '@/lib/server/teaching-package/scientific-issue-reports';
+import type { AppScene } from '@/lib/types/stage';
 import { retainableContentUnits } from '@/lib/server/teaching-package/content-units';
 import { TeachingPackageError } from '@/lib/server/teaching-package/errors';
 import {
@@ -84,6 +87,7 @@ import {
   materializeSourceImages,
   toVisionPdfImages,
 } from '@/lib/server/teaching-package/source-images';
+import { materializeSourcePages } from '@/lib/server/teaching-package/source-pages';
 import { createTeachingPackagePersistenceSink } from '@/lib/server/teaching-package/stage-persistence-sink';
 import { readCheckpointByAttemptId } from '@/lib/persistence/generation-checkpoint';
 import { readAttemptById } from '@/lib/persistence/teaching-package';
@@ -96,11 +100,13 @@ import {
 } from '@/lib/server/teaching-package/outline-grounding';
 import {
   annotateBookMarkers,
+  bookPartPlacementWarnings,
   bookUnitFactsOf,
   exerciseBlockRequirement,
   isBookPartPlacementModel,
   isGuideAnswerModel,
   isLearnerFirstModel,
+  isLessonBudgetModel,
   isSacredExerciseElement,
   isTeacherParityModel,
   learnerFirstVisualsOf,
@@ -108,20 +114,46 @@ import {
   missingExampleGaps,
   plannerVisibleRequiredUnitIds,
   requireEssentialUntypedUnits,
+  requireTaughtUnits,
   teacherParityBook,
   withTypedPracticeUnits,
+  type PlanWarning,
 } from '@/lib/server/teaching-package/book-coverage';
 import {
-  buildBookPartMap,
+  bookPartsRequirement,
+  bookPartMapFor,
+  CHECK_BEFORE_ITS_PART,
+  listedPartUnitIds,
+  personPlacedOutlines,
+  placeCandidate,
   placeWithGuard,
+  bookPartMapRefusal,
+  SLIDE_OUT_OF_BOOK_ORDER,
+  type BookPartPlacementResult,
+  type PlacedCandidate,
+  untaughtListedPartUnits,
 } from '@/lib/server/teaching-package/book-part-placement';
+import { paragraphCountOf } from '@/lib/server/teaching-package/book-paragraphs';
+import {
+  factGapsInPlan,
+  factUnitsOf,
+  factUnitsOfParts,
+  type FactUnit,
+} from '@/lib/server/teaching-package/book-fact-coverage';
+import {
+  repairFactGaps,
+  type FactCoverageRecord,
+} from '@/lib/server/teaching-package/book-fact-repair';
 import {
   repairBookCoverageGaps,
+  restructuredByBookParts,
+  unplaceableBookGaps,
   type BookCoverageRepairContext,
 } from '@/lib/server/teaching-package/book-coverage-repair';
 import { applyPlanAutoFixes } from '@/lib/server/teaching-package/plan-auto-fixes';
 import {
   PLAN_REVIEW_PROMPT_VERSION,
+  PLAN_REVIEW_V12_UNIT_TEXT_CAPS,
   reviewPlan,
   type PlanReviewContext,
 } from '@/lib/server/teaching-package/plan-review';
@@ -136,7 +168,21 @@ import {
   providerSafeImageDescription,
   stripProviderImageDescriptions,
 } from '@/lib/server/teaching-package/learner-first-source';
+import { dedupeCrossPartPrintedFacts } from '@/lib/server/teaching-package/v13-plan-dedupe';
+import {
+  evaluateHardPlanCap,
+  evaluateLessonNarrationBudget,
+  evaluatePlanBudget,
+  LESSON_OVER_BUDGET,
+  reservedAttemptQuizCount,
+  runLessonBudgetNarrationTrimPass,
+} from '@/lib/server/teaching-package/lesson-budget';
 import { insertAttemptQuizzes } from '@/lib/server/teaching-package/attempt-quizzes';
+import {
+  checkQuizReferences,
+  isBankedCheckQuiz,
+} from '@/lib/server/teaching-package/check-quiz-keys';
+import { slideNumberFindings } from '@/lib/server/teaching-package/slide-number-check';
 import {
   guideOutlinePlans,
   injectGuideAnswers,
@@ -486,6 +532,8 @@ async function runKafuoAttempt(
     ? await acquireNormalizedContentResource(
         kafuo.normalizedContentResource,
         kafuo.aggregate.learningItem,
+        // Page images: only g5.v12's reviewer reads them; every model verifies them.
+        { keepPages: isBookPartPlacementModel(kafuo.teachingModel) },
       )
     : await acquireContentResource(kafuo.contentResource, {});
   const normalizedSource = kafuo.normalizedContentResource
@@ -507,6 +555,23 @@ async function runKafuoAttempt(
         })),
       ),
     };
+  }
+  // g5.v12 (wave 1 review, M4): a book map whose parts cannot be laid on the objective
+  // blocks fails the attempt closed, before any model call — without it no gate of the
+  // book's order, no parts list and no placement could run, and the run would ship the
+  // planner's order silently. A book with no part content is not refused.
+  const partsRefusal = isBookPartPlacementModel(kafuo.teachingModel)
+    ? bookPartMapRefusal(kafuo.bookStructure, kafuo.learningObjectives, kafuo.teachingFlow)
+    : null;
+  if (partsRefusal) {
+    log.warn(`Teaching package attempt ${attemptId} refused: g5.v12 book parts: ${partsRefusal}`);
+    await failGenerationAttempt(
+      pool,
+      attemptId,
+      `g5.v12: the lesson's book parts cannot be laid on the Teaching Model Flow's objective blocks (${partsRefusal})`,
+      { code: 'TEACHING_MODEL_FLOW_MISMATCH', retryable: false },
+    );
+    return;
   }
   if (resume) {
     if (source.measuredSha256 !== resume.sourceRefs.measuredSha256) {
@@ -636,12 +701,59 @@ async function runKafuoAttempt(
             { inlineQuestions: isGuideAnswerModel(kafuo.teachingModel) },
           )
         : null;
+  // g5.v12 (critical items 27 Nov 2026): the lesson's parts, built from the TYPED book
+  // (an untyped practice unit is an exercise by now), so the planner's parts list, the
+  // coverage gates and the placement all read one map.
+  const bookPartMap = bookPartMapFor(
+    kafuo.teachingModel,
+    kafuo.bookStructure,
+    kafuo.learningObjectives,
+    kafuo.teachingFlow,
+  );
+  // g5.v12 (W1.6): every listed part unit and every essential section is required at
+  // planning too (F10: 6752, F11: 6763, 6765 and 6770), so each gets a slide before any
+  // Scene is paid for, or is named in what blocks the plan. Only a listed unit with
+  // retainable text: a figure-only or textless unit has no [[CONTENT_UNIT]] the planner
+  // reads and no row a repair or "Generate slide" can plan from, so requiring it would
+  // refuse a valid package for good (wave 1 review, H1). Such a unit is named on the
+  // attempt instead (`listedUnitsWithoutText`), never dropped silently (EN-8).
+  const unitsWithText = normalizedSource
+    ? new Set(
+        retainableContentUnits({ contentUnits: normalizedSource.manifest.contentUnits }).map(
+          (unit) => String(unit.unitId),
+        ),
+      )
+    : null;
+  const listedUnitIds = bookPartMap ? listedPartUnitIds(bookPartMap) : [];
+  const listedUnitsWithoutText = unitsWithText
+    ? listedUnitIds.filter((id) => !unitsWithText.has(id))
+    : [];
+  const taughtUnitIds = bookPartMap
+    ? [
+        ...new Set([
+          ...listedUnitIds.filter((id) => !listedUnitsWithoutText.includes(id)),
+          ...(essentialUnitIds ?? []),
+        ]),
+      ]
+    : null;
+  if (listedUnitsWithoutText.length > 0) {
+    log.warn(
+      `Teaching package attempt ${attemptId}: ${listedUnitsWithoutText.length} listed unit(s) of the lesson's parts have no text a slide could teach, so none is required: ${listedUnitsWithoutText.join(', ')}`,
+    );
+  }
   const coverageBook = teacherParityBook(
-    requireEssentialUntypedUnits(kafuo.bookStructure, essentialUnitIds),
+    taughtUnitIds
+      ? requireTaughtUnits(
+          requireEssentialUntypedUnits(kafuo.bookStructure, essentialUnitIds),
+          taughtUnitIds,
+        )
+      : requireEssentialUntypedUnits(kafuo.bookStructure, essentialUnitIds),
     kafuo.teachingModel,
     bookFacts,
     // g5.v11 (teacher-guide plan §8.1): the guide marks steer the exercise selection.
     kafuo.teacherGuide,
+    // g5.v13 MATH only (C1/C2): one-slide checks.
+    kafuo.subjectCode,
   );
   // g5.v11 only (an explicit Teaching Model check): the approved guide answers, resolved
   // against OUR book items. Null for every other model, and without a book map or guide.
@@ -704,6 +816,7 @@ async function runKafuoAttempt(
     if (!essentialUnitIds) return;
     for (const id of findUncoveredContentUnits(outlines, essentialUnitIds)) coverageGaps.add(id);
   };
+  const isLessonBudget = isLessonBudgetModel(kafuo.teachingModel);
   const diagnosisContext: OutlineDiagnosisContext = {
     flow: kafuo.teachingFlow,
     contentUnitIds,
@@ -712,6 +825,10 @@ async function runKafuoAttempt(
     // g5.v7: a required book element without its slide pauses the run before
     // any scene, naming the element (P-6). Absent for every earlier version.
     ...(coverageBook ? { bookStructure: coverageBook } : {}),
+    // g5.v12: the book-order gate (W1.4). Absent on every earlier version.
+    ...(bookPartMap ? { bookParts: bookPartMap } : {}),
+    // g5.v13: slide outlines may carry narrationPoints (W3, decision D-4).
+    ...(isLessonBudget ? { allowNarrationPoints: true } : {}),
   };
   const attemptRow = await readAttemptById(pool, attemptId);
   const sourceRefsFor = (run: number): GenerationCheckpointSourceRefs => ({
@@ -727,6 +844,8 @@ async function runKafuoAttempt(
     contentUnitIds,
     essentialContentUnitIds: essentialUnitIds,
     coverageGapUnitIds: [...coverageGaps],
+    // g5.v12 only: the exact set the run required taught, for a correction's re-check.
+    ...(taughtUnitIds ? { taughtContentUnitIds: taughtUnitIds } : {}),
     ...(bookFacts ? { bookUnitFacts: bookFacts } : {}),
     contentUnits: normalizedSource
       ? normalizedSource.manifest.contentUnits.map((unit) => ({
@@ -894,16 +1013,115 @@ async function runKafuoAttempt(
       guard.restore(pinnedGuideSettlements.filter((record) => record.generationRun === run));
     return guard;
   };
+  // g5.v12 (fact coverage): how many paragraph groups each retained unit prints. The
+  // planner is asked for one teaching slide per group, so it is told the count: beside the
+  // unit in the parts list, and on the unit's own marker.
+  // Only a concept unit's: a check's question lines are no paragraphs a slide is planned
+  // for (review L8).
+  const conceptUnitIds = new Set(
+    (kafuo.bookStructure?.units ?? [])
+      .filter((unit) => unit.element === 'key_concept' || unit.element === null)
+      .map((unit) => String(unit.contentUnitId)),
+  );
+  const unitParagraphs =
+    bookPartMap && normalizedSource
+      ? new Map(
+          retainableContentUnits({
+            contentUnits: normalizedSource.manifest.contentUnits,
+          })
+            .filter((unit) => conceptUnitIds.has(String(unit.unitId)))
+            .map((unit) => [String(unit.unitId), paragraphCountOf(unit.normalizedText)]),
+        )
+      : null;
+  // g5.v12 (review M4): the fact repair round runs ONCE an attempt. When it ran and its
+  // plan was kept, the attempt is marked; a corrected-plan resume (a person edited the
+  // plan) never runs it again over their edit -- what is still missing is recorded.
+  const factsRepaired =
+    (attemptRow?.inputSnapshot as { factRepairDone?: unknown } | undefined)?.factRepairDone ===
+    true;
+  const markFactRepairRound = () =>
+    patchSnapshot(pool, attemptId, (snapshot) => ({ ...snapshot, factRepairDone: true })).catch(
+      () => {},
+    );
+  // g5.v12 / g5.v13: the parts in book order, from the typed book — the same map the gates and
+  // the placement read — right after the book rules and before the exercises block.
+  const isMathLessonBudget = coverageBook?.oneSlideChecks === true;
+  const reservedAttemptQuizzes =
+    isLessonBudget && coverageBook
+      ? reservedAttemptQuizCount(coverageBook, bookFacts ?? undefined, guideUnitTexts ?? undefined, {
+          oneSlideChecks: isMathLessonBudget,
+        })
+      : 0;
+  const lessonParts = bookPartMap
+    ? bookPartsRequirement(
+        bookPartMap,
+        kafuo.teachingFlow,
+        unitsWithText,
+        unitParagraphs,
+        isLessonBudget
+          ? {
+              lessonBudget: true,
+              ...(isMathLessonBudget ? { oneSlideChecks: true } : {}),
+              reservedAttemptQuizzes,
+              maxScenes: 20,
+            }
+          : {},
+      )
+    : '';
+  // g5.v12 (fact coverage): the retained units' approved text, read once, for the facts
+  // the plan's slides must carry.
+  let factTexts: Map<string, string> | null = null;
+  const factUnitTexts = (): Map<string, string> => {
+    factTexts ??= new Map(
+      normalizedSource
+        ? retainableContentUnits({ contentUnits: normalizedSource.manifest.contentUnits }).map(
+            (unit) => [String(unit.unitId), unit.normalizedText] as const,
+          )
+        : [],
+    );
+    return factTexts;
+  };
+  // g5.v12 (fact coverage F-W4): the printed facts of a check quiz's lesson part, so each
+  // of its units is a reference the quiz tests (the ones no keyed item tests). Read with the
+  // plan's own fact check: the same book, the same text; nowhere else.
+  let checkQuizFactUnits: FactUnit[] | null = null;
+  const checkQuizFactUnitsOf = (outline: SceneOutline): FactUnit[] => {
+    const book = coverageBook?.bookPartPlacement === true ? coverageBook : null;
+    if (!book) return [];
+    checkQuizFactUnits ??= factUnitsOf(book, factUnitTexts());
+    return factUnitsOfParts(book, outline.sourceContentUnitIds, checkQuizFactUnits);
+  };
+  // g5.v12 (fact coverage F-W2, the written slide; A4): the lesson's fact units, for the
+  // check right after a teaching slide's content is written (the quiz's own units, all).
+  const lessonFactUnits = (): FactUnit[] => {
+    const book = coverageBook?.bookPartPlacement === true ? coverageBook : null;
+    if (!book) return [];
+    checkQuizFactUnits ??= factUnitsOf(book, factUnitTexts());
+    return checkQuizFactUnits;
+  };
+  // g5.v12 (QZ-2): the retained units' prompt text, read once, for a reference's book question.
+  let checkQuizTexts: Map<string, string> | null = null;
+  const checkQuizUnitTexts = (): Map<string, string> => {
+    checkQuizTexts ??= new Map(
+      normalizedSource
+        ? retainableContentUnits({ contentUnits: normalizedSource.manifest.contentUnits }).map(
+            (unit) => [String(unit.unitId), promptUnitText(unit)] as const,
+          )
+        : [],
+    );
+    return checkQuizTexts;
+  };
   const execution: GenerationExecutionInput = {
     requirement: kafuo.normalizedContentResource
-      ? `${kafuo.requirement}${exerciseBlock}\n\nFor every outline, return a non-empty machine-readable sourceContentUnitIds array copied exactly from the [[CONTENT_UNIT]] identifiers in the authoritative normalized source.${withheldVisualsNote}`
-      : `${kafuo.requirement}${exerciseBlock}${withheldVisualsNote}`,
+      ? `${kafuo.requirement}${lessonParts}${exerciseBlock}\n\nFor every outline, return a non-empty machine-readable sourceContentUnitIds array copied exactly from the [[CONTENT_UNIT]] identifiers in the authoritative normalized source.${withheldVisualsNote}`
+      : `${kafuo.requirement}${lessonParts}${exerciseBlock}${withheldVisualsNote}`,
     pdfContent: {
       // g5.v7: markers carry each unit's book kind and part; unchanged otherwise.
       // g5.v10 (D-6 A): the parser's figure descriptions are left out first.
       text: annotateBookMarkers(
         learnerFirst ? stripProviderImageDescriptions(source.text, kafuo.language) : source.text,
         kafuo.bookStructure,
+        unitParagraphs,
       ),
       images: source.images,
       // Only screened-and-approved source visuals are ever offered.
@@ -953,8 +1171,54 @@ async function runKafuoAttempt(
             // solves a verse or hadith item, so its unit text drops them.
             // g5.v10: and never carries the parser's figure descriptions.
             text: promptUnitText(unit),
+            contentRevisionId: kafuo.normalizedContentResource?.contentRevisionId,
           })),
         }
+      : {}),
+    // g5.v12 only (critical items 27 Nov 2026, QZ-1 and QZ-6): each quiz is written from
+    // the book text of the units it cites, and each try-it slide sets its check's own book
+    // lines (never an example's: the answer boundary). Absent for every other version.
+    ...(normalizedSource &&
+    kafuo.normalizedContentResource &&
+    kafuo.bookStructure &&
+    isBookPartPlacementModel(kafuo.teachingModel)
+      ? {
+          bookGroundedQuestions: {
+            checkUnitIds: kafuo.bookStructure.units
+              .filter((unit) => unit.element === 'try_it')
+              .map((unit) => String(unit.contentUnitId)),
+          },
+        }
+      : {}),
+    // g5.v12 only (QZ-2, decision Q-AK): each check quiz the question bank imports is keyed
+    // from the approved answers of the book items it cites and checked by code. A v12
+    // LESSON request carries the matched guide (`teacherGuide`; never a section item);
+    // with no reference, or no key verified after the one regeneration, the quiz is
+    // dropped as a Scene (decision A-32), so no unverified key reaches a learner or the
+    // bank. Absent for every other version.
+    ...(isBookPartPlacementModel(kafuo.teachingModel)
+      ? {
+          checkQuizKeys: {
+            referencesOf: (outline: SceneOutline) =>
+              isBankedCheckQuiz(outline)
+                ? checkQuizReferences(
+                    outline,
+                    guideAnswers,
+                    checkQuizUnitTexts(),
+                    // g5.v12 (fact coverage F-W4): the printed facts of its lesson part,
+                    // within the room its planned question count has.
+                    checkQuizFactUnitsOf(outline),
+                    outline.quizConfig?.questionCount,
+                  )
+                : null,
+          },
+        }
+      : {}),
+    // g5.v12 (fact coverage F-W2, the written slide; A4): right after a teaching slide's
+    // content is written, the facts its plan named and its canvas dropped are written once
+    // more, with the book's own sentences as the correction. Absent for every other version.
+    ...(bookPartMap && coverageBook?.bookPartPlacement === true
+      ? { writtenFactUnits: lessonFactUnits() }
       : {}),
     // g5.v8 (teacher-parity plan): solutions write every hidden step on the
     // canvas, and a split unit's textbook image stays on the slide it
@@ -967,6 +1231,8 @@ async function runKafuoAttempt(
     ...(learnerFirst ? { learnerFirst: true } : {}),
     // Quality plan W4: the learner-first visual rules, with the book's exercise units.
     ...(learnerFirst ? { learnerFirstVisuals: learnerFirstVisualsOf(kafuo.bookStructure) } : {}),
+    // g5.v13 only (W3, decision D-4): slide outlines may carry narrationPoints.
+    ...(isLessonBudget ? { allowNarrationPoints: true } : {}),
     // g5.v11 only: the approved answers' code check is added per run (`runExecution`).
     // Module 3/4 W1: the governed authority travels as ONE value built here,
     // from the marker alone — `input.governed !== undefined` is the pipeline's
@@ -1017,6 +1283,17 @@ async function runKafuoAttempt(
     if (!resume) coverageGaps.clear();
     // g5.v11: a discarded run's settlements are not this run's either.
     guideSettlements.length = 0;
+    // g5.v12 (EN-4, EN-5, EN-8): what this run's plan asked for, read off the final plan
+    // and kept on the attempt for the reviewer (codes, ids and counts, never book text).
+    let reaskUsed = false;
+    let reaskViolations: string[] = [];
+    let planWarnings: PlanWarning[] = [];
+    // g5.v12 (fact coverage): what the plan's one repair round left; a record, never a gate.
+    let factCoverage: FactCoverageRecord | null = null;
+    // True when this run read the plan's missing facts itself (a resume of an attempt
+    // already repaired): its record is the live one, never the first run's (re-check N7).
+    let factCoverageFresh = false;
+    let untaughtListedUnits: string[] = [];
     const guideGuard = createRunGuideGuard(run);
     // Review finding 9: the attempts this run dropped before a pause stay out.
     const droppedGuideIds = resume
@@ -1076,69 +1353,196 @@ async function runKafuoAttempt(
     // by part. Never on a resumed `scenes` checkpoint (its Scenes keep their places), nor
     // on a resumed outline a person re-ordered or re-staged (their correction stands),
     // and kept only when the re-diagnosis finds no issue the planned order did not have.
-    const personPlacedOutlines = (resume?.editLog ?? []).some(
-      (entry) =>
-        entry.event === 'edited' &&
-        (entry.operations ?? []).some((operation) => {
-          const { op, field } = (operation ?? {}) as { op?: unknown; field?: unknown };
-          return op === 'move' || (op === 'set' && field === 'teachingStage');
-        }),
-    );
-    const bookPartMap =
-      isBookPartPlacementModel(kafuo.teachingModel) && !resumeScenes && !personPlacedOutlines
-        ? buildBookPartMap(kafuo.bookStructure, kafuo.learningObjectives, kafuo.teachingFlow)
-        : null;
-    if (isBookPartPlacementModel(kafuo.teachingModel) && !resumeScenes && !bookPartMap) {
+    const personPlaced = resume ? personPlacedOutlines(resume.editLog) : false;
+    const placing = bookPartMap && !resumeScenes && !personPlaced ? bookPartMap : null;
+    if (isBookPartPlacementModel(kafuo.teachingModel) && !resumeScenes && !placing) {
       log.warn(
         `Teaching package attempt ${attemptId}: g5.v12 slides keep the planned order (${
-          personPlacedOutlines ? 'a person placed them' : 'no usable book part map'
+          personPlaced ? 'a person placed them' : 'no usable book part map'
         })`,
       );
     }
-    // The placement and what it did are kept on the attempt (`bookPartPlacement`, counts
-    // and codes only), so a package shows whether g5.v12 placed its slides. Returns the
-    // placed plan, or `null` when the plan stays as it is.
-    const placeByBookPart = async (planned: SceneOutline[]): Promise<SceneOutline[] | null> => {
-      if (!isBookPartPlacementModel(kafuo.teachingModel) || resumeScenes) return null;
-      const record = async (outcome: Record<string, unknown>) =>
-        patchSnapshot(pool, attemptId, (snapshot) => ({
-          ...snapshot,
-          bookPartPlacement: { ...outcome, generationRun: run, at: Date.now() },
-        })).catch((error) => log.warn('could not record the book-part placement', error));
-      if (!bookPartMap) {
-        await record({ placed: false, skipped: personPlacedOutlines ? 'person_placed' : 'no_map' });
+    // What the run's placements did, kept on the attempt (`bookPartPlacement`, counts and
+    // codes only), so a package shows whether g5.v12 placed its slides.
+    const placementTotals = {
+      times: 0,
+      moved: 0,
+      restaged: 0,
+      regrounded: 0,
+      mixed: 0,
+      rolledBackFor: [] as string[],
+    };
+    const notePlacement = (
+      placement: BookPartPlacementResult | null,
+      rolledBackFor: readonly string[],
+    ): void => {
+      if (placement) {
+        placementTotals.times += 1;
+        placementTotals.moved += placement.moved;
+        placementTotals.restaged += placement.restaged;
+        placementTotals.regrounded += placement.regroundedQuizIds.length;
+        placementTotals.mixed += placement.mixedOutlineIds.length;
+      }
+      placementTotals.rolledBackFor = [
+        ...new Set([...placementTotals.rolledBackFor, ...rolledBackFor]),
+      ];
+    };
+    const recordPlacement = async (skipped?: 'person_placed' | 'no_map') =>
+      patchSnapshot(pool, attemptId, (snapshot) => ({
+        ...snapshot,
+        bookPartPlacement: {
+          placed: placementTotals.times > 0,
+          moved: placementTotals.moved,
+          restaged: placementTotals.restaged,
+          regroundedQuizzes: placementTotals.regrounded,
+          mixedSlides: placementTotals.mixed,
+          ...(placementTotals.rolledBackFor.length > 0
+            ? { rolledBackFor: placementTotals.rolledBackFor }
+            : {}),
+          ...(skipped ? { skipped } : {}),
+          generationRun: run,
+          at: Date.now(),
+        },
+      })).catch((error) => log.warn('could not record the book-part placement', error));
+    const describePlacement = (placement: BookPartPlacementResult): string =>
+      `moved ${placement.moved} slide(s), ${placement.restaged} into another objective block, ${placement.regroundedQuizIds.length} check quiz(zes) re-grounded${
+        placement.mixedOutlineIds.length > 0
+          ? `; ${placement.mixedOutlineIds.length} slide(s) teach parts of two blocks`
+          : ''
+      }`;
+    /**
+     * g5.v12 (EN-2, critical items 27 Nov 2026): the placement INSIDE the repair stage —
+     * with the rule fixes, and again after the book repair and the plan review, each of
+     * which can add or move a slide — so the plan is always placed, and the order gate
+     * (the same re-diagnosis) fails closed on what the placement cannot put right.
+     * Returns the placed plan with what it leaves open, or `null` when nothing changed.
+     */
+    const placeInRepair = async (
+      candidate: SceneOutline[],
+    ): Promise<{ outlines: SceneOutline[]; blocking: OutlineDiagnostic[] } | null> => {
+      if (!placing) return null;
+      // The placement never fails a run: on any error the plan stays as it is, and the
+      // order gate is then left open for the next step (fail closed).
+      let placed: PlacedCandidate;
+      try {
+        placed = placeCandidate(candidate, placing, kafuo.teachingFlow, diagnoseOpen);
+      } catch (error) {
+        log.warn(
+          `Teaching package attempt ${attemptId} run ${run}: book-part placement in repair failed; the plan stays as it is`,
+          error,
+        );
         return null;
       }
-      const guarded = placeWithGuard(planned, bookPartMap, kafuo.teachingFlow, (candidate) =>
+      notePlacement(placed.placement, placed.rolledBackFor);
+      if (!placed.placement) {
+        if (placed.rolledBackFor.length > 0) {
+          log.warn(
+            `Teaching package attempt ${attemptId} run ${run}: book-part placement in repair skipped (new issues: ${placed.rolledBackFor.join(', ')})`,
+          );
+        }
+        return null;
+      }
+      log.info(
+        `Teaching package attempt ${attemptId} run ${run}: book-part placement in repair ${describePlacement(placed.placement)}`,
+      );
+      return { outlines: placed.outlines, blocking: placed.blocking };
+    };
+    /**
+     * g5.v12 (EN-4, critical items 27 Nov 2026): whether the planner is asked again. The
+     * first answer gets the fixes that need no model — the rule fixes, then the placement
+     * — and what is still open is read against what the book repair could still place. A
+     * violation of the book's rules that no deterministic fix repairs (an order the
+     * placement rolled back, a check asked before its part, a gap no slide places, a
+     * check solved before its try-it) is returned to be shown to the planner, ONCE per
+     * run. Anything else stays for the book repair and the plan review, as before.
+     */
+    const reaskPlan = async (outlines: SceneOutline[]): Promise<OutlineDiagnostic[] | null> => {
+      if ((!placing && !isLessonBudget) || reaskUsed) return null;
+      const violations: OutlineDiagnostic[] = [];
+      let candidateOutlines = outlines;
+      if (placing) {
+        const ruled = applyPlanAutoFixes(outlines, diagnoseOpen(outlines).blocking, {
+          flow: kafuo.teachingFlow,
+          diagnose: diagnoseOpen,
+        });
+        // The book repair's own restructures too (a merged check split, a slide of several
+        // ideas taken out, a title-only transition dropped), so an order break that only a
+        // merged slide made never costs a second planner call (wave 1 review, M2).
+        const restructured =
+          coverageBook && normalizedSource
+            ? restructuredByBookParts(ruled.outlines, coverageRepairContext())
+            : ruled.outlines;
+        const placed = placeCandidate(restructured, placing, kafuo.teachingFlow, diagnoseOpen);
+        candidateOutlines = placed.outlines;
+        const left = placed.placement
+          ? placed.blocking
+          : restructured === ruled.outlines
+            ? ruled.blocking
+            : diagnoseOpen(restructured).blocking;
+        const unplaceable = coverageBook
+          ? new Set(
+              unplaceableBookGaps(placed.outlines, coverageBook, kafuo.teachingFlow).map(
+                (gap) => gap.message,
+              ),
+            )
+          : new Set<string>();
+        violations.push(
+          ...left.filter(
+            (issue) =>
+              issue.code === SLIDE_OUT_OF_BOOK_ORDER ||
+              issue.code === CHECK_BEFORE_ITS_PART ||
+              (issue.code === BOOK_COVERAGE_INCOMPLETE && unplaceable.has(issue.message)),
+          ),
+        );
+      }
+      // C3 (g5.v13 hard 20-scene plan cap, all subjects): a plan whose scenes plus
+      // reserved attempt quizzes exceed 20 re-plans through the same bounded re-roll.
+      if (isLessonBudget) {
+        const hardCap = evaluateHardPlanCap(candidateOutlines, reservedAttemptQuizzes, {
+          oneSlideChecks: isMathLessonBudget,
+        });
+        if (hardCap) violations.push(hardCap);
+      }
+      if (violations.length === 0) return null;
+      reaskUsed = true;
+      reaskViolations = violations.map((issue) => issue.code);
+      // Recorded at the decision, so a run that then pauses keeps it (wave 1 review, L1).
+      // A write that fails never skips the re-ask (re-review N2): the success record
+      // writes it again.
+      await patchSnapshot(pool, attemptId, (snapshot) => ({
+        ...snapshot,
+        plannerReask: { asked: true, violations: reaskViolations },
+      })).catch((error: unknown) =>
+        log.warn(`Teaching package attempt ${attemptId}: could not record the re-ask`, error),
+      );
+      log.warn(
+        `Teaching package attempt ${attemptId} run ${run}: the plan breaks ${violations.length} book rule(s) no deterministic fix repairs (${[...new Set(violations.map((issue) => issue.code))].join(', ')}); the planner is asked once more with them`,
+      );
+      return violations;
+    };
+    // The placement of the final plan (after the book examples are planned), or `null`
+    // when the plan stays as it is.
+    const placeByBookPart = async (planned: SceneOutline[]): Promise<SceneOutline[] | null> => {
+      if (!isBookPartPlacementModel(kafuo.teachingModel) || resumeScenes) return null;
+      if (!placing) {
+        await recordPlacement(personPlaced ? 'person_placed' : 'no_map');
+        return null;
+      }
+      const guarded = placeWithGuard(planned, placing, kafuo.teachingFlow, (candidate) =>
         diagnoseOpen(candidate).blocking.map((issue) => issue.code),
       );
-      const placement = guarded.placement;
+      notePlacement(guarded.placement, guarded.rolledBackFor);
       if (guarded.rolledBackFor.length > 0) {
         log.warn(
           `Teaching package attempt ${attemptId}: book-part placement skipped (new issues: ${guarded.rolledBackFor.join(', ')})`,
         );
-      } else if (placement) {
+      } else if (guarded.placement) {
         log.info(
-          `Teaching package attempt ${attemptId}: book-part placement moved ${placement.moved} slide(s), ${placement.restaged} into another objective block, ${placement.regroundedQuizIds.length} check quiz(zes) re-grounded${
-            placement.mixedOutlineIds.length > 0
-              ? `; ${placement.mixedOutlineIds.length} slide(s) teach parts of two blocks`
-              : ''
-          }`,
+          `Teaching package attempt ${attemptId}: book-part placement ${describePlacement(guarded.placement)}`,
         );
       }
-      await record({
-        placed: placement !== null,
-        ...(placement
-          ? {
-              moved: placement.moved,
-              restaged: placement.restaged,
-              regroundedQuizzes: placement.regroundedQuizIds.length,
-              mixedSlides: placement.mixedOutlineIds.length,
-            }
-          : {}),
-        ...(guarded.rolledBackFor.length > 0 ? { rolledBackFor: guarded.rolledBackFor } : {}),
-      });
-      return placement ? guarded.outlines : null;
+      await recordPlacement();
+      return guarded.placement ? guarded.outlines : null;
     };
     // §3b step 2 (P2): what the plan review layer reads. The approved units carry
     // the planner's own prompt text (`promptUnitText`: no verse or hadith item on
@@ -1190,6 +1594,11 @@ async function runKafuoAttempt(
           pendingOutlineIds: null,
           ...(coverageBook ? { bookStructure: coverageBook } : {}),
         },
+        // g5.v12 (RV-3): a long unit is judged whole, within the total cap. Every other
+        // Teaching Model keeps the 400 / 12,000 caps byte for byte.
+        ...(isBookPartPlacementModel(kafuo.teachingModel)
+          ? { unitTextCaps: PLAN_REVIEW_V12_UNIT_TEXT_CAPS }
+          : {}),
       };
     };
     let reservedStageId: string | null = resumeScenes?.stageId ?? null;
@@ -1203,6 +1612,19 @@ async function runKafuoAttempt(
     trackingSink.reserve = async (buildStage) => {
       const reserved = await originalReserve(buildStage);
       reservedStageId = reserved.id;
+      // Page images (contract page-images-export-contract-2026-11-27.md §4.2), g5.v12
+      // only: the export's whole book pages go into this Stage's media folder for the
+      // package reviewer (a failed run's folder goes with its pages). Best effort: a
+      // failed write leaves the reviewer the crops; generation never reads them.
+      const pages = normalizedSource?.pages ?? [];
+      if (pages.length > 0 && isBookPartPlacementModel(kafuo.teachingModel)) {
+        await materializeSourcePages(pages, reserved.id).catch((error) =>
+          log.warn(
+            `attempt ${attemptId}: the book pages were not stored; the reviewer uses the crops`,
+            JSON.stringify(describeErrorSafely(error)),
+          ),
+        );
+      }
       return reserved;
     };
 
@@ -1323,6 +1745,8 @@ async function runKafuoAttempt(
                     ...(isBookPartPlacementModel(kafuo.teachingModel)
                       ? { bookTextOnly: true }
                       : {}),
+                    ...(isLessonBudget ? { lessonBudget: true } : {}),
+                    ...(isMathLessonBudget ? { oneSlideChecks: true } : {}),
                   });
                   // g5.v11 (plan §8): the approved answers go to the solution slides and
                   // the attempts' hidden keys, never to a try-it slide. Rebuilt on every
@@ -1333,6 +1757,7 @@ async function runKafuoAttempt(
                     ...(slideQuestions ? { slideQuestions } : {}),
                     facts: bookFacts,
                     ...(guideUnitTexts ? { unitTexts: guideUnitTexts } : {}),
+                    ...(isMathLessonBudget ? { oneSlideChecks: true } : {}),
                   });
                   guideGuard.usePlans(plans);
                   // Owner (17 Nov 2026): a proof or «إجابة ممكنة» item a solution slide
@@ -1360,15 +1785,21 @@ async function runKafuoAttempt(
           // call, before the book repair: a slide moved to the place the flow
           // dictates, a teaching stage whose key names one flow position. Each
           // step is kept only when it adds no new finding, and each fix is recorded.
+          // g5.v12 (EN-2): the book-part placement runs here too, right after the rule
+          // fixes, so no plan blocks on the order gate before the placement had its turn.
           autoFixOutlines: async (outlines: SceneOutline[], blocking: OutlineDiagnostic[]) => {
             const fixed = applyPlanAutoFixes(outlines, blocking, {
               flow: kafuo.teachingFlow,
               diagnose: diagnoseOpen,
             });
-            if (fixed.fixes.length === 0) return null;
-            await recordPlanFixes(fixed.fixes);
-            return { outlines: fixed.outlines, blocking: fixed.blocking };
+            const placed = await placeInRepair(fixed.outlines);
+            if (fixed.fixes.length === 0 && !placed) return null;
+            if (fixed.fixes.length > 0) await recordPlanFixes(fixed.fixes);
+            return placed ?? { outlines: fixed.outlines, blocking: fixed.blocking };
           },
+          // g5.v12 (EN-4) + g5.v13 (C3 hard 20-scene cap): one bounded re-ask of the planner
+          // with the book-rule or hard-cap violations no deterministic fix repairs.
+          ...(placing || isLessonBudget ? { reaskPlan } : {}),
           // g5.v7 (P-6): a slide the book-coverage gate found missing is
           // re-planned before the run pauses for a person; anything still
           // open after two rounds pauses exactly as before.
@@ -1423,16 +1854,159 @@ async function runKafuoAttempt(
                     }
                     return kept ? repaired.outlines : null;
                   };
+                  // g5.v12 (fact coverage): one repair round on the placed plan, for the
+                  // printed facts no slide carries (`book-fact-repair.ts`). A repair that
+                  // makes the plan fail a gate is rolled back; what is still missing is
+                  // kept on the attempt for the reviewer. Never a gate.
+                  const refineFacts = async (
+                    plan: SceneOutline[],
+                  ): Promise<SceneOutline[] | null> => {
+                    const book = coverageBook!;
+                    const texts = factUnitTexts();
+                    try {
+                      const checked = factUnitsOf(book, texts).reduce(
+                        (sum, { facts }) => sum + facts.length,
+                        0,
+                      );
+                      const includeNarrationPoints = book.lessonBudget === true;
+                      const gaps = factGapsInPlan(plan, book, texts, { includeNarrationPoints });
+                      if (gaps.length === 0) {
+                        factCoverage = {
+                          checked,
+                          taught: checked,
+                          missing: [],
+                          amended: 0,
+                          inserted: 0,
+                        };
+                        return null;
+                      }
+                      if (factsRepaired) {
+                        // Review M4: the round already ran for this attempt. Nothing is
+                        // repaired a second time over a person's edit; what is still
+                        // missing is recorded for the reviewer.
+                        factCoverageFresh = true;
+                        factCoverage = {
+                          checked,
+                          taught: checked - gaps.length,
+                          missing: gaps.map((gap) => ({
+                            unitId: gap.unitId,
+                            groupIndex: gap.groupIndex,
+                            kind: gap.fact.kind,
+                            fact: gap.fact.text,
+                          })),
+                          amended: 0,
+                          inserted: 0,
+                        };
+                        return null;
+                      }
+                      const repaired = await repairFactGaps(
+                        plan,
+                        gaps,
+                        aiCall,
+                        coverageRepairContext(),
+                        texts,
+                      );
+                      const kept =
+                        repaired.amended + repaired.inserted > 0 && repaired.blocking.length === 0;
+                      const left = factGapsInPlan(kept ? repaired.outlines : plan, book, texts, {
+                        includeNarrationPoints,
+                      });
+                      factCoverage = {
+                        checked,
+                        taught: checked - left.length,
+                        missing: left.map((gap) => ({
+                          unitId: gap.unitId,
+                          groupIndex: gap.groupIndex,
+                          kind: gap.fact.kind,
+                          fact: gap.fact.text,
+                        })),
+                        amended: kept ? repaired.amended : 0,
+                        inserted: kept ? repaired.inserted : 0,
+                        ...(kept && repaired.warnings?.length
+                          ? { warnings: repaired.warnings }
+                          : {}),
+                      };
+                      if (left.length > 0) {
+                        // Units only: a fact is lesson text and is never logged.
+                        const units = [...new Set(left.map((gap) => gap.unitId))];
+                        log.warn(
+                          `Teaching package attempt ${attemptId}: ${left.length} of ${checked} printed fact(s) no slide carries after the repair round (recorded for the reviewer): units ${units.join(', ')}`,
+                        );
+                      }
+                      if (!kept) return null;
+                      // Review M4: the round ran and its plan was kept -- once an attempt.
+                      await markFactRepairRound();
+                      // §3b (P1): each sentence it added and each slide it inserted is recorded.
+                      await recordPlanFixes(bookRepairFixes(plan, repaired.outlines));
+                      // An inserted slide is placed in book order like any other; on any
+                      // error the repaired order stays.
+                      return (
+                        (await placeByBookPart(repaired.outlines).catch(() => null)) ??
+                        repaired.outlines
+                      );
+                    } catch (error) {
+                      log.warn(
+                        `Teaching package attempt ${attemptId}: the fact coverage repair failed; the plan stays as it was`,
+                        error,
+                      );
+                      return null;
+                    }
+                  };
                   const examples = await refineExamples();
                   // The placement never fails a run: on any error the planned order stays.
-                  const placed = await placeByBookPart(examples ?? outlines).catch((error) => {
-                    log.warn(
-                      `Teaching package attempt ${attemptId}: book-part placement failed; the planned order stays`,
-                      error,
+                  const place = async (candidate: SceneOutline[]): Promise<SceneOutline[] | null> =>
+                    placeByBookPart(candidate).catch((error) => {
+                      log.warn(
+                        `Teaching package attempt ${attemptId}: book-part placement failed; the planned order stays`,
+                        error,
+                      );
+                      return null;
+                    });
+                  const placed = await place(examples ?? outlines);
+                  const final = placed ?? examples ?? outlines;
+                  const afterFacts =
+                    bookPartMap && coverageBook?.bookPartPlacement === true
+                      ? await refineFacts(final)
+                      : null;
+                  const afterFactsPlan = afterFacts ?? final;
+                  // I1 (g5.v13 only): remove duplicated cross-part mechanism explanations
+                  // when another book part's unit prints them as body text and teaches them.
+                  const crossPartDeduped = isLessonBudget
+                    ? dedupeCrossPartPrintedFacts(afterFactsPlan, coverageBook, factUnitTexts())
+                    : null;
+                  if (crossPartDeduped && crossPartDeduped.removed > 0) {
+                    log.info(
+                      `Teaching package attempt ${attemptId}: I1 cross-part dedupe removed ${crossPartDeduped.removed} duplicated mechanism line(s)`,
                     );
-                    return null;
-                  });
-                  return placed ?? examples;
+                  }
+                  const settled =
+                    crossPartDeduped && crossPartDeduped.removed > 0
+                      ? crossPartDeduped.outlines
+                      : afterFactsPlan;
+                  // g5.v12 (EN-8): a listed unit of the lesson's parts with no teaching
+                  // slide of its own is never skipped silently. The plan cannot reach a
+                  // Scene while such a unit is a blocking gap, so this is one a person
+                  // accepted: it is named in the log and kept on the attempt for the
+                  // reviewer. Read off the parts map, so it holds on a resumed plan a
+                  // person placed too (the placement itself stands down there).
+                  if (bookPartMap && coverageBook) {
+                    untaughtListedUnits = untaughtListedPartUnits(
+                      settled,
+                      bookPartMap,
+                      coverageBook,
+                    );
+                    if (untaughtListedUnits.length > 0) {
+                      log.warn(
+                        `Teaching package attempt ${attemptId}: ${untaughtListedUnits.length} listed unit(s) of the lesson's parts have no teaching slide: ${untaughtListedUnits.join(', ')}`,
+                      );
+                    }
+                  }
+                  // g5.v12 (EN-5): the rules the owner chose to warn on, read off the
+                  // final plan (never its Scenes) and kept for the reviewer.
+                  if (coverageBook?.bookPartPlacement === true) {
+                    planWarnings = bookPartPlacementWarnings(settled, coverageBook);
+                  }
+                  return afterFacts ?? placed ?? examples;
                 },
               }
             : {}),
@@ -1449,12 +2023,15 @@ async function runKafuoAttempt(
                     aiCall,
                     coverageRepairContext(),
                   );
+                  // g5.v12 (EN-2): the repair adds, splits and removes slides, so the
+                  // plan is placed again before anything blocks on the order gate.
+                  const placed = await placeInRepair(repaired.outlines);
                   // g5.v8: a merge or a recall move changes the plan without an insert.
-                  if (repaired.inserted + repaired.restructured === 0) return null;
+                  if (repaired.inserted + repaired.restructured === 0 && !placed) return null;
                   // §3b (P1): each slide it added or removed, and each field it
                   // changed, is recorded like the rule fixes, so it can be undone.
                   await recordPlanFixes(bookRepairFixes(outlines, repaired.outlines));
-                  return { outlines: repaired.outlines, blocking: repaired.blocking };
+                  return placed ?? { outlines: repaired.outlines, blocking: repaired.blocking };
                 },
               }
             : {}),
@@ -1462,6 +2039,7 @@ async function runKafuoAttempt(
           // planning route (`aiCall` is `outlineAiCall`), on what the rule fixes
           // and the book repair left open. Up to 2 rounds, applied with no pause;
           // each kept op is recorded (rounds 1–2) and can be undone.
+          // g5.v12 (EN-2): its ops can add or move a slide, so the plan is placed again.
           reviewPlan: async (
             outlines: SceneOutline[],
             blocking: OutlineDiagnostic[],
@@ -1473,7 +2051,8 @@ async function runKafuoAttempt(
             // any other plan's, so the run's coverage gaps stay true (review MEDIUM-3).
             recordCoverageGaps(reviewed.outlines);
             await recordPlanFixes(reviewed.fixes, PLAN_REVIEW_PROMPT_VERSION);
-            return { outlines: reviewed.outlines, blocking: reviewed.blocking };
+            const placed = await placeInRepair(reviewed.outlines);
+            return placed ?? { outlines: reviewed.outlines, blocking: reviewed.blocking };
           },
           ...(resume
             ? {
@@ -1512,6 +2091,30 @@ async function runKafuoAttempt(
             return { servingMapping, manifest, failedIds: [] };
           },
         },
+        ...(isLessonBudget
+          ? {
+              postNarrationTrim: async ({ scenes, outlines, regenerateNarration }) => {
+                const unitRolesByUnitId = new Map(
+                  (coverageBook?.units ?? []).map((u) => [
+                    String(u.contentUnitId),
+                    u.element ?? u.kind ?? '',
+                  ]),
+                );
+                const trimResult = await runLessonBudgetNarrationTrimPass({
+                  scenes,
+                  outlines,
+                  factUnits: lessonFactUnits(),
+                  unitRolesByUnitId,
+                  regenerateNarration,
+                });
+                if (trimResult.ran) {
+                  log.info(
+                    `Teaching package attempt ${attemptId}: F4 narration trim pass trimmed ${trimResult.trimmedSceneIds.length} slide(s), kept original on ${trimResult.rejectedSceneIds.length} slide(s)`,
+                  );
+                }
+              },
+            }
+          : {}),
       });
 
       // g5.v11 (plan §8.3–8.5, review finding 9): what the code check settled is pinned
@@ -1529,17 +2132,31 @@ async function runKafuoAttempt(
         }));
       }
 
+      // g5.v12 (A-32): this run's own dropped check quizzes — marked by the pipeline, with
+      // no Scene — may leave their positions empty; nothing else may.
+      const sceneOutlineIds = new Set(result.scenes.map((scene) => scene.outlineId ?? ''));
+      const droppedCheckQuizIds = new Set(
+        result.outlines
+          .filter((outline) => outline.checkQuizDropped && !sceneOutlineIds.has(outline.id))
+          .map((outline) => outline.id),
+      );
       const flowCheck = validateExactTeachingFlow(
         result.scenes,
         kafuo.teachingFlow,
         result.outlines,
+        isBookPartPlacementModel(kafuo.teachingModel) ? droppedCheckQuizIds : undefined,
       );
       if (!flowCheck.valid) {
         // Discovered after Scene generation: the Stage is RETAINED and only the
         // Scenes the violation can be scoped to are regenerated on resume
         // (plan §3.5). A violation that cannot be scoped keeps the historical
         // compensate-and-fail behaviour.
-        const pending = pendingForFlowViolation(result, flowCheck.violation, kafuo.teachingFlow);
+        // g5.v12 (A-32): a dropped check quiz is not pending; a resume never pays for it.
+        const pending = pendingForFlowViolation(
+          result,
+          flowCheck.violation,
+          kafuo.teachingFlow,
+        ).filter((outlineId) => !droppedCheckQuizIds.has(outlineId));
         if (pending.length > 0) {
           const { paused } = await pauseAttemptForCorrection(
             pool,
@@ -1760,6 +2377,138 @@ async function runKafuoAttempt(
       ).length;
       await patchSnapshot(pool, attemptId, (snapshot) => ({ ...snapshot, scenesNeedingReview }));
 
+      // g5.v12 (W1.6, EN-7): a gap is cleared once the final plan teaches it. The gaps
+      // were recorded on each plan the run saw and never cleared, so a section the book
+      // repair or the plan review then gave a slide (an outline-stage repair) still
+      // refused Submit (lesson 227: 6762). Only the engine's own plan counts here: a
+      // person can attach a gap unit to no existing slide (the edit rule stands), and a
+      // section the final plan still does not teach stays a gap, as before.
+      if (essentialUnitIds && isBookPartPlacementModel(kafuo.teachingModel)) {
+        const untaught = new Set(findUncoveredContentUnits(result.outlines, essentialUnitIds));
+        const repaired = [...coverageGaps].filter((id) => !untaught.has(id));
+        for (const id of repaired) coverageGaps.delete(id);
+        if (repaired.length > 0) {
+          log.info(
+            `Teaching package attempt ${attemptId}: ${repaired.length} essential section(s) the plan's own repairs teach are no longer coverage gaps (${repaired.join(', ')})`,
+          );
+        }
+      }
+      // g5.v12 (EN-4, EN-5, EN-8): what the plan asked of the run, for the reviewer.
+      if (isBookPartPlacementModel(kafuo.teachingModel)) {
+        // QZ-4: the slides showing a number their cited book text does not print — a
+        // record for the reviewer, never a gate (its false-positive rate is unmeasured).
+        const citedOf = new Map(
+          result.outlines.map((outline) => [outline.id, outline.sourceContentUnitIds ?? []]),
+        );
+        // Only a marked entry with no Scene is a drop (a resumed run may have generated it).
+        const withScene = new Set(result.scenes.map((scene) => scene.outlineId ?? ''));
+        const droppedCheckQuizzes = result.outlines.flatMap((outline) =>
+          outline.checkQuizDropped && !withScene.has(outline.id)
+            ? [
+                {
+                  sceneId: outline.checkQuizDropped.sceneId,
+                  outlineId: outline.id,
+                  flowIndex: outline.teachingStage?.flowIndex ?? null,
+                  reason: outline.checkQuizDropped.reason,
+                },
+              ]
+            : [],
+        );
+        if (droppedCheckQuizzes.length > 0) {
+          log.warn(
+            `Teaching package attempt ${attemptId}: ${droppedCheckQuizzes.length} check quiz(zes) dropped for an answer key code could not verify: ${droppedCheckQuizzes.map((entry) => entry.sceneId).join(', ')}`,
+          );
+        }
+        // g5.v12 (fact coverage F-W4): the units whose printed facts a check quiz tests no
+        // question of after its one regeneration (QUIZ_UNIT_NOT_TESTED). A record for the
+        // reviewer, never a gate: unit ids and the quiz's plan entry, never book text.
+        const quizUnitsNotTested = result.outlines.flatMap((outline) =>
+          outline.checkQuizUntested && withScene.has(outline.id)
+            ? [{ outlineId: outline.id, unitIds: [...outline.checkQuizUntested] }]
+            : [],
+        );
+        if (quizUnitsNotTested.length > 0) {
+          log.warn(
+            `Teaching package attempt ${attemptId}: ${quizUnitsNotTested.reduce((sum, entry) => sum + entry.unitIds.length, 0)} unit(s) of a check quiz's lesson part test no printed fact (QUIZ_UNIT_NOT_TESTED, recorded): ${quizUnitsNotTested.map((entry) => entry.outlineId).join(', ')}`,
+          );
+        }
+        // g5.v12 (fact coverage F-W2, the written slide): the facts a teaching slide's plan
+        // named and its written canvas still leaves out after the one regeneration in the
+        // run (FACT_NOT_TAUGHT). A record for the reviewer, never a gate: the fact as the
+        // book prints it, with its unit and the slide's plan entry.
+        const writtenFactGaps = result.outlines.flatMap((outline) =>
+          outline.writtenFactsDropped && withScene.has(outline.id)
+            ? outline.writtenFactsDropped.map((gap) => ({ outlineId: outline.id, ...gap }))
+            : [],
+        );
+        if (writtenFactGaps.length > 0) {
+          log.warn(
+            `Teaching package attempt ${attemptId}: ${writtenFactGaps.length} printed fact(s) a written slide still leaves out after its one regeneration (recorded, never a gate): ${[...new Set(writtenFactGaps.map((gap) => gap.outlineId))].join(', ')}`,
+          );
+        }
+        // A record never fails a run (Wave 3 review L4): on any error it is left empty.
+        let numberFindings: ReturnType<typeof slideNumberFindings> = [];
+        try {
+          numberFindings = slideNumberFindings(
+            result.scenes.map((scene) => ({
+              id: scene.id,
+              outlineId: scene.outlineId ?? null,
+              title: scene.title,
+              type: scene.type,
+              content: scene.content,
+              sourceContentUnitIds:
+                scene.sourceContentUnitIds ?? citedOf.get(scene.outlineId ?? '') ?? [],
+            })),
+            checkQuizUnitTexts(),
+          );
+        } catch (error) {
+          log.warn(
+            `Teaching package attempt ${attemptId}: the slide number check could not run; nothing recorded`,
+            error,
+          );
+        }
+        if (numberFindings.length > 0) {
+          log.warn(
+            `Teaching package attempt ${attemptId}: ${numberFindings.length} slide(s) show a number their cited book text does not print (recorded for the reviewer)`,
+          );
+        }
+        // A resumed run never re-asks, nor (in the scenes phase) re-reads the warnings:
+        // what the run that planned recorded stands (wave 1 review, L1).
+        await patchSnapshot(pool, attemptId, (snapshot) => ({
+          ...snapshot,
+          plannerReask:
+            resume && !reaskUsed && snapshot.plannerReask
+              ? snapshot.plannerReask
+              : { asked: reaskUsed, violations: reaskViolations },
+          planWarnings:
+            resumeScenes && snapshot.planWarnings
+              ? snapshot.planWarnings
+              : planWarnings.map(({ code, outlineId, message }) => ({
+                  code,
+                  ...(outlineId ? { outlineId } : {}),
+                  message,
+                })),
+          ...(untaughtListedUnits.length > 0 ? { untaughtListedUnits } : {}),
+          // Listed, but with no text a slide could teach (H1): named, not required.
+          ...(listedUnitsWithoutText.length > 0 ? { listedUnitsWithoutText } : {}),
+          // g5.v12 (fact coverage): the printed facts the plan's own repair left — a
+          // record for the reviewer, never a gate. A resumed run keeps what the run that
+          // planned recorded, unless it read the plan's missing facts itself.
+          factCoverage:
+            resume && snapshot.factCoverage && !factCoverageFresh
+              ? snapshot.factCoverage
+              : factCoverage,
+          slideNumberFindings: numberFindings,
+          // QZ-2 (decision A-32): the check quizzes dropped for a key code could not
+          // verify — a non-blocking record, so the count is visible.
+          droppedCheckQuizzes,
+          // g5.v12 (fact coverage F-W4): the units a check quiz tests no printed fact of.
+          ...(quizUnitsNotTested.length > 0 ? { quizUnitsNotTested } : {}),
+          // g5.v12 (fact coverage F-W2, the written slide): the facts still missing after
+          // the one regeneration in the run.
+          ...(writtenFactGaps.length > 0 ? { writtenFactGaps } : {}),
+        }));
+      }
       // The Submit coverage gate's authority: which sections are essential and
       // which the plan left untaught. Absent (PDF fallback, older packages) →
       // no gate, exactly as before.
@@ -1778,13 +2527,143 @@ async function runKafuoAttempt(
         }));
       }
 
+      // F3 + F4 / W5 (g5.v13): compute and store measured TTS durations on the attempt
+      // snapshot as `lessonBudgetMeasured`, and if over budget (scenes > 20 or measured
+      // explanation > 20 min), record LESSON_OVER_BUDGET (awaited, errors logged) and land
+      // the attempt in awaiting_admin_correction through the standard correction path.
+      if (isLessonBudget) {
+        const outlineById = new Map(result.outlines.map((o) => [o.id, o]));
+        const unitRolesByUnitId = new Map(
+          (coverageBook?.units ?? []).map((u) => [
+            String(u.contentUnitId),
+            u.element ?? u.kind ?? '',
+          ]),
+        );
+        const meterInput = result.scenes.map((scene, idx) => {
+          const outline = scene.outlineId ? outlineById.get(scene.outlineId) : undefined;
+          const unitIds = scene.sourceContentUnitIds ?? outline?.sourceContentUnitIds ?? [];
+          const unitRoles = unitIds
+            .map((id) => unitRolesByUnitId.get(String(id)))
+            .filter((r): r is string => Boolean(r));
+          return {
+            id: scene.id,
+            outlineId: scene.outlineId,
+            order: typeof scene.order === 'number' ? scene.order : idx + 1,
+            type: scene.type,
+            title: scene.title,
+            contentRole:
+              (scene.content as { contentRole?: string } | undefined)?.contentRole ??
+              outline?.contentRole,
+            sourceContentUnitIds: unitIds,
+            sourceContentUnitRoles: unitRoles,
+            audioDurationSeconds: result.sceneAudioDurationsSeconds?.[scene.id] ?? null,
+            actions: (scene.actions ?? []).map((a) => ({
+              type: a.type,
+              text: (a as { text?: string }).text,
+            })),
+          };
+        });
+        const measuredEval = evaluateLessonNarrationBudget(meterInput);
+        try {
+          await patchSnapshot(pool, attemptId, (snapshot) => ({
+            ...snapshot,
+            lessonBudgetMeasured: measuredEval.metrics,
+          }));
+        } catch (snapshotErr) {
+          log.warn(
+            `Teaching package attempt ${attemptId} run ${run}: failed to persist lessonBudgetMeasured: ${snapshotErr instanceof Error ? snapshotErr.message : String(snapshotErr)}`,
+          );
+        }
+
+        const planBudget = evaluatePlanBudget(result.outlines);
+        const budgetDiagnostic = planBudget.diagnostic ?? measuredEval.diagnostic;
+        if (budgetDiagnostic) {
+          log.warn(
+            `Teaching package attempt ${attemptId} run ${run}: ${LESSON_OVER_BUDGET} (${budgetDiagnostic.message})`,
+          );
+          try {
+            await patchSnapshot(pool, attemptId, (snapshot) => ({
+              ...snapshot,
+              lessonBudgetDiagnostic: budgetDiagnostic,
+            }));
+          } catch (snapshotErr) {
+            log.warn(
+              `Teaching package attempt ${attemptId} run ${run}: failed to persist ${LESSON_OVER_BUDGET} on snapshot: ${snapshotErr instanceof Error ? snapshotErr.message : String(snapshotErr)}`,
+            );
+          }
+          const budgetAccepted =
+            resume !== null &&
+            ignoredIssueKeys(resume.editLog).has(diagnosticKey(budgetDiagnostic));
+          if (budgetAccepted) {
+            log.info(
+              `Teaching package attempt ${attemptId} run ${run}: ${LESSON_OVER_BUDGET} was accepted by admin on resume; completing Stage`,
+            );
+          } else {
+            const { paused } = await pauseAttemptForCorrection(
+              pool,
+              attemptId,
+              {
+                phase: 'scenes',
+                outlines: result.outlines,
+                courseTitle: result.stage.name ?? null,
+                languageDirective: result.stage.languageDirective ?? '',
+                diagnostics: [budgetDiagnostic],
+                repairs: outlineRepairs,
+                reservedStageId: result.id,
+                pendingOutlineIds: [],
+              },
+              sourceRefsFor(run),
+              planFixes.slice(-MAX_PLAN_FIXES),
+            );
+            if (paused) {
+              log.warn(
+                `Teaching package attempt ${attemptId} run ${run} paused in awaiting_admin_correction (${LESSON_OVER_BUDGET})`,
+              );
+              return;
+            }
+          }
+        }
+      }
+
       // Valid Stage → the ONLY binding path. AI reviewer layer (plan §4.1): the
       // binding queues the package review in the same transaction; the
       // in-process review sweep runs it after this attempt is done, so the
       // review never holds a generation slot or races the stale reclaim.
-      await completeGenerationAttempt(pool, attemptId, result.id, {
+      const completedAttempt = await completeGenerationAttempt(pool, attemptId, result.id, {
         review: { subjectCode: kafuo.subjectCode ?? null },
       });
+      // SCI-02: persist validated scientific issue reports ONLY after the Stage
+      // is accepted and bound to the Teaching Package version.
+      if (
+        completedAttempt?.versionId &&
+        result.scientificIssueReports &&
+        Object.keys(result.scientificIssueReports).length > 0
+      ) {
+        try {
+          for (const scene of result.scenes) {
+            const reports = result.scientificIssueReports[scene.id];
+            if (!reports || reports.length === 0) continue;
+            await persistScientificIssueReports(
+              pool,
+              {
+                tenantId: kafuo.aggregate.tenantId,
+                versionId: completedAttempt.versionId,
+                attemptId,
+                stageId: result.id,
+                sceneId: scene.id,
+                sceneDigest: sceneEditDigest(scene as unknown as AppScene),
+                originPath: 'initial_generation',
+              },
+              reports,
+            );
+          }
+        } catch (reportError) {
+          log.warn(
+            `Teaching package attempt ${attemptId}: failed to persist initial scientific issue reports`,
+            JSON.stringify(describeErrorSafely(reportError)),
+          );
+        }
+      }
       return;
     } catch (error) {
       if (isGenerationCorrectionRequired(error)) {

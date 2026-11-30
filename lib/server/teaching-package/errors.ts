@@ -158,6 +158,16 @@ export type TeachingPackageErrorCode =
    */
   | 'SKILL_ALIGNMENT_UNRESOLVED'
   | 'SLIDES_NEED_REGENERATION'
+  // --- Warnings a person accepts (owner, 28 Nov 2026: the code does not have the last word) ---
+  /**
+   * Submit or Approve carries a warning nobody accepted: a problem a check found and
+   * could not fix, which a person may waive («سيبها كده») with a reason instead of fix.
+   * `details` is `{ gate, warnings }`, one entry per warning not covered by a valid
+   * acceptance: its code, scope (the slides or units and the digest of their content),
+   * message key, fix actions, who may accept it and whether a reason is mandatory.
+   * Never raised for a refusal that is not converted to a warning, and never off g5.v12.
+   */
+  | 'WARNING_ACCEPTANCE_REQUIRED'
   // --- Teaching Actions + Action Engine (Module 3/4 W1, plan §7.1.2) ---
   /**
    * A governed run could not resolve a Scene's authoritative Flow context:
@@ -438,6 +448,12 @@ export type TeachingPackageErrorCode =
   | 'PACKAGE_REVIEW_NOT_READY'
   /** The version's AI review (or a flagged-slide regeneration) is still queued or running. */
   | 'PACKAGE_REVIEW_IN_PROGRESS'
+  /**
+   * A-34: the finished AI review is of another revision of the Stage (edited since, or a
+   * row from before A-34): no verdict on what is submitted or approved. Regenerate flagged
+   * asks one fresh review that only reviews.
+   */
+  | 'PACKAGE_REVIEW_STALE'
   /** No open finding sits on a slide a regeneration may fix (only teacher-only issues remain). */
   | 'NO_REGENERABLE_SLIDES'
   // --- Kafuo Agent API E3: delete a duplicate slide (delete-duplicate-scene.ts) ---
@@ -452,6 +468,8 @@ export type TeachingPackageErrorCode =
   // --- Kafuo Agent API phase 2 wave F2: direct package edits (agent-edit-ops.ts) ---
   /** A bank quiz shows Kafuo's approved questions; TE holds none to edit. */
   | 'BANK_QUIZ_NOT_EDITABLE'
+  /** SCI-02: submit/approve refused while active scientific issue reports remain unverified/inconclusive. */
+  | 'UNVERIFIED_SCIENTIFIC_ISSUE_REPORTS'
   /** D-8: an engine-written question (`q_guide_…`) is rebuilt from the guide on every regeneration. */
   | 'ENGINE_QUESTION_NOT_EDITABLE'
   /** The quiz item shows a Quran verse or hadith (the exercise rule): left to a person. */
@@ -500,6 +518,7 @@ const CODE_STATUSES: Record<TeachingPackageErrorCode, number> = {
   GAME_GENERATION_DEFERRED: 422,
   PACKAGE_REVIEW_NOT_READY: 409,
   PACKAGE_REVIEW_IN_PROGRESS: 409,
+  PACKAGE_REVIEW_STALE: 409,
   NO_REGENERABLE_SLIDES: 409,
   SCENE_NOT_DUPLICATE: 422,
   PART_WOULD_BE_UNTAUGHT: 422,
@@ -588,6 +607,7 @@ const CODE_STATUSES: Record<TeachingPackageErrorCode, number> = {
   SCENE_CLASSIFICATION_INVALID: 422,
   SKILL_ALIGNMENT_UNRESOLVED: 409,
   SLIDES_NEED_REGENERATION: 409,
+  WARNING_ACCEPTANCE_REQUIRED: 409,
   GOVERNED_FLOW_CONTEXT_UNRESOLVED: 422,
   GOVERNED_SCENE_GENERATION_FAILED: 422,
   GOVERNED_ACTION_GENERATION_FAILED: 422,
@@ -671,6 +691,7 @@ const CODE_STATUSES: Record<TeachingPackageErrorCode, number> = {
   ORIGINAL_ROUTE_UNAVAILABLE: 409,
   SACRED_TEXT_ALTERED: 502,
   SACRED_TEXT_CANONICAL_MISMATCH: 422,
+  UNVERIFIED_SCIENTIFIC_ISSUE_REPORTS: 409,
 };
 
 export class TeachingPackageError extends Error {

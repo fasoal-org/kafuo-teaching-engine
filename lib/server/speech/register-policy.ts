@@ -118,8 +118,16 @@ export function resolveSpeechRegisterPolicy(input: {
 export function resolveSpokenScriptOptions(
   language: string | null | undefined,
   policy: SpeechRegisterPolicy | null,
+  options?: { chemicalSymbolsByName?: boolean; oneSlideCheckPauseRule?: boolean },
 ): SpokenScriptOptions | undefined {
-  if (policy) return { language: 'arabic', register: policy.register };
+  if (policy) {
+    return {
+      language: 'arabic',
+      register: policy.register,
+      ...(options?.chemicalSymbolsByName ? { chemicalSymbolsByName: true } : {}),
+      ...(options?.oneSlideCheckPauseRule ? { oneSlideCheckPauseRule: true } : {}),
+    };
+  }
   if (language?.trim() && !isArabicLanguage(language)) return { language: 'other' };
   return undefined;
 }
@@ -131,7 +139,8 @@ export type SpeechRegisterIssueCode =
   | 'FORMAL_NARRATION'
   | 'LATIN_SCRIPT'
   | 'CJK_SCRIPT'
-  | 'RAW_SPOKEN_NOTATION';
+  | 'RAW_SPOKEN_NOTATION'
+  | 'ARABIC_O_CHEMICAL_SYMBOL';
 
 export interface SpeechRegisterIssue {
   code: SpeechRegisterIssueCode;
@@ -296,6 +305,35 @@ function isSaudiMarker(word: string): boolean {
   return (word.startsWith('و') || word.startsWith('ف')) && SAUDI_MARKERS.has(word.slice(1));
 }
 
+const OXYGEN_CANVAS_HINT = /(?:\bO[23₂₃]?\b|أكسجين|اكسجين|أوزون|اوزون)/u;
+const ARABIC_O_COUNT_SYMBOL =
+  /(?:^|[\s،,(\[«"؛])أو\s+(?:اثنين|إثنين|اتنين|ثلاثة|ثلاثه|تلاتة|تلاته|واحد|2|3|٢|٣)(?=[\s،,.)\]»"؛]|$)/gu;
+const ARABIC_O_ISOLATED_SYMBOL = /(?:[،,(\[«"؛]\s*)أو(?=\s*[.،,)\]»"؛]|$)/gu;
+const ENGLISH_CHEMICAL_READING = /\b[A-Z]\s+(?:one|two|three|four|five|six)\b/gi;
+
+/**
+ * I4 (g5.v13 only): catch Arabic «أو» written as the chemical letter O (e.g. «، أو ثلاثة،»,
+ * «، أو اثنين،», «، أو.») on a slide whose canvas mentions O/O₂/O₃/أكسجين/أوزون.
+ */
+export function findArabicOChemicalSymbol(
+  texts: readonly string[],
+  canvasText?: string,
+): string[] {
+  if (canvasText !== undefined && !OXYGEN_CANVAS_HINT.test(canvasText)) return [];
+  const found = new Set<string>();
+  for (const text of texts) {
+    for (const pattern of [ARABIC_O_COUNT_SYMBOL, ARABIC_O_ISOLATED_SYMBOL]) {
+      pattern.lastIndex = 0;
+      let match: RegExpExecArray | null;
+      while ((match = pattern.exec(text)) !== null) {
+        found.add(match[0].trim().slice(0, MAX_EVIDENCE_CHARS));
+        if (found.size >= MAX_EVIDENCE) return [...found];
+      }
+    }
+  }
+  return [...found];
+}
+
 /**
  * Check one scene's spoken texts against the policy. The register is judged
  * on the scene as a whole (one narration), never segment by segment.
@@ -303,6 +341,7 @@ function isSaudiMarker(word: string): boolean {
 export function validateSpeechRegister(
   texts: readonly string[],
   policy: SpeechRegisterPolicy,
+  options?: { v13ChemicalSymbolCheck?: boolean; canvasText?: string },
 ): SpeechRegisterIssue[] {
   const issues: SpeechRegisterIssue[] = [];
   const joined = texts.join('\n');
@@ -311,7 +350,10 @@ export function validateSpeechRegister(
   if (cjk.length > 0) issues.push({ code: 'CJK_SCRIPT', evidence: cjk.slice(0, 5) });
 
   if (!policy.allowLatinWords) {
-    const latin = [...new Set(joined.match(LATIN_WORD) ?? [])];
+    const latinTarget = options?.v13ChemicalSymbolCheck
+      ? joined.replace(ENGLISH_CHEMICAL_READING, ' ')
+      : joined;
+    const latin = [...new Set(latinTarget.match(LATIN_WORD) ?? [])];
     if (latin.length > 0) issues.push({ code: 'LATIN_SCRIPT', evidence: latin.slice(0, 5) });
   }
 
@@ -339,6 +381,12 @@ export function validateSpeechRegister(
     const raw = findRawSpokenNotation(texts, policy.notationSubject);
     if (raw.length > 0) issues.push({ code: 'RAW_SPOKEN_NOTATION', evidence: raw });
   }
+  if (options?.v13ChemicalSymbolCheck === true) {
+    const arabicO = findArabicOChemicalSymbol(texts, options.canvasText);
+    if (arabicO.length > 0) {
+      issues.push({ code: 'ARABIC_O_CHEMICAL_SYMBOL', evidence: arabicO });
+    }
+  }
   return issues;
 }
 
@@ -359,7 +407,40 @@ export function formatSpeechRegisterCorrection(
         return `- The spoken text contains Latin-script words (${issue.evidence.join(', ')}). Say them in Arabic.`;
       case 'CJK_SCRIPT':
         return `- The spoken text contains Chinese/Japanese/Korean script (${issue.evidence.join(', ')}). Remove it; write Arabic only.`;
+      case 'ARABIC_O_CHEMICAL_SYMBOL':
+        return `- The spoken text writes Arabic «أو» for the chemical letter O (${issue.evidence.map((e) => `«${e}»`).join('، ')}), which sounds like "or". Say the substance name («الأكسجين» for O₂, «الأوزون» for O₃, «ذرة أكسجين» for O), or read the formula letters in English («O two», «O three») if the formula itself must be read. Never write «أو» for the letter O.`;
     }
   });
   return `${lines.join('\n')}\n\nThe language policy is:\n${policy.directive}`;
+}
+
+const ONE_SLIDE_CHECK_PAUSE_RE =
+  /(?:وقف|أوقف|اوقف|توقف|توقّف|جرّب|جرب|حاول\s+بنفسك|خذ\s+(?:لحظة|ثواني|ثوانٍ|دقيقة|وقتك))/u;
+
+/**
+ * C2 (g5.v13 MATH only): verify a one-slide check's narration respects the answer boundary:
+ * items stated -> explicit spoken pause invitation -> solution (never revealing an expected
+ * answer before the pause).
+ */
+export function validateOneSlideCheckAnswerBoundary(
+  speechTexts: readonly string[],
+  expectedAnswers: readonly string[] = [],
+): { ok: boolean; reason?: 'missing_pause' | 'answer_before_pause' | 'missing_solution_after_pause' } {
+  const joined = speechTexts.map((t) => t.trim()).filter(Boolean).join(' ');
+  const match = ONE_SLIDE_CHECK_PAUSE_RE.exec(joined);
+  if (!match || match.index === undefined) {
+    return { ok: false, reason: 'missing_pause' };
+  }
+  const beforePause = joined.slice(0, match.index);
+  const afterPause = joined.slice(match.index + match[0].length).trim();
+  for (const answer of expectedAnswers) {
+    const token = answer.trim();
+    if (token.length >= 2 && beforePause.includes(token)) {
+      return { ok: false, reason: 'answer_before_pause' };
+    }
+  }
+  if (afterPause.length === 0) {
+    return { ok: false, reason: 'missing_solution_after_pause' };
+  }
+  return { ok: true };
 }

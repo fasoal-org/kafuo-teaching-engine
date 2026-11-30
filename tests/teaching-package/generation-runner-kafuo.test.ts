@@ -8,9 +8,12 @@ import { PGlite } from '@electric-sql/pglite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { ConnectableQueryable } from '@openmaic/storage/server/reference';
+import type { OutlineDiagnostic } from '@openmaic/generation';
 
 import type { AppScene } from '@/lib/types/stage';
+import type { SceneOutline } from '@/lib/types/generation';
 import type {
+  KafuoBookStructure,
   KafuoContentResource,
   TeachingFlowEntry,
   TeachingSkillPolicy,
@@ -24,6 +27,8 @@ const mocks = vi.hoisted(() => ({
   acquireContentResource: vi.fn(),
   acquireNormalizedContentResource: vi.fn(),
   materializeSourceImages: vi.fn(),
+  /** g5.v12 (slot-4 page images): the whole book pages a run stores for the reviewer. */
+  materializeSourcePages: vi.fn(),
   logWarn: vi.fn(),
   /**
    * Called by the `generateClassroom` mocks at the exact point the real pipeline
@@ -60,6 +65,10 @@ vi.mock('@/lib/server/teaching-package/normalized-content-resource', () => ({
 vi.mock('@/lib/server/teaching-package/source-images', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/server/teaching-package/source-images')>()),
   materializeSourceImages: mocks.materializeSourceImages,
+}));
+vi.mock('@/lib/server/teaching-package/source-pages', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/server/teaching-package/source-pages')>()),
+  materializeSourcePages: mocks.materializeSourcePages,
 }));
 vi.mock('@/lib/logger', () => ({
   // `warn` is captured rather than discarded: the grounding refusal's diagnostics are part
@@ -394,6 +403,8 @@ describe('teaching package generation runner — Kafuo Layer B', () => {
       providerId: 'test',
       apiKey: '',
     });
+    mocks.materializeSourcePages.mockReset();
+    mocks.materializeSourcePages.mockResolvedValue(0);
     mocks.materializeSourceImages.mockReset();
     mocks.materializeSourceImages.mockResolvedValue({
       servingMapping: { 'src-1': `/api/classroom-media/stage-x/media/src_1_ab.png` },
@@ -936,7 +947,13 @@ describe('teaching package generation runner — Kafuo Layer B', () => {
         sourceUnits?: Array<{ id: string; title: string | null; text: string }>;
       };
       expect(execution.sourceUnits).toEqual([
-        { id: '2900', title: 'Pressure', text: 'Pressure is force per unit area.' },
+        {
+          id: '2900',
+          title: 'Pressure',
+          text: 'Pressure is force per unit area.',
+          // SCI-02 (9d932834): each unit carries its revision, for source citations.
+          contentRevisionId: 'rev-1',
+        },
       ]);
     });
 
@@ -3911,9 +3928,31 @@ describe('teaching package generation runner — Kafuo Layer B', () => {
         `UPDATE document_scenes SET data = jsonb_set(data, '{title}', '"عدّله المعلم"')
           WHERE id = 'scene-f1'`,
       );
-      await expect(refix(versionId)).rejects.toMatchObject({ code: 'NO_REGENERABLE_SLIDES' });
+      // A-34: the verdict is of an earlier revision, so the press asks ONE fresh review
+      // that only reviews -- never a regeneration over the edit.
+      const queued = await refix(versionId);
+      expect(queued).toMatchObject({ previousReviewId: done.id, sceneIds: [], replayed: false });
+      expect(queued.review).toMatchObject({
+        status: 'queued',
+        findings: [],
+        reviewedAt: null,
+        reviewedStageRev: null,
+      });
+      const { runPackageReview } = await import('@/lib/server/teaching-package/package-review');
+      const callReviewer = answering([S2_ON_F1]);
+      const finished = await runPackageReview(queued.review.id, { pool: txPool(), callReviewer });
+      // One whole-package call; its finding waits for the teacher's next press.
+      expect(callReviewer).toHaveBeenCalledTimes(1);
+      expect(finished).toMatchObject({ id: queued.review.id, status: 'needs_teacher' });
+      expect(finished!.findings.map((f) => f.teacherReason)).toEqual(['NOT_ATTEMPTED']);
+      // Its verdict is about the edited Stage, which nothing regenerated.
+      expect(finished!.reviewedStageRev).toEqual(expect.any(Number));
+      const title = await pool.query(
+        `SELECT data->>'title' AS title FROM document_scenes WHERE id = 'scene-f1'`,
+      );
+      expect(title.rows).toEqual([{ title: 'عدّله المعلم' }]);
       const rows = await pool.query(`SELECT id, status FROM teaching_package_reviews`);
-      expect(rows.rows).toEqual([{ id: done.id, status: 'needs_teacher' }]);
+      expect(rows.rows).toEqual([{ id: queued.review.id, status: 'needs_teacher' }]);
     });
 
     it('only teacher-only issues left: NO_REGENERABLE_SLIDES, and the review is left as it was', async () => {
@@ -3966,5 +4005,989 @@ describe('teaching package generation runner — Kafuo Layer B', () => {
       expect(refused.status).toBe(409);
       expect(await refused.json()).toMatchObject({ error: { code: 'PACKAGE_REVIEW_IN_PROGRESS' } });
     });
+  });
+
+  describe('g5.v12: the book-part rules in the run (critical items, 27 Nov 2026)', () => {
+    /** Two objectives: each its slides (slides and the engine's attempt quizzes), then its quiz. */
+    const BOOK_FLOW: TeachingFlowEntry[] = [
+      {
+        stage: 'lesson_opener',
+        instructions: 'Open.',
+        scenePolicy: { sceneTypes: ['slide'], cardinality: 'exactly_one' },
+      },
+      {
+        stage: 'outcome_visual_explanations',
+        instructions: 'Teach o1.',
+        scenePolicy: { sceneTypes: ['slide', 'quiz'], cardinality: 'one_or_more' },
+      },
+      {
+        stage: 'outcome_check_understanding',
+        instructions: 'Check o1.',
+        scenePolicy: { sceneTypes: ['quiz'], cardinality: 'exactly_one' },
+      },
+      {
+        stage: 'outcome_visual_explanations',
+        instructions: 'Teach o2.',
+        scenePolicy: { sceneTypes: ['slide', 'quiz'], cardinality: 'one_or_more' },
+      },
+      {
+        stage: 'outcome_check_understanding',
+        instructions: 'Check o2.',
+        scenePolicy: { sceneTypes: ['quiz'], cardinality: 'exactly_one' },
+      },
+    ];
+    const bookUnit = (
+      contentUnitId: string,
+      element: string | null,
+      partIndex: number,
+    ): KafuoBookStructure['units'][number] => ({
+      contentUnitId,
+      kind: element === null ? null : element === 'try_it' ? 'UNDERSTANDING_CHECK' : 'KEY_CONCEPT',
+      element,
+      required: element === 'key_concept' || element === 'try_it',
+      partIndex,
+    });
+    /** u3 and u6 are kind-less; u8 is an untyped practice unit the runner types as an exercise. */
+    const BOOK: KafuoBookStructure = {
+      templateVersionId: '4',
+      rules: [{ kind: 'GUIDED_PRACTICE', element: 'exercise', required: false }],
+      units: [
+        bookUnit('u1', 'key_concept', 1),
+        bookUnit('u2', 'try_it', 1),
+        bookUnit('u3', null, 1),
+        bookUnit('u4', 'key_concept', 2),
+        bookUnit('u5', 'try_it', 2),
+        bookUnit('u6', null, 2),
+        bookUnit('u8', null, 2),
+      ],
+    };
+    const UNITS = [
+      {
+        id: 'u1',
+        orderIndex: 1,
+        role: 'CONCEPT_EXPLANATION',
+        title: 'u1',
+        normalizedText: 'نص الوحدة الأولى',
+        blocks: [],
+      },
+      {
+        id: 'u2',
+        orderIndex: 2,
+        role: 'UNDERSTANDING_CHECK',
+        title: 'ماذا قرأت؟',
+        normalizedText: 'ماذا قرأت؟\n(١) السؤال الأول',
+        blocks: [],
+      },
+      {
+        id: 'u3',
+        orderIndex: 3,
+        role: 'CONCEPT_EXPLANATION',
+        title: 'u3',
+        normalizedText: 'نص الوحدة الثالثة',
+        blocks: [],
+      },
+      {
+        id: 'u4',
+        orderIndex: 4,
+        role: 'CONCEPT_EXPLANATION',
+        title: 'u4',
+        normalizedText: 'نص الوحدة الرابعة',
+        blocks: [],
+      },
+      {
+        id: 'u5',
+        orderIndex: 5,
+        role: 'UNDERSTANDING_CHECK',
+        title: 'ماذا قرأت؟',
+        normalizedText: 'ماذا قرأت؟\n(١) السؤال الثاني',
+        blocks: [],
+      },
+      {
+        id: 'u6',
+        orderIndex: 6,
+        role: 'CONCEPT_EXPLANATION',
+        title: 'u6',
+        normalizedText: 'نص الوحدة السادسة',
+        blocks: [],
+      },
+      {
+        id: 'u8',
+        orderIndex: 8,
+        role: 'PRACTICE_SET',
+        subtype: 'GUIDED_PRACTICE',
+        title: 'تأكد',
+        normalizedText: 'تأكد\n(١) سؤال',
+        blocks: [],
+      },
+    ];
+    const OBJECTIVES = [
+      { objectiveRef: 'o1', snapshot: { statement: 's1' }, contentUnitIds: ['u1', 'u2', 'u3'] },
+      {
+        objectiveRef: 'o2',
+        snapshot: { statement: 's2' },
+        contentUnitIds: ['u4', 'u5', 'u6', 'u8'],
+      },
+    ];
+
+    const at = (flowIndex: number) => ({ key: BOOK_FLOW[flowIndex]!.stage, flowIndex });
+    const slide = (
+      id: string,
+      flowIndex: number,
+      units: string[],
+      extra: Partial<SceneOutline> = {},
+    ) =>
+      ({
+        id,
+        type: 'slide',
+        title: id,
+        description: '',
+        keyPoints: [],
+        order: 0,
+        slideType: 'content',
+        contentRole: 'explanation',
+        teachingStage: at(flowIndex),
+        sourceContentUnitIds: units,
+        ...extra,
+      }) as SceneOutline;
+    const quiz = (id: string, flowIndex: number, units: string[]) =>
+      ({
+        id,
+        type: 'quiz',
+        title: id,
+        description: '',
+        keyPoints: [],
+        order: 0,
+        teachingStage: at(flowIndex),
+        sourceContentUnitIds: units,
+      }) as SceneOutline;
+
+    /** A plan with a gap the book repair can close: u6 (essential) has no slide, neither check a solution. */
+    const planWithGaps = () => [
+      slide('cover', 0, ['u1'], { slideType: 'cover' }),
+      slide('c1', 1, ['u1'], { contentKind: 'definition' }),
+      slide('c2', 1, ['u3']),
+      slide('try1', 1, ['u2'], { contentRole: 'check_understanding' }),
+      // (Every outline is grounded: the cover and each objective's quiz cite a unit too.)
+      quiz('q1', 2, ['u2']),
+      slide('c3', 3, ['u4'], { contentKind: 'definition' }),
+      slide('try2', 3, ['u5'], { contentRole: 'check_understanding' }),
+      quiz('q2', 4, ['u5']),
+    ];
+    /** A slide teaching units of two objective blocks, inside the first block: no deterministic fix repairs it. */
+    const withMixedSlide = () => [
+      ...planWithGaps().slice(0, 3),
+      slide('x', 1, ['u2', 'u4']),
+      ...planWithGaps().slice(3),
+    ];
+
+    interface Seen {
+      requirement?: string;
+      /** Whether the run was given the re-ask hook at all (g5.v12 with a parts map only). */
+      reaskHook?: boolean;
+      /** The violation codes the hook returned for the first answer. */
+      reask?: string[];
+      final?: SceneOutline[];
+      /** QZ-1/QZ-6: the execution's book-grounded questions option. */
+      bookGroundedQuestions?: unknown;
+      /** The source text the planner reads, its unit markers annotated. */
+      pdfText?: string;
+      /** F-W4: the run's keyed check-quiz option (`referencesOf`). */
+      checkQuizKeys?: { referencesOf: (outline: SceneOutline) => unknown } | undefined;
+      /** A4 (the written slide): the lesson's fact units the run was handed. */
+      writtenFactUnits?: readonly { unit: { contentUnitId: string }; facts: unknown[] }[];
+    }
+
+    /**
+     * The runner's hooks, driven in the real pipeline's order (`generateClassroom` is the
+     * mock): the re-ask is decided on the first answer before anything else; then the
+     * rule fixes with the placement, the book repair (its planner doubles for the model
+     * and answers the role its instruction names), the pause check, the final planning
+     * step, the cleanup.
+     */
+    function mockBookRun(
+      plans: {
+        first: () => SceneOutline[];
+        second?: () => SceneOutline[];
+        /** A-32: the check quiz the pipeline drops (no Scene; its plan entry marked). */
+        dropCheckQuiz?: string;
+        /** The key points of a planned slide, read from what the planner was asked; `undefined`: the double's own. */
+        keyPointsFor?: (user: string) => string[] | undefined;
+        /** F-W4: the check quiz the pipeline left with a unit no question tests (its record on the plan entry). */
+        untestedQuiz?: { outlineId: string; unitIds: string[] };
+        /** A4: a teaching slide whose canvas still leaves facts out after its one regeneration. */
+        droppedFacts?: { outlineId: string; gaps: Array<{ unitId: string; fact: string }> };
+      },
+      seen: Seen,
+    ) {
+      mocks.generateClassroom.mockImplementation(async (execution, options) => {
+        const correction = options.correction!;
+        seen.requirement = execution.requirement;
+        seen.pdfText = execution.pdfContent?.text;
+        seen.writtenFactUnits = (
+          execution as { writtenFactUnits?: Seen['writtenFactUnits'] }
+        ).writtenFactUnits;
+        seen.checkQuizKeys = (execution as { checkQuizKeys?: Seen['checkQuizKeys'] }).checkQuizKeys;
+        seen.bookGroundedQuestions = (
+          execution as { bookGroundedQuestions?: unknown }
+        ).bookGroundedQuestions;
+        // A slide plan the planner accepts: a content slide with a title, a description
+        // and 3–6 key points, the asked role, and the kind an explanation needs.
+        const aiCall = async (_system: string, user: string) => {
+          const role = /contentRole (\w+)/.exec(user)?.[1] ?? 'explanation';
+          return JSON.stringify({
+            slideType: 'content',
+            title: 'شريحة من الكتاب',
+            description: 'شرح من الكتاب',
+            keyPoints: plans.keyPointsFor?.(user) ?? [
+              'النقطة الأولى',
+              'النقطة الثانية',
+              'النقطة الثالثة',
+            ],
+            contentRole: role,
+            ...(role === 'explanation' ? { contentKind: 'concept' } : {}),
+          });
+        };
+        const run = async (planned: SceneOutline[]) => {
+          let outlines = planned;
+          let blocking = (await correction.collectOutlineIssues?.(outlines)) ?? [];
+          const fixed = blocking.length
+            ? await correction.autoFixOutlines?.(outlines, blocking)
+            : null;
+          if (fixed) {
+            outlines = fixed.outlines;
+            blocking = fixed.blocking;
+          }
+          if (blocking.length && correction.repairOutlines) {
+            const repaired = await correction.repairOutlines(outlines, blocking, aiCall);
+            if (repaired) {
+              outlines = repaired.outlines;
+              blocking = repaired.blocking;
+            }
+          }
+          return { outlines, blocking };
+        };
+        const first = plans.first();
+        seen.reaskHook = typeof correction.reaskPlan === 'function';
+        const violations: OutlineDiagnostic[] = (await correction.reaskPlan?.(first)) ?? [];
+        seen.reask = violations.map((issue) => issue.code);
+        const { outlines, blocking } = violations.length
+          ? await run(plans.second!())
+          : await run(first);
+        if (blocking.length > 0) {
+          const { GenerationCorrectionRequiredError } =
+            await import('@/lib/server/teaching-package/outline-correction');
+          throw new GenerationCorrectionRequiredError({
+            phase: 'outline',
+            outlines,
+            courseTitle: null,
+            languageDirective: '',
+            diagnostics: blocking,
+            repairs: [],
+          });
+        }
+        const refined: SceneOutline[] | null = await correction.refineOutlines?.(outlines, aiCall);
+        const finalized: SceneOutline[] =
+          correction.finalizeOutlines?.(refined ?? outlines) ?? refined ?? outlines;
+        // A-32: the dropped check quiz keeps its plan entry, marked, with no Scene.
+        const final: SceneOutline[] = finalized.map((outline) => {
+          if (outline.id === plans.dropCheckQuiz) {
+            return {
+              ...outline,
+              checkQuizDropped: {
+                reason: 'unverified_answer_key' as const,
+                sceneId: `dropped-${outline.id}`,
+              },
+            };
+          }
+          // F-W4: a quiz kept on the Stage, with the units its questions test no fact of.
+          if (plans.untestedQuiz?.outlineId === outline.id) {
+            return { ...outline, checkQuizUntested: plans.untestedQuiz.unitIds };
+          }
+          // A4: a teaching slide whose canvas still leaves facts out after its regeneration.
+          if (plans.droppedFacts?.outlineId === outline.id) {
+            return { ...outline, writtenFactsDropped: plans.droppedFacts.gaps };
+          }
+          return outline;
+        });
+        seen.final = final;
+        mocks.sceneGenerationReached();
+        const reserved = await options.persistence.reserve((id: string) => ({
+          id,
+          name: 'Generated',
+          createdAt: 1,
+          updatedAt: 1,
+        }));
+        const scenes = final.flatMap((outline, index) => {
+          if (outline.checkQuizDropped) return [];
+          const base = makeSlideScene(
+            `scene-b-${index}`,
+            reserved.id,
+            index + 1,
+            outline.title ?? '',
+          );
+          const scene =
+            outline.type === 'quiz'
+              ? { ...base, type: 'quiz', content: { type: 'quiz', questions: [] } }
+              : base;
+          return [
+            {
+              ...scene,
+              outlineId: outline.id,
+              teachingStage: outline.teachingStage,
+              sourceContentUnitIds: outline.sourceContentUnitIds ?? [],
+            } as unknown as AppScene,
+          ];
+        });
+        await options.persistence.persist(
+          {
+            id: reserved.id,
+            stage: reserved.stage,
+            scenes: scenes as never,
+            outlines: final as never,
+          },
+          options.baseUrl,
+        );
+        return {
+          id: reserved.id,
+          url: '',
+          stage: reserved.stage,
+          scenes: scenes as never,
+          outlines: final as never,
+          scenesCount: scenes.length,
+          createdAt: new Date().toISOString(),
+        };
+      });
+    }
+
+    function bookContext(version: string) {
+      return {
+        ...normalizedKafuoContext(),
+        teachingFlow: BOOK_FLOW,
+        teachingModel: { key: 'g5', version },
+        learningObjectives: OBJECTIVES,
+        bookStructure: BOOK,
+      };
+    }
+
+    /** `marked` (review M4): the attempt already had its fact repair round. */
+    async function startBook(
+      context: ReturnType<typeof bookContext>,
+      pages: unknown[] = [],
+      units: typeof UNITS = UNITS,
+      marked = false,
+    ) {
+      mocks.acquireNormalizedContentResource.mockResolvedValue({
+        text: units
+          .map((unit) => `[[CONTENT_UNIT id=${unit.id}]] ${unit.normalizedText}`)
+          .join('\n'),
+        images: [],
+        normalizedImages: [],
+        visionImages: [],
+        visionMapping: {},
+        measuredBytes: 100,
+        measuredSha256: 'b'.repeat(64),
+        manifest: { contentRevisionId: 'rev-1', contentUnits: units },
+        blockCount: 1,
+        pages,
+      });
+      const { startGenerationAttempt } = await import('@/lib/server/teaching-package/generation');
+      const runner = await freshModules();
+      const started = await startGenerationAttempt(txPool(), {
+        tenantId: context.aggregate.tenantId,
+        learningItem: context.aggregate.learningItem,
+        teachingModel: context.teachingModel,
+        generation: { requirement: 'req', teachingFlow: context.teachingFlow },
+        actorRef: 'actor-1',
+        requestId: `kafuo-run-${randomUUID()}`,
+        requestDigest: 'a'.repeat(64),
+        teachingFlow: context.teachingFlow,
+        bookStructure: context.bookStructure,
+        contentResource: { id: 'cs-1', mimeType: 'application/pdf' },
+      });
+      if (marked) {
+        await (
+          qp() as unknown as { query: (sql: string, params?: unknown[]) => Promise<unknown> }
+        ).query(
+          `UPDATE teaching_package_generation_attempts
+              SET input_snapshot = input_snapshot || '{"factRepairDone": true}'::jsonb
+            WHERE id = $1`,
+          [started.attempt.id],
+        );
+      }
+      await runner.runGenerationAttempt(started.attempt.id, started.execution, context);
+      return started.attempt.id;
+    }
+
+    /** The attempt's raw snapshot: the runner's own keys, before any reader shapes them. */
+    async function snapshotOf(attemptId: string): Promise<Record<string, unknown>> {
+      const result = await pool.query<{ input_snapshot: Record<string, unknown> }>(
+        `SELECT input_snapshot FROM teaching_package_generation_attempts WHERE id = $1`,
+        [attemptId],
+      );
+      return result.rows[0]!.input_snapshot;
+    }
+
+    it('EN-3: the planner gets the parts list from the TYPED book, with the rules it is held to', async () => {
+      const seen: Seen = {};
+      mockBookRun({ first: planWithGaps }, seen);
+      const attemptId = await startBook(bookContext('g5.v12'));
+      const requirement = seen.requirement!;
+      // Kind-less units are listed in their book place… (u2 and u5 print two paragraphs: the
+      // planner is told how many, one teaching slide per paragraph group)
+      // Review L8: only a concept unit's paragraphs are counted. The only multi-line units
+      // here are the checks u2 and u5, whose question lines are no paragraphs a slide is
+      // planned for, so no part prints a count.
+      expect(requirement).toContain('units u1, u2, u3');
+      expect(requirement).toContain('units u4, u5, u6');
+      expect(requirement).not.toContain('paragraphs)');
+      // …the untyped practice unit the runner typed as an exercise is not.
+      expect(requirement).not.toMatch(/units [^\n]*\bu8\b/);
+      // …and the rule itself, word for word (its lines read as one sentence).
+      expect(
+        requirement
+          .slice(requirement.indexOf('- A listed unit with several paragraphs'))
+          .replace(/\n {2}/g, ' '),
+      ).toMatch(
+        /^- A listed unit with several paragraphs, or with headed sub-sections, gets one teaching slide per paragraph group, in book order\. Each slide's keyPoints name that group's printed facts: numbers with their units, names, methods, lists and definitions\./u,
+      );
+      // The count is on the unit's own marker too, never on a one-paragraph unit's.
+      // Review L8: a check unit's question lines are no paragraphs: its marker names none.
+      expect(seen.pdfText).toMatch(/\[\[CONTENT_UNIT id=u2 [^\]]* part=1\]\]/u);
+      expect(seen.pdfText).toMatch(/\[\[CONTENT_UNIT id=u1 [^\]]* part=1\]\]/u);
+      expect(requirement).toContain('ONE CHECK PER SLIDE');
+      expect(requirement).toContain('never checks of two parts');
+      expect(requirement).toContain('NO TITLE-ONLY SLIDE');
+      // The list comes right after the request's own requirement and before the engine's
+      // grounding note, where the request parser appended it before.
+      expect(requirement.startsWith('req\nLESSON PARTS IN BOOK ORDER')).toBe(true);
+      expect(requirement.indexOf('LESSON PARTS IN BOOK ORDER')).toBeLessThan(
+        requirement.indexOf('For every outline, return a non-empty'),
+      );
+      expect((await readAttemptByIdFor(attemptId)).status).toBe('succeeded');
+    });
+
+    it('EN-2 / EN-7: the plan is placed inside the repair stage, and a gap the repair taught is no gap at Submit', async () => {
+      const seen: Seen = {};
+      mockBookRun({ first: planWithGaps }, seen);
+      const attemptId = await startBook(bookContext('g5.v12'));
+      expect((await readAttemptByIdFor(attemptId)).status).toBe('succeeded');
+      const snapshot = await snapshotOf(attemptId);
+      // u6 was a gap on the first plan; the repair gave it a slide, so Submit's authority lists none.
+      expect(snapshot.sectionCoverage).toEqual({
+        essentialContentUnitIds: ['u1', 'u3', 'u4', 'u6'],
+        gapContentUnitIds: [],
+      });
+      expect(snapshot.bookPartPlacement).toMatchObject({
+        placed: true,
+        restaged: expect.any(Number),
+      });
+      // Nothing asked the planner again, and nothing is left to warn about but the missing summary.
+      expect(snapshot.plannerReask).toEqual({ asked: false, violations: [] });
+      expect(
+        (snapshot.planWarnings as Array<{ code: string }>).map((warning) => warning.code),
+      ).toEqual(['NO_CLOSING_SUMMARY']);
+      // Every listed unit is taught, so nothing is recorded as untaught (EN-8).
+      expect(snapshot).not.toHaveProperty('untaughtListedUnits');
+      // The final plan follows the book: u1, the check u2 and its solution, u3, then the
+      // quiz; u4, the check u5 and its solution, u6, then the quiz.
+      const position = (id: string) => seen.final!.findIndex((outline) => outline.id === id);
+      const firstInsertedAfter = (anchor: string, unitId: string) =>
+        seen.final!.findIndex(
+          (outline, index) =>
+            index > position(anchor) &&
+            (outline.sourceContentUnitIds ?? []).includes(unitId) &&
+            outline.id !== anchor,
+        );
+      const solU2 = firstInsertedAfter('try1', 'u2');
+      const solU5 = firstInsertedAfter('try2', 'u5');
+      const u6 = seen.final!.find((outline) =>
+        (outline.sourceContentUnitIds ?? []).includes('u6'),
+      )!;
+      expect(position('cover')).toBeLessThan(position('c1'));
+      expect(position('c1')).toBeLessThan(position('try1'));
+      expect(solU2).toBeGreaterThan(position('try1'));
+      expect(solU2).toBeLessThan(position('c2'));
+      expect(position('c2')).toBeLessThan(position('q1'));
+      expect(position('q1')).toBeLessThan(position('c3'));
+      expect(position('c3')).toBeLessThan(position('try2'));
+      expect(solU5).toBeGreaterThan(position('try2'));
+      expect(solU5).toBeLessThan(position(u6.id));
+      expect(position(u6.id)).toBeLessThan(position('q2'));
+      // Nothing was moved after the plan was placed: the two blocks are the planner's own.
+      expect(seen.final!.find((outline) => outline.id === 'c3')!.teachingStage!.flowIndex).toBe(3);
+      // Still one full generation run: the re-ask is the planner's, inside the same run.
+      expect((await readAttemptByIdFor(attemptId)).generationRuns).toBe(1);
+    });
+
+    it('EN-4: a violation no deterministic fix repairs asks the planner once more, and it is recorded', async () => {
+      const seen: Seen = {};
+      mockBookRun({ first: withMixedSlide, second: planWithGaps }, seen);
+      const attemptId = await startBook(bookContext('g5.v12'));
+      expect((await readAttemptByIdFor(attemptId)).status).toBe('succeeded');
+      expect(seen.reaskHook).toBe(true);
+      expect(seen.reask).toEqual(['SLIDE_OUT_OF_BOOK_ORDER']);
+      const snapshot = await snapshotOf(attemptId);
+      expect(snapshot.plannerReask).toEqual({
+        asked: true,
+        violations: ['SLIDE_OUT_OF_BOOK_ORDER'],
+      });
+      // The second plan is the one the package was built from.
+      expect(seen.final!.some((outline) => outline.id === 'x')).toBe(false);
+      expect(snapshot.sectionCoverage).toMatchObject({ gapContentUnitIds: [] });
+    });
+
+    it('QZ-1/QZ-6 (wave 3): a g5.v12 run writes its quizzes and try-its from the book; g5.v11 does not', async () => {
+      const v12: Seen = {};
+      mockBookRun({ first: planWithGaps }, v12);
+      const v12Attempt = await startBook(bookContext('g5.v12'));
+      // The book's check units: the only text a try-it slide is given.
+      expect(v12.bookGroundedQuestions).toEqual({ checkUnitIds: ['u2', 'u5'] });
+      // QZ-4: the number check's record is on the attempt (none here), never a gate.
+      expect((await snapshotOf(v12Attempt)).slideNumberFindings).toEqual([]);
+      const v11: Seen = {};
+      mockBookRun({ first: planWithGaps }, v11);
+      const v11Attempt = await startBook(bookContext('g5.v11'));
+      expect(v11.bookGroundedQuestions).toBeUndefined();
+      expect(await snapshotOf(v11Attempt)).not.toHaveProperty('slideNumberFindings');
+    });
+
+    // Slot-4 page images (runner-pages, integration review LOW-3): a g5.v12 run keeps the
+    // export's whole pages and stores them in its Stage for the reviewer; every other model
+    // keeps none and stores nothing; a failed write never fails the run.
+    it('page images: g5.v12 keeps and stores the book pages; g5.v11 neither; a failed write never fails the run', async () => {
+      const PAGES = [{ pageNumber: 4, sha256: 'c'.repeat(64), mimeType: 'image/png' }];
+      const producedStageOf = async (attemptId: string) =>
+        (
+          await pool.query<{ produced_stage_id: string | null }>(
+            `SELECT produced_stage_id FROM teaching_package_generation_attempts WHERE id = $1`,
+            [attemptId],
+          )
+        ).rows[0]?.produced_stage_id;
+
+      mockBookRun({ first: planWithGaps }, {});
+      const v12 = await startBook(bookContext('g5.v12'), PAGES);
+      expect((await readAttemptByIdFor(v12)).status).toBe('succeeded');
+      expect(mocks.acquireNormalizedContentResource.mock.calls.at(-1)![2]).toEqual({
+        keepPages: true,
+      });
+      expect(mocks.materializeSourcePages).toHaveBeenCalledTimes(1);
+      const [pages, stageId] = mocks.materializeSourcePages.mock.calls[0]!;
+      expect(pages).toEqual(PAGES);
+      // Into the Stage the run reserved, which is the Stage it produced.
+      expect(stageId).toBe(await producedStageOf(v12));
+
+      mocks.materializeSourcePages.mockClear();
+      mocks.generateClassroom.mockReset();
+      mockBookRun({ first: planWithGaps }, {});
+      const v11 = await startBook(bookContext('g5.v11'), PAGES);
+      expect(mocks.acquireNormalizedContentResource.mock.calls.at(-1)![2]).toEqual({
+        keepPages: false,
+      });
+      expect(mocks.materializeSourcePages).not.toHaveBeenCalled();
+      expect(v11).toEqual(expect.any(String));
+
+      mocks.generateClassroom.mockReset();
+      mocks.materializeSourcePages.mockRejectedValue(new Error('disk full'));
+      mockBookRun({ first: planWithGaps }, {});
+      const failedWrite = await startBook(bookContext('g5.v12'), PAGES);
+      expect(mocks.materializeSourcePages).toHaveBeenCalledTimes(1);
+      expect((await readAttemptByIdFor(failedWrite)).status).toBe('succeeded');
+    });
+
+    it('A-32: a dropped check quiz passes the exact-flow gate, is recorded, and its check’s try-it stays', async () => {
+      const seen: Seen = {};
+      mockBookRun({ first: planWithGaps, dropCheckQuiz: 'q1' }, seen);
+      const attemptId = await startBook(bookContext('g5.v12'));
+      expect((await readAttemptByIdFor(attemptId)).status).toBe('succeeded');
+      expect((await snapshotOf(attemptId)).droppedCheckQuizzes).toEqual([
+        { sceneId: 'dropped-q1', outlineId: 'q1', flowIndex: 2, reason: 'unverified_answer_key' },
+      ]);
+      expect(seen.final!.some((outline) => outline.id === 'try1')).toBe(true);
+      // The same Stage without the marker fails the exact-flow gate, as before.
+      const unmarked: Seen = {};
+      mocks.generateClassroom.mockReset();
+      mockBookRun({ first: () => planWithGaps().filter((o) => o.id !== 'q1') }, unmarked);
+      const refused = await startBook(bookContext('g5.v12'));
+      expect((await readAttemptByIdFor(refused)).status).not.toBe('succeeded');
+    });
+
+    it('QZ-3 (wave 3): the run asks a title-only try-it’s attempt from the book lines on g5.v12, from the title on g5.v11', async () => {
+      // try1 and try2 carry no key point of their own (only their title).
+      const attemptOf = (final: SceneOutline[], slideId: string) =>
+        final.find((outline) => outline.id === `${slideId}-attempt`);
+      const v12: Seen = {};
+      mockBookRun({ first: planWithGaps }, v12);
+      await startBook(bookContext('g5.v12'));
+      expect(attemptOf(v12.final!, 'try1')?.keyPoints).toEqual(['(١) السؤال الأول']);
+      expect(attemptOf(v12.final!, 'try2')?.keyPoints).toEqual(['(١) السؤال الثاني']);
+      for (const outline of v12.final!.filter((entry) => entry.id.endsWith('-attempt'))) {
+        expect(outline.keyPoints).not.toContain(outline.id.replace(/-attempt$/, ''));
+      }
+      // g5.v11 is unchanged: the attempt keeps the slide's own key points (none here), so
+      // the model asks from the title, exactly as before (the defect v12 fixes).
+      const v11: Seen = {};
+      mockBookRun({ first: planWithGaps }, v11);
+      await startBook(bookContext('g5.v11'));
+      expect(attemptOf(v11.final!, 'try1')).toBeDefined();
+      expect(attemptOf(v11.final!, 'try1')?.keyPoints).toEqual([]);
+    });
+
+    it('fact coverage (28 Nov 2026): g5.v12 checks the plan for the unit’s printed facts, repairs once and records the rest; g5.v11 does neither', async () => {
+      // u1 prints lesson 309's unit 5693 as the book prints it: how ozone forms, how it is
+      // measured, the scientist Dobson, the unit DU. c1 cites it and names none of that.
+      const lesson309 = JSON.parse(
+        readFileSync(
+          path.join(__dirname, '..', 'fixtures', 'fact-coverage', 'lesson-309-book.json'),
+          'utf8',
+        ),
+      ) as { texts: Record<string, string> };
+      const units = UNITS.map((unit) =>
+        unit.id === 'u1' ? { ...unit, normalizedText: lesson309.texts['5693']! } : unit,
+      );
+      // A planner that teaches what it was asked to for a paragraph's facts (every other
+      // slide it plans as the double always does).
+      const namedFacts = (user: string): string[] | undefined =>
+        user.includes('Its key points must name these printed facts')
+          ? [...user.matchAll(/«([^»]+)»/gu)].map((match) => match[1]!)
+          : undefined;
+      const v12: Seen = {};
+      mockBookRun({ first: planWithGaps, keyPointsFor: namedFacts }, v12);
+      const attemptId = await startBook(bookContext('g5.v12'), [], units);
+      expect((await readAttemptByIdFor(attemptId)).status).toBe('succeeded');
+      const snapshot = await snapshotOf(attemptId);
+      // Seven paragraph groups, none with a slide: the insert planner gave each one its slide.
+      expect(snapshot.factCoverage).toMatchObject({ checked: 16, inserted: 7, amended: 0 });
+      expect((snapshot.factCoverage as { missing: unknown[] }).missing).toEqual([]);
+      const inserted = v12.final!.filter((outline) =>
+        outline.id.startsWith('c1-book-missing_fact_group'),
+      );
+      expect(inserted).toHaveLength(7);
+      // After the repair the facts are in the key points of the slides that cite the unit.
+      const printed = inserted.map((outline) => (outline.keyPoints ?? []).join(' ')).join('\n');
+      for (const fact of ['دوبسون', '300 دوبسون', 'بالونات', 'أقمار اصطناعية', 'مطياف بريور']) {
+        expect(printed).toContain(fact);
+      }
+      expect(inserted.every((outline) => outline.sourceContentUnitIds?.join() === 'u1')).toBe(true);
+      // g5.v11 is unchanged: no check, no repair, no record.
+      const v11: Seen = {};
+      mockBookRun({ first: planWithGaps }, v11);
+      const v11Attempt = await startBook(bookContext('g5.v11'), [], units);
+      expect((await snapshotOf(v11Attempt)).factCoverage).toBeUndefined();
+      expect(v11.final!.some((outline) => outline.id.includes('missing_fact_group'))).toBe(false);
+    });
+
+    it('fact coverage: a miss the repair cannot close is a record, never a gate', async () => {
+      const lesson309 = JSON.parse(
+        readFileSync(
+          path.join(__dirname, '..', 'fixtures', 'fact-coverage', 'lesson-309-book.json'),
+          'utf8',
+        ),
+      ) as { texts: Record<string, string> };
+      const units = UNITS.map((unit) =>
+        unit.id === 'u1' ? { ...unit, normalizedText: lesson309.texts['5693']! } : unit,
+      );
+      // A planner that answers the asked role and no fact (the double's own points).
+      const seen: Seen = {};
+      mockBookRun({ first: planWithGaps }, seen);
+      const attemptId = await startBook(bookContext('g5.v12'), [], units);
+      // The run succeeds: a lexical miss alone never blocks.
+      expect((await readAttemptByIdFor(attemptId)).status).toBe('succeeded');
+      const record = (await snapshotOf(attemptId)).factCoverage as {
+        checked: number;
+        taught: number;
+        missing: Array<{ unitId: string; groupIndex: number; kind: string; fact: string }>;
+        inserted: number;
+      };
+      expect(record.checked).toBe(16);
+      expect(record.inserted).toBe(7);
+      expect(record.missing.length).toBeGreaterThan(0);
+      expect(record.missing[0]).toMatchObject({ unitId: 'u1' });
+      expect(record.missing.map((entry) => entry.fact)).toEqual(
+        expect.arrayContaining(['دوبسون', 'مطياف بريور']),
+      );
+      // Nothing else of the plan changed shape: the slides the plan started with are all there.
+      expect(
+        seen.final!.filter((outline) => !outline.id.includes('missing_fact_group')).length,
+      ).toBeGreaterThan(0);
+    });
+
+    /** Lesson 309's unit 5693 on u1, as the fact tests read it. */
+    const unitsWith5693 = () => {
+      const lesson309 = JSON.parse(
+        readFileSync(
+          path.join(__dirname, '..', 'fixtures', 'fact-coverage', 'lesson-309-book.json'),
+          'utf8',
+        ),
+      ) as { texts: Record<string, string> };
+      return UNITS.map((unit) =>
+        unit.id === 'u1' ? { ...unit, normalizedText: lesson309.texts['5693']! } : unit,
+      );
+    };
+    /** A planner that teaches what it was asked to for a paragraph's facts. */
+    const namedFacts = (user: string): string[] | undefined =>
+      user.includes('Its key points must name these printed facts')
+        ? [...user.matchAll(/«([^»]+)»/gu)].map((match) => match[1]!)
+        : undefined;
+
+    it('review M4: the fact repair round runs once an attempt; an attempt already repaired is never repaired again, and what is missing is recorded', async () => {
+      // An attempt whose round ran: its plan is a person's edit now.
+      const marked: Seen = {};
+      mockBookRun({ first: planWithGaps, keyPointsFor: namedFacts }, marked);
+      const attemptId = await startBook(bookContext('g5.v12'), [], unitsWith5693(), true);
+      expect((await readAttemptByIdFor(attemptId)).status).toBe('succeeded');
+      const snapshot = await snapshotOf(attemptId);
+      expect(snapshot.factRepairDone).toBe(true);
+      expect(snapshot.factCoverage).toMatchObject({ checked: 16, amended: 0, inserted: 0 });
+      expect((snapshot.factCoverage as { missing: unknown[] }).missing.length).toBeGreaterThan(0);
+      // No sentence added, no slide inserted: the plan is the person's.
+      expect(marked.final!.some((outline) => outline.id.includes('missing_fact_group'))).toBe(
+        false,
+      );
+      expect(marked.final!.find((outline) => outline.id === 'c1')!.keyPoints).toEqual([]);
+      // A fresh attempt: the round runs, and the attempt is marked.
+      const fresh: Seen = {};
+      mockBookRun({ first: planWithGaps, keyPointsFor: namedFacts }, fresh);
+      const freshAttempt = await startBook(bookContext('g5.v12'), [], unitsWith5693());
+      expect((await snapshotOf(freshAttempt)).factRepairDone).toBe(true);
+      expect((await snapshotOf(freshAttempt)).factCoverage).toMatchObject({ inserted: 7 });
+    });
+
+    it('review L8: only a concept unit’s paragraphs are counted for the planner', async () => {
+      const base = unitsWith5693();
+      // u2 is the check (try-it) unit: three question lines are no three paragraphs a
+      // slide is planned for.
+      const units = base.map((unit) =>
+        unit.id === 'u2'
+          ? {
+              ...unit,
+              normalizedText: '(١) السؤال الأول\n(٢) السؤال الثاني\n(٣) السؤال الثالث',
+            }
+          : unit,
+      );
+      const seen: Seen = {};
+      mockBookRun({ first: planWithGaps, keyPointsFor: namedFacts }, seen);
+      await startBook(bookContext('g5.v12'), [], units);
+      const pdf = seen.pdfText ?? '';
+      // The concept unit's marker names its seven paragraph groups; the check's names none.
+      expect(pdf).toMatch(/id=u1[^\n]*paragraphs=7/);
+      expect(pdf).not.toMatch(/id=u2[^\n]*paragraphs=/);
+    });
+
+    it('A4 (the written slide): g5.v12 hands the run the lesson’s fact units; g5.v11 none', async () => {
+      const units = unitsWith5693();
+      const v12: Seen = {};
+      mockBookRun({ first: planWithGaps }, v12);
+      await startBook(bookContext('g5.v12'), [], units);
+      // Every fact unit of the book, the kind-less 5693 on u1 among them, with its facts.
+      expect(v12.writtenFactUnits?.map((unit) => String(unit.unit.contentUnitId))).toContain('u1');
+      expect(
+        v12.writtenFactUnits?.find((unit) => String(unit.unit.contentUnitId) === 'u1')!.facts,
+      ).toHaveLength(16);
+      // g5.v11 is unchanged: no units, so no slide is checked.
+      const v11: Seen = {};
+      mockBookRun({ first: planWithGaps }, v11);
+      await startBook(bookContext('g5.v11'), [], units);
+      expect(v11.writtenFactUnits).toBeUndefined();
+    });
+
+    it('A4 (the written slide): facts a written slide still leaves out are recorded on the attempt, never a gate', async () => {
+      const units = unitsWith5693();
+      const dropped: Seen = {};
+      mockBookRun(
+        {
+          first: planWithGaps,
+          keyPointsFor: namedFacts,
+          droppedFacts: { outlineId: 'c1', gaps: [{ unitId: 'u1', fact: '300 دوبسون (DU)' }] },
+        },
+        dropped,
+      );
+      const attemptId = await startBook(bookContext('g5.v12'), [], units);
+      // The run succeeds: a fact still missing after its one regeneration is a record.
+      expect((await readAttemptByIdFor(attemptId)).status).toBe('succeeded');
+      expect((await snapshotOf(attemptId)).writtenFactGaps).toEqual([
+        { outlineId: 'c1', unitId: 'u1', fact: '300 دوبسون (DU)' },
+      ]);
+      // Nothing left out: no record at all.
+      const clean: Seen = {};
+      mockBookRun({ first: planWithGaps, keyPointsFor: namedFacts }, clean);
+      const cleanAttempt = await startBook(bookContext('g5.v12'), [], units);
+      expect((await readAttemptByIdFor(cleanAttempt)).status).toBe('succeeded');
+      expect((await snapshotOf(cleanAttempt)).writtenFactGaps).toBeUndefined();
+    });
+
+    it('F-W4 (fact coverage): g5.v12 gives a check quiz its lesson part’s printed facts as references; g5.v11 keys no quiz', async () => {
+      const lesson309 = JSON.parse(
+        readFileSync(
+          path.join(__dirname, '..', 'fixtures', 'fact-coverage', 'lesson-309-book.json'),
+          'utf8',
+        ),
+      ) as { texts: Record<string, string> };
+      const units = UNITS.map((unit) =>
+        unit.id === 'u1' ? { ...unit, normalizedText: lesson309.texts['5693']! } : unit,
+      );
+      const seen: Seen = {};
+      mockBookRun({ first: planWithGaps }, seen);
+      await startBook(bookContext('g5.v12'), [], units);
+      const referencesOf = seen.checkQuizKeys!.referencesOf as (outline: SceneOutline) => unknown;
+      const [q1, q2] = ['q1', 'q2'].map(
+        (id) => planWithGaps().find((outline) => outline.id === id)!,
+      );
+      // q1 cites its block's check unit u2; its lesson part prints Dobson and the DU in u1,
+      // and no keyed item tests u1: two printed facts are references the quiz must test.
+      expect(
+        (referencesOf(q1) as Array<{ tag: string; fact?: { unitId: string; text: string } }>).map(
+          (reference) => [reference.tag, reference.fact?.unitId, reference.fact?.text],
+        ),
+      ).toEqual([
+        ['FACT_1', 'u1', '300 دوبسون (DU)'],
+        ['FACT_2', 'u1', 'دوبسون'],
+      ]);
+      // A lesson part the book prints no fact in: no reference there.
+      expect(referencesOf(q2)).toEqual([]);
+      // Only a quiz is keyed: a slide never.
+      expect(referencesOf(planWithGaps().find((outline) => outline.id === 'c1')!)).toBeNull();
+      // g5.v11 is unchanged: no keyed check quiz at all.
+      const v11: Seen = {};
+      mockBookRun({ first: planWithGaps }, v11);
+      await startBook(bookContext('g5.v11'), [], units);
+      expect(v11.checkQuizKeys).toBeUndefined();
+    });
+
+    it('F-W4 (fact coverage): a check quiz left with a unit no question tests is recorded on the attempt, never a gate', async () => {
+      const lesson309 = JSON.parse(
+        readFileSync(
+          path.join(__dirname, '..', 'fixtures', 'fact-coverage', 'lesson-309-book.json'),
+          'utf8',
+        ),
+      ) as { texts: Record<string, string> };
+      const units = UNITS.map((unit) =>
+        unit.id === 'u1' ? { ...unit, normalizedText: lesson309.texts['5693']! } : unit,
+      );
+      // A planner that teaches what it was asked to for a paragraph's facts.
+      const namedFacts = (user: string): string[] | undefined =>
+        user.includes('Its key points must name these printed facts')
+          ? [...user.matchAll(/«([^»]+)»/gu)].map((match) => match[1]!)
+          : undefined;
+      const seen: Seen = {};
+      mockBookRun(
+        {
+          first: planWithGaps,
+          keyPointsFor: namedFacts,
+          untestedQuiz: { outlineId: 'q1', unitIds: ['u1'] },
+        },
+        seen,
+      );
+      const attemptId = await startBook(bookContext('g5.v12'), [], units);
+      // The run succeeds: an untested unit alone never blocks.
+      expect((await readAttemptByIdFor(attemptId)).status).toBe('succeeded');
+      // The record names the quiz's plan entry and the unit, never book text.
+      expect((await snapshotOf(attemptId)).quizUnitsNotTested).toEqual([
+        { outlineId: 'q1', unitIds: ['u1'] },
+      ]);
+      // Every unit tested: no record at all.
+      const clean: Seen = {};
+      mockBookRun({ first: planWithGaps, keyPointsFor: namedFacts }, clean);
+      const cleanAttempt = await startBook(bookContext('g5.v12'), [], units);
+      expect((await readAttemptByIdFor(cleanAttempt)).status).toBe('succeeded');
+      expect((await snapshotOf(cleanAttempt)).quizUnitsNotTested).toBeUndefined();
+    });
+
+    it('M4 (wave 1 review): a book map whose parts cannot be laid on the blocks fails closed before any model call', async () => {
+      const seen: Seen = {};
+      mockBookRun({ first: planWithGaps }, seen);
+      const refused = {
+        ...bookContext('g5.v12'),
+        // o2 lost its unit list: no part of it can be placed or order-gated.
+        learningObjectives: [OBJECTIVES[0]!, { objectiveRef: 'o2', snapshot: { statement: 's2' } }],
+      };
+      const attemptId = await startBook(refused as ReturnType<typeof bookContext>);
+      const after = await readAttemptByIdFor(attemptId);
+      expect(after.status).toBe('failed');
+      expect(after.errorCode).toBe('TEACHING_MODEL_FLOW_MISMATCH');
+      expect(mocks.generateClassroom).not.toHaveBeenCalled();
+
+      // g5.v11: the same request runs as before (no parts there at all).
+      mocks.generateClassroom.mockClear();
+      mockBookRun({ first: planWithGaps }, seen);
+      const v11 = await startBook({
+        ...refused,
+        teachingModel: { key: 'g5', version: 'g5.v11' },
+      } as ReturnType<typeof bookContext>);
+      expect((await readAttemptByIdFor(v11)).status).toBe('succeeded');
+    });
+
+    it('M2 (wave 1 review): a try-it merging the checks of two blocks is split by the repair, never re-asked', async () => {
+      // Lesson 227 slide 17: one try-it sets 6767 (part 2) and 6772 (part 3). Here u2
+      // (block 1) and u5 (block 2), inside block 1: an order break only the merge made.
+      const withMergedTry = () => [
+        slide('cover', 0, ['u1'], { slideType: 'cover' }),
+        slide('c1', 1, ['u1'], { contentKind: 'definition' }),
+        slide('c2', 1, ['u3']),
+        slide('tm', 1, ['u2', 'u5'], { contentRole: 'check_understanding' }),
+        quiz('q1', 2, ['u2']),
+        slide('c3', 3, ['u4'], { contentKind: 'definition' }),
+        quiz('q2', 4, ['u5']),
+      ];
+      const seen: Seen = {};
+      mockBookRun({ first: withMergedTry, second: planWithGaps }, seen);
+      const attemptId = await startBook(bookContext('g5.v12'));
+      expect(seen.reaskHook).toBe(true);
+      expect(seen.reask).toEqual([]);
+      expect((await readAttemptByIdFor(attemptId)).status).toBe('succeeded');
+      expect((await snapshotOf(attemptId)).plannerReask).toEqual({ asked: false, violations: [] });
+      // The split put u5's own try-it in the block that owns its part.
+      const tryU5 = seen.final!.find(
+        (outline) =>
+          outline.contentRole === 'check_understanding' &&
+          (outline.sourceContentUnitIds ?? []).join() === 'u5',
+      );
+      expect(tryU5?.teachingStage?.flowIndex).toBe(3);
+      expect(
+        seen.final!.some((outline) => (outline.sourceContentUnitIds ?? []).join() === 'u2,u5'),
+      ).toBe(false);
+    });
+
+    it('fails closed: a second plan that still breaks the order pauses with the finding, and is not asked a third time', async () => {
+      const seen: Seen = {};
+      mockBookRun({ first: withMixedSlide, second: withMixedSlide }, seen);
+      const attemptId = await startBook(bookContext('g5.v12'));
+      expect((await readAttemptByIdFor(attemptId)).status).toBe('awaiting_admin_correction');
+      const checkpoint = await checkpointOf(qp(), attemptId);
+      expect(checkpoint.phase).toBe('outline');
+      expect(checkpoint.diagnostics.map((issue) => issue.code)).toContain(
+        'SLIDE_OUT_OF_BOOK_ORDER',
+      );
+      // L1 (wave 1 review): the re-ask is on the attempt although the run paused.
+      expect((await snapshotOf(attemptId)).plannerReask).toEqual({
+        asked: true,
+        violations: ['SLIDE_OUT_OF_BOOK_ORDER'],
+      });
+    });
+
+    it('g5.v11 is unchanged: no parts list, no placement, no re-ask, and a gap stays sticky as before', async () => {
+      const seen: Seen = {};
+      mockBookRun({ first: planWithGaps, second: planWithGaps }, seen);
+      const attemptId = await startBook(bookContext('g5.v11'));
+      expect((await readAttemptByIdFor(attemptId)).status).toBe('succeeded');
+      const requirement = seen.requirement!;
+      expect(requirement.startsWith('req\n\n')).toBe(true);
+      expect(requirement).not.toContain('LESSON PARTS IN BOOK ORDER');
+      expect(seen.reaskHook).toBe(false);
+      expect(seen.reask).toEqual([]);
+      const snapshot = await snapshotOf(attemptId);
+      expect(snapshot).not.toHaveProperty('bookPartPlacement');
+      expect(snapshot).not.toHaveProperty('plannerReask');
+      expect(snapshot).not.toHaveProperty('planWarnings');
+      // The same repaired gap stays recorded on v11 (F10), exactly as before.
+      expect(snapshot.sectionCoverage).toMatchObject({ gapContentUnitIds: ['u6'] });
+      expect(
+        seen.final!.some((outline) => (outline.sourceContentUnitIds ?? []).includes('u6')),
+      ).toBe(true);
+    });
+
+    async function readAttemptByIdFor(attemptId: string) {
+      const { readAttemptById } = await import('@/lib/persistence/teaching-package');
+      return (await readAttemptById(qp(), attemptId))!;
+    }
   });
 });

@@ -6,9 +6,13 @@ import { describe, expect, it } from 'vitest';
 
 import {
   ATTEMPT_OUTLINE_SUFFIX,
+  canGroupSmallSamePartChecks,
   insertAttemptQuizzes,
   isAttemptOutline,
+  planAttemptQuizCount,
+  type PlanAttemptQuizBook,
 } from '@/lib/server/teaching-package/attempt-quizzes';
+import { selectExercises } from '@/lib/server/teaching-package/exercise-selection';
 import { isBankCheckQuizOutline } from '@/lib/server/teaching-package/bank-quiz-scene';
 import { withoutSacredItems } from '@/lib/server/teaching-package/sacred-text';
 import type { SceneOutline } from '@/lib/types/generation';
@@ -445,5 +449,225 @@ describe('engine-placed attempt quizzes', () => {
       skipAttemptIds: new Set([`t${ATTEMPT_OUTLINE_SUFFIX}`]),
     });
     expect(resumed).toBe(lesson);
+  });
+
+  it('W4 (g5.v13): injects attempt quiz before solution slide from book lines when no check slide exists', () => {
+    const solOnly = [
+      slide('sol1', 'worked_example', ['6234'], ['الحل السري: 42']),
+    ];
+    const withAttempt = insertAttemptQuizzes(solOnly, BOOK, {
+      lessonBudget: true,
+      bookTextOnly: true,
+      unitTexts: new Map([['6234', '1A) اكتب معادلة المستقيم بصيغة الميل والمقطع.']]),
+    });
+    expect(withAttempt.map((o) => `${o.type}:${o.id}`)).toEqual([
+      `quiz:sol1${ATTEMPT_OUTLINE_SUFFIX}`,
+      'slide:sol1',
+    ]);
+    // Must take items from book lines, never from the solution slide's keyPoints
+    expect(withAttempt[0]!.keyPoints.join(' ')).toContain('اكتب معادلة المستقيم');
+    expect(withAttempt[0]!.keyPoints.join(' ')).not.toContain('42');
+  });
+
+  it('W4 (g5.v13): groups two consecutive small checks of the same book part into one attempt quiz', () => {
+    const twoCheckBook = {
+      units: [
+        { contentUnitId: 'c1', kind: 'CHECK', element: 'try_it' as const, required: true, partIndex: 0 },
+        { contentUnitId: 'c2', kind: 'CHECK', element: 'try_it' as const, required: true, partIndex: 0 },
+        { contentUnitId: 'c3', kind: 'CHECK', element: 'try_it' as const, required: true, partIndex: 1 },
+      ],
+    };
+    const samePart = [
+      slide('sol1', 'worked_example', ['c1'], ['حل 1']),
+      slide('sol2', 'worked_example', ['c2'], ['حل 2']),
+    ];
+    const grouped = insertAttemptQuizzes(samePart, twoCheckBook, {
+      lessonBudget: true,
+      bookTextOnly: true,
+      unitTexts: new Map([
+        ['c1', 'سؤال التحقق الأول'],
+        ['c2', 'سؤال التحقق الثاني'],
+      ]),
+    });
+    // One shared attempt quiz before sol1, then sol1 and sol2 each stay separate
+    expect(grouped.map((o) => `${o.type}:${o.id}`)).toEqual([
+      `quiz:sol1${ATTEMPT_OUTLINE_SUFFIX}`,
+      'slide:sol1',
+      'slide:sol2',
+    ]);
+    expect(grouped[0]!.sourceContentUnitIds).toEqual(['c1', 'c2']);
+
+    // Across different parts: never grouped
+    const diffPart = [
+      slide('sol1', 'worked_example', ['c1'], ['حل 1']),
+      slide('sol3', 'worked_example', ['c3'], ['حل 3']),
+    ];
+    const separate = insertAttemptQuizzes(diffPart, twoCheckBook, {
+      lessonBudget: true,
+      bookTextOnly: true,
+      unitTexts: new Map([
+        ['c1', 'سؤال 1'],
+        ['c3', 'سؤال 3'],
+      ]),
+    });
+    expect(separate.map((o) => `${o.type}:${o.id}`)).toEqual([
+      `quiz:sol1${ATTEMPT_OUTLINE_SUFFIX}`,
+      'slide:sol1',
+      `quiz:sol3${ATTEMPT_OUTLINE_SUFFIX}`,
+      'slide:sol3',
+    ]);
+  });
+
+  it('F5 (g5.v13): lesson-187 shape (2 try_it checks + 6-question exercise split into 2 slides) has reserved === injected === 4', () => {
+    const lesson187Book: PlanAttemptQuizBook = {
+      units: [
+        { contentUnitId: '6808', kind: 'CONCEPT_DEVELOPMENT', element: 'key_concept', required: true, partIndex: 2 },
+        { contentUnitId: '6809', kind: 'UNDERSTANDING_CHECK', element: 'try_it', required: true, partIndex: 2 },
+        { contentUnitId: '6812', kind: 'CONCEPT_DEVELOPMENT', element: 'key_concept', required: true, partIndex: 3 },
+        { contentUnitId: '6813', kind: 'UNDERSTANDING_CHECK', element: 'try_it', required: true, partIndex: 3 },
+        {
+          contentUnitId: '6816',
+          kind: 'SECTION_ASSESSMENT',
+          element: 'exercise',
+          required: false,
+          partIndex: 4,
+          exerciseUsable: false,
+          exerciseUnusableReason: 'instructions_only',
+        },
+        { contentUnitId: '6818', kind: 'SECTION_ASSESSMENT', element: 'exercise', required: false, partIndex: 4 },
+      ],
+      exercisePolicy: {
+        maxExercises: 6,
+        minExercises: 4,
+        maxExerciseSlides: 3,
+        minExerciseSlides: 2,
+      },
+    };
+    const facts = {
+      '6809': { itemLabels: [], hiddenSteps: [] },
+      '6813': { itemLabels: [], hiddenSteps: [] },
+      '6818': { itemLabels: [], hiddenSteps: [], questionNumbers: [1, 2, 3, 4, 5, 6] },
+    };
+    const unitTexts = new Map([
+      ['6809', 'ماذا قرأت؟ حدّد أين تتكون طبقة الأوزون في الغلاف الجوي.'],
+      ['6813', 'ماذا قرأت؟ لماذا اعتُقد أن مركبات الكلوروفلوروكربون آمنة للبيئة؟'],
+      [
+        '6818',
+        [
+          'التقويم',
+          '1) وضّح سبب أهمية طبقة الأوزون للكائنات الحية.',
+          '2) قارن بين الأكسجين والأوزون.',
+          '3) اذكر استعمالين لمركبات الكلوروفلوروكربون.',
+          '4) صف كيف يتكون الأوزون في الستراتوسفير.',
+          '5) فسّر المقصود بثقب الأوزون.',
+          '6) استنتج سبب ارتفاع تركيز مركبات CFCs في الغلاف الجوي.',
+        ].join('\n'),
+      ],
+    ]);
+
+    const selection = selectExercises(lesson187Book, facts)!;
+    expect(selection.slides).toEqual([['6818'], ['6818']]);
+
+    const outlines = [
+      slide('c2', 'explanation', ['6808']),
+      slide('sol-6809', 'worked_example', ['6809'], ['الحل: في الستراتوسفير']),
+      slide('c3', 'explanation', ['6812']),
+      slide('sol-6813', 'worked_example', ['6813'], ['الحل: لأنها مستقرة وغير سامة']),
+      slide('ex-1', 'worked_example', ['6818'], ['حل 1–3']),
+      slide('ex-2', 'worked_example', ['6818'], ['حل 4–6']),
+    ];
+
+    const withAttempts = insertAttemptQuizzes(outlines, lesson187Book, {
+      lessonBudget: true,
+      bookTextOnly: true,
+      facts,
+      unitTexts,
+      exerciseSlideQuestions: selection.slideQuestions,
+    });
+    const injectedCount = withAttempts.filter(isAttemptOutline).length;
+    const reservedWithFacts = planAttemptQuizCount(lesson187Book, { facts, lessonBudget: true });
+    const reservedFromTexts = planAttemptQuizCount(lesson187Book, { unitTexts, lessonBudget: true });
+
+    expect(injectedCount).toBe(4);
+    expect(reservedWithFacts).toBe(injectedCount);
+    expect(reservedFromTexts).toBe(injectedCount);
+  });
+
+  it('F5 (g5.v13): planAttemptQuizCount matches W4 grouped same-part checks and keeps cross-part checks separate', () => {
+    const samePartBook: PlanAttemptQuizBook = {
+      units: [
+        { contentUnitId: 'u1', kind: 'CORE', element: 'key_concept', required: true, partIndex: 0 },
+        { contentUnitId: 'c1', kind: 'CHECK', element: 'try_it', required: true, partIndex: 0 },
+        { contentUnitId: 'c2', kind: 'CHECK', element: 'try_it', required: true, partIndex: 0 },
+      ],
+    };
+    const samePartTexts = new Map([
+      ['c1', 'سؤال التحقق الأول'],
+      ['c2', 'سؤال التحقق الثاني'],
+    ]);
+    const samePartOutlines = [
+      slide('u1-slide', 'explanation', ['u1']),
+      slide('sol1', 'worked_example', ['c1'], ['حل 1']),
+      slide('sol2', 'worked_example', ['c2'], ['حل 2']),
+    ];
+    const injectedSamePart = insertAttemptQuizzes(samePartOutlines, samePartBook, {
+      lessonBudget: true,
+      bookTextOnly: true,
+      unitTexts: samePartTexts,
+    }).filter(isAttemptOutline).length;
+    const reservedSamePart = planAttemptQuizCount(samePartBook, {
+      unitTexts: samePartTexts,
+      lessonBudget: true,
+    });
+    expect(injectedSamePart).toBe(1);
+    expect(reservedSamePart).toBe(injectedSamePart);
+
+    // Large check (> 2 items) in the same part cannot be grouped -> stays 2
+    const largeCheckFacts = {
+      c1: { itemLabels: ['1A', '1B', '1C'], hiddenSteps: [] },
+      c2: { itemLabels: ['2A'], hiddenSteps: [] },
+    };
+    const partMap = new Map<string, number | undefined>([
+      ['c1', 0],
+      ['c2', 0],
+    ]);
+    expect(canGroupSmallSamePartChecks(['c1'], ['c2'], partMap, largeCheckFacts)).toBe(false);
+    const injectedLarge = insertAttemptQuizzes(samePartOutlines, samePartBook, {
+      lessonBudget: true,
+      bookTextOnly: true,
+      facts: largeCheckFacts,
+      unitTexts: samePartTexts,
+    }).filter(isAttemptOutline).length;
+    expect(planAttemptQuizCount(samePartBook, { facts: largeCheckFacts, lessonBudget: true })).toBe(
+      injectedLarge,
+    );
+    expect(injectedLarge).toBe(2);
+
+    // Across different parts: never grouped -> reserved === injected === 2
+    const diffPartBook: PlanAttemptQuizBook = {
+      units: [
+        { contentUnitId: 'c1', kind: 'CHECK', element: 'try_it', required: true, partIndex: 0 },
+        { contentUnitId: 'c3', kind: 'CHECK', element: 'try_it', required: true, partIndex: 1 },
+      ],
+    };
+    const diffPartTexts = new Map([
+      ['c1', 'سؤال 1'],
+      ['c3', 'سؤال 3'],
+    ]);
+    const diffPartOutlines = [
+      slide('sol1', 'worked_example', ['c1'], ['حل 1']),
+      slide('sol3', 'worked_example', ['c3'], ['حل 3']),
+    ];
+    const injectedDiffPart = insertAttemptQuizzes(diffPartOutlines, diffPartBook, {
+      lessonBudget: true,
+      bookTextOnly: true,
+      unitTexts: diffPartTexts,
+    }).filter(isAttemptOutline).length;
+    const reservedDiffPart = planAttemptQuizCount(diffPartBook, {
+      unitTexts: diffPartTexts,
+      lessonBudget: true,
+    });
+    expect(injectedDiffPart).toBe(2);
+    expect(reservedDiffPart).toBe(injectedDiffPart);
   });
 });

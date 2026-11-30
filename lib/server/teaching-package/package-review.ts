@@ -18,13 +18,18 @@
  */
 import { randomBytes } from 'node:crypto';
 
+import { readStageFreshnessManifest } from '@openmaic/storage';
 import type { Queryable } from '@openmaic/storage/document/pg';
 import {
   nodePostgresTransaction,
   type ConnectableQueryable,
 } from '@openmaic/storage/server/reference';
 
-import type { AppDocument, AppStage } from '@/lib/document-store/persistence-types';
+import type {
+  AppDocument,
+  AppDocumentOutline,
+  AppStage,
+} from '@/lib/document-store/persistence-types';
 import { validateAppScene, validateAppStage } from '@/lib/document-store/validators';
 import { createLogger } from '@/lib/logger';
 import {
@@ -47,24 +52,48 @@ import {
 } from '@/lib/server/teaching-package/guide-answer-context';
 import { guideLeakIssueItems } from '@/lib/server/teaching-package/guide-answer-guard';
 import {
+  isBookPartPlacementModel,
   isGuideAnswerModel,
   isLearnerFirstModel,
 } from '@/lib/server/teaching-package/book-coverage';
 import { sumAttemptSpend, sumReviewSpend } from '@/lib/persistence/teaching-model-attempts';
-import { TeachingCallAbortedError } from '@/lib/server/teaching-model/execute';
+import {
+  TeachingCallAbortedError,
+  TeachingModelUnavailableError,
+} from '@/lib/server/teaching-model/execute';
+import { loadRateCard, type RateCard } from '@/lib/server/teaching-model/rate-card';
 import {
   runReviewerCall,
   type ReviewerCallResult,
 } from '@/lib/server/teaching-model/reviewer-call';
+import {
+  REVIEWER_FALLBACK_MODEL,
+  REVIEWER_PRIMARY_MODEL,
+} from '@/lib/server/teaching-model/reviewer-policy';
 import { currentWorkerId } from '@/lib/server/teaching-model/worker-id';
 import { TEACHING_PACKAGE_STAGE_OWNER } from '@/lib/server/teaching-package/owner';
 import { scenePlayPositions } from '@/lib/server/teaching-package/scene-position';
 import {
+  judgedUnitIds,
   loadReviewBookUnits,
-  reviewedSceneDigest,
+  loadReviewFigures,
+  figureRoomFor,
+  pickReviewFigures,
+  REVIEW_FIRST_CALL_IMAGE_SHARE,
+  REVIEW_IMAGE_ATTEMPTS_PER_CALL,
+  REVIEW_IMAGE_BUDGET_USD,
+  REVIEW_IMAGE_MAX_TOKENS_PER_RUN,
+  reviewBaselineOf,
+  reviewInputDigest,
   reviewSlidesOf,
+  sceneEditDigest,
+  startsFromBaseline,
   withGuideAnswers,
+  withReviewPages,
   type ReviewBookUnit,
+  type ReviewFigure,
+  type ReviewFigureEvidence,
+  type ReviewFigureSet,
   type ReviewSlide,
 } from '@/lib/server/teaching-package/package-review-input';
 import {
@@ -72,23 +101,53 @@ import {
   teacherOnlyReason,
 } from '@/lib/server/teaching-package/package-review-fix-loop';
 import {
+  readStageSourcePages,
+  sourcePageServingPath,
+} from '@/lib/server/teaching-package/source-pages';
+import {
+  BOOK_FIGURES_HEADING,
+  BOOK_FIGURES_INCOMPLETE_NOTE,
+  BOOK_PAGES_HEADING,
+  bookFigureLabel,
   PACKAGE_REVIEW_SCHEMA,
   PACKAGE_REVIEW_SCHEMA_V2,
+  PACKAGE_REVIEW_SCHEMA_V12,
   PACKAGE_REVIEW_SYSTEM,
   PACKAGE_REVIEW_SYSTEM_V2,
   PACKAGE_REVIEW_SYSTEM_V11,
+  PACKAGE_REVIEW_SYSTEM_V12,
   parseReviewerAnswer,
   renderBookBlock,
+  renderCandidateReports,
+  renderFactCheck,
   renderSlidesBlock,
   type ReviewerAnswer,
+  type ReviewFactCheck,
 } from '@/lib/server/teaching-package/package-review-prompt';
+import {
+  listActivePendingScientificIssueReports,
+  markObsoleteReportsForStageScenes,
+  markPendingReportsInconclusiveOnUnavailable,
+  reconcileScientificIssueReportsAfterReview,
+  type CandidateScientificIssueReport,
+  type StoredScientificIssueReport,
+} from '@/lib/server/teaching-package/scientific-issue-reports';
+import {
+  duplicateStatedFact,
+  loadFactCheck,
+  type FactCheckOf,
+  type QuizUntested,
+} from '@/lib/server/teaching-package/package-review-facts';
+import type { FactGap } from '@/lib/server/teaching-package/book-fact-coverage';
 import {
   claimReview,
   finishReview,
+  isPressedFirstReview,
   listClaimableReviewIds,
   packageReviewWire,
   releaseReviewLease,
   renewReviewLease,
+  reviewSourceAttemptId,
   saveReviewProgress,
   type PackageReview,
   type ReviewOutcome,
@@ -98,6 +157,7 @@ import {
 } from '@/lib/server/teaching-package/package-review-store';
 import { describeErrorSafely } from '@/lib/server/teaching-package/safe-error';
 import { enqueueWebhookEvent } from '@/lib/server/teaching-package/webhook-events';
+import type { SceneOutline } from '@/lib/types/generation';
 import type { AppScene } from '@/lib/types/stage';
 
 const log = createLogger('PackageReview');
@@ -126,6 +186,30 @@ export interface ReviewCallRequest {
   bookTruncated?: boolean;
   /** The run's abort signal: aborted when the sweep evicts a hung run (set by the job). */
   signal?: AbortSignal;
+  /**
+   * RV-1 (g5.v12 only): the book figures this call may see, picked by the job within
+   * the owner's cap (`pickReviewFigures`). Absent on every other package.
+   */
+  figures?: readonly ReviewFigure[];
+  /** RV-1: a figure this call wanted is not sent (the figures' heading says so). */
+  figuresIncomplete?: boolean;
+  /**
+   * g5.v12 (fact coverage F-W3, a first review only): what the server's word-for-word
+   * check of the written slides already states and what it only hints, after the slides.
+   * Absent on every other package and on every re-check.
+   */
+  factCheck?: ReviewFactCheck;
+  /**
+   * RV-1/RV-4 (set by the fix loop on a re-check): the figures the slide's findings were
+   * read from (`namedFigures` of their quotes), wanted even when another unit owns them.
+   */
+  alsoFigures?: readonly string[];
+  /**
+   * SCI-02: active unverified scientific issue reports emitted during narration
+   * generation, handed to the reviewer as candidate items to verify independently.
+   * Absent or empty → reviewer prompt renders byte-identically.
+   */
+  candidateReports?: readonly CandidateScientificIssueReport[];
 }
 
 export interface ReviewCallAnswer {
@@ -137,6 +221,13 @@ export interface ReviewCallAnswer {
   call: Pick<ReviewerCallResult, 'provider' | 'modelString' | 'usage'> & {
     attemptIds?: readonly string[];
   };
+  /**
+   * RV-1/RV-4 (g5.v12 only): which wanted book figures this call showed, held back (the
+   * run's cap, a call limit, a resumed run, a provider refusal of the figures) or could
+   * not read. A re-check that did not see them is no proof: the fix loop keeps the
+   * findings they concern open. Absent on every other package.
+   */
+  figureEvidence?: ReviewFigureEvidence;
 }
 
 /** The fix loop's view of one claimed review (Phase 3 fills it). */
@@ -159,11 +250,50 @@ export interface FixLoopContext {
   now: () => number;
   /** The run's abort signal (LOW-1): the paid regeneration and TTS stop with it. */
   signal?: AbortSignal;
+  /**
+   * RV-1/RV-4 (g5.v12 only): whether this run can still show a slide's re-check every
+   * readable book figure it wants. False → the fix loop does not pay for that slide's
+   * regeneration; it leaves the slide for the next fresh run (Regenerate flagged).
+   * Absent on every other package.
+   */
+  figureRoom?: (request: FigureRoomRequest) => boolean;
+  /**
+   * g5.v12 (fact coverage only): the printed facts no teaching slide of these Scenes
+   * carries. The fix loop decides the server's own S8 findings from it, as it decides
+   * G1 and G2 from the live scene. Absent on every other package.
+   */
+  factGapsOf?: (scenes: readonly AppScene[]) => FactGap[];
+  /** g5.v12 (fact coverage only): unit id → its lesson part, for the place of a new slide. */
+  factParts?: ReadonlyMap<string, number>;
+  /**
+   * g5.v12 (fact coverage F-W4 only): each check quiz of these Scenes with the units of its
+   * lesson part whose printed facts none of its questions names. The fix loop decides the
+   * server's QUIZ_UNIT_NOT_TESTED findings from it. Absent on every other package.
+   */
+  quizUntestedOf?: (scenes: readonly AppScene[]) => QuizUntested[];
+  /**
+   * g5.v12 (fact coverage only): the Scenes whose plan entry is a cover or a transition.
+   * An inserted slide never goes after one. Absent on every other package.
+   */
+  structuralSceneIds?: ReadonlySet<string>;
 }
+
+/**
+ * A re-check's room question. `cropsSuffice` (review LOW): no finding of the slide is HIGH
+ * or names a page, so a page's crops may stand in for a page that does not fit.
+ */
+export type FigureRoomRequest = Pick<ReviewCallRequest, 'slides' | 'focusIds' | 'alsoFigures'> & {
+  cropsSuffice?: boolean;
+};
 
 export interface FixLoopResult {
   findings: StoredFinding[];
   fixes: StoredFix[];
+  /**
+   * A-34: every slide as the loop last saw it, its own writes included. Absent: the
+   * scenes the run started from.
+   */
+  seenScenes?: readonly AppScene[];
 }
 
 export type FixLoop = (context: FixLoopContext) => Promise<FixLoopResult>;
@@ -179,6 +309,16 @@ export interface PackageReviewDeps {
   /** Phase 3: regenerate and re-review. Absent → every finding goes to the teacher. */
   fixLoop?: FixLoop;
   loadScenes?: (pool: ConnectableQueryable, stageId: string) => Promise<AppScene[] | null>;
+  /** g5.v12 fact coverage test seam: the Stage's plan (production: `loadLiveOutlines`). */
+  loadOutlines?: (pool: ConnectableQueryable, stageId: string) => Promise<SceneOutline[]>;
+  /** A-34 test seam: the Stage's revision now (production: `readStageFreshnessManifest`). */
+  readStageRev?: (pool: ConnectableQueryable, stageId: string) => Promise<number>;
+  /** RV-1 test seam: the g5.v12 book figures (`null`: all of the Stage's). */
+  loadFigures?: (
+    pool: ConnectableQueryable,
+    stageId: string,
+    unitIds: ReadonlySet<string> | null,
+  ) => Promise<ReviewFigureSet>;
   /** The sweep's tracker: called after the claim and after every renewed lease. */
   onLeaseKept?: () => void;
   /** Aborted by the sweep when it evicts this run; every reviewer call stops with it. */
@@ -202,6 +342,113 @@ export async function loadLiveScenes(
   return document ? (document.scenes as AppScene[]) : null;
 }
 
+/**
+ * The Stage's plan entries. g5.v12 fact coverage reads them to know which written slides
+ * are structural (a cover, a transition): no fact is taught by one of those.
+ */
+export async function loadLiveOutlines(
+  pool: ConnectableQueryable,
+  stageId: string,
+): Promise<SceneOutline[]> {
+  const document = (await documentStore(pool).loadDocument(stageId)) as AppDocument | null;
+  return (document?.outline as { outlines?: SceneOutline[] } | null | undefined)?.outlines ?? [];
+}
+
+/**
+ * RV-1: the Stage's materialized book figures linked to `unitIds` (`null`: every one),
+ * g5.v12 reviews only, only from this Stage's media. Page images (contract 27 Nov 2026):
+ * the Stage's whole book pages replace the crops on them (`withReviewPages`); a Stage
+ * with none keeps the crops.
+ */
+export async function loadStageFigures(
+  pool: ConnectableQueryable,
+  stageId: string,
+  unitIds: ReadonlySet<string> | null,
+): Promise<ReviewFigureSet> {
+  const document = (await documentStore(pool).loadDocument(stageId)) as AppDocument | null;
+  const outline = document?.outline as AppDocumentOutline | null | undefined;
+  const crops = await loadReviewFigures(outline?.sourceVisuals, unitIds, { stageId });
+  const stored = await readStageSourcePages(stageId);
+  // Review MEDIUM-B: an index that exists but cannot be read leaves the crops, and every
+  // page a finding names stays unread -- it may well exist.
+  if (stored.status === 'unreadable') return { ...crops, pagesUnknown: true };
+  return withReviewPages(
+    crops,
+    stored.status === 'stored'
+      ? stored.pages.map((page) => ({
+          ...page,
+          servingPath: sourcePageServingPath(stageId, page.fileName),
+        }))
+      : null,
+  );
+}
+
+/**
+ * RV-1: one figure token at the highest input or cache-write rate of either reviewer
+ * model, every tier included (Opus 5.5's and GPT-6 Sol's long-context cache write are
+ * both $5 per 1M today). `0` when neither model is priced: then no figure is sent.
+ */
+export function reviewerImageTokenPriceUsd(card: RateCard = loadRateCard()): number {
+  let perMillion = 0;
+  for (const model of [REVIEWER_PRIMARY_MODEL, REVIEWER_FALLBACK_MODEL]) {
+    const entry = card.entries[model];
+    if (!entry) continue;
+    for (const rate of [entry, ...(entry.tiers ?? [])]) {
+      perMillion = Math.max(perMillion, rate.inputPerM, rate.cacheWritePerM ?? 0);
+    }
+  }
+  return perMillion / 1_000_000;
+}
+
+/**
+ * RV-1 / page images: the image tokens one review run may send in all: the owner's
+ * $0.60 (`REVIEW_IMAGE_BUDGET_USD`), at the highest image-token price, for two paid
+ * attempts per call, and never more than `REVIEW_IMAGE_MAX_TOKENS_PER_RUN` (an
+ * underpriced override cannot widen it). 60,000 at today's rates.
+ */
+export function reviewImageTokenBudget(price: number = reviewerImageTokenPriceUsd()): number {
+  if (!(price > 0)) return 0;
+  // Rounded to 6 places first: 0.3 / 1e-5 is 29999.999… in floating point.
+  const tokens = REVIEW_IMAGE_BUDGET_USD / (price * REVIEW_IMAGE_ATTEMPTS_PER_CALL);
+  return Math.min(REVIEW_IMAGE_MAX_TOKENS_PER_RUN, Math.floor(Number(tokens.toFixed(6))));
+}
+
+/**
+ * RV-1: every route refused the request itself (an image it would not take) or declined
+ * it on safety grounds (a classifier on a figure, say) -- never a timeout or an outage.
+ */
+function refusedRequest(error: unknown): boolean {
+  return (
+    error instanceof TeachingModelUnavailableError &&
+    error.outcomes.length > 0 &&
+    error.outcomes.every(
+      (outcome) => outcome.outcome === 'request_rejected' || outcome.outcome === 'safety_refused',
+    )
+  );
+}
+
+/**
+ * RV-1: the figures as the reviewer call sends them, each after its label. Page images:
+ * a call with whole pages opens with the pages' heading.
+ */
+function figureImages(figures: readonly ReviewFigure[], incomplete: boolean) {
+  const heading = figures.some((figure) => figure.kind === 'page')
+    ? BOOK_PAGES_HEADING
+    : BOOK_FIGURES_HEADING;
+  return figures.map((figure, index) => ({
+    label:
+      index === 0
+        ? [
+            heading,
+            ...(incomplete ? [BOOK_FIGURES_INCOMPLETE_NOTE] : []),
+            bookFigureLabel(figure),
+          ].join('\n')
+        : bookFigureLabel(figure),
+    data: figure.data,
+    mediaType: figure.mediaType,
+  }));
+}
+
 /** The production reviewer call for one package (or a re-review of some slides). */
 export async function callPackageReviewer(
   request: ReviewCallRequest & { pool: ConnectableQueryable },
@@ -211,9 +458,11 @@ export async function callPackageReviewer(
   const quizIds = new Set(
     slides.filter((slide) => slide.sceneType === 'quiz').map((slide) => slide.id),
   );
+  // The attempt that produced the content (a stage review's producing attempt).
+  const sourceAttemptId = review.attemptId ? reviewSourceAttemptId(review.attemptId) : '';
   // g5.v10 (learner-first plan W5): its packages are reviewed with
   // package-review-v2 (the weak-student checks S6/S7); every other package keeps v1.
-  const attempt = review.attemptId ? await readAttemptById(request.pool, review.attemptId) : null;
+  const attempt = sourceAttemptId ? await readAttemptById(request.pool, sourceAttemptId) : null;
   const learnerFirst = isLearnerFirstModel(attempt?.teachingModel);
   // g5.v11 (teacher-guide plan §8.6): its solving slides carry their approved guide
   // answers, and the rubric compares with them instead of re-solving (flag only).
@@ -221,11 +470,11 @@ export async function callPackageReviewer(
   // (from the retained units' full text), shown by the names the writers saw.
   const guideAnswers = isGuideAnswerModel(attempt?.teachingModel);
   const guideContext =
-    guideAnswers && attempt && review.attemptId
+    guideAnswers && attempt && sourceAttemptId
       ? guideAnswerContextOf({
           teachingModel: attempt.teachingModel,
           snapshot: attempt.inputSnapshot,
-          units: await readContentUnitsForAttempt(request.pool, review.attemptId, {
+          units: await readContentUnitsForAttempt(request.pool, sourceAttemptId, {
             tenantId: review.tenantId,
           }),
           // Only the resolved items are read here, never the unit texts.
@@ -239,6 +488,24 @@ export async function callPackageReviewer(
         removedGuideItemKeys(guideContext?.settlements),
       )
     : slides;
+  // RV-1 (27 Nov 2026), g5.v12 only: its rubric names the book figures, and the call
+  // carries the figures the job picked for it. Every other package is unchanged.
+  const bookFigures = isBookPartPlacementModel(attempt?.teachingModel);
+  const figures = bookFigures ? (request.figures ?? []) : [];
+  // g5.v12 (fact coverage F-W3): a first review reads the server's fact check after
+  // the slides. A re-check judges one slide, and S8 is judged over the whole lesson,
+  // so it gets no block.
+  const slidesBlock = renderSlidesBlock(reviewed, focusIds, learnerFirst ? { learnerFirst } : {});
+  const candidateBlock =
+    request.candidateReports && request.candidateReports.length > 0
+      ? renderCandidateReports(request.candidateReports)
+      : '';
+  const promptParts = [
+    slidesBlock,
+    ...(bookFigures && request.factCheck ? [renderFactCheck(request.factCheck)] : []),
+    ...(candidateBlock ? [candidateBlock] : []),
+  ];
+  const prompt = promptParts.join('\n\n');
   const call = await runReviewerCall({
     pool: request.pool,
     tenantId: review.tenantId,
@@ -247,20 +514,26 @@ export async function callPackageReviewer(
     stage: PACKAGE_REVIEW_STAGE,
     association: {
       kind: 'generation',
-      generationAttemptId: review.attemptId,
+      generationAttemptId: sourceAttemptId,
       versionId: review.versionId,
       learningItemType: review.learningItem.type,
       learningItemId: review.learningItem.id,
       reviewId: review.id,
     },
     aggregate: { tenantId: review.tenantId, learningItem: review.learningItem },
-    system: guideAnswers
-      ? PACKAGE_REVIEW_SYSTEM_V11
-      : learnerFirst
-        ? PACKAGE_REVIEW_SYSTEM_V2
-        : PACKAGE_REVIEW_SYSTEM,
+    system: bookFigures
+      ? PACKAGE_REVIEW_SYSTEM_V12
+      : guideAnswers
+        ? PACKAGE_REVIEW_SYSTEM_V11
+        : learnerFirst
+          ? PACKAGE_REVIEW_SYSTEM_V2
+          : PACKAGE_REVIEW_SYSTEM,
     stablePrompt: renderBookBlock(units, { truncated: request.bookTruncated === true }),
-    prompt: renderSlidesBlock(reviewed, focusIds, learnerFirst ? { learnerFirst } : {}),
+    ...(figures.length > 0
+      ? { images: figureImages(figures, request.figuresIncomplete === true) }
+      : {}),
+    // g5.v12 (fact coverage F-W3): its rubric and codes carry S8 (`PACKAGE_REVIEW_SYSTEM_V12`).
+    prompt,
     output: {
       kind: 'json',
       validate: (text) =>
@@ -269,8 +542,13 @@ export async function callPackageReviewer(
           quizIds,
           ...(focusIds ? { focusIds } : {}),
           ...(learnerFirst ? { learnerFirst } : {}),
+          ...(bookFigures ? { bookFacts: true } : {}),
         }),
-      jsonSchema: learnerFirst ? PACKAGE_REVIEW_SCHEMA_V2 : PACKAGE_REVIEW_SCHEMA,
+      jsonSchema: bookFigures
+        ? PACKAGE_REVIEW_SCHEMA_V12
+        : learnerFirst
+          ? PACKAGE_REVIEW_SCHEMA_V2
+          : PACKAGE_REVIEW_SCHEMA,
     },
     ...(request.signal ? { signal: request.signal } : {}),
   });
@@ -491,16 +769,46 @@ export function labelScriptFindings(
 /** The most Latin label runs one fix note names (the cited units' own, in book order). */
 const MAX_NAMED_LABEL_RUNS = 8;
 
-/** Each finding on a slide carries that slide's digest as it is in `scenes` now. */
-export function withSceneDigests(
+/**
+ * Review 27 Nov 2026 (HIGH): each finding keeps its slide as the REVIEW last saw it,
+ * never as the Stage is when the run ends -- a teacher's edit made during the run must
+ * stay visible to the next press, which then never regenerates over it. The fix loop
+ * records a slide it re-checked as it saw it (`sceneDigest`); any other finding keeps
+ * the digest it has, else (a first answer) the slide as this run read it at its start.
+ */
+export function stampReviewedDigests(
   findings: readonly StoredFinding[],
-  scenes: readonly AppScene[],
+  readAtStart: readonly AppScene[],
 ): StoredFinding[] {
-  const digests = new Map(scenes.map((scene) => [scene.id, reviewedSceneDigest(scene)]));
+  // Review of 7d7dddc6 (MEDIUM-2): `sceneEditDigest`, any change but geometry and narration
+  // audio -- the digest the Agent API reads back as `reviewed_scene_digest`.
+  const atStart = new Map(readAtStart.map((scene) => [scene.id, sceneEditDigest(scene)]));
   return findings.map((finding) => {
-    const digest = finding.targetId ? digests.get(finding.targetId) : undefined;
+    if (finding.sceneDigest !== undefined || !finding.targetId) return finding;
+    const digest = atStart.get(finding.targetId);
     return digest ? { ...finding, sceneDigest: digest } : finding;
   });
+}
+
+/** A-34: the Stage's revision now (the one Submit and Approve compare with). */
+export async function readStageRevision(
+  pool: ConnectableQueryable,
+  stageId: string,
+): Promise<number> {
+  const manifest = await readStageFreshnessManifest(stageId, pool as unknown as Queryable);
+  return manifest?.rev ?? 0;
+}
+
+/** Every open finding with no reason yet goes to the teacher (no fix loop runs on it). */
+function teacherOwnedFindings(
+  findings: readonly StoredFinding[],
+  slides: readonly ReviewSlide[],
+): StoredFinding[] {
+  return findings.map((finding) =>
+    finding.status === 'open' && finding.teacherReason === null
+      ? { ...finding, teacherReason: teacherOnlyReason(finding, slides) ?? 'NOT_ATTEMPTED' }
+      : finding,
+  );
 }
 
 /** Status from the findings (plan §4.4, §4.10): nothing → passed; all fixed → fixed. */
@@ -519,7 +827,8 @@ function completedPayload(review: PackageReview) {
       id: review.id,
       versionId: review.versionId,
       stageId: review.stageId,
-      attemptId: review.attemptId,
+      // The producing attempt, never a stage review's row key (dead end (a)).
+      attemptId: reviewSourceAttemptId(review.attemptId),
       status: review.status,
       provider: review.provider,
       model: review.model,
@@ -584,9 +893,34 @@ export async function runPackageReview(
   });
   if (!claimed) return null;
   deps.onLeaseKept?.();
+  // The attempt that produced the reviewed content: a stage review (dead end (a)) reads
+  // its producing attempt's book, Teaching Model and ledger rows, like any review.
+  const sourceAttemptId = reviewSourceAttemptId(claimed.attemptId);
 
   // HIGH-1: an evicted (aborted) run never finalizes — even if the revoke of
   // its lease failed — so the run that resumes the review owns its ending.
+  /**
+   * A-34/A-34b: what a finished verdict is about -- the revision read FIRST, then the live
+   * slides, whose review input must be exactly what this run's reviewer read (`seen`, its
+   * own fixes included: `reviewInputDigest`). Then that revision and that digest;
+   * otherwise -- or on any failed read -- none (stale: fail closed).
+   */
+  const revisionReviewed = async (
+    seen: readonly AppScene[],
+  ): Promise<{ rev: number; digest: string } | null> => {
+    try {
+      const rev = await (deps.readStageRev ?? readStageRevision)(pool, claimed.stageId);
+      const live = await (deps.loadScenes ?? loadLiveScenes)(pool, claimed.stageId);
+      const digest = reviewInputDigest(seen);
+      return live && reviewInputDigest(live) === digest ? { rev, digest } : null;
+    } catch (error) {
+      log.warn(
+        `package review ${claimed.id}: the reviewed Stage revision could not be read`,
+        JSON.stringify(describeErrorSafely(error)),
+      );
+      return null;
+    }
+  };
   const end = async (outcome: ReviewOutcome) => {
     if (deps.signal?.aborted) return null;
     const usage = await reviewSpend();
@@ -605,7 +939,7 @@ export async function runPackageReview(
     try {
       const spend = await sumReviewSpend(pool as unknown as Queryable, {
         tenantId: claimed.tenantId,
-        generationAttemptId: claimed.attemptId,
+        generationAttemptId: sourceAttemptId,
         reviewId: claimed.id,
       });
       if (spend.rows === 0) return null;
@@ -619,7 +953,23 @@ export async function runPackageReview(
       return null;
     }
   };
-  const unavailable = (errorCode: string) => end({ status: 'unavailable', errorCode });
+  const unavailable = async (errorCode: string) => {
+    if (!deps.signal?.aborted) {
+      await markPendingReportsInconclusiveOnUnavailable(pool as unknown as Queryable, {
+        tenantId: claimed.tenantId,
+        versionId: claimed.versionId,
+        reviewId: claimed.id,
+        errorCode,
+        now: now(),
+      }).catch((reconcileError) => {
+        log.warn(
+          `package review ${claimed.id}: failed to reconcile scientific issue reports on unavailable (${errorCode})`,
+          JSON.stringify(describeErrorSafely(reconcileError)),
+        );
+      });
+    }
+    return end({ status: 'unavailable', errorCode });
+  };
 
   try {
     if (claimed.runAttempts > MAX_REVIEW_RUN_ATTEMPTS) {
@@ -632,12 +982,110 @@ export async function runPackageReview(
 
     const book = await loadReviewBookUnits(pool as unknown as Queryable, {
       tenantId: claimed.tenantId,
-      attemptId: claimed.attemptId,
+      attemptId: sourceAttemptId,
     });
     if (book.units.length === 0) return await unavailable('NO_BOOK_SOURCE');
     const scenes = await (deps.loadScenes ?? loadLiveScenes)(pool, claimed.stageId);
     if (!scenes) return await unavailable('STAGE_NOT_LIVE');
     const slides = reviewSlidesOf(scenes);
+
+    // RV-1 (owner §2, 27 Nov 2026), g5.v12 only: the book figures of the units the slides
+    // cite, read once per run through the existing crop reader. They are SENT only in a
+    // review's first run (`runAttempts === 1`; a flagged-slide run is a first run too), so
+    // the cap holds across resumes of one review; a resumed run reviews from text, and a
+    // slide whose re-check would hold its figures back is left for a fresh run (RV-4). A
+    // failed read (the attempt, the Stage outline or a figure) only reviews that unit from
+    // its text, as before, and is logged; it never ends the review `unavailable`. Every
+    // other package reviews exactly as before.
+    //
+    // The attempt is read ONCE per run, here, for every model gate of the job (the
+    // deterministic findings of the first answer, the figures, the fix loop's
+    // learner-first flow). A failed read gates nothing in -- never a new failure point.
+    const attempt = await readAttemptById(pool as unknown as Queryable, sourceAttemptId)
+      .then(
+        (row) => row,
+        () => null,
+      )
+      .catch(() => null);
+    const bookFigures = isBookPartPlacementModel(attempt?.teachingModel);
+    // g5.v12 (fact coverage F-W2/F-W3): the printed facts no written slide carries. The
+    // check runs on every run of a v12 review (a resume re-checks its own findings with
+    // it); its findings are stated with the first answer only. A failed read states
+    // nothing and hints nothing -- never a new failure point: the review runs as before.
+    let factCheck: FactCheckOf | null = null;
+    if (bookFigures && attempt) {
+      try {
+        // The plan tells a cover or a transition from a teaching slide; without it (an
+        // unreadable Stage) every written slide counts as teaching.
+        const outlines = await (deps.loadOutlines ?? loadLiveOutlines)(pool, claimed.stageId).catch(
+          () => [],
+        );
+        factCheck = await loadFactCheck(pool, claimed, attempt, sourceAttemptId, scenes, outlines);
+      } catch (error) {
+        log.warn(
+          `package review ${claimed.id}: the printed facts could not be checked; reviewed without them`,
+          JSON.stringify(describeErrorSafely(error)),
+        );
+      }
+    }
+    // What a fresh first run may send (a hold within it is curable), and this run's share.
+    const freshRunBudget = bookFigures ? reviewImageTokenBudget() : 0;
+    const figureBudget = claimed.runAttempts === 1 ? freshRunBudget : 0;
+    let figureSet: ReviewFigureSet | null = null;
+    if (bookFigures) {
+      try {
+        // EVERY book figure of the Stage: a call wants its judged units' figures and the
+        // ones its findings were read from (`alsoFigures`), whichever unit owns them. A
+        // resumed run reads them too, so each is sorted right (unread, never sendable).
+        figureSet = await (deps.loadFigures ?? loadStageFigures)(pool, claimed.stageId, null);
+      } catch (error) {
+        log.warn(
+          `package review ${claimed.id}: the book figures could not be read; reviewed from text`,
+          JSON.stringify(describeErrorSafely(error)),
+        );
+        // Nothing is listed: a finding that names a figure stays open (`loadFailed`).
+        figureSet = { figures: [], unreadable: [], loadFailed: true };
+      }
+      if (figureSet.unreadable.length > 0) {
+        log.warn(
+          `package review ${claimed.id}: ${figureSet.unreadable.length} book figure(s) could not be read; their units are reviewed from text`,
+        );
+      }
+    }
+    let figureTokensLeft = figureBudget;
+    /** One call's figures within what the run has left (the first call: its share). */
+    const pickFigures = (request: ReviewCallRequest) => {
+      const cap = request.focusIds
+        ? figureTokensLeft
+        : Math.min(figureTokensLeft, Math.floor(figureBudget * REVIEW_FIRST_CALL_IMAGE_SHARE));
+      const picked = pickReviewFigures(
+        figureSet!,
+        judgedUnitIds(request.slides, request.focusIds),
+        cap,
+        request.alsoFigures ?? [],
+        freshRunBudget,
+        // Page images: the first review gets the lesson's pages.
+        { allPages: !request.focusIds },
+      );
+      figureTokensLeft -= picked.tokens;
+      return picked;
+    };
+    /** RV-1/RV-4: can a slide's re-check still be shown its readable figures? */
+    const figureRoom = (request: FigureRoomRequest) =>
+      figureRoomFor(
+        figureSet!,
+        judgedUnitIds(request.slides, request.focusIds),
+        request.alsoFigures ?? [],
+        figureTokensLeft,
+        freshRunBudget,
+        { cropsSuffice: request.cropsSuffice === true },
+      );
+    /** How many wanted figures one call did not show (any reason). */
+    const unseen = (evidence: ReviewFigureEvidence) =>
+      evidence.held.length + evidence.unreadable.length + evidence.unsendable.length;
+    // The figures could not be listed at all: the review did not see the whole book.
+    const incomplete = (evidence: ReviewFigureEvidence) =>
+      unseen(evidence) > 0 || figureSet?.loadFailed === true;
 
     /** L-4: a call that failed after paying (both routes down, say) still adds its spend. */
     const recordFailedSpend = async (error: unknown) => {
@@ -659,18 +1107,49 @@ export async function runPackageReview(
         log.warn('reviewer spend write failed', JSON.stringify(describeErrorSafely(spendError)));
       }
     };
-    const callReviewer = async (request: ReviewCallRequest) => {
+    const callReviewer = async (request: ReviewCallRequest): Promise<ReviewCallAnswer> => {
       // LOW-3: an evicted run never starts another paid reviewer call.
       if (deps.signal?.aborted) throw new TeachingCallAbortedError([]);
-      try {
-        return await (deps.callReviewer ?? callPackageReviewer)({
+      // RV-1: counted against the run's cap before the call (a failed call may have paid).
+      const picked = figureSet ? pickFigures(request) : null;
+      const send = (figures: readonly ReviewFigure[], evidence: ReviewFigureEvidence | null) =>
+        (deps.callReviewer ?? callPackageReviewer)({
           ...request,
           bookTruncated: book.truncated,
+          ...(figures.length > 0
+            ? { figures, ...(evidence && incomplete(evidence) ? { figuresIncomplete: true } : {}) }
+            : {}),
           ...(deps.signal ? { signal: deps.signal } : {}),
           pool,
         });
+      try {
+        const answered = await send(picked?.figures ?? [], picked?.evidence ?? null);
+        return picked ? { ...answered, figureEvidence: picked.evidence } : answered;
       } catch (error) {
         await recordFailedSpend(error);
+        // RV-1 (review 27 Nov 2026): when every route refused the request with its figures
+        // (an image it will not take, or a safety decline over a figure), it is asked once
+        // more WITHOUT them, so a figure never ends the review `unavailable`. A rejected
+        // request is not billed; a safety decline may be, and its spend is recorded above.
+        // The refused figures count as unread: that re-check proves nothing about them,
+        // and a retry would meet the same refusal, so nothing retries it automatically.
+        if (picked && picked.figures.length > 0 && refusedRequest(error) && !deps.signal?.aborted) {
+          log.warn(
+            `package review ${claimed.id}: the reviewer refused the request with its ${picked.figures.length} book figure(s); asked again without them`,
+          );
+          const evidence: ReviewFigureEvidence = {
+            // A refused figure is not curable by a retry: it joins the unread ones.
+            ...picked.evidence,
+            sent: [],
+            unreadable: [...picked.evidence.unreadable, ...picked.evidence.sent],
+          };
+          try {
+            return { ...(await send([], evidence)), figureEvidence: evidence };
+          } catch (retryError) {
+            await recordFailedSpend(retryError);
+            throw retryError;
+          }
+        }
         throw error;
       }
     };
@@ -692,6 +1171,8 @@ export async function runPackageReview(
     /**
      * L-4: the row's tokens and cost add up every paid attempt of every call;
      * its provider and model are the first review's (set only by that save).
+     * RV-5: the model that served each re-check is on that slide's fix entry
+     * (`StoredFix.reviewModel`), so a resumed or flagged-slide run is named too.
      */
     const recordUsage = async (call: ReviewCallAnswer['call'], extra: ReviewProgress) => {
       if (deps.signal?.aborted) return; // an evicted run writes nothing
@@ -713,21 +1194,53 @@ export async function runPackageReview(
 
     let review = claimed;
     let findings: StoredFinding[];
+    // SCI-02 (29 Nov 2026): load active pending candidate reports on EVERY run
+    // (first, refix, flagged, and successor), not only when `reviewedAt === null`.
+    // Wrapped best-effort so a read error never blocks the review itself.
+    let pendingCandidateReports: StoredScientificIssueReport[] = [];
+    const toCandidateReport = (
+      report: StoredScientificIssueReport,
+    ): CandidateScientificIssueReport => ({
+      id: report.id,
+      sceneId: report.sceneId,
+      elementId: report.elementId,
+      category: report.category,
+      suspectedContent: report.suspectedContent,
+      proposedCorrection: report.proposedCorrection,
+      explanation: report.explanation,
+      sourceEvidence: report.sourceEvidence,
+      sourceUnitIds: report.sourceUnitIds,
+    });
+    try {
+      await markObsoleteReportsForStageScenes(pool as unknown as Queryable, {
+        tenantId: claimed.tenantId,
+        versionId: claimed.versionId,
+        scenes,
+        now: now(),
+      });
+      pendingCandidateReports = await listActivePendingScientificIssueReports(
+        pool as unknown as Queryable,
+        {
+          tenantId: claimed.tenantId,
+          versionId: claimed.versionId,
+          scenes,
+        },
+      );
+    } catch (reportError) {
+      log.warn(
+        `package review ${claimed.id}: pending scientific issue reports could not be loaded; reviewing without them`,
+        JSON.stringify(describeErrorSafely(reportError)),
+      );
+      pendingCandidateReports = [];
+    }
     if (claimed.reviewedAt === null) {
-      // The attempt is read once for both model-gated deterministic findings (a failed
+      // The run's one attempt read (above) gates both deterministic findings (a failed
       // read adds nothing -- never a new failure point):
       // - g5.v11 (re-review finding 5c): a slide kept while it may still state a checked
       //   answer before the learner's try is a must-fix finding, stored with the first
       //   answer (a resume and a flagged-slide regeneration read it back);
       // - g5.v10/v11 (D2, 21 Nov 2026): the label-script check.
-      // Every package now reads the attempt here; any other Teaching Model gets neither
-      // finding and reviews exactly as before.
-      const attempt = await readAttemptById(pool as unknown as Queryable, claimed.attemptId)
-        .then(
-          (row) => row,
-          () => null,
-        )
-        .catch(() => null);
+      // Any other Teaching Model gets neither finding and reviews exactly as before.
       let leakFindings: StoredFinding[] = [];
       if (scenes.some(carriesGuideLeak) && isGuideAnswerModel(attempt?.teachingModel)) {
         leakFindings = guideLeakFindings(scenes, slides);
@@ -746,23 +1259,95 @@ export async function runPackageReview(
         log.warn(`package review ${claimed.id}: the lease moved on before the first call`);
         return null;
       }
+      const candidateReports: CandidateScientificIssueReport[] = pendingCandidateReports.map(
+        (report) => ({
+          id: report.id,
+          sceneId: report.sceneId,
+          elementId: report.elementId,
+          category: report.category,
+          suspectedContent: report.suspectedContent,
+          proposedCorrection: report.proposedCorrection,
+          explanation: report.explanation,
+          sourceEvidence: report.sourceEvidence,
+          sourceUnitIds: report.sourceUnitIds,
+        }),
+      );
       // The paid first review: the whole package in one call.
-      const { answer, call } = await callReviewer({ review: claimed, units: book.units, slides });
+      const { answer, call, figureEvidence } = await callReviewer({
+        review: claimed,
+        units: book.units,
+        slides,
+        ...(factCheck ? { factCheck: factCheck.check } : {}),
+        ...(candidateReports.length > 0 ? { candidateReports } : {}),
+      });
       // An answer that arrives after the eviction is the resumed run's to get.
       if (deps.signal?.aborted) return null;
+      // g5.v12 (fact coverage): the server states what no written slide carries (ids
+      // `b<n>`), and the reviewer's own S8 is kept only for a fact it does not name again.
+      const statedFacts = factCheck?.stated ?? [];
       findings = [
-        ...toStoredFindings(answer, slides),
+        ...toStoredFindings(answer, slides).filter(
+          (finding) => !duplicateStatedFact(finding, statedFacts),
+        ),
+        ...statedFacts,
         ...leakFindings,
         ...issueFindings,
         ...labelFindings,
       ];
+      // Review 27 Nov 2026 (dead ends (a), (c)): a first answer a press or a submit asked
+      // for only reviews -- no slide is regenerated in that run (the Stage may be a
+      // teacher's edit). Its findings are stored as the teacher's (NOT_ATTEMPTED), so a
+      // resumed run regenerates nothing either; the next press regenerates their slides.
+      if (isPressedFirstReview(claimed)) findings = teacherOwnedFindings(findings, slides);
+      // Review 27 Nov 2026 (HIGH): the first answer records each slide as it read it, so a
+      // resumed run never takes a person's edit made meanwhile as reviewed.
+      findings = stampReviewedDigests(findings, scenes);
+      // RV-1 (review 27 Nov 2026): a g5.v12 first review that could not see every book
+      // figure of its units (the call's share, a resumed run, a figure it could not read)
+      // did not read the whole book: the stored D-8 flag says so, so the Admin shows its
+      // warning line, exactly as for a cut book text.
+      const figuresCut = figureEvidence ? incomplete(figureEvidence) : false;
+      if (figuresCut) {
+        log.warn(
+          `package review ${claimed.id}: the first review did not see ${unseen(
+            figureEvidence!,
+          )} book figure(s) of its units`,
+        );
+      }
+      const bookTruncated = book.truncated || figuresCut;
+      // SCI-02: reconcile every active candidate report evaluated by this review.
+      if (pendingCandidateReports.length > 0) {
+        try {
+          const reviewedUnitIds = new Set(
+            book.sourceKind === 'content_units' ? book.units.map((unit) => String(unit.id)) : [],
+          );
+          await reconcileScientificIssueReportsAfterReview(pool as unknown as Queryable, {
+            tenantId: claimed.tenantId,
+            versionId: claimed.versionId,
+            reviewId: claimed.id,
+            reports: pendingCandidateReports,
+            findings,
+            scenes,
+            reviewedUnitIds,
+            bookTruncated,
+            now: now(),
+          });
+        } catch (reconcileError) {
+          log.warn(
+            `package review ${claimed.id}: failed to reconcile scientific issue reports`,
+            JSON.stringify(describeErrorSafely(reconcileError)),
+          );
+        }
+      }
       await recordUsage(call, {
         summary: answer.summary,
         findings,
         provider: call.provider,
         model: call.modelString,
         reviewedAt: now(),
-        bookTruncated: book.truncated,
+        bookTruncated,
+        // Review MEDIUM-2: what this first answer read, for a run that resumes it.
+        reviewBaseline: reviewBaselineOf(scenes),
       });
       review = {
         ...claimed,
@@ -770,21 +1355,48 @@ export async function runPackageReview(
         findings,
         provider: call.provider,
         model: call.modelString,
-        bookTruncated: book.truncated,
+        bookTruncated,
       };
     } else {
       // A resume: the first answer is stored; never pay for it twice.
       findings = claimed.findings;
     }
+    // Review MEDIUM-2: a run that did not ask for the first answer (a resume, or a
+    // flagged-slide run) starts from slides someone read only if they are the ones the
+    // stored first answer or the last verdict read -- the slides an earlier run of this
+    // review rewrote aside. Otherwise an edit made in between (after the first answer, or
+    // between a press and the sweep) was never reviewed, and this run stamps no verdict.
+    // LOW-B: each rewritten slide with the digest that run recorded on its findings after
+    // the fix (`seenAs`), so an edit made on it since is caught too.
+    const rewritten = new Map<string, string | undefined>(
+      claimed.fixes
+        .filter(
+          (fix) =>
+            Boolean(fix.regenerationId) &&
+            (fix.outcome === 'fixed' || fix.outcome === 'still_wrong'),
+        )
+        .map((fix) => [
+          fix.sceneId,
+          claimed.findings.find(
+            (finding) => finding.targetId === fix.sceneId && finding.sceneDigest !== undefined,
+          )?.sceneDigest,
+        ]),
+    );
+    const startsFromReviewed =
+      claimed.reviewedAt === null || startsFromBaseline(claimed.reviewBaseline, scenes, rewritten);
 
     let fixes: StoredFix[] = claimed.fixes;
+    /** A-34: the slides as this run last saw them (the fix loop's writes included). */
+    let seenScenes: readonly AppScene[] = scenes;
     if (deps.fixLoop && findings.length > 0) {
       // g5.v10 quality plan W2: the fix loop rolls back a fix that made a slide worse.
-      // A failed read keeps the v1 flow (review LOW: never a new failure point).
-      const attempt = await readAttemptById(pool as unknown as Queryable, claimed.attemptId).catch(
-        () => null,
-      );
+      // A failed read (the run's one read, above) keeps the v1 flow (review LOW: never a
+      // new failure point).
       const learnerFirst = isLearnerFirstModel(attempt?.teachingModel);
+      const fixLoopReviewedSceneIds = new Set<string>();
+      const fixLoopSentReportIds = new Set<string>();
+      const runStartCandidateIds = new Set(pendingCandidateReports.map((report) => report.id));
+      const fixLoopFindings: StoredFinding[] = [];
       const result = await deps.fixLoop({
         pool,
         review,
@@ -793,9 +1405,53 @@ export async function runPackageReview(
         scenes,
         findings,
         ...(learnerFirst ? { learnerFirst: true } : {}),
+        ...(figureSet ? { figureRoom } : {}),
+        ...(factCheck
+          ? {
+              factGapsOf: factCheck.gapsOf,
+              factParts: factCheck.parts,
+              quizUntestedOf: factCheck.quizUntestedOf,
+              structuralSceneIds: factCheck.structuralSceneIds,
+            }
+          : {}),
         heartbeat,
         callReviewer: async (request) => {
-          const answered = await callReviewer(request);
+          const focusIds = request.focusIds;
+          let focusedCandidates: CandidateScientificIssueReport[] = [];
+          if (focusIds && focusIds.size > 0) {
+            for (const id of focusIds) fixLoopReviewedSceneIds.add(id);
+            // SCI-02 (29 Nov 2026): re-read live pending reports at call time so
+            // any report emitted by an earlier auto-fix step reaches the reviewer
+            // on the next focused check. Best-effort: falls back to run-start list.
+            let candidatesAtCall: readonly StoredScientificIssueReport[] = pendingCandidateReports;
+            try {
+              const liveAtCall =
+                (await (deps.loadScenes ?? loadLiveScenes)(pool, claimed.stageId)) ?? scenes;
+              candidatesAtCall = await listActivePendingScientificIssueReports(
+                pool as unknown as Queryable,
+                {
+                  tenantId: claimed.tenantId,
+                  versionId: claimed.versionId,
+                  scenes: liveAtCall,
+                },
+              );
+            } catch (callReportError) {
+              log.warn(
+                `package review ${claimed.id}: could not reload pending scientific issue reports at focused check; using run-start list`,
+                JSON.stringify(describeErrorSafely(callReportError)),
+              );
+            }
+            const focusedReports = candidatesAtCall.filter((report) =>
+              focusIds.has(report.sceneId),
+            );
+            for (const report of focusedReports) fixLoopSentReportIds.add(report.id);
+            focusedCandidates = focusedReports.map(toCandidateReport);
+          }
+          const answered = await callReviewer({
+            ...request,
+            ...(focusedCandidates.length > 0 ? { candidateReports: focusedCandidates } : {}),
+          });
+          fixLoopFindings.push(...toStoredFindings(answered.answer, request.slides));
           await recordUsage(answered.call, {});
           return answered;
         },
@@ -814,22 +1470,79 @@ export async function runPackageReview(
       });
       findings = result.findings;
       fixes = result.fixes;
+      seenScenes = result.seenScenes ?? scenes;
+      // SCI-02 (29 Nov 2026): reconcile ONLY reports actually sent to the reviewer
+      // in this run, plus run-start candidates on slides this run reviewed. Any
+      // report emitted by auto-fix that no later focused check saw stays
+      // `pending_verification` so the next review settles it.
+      if (fixLoopReviewedSceneIds.size > 0) {
+        try {
+          await markObsoleteReportsForStageScenes(pool as unknown as Queryable, {
+            tenantId: claimed.tenantId,
+            versionId: claimed.versionId,
+            scenes: seenScenes,
+            now: now(),
+          });
+          const livePending = await listActivePendingScientificIssueReports(
+            pool as unknown as Queryable,
+            {
+              tenantId: claimed.tenantId,
+              versionId: claimed.versionId,
+              scenes: seenScenes,
+            },
+          );
+          const reviewedReports = livePending.filter(
+            (report) =>
+              fixLoopSentReportIds.has(report.id) ||
+              (runStartCandidateIds.has(report.id) && fixLoopReviewedSceneIds.has(report.sceneId)),
+          );
+          if (reviewedReports.length > 0) {
+            const reviewedUnitIds = new Set(
+              book.sourceKind === 'content_units' ? book.units.map((unit) => String(unit.id)) : [],
+            );
+            await reconcileScientificIssueReportsAfterReview(pool as unknown as Queryable, {
+              tenantId: claimed.tenantId,
+              versionId: claimed.versionId,
+              reviewId: claimed.id,
+              reports: reviewedReports,
+              findings: [...findings.filter((f) => f.status === 'open'), ...fixLoopFindings],
+              scenes: seenScenes,
+              reviewedUnitIds,
+              bookTruncated: review.bookTruncated,
+              now: now(),
+            });
+          }
+        } catch (reconcileError) {
+          log.warn(
+            `package review ${claimed.id}: failed to reconcile fix-loop scientific issue reports`,
+            JSON.stringify(describeErrorSafely(reconcileError)),
+          );
+        }
+      }
     } else {
       // No fix loop: every finding is the teacher's (Phase 2 behaviour).
-      findings = findings.map((finding) =>
-        finding.status === 'open' && finding.teacherReason === null
-          ? { ...finding, teacherReason: teacherOnlyReason(finding, slides) ?? 'NOT_ATTEMPTED' }
-          : finding,
-      );
+      findings = teacherOwnedFindings(findings, slides);
     }
     // 15 Nov 2026: each finding keeps its slide as the review last saw it (after
     // any fix), so a flagged-slide regeneration never overwrites a slide a person
-    // edited since. A failed read keeps the in-memory scenes (best effort).
-    const finalScenes =
-      (await (deps.loadScenes ?? loadLiveScenes)(pool, claimed.stageId).catch(() => null)) ??
-      scenes;
-    findings = withSceneDigests(findings, finalScenes);
-    return await end({ status: reviewStatusOf(findings), findings, fixes });
+    // edited since. Review 27 Nov 2026: from what the run saw, never a fresh read of the
+    // Stage, which would take in a teacher's edit made during the run as "reviewed".
+    findings = stampReviewedDigests(findings, scenes);
+    // A-34/A-34b: what this verdict is about -- only when the reviewer would still read the
+    // Stage as this run did (its own fixes included). The revision is read BEFORE the
+    // slides, so a write in between, or one after, leaves it behind the Stage: the gate
+    // then compares the review input, never takes a teacher's edit as reviewed. Any doubt
+    // (a changed or unreadable Stage, or a run that started on an unreviewed edit): none.
+    const reviewed = startsFromReviewed ? await revisionReviewed(seenScenes) : null;
+    return await end({
+      status: reviewStatusOf(findings),
+      findings,
+      fixes,
+      reviewedStageRev: reviewed?.rev ?? null,
+      reviewedStageDigest: reviewed?.digest ?? null,
+      // What this verdict read: the next flagged-slide run must start from it.
+      reviewBaseline: reviewed ? reviewBaselineOf(seenScenes) : null,
+    });
   } catch (error) {
     // L-1: an evicted run's aborted call is not the review's failure; the
     // eviction exists so the review is resumed.

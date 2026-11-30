@@ -10,6 +10,10 @@
  * g5.v10's `package-review-v2` also reads a text description of the pictures,
  * charts and drawings (`visuals`: the book image id, chart values, segment
  * lengths), never the picture itself.
+ *
+ * RV-1 (27 Nov 2026), g5.v12 only: the reviewer also SEES the book's own figures
+ * of the units each call judges (`loadReviewFigures`, `pickReviewFigures`), within
+ * the owner's cost cap. Every other Teaching Model stays text only.
  */
 import { createHash } from 'node:crypto';
 
@@ -22,6 +26,10 @@ import {
   guideItemKey,
   type ResolvedTeacherGuide,
 } from '@/lib/server/teaching-package/guide-answers';
+import { withoutNarrationAudio } from '@/lib/server/teaching-package/narration-audio-alignment';
+import { readSourceVisualDataUrl } from '@/lib/server/teaching-package/source-visual-bytes';
+import type { ReviewBaseline } from '@/lib/server/teaching-package/package-review-store';
+import type { SourceVisualManifestEntry } from '@/lib/types/teaching-package';
 import type { AppScene } from '@/lib/types/stage';
 
 /** Bounds that keep one review inside one call (plan §7: ~8k book, ~30k slide text). */
@@ -371,6 +379,529 @@ export async function loadReviewBookUnits(
   return { sourceKind: 'content_units', units: [], truncated: false };
 }
 
+// ── RV-1 (g5.v12 only): the book's own figures for the units the reviewer judges ──────
+
+/**
+ * The owner's cap: the book images (whole pages, or the crops when a lesson has none)
+ * add at most about $0.60 to one review run, worst case (page-images contract §4.3,
+ * 27 Nov 2026: a whole lesson's pages fit the first call; lesson 226's worst case was
+ * about $0.52; RV-1 had $0.30 for crops). Every image token is priced at the highest
+ * input or cache-write rate of either reviewer model (`reviewerImageTokenPriceUsd`),
+ * times the two paid attempts one reviewer call may make (primary, then fallback; no
+ * same-model retry).
+ */
+export const REVIEW_IMAGE_BUDGET_USD = 0.6;
+export const REVIEW_IMAGE_ATTEMPTS_PER_CALL = 2;
+/**
+ * A hard ceiling on the image tokens of one review run, whatever the rate card says
+ * (review 27 Nov: an underpriced `MODEL_RATE_CARD_OVERRIDES_JSON` entry must never
+ * widen the budget). 60,000 is the budget at today's $5/M: about 23 pages of 1568 px.
+ */
+export const REVIEW_IMAGE_MAX_TOKENS_PER_RUN = 60_000;
+/** The first (whole-package) call's share, so re-reviews always keep the rest. */
+export const REVIEW_FIRST_CALL_IMAGE_SHARE = 2 / 3;
+/**
+ * Opus 5.5's high-resolution tier (Claude API reference: 2576 px on the long edge,
+ * about 3.75 MP, up to about 4,784 tokens per image). A figure with no known size is
+ * never sent (`loadReviewFigures`); this is the count of the largest image.
+ */
+export const REVIEW_IMAGE_TOKENS_UNKNOWN_SIZE = 4_784;
+/**
+ * Request-size guards (review 27 Nov 2026), so a figure never makes the provider refuse
+ * the call: one figure at most 3.75 MB (5 MB as base64, the per-image limit) and 2000 px
+ * on each side (the limit when a request holds more than 20 images); one call at most 20
+ * figures and 20 MB of base64 (the request limit is 32 MB, the text included).
+ */
+export const REVIEW_FIGURE_MAX_BASE64_CHARS = 5_000_000;
+export const REVIEW_FIGURE_MAX_SIDE_PX = 2_000;
+export const REVIEW_CALL_MAX_FIGURES = 20;
+export const REVIEW_CALL_MAX_FIGURE_BASE64_CHARS = 20_000_000;
+/** Only these reach the reviewer (both providers read them; a GIF may be animated). */
+const REVIEW_FIGURE_TYPES: ReadonlySet<string> = new Set(['image/png', 'image/jpeg', 'image/webp']);
+
+export type ReviewFigureMediaType = 'image/png' | 'image/jpeg' | 'image/webp';
+
+/** One book figure as the reviewer sees it (RV-1). Never logged, never stored. */
+export interface ReviewFigure {
+  /** The id a slide's PICTURES line names (`src_3`), from the TE-minted file name. */
+  name: string;
+  unitIds: string[];
+  pageNumber: number | null;
+  mediaType: ReviewFigureMediaType;
+  /** Base64, no `data:` prefix. */
+  data: string;
+  /** `estimateImageTokens` of its width and height. */
+  tokens: number;
+  /**
+   * Page images (contract 27 Nov 2026): a whole book page (`page_<N>`), sent instead of
+   * the crops on it. Absent on a crop.
+   */
+  kind?: 'page';
+  /** A page: the crops (`src_N`) on it, which are never sent beside it. */
+  covers?: string[];
+  /** A page: its readable crops, sent instead when the page itself does not fit a call. */
+  coveredFigures?: ReviewFigure[];
+}
+
+/** A linked figure the reviewer could not be shown (its unit is reviewed from text). */
+export interface UnreadableReviewFigure {
+  name: string;
+  unitIds: string[];
+  /** The book page it is on, when known (a page image may show it instead). */
+  pageNumber?: number | null;
+  /** A whole page that could not be read (its crops are sent instead). */
+  kind?: 'page';
+}
+
+export interface ReviewFigureSet {
+  figures: ReviewFigure[];
+  /**
+   * Linked figures whose file could not be read or did not match its checksum. A finding
+   * that names one cannot be closed without it, and no retry cures it (a person decides).
+   */
+  unreadable: UnreadableReviewFigure[];
+  /**
+   * Linked figures no call may ever send (no known size, over 2000 px, over 5 MB, not
+   * PNG/JPEG/WebP). Nothing was ever read from them, so they never hold a finding open.
+   */
+  unsendable?: UnreadableReviewFigure[];
+  /** The Stage's figures could not be listed at all (a figure a finding names is unread). */
+  loadFailed?: boolean;
+  /**
+   * Review MEDIUM-B: the Stage has a page index that could not be read, so whether a page
+   * a finding names exists is unknown: it stays unread, like a crop under `loadFailed`.
+   */
+  pagesUnknown?: boolean;
+}
+
+/**
+ * An ESTIMATE of one image's input tokens, the larger of the two reviewer providers'
+ * documented rules: Claude Opus 5.5 (high-resolution tier) scales an image to at most
+ * 2576 px on its long edge and about 3.75 MP, then counts width × height / 750, at most
+ * about 4,784; OpenAI (high detail; GPT-6 Sol's rule is assumed the same) fits it in
+ * 2048 px, scales its short side to at most 768 px, and counts 85 + 170 per 512-px tile.
+ * No provider call: the real count is only known from the ledger after a paid call.
+ */
+export function estimateImageTokens(width?: number | null, height?: number | null): number {
+  if (!width || !height || width <= 0 || height <= 0) return REVIEW_IMAGE_TOKENS_UNKNOWN_SIZE;
+  const a = Math.min(1, 2576 / Math.max(width, height), Math.sqrt(3_750_000 / (width * height)));
+  const anthropic = Math.min(
+    REVIEW_IMAGE_TOKENS_UNKNOWN_SIZE,
+    Math.ceil((width * a * (height * a)) / 750),
+  );
+  const fit = Math.min(1, 2048 / Math.max(width, height));
+  const short = Math.min(1, 768 / Math.min(width * fit, height * fit));
+  const tiles = Math.ceil((width * fit * short) / 512) * Math.ceil((height * fit * short) / 512);
+  return Math.max(anthropic, 85 + 170 * tiles);
+}
+
+/** The same `src_N` the slide's PICTURES line reads from an image's file name. */
+const FIGURE_NAME = /\/(src_\d+)(?:_[^/]*)?\.[a-z]+$/i;
+
+/**
+ * The book figures linked to `unitIds` (`null`: every book figure of the Stage), read
+ * back through the existing crop reader (`readSourceVisualDataUrl`: only the reviewed
+ * Stage's media directory, checked against the manifest checksum). These are the figures
+ * the generation selected and materialized (`sourceVisuals`); a teacher-guide answer
+ * drawing (no unit, `guide_<n>` file) is never one, and neither is a path of another
+ * Stage. FAIL-SOFT: a figure whose file cannot be read is listed in `unreadable`, one no
+ * call may send (no known size, a request-size guard, another type) in `unsendable`, and
+ * its unit is reviewed from its text, as before.
+ */
+export async function loadReviewFigures(
+  sourceVisuals: readonly SourceVisualManifestEntry[] | null | undefined,
+  unitIds: ReadonlySet<string> | null,
+  options: { stageId?: string } = {},
+  read: typeof readSourceVisualDataUrl = readSourceVisualDataUrl,
+): Promise<ReviewFigureSet> {
+  const figures: ReviewFigure[] = [];
+  const unreadable: UnreadableReviewFigure[] = [];
+  const unsendable: UnreadableReviewFigure[] = [];
+  const stagePrefix = options.stageId ? `/api/classroom-media/${options.stageId}/media/` : null;
+  for (const entry of sourceVisuals ?? []) {
+    const figureUnits = (entry.sourceContentUnitIds ?? []).map(String);
+    if (figureUnits.length === 0) continue;
+    if (unitIds && !figureUnits.some((id) => unitIds.has(id))) continue;
+    const name = FIGURE_NAME.exec(entry.servingPath)?.[1];
+    if (!name || (stagePrefix && !entry.servingPath.startsWith(stagePrefix))) continue;
+    const sized =
+      typeof entry.width === 'number' &&
+      typeof entry.height === 'number' &&
+      entry.width > 0 &&
+      entry.height > 0 &&
+      Math.max(entry.width, entry.height) <= REVIEW_FIGURE_MAX_SIDE_PX;
+    const pageNumber = entry.pageNumber ?? null;
+    if (!sized) {
+      unsendable.push({ name, unitIds: figureUnits, pageNumber });
+      continue;
+    }
+    const dataUrl = await read(entry.servingPath, { sha256: entry.sha256 }).catch(() => undefined);
+    const parsed = dataUrl ? /^data:([^;,]+);base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl) : null;
+    if (!parsed) {
+      unreadable.push({ name, unitIds: figureUnits, pageNumber });
+      continue;
+    }
+    if (
+      !REVIEW_FIGURE_TYPES.has(parsed[1]!) ||
+      parsed[2]!.length > REVIEW_FIGURE_MAX_BASE64_CHARS
+    ) {
+      unsendable.push({ name, unitIds: figureUnits, pageNumber });
+      continue;
+    }
+    figures.push({
+      name,
+      unitIds: figureUnits,
+      pageNumber: entry.pageNumber ?? null,
+      mediaType: parsed[1] as ReviewFigureMediaType,
+      data: parsed[2]!,
+      tokens: estimateImageTokens(entry.width, entry.height),
+    });
+  }
+  return { figures, unreadable, unsendable };
+}
+
+/** Page images (contract 27 Nov 2026): a whole page's name in the labels and the evidence. */
+export function pageFigureName(pageNumber: number): string {
+  return `page_${pageNumber}`;
+}
+
+/** Whether a book-image name is a whole page's (`page_<N>`), not a crop's (`src_N`). */
+function isPageName(name: string): boolean {
+  return /^page_\d+$/.test(name);
+}
+
+/** One stored page, where the reviewed Stage serves it (`readStageSourcePages`). */
+export interface ReviewPageSource {
+  pageNumber: number;
+  servingPath: string;
+  sha256: string;
+  width: number;
+  height: number;
+  unitIds: readonly string[];
+}
+
+/**
+ * Page images (contract 27 Nov 2026, §4.3): the Stage's whole book pages REPLACE the crops
+ * on them, so nothing is sent twice; a crop whose page has no readable image stays, as
+ * the fallback. Each page names the crops it holds (`covers`), so a slide's `src_N` and a
+ * finding's «[الشكل src_N]» map to it. Pages are read through the same checksum-verified
+ * reader as the crops. A page that cannot be read is listed unread (a finding read from it
+ * cannot be confirmed); one no call may send is never sendable; their crops stay. `null`
+ * or no page: the crops' set as it is.
+ */
+export async function withReviewPages(
+  set: ReviewFigureSet,
+  pages: readonly ReviewPageSource[] | null,
+  read: typeof readSourceVisualDataUrl = readSourceVisualDataUrl,
+): Promise<ReviewFigureSet> {
+  if (!pages || pages.length === 0) return set;
+  const shown = new Map<number, ReviewFigure>();
+  const unreadable: UnreadableReviewFigure[] = [];
+  const unsendable: UnreadableReviewFigure[] = [];
+  for (const page of [...pages].sort((a, b) => a.pageNumber - b.pageNumber)) {
+    const name = pageFigureName(page.pageNumber);
+    const listed = {
+      name,
+      unitIds: [...page.unitIds],
+      pageNumber: page.pageNumber,
+      kind: 'page' as const,
+    };
+    if (Math.max(page.width, page.height) > REVIEW_FIGURE_MAX_SIDE_PX) {
+      unsendable.push(listed);
+      continue;
+    }
+    const dataUrl = await read(page.servingPath, { sha256: page.sha256 }).catch(() => undefined);
+    const parsed = dataUrl ? /^data:([^;,]+);base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl) : null;
+    if (!parsed) {
+      unreadable.push(listed);
+      continue;
+    }
+    if (parsed[1] !== 'image/jpeg' || parsed[2]!.length > REVIEW_FIGURE_MAX_BASE64_CHARS) {
+      unsendable.push(listed);
+      continue;
+    }
+    shown.set(page.pageNumber, {
+      name,
+      unitIds: [...page.unitIds],
+      pageNumber: page.pageNumber,
+      mediaType: 'image/jpeg',
+      data: parsed[2]!,
+      tokens: estimateImageTokens(page.width, page.height),
+      kind: 'page',
+      covers: [],
+    });
+  }
+  /** The shown page a crop is on: it takes the crop's name and units. */
+  const coveredBy = (
+    crop: { name: string; unitIds: readonly string[] },
+    pageNumber?: number | null,
+  ) => {
+    const page = pageNumber ? shown.get(pageNumber) : undefined;
+    if (!page) return false;
+    page.covers!.push(crop.name);
+    for (const id of crop.unitIds) if (!page.unitIds.includes(id)) page.unitIds.push(id);
+    return true;
+  };
+  const crops = set.figures.filter((figure) => {
+    if (!coveredBy(figure, figure.pageNumber)) return true;
+    // Its page shows it; kept on the page as the cheaper fallback (`pickReviewFigures`).
+    const page = shown.get(figure.pageNumber!)!;
+    page.coveredFigures = [...(page.coveredFigures ?? []), figure];
+    return false;
+  });
+  const unreadCrops = set.unreadable.filter((figure) => !coveredBy(figure, figure.pageNumber));
+  const unsendableCrops = (set.unsendable ?? []).filter(
+    (figure) => !coveredBy(figure, figure.pageNumber),
+  );
+  return {
+    figures: [...shown.values(), ...crops],
+    unreadable: [...unreadable, ...unreadCrops],
+    unsendable: [...unsendable, ...unsendableCrops],
+    ...(set.loadFailed ? { loadFailed: true } : {}),
+  };
+}
+
+const ARABIC_INDIC_DIGITS = '٠١٢٣٤٥٦٧٨٩';
+
+function westernDigits(digits: string): string {
+  return digits
+    .split('')
+    .map((digit) => {
+      const index = ARABIC_INDIC_DIGITS.indexOf(digit);
+      return index >= 0 ? String(index) : digit;
+    })
+    .join('')
+    .replace(/^0+(?=\d)/, '');
+}
+
+/**
+ * Page images: every whole page a finding's book quote names, as `page_<N>` -- ONLY the
+ * v12 rubric's bracketed «[الصفحة N]» (Arabic-Indic digits too). Review of 97cc78c3..4f6f8ddb
+ * (H-1): a page number the book itself prints («تمرين صفحة 45») is book text, never a
+ * name.
+ */
+export function namedPages(quote: string | null | undefined): string[] {
+  const names = new Set<string>();
+  // LOW: «[صفحة N]» too (with or without «ال»); the brackets stay required.
+  const pattern = /\[\s*(?:ال)?صفحة\s*([0-9٠-٩]+)\s*\]/g;
+  for (let match = pattern.exec(quote ?? ''); match; match = pattern.exec(quote ?? '')) {
+    names.add(pageFigureName(Number(westernDigits(match[1]!))));
+  }
+  return [...names];
+}
+
+/** Every book image a finding's quote names: its crops (`src_N`) and its pages (`page_N`). */
+export function namedBookImages(quote: string | null | undefined): string[] {
+  return [...namedFigures(quote), ...namedPages(quote)];
+}
+
+/**
+ * Every `src_N` a finding's book quote names (the v12 rubric's «[الشكل src_N]»), in the
+ * form the figures carry: any case, `src_3`, `src-3` or `src 3`, Arabic-Indic digits too.
+ */
+export function namedFigures(quote: string | null | undefined): string[] {
+  const names = new Set<string>();
+  const pattern = /src[\s_-]?([0-9٠-٩]+)/gi;
+  for (let match = pattern.exec(quote ?? ''); match; match = pattern.exec(quote ?? '')) {
+    names.add(`src_${westernDigits(match[1]!)}`);
+  }
+  return [...names];
+}
+
+/** The units a call judges: every slide's on a first review, the focused ones' on a re-review. */
+export function judgedUnitIds(
+  slides: readonly Pick<ReviewSlide, 'id' | 'citedUnitIds'>[],
+  focusIds?: ReadonlySet<string>,
+): Set<string> {
+  const judged = focusIds ? slides.filter((slide) => focusIds.has(slide.id)) : slides;
+  return new Set(judged.flatMap((slide) => slide.citedUnitIds.map(String)));
+}
+
+/**
+ * What one call could show of the figures it wanted (names only), sorted by whether a
+ * fresh review run could cure it (RV-4: a re-check without the evidence is no proof).
+ */
+export interface ReviewFigureEvidence {
+  /** Sent with the call. */
+  sent: string[];
+  /**
+   * CURABLE: readable, not sent because this run's budget ran out or the run may send
+   * none (a resumed run). A fresh first run (Regenerate flagged) sends them.
+   */
+  held: string[];
+  /**
+   * NOT CURABLE: wanted but unreadable (a read or checksum failure, the figures could not
+   * be listed, or the provider refused them), or more than one call can ever carry (over
+   * 20 figures, 20 MB or a whole run's budget). No retry cures these: a person decides.
+   */
+  unreadable: string[];
+  /** Never sendable (`ReviewFigureSet.unsendable`): nothing was read from them; no hold. */
+  unsendable: string[];
+}
+
+/** A book image's own name, and the crops it covers when it is a whole page. */
+function namesOf(figure: Pick<ReviewFigure, 'name' | 'covers'>): string[] {
+  return [figure.name, ...(figure.covers ?? [])];
+}
+
+/**
+ * Whether a call wants one book image: one of its judged units' (`unitIds`), one a
+ * finding names (`alsoNames`, a page by a crop it covers too), or -- on the first review
+ * (`allPages`) -- any whole page of the lesson.
+ */
+function wantsBookImage(
+  unitIds: ReadonlySet<string>,
+  alsoNames: readonly string[],
+  allPages: boolean,
+) {
+  const named = new Set(alsoNames);
+  return (figure: {
+    name: string;
+    unitIds: readonly string[];
+    kind?: 'page';
+    covers?: readonly string[];
+  }) =>
+    (allPages && figure.kind === 'page') ||
+    named.has(figure.name) ||
+    (figure.covers ?? []).some((name) => named.has(name)) ||
+    figure.unitIds.some((id) => unitIds.has(id));
+}
+
+/**
+ * Pick one call's figures within `tokenCap`, in manifest order (a figure that does not
+ * fit is left out, a smaller later one may still fit), at most `REVIEW_CALL_MAX_FIGURES`
+ * and `REVIEW_CALL_MAX_FIGURE_BASE64_CHARS`. A call wants the figures of its judged
+ * units and every figure `alsoNames` lists (the figures the slide's findings were read
+ * from). `evidence` says what it could not show, and whether a fresh run would cure it:
+ * `freshRunBudget` is what a fresh first run may send in all (`reviewImageTokenBudget`).
+ *
+ * Page images (contract 27 Nov 2026): `allPages` (the first review) wants every whole
+ * page of the lesson; a page is also wanted when a name it `covers` is. Each evidence
+ * list names a page together with the crops it covers, so a finding read from a crop on
+ * a held page is held too.
+ */
+export function pickReviewFigures(
+  set: ReviewFigureSet,
+  unitIds: ReadonlySet<string>,
+  tokenCap: number,
+  alsoNames: readonly string[] = [],
+  freshRunBudget: number = REVIEW_IMAGE_MAX_TOKENS_PER_RUN,
+  options: { allPages?: boolean } = {},
+): { figures: ReviewFigure[]; tokens: number; held: number; evidence: ReviewFigureEvidence } {
+  const wants = wantsBookImage(unitIds, alsoNames, options.allPages === true);
+  const wanted = set.figures.filter(wants);
+  // A call whose wanted figures no fresh run could carry holds some on every run: those
+  // holds are not curable (a retry would pay again and again for the same hold).
+  const fitsOneRun =
+    wanted.length <= REVIEW_CALL_MAX_FIGURES &&
+    wanted.reduce((sum, figure) => sum + figure.data.length, 0) <=
+      REVIEW_CALL_MAX_FIGURE_BASE64_CHARS &&
+    wanted.reduce((sum, figure) => sum + figure.tokens, 0) <= freshRunBudget;
+  const figures: ReviewFigure[] = [];
+  let tokens = 0;
+  let chars = 0;
+  const place = (figure: ReviewFigure): boolean => {
+    if (
+      !figure.data ||
+      tokens + figure.tokens > tokenCap ||
+      figures.length >= REVIEW_CALL_MAX_FIGURES ||
+      chars + figure.data.length > REVIEW_CALL_MAX_FIGURE_BASE64_CHARS
+    ) {
+      return false;
+    }
+    figures.push(figure);
+    tokens += figure.tokens;
+    chars += figure.data.length;
+    return true;
+  };
+  for (const figure of wanted) {
+    if (place(figure)) continue;
+    // Review of 97cc78c3..4f6f8ddb (LOW): a whole page that does not fit still sends the
+    // cheaper crops it covers, each one that fits.
+    for (const crop of figure.coveredFigures ?? []) place(crop);
+  }
+  const sentNames = new Set(figures.map((figure) => figure.name));
+  const sent = new Set(figures.flatMap(namesOf));
+  const notSent = wanted
+    .filter((figure) => !sentNames.has(figure.name))
+    .flatMap(namesOf)
+    .filter((name) => !sent.has(name));
+  const known = new Set([
+    ...set.figures.flatMap(namesOf),
+    ...set.unreadable.map((figure) => figure.name),
+    ...(set.unsendable ?? []).map((figure) => figure.name),
+  ]);
+  // No fresh run may send any figure (no reviewer price): nothing could ever be seen.
+  const neverSent = freshRunBudget <= 0;
+  const unreadable = [
+    ...set.unreadable.filter(wants).map((figure) => figure.name),
+    ...(fitsOneRun || neverSent ? [] : notSent),
+    // A figure a finding names that the Stage's book figures do not hold (they could not
+    // be listed, or the name is not among them) was never seen: unread, never closed by
+    // this re-check. The set holds EVERY book figure of the Stage (`loadStageFigures`).
+    // Review H-1: a PAGE name the Stage does not hold (no page index at all, or a page
+    // outside the stored set) names nothing -- never unread, never a hold. MEDIUM-B: only
+    // when the listing succeeded; under a failed listing or an unreadable page index the
+    // page may exist, so it stays unread, like a crop.
+    ...alsoNames.filter(
+      (name) =>
+        !known.has(name) &&
+        (!isPageName(name) || set.loadFailed === true || set.pagesUnknown === true),
+    ),
+  ];
+  return {
+    figures,
+    tokens,
+    // NIT: the wanted images not sent (a page's crops sent in its place never count).
+    held: wanted.filter((figure) => !sentNames.has(figure.name)).length,
+    evidence: {
+      sent: [...sent],
+      held: fitsOneRun && !neverSent ? notSent : [],
+      unreadable: [...new Set(unreadable)],
+      unsendable: [
+        ...(set.unsendable ?? []).filter(wants).map((figure) => figure.name),
+        ...(neverSent ? notSent : []),
+      ],
+    },
+  };
+}
+
+/**
+ * RV-1/RV-4 (review 27 Nov 2026): whether one re-check of a slide can still be sent
+ * every readable figure it wants out of `tokensLeft`, so the fix loop never pays for a
+ * regeneration whose re-check would hold them back (a curable hold costs nothing then:
+ * the next fresh run takes it). Wanted figures no fresh run may carry are not a budget
+ * question (those holds are not curable), so they never block.
+ */
+export function figureRoomFor(
+  set: ReviewFigureSet,
+  unitIds: ReadonlySet<string>,
+  alsoNames: readonly string[],
+  tokensLeft: number,
+  freshRunBudget: number,
+  options: { cropsSuffice?: boolean } = {},
+): boolean {
+  const wanted = set.figures.filter(wantsBookImage(unitIds, alsoNames, false));
+  const tokens = wanted.reduce((sum, figure) => sum + figure.tokens, 0);
+  const chars = wanted.reduce((sum, figure) => sum + figure.data.length, 0);
+  const fitsOneRun =
+    wanted.length <= REVIEW_CALL_MAX_FIGURES &&
+    chars <= REVIEW_CALL_MAX_FIGURE_BASE64_CHARS &&
+    tokens <= freshRunBudget;
+  if (wanted.length === 0 || !fitsOneRun) return true;
+  // Review LOW: a whole page that does not fit is sent as its cheaper crops
+  // (`pickReviewFigures`), so the room is priced with them too -- only when the crops
+  // suffice (`cropsSuffice`: no finding of the slide is HIGH or names a page). Otherwise
+  // the held page would hold the finding again after a paid regeneration.
+  if (options.cropsSuffice !== true) return tokens <= tokensLeft;
+  const cheapest = wanted.reduce((sum, figure) => {
+    const crops = figure.coveredFigures ?? [];
+    const cropTokens = crops.reduce((total, crop) => total + crop.tokens, 0);
+    return sum + (crops.length > 0 ? Math.min(figure.tokens, cropTokens) : figure.tokens);
+  }, 0);
+  return tokens <= tokensLeft || cheapest <= tokensLeft;
+}
+
 /** Scenes in display order. */
 export function reviewSlidesOf(scenes: readonly AppScene[]): ReviewSlide[] {
   return [...scenes]
@@ -383,11 +914,143 @@ export function reviewSlidesOf(scenes: readonly AppScene[]): ReviewSlide[] {
  * same material the fix loop's "slide changed" guard compares). Stored on each
  * finding when a review finishes, so the flagged-slide regeneration can leave
  * out a slide a person edited since (15 Nov 2026). Content only: a scene
- * revision counter also moves on a save that changed nothing.
+ * revision counter also moves on a save that changed nothing. The Agent API's
+ * `reviewed_scene_digest` is this digest, so its per-finding `stale` keeps working.
+ *
+ * Review of 7d7dddc6 (MEDIUM-2), the rule: an edit is any change to the scene, ignoring
+ * GEOMETRY only -- each canvas element's `left`, `top`, `width`, `height` and `rotate`
+ * (groups' elements too) are left out, so a layout-only change (an auto-height autosave, a
+ * moved box) is no edit. Everything else a teacher edits stays in: every action
+ * (whiteboard drawing, narration text, voice and speed), every image source, the HTML with
+ * its styles and sub- or superscript. Narration AUDIO stays out as before (each speech
+ * action's `audioId`, `audioUrl`, `audioProvenance`, `audioInvalidated`): voicing a slide
+ * is no edit of it.
  */
-export function reviewedSceneDigest(scene: AppScene): string {
+export function sceneEditDigest(scene: AppScene): string {
+  // Review of ef78fd7a/4bc87796 (MEDIUM-A): canonical, so a slide built in memory (a
+  // voiced scene) and the same slide read back from JSONB (which reorders keys) agree.
+  // A digest stored before this differs once; nothing is approved in production yet.
   return createHash('sha256')
-    .update(JSON.stringify({ title: scene.title, content: scene.content, actions: scene.actions }))
+    .update(
+      canonicalJson({
+        title: scene.title,
+        content: withoutGeometry(scene.content),
+        actions: withoutNarrationAudio(scene).actions,
+      }),
+    )
     .digest('base64url')
     .slice(0, 22);
+}
+
+/** The element fields that place an element, and nothing else (review of 7d7dddc6). */
+const GEOMETRY_FIELDS: ReadonlySet<string> = new Set(['left', 'top', 'width', 'height', 'rotate']);
+
+/** A Scene's content with every canvas element's geometry fields left out. */
+function withoutGeometry(content: unknown): unknown {
+  const canvas = (content as { canvas?: { elements?: unknown } } | null | undefined)?.canvas;
+  if (!canvas || !Array.isArray(canvas.elements)) return content;
+  const strip = (element: unknown): unknown => {
+    if (!element || typeof element !== 'object' || Array.isArray(element)) return element;
+    const out: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(element as Record<string, unknown>)) {
+      if (GEOMETRY_FIELDS.has(key)) continue;
+      out[key] = key === 'elements' && Array.isArray(value) ? value.map(strip) : value;
+    }
+    return out;
+  };
+  return {
+    ...(content as Record<string, unknown>),
+    canvas: { ...canvas, elements: canvas.elements.map(strip) },
+  };
+}
+
+/** JSON with every object's keys in sorted order (arrays keep theirs), `undefined` dropped. */
+export function canonicalJson(value: unknown): string {
+  const sorted = (input: unknown): unknown => {
+    if (Array.isArray(input))
+      return input.map((item) => (item === undefined ? null : sorted(item)));
+    if (input === null || typeof input !== 'object') return input;
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(input as Record<string, unknown>).sort()) {
+      const item = (input as Record<string, unknown>)[key];
+      if (item !== undefined) out[key] = sorted(item);
+    }
+    return out;
+  };
+  return JSON.stringify(sorted(value)) ?? 'null';
+}
+
+/**
+ * A-34b (27 Nov 2026): the WHOLE Stage as the package reviewer reads it -- the digest of
+ * the review input itself (`reviewSlidesOf`, the exact slides every reviewer call is
+ * built from), in slide order. A verdict stays fresh while this is unchanged.
+ *
+ * It covers the slide SEQUENCE -- each slide's id in its place (a reorder, an added or a
+ * deleted slide all change it) -- and, per slide: title, scene type, content role, cited
+ * units, the visible text (text boxes, shape text, LaTeX, table cells; tags out as
+ * `stripTags` reads them, so `10<sup>3</sup>` stays «10 3»; clipped where the
+ * reviewer's copy is), the narration text, a quiz's questions, options, answers and
+ * explanations, pictures by book image id, charts by their values, drawn line lengths,
+ * arrow and text-free shape counts, and the bank-quiz flag.
+ *
+ * It ignores what the reviewer never reads: the stored `order` numbers themselves (a
+ * renumbering that moves no slide stays fresh), element positions and sizes (so a text
+ * auto-height pass, or any layout-only move of a text box, picture or shape, stays fresh),
+ * styles and markup around the same words, narration audio references, alignment
+ * baselines, and every other field of the Scene. (A tag added INSIDE a word -- a coloured
+ * letter -- reads as a space, so it counts as a change: one extra review, failing safe.)
+ */
+export function reviewInputDigest(scenes: readonly AppScene[]): string {
+  // Ties in `order` are broken by id, so every reader of the Stage gives one sequence.
+  const ordered = [...scenes].sort(
+    (a, b) => (a.order ?? 0) - (b.order ?? 0) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+  );
+  // The sequence is the array; the order numbers are dropped (review LOW).
+  const slides = reviewSlidesOf(ordered).map(({ order: _order, ...slide }) => slide);
+  return createHash('sha256').update(canonicalJson(slides)).digest('base64url').slice(0, 32);
+}
+
+/** Review MEDIUM-2: one slide's review input (`reviewInputDigest`'s material, one slide). */
+export function slideInputDigest(scene: AppScene): string {
+  const { order: _order, ...slide } = sceneToReviewSlide(scene);
+  return createHash('sha256').update(canonicalJson(slide)).digest('base64url').slice(0, 22);
+}
+
+/** Review MEDIUM-2: the baseline a first answer or a verdict records of the slides it read. */
+export function reviewBaselineOf(scenes: readonly AppScene[]): ReviewBaseline {
+  const ordered = [...scenes].sort(
+    (a, b) => (a.order ?? 0) - (b.order ?? 0) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+  );
+  return {
+    digest: reviewInputDigest(ordered),
+    sequence: ordered.map((scene) => scene.id),
+    slides: Object.fromEntries(ordered.map((scene) => [scene.id, slideInputDigest(scene)])),
+  };
+}
+
+/**
+ * Review MEDIUM-2: whether a run that did not ask for the first answer starts from the
+ * slides its baseline read -- the same slides in the same sequence, and each one the same
+ * review input. A slide an earlier run of this review rewrote (a resume after a fix) is
+ * compared instead with the digest that run recorded on its findings after the fix
+ * (`rewritten`: slide id → that finding digest, a `sceneEditDigest`; review of 9009dfc4,
+ * LOW-B), so an edit made on it since is caught too; none recorded fails closed. No
+ * baseline (a row from before A-34): no.
+ */
+export function startsFromBaseline(
+  baseline: ReviewBaseline | null,
+  scenes: readonly AppScene[],
+  rewritten: ReadonlyMap<string, string | undefined>,
+): boolean {
+  if (!baseline) return false;
+  const now = reviewBaselineOf(scenes);
+  if (now.sequence.length !== baseline.sequence.length) return false;
+  if (now.sequence.some((id, index) => baseline.sequence[index] !== id)) return false;
+  if (rewritten.size === 0) return now.digest === baseline.digest;
+  const byId = new Map(scenes.map((scene) => [scene.id, scene]));
+  return now.sequence.every((id) =>
+    rewritten.has(id)
+      ? rewritten.get(id) !== undefined && sceneEditDigest(byId.get(id)!) === rewritten.get(id)
+      : now.slides[id] === baseline.slides[id],
+  );
 }

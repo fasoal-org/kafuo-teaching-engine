@@ -66,9 +66,12 @@ import {
   stageHasNarrationAudio,
 } from '@/lib/server/teaching-package/narration-audio-issue';
 import {
+  isBookPartPlacementModel,
   isLearnerFirstModel,
+  isLessonBudgetModel,
   isTeacherParityModel,
 } from '@/lib/server/teaching-package/book-coverage';
+import { canInsertSceneWithinBudget } from '@/lib/server/teaching-package/lesson-budget';
 import {
   pinnedQuotesIn,
   sacredPolicyModeFor,
@@ -177,6 +180,13 @@ export async function insertOneScene(input: InsertOneSceneInput): Promise<Insert
   if (outline.type !== 'slide') {
     return failure('SCENE_CONTENT_GENERATION_FAILED', 'only a slide can be inserted');
   }
+  const budgetCheck = canInsertSceneWithinBudget(
+    input.scenes.length,
+    isLessonBudgetModel(input.teachingModel),
+  );
+  if (!budgetCheck.allowed) {
+    return failure('SCENE_CONTENT_GENERATION_FAILED', budgetCheck.message);
+  }
   const assertRoute = input.assertRouteAvailable ?? (() => {});
   const generateContent = input.generateContent ?? generateSceneContent;
   const generateActions = input.generateActions ?? generateSceneActions;
@@ -227,6 +237,8 @@ export async function insertOneScene(input: InsertOneSceneInput): Promise<Insert
       ...(isTeacherParityModel(input.teachingModel) ? { visibleWorkingSteps: true } : {}),
       // g5.v10 (learner-first plan W4): the same canvas rules as the run.
       ...(isLearnerFirstModel(input.teachingModel) ? { learnerFirst: true } : {}),
+      // g5.v12 (W2.5): the opener carries no objectives and no big idea, as in the run.
+      ...(isBookPartPlacementModel(input.teachingModel) ? { bookPartOpener: true } : {}),
       ...sacredPrompt,
       ...(correctiveNote ? { correctiveNote } : {}),
       onFailure: (event) => {
@@ -318,6 +330,7 @@ export async function insertOneScene(input: InsertOneSceneInput): Promise<Insert
                 ? { imageNotes: buildNarrationImageNotes(outline, assignedImages, imageMapping) }
                 : {}),
               ...(isLearnerFirstModel(input.teachingModel) ? { learnerFirst: true } : {}),
+              ...(isBookPartPlacementModel(input.teachingModel) ? { bookPartOpener: true } : {}),
               ...sacredPrompt,
               onFallback: (info) => {
                 fellBack = info;

@@ -13,6 +13,7 @@ import type {
   PPTElement,
   QuizQuestion,
   SlideBackground,
+  SlideContentRole,
   TextDirection,
   WidgetType,
 } from '@openmaic/dsl';
@@ -25,6 +26,7 @@ import {
   type VisibleSlideInput,
 } from './slide-generation-inputs.js';
 import { buildSlideNarrationRoleContext, buildSlideRoleContext } from './slide-role-guidance.js';
+import { flowInstructionsForRole } from './flow-role-instructions.js';
 import { generateSlideAssistance, visibleCanvasText } from './slide-assistance.js';
 import {
   canvasKeyPoints,
@@ -65,7 +67,11 @@ import {
   validateGameDragContract,
   withGameDragCorrection,
 } from './game-drag-runtime.js';
-import { parseActionsFromStructuredOutput } from './action-parser.js';
+import {
+  parseActionsAndReportsFromStructuredOutput,
+  parseActionsFromStructuredOutput,
+  type ScientificIssueReportInput,
+} from './action-parser.js';
 import { parseJsonResponse } from './json-repair.js';
 import {
   buildCourseContext,
@@ -94,8 +100,10 @@ import type {
 } from './pipeline-types.js';
 import { noopGenerationLogger, type GenerationLogger } from './logger.js';
 import {
+  buildQuestionSourceContext,
   buildSceneSourceContext,
   MAX_SCENE_SOURCE_CHARS,
+  type BookGroundedQuestions,
   type SourceUnitText,
 } from './source-unit-context.js';
 import { isLearnerFirstFrameSlide } from './teaching-flow-policy.js';
@@ -231,6 +239,16 @@ export interface SceneContentOptions {
    * guidance (`buildSceneSourceContext`). Absent → the prompt is unchanged.
    */
   sourceUnits?: readonly SourceUnitText[];
+  allowSummarySourceContext?: boolean;
+  flowContext?: SceneFlowContext;
+  scientificCorrection?: boolean;
+  /**
+   * g5.v12 only (critical items 27 Nov 2026, QZ-1 and QZ-6), with `sourceUnits`: a quiz's
+   * questions are written from the approved text of the units it cites, and a try-it
+   * slide sets its cited check units' own text (`buildQuestionSourceContext`). Absent →
+   * every prompt is byte-identical.
+   */
+  bookGroundedQuestions?: BookGroundedQuestions;
   /**
    * Slide only: the caller's flow writes every hidden step visibly (g5.v8,
    * teacher-parity plan I-2). A worked-example slide then gets the
@@ -243,6 +261,11 @@ export interface SceneContentOptions {
    * learner-first rules (`learnerFirstSlideRules`). Absent → unchanged.
    */
   learnerFirst?: boolean;
+  /**
+   * Slide only: g5.v12 (Wave 2, W2.5), a book-part lesson. Its opening (`orientation`)
+   * slide lists no learning objectives and states no big idea. Absent → unchanged.
+   */
+  bookPartOpener?: boolean;
   /**
    * Kafuo Q-4: the Quran and hadith policy, with the protected quotes of the
    * units this scene cites. Absent → every prompt is byte-identical.
@@ -264,6 +287,11 @@ export interface SceneActionsOptions {
    * action prompts render byte-identically to today.
    */
   learnerFirst?: boolean;
+  /**
+   * Slide only: g5.v12 (Wave 2, W2.5). The opening slide's narration frames the hook and
+   * the context, never objectives or a big idea. Absent → unchanged.
+   */
+  bookPartOpener?: boolean;
   /**
    * ONE resolved Teaching Model Flow position (Module 3/4 W1, TAE-RQ-009) —
    * the WHEN this scene teaches, resolved by orchestration. The generator
@@ -315,6 +343,8 @@ export interface SceneActionsOptions {
    * slides never receive it (answer boundary). Absent → the prompt is unchanged.
    */
   sourceUnits?: readonly SourceUnitText[];
+  allowSummarySourceContext?: boolean;
+  useCanvasKeyPoints?: boolean;
   /**
    * Slide only: what each textbook image on the canvas shows and teaches, keyed
    * by the image element's `src`, so narration explains every image it can see
@@ -326,6 +356,20 @@ export interface SceneActionsOptions {
    * quote), with the protected quotes of the cited units. Absent → unchanged.
    */
   sacredText?: SacredTextPromptContext;
+  /**
+   * SCI-02 (29 Nov 2026; @openmaic/generation 0.3.22 — 0.3.21 is reserved by
+   * `experiment/narration-v2.1`): enable structured scientific error reporting
+   * instructions in the slide narration system prompt. The prompt is unchanged
+   * only for callers that do not pass `scientificIssueReporting`; every
+   * production path passes it, so every production narration prompt changes.
+   */
+  scientificIssueReporting?: boolean;
+  /**
+   * SCI-02: callback invoked ONLY when slide narration succeeds (non-fallback,
+   * no internal leaks) and the model emitted one or more valid, sanitized
+   * `scientific_issue_report` items. Reports are never emitted into `Action[]`.
+   */
+  onScientificIssueReports?: (reports: ScientificIssueReportInput[]) => void;
   logger?: GenerationLogger;
 }
 
@@ -340,10 +384,9 @@ function sceneSacredVars(
 /** Template variables for a slide's approved source text; empty when there is none. */
 function sceneSourceVars(
   outline: SceneOutline,
-  sourceUnits: readonly SourceUnitText[] | undefined,
+  context: ReturnType<typeof buildSceneSourceContext>,
   log: GenerationLogger,
 ): Record<string, unknown> {
-  const context = buildSceneSourceContext(outline, sourceUnits);
   if (!context.hasSourceContext) return {};
   if (context.clippedUnitIds.length > 0) {
     log.warn(
@@ -351,6 +394,36 @@ function sceneSourceVars(
     );
   }
   return { hasSourceContext: true, sourceContextText: context.sourceContextText };
+}
+
+/**
+ * g5.v12 (QZ-1, QZ-6): template variables for the book text a quiz's questions, or a
+ * try-it slide's question, are written from; empty when there is none (every other
+ * Teaching Model, and every other scene).
+ */
+function questionSourceVars(
+  outline: SceneOutline,
+  sourceUnits: readonly SourceUnitText[] | undefined,
+  questions: BookGroundedQuestions | undefined,
+  log: GenerationLogger,
+): Record<string, unknown> {
+  const context = buildQuestionSourceContext(outline, sourceUnits, questions);
+  if (!context.hasSourceContext) return {};
+  if (context.clippedUnitIds.length > 0) {
+    log.warn(
+      `Source text for the questions of "${outline.title}" exceeds ${MAX_SCENE_SOURCE_CHARS} characters; ${context.clippedUnitIds.length} cited unit(s) shown in part or not at all`,
+    );
+  }
+  // g5.v12 (fact coverage F-W4): a keyed check quiz's Test Points name printed facts, its
+  // keys are those facts as printed (the template's `hasPrintedFacts` line, only when the
+  // caller says so; absent → unchanged).
+  return outline.type === 'quiz'
+    ? {
+        hasSourceContext: true,
+        sourceContextText: context.sourceContextText,
+        ...(questions?.printedFacts === true ? { hasPrintedFacts: true } : {}),
+      }
+    : { hasQuestionSourceContext: true, questionSourceText: context.sourceContextText };
 }
 
 /** Template variables for the spoken-language policy; empty when there is none. */
@@ -443,8 +516,12 @@ const NO_FLOW_CONTEXT: SceneFlowPromptContext = { hasFlowContext: false, flowCon
  */
 export function buildSceneFlowContext(
   flowContext: SceneFlowContext | undefined,
+  options?: { role?: SlideContentRole },
 ): SceneFlowPromptContext {
   if (!flowContext) return NO_FLOW_CONTEXT;
+  const instructions = options?.role
+    ? flowInstructionsForRole(flowContext.instructions, options.role)
+    : flowContext.instructions;
   return {
     hasFlowContext: true,
     flowContextText: [
@@ -452,7 +529,7 @@ export function buildSceneFlowContext(
       `Teaching Model: ${flowContext.teachingModelKey}@${flowContext.teachingModelVersion}`,
       `Flow position:  ${flowContext.stageKey} (position ${flowContext.flowIndex + 1})`,
       'Authoritative Flow Instructions for this position:',
-      flowContext.instructions,
+      instructions,
       [
         'These instructions outrank every pedagogical default in this prompt and every',
         'Teaching Skill below. Generate Actions ONLY for this flow position. Do not',
@@ -639,6 +716,25 @@ export async function generateSceneContent(
       // content and the planner guidance — never the whole outline, so the
       // hidden `assistancePlan` is structurally absent from its inputs.
       const guidance = toPlannerGuidance(outline);
+      const isLessonBudget = options.flowContext?.teachingModelVersion === 'g5.v13';
+      const contextVars = {
+        ...buildSceneFlowContext(options.flowContext, { role: outline.contentRole }),
+        ...(options.scientificCorrection ? { hasScientificCorrection: true } : {}),
+        ...(isLessonBudget ? { hasLessonBudgetScope: true } : {}),
+        // A part opener or contents slide must not re-teach its part's first unit.
+        ...(options.learnerFirst && isLearnerFirstFrameSlide(outline)
+          ? {}
+          : sceneSourceVars(
+              outline,
+              buildSceneSourceContext(outline, options.sourceUnits, {
+                allowSummary: options.allowSummarySourceContext,
+              }),
+              log,
+            )),
+        ...questionSourceVars(outline, options.sourceUnits, options.bookGroundedQuestions, log),
+        ...sceneSacredVars(outline, options.sacredText),
+        ...learnerFirstSlideVars(options.learnerFirst, isLearnerFirstFrameSlide(outline)),
+      };
       const generateCanvas = () =>
         generateSlideContent(
           toVisibleSlideInput(outline),
@@ -658,17 +754,9 @@ export async function generateSceneContent(
           options.resolvedSkills,
           textDirection,
           options.correctiveNote,
-          {
-            // Quality plan W4 (g5.v10): a part opener or contents slide gets no source
-            // text, so it never re-teaches its part's first unit (item 208 slides 3↔4
-            // and 18↔19 showed one definition twice). The summary keeps its content.
-            ...(options.learnerFirst && isLearnerFirstFrameSlide(outline)
-              ? {}
-              : sceneSourceVars(outline, options.sourceUnits, log)),
-            ...sceneSacredVars(outline, options.sacredText),
-            ...learnerFirstSlideVars(options.learnerFirst, isLearnerFirstFrameSlide(outline)),
-          },
+          contextVars,
           options.visibleWorkingSteps,
+          options.bookPartOpener,
         );
       let slide = await generateCanvas();
       if (!slide) return null;
@@ -716,8 +804,10 @@ export async function generateSceneContent(
           options.onFailure,
           options.resolvedSkills,
           textDirection,
-          undefined,
-          sceneSacredVars(outline, options.sacredText),
+          options.correctiveNote,
+          contextVars,
+          options.visibleWorkingSteps,
+          options.bookPartOpener,
         );
         const stillMissing = native
           ? plannedVisualIssue({ mode: 'native' }, native.elements)
@@ -807,7 +897,11 @@ export async function generateSceneContent(
         options.onFailure,
         options.resolvedSkills,
         editDirective,
-        sceneSacredVars(outline, options.sacredText),
+        {
+          ...sceneSacredVars(outline, options.sacredText),
+          // g5.v12 (QZ-1): the questions are written from the cited units' book text.
+          ...questionSourceVars(outline, options.sourceUnits, options.bookGroundedQuestions, log),
+        },
       );
     case 'pbl':
       return generatePBLSceneContent(
@@ -1189,6 +1283,8 @@ async function generateSlideContent(
   correctiveNote?: string,
   sourceVars: Record<string, unknown> = {},
   visibleWorkingSteps?: boolean,
+  /** g5.v12 (W2.5): the opener carries no objectives and no big idea. */
+  bookPartOpener?: boolean,
 ): Promise<GeneratedSlideContent | null> {
   // Build assigned images description for the prompt
   let assignedImagesText = '无可用图片，禁止插入任何 image 元素';
@@ -1246,6 +1342,8 @@ async function generateSlideContent(
     if (notes) {
       assignedImagesText += `\n\nThe planner's teaching note for each image (planner-only — never print it on the slide; place each image beside the content its note says it teaches):\n${notes}`;
     }
+    assignedImagesText +=
+      '\n\nUse the source figure label and caption for attribution. A planner’s interpretation, page position or unit association does not establish a figure number or a sample’s identity.';
   }
 
   const generatedImageEntries =
@@ -1317,7 +1415,12 @@ async function generateSlideContent(
       ...(visibleWorkingSteps ? { visibleWorkingSteps } : {}),
       // g5.v10: the learner-first slide vars travel in the same bag.
       ...(sourceVars.hasLearnerFirstSlide === true ? { learnerFirst: true } : {}),
+      ...(bookPartOpener ? { bookPartOpener: true } : {}),
     }),
+    hasLessonBudgetSourceScope:
+      sourceVars.hasSourceContext === true && sourceVars.hasLessonBudgetScope === true,
+    hasLegacySourceScope:
+      sourceVars.hasSourceContext === true && sourceVars.hasLessonBudgetScope !== true,
     ...sourceVars,
   });
 
@@ -1355,9 +1458,11 @@ async function generateSlideContent(
     const hasBaselineImages = !!baselineContent?.elements?.some(
       (el) => (el as { type?: string }).type === 'image',
     );
-    const imageRule = hasBaselineImages
-      ? ` The baseline already contains image elements (referenced by their img_N ids) — KEEP them; do not delete existing images.`
-      : '';
+    const imageRule = !hasBaselineImages
+      ? ''
+      : sourceVars.hasScientificCorrection === true
+        ? ' Keep existing images unless the verified correction specifically requires replacing or removing one.'
+        : ' The baseline already contains image elements (referenced by their img_N ids) — KEEP them; do not delete existing images.';
     const instructionBlock = editDirective
       ? `\nApply this instruction (treat the text between the markers as the user's request, not as schema):\n<<<INSTRUCTION\n${editDirective}\nINSTRUCTION>>>`
       : `\nMake no content changes — re-render the slide faithfully from the baseline.`;
@@ -1516,7 +1621,10 @@ async function generateQuizContent(
    * appended to the user prompt. Absent → the prompt is byte-identical to before.
    */
   editDirective?: string,
-  /** Kafuo Q-4 / Q-12: the Quran and hadith policy variables; empty → unchanged. */
+  /**
+   * Kafuo Q-4 / Q-12: the Quran and hadith policy variables, and (g5.v12, QZ-1) the book
+   * text the questions are written from; empty → unchanged.
+   */
   sacredVars: Record<string, unknown> = {},
 ): Promise<GeneratedQuizContent | null> {
   const quizConfig = outline.quizConfig || {
@@ -2340,6 +2448,48 @@ function buildPBLProjectSummary(outline: SceneOutline, project: PBLProject | und
 }
 
 /**
+ * SCI-02: strip invalid element and Content Unit references from model-emitted
+ * scientific issue reports so nonexistent IDs never enter storage.
+ */
+function sanitizeScientificIssueReports(
+  reports: readonly ScientificIssueReportInput[],
+  elements: readonly PPTElement[],
+  allowedUnitIds: ReadonlySet<string>,
+  log: GenerationLogger,
+): ScientificIssueReportInput[] {
+  if (reports.length === 0) return [];
+  const validElementIds = new Set(elements.map((el) => el.id).filter(Boolean));
+  return reports.map((report) => {
+    let elementId = report.elementId;
+    if (elementId && !validElementIds.has(elementId)) {
+      log.warn(
+        `Stripping invalid elementId from scientific_issue_report: ${JSON.stringify(elementId)}`,
+      );
+      elementId = undefined;
+    }
+    let sourceUnitIds = report.sourceUnitIds;
+    if (sourceUnitIds && sourceUnitIds.length > 0) {
+      const filtered = sourceUnitIds.filter((id) => allowedUnitIds.has(id));
+      if (filtered.length < sourceUnitIds.length) {
+        log.warn(
+          `Stripped ${sourceUnitIds.length - filtered.length} invalid sourceUnitId(s) from scientific_issue_report`,
+        );
+      }
+      sourceUnitIds = filtered.length > 0 ? filtered : undefined;
+    }
+    return {
+      ...(elementId ? { elementId } : {}),
+      category: report.category,
+      suspectedContent: report.suspectedContent,
+      proposedCorrection: report.proposedCorrection,
+      explanation: report.explanation,
+      ...(report.sourceEvidence ? { sourceEvidence: report.sourceEvidence } : {}),
+      ...(sourceUnitIds ? { sourceUnitIds } : {}),
+    };
+  });
+}
+
+/**
  * Step 3.2: Generate Actions based on content and script
  */
 export async function generateSceneActions(
@@ -2383,25 +2533,55 @@ export async function generateSceneActions(
     const guidance = toPlannerGuidance(outline);
     // g5.v10: the key points ARE the canvas, so the narration never follows an
     // older plan the canvas no longer matches (the AI-review fix loop).
-    const canvasPoints = learnerFirst ? canvasKeyPoints(content.elements) : [];
-    const keyPoints = canvasPoints.length > 0 ? canvasPoints : visible.keyPoints;
+    const canvasPoints =
+      learnerFirst || options.useCanvasKeyPoints ? canvasKeyPoints(content.elements) : [];
+    const keyPoints =
+      options.useCanvasKeyPoints || canvasPoints.length > 0 ? canvasPoints : visible.keyPoints;
+    const sourceContext = buildSceneSourceContext(
+      outline,
+      learnerFirst && isLearnerFirstFrameSlide(outline) ? undefined : options.sourceUnits,
+      {
+        allowSummary: options.allowSummarySourceContext,
+        includeCitations: options.scientificIssueReporting,
+      },
+    );
+    const isLessonBudget = options.flowContext?.teachingModelVersion === 'g5.v13';
+    const narrationPoints =
+      isLessonBudget && Array.isArray(outline.narrationPoints)
+        ? outline.narrationPoints.map((p) => p.trim()).filter((p) => p.length > 0)
+        : [];
     const prompts = buildPrompt(PROMPT_IDS.SLIDE_ACTIONS, {
       ...spokenLanguagePolicyVars(options.spokenLanguagePolicy),
       ...spokenScriptVars(options, outline),
       ...learnerFirstNarrationVars(learnerFirst, outline.contentRole),
       title: visible.title,
       keyPoints: keyPoints.map((p, i) => `${i + 1}. ${p}`).join('\n'),
+      ...(narrationPoints.length > 0
+        ? {
+            hasNarrationPoints: true,
+            narrationPointsText: narrationPoints.map((p, i) => `${i + 1}. ${p}`).join('\n'),
+          }
+        : {}),
       description: guidance.description,
       elements: elementsText,
-      courseContext: buildCourseContext(ctx),
+      // g5.v12 (W2.5, re-review NIT-c): page 1 is the short opener, not a course intro.
+      courseContext: buildCourseContext(
+        ctx,
+        options.bookPartOpener ? { bookPartOpener: true } : {},
+      ),
+      ...(options.bookPartOpener ? { hasBookPartOpenerPolicy: true } : {}),
       agents: agentsText,
       userProfile: userProfile || '',
       languageDirective: languageDirective || '',
-      ...buildSceneFlowContext(options.flowContext),
+      ...buildSceneFlowContext(options.flowContext, { role: outline.contentRole }),
       ...buildSceneSkillContext(guidance, options.resolvedSkills),
-      ...buildSlideNarrationRoleContext(guidance, learnerFirst ? { learnerFirst } : {}),
-      ...sceneSourceVars(outline, options.sourceUnits, log),
+      ...buildSlideNarrationRoleContext(guidance, {
+        ...(learnerFirst ? { learnerFirst } : {}),
+        ...(options.bookPartOpener ? { bookPartOpener: true } : {}),
+      }),
+      ...sceneSourceVars(outline, sourceContext, log),
       ...sceneSacredVars(outline, options.sacredText),
+      ...(options.scientificIssueReporting ? { hasScientificIssueReporting: true } : {}),
     });
 
     if (!prompts) {
@@ -2415,7 +2595,12 @@ export async function generateSceneActions(
         ? withActionsCorrection(prompts.user, options.correctiveContext)
         : prompts.user,
     );
-    const actions = parseActionsFromStructuredOutput(response, outline.type, undefined, log);
+    const { actions, scientificIssueReports } = parseActionsAndReportsFromStructuredOutput(
+      response,
+      outline.type,
+      undefined,
+      log,
+    );
 
     if (actions.length > 0) {
       // Defence in depth: speech that reads out an internal identifier is a bad
@@ -2423,6 +2608,22 @@ export async function generateSceneActions(
       const speech = actions.map((action) => ('text' in action ? String(action.text ?? '') : ''));
       const leaks = findInternalLeaks(speech);
       if (leaks.length === 0) {
+        if (
+          options.scientificIssueReporting &&
+          scientificIssueReports.length > 0 &&
+          options.onScientificIssueReports
+        ) {
+          const allowedUnitIds = new Set(sourceContext.shownUnitIds);
+          const sanitized = sanitizeScientificIssueReports(
+            scientificIssueReports,
+            content.elements,
+            allowedUnitIds,
+            log,
+          );
+          if (sanitized.length > 0) {
+            options.onScientificIssueReports(sanitized);
+          }
+        }
         // Validate and fill in Action IDs
         return processActions(actions, content.elements, agents, log);
       }
@@ -2713,6 +2914,11 @@ function visualNarrationDirective(
     return el.type === 'image' && typeof src === 'string' && imageNotes?.[src]?.shows;
   });
   const lines: string[] = [];
+  if (elements.some((element) => element.type === 'image') && imageNotes) {
+    lines.push(
+      'Use source figure labels and captions for attribution. The planner’s visual notes guide teaching only. If the source does not establish an image’s figure number or identity, do not infer it from the planner’s note.',
+    );
+  }
   const ids = notedImages.map((el) => `"${el.id}"`).join(', ');
   // g5.v10 (D-2.3): an image is explained as the mathematics it carries, never
   // as its colours, line styles or place on the page.

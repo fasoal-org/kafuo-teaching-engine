@@ -47,7 +47,13 @@ export type TeacherReason =
   | 'VERSION_CHANGED'
   | 'NOT_ATTEMPTED'
   | 'NARRATION_AUDIO_FAILED'
-  | 'REREVIEW_UNAVAILABLE';
+  | 'REREVIEW_UNAVAILABLE'
+  /**
+   * g5.v12 (fact coverage): an S8 finding naming a paragraph with no slide, whose one
+   * slide the insert path refused or could not generate. The teacher's, like a refused
+   * regeneration: a press does not pay for it again.
+   */
+  | 'SLIDE_NOT_INSERTED';
 
 export interface StoredFinding {
   id: string;
@@ -62,10 +68,52 @@ export interface StoredFinding {
   status: 'open' | 'fixed';
   teacherReason: TeacherReason | null;
   /**
-   * The target slide's `reviewedSceneDigest` when the review finished (15 Nov
-   * 2026); absent on reviews finished before, and on a finding with no slide.
+   * The target slide as the review saw it (15 Nov 2026): since the review of 7d7dddc6,
+   * its `sceneEditDigest` -- the whole scene (audio aside) minus each element's position,
+   * size and rotation, so only a move or a resize is no edit (a digest stored before
+   * differs once). The Agent API reads it back as `reviewed_scene_digest`. Absent on
+   * reviews finished before 15 Nov, and on a finding with no slide.
    */
   sceneDigest?: string;
+  /**
+   * Dead end (b), 27 Nov 2026: set by `seedRefixFindings` on a finding whose slide was
+   * already regenerated but whose re-check could not run: the next fix loop re-checks
+   * the live slide without paying for a regeneration. TE row only: `packageReviewWire`
+   * never sends it.
+   */
+  recheckOnly?: true;
+  /**
+   * Dead end (b), review of c3f02fdc: what a `REREVIEW_UNAVAILABLE` finding waits for,
+   * kept on the finding itself because a flagged-slide run wipes `fixes`:
+   * `recheck` -- only the re-check of its regenerated slide (the next press re-checks
+   * it); `audio` -- that, and the slide's narration audio failed too (the next press
+   * regenerates it, so its audio is made again); `person` -- a book figure no retry can
+   * show (an unread or refused figure). TE row only: `packageReviewWire` never sends it.
+   */
+  heldFor?: 'recheck' | 'audio' | 'person';
+  /**
+   * g5.v12 (fact coverage): an S8 the server stated from the written slides -- the
+   * printed fact, its unit and its paragraph group, and the book's sentence of it. The
+   * fix loop decides it from the live slide (`FixLoopContext.factGapsOf`), never by the
+   * reviewer's re-review alone, and reads the sentence when it inserts a slide. TE row
+   * only: `packageReviewWire` never sends it.
+   */
+  factOf?: {
+    unitId: string;
+    groupIndex: number;
+    kind: string;
+    /** As the book prints it. */
+    fact: string;
+    /** The book's sentence the fact is printed in, verbatim. */
+    sentence: string;
+  };
+  /**
+   * g5.v12 (fact coverage F-W4): a QUIZ_UNIT_NOT_TESTED the server stated -- the unit of
+   * the quiz's lesson part whose printed facts none of its questions names. The fix loop
+   * decides it from the live quiz (`FixLoopContext.quizUntestedOf`). TE row only:
+   * `packageReviewWire` never sends it.
+   */
+  quizOf?: { unitId: string };
 }
 
 export interface StoredFix {
@@ -74,6 +122,52 @@ export interface StoredFix {
   outcome: 'fixed' | 'still_wrong' | 'refused' | 'stopped';
   code: string | null;
   regenerationId?: string | null;
+  /**
+   * RV-5 (27 Nov 2026): the model that served the re-review that decided this fix
+   * (`anthropic:claude-opus-5-5`, `openai:gpt-6-sol`), or `null` when no re-review
+   * answered. The row's `provider`/`model` name the first review's call only; this
+   * names every re-check, in a resumed or flagged-slide run too. Stored on the TE row
+   * only: `packageReviewWire` never sends it (contract §4.1 is unchanged).
+   */
+  reviewModel?: string | null;
+  /** RV-5: the provider of `reviewModel`. */
+  reviewProvider?: 'anthropic' | 'openai' | null;
+  /**
+   * RV-1/RV-4 (g5.v12): the findings left open only because this re-check could not see
+   * figures a fresh review run would send (the run's budget, a resumed run). The next
+   * Regenerate-flagged press retries exactly these. TE row only, never on the wire.
+   */
+  retryForFigures?: string[];
+}
+
+/** Review MEDIUM-2: the review input a first answer or a verdict read (`review_baseline`). */
+export interface ReviewBaseline {
+  /** `reviewInputDigest` of the slides read. */
+  digest: string;
+  /** The slide ids in their sequence. */
+  sequence: string[];
+  /** Each slide's `slideInputDigest`, by id. */
+  slides: Record<string, string>;
+}
+
+function baselineOf(value: unknown): ReviewBaseline | null {
+  const raw = (
+    typeof value === 'string' ? JSON.parse(value) : value
+  ) as Partial<ReviewBaseline> | null;
+  if (
+    !raw ||
+    typeof raw.digest !== 'string' ||
+    !Array.isArray(raw.sequence) ||
+    typeof raw.slides !== 'object' ||
+    !raw.slides
+  ) {
+    return null;
+  }
+  return {
+    digest: raw.digest,
+    sequence: raw.sequence.map(String),
+    slides: raw.slides as Record<string, string>,
+  };
 }
 
 export interface PackageReview {
@@ -100,6 +194,22 @@ export interface PackageReview {
   leaseOwner: string | null;
   leaseUntil: number | null;
   reviewedAt: number | null;
+  /**
+   * A-34: the Stage revision this finished verdict is about; `null` while it runs, when
+   * the Stage changed under it, and on a row from before A-34 (stale: fail closed).
+   * TE row only: `packageReviewWire` never sends it.
+   */
+  reviewedStageRev: number | null;
+  /**
+   * A-34b: the review input this verdict read (`reviewInputDigest`), set with
+   * `reviewedStageRev`; `null` with it. TE row only.
+   */
+  reviewedStageDigest: string | null;
+  /**
+   * Review MEDIUM-2: what the stored first answer, or the last verdict, read (the whole
+   * review input and each slide's). Kept through a flagged-slide requeue. TE row only.
+   */
+  reviewBaseline: ReviewBaseline | null;
   createdAt: number;
   startedAt: number | null;
   completedAt: number | null;
@@ -108,6 +218,64 @@ export interface PackageReview {
 export function newPackageReviewId(): string {
   return `tpr-${randomBytes(12).toString('base64url')}`;
 }
+
+/**
+ * Dead end (a), 27 Nov 2026: a version with no attempt of its own (an edit successor)
+ * gets ONE review per Stage. The row is one per `attempt_id` (`tpr_attempt_unique`), and
+ * the producing attempt already holds its own version's review, so the row's attempt
+ * key names both: `<producing attempt>#stage:<stage>`. Everything that reads the
+ * attempt -- the book units, the Teaching Model, the ledger, the wire -- reads the
+ * producing attempt (`reviewSourceAttemptId`). No schema change.
+ */
+const STAGE_REVIEW_SEPARATOR = '#stage:';
+
+export function stageReviewAttemptId(sourceAttemptId: string, stageId: string): string {
+  return `${sourceAttemptId}${STAGE_REVIEW_SEPARATOR}${stageId}`;
+}
+
+/** The attempt that produced the reviewed content (a stage review's producing attempt). */
+export function reviewSourceAttemptId(attemptId: string): string {
+  const at = attemptId.indexOf(STAGE_REVIEW_SEPARATOR);
+  return at >= 0 ? attemptId.slice(0, at) : attemptId;
+}
+
+/** The id prefix of a review a Regenerate-flagged press queued (`refixReviewId`). */
+export const REFIX_REVIEW_ID_PREFIX = 'tpr-rf-';
+/**
+ * Review of 97cc78c3..4f6f8ddb (M-1): the id prefix of a review a press re-asked after it
+ * ended `unavailable` (dead end (c), `reaskReviewId`), so a second exhaustion is known
+ * as one -- and only that one.
+ */
+export const REASKED_REVIEW_ID_PREFIX = 'tpr-rf-ra-';
+/**
+ * A press's id exactly: the prefix and a 16-character digest. A generation's own review
+ * id (`newPackageReviewId`: `tpr-` and 16 random characters) is shorter, so it can never
+ * be taken for one, whatever its random characters (review NIT).
+ */
+const PRESSED_REVIEW_ID = /^tpr-rf-(?:ra-)?[A-Za-z0-9_-]{16}$/;
+
+/**
+ * Review 27 Nov 2026: a review whose FIRST answer a press or a submit asked for -- a
+ * Stage review (dead end (a)) or a re-asked `unavailable` one (dead end (c)). It only
+ * reviews: its findings go to the teacher, and the next press regenerates their slides.
+ * (A press's ordinary flagged-slide run keeps its stored first answer, so it is never
+ * asked for one.)
+ */
+export function isPressedFirstReview(review: Pick<PackageReview, 'id' | 'attemptId'>): boolean {
+  return (
+    PRESSED_REVIEW_ID.test(review.id) ||
+    reviewSourceAttemptId(review.attemptId) !== review.attemptId
+  );
+}
+
+/** M-1: whether a press already re-asked this review once (dead end (c)). */
+export function wasReasked(review: Pick<PackageReview, 'id'>): boolean {
+  // NIT: the re-ask's own shape exactly -- a plain press id whose digest happens to begin
+  // with "ra-" is three characters short of it.
+  return REASKED_REVIEW_ID.test(review.id);
+}
+
+const REASKED_REVIEW_ID = /^tpr-rf-ra-[A-Za-z0-9_-]{16}$/;
 
 function num(value: unknown): number | null {
   if (value === null || value === undefined) return null;
@@ -145,6 +313,10 @@ function rowToReview(row: Record<string, unknown>): PackageReview {
     leaseOwner: typeof row.lease_owner === 'string' ? row.lease_owner : null,
     leaseUntil: num(row.lease_until),
     reviewedAt: num(row.reviewed_at),
+    reviewedStageRev: num(row.reviewed_stage_rev),
+    reviewedStageDigest:
+      typeof row.reviewed_stage_digest === 'string' ? row.reviewed_stage_digest : null,
+    reviewBaseline: baselineOf(row.review_baseline ?? null),
     createdAt: Number(row.created_at),
     startedAt: num(row.started_at),
     completedAt: num(row.completed_at),
@@ -263,6 +435,8 @@ export interface ReviewProgress {
   reviewedAt?: number;
   /** D-8: saved with the first answer. */
   bookTruncated?: boolean;
+  /** Review MEDIUM-2: saved with the first answer -- what it read. */
+  reviewBaseline?: ReviewBaseline;
 }
 
 /** Store progress under the worker's lease (the first answer, then each fix). */
@@ -285,6 +459,7 @@ export async function saveReviewProgress(
             cost_usd = CASE WHEN $10::numeric IS NULL THEN cost_usd ELSE COALESCE(cost_usd, 0) + $10::numeric END,
             reviewed_at = COALESCE($11, reviewed_at),
             book_truncated = COALESCE($13::boolean, book_truncated),
+            review_baseline = COALESCE($14::jsonb, review_baseline),
             updated_at = $12
       WHERE id = $1 AND status = 'running' AND lease_owner = $2
       RETURNING id`,
@@ -302,6 +477,7 @@ export async function saveReviewProgress(
       progress.reviewedAt ?? null,
       now,
       progress.bookTruncated ?? null,
+      progress.reviewBaseline ? JSON.stringify(progress.reviewBaseline) : null,
     ],
   );
   return result.rows.length > 0;
@@ -318,6 +494,15 @@ export interface ReviewOutcome {
    * SET as they are; absent → the running totals stay.
    */
   usage?: { inputTokens: number | null; outputTokens: number | null; costUsd: number | null };
+  /**
+   * A-34: the Stage revision the verdict is about (`null`/absent: none -- the Stage changed
+   * under the run, or the review is `unavailable`). SET as it is.
+   */
+  reviewedStageRev?: number | null;
+  /** A-34b: the review input that verdict read (`null`/absent with the revision). */
+  reviewedStageDigest?: string | null;
+  /** Review MEDIUM-2: what the stamped verdict read, kept for the next run (with the revision). */
+  reviewBaseline?: ReviewBaseline | null;
 }
 
 /**
@@ -341,7 +526,16 @@ export async function finishReview(
             output_tokens = CASE WHEN $9::boolean THEN $11::bigint ELSE output_tokens END,
             cost_usd = CASE WHEN $9::boolean THEN $12::numeric ELSE cost_usd END,
             lease_owner = NULL, lease_until = NULL,
-            completed_at = $8, updated_at = $8
+            completed_at = $8, updated_at = $8,
+            reviewed_stage_rev = $13::bigint,
+            reviewed_stage_digest = CASE WHEN $13::bigint IS NULL THEN NULL ELSE $14::text END,
+            -- Review of 9009dfc4 (LOW-A): an unavailable end keeps what its first answer
+            -- read, so the next flagged run can still stamp a verdict.
+            review_baseline = CASE
+              WHEN $13::bigint IS NOT NULL THEN $15::jsonb
+              WHEN $3 = 'unavailable' THEN review_baseline
+              ELSE NULL
+            END
       WHERE id = $1 AND status = 'running' AND lease_owner = $2
       RETURNING *`,
     [
@@ -357,6 +551,9 @@ export async function finishReview(
       outcome.usage?.inputTokens ?? null,
       outcome.usage?.outputTokens ?? null,
       outcome.usage?.costUsd ?? null,
+      outcome.reviewedStageRev ?? null,
+      outcome.reviewedStageDigest ?? null,
+      outcome.reviewBaseline ? JSON.stringify(outcome.reviewBaseline) : null,
     ],
   );
   const row = result.rows[0];
@@ -423,6 +620,22 @@ export async function readStageReviewForUpdate(
   return row ? rowToReview(row) : null;
 }
 
+/** A-34: the newest review of a version's Stage, read without a row lock. */
+export async function readStageReview(
+  queryable: Queryable,
+  input: { tenantId: string; versionId: string; stageId: string },
+): Promise<PackageReview | null> {
+  const result = await queryable.query<Record<string, unknown>>(
+    `SELECT * FROM teaching_package_reviews
+      WHERE tenant_id = $1 AND version_id = $2 AND stage_id = $3
+      ORDER BY created_at DESC, id DESC
+      LIMIT 1`,
+    [input.tenantId, input.versionId, input.stageId],
+  );
+  const row = result.rows[0];
+  return row ? rowToReview(row) : null;
+}
+
 /**
  * Regenerate only the flagged slides (owner, 15 Nov 2026): a finished review
  * goes back to `queued` under a NEW id, with the given findings and no fixes.
@@ -436,18 +649,38 @@ export async function readStageReviewForUpdate(
  *   (`queued_at`), so an old time would release Submit/Approve at once.
  * - Spend restarts (the ledger is summed by review id at the end).
  *
+ * - A-34: the reviewed Stage revision is cleared; the run that finishes it sets it again.
+ * - `freshFirstReview` (A-34: a stale verdict) also clears the first answer
+ *   (`reviewed_at`, summary, provider, model, the D-8 flag), so the run asks ONE whole
+ *   review again -- one that only reviews (`isPressedFirstReview`: a `tpr-rf-` id).
+ *
  * Guarded on a terminal status; `null` when the row moved meanwhile.
  */
 export async function requeueReviewForRefix(
   tx: Queryable,
-  input: { reviewId: string; newReviewId: string; findings: StoredFinding[]; now: number },
+  input: {
+    reviewId: string;
+    newReviewId: string;
+    findings: StoredFinding[];
+    now: number;
+    freshFirstReview?: boolean;
+  },
 ): Promise<PackageReview | null> {
   const result = await tx.query<Record<string, unknown>>(
     `UPDATE teaching_package_reviews
         SET id = $2, status = 'queued', findings = $3::jsonb, fixes = '[]'::jsonb,
             error_code = NULL, input_tokens = NULL, output_tokens = NULL, cost_usd = NULL,
             run_attempts = 0, lease_owner = NULL, lease_until = NULL,
-            started_at = NULL, completed_at = NULL, created_at = $4, updated_at = $4
+            started_at = NULL, completed_at = NULL, created_at = $4, updated_at = $4,
+            reviewed_stage_rev = NULL, reviewed_stage_digest = NULL,
+            -- Review MEDIUM-2: a flagged-slide run keeps the baseline it must start from; a
+            -- fresh first review sets its own with its first answer.
+            review_baseline = CASE WHEN $6::boolean THEN NULL ELSE review_baseline END,
+            reviewed_at = CASE WHEN $6::boolean THEN NULL ELSE reviewed_at END,
+            summary = CASE WHEN $6::boolean THEN NULL ELSE summary END,
+            provider = CASE WHEN $6::boolean THEN NULL ELSE provider END,
+            model = CASE WHEN $6::boolean THEN NULL ELSE model END,
+            book_truncated = CASE WHEN $6::boolean THEN FALSE ELSE book_truncated END
       WHERE id = $1 AND status = ANY($5::text[])
       RETURNING *`,
     [
@@ -456,6 +689,7 @@ export async function requeueReviewForRefix(
       JSON.stringify(input.findings),
       input.now,
       [...TERMINAL_REVIEW_STATUSES],
+      input.freshFirstReview === true,
     ],
   );
   const row = result.rows[0];
@@ -490,12 +724,23 @@ export function packageReviewWire(review: PackageReview) {
     id: review.id,
     versionId: review.versionId,
     stageId: review.stageId,
-    attemptId: review.attemptId,
+    // The producing attempt, never a stage review's row key (dead end (a)).
+    attemptId: reviewSourceAttemptId(review.attemptId),
     status: review.status,
     provider: review.provider,
     model: review.model,
     summary: review.summary,
-    findings: review.findings,
+    // `recheckOnly`, `heldFor`, `factOf` and `quizOf` are TE's own (dead end (b), fact
+    // coverage): the wire keeps its fields.
+    findings: review.findings.map(
+      ({
+        recheckOnly: _recheckOnly,
+        heldFor: _heldFor,
+        factOf: _factOf,
+        quizOf: _quizOf,
+        ...finding
+      }) => finding,
+    ),
     fixes: review.fixes.map((fix) => ({
       sceneId: fix.sceneId,
       findingIds: fix.findingIds,

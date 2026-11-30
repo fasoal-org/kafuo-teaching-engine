@@ -32,7 +32,7 @@
  */
 import { randomUUID } from 'node:crypto';
 
-import { jsonSchema, Output, type JSONValue, type ModelMessage } from 'ai';
+import { jsonSchema, Output, type JSONValue, type ModelMessage, type SystemModelMessage } from 'ai';
 import type { Queryable } from '@openmaic/storage/document/pg';
 
 import { callLLM, resolveThinkingProviderOptions, streamLLM } from '@/lib/ai/llm';
@@ -529,9 +529,40 @@ interface CallPlan {
   timeoutMs: number;
   callerSignal: AbortSignal | undefined;
   stage: string;
+  associationKind: AttemptAssociation['kind'];
 }
 
+const ANTHROPIC_EPHEMERAL_CACHE = {
+  anthropic: { cacheControl: { type: 'ephemeral' as const } },
+};
+
 type ProviderCallParams = Parameters<typeof callLLM>[0];
+
+/**
+ * Mark the system prompt for Anthropic ephemeral prompt caching on generation
+ * calls (narration-prompt-size-and-cache-plan Wave 2). Uses the same SDK shape
+ * as `reviewer-call.ts`; OpenAI, Qwen and non-generation calls are unchanged.
+ */
+function systemParam(
+  system: string | undefined,
+  plan: CallPlan,
+): { system: string | SystemModelMessage } | Record<string, never> {
+  if (system === undefined) return {};
+  if (
+    plan.target.providerId === 'anthropic' &&
+    plan.associationKind === 'generation' &&
+    system.length > 0
+  ) {
+    return {
+      system: {
+        role: 'system',
+        content: system,
+        providerOptions: ANTHROPIC_EPHEMERAL_CACHE,
+      },
+    };
+  }
+  return { system };
+}
 
 /**
  * Native structured output for an Anthropic target whose call carries a JSON
@@ -570,7 +601,7 @@ function providerParams(plan: CallPlan, abortSignal: AbortSignal): ProviderCallP
   const { params, target } = plan;
   const settings = {
     model: target.model,
-    ...(params.system !== undefined ? { system: params.system } : {}),
+    ...systemParam(params.system, plan),
     maxOutputTokens: params.maxOutputTokens ?? target.modelInfo.outputWindow,
     maxRetries: 0,
     abortSignal,
@@ -985,7 +1016,14 @@ async function execute(
       });
     }
 
-    const record = await run({ target, params, timeoutMs, callerSignal, stage: ctx.stage });
+    const record = await run({
+      target,
+      params,
+      timeoutMs,
+      callerSignal,
+      stage: ctx.stage,
+      associationKind: ctx.association.kind,
+    });
     const succeeded = record.classification.outcome === 'succeeded';
     const refusalFallsBack =
       opts.fallbackOnRefusal === true && record.classification.outcome === 'safety_refused';

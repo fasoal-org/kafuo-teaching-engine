@@ -157,6 +157,8 @@ describe('teaching package service auth', () => {
       SCENE_CAP_CONFLICT: 409,
       // 21 Nov 2026: a slide still kept with a generation issue refuses submit/approve.
       SLIDES_NEED_REGENERATION: 409,
+      // 28 Nov 2026 (owner): a warning nobody accepted with a reason refuses submit/approve.
+      WARNING_ACCEPTANCE_REQUIRED: 409,
       ORIENTATION_VISUAL_MISSING: 422,
       VISUAL_COMPLIANCE_UNAPPROVED: 422,
       TEACHING_PACKAGE_NOT_APPROVED: 409,
@@ -275,6 +277,8 @@ describe('teaching package service auth', () => {
       // The AI package review's lesson-run actions (errors.ts).
       PACKAGE_REVIEW_NOT_READY: 409,
       PACKAGE_REVIEW_IN_PROGRESS: 409,
+      // A-34: a verdict on another revision of the Stage.
+      PACKAGE_REVIEW_STALE: 409,
       NO_REGENERABLE_SLIDES: 409,
       // Kafuo Agent API E3: delete a duplicate slide (delete-duplicate-scene.ts).
       SCENE_NOT_DUPLICATE: 422,
@@ -302,6 +306,7 @@ describe('teaching package service auth', () => {
       SLIDE_IMAGES_NOT_CARRIED: 422,
       SLIDE_IMAGE_LIMIT: 422,
       VISUAL_NOT_KEPT: 502,
+      UNVERIFIED_SCIENTIFIC_ISSUE_REPORTS: 409,
     };
 
     it('maps every code onto the folders envelope with its status', async () => {

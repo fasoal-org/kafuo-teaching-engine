@@ -1,7 +1,14 @@
 Title: {{title}}
 Description: {{description}}
 Test Points: {{keyPoints}}
-Question Count: {{questionCount}}, Difficulty: {{difficulty}}, Question Types: {{questionTypes}}
+Question Count: {{questionCount}}, Difficulty: {{difficulty}}, Question Types: {{questionTypes}}{{#if hasSourceContext}}
+
+## Approved textbook source these questions test
+
+{{sourceContextText}}
+
+Write every question and every option from this text only, with its numbers, values and units exactly as printed. The correct option is the approved answer when one is given for the item below; otherwise it must be stated in this text or follow directly from it. Never test anything this text does not contain, and never invent a value, an example or a fact.{{/if}}{{#if hasPrintedFacts}}
+Every Test Point names a printed fact from the cited text. The answer key is that fact as the book prints it.{{/if}}
 
 ## Language Directive
 {{languageDirective}}

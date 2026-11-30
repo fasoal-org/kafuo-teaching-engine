@@ -48,10 +48,15 @@ import {
   type ContentUnitRow,
 } from '@/lib/persistence/teaching-package';
 import {
+  isBookPartPlacementModel,
   isGuideAnswerModel,
   isTeacherParityModel,
   resolveSacredExerciseUnitIds,
 } from '@/lib/server/teaching-package/book-coverage';
+import {
+  bookPartBlocksFor,
+  type BookPartBlocks,
+} from '@/lib/server/teaching-package/book-part-placement';
 import { guideAnswerContextOf } from '@/lib/server/teaching-package/guide-answer-context';
 import { resolveSpeechRegisterPolicy } from '@/lib/server/speech/register-policy';
 import { validateSceneActionStructure } from '@/lib/server/teaching-package/action-validation';
@@ -67,9 +72,11 @@ import {
   policyOutlineProjection,
   resolveInsertionPosition,
   shiftScenesForInsertion,
+  stagesOwnedByPart,
   suggestInsertionPosition,
   type CoverageGapEvidence,
   type InsertionAnchors,
+  type PartBlockOwner,
   type UnitCoverage,
 } from '@/lib/server/teaching-package/content-unit-coverage';
 import { sceneRegenerationSessionRef } from '@/lib/server/teaching-package/editor-grant';
@@ -79,6 +86,8 @@ import {
   type TeachingPackageErrorCode,
 } from '@/lib/server/teaching-package/errors';
 import {
+  droppedCheckQuizPositions,
+  readDroppedCheckQuizOutlineIds,
   readFlowForVersion,
   readTeachingSkillsGovernanceForVersion,
   validateExactTeachingFlow,
@@ -92,7 +101,7 @@ import {
   VOICE_LEASE_MARGIN_MS,
   voiceRegeneratedScene,
 } from '@/lib/server/teaching-package/regenerated-scene-voice';
-import { locateFlowOrderProblems } from '@/lib/server/teaching-package/plan-auto-fixes';
+import { flowProblemDetails } from '@/lib/server/teaching-package/plan-auto-fixes';
 import {
   readSacredQuotePins,
   sacredPolicyModeFor,
@@ -178,6 +187,14 @@ export interface SceneInsertionRequest extends InsertionAnchors {
    * deadline) still replays. Optional here for direct service callers.
    */
   admitBy?: number;
+  /**
+   * g5.v12 (fact coverage, 28 Nov 2026): the slide is for ONE paragraph group of a unit
+   * the lesson already cites for its other paragraphs, so that unit being "already
+   * taught by a slide" does not refuse it. Set by the package review's fix loop only
+   * (`insertFactSlide`): never read from an editor's or an agent's body. Part of the
+   * digest: the same key with and without it is a different request.
+   */
+  factGroup?: { unitId: string; groupIndex: number };
 }
 
 /**
@@ -302,6 +319,7 @@ export function sceneInsertionRequestDigest(
         teachingStage: request.teachingStage,
         instruction: request.instruction,
         reason: request.reason,
+        ...(request.factGroup ? { factGroup: request.factGroup } : {}),
       }),
     )
     .digest('hex');
@@ -470,6 +488,10 @@ interface InsertionContext {
   lineageStatus: 'own_attempt' | 'predecessor_attempt' | 'unavailable';
   /** Sections the plan left untaught, and the slides generated for them. */
   gaps: CoverageGapEvidence | undefined;
+  /** g5.v12 (V12-3): which objective block owns each part; `null` on every other model. */
+  blocks: BookPartBlocks | null;
+  /** g5.v12 (A-32): the check quizzes the run dropped; empty on every other model. */
+  droppedCheckQuizIds: ReadonlySet<string>;
 }
 
 /** The coverage-gate evidence of a version (`undefined` → no recorded gaps). */
@@ -483,6 +505,21 @@ async function readCoverageGapEvidence(
     gapUnitIds: new Set(record.gapContentUnitIds),
     insertedSlideUnits: await readInsertedSlideUnits(pool, versionId),
   };
+}
+
+/**
+ * g5.v12 (V12-3): which objective block owns each part of a version, from its retained
+ * attempt (the attempt is read for that version only). `null` on every other model.
+ */
+async function readPartBlocks(
+  pool: ConnectableQueryable,
+  version: { id: string; tenantId: string; teachingModel: { key: string; version: string } },
+): Promise<BookPartBlocks | null> {
+  if (!isBookPartPlacementModel(version.teachingModel)) return null;
+  const retained = await readRetainedVersionContext(pool, version.id, {
+    tenantId: version.tenantId,
+  });
+  return bookPartBlocksFor(version.teachingModel, retained?.inputSnapshot);
 }
 
 /** Exported for the Kafuo Agent API E3 dry run (the same new-run checks, no writes). */
@@ -515,6 +552,8 @@ export async function readInsertionContext(
     units: units.units,
     lineageStatus: units.lineageStatus,
     gaps: await readCoverageGapEvidence(pool, version.id),
+    blocks: await readPartBlocks(pool, version),
+    droppedCheckQuizIds: await readDroppedCheckQuizOutlineIds(pool, version),
   };
 }
 
@@ -534,6 +573,8 @@ export function checkPositionAndUnits(
   flow: readonly TeachingFlowEntry[],
   changed: boolean,
   gaps?: CoverageGapEvidence,
+  /** g5.v12 (V12-3): which objective block owns each part. */
+  blocks?: PartBlockOwner | null,
 ): { at: number; after: AppScene | null; before: AppScene | null } {
   const coverage = computeContentUnitCoverage(units, scenes, outline, gaps);
   const byId = new Map(coverage.map((unit) => [unit.id, unit]));
@@ -549,7 +590,9 @@ export function checkPositionAndUnits(
         },
       );
     }
-    if (unit.covered) {
+    // g5.v12 (fact coverage): a slide for one paragraph group of a cited unit is the one
+    // insertion a taught unit allows; the lesson cites the unit for its other paragraphs.
+    if (unit.covered && request.factGroup?.unitId !== unitId) {
       throw refusal(
         'INSERTION_UNIT_ALREADY_COVERED',
         `lesson part ${JSON.stringify(unitId)} is already taught by a slide`,
@@ -567,7 +610,11 @@ export function checkPositionAndUnits(
       { reason: position.reason },
     );
   }
-  const allowed = allowedStagesAt(scenes, flow, position);
+  const atPosition = allowedStagesAt(scenes, flow, position);
+  // g5.v12 (V12-3): of those, only the stage of the objective block that owns the parts
+  // the new slide covers, so a slide generated at a block boundary never takes the
+  // neighbour block's label and takes a part out of its place in the book.
+  const allowed = stagesOwnedByPart(atPosition, request.unitIds, blocks);
   const chosen = allowed.find(
     (stage) =>
       stage.key === request.teachingStage.key &&
@@ -576,46 +623,15 @@ export function checkPositionAndUnits(
   if (!chosen) {
     throw refusal(
       changed ? 'INSERTION_POSITION_CHANGED' : 'INSERTION_POSITION_NOT_ALLOWED',
-      allowed.length === 0
-        ? 'no teaching stage of this lesson allows a new slide at that position'
-        : 'that teaching stage is not allowed at the chosen position',
+      allowed.length === 0 && atPosition.length > 0
+        ? 'that lesson part belongs to another objective block of the lesson: generate its slide inside the block that owns it'
+        : allowed.length === 0
+          ? 'no teaching stage of this lesson allows a new slide at that position'
+          : 'that teaching stage is not allowed at the chosen position',
       { allowedStages: allowed },
     );
   }
   return { at: position.at, after: position.after, before: position.before };
-}
-
-/**
- * Owner, 26 Nov 2026: what is actually wrong with a lesson's order, for the teacher —
- * the slides out of place (`misplacedSceneIds`, the fewest moves that fix the order)
- * and the flow positions no scene holds any more (`missing`, each with the slide it
- * belongs after, e.g. a deleted check quiz), instead of every slide of the lesson.
- */
-export function flowProblemDetails(
-  scenes: readonly AppScene[],
-  flow: readonly TeachingFlowEntry[],
-): {
-  misplacedSceneIds: string[];
-  missing: Array<{ flowIndex: number; stage: string; afterSceneId: string | null }>;
-} {
-  const ordered = orderedScenes(scenes);
-  const problems = locateFlowOrderProblems(ordered as unknown as SceneOutline[], flow);
-  const misplacedSceneIds = problems.misplaced.map((entry) => entry.outlineId);
-  const misplaced = new Set(misplacedSceneIds);
-  // The slide a missing page belongs after: the last slide IN PLACE before it (a
-  // slide dragged out of place never names the gap).
-  const inPlace = ordered.filter((scene) => !misplaced.has(scene.id));
-  return {
-    misplacedSceneIds,
-    missing: problems.missing.map((flowIndex) => ({
-      flowIndex,
-      stage: flow[flowIndex]?.stage ?? '',
-      afterSceneId:
-        [...inPlace]
-          .reverse()
-          .find((scene) => (scene.teachingStage?.flowIndex ?? Infinity) < flowIndex)?.id ?? null,
-    })),
-  };
 }
 
 /**
@@ -628,8 +644,10 @@ export function exactFlowOrRefuse(
   flow: readonly TeachingFlowEntry[],
   outline: AppDocumentOutline | null | undefined,
   detailScenes: readonly AppScene[] = scenes,
+  /** g5.v12 (A-32): the check quizzes the run dropped (their positions may be empty). */
+  droppedCheckQuizIds?: ReadonlySet<string>,
 ): void {
-  const result = validateExactTeachingFlow(scenes, flow, outline?.outlines);
+  const result = validateExactTeachingFlow(scenes, flow, outline?.outlines, droppedCheckQuizIds);
   if (!result.valid) {
     throw refusal(
       'INSERTION_FLOW_INVALID',
@@ -637,7 +655,11 @@ export function exactFlowOrRefuse(
       {
         reason: result.violation.reason,
         offendingSceneIds: result.violation.offendingSceneIds,
-        ...flowProblemDetails(detailScenes, flow),
+        ...flowProblemDetails(
+          detailScenes,
+          flow,
+          droppedCheckQuizPositions(flow, outline?.outlines, droppedCheckQuizIds),
+        ),
       },
     );
   }
@@ -884,6 +906,7 @@ export async function insertGeneratedSlide(
       flow,
       false,
       context.gaps,
+      context.blocks,
     );
     exactFlowOrRefuse(
       placeholderProjection(stageDocument.scenes, position.at, {
@@ -895,6 +918,7 @@ export async function insertGeneratedSlide(
       flow,
       outlineRecord,
       stageDocument.scenes,
+      context.droppedCheckQuizIds,
     );
     if (context.governed) {
       const preCheck = preCheckExistingSceneSkills(stageDocument.scenes, flow);
@@ -956,6 +980,7 @@ export async function insertGeneratedSlide(
         flow,
         true,
         context.gaps,
+        context.blocks,
       );
       return null;
     } catch (error) {
@@ -1201,6 +1226,8 @@ export async function insertGeneratedSlide(
           planned,
           units: context.units,
           gaps: context.gaps,
+          blocks: context.blocks,
+          droppedCheckQuizIds: context.droppedCheckQuizIds,
           flow,
           governed: context.governed,
           newSceneId,
@@ -1366,6 +1393,10 @@ function buildFinalDocument(
     planned: SceneOutline;
     units: readonly ContentUnitRow[];
     gaps: CoverageGapEvidence | undefined;
+    /** g5.v12 (V12-3): which objective block owns each part. */
+    blocks: PartBlockOwner | null;
+    /** g5.v12 (A-32): the check quizzes the run dropped. */
+    droppedCheckQuizIds?: ReadonlySet<string>;
     flow: readonly TeachingFlowEntry[];
     governed: boolean;
     newSceneId: string;
@@ -1386,6 +1417,7 @@ function buildFinalDocument(
     input.flow,
     true,
     input.gaps,
+    input.blocks,
   );
   const placed: AppScene = {
     ...candidate,
@@ -1462,6 +1494,7 @@ function buildFinalDocument(
     input.flow,
     outlineRecord,
     migratedScenes.filter((scene) => scene.id !== fresh.id),
+    input.droppedCheckQuizIds,
   );
   const violations = policyViolations(
     doc.scenes,

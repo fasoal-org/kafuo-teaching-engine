@@ -27,6 +27,11 @@
 import type { SceneOutline } from '@/lib/types/generation';
 import type { KafuoBookStructure } from '@/lib/types/teaching-package';
 import {
+  selectExercises,
+  type ExerciseGuideStatuses,
+} from '@/lib/server/teaching-package/exercise-selection';
+import {
+  bookUnitFacts,
   splitInlineQuestions,
   type BookUnitFacts,
 } from '@/lib/server/teaching-package/hidden-step-types';
@@ -35,6 +40,8 @@ import {
 export const ATTEMPT_OUTLINE_SUFFIX = '-attempt';
 /** At most this many questions in one attempt. */
 export const ATTEMPT_MAX_QUESTIONS = 4;
+/** Maximum item count per check for W4 grouping of two small same-part checks. */
+export const SMALL_CHECK_MAX_ITEMS = 2;
 
 /** An engine-placed attempt quiz (never planned by the model). */
 export function isAttemptOutline(outline: Pick<SceneOutline, 'id' | 'type'>): boolean {
@@ -90,14 +97,29 @@ export interface AttemptQuizContext {
    * g5.v11 (items, counts, guide plans). Off for every earlier model.
    */
   bookTextOnly?: boolean;
+  /**
+   * g5.v13 only (W4): where an attempt quiz exists for a check, no separate check slide is
+   * required — inject the attempt quiz directly before the check's solution slide using the
+   * book's own lines (never the solution slide's keyPoints). Two small checks of the same
+   * book part may share one attempt quiz (with one solution slide each).
+   */
+  lessonBudget?: boolean;
+  /**
+   * g5.v13 MATH only (C1/C2): checks are one-slide (`worked_example` with spoken pause),
+   * so no attempt quiz is injected for any `try_it` check unit. Exercises still get attempts.
+   */
+  oneSlideChecks?: boolean;
 }
 
 /** At most this many book lines in one attempt's key points. */
 const ATTEMPT_MAX_BOOK_LINES = 16;
 
-/** A box title on its own line («✓ تحقق من فهمك», «تأكد:», «تدرب», «مسائل تدريبية»). */
+/**
+ * A box title on its own line («✓ تحقق من فهمك», «تأكد:», «تدرب», «مسائل تدريبية»), and the
+ * science check's «ماذا قرأت؟» (wave 3, QZ-3: it reached a g5.v12 attempt as a question).
+ */
 const BOX_TITLE_LINE =
-  /^(?:[✓✔]\s*)?(?:تحقّ?ق من فهمك|تأكد|تأكّد|تدرب|تدرّب|مسائل تدريبية|تمارين)\s*[::]?\s*$/u;
+  /^(?:[✓✔]\s*)?(?:تحقّ?ق من فهمك|تأكد|تأكّد|تدرب|تدرّب|مسائل تدريبية|تمارين|ماذا قرأت)\s*[::؟?]?\s*$/u;
 
 /**
  * g5.v12: the book's own lines of each cited unit (the book prints no answers), without
@@ -510,6 +532,193 @@ function exerciseAttempt(
   return attemptFor(slide, cited, [slide.title], fromFacts);
 }
 
+function checkAttemptFromBookLines(
+  slide: SceneOutline,
+  cited: readonly string[],
+  context: AttemptQuizContext,
+): SceneOutline | null {
+  const byUnit = bookLinesByUnit(cited, context).filter((unit) => unit.lines.length > 0);
+  if (byUnit.length === 0) return null;
+  const count = byUnit.reduce(
+    (total, unit) => total + Math.max(context.facts?.[unit.id]?.itemLabels.length ?? 0, 1),
+    0,
+  );
+  return attemptFor(
+    slide,
+    cited,
+    byUnit.flatMap((unit) => unit.lines),
+    count,
+  );
+}
+
+/**
+ * W4 (g5.v13): whether two consecutive check unit sets belong to the same book part
+ * and are each small enough (<= {@link SMALL_CHECK_MAX_ITEMS} items) to share one
+ * attempt quiz. Shared by {@link insertAttemptQuizzes} and {@link planAttemptQuizCount}
+ * so planned and injected attempt counts cannot drift apart.
+ */
+export function canGroupSmallSamePartChecks(
+  firstUnitIds: readonly string[],
+  secondUnitIds: readonly string[],
+  partByUnit: ReadonlyMap<string, number | undefined>,
+  facts?: Record<string, BookUnitFacts> | null,
+): boolean {
+  if (firstUnitIds.length === 0 || secondUnitIds.length === 0) return false;
+  const part = partByUnit.get(firstUnitIds[0]!);
+  if (part === undefined) return false;
+  if (!firstUnitIds.every((id) => partByUnit.get(id) === part)) return false;
+  if (!secondUnitIds.every((id) => partByUnit.get(id) === part)) return false;
+  const itemCount = (ids: readonly string[]) =>
+    ids.reduce((sum, id) => sum + Math.max(facts?.[id]?.itemLabels.length ?? 0, 1), 0);
+  return (
+    itemCount(firstUnitIds) <= SMALL_CHECK_MAX_ITEMS &&
+    itemCount(secondUnitIds) <= SMALL_CHECK_MAX_ITEMS
+  );
+}
+
+/** Book shape needed to plan how many attempt quizzes the engine will inject. */
+export type PlanAttemptQuizBook = Pick<KafuoBookStructure, 'units' | 'exercisePolicy'> & {
+  unitFacts?: Record<string, BookUnitFacts> | null;
+  exerciseGuide?: ExerciseGuideStatuses;
+  /** g5.v13 MATH only (C1/C2): checks are one-slide with no attempt quiz. */
+  oneSlideChecks?: boolean;
+};
+
+export interface PlanAttemptQuizCountOptions {
+  /** Pinned per-unit facts (defaults to `book.unitFacts` when omitted). */
+  facts?: Record<string, BookUnitFacts> | null;
+  /** Optional book unit texts (derives missing facts and skips unreadable units). */
+  unitTexts?: ReadonlyMap<string, string>;
+  /** W4 (g5.v13) grouping of two consecutive small same-part checks. Defaults to `true`. */
+  lessonBudget?: boolean;
+  /** g5.v13 MATH only (C1/C2): checks get no attempt quiz (only exercises do). */
+  oneSlideChecks?: boolean;
+  /** g5.v12/v13 book-text-only attempt rule when `unitTexts` is provided. Defaults to `lessonBudget`. */
+  bookTextOnly?: boolean;
+  /** g5.v11+ inline-question splitting when deriving facts or reading exercise statements. */
+  inlineQuestions?: boolean;
+}
+
+const NON_INTERVENING_ELEMENTS: ReadonlySet<string> = new Set([
+  'try_it',
+  'supporting',
+  'ignore',
+  'objective_source',
+  'prior_knowledge',
+  'exercise',
+]);
+
+function mergeFactsWithTexts(
+  book: Pick<KafuoBookStructure, 'units'>,
+  facts: Record<string, BookUnitFacts> | null | undefined,
+  unitTexts: ReadonlyMap<string, string> | undefined,
+  inlineQuestions?: boolean,
+): Record<string, BookUnitFacts> | undefined {
+  if (!unitTexts) return facts ?? undefined;
+  let merged: Record<string, BookUnitFacts> | undefined = facts ? { ...facts } : undefined;
+  for (const unit of book.units) {
+    if (unit.element !== 'try_it' && unit.element !== 'exercise') continue;
+    const id = String(unit.contentUnitId);
+    if (merged?.[id]) continue;
+    const text = unitTexts.get(id);
+    if (!text) continue;
+    merged ??= {};
+    merged[id] = bookUnitFacts(text, { inlineQuestions });
+  }
+  return merged;
+}
+
+/**
+ * Compute how many attempt quizzes {@link insertAttemptQuizzes} will inject for a book
+ * (defaulting to g5.v13 `lessonBudget: true`, including W4 grouping of two consecutive
+ * small same-part checks via {@link canGroupSmallSamePartChecks} and selected exercise
+ * slides via {@link selectExercises}).
+ *
+ * Pass `facts` (or `book.unitFacts`, or `unitTexts` to derive them) so multi-question
+ * exercise units split into the same number of slides as planning and injection.
+ */
+export function planAttemptQuizCount(
+  book: PlanAttemptQuizBook | undefined,
+  options: PlanAttemptQuizCountOptions = {},
+): number {
+  if (!book) return 0;
+  const lessonBudget = options.lessonBudget ?? true;
+  const bookTextOnly = options.bookTextOnly ?? lessonBudget;
+  const effectiveFacts = mergeFactsWithTexts(
+    book,
+    options.facts ?? book.unitFacts,
+    options.unitTexts,
+    options.inlineQuestions,
+  );
+  const partByUnit = new Map<string, number | undefined>();
+  for (const unit of book.units) {
+    partByUnit.set(String(unit.contentUnitId), unit.partIndex);
+  }
+
+  let checkAttempts = 0;
+  const oneSlideChecks = options.oneSlideChecks ?? book.oneSlideChecks === true;
+  if (!oneSlideChecks) {
+    let pendingCheckId: string | null = null;
+    for (const unit of book.units) {
+      const id = String(unit.contentUnitId);
+      if (unit.element === 'try_it') {
+        if (effectiveFacts?.[id]?.noItemsLeft === true) continue;
+        if (options.unitTexts && bookTextOnly) {
+          const lines = bookLinesByUnit([id], {
+            facts: effectiveFacts,
+            unitTexts: options.unitTexts,
+          });
+          if ((lines[0]?.lines.length ?? 0) === 0) continue;
+        }
+        if (
+          lessonBudget &&
+          pendingCheckId !== null &&
+          canGroupSmallSamePartChecks([pendingCheckId], [id], partByUnit, effectiveFacts)
+        ) {
+          pendingCheckId = null;
+        } else {
+          checkAttempts += 1;
+          pendingCheckId = lessonBudget ? id : null;
+        }
+        continue;
+      }
+      if (!NON_INTERVENING_ELEMENTS.has(String(unit.element))) {
+        pendingCheckId = null;
+      }
+    }
+  }
+
+  const selection = selectExercises(book, effectiveFacts);
+  let exerciseAttempts = 0;
+  if (selection) {
+    if (options.unitTexts && bookTextOnly) {
+      const attemptCtx: AttemptQuizContext = {
+        facts: effectiveFacts,
+        unitTexts: options.unitTexts,
+        bookTextOnly: true,
+        ...(options.inlineQuestions ? { inlineQuestions: true } : {}),
+      };
+      selection.slides.forEach((slideUnits, index) => {
+        const questions = selection.slideQuestions?.[index];
+        const placeholderSlide = {
+          id: `exercise-${index}`,
+          type: 'slide',
+          title: '',
+          keyPoints: [],
+          order: 0,
+        } as unknown as SceneOutline;
+        if (exerciseAttempt(placeholderSlide, slideUnits, attemptCtx, questions)) {
+          exerciseAttempts += 1;
+        }
+      });
+    } else {
+      exerciseAttempts = selection.slides.length;
+    }
+  }
+
+  return checkAttempts + exerciseAttempts;
+}
+
 /**
  * The outline with every attempt quiz in place. Returns the SAME array when nothing is
  * inserted (no book map, no check or exercise slide, or every attempt already present).
@@ -524,10 +733,28 @@ export function insertAttemptQuizzes(
   if (tryIts.size === 0 && exercises.size === 0) return outlines;
   const present = new Set(outlines.map((outline) => outline.id));
   for (const id of context.skipAttemptIds ?? []) present.add(id);
+
+  // W4 (g5.v13): track which try_it units already have a check_understanding slide
+  // (e.g. when a figure is required that the quiz cannot show).
+  const tryItsWithCheckSlide = new Set<string>();
+  if (context.lessonBudget) {
+    for (const outline of outlines) {
+      if (outline.type === 'slide' && outline.contentRole === 'check_understanding') {
+        for (const id of citesAny(outline, tryIts)) tryItsWithCheckSlide.add(id);
+      }
+    }
+  }
+  const partByUnit = new Map<string, number | undefined>();
+  for (const unit of book?.units ?? []) {
+    partByUnit.set(String(unit.contentUnitId), unit.partIndex);
+  }
+  const attemptedTryItUnits = new Set<string>();
+
   const result: SceneOutline[] = [];
   let inserted = false;
   let exerciseSlide = 0;
-  for (const outline of outlines) {
+  for (let i = 0; i < outlines.length; i += 1) {
+    const outline = outlines[i]!;
     const isSlide = outline.type === 'slide';
     const exerciseUnits =
       isSlide && outline.contentRole === 'worked_example' ? citesAny(outline, exercises) : [];
@@ -542,14 +769,53 @@ export function insertAttemptQuizzes(
         }
       }
     }
+
+    // W4 (g5.v13): check solution slide without a separate check_understanding slide ->
+    // inject attempt quiz before the solution slide using the book lines.
+    // C2 (g5.v13 MATH only): one-slide checks have no attempt quiz for checks.
+    const skipCheckAttempts = Boolean(context.lessonBudget && context.oneSlideChecks);
+    if (
+      context.lessonBudget &&
+      !skipCheckAttempts &&
+      isSlide &&
+      outline.contentRole === 'worked_example' &&
+      exerciseUnits.length === 0
+    ) {
+      const solutionTryIts = citesAny(outline, tryIts).filter(
+        (id) => !tryItsWithCheckSlide.has(id) && !attemptedTryItUnits.has(id),
+      );
+      if (solutionTryIts.length > 0 && !present.has(`${outline.id}${ATTEMPT_OUTLINE_SUFFIX}`)) {
+        const groupedUnits = [...solutionTryIts];
+        // Group two small consecutive checks of the same book part into one shared attempt quiz.
+        const next = outlines[i + 1];
+        if (next?.type === 'slide' && next.contentRole === 'worked_example') {
+          const nextTryIts = citesAny(next, tryIts).filter(
+            (id) => !tryItsWithCheckSlide.has(id) && !attemptedTryItUnits.has(id),
+          );
+          if (canGroupSmallSamePartChecks(solutionTryIts, nextTryIts, partByUnit, context.facts)) {
+            groupedUnits.push(...nextTryIts);
+          }
+        }
+        const attempt = checkAttemptFromBookLines(outline, groupedUnits, context);
+        if (attempt) {
+          result.push(attempt);
+          inserted = true;
+          for (const id of groupedUnits) attemptedTryItUnits.add(id);
+        }
+      }
+    }
+
     result.push(outline);
     const checkUnits =
-      isSlide && outline.contentRole === 'check_understanding' ? citesAny(outline, tryIts) : [];
+      !skipCheckAttempts && isSlide && outline.contentRole === 'check_understanding'
+        ? citesAny(outline, tryIts)
+        : [];
     if (checkUnits.length > 0 && !present.has(`${outline.id}${ATTEMPT_OUTLINE_SUFFIX}`)) {
       const attempt = checkAttempt(outline, checkUnits, context);
       if (attempt) {
         result.push(attempt);
         inserted = true;
+        for (const id of checkUnits) attemptedTryItUnits.add(id);
       }
     }
   }

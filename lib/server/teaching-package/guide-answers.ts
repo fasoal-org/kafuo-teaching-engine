@@ -633,6 +633,12 @@ export function guideOutlinePlans(
      * questions are then told apart (review finding 6). Absent → no question is told.
      */
     unitTexts?: ReadonlyMap<string, string>;
+    /**
+     * g5.v13 MATH only (C2): checks are one-slide (`worked_example` with no preceding
+     * `check_understanding` slide), so every check cited on a `worked_example` slide
+     * receives its approved guide answers as `role: 'solution'`.
+     */
+    oneSlideChecks?: boolean;
   } = {},
 ): Map<string, GuideOutlinePlan> {
   const elements: BookUnits = new Map(
@@ -672,7 +678,10 @@ export function guideOutlinePlans(
       const questions = exercises.length > 0 ? options.slideQuestions?.[exerciseSlide] : undefined;
       if (exercises.length > 0) exerciseSlide += 1;
       slideQuestionsOf.set(outline.id, questions);
-      const tried = checks.filter((unitId) => (firstTry.get(unitId) ?? Infinity) < index);
+      const tried =
+        options.oneSlideChecks === true
+          ? checks
+          : checks.filter((unitId) => (firstTry.get(unitId) ?? Infinity) < index);
       const beforeTry = checks.filter((unitId) => !tried.includes(unitId)).flatMap(keyedOf);
       const onSlide = (unitId: string) => (item: ResolvedGuideItem) => {
         const listed = questions?.[unitId];

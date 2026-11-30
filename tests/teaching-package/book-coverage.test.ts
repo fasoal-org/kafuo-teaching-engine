@@ -291,3 +291,124 @@ describe('plannerVisibleRequiredUnitIds (lesson 306, F-2 denominator)', () => {
     expect(plannerVisibleRequiredUnitIds(book, 'plain pdf text')).toEqual([]);
   });
 });
+
+describe('W4: g5.v13 same-part concept consolidation and check-slide rules', () => {
+  it('allows merging compatible concept units in the same book part on v13, while still flagging v12 and cross-part merges', async () => {
+    const {
+      findBookCoverageDiagnostics,
+      IDEAS_MERGED,
+      ideasMergedSlides,
+    } = await import('@/lib/server/teaching-package/book-coverage');
+    const { unmergeIdeas } = await import('@/lib/server/teaching-package/book-coverage-repair');
+
+    const baseBook = {
+      templateId: 't1',
+      templateVersion: 1,
+      templateVersionId: 'tv-1',
+      rules: [],
+      teacherParity: true as const,
+      bookPartPlacement: true as const,
+      units: [
+        { contentUnitId: '6810', kind: 'CORE_CONCEPT', element: 'key_concept' as const, required: true, partIndex: 0 },
+        { contentUnitId: '6812', kind: 'CORE_CONCEPT', element: 'key_concept' as const, required: true, partIndex: 0 },
+        { contentUnitId: '6820', kind: 'CORE_CONCEPT', element: 'key_concept' as const, required: true, partIndex: 1 },
+      ],
+    };
+    const samePartSlide = {
+      id: 's1',
+      type: 'slide' as const,
+      order: 1,
+      title: 'الأوزون',
+      description: 'شرح',
+      keyPoints: ['نقطة 1', 'نقطة 2'],
+      slideType: 'content' as const,
+      contentRole: 'explanation' as const,
+      sourceContentUnitIds: ['6810', '6812'],
+    };
+    const crossPartSlide = {
+      ...samePartSlide,
+      id: 's2',
+      order: 2,
+      sourceContentUnitIds: ['6810', '6820'],
+    };
+
+    // v12 flags same-part merge
+    expect(ideasMergedSlides([samePartSlide], baseBook).length).toBe(1);
+    expect(
+      findBookCoverageDiagnostics([samePartSlide], baseBook).some((d) => d.code === IDEAS_MERGED),
+    ).toBe(true);
+
+    // v13 allows same-part merge, and unmergeIdeas skips it
+    const v13Book = { ...baseBook, lessonBudget: true as const };
+    expect(ideasMergedSlides([samePartSlide], v13Book).length).toBe(0);
+    expect(
+      findBookCoverageDiagnostics([samePartSlide], v13Book).some((d) => d.code === IDEAS_MERGED),
+    ).toBe(false);
+    expect(unmergeIdeas([samePartSlide], v13Book).removed).toBe(0);
+
+    // v13 still rejects cross-part merge
+    expect(ideasMergedSlides([crossPartSlide], v13Book).length).toBe(1);
+  });
+
+  it('prints paragraph counts as content size on v13 and omits missing_try_it when solution slide exists', async () => {
+    const { findBookCoverageGaps } = await import('@/lib/server/teaching-package/book-coverage');
+    const { bookPartsRequirement } = await import('@/lib/server/teaching-package/book-part-placement');
+
+    const map = {
+      parts: [{ partIndex: 0, flowIndex: 1, objectiveRef: 'LO-1', unitIds: ['6810'] }],
+      partByUnit: new Map([['6810', 0]]),
+      flowIndexByPart: new Map([[0, 1]]),
+    } as unknown as Parameters<typeof bookPartsRequirement>[0];
+    const flow = [
+      { stage: 'lesson_opener' },
+      { stage: 'outcome_visual_explanations' },
+    ] as unknown as Parameters<typeof bookPartsRequirement>[1];
+    const paragraphs = new Map([['6810', 7]]);
+
+    const v12Text = bookPartsRequirement(map, flow, null, paragraphs);
+    expect(v12Text).toContain('6810 (7 paragraphs)');
+    expect(v12Text).not.toContain('one concept group may cover several');
+
+    const v13Text = bookPartsRequirement(map, flow, null, paragraphs, {
+      lessonBudget: true,
+      reservedAttemptQuizzes: 4,
+      maxScenes: 20,
+    });
+    expect(v13Text).toContain('6810 (7 paragraphs, one concept group may cover several)');
+    expect(v13Text).toContain('at most 20 scenes total including the 4 attempt quizzes');
+    expect(v13Text).toContain(
+      'This lesson budget replaces any general duration or scenes-per-minute guidance.',
+    );
+    expect(v12Text).not.toContain('This lesson budget replaces any general duration');
+
+    // No missing_try_it on v13 when check has a worked_example solution slide
+    const checkBook = {
+      templateId: 't1',
+      templateVersion: 1,
+      templateVersionId: 'tv-1',
+      rules: [],
+      teacherParity: true as const,
+      bookPartPlacement: true as const,
+      lessonBudget: true as const,
+      units: [
+        { contentUnitId: 'c1', kind: 'CHECK', element: 'try_it' as const, required: true, partIndex: 0 },
+      ],
+    };
+    const solOnly = [
+      {
+        id: 'sol1',
+        type: 'slide' as const,
+        order: 1,
+        title: 'حل التحقق',
+        description: 'حل',
+        keyPoints: ['السؤال والحل'],
+        slideType: 'content' as const,
+        contentRole: 'worked_example' as const,
+        sourceContentUnitIds: ['c1'],
+      },
+    ];
+    expect(findBookCoverageGaps(solOnly, checkBook).some((g) => g.kind === 'missing_try_it')).toBe(
+      false,
+    );
+  });
+});

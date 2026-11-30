@@ -93,6 +93,7 @@ const governedOutlines = [
     title: 'Opening',
     description: 'Introduce the topic.',
     keyPoints: ['Anchor the goal'],
+    sourceContentUnitIds: ['6421'],
     order: 1,
     teachingStage: { key: 'lesson_introduction', flowIndex: 0 },
     teachingSkills: {
@@ -109,6 +110,7 @@ const governedOutlines = [
     title: 'Cards',
     description: 'Structural consolidation.',
     keyPoints: ['Recap'],
+    sourceContentUnitIds: ['physics-226'],
     order: 2,
     teachingStage: { key: 'outcome_teaching_cards', flowIndex: 1 },
     teachingSkills: { classification: 'non-instructional' as const },
@@ -181,6 +183,18 @@ describe('generateClassroom — TAE-AC-002: the governed Action input', () => {
         requirement: 'Governed run',
         pdfContent: { text: 'pdf body', images: [] },
         teachingFlow: governedFlow,
+        sourceUnits: [
+          {
+            id: '6421',
+            contentRevisionId: '625',
+            text: 'Slope 2, point (3, 11): y - 11 = 2(x - 3).',
+          },
+          {
+            id: 'physics-226',
+            contentRevisionId: '635',
+            text: 'Average velocity = displacement / elapsed time.',
+          },
+        ],
         governed: {
           contract: 'kafuo.teaching-skills.v1',
           teachingModel: { key: 'g5', version: 'g5.v1' },
@@ -205,6 +219,24 @@ describe('generateClassroom — TAE-AC-002: the governed Action input', () => {
     // The FINAL Scene content the Actions operate on (authorized context,
     // TAE-RQ-015): the generated element list is in the user prompt.
     expect(first!.user).toContain('Final scene body for Opening');
+    expect(first!.user).toContain('[[CONTENT_UNIT id="6421" revision="625"]]');
+    expect(first!.system).toContain('conclusively established by the approved source');
+    expect(first!.system).toContain('Scientific Issue Reporting (Internal Only');
+    const contentPrompts = calls.filter((call) => !actionsPrompts.includes(call));
+    for (const prompt of [first!, contentPrompts[0]!]) {
+      expect(prompt.user).toContain('y - 11 = 2(x - 3)');
+      expect(prompt.user).not.toContain('Average velocity');
+    }
+    expect(contentPrompts[0]!.user).toContain('Flow position:  lesson_introduction');
+    for (const prompt of [actionsPrompts[1]!, contentPrompts[1]!]) {
+      expect(prompt.user).toContain('Average velocity = displacement / elapsed time.');
+      expect(prompt.user).not.toContain('Slope 2');
+    }
+    // Owner, 25 Nov 2026 (re-stated 29 Nov): slides follow the book parts; learning
+    // objectives are metadata only and never reach a slide or narration prompt.
+    for (const prompt of [...actionsPrompts, ...contentPrompts]) {
+      expect(prompt.user).not.toContain('Learning objectives for this scene');
+    }
 
     // Scene 2 — its OWN position and instructions, not scene 1's.
     const secondAssembled = `${actionsPrompts[1]!.system}\n${actionsPrompts[1]!.user}`;

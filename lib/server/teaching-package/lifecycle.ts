@@ -35,16 +35,29 @@ import {
   updateVersionStatus,
 } from '@/lib/persistence/teaching-package';
 import { tombstoneStageMeta } from '@/lib/persistence/stage-meta';
+import { createLogger } from '@/lib/logger';
 import { isPgUniqueViolation, TeachingPackageError } from '@/lib/server/teaching-package/errors';
+import { listPendingScientificIssueReports } from '@/lib/server/teaching-package/scientific-issue-reports';
+import {
+  readStageScenesOn,
+  refuseStaleReview,
+} from '@/lib/server/teaching-package/package-review-freshness';
+import { refuseUnacceptedGateWarnings } from '@/lib/server/teaching-package/gate-warning-sources';
+import type { WarningAcceptanceRef } from '@/lib/server/teaching-package/gate-warnings';
+import { describeErrorSafely } from '@/lib/server/teaching-package/safe-error';
 import { TEACHING_PACKAGE_STAGE_OWNER } from '@/lib/server/teaching-package/owner';
 import { getOwnerScopedDocumentStore } from '@/lib/server/agent-runtime/owner-scoped-documents';
 import { cloneStageForSuccessor } from '@/lib/server/teaching-package/stage-clone';
 import {
+  droppedCheckQuizPositions,
+  type ExactFlowViolation,
+  readDroppedCheckQuizOutlineIds,
   readFlowForVersion,
   readTeachingSkillsGovernanceForVersion,
   type TeachingSkillsGovernance,
   validateExactTeachingFlow,
 } from '@/lib/server/teaching-package/exact-flow';
+import { flowProblemDetails } from '@/lib/server/teaching-package/plan-auto-fixes';
 import { findGameScenesOutsideFlow } from '@/lib/server/teaching-package/kafuo-game-deferral';
 import {
   compareSuccessorMaterialScenes,
@@ -54,6 +67,11 @@ import {
   teachingModelLineageDrift,
 } from '@/lib/server/teaching-package/successor-model';
 import { findUntaughtEssentialSections } from '@/lib/server/teaching-package/content-unit-coverage';
+import {
+  bookOrderRefusal,
+  checkSubmitBookRules,
+  uncoveredSectionsRefusal,
+} from '@/lib/server/teaching-package/submit-book-rules';
 import { readInsertedSlideUnits } from '@/lib/server/teaching-package/scene-insertion-store';
 import { scenePlayPositions } from '@/lib/server/teaching-package/scene-position';
 import { deriveSceneAlignment } from '@/lib/server/teaching-package/alignment';
@@ -81,6 +99,8 @@ import type {
 } from '@/lib/types/teaching-package';
 import type { AppScene } from '@/lib/types/stage';
 
+const log = createLogger('TeachingPackageLifecycle');
+
 const ACTOR_REF_MAX_LENGTH = 256;
 const COMMENT_MAX_LENGTH = 4000;
 const REASON_MAX_LENGTH = 4000;
@@ -97,6 +117,12 @@ export interface LifecycleCommandContext {
   /** When supplied, must equal the locked row's status (409 STALE_STATE). */
   expectedStatus?: TeachingPackageStatus;
   comment?: string;
+  /**
+   * The warnings a person accepted on this version («سيبها كده», owner, 28 Nov 2026), as
+   * Kafuo's backend recorded them. Read by Submit and Approve on g5.v12 only: a warning
+   * one of them still covers does not block; every other action ignores the field.
+   */
+  acceptedWarnings?: readonly WarningAcceptanceRef[];
 }
 
 function assertActorRef(actorRef: string): string {
@@ -437,6 +463,53 @@ async function refuseStageWithGenerationIssues(stageId: string): Promise<void> {
   if (document) refuseSlidesNeedingRegeneration(document.scenes);
 }
 
+/**
+ * SCI-02 publication safety gate (updated 29 Nov 2026): refuses Submit and
+ * Approve ONLY while active `pending_verification` scientific issue reports
+ * remain on the live Stage's current scene revisions (meaning the scheduled
+ * review has not run yet).
+ *
+ * `inconclusive` reports do NOT refuse here: on g5.v12 they surface as
+ * acceptable gate warnings through `gate-warning-sources.ts` so a person can
+ * fix the slide or waive the warning with a reason; on every other Teaching
+ * Model an `inconclusive` report neither refuses nor warns and stays visible
+ * to the reviewer.
+ */
+export async function refuseUnverifiedScientificIssueReports(
+  queryable: Queryable,
+  scope: { tenantId: string; versionId: string; stageId: string; scenes?: readonly AppScene[] },
+): Promise<void> {
+  const scenes =
+    scope.scenes ??
+    (
+      await (
+        await getOwnerScopedDocumentStore(TEACHING_PACKAGE_STAGE_OWNER)
+      ).loadDocument(scope.stageId)
+    )?.scenes;
+  if (!scenes || scenes.length === 0) return;
+  const pending = await listPendingScientificIssueReports(queryable, {
+    tenantId: scope.tenantId,
+    versionId: scope.versionId,
+    scenes,
+  });
+  if (pending.length === 0) return;
+  const positions = scenePlayPositions(scenes);
+  const byId = new Map(scenes.map((scene) => [scene.id, scene]));
+  const items = pending.map((report) => ({
+    reportId: report.id,
+    sceneId: report.sceneId,
+    position: positions.get(report.sceneId) ?? null,
+    title: byId.get(report.sceneId)?.title ?? '',
+    status: report.status,
+    category: report.category,
+  }));
+  throw new TeachingPackageError(
+    'UNVERIFIED_SCIENTIFIC_ISSUE_REPORTS',
+    `لا يمكن إرسال أو اعتماد الحزمة قبل التحقق من ${pending.length} بلاغ علمي معلّق`,
+    { reports: items },
+  );
+}
+
 /** Throws the 409 `SLIDES_NEED_REGENERATION` refusal when any scene still carries one. */
 function refuseSlidesNeedingRegeneration(scenes: readonly AppScene[]): void {
   const slides = slidesNeedingRegeneration(scenes);
@@ -451,10 +524,35 @@ function refuseSlidesNeedingRegeneration(scenes: readonly AppScene[]): void {
   );
 }
 
+/**
+ * ED-1: a flow-mismatch refusal names what the teacher must fix — the slides out of
+ * place and the empty flow pages (with the slide each belongs after) — the same
+ * details an insertion refusal gives. `offendingSceneIds` stays: the admin reads it.
+ * A dropped check quiz's empty position (g5.v12, A-32) is never named as missing.
+ */
+function flowMismatchDetails(
+  violation: ExactFlowViolation,
+  scenes: readonly AppScene[],
+  flow: Parameters<typeof flowProblemDetails>[1],
+  outlines: Parameters<typeof droppedCheckQuizPositions>[1],
+  droppedCheckQuizIds: ReadonlySet<string>,
+): Record<string, unknown> {
+  return {
+    reason: violation.reason,
+    offendingSceneIds: violation.offendingSceneIds,
+    ...flowProblemDetails(
+      scenes,
+      flow,
+      droppedCheckQuizPositions(flow, outlines, droppedCheckQuizIds),
+    ),
+  };
+}
+
 async function prepareSubmitValidation(
   pool: ConnectableQueryable,
   versionId: string,
   tenantId: string,
+  acceptedWarnings: readonly WarningAcceptanceRef[] = [],
 ): Promise<PreparedSubmitValidation | null> {
   const version = await readVersion(pool, versionId, { tenantId });
   // Absent/cross-tenant: let the locked transaction raise the one NOT_FOUND.
@@ -530,12 +628,25 @@ async function prepareSubmitValidation(
   const outlineRecord = document.outline as
     | { outlines?: Array<{ id: string; teachingStage?: { key: string; flowIndex: number } }> }
     | undefined;
-  const check = validateExactTeachingFlow(document.scenes, flow, outlineRecord?.outlines);
+  // g5.v12 (A-32): only the check quizzes the run itself dropped may leave a gap.
+  const droppedCheckQuizIds = await readDroppedCheckQuizOutlineIds(pool, version);
+  const check = validateExactTeachingFlow(
+    document.scenes,
+    flow,
+    outlineRecord?.outlines,
+    droppedCheckQuizIds,
+  );
   if (!check.valid) {
     throw new TeachingPackageError(
       'TEACHING_MODEL_FLOW_MISMATCH',
       `the scene sequence does not cover the exact Teaching Model Flow (${check.violation.reason})`,
-      { offendingSceneIds: check.violation.offendingSceneIds },
+      flowMismatchDetails(
+        check.violation,
+        document.scenes,
+        flow,
+        outlineRecord?.outlines,
+        droppedCheckQuizIds,
+      ),
     );
   }
   // Kafuo Release 1 defers generated games: under a policy-carrying flow
@@ -552,6 +663,14 @@ async function prepareSubmitValidation(
     );
   }
   await assertEssentialSectionsCovered(pool, version.id, document.scenes, document.outline);
+  // g5.v12 (EN-6, critical items 27 Nov 2026): the book's coverage and order, re-checked
+  // on the live Stage a person edited since the plan's gates. The same two refusals the
+  // collect-all reader lists, in the same order; every other model is not checked.
+  const bookRules = await checkSubmitBookRules(pool, version, document.scenes, document.outline);
+  const uncoveredBook = uncoveredSectionsRefusal(bookRules);
+  if (uncoveredBook) throw uncoveredBook;
+  const bookOrder = bookOrderRefusal(bookRules);
+  if (bookOrder) throw bookOrder;
   if (legacySuccessor) {
     await assertLegacySuccessorCloneOnly(pool, version, document.scenes);
   }
@@ -608,6 +727,15 @@ async function prepareSubmitValidation(
     }
     await enforceGovernedSkillGate(document.scenes, flow, version, pool);
   }
+  // Owner, 28 Nov 2026 (the code does not have the last word): last of all, the warnings a
+  // person may accept. Every refusal above is a hard one and comes first; only a package
+  // with nothing else wrong reaches its warnings. The same point in `submitBlockers`.
+  await refuseUnacceptedGateWarnings(
+    pool as unknown as Queryable,
+    'submit',
+    version,
+    acceptedWarnings,
+  );
   // The revision the proof is tied to. Read through the same store so the read
   // stays owner-scoped; the transaction re-reads it and refuses a mismatch.
   const manifest = await store.readFreshnessManifest(version.currentStageId);
@@ -634,7 +762,8 @@ export interface SubmitBlocker {
  * the SAME order (the generation-issue gate, the governed-without-flow refusal,
  * the legacy tier-A path, STAGE_NOT_LIVE, exact flow, game deferral, essential
  * coverage, legacy successor clone-only, the governed Action, visual and Skill
- * gates) plus the locked transaction's status and live-stage checks, so its
+ * gates) plus the locked transaction's status and live-stage checks and, last, its
+ * A-34 stale-review refusal (`PACKAGE_REVIEW_STALE`), so its
  * FIRST blocker is the refusal `submitForReview` throws. Gate granularity: each
  * gate contributes at most one blocker (the Skill gate its first failure).
  * `submitForReview` and `prepareSubmitValidation` are not changed by it.
@@ -642,11 +771,23 @@ export interface SubmitBlocker {
  * Read-only: no lock, no transaction, no write. The one divergence: the visual
  * gate reads stored compliance verdicts only (no vision call, no verdict write),
  * so a never-screened image reads as unresolved here — fail closed.
+ *
+ * Owner, 28 Nov 2026: the warnings a person may accept are listed like every other
+ * blocker, at the same point where Submit refuses on them. Given the same acceptances as
+ * Submit, the FIRST blocker is still the refusal `submitForReview` throws. Without any (the
+ * agent-read readiness, whose caller can waive nothing) a warning is a blocker: it says a
+ * person must decide.
  */
+export interface SubmitBlockersOptions {
+  /** The acceptances `submitForReview` would be given. */
+  acceptedWarnings?: readonly WarningAcceptanceRef[];
+}
+
 export async function submitBlockers(
   pool: ConnectableQueryable,
   versionId: string,
   tenantId: string,
+  options: SubmitBlockersOptions = {},
 ): Promise<SubmitBlocker[]> {
   const version = await readVersion(pool, versionId, { tenantId });
   if (!version) {
@@ -685,6 +826,15 @@ export async function submitBlockers(
       );
     }
   };
+  // A-34: the transaction's stale-review refusal, as a plain read (after the live check,
+  // as in Submit).
+  const reviewFresh = async () => {
+    const manifest = await readStageFreshnessManifest(
+      version.currentStageId,
+      pool as unknown as Queryable,
+    );
+    await refuseStaleReview(pool as unknown as Queryable, version, manifest?.rev ?? 0);
+  };
 
   const store = await getOwnerScopedDocumentStore(TEACHING_PACKAGE_STAGE_OWNER);
   const document = await store.loadDocument(version.currentStageId);
@@ -713,6 +863,7 @@ export async function submitBlockers(
       await collect(() => assertLegacySuccessorCloneOnly(pool, version, document.scenes));
     }
     await collect(stageMetaLive);
+    await collect(reviewFresh);
     return blockers;
   }
   if (!document) {
@@ -724,13 +875,25 @@ export async function submitBlockers(
   const outlineRecord = document.outline as
     | { outlines?: Array<{ id: string; teachingStage?: { key: string; flowIndex: number } }> }
     | undefined;
+  const droppedCheckQuizIds = await readDroppedCheckQuizOutlineIds(pool, version);
   await collect(() => {
-    const check = validateExactTeachingFlow(document.scenes, flow, outlineRecord?.outlines);
+    const check = validateExactTeachingFlow(
+      document.scenes,
+      flow,
+      outlineRecord?.outlines,
+      droppedCheckQuizIds,
+    );
     if (!check.valid) {
       throw new TeachingPackageError(
         'TEACHING_MODEL_FLOW_MISMATCH',
         `the scene sequence does not cover the exact Teaching Model Flow (${check.violation.reason})`,
-        { offendingSceneIds: check.violation.offendingSceneIds },
+        flowMismatchDetails(
+          check.violation,
+          document.scenes,
+          flow,
+          outlineRecord?.outlines,
+          droppedCheckQuizIds,
+        ),
       );
     }
   });
@@ -747,6 +910,16 @@ export async function submitBlockers(
   await collect(() =>
     assertEssentialSectionsCovered(pool, version.id, document.scenes, document.outline),
   );
+  // g5.v12 (EN-6): the book's coverage and order, each finding its own blocker.
+  const bookRules = await checkSubmitBookRules(pool, version, document.scenes, document.outline);
+  await collect(async () => {
+    const refusal = uncoveredSectionsRefusal(bookRules);
+    if (refusal) throw refusal;
+  });
+  await collect(async () => {
+    const refusal = bookOrderRefusal(bookRules);
+    if (refusal) throw refusal;
+  });
   if (legacySuccessor) {
     await collect(() => assertLegacySuccessorCloneOnly(pool, version, document.scenes));
   }
@@ -814,7 +987,17 @@ export async function submitBlockers(
     });
     await collect(() => enforceGovernedSkillGate(document.scenes, flow, version, pool));
   }
+  // The same point as Submit's `prepareSubmitValidation`, last of all.
+  await collect(() =>
+    refuseUnacceptedGateWarnings(
+      pool as unknown as Queryable,
+      'submit',
+      version,
+      options.acceptedWarnings,
+    ),
+  );
   await collect(stageMetaLive);
+  await collect(reviewFresh);
   return blockers;
 }
 
@@ -919,7 +1102,12 @@ export async function submitForReview(
   // re-proves it, so a concurrent Editor save costs a retry, not a failure.
   const MAX_VALIDATION_ATTEMPTS = 2;
   for (let attempt = 1; ; attempt += 1) {
-    const prepared = await prepareSubmitValidation(pool, command.versionId, command.tenantId);
+    const prepared = await prepareSubmitValidation(
+      pool,
+      command.versionId,
+      command.tenantId,
+      command.acceptedWarnings,
+    );
     const outcome = await runLifecycleCommand<SubmitAttempt>(
       pool,
       command,
@@ -968,6 +1156,18 @@ export async function submitForReview(
             return { drifted: true };
           }
         }
+        // A-34: a finished AI review of another revision of this Stage (an edit after its
+        // verdict, or a row from before A-34) is no verdict on what is submitted:
+        // PACKAGE_REVIEW_STALE (409); Regenerate flagged asks a fresh review.
+        await refuseStaleReview(tx, locked, currentRev);
+        // SCI-02 (29 Nov 2026): after the stale-review check so the teacher sees
+        // PACKAGE_REVIEW_STALE first when a fresh review can settle the report.
+        await refuseUnverifiedScientificIssueReports(tx, {
+          tenantId: locked.tenantId,
+          versionId: locked.id,
+          stageId: locked.currentStageId,
+          scenes: await readStageScenesOn(tx, locked.currentStageId),
+        });
         const updated = await updateVersionStatus(tx, locked.id, {
           status: 'in_review',
           submittedAt: now,
@@ -991,7 +1191,27 @@ export async function submitForReview(
       },
     );
 
-    if (!outcome.drifted) return outcome.version;
+    if (!outcome.drifted) {
+      // Dead end (a): an edit successor's first review of its Stage, after the commit
+      // (best effort; never fails the submit). One per Stage: a resubmit queues nothing.
+      // It composes with A-34: a successor with no review of its Stage is never STALE.
+      // The import is dynamic for load weight (the reviewer, fix-loop and generation
+      // graph), as webhook-delivery loads it; its failure is caught with the call's.
+      if (outcome.version.currentAttemptId === null) {
+        const versionId = outcome.version.id;
+        await import('@/lib/server/teaching-package/package-review-refix')
+          .then(({ queueSuccessorStageReview }) =>
+            queueSuccessorStageReview(pool, { tenantId: command.tenantId, versionId }),
+          )
+          .catch((error: unknown) =>
+            log.warn(
+              `version ${versionId}: the edit successor's first AI review was not queued`,
+              JSON.stringify(describeErrorSafely(error)),
+            ),
+          );
+      }
+      return outcome.version;
+    }
     if (attempt >= MAX_VALIDATION_ATTEMPTS) {
       throw new TeachingPackageError(
         'STALE_STATE',
@@ -1109,6 +1329,18 @@ export async function approve(
         { submittedStageRev: locked.submittedStageRev, currentRev },
       );
     }
+    // A-34, the defence on the TE side of Approve: the same stale-verdict rule as submit.
+    await refuseStaleReview(tx, locked, currentRev);
+    // SCI-02 (29 Nov 2026): after stale-review, reading slides on `tx` (never the document store).
+    await refuseUnverifiedScientificIssueReports(tx, {
+      tenantId: locked.tenantId,
+      versionId: locked.id,
+      stageId: locked.currentStageId,
+      scenes: await readStageScenesOn(tx, locked.currentStageId),
+    });
+    // Owner, 28 Nov 2026: the warnings a person may accept, after every hard refusal, so
+    // the approval never turns on them before the Stage is the submitted one and reviewed.
+    await refuseUnacceptedGateWarnings(tx, 'approve', locked, command.acceptedWarnings);
 
     const predecessor = await readApprovedVersion(tx, {
       tenantId: locked.tenantId,

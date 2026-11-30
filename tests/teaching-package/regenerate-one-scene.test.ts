@@ -6,6 +6,7 @@ import type { AppDocumentOutline, AppStage } from '@/lib/document-store/persiste
 import { resolveSpeechRegisterPolicy } from '@/lib/server/speech/register-policy';
 import { guideAnswerContextOf } from '@/lib/server/teaching-package/guide-answer-context';
 import { guideWrittenQuestionId } from '@/lib/server/teaching-package/guide-written-attempts';
+import type { CheckQuizReference } from '@/lib/server/teaching-package/check-quiz-keys';
 import { regenerateOneScene } from '@/lib/server/teaching-package/regenerate-one-scene';
 import { liftSlideImages } from '@/lib/server/teaching-package/scene-regeneration-images';
 import type { AppScene } from '@/lib/types/stage';
@@ -176,6 +177,7 @@ async function run(
     teachingModel?: { key: string; version: string };
     sacredExerciseUnitIds?: string[];
     others?: AppScene[];
+    checkQuizReferences?: CheckQuizReference[];
   } = {},
 ) {
   const pre = options.pre ?? preImage();
@@ -186,6 +188,7 @@ async function run(
     stage,
     outlineSnapshot: options.outline ?? snapshot(),
     instruction: INSTRUCTION,
+    ...(options.checkQuizReferences ? { checkQuizReferences: options.checkQuizReferences } : {}),
     ...(options.teachingModel ? { teachingModel: options.teachingModel } : {}),
     ...(options.sacredExerciseUnitIds
       ? { sacredExerciseUnitIds: options.sacredExerciseUnitIds }
@@ -521,6 +524,127 @@ describe('regenerateOneScene — quiz', () => {
     const { result, prompts } = await run(QUESTIONS, { pre: bank, outline: quizOutline() });
     expect(result).toMatchObject({ ok: false, code: 'BANK_QUIZ_NOT_REGENERABLE' });
     expect(prompts).toEqual([]);
+  });
+
+  // g5.v12 (QZ-2, Q-AK): a banked check quiz is regenerated from its references only.
+  const REFERENCE: CheckQuizReference = {
+    tag: 'ITEM_1',
+    item: {
+      contentUnitId: 'u2',
+      label: '1',
+      element: 'try_it',
+      number: 1,
+      letter: null,
+      display: '1',
+      answer: { type: 'number', value: 8 },
+    },
+    question: 'ما الحد التالي؟ 2، 4، 6، ...',
+  };
+  const tagged = (key: string) =>
+    JSON.stringify([{ ...JSON.parse(QUESTIONS)[0], reference: 'ITEM_1', answer: [key] }]);
+
+  it('QZ-2: no reference refuses the regeneration before any model call; nothing is written', async () => {
+    const { result, prompts } = await run(tagged('B'), {
+      pre: quizPre(),
+      outline: quizOutline(),
+      checkQuizReferences: [],
+    });
+    expect(result).toMatchObject({
+      ok: false,
+      code: 'SCENE_CONTENT_GENERATION_FAILED',
+      details: { failure: 'CHECK_QUIZ_KEY_UNVERIFIED' },
+    });
+    expect(prompts).toEqual([]);
+  });
+
+  it('QZ-2: a verified key is written without its tag; a wrong one twice writes nothing', async () => {
+    const { result, prompts } = await run(tagged('B'), {
+      pre: quizPre(),
+      outline: quizOutline(),
+      checkQuizReferences: [REFERENCE],
+    });
+    expect(result.ok).toBe(true);
+    const contentPrompts = prompts.filter((prompt) => prompt.stage === 'scene-content:quiz');
+    expect(contentPrompts).toHaveLength(1);
+    expect(contentPrompts[0]!.user).toContain('ANSWER KEYS ARE CHECKED BY CODE');
+    if (result.ok && result.scene.content.type === 'quiz') {
+      expect(result.scene.content.questions[0]).not.toHaveProperty('reference');
+    }
+    // «9» is not the approved 8: one corrected regeneration, then nothing is written.
+    const wrong = await run(tagged('C'), {
+      pre: quizPre(),
+      outline: quizOutline(),
+      checkQuizReferences: [REFERENCE],
+    });
+    expect(wrong.result).toMatchObject({
+      ok: false,
+      details: { failure: 'CHECK_QUIZ_KEY_UNVERIFIED' },
+    });
+    expect(wrong.prompts.filter((prompt) => prompt.stage === 'scene-content:quiz')).toHaveLength(2);
+  });
+
+  // g5.v12 (fact coverage F-W4): a printed fact as a reference; its key is the fact as printed.
+  const FACT = {
+    tag: 'FACT_1',
+    item: {
+      contentUnitId: 'u3',
+      display: 'printed fact' as const,
+      number: null,
+      answer: { type: 'text' as const, value: 'Dobson' },
+    },
+    question: null,
+    fact: { unitId: 'u3', kind: 'name', text: 'Dobson' },
+  };
+  const factQuestion = (label: string) =>
+    JSON.stringify([
+      {
+        id: 'q1',
+        type: 'single',
+        question: 'Who measured ozone?',
+        reference: 'FACT_1',
+        options: [
+          { value: 'A', label },
+          { value: 'B', label: 'Davis' },
+        ],
+        answer: ['A'],
+      },
+    ]);
+
+  it('F-W4: a question keyed on a printed fact is verified against the fact as printed, and written without its tag', async () => {
+    const { result, prompts } = await run(factQuestion('Dobson'), {
+      pre: quizPre(),
+      outline: quizOutline(),
+      checkQuizReferences: [REFERENCE, FACT],
+    });
+    expect(result.ok).toBe(true);
+    const contentPrompts = prompts.filter((prompt) => prompt.stage === 'scene-content:quiz');
+    expect(contentPrompts).toHaveLength(1);
+    // The writer is told what a printed fact is, and the fact itself.
+    expect(contentPrompts[0]!.user).toContain(
+      'A printed fact (FACT_1, …) is a fact the book prints in its text',
+    );
+    expect(contentPrompts[0]!.user).toContain('Printed fact: Dobson');
+    if (result.ok && result.scene.content.type === 'quiz') {
+      expect(result.scene.content.questions[0]).toMatchObject({
+        question: 'Who measured ozone?',
+        answer: ['A'],
+      });
+      expect(result.scene.content.questions[0]).not.toHaveProperty('reference');
+    }
+    // A paraphrase of the fact keys nothing (never mere containment): one corrected
+    // regeneration, then nothing is written (A-32).
+    const paraphrase = await run(factQuestion('the scientist Dobson'), {
+      pre: quizPre(),
+      outline: quizOutline(),
+      checkQuizReferences: [REFERENCE, FACT],
+    });
+    expect(paraphrase.result).toMatchObject({
+      ok: false,
+      details: { failure: 'CHECK_QUIZ_KEY_UNVERIFIED' },
+    });
+    expect(
+      paraphrase.prompts.filter((prompt) => prompt.stage === 'scene-content:quiz'),
+    ).toHaveLength(2);
   });
 });
 
@@ -1611,5 +1735,71 @@ describe('regenerateOneScene — g5.v11 exercise solution slide', () => {
     );
     expect(result.ok).toBe(true);
     expect((result as { scene: AppScene }).scene.title).toBe('حل التمارين ٤–٦');
+  });
+});
+
+// g5.v12 (W2.5, review LOW-1): a regenerated slide's canvas and narration get the v12
+// opener guidance (`bookPartOpener`) exactly as the run does; g5.v11 never does.
+describe('regenerateOneScene — g5.v12 bookPartOpener', () => {
+  const spies = async () => {
+    const generation = await import('@openmaic/generation');
+    const contentSpy = vi.fn(generation.generateSceneContent);
+    const actionsSpy = vi.fn(generation.generateSceneActions);
+    return { contentSpy, actionsSpy };
+  };
+  const regenerate = async (
+    teachingModel: { key: string; version: string },
+    narrationOnly = false,
+  ) => {
+    const { contentSpy, actionsSpy } = await spies();
+    const pre = preImage();
+    const stub = model(content([image('src-3', 'x')]));
+    const result = await regenerateOneScene({
+      scene: pre,
+      scenes: [pre],
+      stage,
+      outlineSnapshot: snapshot(),
+      instruction: INSTRUCTION,
+      teachingModel,
+      ...(narrationOnly ? { narrationOnly: true } : {}),
+      aiCallFor: stub.aiCallFor,
+      registerPolicy: policy,
+      refuseFallbackActions: true,
+      generateContent: contentSpy as never,
+      generateActions: actionsSpy as never,
+      now: () => 42,
+    });
+    const optionsOf = (spy: { mock: { calls: unknown[][] } }, at: number) =>
+      spy.mock.calls.map((call) => call[at] as Record<string, unknown>);
+    return { result, content: optionsOf(contentSpy, 2), actions: optionsOf(actionsSpy, 3) };
+  };
+  const V12 = { key: 'g5', version: 'g5.v12' };
+  const V11 = { key: 'g5', version: 'g5.v11' };
+
+  it('a full regeneration: content and narration carry it on v12, never on v11', async () => {
+    const v12 = await regenerate(V12);
+    expect(v12.result).toMatchObject({ ok: true });
+    expect(v12.content.length).toBeGreaterThan(0);
+    expect(v12.actions.length).toBeGreaterThan(0);
+    for (const options of [...v12.content, ...v12.actions]) {
+      expect(options.bookPartOpener).toBe(true);
+    }
+    const v11 = await regenerate(V11);
+    expect(v11.result).toMatchObject({ ok: true });
+    expect(v11.content.length).toBeGreaterThan(0);
+    expect(v11.actions.length).toBeGreaterThan(0);
+    for (const options of [...v11.content, ...v11.actions]) {
+      expect(options).not.toHaveProperty('bookPartOpener');
+    }
+  });
+
+  it('a narration-only regeneration carries it on v12, never on v11', async () => {
+    const v12 = await regenerate(V12, true);
+    expect(v12.content).toEqual([]);
+    expect(v12.actions.length).toBeGreaterThan(0);
+    for (const options of v12.actions) expect(options.bookPartOpener).toBe(true);
+    const v11 = await regenerate(V11, true);
+    expect(v11.actions.length).toBeGreaterThan(0);
+    for (const options of v11.actions) expect(options).not.toHaveProperty('bookPartOpener');
   });
 });

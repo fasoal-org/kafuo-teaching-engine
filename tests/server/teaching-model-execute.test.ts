@@ -1006,4 +1006,120 @@ describe('executeTeachingCall / executeTeachingStream', () => {
       expect(s.onDelta).not.toHaveBeenCalled();
     });
   });
+
+  describe('Anthropic generation prompt caching (Wave 2)', () => {
+    const anthropicGenerationPolicy = async () => {
+      const sonnetInfo = getModelInfo('anthropic', 'claude-sonnet-5-5')!;
+      return {
+        ...policy,
+        primary: {
+          ...policy.primary,
+          providerId: 'anthropic',
+          modelId: 'claude-sonnet-5-5',
+          modelString: 'anthropic:claude-sonnet-5-5',
+          model: { provider: 'anthropic', modelId: 'claude-sonnet-5-5' } as never,
+          modelInfo: sonnetInfo,
+        },
+      };
+    };
+
+    it('marks the system block with ephemeral cacheControl on Anthropic generation calls, leaving OpenAI and Qwen unchanged', async () => {
+      const sonnetPolicy = await anthropicGenerationPolicy();
+      mocks.callLLM.mockResolvedValueOnce(ok('الشرح.'));
+      await execute.executeTeachingCall(
+        sonnetPolicy,
+        { ...generationCtx, stage: 'scene-actions' },
+        { system: SMALL.system, prompt: 'Slide 1' },
+        opts(),
+      );
+
+      expect(mocks.callLLM).toHaveBeenCalledTimes(1);
+      const [anthropicReq, stage, , thinking] = mocks.callLLM.mock.calls[0]!;
+      expect(stage).toBe('scene-actions');
+      expect(anthropicReq.system).toEqual({
+        role: 'system',
+        content: SMALL.system,
+        providerOptions: { anthropic: { cacheControl: { type: 'ephemeral' } } },
+      });
+      expect(anthropicReq.prompt).toBe('Slide 1');
+      expect(anthropicReq.model).toEqual({ provider: 'anthropic', modelId: 'claude-sonnet-5-5' });
+      expect(thinking).toEqual(sonnetPolicy.primary.thinking);
+
+      // OpenAI generation call: system stays a plain string.
+      mocks.callLLM.mockResolvedValueOnce(ok('الشرح.'));
+      await execute.executeTeachingCall(
+        policy,
+        { ...generationCtx, stage: 'scene-actions' },
+        { system: SMALL.system, prompt: 'Slide 1' },
+        opts(),
+      );
+      const [openaiReq] = mocks.callLLM.mock.calls[1]!;
+      expect(openaiReq.system).toBe(SMALL.system);
+
+      // Qwen generation call (primary fails → fallback Qwen): system stays a plain string.
+      mocks.callLLM.mockRejectedValueOnce(apiError(503)).mockResolvedValueOnce(ok('الشرح.'));
+      await execute.executeTeachingCall(
+        policy,
+        { ...generationCtx, stage: 'scene-actions' },
+        { system: SMALL.system, prompt: 'Slide 1' },
+        opts(),
+      );
+      const [qwenReq] = mocks.callLLM.mock.calls[3]!;
+      expect(qwenReq.model.modelId).toBe('qwen3.7-flash');
+      expect(qwenReq.system).toBe(SMALL.system);
+    });
+
+    it('records cache_read_tokens and cache_write_tokens in the ledger and prices them with the Sonnet rate card', async () => {
+      const sonnetPolicy = await anthropicGenerationPolicy();
+      const cachedUsage = {
+        inputTokens: 17_000,
+        outputTokens: 800,
+        inputTokenDetails: {
+          cacheReadTokens: 10_000,
+          cacheWriteTokens: 5_000,
+        },
+      };
+      mocks.callLLM.mockResolvedValueOnce(
+        ok('الشرح.', { usage: cachedUsage, totalUsage: cachedUsage }),
+      );
+
+      const result = await execute.executeTeachingCall(
+        sonnetPolicy,
+        { ...generationCtx, stage: 'scene-actions' },
+        { system: SMALL.system, prompt: 'Slide 2' },
+        opts(),
+      );
+
+      const sonnetRate = BASE_RATE_CARD.entries['anthropic:claude-sonnet-5-5']!;
+      // fresh = 17_000 - 10_000 - 5_000 = 2_000
+      const expectedCostUsd =
+        (2_000 * sonnetRate.inputPerM +
+          10_000 * sonnetRate.cachedInputPerM +
+          5_000 * sonnetRate.cacheWritePerM! +
+          800 * sonnetRate.outputPerM) /
+        1_000_000;
+
+      expect(result.usage?.classes).toMatchObject({
+        inputTokensTotal: 17_000,
+        freshInputTokens: 2_000,
+        cacheReadTokens: 10_000,
+        cacheWriteTokens: 5_000,
+        outputTokensTotal: 800,
+      });
+      expect(result.usage?.cost.costBasis).toBe('full');
+      expect(result.usage?.cost.costUsd).toBeCloseTo(expectedCostUsd, 8);
+
+      const [row] = await rows('tma-1');
+      expect(row).toMatchObject({
+        provider_id: 'anthropic',
+        model_id: 'claude-sonnet-5-5',
+        cost_basis: 'full',
+      });
+      expect(Number(row!.input_tokens_total)).toBe(17_000);
+      expect(Number(row!.fresh_input_tokens)).toBe(2_000);
+      expect(Number(row!.cache_read_tokens)).toBe(10_000);
+      expect(Number(row!.cache_write_tokens)).toBe(5_000);
+      expect(Number(row!.cost_usd)).toBeCloseTo(expectedCostUsd, 8);
+    });
+  });
 });

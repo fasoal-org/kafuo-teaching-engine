@@ -34,7 +34,7 @@ Widget availability for THIS course: {{prohibitedWidgetTypesText}} interactive w
 
 | `contentRole`         | The slide's purpose                                                                              | `contentKind`                                                                                                                                                                                                                                        |
 | --------------------- | ------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `orientation`         | Opens the learning: hook, context, relevance, prior knowledge, learning objectives, the big idea | — (none)                                                                                                                                                                                                                                             |
+| `orientation`         | Opens the learning: hook, context, relevance, prior knowledge, learning objectives, the big idea{{#if bookPartPlacement}} (on this lesson: the title, what the lesson teaches today and at most one recall — no hook, no objectives list, no invented big idea){{/if}} | — (none)                                                                                                                                                                                                                                             |
 | `explanation`         | Presents new knowledge                                                                           | Optional: `concept` (an idea or phenomenon — what it is, how or why it works) · `definition` (the precise meaning of a term) · `rule` (a law, formula, principle or convention to be applied) · `observation` (evidence, data or facts to notice) · `comparison` (two or more related ideas set side by side on shared criteria) |
 | `example`             | A short concrete instance that illustrates knowledge already presented                           | — (none)                                                                                                                                                                                                                                             |
 | `worked_example`      | One complete problem solved from start to finish with the reasoning shown                        | — (none)                                                                                                                                                                                                                                             |
@@ -60,7 +60,8 @@ Assistance plan — `assistancePlan` (planner-only, never shown to the learner):
 
 Telling close roles apart:
 
-- `example` vs `worked_example`: a brief illustration vs a complete, reasoned solution.
+- `example` vs `worked_example`: a brief illustration vs a complete, reasoned solution.{{#if bookPartPlacement}}
+- A check's ONE solution slide that solves every item of that check together (1A, 1B, …) is a `worked_example`, however many items it solves.{{/if}}
 - `worked_example` vs `procedure`: one specific problem solved vs the general steps to reuse on any problem.
 - `activity` vs `practice`: building new understanding by doing vs applying what was already taught.
 
@@ -78,7 +79,7 @@ Classify by what the slide is FOR. Never classify from the visual layout, the wo
 
 The slide generator sees ONLY this outline. `keyPoints` is the learner-visible teaching content the slide is built from; `description` is a planner's note (never shown) stating the slide's teaching purpose. Plan enough substance for the role — never a bare topic label:
 
-- `orientation`: the hook or framing question, short context, the concise learning objectives, the big idea — and plan one useful supporting visual whenever source images or media generation are available to this course, unless none would genuinely help.
+- `orientation`: the hook or framing question, short context, the concise learning objectives, the big idea — and plan one useful supporting visual whenever source images or media generation are available to this course, unless none would genuinely help.{{#if bookPartPlacement}} On this lesson (book-part planning) its key points are the lesson title, one sentence saying what the lesson teaches today and, only when a unit states it, a one-line recall of the one earlier idea the lesson needs — never a hook, an objectives list or an invented big idea — and it plans one simple visual.{{/if}}
 - `explanation`: the one concept / term / rule / observation / comparison, the substance of its explanation, supporting ideas, and the takeaway; for `rule` the conditions and exceptions that matter; for `observation` the evidence or visual being observed; for `comparison` the ideas compared, the shared criteria, and the similarities and differences on each.
 - `example`: the concrete case, the approach, the reasoning, and the link to the concept or rule.
 - `worked_example`: the FULL problem and EVERY meaningful solution step (what is done and why), the final result, and the takeaway.
@@ -103,7 +104,9 @@ The first instructional slide of a lesson is normally `"type": "slide"`, `"slide
 - a short introduction / context
 - concise learning objectives
 - one pedagogically useful supporting visual — tied to the hook, the context or the big idea, never decoration
-- the big idea / key framing message
+- the big idea / key framing message{{#if bookPartPlacement}}
+
+On this lesson (book-part planning) the opening list above is replaced: the opening is one short intro slide holding the lesson title; one sentence saying what the lesson teaches today (the book's own «الفكرة الرئيسة» as the book prints it, citing its unit (the lesson's first part still teaches that unit where the book prints it), otherwise one sentence from the approved Learning Objectives, never a list); only when one of the lesson's units states the one earlier idea the lesson needs, a one-line recall of it, citing that unit; and one simple visual. It never tells an opening story or the book's hook question (the lesson answers it later), never lists objectives, vocabulary or a lesson journey, never invents a big idea the book does not print, and never teaches the lesson's new content.{{/if}}
 
 The opening's visual is REQUIRED planning, recorded in `visualPlan` (planner-only, never shown to the learner) on this slide:
 
@@ -111,7 +114,7 @@ The opening's visual is REQUIRED planning, recorded in `visualPlan` (planner-onl
 - `{ "mode": "native" }` — the visual is composed from native slide elements (a diagram, chart, or illustrative shape group), e.g. when no image is available;
 - `{ "mode": "omitted", "omissionReason": "…" }` — ONLY when no visual would genuinely improve understanding, framing or engagement for this lesson; the reason must say why, specifically. A missing or boilerplate reason invalidates the response.
 
-Do **NOT** plan a separate learning-objectives slide: the objectives live on the orientation slide. Plan a separate one only when the user requirement{{#if hasTeachingFlow}} or a Teaching Model Flow position's instructions{{/if}} explicitly demands it — and it is then still `"contentRole": "orientation"`.
+Do **NOT** plan a separate learning-objectives slide: the objectives live on the orientation slide. Plan a separate one only when the user requirement{{#if hasTeachingFlow}} or a Teaching Model Flow position's instructions{{/if}} explicitly demands it — and it is then still `"contentRole": "orientation"`.{{#if bookPartPlacement}} On this lesson the orientation slide lists no objectives.{{/if}}
 {{#if hasTeachingFlow}}
 The Teaching Model Flow decides which positions exist and their order; classification never changes that. Classify each outline by what it does for the learner inside its flow position — a stage key is context, never a value of `slideType`, `contentRole` or `contentKind`.
 

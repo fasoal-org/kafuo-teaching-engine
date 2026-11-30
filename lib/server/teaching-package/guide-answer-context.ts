@@ -48,6 +48,8 @@ export interface GuideAnswerContext {
   unitTexts: ReadonlyMap<string, string>;
   /** The engine's exercises block, per exercise slide, as the run selected it. */
   slideQuestions?: ReadonlyArray<Readonly<Record<string, number[]>>>;
+  /** g5.v13 MATH only (C2): one-slide checks receive guide answers on their worked_example slide. */
+  oneSlideChecks?: boolean;
   /** The latest run's pinned settlements. */
   settlements: GuideAnswerSettlementRecord[];
 }
@@ -117,6 +119,7 @@ export function guideAnswerContextOf(input: {
     | {
         teacherGuide?: KafuoTeacherGuide;
         bookStructure?: KafuoBookStructure;
+        subjectCode?: string | null;
         guideAnswerSettlements?: GuideAnswerSettlementRecord[];
       }
     | null
@@ -157,7 +160,13 @@ export function guideAnswerContextOf(input: {
       return [id, stripProviderImageDescriptions(text, input.language)] as const;
     }),
   );
-  const coverage = teacherParityBook(book, input.teachingModel, facts, guide);
+  const coverage = teacherParityBook(
+    book,
+    input.teachingModel,
+    facts,
+    guide,
+    input.snapshot?.subjectCode,
+  );
   const slideQuestions = coverage?.teacherParity
     ? selectExercises(coverage, facts)?.slideQuestions
     : undefined;
@@ -167,6 +176,7 @@ export function guideAnswerContextOf(input: {
     facts,
     unitTexts,
     ...(slideQuestions ? { slideQuestions } : {}),
+    ...(coverage?.oneSlideChecks === true ? { oneSlideChecks: true } : {}),
     settlements: latestRunSettlements(input.snapshot?.guideAnswerSettlements),
   };
 }
@@ -185,6 +195,7 @@ export function guideAnswerGuardFor(
     ...(context.slideQuestions ? { slideQuestions: context.slideQuestions } : {}),
     facts: context.facts,
     unitTexts: context.unitTexts,
+    ...(context.oneSlideChecks === true ? { oneSlideChecks: true } : {}),
   });
   guard.usePlans(plans);
   guard.restore(context.settlements);

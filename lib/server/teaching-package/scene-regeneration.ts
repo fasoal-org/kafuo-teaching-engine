@@ -24,6 +24,7 @@ import {
   createOwnerBoundDocumentStore,
   type TransactionSource,
 } from '@/lib/persistence/owner-bound-document-store';
+import { recordNarrationRejectionCodes } from '@/lib/persistence/teaching-model-attempts';
 import {
   readAllContentUnitsForVersion,
   readAttemptById,
@@ -34,15 +35,26 @@ import {
 import {
   isBookPartPlacementModel,
   isGuideAnswerModel,
+  isLearnerFirstModel,
   isTeacherParityModel,
   resolveSacredExerciseUnitIds,
 } from '@/lib/server/teaching-package/book-coverage';
-import { buildBookPartMap } from '@/lib/server/teaching-package/book-part-placement';
+import {
+  checkQuizReferences,
+  isBankedCheckQuiz,
+} from '@/lib/server/teaching-package/check-quiz-keys';
+import { versionPartFactUnits } from '@/lib/server/teaching-package/book-fact-context';
+import {
+  bookPartBlocksFor,
+  type BookPartBlocks,
+} from '@/lib/server/teaching-package/book-part-placement';
 import {
   VOICE_LEASE_MARGIN_MS,
   voiceRegeneratedScene,
 } from '@/lib/server/teaching-package/regenerated-scene-voice';
 import { guideAnswerContextOf } from '@/lib/server/teaching-package/guide-answer-context';
+import { stripProviderImageDescriptions } from '@/lib/server/teaching-package/learner-first-source';
+import { withoutSacredItems } from '@/lib/server/teaching-package/sacred-text';
 import {
   checkSlideImageAddition,
   replanSlideWithImage,
@@ -62,7 +74,10 @@ import {
 } from '@/lib/server/teaching-package/errors';
 import { resolveGovernedRegenerationContext } from '@/lib/server/teaching-package/governed-regeneration';
 import { TEACHING_PACKAGE_STAGE_OWNER } from '@/lib/server/teaching-package/owner';
-import { regenerateOneScene } from '@/lib/server/teaching-package/regenerate-one-scene';
+import {
+  regenerateOneScene,
+  type ReviewEvidenceItem,
+} from '@/lib/server/teaching-package/regenerate-one-scene';
 import {
   replanMovedSlide,
   REPLAN_PLANNER_STAGE,
@@ -85,7 +100,15 @@ import {
 } from '@/lib/server/teaching-package/scene-regeneration-store';
 import { sceneRegenerationSessionRef } from '@/lib/server/teaching-package/editor-grant';
 import type { SceneOutline } from '@/lib/types/generation';
-import type { GenerationInputSnapshot, TeachingPackageStatus } from '@/lib/types/teaching-package';
+import type { TeachingPackageStatus } from '@/lib/types/teaching-package';
+import type { ScientificIssueReportInput } from '@openmaic/generation';
+import { sceneEditDigest } from '@/lib/server/teaching-package/package-review-input';
+import type { StoredFinding } from '@/lib/server/teaching-package/package-review-store';
+import {
+  markObsoleteScientificIssueReports,
+  persistScientificIssueReports,
+  type ScientificIssueOriginPath,
+} from '@/lib/server/teaching-package/scientific-issue-reports';
 import type { AppScene } from '@/lib/types/stage';
 import { createLogger } from '@/lib/logger';
 
@@ -133,6 +156,12 @@ export interface SceneRegenerationRequest {
    * `contentUnitChange`; the editor's own parser never sets it.
    */
   imageAddition?: SlideImageAddition;
+  /**
+   * Variant C (scientific evidence propagation): reviewer `bookEvidence` items attached
+   * by the automatic review fix loop (`package-review-fix-loop.ts`). Server-internal —
+   * never parsed from editor HTTP requests.
+   */
+  reviewEvidence?: readonly ReviewEvidenceItem[];
 }
 
 export interface ContentUnitChange {
@@ -307,37 +336,9 @@ export function resolveContentUnitChange(
   return { unitIds: next, directive: contentUnitDirective(change.op, unit) };
 }
 
-/** g5.v12: which objective block owns a part, and which flow positions are blocks. */
-export interface BookPartBlocks {
-  ownerBlockOf: (unitId: string) => number | undefined;
-  isObjectiveBlock: (flowIndex: number) => boolean;
-}
-
-/**
- * The book-part blocks of a g5.v12 version, from its retained attempt (the request's
- * book map and objectives). `null` on every other version, or when the attempt cannot
- * carry them; then a part moves as before.
- */
-export function bookPartBlocksFor(
-  teachingModel: { key?: string | null; version?: string | null } | null | undefined,
-  snapshot:
-    | Pick<GenerationInputSnapshot, 'bookStructure' | 'learningObjectives' | 'teachingFlow'>
-    | null
-    | undefined,
-): BookPartBlocks | null {
-  if (!snapshot || !isBookPartPlacementModel(teachingModel)) return null;
-  const map = buildBookPartMap(
-    snapshot.bookStructure,
-    snapshot.learningObjectives ?? [],
-    snapshot.teachingFlow ?? [],
-  );
-  if (!map) return null;
-  const blocks = new Set(map.blocks);
-  return {
-    ownerBlockOf: (unitId) => map.units.get(unitId)?.flowIndex,
-    isObjectiveBlock: (flowIndex) => blocks.has(flowIndex),
-  };
-}
+// g5.v12: which objective block owns a part. Defined with the parts map
+// (`book-part-placement.ts`); re-exported here for its first readers.
+export { bookPartBlocksFor, type BookPartBlocks };
 
 /** The model-facing directive for a moved part; its text is untrusted source material. */
 function contentUnitDirective(op: ContentUnitChange['op'], unit: ContentUnitRow): string {
@@ -466,6 +467,19 @@ export interface SceneRegenerationDeps {
    * calls stop with it (`ABORTED`). Absent (the editor) → exactly as before.
    */
   signal?: AbortSignal;
+  /**
+   * SCI-02: authoritative origin path for persisted scientific issue reports
+   * (e.g. `'auto_fix'` from `package-review-fix-loop.ts`). Defaults to
+   * `'narration_regeneration'` when `request.mode === 'narration'` else
+   * `'full_regeneration'`.
+   */
+  originPath?: ScientificIssueOriginPath;
+  /**
+   * SCI-02: existing findings/review id during automatic correction so reports
+   * matching an already-known finding link immediately and never loop.
+   */
+  existingFindings?: readonly StoredFinding[];
+  existingReviewId?: string | null;
 }
 
 function documentStore(pool: ConnectableQueryable) {
@@ -685,6 +699,7 @@ export async function regenerateSlideScene(
 
   // Generation — no transaction is open while the model runs.
   let candidate: AppScene;
+  let candidateReports: ScientificIssueReportInput[] = [];
   /** An added textbook image's serving path: the candidate must show it (F3.3). */
   let addedImagePath: string | null = null;
   /** Every image an added-image run must leave on the slide (old ones + the new one). */
@@ -751,6 +766,7 @@ export async function regenerateSlideScene(
         pool,
         scene: row.previousScene,
         outlineRecord: stageDocument.outline as AppDocumentOutline | undefined,
+        scenes,
         units: versionUnits,
         addition: request.imageAddition,
         languageDirective: registerPolicy?.directive ?? stage.languageDirective ?? '',
@@ -773,25 +789,104 @@ export async function regenerateSlideScene(
       unitChange && !replannedOutline
         ? `${request.instruction}\n\n${unitChange.directive}`
         : request.instruction;
-    // g5.v11 (review finding 2): the producing attempt's pinned guide, so the editor's
-    // and the AI reviewer's regenerations are checked like the run. Read for g5.v11 only.
+    // The version's retained original-attempt Content Units, read once from the pinned
+    // lineage (`readAllContentUnitsForVersion`, never a newer textbook revision):
+    // - Variant C (scientific evidence propagation): supplies relevant original Content
+    //   Units for slide regeneration when lineage is available.
+    // - g5.v11+: supplies guide answers (`guideAnswerContextOf`).
+    // - g5.v12 (fact coverage F-W4): supplies printed facts for check-quiz regeneration.
+    const needsRetainedUnits =
+      Boolean(retained) &&
+      (isGuideAnswerModel(version.teachingModel) || row.previousScene.type === 'slide');
+    const retainedUnitsResult = needsRetainedUnits
+      ? await readAllContentUnitsForVersion(pool, grant.versionId, {
+          tenantId: grant.tenantId,
+        })
+      : null;
+    if (
+      retainedUnitsResult?.resolvedAttemptId &&
+      retainedUnitsResult.resolvedAttemptId !== retained?.attemptId
+    ) {
+      throw new TeachingPackageError(
+        'STAGE_NOT_LIVE',
+        'the package source changed while preparing regeneration; retry against the current stage',
+      );
+    }
+    const retainedUnits =
+      retainedUnitsResult && retainedUnitsResult.lineageStatus !== 'unavailable'
+        ? retainedUnitsResult.units
+        : null;
+    const slideSourceUnits =
+      row.previousScene.type === 'slide' && retainedUnits
+        ? retainedUnits.map((unit) => {
+            const text = sacredExerciseUnitIds?.includes(unit.unitId)
+              ? withoutSacredItems(unit.normalizedText)
+              : unit.normalizedText;
+            return {
+              id: unit.unitId,
+              title: unit.title,
+              contentRevisionId: unit.contentRevisionId,
+              text: isLearnerFirstModel(version.teachingModel)
+                ? stripProviderImageDescriptions(text, stage.language)
+                : text,
+            };
+          })
+        : [];
     const guideAnswers =
-      retained && isGuideAnswerModel(version.teachingModel)
+      retained && retainedUnits && isGuideAnswerModel(version.teachingModel)
         ? guideAnswerContextOf({
             teachingModel: version.teachingModel,
             snapshot: retained.inputSnapshot,
-            units: (
-              await readAllContentUnitsForVersion(pool, grant.versionId, {
-                tenantId: grant.tenantId,
-              })
-            ).units,
+            units: retainedUnits,
             language: stage.language,
           })
         : null;
+    // g5.v12 (QZ-2, Q-AK): a check quiz the question bank imports is regenerated from its
+    // references and checked by code, as in the run; none → refused, nothing written.
+    const previous = row.previousScene;
+    // A package Scene may be stored without its citations; its plan entry has them.
+    const checkQuizCited =
+      isBookPartPlacementModel(version.teachingModel) &&
+      request.mode !== 'narration' &&
+      isBankedCheckQuiz({
+        id: previous.outlineId ?? previous.id,
+        type: previous.type,
+        teachingStage: previous.teachingStage,
+      })
+        ? citedContentUnitIds(
+            previous,
+            stageDocument.outline as Parameters<typeof citedContentUnitIds>[1],
+          )
+        : null;
+    const checkQuizKeyReferences = checkQuizCited
+      ? checkQuizReferences(
+          { sourceContentUnitIds: checkQuizCited },
+          guideAnswers?.resolved,
+          guideAnswers?.unitTexts,
+          // g5.v12 (fact coverage F-W4): its lesson part's printed facts, as in the run,
+          // so a unit no keyed item tests is tested here too -- and its planned count.
+          await versionPartFactUnits(
+            pool,
+            version,
+            retained?.inputSnapshot,
+            retainedUnits ?? [],
+            checkQuizCited,
+          ),
+          // The quiz's plan entry on the Stage says how many questions were planned.
+          (
+            stageDocument.outline as
+              | { outlines?: Array<{ id: string; quizConfig?: { questionCount?: number } }> }
+              | null
+              | undefined
+          )?.outlines?.find((entry) => entry.id === (previous.outlineId ?? previous.id))?.quizConfig
+            ?.questionCount,
+        )
+      : null;
     const generated = await (deps.regenerate ?? regenerateOneScene)({
       scene: row.previousScene,
       ...(sacredExerciseUnitIds ? { sacredExerciseUnitIds } : {}),
       ...(guideAnswers ? { guideAnswers } : {}),
+      ...(checkQuizKeyReferences ? { checkQuizReferences: checkQuizKeyReferences } : {}),
       scenes,
       stage,
       ...(stageDocument.outline
@@ -801,6 +896,10 @@ export async function regenerateSlideScene(
       // directive when no re-plan was possible; the moved part's list replaces the
       // slide's.
       instruction,
+      ...(request.reviewEvidence?.length
+        ? { reviewEvidence: request.reviewEvidence, allowSummarySourceContext: true }
+        : {}),
+      ...(slideSourceUnits.length > 0 ? { sourceUnits: slideSourceUnits } : {}),
       ...(unitChange ? { sourceContentUnitIds: unitChange.unitIds } : {}),
       // An added image keeps the slide's own part list (the re-plan drops it otherwise).
       ...(request.imageAddition && row.previousScene.sourceContentUnitIds
@@ -811,6 +910,19 @@ export async function regenerateSlideScene(
       teachingModel: version.teachingModel,
       aiCallFor: route.aiCallFor,
       assertRouteAvailable: route.assertAvailable,
+      onNarrationIssues: async (codes) => {
+        const attemptId = route.lastAttemptIdFor?.('scene-actions');
+        if (!attemptId || codes.length === 0) return;
+        try {
+          await recordNarrationRejectionCodes(pool, attemptId, codes);
+        } catch (err) {
+          log.warn(
+            `Failed to record narration rejection codes on regeneration attempt ${attemptId}: ${
+              err instanceof Error ? err.message : String(err)
+            }`,
+          );
+        }
+      },
       registerPolicy,
       ...(governed ? { governed } : {}),
       refuseFallbackActions: true,
@@ -824,6 +936,7 @@ export async function regenerateSlideScene(
       });
     }
     candidate = generated.scene;
+    candidateReports = generated.scientificIssueReports ?? [];
     // The generator only guarantees SOME authorized visual: an added image that did not
     // reach the canvas is a failed op, never a "done" without the image.
     if (addedImagePath && !slideShowsVisual(candidate, addedImagePath)) {
@@ -895,6 +1008,44 @@ export async function regenerateSlideScene(
       },
       candidate,
     );
+    // SCI-02: only AFTER commit succeeds, obsolete reports from older scene
+    // revisions and persist any new reports bound to the committed scene digest.
+    const committedDigest = sceneEditDigest(committed.resultScene);
+    try {
+      await markObsoleteScientificIssueReports(pool, {
+        tenantId: grant.tenantId,
+        versionId: grant.versionId,
+        sceneId: row.sceneId,
+        currentSceneDigest: committedDigest,
+        now: clock(),
+      });
+      if (candidateReports.length > 0) {
+        const originPath: ScientificIssueOriginPath =
+          deps.originPath ??
+          (request.mode === 'narration' ? 'narration_regeneration' : 'full_regeneration');
+        await persistScientificIssueReports(
+          pool,
+          {
+            tenantId: grant.tenantId,
+            versionId: grant.versionId,
+            attemptId: retained?.attemptId ?? version.currentAttemptId,
+            stageId: grant.stageId,
+            sceneId: row.sceneId,
+            sceneDigest: committedDigest,
+            originPath,
+            existingFindings: deps.existingFindings,
+            existingReviewId: deps.existingReviewId,
+            now: clock(),
+          },
+          candidateReports,
+        );
+      }
+    } catch (reportError) {
+      log.warn(
+        `regeneration ${row.id}: could not sync scientific issue reports after commit`,
+        reportError,
+      );
+    }
     return {
       status: 200,
       body: {
@@ -1015,6 +1166,21 @@ export async function restoreSlideScene(
     actorRef: sceneRegenerationActorRef(grant.stageId),
     ...(now ? { now } : {}),
   });
+  // SCI-02: mark reports emitted by the rolled-back candidate revision obsolete.
+  try {
+    await markObsoleteScientificIssueReports(pool, {
+      tenantId: grant.tenantId,
+      versionId: grant.versionId,
+      sceneId: status.sceneId,
+      currentSceneDigest: sceneEditDigest(restored.scene),
+      now: (now ?? Date.now)(),
+    });
+  } catch (reportError) {
+    log.warn(
+      `restore ${status.regenerationId}: could not mark rolled-back scientific issue reports obsolete`,
+      reportError,
+    );
+  }
   return {
     regenerationId: status.regenerationId,
     sceneId: status.sceneId,

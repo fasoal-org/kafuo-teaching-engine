@@ -361,6 +361,8 @@ export interface ClassroomTtsSummary {
   failed: number;
   bySubject: Record<string, number>;
   warningCodes: Record<string, number>;
+  /** F4 (g5.v13): real synthesized audio duration in seconds per scene id. */
+  sceneDurationsSeconds?: Record<string, number>;
 }
 
 /** Stage fields the narration context reads (plan §8.1), plus the frozen configured route. */
@@ -475,6 +477,7 @@ export async function generateTTSForClassroom(
     failed: 0,
     bySubject: {},
     warningCodes: {},
+    sceneDurationsSeconds: {},
   };
   // One asset per Action on the scientific path: no Action splitting there (§13.2).
   const segmentsInOrchestrator =
@@ -482,7 +485,11 @@ export async function generateTTSForClassroom(
 
   // Every scene is split first, so the pool below sees every speech Action of
   // the package at once; a per-scene pool would still wait at each scene.
-  const jobs: Array<{ speechAction: ServerTransportSpeechAction; audioId: string }> = [];
+  const jobs: Array<{
+    sceneId: string;
+    speechAction: ServerTransportSpeechAction;
+    audioId: string;
+  }> = [];
   for (const scene of scenes) {
     if (!scene.actions) continue;
 
@@ -500,6 +507,7 @@ export async function generateTTSForClassroom(
       // first load. Browser generation allocates pool ids directly.
       // B-4: the derived transport id keeps its shape; the FILE is content-addressed.
       jobs.push({
+        sceneId: scene.id,
         speechAction: action as ServerTransportSpeechAction,
         audioId: `tts_s${sceneOrder}_${action.id}`,
       });
@@ -516,7 +524,10 @@ export async function generateTTSForClassroom(
   // every build in this process (D-8).
   const providerLimiter = (id: string) =>
     processProviderLimiter(id, speechConfig.providerBatchConcurrency[id]);
-  await mapWithConcurrency(jobs, speechConfig.arConcurrency, async ({ speechAction, audioId }) => {
+  await mapWithConcurrency(
+    jobs,
+    speechConfig.arConcurrency,
+    async ({ sceneId, speechAction, audioId }) => {
     try {
       const { plan, profile } = await prepareNarration({
         text: speechAction.text,
@@ -580,6 +591,13 @@ export async function generateTTSForClassroom(
         return;
       }
       summary.generated += 1;
+      if (
+        typeof outcome.audio?.durationSeconds === 'number' &&
+        Number.isFinite(outcome.audio.durationSeconds)
+      ) {
+        summary.sceneDurationsSeconds![sceneId] =
+          (summary.sceneDurationsSeconds![sceneId] ?? 0) + outcome.audio.durationSeconds;
+      }
       const subjectKey = plan.subjectCode ?? 'general';
       summary.bySubject[subjectKey] = (summary.bySubject[subjectKey] ?? 0) + 1;
       const subPath = outcome.audioRef.split(`/api/classroom-media/${classroomId}/`)[1]!;

@@ -18,6 +18,7 @@ import { scenePolicyFor, type AICallFn, type OutlineDiagnostic } from '@openmaic
 import { createLogger } from '@/lib/logger';
 import {
   BOOK_COVERAGE_INCOMPLETE,
+  CHECKS_MERGED,
   EXERCISE_CAP_EXCEEDED,
   EXERCISE_SELECTED_MISSING,
   EXERCISE_TOO_FEW,
@@ -25,19 +26,33 @@ import {
   EXERCISE_UNUSABLE_CITED,
   EXERCISES_MISPLACED,
   duplicateSolutionSlides,
+  exercisesAfterSummaryInBook,
   findBookCoverageGaps,
+  IDEAS_MERGED,
+  ideasMergedSlides,
+  isExercisesTransitionSlide,
+  isIdeaUnit,
   isSacredExerciseElement,
+  isSummaryUnit,
+  mergedCheckSlides,
   missingExampleGaps,
   RECALL_NOT_FIRST,
   recallPlacement,
   SOLUTION_SLIDES_DUPLICATED,
+  SUMMARY_DUPLICATED,
   EXAMPLE_TAUGHT_TWICE,
   examplesTaughtTwice,
   teaches,
+  titleOnlyTransitions,
+  TITLE_ONLY_SLIDE,
   WORKING_STEP_MISSING,
   type BookCoverageGap,
   type CoverageBookStructure,
 } from '@/lib/server/teaching-package/book-coverage';
+import {
+  CHECK_BEFORE_ITS_PART,
+  SLIDE_OUT_OF_BOOK_ORDER,
+} from '@/lib/server/teaching-package/book-part-placement';
 import { selectExercises } from '@/lib/server/teaching-package/exercise-selection';
 import { checkItemLabels } from '@/lib/server/teaching-package/hidden-step-types';
 import {
@@ -47,6 +62,7 @@ import {
   type PlannerUnit,
 } from '@/lib/server/teaching-package/plan-inserted-slide';
 import { withoutSacredItems } from '@/lib/server/teaching-package/sacred-text';
+
 import type { SceneOutline } from '@/lib/types/generation';
 import type { TeachingFlowEntry } from '@/lib/types/teaching-package';
 
@@ -108,14 +124,14 @@ type PlacedGap = BookCoverageGap & {
 };
 
 /** The content role the missing slide must carry. */
-function roleFor(gap: PlacedGap): string {
+function roleFor(gap: PlacedGap, oneSlideChecks = false): string {
   if (gap.placedRole) return gap.placedRole;
   if (gap.kind === 'missing_solution') return 'worked_example';
-  if (gap.kind === 'missing_try_it') return 'check_understanding';
+  if (gap.kind === 'missing_try_it') return oneSlideChecks ? 'worked_example' : 'check_understanding';
   // g5.v8: the recall slide is an explanation (kind definition), not a new kind.
   if (gap.kind === 'missing_recall') return 'explanation';
   if (gap.unit.element === 'worked_example') return 'worked_example';
-  if (gap.unit.element === 'try_it') return 'check_understanding';
+  if (gap.unit.element === 'try_it') return oneSlideChecks ? 'worked_example' : 'check_understanding';
   return 'explanation';
 }
 
@@ -123,7 +139,7 @@ function roleFor(gap: PlacedGap): string {
  * The planner instruction for a gap; also the description of an admin-inserted
  * slide. `parity` (g5.v8) selects the one-solution-slide wording.
  */
-export function instructionFor(gap: PlacedGap, parity = false): string {
+export function instructionFor(gap: PlacedGap, parity = false, oneSlideChecks = false): string {
   const id = gap.unit.contentUnitId;
   const example = gap.unit.pairedExampleUnitId;
   if (gap.kind === 'missing_solution' && gap.itemLabel) {
@@ -161,9 +177,27 @@ export function instructionFor(gap: PlacedGap, parity = false): string {
     );
   }
   if (gap.kind === 'missing_try_it') {
+    if (oneSlideChecks) {
+      return (
+        `Plan ONE check slide (contentRole worked_example) for the book check in content unit ${id}: ` +
+        'state every one of its items verbatim, invite the learner to pause and try solving it, ' +
+        'and then work ALL of its items step by step to a final answer.'
+      );
+    }
     return (
       `Plan the try-it slide (contentRole check_understanding) that sets the book check in content unit ${id} ` +
       `for the learner, without its answer.`
+    );
+  }
+  if (gap.kind === 'missing_fact_group') {
+    // g5.v12 (fact coverage): a paragraph group that prints facts no slide carries and
+    // has no slide of its own gets one, naming those facts in its key points.
+    const paragraph = gap.factGroupIndex === undefined ? '' : ` ${gap.factGroupIndex + 1}`;
+    const facts = (gap.facts ?? []).map((fact) => `«${fact.text}»`).join(', ');
+    return (
+      `Plan the slide (contentRole ${roleFor(gap)}) that teaches paragraph${paragraph} of content unit ${id} as the book prints it.` +
+      (facts ? ` Its key points must name these printed facts: ${facts}.` : '') +
+      ' Take every word and value from the unit: never invent a fact it does not print.'
     );
   }
   if (gap.kind === 'missing_example') {
@@ -219,17 +253,35 @@ function repairableGaps(
   ) {
     return null;
   }
-  // A check with no try-it is also reported as untaught; its one try-it slide
-  // answers both, so it is planned once.
-  const tryItMissing = new Set<string>();
+  const { planned: gaps } = classifyBookGaps(outlines, book, flow);
+  if (gaps.length === 0 || gaps.some((gap) => gap.anchorIndex === undefined)) return null;
+  return gaps;
+}
+
+/**
+ * The plan's book gaps, and which of them the repair's rounds plan (`planned`) and which
+ * stay open for the plan review, a planner re-ask or a person (`left`).
+ *
+ * A check with no try-it is also reported as untaught; its one try-it slide answers
+ * both, so the teaching gap is planned once.
+ *
+ * g5.v8 (lessons 314/315/318): a gap the plan cannot place (no anchor) is left to a
+ * person instead of blocking every other repair, and a check solved before its try-it is
+ * a person's to move, so none of its gaps is planned around it.
+ */
+function classifyBookGaps(
+  outlines: readonly SceneOutline[],
+  book: CoverageBookStructure,
+  flow: readonly TeachingFlowEntry[],
+): { planned: PlacedGap[]; left: PlacedGap[] } {
+  const parity = book.teacherParity === true;
   const found = findBookCoverageGaps(outlines, book).map((gap) =>
     parity ? placeAnchorlessTeaching(gap, outlines, book, flow) : gap,
   );
+  const tryItMissing = new Set<string>();
   for (const gap of found) {
     if (gap.kind === 'missing_try_it') tryItMissing.add(gap.unit.contentUnitId);
   }
-  // g5.v8: a check solved before its try-it is a person's to move, so none of
-  // its gaps are planned around it.
   const solvedEarly = new Set(
     parity
       ? found
@@ -237,18 +289,29 @@ function repairableGaps(
           .map((gap) => gap.unit.contentUnitId)
       : [],
   );
-  const gaps = found.filter(
-    (gap) =>
-      !(gap.kind === 'missing_teaching' && tryItMissing.has(gap.unit.contentUnitId)) &&
-      // g5.v8: a new kind the plan cannot place (no anchor) is left to a person
-      // instead of blocking every other repair.
-      !(parity && gap.anchorIndex === undefined && TEACHER_PARITY_KINDS.has(gap.kind)) &&
-      // g5.v8 (lessons 314/315/318): any gap the plan cannot place stays open
-      // for a person, but never stops the checks the plan can place.
-      !(parity && (gap.anchorIndex === undefined || solvedEarly.has(gap.unit.contentUnitId))),
+  const candidates = found.filter(
+    (gap) => !(gap.kind === 'missing_teaching' && tryItMissing.has(gap.unit.contentUnitId)),
   );
-  if (gaps.length === 0 || gaps.some((gap) => gap.anchorIndex === undefined)) return null;
-  return gaps;
+  const placeable = (gap: PlacedGap) =>
+    gap.anchorIndex !== undefined && !solvedEarly.has(gap.unit.contentUnitId);
+  return {
+    planned: parity ? candidates.filter(placeable) : candidates,
+    left: parity ? candidates.filter((gap) => !placeable(gap)) : [],
+  };
+}
+
+/**
+ * g5.v12 (EN-4, critical items 27 Nov 2026): the book gaps the repair's rounds will NOT
+ * plan — a gap no slide of the plan places, or one of a check solved before its try-it.
+ * Read without a model call, so the runner can tell a violation a deterministic fix
+ * repairs from one only the planner (asked again) or a person can repair.
+ */
+export function unplaceableBookGaps(
+  outlines: readonly SceneOutline[],
+  book: CoverageBookStructure,
+  flow: readonly TeachingFlowEntry[],
+): BookCoverageGap[] {
+  return classifyBookGaps(outlines, book, flow).left;
 }
 
 /** Intro-style book kinds: their slide orients the part when its position allows it. */
@@ -315,13 +378,19 @@ function placeAnchorlessTeaching(
   const allowed: readonly string[] | undefined =
     entry.stage === stage.key ? scenePolicyFor(entry)?.contentRoles : undefined;
   const intro = INTRO_KIND.test(String(gap.unit.kind ?? ''));
-  const base = roleFor(gap);
+  const base = roleFor(gap, book.oneSlideChecks === true);
+  // g5.v12: an orientation slide never teaches an idea (M1), so an idea's slide is an
+  // explanation or it is not placed — never an orientation the gate would still count
+  // as a gap (wave 1 re-review, N1).
+  const ideaOnV12 = book.bookPartPlacement === true && isIdeaUnit(gap.unit);
   const preferred =
-    intro && base === 'explanation'
-      ? ['orientation', 'explanation']
-      : base === 'explanation'
-        ? ['explanation', 'orientation']
-        : [base];
+    ideaOnV12 && base === 'explanation'
+      ? ['explanation']
+      : intro && base === 'explanation'
+        ? ['orientation', 'explanation']
+        : base === 'explanation'
+          ? ['explanation', 'orientation']
+          : [base];
   const placedRole = allowed ? preferred.find((role) => allowed.includes(role)) : base;
   if (!placedRole) return gap;
   return {
@@ -576,7 +645,390 @@ export function moveRecallFirst(
   return { outlines: current, moved: true };
 }
 
-const TEACHER_PARITY_KINDS: ReadonlySet<string> = new Set(['missing_recall', 'missing_exercises']);
+/** The g5.v12 rules a deterministic restructure answers (each is its own finding's fix). */
+const BOOK_PART_RESTRUCTURES: ReadonlySet<string> = new Set([
+  CHECKS_MERGED,
+  IDEAS_MERGED,
+  TITLE_ONLY_SLIDE,
+  EXERCISES_MISPLACED,
+  SUMMARY_DUPLICATED,
+]);
+
+/**
+ * The codes a g5.v12 restructure may bring out without rolling back: every g5.v8 code,
+ * and the book-part ones — a split asks for the solution slides it makes missing, and the
+ * slides it adds or removes sit where the book-part placement (run right after the
+ * repair) puts them. The g5.v8 codes are IN the set: on v12 the v8 restructures run
+ * after the v12 ones, each under this same accept.
+ */
+const BOOK_PART_EXPECTED: ReadonlySet<string> = new Set([
+  ...TEACHER_PARITY_FINDINGS,
+  BOOK_COVERAGE_INCOMPLETE,
+  SLIDE_OUT_OF_BOOK_ORDER,
+  CHECK_BEFORE_ITS_PART,
+  ...BOOK_PART_RESTRUCTURES,
+]);
+
+/**
+ * An id no outline of the plan holds yet.
+ */
+function freshId(outlines: readonly SceneOutline[], base: string): string {
+  const taken = new Set(outlines.map((outline) => outline.id));
+  let id = base;
+  for (let n = 2; taken.has(id); n += 1) id = `${base}-${n}`;
+  return id;
+}
+
+/**
+ * The try-it slide of ONE check, built as the book prints the check: its own lines, in
+ * order, without an answer (the fallback slide of a missing try-it). The first slide of a
+ * split keeps the merged slide's id, stage and Skills.
+ */
+function tryItOfCheck(
+  merged: SceneOutline,
+  check: BookCoverageGap['unit'],
+  first: boolean,
+  outlines: readonly SceneOutline[],
+  context: BookCoverageRepairContext,
+): SceneOutline {
+  const unitId = check.contentUnitId;
+  const source = context.units.find((unit) => unit.id === unitId);
+  const lines = (source?.text ?? '')
+    .split(/\n+/)
+    .map((line) => line.trim())
+    .filter((line) => line !== '' && !/^\[\[/.test(line));
+  const title = tryItTitle(source?.title?.trim() || merged.title || unitId, context.language);
+  const description = instructionFor({
+    kind: 'missing_try_it',
+    unit: check,
+    message: '',
+  });
+  const keyPoints =
+    lines.length > 0 ? spreadOverPoints(lines, TRY_IT_MAX_POINTS) : [...(merged.keyPoints ?? [])];
+  if (keyPoints.length === 0) keyPoints.push(title);
+  // The merged slide's own image stays only when it belongs to this check and already
+  // has its teaching note; a position that requires a visual gets a native diagram.
+  const planned = new Set((merged.imagePlans ?? []).map((plan) => plan.imageId));
+  const own = new Set(
+    context.visuals
+      .filter((visual) => (visual.sourceContentUnitIds ?? []).some((id) => String(id) === unitId))
+      .map((visual) => visual.id),
+  );
+  const kept = first
+    ? (merged.suggestedImageIds ?? []).filter((id) => own.has(id) && planned.has(id))
+    : [];
+  const stage = merged.teachingStage;
+  const entry = stage ? context.flow[stage.flowIndex] : undefined;
+  const visualRequired =
+    stage !== undefined && entry !== undefined && entry.stage === stage.key
+      ? scenePolicyFor(entry)?.visual !== undefined
+      : false;
+  const { suggestedImageIds: _ids, imagePlans: _plans, visualPlan: _plan, ...rest } = merged;
+  const note = teachingNoteFrom({ title, keyPoints, description });
+  return {
+    ...rest,
+    id: first ? merged.id : freshId(outlines, `${merged.id}-check-${unitId}`),
+    type: 'slide',
+    slideType: 'content',
+    contentRole: 'check_understanding',
+    title,
+    keyPoints,
+    description,
+    sourceContentUnitIds: [unitId],
+    ...(kept.length > 0
+      ? {
+          suggestedImageIds: kept,
+          imagePlans: (merged.imagePlans ?? []).filter((plan) => kept.includes(plan.imageId)),
+          visualPlan: { mode: 'image' },
+        }
+      : visualRequired
+        ? { visualPlan: { mode: 'native', diagram: note } }
+        : {}),
+  } as SceneOutline;
+}
+
+/**
+ * g5.v12 (W1.2), deterministic, no model call: a try-it that sets several checks becomes
+ * one try-it per check, in book order, each setting its own check's lines as the book
+ * prints them. A solution that solves several checks is taken out — ALWAYS, also when it
+ * cites a book example beside the checks: its text still holds every check's answer, so
+ * kept as "the example's slide" it would carry the answers to wherever the book prints
+ * that example, ahead of the try-its, where no gate could see it (review 27 Nov 2026,
+ * MEDIUM). Each check then gets its own solution slide from the insert planner
+ * (`missing_solution`, never before its try-it), and the example a slide of its own from
+ * its own text (`missing_teaching`). Lesson 227: slides 9 and 17, three and two checks
+ * each. Returns the new list and what it did.
+ */
+export function splitMergedChecks(
+  outlines: readonly SceneOutline[],
+  book: CoverageBookStructure,
+  context: BookCoverageRepairContext,
+): { outlines: SceneOutline[]; split: number; removed: number } {
+  const merged = new Map(
+    mergedCheckSlides(outlines, book).map((group) => [group.index, group] as const),
+  );
+  const result: SceneOutline[] = [];
+  let split = 0;
+  let removed = 0;
+  outlines.forEach((outline, index) => {
+    const group = merged.get(index);
+    if (!group) {
+      result.push(outline);
+      return;
+    }
+    // A slide that solves several checks (or a merged check slide on MATH v13 one-slide checks).
+    if (outline.contentRole !== 'check_understanding' || book.oneSlideChecks === true) {
+      removed += 1;
+      return;
+    }
+    group.units.forEach((check, at) => {
+      if (at > 0) split += 1;
+      result.push(tryItOfCheck(outline, check, at === 0, outlines, context));
+    });
+  });
+  return {
+    outlines: result.map((outline, at) => ({ ...outline, order: at + 1 })),
+    split,
+    removed,
+  };
+}
+
+/**
+ * g5.v12 ("one idea per slide"), deterministic: a slide teaching several ideas is taken
+ * out, and the repair's rounds then plan one slide per idea from its own unit text
+ * (lesson 227 slide 7: three concepts on one slide). Returns the new list and how many
+ * slides it removed.
+ */
+export function unmergeIdeas(
+  outlines: readonly SceneOutline[],
+  book: CoverageBookStructure,
+): { outlines: SceneOutline[]; removed: number } {
+  const drop = new Set(ideasMergedSlides(outlines, book).map((group) => group.index));
+  return {
+    outlines: outlines
+      .filter((_outline, index) => !drop.has(index))
+      .map((outline, at) => ({ ...outline, order: at + 1 })),
+    removed: drop.size,
+  };
+}
+
+/**
+ * g5.v12 (EN-4, wave 1 review M2): the plan the book repair's own restructures would
+ * leave — each merged check split, each slide of several ideas taken out, each
+ * title-only transition dropped — with no model call. Only to decide whether the
+ * planner must be asked again: a violation these fix is the repair's, not the
+ * planner's. The repair itself still applies each one under its own roll-back rule.
+ * The same list (re-numbered) when there is nothing to restructure, or off g5.v12.
+ */
+export function restructuredByBookParts(
+  outlines: readonly SceneOutline[],
+  context: BookCoverageRepairContext,
+): SceneOutline[] {
+  const book = context.book;
+  if (book.bookPartPlacement !== true) return [...outlines];
+  let next: SceneOutline[] = [...outlines];
+  if (mergedCheckSlides(next, book).length > 0) {
+    next = splitMergedChecks(next, book, context).outlines;
+  }
+  if (ideasMergedSlides(next, book).length > 0) next = unmergeIdeas(next, book).outlines;
+  if (titleOnlyTransitions(next, book).length > 0) {
+    next = dropTitleOnlyTransitions(next, book).outlines;
+  }
+  next = placeExercisesBlock(next, book).outlines;
+  return next.map((outline, at) => ({ ...outline, order: at + 1 }));
+}
+
+/**
+ * g5.v12 (D1, 28 Nov 2026), deterministic, no model call: moves the exercises block
+ * (any «تمارين» transition slide first, then every exercise solution slide in their
+ * current order) to its book-order place — right after the closing summary when the book
+ * prints the exercises after the summary, otherwise right before the closing summary (and
+ * always after the last non-summary teaching slide). Off g5.v12, returns unchanged.
+ */
+export function placeExercisesBlock(
+  outlines: readonly SceneOutline[],
+  book: CoverageBookStructure,
+): { outlines: SceneOutline[]; moved: boolean } {
+  const unchanged = { outlines: [...outlines], moved: false };
+  if (book.bookPartPlacement !== true) return unchanged;
+  const exerciseIds = new Set(
+    book.units
+      .filter((unit) => unit.element === 'exercise')
+      .map((unit) => String(unit.contentUnitId)),
+  );
+  if (exerciseIds.size === 0) return unchanged;
+  const isSolution = (outline: SceneOutline) =>
+    teaches(outline) &&
+    (outline.sourceContentUnitIds ?? []).some((id) => exerciseIds.has(String(id)));
+  const transitions: SceneOutline[] = [];
+  const solutions: SceneOutline[] = [];
+  const remaining: SceneOutline[] = [];
+  const usedExerciseIds = new Set<string>();
+  for (const outline of outlines) {
+    if (isSolution(outline)) {
+      solutions.push(outline);
+      for (const id of outline.sourceContentUnitIds ?? []) {
+        if (exerciseIds.has(String(id))) usedExerciseIds.add(String(id));
+      }
+    } else if (isExercisesTransitionSlide(outline, exerciseIds)) {
+      transitions.push(outline);
+    } else {
+      remaining.push(outline);
+    }
+  }
+  if (solutions.length === 0) return unchanged;
+  const placedByRule = new Set(['prior_knowledge', 'exercise']);
+  let lastTaught = -1;
+  let summary = -1;
+  remaining.forEach((outline, index) => {
+    if (outline.contentRole === 'summary') summary = index;
+    if (
+      teaches(outline) &&
+      outline.contentRole !== 'summary' &&
+      book.units.some(
+        (unit) =>
+          unit.partIndex !== undefined &&
+          !placedByRule.has(String(unit.element)) &&
+          !isSummaryUnit(unit) &&
+          (outline.sourceContentUnitIds ?? []).some((id) => String(id) === unit.contentUnitId),
+      )
+    ) {
+      lastTaught = index;
+    }
+  });
+  const afterSummary = exercisesAfterSummaryInBook(book, usedExerciseIds);
+  let insertAt: number;
+  let stageSource: SceneOutline | undefined;
+  if (afterSummary) {
+    const sameStageAsTaught =
+      lastTaught < 0 ||
+      summary < 0 ||
+      remaining[summary]?.teachingStage?.flowIndex ===
+        remaining[lastTaught]?.teachingStage?.flowIndex;
+    const anchor = sameStageAsTaught ? Math.max(lastTaught, summary) : lastTaught;
+    insertAt = anchor >= 0 ? anchor + 1 : remaining.length;
+    stageSource = anchor >= 0 ? remaining[anchor] : undefined;
+  } else if (summary >= 0 && (lastTaught < 0 || lastTaught < summary)) {
+    insertAt = summary;
+    stageSource = lastTaught >= 0 ? remaining[lastTaught] : remaining[summary];
+  } else if (lastTaught >= 0) {
+    insertAt = lastTaught + 1;
+    stageSource = remaining[lastTaught];
+  } else {
+    insertAt = remaining.length;
+  }
+  const stage = stageSource?.teachingStage;
+  const block = [...transitions, ...solutions].map((outline) =>
+    stage && outline.teachingStage?.flowIndex !== stage.flowIndex
+      ? { ...outline, teachingStage: { ...stage } }
+      : outline,
+  );
+  const result = [...remaining.slice(0, insertAt), ...block, ...remaining.slice(insertAt)].map(
+    (outline, at) => ({ ...outline, order: at + 1 }),
+  );
+  const sameOrder =
+    result.length === outlines.length &&
+    result.every(
+      (outline, at) =>
+        outline.id === outlines[at]!.id &&
+        outline.teachingStage?.flowIndex === outlines[at]!.teachingStage?.flowIndex,
+    );
+  return sameOrder ? unchanged : { outlines: result, moved: true };
+}
+
+/**
+ * I2 (g5.v13 only): drop any non-summary slide whose only cited units are lesson summary
+ * units already covered by a summary slide (or strip the summary unit id if the slide also
+ * teaches another non-summary unit). No-op on v12 and older.
+ */
+export function dropDuplicateSummarySlides(
+  outlines: readonly SceneOutline[],
+  book: CoverageBookStructure,
+): { outlines: SceneOutline[]; dropped: number } {
+  if (book.lessonBudget !== true) return { outlines: [...outlines], dropped: 0 };
+  const summaryUnitIds = new Set(
+    book.units.filter((u) => isSummaryUnit(u)).map((u) => String(u.contentUnitId)),
+  );
+  if (summaryUnitIds.size === 0) return { outlines: [...outlines], dropped: 0 };
+  const coveredSummaryUnits = new Set<string>();
+  for (const outline of outlines) {
+    if (outline.type === 'slide' && outline.contentRole === 'summary') {
+      for (const id of outline.sourceContentUnitIds ?? []) {
+        if (summaryUnitIds.has(String(id))) coveredSummaryUnits.add(String(id));
+      }
+    }
+  }
+  if (coveredSummaryUnits.size === 0) return { outlines: [...outlines], dropped: 0 };
+
+  let dropped = 0;
+  const kept: SceneOutline[] = [];
+  for (const outline of outlines) {
+    if (outline.type !== 'slide' || outline.contentRole === 'summary') {
+      kept.push(outline);
+      continue;
+    }
+    const cited = (outline.sourceContentUnitIds ?? []).map(String);
+    const hasCoveredSummary = cited.some((id) => coveredSummaryUnits.has(id));
+    if (!hasCoveredSummary) {
+      kept.push(outline);
+      continue;
+    }
+    const nonSummary = cited.filter((id) => !coveredSummaryUnits.has(id));
+    if (nonSummary.length === 0) {
+      dropped += 1;
+      continue;
+    }
+    dropped += 1;
+    kept.push({ ...outline, sourceContentUnitIds: nonSummary });
+  }
+  if (dropped === 0) return { outlines: [...outlines], dropped: 0 };
+  return {
+    outlines: kept.map((outline, index) => ({ ...outline, order: index + 1 })),
+    dropped,
+  };
+}
+
+/**
+ * g5.v12 (decision D-2), deterministic: the transition slides that hold only a title and
+ * one line are taken out; the first teaching slide of the part names it. Never every
+ * slide of a plan. Returns the new list and how many it dropped.
+ */
+export function dropTitleOnlyTransitions(
+  outlines: readonly SceneOutline[],
+  book: CoverageBookStructure,
+): { outlines: SceneOutline[]; dropped: number } {
+  const drop = new Set(titleOnlyTransitions(outlines, book));
+  if (drop.size === 0 || drop.size >= outlines.length) {
+    return { outlines: [...outlines], dropped: 0 };
+  }
+  const exerciseIds = new Set(
+    book.units.filter((u) => u.element === 'exercise').map((u) => String(u.contentUnitId)),
+  );
+  const droppedExercisesTransition =
+    book.lessonBudget === true &&
+    [...drop].some((idx) => isExercisesTransitionSlide(outlines[idx]!, exerciseIds));
+  let titledFirstExercise = false;
+  return {
+    outlines: outlines
+      .filter((_outline, index) => !drop.has(index))
+      .map((outline, at) => {
+        if (
+          droppedExercisesTransition &&
+          !titledFirstExercise &&
+          outline.type === 'slide' &&
+          (outline.sourceContentUnitIds ?? []).some((id) => exerciseIds.has(String(id)))
+        ) {
+          titledFirstExercise = true;
+          const title = outline.title ?? '';
+          if (!/^\s*(?:ال)?تمارين/u.test(title)) {
+            return { ...outline, title: `تمارين: ${title}`, order: at + 1 };
+          }
+        }
+        return { ...outline, order: at + 1 };
+      }),
+    dropped: drop.size,
+  };
+}
 
 export async function repairBookCoverageGaps(
   candidate: readonly SceneOutline[],
@@ -587,8 +1039,10 @@ export async function repairBookCoverageGaps(
    * Lesson 2-5 (17 Nov 2026, g5.v11): `examples` plans ONLY the book examples with no
    * slide of their own before their check (`missingExampleGaps`), in ONE round, on a
    * plan that passed the gates; nothing else is restructured.
+   * g5.v12 (fact coverage, 28 Nov 2026): `factGaps` plans ONLY the paragraph groups
+   * `book-fact-repair.ts` made (`missing_fact_group`), in ONE round, the same way.
    */
-  options: { examples?: boolean } = {},
+  options: { examples?: boolean; factGaps?: readonly PlacedGap[] } = {},
 ): Promise<BookCoverageRepairResult> {
   let outlines = [...candidate];
   let open = [...blocking];
@@ -601,6 +1055,23 @@ export async function repairBookCoverageGaps(
       .filter((unit) => unit.element === 'exercise')
       .map((unit) => String(unit.contentUnitId)),
   );
+  // M-3 (4 Nov 2026 rule): on a g5.v8 run an exercise or «تأكد» check unit
+  // reaches the planner and the fallback slide without its verse and hadith items.
+  const sacredExercise = new Set(
+    context.book.teacherParity === true
+      ? context.book.units.filter(isSacredExerciseElement).map((unit) => String(unit.contentUnitId))
+      : [],
+  );
+  const unitsById = new Map(
+    context.units.map((unit) => [
+      unit.id,
+      sacredExercise.has(String(unit.id)) ? { ...unit, text: withoutSacredItems(unit.text) } : unit,
+    ]),
+  );
+  // g5.v12 (critical items 27 Nov 2026): the book-part restructures, each the fix of
+  // its own finding and each without a model call.
+  const bookParts = context.book.bookPartPlacement === true;
+  const partOpen = (code: string) => open.some((issue) => issue.code === code);
   // g5.v8: one solution slide per check and recall first are fixed without a
   // model call, before any slide is planned, then the candidate is re-diagnosed.
   if (
@@ -612,24 +1083,67 @@ export async function repairBookCoverageGaps(
         issue.code === RECALL_NOT_FIRST ||
         issue.code === EXAMPLE_TAUGHT_TWICE ||
         // g5.v10: an oversized exercises block is regrouped without a model call.
-        (context.book.learnerFirst === true && issue.code === EXERCISE_CAP_EXCEEDED),
+        (context.book.learnerFirst === true && issue.code === EXERCISE_CAP_EXCEEDED) ||
+        // g5.v12: merged checks, several ideas on one slide, a title-only transition.
+        (bookParts && BOOK_PART_RESTRUCTURES.has(issue.code)),
     )
   ) {
     // E-3: a step is kept only when it adds no new finding code outside the
     // g5.v8 set; otherwise the plan stays as it was and the step counts 0.
+    // g5.v12 EXTENDS that set with the book-part codes (never swaps it): the v8
+    // findings a restructure brings out stay expected there too, or the split of
+    // merged checks would roll back on the very repeat it exposes (review 27 Nov
+    // 2026, MEDIUM: `[K, E, try-merged, sol-merged]` → EXAMPLE_TAUGHT_TWICE).
     const before = new Set(blocking.map((issue) => issue.code));
+    const expected = bookParts ? BOOK_PART_EXPECTED : TEACHER_PARITY_FINDINGS;
     const accept = (next: readonly SceneOutline[]) => {
       const diagnosed = context.diagnose(
         next.map((outline, index) => ({ ...outline, order: index + 1 })),
       );
       const added = diagnosed.blocking.some(
-        (issue) => !before.has(issue.code) && !TEACHER_PARITY_FINDINGS.has(issue.code),
+        (issue) => !before.has(issue.code) && !expected.has(issue.code),
       );
       if (added) return false;
       outlines = diagnosed.outlines;
       open = diagnosed.blocking;
       return true;
     };
+    // g5.v12: each check on its own try-it slide, each idea on its own slide, and no
+    // title-only transition. The slides a split adds are planned in the rounds below.
+    const split =
+      bookParts && partOpen(CHECKS_MERGED)
+        ? splitMergedChecks(outlines, context.book, { ...context, units: [...unitsById.values()] })
+        : null;
+    const splitKept = split !== null && split.split + split.removed > 0 && accept(split.outlines);
+    const unmerged =
+      bookParts && partOpen(IDEAS_MERGED) ? unmergeIdeas(outlines, context.book) : null;
+    const unmergeKept = unmerged !== null && unmerged.removed > 0 && accept(unmerged.outlines);
+    const dropped =
+      bookParts && partOpen(TITLE_ONLY_SLIDE)
+        ? dropTitleOnlyTransitions(outlines, context.book)
+        : null;
+    const dropKept = dropped !== null && dropped.dropped > 0 && accept(dropped.outlines);
+    const placedExercises =
+      bookParts && partOpen(EXERCISES_MISPLACED)
+        ? placeExercisesBlock(outlines, context.book)
+        : null;
+    const exercisesKept =
+      placedExercises !== null && placedExercises.moved && accept(placedExercises.outlines);
+    const dupSummary =
+      context.book.lessonBudget === true && partOpen(SUMMARY_DUPLICATED)
+        ? dropDuplicateSummarySlides(outlines, context.book)
+        : null;
+    const dupSummaryKept =
+      dupSummary !== null && dupSummary.dropped > 0 && accept(dupSummary.outlines);
+    if (split !== null || unmerged !== null || dropped !== null || placedExercises !== null) {
+      log.info(
+        `book coverage repair (g5.v12): ${
+          splitKept
+            ? `${split.split} check(s) split onto their own try-it slide, ${split.removed} merged solution(s) taken out`
+            : 'checks not split'
+        }; ${unmergeKept ? `${unmerged.removed} slide(s) teaching several ideas taken out to be planned one per idea` : 'ideas not unmerged'}; ${dropKept ? `${dropped.dropped} title-only transition slide(s) dropped` : 'no title-only slide dropped'}; ${exercisesKept ? 'exercises block moved to book order' : 'exercises block unchanged'}`,
+      );
+    }
     // 21 Nov 2026: the repeats of an example taught twice go first — the merges below
     // then see the plan without them.
     const deduped = dropExamplesTaughtTwice(outlines, context.book);
@@ -656,6 +1170,11 @@ export async function repairBookCoverageGaps(
       );
     }
     restructured =
+      (splitKept ? split.split + split.removed : 0) +
+      (unmergeKept ? unmerged.removed : 0) +
+      (dropKept ? dropped.dropped : 0) +
+      (exercisesKept ? 1 : 0) +
+      (dupSummaryKept ? dupSummary.dropped : 0) +
       (dedupKept ? deduped.dropped : 0) +
       (mergeKept ? merged.merged + merged.recited : 0) +
       (moveKept ? 1 : 0) +
@@ -666,21 +1185,10 @@ export async function repairBookCoverageGaps(
       );
     }
   }
-  // M-3 (4 Nov 2026 rule): on a g5.v8 run an exercise or «تأكد» check unit
-  // reaches the planner and the fallback slide without its verse and hadith items.
-  const sacredExercise = new Set(
-    context.book.teacherParity === true
-      ? context.book.units.filter(isSacredExerciseElement).map((unit) => String(unit.contentUnitId))
-      : [],
-  );
-  const unitsById = new Map(
-    context.units.map((unit) => [
-      unit.id,
-      sacredExercise.has(String(unit.id)) ? { ...unit, text: withoutSacredItems(unit.text) } : unit,
-    ]),
-  );
 
-  const rounds = options.examples === true ? 1 : BOOK_COVERAGE_REPAIR_ROUNDS;
+  // g5.v12 (fact coverage): one round for the paragraph groups with no slide (`book-fact-repair.ts`).
+  const rounds =
+    options.examples === true || options.factGaps !== undefined ? 1 : BOOK_COVERAGE_REPAIR_ROUNDS;
   for (let round = 1; round <= rounds; round += 1) {
     const placed =
       options.examples === true
@@ -691,12 +1199,30 @@ export async function repairBookCoverageGaps(
         ? placed!.length > 0
           ? placed
           : null
-        : repairableGaps(outlines, open, context.book, context.flow);
+        : options.factGaps !== undefined
+          ? options.factGaps
+          : repairableGaps(outlines, open, context.book, context.flow);
     if (!found) break;
+    // I2 (g5.v13 only): never insert a second slide for a summary unit when a summary
+    // slide already cites it.
+    const filteredFound =
+      context.book.lessonBudget === true
+        ? found.filter((gap) => {
+            if (!isSummaryUnit(gap.unit)) return true;
+            const summaryId = String(gap.unit.contentUnitId);
+            return !outlines.some(
+              (o) =>
+                o.type === 'slide' &&
+                o.contentRole === 'summary' &&
+                (o.sourceContentUnitIds ?? []).some((id) => String(id) === summaryId),
+            );
+          })
+        : found;
+    if (filteredFound.length === 0) break;
     // 21 Nov 2026 (review): the try-it of a check whose «جرّب» repeat was dropped goes in
     // that slide's place — right after the slide that preceded it — not after the last
     // slide citing the example (usually the check's own solution).
-    const gaps: PlacedGap[] = found.map((gap) => {
+    const gaps: PlacedGap[] = filteredFound.map((gap) => {
       if (gap.kind !== 'missing_try_it') return gap;
       const anchorId = tryItAfter.get(gap.unit.contentUnitId);
       const at = anchorId === undefined ? -1 : outlines.findIndex((o) => o.id === anchorId);
@@ -784,7 +1310,8 @@ export async function repairBookCoverageGaps(
         return unit ? [unit] : [];
       });
       if (!units.some((unit) => unit.id === unitId)) return null;
-      const role = roleFor(gap);
+      const oneSlideChecks = context.book.oneSlideChecks === true;
+      const role = roleFor(gap, oneSlideChecks);
       const policy = flowEntry.stage === stage.key ? scenePolicyFor(flowEntry) : undefined;
       const unitVisuals = context.visuals.filter((visual) =>
         (visual.sourceContentUnitIds ?? []).some((id) => unitIds.includes(String(id))),
@@ -845,7 +1372,7 @@ export async function repairBookCoverageGaps(
           ...(visual.width !== undefined ? { width: visual.width } : {}),
           ...(visual.height !== undefined ? { height: visual.height } : {}),
         })),
-        instruction: instructionFor(gap, context.book.teacherParity === true),
+        instruction: instructionFor(gap, context.book.teacherParity === true, oneSlideChecks),
         outlineId,
         order: gap.anchorIndex! + 2,
         check,
@@ -971,6 +1498,18 @@ function tryItTitle(topicSource: string, language: string): string {
 /** The most key points a deterministic try-it slide carries. */
 const TRY_IT_MAX_POINTS = 6;
 
+/** The most lines of a paragraph group its fallback slide prints. */
+const FACT_GROUP_MAX_POINTS = 6;
+
+/** A fallback slide's title: the paragraph's own first sentence, cut at a word. */
+function slideTitleOf(sentence: string): string {
+  const trimmed = sentence.trim();
+  if (trimmed.length <= 60) return trimmed;
+  const cut = trimmed.slice(0, 60);
+  const at = cut.lastIndexOf(' ');
+  return `${at > 30 ? cut.slice(0, at) : cut}…`;
+}
+
 /** The lines, in order, grouped into at most `max` points (a point joins its lines). */
 function spreadOverPoints(lines: readonly string[], max: number): string[] {
   if (lines.length <= max) return [...lines];
@@ -1007,7 +1546,19 @@ function bookCheckSlide(input: {
   const unitId = gap.unit.contentUnitId;
   let title: string;
   let keyPoints: string[];
-  if (gap.placedRole !== undefined) {
+  if (gap.kind === 'missing_fact_group' && gap.factGroupIndex !== undefined) {
+    // g5.v12 fact coverage (review H2): a paragraph group's slide is built from ITS OWN
+    // lines, as the book prints them -- never the whole unit once per group.
+    // The paragraph as the fact check grouped it (carried on the gap): never a grouping
+    // of another text (re-check N4).
+    const group = gap.factGroupText ?? '';
+    const sentences = group
+      .split(/(?<=[.؟!…])(?=\s|$)/u)
+      .map((line) => line.trim())
+      .filter((line) => line !== '' && !/^\[\[/.test(line));
+    title = slideTitleOf((sentences[0] ?? input.unitTitle?.trim()) || unitId);
+    keyPoints = spreadOverPoints(sentences, FACT_GROUP_MAX_POINTS);
+  } else if (gap.placedRole !== undefined) {
     // A placed teaching gap: the unit's own lines, as the book prints them.
     title = input.unitTitle?.trim() || unitId;
     keyPoints = spreadOverPoints(

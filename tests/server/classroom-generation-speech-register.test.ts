@@ -284,6 +284,8 @@ describe('narration quality: topic signposting and spoken notation share the bou
     'هلا والله يا شباب، اليوم بنتعرف على الحركة، وخلونا الحين نشوف كيف تتحرك الأجسام حولنا عشان نفهم قوانين نيوتن بعدين بشكل زين وواضح.';
   const UNANNOUNCED =
     'القوة المحصلة هي مجموع القوى اللي تأثر على الجسم، وعشان نحسبها نجمع القوى مع بعض، وبعدين نشوف اتجاهها الحين.';
+  const REPEATED_GREETING =
+    'السلام عليكم، اليوم بنشرح القوة المحصلة وهي مجموع القوى اللي تأثر على الجسم، وعشان نحسبها نجمع القوى مع بعض.';
   const ANNOUNCED =
     'طيب، الحين ننتقل لموضوع القوة المحصلة. القوة المحصلة هي مجموع القوى اللي تأثر على الجسم، وعشان نحسبها نجمع القوى مع بعض.';
 
@@ -296,7 +298,10 @@ describe('narration quality: topic signposting and spoken notation share the bou
         const system = request.messages.find((m) => m.role === 'system')?.content ?? '';
         const user = request.messages.find((m) => m.role === 'user')?.content ?? '';
         if (!ACTIONS_PROMPT.test(system)) return { text: CONTENT_OK };
-        if (system.includes('NEW TOPIC (page 2 of 2)')) {
+        if (
+          system.includes('NEW TOPIC (page 2 of 2)') ||
+          user.includes('NEW TOPIC (page 2 of 2)')
+        ) {
           scene2Prompts.push({ system, user });
           return {
             text: speech(
@@ -328,8 +333,19 @@ describe('narration quality: topic signposting and spoken notation share the bou
     expect(routed.scene2Prompts[0]!.system).toContain('## Topic Signposting');
   });
 
-  it('a missing topic transition causes exactly one corrective re-roll of that scene', async () => {
-    const routed = routeByScene([UNANNOUNCED, ANNOUNCED]);
+  it('a natural opening with no cue word passes without a re-roll (W2 D-4a)', async () => {
+    const routed = routeByScene([UNANNOUNCED]);
+    const result = await generate({ language: 'ar', subjectCode: 'PHYSICS' });
+    expect(routed.scene1Calls()).toBe(1);
+    expect(routed.scene2Prompts).toHaveLength(1);
+    const spoken = (result.scenes[1]!.actions as Array<{ type: string; text?: string }>).find(
+      (action) => action.type === 'speech',
+    );
+    expect(spoken?.text).toBe(UNANNOUNCED);
+  });
+
+  it('a repeated greeting causes exactly one corrective re-roll of that scene', async () => {
+    const routed = routeByScene([REPEATED_GREETING, ANNOUNCED]);
     const result = await generate({ language: 'ar', subjectCode: 'PHYSICS' });
     expect(routed.scene1Calls()).toBe(1);
     expect(routed.scene2Prompts).toHaveLength(2);
@@ -337,15 +353,15 @@ describe('narration quality: topic signposting and spoken notation share the bou
     expect(correction).toContain('Correction Required');
     expect(correction).toContain('Scene 2 of 2 «القوة المحصلة»');
     expect(correction).toContain('transition: new-topic');
-    expect(correction).toContain('announce the move to the new topic');
+    expect(correction).toContain('Only the first scene greets');
     const spoken = (result.scenes[1]!.actions as Array<{ type: string; text?: string }>).find(
       (action) => action.type === 'speech',
     );
     expect(spoken?.text).toBe(ANNOUNCED);
   });
 
-  it('raw notation and a missing transition are merged into ONE corrective prompt', async () => {
-    const routed = routeByScene([`${UNANNOUNCED} يعني F = ma`, ANNOUNCED]);
+  it('raw notation and a repeated greeting are merged into ONE corrective prompt', async () => {
+    const routed = routeByScene([`${REPEATED_GREETING} يعني F = ma`, ANNOUNCED]);
     await generate({ language: 'ar', subjectCode: 'PHYSICS' });
     expect(routed.scene2Prompts).toHaveLength(2);
     const correction = routed.scene2Prompts[1]!.user;
@@ -355,13 +371,13 @@ describe('narration quality: topic signposting and spoken notation share the bou
   });
 
   it('persistent failure stops after exactly 3 attempts with a typed error', async () => {
-    const routed = routeByScene([UNANNOUNCED]);
+    const routed = routeByScene([REPEATED_GREETING]);
     const failure = await generate({ language: 'ar', subjectCode: 'PHYSICS' }).catch(
       (error) => error,
     );
     expect(failure).toMatchObject({ code: 'SPEECH_REGISTER_NONCOMPLIANT', status: 422 });
     expect(failure.details.issues).toEqual([
-      expect.objectContaining({ code: 'TOPIC_NOT_SIGNALED', transition: 'new-topic' }),
+      expect.objectContaining({ code: 'REPEATED_GREETING', transition: 'new-topic' }),
     ]);
     expect(routed.scene2Prompts).toHaveLength(3);
   });

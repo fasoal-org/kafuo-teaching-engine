@@ -32,17 +32,36 @@ import {
 } from '@openmaic/generation';
 
 import {
+  ATTEMPT_MAX_QUESTIONS,
+  ATTEMPT_OUTLINE_SUFFIX,
+  isAttemptOutline,
+} from '@/lib/server/teaching-package/attempt-quizzes';
+import {
   BOOK_COVERAGE_INCOMPLETE,
+  CHECKS_MERGED,
   findBookCoverageDiagnostics,
   findBookCoverageGaps,
+  isBookPartPlacementModel,
+  isLessonBudgetModel,
+  SUBMIT_RECHECKED_GAP_KINDS,
   isGuideAnswerModel,
   learnerFirstVisualsOf,
   requireEssentialUntypedUnits,
+  requireTaughtUnits,
   teacherParityBook,
   withTypedPracticeUnits,
   type BookCoverageGap,
   type CoverageBookStructure,
 } from '@/lib/server/teaching-package/book-coverage';
+import { evaluatePlanBudget } from '@/lib/server/teaching-package/lesson-budget';
+import {
+  bookPartMapFor,
+  CHECK_BEFORE_ITS_PART,
+  findBookOrderDiagnostics,
+  listedPartUnitIds,
+  SLIDE_OUT_OF_BOOK_ORDER,
+  type BookPartMap,
+} from '@/lib/server/teaching-package/book-part-placement';
 import {
   instructionFor,
   solutionTitle,
@@ -69,6 +88,7 @@ import type {
   GenerationCheckpointSourceRefs,
   KafuoBookStructure,
   KafuoTeacherGuide,
+  LearningObjectiveRef,
   TeachingFlowEntry,
 } from '@/lib/types/teaching-package';
 
@@ -137,6 +157,19 @@ export interface OutlineDiagnosisContext {
    * g5.v8 attempt's map is marked `teacherParity` (`teacherParityBook`).
    */
   bookStructure?: CoverageBookStructure;
+  /**
+   * g5.v12 only: the lesson's parts and the objective block owning each, for the
+   * book-order gate (`findBookOrderDiagnostics`). Absent on every other Teaching Model
+   * and when the request cannot carry the parts; then no slide is checked for order.
+   */
+  bookParts?: BookPartMap;
+  /**
+   * g5.v13 only (W3, decision D-4): allow slide outlines to carry
+   * `narrationPoints: string[]`. Absent/false → v12 and older reject them.
+   */
+  allowNarrationPoints?: boolean;
+  /** Checkpoint phase when re-diagnosing a paused attempt (`'outline'` or `'scenes'`). */
+  phase?: GenerationCheckpointPhase;
 }
 
 const positionLabel = (flow: readonly TeachingFlowEntry[], outline: SceneOutline | undefined) => {
@@ -240,6 +273,11 @@ export function appOutlineDiagnostics(
   // g5.v7: a required book element without its slide (P-6). Here, in the one
   // app-authority diagnosis, so a correction edit re-checks it like the runner.
   diagnostics.push(...findBookCoverageDiagnostics(outlines, context.bookStructure));
+  // g5.v12: a teaching slide outside the book's order (W1.4), in the same one diagnosis,
+  // so the placement runs before anything blocks on it and an edit re-checks it too.
+  if (context.bookParts) {
+    diagnostics.push(...findBookOrderDiagnostics(outlines, context.bookParts, context.flow));
+  }
   return diagnostics;
 }
 
@@ -249,12 +287,92 @@ export interface CandidateDiagnosis {
   blocking: OutlineDiagnostic[];
 }
 
+function remapOutlineIndex(
+  diagnostics: readonly OutlineDiagnostic[],
+  plannedIndices: readonly number[],
+): OutlineDiagnostic[] {
+  return diagnostics.map((diagnostic) => {
+    if (diagnostic.outlineIndex === undefined) return diagnostic;
+    const mapped = plannedIndices[diagnostic.outlineIndex];
+    return mapped !== undefined ? { ...diagnostic, outlineIndex: mapped } : diagnostic;
+  });
+}
+
+/**
+ * P1 (g5.v13): consistency checks for engine-injected attempt quizzes (count, keys, target
+ * slide) when re-diagnosing a scenes-phase checkpoint without running plan-only rules on them.
+ */
+function attemptQuizConsistencyDiagnostics(
+  outlines: readonly SceneOutline[],
+  plannedIds: ReadonlySet<string>,
+): OutlineDiagnostic[] {
+  const diagnostics: OutlineDiagnostic[] = [];
+  outlines.forEach((outline, index) => {
+    if (!isAttemptOutline(outline)) return;
+    const baseId = outline.id.slice(0, -ATTEMPT_OUTLINE_SUFFIX.length);
+    if (!plannedIds.has(baseId)) {
+      diagnostics.push({
+        code: 'SCENE_CONFIG_INVALID',
+        disposition: 'admin_correctable',
+        outlineIndex: index,
+        outlineId: outline.id,
+        field: 'quizConfig',
+        message: `attempt quiz ${outline.id} references missing slide ${baseId}`,
+      });
+      return;
+    }
+    const cfg = outline.quizConfig;
+    const count = cfg?.questionCount ?? 0;
+    const types = cfg?.questionTypes ?? [];
+    if (count < 1 || count > ATTEMPT_MAX_QUESTIONS) {
+      diagnostics.push({
+        code: 'SCENE_CONFIG_INVALID',
+        disposition: 'admin_correctable',
+        outlineIndex: index,
+        outlineId: outline.id,
+        field: 'quizConfig',
+        message: `attempt quiz ${outline.id} questionCount (${count}) must be between 1 and ${ATTEMPT_MAX_QUESTIONS}`,
+      });
+    }
+    if (types.length === 0 || types.includes('text')) {
+      diagnostics.push({
+        code: 'SCENE_CONFIG_INVALID',
+        disposition: 'admin_correctable',
+        outlineIndex: index,
+        outlineId: outline.id,
+        field: 'quizConfig',
+        message: `attempt quiz ${outline.id} must use keyed questionTypes (no unkeyed text)`,
+      });
+    }
+  });
+  return diagnostics;
+}
+
 /** The ONE diagnosis of a candidate outline list (package analysis + app authority). */
 export function diagnoseCandidateOutlines(
   outlines: readonly SceneOutline[],
   context: OutlineDiagnosisContext,
 ): CandidateDiagnosis {
-  const analysis = analyzeOutlines(outlines, {
+  const lessonBudget =
+    context.allowNarrationPoints === true || context.bookStructure?.lessonBudget === true;
+
+  // P1 (g5.v13): engine-injected attempt quizzes (and guide-written attempts attached to
+  // them) are injected AFTER the plan gate, so the plan rules (`analyzeOutlines` flow check
+  // and `EXERCISES_MISPLACED`) must judge only the planned outlines while keeping the
+  // injected attempts unchanged in the stored outline list.
+  const hasInjectedAttempts = lessonBudget && outlines.some((outline) => isAttemptOutline(outline));
+  const plannedIndices: number[] = [];
+  const plannedInput: SceneOutline[] = [];
+  if (hasInjectedAttempts) {
+    outlines.forEach((outline, index) => {
+      if (!isAttemptOutline(outline)) {
+        plannedIndices.push(index);
+        plannedInput.push(outline);
+      }
+    });
+  }
+
+  const analysis = analyzeOutlines(hasInjectedAttempts ? plannedInput : outlines, {
     teachingFlow: context.flow,
     sourceImages: context.sourceImages,
     // Correction exists only for Kafuo attempts: Kafuo Release 1 defers games,
@@ -266,14 +384,49 @@ export function diagnoseCandidateOutlines(
     ...(context.bookStructure?.learnerFirst
       ? { learnerFirstVisuals: learnerFirstVisualsOf(context.bookStructure) }
       : {}),
+    // g5.v13 only (W3, decision D-4): allow slide outlines to carry narrationPoints.
+    ...(lessonBudget ? { allowNarrationPoints: true } : {}),
   });
-  const normalized = analysis.outlines.map((outline, index) => ({ ...outline, order: index + 1 }));
+
+  if (!hasInjectedAttempts) {
+    const normalized = analysis.outlines.map((outline, index) => ({ ...outline, order: index + 1 }));
+    const budgetDiagnostic =
+      lessonBudget && context.phase === 'scenes'
+        ? evaluatePlanBudget(normalized).diagnostic
+        : undefined;
+    return {
+      outlines: normalized,
+      repairs: analysis.repairs,
+      blocking: [
+        ...blockingOutlineDiagnostics(analysis),
+        ...appOutlineDiagnostics(normalized, context),
+        ...(budgetDiagnostic ? [budgetDiagnostic] : []),
+      ],
+    };
+  }
+
+  const normalizedPlanned = analysis.outlines.map((outline, index) => ({
+    ...outline,
+    order: index + 1,
+  }));
+  const appDiagnostics = appOutlineDiagnostics(normalizedPlanned, context);
+  const recombined = [...outlines];
+  plannedIndices.forEach((origIndex, plannedIdx) => {
+    recombined[origIndex] = normalizedPlanned[plannedIdx]!;
+  });
+  const ordered = recombined.map((outline, index) => ({ ...outline, order: index + 1 }));
+  const plannedIds = new Set(normalizedPlanned.map((outline) => outline.id));
+  const budgetDiagnostic =
+    context.phase === 'scenes' ? evaluatePlanBudget(ordered).diagnostic : undefined;
+
   return {
-    outlines: normalized,
-    repairs: analysis.repairs,
+    outlines: ordered,
+    repairs: remapOutlineIndex(analysis.repairs, plannedIndices),
     blocking: [
-      ...blockingOutlineDiagnostics(analysis),
-      ...appOutlineDiagnostics(normalized, context),
+      ...remapOutlineIndex(blockingOutlineDiagnostics(analysis), plannedIndices),
+      ...remapOutlineIndex(appDiagnostics, plannedIndices),
+      ...attemptQuizConsistencyDiagnostics(ordered, plannedIds),
+      ...(budgetDiagnostic ? [budgetDiagnostic] : []),
     ],
   };
 }
@@ -282,44 +435,80 @@ export function diagnoseCandidateOutlines(
  * The coverage book a correction re-checks against: the pinned map, its
  * essential untyped units required, and — only for a g5.v8 attempt — the
  * teacher-parity mark with the unit facts the run pinned.
+ *
+ * `parts` (g5.v12 only) is the lesson's parts map, built from the same typed book: then
+ * every listed part unit and every essential section is required too (W1.6), exactly as
+ * the run's own coverage book required them.
  */
 export function correctionCoverageBook(
   sourceRefs: Pick<GenerationCheckpointSourceRefs, 'essentialContentUnitIds' | 'bookUnitFacts'> &
-    Partial<Pick<GenerationCheckpointSourceRefs, 'contentUnits'>>,
+    Partial<Pick<GenerationCheckpointSourceRefs, 'contentUnits' | 'taughtContentUnitIds'>>,
   bookStructure: KafuoBookStructure | undefined,
   teachingModel: { key: string; version: string } | undefined,
   /** g5.v11: the attempt's pinned guide items, so the re-check selects the run's set. */
   teacherGuide?: KafuoTeacherGuide,
+  parts?: BookPartMap | null,
 ): CoverageBookStructure | undefined {
   // Lesson 2-5 (g5.v11): the run's typed practice units, from the pinned subtypes.
   const book = isGuideAnswerModel(teachingModel)
     ? withTypedPracticeUnits(bookStructure, sourceRefs.contentUnits ?? [])
     : bookStructure;
-  return teacherParityBook(
-    requireEssentialUntypedUnits(book, sourceRefs.essentialContentUnitIds),
-    teachingModel,
-    sourceRefs.bookUnitFacts,
-    teacherGuide,
-  );
+  const essential = sourceRefs.essentialContentUnitIds;
+  // The run's own set when it pinned one (wave 1 review, H1: a listed unit without text
+  // is not required); else every listed unit, as the checkpoint was planned.
+  const required = parts
+    ? requireTaughtUnits(
+        requireEssentialUntypedUnits(book, essential),
+        sourceRefs.taughtContentUnitIds ?? [
+          ...listedPartUnitIds(parts),
+          ...(essential ?? []).map(String),
+        ],
+      )
+    : requireEssentialUntypedUnits(book, essential);
+  return teacherParityBook(required, teachingModel, sourceRefs.bookUnitFacts, teacherGuide);
 }
 
-/** The diagnosis context a checkpoint pins (metadata only — no bytes). */
+/**
+ * The diagnosis context a checkpoint pins (metadata only — no bytes). On g5.v12 it also
+ * carries the lesson's parts (`learningObjectives`, from the attempt's snapshot), so an
+ * edit and the revalidation before a resume check the book's order as the run did.
+ *
+ * Not on a plan paused in the `scenes` phase: its Scenes keep their places and only a
+ * pending outline's fields can be edited, so no one could satisfy an order finding there
+ * — it would only block the resume forever (book-section plan W3, review finding 3: an
+ * attempt paused before the gate existed is not affected).
+ */
 export function diagnosisContextFromCheckpoint(
-  checkpoint: Pick<GenerationCheckpoint, 'sourceRefs'>,
+  checkpoint: Pick<GenerationCheckpoint, 'sourceRefs'> &
+    Partial<Pick<GenerationCheckpoint, 'phase'>>,
   flow: readonly TeachingFlowEntry[],
   governed: boolean,
   bookStructure?: KafuoBookStructure,
   teachingModel?: { key: string; version: string },
   teacherGuide?: KafuoTeacherGuide,
+  learningObjectives?: readonly LearningObjectiveRef[],
 ): OutlineDiagnosisContext {
+  const parts = bookPartMapFor(
+    teachingModel,
+    // The same typed book the coverage book reads, so both hold the same units.
+    isGuideAnswerModel(teachingModel)
+      ? withTypedPracticeUnits(bookStructure, checkpoint.sourceRefs.contentUnits ?? [])
+      : bookStructure,
+    learningObjectives,
+    flow,
+  );
   const coverageBook = correctionCoverageBook(
     checkpoint.sourceRefs,
     bookStructure,
     teachingModel,
     teacherGuide,
+    parts,
   );
   return {
     ...(coverageBook ? { bookStructure: coverageBook } : {}),
+    ...(parts && checkpoint.phase !== 'scenes' ? { bookParts: parts } : {}),
+    ...(isLessonBudgetModel(teachingModel) ? { allowNarrationPoints: true } : {}),
+    ...(checkpoint.phase ? { phase: checkpoint.phase } : {}),
     flow,
     contentUnitIds: checkpoint.sourceRefs.contentUnitIds,
     sourceImages: checkpoint.sourceRefs.sourceImages.map((image) => ({
@@ -427,7 +616,31 @@ const NOT_IGNORABLE_CODES: ReadonlySet<string> = new Set([
   'SCENE_CONFIG_INVALID',
   'WIDGET_TYPE_PROHIBITED',
   'NO_OUTLINES',
+  // g5.v12: the book's order is the rule the slides follow; Submit re-checks it too.
+  SLIDE_OUT_OF_BOOK_ORDER,
+  CHECK_BEFORE_ITS_PART,
+  // g5.v12 only (no other model emits it): Submit refuses merged checks again, and an
+  // ignore would also switch the split off (wave 1 review, M5).
+  CHECKS_MERGED,
 ]);
+
+/**
+ * g5.v12 (wave 1 review, M5): a book gap Submit refuses again — a section without its
+ * slide, a check without its try-it or its solution, a solution before its try-it — is
+ * fixed (insert, move or remove), never ignored: an ignore would only defer it to a
+ * Submit refusal after every Scene was paid. Read from the plan the diagnosis saw.
+ * `false` on every other model, where an ignore stays as it was.
+ */
+function reCheckedAtSubmit(
+  diagnostic: OutlineDiagnostic,
+  plan: { outlines: readonly SceneOutline[]; bookStructure?: CoverageBookStructure },
+): boolean {
+  if (diagnostic.code !== BOOK_COVERAGE_INCOMPLETE) return false;
+  if (plan.bookStructure?.bookPartPlacement !== true) return false;
+  return findBookCoverageGaps(plan.outlines, plan.bookStructure).some(
+    (gap) => SUBMIT_RECHECKED_GAP_KINDS.has(gap.kind) && gap.message === diagnostic.message,
+  );
+}
 
 /**
  * Whether the resumed run resolves an open issue by itself, so it never holds a
@@ -459,6 +672,19 @@ export function isIgnorableIssue(diagnostic: OutlineDiagnostic): boolean {
     diagnostic.field !== SCENE_REGENERATION_FIELD &&
     diagnostic.code !== VISUAL_TEACHING_NOTE_MISSING
   );
+}
+
+/**
+ * {@link isIgnorableIssue}, read with the paused plan it was found on: on g5.v12 a book
+ * gap Submit refuses again is not ignorable either (wave 1 review, M5). The ignore op and
+ * the admin read model both ask this, so the page never offers an ignore the server
+ * refuses. The same answer as `isIgnorableIssue` on every other model.
+ */
+export function isIgnorableIssueOnPlan(
+  diagnostic: OutlineDiagnostic,
+  plan: { outlines: readonly SceneOutline[]; bookStructure?: CoverageBookStructure },
+): boolean {
+  return isIgnorableIssue(diagnostic) && !reCheckedAtSubmit(diagnostic, plan);
 }
 
 /** The issue keys a person has ignored on this checkpoint, from its edit log. */
@@ -1099,6 +1325,20 @@ export function buildCorrectionView(
   // P3: `reviewed` unless the checkpoint is awaiting in its outline phase, so the admin
   // page never sends `review_plan` to a scenes-phase, resumed or abandoned checkpoint.
   const reviewStatus = checkpointPlanReviewStatus(checkpoint);
+  // The run's own coverage book: read for the outline phase's book slides, as before, and
+  // on g5.v12 for which findings may be ignored. Never read otherwise.
+  const runCoverageBook =
+    checkpoint.phase === 'outline' || isBookPartPlacementModel(attempt.teachingModel)
+      ? diagnosisContextFromCheckpoint(
+          checkpoint,
+          flow,
+          attempt.teachingSkillsContract !== null,
+          attempt.inputSnapshot.bookStructure,
+          attempt.teachingModel,
+          attempt.inputSnapshot.teacherGuide,
+          attempt.inputSnapshot.learningObjectives,
+        ).bookStructure
+      : undefined;
   return {
     attemptId: attempt.id,
     attemptStatus: attempt.status,
@@ -1146,19 +1386,21 @@ export function buildCorrectionView(
     blockingIssues: checkpoint.diagnostics.map((diagnostic) => ({
       ...diagnostic,
       key: diagnosticKey(diagnostic),
-      ignorable: isIgnorableIssue(diagnostic),
+      // The ignore op's own rule (g5.v12: a gap Submit refuses again is not ignorable),
+      // so the page never offers an ignore the server refuses.
+      ignorable: isIgnorableIssueOnPlan(diagnostic, {
+        outlines: checkpoint.outlines,
+        ...(runCoverageBook ? { bookStructure: runCoverageBook } : {}),
+      }),
     })),
     ignoredIssues: ignoredIssueList(checkpoint.editLog),
     insertableBookSlides:
       checkpoint.phase === 'outline'
         ? insertableBookGaps(
             checkpoint.outlines,
-            correctionCoverageBook(
-              checkpoint.sourceRefs,
-              attempt.inputSnapshot.bookStructure,
-              attempt.teachingModel,
-              attempt.inputSnapshot.teacherGuide,
-            ),
+            // The run's own coverage book (g5.v12: with the lesson's parts), so a slide
+            // a person may add answers exactly the gap the diagnosis reports.
+            runCoverageBook,
             flow,
           ).map((gap) => {
             const anchor = checkpoint.outlines[gap.anchorIndex!]!;

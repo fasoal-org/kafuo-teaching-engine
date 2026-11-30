@@ -17,9 +17,10 @@ import {
   sceneRegenerationLeaseSeconds,
 } from '@/lib/server/teaching-package/scene-regeneration-store';
 import { reviewSlidesOf } from '@/lib/server/teaching-package/package-review-input';
-import type {
-  PackageReview,
-  StoredFinding,
+import {
+  packageReviewWire,
+  type PackageReview,
+  type StoredFinding,
 } from '@/lib/server/teaching-package/package-review-store';
 
 /**
@@ -73,6 +74,9 @@ const REVIEW: PackageReview = {
   leaseOwner: 'w',
   leaseUntil: 1,
   reviewedAt: 1,
+  reviewedStageRev: null,
+  reviewedStageDigest: null,
+  reviewBaseline: null,
   createdAt: 1,
   startedAt: 1,
   completedAt: null,
@@ -107,6 +111,8 @@ function setup(options: {
   restore?: ReturnType<typeof vi.fn>;
   /** The call log, shared with a test's own fakes. */
   order?: string[];
+  /** RV-5: the route that served each re-review (default: Opus). */
+  servedBy?: (focus: string) => { provider: 'anthropic' | 'openai'; modelString: string };
 }) {
   const order: string[] = options.order ?? [];
   const regenerated = new Map<string, AppScene>();
@@ -150,8 +156,10 @@ function setup(options: {
           findings: (options.rereview?.(focus, focusText) ?? []) as never,
         },
         call: {
-          provider: 'anthropic' as const,
-          modelString: 'anthropic:claude-opus-5-5',
+          ...(options.servedBy?.(focus) ?? {
+            provider: 'anthropic' as const,
+            modelString: 'anthropic:claude-opus-5-5',
+          }),
           usage: null,
         },
       };
@@ -195,12 +203,16 @@ function setup(options: {
  * W2's regeneration fake: the first fix writes «مصحح», the retry (key `-w`) writes
  * «مصحح ثان»; every call is logged with its key and instruction.
  */
+/** The last slide each fake regeneration made (the fake narration audio voices it). */
+const LAST_REGENERATED = new Map<string, AppScene>();
+
 function regenerateByKey(order: string[], scenes: AppScene[]) {
   return vi.fn(async (_grant, sceneId: string, request: { idempotencyKey: string }) => {
     const retry = request.idempotencyKey.endsWith('-w');
     order.push(`regenerate:${sceneId}${retry ? ':retry' : ''}`);
     const base = scenes.find((scene) => scene.id === sceneId)!;
     const next = slide(sceneId, base.order, retry ? 'مصحح ثان' : 'مصحح');
+    LAST_REGENERATED.set(sceneId, next);
     return {
       status: 200,
       body: {
@@ -416,6 +428,49 @@ describe('package review fix loop (D-1)', () => {
     });
   });
 
+  it('review LOW: a person’s edit made during the narration audio is never judged or stamped as the fix', async () => {
+    const { run, callReviewer } = setup({
+      scenes,
+      findings: [finding('f1', 's1', 'S4')],
+      // The voiced slide the store re-reads holds more than audio: someone edited it.
+      regenerateAudio: vi.fn(async (_grant, sceneId: string) => ({
+        sceneId,
+        scene: slide(sceneId, 1, 'عدّله المعلم'),
+        rev: 3,
+        generated: 1,
+        missing: 0,
+      })),
+    });
+    const result = await run();
+    expect(callReviewer).not.toHaveBeenCalled();
+    expect(result.findings[0]).toMatchObject({ status: 'open', teacherReason: 'VERSION_CHANGED' });
+    expect(result.findings[0]!.sceneDigest).toBeUndefined();
+    expect(result.fixes[0]).toMatchObject({
+      outcome: 'stopped',
+      code: 'VERSION_CHANGED',
+      regenerationId: 'tpsr-s1',
+    });
+    // Its audio only differs: the voiced slide is the fix, judged and stamped as before.
+    const voiced = setup({
+      scenes,
+      findings: [finding('f1', 's1', 'S4')],
+      regenerateAudio: vi.fn(async (_grant, sceneId: string) => {
+        const made = slide(sceneId, 1, 'مصحح');
+        return {
+          sceneId,
+          scene: {
+            ...made,
+            actions: (made.actions ?? []).map((action) => ({ ...action, audioId: 'tts-9' })),
+          },
+          rev: 3,
+          generated: 1,
+          missing: 0,
+        };
+      }),
+    });
+    expect((await voiced.run()).findings[0]).toMatchObject({ status: 'fixed' });
+  });
+
   it('D-5: partial narration audio also keeps the finding open', async () => {
     const regenerated = slide('s1', 1, 'مصحح');
     const { run } = setup({
@@ -499,9 +554,10 @@ describe('package review fix loop (D-1)', () => {
       ],
     });
     const result = await run();
+    // RV-4: f2 is HIGH and the re-check still reports a HIGH error on its slide.
     expect(result.findings.map((f) => [f.id, f.check, f.status, f.teacherReason])).toEqual([
       ['f1', 'S2', 'open', 'STILL_WRONG'],
-      ['f2', 'S4', 'fixed', null],
+      ['f2', 'S4', 'open', 'STILL_WRONG'],
       ['r-2-1', 'S2', 'open', 'STILL_WRONG'],
       ['r-2-2', 'S3', 'open', 'NOT_ATTEMPTED'],
     ]);
@@ -528,6 +584,186 @@ describe('package review fix loop (D-1)', () => {
     ]);
     expect(closed.fixes[0]).toMatchObject({ outcome: 'fixed' });
     expect(reviewStatusOf(closed.findings)).toBe('needs_teacher');
+  });
+
+  describe('RV-4: a HIGH finding is closed only by a re-check that shows its slide clean', () => {
+    const relabelled = (focus: string, severity: string) => ({
+      targetId: focus,
+      check: 'S3',
+      severity,
+      bookEvidence: { quote: 'q', unitId: null },
+      whatIsWrong: 'الناتج ما زال يخالف الكتاب',
+      fixNote: 'n',
+    });
+
+    it('a "fixed" HIGH finding stays open when the re-check reports the error under another check', async () => {
+      const { run, regenerate } = setup({
+        scenes,
+        findings: [finding('f1', 's2', 'S2')],
+        rereview: (focus) => [relabelled(focus, 'high')],
+      });
+      const result = await run();
+      expect(regenerate).toHaveBeenCalledTimes(1);
+      expect(result.findings.map((f) => [f.id, f.check, f.status, f.teacherReason])).toEqual([
+        ['f1', 'S2', 'open', 'STILL_WRONG'],
+        ['r-2-1', 'S3', 'open', 'NOT_ATTEMPTED'],
+      ]);
+      expect(result.fixes[0]).toMatchObject({ outcome: 'still_wrong' });
+      expect(reviewStatusOf(result.findings)).toBe('needs_teacher');
+    });
+
+    it('a medium finding keeps L-2: another check at HIGH does not hold it, its own check does', async () => {
+      const medium = { ...finding('f1', 's2', 'S2'), severity: 'medium' as const };
+      const { run } = setup({
+        scenes,
+        findings: [medium],
+        rereview: (focus) => [relabelled(focus, 'high')],
+      });
+      const result = await run();
+      expect(result.findings.map((f) => [f.id, f.status, f.teacherReason])).toEqual([
+        ['f1', 'fixed', null],
+        ['r-2-1', 'open', 'NOT_ATTEMPTED'],
+      ]);
+    });
+
+    it('a HIGH finding closes when the re-check reports only a lower error of another check', async () => {
+      const { run } = setup({
+        scenes,
+        findings: [finding('f1', 's2', 'S2')],
+        rereview: (focus) => [relabelled(focus, 'medium')],
+      });
+      const result = await run();
+      expect(result.findings.map((f) => [f.id, f.status])).toEqual([
+        ['f1', 'fixed'],
+        ['r-2-1', 'open'],
+      ]);
+    });
+
+    it('a G1 finding is decided by the live scene (its code re-check), not by other HIGH errors', async () => {
+      const broken = slide('s2', 2, 'ب', {
+        generationIssues: [{ code: 'NARRATION_MISSING', message: 'm' }],
+      });
+      const { run } = setup({
+        scenes: [scenes[0]!, broken, scenes[2]!],
+        findings: [{ ...finding('i1', 's2', 'G1') }],
+        rereview: (focus) => [relabelled(focus, 'high')],
+      });
+      const result = await run();
+      expect(result.findings.map((f) => [f.id, f.check, f.status])).toEqual([
+        ['i1', 'G1', 'fixed'],
+        ['r-2-1', 'S3', 'open'],
+      ]);
+    });
+
+    it('an error already open on the slide outside this fix never holds a fixed finding open', async () => {
+      // s2's teacher-only S5 (HIGH) stays open; the re-check reports it again, and only it.
+      const { run } = setup({
+        scenes,
+        findings: [finding('f1', 's2', 'S2'), finding('f9', 's2', 'S5')],
+        rereview: (focus) => [{ ...relabelled(focus, 'high'), check: 'S5' }],
+      });
+      const result = await run();
+      expect(result.findings.map((f) => [f.id, f.check, f.status, f.teacherReason])).toEqual([
+        ['f1', 'S2', 'fixed', null],
+        ['f9', 'S5', 'open', 'S5_TEACHER_ONLY'],
+      ]);
+    });
+
+    it('a failed re-check records what the finding waits for, on the finding itself', async () => {
+      const failing = () => {
+        throw new Error('both reviewer routes failed');
+      };
+      const plain = await setup({
+        scenes,
+        findings: [finding('f1', 's2', 'S2')],
+        rereview: failing,
+      }).run();
+      expect(plain.findings[0]).toMatchObject({
+        teacherReason: 'REREVIEW_UNAVAILABLE',
+        heldFor: 'recheck',
+      });
+      // Its narration audio failed too: the next press regenerates it (audio included).
+      const silent = await setup({
+        scenes,
+        findings: [finding('f1', 's2', 'S2')],
+        rereview: failing,
+        regenerateAudio: vi.fn(async () => {
+          throw new Error('tts down');
+        }),
+      }).run();
+      expect(silent.findings[0]).toMatchObject({
+        teacherReason: 'REREVIEW_UNAVAILABLE',
+        heldFor: 'audio',
+      });
+    });
+
+    it('no re-check, no closure: a failed re-review keeps every HIGH finding open', async () => {
+      const { run } = setup({
+        scenes,
+        findings: [finding('f1', 's2', 'S2'), finding('f2', 's2', 'S1')],
+        rereview: () => {
+          throw new Error('unusable output on both routes');
+        },
+      });
+      const result = await run();
+      expect(result.findings.every((f) => f.status === 'open')).toBe(true);
+      expect(result.findings.map((f) => f.teacherReason)).toEqual([
+        'REREVIEW_UNAVAILABLE',
+        'REREVIEW_UNAVAILABLE',
+      ]);
+    });
+  });
+
+  describe('RV-5: the served reviewer model of each re-check is on its fix entry', () => {
+    it('names the route that served the re-review (Sol here), not the first review’s', async () => {
+      const { run } = setup({
+        scenes,
+        findings: [finding('f1', 's1', 'S2'), finding('f2', 's3', 'S2')],
+        servedBy: (focus) =>
+          focus === 's3'
+            ? { provider: 'openai', modelString: 'openai:gpt-6-sol' }
+            : { provider: 'anthropic', modelString: 'anthropic:claude-opus-5-5' },
+      });
+      const result = await run();
+      expect(result.fixes.map((fix) => [fix.sceneId, fix.reviewProvider, fix.reviewModel])).toEqual(
+        [
+          ['s1', 'anthropic', 'anthropic:claude-opus-5-5'],
+          ['s3', 'openai', 'openai:gpt-6-sol'],
+        ],
+      );
+    });
+
+    it('a fix whose re-review never answered names no model', async () => {
+      const { run } = setup({
+        scenes,
+        findings: [finding('f1', 's2', 'S2')],
+        rereview: () => {
+          throw new Error('both reviewer routes failed');
+        },
+      });
+      const result = await run();
+      expect(result.fixes[0]).toMatchObject({ reviewModel: null, reviewProvider: null });
+    });
+
+    it('stays off the signed read model (contract §4.1 unchanged)', () => {
+      const wire = packageReviewWire({
+        ...REVIEW,
+        fixes: [
+          {
+            sceneId: 's1',
+            findingIds: ['f1'],
+            outcome: 'fixed',
+            code: null,
+            regenerationId: 'tpsr-s1',
+            reviewModel: 'openai:gpt-6-sol',
+            reviewProvider: 'openai',
+          },
+        ],
+      });
+      expect(wire.fixes).toEqual([
+        { sceneId: 's1', findingIds: ['f1'], outcome: 'fixed', code: null },
+      ]);
+    });
   });
 
   it('L-3: a re-review sees a neighbour regenerated earlier in the same loop in its new form', async () => {
@@ -966,10 +1202,17 @@ describe('package review fix loop (D-1)', () => {
 describe('g5.v10 quality plan W2: a fix never leaves a slide worse', () => {
   const scenes = [slide('s1', 1, 'أ'), slide('s2', 2, 'ب'), slide('s3', 3, 'ج')];
   const lowS6 = (): StoredFinding => ({ ...finding('f1', 's2', 'S6'), severity: 'low' });
+  // The voiced slide is the regenerated one with its audio references (review LOW: any
+  // other difference would be a person's edit made during the audio).
   const audioOf = (order: string[]) =>
     vi.fn(async (_grant, sceneId: string) => {
       order.push(`audio:${sceneId}`);
-      return { sceneId, scene: slide(sceneId, 2, 'مع الصوت'), rev: 3, generated: 1, missing: 0 };
+      const made = LAST_REGENERATED.get(sceneId)!;
+      const voiced = {
+        ...made,
+        actions: (made.actions ?? []).map((action) => ({ ...action, audioId: 'tts-1' })),
+      } as AppScene;
+      return { sceneId, scene: voiced, rev: 3, generated: 1, missing: 0 };
     });
 
   it('worse, then fixed on the one retry: restored first, the retry carries «لا تفعل», audio only for the kept slide', async () => {
@@ -1140,5 +1383,461 @@ describe('g5.v10 quality plan W2: a fix never leaves a slide worse', () => {
     expect(worseningFindings([of('S1', 'high')], fixed, none)).toHaveLength(1);
     expect(worseningFindings([of('S1', 'medium')], fixed, none)).toHaveLength(0);
     expect(worseningFindings([of('S2', 'high')], fixed, new Set(['S2']))).toHaveLength(0);
+  });
+});
+
+describe('W6: g5.v13 S8 repair ladder', () => {
+  it('follows the exact 5-step ladder: W1 re-check -> relink -> narration -> full -> insert (<20) / admin (>=20)', async () => {
+    const { chooseS8RepairAction } = await import(
+      '@/lib/server/teaching-package/package-review-fix-loop'
+    );
+    const { LESSON_OVER_BUDGET } = await import('@/lib/server/teaching-package/lesson-budget');
+    const unitText = 'تُقدّر كمية غاز الأوزون الطبيعية بنحو 300 دوبسون (DU) في الغلاف الجوي.';
+    const makeScene = (id: string, units: string[], speech: string) =>
+      ({
+        id,
+        order: 1,
+        type: 'slide',
+        title: 'الأوزون',
+        sourceContentUnitIds: units,
+        content: { type: 'slide', contentRole: 'explanation', elements: [] },
+        actions: [{ type: 'speech', text: speech }],
+      }) as unknown as AppScene;
+
+    // 1. Covered in narration via W1 Arabic number-word normalisation on same unit -> already_covered
+    const s1Covered = makeScene('s1', ['u1'], 'تبلغ الكمية الطبيعية ثلاثمئة وحدة دوبسون.');
+    expect(
+      chooseS8RepairAction({
+        unitId: 'u1',
+        factText: '300 دوبسون (DU)',
+        unitText,
+        samePartScenes: [s1Covered],
+        totalSceneCount: 15,
+      }),
+    ).toMatchObject({ step: 'already_covered', sceneId: 's1' });
+
+    // 2. Covered on a fitting scene citing sibling unit -> relink_source
+    const s2Sibling = makeScene('s2', ['u2'], 'تبلغ الكمية الطبيعية ثلاثمئة وحدة دوبسون.');
+    expect(
+      chooseS8RepairAction({
+        unitId: 'u1',
+        factText: '300 دوبسون (DU)',
+        unitText,
+        samePartScenes: [s2Sibling],
+        totalSceneCount: 15,
+      }),
+    ).toEqual({ step: 'relink_source', targetSceneId: 's2', unitId: 'u1' });
+
+    // 3. Source is right, fact missing in speech only -> regenerate_narration
+    const s3Missing = makeScene('s3', ['u1'], 'طبقة الأوزون تحمي الأرض.');
+    expect(
+      chooseS8RepairAction({
+        unitId: 'u1',
+        factText: '300 دوبسون (DU)',
+        unitText,
+        samePartScenes: [s3Missing],
+        totalSceneCount: 15,
+      }),
+    ).toEqual({ step: 'regenerate_narration', targetSceneId: 's3' });
+
+    // 4. Visual required / quiz-cited fact -> regenerate_full
+    expect(
+      chooseS8RepairAction({
+        unitId: 'u1',
+        factText: '300 دوبسون (DU)',
+        unitText,
+        samePartScenes: [s3Missing],
+        totalSceneCount: 15,
+        visualRequired: true,
+      }),
+    ).toEqual({ step: 'regenerate_full', targetSceneId: 's3', reason: 'VISUAL_REQUIRED' });
+    expect(
+      chooseS8RepairAction({
+        unitId: 'u1',
+        factText: '300 دوبسون (DU)',
+        unitText,
+        samePartScenes: [s3Missing],
+        totalSceneCount: 15,
+        quizCitedFact: true,
+      }),
+    ).toEqual({ step: 'regenerate_full', targetSceneId: 's3', reason: 'QUIZ_CITED_FACT' });
+
+    // 5a. No fitting scene & below 20 -> insert_slide
+    expect(
+      chooseS8RepairAction({
+        unitId: 'u1',
+        factText: '300 دوبسون (DU)',
+        unitText,
+        samePartScenes: [],
+        totalSceneCount: 19,
+      }),
+    ).toEqual({ step: 'insert_slide', unitId: 'u1' });
+
+    // 5b. No fitting scene & at 20 -> record_for_admin (LESSON_OVER_BUDGET)
+    expect(
+      chooseS8RepairAction({
+        unitId: 'u1',
+        factText: '300 دوبسون (DU)',
+        unitText,
+        samePartScenes: [],
+        totalSceneCount: 20,
+      }),
+    ).toMatchObject({ step: 'record_for_admin', code: LESSON_OVER_BUDGET });
+  });
+
+  it('F1: relink_source runs contentUnitChange add on target scene, re-checks, and never calls insertSlide', async () => {
+    const unitText = 'تُقدّر كمية غاز الأوزون الطبيعية بنحو 300 دوبسون (DU) في الغلاف الجوي.';
+    const s1 = {
+      id: 's1',
+      order: 1,
+      type: 'slide',
+      title: 'الأوزون',
+      sourceContentUnitIds: ['u2'],
+      content: { type: 'slide', contentRole: 'explanation', elements: [] },
+      actions: [{ type: 'speech', text: 'تبلغ الكمية الطبيعية ثلاثمئة وحدة دوبسون.' }],
+    } as unknown as AppScene;
+    let relinkedScene: AppScene = s1;
+    const insertSlide = vi.fn();
+    const regenerate = vi.fn(async (_grant, _sceneId, req: { contentUnitChange?: { op: string; unitId: string } }) => {
+      if (req.contentUnitChange?.op === 'add') {
+        relinkedScene = { ...s1, sourceContentUnitIds: ['u2', req.contentUnitChange.unitId] } as AppScene;
+      }
+      return { status: 200, body: { regenerationId: 'reg-relink' } };
+    });
+    const loop = createPackageReviewFixLoop({
+      regenerate: regenerate as never,
+      insertSlide: insertSlide as never,
+      regenerateAudio: vi.fn(async () => ({ ok: true })) as never,
+      readVersion: (async () => ({
+        id: 'tpv-1',
+        tenantId: 't-1',
+        status: 'draft',
+        currentStageId: 'stage-1',
+        teachingModel: { key: 'g5', version: 'g5.v13' },
+      })) as never,
+      readScene: async () => ({ rev: 2, scene: relinkedScene }),
+    });
+    const orphanFinding = {
+      ...finding('f-s8', 'missing-target', 'S8'),
+      bookEvidence: { unitId: 'u1', quote: '300 دوبسون (DU)' },
+      factOf: {
+        unitId: 'u1',
+        groupIndex: 0,
+        kind: 'number',
+        fact: '300 دوبسون (DU)',
+        sentence: unitText,
+      },
+    };
+    const result = await loop({
+      pool: {} as never,
+      review: REVIEW,
+      units: [{ id: 'u1', title: null, role: null, text: unitText }],
+      slides: reviewSlidesOf([s1]),
+      scenes: [s1],
+      findings: [orphanFinding],
+      factParts: new Map([
+        ['u1', 0],
+        ['u2', 0],
+      ]),
+      heartbeat: async () => true,
+      callReviewer: vi.fn(async () => ({ findings: [], call: {} })) as never,
+      recordProgress: vi.fn(async () => {}),
+      now: () => 1,
+    });
+    expect(insertSlide).not.toHaveBeenCalled();
+    expect(regenerate).toHaveBeenCalledTimes(1);
+    expect(regenerate.mock.calls[0]![2]).toMatchObject({
+      contentUnitChange: { op: 'add', unitId: 'u1' },
+    });
+    expect(result.findings[0]?.status).toBe('fixed');
+    expect(result.fixes.some((fx) => fx.code === 'RELINKED_SOURCE' && fx.outcome === 'fixed')).toBe(
+      true,
+    );
+  });
+
+  it('F1: regenerate_narration routes to target scene with mode=narration and never calls insertSlide', async () => {
+    const unitText = 'تُقدّر كمية غاز الأوزون الطبيعية بنحو 300 دوبسون (DU) في الغلاف الجوي.';
+    const s1 = {
+      id: 's1',
+      order: 1,
+      type: 'slide',
+      title: 'الأوزون',
+      sourceContentUnitIds: ['u1'],
+      content: { type: 'slide', contentRole: 'explanation', elements: [] },
+      actions: [{ type: 'speech', text: 'طبقة الأوزون تحمي الأرض.' }],
+    } as unknown as AppScene;
+    const insertSlide = vi.fn();
+    const regenerate = vi.fn(
+      async (_grant: unknown, _sceneId: unknown, body: Record<string, unknown>) => ({
+        status: 200,
+        body: { regenerationId: 'reg-nar', scene: s1, received: body },
+      }),
+    );
+    const loop = createPackageReviewFixLoop({
+      regenerate: regenerate as never,
+      insertSlide: insertSlide as never,
+      regenerateAudio: vi.fn(async () => ({ ok: true })) as never,
+      readVersion: (async () => ({
+        id: 'tpv-1',
+        tenantId: 't-1',
+        status: 'draft',
+        currentStageId: 'stage-1',
+        teachingModel: { key: 'g5', version: 'g5.v13' },
+      })) as never,
+      readScene: async () => ({ rev: 1, scene: s1 }),
+    });
+    const orphanFinding = {
+      ...finding('f-s8-nar', 'missing-target', 'S8'),
+      bookEvidence: { unitId: 'u1', quote: '300 دوبسون (DU)' },
+      factOf: {
+        unitId: 'u1',
+        groupIndex: 0,
+        kind: 'number',
+        fact: '300 دوبسون (DU)',
+        sentence: unitText,
+      },
+    };
+    await loop({
+      pool: {} as never,
+      review: REVIEW,
+      units: [{ id: 'u1', title: null, role: null, text: unitText }],
+      slides: reviewSlidesOf([s1]),
+      scenes: [s1],
+      findings: [orphanFinding],
+      factParts: new Map([
+        ['u1', 0],
+        ['u2', 0],
+      ]),
+      heartbeat: async () => true,
+      callReviewer: vi.fn(async () => ({ findings: [], call: {} })) as never,
+      recordProgress: vi.fn(async () => {}),
+      now: () => 1,
+    });
+    expect(insertSlide).not.toHaveBeenCalled();
+    expect(regenerate).toHaveBeenCalledTimes(1);
+    const narCallBody = regenerate.mock.calls[0]![2] as { mode?: string; instruction?: string };
+    expect(narCallBody).toMatchObject({ mode: 'narration' });
+    expect(narCallBody.instruction).toContain(orphanFinding.fixNote);
+  });
+
+  it('F1: regenerate_full routes to target scene without mode=narration when VISUAL_REQUIRED, and never calls insertSlide', async () => {
+    const unitText = 'تُقدّر كمية غاز الأوزون الطبيعية بنحو 300 دوبسون (DU) في الغلاف الجوي.';
+    const s1 = {
+      id: 's1',
+      order: 1,
+      type: 'slide',
+      title: 'الأوزون',
+      sourceContentUnitIds: ['u1'],
+      content: { type: 'slide', contentRole: 'explanation', elements: [] },
+      actions: [{ type: 'speech', text: 'طبقة الأوزون تحمي الأرض.' }],
+    } as unknown as AppScene;
+    const insertSlide = vi.fn();
+    const regenerate = vi.fn(
+      async (_grant: unknown, _sceneId: unknown, body: Record<string, unknown>) => ({
+        status: 200,
+        body: { regenerationId: 'reg-full', scene: s1, received: body },
+      }),
+    );
+    const loop = createPackageReviewFixLoop({
+      regenerate: regenerate as never,
+      insertSlide: insertSlide as never,
+      regenerateAudio: vi.fn(async () => ({ ok: true })) as never,
+      readVersion: (async () => ({
+        id: 'tpv-1',
+        tenantId: 't-1',
+        status: 'draft',
+        currentStageId: 'stage-1',
+        teachingModel: { key: 'g5', version: 'g5.v13' },
+      })) as never,
+      readScene: async () => ({ rev: 1, scene: s1 }),
+    });
+    const orphanFinding = {
+      ...finding('f-s8-vis', 'missing-target', 'S8'),
+      whatIsWrong: 'VISUAL_REQUIRED: missing diagram for 300 DU',
+      fixNote: 'أضف قيمة 300 دوبسون (DU) على الشريحة بوضوح',
+      bookEvidence: { unitId: 'u1', quote: '300 دوبسون (DU)' },
+      factOf: {
+        unitId: 'u1',
+        groupIndex: 0,
+        kind: 'number',
+        fact: '300 دوبسون (DU)',
+        sentence: unitText,
+      },
+    };
+    await loop({
+      pool: {} as never,
+      review: REVIEW,
+      units: [{ id: 'u1', title: null, role: null, text: unitText }],
+      slides: reviewSlidesOf([s1]),
+      scenes: [s1],
+      findings: [orphanFinding],
+      factParts: new Map([
+        ['u1', 0],
+        ['u2', 0],
+      ]),
+      heartbeat: async () => true,
+      callReviewer: vi.fn(async () => ({ findings: [], call: {} })) as never,
+      recordProgress: vi.fn(async () => {}),
+      now: () => 1,
+    });
+    expect(insertSlide).not.toHaveBeenCalled();
+    expect(regenerate).toHaveBeenCalledTimes(1);
+    const fullCallBody = regenerate.mock.calls[0]![2] as { mode?: string; instruction?: string };
+    expect(fullCallBody).not.toHaveProperty('mode');
+    expect(fullCallBody.instruction).toContain('أضف قيمة 300 دوبسون (DU) على الشريحة بوضوح');
+  });
+
+  it('F1: v12 keeps the original S8 insert path unchanged', async () => {
+    const unitText = 'تُقدّر كمية غاز الأوزون الطبيعية بنحو 300 دوبسون (DU) في الغلاف الجوي.';
+    const s1 = {
+      id: 's1',
+      order: 1,
+      type: 'slide',
+      title: 'الأوزون',
+      sourceContentUnitIds: ['u1'],
+      content: { type: 'slide', contentRole: 'explanation', elements: [] },
+      actions: [{ type: 'speech', text: 'طبقة الأوزون تحمي الأرض.' }],
+    } as unknown as AppScene;
+    const insertSlide = vi.fn(async () => ({
+      ok: false as const,
+      code: 'REFUSED',
+      message: 'test stop',
+    }));
+    const regenerate = vi.fn();
+    const loop = createPackageReviewFixLoop({
+      regenerate: regenerate as never,
+      insertSlide: insertSlide as never,
+      regenerateAudio: vi.fn(async () => ({ ok: true })) as never,
+      readVersion: (async () => ({
+        id: 'tpv-1',
+        tenantId: 't-1',
+        status: 'draft',
+        currentStageId: 'stage-1',
+        teachingModel: { key: 'g5', version: 'g5.v12' },
+      })) as never,
+      readScene: async () => ({ rev: 1, scene: s1 }),
+    });
+    const orphanFinding = {
+      ...finding('f-s8-v12', 'missing-target', 'S8'),
+      bookEvidence: { unitId: 'u1', quote: '300 دوبسون (DU)' },
+      factOf: {
+        unitId: 'u1',
+        groupIndex: 0,
+        kind: 'number',
+        fact: '300 دوبسون (DU)',
+        sentence: unitText,
+      },
+    };
+    await loop({
+      pool: {} as never,
+      review: REVIEW,
+      units: [{ id: 'u1', title: null, role: null, text: unitText }],
+      slides: reviewSlidesOf([s1]),
+      scenes: [s1],
+      findings: [orphanFinding],
+      factParts: new Map([
+        ['u1', 0],
+        ['u2', 0],
+      ]),
+      heartbeat: async () => true,
+      callReviewer: vi.fn(async () => ({ findings: [], call: {} })) as never,
+      recordProgress: vi.fn(async () => {}),
+      now: () => 1,
+    });
+    // On v12, orphan S8 goes directly to insertSlide (old behaviour untouched)
+    expect(insertSlide).toHaveBeenCalledTimes(1);
+    expect(regenerate).not.toHaveBeenCalled();
+  });
+
+  it('F2: a fact said on a scene of another book part (or on cover/summary/check-solution) does not close the finding', async () => {
+    const unitText = 'تُقدّر كمية غاز الأوزون الطبيعية بنحو 300 دوبسون (DU) في الغلاف الجوي.';
+    const otherPartScene = {
+      id: 's-other-part',
+      order: 1,
+      type: 'slide',
+      title: 'جزء آخر',
+      sourceContentUnitIds: ['u2'],
+      content: { type: 'slide', contentRole: 'explanation', elements: [] },
+      actions: [{ type: 'speech', text: 'تبلغ الكمية الطبيعية ثلاثمئة وحدة دوبسون.' }],
+    } as unknown as AppScene;
+    const summarySceneSamePart = {
+      id: 's-summary',
+      order: 2,
+      type: 'slide',
+      title: 'ملخص',
+      sourceContentUnitIds: ['u1'],
+      content: { type: 'slide', contentRole: 'summary', elements: [] },
+      actions: [{ type: 'speech', text: 'الكمية الطبيعية 300 دوبسون (DU).' }],
+    } as unknown as AppScene;
+    const attemptQuiz = {
+      id: 'q-attempt',
+      outlineId: 's-sol-attempt',
+      order: 3,
+      type: 'quiz',
+      title: 'جرّب بنفسك',
+      sourceContentUnitIds: ['u1'],
+      content: { type: 'quiz', questions: [] },
+      actions: [],
+    } as unknown as AppScene;
+    const checkSolutionSamePart = {
+      id: 's-sol',
+      order: 4,
+      type: 'slide',
+      title: 'حل التحقق',
+      sourceContentUnitIds: ['u1'],
+      content: { type: 'slide', contentRole: 'worked_example', elements: [] },
+      actions: [{ type: 'speech', text: 'الكمية الطبيعية 300 دوبسون (DU).' }],
+    } as unknown as AppScene;
+
+    const allScenes = [otherPartScene, summarySceneSamePart, attemptQuiz, checkSolutionSamePart];
+    const insertSlide = vi.fn(async () => ({
+      ok: false as const,
+      code: 'REFUSED',
+      message: 'reached insert as expected',
+    }));
+    const loop = createPackageReviewFixLoop({
+      regenerate: vi.fn() as never,
+      insertSlide: insertSlide as never,
+      regenerateAudio: vi.fn(async () => ({ ok: true })) as never,
+      readVersion: (async () => ({
+        id: 'tpv-1',
+        tenantId: 't-1',
+        status: 'draft',
+        currentStageId: 'stage-1',
+        teachingModel: { key: 'g5', version: 'g5.v13' },
+      })) as never,
+      readScene: async () => null,
+    });
+    const orphanFinding = {
+      ...finding('f-s8-cross-part', 'missing-target', 'S8'),
+      bookEvidence: { unitId: 'u1', quote: '300 دوبسون (DU)' },
+      factOf: {
+        unitId: 'u1',
+        groupIndex: 0,
+        kind: 'number',
+        fact: '300 دوبسون (DU)',
+        sentence: unitText,
+      },
+    };
+    const result = await loop({
+      pool: {} as never,
+      review: REVIEW,
+      units: [{ id: 'u1', title: null, role: null, text: unitText }],
+      slides: reviewSlidesOf(allScenes),
+      scenes: allScenes,
+      findings: [orphanFinding],
+      factParts: new Map([
+        ['u1', 0],
+        ['u2', 1],
+      ]),
+      heartbeat: async () => true,
+      callReviewer: vi.fn(async () => ({ findings: [], call: {} })) as never,
+      recordProgress: vi.fn(async () => {}),
+      now: () => 1,
+    });
+    // Must NOT be closed as ALREADY_COVERED or relinked from part 1 / summary / check-solution
+    expect(result.findings[0]?.status).toBe('open');
+    expect(result.fixes.some((fx) => fx.code === 'ALREADY_COVERED')).toBe(false);
+    expect(insertSlide).toHaveBeenCalledTimes(1);
   });
 });

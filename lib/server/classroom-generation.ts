@@ -33,6 +33,7 @@ import {
   type OutlineDiagnostic,
   type PdfImage,
   type SceneActionsFallback,
+  type ScientificIssueReportInput,
   type SceneFlowContext,
   type SourceUnitText,
   type TeachingFlowEntry,
@@ -46,6 +47,9 @@ import {
 import { generatePBLV2Project } from '@/lib/pbl/v2/agents/planner';
 import { getDefaultAgents } from '@/lib/orchestration/registry/store';
 import { createLogger } from '@/lib/logger';
+import { getServerPersistenceProvider } from '@/lib/persistence/server-provider';
+import { recordNarrationRejectionCodes } from '@/lib/persistence/teaching-model-attempts';
+import type { Queryable } from '@openmaic/storage/document/pg';
 import { isProviderKeyRequired } from '@/lib/ai/providers';
 import { resolveClassroomWebSearchConfig } from '@/lib/server/web-search-config';
 import { resolveModel } from '@/lib/server/resolve-model';
@@ -71,7 +75,7 @@ import {
   generateTTSForClassroom,
 } from '@/lib/server/classroom-media-generation';
 import { buildVideoManifestFromOutlines } from '@/lib/media/video-manifest';
-import type { SpeechAction } from '@/lib/types/action';
+import type { Action, SpeechAction } from '@/lib/types/action';
 import type { SceneOutline, UserRequirements } from '@/lib/types/generation';
 import {
   resolveTextDirection,
@@ -90,6 +94,26 @@ import {
   guideLeakIssue,
   type GuideAnswerGuard,
 } from '@/lib/server/teaching-package/guide-answer-guard';
+import {
+  isBankedCheckQuiz,
+  keyedQuestionCount,
+  keyCorrection,
+  quizUnitsNotTested,
+  referenceDirective,
+  verifyCheckQuizKeys,
+  type CheckQuizReference,
+} from '@/lib/server/teaching-package/check-quiz-keys';
+import {
+  isBookPartPlacementModel,
+  isLessonBudgetModel,
+} from '@/lib/server/teaching-package/book-coverage';
+import {
+  factsDroppedByWriter,
+  writtenFactsDirective,
+  type FactGap,
+  type FactUnit,
+} from '@/lib/server/teaching-package/book-fact-coverage';
+import { subjectTeachingSkillFor } from '@/lib/server/teaching-package/subject-teaching-skills';
 import { withoutHiddenAnswerKey } from '@/lib/server/teaching-package/guide-answers';
 import { withGuideWrittenQuestions } from '@/lib/server/teaching-package/guide-written-attempts';
 import { retitledExerciseSolution } from '@/lib/server/teaching-package/exercise-slide-title';
@@ -116,6 +140,7 @@ import {
 } from '@/lib/server/speech/register-policy';
 import {
   formatNarrationSignpostingCorrection,
+  isSignpostingRerollIssue,
   validateNarrationSignposting,
   type NarrationSceneContext,
   type NarrationSignpostingIssue,
@@ -262,6 +287,14 @@ export async function generateRegisterCompliantActions<T extends { type: string;
    * `onUnresolved` (the scene is marked for the reviewer). Absent → unchanged.
    */
   learnerFirst?: LearnerFirstNarrationCheck<T>,
+  /**
+   * Natural narration W1: persist the sanitized issue codes of each attempt
+   * that fails validation (or emits a warning-only signposting code under W2).
+   * Not called on a clean first-try success, leaving the ledger column NULL.
+   */
+  onAttemptIssues?: (codes: string[]) => void | Promise<void>,
+  /** I4 (g5.v13 only): catch Arabic «أو» written as chemical symbol O when canvas has O/O₂/O₃. */
+  v13ChemicalSymbolCheck?: { canvasText: string },
 ): Promise<T[]> {
   if (!policy && !learnerFirst) return generate();
   let correctiveContext: string | undefined;
@@ -276,9 +309,33 @@ export async function generateRegisterCompliantActions<T extends { type: string;
     const actions = await generate(correctiveContext);
     last = actions;
     const texts = spokenTexts(actions);
-    issues = policy ? validateSpeechRegister(texts, policy) : [];
-    structure = policy && signposting ? validateNarrationSignposting(texts, signposting) : [];
+    issues = policy
+      ? validateSpeechRegister(
+          texts,
+          policy,
+          v13ChemicalSymbolCheck
+            ? { v13ChemicalSymbolCheck: true, canvasText: v13ChemicalSymbolCheck.canvasText }
+            : undefined,
+        )
+      : [];
+    const allStructure =
+      policy && signposting ? validateNarrationSignposting(texts, signposting) : [];
+    structure = allStructure.filter(isSignpostingRerollIssue);
+    const structureWarnings = allStructure.filter((issue) => !isSignpostingRerollIssue(issue));
     firstIssues = learnerFirst ? learnerFirst.check(actions) : [];
+    const attemptCodes = Array.from(
+      new Set([...issues, ...allStructure, ...firstIssues].map((issue) => issue.code)),
+    );
+    if (attemptCodes.length > 0) {
+      await onAttemptIssues?.(attemptCodes);
+    }
+    if (structureWarnings.length > 0) {
+      log.warn(
+        `Scene "${scene.title}" narration signposting warning (${structureWarnings
+          .map((issue) => issue.code)
+          .join(', ')}); no re-roll (W2)`,
+      );
+    }
     if (issues.length === 0 && structure.length === 0 && firstIssues.length === 0) return actions;
     if (issues.length === 0 && structure.length === 0) {
       registerClean = { actions, issues: firstIssues };
@@ -642,6 +699,30 @@ export interface GenerateClassroomInput {
    */
   sourceUnits?: readonly SourceUnitText[];
   /**
+   * g5.v12 only (critical items 27 Nov 2026, QZ-1 and QZ-6), with `sourceUnits`: each
+   * quiz is written from the book text of the units it cites, and each try-it slide sets
+   * its check units' own text (`checkUnitIds`: the book's try-it units). Set by the runner
+   * from the Teaching Model; absent → every prompt is byte-identical.
+   */
+  bookGroundedQuestions?: { checkUnitIds: readonly string[]; printedFacts?: true };
+  /**
+   * g5.v12 only (critical items 27 Nov 2026, QZ-2, decision Q-AK): the reference answers
+   * of each check quiz the question bank imports (`check-quiz-keys.ts`). `referencesOf`
+   * returns `null` for a scene it does not gate and `[]` for a check quiz with no
+   * reference — that quiz is then never generated and keeps a placeholder marked
+   * `CHECK_QUIZ_KEY_UNVERIFIED`. Absent → every quiz is generated exactly as before.
+   */
+  checkQuizKeys?: { referencesOf: (outline: SceneOutline) => CheckQuizReference[] | null };
+  /**
+   * g5.v12 only (fact coverage F-W2, the written slide; A4): the lesson's fact units
+   * (`factUnitsOf`). Right after a teaching slide's content is written, the facts its plan
+   * named and its canvas dropped are written ONCE more, with the book's own sentences as the
+   * correction; what the new canvas still leaves out is recorded on the plan entry
+   * (`writtenFactsDropped`), never a gate. Set by the runner from the Teaching Model;
+   * absent → no slide is checked and no prompt changes.
+   */
+  writtenFactUnits?: readonly FactUnit[];
+  /**
    * g5.v8 (teacher-parity plan I-2): worked-example canvases write every
    * hidden step from the plan as a visible line. Set by the caller from the
    * Teaching Model; absent → every prompt is byte-identical.
@@ -661,6 +742,11 @@ export interface GenerateClassroomInput {
    * image once per lesson), with the book's exercise units. Absent → unchanged.
    */
   learnerFirstVisuals?: { exerciseUnitIds: readonly string[] };
+  /**
+   * g5.v13 only (W3, decision D-4): allow slide outlines to carry
+   * `narrationPoints: string[]`. Absent/false → v12 and older reject them.
+   */
+  allowNarrationPoints?: boolean;
   /**
    * g5.v11 (teacher-guide answer referee plan §8.3–8.5): the code check of the approved
    * answers. A solution slide or attempt whose answer disagrees, or a try-it slide or
@@ -826,6 +912,14 @@ export interface GenerateClassroomResult {
   outlineRepairs: OutlineDiagnostic[];
   scenesCount: number;
   createdAt: string;
+  /**
+   * SCI-02: validated scientific issue reports emitted during governed slide
+   * narration generation, keyed by `scene.id`. Never persisted into `Action[]`
+   * or `scene.generationIssues`.
+   */
+  scientificIssueReports?: Record<string, ScientificIssueReportInput[]>;
+  /** F4 (g5.v13): real synthesized TTS audio duration in seconds, keyed by scene.id. */
+  sceneAudioDurationsSeconds?: Record<string, number>;
 }
 
 /**
@@ -1069,6 +1163,17 @@ export interface GenerationCorrectionOptions {
     aiCall: AICallFn,
   ) => Promise<{ outlines: SceneOutline[]; blocking: OutlineDiagnostic[] } | null>;
   /**
+   * g5.v12 (critical items 27 Nov 2026, EN-4): decides whether the planner is asked
+   * again. Called once, with the first answer's outlines, before that plan costs an
+   * image re-plan or a review. Returns the violations no deterministic fix repairs —
+   * each is shown to the planner on the same routed outline call, once per run — or
+   * `null` / nothing to keep the first answer. Never called on a resumed run (it makes
+   * no outline call). A hook that throws changes nothing: the first answer stands.
+   */
+  reaskPlan?: (
+    outlines: SceneOutline[],
+  ) => Promise<OutlineDiagnostic[] | null> | OutlineDiagnostic[] | null;
+  /**
    * Lesson 2-5 (17 Nov 2026, g5.v11): once the plan passed the gates (nothing blocks),
    * one more planning step that never pauses: a book example with no slide of its own
    * before its check is planned once; the refined plan, or `null` to keep it as it is.
@@ -1135,6 +1240,19 @@ export async function generateClassroom(
     validateOutlines?: (outlines: SceneOutline[]) => void | Promise<void>;
     /** Pause-for-correction and resume support; absent → unchanged behaviour. */
     correction?: GenerationCorrectionOptions;
+    /**
+     * F4 / W5 (g5.v13 only): optional single narration-trim pass after actions generation
+     * and before TTS. Absent on v12 and older.
+     */
+    postNarrationTrim?: (args: {
+      scenes: Scene[];
+      outlines: SceneOutline[];
+      regenerateNarration: (
+        scene: Scene,
+        outline: SceneOutline,
+        fixNote: string,
+      ) => Promise<Action[] | null>;
+    }) => Promise<void>;
   },
 ): Promise<GenerateClassroomResult> {
   const { requirement, pdfContent } = input;
@@ -1282,6 +1400,21 @@ export async function generateClassroom(
       },
     };
   };
+  let lastSceneActionsAttemptId: string | null = null;
+  const recordSceneActionsIssues = async (codes: readonly string[]): Promise<void> => {
+    const attemptId = lastSceneActionsAttemptId;
+    if (!routed || !attemptId || codes.length === 0) return;
+    try {
+      const provider = await getServerPersistenceProvider(process.env.DATABASE_URL ?? '');
+      await recordNarrationRejectionCodes(provider.pool as unknown as Queryable, attemptId, codes);
+    } catch (error) {
+      log.warn(
+        `Failed to record narration rejection codes on attempt ${attemptId}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
+  };
   const routedCall = async (
     stage: string,
     systemPrompt: string,
@@ -1308,6 +1441,9 @@ export async function generateClassroom(
         },
         routedCallOptions(stage, withImages ? images : undefined),
       );
+      if (stage === 'scene-actions') {
+        lastSceneActionsAttemptId = result.attemptIds.at(-1) ?? null;
+      }
       return result.text;
     } catch (error) {
       if (error instanceof TeachingModelUnavailableError) {
@@ -1679,6 +1815,10 @@ export async function generateClassroom(
   const correction = options.correction;
   const resumeOutlines = correction?.resumeOutlines;
   const resumeScenes = correction?.resumeScenes;
+  // g5.v12 only (Wave 2, W2.5): a governed book-part run's opening slide lists no
+  // learning objectives and states no big idea, on the canvas and in its narration.
+  const bookPartOpener =
+    input.governed !== undefined && isBookPartPlacementModel(input.governed.teachingModel);
 
   // Web search (optional, graceful degradation). A resumed run re-uses its
   // saved outline candidate, which is the only consumer of research context.
@@ -1755,9 +1895,25 @@ export async function generateClassroom(
     language: input.language,
     subjectCode: input.subjectCode,
   });
+  // I4 (g5.v13 only): spoken chemical-symbol policy & validator gate.
+  const isLessonBudgetRun =
+    Boolean(input.allowNarrationPoints) ||
+    (input.governed !== undefined && isLessonBudgetModel(input.governed.teachingModel));
+  // C2 (g5.v13 MATH only): one-slide check narration pause/answer-boundary rule.
+  const isMathLessonBudgetRun =
+    isLessonBudgetRun && (input.subjectCode ?? '').trim().toUpperCase() === 'MATH';
   // The shared TTS-ready spoken-script + signposting policy, from the same
   // authoritative inputs (absent → Action prompts render exactly as before).
-  const spokenScript = resolveSpokenScriptOptions(input.language, registerPolicy);
+  const spokenScript = resolveSpokenScriptOptions(
+    input.language,
+    registerPolicy,
+    isLessonBudgetRun
+      ? {
+          chemicalSymbolsByName: true,
+          ...(isMathLessonBudgetRun ? { oneSlideCheckPauseRule: true } : {}),
+        }
+      : undefined,
+  );
   // Quran and hadith (Q-4, S-9): the fixed policy and the protected quotes for
   // every learner-text prompt (`full`), or only the one short line (`short`);
   // absent → every prompt renders exactly as before.
@@ -1787,6 +1943,7 @@ export async function generateClassroom(
         : {}),
       ...(input.keyedQuizzesOnly ? { keyedQuizzesOnly: true } : {}),
       ...(input.learnerFirstVisuals ? { learnerFirstVisuals: input.learnerFirstVisuals } : {}),
+      ...(input.allowNarrationPoints ? { allowNarrationPoints: true } : {}),
     });
     outlines = analysis.outlines;
     outlineRepairs = analysis.repairs;
@@ -1804,7 +1961,29 @@ export async function generateClassroom(
     // per run on the same routed call (same stage, attempt and run), and keeps a
     // capped copy of every answer that needed a repair or was refused.
     const checkAnswers = Boolean(correction);
+    // g5.v12 only (Wave 2, MI-3): the planner reads its subject's own Teaching Skill body,
+    // ranked above the flow text (each subject's SKILL.md, resolved from the flow's own
+    // policies). Never on any other model.
+    const bookPartPlanner =
+      input.governed !== undefined && isBookPartPlacementModel(input.governed.teachingModel);
+    const subjectSkillText = (() => {
+      if (!bookPartPlanner || !input.governed) return undefined;
+      const subjectSkill = subjectTeachingSkillFor(input.subjectCode);
+      if (!subjectSkill) return undefined;
+      try {
+        return [...resolveFlowSkillPolicies(input.governed.flow).values()].find(
+          (definition) =>
+            definition.skillId === subjectSkill.skillId &&
+            definition.version === subjectSkill.version,
+        )?.content;
+      } catch (error) {
+        log.warn('The subject Teaching Skill could not be resolved for the planner:', error);
+        return undefined;
+      }
+    })();
     let badAnswerRerollUsed = false;
+    // The empty-plan re-plan below is one extra outline call too (g5.v12 EN-4 bound).
+    let emptyPlanReplanned = false;
     let lastOutlineAnswer = '';
     const recordingOutlineCall: AICallFn = async (systemPrompt, userPrompt, images) => {
       lastOutlineAnswer = await outlineAiCall(systemPrompt, userPrompt, images);
@@ -1857,9 +2036,15 @@ export async function generateClassroom(
             : {}),
           ...(input.keyedQuizzesOnly ? { keyedQuizzesOnly: true } : {}),
           ...(input.learnerFirstVisuals ? { learnerFirstVisuals: input.learnerFirstVisuals } : {}),
+          ...(input.allowNarrationPoints ? { allowNarrationPoints: true } : {}),
           // W1: the outline contract boolean DERIVES from the single governed-mode
           // predicate — no second discriminator exists anywhere in the pipeline.
           ...(input.governed ? { skillPolicy: true } : {}),
+          // g5.v12 only (Wave 2, W2.5 / MI-4): the opener carries no objectives list and
+          // no big idea, and the shared flow body is sent once.
+          ...(bookPartPlanner
+            ? { bookPartPlacement: true, ...(subjectSkillText ? { subjectSkillText } : {}) }
+            : {}),
           ...(correctiveContext ? { correctiveContext } : {}),
           // Authoritative lesson language → embedded-text policy for planned
           // images (RTL lessons get text-free images with native labels).
@@ -1942,6 +2127,7 @@ export async function generateClassroom(
       EMPTY_PLAN_ERROR.test(outlinesResult.error ?? '')
     ) {
       log.warn('The outline call returned no slides; re-planning once');
+      emptyPlanReplanned = true;
       await options.onProgress?.({
         step: 'generating_outlines',
         progress: 15,
@@ -1956,6 +2142,56 @@ export async function generateClassroom(
         // through the unchecked path, with no further model call.
         const lastAnswer = lastOutlineAnswer;
         outlinesResult = await callOutlines(async () => lastAnswer, false);
+      }
+    }
+
+    // g5.v12 (EN-4, critical items 27 Nov 2026): ONE bounded re-ask of the planner with
+    // the violations no deterministic fix repairs (the caller decides, from the fixes
+    // that need no model), before the first plan costs an image re-plan or a review.
+    // `MAX_GENERATION_RUNS` is not touched: this is the same run. A second answer that
+    // still violates goes through every gate below and fails closed, as the first would.
+    // Never on top of the bad-answer re-roll or the empty-plan re-plan: the run has had
+    // its one extra outline call then (wave 1 review, M3).
+    if (
+      correction?.reaskPlan &&
+      !badAnswerRerollUsed &&
+      !emptyPlanReplanned &&
+      outlinesResult?.success &&
+      outlinesResult.data
+    ) {
+      let violations: OutlineDiagnostic[] | null = null;
+      try {
+        violations = await correction.reaskPlan(outlinesResult.data.outlines);
+      } catch (error) {
+        log.warn('Could not decide whether to ask the planner again:', error);
+      }
+      if (violations && violations.length > 0) {
+        // The re-ask never fails a run: the first answer is kept until the second proves usable.
+        const firstAnswer = outlinesResult;
+        correctiveContext = formatBlockingOutlineDiagnostics(violations, OUTLINE_CORRECTION_PREFIX);
+        log.warn(
+          `Outline answer breaks ${violations.length} rule(s) no deterministic fix repairs; asking the planner once more`,
+        );
+        await options.onProgress?.({
+          step: 'generating_outlines',
+          progress: 15,
+          message: 'Generating scene outlines again: the first plan broke the lesson’s book rules',
+          scenesGenerated: 0,
+        });
+        outlinesResult = await callOutlines(recordingOutlineCall, checkAnswers);
+        assertRouteAvailable();
+        await noteOutlineAnswer(outlinesResult);
+        // A second answer that is broken, or yields no plan at all, gives the first one
+        // back: it goes through every gate below and fails closed there if it still
+        // violates (review 27 Nov 2026, LOW; wave 1 review M3: a broken second answer is
+        // never read unchecked over a good first one) — the re-ask never turns a pausing
+        // plan into a failed run.
+        if (outlinesResult.badAnswer || !outlinesResult?.success || !outlinesResult.data) {
+          log.warn(
+            'The planner’s second answer gave no usable plan; the first plan stands and goes through every gate',
+          );
+          outlinesResult = firstAnswer;
+        }
       }
     }
 
@@ -1997,6 +2233,7 @@ export async function generateClassroom(
           : {}),
         ...(input.keyedQuizzesOnly ? { keyedQuizzesOnly: true } : {}),
         ...(input.learnerFirstVisuals ? { learnerFirstVisuals: input.learnerFirstVisuals } : {}),
+        ...(input.allowNarrationPoints ? { allowNarrationPoints: true } : {}),
       });
     const reasonsById = new Map<string, string[]>();
     // Outlines whose image SELECTION is in question (not only its notes).
@@ -2527,6 +2764,7 @@ export async function generateClassroom(
 
     log.info('Stage 2: Generating scene content and actions...');
     let generatedScenes = 0;
+    const sceneScientificReports = new Map<string, ScientificIssueReportInput[]>();
     let previousSpeeches: string[] = [];
 
     // Resume of a `scenes` checkpoint: every valid Scene of the retained Stage is
@@ -2553,13 +2791,52 @@ export async function generateClassroom(
       }
     }
     const retainedSceneIds = new Set<string>();
+    // g5.v12 (A-32): a check quiz an earlier pass of this run dropped after its one
+    // regeneration keeps its empty position on a `scenes` resume (never paid for again)
+    // unless it is listed again. No other outline carries a drop marker into this pass.
+    const keptCheckQuizDrops = new Set<string>();
+    if (outlines.some((outline) => outline.checkQuizDropped)) {
+      outlines = outlines.map((outline) => {
+        if (!outline.checkQuizDropped) return outline;
+        if (resumeScenes && !regenerate.has(outline.id) && !retainedByOutline.has(outline.id)) {
+          keptCheckQuizDrops.add(outline.id);
+          return outline;
+        }
+        const { checkQuizDropped: _stale, ...rest } = outline;
+        return rest;
+      });
+    }
+    // g5.v12 (fact coverage F-W4): the same for a check quiz's units left untested
+    // (QUIZ_UNIT_NOT_TESTED): a record kept with its retained Scene, dropped otherwise.
+    if (outlines.some((outline) => outline.checkQuizUntested)) {
+      outlines = outlines.map((outline) => {
+        if (!outline.checkQuizUntested) return outline;
+        if (resumeScenes && !regenerate.has(outline.id) && retainedByOutline.has(outline.id)) {
+          return outline;
+        }
+        const { checkQuizUntested: _stale, ...rest } = outline;
+        return rest;
+      });
+    }
+    // g5.v12 (fact coverage, the written slide): the same for the facts a slide's canvas
+    // still left out after its one regeneration.
+    if (outlines.some((outline) => outline.writtenFactsDropped)) {
+      outlines = outlines.map((outline) => {
+        if (!outline.writtenFactsDropped) return outline;
+        if (resumeScenes && !regenerate.has(outline.id) && retainedByOutline.has(outline.id)) {
+          return outline;
+        }
+        const { writtenFactsDropped: _stale, ...rest } = outline;
+        return rest;
+      });
+    }
 
     // Pre-pass, before ANY content spend (the prefetch below starts calls at once):
     // a caller-prohibited widget (Kafuo Release 1 defers games) is refused, and on a
     // governed run each Scene's exact Flow entry is resolved fail-closed (W1,
     // TAE-RQ-009) — exactly the two refusals the loop used to make per Scene first.
     const prepared = outlines.map((outline, index) => {
-      if (retainedByOutline.has(outline.id)) return null;
+      if (retainedByOutline.has(outline.id) || keptCheckQuizDrops.has(outline.id)) return null;
       const safeOutline = applyOutlineFallbacks(outline, true, {
         allowProceduralSkill: vocationalActive,
       });
@@ -2620,7 +2897,32 @@ export async function generateClassroom(
         // as the classified fallback, preserving single-call → loop routing.
         // W6: a bank check quiz needs no content model and no narration model.
         const bankQuiz = Boolean(input.bankCheckQuizzes) && isBankCheckQuizOutline(safeOutline);
-        const contentCall = bankQuiz ? null : await resolveSceneContentCall(safeOutline.type);
+        // g5.v12 (QZ-2, Q-AK): a check quiz the question bank imports is written from its
+        // references and its keys are checked by code; none → no model call at all.
+        const keyReferences =
+          !bankQuiz && input.checkQuizKeys ? input.checkQuizKeys.referencesOf(safeOutline) : null;
+        const keyDirective = keyReferences?.length ? referenceDirective(keyReferences) : undefined;
+        // One question per reference, single-answer, so every key can be checked. With
+        // printed facts among the references, never fewer questions than references
+        // (`keyedQuestionCount`): each unit of the lesson part gets its question.
+        const keyedOutline: SceneOutline =
+          keyReferences?.length && safeOutline.type === 'quiz'
+            ? {
+                ...safeOutline,
+                quizConfig: {
+                  ...(safeOutline.quizConfig ?? { difficulty: 'medium' }),
+                  questionCount: keyedQuestionCount(
+                    safeOutline.quizConfig?.questionCount,
+                    keyReferences,
+                  ),
+                  questionTypes: ['single'],
+                } as NonNullable<SceneOutline['quizConfig']>,
+              }
+            : safeOutline;
+        const contentCall =
+          bankQuiz || keyReferences?.length === 0
+            ? null
+            : await resolveSceneContentCall(safeOutline.type);
         // The outline's assigned source visuals (slide scenes only): a visual
         // need the model fills by referencing the image id, resolved onto the
         // serving path after generation. A guide answer drawing (g5.v11) is assigned
@@ -2643,15 +2945,19 @@ export async function generateClassroom(
         // `fromOutline` (g5.v11 only, D-19): the settled outline of the last generation.
         const generateContent = async (
           correctiveNote?: string,
-          quizDirective?: string,
-          fromOutline: SceneOutline = safeOutline,
+          requestedQuizDirective?: string,
+          fromOutline: SceneOutline = keyedOutline,
         ) => {
           if (!contentCall) return null;
+          // g5.v12 (QZ-2): a keyed check quiz carries its references on every call.
+          const quizDirective =
+            [keyDirective, requestedQuizDirective].filter(Boolean).join('\n\n') || undefined;
           const outlineAssignedImages = assignedImagesOf(fromOutline);
           try {
             return await withGenerationRetry(
               () =>
                 generateSceneContent(fromOutline, contentCall.aiCall, {
+                  flowContext: prepared[index]?.flowContext,
                   agents,
                   languageDirective,
                   ...(textDirection !== undefined ? { textDirection } : {}),
@@ -2661,9 +2967,20 @@ export async function generateClassroom(
                     : {}),
                   ...(resolvedSkills ? { resolvedSkills } : {}),
                   ...(input.sourceUnits?.length ? { sourceUnits: input.sourceUnits } : {}),
+                  // g5.v12 (QZ-1, QZ-6): quizzes and try-its are written from the book.
+                  // Fact coverage F-W4: the line about printed facts is for a keyed check
+                  // quiz only (never an attempt quiz, whose keys the guide checks).
+                  ...(input.sourceUnits?.length && input.bookGroundedQuestions
+                    ? {
+                        bookGroundedQuestions: keyReferences?.length
+                          ? { ...input.bookGroundedQuestions, printedFacts: true }
+                          : input.bookGroundedQuestions,
+                      }
+                    : {}),
                   ...(sacredPrompt ? { sacredText: sacredPrompt } : {}),
                   ...(input.visibleWorkingSteps ? { visibleWorkingSteps: true } : {}),
                   ...(input.learnerFirst ? { learnerFirst: true } : {}),
+                  ...(bookPartOpener ? { bookPartOpener: true } : {}),
                   ...(outlineAssignedImages && outlineAssignedImages.length > 0
                     ? {
                         assignedImages: outlineAssignedImages,
@@ -2745,6 +3062,114 @@ export async function generateClassroom(
           content = await generateContent(INVALID_SCENE_OUTPUT_CORRECTION);
           assertRouteAvailable();
         }
+        // g5.v12 (QZ-2, Q-AK): every key of a check quiz is checked against its approved
+        // answer. One regeneration names the answers; what is still unverified is dropped.
+        // No reference, no question left, or no usable answer at all: the quiz is DROPPED
+        // as a Scene (decision A-32) — never a placeholder, never an unverified key.
+        // g5.v12 (fact coverage F-W4): a unit of the quiz's lesson part whose printed facts
+        // no verified question tests (QUIZ_UNIT_NOT_TESTED) gets its facts named in that one
+        // regeneration; what is still untested is recorded on the plan entry, never a gate.
+        let checkQuizDropped: string | undefined;
+        let checkQuizUntested: string[] | undefined;
+        if (keyReferences) {
+          const unverified = (reason: string) => {
+            checkQuizDropped = reason;
+            contentFailure = { code: 'unverified-answer-key', detail: reason };
+            log.warn(
+              `Scene ${index + 1}/${outlines.length} check quiz has no verified answer key (${reason}); it is dropped: ${safeOutline.title}`,
+            );
+            return null;
+          };
+          if (keyReferences.length === 0) {
+            content = unverified('no approved answer for the book items it tests');
+          } else if (content && 'questions' in content) {
+            let checked = verifyCheckQuizKeys(content.questions, keyReferences);
+            let untested = quizUnitsNotTested(checked, keyReferences);
+            if ((checked.failed.length > 0 || untested.length > 0) && routeFailure === null) {
+              log.warn(
+                `Scene ${index + 1}/${outlines.length} check quiz: ${checked.failed.length} key(s) not verified, ${untested.length} unit(s) with no question on their facts; regenerating once: ${safeOutline.title}`,
+              );
+              const again = await generateContent(
+                undefined,
+                keyCorrection(
+                  checked.failed,
+                  keyReferences,
+                  keyReferences.filter(
+                    (reference) =>
+                      reference.fact !== undefined &&
+                      untested.includes(String(reference.item.contentUnitId)),
+                  ),
+                ),
+              );
+              assertRouteAvailable();
+              if (again && 'questions' in again) {
+                const second = verifyCheckQuizKeys(again.questions, keyReferences);
+                if (second.verified.length >= checked.verified.length) {
+                  checked = second;
+                  content = again;
+                  untested = quizUnitsNotTested(checked, keyReferences);
+                }
+              }
+            }
+            if (checked.verified.length === 0) {
+              content = unverified('no question kept a key that matches its approved answer');
+            } else {
+              if (checked.failed.length > 0) {
+                log.warn(
+                  `Scene ${index + 1}/${outlines.length} check quiz: ${checked.failed.length} unverified question(s) dropped (${checked.failed
+                    .map((entry) => entry.reason)
+                    .join('; ')}): ${safeOutline.title}`,
+                );
+              }
+              if (untested.length > 0) {
+                log.warn(
+                  `Scene ${index + 1}/${outlines.length} check quiz tests no printed fact of ${untested.length} unit(s) of its lesson part (QUIZ_UNIT_NOT_TESTED, recorded): ${untested.join(', ')}`,
+                );
+                checkQuizUntested = untested;
+              }
+              content = { ...content, questions: checked.verified };
+            }
+          } else if (!content) {
+            // No usable answer even after the one re-ask: nothing a key could be read from.
+            content = unverified(`no usable quiz answer (${contentFailure?.code ?? 'no content'})`);
+          }
+        }
+        // g5.v12 (fact coverage F-W2, the written slide; A4): a teaching slide whose canvas
+        // dropped facts its plan named is written ONCE more, right here, with the book's own
+        // sentences as the correction -- before its narration, which is written from the new
+        // canvas. What the new canvas still leaves out is recorded on the plan entry: never a
+        // gate (the package review checks the written slides again).
+        const droppedByWriter = (written: unknown): FactGap[] =>
+          factsDroppedByWriter(
+            safeOutline,
+            {
+              id: safeOutline.id,
+              outlineId: safeOutline.id,
+              title: safeOutline.title,
+              sourceContentUnitIds: safeOutline.sourceContentUnitIds,
+              content: {
+                type: 'slide',
+                contentRole: safeOutline.contentRole,
+                elements: (written as { elements?: unknown } | null)?.elements,
+              },
+            },
+            input.writtenFactUnits!,
+          );
+        let writtenFactsDropped: Array<{ unitId: string; fact: string }> | undefined;
+        let factsDirective: string | undefined;
+        if (input.writtenFactUnits && content && routeFailure === null) {
+          const dropped = droppedByWriter(content);
+          if (dropped.length > 0) {
+            log.warn(
+              `Scene ${index + 1}/${outlines.length}: ${dropped.length} printed fact(s) its plan named and its canvas dropped (units ${[...new Set(dropped.map((gap) => gap.unitId))].join(', ')}); regenerating once: ${safeOutline.title}`,
+            );
+            factsDirective = writtenFactsDirective(dropped);
+            const again = await generateContent(factsDirective);
+            assertRouteAvailable();
+            // A route that failed, or an unusable answer, keeps the first canvas.
+            if (again && 'elements' in again) content = again;
+          }
+        }
         // g5.v11 (teacher-guide plan §8.3–8.5): the approved answers are checked by
         // code. A finding regenerates THIS scene once, with a correction naming only the
         // correct final answers; what is still wrong is settled by D-19 (an attempt
@@ -2761,7 +3186,13 @@ export async function generateClassroom(
               const generated =
                 fromOutline.type === 'quiz'
                   ? await generateContent(undefined, correction, fromOutline)
-                  : await generateContent(correction, undefined, fromOutline);
+                  : // The facts the canvas had dropped stay in the correction, so this
+                    // regeneration does not drop them again.
+                    await generateContent(
+                      [correction, factsDirective].filter(Boolean).join('\n\n'),
+                      undefined,
+                      fromOutline,
+                    );
               assertRouteAvailable();
               return generated;
             },
@@ -2780,6 +3211,16 @@ export async function generateClassroom(
           // learner's try is kept (D-19) and marked, so the reviewer's fix loop sees it.
           if (checked.leaks.length > 0) sceneIssues.push(guideLeakIssue(checked.leaks));
         }
+        if (factsDirective) {
+          const left = droppedByWriter(content);
+          if (left.length > 0) {
+            // Units only: a fact is lesson text and is never logged.
+            log.warn(
+              `Scene ${index + 1}/${outlines.length}: ${left.length} printed fact(s) its canvas still leaves out after the one regeneration (recorded, never a gate): units ${[...new Set(left.map((gap) => gap.unitId))].join(', ')}`,
+            );
+            writtenFactsDropped = left.map((gap) => ({ unitId: gap.unitId, fact: gap.fact.text }));
+          }
+        }
         return {
           bankQuiz,
           content,
@@ -2787,6 +3228,9 @@ export async function generateClassroom(
           sceneIssues,
           contentRefusals,
           ...(guideOutline ? { guideOutline } : {}),
+          ...(checkQuizDropped ? { checkQuizDropped } : {}),
+          ...(checkQuizUntested ? { checkQuizUntested } : {}),
+          ...(writtenFactsDropped ? { writtenFactsDropped } : {}),
         };
       };
       return contentRefusalScopes.run(
@@ -2812,6 +3256,9 @@ export async function generateClassroom(
 
     // Up to SCENE_CONTENT_CONCURRENCY Scenes' content in flight at once, results awaited
     // in order by the loop. Once a route failure is recorded no new Scene starts.
+    // g5.v12 (A-32): the check quizzes known to be dropped (kept from an earlier pass, or
+    // settled by the prefetch), so a narration's page context never counts one.
+    const knownCheckQuizDrops = new Set(keptCheckQuizDrops);
     const sceneContents = lazyBoundedMap(
       outlines,
       sceneContentConcurrency(),
@@ -2819,7 +3266,10 @@ export async function generateClassroom(
         const ready = prepared[index];
         // g5.v11: an outline already dropped is never paid for.
         if (droppedGuideOutlines.has(outline.id)) return null;
-        return ready ? produceSceneContent(index, ready.safeOutline) : null;
+        if (!ready) return null;
+        const produced = await produceSceneContent(index, ready.safeOutline);
+        if (!produced.content && produced.checkQuizDropped) knownCheckQuizDrops.add(outline.id);
+        return produced;
       },
       // Once the run is stopping for ANY reason (the loop threw, a Scene's content
       // rejected, the route failed), no further Scene starts: the serial loop never
@@ -2833,13 +3283,107 @@ export async function generateClassroom(
         contentStopped = true;
       });
     }
+    // g5.v12 (A-32, review MEDIUM-1): the first index from which every outline is a check
+    // quiz the run may drop (a banked check quiz on a keyed run). A slide narrated just
+    // before them waits for their content, so its page context knows whether it is the
+    // lesson's last page. `outlines.length` (no trailing quiz) on every other model.
+    let trailingCheckQuizzesFrom = outlines.length;
+    if (input.checkQuizKeys) {
+      while (
+        trailingCheckQuizzesFrom > 0 &&
+        (keptCheckQuizDrops.has(outlines[trailingCheckQuizzesFrom - 1]!.id) ||
+          (prepared[trailingCheckQuizzesFrom - 1] !== null &&
+            !(
+              input.bankCheckQuizzes &&
+              isBankCheckQuizOutline(prepared[trailingCheckQuizzesFrom - 1]!.safeOutline)
+            ) &&
+            isBankedCheckQuiz(prepared[trailingCheckQuizzesFrom - 1]!.safeOutline)))
+      ) {
+        trailingCheckQuizzesFrom -= 1;
+      }
+    }
 
     let refusedScenes = 0;
     let firstRefusal: TeachingModelUnavailableError | undefined;
+
+    // Shared helper used by BOTH the main narration pass and the F4 v13 postNarrationTrim
+    // pass so the two cannot drift apart on register, spokenScript, flowContext, skills,
+    // sourceUnits, sacredText, learnerFirst, bookPartOpener, or imageNotes.
+    type SceneActionsOptionsInput = {
+      sceneCtx: {
+        pageIndex: number;
+        totalPages: number;
+        allTitles: string[];
+        previousSpeeches: string[];
+      };
+      safeOutline: SceneOutline;
+      flowContext: ReturnType<typeof resolveGovernedSceneFlowContext>;
+      resolvedSkills: typeof resolvedSkills;
+      bookPartOpener: boolean;
+      hasSlideImages: boolean;
+      slideImages: PdfImage[] | undefined;
+      correctiveParts: Array<string | undefined>;
+      onScientificIssueReports?: (reports: ScientificIssueReportInput[]) => void;
+      onFallback?: (info: SceneActionsFallback) => void;
+    };
+    const buildSceneActionsOptions = (params: SceneActionsOptionsInput) => {
+      const joinedCorrective = params.correctiveParts.filter(Boolean).join('\n\n');
+      return {
+        ctx: params.sceneCtx,
+        agents,
+        languageDirective,
+        ...(registerPolicy ? { spokenLanguagePolicy: registerPolicy.directive } : {}),
+        ...(spokenScript ? { spokenScript } : {}),
+        ...(joinedCorrective ? { correctiveContext: joinedCorrective } : {}),
+        // W1: the ONE resolved Flow position — the generator never sees the
+        // array and never performs the lookup itself.
+        ...(params.flowContext ? { flowContext: params.flowContext } : {}),
+        ...(params.resolvedSkills ? { resolvedSkills: params.resolvedSkills } : {}),
+        ...(input.sourceUnits?.length ? { sourceUnits: input.sourceUnits } : {}),
+        ...(sacredPrompt ? { sacredText: sacredPrompt } : {}),
+        ...(input.learnerFirst ? { learnerFirst: true } : {}),
+        ...(params.bookPartOpener ? { bookPartOpener: true } : {}),
+        ...(params.safeOutline.type === 'slide' && params.hasSlideImages
+          ? {
+              imageNotes: buildNarrationImageNotes(
+                params.safeOutline,
+                params.slideImages ?? [],
+                sourceServingMapping,
+              ),
+            }
+          : {}),
+        ...(input.governed
+          ? {
+              scientificIssueReporting: true,
+              ...(params.onScientificIssueReports
+                ? { onScientificIssueReports: params.onScientificIssueReports }
+                : {}),
+              ...(params.onFallback ? { onFallback: params.onFallback } : {}),
+            }
+          : {}),
+      };
+    };
+
+    // Per-scene narration context captured during the main pass so postNarrationTrim
+    // reuses the exact same flowContext, resolvedSkills, images, content, and page context.
+    const sceneNarrationContextByOutlineId = new Map<
+      string,
+      {
+        narrationOutline: SceneOutline;
+        safeOutline: SceneOutline;
+        content: Parameters<typeof generateSceneActions>[1];
+        sceneCtx: SceneActionsOptionsInput['sceneCtx'];
+        flowContext: SceneActionsOptionsInput['flowContext'];
+        resolvedSkills: SceneActionsOptionsInput['resolvedSkills'];
+        bookPartOpener: boolean;
+        hasSlideImages: boolean;
+        slideImages: PdfImage[] | undefined;
+      }
+    >();
     try {
       for (const [index, outline] of outlines.entries()) {
         loopSceneId = null;
-        if (droppedGuideOutlines.has(outline.id)) continue;
+        if (droppedGuideOutlines.has(outline.id) || keptCheckQuizDrops.has(outline.id)) continue;
         const retained = retainedByOutline.get(outline.id);
         if (retained) {
           store.setState({ scenes: [...store.getState().scenes, retained] });
@@ -2920,6 +3464,26 @@ export async function generateClassroom(
           const settled = produced.guideOutline;
           outlines = outlines.map((planned) => (planned.id === settled.id ? settled : planned));
         }
+        // g5.v12 (fact coverage F-W4): the units whose printed facts this check quiz tests
+        // no question of, recorded on its plan entry for the run (never a gate).
+        const untestedUnits = produced.checkQuizUntested;
+        if (untestedUnits) {
+          outlines = outlines.map((planned) =>
+            planned.id === safeOutline.id
+              ? { ...planned, checkQuizUntested: untestedUnits }
+              : planned,
+          );
+        }
+        // g5.v12 (fact coverage, the written slide): the facts its plan named and its canvas
+        // still leaves out after the one regeneration, recorded for the run (never a gate).
+        const droppedFacts = produced.writtenFactsDropped;
+        if (droppedFacts) {
+          outlines = outlines.map((planned) =>
+            planned.id === safeOutline.id
+              ? { ...planned, writtenFactsDropped: droppedFacts }
+              : planned,
+          );
+        }
         if (content && guideGuard) {
           const pruned = guideGuard.pruneAttempt(safeOutline, content);
           if ('drop' in pruned) {
@@ -2939,6 +3503,25 @@ export async function generateClassroom(
         sceneRefusals.push(...produced.contentRefusals);
         const flowContext = prepared[index]!.flowContext;
         const regenerable = isReviewerRegenerable(safeOutline.type);
+        // g5.v12 (QZ-2, decision A-32): a check quiz with no verified key is dropped as a
+        // Scene. Its plan entry stays, marked, so the exact-flow gate lets its position be
+        // empty and the drop is recorded; its check's try-it and solution slides stay.
+        if (!content && produced.checkQuizDropped) {
+          sceneRefusalScope = null;
+          const sceneId = plannedSceneIdOf(index);
+          outlines = outlines.map((planned) =>
+            planned.id === safeOutline.id
+              ? {
+                  ...planned,
+                  checkQuizDropped: { reason: 'unverified_answer_key' as const, sceneId },
+                }
+              : planned,
+          );
+          log.warn(
+            `Scene ${index + 1}/${outlines.length} check quiz dropped (${produced.checkQuizDropped}); its position stays empty: ${safeOutline.title}`,
+          );
+          continue;
+        }
         if (!content && input.governed && regenerable) {
           // 3 Oct 2026: a slide or quiz can be regenerated by the reviewer, so it
           // never fails the package. Its flow position is kept with a placeholder
@@ -2993,70 +3576,82 @@ export async function generateClassroom(
         // Non-governed callers keep today's contract exactly: first result wins.
         // Page position + the previous page's speech, so first/last-page cues,
         // same-session continuity and topic signposting exist on the server path.
+        // g5.v12 (A-32): a dropped check quiz is no page the learner sees. When only check
+        // quizzes follow this Scene, their content settles first (as an attempt awaits its
+        // solution slides), so a dropped final quiz never hides the last page.
+        if (index + 1 >= trailingCheckQuizzesFrom) {
+          for (let later = index + 1; later < outlines.length; later += 1) {
+            await sceneContents[later];
+            assertRouteAvailable();
+          }
+        }
+        const pages =
+          knownCheckQuizDrops.size > 0
+            ? outlines.filter((planned) => !knownCheckQuizDrops.has(planned.id))
+            : outlines;
         const sceneCtx = {
-          pageIndex: index + 1,
-          totalPages: outlines.length,
-          allTitles: outlines.map((planned) => planned.title),
+          pageIndex: (pages === outlines ? index : pages.indexOf(outlines[index]!)) + 1,
+          totalPages: pages.length,
+          allTitles: pages.map((planned) => planned.title),
           previousSpeeches,
         };
         let actionsFellBack = false;
+        let latestSceneScientificReports: ScientificIssueReportInput[] = [];
         // g5.v11 (teacher-guide plan §8.5): a narration that states a checked answer
         // before the try is asked once more with this note. Unset on every other run.
         let guideNarrationNote: string | undefined;
         const sceneIssuesBeforeActions = sceneIssues.length;
         // W6: the bank placeholder's narration is model-free and deterministic —
         // a successful Scene, never a fallback and never marked for review.
+        if (options.postNarrationTrim) {
+          sceneNarrationContextByOutlineId.set(safeOutline.id, {
+            narrationOutline,
+            safeOutline,
+            content,
+            sceneCtx,
+            flowContext,
+            resolvedSkills,
+            bookPartOpener,
+            hasSlideImages,
+            slideImages,
+          });
+        }
         const produceActions = async () =>
           !actionsAiCall
             ? bankQuizActions(input.language, input.subjectCode)
             : await generateRegisterCompliantActions(
                 async (correctiveContext) => {
                   let attemptProducedFallback = false;
+                  latestSceneScientificReports = [];
                   const generated = await withGenerationRetry(
                     () => {
                       attemptProducedFallback = false;
-                      return generateSceneActions(narrationOutline, content, actionsAiCall, {
-                        ctx: sceneCtx,
-                        agents,
-                        languageDirective,
-                        ...(registerPolicy
-                          ? { spokenLanguagePolicy: registerPolicy.directive }
-                          : {}),
-                        ...(spokenScript ? { spokenScript } : {}),
-                        ...(guideNarrationNote || correctiveContext
-                          ? {
-                              correctiveContext: [guideNarrationNote, correctiveContext]
-                                .filter(Boolean)
-                                .join('\n\n'),
-                            }
-                          : {}),
-                        // W1: the ONE resolved Flow position — the generator never sees the
-                        // array and never performs the lookup itself.
-                        ...(flowContext ? { flowContext } : {}),
-                        ...(resolvedSkills ? { resolvedSkills } : {}),
-                        ...(input.sourceUnits?.length ? { sourceUnits: input.sourceUnits } : {}),
-                        ...(sacredPrompt ? { sacredText: sacredPrompt } : {}),
-                        ...(input.learnerFirst ? { learnerFirst: true } : {}),
-                        ...(safeOutline.type === 'slide' && hasSlideImages
-                          ? {
-                              imageNotes: buildNarrationImageNotes(
-                                safeOutline,
-                                slideImages,
-                                sourceServingMapping,
-                              ),
-                            }
-                          : {}),
-                        ...(input.governed
-                          ? {
-                              onFallback: (info: SceneActionsFallback) => {
-                                attemptProducedFallback = true;
-                                log.warn(
-                                  `Scene "${safeOutline.title}" actions fell back (${info.code}) on a governed run`,
-                                );
-                              },
-                            }
-                          : {}),
-                      });
+                      latestSceneScientificReports = [];
+                      return generateSceneActions(
+                        narrationOutline,
+                        content,
+                        actionsAiCall,
+                        buildSceneActionsOptions({
+                          sceneCtx,
+                          safeOutline,
+                          flowContext,
+                          resolvedSkills,
+                          bookPartOpener,
+                          hasSlideImages,
+                          slideImages,
+                          correctiveParts: [guideNarrationNote, correctiveContext],
+                          onScientificIssueReports: (reports) => {
+                            latestSceneScientificReports = reports;
+                          },
+                          onFallback: (info) => {
+                            attemptProducedFallback = true;
+                            latestSceneScientificReports = [];
+                            log.warn(
+                              `Scene "${safeOutline.title}" actions fell back (${info.code}) on a governed run`,
+                            );
+                          },
+                        }),
+                      );
                     },
                     {
                       label: `scene ${index + 1}/${outlines.length} actions`,
@@ -3098,6 +3693,17 @@ export async function generateClassroom(
                     ),
                   safeOutline.contentRole,
                 ),
+                recordSceneActionsIssues,
+                isLessonBudgetRun
+                  ? {
+                      canvasText: [
+                        narrationOutline.title,
+                        ...(narrationOutline.keyPoints ?? []),
+                        ...(narrationOutline.narrationPoints ?? []),
+                        JSON.stringify(content ?? ''),
+                      ].join('\n'),
+                    }
+                  : undefined,
               );
         let actions = await produceActions();
         // g5.v11 (plan §8.5): a try-it slide's or an attempt's narration never states a
@@ -3107,6 +3713,7 @@ export async function generateClassroom(
         if (actionsAiCall && guideGuard?.planOf(safeOutline.id)) {
           const leaks = guideGuard.checkNarration(safeOutline, actions);
           if (leaks.length > 0) {
+            await recordSceneActionsIssues(['GUIDE_ANSWER_LEAK']);
             log.warn(
               `Scene "${safeOutline.title}" narration states a checked answer before the try; asking once more`,
             );
@@ -3116,6 +3723,7 @@ export async function generateClassroom(
             actions = await produceActions();
             const left = guideGuard.checkNarration(safeOutline, actions);
             if (left.length > 0) {
+              await recordSceneActionsIssues(['GUIDE_ANSWER_LEAK']);
               if (guideGuard.settleNarration(safeOutline, left) === 'model_free') {
                 sceneIssues.length = sceneIssuesBeforeActions;
                 actionsFellBack = false;
@@ -3180,6 +3788,9 @@ export async function generateClassroom(
           continue;
         }
         if (bankQuiz) markBankQuizScene(store, sceneId);
+        if (!actionsFellBack && latestSceneScientificReports.length > 0) {
+          sceneScientificReports.set(sceneId, latestSceneScientificReports);
+        }
 
         if (sceneRefusals.length > 0) {
           refusedScenes += 1;
@@ -3336,6 +3947,7 @@ export async function generateClassroom(
           baselineContent: { elements: canvas.elements as never, background: canvas.background },
           ...(input.visibleWorkingSteps ? { visibleWorkingSteps: true } : {}),
           ...(input.learnerFirst ? { learnerFirst: true } : {}),
+          ...(bookPartOpener ? { bookPartOpener: true } : {}),
           ...(sacredPrompt ? { sacredText: sacredPrompt } : {}),
           ...(input.governed ? { onVisualIssue: (issue) => void nativeIssues.push(issue) } : {}),
         });
@@ -3406,6 +4018,7 @@ export async function generateClassroom(
             ...(input.sourceUnits?.length ? { sourceUnits: input.sourceUnits } : {}),
             ...(sacredPrompt ? { sacredText: sacredPrompt } : {}),
             ...(input.learnerFirst ? { learnerFirst: true } : {}),
+            ...(bookPartOpener ? { bookPartOpener: true } : {}),
           }),
         registerPolicy,
         { title: scene.title, outlineId: planned.id },
@@ -3425,6 +4038,7 @@ export async function generateClassroom(
             ),
           nativeOutline.contentRole,
         ),
+        recordSceneActionsIssues,
       );
       assertRouteAvailable();
       sceneRefusalScope = null;
@@ -3470,6 +4084,110 @@ export async function generateClassroom(
           outline.id === scene.outlineId ? { ...outline, title: retitled.title } : outline,
         );
       }
+    }
+
+    // F4 / W5 (g5.v13 only): optional single narration-trim pass on slides > 220 words
+    // when estimated explanation duration exceeds 20 min, before action repair and TTS.
+    if (options.postNarrationTrim) {
+      await options.postNarrationTrim({
+        scenes,
+        outlines,
+        regenerateNarration: async (scene, outline, fixNote) => {
+          if (scene.type !== 'slide' || scene.content?.type !== 'slide') return null;
+          const actionsAiCall = await getSceneActionsAiCall();
+          const saved = sceneNarrationContextByOutlineId.get(outline.id);
+          const idx = outlines.findIndex((o) => o.id === outline.id);
+          const sceneCtx = saved?.sceneCtx ?? {
+            pageIndex: (idx >= 0 ? idx : 0) + 1,
+            totalPages: outlines.length,
+            allTitles: outlines.map((o) => o.title),
+            previousSpeeches: [],
+          };
+          const safeOutline = saved?.safeOutline ?? outline;
+          const narrationOutline = saved?.narrationOutline ?? outline;
+          const sceneContent = saved?.content ?? scene.content.canvas;
+          const flowContext =
+            saved?.flowContext ?? resolveGovernedSceneFlowContext(input.governed, safeOutline);
+          const resolvedSkills = saved?.resolvedSkills;
+          const bookPartOpener = saved?.bookPartOpener ?? false;
+          const hasSlideImages = saved?.hasSlideImages ?? false;
+          const slideImages = saved?.slideImages ?? [];
+
+          let validatorFailed = false;
+          let fellBack = false;
+          try {
+            const trimmed = await generateRegisterCompliantActions(
+              async (correctiveContext) => {
+                fellBack = false;
+                return generateSceneActions(
+                  narrationOutline,
+                  sceneContent,
+                  actionsAiCall,
+                  buildSceneActionsOptions({
+                    sceneCtx,
+                    safeOutline,
+                    flowContext,
+                    resolvedSkills,
+                    bookPartOpener,
+                    hasSlideImages,
+                    slideImages,
+                    correctiveParts: [fixNote, correctiveContext],
+                    onFallback: (info) => {
+                      fellBack = true;
+                      log.warn(
+                        `Scene "${safeOutline.title}" narration trim fell back (${info.code}); keeping original narration`,
+                      );
+                    },
+                  }),
+                );
+              },
+              registerPolicy,
+              { title: safeOutline.title, outlineId: safeOutline.id },
+              { outline: narrationOutline, ctx: sceneCtx },
+              (error) => {
+                validatorFailed = true;
+                log.warn(
+                  `Scene "${safeOutline.title}" narration trim failed register check (${error.code}); keeping original narration`,
+                );
+              },
+              learnerFirstNarrationCheck(
+                input.learnerFirst && safeOutline.type === 'slide',
+                sceneContent,
+                (issues) => {
+                  if (issues.length > 0) {
+                    validatorFailed = true;
+                    log.warn(
+                      `Scene "${safeOutline.title}" narration trim failed learner-first check (${issues.map((i) => i.code).join(', ')}); keeping original narration`,
+                    );
+                  }
+                },
+                safeOutline.contentRole,
+              ),
+              recordSceneActionsIssues,
+              isLessonBudgetRun
+                ? {
+                    canvasText: [
+                      narrationOutline.title,
+                      ...(narrationOutline.keyPoints ?? []),
+                      ...(narrationOutline.narrationPoints ?? []),
+                      JSON.stringify(sceneContent ?? ''),
+                    ].join('\n'),
+                  }
+                : undefined,
+            );
+            if (validatorFailed || fellBack || !trimmed || trimmed.length === 0) {
+              return null;
+            }
+            return trimmed;
+          } catch (error) {
+            log.warn(
+              `Scene "${safeOutline.title}" narration trim rejected by validators; keeping original narration:`,
+              error,
+            );
+            return null;
+          }
+        },
+      });
     }
 
     // 3 Oct 2026: on a governed run an invalid Action no longer pauses the
@@ -3529,6 +4247,7 @@ export async function generateClassroom(
     }
 
     // Phase: TTS generation
+    let sceneAudioDurationsSeconds: Record<string, number> | undefined;
     if (input.enableTTS) {
       await options.onProgress?.({
         step: 'generating_tts',
@@ -3549,6 +4268,9 @@ export async function generateClassroom(
               }
             : undefined,
         });
+        if (ttsSummary?.sceneDurationsSeconds) {
+          sceneAudioDurationsSeconds = ttsSummary.sceneDurationsSeconds;
+        }
         log.info('TTS generation complete', ttsSummary ? JSON.stringify(ttsSummary) : '');
       } catch (err) {
         log.warn('TTS generation phase failed, continuing:', err);
@@ -3608,6 +4330,12 @@ export async function generateClassroom(
       outlineRepairs,
       scenesCount: persisted.scenes.length,
       createdAt: persisted.createdAt,
+      ...(sceneScientificReports.size > 0
+        ? { scientificIssueReports: Object.fromEntries(sceneScientificReports) }
+        : {}),
+      ...(sceneAudioDurationsSeconds && Object.keys(sceneAudioDurationsSeconds).length > 0
+        ? { sceneAudioDurationsSeconds }
+        : {}),
     };
   } finally {
     if (!persisted) {

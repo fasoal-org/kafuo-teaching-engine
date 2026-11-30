@@ -18,6 +18,18 @@ export interface SpokenScriptOptions {
   language: 'arabic' | 'other';
   /** The server register policy, when there is one (Arabic lessons with a subject). */
   register?: 'saudi-white-spoken' | 'msa' | null;
+  /**
+   * I4 (g5.v13 only): say chemical substance names in Arabic narration («الأكسجين» for O₂,
+   * «الأوزون» for O₃, «ذرة أكسجين» for O) or read formula letters in English («O two»,
+   * «O three»); never write «أو» for the letter O. Absent/false → v12 byte-identical.
+   */
+  chemicalSymbolsByName?: boolean;
+  /**
+   * C2 (g5.v13 MATH only): one-slide check narration answer boundary — state every item
+   * verbatim first, explicitly invite the learner to pause and try it, and only then walk
+   * through the step-by-step solution. Absent/false → v12 & non-MATH byte-identical.
+   */
+  oneSlideCheckPauseRule?: boolean;
 }
 
 export type SceneTransitionKind =
@@ -228,15 +240,15 @@ const TRANSITION_INSTRUCTIONS: Readonly<
   opening: (t) =>
     `OPENING SCENE (page 1 of ${t.totalPages}). Greet once and introduce the lesson or its first topic («${t.title}») by name, said in spoken form.`,
   'new-topic': (t) =>
-    `NEW TOPIC (page ${t.pageIndex} of ${t.totalPages}). The previous scene was «${t.previousTitle ?? ''}»; this scene starts «${t.title}». Your FIRST spoken \`text\` must announce the move to this topic and name it in spoken form before explaining anything. Do not greet.`,
+    `NEW TOPIC (page ${t.pageIndex} of ${t.totalPages}). This is a new topic: «${t.title}». Open from this slide's own content: a question it answers, something visible on it, or the problem it solves. Make the new topic clear in your own words. Do not restate or summarise the previous slide; link back in a few words only when this slide cannot be understood without it. Do not greet.`,
   continuation: (t) =>
-    `CONTINUATION (page ${t.pageIndex} of ${t.totalPages}) of the same topic. Open with a short continuation phrase; do not repeat the full title «${t.title}» mechanically and do not call it a new topic. Do not greet.`,
+    `CONTINUATION (page ${t.pageIndex} of ${t.totalPages}) of the same topic. Carry on from the next step, number, case or part of the picture; do not open with a recap or a stock continuation phrase; do not repeat the full title «${t.title}» mechanically and do not call it a new topic. Do not greet.`,
   'worked-example': (t) =>
-    `WORKED EXAMPLE (page ${t.pageIndex} of ${t.totalPages}): «${t.title}». Your FIRST spoken \`text\` must introduce it as an example and say what it demonstrates. Do not greet.`,
+    `WORKED EXAMPLE (page ${t.pageIndex} of ${t.totalPages}): «${t.title}». Your FIRST spoken \`text\` must introduce it as an example and say what it demonstrates. Do not restate the previous slide first. Do not greet.`,
   practice: (t) =>
-    `PRACTICE (page ${t.pageIndex} of ${t.totalPages}): «${t.title}». Your FIRST spoken \`text\` must clearly announce that it is time to practise. Do not greet.`,
+    `PRACTICE (page ${t.pageIndex} of ${t.totalPages}): «${t.title}». Your FIRST spoken \`text\` must clearly announce that it is time to practise. Do not restate the previous slide first. Do not greet.`,
   summary: (t) =>
-    `SUMMARY (page ${t.pageIndex} of ${t.totalPages}): «${t.title}». Your FIRST spoken \`text\` must clearly announce the summary before recapping. Do not greet.`,
+    `SUMMARY (page ${t.pageIndex} of ${t.totalPages}): «${t.title}». Your FIRST spoken \`text\` must clearly announce the summary before recapping. Do not restate the previous slide first. Do not greet.`,
 };
 
 /** The one-line instruction for this scene's opening (also reused by corrective prompts). */
@@ -257,11 +269,15 @@ export const SPOKEN_SCRIPT_ASSETS: readonly string[] = [
 export interface SpokenScriptContext {
   hasSpokenScriptPolicy: boolean;
   spokenScriptPolicy: string;
+  hasSceneTransition: boolean;
+  sceneTransitionText: string;
 }
 
 const NO_SPOKEN_SCRIPT: SpokenScriptContext = {
   hasSpokenScriptPolicy: false,
   spokenScriptPolicy: '',
+  hasSceneTransition: false,
+  sceneTransitionText: '',
 };
 
 /**
@@ -288,6 +304,16 @@ export function buildSpokenScriptContext(
   } else if (options.language === 'arabic' && options.register === 'msa') {
     parts.push(loadPromptAsset('snippets/narration-signposting-msa.md'));
   }
+  if (options.language === 'arabic' && options.chemicalSymbolsByName === true) {
+    parts.push(
+      '**Chemical formulas and symbols (g5.v13):** When speaking a chemical formula or symbol in Arabic narration, say the substance name — «الأكسجين» for O₂, «الأوزون» for O₃, «ذرة أكسجين» for O. When the formula itself must be read aloud, read its letters in English («O two», «O three»). Never write «أو» in Arabic for the letter O (never «أو اثنين»، «أو ثلاثة»، or «، أو.»).',
+    );
+  }
+  if (options.language === 'arabic' && options.oneSlideCheckPauseRule === true) {
+    parts.push(
+      '**One-slide check narration (g5.v13 MATH):** On a «تحقق من فهمك» slide, follow this strict order: (1) read every check item verbatim from the slide without hinting or revealing any answer; (2) explicitly invite the learner to pause and try solving it first (e.g. «وقف الفيديو الحين وجرّب تحل بنفسك قبل ما نشوف الحل»); (3) only AFTER that pause invitation, walk through each item step by step to the final answer.',
+    );
+  }
   const scene = transition
     ? [
         `**This Scene:** ${describeSceneTransition(transition)}`,
@@ -298,6 +324,10 @@ export function buildSpokenScriptContext(
           : []),
       ].join('\n')
     : '**This Scene:** no page position is known; open naturally without greeting unless this is clearly the lesson opening.';
-  parts.push(scene);
-  return { hasSpokenScriptPolicy: true, spokenScriptPolicy: parts.join('\n\n') };
+  return {
+    hasSpokenScriptPolicy: true,
+    spokenScriptPolicy: parts.join('\n\n'),
+    hasSceneTransition: true,
+    sceneTransitionText: scene,
+  };
 }

@@ -3,8 +3,8 @@
 The learner only hears the narration, so the first spoken `text` of a scene must orient them before any explanation:
 
 1. **Opening scene:** greet once (the only greeting of the session) and introduce the lesson or its first topic by name.
-2. **New topic:** the first spoken `text` announces the move to the new topic and names it, then explains it. Never start a new topic with its definition.
-3. **Continuation of the same topic:** do not repeat the full title; open with a short continuation phrase and carry on.
+2. **New topic:** make clear the topic has changed and what it is; saying the slide title word for word is not required. Never start a new topic with its bare definition.
+3. **Continuation of the same topic:** do not repeat the full title; carry on from the next step, number, case or part of the picture, without a recap or a stock phrase.
 4. **Worked example:** introduce it as an example and say what it demonstrates.
 5. **Practice or questions:** clearly announce that it is time to practise.
 6. **Summary:** clearly announce the summary before recapping.

@@ -30,6 +30,7 @@ export type {
   SceneSkillPromptContext,
 } from './scene-generator.js';
 export { buildSceneFlowContext, buildNarrationImageNotes } from './scene-generator.js';
+export { flowInstructionsForRole } from './flow-role-instructions.js';
 export { assertGeneratedSlideScene, buildCompleteScene } from './scene-builder.js';
 export type { BuildCompleteSceneOptions } from './scene-builder.js';
 export {
@@ -38,7 +39,16 @@ export {
   withGenerationRetry,
 } from './generation-retry.js';
 export type { GenerationRetryEvent, GenerationRetryOptions } from './generation-retry.js';
-export { parseActionsFromStructuredOutput } from './action-parser.js';
+export {
+  SCIENTIFIC_ISSUE_CATEGORIES,
+  parseActionsAndReportsFromStructuredOutput,
+  parseActionsFromStructuredOutput,
+} from './action-parser.js';
+export type {
+  ParsedStructuredSceneActions,
+  ScientificIssueCategory,
+  ScientificIssueReportInput,
+} from './action-parser.js';
 export { postProcessInteractiveHtml } from './interactive-post-processor.js';
 export {
   KAFUO_DRAG_RUNTIME_MARKER,
@@ -208,8 +218,16 @@ export type {
   SlideRoleGuidanceInput,
   SlideRoleGuidanceOptions,
 } from './slide-role-guidance.js';
-export { buildSceneSourceContext, MAX_SCENE_SOURCE_CHARS } from './source-unit-context.js';
-export type { SceneSourceContext, SourceUnitText } from './source-unit-context.js';
+export {
+  buildQuestionSourceContext,
+  buildSceneSourceContext,
+  MAX_SCENE_SOURCE_CHARS,
+} from './source-unit-context.js';
+export type {
+  BookGroundedQuestions,
+  SceneSourceContext,
+  SourceUnitText,
+} from './source-unit-context.js';
 export { sacredTextVars } from './sacred-text-policy.js';
 export type { SacredQuotePromptEntry, SacredTextPromptContext } from './sacred-text-policy.js';
 export {

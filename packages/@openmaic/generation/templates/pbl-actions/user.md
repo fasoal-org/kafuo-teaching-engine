@@ -13,4 +13,8 @@
 Please generate the speech content for this PBL scene.
 
 Output as a JSON array directly (no explanation, no code fences):
-[{"type":"text","content":"Speech content"}]
+[{"type":"text","content":"Speech content"}]{{#if hasSceneTransition}}
+
+## This scene's place in the lesson
+
+{{sceneTransitionText}}{{/if}}

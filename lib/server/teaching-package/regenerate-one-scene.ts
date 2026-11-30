@@ -25,6 +25,8 @@ import {
   type GeneratedSlideContent,
   type NarrationImageNote,
   type SceneActionsFallback,
+  type ScientificIssueReportInput,
+  type SourceUnitText,
   type VisualPlan,
 } from '@openmaic/generation';
 
@@ -50,6 +52,8 @@ import {
 } from '@/lib/server/speech/register-policy';
 import { validateSceneActionStructure } from '@/lib/server/teaching-package/action-validation';
 import { buildSceneAlignmentBaseline } from '@/lib/server/teaching-package/alignment';
+import { citedContentUnitIds } from '@/lib/server/teaching-package/content-unit-coverage';
+import { namedFigures } from '@/lib/server/teaching-package/package-review-input';
 import {
   TeachingPackageError,
   type TeachingPackageErrorCode,
@@ -78,6 +82,7 @@ import {
   withGuideWrittenQuestions,
 } from '@/lib/server/teaching-package/guide-written-attempts';
 import {
+  isBookPartPlacementModel,
   isGuideAnswerModel,
   isLearnerFirstModel,
   isTeacherParityModel,
@@ -108,9 +113,27 @@ import {
   type SacredQuote,
   type SacredQuotePin,
 } from '@/lib/server/teaching-package/sacred-text';
+import {
+  CHECK_QUIZ_KEY_UNVERIFIED,
+  keyCorrection,
+  keyedQuestionCount,
+  referenceDirective,
+  verifyCheckQuizKeys,
+  type CheckQuizReference,
+} from '@/lib/server/teaching-package/check-quiz-keys';
 import type { SceneOutline } from '@/lib/types/generation';
 import type { TeachingModelLineage } from '@/lib/types/teaching-package';
 import type { AppScene, QuizQuestion, Scene } from '@/lib/types/stage';
+
+/**
+ * Reviewer `bookEvidence` item propagated during scientific correction (Variant C,
+ * validated in `docs/frds/evidence-propagation-exp-2026-11-29/`).
+ */
+export interface ReviewEvidenceItem {
+  check?: string;
+  unitId?: string | null;
+  quote: string;
+}
 
 export interface RegenerateOneSceneInput {
   /** The pre-image (a slide Scene). */
@@ -121,6 +144,25 @@ export interface RegenerateOneSceneInput {
   outlineSnapshot?: AppDocumentOutline;
   /** The reviewer's requirements for the AI — the edit directive. */
   instruction: string;
+  /**
+   * Variant C: relevant `bookEvidence` quotes from the reviewer's findings for this slide.
+   * Absent or empty → prompts stay unchanged.
+   */
+  reviewEvidence?: readonly ReviewEvidenceItem[];
+  /**
+   * Variant C: original Content Units from the Teaching Package's pinned generation
+   * attempt (`readAllContentUnitsForVersion`). Filtered strictly to this slide's cited
+   * units plus any `reviewEvidence[].unitId` present in the same attempt — never newer
+   * revisions or unrelated units. Absent or empty → prompts stay unchanged.
+   */
+  sourceUnits?: readonly SourceUnitText[];
+  /**
+   * Variant C: when true (automatic scientific correction), `summary` slides also receive
+   * their relevant original Content Units under the standard source heading, matching the
+   * experimentally validated E05/E06 behavior without relaxing `SOURCE_CONTEXT_ROLES` for
+   * initial generation.
+   */
+  allowSummarySourceContext?: boolean;
   /**
    * D-5 A (2 Nov 2026): regenerate the slide's narration (its Actions) only.
    * The canvas is kept exactly as stored — no content model call, no image
@@ -159,9 +201,18 @@ export interface RegenerateOneSceneInput {
    * attempt's narration never reads its hidden key. Absent → unchanged.
    */
   guideAnswers?: GuideAnswerContext;
+  /**
+   * g5.v12 only (QZ-2, decision Q-AK): a check quiz the question bank imports is
+   * regenerated from these references and every key is checked by code, as in the run;
+   * an empty list refuses the regeneration (nothing is written: no key could be
+   * verified). Absent → unchanged (every other scene and every other model).
+   */
+  checkQuizReferences?: readonly CheckQuizReference[];
   aiCallFor: (stage: string) => AICallFn;
   /** Re-raise a route failure the generators swallowed (routed runs). */
   assertRouteAvailable?: () => void;
+  /** Natural narration W1: persist sanitized validator codes on the scene-actions ledger row. */
+  onNarrationIssues?: (codes: readonly string[]) => void | Promise<void>;
   registerPolicy: SpeechRegisterPolicy | null;
   governed?: GovernedRegenerationContext;
   /** Refuse model-free fallback Actions (every package regeneration does). */
@@ -173,7 +224,7 @@ export interface RegenerateOneSceneInput {
 }
 
 export type RegenerateOneSceneResult =
-  | { ok: true; scene: AppScene }
+  | { ok: true; scene: AppScene; scientificIssueReports?: ScientificIssueReportInput[] }
   | { ok: false; code: TeachingPackageErrorCode; message: string; details?: unknown };
 
 function failure(
@@ -435,6 +486,78 @@ function posesTryOnSolution(
   return (actions ?? []).some((action) => action.type === 'speech' && asksForTry(action.text));
 }
 
+/**
+ * Format reviewer `bookEvidence` quotes for regeneration context (Variant C).
+ * Empty quotes are skipped; identical entries are deduplicated; missing evidence
+ * returns `''` without inventing content.
+ */
+export function formatReviewEvidenceBlock(
+  evidence: readonly ReviewEvidenceItem[] | undefined,
+): string {
+  if (!evidence?.length) return '';
+  const seen = new Set<string>();
+  const lines: string[] = [];
+  for (const item of evidence) {
+    const quote = item.quote?.trim() ?? '';
+    if (!quote) continue;
+    const check = item.check?.trim() ?? '';
+    const unitId = item.unitId?.trim() ?? '';
+    const key = `${check}|${unitId}|${quote}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const meta = [check, unitId ? `الوحدة ${unitId}` : ''].filter(Boolean).join('، ');
+    lines.push(meta ? `- (${meta}) «${quote}»` : `- «${quote}»`);
+  }
+  if (lines.length === 0) return '';
+  return `الدليل المصدري المعتمد من الكتاب (التزم به حرفيًا ولا تخترع قيمًا أو صيغًا غير موجودة فيه):\n${lines.join('\n')}\n\nUse the source and reviewer evidence for the affected scientific claim. Treat the old planner's note, visual interpretation and prior slide as context for the teaching purpose and the edit, not as evidence against the source. Preserve unaffected parts, their own givens and conditions, and valid equivalent formulations. Keep the Flow, Skills and learner answer boundaries.`;
+}
+
+/**
+ * Filter caller-supplied original-attempt Content Units strictly to those relevant to
+ * this slide: its cited `sourceContentUnitIds` plus any `reviewEvidence[].unitId` that
+ * exists in the same pinned attempt. Never includes unrelated units or invents missing ones.
+ */
+export function resolveRegenerationSourceUnits(
+  outline: SceneOutline,
+  sourceUnits: readonly SourceUnitText[] | undefined,
+  reviewEvidence: readonly ReviewEvidenceItem[] | undefined,
+): { relevantUnits: SourceUnitText[]; outlineForSource: SceneOutline } {
+  if (!sourceUnits?.length) {
+    return { relevantUnits: [], outlineForSource: outline };
+  }
+  const byId = new Map<string, SourceUnitText>();
+  for (const unit of sourceUnits) {
+    const id = String(unit.id ?? '').trim();
+    if (id && unit.text?.trim()) byId.set(id, unit);
+  }
+  const wantedIds: string[] = [];
+  const seen = new Set<string>();
+  const addId = (raw: string | null | undefined) => {
+    const id = String(raw ?? '').trim();
+    if (!id || seen.has(id) || !byId.has(id)) return;
+    seen.add(id);
+    wantedIds.push(id);
+  };
+  for (const id of outline.sourceContentUnitIds ?? []) addId(id);
+  for (const item of reviewEvidence ?? []) addId(item.unitId);
+  if (wantedIds.length === 0) {
+    return { relevantUnits: [], outlineForSource: outline };
+  }
+  const relevantUnits = wantedIds.map((id) => byId.get(id)!);
+  const outlineForSource: SceneOutline = {
+    ...outline,
+    sourceContentUnitIds: wantedIds,
+  };
+  return { relevantUnits, outlineForSource };
+}
+
+/** Legacy scenes can read their linked plan's citations without changing saved scene identity. */
+function sourceOutlineOf(input: RegenerateOneSceneInput, outline: SceneOutline): SceneOutline {
+  return outline.sourceContentUnitIds !== undefined
+    ? outline
+    : { ...outline, sourceContentUnitIds: citedContentUnitIds(input.scene, input.outlineSnapshot) };
+}
+
 export async function regenerateOneScene(
   input: RegenerateOneSceneInput,
 ): Promise<RegenerateOneSceneResult> {
@@ -485,6 +608,27 @@ export async function regenerateOneScene(
     outline.slideType === undefined &&
     outline.contentRole === undefined &&
     outline.contentKind === undefined;
+  const evidenceBlock = formatReviewEvidenceBlock(input.reviewEvidence);
+  const sourceVisuals = input.outlineSnapshot?.sourceVisuals;
+  let suggestedImageIds = outline.suggestedImageIds;
+  if (evidenceBlock && !replanned) {
+    const shownSources = new Set(
+      pre.content.canvas.elements.flatMap((element) =>
+        element.type === 'image' ? [element.src] : [],
+      ),
+    );
+    const reviewedFigures = new Set(
+      (input.reviewEvidence ?? []).flatMap(({ quote }) => namedFigures(quote)),
+    );
+    // Older selections may point at a deleted or misattributed asset. A correction
+    // can reuse what is visible or a figure explicitly identified by the reviewer.
+    suggestedImageIds = sourceVisuals
+      ?.filter(
+        ({ id, servingPath }) =>
+          shownSources.has(servingPath) || reviewedFigures.has(id.replace(/^src-/, 'src_')),
+      )
+      .map(({ id }) => id);
+  }
 
   // 2. Book images (§7.4). A re-planned slide starts from an empty canvas: only the
   //    visuals its new plan selects are offered, never the old slide's images.
@@ -492,8 +636,8 @@ export async function regenerateOneScene(
     canvas: replanned
       ? { elements: [], background: pre.content.canvas.background }
       : pre.content.canvas,
-    sourceVisuals: input.outlineSnapshot?.sourceVisuals,
-    suggestedImageIds: outline.suggestedImageIds,
+    sourceVisuals,
+    suggestedImageIds,
     // The app outline type predates the planner field; the stored plan carries it.
     visualPlan: (outline as { visualPlan?: VisualPlan }).visualPlan,
   });
@@ -510,8 +654,27 @@ export async function regenerateOneScene(
   // g5.v11 (review finding 2): the regenerated slide is checked like the run's.
   const guard = guided?.guard ?? null;
   let settledOutline = outline;
-  const generateSlide = (fromOutline: SceneOutline, correctiveNote?: string) =>
-    generateContent(fromOutline, input.aiCallFor(sceneContentStage('slide')), {
+  const sourceOutline = sourceOutlineOf(input, outline);
+  const { relevantUnits, outlineForSource } = resolveRegenerationSourceUnits(
+    sourceOutline,
+    input.sourceUnits,
+    input.reviewEvidence,
+  );
+  const effectiveEditDirective = [input.instruction, evidenceBlock].filter(Boolean).join('\n\n');
+
+  const generateSlide = (fromOutline: SceneOutline, correctiveNote?: string) => {
+    const contentOutline: SceneOutline = {
+      ...fromOutline,
+      ...(relevantUnits.length > 0
+        ? { sourceContentUnitIds: outlineForSource.sourceContentUnitIds }
+        : {}),
+      // A finding can invalidate a stored interpretation without changing the asset identity.
+      ...(evidenceBlock ? { imagePlans: undefined } : {}),
+    };
+    const correction = [replanned ? evidenceBlock : '', correctiveNote]
+      .filter(Boolean)
+      .join('\n\n');
+    return generateContent(contentOutline, input.aiCallFor(sceneContentStage('slide')), {
       agents,
       languageDirective,
       ...(stage.textDirection ? { textDirection: stage.textDirection } : {}),
@@ -520,17 +683,25 @@ export async function regenerateOneScene(
       ...(hasImageMapping ? { imageMapping } : {}),
       // A re-planned slide is generated fresh from its plan, as an inserted slide
       // is; every other regeneration edits the current slide.
-      ...(replanned ? {} : { editDirective: input.instruction, baselineContent: baseline }),
-      ...(input.governed ? { resolvedSkills: input.governed.resolvedSkills } : {}),
+      ...(replanned ? {} : { editDirective: effectiveEditDirective, baselineContent: baseline }),
+      sourceUnits: relevantUnits,
+      allowSummarySourceContext: input.allowSummarySourceContext,
+      scientificCorrection: Boolean(evidenceBlock),
+      ...(input.governed
+        ? { resolvedSkills: input.governed.resolvedSkills, flowContext: input.governed.flowContext }
+        : {}),
       ...(isTeacherParityModel(input.teachingModel) ? { visibleWorkingSteps: true } : {}),
       // g5.v10 (learner-first plan W4): the same canvas rules as the run.
       ...(isLearnerFirstModel(input.teachingModel) ? { learnerFirst: true } : {}),
+      // g5.v12 (W2.5): the opener carries no objectives and no big idea, as in the run.
+      ...(isBookPartPlacementModel(input.teachingModel) ? { bookPartOpener: true } : {}),
       ...sacredPromptOf(input),
-      ...(correctiveNote ? { correctiveNote } : {}),
+      ...(correction ? { correctiveNote: correction } : {}),
       onFailure: (event) => {
         contentFailure = event;
       },
     });
+  };
   try {
     content = await generateSlide(outline);
     if (guard && content && 'elements' in content) {
@@ -597,7 +768,14 @@ export async function regenerateOneScene(
   // 4. Actions under the register policy; fallback defaults refused.
   // Each lifted book image reaches narration with its own planned note.
   const imageNotes = hasImageMapping
-    ? buildNarrationImageNotes(outline, assignedImages, imageMapping)
+    ? buildNarrationImageNotes(
+        {
+          suggestedImageIds: assignedImages.map(({ id }) => id),
+          ...(evidenceBlock ? {} : { imagePlans: outline.imagePlans }),
+        },
+        assignedImages,
+        imageMapping,
+      )
     : undefined;
   // A moved lesson part (owner, 14 Nov 2026): the narration follows the move too,
   // so the narration model gets the same directive as the content model.
@@ -606,7 +784,9 @@ export async function regenerateOneScene(
   // slide 21), and the narration is checked against the new canvas.
   const learnerFirst = isLearnerFirstModel(input.teachingModel);
   const narrationDirective =
-    input.sourceContentUnitIds || (learnerFirst && !replanned) ? input.instruction : undefined;
+    evidenceBlock || input.sourceContentUnitIds || (learnerFirst && !replanned)
+      ? input.instruction
+      : undefined;
   const generatedActions = await slideActions(input, settledOutline, content, {
     imageNotes,
     ...(narrationDirective ? { directive: narrationDirective } : {}),
@@ -687,7 +867,7 @@ export async function regenerateOneScene(
   }
 
   // 6. Validation (repeated inside the store write).
-  return validatedSlideCandidate(input, candidate);
+  return validatedSlideCandidate(input, candidate, generatedActions.scientificIssueReports);
 }
 
 /**
@@ -723,6 +903,7 @@ function logicNotationNormalized(input: RegenerateOneSceneInput, candidate: AppS
 function validatedSlideCandidate(
   input: RegenerateOneSceneInput,
   candidate: AppScene,
+  scientificIssueReports?: ScientificIssueReportInput[],
 ): RegenerateOneSceneResult {
   const pre = input.scene;
   const sacredRefusal = sacredTextRefusal(input, candidate);
@@ -752,12 +933,22 @@ function validatedSlideCandidate(
         .join('; ')}`,
     );
   }
-  return { ok: true, scene: storable };
+  return {
+    ok: true,
+    scene: storable,
+    ...(scientificIssueReports && scientificIssueReports.length > 0
+      ? { scientificIssueReports }
+      : {}),
+  };
 }
 
 type RegenerationFailure = Extract<RegenerateOneSceneResult, { ok: false }>;
 type SlideActionsResult =
-  | { ok: true; actions: ReturnType<typeof filterKnownActions> }
+  | {
+      ok: true;
+      actions: ReturnType<typeof filterKnownActions>;
+      scientificIssueReports?: ScientificIssueReportInput[];
+    }
   | RegenerationFailure;
 
 /**
@@ -791,16 +982,30 @@ async function slideActions(
     ? 'GOVERNED_ACTION_GENERATION_FAILED'
     : 'SCENE_ACTION_GENERATION_FAILED';
   const { imageNotes, directive, guard } = options;
+  const evidenceBlock = formatReviewEvidenceBlock(input.reviewEvidence);
+  const sourceOutline = sourceOutlineOf(input, outline);
+  const { relevantUnits, outlineForSource } = resolveRegenerationSourceUnits(
+    sourceOutline,
+    input.sourceUnits,
+    input.reviewEvidence,
+  );
+  const actionsOutline = evidenceBlock
+    ? { ...outlineForSource, visualPlan: undefined }
+    : outlineForSource;
+
+  let latestReports: ScientificIssueReportInput[] = [];
   const narrationOf = (narrationDirective: string | undefined) => {
     const sceneCtx = actionContext(input.scenes as Scene[], pre as Scene);
     const spokenScript = resolveSpokenScriptOptions(input.stage.language, input.registerPolicy);
     return generateRegisterCompliantActions(
       async (registerCorrection) => {
+        latestReports = [];
         const correctiveContext =
-          [narrationDirective, registerCorrection].filter(Boolean).join('\n\n') || undefined;
+          [narrationDirective, evidenceBlock, registerCorrection].filter(Boolean).join('\n\n') ||
+          undefined;
         let fellBack: SceneActionsFallback | undefined;
         const generated = await generateActions(
-          outline,
+          actionsOutline,
           content,
           input.aiCallFor('scene-actions'),
           {
@@ -812,13 +1017,22 @@ async function slideActions(
               : {}),
             ...(spokenScript ? { spokenScript } : {}),
             ...(correctiveContext ? { correctiveContext } : {}),
+            sourceUnits: relevantUnits,
+            allowSummarySourceContext: input.allowSummarySourceContext,
+            useCanvasKeyPoints: true,
             ...(input.governed ? { flowContext: input.governed.flowContext } : {}),
             ...(input.governed ? { resolvedSkills: input.governed.resolvedSkills } : {}),
             ...(imageNotes ? { imageNotes } : {}),
             ...(options.learnerFirst ? { learnerFirst: true } : {}),
+            ...(isBookPartPlacementModel(input.teachingModel) ? { bookPartOpener: true } : {}),
             ...sacredPromptOf(input),
+            scientificIssueReporting: true,
+            onScientificIssueReports: (reports) => {
+              latestReports = reports;
+            },
             onFallback: (info) => {
               fellBack = info;
+              latestReports = [];
             },
           },
         );
@@ -837,6 +1051,7 @@ async function slideActions(
       { outline, ctx: sceneCtx },
       undefined,
       learnerFirstNarrationCheck(options.learnerFirst, content, undefined, outline.contentRole),
+      input.onNarrationIssues,
     );
   };
   let actions;
@@ -844,11 +1059,13 @@ async function slideActions(
     actions = await narrationOf(directive);
     const leaks = guard ? guard.checkNarration(outline, actions) : [];
     if (guard && leaks.length > 0) {
+      await input.onNarrationIssues?.(['GUIDE_ANSWER_LEAK']);
       actions = await narrationOf(
         [directive, guard.correction(outline, leaks)].filter(Boolean).join('\n\n'),
       );
       const left = guard.checkNarration(outline, actions);
       if (left.length > 0) {
+        await input.onNarrationIssues?.(['GUIDE_ANSWER_LEAK']);
         guard.settleNarration(outline, left);
         // Re-review finding 5c: the slide stays as it was before this regeneration.
         throw new TeachingPackageError(
@@ -865,7 +1082,11 @@ async function slideActions(
     throw error;
   }
   assertRoute();
-  return { ok: true, actions };
+  return {
+    ok: true,
+    actions,
+    ...(latestReports.length > 0 ? { scientificIssueReports: latestReports } : {}),
+  };
 }
 
 /**
@@ -897,20 +1118,17 @@ async function regenerateSlideNarration(
   const shown = (input.outlineSnapshot?.sourceVisuals ?? []).filter((entry) =>
     shownSources.has(entry.servingPath),
   );
-  const shownIds = new Set(shown.map((entry) => entry.id));
   const seeded = seededOutline(pre, input.outlineSnapshot, input.scenes);
   // The outline keeps only the images still shown: a deleted one has no note.
   const outline: SceneOutline = {
     ...seeded,
-    ...(seeded.suggestedImageIds
-      ? { suggestedImageIds: seeded.suggestedImageIds.filter((id) => shownIds.has(id)) }
-      : {}),
+    suggestedImageIds: shown.map(({ id }) => id),
   };
   const notes =
     shown.length > 0
       ? buildNarrationImageNotes(
-          outline,
-          shown.map((entry) => ({ id: entry.id })),
+          input.reviewEvidence?.length ? { ...outline, imagePlans: undefined } : outline,
+          shown,
           Object.fromEntries(shown.map((entry) => [entry.id, entry.servingPath])),
         )
       : {};
@@ -939,7 +1157,7 @@ async function regenerateSlideNarration(
     updatedAt: now(),
     ...(remaining.length > 0 ? { generationIssues: remaining } : {}),
   } as AppScene;
-  return validatedSlideCandidate(input, candidate);
+  return validatedSlideCandidate(input, candidate, generated.scientificIssueReports);
 }
 
 /**
@@ -967,7 +1185,28 @@ async function regenerateQuizScene(
   };
   // g5.v11: an attempt's hidden key rebuilt for its current plan (re-review finding 2).
   const guided = guideGuardOf(input, seeded);
-  const outline = guided?.outline ?? seeded;
+  // g5.v12 (QZ-2, Q-AK): a banked check quiz is keyed from its references, checked by
+  // code; with none, nothing is generated and nothing is written (fail closed).
+  const keyReferences = input.checkQuizReferences;
+  if (keyReferences && keyReferences.length === 0) {
+    return failure(
+      input.governed ? 'GOVERNED_SCENE_GENERATION_FAILED' : 'SCENE_CONTENT_GENERATION_FAILED',
+      'the check quiz has no approved answer for the book items it tests, so no answer key can be verified; nothing was written',
+      { failure: CHECK_QUIZ_KEY_UNVERIFIED },
+    );
+  }
+  const guidedOutline = guided?.outline ?? seeded;
+  const outline: SceneOutline = keyReferences
+    ? {
+        ...guidedOutline,
+        quizConfig: {
+          ...(guidedOutline.quizConfig ?? { difficulty: 'medium' }),
+          // Fact coverage F-W4: never fewer questions than references.
+          questionCount: keyedQuestionCount(guidedOutline.quizConfig?.questionCount, keyReferences),
+          questionTypes: ['single'],
+        } as NonNullable<SceneOutline['quizConfig']>,
+      }
+    : guidedOutline;
 
   const stage = input.stage;
   const agents = stage.generatedAgentConfigs;
@@ -977,7 +1216,9 @@ async function regenerateQuizScene(
   const ownQuestions = pre.content.questions.filter(
     (question) => !isGuideWrittenQuestionId(question.id),
   );
-  const editDirective = `${input.instruction}\n\nThe quiz's current questions, to be rewritten according to the requirements above for the same learning objective:\n${JSON.stringify(ownQuestions)}`;
+  const editDirective = `${input.instruction}\n\nThe quiz's current questions, to be rewritten according to the requirements above for the same learning objective:\n${JSON.stringify(ownQuestions)}${
+    keyReferences ? `\n\n${referenceDirective(keyReferences)}` : ''
+  }`;
   let contentFailure: { code: string; detail?: string } | undefined;
   let content: Awaited<ReturnType<typeof generateSceneContent>>;
   // g5.v11 (review finding 2): an attempt's regenerated key is checked like the run's.
@@ -1011,6 +1252,30 @@ async function regenerateQuizScene(
       );
       content = checked.content;
       settledOutline = checked.outline;
+    }
+    // g5.v12 (QZ-2): every key checked; one regeneration naming the approved answers;
+    // what is still unverified is dropped, and a quiz left with none is not written.
+    if (keyReferences && content && 'questions' in content) {
+      let checked = verifyCheckQuizKeys(content.questions, keyReferences);
+      if (checked.failed.length > 0) {
+        const again = await generateQuiz(outline, keyCorrection(checked.failed, keyReferences));
+        assertRoute();
+        if (again && 'questions' in again) {
+          const second = verifyCheckQuizKeys(again.questions, keyReferences);
+          if (second.verified.length >= checked.verified.length) {
+            checked = second;
+            content = again;
+          }
+        }
+      }
+      if (checked.verified.length === 0) {
+        return failure(
+          input.governed ? 'GOVERNED_SCENE_GENERATION_FAILED' : 'SCENE_CONTENT_GENERATION_FAILED',
+          'no regenerated question kept an answer key that matches its approved answer; nothing was written',
+          { failure: CHECK_QUIZ_KEY_UNVERIFIED },
+        );
+      }
+      content = { ...content, questions: checked.verified };
     }
     // Owner (17 Nov 2026): the written questions after the model's (none of its own kept).
     if (guided && content && 'questions' in content) {
@@ -1082,14 +1347,21 @@ async function regenerateQuizScene(
         input.registerPolicy,
         { title: pre.title, outlineId: outline.id },
         { outline: narrationOutline, ctx: sceneCtx },
+        undefined,
+        undefined,
+        input.onNarrationIssues,
       );
     actions = await narrate();
     // g5.v11: an attempt's narration never states a checked answer (D-19: one more
     // narration with a correction naming no value, then the model-free one).
     const leaks = guard ? guard.checkNarration(settledOutline, actions) : [];
     if (guard && leaks.length > 0) {
+      await input.onNarrationIssues?.(['GUIDE_ANSWER_LEAK']);
       actions = await narrate(guard.correction(settledOutline, leaks));
       const left = guard.checkNarration(settledOutline, actions);
+      if (left.length > 0) {
+        await input.onNarrationIssues?.(['GUIDE_ANSWER_LEAK']);
+      }
       if (left.length > 0 && guard.settleNarration(settledOutline, left) === 'model_free') {
         actions = bankQuizActions(input.stage.language, input.stage.subjectCode);
       }

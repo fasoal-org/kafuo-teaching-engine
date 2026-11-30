@@ -21,7 +21,11 @@ Planner's note: {{description}}
 
 {{sourceContextText}}
 
-Explain the slide from this source: the definitions, reasoning and worked-example steps the slide covers must be spoken accurately and in full, in natural speech. Do not read the source out word for word, never mention "source sections", and do not go beyond this slide's key points.
+Teach this slide's part of the source: the definitions, reasoning and worked-example steps the slide covers, accurately and in full, in natural speech. Do not read the source out word for word, never mention "source sections", and leave the parts of the source that belong to other slides.
+{{/if}}{{#if hasNarrationPoints}}
+
+### Must say (printed textbook facts for narration — grounded in the approved source above, not shown on the slide)
+{{narrationPointsText}}
 {{/if}}
 {{courseContext}}
 {{agents}}
@@ -34,4 +38,8 @@ Output as a JSON array directly (no explanation, no code fences; typically 5-10 
 
 ## Protected quotes (copy exactly, never explain) / النصوص المحمية (تُنقل حرفيًا ولا تُشرح)
 
-{{sacredQuotesText}}{{/if}}
+{{sacredQuotesText}}{{/if}}{{#if hasSceneTransition}}
+
+## This scene's place in the lesson
+
+{{sceneTransitionText}}{{/if}}

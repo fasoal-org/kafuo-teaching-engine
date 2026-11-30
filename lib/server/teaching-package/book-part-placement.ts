@@ -24,10 +24,36 @@
  * The objectives stay as the labels of the blocks, so each objective's graded checks
  * still come after its last part (owner decision A, 25 Nov 2026). Nothing here logs
  * lesson text.
+ *
+ * Critical items before regeneration (27 Nov 2026, planner review W1.3–W1.5 and
+ * book-section plan W3), all g5.v12 only:
+ *
+ * 4. Every unit with a `partIndex` is part content, a kind-less one too (D-4, W1.5):
+ *    {@link isPartUnit}. Before, an allowlist dropped the units the template could not
+ *    name, so their text was left unordered and could be taught out of place or dropped.
+ * 5. A slide citing checks is placed by its LAST check, a try-it too (W1.3): a try-it
+ *    merged from two parts is never asked before the second part is taught.
+ * 6. {@link findBookOrderDiagnostics}: the order gate (W1.4 / W3). A teaching slide that
+ *    sits outside the block owning its part, or after a slide the book prints later, is
+ *    `admin_correctable`; a check asked before the units the book prints before it in its
+ *    own part is reported as such. It runs in the one outline diagnosis, so the placement
+ *    runs first and what it cannot fix fails closed.
  */
+import type { OutlineDiagnostic } from '@openmaic/generation';
+import {
+  exercisesAfterSummaryInBook,
+  findBookCoverageGaps,
+  isBookPartPlacementModel,
+  isExercisesTransitionSlide,
+  teaches,
+  type CoverageBookStructure,
+} from '@/lib/server/teaching-package/book-coverage';
 import type { SceneOutline } from '@/lib/types/generation';
 import type {
+  GenerationCheckpointLogEntry,
+  GenerationInputSnapshot,
   KafuoBookStructure,
+  KafuoBookStructureUnit,
   LearningObjectiveRef,
   TeachingFlowEntry,
 } from '@/lib/types/teaching-package';
@@ -37,17 +63,24 @@ export const OBJECTIVE_EXPLANATION_STAGE = 'outcome_visual_explanations';
 /** The per-objective check quiz position, right after the objective's explanation block. */
 export const OBJECTIVE_CHECK_STAGE = 'outcome_check_understanding';
 
-/**
- * The book elements a part teaches. Recall, exercises, objective sources, ignored units
- * and untyped units (no template element; the runner may retype a practice unit as an
- * exercise) are placed by their own rules, never by part.
- */
-const TEACHING_ELEMENTS: ReadonlySet<string> = new Set([
-  'key_concept',
-  'worked_example',
-  'try_it',
-  'supporting',
+/** The elements the engine places by their own rule, never by part. */
+const PLACED_BY_RULE: ReadonlySet<string> = new Set([
+  'prior_knowledge',
+  'exercise',
+  'objective_source',
+  'ignore',
 ]);
+
+/**
+ * Whether a unit is part content: it lies in a lesson part and the engine does not place
+ * it by its own rule. Recall, exercises, objective sources and ignored units are not. A
+ * kind-less unit is (D-4, W1.5): the text the book prints after a check continues the
+ * part's explanation, and dropping it left it unordered. An untyped practice unit is
+ * typed as an exercise before the map is built (the typed book), so it stays out.
+ */
+export function isPartUnit(unit: Pick<KafuoBookStructureUnit, 'partIndex' | 'element'>): boolean {
+  return unit.partIndex !== undefined && !PLACED_BY_RULE.has(String(unit.element));
+}
 
 const STRUCTURAL_SLIDE_TYPES: ReadonlySet<string> = new Set(['cover', 'contents', 'transition']);
 
@@ -55,6 +88,7 @@ const STRUCTURAL_SLIDE_TYPES: ReadonlySet<string> = new Set(['cover', 'contents'
 const MAX_QUIZ_KEY_POINTS = 8;
 
 interface PlacedUnit {
+  id: string;
   /** Book order: the unit's index in `bookStructure.units`. */
   position: number;
   partIndex: number;
@@ -82,28 +116,67 @@ export interface BookPartMap {
   statements: ReadonlyMap<number, string>;
   /** The book's exercise units (the exercises block, placed by rule). */
   exerciseUnitIds: ReadonlySet<string>;
+  /** D1 (28 Nov 2026): whether the book prints all usable exercises after its summary unit. */
+  exercisesAfterSummary?: boolean;
+  /** D1 (28 Nov 2026): book units in book order, to check cited exercises vs. summary. */
+  bookUnits?: readonly KafuoBookStructureUnit[];
 }
 
 /**
  * The parts of the lesson and the block each belongs to, or `null` when the request
  * cannot carry them: no book map, an objective without its unit list, a flow whose
  * objective blocks do not match the objectives one for one, or a part split between two
- * objectives (the backend never sends one).
+ * objectives (the backend never sends one). Every part unit is in it (D-4, W1.5), a
+ * kind-less one too, when an objective owns it.
  */
 export function buildBookPartMap(
   book: KafuoBookStructure | undefined,
   objectives: readonly LearningObjectiveRef[],
   flow: readonly TeachingFlowEntry[],
 ): BookPartMap | null {
-  if (!book || objectives.length === 0) return null;
+  return bookParts(book, objectives, flow).map;
+}
+
+/**
+ * g5.v12 (wave 1 review, M4): why a book map's parts cannot be laid on the lesson's
+ * objective blocks — an objective without its unit list, blocks that do not match the
+ * objectives one for one, a part split between two objectives — or `null` when they can,
+ * and when there is nothing to lay (no book map, or a book with no part content). The
+ * run fails closed on a refusal, before any model call: without the map no gate of the
+ * book's order could run.
+ */
+export function bookPartMapRefusal(
+  book: KafuoBookStructure | undefined,
+  objectives: readonly LearningObjectiveRef[],
+  flow: readonly TeachingFlowEntry[],
+): string | null {
+  return bookParts(book, objectives, flow).refused;
+}
+
+function bookParts(
+  book: KafuoBookStructure | undefined,
+  objectives: readonly LearningObjectiveRef[],
+  flow: readonly TeachingFlowEntry[],
+): { map: BookPartMap | null; refused: string | null } {
+  const refuse = (refused: string) => ({ map: null, refused });
+  // Nothing to lay (no book map, or a book with no part content) is never a refusal
+  // (wave 1 re-review, N3: this is decided before the objectives are read).
+  if (!book || !book.units.some((unit) => isPartUnit(unit))) return { map: null, refused: null };
+  if (objectives.length === 0) return refuse('the request carries no learning objectives');
   const blocks = flow.flatMap((entry, index) =>
     entry.stage === OBJECTIVE_EXPLANATION_STAGE ? [index] : [],
   );
-  if (blocks.length !== objectives.length) return null;
+  if (blocks.length !== objectives.length) {
+    return refuse(
+      `the flow has ${blocks.length} objective block(s) for ${objectives.length} objective(s)`,
+    );
+  }
 
   const ownerOf = new Map<string, number>();
   for (const [index, objective] of objectives.entries()) {
-    if (!objective.contentUnitIds) return null;
+    if (!objective.contentUnitIds) {
+      return refuse(`objective ${objective.objectiveRef} carries no contentUnitIds`);
+    }
     for (const id of objective.contentUnitIds) {
       if (!ownerOf.has(String(id))) ownerOf.set(String(id), index);
     }
@@ -114,37 +187,212 @@ export function buildBookPartMap(
   const exerciseUnitIds = new Set<string>();
   for (const [position, unit] of book.units.entries()) {
     const id = String(unit.contentUnitId);
+    const partIndex = unit.partIndex;
     if (unit.element === 'exercise') exerciseUnitIds.add(id);
-    if (unit.partIndex === undefined || !TEACHING_ELEMENTS.has(String(unit.element))) continue;
+    if (partIndex === undefined || !isPartUnit(unit)) continue;
     const owner = ownerOf.get(id);
     if (owner === undefined) continue;
     const flowIndex = blocks[owner]!;
-    units.set(id, { position, partIndex: unit.partIndex, flowIndex, element: unit.element });
-    let part = parts.find((entry) => entry.partIndex === unit.partIndex);
+    units.set(id, { id, position, partIndex, flowIndex, element: unit.element });
+    let part = parts.find((entry) => entry.partIndex === partIndex);
     if (!part) {
       part = {
-        partIndex: unit.partIndex,
+        partIndex,
         flowIndex,
         objectiveRef: objectives[owner]!.objectiveRef,
         unitIds: [],
       };
       parts.push(part);
     }
-    if (part.flowIndex !== flowIndex) return null;
+    if (part.flowIndex !== flowIndex) {
+      return refuse(`part ${partIndex} is split between two objectives`);
+    }
     part.unitIds.push(id);
   }
-  if (parts.length === 0) return null;
+  if (parts.length === 0) return { map: null, refused: null };
   const statements = new Map(
     blocks.map((flowIndex, index) => [flowIndex, objectives[index]!.snapshot.statement] as const),
   );
-  return { units, parts, blocks, statements, exerciseUnitIds };
+  const exercisesAfterSummary = exercisesAfterSummaryInBook(book);
+  return {
+    map: {
+      units,
+      parts,
+      blocks,
+      statements,
+      exerciseUnitIds,
+      exercisesAfterSummary,
+      bookUnits: book.units,
+    },
+    refused: null,
+  };
+}
+
+/**
+ * The parts map of a g5.v12 request, or `null` on every other Teaching Model (and on
+ * the cases {@link buildBookPartMap} refuses). The one place the identity check is made
+ * for a diagnosis, an edit or a resume.
+ */
+export function bookPartMapFor(
+  teachingModel: { key?: string | null; version?: string | null } | null | undefined,
+  book: KafuoBookStructure | undefined,
+  objectives: readonly LearningObjectiveRef[] | undefined,
+  flow: readonly TeachingFlowEntry[],
+): BookPartMap | null {
+  return isBookPartPlacementModel(teachingModel)
+    ? buildBookPartMap(book, objectives ?? [], flow)
+    : null;
+}
+
+/**
+ * Every unit the parts list names, in book order (D-4): the units the plan must teach on
+ * a slide of their own part, a kind-less one too.
+ */
+export function listedPartUnitIds(map: BookPartMap): string[] {
+  return map.parts.flatMap((part) => part.unitIds);
+}
+
+/**
+ * The listed part units no teaching slide of its own cites, in book order (EN-8: such a
+ * unit is never skipped silently). Read with the coverage gate's own rule, so a unit the
+ * gate counts as untaught — also an idea cited only on a check's try-it or solution
+ * slide on g5.v12 — is one of them. The plan can reach a Scene with such a unit only
+ * when a person accepted the finding; it is then named here for the record.
+ */
+export function untaughtListedPartUnits(
+  outlines: readonly SceneOutline[],
+  map: BookPartMap,
+  book: CoverageBookStructure,
+): string[] {
+  const untaught = new Set(
+    findBookCoverageGaps(outlines, book)
+      .filter((gap) => gap.kind === 'missing_teaching')
+      .map((gap) => gap.unit.contentUnitId),
+  );
+  return listedPartUnitIds(map).filter((id) => untaught.has(id));
+}
+
+/**
+ * The v12 rules the planner is held to (27 Nov 2026). Each one is a gate the engine
+ * checks on the plan, or fixes itself, before any slide is generated.
+ */
+const BOOK_PART_RULES: readonly string[] = [
+  'g5.v12 RULES (the engine checks each one before any slide is generated):',
+  '- EVERY LISTED UNIT IS TAUGHT: each unit listed above gets its own teaching slide, in',
+  '  its part and in book order. A unit the template names no kind for continues the',
+  '  explanation before it: teach it too, on its own slide, where the book prints it.',
+  // Fact coverage (28 Nov 2026, F-W1): the backend's v12 core text says this in the same
+  // words (`g5_v12.py`, MI-5).
+  '- A listed unit with several paragraphs, or with headed sub-sections, gets one teaching',
+  "  slide per paragraph group, in book order. Each slide's keyPoints name that group's",
+  '  printed facts: numbers with their units, names, methods, lists and definitions.',
+  '- ONE IDEA PER SLIDE: a teaching slide teaches ONE listed unit. Never two key concepts',
+  '  on one slide, and never a key-concept box together with an example. A side note (a',
+  '  supporting unit) stays on the slide of the element it explains.',
+  '- ONE CHECK PER SLIDE: a try-it slide (contentRole check_understanding) sets the items',
+  '  of ONE check unit, and its solution slide (contentRole worked_example) solves that',
+  '  one check. Never merge two checks on one slide, and never checks of two parts.',
+  '- NO CHECK BEFORE ITS PART: a check is asked only after every slide that teaches a',
+  '  unit the book prints before that check in its part.',
+  '- NO TITLE-ONLY SLIDE: plan no transition slide that holds only a title and one line.',
+  '  The first teaching slide of each part names the part in its title.',
+];
+
+const BOOK_PART_RULES_V13: readonly string[] = [
+  'g5.v13 RULES (the engine checks each one before any slide is generated):',
+  '- EVERY LISTED UNIT IS TAUGHT: teach every unit listed above inside its part and in book',
+  '  order. A unit the template names no kind for continues the explanation before it.',
+  '- ONE SLIDE PER CONCEPT (NOT PER PARAGRAPH): paragraph counts above show content size,',
+  '  not a slide count. Plan one teaching slide per coherent concept: one idea, or several',
+  '  related paragraphs of the same book part and the same objective that teach one idea',
+  '  together. Never merge across book parts or objectives. Keep book order.',
+  '- VISIBLE VS SPOKEN: put definitions, equations, numbers with units, names and dates a',
+  '  quiz asks about, and solution steps in keyPoints; supporting printed facts may go in',
+  '  narrationPoints. Never put a quiz-cited fact in narrationPoints only.',
+  '- CHECKS WITH ATTEMPT QUIZZES: where an attempt quiz asks a check, do NOT plan a',
+  '  separate check_understanding slide; plan the solution slide (contentRole worked_example)',
+  '  which states the question and then solves it. Keep a separate check_understanding slide',
+  '  only when the check needs a figure that the attempt quiz cannot show. Two small checks',
+  '  of the same book part may share one attempt quiz (with one solution slide each); never',
+  '  merge checks across parts.',
+  '- NO CHECK BEFORE ITS PART: a check is asked only after every slide that teaches a',
+  '  unit the book prints before that check in its part.',
+  '- NO TITLE-ONLY SLIDE: plan no transition slide that holds only a title and one line.',
+  '  The first teaching slide of each part names the part in its title.',
+];
+
+const BOOK_PART_RULES_V13_MATH: readonly string[] = [
+  'g5.v13 RULES (the engine checks each one before any slide is generated):',
+  '- EVERY LISTED UNIT IS TAUGHT: teach every unit listed above inside its part and in book',
+  '  order. A unit the template names no kind for continues the explanation before it.',
+  '- ONE SLIDE PER CONCEPT (NOT PER PARAGRAPH): paragraph counts above show content size,',
+  '  not a slide count. Plan one teaching slide per coherent concept: one idea, or several',
+  '  related paragraphs of the same book part and the same objective that teach one idea',
+  '  together. Never merge across book parts or objectives. Keep book order.',
+  '- VISIBLE VS SPOKEN: put definitions, equations, numbers with units, names and dates a',
+  '  quiz asks about, and solution steps in keyPoints; supporting printed facts may go in',
+  '  narrationPoints. Never put a quiz-cited fact in narrationPoints only.',
+  '- ONE-SLIDE CHECKS (g5.v13 MATH): each check («تحقق من فهمك») gets ONE slide',
+  '  (contentRole worked_example) that states every item verbatim, invites the learner to',
+  '  pause and try it in narration, and then solves every item step by step. Do NOT plan a',
+  '  separate check_understanding slide and do NOT expect an attempt quiz for checks. One',
+  '  check per slide; never merge checks across parts.',
+  '- NO CHECK BEFORE ITS PART: a check is asked only after every slide that teaches a',
+  '  unit the book prints before that check in its part.',
+  '- NO TITLE-ONLY SLIDE: plan no transition slide that holds only a title and one line.',
+  '  The first teaching slide of each part names the part in its title.',
+];
+
+export interface BookPartsRequirementOptions {
+  /** g5.v13 only (W4/W5): content-size paragraph labels, concept consolidation, budget line. */
+  lessonBudget?: boolean;
+  /** g5.v13 MATH only (C1/C2): one-slide checks with no check attempt quiz. */
+  oneSlideChecks?: boolean;
+  /** g5.v13 only (W5): number of attempt quizzes the engine will inject after planning. */
+  reservedAttemptQuizzes?: number;
+  /** g5.v13 only (W5): total scene cap (default 20). */
+  maxScenes?: number;
 }
 
 /**
  * The planner text: the parts in book order, each with its units and the objective block
- * its slides must carry. Appended to the requirement of a g5.v12 request only.
+ * its slides must carry, then the rules above. Given to a g5.v12/v13 planner only. With
+ * `withText`, only the units the planner can read are listed (wave 1 review, H1): a
+ * figure-only or textless unit is never asked for, and a part with none is not listed.
+ * With `paragraphs` (a unit id → how many paragraph groups its text prints): on v12 a unit
+ * of two or more groups shows `(N paragraphs)`; on v13 it shows content size rather than a
+ * slide count (`(N paragraphs, one concept group may cover several)`).
  */
-export function bookPartsRequirement(map: BookPartMap, flow: readonly TeachingFlowEntry[]): string {
+export function bookPartsRequirement(
+  map: BookPartMap,
+  flow: readonly TeachingFlowEntry[],
+  withText?: ReadonlySet<string> | null,
+  paragraphs?: ReadonlyMap<string, number> | null,
+  options: BookPartsRequirementOptions = {},
+): string {
+  const lessonBudget = options.lessonBudget === true;
+  const listed = map.parts
+    .map((part) => ({
+      part,
+      unitIds: withText ? part.unitIds.filter((id) => withText.has(id)) : part.unitIds,
+    }))
+    .filter(({ unitIds }) => unitIds.length > 0);
+  const shown = (id: string): string => {
+    const count = paragraphs?.get(id);
+    if (count === undefined || count < 2) return id;
+    return lessonBudget
+      ? `${id} (${count} paragraphs, one concept group may cover several)`
+      : `${id} (${count} paragraphs)`;
+  };
+  const budgetLines: string[] = [];
+  if (lessonBudget) {
+    const maxScenes = options.maxScenes ?? 20;
+    const reserved = Math.max(0, options.reservedAttemptQuizzes ?? 0);
+    const maxOther = Math.max(1, maxScenes - reserved);
+    budgetLines.push(
+      `LESSON SCENE BUDGET (g5.v13): plan at most ${maxScenes} scenes total including the ${reserved} attempt quiz${reserved === 1 ? '' : 'zes'} that will be injected after planning (this lesson reserves ${reserved} attempt quiz${reserved === 1 ? '' : 'zes'}; plan at most ${maxOther} other scenes; aim for 10–15 total). This lesson budget replaces any general duration or scenes-per-minute guidance.`,
+    );
+  }
   return [
     '',
     'LESSON PARTS IN BOOK ORDER (authoritative). The lesson follows the book part by part,',
@@ -153,10 +401,16 @@ export function bookPartsRequirement(map: BookPartMap, flow: readonly TeachingFl
     "order below, and never teach a part's units in another block. Within a part, follow",
     "the book's own order of its units. Exercises, the closing slide and the opening slides",
     'keep their own rules.',
-    ...map.parts.map(
-      (part) =>
-        `- Part ${part.partIndex} → teachingStage { "key": "${flow[part.flowIndex]!.stage}", "flowIndex": ${part.flowIndex} } (objective [${part.objectiveRef}]): units ${part.unitIds.join(', ')}`,
+    ...listed.map(
+      ({ part, unitIds }) =>
+        `- Part ${part.partIndex} → teachingStage { "key": "${flow[part.flowIndex]!.stage}", "flowIndex": ${part.flowIndex} } (objective [${part.objectiveRef}]): units ${unitIds.map(shown).join(', ')}`,
     ),
+    ...budgetLines,
+    ...(lessonBudget
+      ? options.oneSlideChecks === true
+        ? BOOK_PART_RULES_V13_MATH
+        : BOOK_PART_RULES_V13
+      : BOOK_PART_RULES),
   ].join('\n');
 }
 
@@ -173,16 +427,26 @@ interface Placement {
   sub: number;
 }
 
+/** A teaching slide's place in book order, read from the units it cites. */
+export interface SlidePlacement {
+  /** The unit that places the slide: its last check, else its earliest unit. */
+  anchor: PlacedUnit;
+  /** The checks it cites, in book order. */
+  checks: PlacedUnit[];
+  /** Every cited unit the map places. */
+  cited: PlacedUnit[];
+  /** Its units belong to two objective blocks. */
+  mixed: boolean;
+}
+
 /**
- * A teaching slide's place: by the check it sets when it cites one, else its earliest
- * unit. A try-it slide takes its first check, any other slide citing checks (a solution)
- * its last, so a solution never comes before the try-it of a check it solves — even when
- * it also cites the example before it.
+ * A teaching slide's place: by the checks it sets when it cites one, else its earliest
+ * unit. A slide citing checks takes its LAST check, a try-it too (W1.3: it took its
+ * first, so a try-it merged from two parts was asked before the second part was
+ * taught). So no slide that cites a check ever comes before the try-it of that check,
+ * even when it also cites the example before it.
  */
-function teachingPlacement(
-  outline: SceneOutline,
-  map: BookPartMap,
-): { flowIndex: number; key: number; mixed: boolean } | null {
+function placementOf(outline: SceneOutline, map: BookPartMap): SlidePlacement | null {
   if (outline.type !== 'slide' || STRUCTURAL_SLIDE_TYPES.has(String(outline.slideType ?? ''))) {
     return null;
   }
@@ -192,15 +456,48 @@ function teachingPlacement(
   if (cited.length === 0) return null;
   const checks = cited.filter((unit) => unit.element === 'try_it');
   const pool = checks.length > 0 ? checks : cited;
-  const last = checks.length > 0 && outline.contentRole !== 'check_understanding';
+  const last = checks.length > 0;
   const anchor = pool.reduce((chosen, unit) =>
     (last ? unit.position > chosen.position : unit.position < chosen.position) ? unit : chosen,
   );
   return {
-    flowIndex: anchor.flowIndex,
-    key: anchor.position,
+    anchor,
+    checks,
+    cited,
     mixed: new Set(cited.map((unit) => unit.flowIndex)).size > 1,
   };
+}
+
+function teachingPlacement(
+  outline: SceneOutline,
+  map: BookPartMap,
+): { flowIndex: number; key: number; mixed: boolean } | null {
+  const place = placementOf(outline, map);
+  return place
+    ? { flowIndex: place.anchor.flowIndex, key: place.anchor.position, mixed: place.mixed }
+    : null;
+}
+
+/** Whether a teaching slide solves exercises (any cited exercise unit, as the parity gate counts). */
+function solvesExercises(
+  candidate: SceneOutline | undefined,
+  map: Pick<BookPartMap, 'exerciseUnitIds'>,
+): boolean {
+  if (!candidate || !teaches(candidate)) return false;
+  const ids = (candidate.sourceContentUnitIds ?? []).map(String);
+  return ids.some((id) => map.exerciseUnitIds.has(id));
+}
+
+/** Whether a slide is the «تمارين» transition opening the exercises block. */
+function isExercisesTransition(
+  outline: SceneOutline,
+  next: SceneOutline | undefined,
+  map: Pick<BookPartMap, 'exerciseUnitIds'>,
+): boolean {
+  return (
+    isExercisesTransitionSlide(outline, map.exerciseUnitIds) ||
+    (outline.slideType === 'transition' && solvesExercises(next, map))
+  );
 }
 
 /** The exercises block and the closing slide: kept at the end of their own block. */
@@ -210,14 +507,183 @@ function isBlockTail(
   map: BookPartMap,
 ): boolean {
   if (outline.slideType === 'end' || outline.contentRole === 'summary') return true;
-  const solvesExercises = (candidate: SceneOutline | undefined) => {
-    const ids = (candidate?.sourceContentUnitIds ?? []).map(String);
-    // Any exercise cited makes an exercise slide, as the teacher-parity gate counts it.
-    return ids.some((id) => map.exerciseUnitIds.has(id));
-  };
-  if (solvesExercises(outline)) return true;
+  if (solvesExercises(outline, map)) return true;
   // The «تمارين» transition opens the exercises block.
-  return outline.slideType === 'transition' && solvesExercises(next);
+  return isExercisesTransition(outline, next, map);
+}
+
+/**
+ * Tail placement inside a block's end (`group: 2`): keeps the exercises block contiguous
+ * («تمارين» transition then exercise solution slides) in the last objective block, before
+ * or after the closing summary according to book order (`map.exercisesAfterSummary`), and
+ * any `end` slide last.
+ */
+function tailPlacement(
+  outline: SceneOutline,
+  next: SceneOutline | undefined,
+  own: number,
+  index: number,
+  map: BookPartMap,
+  afterSummary: boolean,
+): Placement {
+  const lastBlock = map.blocks[map.blocks.length - 1] ?? own;
+  if (outline.slideType === 'end') {
+    return { flowIndex: own, group: 2, key: 3, rank: 1, tie: index, sub: 0 };
+  }
+  if (outline.contentRole === 'summary') {
+    return {
+      flowIndex: own,
+      group: 2,
+      key: afterSummary ? 0 : 2,
+      rank: 1,
+      tie: index,
+      sub: 0,
+    };
+  }
+  if (isExercisesTransition(outline, next, map)) {
+    return {
+      flowIndex: lastBlock,
+      group: 2,
+      key: afterSummary ? 1 : 0,
+      rank: 1,
+      tie: index,
+      sub: 0,
+    };
+  }
+  return {
+    flowIndex: lastBlock,
+    group: 2,
+    key: afterSummary ? 2 : 1,
+    rank: 1,
+    tie: index,
+    sub: 0,
+  };
+}
+
+/**
+ * g5.v12 (W1.4, book-section plan W3): a teaching slide outside the book's order — it
+ * sits in another objective's block than the one owning its part, it comes after a slide
+ * the book prints later, or its units belong to two blocks.
+ */
+export const SLIDE_OUT_OF_BOOK_ORDER = 'SLIDE_OUT_OF_BOOK_ORDER';
+/**
+ * g5.v12 (W1.3): a check asked before the slides that teach the units the book prints
+ * before it in the check's own part.
+ */
+export const CHECK_BEFORE_ITS_PART = 'CHECK_BEFORE_ITS_PART';
+
+/** `unit 6772 (part 5)`: an id and its part, never a title or text. */
+const unitLabel = (unit: PlacedUnit) => `unit ${unit.id} (part ${unit.partIndex})`;
+
+/**
+ * The order gate of a g5.v12 plan: every teaching slide inside the block that owns its
+ * part, and in book order inside it (a try-it before the solution of its check). At one
+ * key the try-it (rank 0) comes first and any other slide (rank 1) after it, exactly as
+ * {@link placeOutlinesByBookPart} sorts. The closing slide, the exercises block and a
+ * slide citing no unit of the map are placed by rule and never reported.
+ *
+ * A slide the placement could not put right is reported once: a try-it that precedes a
+ * slide teaching an earlier unit of its own part as {@link CHECK_BEFORE_ITS_PART} (the
+ * check is what came too early), any other late slide as {@link SLIDE_OUT_OF_BOOK_ORDER},
+ * with the block it belongs to. A slide cannot be in two findings.
+ */
+export function findBookOrderDiagnostics(
+  outlines: readonly SceneOutline[],
+  map: BookPartMap,
+  flow: readonly TeachingFlowEntry[],
+): OutlineDiagnostic[] {
+  const diagnostics: OutlineDiagnostic[] = [];
+  const reported = new Set<number>();
+  const label = (outline: SceneOutline, index: number) =>
+    `outline #${index + 1} «${outline.title ?? ''}»`;
+  const report = (
+    index: number,
+    code: string,
+    field: string,
+    message: string,
+    extra: Pick<OutlineDiagnostic, 'flowIndex' | 'stage' | 'allowedValues'> = {},
+  ): void => {
+    if (reported.has(index)) return;
+    reported.add(index);
+    const outline = outlines[index]!;
+    diagnostics.push({
+      code,
+      disposition: 'admin_correctable',
+      outlineIndex: index,
+      ...(outline.id ? { outlineId: outline.id } : {}),
+      field,
+      message,
+      ...extra,
+    });
+  };
+  for (const block of map.blocks) {
+    const seen: Array<{ index: number; place: SlidePlacement; tryIt: boolean }> = [];
+    outlines.forEach((outline, index) => {
+      const stage = outline.teachingStage;
+      if (!stage || stage.flowIndex !== block || flow[block]?.stage !== stage.key) return;
+      const place = placementOf(outline, map);
+      // The closing slide and the exercises block keep their own places.
+      if (!place || isBlockTail(outline, outlines[index + 1], map)) return;
+      const { anchor } = place;
+      if (place.mixed) {
+        const parts = [...new Set(place.cited.map((unit) => unit.partIndex))].sort((a, b) => a - b);
+        report(
+          index,
+          SLIDE_OUT_OF_BOOK_ORDER,
+          'sourceContentUnitIds',
+          `${label(outline, index)} teaches units of two lesson parts that belong to different objective blocks (part ${parts.join(' and part ')}): plan each part's units on slides of their own block`,
+        );
+      } else if (anchor.flowIndex !== block) {
+        report(
+          index,
+          SLIDE_OUT_OF_BOOK_ORDER,
+          'teachingStage',
+          `${label(outline, index)} teaches ${unitLabel(anchor)}, which belongs to the objective block at flow position ${anchor.flowIndex}: move it into that block`,
+          {
+            flowIndex: anchor.flowIndex,
+            stage: flow[anchor.flowIndex]?.stage,
+            allowedValues: [anchor.flowIndex],
+          },
+        );
+      } else {
+        const tryIt = outline.contentRole === 'check_understanding';
+        const key = anchor.position;
+        const rank = tryIt ? 0 : 1;
+        for (const before of seen) {
+          // Already reported as outside its block.
+          if (before.place.mixed || before.place.anchor.flowIndex !== block) continue;
+          // A solution before its try-it is the check's own finding (`solution_before_try_it`).
+          if (before.place.checks.some((check) => place.checks.includes(check))) continue;
+          const at = before.place.anchor.position;
+          if (at < key || (at === key && (before.tryIt ? 0 : 1) <= rank)) continue;
+          // A try-it that precedes a slide teaching an earlier unit of its own part is
+          // the check asked too early; anything else is a slide that came too late.
+          const early = before.tryIt
+            ? before.place.checks.find(
+                (check) => check.partIndex === anchor.partIndex && key < check.position,
+              )
+            : undefined;
+          if (early !== undefined) {
+            report(
+              before.index,
+              CHECK_BEFORE_ITS_PART,
+              'order',
+              `${label(outlines[before.index]!, before.index)} asks ${unitLabel(early)} before ${label(outline, index)}, which teaches ${unitLabel(anchor)}: the book prints that unit first. Move the check after every slide that teaches a unit printed before it in part ${early.partIndex}`,
+            );
+          } else {
+            report(
+              index,
+              SLIDE_OUT_OF_BOOK_ORDER,
+              'order',
+              `${label(outline, index)} teaches ${unitLabel(anchor)} after ${label(outlines[before.index]!, before.index)}, which teaches ${unitLabel(before.place.anchor)}: the book prints it first. Move it before that slide`,
+            );
+          }
+        }
+      }
+      seen.push({ index, place, tryIt: outline.contentRole === 'check_understanding' });
+    });
+  }
+  return diagnostics;
 }
 
 export interface BookPartPlacementResult {
@@ -255,6 +721,19 @@ export function placeOutlinesByBookPart(
   const ownBlock = (outline: SceneOutline, flowIndex: number) =>
     inBlock(outline) && outline.teachingStage!.flowIndex === flowIndex;
 
+  // Evaluate exercises-after-summary against the exercise unit(s) this plan actually cites,
+  // matching `findBookCoverageDiagnostics` and `placeExercisesBlock` (review finding 1).
+  const citedExerciseIds = new Set<string>();
+  for (const outline of outlines) {
+    if (!solvesExercises(outline, map)) continue;
+    for (const id of outline.sourceContentUnitIds ?? []) {
+      if (map.exerciseUnitIds.has(String(id))) citedExerciseIds.add(String(id));
+    }
+  }
+  const afterSummary = map.bookUnits
+    ? exercisesAfterSummaryInBook({ units: map.bookUnits }, citedExerciseIds)
+    : map.exercisesAfterSummary === true;
+
   const placements: Placement[] = [];
   const mixedOutlineIds: string[] = [];
   // The blocks in which a teaching slide was already planned (before the current one).
@@ -273,11 +752,10 @@ export function placeOutlinesByBookPart(
     if (previousBlock !== own) previous = null;
     previousBlock = own;
     const lead: Placement = { flowIndex: own, group: 0, key: index, rank: 1, tie: index, sub: 0 };
-    const tail: Placement = { flowIndex: own, group: 2, key: index, rank: 1, tie: index, sub: 0 };
     let placement: Placement;
     const teaching = teachingPlacement(outline, map);
     if (isBlockTail(outline, outlines[index + 1], map)) {
-      placement = tail;
+      placement = tailPlacement(outline, outlines[index + 1], own, index, map, afterSummary);
     } else if (teaching) {
       if (teaching.mixed) mixedOutlineIds.push(outline.id);
       taughtSoFar.add(own);
@@ -302,7 +780,15 @@ export function placeOutlinesByBookPart(
         const candidate = outlines[next]!;
         if (!ownBlock(candidate, own)) break;
         if (isBlockTail(candidate, outlines[next + 1], map)) {
-          target = tail;
+          const tailTarget = tailPlacement(
+            candidate,
+            outlines[next + 1],
+            own,
+            next,
+            map,
+            afterSummary,
+          );
+          target = { ...tailTarget, key: tailTarget.key - 0.5, rank: 0, tie: index, sub: 0 };
           break;
         }
         const opened = teachingPlacement(candidate, map);
@@ -499,4 +985,98 @@ export function placeWithGuard(
   const added = [...now].filter(([code, n]) => n > (was.get(code) ?? 0)).map(([code]) => code);
   if (added.length > 0) return { outlines: planned, placement: null, rolledBackFor: added };
   return { outlines: placement.outlines, placement, rolledBackFor: [] };
+}
+
+/** A placed candidate and what its re-diagnosis leaves open. */
+export interface PlacedCandidate {
+  outlines: SceneOutline[];
+  blocking: OutlineDiagnostic[];
+  /** The kept placement, or `null` when the plan stays as it is. */
+  placement: BookPartPlacementResult | null;
+  /** The codes that made the placement roll back (one more of a code counts too). */
+  rolledBackFor: string[];
+}
+
+/** g5.v12: which objective block owns a part, and which flow positions are blocks. */
+export interface BookPartBlocks {
+  ownerBlockOf: (unitId: string) => number | undefined;
+  isObjectiveBlock: (flowIndex: number) => boolean;
+}
+
+/**
+ * The book-part blocks of a g5.v12 version, from its retained attempt (the request's
+ * book map and objectives). `null` on every other version, or when the attempt cannot
+ * carry them; then a part moves and a slide is inserted as before.
+ */
+export function bookPartBlocksFor(
+  teachingModel: { key?: string | null; version?: string | null } | null | undefined,
+  snapshot:
+    | Pick<GenerationInputSnapshot, 'bookStructure' | 'learningObjectives' | 'teachingFlow'>
+    | null
+    | undefined,
+): BookPartBlocks | null {
+  const map = bookPartMapFor(
+    teachingModel,
+    snapshot?.bookStructure,
+    snapshot?.learningObjectives,
+    snapshot?.teachingFlow ?? [],
+  );
+  if (!map) return null;
+  const blocks = new Set(map.blocks);
+  return {
+    ownerBlockOf: (unitId) => map.units.get(unitId)?.flowIndex,
+    isObjectiveBlock: (flowIndex) => blocks.has(flowIndex),
+  };
+}
+
+/**
+ * Whether a person moved or re-staged a slide of a paused plan (read from its edit log).
+ * The resumed run and the paused plan's review then never place its slides again: their
+ * correction stands (overnight decision N-7).
+ */
+export function personPlacedOutlines(
+  editLog: readonly Pick<GenerationCheckpointLogEntry, 'event' | 'operations'>[],
+): boolean {
+  return editLog.some(
+    (entry) =>
+      entry.event === 'edited' &&
+      (entry.operations ?? []).some((operation) => {
+        const { op, field } = (operation ?? {}) as { op?: unknown; field?: unknown };
+        return op === 'move' || (op === 'set' && field === 'teachingStage');
+      }),
+  );
+}
+
+/**
+ * {@link placeWithGuard} on a candidate, with the re-diagnosis the caller already uses:
+ * the placed plan comes back as that diagnosis normalised it, with its open issues, so
+ * what the placement could not put right is still open for the next step (fail closed).
+ */
+export function placeCandidate(
+  outlines: SceneOutline[],
+  map: BookPartMap,
+  flow: readonly TeachingFlowEntry[],
+  diagnose: (candidate: SceneOutline[]) => {
+    outlines: SceneOutline[];
+    blocking: OutlineDiagnostic[];
+  },
+): PlacedCandidate {
+  const guarded = placeWithGuard(outlines, map, flow, (candidate) =>
+    diagnose(candidate).blocking.map((issue) => issue.code),
+  );
+  if (!guarded.placement) {
+    return {
+      outlines,
+      blocking: diagnose(outlines).blocking,
+      placement: null,
+      rolledBackFor: guarded.rolledBackFor,
+    };
+  }
+  const diagnosed = diagnose(guarded.outlines);
+  return {
+    outlines: diagnosed.outlines,
+    blocking: diagnosed.blocking,
+    placement: guarded.placement,
+    rolledBackFor: [],
+  };
 }

@@ -24,6 +24,13 @@ import {
   startReviewEdit,
   submitForReview,
 } from '@/lib/server/teaching-package/lifecycle';
+import { readStageScenesOn } from '@/lib/server/teaching-package/package-review-freshness';
+import { reviewInputDigest } from '@/lib/server/teaching-package/package-review-input';
+import {
+  claimReview,
+  finishReview,
+  insertQueuedReview,
+} from '@/lib/server/teaching-package/package-review-store';
 import type { AppScene } from '@/lib/types/stage';
 import type { AppStage } from '@/lib/document-store/persistence-types';
 import type { TeachingFlowEntry, TeachingPackageStatus } from '@/lib/types/teaching-package';
@@ -1051,6 +1058,226 @@ describe('teaching package lifecycle', () => {
       });
       expect(submitted.status).toBe('in_review');
       expect(approved.status).toBe('approved');
+    });
+  });
+
+  describe('A-34/A-34b: a stale AI review refuses submit and approve (every Teaching Model)', () => {
+    const revOf = async (stageId: string) =>
+      (await readStageFreshnessManifest(stageId, qp()))?.rev ?? 0;
+    /** A review of the version's Stage that finished `passed`: about it as it is, or none. */
+    async function reviewedPassed(
+      versionId: string,
+      stageId: string,
+      about: 'now' | 'none' = 'now',
+    ): Promise<string> {
+      const id = unique('tpr');
+      const version = (await readVersion(qp(), versionId, { tenantId: 'tenant-test' }))!;
+      await insertQueuedReview(qp(), {
+        id,
+        aggregate: { tenantId: 'tenant-test', learningItem: version.learningItem },
+        versionId,
+        attemptId: unique('tpa'),
+        stageId,
+        subjectCode: null,
+        now: 3,
+      });
+      await claimReview(qp(), id, { workerId: 'w', now: 3, leaseMs: 60_000 });
+      const verdict =
+        about === 'now'
+          ? {
+              reviewedStageRev: await revOf(stageId),
+              reviewedStageDigest: reviewInputDigest(await readStageScenesOn(qp(), stageId)),
+            }
+          : { reviewedStageRev: null, reviewedStageDigest: null };
+      await finishReview(
+        qp(),
+        id,
+        'w',
+        { status: 'passed', findings: [], fixes: [], ...verdict },
+        4,
+      );
+      return id;
+    }
+    const command = (versionId: string) => ({
+      tenantId: 'tenant-test',
+      versionId,
+      actorRef: 'reviewer-1',
+    });
+    const update = (stageId: string, sql: string) =>
+      pool.query(`UPDATE document_scenes SET ${sql} WHERE stage_id = $1 AND id = 'scene-1'`, [
+        stageId,
+      ]);
+
+    it('a passed review of the Stage as it is: submit and approve pass', async () => {
+      const { versionId, stageId } = await seedVersion({ status: 'draft' });
+      await reviewedPassed(versionId, stageId);
+      expect((await submitForReview(tx(), command(versionId))).status).toBe('in_review');
+      expect((await approve(tx(), command(versionId))).status).toBe('approved');
+    });
+
+    it('A-34b: a save that changed nothing, or a layout-only change, keeps the verdict', async () => {
+      const { versionId, stageId } = await seedVersion({ status: 'draft' });
+      const reviewed = await revOf(stageId);
+      await reviewedPassed(versionId, stageId);
+      await update(stageId, `data = data`);
+      await update(stageId, `data = jsonb_set(data, '{content,canvas,viewportSize}', '1200')`);
+      expect(await revOf(stageId)).toBeGreaterThan(reviewed);
+      expect((await submitForReview(tx(), command(versionId))).status).toBe('in_review');
+      expect((await approve(tx(), command(versionId))).status).toBe('approved');
+    });
+
+    it('a title edit after a passed review: submit refuses PACKAGE_REVIEW_STALE (409), nothing changes', async () => {
+      const { versionId, stageId } = await seedVersion({ status: 'draft' });
+      const reviewed = await revOf(stageId);
+      await reviewedPassed(versionId, stageId);
+      await update(stageId, `data = jsonb_set(data, '{title}', '"عدّله المعلم"')`);
+      const current = await revOf(stageId);
+      await expectTeachingPackageError(
+        submitForReview(tx(), command(versionId)),
+        'PACKAGE_REVIEW_STALE',
+        409,
+      );
+      await expect(submitForReview(tx(), command(versionId))).rejects.toMatchObject({
+        details: { reviewedStageRev: reviewed, currentRev: current, remedy: 'regenerate_flagged' },
+      });
+      expect((await readVersion(qp(), versionId, { tenantId: 'tenant-test' }))!.status).toBe(
+        'draft',
+      );
+    });
+
+    it('a legacy review row with no revision is stale: submit refuses (fail closed)', async () => {
+      const { versionId, stageId } = await seedVersion({ status: 'draft' });
+      await reviewedPassed(versionId, stageId, 'none');
+      await expectTeachingPackageError(
+        submitForReview(tx(), command(versionId)),
+        'PACKAGE_REVIEW_STALE',
+        409,
+      );
+    });
+
+    it('approve refuses a verdict on what the reviewer no longer reads (the defence)', async () => {
+      const { versionId, stageId } = await seedVersion({ status: 'draft' });
+      const id = await reviewedPassed(versionId, stageId);
+      expect((await submitForReview(tx(), command(versionId))).status).toBe('in_review');
+      // The row is about another revision and other content (no TE path writes this).
+      await pool.query(
+        `UPDATE teaching_package_reviews
+            SET reviewed_stage_rev = reviewed_stage_rev - 1, reviewed_stage_digest = 'other'
+          WHERE id = $1`,
+        [id],
+      );
+      await expectTeachingPackageError(
+        approve(tx(), command(versionId)),
+        'PACKAGE_REVIEW_STALE',
+        409,
+      );
+      // In review, the remedy is Start Edit first (a press asks again only for a draft).
+      await expect(approve(tx(), command(versionId))).rejects.toMatchObject({
+        details: { remedy: 'start_edit_then_regenerate_flagged' },
+      });
+    });
+
+    it('a rejected version the teacher edits: Submit refuses STALE and names the press', async () => {
+      const { versionId, stageId } = await seedVersion({ status: 'rejected' });
+      await reviewedPassed(versionId, stageId);
+      await update(stageId, `data = jsonb_set(data, '{title}', '"عدّله المعلم"')`);
+      await expect(submitForReview(tx(), command(versionId))).rejects.toMatchObject({
+        code: 'PACKAGE_REVIEW_STALE',
+        details: { remedy: 'regenerate_flagged' },
+      });
+    });
+
+    it('a version with no AI review is not refused by this rule', async () => {
+      const { versionId } = await seedVersion({ status: 'draft' });
+      expect((await submitForReview(tx(), command(versionId))).status).toBe('in_review');
+      expect((await approve(tx(), command(versionId))).status).toBe('approved');
+    });
+
+    // Dead end (a), the submit trigger: an edit successor (no attempt of its own) with no
+    // review of its Stage is submitted, never refused as STALE, and its first review is
+    // queued after the commit; the predecessor's verdict is not the successor's.
+    it('dead end (a): an edit successor with no review is submitted and its first review queued, once', async () => {
+      const { versionId, stageId, predecessorId } = await seedVersion({
+        status: 'draft',
+        withPredecessor: true,
+      });
+      const predecessor = (await readVersion(qp(), predecessorId!, { tenantId: 'tenant-test' }))!;
+      const producingAttempt = unique('tpa-pred');
+      await insertAttempt(qp(), {
+        id: producingAttempt,
+        aggregate: { tenantId: 'tenant-test', learningItem: predecessor.learningItem },
+        kind: 'initial',
+        status: 'succeeded',
+        requestedByActorRef: 'actor-1',
+        teachingModel: { key: 'g5', version: 'g5.v1' },
+        inputSnapshot: {
+          learningItem: predecessor.learningItem,
+          teachingModel: { key: 'g5', version: 'g5.v1' },
+          learningObjectives: [],
+          contentUnitRefs: [],
+          sourceRefs: [],
+          generationContext: {},
+          generationOptions: {},
+          requirementDigest: '0'.repeat(64),
+          requirementPreview: 'p',
+          pdfContentSummary: null,
+          requestedAt: 1,
+        },
+        now: 1,
+      });
+      await pool.query(
+        `UPDATE teaching_package_versions SET current_attempt_id = $2 WHERE id = $1`,
+        [predecessorId, producingAttempt],
+      );
+      // The predecessor's own review, finished and with no revision: stale were it the
+      // successor's (a legacy successor's material edit has its own refusal, so none here).
+      await reviewedPassed(predecessorId!, predecessor.currentStageId, 'none');
+
+      expect((await submitForReview(tx(), command(versionId))).status).toBe('in_review');
+      const rows = async () =>
+        (
+          await pool.query(
+            `SELECT status, stage_id, attempt_id FROM teaching_package_reviews WHERE version_id = $1`,
+            [versionId],
+          )
+        ).rows;
+      expect(await rows()).toEqual([
+        { status: 'queued', stage_id: stageId, attempt_id: `${producingAttempt}#stage:${stageId}` },
+      ]);
+      // A resubmit after a rejection queues nothing more (one per Stage), and the queued
+      // review is no verdict, so it never refuses as STALE.
+      await reject(tx(), { ...command(versionId), reason: 'again' });
+      expect((await submitForReview(tx(), command(versionId))).status).toBe('in_review');
+      expect(await rows()).toHaveLength(1);
+    });
+
+    it('dead end (a): a version with its own attempt queues nothing', async () => {
+      const { versionId } = await seedVersion({ status: 'draft' });
+      await pool.query(
+        `UPDATE teaching_package_versions SET current_attempt_id = 'tpa-own' WHERE id = $1`,
+        [versionId],
+      );
+      expect((await submitForReview(tx(), command(versionId))).status).toBe('in_review');
+      const rows = await pool.query(
+        `SELECT id FROM teaching_package_reviews WHERE version_id = $1`,
+        [versionId],
+      );
+      expect(rows.rows).toEqual([]);
+    });
+
+    it('dead end (a), integration review MEDIUM-1: a failed load of the queue never fails a committed Submit', async () => {
+      const { versionId } = await seedVersion({ status: 'draft' });
+      vi.doMock('@/lib/server/teaching-package/package-review-refix', () => {
+        throw new Error('the reviewer module failed to load');
+      });
+      try {
+        expect((await submitForReview(tx(), command(versionId))).status).toBe('in_review');
+      } finally {
+        vi.doUnmock('@/lib/server/teaching-package/package-review-refix');
+      }
+      expect((await readVersion(qp(), versionId, { tenantId: 'tenant-test' }))!.status).toBe(
+        'in_review',
+      );
     });
   });
 });

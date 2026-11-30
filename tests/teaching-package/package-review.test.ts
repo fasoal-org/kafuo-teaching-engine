@@ -360,28 +360,33 @@ describe('findings and status', () => {
       ],
       slides,
     );
-    expect(seed.findings.map((f) => [f.id, f.status, f.teacherReason])).toEqual([
-      ['still', 'open', null],
-      ['new', 'open', null],
-      ['changed', 'open', null],
-      ['audio', 'open', 'NARRATION_AUDIO_FAILED'],
-      ['unchecked', 'open', 'REREVIEW_UNAVAILABLE'],
-      ['refused', 'open', 'REGENERATION_REFUSED'],
-      ['missing', 'open', 'S5_TEACHER_ONLY'],
-      ['bank', 'open', 'BANK_QUIZ_NOT_REGENERABLE'],
-      ['done', 'fixed', null],
+    // Dead end (b), 27 Nov 2026: a finding whose re-check could not run is tried again on
+    // every press, never left for good. With no record of what it waits for (a row from
+    // before 27 Nov), it is regenerated -- the safe remedy, its audio included.
+    expect(seed.findings.map((f) => [f.id, f.status, f.teacherReason, f.recheckOnly])).toEqual([
+      ['still', 'open', null, undefined],
+      ['new', 'open', null, undefined],
+      ['changed', 'open', null, undefined],
+      ['audio', 'open', 'NARRATION_AUDIO_FAILED', undefined],
+      ['unchecked', 'open', null, undefined],
+      ['refused', 'open', 'REGENERATION_REFUSED', undefined],
+      ['missing', 'open', 'S5_TEACHER_ONLY', undefined],
+      ['bank', 'open', 'BANK_QUIZ_NOT_REGENERABLE', undefined],
+      ['done', 'fixed', null, undefined],
     ]);
     expect(seed.sceneIds).toEqual(['s1']);
   });
 
-  it('flagged-slide regeneration: a slide a person edited since the review is left as they made it', () => {
+  it('flagged-slide regeneration: a slide a person edited since the review is re-checked as they made it, never regenerated', () => {
     const seed = seedRefixFindings(
       [stored({ id: 'still', teacherReason: 'STILL_WRONG', sceneDigest: 'as-reviewed' })],
       slides,
       new Map([['s1', 'edited-by-teacher']]),
     );
-    expect(seed.findings.map((f) => f.teacherReason)).toEqual(['VERSION_CHANGED']);
-    expect(seed.sceneIds).toEqual([]);
+    // Review H-2: re-checked once (so the teacher's own fix can close it), never left
+    // VERSION_CHANGED for good.
+    expect(seed.findings.map((f) => [f.teacherReason, f.recheckOnly])).toEqual([[null, true]]);
+    expect(seed.sceneIds).toEqual(['s1']);
     // Unchanged slide, or a review finished before digests existed: tried again.
     const unchanged = seedRefixFindings(
       [stored({ id: 'still', teacherReason: 'STILL_WRONG', sceneDigest: 'same' })],

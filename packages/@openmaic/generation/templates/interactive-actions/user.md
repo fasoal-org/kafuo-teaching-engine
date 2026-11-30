@@ -19,4 +19,8 @@ Output as a JSON array directly (no explanation, no code fences, 3-8 speech/widg
 
 ## Protected quotes (copy exactly, never explain) / النصوص المحمية (تُنقل حرفيًا ولا تُشرح)
 
-{{sacredQuotesText}}{{/if}}
+{{sacredQuotesText}}{{/if}}{{#if hasSceneTransition}}
+
+## This scene's place in the lesson
+
+{{sceneTransitionText}}{{/if}}

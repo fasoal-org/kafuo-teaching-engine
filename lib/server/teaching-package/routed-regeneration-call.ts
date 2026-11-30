@@ -36,6 +36,8 @@ import { TeachingPackageError } from '@/lib/server/teaching-package/errors';
 export interface RegenerationRoute {
   /** The provider-bound call for one ledger stage (`scene-content:slide`, `scene-actions`). */
   aiCallFor(stage: string): AICallFn;
+  /** Latest ledger attempt id recorded for a stage (Natural narration W1). */
+  lastAttemptIdFor?: (stage: string) => string | null;
   /** Re-raise a route failure the generators swallowed. */
   assertAvailable(): void;
   /** Diagnostic description stored on the regeneration row. */
@@ -113,6 +115,7 @@ export async function createRegenerationRoute(
   const execute = input.execute ?? executeTeachingCall;
   let failure: TeachingPackageError | null = null;
   const generationAttemptId = input.generationAttemptId;
+  const lastAttemptIds = new Map<string, string>();
 
   const aiCallFor =
     (stage: string): AICallFn =>
@@ -154,6 +157,8 @@ export async function createRegenerationRoute(
             ...(input.signal ? { signal: input.signal } : {}),
           },
         );
+        const attemptId = result.attemptIds.at(-1);
+        if (attemptId) lastAttemptIds.set(stage, attemptId);
         return result.text;
       } catch (error) {
         if (input.signal?.aborted && error instanceof TeachingCallAbortedError) {
@@ -182,6 +187,7 @@ export async function createRegenerationRoute(
 
   return {
     aiCallFor,
+    lastAttemptIdFor: (stage: string) => lastAttemptIds.get(stage) ?? null,
     assertAvailable: () => {
       if (failure) throw failure;
     },

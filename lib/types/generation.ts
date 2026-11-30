@@ -163,6 +163,9 @@ export interface SceneOutline {
   title: string;
   description: string; // 1-2 sentences describing the purpose
   keyPoints: string[]; // 3-5 core key points
+  // g5.v13 only (W3, decision D-4): supporting facts the teacher must say in narration
+  // without rendering on the slide canvas. Never rendered by the slide writer.
+  narrationPoints?: string[];
   teachingObjective?: string;
   estimatedDuration?: number; // seconds
   order: number;
@@ -231,6 +234,25 @@ export interface SceneOutline {
   // Widget fields (required for type === 'interactive' in unified mode)
   widgetType?: WidgetType;
   widgetOutline?: WidgetOutline;
+  /**
+   * g5.v12 only (critical items 27 Nov 2026, QZ-2, decision A-32): this check quiz was
+   * dropped as a Scene because no key could be verified by code after its one
+   * regeneration. It stays in the plan, marked, so the exact-flow gate lets its position
+   * be empty and the drop stays visible. Never set on any other model.
+   */
+  checkQuizDropped?: { reason: 'unverified_answer_key'; sceneId: string };
+  /**
+   * g5.v12 only (fact coverage, 28 Nov 2026): the units of this check quiz's lesson part
+   * whose printed facts no verified question of it tests (QUIZ_UNIT_NOT_TESTED) after its
+   * one regeneration. A record for the run and the reviewer, never a gate.
+   */
+  checkQuizUntested?: string[];
+  /**
+   * g5.v12 only (fact coverage, the written slide): the printed facts this teaching slide's
+   * plan named and its written canvas still leaves out after the one regeneration, as
+   * `{ unitId, fact }`. A record for the run, never a gate. Never set on any other model.
+   */
+  writtenFactsDropped?: Array<{ unitId: string; fact: string }>;
 }
 
 // ==================== Stage 3 Output: Generated Content ====================

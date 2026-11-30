@@ -140,6 +140,11 @@ export interface SlideRoleGuidanceOptions {
    * invented average-change method. Absent → unchanged.
    */
   learnerFirst?: boolean;
+  /**
+   * g5.v12 (Wave 2, W2.5): the opening slide lists no learning objectives and states no
+   * big idea ({@link BOOK_PART_ORIENTATION_GUIDANCE}). Absent → unchanged.
+   */
+  bookPartOpener?: boolean;
 }
 
 /** Role guidance for the slide CANVAS generator. */
@@ -177,7 +182,9 @@ export function buildSlideRoleContext(
   return {
     hasRoleGuidance: true,
     roleGuidance: [
-      loadVariant(file),
+      file === 'orientation' && options.bookPartOpener
+        ? BOOK_PART_ORIENTATION_GUIDANCE
+        : loadVariant(file),
       ...visibleWorking,
       ...(sourceGrounding ? [sourceGrounding] : []),
       ...(visual ? [visual] : []),
@@ -185,6 +192,42 @@ export function buildSlideRoleContext(
     ].join('\n\n'),
   };
 }
+
+/**
+ * g5.v12 (Wave 2, W2.5; updated by Natural narration W4b, D-5a): the opening slide of
+ * a book-part lesson, aligned with the backend's g5.v12 opener
+ * (`G5_V12_OPENER_INSTRUCTIONS`): one short intro slide with the lesson title, one
+ * sentence on what the lesson teaches today, one short line naming 2–3 ideas of the
+ * lesson in book order, and, only when a unit states it, a one-line recall. No
+ * objectives list, no vocabulary list, no invented story or big idea, no new content.
+ */
+export const BOOK_PART_ORIENTATION_GUIDANCE = [
+  '**Purpose of this slide.** Open the lesson the way a teacher does, on one short intro slide that says what the lesson teaches today; the explanation starts on the next slide.',
+  [
+    '**It must contain:**',
+    '- the lesson title',
+    "- one sentence saying what the lesson teaches today: the book's own main-idea sentence («الفكرة الرئيسة») exactly as the book prints it when this slide is given it; otherwise one sentence naming the new ideas or rules the lesson teaches, never a list of objectives",
+    '- one short line under the main sentence naming 2–3 ideas of the lesson in book order',
+    '- only when this slide is given the one earlier idea the lesson needs, a one-line recall of it',
+    '- one simple visual',
+  ].join('\n'),
+  "**Every word from the given content.** Take every word, example and value from this slide's key points and source content: never invent a recall, an example or a value they do not give.",
+  [
+    '**Must NOT appear:**',
+    '- an invented opening story, example or value',
+    '- a list of objectives or vocabulary (only the one short line naming the 2–3 ideas is allowed)',
+    "- a 'big idea' the book does not print",
+    "- teaching of the lesson's new content",
+  ].join('\n'),
+  '**If it does not fit.** An opening belongs on one slide: tighten wording rather than splitting it.',
+  'Arrangement is yours to design: choose the hierarchy, grouping and visual structure that serve this purpose best — no fixed arrangement is expected.',
+].join('\n\n');
+
+/** g5.v12 (W4b, D-5a): the light lesson intro narration, aligned with the backend opener. */
+const BOOK_PART_NARRATION_RULES: Readonly<Record<string, string>> = {
+  orientation:
+    "About 4–6 sentences (roughly 20–35 seconds): the greeting (already required on page 1), the lesson name, one reason to listen from the given content (the book's own hook question or situation, posed and not answered, or one everyday use the content prints), what we will learn in one spoken sentence naming 2–3 ideas of the lesson in book order (never a list of objectives, never read mechanically from the screen), a one-line link to the earlier idea only when the slide is given it, and a natural handoff to the first idea. Still forbidden: teaching new content, invented stories, values or examples, and any list of objectives or vocabulary.",
+};
 
 const EXPLANATION_VISUAL_GROUNDING =
   '**Textbook-grounded visual (mandatory).** The visual must stabilise the exact idea taught by this explanation and must follow the authoritative source. Use the selected textbook image when one is available. Otherwise build a native diagram only from the facts, relationships and sequence already supplied for this scene. Do not invent a new example, fact, analogy or context, and do not use decoration as the visual.';
@@ -239,13 +282,18 @@ const LEARNER_FIRST_NARRATION_RULES: Readonly<Record<string, string>> = {
 /** Role guidance for the slide NARRATION (actions) generator. */
 export function buildSlideNarrationRoleContext(
   input: SlideRoleGuidanceInput,
-  options: { learnerFirst?: boolean } = {},
+  options: { learnerFirst?: boolean; bookPartOpener?: boolean } = {},
 ): SlideRoleContext {
   const file = variantFile(input);
   if (!file) return NO_GUIDANCE;
   // The file's first paragraph is its purpose statement.
-  const purpose = loadVariant(file).split('\n\n')[0];
+  const purpose = (
+    file === 'orientation' && options.bookPartOpener
+      ? BOOK_PART_ORIENTATION_GUIDANCE
+      : loadVariant(file)
+  ).split('\n\n')[0];
   const rule =
+    (options.bookPartOpener ? BOOK_PART_NARRATION_RULES[file] : undefined) ??
     (options.learnerFirst ? LEARNER_FIRST_NARRATION_RULES[file] : undefined) ??
     NARRATION_RULES[file];
   const lines = [

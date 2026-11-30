@@ -17,6 +17,99 @@ import { jsonrepair } from 'jsonrepair';
 import { noopGenerationLogger, type GenerationLogger } from './logger.js';
 
 /**
+ * SCI-02: canonical scientific error categories that the narration generator
+ * may emit in an internal `scientific_issue_report` side-channel item.
+ */
+export const SCIENTIFIC_ISSUE_CATEGORIES = [
+  'scientific_inaccuracy',
+  'formula_or_calculation_error',
+  'definition_or_concept_error',
+  'source_contradiction',
+  'visual_or_image_attribution_error',
+  'unit_or_value_error',
+  'other',
+] as const;
+
+export type ScientificIssueCategory = (typeof SCIENTIFIC_ISSUE_CATEGORIES)[number];
+
+const SCIENTIFIC_ISSUE_CATEGORY_SET: ReadonlySet<string> = new Set(SCIENTIFIC_ISSUE_CATEGORIES);
+
+const REPORT_TEXT_MAX = 2_000;
+const REPORT_EVIDENCE_MAX = 1_200;
+const REPORT_ID_MAX = 200;
+const REPORTS_MAX_PER_SCENE = 10;
+
+/**
+ * SCI-02: structured scientific error report emitted by the narration model
+ * alongside `Action[]`. Carries content-only discovery fields; authoritative
+ * ownership and lineage (`tenantId`, `versionId`, `attemptId`, `stageId`,
+ * `sceneId`, `sceneDigest`) are always bound server-side.
+ */
+export interface ScientificIssueReportInput {
+  elementId?: string;
+  category: ScientificIssueCategory;
+  suspectedContent: string;
+  proposedCorrection: string;
+  explanation: string;
+  sourceEvidence?: string;
+  sourceUnitIds?: string[];
+}
+
+export interface ParsedStructuredSceneActions {
+  actions: Action[];
+  scientificIssueReports: ScientificIssueReportInput[];
+}
+
+function boundedText(value: unknown, max: number): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  return trimmed.length > max ? `${trimmed.slice(0, max)}…` : trimmed;
+}
+
+function parseScientificIssueReportItem(
+  item: Record<string, unknown>,
+  logger: GenerationLogger,
+): ScientificIssueReportInput | null {
+  const category = typeof item.category === 'string' ? item.category.trim() : '';
+  if (!SCIENTIFIC_ISSUE_CATEGORY_SET.has(category)) {
+    logger.warn(
+      `Dropping scientific_issue_report item with invalid category: ${JSON.stringify(item.category ?? null)}`,
+    );
+    return null;
+  }
+  const suspectedContent = boundedText(item.suspectedContent, REPORT_TEXT_MAX);
+  const proposedCorrection = boundedText(item.proposedCorrection, REPORT_TEXT_MAX);
+  const explanation = boundedText(item.explanation, REPORT_TEXT_MAX);
+  if (!suspectedContent || !proposedCorrection || !explanation) {
+    logger.warn('Dropping incomplete scientific_issue_report item');
+    return null;
+  }
+  const elementId = boundedText(item.elementId, REPORT_ID_MAX) ?? undefined;
+  const sourceEvidence = boundedText(item.sourceEvidence, REPORT_EVIDENCE_MAX) ?? undefined;
+  let sourceUnitIds: string[] | undefined;
+  if (Array.isArray(item.sourceUnitIds)) {
+    const cleaned = [
+      ...new Set(
+        item.sourceUnitIds
+          .map((id) => boundedText(id, REPORT_ID_MAX))
+          .filter((id): id is string => id !== null),
+      ),
+    ];
+    if (cleaned.length > 0) sourceUnitIds = cleaned;
+  }
+  return {
+    ...(elementId ? { elementId } : {}),
+    category: category as ScientificIssueCategory,
+    suspectedContent,
+    proposedCorrection,
+    explanation,
+    ...(sourceEvidence ? { sourceEvidence } : {}),
+    ...(sourceUnitIds ? { sourceUnitIds } : {}),
+  };
+}
+
+/**
  * Strip markdown code fences (```json ... ``` or ``` ... ```) from a response string.
  */
 function stripCodeFences(text: string): string {
@@ -25,25 +118,19 @@ function stripCodeFences(text: string): string {
 }
 
 /**
- * Parse a complete LLM response in JSON Array format into an ordered Action[] array.
+ * Parse a complete LLM response in JSON Array format into an ordered `Action[]`
+ * array plus any internal SCI-02 `scientific_issue_report` items.
  *
- * Expected format (new):
- * [{"type":"action","name":"spotlight","params":{"elementId":"..."}},
- *  {"type":"text","content":"speech content"},...]
- *
- * Also supports legacy format:
- * [{"type":"action","tool_name":"spotlight","parameters":{"elementId":"..."}},...]
- *
- * Text items become `speech` actions; action items are converted to their
- * respective action types (spotlight, discussion, etc.).
- * The original interleaving order is preserved.
+ * Scientific issue reports are extracted into a separate channel and NEVER
+ * emitted into `Action[]`. Malformed report items are dropped safely without
+ * affecting valid teaching actions.
  */
-export function parseActionsFromStructuredOutput(
+export function parseActionsAndReportsFromStructuredOutput(
   response: string,
   sceneType?: string,
   allowedActions?: string[],
   logger: GenerationLogger = noopGenerationLogger,
-): Action[] {
+): ParsedStructuredSceneActions {
   const log = logger;
   // Step 1: Strip markdown code fences if present
   const cleaned = stripCodeFences(response.trim());
@@ -54,7 +141,7 @@ export function parseActionsFromStructuredOutput(
 
   if (startIdx === -1) {
     log.warn('No JSON array found in response');
-    return [];
+    return { actions: [], scientificIssueReports: [] };
   }
 
   const jsonStr = endIdx > startIdx ? cleaned.slice(startIdx, endIdx + 1) : cleaned.slice(startIdx); // unclosed array — let partial-json handle it
@@ -76,22 +163,30 @@ export function parseActionsFromStructuredOutput(
         );
       } catch (e) {
         log.warn('Failed to parse JSON array:', (e as Error).message);
-        return [];
+        return { actions: [], scientificIssueReports: [] };
       }
     }
   }
 
   if (!Array.isArray(items)) {
     log.warn('Parsed result is not an array');
-    return [];
+    return { actions: [], scientificIssueReports: [] };
   }
 
-  // Step 4: Convert items to Action[]
+  // Step 4: Convert items to Action[] and extract internal scientific_issue_report items
   const actions: Action[] = [];
+  const scientificIssueReports: ScientificIssueReportInput[] = [];
 
   for (const item of items) {
     if (!item || typeof item !== 'object' || !('type' in item)) continue;
     const typedItem = item as Record<string, unknown>;
+
+    if (typedItem.type === 'scientific_issue_report') {
+      if (scientificIssueReports.length >= REPORTS_MAX_PER_SCENE) continue;
+      const parsed = parseScientificIssueReportItem(typedItem, log);
+      if (parsed) scientificIssueReports.push(parsed);
+      continue;
+    }
 
     if (typedItem.type === 'text') {
       const text = ((typedItem.content as string) || '').trim();
@@ -176,5 +271,29 @@ export function parseActionsFromStructuredOutput(
     }
   }
 
-  return result;
+  return { actions: result, scientificIssueReports };
+}
+
+/**
+ * Parse a complete LLM response in JSON Array format into an ordered Action[] array.
+ *
+ * Expected format (new):
+ * [{"type":"action","name":"spotlight","params":{"elementId":"..."}},
+ *  {"type":"text","content":"speech content"},...]
+ *
+ * Also supports legacy format:
+ * [{"type":"action","tool_name":"spotlight","parameters":{"elementId":"..."}},...]
+ *
+ * Text items become `speech` actions; action items are converted to their
+ * respective action types (spotlight, discussion, etc.).
+ * The original interleaving order is preserved.
+ */
+export function parseActionsFromStructuredOutput(
+  response: string,
+  sceneType?: string,
+  allowedActions?: string[],
+  logger: GenerationLogger = noopGenerationLogger,
+): Action[] {
+  return parseActionsAndReportsFromStructuredOutput(response, sceneType, allowedActions, logger)
+    .actions;
 }

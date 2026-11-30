@@ -230,6 +230,15 @@ export function validateNarrationSignposting(
   return issues;
 }
 
+/**
+ * Natural narration W2 (D-4 a): only missing narration and repeated greetings
+ * trigger a re-roll. `TOPIC_NOT_SIGNALED` stays detected for logging, W1
+ * telemetry, and the meter, but no longer forces a re-roll.
+ */
+export function isSignpostingRerollIssue(issue: NarrationSignpostingIssue): boolean {
+  return issue.code === 'NARRATION_MISSING' || issue.code === 'REPEATED_GREETING';
+}
+
 const REQUIRED_OPENING: Readonly<Record<SceneTransitionKind, string>> = {
   opening: 'greet once and introduce the lesson topic by name',
   'new-topic':
