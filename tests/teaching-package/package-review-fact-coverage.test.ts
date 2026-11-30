@@ -1450,9 +1450,15 @@ describe('F-W3: the fix loop on lesson 309', () => {
       ),
     ).toEqual(['التبريد', 'الثلاجات', 'المكيفات', 'الكريمات']);
     // Two of the reviewer's own S8 on one slide are two copies of one problem: the newest.
-    const copies = before
-      .slice(0, 2)
-      .map((finding, index) => ({ ...finding, factOf: undefined, id: `f${index + 1}` }));
+    // SCI-02 (9d932834): a copy says the same thing about the same unit; two different
+    // problems on one slide are kept apart.
+    const copies = before.slice(0, 2).map((finding, index) => ({
+      ...finding,
+      factOf: undefined,
+      whatIsWrong: before[0]!.whatIsWrong,
+      bookEvidence: before[0]!.bookEvidence,
+      id: `f${index + 1}`,
+    }));
     expect(
       seedRefixFindings(copies, reviewSlidesOf(SCENES)).findings.map((finding) => finding.id),
     ).toEqual(['f2']);

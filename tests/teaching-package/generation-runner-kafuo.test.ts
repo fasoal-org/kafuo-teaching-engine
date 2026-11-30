@@ -947,7 +947,13 @@ describe('teaching package generation runner — Kafuo Layer B', () => {
         sourceUnits?: Array<{ id: string; title: string | null; text: string }>;
       };
       expect(execution.sourceUnits).toEqual([
-        { id: '2900', title: 'Pressure', text: 'Pressure is force per unit area.' },
+        {
+          id: '2900',
+          title: 'Pressure',
+          text: 'Pressure is force per unit area.',
+          // SCI-02 (9d932834): each unit carries its revision, for source citations.
+          contentRevisionId: 'rev-1',
+        },
       ]);
     });
 
