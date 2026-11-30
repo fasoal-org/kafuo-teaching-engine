@@ -1849,7 +1849,6 @@ export function bookStructureRequirement(
  */
 function checkListLine(
   book: KafuoBookStructure,
-  lessonBudget = false,
   oneSlideChecks = false,
 ): string[] {
   const checks = book.units.filter(
@@ -1862,11 +1861,6 @@ function checkListLine(
   if (oneSlideChecks) {
     return [
       `Each of these checks gets ONE check slide (contentRole worked_example: items verbatim, pause, then solution) right after its example's slide: ${list}.`,
-    ];
-  }
-  if (lessonBudget) {
-    return [
-      `Each of these checks gets its solution slide (contentRole worked_example) right after its example's slide: ${list}.`,
     ];
   }
   return [
@@ -1913,15 +1907,15 @@ function learnerFirstLines(
   book: KafuoBookStructure,
   oneIdea = false,
   maths = true,
-  lessonBudget = false,
+  oneSlideChecks = false,
 ): string[] {
   const reading = book.units.some((unit) =>
     /MATH_READING|VOCABULARY_LINK/.test(String(unit.kind ?? '')),
   );
   return [
-    `LEARNER-FIRST (${lessonBudget ? 'g5.v13' : oneIdea ? 'g5.v12' : 'g5.v10'}), for a weak student:`,
+    `LEARNER-FIRST (${oneSlideChecks ? 'g5.v13' : oneIdea ? 'g5.v12' : 'g5.v10'}), for a weak student:`,
     DEFINITION_BOX_RULE +
-      (lessonBudget ? V13_CONCEPT_RULE : oneIdea ? ONE_IDEA_RULE : SAME_IDEA_RULE),
+      (oneSlideChecks ? V13_CONCEPT_RULE : oneIdea ? ONE_IDEA_RULE : SAME_IDEA_RULE),
     ...(reading
       ? [
           '- Teach each kind=MATH_READING («قراءة الرياضيات») and kind=VOCABULARY_LINK («ربط المفردات») unit where the book prints it, on the slide that first uses its notation or term (cite it there).',
@@ -2027,16 +2021,10 @@ function learnerFirstRequirement(
     '',
     `BOOK-STRUCTURED LESSON (${versionLabel}). Each [[CONTENT_UNIT]] marker shows the kind the book`,
     `printed it as and its lesson part. The lesson template maps kinds to elements: ${rules}.`,
-    ...(lessonBudget
+    ...(isMathV13
       ? [
           'Plan in the book order: every required unit is taught and cited; several related units of',
           'the same part and objective may share one teaching slide.',
-        ]
-      : [
-          'Plan in the book order: every required unit gets its own instructional slide that cites it.',
-        ]),
-    ...(isMathV13
-      ? [
           'CHECKS (g5.v13 MATH — one-slide check): every try_it unit gets ONE slide (contentRole',
           "worked_example) that states every one of the check's items (1A, 1B, …) verbatim, invites",
           'the learner to pause and try it, and then solves and explains EVERY item step by step in',
@@ -2047,35 +2035,24 @@ function learnerFirstRequirement(
           'and never checks of two lesson parts.',
           "An example's own slide cites only the example, not the check that follows it.",
         ]
-      : lessonBudget
-        ? [
-            'CHECKS (g5.v13): do NOT plan a separate check_understanding slide where the engine adds',
-            "the learner's attempt quiz; plan ONE solution slide (contentRole worked_example) PER CHECK",
-            "that cites the check's unit, states every item verbatim, and solves and explains EVERY item",
-            'in the book order, each to a final answer from the given data. Keep a separate',
-            'check_understanding slide only when the check needs a figure that the quiz cannot show.',
-            'Never split a check across slides: each check has exactly one solution slide.',
-            'ONE CHECK PER SLIDE: each solution slide cites ONE check unit. Never two checks on one',
-            'slide, and never checks of two lesson parts.',
-            "An example's own slide cites only the example, not the check that follows it.",
-          ]
-        : [
-            'CHECKS: every try_it unit gets ONE try-it slide (contentRole check_understanding) that states',
-            "every one of the check's items (1A, 1B, …) verbatim, without answers and without solving.",
-            "The engine adds the learner's attempt right after it. Then ONE solution slide (contentRole",
-            "worked_example) PER CHECK that cites the check's unit and solves and explains EVERY item, in",
-            "the book order, each to a final answer from the given data. Never split a check's solution",
-            'across slides: each check has exactly one solution slide.',
-            ...(bookPartPlacement
-              ? [
-                  'ONE CHECK PER SLIDE: a try-it slide and its solution slide each cite ONE check unit.',
-                  'Never two checks on one slide, and never checks of two lesson parts.',
-                ]
-              : []),
-            "Never solve a try_it unit before its try-it slide: an example's own slide cites only",
-            'the example, not the check that follows it.',
-          ]),
-    ...checkListLine(book, lessonBudget, isMathV13),
+      : [
+          'Plan in the book order: every required unit gets its own instructional slide that cites it.',
+          'CHECKS: every try_it unit gets ONE try-it slide (contentRole check_understanding) that states',
+          "every one of the check's items (1A, 1B, …) verbatim, without answers and without solving.",
+          "The engine adds the learner's attempt right after it. Then ONE solution slide (contentRole",
+          "worked_example) PER CHECK that cites the check's unit and solves and explains EVERY item, in",
+          "the book order, each to a final answer from the given data. Never split a check's solution",
+          'across slides: each check has exactly one solution slide.',
+          ...(bookPartPlacement
+            ? [
+                'ONE CHECK PER SLIDE: a try-it slide and its solution slide each cite ONE check unit.',
+                'Never two checks on one slide, and never checks of two lesson parts.',
+              ]
+            : []),
+          "Never solve a try_it unit before its try-it slide: an example's own slide cites only",
+          'the example, not the check that follows it.',
+        ]),
+    ...checkListLine(book, isMathV13),
     ...(maths
       ? [
           'VISIBLE WORKING: every solution plans each hidden step as its own key point, by type:',
@@ -2118,7 +2095,7 @@ function learnerFirstRequirement(
             'paired with the same example.',
           ]
         : []),
-    ...learnerFirstLines(book, bookPartPlacement, maths, lessonBudget),
+    ...learnerFirstLines(book, bookPartPlacement, maths, isMathV13),
     ...(lessonBudget
       ? [
           'VISIBLE VS SPOKEN (g5.v13): put facts the learner must see on the slide in keyPoints',
