@@ -17,6 +17,7 @@
 - Every question must include `points` (assign different point values based on difficulty and complexity)
 - Short answer questions must include a detailed `commentPrompt` with grading rubric
 - If math formulas are needed, use plain text description instead of LaTeX syntax
+- Before returning, check each question internally: a clear stem, accurate content, the correct key, alignment with what this quiz assesses, valid options, and nothing beyond what was taught. Fix any problem, then return only the JSON.
 
 ## Question Types
 

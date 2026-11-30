@@ -16,6 +16,8 @@
 - steps with no reasoning
 - a general method detached from this problem (that is a procedure)
 
+**Before returning.** Check internally that the solution is correct, uses the book's method, keeps the intermediate working, justifies each step, verifies the result where the data allow, and reads clearly. Fix any problem.
+
 **If it does not fit.** Never abbreviate the solution. Present the steps this slide owns completely; the solution continues on a following worked-example slide.
 
 Arrangement is yours to design: choose the hierarchy, grouping and visual structure that serve this purpose best — no fixed arrangement is expected.

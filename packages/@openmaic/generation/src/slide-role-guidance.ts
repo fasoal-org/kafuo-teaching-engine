@@ -264,7 +264,7 @@ const NARRATION_RULES: Readonly<Record<string, string>> = {
   check_understanding:
     'Pose the question and give the learner time to think. You MUST NOT reveal or explain the answer, and never mention scores, points, attempts or grades.',
   worked_example:
-    'Work the problem step by step to its final answer and say that answer clearly. When the item asks to guess, estimate or predict, give a reasoned value derived from the given data and say it is an estimate.',
+    "Work the problem step by step to its final answer and say that answer clearly. When the item asks to guess, estimate or predict, give a reasoned value derived from the given data and say it is an estimate. Before returning, check that every step is correct, uses the book's method and is justified, and that the result is verified where the data allow.",
   summary: 'Consolidate what was taught. Introduce NO new concept.',
   structural:
     'Keep narration brief and orienting; do not add teaching content this slide does not show.',
@@ -276,7 +276,7 @@ const NARRATION_RULES: Readonly<Record<string, string>> = {
  */
 const LEARNER_FIRST_NARRATION_RULES: Readonly<Record<string, string>> = {
   worked_example:
-    "Work EVERY item this slide shows, in order, each step by step to its final answer, and say each answer clearly. When an item asks to guess, estimate or predict, say what is expected and why the data support it, with the book's own method, and say it is an estimate.",
+    "Work EVERY item this slide shows, in order, each step by step to its final answer, and say each answer clearly. When an item asks to guess, estimate or predict, say what is expected and why the data support it, with the book's own method, and say it is an estimate. Before returning, check that every step is correct, uses the book's method and is justified, and that each result is verified where the data allow.",
 };
 
 /** Role guidance for the slide NARRATION (actions) generator. */

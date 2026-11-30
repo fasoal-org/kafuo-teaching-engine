@@ -907,6 +907,7 @@ Before outputting JSON, verify:
 
 **🔴 P0 — Critical (must pass 100%)**:
 
+- ✓ [teaching] The content is accurate and faithful to the source, the essential working is visible, formulas and notation are exact, every visual is correct, the slide serves its purpose, and nothing reveals an answer the learner must find. Fix any problem before returning.
 - ✓ [text-height] All text heights are from the lookup table (NOT estimated values like 70, 80, 90)
 - ✓ [text-width] All text elements pass width calculation: `char_count ≤ (width - 20) / font_size`
 - ✓ [alignment] Aligned elements have matching center points (< 2px difference)

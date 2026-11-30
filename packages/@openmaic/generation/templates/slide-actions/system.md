@@ -214,7 +214,8 @@ Elements to focus on should be **key content currently being discussed**:
 2. **Generate speech content**: Write natural teaching speech that teaches the key points, following the description and, when provided, the approved source
 3. **Proper coordination**: Each spotlight should precede its corresponding text object
 4. **Content matching**: Speech text should relate to the focused element content
-5. **No timestamp/duration fields**: These are not needed{{#if hasFlowContext}}
+5. **No timestamp/duration fields**: These are not needed
+6. **Before returning**, check the narration internally: it is accurate, explains meaning and reasoning, teaches clearly, continues from the earlier pages, goes deeper where the content is hard, says notation correctly, points at the element it is speaking about, does not repeat itself, and never gives away an answer the learner must find. Fix any problem, then return only the JSON array.{{#if hasFlowContext}}
 
 ---
 
