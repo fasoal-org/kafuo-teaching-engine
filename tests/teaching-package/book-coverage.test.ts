@@ -380,6 +380,17 @@ describe('W4: g5.v13 same-part concept consolidation and check-slide rules', () 
       'This lesson budget replaces any general duration or scenes-per-minute guidance.',
     );
     expect(v12Text).not.toContain('This lesson budget replaces any general duration');
+    // Experiment (1 Dec 2026, audit RC1): v13 lets narrationPoints carry book-derived meaning.
+    expect(v13Text).toContain("MEANING ON A CONCEPT'S FIRST SLIDE");
+    expect(
+      bookPartsRequirement(map, flow, null, paragraphs, {
+        lessonBudget: true,
+        oneSlideChecks: true,
+        reservedAttemptQuizzes: 0,
+        maxScenes: 30,
+      }),
+    ).toContain("MEANING ON A CONCEPT'S FIRST SLIDE");
+    expect(v12Text).not.toContain('MEANING ON A CONCEPT');
 
     // No missing_try_it on v13 when check has a worked_example solution slide
     const checkBook = {

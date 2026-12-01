@@ -101,6 +101,8 @@ import {
 import {
   annotateBookMarkers,
   bookPartPlacementWarnings,
+  DEFINITION_NOT_FIRST,
+  withDefinitionFirstNotes,
   bookUnitFactsOf,
   exerciseBlockRequirement,
   isBookPartPlacementModel,
@@ -2020,6 +2022,17 @@ async function runKafuoAttempt(
                   // final plan (never its Scenes) and kept for the reviewer.
                   if (coverageBook?.bookPartPlacement === true) {
                     planWarnings = bookPartPlacementWarnings(settled, coverageBook);
+                  }
+                  // Experiment (owner, 1 Dec 2026, audit RC5), g5.v13 only: the first slide
+                  // of a key concept that is not classified `definition` gets a writer note
+                  // to present and explain the unit's formal definition there, if it states
+                  // one. Its own role and kind stay (a slide may also teach a rule).
+                  const finalPlan = afterFacts ?? placed ?? examples;
+                  if (
+                    coverageBook?.lessonBudget === true &&
+                    planWarnings.some((warning) => warning.code === DEFINITION_NOT_FIRST)
+                  ) {
+                    return withDefinitionFirstNotes(finalPlan ?? settled, planWarnings);
                   }
                   return afterFacts ?? placed ?? examples;
                 },

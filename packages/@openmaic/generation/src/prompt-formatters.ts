@@ -3,7 +3,7 @@
  */
 
 import type { PdfImage } from './outline-types.js';
-import type { AgentInfo, SceneGenerationContext } from './pipeline-types.js';
+import type { AgentInfo, SceneGenerationContext, TaughtPageNote } from './pipeline-types.js';
 
 /** Build a course context string for injection into action prompts */
 export function buildCourseContext(
@@ -15,8 +15,8 @@ export function buildCourseContext(
 
   const lines: string[] = [];
 
-  // Course outline with position marker
-  lines.push('Course Outline:');
+  // Course outline with position marker (the PLAN: a later title is not yet taught)
+  lines.push(ctx.taughtSoFar ? 'Course Outline (planned pages):' : 'Course Outline:');
   ctx.allTitles.forEach((t, i) => {
     const marker = i === ctx.pageIndex - 1 ? ' ← current' : '';
     lines.push(`  ${i + 1}. ${t}${marker}`);
@@ -46,15 +46,86 @@ export function buildCourseContext(
     );
   }
 
+  // Experiment (1 Dec 2026, audit RC3): what earlier pages actually showed.
+  const taught = taughtSoFarLines(ctx.taughtSoFar);
+  if (taught.length > 0) {
+    lines.push('');
+    lines.push(...taught);
+  }
+
   // Previous page speech for transition reference
   if (ctx.previousSpeeches.length > 0) {
     lines.push('');
     lines.push('Previous page speech (for transition reference):');
     const lastSpeech = ctx.previousSpeeches[ctx.previousSpeeches.length - 1];
-    lines.push(`  "...${lastSpeech.slice(-150)}"`);
+    lines.push(`  "...${lastSpeech.slice(ctx.taughtSoFar ? -300 : -150)}"`);
   }
 
   return lines.join('\n');
+}
+
+/** The most earlier pages {@link taughtSoFarLines} lists (the latest ones). */
+export const TAUGHT_SO_FAR_MAX_PAGES = 14;
+/** The most bold terms one page contributes, and the longest one kept. */
+const TAUGHT_TERMS_PER_PAGE = 4;
+const TAUGHT_TERM_MAX_CHARS = 70;
+
+/** Roles whose canvas terms are taught ideas (definitions, rules, the closing list). */
+const TERM_ROLES: ReadonlySet<string> = new Set([
+  'orientation',
+  'explanation',
+  'procedure',
+  'summary',
+]);
+
+function plainText(html: string): string {
+  return html
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Experiment (owner, 1 Dec 2026, audit RC3): the note of one GENERATED page for the
+ * narration of later pages — its title and, on a teaching slide, the bold terms its canvas
+ * showed. Read only from generated content: deterministic, no model call.
+ */
+export function taughtPageNote(input: {
+  page: number;
+  title: string;
+  type: string;
+  contentRole?: string;
+  content: unknown;
+}): TaughtPageNote {
+  const terms: string[] = [];
+  if (input.type === 'slide' && TERM_ROLES.has(String(input.contentRole ?? ''))) {
+    const elements = (input.content as { elements?: unknown } | null | undefined)?.elements;
+    for (const element of Array.isArray(elements) ? elements : []) {
+      const html = (element as { content?: unknown }).content;
+      if (typeof html !== 'string') continue;
+      for (const match of html.matchAll(/<(strong|b)\b[^>]*>([\s\S]*?)<\/\1>/gi)) {
+        const term = plainText(match[2] ?? '').replace(/[:：،,]+$/u, '').trim();
+        if (term.length < 2 || terms.includes(term)) continue;
+        terms.push(term.length > TAUGHT_TERM_MAX_CHARS ? `${term.slice(0, TAUGHT_TERM_MAX_CHARS - 1)}…` : term);
+        if (terms.length >= TAUGHT_TERMS_PER_PAGE) break;
+      }
+      if (terms.length >= TAUGHT_TERMS_PER_PAGE) break;
+    }
+  }
+  return { page: input.page, title: input.title, terms };
+}
+
+function taughtSoFarLines(notes: readonly TaughtPageNote[] | undefined): string[] {
+  if (!notes || notes.length === 0) return [];
+  const latest = notes.slice(-TAUGHT_SO_FAR_MAX_PAGES);
+  return [
+    'Already shown on earlier pages of this lesson (read from the generated slides; it says what was shown, never that the learner understood or answered anything). Build on it: refer back where it helps, do not re-teach a definition or re-read a symbol list already given, and say each symbol and term the same way as before:',
+    ...latest.map(
+      (note) =>
+        `  ${note.page}. ${note.title}${note.terms.length > 0 ? ` — shown: ${note.terms.join('؛ ')}` : ''}`,
+    ),
+  ];
 }
 
 /** Format agent list for injection into action prompts */

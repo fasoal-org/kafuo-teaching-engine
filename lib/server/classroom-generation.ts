@@ -27,8 +27,10 @@ import {
   interactiveWidgetTypeOf,
   isProhibitedWidgetOutline,
   visibleCanvasText,
+  taughtPageNote,
   type AICallFn,
   type AgentInfo,
+  type TaughtPageNote,
   type OutlineAnswerReport,
   type OutlineDiagnostic,
   type PdfImage,
@@ -2769,6 +2771,9 @@ export async function generateClassroom(
     let generatedScenes = 0;
     const sceneScientificReports = new Map<string, ScientificIssueReportInput[]>();
     let previousSpeeches: string[] = [];
+    // Experiment (owner, 1 Dec 2026, conceptual-teaching audit RC3): the pages this run has
+    // actually generated so far, for the narration of later pages (actions are serial).
+    const taughtSoFar: TaughtPageNote[] = [];
 
     // Resume of a `scenes` checkpoint: every valid Scene of the retained Stage is
     // kept as-is; only the pending outlines (and any outline without a Scene)
@@ -3393,6 +3398,15 @@ export async function generateClassroom(
           retainedSceneIds.add(retained.id);
           generatedScenes += 1;
           previousSpeeches = spokenTexts(retained.actions ?? []);
+          taughtSoFar.push(
+            taughtPageNote({
+              page: index + 1,
+              title: retained.title ?? outline.title,
+              type: retained.type,
+              contentRole: outline.contentRole,
+              content: retained.content,
+            }),
+          );
           continue;
         }
         const safeOutline = prepared[index]!.safeOutline;
@@ -3597,6 +3611,7 @@ export async function generateClassroom(
           totalPages: pages.length,
           allTitles: pages.map((planned) => planned.title),
           previousSpeeches,
+          taughtSoFar: [...taughtSoFar],
         };
         let actionsFellBack = false;
         let latestSceneScientificReports: ScientificIssueReportInput[] = [];
@@ -3818,6 +3833,15 @@ export async function generateClassroom(
         generatedScenes += 1;
         previousSpeeches = actions.flatMap((action) =>
           action.type === 'speech' && typeof action.text === 'string' ? [action.text] : [],
+        );
+        taughtSoFar.push(
+          taughtPageNote({
+            page: sceneCtx.pageIndex,
+            title: safeOutline.title,
+            type: safeOutline.type,
+            contentRole: safeOutline.contentRole,
+            content,
+          }),
         );
         const progressEnd = 30 + Math.floor(((index + 1) / Math.max(outlines.length, 1)) * 60);
         await options.onProgress?.({

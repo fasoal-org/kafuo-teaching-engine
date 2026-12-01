@@ -2246,6 +2246,31 @@ export interface PlanWarning {
 
 /** g5.v12 warning: the first slide using a key concept carries no definition box. */
 export const DEFINITION_NOT_FIRST = 'DEFINITION_NOT_FIRST';
+/** Experiment (1 Dec 2026, audit RC5): the writer note a definition-first slide carries. */
+export const DEFINITION_FIRST_NOTE =
+  "DEFINITION FIRST: this is the first slide that uses this key concept. If its cited unit states a formal definition, present it here as a definition box (the term in bold, the book's exact wording) and, in the narration, state it as the definition and explain what it means before using it; the slide keeps its own role (it may also teach a rule or formula).";
+
+/**
+ * Experiment (owner, 1 Dec 2026, audit RC5): add {@link DEFINITION_FIRST_NOTE} to the
+ * description of every outline a {@link DEFINITION_NOT_FIRST} warning names, once
+ * (idempotent). Never changes a role, a kind, the slide count or any other field.
+ */
+export function withDefinitionFirstNotes<T extends SceneOutline>(
+  outlines: readonly T[],
+  warnings: readonly PlanWarning[],
+): T[] {
+  const named = new Set(
+    warnings
+      .filter((warning) => warning.code === DEFINITION_NOT_FIRST && warning.outlineId)
+      .map((warning) => warning.outlineId!),
+  );
+  return outlines.map((outline) =>
+    named.has(outline.id) && !(outline.description ?? '').includes(DEFINITION_FIRST_NOTE)
+      ? { ...outline, description: `${outline.description ?? ''}\n\n${DEFINITION_FIRST_NOTE}`.trim() }
+      : outline,
+  );
+}
+
 /** g5.v12 warning: the exercise slides are not in the engine's order (easiest first). */
 export const EXERCISES_NOT_EASIEST_FIRST = 'EXERCISES_NOT_EASIEST_FIRST';
 /** g5.v12 warning: the plan has no closing summary slide. */

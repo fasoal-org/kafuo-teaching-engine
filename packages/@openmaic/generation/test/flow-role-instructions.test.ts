@@ -121,6 +121,22 @@ describe('flowInstructionsForRole (Waves 3–4)', () => {
     expect(out).not.toContain('محرم = 1');
   });
 
+  it('experiment 1 Dec 2026: the g5.v13 closing «(role summary) that gathers …» reaches the summary slide', () => {
+    const v13Closing =
+      "Only in the lesson's last objective, end with one closing slide (role summary) that gathers the whole lesson: each formal definition the lesson taught, in the book's wording and briefly, the lesson's laws or rules, and how these ideas connect; it re-solves no example and adds no new content.";
+    const v13 = G5_V12_MATH_INSTRUCTIONS.replace(
+      "Only in the lesson's last objective, end with one closing slide (role summary): the lesson's main ideas in two short lines.",
+      v13Closing,
+    );
+    expect(v13).toContain('(role summary) that gathers');
+    const summary = flowInstructionsForRole(v13, 'summary');
+    expect(summary).toContain('how these ideas connect');
+    expect(summary).not.toContain('EXERCISES:');
+    // Other roles still drop it, and v12's colon form still works (above).
+    expect(flowInstructionsForRole(v13, 'worked_example')).not.toContain('how these ideas connect');
+    expect(flowInstructionsForRole(v13, 'explanation')).not.toContain('how these ideas connect');
+  });
+
   it('fails safe: returns full text unchanged when role is undefined/unmapped or no known markers exist', () => {
     expect(flowInstructionsForRole(G5_V12_CORE_INSTRUCTIONS, undefined)).toBe(
       G5_V12_CORE_INSTRUCTIONS,

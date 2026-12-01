@@ -74,6 +74,7 @@ import {
 } from '@/lib/server/teaching-package/package-review-facts';
 import {
   BOOK_FACT_CHECK,
+  CONCEPT_TEACHING_CHECK,
   GENERATION_ISSUE_CHECK,
   QUIZ_UNIT_CHECK,
   LABEL_SCRIPT_CHECK,
@@ -307,6 +308,8 @@ export function teacherOnlyReason(
   slides: readonly ReviewSlide[],
 ): TeacherReason | null {
   if (finding.check === 'S5') return 'S5_TEACHER_ONLY';
+  // Experiment (1 Dec 2026, audit RC7): a conceptual-teaching note is advisory.
+  if (finding.check === CONCEPT_TEACHING_CHECK) return 'TEACHING_NOTE';
   const slide = slides.find((candidate) => candidate.id === finding.targetId);
   // g5.v12 (fact coverage): an S8 with no slide names a paragraph the lesson has no
   // slide for. Nothing is regenerated: the fix loop inserts one.

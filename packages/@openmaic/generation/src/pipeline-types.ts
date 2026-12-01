@@ -20,6 +20,21 @@ export interface SceneGenerationContext {
   totalPages: number; // Total number of pages
   allTitles: string[]; // All page titles in order
   previousSpeeches: string[]; // Speech texts from the previous page only
+  /**
+   * Experiment (owner, 1 Dec 2026, conceptual-teaching audit RC3): what the earlier pages
+   * of THIS run actually showed, read from their generated content (never the plan, never a
+   * model summary). Absent → unchanged prompt.
+   */
+  taughtSoFar?: TaughtPageNote[];
+}
+
+/** One earlier generated page, as {@link SceneGenerationContext.taughtSoFar} lists it. */
+export interface TaughtPageNote {
+  /** The page's 1-based position. */
+  page: number;
+  title: string;
+  /** The bold terms its canvas showed (a teaching slide only), deduplicated and short. */
+  terms: string[];
 }
 
 // ==================== Generated Slide Data Interface ====================

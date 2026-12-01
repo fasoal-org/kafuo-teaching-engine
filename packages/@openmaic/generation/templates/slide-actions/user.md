@@ -24,7 +24,7 @@ Planner's note: {{description}}
 Teach this slide's part of the source: the definitions, reasoning and worked-example steps the slide covers, accurately and in full, in natural speech. Do not read the source out word for word, never mention "source sections", and leave the parts of the source that belong to other slides.
 {{/if}}{{#if hasNarrationPoints}}
 
-### Must say (printed textbook facts for narration — grounded in the approved source above, not shown on the slide)
+### Must say (grounded in the approved source above, not shown on the slide: printed textbook facts, and statements of what an idea means that follow from the book)
 {{narrationPointsText}}
 {{/if}}
 {{courseContext}}

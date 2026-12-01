@@ -298,6 +298,17 @@ const BOOK_PART_RULES: readonly string[] = [
   '  The first teaching slide of each part names the part in its title.',
 ];
 
+/**
+ * Experiment (owner, 1 Dec 2026, conceptual-teaching audit RC1): a plan channel for meaning.
+ * narrationPoints already reach the narration writer and the trim pass already protects them.
+ */
+const MEANING_IN_NARRATION_POINTS: readonly string[] = [
+  "- MEANING ON A CONCEPT'S FIRST SLIDE: its narrationPoints also carry one or two statements",
+  "  of what the concept means that follow directly from the book's own wording or example",
+  '  (which points or values satisfy an equation, what a symbol measures, how two forms of one',
+  '  formula relate). Never a new fact, cause or definition.',
+];
+
 const BOOK_PART_RULES_V13: readonly string[] = [
   'g5.v13 RULES (the engine checks each one before any slide is generated):',
   '- EVERY LISTED UNIT IS TAUGHT: teach every unit listed above inside its part and in book',
@@ -309,6 +320,7 @@ const BOOK_PART_RULES_V13: readonly string[] = [
   '- VISIBLE VS SPOKEN: put definitions, equations, numbers with units, names and dates a',
   '  quiz asks about, and solution steps in keyPoints; supporting printed facts may go in',
   '  narrationPoints. Never put a quiz-cited fact in narrationPoints only.',
+  ...MEANING_IN_NARRATION_POINTS,
   '- CHECKS WITH ATTEMPT QUIZZES: where an attempt quiz asks a check, do NOT plan a',
   '  separate check_understanding slide; plan the solution slide (contentRole worked_example)',
   '  which states the question and then solves it. Keep a separate check_understanding slide',
@@ -332,6 +344,7 @@ const BOOK_PART_RULES_V13_MATH: readonly string[] = [
   '- VISIBLE VS SPOKEN: put definitions, equations, numbers with units, names and dates a',
   '  quiz asks about, and solution steps in keyPoints; supporting printed facts may go in',
   '  narrationPoints. Never put a quiz-cited fact in narrationPoints only.',
+  ...MEANING_IN_NARRATION_POINTS,
   '- ONE-SLIDE CHECKS (g5.v13 MATH): each check («تحقق من فهمك») gets ONE slide',
   '  (contentRole worked_example) that states every item verbatim, invites the learner to',
   '  pause and try it in narration, and then solves every item step by step. Do NOT plan a',
