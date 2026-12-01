@@ -82,6 +82,7 @@ import { applyPlanAutoFixes } from '@/lib/server/teaching-package/plan-auto-fixe
 import {
   placeCandidate,
   personPlacedOutlines,
+  taughtAloneUnits,
 } from '@/lib/server/teaching-package/book-part-placement';
 import { PLAN_REVIEW_PROMPT_VERSION, reviewPlan } from '@/lib/server/teaching-package/plan-review';
 import { createPlanReviewAiCall } from '@/lib/server/teaching-package/routed-plan-review-call';
@@ -628,7 +629,14 @@ export async function runCheckpointPlanReview(
     // run: never over a person who moved or re-staged a slide (their correction stands),
     // and kept only when the re-diagnosis finds nothing the planned order did not have.
     if (diagnosisContext.bookParts && !personPlacedOutlines(checkpoint.editLog)) {
-      const placed = placeCandidate(outlines, diagnosisContext.bookParts, flow, diagnose);
+      // Experiment C5.4: the run's own back-reference rule for the placement inside.
+      const placed = placeCandidate(
+        outlines,
+        diagnosisContext.bookParts,
+        flow,
+        diagnose,
+        taughtAloneUnits(outlines, diagnosisContext.bookParts),
+      );
       outlines = placed.outlines;
       blocking = placed.blocking;
       if (placed.rolledBackFor.length > 0) {

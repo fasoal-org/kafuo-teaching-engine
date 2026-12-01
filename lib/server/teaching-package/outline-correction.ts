@@ -63,6 +63,7 @@ import {
   findBookOrderDiagnostics,
   listedPartUnitIds,
   SLIDE_OUT_OF_BOOK_ORDER,
+  taughtAloneUnits,
   type BookPartMap,
 } from '@/lib/server/teaching-package/book-part-placement';
 import {
@@ -279,7 +280,15 @@ export function appOutlineDiagnostics(
   // g5.v12: a teaching slide outside the book's order (W1.4), in the same one diagnosis,
   // so the placement runs before anything blocks on it and an edit re-checks it too.
   if (context.bookParts) {
-    diagnostics.push(...findBookOrderDiagnostics(outlines, context.bookParts, context.flow));
+    // Experiment C5.4: the run's own back-reference rule, so an edit re-checks it alike.
+    diagnostics.push(
+      ...findBookOrderDiagnostics(
+        outlines,
+        context.bookParts,
+        context.flow,
+        taughtAloneUnits(outlines, context.bookParts),
+      ),
+    );
   }
   return diagnostics;
 }

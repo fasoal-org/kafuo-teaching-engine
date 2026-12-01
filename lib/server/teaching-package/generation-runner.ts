@@ -131,6 +131,7 @@ import {
   placeWithGuard,
   bookPartMapRefusal,
   SLIDE_OUT_OF_BOOK_ORDER,
+  taughtAloneUnits,
   type BookPartPlacementResult,
   type PlacedCandidate,
   untaughtListedPartUnits,
@@ -1436,7 +1437,15 @@ async function runKafuoAttempt(
       // order gate is then left open for the next step (fail closed).
       let placed: PlacedCandidate;
       try {
-        placed = placeCandidate(candidate, placing, kafuo.teachingFlow, diagnoseOpen);
+        // Experiment C5.4: a back-reference to a unit taught alone in its own block does
+        // not place the slide that cites it again.
+        placed = placeCandidate(
+          candidate,
+          placing,
+          kafuo.teachingFlow,
+          diagnoseOpen,
+          taughtAloneUnits(candidate, placing),
+        );
       } catch (error) {
         log.warn(
           `Teaching package attempt ${attemptId} run ${run}: book-part placement in repair failed; the plan stays as it is`,
@@ -1483,7 +1492,13 @@ async function runKafuoAttempt(
           coverageBook && normalizedSource
             ? restructuredByBookParts(ruled.outlines, coverageRepairContext())
             : ruled.outlines;
-        const placed = placeCandidate(restructured, placing, kafuo.teachingFlow, diagnoseOpen);
+        const placed = placeCandidate(
+          restructured,
+          placing,
+          kafuo.teachingFlow,
+          diagnoseOpen,
+          taughtAloneUnits(restructured, placing),
+        );
         candidateOutlines = placed.outlines;
         const left = placed.placement
           ? placed.blocking
@@ -1540,8 +1555,12 @@ async function runKafuoAttempt(
         await recordPlacement(personPlaced ? 'person_placed' : 'no_map');
         return null;
       }
-      const guarded = placeWithGuard(planned, placing, kafuo.teachingFlow, (candidate) =>
-        diagnoseOpen(candidate).blocking.map((issue) => issue.code),
+      const guarded = placeWithGuard(
+        planned,
+        placing,
+        kafuo.teachingFlow,
+        (candidate) => diagnoseOpen(candidate).blocking.map((issue) => issue.code),
+        taughtAloneUnits(planned, placing),
       );
       notePlacement(guarded.placement, guarded.rolledBackFor);
       if (guarded.rolledBackFor.length > 0) {
