@@ -27,7 +27,7 @@ import type { TeachingFlowEntry, TeachingSkillRef } from '@/lib/types/teaching-p
  */
 export const SUBJECT_TEACHING_SKILLS: Readonly<Record<string, Readonly<TeachingSkillRef>>> =
   Object.freeze({
-    MATH: Object.freeze({ skillId: 'mathematics-academic-teaching', version: 'v3' }),
+    MATH: Object.freeze({ skillId: 'mathematics-academic-teaching', version: 'v4' }),
     PHYSICS: Object.freeze({ skillId: 'physics-conceptual-teaching', version: 'v4' }),
     CHEMISTRY: Object.freeze({ skillId: 'chemistry-scientific-teaching', version: 'v4' }),
     BIOLOGY: Object.freeze({ skillId: 'biology-structured-teaching', version: 'v1' }),

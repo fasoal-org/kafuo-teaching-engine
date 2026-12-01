@@ -108,7 +108,7 @@ describe('subject → Skill map', () => {
   it('selects by the routing subject code, as `subjectCodeOf` normalises it', () => {
     expect(subjectTeachingSkillFor('MATH')).toEqual({
       skillId: 'mathematics-academic-teaching',
-      version: 'v3',
+      version: 'v4',
     });
     expect(subjectTeachingSkillFor(' arabic ')).toEqual(skillOf('ARABIC'));
     for (const none of ['SOCIAL_STUDIES', 'ENGLISH', '', null, undefined]) {
@@ -220,7 +220,10 @@ describe('g5.v9 selection respects the Primary/Supporting rules', () => {
     const resolved = resolveFlowSkillPolicies(g5V9Flow(subject), CATALOG);
     expect(
       resolved.get(`${skillOf(subject).skillId}@${skillOf(subject).version}`)?.content,
-    ).toContain(METHOD_HEADING[subject]);
+    ).toContain(
+      // Experiment (1 Dec 2026): math v4 is restructured; its method lives in section 6.
+      subject === 'MATH' ? '## 6. Adapt to the mathematical content' : METHOD_HEADING[subject],
+    );
     // Only the lesson's own subject Skill is resolved for its prompts.
     const subjectIds = new Set(SUBJECTS.map((s) => skillOf(s).skillId));
     expect([...resolved.values()].filter((d) => subjectIds.has(d.skillId))).toHaveLength(1);

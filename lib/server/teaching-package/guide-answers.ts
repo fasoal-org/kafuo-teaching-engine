@@ -43,6 +43,7 @@ import {
   exerciseAttemptQuestions,
   exerciseQuestionText,
   isAttemptOutline,
+  keyedExercisePartsOf,
 } from '@/lib/server/teaching-package/attempt-quizzes';
 import {
   WHOLE_UNIT_GUIDE_KEY,
@@ -558,20 +559,42 @@ function figureImagePlan(item: ModelAnswerGuideItem & { figureImageId: string })
   };
 }
 
-function attemptKey(items: readonly KeyedGuideItem[]): string {
+function attemptKey(
+  items: readonly KeyedGuideItem[],
+  questionOf?: Readonly<Record<string, number | null>>,
+): string {
+  // Experiment (owner, 1 Dec 2026): each answer names the question it keys, in question
+  // order, so the writer never pairs stems and keys by position.
+  const indexOf = (item: KeyedGuideItem): number | null => {
+    const index = questionOf?.[guideItemKey(item)];
+    return typeof index === 'number' ? index : null;
+  };
+  const numbered = items.some((item) => indexOf(item) !== null);
+  const ordered = numbered
+    ? [...items].sort((a, b) => (indexOf(a) ?? Infinity) - (indexOf(b) ?? Infinity))
+    : items;
   return [
     `${ATTEMPT_KEY_MARKER}: these are the checked correct answers of the items below, for the`,
     'answer key and the explanation ONLY. For each item, the correct option is exactly this',
     'answer and it is one of the options; the wrong options are common mistakes. Never write',
     'the answer, or any hint of it, in the question text.',
-    ...items.map(
-      (item) =>
-        `- item ${item.display}: ${formatGuideAnswer(item.answer)}${
-          item.answer.type === 'choice'
-            ? " (keep the book's options in the book's order, so this letter is the correct one)"
-            : ''
-        }`,
-    ),
+    ...(numbered
+      ? [
+          'Write the questions in the order of the key points. A line that names a question',
+          'number is that question only: it asks exactly that book item and is keyed with that',
+          "item's answer, never with another item's.",
+        ]
+      : []),
+    ...ordered.map((item) => {
+      const index = indexOf(item);
+      const label =
+        index !== null ? `question ${index + 1} (book item ${item.display})` : `item ${item.display}`;
+      return `- ${label}: ${formatGuideAnswer(item.answer)}${
+        item.answer.type === 'choice'
+          ? " (keep the book's options in the book's order, so this letter is the correct one)"
+          : ''
+      }`;
+    }),
   ].join('\n');
 }
 
@@ -778,7 +801,13 @@ export function guideOutlinePlans(
         ? exerciseAttemptQuestions(
             exercises,
             // Lesson 2-5: the attempt's statements as the g5.v11 run split them.
-            { unitTexts: options.unitTexts, facts: options.facts ?? null, inlineQuestions: true },
+            {
+              unitTexts: options.unitTexts,
+              facts: options.facts ?? null,
+              inlineQuestions: true,
+              // Experiment (1 Dec 2026): the same split as `insertAttemptQuizzes`.
+              keyedParts: keyedExercisePartsOf(guide.keyed),
+            },
             slideQuestionsOf.get(baseId) as Record<string, number[]> | undefined,
           ).slice(0, count)
         : [];
@@ -786,7 +815,10 @@ export function guideOutlinePlans(
         for (const item of solutionItems) {
           const questions = statements.flatMap((statement, index) =>
             statement.unitId === item.contentUnitId &&
-            (item.number === null || statement.number === item.number)
+            (item.number === null || statement.number === item.number) &&
+            // Experiment (1 Dec 2026): a split part asks only its own lettered item.
+            (statement.letter === undefined ||
+              (item.letter ?? '').toLowerCase() === statement.letter)
               ? [index]
               : [],
           );
@@ -906,11 +938,12 @@ function withBlocks(
   keep: readonly KeyedGuideItem[],
   leaveOut: readonly KeyedGuideItem[],
   modelAnswers: readonly ModelAnswerGuideItem[] = [],
+  attemptQuestionOf?: Readonly<Record<string, number | null>>,
 ): SceneOutline {
   if (role === 'try') return base;
   if (role === 'attempt') {
     return keep.length > 0
-      ? { ...base, description: `${base.description}\n\n${attemptKey(keep)}` }
+      ? { ...base, description: `${base.description}\n\n${attemptKey(keep, attemptQuestionOf)}` }
       : base;
   }
   const gone = new Set(leaveOut.map(questionOf));
@@ -971,6 +1004,7 @@ export function injectGuideAnswers(
       plan?.items ?? [],
       leaveOut,
       plan?.modelAnswers,
+      plan?.questionOf,
     );
     if (
       next.description === outline.description &&
@@ -1066,5 +1100,5 @@ export function withGuideItems(
   const base = withoutGuideBlocks(outline);
   if (plan.role === 'try') return base;
   // Always a new outline: the caller records it as the settled one.
-  return { ...withBlocks(base, plan.role, keep, leaveOut, plan.modelAnswers) };
+  return { ...withBlocks(base, plan.role, keep, leaveOut, plan.modelAnswers, plan.questionOf) };
 }

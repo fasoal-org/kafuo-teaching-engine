@@ -8,10 +8,10 @@ import { OUTLINE_TIMEOUT_MS, routedCallOptions } from '@/lib/server/classroom-ge
 import { DEFAULT_TIMEOUT_MS } from '@/lib/server/teaching-model/execute';
 
 describe('routedCallOptions', () => {
-  it('gives the outline call 180 s', () => {
-    expect(OUTLINE_TIMEOUT_MS).toBe(180_000);
+  it('gives the outline call 360 s (experiment, 1 Dec 2026)', () => {
+    expect(OUTLINE_TIMEOUT_MS).toBe(360_000);
     expect(OUTLINE_TIMEOUT_MS).toBeGreaterThan(DEFAULT_TIMEOUT_MS);
-    expect(routedCallOptions('scene-outlines-stream', undefined)).toEqual({ timeoutMs: 180_000 });
+    expect(routedCallOptions('scene-outlines-stream', undefined)).toEqual({ timeoutMs: 360_000 });
   });
 
   it('keeps the default for every other stage, images passed through', () => {

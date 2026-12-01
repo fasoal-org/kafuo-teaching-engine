@@ -43,7 +43,10 @@ import {
   checkQuizReferences,
   isBankedCheckQuiz,
 } from '@/lib/server/teaching-package/check-quiz-keys';
-import { versionPartFactUnits } from '@/lib/server/teaching-package/book-fact-context';
+import {
+  versionCoverageBook,
+  versionPartFactUnits,
+} from '@/lib/server/teaching-package/book-fact-context';
 import {
   bookPartBlocksFor,
   type BookPartBlocks,
@@ -880,6 +883,15 @@ export async function regenerateSlideScene(
               | undefined
           )?.outlines?.find((entry) => entry.id === (previous.outlineId ?? previous.id))?.quizConfig
             ?.questionCount,
+          // Experiment (1 Dec 2026): the same part fallback as the run.
+          retained?.inputSnapshot
+            ? ((await versionCoverageBook(
+                pool,
+                version,
+                retained.inputSnapshot,
+                retainedUnits ?? [],
+              ).catch(() => undefined)) ?? undefined)
+            : undefined,
         )
       : null;
     const generated = await (deps.regenerate ?? regenerateOneScene)({

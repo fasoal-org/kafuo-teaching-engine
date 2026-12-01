@@ -71,7 +71,7 @@ const LESSONS: Record<Subject, Pick<SceneOutline, 'title' | 'description' | 'key
 
 /** A line of each Skill's own method; no other Skill carries it. */
 const OWN_INSTRUCTION: Record<Subject, string> = {
-  MATH: 'Select the relevant rule, formula, property or theorem, and say why it applies here.',
+  MATH: 'When using a formula, show the symbolic form, then the substitution.',
   PHYSICS: 'Explain what is happening physically before any equation',
   CHEMISTRY: 'Balance the equation when one is required, atom by atom.',
   BIOLOGY: 'Link each characteristic to the function it serves',

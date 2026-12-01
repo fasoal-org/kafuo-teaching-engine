@@ -410,5 +410,28 @@ describe('W4: g5.v13 same-part concept consolidation and check-slide rules', () 
     expect(findBookCoverageGaps(solOnly, checkBook).some((g) => g.kind === 'missing_try_it')).toBe(
       false,
     );
+
+    // Experiment (1 Dec 2026): a later quiz citing the check is its attempt on v13 (gap),
+    // but not on a one-slide-check (MATH) lesson, which has no attempt quiz for a check.
+    const solThenQuiz = [
+      ...solOnly,
+      {
+        id: 'q1',
+        type: 'quiz' as const,
+        order: 2,
+        title: 'تقييم الهدف',
+        description: 'كويز',
+        keyPoints: ['سؤال'],
+        sourceContentUnitIds: ['c1'],
+      },
+    ];
+    expect(
+      findBookCoverageGaps(solThenQuiz, checkBook).some((g) => g.kind === 'solution_before_try_it'),
+    ).toBe(true);
+    expect(
+      findBookCoverageGaps(solThenQuiz, { ...checkBook, oneSlideChecks: true as const }).some(
+        (g) => g.kind === 'solution_before_try_it',
+      ),
+    ).toBe(false);
   });
 });

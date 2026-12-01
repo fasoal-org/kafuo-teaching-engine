@@ -635,9 +635,15 @@ export function findBookCoverageGaps(
             cites(outline, unit.contentUnitId),
         );
         if (solutionIdx >= 0) {
-          const attemptIdx = outlines.findIndex(
-            (outline) => outline.type === 'quiz' && cites(outline, unit.contentUnitId),
-          );
+          // Experiment (owner, 1 Dec 2026): a one-slide-check lesson (g5.v13 MATH) has no
+          // attempt quiz for a check, so a later quiz citing the check (the objective's own
+          // quiz) is not its attempt and the order is not checked.
+          const attemptIdx =
+            book.oneSlideChecks === true
+              ? -1
+              : outlines.findIndex(
+                  (outline) => outline.type === 'quiz' && cites(outline, unit.contentUnitId),
+                );
           if (attemptIdx > solutionIdx) {
             gaps.push({
               kind: 'solution_before_try_it',

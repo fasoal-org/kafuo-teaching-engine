@@ -53,6 +53,7 @@ import { isLessonBudgetModel } from '@/lib/server/teaching-package/book-coverage
 import {
   canInsertSceneWithinBudget,
   LESSON_OVER_BUDGET,
+  lessonBudgetLimits,
 } from '@/lib/server/teaching-package/lesson-budget';
 import { createLogger } from '@/lib/logger';
 import { readVersionById } from '@/lib/persistence/teaching-package';
@@ -501,6 +502,8 @@ export interface S8RepairLadderInput {
   fittingSceneId?: string | null;
   /** Total scene count of the lesson (slides + quizzes). */
   totalSceneCount: number;
+  /** Experiment (1 Dec 2026): the lesson's scene maximum (MATH 30, others 20). */
+  maxScenes?: number;
   /** True when VISUAL_REQUIRED or a quiz-cited fact requires visible canvas changes. */
   visualRequired?: boolean;
   /** True when a quiz cites this fact (must be visible on canvas). */
@@ -623,7 +626,7 @@ export function chooseS8RepairAction(input: S8RepairLadderInput): S8RepairStep {
   }
 
   // Step 5: insert only when no fitting scene exists AND lesson is below 20 scenes.
-  const budget = canInsertSceneWithinBudget(totalSceneCount, true);
+  const budget = canInsertSceneWithinBudget(totalSceneCount, true, input.maxScenes);
   if (budget.allowed) {
     return { step: 'insert_slide', unitId };
   }
@@ -749,6 +752,7 @@ export function createPackageReviewFixLoop(deps: FixLoopDeps = {}): FixLoop {
             unitText,
             samePartScenes: partScenes,
             totalSceneCount: scenesById.size,
+            maxScenes: lessonBudgetLimits(review.subjectCode).maxScenes,
             visualRequired,
             quizCitedFact,
           });

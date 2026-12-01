@@ -543,7 +543,10 @@ const EMPTY_PLAN_ERROR = new RegExp(
 
 /** The routed lesson-plan (outline) stage and its own time limit per model attempt. */
 const OUTLINE_STAGE = 'scene-outlines-stream';
-export const OUTLINE_TIMEOUT_MS = 180_000;
+// Experiment (owner, 1 Dec 2026): 180 s → 300 s → 360 s. A g5.v13 MATH plan already took
+// 176 s / 159 s at the 20-scene budget; a longer plan timed out twice and fell back to a weak
+// model. Scene-content calls keep the 110 s default: none timed out in 655 calls.
+export const OUTLINE_TIMEOUT_MS = 360_000;
 
 /**
  * The executor options of one routed teaching call. The whole lesson plan is

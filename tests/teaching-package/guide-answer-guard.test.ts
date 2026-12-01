@@ -205,6 +205,32 @@ describe('the attempt comparator (review finding 6)', () => {
     expect(settled).toEqual([]);
   });
 
+  it('experiment 1 Dec 2026: a question keyed with ANOTHER item’s answer is re-keyed to its own', () => {
+    // One item per question (the split keyed parts): Q2 keyed with Q1's approved 32.
+    const { instance } = guard({
+      'ex-attempt': {
+        role: 'attempt',
+        items: [EX11, EX12],
+        questionOf: { '6249|11': 0, '6249|12': 1 },
+        questionCount: 2,
+      },
+    });
+    const content = quiz(
+      { question: 'أسعار: 2، 4، 8، 16. ما التالي؟', options: ['24', '32'], answer: 'B' },
+      { question: 'إنتاج مصنع. ما المتوقع؟', options: ['32', '71.9', '80'], answer: 'A' },
+    );
+    const findings = instance.checkContent(attempt, content);
+    expect(findings).toMatchObject([
+      { code: 'GUIDE_ANSWER_MISMATCH', item: { label: '12' }, questions: [1] },
+    ]);
+    const decision = instance.settle(attempt, content, findings);
+    expect(decision.kind).toBe('keep');
+    const kept = (decision as { content: { questions: Array<{ answer: string[] }> } }).content;
+    expect(kept.questions[0]!.answer).toEqual(['B']);
+    expect(kept.questions[1]!.answer).toEqual(['B']);
+    expect(instance.checkContent(attempt, kept)).toEqual([]);
+  });
+
   it('reports a stem that states the answer', () => {
     const { instance } = guard({ 'ex-attempt': { role: 'attempt', items: [ITEM] } });
     const content = quiz({

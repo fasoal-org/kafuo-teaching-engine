@@ -6,6 +6,8 @@ import {
   evaluatePlanBudget,
   LESSON_BUDGET_MAX_SCENES,
   LESSON_OVER_BUDGET,
+  lessonBudgetLimits,
+  lessonBudgetLimitsForBook,
   reservedAttemptQuizCount,
   runLessonBudgetNarrationTrimPass,
   slidesOverWordCapForTrim,
@@ -588,5 +590,32 @@ describe('W5: g5.v13 lesson budget gates', () => {
     ];
     const misplacedDiagnosis = diagnoseCandidateOutlines(misplaced, ctx);
     expect(misplacedDiagnosis.blocking.map((d) => d.code)).toContain('EXERCISES_MISPLACED');
+  });
+});
+
+describe('experiment 1 Dec 2026: MATH budget maximum 30 / 30', () => {
+  it('gives MATH 30 scenes and 30 minutes and keeps every other subject at 20 / 20', () => {
+    expect(lessonBudgetLimits('MATH')).toEqual({ maxScenes: 30, maxExplanationMinutes: 30 });
+    expect(lessonBudgetLimits(' math ')).toEqual({ maxScenes: 30, maxExplanationMinutes: 30 });
+    expect(lessonBudgetLimits('PHYSICS')).toEqual({ maxScenes: 20, maxExplanationMinutes: 20 });
+    expect(lessonBudgetLimits(null)).toEqual({ maxScenes: 20, maxExplanationMinutes: 20 });
+    expect(lessonBudgetLimitsForBook({ oneSlideChecks: true }).maxScenes).toBe(30);
+    expect(lessonBudgetLimitsForBook(undefined).maxScenes).toBe(LESSON_BUDGET_MAX_SCENES);
+  });
+
+  it('a 25-scene plan is within the MATH maximum but over the default', () => {
+    const outlines = Array.from({ length: 25 }, (_, i) => ({
+      id: `o${i}`,
+      type: 'slide',
+      title: `T${i}`,
+      order: i + 1,
+      keyPoints: [],
+    })) as unknown as SceneOutline[];
+    expect(evaluatePlanBudget(outlines).overBudget).toBe(true);
+    expect(evaluatePlanBudget(outlines, lessonBudgetLimits('MATH').maxScenes).overBudget).toBe(
+      false,
+    );
+    expect(canInsertSceneWithinBudget(25, true, 30).allowed).toBe(true);
+    expect(canInsertSceneWithinBudget(30, true, 30).allowed).toBe(false);
   });
 });

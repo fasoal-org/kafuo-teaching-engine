@@ -330,6 +330,11 @@ export async function loadFactCheck(
             checkQuizReferences(
               { sourceContentUnitIds: scene.sourceContentUnitIds ?? [] },
               guide,
+              undefined,
+              undefined,
+              undefined,
+              // Experiment (1 Dec 2026): the same part fallback as the run.
+              coverageBook,
             ) as Array<{ item: { contentUnitId: string } }>
           ).map((reference) => String(reference.item.contentUnitId)),
         ),

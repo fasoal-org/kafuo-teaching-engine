@@ -89,6 +89,11 @@ export interface AttemptQuizContext {
    */
   inlineQuestions?: boolean;
   /**
+   * Experiment (owner, 1 Dec 2026): the keyed lettered parts of exercise questions
+   * ({@link keyedExercisePartsOf}); each becomes its own attempt question.
+   */
+  keyedParts?: KeyedExerciseParts;
+  /**
    * g5.v12 only (owner, 26 Nov 2026): an attempt is never asked from a title. A try-it
    * slide whose key points say nothing but its title gets the check's own book lines;
    * an exercise slide whose book questions cannot be read gets no attempt. Before, such
@@ -322,7 +327,47 @@ function ownLines(
 interface ExerciseStatement {
   unitId: string;
   number: number;
+  /** Experiment (1 Dec 2026): the keyed part this statement asks («a»), when split. */
+  letter?: string;
   statement: string;
+}
+
+/**
+ * Experiment (owner, 1 Dec 2026): the lettered parts of numbered exercise questions that
+ * carry an approved teacher-guide answer, by unit and question number (letters lowercase).
+ * A question with two keyed parts (book Q12a and Q12c) was ONE attempt question bound to
+ * two answers, so one key was always wrong; each keyed part is now its own question.
+ */
+export type KeyedExerciseParts = ReadonlyMap<string, ReadonlyMap<number, readonly string[]>>;
+
+export function keyedExercisePartsOf(
+  items: ReadonlyArray<{ contentUnitId: string; number: number | null; letter: string | null }>,
+): KeyedExerciseParts {
+  const parts = new Map<string, Map<number, string[]>>();
+  for (const item of items) {
+    if (item.number === null || !item.letter) continue;
+    const byNumber = parts.get(item.contentUnitId) ?? new Map<number, string[]>();
+    const letters = byNumber.get(item.number) ?? [];
+    const letter = item.letter.toLowerCase();
+    if (!letters.includes(letter)) letters.push(letter);
+    byNumber.set(item.number, letters.sort());
+    parts.set(item.contentUnitId, byNumber);
+  }
+  return parts;
+}
+
+/** One lettered part of a question: its first line and that part's own lines, or null. */
+function exercisePartText(
+  group: QuestionGroup,
+  next: QuestionGroup | undefined,
+  present: ReadonlySet<number>,
+  letter: string,
+): string | null {
+  const lines = ownLines(group, next, present);
+  const start = lines.findIndex((line, at) => at > 0 && subItemLetter(line) === letter);
+  if (start <= 0) return null;
+  const end = lines.findIndex((line, at) => at > start && subItemLetter(line) !== null);
+  return [lines[0]!, ...lines.slice(start, end < 0 ? lines.length : end)].join(' ');
 }
 
 /**
@@ -346,6 +391,23 @@ function exerciseStatementEntries(
     const present = new Set(groups.map((group) => group.number));
     groups.forEach((group, index) => {
       if (!group.hasText || (allowed && !allowed.includes(group.number))) return;
+      // Experiment (1 Dec 2026): each keyed lettered part is its own statement; an
+      // unkeyed part (a drawing such as Q12b) is not asked in the attempt.
+      const parts = (context.keyedParts?.get(id)?.get(group.number) ?? []).flatMap((letter) => {
+        const text = exercisePartText(group, groups[index + 1], present, letter);
+        return text === null ? [] : [{ letter, text }];
+      });
+      if (parts.length > 0) {
+        for (const part of parts) {
+          statements.push({
+            unitId: id,
+            number: group.number,
+            letter: part.letter,
+            statement: capStatement(group.task ? `${group.task} — ${part.text}` : part.text),
+          });
+        }
+        return;
+      }
       const statement = ownLines(group, groups[index + 1], present).join(' ');
       statements.push({
         unitId: id,
@@ -375,10 +437,14 @@ export function exerciseAttemptQuestions(
   cited: readonly string[],
   context: AttemptQuizContext,
   questions: Record<string, number[]> | undefined,
-): Array<{ unitId: string; number: number }> {
+): Array<{ unitId: string; number: number; letter?: string }> {
   return exerciseStatementEntries(cited, context, questions)
     .slice(0, ATTEMPT_MAX_QUESTIONS)
-    .map(({ unitId, number }) => ({ unitId, number }));
+    .map(({ unitId, number, letter }) => ({
+      unitId,
+      number,
+      ...(letter !== undefined ? { letter } : {}),
+    }));
 }
 
 /** A question line's own number (and «المثال N» margin header) removed. */

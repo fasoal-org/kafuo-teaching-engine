@@ -12,10 +12,13 @@
  */
 import type { OutlineDiagnostic, SceneOutline } from '@openmaic/generation';
 import {
+  DEFAULT_LESSON_BUDGET_LIMITS,
   LESSON_BUDGET_MAX_EXPLANATION_MINUTES,
   LESSON_BUDGET_MAX_SCENES,
+  lessonBudgetLimits,
   measureNarrationStyle,
   WORDS_PER_MINUTE_ESTIMATE,
+  type LessonBudgetLimits,
   type MeterSceneInput,
 } from '@/lib/server/speech/narration-style-meter';
 import { planAttemptQuizCount } from '@/lib/server/teaching-package/attempt-quizzes';
@@ -28,10 +31,23 @@ import {
 } from '@/lib/server/teaching-package/book-fact-coverage';
 
 export {
+  DEFAULT_LESSON_BUDGET_LIMITS,
   LESSON_BUDGET_MAX_EXPLANATION_MINUTES,
   LESSON_BUDGET_MAX_SCENES,
+  lessonBudgetLimits,
   WORDS_PER_MINUTE_ESTIMATE,
+  type LessonBudgetLimits,
 };
+
+/**
+ * Experiment (owner, 1 Dec 2026): the limits for a coverage book. `oneSlideChecks` is set
+ * exactly for a g5.v13 MATH lesson (`isOneSlideCheckLesson`), so it selects MATH's 30 / 30.
+ */
+export function lessonBudgetLimitsForBook(
+  book: { oneSlideChecks?: boolean } | null | undefined,
+): LessonBudgetLimits {
+  return lessonBudgetLimits(book?.oneSlideChecks === true ? 'MATH' : null);
+}
 
 /** Diagnostic and warning code for a g5.v13 lesson exceeding scene or duration budget. */
 export const LESSON_OVER_BUDGET = 'LESSON_OVER_BUDGET';
@@ -156,11 +172,12 @@ export function evaluatePlanBudget(
  */
 export function evaluateLessonNarrationBudget(
   scenes: MeterSceneInput[],
+  limits: LessonBudgetLimits = DEFAULT_LESSON_BUDGET_LIMITS,
 ): {
   metrics: LessonBudgetSnapshotMetrics;
   diagnostic: OutlineDiagnostic | null;
 } {
-  const report = measureNarrationStyle(scenes);
+  const report = measureNarrationStyle(scenes, limits);
   const metrics: LessonBudgetSnapshotMetrics = {
     sceneCount: report.sceneCount.total,
     slideCount: report.sceneCount.slides,
@@ -193,9 +210,10 @@ export function evaluateLessonNarrationBudget(
 export function slidesOverWordCapForTrim(
   scenes: MeterSceneInput[],
   maxSlideWords: number = LESSON_BUDGET_MAX_SLIDE_WORDS,
+  maxExplanationMinutes: number = LESSON_BUDGET_MAX_EXPLANATION_MINUTES,
 ): Array<{ id: string; order: number; words: number }> {
   const report = measureNarrationStyle(scenes);
-  if (report.explanation.duration.estimatedMinutes <= LESSON_BUDGET_MAX_EXPLANATION_MINUTES) {
+  if (report.explanation.duration.estimatedMinutes <= maxExplanationMinutes) {
     return [];
   }
   const solutionOrders = new Set(report.solution.slideOrders);
@@ -293,6 +311,8 @@ export async function runLessonBudgetNarrationTrimPass<
   factUnits: readonly FactUnit[];
   unitRolesByUnitId?: ReadonlyMap<string, string>;
   maxSlideWords?: number;
+  /** Experiment (1 Dec 2026): MATH 30, others 20 (`lessonBudgetLimits`). */
+  maxExplanationMinutes?: number;
   regenerateNarration: (
     scene: T,
     outline: SceneOutline,
@@ -322,7 +342,11 @@ export async function runLessonBudgetNarrationTrimPass<
     };
   });
 
-  const candidates = slidesOverWordCapForTrim(meterInput, maxSlideWords);
+  const candidates = slidesOverWordCapForTrim(
+    meterInput,
+    maxSlideWords,
+    input.maxExplanationMinutes ?? LESSON_BUDGET_MAX_EXPLANATION_MINUTES,
+  );
   if (candidates.length === 0) {
     return { ran: false, trimmedSceneIds: [], rejectedSceneIds: [] };
   }

@@ -174,10 +174,14 @@ import {
   evaluateLessonNarrationBudget,
   evaluatePlanBudget,
   LESSON_OVER_BUDGET,
+  lessonBudgetLimitsForBook,
   reservedAttemptQuizCount,
   runLessonBudgetNarrationTrimPass,
 } from '@/lib/server/teaching-package/lesson-budget';
-import { insertAttemptQuizzes } from '@/lib/server/teaching-package/attempt-quizzes';
+import {
+  insertAttemptQuizzes,
+  keyedExercisePartsOf,
+} from '@/lib/server/teaching-package/attempt-quizzes';
 import {
   checkQuizReferences,
   isBankedCheckQuiz,
@@ -1046,6 +1050,8 @@ async function runKafuoAttempt(
   // g5.v12 / g5.v13: the parts in book order, from the typed book — the same map the gates and
   // the placement read — right after the book rules and before the exercises block.
   const isMathLessonBudget = coverageBook?.oneSlideChecks === true;
+  // Experiment (owner, 1 Dec 2026): MATH maximum 30 scenes / 30 min; others 20 / 20.
+  const lessonBudgetCaps = lessonBudgetLimitsForBook(coverageBook);
   const reservedAttemptQuizzes =
     isLessonBudget && coverageBook
       ? reservedAttemptQuizCount(coverageBook, bookFacts ?? undefined, guideUnitTexts ?? undefined, {
@@ -1063,7 +1069,7 @@ async function runKafuoAttempt(
               lessonBudget: true,
               ...(isMathLessonBudget ? { oneSlideChecks: true } : {}),
               reservedAttemptQuizzes,
-              maxScenes: 20,
+              maxScenes: lessonBudgetCaps.maxScenes,
             }
           : {},
       )
@@ -1209,6 +1215,9 @@ async function runKafuoAttempt(
                     // within the room its planned question count has.
                     checkQuizFactUnitsOf(outline),
                     outline.quizConfig?.questionCount,
+                    // Experiment (1 Dec 2026): the part's keyed checks and exercises
+                    // when the cited units carry no keyed item.
+                    coverageBook ?? kafuo.bookStructure ?? undefined,
                   )
                 : null,
           },
@@ -1499,6 +1508,7 @@ async function runKafuoAttempt(
       // reserved attempt quizzes exceed 20 re-plans through the same bounded re-roll.
       if (isLessonBudget) {
         const hardCap = evaluateHardPlanCap(candidateOutlines, reservedAttemptQuizzes, {
+          maxScenes: lessonBudgetCaps.maxScenes,
           oneSlideChecks: isMathLessonBudget,
         });
         if (hardCap) violations.push(hardCap);
@@ -1740,6 +1750,11 @@ async function runKafuoAttempt(
                     ...(droppedGuideIds.size > 0 ? { skipAttemptIds: droppedGuideIds } : {}),
                     // Lesson 2-5 (g5.v11 only): ex 14 on the line of ex 13 gets its own try.
                     ...(isGuideAnswerModel(kafuo.teachingModel) ? { inlineQuestions: true } : {}),
+                    // Experiment (owner, 1 Dec 2026): each keyed lettered part (Q12a, Q12c)
+                    // is its own attempt question, as `guideOutlinePlans` binds it.
+                    ...(guideAnswers && guideGuard
+                      ? { keyedParts: keyedExercisePartsOf(guideAnswers.keyed) }
+                      : {}),
                     // g5.v12 (owner, 26 Nov 2026): an attempt asks only from the book's own
                     // question text; with none, no attempt (never an invented question).
                     ...(isBookPartPlacementModel(kafuo.teachingModel)
@@ -2105,6 +2120,7 @@ async function runKafuoAttempt(
                   outlines,
                   factUnits: lessonFactUnits(),
                   unitRolesByUnitId,
+                  maxExplanationMinutes: lessonBudgetCaps.maxExplanationMinutes,
                   regenerateNarration,
                 });
                 if (trimResult.ran) {
@@ -2563,7 +2579,7 @@ async function runKafuoAttempt(
             })),
           };
         });
-        const measuredEval = evaluateLessonNarrationBudget(meterInput);
+        const measuredEval = evaluateLessonNarrationBudget(meterInput, lessonBudgetCaps);
         try {
           await patchSnapshot(pool, attemptId, (snapshot) => ({
             ...snapshot,
@@ -2575,7 +2591,7 @@ async function runKafuoAttempt(
           );
         }
 
-        const planBudget = evaluatePlanBudget(result.outlines);
+        const planBudget = evaluatePlanBudget(result.outlines, lessonBudgetCaps.maxScenes);
         const budgetDiagnostic = planBudget.diagnostic ?? measuredEval.diagnostic;
         if (budgetDiagnostic) {
           log.warn(

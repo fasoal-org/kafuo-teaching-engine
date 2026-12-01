@@ -53,7 +53,10 @@ import {
   type BookCoverageGap,
   type CoverageBookStructure,
 } from '@/lib/server/teaching-package/book-coverage';
-import { evaluatePlanBudget } from '@/lib/server/teaching-package/lesson-budget';
+import {
+  evaluatePlanBudget,
+  lessonBudgetLimitsForBook,
+} from '@/lib/server/teaching-package/lesson-budget';
 import {
   bookPartMapFor,
   CHECK_BEFORE_ITS_PART,
@@ -392,7 +395,10 @@ export function diagnoseCandidateOutlines(
     const normalized = analysis.outlines.map((outline, index) => ({ ...outline, order: index + 1 }));
     const budgetDiagnostic =
       lessonBudget && context.phase === 'scenes'
-        ? evaluatePlanBudget(normalized).diagnostic
+        ? evaluatePlanBudget(
+            normalized,
+            lessonBudgetLimitsForBook(context.bookStructure).maxScenes,
+          ).diagnostic
         : undefined;
     return {
       outlines: normalized,
@@ -417,7 +423,10 @@ export function diagnoseCandidateOutlines(
   const ordered = recombined.map((outline, index) => ({ ...outline, order: index + 1 }));
   const plannedIds = new Set(normalizedPlanned.map((outline) => outline.id));
   const budgetDiagnostic =
-    context.phase === 'scenes' ? evaluatePlanBudget(ordered).diagnostic : undefined;
+    context.phase === 'scenes'
+      ? evaluatePlanBudget(ordered, lessonBudgetLimitsForBook(context.bookStructure).maxScenes)
+          .diagnostic
+      : undefined;
 
   return {
     outlines: ordered,

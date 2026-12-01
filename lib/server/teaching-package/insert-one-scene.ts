@@ -71,7 +71,10 @@ import {
   isLessonBudgetModel,
   isTeacherParityModel,
 } from '@/lib/server/teaching-package/book-coverage';
-import { canInsertSceneWithinBudget } from '@/lib/server/teaching-package/lesson-budget';
+import {
+  canInsertSceneWithinBudget,
+  lessonBudgetLimits,
+} from '@/lib/server/teaching-package/lesson-budget';
 import {
   pinnedQuotesIn,
   sacredPolicyModeFor,
@@ -183,6 +186,7 @@ export async function insertOneScene(input: InsertOneSceneInput): Promise<Insert
   const budgetCheck = canInsertSceneWithinBudget(
     input.scenes.length,
     isLessonBudgetModel(input.teachingModel),
+    lessonBudgetLimits(stage.subjectCode).maxScenes,
   );
   if (!budgetCheck.allowed) {
     return failure('SCENE_CONTENT_GENERATION_FAILED', budgetCheck.message);
