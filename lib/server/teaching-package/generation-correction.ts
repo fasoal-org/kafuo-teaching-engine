@@ -344,6 +344,8 @@ export async function editGenerationCorrection(
       attempt.inputSnapshot.teacherGuide,
       // g5.v12: the lesson's parts, for the book-order gate.
       attempt.inputSnapshot.learningObjectives,
+      // Experiment (1 Dec 2026): the same coverage book as the run (MATH one-slide checks).
+      attempt.inputSnapshot.subjectCode,
     );
     // P3: «تراجع» puts one recorded fix's before-state back, before any other op.
     const reverted = revertedFixIds(checkpoint.editLog);
@@ -592,6 +594,8 @@ export async function runCheckpointPlanReview(
       attempt.inputSnapshot.teacherGuide,
       // g5.v12: the lesson's parts, for the book-order gate.
       attempt.inputSnapshot.learningObjectives,
+      // Experiment (1 Dec 2026): the same coverage book as the run (MATH one-slide checks).
+      attempt.inputSnapshot.subjectCode,
     );
     const ignored = ignoredIssueKeys(checkpoint.editLog);
     // The machine repairs of each diagnosis, by the outlines it returned: the stored
@@ -872,6 +876,8 @@ export async function resumeGenerationAttempt(
         attempt.inputSnapshot.teacherGuide,
         // g5.v12: the lesson's parts, for the book-order gate.
         attempt.inputSnapshot.learningObjectives,
+        // Experiment (1 Dec 2026): the same coverage book as the run (MATH one-slide checks).
+        attempt.inputSnapshot.subjectCode,
       ),
     );
     // A missing image / diagram teaching note is the TE's to write, not the

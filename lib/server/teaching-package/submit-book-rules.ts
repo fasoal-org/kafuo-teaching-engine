@@ -157,6 +157,8 @@ export async function checkSubmitBookRules(
     version.teachingModel,
     undefined,
     parts,
+    // Experiment (1 Dec 2026): the same coverage book as the run (MATH one-slide checks).
+    snapshot.subjectCode,
   );
   if (!coverageBook) return null;
   const projected = projectScenes(scenes, outline);

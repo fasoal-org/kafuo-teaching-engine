@@ -457,6 +457,13 @@ export function correctionCoverageBook(
   /** g5.v11: the attempt's pinned guide items, so the re-check selects the run's set. */
   teacherGuide?: KafuoTeacherGuide,
   parts?: BookPartMap | null,
+  /**
+   * Experiment (1 Dec 2026): the run's subject, so the re-check builds the SAME coverage
+   * book as the run (g5.v13 MATH one-slide checks and its 30-scene limit). Without it a
+   * paused math run was re-checked as non-math and its checks were flagged as "solved
+   * before the attempt quiz", a quiz that never exists on one-slide checks.
+   */
+  subjectCode?: string | null,
 ): CoverageBookStructure | undefined {
   // Lesson 2-5 (g5.v11): the run's typed practice units, from the pinned subtypes.
   const book = isGuideAnswerModel(teachingModel)
@@ -474,7 +481,13 @@ export function correctionCoverageBook(
         ],
       )
     : requireEssentialUntypedUnits(book, essential);
-  return teacherParityBook(required, teachingModel, sourceRefs.bookUnitFacts, teacherGuide);
+  return teacherParityBook(
+    required,
+    teachingModel,
+    sourceRefs.bookUnitFacts,
+    teacherGuide,
+    subjectCode,
+  );
 }
 
 /**
@@ -496,6 +509,8 @@ export function diagnosisContextFromCheckpoint(
   teachingModel?: { key: string; version: string },
   teacherGuide?: KafuoTeacherGuide,
   learningObjectives?: readonly LearningObjectiveRef[],
+  /** Experiment (1 Dec 2026): the run's subject (see {@link correctionCoverageBook}). */
+  subjectCode?: string | null,
 ): OutlineDiagnosisContext {
   const parts = bookPartMapFor(
     teachingModel,
@@ -512,6 +527,7 @@ export function diagnosisContextFromCheckpoint(
     teachingModel,
     teacherGuide,
     parts,
+    subjectCode,
   );
   return {
     ...(coverageBook ? { bookStructure: coverageBook } : {}),
@@ -1346,6 +1362,7 @@ export function buildCorrectionView(
           attempt.teachingModel,
           attempt.inputSnapshot.teacherGuide,
           attempt.inputSnapshot.learningObjectives,
+          attempt.inputSnapshot.subjectCode,
         ).bookStructure
       : undefined;
   return {

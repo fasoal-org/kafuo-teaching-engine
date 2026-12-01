@@ -11,6 +11,7 @@ import {
   DEFINITION_NOT_FIRST,
   withDefinitionFirstNotes,
 } from '@/lib/server/teaching-package/book-coverage';
+import { correctionCoverageBook } from '@/lib/server/teaching-package/outline-correction';
 import { teacherOnlyReason } from '@/lib/server/teaching-package/package-review-fix-loop';
 import {
   CONCEPT_TEACHING_CHECK,
@@ -54,6 +55,24 @@ describe('C5: the first slide of a key concept gets the definition note, nothing
       [{ code: 'NO_CLOSING_SUMMARY', outlineId: 's2', message: 'x' }],
     );
     expect(only!.description).toBe('plan of s2');
+  });
+});
+
+describe('experiment 1 Dec 2026: the correction re-check builds the run\'s math coverage book', () => {
+  it('passes the subject, so a g5.v13 MATH book carries one-slide checks', () => {
+    const book = {
+      templateVersionId: 't',
+      rules: [],
+      units: [{ contentUnitId: 'c1', kind: 'CHECK', element: 'try_it', required: true, partIndex: 0 }],
+    } as never;
+    const sourceRefs = { contentUnitIds: ['c1'], essentialContentUnitIds: ['c1'] } as never;
+    const v13 = { key: 'g5', version: 'g5.v13' };
+    const math = correctionCoverageBook(sourceRefs, book, v13, undefined, null, 'MATH');
+    const physics = correctionCoverageBook(sourceRefs, book, v13, undefined, null, 'PHYSICS');
+    const none = correctionCoverageBook(sourceRefs, book, v13, undefined, null);
+    expect(math?.oneSlideChecks).toBe(true);
+    expect(physics?.oneSlideChecks).toBeUndefined();
+    expect(none?.oneSlideChecks).toBeUndefined();
   });
 });
 
