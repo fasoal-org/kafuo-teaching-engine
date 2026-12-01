@@ -2248,7 +2248,7 @@ export interface PlanWarning {
 export const DEFINITION_NOT_FIRST = 'DEFINITION_NOT_FIRST';
 /** Experiment (1 Dec 2026, audit RC5): the writer note a definition-first slide carries. */
 export const DEFINITION_FIRST_NOTE =
-  "DEFINITION FIRST: this is the first slide that uses this key concept. If its cited unit states a formal definition, present it here as a definition box (the term in bold, the book's exact wording) and, in the narration, state it as the definition and explain what it means before using it; the slide keeps its own role (it may also teach a rule or formula).";
+  "DEFINITION FIRST: this is the first slide that uses this key concept. If its cited unit states a formal definition, write the book's whole definition sentence on the slide, complete and word for word (for example «X هي … حيث …»), with the term in bold inside that sentence; never shorten it to a heading, a formula and a gloss. In the narration, state it as the definition and explain what it means before using it; the slide keeps its own role (it may also teach a rule or formula).";
 
 /**
  * Experiment (owner, 1 Dec 2026, audit RC5): add {@link DEFINITION_FIRST_NOTE} to the

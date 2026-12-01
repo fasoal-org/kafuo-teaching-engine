@@ -325,12 +325,18 @@ export function teacherOnlyReason(
  * One instruction for one regeneration: every open note of the slide, within the
  * limits. W2's retry adds what the rolled-back attempt broke, as «لا تفعل».
  */
+/** Experiment (1 Dec 2026): every reviewer fix keeps the book's definition sentences. */
+export const KEEP_DEFINITIONS_LINE =
+  'أبقِ كل جملة تعريف من الكتاب على الشريحة وفي التعليق كما هي حرفيًا، دون حذف كلمة أو اختصار.';
+
 export function fixInstruction(
   findings: readonly StoredFinding[],
   avoid: readonly ReviewerFinding[] = [],
 ): string {
   const lines = findings.map((finding) => `- (${finding.check}) ${finding.fixNote}`);
   let text = `صحّح هذه الشريحة حسب ملاحظات مراجعة الكتاب، ولا تغيّر غير ذلك:\n${lines.join('\n')}`;
+  // Experiment (1 Dec 2026): a fix once dropped «أي نقطة» from a book definition.
+  text += `\n${KEEP_DEFINITIONS_LINE}`;
   if (avoid.length > 0) {
     const broke = avoid.map((finding) => `- ${finding.whatIsWrong}`);
     text += `\nمحاولة سابقة لهذا التصحيح أفسدت الشريحة؛ لا تفعل ذلك مرة أخرى، واحتفظ بكل ما كان صحيحًا:\n${broke.join('\n')}`;
