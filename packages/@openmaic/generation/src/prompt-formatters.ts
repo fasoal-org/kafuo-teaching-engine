@@ -59,6 +59,13 @@ export function buildCourseContext(
     lines.push('Previous page speech (for transition reference):');
     const lastSpeech = ctx.previousSpeeches[ctx.previousSpeeches.length - 1];
     lines.push(`  "...${lastSpeech.slice(ctx.taughtSoFar ? -300 : -150)}"`);
+  } else if (ctx.previousPage) {
+    // Experiment C5.6 (owner, 1 Dec 2026, N1 narration): a g5.v13 MATH slide reads the
+    // previous page from its outline, never from its narration.
+    lines.push('');
+    lines.push('Previous page (title and what it showed), for the transition:');
+    lines.push(`  ${ctx.previousPage.title}`);
+    for (const point of ctx.previousPage.keyPoints) lines.push(`  - ${point}`);
   }
 
   return lines.join('\n');

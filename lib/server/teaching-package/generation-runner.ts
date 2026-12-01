@@ -22,6 +22,7 @@ import { createLogger } from '@/lib/logger';
 import { describeErrorSafely } from '@/lib/server/teaching-package/safe-error';
 import {
   generateClassroom,
+  sceneContentConcurrency,
   type ClassroomGenerationProgress,
 } from '@/lib/server/classroom-generation';
 import {
@@ -2170,6 +2171,8 @@ async function runKafuoAttempt(
                   factUnits: lessonFactUnits(),
                   unitRolesByUnitId,
                   maxExplanationMinutes: lessonBudgetCaps.maxExplanationMinutes,
+                  // C5.6 (owner, 1 Dec 2026): the trim narrations run in the slide-content pool.
+                  concurrency: sceneContentConcurrency(),
                   regenerateNarration,
                 });
                 if (trimResult.ran) {

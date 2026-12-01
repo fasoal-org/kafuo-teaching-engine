@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 
 import { callLLM } from '@/lib/ai/llm';
-import { lazyBoundedMap } from '@/lib/utils/concurrency';
+import { createConcurrencyLimiter, lazyBoundedMap } from '@/lib/utils/concurrency';
 import { createStageAPI } from '@/lib/api/stage-api';
 import { generateId } from '@/lib/api/stage-api-defaults';
 import type { StageStore } from '@/lib/api/stage-api-types';
@@ -199,9 +199,10 @@ const log = createLogger('Classroom');
 /**
  * How many Scenes' content is generated at once (1 Nov 2026, generation latency).
  * Content calls are independent per Scene, so the ~26 serial calls of a 21-Scene
- * lesson (about 6 of its 12 minutes) run 4 at a time; actions stay serial. The
- * call count and cost are unchanged. `TE_SCENE_CONTENT_CONCURRENCY=1` restores the
- * old one-at-a-time order. Clamped to [1, 8].
+ * lesson (about 6 of its 12 minutes) run 4 at a time; since C5.6 a g5.v13 MATH run
+ * narrates its slides in a pool of the same size, and the runner hands the same limit to
+ * the narration trim. The call count and cost are unchanged.
+ * `TE_SCENE_CONTENT_CONCURRENCY=1` restores the old one-at-a-time order. Clamped to [1, 8].
  */
 export function sceneContentConcurrency(raw = process.env.TE_SCENE_CONTENT_CONCURRENCY): number {
   const parsed = Number.parseInt(raw ?? '', 10);
@@ -1373,9 +1374,13 @@ export async function generateClassroom(
   // prefetched call never falls through to the loop's scope for a different Scene.
   // `sceneId` (S5.5 / S8-O1): the Scene a prefetched content call writes, carried in the
   // same per-Scene store for the same reason as its refusal scope.
+  // C5.6 (N1 narration): a narration that runs in a pool keeps the id of its own latest
+  // `scene-actions` ledger row in `actionsAttempt`, as the serial loop's one
+  // `lastSceneActionsAttemptId` did for one call at a time; a content prefetch has none.
   const contentRefusalScopes = new AsyncLocalStorage<{
     scope: { refusals: TeachingModelUnavailableError[] } | null;
     sceneId: string | null;
+    actionsAttempt?: { id: string | null };
   }>();
   // S5.5 / S8-O1 (model per slide): each outline's Scene id is minted before its first
   // model call, so every ledger row of that Scene names it; `createSceneWithActions`
@@ -1415,8 +1420,12 @@ export async function generateClassroom(
     };
   };
   let lastSceneActionsAttemptId: string | null = null;
-  const recordSceneActionsIssues = async (codes: readonly string[]): Promise<void> => {
-    const attemptId = lastSceneActionsAttemptId;
+  const recordSceneActionsIssues = async (
+    codes: readonly string[],
+    /** C5.6: a pooled narration's own row; absent → the serial loop's last narration call. */
+    attempt?: { id: string | null },
+  ): Promise<void> => {
+    const attemptId = attempt ? attempt.id : lastSceneActionsAttemptId;
     if (!routed || !attemptId || codes.length === 0) return;
     try {
       const provider = await getServerPersistenceProvider(process.env.DATABASE_URL ?? '');
@@ -1456,7 +1465,11 @@ export async function generateClassroom(
         routedCallOptions(stage, withImages ? images : undefined),
       );
       if (stage === 'scene-actions') {
-        lastSceneActionsAttemptId = result.attemptIds.at(-1) ?? null;
+        const attemptId = result.attemptIds.at(-1) ?? null;
+        // C5.6: a pooled narration records its row's id in its own scope.
+        const holder = contentRefusalScopes.getStore();
+        if (holder?.actionsAttempt) holder.actionsAttempt.id = attemptId;
+        else lastSceneActionsAttemptId = attemptId;
       }
       return result.text;
     } catch (error) {
@@ -2885,6 +2898,17 @@ export async function generateClassroom(
 
     // Set when the loop exits (normally or by throwing) or a Scene's content rejects.
     let contentStopped = false;
+    // C5.6: set when a pooled narration fails, as `contentStopped` is for a content call:
+    // no further narration or Scene starts, and the loop throws that error in plan order.
+    let narrationStopped = false;
+    let narrationFailure: unknown;
+    // C5.6: narrations and content run ahead of the commits, so a progress event never
+    // moves the bar backwards (on a serial run every value is the one it was).
+    let progressHighWater = 0;
+    const bumpProgress = (progress: number): number => {
+      progressHighWater = Math.max(progressHighWater, progress);
+      return progressHighWater;
+    };
 
     // One Scene's content, with no dependency on any other Scene: each content call
     // reads only its own outline and the run's fixed inputs. That is what makes the
@@ -2908,9 +2932,8 @@ export async function generateClassroom(
         if (contentStopped) return;
         await options.onProgress?.({
           step: 'generating_scenes',
-          progress: Math.max(
-            30 + Math.floor((generatedScenes / Math.max(outlines.length, 1)) * 60),
-            31,
+          progress: bumpProgress(
+            Math.max(30 + Math.floor((generatedScenes / Math.max(outlines.length, 1)) * 60), 31),
           ),
           message,
           scenesGenerated: generatedScenes,
@@ -3300,7 +3323,7 @@ export async function generateClassroom(
       // Once the run is stopping for ANY reason (the loop threw, a Scene's content
       // rejected, the route failed), no further Scene starts: the serial loop never
       // spent past the Scene that failed, and the prefetch must not either.
-      { shouldContinue: () => routeFailure === null && !contentStopped },
+      { shouldContinue: () => routeFailure === null && !contentStopped && !narrationStopped },
     );
     // A run that stops early must not leave a later Scene's rejection unobserved, and
     // a rejected Scene stops the pool from starting any more.
@@ -3341,6 +3364,8 @@ export async function generateClassroom(
         totalPages: number;
         allTitles: string[];
         previousSpeeches: string[];
+        /** C5.6: a g5.v13 MATH slide's previous page, from its outline. */
+        previousPage?: { title: string; keyPoints: readonly string[] };
       };
       safeOutline: SceneOutline;
       flowContext: ReturnType<typeof resolveGovernedSceneFlowContext>;
@@ -3349,6 +3374,8 @@ export async function generateClassroom(
       hasSlideImages: boolean;
       slideImages: PdfImage[] | undefined;
       correctiveParts: Array<string | undefined>;
+      /** C5.6 (a g5.v13 MATH slide of the main pass): the opening line suggests a fixed opener. */
+      pageOpeners?: boolean;
       onScientificIssueReports?: (reports: ScientificIssueReportInput[]) => void;
       onFallback?: (info: SceneActionsFallback) => void;
     };
@@ -3359,7 +3386,13 @@ export async function generateClassroom(
         agents,
         languageDirective,
         ...(registerPolicy ? { spokenLanguagePolicy: registerPolicy.directive } : {}),
-        ...(spokenScript ? { spokenScript } : {}),
+        ...(spokenScript
+          ? {
+              spokenScript: params.pageOpeners
+                ? { ...spokenScript, pageOpeners: true }
+                : spokenScript,
+            }
+          : {}),
         ...(joinedCorrective ? { correctiveContext: joinedCorrective } : {}),
         // W1: the ONE resolved Flow position — the generator never sees the
         // array and never performs the lookup itself.
@@ -3406,16 +3439,42 @@ export async function generateClassroom(
         slideImages: PdfImage[] | undefined;
       }
     >();
+
+    // C5.6 (N1 narration, owner 1 Dec 2026): on a g5.v13 MATH run a slide's narration reads
+    // no other narration — its page context carries the previous page from its outline and
+    // a fixed opener by page number — so narrations run in a pool of the content limit while
+    // the loop commits each Scene in plan order, as it awaits content. Every other run keeps
+    // the serial step for step: a pool of one, committed before the next Scene starts.
+    const slideNarrationIndependent = isMathLessonBudgetRun;
+    const assertNarrationAvailable = (): void => {
+      if (narrationFailure !== undefined) throw narrationFailure;
+    };
+    const narrationConcurrency = slideNarrationIndependent ? sceneContentConcurrency() : 1;
+    const narrationPool = createConcurrencyLimiter(narrationConcurrency);
+    // How many started narrations may wait for their commit.
+    const narrationLag = narrationConcurrency - 1;
+    const pendingNarrationCommits: Array<() => Promise<void>> = [];
+    const commitStartedNarrations = async (waiting: number) => {
+      while (pendingNarrationCommits.length > waiting) await pendingNarrationCommits.shift()!();
+    };
+    // C5.6: the page before this one as its outline states it (never a hidden answer key).
+    const previousPageOf = (pages: readonly SceneOutline[], pageIndex: number) => {
+      const previous = pageIndex > 1 ? pages[pageIndex - 2] : undefined;
+      if (!previous) return undefined;
+      const visible = input.guideAnswerGuard ? withoutHiddenAnswerKey(previous) : previous;
+      return {
+        title: visible.title,
+        keyPoints: (visible.keyPoints ?? []).filter((point) => typeof point === 'string'),
+      };
+    };
     try {
       for (const [index, outline] of outlines.entries()) {
         loopSceneId = null;
         if (droppedGuideOutlines.has(outline.id) || keptCheckQuizDrops.has(outline.id)) continue;
         const retained = retainedByOutline.get(outline.id);
         if (retained) {
-          store.setState({ scenes: [...store.getState().scenes, retained] });
-          retainedSceneIds.add(retained.id);
-          generatedScenes += 1;
-          previousSpeeches = spokenTexts(retained.actions ?? []);
+          // C5.6: the note is context for the next page, read here as before; the Stage append
+          // and the speech are a commit and keep their plan order.
           taughtSoFar.push(
             taughtPageNote({
               page: index + 1,
@@ -3425,9 +3484,18 @@ export async function generateClassroom(
               content: retained.content,
             }),
           );
+          pendingNarrationCommits.push(async () => {
+            store.setState({ scenes: [...store.getState().scenes, retained] });
+            retainedSceneIds.add(retained.id);
+            generatedScenes += 1;
+            previousSpeeches = spokenTexts(retained.actions ?? []);
+          });
+          await commitStartedNarrations(slideNarrationIndependent ? narrationLag : 0);
           continue;
         }
         const safeOutline = prepared[index]!.safeOutline;
+        // C5.6: a g5.v13 MATH slide's narration depends on no other narration.
+        const independentSlideNarration = slideNarrationIndependent && safeOutline.type === 'slide';
         loopSceneId = plannedSceneIdOf(index);
         const sceneRefusals: TeachingModelUnavailableError[] = [];
         sceneRefusalScope =
@@ -3438,7 +3506,7 @@ export async function generateClassroom(
 
         await options.onProgress?.({
           step: 'generating_scenes',
-          progress: Math.max(progressStart, 31),
+          progress: bumpProgress(Math.max(progressStart, 31)),
           message: `Generating scene ${index + 1}/${outlines.length}: ${safeOutline.title}`,
           scenesGenerated: generatedScenes,
           totalScenes: outlines.length,
@@ -3453,7 +3521,7 @@ export async function generateClassroom(
           log.warn(`${message} — ${event.reason}`);
           await options.onProgress?.({
             step: 'generating_scenes',
-            progress: Math.max(progressStart, 31),
+            progress: bumpProgress(Math.max(progressStart, 31)),
             message,
             scenesGenerated: generatedScenes,
             totalScenes: outlines.length,
@@ -3462,9 +3530,10 @@ export async function generateClassroom(
 
         // The content was started by the prefetch pool above (at most
         // `SCENE_CONTENT_CONCURRENCY` Scenes at once); the loop waits for THIS Scene's
-        // result in order, while actions stay strictly serial for `previousSpeeches`.
+        // result in order.
         let produced = await sceneContents[index];
         assertRouteAvailable();
+        assertNarrationAvailable();
         if (!produced) continue; // only when a route failure stopped the pool (thrown above)
         const guideGuard = input.guideAnswerGuard;
         if (produced.content && guideGuard) {
@@ -3475,6 +3544,7 @@ export async function generateClassroom(
             if (solutionIndex > index) {
               await sceneContents[solutionIndex];
               assertRouteAvailable();
+              assertNarrationAvailable();
             }
           }
           // Re-review finding 6: a check item its solution slide now solves without the
@@ -3486,6 +3556,7 @@ export async function generateClassroom(
             );
             const again = await produceSceneContent(index, rekeyed);
             assertRouteAvailable();
+            assertNarrationAvailable();
             produced = { ...again, guideOutline: again.guideOutline ?? rekeyed };
           }
         }
@@ -3609,8 +3680,11 @@ export async function generateClassroom(
         // fell back; shouldRetryResult re-rolls while it did, and a fallback
         // surviving the full budget refuses with the run's own code below.
         // Non-governed callers keep today's contract exactly: first result wins.
-        // Page position + the previous page's speech, so first/last-page cues,
-        // same-session continuity and topic signposting exist on the server path.
+        // C5.6: a narration that reads the previous page's narration (every Scene of a
+        // serial run, a quiz of a pooled run) waits here for the pages before it.
+        if (!independentSlideNarration) await commitStartedNarrations(0);
+        // Page position + the previous page, so first/last-page cues, same-session
+        // continuity and topic signposting exist on the server path.
         // g5.v12 (A-32): a dropped check quiz is no page the learner sees. When only check
         // quizzes follow this Scene, their content settles first (as an attempt awaits its
         // solution slides), so a dropped final quiz never hides the last page.
@@ -3618,17 +3692,21 @@ export async function generateClassroom(
           for (let later = index + 1; later < outlines.length; later += 1) {
             await sceneContents[later];
             assertRouteAvailable();
+            assertNarrationAvailable();
           }
         }
         const pages =
           knownCheckQuizDrops.size > 0
             ? outlines.filter((planned) => !knownCheckQuizDrops.has(planned.id))
             : outlines;
+        const pageIndex = (pages === outlines ? index : pages.indexOf(outlines[index]!)) + 1;
         const sceneCtx = {
-          pageIndex: (pages === outlines ? index : pages.indexOf(outlines[index]!)) + 1,
+          pageIndex,
           totalPages: pages.length,
           allTitles: pages.map((planned) => planned.title),
-          previousSpeeches,
+          // C5.6: a g5.v13 MATH slide reads the previous page from its outline, never its narration.
+          previousSpeeches: independentSlideNarration ? [] : previousSpeeches,
+          ...(independentSlideNarration ? { previousPage: previousPageOf(pages, pageIndex) } : {}),
           taughtSoFar: [...taughtSoFar],
         };
         let actionsFellBack = false;
@@ -3652,6 +3730,26 @@ export async function generateClassroom(
             slideImages,
           });
         }
+        // C5.6: the note reads the canvas only, so it is taken as soon as the canvas is final;
+        // the next page's context is the one the serial loop built.
+        taughtSoFar.push(
+          taughtPageNote({
+            page: pageIndex,
+            title: safeOutline.title,
+            type: safeOutline.type,
+            contentRole: safeOutline.contentRole,
+            content,
+          }),
+        );
+        // C5.6: this Scene's narration runs with its own scope, refusal scope and ledger-row
+        // id, so the loop's "current Scene" pointers are never read by a pooled call.
+        const narrationHolder = {
+          scope: sceneRefusalScope,
+          sceneId: plannedSceneIdOf(index),
+          actionsAttempt: { id: null as string | null },
+        };
+        const recordNarrationIssues = (codes: readonly string[]) =>
+          recordSceneActionsIssues(codes, narrationHolder.actionsAttempt);
         const produceActions = async () =>
           !actionsAiCall
             ? bankQuizActions(input.language, input.subjectCode)
@@ -3676,6 +3774,7 @@ export async function generateClassroom(
                           hasSlideImages,
                           slideImages,
                           correctiveParts: [guideNarrationNote, correctiveContext],
+                          pageOpeners: independentSlideNarration,
                           onScientificIssueReports: (reports) => {
                             latestSceneScientificReports = reports;
                           },
@@ -3729,7 +3828,7 @@ export async function generateClassroom(
                     ),
                   safeOutline.contentRole,
                 ),
-                recordSceneActionsIssues,
+                recordNarrationIssues,
                 isLessonBudgetRun
                   ? {
                       canvasText: [
@@ -3741,138 +3840,152 @@ export async function generateClassroom(
                     }
                   : undefined,
               );
-        let actions = await produceActions();
-        // g5.v11 (plan §8.5): a try-it slide's or an attempt's narration never states a
-        // checked answer. One more narration with a correction naming no value; still
-        // stating it (D-19) → an attempt gets the model-free narration, a try-it slide
-        // keeps its own (marked for the reviewer). Nothing leaves the lesson for a narration.
-        if (actionsAiCall && guideGuard?.planOf(safeOutline.id)) {
-          const leaks = guideGuard.checkNarration(safeOutline, actions);
-          if (leaks.length > 0) {
-            await recordSceneActionsIssues(['GUIDE_ANSWER_LEAK']);
-            log.warn(
-              `Scene "${safeOutline.title}" narration states a checked answer before the try; asking once more`,
-            );
-            guideNarrationNote = guideGuard.correction(safeOutline, leaks);
-            // The first narration's open issues are not the kept narration's.
-            sceneIssues.length = sceneIssuesBeforeActions;
-            actions = await produceActions();
-            const left = guideGuard.checkNarration(safeOutline, actions);
-            if (left.length > 0) {
-              await recordSceneActionsIssues(['GUIDE_ANSWER_LEAK']);
-              if (guideGuard.settleNarration(safeOutline, left) === 'model_free') {
-                sceneIssues.length = sceneIssuesBeforeActions;
-                actionsFellBack = false;
-                actions = bankQuizActions(input.language, input.subjectCode);
-              } else {
-                // Re-review finding 5c: a slide's narration still stating it is kept and
-                // marked, so the reviewer's fix loop sees that slide.
-                sceneIssues.push(guideLeakIssue(left));
+        // C5.6: the narration, with every check and the guide-answer re-ask it always had.
+        const narrate = async () => {
+          let actions = await produceActions();
+          // g5.v11 (plan §8.5): a try-it slide's or an attempt's narration never states a
+          // checked answer. One more narration with a correction naming no value; still
+          // stating it (D-19) → an attempt gets the model-free narration, a try-it slide
+          // keeps its own (marked for the reviewer). Nothing leaves the lesson for a narration.
+          if (actionsAiCall && guideGuard?.planOf(safeOutline.id)) {
+            const leaks = guideGuard.checkNarration(safeOutline, actions);
+            if (leaks.length > 0) {
+              await recordNarrationIssues(['GUIDE_ANSWER_LEAK']);
+              log.warn(
+                `Scene "${safeOutline.title}" narration states a checked answer before the try; asking once more`,
+              );
+              guideNarrationNote = guideGuard.correction(safeOutline, leaks);
+              // The first narration's open issues are not the kept narration's.
+              sceneIssues.length = sceneIssuesBeforeActions;
+              actions = await produceActions();
+              const left = guideGuard.checkNarration(safeOutline, actions);
+              if (left.length > 0) {
+                await recordNarrationIssues(['GUIDE_ANSWER_LEAK']);
+                if (guideGuard.settleNarration(safeOutline, left) === 'model_free') {
+                  sceneIssues.length = sceneIssuesBeforeActions;
+                  actionsFellBack = false;
+                  actions = bankQuizActions(input.language, input.subjectCode);
+                } else {
+                  // Re-review finding 5c: a slide's narration still stating it is kept and
+                  // marked, so the reviewer's fix loop sees that slide.
+                  sceneIssues.push(guideLeakIssue(left));
+                }
               }
             }
           }
-        }
-        if (actionsFellBack) {
-          sceneIssues.push({
-            code: 'GOVERNED_ACTION_GENERATION_FAILED',
-            message:
-              'the narration and actions could not be generated; a default narration was kept',
-          });
-        }
-        log.info(`Scene "${safeOutline.title}": ${actions.length} actions`);
-
-        let sceneId: string | null = null;
-        let assemblyFailure: string | undefined;
-        // The id its model calls were recorded under (S8-O1). A failed first assembly
-        // created nothing, so the placeholder below reuses it. Never a reason to lose the
-        // slide: an id already on the stage (not expected, ids are per position) gives way
-        // to a fresh one, and only the ledger link is lost.
-        let plannedSceneId: string | undefined = plannedSceneIdOf(index);
-        if (store.getState().scenes.some((existing) => existing.id === plannedSceneId)) {
-          log.warn(
-            `Scene "${safeOutline.title}": planned id ${plannedSceneId} is already on the stage; a fresh id is used`,
-          );
-          plannedSceneId = undefined;
-        }
-        try {
-          sceneId = createSceneWithActions(safeOutline, content, actions, api, plannedSceneId);
-        } catch (error) {
-          // A governed slide/quiz whose generated content cannot be assembled
-          // (e.g. invalid slide semantics) is kept as a placeholder instead of
-          // failing the package; anything else keeps today's contract.
-          if (!input.governed || !regenerable) throw error;
-          assemblyFailure = error instanceof Error ? error.message : String(error);
-        }
-        if (!sceneId && input.governed && regenerable) {
-          sceneIssues.push({
-            code: 'GOVERNED_SCENE_GENERATION_FAILED',
-            message: `the generated ${safeOutline.type} could not be assembled (${assemblyFailure ?? 'scene creation failed'}); a placeholder was kept`,
-          });
-          log.warn(
-            `Scene "${safeOutline.title}" could not be assembled; keeping a placeholder for review`,
-          );
-          sceneId = createSceneWithActions(
-            safeOutline,
-            placeholderContentFor(safeOutline, textDirection),
-            actions,
-            api,
-            plannedSceneId,
-          );
-        }
-        if (!sceneId) {
-          log.warn(`Skipping scene "${safeOutline.title}" — scene creation failed`);
-          continue;
-        }
-        if (bankQuiz) markBankQuizScene(store, sceneId);
-        if (!actionsFellBack && latestSceneScientificReports.length > 0) {
-          sceneScientificReports.set(sceneId, latestSceneScientificReports);
-        }
-
-        if (sceneRefusals.length > 0) {
-          refusedScenes += 1;
-          firstRefusal ??= sceneRefusals[0];
-          if (!sceneIssues.some((issue) => issue.code === 'TEACHING_MODEL_REFUSED')) {
+          return actions;
+        };
+        // C5.6: the commit, exactly as the serial loop ended a Scene.
+        const commit = async (actions: Action[]) => {
+          if (actionsFellBack) {
             sceneIssues.push({
-              code: 'TEACHING_MODEL_REFUSED',
-              message: `the AI refused part of this ${safeOutline.type} (${sceneRefusals[0]!.message}); defaults were kept`,
+              code: 'GOVERNED_ACTION_GENERATION_FAILED',
+              message:
+                'the narration and actions could not be generated; a default narration was kept',
             });
           }
-        }
-        sceneRefusalScope = null;
-        if (sceneIssues.length > 0) {
-          markSceneIssues(store, sceneId, sceneIssues);
-          log.warn(
-            `Scene "${safeOutline.title}" kept with ${sceneIssues.length} generation issue(s) for review: ${sceneIssues
-              .map((issue) => issue.code)
-              .join(', ')}`,
-          );
-        }
+          log.info(`Scene "${safeOutline.title}": ${actions.length} actions`);
 
-        generatedScenes += 1;
-        previousSpeeches = actions.flatMap((action) =>
-          action.type === 'speech' && typeof action.text === 'string' ? [action.text] : [],
+          let sceneId: string | null = null;
+          let assemblyFailure: string | undefined;
+          // The id its model calls were recorded under (S8-O1). A failed first assembly
+          // created nothing, so the placeholder below reuses it. Never a reason to lose the
+          // slide: an id already on the stage (not expected, ids are per position) gives way
+          // to a fresh one, and only the ledger link is lost.
+          let plannedSceneId: string | undefined = plannedSceneIdOf(index);
+          if (store.getState().scenes.some((existing) => existing.id === plannedSceneId)) {
+            log.warn(
+              `Scene "${safeOutline.title}": planned id ${plannedSceneId} is already on the stage; a fresh id is used`,
+            );
+            plannedSceneId = undefined;
+          }
+          try {
+            sceneId = createSceneWithActions(safeOutline, content, actions, api, plannedSceneId);
+          } catch (error) {
+            // A governed slide/quiz whose generated content cannot be assembled
+            // (e.g. invalid slide semantics) is kept as a placeholder instead of
+            // failing the package; anything else keeps today's contract.
+            if (!input.governed || !regenerable) throw error;
+            assemblyFailure = error instanceof Error ? error.message : String(error);
+          }
+          if (!sceneId && input.governed && regenerable) {
+            sceneIssues.push({
+              code: 'GOVERNED_SCENE_GENERATION_FAILED',
+              message: `the generated ${safeOutline.type} could not be assembled (${assemblyFailure ?? 'scene creation failed'}); a placeholder was kept`,
+            });
+            log.warn(
+              `Scene "${safeOutline.title}" could not be assembled; keeping a placeholder for review`,
+            );
+            sceneId = createSceneWithActions(
+              safeOutline,
+              placeholderContentFor(safeOutline, textDirection),
+              actions,
+              api,
+              plannedSceneId,
+            );
+          }
+          if (!sceneId) {
+            log.warn(`Skipping scene "${safeOutline.title}" — scene creation failed`);
+            // A serial run gave the next page this note only once the Scene existed.
+            if (!slideNarrationIndependent) taughtSoFar.pop();
+            return;
+          }
+          if (bankQuiz) markBankQuizScene(store, sceneId);
+          if (!actionsFellBack && latestSceneScientificReports.length > 0) {
+            sceneScientificReports.set(sceneId, latestSceneScientificReports);
+          }
+
+          if (sceneRefusals.length > 0) {
+            refusedScenes += 1;
+            firstRefusal ??= sceneRefusals[0];
+            if (!sceneIssues.some((issue) => issue.code === 'TEACHING_MODEL_REFUSED')) {
+              sceneIssues.push({
+                code: 'TEACHING_MODEL_REFUSED',
+                message: `the AI refused part of this ${safeOutline.type} (${sceneRefusals[0]!.message}); defaults were kept`,
+              });
+            }
+          }
+          // (`sceneRefusalScope` is not cleared here: the head of every iteration and the
+          // end of the loop set it, and a pooled commit must not touch a later Scene's.)
+          if (sceneIssues.length > 0) {
+            markSceneIssues(store, sceneId, sceneIssues);
+            log.warn(
+              `Scene "${safeOutline.title}" kept with ${sceneIssues.length} generation issue(s) for review: ${sceneIssues
+                .map((issue) => issue.code)
+                .join(', ')}`,
+            );
+          }
+
+          generatedScenes += 1;
+          previousSpeeches = actions.flatMap((action) =>
+            action.type === 'speech' && typeof action.text === 'string' ? [action.text] : [],
+          );
+          const progressEnd = 30 + Math.floor(((index + 1) / Math.max(outlines.length, 1)) * 60);
+          await options.onProgress?.({
+            step: 'generating_scenes',
+            progress: Math.min(bumpProgress(progressEnd), 90),
+            message: `Generated ${generatedScenes}/${outlines.length} scenes`,
+            scenesGenerated: generatedScenes,
+            totalScenes: outlines.length,
+          });
+        };
+        const narration = narrationPool.run(() =>
+          contentRefusalScopes.run(narrationHolder, narrate),
         );
-        taughtSoFar.push(
-          taughtPageNote({
-            page: sceneCtx.pageIndex,
-            title: safeOutline.title,
-            type: safeOutline.type,
-            contentRole: safeOutline.contentRole,
-            content,
-          }),
-        );
-        const progressEnd = 30 + Math.floor(((index + 1) / Math.max(outlines.length, 1)) * 60);
-        await options.onProgress?.({
-          step: 'generating_scenes',
-          progress: Math.min(progressEnd, 90),
-          message: `Generated ${generatedScenes}/${outlines.length} scenes`,
-          scenesGenerated: generatedScenes,
-          totalScenes: outlines.length,
+        // C5.6: a failed narration is observed at once (no further narration or Scene
+        // starts) and thrown in plan order when this Scene's commit is reached.
+        narration.catch((error) => {
+          narrationFailure ??= error;
+          narrationStopped = true;
         });
+        pendingNarrationCommits.push(async () => commit(await narration));
+        await commitStartedNarrations(independentSlideNarration ? narrationLag : 0);
       }
+      await commitStartedNarrations(0);
     } finally {
       // Normal end or a throw out of the loop: no prefetched Scene starts after it.
       contentStopped = true;
+      narrationStopped = true;
       loopSceneId = null;
     }
 
@@ -4160,65 +4273,74 @@ export async function generateClassroom(
 
           let validatorFailed = false;
           let fellBack = false;
+          // C5.6: the trim calls may run side by side; each keeps its own row id, and its
+          // ledger row stays without a Scene, as the trim's rows always were.
+          const trimNarrationScope = {
+            scope: null,
+            sceneId: null,
+            actionsAttempt: { id: null as string | null },
+          };
           try {
-            const trimmed = await generateRegisterCompliantActions(
-              async (correctiveContext) => {
-                fellBack = false;
-                return generateSceneActions(
-                  narrationOutline,
-                  sceneContent,
-                  actionsAiCall,
-                  buildSceneActionsOptions({
-                    sceneCtx,
-                    safeOutline,
-                    flowContext,
-                    resolvedSkills,
-                    bookPartOpener,
-                    hasSlideImages,
-                    slideImages,
-                    correctiveParts: [fixNote, correctiveContext],
-                    onFallback: (info) => {
-                      fellBack = true;
-                      log.warn(
-                        `Scene "${safeOutline.title}" narration trim fell back (${info.code}); keeping original narration`,
-                      );
-                    },
-                  }),
-                );
-              },
-              registerPolicy,
-              { title: safeOutline.title, outlineId: safeOutline.id },
-              { outline: narrationOutline, ctx: sceneCtx },
-              (error) => {
-                validatorFailed = true;
-                log.warn(
-                  `Scene "${safeOutline.title}" narration trim failed register check (${error.code}); keeping original narration`,
-                );
-              },
-              learnerFirstNarrationCheck(
-                input.learnerFirst && safeOutline.type === 'slide',
-                sceneContent,
-                (issues) => {
-                  if (issues.length > 0) {
-                    validatorFailed = true;
-                    log.warn(
-                      `Scene "${safeOutline.title}" narration trim failed learner-first check (${issues.map((i) => i.code).join(', ')}); keeping original narration`,
-                    );
-                  }
+            const trimmed = await contentRefusalScopes.run(trimNarrationScope, () =>
+              generateRegisterCompliantActions(
+                async (correctiveContext) => {
+                  fellBack = false;
+                  return generateSceneActions(
+                    narrationOutline,
+                    sceneContent,
+                    actionsAiCall,
+                    buildSceneActionsOptions({
+                      sceneCtx,
+                      safeOutline,
+                      flowContext,
+                      resolvedSkills,
+                      bookPartOpener,
+                      hasSlideImages,
+                      slideImages,
+                      correctiveParts: [fixNote, correctiveContext],
+                      onFallback: (info) => {
+                        fellBack = true;
+                        log.warn(
+                          `Scene "${safeOutline.title}" narration trim fell back (${info.code}); keeping original narration`,
+                        );
+                      },
+                    }),
+                  );
                 },
-                safeOutline.contentRole,
+                registerPolicy,
+                { title: safeOutline.title, outlineId: safeOutline.id },
+                { outline: narrationOutline, ctx: sceneCtx },
+                (error) => {
+                  validatorFailed = true;
+                  log.warn(
+                    `Scene "${safeOutline.title}" narration trim failed register check (${error.code}); keeping original narration`,
+                  );
+                },
+                learnerFirstNarrationCheck(
+                  input.learnerFirst && safeOutline.type === 'slide',
+                  sceneContent,
+                  (issues) => {
+                    if (issues.length > 0) {
+                      validatorFailed = true;
+                      log.warn(
+                        `Scene "${safeOutline.title}" narration trim failed learner-first check (${issues.map((i) => i.code).join(', ')}); keeping original narration`,
+                      );
+                    }
+                  },
+                  safeOutline.contentRole,
+                ),
+                (codes) => recordSceneActionsIssues(codes, trimNarrationScope.actionsAttempt),
+                isLessonBudgetRun
+                  ? {
+                      canvasText: [
+                        narrationOutline.title,
+                        ...(narrationOutline.keyPoints ?? []),
+                        ...(narrationOutline.narrationPoints ?? []),
+                        JSON.stringify(sceneContent ?? ''),
+                      ].join('\n'),
+                    }
+                  : undefined,
               ),
-              recordSceneActionsIssues,
-              isLessonBudgetRun
-                ? {
-                    canvasText: [
-                      narrationOutline.title,
-                      ...(narrationOutline.keyPoints ?? []),
-                      ...(narrationOutline.narrationPoints ?? []),
-                      JSON.stringify(sceneContent ?? ''),
-                    ].join('\n'),
-                  }
-                : undefined,
             );
             if (validatorFailed || fellBack || !trimmed || trimmed.length === 0) {
               return null;

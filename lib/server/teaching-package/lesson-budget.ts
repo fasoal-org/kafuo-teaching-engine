@@ -23,6 +23,7 @@ import {
 } from '@/lib/server/speech/narration-style-meter';
 import { planAttemptQuizCount } from '@/lib/server/teaching-package/attempt-quizzes';
 import type { CoverageBookStructure } from '@/lib/server/teaching-package/book-coverage';
+import { mapWithConcurrency } from '@/lib/utils/concurrency';
 import type { BookUnitFacts } from '@/lib/server/teaching-package/hidden-step-types';
 import {
   FactHaystack,
@@ -313,6 +314,11 @@ export async function runLessonBudgetNarrationTrimPass<
   maxSlideWords?: number;
   /** Experiment (1 Dec 2026): MATH 30, others 20 (`lessonBudgetLimits`). */
   maxExplanationMinutes?: number;
+  /**
+   * Experiment C5.6 (owner, 1 Dec 2026): how many trim narrations run at once. Absent → one
+   * at a time, as before.
+   */
+  concurrency?: number;
   regenerateNarration: (
     scene: T,
     outline: SceneOutline,
@@ -355,11 +361,15 @@ export async function runLessonBudgetNarrationTrimPass<
   const rejectedSceneIds: string[] = [];
   const sceneById = new Map(scenes.map((s) => [s.id, s]));
 
-  for (const candidate of candidates) {
+  // Experiment C5.6 (owner, 1 Dec 2026, N1 narration): the trim narrations may run side by
+  // side, at most `concurrency` at once. Every candidate keeps its own note, its acceptance
+  // and its place in the result lists: they are judged below in the candidates' order
+  // (longest first), whatever order the calls finish in.
+  const planned = candidates.flatMap((candidate) => {
     const scene = sceneById.get(candidate.id);
-    if (!scene) continue;
+    if (!scene) return [];
     const outline = scene.outlineId ? outlineById.get(scene.outlineId) : undefined;
-    if (!outline) continue;
+    if (!outline) return [];
 
     const mustKeep = [...(outline.keyPoints ?? []), ...(outline.narrationPoints ?? [])]
       .filter((p) => typeof p === 'string' && p.trim().length > 0)
@@ -367,8 +377,16 @@ export async function runLessonBudgetNarrationTrimPass<
     const fixNote =
       `Shorten this slide's narration to under ${maxSlideWords} words (currently ${candidate.words} words). ` +
       `Keep every required fact from keyPoints and narrationPoints intact (${mustKeep}); trim only filler, repetition, and wordiness.`;
-
-    const nextActions = await regenerateNarration(scene, outline, fixNote);
+    return [{ scene, outline, fixNote }];
+  });
+  const regenerated = await mapWithConcurrency(
+    planned,
+    Math.max(1, Math.floor(input.concurrency ?? 1)),
+    ({ scene, outline, fixNote }) => regenerateNarration(scene, outline, fixNote),
+  );
+  for (const [{ scene, outline }, nextActions] of planned.map(
+    (entry, index) => [entry, regenerated[index]] as const,
+  )) {
     if (!nextActions || nextActions.length === 0) {
       rejectedSceneIds.push(scene.id);
       continue;

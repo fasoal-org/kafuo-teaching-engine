@@ -30,6 +30,13 @@ export interface SpokenScriptOptions {
    * through the step-by-step solution. Absent/false → v12 & non-MATH byte-identical.
    */
   oneSlideCheckPauseRule?: boolean;
+  /**
+   * C5.6 (g5.v13 MATH package generation, slides only): the opening-variety line suggests
+   * one fixed opener, chosen by page number ({@link suggestedPageOpener}), instead of
+   * quoting the previous scene's narration — a slide's narration then reads no other
+   * narration. Absent/false → byte-identical.
+   */
+  pageOpeners?: boolean;
 }
 
 export type SceneTransitionKind =
@@ -266,6 +273,32 @@ export const SPOKEN_SCRIPT_ASSETS: readonly string[] = [
   'snippets/narration-signposting-msa.md',
 ];
 
+/**
+ * Experiment C5.6 (owner, 1 Dec 2026, N1 narration): the Saudi spoken connectors a page may
+ * open with, as the register policy names them. None that the narration style meter counts
+ * as a fixed lead-in («طيب،»، «خلونا»، «ننتقل»، «ونكمل الحين»، «للتأكد»), so a suggested
+ * opener never raises that count.
+ */
+export const SUGGESTED_PAGE_OPENERS: readonly string[] = [
+  'الحين',
+  'هذي',
+  'كذا',
+  'بعدين',
+  'عندنا',
+  'عشان',
+  'يطلع معنا',
+];
+
+/**
+ * Experiment C5.6: the opener of one page, by its page number: two neighbouring pages never
+ * share one, and the same lesson always gets the same openers.
+ */
+export function suggestedPageOpener(pageIndex: number): string {
+  const size = SUGGESTED_PAGE_OPENERS.length;
+  const position = (((Math.max(1, Math.floor(pageIndex)) - 1) % size) + size) % size;
+  return SUGGESTED_PAGE_OPENERS[position]!;
+}
+
 export interface SpokenScriptContext {
   hasSpokenScriptPolicy: boolean;
   spokenScriptPolicy: string;
@@ -317,11 +350,19 @@ export function buildSpokenScriptContext(
   const scene = transition
     ? [
         `**This Scene:** ${describeSceneTransition(transition)}`,
-        ...(previousOpening?.trim()
-          ? [
-              `For variety, the previous scene's narration included «${previousOpening.trim().slice(0, 120)}»; open this scene with different wording.`,
-            ]
-          : []),
+        // Experiment C5.6: with fixed openers the line suggests this page's own opener
+        // (never on page 1, which has no previous scene) and quotes no narration.
+        ...(options.pageOpeners === true
+          ? options.language === 'arabic' && transition.pageIndex > 1
+            ? [
+                `For variety, open this scene with «${suggestedPageOpener(transition.pageIndex)}»; the pages before and after it open with other words.`,
+              ]
+            : []
+          : previousOpening?.trim()
+            ? [
+                `For variety, the previous scene's narration included «${previousOpening.trim().slice(0, 120)}»; open this scene with different wording.`,
+              ]
+            : []),
       ].join('\n')
     : '**This Scene:** no page position is known; open naturally without greeting unless this is clearly the lesson opening.';
   return {

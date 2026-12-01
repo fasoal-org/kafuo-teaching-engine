@@ -26,6 +26,12 @@ export interface SceneGenerationContext {
    * model summary). Absent → unchanged prompt.
    */
   taughtSoFar?: TaughtPageNote[];
+  /**
+   * Experiment C5.6 (owner, 1 Dec 2026, N1 narration): on a g5.v13 MATH slide the previous
+   * page as its OUTLINE states it — its title and key points — so that no narration reads
+   * another narration. Sent only with an empty `previousSpeeches`. Absent → unchanged prompt.
+   */
+  previousPage?: { title: string; keyPoints: readonly string[] };
 }
 
 /** One earlier generated page, as {@link SceneGenerationContext.taughtSoFar} lists it. */
