@@ -12,6 +12,47 @@ import type { LoadedPrompt, PromptId, PromptVariableDefaults, SnippetId } from '
 // mistake the Markdown directory for a statically imported module asset.
 const DEFAULT_PROMPTS_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 
+/**
+ * Experiment C5.5 (owner, 1 Dec 2026): on g5.v13 the planner no longer returns
+ * `languageDirective`, `id`, `order`, `teachingStage` or `teachingSkills` — the code fills
+ * them — and `buildOutlinePrompt` passes these variables to say so in the planner's
+ * templates. Their DEFAULTS are today's lines, word for word: a builder that passes none of
+ * them (a direct `buildPrompt` caller, every Teaching Model before g5.v13) renders exactly
+ * the prompt of before. `buildOutlinePrompt` reads them too, for the one partial case (a
+ * flow position whose Skill the code cannot fill).
+ */
+export const OUTLINE_PLAN_FIELD_TODAY = {
+  topLevelKeyCount: 'three',
+  languageDirectiveKeysRule:
+    'Never omit \`languageDirective\` or \`courseTitle\`. All three keys are required.',
+  finalShapeReminder:
+    'your entire response must be a JSON **object** with exactly three top-level keys — \`languageDirective\` (string), \`courseTitle\` (string, ≤30 chars, in the teaching language), and \`outlines\` (array).',
+  teachingStageRule:
+    'Every scene outline MUST carry a \`teachingStage\` object: \`{ "key": <string>, "flowIndex": <number> }\`, where \`key\` is the \`stage\` value and \`flowIndex\` is the zero-based position copied **exactly** from the list above.',
+  teachingStageReminder:
+    'every outline carries \`teachingStage: { key, flowIndex }\` copied exactly from the flow list; ',
+  teachingStageRow:
+    '| teachingStage     | object                   | ✅       | \`{ key, flowIndex }\` copied exactly from the authoritative Teaching Model Flow                    |\n',
+  teachingStageSentence:
+    'Every outline carries \`teachingStage: { "key": <stage>, "flowIndex": <index> }\` copied exactly from this list; ',
+  teachingStageExample:
+    '\nExample outline field: \`"teachingStage": { "key": "lesson_introduction", "flowIndex": 0 }\`\n',
+  teachingSkillsRule:
+    'Every **instructional** outline carries exactly one \`primary\` \`{ "skillId", "version" }\` from its position\'s permitted Skills, plus intentional \`0..N\` \`supporting\` refs from the same permitted set. ',
+  teachingSkillsRow:
+    '| teachingSkills    | object                   | ✅ (instructional) | \`classification\` + one permitted \`primary\` \`{skillId, version}\` + intentional \`supporting\` refs |\n',
+  teachingSkillsExample:
+    ',\n      "teachingSkills": { "classification": "instructional", "primary": { "skillId": "feynman-learning", "version": "v1" } }',
+  teachingSkillsExampleQuiz:
+    '\n      "teachingSkills": { "classification": "instructional", "primary": { "skillId": "feynman-learning", "version": "v1" }, "supporting": [{ "skillId": "social-emotional-learning", "version": "v1" }] },',
+  teachingSkillsExampleMinimum:
+    ',\n  "teachingSkills": { "classification": "instructional", "primary": { "skillId": "feynman-learning", "version": "v1" } }',
+  teachingSkillsReminder:
+    '\n\n**Teaching Skills on every outline:** each instructional outline carries \`teachingSkills.classification: "instructional"\`, exactly one permitted \`primary\` \`{ "skillId", "version" }\` copied exactly from its flow position\'s policy table, and any intentional \`supporting\` refs. A genuinely structural, non-pedagogical outline instead carries \`"classification": "non-instructional"\` and NO primary — never a fake Skill, never because a Skill was merely absent, and never decided by scene type. Required Skills are honored exactly as scoped; preferred Skills guide but never bind.',
+  teachingSkillsSection:
+    '\n### Teaching Skill Selection\n\nEvery outline you return MUST carry \`teachingSkills\`: \`"classification"\` set to \`"instructional"\` or \`"non-instructional"\` by the outline\'s actual pedagogical purpose (never by scene type, never by Skill absence), and when instructional, exactly one \`primary: { "skillId": "<id>", "version": "<version>" }\` plus any intentional \`supporting\` refs — every ref copied exactly from that flow position\'s permitted Skills in the system prompt\'s policy table.\n\nExample outline field: \`"teachingSkills": { "classification": "instructional", "primary": { "skillId": "feynman-learning", "version": "v1" } }\`\n',
+} as const;
+
 const PROMPT_VARIABLE_DEFAULTS = {
   // The in-template Arabic register rule renders unless a server spoken-language
   // policy replaces it (`spokenLanguagePolicyVars`).
@@ -24,7 +65,14 @@ const PROMPT_VARIABLE_DEFAULTS = {
   },
   // The opener's objectives and big-idea rules render unless a g5.v12 run replaces them
   // (`bookPartPlacement`, Wave 2 W2.5): every other caller keeps them byte for byte.
-  'requirements-to-outlines': { standardOpener: true },
+  // Experiment C5.5 (g5.v13): the lines that ask the model to return what the code fills
+  // render as before unless `buildOutlinePrompt` says otherwise (see OUTLINE_PLAN_FIELD_TODAY).
+  'requirements-to-outlines': {
+    standardOpener: true,
+    planIdsAsked: true,
+    languageDirectiveAsked: true,
+    ...OUTLINE_PLAN_FIELD_TODAY,
+  },
 } satisfies PromptVariableDefaults;
 
 function isMissingFileError(error: unknown): boolean {

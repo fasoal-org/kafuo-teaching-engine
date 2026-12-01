@@ -828,6 +828,15 @@ export interface GenerateClassroomInput {
    * the lesson keeps its voice. Absent → the default routing table.
    */
   ttsRoute?: StageTtsRoute | null;
+  /**
+   * g5.v13 book-part runs (experiment C5.5, owner 1 Dec 2026): the planner no longer writes
+   * `teachingStage`. The caller, who alone holds the lesson's book-part map, hands the rule
+   * that assigns it; it runs on each parsed plan BEFORE the one outline check (so the flow
+   * check sees every carrier), and its presence takes the field out of the planner's
+   * contract. The placement after the plan stays as the safety net. Absent → the planner is
+   * asked for `teachingStage` and every prompt and plan is exactly as before.
+   */
+  assignPlanFields?: (outlines: readonly SceneOutline[]) => SceneOutline[];
   enableWebSearch?: boolean;
   webSearchProviderId?: WebSearchProviderId;
   webSearchApiKey?: string;
@@ -1971,6 +1980,9 @@ export async function generateClassroom(
     // policies). Never on any other model.
     const bookPartPlanner =
       input.governed !== undefined && isBookPartPlacementModel(input.governed.teachingModel);
+    // g5.v13 only (experiment C5.5): the same explicit Teaching Model check, never a flag.
+    const lessonBudgetPlanner =
+      input.governed !== undefined && isLessonBudgetModel(input.governed.teachingModel);
     const subjectSkillText = (() => {
       if (!bookPartPlanner || !input.governed) return undefined;
       const subjectSkill = subjectTeachingSkillFor(input.subjectCode);
@@ -2050,6 +2062,12 @@ export async function generateClassroom(
           ...(bookPartPlanner
             ? { bookPartPlacement: true, ...(subjectSkillText ? { subjectSkillText } : {}) }
             : {}),
+          // g5.v13 only (experiment C5.5): the planner writes less and the code fills what it
+          // already knows (languageDirective, id, order, teachingSkills). An explicit Teaching
+          // Model check, as every g5.v13 behaviour is gated.
+          ...(lessonBudgetPlanner ? { lessonBudget: true } : {}),
+          // g5.v13 book-part runs: the stage too, through the caller's hook.
+          ...(input.assignPlanFields ? { assignPlanFields: input.assignPlanFields } : {}),
           ...(correctiveContext ? { correctiveContext } : {}),
           // Authoritative lesson language → embedded-text policy for planned
           // images (RTL lessons get text-free images with native labels).

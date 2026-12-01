@@ -101,7 +101,7 @@ const STRUCTURAL_SLIDE_TYPES: ReadonlySet<string> = new Set(['cover', 'contents'
 /** How many key points a re-grounded check quiz keeps (one or more from each slide). */
 const MAX_QUIZ_KEY_POINTS = 8;
 
-interface PlacedUnit {
+export interface PlacedUnit {
   id: string;
   /** Book order: the unit's index in `bookStructure.units`. */
   position: number;
@@ -518,7 +518,7 @@ export function taughtAloneUnits(
  * so it is judged on its own units and stays in its own (later) block. Without the set,
  * everything is exactly as before.
  */
-function placementOf(
+export function placementOf(
   outline: SceneOutline,
   map: BookPartMap,
   taughtAlone?: ReadonlySet<string>,
@@ -583,7 +583,7 @@ function isExercisesTransition(
 }
 
 /** The exercises block and the closing slide: kept at the end of their own block. */
-function isBlockTail(
+export function isBlockTail(
   outline: SceneOutline,
   next: SceneOutline | undefined,
   map: BookPartMap,

@@ -41,14 +41,12 @@ Infer the course language directive by applying the decision rules from the syst
 {{#if hasTeachingFlow}}
 ### Authoritative Teaching Model Flow
 
-The course structure MUST follow this ordered flow exactly. Every outline carries `teachingStage: { "key": <stage>, "flowIndex": <index> }` copied exactly from this list; outline order covers the positions in order, with no gaps, no reordering, and no re-entry (one position may yield several consecutive outlines):
+The course structure MUST follow this ordered flow exactly. {{teachingStageSentence}}outline order covers the positions in order, with no gaps, no reordering, and no re-entry (one position may yield several consecutive outlines):
 
 ```
 {{teachingFlowText}}
 ```
-
-Example outline field: `"teachingStage": { "key": "lesson_introduction", "flowIndex": 0 }`
-{{/if}}{{#if hasScenePolicies}}
+{{teachingStageExample}}{{/if}}{{#if hasScenePolicies}}
 A position's `policy` lists the only scene types, slide types and content roles allowed there; every outline at that position must satisfy it.
 {{/if}}{{#if normalizedGrounding}}
 ### Authoritative Source Grounding
@@ -60,13 +58,7 @@ The PDF Content Summary above is an approved normalized source, delivered as Con
 - Never return block ids; `sourceContentUnitIds` is the only grounding field.
 
 Example outline field: `"sourceContentUnitIds": ["2900"]`
-{{/if}}{{#if hasSkillPolicy}}
-### Teaching Skill Selection
-
-Every outline you return MUST carry `teachingSkills`: `"classification"` set to `"instructional"` or `"non-instructional"` by the outline's actual pedagogical purpose (never by scene type, never by Skill absence), and when instructional, exactly one `primary: { "skillId": "<id>", "version": "<version>" }` plus any intentional `supporting` refs — every ref copied exactly from that flow position's permitted Skills in the system prompt's policy table.
-
-Example outline field: `"teachingSkills": { "classification": "instructional", "primary": { "skillId": "feynman-learning", "version": "v1" } }`
-{{/if}}
+{{/if}}{{#if hasSkillPolicy}}{{teachingSkillsSection}}{{/if}}
 Please automatically infer the following from user requirements:
 
 - Course topic and core content
@@ -81,20 +73,20 @@ Then output your response as a single JSON object.
 
 ```json
 {
-  "languageDirective": "2-5 sentence instruction describing the course language behavior",
-  "courseTitle": "concise course name, ≤30 chars, in the teaching language",
+{{#if languageDirectiveAsked}}  "languageDirective": "2-5 sentence instruction describing the course language behavior",
+{{/if}}  "courseTitle": "concise course name, ≤30 chars, in the teaching language",
   "outlines": [ /* array of scene objects, schema described below */ ]
 }
 ```
 
-Never return a bare array. Never omit `languageDirective` or `courseTitle`. All three keys are required.
+Never return a bare array. {{languageDirectiveKeysRule}}
 
 **Each scene inside the `outlines` array has this minimum shape:**
 
 ```json
 {
-  "id": "scene_1",
-  "type": "slide" | "quiz" | "interactive" | "pbl",
+{{#if planIdsAsked}}  "id": "scene_1",
+{{/if}}  "type": "slide" | "quiz" | "interactive" | "pbl",
   "slideType": "cover" | "contents" | "transition" | "content" | "end",
   "contentRole": "orientation" | "explanation" | "example" | "worked_example" | "procedure" | "activity" | "practice" | "check_understanding" | "summary",
   "contentKind": "<optional; only for explanation / activity / practice>",
@@ -102,10 +94,9 @@ Never return a bare array. Never omit `languageDirective` or `courseTitle`. All 
   "visualPlan": "<required on the cover + orientation opening: { mode: image | native | omitted, omissionReason? }>",
   "title": "Scene Title",
   "description": "Teaching purpose description",
-  "keyPoints": ["Point 1", "Point 2", "Point 3"],
-  "order": 1{{#if normalizedGrounding}},
-  "sourceContentUnitIds": ["2900"]{{/if}}{{#if hasSkillPolicy}},
-  "teachingSkills": { "classification": "instructional", "primary": { "skillId": "feynman-learning", "version": "v1" } }{{/if}}
+  "keyPoints": ["Point 1", "Point 2", "Point 3"]{{#if planIdsAsked}},
+  "order": 1{{/if}}{{#if normalizedGrounding}},
+  "sourceContentUnitIds": ["2900"]{{/if}}{{#if hasSkillPolicy}}{{teachingSkillsExampleMinimum}}{{/if}}
 }
 ```
 
@@ -132,7 +123,7 @@ Never return a bare array. Never omit `languageDirective` or `courseTitle`. All 
 - **Language**: Infer from the user's requirement text and context, then output all content in the inferred language
 - **If web search results are provided**, reference specific findings and sources in scene descriptions and keyPoints. The search results provide up-to-date information — incorporate it to make the course content current and accurate.
 
-**Final reminder**: your entire response must be a JSON **object** with exactly three top-level keys — `languageDirective` (string), `courseTitle` (string, ≤30 chars, in the teaching language), and `outlines` (array). Do not return a bare array. Do not wrap in prose or code fences.{{#if normalizedGrounding}}
+**Final reminder**: {{finalShapeReminder}} Do not return a bare array. Do not wrap in prose or code fences.{{#if normalizedGrounding}}
 
 **Grounding reminder**: every scene in `outlines` must include a non-empty `sourceContentUnitIds` array holding Content Unit ids copied exactly from the `[[CONTENT_UNIT id=...]]` markers. Do not invent ids and do not return block ids.{{/if}}{{#if hasSacredTextPolicy}}
 

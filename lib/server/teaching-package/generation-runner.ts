@@ -136,6 +136,7 @@ import {
   type PlacedCandidate,
   untaughtListedPartUnits,
 } from '@/lib/server/teaching-package/book-part-placement';
+import { assignTeachingStages } from '@/lib/server/teaching-package/plan-stage-assignment';
 import { paragraphCountOf } from '@/lib/server/teaching-package/book-paragraphs';
 import {
   factGapsInPlan,
@@ -1245,6 +1246,22 @@ async function runKafuoAttempt(
     ...(learnerFirst ? { learnerFirstVisuals: learnerFirstVisualsOf(kafuo.bookStructure) } : {}),
     // g5.v13 only (W3, decision D-4): slide outlines may carry narrationPoints.
     ...(isLessonBudget ? { allowNarrationPoints: true } : {}),
+    // g5.v13 book-part runs (experiment C5.5, owner 1 Dec 2026): the planner no longer writes
+    // `teachingStage`; the server assigns it before the one outline check, from the citations
+    // and this map. The placement after the plan stays as the safety net.
+    ...(isLessonBudget && bookPartMap
+      ? {
+          assignPlanFields: (outlines: readonly SceneOutline[]) => {
+            const assigned = assignTeachingStages(outlines, bookPartMap, kafuo.teachingFlow);
+            if (assigned.followedPrevious > 0) {
+              log.warn(
+                `Teaching package attempt ${attemptId}: ${assigned.followedPrevious} of ${outlines.length} planned outline(s) took the stage of the outline before them (no unit of a lesson part, no check, no block tail)`,
+              );
+            }
+            return assigned.outlines;
+          },
+        }
+      : {}),
     // g5.v11 only: the approved answers' code check is added per run (`runExecution`).
     // Module 3/4 W1: the governed authority travels as ONE value built here,
     // from the marker alone — `input.governed !== undefined` is the pipeline's

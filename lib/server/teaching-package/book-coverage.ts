@@ -2095,8 +2095,22 @@ function learnerFirstRequirement(
             'never one slide per exercise. Each exercise slide labels its items with the',
             'EXERCISE LABELS of the block (numbered once across the lesson, never restarting at',
             "«تمرين ١»), writes that label in each item's key point, puts the book's number only as a",
-            'small grey tag such as «(س٣٥ في كتابك)», states each item and solves EVERY listed item with compact',
-            'visible working. Never cite a unit marked exerciseUsable=false, except a',
+            // Experiment C5.5, group B (owner, 1 Dec 2026; g5.v13 MATH only): the plan holds no
+            // full working — the slide writer writes it from the unit text and the approved
+            // answers. The label and the book tag stay exactly as before (the guards read them).
+            ...(isMathV13
+              ? [
+                  "small grey tag such as «(س٣٥ في كتابك)», and states each item in the book's words (its",
+                  "statement or givens). Do NOT write an item's working or final answer in the plan: the",
+                  'slide writer writes the full working, step by step, from the book and the approved',
+                  'answers. Only a step the VISIBLE WORKING rule requires, for an item whose unit has',
+                  'hidden steps, is planned as its own key point. Never cite a unit marked',
+                  'exerciseUsable=false, except a',
+                ]
+              : [
+                  'small grey tag such as «(س٣٥ في كتابك)», states each item and solves EVERY listed item with compact',
+                  'visible working. Never cite a unit marked exerciseUsable=false, except a',
+                ]),
             'reason=instructions_only unit, which is only the instruction line of the exercises',
             'paired with the same example.',
           ]
@@ -2106,7 +2120,15 @@ function learnerFirstRequirement(
       ? [
           'VISIBLE VS SPOKEN (g5.v13): put facts the learner must see on the slide in keyPoints',
           '(definitions, equations, numbers with units, names and dates a quiz asks about, and',
-          'solution steps). Supporting printed textbook facts that must be said in narration',
+          // Experiment C5.5, group B (g5.v13 MATH only): an exercise slide's key points hold no working.
+          ...(isMathV13
+            ? [
+                "solution steps; an exercise slide's key points never hold an item's working or final",
+                'answer). Supporting printed textbook facts that must be said in narration',
+              ]
+            : [
+                'solution steps). Supporting printed textbook facts that must be said in narration',
+              ]),
           'without crowding the slide may go in narrationPoints (g5.v13 slide outlines only).',
           'Never put a fact cited by a quiz in narrationPoints only.',
         ]
