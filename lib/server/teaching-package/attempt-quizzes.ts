@@ -338,20 +338,27 @@ interface ExerciseStatement {
  * A question with two keyed parts (book Q12a and Q12c) was ONE attempt question bound to
  * two answers, so one key was always wrong; each keyed part is now its own question.
  */
-export type KeyedExerciseParts = ReadonlyMap<string, ReadonlyMap<number, readonly string[]>>;
+/**
+ * The number key is `null` for a unit that prints ONE question: the guide resolver stores
+ * no question number there (`number: multi ? number : null`), though its label is «12a».
+ */
+export type KeyedExerciseParts = ReadonlyMap<
+  string,
+  ReadonlyMap<number | null, readonly string[]>
+>;
 
 export function keyedExercisePartsOf(
   items: ReadonlyArray<{ contentUnitId: string; number: number | null; letter: string | null }>,
 ): KeyedExerciseParts {
-  const parts = new Map<string, Map<number, string[]>>();
+  const parts = new Map<string, Map<number | null, string[]>>();
   for (const item of items) {
-    if (item.number === null || !item.letter) continue;
-    const byNumber = parts.get(item.contentUnitId) ?? new Map<number, string[]>();
+    if (!item.letter) continue;
+    const byNumber = parts.get(String(item.contentUnitId)) ?? new Map<number | null, string[]>();
     const letters = byNumber.get(item.number) ?? [];
     const letter = item.letter.toLowerCase();
     if (!letters.includes(letter)) letters.push(letter);
     byNumber.set(item.number, letters.sort());
-    parts.set(item.contentUnitId, byNumber);
+    parts.set(String(item.contentUnitId), byNumber);
   }
   return parts;
 }
@@ -393,7 +400,11 @@ function exerciseStatementEntries(
       if (!group.hasText || (allowed && !allowed.includes(group.number))) return;
       // Experiment (1 Dec 2026): each keyed lettered part is its own statement; an
       // unkeyed part (a drawing such as Q12b) is not asked in the attempt.
-      const parts = (context.keyedParts?.get(id)?.get(group.number) ?? []).flatMap((letter) => {
+      // A single-question unit's parts are keyed under `null` (see KeyedExerciseParts).
+      const unitParts = context.keyedParts?.get(String(id));
+      const letters =
+        unitParts?.get(group.number) ?? (groups.length === 1 ? unitParts?.get(null) : undefined);
+      const parts = (letters ?? []).flatMap((letter) => {
         const text = exercisePartText(group, groups[index + 1], present, letter);
         return text === null ? [] : [{ letter, text }];
       });

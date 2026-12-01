@@ -517,6 +517,56 @@ describe('experiment 1 Dec 2026: keyed lettered parts are their own attempt ques
     expect(new Set(indexes).size).toBe(indexes.length);
   });
 
+  it('splits a SINGLE-question unit too, whose resolved items carry no question number', () => {
+    // Item 214's real shape: unit 6852 prints only Q12, so the resolver stores number null.
+    const single = new Map([
+      [
+        '6250',
+        [
+          '12) عروض: يقارن سلمان بين عرضين.',
+          'a) اكتب معادلة تمثل التكلفة الشهرية لكلّ من العرضين.',
+          'b) مثّل كلتا المعادلتين بيانيًّا.',
+          'c) إذا كان سلمان يريد الذهاب 7 مرات، فأي العرضين يختار؟',
+        ].join('\n'),
+      ],
+    ]);
+    const guideSingle = resolveTeacherGuide(
+      guide([approved('6250', '12a', 150), approved('6250', '12c', 170)]),
+      BOOK,
+      FACTS,
+    );
+    expect(guideSingle.keyed.map((item) => [item.number, item.letter])).toEqual([
+      [null, 'A'],
+      [null, 'C'],
+    ]);
+    const slide = {
+      id: 'ex-s',
+      type: 'slide',
+      title: 'ex-s',
+      description: 'plan',
+      keyPoints: ['نحل السؤال 12'],
+      order: 1,
+      slideType: 'content',
+      contentRole: 'worked_example',
+      sourceContentUnitIds: ['6250'],
+    } as SceneOutline;
+    const withSingle = insertAttemptQuizzes([slide], BOOK, {
+      facts: FACTS,
+      unitTexts: single,
+      keyedParts: keyedExercisePartsOf(guideSingle.keyed),
+    });
+    const attempt = withSingle.find((outline) => outline.id === 'ex-s-attempt')!;
+    expect(attempt.keyPoints).toHaveLength(2);
+    expect(attempt.keyPoints[0]).toContain('اكتب معادلة تمثل التكلفة');
+    expect(attempt.keyPoints[1]).toContain('7 مرات');
+    const plansSingle = guideOutlinePlans(withSingle, BOOK, guideSingle, {
+      facts: FACTS,
+      unitTexts: single,
+    });
+    const indexes = Object.values(plansSingle.get('ex-s-attempt')?.questionOf ?? {});
+    expect(new Set(indexes)).toEqual(new Set([0, 1]));
+  });
+
   it('names the question of every answer in the hidden key, in question order', () => {
     const description = attemptOutline.description;
     const q1 = description.indexOf('- question 1 (book item');
