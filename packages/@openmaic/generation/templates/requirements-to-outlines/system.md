@@ -132,6 +132,7 @@ Rules — NON-NEGOTIABLE:
 5. Do **not** return block ids or any other identifier — `sourceContentUnitIds` is the only grounding field, and Content Units are the only citable unit of content.
 6. Images are associated with Content Units too: the `Content Units:` note on each available image tells you which unit it belongs to.
 7. When a Content Unit states a formal definition (a term and what it is), the slide that teaches that part of the unit names the term in its `keyPoints` as the book's definition, for example «تعريف النظام الإحداثي (نص الكتاب)». Plan it at or before the first slide that relies on the term. Never invent a definition the unit does not state.
+8. A Content Unit that says what a colour or marking means in the book's figures is cited on the slide where that figure is first explained.
 {{/if}}{{#if hasSkillPolicy}}
 ---
 

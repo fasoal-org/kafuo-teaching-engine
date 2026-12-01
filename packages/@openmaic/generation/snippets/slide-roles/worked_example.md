@@ -2,7 +2,7 @@
 
 **It must contain:**
 - the complete problem or context, with its givens and what is required
-- the complete solution, step by step, with the method the book uses
+- the complete solution, step by step, with the method the book uses and only the book's own symbols and notation
 - for each meaningful step: what is being done, why it is being done, and how it relates to the governing concept or rule
 - the final result, clearly marked, and a check of it when the data allow one
 - a concise takeaway naming the reusable principle and how to recognise when it applies (never the answer of a later practice item)

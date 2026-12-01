@@ -238,7 +238,7 @@ const TRANSITION_INSTRUCTIONS: Readonly<
   Record<SceneTransitionKind, (t: SceneTransition) => string>
 > = {
   opening: (t) =>
-    `OPENING SCENE (page 1 of ${t.totalPages}). Greet once and introduce the lesson or its first topic («${t.title}») by name, said in spoken form. Then say in plain words what the lesson is about, and in one sentence why it is worth learning: the question it lets the learner answer or what it lets the learner do, taken from this slide and the approved source; never invent a purpose or a story.`,
+    `OPENING SCENE (page 1 of ${t.totalPages}). Greet once and introduce the lesson or its first topic («${t.title}») by name, said in spoken form. Then say in plain words what the lesson is about, and say as a plain statement, not only a question, why it is worth learning: what the learner needs it for and what they will be able to do after it, built from the lesson's title, objectives and approved source. Keep it scientifically correct and add no fact, value or story the source does not give.`,
   'new-topic': (t) =>
     `NEW TOPIC (page ${t.pageIndex} of ${t.totalPages}). This is a new topic: «${t.title}». Open from this slide's own content: a question it answers, something visible on it, or the problem it solves. Make the new topic clear in your own words and, in one sentence, why it matters here; link it to earlier content only when this lesson actually taught it, and never invent motivation or repeat the learning objectives. Do not restate or summarise the previous slide; link back in a few words only when this slide cannot be understood without it. Do not greet.`,
   continuation: (t) =>
