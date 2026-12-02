@@ -275,8 +275,9 @@ describe('C5.6: a g5.v13 MATH run narrates slides side by side and commits in pl
   it('taughtSoFar is the serial loop’s: the same "already shown" list on every page', async () => {
     const pooled = stub({ narrationDelay: (page) => (PAGES + 1 - page) * 20 });
     await run(inputFor(G5_V13, 'MATH', 'en'));
+    // C5.15: the serial reference is a g5.v13 non-MATH run (taughtSoFar is g5.v13 only).
     const serial = stub({ narrationDelay: () => 5 });
-    await run(inputFor(G5_V12, 'MATH', 'en'));
+    await run(inputFor(G5_V13, 'PHYSICS', 'en'));
 
     const shown = (calls: Call[]) =>
       Object.fromEntries(calls.map((call) => [call.page, shownBlock(call.prompt)]));
@@ -292,6 +293,22 @@ describe('C5.6: a g5.v13 MATH run narrates slides side by side and commits in pl
       '  4. Page 4 — shown: Term 4',
       '  5. Page 5 — shown: Term 5',
     ]);
+  });
+
+  // C5.15 (code review HIGH-2, owner 2 Dec 2026): the C2 context never reaches an older model.
+  it('a g5.v12 run gets no taughtSoFar: no "already shown" list, the old outline header and the 150-character speech tail', async () => {
+    const routed = stub({ narrationDelay: () => 5 });
+    await run(inputFor(G5_V12, 'MATH', 'en'));
+    const prompts = routed.narration().map((call) => call.prompt);
+    expect(prompts.length).toBeGreaterThan(0);
+    for (const prompt of prompts) {
+      expect(shownBlock(prompt)).toBeNull();
+      expect(prompt).not.toContain('Course Outline (planned pages):');
+    }
+    const tail = prompts
+      .map((prompt) => /Previous page speech \(for transition reference\):\n {2}"\.\.\.([^"]*)"/.exec(prompt)?.[1])
+      .find((text): text is string => text !== undefined);
+    if (tail !== undefined) expect(tail.length).toBeLessThanOrEqual(150);
   });
 
   it('a failed narration fails the run and starts no narration past the pool', async () => {

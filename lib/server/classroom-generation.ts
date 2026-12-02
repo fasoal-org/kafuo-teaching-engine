@@ -3801,7 +3801,10 @@ export async function generateClassroom(
           // C5.6: a g5.v13 MATH slide reads the previous page from its outline, never its narration.
           previousSpeeches: independentSlideNarration ? [] : previousSpeeches,
           ...(independentSlideNarration ? { previousPage: previousPageOf(pages, pageIndex) } : {}),
-          taughtSoFar: [...taughtSoFar],
+          // C5.15 (code review HIGH-2, owner 2 Dec 2026): the C2 «taught so far» context is
+          // g5.v13 only. Absent on every other run, so their narration prompt keeps its old
+          // bytes (no planned-pages header, the 150-character speech tail, no earlier-pages list).
+          ...(isLessonBudgetRun ? { taughtSoFar: [...taughtSoFar] } : {}),
         };
         let actionsFellBack = false;
         let latestSceneScientificReports: ScientificIssueReportInput[] = [];
