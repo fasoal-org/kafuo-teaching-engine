@@ -159,6 +159,7 @@ import { describeErrorSafely } from '@/lib/server/teaching-package/safe-error';
 import { enqueueWebhookEvent } from '@/lib/server/teaching-package/webhook-events';
 import type { SceneOutline } from '@/lib/types/generation';
 import type { AppScene } from '@/lib/types/stage';
+import { isAdvisorySceneIssue } from '@/lib/server/teaching-package/definition-verbatim-guard';
 
 const log = createLogger('PackageReview');
 
@@ -696,8 +697,9 @@ export function generationIssueFindings(
   for (const slide of slides) {
     const scene = byId.get(slide.id);
     if (!scene) continue;
+    // Owner decision (2 Dec 2026, experiment C5.11): a note-only issue is never a G1.
     const issues = (scene.generationIssues ?? []).filter(
-      (issue) => issue.code !== GUIDE_LEAK_ISSUE_CODE,
+      (issue) => issue.code !== GUIDE_LEAK_ISSUE_CODE && !isAdvisorySceneIssue(issue),
     );
     if (issues.length === 0) continue;
     const codes = issues.map((issue) => issue.code).join(', ');

@@ -98,6 +98,7 @@ import type {
   TeachingPackageVersion,
 } from '@/lib/types/teaching-package';
 import type { AppScene } from '@/lib/types/stage';
+import { isAdvisorySceneIssue } from '@/lib/server/teaching-package/definition-verbatim-guard';
 
 const log = createLogger('TeachingPackageLifecycle');
 
@@ -440,12 +441,16 @@ export function slidesNeedingRegeneration(
 ): Array<{ position: number; title: string; codes: string[] }> {
   // The same play position the review findings name (`scenePlayPositions`).
   const positions = scenePlayPositions(scenes);
+  // Owner decision (2 Dec 2026, experiment C5.11): a note-only issue
+  // (`DEFINITION_NOT_VERBATIM`) never refuses Submit or Approve.
+  const blocking = (scene: AppScene) =>
+    (scene.generationIssues ?? []).filter((issue) => !isAdvisorySceneIssue(issue));
   return scenes
-    .filter((scene) => (scene.generationIssues ?? []).length > 0)
+    .filter((scene) => blocking(scene).length > 0)
     .map((scene) => ({
       position: positions.get(scene.id)!,
       title: scene.title,
-      codes: (scene.generationIssues ?? []).map((issue) => issue.code),
+      codes: blocking(scene).map((issue) => issue.code),
     }))
     .sort((a, b) => a.position - b.position);
 }

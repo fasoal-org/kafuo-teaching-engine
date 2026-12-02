@@ -379,6 +379,20 @@ export function guardDefinitions<E extends GuardedElement>(
 /** The scene issue of a definition the code could not write in (the existing issue path). */
 export const DEFINITION_NOT_VERBATIM = 'DEFINITION_NOT_VERBATIM';
 
+/**
+ * Owner decision (2 Dec 2026): a definition the code could not write in is a NOTE for the
+ * reviewer, never a block. It is shown with the slide (its thumbnail, the agent's review
+ * flags, the "slides need review" count) but never refuses Submit or Approve, never becomes
+ * a G1 finding the AI reviewer regenerates, and never keeps a fix "still wrong". The slide
+ * ships with the shortened definition, recorded.
+ */
+const ADVISORY_SCENE_ISSUE_CODES: ReadonlySet<string> = new Set([DEFINITION_NOT_VERBATIM]);
+
+/** Whether a scene issue is a note only (it never blocks or triggers a regeneration). */
+export function isAdvisorySceneIssue(issue: { code: string }): boolean {
+  return ADVISORY_SCENE_ISSUE_CODES.has(issue.code);
+}
+
 export function definitionNotVerbatimIssue(unresolved: readonly string[]): {
   code: typeof DEFINITION_NOT_VERBATIM;
   message: string;
