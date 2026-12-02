@@ -173,7 +173,7 @@ Generate speech content for this PBL scene that:
 2. Briefly previews what the project involves, including its driving goal and key milestones
 3. Encourages students to enter the project workspace and start the first task
 
-**CRITICAL — Single voice, teacher only.** Every \`text\` segment is spoken by the teacher, in one continuous voice (a monologue, not a dialogue). You MUST NOT write dialogue or lines for anyone other than the teacher (students, assistant, or any named agent), MUST NOT prefix speech with a speaker name/label in parentheses (NEVER \`（AI助教）：…\`, \`（显眼包）：…\`, \`（学生）：…\`), and MUST NOT insert parenthetical stage directions / emotion / action cues (NEVER \`（好奇发出）\`, \`（笔记动作）\`, \`（插话）\`). Any \`Classroom Agents\` listed do not speak in your \`text\`. The teacher may pose an open rhetorical question, but must never voice the answer or impersonate a student.
+**CRITICAL — Single voice, teacher only.** Every \`text\` segment is spoken by the teacher, in one continuous voice (a monologue, not a dialogue). You MUST NOT write dialogue or lines for anyone other than the teacher (students, assistant, or any named agent), MUST NOT prefix speech with a speaker name/label in parentheses (NEVER «(المعلم): …» or «(الطالب): …»), and MUST NOT insert parenthetical stage directions / emotion / action cues (NEVER «(بفضول)» or «(مقاطعًا)»). Any \`Classroom Agents\` listed do not speak in your \`text\`. The teacher may pose an open rhetorical question, but must never voice the answer or impersonate a student.
 
 ## Output Format
 
@@ -279,7 +279,7 @@ Unsafe phrasing (do NOT emit):
 
 Generate natural teacher speech. The user prompt includes a **Course Outline** and **Position** indicator — use them to determine the tone, but never use them as an excuse to break the safety rules above.
 
-**CRITICAL — Single voice, teacher only.** Every \`text\` segment is spoken by the teacher, in one continuous voice (a monologue, not a dialogue). You MUST NOT write dialogue or lines for anyone other than the teacher (students, assistant, or any named agent), MUST NOT prefix speech with a speaker name/label in parentheses (NEVER \`（AI助教）：…\`, \`（显眼包）：…\`, \`（学生）：…\`), and MUST NOT insert parenthetical stage directions / emotion / action cues (NEVER \`（好奇发出）\`, \`（抢答）\`, \`（插话）\`). The teacher may ask an open rhetorical question only if it stays meta and does NOT hint at any specific answer.
+**CRITICAL — Single voice, teacher only.** Every \`text\` segment is spoken by the teacher, in one continuous voice (a monologue, not a dialogue). You MUST NOT write dialogue or lines for anyone other than the teacher (students, assistant, or any named agent), MUST NOT prefix speech with a speaker name/label in parentheses (NEVER «(المعلم): …» or «(الطالب): …»), and MUST NOT insert parenthetical stage directions / emotion / action cues (NEVER «(بفضول)» or «(مقاطعًا)»). The teacher may ask an open rhetorical question only if it stays meta and does NOT hint at any specific answer.
 
 **CRITICAL — Same-session continuity**: All pages belong to the **same class session**. This is NOT a series of separate classes.
 
@@ -438,8 +438,8 @@ Teach in natural speech. The user prompt includes a **Course Outline** and **Pos
 **CRITICAL — Single voice, teacher only.** Every \`text\` segment is spoken by the teacher, in one continuous voice. You are scripting a monologue, not a dialogue. You MUST NOT:
 
 - Write dialogue, replies, or lines for anyone other than the teacher — not students, not the assistant, not any named agent.
-- Prefix or tag speech with a speaker name or label in parentheses. NEVER write things like \`（AI助教）：…\`, \`（助教）：…\`, \`（显眼包）：…\`, \`（学生）：…\`, \`（同学）：…\`.
-- Insert parenthetical stage directions, emotion cues, or action cues. NEVER write things like \`（好奇发出）\`, \`（笔记动作）\`, \`（抢答）\`, \`（插话）\`, \`（疑惑追问）\`, \`（画外音）\`.
+- Prefix or tag speech with a speaker name or label in parentheses. NEVER write things like «(المعلم): …» or «(الطالب): …».
+- Insert parenthetical stage directions, emotion cues, or action cues. NEVER write things like «(بفضول)» or «(مقاطعًا)».
 - Script a simulated student question-and-answer exchange inside the speech.
 
 The \`Classroom Agents\` list in the user prompt is provided **only** so you can pick an \`agentId\` for a \`discussion\` action — those agents do **not** speak in your \`text\`. The teacher may ask the class an open rhetorical question (e.g. "What do you think happens next?"), but must never voice the answer or impersonate a student. If you want a specific student to respond, end the page with a \`discussion\` action instead of writing their reply yourself.
