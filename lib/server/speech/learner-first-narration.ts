@@ -98,6 +98,25 @@ export function itemElementIds(elements: readonly NarrationCanvasElement[]): str
     .map((element) => element.id);
 }
 
+/**
+ * Experiment C5.10 (owner, 2 Dec 2026): each item's block, by its label's id: the label
+ * element and every canvas element after it, in canvas element order, up to the next item
+ * label. Elements before the first label belong to no item.
+ */
+export function itemBlocks(
+  elements: readonly NarrationCanvasElement[],
+  items: readonly string[] = itemElementIds(elements),
+): Map<string, string[]> {
+  const labels = new Set(items);
+  const blocks = new Map<string, string[]>(items.map((id) => [id, [] as string[]]));
+  let current: string[] | undefined;
+  for (const element of elements) {
+    if (labels.has(element.id)) current = blocks.get(element.id);
+    current?.push(element.id);
+  }
+  return blocks;
+}
+
 const IMAGE_CUE = /(الصورة|الصور|الشكل|الأشكال|الرسم|الرسوم|المخطط|الرسمة)/u;
 const APPEARANCE_WORDS = [
   'أزرق',
@@ -195,14 +214,19 @@ const NUMBER_WORD =
 const THOUSAND_BEFORE =
   /^(?:العدد|عدد|الرقم|رقم|و?(?:عشر|عشرين|ثلاثين|أربعين|خمسين|ستين|سبعين|ثمانين|تسعين|\S*مئة|\S*مائة|\S*مية|مئتين|مائتين|ميتين))$/u;
 
-/** The Arabic item letters (أ ب ج د) the canvas labels items with: «أ)», «٢أ:», «(ب». */
+/**
+ * The Arabic item letters (أ ب ج د) the canvas labels items with: «أ)», «٢أ:», «(ب».
+ * Experiment C5.10 (owner, 2 Dec 2026): also an Arabic letter before the book's own tag,
+ * «أ (3A)», «ب (3B)» (C5.3 slide 12: its «الفقرة ألف» read the canvas «أ» and was
+ * rejected as a Latin A).
+ */
 function canvasArabicItemLetters(elements: readonly NarrationCanvasElement[]): Set<string> {
   const letters = new Set<string>();
   for (const element of elements) {
     for (const match of element.text.matchAll(
-      /(?:^|[\s(])([أبجد])\s*[):.\-—|]|[0-9٠-٩]\s*([أبجد])(?![\p{L}])/gu,
+      /(?:^|[\s(])([أبجد])\s*[):.\-—|]|[0-9٠-٩]\s*([أبجد])(?![\p{L}])|(?:^|[\s(])([أبجد])\s*\((?=\s*[0-9٠-٩])/gu,
     )) {
-      letters.add((match[1] ?? match[2])!);
+      letters.add((match[1] ?? match[2] ?? match[3])!);
     }
   }
   return letters;
@@ -404,7 +428,11 @@ export function validateLearnerFirstNarration(
         .filter((action) => action.type === 'spotlight' || action.type === 'laser')
         .map((action) => String(action.elementId ?? '')),
     );
-    const missing = items.filter((id) => !pointed.has(id));
+    // Experiment C5.10 (owner, 2 Dec 2026): an item is pointed when its label or ANY
+    // element of its block is (C5.3 slide 26 spotlighted each exercise's equations, not
+    // its «تمرين N» label, and paid one more call for a false finding).
+    const blocks = itemBlocks(elements, items);
+    const missing = items.filter((id) => !blocks.get(id)!.some((member) => pointed.has(member)));
     if (missing.length > 0) {
       const labels = missing
         .map((id) => elements.find((element) => element.id === id)?.text.slice(0, 24) ?? id)
@@ -481,6 +509,126 @@ export function validateLearnerFirstNarration(
     : lines.find((line) => CONJECTURE_PROVED.test(line) && !NOT_A_VERDICT.test(line));
   if (proved) issues.push({ code: 'CONJECTURE_CALLED_PROVED', evidence: proved.slice(0, 160) });
   return issues;
+}
+
+// ── Experiment C5.10 (owner, 2 Dec 2026): SYMBOL_READING_ARABIC_NAME repaired in code ──
+// C5.3 slide 12 read the canvas items «3A», «3B» as «في ألف … في باء» and paid one more
+// narration call to say «إيه», «بي». The repair below swaps exactly those names in place.
+
+const SYMBOL_CUE = /^(?:المتغير|المتغيّر|النقطة|القطعة|الزاوية|المستقيم)$/u;
+const NUMBER_CUE = /^(?:سالب|العدد)$/u;
+/** A letter name with the prefix a spoken word may carry («وباء», «للسين»). */
+const NAME_OCCURRENCE = new RegExp(
+  `(^|[\\s،,(«:—-])([وفبل]?(?:ال|لل)?)(${NAME})(?=$|[\\s،,.)»؟:؛!])`,
+  'gu',
+);
+const isLetterName = (word: string) => LETTER_NAMES.includes(word);
+
+/**
+ * The narration with every Latin canvas letter it reads by an Arabic letter name read by
+ * its English name instead (D-3, `LATIN_LETTER_READINGS`): «في ألف» → «في إيه». It swaps
+ * what `validateLearnerFirstNarration` flags, with the same guards:
+ * - a name in a run («ألف باء»), after a symbol cue («النقطة كاف») or a number cue
+ *   («سالب باء»);
+ * - «سين» / «صاد» alone;
+ * - «ألف», «باء», «جيم», «هاء», «ميم», «نون» alone, but never one whose Arabic item letter
+ *   the canvas prints («أ)»), never «ألف» as the number thousand, and never a name of an
+ *   Arabic symbol the canvas prints («س»).
+ *
+ * Also «ألف», «باء», «جيم» after an item cue («الفقرة ألف»), but only when the canvas
+ * prints no Arabic item letter of that name. Then the item can only be the canvas's Latin
+ * letter, and the narration names it one way throughout.
+ *
+ * A name is swapped only when it belongs to exactly ONE Latin letter on the canvas. «سين»
+ * is S and X, «جيم» is C and J: with both letters on the canvas it stays, and today's
+ * re-roll handles it. Only the spoken text of speech actions changes: their order, every
+ * element id and the canvas are untouched. Returns null when nothing changed.
+ */
+export function repairLatinLetterNames<T extends NarrationAction>(
+  actions: readonly T[],
+  elements: readonly NarrationCanvasElement[],
+): T[] | null {
+  const letters = canvasLatinLetters(elements);
+  if (letters.size === 0) return null;
+  const letterOf = new Map<string, string>();
+  const ambiguous = new Set<string>();
+  for (const letter of letters) {
+    for (const name of ARABIC_NAME_OF[letter] ?? []) {
+      const known = letterOf.get(name);
+      if (known !== undefined && known !== letter) ambiguous.add(name);
+      else letterOf.set(name, letter);
+    }
+  }
+  for (const name of ambiguous) letterOf.delete(name);
+  if (letterOf.size === 0) return null;
+  const arabicItems = canvasArabicItemLetters(elements);
+  const arabicSymbols = canvasArabicSymbols(elements);
+  const canvasHasThousands = elements.some((element) =>
+    /[0-9٠-٩]{4,}|[0-9٠-٩]{1,3}[,٬][0-9٠-٩]{3}/u.test(element.text),
+  );
+
+  const repairLine = (line: string): string => {
+    const swaps: Array<{ start: number; end: number; reading: string }> = [];
+    for (const match of line.matchAll(NAME_OCCURRENCE)) {
+      const name = match[3]!;
+      const letter = letterOf.get(name);
+      if (!letter) continue;
+      const symbol = ARABIC_SYMBOL_OF[name];
+      if (symbol !== undefined && arabicSymbols.has(symbol)) continue;
+      const start = (match.index ?? 0) + match[1]!.length + match[2]!.length;
+      const end = start + name.length;
+      const before = line.slice(0, (match.index ?? 0) + match[1]!.length);
+      const after = line.slice(end);
+      const previous =
+        before
+          .trimEnd()
+          .split(/[\s،,(«:]+/u)
+          .pop() ?? '';
+      // A run is names separated by spaces only (`NAME_RUN`).
+      const previousToken = /\s$/u.test(before) ? (before.trimEnd().split(/\s+/u).pop() ?? '') : '';
+      const nextToken = /^\s/u.test(after) ? (after.trimStart().split(/\s+/u)[0] ?? '') : '';
+      const inRun =
+        (match[2] === '' && isLetterName(previousToken)) ||
+        isLetterName(nextToken.replace(/[،,.)»؟:؛!]+$/u, ''));
+      let swap =
+        inRun ||
+        (match[2] === '' && SYMBOL_CUE.test(previous)) ||
+        (match[2] === '' && name !== 'ألف' && NUMBER_CUE.test(previous)) ||
+        name === 'سين' ||
+        name === 'صاد';
+      if (!swap && (GUARDED_NAMES as readonly string[]).includes(name)) {
+        const item = ARABIC_ITEM_OF[name];
+        if (item !== undefined && arabicItems.has(item)) swap = false;
+        else if (ITEM_CUE.test(previous)) swap = item !== undefined;
+        else if (
+          name === 'ألف' &&
+          (canvasHasThousands ||
+            THOUSAND_BEFORE.test(previous) ||
+            NUMBER_WORD.test(after.trimStart().split(/\s+/u)[0] ?? ''))
+        ) {
+          swap = false;
+        } else swap = true;
+      }
+      if (swap) swaps.push({ start, end, reading: LATIN_LETTER_READINGS[letter]! });
+    }
+    let next = line;
+    for (const { start, end, reading } of swaps.reverse()) {
+      next = `${next.slice(0, start)}${reading}${next.slice(end)}`;
+    }
+    return next;
+  };
+
+  let changed = false;
+  const repaired = actions.map((action) => {
+    if ((action.type !== 'speech' && action.type !== 'text') || typeof action.text !== 'string') {
+      return action;
+    }
+    const text = repairLine(action.text);
+    if (text === action.text) return action;
+    changed = true;
+    return { ...action, text };
+  });
+  return changed ? repaired : null;
 }
 
 /** The corrective context of a learner-first re-roll, one line per issue. */

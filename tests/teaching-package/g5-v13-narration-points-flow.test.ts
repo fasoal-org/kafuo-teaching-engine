@@ -375,8 +375,10 @@ describe('g5.v13 narrationPoints real outline-generation and correction path', (
 
     // 3. Register validator failure (pure MSA in saudi-white-spoken chemistry lesson) ->
     // generateRegisterCompliantActions rejects it and original narration is kept.
+    // Experiment C5.10 (owner, 2 Dec 2026): the register check judges 40 Arabic words and
+    // up, so this pure-MSA trim gained one formal clause; what it tests is unchanged.
     const registerFailed = await runTrimCase(
-      'إن الكمية الطبيعية لغاز الأوزون في الغلاف الجوي تبلغ 300 دوبسون (DU)، حيث يقوم هذا الغاز بحماية الكائنات الحية من الأشعة فوق البنفسجية الضارة الصادرة عن الشمس، ولذلك فإن الحفاظ على توازنه أمر بالغ الأهمية للبيئة.',
+      'إن الكمية الطبيعية لغاز الأوزون في الغلاف الجوي تبلغ 300 دوبسون (DU)، حيث يقوم هذا الغاز بحماية الكائنات الحية من الأشعة فوق البنفسجية الضارة الصادرة عن الشمس، ولذلك فإن الحفاظ على توازنه أمر بالغ الأهمية للبيئة، كما تجدر الإشارة إلى أن العلماء يرصدون تركيزه بصورة دورية في مختلف المناطق.',
     );
     expect(registerFailed.trimResult?.ran).toBe(true);
     expect(registerFailed.trimResult?.trimmedSceneIds).toEqual([]);

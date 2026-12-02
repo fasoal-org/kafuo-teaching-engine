@@ -162,9 +162,13 @@ const slideContent = {
   ],
   remark: '',
 };
-/** Formal Arabic with no Saudi classroom marker and well over twenty words: MSA_ONLY_NARRATION. */
+/**
+ * Formal Arabic with no Saudi classroom marker and over forty words: MSA_ONLY_NARRATION.
+ * Experiment C5.10 (owner, 2 Dec 2026): the register check judges 40 words and up, so the
+ * sentence gained one formal clause; what it tests is unchanged.
+ */
 const MSA_NARRATION =
-  'في هذا الدرس سوف نتعلم كيفية كتابة معادلة المستقيم من نقطتين معلومتين، ثم نحسب الميل باستخدام القانون العام، وبعد ذلك نعوض بإحدى النقطتين لإيجاد المقطع، وأخيرا نتحقق من صواب المعادلة بالتعويض عن النقطة الأخرى.';
+  'في هذا الدرس سوف نتعلم كيفية كتابة معادلة المستقيم من نقطتين معلومتين، ثم نحسب الميل باستخدام القانون العام، وبعد ذلك نعوض بإحدى النقطتين لإيجاد المقطع، وأخيرا نتحقق من صواب المعادلة بالتعويض عن النقطة الأخرى، كما سنقوم بتمثيل المستقيم بيانيا على المستوى الإحداثي للتأكد من أن النقطتين تقعان عليه.';
 const REJECTED_PAGE = 2;
 
 /** One attribution per run: the ledger keeps every run of a test, and each reads its own rows. */

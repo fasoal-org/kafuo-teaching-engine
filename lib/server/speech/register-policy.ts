@@ -197,8 +197,12 @@ const SAUDI_MARKERS: ReadonlySet<string> = new Set([
   'حلو',
   'صح',
 ]);
-/** Below this many Arabic words a scene's narration is too short to judge. */
-const MIN_ARABIC_WORDS_FOR_REGISTER = 20;
+/**
+ * Below this many Arabic words a scene's narration is too short to judge.
+ * Experiment (owner, 2 Dec 2026): short narrations up to 40 words are not judged for
+ * markers (was 20; C5.3 quiz 27's neutral 20-word intro paid one more call).
+ */
+const MIN_ARABIC_WORDS_FOR_REGISTER = 40;
 /**
  * Unambiguous formal-narration patterns (normalised: أ/إ/آ → ا). A Saudi
  * teacher does not narrate «سوف نقوم» or «لدينا العددان»; words formal and

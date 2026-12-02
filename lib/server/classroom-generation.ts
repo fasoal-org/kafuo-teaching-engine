@@ -149,6 +149,7 @@ import {
 } from '@/lib/server/speech/narration-signposting';
 import {
   formatLearnerFirstNarrationCorrection,
+  repairLatinLetterNames,
   validateLearnerFirstNarration,
   type LearnerFirstNarrationIssue,
   type NarrationCanvasElement,
@@ -221,6 +222,13 @@ export interface LearnerFirstNarrationCheck<T> {
   check: (actions: T[]) => LearnerFirstNarrationIssue[];
   correction: (issues: readonly LearnerFirstNarrationIssue[]) => string;
   onUnresolved?: (issues: readonly LearnerFirstNarrationIssue[]) => void;
+  /**
+   * Experiment C5.10 (owner, 2 Dec 2026): the narration with its Latin letters read by
+   * their English names (`repairLatinLetterNames`), or null when nothing changed. Tried
+   * when SYMBOL_READING_ARABIC_NAME is an attempt's only re-roll issue.
+   */
+  // Generic on its own, so it never takes part in inferring the loop's action type.
+  repair?: <A extends { type: string; text?: unknown }>(actions: A[]) => A[] | null;
 }
 
 /**
@@ -251,6 +259,7 @@ export function learnerFirstNarrationCheck<T extends { type: string; text?: unkn
   return {
     check: (actions) => validateLearnerFirstNarration(actions as never, canvas),
     correction: (issues) => formatLearnerFirstNarrationCorrection(issues, canvas, contentRole),
+    repair: (actions) => repairLatinLetterNames(actions, canvas),
     ...(onUnresolved ? { onUnresolved } : {}),
   };
 }
@@ -308,11 +317,10 @@ export async function generateRegisterCompliantActions<T extends { type: string;
   // g5.v10: the last answer that met the register policy (only learner-first issues
   // left), so a learner-first re-roll can never turn a compliant narration into a failure.
   let registerClean: { actions: T[]; issues: LearnerFirstNarrationIssue[] } | null = null;
-  for (let attempt = 1; attempt <= SPEECH_REGISTER_MAX_ATTEMPTS; attempt += 1) {
-    const actions = await generate(correctiveContext);
-    last = actions;
+  // Every check of one answer: the register, the signposting and the slide's own canvas.
+  const checkAnswer = (actions: T[]) => {
     const texts = spokenTexts(actions);
-    issues = policy
+    const registerIssues = policy
       ? validateSpeechRegister(
           texts,
           policy,
@@ -323,14 +331,54 @@ export async function generateRegisterCompliantActions<T extends { type: string;
       : [];
     const allStructure =
       policy && signposting ? validateNarrationSignposting(texts, signposting) : [];
-    structure = allStructure.filter(isSignpostingRerollIssue);
+    return {
+      registerIssues,
+      allStructure,
+      structure: allStructure.filter(isSignpostingRerollIssue),
+      firstIssues: learnerFirst ? learnerFirst.check(actions) : [],
+    };
+  };
+  for (let attempt = 1; attempt <= SPEECH_REGISTER_MAX_ATTEMPTS; attempt += 1) {
+    const actions = await generate(correctiveContext);
+    last = actions;
+    const checked = checkAnswer(actions);
+    issues = checked.registerIssues;
+    const allStructure = checked.allStructure;
+    structure = checked.structure;
     const structureWarnings = allStructure.filter((issue) => !isSignpostingRerollIssue(issue));
-    firstIssues = learnerFirst ? learnerFirst.check(actions) : [];
+    firstIssues = checked.firstIssues;
     const attemptCodes = Array.from(
       new Set([...issues, ...allStructure, ...firstIssues].map((issue) => issue.code)),
     );
     if (attemptCodes.length > 0) {
       await onAttemptIssues?.(attemptCodes);
+    }
+    // Experiment C5.10 (owner, 2 Dec 2026): when an attempt's ONLY re-roll issues are
+    // Latin letters read by Arabic letter names, the code swaps those names for the
+    // English ones (D-3) and checks the answer again. Clean → it is accepted with no model
+    // call (the attempt's codes were already logged above). Anything left → today's
+    // re-roll, from the original answer.
+    if (
+      learnerFirst?.repair &&
+      issues.length === 0 &&
+      structure.length === 0 &&
+      firstIssues.length > 0 &&
+      firstIssues.every((issue) => issue.code === 'SYMBOL_READING_ARABIC_NAME')
+    ) {
+      const repaired = learnerFirst.repair(actions);
+      if (repaired) {
+        const recheck = checkAnswer(repaired);
+        if (
+          recheck.registerIssues.length === 0 &&
+          recheck.structure.length === 0 &&
+          recheck.firstIssues.length === 0
+        ) {
+          log.info(
+            `Scene "${scene.title}" narration: Latin letter names repaired in code (SYMBOL_READING_ARABIC_NAME); no re-roll`,
+          );
+          return repaired;
+        }
+      }
     }
     if (structureWarnings.length > 0) {
       log.warn(

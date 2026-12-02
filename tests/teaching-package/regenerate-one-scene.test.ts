@@ -338,8 +338,10 @@ describe('regenerateOneScene — AT-G', () => {
   });
 
   it('persistent MSA narration fails with SPEECH_REGISTER_NONCOMPLIANT after three Action calls', async () => {
+    // Experiment C5.10 (owner, 2 Dec 2026): the register check judges 40 Arabic words and
+    // up, so this MSA narration gained one formal sentence; what it tests is unchanged.
     const msa =
-      'مرحبًا بكم يا طلاب. لنبدأ بسؤال بسيط: ماذا يمكن أن تكشفه إجابات مجموعة من الأشخاص؟ قد تبدو الإجابات منفصلة، لكن عند جمعها قد يظهر بينها اتجاه أو نمط يستحق الانتباه.';
+      'مرحبًا بكم يا طلاب. لنبدأ بسؤال بسيط: ماذا يمكن أن تكشفه إجابات مجموعة من الأشخاص؟ قد تبدو الإجابات منفصلة، لكن عند جمعها قد يظهر بينها اتجاه أو نمط يستحق الانتباه. وفي هذا الدرس سوف نتعرف على طرق تنظيم البيانات وتمثيلها بصورة واضحة ودقيقة.';
     const { result, prompts } = await run(content([image('src-3', 'x')]), { speech: msa });
     expect(result).toMatchObject({ ok: false, code: 'SPEECH_REGISTER_NONCOMPLIANT' });
     expect(prompts.filter((prompt) => ACTIONS_PROMPT.test(prompt.system))).toHaveLength(3);
