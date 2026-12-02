@@ -210,14 +210,42 @@ describe('rule 2: a check quiz', () => {
     expect(positions(outlines)).toEqual([0, 1, 4]);
   });
 
-  it('citing no check takes the stage of the outline before it (rule 5)', () => {
+  // C5.16 (code review HIGH-1, owner 2 Dec 2026): a quiz never lands in a slide-only block.
+  it('citing no check takes the check position after the block of its cited units', () => {
     const assigned = assignTeachingStages(
       plan([OPENING, teach('kc-1'), quiz('kc-1'), teach('kc-2')]),
       map(),
       FLOW,
     );
-    expect(positions(assigned.outlines)).toEqual([0, 1, 1, 3]);
-    expect(assigned.followedPrevious).toBe(1);
+    expect(positions(assigned.outlines)).toEqual([0, 1, 2, 3]);
+    expect(assigned.followedPrevious).toBe(0);
+  });
+
+  it('citing only worked examples (the C4 plan shape) goes to its block’s check position', () => {
+    const assigned = assignTeachingStages(
+      plan([
+        OPENING,
+        teach('kc-1'),
+        teach('ex-1'),
+        quiz('kc-1', 'ex-1'),
+        teach('kc-2'),
+        teach('ex-2'),
+        quiz('ex-2'),
+      ]),
+      map(),
+      FLOW,
+    );
+    expect(positions(assigned.outlines)).toEqual([0, 1, 1, 2, 3, 3, 4]);
+    expect(assigned.followedPrevious).toBe(0);
+  });
+
+  it('citing no mapped unit takes the check position after the block of the outline before it', () => {
+    const assigned = assignTeachingStages(
+      plan([OPENING, teach('kc-1'), quiz(), teach('kc-2'), quiz()]),
+      map(),
+      FLOW,
+    );
+    expect(positions(assigned.outlines)).toEqual([0, 1, 2, 3, 4]);
   });
 });
 

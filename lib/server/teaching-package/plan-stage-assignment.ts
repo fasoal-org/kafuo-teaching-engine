@@ -13,7 +13,9 @@
  *    position 0.
  * 2. A check quiz (`type: "quiz"` citing `try_it` units): the `outcome_check_understanding`
  *    position that directly follows the block owning its cited checks — their last, as a
- *    teaching slide is placed by its last check.
+ *    teaching slide is placed by its last check. C5.16: a quiz citing no check takes the
+ *    check position after the block of its last cited unit; a quiz citing no mapped unit,
+ *    the check position after the block of the outline before it.
  * 3. The exercises transition, an exercise solution slide, the closing summary, the `end`
  *    slide: the last objective block (`isBlockTail`).
  * 4. A teaching slide: the block of its placement anchor (`placementOf`, with the plan's
@@ -78,15 +80,29 @@ export function assignTeachingStages(
     if (index === opener) stage = stageAt(0);
     // 2. A check quiz: the block of its last cited check, then the check position after it.
     if (!stage && outline.type === 'quiz') {
-      const checks = (outline.sourceContentUnitIds ?? [])
+      const cited = (outline.sourceContentUnitIds ?? [])
         .map((id) => map.units.get(String(id)))
-        .filter((unit): unit is PlacedUnit => unit?.element === 'try_it');
-      if (checks.length > 0) {
-        const last = checks.reduce((chosen, unit) =>
+        .filter((unit): unit is PlacedUnit => unit !== undefined);
+      const checks = cited.filter((unit) => unit.element === 'try_it');
+      // C5.16 (code review HIGH-1, owner 2 Dec 2026): a quiz that cites no check (only key
+      // concepts or worked examples) takes the check position after the block of its last
+      // cited unit. An objective block allows slides only, so rule 5 would leave the quiz in
+      // a slide-only position and the block's one check position empty.
+      const pool = checks.length > 0 ? checks : cited;
+      if (pool.length > 0) {
+        const last = pool.reduce((chosen, unit) =>
           unit.position > chosen.position ? unit : chosen,
         );
         const at = checkAfter(last.flowIndex);
         if (at !== undefined) stage = stageAt(at);
+      }
+      // A quiz citing no mapped unit: the check position after the block of the outline before it.
+      if (!stage) {
+        const previous = assigned[index - 1]?.teachingStage?.flowIndex;
+        if (previous !== undefined && map.blocks.includes(previous)) {
+          const at = checkAfter(previous);
+          if (at !== undefined) stage = stageAt(at);
+        }
       }
     }
     // 3. The exercises transition, an exercise slide, the closing summary, the end slide.

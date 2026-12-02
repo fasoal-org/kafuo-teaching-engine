@@ -306,7 +306,12 @@ describe('C5.6: a g5.v13 MATH run narrates slides side by side and commits in pl
       expect(prompt).not.toContain('Course Outline (planned pages):');
     }
     const tail = prompts
-      .map((prompt) => /Previous page speech \(for transition reference\):\n {2}"\.\.\.([^"]*)"/.exec(prompt)?.[1])
+      .map(
+        (prompt) =>
+          /Previous page speech \(for transition reference\):\n {2}"\.\.\.([^"]*)"/.exec(
+            prompt,
+          )?.[1],
+      )
       .find((text): text is string => text !== undefined);
     if (tail !== undefined) expect(tail.length).toBeLessThanOrEqual(150);
   });
