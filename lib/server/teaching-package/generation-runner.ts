@@ -1276,6 +1276,23 @@ async function runKafuoAttempt(
           },
         }
       : {}),
+    // Experiment C5.11 (owner, 2 Dec 2026), g5.v13 only: the book's key-concept units, so a
+    // slide's formal definitions stand word for word on its canvas, checked by code.
+    ...(isLessonBudget && coverageBook && normalizedSource
+      ? (() => {
+          const keyConceptIds = new Set(
+            coverageBook.units
+              .filter((unit) => unit.element === 'key_concept')
+              .map((unit) => String(unit.contentUnitId)),
+          );
+          const definitionKeyConcepts = new Map(
+            retainableContentUnits({ contentUnits: normalizedSource.manifest.contentUnits })
+              .filter((unit) => keyConceptIds.has(String(unit.unitId)))
+              .map((unit) => [String(unit.unitId), unit.normalizedText] as const),
+          );
+          return definitionKeyConcepts.size > 0 ? { definitionKeyConcepts } : {};
+        })()
+      : {}),
     // g5.v11 only: the approved answers' code check is added per run (`runExecution`).
     // Module 3/4 W1: the governed authority travels as ONE value built here,
     // from the marker alone — `input.governed !== undefined` is the pipeline's

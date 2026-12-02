@@ -74,6 +74,15 @@ import {
   type GuideAnswerGuard,
 } from '@/lib/server/teaching-package/guide-answer-guard';
 import {
+  DEFINITION_NOT_VERBATIM,
+  definitionNotVerbatimIssue,
+  guardDefinitions,
+  guardedDefinitionSentences,
+} from '@/lib/server/teaching-package/definition-verbatim-guard';
+import { createLogger } from '@/lib/logger';
+
+const log = createLogger('RegenerateOneScene');
+import {
   injectGuideAnswers,
   withoutHiddenAnswerKey,
 } from '@/lib/server/teaching-package/guide-answers';
@@ -208,6 +217,13 @@ export interface RegenerateOneSceneInput {
    * verified). Absent → unchanged (every other scene and every other model).
    */
   checkQuizReferences?: readonly CheckQuizReference[];
+  /**
+   * Experiment C5.11 (owner, 2 Dec 2026), g5.v13 only: the book's key-concept units (id →
+   * approved text). The regenerated slide's formal definitions are checked and written in
+   * word for word by code, as in the run, so a later rewrite cannot drop them again; one
+   * the code cannot write marks the slide `DEFINITION_NOT_VERBATIM`. Absent → unchanged.
+   */
+  definitionKeyConcepts?: ReadonlyMap<string, string>;
   aiCallFor: (stage: string) => AICallFn;
   /** Re-raise a route failure the generators swallowed (routed runs). */
   assertRouteAvailable?: () => void;
@@ -764,6 +780,31 @@ export async function regenerateOneScene(
       { failure: 'TRY_ON_SOLUTION_SLIDE' },
     );
   }
+  // Experiment C5.11 (owner, 2 Dec 2026): the slide's formal definitions stand word for
+  // word before the narration is written, as in the run (`definition-verbatim-guard.ts`).
+  let definitionsUnresolved: string[] = [];
+  if (input.definitionKeyConcepts) {
+    const outlines = (input.outlineSnapshot?.outlines ?? []) as SceneOutline[];
+    const sentences = guardedDefinitionSentences(
+      settledOutline,
+      outlines.some((outline) => outline.id === settledOutline.id)
+        ? outlines.map((outline) =>
+            outline.id === settledOutline.id ? settledOutline : outline,
+          )
+        : [...outlines, settledOutline],
+      input.definitionKeyConcepts,
+    );
+    if (sentences.length > 0) {
+      const guarded = guardDefinitions(content.elements as never, sentences);
+      if (guarded.written.length > 0) {
+        content = { ...content, elements: guarded.elements as never };
+        log.info(
+          `Regenerated slide ${pre.id}: DEFINITION_WRITTEN — ${guarded.written.length} definition sentence(s) written in word for word by code`,
+        );
+      }
+      definitionsUnresolved = guarded.unresolved;
+    }
+  }
 
   // 4. Actions under the register policy; fallback defaults refused.
   // Each lifted book image reaches narration with its own planned note.
@@ -864,6 +905,21 @@ export async function regenerateOneScene(
     // A governed regeneration is a fresh generation-origin baseline (W4.4).
     const stamped = buildSceneAlignmentBaseline(candidate, { origin: 'generation', now: now() });
     if (stamped) candidate = { ...candidate, alignmentBaseline: stamped };
+  }
+  // Experiment C5.11: a definition the code could not write in marks the slide.
+  if (definitionsUnresolved.length > 0) {
+    log.warn(
+      `Regenerated slide ${pre.id}: ${definitionsUnresolved.length} definition sentence(s) not word for word and not writable by code; marked ${DEFINITION_NOT_VERBATIM}`,
+    );
+    candidate = {
+      ...candidate,
+      generationIssues: [
+        ...(candidate.generationIssues ?? []).filter(
+          (issue) => issue.code !== DEFINITION_NOT_VERBATIM,
+        ),
+        definitionNotVerbatimIssue(definitionsUnresolved),
+      ],
+    } as AppScene;
   }
 
   // 6. Validation (repeated inside the store write).

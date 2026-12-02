@@ -1,0 +1,769 @@
+{
+  "units": [
+    {
+      "id": "6826",
+      "text": "مفهوم أساسي\nصيغة الميل والمقطع لمعادلة المستقيم هي y = mx + b، حيث m ميل المستقيم، و b مقطع المحور y.\n\nالميل \\rightarrow y = 3x + 8 \\rightarrow y = mx + b مقطع المحور y \\rightarrow\nصيغة الميل ونقطة لمعادلة المستقيم هي y - y_1 = m(x - x_1)، حيث (x_1, y_1) إحداثيًا أي نقطة على المستقيم، m ميل المستقيم.\n\nنقطة على المستقيم (3, 5) \\rightarrow y - 5 = -2(x - 3) الميل \\rightarrow\nإذا علمت الميل ومقطع المحور y أو نقطة على المستقيم، فإنه يمكنك استعمال هاتين الصيغتين لتكتب معادلة المستقيم.\nمعادلة المستقيم بصيغة الميل والمقطع"
+    },
+    {
+      "id": "6839",
+      "text": "مفهوم أساسي\nمعادلات المستقيمات الأفقية أو الرأسية\nأضف إلى\nمطوبتك\nمعادلة المستقيم الأفقي هي y = b، حيث b مقطع المحور y له.\nمثال: y = -3\nمعادلة المستقيم الرأسي هي x = a، حيث a مقطع المحور x له.\nمثال: x = -2"
+    }
+  ],
+  "c5": {
+    "outlines": [
+      {
+        "id": "scene_1",
+        "type": "slide",
+        "slideType": "cover",
+        "contentRole": "orientation",
+        "title": "صيغ معادلة المستقيم",
+        "sourceContentUnitIds": [
+          "6819",
+          "6826",
+          "6844"
+        ],
+        "keyPoints": [
+          "صيغ معادلة المستقيم",
+          "يتناول الدرس كتابة معادلة مستقيم باستخدام معلومات عن تمثيله البياني.",
+          "أكتب معادلة مستقيم إذا عرفتُ معلومات حول تمثيله البياني.",
+          "الميل والمقطع • الميل ونقطة • كتابة معادلة لحل مسألة"
+        ]
+      },
+      {
+        "id": "scene_2",
+        "type": "slide",
+        "slideType": "content",
+        "contentRole": "explanation",
+        "title": "معادلة المستقيم غير الرأسي",
+        "sourceContentUnitIds": [
+          "6820",
+          "6825",
+          "6826"
+        ],
+        "keyPoints": [
+          "صيغة الميل والمقطع لمعادلة المستقيم هي y = mx + b، حيث m ميل المستقيم، و b مقطع المحور y.",
+          "مثال الصندوق: y = 3x + 8؛ الميل 3 ومقطع المحور y هو 8.",
+          "صيغة الميل ونقطة لمعادلة المستقيم هي y - y_1 = m(x - x_1)، حيث (x_1, y_1) إحداثيًا أي نقطة على المستقيم، m ميل المستقيم.",
+          "مثال الصندوق: y - 5 = -2(x - 3)؛ الميل -2 والنقطة (3, 5).",
+          "إذا علمت الميل ومقطع المحور y أو نقطة على المستقيم، فإنه يمكنك استعمال هاتين الصيغتين لتكتب معادلة المستقيم."
+        ]
+      },
+      {
+        "id": "scene_3",
+        "type": "slide",
+        "slideType": "content",
+        "contentRole": "procedure",
+        "title": "اختيار صيغة المعادلة",
+        "sourceContentUnitIds": [
+          "6826"
+        ],
+        "keyPoints": [
+          "إذا عُرف الميل ومقطع المحور y، فاستعمل y = mx + b.",
+          "إذا عُرف الميل ونقطة على المستقيم، فاستعمل y - y_1 = m(x - x_1)."
+        ]
+      },
+      {
+        "id": "scene_17",
+        "type": "slide",
+        "slideType": "content",
+        "contentRole": "explanation",
+        "title": "معادلات المستقيمات الأفقية والرأسية",
+        "sourceContentUnitIds": [
+          "6839"
+        ],
+        "keyPoints": [
+          "معادلة المستقيم الأفقي هي y = b، حيث b مقطع المحور y له.",
+          "مثال: y = -3.",
+          "معادلة المستقيم الرأسي هي x = a، حيث a مقطع المحور x له.",
+          "مثال: x = -2."
+        ]
+      },
+      {
+        "id": "scene_27",
+        "type": "slide",
+        "slideType": "end",
+        "contentRole": "summary",
+        "title": "خلاصة صيغ معادلة المستقيم",
+        "sourceContentUnitIds": [
+          "6826",
+          "6832",
+          "6839",
+          "6840",
+          "6843",
+          "6844",
+          "6847"
+        ],
+        "keyPoints": [
+          "صيغة الميل والمقطع لمعادلة المستقيم هي y = mx + b، حيث m ميل المستقيم، و b مقطع المحور y.",
+          "صيغة الميل ونقطة لمعادلة المستقيم هي y - y_1 = m(x - x_1)، حيث (x_1, y_1) إحداثيًا أي نقطة على المستقيم، m ميل المستقيم.",
+          "معادلة المستقيم الأفقي هي y = b، حيث b مقطع المحور y له. معادلة المستقيم الرأسي هي x = a، حيث a مقطع المحور x له.",
+          "خطي: كلمة منسوبة إلى خط، وتتضمن معنى الاستقامة. وسميت المعادلات الخطية بهذا الاسم؛ لأن تمثيلها البياني خط مستقيم.",
+          "عند معرفة الميل والمقطع استعمل صيغة الميل والمقطع؛ وعند معرفة الميل ونقطة استعمل صيغة الميل ونقطة؛ وعند معرفة نقطتين احسب الميل أولًا.",
+          "المتوازية غير الرأسية لها الميل نفسه؛ وحاصل ضرب ميلي المستقيمين غير الرأسيين المتعامدين -1؛ والأفقي والرأسي متعامدان.",
+          "تمثّل المعادلة الخطية موقفًا، ويساعد التمثيل البياني على المقارنة بين موقفين خطيين."
+        ]
+      }
+    ],
+    "slide2": {
+      "outlineId": "scene_2",
+      "elements": [
+        {
+          "id": "text_o1lEWFln",
+          "type": "text",
+          "left": 450,
+          "top": 50,
+          "width": 490,
+          "height": 70,
+          "content": "<p style=\"font-size:32px; text-align:right;\"><strong>معادلة المستقيم غير الرأسي</strong></p>"
+        },
+        {
+          "id": "text_rzzyco7k",
+          "type": "text",
+          "left": 60,
+          "top": 50,
+          "width": 370,
+          "height": 70,
+          "content": "<p style=\"font-size:16px; text-align:right;\">تذكر أنه يمكن كتابة معادلة المستقيم بصيغ مختلفة، ولكنها متكافئة.</p>"
+        },
+        {
+          "id": "text_Xbm2EoDw",
+          "type": "text",
+          "left": 60,
+          "top": 140,
+          "width": 370,
+          "height": 49,
+          "content": "<p style=\"font-size:18px; text-align:right;\"><strong>عرض شركة الاتصالات</strong></p>"
+        },
+        {
+          "id": "text_tXhBrcRM",
+          "type": "text",
+          "left": 60,
+          "top": 406,
+          "width": 370,
+          "height": 76,
+          "content": "<p style=\"font-size:18px; text-align:right;\">عند صفر دقيقة: التكلفة 30 ريالًا.</p><p style=\"font-size:18px; text-align:right;\">تزيد 0.3 ريال لكل دقيقة.</p>"
+        },
+        {
+          "id": "text_xILv7wF_",
+          "type": "text",
+          "left": 450,
+          "top": 132,
+          "width": 490,
+          "height": 52,
+          "content": "<p style=\"font-size:20px; text-align:right;\"><strong>صيغة الميل والمقطع</strong></p>"
+        },
+        {
+          "id": "latex_PfAYR7d5",
+          "type": "latex",
+          "left": 500,
+          "top": 182,
+          "width": 390,
+          "height": 32,
+          "latex": "y=mx+b"
+        },
+        {
+          "id": "text_0kJfEiqm",
+          "type": "text",
+          "left": 450,
+          "top": 211,
+          "width": 490,
+          "height": 49,
+          "content": "<p style=\"font-size:18px; text-align:right;\">m ميل المستقيم، و b مقطع المحور y.</p>"
+        },
+        {
+          "id": "latex_NjcpqOUk",
+          "type": "latex",
+          "left": 470,
+          "top": 260,
+          "width": 450,
+          "height": 30,
+          "latex": "y=3x+8,\\qquad m=3,\\quad b=8"
+        },
+        {
+          "id": "text_B07otYoc",
+          "type": "text",
+          "left": 450,
+          "top": 296,
+          "width": 490,
+          "height": 52,
+          "content": "<p style=\"font-size:20px; text-align:right;\"><strong>صيغة الميل ونقطة</strong></p>"
+        },
+        {
+          "id": "latex_1beBd-vq",
+          "type": "latex",
+          "left": 480,
+          "top": 347,
+          "width": 430,
+          "height": 35,
+          "latex": "y-y_1=m(x-x_1)"
+        },
+        {
+          "id": "latex_99kOc5LQ",
+          "type": "latex",
+          "left": 456,
+          "top": 386,
+          "width": 120,
+          "height": 29,
+          "latex": "(x_1,y_1)"
+        },
+        {
+          "id": "text_DG2LQSHD",
+          "type": "text",
+          "left": 575,
+          "top": 377,
+          "width": 365,
+          "height": 49,
+          "content": "<p style=\"font-size:18px; text-align:right;\">إحداثيا نقطة على المستقيم، و m ميله:</p>"
+        },
+        {
+          "id": "latex_t5PcFeOI",
+          "type": "latex",
+          "left": 455,
+          "top": 429,
+          "width": 475,
+          "height": 31,
+          "latex": "y-5=-2(x-3),\\quad m=-2,\\quad (3,5)"
+        },
+        {
+          "id": "text_HUwTFqhR",
+          "type": "text",
+          "left": 450,
+          "top": 463.5,
+          "width": 490,
+          "height": 49,
+          "content": "<p style=\"font-size:18px; text-align:right;\">اختر الصيغة وفق المعلومات المعلومة.</p>"
+        }
+      ]
+    },
+    "slide17": {
+      "outlineId": "scene_17",
+      "elements": [
+        {
+          "id": "text_JwvU_AJT",
+          "type": "text",
+          "left": 60,
+          "top": 50,
+          "width": 880,
+          "height": 76,
+          "content": "<p style=\"font-size: 32px; text-align: right;\"><strong>معادلات المستقيمات الأفقية والرأسية</strong></p>"
+        },
+        {
+          "id": "text_tFVP1FYO",
+          "type": "text",
+          "left": 660,
+          "top": 149,
+          "width": 260,
+          "height": 58,
+          "content": "<p style=\"font-size: 24px; text-align: right;\"><strong>المستقيم الأفقي</strong></p>"
+        },
+        {
+          "id": "latex_hZmt7my-",
+          "type": "latex",
+          "left": 495,
+          "top": 166,
+          "width": 140,
+          "height": 36,
+          "latex": "y=b"
+        },
+        {
+          "id": "text_vDISHV4N",
+          "type": "text",
+          "left": 480,
+          "top": 205,
+          "width": 440,
+          "height": 49,
+          "content": "<p style=\"font-size: 18px; text-align: right;\">قيمة y ثابتة، و b مقطع المحور y له.</p>"
+        },
+        {
+          "id": "text_fHjzdOqf",
+          "type": "text",
+          "left": 800,
+          "top": 253,
+          "width": 120,
+          "height": 46,
+          "content": "<p style=\"font-size: 16px; text-align: right;\">مثال:</p>"
+        },
+        {
+          "id": "latex_TDAjdl2F",
+          "type": "latex",
+          "left": 665,
+          "top": 259,
+          "width": 120,
+          "height": 30,
+          "latex": "y=-3"
+        },
+        {
+          "id": "text_8Cl1PZV0",
+          "type": "text",
+          "left": 660,
+          "top": 324,
+          "width": 260,
+          "height": 58,
+          "content": "<p style=\"font-size: 24px; text-align: right;\"><strong>المستقيم الرأسي</strong></p>"
+        },
+        {
+          "id": "latex_V_5KTSPS",
+          "type": "latex",
+          "left": 495,
+          "top": 341,
+          "width": 140,
+          "height": 36,
+          "latex": "x=a"
+        },
+        {
+          "id": "text_yNHdlFJ_",
+          "type": "text",
+          "left": 480,
+          "top": 380,
+          "width": 440,
+          "height": 49,
+          "content": "<p style=\"font-size: 18px; text-align: right;\">قيمة x ثابتة، و a مقطع المحور x له.</p>"
+        },
+        {
+          "id": "text_hhcAoqYT",
+          "type": "text",
+          "left": 800,
+          "top": 428,
+          "width": 120,
+          "height": 46,
+          "content": "<p style=\"font-size: 16px; text-align: right;\">مثال:</p>"
+        },
+        {
+          "id": "latex_p-b6FZzq",
+          "type": "latex",
+          "left": 665,
+          "top": 434,
+          "width": 120,
+          "height": 30,
+          "latex": "x=-2"
+        }
+      ]
+    }
+  },
+  "c53": {
+    "outlines": [
+      {
+        "id": "scene_1",
+        "type": "slide",
+        "slideType": "cover",
+        "contentRole": "orientation",
+        "title": "صيغ معادلة المستقيم",
+        "sourceContentUnitIds": [
+          "6819",
+          "6826"
+        ],
+        "keyPoints": [
+          "صيغ معادلة المستقيم",
+          "يتناول الدرس كتابة معادلات تصف مستقيمات باستخدام معلومات عنها.",
+          "أكتب معادلة مستقيم إذا عرفتُ معلومات حول تمثيله البياني.",
+          "الميل والمقطع، الميل ونقطة، كتابة المعادلات لحل المسائل"
+        ]
+      },
+      {
+        "id": "scene_3",
+        "type": "slide",
+        "slideType": "content",
+        "contentRole": "explanation",
+        "title": "صيغة الميل والمقطع",
+        "sourceContentUnitIds": [
+          "6825",
+          "6826"
+        ],
+        "keyPoints": [
+          "**صيغة الميل والمقطع:** صيغة الميل والمقطع لمعادلة المستقيم هي y = mx + b، حيث m ميل المستقيم، و b مقطع المحور y.",
+          "في y = 3x + 8: الميل 3 ومقطع المحور y يساوي 8.",
+          "من الميل 3 والمقطع 8 نكتب y = 3x + 8.",
+          "على الرسم: ابدأ من (0, 8)، ثم تحرّك 3 وحدات أعلى ووحدة إلى اليمين، ووصل النقطتين."
+        ]
+      },
+      {
+        "id": "scene_4",
+        "type": "slide",
+        "slideType": "content",
+        "contentRole": "explanation",
+        "title": "صيغة الميل ونقطة",
+        "sourceContentUnitIds": [
+          "6826"
+        ],
+        "keyPoints": [
+          "**صيغة الميل ونقطة:** صيغة الميل ونقطة لمعادلة المستقيم هي y - y_1 = m(x - x_1)، حيث (x_1, y_1) إحداثيًا أي نقطة على المستقيم، m ميل المستقيم.",
+          "عند الميل -2 والنقطة (3, 5): y - 5 = -2(x - 3).",
+          "نحدّد النقطة (3, 5)، ثم نتحرك وحدتين أسفل ووحدة يمينًا لرسم المستقيم."
+        ]
+      },
+      {
+        "id": "scene_5",
+        "type": "slide",
+        "slideType": "content",
+        "contentRole": "procedure",
+        "title": "اختيار الصيغة",
+        "sourceContentUnitIds": [
+          "6826"
+        ],
+        "keyPoints": [
+          "إذا عُرف الميل ومقطع المحور y، فاستخدم y = mx + b.",
+          "إذا عُرف الميل ونقطة على المستقيم، فاستخدم y - y_1 = m(x - x_1)."
+        ]
+      },
+      {
+        "id": "scene_17",
+        "type": "slide",
+        "slideType": "content",
+        "contentRole": "explanation",
+        "title": "معادلات المستقيمات الأفقية والرأسية",
+        "sourceContentUnitIds": [
+          "6839"
+        ],
+        "keyPoints": [
+          "معادلة المستقيم الأفقي هي y = b، حيث b مقطع المحور y له. مثال: y = -3.",
+          "معادلة المستقيم الرأسي هي x = a، حيث a مقطع المحور x له. مثال: x = -2.",
+          "اختر y = b للأفقي وx = a للرأسي."
+        ]
+      },
+      {
+        "id": "scene_27",
+        "type": "slide",
+        "slideType": "end",
+        "contentRole": "summary",
+        "title": "خلاصة صيغ معادلة المستقيم",
+        "sourceContentUnitIds": [
+          "6839",
+          "6840",
+          "6844"
+        ],
+        "keyPoints": [
+          "صيغة الميل والمقطع لمعادلة المستقيم هي y = mx + b، حيث m ميل المستقيم، و b مقطع المحور y.",
+          "صيغة الميل ونقطة لمعادلة المستقيم هي y - y_1 = m(x - x_1)، حيث (x_1, y_1) إحداثيًا أي نقطة على المستقيم، m ميل المستقيم.",
+          "المستقيم الأفقي y = b والرأسي x = a؛ يُختار المتغير الثابت بحسب اتجاه المستقيم.",
+          "المستقيمات المتوازية غير الرأسية لها الميل نفسه؛ وللتعامد بين مستقيمين غير رأسيين حاصل ضرب الميلين -1؛ والرأسي والأفقي متعامدان.",
+          "في المسألة الخطية تُمثّل المعادلات بيانيًا لمقارنة القيم."
+        ]
+      }
+    ],
+    "slide3": {
+      "outlineId": "scene_3",
+      "elements": [
+        {
+          "id": "text_RvIw-xUq",
+          "type": "text",
+          "left": 60,
+          "top": 50,
+          "width": 880,
+          "height": 70,
+          "content": "<p style=\"font-size:32px; text-align:right;\"><strong>صيغة الميل والمقطع</strong></p>"
+        },
+        {
+          "id": "text_Yn0ferCC",
+          "type": "text",
+          "left": 470,
+          "top": 132,
+          "width": 450,
+          "height": 52,
+          "content": "<p style=\"font-size:20px; text-align:right;\"><strong>صيغة الميل والمقطع</strong> لمعادلة المستقيم هي</p>"
+        },
+        {
+          "id": "latex_tJ4A8rJL",
+          "type": "latex",
+          "left": 263,
+          "top": 147,
+          "width": 190,
+          "height": 27,
+          "latex": "y=mx+b"
+        },
+        {
+          "id": "text_DJj1XQfc",
+          "type": "text",
+          "left": 833,
+          "top": 184,
+          "width": 87,
+          "height": 52,
+          "content": "<p style=\"font-size:20px; text-align:right;\">حيث</p>"
+        },
+        {
+          "id": "latex_9YnxwtRJ",
+          "type": "latex",
+          "left": 806,
+          "top": 199,
+          "width": 25,
+          "height": 22,
+          "latex": "m"
+        },
+        {
+          "id": "text_dkKEqGcD",
+          "type": "text",
+          "left": 626,
+          "top": 184,
+          "width": 178,
+          "height": 52,
+          "content": "<p style=\"font-size:20px; text-align:right;\">ميل المستقيم، و</p>"
+        },
+        {
+          "id": "latex_tnGBHQlH",
+          "type": "latex",
+          "left": 601,
+          "top": 198,
+          "width": 20,
+          "height": 24,
+          "latex": "b"
+        },
+        {
+          "id": "text_sav7N8nN",
+          "type": "text",
+          "left": 442,
+          "top": 184,
+          "width": 157,
+          "height": 52,
+          "content": "<p style=\"font-size:20px; text-align:right;\">مقطع المحور</p>"
+        },
+        {
+          "id": "latex_EESVfP2s",
+          "type": "latex",
+          "left": 420,
+          "top": 199,
+          "width": 20,
+          "height": 23,
+          "latex": "y."
+        },
+        {
+          "id": "text_tvkVffSA",
+          "type": "text",
+          "left": 515,
+          "top": 264,
+          "width": 405,
+          "height": 58,
+          "content": "<p style=\"font-size:24px; text-align:right;\"><strong>قراءة المعادلة وكتابتها</strong></p>"
+        },
+        {
+          "id": "latex_CzG66GWZ",
+          "type": "latex",
+          "left": 650,
+          "top": 325,
+          "width": 245,
+          "height": 40,
+          "latex": "y=3x+8"
+        },
+        {
+          "id": "text_5BD9BDZP",
+          "type": "text",
+          "left": 515,
+          "top": 373,
+          "width": 405,
+          "height": 52,
+          "content": "<p style=\"font-size:20px; text-align:right;\">الميل: 3، ومقطع المحور: 8</p>"
+        },
+        {
+          "id": "text_sTsKD_pW",
+          "type": "text",
+          "left": 500,
+          "top": 424,
+          "width": 420,
+          "height": 82,
+          "content": "<p style=\"font-size:20px; text-align:right;\">من نقطة المقطع: 3 وحدات أعلى، ثم وحدة يمينًا؛ صِل النقطتين.</p>"
+        },
+        {
+          "id": "latex_lCp6XENA",
+          "type": "latex",
+          "left": 76,
+          "top": 328,
+          "width": 75,
+          "height": 23,
+          "latex": "(0,8)"
+        },
+        {
+          "id": "latex_kp9xR7zw",
+          "type": "latex",
+          "left": 248,
+          "top": 291,
+          "width": 90,
+          "height": 23,
+          "latex": "(1,11)"
+        },
+        {
+          "id": "latex_UXXqOgDo",
+          "type": "latex",
+          "left": 174,
+          "top": 310,
+          "width": 22,
+          "height": 22,
+          "latex": "3"
+        },
+        {
+          "id": "latex_-yYDiNOH",
+          "type": "latex",
+          "left": 193,
+          "top": 267,
+          "width": 20,
+          "height": 22,
+          "latex": "1"
+        },
+        {
+          "id": "latex_KLctVEoz",
+          "type": "latex",
+          "left": 391,
+          "top": 458,
+          "width": 22,
+          "height": 22,
+          "latex": "x"
+        },
+        {
+          "id": "latex_PiRBcFvk",
+          "type": "latex",
+          "left": 139,
+          "top": 258,
+          "width": 20,
+          "height": 22,
+          "latex": "y"
+        }
+      ]
+    },
+    "slide4": {
+      "outlineId": "scene_4",
+      "elements": [
+        {
+          "id": "text_rK8Y-1Jn",
+          "type": "text",
+          "left": 500,
+          "top": 50,
+          "width": 440,
+          "height": 70,
+          "content": "<p style=\"font-size:32px; text-align:right;\"><strong>صيغة الميل ونقطة</strong></p>"
+        },
+        {
+          "id": "text_oMvCISOR",
+          "type": "text",
+          "left": 470,
+          "top": 142,
+          "width": 450,
+          "height": 52,
+          "content": "<p style=\"font-size:20px; text-align:right;\"><strong>صيغة الميل ونقطة</strong> لمعادلة المستقيم هي</p>"
+        },
+        {
+          "id": "latex_5hlLYU0E",
+          "type": "latex",
+          "left": 562,
+          "top": 200,
+          "width": 265,
+          "height": 40,
+          "latex": "y-y_1=m(x-x_1)"
+        },
+        {
+          "id": "text_rgdcGflk",
+          "type": "text",
+          "left": 853,
+          "top": 245,
+          "width": 66,
+          "height": 49,
+          "content": "<p style=\"font-size:18px; text-align:right;\">حيث</p>"
+        },
+        {
+          "id": "latex_vnouzb2q",
+          "type": "latex",
+          "left": 746,
+          "top": 257,
+          "width": 102,
+          "height": 26,
+          "latex": "(x_1,y_1)"
+        },
+        {
+          "id": "text_IIM-Jty0",
+          "type": "text",
+          "left": 470,
+          "top": 245,
+          "width": 272,
+          "height": 49,
+          "content": "<p style=\"font-size:18px; text-align:right;\">إحداثيًا أي نقطة على المستقيم،</p>"
+        },
+        {
+          "id": "latex_uikFp0oQ",
+          "type": "latex",
+          "left": 864,
+          "top": 303,
+          "width": 30,
+          "height": 23,
+          "latex": "m"
+        },
+        {
+          "id": "text_QhrQMsLf",
+          "type": "text",
+          "left": 700,
+          "top": 291,
+          "width": 158,
+          "height": 49,
+          "content": "<p style=\"font-size:18px; text-align:right;\">ميل المستقيم.</p>"
+        },
+        {
+          "id": "text_ZunUwwhF",
+          "type": "text",
+          "left": 600,
+          "top": 360,
+          "width": 320,
+          "height": 52,
+          "content": "<p style=\"font-size:20px; text-align:right;\"><strong>عند الميل والنقطة:</strong></p>"
+        },
+        {
+          "id": "latex_s9Jczw-m",
+          "type": "latex",
+          "left": 556,
+          "top": 411,
+          "width": 337,
+          "height": 34,
+          "latex": "m=-2,\\qquad (x_1,y_1)=(3,5)"
+        },
+        {
+          "id": "latex_Nd-TVDbX",
+          "type": "latex",
+          "left": 558,
+          "top": 463,
+          "width": 333,
+          "height": 38,
+          "latex": "y-5=-2(x-3)"
+        },
+        {
+          "id": "latex_hxUcad7o",
+          "type": "latex",
+          "left": 137,
+          "top": 257,
+          "width": 78,
+          "height": 25,
+          "latex": "(3,5)"
+        },
+        {
+          "id": "latex_sG36yqzx",
+          "type": "latex",
+          "left": 332,
+          "top": 442,
+          "width": 22,
+          "height": 22,
+          "latex": "x"
+        },
+        {
+          "id": "latex_YiQyolaR",
+          "type": "latex",
+          "left": 120,
+          "top": 162,
+          "width": 22,
+          "height": 22,
+          "latex": "y"
+        },
+        {
+          "id": "text_ds71ylRR",
+          "type": "text",
+          "left": 221,
+          "top": 243,
+          "width": 116,
+          "height": 46,
+          "content": "<p style=\"font-size:16px; text-align:right;\">وحدة يمينًا</p>"
+        },
+        {
+          "id": "text_LhyBmlh5",
+          "type": "text",
+          "left": 266,
+          "top": 302,
+          "width": 125,
+          "height": 46,
+          "content": "<p style=\"font-size:16px; text-align:right;\">وحدتان أسفل</p>"
+        }
+      ]
+    }
+  }
+}

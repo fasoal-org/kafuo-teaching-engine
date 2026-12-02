@@ -97,6 +97,12 @@ import {
   type GuideAnswerGuard,
 } from '@/lib/server/teaching-package/guide-answer-guard';
 import {
+  DEFINITION_NOT_VERBATIM,
+  definitionNotVerbatimIssue,
+  guardDefinitions,
+  guardedDefinitionSentences,
+} from '@/lib/server/teaching-package/definition-verbatim-guard';
+import {
   isBankedCheckQuiz,
   keyedQuestionCount,
   keyCorrection,
@@ -809,6 +815,14 @@ export interface GenerateClassroomInput {
    * dropped from the lesson). Absent → every scene is generated exactly as before.
    */
   guideAnswerGuard?: GuideAnswerGuard;
+  /**
+   * Experiment C5.11 (owner, 2 Dec 2026), g5.v13 only: the book's key-concept units (id →
+   * approved text). A slide's formal definition sentences must stand word for word on its
+   * canvas (`definition-verbatim-guard.ts`): checked after every content step and before
+   * the narration, written in by code when the slide shortened one, and the scene marked
+   * `DEFINITION_NOT_VERBATIM` when the code cannot. Absent → unchanged.
+   */
+  definitionKeyConcepts?: ReadonlyMap<string, string>;
   /**
    * g5.v11 only (owner, 17 Nov 2026): the teacher guide's answer drawings the run fetched
    * and verified (`src-guide-<n>`). NEVER offered to the outline planner (they are not in
@@ -3316,6 +3330,38 @@ export async function generateClassroom(
               `Scene ${index + 1}/${outlines.length}: ${left.length} printed fact(s) its canvas still leaves out after the one regeneration (recorded, never a gate): units ${[...new Set(left.map((gap) => gap.unitId))].join(', ')}`,
             );
             writtenFactsDropped = left.map((gap) => ({ unitId: gap.unitId, fact: gap.fact.text }));
+          }
+        }
+        // Experiment C5.11 (owner, 2 Dec 2026): after every content step and before the
+        // narration (which then reads the final canvas), the slide's formal definitions
+        // stand word for word: a shortened one is written in by code (no model call), and
+        // one the code cannot write marks the scene for review.
+        if (
+          content &&
+          input.definitionKeyConcepts &&
+          safeOutline.type === 'slide' &&
+          'elements' in content
+        ) {
+          const sentences = guardedDefinitionSentences(
+            safeOutline,
+            outlines,
+            input.definitionKeyConcepts,
+          );
+          if (sentences.length > 0) {
+            const guarded = guardDefinitions(content.elements as never, sentences);
+            if (guarded.written.length > 0) {
+              content = { ...content, elements: guarded.elements as never };
+              // Counts only: a definition is lesson text and is never logged.
+              log.info(
+                `Scene ${index + 1}/${outlines.length}: DEFINITION_WRITTEN — ${guarded.written.length} definition sentence(s) written in word for word by code: ${safeOutline.title}`,
+              );
+            }
+            if (guarded.unresolved.length > 0) {
+              log.warn(
+                `Scene ${index + 1}/${outlines.length}: ${guarded.unresolved.length} definition sentence(s) not word for word and not writable by code; marked ${DEFINITION_NOT_VERBATIM}: ${safeOutline.title}`,
+              );
+              sceneIssues.push(definitionNotVerbatimIssue(guarded.unresolved));
+            }
           }
         }
         return {
