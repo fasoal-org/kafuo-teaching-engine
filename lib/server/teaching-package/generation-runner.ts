@@ -138,6 +138,7 @@ import {
   untaughtListedPartUnits,
 } from '@/lib/server/teaching-package/book-part-placement';
 import { assignTeachingStages } from '@/lib/server/teaching-package/plan-stage-assignment';
+import { withServerAssignedTeachingStage } from '@/lib/server/teaching-package/kafuo-requirement';
 import { paragraphCountOf } from '@/lib/server/teaching-package/book-paragraphs';
 import {
   factGapsInPlan,
@@ -1122,10 +1123,22 @@ async function runKafuoAttempt(
     );
     return checkQuizTexts;
   };
+  // Experiment C5.9 (owner, 2 Dec 2026): where the server assigns `teachingStage` (the
+  // same condition that passes `assignPlanFields` below, C5.5), the requirement no longer
+  // demands it. Every other run keeps the requirement exactly as built.
+  const serverAssignsTeachingStage = isLessonBudget && Boolean(bookPartMap);
+  const requirement = serverAssignsTeachingStage
+    ? withServerAssignedTeachingStage(kafuo.requirement)
+    : kafuo.requirement;
+  if (serverAssignsTeachingStage && requirement === kafuo.requirement) {
+    log.warn(
+      `Teaching package attempt ${attemptId}: the requirement's teachingStage rule was not found once; it is sent unchanged`,
+    );
+  }
   const execution: GenerationExecutionInput = {
     requirement: kafuo.normalizedContentResource
-      ? `${kafuo.requirement}${lessonParts}${exerciseBlock}\n\nFor every outline, return a non-empty machine-readable sourceContentUnitIds array copied exactly from the [[CONTENT_UNIT]] identifiers in the authoritative normalized source.${withheldVisualsNote}`
-      : `${kafuo.requirement}${lessonParts}${exerciseBlock}${withheldVisualsNote}`,
+      ? `${requirement}${lessonParts}${exerciseBlock}\n\nFor every outline, return a non-empty machine-readable sourceContentUnitIds array copied exactly from the [[CONTENT_UNIT]] identifiers in the authoritative normalized source.${withheldVisualsNote}`
+      : `${requirement}${lessonParts}${exerciseBlock}${withheldVisualsNote}`,
     pdfContent: {
       // g5.v7: markers carry each unit's book kind and part; unchanged otherwise.
       // g5.v10 (D-6 A): the parser's figure descriptions are left out first.
