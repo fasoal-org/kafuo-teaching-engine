@@ -567,6 +567,39 @@ describe('experiment 1 Dec 2026: keyed lettered parts are their own attempt ques
     expect(new Set(indexes)).toEqual(new Set([0, 1]));
   });
 
+  it('owner, 2 Dec 2026 (lesson 350): two keyed parts on one unsplit question bind to no question', () => {
+    // The book prints no part lines the attempt can split, so 12a and 12c share Q12's one
+    // statement: neither item may be checked or re-keyed on it.
+    const whole = new Map([['6250', '12) عروض: يقارن سلمان بين عرضين، ويختار الأوفر.']]);
+    const guideWhole = resolveTeacherGuide(
+      guide([approved('6250', '12a', 150), approved('6250', '12c', 170)]),
+      BOOK,
+      FACTS,
+    );
+    const slide = {
+      id: 'ex-w',
+      type: 'slide',
+      title: 'ex-w',
+      description: 'plan',
+      keyPoints: ['نحل السؤال 12'],
+      order: 1,
+      slideType: 'content',
+      contentRole: 'worked_example',
+      sourceContentUnitIds: ['6250'],
+    } as SceneOutline;
+    const withWhole = insertAttemptQuizzes([slide], BOOK, {
+      facts: FACTS,
+      unitTexts: whole,
+      keyedParts: keyedExercisePartsOf(guideWhole.keyed),
+    });
+    const plansWhole = guideOutlinePlans(withWhole, BOOK, guideWhole, {
+      facts: FACTS,
+      unitTexts: whole,
+    });
+    const questionOf = plansWhole.get('ex-w-attempt')?.questionOf ?? {};
+    expect(Object.values(questionOf).every((index) => index === null)).toBe(true);
+  });
+
   it('names the question of every answer in the hidden key, in question order', () => {
     const description = attemptOutline.description;
     const q1 = description.indexOf('- question 1 (book item');

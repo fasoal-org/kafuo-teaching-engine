@@ -843,11 +843,22 @@ export function guideOutlinePlans(
       if (!unique.has(guideItemKey(entry.item))) unique.set(guideItemKey(entry.item), entry);
     }
     if (unique.size === 0) continue;
+    // Owner, 2 Dec 2026 (lesson 350): one question is never the own question of two
+    // guide items (10a, 10b and 10c all on an unsplit Q10). Such a question cannot be
+    // told, so none of those items is checked or re-keyed on it.
+    const itemsOnQuestion = new Map<number, number>();
+    for (const entry of unique.values()) {
+      if (entry.question !== null) {
+        itemsOnQuestion.set(entry.question, (itemsOnQuestion.get(entry.question) ?? 0) + 1);
+      }
+    }
+    const ownQuestion = (question: number | null): number | null =>
+      question !== null && (itemsOnQuestion.get(question) ?? 0) > 1 ? null : question;
     plans.set(outline.id, {
       role: 'attempt',
       items: [...unique.values()].map((entry) => entry.item),
       questionOf: Object.fromEntries(
-        [...unique.entries()].map(([key, entry]) => [key, entry.question]),
+        [...unique.entries()].map(([key, entry]) => [key, ownQuestion(entry.question)]),
       ),
       ...(outline.quizConfig?.questionCount !== undefined
         ? { questionCount: outline.quizConfig.questionCount }

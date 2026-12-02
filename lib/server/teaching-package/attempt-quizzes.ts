@@ -218,7 +218,11 @@ const MARGIN_PREFIX =
 //   It is a boundary; with no text after it, it gives no statement.
 const BARE_NUMBER_LINE = /^(?:\(\s*([0-9٠-٩]{1,3})\s*\)?|([0-9٠-٩]{1,3})\s*\))$/u;
 // - A lettered part of a question («a)», «(a», «(b)», «أ)»; units 6249, 6253): never a task.
-const SUB_ITEM_LINE = /^(?:\(\s*([a-hA-H]|[أبجد])\s*\)?|([a-hA-H]|[أبجد])\s*\))(?=\s|$)/u;
+//   Owner, 2 Dec 2026 (chemistry lesson 350, unit 6798): the book's «a.» «b.» form too.
+const SUB_ITEM_LINE =
+  /^(?:\(\s*([a-hA-H]|[أبجد])\s*\)?|([a-hA-H]|[أبجد])\s*\)|([a-h])\.)(?=\s|$)/u;
+// - The first lettered part printed on its question's own line («10. … صنف … a. سحق …»).
+const INLINE_FIRST_PART = /\s\(?([a-h])\s*[.)]\s+(?=\S)/u;
 // - A task line the next questions share (units 6253, 6258): it never joins the question above.
 const TASK_LINE = /[::]\s*$|مما يأتي|فيما يأتي|الآتي/u;
 // - A cumulative-review item with its own task (unit 6258 Q52, Q53): it takes no shared
@@ -234,7 +238,7 @@ function isTitleLine(line: string): boolean {
 
 function subItemLetter(line: string): string | null {
   const match = SUB_ITEM_LINE.exec(line);
-  return match ? (match[1] ?? match[2]!).toLowerCase() : null;
+  return match ? (match[1] ?? match[2] ?? match[3]!).toLowerCase() : null;
 }
 
 interface QuestionGroup {
@@ -371,10 +375,29 @@ function exercisePartText(
   letter: string,
 ): string | null {
   const lines = ownLines(group, next, present);
+  // Owner, 2 Dec 2026 (lesson 350, unit 6798): the first part may be printed on the
+  // question's own line («10. … صنف … a. سحق علبة ألومنيوم.»). It counts only when the
+  // next part starts its own line with the following letter (a → b), so a bracketed
+  // letter inside the stem is never taken for a part.
+  const head = lines[0]!;
+  const firstPartLine = lines.findIndex((line, at) => at > 0 && subItemLetter(line) !== null);
+  const inline = INLINE_FIRST_PART.exec(head);
+  const inlineLetter =
+    inline &&
+    firstPartLine > 0 &&
+    String.fromCharCode(inline[1]!.toLowerCase().charCodeAt(0) + 1) ===
+      subItemLetter(lines[firstPartLine]!)
+      ? inline[1]!.toLowerCase()
+      : null;
+  const stem = inlineLetter !== null ? head.slice(0, inline!.index).trim() : head;
+  if (inlineLetter !== null && letter === inlineLetter) {
+    const ownPart = head.slice(inline!.index).trim();
+    return [stem, ownPart, ...lines.slice(1, firstPartLine)].join(' ');
+  }
   const start = lines.findIndex((line, at) => at > 0 && subItemLetter(line) === letter);
   if (start <= 0) return null;
   const end = lines.findIndex((line, at) => at > start && subItemLetter(line) !== null);
-  return [lines[0]!, ...lines.slice(start, end < 0 ? lines.length : end)].join(' ');
+  return [stem, ...lines.slice(start, end < 0 ? lines.length : end)].join(' ');
 }
 
 /**
