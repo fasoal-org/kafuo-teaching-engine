@@ -173,10 +173,9 @@ export const lessonBudgetWarningSource: WarningSource = async (context) => {
 
   const measuredExplanation = storedMeasured?.measuredExplanationMinutes ?? null;
   const measuredSolution = storedMeasured?.measuredSolutionMinutes ?? null;
-  const effectiveMinutes =
-    measuredExplanation !== null ? measuredExplanation : estimatedMetrics.estimatedExplanationMinutes;
-  const durationSource: 'measured' | 'estimated' =
-    measuredExplanation !== null ? 'measured' : 'estimated';
+  // Experiment (owner, 2 Dec 2026): the budget ignores audio length for now; the estimate decides.
+  const effectiveMinutes = estimatedMetrics.estimatedExplanationMinutes;
+  const durationSource: 'measured' | 'estimated' = 'estimated';
 
   const limits = lessonBudgetLimits(storedSubjectCode);
   const reasons: string[] = [];

@@ -2631,20 +2631,21 @@ async function runKafuoAttempt(
             })),
           };
         });
-        const measuredEval = evaluateLessonNarrationBudget(meterInput, lessonBudgetCaps);
+        const { measuredMetrics, budgetDiagnostic } = evaluateRunnerLessonBudget(
+          meterInput,
+          result.outlines,
+          lessonBudgetCaps,
+        );
         try {
           await patchSnapshot(pool, attemptId, (snapshot) => ({
             ...snapshot,
-            lessonBudgetMeasured: measuredEval.metrics,
+            lessonBudgetMeasured: measuredMetrics,
           }));
         } catch (snapshotErr) {
           log.warn(
             `Teaching package attempt ${attemptId} run ${run}: failed to persist lessonBudgetMeasured: ${snapshotErr instanceof Error ? snapshotErr.message : String(snapshotErr)}`,
           );
         }
-
-        const planBudget = evaluatePlanBudget(result.outlines, lessonBudgetCaps.maxScenes);
-        const budgetDiagnostic = planBudget.diagnostic ?? measuredEval.diagnostic;
         if (budgetDiagnostic) {
           log.warn(
             `Teaching package attempt ${attemptId} run ${run}: ${LESSON_OVER_BUDGET} (${budgetDiagnostic.message})`,
@@ -2925,4 +2926,36 @@ export function runGenerationAttempt(
 
   runningAttempts.set(attemptId, attemptPromise);
   return attemptPromise;
+}
+
+/**
+ * Evaluate the g5.v13 post-TTS lesson budget for the generation runner.
+ *
+ * Experiment (owner, 2 Dec 2026): the budget ignores audio length for now; the estimate decides.
+ * Real audio metrics are still computed and returned for informational storage on the snapshot
+ * (`lessonBudgetMeasured`), while the pause / `LESSON_OVER_BUDGET` diagnostic is computed from
+ * an input stripped of `audioDurationSeconds` and per-action `durationSeconds`.
+ */
+export function evaluateRunnerLessonBudget(
+  meterInput: Parameters<typeof evaluateLessonNarrationBudget>[0],
+  outlines: Parameters<typeof evaluatePlanBudget>[0],
+  caps: Parameters<typeof evaluateLessonNarrationBudget>[1],
+) {
+  const measuredEval = evaluateLessonNarrationBudget(meterInput, caps);
+  // Experiment (owner, 2 Dec 2026): the budget ignores audio length for now; the estimate decides.
+  const estimatedOnlyInput = meterInput.map(({ audioDurationSeconds: _ignored, actions, ...rest }) => ({
+    ...rest,
+    actions: actions?.map((action) => {
+      const { durationSeconds: _ignoredActionDur, ...actionRest } = action as typeof action & {
+        durationSeconds?: number | null;
+      };
+      return actionRest;
+    }),
+  }));
+  const estimatedEval = evaluateLessonNarrationBudget(estimatedOnlyInput, caps);
+  const planBudget = evaluatePlanBudget(outlines, caps?.maxScenes);
+  return {
+    measuredMetrics: measuredEval.metrics,
+    budgetDiagnostic: planBudget.diagnostic ?? estimatedEval.diagnostic,
+  };
 }
