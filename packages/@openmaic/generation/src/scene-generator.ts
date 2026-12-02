@@ -2921,15 +2921,16 @@ function visualNarrationDirective(
     );
   }
   const ids = notedImages.map((el) => `"${el.id}"`).join(', ');
-  // g5.v10 (D-2.3): an image is explained as the mathematics it carries, never
-  // as its colours, line styles or place on the page.
+  // Narration V3 IC-02/IC-04 (owner-agreed 29 Nov 2026, ported 2 Dec 2026): unified
+  // subject-general visual narration: explain instructional meaning and meaningful visual
+  // properties, ignore decoration and irrelevant placement, never invent details.
   if (learnerFirst && notedImages.length > 0 && withholdsFinding(outline)) {
     lines.push(
-      `Every textbook image above (${ids}) is part of the question: for EACH one, point the learner to it (spotlight its id) and say what it gives as data — what is counted, measured or compared, with its numbers. Never state the pattern, relationship, rule or result the learner is asked to find. Never describe colours, line styles or positions on the page.`,
+      `Every textbook image above (${ids}) is part of the question: for EACH one, spotlight its id and explain only the visible data the available evidence supports (including meaningful labels, values, colours, arrows, directions, positions, line styles or symbols), ignoring decoration and irrelevant page placement. Never invent visual details and never state the pattern, relationship, rule or result the learner is asked to find.`,
     );
   } else if (learnerFirst && notedImages.length > 0) {
     lines.push(
-      `Every textbook image above (${ids}) is part of what this slide teaches: for EACH one, point the learner to it (spotlight its id) and explain the mathematics it shows — what is counted, measured or compared, and how it gives the numbers on the slide — in the order the slide teaches them. Never describe colours, line styles or positions on the page.`,
+      `Every textbook image above (${ids}) is part of what this slide teaches: for EACH one, spotlight its id and explain its instructional meaning, how to read or derive the relevant information from it, and how it connects to the concept being taught — in the order the slide teaches them. Explain meaningful colours, arrows, directions, positions, line styles, labels and symbols; ignore decoration and irrelevant page placement, and never invent visual details beyond the available evidence.`,
     );
   } else if (notedImages.length > 0 && withholdsFinding(outline)) {
     lines.push(

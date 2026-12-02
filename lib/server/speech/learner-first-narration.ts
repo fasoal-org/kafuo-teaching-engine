@@ -7,8 +7,10 @@
  * The checks, each a weak-student failure seen on items 208 and 195 (15 Nov 2026):
  * - NARRATION_ITEM_MISSING: the slide shows several labelled items (أ، ب، ج …) and the
  *   narration never points to one of them (slides 10 and 13 spoke item أ only).
- * - IMAGE_APPEARANCE_NARRATION: the narration describes a picture's colours, line
- *   styles or place on the page instead of its mathematics (slide 5).
+ * - IMAGE_APPEARANCE_NARRATION: the narration describes where something sits on the
+ *   page («الزاوية السفلية») instead of what the picture teaches (slide 5). Narration V3
+ *   (owner-agreed 29 Nov 2026): colours and line styles are no longer flagged, because the
+ *   teacher now explains them when they carry meaning (an arrow's colour, a dashed line).
  * - SYMBOL_READING_ARABIC_NAME: a Latin letter on the canvas is read with an Arabic
  *   letter name («ألف باء هاء» for A, B, E; «جيم» for J), against owner decision D-3.
  *   Since the quality plan W3 also a single name: «سين» for x, «ثلاثة ألف» for 3a.
@@ -118,30 +120,9 @@ export function itemBlocks(
 }
 
 const IMAGE_CUE = /(الصورة|الصور|الشكل|الأشكال|الرسم|الرسوم|المخطط|الرسمة)/u;
-const APPEARANCE_WORDS = [
-  'أزرق',
-  'زرقاء',
-  'زرق',
-  'أخضر',
-  'خضراء',
-  'خضر',
-  'أحمر',
-  'حمراء',
-  'حمر',
-  'أصفر',
-  'صفراء',
-  'بنفسجي',
-  'برتقالي',
-  'رمادي',
-  'متقطع',
-  'متقطعة',
-  'منقط',
-  'منقطة',
-  'الزاوية السفلية',
-  'الزاوية العلوية',
-  'الركن السفلي',
-  'الركن العلوي',
-];
+// Narration V3 (owner-agreed 29 Nov 2026, ported 2 Dec 2026): only page placement is
+// flagged; colours and line styles may carry meaning and are explained when they do.
+const APPEARANCE_WORDS = ['الزاوية السفلية', 'الزاوية العلوية', 'الركن السفلي', 'الركن العلوي'];
 
 /**
  * The appearance words a line uses that the canvas itself does not print. A colour or
@@ -650,7 +631,7 @@ export function formatLearnerFirstNarrationCorrection(
           ? `- NARRATION_ITEM_MISSING: your narration skipped items the slide shows (${issue.evidence}). Spotlight EACH item element and read it aloud, in order. This slide is the learner's task: never solve an item or hint its answer.`
           : `- NARRATION_ITEM_MISSING: your narration skipped items the slide shows (${issue.evidence}). Spotlight EACH item element and explain it fully, in order.`;
       case 'IMAGE_APPEARANCE_NARRATION':
-        return `- IMAGE_APPEARANCE_NARRATION: you described how a picture looks («${issue.evidence}»). Explain what the picture shows mathematically (what is counted or compared, and its numbers); never colours, line styles or positions.`;
+        return `- IMAGE_APPEARANCE_NARRATION: you described where something sits on the page («${issue.evidence}»). Explain what the picture teaches and how to read it instead; mention a colour, arrow, direction or line style only when it carries meaning, and never where something sits on the page.`;
       case 'SYMBOL_READING_ARABIC_NAME':
         return `- SYMBOL_READING_ARABIC_NAME: you read Latin letters with Arabic letter names («${issue.evidence}»). Read each Latin letter by its English name: ${letters}. Never «سين» for x, «صاد» for y or «ألف» for a, not even once.`;
       case 'CLOCK_TIME_READ_AS_NUMBER':
