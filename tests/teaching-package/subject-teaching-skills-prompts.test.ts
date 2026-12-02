@@ -73,7 +73,7 @@ const LESSONS: Record<Subject, Pick<SceneOutline, 'title' | 'description' | 'key
 const OWN_INSTRUCTION: Record<Subject, string> = {
   MATH: 'When using a formula, show the symbolic form, then the substitution.',
   PHYSICS: 'Explain what is happening physically before any equation',
-  CHEMISTRY: 'Balance the equation when one is required, atom by atom.',
+  CHEMISTRY: 'write as separate ions only the substances the book writes as ions',
   BIOLOGY: 'Link each characteristic to the function it serves',
   ARABIC: 'Do not apply the grammar teaching sequence to reading, literature or writing lessons.',
 };

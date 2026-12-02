@@ -29,7 +29,7 @@ export const SUBJECT_TEACHING_SKILLS: Readonly<Record<string, Readonly<TeachingS
   Object.freeze({
     MATH: Object.freeze({ skillId: 'mathematics-academic-teaching', version: 'v4' }),
     PHYSICS: Object.freeze({ skillId: 'physics-conceptual-teaching', version: 'v4' }),
-    CHEMISTRY: Object.freeze({ skillId: 'chemistry-scientific-teaching', version: 'v4' }),
+    CHEMISTRY: Object.freeze({ skillId: 'chemistry-scientific-teaching', version: 'v5' }),
     BIOLOGY: Object.freeze({ skillId: 'biology-structured-teaching', version: 'v1' }),
     ARABIC: Object.freeze({ skillId: 'arabic-language-teaching', version: 'v1' }),
   });
