@@ -114,6 +114,8 @@ const TEACHER_PARITY_VERSIONS: ReadonlySet<string> = new Set([
   // g5.v13 (lesson budget build plan `docs/frds/g5-v13-lesson-budget-build-plan-2026-11-29.md`)
   // inherits every g5.v12 behaviour and adds lesson budget + concept-based planning.
   'g5.v13',
+  // g5.v14 (owner, 2 Dec 2026): g5.v13 under its own identity, every behaviour unchanged.
+  'g5.v14',
 ]);
 
 /** The ONE g5.v8–g5.v12 teacher-parity switch: an explicit Teaching Model identity check. */
@@ -157,25 +159,38 @@ export const BOOK_PART_PLACEMENT_TEACHING_MODEL = { key: 'g5', version: 'g5.v12'
  */
 export const LESSON_BUDGET_TEACHING_MODEL = { key: 'g5', version: 'g5.v13' } as const;
 
+/**
+ * g5.v14 (owner, 2 Dec 2026): g5.v13 as changed by the teaching-prompt experiment line,
+ * under its own identity so packages record the version they were built under. Every
+ * g5.v13 behaviour applies to it unchanged ({@link isLessonBudgetModel}).
+ */
+export const LESSON_BUDGET_V14_TEACHING_MODEL = { key: 'g5', version: 'g5.v14' } as const;
+
+/** The Teaching Model versions that get every g5.v13 lesson-budget behaviour. */
+const LESSON_BUDGET_VERSIONS: ReadonlySet<string> = new Set([
+  LESSON_BUDGET_TEACHING_MODEL.version,
+  LESSON_BUDGET_V14_TEACHING_MODEL.version,
+]);
+
 /** The Teaching Model versions that get every g5.v10 learner-first behaviour. */
 const LEARNER_FIRST_VERSIONS: ReadonlySet<string> = new Set([
   LEARNER_FIRST_TEACHING_MODEL.version,
   GUIDE_ANSWER_TEACHING_MODEL.version,
   BOOK_PART_PLACEMENT_TEACHING_MODEL.version,
-  LESSON_BUDGET_TEACHING_MODEL.version,
+  ...LESSON_BUDGET_VERSIONS,
 ]);
 
 /** The Teaching Model versions that get every g5.v11 guide-answer behaviour. */
 const GUIDE_ANSWER_VERSIONS: ReadonlySet<string> = new Set([
   GUIDE_ANSWER_TEACHING_MODEL.version,
   BOOK_PART_PLACEMENT_TEACHING_MODEL.version,
-  LESSON_BUDGET_TEACHING_MODEL.version,
+  ...LESSON_BUDGET_VERSIONS,
 ]);
 
 /** The Teaching Model versions that get every g5.v12 book-part placement behaviour. */
 const BOOK_PART_PLACEMENT_VERSIONS: ReadonlySet<string> = new Set([
   BOOK_PART_PLACEMENT_TEACHING_MODEL.version,
-  LESSON_BUDGET_TEACHING_MODEL.version,
+  ...LESSON_BUDGET_VERSIONS,
 ]);
 
 /** The ONE g5.v10–g5.v13 learner-first switch: an explicit Teaching Model identity check. */
@@ -211,13 +226,14 @@ export function isBookPartPlacementModel(
   );
 }
 
-/** The ONE g5.v13 switch (lesson budget & concept-based planning): v13 only. */
+/** The ONE g5.v13 switch (lesson budget & concept-based planning): g5.v13 and g5.v14. */
 export function isLessonBudgetModel(
   model: { key?: string | null; version?: string | null } | null | undefined,
 ): boolean {
   return (
     model?.key === LESSON_BUDGET_TEACHING_MODEL.key &&
-    model?.version === LESSON_BUDGET_TEACHING_MODEL.version
+    typeof model?.version === 'string' &&
+    LESSON_BUDGET_VERSIONS.has(model.version)
   );
 }
 

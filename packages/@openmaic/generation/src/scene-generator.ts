@@ -498,6 +498,11 @@ export interface SceneSkillPromptContext {
 
 const NO_SKILL_CONTEXT: SceneSkillPromptContext = { hasSkillContext: false, skillContextText: '' };
 
+/** g5.v13 and g5.v14 (owner, 2 Dec 2026: g5.v13 under a new identity) share every behaviour. */
+function isLessonBudgetVersion(version: string | undefined): boolean {
+  return version === 'g5.v13' || version === 'g5.v14';
+}
+
 export interface SceneFlowPromptContext {
   hasFlowContext: boolean;
   flowContextText: string;
@@ -717,7 +722,7 @@ export async function generateSceneContent(
       // content and the planner guidance — never the whole outline, so the
       // hidden `assistancePlan` is structurally absent from its inputs.
       const guidance = toPlannerGuidance(outline);
-      const isLessonBudget = options.flowContext?.teachingModelVersion === 'g5.v13';
+      const isLessonBudget = isLessonBudgetVersion(options.flowContext?.teachingModelVersion);
       const contextVars = {
         ...buildSceneFlowContext(options.flowContext, { role: outline.contentRole }),
         ...(options.scientificCorrection ? { hasScientificCorrection: true } : {}),
@@ -2546,7 +2551,7 @@ export async function generateSceneActions(
         includeCitations: options.scientificIssueReporting,
       },
     );
-    const isLessonBudget = options.flowContext?.teachingModelVersion === 'g5.v13';
+    const isLessonBudget = isLessonBudgetVersion(options.flowContext?.teachingModelVersion);
     const narrationPoints =
       isLessonBudget && Array.isArray(outline.narrationPoints)
         ? outline.narrationPoints.map((p) => p.trim()).filter((p) => p.length > 0)
