@@ -55,8 +55,6 @@ export const EXERCISE_TOO_FEW = 'EXERCISE_TOO_FEW';
 export const EXERCISE_UNUSABLE_CITED = 'EXERCISE_UNUSABLE_CITED';
 /** g5.v8: an exercise slide outside the end of the last part (before its summary). */
 export const EXERCISES_MISPLACED = 'EXERCISES_MISPLACED';
-/** I2 (g5.v13 only): a non-summary slide also cites the lesson summary unit when a summary slide already covers it. */
-export const SUMMARY_DUPLICATED = 'SUMMARY_DUPLICATED';
 /** g5.v8: a solution lacks the visible working its hidden-step type needs. */
 export const WORKING_STEP_MISSING = 'WORKING_STEP_MISSING';
 /** g5.v8: an exercise unit the engine selected for the block is not cited. */
@@ -572,8 +570,19 @@ export function findBookCoverageGaps(
     (outline.contentRole === 'summary' && !isSummaryUnit(unit)) ||
     (outline.contentRole === 'check_understanding' &&
       !(unit.attachesToUnitId !== undefined && cites(outline, unit.attachesToUnitId)));
+  // g5.v13 (owner, 2 Dec 2026): the closing summary slide covers the book's summary box even
+  // when the planner gives it the `end` slide type (lesson 349: SECTION_SUMMARY 6777 was cited
+  // on the closing summary slide and still reported as untaught).
+  const summarySlideCoversSummaryUnit = (
+    outline: SceneOutline,
+    unit: KafuoBookStructureUnit,
+  ): boolean =>
+    book.lessonBudget === true &&
+    outline.type === 'slide' &&
+    outline.contentRole === 'summary' &&
+    isSummaryUnit(unit);
   const taughtOn = (outline: SceneOutline, unit: KafuoBookStructureUnit): boolean =>
-    teaches(outline) &&
+    (teaches(outline) || summarySlideCoversSummaryUnit(outline, unit)) &&
     cites(outline, unit.contentUnitId) &&
     !(
       checkIds !== null &&
@@ -1576,41 +1585,8 @@ function teacherParityDiagnostics(
     }
   }
 
-  // I2 (g5.v13 only): the lesson summary unit is taught on one slide — the summary slide.
-  // If another slide also cites a summary unit that a summary slide already covers, flag it
-  // so the restructure drops or cleans the duplicate slide.
-  if (book.lessonBudget === true) {
-    const summaryUnitIds = new Set(
-      book.units.filter((u) => isSummaryUnit(u)).map((u) => String(u.contentUnitId)),
-    );
-    if (summaryUnitIds.size > 0) {
-      const coveredSummaryUnits = new Set<string>();
-      for (const outline of outlines) {
-        if (outline.type === 'slide' && outline.contentRole === 'summary') {
-          for (const id of outline.sourceContentUnitIds ?? []) {
-            if (summaryUnitIds.has(String(id))) coveredSummaryUnits.add(String(id));
-          }
-        }
-      }
-      if (coveredSummaryUnits.size > 0) {
-        outlines.forEach((outline, index) => {
-          if (outline.type !== 'slide' || outline.contentRole === 'summary') return;
-          const dupUnits = (outline.sourceContentUnitIds ?? [])
-            .map(String)
-            .filter((id) => coveredSummaryUnits.has(id));
-          if (dupUnits.length === 0) return;
-          diagnostics.push({
-            code: SUMMARY_DUPLICATED,
-            disposition: 'admin_correctable',
-            outlineIndex: index,
-            ...(outline.id ? { outlineId: outline.id } : {}),
-            field: 'sourceContentUnitIds',
-            message: `outline #${index + 1} cites summary unit ${dupUnits.join(', ')} which is already covered by the lesson summary slide; keep the summary on one slide`,
-          });
-        });
-      }
-    }
-  }
+  // (The I2 SUMMARY_DUPLICATED rule was removed on the owner's word, 2 Dec 2026: it rolled
+  // back plan fixes and fought the summary-box coverage rule.)
 
   // Visible working (I-2): the detectable hidden steps of a check or a cited
   // exercise must be written on its solution slides' title or key points.

@@ -11,14 +11,11 @@ import {
   bookStructureRequirement,
   EXERCISES_MISPLACED,
   findBookCoverageDiagnostics,
-  SUMMARY_DUPLICATED,
   TITLE_ONLY_SLIDE,
   type CoverageBookStructure,
 } from '@/lib/server/teaching-package/book-coverage';
 import {
-  dropDuplicateSummarySlides,
   dropTitleOnlyTransitions,
-  repairBookCoverageGaps,
 } from '@/lib/server/teaching-package/book-coverage-repair';
 import { dedupeCrossPartPrintedFacts } from '@/lib/server/teaching-package/v13-plan-dedupe';
 
@@ -107,7 +104,7 @@ describe('g5.v13 chemistry package review fixes (I1–I4)', () => {
     expect(v12Res.outlines[0]?.keyPoints).toEqual(slide4.keyPoints);
   });
 
-  it('I2 (g5.v13): lesson-187 shape flags duplicate summary unit 6817 and keeps one summary slide; v12 unchanged', async () => {
+  it('I2 removed (owner, 2 Dec 2026): a summary unit cited on a teaching slide and on the summary slide raises no summary diagnostic', () => {
     const v13Book: CoverageBookStructure = {
       templateVersionId: 'tv-1',
       rules: [],
@@ -156,50 +153,54 @@ describe('g5.v13 chemistry package review fixes (I1–I4)', () => {
       teachingStage: { key: 'lesson_summary', flowIndex: 2 },
     };
     const plan = [teachingSlide, dupSummarySlide, realSummarySlide];
-
-    // v13 emits SUMMARY_DUPLICATED on scene_14
     const v13Diagnostics = findBookCoverageDiagnostics(plan, v13Book);
-    expect(v13Diagnostics.some((d) => d.code === SUMMARY_DUPLICATED && d.outlineId === 'scene_14')).toBe(true);
+    expect(v13Diagnostics.some((d) => d.code === 'SUMMARY_DUPLICATED')).toBe(false);
+    expect(v13Diagnostics.some((d) => d.message.includes('6817'))).toBe(false);
+  });
 
-    // Restructure drops the duplicate explanation slide and keeps one summary slide
-    const dropped = dropDuplicateSummarySlides(plan, v13Book);
-    expect(dropped.dropped).toBe(1);
-    expect(dropped.outlines.map((o) => o.id)).toEqual(['scene_4', 'scene_20']);
-    expect(findBookCoverageDiagnostics(dropped.outlines, v13Book).some((d) => d.code === SUMMARY_DUPLICATED)).toBe(false);
-
-    // Full repairBookCoverageGaps runs the restructure and never inserts a second summary slide
-    const repaired = await repairBookCoverageGaps(
-      plan,
-      v13Diagnostics,
-      async () => '',
-      {
-        book: v13Book,
-        flow: [
-          { stage: 'lesson_opener', instructions: 'cover' },
-          { stage: 'outcome_visual_explanations', instructions: 'teach' },
-          { stage: 'lesson_summary', instructions: 'summary' },
-        ],
-        visuals: [],
-        units: [
-          { id: '6808', order: 0, role: 'concept', title: 'طبقة الأوزون', text: 'طبقة الأوزون' },
-          { id: '6817', order: 1, role: 'summary', title: 'الخلاصة', text: 'خلاصة قصة مادتين' },
-        ],
-        language: 'ar',
-        languageDirective: '',
-        skillOptions: null,
-        diagnose: (outlines: SceneOutline[]) => ({
-          outlines,
-          blocking: findBookCoverageDiagnostics(outlines, v13Book),
-        }),
-      },
-    );
-    expect(repaired.outlines.filter((o) => (o.sourceContentUnitIds ?? []).includes('6817'))).toHaveLength(1);
-    expect(repaired.outlines.find((o) => o.id === 'scene_20')?.contentRole).toBe('summary');
-
-    // v12 unchanged: does not emit SUMMARY_DUPLICATED and dropDuplicateSummarySlides is a no-op
-    const v12Book: CoverageBookStructure = { ...v13Book, lessonBudget: undefined };
-    expect(findBookCoverageDiagnostics(plan, v12Book).some((d) => d.code === SUMMARY_DUPLICATED)).toBe(false);
-    expect(dropDuplicateSummarySlides(plan, v12Book).dropped).toBe(0);
+  it('lesson-349 shape (owner, 2 Dec 2026): the book summary box cited only on the `end` summary slide is covered on g5.v13; g5.v12 unchanged', () => {
+    const v13Book: CoverageBookStructure = {
+      templateVersionId: 'tv-1',
+      rules: [],
+      units: [
+        { contentUnitId: '6775', kind: 'CONCEPT_DEVELOPMENT', element: 'key_concept', required: true, partIndex: 5 },
+        { contentUnitId: '6777', kind: 'SECTION_SUMMARY', element: 'supporting', required: true, partIndex: 5 },
+      ],
+      teacherParity: true,
+      bookPartPlacement: true,
+      lessonBudget: true,
+    };
+    const teachingSlide: SceneOutline = {
+      id: 'scene_13',
+      type: 'slide',
+      order: 1,
+      slideType: 'content',
+      contentRole: 'explanation',
+      title: 'ملاحظة خواص المادة',
+      description: 'شرح',
+      keyPoints: ['الظروف تؤثر في الخواص'],
+      sourceContentUnitIds: ['6775'],
+      teachingStage: { key: 'outcome_visual_explanations', flowIndex: 6 },
+    };
+    const closingSummary: SceneOutline = {
+      id: 'scene_14',
+      type: 'slide',
+      order: 2,
+      slideType: 'end',
+      contentRole: 'summary',
+      title: 'خلاصة خواص المادة',
+      description: 'الخلاصة',
+      keyPoints: ['الحالات الثلاث المألوفة للمادة هي الصلبة والسائلة والغازية'],
+      sourceContentUnitIds: ['6775', '6777'],
+      teachingStage: { key: 'outcome_visual_explanations', flowIndex: 6 },
+    };
+    const plan = [teachingSlide, closingSummary];
+    const untaught = (book: CoverageBookStructure) =>
+      findBookCoverageDiagnostics(plan, book).some(
+        (d) => d.message.includes('6777') && d.message.includes('no teaching slide'),
+      );
+    expect(untaught(v13Book)).toBe(false);
+    expect(untaught({ ...v13Book, lessonBudget: undefined })).toBe(true);
   });
 
   it('I3 (g5.v13): lesson-187 shape opens exercises directly with «تمارين: …», drops title-only «تمارين», and raises no EXERCISES_MISPLACED; v12 unchanged', () => {

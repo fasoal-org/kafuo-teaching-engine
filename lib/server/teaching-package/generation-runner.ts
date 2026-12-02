@@ -1590,14 +1590,18 @@ async function runKafuoAttempt(
           ),
         );
       }
-      // C3 (g5.v13 hard 20-scene plan cap, all subjects): a plan whose scenes plus
-      // reserved attempt quizzes exceed 20 re-plans through the same bounded re-roll.
+      // C3 (g5.v13 scene cap): owner, 2 Dec 2026, an over-budget plan is a warning only. It
+      // is logged and never re-plans; the budget warning stays on Submit and Approve.
       if (isLessonBudget) {
         const hardCap = evaluateHardPlanCap(candidateOutlines, reservedAttemptQuizzes, {
           maxScenes: lessonBudgetCaps.maxScenes,
           oneSlideChecks: isMathLessonBudget,
         });
-        if (hardCap) violations.push(hardCap);
+        if (hardCap) {
+          log.warn(
+            `Teaching package attempt ${attemptId} run ${run}: ${hardCap.code} warning only (${hardCap.message})`,
+          );
+        }
       }
       if (violations.length === 0) return null;
       reaskUsed = true;
@@ -2717,37 +2721,11 @@ async function runKafuoAttempt(
               `Teaching package attempt ${attemptId} run ${run}: failed to persist ${LESSON_OVER_BUDGET} on snapshot: ${snapshotErr instanceof Error ? snapshotErr.message : String(snapshotErr)}`,
             );
           }
-          const budgetAccepted =
-            resume !== null &&
-            ignoredIssueKeys(resume.editLog).has(diagnosticKey(budgetDiagnostic));
-          if (budgetAccepted) {
-            log.info(
-              `Teaching package attempt ${attemptId} run ${run}: ${LESSON_OVER_BUDGET} was accepted by admin on resume; completing Stage`,
-            );
-          } else {
-            const { paused } = await pauseAttemptForCorrection(
-              pool,
-              attemptId,
-              {
-                phase: 'scenes',
-                outlines: result.outlines,
-                courseTitle: result.stage.name ?? null,
-                languageDirective: result.stage.languageDirective ?? '',
-                diagnostics: [budgetDiagnostic],
-                repairs: outlineRepairs,
-                reservedStageId: result.id,
-                pendingOutlineIds: [],
-              },
-              sourceRefsFor(run),
-              planFixes.slice(-MAX_PLAN_FIXES),
-            );
-            if (paused) {
-              log.warn(
-                `Teaching package attempt ${attemptId} run ${run} paused in awaiting_admin_correction (${LESSON_OVER_BUDGET})`,
-              );
-              return;
-            }
-          }
+          // Owner, 2 Dec 2026: over budget is a warning only. The diagnostic is stored on the
+          // snapshot (above) and shown on Submit and Approve; the run never pauses for it.
+          log.info(
+            `Teaching package attempt ${attemptId} run ${run}: ${LESSON_OVER_BUDGET} is a warning only; completing Stage`,
+          );
         }
       }
 
