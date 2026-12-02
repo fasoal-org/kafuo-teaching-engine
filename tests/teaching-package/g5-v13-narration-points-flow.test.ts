@@ -279,7 +279,8 @@ describe('g5.v13 narrationPoints real outline-generation and correction path', (
     ];
     const longArabicSpeech =
       'خلّينا نشوف الحين كيف نقيس غاز الأوزون، الكمية الطبيعية في الجو تبلغ 300 دوبسون (DU) يعني هذا المعدل الطبيعي عشان نعرف التوازن ' +
-      Array.from({ length: 2450 }, (_, i) => `كلمة${i}`).join(' ') +
+      // Over 20 min at 135 words a minute (owner, 2 Dec 2026; was 2,450 at 120).
+      Array.from({ length: 2750 }, (_, i) => `كلمة${i}`).join(' ') +
       '.';
     const ozoneOutline: SceneOutline = {
       id: 'scene_1',

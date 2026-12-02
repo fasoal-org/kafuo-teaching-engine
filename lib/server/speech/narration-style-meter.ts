@@ -1,6 +1,11 @@
 export const LESSON_BUDGET_MAX_SCENES = 20;
 export const LESSON_BUDGET_MAX_EXPLANATION_MINUTES = 20;
-export const WORDS_PER_MINUTE_ESTIMATE = 120;
+/**
+ * Experiment (owner, 2 Dec 2026): the estimate converts narration words at 135 words a
+ * minute (was 120; the C5.3 audio measured about 122). Stored audio, when every slide has
+ * it, still wins over this estimate.
+ */
+export const WORDS_PER_MINUTE_ESTIMATE = 135;
 
 /**
  * Experiment (owner, 1 Dec 2026): a MATH lesson's maximum is 30 scenes and 30 minutes.

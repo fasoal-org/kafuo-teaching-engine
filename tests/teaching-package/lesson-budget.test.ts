@@ -73,7 +73,8 @@ describe('W5: g5.v13 lesson budget gates', () => {
 
   it('excludes solution slides from 20-min duration budget and finds >220-word slides for trim', () => {
     const words250 = Array.from({ length: 250 }, (_, i) => `كلمة${i}`).join(' ');
-    const words2300 = Array.from({ length: 2300 }, (_, i) => `شرح${i}`).join(' ');
+    // 2,600 + 250 = 2,850 explanation words: over 20 min at 135 words a minute (owner, 2 Dec 2026).
+    const words2300 = Array.from({ length: 2600 }, (_, i) => `شرح${i}`).join(' ');
     const words500 = Array.from({ length: 500 }, (_, i) => `حل${i}`).join(' ');
 
     const scenes = [
@@ -112,7 +113,7 @@ describe('W5: g5.v13 lesson budget gates', () => {
 
     const { metrics, diagnostic } = evaluateLessonNarrationBudget(scenes);
     expect(metrics.sceneCount).toBe(4);
-    expect(metrics.explanationWords).toBe(2550);
+    expect(metrics.explanationWords).toBe(2850);
     expect(metrics.solutionWords).toBe(500);
     expect(metrics.overBudget).toBe(true);
     expect(diagnostic?.code).toBe(LESSON_OVER_BUDGET);
@@ -313,8 +314,8 @@ describe('W5: g5.v13 lesson budget gates', () => {
     expect(withinRes.ran).toBe(false);
     expect(calls).toBe(0);
 
-    // 2. Over 20 min (>2400 words) + slide >220 words: trim ACCEPTED when facts are preserved
-    const longWords = `${Array.from({ length: 2500 }, (_, i) => `كلمة${i}`).join(' ')} 300 دوبسون (DU)`;
+    // 2. Over 20 min (>2700 words at 135 a minute) + slide >220 words: trim ACCEPTED when facts are preserved
+    const longWords = `${Array.from({ length: 2800 }, (_, i) => `كلمة${i}`).join(' ')} 300 دوبسون (DU)`;
     const longSceneAccept = {
       ...shortScene,
       actions: [{ type: 'speech', text: longWords }],
