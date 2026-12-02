@@ -611,10 +611,18 @@ const OUTLINE_STAGE = 'scene-outlines-stream';
 // model. Scene-content calls keep the 110 s default: none timed out in 655 calls.
 export const OUTLINE_TIMEOUT_MS = 360_000;
 
+/** The routed slide-content stage (slide canvas and slide assistance). */
+const SLIDE_CONTENT_STAGE = 'scene-content:slide';
+// Experiment (owner, 2 Dec 2026): chemistry slide calls took 57–66 s on average and up to
+// 86 s; one lesson-350 exercise slide passed 110 s on both GPT and its Qwen fallback and the
+// whole build failed. Slide-content calls get 360 s; every other stage keeps 110 s.
+export const SLIDE_CONTENT_TIMEOUT_MS = 360_000;
+
 /**
  * The executor options of one routed teaching call. The whole lesson plan is
  * one non-streamed call: a g5.v8 plan of ~35 slides took 97.5 s against the
- * 110 s default (lesson 306), so only the outline stage gets a longer limit.
+ * 110 s default (lesson 306), so the outline stage gets a longer limit, and so does the
+ * slide-content stage (owner, 2 Dec 2026).
  */
 export function routedCallOptions(
   stage: string,
@@ -623,6 +631,7 @@ export function routedCallOptions(
   return {
     ...(images !== undefined ? { images } : {}),
     ...(stage === OUTLINE_STAGE ? { timeoutMs: OUTLINE_TIMEOUT_MS } : {}),
+    ...(stage === SLIDE_CONTENT_STAGE ? { timeoutMs: SLIDE_CONTENT_TIMEOUT_MS } : {}),
   };
 }
 

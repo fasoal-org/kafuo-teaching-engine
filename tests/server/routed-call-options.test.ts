@@ -1,10 +1,14 @@
 /**
- * Only the lesson-plan (outline) call gets the longer per-attempt limit; every
- * other teaching stage keeps the executor's 110 s default.
+ * The lesson-plan (outline) call and the slide-content calls get the longer per-attempt
+ * limit; every other teaching stage keeps the executor's 110 s default.
  */
 import { describe, expect, it } from 'vitest';
 
-import { OUTLINE_TIMEOUT_MS, routedCallOptions } from '@/lib/server/classroom-generation';
+import {
+  OUTLINE_TIMEOUT_MS,
+  routedCallOptions,
+  SLIDE_CONTENT_TIMEOUT_MS,
+} from '@/lib/server/classroom-generation';
 import { DEFAULT_TIMEOUT_MS } from '@/lib/server/teaching-model/execute';
 
 describe('routedCallOptions', () => {
@@ -14,9 +18,20 @@ describe('routedCallOptions', () => {
     expect(routedCallOptions('scene-outlines-stream', undefined)).toEqual({ timeoutMs: 360_000 });
   });
 
+  it('gives slide-content calls 360 s (owner, 2 Dec 2026), images passed through', () => {
+    const images = [{ id: 'src-1', src: 'x' }];
+    expect(SLIDE_CONTENT_TIMEOUT_MS).toBe(360_000);
+    expect(routedCallOptions('scene-content:slide', images)).toEqual({
+      images,
+      timeoutMs: 360_000,
+    });
+    expect(routedCallOptions('scene-content:slide', undefined)).toEqual({ timeoutMs: 360_000 });
+  });
+
   it('keeps the default for every other stage, images passed through', () => {
     const images = [{ id: 'src-1', src: 'x' }];
     expect(routedCallOptions('scene-content', images)).toEqual({ images });
+    expect(routedCallOptions('scene-content:quiz', undefined)).toEqual({});
     expect(routedCallOptions('scene-actions', undefined)).toEqual({});
   });
 });
