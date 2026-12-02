@@ -53,13 +53,17 @@ import {
   type BookCoverageGap,
   type CoverageBookStructure,
 } from '@/lib/server/teaching-package/book-coverage';
-import { evaluatePlanBudget } from '@/lib/server/teaching-package/lesson-budget';
+import {
+  evaluatePlanBudget,
+  lessonBudgetLimitsForBook,
+} from '@/lib/server/teaching-package/lesson-budget';
 import {
   bookPartMapFor,
   CHECK_BEFORE_ITS_PART,
   findBookOrderDiagnostics,
   listedPartUnitIds,
   SLIDE_OUT_OF_BOOK_ORDER,
+  taughtAloneUnits,
   type BookPartMap,
 } from '@/lib/server/teaching-package/book-part-placement';
 import {
@@ -276,7 +280,15 @@ export function appOutlineDiagnostics(
   // g5.v12: a teaching slide outside the book's order (W1.4), in the same one diagnosis,
   // so the placement runs before anything blocks on it and an edit re-checks it too.
   if (context.bookParts) {
-    diagnostics.push(...findBookOrderDiagnostics(outlines, context.bookParts, context.flow));
+    // Experiment C5.4: the run's own back-reference rule, so an edit re-checks it alike.
+    diagnostics.push(
+      ...findBookOrderDiagnostics(
+        outlines,
+        context.bookParts,
+        context.flow,
+        taughtAloneUnits(outlines, context.bookParts),
+      ),
+    );
   }
   return diagnostics;
 }
@@ -392,7 +404,10 @@ export function diagnoseCandidateOutlines(
     const normalized = analysis.outlines.map((outline, index) => ({ ...outline, order: index + 1 }));
     const budgetDiagnostic =
       lessonBudget && context.phase === 'scenes'
-        ? evaluatePlanBudget(normalized).diagnostic
+        ? evaluatePlanBudget(
+            normalized,
+            lessonBudgetLimitsForBook(context.bookStructure).maxScenes,
+          ).diagnostic
         : undefined;
     return {
       outlines: normalized,
@@ -417,7 +432,10 @@ export function diagnoseCandidateOutlines(
   const ordered = recombined.map((outline, index) => ({ ...outline, order: index + 1 }));
   const plannedIds = new Set(normalizedPlanned.map((outline) => outline.id));
   const budgetDiagnostic =
-    context.phase === 'scenes' ? evaluatePlanBudget(ordered).diagnostic : undefined;
+    context.phase === 'scenes'
+      ? evaluatePlanBudget(ordered, lessonBudgetLimitsForBook(context.bookStructure).maxScenes)
+          .diagnostic
+      : undefined;
 
   return {
     outlines: ordered,
@@ -448,6 +466,13 @@ export function correctionCoverageBook(
   /** g5.v11: the attempt's pinned guide items, so the re-check selects the run's set. */
   teacherGuide?: KafuoTeacherGuide,
   parts?: BookPartMap | null,
+  /**
+   * Experiment (1 Dec 2026): the run's subject, so the re-check builds the SAME coverage
+   * book as the run (g5.v13 MATH one-slide checks and its 30-scene limit). Without it a
+   * paused math run was re-checked as non-math and its checks were flagged as "solved
+   * before the attempt quiz", a quiz that never exists on one-slide checks.
+   */
+  subjectCode?: string | null,
 ): CoverageBookStructure | undefined {
   // Lesson 2-5 (g5.v11): the run's typed practice units, from the pinned subtypes.
   const book = isGuideAnswerModel(teachingModel)
@@ -465,7 +490,13 @@ export function correctionCoverageBook(
         ],
       )
     : requireEssentialUntypedUnits(book, essential);
-  return teacherParityBook(required, teachingModel, sourceRefs.bookUnitFacts, teacherGuide);
+  return teacherParityBook(
+    required,
+    teachingModel,
+    sourceRefs.bookUnitFacts,
+    teacherGuide,
+    subjectCode,
+  );
 }
 
 /**
@@ -487,6 +518,8 @@ export function diagnosisContextFromCheckpoint(
   teachingModel?: { key: string; version: string },
   teacherGuide?: KafuoTeacherGuide,
   learningObjectives?: readonly LearningObjectiveRef[],
+  /** Experiment (1 Dec 2026): the run's subject (see {@link correctionCoverageBook}). */
+  subjectCode?: string | null,
 ): OutlineDiagnosisContext {
   const parts = bookPartMapFor(
     teachingModel,
@@ -503,6 +536,7 @@ export function diagnosisContextFromCheckpoint(
     teachingModel,
     teacherGuide,
     parts,
+    subjectCode,
   );
   return {
     ...(coverageBook ? { bookStructure: coverageBook } : {}),
@@ -1337,6 +1371,7 @@ export function buildCorrectionView(
           attempt.teachingModel,
           attempt.inputSnapshot.teacherGuide,
           attempt.inputSnapshot.learningObjectives,
+          attempt.inputSnapshot.subjectCode,
         ).bookStructure
       : undefined;
   return {

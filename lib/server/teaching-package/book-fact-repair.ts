@@ -32,7 +32,7 @@ import {
   type BookCoverageRepairContext,
 } from '@/lib/server/teaching-package/book-coverage-repair';
 import {
-  LESSON_BUDGET_MAX_SCENES,
+  lessonBudgetLimitsForBook,
   reservedAttemptQuizCount,
 } from '@/lib/server/teaching-package/lesson-budget';
 import {
@@ -375,7 +375,7 @@ export async function repairFactGaps(
     const budgetHeadroom = lessonBudget
       ? Math.max(
           0,
-          LESSON_BUDGET_MAX_SCENES -
+          lessonBudgetLimitsForBook(context.book).maxScenes -
             reservedAttemptQuizCount(context.book) -
             current.length -
             toPlan.length,

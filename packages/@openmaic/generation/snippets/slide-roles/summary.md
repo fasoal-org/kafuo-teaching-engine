@@ -1,11 +1,11 @@
 **Purpose of this slide.** Consolidate what the lesson taught.
 
 **It must contain:**
-- the lesson's most important ideas — normally three to five
-- the relationships among them, or a visual synthesis, when valuable
+- every formal definition listed in this slide's key points, each in the book's exact wording with its term marked, stated briefly — never drop one to shorten the slide
+- the lesson's rules, laws or relationships among these ideas, when the lesson taught them
 - a clear overall takeaway
 
-**What leads, what supports.** The key ideas lead as a clearly structured set; the takeaway closes the slide.
+**What leads, what supports.** The definitions and rules lead as a compact, clearly structured set (short lines, no large figure competing for space); the takeaway closes the slide.
 
 **Learner engagement.** The learner should recognise everything here from the lesson.
 

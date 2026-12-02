@@ -119,7 +119,7 @@ describe('all four Action prompts receive the ONE shared spoken-script policy', 
     '%s: formula rules appear once and never contradict',
     async (_type, outline, content) => {
       const system = await systemPrompt(outline, content, saudi);
-      expect(system.split('«سين تربيع»').length - 1).toBe(1);
+      expect(system.split('«إكس تربيع»').length - 1).toBe(1);
       // The slide template's own legacy formula block is withheld.
       expect(system).not.toContain('*Formulas — spoken, never printed.*');
       expect(system).not.toContain('*Wording — white Saudi dialect.*');

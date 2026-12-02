@@ -105,26 +105,45 @@ describe('readSpeechConfig', () => {
       arVoice: '92f27ee5-d8b9-4c0a-a0c2-f401f6ab0a72',
       arConcurrency: 6,
       batchStartGapMs: 1000,
-      providerBatchConcurrency: { 'cartesia-tts': 2 },
+      providerBatchStartGapMs: { 'cartesia-tts': 0 },
+      providerBatchConcurrency: { 'cartesia-tts': 4 },
     });
+    expect(config.providerBatchStartGapMs['qwen-tts'] ?? config.batchStartGapMs).toBe(1000);
     expect([...config.subjects]).toEqual(['MATH']);
     expect(readSpeechConfig({ SCIENTIFIC_TTS_MODE: 'bogus' }).mode).toBe('off');
   });
 
-  it('batch pacing: TTS_BATCH_START_GAP_MS accepts 0 (no pacing); empty or invalid keeps 1000', () => {
+  it('batch pacing: Cartesia defaults to 0 ms, others to 1000 ms; TTS_BATCH_START_GAP_MS overrides every provider', () => {
+    expect(readSpeechConfig({}).providerBatchStartGapMs).toEqual({ 'cartesia-tts': 0 });
     expect(readSpeechConfig({ TTS_BATCH_START_GAP_MS: '0' }).batchStartGapMs).toBe(0);
+    expect(readSpeechConfig({ TTS_BATCH_START_GAP_MS: '0' }).providerBatchStartGapMs).toEqual({
+      'cartesia-tts': 0,
+    });
+    expect(readSpeechConfig({ TTS_BATCH_START_GAP_MS: '1000' }).batchStartGapMs).toBe(1000);
+    expect(readSpeechConfig({ TTS_BATCH_START_GAP_MS: '1000' }).providerBatchStartGapMs).toEqual({
+      'cartesia-tts': 1000,
+    });
     expect(readSpeechConfig({ TTS_BATCH_START_GAP_MS: '2000' }).batchStartGapMs).toBe(2000);
+    expect(readSpeechConfig({ TTS_BATCH_START_GAP_MS: '2000' }).providerBatchStartGapMs).toEqual({
+      'cartesia-tts': 2000,
+    });
     expect(readSpeechConfig({ TTS_BATCH_START_GAP_MS: '' }).batchStartGapMs).toBe(1000);
+    expect(readSpeechConfig({ TTS_BATCH_START_GAP_MS: '' }).providerBatchStartGapMs).toEqual({
+      'cartesia-tts': 0,
+    });
     expect(readSpeechConfig({ TTS_BATCH_START_GAP_MS: '-5' }).batchStartGapMs).toBe(1000);
     expect(readSpeechConfig({ TTS_BATCH_START_GAP_MS: 'fast' }).batchStartGapMs).toBe(1000);
   });
 
-  it('Cartesia batch cap: 2 by default (Free plan), TTS_CARTESIA_BATCH_CONCURRENCY overrides', () => {
+  it('Cartesia batch cap: 4 by default (Startup plan), TTS_CARTESIA_BATCH_CONCURRENCY overrides', () => {
+    expect(
+      readSpeechConfig({ TTS_CARTESIA_BATCH_CONCURRENCY: '2' }).providerBatchConcurrency,
+    ).toEqual({ 'cartesia-tts': 2 });
     expect(
       readSpeechConfig({ TTS_CARTESIA_BATCH_CONCURRENCY: '3' }).providerBatchConcurrency,
     ).toEqual({ 'cartesia-tts': 3 });
     expect(
       readSpeechConfig({ TTS_CARTESIA_BATCH_CONCURRENCY: '0' }).providerBatchConcurrency,
-    ).toEqual({ 'cartesia-tts': 2 });
+    ).toEqual({ 'cartesia-tts': 4 });
   });
 });

@@ -629,3 +629,71 @@ describe('F-W4: a printed fact as a reference (lesson 309, part 2)', () => {
     expect(keyedQuestionCount(5, wide)).toBe(4);
   });
 });
+
+describe('experiment 1 Dec 2026: a quiz citing only worked examples takes its part’s keyed items', () => {
+  // Item 214's shape: the quiz cites Examples 1 and 2 (no guide key); the same part has
+  // checks c1, c2 and exercise e1 with approved answers; part 2's check c3 is out of scope.
+  const unit = (
+    contentUnitId: string,
+    element: KafuoBookStructureUnit['element'],
+    partIndex: number,
+  ): KafuoBookStructureUnit =>
+    ({ contentUnitId, kind: 'X', element, required: true, partIndex }) as KafuoBookStructureUnit;
+  const book: Pick<KafuoBookStructure, 'units'> = {
+    units: [
+      unit('ex1', 'worked_example', 1),
+      unit('c1', 'try_it', 1),
+      unit('ex2', 'worked_example', 1),
+      unit('c2', 'try_it', 1),
+      unit('e1', 'exercise', 1),
+      unit('c3', 'try_it', 2),
+    ],
+  };
+  const guide = {
+    keyed: [
+      item('e1', '11', { type: 'text', value: 'y = 4x + 9' }),
+      item('c3', '5A', { type: 'text', value: 'y = 2' }),
+      item('c2', '2A', { type: 'text', value: 'y = 2x + 3' }),
+      item('c1', '1A', { type: 'text', value: 'y = 3x - 2' }),
+      item('c1', '1B', { type: 'choice', value: 'ج' }),
+    ],
+  };
+
+  it('takes the part’s keyed checks and exercises in book order, never a choice or another part', () => {
+    const references = checkQuizReferences(
+      checkQuiz(['ex1', 'ex2']),
+      guide,
+      undefined,
+      undefined,
+      undefined,
+      book,
+    );
+    expect(references.map((reference) => reference.item.contentUnitId)).toEqual([
+      'c1',
+      'c2',
+      'e1',
+    ]);
+    expect(references.map((reference) => reference.tag)).toEqual([T1, T2, T3]);
+  });
+
+  it('keeps to the planned question count', () => {
+    const references = checkQuizReferences(
+      checkQuiz(['ex1', 'ex2']),
+      guide,
+      undefined,
+      undefined,
+      2,
+      book,
+    );
+    expect(references.map((reference) => reference.item.label)).toEqual(['1A', '2A']);
+  });
+
+  it('changes nothing when a cited unit is keyed, or without the book', () => {
+    expect(
+      checkQuizReferences(checkQuiz(['c2']), guide, undefined, undefined, undefined, book).map(
+        (reference) => reference.item.label,
+      ),
+    ).toEqual(['2A']);
+    expect(checkQuizReferences(checkQuiz(['ex1', 'ex2']), guide)).toEqual([]);
+  });
+});

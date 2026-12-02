@@ -340,6 +340,8 @@ export interface SynthesisRequest {
   sleep?: (ms: number) => Promise<void>;
   /** The Teaching Engine route applied (`prepareNarration().route`), logged with the outcome. */
   routeId?: string | null;
+  /** Optional observer invoked when a provider call raises `TTSRateLimitError` (HTTP 429). */
+  onRateLimit?: (error: TTSRateLimitError) => void;
 }
 
 export interface SynthesisOutcome {
@@ -562,6 +564,7 @@ export async function synthesizeNarration(req: SynthesisRequest): Promise<Synthe
           reportedUsage,
         );
         if (req.signal?.aborted) throw error;
+        if (error instanceof TTSRateLimitError) req.onRateLimit?.(error);
         if (error instanceof NarrationSynthesisError && completionRetry) {
           completionRetry = false;
           continue;

@@ -41,6 +41,8 @@ export const TERMINAL_REVIEW_STATUSES: readonly PackageReviewStatus[] = [
  */
 export type TeacherReason =
   | 'S5_TEACHER_ONLY'
+  /** Experiment (1 Dec 2026): an advisory S9 conceptual-teaching note, never regenerated. */
+  | 'TEACHING_NOTE'
   | 'BANK_QUIZ_NOT_REGENERABLE'
   | 'REGENERATION_REFUSED'
   | 'STILL_WRONG'

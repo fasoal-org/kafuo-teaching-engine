@@ -51,7 +51,7 @@ export function isAttemptOutline(outline: Pick<SceneOutline, 'id' | 'type'>): bo
 const ATTEMPT_TITLE = 'جرّب بنفسك';
 
 const ATTEMPT_DESCRIPTION =
-  'Practice attempt for a weak student, before the solution is shown (never graded for marks). ' +
+  'Practice attempt for the learner, before the solution is shown (never graded for marks). ' +
   'Write ONE single-choice question per item listed in the key points, in clear Arabic, from the ' +
   "item's own givens and wording; four options, exactly one correct, and the wrong options are " +
   'the common mistakes for that item. An item that asks to write a conjecture becomes "which ' +
@@ -88,6 +88,11 @@ export interface AttemptQuizContext {
    * are one statement each (`splitInlineQuestions`). Off for every earlier model.
    */
   inlineQuestions?: boolean;
+  /**
+   * Experiment (owner, 1 Dec 2026): the keyed lettered parts of exercise questions
+   * ({@link keyedExercisePartsOf}); each becomes its own attempt question.
+   */
+  keyedParts?: KeyedExerciseParts;
   /**
    * g5.v12 only (owner, 26 Nov 2026): an attempt is never asked from a title. A try-it
    * slide whose key points say nothing but its title gets the check's own book lines;
@@ -213,7 +218,11 @@ const MARGIN_PREFIX =
 //   It is a boundary; with no text after it, it gives no statement.
 const BARE_NUMBER_LINE = /^(?:\(\s*([0-9٠-٩]{1,3})\s*\)?|([0-9٠-٩]{1,3})\s*\))$/u;
 // - A lettered part of a question («a)», «(a», «(b)», «أ)»; units 6249, 6253): never a task.
-const SUB_ITEM_LINE = /^(?:\(\s*([a-hA-H]|[أبجد])\s*\)?|([a-hA-H]|[أبجد])\s*\))(?=\s|$)/u;
+//   Owner, 2 Dec 2026 (chemistry lesson 350, unit 6798): the book's «a.» «b.» form too.
+const SUB_ITEM_LINE =
+  /^(?:\(\s*([a-hA-H]|[أبجد])\s*\)?|([a-hA-H]|[أبجد])\s*\)|([a-h])\.)(?=\s|$)/u;
+// - The first lettered part printed on its question's own line («10. … صنف … a. سحق …»).
+const INLINE_FIRST_PART = /\s\(?([a-h])\s*[.)]\s+(?=\S)/u;
 // - A task line the next questions share (units 6253, 6258): it never joins the question above.
 const TASK_LINE = /[::]\s*$|مما يأتي|فيما يأتي|الآتي/u;
 // - A cumulative-review item with its own task (unit 6258 Q52, Q53): it takes no shared
@@ -229,7 +238,7 @@ function isTitleLine(line: string): boolean {
 
 function subItemLetter(line: string): string | null {
   const match = SUB_ITEM_LINE.exec(line);
-  return match ? (match[1] ?? match[2]!).toLowerCase() : null;
+  return match ? (match[1] ?? match[2] ?? match[3]!).toLowerCase() : null;
 }
 
 interface QuestionGroup {
@@ -322,7 +331,73 @@ function ownLines(
 interface ExerciseStatement {
   unitId: string;
   number: number;
+  /** Experiment (1 Dec 2026): the keyed part this statement asks («a»), when split. */
+  letter?: string;
   statement: string;
+}
+
+/**
+ * Experiment (owner, 1 Dec 2026): the lettered parts of numbered exercise questions that
+ * carry an approved teacher-guide answer, by unit and question number (letters lowercase).
+ * A question with two keyed parts (book Q12a and Q12c) was ONE attempt question bound to
+ * two answers, so one key was always wrong; each keyed part is now its own question.
+ */
+/**
+ * The number key is `null` for a unit that prints ONE question: the guide resolver stores
+ * no question number there (`number: multi ? number : null`), though its label is «12a».
+ */
+export type KeyedExerciseParts = ReadonlyMap<
+  string,
+  ReadonlyMap<number | null, readonly string[]>
+>;
+
+export function keyedExercisePartsOf(
+  items: ReadonlyArray<{ contentUnitId: string; number: number | null; letter: string | null }>,
+): KeyedExerciseParts {
+  const parts = new Map<string, Map<number | null, string[]>>();
+  for (const item of items) {
+    if (!item.letter) continue;
+    const byNumber = parts.get(String(item.contentUnitId)) ?? new Map<number | null, string[]>();
+    const letters = byNumber.get(item.number) ?? [];
+    const letter = item.letter.toLowerCase();
+    if (!letters.includes(letter)) letters.push(letter);
+    byNumber.set(item.number, letters.sort());
+    parts.set(String(item.contentUnitId), byNumber);
+  }
+  return parts;
+}
+
+/** One lettered part of a question: its first line and that part's own lines, or null. */
+function exercisePartText(
+  group: QuestionGroup,
+  next: QuestionGroup | undefined,
+  present: ReadonlySet<number>,
+  letter: string,
+): string | null {
+  const lines = ownLines(group, next, present);
+  // Owner, 2 Dec 2026 (lesson 350, unit 6798): the first part may be printed on the
+  // question's own line («10. … صنف … a. سحق علبة ألومنيوم.»). It counts only when the
+  // next part starts its own line with the following letter (a → b), so a bracketed
+  // letter inside the stem is never taken for a part.
+  const head = lines[0]!;
+  const firstPartLine = lines.findIndex((line, at) => at > 0 && subItemLetter(line) !== null);
+  const inline = INLINE_FIRST_PART.exec(head);
+  const inlineLetter =
+    inline &&
+    firstPartLine > 0 &&
+    String.fromCharCode(inline[1]!.toLowerCase().charCodeAt(0) + 1) ===
+      subItemLetter(lines[firstPartLine]!)
+      ? inline[1]!.toLowerCase()
+      : null;
+  const stem = inlineLetter !== null ? head.slice(0, inline!.index).trim() : head;
+  if (inlineLetter !== null && letter === inlineLetter) {
+    const ownPart = head.slice(inline!.index).trim();
+    return [stem, ownPart, ...lines.slice(1, firstPartLine)].join(' ');
+  }
+  const start = lines.findIndex((line, at) => at > 0 && subItemLetter(line) === letter);
+  if (start <= 0) return null;
+  const end = lines.findIndex((line, at) => at > start && subItemLetter(line) !== null);
+  return [stem, ...lines.slice(start, end < 0 ? lines.length : end)].join(' ');
 }
 
 /**
@@ -346,6 +421,27 @@ function exerciseStatementEntries(
     const present = new Set(groups.map((group) => group.number));
     groups.forEach((group, index) => {
       if (!group.hasText || (allowed && !allowed.includes(group.number))) return;
+      // Experiment (1 Dec 2026): each keyed lettered part is its own statement; an
+      // unkeyed part (a drawing such as Q12b) is not asked in the attempt.
+      // A single-question unit's parts are keyed under `null` (see KeyedExerciseParts).
+      const unitParts = context.keyedParts?.get(String(id));
+      const letters =
+        unitParts?.get(group.number) ?? (groups.length === 1 ? unitParts?.get(null) : undefined);
+      const parts = (letters ?? []).flatMap((letter) => {
+        const text = exercisePartText(group, groups[index + 1], present, letter);
+        return text === null ? [] : [{ letter, text }];
+      });
+      if (parts.length > 0) {
+        for (const part of parts) {
+          statements.push({
+            unitId: id,
+            number: group.number,
+            letter: part.letter,
+            statement: capStatement(group.task ? `${group.task} — ${part.text}` : part.text),
+          });
+        }
+        return;
+      }
       const statement = ownLines(group, groups[index + 1], present).join(' ');
       statements.push({
         unitId: id,
@@ -375,10 +471,14 @@ export function exerciseAttemptQuestions(
   cited: readonly string[],
   context: AttemptQuizContext,
   questions: Record<string, number[]> | undefined,
-): Array<{ unitId: string; number: number }> {
+): Array<{ unitId: string; number: number; letter?: string }> {
   return exerciseStatementEntries(cited, context, questions)
     .slice(0, ATTEMPT_MAX_QUESTIONS)
-    .map(({ unitId, number }) => ({ unitId, number }));
+    .map(({ unitId, number, letter }) => ({
+      unitId,
+      number,
+      ...(letter !== undefined ? { letter } : {}),
+    }));
 }
 
 /** A question line's own number (and «المثال N» margin header) removed. */

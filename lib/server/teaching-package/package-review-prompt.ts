@@ -58,6 +58,13 @@ export const LABEL_SCRIPT_CHECK = 'G2' as const;
  */
 export const BOOK_FACT_CHECK = 'S8' as const;
 /**
+ * Experiment (owner, 1 Dec 2026, conceptual-teaching audit RC7): a pedagogical weakness on
+ * scientifically correct content (a definition, symbol or formula never made meaningful,
+ * an essential connection left unsaid). Advisory: the teacher's note, never regenerated
+ * (no paid fix loop for teaching preferences). A WRONG explanation stays S1/S2.
+ */
+export const CONCEPT_TEACHING_CHECK = 'S9' as const;
+/**
  * g5.v12 (fact coverage F-W4): a check quiz tests no printed fact of one of its lesson
  * part's units. Stated by the server only (`quizFindingsOf`) -- it is in no reviewer's
  * checklist, so an answer that names it is refused -- and fixed by the fix loop, which
@@ -73,6 +80,7 @@ export type PackageReviewCheck =
   | typeof GENERATION_ISSUE_CHECK
   | typeof LABEL_SCRIPT_CHECK
   | typeof BOOK_FACT_CHECK
+  | typeof CONCEPT_TEACHING_CHECK
   | typeof QUIZ_UNIT_CHECK;
 /** The `package-review-v1` codes (every package but g5.v10). */
 export const PACKAGE_REVIEW_CHECKS: readonly PackageReviewCheck[] = [
@@ -89,6 +97,7 @@ export const PACKAGE_REVIEW_CHECKS_V2: readonly PackageReviewCheck[] = [
 export const PACKAGE_REVIEW_CHECKS_V12: readonly PackageReviewCheck[] = [
   ...PACKAGE_REVIEW_CHECKS_V2,
   BOOK_FACT_CHECK,
+  CONCEPT_TEACHING_CHECK,
 ];
 export type FindingSeverity = 'high' | 'medium' | 'low';
 
@@ -199,7 +208,7 @@ function learnerFirstInstructions(): string {
     [
       "- S5: Every lesson part of the book is present, in book order. Report a part that is missing or out of order. The lesson deliberately teaches only a selection of the book's exercises (about six, easiest first) and leaves out the opening boxes «فيما سبق», «والآن» and «المفردات»: never report those as missing.",
       '- S6: The narration agrees with what the slide shows and explains EVERY item the slide shows (أ، ب، ج …). Report a narration that skips an item, or that says something the screen contradicts (a different direction, name, shape or number).',
-      '- S7: The slide serves a weak student: a claim is stated before it is tested or a counterexample is given; Latin letters are read by their English names in Arabic script and the same symbol is read the same way; an image is explained as mathematics, never by its colours or position on the page; a check or exercise is attempted by the learner before its solution is shown; a drawing respects its givens (segments or angles given as equal are drawn equal).',
+      "- S7: The slide is clear and accessible without assuming the learner's ability level: a claim is stated before it is tested or a counterexample is given; each letter is read by the script written on screen (Latin letters by their English names in Arabic script, Arabic letters by their Arabic names) and the same symbol is read the same way; a visual is explained by its instructional meaning and meaningful visual properties (such as meaningful colours, arrows, directions, positions, line styles, labels or symbols), ignoring decoration and irrelevant page placement, with no invented visual details; a check or exercise is attempted by the learner before its solution is shown; a drawing respects its givens (segments or angles given as equal are drawn equal).",
       // g5.v10 quality plan W1 (15 Nov 2026): item 208's review called one checked case a proof.
       '- (S2 also covers a conjecture called true, «التخمين صحيح», because one example satisfies it: examples support a conjecture, they never prove it.)',
     ].join('\n'),
@@ -344,6 +353,17 @@ export const BOOK_FACT_RULE =
   '- S8: Every fact the cited units print is taught somewhere in the lesson: a number with its unit, a name, a method, a list, a definition, a key statement. Report a fact the book prints that no slide teaches; its severity is high when it could be examined, medium otherwise. For target_id name the slide that teaches the paragraph the book prints it in; when no slide teaches that paragraph, use "".';
 
 /**
+ * Experiment (owner, 1 Dec 2026, audit RC4/RC7): what S1 counts as an addition, and a wrong
+ * reason as an error (the existing blocking checks).
+ */
+export const SOURCE_FIDELITY_RULE =
+  "- (S1 and additions: an invented fact, value, cause, mechanism, definition or method is an addition, and so is a conjecture stated as fact; a correct explanation of what the book's own content means, or a consequence that validly follows from its definitions, formulas, givens or examples, is NOT an addition. A reason given for why a relationship holds that is mathematically or scientifically wrong is an error: S2 for a calculation or mathematical reasoning, S1 otherwise; severity high when a learner would learn something false.)";
+
+/** Experiment (owner, 1 Dec 2026, audit RC7): the advisory conceptual-teaching check. */
+export const CONCEPT_TEACHING_RULE =
+  "- S9 (a teacher's note on correct content; never for a valid way of teaching you would only do differently): on the slide that introduces it, a formal definition is stated with no explanation of what it means; an important symbol is only named, never explained; a formula is taught only as a substitution procedure; or an essential connection between two ideas the lesson teaches is never made. Severity low or medium only. A wrong explanation is never S9: it is S1 or S2.";
+
+/**
  * g5.v12: the figure rubric with S8, a printed fact taught nowhere. Two lines of the
  * earlier rubrics give way for S8 alone: S8 is judged over the whole lesson, and a
  * fix_note may ask to add ONE slide, where the book prints the fact, when no slide
@@ -362,6 +382,8 @@ function bookFactInstructions(): string {
         V11_Q5_LINE,
         '- (S8 is judged over the whole lesson: a fact taught in other words, or on another slide, is taught. Read every slide before you report it. Never report a fact the book does not print, and never ask to test or examine one.)',
         BOOK_FACT_RULE,
+        SOURCE_FIDELITY_RULE,
+        CONCEPT_TEACHING_RULE,
       ].join('\n'),
     )
     .replace(

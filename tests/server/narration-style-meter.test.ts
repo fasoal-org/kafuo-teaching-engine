@@ -220,14 +220,15 @@ describe('measureNarrationStyle', () => {
     expect(report.explanation.slideCount).toBe(2);
     expect(report.explanation.words).toBe(120);
     expect(report.explanation.duration.measuredMinutes).toBe(1);
-    expect(report.explanation.duration.estimatedMinutes).toBe(1);
+    // 120 words at 135 words a minute (owner, 2 Dec 2026).
+    expect(report.explanation.duration.estimatedMinutes).toBe(0.89);
     expect(report.explanation.duration.effectiveSource).toBe('measured');
 
     expect(report.solution.slideCount).toBe(1);
     expect(report.solution.slideOrders).toEqual([4]);
     expect(report.solution.words).toBe(120);
     expect(report.solution.duration.measuredMinutes).toBe(1);
-    expect(report.solution.duration.estimatedMinutes).toBe(1);
+    expect(report.solution.duration.estimatedMinutes).toBe(0.89);
     expect(report.budget.overBudget).toBe(false);
 
     const table = formatNarrationStyleTable(report);
@@ -240,7 +241,8 @@ describe('measureNarrationStyle', () => {
   });
 
   it('flags overBudget when scenes > 20 or explanation duration > 20 min (estimated fallback)', () => {
-    const longWords = Array.from({ length: 2520 }, (_, i) => `كلمة${i}`).join(' ');
+    // 2,835 words = 21 minutes at 135 words a minute (owner, 2 Dec 2026).
+    const longWords = Array.from({ length: 2835 }, (_, i) => `كلمة${i}`).join(' ');
     const report = measureNarrationStyle([
       {
         id: 's1',

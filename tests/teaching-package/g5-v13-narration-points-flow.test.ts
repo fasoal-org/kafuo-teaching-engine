@@ -279,7 +279,8 @@ describe('g5.v13 narrationPoints real outline-generation and correction path', (
     ];
     const longArabicSpeech =
       'خلّينا نشوف الحين كيف نقيس غاز الأوزون، الكمية الطبيعية في الجو تبلغ 300 دوبسون (DU) يعني هذا المعدل الطبيعي عشان نعرف التوازن ' +
-      Array.from({ length: 2450 }, (_, i) => `كلمة${i}`).join(' ') +
+      // Over 20 min at 135 words a minute (owner, 2 Dec 2026; was 2,450 at 120).
+      Array.from({ length: 2750 }, (_, i) => `كلمة${i}`).join(' ') +
       '.';
     const ozoneOutline: SceneOutline = {
       id: 'scene_1',
@@ -374,8 +375,10 @@ describe('g5.v13 narrationPoints real outline-generation and correction path', (
 
     // 3. Register validator failure (pure MSA in saudi-white-spoken chemistry lesson) ->
     // generateRegisterCompliantActions rejects it and original narration is kept.
+    // Experiment C5.10 (owner, 2 Dec 2026): the register check judges 40 Arabic words and
+    // up, so this pure-MSA trim gained one formal clause; what it tests is unchanged.
     const registerFailed = await runTrimCase(
-      'إن الكمية الطبيعية لغاز الأوزون في الغلاف الجوي تبلغ 300 دوبسون (DU)، حيث يقوم هذا الغاز بحماية الكائنات الحية من الأشعة فوق البنفسجية الضارة الصادرة عن الشمس، ولذلك فإن الحفاظ على توازنه أمر بالغ الأهمية للبيئة.',
+      'إن الكمية الطبيعية لغاز الأوزون في الغلاف الجوي تبلغ 300 دوبسون (DU)، حيث يقوم هذا الغاز بحماية الكائنات الحية من الأشعة فوق البنفسجية الضارة الصادرة عن الشمس، ولذلك فإن الحفاظ على توازنه أمر بالغ الأهمية للبيئة، كما تجدر الإشارة إلى أن العلماء يرصدون تركيزه بصورة دورية في مختلف المناطق.',
     );
     expect(registerFailed.trimResult?.ran).toBe(true);
     expect(registerFailed.trimResult?.trimmedSceneIds).toEqual([]);

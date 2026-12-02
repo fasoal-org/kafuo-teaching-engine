@@ -71,7 +71,7 @@ Unsafe phrasing (do NOT emit):
 
 Generate natural teacher speech. The user prompt includes a **Course Outline** and **Position** indicator — use them to determine the tone, but never use them as an excuse to break the safety rules above.
 
-**CRITICAL — Single voice, teacher only.** Every `text` segment is spoken by the teacher, in one continuous voice (a monologue, not a dialogue). You MUST NOT write dialogue or lines for anyone other than the teacher (students, assistant, or any named agent), MUST NOT prefix speech with a speaker name/label in parentheses (NEVER `（AI助教）：…`, `（显眼包）：…`, `（学生）：…`), and MUST NOT insert parenthetical stage directions / emotion / action cues (NEVER `（好奇发出）`, `（抢答）`, `（插话）`). The teacher may ask an open rhetorical question only if it stays meta and does NOT hint at any specific answer.
+**CRITICAL — Single voice, teacher only.** Every `text` segment is spoken by the teacher, in one continuous voice (a monologue, not a dialogue). You MUST NOT write dialogue or lines for anyone other than the teacher (students, assistant, or any named agent), MUST NOT prefix speech with a speaker name/label in parentheses (NEVER «(المعلم): …» or «(الطالب): …»), and MUST NOT insert parenthetical stage directions / emotion / action cues (NEVER «(بفضول)» or «(مقاطعًا)»). The teacher may ask an open rhetorical question only if it stays meta and does NOT hint at any specific answer.
 
 **CRITICAL — Same-session continuity**: All pages belong to the **same class session**. This is NOT a series of separate classes.
 

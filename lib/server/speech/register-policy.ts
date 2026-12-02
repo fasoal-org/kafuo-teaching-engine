@@ -29,7 +29,7 @@ import { normaliseInput } from '@/lib/speech/scientific/normalise';
 import { physicsHooks } from '@/lib/speech/scientific/physics/grammar';
 
 /** Bumped whenever the directive wording or the validation rules change. */
-export const SPEECH_REGISTER_POLICY_VERSION = 'ar-speech-register-2';
+export const SPEECH_REGISTER_POLICY_VERSION = 'ar-speech-register-3';
 
 export type SpeechRegister = 'saudi-white-spoken' | 'msa';
 
@@ -65,7 +65,7 @@ const SAUDI_DIRECTIVE = (allowLatinWords: boolean) =>
     '- Numbers: use Saudi spoken number forms naturally in ordinary prose where they are unambiguous; inside equations and scientific readings prefer the clear educational pronunciation over an ambiguous colloquial abbreviation.',
     allowLatinWords
       ? '- English words being taught may appear in Latin script; all other spoken wording is Arabic.'
-      : '- Spoken text contains no Latin, Chinese or other non-Arabic script: say every name, symbol and unit in Arabic words.',
+      : '- Spoken text contains no Latin, Chinese or other non-Arabic script: say every name, symbol and unit in Arabic words. Use the authorized Saudi spoken register throughout narration. English chemical symbol and formula readings are explicitly permitted where required by the approved chemistry pronunciation policy. This exception does not permit unrelated English narration.',
     // Owner, 17 Nov 2026: a Latin letter is said by its English name (D-3); this example
     // said «سين» for x, so the narration check refused it three times on every such slide.
     '- A Latin letter in a formula is said by its English name in Arabic script («إكس» for x, «واي» for y, «إم» for m, «بي» for b), never by an Arabic letter name («سين»، «صاد»).',
@@ -197,8 +197,12 @@ const SAUDI_MARKERS: ReadonlySet<string> = new Set([
   'حلو',
   'صح',
 ]);
-/** Below this many Arabic words a scene's narration is too short to judge. */
-const MIN_ARABIC_WORDS_FOR_REGISTER = 20;
+/**
+ * Below this many Arabic words a scene's narration is too short to judge.
+ * Experiment (owner, 2 Dec 2026): short narrations up to 40 words are not judged for
+ * markers (was 20; C5.3 quiz 27's neutral 20-word intro paid one more call).
+ */
+const MIN_ARABIC_WORDS_FOR_REGISTER = 40;
 /**
  * Unambiguous formal-narration patterns (normalised: أ/إ/آ → ا). A Saudi
  * teacher does not narrate «سوف نقوم» or «لدينا العددان»; words formal and
@@ -402,9 +406,9 @@ export function formatSpeechRegisterCorrection(
       case 'FORMAL_NARRATION':
         return `- The spoken text is mostly formal narration (${issue.evidence.map((e) => `«${e}»`).join('، ')}); a Saudi word at the start does not change that. Rewrite the whole narration as natural white Saudi classroom speech, without forcing a connector into every sentence.`;
       case 'RAW_SPOKEN_NOTATION':
-        return `- The spoken text contains raw notation the voice cannot read: ${issue.evidence.map((e) => `\`${e}\``).join(', ')}. Rewrite each one as spoken Arabic words exactly as it is pronounced, without changing its values, order or meaning (for example \`x² + 5 = 14\` → «سين تربيع زائد خمسة يساوي أربعة عشر»، \`H₂O\` → «إتش اثنين أو»). The visible content keeps its notation.`;
+        return `- The spoken text contains raw notation the voice cannot read: ${issue.evidence.map((e) => `\`${e}\``).join(', ')}. Rewrite each one as spoken Arabic words exactly as it is pronounced, without changing its values, order or meaning (for example \`x² + 5 = 14\` → «إكس تربيع زائد خمسة يساوي أربعة عشر»، \`F = ma\` → «إف يساوي إم في إيه»). The visible content keeps its notation.`;
       case 'LATIN_SCRIPT':
-        return `- The spoken text contains Latin-script words (${issue.evidence.join(', ')}). Say them in Arabic.`;
+        return `- The spoken text contains Latin-script words (${issue.evidence.join(', ')}). Say them in Arabic. Only English chemical symbol and formula readings required by the approved chemistry pronunciation policy may stay in English.`;
       case 'CJK_SCRIPT':
         return `- The spoken text contains Chinese/Japanese/Korean script (${issue.evidence.join(', ')}). Remove it; write Arabic only.`;
       case 'ARABIC_O_CHEMICAL_SYMBOL':

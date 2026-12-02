@@ -6,7 +6,10 @@
  */
 import { describe, expect, it } from 'vitest';
 
-import { insertAttemptQuizzes } from '@/lib/server/teaching-package/attempt-quizzes';
+import {
+  insertAttemptQuizzes,
+  keyedExercisePartsOf,
+} from '@/lib/server/teaching-package/attempt-quizzes';
 import { teacherParityBook } from '@/lib/server/teaching-package/book-coverage';
 import { selectExercises } from '@/lib/server/teaching-package/exercise-selection';
 import { createGuideAnswerGuard } from '@/lib/server/teaching-package/guide-answer-guard';
@@ -453,6 +456,159 @@ describe('attempt questions told apart (review finding 6)', () => {
 
   it('ties each check item to its label position', () => {
     expect(plans.get('try-1-attempt')!.questionOf).toEqual({ '6234|1B': 1 });
+  });
+});
+
+describe('experiment 1 Dec 2026: keyed lettered parts are their own attempt questions', () => {
+  // Item 214's shape: Q11 one item; Q12 has parts a) b) c), the guide keys 12a and 12c
+  // (12b is a drawing). Before, Q12 was ONE attempt question bound to two answers.
+  const unitTexts = new Map([
+    [
+      '6249',
+      [
+        '11) اكتب معادلة المستقيم الموازي.',
+        '12) عروض: يقارن سلمان بين عرضين.',
+        'a) اكتب معادلة تمثل التكلفة الشهرية لكلّ من العرضين.',
+        'b) مثّل كلتا المعادلتين بيانيًّا.',
+        'c) إذا كان سلمان يريد الذهاب 7 مرات، فأي العرضين يختار؟',
+        '13) ما الحد التالي في 5، 10، 15؟',
+      ].join('\n'),
+    ],
+  ]);
+  const resolved = resolveTeacherGuide(
+    guide([
+      approved('6249', '11', 9),
+      approved('6249', '12a', 150),
+      approved('6249', '12c', 170),
+    ]),
+    BOOK,
+    FACTS,
+  );
+  const slideQuestions = [{ '6249': [11, 12] }];
+  const keyedParts = keyedExercisePartsOf(resolved.keyed);
+  const withAttempts = insertAttemptQuizzes(outlines(), BOOK, {
+    facts: FACTS,
+    unitTexts,
+    exerciseSlideQuestions: slideQuestions,
+    keyedParts,
+  });
+  const plans = guideOutlinePlans(withAttempts, BOOK, resolved, {
+    slideQuestions,
+    facts: FACTS,
+    unitTexts,
+  });
+  const injected = injectGuideAnswers(withAttempts, plans);
+  const attemptOutline = injected.find((outline) => outline.id === 'ex-1-attempt')!;
+
+  it('asks 11, 12a and 12c as three questions; the unkeyed drawing part is not asked', () => {
+    expect(keyedParts.get('6249')?.get(12)).toEqual(['a', 'c']);
+    expect(attemptOutline.keyPoints).toHaveLength(3);
+    expect(attemptOutline.keyPoints[1]).toContain('اكتب معادلة تمثل التكلفة');
+    expect(attemptOutline.keyPoints[1]).not.toContain('مثّل كلتا');
+    expect(attemptOutline.keyPoints[2]).toContain('7 مرات');
+    expect(attemptOutline.keyPoints.join(' ')).not.toContain('مثّل كلتا');
+  });
+
+  it('binds each keyed item to its own question, one key per question', () => {
+    const attempt = plans.get('ex-1-attempt')!;
+    expect(attempt.questionCount).toBe(3);
+    const indexes = Object.values(attempt.questionOf ?? {});
+    expect(indexes).toEqual(expect.arrayContaining([0, 1, 2]));
+    expect(new Set(indexes).size).toBe(indexes.length);
+  });
+
+  it('splits a SINGLE-question unit too, whose resolved items carry no question number', () => {
+    // Item 214's real shape: unit 6852 prints only Q12, so the resolver stores number null.
+    const single = new Map([
+      [
+        '6250',
+        [
+          '12) عروض: يقارن سلمان بين عرضين.',
+          'a) اكتب معادلة تمثل التكلفة الشهرية لكلّ من العرضين.',
+          'b) مثّل كلتا المعادلتين بيانيًّا.',
+          'c) إذا كان سلمان يريد الذهاب 7 مرات، فأي العرضين يختار؟',
+        ].join('\n'),
+      ],
+    ]);
+    const guideSingle = resolveTeacherGuide(
+      guide([approved('6250', '12a', 150), approved('6250', '12c', 170)]),
+      BOOK,
+      FACTS,
+    );
+    expect(guideSingle.keyed.map((item) => [item.number, item.letter])).toEqual([
+      [null, 'A'],
+      [null, 'C'],
+    ]);
+    const slide = {
+      id: 'ex-s',
+      type: 'slide',
+      title: 'ex-s',
+      description: 'plan',
+      keyPoints: ['نحل السؤال 12'],
+      order: 1,
+      slideType: 'content',
+      contentRole: 'worked_example',
+      sourceContentUnitIds: ['6250'],
+    } as SceneOutline;
+    const withSingle = insertAttemptQuizzes([slide], BOOK, {
+      facts: FACTS,
+      unitTexts: single,
+      keyedParts: keyedExercisePartsOf(guideSingle.keyed),
+    });
+    const attempt = withSingle.find((outline) => outline.id === 'ex-s-attempt')!;
+    expect(attempt.keyPoints).toHaveLength(2);
+    expect(attempt.keyPoints[0]).toContain('اكتب معادلة تمثل التكلفة');
+    expect(attempt.keyPoints[1]).toContain('7 مرات');
+    const plansSingle = guideOutlinePlans(withSingle, BOOK, guideSingle, {
+      facts: FACTS,
+      unitTexts: single,
+    });
+    const indexes = Object.values(plansSingle.get('ex-s-attempt')?.questionOf ?? {});
+    expect(new Set(indexes)).toEqual(new Set([0, 1]));
+  });
+
+  it('owner, 2 Dec 2026 (lesson 350): two keyed parts on one unsplit question bind to no question', () => {
+    // The book prints no part lines the attempt can split, so 12a and 12c share Q12's one
+    // statement: neither item may be checked or re-keyed on it.
+    const whole = new Map([['6250', '12) عروض: يقارن سلمان بين عرضين، ويختار الأوفر.']]);
+    const guideWhole = resolveTeacherGuide(
+      guide([approved('6250', '12a', 150), approved('6250', '12c', 170)]),
+      BOOK,
+      FACTS,
+    );
+    const slide = {
+      id: 'ex-w',
+      type: 'slide',
+      title: 'ex-w',
+      description: 'plan',
+      keyPoints: ['نحل السؤال 12'],
+      order: 1,
+      slideType: 'content',
+      contentRole: 'worked_example',
+      sourceContentUnitIds: ['6250'],
+    } as SceneOutline;
+    const withWhole = insertAttemptQuizzes([slide], BOOK, {
+      facts: FACTS,
+      unitTexts: whole,
+      keyedParts: keyedExercisePartsOf(guideWhole.keyed),
+    });
+    const plansWhole = guideOutlinePlans(withWhole, BOOK, guideWhole, {
+      facts: FACTS,
+      unitTexts: whole,
+    });
+    const questionOf = plansWhole.get('ex-w-attempt')?.questionOf ?? {};
+    expect(Object.values(questionOf).every((index) => index === null)).toBe(true);
+  });
+
+  it('names the question of every answer in the hidden key, in question order', () => {
+    const description = attemptOutline.description;
+    const q1 = description.indexOf('- question 1 (book item');
+    const q2 = description.indexOf('- question 2 (book item');
+    const q3 = description.indexOf('- question 3 (book item');
+    expect(q1).toBeGreaterThan(-1);
+    expect(q2).toBeGreaterThan(q1);
+    expect(q3).toBeGreaterThan(q2);
+    expect(description).toContain("never with another item's");
   });
 });
 

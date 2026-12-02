@@ -36,6 +36,7 @@ import {
   isBookPartPlacementModel,
   isGuideAnswerModel,
   isLearnerFirstModel,
+  isLessonBudgetModel,
   isTeacherParityModel,
   resolveSacredExerciseUnitIds,
 } from '@/lib/server/teaching-package/book-coverage';
@@ -43,7 +44,10 @@ import {
   checkQuizReferences,
   isBankedCheckQuiz,
 } from '@/lib/server/teaching-package/check-quiz-keys';
-import { versionPartFactUnits } from '@/lib/server/teaching-package/book-fact-context';
+import {
+  versionCoverageBook,
+  versionPartFactUnits,
+} from '@/lib/server/teaching-package/book-fact-context';
 import {
   bookPartBlocksFor,
   type BookPartBlocks,
@@ -832,6 +836,25 @@ export async function regenerateSlideScene(
             };
           })
         : [];
+    // Experiment C5.11 (owner, 2 Dec 2026), g5.v13 only: the run's key-concept units, so a
+    // regenerated slide (single-slide regeneration and the reviewer's fixes alike) keeps
+    // its formal definitions word for word, checked by code as in the run.
+    const keyConceptIds =
+      retained && retainedUnits && isLessonBudgetModel(version.teachingModel)
+        ? new Set(
+            (retained.inputSnapshot.bookStructure?.units ?? [])
+              .filter((unit) => unit.element === 'key_concept')
+              .map((unit) => String(unit.contentUnitId)),
+          )
+        : null;
+    const definitionKeyConcepts =
+      keyConceptIds && keyConceptIds.size > 0 && row.previousScene.type === 'slide'
+        ? new Map(
+            retainedUnits!
+              .filter((unit) => keyConceptIds.has(String(unit.unitId)))
+              .map((unit) => [String(unit.unitId), unit.normalizedText] as const),
+          )
+        : null;
     const guideAnswers =
       retained && retainedUnits && isGuideAnswerModel(version.teachingModel)
         ? guideAnswerContextOf({
@@ -880,6 +903,15 @@ export async function regenerateSlideScene(
               | undefined
           )?.outlines?.find((entry) => entry.id === (previous.outlineId ?? previous.id))?.quizConfig
             ?.questionCount,
+          // Experiment (1 Dec 2026): the same part fallback as the run.
+          retained?.inputSnapshot
+            ? ((await versionCoverageBook(
+                pool,
+                version,
+                retained.inputSnapshot,
+                retainedUnits ?? [],
+              ).catch(() => undefined)) ?? undefined)
+            : undefined,
         )
       : null;
     const generated = await (deps.regenerate ?? regenerateOneScene)({
@@ -887,6 +919,7 @@ export async function regenerateSlideScene(
       ...(sacredExerciseUnitIds ? { sacredExerciseUnitIds } : {}),
       ...(guideAnswers ? { guideAnswers } : {}),
       ...(checkQuizKeyReferences ? { checkQuizReferences: checkQuizKeyReferences } : {}),
+      ...(definitionKeyConcepts && definitionKeyConcepts.size > 0 ? { definitionKeyConcepts } : {}),
       scenes,
       stage,
       ...(stageDocument.outline

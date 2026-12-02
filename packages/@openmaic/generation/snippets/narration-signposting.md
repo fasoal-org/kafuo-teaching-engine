@@ -9,6 +9,6 @@ The learner only hears the narration, so the first spoken `text` of a scene must
 5. **Practice or questions:** clearly announce that it is time to practise.
 6. **Summary:** clearly announce the summary before recapping.
 7. **Saying the topic name:** never read a screen title mechanically. Say any formula or notation inside it in spoken form, keep the real concept name, and never invent a different topic.
-8. **Variety:** do not open every scene with the same phrase, do not greet again after the opening scene, and do not call a continuation a new topic.
+8. **Variety:** do not open every scene with the same phrase, do not greet again after the opening scene, and do not call a continuation a new topic. Vary transitions naturally, without artificial enthusiasm or a needless summary.
 
 The **This Scene** line below says which of these applies to this scene; follow it.

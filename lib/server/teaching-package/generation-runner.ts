@@ -22,6 +22,7 @@ import { createLogger } from '@/lib/logger';
 import { describeErrorSafely } from '@/lib/server/teaching-package/safe-error';
 import {
   generateClassroom,
+  sceneContentConcurrency,
   type ClassroomGenerationProgress,
 } from '@/lib/server/classroom-generation';
 import {
@@ -62,6 +63,11 @@ import { sceneEditDigest } from '@/lib/server/teaching-package/package-review-in
 import { persistScientificIssueReports } from '@/lib/server/teaching-package/scientific-issue-reports';
 import type { AppScene } from '@/lib/types/stage';
 import { retainableContentUnits } from '@/lib/server/teaching-package/content-units';
+import {
+  keyConceptTitles,
+  withKeyConceptTitles,
+  type KeyConceptTitle,
+} from '@/lib/server/teaching-package/key-concept-titles';
 import { TeachingPackageError } from '@/lib/server/teaching-package/errors';
 import {
   teacherGuideSnapshotFacts,
@@ -101,6 +107,8 @@ import {
 import {
   annotateBookMarkers,
   bookPartPlacementWarnings,
+  DEFINITION_NOT_FIRST,
+  withDefinitionFirstNotes,
   bookUnitFactsOf,
   exerciseBlockRequirement,
   isBookPartPlacementModel,
@@ -129,10 +137,13 @@ import {
   placeWithGuard,
   bookPartMapRefusal,
   SLIDE_OUT_OF_BOOK_ORDER,
+  taughtAloneUnits,
   type BookPartPlacementResult,
   type PlacedCandidate,
   untaughtListedPartUnits,
 } from '@/lib/server/teaching-package/book-part-placement';
+import { assignTeachingStages } from '@/lib/server/teaching-package/plan-stage-assignment';
+import { withServerAssignedTeachingStage } from '@/lib/server/teaching-package/kafuo-requirement';
 import { paragraphCountOf } from '@/lib/server/teaching-package/book-paragraphs';
 import {
   factGapsInPlan,
@@ -174,10 +185,14 @@ import {
   evaluateLessonNarrationBudget,
   evaluatePlanBudget,
   LESSON_OVER_BUDGET,
+  lessonBudgetLimitsForBook,
   reservedAttemptQuizCount,
   runLessonBudgetNarrationTrimPass,
 } from '@/lib/server/teaching-package/lesson-budget';
-import { insertAttemptQuizzes } from '@/lib/server/teaching-package/attempt-quizzes';
+import {
+  insertAttemptQuizzes,
+  keyedExercisePartsOf,
+} from '@/lib/server/teaching-package/attempt-quizzes';
 import {
   checkQuizReferences,
   isBankedCheckQuiz,
@@ -817,6 +832,22 @@ async function runKafuoAttempt(
     for (const id of findUncoveredContentUnits(outlines, essentialUnitIds)) coverageGaps.add(id);
   };
   const isLessonBudget = isLessonBudgetModel(kafuo.teachingModel);
+  // Experiment C5.17 (owner, 2 Dec 2026), g5.v13 only: each textbook key concept's official
+  // title, read from the book text (`key-concept-titles.ts`), so its first slide carries it.
+  const keyConceptTitleMap =
+    isLessonBudget && coverageBook && normalizedSource
+      ? keyConceptTitles(
+          coverageBook.units.map((unit) => ({
+            contentUnitId: String(unit.contentUnitId),
+            element: unit.element,
+          })),
+          new Map(
+            retainableContentUnits({ contentUnits: normalizedSource.manifest.contentUnits }).map(
+              (unit) => [String(unit.unitId), unit.normalizedText] as const,
+            ),
+          ),
+        )
+      : new Map<string, KeyConceptTitle>();
   const diagnosisContext: OutlineDiagnosisContext = {
     flow: kafuo.teachingFlow,
     contentUnitIds,
@@ -1046,6 +1077,8 @@ async function runKafuoAttempt(
   // g5.v12 / g5.v13: the parts in book order, from the typed book — the same map the gates and
   // the placement read — right after the book rules and before the exercises block.
   const isMathLessonBudget = coverageBook?.oneSlideChecks === true;
+  // Experiment (owner, 1 Dec 2026): MATH maximum 30 scenes / 30 min; others 20 / 20.
+  const lessonBudgetCaps = lessonBudgetLimitsForBook(coverageBook);
   const reservedAttemptQuizzes =
     isLessonBudget && coverageBook
       ? reservedAttemptQuizCount(coverageBook, bookFacts ?? undefined, guideUnitTexts ?? undefined, {
@@ -1063,7 +1096,7 @@ async function runKafuoAttempt(
               lessonBudget: true,
               ...(isMathLessonBudget ? { oneSlideChecks: true } : {}),
               reservedAttemptQuizzes,
-              maxScenes: 20,
+              maxScenes: lessonBudgetCaps.maxScenes,
             }
           : {},
       )
@@ -1111,10 +1144,22 @@ async function runKafuoAttempt(
     );
     return checkQuizTexts;
   };
+  // Experiment C5.9 (owner, 2 Dec 2026): where the server assigns `teachingStage` (the
+  // same condition that passes `assignPlanFields` below, C5.5), the requirement no longer
+  // demands it. Every other run keeps the requirement exactly as built.
+  const serverAssignsTeachingStage = isLessonBudget && Boolean(bookPartMap);
+  const requirement = serverAssignsTeachingStage
+    ? withServerAssignedTeachingStage(kafuo.requirement)
+    : kafuo.requirement;
+  if (serverAssignsTeachingStage && requirement === kafuo.requirement) {
+    log.warn(
+      `Teaching package attempt ${attemptId}: the requirement's teachingStage rule was not found once; it is sent unchanged`,
+    );
+  }
   const execution: GenerationExecutionInput = {
     requirement: kafuo.normalizedContentResource
-      ? `${kafuo.requirement}${lessonParts}${exerciseBlock}\n\nFor every outline, return a non-empty machine-readable sourceContentUnitIds array copied exactly from the [[CONTENT_UNIT]] identifiers in the authoritative normalized source.${withheldVisualsNote}`
-      : `${kafuo.requirement}${lessonParts}${exerciseBlock}${withheldVisualsNote}`,
+      ? `${requirement}${lessonParts}${exerciseBlock}\n\nFor every outline, return a non-empty machine-readable sourceContentUnitIds array copied exactly from the [[CONTENT_UNIT]] identifiers in the authoritative normalized source.${withheldVisualsNote}`
+      : `${requirement}${lessonParts}${exerciseBlock}${withheldVisualsNote}`,
     pdfContent: {
       // g5.v7: markers carry each unit's book kind and part; unchanged otherwise.
       // g5.v10 (D-6 A): the parser's figure descriptions are left out first.
@@ -1209,6 +1254,9 @@ async function runKafuoAttempt(
                     // within the room its planned question count has.
                     checkQuizFactUnitsOf(outline),
                     outline.quizConfig?.questionCount,
+                    // Experiment (1 Dec 2026): the part's keyed checks and exercises
+                    // when the cited units carry no keyed item.
+                    coverageBook ?? kafuo.bookStructure ?? undefined,
                   )
                 : null,
           },
@@ -1233,6 +1281,39 @@ async function runKafuoAttempt(
     ...(learnerFirst ? { learnerFirstVisuals: learnerFirstVisualsOf(kafuo.bookStructure) } : {}),
     // g5.v13 only (W3, decision D-4): slide outlines may carry narrationPoints.
     ...(isLessonBudget ? { allowNarrationPoints: true } : {}),
+    // g5.v13 book-part runs (experiment C5.5, owner 1 Dec 2026): the planner no longer writes
+    // `teachingStage`; the server assigns it before the one outline check, from the citations
+    // and this map. The placement after the plan stays as the safety net.
+    ...(isLessonBudget && bookPartMap
+      ? {
+          assignPlanFields: (outlines: readonly SceneOutline[]) => {
+            const assigned = assignTeachingStages(outlines, bookPartMap, kafuo.teachingFlow);
+            if (assigned.followedPrevious > 0) {
+              log.warn(
+                `Teaching package attempt ${attemptId}: ${assigned.followedPrevious} of ${outlines.length} planned outline(s) took the stage of the outline before them (no unit of a lesson part, no check, no block tail)`,
+              );
+            }
+            return assigned.outlines;
+          },
+        }
+      : {}),
+    // Experiment C5.11 (owner, 2 Dec 2026), g5.v13 only: the book's key-concept units, so a
+    // slide's formal definitions stand word for word on its canvas, checked by code.
+    ...(isLessonBudget && coverageBook && normalizedSource
+      ? (() => {
+          const keyConceptIds = new Set(
+            coverageBook.units
+              .filter((unit) => unit.element === 'key_concept')
+              .map((unit) => String(unit.contentUnitId)),
+          );
+          const definitionKeyConcepts = new Map(
+            retainableContentUnits({ contentUnits: normalizedSource.manifest.contentUnits })
+              .filter((unit) => keyConceptIds.has(String(unit.unitId)))
+              .map((unit) => [String(unit.unitId), unit.normalizedText] as const),
+          );
+          return definitionKeyConcepts.size > 0 ? { definitionKeyConcepts } : {};
+        })()
+      : {}),
     // g5.v11 only: the approved answers' code check is added per run (`runExecution`).
     // Module 3/4 W1: the governed authority travels as ONE value built here,
     // from the marker alone — `input.governed !== undefined` is the pipeline's
@@ -1425,7 +1506,15 @@ async function runKafuoAttempt(
       // order gate is then left open for the next step (fail closed).
       let placed: PlacedCandidate;
       try {
-        placed = placeCandidate(candidate, placing, kafuo.teachingFlow, diagnoseOpen);
+        // Experiment C5.4: a back-reference to a unit taught alone in its own block does
+        // not place the slide that cites it again.
+        placed = placeCandidate(
+          candidate,
+          placing,
+          kafuo.teachingFlow,
+          diagnoseOpen,
+          taughtAloneUnits(candidate, placing),
+        );
       } catch (error) {
         log.warn(
           `Teaching package attempt ${attemptId} run ${run}: book-part placement in repair failed; the plan stays as it is`,
@@ -1472,7 +1561,13 @@ async function runKafuoAttempt(
           coverageBook && normalizedSource
             ? restructuredByBookParts(ruled.outlines, coverageRepairContext())
             : ruled.outlines;
-        const placed = placeCandidate(restructured, placing, kafuo.teachingFlow, diagnoseOpen);
+        const placed = placeCandidate(
+          restructured,
+          placing,
+          kafuo.teachingFlow,
+          diagnoseOpen,
+          taughtAloneUnits(restructured, placing),
+        );
         candidateOutlines = placed.outlines;
         const left = placed.placement
           ? placed.blocking
@@ -1495,13 +1590,18 @@ async function runKafuoAttempt(
           ),
         );
       }
-      // C3 (g5.v13 hard 20-scene plan cap, all subjects): a plan whose scenes plus
-      // reserved attempt quizzes exceed 20 re-plans through the same bounded re-roll.
+      // C3 (g5.v13 scene cap): owner, 2 Dec 2026, an over-budget plan is a warning only. It
+      // is logged and never re-plans; the budget warning stays on Submit and Approve.
       if (isLessonBudget) {
         const hardCap = evaluateHardPlanCap(candidateOutlines, reservedAttemptQuizzes, {
+          maxScenes: lessonBudgetCaps.maxScenes,
           oneSlideChecks: isMathLessonBudget,
         });
-        if (hardCap) violations.push(hardCap);
+        if (hardCap) {
+          log.warn(
+            `Teaching package attempt ${attemptId} run ${run}: ${hardCap.code} warning only (${hardCap.message})`,
+          );
+        }
       }
       if (violations.length === 0) return null;
       reaskUsed = true;
@@ -1528,8 +1628,12 @@ async function runKafuoAttempt(
         await recordPlacement(personPlaced ? 'person_placed' : 'no_map');
         return null;
       }
-      const guarded = placeWithGuard(planned, placing, kafuo.teachingFlow, (candidate) =>
-        diagnoseOpen(candidate).blocking.map((issue) => issue.code),
+      const guarded = placeWithGuard(
+        planned,
+        placing,
+        kafuo.teachingFlow,
+        (candidate) => diagnoseOpen(candidate).blocking.map((issue) => issue.code),
+        taughtAloneUnits(planned, placing),
       );
       notePlacement(guarded.placement, guarded.rolledBackFor);
       if (guarded.rolledBackFor.length > 0) {
@@ -1740,6 +1844,11 @@ async function runKafuoAttempt(
                     ...(droppedGuideIds.size > 0 ? { skipAttemptIds: droppedGuideIds } : {}),
                     // Lesson 2-5 (g5.v11 only): ex 14 on the line of ex 13 gets its own try.
                     ...(isGuideAnswerModel(kafuo.teachingModel) ? { inlineQuestions: true } : {}),
+                    // Experiment (owner, 1 Dec 2026): each keyed lettered part (Q12a, Q12c)
+                    // is its own attempt question, as `guideOutlinePlans` binds it.
+                    ...(guideAnswers && guideGuard
+                      ? { keyedParts: keyedExercisePartsOf(guideAnswers.keyed) }
+                      : {}),
                     // g5.v12 (owner, 26 Nov 2026): an attempt asks only from the book's own
                     // question text; with none, no attempt (never an invented question).
                     ...(isBookPartPlacementModel(kafuo.teachingModel)
@@ -2006,7 +2115,24 @@ async function runKafuoAttempt(
                   if (coverageBook?.bookPartPlacement === true) {
                     planWarnings = bookPartPlacementWarnings(settled, coverageBook);
                   }
-                  return afterFacts ?? placed ?? examples;
+                  // Experiment (owner, 1 Dec 2026, audit RC5), g5.v13 only: the first slide
+                  // of a key concept that is not classified `definition` gets a writer note
+                  // to present and explain the unit's formal definition there, if it states
+                  // one. Its own role and kind stay (a slide may also teach a rule).
+                  const finalPlan = afterFacts ?? placed ?? examples;
+                  const noted =
+                    coverageBook?.lessonBudget === true &&
+                    planWarnings.some((warning) => warning.code === DEFINITION_NOT_FIRST)
+                      ? withDefinitionFirstNotes(finalPlan ?? settled, planWarnings)
+                      : finalPlan;
+                  // Experiment C5.17 (owner, 2 Dec 2026), g5.v13 only: each textbook key
+                  // concept's first teaching slide carries its official heading
+                  // («مفهوم أساسي: <title>») and a writer/narration note; later slides of
+                  // the same key concept a continuation note. No title, no change.
+                  if (coverageBook?.lessonBudget === true && keyConceptTitleMap.size > 0) {
+                    return withKeyConceptTitles(noted ?? settled, keyConceptTitleMap);
+                  }
+                  return noted;
                 },
               }
             : {}),
@@ -2105,6 +2231,9 @@ async function runKafuoAttempt(
                   outlines,
                   factUnits: lessonFactUnits(),
                   unitRolesByUnitId,
+                  maxExplanationMinutes: lessonBudgetCaps.maxExplanationMinutes,
+                  // C5.6 (owner, 1 Dec 2026): the trim narrations run in the slide-content pool.
+                  concurrency: sceneContentConcurrency(),
                   regenerateNarration,
                 });
                 if (trimResult.ran) {
@@ -2563,20 +2692,21 @@ async function runKafuoAttempt(
             })),
           };
         });
-        const measuredEval = evaluateLessonNarrationBudget(meterInput);
+        const { measuredMetrics, budgetDiagnostic } = evaluateRunnerLessonBudget(
+          meterInput,
+          result.outlines,
+          lessonBudgetCaps,
+        );
         try {
           await patchSnapshot(pool, attemptId, (snapshot) => ({
             ...snapshot,
-            lessonBudgetMeasured: measuredEval.metrics,
+            lessonBudgetMeasured: measuredMetrics,
           }));
         } catch (snapshotErr) {
           log.warn(
             `Teaching package attempt ${attemptId} run ${run}: failed to persist lessonBudgetMeasured: ${snapshotErr instanceof Error ? snapshotErr.message : String(snapshotErr)}`,
           );
         }
-
-        const planBudget = evaluatePlanBudget(result.outlines);
-        const budgetDiagnostic = planBudget.diagnostic ?? measuredEval.diagnostic;
         if (budgetDiagnostic) {
           log.warn(
             `Teaching package attempt ${attemptId} run ${run}: ${LESSON_OVER_BUDGET} (${budgetDiagnostic.message})`,
@@ -2591,37 +2721,11 @@ async function runKafuoAttempt(
               `Teaching package attempt ${attemptId} run ${run}: failed to persist ${LESSON_OVER_BUDGET} on snapshot: ${snapshotErr instanceof Error ? snapshotErr.message : String(snapshotErr)}`,
             );
           }
-          const budgetAccepted =
-            resume !== null &&
-            ignoredIssueKeys(resume.editLog).has(diagnosticKey(budgetDiagnostic));
-          if (budgetAccepted) {
-            log.info(
-              `Teaching package attempt ${attemptId} run ${run}: ${LESSON_OVER_BUDGET} was accepted by admin on resume; completing Stage`,
-            );
-          } else {
-            const { paused } = await pauseAttemptForCorrection(
-              pool,
-              attemptId,
-              {
-                phase: 'scenes',
-                outlines: result.outlines,
-                courseTitle: result.stage.name ?? null,
-                languageDirective: result.stage.languageDirective ?? '',
-                diagnostics: [budgetDiagnostic],
-                repairs: outlineRepairs,
-                reservedStageId: result.id,
-                pendingOutlineIds: [],
-              },
-              sourceRefsFor(run),
-              planFixes.slice(-MAX_PLAN_FIXES),
-            );
-            if (paused) {
-              log.warn(
-                `Teaching package attempt ${attemptId} run ${run} paused in awaiting_admin_correction (${LESSON_OVER_BUDGET})`,
-              );
-              return;
-            }
-          }
+          // Owner, 2 Dec 2026: over budget is a warning only. The diagnostic is stored on the
+          // snapshot (above) and shown on Submit and Approve; the run never pauses for it.
+          log.info(
+            `Teaching package attempt ${attemptId} run ${run}: ${LESSON_OVER_BUDGET} is a warning only; completing Stage`,
+          );
         }
       }
 
@@ -2857,4 +2961,36 @@ export function runGenerationAttempt(
 
   runningAttempts.set(attemptId, attemptPromise);
   return attemptPromise;
+}
+
+/**
+ * Evaluate the g5.v13 post-TTS lesson budget for the generation runner.
+ *
+ * Experiment (owner, 2 Dec 2026): the budget ignores audio length for now; the estimate decides.
+ * Real audio metrics are still computed and returned for informational storage on the snapshot
+ * (`lessonBudgetMeasured`), while the pause / `LESSON_OVER_BUDGET` diagnostic is computed from
+ * an input stripped of `audioDurationSeconds` and per-action `durationSeconds`.
+ */
+export function evaluateRunnerLessonBudget(
+  meterInput: Parameters<typeof evaluateLessonNarrationBudget>[0],
+  outlines: Parameters<typeof evaluatePlanBudget>[0],
+  caps: Parameters<typeof evaluateLessonNarrationBudget>[1],
+) {
+  const measuredEval = evaluateLessonNarrationBudget(meterInput, caps);
+  // Experiment (owner, 2 Dec 2026): the budget ignores audio length for now; the estimate decides.
+  const estimatedOnlyInput = meterInput.map(({ audioDurationSeconds: _ignored, actions, ...rest }) => ({
+    ...rest,
+    actions: actions?.map((action) => {
+      const { durationSeconds: _ignoredActionDur, ...actionRest } = action as typeof action & {
+        durationSeconds?: number | null;
+      };
+      return actionRest;
+    }),
+  }));
+  const estimatedEval = evaluateLessonNarrationBudget(estimatedOnlyInput, caps);
+  const planBudget = evaluatePlanBudget(outlines, caps?.maxScenes);
+  return {
+    measuredMetrics: measuredEval.metrics,
+    budgetDiagnostic: planBudget.diagnostic ?? estimatedEval.diagnostic,
+  };
 }

@@ -4,6 +4,15 @@
   "versions": {
     "v1": {
       "digest": "6deb5692d2c9025b"
+    },
+    "v2": {
+      "digest": "a2c70d84349e4d11"
+    },
+    "v3": {
+      "digest": "91fc00099d781e4e"
+    },
+    "v4": {
+      "digest": "04da50b6e7c29467"
     }
   }
 }

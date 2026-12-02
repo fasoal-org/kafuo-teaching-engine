@@ -4,6 +4,9 @@
   "versions": {
     "v1": {
       "digest": "af7d9eaca12896a4"
+    },
+    "v2": {
+      "digest": "adae596a65d5c962"
     }
   }
 }

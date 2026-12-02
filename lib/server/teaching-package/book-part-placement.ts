@@ -38,6 +38,20 @@
  *    `admin_correctable`; a check asked before the units the book prints before it in its
  *    own part is reported as such. It runs in the one outline diagnosis, so the placement
  *    runs first and what it cannot fix fails closed.
+ *
+ * Back-references (experiment C5.4, owner 1 Dec 2026; evaluation §6 "Root cause of the
+ * re-ask"). The run, the correction page and Submit all pass the same set, and without it
+ * every piece below behaves exactly as before:
+ *
+ * 7. {@link taughtAloneUnits}: the units a plan teaches alone in their own block — cited by
+ *    a teaching slide whose placed units all sit in one block — read from the citations and
+ *    the map only, never from the planner's `teachingStage`.
+ * 8. A cited unit of a teaching slide is a back-reference when it is no check and no
+ *    exercise, the slide also cites a unit of a later objective block, and it is taught
+ *    alone in its own block ({@link isBackReference}): the lesson's hook, answered on the
+ *    slide that teaches the idea. It counts for nothing in the slide's placement (`mixed`,
+ *    `anchor`, `checks`); `cited` keeps it. A forward reference, a unit taught only on the
+ *    mixed slide, a check and an exercise are none, so each keeps its finding.
  */
 import type { OutlineDiagnostic } from '@openmaic/generation';
 import {
@@ -87,7 +101,7 @@ const STRUCTURAL_SLIDE_TYPES: ReadonlySet<string> = new Set(['cover', 'contents'
 /** How many key points a re-grounded check quiz keeps (one or more from each slide). */
 const MAX_QUIZ_KEY_POINTS = 8;
 
-interface PlacedUnit {
+export interface PlacedUnit {
   id: string;
   /** Book order: the unit's index in `bookStructure.units`. */
   position: number;
@@ -298,6 +312,17 @@ const BOOK_PART_RULES: readonly string[] = [
   '  The first teaching slide of each part names the part in its title.',
 ];
 
+/**
+ * Experiment (owner, 1 Dec 2026, conceptual-teaching audit RC1): a plan channel for meaning.
+ * narrationPoints already reach the narration writer and the trim pass already protects them.
+ */
+const MEANING_IN_NARRATION_POINTS: readonly string[] = [
+  "- MEANING ON A CONCEPT'S FIRST SLIDE: its narrationPoints also carry one or two statements",
+  "  of what the concept means that follow directly from the book's own wording or example",
+  '  (which points or values satisfy an equation, what a symbol measures, how two forms of one',
+  '  formula relate). Never a new fact, cause or definition.',
+];
+
 const BOOK_PART_RULES_V13: readonly string[] = [
   'g5.v13 RULES (the engine checks each one before any slide is generated):',
   '- EVERY LISTED UNIT IS TAUGHT: teach every unit listed above inside its part and in book',
@@ -309,6 +334,7 @@ const BOOK_PART_RULES_V13: readonly string[] = [
   '- VISIBLE VS SPOKEN: put definitions, equations, numbers with units, names and dates a',
   '  quiz asks about, and solution steps in keyPoints; supporting printed facts may go in',
   '  narrationPoints. Never put a quiz-cited fact in narrationPoints only.',
+  ...MEANING_IN_NARRATION_POINTS,
   '- CHECKS WITH ATTEMPT QUIZZES: where an attempt quiz asks a check, do NOT plan a',
   '  separate check_understanding slide; plan the solution slide (contentRole worked_example)',
   '  which states the question and then solves it. Keep a separate check_understanding slide',
@@ -332,6 +358,7 @@ const BOOK_PART_RULES_V13_MATH: readonly string[] = [
   '- VISIBLE VS SPOKEN: put definitions, equations, numbers with units, names and dates a',
   '  quiz asks about, and solution steps in keyPoints; supporting printed facts may go in',
   '  narrationPoints. Never put a quiz-cited fact in narrationPoints only.',
+  ...MEANING_IN_NARRATION_POINTS,
   '- ONE-SLIDE CHECKS (g5.v13 MATH): each check («تحقق من فهمك») gets ONE slide',
   '  (contentRole worked_example) that states every item verbatim, invites the learner to',
   '  pause and try it in narration, and then solves every item step by step. Do NOT plan a',
@@ -433,10 +460,50 @@ export interface SlidePlacement {
   anchor: PlacedUnit;
   /** The checks it cites, in book order. */
   checks: PlacedUnit[];
-  /** Every cited unit the map places. */
+  /** Every cited unit the map places, back-references included (information only). */
   cited: PlacedUnit[];
+  /** The cited units that place the slide: `cited` without its back-references. */
+  own: PlacedUnit[];
   /** Its units belong to two objective blocks. */
   mixed: boolean;
+}
+
+/**
+ * Experiment C5.4 (owner, 1 Dec 2026): whether a cited unit of a teaching slide is a
+ * back-reference — a unit of an earlier block, already taught alone in its own block, that
+ * the slide cites again (the lesson's hook, answered on the slide that teaches the idea).
+ * All three, from the citations and the map only: no check and no exercise; the slide also
+ * cites a unit of a later block; another teaching slide of the plan teaches it alone in its
+ * own block (`taughtAlone`, {@link taughtAloneUnits}).
+ */
+function isBackReference(
+  unit: PlacedUnit,
+  cited: readonly PlacedUnit[],
+  taughtAlone: ReadonlySet<string>,
+): boolean {
+  if (unit.element === 'try_it' || unit.element === 'exercise') return false;
+  if (!taughtAlone.has(unit.id)) return false;
+  return cited.some((other) => other.flowIndex > unit.flowIndex);
+}
+
+/**
+ * Experiment C5.4: the units a plan teaches alone in their own block — every placed unit a
+ * teaching slide cites, when they all sit in one objective block. Read from
+ * `sourceContentUnitIds` and the map only, never from the planner's `teachingStage`. The
+ * closing slide and the exercises block are placed by rule and teach no unit of its own.
+ */
+export function taughtAloneUnits(
+  outlines: readonly SceneOutline[],
+  map: BookPartMap,
+): ReadonlySet<string> {
+  const alone = new Set<string>();
+  outlines.forEach((outline, index) => {
+    if (isBlockTail(outline, outlines[index + 1], map)) return;
+    const place = placementOf(outline, map);
+    if (!place || place.mixed) return;
+    for (const unit of place.cited) alone.add(unit.id);
+  });
+  return alone;
 }
 
 /**
@@ -445,8 +512,17 @@ export interface SlidePlacement {
  * first, so a try-it merged from two parts was asked before the second part was
  * taught). So no slide that cites a check ever comes before the try-it of that check,
  * even when it also cites the example before it.
+ *
+ * With `taughtAlone` (experiment C5.4) the slide's back-references count for nothing:
+ * they are taken out of the units that make it `mixed` and place it (`anchor`, `checks`),
+ * so it is judged on its own units and stays in its own (later) block. Without the set,
+ * everything is exactly as before.
  */
-function placementOf(outline: SceneOutline, map: BookPartMap): SlidePlacement | null {
+export function placementOf(
+  outline: SceneOutline,
+  map: BookPartMap,
+  taughtAlone?: ReadonlySet<string>,
+): SlidePlacement | null {
   if (outline.type !== 'slide' || STRUCTURAL_SLIDE_TYPES.has(String(outline.slideType ?? ''))) {
     return null;
   }
@@ -454,8 +530,12 @@ function placementOf(outline: SceneOutline, map: BookPartMap): SlidePlacement | 
     .map((id) => map.units.get(String(id)))
     .filter((unit): unit is PlacedUnit => unit !== undefined);
   if (cited.length === 0) return null;
-  const checks = cited.filter((unit) => unit.element === 'try_it');
-  const pool = checks.length > 0 ? checks : cited;
+  // At least one unit always remains: each back-reference needs a cited unit of a later block.
+  const own = taughtAlone
+    ? cited.filter((unit) => !isBackReference(unit, cited, taughtAlone))
+    : cited;
+  const checks = own.filter((unit) => unit.element === 'try_it');
+  const pool = checks.length > 0 ? checks : own;
   const last = checks.length > 0;
   const anchor = pool.reduce((chosen, unit) =>
     (last ? unit.position > chosen.position : unit.position < chosen.position) ? unit : chosen,
@@ -464,15 +544,17 @@ function placementOf(outline: SceneOutline, map: BookPartMap): SlidePlacement | 
     anchor,
     checks,
     cited,
-    mixed: new Set(cited.map((unit) => unit.flowIndex)).size > 1,
+    own,
+    mixed: new Set(own.map((unit) => unit.flowIndex)).size > 1,
   };
 }
 
 function teachingPlacement(
   outline: SceneOutline,
   map: BookPartMap,
+  taughtAlone?: ReadonlySet<string>,
 ): { flowIndex: number; key: number; mixed: boolean } | null {
-  const place = placementOf(outline, map);
+  const place = placementOf(outline, map, taughtAlone);
   return place
     ? { flowIndex: place.anchor.flowIndex, key: place.anchor.position, mixed: place.mixed }
     : null;
@@ -501,7 +583,7 @@ function isExercisesTransition(
 }
 
 /** The exercises block and the closing slide: kept at the end of their own block. */
-function isBlockTail(
+export function isBlockTail(
   outline: SceneOutline,
   next: SceneOutline | undefined,
   map: BookPartMap,
@@ -586,11 +668,15 @@ const unitLabel = (unit: PlacedUnit) => `unit ${unit.id} (part ${unit.partIndex}
  * slide teaching an earlier unit of its own part as {@link CHECK_BEFORE_ITS_PART} (the
  * check is what came too early), any other late slide as {@link SLIDE_OUT_OF_BOOK_ORDER},
  * with the block it belongs to. A slide cannot be in two findings.
+ *
+ * `taughtAlone` (experiment C5.4, {@link taughtAloneUnits}) lets a slide's back-references
+ * count for nothing; without it every finding is exactly as before.
  */
 export function findBookOrderDiagnostics(
   outlines: readonly SceneOutline[],
   map: BookPartMap,
   flow: readonly TeachingFlowEntry[],
+  taughtAlone?: ReadonlySet<string>,
 ): OutlineDiagnostic[] {
   const diagnostics: OutlineDiagnostic[] = [];
   const reported = new Set<number>();
@@ -621,12 +707,12 @@ export function findBookOrderDiagnostics(
     outlines.forEach((outline, index) => {
       const stage = outline.teachingStage;
       if (!stage || stage.flowIndex !== block || flow[block]?.stage !== stage.key) return;
-      const place = placementOf(outline, map);
+      const place = placementOf(outline, map, taughtAlone);
       // The closing slide and the exercises block keep their own places.
       if (!place || isBlockTail(outline, outlines[index + 1], map)) return;
       const { anchor } = place;
       if (place.mixed) {
-        const parts = [...new Set(place.cited.map((unit) => unit.partIndex))].sort((a, b) => a - b);
+        const parts = [...new Set(place.own.map((unit) => unit.partIndex))].sort((a, b) => a - b);
         report(
           index,
           SLIDE_OUT_OF_BOOK_ORDER,
@@ -702,11 +788,16 @@ export interface BookPartPlacementResult {
  * Every teaching slide in book order, inside the objective block that owns its part.
  * Returns `null` when nothing changes, or when the placement would leave an objective
  * block that had slides without any (that plan stays as it is). Never mutates its input.
+ *
+ * `taughtAlone` (experiment C5.4, {@link taughtAloneUnits}): a slide's back-references do
+ * not place it, so a slide of a later block that cites an earlier part's unit stays in its
+ * own block. Without it the placement is exactly as before.
  */
 export function placeOutlinesByBookPart(
   outlines: readonly SceneOutline[],
   map: BookPartMap,
   flow: readonly TeachingFlowEntry[],
+  taughtAlone?: ReadonlySet<string>,
 ): BookPartPlacementResult | null {
   const blocks = new Set(map.blocks);
   const inBlock = (outline: SceneOutline) => {
@@ -753,7 +844,7 @@ export function placeOutlinesByBookPart(
     previousBlock = own;
     const lead: Placement = { flowIndex: own, group: 0, key: index, rank: 1, tie: index, sub: 0 };
     let placement: Placement;
-    const teaching = teachingPlacement(outline, map);
+    const teaching = teachingPlacement(outline, map, taughtAlone);
     if (isBlockTail(outline, outlines[index + 1], map)) {
       placement = tailPlacement(outline, outlines[index + 1], own, index, map, afterSummary);
     } else if (teaching) {
@@ -791,7 +882,7 @@ export function placeOutlinesByBookPart(
           target = { ...tailTarget, key: tailTarget.key - 0.5, rank: 0, tie: index, sub: 0 };
           break;
         }
-        const opened = teachingPlacement(candidate, map);
+        const opened = teachingPlacement(candidate, map, taughtAlone);
         if (opened) {
           target = {
             flowIndex: opened.flowIndex,
@@ -841,7 +932,7 @@ export function placeOutlinesByBookPart(
         .filter(
           ({ outline }, index) =>
             inBlock(outline) &&
-            teachingPlacement(outline, map) !== null &&
+            teachingPlacement(outline, map, taughtAlone) !== null &&
             !isBlockTail(outline, entries[index + 1]?.outline, map),
         )
         .map(({ flowIndex }) => flowIndex),
@@ -878,7 +969,7 @@ export function placeOutlinesByBookPart(
     };
   });
   if (restaged === 0 && moved === 0) return null;
-  const regrounded = regroundCheckQuizzes(outlines, placed, map, flow, inBlock);
+  const regrounded = regroundCheckQuizzes(outlines, placed, map, flow, inBlock, taughtAlone);
   placed = regrounded.outlines;
   return { outlines: placed, restaged, moved, mixedOutlineIds, regroundedQuizIds: regrounded.ids };
 }
@@ -897,6 +988,7 @@ function regroundCheckQuizzes(
   map: BookPartMap,
   flow: readonly TeachingFlowEntry[],
   inBlock: (outline: SceneOutline) => boolean,
+  taughtAlone?: ReadonlySet<string>,
 ): { outlines: SceneOutline[]; ids: string[] } {
   // The block's teaching slides: not its transitions, closing slide or exercises.
   const taughtBy = (outlines: readonly SceneOutline[], flowIndex: number) =>
@@ -904,7 +996,7 @@ function regroundCheckQuizzes(
       (outline, index) =>
         inBlock(outline) &&
         outline.teachingStage!.flowIndex === flowIndex &&
-        teachingPlacement(outline, map) !== null &&
+        teachingPlacement(outline, map, taughtAlone) !== null &&
         !isBlockTail(outline, outlines[index + 1], map),
     );
   const unitsOf = (outlines: readonly SceneOutline[]) =>
@@ -965,15 +1057,18 @@ export interface GuardedPlacement {
 /**
  * The placement, kept only when the re-diagnosis finds no blocking issue the planned
  * order did not have — counted per code, so one more of an issue already open rolls it
- * back too. `diagnose` returns the open blocking codes of a candidate.
+ * back too. `diagnose` returns the open blocking codes of a candidate. `taughtAlone`
+ * (experiment C5.4, {@link taughtAloneUnits}) is the plan's back-reference rule for the
+ * placement; without it the placement is exactly as before.
  */
 export function placeWithGuard(
   planned: SceneOutline[],
   map: BookPartMap,
   flow: readonly TeachingFlowEntry[],
   diagnose: (candidate: SceneOutline[]) => readonly string[],
+  taughtAlone?: ReadonlySet<string>,
 ): GuardedPlacement {
-  const placement = placeOutlinesByBookPart(planned, map, flow);
+  const placement = placeOutlinesByBookPart(planned, map, flow, taughtAlone);
   if (!placement) return { outlines: planned, placement: null, rolledBackFor: [] };
   const count = (codes: readonly string[]) => {
     const counts = new Map<string, number>();
@@ -1051,6 +1146,8 @@ export function personPlacedOutlines(
  * {@link placeWithGuard} on a candidate, with the re-diagnosis the caller already uses:
  * the placed plan comes back as that diagnosis normalised it, with its open issues, so
  * what the placement could not put right is still open for the next step (fail closed).
+ * `taughtAlone` (experiment C5.4) is the plan's set for the placement inside; without it
+ * the placement is exactly as before.
  */
 export function placeCandidate(
   outlines: SceneOutline[],
@@ -1060,9 +1157,14 @@ export function placeCandidate(
     outlines: SceneOutline[];
     blocking: OutlineDiagnostic[];
   },
+  taughtAlone?: ReadonlySet<string>,
 ): PlacedCandidate {
-  const guarded = placeWithGuard(outlines, map, flow, (candidate) =>
-    diagnose(candidate).blocking.map((issue) => issue.code),
+  const guarded = placeWithGuard(
+    outlines,
+    map,
+    flow,
+    (candidate) => diagnose(candidate).blocking.map((issue) => issue.code),
+    taughtAlone,
   );
   if (!guarded.placement) {
     return {

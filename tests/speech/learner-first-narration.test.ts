@@ -78,6 +78,24 @@ describe('learner-first narration checks', () => {
     expect(issues.map((issue) => issue.code)).toEqual(['IMAGE_APPEARANCE_NARRATION']);
   });
 
+  // Narration V3 (owner-agreed 29 Nov 2026, ported 2 Dec 2026): a meaningful colour or line
+  // style is explained, so only page placement is flagged.
+  it('does not flag meaningful colours or line styles, and still flags page placement', () => {
+    const image = [{ id: 'img', type: 'image', text: '' }];
+    expect(
+      validateLearnerFirstNarration(
+        [speech('في الشكل، السهم الأحمر يمثّل القوة، والخط المتقطع هو المسار المتوقع للجسم.')],
+        image,
+      ),
+    ).toEqual([]);
+    expect(
+      validateLearnerFirstNarration(
+        [speech('في الرسم، النقطة اللي في الركن العلوي هي البداية.')],
+        image,
+      ).map((issue) => issue.code),
+    ).toEqual(['IMAGE_APPEARANCE_NARRATION']);
+  });
+
   it('flags Latin letters read with Arabic letter names (item 208 slides 18–19)', () => {
     const canvas: NarrationCanvasElement[] = [
       { id: 'q', type: 'text', text: 'إذا كان ∠ABE ≅ ∠DBC فإنهما متقابلتان بالرأس' },

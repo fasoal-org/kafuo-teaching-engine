@@ -504,6 +504,27 @@ describe('every kept generation issue becomes a review finding (21 Nov 2026)', (
     );
   });
 
+  it('C5.11 (owner, 2 Dec 2026): DEFINITION_NOT_VERBATIM is a note: never a G1, never a Submit block; other issues still are', () => {
+    const note = {
+      code: 'DEFINITION_NOT_VERBATIM',
+      message: 'التعريف ليس بنص الكتاب على الشريحة',
+    };
+    const noteOnly = slideScene('n1', 2, { title: 'صيغة الميل ونقطة', generationIssues: [note] });
+    expect(generationIssueFindings([noteOnly], reviewSlidesOf([noteOnly]))).toEqual([]);
+    expect(slidesNeedingRegeneration([noteOnly])).toEqual([]);
+
+    const both = slideScene('n2', 3, {
+      title: 'ب',
+      generationIssues: [note, { code: 'NARRATION_MISSING', message: 'no spoken line' }],
+    });
+    expect(slidesNeedingRegeneration([both])).toEqual([
+      { position: 1, title: 'ب', codes: ['NARRATION_MISSING'] },
+    ]);
+    const [finding] = generationIssueFindings([both], reviewSlidesOf([both]));
+    expect(finding!.whatIsWrong).toContain('NARRATION_MISSING');
+    expect(finding!.whatIsWrong).not.toContain('DEFINITION_NOT_VERBATIM');
+  });
+
   it('a GUIDE_ANSWER_LEAK scene is not duplicated: it already has its own finding', () => {
     const leaking = slideScene('s1', 2, {
       generationIssues: [{ code: 'GUIDE_ANSWER_LEAK', message: 'stated the answer' }],

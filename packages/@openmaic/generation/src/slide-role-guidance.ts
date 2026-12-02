@@ -242,6 +242,15 @@ const VISUAL_PLAN_GUIDANCE: Readonly<Record<string, string>> = {
     '**No visual is planned for this slide.** Do not add decorative imagery or filler shapes.',
 };
 
+/**
+ * Experiment (owner, 1 Dec 2026, conceptual-teaching audit RC2/RC4): what explaining an
+ * idea asks of the narration, shared by every subject. The approved source stays the
+ * authority for facts, definitions, notation and methods; a reason or consequence the
+ * narration gives must be scientifically valid and follow from that source.
+ */
+const EXPLANATION_NARRATION_RULE =
+  "Choose what this idea needs, not a fixed routine: what it means for the things this lesson studies (for an equation, which points or values satisfy it; for a quantity, what it measures and what changes it), how its parts relate, why the relationship holds when a valid reason follows from the approved content, when it applies and its limits, and how it connects to what earlier slides of this lesson established, without re-teaching it. A reason or consequence you give must be scientifically valid and follow from the approved content; never invent a fact, a cause, a definition or a method.";
+
 /** What narration must respect, per variant, beyond elaborating the canvas. */
 const NARRATION_RULES: Readonly<Record<string, string>> = {
   orientation: 'Open with the hook, then frame the context, the objectives and the big idea.',
@@ -264,8 +273,17 @@ const NARRATION_RULES: Readonly<Record<string, string>> = {
   check_understanding:
     'Pose the question and give the learner time to think. You MUST NOT reveal or explain the answer, and never mention scores, points, attempts or grades.',
   worked_example:
-    'Work the problem step by step to its final answer and say that answer clearly. When the item asks to guess, estimate or predict, give a reasoned value derived from the given data and say it is an estimate.',
+    "Work the problem step by step to its final answer and say that answer clearly. When the item asks to guess, estimate or predict, give a reasoned value derived from the given data and say it is an estimate. Before returning, check that every step is correct, uses the book's method and is justified, and that the result is verified where the data allow.",
   summary: 'Consolidate what was taught. Introduce NO new concept.',
+  // Experiment (owner, 1 Dec 2026, conceptual-teaching audit RC2): explanation narration
+  // had a purpose line only, while worked examples had a strong procedural rule. These
+  // are dimensions to choose from for this idea, never a checklist for every slide.
+  explanation: EXPLANATION_NARRATION_RULE,
+  'explanation-definition': `State the definition exactly as the book words it, then make it understood: what its key words and conditions mean in plain words, a case from the book that fits it (and one that does not, when the book gives one), and where this lesson uses the term. Never paraphrase the definition itself. ${EXPLANATION_NARRATION_RULE}`,
+  'explanation-rule': `State the rule, formula or law as the book does, then what it means: what each symbol measures or stands for (not only its name), how the quantities relate and what happens to one when another changes, and when it applies and its limits. Naming the symbols and substituting numbers is not yet an explanation. ${EXPLANATION_NARRATION_RULE}`,
+  'explanation-concept': `Build the idea's meaning before it is used, from more than one angle where it helps: what it is, a case from the book, and how it relates to what this lesson already established. ${EXPLANATION_NARRATION_RULE}`,
+  'explanation-observation': `Say what the book's figure or data show and what follows from them, never more than the data support. ${EXPLANATION_NARRATION_RULE}`,
+  'explanation-comparison': `Name what is compared and by which criterion, how the two are alike and how they differ, and what follows from the difference. ${EXPLANATION_NARRATION_RULE}`,
   structural:
     'Keep narration brief and orienting; do not add teaching content this slide does not show.',
 };
@@ -276,7 +294,7 @@ const NARRATION_RULES: Readonly<Record<string, string>> = {
  */
 const LEARNER_FIRST_NARRATION_RULES: Readonly<Record<string, string>> = {
   worked_example:
-    "Work EVERY item this slide shows, in order, each step by step to its final answer, and say each answer clearly. When an item asks to guess, estimate or predict, say what is expected and why the data support it, with the book's own method, and say it is an estimate.",
+    "Work EVERY item this slide shows, in order, each step by step to its final answer, and say each answer clearly. When an item asks to guess, estimate or predict, say what is expected and why the data support it, with the book's own method, and say it is an estimate. Before returning, check that every step is correct, uses the book's method and is justified, and that each result is verified where the data allow.",
 };
 
 /** Role guidance for the slide NARRATION (actions) generator. */

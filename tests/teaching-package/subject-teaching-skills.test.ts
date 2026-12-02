@@ -85,7 +85,7 @@ describe('the five subject Teaching Skills are canonical and versioned', () => {
 
   it.each(SUBJECTS)('%s: no other version resolves (exact version only)', (subject) => {
     const { skillId } = skillOf(subject);
-    expect(() => resolveCanonicalSkillVersion(skillId, 'v2', CATALOG)).toThrow(
+    expect(() => resolveCanonicalSkillVersion(skillId, 'v9', CATALOG)).toThrow(
       TeachingPackageError,
     );
   });
@@ -108,7 +108,7 @@ describe('subject → Skill map', () => {
   it('selects by the routing subject code, as `subjectCodeOf` normalises it', () => {
     expect(subjectTeachingSkillFor('MATH')).toEqual({
       skillId: 'mathematics-academic-teaching',
-      version: 'v1',
+      version: 'v4',
     });
     expect(subjectTeachingSkillFor(' arabic ')).toEqual(skillOf('ARABIC'));
     for (const none of ['SOCIAL_STUDIES', 'ENGLISH', '', null, undefined]) {
@@ -218,8 +218,11 @@ describe('g5.v9 selection respects the Primary/Supporting rules', () => {
 
   it.each(SUBJECTS)('%s: every policy reference resolves in the registry', (subject) => {
     const resolved = resolveFlowSkillPolicies(g5V9Flow(subject), CATALOG);
-    expect(resolved.get(`${skillOf(subject).skillId}@v1`)?.content).toContain(
-      METHOD_HEADING[subject],
+    expect(
+      resolved.get(`${skillOf(subject).skillId}@${skillOf(subject).version}`)?.content,
+    ).toContain(
+      // Experiment (1 Dec 2026): math v4 is restructured; its method lives in section 6.
+      subject === 'MATH' ? '## 6. Adapt to the mathematical content' : METHOD_HEADING[subject],
     );
     // Only the lesson's own subject Skill is resolved for its prompts.
     const subjectIds = new Set(SUBJECTS.map((s) => skillOf(s).skillId));

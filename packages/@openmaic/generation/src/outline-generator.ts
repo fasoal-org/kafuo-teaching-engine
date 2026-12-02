@@ -34,6 +34,7 @@ import type {
   ImageMapping,
   PdfImage,
   SceneOutline,
+  SceneSkillRef,
   TeachingFlowEntry,
   UserRequirements,
   WidgetType,
@@ -57,6 +58,7 @@ import {
 } from './widget-type-policy.js';
 import type { AICallFn, GenerationResult } from './pipeline-types.js';
 import { buildPrompt, PROMPT_IDS } from './prompts/index.js';
+import { OUTLINE_PLAN_FIELD_TODAY } from './prompts/loader.js';
 import { sacredTextVars, type SacredTextPromptContext } from './sacred-text-policy.js';
 
 export const DEFAULT_LANGUAGE_DIRECTIVE =
@@ -167,6 +169,26 @@ export interface OutlinePromptContext {
    * skills prompts.
    */
   skillPolicy?: boolean;
+  /**
+   * g5.v13 only (experiment C5.5, owner 1 Dec 2026): the planner writes less, and the
+   * code fills what it already knows. With a server directive the planner is no longer
+   * asked for `languageDirective`; `id` and `order` are no longer asked for and a missing
+   * id becomes `scene_<n>`; a flow position's `teachingSkills` is stamped by the code
+   * (its required primary Skill, else its preferred one) and no longer asked for, except
+   * at a position the code cannot fill. Absent/false → every prompt and result is exactly
+   * as before.
+   */
+  lessonBudget?: boolean;
+  /**
+   * g5.v13 book-part runs (experiment C5.5): the caller fills the plan fields only it
+   * knows. It runs on the parsed outlines after their `id` and `order` are set and BEFORE
+   * `analyzeOutlines`, so the flow check sees every carrier; the caller that owns the
+   * lesson's book-part map assigns `teachingStage` here (the package never sees the map).
+   * Its presence also removes `teachingStage` from the prompt contract, so the planner is
+   * never asked for a field the code overwrites. Absent → the prompt asks for
+   * `teachingStage` and the plan is exactly as before.
+   */
+  assignPlanFields?: (outlines: readonly SceneOutline[]) => SceneOutline[];
 }
 
 export interface OutlineGenerationOptions extends Omit<
@@ -360,6 +382,59 @@ function buildSkillPolicyText(teachingFlow: TeachingFlowEntry[] | undefined): st
       return `${index}. stage="${entry.stage}" | required: ${required} | preferred: ${preferred} | allowed: ${allowed} | prohibited-to-combine: ${restrictions}`;
     })
     .join('\n');
+}
+
+/**
+ * Experiment C5.5 (owner, 1 Dec 2026): the `teachingSkills` the code stamps on every outline
+ * of a flow position — `classification: "instructional"`, the position's required primary
+ * Skill (its first such rule) or else its first preferred Skill, and no supporting refs —
+ * read from the policies carried on the `teachingFlow` entries and nowhere else. A position
+ * the code cannot fill keeps today's behaviour (the planner is asked for its outlines): one
+ * with neither a required primary nor a preferred Skill, or one with a required supporting
+ * rule, which only a selection can satisfy. Keyed by flow index.
+ */
+export function stampableSkillRefs(
+  flow: readonly TeachingFlowEntry[] | undefined,
+): Map<number, SceneSkillRef> {
+  const stampable = new Map<number, SceneSkillRef>();
+  for (const [index, entry] of (flow ?? []).entries()) {
+    const policy = entry.skillPolicy;
+    if (!policy) continue;
+    // A stamped carrier has no supporting refs, so it could never satisfy this rule.
+    if (policy.required.some((rule) => rule.role === 'supporting')) continue;
+    const primary =
+      policy.required.find((rule) => rule.role === 'primary')?.skill ?? policy.preferred[0];
+    if (primary) stampable.set(index, { skillId: primary.skillId, version: primary.version });
+  }
+  return stampable;
+}
+
+/** The flow positions {@link stampableSkillRefs} cannot fill, in flow order. */
+export function unstampedSkillPositions(flow: readonly TeachingFlowEntry[] | undefined): number[] {
+  const stampable = stampableSkillRefs(flow);
+  return (flow ?? []).map((_, index) => index).filter((index) => !stampable.has(index));
+}
+
+/**
+ * Experiment C5.5: every outline at a stampable position carries that position's stamped
+ * `teachingSkills`, whatever the planner sent (a model-chosen primary or supporting ref is
+ * replaced). An outline at any other position, or without a usable position, is returned as
+ * it is. Never mutates its input.
+ */
+function stampTeachingSkills(
+  outlines: readonly SceneOutline[],
+  flow: readonly TeachingFlowEntry[] | undefined,
+): SceneOutline[] {
+  const stampable = stampableSkillRefs(flow);
+  return outlines.map((outline) => {
+    const position = outline.teachingStage?.flowIndex;
+    const primary = position === undefined ? undefined : stampable.get(position);
+    if (!primary) return outline;
+    return {
+      ...outline,
+      teachingSkills: { classification: 'instructional', primary: { ...primary } },
+    };
+  });
 }
 
 /** What {@link analyzeOutlines} needs besides the outlines. */
@@ -684,6 +759,68 @@ export function buildOutlinePrompt(
   const hasSkillPolicy = context.skillPolicy === true;
   const skillPolicyText = hasSkillPolicy ? buildSkillPolicyText(teachingFlow) : '';
 
+  // Experiment C5.5 (g5.v13): the fields the code fills leave the prompt contract. Only the
+  // lines that ask the model to RETURN them change; every other line — the Teaching Skill
+  // Policy block word for word (owner, 1 Dec 2026) — is as before. Each variable left out
+  // takes the loader's default, which is today's text (OUTLINE_PLAN_FIELD_TODAY); the
+  // template loader has no nested conditional, so every combined state is ONE value here.
+  const lessonBudget = context.lessonBudget === true;
+  const hasDirective = Boolean(context.authoritativeLanguageDirective);
+  const languageDirectiveDropped = lessonBudget && hasDirective;
+  const teachingStageFilled = lessonBudget && typeof context.assignPlanFields === 'function';
+  const unstamped = lessonBudget && hasSkillPolicy ? unstampedSkillPositions(teachingFlow) : [];
+  const skillsStamped = hasSkillPolicy && lessonBudget && unstamped.length === 0;
+  const skillSelectionPartial = hasSkillPolicy && lessonBudget && unstamped.length > 0;
+  const unstampedList = unstamped.join(', ').replace(/, ([^,]*)$/, ' and $1');
+  const planFieldVars = {
+    ...(languageDirectiveDropped
+      ? {
+          languageDirectiveDropped: true,
+          languageDirectiveAsked: false,
+          topLevelKeyCount: 'two',
+          languageDirectiveKeysRule:
+            'Never omit `courseTitle`. Both keys are required, and there is no third: do not return `languageDirective`.',
+          finalShapeReminder:
+            'your entire response must be a JSON **object** with exactly two top-level keys — `courseTitle` (string, ≤30 chars, in the teaching language), and `outlines` (array).',
+        }
+      : {}),
+    ...(lessonBudget ? { planIdsAsked: false } : {}),
+    ...(teachingStageFilled
+      ? {
+          teachingStageRule:
+            "The server assigns each outline's `teachingStage` (the flow position it belongs to) from the Content Units it cites and the lesson parts: do not return `teachingStage`.",
+          teachingStageReminder:
+            "the server assigns each outline's `teachingStage`, so do not return it; ",
+          teachingStageSentence:
+            "The server assigns each outline's `teachingStage` from the units it cites and the lesson parts; do not return it; ",
+          teachingStageExample: '',
+          teachingStageRow: '',
+        }
+      : {}),
+    // Rule 2 of the Skill Policy block: its first sentence is the one that asks the outline
+    // to return teachingSkills; it becomes one line saying the server assigns it.
+    ...(skillsStamped
+      ? {
+          teachingSkillsRule:
+            "The server assigns each outline's `teachingSkills` from its flow position's policy: do not return `teachingSkills`. ",
+          teachingSkillsRow: '',
+          teachingSkillsExample: '',
+          teachingSkillsExampleQuiz: '',
+          teachingSkillsExampleMinimum: '',
+          teachingSkillsReminder:
+            "\n\n**Teaching Skills:** the server assigns each outline's Teaching Skill from its flow position's policy. Do not return `teachingSkills`.",
+          teachingSkillsSection:
+            "\n### Teaching Skills\n\nThe server assigns each outline's Teaching Skill from its flow position's policy. Do not return `teachingSkills`.\n",
+        }
+      : skillSelectionPartial
+        ? {
+            // …and where a position must still be filled by the planner, its rule stays today's sentence.
+            teachingSkillsRule: `The server assigns each outline's \`teachingSkills\` at every flow position except ${unstampedList}; at flow position(s) ${unstampedList}, ${OUTLINE_PLAN_FIELD_TODAY.teachingSkillsRule.replace(/^Every/, 'every')}`,
+            teachingSkillsSection: `${OUTLINE_PLAN_FIELD_TODAY.teachingSkillsSection}On g5.v13 the server assigns \`teachingSkills\` at every other flow position: return \`teachingSkills\` only on outlines at flow position(s) ${unstampedList}.\n`,
+          }
+        : {}),
+  };
+
   const unavailableRuntimesText = describeUnavailableRuntimes(context.availableRuntimes);
   const prohibitedWidgetTypesText = describeProhibitedWidgetTypes(context.prohibitedWidgetTypes);
 
@@ -719,10 +856,12 @@ export function buildOutlinePrompt(
     hasProhibitedWidgetTypes: prohibitedWidgetTypesText !== '',
     prohibitedWidgetTypesText,
     imageTextPolicy: resolveImageTextPolicyText(context.language, context.textDirection),
-    hasAuthoritativeLanguageDirective: Boolean(context.authoritativeLanguageDirective),
+    // The server-directive block keeps its own gate; it is off when the field is dropped.
+    hasAuthoritativeLanguageDirective: hasDirective && !languageDirectiveDropped,
     authoritativeLanguageDirective: context.authoritativeLanguageDirective ?? '',
     // Quran and hadith (Kafuo Q-4): the fixed rule and every protected quote.
     ...sacredTextVars(context.sacredText, null),
+    ...planFieldVars,
   });
 
   if (!prompts) {
@@ -857,7 +996,9 @@ export async function generateSceneOutlinesFromRequirements(
     const rawEnriched = rawOutlines.map((outline, index) => {
       const enrichedOutline = {
         ...stripEmptyOutlineSemantics(outline),
-        id: outline.id || nanoid(),
+        // g5.v13 (experiment C5.5): the planner no longer sends ids, so a missing one is
+        // the outline's 1-based position — stable and readable — instead of a random id.
+        id: outline.id || (context.lessonBudget === true ? `scene_${index + 1}` : nanoid()),
         order: index + 1,
       };
       if (!authoritative) return enrichedOutline;
@@ -874,12 +1015,25 @@ export async function generateSceneOutlinesFromRequirements(
       return { success: false, error: message, ...reported() };
     }
 
+    // Experiment C5.5 (g5.v13): the fields the code fills, before the one outline check
+    // so it sees every carrier. The caller's hook assigns what only it knows (the stage,
+    // from the lesson's book-part map); then each outline takes its flow position's Skill,
+    // read off the stage just assigned. Without the switch and the hook: exactly as before.
+    const lessonBudget = context.lessonBudget === true;
+    const withPlanFields =
+      lessonBudget && context.assignPlanFields
+        ? context.assignPlanFields(rawEnriched)
+        : rawEnriched;
+    const stamped = lessonBudget
+      ? stampTeachingSkills(withPlanFields, context.teachingFlow)
+      : withPlanFields;
+
     // The one outline check (shared with an administrator's correction and the
     // revalidation before a resume): metadata that cannot be valid beside the
     // chosen purpose is repaired and recorded — an incompatible contentKind is
     // dropped and the contentRole KEPT — and everything else is reported. A
     // missing, unknown or disallowed classification is never guessed.
-    const analysis = analyzeOutlines(rawEnriched, {
+    const analysis = analyzeOutlines(stamped, {
       ...(hasFlow ? { teachingFlow: context.teachingFlow } : {}),
       sourceImages: pdfImages ?? [],
       ...(context.prohibitedWidgetTypes?.length

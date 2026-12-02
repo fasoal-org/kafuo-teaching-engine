@@ -112,15 +112,17 @@ describe('g5.v10 learner-first prompts', () => {
     expect(narration).toContain('Never say "right" where the slide says "left"');
     expect(narration).toContain('A/a = «إيه»');
     expect(narration).toContain('«المتغير إن»');
-    // Narration prompt rewrite (28 Nov 2026, V2): the image rule is maths-only, the canvas
-    // never overrides the source, and the Latin-letter reading wins over «سين»/«صاد».
-    expect(narration).toContain('In mathematics, explain an image or diagram');
-    expect(narration).toContain('never describe where something sits on the page');
+    // Narration V3 IC-02/IC-04 (owner-agreed 29 Nov 2026, ported 2 Dec 2026): one image rule
+    // for every subject; meaningful colours and line styles are explained, page placement is not.
+    expect(narration).toContain('For any image or diagram, spotlight it and explain its instructional meaning');
+    expect(narration).toContain('Explain meaningful colours, arrows, directions, positions, line styles');
+    expect(narration).toContain('ignore decoration and irrelevant page placement («في الزاوية السفلية»)');
+    expect(narration).not.toContain('In mathematics, explain an image or diagram');
     expect(narration).not.toContain('explained as mathematics');
     expect(narration).not.toContain('follow the element');
     expect(narration).toContain('Neither overrides the approved source on scientific content');
-    expect(narration).toContain('those names belong to the Arabic letters س and ص only');
-    expect(narration).toContain('«جزيء الأكسجين، أو اثنين»');
+    expect(narration).toContain('س «سين»، ص «صاد»');
+    expect(narration).not.toContain('«جزيء الأكسجين، أو اثنين»');
     expect(narration).toContain('say the claim itself in full');
     // Quality plan W4: a structural slide gets its own two rules, no definition box.
     const structural = learnerFirstSlideVars(true, true).learnerFirstSlideRules as string;

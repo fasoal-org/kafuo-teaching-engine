@@ -380,6 +380,17 @@ describe('W4: g5.v13 same-part concept consolidation and check-slide rules', () 
       'This lesson budget replaces any general duration or scenes-per-minute guidance.',
     );
     expect(v12Text).not.toContain('This lesson budget replaces any general duration');
+    // Experiment (1 Dec 2026, audit RC1): v13 lets narrationPoints carry book-derived meaning.
+    expect(v13Text).toContain("MEANING ON A CONCEPT'S FIRST SLIDE");
+    expect(
+      bookPartsRequirement(map, flow, null, paragraphs, {
+        lessonBudget: true,
+        oneSlideChecks: true,
+        reservedAttemptQuizzes: 0,
+        maxScenes: 30,
+      }),
+    ).toContain("MEANING ON A CONCEPT'S FIRST SLIDE");
+    expect(v12Text).not.toContain('MEANING ON A CONCEPT');
 
     // No missing_try_it on v13 when check has a worked_example solution slide
     const checkBook = {
@@ -410,5 +421,28 @@ describe('W4: g5.v13 same-part concept consolidation and check-slide rules', () 
     expect(findBookCoverageGaps(solOnly, checkBook).some((g) => g.kind === 'missing_try_it')).toBe(
       false,
     );
+
+    // Experiment (1 Dec 2026): a later quiz citing the check is its attempt on v13 (gap),
+    // but not on a one-slide-check (MATH) lesson, which has no attempt quiz for a check.
+    const solThenQuiz = [
+      ...solOnly,
+      {
+        id: 'q1',
+        type: 'quiz' as const,
+        order: 2,
+        title: 'تقييم الهدف',
+        description: 'كويز',
+        keyPoints: ['سؤال'],
+        sourceContentUnitIds: ['c1'],
+      },
+    ];
+    expect(
+      findBookCoverageGaps(solThenQuiz, checkBook).some((g) => g.kind === 'solution_before_try_it'),
+    ).toBe(true);
+    expect(
+      findBookCoverageGaps(solThenQuiz, { ...checkBook, oneSlideChecks: true as const }).some(
+        (g) => g.kind === 'solution_before_try_it',
+      ),
+    ).toBe(false);
   });
 });

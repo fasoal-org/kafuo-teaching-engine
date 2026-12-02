@@ -82,6 +82,7 @@ import { applyPlanAutoFixes } from '@/lib/server/teaching-package/plan-auto-fixe
 import {
   placeCandidate,
   personPlacedOutlines,
+  taughtAloneUnits,
 } from '@/lib/server/teaching-package/book-part-placement';
 import { PLAN_REVIEW_PROMPT_VERSION, reviewPlan } from '@/lib/server/teaching-package/plan-review';
 import { createPlanReviewAiCall } from '@/lib/server/teaching-package/routed-plan-review-call';
@@ -344,6 +345,8 @@ export async function editGenerationCorrection(
       attempt.inputSnapshot.teacherGuide,
       // g5.v12: the lesson's parts, for the book-order gate.
       attempt.inputSnapshot.learningObjectives,
+      // Experiment (1 Dec 2026): the same coverage book as the run (MATH one-slide checks).
+      attempt.inputSnapshot.subjectCode,
     );
     // P3: «تراجع» puts one recorded fix's before-state back, before any other op.
     const reverted = revertedFixIds(checkpoint.editLog);
@@ -592,6 +595,8 @@ export async function runCheckpointPlanReview(
       attempt.inputSnapshot.teacherGuide,
       // g5.v12: the lesson's parts, for the book-order gate.
       attempt.inputSnapshot.learningObjectives,
+      // Experiment (1 Dec 2026): the same coverage book as the run (MATH one-slide checks).
+      attempt.inputSnapshot.subjectCode,
     );
     const ignored = ignoredIssueKeys(checkpoint.editLog);
     // The machine repairs of each diagnosis, by the outlines it returned: the stored
@@ -624,7 +629,14 @@ export async function runCheckpointPlanReview(
     // run: never over a person who moved or re-staged a slide (their correction stands),
     // and kept only when the re-diagnosis finds nothing the planned order did not have.
     if (diagnosisContext.bookParts && !personPlacedOutlines(checkpoint.editLog)) {
-      const placed = placeCandidate(outlines, diagnosisContext.bookParts, flow, diagnose);
+      // Experiment C5.4: the run's own back-reference rule for the placement inside.
+      const placed = placeCandidate(
+        outlines,
+        diagnosisContext.bookParts,
+        flow,
+        diagnose,
+        taughtAloneUnits(outlines, diagnosisContext.bookParts),
+      );
       outlines = placed.outlines;
       blocking = placed.blocking;
       if (placed.rolledBackFor.length > 0) {
@@ -872,6 +884,8 @@ export async function resumeGenerationAttempt(
         attempt.inputSnapshot.teacherGuide,
         // g5.v12: the lesson's parts, for the book-order gate.
         attempt.inputSnapshot.learningObjectives,
+        // Experiment (1 Dec 2026): the same coverage book as the run (MATH one-slide checks).
+        attempt.inputSnapshot.subjectCode,
       ),
     );
     // A missing image / diagram teaching note is the TE's to write, not the

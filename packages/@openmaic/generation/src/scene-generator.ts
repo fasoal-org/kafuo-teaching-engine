@@ -531,8 +531,9 @@ export function buildSceneFlowContext(
       'Authoritative Flow Instructions for this position:',
       instructions,
       [
-        'These instructions outrank every pedagogical default in this prompt and every',
-        'Teaching Skill below. Generate Actions ONLY for this flow position. Do not',
+        'These instructions decide what this position teaches and when; they outrank',
+        'every pedagogical default in this prompt, and within them the Teaching Skills',
+        'below decide how it is taught. Generate Actions ONLY for this flow position. Do not',
         "teach another position's material, do not choose a different position, do not",
         'add or reorder positions, and do not emit Actions that navigate, advance,',
         'skip, re-enter, or select a flow position — the system owns ordering, not the',
@@ -573,7 +574,7 @@ export function buildSceneSkillContext(
   for (const ref of carrier.supporting ?? []) {
     const definition = find(ref);
     sections.push(
-      `SUPPORTING SKILL: ${ref.skillId}@${ref.version} — supplements the primary strategy without replacing it\n\n${definition?.definition ?? '(definition was not supplied for this exact version)'}`,
+      `SUPPORTING SKILL: ${ref.skillId}@${ref.version} — a technique that supplements the primary strategy without replacing it. Use only the parts that fit this scene: it adds no scenes, projects, assessments or activities, never simulates learner answers or assumes understanding, and uses interaction methods (such as a teach-back cycle) only where this scene really has interaction.\n\n${definition?.definition ?? '(definition was not supplied for this exact version)'}`,
     );
   }
   if (sections.length === 0) return NO_SKILL_CONTEXT;
@@ -2920,15 +2921,16 @@ function visualNarrationDirective(
     );
   }
   const ids = notedImages.map((el) => `"${el.id}"`).join(', ');
-  // g5.v10 (D-2.3): an image is explained as the mathematics it carries, never
-  // as its colours, line styles or place on the page.
+  // Narration V3 IC-02/IC-04 (owner-agreed 29 Nov 2026, ported 2 Dec 2026): unified
+  // subject-general visual narration: explain instructional meaning and meaningful visual
+  // properties, ignore decoration and irrelevant placement, never invent details.
   if (learnerFirst && notedImages.length > 0 && withholdsFinding(outline)) {
     lines.push(
-      `Every textbook image above (${ids}) is part of the question: for EACH one, point the learner to it (spotlight its id) and say what it gives as data — what is counted, measured or compared, with its numbers. Never state the pattern, relationship, rule or result the learner is asked to find. Never describe colours, line styles or positions on the page.`,
+      `Every textbook image above (${ids}) is part of the question: for EACH one, spotlight its id and explain only the visible data the available evidence supports (including meaningful labels, values, colours, arrows, directions, positions, line styles or symbols), ignoring decoration and irrelevant page placement. Never invent visual details and never state the pattern, relationship, rule or result the learner is asked to find.`,
     );
   } else if (learnerFirst && notedImages.length > 0) {
     lines.push(
-      `Every textbook image above (${ids}) is part of what this slide teaches: for EACH one, point the learner to it (spotlight its id) and explain the mathematics it shows — what is counted, measured or compared, and how it gives the numbers on the slide — in the order the slide teaches them. Never describe colours, line styles or positions on the page.`,
+      `Every textbook image above (${ids}) is part of what this slide teaches: for EACH one, spotlight its id and explain its instructional meaning, how to read or derive the relevant information from it, and how it connects to the concept being taught — in the order the slide teaches them. Explain meaningful colours, arrows, directions, positions, line styles, labels and symbols; ignore decoration and irrelevant page placement, and never invent visual details beyond the available evidence.`,
     );
   } else if (notedImages.length > 0 && withholdsFinding(outline)) {
     lines.push(

@@ -257,6 +257,8 @@ describe('F-W3: the rubric item S8 is g5.v12 only', () => {
       'Q2',
       'Q5',
       'S8',
+      // Experiment (1 Dec 2026, audit RC7): the advisory conceptual-teaching check.
+      'S9',
     ]);
     expect(JSON.stringify(PACKAGE_REVIEW_SCHEMA_V12)).toContain('"S8"');
     for (const earlier of [
@@ -679,8 +681,10 @@ describe('F-W3: the review job on lesson 309', () => {
     const validate = request.output.validate as (text: string) => { findings: unknown[] };
     expect(validate(JSON.stringify(raw)).findings).toHaveLength(1);
     expect(() =>
-      validate(JSON.stringify({ ...raw, findings: [{ ...raw.findings[0], check: 'S9' }] })),
-    ).toThrow('unknown check S9');
+      validate(JSON.stringify({ ...raw, findings: [{ ...raw.findings[0], check: 'S10' }] })),
+    ).toThrow('unknown check S10');
+    // Experiment (1 Dec 2026): S9 is a v12/v13 code now (advisory conceptual note).
+    expect(validate(JSON.stringify({ ...raw, findings: [{ ...raw.findings[0], check: 'S9' }] })).findings).toHaveLength(1);
 
     // Stored with the first answer: the server's S8 findings, every fact no written
     // slide of the lesson carries (the book rebuilt as the run and Submit rebuild it).

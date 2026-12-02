@@ -37,7 +37,7 @@ export const UBD = v1('understanding-by-design');
 const SEL = v1('social-emotional-learning');
 const L2L = v1('learning-to-learn');
 const SPIRAL = v1('spiral-curriculum');
-const FEYNMAN = v1('feynman-learning');
+const FEYNMAN: TeachingSkillRef = { skillId: 'feynman-learning', version: 'v2' };
 
 const policy = (allowed: TeachingSkillRef[], preferred: TeachingSkillRef): TeachingSkillPolicy => ({
   required: [],

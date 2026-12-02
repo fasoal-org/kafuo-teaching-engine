@@ -53,6 +53,7 @@ import { isLessonBudgetModel } from '@/lib/server/teaching-package/book-coverage
 import {
   canInsertSceneWithinBudget,
   LESSON_OVER_BUDGET,
+  lessonBudgetLimits,
 } from '@/lib/server/teaching-package/lesson-budget';
 import { createLogger } from '@/lib/logger';
 import { readVersionById } from '@/lib/persistence/teaching-package';
@@ -73,6 +74,7 @@ import {
 } from '@/lib/server/teaching-package/package-review-facts';
 import {
   BOOK_FACT_CHECK,
+  CONCEPT_TEACHING_CHECK,
   GENERATION_ISSUE_CHECK,
   QUIZ_UNIT_CHECK,
   LABEL_SCRIPT_CHECK,
@@ -306,6 +308,8 @@ export function teacherOnlyReason(
   slides: readonly ReviewSlide[],
 ): TeacherReason | null {
   if (finding.check === 'S5') return 'S5_TEACHER_ONLY';
+  // Experiment (1 Dec 2026, audit RC7): a conceptual-teaching note is advisory.
+  if (finding.check === CONCEPT_TEACHING_CHECK) return 'TEACHING_NOTE';
   const slide = slides.find((candidate) => candidate.id === finding.targetId);
   // g5.v12 (fact coverage): an S8 with no slide names a paragraph the lesson has no
   // slide for. Nothing is regenerated: the fix loop inserts one.
@@ -321,12 +325,25 @@ export function teacherOnlyReason(
  * One instruction for one regeneration: every open note of the slide, within the
  * limits. W2's retry adds what the rolled-back attempt broke, as «لا تفعل».
  */
+/** Experiment (1 Dec 2026): every reviewer fix keeps the book's definition sentences. */
+export const KEEP_DEFINITIONS_LINE =
+  'أبقِ كل جملة تعريف من الكتاب على الشريحة وفي التعليق كما هي حرفيًا، دون حذف كلمة أو اختصار.';
+/**
+ * Experiment C5.17 (owner, 2 Dec 2026): every reviewer fix keeps a textbook key concept's
+ * official heading («مفهوم أساسي: …») exactly; it is never renamed, shortened or paraphrased.
+ */
+export const KEEP_KEY_CONCEPT_TITLES_LINE =
+  'أبقِ عنوان «مفهوم أساسي» الرسمي من الكتاب على الشريحة كما هو حرفيًا، دون إعادة تسمية أو اختصار أو إعادة صياغة.';
+
 export function fixInstruction(
   findings: readonly StoredFinding[],
   avoid: readonly ReviewerFinding[] = [],
 ): string {
   const lines = findings.map((finding) => `- (${finding.check}) ${finding.fixNote}`);
   let text = `صحّح هذه الشريحة حسب ملاحظات مراجعة الكتاب، ولا تغيّر غير ذلك:\n${lines.join('\n')}`;
+  // Experiment (1 Dec 2026): a fix once dropped «أي نقطة» from a book definition.
+  text += `\n${KEEP_DEFINITIONS_LINE}`;
+  text += `\n${KEEP_KEY_CONCEPT_TITLES_LINE}`;
   if (avoid.length > 0) {
     const broke = avoid.map((finding) => `- ${finding.whatIsWrong}`);
     text += `\nمحاولة سابقة لهذا التصحيح أفسدت الشريحة؛ لا تفعل ذلك مرة أخرى، واحتفظ بكل ما كان صحيحًا:\n${broke.join('\n')}`;
@@ -501,6 +518,8 @@ export interface S8RepairLadderInput {
   fittingSceneId?: string | null;
   /** Total scene count of the lesson (slides + quizzes). */
   totalSceneCount: number;
+  /** Experiment (1 Dec 2026): the lesson's scene maximum (MATH 30, others 20). */
+  maxScenes?: number;
   /** True when VISUAL_REQUIRED or a quiz-cited fact requires visible canvas changes. */
   visualRequired?: boolean;
   /** True when a quiz cites this fact (must be visible on canvas). */
@@ -623,7 +642,7 @@ export function chooseS8RepairAction(input: S8RepairLadderInput): S8RepairStep {
   }
 
   // Step 5: insert only when no fitting scene exists AND lesson is below 20 scenes.
-  const budget = canInsertSceneWithinBudget(totalSceneCount, true);
+  const budget = canInsertSceneWithinBudget(totalSceneCount, true, input.maxScenes);
   if (budget.allowed) {
     return { step: 'insert_slide', unitId };
   }
@@ -749,6 +768,7 @@ export function createPackageReviewFixLoop(deps: FixLoopDeps = {}): FixLoop {
             unitText,
             samePartScenes: partScenes,
             totalSceneCount: scenesById.size,
+            maxScenes: lessonBudgetLimits(review.subjectCode).maxScenes,
             visualRequired,
             quizCitedFact,
           });

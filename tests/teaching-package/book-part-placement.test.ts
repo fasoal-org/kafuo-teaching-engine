@@ -10,8 +10,12 @@ import {
   bookPartMapRefusal,
   bookPartsRequirement,
   buildBookPartMap,
+  findBookOrderDiagnostics,
+  placeCandidate,
   placeOutlinesByBookPart,
   placeWithGuard,
+  SLIDE_OUT_OF_BOOK_ORDER,
+  taughtAloneUnits,
   type BookPartMap,
 } from '@/lib/server/teaching-package/book-part-placement';
 import { withTypedPracticeUnits } from '@/lib/server/teaching-package/book-coverage';
@@ -627,6 +631,243 @@ describe('placeOutlinesByBookPart after the final review', () => {
     // Block 3 taught `first-law`; after a placement only its opening transition would
     // stay, so nothing is placed (its check quiz would test a part taught after it).
     expect(placeOutlinesByBookPart(planned, map(), FLOW)).toBeNull();
+  });
+});
+
+/**
+ * Experiment C5.4 (owner, 1 Dec 2026): a back-reference — a unit of an earlier block that
+ * the slide cites again, and that another teaching slide teaches alone in its own block —
+ * counts for nothing in the slide's placement. Without the set every result is as before.
+ * A local book: part 1 also has a check, part 2 also a supporting unit.
+ */
+describe('back-references (C5.4)', () => {
+  const localBook: KafuoBookStructure = {
+    ...BOOK,
+    units: [
+      unit('goals', 'objective_source'),
+      unit('p1-kc', 'key_concept', 1),
+      unit('p1-note', 'supporting', 1),
+      unit('p1-check', 'try_it', 1),
+      unit('p2-kc', 'key_concept', 2),
+      unit('p2-note', 'supporting', 2),
+      ...BOOK.units.slice(4),
+    ],
+  };
+  const localObjectives: LearningObjectiveRef[] = [
+    { ...OBJECTIVES[0]!, contentUnitIds: ['p1-kc', 'p1-note', 'p1-check'] },
+    {
+      ...OBJECTIVES[1]!,
+      contentUnitIds: ['p2-kc', 'p2-note', 'p3-kc', 'p3-ex', 'p3-check'],
+    },
+    OBJECTIVES[2]!,
+  ];
+  const localMap = (): BookPartMap => {
+    const built = buildBookPartMap(localBook, localObjectives, FLOW);
+    if (!built) throw new Error('expected a book part map');
+    return built;
+  };
+  const orderFindings = (
+    outlines: readonly SceneOutline[],
+    map: BookPartMap,
+    taughtAlone?: ReadonlySet<string>,
+  ) =>
+    findBookOrderDiagnostics(outlines, map, FLOW, taughtAlone).filter(
+      (finding) => finding.code === SLIDE_OUT_OF_BOOK_ORDER,
+    );
+
+  it('passes: a Part 2 slide citing its Part 2 unit and Part 1’s supporting unit, which Part 1 teaches alone', () => {
+    const map = localMap();
+    const planned = [
+      slide('force', 1, ['p1-kc']),
+      slide('note', 1, ['p1-note']),
+      quiz('q1', 2),
+      slide('combining', 3, ['p2-kc', 'p1-note']),
+      slide('second-law', 3, ['p3-kc']),
+      quiz('q2', 4),
+      slide('inertia', 5, ['p5-kc']),
+      quiz('q3', 6),
+    ];
+    const alone = taughtAloneUnits(planned, map);
+    expect(alone.has('p1-note')).toBe(true);
+    // With the set, the order gate is clean; without it, exactly as before (mixed).
+    expect(findBookOrderDiagnostics(planned, map, FLOW, alone)).toEqual([]);
+    expect(orderFindings(planned, map)).toHaveLength(1);
+    expect(orderFindings(planned, map)[0]).toMatchObject({
+      outlineId: 'combining',
+      field: 'sourceContentUnitIds',
+    });
+    // The placement keeps it in the Part 2 block, behind the Part 1 slides (the plan is
+    // already in book order, so nothing moves). Without the set it was placed by the Part 1
+    // unit: into the Part 1 block, before the Part 1 check quiz.
+    expect(placeOutlinesByBookPart(planned, map, FLOW, alone)).toBeNull();
+    const before = placeOutlinesByBookPart(planned, map, FLOW)!;
+    expect(stages(before.outlines).combining).toBe(1);
+    expect(ids(before.outlines)).toEqual([
+      'force',
+      'note',
+      'combining',
+      'q1',
+      'second-law',
+      'q2',
+      'inertia',
+      'q3',
+    ]);
+  });
+
+  it('is placed by its own unit: planned too late, it goes back before the Part 2 slides after it', () => {
+    const map = localMap();
+    const planned = [
+      slide('force', 1, ['p1-kc']),
+      slide('note', 1, ['p1-note']),
+      quiz('q1', 2),
+      slide('second-law', 3, ['p3-kc']),
+      slide('combining', 3, ['p2-kc', 'p1-note']),
+      quiz('q2', 4),
+      slide('inertia', 5, ['p5-kc']),
+      quiz('q3', 6),
+    ];
+    const placed = placeOutlinesByBookPart(planned, map, FLOW, taughtAloneUnits(planned, map))!;
+    expect(ids(placed.outlines)).toEqual([
+      'force',
+      'note',
+      'q1',
+      'combining',
+      'second-law',
+      'q2',
+      'inertia',
+      'q3',
+    ]);
+    expect(stages(placed.outlines).combining).toBe(3);
+    expect(placed.restaged).toBe(0);
+    expect(placed.mixedOutlineIds).toEqual([]);
+  });
+
+  it('reaches placeCandidate and placeWithGuard only through the set', () => {
+    const map = localMap();
+    const planned = [
+      slide('force', 1, ['p1-kc']),
+      slide('note', 1, ['p1-note']),
+      quiz('q1', 2),
+      slide('second-law', 3, ['p3-kc']),
+      slide('combining', 3, ['p2-kc', 'p1-note']),
+      quiz('q2', 4),
+      slide('inertia', 5, ['p5-kc']),
+      quiz('q3', 6),
+    ];
+    const orderOnly = (candidate: SceneOutline[]) => ({
+      outlines: candidate,
+      blocking: findBookOrderDiagnostics(candidate, map, FLOW, taughtAloneUnits(candidate, map)),
+    });
+    const placed = placeCandidate(planned, map, FLOW, orderOnly, taughtAloneUnits(planned, map));
+    expect(placed.placement).not.toBeNull();
+    expect(placed.blocking).toEqual([]);
+    expect(stages(placed.outlines).combining).toBe(3);
+    expect(ids(placed.outlines)).toEqual([
+      'force',
+      'note',
+      'q1',
+      'combining',
+      'second-law',
+      'q2',
+      'inertia',
+      'q3',
+    ]);
+    // Without the set the guard's own placement is as before: by the Part 1 unit.
+    const guarded = placeWithGuard(planned, map, FLOW, (candidate) =>
+      orderOnly(candidate).blocking.map((issue) => issue.code),
+    )!;
+    expect(stages(guarded.outlines).combining).toBe(1);
+  });
+
+  it('is still rejected when no other slide teaches the earlier unit alone', () => {
+    const map = localMap();
+    const planned = [
+      slide('force', 1, ['p1-kc']),
+      quiz('q1', 2),
+      slide('combining', 3, ['p2-kc', 'p1-note']),
+      slide('second-law', 3, ['p3-kc']),
+      quiz('q2', 4),
+    ];
+    const alone = taughtAloneUnits(planned, map);
+    expect(alone.has('p1-note')).toBe(false);
+    const [finding, ...rest] = orderFindings(planned, map, alone);
+    expect(rest).toEqual([]);
+    expect(finding).toMatchObject({
+      code: SLIDE_OUT_OF_BOOK_ORDER,
+      outlineId: 'combining',
+      field: 'sourceContentUnitIds',
+    });
+    expect(finding!.message).toContain('(part 1 and part 2)');
+  });
+
+  it('a forward reference is still rejected: a Part 1 slide citing Part 2’s supporting unit, which Part 2 teaches alone', () => {
+    const map = localMap();
+    const planned = [
+      slide('force', 1, ['p1-kc', 'p2-note']),
+      quiz('q1', 2),
+      slide('combining', 3, ['p2-kc']),
+      slide('note', 3, ['p2-note']),
+      quiz('q2', 4),
+    ];
+    const alone = taughtAloneUnits(planned, map);
+    expect(alone.has('p2-note')).toBe(true);
+    const [finding, ...rest] = orderFindings(planned, map, alone);
+    expect(rest).toEqual([]);
+    expect(finding).toMatchObject({
+      code: SLIDE_OUT_OF_BOOK_ORDER,
+      outlineId: 'force',
+      field: 'sourceContentUnitIds',
+    });
+    expect(finding!.message).toContain('(part 1 and part 2)');
+    // Still reported when the slide's own unit is taught alone elsewhere too: then only the
+    // forward reference places the slide, and it is named as outside that unit's block.
+    const withOwn = [slide('force-own', 1, ['p1-kc']), ...planned];
+    const [edge, ...open] = orderFindings(withOwn, map, taughtAloneUnits(withOwn, map));
+    expect(open).toEqual([]);
+    expect(edge).toMatchObject({
+      code: SLIDE_OUT_OF_BOOK_ORDER,
+      outlineId: 'force',
+      field: 'teachingStage',
+      flowIndex: 3,
+    });
+  });
+
+  it('a slide that is still mixed is reported on the parts that still count, not on a back-reference of its own', () => {
+    const map = localMap();
+    const planned = [
+      slide('note', 1, ['p1-note']),
+      slide('first-law', 5, ['p4-kc']),
+      // A Part 2 slide: its own unit, a forward reference to Part 4, and Part 1's note.
+      slide('combining', 3, ['p2-kc', 'p4-kc', 'p1-note']),
+    ];
+    const [finding, ...rest] = orderFindings(planned, map, taughtAloneUnits(planned, map));
+    expect(rest).toEqual([]);
+    expect(finding).toMatchObject({
+      code: SLIDE_OUT_OF_BOOK_ORDER,
+      outlineId: 'combining',
+      field: 'sourceContentUnitIds',
+    });
+    expect(finding!.message).toContain('(part 2 and part 4)');
+    expect(finding!.message).not.toContain('part 1');
+  });
+
+  it('a check is never a back-reference: a Part 2 slide citing Part 1’s try-it, which Part 1 also sets, is still rejected', () => {
+    const map = localMap();
+    const planned = [
+      slide('force', 1, ['p1-kc']),
+      slide('try', 1, ['p1-check'], { contentRole: 'check_understanding' }),
+      quiz('q1', 2),
+      slide('combining', 3, ['p2-kc', 'p1-check']),
+      slide('second-law', 3, ['p3-kc']),
+      quiz('q2', 4),
+    ];
+    const alone = taughtAloneUnits(planned, map);
+    // Taught alone in Part 1, and still no back-reference.
+    expect(alone.has('p1-check')).toBe(true);
+    const findings = orderFindings(planned, map, alone);
+    expect(findings.map((issue) => issue.outlineId)).toEqual(['combining']);
+    expect(findings[0]).toMatchObject({ field: 'sourceContentUnitIds' });
+    expect(findings[0]!.message).toContain('(part 1 and part 2)');
   });
 });
 

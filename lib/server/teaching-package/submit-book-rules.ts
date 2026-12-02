@@ -42,6 +42,7 @@ import {
   bookPartMapFor,
   findBookOrderDiagnostics,
   listedPartUnitIds,
+  taughtAloneUnits,
 } from '@/lib/server/teaching-package/book-part-placement';
 import { correctionCoverageBook } from '@/lib/server/teaching-package/outline-correction';
 import {
@@ -157,6 +158,8 @@ export async function checkSubmitBookRules(
     version.teachingModel,
     undefined,
     parts,
+    // Experiment (1 Dec 2026): the same coverage book as the run (MATH one-slide checks).
+    snapshot.subjectCode,
   );
   if (!coverageBook) return null;
   const projected = projectScenes(scenes, outline);
@@ -204,13 +207,16 @@ export async function checkSubmitBookRules(
       .map((unit) => unit.contentUnitId)
       .join(', ')} on one slide; one try-it slide and one solution slide per check`,
   }));
+  // Experiment C5.4: the live Stage as the plan, with the run's own back-reference rule.
   const order = parts
-    ? findBookOrderDiagnostics(asPlanned, parts, flow).map((diagnostic) => ({
-        sceneId: sceneAt(diagnostic.outlineIndex),
-        unitId: null,
-        code: diagnostic.code,
-        message: diagnostic.message,
-      }))
+    ? findBookOrderDiagnostics(asPlanned, parts, flow, taughtAloneUnits(asPlanned, parts)).map(
+        (diagnostic) => ({
+          sceneId: sceneAt(diagnostic.outlineIndex),
+          unitId: null,
+          code: diagnostic.code,
+          message: diagnostic.message,
+        }),
+      )
     : [];
   return { uncovered: [...gaps, ...merged], outOfOrder: order };
 }

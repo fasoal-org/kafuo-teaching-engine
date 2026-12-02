@@ -55,8 +55,6 @@ export const EXERCISE_TOO_FEW = 'EXERCISE_TOO_FEW';
 export const EXERCISE_UNUSABLE_CITED = 'EXERCISE_UNUSABLE_CITED';
 /** g5.v8: an exercise slide outside the end of the last part (before its summary). */
 export const EXERCISES_MISPLACED = 'EXERCISES_MISPLACED';
-/** I2 (g5.v13 only): a non-summary slide also cites the lesson summary unit when a summary slide already covers it. */
-export const SUMMARY_DUPLICATED = 'SUMMARY_DUPLICATED';
 /** g5.v8: a solution lacks the visible working its hidden-step type needs. */
 export const WORKING_STEP_MISSING = 'WORKING_STEP_MISSING';
 /** g5.v8: an exercise unit the engine selected for the block is not cited. */
@@ -572,8 +570,19 @@ export function findBookCoverageGaps(
     (outline.contentRole === 'summary' && !isSummaryUnit(unit)) ||
     (outline.contentRole === 'check_understanding' &&
       !(unit.attachesToUnitId !== undefined && cites(outline, unit.attachesToUnitId)));
+  // g5.v13 (owner, 2 Dec 2026): the closing summary slide covers the book's summary box even
+  // when the planner gives it the `end` slide type (lesson 349: SECTION_SUMMARY 6777 was cited
+  // on the closing summary slide and still reported as untaught).
+  const summarySlideCoversSummaryUnit = (
+    outline: SceneOutline,
+    unit: KafuoBookStructureUnit,
+  ): boolean =>
+    book.lessonBudget === true &&
+    outline.type === 'slide' &&
+    outline.contentRole === 'summary' &&
+    isSummaryUnit(unit);
   const taughtOn = (outline: SceneOutline, unit: KafuoBookStructureUnit): boolean =>
-    teaches(outline) &&
+    (teaches(outline) || summarySlideCoversSummaryUnit(outline, unit)) &&
     cites(outline, unit.contentUnitId) &&
     !(
       checkIds !== null &&
@@ -635,9 +644,15 @@ export function findBookCoverageGaps(
             cites(outline, unit.contentUnitId),
         );
         if (solutionIdx >= 0) {
-          const attemptIdx = outlines.findIndex(
-            (outline) => outline.type === 'quiz' && cites(outline, unit.contentUnitId),
-          );
+          // Experiment (owner, 1 Dec 2026): a one-slide-check lesson (g5.v13 MATH) has no
+          // attempt quiz for a check, so a later quiz citing the check (the objective's own
+          // quiz) is not its attempt and the order is not checked.
+          const attemptIdx =
+            book.oneSlideChecks === true
+              ? -1
+              : outlines.findIndex(
+                  (outline) => outline.type === 'quiz' && cites(outline, unit.contentUnitId),
+                );
           if (attemptIdx > solutionIdx) {
             gaps.push({
               kind: 'solution_before_try_it',
@@ -1570,41 +1585,8 @@ function teacherParityDiagnostics(
     }
   }
 
-  // I2 (g5.v13 only): the lesson summary unit is taught on one slide — the summary slide.
-  // If another slide also cites a summary unit that a summary slide already covers, flag it
-  // so the restructure drops or cleans the duplicate slide.
-  if (book.lessonBudget === true) {
-    const summaryUnitIds = new Set(
-      book.units.filter((u) => isSummaryUnit(u)).map((u) => String(u.contentUnitId)),
-    );
-    if (summaryUnitIds.size > 0) {
-      const coveredSummaryUnits = new Set<string>();
-      for (const outline of outlines) {
-        if (outline.type === 'slide' && outline.contentRole === 'summary') {
-          for (const id of outline.sourceContentUnitIds ?? []) {
-            if (summaryUnitIds.has(String(id))) coveredSummaryUnits.add(String(id));
-          }
-        }
-      }
-      if (coveredSummaryUnits.size > 0) {
-        outlines.forEach((outline, index) => {
-          if (outline.type !== 'slide' || outline.contentRole === 'summary') return;
-          const dupUnits = (outline.sourceContentUnitIds ?? [])
-            .map(String)
-            .filter((id) => coveredSummaryUnits.has(id));
-          if (dupUnits.length === 0) return;
-          diagnostics.push({
-            code: SUMMARY_DUPLICATED,
-            disposition: 'admin_correctable',
-            outlineIndex: index,
-            ...(outline.id ? { outlineId: outline.id } : {}),
-            field: 'sourceContentUnitIds',
-            message: `outline #${index + 1} cites summary unit ${dupUnits.join(', ')} which is already covered by the lesson summary slide; keep the summary on one slide`,
-          });
-        });
-      }
-    }
-  }
+  // (The I2 SUMMARY_DUPLICATED rule was removed on the owner's word, 2 Dec 2026: it rolled
+  // back plan fixes and fought the summary-box coverage rule.)
 
   // Visible working (I-2): the detectable hidden steps of a check or a cited
   // exercise must be written on its solution slides' title or key points.
@@ -1913,7 +1895,7 @@ function learnerFirstLines(
     /MATH_READING|VOCABULARY_LINK/.test(String(unit.kind ?? '')),
   );
   return [
-    `LEARNER-FIRST (${oneSlideChecks ? 'g5.v13' : oneIdea ? 'g5.v12' : 'g5.v10'}), for a weak student:`,
+    `LEARNER-FIRST (${oneSlideChecks ? 'g5.v13' : oneIdea ? 'g5.v12' : 'g5.v10'}). Teach clearly and accessibly without assuming the learner's ability level. Adapt explanation depth to conceptual difficulty, prerequisite knowledge, and reasoning complexity. Explain difficult steps thoroughly while keeping straightforward content concise.`,
     DEFINITION_BOX_RULE +
       (oneSlideChecks ? V13_CONCEPT_RULE : oneIdea ? ONE_IDEA_RULE : SAME_IDEA_RULE),
     ...(reading
@@ -2089,8 +2071,22 @@ function learnerFirstRequirement(
             'never one slide per exercise. Each exercise slide labels its items with the',
             'EXERCISE LABELS of the block (numbered once across the lesson, never restarting at',
             "«تمرين ١»), writes that label in each item's key point, puts the book's number only as a",
-            'small grey tag such as «(س٣٥ في كتابك)», states each item and solves EVERY listed item with compact',
-            'visible working. Never cite a unit marked exerciseUsable=false, except a',
+            // Experiment C5.5, group B (owner, 1 Dec 2026; g5.v13 MATH only): the plan holds no
+            // full working — the slide writer writes it from the unit text and the approved
+            // answers. The label and the book tag stay exactly as before (the guards read them).
+            ...(isMathV13
+              ? [
+                  "small grey tag such as «(س٣٥ في كتابك)», and states each item in the book's words (its",
+                  "statement or givens). Do NOT write an item's working or final answer in the plan: the",
+                  'slide writer writes the full working, step by step, from the book and the approved',
+                  'answers. Only a step the VISIBLE WORKING rule requires, for an item whose unit has',
+                  'hidden steps, is planned as its own key point. Never cite a unit marked',
+                  'exerciseUsable=false, except a',
+                ]
+              : [
+                  'small grey tag such as «(س٣٥ في كتابك)», states each item and solves EVERY listed item with compact',
+                  'visible working. Never cite a unit marked exerciseUsable=false, except a',
+                ]),
             'reason=instructions_only unit, which is only the instruction line of the exercises',
             'paired with the same example.',
           ]
@@ -2100,7 +2096,15 @@ function learnerFirstRequirement(
       ? [
           'VISIBLE VS SPOKEN (g5.v13): put facts the learner must see on the slide in keyPoints',
           '(definitions, equations, numbers with units, names and dates a quiz asks about, and',
-          'solution steps). Supporting printed textbook facts that must be said in narration',
+          // Experiment C5.5, group B (g5.v13 MATH only): an exercise slide's key points hold no working.
+          ...(isMathV13
+            ? [
+                "solution steps; an exercise slide's key points never hold an item's working or final",
+                'answer). Supporting printed textbook facts that must be said in narration',
+              ]
+            : [
+                'solution steps). Supporting printed textbook facts that must be said in narration',
+              ]),
           'without crowding the slide may go in narrationPoints (g5.v13 slide outlines only).',
           'Never put a fact cited by a quiz in narrationPoints only.',
         ]
@@ -2240,6 +2244,31 @@ export interface PlanWarning {
 
 /** g5.v12 warning: the first slide using a key concept carries no definition box. */
 export const DEFINITION_NOT_FIRST = 'DEFINITION_NOT_FIRST';
+/** Experiment (1 Dec 2026, audit RC5): the writer note a definition-first slide carries. */
+export const DEFINITION_FIRST_NOTE =
+  "DEFINITION FIRST: this is the first slide that uses this key concept. If its cited unit states a formal definition, write the book's whole definition sentence on the slide, complete and word for word (for example «X هي … حيث …»), with the term in bold inside that sentence; never shorten it to a heading, a formula and a gloss. In the narration, state it as the definition and explain what it means before using it; the slide keeps its own role (it may also teach a rule or formula).";
+
+/**
+ * Experiment (owner, 1 Dec 2026, audit RC5): add {@link DEFINITION_FIRST_NOTE} to the
+ * description of every outline a {@link DEFINITION_NOT_FIRST} warning names, once
+ * (idempotent). Never changes a role, a kind, the slide count or any other field.
+ */
+export function withDefinitionFirstNotes<T extends SceneOutline>(
+  outlines: readonly T[],
+  warnings: readonly PlanWarning[],
+): T[] {
+  const named = new Set(
+    warnings
+      .filter((warning) => warning.code === DEFINITION_NOT_FIRST && warning.outlineId)
+      .map((warning) => warning.outlineId!),
+  );
+  return outlines.map((outline) =>
+    named.has(outline.id) && !(outline.description ?? '').includes(DEFINITION_FIRST_NOTE)
+      ? { ...outline, description: `${outline.description ?? ''}\n\n${DEFINITION_FIRST_NOTE}`.trim() }
+      : outline,
+  );
+}
+
 /** g5.v12 warning: the exercise slides are not in the engine's order (easiest first). */
 export const EXERCISES_NOT_EASIEST_FIRST = 'EXERCISES_NOT_EASIEST_FIRST';
 /** g5.v12 warning: the plan has no closing summary slide. */

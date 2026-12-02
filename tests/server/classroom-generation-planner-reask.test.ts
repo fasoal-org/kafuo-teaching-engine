@@ -382,30 +382,30 @@ describe('generateClassroom: one bounded re-ask of the planner (g5.v12, EN-4)', 
   });
 
   it('Wave 2 (MI-3): a g5.v12 planner gets its own subject Skill body, so subjects differ', async () => {
-    const withSubjectSkill = (skillId: string): GovernedGenerationContext => ({
+    const withSubjectSkill = (skillId: string, version: string): GovernedGenerationContext => ({
       ...GOVERNED_CONTEXT,
       flow: GOVERNED_CONTEXT.flow.map((entry) => ({
         ...entry,
         skillPolicy: {
           required: [],
-          preferred: [{ skillId, version: 'v1' }],
-          allowed: [{ skillId, version: 'v1' }],
+          preferred: [{ skillId, version }],
+          allowed: [{ skillId, version }],
           combinationRestrictions: [],
         },
       })),
     });
     const { generateClassroom } = await import('@/lib/server/classroom-generation');
-    const skillTextFor = async (subjectCode: string, skillId: string) => {
+    const skillTextFor = async (subjectCode: string, skillId: string, version: string) => {
       mocks.generateSceneOutlinesFromRequirements.mockClear();
       outlineAnswers(answer('first plan'));
       await generateClassroom(
-        { requirement: 'Teach', governed: withSubjectSkill(skillId), subjectCode },
+        { requirement: 'Teach', governed: withSubjectSkill(skillId, version), subjectCode },
         { baseUrl: 'http://localhost', correction: { collectOutlineIssues: () => [] } },
       );
       return outlineCalls()[0]![4].subjectSkillText as string | undefined;
     };
-    const physics = await skillTextFor('PHYSICS', 'physics-conceptual-teaching');
-    const chemistry = await skillTextFor('CHEMISTRY', 'chemistry-scientific-teaching');
+    const physics = await skillTextFor('PHYSICS', 'physics-conceptual-teaching', 'v4');
+    const chemistry = await skillTextFor('CHEMISTRY', 'chemistry-scientific-teaching', 'v5');
     expect(physics).toBeTruthy();
     expect(chemistry).toBeTruthy();
     expect(physics).not.toBe(chemistry);

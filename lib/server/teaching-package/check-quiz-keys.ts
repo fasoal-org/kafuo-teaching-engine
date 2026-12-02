@@ -53,7 +53,7 @@ import {
   type FactUnit,
 } from '@/lib/server/teaching-package/book-fact-coverage';
 import type { SceneOutline } from '@/lib/types/generation';
-import type { KafuoTeacherGuideAnswer } from '@/lib/types/teaching-package';
+import type { KafuoBookStructure, KafuoTeacherGuideAnswer } from '@/lib/types/teaching-package';
 import type { QuizQuestion } from '@/lib/types/stage';
 
 /** Why a single-scene regeneration of a check quiz with no verifiable key is refused. */
@@ -235,6 +235,39 @@ export function isBankedCheckQuiz(
 }
 
 /**
+ * Experiment (owner, 1 Dec 2026): the guide's keyed items of the check («تحقق من فهمك»)
+ * and exercise units in the same lesson parts as `cited`, in book order (unit order, then
+ * the guide's own item order). Empty when no cited unit has a part.
+ */
+export function partKeyedItems(
+  keyed: readonly KeyedGuideItem[],
+  book: Pick<KafuoBookStructure, 'units'>,
+  cited: ReadonlySet<string>,
+): KeyedGuideItem[] {
+  const parts = new Set(
+    book.units
+      .filter((unit) => cited.has(String(unit.contentUnitId)) && unit.partIndex !== undefined)
+      .map((unit) => unit.partIndex!),
+  );
+  if (parts.size === 0) return [];
+  const order = new Map<string, number>();
+  book.units.forEach((unit, index) => {
+    if (
+      unit.partIndex !== undefined &&
+      parts.has(unit.partIndex) &&
+      (unit.element === 'try_it' || unit.element === 'exercise')
+    ) {
+      order.set(String(unit.contentUnitId), index);
+    }
+  });
+  return keyed
+    .map((item, index) => ({ item, index, unit: order.get(String(item.contentUnitId)) }))
+    .filter((entry): entry is typeof entry & { unit: number } => entry.unit !== undefined)
+    .sort((a, b) => a.unit - b.unit || a.index - b.index)
+    .map((entry) => entry.item);
+}
+
+/**
  * The references of a check quiz: the guide's keyed items of the units it cites, in book
  * order. Empty without a guide, or when none of its items is cited.
  *
@@ -251,20 +284,31 @@ export function checkQuizReferences(
   unitTexts?: ReadonlyMap<string, string>,
   factUnits?: readonly FactUnit[],
   plannedCount?: number,
+  /**
+   * Experiment (owner, 1 Dec 2026): with the book, a quiz whose cited units carry no keyed
+   * item takes the keyed check and exercise items of its own lesson parts instead
+   * ({@link partKeyedItems}). Before, a math check quiz citing only worked examples had no
+   * reference at all and was dropped unwritten in every run.
+   */
+  book?: Pick<KafuoBookStructure, 'units'>,
 ): CheckQuizReference[] {
   const cited = new Set((outline.sourceContentUnitIds ?? []).map(String));
-  const keyed: CheckQuizReference[] = guide
-    ? guide.keyed
-        .filter((item) => cited.has(String(item.contentUnitId)))
-        // A book choice names the book's own options by letter, which code cannot tie to a
-        // generated question's options: never a reference (review H1).
-        .filter((item) => item.answer.type !== 'choice')
-        .map((item, index) => {
-          const text = unitTexts?.get(String(item.contentUnitId));
-          const question = text ? guideItemQuestionText(text, item).trim() : '';
-          return { tag: `ITEM_${index + 1}`, item, question: question || null };
-        })
+  // A book choice names the book's own options by letter, which code cannot tie to a
+  // generated question's options: never a reference (review H1).
+  const usable = (item: KeyedGuideItem) => item.answer.type !== 'choice';
+  let pool: KeyedGuideItem[] = guide
+    ? guide.keyed.filter((item) => cited.has(String(item.contentUnitId))).filter(usable)
     : [];
+  if (pool.length === 0 && guide && book) {
+    pool = partKeyedItems(guide.keyed, book, cited)
+      .filter(usable)
+      .slice(0, plannedCount ?? Number.POSITIVE_INFINITY);
+  }
+  const keyed: CheckQuizReference[] = pool.map((item, index) => {
+    const text = unitTexts?.get(String(item.contentUnitId));
+    const question = text ? guideItemQuestionText(text, item).trim() : '';
+    return { tag: `ITEM_${index + 1}`, item, question: question || null };
+  });
   if (!factUnits) return keyed;
   const testedByKeyed = new Set(keyed.map((reference) => String(reference.item.contentUnitId)));
   // The room beyond one question for each unit that needs a fact reference.

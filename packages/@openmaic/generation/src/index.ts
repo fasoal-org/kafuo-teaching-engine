@@ -4,6 +4,7 @@ export type {
   GeneratedSlideData,
   GenerationResult,
   SceneGenerationContext,
+  TaughtPageNote,
 } from './pipeline-types.js';
 
 export {
@@ -289,6 +290,8 @@ export {
   formatImageDescription,
   formatImagePlaceholder,
   formatTeacherPersonaForPrompt,
+  TAUGHT_SO_FAR_MAX_PAGES,
+  taughtPageNote,
 } from './prompt-formatters.js';
 export type {
   ImageMapping,

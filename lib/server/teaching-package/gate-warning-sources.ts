@@ -34,9 +34,8 @@ import {
 } from '@/lib/server/teaching-package/book-coverage';
 import {
   evaluateLessonNarrationBudget,
-  LESSON_BUDGET_MAX_EXPLANATION_MINUTES,
-  LESSON_BUDGET_MAX_SCENES,
   LESSON_OVER_BUDGET,
+  lessonBudgetLimits,
   type LessonBudgetSnapshotMetrics,
 } from '@/lib/server/teaching-package/lesson-budget';
 import { readRetainedVersionContext } from '@/lib/persistence/teaching-package';
@@ -154,14 +153,19 @@ export const lessonBudgetWarningSource: WarningSource = async (context) => {
 
   // F4 (g5.v13): prefer stored measured TTS minutes from the attempt snapshot when present.
   let storedMeasured: LessonBudgetSnapshotMetrics | undefined;
+  // Experiment (owner, 1 Dec 2026): MATH maximum 30 / 30 from the attempt's subject.
+  let storedSubjectCode: string | null = null;
   if (typeof (context.queryable as { query?: unknown })?.query === 'function') {
     try {
       const retained = await readRetainedVersionContext(context.queryable, context.version.id, {
         tenantId: context.version.tenantId,
       });
-      storedMeasured = (
-        retained?.inputSnapshot as { lessonBudgetMeasured?: LessonBudgetSnapshotMetrics } | undefined
-      )?.lessonBudgetMeasured;
+      const snapshot = retained?.inputSnapshot as
+        | { lessonBudgetMeasured?: LessonBudgetSnapshotMetrics; subjectCode?: unknown }
+        | undefined;
+      storedMeasured = snapshot?.lessonBudgetMeasured;
+      storedSubjectCode =
+        typeof snapshot?.subjectCode === 'string' ? snapshot.subjectCode : null;
     } catch {
       // Fall back to estimated duration if snapshot cannot be read.
     }
@@ -169,18 +173,18 @@ export const lessonBudgetWarningSource: WarningSource = async (context) => {
 
   const measuredExplanation = storedMeasured?.measuredExplanationMinutes ?? null;
   const measuredSolution = storedMeasured?.measuredSolutionMinutes ?? null;
-  const effectiveMinutes =
-    measuredExplanation !== null ? measuredExplanation : estimatedMetrics.estimatedExplanationMinutes;
-  const durationSource: 'measured' | 'estimated' =
-    measuredExplanation !== null ? 'measured' : 'estimated';
+  // Experiment (owner, 2 Dec 2026): the budget ignores audio length for now; the estimate decides.
+  const effectiveMinutes = estimatedMetrics.estimatedExplanationMinutes;
+  const durationSource: 'measured' | 'estimated' = 'estimated';
 
+  const limits = lessonBudgetLimits(storedSubjectCode);
   const reasons: string[] = [];
-  if (scenes.length > LESSON_BUDGET_MAX_SCENES) {
-    reasons.push(`scenes ${scenes.length} > ${LESSON_BUDGET_MAX_SCENES}`);
+  if (scenes.length > limits.maxScenes) {
+    reasons.push(`scenes ${scenes.length} > ${limits.maxScenes}`);
   }
-  if (effectiveMinutes > LESSON_BUDGET_MAX_EXPLANATION_MINUTES) {
+  if (effectiveMinutes > limits.maxExplanationMinutes) {
     reasons.push(
-      `explanation ${effectiveMinutes} min (${durationSource}) > ${LESSON_BUDGET_MAX_EXPLANATION_MINUTES} min`,
+      `explanation ${effectiveMinutes} min (${durationSource}) > ${limits.maxExplanationMinutes} min`,
     );
   }
   if (reasons.length === 0) return [];

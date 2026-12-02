@@ -19,6 +19,8 @@ import type {
   TeachingSkillPolicy,
 } from '@/lib/types/teaching-package';
 import { TEACHING_SKILLS_CONTRACT_V1 } from '@/lib/server/teaching-package/kafuo-request';
+import { buildDeterministicKafuoRequirement } from '@/lib/server/teaching-package/kafuo-requirement';
+import { REQUIREMENT_ITEM } from './kafuo-requirement-fixture';
 import { makeSlideScene } from '../agent-runtime/_stage-fixtures';
 
 const mocks = vi.hoisted(() => ({
@@ -4464,6 +4466,49 @@ describe('teaching package generation runner — Kafuo Layer B', () => {
         requirement.indexOf('For every outline, return a non-empty'),
       );
       expect((await readAttemptByIdFor(attemptId)).status).toBe('succeeded');
+    });
+
+    describe('C5.9: the requirement asks for teachingStage only where the planner still writes it', () => {
+      const realRequirement = (version: string) =>
+        buildDeterministicKafuoRequirement({
+          learningItem: REQUIREMENT_ITEM,
+          learningObjectives: OBJECTIVES,
+          teachingModel: { key: 'g5', version, flow: BOOK_FLOW },
+        });
+      const OLD_CONSTRAINT = '- Every outline carries `teachingStage` exactly as specified above (5).';
+      const NEW_CONSTRAINT =
+        "- The server assigns each outline's `teachingStage`; do not return it (5).";
+
+      it('g5.v13 with a book-part map (the server assigns the stage): the two sentences say so', async () => {
+        const seen: Seen = {};
+        mockBookRun({ first: planWithGaps }, seen);
+        await startBook({ ...bookContext('g5.v13'), requirement: realRequirement('g5.v13') });
+        const requirement = seen.requirement!;
+        expect(requirement).not.toContain('MUST carry');
+        expect(requirement).not.toContain(OLD_CONSTRAINT);
+        expect(requirement).toContain(NEW_CONSTRAINT);
+        expect(requirement).toContain(
+          "The server assigns each outline's\n`teachingStage` from the Content Units it cites and the lesson parts: do not return\n`teachingStage`.",
+        );
+      });
+
+      it('g5.v13 without a book-part map and g5.v12: the requirement is sent as built', async () => {
+        const v13Seen: Seen = {};
+        mockBookRun({ first: planWithGaps }, v13Seen);
+        const noMap = { ...bookContext('g5.v13'), requirement: realRequirement('g5.v13') };
+        delete (noMap as { bookStructure?: unknown }).bookStructure;
+        await startBook(noMap as ReturnType<typeof bookContext>);
+        expect(v13Seen.requirement!.startsWith(realRequirement('g5.v13'))).toBe(true);
+        expect(v13Seen.requirement).toContain(OLD_CONSTRAINT);
+        expect(v13Seen.requirement).not.toContain(NEW_CONSTRAINT);
+
+        const v12Seen: Seen = {};
+        mockBookRun({ first: planWithGaps }, v12Seen);
+        await startBook({ ...bookContext('g5.v12'), requirement: realRequirement('g5.v12') });
+        expect(v12Seen.requirement!.startsWith(realRequirement('g5.v12'))).toBe(true);
+        expect(v12Seen.requirement).toContain(OLD_CONSTRAINT);
+        expect(v12Seen.requirement).not.toContain(NEW_CONSTRAINT);
+      });
     });
 
     it('EN-2 / EN-7: the plan is placed inside the repair stage, and a gap the repair taught is no gap at Submit', async () => {

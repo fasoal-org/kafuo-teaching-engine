@@ -6,6 +6,8 @@ import {
   evaluatePlanBudget,
   LESSON_BUDGET_MAX_SCENES,
   LESSON_OVER_BUDGET,
+  lessonBudgetLimits,
+  lessonBudgetLimitsForBook,
   reservedAttemptQuizCount,
   runLessonBudgetNarrationTrimPass,
   slidesOverWordCapForTrim,
@@ -71,7 +73,8 @@ describe('W5: g5.v13 lesson budget gates', () => {
 
   it('excludes solution slides from 20-min duration budget and finds >220-word slides for trim', () => {
     const words250 = Array.from({ length: 250 }, (_, i) => `كلمة${i}`).join(' ');
-    const words2300 = Array.from({ length: 2300 }, (_, i) => `شرح${i}`).join(' ');
+    // 2,600 + 250 = 2,850 explanation words: over 20 min at 135 words a minute (owner, 2 Dec 2026).
+    const words2300 = Array.from({ length: 2600 }, (_, i) => `شرح${i}`).join(' ');
     const words500 = Array.from({ length: 500 }, (_, i) => `حل${i}`).join(' ');
 
     const scenes = [
@@ -110,7 +113,7 @@ describe('W5: g5.v13 lesson budget gates', () => {
 
     const { metrics, diagnostic } = evaluateLessonNarrationBudget(scenes);
     expect(metrics.sceneCount).toBe(4);
-    expect(metrics.explanationWords).toBe(2550);
+    expect(metrics.explanationWords).toBe(2850);
     expect(metrics.solutionWords).toBe(500);
     expect(metrics.overBudget).toBe(true);
     expect(diagnostic?.code).toBe(LESSON_OVER_BUDGET);
@@ -311,8 +314,8 @@ describe('W5: g5.v13 lesson budget gates', () => {
     expect(withinRes.ran).toBe(false);
     expect(calls).toBe(0);
 
-    // 2. Over 20 min (>2400 words) + slide >220 words: trim ACCEPTED when facts are preserved
-    const longWords = `${Array.from({ length: 2500 }, (_, i) => `كلمة${i}`).join(' ')} 300 دوبسون (DU)`;
+    // 2. Over 20 min (>2700 words at 135 a minute) + slide >220 words: trim ACCEPTED when facts are preserved
+    const longWords = `${Array.from({ length: 2800 }, (_, i) => `كلمة${i}`).join(' ')} 300 دوبسون (DU)`;
     const longSceneAccept = {
       ...shortScene,
       actions: [{ type: 'speech', text: longWords }],
@@ -349,17 +352,29 @@ describe('W5: g5.v13 lesson budget gates', () => {
     expect(longSceneReject.actions[0]?.text).toBe(longWords);
   });
 
-  it('F4: Submit prefers stored measured TTS minutes over words/120 estimate', async () => {
-    // 2520 words -> estimated 21 min (>20), but stored measured TTS is 18.5 min (<=20) -> no warning!
-    const words2520 = Array.from({ length: 2520 }, (_, i) => `كلمة${i}`).join(' ');
-    const scenes = [
+  it('F4 (owner, 2 Dec 2026): Submit ignores measured audio length for now; estimate decides and measured minutes stay in params', async () => {
+    // MATH cap = 30 min. Words = 3753 -> 3753 / 135 = 27.8 min (<= 30), while measured audio is 31 min (> 30).
+    const words278Min = Array.from({ length: 3753 }, (_, i) => `كلمة${i}`).join(' ');
+    const underEstimateScenes = [
       {
         id: 'sc1',
         order: 1,
         type: 'slide',
         title: 'الأوزون',
         content: { type: 'slide', contentRole: 'explanation', elements: [] },
-        actions: [{ type: 'speech', text: words2520 }],
+        actions: [{ type: 'speech', text: words278Min }],
+      },
+    ];
+    // Over-budget words for MATH: 4212 / 135 = 31.2 min (> 30).
+    const words312Min = Array.from({ length: 4212 }, (_, i) => `كلمة${i}`).join(' ');
+    const overEstimateScenes = [
+      {
+        id: 'sc1',
+        order: 1,
+        type: 'slide',
+        title: 'الأوزون',
+        content: { type: 'slide', contentRole: 'explanation', elements: [] },
+        actions: [{ type: 'speech', text: words312Min }],
       },
     ];
     const mockQueryable = (measuredExplanationMinutes: number) => ({
@@ -370,17 +385,18 @@ describe('W5: g5.v13 lesson budget gates', () => {
             predecessor_version_id: null,
             attempt_id: 'att-1',
             input_snapshot: {
+              subjectCode: 'MATH',
               lessonBudgetMeasured: {
                 sceneCount: 1,
                 slideCount: 1,
                 quizCount: 0,
-                explanationWords: 2520,
+                explanationWords: 3753,
                 solutionWords: 0,
-                estimatedExplanationMinutes: 21,
+                estimatedExplanationMinutes: 27.8,
                 estimatedSolutionMinutes: 0,
                 measuredExplanationMinutes,
                 measuredSolutionMinutes: 0,
-                overBudget: measuredExplanationMinutes > 20,
+                overBudget: measuredExplanationMinutes > 30,
                 reasons: [],
               },
             },
@@ -391,38 +407,41 @@ describe('W5: g5.v13 lesson budget gates', () => {
       }),
     });
 
-    // Measured 18.5 min <= 20 -> overrides 21-min estimate -> no warning
+    // Measured 31 min (> 30) with estimated 27.8 min (<= 30) -> no warning
     const okWarnings = await lessonBudgetWarningSource({
       gate: 'submit',
       version: {
-        id: 'v-measured-ok',
+        id: 'v-measured-ignored',
         tenantId: 't1',
         currentStageId: 'st1',
         teachingModel: { key: 'g5', version: 'g5.v13' },
       } as never,
-      queryable: mockQueryable(18.5) as never,
-      scenes: async () => scenes as never,
+      queryable: mockQueryable(31) as never,
+      scenes: async () => underEstimateScenes as never,
     });
     expect(okWarnings).toEqual([]);
 
-    // Measured 22.4 min > 20 -> raises LESSON_OVER_BUDGET labelled 'measured'
+    // Estimated 31.2 min (> 30) with measured 31 min -> raises LESSON_OVER_BUDGET labelled 'estimated',
+    // and params.measuredExplanationMinutes is still populated for information.
     const overWarnings = await lessonBudgetWarningSource({
       gate: 'submit',
       version: {
-        id: 'v-measured-over',
+        id: 'v-estimated-over',
         tenantId: 't1',
         currentStageId: 'st1',
         teachingModel: { key: 'g5', version: 'g5.v13' },
       } as never,
-      queryable: mockQueryable(22.4) as never,
-      scenes: async () => scenes as never,
+      queryable: mockQueryable(31) as never,
+      scenes: async () => overEstimateScenes as never,
     });
     expect(overWarnings.length).toBe(1);
     expect(overWarnings[0]?.code).toBe(LESSON_OVER_BUDGET);
-    expect(overWarnings[0]?.message).toContain('22.4 min (measured)');
-    expect((overWarnings[0]?.params as { durationSource?: string } | undefined)?.durationSource).toBe(
-      'measured',
-    );
+    expect(overWarnings[0]?.message).toContain('31.2 min (estimated)');
+    const params = overWarnings[0]?.params as
+      | { durationSource?: string; measuredExplanationMinutes?: number | null }
+      | undefined;
+    expect(params?.durationSource).toBe('estimated');
+    expect(params?.measuredExplanationMinutes).toBe(31);
   });
 
   it('P1: v13 scenes-phase checkpoint with injected attempts and exercises block re-diagnoses with only LESSON_OVER_BUDGET, and clears after ignore', () => {
@@ -588,5 +607,32 @@ describe('W5: g5.v13 lesson budget gates', () => {
     ];
     const misplacedDiagnosis = diagnoseCandidateOutlines(misplaced, ctx);
     expect(misplacedDiagnosis.blocking.map((d) => d.code)).toContain('EXERCISES_MISPLACED');
+  });
+});
+
+describe('experiment 1 Dec 2026: MATH budget maximum 30 / 30', () => {
+  it('gives MATH 30 scenes and 30 minutes and keeps every other subject at 20 / 20', () => {
+    expect(lessonBudgetLimits('MATH')).toEqual({ maxScenes: 30, maxExplanationMinutes: 30 });
+    expect(lessonBudgetLimits(' math ')).toEqual({ maxScenes: 30, maxExplanationMinutes: 30 });
+    expect(lessonBudgetLimits('PHYSICS')).toEqual({ maxScenes: 20, maxExplanationMinutes: 20 });
+    expect(lessonBudgetLimits(null)).toEqual({ maxScenes: 20, maxExplanationMinutes: 20 });
+    expect(lessonBudgetLimitsForBook({ oneSlideChecks: true }).maxScenes).toBe(30);
+    expect(lessonBudgetLimitsForBook(undefined).maxScenes).toBe(LESSON_BUDGET_MAX_SCENES);
+  });
+
+  it('a 25-scene plan is within the MATH maximum but over the default', () => {
+    const outlines = Array.from({ length: 25 }, (_, i) => ({
+      id: `o${i}`,
+      type: 'slide',
+      title: `T${i}`,
+      order: i + 1,
+      keyPoints: [],
+    })) as unknown as SceneOutline[];
+    expect(evaluatePlanBudget(outlines).overBudget).toBe(true);
+    expect(evaluatePlanBudget(outlines, lessonBudgetLimits('MATH').maxScenes).overBudget).toBe(
+      false,
+    );
+    expect(canInsertSceneWithinBudget(25, true, 30).allowed).toBe(true);
+    expect(canInsertSceneWithinBudget(30, true, 30).allowed).toBe(false);
   });
 });

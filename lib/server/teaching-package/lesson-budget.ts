@@ -12,14 +12,18 @@
  */
 import type { OutlineDiagnostic, SceneOutline } from '@openmaic/generation';
 import {
+  DEFAULT_LESSON_BUDGET_LIMITS,
   LESSON_BUDGET_MAX_EXPLANATION_MINUTES,
   LESSON_BUDGET_MAX_SCENES,
+  lessonBudgetLimits,
   measureNarrationStyle,
   WORDS_PER_MINUTE_ESTIMATE,
+  type LessonBudgetLimits,
   type MeterSceneInput,
 } from '@/lib/server/speech/narration-style-meter';
 import { planAttemptQuizCount } from '@/lib/server/teaching-package/attempt-quizzes';
 import type { CoverageBookStructure } from '@/lib/server/teaching-package/book-coverage';
+import { mapWithConcurrency } from '@/lib/utils/concurrency';
 import type { BookUnitFacts } from '@/lib/server/teaching-package/hidden-step-types';
 import {
   FactHaystack,
@@ -28,10 +32,23 @@ import {
 } from '@/lib/server/teaching-package/book-fact-coverage';
 
 export {
+  DEFAULT_LESSON_BUDGET_LIMITS,
   LESSON_BUDGET_MAX_EXPLANATION_MINUTES,
   LESSON_BUDGET_MAX_SCENES,
+  lessonBudgetLimits,
   WORDS_PER_MINUTE_ESTIMATE,
+  type LessonBudgetLimits,
 };
+
+/**
+ * Experiment (owner, 1 Dec 2026): the limits for a coverage book. `oneSlideChecks` is set
+ * exactly for a g5.v13 MATH lesson (`isOneSlideCheckLesson`), so it selects MATH's 30 / 30.
+ */
+export function lessonBudgetLimitsForBook(
+  book: { oneSlideChecks?: boolean } | null | undefined,
+): LessonBudgetLimits {
+  return lessonBudgetLimits(book?.oneSlideChecks === true ? 'MATH' : null);
+}
 
 /** Diagnostic and warning code for a g5.v13 lesson exceeding scene or duration budget. */
 export const LESSON_OVER_BUDGET = 'LESSON_OVER_BUDGET';
@@ -156,11 +173,12 @@ export function evaluatePlanBudget(
  */
 export function evaluateLessonNarrationBudget(
   scenes: MeterSceneInput[],
+  limits: LessonBudgetLimits = DEFAULT_LESSON_BUDGET_LIMITS,
 ): {
   metrics: LessonBudgetSnapshotMetrics;
   diagnostic: OutlineDiagnostic | null;
 } {
-  const report = measureNarrationStyle(scenes);
+  const report = measureNarrationStyle(scenes, limits);
   const metrics: LessonBudgetSnapshotMetrics = {
     sceneCount: report.sceneCount.total,
     slideCount: report.sceneCount.slides,
@@ -193,9 +211,10 @@ export function evaluateLessonNarrationBudget(
 export function slidesOverWordCapForTrim(
   scenes: MeterSceneInput[],
   maxSlideWords: number = LESSON_BUDGET_MAX_SLIDE_WORDS,
+  maxExplanationMinutes: number = LESSON_BUDGET_MAX_EXPLANATION_MINUTES,
 ): Array<{ id: string; order: number; words: number }> {
   const report = measureNarrationStyle(scenes);
-  if (report.explanation.duration.estimatedMinutes <= LESSON_BUDGET_MAX_EXPLANATION_MINUTES) {
+  if (report.explanation.duration.estimatedMinutes <= maxExplanationMinutes) {
     return [];
   }
   const solutionOrders = new Set(report.solution.slideOrders);
@@ -293,6 +312,13 @@ export async function runLessonBudgetNarrationTrimPass<
   factUnits: readonly FactUnit[];
   unitRolesByUnitId?: ReadonlyMap<string, string>;
   maxSlideWords?: number;
+  /** Experiment (1 Dec 2026): MATH 30, others 20 (`lessonBudgetLimits`). */
+  maxExplanationMinutes?: number;
+  /**
+   * Experiment C5.6 (owner, 1 Dec 2026): how many trim narrations run at once. Absent → one
+   * at a time, as before.
+   */
+  concurrency?: number;
   regenerateNarration: (
     scene: T,
     outline: SceneOutline,
@@ -322,7 +348,11 @@ export async function runLessonBudgetNarrationTrimPass<
     };
   });
 
-  const candidates = slidesOverWordCapForTrim(meterInput, maxSlideWords);
+  const candidates = slidesOverWordCapForTrim(
+    meterInput,
+    maxSlideWords,
+    input.maxExplanationMinutes ?? LESSON_BUDGET_MAX_EXPLANATION_MINUTES,
+  );
   if (candidates.length === 0) {
     return { ran: false, trimmedSceneIds: [], rejectedSceneIds: [] };
   }
@@ -331,11 +361,15 @@ export async function runLessonBudgetNarrationTrimPass<
   const rejectedSceneIds: string[] = [];
   const sceneById = new Map(scenes.map((s) => [s.id, s]));
 
-  for (const candidate of candidates) {
+  // Experiment C5.6 (owner, 1 Dec 2026, N1 narration): the trim narrations may run side by
+  // side, at most `concurrency` at once. Every candidate keeps its own note, its acceptance
+  // and its place in the result lists: they are judged below in the candidates' order
+  // (longest first), whatever order the calls finish in.
+  const planned = candidates.flatMap((candidate) => {
     const scene = sceneById.get(candidate.id);
-    if (!scene) continue;
+    if (!scene) return [];
     const outline = scene.outlineId ? outlineById.get(scene.outlineId) : undefined;
-    if (!outline) continue;
+    if (!outline) return [];
 
     const mustKeep = [...(outline.keyPoints ?? []), ...(outline.narrationPoints ?? [])]
       .filter((p) => typeof p === 'string' && p.trim().length > 0)
@@ -343,8 +377,16 @@ export async function runLessonBudgetNarrationTrimPass<
     const fixNote =
       `Shorten this slide's narration to under ${maxSlideWords} words (currently ${candidate.words} words). ` +
       `Keep every required fact from keyPoints and narrationPoints intact (${mustKeep}); trim only filler, repetition, and wordiness.`;
-
-    const nextActions = await regenerateNarration(scene, outline, fixNote);
+    return [{ scene, outline, fixNote }];
+  });
+  const regenerated = await mapWithConcurrency(
+    planned,
+    Math.max(1, Math.floor(input.concurrency ?? 1)),
+    ({ scene, outline, fixNote }) => regenerateNarration(scene, outline, fixNote),
+  );
+  for (const [{ scene, outline }, nextActions] of planned.map(
+    (entry, index) => [entry, regenerated[index]] as const,
+  )) {
     if (!nextActions || nextActions.length === 0) {
       rejectedSceneIds.push(scene.id);
       continue;

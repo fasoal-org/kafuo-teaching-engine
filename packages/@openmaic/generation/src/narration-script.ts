@@ -30,6 +30,13 @@ export interface SpokenScriptOptions {
    * through the step-by-step solution. Absent/false → v12 & non-MATH byte-identical.
    */
   oneSlideCheckPauseRule?: boolean;
+  /**
+   * C5.6 (g5.v13 MATH package generation, slides only): the opening-variety line suggests
+   * one fixed opener, chosen by page number ({@link suggestedPageOpener}), instead of
+   * quoting the previous scene's narration — a slide's narration then reads no other
+   * narration. Absent/false → byte-identical.
+   */
+  pageOpeners?: boolean;
 }
 
 export type SceneTransitionKind =
@@ -238,13 +245,13 @@ const TRANSITION_INSTRUCTIONS: Readonly<
   Record<SceneTransitionKind, (t: SceneTransition) => string>
 > = {
   opening: (t) =>
-    `OPENING SCENE (page 1 of ${t.totalPages}). Greet once and introduce the lesson or its first topic («${t.title}») by name, said in spoken form.`,
+    `OPENING SCENE (page 1 of ${t.totalPages}). Greet once and introduce the lesson or its first topic («${t.title}») by name, said in spoken form. Then say in plain words what the lesson is about, and say as a plain statement, not only a question, why it is worth learning: what the learner needs it for and what they will be able to do after it, built from the lesson's title, objectives and approved source. Keep it scientifically correct and add no fact, value or story the source does not give.`,
   'new-topic': (t) =>
-    `NEW TOPIC (page ${t.pageIndex} of ${t.totalPages}). This is a new topic: «${t.title}». Open from this slide's own content: a question it answers, something visible on it, or the problem it solves. Make the new topic clear in your own words. Do not restate or summarise the previous slide; link back in a few words only when this slide cannot be understood without it. Do not greet.`,
+    `NEW TOPIC (page ${t.pageIndex} of ${t.totalPages}). This is a new topic: «${t.title}». Open from this slide's own content: a question it answers, something visible on it, or the problem it solves. Make the new topic clear in your own words and, in one sentence, why it matters here; link it to earlier content only when this lesson actually taught it, and never invent motivation or repeat the learning objectives. Do not restate or summarise the previous slide; link back in a few words only when this slide cannot be understood without it. Do not greet.`,
   continuation: (t) =>
     `CONTINUATION (page ${t.pageIndex} of ${t.totalPages}) of the same topic. Carry on from the next step, number, case or part of the picture; do not open with a recap or a stock continuation phrase; do not repeat the full title «${t.title}» mechanically and do not call it a new topic. Do not greet.`,
   'worked-example': (t) =>
-    `WORKED EXAMPLE (page ${t.pageIndex} of ${t.totalPages}): «${t.title}». Your FIRST spoken \`text\` must introduce it as an example and say what it demonstrates. Do not restate the previous slide first. Do not greet.`,
+    `WORKED EXAMPLE (page ${t.pageIndex} of ${t.totalPages}): «${t.title}». Your FIRST spoken \`text\` must introduce it as an example and say what it demonstrates and the skill it builds. Do not restate the previous slide first. Do not greet.`,
   practice: (t) =>
     `PRACTICE (page ${t.pageIndex} of ${t.totalPages}): «${t.title}». Your FIRST spoken \`text\` must clearly announce that it is time to practise. Do not restate the previous slide first. Do not greet.`,
   summary: (t) =>
@@ -265,6 +272,32 @@ export const SPOKEN_SCRIPT_ASSETS: readonly string[] = [
   'snippets/narration-signposting-saudi.md',
   'snippets/narration-signposting-msa.md',
 ];
+
+/**
+ * Experiment C5.6 (owner, 1 Dec 2026, N1 narration): the Saudi spoken connectors a page may
+ * open with, as the register policy names them. None that the narration style meter counts
+ * as a fixed lead-in («طيب،»، «خلونا»، «ننتقل»، «ونكمل الحين»، «للتأكد»), so a suggested
+ * opener never raises that count.
+ */
+export const SUGGESTED_PAGE_OPENERS: readonly string[] = [
+  'الحين',
+  'هذي',
+  'كذا',
+  'بعدين',
+  'عندنا',
+  'عشان',
+  'يطلع معنا',
+];
+
+/**
+ * Experiment C5.6: the opener of one page, by its page number: two neighbouring pages never
+ * share one, and the same lesson always gets the same openers.
+ */
+export function suggestedPageOpener(pageIndex: number): string {
+  const size = SUGGESTED_PAGE_OPENERS.length;
+  const position = (((Math.max(1, Math.floor(pageIndex)) - 1) % size) + size) % size;
+  return SUGGESTED_PAGE_OPENERS[position]!;
+}
 
 export interface SpokenScriptContext {
   hasSpokenScriptPolicy: boolean;
@@ -317,11 +350,19 @@ export function buildSpokenScriptContext(
   const scene = transition
     ? [
         `**This Scene:** ${describeSceneTransition(transition)}`,
-        ...(previousOpening?.trim()
-          ? [
-              `For variety, the previous scene's narration included «${previousOpening.trim().slice(0, 120)}»; open this scene with different wording.`,
-            ]
-          : []),
+        // Experiment C5.6: with fixed openers the line suggests this page's own opener
+        // (never on page 1, which has no previous scene) and quotes no narration.
+        ...(options.pageOpeners === true
+          ? options.language === 'arabic' && transition.pageIndex > 1
+            ? [
+                `For variety, open this scene with «${suggestedPageOpener(transition.pageIndex)}»; the pages before and after it open with other words.`,
+              ]
+            : []
+          : previousOpening?.trim()
+            ? [
+                `For variety, the previous scene's narration included «${previousOpening.trim().slice(0, 120)}»; open this scene with different wording.`,
+              ]
+            : []),
       ].join('\n')
     : '**This Scene:** no page position is known; open naturally without greeting unless this is clearly the lesson opening.';
   return {

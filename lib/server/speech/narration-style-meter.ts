@@ -1,6 +1,38 @@
 export const LESSON_BUDGET_MAX_SCENES = 20;
 export const LESSON_BUDGET_MAX_EXPLANATION_MINUTES = 20;
-export const WORDS_PER_MINUTE_ESTIMATE = 120;
+/**
+ * Experiment (owner, 2 Dec 2026): the estimate converts narration words at 135 words a
+ * minute (was 120; the C5.3 audio measured about 122). Stored audio, when every slide has
+ * it, still wins over this estimate.
+ */
+export const WORDS_PER_MINUTE_ESTIMATE = 135;
+
+/**
+ * Experiment (owner, 1 Dec 2026): a MATH lesson's maximum is 30 scenes and 30 minutes.
+ * These are maximums, not targets; every other subject keeps 20 / 20.
+ */
+export const LESSON_BUDGET_MATH_MAX_SCENES = 30;
+export const LESSON_BUDGET_MATH_MAX_EXPLANATION_MINUTES = 30;
+
+export interface LessonBudgetLimits {
+  maxScenes: number;
+  maxExplanationMinutes: number;
+}
+
+export const DEFAULT_LESSON_BUDGET_LIMITS: LessonBudgetLimits = {
+  maxScenes: LESSON_BUDGET_MAX_SCENES,
+  maxExplanationMinutes: LESSON_BUDGET_MAX_EXPLANATION_MINUTES,
+};
+
+/** The g5.v13 lesson budget maximums for a subject (MATH 30 / 30, others 20 / 20). */
+export function lessonBudgetLimits(subjectCode: string | null | undefined): LessonBudgetLimits {
+  return (subjectCode ?? '').trim().toUpperCase() === 'MATH'
+    ? {
+        maxScenes: LESSON_BUDGET_MATH_MAX_SCENES,
+        maxExplanationMinutes: LESSON_BUDGET_MATH_MAX_EXPLANATION_MINUTES,
+      }
+    : DEFAULT_LESSON_BUDGET_LIMITS;
+}
 
 export interface MeterActionInput {
   type?: string;
@@ -396,7 +428,10 @@ function buildDurationEstimate(
   };
 }
 
-export function measureNarrationStyle(scenes: MeterSceneInput[]): NarrationStyleReport {
+export function measureNarrationStyle(
+  scenes: MeterSceneInput[],
+  limits: LessonBudgetLimits = DEFAULT_LESSON_BUDGET_LIMITS,
+): NarrationStyleReport {
   let totalSlides = 0;
   let totalQuizzes = 0;
   let totalOther = 0;
@@ -631,16 +666,15 @@ export function measureNarrationStyle(scenes: MeterSceneInput[]): NarrationStyle
   );
 
   const totalSceneCount = totalSlides + totalQuizzes + totalOther;
-  const overSceneBudget = totalSceneCount > LESSON_BUDGET_MAX_SCENES;
-  const overDurationBudget =
-    explanationDuration.effectiveMinutes > LESSON_BUDGET_MAX_EXPLANATION_MINUTES;
+  const overSceneBudget = totalSceneCount > limits.maxScenes;
+  const overDurationBudget = explanationDuration.effectiveMinutes > limits.maxExplanationMinutes;
   const budgetReasons: string[] = [];
   if (overSceneBudget) {
-    budgetReasons.push(`scenes ${totalSceneCount} > ${LESSON_BUDGET_MAX_SCENES}`);
+    budgetReasons.push(`scenes ${totalSceneCount} > ${limits.maxScenes}`);
   }
   if (overDurationBudget) {
     budgetReasons.push(
-      `explanation ${explanationDuration.effectiveMinutes} min (${explanationDuration.effectiveSource}) > ${LESSON_BUDGET_MAX_EXPLANATION_MINUTES} min`,
+      `explanation ${explanationDuration.effectiveMinutes} min (${explanationDuration.effectiveSource}) > ${limits.maxExplanationMinutes} min`,
     );
   }
 
@@ -665,8 +699,8 @@ export function measureNarrationStyle(scenes: MeterSceneInput[]): NarrationStyle
       duration: solutionDuration,
     },
     budget: {
-      maxScenes: LESSON_BUDGET_MAX_SCENES,
-      maxExplanationMinutes: LESSON_BUDGET_MAX_EXPLANATION_MINUTES,
+      maxScenes: limits.maxScenes,
+      maxExplanationMinutes: limits.maxExplanationMinutes,
       overBudget: overSceneBudget || overDurationBudget,
       overSceneBudget,
       overDurationBudget,
