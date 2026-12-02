@@ -290,27 +290,63 @@ describe('generateTTSForClassroom concurrency (TTS_AR_CONCURRENCY, SATTS plan §
     expect(state.peak).toBe(1);
   });
 
-  it('Cartesia keeps its own cap: 2 in flight by default, even with TTS_AR_CONCURRENCY=6', async () => {
+  it('Cartesia keeps its own cap: 4 in flight by default with no 1 s start gap', async () => {
+    delete process.env.TTS_BATCH_START_GAP_MS;
     vi.stubEnv('TTS_CARTESIA_API_KEY', 'server-cartesia-key');
-    const state = trackInFlight();
+    const state = { inFlight: 0, peak: 0 };
+    const starts: number[] = [];
+    mocks.generateTTS.mockImplementation(async () => {
+      starts.push(Date.now());
+      state.inFlight += 1;
+      state.peak = Math.max(state.peak, state.inFlight);
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      state.inFlight -= 1;
+      return { audio: new Uint8Array([1, 2, 3]), format: 'mp3' };
+    });
     const { generateTTSForClassroom } = await load();
+    const startedAt = Date.now();
     const summary = await generateTTSForClassroom(manyScenes(4, 2), 'stage-1', '', {
       stage: { subjectCode: 'CHEMISTRY', language: 'ar-SA' },
     });
+    const elapsedMs = Date.now() - startedAt;
     expect(summary).toMatchObject({ generated: 8, failed: 0 });
     expect(mocks.generateTTS.mock.calls[0]![0]).toMatchObject({ providerId: 'cartesia-tts' });
-    expect(state.peak).toBe(2);
+    expect(state.peak).toBe(4);
+    expect(starts).toHaveLength(8);
+    // 8 syntheses with 0 ms gap and 4 in flight finish far below even a single 1 s gap.
+    expect(elapsedMs).toBeLessThan(600);
+    const sorted = [...starts].sort((a, b) => a - b);
+    expect(sorted[3]! - sorted[0]!).toBeLessThan(200);
   });
 
-  it('TTS_CARTESIA_BATCH_CONCURRENCY raises the Cartesia cap; other routes keep the pool cap', async () => {
+  it('Qwen (non-Cartesia) keeps the default 1 s spacing between starts when env override is unset', async () => {
+    delete process.env.TTS_BATCH_START_GAP_MS;
+    vi.stubEnv('TTS_QWEN_API_KEY', 'server-qwen-key');
+    const starts: number[] = [];
+    mocks.generateTTS.mockImplementation(async () => {
+      starts.push(Date.now());
+      return { audio: new Uint8Array([1, 2, 3]), format: 'mp3' };
+    });
+    const { generateTTSForClassroom } = await load();
+    const summary = await generateTTSForClassroom(manyScenes(1, 2), 'stage-1', '', {
+      stage: { subjectCode: 'MATH', language: 'ar-SA' },
+    });
+    expect(summary).toMatchObject({ generated: 2, failed: 0 });
+    expect(mocks.generateTTS.mock.calls[0]![0]).toMatchObject({ providerId: 'qwen-tts' });
+    expect(starts).toHaveLength(2);
+    const sorted = [...starts].sort((a, b) => a - b);
+    expect(sorted[1]! - sorted[0]!).toBeGreaterThanOrEqual(950);
+  });
+
+  it('TTS_CARTESIA_BATCH_CONCURRENCY overrides the Cartesia cap; other routes keep the pool cap', async () => {
     vi.stubEnv('TTS_CARTESIA_API_KEY', 'server-cartesia-key');
-    vi.stubEnv('TTS_CARTESIA_BATCH_CONCURRENCY', '3');
+    vi.stubEnv('TTS_CARTESIA_BATCH_CONCURRENCY', '2');
     const cartesia = trackInFlight();
     const { generateTTSForClassroom } = await load();
     await generateTTSForClassroom(manyScenes(4, 2), 'stage-1', '', {
       stage: { subjectCode: 'CHEMISTRY', language: 'ar-SA' },
     });
-    expect(cartesia.peak).toBe(3);
+    expect(cartesia.peak).toBe(2);
   });
 
   it('parallel builds share ONE process-wide Cartesia cap (plan D-8), not one cap each', async () => {
@@ -346,12 +382,52 @@ describe('generateTTSForClassroom concurrency (TTS_AR_CONCURRENCY, SATTS plan §
     };
     const summaries = await Promise.all(
       ['stage-a', 'stage-b'].map((id) =>
-        generateTTSForClassroom(manyScenes(2, 2), id, '', { stage }),
+        generateTTSForClassroom(manyScenes(2, 3), id, '', { stage }),
       ),
     );
-    for (const summary of summaries) expect(summary).toMatchObject({ generated: 4, failed: 0 });
+    for (const summary of summaries) expect(summary).toMatchObject({ generated: 6, failed: 0 });
     expect(mocks.generateTTS.mock.calls[0]![0]).toMatchObject({ providerId: 'cartesia-tts' });
-    expect(cartesia.peak).toBe(2);
+    expect(cartesia.peak).toBe(4);
+  });
+
+  it('Cartesia HTTP 429 logs one clear batch warning with count, cap, gap and hint while keeping bounded retry', async () => {
+    delete process.env.TTS_BATCH_START_GAP_MS;
+    vi.stubEnv('TTS_CARTESIA_API_KEY', 'server-cartesia-key');
+    const { TTSRateLimitError } = await import('@/lib/audio/tts-providers');
+    const attemptsByText = new Map<string, number>();
+    mocks.generateTTS.mockImplementation(async (_config: unknown, text: string) => {
+      const attempt = (attemptsByText.get(text) ?? 0) + 1;
+      attemptsByText.set(text, attempt);
+      // One action recovers on retry (1× 429); one exhausts transientAttempts: 2 (2× 429).
+      if (text === 'جملة 1 1' && attempt === 1) {
+        throw new TTSRateLimitError('Cartesia', 'Cartesia TTS rate limit exceeded (HTTP 429)');
+      }
+      if (text === 'جملة 1 2') {
+        throw new TTSRateLimitError('Cartesia', 'Cartesia TTS rate limit exceeded (HTTP 429)');
+      }
+      return { audio: new Uint8Array([1, 2, 3]), format: 'mp3' };
+    });
+    const warnSpy = vi.spyOn(console, 'warn');
+    try {
+      const { generateTTSForClassroom } = await load();
+      const summary = await generateTTSForClassroom(manyScenes(2, 2), 'stage-1', '', {
+        stage: { subjectCode: 'CHEMISTRY', language: 'ar-SA' },
+      });
+      expect(summary).toMatchObject({ generated: 3, failed: 1 });
+      // 4 actions + 2 bounded retries (1 for 'جملة 1 1', 1 for 'جملة 1 2').
+      expect(mocks.generateTTS).toHaveBeenCalledTimes(6);
+      const rateLimitWarnings = warnSpy.mock.calls
+        .map((call) => String(call[0] ?? ''))
+        .filter((line) => line.includes('TTS batch rate limit (HTTP 429)'));
+      expect(rateLimitWarnings).toHaveLength(1);
+      expect(rateLimitWarnings[0]).toContain('provider=cartesia-tts');
+      expect(rateLimitWarnings[0]).toContain('count=3');
+      expect(rateLimitWarnings[0]).toContain('cap=4');
+      expect(rateLimitWarnings[0]).toContain('gapMs=0');
+      expect(rateLimitWarnings[0]).toContain('lower TTS_CARTESIA_BATCH_CONCURRENCY if this repeats');
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 
   it('a Cartesia 5xx is retried once like any other transient failure', async () => {

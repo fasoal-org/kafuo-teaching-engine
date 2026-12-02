@@ -23,15 +23,22 @@ export interface SpeechConfig {
   /** Batch TTS: at most this many Actions synthesise at once (`TTS_AR_CONCURRENCY`, default 6). */
   arConcurrency: number;
   /**
-   * Batch TTS: minimum gap between two Action starts (`TTS_BATCH_START_GAP_MS`,
+   * Batch TTS: default minimum gap between two Action starts (`TTS_BATCH_START_GAP_MS`,
    * default 1000; 0 = no pacing). Keeps a package build near 1 request/second,
-   * a third of the Qwen 3 RPS account limit, with no start-up burst.
+   * a third of the Qwen 3 RPS account limit, with no start-up burst. When
+   * `TTS_BATCH_START_GAP_MS` is set, it applies to every provider, Cartesia included.
    */
   batchStartGapMs: number;
   /**
+   * Batch TTS: per-provider minimum gap between two Action starts (ms).
+   * Cartesia defaults to 0 (no pacing) unless `TTS_BATCH_START_GAP_MS` is set;
+   * any provider not in this map uses `batchStartGapMs` (default 1000).
+   */
+  providerBatchStartGapMs: Readonly<Record<string, number>>;
+  /**
    * Batch TTS: a tighter in-flight cap for a provider whose plan limits concurrent
-   * requests. Cartesia defaults to 2 (`TTS_CARTESIA_BATCH_CONCURRENCY`; the Free plan's
-   * limit — Pro is 3), so a build never holds a third request it would refuse.
+   * requests. Cartesia defaults to 4 (`TTS_CARTESIA_BATCH_CONCURRENCY`; one below
+   * the reported Startup plan limit of 5), so a build stays under the plan cap.
    */
   providerBatchConcurrency: Readonly<Record<string, number>>;
   /**
@@ -62,6 +69,8 @@ export function readSpeechConfig(
   }
   const concurrency = Number(env.TTS_AR_CONCURRENCY);
   const startGap = Number(env.TTS_BATCH_START_GAP_MS?.trim() || NaN);
+  const hasStartGapOverride = Number.isInteger(startGap) && startGap >= 0;
+  const batchStartGapMs = hasStartGapOverride ? startGap : 1000;
   const cartesiaCap = Number(env.TTS_CARTESIA_BATCH_CONCURRENCY);
   return {
     mode,
@@ -73,9 +82,12 @@ export function readSpeechConfig(
     arVoice: env.TTS_AR_VOICE?.trim() || DEFAULT_AR_VOICE,
     arLocale: env.TTS_AR_LOCALE?.trim() || 'ar-SA',
     arConcurrency: Number.isInteger(concurrency) && concurrency > 0 ? concurrency : 6,
-    batchStartGapMs: Number.isInteger(startGap) && startGap >= 0 ? startGap : 1000,
+    batchStartGapMs,
+    providerBatchStartGapMs: {
+      'cartesia-tts': hasStartGapOverride ? batchStartGapMs : 0,
+    },
     providerBatchConcurrency: {
-      'cartesia-tts': Number.isInteger(cartesiaCap) && cartesiaCap > 0 ? cartesiaCap : 2,
+      'cartesia-tts': Number.isInteger(cartesiaCap) && cartesiaCap > 0 ? cartesiaCap : 4,
     },
     allowExperimental: env.SATTS_ALLOW_EXPERIMENTAL?.trim().toLowerCase() === 'true',
   };

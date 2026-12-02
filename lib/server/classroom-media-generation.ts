@@ -515,10 +515,22 @@ export async function generateTTSForClassroom(
   }
 
   // At most TTS_AR_CONCURRENCY (default 6) Actions synthesise at once (SATTS
-  // plan §13.2), and two syntheses start at least TTS_BATCH_START_GAP_MS
-  // (default 1 s) apart. Each Action keeps its own try/catch, so one failure
-  // never sinks the batch; audio files are per-Action and written temp-then-rename.
-  const spacer = createStartSpacer(speechConfig.batchStartGapMs);
+  // plan §13.2). Start pacing is per provider (Cartesia defaults to 0 ms;
+  // other providers keep 1000 ms unless TTS_BATCH_START_GAP_MS overrides all).
+  // Each Action keeps its own try/catch, so one failure never sinks the batch;
+  // audio files are per-Action and written temp-then-rename.
+  const providerGapMs = (id: string) =>
+    speechConfig.providerBatchStartGapMs[id] ?? speechConfig.batchStartGapMs;
+  const providerSpacers = new Map<string, ReturnType<typeof createStartSpacer>>();
+  const providerSpacer = (id: string) => {
+    let spacer = providerSpacers.get(id);
+    if (!spacer) {
+      spacer = createStartSpacer(providerGapMs(id));
+      providerSpacers.set(id, spacer);
+    }
+    return spacer;
+  };
+  const rateLimitsByProvider = new Map<string, number>();
   // A provider with a plan concurrency limit (Cartesia) gets its own tighter cap,
   // keyed by the provider each Action actually synthesises with and shared by
   // every build in this process (D-8).
@@ -557,6 +569,7 @@ export async function generateTTSForClassroom(
       }
       // Only real syntheses take a start slot; reused audio never waits. The start
       // gap is taken inside the provider cap, right before the request goes out.
+      const spacer = providerSpacer(profile.providerId);
       const synthesize = async () => {
         await spacer.wait();
         return synthesizeNarration({
@@ -574,6 +587,12 @@ export async function generateTTSForClassroom(
           // B-2 (approved): bounded retry for 429/5xx/timeout.
           transientAttempts: 2,
           routeId: route?.routeId,
+          onRateLimit: () => {
+            rateLimitsByProvider.set(
+              profile.providerId,
+              (rateLimitsByProvider.get(profile.providerId) ?? 0) + 1,
+            );
+          },
         });
       };
       const limiter = providerLimiter(profile.providerId);
@@ -610,6 +629,14 @@ export async function generateTTSForClassroom(
       log.warn(`TTS generation failed for action ${speechAction.id}:`, err);
     }
   });
+  const cartesiaRateLimits = rateLimitsByProvider.get('cartesia-tts') ?? 0;
+  if (cartesiaRateLimits > 0) {
+    const cap = speechConfig.providerBatchConcurrency['cartesia-tts'] ?? speechConfig.arConcurrency;
+    const gapMs = providerGapMs('cartesia-tts');
+    log.warn(
+      `TTS batch rate limit (HTTP 429): provider=cartesia-tts count=${cartesiaRateLimits} cap=${cap} gapMs=${gapMs}; lower TTS_CARTESIA_BATCH_CONCURRENCY if this repeats`,
+    );
+  }
   return summary;
 }
 
