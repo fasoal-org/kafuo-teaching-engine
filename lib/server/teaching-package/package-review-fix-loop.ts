@@ -328,6 +328,12 @@ export function teacherOnlyReason(
 /** Experiment (1 Dec 2026): every reviewer fix keeps the book's definition sentences. */
 export const KEEP_DEFINITIONS_LINE =
   'أبقِ كل جملة تعريف من الكتاب على الشريحة وفي التعليق كما هي حرفيًا، دون حذف كلمة أو اختصار.';
+/**
+ * Experiment C5.17 (owner, 2 Dec 2026): every reviewer fix keeps a textbook key concept's
+ * official heading («مفهوم أساسي: …») exactly; it is never renamed, shortened or paraphrased.
+ */
+export const KEEP_KEY_CONCEPT_TITLES_LINE =
+  'أبقِ عنوان «مفهوم أساسي» الرسمي من الكتاب على الشريحة كما هو حرفيًا، دون إعادة تسمية أو اختصار أو إعادة صياغة.';
 
 export function fixInstruction(
   findings: readonly StoredFinding[],
@@ -337,6 +343,7 @@ export function fixInstruction(
   let text = `صحّح هذه الشريحة حسب ملاحظات مراجعة الكتاب، ولا تغيّر غير ذلك:\n${lines.join('\n')}`;
   // Experiment (1 Dec 2026): a fix once dropped «أي نقطة» from a book definition.
   text += `\n${KEEP_DEFINITIONS_LINE}`;
+  text += `\n${KEEP_KEY_CONCEPT_TITLES_LINE}`;
   if (avoid.length > 0) {
     const broke = avoid.map((finding) => `- ${finding.whatIsWrong}`);
     text += `\nمحاولة سابقة لهذا التصحيح أفسدت الشريحة؛ لا تفعل ذلك مرة أخرى، واحتفظ بكل ما كان صحيحًا:\n${broke.join('\n')}`;

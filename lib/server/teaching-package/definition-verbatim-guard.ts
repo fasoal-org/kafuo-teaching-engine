@@ -386,7 +386,12 @@ export const DEFINITION_NOT_VERBATIM = 'DEFINITION_NOT_VERBATIM';
  * a G1 finding the AI reviewer regenerates, and never keeps a fix "still wrong". The slide
  * ships with the shortened definition, recorded.
  */
-const ADVISORY_SCENE_ISSUE_CODES: ReadonlySet<string> = new Set([DEFINITION_NOT_VERBATIM]);
+const ADVISORY_SCENE_ISSUE_CODES: ReadonlySet<string> = new Set([
+  DEFINITION_NOT_VERBATIM,
+  // Experiment C5.17 (owner, 2 Dec 2026): a narration that never names its key concept
+  // (`key-concept-titles.ts`) is a note too.
+  'KEY_CONCEPT_TITLE_NOT_SAID',
+]);
 
 /** Whether a scene issue is a note only (it never blocks or triggers a regeneration). */
 export function isAdvisorySceneIssue(issue: { code: string }): boolean {

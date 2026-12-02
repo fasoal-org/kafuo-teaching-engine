@@ -79,6 +79,10 @@ import {
   guardDefinitions,
   guardedDefinitionSentences,
 } from '@/lib/server/teaching-package/definition-verbatim-guard';
+import {
+  guardKeyConceptHeading,
+  keyConceptHeadingOf,
+} from '@/lib/server/teaching-package/key-concept-titles';
 import { createLogger } from '@/lib/logger';
 
 const log = createLogger('RegenerateOneScene');
@@ -803,6 +807,18 @@ export async function regenerateOneScene(
         );
       }
       definitionsUnresolved = guarded.unresolved;
+    }
+  }
+  // Experiment C5.17 (owner, 2 Dec 2026), g5.v13 only: a regenerated key-concept slide keeps
+  // its official heading («مفهوم أساسي: <title>»); one the fix dropped is written back by code.
+  const keyConceptHeading = input.definitionKeyConcepts
+    ? keyConceptHeadingOf(settledOutline)
+    : undefined;
+  if (keyConceptHeading) {
+    const kept = guardKeyConceptHeading(content.elements as never, keyConceptHeading);
+    if (kept.written) {
+      content = { ...content, elements: kept.elements as never };
+      log.info(`Regenerated slide ${pre.id}: KEY_CONCEPT_HEADING_WRITTEN by code`);
     }
   }
 

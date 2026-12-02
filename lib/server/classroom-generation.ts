@@ -103,6 +103,12 @@ import {
   guardedDefinitionSentences,
 } from '@/lib/server/teaching-package/definition-verbatim-guard';
 import {
+  guardKeyConceptHeading,
+  keyConceptHeadingOf,
+  keyConceptTitleNotSaid,
+  keyConceptTitleNotSaidIssue,
+} from '@/lib/server/teaching-package/key-concept-titles';
+import {
   isBankedCheckQuiz,
   keyedQuestionCount,
   keyCorrection,
@@ -3364,6 +3370,22 @@ export async function generateClassroom(
             }
           }
         }
+        // Experiment C5.17 (owner, 2 Dec 2026), g5.v13 only: a key concept's first slide
+        // shows its official heading exactly; one the writer changed is written back by code
+        // (no model call) before the narration reads the canvas.
+        const keyConceptHeading =
+          input.definitionKeyConcepts && safeOutline.type === 'slide'
+            ? keyConceptHeadingOf(safeOutline)
+            : undefined;
+        if (content && keyConceptHeading && 'elements' in content) {
+          const kept = guardKeyConceptHeading(content.elements as never, keyConceptHeading);
+          if (kept.written) {
+            content = { ...content, elements: kept.elements as never };
+            log.info(
+              `Scene ${index + 1}/${outlines.length}: KEY_CONCEPT_HEADING_WRITTEN — the key-concept heading was written back by code`,
+            );
+          }
+        }
         return {
           bankQuiz,
           content,
@@ -3974,6 +3996,23 @@ export async function generateClassroom(
         };
         // C5.6: the commit, exactly as the serial loop ended a Scene.
         const commit = async (actions: Action[]) => {
+          // Experiment C5.17 (owner, 2 Dec 2026), g5.v13 only: a narration that never names
+          // the key concept its slide introduces is noted (advisory: no retry, no block).
+          const narratedKeyConcept =
+            input.definitionKeyConcepts && safeOutline.type === 'slide'
+              ? keyConceptHeadingOf(safeOutline)
+              : undefined;
+          if (
+            narratedKeyConcept &&
+            keyConceptTitleNotSaid(
+              actions.flatMap((action) =>
+                action.type === 'speech' && typeof action.text === 'string' ? [action.text] : [],
+              ),
+              narratedKeyConcept,
+            )
+          ) {
+            sceneIssues.push(keyConceptTitleNotSaidIssue(narratedKeyConcept));
+          }
           if (actionsFellBack) {
             sceneIssues.push({
               code: 'GOVERNED_ACTION_GENERATION_FAILED',

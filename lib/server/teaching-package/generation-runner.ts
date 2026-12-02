@@ -63,6 +63,11 @@ import { sceneEditDigest } from '@/lib/server/teaching-package/package-review-in
 import { persistScientificIssueReports } from '@/lib/server/teaching-package/scientific-issue-reports';
 import type { AppScene } from '@/lib/types/stage';
 import { retainableContentUnits } from '@/lib/server/teaching-package/content-units';
+import {
+  keyConceptTitles,
+  withKeyConceptTitles,
+  type KeyConceptTitle,
+} from '@/lib/server/teaching-package/key-concept-titles';
 import { TeachingPackageError } from '@/lib/server/teaching-package/errors';
 import {
   teacherGuideSnapshotFacts,
@@ -827,6 +832,22 @@ async function runKafuoAttempt(
     for (const id of findUncoveredContentUnits(outlines, essentialUnitIds)) coverageGaps.add(id);
   };
   const isLessonBudget = isLessonBudgetModel(kafuo.teachingModel);
+  // Experiment C5.17 (owner, 2 Dec 2026), g5.v13 only: each textbook key concept's official
+  // title, read from the book text (`key-concept-titles.ts`), so its first slide carries it.
+  const keyConceptTitleMap =
+    isLessonBudget && coverageBook && normalizedSource
+      ? keyConceptTitles(
+          coverageBook.units.map((unit) => ({
+            contentUnitId: String(unit.contentUnitId),
+            element: unit.element,
+          })),
+          new Map(
+            retainableContentUnits({ contentUnits: normalizedSource.manifest.contentUnits }).map(
+              (unit) => [String(unit.unitId), unit.normalizedText] as const,
+            ),
+          ),
+        )
+      : new Map<string, KeyConceptTitle>();
   const diagnosisContext: OutlineDiagnosisContext = {
     flow: kafuo.teachingFlow,
     contentUnitIds,
@@ -2095,13 +2116,19 @@ async function runKafuoAttempt(
                   // to present and explain the unit's formal definition there, if it states
                   // one. Its own role and kind stay (a slide may also teach a rule).
                   const finalPlan = afterFacts ?? placed ?? examples;
-                  if (
+                  const noted =
                     coverageBook?.lessonBudget === true &&
                     planWarnings.some((warning) => warning.code === DEFINITION_NOT_FIRST)
-                  ) {
-                    return withDefinitionFirstNotes(finalPlan ?? settled, planWarnings);
+                      ? withDefinitionFirstNotes(finalPlan ?? settled, planWarnings)
+                      : finalPlan;
+                  // Experiment C5.17 (owner, 2 Dec 2026), g5.v13 only: each textbook key
+                  // concept's first teaching slide carries its official heading
+                  // («مفهوم أساسي: <title>») and a writer/narration note; later slides of
+                  // the same key concept a continuation note. No title, no change.
+                  if (coverageBook?.lessonBudget === true && keyConceptTitleMap.size > 0) {
+                    return withKeyConceptTitles(noted ?? settled, keyConceptTitleMap);
                   }
-                  return afterFacts ?? placed ?? examples;
+                  return noted;
                 },
               }
             : {}),
