@@ -26,7 +26,9 @@ describe('C1: explanation narration gets a role rule', () => {
   });
 
   it('a rule slide asks for meaning beyond naming symbols and substituting', () => {
-    expect(rule('rule')).toContain('Naming the symbols and substituting numbers is not yet an explanation');
+    expect(rule('rule')).toContain(
+      'Naming the symbols and substituting numbers is not yet an explanation',
+    );
   });
 
   it('a definition slide keeps the exact wording and explains it', () => {
@@ -69,7 +71,8 @@ describe('C2: continuity from the pages actually generated', () => {
       }).terms,
     ).toEqual([]);
     expect(
-      taughtPageNote({ page: 6, title: 'جرّب بنفسك', type: 'quiz', content: { questions: [] } }).terms,
+      taughtPageNote({ page: 6, title: 'جرّب بنفسك', type: 'quiz', content: { questions: [] } })
+        .terms,
     ).toEqual([]);
   });
 

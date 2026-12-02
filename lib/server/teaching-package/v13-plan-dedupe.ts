@@ -147,9 +147,7 @@ export function dedupeCrossPartPrintedFacts(
     const unitIds = (outline.sourceContentUnitIds ?? []).map(String);
     const parts = [
       ...new Set(
-        unitIds
-          .map((id) => partOfUnit.get(id))
-          .filter((p): p is number => p !== undefined),
+        unitIds.map((id) => partOfUnit.get(id)).filter((p): p is number => p !== undefined),
       ),
     ];
     if (parts.length !== 1) return;

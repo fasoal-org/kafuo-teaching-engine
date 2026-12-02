@@ -668,11 +668,7 @@ describe('experiment 1 Dec 2026: a quiz citing only worked examples takes its pa
       undefined,
       book,
     );
-    expect(references.map((reference) => reference.item.contentUnitId)).toEqual([
-      'c1',
-      'c2',
-      'e1',
-    ]);
+    expect(references.map((reference) => reference.item.contentUnitId)).toEqual(['c1', 'c2', 'e1']);
     expect(references.map((reference) => reference.tag)).toEqual([T1, T2, T3]);
   });
 
@@ -685,13 +681,15 @@ describe('experiment 1 Dec 2026: a quiz citing only worked examples takes its pa
       2,
       book,
     );
-    expect(references.map((reference) => reference.item.label)).toEqual(['1A', '2A']);
+    expect(
+      references.map((reference) => ('label' in reference.item ? reference.item.label : null)),
+    ).toEqual(['1A', '2A']);
   });
 
   it('changes nothing when a cited unit is keyed, or without the book', () => {
     expect(
       checkQuizReferences(checkQuiz(['c2']), guide, undefined, undefined, undefined, book).map(
-        (reference) => reference.item.label,
+        (reference) => ('label' in reference.item ? reference.item.label : null),
       ),
     ).toEqual(['2A']);
     expect(checkQuizReferences(checkQuiz(['ex1', 'ex2']), guide)).toEqual([]);

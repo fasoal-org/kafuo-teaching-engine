@@ -540,95 +540,96 @@ export async function generateTTSForClassroom(
     jobs,
     speechConfig.arConcurrency,
     async ({ sceneId, speechAction, audioId }) => {
-    try {
-      const { plan, profile } = await prepareNarration({
-        text: speechAction.text,
-        stage: options.stage ?? null,
-        stageId: classroomId,
-        config: speechConfig,
-        fallback: {
-          providerId,
-          modelId,
-          apiKey,
-          baseUrl: ttsBaseUrl,
-          voice,
-          speed: speechAction.speed ?? 1,
-          requestSpeed: speechAction.speed,
-        },
-        actionSpeed: speechAction.speed,
-      });
-      // Skip-if-current (§13.5) only when the scientific flag is not off (DEC-002).
-      if (speechConfig.mode !== 'off') {
-        const assessment = assessNarrationAudio(speechAction, plan, profile, speechConfig.mode);
-        if (assessment.status === 'current' || assessment.status === 'legacy') {
-          recordReuse('batch', speechAction, plan, assessment.status);
-          if (assessment.status === 'current') summary.reused += 1;
-          else summary.skipped += 1;
+      try {
+        const { plan, profile } = await prepareNarration({
+          text: speechAction.text,
+          stage: options.stage ?? null,
+          stageId: classroomId,
+          config: speechConfig,
+          fallback: {
+            providerId,
+            modelId,
+            apiKey,
+            baseUrl: ttsBaseUrl,
+            voice,
+            speed: speechAction.speed ?? 1,
+            requestSpeed: speechAction.speed,
+          },
+          actionSpeed: speechAction.speed,
+        });
+        // Skip-if-current (§13.5) only when the scientific flag is not off (DEC-002).
+        if (speechConfig.mode !== 'off') {
+          const assessment = assessNarrationAudio(speechAction, plan, profile, speechConfig.mode);
+          if (assessment.status === 'current' || assessment.status === 'legacy') {
+            recordReuse('batch', speechAction, plan, assessment.status);
+            if (assessment.status === 'current') summary.reused += 1;
+            else summary.skipped += 1;
+            return;
+          }
+        }
+        // Only real syntheses take a start slot; reused audio never waits. The start
+        // gap is taken inside the provider cap, right before the request goes out.
+        const spacer = providerSpacer(profile.providerId);
+        const synthesize = async () => {
+          await spacer.wait();
+          return synthesizeNarration({
+            action: speechAction,
+            stageId: classroomId,
+            plan,
+            profile,
+            config: speechConfig,
+            reason: speechAction.audioId ? 'stale' : 'initial',
+            entry: 'batch',
+            persist: { kind: 'audio-dir' },
+            // B-3 (approved): the batch path records usage.
+            recordUsage: true,
+            usageScope: options.usageScope,
+            // B-2 (approved): bounded retry for 429/5xx/timeout.
+            transientAttempts: 2,
+            routeId: route?.routeId,
+            onRateLimit: () => {
+              rateLimitsByProvider.set(
+                profile.providerId,
+                (rateLimitsByProvider.get(profile.providerId) ?? 0) + 1,
+              );
+            },
+          });
+        };
+        const limiter = providerLimiter(profile.providerId);
+        const outcome = await (limiter ? limiter.run(synthesize) : synthesize());
+        for (const warning of outcome.warnings) {
+          summary.warningCodes[warning.code] = (summary.warningCodes[warning.code] ?? 0) + 1;
+        }
+        if (outcome.outcome === 'failed' || !outcome.audioRef) {
+          summary.failed += 1;
+          log.warn(
+            `TTS generation failed for action ${speechAction.id}: ${outcome.error?.code ?? 'unknown'}${
+              outcome.error ? ` (${loggableErrorMessage(outcome.error.message)})` : ''
+            }`,
+          );
           return;
         }
-      }
-      // Only real syntheses take a start slot; reused audio never waits. The start
-      // gap is taken inside the provider cap, right before the request goes out.
-      const spacer = providerSpacer(profile.providerId);
-      const synthesize = async () => {
-        await spacer.wait();
-        return synthesizeNarration({
-          action: speechAction,
-          stageId: classroomId,
-          plan,
-          profile,
-          config: speechConfig,
-          reason: speechAction.audioId ? 'stale' : 'initial',
-          entry: 'batch',
-          persist: { kind: 'audio-dir' },
-          // B-3 (approved): the batch path records usage.
-          recordUsage: true,
-          usageScope: options.usageScope,
-          // B-2 (approved): bounded retry for 429/5xx/timeout.
-          transientAttempts: 2,
-          routeId: route?.routeId,
-          onRateLimit: () => {
-            rateLimitsByProvider.set(
-              profile.providerId,
-              (rateLimitsByProvider.get(profile.providerId) ?? 0) + 1,
-            );
-          },
-        });
-      };
-      const limiter = providerLimiter(profile.providerId);
-      const outcome = await (limiter ? limiter.run(synthesize) : synthesize());
-      for (const warning of outcome.warnings) {
-        summary.warningCodes[warning.code] = (summary.warningCodes[warning.code] ?? 0) + 1;
-      }
-      if (outcome.outcome === 'failed' || !outcome.audioRef) {
+        summary.generated += 1;
+        if (
+          typeof outcome.audio?.durationSeconds === 'number' &&
+          Number.isFinite(outcome.audio.durationSeconds)
+        ) {
+          summary.sceneDurationsSeconds![sceneId] =
+            (summary.sceneDurationsSeconds![sceneId] ?? 0) + outcome.audio.durationSeconds;
+        }
+        const subjectKey = plan.subjectCode ?? 'general';
+        summary.bySubject[subjectKey] = (summary.bySubject[subjectKey] ?? 0) + 1;
+        const subPath = outcome.audioRef.split(`/api/classroom-media/${classroomId}/`)[1]!;
+        speechAction.audioId = audioId;
+        speechAction.audioUrl = mediaServingUrl(baseUrl, classroomId, subPath);
+        speechAction.audioProvenance = outcome.provenance;
+        log.info(`Generated TTS: ${subPath} (${outcome.audio?.bytes.length ?? 0} bytes)`);
+      } catch (err) {
         summary.failed += 1;
-        log.warn(
-          `TTS generation failed for action ${speechAction.id}: ${outcome.error?.code ?? 'unknown'}${
-            outcome.error ? ` (${loggableErrorMessage(outcome.error.message)})` : ''
-          }`,
-        );
-        return;
+        log.warn(`TTS generation failed for action ${speechAction.id}:`, err);
       }
-      summary.generated += 1;
-      if (
-        typeof outcome.audio?.durationSeconds === 'number' &&
-        Number.isFinite(outcome.audio.durationSeconds)
-      ) {
-        summary.sceneDurationsSeconds![sceneId] =
-          (summary.sceneDurationsSeconds![sceneId] ?? 0) + outcome.audio.durationSeconds;
-      }
-      const subjectKey = plan.subjectCode ?? 'general';
-      summary.bySubject[subjectKey] = (summary.bySubject[subjectKey] ?? 0) + 1;
-      const subPath = outcome.audioRef.split(`/api/classroom-media/${classroomId}/`)[1]!;
-      speechAction.audioId = audioId;
-      speechAction.audioUrl = mediaServingUrl(baseUrl, classroomId, subPath);
-      speechAction.audioProvenance = outcome.provenance;
-      log.info(`Generated TTS: ${subPath} (${outcome.audio?.bytes.length ?? 0} bytes)`);
-    } catch (err) {
-      summary.failed += 1;
-      log.warn(`TTS generation failed for action ${speechAction.id}:`, err);
-    }
-  });
+    },
+  );
   const cartesiaRateLimits = rateLimitsByProvider.get('cartesia-tts') ?? 0;
   if (cartesiaRateLimits > 0) {
     const cap = speechConfig.providerBatchConcurrency['cartesia-tts'] ?? speechConfig.arConcurrency;

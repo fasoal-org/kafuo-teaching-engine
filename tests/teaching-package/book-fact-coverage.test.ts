@@ -721,12 +721,12 @@ describe('W1: fact-extractor defects (every flow version, D-1)', () => {
       true,
     );
     expect(isGeneratedImageDescriptionBlock({ blockType: 'picture', text: 'runner' })).toBe(true);
-    expect(isGeneratedImageDescriptionBlock({ blockType: 'caption', text: 'الشكل 1-2: 300 DU' })).toBe(
+    expect(
+      isGeneratedImageDescriptionBlock({ blockType: 'caption', text: 'الشكل 1-2: 300 DU' }),
+    ).toBe(false);
+    expect(isGeneratedImageDescriptionBlock({ blockType: 'table', text: 'الكتلة 25 g' })).toBe(
       false,
     );
-    expect(
-      isGeneratedImageDescriptionBlock({ blockType: 'table', text: 'الكتلة 25 g' }),
-    ).toBe(false);
     expect(isGeneratedImageDescriptionBlock({ blockType: 'paragraph', text: 'نص الكتاب' })).toBe(
       false,
     );
@@ -870,8 +870,8 @@ describe('W3: narrationPoints plan coverage and quiz-cited-fact guard (g5.v13)',
     ];
     const unitTexts = new Map([['u1', unitText]]);
     const issues = findNarrationOnlyQuizFacts(outlines, book, unitTexts);
-    expect(issues.some((i) => i.code === NARRATION_ONLY_QUIZ_FACT && i.fact.text.includes('300'))).toBe(
-      true,
-    );
+    expect(
+      issues.some((i) => i.code === NARRATION_ONLY_QUIZ_FACT && i.fact.text.includes('300')),
+    ).toBe(true);
   });
 });

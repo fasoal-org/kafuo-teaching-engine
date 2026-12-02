@@ -46,7 +46,9 @@ function getArg(name: string): string | undefined {
 function resolveMediaRoots(explicitRoot?: string): string[] {
   const candidates = [
     explicitRoot ? path.resolve(explicitRoot) : undefined,
-    process.env.OPENMAIC_CLASSROOMS_DIR ? path.resolve(process.env.OPENMAIC_CLASSROOMS_DIR) : undefined,
+    process.env.OPENMAIC_CLASSROOMS_DIR
+      ? path.resolve(process.env.OPENMAIC_CLASSROOMS_DIR)
+      : undefined,
     path.resolve(process.cwd(), 'data', 'classrooms'),
     path.resolve(process.cwd(), '..', '..', 'OpenMAIC', 'data', 'classrooms'),
   ].filter((p): p is string => Boolean(p));
@@ -230,8 +232,7 @@ async function loadScenesFromDb(
     for (const row of scenesRes.rows) {
       const outlineId = row.data?.outlineId;
       const outline = outlineId ? outlineById.get(outlineId) : undefined;
-      const unitIds =
-        row.data?.sourceContentUnitIds ?? outline?.sourceContentUnitIds ?? [];
+      const unitIds = row.data?.sourceContentUnitIds ?? outline?.sourceContentUnitIds ?? [];
       const unitRoles = unitIds
         .map((uid) => unitRoleById.get(uid))
         .filter((r): r is string => Boolean(r));

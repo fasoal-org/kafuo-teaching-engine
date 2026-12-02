@@ -222,24 +222,18 @@ describe('g5.v13 narrationPoints real outline-generation and correction path', (
       },
     };
 
-    const v13Context = diagnosisContextFromCheckpoint(
-      checkpoint,
-      [],
-      false,
-      undefined,
-      { key: 'g5', version: 'g5.v13' },
-    );
+    const v13Context = diagnosisContextFromCheckpoint(checkpoint, [], false, undefined, {
+      key: 'g5',
+      version: 'g5.v13',
+    });
     const v13Diagnosis = diagnoseCandidateOutlines([checkpointOutline], v13Context);
     expect(v13Diagnosis.blocking.map((d) => d.code)).not.toContain('NARRATION_POINTS_NOT_ALLOWED');
     expect(v13Diagnosis.outlines[0]?.narrationPoints).toEqual([NARRATION_POINT]);
 
-    const v12Context = diagnosisContextFromCheckpoint(
-      checkpoint,
-      [],
-      false,
-      undefined,
-      { key: 'g5', version: 'g5.v12' },
-    );
+    const v12Context = diagnosisContextFromCheckpoint(checkpoint, [], false, undefined, {
+      key: 'g5',
+      version: 'g5.v12',
+    });
     const v12Diagnosis = diagnoseCandidateOutlines([checkpointOutline], v12Context);
     expect(v12Diagnosis.blocking.map((d) => d.code)).toContain('NARRATION_POINTS_NOT_ALLOWED');
 
@@ -300,7 +294,12 @@ describe('g5.v13 narrationPoints real outline-generation and correction path', (
       mocks.generateSceneActions.mockReset();
       let trimCalls = 0;
       mocks.generateSceneActions.mockImplementation(
-        async (_outline: unknown, _content: unknown, _aiCall: unknown, opts?: { correctiveContext?: string }) => {
+        async (
+          _outline: unknown,
+          _content: unknown,
+          _aiCall: unknown,
+          opts?: { correctiveContext?: string },
+        ) => {
           if (opts?.correctiveContext?.includes("Shorten this slide's narration")) {
             trimCalls += 1;
             return [{ id: 'act-trim', type: 'speech', text: trimSpeechText }];

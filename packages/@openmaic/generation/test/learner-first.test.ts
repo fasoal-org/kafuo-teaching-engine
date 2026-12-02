@@ -114,9 +114,15 @@ describe('g5.v10 learner-first prompts', () => {
     expect(narration).toContain('«المتغير إن»');
     // Narration V3 IC-02/IC-04 (owner-agreed 29 Nov 2026, ported 2 Dec 2026): one image rule
     // for every subject; meaningful colours and line styles are explained, page placement is not.
-    expect(narration).toContain('For any image or diagram, spotlight it and explain its instructional meaning');
-    expect(narration).toContain('Explain meaningful colours, arrows, directions, positions, line styles');
-    expect(narration).toContain('ignore decoration and irrelevant page placement («في الزاوية السفلية»)');
+    expect(narration).toContain(
+      'For any image or diagram, spotlight it and explain its instructional meaning',
+    );
+    expect(narration).toContain(
+      'Explain meaningful colours, arrows, directions, positions, line styles',
+    );
+    expect(narration).toContain(
+      'ignore decoration and irrelevant page placement («في الزاوية السفلية»)',
+    );
     expect(narration).not.toContain('In mathematics, explain an image or diagram');
     expect(narration).not.toContain('explained as mathematics');
     expect(narration).not.toContain('follow the element');

@@ -476,11 +476,7 @@ describe('experiment 1 Dec 2026: keyed lettered parts are their own attempt ques
     ],
   ]);
   const resolved = resolveTeacherGuide(
-    guide([
-      approved('6249', '11', 9),
-      approved('6249', '12a', 150),
-      approved('6249', '12c', 170),
-    ]),
+    guide([approved('6249', '11', 9), approved('6249', '12a', 150), approved('6249', '12c', 170)]),
     BOOK,
     FACTS,
   );

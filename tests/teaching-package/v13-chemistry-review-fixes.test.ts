@@ -14,9 +14,7 @@ import {
   TITLE_ONLY_SLIDE,
   type CoverageBookStructure,
 } from '@/lib/server/teaching-package/book-coverage';
-import {
-  dropTitleOnlyTransitions,
-} from '@/lib/server/teaching-package/book-coverage-repair';
+import { dropTitleOnlyTransitions } from '@/lib/server/teaching-package/book-coverage-repair';
 import { dedupeCrossPartPrintedFacts } from '@/lib/server/teaching-package/v13-plan-dedupe';
 
 describe('g5.v13 chemistry package review fixes (I1–I4)', () => {
@@ -68,8 +66,20 @@ describe('g5.v13 chemistry package review fixes (I1–I4)', () => {
       templateVersionId: 'tv-1',
       rules: [],
       units: [
-        { contentUnitId: '6808', kind: 'concept', element: 'key_concept', required: true, partIndex: 2 },
-        { contentUnitId: '6810', kind: 'concept', element: 'key_concept', required: true, partIndex: 3 },
+        {
+          contentUnitId: '6808',
+          kind: 'concept',
+          element: 'key_concept',
+          required: true,
+          partIndex: 2,
+        },
+        {
+          contentUnitId: '6810',
+          kind: 'concept',
+          element: 'key_concept',
+          required: true,
+          partIndex: 3,
+        },
       ],
       bookPartPlacement: true,
       lessonBudget: true,
@@ -109,8 +119,20 @@ describe('g5.v13 chemistry package review fixes (I1–I4)', () => {
       templateVersionId: 'tv-1',
       rules: [],
       units: [
-        { contentUnitId: '6808', kind: 'concept', element: 'key_concept', required: true, partIndex: 0 },
-        { contentUnitId: '6817', kind: 'SECTION_SUMMARY', element: 'summary', required: true, partIndex: 4 },
+        {
+          contentUnitId: '6808',
+          kind: 'concept',
+          element: 'key_concept',
+          required: true,
+          partIndex: 0,
+        },
+        {
+          contentUnitId: '6817',
+          kind: 'SECTION_SUMMARY',
+          element: 'summary',
+          required: true,
+          partIndex: 4,
+        },
       ],
       teacherParity: true,
       bookPartPlacement: true,
@@ -163,8 +185,20 @@ describe('g5.v13 chemistry package review fixes (I1–I4)', () => {
       templateVersionId: 'tv-1',
       rules: [],
       units: [
-        { contentUnitId: '6775', kind: 'CONCEPT_DEVELOPMENT', element: 'key_concept', required: true, partIndex: 5 },
-        { contentUnitId: '6777', kind: 'SECTION_SUMMARY', element: 'supporting', required: true, partIndex: 5 },
+        {
+          contentUnitId: '6775',
+          kind: 'CONCEPT_DEVELOPMENT',
+          element: 'key_concept',
+          required: true,
+          partIndex: 5,
+        },
+        {
+          contentUnitId: '6777',
+          kind: 'SECTION_SUMMARY',
+          element: 'supporting',
+          required: true,
+          partIndex: 5,
+        },
       ],
       teacherParity: true,
       bookPartPlacement: true,
@@ -208,9 +242,27 @@ describe('g5.v13 chemistry package review fixes (I1–I4)', () => {
       templateVersionId: 'tv-1',
       rules: [],
       units: [
-        { contentUnitId: '6808', kind: 'concept', element: 'key_concept', required: true, partIndex: 0 },
-        { contentUnitId: '6818', kind: 'EXERCISES', element: 'exercise', required: false, partIndex: 0 },
-        { contentUnitId: '6817', kind: 'SECTION_SUMMARY', element: 'summary', required: true, partIndex: 0 },
+        {
+          contentUnitId: '6808',
+          kind: 'concept',
+          element: 'key_concept',
+          required: true,
+          partIndex: 0,
+        },
+        {
+          contentUnitId: '6818',
+          kind: 'EXERCISES',
+          element: 'exercise',
+          required: false,
+          partIndex: 0,
+        },
+        {
+          contentUnitId: '6817',
+          kind: 'SECTION_SUMMARY',
+          element: 'summary',
+          required: true,
+          partIndex: 0,
+        },
       ],
       exercisePolicy: { minExercises: 1, maxExercises: 6, maxExerciseSlides: 3 },
       teacherParity: true,
@@ -280,13 +332,17 @@ describe('g5.v13 chemistry package review fixes (I1–I4)', () => {
     // v13 flags the title-only «تمارين» slide as TITLE_ONLY_SLIDE
     const withTitleOnly = [teaching, titleOnlyExercises, exSlide1, exSlide2, summary];
     const diagsWithTitleOnly = findBookCoverageDiagnostics(withTitleOnly, v13Book);
-    expect(diagsWithTitleOnly.some((d) => d.code === TITLE_ONLY_SLIDE && d.outlineId === 'scene_15')).toBe(true);
+    expect(
+      diagsWithTitleOnly.some((d) => d.code === TITLE_ONLY_SLIDE && d.outlineId === 'scene_15'),
+    ).toBe(true);
 
     // Dropping it prefixes the first exercise slide with «تمارين: » and raises no EXERCISES_MISPLACED
     const cleaned = dropTitleOnlyTransitions(withTitleOnly, v13Book);
     expect(cleaned.dropped).toBe(1);
     expect(cleaned.outlines.some((o) => o.id === 'scene_15')).toBe(false);
-    expect(cleaned.outlines.find((o) => o.id === 'scene_16')?.title).toBe('تمارين: حل التمارين ١–٣');
+    expect(cleaned.outlines.find((o) => o.id === 'scene_16')?.title).toBe(
+      'تمارين: حل التمارين ١–٣',
+    );
     const diagsAfter = findBookCoverageDiagnostics(cleaned.outlines, v13Book);
     expect(diagsAfter.some((d) => d.code === EXERCISES_MISPLACED)).toBe(false);
     expect(diagsAfter.some((d) => d.code === TITLE_ONLY_SLIDE)).toBe(false);

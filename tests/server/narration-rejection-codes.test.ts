@@ -37,7 +37,7 @@ function makeStartedAttempt(id: string): StartedAttemptInput {
       measuredInputTokens: 1000,
       inputCountSource: 'exact',
       maxOutputTokens: 4000,
-    },
+    } as never,
     workerId: 'worker-test',
     startedAt: 1_800_000_000,
   };
@@ -90,7 +90,7 @@ describe('W1 narration rejection codes persistence', () => {
       policy,
       { title: 'قصة مادتين', outlineId: 'o1' },
       {
-        outline: { id: 'o1', type: 'slide', title: 'قصة مادتين', order: 1 },
+        outline: { id: 'o1', type: 'slide', title: 'قصة مادتين', order: 1 } as never,
         ctx: { pageIndex: 1, totalPages: 5, allTitles: ['قصة مادتين'] },
       },
       undefined,

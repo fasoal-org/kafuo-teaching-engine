@@ -411,10 +411,7 @@ export function isOneSlideCheckLesson(
   teachingModel: { key?: string | null; version?: string | null } | null | undefined,
   subjectCode: string | null | undefined,
 ): boolean {
-  return (
-    isLessonBudgetModel(teachingModel) &&
-    (subjectCode ?? '').trim().toUpperCase() === 'MATH'
-  );
+  return isLessonBudgetModel(teachingModel) && (subjectCode ?? '').trim().toUpperCase() === 'MATH';
 }
 
 export function teacherParityBook(
@@ -438,9 +435,7 @@ export function teacherParityBook(
     ...(isGuideAnswerModel(teachingModel) ? { examplesKept: true as const } : {}),
     ...(isBookPartPlacementModel(teachingModel) ? { bookPartPlacement: true as const } : {}),
     ...(isLessonBudgetModel(teachingModel) ? { lessonBudget: true as const } : {}),
-    ...(isOneSlideCheckLesson(teachingModel, subjectCode)
-      ? { oneSlideChecks: true as const }
-      : {}),
+    ...(isOneSlideCheckLesson(teachingModel, subjectCode) ? { oneSlideChecks: true as const } : {}),
   };
 }
 
@@ -1829,10 +1824,7 @@ export function bookStructureRequirement(
  * g5.v8: every check that follows a worked example, by id — the planner
  * skipped «مسائل تدريبية» checks after examples (lessons 308, 314, 315, 318).
  */
-function checkListLine(
-  book: KafuoBookStructure,
-  oneSlideChecks = false,
-): string[] {
+function checkListLine(book: KafuoBookStructure, oneSlideChecks = false): string[] {
   const checks = book.units.filter(
     (unit) => unit.element === 'try_it' && unit.pairedExampleUnitId !== undefined,
   );
@@ -1997,8 +1989,7 @@ function learnerFirstRequirement(
   // g5.v12 (Wave 2, MI-2 / W2.6): the maths-only lines go to a MATH lesson alone.
   const maths = !bookPartPlacement || subjectCode === 'MATH';
   const versionLabel = lessonBudget ? 'g5.v13' : bookPartPlacement ? 'g5.v12' : 'g5.v10';
-  const isMathV13 =
-    lessonBudget && (subjectCode ?? '').trim().toUpperCase() === 'MATH';
+  const isMathV13 = lessonBudget && (subjectCode ?? '').trim().toUpperCase() === 'MATH';
   return [
     '',
     `BOOK-STRUCTURED LESSON (${versionLabel}). Each [[CONTENT_UNIT]] marker shows the kind the book`,
@@ -2264,7 +2255,10 @@ export function withDefinitionFirstNotes<T extends SceneOutline>(
   );
   return outlines.map((outline) =>
     named.has(outline.id) && !(outline.description ?? '').includes(DEFINITION_FIRST_NOTE)
-      ? { ...outline, description: `${outline.description ?? ''}\n\n${DEFINITION_FIRST_NOTE}`.trim() }
+      ? {
+          ...outline,
+          description: `${outline.description ?? ''}\n\n${DEFINITION_FIRST_NOTE}`.trim(),
+        }
       : outline,
   );
 }

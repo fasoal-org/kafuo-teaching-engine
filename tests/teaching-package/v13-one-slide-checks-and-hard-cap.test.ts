@@ -73,26 +73,152 @@ function makeLesson214Book(): KafuoBookStructure {
       maxExerciseSlides: 2,
     },
     units: [
-      { contentUnitId: '2141', kind: 'KEY_CONCEPT', element: 'key_concept', partIndex: 1, required: true },
-      { contentUnitId: '2142', kind: 'EXAMPLE', element: 'worked_example', partIndex: 1, required: true },
-      { contentUnitId: '2143', kind: 'CHECK_YOUR_UNDERSTANDING', element: 'try_it', partIndex: 1, pairedExampleUnitId: '2142', required: true },
-      { contentUnitId: '2144', kind: 'EXAMPLE', element: 'worked_example', partIndex: 1, required: true },
-      { contentUnitId: '2145', kind: 'CHECK_YOUR_UNDERSTANDING', element: 'try_it', partIndex: 1, pairedExampleUnitId: '2144', required: true },
-      { contentUnitId: '2146', kind: 'EXAMPLE', element: 'worked_example', partIndex: 1, required: true },
-      { contentUnitId: '2147', kind: 'CHECK_YOUR_UNDERSTANDING', element: 'try_it', partIndex: 1, pairedExampleUnitId: '2146', required: true },
-      { contentUnitId: '2148', kind: 'KEY_CONCEPT', element: 'key_concept', partIndex: 2, required: true },
-      { contentUnitId: '2149', kind: 'EXAMPLE', element: 'worked_example', partIndex: 2, required: true },
-      { contentUnitId: '2150', kind: 'CHECK_YOUR_UNDERSTANDING', element: 'try_it', partIndex: 2, pairedExampleUnitId: '2149', required: true },
-      { contentUnitId: '2151', kind: 'EXAMPLE', element: 'worked_example', partIndex: 2, required: true },
-      { contentUnitId: '2152', kind: 'CHECK_YOUR_UNDERSTANDING', element: 'try_it', partIndex: 2, pairedExampleUnitId: '2151', required: true },
-      { contentUnitId: '2153', kind: 'EXAMPLE', element: 'worked_example', partIndex: 2, required: true },
-      { contentUnitId: '2154', kind: 'CHECK_YOUR_UNDERSTANDING', element: 'try_it', partIndex: 2, pairedExampleUnitId: '2153', required: true },
-      { contentUnitId: '2155', kind: 'PRACTICE', element: 'exercise', partIndex: 2, required: false },
-      { contentUnitId: '2156', kind: 'PRACTICE', element: 'exercise', partIndex: 2, required: false },
-      { contentUnitId: '2157', kind: 'PRACTICE', element: 'exercise', partIndex: 2, required: false },
-      { contentUnitId: '2158', kind: 'PRACTICE', element: 'exercise', partIndex: 2, required: false },
-      { contentUnitId: '2159', kind: 'PRACTICE', element: 'exercise', partIndex: 2, required: false },
-      { contentUnitId: '2160', kind: 'PRACTICE', element: 'exercise', partIndex: 2, required: false },
+      {
+        contentUnitId: '2141',
+        kind: 'KEY_CONCEPT',
+        element: 'key_concept',
+        partIndex: 1,
+        required: true,
+      },
+      {
+        contentUnitId: '2142',
+        kind: 'EXAMPLE',
+        element: 'worked_example',
+        partIndex: 1,
+        required: true,
+      },
+      {
+        contentUnitId: '2143',
+        kind: 'CHECK_YOUR_UNDERSTANDING',
+        element: 'try_it',
+        partIndex: 1,
+        pairedExampleUnitId: '2142',
+        required: true,
+      },
+      {
+        contentUnitId: '2144',
+        kind: 'EXAMPLE',
+        element: 'worked_example',
+        partIndex: 1,
+        required: true,
+      },
+      {
+        contentUnitId: '2145',
+        kind: 'CHECK_YOUR_UNDERSTANDING',
+        element: 'try_it',
+        partIndex: 1,
+        pairedExampleUnitId: '2144',
+        required: true,
+      },
+      {
+        contentUnitId: '2146',
+        kind: 'EXAMPLE',
+        element: 'worked_example',
+        partIndex: 1,
+        required: true,
+      },
+      {
+        contentUnitId: '2147',
+        kind: 'CHECK_YOUR_UNDERSTANDING',
+        element: 'try_it',
+        partIndex: 1,
+        pairedExampleUnitId: '2146',
+        required: true,
+      },
+      {
+        contentUnitId: '2148',
+        kind: 'KEY_CONCEPT',
+        element: 'key_concept',
+        partIndex: 2,
+        required: true,
+      },
+      {
+        contentUnitId: '2149',
+        kind: 'EXAMPLE',
+        element: 'worked_example',
+        partIndex: 2,
+        required: true,
+      },
+      {
+        contentUnitId: '2150',
+        kind: 'CHECK_YOUR_UNDERSTANDING',
+        element: 'try_it',
+        partIndex: 2,
+        pairedExampleUnitId: '2149',
+        required: true,
+      },
+      {
+        contentUnitId: '2151',
+        kind: 'EXAMPLE',
+        element: 'worked_example',
+        partIndex: 2,
+        required: true,
+      },
+      {
+        contentUnitId: '2152',
+        kind: 'CHECK_YOUR_UNDERSTANDING',
+        element: 'try_it',
+        partIndex: 2,
+        pairedExampleUnitId: '2151',
+        required: true,
+      },
+      {
+        contentUnitId: '2153',
+        kind: 'EXAMPLE',
+        element: 'worked_example',
+        partIndex: 2,
+        required: true,
+      },
+      {
+        contentUnitId: '2154',
+        kind: 'CHECK_YOUR_UNDERSTANDING',
+        element: 'try_it',
+        partIndex: 2,
+        pairedExampleUnitId: '2153',
+        required: true,
+      },
+      {
+        contentUnitId: '2155',
+        kind: 'PRACTICE',
+        element: 'exercise',
+        partIndex: 2,
+        required: false,
+      },
+      {
+        contentUnitId: '2156',
+        kind: 'PRACTICE',
+        element: 'exercise',
+        partIndex: 2,
+        required: false,
+      },
+      {
+        contentUnitId: '2157',
+        kind: 'PRACTICE',
+        element: 'exercise',
+        partIndex: 2,
+        required: false,
+      },
+      {
+        contentUnitId: '2158',
+        kind: 'PRACTICE',
+        element: 'exercise',
+        partIndex: 2,
+        required: false,
+      },
+      {
+        contentUnitId: '2159',
+        kind: 'PRACTICE',
+        element: 'exercise',
+        partIndex: 2,
+        required: false,
+      },
+      {
+        contentUnitId: '2160',
+        kind: 'PRACTICE',
+        element: 'exercise',
+        partIndex: 2,
+        required: false,
+      },
     ],
   };
 }
@@ -107,14 +233,21 @@ describe('g5.v13 one-slide checks (MATH only) + hard 20-scene cap (all v13)', ()
 
     const raw = makeLesson214Book();
     expect(teacherParityBook(raw, V13, undefined, undefined, 'MATH')?.oneSlideChecks).toBe(true);
-    expect(teacherParityBook(raw, V13, undefined, undefined, 'CHEMISTRY')?.oneSlideChecks).toBeUndefined();
-    expect(teacherParityBook(raw, V12, undefined, undefined, 'MATH')?.oneSlideChecks).toBeUndefined();
+    expect(
+      teacherParityBook(raw, V13, undefined, undefined, 'CHEMISTRY')?.oneSlideChecks,
+    ).toBeUndefined();
+    expect(
+      teacherParityBook(raw, V12, undefined, undefined, 'MATH')?.oneSlideChecks,
+    ).toBeUndefined();
   });
 
   it('MATH v13 one-slide check passes coverage, gets 0 check attempt quizzes, and exercises still get attempts', () => {
     const book = teacherParityBook(makeLesson214Book(), V13, undefined, undefined, 'MATH')!;
     const unitTexts = new Map<string, string>([
-      ['2143', 'تحقق من فهمك:\n1A) اكتب بصيغة الميل والمقطع معادلة المستقيم الذي ميله 3 والمقطع الصادي 5.'],
+      [
+        '2143',
+        'تحقق من فهمك:\n1A) اكتب بصيغة الميل والمقطع معادلة المستقيم الذي ميله 3 والمقطع الصادي 5.',
+      ],
       ['2155', 'تأكد:\n1) اكتب معادلة المستقيم المار بالنقطة (2, 1) وميله 4.'],
       ['2156', '2) اكتب معادلة المستقيم المار بالنقطتين (0, 2) و (3, 8).'],
     ]);
@@ -123,8 +256,21 @@ describe('g5.v13 one-slide checks (MATH only) + hard 20-scene cap (all v13)', ()
     const miniBook: KafuoBookStructure = {
       ...book,
       units: [
-        { contentUnitId: '2142', kind: 'EXAMPLE', element: 'worked_example', partIndex: 1, required: true },
-        { contentUnitId: '2143', kind: 'CHECK_YOUR_UNDERSTANDING', element: 'try_it', partIndex: 1, pairedExampleUnitId: '2142', required: true },
+        {
+          contentUnitId: '2142',
+          kind: 'EXAMPLE',
+          element: 'worked_example',
+          partIndex: 1,
+          required: true,
+        },
+        {
+          contentUnitId: '2143',
+          kind: 'CHECK_YOUR_UNDERSTANDING',
+          element: 'try_it',
+          partIndex: 1,
+          pairedExampleUnitId: '2142',
+          required: true,
+        },
       ],
     };
     const miniCoverage = teacherParityBook(miniBook, V13, undefined, undefined, 'MATH')!;
@@ -137,7 +283,11 @@ describe('g5.v13 one-slide checks (MATH only) + hard 20-scene cap (all v13)', ()
     // insertAttemptQuizzes injects 0 check attempts on MATH v13, while still injecting exercise attempts.
     const withExercise: SceneOutline[] = [
       ...outlines,
-      makeOutline({ id: 'exer-1', contentRole: 'worked_example', sourceContentUnitIds: ['2155', '2156'] }),
+      makeOutline({
+        id: 'exer-1',
+        contentRole: 'worked_example',
+        sourceContentUnitIds: ['2155', '2156'],
+      }),
     ];
     const injected = insertAttemptQuizzes(withExercise, book, {
       unitTexts,
@@ -158,7 +308,13 @@ describe('g5.v13 one-slide checks (MATH only) + hard 20-scene cap (all v13)', ()
       templateVersionId: 'math_worked_examples_v1',
       rules: [{ kind: 'CHECK_YOUR_UNDERSTANDING', element: 'try_it', required: true }],
       units: [
-        { contentUnitId: '2143', kind: 'CHECK_YOUR_UNDERSTANDING', element: 'try_it', partIndex: 1, required: true },
+        {
+          contentUnitId: '2143',
+          kind: 'CHECK_YOUR_UNDERSTANDING',
+          element: 'try_it',
+          partIndex: 1,
+          required: true,
+        },
       ],
     };
     const guide: KafuoTeacherGuide = {
@@ -224,18 +380,13 @@ describe('g5.v13 one-slide checks (MATH only) + hard 20-scene cap (all v13)', ()
 
     expect(
       validateOneSlideCheckAnswerBoundary(
-        [
-          'الناتج هو ثلاثة إكس زائد خمسة. وقف الفيديو وجرّب تحل بنفسك.',
-          'وكذا خلصنا.',
-        ],
+        ['الناتج هو ثلاثة إكس زائد خمسة. وقف الفيديو وجرّب تحل بنفسك.', 'وكذا خلصنا.'],
         ['ثلاثة إكس زائد خمسة'],
       ),
     ).toEqual({ ok: false, reason: 'answer_before_pause' });
 
     expect(
-      validateOneSlideCheckAnswerBoundary([
-        'اكتب المعادلة، الجواب ثلاثة إكس زائد خمسة.',
-      ]),
+      validateOneSlideCheckAnswerBoundary(['اكتب المعادلة، الجواب ثلاثة إكس زائد خمسة.']),
     ).toEqual({ ok: false, reason: 'missing_pause' });
   });
 
@@ -251,7 +402,11 @@ describe('g5.v13 one-slide checks (MATH only) + hard 20-scene cap (all v13)', ()
       ['6809', 'ماذا قرأت؟\n1) لماذا تتحطم جزيئات الأوزون في طبقة الستراتوسفير؟'],
     ]);
     const outlines = [
-      makeOutline({ id: 'chem-sol-1', contentRole: 'worked_example', sourceContentUnitIds: ['6809'] }),
+      makeOutline({
+        id: 'chem-sol-1',
+        contentRole: 'worked_example',
+        sourceContentUnitIds: ['6809'],
+      }),
     ];
     const injected = insertAttemptQuizzes(outlines, chemBook, {
       unitTexts,
@@ -298,7 +453,12 @@ describe('g5.v13 one-slide checks (MATH only) + hard 20-scene cap (all v13)', ()
     const repairInstr = instructionFor(
       {
         kind: 'missing_try_it',
-        unit: { contentUnitId: '2143', kind: 'CHECK_YOUR_UNDERSTANDING', element: 'try_it', required: true },
+        unit: {
+          contentUnitId: '2143',
+          kind: 'CHECK_YOUR_UNDERSTANDING',
+          element: 'try_it',
+          required: true,
+        },
         message: 'missing',
       },
       true,
@@ -319,7 +479,9 @@ describe('g5.v13 one-slide checks (MATH only) + hard 20-scene cap (all v13)', ()
       subjectCode: 'MATH',
     });
     expect(v12Req).toContain('every required unit gets its own instructional slide that cites it.');
-    expect(v12Req).toContain('every try_it unit gets ONE try-it slide (contentRole check_understanding)');
+    expect(v12Req).toContain(
+      'every try_it unit gets ONE try-it slide (contentRole check_understanding)',
+    );
     expect(v12Req).toContain('needs its try-it slide AND its solution slide(s)');
   });
 

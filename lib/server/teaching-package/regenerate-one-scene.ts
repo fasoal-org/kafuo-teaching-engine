@@ -792,9 +792,7 @@ export async function regenerateOneScene(
     const sentences = guardedDefinitionSentences(
       settledOutline,
       outlines.some((outline) => outline.id === settledOutline.id)
-        ? outlines.map((outline) =>
-            outline.id === settledOutline.id ? settledOutline : outline,
-          )
+        ? outlines.map((outline) => (outline.id === settledOutline.id ? settledOutline : outline))
         : [...outlines, settledOutline],
       input.definitionKeyConcepts,
     );

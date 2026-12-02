@@ -1081,9 +1081,14 @@ async function runKafuoAttempt(
   const lessonBudgetCaps = lessonBudgetLimitsForBook(coverageBook);
   const reservedAttemptQuizzes =
     isLessonBudget && coverageBook
-      ? reservedAttemptQuizCount(coverageBook, bookFacts ?? undefined, guideUnitTexts ?? undefined, {
-          oneSlideChecks: isMathLessonBudget,
-        })
+      ? reservedAttemptQuizCount(
+          coverageBook,
+          bookFacts ?? undefined,
+          guideUnitTexts ?? undefined,
+          {
+            oneSlideChecks: isMathLessonBudget,
+          },
+        )
       : 0;
   const lessonParts = bookPartMap
     ? bookPartsRequirement(
@@ -2978,15 +2983,17 @@ export function evaluateRunnerLessonBudget(
 ) {
   const measuredEval = evaluateLessonNarrationBudget(meterInput, caps);
   // Experiment (owner, 2 Dec 2026): the budget ignores audio length for now; the estimate decides.
-  const estimatedOnlyInput = meterInput.map(({ audioDurationSeconds: _ignored, actions, ...rest }) => ({
-    ...rest,
-    actions: actions?.map((action) => {
-      const { durationSeconds: _ignoredActionDur, ...actionRest } = action as typeof action & {
-        durationSeconds?: number | null;
-      };
-      return actionRest;
+  const estimatedOnlyInput = meterInput.map(
+    ({ audioDurationSeconds: _ignored, actions, ...rest }) => ({
+      ...rest,
+      actions: actions?.map((action) => {
+        const { durationSeconds: _ignoredActionDur, ...actionRest } = action as typeof action & {
+          durationSeconds?: number | null;
+        };
+        return actionRest;
+      }),
     }),
-  }));
+  );
   const estimatedEval = evaluateLessonNarrationBudget(estimatedOnlyInput, caps);
   const planBudget = evaluatePlanBudget(outlines, caps?.maxScenes);
   return {

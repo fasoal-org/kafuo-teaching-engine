@@ -58,12 +58,14 @@ describe('C5: the first slide of a key concept gets the definition note, nothing
   });
 });
 
-describe('experiment 1 Dec 2026: the correction re-check builds the run\'s math coverage book', () => {
+describe("experiment 1 Dec 2026: the correction re-check builds the run's math coverage book", () => {
   it('passes the subject, so a g5.v13 MATH book carries one-slide checks', () => {
     const book = {
       templateVersionId: 't',
       rules: [],
-      units: [{ contentUnitId: 'c1', kind: 'CHECK', element: 'try_it', required: true, partIndex: 0 }],
+      units: [
+        { contentUnitId: 'c1', kind: 'CHECK', element: 'try_it', required: true, partIndex: 0 },
+      ],
     } as never;
     const sourceRefs = { contentUnitIds: ['c1'], essentialContentUnitIds: ['c1'] } as never;
     const v13 = { key: 'g5', version: 'g5.v13' };
@@ -103,4 +105,3 @@ describe('C7: conceptual review is advisory; a wrong reason stays a blocking err
     expect(teacherOnlyReason(finding, slides)).toBe('TEACHING_NOTE');
   });
 });
-

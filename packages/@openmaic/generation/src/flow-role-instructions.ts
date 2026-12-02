@@ -53,7 +53,8 @@ const CORE_MARKERS: readonly MarkerSpec[] = [
     kind: 'summary',
     // Experiment (1 Dec 2026): g5.v13's closing reads «(role summary) that gathers …»;
     // the colon-only marker missed it, so the summary slide lost its closing paragraph.
-    pattern: /Only in the lesson's last objective, end with one closing slide \(role summary\)(?::| that\b)/,
+    pattern:
+      /Only in the lesson's last objective, end with one closing slide \(role summary\)(?::| that\b)/,
   },
   { kind: 'visual_rule', pattern: /Every (?:teaching )?slide needs a meaningful visual/ },
 ];

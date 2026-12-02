@@ -512,7 +512,13 @@ describe('review fixes on the plan-stage repair (lesson 309)', () => {
       flow: FLOW,
       visuals: [],
       units: [
-        { id: '6810', order: 0, role: 'concept', title: 'تكوّن الأوزون وقياسه', text: unit6810Text },
+        {
+          id: '6810',
+          order: 0,
+          role: 'concept',
+          title: 'تكوّن الأوزون وقياسه',
+          text: unit6810Text,
+        },
       ],
       language: 'ar',
       languageDirective: '',
@@ -526,7 +532,8 @@ describe('review fixes on the plan-stage repair (lesson 309)', () => {
     const repaired = await repairFactGaps([existingSlide], gaps, aiCall, ctx, texts);
     const updated = repaired.outlines[0]!;
     const kp: string[] = updated.keyPoints ?? [];
-    const np: string[] = (updated as SceneOutline & { narrationPoints?: string[] }).narrationPoints ?? [];
+    const np: string[] =
+      (updated as SceneOutline & { narrationPoints?: string[] }).narrationPoints ?? [];
 
     // Visible keyPoints stay <= 6.
     expect(kp.length).toBeLessThanOrEqual(V13_MAX_VISIBLE_KEY_POINTS);

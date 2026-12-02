@@ -164,8 +164,7 @@ export const lessonBudgetWarningSource: WarningSource = async (context) => {
         | { lessonBudgetMeasured?: LessonBudgetSnapshotMetrics; subjectCode?: unknown }
         | undefined;
       storedMeasured = snapshot?.lessonBudgetMeasured;
-      storedSubjectCode =
-        typeof snapshot?.subjectCode === 'string' ? snapshot.subjectCode : null;
+      storedSubjectCode = typeof snapshot?.subjectCode === 'string' ? snapshot.subjectCode : null;
     } catch {
       // Fall back to estimated duration if snapshot cannot be read.
     }

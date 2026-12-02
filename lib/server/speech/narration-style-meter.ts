@@ -177,16 +177,52 @@ interface PhraseSpec {
 }
 
 const RECAP_OPENING_SPECS: PhraseSpec[] = [
-  { label: 'عرفنا إن', pattern: /(?<![\p{L}\p{N}])(?:و)?عرفنا\s+ان(?![\p{L}\p{N}])/gu, useNormalized: true },
-  { label: 'بعد ما عرفنا', pattern: /(?<![\p{L}\p{N}])بعد\s+ما\s+عرفنا(?![\p{L}\p{N}])/gu, useNormalized: true },
-  { label: 'زي ما قلنا', pattern: /(?<![\p{L}\p{N}])(?:و)?زي\s+ما\s+قلنا(?![\p{L}\p{N}])/gu, useNormalized: true },
-  { label: 'قبل شوي', pattern: /(?<![\p{L}\p{N}])قبل\s+شوي(?![\p{L}\p{N}])/gu, useNormalized: true },
-  { label: 'تكلمنا', pattern: /(?<![\p{L}\p{N}])(?:و)?تكلمنا(?![\p{L}\p{N}])/gu, useNormalized: true },
+  {
+    label: 'عرفنا إن',
+    pattern: /(?<![\p{L}\p{N}])(?:و)?عرفنا\s+ان(?![\p{L}\p{N}])/gu,
+    useNormalized: true,
+  },
+  {
+    label: 'بعد ما عرفنا',
+    pattern: /(?<![\p{L}\p{N}])بعد\s+ما\s+عرفنا(?![\p{L}\p{N}])/gu,
+    useNormalized: true,
+  },
+  {
+    label: 'زي ما قلنا',
+    pattern: /(?<![\p{L}\p{N}])(?:و)?زي\s+ما\s+قلنا(?![\p{L}\p{N}])/gu,
+    useNormalized: true,
+  },
+  {
+    label: 'قبل شوي',
+    pattern: /(?<![\p{L}\p{N}])قبل\s+شوي(?![\p{L}\p{N}])/gu,
+    useNormalized: true,
+  },
+  {
+    label: 'تكلمنا',
+    pattern: /(?<![\p{L}\p{N}])(?:و)?تكلمنا(?![\p{L}\p{N}])/gu,
+    useNormalized: true,
+  },
   { label: 'شفنا', pattern: /(?<![\p{L}\p{N}])(?:و)?شفنا(?![\p{L}\p{N}])/gu, useNormalized: true },
-  { label: 'تعرفنا', pattern: /(?<![\p{L}\p{N}])(?:و)?تعرفنا(?![\p{L}\p{N}])/gu, useNormalized: true },
-  { label: 'عرفناها', pattern: /(?<![\p{L}\p{N}])(?:و)?عرفناها(?![\p{L}\p{N}])/gu, useNormalized: true },
-  { label: 'اللي عرفناه', pattern: /(?<![\p{L}\p{N}])اللي\s+عرفناه(?![\p{L}\p{N}])/gu, useNormalized: true },
-  { label: 'ومثل ما شفنا', pattern: /(?<![\p{L}\p{N}])(?:و)?مثل\s+ما\s+شفنا(?![\p{L}\p{N}])/gu, useNormalized: true },
+  {
+    label: 'تعرفنا',
+    pattern: /(?<![\p{L}\p{N}])(?:و)?تعرفنا(?![\p{L}\p{N}])/gu,
+    useNormalized: true,
+  },
+  {
+    label: 'عرفناها',
+    pattern: /(?<![\p{L}\p{N}])(?:و)?عرفناها(?![\p{L}\p{N}])/gu,
+    useNormalized: true,
+  },
+  {
+    label: 'اللي عرفناه',
+    pattern: /(?<![\p{L}\p{N}])اللي\s+عرفناه(?![\p{L}\p{N}])/gu,
+    useNormalized: true,
+  },
+  {
+    label: 'ومثل ما شفنا',
+    pattern: /(?<![\p{L}\p{N}])(?:و)?مثل\s+ما\s+شفنا(?![\p{L}\p{N}])/gu,
+    useNormalized: true,
+  },
   {
     label: 'بعد ما + فعل ماضٍ',
     pattern: /(?<![\p{L}\p{N}])بعد\s+ما\s+[\p{L}]{2,}(?:نا|ناه|ناها|ت|تم)(?![\p{L}\p{N}])/gu,
@@ -246,7 +282,11 @@ function titleContentTokens(title: string | undefined): Set<string> {
 const FIXED_LEAD_IN_SPECS: PhraseSpec[] = [
   { label: 'خلونا', pattern: /(?<![\p{L}\p{N}])خلونا(?![\p{L}\p{N}])/gu, useNormalized: true },
   { label: 'ننتقل', pattern: /(?<![\p{L}\p{N}])ننتقل(?![\p{L}\p{N}])/gu, useNormalized: true },
-  { label: 'ونكمل الحين', pattern: /(?<![\p{L}\p{N}])ونكمل\s+الحين(?![\p{L}\p{N}])/gu, useNormalized: true },
+  {
+    label: 'ونكمل الحين',
+    pattern: /(?<![\p{L}\p{N}])ونكمل\s+الحين(?![\p{L}\p{N}])/gu,
+    useNormalized: true,
+  },
   { label: 'للتأكد', pattern: /(?<![\p{L}\p{N}])للتاكد(?![\p{L}\p{N}])/gu, useNormalized: true },
   { label: 'طيب،', pattern: /(?<![\p{L}\p{N}])طيب\s*[،,]/gu, useNormalized: false },
 ];
@@ -325,12 +365,16 @@ const SOLUTION_UNIT_ROLES = new Set([
 ]);
 
 function extractSceneAudioDurationSeconds(scene: MeterSceneInput): number | null {
-  if (typeof scene.audioDurationSeconds === 'number' && Number.isFinite(scene.audioDurationSeconds)) {
+  if (
+    typeof scene.audioDurationSeconds === 'number' &&
+    Number.isFinite(scene.audioDurationSeconds)
+  ) {
     return scene.audioDurationSeconds;
   }
   if (!Array.isArray(scene.actions)) return null;
   const speechActions = scene.actions.filter(
-    (action) => action?.type === 'speech' && typeof action.text === 'string' && action.text.trim().length > 0,
+    (action) =>
+      action?.type === 'speech' && typeof action.text === 'string' && action.text.trim().length > 0,
   );
   if (speechActions.length === 0) return null;
   let sum = 0;
