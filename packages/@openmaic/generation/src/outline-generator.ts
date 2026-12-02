@@ -599,9 +599,7 @@ export function analyzeOutlines(
     }
   });
   const semantics = [
-    ...(flow
-      ? narrowDiagnosticsToPositionPolicy(semanticsRaw, normalized, flow)
-      : semanticsRaw),
+    ...(flow ? narrowDiagnosticsToPositionPolicy(semanticsRaw, normalized, flow) : semanticsRaw),
     ...narrationPointDiagnostics,
   ];
   const sceneConfig: OutlineDiagnostic[] = validateOutlineSceneConfigs(normalized).map((issue) => ({

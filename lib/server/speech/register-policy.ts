@@ -319,10 +319,7 @@ const ENGLISH_CHEMICAL_READING = /\b[A-Z]\s+(?:one|two|three|four|five|six)\b/gi
  * I4 (g5.v13 only): catch Arabic «أو» written as the chemical letter O (e.g. «، أو ثلاثة،»,
  * «، أو اثنين،», «، أو.») on a slide whose canvas mentions O/O₂/O₃/أكسجين/أوزون.
  */
-export function findArabicOChemicalSymbol(
-  texts: readonly string[],
-  canvasText?: string,
-): string[] {
+export function findArabicOChemicalSymbol(texts: readonly string[], canvasText?: string): string[] {
   if (canvasText !== undefined && !OXYGEN_CANVAS_HINT.test(canvasText)) return [];
   const found = new Set<string>();
   for (const text of texts) {
@@ -429,8 +426,14 @@ const ONE_SLIDE_CHECK_PAUSE_RE =
 export function validateOneSlideCheckAnswerBoundary(
   speechTexts: readonly string[],
   expectedAnswers: readonly string[] = [],
-): { ok: boolean; reason?: 'missing_pause' | 'answer_before_pause' | 'missing_solution_after_pause' } {
-  const joined = speechTexts.map((t) => t.trim()).filter(Boolean).join(' ');
+): {
+  ok: boolean;
+  reason?: 'missing_pause' | 'answer_before_pause' | 'missing_solution_after_pause';
+} {
+  const joined = speechTexts
+    .map((t) => t.trim())
+    .filter(Boolean)
+    .join(' ');
   const match = ONE_SLIDE_CHECK_PAUSE_RE.exec(joined);
   if (!match || match.index === undefined) {
     return { ok: false, reason: 'missing_pause' };

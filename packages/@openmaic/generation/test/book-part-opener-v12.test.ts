@@ -20,7 +20,8 @@ const OBJECTIVES = 'concise learning objectives';
 const BIG_IDEA = "the lesson's big idea";
 const HOOK = 'a hook or framing question';
 const TODAY = 'one sentence saying what the lesson teaches today';
-const IDEAS_LINE = 'one short line under the main sentence naming 2–3 ideas of the lesson in book order';
+const IDEAS_LINE =
+  'one short line under the main sentence naming 2–3 ideas of the lesson in book order';
 const NARRATION =
   'About 4–6 sentences (roughly 20–35 seconds): the greeting (already required on page 1), the lesson name, one reason to listen from the given content';
 

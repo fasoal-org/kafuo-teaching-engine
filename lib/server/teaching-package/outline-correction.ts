@@ -401,13 +401,14 @@ export function diagnoseCandidateOutlines(
   });
 
   if (!hasInjectedAttempts) {
-    const normalized = analysis.outlines.map((outline, index) => ({ ...outline, order: index + 1 }));
+    const normalized = analysis.outlines.map((outline, index) => ({
+      ...outline,
+      order: index + 1,
+    }));
     const budgetDiagnostic =
       lessonBudget && context.phase === 'scenes'
-        ? evaluatePlanBudget(
-            normalized,
-            lessonBudgetLimitsForBook(context.bookStructure).maxScenes,
-          ).diagnostic
+        ? evaluatePlanBudget(normalized, lessonBudgetLimitsForBook(context.bookStructure).maxScenes)
+            .diagnostic
         : undefined;
     return {
       outlines: normalized,

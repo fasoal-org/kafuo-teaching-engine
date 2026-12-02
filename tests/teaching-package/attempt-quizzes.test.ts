@@ -452,9 +452,7 @@ describe('engine-placed attempt quizzes', () => {
   });
 
   it('W4 (g5.v13): injects attempt quiz before solution slide from book lines when no check slide exists', () => {
-    const solOnly = [
-      slide('sol1', 'worked_example', ['6234'], ['الحل السري: 42']),
-    ];
+    const solOnly = [slide('sol1', 'worked_example', ['6234'], ['الحل السري: 42'])];
     const withAttempt = insertAttemptQuizzes(solOnly, BOOK, {
       lessonBudget: true,
       bookTextOnly: true,
@@ -472,9 +470,27 @@ describe('engine-placed attempt quizzes', () => {
   it('W4 (g5.v13): groups two consecutive small checks of the same book part into one attempt quiz', () => {
     const twoCheckBook = {
       units: [
-        { contentUnitId: 'c1', kind: 'CHECK', element: 'try_it' as const, required: true, partIndex: 0 },
-        { contentUnitId: 'c2', kind: 'CHECK', element: 'try_it' as const, required: true, partIndex: 0 },
-        { contentUnitId: 'c3', kind: 'CHECK', element: 'try_it' as const, required: true, partIndex: 1 },
+        {
+          contentUnitId: 'c1',
+          kind: 'CHECK',
+          element: 'try_it' as const,
+          required: true,
+          partIndex: 0,
+        },
+        {
+          contentUnitId: 'c2',
+          kind: 'CHECK',
+          element: 'try_it' as const,
+          required: true,
+          partIndex: 0,
+        },
+        {
+          contentUnitId: 'c3',
+          kind: 'CHECK',
+          element: 'try_it' as const,
+          required: true,
+          partIndex: 1,
+        },
       ],
     };
     const samePart = [
@@ -521,10 +537,34 @@ describe('engine-placed attempt quizzes', () => {
   it('F5 (g5.v13): lesson-187 shape (2 try_it checks + 6-question exercise split into 2 slides) has reserved === injected === 4', () => {
     const lesson187Book: PlanAttemptQuizBook = {
       units: [
-        { contentUnitId: '6808', kind: 'CONCEPT_DEVELOPMENT', element: 'key_concept', required: true, partIndex: 2 },
-        { contentUnitId: '6809', kind: 'UNDERSTANDING_CHECK', element: 'try_it', required: true, partIndex: 2 },
-        { contentUnitId: '6812', kind: 'CONCEPT_DEVELOPMENT', element: 'key_concept', required: true, partIndex: 3 },
-        { contentUnitId: '6813', kind: 'UNDERSTANDING_CHECK', element: 'try_it', required: true, partIndex: 3 },
+        {
+          contentUnitId: '6808',
+          kind: 'CONCEPT_DEVELOPMENT',
+          element: 'key_concept',
+          required: true,
+          partIndex: 2,
+        },
+        {
+          contentUnitId: '6809',
+          kind: 'UNDERSTANDING_CHECK',
+          element: 'try_it',
+          required: true,
+          partIndex: 2,
+        },
+        {
+          contentUnitId: '6812',
+          kind: 'CONCEPT_DEVELOPMENT',
+          element: 'key_concept',
+          required: true,
+          partIndex: 3,
+        },
+        {
+          contentUnitId: '6813',
+          kind: 'UNDERSTANDING_CHECK',
+          element: 'try_it',
+          required: true,
+          partIndex: 3,
+        },
         {
           contentUnitId: '6816',
           kind: 'SECTION_ASSESSMENT',
@@ -534,7 +574,13 @@ describe('engine-placed attempt quizzes', () => {
           exerciseUsable: false,
           exerciseUnusableReason: 'instructions_only',
         },
-        { contentUnitId: '6818', kind: 'SECTION_ASSESSMENT', element: 'exercise', required: false, partIndex: 4 },
+        {
+          contentUnitId: '6818',
+          kind: 'SECTION_ASSESSMENT',
+          element: 'exercise',
+          required: false,
+          partIndex: 4,
+        },
       ],
       exercisePolicy: {
         maxExercises: 6,
@@ -586,7 +632,10 @@ describe('engine-placed attempt quizzes', () => {
     });
     const injectedCount = withAttempts.filter(isAttemptOutline).length;
     const reservedWithFacts = planAttemptQuizCount(lesson187Book, { facts, lessonBudget: true });
-    const reservedFromTexts = planAttemptQuizCount(lesson187Book, { unitTexts, lessonBudget: true });
+    const reservedFromTexts = planAttemptQuizCount(lesson187Book, {
+      unitTexts,
+      lessonBudget: true,
+    });
 
     expect(injectedCount).toBe(4);
     expect(reservedWithFacts).toBe(injectedCount);

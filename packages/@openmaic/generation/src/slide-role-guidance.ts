@@ -249,7 +249,7 @@ const VISUAL_PLAN_GUIDANCE: Readonly<Record<string, string>> = {
  * narration gives must be scientifically valid and follow from that source.
  */
 const EXPLANATION_NARRATION_RULE =
-  "Choose what this idea needs, not a fixed routine: what it means for the things this lesson studies (for an equation, which points or values satisfy it; for a quantity, what it measures and what changes it), how its parts relate, why the relationship holds when a valid reason follows from the approved content, when it applies and its limits, and how it connects to what earlier slides of this lesson established, without re-teaching it. A reason or consequence you give must be scientifically valid and follow from the approved content; never invent a fact, a cause, a definition or a method.";
+  'Choose what this idea needs, not a fixed routine: what it means for the things this lesson studies (for an equation, which points or values satisfy it; for a quantity, what it measures and what changes it), how its parts relate, why the relationship holds when a valid reason follows from the approved content, when it applies and its limits, and how it connects to what earlier slides of this lesson established, without re-teaching it. A reason or consequence you give must be scientifically valid and follow from the approved content; never invent a fact, a cause, a definition or a method.';
 
 /** What narration must respect, per variant, beyond elaborating the canvas. */
 const NARRATION_RULES: Readonly<Record<string, string>> = {

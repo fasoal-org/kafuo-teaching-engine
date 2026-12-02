@@ -2195,7 +2195,8 @@ function classifyArabicNumberWord(word: string): NumberToken | null {
   if (AR_THOUSAND_PLURAL.has(word)) return { kind: 'thousand', value: 1000, plural: true };
   if (word in AR_TENS) return { kind: 'ten', value: AR_TENS[word]! };
   if (word in AR_UNITS) return { kind: 'unit', value: AR_UNITS[word]! };
-  if (word in AR_TEEN_ELEVEN_TWELVE) return { kind: 'teenPrefix', value: AR_TEEN_ELEVEN_TWELVE[word]! };
+  if (word in AR_TEEN_ELEVEN_TWELVE)
+    return { kind: 'teenPrefix', value: AR_TEEN_ELEVEN_TWELVE[word]! };
   return null;
 }
 

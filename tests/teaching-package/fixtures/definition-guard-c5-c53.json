@@ -17,11 +17,7 @@
         "slideType": "cover",
         "contentRole": "orientation",
         "title": "صيغ معادلة المستقيم",
-        "sourceContentUnitIds": [
-          "6819",
-          "6826",
-          "6844"
-        ],
+        "sourceContentUnitIds": ["6819", "6826", "6844"],
         "keyPoints": [
           "صيغ معادلة المستقيم",
           "يتناول الدرس كتابة معادلة مستقيم باستخدام معلومات عن تمثيله البياني.",
@@ -35,11 +31,7 @@
         "slideType": "content",
         "contentRole": "explanation",
         "title": "معادلة المستقيم غير الرأسي",
-        "sourceContentUnitIds": [
-          "6820",
-          "6825",
-          "6826"
-        ],
+        "sourceContentUnitIds": ["6820", "6825", "6826"],
         "keyPoints": [
           "صيغة الميل والمقطع لمعادلة المستقيم هي y = mx + b، حيث m ميل المستقيم، و b مقطع المحور y.",
           "مثال الصندوق: y = 3x + 8؛ الميل 3 ومقطع المحور y هو 8.",
@@ -54,9 +46,7 @@
         "slideType": "content",
         "contentRole": "procedure",
         "title": "اختيار صيغة المعادلة",
-        "sourceContentUnitIds": [
-          "6826"
-        ],
+        "sourceContentUnitIds": ["6826"],
         "keyPoints": [
           "إذا عُرف الميل ومقطع المحور y، فاستعمل y = mx + b.",
           "إذا عُرف الميل ونقطة على المستقيم، فاستعمل y - y_1 = m(x - x_1)."
@@ -68,9 +58,7 @@
         "slideType": "content",
         "contentRole": "explanation",
         "title": "معادلات المستقيمات الأفقية والرأسية",
-        "sourceContentUnitIds": [
-          "6839"
-        ],
+        "sourceContentUnitIds": ["6839"],
         "keyPoints": [
           "معادلة المستقيم الأفقي هي y = b، حيث b مقطع المحور y له.",
           "مثال: y = -3.",
@@ -84,15 +72,7 @@
         "slideType": "end",
         "contentRole": "summary",
         "title": "خلاصة صيغ معادلة المستقيم",
-        "sourceContentUnitIds": [
-          "6826",
-          "6832",
-          "6839",
-          "6840",
-          "6843",
-          "6844",
-          "6847"
-        ],
+        "sourceContentUnitIds": ["6826", "6832", "6839", "6840", "6843", "6844", "6847"],
         "keyPoints": [
           "صيغة الميل والمقطع لمعادلة المستقيم هي y = mx + b، حيث m ميل المستقيم، و b مقطع المحور y.",
           "صيغة الميل ونقطة لمعادلة المستقيم هي y - y_1 = m(x - x_1)، حيث (x_1, y_1) إحداثيًا أي نقطة على المستقيم، m ميل المستقيم.",
@@ -348,10 +328,7 @@
         "slideType": "cover",
         "contentRole": "orientation",
         "title": "صيغ معادلة المستقيم",
-        "sourceContentUnitIds": [
-          "6819",
-          "6826"
-        ],
+        "sourceContentUnitIds": ["6819", "6826"],
         "keyPoints": [
           "صيغ معادلة المستقيم",
           "يتناول الدرس كتابة معادلات تصف مستقيمات باستخدام معلومات عنها.",
@@ -365,10 +342,7 @@
         "slideType": "content",
         "contentRole": "explanation",
         "title": "صيغة الميل والمقطع",
-        "sourceContentUnitIds": [
-          "6825",
-          "6826"
-        ],
+        "sourceContentUnitIds": ["6825", "6826"],
         "keyPoints": [
           "**صيغة الميل والمقطع:** صيغة الميل والمقطع لمعادلة المستقيم هي y = mx + b، حيث m ميل المستقيم، و b مقطع المحور y.",
           "في y = 3x + 8: الميل 3 ومقطع المحور y يساوي 8.",
@@ -382,9 +356,7 @@
         "slideType": "content",
         "contentRole": "explanation",
         "title": "صيغة الميل ونقطة",
-        "sourceContentUnitIds": [
-          "6826"
-        ],
+        "sourceContentUnitIds": ["6826"],
         "keyPoints": [
           "**صيغة الميل ونقطة:** صيغة الميل ونقطة لمعادلة المستقيم هي y - y_1 = m(x - x_1)، حيث (x_1, y_1) إحداثيًا أي نقطة على المستقيم، m ميل المستقيم.",
           "عند الميل -2 والنقطة (3, 5): y - 5 = -2(x - 3).",
@@ -397,9 +369,7 @@
         "slideType": "content",
         "contentRole": "procedure",
         "title": "اختيار الصيغة",
-        "sourceContentUnitIds": [
-          "6826"
-        ],
+        "sourceContentUnitIds": ["6826"],
         "keyPoints": [
           "إذا عُرف الميل ومقطع المحور y، فاستخدم y = mx + b.",
           "إذا عُرف الميل ونقطة على المستقيم، فاستخدم y - y_1 = m(x - x_1)."
@@ -411,9 +381,7 @@
         "slideType": "content",
         "contentRole": "explanation",
         "title": "معادلات المستقيمات الأفقية والرأسية",
-        "sourceContentUnitIds": [
-          "6839"
-        ],
+        "sourceContentUnitIds": ["6839"],
         "keyPoints": [
           "معادلة المستقيم الأفقي هي y = b، حيث b مقطع المحور y له. مثال: y = -3.",
           "معادلة المستقيم الرأسي هي x = a، حيث a مقطع المحور x له. مثال: x = -2.",
@@ -426,11 +394,7 @@
         "slideType": "end",
         "contentRole": "summary",
         "title": "خلاصة صيغ معادلة المستقيم",
-        "sourceContentUnitIds": [
-          "6839",
-          "6840",
-          "6844"
-        ],
+        "sourceContentUnitIds": ["6839", "6840", "6844"],
         "keyPoints": [
           "صيغة الميل والمقطع لمعادلة المستقيم هي y = mx + b، حيث m ميل المستقيم، و b مقطع المحور y.",
           "صيغة الميل ونقطة لمعادلة المستقيم هي y - y_1 = m(x - x_1)، حيث (x_1, y_1) إحداثيًا أي نقطة على المستقيم، m ميل المستقيم.",

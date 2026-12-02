@@ -126,11 +126,13 @@ type PlacedGap = BookCoverageGap & {
 function roleFor(gap: PlacedGap, oneSlideChecks = false): string {
   if (gap.placedRole) return gap.placedRole;
   if (gap.kind === 'missing_solution') return 'worked_example';
-  if (gap.kind === 'missing_try_it') return oneSlideChecks ? 'worked_example' : 'check_understanding';
+  if (gap.kind === 'missing_try_it')
+    return oneSlideChecks ? 'worked_example' : 'check_understanding';
   // g5.v8: the recall slide is an explanation (kind definition), not a new kind.
   if (gap.kind === 'missing_recall') return 'explanation';
   if (gap.unit.element === 'worked_example') return 'worked_example';
-  if (gap.unit.element === 'try_it') return oneSlideChecks ? 'worked_example' : 'check_understanding';
+  if (gap.unit.element === 'try_it')
+    return oneSlideChecks ? 'worked_example' : 'check_understanding';
   return 'explanation';
 }
 

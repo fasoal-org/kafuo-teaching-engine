@@ -806,8 +806,7 @@ export function createPackageReviewFixLoop(deps: FixLoopDeps = {}): FixLoop {
                 },
               ),
             );
-            const relinkOk =
-              relinkAttempt.ok && relinkAttempt.value.status === 200;
+            const relinkOk = relinkAttempt.ok && relinkAttempt.value.status === 200;
             const liveAfter = relinkOk
               ? await readScene(pool, review.stageId, step.targetSceneId)
               : null;

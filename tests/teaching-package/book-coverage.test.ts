@@ -294,11 +294,8 @@ describe('plannerVisibleRequiredUnitIds (lesson 306, F-2 denominator)', () => {
 
 describe('W4: g5.v13 same-part concept consolidation and check-slide rules', () => {
   it('allows merging compatible concept units in the same book part on v13, while still flagging v12 and cross-part merges', async () => {
-    const {
-      findBookCoverageDiagnostics,
-      IDEAS_MERGED,
-      ideasMergedSlides,
-    } = await import('@/lib/server/teaching-package/book-coverage');
+    const { findBookCoverageDiagnostics, IDEAS_MERGED, ideasMergedSlides } =
+      await import('@/lib/server/teaching-package/book-coverage');
     const { unmergeIdeas } = await import('@/lib/server/teaching-package/book-coverage-repair');
 
     const baseBook = {
@@ -309,9 +306,27 @@ describe('W4: g5.v13 same-part concept consolidation and check-slide rules', () 
       teacherParity: true as const,
       bookPartPlacement: true as const,
       units: [
-        { contentUnitId: '6810', kind: 'CORE_CONCEPT', element: 'key_concept' as const, required: true, partIndex: 0 },
-        { contentUnitId: '6812', kind: 'CORE_CONCEPT', element: 'key_concept' as const, required: true, partIndex: 0 },
-        { contentUnitId: '6820', kind: 'CORE_CONCEPT', element: 'key_concept' as const, required: true, partIndex: 1 },
+        {
+          contentUnitId: '6810',
+          kind: 'CORE_CONCEPT',
+          element: 'key_concept' as const,
+          required: true,
+          partIndex: 0,
+        },
+        {
+          contentUnitId: '6812',
+          kind: 'CORE_CONCEPT',
+          element: 'key_concept' as const,
+          required: true,
+          partIndex: 0,
+        },
+        {
+          contentUnitId: '6820',
+          kind: 'CORE_CONCEPT',
+          element: 'key_concept' as const,
+          required: true,
+          partIndex: 1,
+        },
       ],
     };
     const samePartSlide = {
@@ -352,7 +367,8 @@ describe('W4: g5.v13 same-part concept consolidation and check-slide rules', () 
 
   it('prints paragraph counts as content size on v13 and omits missing_try_it when solution slide exists', async () => {
     const { findBookCoverageGaps } = await import('@/lib/server/teaching-package/book-coverage');
-    const { bookPartsRequirement } = await import('@/lib/server/teaching-package/book-part-placement');
+    const { bookPartsRequirement } =
+      await import('@/lib/server/teaching-package/book-part-placement');
 
     const map = {
       parts: [{ partIndex: 0, flowIndex: 1, objectiveRef: 'LO-1', unitIds: ['6810'] }],
@@ -402,7 +418,13 @@ describe('W4: g5.v13 same-part concept consolidation and check-slide rules', () 
       bookPartPlacement: true as const,
       lessonBudget: true as const,
       units: [
-        { contentUnitId: 'c1', kind: 'CHECK', element: 'try_it' as const, required: true, partIndex: 0 },
+        {
+          contentUnitId: 'c1',
+          kind: 'CHECK',
+          element: 'try_it' as const,
+          required: true,
+          partIndex: 0,
+        },
       ],
     };
     const solOnly = [

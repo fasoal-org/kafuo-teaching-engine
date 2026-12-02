@@ -1388,9 +1388,8 @@ describe('g5.v10 quality plan W2: a fix never leaves a slide worse', () => {
 
 describe('W6: g5.v13 S8 repair ladder', () => {
   it('follows the exact 5-step ladder: W1 re-check -> relink -> narration -> full -> insert (<20) / admin (>=20)', async () => {
-    const { chooseS8RepairAction } = await import(
-      '@/lib/server/teaching-package/package-review-fix-loop'
-    );
+    const { chooseS8RepairAction } =
+      await import('@/lib/server/teaching-package/package-review-fix-loop');
     const { LESSON_OVER_BUDGET } = await import('@/lib/server/teaching-package/lesson-budget');
     const unitText = 'تُقدّر كمية غاز الأوزون الطبيعية بنحو 300 دوبسون (DU) في الغلاف الجوي.';
     const makeScene = (id: string, units: string[], speech: string) =>
@@ -1498,12 +1497,17 @@ describe('W6: g5.v13 S8 repair ladder', () => {
     } as unknown as AppScene;
     let relinkedScene: AppScene = s1;
     const insertSlide = vi.fn();
-    const regenerate = vi.fn(async (_grant, _sceneId, req: { contentUnitChange?: { op: string; unitId: string } }) => {
-      if (req.contentUnitChange?.op === 'add') {
-        relinkedScene = { ...s1, sourceContentUnitIds: ['u2', req.contentUnitChange.unitId] } as AppScene;
-      }
-      return { status: 200, body: { regenerationId: 'reg-relink' } };
-    });
+    const regenerate = vi.fn(
+      async (_grant, _sceneId, req: { contentUnitChange?: { op: string; unitId: string } }) => {
+        if (req.contentUnitChange?.op === 'add') {
+          relinkedScene = {
+            ...s1,
+            sourceContentUnitIds: ['u2', req.contentUnitChange.unitId],
+          } as AppScene;
+        }
+        return { status: 200, body: { regenerationId: 'reg-relink' } };
+      },
+    );
     const loop = createPackageReviewFixLoop({
       regenerate: regenerate as never,
       insertSlide: insertSlide as never,

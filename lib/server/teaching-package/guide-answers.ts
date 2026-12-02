@@ -588,7 +588,9 @@ function attemptKey(
     ...ordered.map((item) => {
       const index = indexOf(item);
       const label =
-        index !== null ? `question ${index + 1} (book item ${item.display})` : `item ${item.display}`;
+        index !== null
+          ? `question ${index + 1} (book item ${item.display})`
+          : `item ${item.display}`;
       return `- ${label}: ${formatGuideAnswer(item.answer)}${
         item.answer.type === 'choice'
           ? " (keep the book's options in the book's order, so this letter is the correct one)"

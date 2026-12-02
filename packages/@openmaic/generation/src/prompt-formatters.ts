@@ -112,9 +112,15 @@ export function taughtPageNote(input: {
       const html = (element as { content?: unknown }).content;
       if (typeof html !== 'string') continue;
       for (const match of html.matchAll(/<(strong|b)\b[^>]*>([\s\S]*?)<\/\1>/gi)) {
-        const term = plainText(match[2] ?? '').replace(/[:：،,]+$/u, '').trim();
+        const term = plainText(match[2] ?? '')
+          .replace(/[:：،,]+$/u, '')
+          .trim();
         if (term.length < 2 || terms.includes(term)) continue;
-        terms.push(term.length > TAUGHT_TERM_MAX_CHARS ? `${term.slice(0, TAUGHT_TERM_MAX_CHARS - 1)}…` : term);
+        terms.push(
+          term.length > TAUGHT_TERM_MAX_CHARS
+            ? `${term.slice(0, TAUGHT_TERM_MAX_CHARS - 1)}…`
+            : term,
+        );
         if (terms.length >= TAUGHT_TERMS_PER_PAGE) break;
       }
       if (terms.length >= TAUGHT_TERMS_PER_PAGE) break;

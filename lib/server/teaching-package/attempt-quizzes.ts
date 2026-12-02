@@ -219,8 +219,7 @@ const MARGIN_PREFIX =
 const BARE_NUMBER_LINE = /^(?:\(\s*([0-9٠-٩]{1,3})\s*\)?|([0-9٠-٩]{1,3})\s*\))$/u;
 // - A lettered part of a question («a)», «(a», «(b)», «أ)»; units 6249, 6253): never a task.
 //   Owner, 2 Dec 2026 (chemistry lesson 350, unit 6798): the book's «a.» «b.» form too.
-const SUB_ITEM_LINE =
-  /^(?:\(\s*([a-hA-H]|[أبجد])\s*\)?|([a-hA-H]|[أبجد])\s*\)|([a-h])\.)(?=\s|$)/u;
+const SUB_ITEM_LINE = /^(?:\(\s*([a-hA-H]|[أبجد])\s*\)?|([a-hA-H]|[أبجد])\s*\)|([a-h])\.)(?=\s|$)/u;
 // - The first lettered part printed on its question's own line («10. … صنف … a. سحق …»).
 const INLINE_FIRST_PART = /\s\(?([a-h])\s*[.)]\s+(?=\S)/u;
 // - A task line the next questions share (units 6253, 6258): it never joins the question above.
@@ -346,10 +345,7 @@ interface ExerciseStatement {
  * The number key is `null` for a unit that prints ONE question: the guide resolver stores
  * no question number there (`number: multi ? number : null`), though its label is «12a».
  */
-export type KeyedExerciseParts = ReadonlyMap<
-  string,
-  ReadonlyMap<number | null, readonly string[]>
->;
+export type KeyedExerciseParts = ReadonlyMap<string, ReadonlyMap<number | null, readonly string[]>>;
 
 export function keyedExercisePartsOf(
   items: ReadonlyArray<{ contentUnitId: string; number: number | null; letter: string | null }>,

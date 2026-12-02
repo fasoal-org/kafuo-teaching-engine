@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
 
 import { evaluateRunnerLessonBudget } from '@/lib/server/teaching-package/generation-runner';
-import { LESSON_OVER_BUDGET, lessonBudgetLimits } from '@/lib/server/teaching-package/lesson-budget';
+import {
+  LESSON_OVER_BUDGET,
+  lessonBudgetLimits,
+} from '@/lib/server/teaching-package/lesson-budget';
 
 function words(count: number): string {
   return Array.from({ length: count }, (_, i) => `كلمة${i}`).join(' ');
@@ -26,7 +29,7 @@ describe('generation-runner lesson budget (owner, 2 Dec 2026: ignore audio lengt
         actions: [{ type: 'speech', text: words(3753) }],
       },
     ];
-    const outlines = [{ id: 'o1', type: 'slide', title: 'الشرح' }];
+    const outlines = [{ id: 'o1', type: 'slide', title: 'الشرح' }] as never;
 
     const { measuredMetrics, budgetDiagnostic } = evaluateRunnerLessonBudget(
       meterInput,
@@ -55,7 +58,7 @@ describe('generation-runner lesson budget (owner, 2 Dec 2026: ignore audio lengt
         actions: [{ type: 'speech', text: words(4212) }],
       },
     ];
-    const outlines = [{ id: 'o1', type: 'slide', title: 'الشرح' }];
+    const outlines = [{ id: 'o1', type: 'slide', title: 'الشرح' }] as never;
 
     const { measuredMetrics, budgetDiagnostic } = evaluateRunnerLessonBudget(
       meterInput,

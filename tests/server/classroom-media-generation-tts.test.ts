@@ -424,7 +424,9 @@ describe('generateTTSForClassroom concurrency (TTS_AR_CONCURRENCY, SATTS plan §
       expect(rateLimitWarnings[0]).toContain('count=3');
       expect(rateLimitWarnings[0]).toContain('cap=4');
       expect(rateLimitWarnings[0]).toContain('gapMs=0');
-      expect(rateLimitWarnings[0]).toContain('lower TTS_CARTESIA_BATCH_CONCURRENCY if this repeats');
+      expect(rateLimitWarnings[0]).toContain(
+        'lower TTS_CARTESIA_BATCH_CONCURRENCY if this repeats',
+      );
     } finally {
       warnSpy.mockRestore();
     }

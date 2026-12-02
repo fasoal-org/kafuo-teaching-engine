@@ -4475,7 +4475,8 @@ describe('teaching package generation runner — Kafuo Layer B', () => {
           learningObjectives: OBJECTIVES,
           teachingModel: { key: 'g5', version, flow: BOOK_FLOW },
         });
-      const OLD_CONSTRAINT = '- Every outline carries `teachingStage` exactly as specified above (5).';
+      const OLD_CONSTRAINT =
+        '- Every outline carries `teachingStage` exactly as specified above (5).';
       const NEW_CONSTRAINT =
         "- The server assigns each outline's `teachingStage`; do not return it (5).";
 

@@ -21,8 +21,20 @@ const SCIENCE_V13_BOOK: KafuoBookStructure = {
     maxExerciseSlides: 2,
   },
   units: [
-    { contentUnitId: '6807', kind: 'KEY_CONCEPT', element: 'key_concept', partIndex: 1, required: true },
-    { contentUnitId: '6808', kind: 'EXAMPLE', element: 'worked_example', partIndex: 1, required: true },
+    {
+      contentUnitId: '6807',
+      kind: 'KEY_CONCEPT',
+      element: 'key_concept',
+      partIndex: 1,
+      required: true,
+    },
+    {
+      contentUnitId: '6808',
+      kind: 'EXAMPLE',
+      element: 'worked_example',
+      partIndex: 1,
+      required: true,
+    },
     {
       contentUnitId: '6809',
       kind: 'CHECK',

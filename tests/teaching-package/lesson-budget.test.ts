@@ -151,9 +151,9 @@ describe('W5: g5.v13 lesson budget gates', () => {
         factUnits,
       ),
     ).toBe(true);
-    expect(trimPreservesPlannedFacts(outline, 'كمية الأوزون', 'الكمية الطبيعية متوازنة.', factUnits)).toBe(
-      false,
-    );
+    expect(
+      trimPreservesPlannedFacts(outline, 'كمية الأوزون', 'الكمية الطبيعية متوازنة.', factUnits),
+    ).toBe(false);
   });
 
   it('refuses scene insertions past 20 on g5.v13 and allows them on g5.v12', () => {
@@ -180,7 +180,13 @@ describe('W5: g5.v13 lesson budget gates', () => {
       bookPartPlacement: true as const,
       lessonBudget: true as const,
       units: [
-        { contentUnitId: 'u1', kind: 'CORE', element: 'key_concept' as const, required: true, partIndex: 0 },
+        {
+          contentUnitId: 'u1',
+          kind: 'CORE',
+          element: 'key_concept' as const,
+          required: true,
+          partIndex: 0,
+        },
       ],
     };
     // Already at 20 scenes
@@ -230,7 +236,12 @@ describe('W5: g5.v13 lesson budget gates', () => {
 
     const v12Warnings = await lessonBudgetWarningSource({
       gate: 'submit',
-      version: { id: 'v1', tenantId: 't1', currentStageId: 'st1', teachingModel: { key: 'g5', version: 'g5.v12' } } as never,
+      version: {
+        id: 'v1',
+        tenantId: 't1',
+        currentStageId: 'st1',
+        teachingModel: { key: 'g5', version: 'g5.v12' },
+      } as never,
       queryable: {} as never,
       scenes: async () => scenes21 as never,
     });
@@ -238,7 +249,12 @@ describe('W5: g5.v13 lesson budget gates', () => {
 
     const v13Warnings = await lessonBudgetWarningSource({
       gate: 'submit',
-      version: { id: 'v2', tenantId: 't1', currentStageId: 'st2', teachingModel: { key: 'g5', version: 'g5.v13' } } as never,
+      version: {
+        id: 'v2',
+        tenantId: 't1',
+        currentStageId: 'st2',
+        teachingModel: { key: 'g5', version: 'g5.v13' },
+      } as never,
       queryable: {} as never,
       scenes: async () => scenes21 as never,
     });
@@ -470,11 +486,7 @@ describe('W5: g5.v13 lesson budget gates', () => {
         { contentUnitId: 'u-ex', element: 'exercise', title: 'تمارين', partIndex: 0 },
       ],
     };
-    const mkSlide = (
-      id: string,
-      order: number,
-      opts: Partial<SceneOutline>,
-    ): SceneOutline => ({
+    const mkSlide = (id: string, order: number, opts: Partial<SceneOutline>): SceneOutline => ({
       id,
       type: 'slide',
       order,
@@ -568,13 +580,10 @@ describe('W5: g5.v13 lesson budget gates', () => {
         sourceImages: [],
       },
     };
-    const ctx = diagnosisContextFromCheckpoint(
-      checkpoint,
-      flow,
-      false,
-      book as never,
-      { key: 'g5', version: 'g5.v13' },
-    );
+    const ctx = diagnosisContextFromCheckpoint(checkpoint, flow, false, book as never, {
+      key: 'g5',
+      version: 'g5.v13',
+    });
 
     const diagnosed = diagnoseCandidateOutlines(outlines, ctx);
     const codes = diagnosed.blocking.map((d) => d.code);
@@ -593,9 +602,10 @@ describe('W5: g5.v13 lesson budget gates', () => {
         bookStructure: ctx.bookStructure,
       }),
     ).toBe(true);
-    const ignored = ignoredIssueKeys([], [
-      { op: 'ignore_issue', issueKey: diagnosticKey(budgetIssue) },
-    ]);
+    const ignored = ignoredIssueKeys(
+      [],
+      [{ op: 'ignore_issue', issueKey: diagnosticKey(budgetIssue) }],
+    );
     expect(withoutIgnoredIssues(diagnosed.blocking, ignored)).toEqual([]);
 
     // A real planner-written misplaced exercise slide (non-attempt slide sitting between

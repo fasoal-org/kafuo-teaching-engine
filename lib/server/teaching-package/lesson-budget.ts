@@ -254,7 +254,9 @@ export function trimPreservesPlannedFacts(
   const cited = new Set(planned.unitIds);
   if (cited.size === 0) return true;
   const plannedHaystack = new FactHaystack([planned.text]);
-  const afterHaystack = new FactHaystack([`${outline.title ?? ''}\n${visibleCanvasText}\n${trimmedSpeechText}`]);
+  const afterHaystack = new FactHaystack([
+    `${outline.title ?? ''}\n${visibleCanvasText}\n${trimmedSpeechText}`,
+  ]);
   for (const { unit, facts } of factUnits) {
     if (!cited.has(String(unit.contentUnitId))) continue;
     for (const fact of facts) {

@@ -59,7 +59,9 @@ describe('Fix A: SYMBOL_READING_ARABIC_NAME repaired in code', () => {
     ]);
     const repaired = repairLatinLetterNames(actions, latinItems)!;
     expect(
-      repaired.filter((action) => action.type === 'speech').map((action) => action.text),
+      repaired
+        .filter((action) => action.type === 'speech')
+        .map((action) => ('text' in action ? action.text : '')),
     ).toEqual([
       'في الفقرة إيه، النقطتان هما سالب اثنين وأربعة، وثمانية وعشرة.',
       'وفي الفقرة بي، النقطتان هما صفر وصفر، واثنين وستة. وقف الفيديو الحين وجرّب تحل الفقرتين بنفسك قبل ما نشوف الحل.',
