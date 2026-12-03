@@ -2075,7 +2075,11 @@ export async function generateClassroom(
       input.governed !== undefined && isLessonBudgetModel(input.governed.teachingModel);
     const subjectSkillText = (() => {
       if (!bookPartPlanner || !input.governed) return undefined;
-      const subjectSkill = subjectTeachingSkillFor(input.subjectCode);
+      // Decision X2 (owner, 3 Dec 2026): the Skill the lesson's Teaching Model version pins.
+      const subjectSkill = subjectTeachingSkillFor(
+        input.subjectCode,
+        input.governed.teachingModel.version,
+      );
       if (!subjectSkill) return undefined;
       try {
         return [...resolveFlowSkillPolicies(input.governed.flow).values()].find(

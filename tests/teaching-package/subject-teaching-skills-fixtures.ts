@@ -23,6 +23,8 @@ export interface SubjectTeachingSkillsFixture {
   stage: string;
   requirement: { scope: string; role: string };
   skills: Record<string, TeachingSkillRef>;
+  /** Decision X2 (owner, 3 Dec 2026): Teaching Model version → subject → pinned Skill. */
+  versionOverrides: Record<string, Record<string, TeachingSkillRef>>;
 }
 
 export const SHARED_FIXTURE: SubjectTeachingSkillsFixture = JSON.parse(

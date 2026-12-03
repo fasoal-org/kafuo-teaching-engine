@@ -2,7 +2,7 @@
   "contract": "kafuo.subject-teaching-skills.v1",
   "teachingModel": {
     "key": "g5",
-    "versions": ["g5.v14", "g5.v13", "g5.v12", "g5.v11", "g5.v10", "g5.v9"]
+    "versions": ["g5.v15", "g5.v14", "g5.v13", "g5.v12", "g5.v11", "g5.v10", "g5.v9"]
   },
   "stage": "outcome_visual_explanations",
   "requirement": { "scope": "every_instructional_scene", "role": "primary" },
@@ -12,5 +12,10 @@
     "CHEMISTRY": { "skillId": "chemistry-scientific-teaching", "version": "v5" },
     "BIOLOGY": { "skillId": "biology-structured-teaching", "version": "v1" },
     "ARABIC": { "skillId": "arabic-language-teaching", "version": "v1" }
+  },
+  "versionOverrides": {
+    "g5.v15": {
+      "MATH": { "skillId": "mathematics-academic-teaching", "version": "v5" }
+    }
   }
 }

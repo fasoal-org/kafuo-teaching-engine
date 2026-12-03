@@ -39,12 +39,37 @@ export const SUBJECT_TEACHING_SKILL_IDS: ReadonlySet<string> = new Set(
   Object.values(SUBJECT_TEACHING_SKILLS).map((ref) => ref.skillId),
 );
 
-/** The subject Skill for a routing subject code, or `null` (no subject Skill). */
+/**
+ * Teaching Model version → routing subject code → the Skill that version pins instead of
+ * the base map (owner, 3 Dec 2026, decision X2): Mathematics Skill v5 is pinned to g5.v15
+ * ONLY; every earlier version keeps the base map's pin. Kafuo mirrors it in
+ * `SUBJECT_TEACHING_SKILL_VERSION_OVERRIDES`; the shared fixture states it as
+ * `versionOverrides`.
+ */
+export const SUBJECT_TEACHING_SKILL_VERSION_OVERRIDES: Readonly<
+  Record<string, Readonly<Record<string, Readonly<TeachingSkillRef>>>>
+> = Object.freeze({
+  'g5.v15': Object.freeze({
+    MATH: Object.freeze({ skillId: 'mathematics-academic-teaching', version: 'v5' }),
+  }),
+});
+
+/**
+ * The subject Skill for a routing subject code, or `null` (no subject Skill). A Teaching
+ * Model version with an override for the subject pins that Skill instead; without a
+ * version, or for any other version, the base map decides.
+ */
 export function subjectTeachingSkillFor(
   subjectCode: string | null | undefined,
+  teachingModelVersion?: string | null,
 ): TeachingSkillRef | null {
   if (typeof subjectCode !== 'string') return null;
-  const ref = SUBJECT_TEACHING_SKILLS[subjectCode.trim().toUpperCase()];
+  const code = subjectCode.trim().toUpperCase();
+  const override =
+    typeof teachingModelVersion === 'string'
+      ? SUBJECT_TEACHING_SKILL_VERSION_OVERRIDES[teachingModelVersion]?.[code]
+      : undefined;
+  const ref = override ?? SUBJECT_TEACHING_SKILLS[code];
   return ref ? { skillId: ref.skillId, version: ref.version } : null;
 }
 

@@ -116,6 +116,8 @@ const TEACHER_PARITY_VERSIONS: ReadonlySet<string> = new Set([
   'g5.v13',
   // g5.v14 (owner, 2 Dec 2026): g5.v13 under its own identity, every behaviour unchanged.
   'g5.v14',
+  // g5.v15 (owner, 3 Dec 2026): g5.v14 under its own identity, every behaviour unchanged.
+  'g5.v15',
 ]);
 
 /** The ONE g5.v8–g5.v12 teacher-parity switch: an explicit Teaching Model identity check. */
@@ -166,10 +168,20 @@ export const LESSON_BUDGET_TEACHING_MODEL = { key: 'g5', version: 'g5.v13' } as 
  */
 export const LESSON_BUDGET_V14_TEACHING_MODEL = { key: 'g5', version: 'g5.v14' } as const;
 
+/**
+ * g5.v15 (owner, 3 Dec 2026, decision X1): g5.v14 under a new identity; every g5.v14
+ * behaviour applies to it unchanged, and a MATH lesson on it also gets the Mathematics
+ * Skill v5 teaching-depth policy ({@link isMathV5Path}: no duration-triggered narration
+ * trim, scene numbers as references reported as warnings). Approved file table:
+ * `docs/frds/mathematics-scaffolding-skill-review-2026-12-02/mathematics-v5-protected-file-modification-table.md`.
+ */
+export const LESSON_BUDGET_V15_TEACHING_MODEL = { key: 'g5', version: 'g5.v15' } as const;
+
 /** The Teaching Model versions that get every g5.v13 lesson-budget behaviour. */
 const LESSON_BUDGET_VERSIONS: ReadonlySet<string> = new Set([
   LESSON_BUDGET_TEACHING_MODEL.version,
   LESSON_BUDGET_V14_TEACHING_MODEL.version,
+  LESSON_BUDGET_V15_TEACHING_MODEL.version,
 ]);
 
 /** The Teaching Model versions that get every g5.v10 learner-first behaviour. */
@@ -298,6 +310,12 @@ export interface CoverageBookStructure extends KafuoBookStructure {
    * with no separate `check_understanding` slide and no check attempt quiz.
    */
   oneSlideChecks?: true;
+  /**
+   * g5.v15 MATH only (owner, 3 Dec 2026, D4/D5): the mathematics v5 path
+   * ({@link isMathV5Path}). The scene and duration numbers are references reported as
+   * warnings, never enforced by a trim, a refused insert or a folded repair.
+   */
+  mathV5Depth?: true;
 }
 
 /** The units whose text the g5.v8 gates read: checks and exercises. */
@@ -430,6 +448,24 @@ export function isOneSlideCheckLesson(
   return isLessonBudgetModel(teachingModel) && (subjectCode ?? '').trim().toUpperCase() === 'MATH';
 }
 
+/**
+ * The ONE switch for the mathematics v5 path (owner, 3 Dec 2026, decisions D4/D5 and X1):
+ * a MATH lesson on g5.v15. On it the 30-minute and 30-scene numbers are references reported
+ * as warnings: no duration-triggered narration trim, no refused scene insert, no repair
+ * folded into an existing slide because of the scene count, and no blocking budget
+ * diagnostic. Every other lesson (g5.v14 included) keeps today's behaviour exactly.
+ */
+export function isMathV5Path(
+  teachingModel: { key?: string | null; version?: string | null } | null | undefined,
+  subjectCode: string | null | undefined,
+): boolean {
+  return (
+    teachingModel?.key === LESSON_BUDGET_V15_TEACHING_MODEL.key &&
+    teachingModel?.version === LESSON_BUDGET_V15_TEACHING_MODEL.version &&
+    (subjectCode ?? '').trim().toUpperCase() === 'MATH'
+  );
+}
+
 export function teacherParityBook(
   book: KafuoBookStructure | undefined,
   teachingModel: { key?: string | null; version?: string | null } | null | undefined,
@@ -452,6 +488,7 @@ export function teacherParityBook(
     ...(isBookPartPlacementModel(teachingModel) ? { bookPartPlacement: true as const } : {}),
     ...(isLessonBudgetModel(teachingModel) ? { lessonBudget: true as const } : {}),
     ...(isOneSlideCheckLesson(teachingModel, subjectCode) ? { oneSlideChecks: true as const } : {}),
+    ...(isMathV5Path(teachingModel, subjectCode) ? { mathV5Depth: true as const } : {}),
   };
 }
 

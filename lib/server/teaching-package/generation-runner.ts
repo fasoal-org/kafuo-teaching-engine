@@ -1077,6 +1077,8 @@ async function runKafuoAttempt(
   // g5.v12 / g5.v13: the parts in book order, from the typed book — the same map the gates and
   // the placement read — right after the book rules and before the exercises block.
   const isMathLessonBudget = coverageBook?.oneSlideChecks === true;
+  // g5.v15 MATH (owner, 3 Dec 2026, D4/D5): the mathematics v5 path (`isMathV5Path`).
+  const isMathV5Depth = coverageBook?.mathV5Depth === true;
   // Experiment (owner, 1 Dec 2026): MATH maximum 30 scenes / 30 min; others 20 / 20.
   const lessonBudgetCaps = lessonBudgetLimitsForBook(coverageBook);
   const reservedAttemptQuizzes =
@@ -1100,6 +1102,7 @@ async function runKafuoAttempt(
           ? {
               lessonBudget: true,
               ...(isMathLessonBudget ? { oneSlideChecks: true } : {}),
+              ...(isMathV5Depth ? { mathV5Depth: true } : {}),
               reservedAttemptQuizzes,
               maxScenes: lessonBudgetCaps.maxScenes,
             }
@@ -2222,7 +2225,9 @@ async function runKafuoAttempt(
             return { servingMapping, manifest, failedIds: [] };
           },
         },
-        ...(isLessonBudget
+        // g5.v15 MATH (owner, 3 Dec 2026, D4): no narration trim triggered by the duration
+        // reference; the measured duration is still recorded and reported as a warning.
+        ...(isLessonBudget && !isMathV5Depth
           ? {
               postNarrationTrim: async ({ scenes, outlines, regenerateNarration }) => {
                 const unitRolesByUnitId = new Map(

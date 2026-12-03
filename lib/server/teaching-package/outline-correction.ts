@@ -405,8 +405,10 @@ export function diagnoseCandidateOutlines(
       ...outline,
       order: index + 1,
     }));
+    // g5.v15 MATH (owner, 3 Dec 2026, D4/D5): the scene number is a reference reported as a
+    // warning on Submit and Approve, never a blocking correction diagnostic.
     const budgetDiagnostic =
-      lessonBudget && context.phase === 'scenes'
+      lessonBudget && context.phase === 'scenes' && context.bookStructure?.mathV5Depth !== true
         ? evaluatePlanBudget(normalized, lessonBudgetLimitsForBook(context.bookStructure).maxScenes)
             .diagnostic
         : undefined;
@@ -433,7 +435,7 @@ export function diagnoseCandidateOutlines(
   const ordered = recombined.map((outline, index) => ({ ...outline, order: index + 1 }));
   const plannedIds = new Set(normalizedPlanned.map((outline) => outline.id));
   const budgetDiagnostic =
-    context.phase === 'scenes'
+    context.phase === 'scenes' && context.bookStructure?.mathV5Depth !== true
       ? evaluatePlanBudget(ordered, lessonBudgetLimitsForBook(context.bookStructure).maxScenes)
           .diagnostic
       : undefined;

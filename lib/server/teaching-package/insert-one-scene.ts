@@ -69,6 +69,7 @@ import {
   isBookPartPlacementModel,
   isLearnerFirstModel,
   isLessonBudgetModel,
+  isMathV5Path,
   isTeacherParityModel,
 } from '@/lib/server/teaching-package/book-coverage';
 import {
@@ -188,7 +189,9 @@ export async function insertOneScene(input: InsertOneSceneInput): Promise<Insert
     isLessonBudgetModel(input.teachingModel),
     lessonBudgetLimits(stage.subjectCode).maxScenes,
   );
-  if (!budgetCheck.allowed) {
+  // g5.v15 MATH (owner, 3 Dec 2026, D5): the scene number is a reference reported as a
+  // warning on Submit and Approve; a needed slide is never refused because of it.
+  if (!budgetCheck.allowed && !isMathV5Path(input.teachingModel, stage.subjectCode)) {
     return failure('SCENE_CONTENT_GENERATION_FAILED', budgetCheck.message);
   }
   const assertRoute = input.assertRouteAvailable ?? (() => {});
