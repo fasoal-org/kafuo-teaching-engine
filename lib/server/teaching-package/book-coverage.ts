@@ -245,14 +245,29 @@ export function isLessonBudgetModel(
 export const BOARD_TEACHING_SUBJECTS: readonly string[] = ['MATH', 'PHYSICS', 'CHEMISTRY'];
 
 /**
- * The lecture board's ONE switch (owner D-1): g5.v11 exactly, on a board subject. Both
- * values come from the stored request, so a replay or resume reads the same answer.
+ * The Teaching Model versions whose slides may teach on the lecture board: g5.v14 only
+ * (owner D-S1, 3 Dec 2026; it replaces the TE plan's g5.v11). Its own set, never borrowed
+ * from another switch, so a later version gets the board only when it is added here.
+ */
+const BOARD_TEACHING_VERSIONS: ReadonlySet<string> = new Set([
+  LESSON_BUDGET_V14_TEACHING_MODEL.version,
+]);
+
+/**
+ * The lecture board's ONE switch: a {@link BOARD_TEACHING_VERSIONS} version on a board
+ * subject. Both values come from the stored request, so a replay or resume reads the same
+ * answer.
  */
 export function isBoardTeachingModel(
   model: { key?: string | null; version?: string | null } | null | undefined,
   subjectCode: string | null | undefined,
 ): boolean {
-  return isGuideAnswerModel(model) && BOARD_TEACHING_SUBJECTS.includes(subjectCode ?? '');
+  return (
+    model?.key === LESSON_BUDGET_V14_TEACHING_MODEL.key &&
+    typeof model?.version === 'string' &&
+    BOARD_TEACHING_VERSIONS.has(model.version) &&
+    BOARD_TEACHING_SUBJECTS.includes(subjectCode ?? '')
+  );
 }
 
 /**

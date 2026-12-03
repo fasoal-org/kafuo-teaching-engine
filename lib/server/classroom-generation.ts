@@ -818,7 +818,7 @@ export interface GenerateClassroomInput {
    * image once per lesson), with the book's exercise units. Absent → unchanged.
    */
   learnerFirstVisuals?: { exerciseUnitIds: readonly string[] };
-  /** g5.v11 MATH (lecture whiteboard plan rev 4 §5.2): slide narration may use the board. */
+  /** A board version and subject (`isBoardTeachingModel`): slide narration may use the board. */
   boardTeaching?: true;
   /**
    * g5.v13 only (W3, decision D-4): allow slide outlines to carry

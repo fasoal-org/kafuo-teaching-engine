@@ -1320,7 +1320,8 @@ async function runKafuoAttempt(
           return definitionKeyConcepts.size > 0 ? { definitionKeyConcepts } : {};
         })()
       : {}),
-    // Lecture whiteboard plan rev 4 §5.2: g5.v11 MATH slides may teach on the board.
+    // Lecture whiteboard plan rev 4 §5.2: a board version and subject (`isBoardTeachingModel`)
+    // may teach on the board.
     ...(isBoardTeachingModel(kafuo.teachingModel, kafuo.subjectCode)
       ? { boardTeaching: true }
       : {}),

@@ -294,7 +294,8 @@ export interface SceneActionsOptions {
    */
   bookPartOpener?: boolean;
   /**
-   * Slide only: g5.v11 MATH (lecture whiteboard plan rev 4 §5.2). An explanation or
+   * Slide only: set by the caller for a board version and subject (lecture whiteboard plan
+   * rev 4 §5.2). An explanation or
    * worked-example slide is taught the lecture board and its Actions pass the board
    * guard; any other slide keeps today's prompt and loses any board Action. Absent →
    * the slide branch is unchanged.

@@ -1813,9 +1813,9 @@ describe('regenerateOneScene — g5.v12 bookPartOpener', () => {
 });
 
 // Lecture whiteboard plan rev 4 W3: full-slide and narration-only regeneration of a
-// g5.v11 MATH explanation slide teach on the board, as the run does.
+// board explanation slide (g5.v14, owner D-S1) teach on the board, as the run does.
 describe('regenerateOneScene — lecture board (W3)', () => {
-  const V11 = { key: 'g5', version: 'g5.v11' };
+  const V14 = { key: 'g5', version: 'g5.v14' };
   const BOARD = '## Lecture Whiteboard';
   const boardAnswer = JSON.stringify([
     { type: 'text', content: SAUDI },
@@ -1863,7 +1863,7 @@ describe('regenerateOneScene — lecture board (W3)', () => {
   const PHASE = ['speech', 'wb_open', 'wb_draw_latex', 'speech', 'wb_clear', 'wb_close'];
 
   it('a narration-only regeneration yields a phase and goes stale/material-change as today', async () => {
-    const { result, systems } = await regenerate(V11, { narrationOnly: true });
+    const { result, systems } = await regenerate(V14, { narrationOnly: true });
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(systems[0]).toContain(BOARD);
@@ -1876,17 +1876,19 @@ describe('regenerateOneScene — lecture board (W3)', () => {
   });
 
   it('a full-slide regeneration yields a phase too', async () => {
-    const { result, systems } = await regenerate(V11);
+    const { result, systems } = await regenerate(V14);
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(systems[0]).toContain(BOARD);
     expect(types(result.scene)).toEqual(PHASE);
   });
 
-  it('g5.v10 keeps the board-free prompt; a v11 example slide loses any board step', async () => {
-    const v10 = await regenerate({ key: 'g5', version: 'g5.v10' }, { narrationOnly: true });
-    expect(v10.systems[0]).not.toContain(BOARD);
-    const example = await regenerate(V11, { narrationOnly: true, role: 'example' });
+  it('g5.v10–g5.v13 keep the board-free prompt; a v14 example slide loses any board step', async () => {
+    for (const version of ['g5.v10', 'g5.v11', 'g5.v12', 'g5.v13']) {
+      const older = await regenerate({ key: 'g5', version }, { narrationOnly: true });
+      expect(older.systems[0]).not.toContain(BOARD);
+    }
+    const example = await regenerate(V14, { narrationOnly: true, role: 'example' });
     expect(example.systems[0]).not.toContain(BOARD);
     // The guard (W1) drops an ineligible slide's board step with its speech.
     expect(example.result.ok && types(example.result.scene)).toEqual(['speech']);
@@ -1900,7 +1902,7 @@ describe('regenerateOneScene — lecture board (W3)', () => {
       stage,
       outlineSnapshot: snapshot({ contentRole: 'explanation' }),
       instruction: INSTRUCTION,
-      teachingModel: V11,
+      teachingModel: V14,
       narrationOnly: true,
       aiCallFor: () => async (system: string) =>
         ACTIONS_PROMPT.test(system)
@@ -1957,7 +1959,7 @@ describe('regenerateOneScene — lecture board (W3)', () => {
       stage,
       outlineSnapshot: pins,
       instruction: INSTRUCTION,
-      teachingModel: V11,
+      teachingModel: V14,
       aiCallFor: () => async (system: string) =>
         ACTIONS_PROMPT.test(system)
           ? JSON.stringify([

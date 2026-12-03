@@ -1114,7 +1114,8 @@ async function slideActions(
             ...(options.learnerFirst ? { learnerFirst: true } : {}),
             ...(isBookPartPlacementModel(input.teachingModel) ? { bookPartOpener: true } : {}),
             // Lecture whiteboard plan rev 4 §5.2 (W3): full-slide and narration-only
-            // regeneration of a g5.v11 MATH slide, as in the run (never the quiz path).
+            // regeneration of a board slide (`isBoardTeachingModel`), as in the run (never the
+            // quiz path).
             ...(isBoardTeachingModel(input.teachingModel, input.stage.subjectCode)
               ? { boardTeaching: true }
               : {}),

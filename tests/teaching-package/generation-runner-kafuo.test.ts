@@ -448,26 +448,29 @@ describe('teaching package generation runner — Kafuo Layer B', () => {
     vi.restoreAllMocks();
   });
 
-  it('hands generation boardTeaching for g5.v11 MATH, PHYSICS and CHEMISTRY only (§5.2, W4)', async () => {
-    const v11 = { key: 'g5', version: 'g5.v11' };
+  it('hands generation boardTeaching for g5.v14 MATH, PHYSICS and CHEMISTRY only (§5.2, W4, D-S1)', async () => {
+    const v14 = { key: 'g5', version: 'g5.v14' };
     const offering = (code: string) => ({ ...kafuoContext().subjectOffering!, code });
-    await startKafuo({ ...kafuoContext(), teachingModel: v11 });
+    await startKafuo({ ...kafuoContext(), teachingModel: v14 });
     expect(mocks.generateClassroom.mock.calls[0]![0]).toMatchObject({ boardTeaching: true });
     for (const code of ['PHYSICS', 'CHEMISTRY']) {
       mocks.generateClassroom.mockClear();
       await startKafuo({
         ...kafuoContext(),
-        teachingModel: v11,
+        teachingModel: v14,
         subjectCode: code,
         subjectOffering: offering(code),
       });
       expect(mocks.generateClassroom.mock.calls[0]![0]).toMatchObject({ boardTeaching: true });
     }
     for (const context of [
-      { ...kafuoContext(), teachingModel: { key: 'g5', version: 'g5.v10' } },
+      ...['g5.v10', 'g5.v11', 'g5.v12', 'g5.v13'].map((version) => ({
+        ...kafuoContext(),
+        teachingModel: { key: 'g5', version },
+      })),
       {
         ...kafuoContext(),
-        teachingModel: v11,
+        teachingModel: v14,
         subjectCode: 'BIOLOGY',
         subjectOffering: offering('BIOLOGY'),
       },

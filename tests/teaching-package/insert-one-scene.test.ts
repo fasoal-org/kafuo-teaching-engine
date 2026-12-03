@@ -383,9 +383,10 @@ describe('insertOneScene — g5.v11 try-it slide still stating the answer', () =
   });
 });
 
-// Lecture whiteboard plan rev 4 W3: an inserted g5.v11 MATH slide teaches on the board.
+// Lecture whiteboard plan rev 4 W3: an inserted board slide (g5.v14, owner D-S1) teaches on
+// the board.
 describe('insertOneScene — lecture board (W3)', () => {
-  const V11 = { key: 'g5', version: 'g5.v11' };
+  const V14 = { key: 'g5', version: 'g5.v14' };
   const math = { ...stage, subjectCode: 'MATH' } as AppStage;
   const boardOptionOf = async (teachingModel: { key: string; version: string }, on = math) => {
     const { input, generateActions } = run({ teachingModel, stage: on });
@@ -394,15 +395,17 @@ describe('insertOneScene — lecture board (W3)', () => {
       .boardTeaching;
   };
 
-  it('passes boardTeaching for g5.v11 MATH, PHYSICS and CHEMISTRY only', async () => {
-    expect(await boardOptionOf(V11)).toBe(true);
+  it('passes boardTeaching for g5.v14 MATH, PHYSICS and CHEMISTRY only', async () => {
+    expect(await boardOptionOf(V14)).toBe(true);
     for (const subjectCode of ['PHYSICS', 'CHEMISTRY']) {
-      expect(await boardOptionOf(V11, { ...stage, subjectCode } as AppStage)).toBe(true);
+      expect(await boardOptionOf(V14, { ...stage, subjectCode } as AppStage)).toBe(true);
     }
-    expect(await boardOptionOf({ key: 'g5', version: 'g5.v10' })).toBeUndefined();
-    expect(await boardOptionOf(V11, stage)).toBeUndefined();
+    for (const version of ['g5.v10', 'g5.v11', 'g5.v12', 'g5.v13']) {
+      expect(await boardOptionOf({ key: 'g5', version })).toBeUndefined();
+    }
+    expect(await boardOptionOf(V14, stage)).toBeUndefined();
     expect(
-      await boardOptionOf(V11, { ...stage, subjectCode: 'BIOLOGY' } as AppStage),
+      await boardOptionOf(V14, { ...stage, subjectCode: 'BIOLOGY' } as AppStage),
     ).toBeUndefined();
   });
 
@@ -417,7 +420,7 @@ describe('insertOneScene — lecture board (W3)', () => {
       { type: 'text', content: 'Iron is used to build bridges.' },
     ]);
     const { input } = run({
-      teachingModel: V11,
+      teachingModel: V14,
       stage: { ...stage, subjectCode: 'CHEMISTRY' } as AppStage,
       generateActions: generateSceneActions,
       aiCallFor: () => async () => answer,
@@ -440,7 +443,7 @@ describe('insertOneScene — lecture board (W3)', () => {
       actions: [{ id: 'sp', type: 'speech', text: 'hello', audioId: 'aud-1' }],
     } as unknown as AppScene;
     const { input } = run({
-      teachingModel: V11,
+      teachingModel: V14,
       stage: math,
       scenes: [voiced],
       generateActions: generateSceneActions,
