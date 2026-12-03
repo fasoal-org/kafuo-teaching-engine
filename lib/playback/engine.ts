@@ -37,12 +37,32 @@ import type { AudioPlayer } from '@/lib/utils/audio-player';
 import type { LegacySpeechAction } from '@/lib/types/action';
 import { ActionEngine } from '@/lib/action/engine';
 import {
+  closeLectureBoard,
+  endLectureBoard,
+  fenceLectureBoard,
+  isLectureBoardOpen,
+  LECTURE_DRAW_STAGGER_MS,
+  lectureBoardEpoch,
+} from '@/lib/action/lecture-board';
+
+/** The drawing verbs a lecture board step is built from (whiteboard plan §5.1). */
+const LECTURE_DRAWINGS: ReadonlySet<string> = new Set([
+  'wb_draw_text',
+  'wb_draw_shape',
+  'wb_draw_latex',
+  'wb_draw_table',
+  'wb_draw_line',
+]);
+import {
   resolvePlaybackCursor,
   estimateSpeechDurationMs,
   DISCUSSION_TRIGGER_DELAY_MS,
 } from '@/lib/choreography';
 import {
   canJumpWithinReconstructablePrefix,
+  getSafeSpeechAtOrBeforeActionIndex,
+  hasLectureBoardDrawingsBefore,
+  isLectureBoardCue,
   isWhiteboardPlaybackAction,
 } from '@/lib/playback/action-navigation';
 import { useCanvasStore } from '@/lib/store/canvas';
@@ -94,6 +114,16 @@ export class PlaybackEngine {
   private browserTTSPausedChunks: string[] = []; // remaining chunks saved on pause (for cancel+re-speak)
   private speechTimerRemaining: number = 0; // remaining ms (set on pause)
   private playbackGeneration: number = 0;
+  // Whiteboard plan §5.10 (W2, R3-09): a question ended inside a board phase; the next
+  // continue rebuilds the board from the safe line before it plays on.
+  private rebuildLectureBoardOnContinue = false;
+  // Drawings of the step whose speech is playing that have not landed yet (owner, 22 Nov).
+  private pendingDrawings: {
+    speechIndex: number;
+    fence: number;
+    drawings: Action[];
+    timers: ReturnType<typeof setTimeout>[];
+  } | null = null;
 
   constructor(
     scenes: Scene[],
@@ -155,6 +185,7 @@ export class PlaybackEngine {
 
     this.sceneIndex = 0;
     this.actionIndex = 0;
+    this.rebuildLectureBoardOnContinue = false;
     this.invalidatePlaybackGeneration();
     this.setMode('playing');
     this.processNext();
@@ -165,6 +196,14 @@ export class PlaybackEngine {
     if (this.mode !== 'idle') {
       log.warn('Cannot continue: not idle, current mode:', this.mode);
       return;
+    }
+    if (this.rebuildLectureBoardOnContinue) {
+      this.rebuildLectureBoardOnContinue = false;
+      // §5.10 (R3-09): replay the prefix with a fresh owner, then play on from the line.
+      if (this.canJumpToAction(this.actionIndex)) {
+        void this.jumpToAction(this.actionIndex, { autoplay: true });
+        return;
+      }
     }
     this.invalidatePlaybackGeneration();
     this.setMode('playing');
@@ -185,6 +224,7 @@ export class PlaybackEngine {
 
     const autoplay = options.autoplay ?? this.mode === 'playing';
     const generation = this.invalidatePlaybackGeneration();
+    this.rebuildLectureBoardOnContinue = false; // a jump rebuilds the board itself
     this.cancelActivePlaybackWork();
     this.sceneIndex = 0;
     this.actionIndex = 0;
@@ -198,7 +238,9 @@ export class PlaybackEngine {
       if (!this.isCurrentGeneration(generation)) return false;
       const action = actions[i];
       if (isWhiteboardPlaybackAction(action)) {
-        await this.actionEngine.execute(action, { silent: true });
+        await this.actionEngine.execute(action, { silent: true, origin: 'lecture' });
+      } else {
+        this.closeLectureBoardAtCue(action); // R3-08: the same rule as linear play
       }
     }
 
@@ -316,6 +358,8 @@ export class PlaybackEngine {
   /** → idle */
   stop(): void {
     this.invalidatePlaybackGeneration();
+    // Whiteboard plan §5.7 (W1): a stopped lecture never leaves its board open.
+    endLectureBoard();
     // Set mode BEFORE stopping audio to prevent spurious processNext from
     // synchronous onend callbacks (see handleUserInterrupt for details).
     this.setMode('idle');
@@ -337,6 +381,7 @@ export class PlaybackEngine {
     this.savedActionIndex = null;
     this.currentTopicState = null;
     this.currentTrigger = null;
+    this.rebuildLectureBoardOnContinue = false;
   }
 
   /**
@@ -403,6 +448,7 @@ export class PlaybackEngine {
 
     // Close whiteboard if it was open during the discussion
     useCanvasStore.getState().setWhiteboardOpen(false);
+    endLectureBoard(); // W2: the lecture board never outlives the question
 
     // Restore the interrupted lecture cursor before notifying consumers. The
     // callback may inspect isExhausted() to decide whether playback completed.
@@ -430,6 +476,7 @@ export class PlaybackEngine {
     this.invalidatePlaybackGeneration();
     this.actionEngine.clearEffects();
     useCanvasStore.getState().setWhiteboardOpen(false);
+    endLectureBoard();
     this.currentTopicState = 'closed';
     this.currentTrigger = null;
     this.restoreSavedLectureState();
@@ -439,6 +486,7 @@ export class PlaybackEngine {
   /** User sends a message during playback → interrupt → live mode */
   handleUserInterrupt(text: string): void {
     this.invalidatePlaybackGeneration();
+    fenceLectureBoard();
     if (this.mode === 'playing' || this.mode === 'paused') {
       // Save lecture state BEFORE stopping audio — actionIndex was already
       // incremented by processNext, so subtract 1 to replay the interrupted
@@ -530,6 +578,31 @@ export class PlaybackEngine {
     }
     this.savedSceneIndex = null;
     this.savedActionIndex = null;
+    this.prepareLectureBoardResume();
+  }
+
+  /**
+   * Whiteboard plan §5.10 (W2, R3-09). A question ended (or failed) while lecture drawings
+   * were on the board (open, or closed by a cue): the board was dropped with the question,
+   * so the cursor moves to the nearest jumpable speech at or before it, and the next
+   * continue rebuilds the board from that prefix. The engine stays idle and a failed
+   * question stays retryable, as before.
+   */
+  private prepareLectureBoardResume(): void {
+    this.rebuildLectureBoardOnContinue = false;
+    const actions = this.scenes[this.sceneIndex]?.actions ?? [];
+    const cursor = this.actionIndex;
+    if (!hasLectureBoardDrawingsBefore(actions, cursor)) return;
+    const safe = getSafeSpeechAtOrBeforeActionIndex(actions, cursor);
+    // Never back past a video, widget or discussion: resume in place there, as before.
+    if (safe === null || !canJumpWithinReconstructablePrefix(actions, cursor, safe)) return;
+    this.actionIndex = safe;
+    this.rebuildLectureBoardOnContinue = true;
+  }
+
+  /** §5.4 step 4 (R3-08): a slide cue inside a board phase closes the lecture board. */
+  private closeLectureBoardAtCue(action: Action): void {
+    if (isLectureBoardCue(action) && isLectureBoardOpen()) closeLectureBoard();
   }
 
   /**
@@ -551,6 +624,7 @@ export class PlaybackEngine {
    */
   private async processNext(generation: number = this.playbackGeneration): Promise<void> {
     if (this.mode !== 'playing' || !this.isCurrentGeneration(generation)) return;
+    this.flushPendingDrawings();
 
     // Check for scene boundary (fire scene change callback at start of each new scene)
     if (this.actionIndex === 0 && this.sceneIndex < this.scenes.length) {
@@ -579,6 +653,7 @@ export class PlaybackEngine {
     this.callbacks.onProgress?.(this.getSnapshot());
 
     this.actionIndex++;
+    this.closeLectureBoardAtCue(action);
 
     switch (action.type) {
       case 'speech': {
@@ -714,14 +789,21 @@ export class PlaybackEngine {
         break;
       }
 
-      case 'play_video':
-      case 'wb_open':
       case 'wb_draw_text':
       case 'wb_draw_shape':
-      case 'wb_draw_chart':
       case 'wb_draw_latex':
       case 'wb_draw_table':
-      case 'wb_draw_line':
+      case 'wb_draw_line': {
+        if (this.drawWhileSpeaking(action, generation)) break;
+        await this.actionEngine.execute(action, { origin: 'lecture' });
+        if (!this.isCurrentGeneration(generation)) return;
+        if (this.mode === 'playing') this.processNext(generation);
+        break;
+      }
+
+      case 'play_video':
+      case 'wb_open':
+      case 'wb_draw_chart':
       case 'wb_draw_code':
       case 'wb_edit_code':
       case 'wb_clear':
@@ -732,7 +814,7 @@ export class PlaybackEngine {
       case 'widget_annotation':
       case 'widget_reveal': {
         // Synchronous actions — await completion, then continue
-        await this.actionEngine.execute(action);
+        await this.actionEngine.execute(action, { origin: 'lecture' });
         if (!this.isCurrentGeneration(generation)) return;
         if (this.mode === 'playing') {
           this.processNext(generation);
@@ -745,6 +827,70 @@ export class PlaybackEngine {
         this.processNext(generation);
         break;
     }
+  }
+
+  /**
+   * Owner, 22 Nov 2026: the teacher writes while speaking. A run of lecture drawings that
+   * its speech follows starts that speech at once: the first drawing lands now and the
+   * rest one by one while the speech plays. A seek, interrupt, scene switch or stop (a new
+   * generation or a fenced board) drops the drawings not yet drawn. Returns false, and
+   * changes nothing, when no speech follows the run.
+   */
+  private drawLecture(drawing: Action): void {
+    void this.actionEngine.execute(drawing, { origin: 'lecture', silent: true });
+  }
+
+  /**
+   * W2 review: a step whose speech ends before all its drawings landed draws the rest at
+   * once, before the next Action runs. A late drawing therefore never reopens the board
+   * after its clear, close or a slide cue, and linear play keeps every drawing a prefix
+   * replay has. A seek, interrupt, scene switch or stop (a new fence) drops them instead.
+   */
+  private flushPendingDrawings(): void {
+    const pending = this.pendingDrawings;
+    if (!pending || this.actionIndex <= pending.speechIndex) return;
+    this.pendingDrawings = null;
+    pending.timers.forEach(clearTimeout);
+    if (pending.fence !== lectureBoardEpoch()) return;
+    pending.drawings.splice(0).forEach((drawing) => this.drawLecture(drawing));
+  }
+
+  private drawWhileSpeaking(first: Action, generation: number): boolean {
+    const actions = this.scenes[this.sceneIndex]?.actions ?? [];
+    let end = this.actionIndex; // the cursor is already past `first`
+    while (end < actions.length && LECTURE_DRAWINGS.has(actions[end].type)) end++;
+    if (actions[end]?.type !== 'speech') return false;
+
+    const pending = {
+      speechIndex: end,
+      fence: lectureBoardEpoch(),
+      drawings: actions.slice(this.actionIndex, end),
+      timers: [] as ReturnType<typeof setTimeout>[],
+    };
+    this.actionIndex = end;
+    this.pendingDrawings = pending;
+    this.drawLecture(first);
+    pending.drawings.forEach((_, i) => {
+      pending.timers.push(
+        setTimeout(
+          () => {
+            // A pause skips the timer: the drawing then lands when the speech ends.
+            if (!this.isCurrentGeneration(generation) || pending.fence !== lectureBoardEpoch()) {
+              return;
+            }
+            const drawing = pending.drawings.shift();
+            if (drawing) this.drawLecture(drawing);
+          },
+          (i + 1) * LECTURE_DRAW_STAGGER_MS,
+        ),
+      );
+    });
+    queueMicrotask(() => {
+      if (this.isCurrentGeneration(generation) && this.mode === 'playing') {
+        this.processNext(generation);
+      }
+    });
+    return true;
   }
 
   // ==================== Browser Native TTS ====================

@@ -250,6 +250,41 @@ export function isLessonBudgetModel(
 }
 
 /**
+ * Lecture whiteboard plan rev 4 (owner D-3, 18 Nov 2026): MATH first; physics and
+ * chemistry in W4 (owner, 23 Nov 2026), now that a board showing a verse or hadith is
+ * removed before audio (`screenLectureBoardSacredText`).
+ */
+export const BOARD_TEACHING_SUBJECTS: readonly string[] = ['MATH', 'PHYSICS', 'CHEMISTRY'];
+
+/**
+ * The Teaching Model versions whose slides may teach on the lecture board: g5.v14
+ * (owner D-S1, 3 Dec 2026; it replaces the TE plan's g5.v11) and g5.v15 (owner, 3 Dec
+ * 2026: the board with the math v5 scaffolding). Its own set, never borrowed from another
+ * switch, so a later version gets the board only when it is added here.
+ */
+const BOARD_TEACHING_VERSIONS: ReadonlySet<string> = new Set([
+  LESSON_BUDGET_V14_TEACHING_MODEL.version,
+  LESSON_BUDGET_V15_TEACHING_MODEL.version,
+]);
+
+/**
+ * The lecture board's ONE switch: a {@link BOARD_TEACHING_VERSIONS} version on a board
+ * subject. Both values come from the stored request, so a replay or resume reads the same
+ * answer.
+ */
+export function isBoardTeachingModel(
+  model: { key?: string | null; version?: string | null } | null | undefined,
+  subjectCode: string | null | undefined,
+): boolean {
+  return (
+    model?.key === LESSON_BUDGET_V14_TEACHING_MODEL.key &&
+    typeof model?.version === 'string' &&
+    BOARD_TEACHING_VERSIONS.has(model.version) &&
+    BOARD_TEACHING_SUBJECTS.includes(subjectCode ?? '')
+  );
+}
+
+/**
  * g5.v10 quality plan W4: the outline checks' learner-first visual rules, with the
  * book's exercise units («تمارين»; never the checks): an exercise slide shows no
  * image of its exercise list.

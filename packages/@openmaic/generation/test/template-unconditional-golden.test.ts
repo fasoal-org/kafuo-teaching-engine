@@ -95,8 +95,10 @@ const FLOW_CARRYING: readonly string[] = [
 // form `{{#if hasSacredTextShortLine}}` (owner decision S-9).
 // The g5.v12 opener's first-page rule (W2.5, 28 Nov 2026) likewise: an inline
 // `{{#if hasBookPartOpenerPolicy}}` block, rendered only on a book-part run.
+// The lecture whiteboard (plan rev 4 §5.3, 18 Nov 2026) likewise: `{{#if hasBoardTeaching}}`,
+// set only for an eligible board slide, keeps all its whitespace inside the block.
 const POLICY_BLOCK =
-  /\{\{#if (?:hasSpokenLanguagePolicy|hasSpokenScriptPolicy|hasSacredTextPolicy|hasSacredTextShortLine|hasBookPartOpenerPolicy)\}\}[\s\S]*?\{\{\/if\}\}/g;
+  /\{\{#if (?:hasSpokenLanguagePolicy|hasSpokenScriptPolicy|hasSacredTextPolicy|hasSacredTextShortLine|hasBookPartOpenerPolicy|hasBoardTeaching)\}\}[\s\S]*?\{\{\/if\}\}/g;
 const LEGACY_RULE = /\{\{#if legacy\w+\}\}([\s\S]*?)\{\{\/if\}\}/g;
 
 function stripConditionalFamily(template: (typeof TEMPLATES)[number]): string {

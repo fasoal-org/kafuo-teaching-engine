@@ -2,7 +2,12 @@ import { createHash } from 'node:crypto';
 
 import { describe, expect, it, vi } from 'vitest';
 
-import type { PdfImage, SceneOutline } from '@openmaic/generation';
+import {
+  checkLectureBoardPhase,
+  generateSceneActions,
+  type PdfImage,
+  type SceneOutline,
+} from '@openmaic/generation';
 
 import type { AppStage } from '@/lib/document-store/persistence-types';
 import { guideAnswerContextOf } from '@/lib/server/teaching-package/guide-answer-context';
@@ -375,5 +380,92 @@ describe('insertOneScene — g5.v11 try-it slide still stating the answer', () =
     const inserted = await plain.result;
     expect(plain.generateContent).toHaveBeenCalledTimes(1);
     expect(inserted.ok && inserted.scene.generationIssues).toBeFalsy();
+  });
+});
+
+// Lecture whiteboard plan rev 4 W3: an inserted board slide (g5.v14, owner D-S1) teaches on
+// the board.
+describe('insertOneScene — lecture board (W3)', () => {
+  const V14 = { key: 'g5', version: 'g5.v14' };
+  const math = { ...stage, subjectCode: 'MATH' } as AppStage;
+  const boardOptionOf = async (teachingModel: { key: string; version: string }, on = math) => {
+    const { input, generateActions } = run({ teachingModel, stage: on });
+    await insertOneScene(input);
+    return (generateActions.mock.calls[0] as unknown as [0, 0, 0, Record<string, unknown>])[3]
+      .boardTeaching;
+  };
+
+  it('passes boardTeaching for g5.v14 MATH, PHYSICS and CHEMISTRY only', async () => {
+    expect(await boardOptionOf(V14)).toBe(true);
+    for (const subjectCode of ['PHYSICS', 'CHEMISTRY']) {
+      expect(await boardOptionOf(V14, { ...stage, subjectCode } as AppStage)).toBe(true);
+    }
+    for (const version of ['g5.v10', 'g5.v11', 'g5.v12', 'g5.v13']) {
+      expect(await boardOptionOf({ key: 'g5', version })).toBeUndefined();
+    }
+    expect(await boardOptionOf(V14, stage)).toBeUndefined();
+    expect(
+      await boardOptionOf(V14, { ...stage, subjectCode: 'BIOLOGY' } as AppStage),
+    ).toBeUndefined();
+  });
+
+  it('removes an inserted board that shows a verse, keeping its speech (W4)', async () => {
+    const answer = JSON.stringify([
+      { type: 'text', content: 'Iron is a strong metal.' },
+      {
+        type: 'action',
+        name: 'wb_draw_text',
+        params: { content: 'قال تعالى: وأنزلنا الحديد فيه بأس شديد', x: 60, y: 40 },
+      },
+      { type: 'text', content: 'Iron is used to build bridges.' },
+    ]);
+    const { input } = run({
+      teachingModel: V14,
+      stage: { ...stage, subjectCode: 'CHEMISTRY' } as AppStage,
+      generateActions: generateSceneActions,
+      aiCallFor: () => async () => answer,
+    });
+    const result = await insertOneScene(input);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect((result.scene.actions ?? []).map((action) => action.type)).toEqual(['speech', 'speech']);
+  });
+
+  it('yields one phase through the real generator and marks it for the audio repair', async () => {
+    const prompts: string[] = [];
+    const answer = JSON.stringify([
+      { type: 'text', content: 'Friction slows things.' },
+      { type: 'action', name: 'wb_draw_latex', params: { latex: 'F = ma', x: 60, y: 120 } },
+      { type: 'text', content: 'Force equals mass times acceleration.' },
+    ]);
+    const voiced = {
+      ...makeSlideScene('s1', STAGE, 1),
+      actions: [{ id: 'sp', type: 'speech', text: 'hello', audioId: 'aud-1' }],
+    } as unknown as AppScene;
+    const { input } = run({
+      teachingModel: V14,
+      stage: math,
+      scenes: [voiced],
+      generateActions: generateSceneActions,
+      aiCallFor: () => async (system: string) => {
+        prompts.push(system);
+        return answer;
+      },
+    });
+    const result = await insertOneScene(input);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(prompts.some((system) => system.includes('## Lecture Whiteboard'))).toBe(true);
+    const actions = result.scene.actions ?? [];
+    expect(checkLectureBoardPhase(actions)).toEqual([]);
+    expect(actions.map((action) => action.type)).toEqual([
+      'speech',
+      'wb_open',
+      'wb_draw_latex',
+      'speech',
+      'wb_clear',
+      'wb_close',
+    ]);
+    expect(result.scene.generationIssues?.[0]?.code).toBe('NARRATION_AUDIO_FAILED');
   });
 });

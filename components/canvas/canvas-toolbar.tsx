@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { useStageStore } from '@/lib/store';
+import { useShownBoard } from '@/lib/whiteboard/shown-board';
 import { useI18n } from '@/lib/hooks/use-i18n';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
 import { useSoftCloseCountdown } from '@/components/chat/use-soft-close-countdown';
@@ -132,9 +133,13 @@ export function CanvasToolbar({
   const canGoNext = currentSceneIndex < scenesCount - 1;
   const showPlayPause = !isLiveSession;
 
-  const whiteboardElementCount = useStageStore(
-    (s) => s.stage?.whiteboard?.[0]?.elements?.length || 0,
-  );
+  const tutorElementCount = useStageStore((s) => s.stage?.whiteboard?.[0]?.elements?.length || 0);
+  // Whiteboard plan rev 4 §5.7 (W2): during a lecture phase the dot counts the lecture's board.
+  const shownBoard = useShownBoard();
+  const whiteboardElementCount =
+    shownBoard.source === 'lecture'
+      ? (shownBoard.whiteboard?.elements?.length ?? 0)
+      : tutorElementCount;
 
   // Volume slider hover state
   const [volumeHover, setVolumeHover] = useState(false);

@@ -206,6 +206,7 @@ import {
   type SacredQuote,
   type SacredQuotePin,
 } from '@/lib/server/teaching-package/sacred-text';
+import { screenLectureBoardSacredText } from '@/lib/server/teaching-package/lecture-board-sacred-screen';
 
 const log = createLogger('Classroom');
 
@@ -817,6 +818,8 @@ export interface GenerateClassroomInput {
    * image once per lesson), with the book's exercise units. Absent → unchanged.
    */
   learnerFirstVisuals?: { exerciseUnitIds: readonly string[] };
+  /** A board version and subject (`isBoardTeachingModel`): slide narration may use the board. */
+  boardTeaching?: true;
   /**
    * g5.v13 only (W3, decision D-4): allow slide outlines to carry
    * `narrationPoints: string[]`. Absent/false → v12 and older reject them.
@@ -3531,6 +3534,9 @@ export async function generateClassroom(
         ...(sacredPrompt ? { sacredText: sacredPrompt } : {}),
         ...(input.learnerFirst ? { learnerFirst: true } : {}),
         ...(params.bookPartOpener ? { bookPartOpener: true } : {}),
+        // Lecture whiteboard plan rev 4 §5.2: here once, so the main pass and the g5.v13
+        // narration trim keep the same board rules (guarded phase, sacred screen before audio).
+        ...(input.boardTeaching ? { boardTeaching: true as const } : {}),
         ...(params.safeOutline.type === 'slide' && params.hasSlideImages
           ? {
               imageNotes: buildNarrationImageNotes(
@@ -4326,6 +4332,7 @@ export async function generateClassroom(
             ...(sacredPrompt ? { sacredText: sacredPrompt } : {}),
             ...(input.learnerFirst ? { learnerFirst: true } : {}),
             ...(bookPartOpener ? { bookPartOpener: true } : {}),
+            ...(input.boardTeaching ? { boardTeaching: true } : {}),
           }),
         registerPolicy,
         { title: scene.title, outlineId: planned.id },
@@ -4546,6 +4553,11 @@ export async function generateClassroom(
     // Q-7 / Q-11 (owner decision): narration and characters never speak a Quran
     // verse or hadith; each spoken quote becomes «تأمّل الآية المعروضة» /
     // «تأمّل الحديث المعروض». Before TTS, so no audio of a quote is made.
+    // Lecture whiteboard plan W4 (§5.9): first, a board that shows a verse or hadith is
+    // removed with its speech kept, so the repairs below see the slide as it will play.
+    for (const scene of freshScenes) {
+      screenLectureBoardSacredText(scene, input.sacredText?.quotes ?? []);
+    }
     if (input.sacredText?.exerciseUnitIds) {
       // 4 Nov 2026: a verse or hadith is never an exercise or check item.
       const removed = stripSacredExerciseItems(freshScenes, input.sacredText.quotes, {

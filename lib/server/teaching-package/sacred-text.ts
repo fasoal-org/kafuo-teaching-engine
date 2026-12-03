@@ -1696,6 +1696,40 @@ export function stripSacredNarration(
   return changed;
 }
 
+/**
+ * Lecture whiteboard plan rev 4 W4 (§5.9, R3-10): whether a Scene's board drawings show a
+ * verse or hadith, read as S-6 reads them (every `wb_draw_*` / `wb_edit_*` string). Each
+ * drawing's text, and all of them joined (a quote split across drawings), goes through
+ * the narration's one predicate (S-4): a verse bracket, an attributed hadith, a verse or
+ * hadith introduction, or a run of a source quote's words.
+ */
+export function lectureBoardShowsSacredText(
+  actions: unknown,
+  quotes: readonly SacredQuote[],
+): boolean {
+  const board = actionsOf({ id: '', actions }).filter((action) => isWhiteboardContent(action.type));
+  if (board.length === 0) return false;
+  const texts = board.map((action) => stringsOf(action).join(' '));
+  // Joined: only the words a learner reads in order (text lines, table cells), so a
+  // point, a line or a formula between two halves of a quote never breaks its run.
+  const words = board.flatMap(boardWords).join(' ');
+  const runs = quoteRuns(quotes, true);
+  return [...texts, words].some(
+    (text) =>
+      spokenQuoteKind(text, runs) !== null ||
+      // S-3 and the completion rule, before audio too: the board never explains a
+      // verse or hadith, nor asks to complete one.
+      explainedAnywhere(text) ||
+      VERSE_COMPLETION_ITEM.some((pattern) => pattern.test(stripMarks(text))),
+  );
+}
+
+function boardWords(action: Record<string, unknown>): string[] {
+  if (typeof action.content === 'string') return [htmlToText(action.content)];
+  if (Array.isArray(action.data)) return stringsOf(action.data);
+  return [];
+}
+
 // ---------------------------------------------------------------------------
 // Image prompts (Q-11)
 // ---------------------------------------------------------------------------

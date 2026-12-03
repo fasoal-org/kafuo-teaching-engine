@@ -2,8 +2,14 @@ import { createHash } from 'node:crypto';
 
 import { describe, expect, it, vi } from 'vitest';
 
+import { checkLectureBoardPhase } from '@openmaic/generation';
+
 import type { AppDocumentOutline, AppStage } from '@/lib/document-store/persistence-types';
 import { resolveSpeechRegisterPolicy } from '@/lib/server/speech/register-policy';
+import {
+  buildSceneAlignmentBaseline,
+  deriveSceneAlignment,
+} from '@/lib/server/teaching-package/alignment';
 import { guideAnswerContextOf } from '@/lib/server/teaching-package/guide-answer-context';
 import { guideWrittenQuestionId } from '@/lib/server/teaching-package/guide-written-attempts';
 import type { CheckQuizReference } from '@/lib/server/teaching-package/check-quiz-keys';
@@ -1803,5 +1809,175 @@ describe('regenerateOneScene — g5.v12 bookPartOpener', () => {
     const v11 = await regenerate(V11, true);
     expect(v11.actions.length).toBeGreaterThan(0);
     for (const options of v11.actions) expect(options).not.toHaveProperty('bookPartOpener');
+  });
+});
+
+// Lecture whiteboard plan rev 4 W3: full-slide and narration-only regeneration of a
+// board explanation slide (g5.v14, owner D-S1) teach on the board, as the run does.
+describe('regenerateOneScene — lecture board (W3)', () => {
+  const V14 = { key: 'g5', version: 'g5.v14' };
+  const BOARD = '## Lecture Whiteboard';
+  const boardAnswer = JSON.stringify([
+    { type: 'text', content: SAUDI },
+    { type: 'action', name: 'wb_draw_latex', params: { latex: 'y = 3x + 8', x: 60, y: 120 } },
+    { type: 'text', content: SAUDI },
+  ]);
+  const explained = (): AppScene => {
+    const base = preImage();
+    const scene = {
+      ...base,
+      content: { ...base.content, contentRole: 'explanation' },
+      teachingSkills: { classification: 'non-instructional' },
+    } as unknown as AppScene;
+    return {
+      ...scene,
+      alignmentBaseline: buildSceneAlignmentBaseline(scene, { origin: 'generation', now: 1 })!,
+    };
+  };
+  async function regenerate(
+    teachingModel: { key: string; version: string },
+    options: { narrationOnly?: boolean; role?: string } = {},
+  ) {
+    const pre = explained();
+    const systems: string[] = [];
+    const result = await regenerateOneScene({
+      scene: pre,
+      scenes: [pre],
+      stage,
+      outlineSnapshot: snapshot({ contentRole: options.role ?? 'explanation' }),
+      instruction: INSTRUCTION,
+      teachingModel,
+      ...(options.narrationOnly ? { narrationOnly: true } : {}),
+      aiCallFor: () => async (system: string) => {
+        if (!ACTIONS_PROMPT.test(system)) return content([image('src-3', 'x')]);
+        systems.push(system);
+        return boardAnswer;
+      },
+      registerPolicy: policy,
+      refuseFallbackActions: true,
+      now: () => 42,
+    });
+    return { result, systems };
+  }
+  const types = (scene: AppScene) => (scene.actions ?? []).map((action) => action.type);
+  const PHASE = ['speech', 'wb_open', 'wb_draw_latex', 'speech', 'wb_clear', 'wb_close'];
+
+  it('a narration-only regeneration yields a phase and goes stale/material-change as today', async () => {
+    const { result, systems } = await regenerate(V14, { narrationOnly: true });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(systems[0]).toContain(BOARD);
+    expect(types(result.scene)).toEqual(PHASE);
+    expect(checkLectureBoardPhase(result.scene.actions ?? [])).toEqual([]);
+    expect(deriveSceneAlignment(result.scene)).toMatchObject({
+      state: 'stale',
+      reason: 'material-change',
+    });
+  });
+
+  it('a full-slide regeneration yields a phase too', async () => {
+    const { result, systems } = await regenerate(V14);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(systems[0]).toContain(BOARD);
+    expect(types(result.scene)).toEqual(PHASE);
+  });
+
+  it('g5.v10–g5.v13 keep the board-free prompt; a v14 example slide loses any board step', async () => {
+    for (const version of ['g5.v10', 'g5.v11', 'g5.v12', 'g5.v13']) {
+      const older = await regenerate({ key: 'g5', version }, { narrationOnly: true });
+      expect(older.systems[0]).not.toContain(BOARD);
+    }
+    const example = await regenerate(V14, { narrationOnly: true, role: 'example' });
+    expect(example.systems[0]).not.toContain(BOARD);
+    // The guard (W1) drops an ineligible slide's board step with its speech.
+    expect(example.result.ok && types(example.result.scene)).toEqual(['speech']);
+  });
+
+  it('removes a board that shows a verse before the stamp and checks, keeping the speech (W4)', async () => {
+    const pre = explained();
+    const result = await regenerateOneScene({
+      scene: pre,
+      scenes: [pre],
+      stage,
+      outlineSnapshot: snapshot({ contentRole: 'explanation' }),
+      instruction: INSTRUCTION,
+      teachingModel: V14,
+      narrationOnly: true,
+      aiCallFor: () => async (system: string) =>
+        ACTIONS_PROMPT.test(system)
+          ? JSON.stringify([
+              { type: 'text', content: SAUDI },
+              {
+                type: 'action',
+                name: 'wb_draw_text',
+                params: { content: 'قال تعالى: وأنزلنا الحديد فيه بأس شديد', x: 60, y: 40 },
+              },
+              { type: 'text', content: SAUDI },
+            ])
+          : content([image('src-3', 'x')]),
+      registerPolicy: policy,
+      refuseFallbackActions: true,
+      now: () => 42,
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(types(result.scene)).toEqual(['speech', 'speech']);
+  });
+
+  it('screens a full-slide regeneration with a verse pinned on another slide (W4 review)', async () => {
+    const VERSE = '﴿هُوَ الَّذِي أَنزَلَ عَلَيْكَ الْكِتَابَ مِنْهُ آيَاتٌ مُّحْكَمَاتٌ﴾';
+    const pre = explained();
+    const other = {
+      ...preImage([{ ...image(SRC_3), id: 'v' }]),
+      id: 'scene-other',
+      content: {
+        type: 'slide',
+        canvas: {
+          ...(preImage().content as { canvas: object }).canvas,
+          elements: [{ id: 'v1', type: 'text', content: `<p>${VERSE}</p>`, left: 60, top: 200 }],
+        },
+      },
+    } as unknown as AppScene;
+    const pins = {
+      ...snapshot({ contentRole: 'explanation' }),
+      sacredQuotes: [
+        {
+          kind: 'quran',
+          sha256: createHash('sha256').update(VERSE, 'utf8').digest('hex'),
+          sourceBlockId: '41',
+          contentUnitId: 'cu-1',
+          reference: 'سورة آل عمران الآية: 7',
+          used: true,
+        },
+      ],
+    } as unknown as AppDocumentOutline;
+    const copied = 'هو الذي أنزل عليك الكتاب منه آيات محكمات';
+    const result = await regenerateOneScene({
+      scene: pre,
+      scenes: [pre, other],
+      stage,
+      outlineSnapshot: pins,
+      instruction: INSTRUCTION,
+      teachingModel: V14,
+      aiCallFor: () => async (system: string) =>
+        ACTIONS_PROMPT.test(system)
+          ? JSON.stringify([
+              { type: 'text', content: SAUDI },
+              {
+                type: 'action',
+                name: 'wb_draw_text',
+                params: { content: copied, x: 60, y: 40 },
+              },
+              { type: 'text', content: SAUDI },
+            ])
+          : content([image('src-3', 'x')]),
+      registerPolicy: policy,
+      refuseFallbackActions: true,
+      now: () => 42,
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(types(result.scene)).toEqual(['speech', 'speech']);
   });
 });

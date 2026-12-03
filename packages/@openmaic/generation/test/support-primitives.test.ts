@@ -38,6 +38,26 @@ describe('action parser', () => {
     ).toEqual([expect.objectContaining({ type: 'spotlight', elementId: 'x' })]);
   });
 
+  // Lecture whiteboard plan rev 4 §5.11 (W3): a stable code only, never model text.
+  it('logs a dropped item by code only, never its type name or content', () => {
+    const lines: string[] = [];
+    const record = (message: string, ...meta: unknown[]) => {
+      lines.push([message, ...meta.map(String)].join(' '));
+    };
+    const logger = { debug: record, info: record, warn: record, error: record };
+    parseActionsFromStructuredOutput(
+      '[{"type":"action","name":"draw ص = 3س + 8 SECRET","params":{"content":"SECRET"}},' +
+        '{"type":"action","params":{"content":"SECRET"}}]',
+      'slide',
+      undefined,
+      logger,
+    );
+    expect(lines).toEqual([
+      '[Action parser] ACTION_TYPE_UNKNOWN: dropped one action item',
+      '[Action parser] ACTION_TYPE_UNKNOWN: dropped one action item',
+    ]);
+  });
+
   it('never lets `params` override the validated type or the minted id', () => {
     const [action] = parseActionsFromStructuredOutput(
       '[{"type":"action","name":"spotlight","action_id":"a1",' +

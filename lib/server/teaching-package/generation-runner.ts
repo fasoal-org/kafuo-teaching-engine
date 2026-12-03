@@ -111,6 +111,7 @@ import {
   withDefinitionFirstNotes,
   bookUnitFactsOf,
   exerciseBlockRequirement,
+  isBoardTeachingModel,
   isBookPartPlacementModel,
   isGuideAnswerModel,
   isLearnerFirstModel,
@@ -1321,6 +1322,11 @@ async function runKafuoAttempt(
           );
           return definitionKeyConcepts.size > 0 ? { definitionKeyConcepts } : {};
         })()
+      : {}),
+    // Lecture whiteboard plan rev 4 §5.2: a board version and subject (`isBoardTeachingModel`)
+    // may teach on the board.
+    ...(isBoardTeachingModel(kafuo.teachingModel, kafuo.subjectCode)
+      ? { boardTeaching: true }
       : {}),
     // g5.v11 only: the approved answers' code check is added per run (`runExecution`).
     // Module 3/4 W1: the governed authority travels as ONE value built here,

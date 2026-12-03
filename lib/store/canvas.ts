@@ -33,6 +33,21 @@ export interface LaserOptions {
   duration?: number; // Duration (milliseconds)
 }
 
+/**
+ * The lecture's own board (whiteboard plan rev 4 §5.7 W2). Playback-local: it is never
+ * written to `stage.whiteboard`, so a seek, a minimize or a Stage save never touches the
+ * tutor's board, and the tutor's board never covers it.
+ */
+export interface LectureBoardState {
+  sceneId: string | null;
+  whiteboard: Whiteboard;
+  /** A lecture phase holds the board (lecture `wb_open` until its `wb_close`). */
+  open: boolean;
+  clearing: boolean;
+  /** The learner hid it; the slide shows until they bring it back or the phase reopens. */
+  minimized: boolean;
+}
+
 /** Canvas selection intent shared by the narration timeline and edit dock. */
 export type PickTarget =
   | { purpose: 'cue'; stageId: string; sceneId: string; actionId: string; cueType: string }
@@ -125,6 +140,8 @@ interface CanvasState {
     whiteboard: Whiteboard | null;
   } | null;
   runtimeWhiteboardProjectionGeneration: number;
+  /** The lecture's own board (whiteboard plan rev 4 §5.7 W2); never part of the Stage. */
+  lectureBoard: LectureBoardState | null;
 
   // ===== Other =====
   thumbnailsFocus: boolean; // Whether left thumbnail area is focused
@@ -186,6 +203,7 @@ interface CanvasState {
     whiteboard: Whiteboard | null;
   }) => void;
   clearRuntimeWhiteboardProjection: () => void;
+  setLectureBoard: (board: LectureBoardState | null) => void;
 
   // ----- Other -----
   setThumbnailsFocus: (focus: boolean) => void;
@@ -262,6 +280,7 @@ const initialState = {
   whiteboardManualVisibilityRevision: 0,
   runtimeWhiteboardProjection: null,
   runtimeWhiteboardProjectionGeneration: 0,
+  lectureBoard: null,
 
   // Other: false,
   editorAreaFocus: false,
@@ -397,6 +416,7 @@ const useCanvasStoreBase = create<CanvasState>((set, get) => ({
       runtimeWhiteboardProjection: null,
       runtimeWhiteboardProjectionGeneration: state.runtimeWhiteboardProjectionGeneration + 1,
     })),
+  setLectureBoard: (board) => set({ lectureBoard: board }),
 
   // ===== Other Actions =====
 
