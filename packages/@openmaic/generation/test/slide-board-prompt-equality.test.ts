@@ -8,8 +8,9 @@ import { slideOutline } from './scene-fixtures.js';
 /**
  * Lecture whiteboard plan rev 4 §5.2 (W1): without the option, or on a slide whose
  * role is not eligible, the slide-actions prompt is byte-identical to the pre-W1 tree.
- * The fixtures under `fixtures/slide-board-prompt/` were captured from that tree
- * (897a8d3c) with exactly these inputs; only an eligible slide gets the snippet.
+ * The fixtures under `fixtures/slide-board-prompt/` were captured from the board-free
+ * staging tree with exactly these inputs (first 897a8d3c; re-captured on cc442814 when the
+ * branch was rebased, 3 Dec 2026); only an eligible slide gets the snippet.
  */
 
 const CONTENT = {
