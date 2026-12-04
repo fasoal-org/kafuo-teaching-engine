@@ -32,6 +32,15 @@ import {
 } from '@/lib/persistence/tutor-runtime';
 import { TeachingPackageError } from '@/lib/server/teaching-package/errors';
 import { readLearnerScene, type LearnerScene } from '@/lib/server/teaching-package/learner-scene';
+import {
+  applyLearnerAttemptHold,
+  readStageReleaseContext,
+} from '@/lib/server/teaching-package/learner-attempt-hold';
+import {
+  getKafuoIntegrationClient,
+  isKafuoIntegrationConfigured,
+} from '@/lib/server/tutor/kafuo-integration-client';
+import type { AppScene } from '@/lib/types/stage';
 import { resolveSubjectModelPolicy } from '@/lib/server/teaching-model/resolve-policy';
 import { isSubjectCode } from '@/lib/server/teaching-model/subject-policy';
 import {
@@ -103,6 +112,12 @@ export interface HelpAnchorInput {
   versionId: unknown;
   stageId: unknown;
   sceneId: unknown;
+  /**
+   * GTP DG1-WP3 T6 (D7): the client declared `attempt_release_v1`, so its held scenes are
+   * withheld and Help grounds on the withheld view until release. Absent/false: today's
+   * grounding (DEC-04 i: legacy clients keep today's delivery).
+   */
+  attemptReleaseCapable?: boolean;
 }
 
 function notFound(message: string): TeachingPackageError {
@@ -151,10 +166,36 @@ export async function resolveHelpAnchor(
 ): Promise<LearnerScene> {
   const { versionId, stageId } = requireLearnerAnchor(grant, input);
   const sceneId = requireId(input.sceneId, 'sceneId');
+  const hold = input.attemptReleaseCapable
+    ? async (scenes: readonly AppScene[], scene: AppScene): Promise<AppScene> => {
+        const access = await evaluateLearnerGrantAccess(grant, { pool: deps.pool }).catch(
+          () => null,
+        );
+        const result = await applyLearnerAttemptHold(
+          {
+            body: scene,
+            stageId,
+            versionId,
+            tenantId: grant.tenantId,
+            scope: access?.kind === 'allowed' ? access.scope : null,
+            capable: true,
+          },
+          {
+            context: (version, tenant) => readStageReleaseContext(deps.pool, version, tenant),
+            releases: isKafuoIntegrationConfigured()
+              ? (body) => getKafuoIntegrationClient().activityReleases(body)
+              : null,
+            loadScenes: async () => scenes as never,
+          },
+        );
+        return result.body as AppScene;
+      }
+    : undefined;
   return readLearnerScene(
     {
       pool: deps.pool,
       ...(deps.loadStageDocument ? { loadStageDocument: deps.loadStageDocument } : {}),
+      ...(hold ? { hold } : {}),
     },
     grant,
     { versionId, stageId, sceneId },

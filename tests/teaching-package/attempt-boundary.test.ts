@@ -5,6 +5,7 @@ import {
   detectSceneAttemptBoundary,
   expectedAnswersFromTeacherGuide,
   isAttemptCue,
+  isStrongAttemptCue,
   numbersIn,
   type BoundaryActionInput,
   type BoundaryDetectorContext,
@@ -476,17 +477,35 @@ describe('slide-try — a pause-and-try on any slide (R-120)', () => {
     expect(result!.fullyProtected).toBe(true);
   });
 
-  it('a soft invitation alone, or a cue with nothing after it, is not a candidate', () => {
+  it('a soft invitation makes only a worked example a candidate; a cue with nothing after it, none', () => {
+    // R-140: on a worked example any cue counts (when in doubt, protect).
     const soft = detectAttemptBoundaries(
       [example(['خذ وقتك وفكّر في الشكل.', 'نعوض بقياسي الزاويتين.'])],
       CONTEXT,
     );
-    expect(soft[0]!.candidate).toBe('none');
+    expect(soft[0]!.candidate).toBe('slide-try');
+    const explanation = example(['خذ وقتك وفكّر في الشكل.', 'نعوض بقياسي الزاويتين.']);
+    explanation.content = { ...explanation.content, contentRole: 'explanation' };
+    expect(detectAttemptBoundaries([explanation], CONTEXT)[0]!.candidate).toBe('none');
     const last = detectAttemptBoundaries(
       [example(['المطلوب قياس الزاويتين.', 'أوقف المقطع وحاول تحلها بنفسك.'])],
       CONTEXT,
     );
     expect(last[0]!.candidate).toBe('none');
+  });
+
+  it('R-140: «جرّب تقرأ الرسم وتصف التغير بنفسك قبل ما نحل» on any slide is a candidate', () => {
+    expect(isStrongAttemptCue('جرّب تقرأ الرسم وتصف التغير بنفسك قبل ما نحل.')).toBe(true);
+    expect(isStrongAttemptCue('خلونا نتأكد قبل ما نحل المسألة.')).toBe(true);
+    expect(isStrongAttemptCue('جرّبنا القراءة فطلع التركيز يزيد.')).toBe(false);
+    const graph = example([
+      'كيف تغيرت الكمية بين العامين؟ جرّب تقرأ الرسم وتصف التغير بنفسك قبل ما نحل.',
+      'طيب، الحل يعتمد على مقارنة التركيز عبر السنوات.',
+    ]);
+    graph.content = { ...graph.content, contentRole: 'explanation' };
+    const [result] = detectAttemptBoundaries([graph], CONTEXT);
+    expect(result!.candidate).toBe('slide-try');
+    expect(result!.boundaryClass).not.toBe('not-applicable');
   });
 });
 

@@ -47,6 +47,15 @@ const STAGE_ID = '[A-Za-z0-9_-]+';
 const LEARNER_DOCUMENT_PATH = new RegExp(`^/api/persistence/documents/${STAGE_ID}$`);
 
 /**
+ * GTP DG1-WP3 T6: the release-gated per-scene read of that Stage (design note §2.1). The
+ * same rule as the whole document: read-only, grant cookie present; the persistence route
+ * verifies the grant and withholds a held scene until the backend records its release.
+ */
+const LEARNER_SCENE_PATH = new RegExp(
+  `^/api/persistence/documents/${STAGE_ID}/scenes/${STAGE_ID}$`,
+);
+
+/**
  * Must equal `TEACHING_PACKAGE_GRANT_COOKIE` (a test pins it): editor-grant.ts
  * imports node:crypto, which this module cannot.
  */
@@ -75,7 +84,8 @@ export function isOpenApiRequest(
     return Boolean(search.get('exp') && search.get('sig'));
   }
   return (
-    LEARNER_DOCUMENT_PATH.test(pathname) && Boolean(request.cookies.get(GRANT_COOKIE_NAME)?.value)
+    (LEARNER_DOCUMENT_PATH.test(pathname) || LEARNER_SCENE_PATH.test(pathname)) &&
+    Boolean(request.cookies.get(GRANT_COOKIE_NAME)?.value)
   );
 }
 

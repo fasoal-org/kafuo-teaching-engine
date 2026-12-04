@@ -29,6 +29,12 @@ export interface LearnerSceneDeps {
   pool: Queryable;
   /** Test seam; defaults to the owner-scoped teaching-package document store. */
   loadStageDocument?: (stageId: string) => Promise<AppDocument | null>;
+  /**
+   * GTP DG1-WP3 T6 (D7): the learner's view of a held scene (protected actions and elements
+   * withheld until the backend records its release). Help then grounds on what the learner
+   * may see. Absent → the stored scene, exactly as before.
+   */
+  hold?: (scenes: readonly AppScene[], scene: AppScene) => Promise<AppScene>;
 }
 
 export interface LearnerSceneInput {
@@ -83,12 +89,13 @@ export async function readLearnerScene(
   if (!document) throw notFound();
   const scene = (document.scenes as AppScene[]).find((entry) => entry.id === input.sceneId);
   if (!scene) throw notFound();
+  const shown = deps.hold ? await deps.hold(document.scenes as AppScene[], scene) : scene;
   return {
     version,
     document,
     scene,
     sceneTitle: typeof scene.title === 'string' ? scene.title : '',
-    sceneText: renderSceneText(scene, { quizAnalysis: false }),
+    sceneText: renderSceneText(shown, { quizAnalysis: false }),
   };
 }
 

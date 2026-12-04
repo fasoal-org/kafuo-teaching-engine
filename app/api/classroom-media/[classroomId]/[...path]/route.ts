@@ -4,7 +4,14 @@ import { NextRequest, NextResponse } from 'next/server';
 import { CLASSROOMS_DIR, isValidClassroomId } from '@/lib/server/classroom-storage';
 import { parseRangeHeader } from '@/lib/server/http-range';
 import { createLogger } from '@/lib/logger';
-import { readGatedClassroomMediaAccess } from '@/lib/server/teaching-package/classroom-media-signature';
+import {
+  readGatedClassroomMediaAccess,
+  verifyClassroomMediaSignature,
+} from '@/lib/server/teaching-package/classroom-media-signature';
+import {
+  isProtectedMediaPath,
+  protectedMediaOfStage,
+} from '@/lib/server/teaching-package/protected-media';
 import { readEditorGrants } from '@/lib/server/teaching-package/editor-grant';
 import { holdsLessonEditorGrant } from '@/lib/server/teaching-package/editor-grant-tenant-access';
 import { checkLearnerAccessScope, learnerDeliveryError } from '@/lib/server/tutor/learner-access';
@@ -122,6 +129,32 @@ export async function GET(
     }
   }
 
+  // GTP DG1-WP3 T6 (D6 c, condition 3): a file a held scene references needs a valid signed
+  // link (or an editor grant / the gated access cookie above) WHATEVER `ACCESS_CODE` says,
+  // and is never cached publicly or immutably.
+  const protectedFile = isProtectedMediaPath(
+    await protectedMediaOfStage(classroomId),
+    classroomId,
+    pathSegments,
+  );
+  if (protectedFile && !accessCode) {
+    const search = req.nextUrl.searchParams;
+    const signed = verifyClassroomMediaSignature(
+      classroomId,
+      pathSegments,
+      search.get('exp'),
+      search.get('sig'),
+      Date.now(),
+      search.get('as'),
+    );
+    if (!signed && !(await holdsLessonEditorGrant(req.headers, classroomId))) {
+      return NextResponse.json(
+        { error: 'Media link expired or invalid' },
+        { status: 401, headers: { 'Cache-Control': 'no-store' } },
+      );
+    }
+  }
+
   const filePath = path.join(CLASSROOMS_DIR, classroomId, ...pathSegments);
   const resolvedBase = path.resolve(CLASSROOMS_DIR, classroomId);
 
@@ -144,7 +177,11 @@ export async function GET(
     // verdict is not served to learners: 404 unless the request holds a `write`
     // grant for this Stage (an editor remediating it), and then never with the
     // public, immutable cache header.
-    let cacheHeaders: Record<string, string> = accessCode ? GATED_CACHE_HEADERS : CACHE_HEADERS;
+    let cacheHeaders: Record<string, string> = protectedFile
+      ? { 'Cache-Control': 'private, no-store' }
+      : accessCode
+        ? GATED_CACHE_HEADERS
+        : CACHE_HEADERS;
     if (subDir === 'media' && contentType.startsWith('image/')) {
       const checksum = await checksumOfFile(realPath);
       if (checksum && (await isHeldChecksum(await getVerdictStore(), checksum))) {

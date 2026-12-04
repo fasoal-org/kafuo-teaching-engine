@@ -185,6 +185,29 @@ export interface LearnerAccessCheckRequest {
 /** `reason` is Kafuo's lesson-gate code (the meter refusal vocabulary). */
 export type LearnerAccessCheckResult = { allowed: true } | { allowed: false; reason: string };
 
+/** GTP DG1-WP3 T6: one held activity the TE asks the backend about. */
+export interface ActivityReleaseQuery {
+  sceneId: string;
+  activityId: string;
+  activityClass: 'one_slide_check' | 'exercise_solution' | 'slide_try' | 'independent_attempt';
+  attemptQuizSceneId?: string;
+}
+
+/** `POST /activity-releases`: `studentRef` is mandatory (no preview path). */
+export interface ActivityReleasesRequest {
+  tenantId: string;
+  learningItemId: string;
+  versionId: string;
+  studentRef: string;
+  activities: ActivityReleaseQuery[];
+}
+
+export interface ActivityReleaseEntry {
+  sceneId: string;
+  activityId: string;
+  reason: 'verified_attempt' | 'show_solution';
+}
+
 export interface GroundingSearchRequest {
   tenantId: string;
   studentRef: string;
@@ -631,6 +654,35 @@ export class KafuoIntegrationClient {
     }
     throw new KafuoIntegrationError(
       `Kafuo quiz grades refused with HTTP ${status}`,
+      status,
+      errorCodeOf(body),
+    );
+  }
+
+  /**
+   * GTP DG1-WP3 T6: `POST /activity-releases`. Which held activities of these scenes the
+   * backend has released for the student's session. The backend alone writes a release
+   * (a recorded WP1 attempt, or the student's DEC-04 a "show solution"). Any non-200
+   * throws; the caller treats every failure as held (fail closed).
+   */
+  async activityReleases(request: ActivityReleasesRequest): Promise<ActivityReleaseEntry[]> {
+    const { status, body } = await this.post('/activity-releases', request);
+    if (status === 200 && isRecord(body) && Array.isArray(body.released)) {
+      const out: ActivityReleaseEntry[] = [];
+      for (const raw of body.released) {
+        if (
+          isRecord(raw) &&
+          typeof raw.sceneId === 'string' &&
+          typeof raw.activityId === 'string' &&
+          (raw.reason === 'verified_attempt' || raw.reason === 'show_solution')
+        ) {
+          out.push({ sceneId: raw.sceneId, activityId: raw.activityId, reason: raw.reason });
+        }
+      }
+      return out;
+    }
+    throw new KafuoIntegrationError(
+      `Kafuo activity releases refused with HTTP ${status}`,
       status,
       errorCodeOf(body),
     );

@@ -1,0 +1,230 @@
+import path from 'path';
+import { EventEmitter } from 'events';
+
+import type { NextRequest } from 'next/server';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+/**
+ * GTP DG1-WP3 T6: the media route's protected-file gate (D6 c: S-7, S-8, S-10), the
+ * ACCESS_CODE allowlist for the gated per-scene read, the signed release read client, and the
+ * client half of the hold (D8).
+ */
+
+const mocks = vi.hoisted(() => ({
+  realpath: vi.fn(),
+  stat: vi.fn(),
+  createReadStream: vi.fn(),
+  protectedPaths: new Set<string>(),
+  editorGrant: vi.fn(async () => false),
+}));
+
+vi.mock('fs', () => ({
+  promises: { realpath: mocks.realpath, stat: mocks.stat },
+  createReadStream: mocks.createReadStream,
+}));
+vi.mock('@/lib/logger', () => ({
+  createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
+}));
+vi.mock('@/lib/server/teaching-package/protected-media', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/server/teaching-package/protected-media')>()),
+  protectedMediaOfStage: vi.fn(async () => mocks.protectedPaths),
+}));
+vi.mock('@/lib/server/teaching-package/editor-grant-tenant-access', async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import('@/lib/server/teaching-package/editor-grant-tenant-access')
+  >()),
+  holdsLessonEditorGrant: mocks.editorGrant,
+}));
+
+import { GET } from '@/app/api/classroom-media/[classroomId]/[...path]/route';
+import { isOpenApiRequest } from '@/lib/config/access-code-allowlist';
+import { fetchReleasedScene, heldMarkerOf, withReleasedScene } from '@/lib/playback/attempt-hold';
+import { CLASSROOMS_DIR } from '@/lib/server/classroom-storage';
+import { signLearnerMediaUrls } from '@/lib/server/teaching-package/classroom-media-signature';
+import { KafuoIntegrationClient } from '@/lib/server/tutor/kafuo-integration-client';
+import type { Scene } from '@/lib/types/stage';
+
+const STAGE = 'stage-media';
+
+function stream() {
+  const emitter = new EventEmitter() as EventEmitter & { destroy: () => void };
+  emitter.destroy = vi.fn();
+  queueMicrotask(() => {
+    emitter.emit('data', Buffer.from('mp3'));
+    emitter.emit('end');
+  });
+  return emitter;
+}
+
+function media(file: string, query = '') {
+  const url = `http://localhost/api/classroom-media/${STAGE}/media/${file}${query}`;
+  const req = new Request(url);
+  // The route reads `req.nextUrl`; a plain Request has none.
+  Object.assign(req, { nextUrl: new URL(url), cookies: { get: () => undefined } });
+  return GET(req as unknown as NextRequest, {
+    params: Promise.resolve({ classroomId: STAGE, path: ['media', file] }),
+  });
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  vi.stubEnv('ACCESS_CODE', '');
+  vi.stubEnv('TEACHING_PACKAGE_GRANT_SECRET', 'grant-secret-for-media-tests-0123456789');
+  mocks.protectedPaths = new Set([`${STAGE}/media/tts-sol.mp3`]);
+  mocks.realpath.mockImplementation(async (file: string) => file);
+  mocks.stat.mockResolvedValue({ isFile: () => true, size: 3 });
+  mocks.createReadStream.mockImplementation(() => stream());
+});
+afterEach(() => vi.unstubAllEnvs());
+
+describe('media route: protected files (D6 c, condition 3)', () => {
+  it('S-7: a protected file needs a signed link even without ACCESS_CODE', async () => {
+    const res = await media('tts-sol.mp3');
+    expect(res.status).toBe(401);
+    expect(res.headers.get('Cache-Control')).toBe('no-store');
+    expect(mocks.createReadStream).not.toHaveBeenCalled();
+  });
+
+  it('S-10: a validly signed protected file is served private, no-store (never public/immutable)', async () => {
+    const signed = signLearnerMediaUrls(
+      `/api/classroom-media/${STAGE}/media/tts-sol.mp3`,
+      Math.floor(Date.now() / 1000) + 600,
+    );
+    const query = signed.slice(signed.indexOf('?'));
+    const res = await media('tts-sol.mp3', query);
+    expect(res.status).toBe(200);
+    expect(res.headers.get('Cache-Control')).toBe('private, no-store');
+  });
+
+  it('an expired signature is refused; an editor grant is enough', async () => {
+    const expired = signLearnerMediaUrls(
+      `/api/classroom-media/${STAGE}/media/tts-sol.mp3`,
+      Math.floor(Date.now() / 1000) - 10,
+    );
+    expect((await media('tts-sol.mp3', expired.slice(expired.indexOf('?')))).status).toBe(401);
+    mocks.editorGrant.mockResolvedValueOnce(true);
+    expect((await media('tts-sol.mp3')).status).toBe(200);
+  });
+
+  it('every other file is served as before (open mode: public, immutable)', async () => {
+    const res = await media('other.png');
+    expect(res.status).toBe(200);
+    expect(res.headers.get('Cache-Control')).toBe('public, max-age=86400, immutable');
+    expect(path.isAbsolute(CLASSROOMS_DIR)).toBe(true);
+  });
+});
+
+describe('ACCESS_CODE allowlist: the gated per-scene read', () => {
+  const request = (pathname: string, cookie: boolean, method = 'GET') => ({
+    nextUrl: new URL(`http://localhost${pathname}`),
+    method,
+    cookies: { get: () => (cookie ? { value: 'grant' } : undefined) },
+  });
+
+  it('opens GET of one learner scene with the grant cookie only', () => {
+    expect(
+      isOpenApiRequest(request('/api/persistence/documents/stage-1/scenes/scene-1', true) as never),
+    ).toBe(true);
+    expect(
+      isOpenApiRequest(
+        request('/api/persistence/documents/stage-1/scenes/scene-1', false) as never,
+      ),
+    ).toBe(false);
+    expect(
+      isOpenApiRequest(
+        request('/api/persistence/documents/stage-1/scenes/scene-1', true, 'PUT') as never,
+      ),
+    ).toBe(false);
+    expect(
+      isOpenApiRequest(request('/api/persistence/documents/stage-1/scenes/a/b', true) as never),
+    ).toBe(false);
+  });
+});
+
+describe('the signed release read (KafuoIntegrationClient.activityReleases)', () => {
+  it('posts the activities and keeps only well-formed approved releases', async () => {
+    const fetchImpl = vi.fn(async () =>
+      Response.json({
+        released: [
+          { sceneId: 's1', activityId: 'one_slide_check:s1', reason: 'show_solution' },
+          { sceneId: 's2', activityId: 'x', reason: 'forged' },
+        ],
+      }),
+    ) as unknown as typeof fetch;
+    const client = new KafuoIntegrationClient({
+      baseUrl: 'https://k.test/x',
+      secret: 's',
+      fetchImpl,
+    });
+    const out = await client.activityReleases({
+      tenantId: '1',
+      learningItemId: '55',
+      versionId: 'tpv-1',
+      studentRef: 'ref',
+      activities: [
+        { sceneId: 's1', activityId: 'one_slide_check:s1', activityClass: 'one_slide_check' },
+      ],
+    });
+    expect(out).toEqual([
+      { sceneId: 's1', activityId: 'one_slide_check:s1', reason: 'show_solution' },
+    ]);
+    const [url, init] = (fetchImpl as unknown as { mock: { calls: [string, RequestInit][] } }).mock
+      .calls[0]!;
+    expect(String(url)).toContain('/activity-releases');
+    expect(JSON.parse(String(init.body))).toMatchObject({ studentRef: 'ref' });
+  });
+
+  it('throws on a refusal (the caller then holds: fail closed)', async () => {
+    const fetchImpl = vi.fn(async () =>
+      Response.json({ error: { code: 'teaching_stage_version_stale' } }, { status: 409 }),
+    ) as unknown as typeof fetch;
+    const client = new KafuoIntegrationClient({
+      baseUrl: 'https://k.test/x',
+      secret: 's',
+      fetchImpl,
+    });
+    await expect(
+      client.activityReleases({
+        tenantId: '1',
+        learningItemId: '55',
+        versionId: 'v',
+        studentRef: 'r',
+        activities: [],
+      }),
+    ).rejects.toThrow();
+  });
+});
+
+describe('client hold (D8)', () => {
+  const held = {
+    id: 'scene-check',
+    attemptBoundary: {
+      state: 'held',
+      activityId: 'a',
+      activityClass: 'one_slide_check',
+      itemsCard: null,
+      releaseEvents: [],
+    },
+  };
+
+  it('keeps a held scene until the gated read returns it released', async () => {
+    expect(heldMarkerOf(held)).not.toBeNull();
+    const stillHeld = vi.fn(async () => Response.json(held)) as unknown as typeof fetch;
+    expect(await fetchReleasedScene('stage-1', 'scene-check', stillHeld)).toBeNull();
+    const released = { id: 'scene-check', actions: [{ id: 'sol' }] };
+    const open = vi.fn(async () => Response.json(released)) as unknown as typeof fetch;
+    const scene = await fetchReleasedScene('stage-1', 'scene-check', open);
+    expect(scene).toEqual(released);
+    const [, init] = (open as unknown as { mock: { calls: [string, RequestInit][] } }).mock
+      .calls[0]!;
+    expect(init.headers).toEqual({ 'x-kafuo-client-capabilities': 'attempt_release_v1' });
+    expect(withReleasedScene([held as unknown as Scene, { id: 'x' } as Scene], scene!)).toEqual([
+      released,
+      { id: 'x' },
+    ]);
+    const failing = vi.fn(async () => {
+      throw new Error('offline');
+    }) as unknown as typeof fetch;
+    expect(await fetchReleasedScene('stage-1', 'scene-check', failing)).toBeNull();
+  });
+});

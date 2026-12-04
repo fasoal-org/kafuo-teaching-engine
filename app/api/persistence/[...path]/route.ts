@@ -45,6 +45,17 @@ import {
   type LearnerAccessScope,
 } from '@/lib/server/tutor/learner-access';
 import { sanitizeLearnerDelivery } from '@/lib/server/teaching-package/learner-quiz-delivery';
+import { declaresAttemptRelease } from '@/lib/server/teaching-package/attempt-release';
+import {
+  applyLearnerAttemptHold,
+  readStageReleaseContext,
+  type LearnerAttemptHoldDeps,
+  type LearnerAttemptHoldInput,
+} from '@/lib/server/teaching-package/learner-attempt-hold';
+import {
+  getKafuoIntegrationClient,
+  isKafuoIntegrationConfigured,
+} from '@/lib/server/tutor/kafuo-integration-client';
 import { getVerdictStore } from '@/lib/server/visual-compliance';
 import { applyComplianceOverlay } from '@/lib/server/visual-compliance/delivery-hold';
 import { TEACHING_PACKAGE_STAGE_OWNER } from '@/lib/server/teaching-package/owner';
@@ -813,6 +824,17 @@ export async function handlePersistenceRequest(
               grantEvaluation.grant.purpose === 'learner',
               grantEvaluation.grant.exp,
               grantEvaluation.learnerScope ?? null,
+              grantEvaluation.grant.purpose === 'learner'
+                ? attemptHoldFor(
+                    request,
+                    grantEvaluation.grant,
+                    grantEvaluation.learnerScope ?? null,
+                    {
+                      connectionString,
+                      deps,
+                    },
+                  )
+                : null,
             )
           : response;
       for (const [name, value] of responseHeaders.entries()) overlaid.headers.append(name, value);
@@ -853,11 +875,55 @@ export async function handlePersistenceRequest(
  * `scenes` are otherwise returned as stored. A re-validated learner `scope`
  * (ET-16 c) is signed into every link, so the media route repeats the check.
  */
+/**
+ * GTP DG1-WP3 T6: the withholding step's inputs for a learner read (whole document or the
+ * gated per-scene read). The capability is read from the request; it never authorizes.
+ */
+function attemptHoldFor(
+  request: Request,
+  grant: VerifiedEditorGrant,
+  scope: LearnerAccessScope | null,
+  persistence: { connectionString: string; deps: PersistenceRequestDeps },
+): AttemptHold {
+  const pool = async () =>
+    (await getServerPersistenceProvider(persistence.connectionString, persistence.deps.poolFactory))
+      .pool;
+  return {
+    input: {
+      stageId: grant.stageId,
+      versionId: grant.versionId,
+      tenantId: grant.tenantId,
+      scope,
+      capable: declaresAttemptRelease(request.headers),
+    },
+    deps: {
+      context: async (versionId, tenantId) =>
+        readStageReleaseContext(await pool(), versionId, tenantId),
+      releases: isKafuoIntegrationConfigured()
+        ? (body) => getKafuoIntegrationClient().activityReleases(body)
+        : null,
+      loadScenes: async (stageId) => {
+        const { getOwnerScopedDocumentStore } =
+          await import('@/lib/server/agent-runtime/owner-scoped-documents');
+        const store = await getOwnerScopedDocumentStore(TEACHING_PACKAGE_STAGE_OWNER);
+        const document = (await store.loadDocument(stageId)) as { scenes?: unknown[] } | null;
+        return (document?.scenes ?? null) as never;
+      },
+    },
+  };
+}
+
+interface AttemptHold {
+  input: Omit<LearnerAttemptHoldInput, 'body'>;
+  deps: LearnerAttemptHoldDeps;
+}
+
 async function withLearnerDelivery(
   response: Response,
   learner: boolean,
   grantExpMs: number,
   scope: LearnerAccessScope | null = null,
+  hold: AttemptHold | null = null,
 ): Promise<Response> {
   if (!response.ok || !response.headers.get('content-type')?.includes('application/json')) {
     return response;
@@ -872,6 +938,14 @@ async function withLearnerDelivery(
     const { outline: _planner, ...learnerDocument } = body as Record<string, unknown>;
     delivered = learnerDocument;
   }
+  // (1a) GTP DG1-WP3 T6: held activities withheld (before any link is signed), then the
+  // quiz keys stripped from whatever is delivered.
+  let protectedMedia = new Set<string>();
+  if (learner && hold) {
+    const held = await applyLearnerAttemptHold({ ...hold.input, body: delivered }, hold.deps);
+    delivered = held.body as typeof delivered;
+    protectedMedia = held.protectedMedia;
+  }
   // (1b) A LEARNER grant never receives quiz grading secrets: answer keys,
   // explanations, rubrics. Every quiz payload is rebuilt through an allowlist
   // (always a new object, so the identity check below cannot short-circuit to
@@ -879,7 +953,9 @@ async function withLearnerDelivery(
   // `POST /api/teaching-packages/{versionId}/quiz-grades`.
   if (learner) delivered = sanitizeLearnerDelivery(delivered) as typeof delivered;
   let overlaid = await applyComplianceOverlay(delivered, await getVerdictStore());
-  if (learner && process.env.ACCESS_CODE) {
+  // D6 (c): a protected file needs a signed link even without ACCESS_CODE, so a learner's
+  // links are signed whenever the Stage holds protected media (legacy clients keep working).
+  if (learner && (process.env.ACCESS_CODE || protectedMedia.size > 0)) {
     overlaid = signLearnerMediaUrls(overlaid, Math.floor(grantExpMs / 1000), scope);
   }
   if (overlaid === body) return response;

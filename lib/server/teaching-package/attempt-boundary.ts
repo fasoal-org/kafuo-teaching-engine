@@ -129,6 +129,8 @@ export interface SceneAttemptBoundary {
   boundaryActionIndex: number | null;
   /** The `try_it` / `exercise` units the scene cites. */
   checkUnitIds: string[];
+  /** Exercise solutions: the attempt quiz scene before it (its release proof, T6). */
+  attemptQuizSceneId?: string;
   itemActionIds: string[];
   cueActionIds: string[];
   /** Actions a learner may get before release (empty unless `clean`). */
@@ -200,9 +202,10 @@ const CUE_PATTERNS: readonly RegExp[] = [
   new RegExp(`${B}(?:و|ا)?وقف(?:وا|ي)?\\s+(?:\\S+\\s+)?${MEDIA}`, 'u'),
   // «توقف(وا) هنا / شوي / لحظة / الفيديو».
   new RegExp(`${B}توقف(?:وا|ي)?\\s+(?:هنا|شوي|لحظه|قليلا|قليل|${MEDIA})`, 'u'),
-  // «جرب/حاول(وا) [تحل|بنفسك|…]» with up to two words between.
+  // «جرب/حاول(وا) [تحل|تقرأ|…|بنفسك]»: the try verb, then within five words any
+  // second-person verb (ت…) or «بنفسك/بأنفسكم» (R-140: «جرّب تقرأ الرسم وتصف التغير بنفسك»).
   new RegExp(
-    `${B}(?:و)?(?:جرب|حاول)(?:وا|ي)?\\s+(?:\\S+\\s+){0,2}?(?:ت?حل\\S*|بنفس\\S*|بانفس\\S*|تكتب\\S*|تجاوب\\S*|تفكر\\S*|تطلع\\S*|توجد\\S*|تحسب\\S*|ترسم\\S*|تمثل\\S*)`,
+    `${B}(?:و)?(?:جرب|حاول)(?:وا|ي)?\\s+(?:\\S+\\s+){0,5}?(?:و?ت\\S{2,}|حل\\S*|بنفس\\S*|بانفس\\S*)`,
     'u',
   ),
   // «خذ(وا) وقتك / لحظة / دقيقة / ثواني».
@@ -214,9 +217,10 @@ const CUE_PATTERNS: readonly RegExp[] = [
   ),
   // «الحين دورك / دوركم».
   new RegExp(`${B}(?:الحين|هالحين|الان)\\s+دور(?:ك|كم)`, 'u'),
-  // «قبل ما (ن|ت)شوف / نكشف … الحل».
+  // «قبل ما (ن|ت)شوف / نكشف … الحل», and (R-140) «قبل ما نحل / تحل»: any first- or
+  // second-person verb before «الحل», or the solving verb itself.
   new RegExp(
-    `${B}قبل\\s+(?:ما\\s+)?(?:ن|ت)(?:شوف|كشف|عرض|تابع|كمل)\\S*\\s+(?:\\S+\\s+)?(?:ال)?حل`,
+    `${B}قبل\\s+(?:ما\\s+|ان\\s+)?(?:(?:ن|ت)\\S+\\s+(?:\\S+\\s+)?(?:ال)?حل|(?:ن|ت)حل)`,
     'u',
   ),
 ];
@@ -585,9 +589,12 @@ function hasTryFollowedBySpeech(scene: BoundarySceneInput): boolean {
     (action) =>
       action.type === 'speech' && typeof action.text === 'string' && action.text.trim() !== '',
   );
+  // R-140: on a worked example any cue counts (when in doubt, a candidate is protected);
+  // elsewhere only a strong one.
+  const cueOf = isWorkedExample(scene) ? isAttemptCue : isStrongAttemptCue;
   let lastCue = -1;
   speech.forEach((action, at) => {
-    if (isStrongAttemptCue(action.text)) lastCue = at;
+    if (cueOf(action.text)) lastCue = at;
   });
   return lastCue >= 0 && lastCue < speech.length - 1;
 }
@@ -834,11 +841,13 @@ export function detectSceneAttemptBoundary(
       ((element.type === 'line' || element.type === 'shape') && element.text.trim() === ''),
   );
   const decorationIds = new Set(decoration.map((element) => element.id));
+  const attemptQuiz = kind === 'exercise-solution' ? attemptQuizBefore(scenes, index) : null;
   const base = {
     sceneId: scene.id,
     order: typeof scene.order === 'number' ? scene.order : null,
     candidate: kind,
     checkUnitIds,
+    ...(attemptQuiz ? { attemptQuizSceneId: attemptQuiz.id } : {}),
     decorationElementIds: [...decorationIds],
   };
 
