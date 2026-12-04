@@ -9,8 +9,8 @@
  * - **Blocking** actions (speech, whiteboard, widget, video, discussion) hold
  *   the cursor until they complete — the next action starts after them.
  * - **Fire-and-forget** actions (spotlight, laser) do not block: playback
- *   continues immediately, and the effect persists visually for
- *   {@link EFFECT_AUTO_CLEAR_MS} before auto-clearing.
+ *   continues immediately, and the effect persists visually per
+ *   {@link planEffectLifetime} (until its following speech ends, or a cap).
  *
  * The blocking/non-blocking partition is read from the DSL's
  * {@link FIRE_AND_FORGET_ACTIONS} rather than hardcoded here, so the two stay
@@ -47,6 +47,7 @@ import {
   wbClearMs,
   estimateSpeechDurationMs,
 } from './timing';
+import { planEffectLifetime } from './effect-lifetime';
 
 const FIRE_AND_FORGET = new Set<string>(FIRE_AND_FORGET_ACTIONS);
 
@@ -337,7 +338,7 @@ export function resolveActionTimeline(
     });
   });
 
-  clampFireAndForgetLifetimes(segments, clockMs);
+  clampFireAndForgetLifetimes(segments, clockMs, scenes, opts);
 
   return segments;
 }
@@ -354,18 +355,23 @@ export function resolveActionTimeline(
  *   in this continuous clock a spotlight late in a scene (or the final action of
  *   the lecture) is cleared at the next scene's start / at completion, not a
  *   flat 5s later.
- * - **Shared auto-clear timer.** `ActionEngine.scheduleEffectClear` uses one
- *   timer that each new effect *resets*, and `clearAllEffects` drops every active
- *   effect together. So back-to-back effects (within `EFFECT_AUTO_CLEAR_MS` of
- *   each other) all live until the last one's fire + `EFFECT_AUTO_CLEAR_MS` —
- *   the earlier effect is *extended*, not cleared on its own schedule.
+ * - **Effect lifetime (DG1-WP2).** Within the scene, each effect follows
+ *   {@link planEffectLifetime}, the rule `ActionEngine` applies live: it clears
+ *   at the end of its following speech and/or its media-time cap (divided by
+ *   `playbackSpeed`), or when the next effect of the same kind replaces it.
+ *   Spotlight and laser lifetimes are independent.
  *
  * `advancesCursorMs` (0 for these) is untouched — only the visual hint changes.
  *
  * @param completionMs the final cursor clock (when the last scene's actions are
  *        exhausted and playback completes → `clearEffects`).
  */
-function clampFireAndForgetLifetimes(segments: TimelineSegment[], completionMs: number): void {
+function clampFireAndForgetLifetimes(
+  segments: TimelineSegment[],
+  completionMs: number,
+  scenes: SceneCore[],
+  opts: ResolveTimelineOptions,
+): void {
   // First segment startMs per scene index → the wall-clock of that scene's
   // boundary clearEffects. Every scene yields ≥1 segment, so all indices exist.
   const sceneStartMs = new Map<number, number>();
@@ -373,31 +379,40 @@ function clampFireAndForgetLifetimes(segments: TimelineSegment[], completionMs: 
     if (!sceneStartMs.has(seg.sceneIndex)) sceneStartMs.set(seg.sceneIndex, seg.startMs);
   }
 
+  const speed = opts.playbackSpeed && opts.playbackSpeed > 0 ? opts.playbackSpeed : 1;
+
   segments.forEach((seg, i) => {
     if (seg.blocking) return; // only fire-and-forget effects have a clearable lifetime
 
     // The next clearEffects boundary after this effect: the start of the next
     // scene, or completion if this is the last scene.
     const nextSceneStart = sceneStartMs.get(seg.sceneIndex + 1);
-    const boundaryMs = nextSceneStart ?? completionMs;
+    let clearMs = nextSceneStart ?? completionMs;
 
-    // Shared auto-clear deadline, chained through any later effects in THIS scene
-    // that fire before it elapses (each resets the shared timer). Segments are in
-    // non-decreasing startMs order, so a forward walk suffices.
-    let deadlineMs = seg.startMs + EFFECT_AUTO_CLEAR_MS;
-    for (let j = i + 1; j < segments.length; j++) {
-      const other = segments[j];
-      if (other.sceneIndex !== seg.sceneIndex) break; // cleared at the boundary anyway
-      if (other.blocking) continue; // blocking actions don't touch the effect timer
-      // Chain breaks at exact equality too: the earlier effect's clear timer was
-      // registered first (same 5000ms delay as the reading timer that triggers
-      // the later effect), so it fires before the later effect resets it. Its
-      // predecessor is therefore cleared at exactly `deadlineMs`, not extended.
-      if (other.startMs >= deadlineMs) break; // timer already fired; chain broken
-      deadlineMs = Math.max(deadlineMs, other.startMs + EFFECT_AUTO_CLEAR_MS);
+    // DG1-WP2: the engine's rule (`planEffectLifetime`) — until the following speech
+    // ends, and/or a media-time cap; a later effect of the same kind replaces it.
+    const lifetime = planEffectLifetime(scenes[seg.sceneIndex]?.actions ?? [], seg.actionIndex);
+    if (lifetime) {
+      if (lifetime.capMs !== null) {
+        clearMs = Math.min(clearMs, seg.startMs + lifetime.capMs / speed);
+      }
+      for (let j = i + 1; j < segments.length; j++) {
+        const other = segments[j];
+        if (other.sceneIndex !== seg.sceneIndex) break; // cleared at the boundary anyway
+        if (other.action.type === seg.action.type) {
+          clearMs = Math.min(clearMs, other.startMs); // replaced by the next same-kind effect
+          break;
+        }
+        if (
+          lifetime.holdSpeechIndex !== null &&
+          other.actionIndex === lifetime.holdSpeechIndex &&
+          other.action.type === 'speech'
+        ) {
+          clearMs = Math.min(clearMs, other.startMs + other.durationMs);
+        }
+      }
     }
 
-    const clearMs = Math.min(boundaryMs, deadlineMs);
     seg.durationMs = Math.max(0, clearMs - seg.startMs);
   });
 }

@@ -40,6 +40,9 @@ import {
   resolvePlaybackCursor,
   estimateSpeechDurationMs,
   DISCUSSION_TRIGGER_DELAY_MS,
+  effectsAliveAt,
+  planEffectLifetime,
+  type EffectLifetime,
 } from '@/lib/choreography';
 import {
   canJumpWithinReconstructablePrefix,
@@ -167,6 +170,7 @@ export class PlaybackEngine {
       return;
     }
     this.invalidatePlaybackGeneration();
+    this.actionEngine.resumeEffects(); // effects restored by a paused jump count again
     this.setMode('playing');
     this.processNext();
   }
@@ -204,6 +208,14 @@ export class PlaybackEngine {
 
     if (!this.isCurrentGeneration(generation)) return false;
     this.actionEngine.clearEffects();
+    // DG1-WP2 D4: an effect whose following speech has not finished at the target is
+    // still on screen there. Restored silently: `onEffectFire` already logged it.
+    for (const alive of effectsAliveAt(actions, actionIndex)) {
+      this.actionEngine.execute(actions[alive.index], {
+        effectLifetime: this.effectLifetimeOptions(alive.lifetime),
+      });
+    }
+    if (!autoplay) this.actionEngine.pauseEffects(); // caps start counting on resume
     this.sceneIndex = 0;
     this.actionIndex = actionIndex;
     this.callbacks.onProgress?.(this.getSnapshot());
@@ -236,6 +248,7 @@ export class PlaybackEngine {
         clearTimeout(this.speechTimer);
         this.speechTimer = null;
       }
+      this.actionEngine.pauseEffects(); // DG1-WP2 D3: effect caps stop counting
       this.setMode('paused');
       // Freeze TTS — but skip if waiting on ProactiveCard (no active speech)
       if (!this.currentTrigger) {
@@ -273,9 +286,11 @@ export class PlaybackEngine {
       this.setMode('live');
     } else if (this.currentTrigger) {
       // Waiting on ProactiveCard — just resume mode, don't touch audio
+      this.actionEngine.resumeEffects();
       this.setMode('playing');
     } else {
       // Resume lecture
+      this.actionEngine.resumeEffects();
       this.setMode('playing');
       if (this.browserTTSPausedChunks.length > 0) {
         // Browser TTS was paused via cancel — re-speak remaining chunks
@@ -289,7 +304,7 @@ export class PlaybackEngine {
         const generation = this.playbackGeneration;
         this.audioPlayer.onEnded(() => {
           if (!this.isCurrentGeneration(generation)) return;
-          this.callbacks.onSpeechEnd?.();
+          this.finishSpeech();
           if (this.mode === 'playing') {
             this.processNext(generation);
           }
@@ -303,7 +318,7 @@ export class PlaybackEngine {
           if (!this.isCurrentGeneration(generation)) return;
           this.speechTimer = null;
           this.speechTimerRemaining = 0;
-          this.callbacks.onSpeechEnd?.();
+          this.finishSpeech();
           if (this.mode === 'playing') this.processNext(generation);
         }, this.speechTimerRemaining);
       } else {
@@ -464,6 +479,10 @@ export class PlaybackEngine {
     this.setMode('live');
     this.audioPlayer.stop();
     this.cancelBrowserTTS();
+    // DG1-WP2: the stopped speech never ends normally, so held effects fall back to the
+    // fixed cap from now (as before the hold rule); paused caps run again in live mode.
+    this.actionEngine.releaseSpeechHoldsToFallback();
+    this.actionEngine.resumeEffects();
     this.callbacks.onUserInterrupt?.(text);
   }
 
@@ -497,6 +516,20 @@ export class PlaybackEngine {
 
   private isCurrentGeneration(generation: number): boolean {
     return generation === this.playbackGeneration;
+  }
+
+  /** A lecture speech ended: effects held for it clear, then consumers hear of it. */
+  private finishSpeech(): void {
+    this.actionEngine.releaseSpeechHeldEffects();
+    this.callbacks.onSpeechEnd?.();
+  }
+
+  private effectLifetimeOptions(lifetime: EffectLifetime) {
+    return {
+      holdUntilSpeechEnd: lifetime.holdSpeechIndex !== null,
+      capMs: lifetime.capMs,
+      speed: this.callbacks.getPlaybackSpeed?.() ?? 1,
+    };
   }
 
   private cancelActivePlaybackWork(): void {
@@ -588,7 +621,7 @@ export class PlaybackEngine {
         // onEnded → processNext; if paused, resume() will call processNext
         this.audioPlayer.onEnded(() => {
           if (!this.isCurrentGeneration(generation)) return;
-          this.callbacks.onSpeechEnd?.();
+          this.finishSpeech();
           if (this.mode === 'playing') {
             this.processNext(generation);
           }
@@ -608,7 +641,7 @@ export class PlaybackEngine {
             if (!this.isCurrentGeneration(generation)) return;
             this.speechTimer = null;
             this.speechTimerRemaining = 0;
-            this.callbacks.onSpeechEnd?.();
+            this.finishSpeech();
             if (this.mode === 'playing') this.processNext(generation);
           }, readingMs);
         };
@@ -657,8 +690,14 @@ export class PlaybackEngine {
 
       case 'spotlight':
       case 'laser': {
-        // Fire-and-forget visual effects via ActionEngine
-        this.actionEngine.execute(action);
+        // Fire-and-forget visual effects via ActionEngine. DG1-WP2: the effect lives until
+        // its following speech ends (or its cap), decided from this scene's action list.
+        const sceneActions = this.scenes[this.sceneIndex]?.actions ?? [];
+        const lifetime = planEffectLifetime(sceneActions, this.actionIndex - 1);
+        this.actionEngine.execute(
+          action,
+          lifetime ? { effectLifetime: this.effectLifetimeOptions(lifetime) } : {},
+        );
         this.callbacks.onEffectFire?.({
           kind: action.type,
           targetId: action.elementId,
@@ -788,7 +827,7 @@ export class PlaybackEngine {
       // All chunks done
       this.browserTTSActive = false;
       this.browserTTSChunks = [];
-      this.callbacks.onSpeechEnd?.();
+      this.finishSpeech();
       if (this.mode === 'playing') this.processNext(generation);
       return;
     }

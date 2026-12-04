@@ -1013,6 +1013,12 @@ export function useChatSessions(options: UseChatSessionsOptions = {}) {
               }),
             );
 
+            // DG1-WP2: a lecture's actions are executed by its PlaybackEngine, which owns
+            // their lifetime (a spotlight lives for its following speech). The lecture
+            // buffer only shows the badge; executing it again here would start a second,
+            // fixed 5 s lifetime that clears the playback's effect mid-sentence.
+            if (type === 'lecture') return;
+
             // Whiteboard effects mutate shared stage state after animation delays,
             // so keep them ordered. Long-running media playback stays interruptible.
             try {

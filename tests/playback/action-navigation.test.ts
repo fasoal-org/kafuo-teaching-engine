@@ -58,6 +58,10 @@ function createActionEngine() {
       }),
       clearEffects: vi.fn(),
       resetPlaybackVisualState: vi.fn(),
+      pauseEffects: vi.fn(),
+      resumeEffects: vi.fn(),
+      releaseSpeechHeldEffects: vi.fn(),
+      releaseSpeechHoldsToFallback: vi.fn(),
     } as unknown as ActionEngine,
   };
 }

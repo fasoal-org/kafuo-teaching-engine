@@ -42,7 +42,8 @@ import {
   type VideoMediaTaskResolution,
 } from '@/lib/media/media-task-resolution';
 import {
-  EFFECT_AUTO_CLEAR_MS,
+  EFFECT_FALLBACK_MS,
+  type EffectKind,
   MAX_VIDEO_WAIT_MS,
   WB_OPEN_MS,
   WB_DRAW_MS,
@@ -170,16 +171,44 @@ function isPlayableVideoTask(task: MediaTask): boolean {
 /** Callback for sending messages to widget iframe */
 export type WidgetMessageCallback = (type: string, payload: Record<string, unknown>) => void;
 
+/**
+ * How long a spotlight / laser stays (DG1-WP2), decided by the caller from the action
+ * list (`planEffectLifetime`). Without it an effect keeps the fixed fallback.
+ */
+export interface EffectLifetimeOptions {
+  /** Cleared by `releaseSpeechHeldEffects()` (the end of the following speech). */
+  holdUntilSpeechEnd: boolean;
+  /** Media-time cap (ms) from now, or `null` for none. */
+  capMs: number | null;
+  /** Playback speed; a cap lasts `capMs / speed` of wall time. Default 1. */
+  speed?: number;
+}
+
 export interface ActionExecutionOptions {
   silent?: boolean;
   signal?: AbortSignal;
+  effectLifetime?: EffectLifetimeOptions;
+}
+
+/** One live effect's lifetime: its speech hold and its pausable cap timer. */
+interface LiveEffect {
+  token: number;
+  held: boolean;
+  timer: ReturnType<typeof setTimeout> | null;
+  /** Wall ms left on the cap (kept while paused), or `null` for no cap. */
+  remainingMs: number | null;
+  startedAt: number;
 }
 
 export class ActionEngine {
   private stageStore: StageStore;
   private stageAPI: ReturnType<typeof createStageAPI>;
   private audioPlayer: AudioPlayer | null;
-  private effectTimer: ReturnType<typeof setTimeout> | null = null;
+  // DG1-WP2: each effect kind has its own lifetime (a spotlight and a laser coexist).
+  // `effectToken` fences timers: a callback whose token is stale changes nothing.
+  private liveEffects: Partial<Record<EffectKind, LiveEffect>> = {};
+  private effectToken = 0;
+  private effectsPaused = false;
   private widgetMessageCallback: WidgetMessageCallback | null = null;
 
   constructor(
@@ -200,10 +229,7 @@ export class ActionEngine {
 
   /** Clean up timers when the engine is no longer needed */
   dispose(): void {
-    if (this.effectTimer) {
-      clearTimeout(this.effectTimer);
-      this.effectTimer = null;
-    }
+    this.dropEffectLifetimes();
   }
 
   /**
@@ -232,10 +258,10 @@ export class ActionEngine {
     switch (action.type) {
       // Fire-and-forget
       case 'spotlight':
-        this.executeSpotlight(action);
+        this.executeSpotlight(action, options.effectLifetime);
         return;
       case 'laser':
-        this.executeLaser(action);
+        this.executeLaser(action, options.effectLifetime);
         return;
       // Synchronous — Video
       case 'play_video':
@@ -286,11 +312,93 @@ export class ActionEngine {
 
   /** Clear all active visual effects */
   clearEffects(): void {
-    if (this.effectTimer) {
-      clearTimeout(this.effectTimer);
-      this.effectTimer = null;
-    }
+    this.dropEffectLifetimes();
+    this.effectsPaused = false;
     useCanvasStore.getState().clearAllEffects();
+  }
+
+  /**
+   * The speech that followed the held effects has ended (DG1-WP2): clear them. Effects
+   * with only a cap keep running.
+   */
+  releaseSpeechHeldEffects(): void {
+    for (const kind of Object.keys(this.liveEffects) as EffectKind[]) {
+      if (this.liveEffects[kind]?.held) this.clearEffect(kind);
+    }
+  }
+
+  /**
+   * The following speech will not end normally (a learner interrupt): a held effect gets
+   * the fixed fallback from now instead, as before the hold rule, so it never lingers.
+   */
+  releaseSpeechHoldsToFallback(): void {
+    for (const kind of Object.keys(this.liveEffects) as EffectKind[]) {
+      const live = this.liveEffects[kind];
+      if (!live?.held) continue;
+      live.held = false;
+      if (live.remainingMs === null) {
+        this.armEffectTimer(kind, live, EFFECT_FALLBACK_MS);
+      }
+    }
+  }
+
+  /** Playback paused: cap timers stop counting (DG1-WP2 D3). */
+  pauseEffects(): void {
+    if (this.effectsPaused) return;
+    this.effectsPaused = true;
+    const now = Date.now();
+    for (const live of Object.values(this.liveEffects)) {
+      if (!live?.timer || live.remainingMs === null) continue;
+      clearTimeout(live.timer);
+      live.timer = null;
+      live.remainingMs = Math.max(0, live.remainingMs - (now - live.startedAt));
+    }
+  }
+
+  /** Playback resumed: cap timers continue with the time they had left. */
+  resumeEffects(): void {
+    if (!this.effectsPaused) return;
+    this.effectsPaused = false;
+    for (const kind of Object.keys(this.liveEffects) as EffectKind[]) {
+      const live = this.liveEffects[kind];
+      if (live && !live.timer && live.remainingMs !== null) {
+        this.armEffectTimer(kind, live, live.remainingMs);
+      }
+    }
+  }
+
+  private dropEffectLifetimes(): void {
+    this.effectToken += 1;
+    for (const live of Object.values(this.liveEffects)) {
+      if (live?.timer) clearTimeout(live.timer);
+    }
+    this.liveEffects = {};
+  }
+
+  private clearEffect(kind: EffectKind): void {
+    const live = this.liveEffects[kind];
+    if (live?.timer) clearTimeout(live.timer);
+    delete this.liveEffects[kind];
+    const canvas = useCanvasStore.getState();
+    // The last live effect clears the way the shared timer always did (`clearAllEffects`,
+    // which also drops highlight / zoom); while the other kind lives, only this one goes.
+    if (Object.keys(this.liveEffects).length === 0) canvas.clearAllEffects();
+    else if (kind === 'spotlight') canvas.clearSpotlight();
+    else canvas.clearLaser();
+  }
+
+  private armEffectTimer(kind: EffectKind, live: LiveEffect, wallMs: number): void {
+    if (live.timer) clearTimeout(live.timer);
+    live.remainingMs = wallMs;
+    live.startedAt = Date.now();
+    if (this.effectsPaused) {
+      live.timer = null;
+      return;
+    }
+    live.timer = setTimeout(() => {
+      if (this.liveEffects[kind]?.token !== live.token) return; // replaced or cleared
+      this.clearEffect(kind);
+    }, wallMs);
   }
 
   resetPlaybackVisualState(): void {
@@ -304,31 +412,46 @@ export class ActionEngine {
     }
   }
 
-  /** Schedule auto-clear for fire-and-forget effects */
-  private scheduleEffectClear(): void {
-    if (this.effectTimer) {
-      clearTimeout(this.effectTimer);
+  /**
+   * Start the lifetime of a just-shown effect, replacing that kind's previous one.
+   * Without options (live chat actions) the effect keeps the fixed fallback.
+   */
+  private scheduleEffectClear(kind: EffectKind, lifetime?: EffectLifetimeOptions): void {
+    const previous = this.liveEffects[kind];
+    if (previous?.timer) clearTimeout(previous.timer);
+    this.effectToken += 1;
+    const plan = lifetime ?? { holdUntilSpeechEnd: false, capMs: EFFECT_FALLBACK_MS };
+    const speed = plan.speed && plan.speed > 0 ? plan.speed : 1;
+    const live: LiveEffect = {
+      token: this.effectToken,
+      held: plan.holdUntilSpeechEnd,
+      timer: null,
+      remainingMs: null,
+      startedAt: Date.now(),
+    };
+    this.liveEffects[kind] = live;
+    if (plan.capMs !== null) {
+      this.armEffectTimer(kind, live, plan.capMs / speed);
+    } else if (!plan.holdUntilSpeechEnd) {
+      // Neither a hold nor a cap would never clear: keep the fallback.
+      this.armEffectTimer(kind, live, EFFECT_FALLBACK_MS / speed);
     }
-    this.effectTimer = setTimeout(() => {
-      useCanvasStore.getState().clearAllEffects();
-      this.effectTimer = null;
-    }, EFFECT_AUTO_CLEAR_MS);
   }
 
   // ==================== Fire-and-forget ====================
 
-  private executeSpotlight(action: SpotlightAction): void {
+  private executeSpotlight(action: SpotlightAction, lifetime?: EffectLifetimeOptions): void {
     useCanvasStore.getState().setSpotlight(action.elementId, {
       dimness: action.dimOpacity ?? 0.5,
     });
-    this.scheduleEffectClear();
+    this.scheduleEffectClear('spotlight', lifetime);
   }
 
-  private executeLaser(action: LaserAction): void {
+  private executeLaser(action: LaserAction, lifetime?: EffectLifetimeOptions): void {
     useCanvasStore.getState().setLaser(action.elementId, {
       color: action.color ?? '#ff0000',
     });
-    this.scheduleEffectClear();
+    this.scheduleEffectClear('laser', lifetime);
   }
 
   // ==================== Synchronous — Speech ====================

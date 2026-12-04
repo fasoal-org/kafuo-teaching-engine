@@ -20,6 +20,8 @@ const mocks = vi.hoisted(() => ({
       }
     | undefined,
   handleUserInterrupt: vi.fn(),
+  engines: [] as unknown[],
+  stopped: [] as unknown[],
 }));
 
 const textElement = {
@@ -269,9 +271,12 @@ vi.mock('@/lib/playback', () => ({
       },
     ) {
       mocks.engineOptions = options;
+      mocks.engines.push(this);
       options.onModeChange?.(mocks.engineMode);
     }
-    stop() {}
+    stop() {
+      mocks.stopped.push(this);
+    }
     getMode() {
       return mocks.engineMode;
     }
@@ -367,6 +372,8 @@ describe('PlaybackChromeRoot element-reference ownership', () => {
     mocks.engineMode = 'idle';
     mocks.engineOptions = undefined;
     mocks.handleUserInterrupt.mockReset();
+    mocks.engines = [];
+    mocks.stopped = [];
     stageState.scenes = [scene, secondScene];
     stageState.currentSceneId = scene.id;
     stageState.setCurrentSceneId.mockClear();
@@ -773,6 +780,71 @@ describe('PlaybackChromeRoot element-reference ownership', () => {
 
       click('send');
       expect(mocks.sendMessage).toHaveBeenCalledWith('Explain this', undefined);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // DG1-WP2 T5 (D-07): the auto-advance fence, ported verbatim from TE-J (`8b9496b7`) with
+  // its two tests, so the later rebase is mechanical.
+  it('never lets a replaced engine’s auto-advance move the slide', async () => {
+    vi.useFakeTimers();
+    settingsState.autoPlayLecture = true;
+    stageState.scenes = [scene, secondScene, { ...secondScene, id: 'scene-3', order: 2 }];
+    try {
+      await renderOwner();
+      act(() => mocks.engineOptions?.onComplete?.());
+      stageState.setCurrentSceneId(secondScene.id); // a manual switch inside the pause
+      await rerenderOwner();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10);
+      });
+      stageState.setCurrentSceneId.mockClear();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1500);
+      });
+      expect(stageState.setCurrentSceneId).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // DG1-WP2 (no effect from a replaced scene): TE-J's stop on the no-engine path, ported
+  // with its test — a dropped engine's effect timers never fire on the next slide.
+  it('stops the engine it drops on a slide with nothing to play', async () => {
+    vi.useFakeTimers();
+    const quiz = { ...secondScene, id: 'scene-quiz', type: 'quiz' };
+    stageState.scenes = [scene, quiz as typeof scene];
+    try {
+      await renderOwner();
+      const first = mocks.engines.at(-1);
+      stageState.setCurrentSceneId(quiz.id);
+      await rerenderOwner();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10);
+      });
+      expect(mocks.stopped).toContain(first);
+      expect(mocks.engines.at(-1)).toBe(first); // no engine for the quiz
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('still auto-advances after an edit rebuilt the same slide’s engine in the pause', async () => {
+    vi.useFakeTimers();
+    settingsState.autoPlayLecture = true;
+    try {
+      await renderOwner();
+      act(() => mocks.engineOptions?.onComplete?.());
+      stageState.scenes = [{ ...scene, title: 'Renamed' }, secondScene]; // the same slide, edited
+      await rerenderOwner();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1500);
+      });
+      expect(stageState.setCurrentSceneId).toHaveBeenCalledWith(secondScene.id);
     } finally {
       vi.useRealTimers();
     }

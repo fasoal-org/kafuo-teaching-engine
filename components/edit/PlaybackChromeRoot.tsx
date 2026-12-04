@@ -745,6 +745,9 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
           !!currentScene?.actions &&
           (currentScene.actions.length > 0 || currentScene.type === 'slide');
         if (!currentScene || !hasPlayableActions) {
+          // Whiteboard plan §5.7 (W2, F-12): the dropped engine is stopped, so none of its
+          // timers or callbacks play on after the switch.
+          engineRef.current?.stop();
           engineRef.current = null;
           setEngineMode('idle');
           activeSceneIdRef.current = currentSceneId;
@@ -904,6 +907,9 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
             const { autoPlayLecture } = useSettingsStore.getState();
             if (autoPlayLecture) {
               setTimeout(() => {
+                // W2: a switch during the pause owns the next move (an edit of the same slide
+                // rebuilds the engine and still advances).
+                if (useStageStore.getState().currentSceneId !== currentScene.id) return;
                 const stageState = useStageStore.getState();
                 if (!useSettingsStore.getState().autoPlayLecture) return;
                 const allScenes = stageState.scenes;
