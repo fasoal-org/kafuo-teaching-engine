@@ -106,6 +106,9 @@ export async function GET(req: NextRequest, { params }: Params) {
           isPublic: access.isPublic,
           publishedAt: access.publishedAt,
           generationComplete: access.generationComplete,
+          // DG1-WP1 F08: the viewer holds this Stage through a LEARNER grant. Server-derived
+          // from the signed grant; the classroom never grades or shows scores locally then.
+          learnerDelivery: editorGrant?.purpose === 'learner',
           // Which layer answered. Diagnostic only — the client must not branch
           // on it.
           source: access.source,

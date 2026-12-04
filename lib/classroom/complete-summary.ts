@@ -1,5 +1,5 @@
 import type { Scene, SceneType, QuizContent } from '@/lib/types/stage';
-import { gradeChoiceQuestions } from '@/lib/quiz/grading';
+import { gradeChoiceQuestions, isShortAnswer, summarizeQuizResults } from '@/lib/quiz/grading';
 
 export interface CompleteSummary {
   countsByType: Partial<Record<SceneType, number>>;
@@ -36,16 +36,21 @@ export type AnswerReader = (
 type QuizAnswerLoader = (input: {
   stageId: string;
   sceneId: string;
-}) => Promise<{ state?: { answers: Record<string, string | string[]> } }>;
+}) => Promise<{ state?: { phase?: string; answers: Record<string, string | string[]> } }>;
 
-/** Skip malformed legacy scenes before opening their RuntimeStore partition. */
+/**
+ * The answers of a quiz the learner actually submitted and reviewed, or `undefined`
+ * (a draft, an unopened quiz, or a malformed legacy scene). Completion scores come
+ * from reviewed attempts only, never from drafts (DG1-WP1 F09).
+ */
 export async function readSceneQuizAnswers(
   scene: { id: string; stageId?: string } | undefined,
   load: QuizAnswerLoader,
 ): Promise<Record<string, string | string[]> | undefined> {
   if (!scene?.stageId) return undefined;
   const { state } = await load({ stageId: scene.stageId, sceneId: scene.id });
-  return state?.answers ?? {};
+  if (!state || state.phase !== 'reviewed') return undefined;
+  return state.answers ?? {};
 }
 
 export async function summarizeScenes(
@@ -69,11 +74,15 @@ export async function summarizeScenes(
       continue;
     }
     if (answers === undefined) continue;
-    const results = gradeChoiceQuestions(questions, answers);
-    for (const r of results) {
-      total += 1;
-      if (r.correct === true) correct += 1;
-    }
+    // The shared scoring rule: `unavailable` (no delivered key, e.g. a learner read)
+    // leaves the total; `unanswered` counts as not correct.
+    const choiceQuestions = questions.filter((q) => !isShortAnswer(q));
+    const summary = summarizeQuizResults(
+      choiceQuestions,
+      gradeChoiceQuestions(choiceQuestions, answers),
+    );
+    total += summary.correct + summary.incorrect + summary.unanswered;
+    correct += summary.correct;
   }
 
   const quiz = total > 0 ? { correct, total, pct: Math.round((correct / total) * 100) } : null;

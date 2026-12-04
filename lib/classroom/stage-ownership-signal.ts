@@ -19,6 +19,17 @@ import type { StageMetaResult } from './stage-meta-client';
 
 export interface StageAccessSignal {
   isOwner: boolean;
+  /** DG1-WP1 F08: held through a learner grant (server-derived); absent = not known. */
+  learnerDelivery?: boolean;
+}
+
+/**
+ * Whether the classroom for `stageId` runs under a learner grant, as the stage-meta
+ * sidecar reported it. Unknown (no answer yet) is `false`; callers combine it with
+ * the delivered question shape, which a learner read always strips.
+ */
+export function isLearnerDeliveryStage(stageId: string): boolean {
+  return stageOwnership.get(stageId)?.access?.learnerDelivery === true;
 }
 
 const stageOwnership = new Map<string, { resolved: boolean; access: StageAccessSignal | null }>();

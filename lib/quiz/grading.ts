@@ -3,9 +3,98 @@ import type { QuizQuestion } from '@/lib/types/stage';
 export interface QuestionResult {
   questionId: string;
   correct: boolean | null;
-  status: 'correct' | 'incorrect';
+  /**
+   * `unavailable`: the browser holds no grading material for this question (a
+   * learner delivery strips it, or the key is empty) or grading failed. It carries
+   * no verdict and no score and leaves the scored total, the same way the secure
+   * grader excludes `pending_review` / `not_gradable` (DG1-WP1, FR-DG1-01).
+   */
+  /**
+   * `unanswered`: a gradable question left blank. It counts in the total with 0,
+   * as the secure grader's `unanswered` does (DG1-WP1 F09).
+   */
+  status: 'correct' | 'incorrect' | 'unanswered' | 'unavailable';
   earned: number;
   aiComment?: string;
+}
+
+/** Totals over a set of results; the one scoring rule for review, completion and tutor views. */
+export interface QuizScoreSummary {
+  earned: number;
+  /** Points of every question with a verdict (`unavailable` excluded, `unanswered` included). */
+  possible: number;
+  correct: number;
+  incorrect: number;
+  unanswered: number;
+  unavailable: number;
+}
+
+/**
+ * Summarize results against their questions. A question with no result, or an
+ * `unavailable` one, adds nothing to `possible`; `unanswered` adds its points with 0.
+ */
+export function summarizeQuizResults(
+  questions: QuizQuestion[],
+  results: QuestionResult[],
+): QuizScoreSummary {
+  const byId = new Map(results.map((r) => [r.questionId, r]));
+  const summary: QuizScoreSummary = {
+    earned: 0,
+    possible: 0,
+    correct: 0,
+    incorrect: 0,
+    unanswered: 0,
+    unavailable: 0,
+  };
+  for (const q of questions) {
+    const r = byId.get(q.id);
+    if (!r || r.status === 'unavailable') {
+      if (r) summary.unavailable += 1;
+      continue;
+    }
+    summary.possible += q.points ?? 1;
+    summary.earned += r.earned;
+    summary[r.status] += 1;
+  }
+  return summary;
+}
+
+/**
+ * Results safe to show under a learner grant: none. A learner's browser holds no
+ * keys, so any stored result (an old review, a client-written record) is untrusted
+ * and is shown as `unavailable` (DG1-WP1 F08).
+ */
+export function learnerSafeResults(
+  questions: QuizQuestion[],
+  results: QuestionResult[],
+): QuestionResult[] {
+  const ids = new Set(results.map((r) => r.questionId));
+  return questions.filter((q) => ids.has(q.id)).map(unavailableResult);
+}
+
+/**
+ * Whether a question arrived in the learner-delivery shape: `sanitizeLearnerDelivery`
+ * withholds `answer`, `analysis`, `commentPrompt` and `hasAnswer`. Generated
+ * questions always carry `hasAnswer` (true for choices, false for text), so an
+ * editor or preview question never matches.
+ */
+export function isLearnerDeliveredQuestion(q: QuizQuestion): boolean {
+  return (
+    q.answer === undefined &&
+    q.analysis === undefined &&
+    q.commentPrompt === undefined &&
+    q.hasAnswer === undefined
+  );
+}
+
+/** A result with no verdict and no score: the question is not graded in the browser. */
+export function unavailableResult(q: QuizQuestion): QuestionResult {
+  return { questionId: q.id, correct: null, status: 'unavailable', earned: 0 };
+}
+
+/** Points of the questions that received a verdict; `unavailable` questions are excluded. */
+export function countedPoints(questions: QuizQuestion[], results: QuestionResult[]): number {
+  return summarizeQuizResults(questions, results).possible;
 }
 
 export function arraysEqual(a: string[], b: string[]): boolean {
@@ -63,10 +152,31 @@ export function answerIncludesOption(q: QuizQuestion, optionValue: string): bool
   return toArray(q.answer).some((a) => resolveAnswerKeyToValue(q, a) === optionValue);
 }
 
-/** Grade choice questions locally. Returns results only for non-short-answer questions. */
+/**
+ * The question's key as option values, or `null` when it cannot be graded here:
+ * no key (a learner delivery strips it), an empty key, or a key entry that matches
+ * no option (an obsolete key). Mirrors the secure grader's `not_gradable`.
+ */
+function usableChoiceKey(q: QuizQuestion): string[] | null {
+  const resolved = toArray(q.answer).map((a) => resolveAnswerKeyToValue(q, a));
+  if (resolved.length === 0) return null;
+  const options = q.options ?? [];
+  if (options.length > 0) {
+    const values = new Set(options.map((o) => o.value));
+    if (!resolved.every((v) => values.has(v))) return null;
+  }
+  return resolved;
+}
+
+/**
+ * Grade choice questions locally. Returns results only for non-short-answer questions.
+ * Under a learner grant (`learner: true`) nothing is graded in the browser: every
+ * choice is `unavailable` (DG1-WP1 F08).
+ */
 export function gradeChoiceQuestions(
   questions: QuizQuestion[],
   answers: Record<string, string | string[]>,
+  options: { learner?: boolean } = {},
 ): QuestionResult[] {
   return questions
     .filter((q) => !isShortAnswer(q))
@@ -76,8 +186,14 @@ export function gradeChoiceQuestions(
       // submission is a value the UI produced from the options, so resolving
       // it too would let a label (or any alias the key accepts) be submitted
       // and accepted as a different option.
+      const correctAnswer = options.learner ? null : usableChoiceKey(q);
+      // Nothing trustworthy to compare against: no verdict, never a guessed one.
+      if (!correctAnswer) return unavailableResult(q);
       const userAnswer = toArray(answers[q.id]);
-      const correctAnswer = toArray(q.answer).map((a) => resolveAnswerKeyToValue(q, a));
+      if (userAnswer.length === 0) {
+        // A blank answer is its own outcome: counted with 0, never "wrong" (F09).
+        return { questionId: q.id, correct: false, status: 'unanswered' as const, earned: 0 };
+      }
       const correct = arraysEqual(userAnswer, correctAnswer);
       return {
         questionId: q.id,

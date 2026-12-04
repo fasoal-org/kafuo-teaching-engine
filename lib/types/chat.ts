@@ -354,7 +354,8 @@ export interface StatelessChatRequest {
       results: Array<{
         questionId: string;
         correct: boolean | null;
-        status: 'correct' | 'incorrect';
+        /** `unavailable`: graded nowhere in the browser (no key delivered); no verdict. */
+        status: 'correct' | 'incorrect' | 'unanswered' | 'unavailable';
         earned: number;
         aiComment?: string;
       }>;

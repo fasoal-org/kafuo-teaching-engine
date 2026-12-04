@@ -20,6 +20,8 @@ export interface StageMetaView {
   isPublic: boolean;
   publishedAt: number | null;
   generationComplete: boolean;
+  /** The viewer holds this Stage through a learner grant (server-derived); absent = no. */
+  learnerDelivery?: boolean;
   /** Which layer answered. Diagnostic only — nothing may branch on it. */
   source?: string;
 }
@@ -56,6 +58,7 @@ export async function fetchStageMeta(
         isPublic: body.isPublic === true,
         publishedAt: typeof body.publishedAt === 'number' ? body.publishedAt : null,
         generationComplete: body.generationComplete === true,
+        learnerDelivery: body.learnerDelivery === true,
         ...(typeof body.source === 'string' ? { source: body.source } : {}),
       },
     };

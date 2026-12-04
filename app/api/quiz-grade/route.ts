@@ -10,6 +10,7 @@ import { callLLM } from '@/lib/ai/llm';
 import { createLogger } from '@/lib/logger';
 import { apiError, apiSuccess } from '@/lib/server/api-response';
 import { resolveModelFromRequest } from '@/lib/server/resolve-model';
+import { readEditorGrants } from '@/lib/server/teaching-package/editor-grant';
 const log = createLogger('Quiz Grade');
 
 interface GradeRequest {
@@ -25,9 +26,38 @@ interface GradeResponse {
   comment: string;
 }
 
+/**
+ * The model's grade, or `null` when the reply has no JSON object or no finite
+ * numeric score. The score is clamped to `[0, points]` and rounded.
+ */
+function parseGradeResponse(raw: string, points: number): GradeResponse | null {
+  const jsonMatch = raw.trim().match(/\{[\s\S]*\}/);
+  if (!jsonMatch) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(jsonMatch[0]);
+  } catch {
+    return null;
+  }
+  if (typeof parsed !== 'object' || parsed === null) return null;
+  const { score, comment } = parsed as { score?: unknown; comment?: unknown };
+  const numeric =
+    typeof score === 'number' ? score : typeof score === 'string' ? Number(score) : NaN;
+  if (!Number.isFinite(numeric)) return null;
+  return {
+    score: Math.max(0, Math.min(points, Math.round(numeric))),
+    comment: typeof comment === 'string' ? comment : '',
+  };
+}
+
 export async function POST(req: NextRequest) {
   let questionSnippet: string | undefined;
   let resolvedPoints: number | undefined;
+  // DG1-WP1 F08: a learner grant never drives paid browser grading, whatever the
+  // instance's access mode. Learners are graded by Kafuo's authoritative path.
+  if (readEditorGrants(req.headers).some((grant) => grant.purpose === 'learner')) {
+    return apiError('UNAUTHENTICATED', 403, 'Browser grading is not available to learners');
+  }
   try {
     const body = (await req.json()) as GradeRequest;
     const { question, userAnswer, points, commentPrompt, language } = body;
@@ -79,27 +109,14 @@ ${commentPrompt ? `Grading guidance: ${commentPrompt}\n` : ''}Student answer: ${
       thinkingConfig,
     );
 
-    // Parse the LLM response as JSON
-    const text = result.text.trim();
-    let gradeResult: GradeResponse;
-
-    try {
-      // Try to extract JSON from the response
-      const jsonMatch = text.match(/\{[\s\S]*\}/);
-      if (!jsonMatch) throw new Error('No JSON found');
-      const parsed = JSON.parse(jsonMatch[0]);
-      gradeResult = {
-        score: Math.max(0, Math.min(points, Math.round(Number(parsed.score)))),
-        comment: String(parsed.comment || ''),
-      };
-    } catch {
-      // Fallback: give partial credit with a generic comment
-      gradeResult = {
-        score: Math.round(points * 0.5),
-        comment: isZh
-          ? '已作答，请参考标准答案。'
-          : 'Answer received. Please refer to the standard answer.',
-      };
+    // Parse the LLM response as JSON. An unusable response is a grading failure,
+    // never a score (DG1-WP1 F01, FR-E8-02: no fabricated grade).
+    const gradeResult = parseGradeResponse(result.text, points);
+    if (!gradeResult) {
+      log.warn(
+        `Quiz grading returned an unusable result [question="${questionSnippet ?? 'unknown'}...", points=${points}]`,
+      );
+      return apiError('UPSTREAM_ERROR', 502, 'The grader returned an unusable result');
     }
 
     return apiSuccess({ ...gradeResult });

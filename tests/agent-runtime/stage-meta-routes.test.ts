@@ -87,6 +87,7 @@ describe('GET /api/stage-meta/[stageId]', () => {
       isPublic: false,
       publishedAt: null,
       generationComplete: false,
+      learnerDelivery: false,
       source: 'document',
     });
   });

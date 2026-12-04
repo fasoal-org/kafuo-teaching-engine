@@ -1,4 +1,5 @@
 import type { StatelessChatRequest } from '@/lib/types/chat';
+import { summarizeQuizResults } from '@/lib/quiz/grading';
 import { buildWhiteboardConflicts } from './whiteboard-conflicts';
 import { type CodeLine, createCodeRenderBudget, renderCodeLines } from './code-line-budget';
 
@@ -204,8 +205,10 @@ export function buildStateContext(storeState: StatelessChatRequest['storeState']
             if (r?.aiComment) entry.push(`     AI grader comment: ${r.aiComment}`);
             return entry.join('\n');
           });
-          const score = quizResults.results.reduce((acc, r) => acc + (r.earned ?? 0), 0);
-          const total = questions.reduce((acc, q) => acc + (q.points ?? 1), 0);
+          // The shared scoring rule (DG1-WP1 F09): `unavailable` leaves the total.
+          const scored = summarizeQuizResults(questions, quizResults.results);
+          const score = scored.earned;
+          const total = scored.possible;
           lines.push(
             `Quiz results — the student JUST submitted (${score}/${total} pts). Use these to address THIS student's specific mistakes; do not re-teach what they already got right. Walk through wrong answers, acknowledge correct ones briefly, and tie feedback back to the underlying concept.\n${lineEntries.join('\n')}`,
           );

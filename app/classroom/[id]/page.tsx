@@ -107,6 +107,7 @@ export default function ClassroomDetailPage() {
           if (result.outcome === 'found') {
             noteStageOwnership(classroomId, true, {
               isOwner: result.meta.isOwner,
+              learnerDelivery: result.meta.learnerDelivery,
             });
             useStageStore.getState().setViewerAccess({
               isOwner: result.meta.isOwner,

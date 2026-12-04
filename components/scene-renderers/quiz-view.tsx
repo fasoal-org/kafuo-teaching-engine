@@ -22,7 +22,17 @@ import { createLogger } from '@/lib/logger';
 const log = createLogger('QuizView');
 import type { QuizQuestion } from '@/lib/types/stage';
 import { SpeechButton } from '@/components/audio/speech-button';
-import { gradeChoiceQuestions, isShortAnswer, type QuestionResult } from '@/lib/quiz/grading';
+import {
+  gradeChoiceQuestions,
+  isLearnerDeliveredQuestion,
+  isShortAnswer,
+  learnerSafeResults,
+  summarizeQuizResults,
+  unavailableResult,
+  type QuestionResult,
+  type QuizScoreSummary,
+} from '@/lib/quiz/grading';
+import { isLearnerDeliveryStage } from '@/lib/classroom/stage-ownership-signal';
 import { renderQuizMathText } from '@/lib/quiz/math-text';
 import { writeDraftRecovery } from '@/lib/quiz/persistence';
 import {
@@ -90,13 +100,25 @@ export const QuizMathText = memo(function QuizMathText({
   );
 });
 
-/** Call /api/quiz-grade for a single short-answer question. */
-async function gradeShortAnswerQuestion(
+/**
+ * Whether this quiz runs under a learner grant: the server-derived stage-meta signal,
+ * or the learner-delivery question shape (a learner read always strips keys). Either
+ * suffices; both are server-derived.
+ */
+export function isLearnerQuiz(stageId: string, questions: QuizQuestion[]): boolean {
+  return isLearnerDeliveryStage(stageId) || questions.some(isLearnerDeliveredQuestion);
+}
+
+/** Call /api/quiz-grade for a single short-answer question. Exported for tests. */
+export async function gradeShortAnswerQuestion(
   q: QuizQuestion,
   userAnswer: string,
   language: string,
 ): Promise<QuestionResult> {
   const pts = q.points ?? 1;
+  // A learner delivery carries no rubric or key (DG1-WP1 Branch A): grading the
+  // text here would be an unanchored model guess, so it is not attempted.
+  if (isLearnerDeliveredQuestion(q)) return unavailableResult(q);
   try {
     const modelConfig = getCurrentModelConfig();
     const headers: Record<string, string> = {
@@ -120,28 +142,24 @@ async function gradeShortAnswerQuestion(
     });
 
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = (await res.json()) as { score: number; comment: string };
+    const data = (await res.json()) as { score?: unknown; comment?: unknown };
+    // A reply without a finite numeric score is a grading failure, never a score (F01).
+    if (typeof data.score !== 'number' || !Number.isFinite(data.score)) {
+      throw new Error('unusable grade');
+    }
     const earned = Math.max(0, Math.min(pts, data.score));
     return {
       questionId: q.id,
       correct: earned >= pts * 0.8,
       status: earned >= pts * 0.8 ? 'correct' : 'incorrect',
       earned,
-      aiComment: data.comment,
+      aiComment: typeof data.comment === 'string' ? data.comment : undefined,
     };
   } catch (err) {
     log.error('[quiz-view] AI grading failed for', q.id, err);
-    // Fallback: give half credit
-    return {
-      questionId: q.id,
-      correct: null,
-      status: 'incorrect',
-      earned: Math.round(pts * 0.5),
-      aiComment:
-        language === 'zh-CN'
-          ? '评分服务暂时不可用，已给予基础分。'
-          : 'Grading service unavailable. Base score given.',
-    };
+    // A failed grade is never scored (FR-E8-02: no fabricated grade). The
+    // question shows "grading unavailable" and leaves the scored total.
+    return unavailableResult(q);
   }
 }
 
@@ -587,6 +605,15 @@ function QuestionCard({
         )}
       </div>
 
+      {isReview && result.status === 'unanswered' && (
+        <p className="mb-3 text-xs text-gray-500 dark:text-gray-400">{t('quiz.notAnswered')}</p>
+      )}
+      {isReview && result.status === 'unavailable' && (
+        <p className="mb-3 text-xs text-amber-700 dark:text-amber-300">
+          {t('quiz.gradingUnavailable')}
+        </p>
+      )}
+
       {/* Body */}
       {children}
 
@@ -601,19 +628,14 @@ function QuestionCard({
   );
 }
 
-function ScoreBanner({
-  score,
-  total,
-  results,
-}: {
-  score: number;
-  total: number;
-  results: QuestionResult[];
-}) {
+function ScoreBanner({ summary }: { summary: QuizScoreSummary }) {
   const { t } = useI18n();
+  const score = summary.earned;
+  const total = summary.possible;
   const pct = total > 0 ? Math.round((score / total) * 100) : 0;
-  const correctCount = results.filter((r) => r.status === 'correct').length;
-  const incorrectCount = results.filter((r) => r.status === 'incorrect').length;
+  const correctCount = summary.correct;
+  // A blank answer is shown with the wrong ones in the banner count; the card says "not answered".
+  const incorrectCount = summary.incorrect + summary.unanswered;
 
   const color = pct >= 80 ? 'emerald' : pct >= 60 ? 'amber' : 'red';
   const colorMap = {
@@ -703,6 +725,9 @@ export function QuizView({ questions, sceneId, stageId }: QuizViewProps) {
   const [phase, setPhase] = useState<Phase>('not_started');
   const [answers, setAnswers] = useState<Record<string, string | string[]>>({});
   const [results, setResults] = useState<QuestionResult[]>([]);
+  // Latest questions for the hydration effect without re-running it on a new array.
+  const questionsRef = useRef(questions);
+  questionsRef.current = questions;
   const [runtimeGate, setRuntimeGate] = useState<QuizRuntimeGate>({ status: 'loading' });
   const [hydrationVersion, setHydrationVersion] = useState(0);
   const [retrying, setRetrying] = useState(false);
@@ -731,7 +756,13 @@ export function QuizView({ questions, sceneId, stageId }: QuizViewProps) {
         const next = quizViewStateFromAttempt(state);
         setPhase(next.phase);
         setAnswers(next.answers);
-        setResults(next.results);
+        // Under a learner grant a stored result is client-written and untrusted:
+        // never shown as a score (DG1-WP1 F08).
+        setResults(
+          isLearnerQuiz(stageId, questionsRef.current)
+            ? learnerSafeResults(questionsRef.current, next.results)
+            : next.results,
+        );
         setRuntimeGate({ status: 'ready', attemptId: nextAttemptId });
       })
       .catch((error) => {
@@ -801,13 +832,17 @@ export function QuizView({ questions, sceneId, stageId }: QuizViewProps) {
 
     (async () => {
       // 1. Grade choice questions locally (instant)
-      const choiceResults = gradeChoiceQuestions(questions, answers);
+      // Under a learner grant nothing is graded in the browser (DG1-WP1 F08).
+      const learner = isLearnerQuiz(stageId, questions);
+      const choiceResults = gradeChoiceQuestions(questions, answers, { learner });
 
       // 2. Grade short-answer questions via AI API (parallel)
       const shortAnswerQs = questions.filter(isShortAnswer);
       const aiResults = await Promise.all(
         shortAnswerQs.map((q) =>
-          gradeShortAnswerQuestion(q, (answers[q.id] as string) ?? '', locale),
+          learner
+            ? Promise.resolve(unavailableResult(q))
+            : gradeShortAnswerQuestion(q, (answers[q.id] as string) ?? '', locale),
         ),
       );
 
@@ -869,7 +904,12 @@ export function QuizView({ questions, sceneId, stageId }: QuizViewProps) {
     );
   }, [attemptId, retrying, runtimeWriter, sceneId, stageId, viewLifetime]);
 
-  const earnedScore = useMemo(() => results.reduce((sum, r) => sum + r.earned, 0), [results]);
+  // One scoring rule (shared with completion and tutor summaries): `unavailable`
+  // leaves the denominator, `unanswered` counts with 0.
+  const scoreSummary = useMemo(
+    () => summarizeQuizResults(questions, results),
+    [questions, results],
+  );
 
   const resultMap = useMemo(() => {
     const map: Record<string, QuestionResult> = {};
@@ -1066,7 +1106,13 @@ export function QuizView({ questions, sceneId, stageId }: QuizViewProps) {
 
             {/* Results */}
             <div className="flex-1 overflow-y-auto px-6 py-4 space-y-4">
-              <ScoreBanner score={earnedScore} total={totalPoints} results={results} />
+              {scoreSummary.possible > 0 ? (
+                <ScoreBanner summary={scoreSummary} />
+              ) : (
+                <p className="rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800 dark:border-amber-800 dark:bg-amber-900/30 dark:text-amber-200">
+                  {t('quiz.gradingUnavailable')}
+                </p>
+              )}
 
               {questions.map((q, i) => {
                 const r = resultMap[q.id];
