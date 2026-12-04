@@ -1,0 +1,223 @@
+/**
+ * Global Teaching Performance DG1-WP4 T2, the staging part (g5.v1–g5.v14): the Teaching
+ * Engine half of the version × subject compatibility matrix. Spec and evidence:
+ * workspace `docs/frds/kafuo-global-teaching-performance-dg1-wp4-evidence-2026-12-04.md`
+ * §4 (rows M1, M2, M5, M6, M8) and its "T2 (staging) built" section.
+ *
+ * One shared expectation table, `tests/fixtures/version-subject-matrix.v1.json`, is
+ * mirrored byte-identical in zakrly-backend; the backend half reads the same rows. When
+ * TE-J/BE-J land (DEC-11), the table gains g5.v15, the Math v5 override and the board
+ * versions, and the TE-J rows M6/M7 join this file.
+ */
+import { existsSync, readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { buildSceneFlowContext } from '@openmaic/generation';
+
+import * as bookCoverage from '@/lib/server/teaching-package/book-coverage';
+import {
+  isBookPartPlacementModel,
+  isGuideAnswerModel,
+  isLearnerFirstModel,
+  isLessonBudgetModel,
+  isOneSlideCheckLesson,
+  isTeacherParityModel,
+} from '@/lib/server/teaching-package/book-coverage';
+import { buildDeterministicKafuoRequirement } from '@/lib/server/teaching-package/kafuo-requirement';
+import {
+  SUBJECT_TEACHING_SKILLS,
+  subjectTeachingSkillFor,
+} from '@/lib/server/teaching-package/subject-teaching-skills';
+import { lessonBudgetLimits } from '@/lib/server/speech/narration-style-meter';
+import { requirementInput } from './kafuo-requirement-fixture';
+
+interface Matrix {
+  contract: string;
+  teachingModelKey: string;
+  versions: string[];
+  switches: Record<string, string[]>;
+  switchOwners: { teachingEngine: string[]; backend: string[] };
+  identityBumps: [string, string][];
+  subjects: string[];
+  subjectSkills: Record<string, { skillId: string; version: string } | null>;
+  skillVersionOverrides: Record<string, Record<string, { skillId: string; version: string }>>;
+  oneSlideCheckSubjects: string[];
+  lessonBudgetCaps: Record<string, { maxScenes: number; maxExplanationMinutes: number }>;
+}
+
+const REPO_ROOT = resolve(__dirname, '..', '..');
+const MATRIX_PATH = join(REPO_ROOT, 'tests', 'fixtures', 'version-subject-matrix.v1.json');
+const MATRIX = JSON.parse(readFileSync(MATRIX_PATH, 'utf8')) as Matrix;
+const SKILLS_FIXTURE = JSON.parse(
+  readFileSync(join(REPO_ROOT, 'tests', 'fixtures', 'subject-teaching-skills.v1.json'), 'utf8'),
+) as { skills: Record<string, { skillId: string; version: string }> };
+/** The backend mirror, when the sibling checkout is present (slot 1); absent in worktrees. */
+const BACKEND_MIRROR = join(
+  REPO_ROOT,
+  '..',
+  'zakrly-backend',
+  'tests',
+  'fixtures',
+  'version-subject-matrix.v1.json',
+);
+
+type Model = { key: string; version: string };
+const model = (version: string): Model => ({ key: MATRIX.teachingModelKey, version });
+
+/** The TE switch each `teachingEngine` row of the table is read through. */
+const TE_SWITCHES: Record<string, (m: Model) => boolean> = {
+  teacherParity: isTeacherParityModel,
+  learnerFirst: isLearnerFirstModel,
+  guideAnswer: isGuideAnswerModel,
+  bookPartPlacement: isBookPartPlacementModel,
+  lessonBudget: isLessonBudgetModel,
+};
+
+describe('DG1-WP4 T2 matrix (TE half, staging g5.v1–g5.v14)', () => {
+  it('reads the shared table it is pinned to', () => {
+    expect(MATRIX.contract).toBe('kafuo.version-subject-matrix.v1');
+    expect(new Set(MATRIX.versions).size).toBe(MATRIX.versions.length);
+    for (const name of [...MATRIX.switchOwners.teachingEngine, ...MATRIX.switchOwners.backend]) {
+      expect(MATRIX.switches[name], name).toBeDefined();
+      for (const version of MATRIX.switches[name]!) expect(MATRIX.versions).toContain(version);
+    }
+  });
+
+  it.skipIf(!existsSync(BACKEND_MIRROR))(
+    'M2: the table is byte-identical to the backend mirror',
+    () => {
+      expect(readFileSync(BACKEND_MIRROR)).toEqual(readFileSync(MATRIX_PATH));
+    },
+  );
+
+  describe('M5: every behaviour switch answers exactly the table, per version', () => {
+    for (const [name, isOn] of Object.entries(TE_SWITCHES)) {
+      it(name, () => {
+        expect(MATRIX.switchOwners.teachingEngine).toContain(name);
+        const on = new Set(MATRIX.switches[name]);
+        for (const version of MATRIX.versions) {
+          expect(isOn(model(version)), `${name} @ ${version}`).toBe(on.has(version));
+        }
+        // An unknown version, a version string under another key, and no model: never on.
+        expect(isOn(model('g5.v99'))).toBe(false);
+        expect(isOn({ key: 'other', version: MATRIX.switches[name]![0] ?? 'g5.v14' })).toBe(false);
+      });
+    }
+
+    it('every TE-owned switch of the table has a TE switch (board below)', () => {
+      expect(Object.keys(TE_SWITCHES).sort()).toEqual(
+        MATRIX.switchOwners.teachingEngine.filter((name) => name !== 'boardTeaching').sort(),
+      );
+    });
+  });
+
+  describe('M1 and the subject rows', () => {
+    it('the subject Skill per subject is the table, with no version override on staging', () => {
+      expect(MATRIX.skillVersionOverrides).toEqual({});
+      for (const subject of MATRIX.subjects) {
+        expect(subjectTeachingSkillFor(subject), subject).toEqual(MATRIX.subjectSkills[subject]);
+        expect(subjectTeachingSkillFor(` ${subject.toLowerCase()} `), subject).toEqual(
+          MATRIX.subjectSkills[subject],
+        );
+      }
+      expect(subjectTeachingSkillFor(null)).toBeNull();
+      expect(subjectTeachingSkillFor('')).toBeNull();
+    });
+
+    it('the table agrees with the code map and the subject-teaching-skills fixture', () => {
+      const routed = Object.fromEntries(
+        Object.entries(MATRIX.subjectSkills).filter(([, ref]) => ref !== null),
+      );
+      expect(routed).toEqual(SKILLS_FIXTURE.skills);
+      expect(routed).toEqual(
+        Object.fromEntries(
+          Object.entries(SUBJECT_TEACHING_SKILLS).map(([code, ref]) => [
+            code,
+            { skillId: ref.skillId, version: ref.version },
+          ]),
+        ),
+      );
+    });
+
+    it('one-slide checks: a lesson-budget version and a table subject only', () => {
+      const budget = new Set(MATRIX.switches.lessonBudget);
+      for (const version of MATRIX.versions) {
+        for (const subject of [...MATRIX.subjects, null]) {
+          const expected =
+            budget.has(version) &&
+            subject !== null &&
+            MATRIX.oneSlideCheckSubjects.includes(subject);
+          expect(isOneSlideCheckLesson(model(version), subject), `${version} ${subject}`).toBe(
+            expected,
+          );
+        }
+      }
+    });
+
+    it('the lesson budget caps per subject are the table (MATH 30/30, others 20/20)', () => {
+      for (const subject of [...MATRIX.subjects, null]) {
+        const caps =
+          (subject !== null ? MATRIX.lessonBudgetCaps[subject] : undefined) ??
+          MATRIX.lessonBudgetCaps.default;
+        expect(lessonBudgetLimits(subject), String(subject)).toEqual(caps);
+      }
+    });
+  });
+
+  describe('M6 (staging): the lecture board', () => {
+    it('no version is a board version on staging, and the board switch is absent', () => {
+      // Tripwire for the DEC-11 landing: TE-J adds `isBoardTeachingModel` and the table's
+      // `boardTeaching` becomes {g5.v14, g5.v15}; update both together and add the TE-J
+      // rows M6/M7 (evidence §4) here.
+      expect(MATRIX.switches.boardTeaching).toEqual([]);
+      expect('isBoardTeachingModel' in bookCoverage).toBe(
+        MATRIX.switches.boardTeaching!.length > 0,
+      );
+    });
+  });
+
+  describe('M8: an identity bump changes only the identity label of a prompt', () => {
+    const lines = (text: string) => text.split('\n');
+
+    for (const [before, after] of MATRIX.identityBumps) {
+      it(`planner requirement ${before} → ${after}: the flow header line only`, () => {
+        const a = buildDeterministicKafuoRequirement(requirementInput(before));
+        const b = buildDeterministicKafuoRequirement(requirementInput(after));
+        const header = (version: string) =>
+          `## TEACHING MODEL FLOW (authoritative; model ${MATRIX.teachingModelKey} @ ${version})`;
+        expect(lines(a)).toContain(header(before));
+        expect(lines(b)).toContain(header(after));
+        expect(b).toBe(a.split(header(before)).join(header(after)));
+      });
+
+      it(`per-scene Flow block ${before} → ${after}: the identity line only`, () => {
+        const context = (version: string) => ({
+          teachingModelKey: MATRIX.teachingModelKey,
+          teachingModelVersion: version,
+          stageKey: 'outcome_visual_explanations',
+          flowIndex: 1,
+          instructions: 'For Learning Objective 244: teach the content units in book order.',
+        });
+        for (const role of [undefined, 'explanation', 'worked_example', 'practice'] as const) {
+          const a = buildSceneFlowContext(context(before), role ? { role } : undefined);
+          const b = buildSceneFlowContext(context(after), role ? { role } : undefined);
+          expect(a.hasFlowContext).toBe(true);
+          const label = (version: string) =>
+            `Teaching Model: ${MATRIX.teachingModelKey}@${version}`;
+          expect(lines(a.flowContextText)).toContain(label(before));
+          expect(b.flowContextText).toBe(a.flowContextText.split(label(before)).join(label(after)));
+        }
+      });
+    }
+
+    it('g5.v14 planner requirement is the C5.8 g5.v13 golden with only its label changed', () => {
+      const golden = readFileSync(
+        join(__dirname, 'goldens', 'kafuo-requirement-v13-c58.txt'),
+        'utf8',
+      );
+      expect(buildDeterministicKafuoRequirement(requirementInput('g5.v14'))).toBe(
+        golden.split('model g5 @ g5.v13)').join('model g5 @ g5.v14)'),
+      );
+    });
+  });
+});

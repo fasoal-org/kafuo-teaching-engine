@@ -1,0 +1,68 @@
+{
+  "contract": "kafuo.version-subject-matrix.v1",
+  "description": "Global Teaching Performance DG1-WP4 T2 (staging part): which Teaching Model version gets which behaviour, and which subject gets which Skill, cap and board. Mirrored byte-identical in zakrly-backend tests/fixtures/version-subject-matrix.v1.json. Staging truth: g5.v1-g5.v14; g5.v15 and the lecture board are added when TE-J/BE-J land (DEC-11).",
+  "teachingModelKey": "g5",
+  "versions": [
+    "g5.v1",
+    "g5.v2",
+    "g5.v3",
+    "g5.v4",
+    "g5.v5",
+    "g5.v6",
+    "g5.v7",
+    "g5.v8",
+    "g5.v9",
+    "g5.v10",
+    "g5.v11",
+    "g5.v12",
+    "g5.v13",
+    "g5.v14"
+  ],
+  "switches": {
+    "bookStructured": ["g5.v7", "g5.v8", "g5.v9", "g5.v10", "g5.v11", "g5.v12", "g5.v13", "g5.v14"],
+    "teacherParity": ["g5.v8", "g5.v9", "g5.v10", "g5.v11", "g5.v12", "g5.v13", "g5.v14"],
+    "subjectSkill": ["g5.v9", "g5.v10", "g5.v11", "g5.v12", "g5.v13", "g5.v14"],
+    "openingBoxesExcluded": ["g5.v9", "g5.v10", "g5.v11", "g5.v12", "g5.v13", "g5.v14"],
+    "learnerFirst": ["g5.v10", "g5.v11", "g5.v12", "g5.v13", "g5.v14"],
+    "guideAnswer": ["g5.v11", "g5.v12", "g5.v13", "g5.v14"],
+    "bookPartPlacement": ["g5.v12", "g5.v13", "g5.v14"],
+    "lessonBudget": ["g5.v13", "g5.v14"],
+    "boardTeaching": []
+  },
+  "switchOwners": {
+    "teachingEngine": [
+      "teacherParity",
+      "learnerFirst",
+      "guideAnswer",
+      "bookPartPlacement",
+      "lessonBudget",
+      "boardTeaching"
+    ],
+    "backend": [
+      "bookStructured",
+      "teacherParity",
+      "subjectSkill",
+      "openingBoxesExcluded",
+      "learnerFirst",
+      "guideAnswer",
+      "bookPartPlacement"
+    ]
+  },
+  "identityBumps": [["g5.v13", "g5.v14"]],
+  "subjects": ["MATH", "PHYSICS", "CHEMISTRY", "BIOLOGY", "ARABIC", "SOCIAL_STUDIES", "ENGLISH"],
+  "subjectSkills": {
+    "MATH": { "skillId": "mathematics-academic-teaching", "version": "v4" },
+    "PHYSICS": { "skillId": "physics-conceptual-teaching", "version": "v4" },
+    "CHEMISTRY": { "skillId": "chemistry-scientific-teaching", "version": "v5" },
+    "BIOLOGY": { "skillId": "biology-structured-teaching", "version": "v1" },
+    "ARABIC": { "skillId": "arabic-language-teaching", "version": "v1" },
+    "SOCIAL_STUDIES": null,
+    "ENGLISH": null
+  },
+  "skillVersionOverrides": {},
+  "oneSlideCheckSubjects": ["MATH"],
+  "lessonBudgetCaps": {
+    "MATH": { "maxScenes": 30, "maxExplanationMinutes": 30 },
+    "default": { "maxScenes": 20, "maxExplanationMinutes": 20 }
+  }
+}
