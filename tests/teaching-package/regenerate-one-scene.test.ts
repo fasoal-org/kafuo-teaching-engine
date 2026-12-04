@@ -178,6 +178,7 @@ async function run(
     sacredExerciseUnitIds?: string[];
     others?: AppScene[];
     checkQuizReferences?: CheckQuizReference[];
+    oneSlideCheckUnitIds?: string[];
   } = {},
 ) {
   const pre = options.pre ?? preImage();
@@ -189,6 +190,7 @@ async function run(
     outlineSnapshot: options.outline ?? snapshot(),
     instruction: INSTRUCTION,
     ...(options.checkQuizReferences ? { checkQuizReferences: options.checkQuizReferences } : {}),
+    ...(options.oneSlideCheckUnitIds ? { oneSlideCheckUnitIds: options.oneSlideCheckUnitIds } : {}),
     ...(options.teachingModel ? { teachingModel: options.teachingModel } : {}),
     ...(options.sacredExerciseUnitIds
       ? { sacredExerciseUnitIds: options.sacredExerciseUnitIds }
@@ -1737,6 +1739,61 @@ describe('regenerateOneScene — g5.v11 exercise solution slide', () => {
     );
     expect(result.ok).toBe(true);
     expect((result as { scene: AppScene }).scene.title).toBe('حل التمارين ٤–٦');
+  });
+});
+
+// GTP DG1-WP3 T4 (D-08 tested with the D-09 fix): a g5.v13 MATH one-slide check («تحقق من
+// فهمك» taught on ONE worked_example slide) states its items, asks for a try, then solves.
+// Its try line is the design, so a regenerated check is never refused for it; an exercise
+// solution slide still is (lesson 2-5), now also for the canonical cue's wording.
+describe('regenerateOneScene — g5.v13 MATH one-slide check (D-08 / D-09)', () => {
+  const V13 = { key: 'g5', version: 'g5.v13' };
+  const CANONICAL_CUE = 'وقف الفيديو الحين وجرّب تحل بنفسك قبل ما نشوف الحل.';
+  const workedPre = (title: string, unitId: string): AppScene => {
+    const pre = preImage();
+    return {
+      ...pre,
+      title,
+      sourceContentUnitIds: [unitId],
+      content: { ...pre.content, contentRole: 'worked_example' },
+    } as unknown as AppScene;
+  };
+  const workedOutline = (title: string, unitId: string) =>
+    snapshot({ title, contentRole: 'worked_example', sourceContentUnitIds: [unitId] });
+  const solved = content([
+    image(SRC_3),
+    {
+      type: 'text',
+      content: '<p>اكتب معادلة المستقيم الذي ميله ٢ ومقطعه ٣.</p>',
+      left: 60,
+      top: 140,
+      width: 400,
+      height: 40,
+    },
+    { type: 'text', content: '<p>y = 2x + 3</p>', left: 60, top: 200, width: 400, height: 40 },
+  ]);
+
+  it('keeps a regenerated one-slide check whose narration asks for the try (canonical cue)', async () => {
+    const { result } = await run(solved, {
+      pre: workedPre('تحقق: الميل والمقطع', 'cu-check'),
+      outline: workedOutline('تحقق: الميل والمقطع', 'cu-check'),
+      teachingModel: V13,
+      speech: `${SAUDI} ${CANONICAL_CUE}`,
+      oneSlideCheckUnitIds: ['cu-check'],
+    });
+    expect(result.ok).toBe(true);
+  });
+
+  it('still refuses an exercise solution slide that asks for a try with the cue wording', async () => {
+    const { result } = await run(solved, {
+      pre: workedPre('حل التمرين ٤', 'cu-exercise'),
+      outline: workedOutline('حل التمرين ٤', 'cu-exercise'),
+      teachingModel: V13,
+      speech: `${SAUDI} ${CANONICAL_CUE}`,
+      oneSlideCheckUnitIds: ['cu-check'],
+    });
+    expect(result.ok).toBe(false);
+    expect(result).toMatchObject({ details: { failure: 'TRY_ON_SOLUTION_SLIDE' } });
   });
 });
 

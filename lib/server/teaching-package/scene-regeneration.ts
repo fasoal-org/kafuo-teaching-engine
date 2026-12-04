@@ -37,6 +37,7 @@ import {
   isGuideAnswerModel,
   isLearnerFirstModel,
   isLessonBudgetModel,
+  isOneSlideCheckLesson,
   isTeacherParityModel,
   resolveSacredExerciseUnitIds,
 } from '@/lib/server/teaching-package/book-coverage';
@@ -855,6 +856,14 @@ export async function regenerateSlideScene(
               .map((unit) => [String(unit.unitId), unit.normalizedText] as const),
           )
         : null;
+    // GTP DG1-WP3 T4 (D-08), g5.v13/g5.v14 MATH only: the run's `try_it` units, so a
+    // regenerated one-slide check is never refused for the try line its design asks for.
+    const oneSlideCheckUnitIds =
+      retained && isOneSlideCheckLesson(version.teachingModel, subjectCode)
+        ? (retained.inputSnapshot.bookStructure?.units ?? [])
+            .filter((unit) => unit.element === 'try_it')
+            .map((unit) => String(unit.contentUnitId))
+        : null;
     const guideAnswers =
       retained && retainedUnits && isGuideAnswerModel(version.teachingModel)
         ? guideAnswerContextOf({
@@ -920,6 +929,7 @@ export async function regenerateSlideScene(
       ...(guideAnswers ? { guideAnswers } : {}),
       ...(checkQuizKeyReferences ? { checkQuizReferences: checkQuizKeyReferences } : {}),
       ...(definitionKeyConcepts && definitionKeyConcepts.size > 0 ? { definitionKeyConcepts } : {}),
+      ...(oneSlideCheckUnitIds && oneSlideCheckUnitIds.length > 0 ? { oneSlideCheckUnitIds } : {}),
       scenes,
       stage,
       ...(stageDocument.outline

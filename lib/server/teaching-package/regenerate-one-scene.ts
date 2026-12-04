@@ -228,6 +228,12 @@ export interface RegenerateOneSceneInput {
    * the code cannot write marks the slide `DEFINITION_NOT_VERBATIM`. Absent → unchanged.
    */
   definitionKeyConcepts?: ReadonlyMap<string, string>;
+  /**
+   * GTP DG1-WP3 T4 (D-08), g5.v13/g5.v14 MATH only: the book's `try_it` unit ids. A
+   * `worked_example` slide citing one is a one-slide check, whose try line is its design,
+   * so it is never refused as a try beside an answer. Absent → read from `guideAnswers`.
+   */
+  oneSlideCheckUnitIds?: readonly string[];
   aiCallFor: (stage: string) => AICallFn;
   /** Re-raise a route failure the generators swallowed (routed runs). */
   assertRouteAvailable?: () => void;
@@ -493,6 +499,26 @@ const GUIDE_LEAK_KEPT_AS_IT_WAS =
 const TRY_ON_SOLUTION_KEPT_AS_IT_WAS =
   'the regenerated solution slide asks the learner to try on the screen that shows the answer; the slide was kept as it was';
 
+/**
+ * GTP DG1-WP3 T4 (D-08): a g5.v13/g5.v14 MATH one-slide check is ONE `worked_example` slide
+ * that states its «تحقق من فهمك» items, asks for a try, then solves (C1/C2), so its try line
+ * is the design, not a try beside an answer. Such a slide cites a `try_it` unit of a
+ * one-slide-check lesson: from `oneSlideCheckUnitIds` (the run's book map) or, without it,
+ * from the pinned guide context's book map when that context marks one-slide checks.
+ */
+function isOneSlideCheckSlide(input: RegenerateOneSceneInput): boolean {
+  const checkUnitIds =
+    input.oneSlideCheckUnitIds ??
+    (input.guideAnswers?.oneSlideChecks === true
+      ? input.guideAnswers.book.units
+          .filter((unit) => unit.element === 'try_it')
+          .map((unit) => String(unit.contentUnitId))
+      : []);
+  if (checkUnitIds.length === 0) return false;
+  const checks = new Set(checkUnitIds);
+  return (input.scene.sourceContentUnitIds ?? []).some((id) => checks.has(String(id)));
+}
+
 /** g5.v11: whether a regenerated solution slide poses a try (see the note above). */
 function posesTryOnSolution(
   input: RegenerateOneSceneInput,
@@ -502,6 +528,7 @@ function posesTryOnSolution(
   const pre = input.scene;
   if (!isGuideAnswerModel(input.teachingModel)) return false;
   if (pre.content.type !== 'slide' || pre.content.contentRole !== 'worked_example') return false;
+  if (isOneSlideCheckSlide(input)) return false;
   if (elements.some((element) => asksForTry(element.content))) return true;
   return (actions ?? []).some((action) => action.type === 'speech' && asksForTry(action.text));
 }
