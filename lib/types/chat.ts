@@ -337,6 +337,13 @@ export interface StatelessChatRequest {
     outlines?: SceneOutline[];
     currentSceneId: string | null;
     mode: StageMode;
+    /**
+     * GTP DG2-WP2 T4 (additive, optional): the Teaching Model version of the loaded
+     * package (`TeachingModelLineage.version`). It only selects the teacher's persona text
+     * (`teacherIdentityFor`) and grants nothing. Absent, or any pinned version: the
+     * teacher speaks with the agent's own persona, exactly as before.
+     */
+    teachingModelVersion?: string;
     whiteboardOpen: boolean;
     /** Browser-owned manual visibility revision captured for this request. */
     whiteboardManualVisibilityRevision?: number;

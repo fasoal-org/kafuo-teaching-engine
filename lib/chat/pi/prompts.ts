@@ -4,6 +4,7 @@ import { resolveSceneOutline } from '@/lib/agent/client/resolve-scene-outline';
 import { buildPeerContextSection } from '@/lib/orchestration/summarizers/peer-context';
 import { buildStateContext } from '@/lib/orchestration/summarizers/state-context';
 import { buildVirtualWhiteboardContext } from '@/lib/orchestration/summarizers/whiteboard-ledger';
+import { liveAgentIdentity } from '@/lib/orchestration/teacher-identity';
 import { getActionDescriptions } from '@/lib/orchestration/tool-schemas';
 import type { AgentTurnSummary, WhiteboardActionRecord } from '@/lib/orchestration/types';
 import type { StatelessChatRequest } from '@/lib/types/chat';
@@ -164,11 +165,14 @@ export function buildChildPrompt(
   const currentScene = body.storeState.currentSceneId
     ? body.storeState.scenes.find((scene) => scene.id === body.storeState.currentSceneId)
     : null;
+  // GTP DG2-WP2 T4: the package's Teaching Model version selects the teacher's identity;
+  // every pinned version (and no version) keeps the agent's own name and persona.
+  const identity = liveAgentIdentity(agent, body.storeState.teachingModelVersion);
 
   return [
-    `You are ${agent.name}.`,
+    `You are ${identity.name}.`,
     '',
-    agent.persona,
+    identity.persona,
     '',
     '# Classroom Role',
     buildRoleGuideline(agent.role),
@@ -234,10 +238,12 @@ export function buildNativeChildPrompt(
         '- Do not say the whiteboard is unavailable when the required tools appear in the inventory, and do not claim the requested drawing is complete until the required mutation tool results succeed.',
       ]
     : [];
+  // GTP DG2-WP2 T4: as `buildChildPrompt`.
+  const identity = liveAgentIdentity(agent, body.storeState.teachingModelVersion);
   return [
-    `You are ${agent.name}.`,
+    `You are ${identity.name}.`,
     '',
-    agent.persona,
+    identity.persona,
     '',
     '# Classroom Role',
     buildRoleGuideline(agent.role),
