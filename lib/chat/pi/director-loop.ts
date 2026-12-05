@@ -21,6 +21,7 @@ import {
 import type { NativeWebSearchConfig } from './tools/web-search';
 import type { WhiteboardRuntimeService } from '@/lib/whiteboard/runtime/store';
 import type { ResolvedElementReference } from './element-reference';
+import type { HeldOutputGate } from './held-output-gate';
 
 function formatSceneEvidenceForDelegation(evidence: DirectorSceneEvidencePacket[]): string {
   return evidence.map((packet) => packet.content).join('\n\n');
@@ -47,6 +48,8 @@ export async function runPiDirectorLoop(opts: {
   nativeWhiteboardStageId?: string;
   nativeWhiteboardLearnerKey?: string;
   requestStartManualVisibilityRevision?: number;
+  /** GTP remediation GT-01: present only on a guarded (held-scene) request. */
+  heldOutputGate?: HeldOutputGate;
 }): Promise<void> {
   let totalAgents = 0;
   let totalActions = 0;
@@ -192,6 +195,7 @@ export async function runPiDirectorLoop(opts: {
         };
       },
       elementReferenceEvidence,
+      ...(opts.heldOutputGate ? { heldOutputGate: opts.heldOutputGate } : {}),
     }),
     buildCloseSessionTool({
       closeSession,

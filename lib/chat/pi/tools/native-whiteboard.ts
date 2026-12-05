@@ -34,6 +34,7 @@ import {
   type WhiteboardRuntimeOperationV1,
   type WhiteboardRuntimePayloadV1,
 } from '@/lib/whiteboard/runtime/types';
+import type { HeldOutputGate } from '../held-output-gate';
 import { queryWhiteboardVisibility } from '../whiteboard-visibility';
 import type { SendEvent } from '../types';
 
@@ -443,7 +444,25 @@ type NativeWhiteboardToolOptions = {
   stageId: string;
   learnerKey: string;
   requestStartManualVisibilityRevision: number;
+  /** GTP remediation GT-01: present only on a guarded (held-scene) request. */
+  heldOutputGate?: HeldOutputGate;
 };
+
+/**
+ * GT-01: a mutation whose written content states a held answer is refused BEFORE it is
+ * appended (nothing persisted, nothing projected); `null` when it may proceed.
+ */
+function withheldMutation(
+  opts: NativeWhiteboardToolOptions,
+  name: string,
+  params: unknown,
+): AgentToolResult<unknown> | null {
+  if (!opts.heldOutputGate || opts.heldOutputGate.admits(opts.messageId, name, params)) return null;
+  return failedResult(
+    'HELD_ANSWER_WITHHELD',
+    'The learner has not tried this question yet, so this whiteboard content was withheld; no mutation was accepted.',
+  );
+}
 
 type ElementMutationParams = { expectedLastSeq: number | null };
 type MutationAffected = Record<string, unknown>;
@@ -626,6 +645,8 @@ function elementMutationTool<TParams extends ElementMutationParams>(
     execute: async (toolCallId, rawParams, signal) => {
       if (signal?.aborted) throw abortReason(signal);
       const params = rawParams as TParams;
+      const withheld = withheldMutation(opts, config.name, params);
+      if (withheld) return withheld;
       const invocationDigest = logicalInvocationDigest(opts.messageId, toolCallId);
       let element: PPTElement;
       try {
@@ -1076,6 +1097,8 @@ export function buildNativeWhiteboardTools(opts: NativeWhiteboardToolOptions): A
       execute: async (toolCallId, rawParams, signal) => {
         if (signal?.aborted) throw abortReason(signal);
         const params = rawParams as NativeWhiteboardEditCodeParams;
+        const withheld = withheldMutation(opts, 'wb_edit_code', params);
+        if (withheld) return withheld;
         const invocationDigest = logicalInvocationDigest(opts.messageId, toolCallId);
         let edit: WhiteboardCodeLinesEdit;
         if (params.operation === 'insert_after' || params.operation === 'insert_before') {

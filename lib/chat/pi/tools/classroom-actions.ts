@@ -5,6 +5,7 @@ import type { AgentConfig } from '@/lib/orchestration/registry/types';
 import { getEffectiveActions } from '@/lib/orchestration/tool-schemas';
 import type { WhiteboardActionRecord } from '@/lib/orchestration/types';
 import type { StatelessChatRequest } from '@/lib/types/chat';
+import type { HeldOutputGate } from '../held-output-gate';
 import type { SendEvent } from '../types';
 
 const SpotlightParams = Type.Object({
@@ -278,6 +279,8 @@ export function buildChildActionTools(opts: {
   whiteboardState?: PiWhiteboardRuntimeState;
   /** Present only for a selected-element-grounded turn. */
   authorizedSpotlightElementIds?: ReadonlySet<string>;
+  /** GTP remediation GT-01: present only on a guarded (held-scene) request. */
+  heldOutputGate?: HeldOutputGate;
 }): AgentTool[] {
   const currentScene = opts.body.storeState.currentSceneId
     ? opts.body.storeState.scenes.find((scene) => scene.id === opts.body.storeState.currentSceneId)
@@ -570,6 +573,20 @@ export function buildChildActionTools(opts: {
             (_unused, index) => replacedLineIds[index] ?? nanoid(),
           );
         }
+      }
+
+      // GTP remediation GT-01: on a guarded request, a content-bearing action stating a held
+      // answer is dropped whole before it is sent, counted or ledgered.
+      if (opts.heldOutputGate && !opts.heldOutputGate.admits(opts.messageId, name, actionParams)) {
+        return {
+          content: [
+            {
+              type: 'text',
+              text: `Action ${name} skipped: the learner has not tried this question yet, so its board content was withheld.`,
+            },
+          ],
+          details: { skipped: true, reason: 'held_answer_withheld', actionName: name },
+        };
       }
 
       const actionId = nanoid();

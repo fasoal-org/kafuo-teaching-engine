@@ -39,6 +39,7 @@ import { buildNativeSpotlightTool } from './native-spotlight';
 import { buildNativeWhiteboardTools } from './native-whiteboard';
 import type { WhiteboardRuntimeService } from '@/lib/whiteboard/runtime/store';
 import type { ElementReferenceEvidence } from '../element-reference';
+import type { HeldOutputGate } from '../held-output-gate';
 
 const CallAgentParams = Type.Object({
   agentId: Type.String({
@@ -556,6 +557,8 @@ export function buildCallAgentTool(opts: {
   isSessionClosed?: () => boolean;
   takeSceneEvidence?: () => RuntimeEvidenceAttachment<DirectorSceneEvidenceMetadata[]> | undefined;
   elementReferenceEvidence?: RuntimeEvidenceAttachment<ElementReferenceEvidence>;
+  /** GTP remediation GT-01: present only on a guarded (held-scene) request. */
+  heldOutputGate?: HeldOutputGate;
 }): AgentTool<typeof CallAgentParams> {
   // Loop-guard (model-agnostic): an empty/errored child turn used to bypass onAgentDone,
   // so the completed-turn count never advanced and the maxAgentTurns guard was defeated — a model
@@ -762,6 +765,7 @@ export function buildCallAgentTool(opts: {
                 learnerKey: opts.nativeWhiteboardLearnerKey,
                 requestStartManualVisibilityRevision:
                   opts.requestStartManualVisibilityRevision ?? 0,
+                ...(opts.heldOutputGate ? { heldOutputGate: opts.heldOutputGate } : {}),
               })
             : []),
           buildNativeWebSearchTool({ config: opts.nativeWebSearchConfig }),
@@ -869,6 +873,7 @@ export function buildCallAgentTool(opts: {
         ...(elementReferenceEvidence?.metadata.kind === 'slide_element'
           ? { authorizedSpotlightElementIds: new Set(spotlightElementIds) }
           : {}),
+        ...(opts.heldOutputGate ? { heldOutputGate: opts.heldOutputGate } : {}),
       });
       const childToolsByName = new Map(childTools.map((tool) => [tool.name, tool]));
 

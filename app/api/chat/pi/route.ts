@@ -21,6 +21,7 @@ import {
 } from '@/lib/chat/pi/config';
 import { runPiDirectorLoop } from '@/lib/chat/pi/director-loop';
 import { bufferHeldAnswerReplies } from '@/lib/chat/pi/held-answer-buffer';
+import { createHeldOutputGate } from '@/lib/chat/pi/held-output-gate';
 import { heldAnswerReply } from '@/lib/server/tutor/held-answer-guard';
 import { resolvePiReplyGuard } from '@/lib/server/tutor/pi-held-answer';
 import { resolveTutorRuntimeDeps } from '@/lib/server/tutor/runtime-deps';
@@ -154,8 +155,16 @@ export async function POST(req: NextRequest) {
       body.storeState,
       resolveTutorRuntimeDeps,
     );
+    // GTP remediation GT-01: the same guard checks every content-bearing action before it is
+    // sent or persisted (`held-output-gate.ts`); the buffer replaces a withheld turn's reply.
+    const heldOutputGate = replyGuard ? createHeldOutputGate(replyGuard.check) : undefined;
     const heldBuffer = replyGuard
-      ? bufferHeldAnswerReplies(writeEvent, replyGuard.check, heldAnswerReply(replyGuard.language))
+      ? bufferHeldAnswerReplies(
+          writeEvent,
+          replyGuard.check,
+          heldAnswerReply(replyGuard.language),
+          heldOutputGate,
+        )
       : null;
     const send: SendEvent = heldBuffer ? heldBuffer.send : writeEvent;
 
@@ -268,6 +277,7 @@ export async function POST(req: NextRequest) {
             (body.storeState.whiteboardManualVisibilityRevision ?? -1) >= 0
               ? body.storeState.whiteboardManualVisibilityRevision
               : 0,
+          ...(heldOutputGate ? { heldOutputGate } : {}),
         });
 
         if (signal.aborted) {
