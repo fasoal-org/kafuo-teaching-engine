@@ -252,6 +252,9 @@ const AMBIGUOUS: readonly RegExp[] = [
   /[÷/][^+\-−×*÷/]*?(?:[\p{Nd}.)]\s*[(\p{L}√]|\)\s*[\p{Nd}.])/u,
   /[%٪]/u,
   /(?:^|[(+\-−×*÷/^])\s*[-−]\s*(?:[\p{Nd}.]+|\([^()]*\))\s*\^/u,
+  // Round-3 fix 3: two numbers separated only by whitespace (a mixed number «2 1/2», a
+  // stray space «12 3»; any digits, Arabic-Indic included) are never a multiplication.
+  /[\p{Nd}.٫]\s+[\p{Nd}.٫]/u,
 ];
 
 /** The value of the ONE closed calculation the prompt asks for, or null (unsupported). */

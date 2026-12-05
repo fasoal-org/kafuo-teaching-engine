@@ -449,6 +449,40 @@ describe('GT-05 challenge 2: the key is the approved answer, never close to it',
     expect(promptCalculationValue('احسب 2(1 + 2) ÷ 6')).toBe(1);
   });
 
+  // GTP remediation round-3 fix 3: two numbers separated only by whitespace (a mixed number,
+  // a stray space) are not a closed calculation: never read as a multiplication.
+  it('round-3 fix 3: numbers separated only by whitespace are ambiguous (mixed numbers, Arabic-Indic digits)', () => {
+    for (const prompt of [
+      'احسب 2 1/2 + 1',
+      'احسب 12 3 + 1',
+      'احسب 3 1/4 × 4',
+      'احسب ٢ ١/٢ + ١',
+      'احسب ١٢ ٣ + ١',
+      'احسب 2.5 1',
+    ]) {
+      expect(promptCalculationValue(prompt), prompt).toBeNull();
+    }
+    // A mixed-number prompt authorizes no key by calculation (key 2 was authorized).
+    const mixed = (value: string) =>
+      ({
+        id: 'a1',
+        type: 'activity',
+        pattern: 'reasoning_challenge',
+        prompt: 'احسب 2 1/2 + 1',
+        inputType: 'numeric',
+        evaluation: 'deterministic',
+        key: { kind: 'numeric', value },
+      }) as unknown as ActivityAction;
+    expect(activityKeyAuthority(mixed('2'))).toBeNull();
+    expect(activityKeyAuthority(mixed('3.5'))).toBeNull();
+    // Unambiguous neighbours are still computed.
+    expect(promptCalculationValue('احسب 3 × 4')).toBe(12);
+    expect(promptCalculationValue('احسب ٣٫٥ + ١')).toBe(4.5);
+    expect(promptCalculationValue('احسب 1٬000 + 5')).toBe(1005);
+    expect(promptCalculationValue('كم ناتج ١٥ ÷ ٣؟')).toBe(5);
+    expect(promptCalculationValue('احسب 2 + 1/2')).toBe(2.5);
+  });
+
   it('P13: a text key on a number item states the approved number exactly', () => {
     const typed = (accepted: string[]) =>
       ({
