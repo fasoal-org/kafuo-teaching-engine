@@ -65,5 +65,22 @@ export function sanitizeLearnerDelivery(payload: unknown): unknown {
   }
   const copy: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(payload)) copy[key] = sanitizeLearnerDelivery(value);
-  return copy;
+  return withoutActivityFallbackExplanation(copy);
+}
+
+/**
+ * GTP review m7: an activity without its own `help` falls back to the slide's
+ * `content.assistance` as its rungs (`activity-panel.tsx`), whose `explanation` is the full
+ * worked answer. On a scene that carries an activity, that explanation never reaches a
+ * learner; the hint and help rungs stay (they are not the solution).
+ */
+function withoutActivityFallbackExplanation(
+  scene: Record<string, unknown>,
+): Record<string, unknown> {
+  if (!Array.isArray(scene.actions) || !scene.actions.some(isActivityAction)) return scene;
+  const content = scene.content;
+  if (!isRecord(content) || !isRecord(content.assistance)) return scene;
+  if (!('explanation' in content.assistance)) return scene;
+  const { explanation: _withheld, ...assistance } = content.assistance;
+  return { ...scene, content: { ...content, assistance } };
 }

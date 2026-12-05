@@ -16,10 +16,19 @@ import {
   withholdScene,
   withholdStageScenes,
 } from '@/lib/server/teaching-package/attempt-release';
-import { applyLearnerAttemptHold } from '@/lib/server/teaching-package/learner-attempt-hold';
+import {
+  applyLearnerAttemptHold,
+  AttemptHoldUnavailable,
+  clearStageReleaseContextCache,
+  helpSceneHold,
+  isNewContentStage,
+  stageHeldSet,
+} from '@/lib/server/teaching-package/learner-attempt-hold';
+import { sanitizeLearnerDelivery } from '@/lib/server/teaching-package/learner-quiz-delivery';
 import {
   clearProtectedMediaCache,
   isProtectedMediaPath,
+  ProtectedMediaUnknown,
   protectedMediaOfStage,
 } from '@/lib/server/teaching-package/protected-media';
 import { renderSceneText } from '@/lib/server/teaching-package/question-generation';
@@ -169,6 +178,7 @@ beforeEach(() => {
   logs.info.mockClear();
   logs.warn.mockClear();
   clearProtectedMediaCache();
+  clearStageReleaseContextCache();
 });
 
 describe('held activities and release events (DEC-04 a)', () => {
@@ -179,9 +189,11 @@ describe('held activities and release events (DEC-04 a)', () => {
     ]);
   });
 
-  it('show_solution opens only MATH checks / pause-and-try; verified_attempt only exercises', () => {
+  it('show_solution opens only MATH one-slide checks (DEC-04 a exactly); verified_attempt only exercises', () => {
     expect(releaseEventsFor('one_slide_check', 'MATH')).toEqual(['show_solution']);
-    expect(releaseEventsFor('slide_try', 'math')).toEqual(['show_solution']);
+    // Review M3 (changed expectation): MATH slide_try is an owner decision, no event yet.
+    expect(releaseEventsFor('slide_try', 'math')).toEqual([]);
+    expect(releaseEventsFor('independent_attempt', 'MATH')).toEqual([]);
     expect(releaseEventsFor('one_slide_check', 'CHEMISTRY')).toEqual([]);
     expect(releaseEventsFor('exercise_solution', 'CHEMISTRY')).toEqual(['verified_attempt']);
   });
@@ -432,14 +444,239 @@ describe('capability and media set', () => {
     expect(declaresAttemptRelease(new Headers())).toBe(false);
   });
 
-  it('D6 (c): the media route protects every file a held scene references, cached per Stage', async () => {
-    const load = vi.fn(async () => SCENES as unknown[]);
-    const paths = await protectedMediaOfStage(STAGE, { load, now: () => 1 });
+  it('D6 (c): the media route protects every file a held scene references, cached per Stage revision', async () => {
+    const source = {
+      scenes: SCENES as unknown[],
+      stageSubjectCode: 'MATH',
+      rev: 1,
+      version: { id: 'tpv-1', tenantId: '1' },
+    };
+    const load = vi.fn(async () => source);
+    let rev = 1;
+    const deps = { load, revision: async () => rev, context: async () => CONTEXT };
+    const paths = await protectedMediaOfStage(STAGE, deps);
     expect(isProtectedMediaPath(paths, STAGE, ['media', 'tts-s-sol-abc.mp3'])).toBe(true);
     expect(isProtectedMediaPath(paths, STAGE, ['media', 'tts-x1-abc.mp3'])).toBe(true);
     expect(isProtectedMediaPath(paths, STAGE, ['media', 'other.png'])).toBe(false);
-    await protectedMediaOfStage(STAGE, { load, now: () => 2 });
+    await protectedMediaOfStage(STAGE, deps);
     expect(load).toHaveBeenCalledTimes(1);
-    expect((await protectedMediaOfStage('stage-none', { load: async () => null })).size).toBe(0);
+    // Review M1 (c): an edit bumps the revision; the set is recomputed at once.
+    rev = 2;
+    source.rev = 2;
+    await protectedMediaOfStage(STAGE, deps);
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(
+      (
+        await protectedMediaOfStage('stage-none', {
+          load: async () => null,
+          revision: async () => null,
+        })
+      ).size,
+    ).toBe(0);
+  });
+});
+
+// --- review fixes M1, M3, M4, m7 ----------------------------------------------------------
+
+/** A check found only with the book map: no «تحقق» title, no cue (review M1 repro). */
+function contextOnlyCheck(): AppScene {
+  return {
+    id: 'scene-ctx',
+    stageId: STAGE,
+    type: 'slide',
+    order: 5,
+    title: 'الميل والمقطع',
+    sourceContentUnitIds: ['u-check'],
+    content: { type: 'slide', contentRole: 'worked_example', canvas: { elements: [] } },
+    actions: [
+      { id: 'c1', type: 'speech', text: 'السؤال: اكتب المعادلة.', audioUrl: audio('c1') },
+      { id: 'c2', type: 'speech', text: SOLUTION_TEXT, audioUrl: audio('c2') },
+    ],
+  } as unknown as AppScene;
+}
+
+describe('review M1: one held set everywhere, fail closed', () => {
+  const base = { stageId: STAGE, versionId: 'tpv-1', tenantId: '1', scope: null };
+  const scenes = [explainScene, contextOnlyCheck()];
+
+  it('a context-only check is held by the learner read AND protected by the media route', async () => {
+    const set = stageHeldSet(scenes as never, CONTEXT, 'MATH');
+    expect(set.held.map((a) => a.sceneId)).toEqual(['scene-ctx']);
+    const source = {
+      scenes: scenes as unknown[],
+      stageSubjectCode: 'MATH',
+      rev: 1,
+      version: { id: 'tpv-1', tenantId: '1' },
+    };
+    const paths = await protectedMediaOfStage('stage-ctx', {
+      load: async () => source,
+      revision: async () => 1,
+      context: async () => CONTEXT,
+    });
+    expect(isProtectedMediaPath(paths, STAGE, ['media', 'tts-c2-abc.mp3'])).toBe(true);
+    // Structural alone would not see it (the reviewer's repro).
+    expect(heldActivitiesOf(detectAttemptBoundaries(scenes as never, {}))).toEqual([]);
+  });
+
+  // R-290: the 503 applies only where the context changes the outcome.
+  const failing = { context: async () => Promise.reject(new Error('db down')) };
+
+  it('capable client + context failure → 503 (never a structural fallback)', async () => {
+    await expect(
+      applyLearnerAttemptHold({ ...base, body: { scenes }, capable: true }, failing),
+    ).rejects.toBeInstanceOf(AttemptHoldUnavailable);
+  });
+
+  it("legacy client + context failure + no new content → today's document, links signed", async () => {
+    const document = { scenes };
+    const out = await applyLearnerAttemptHold({ ...base, body: document, capable: false }, failing);
+    expect(out.body).toBe(document);
+    // Every candidate-able slide's files: the caller signs, so the media gate never 401s them.
+    expect(out.protectedMedia.has(`${STAGE}/media/tts-c2-abc.mp3`)).toBe(true);
+    expect(logs.warn).toHaveBeenCalledWith(
+      expect.stringContaining('attempt_release.context_unavailable_legacy'),
+    );
+  });
+
+  it('legacy client + new content + context failure → 503', async () => {
+    const generated = scenes.map((s) =>
+      s.id === 'scene-ctx' ? { ...s, attemptBoundary: { boundaryActionIndex: 1 } } : s,
+    );
+    await expect(
+      applyLearnerAttemptHold({ ...base, body: { scenes: generated }, capable: false }, failing),
+    ).rejects.toBeInstanceOf(AttemptHoldUnavailable);
+  });
+
+  it('Help + context failure: fails closed only when the Stage may hold something', async () => {
+    const hold = (stageScenes: unknown[]) =>
+      helpSceneHold({
+        stageId: STAGE,
+        versionId: 'tpv-1',
+        tenantId: '1',
+        scope: async () => null,
+        deps: { ...failing, releases: null },
+      })(stageScenes as never, (stageScenes[0] ?? explainScene) as never);
+    await expect(hold([explainScene])).resolves.toBe(explainScene);
+    await expect(hold(scenes)).rejects.toMatchObject({ code: 'SCENE_RUNTIME_UNAVAILABLE' });
+  });
+
+  it('a failed media-set load is unknown (never cached as "nothing protected")', async () => {
+    const load = vi.fn(async () => Promise.reject(new Error('db down')));
+    await expect(
+      protectedMediaOfStage('stage-fail', { load, revision: async () => 1 }),
+    ).rejects.toBeInstanceOf(ProtectedMediaUnknown);
+    await expect(
+      protectedMediaOfStage('stage-fail', { load, revision: async () => 1 }),
+    ).rejects.toBeInstanceOf(ProtectedMediaUnknown);
+    expect(load).toHaveBeenCalledTimes(2);
+  });
+
+  it('media context failure: superset (not cached) without new content, 503 with it', async () => {
+    const source = (stageScenes: unknown[]) => ({
+      scenes: stageScenes,
+      stageSubjectCode: 'MATH',
+      rev: 1,
+      version: { id: 'tpv-1', tenantId: '1' },
+    });
+    const load = vi.fn(async () => source(scenes as unknown[]));
+    const deps = { load, revision: async () => 1, ...failing };
+    const paths = await protectedMediaOfStage('stage-ctx-fail', deps);
+    expect(isProtectedMediaPath(paths, STAGE, ['media', 'tts-c2-abc.mp3'])).toBe(true);
+    await protectedMediaOfStage('stage-ctx-fail', deps);
+    expect(load).toHaveBeenCalledTimes(2);
+    const generated = scenes.map((s) =>
+      s.id === 'scene-ctx' ? { ...s, attemptBoundary: { boundaryActionIndex: 1 } } : s,
+    );
+    await expect(
+      protectedMediaOfStage('stage-ctx-new', {
+        load: async () => source(generated as unknown[]),
+        revision: async () => 1,
+        ...failing,
+      }),
+    ).rejects.toBeInstanceOf(AttemptHoldUnavailable);
+  });
+
+  it('condition 2: a typed question type marks a Stage as new content', async () => {
+    const typedQuiz = {
+      id: 'q-typed',
+      type: 'quiz',
+      content: { type: 'quiz', questions: [{ id: 'q', type: 'numeric', question: '؟' }] },
+      actions: [],
+    };
+    expect(isNewContentStage([typedQuiz])).toBe(true);
+    expect(isNewContentStage(SCENES)).toBe(false);
+    const out = await applyLearnerAttemptHold(
+      { ...base, body: { scenes: [...scenes, typedQuiz] }, capable: false },
+      { context: async () => CONTEXT },
+    );
+    expect(JSON.stringify(out.body)).not.toContain(SOLUTION_TEXT);
+  });
+});
+
+describe('review M3: never hold an activity with no approved release event', () => {
+  it("a non-MATH check and any slide_try keep today's delivery for every client (gap logged)", async () => {
+    const chemistry = { ...CONTEXT, subjectCode: 'CHEMISTRY' };
+    const set = stageHeldSet(SCENES as never, chemistry, null);
+    expect(set.held.map((a) => a.activityClass)).toEqual(['exercise_solution']);
+    expect(set.ungated.map((a) => a.activityClass)).toEqual(['one_slide_check']);
+    const out = await applyLearnerAttemptHold(
+      {
+        stageId: STAGE,
+        versionId: 'tpv-1',
+        tenantId: '1',
+        scope: null,
+        capable: true,
+        body: { scenes: SCENES },
+      },
+      { context: async () => chemistry },
+    );
+    expect(JSON.stringify(out.body)).toContain(SOLUTION_TEXT);
+    expect(out.heldSceneIds).toEqual(['scene-sol']);
+    expect(logs.info).toHaveBeenCalledWith(
+      expect.stringContaining('attempt_release.no_release_event'),
+    );
+  });
+});
+
+describe('review M4: Help grounds on the held view for every client', () => {
+  it('withholds a held scene whatever the request declares, and fails closed', async () => {
+    const hold = helpSceneHold({
+      stageId: STAGE,
+      versionId: 'tpv-1',
+      tenantId: '1',
+      scope: async () => null,
+      deps: { context: async () => CONTEXT, releases: null },
+    });
+    const shown = await hold(SCENES as never, checkScene() as never);
+    expect(renderSceneText(shown as AppScene, { quizAnalysis: false })).not.toContain(
+      SOLUTION_TEXT,
+    );
+    const failing = helpSceneHold({
+      stageId: STAGE,
+      versionId: 'tpv-1',
+      tenantId: '1',
+      scope: async () => null,
+      deps: { context: async () => Promise.reject(new Error('down')), releases: null },
+    });
+    await expect(failing(SCENES as never, checkScene() as never)).rejects.toMatchObject({
+      code: 'SCENE_RUNTIME_UNAVAILABLE',
+    });
+  });
+});
+
+describe('review m7: an activity never falls back to the slide explanation', () => {
+  it('strips content.assistance.explanation on a scene with an activity, keeps hint/help', () => {
+    const scene = {
+      id: 's',
+      type: 'slide',
+      content: { type: 'slide', assistance: { hint: 'H', help: 'P', explanation: 'FULL ANSWER' } },
+      actions: [{ id: 'a', type: 'activity', prompt: 'احسب', inputType: 'numeric' }],
+    };
+    const out = sanitizeLearnerDelivery(scene) as typeof scene;
+    expect(out.content.assistance).toEqual({ hint: 'H', help: 'P' });
+    const plain = { ...scene, actions: [] };
+    expect((sanitizeLearnerDelivery(plain) as typeof scene).content.assistance.explanation).toBe(
+      'FULL ANSWER',
+    );
   });
 });

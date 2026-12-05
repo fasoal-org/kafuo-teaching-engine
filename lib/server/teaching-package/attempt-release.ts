@@ -107,9 +107,43 @@ export function releaseEventsFor(
   subjectCode: string | null | undefined,
 ): ReleaseEvent[] {
   if (activityClass === 'exercise_solution') return ['verified_attempt'];
-  if ((activityClass === 'one_slide_check' || activityClass === 'slide_try') && isMath(subjectCode))
-    return ['show_solution'];
+  // Review M3: exactly DEC-04 (a), "show solution" for MATH one-slide checks. A MATH
+  // `slide_try` is an owner decision (run log R-28x); until then it has no event.
+  if (activityClass === 'one_slide_check' && isMath(subjectCode)) return ['show_solution'];
   return [];
+}
+
+/**
+ * Review M1 + M3: THE held set of a Stage, used by every path (learner document, gated
+ * per-scene read, legacy logging and signing, media route, both Help paths).
+ *
+ * - Detection is the union of the structural run and the book-map run (a scene a candidate
+ *   in either is a candidate; the book-map result wins when both are).
+ * - Review M3: only an activity with an approved release event is held (DEC-04 a, WP3 ¶17:
+ *   "hold ships only with approved events"). The others are `ungated`: today's delivery,
+ *   for every client, logged as a gap.
+ */
+export function resolveHeldSet(
+  detections: {
+    structural: readonly SceneAttemptBoundary[];
+    context: readonly SceneAttemptBoundary[];
+  },
+  subjectCode: string | null | undefined,
+): { held: HeldActivity[]; ungated: HeldActivity[] } {
+  const chosen = detections.structural.map((structural, index) => {
+    const context = detections.context[index];
+    const counts = (detection: SceneAttemptBoundary | undefined) =>
+      !!detection && detection.candidate !== 'none' && detection.boundaryClass !== 'not-applicable';
+    return counts(context) ? context! : structural;
+  });
+  const held: HeldActivity[] = [];
+  const ungated: HeldActivity[] = [];
+  for (const activity of heldActivitiesOf(chosen)) {
+    (releaseEventsFor(activity.activityClass, subjectCode).length > 0 ? held : ungated).push(
+      activity,
+    );
+  }
+  return { held, ungated };
 }
 
 /** The activity ids the backend released through an approved event (others stay held). */

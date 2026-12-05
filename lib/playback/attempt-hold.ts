@@ -9,6 +9,9 @@
  * (a verified attempt, or the student's "show solution" through the backend student route),
  * the player re-reads the gated per-scene read and swaps the released scene in.
  *
+ * **Not wired (review m8):** nothing calls these helpers yet; they are the contract for the
+ * first capable client, unit-tested only. The structural hold needs no client code.
+ *
  * Note: the TE web player does not declare the capability today. The "show solution"
  * request is authenticated as the student by the backend (mobile route); the TE has no
  * student-authenticated path to ask for it, so a TE web learner would stay held. The

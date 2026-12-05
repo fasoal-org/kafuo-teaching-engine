@@ -1795,6 +1795,32 @@ describe('regenerateOneScene — g5.v13 MATH one-slide check (D-08 / D-09)', () 
     expect(result.ok).toBe(false);
     expect(result).toMatchObject({ details: { failure: 'TRY_ON_SOLUTION_SLIDE' } });
   });
+
+  // Review m6: no retained run context (neither input): the stored check's own try line
+  // proves it is a one-slide check, so its exemption is not lost.
+  it('keeps a regenerated check without retained context when its stored narration asks for the try', async () => {
+    const pre = workedPre('تحقق: الميل والمقطع', 'cu-check');
+    (pre as unknown as { actions: unknown[] }).actions = [
+      { id: 'a1', type: 'speech', text: `${SAUDI} ${CANONICAL_CUE}` },
+    ];
+    const { result } = await run(solved, {
+      pre,
+      outline: workedOutline('تحقق: الميل والمقطع', 'cu-check'),
+      teachingModel: V13,
+      speech: `${SAUDI} ${CANONICAL_CUE}`,
+    });
+    expect(result.ok).toBe(true);
+  });
+
+  it('without retained context, a worked example whose stored narration poses no try is still refused', async () => {
+    const { result } = await run(solved, {
+      pre: workedPre('حل التمرين ٤', 'cu-exercise'),
+      outline: workedOutline('حل التمرين ٤', 'cu-exercise'),
+      teachingModel: V13,
+      speech: `${SAUDI} ${CANONICAL_CUE}`,
+    });
+    expect(result).toMatchObject({ details: { failure: 'TRY_ON_SOLUTION_SLIDE' } });
+  });
 });
 
 // g5.v12 (W2.5, review LOW-1): a regenerated slide's canvas and narration get the v12

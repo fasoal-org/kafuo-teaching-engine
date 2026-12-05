@@ -53,6 +53,14 @@ import {
 } from '@/lib/server/tutor/experiment-guard';
 import { identityReply, namesProvider } from '@/lib/server/tutor/identity-guard';
 import {
+  cachedStageReleaseContext,
+  helpSceneHold,
+} from '@/lib/server/teaching-package/learner-attempt-hold';
+import {
+  getKafuoIntegrationClient,
+  isKafuoIntegrationConfigured,
+} from '@/lib/server/tutor/kafuo-integration-client';
+import {
   readVersionScene,
   type LearnerSceneDeps,
 } from '@/lib/server/teaching-package/learner-scene';
@@ -376,10 +384,31 @@ async function resolveSlide(
   const input = { tenantId: request.tenantId, versionId: slide.versionId, sceneId: slide.sceneId };
   try {
     if (deps.loadSlide) return await deps.loadSlide(input);
-    const scene = await readVersionScene(
-      { pool: deps.queryable as unknown as LearnerSceneDeps['pool'] },
-      input,
-    );
+    const pool = deps.queryable as unknown as LearnerSceneDeps['pool'];
+    const lesson = request.lesson;
+    // Review M4: the backend-originated Help card grounds on the held set's view of the
+    // slide, like the TE Help path; a failure drops the slide grounding (caught below).
+    const hold = helpSceneHold({
+      stageId: '',
+      versionId: slide.versionId,
+      tenantId: request.tenantId,
+      scope: async () =>
+        lesson
+          ? {
+              tenantId: request.tenantId,
+              studentRef: request.studentRef,
+              learningItemId: lesson.learningItemId,
+              learningItemType: lesson.learningItemType,
+            }
+          : null,
+      deps: {
+        context: (version, tenant) => cachedStageReleaseContext(pool, version, tenant),
+        releases: isKafuoIntegrationConfigured()
+          ? (body) => getKafuoIntegrationClient().activityReleases(body)
+          : null,
+      },
+    }) as NonNullable<LearnerSceneDeps['hold']>;
+    const scene = await readVersionScene({ pool, hold }, input);
     return { sceneTitle: scene.sceneTitle, sceneText: scene.sceneText };
   } catch (error) {
     log.warn(

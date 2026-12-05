@@ -99,9 +99,11 @@ import {
   isBookPartPlacementModel,
   isGuideAnswerModel,
   isLearnerFirstModel,
+  isOneSlideCheckLesson,
   isTeacherParityModel,
 } from '@/lib/server/teaching-package/book-coverage';
 import { asksForTry } from '@/lib/server/teaching-package/try-prompt';
+import { isAttemptCue } from '@/lib/server/teaching-package/attempt-boundary';
 import { retitledExerciseSolution } from '@/lib/server/teaching-package/exercise-slide-title';
 import {
   normalizeQuizPoints,
@@ -515,9 +517,26 @@ function isOneSlideCheckSlide(input: RegenerateOneSceneInput): boolean {
           .filter((unit) => unit.element === 'try_it')
           .map((unit) => String(unit.contentUnitId))
       : []);
-  if (checkUnitIds.length === 0) return false;
-  const checks = new Set(checkUnitIds);
-  return (input.scene.sourceContentUnitIds ?? []).some((id) => checks.has(String(id)));
+  if (checkUnitIds.length > 0) {
+    const checks = new Set(checkUnitIds);
+    return (input.scene.sourceContentUnitIds ?? []).some((id) => checks.has(String(id)));
+  }
+  // Review m6: no retained run context (no book map, no pinned guide). On a one-slide-check
+  // lesson (v13/v14 MATH by the Stage's subject), a worked example with no attempt quiz
+  // before it whose STORED narration already asks for the try is that check: its try line
+  // is its design. An exercise solution (after its attempt quiz) keeps the refusal.
+  if (!isOneSlideCheckLesson(input.teachingModel, input.stage.subjectCode)) return false;
+  const pre = input.scene;
+  if (pre.content.type !== 'slide' || pre.content.contentRole !== 'worked_example') return false;
+  const index = input.scenes.findIndex((scene) => scene.id === pre.id);
+  for (let at = index - 1; at >= 0; at -= 1) {
+    const previous = input.scenes[at]!;
+    if (previous.type === 'quiz') return false;
+    if (previous.type === 'slide') break;
+  }
+  return (pre.actions ?? []).some(
+    (action) => action.type === 'speech' && isAttemptCue((action as { text?: unknown }).text),
+  );
 }
 
 /** g5.v11: whether a regenerated solution slide poses a try (see the note above). */

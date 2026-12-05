@@ -15,6 +15,8 @@ const mocks = vi.hoisted(() => ({
   stat: vi.fn(),
   createReadStream: vi.fn(),
   protectedPaths: new Set<string>(),
+  protectedFails: false,
+  protectedUnknown: false,
   editorGrant: vi.fn(async () => false),
 }));
 
@@ -27,7 +29,16 @@ vi.mock('@/lib/logger', () => ({
 }));
 vi.mock('@/lib/server/teaching-package/protected-media', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/server/teaching-package/protected-media')>()),
-  protectedMediaOfStage: vi.fn(async () => mocks.protectedPaths),
+  protectedMediaOfStage: vi.fn(async () => {
+    if (mocks.protectedUnknown) {
+      const actual = await vi.importActual<
+        typeof import('@/lib/server/teaching-package/protected-media')
+      >('@/lib/server/teaching-package/protected-media');
+      throw new actual.ProtectedMediaUnknown();
+    }
+    if (mocks.protectedFails) throw new Error('db down');
+    return mocks.protectedPaths;
+  }),
 }));
 vi.mock('@/lib/server/teaching-package/editor-grant-tenant-access', async (importOriginal) => ({
   ...(await importOriginal<
@@ -111,6 +122,34 @@ describe('media route: protected files (D6 c, condition 3)', () => {
     expect(res.status).toBe(200);
     expect(res.headers.get('Cache-Control')).toBe('public, max-age=86400, immutable');
     expect(path.isAbsolute(CLASSROOMS_DIR)).toBe(true);
+  });
+
+  it('R-290: an unloadable Stage never fails a legacy read: the file is treated as protected', async () => {
+    mocks.protectedUnknown = true;
+    try {
+      expect((await media('other.png')).status).toBe(401);
+      const signed = signLearnerMediaUrls(
+        `/api/classroom-media/${STAGE}/media/other.png`,
+        Math.floor(Date.now() / 1000) + 600,
+      );
+      const res = await media('other.png', signed.slice(signed.indexOf('?')));
+      expect(res.status).toBe(200);
+      expect(res.headers.get('Cache-Control')).toBe('private, no-store');
+    } finally {
+      mocks.protectedUnknown = false;
+    }
+  });
+
+  it('review M1 (c): a context failure on a Stage with new content is a 503, never an open file', async () => {
+    mocks.protectedFails = true;
+    try {
+      const res = await media('tts-sol.mp3');
+      expect(res.status).toBe(503);
+      expect(res.headers.get('Cache-Control')).toBe('no-store');
+      expect(mocks.createReadStream).not.toHaveBeenCalled();
+    } finally {
+      mocks.protectedFails = false;
+    }
   });
 });
 

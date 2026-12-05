@@ -55,7 +55,8 @@ import {
 } from '@/lib/delivery/visual-action-compatibility';
 import {
   applyLearnerAttemptHold,
-  readStageReleaseContext,
+  AttemptHoldUnavailable,
+  cachedStageReleaseContext,
   type LearnerAttemptHoldDeps,
   type LearnerAttemptHoldInput,
 } from '@/lib/server/teaching-package/learner-attempt-hold';
@@ -906,7 +907,7 @@ function attemptHoldFor(
     },
     deps: {
       context: async (versionId, tenantId) =>
-        readStageReleaseContext(await pool(), versionId, tenantId),
+        cachedStageReleaseContext(await pool(), versionId, tenantId),
       releases: isKafuoIntegrationConfigured()
         ? (body) => getKafuoIntegrationClient().activityReleases(body)
         : null,
@@ -950,10 +951,38 @@ async function withLearnerDelivery(
   // (1a) GTP DG1-WP3 T6: held activities withheld (before any link is signed), then the
   // quiz keys stripped from whatever is delivered.
   let protectedMedia = new Set<string>();
+  let foreignCandidateMedia = false;
   if (learner && hold) {
-    const held = await applyLearnerAttemptHold({ ...hold.input, body: delivered }, hold.deps);
-    delivered = held.body as typeof delivered;
-    protectedMedia = held.protectedMedia;
+    try {
+      const stageSubjectCode = (delivered as { stage?: { subjectCode?: unknown } } | null)?.stage
+        ?.subjectCode;
+      const held = await applyLearnerAttemptHold(
+        {
+          ...hold.input,
+          body: delivered,
+          ...(typeof stageSubjectCode === 'string' ? { stageSubjectCode } : {}),
+        },
+        hold.deps,
+      );
+      delivered = held.body as typeof delivered;
+      protectedMedia = held.protectedMedia;
+      foreignCandidateMedia = held.foreignCandidateMedia === true;
+    } catch (error) {
+      // Review M1: the held set could not be computed; never deliver what it might hold.
+      if (error instanceof AttemptHoldUnavailable) {
+        return Response.json(
+          {
+            success: false,
+            error: {
+              code: 'ATTEMPT_HOLD_UNAVAILABLE',
+              message: 'the lesson cannot be delivered right now; retry',
+            },
+          },
+          { status: 503, headers: { 'Cache-Control': 'no-store', 'Retry-After': '5' } },
+        );
+      }
+      throw error;
+    }
   }
   // (1a') GTP DG4 delivery compatibility (AD-6): the DG4 visual additions (`annotate`,
   // `reveal`, `target`, `anchor`, measured durations) reach a LEARNER only when the client
@@ -967,9 +996,12 @@ async function withLearnerDelivery(
   // `POST /api/teaching-packages/{versionId}/quiz-grades`.
   if (learner) delivered = sanitizeLearnerDelivery(delivered) as typeof delivered;
   let overlaid = await applyComplianceOverlay(delivered, await getVerdictStore());
-  // D6 (c): a protected file needs a signed link even without ACCESS_CODE, so a learner's
-  // links are signed whenever the Stage holds protected media (legacy clients keep working).
-  if (learner && (process.env.ACCESS_CODE || protectedMedia.size > 0)) {
+  // D6 (c): a protected file needs a signed link even without ACCESS_CODE. The media route
+  // uses this read's held set for this Stage (review M1); for media stored under ANOTHER
+  // Stage id (a successor's clone, which is no version's current Stage) it protects every
+  // candidate-able slide's files, so those links are signed too. Review m9: a pinned-delivery
+  // change in open mode, to verify on mobile.
+  if (learner && (process.env.ACCESS_CODE || protectedMedia.size > 0 || foreignCandidateMedia)) {
     overlaid = signLearnerMediaUrls(overlaid, Math.floor(grantExpMs / 1000), scope);
   }
   if (overlaid === body) return response;

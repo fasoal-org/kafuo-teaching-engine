@@ -33,8 +33,8 @@ import {
 import { TeachingPackageError } from '@/lib/server/teaching-package/errors';
 import { readLearnerScene, type LearnerScene } from '@/lib/server/teaching-package/learner-scene';
 import {
-  applyLearnerAttemptHold,
-  readStageReleaseContext,
+  cachedStageReleaseContext,
+  helpSceneHold,
 } from '@/lib/server/teaching-package/learner-attempt-hold';
 import {
   getKafuoIntegrationClient,
@@ -113,9 +113,8 @@ export interface HelpAnchorInput {
   stageId: unknown;
   sceneId: unknown;
   /**
-   * GTP DG1-WP3 T6 (D7): the client declared `attempt_release_v1`, so its held scenes are
-   * withheld and Help grounds on the withheld view until release. Absent/false: today's
-   * grounding (DEC-04 i: legacy clients keep today's delivery).
+   * GTP DG1-WP3 T6: the client declared `attempt_release_v1`. Informational since review M4:
+   * Help grounds on the held set's view for EVERY client (`helpSceneHold`).
    */
   attemptReleaseCapable?: boolean;
 }
@@ -166,36 +165,28 @@ export async function resolveHelpAnchor(
 ): Promise<LearnerScene> {
   const { versionId, stageId } = requireLearnerAnchor(grant, input);
   const sceneId = requireId(input.sceneId, 'sceneId');
-  const hold = input.attemptReleaseCapable
-    ? async (scenes: readonly AppScene[], scene: AppScene): Promise<AppScene> => {
-        const access = await evaluateLearnerGrantAccess(grant, { pool: deps.pool }).catch(
-          () => null,
-        );
-        const result = await applyLearnerAttemptHold(
-          {
-            body: scene,
-            stageId,
-            versionId,
-            tenantId: grant.tenantId,
-            scope: access?.kind === 'allowed' ? access.scope : null,
-            capable: true,
-          },
-          {
-            context: (version, tenant) => readStageReleaseContext(deps.pool, version, tenant),
-            releases: isKafuoIntegrationConfigured()
-              ? (body) => getKafuoIntegrationClient().activityReleases(body)
-              : null,
-            loadScenes: async () => scenes as never,
-          },
-        );
-        return result.body as AppScene;
-      }
-    : undefined;
+  // Review M4: Help grounds on the held set's view of the scene for every client (the
+  // capability header no longer decides; R-144 superseded by R-28x).
+  const hold = helpSceneHold({
+    stageId,
+    versionId,
+    tenantId: grant.tenantId,
+    scope: async () => {
+      const access = await evaluateLearnerGrantAccess(grant, { pool: deps.pool });
+      return access.kind === 'allowed' ? access.scope : null;
+    },
+    deps: {
+      context: (version, tenant) => cachedStageReleaseContext(deps.pool, version, tenant),
+      releases: isKafuoIntegrationConfigured()
+        ? (body) => getKafuoIntegrationClient().activityReleases(body)
+        : null,
+    },
+  }) as (scenes: readonly AppScene[], scene: AppScene) => Promise<AppScene>;
   return readLearnerScene(
     {
       pool: deps.pool,
       ...(deps.loadStageDocument ? { loadStageDocument: deps.loadStageDocument } : {}),
-      ...(hold ? { hold } : {}),
+      hold,
     },
     grant,
     { versionId, stageId, sceneId },
