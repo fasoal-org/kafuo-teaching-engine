@@ -47,6 +47,11 @@ const SNIPPET_IDS = [
   'sacred-text-policy',
   'sacred-text-short-line',
   'slide-whiteboard',
+  // g5.v16 only (slide-actions): DG4-L5 checked board, DG5-W1 participation, challenge 2
+  // visual actions.
+  'slide-whiteboard-v16',
+  'slide-participation-v16',
+  'slide-visual-actions-v16',
 ] as const satisfies readonly SnippetId[];
 
 const GRANDFATHERED_NON_CAMEL_CASE_PLACEHOLDERS = [

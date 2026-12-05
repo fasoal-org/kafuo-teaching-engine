@@ -100,8 +100,10 @@ const FLOW_CARRYING: readonly string[] = [
 // GTP DG2 (g5.v16, 5 Dec 2026) re-seeds nothing: the opener policy line is split into
 // sibling blocks set only on a book-part run (`hasBookPartOpenerPolicyLegacyLength` /
 // `…V16Length`), and the development version's own lines (`v16…`) render only on g5.v16.
+// GTP DG4-L5 (g5.v16 checked board) likewise: `{{#if hasBoardTeachingV16}}`, set only for an
+// eligible board slide on a g5.v16 board run, named exactly (no wider pattern).
 const POLICY_BLOCK =
-  /\{\{#if (?:hasSpokenLanguagePolicy|hasSpokenScriptPolicy|hasSacredTextPolicy|hasSacredTextShortLine|hasBookPartOpenerPolicy\w*|hasBoardTeaching|v16\w+)\}\}[\s\S]*?\{\{\/if\}\}/g;
+  /\{\{#if (?:hasSpokenLanguagePolicy|hasSpokenScriptPolicy|hasSacredTextPolicy|hasSacredTextShortLine|hasBookPartOpenerPolicy\w*|hasBoardTeaching|hasBoardTeachingV16|v16\w+)\}\}[\s\S]*?\{\{\/if\}\}/g;
 const LEGACY_RULE = /\{\{#if legacy\w+\}\}([\s\S]*?)\{\{\/if\}\}/g;
 
 function stripConditionalFamily(template: (typeof TEMPLATES)[number]): string {
