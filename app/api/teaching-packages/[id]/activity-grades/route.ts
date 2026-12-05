@@ -11,6 +11,12 @@
  *   reveal?: boolean }`
  * `200 LearnerActivityGrade` · `404 NOT_FOUND | ACTIVITY_NOT_FOUND` ·
  * `409 TEACHING_PACKAGE_NOT_APPROVED` · `422 INVALID_REQUEST | STAGE_NOT_LIVE`.
+ *
+ * GTP DG5 (additive, service-only): the 200 body always carries `evaluation` (the
+ * activity's `ack` | `deterministic` | `graded`; the backend counts `ack` as 0/0), and, for a
+ * `graded` response kept `pending_review` with a model answer, `gradingContext
+ * { kind: 'activity_open', questionText, modelAnswer }` (each at most 4000 characters) for
+ * the backend's short-answer grader (T3, R-265). The backend never returns or stores it.
  */
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';

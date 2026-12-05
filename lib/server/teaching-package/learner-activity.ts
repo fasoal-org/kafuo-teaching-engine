@@ -48,14 +48,60 @@ export interface LearnerActivityGradeRequest {
   reveal: boolean;
 }
 
+/** Longest text of a {@link ActivityGradingContext} value (characters). */
+export const MAX_GRADING_CONTEXT_CHARS = 4_000;
+
+/**
+ * GTP DG5 T3 (R-265, D-3): what the Kafuo Backend's short-answer grader needs for a
+ * `graded` free-text response kept `pending_review`. SERVICE-ONLY: it answers the backend
+ * (C1, service key), which grades and stores the verdict and never returns or stores the
+ * model answer. Never on an `ack` or `deterministic` activity.
+ */
+export interface ActivityGradingContext {
+  kind: 'activity_open';
+  questionText: string;
+  modelAnswer: string;
+}
+
 export interface LearnerActivityGrade extends ActivityEvaluationResult {
   versionId: string;
   stageId: string;
   sceneId: string;
   activityId: string;
   pattern: string;
+  /**
+   * GTP DG5 (C1, additive): the activity's evaluation (`ack` | `deterministic` | `graded`),
+   * always present. The backend counts `ack` as 0/0.
+   */
+  evaluation: ActivityAction['evaluation'];
   /** Present only with `reveal`, once a response exists. */
   explanation?: string;
+  /** GTP DG5 T3: only for `graded` + `pending_review` with a model answer (service-only). */
+  gradingContext?: ActivityGradingContext;
+}
+
+const capped = (value: string): string => value.slice(0, MAX_GRADING_CONTEXT_CHARS);
+
+/**
+ * GTP DG5 T3: the grading context of a `graded` activity whose response is kept
+ * `pending_review`: its prompt and its model answer (the help explanation, else the first
+ * accepted text of a key), each capped. `undefined` without a model answer, and for every
+ * other evaluation or status.
+ */
+export function activityGradingContext(
+  activity: Pick<ActivityAction, 'evaluation' | 'prompt' | 'help' | 'key'>,
+  status: ActivityEvaluationResult['status'],
+): ActivityGradingContext | undefined {
+  if (activity.evaluation !== 'graded' || status !== 'pending_review') return undefined;
+  const accepted = activity.key?.kind === 'text' ? activity.key.accepted?.[0] : undefined;
+  const modelAnswer = (activity.help?.explanation ?? accepted ?? '').trim();
+  const questionText = (activity.prompt ?? '').trim();
+  if (!modelAnswer || !questionText) return undefined;
+  return {
+    kind: 'activity_open',
+    questionText: capped(questionText),
+    modelAnswer: capped(modelAnswer),
+  };
 }
 
 /** Validates the untrusted response. */
@@ -79,7 +125,12 @@ export function gradeActivityInScenes(
   reveal: boolean,
   /** The same detector context the delivery hold reads (book map, units, guide answers). */
   detectorContext: BoundaryDetectorContext = {},
-): { result: ActivityEvaluationResult; activity: ActivityAction; explanation?: string } {
+): {
+  result: ActivityEvaluationResult;
+  activity: ActivityAction;
+  explanation?: string;
+  gradingContext?: ActivityGradingContext;
+} {
   const index = scenes.findIndex((scene) => scene.id === sceneId);
   const scene = index >= 0 ? scenes[index] : undefined;
   const activity = ((scene?.actions ?? []) as readonly unknown[]).find(
@@ -94,10 +145,12 @@ export function gradeActivityInScenes(
   }
   const result = evaluateActivityResponse(activity, response);
   const explanation = activity.help?.explanation?.trim();
+  const gradingContext = activityGradingContext(activity, result.status);
   return {
     result,
     activity,
     ...(reveal && result.status !== 'unanswered' && explanation ? { explanation } : {}),
+    ...(gradingContext ? { gradingContext } : {}),
   };
 }
 
@@ -138,7 +191,9 @@ export async function gradeLearnerActivity(
     sceneId: request.sceneId,
     activityId: request.activityId,
     pattern: graded.activity.pattern,
+    evaluation: graded.activity.evaluation,
     ...graded.result,
     ...(graded.explanation ? { explanation: graded.explanation } : {}),
+    ...(graded.gradingContext ? { gradingContext: graded.gradingContext } : {}),
   };
 }

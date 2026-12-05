@@ -308,6 +308,62 @@ describe('WP4-T3 server activity grader (pure part)', () => {
     ).toThrow(/no such activity/);
   });
 
+  it('DG5 T3: a graded response kept for review carries the service-only grading context, capped', () => {
+    const MODEL = 'لأن التبخر يحتاج طاقة حرارية';
+    const open = {
+      id: 'act-open',
+      type: 'activity',
+      pattern: 'reasoning_challenge',
+      prompt: 'لماذا يجف الماء في الشمس أسرع؟',
+      inputType: 'free_text',
+      evaluation: 'graded',
+      help: { hint: 'فكّر في الحرارة', explanation: MODEL },
+    };
+    const openScenes = [slide([{ id: 's', type: 'speech', text: 'سؤال' }, open])];
+    const graded = gradeActivityInScenes(
+      openScenes as never,
+      'scene-1',
+      'act-open',
+      'حرارة',
+      false,
+    );
+    expect(graded.result.status).toBe('pending_review');
+    expect(graded.gradingContext).toEqual({
+      kind: 'activity_open',
+      questionText: 'لماذا يجف الماء في الشمس أسرع؟',
+      modelAnswer: MODEL,
+    });
+    // Blank: unanswered, no context (nothing to grade).
+    expect(
+      gradeActivityInScenes(openScenes as never, 'scene-1', 'act-open', null, false),
+    ).not.toHaveProperty('gradingContext');
+    // No model answer: no context.
+    const bare = [slide([{ ...open, help: { hint: 'h' } }])];
+    expect(
+      gradeActivityInScenes(bare as never, 'scene-1', 'act-open', 'x', false),
+    ).not.toHaveProperty('gradingContext');
+    // Capped at 4000 characters each.
+    const long = [
+      slide([{ ...open, prompt: 'س'.repeat(1000), help: { explanation: 'ج'.repeat(5000) } }]),
+    ];
+    const context = gradeActivityInScenes(
+      long as never,
+      'scene-1',
+      'act-open',
+      'x',
+      false,
+    ).gradingContext!;
+    expect(context.modelAnswer).toHaveLength(4000);
+    // A deterministic or an ack activity never carries it.
+    expect(
+      gradeActivityInScenes(scenes as never, 'scene-1', 'act-1', '٥ cm', true),
+    ).not.toHaveProperty('gradingContext');
+    const ack = [slide([{ ...open, pattern: 'reflection', evaluation: 'ack' }])];
+    expect(
+      gradeActivityInScenes(ack as never, 'scene-1', 'act-open', 'x', false),
+    ).not.toHaveProperty('gradingContext');
+  });
+
   it('refuses an unknown activity and a scene that may be held (no existence leak)', () => {
     expect(() => gradeActivityInScenes(scenes as never, 'scene-1', 'nope', '5', false)).toThrow(
       /no such activity/,
