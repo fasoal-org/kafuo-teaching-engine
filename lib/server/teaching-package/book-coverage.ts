@@ -20,7 +20,12 @@
  * detectable hidden-step types. A g5.v7 attempt — new, resumed or corrected —
  * never carries the mark, so it is checked exactly as before.
  */
-import { hiddenStepCatalogue, type OutlineDiagnostic } from '@openmaic/generation';
+import {
+  hasIntentTags,
+  hiddenStepCatalogue,
+  stripIntentTags,
+  type OutlineDiagnostic,
+} from '@openmaic/generation';
 import {
   isSacredExerciseScene,
   withoutSacredItems,
@@ -396,6 +401,11 @@ export interface CoverageBookStructure extends KafuoBookStructure {
    * warnings, never enforced by a trim, a refused insert or a folded repair.
    */
   mathV5Depth?: true;
+  /**
+   * GTP DG2 (g5.v16 only): the plan may carry teaching-intent tags in `description`; the
+   * coverage checks read the description without them (review m2).
+   */
+  developmentModel?: true;
 }
 
 /** The units whose text the g5.v8 gates read: checks and exercises. */
@@ -576,6 +586,7 @@ export function teacherParityBook(
     ...(isLessonBudgetModel(teachingModel) ? { lessonBudget: true as const } : {}),
     ...(isOneSlideCheckLesson(teachingModel, subjectCode) ? { oneSlideChecks: true as const } : {}),
     ...(isMathV5Path(teachingModel, subjectCode) ? { mathV5Depth: true as const } : {}),
+    ...(isDevelopmentTeachingModel(teachingModel) ? { developmentModel: true as const } : {}),
   };
 }
 
@@ -1290,6 +1301,7 @@ export function titleOnlyTransitions(
   book: KafuoBookStructure,
 ): number[] {
   const lessonBudget = (book as CoverageBookStructure).lessonBudget === true;
+  const developmentModel = (book as CoverageBookStructure).developmentModel === true;
   const exercises = new Set(
     book.units.filter((unit) => unit.element === 'exercise').map((unit) => unit.contentUnitId),
   );
@@ -1306,7 +1318,13 @@ export function titleOnlyTransitions(
       if (EXERCISES_TITLE.test(outline.title ?? '')) return [];
     }
     if ((outline.suggestedImageIds ?? []).length > 0) return [];
-    const lines = [...(outline.keyPoints ?? []), outline.description ?? '']
+    // GTP DG2 (review m2, g5.v16 only): teaching-intent tags are plan text, never slide
+    // content, so they never make a title-only transition look full.
+    const description =
+      developmentModel && outline.description && hasIntentTags(outline.description)
+        ? stripIntentTags(outline.description)
+        : (outline.description ?? '');
+    const lines = [...(outline.keyPoints ?? []), description]
       .map((line) => line.trim())
       .filter((line) => line !== '');
     const tooLittle = lines.length < 2 && lines.join(' ').length <= TITLE_ONLY_MAX_CHARS;

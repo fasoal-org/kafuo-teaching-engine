@@ -479,10 +479,12 @@ function isReviewerRegenerable(type: string): boolean {
 function placeholderContentFor(
   outline: { type: string; title: string; description?: string; keyPoints?: string[] },
   textDirection?: 'rtl' | 'ltr',
+  /** GTP DG2 (review m2): a g5.v16 run's placeholder shows no teaching-intent tag. */
+  developmentModel?: boolean,
 ) {
   return outline.type === 'quiz'
     ? placeholderQuizContent(outline, textDirection)
-    : placeholderSlideContent(outline, textDirection);
+    : placeholderSlideContent(outline, textDirection, developmentModel ? { developmentModel } : {});
 }
 
 /**
@@ -2548,6 +2550,10 @@ export async function generateClassroom(
             );
         const replanned = await replanSlideVisuals({
           outline,
+          // GTP DG2 (review m2, g5.v16 only): the planner note is read without its tags.
+          ...(input.governed && isDevelopmentTeachingModel(input.governed.teachingModel)
+            ? { developmentModel: true }
+            : {}),
           linkedImages,
           ...(keepSelection ? { requiredImageIds: selected } : {}),
           imageSrc: (image) => sourceImageMapping[image.id] ?? image.src,
@@ -3796,7 +3802,7 @@ export async function generateClassroom(
           log.warn(
             `Scene ${index + 1}/${outlines.length} could not be generated (${failureReason}); keeping a placeholder: ${safeOutline.title}`,
           );
-          content = placeholderContentFor(safeOutline, textDirection);
+          content = placeholderContentFor(safeOutline, textDirection, developmentRun);
         }
         if (!content) {
           // Module 3/4 W2 (TAE-RQ-017): on a governed run a dropped Scene is a
@@ -4092,7 +4098,7 @@ export async function generateClassroom(
             );
             sceneId = createSceneWithActions(
               safeOutline,
-              placeholderContentFor(safeOutline, textDirection),
+              placeholderContentFor(safeOutline, textDirection, developmentRun),
               actions,
               api,
               plannedSceneId,
