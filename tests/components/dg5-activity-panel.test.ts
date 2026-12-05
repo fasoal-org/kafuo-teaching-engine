@@ -22,6 +22,8 @@ import type { ActivityAction } from '@openmaic/dsl';
 import { ActivityPanel } from '@/components/scene-renderers/activity-panel';
 import { AuthoredPausePanel } from '@/components/scene-renderers/authored-pause-panel';
 import { HeldScenePanel } from '@/components/scene-renderers/held-scene-panel';
+import { useAttemptRelease } from '@/lib/playback/use-attempt-release';
+import { useStageStore } from '@/lib/store';
 
 (
   globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -231,6 +233,62 @@ describe('DG5 activity panel', () => {
     );
     expect(exercise.textContent).toContain('activity.held.answerQuizFirst');
     expect(exercise.textContent).not.toContain('activity.held.showSolution');
+  });
+
+  it('use-attempt-release: every entry into a held scene re-reads it; a released one is swapped in', async () => {
+    const marker = {
+      state: 'held',
+      activityId: 'exercise_solution:scene-held',
+      activityClass: 'exercise_solution',
+      itemsCard: null,
+      releaseEvents: ['verified_attempt'],
+    };
+    const heldScene = {
+      id: 'scene-held',
+      stageId: 'stage-1',
+      type: 'slide',
+      title: 'Held',
+      order: 1,
+      content: { type: 'slide', canvas: { elements: [] } },
+      actions: [],
+      attemptBoundary: marker,
+    };
+    const otherScene = { ...heldScene, id: 'scene-other', attemptBoundary: undefined };
+    const fetchMock = vi.fn(async () => Response.json(heldScene));
+    vi.stubGlobal('fetch', fetchMock);
+    const Probe = ({ scene }: { scene: unknown }) => {
+      useAttemptRelease('stage-1', scene as never, true);
+      return null;
+    };
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    roots.push(root);
+    await act(async () => root.render(createElement(Probe, { scene: heldScene })));
+    await act(async () => root.render(createElement(Probe, { scene: heldScene })));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await act(async () => root.render(createElement(Probe, { scene: otherScene })));
+    await act(async () => root.render(createElement(Probe, { scene: heldScene })));
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    // Released: the scene is swapped into the store, normalized, without a held marker.
+    useStageStore.setState({ scenes: [heldScene as never] });
+    const released = { ...heldScene, attemptBoundary: undefined, actions: [{ id: 'sol' }] };
+    fetchMock.mockImplementation(async () => Response.json(released));
+    await act(async () => root.render(createElement(Probe, { scene: otherScene })));
+    await act(async () => root.render(createElement(Probe, { scene: heldScene })));
+    const swapped = useStageStore.getState().scenes[0] as unknown as Record<string, unknown>;
+    expect(swapped.attemptBoundary).toBeUndefined();
+    expect(swapped.actions).toEqual([{ id: 'sol' }]);
+    // A viewer that is not a learner delivery never asks.
+    fetchMock.mockClear();
+    const Off = () => {
+      useAttemptRelease('stage-1', heldScene as never, false);
+      return null;
+    };
+    await act(async () => root.render(createElement(Off)));
+    expect(fetchMock).not.toHaveBeenCalled();
+    vi.unstubAllGlobals();
   });
 
   it('the pause panel shows its purpose and continues', () => {

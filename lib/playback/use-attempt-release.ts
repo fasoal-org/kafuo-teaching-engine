@@ -2,8 +2,8 @@
 
 /**
  * GTP DG5 T5 (d-6): the TE web learner's side of the attempt hold. On entering a held
- * scene (`attemptBoundary.state === 'held'`), the player re-reads the gated per-scene read
- * once; a released scene (a recorded attempt, or "show solution") is swapped in by id
+ * scene (`attemptBoundary.state === 'held'`), every time, the player re-reads the gated
+ * per-scene read once; a released scene (a recorded attempt, or "show solution") is swapped in by id
  * (`withReleasedScene`), in the store only — never written back, and with no change to
  * `PlaybackEngine`. "Show solution" posts through the TE's learner-stage route, then
  * re-reads.
@@ -11,7 +11,9 @@
  * Enabled only for a learner delivery (the stage-meta sidecar's `learnerDelivery`); every
  * other viewer (owner, editor, preview, a local course) gets `held: null` and no request.
  */
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
+
+import { migrateScene } from '@/lib/edit/slide-schema';
 
 import {
   fetchReleasedScene,
@@ -31,10 +33,13 @@ export interface AttemptReleaseState {
   pending: boolean;
 }
 
-/** Swap a released scene into the store without marking the document changed. */
+/**
+ * Swap a released scene into the store without marking the document changed (normalized
+ * at the store boundary, as `setScenes` does for every incoming scene).
+ */
 function swapInReleasedScene(released: Scene): void {
   const { scenes } = useStageStore.getState();
-  useStageStore.setState({ scenes: withReleasedScene(scenes, released) });
+  useStageStore.setState({ scenes: withReleasedScene(scenes, migrateScene(released)) });
 }
 
 /** One re-read; `true` when the scene came back released (and was swapped in). */
@@ -60,18 +65,16 @@ export function useAttemptRelease(
   enabled: boolean,
 ): AttemptReleaseState {
   const held = enabled && scene ? heldMarkerOf(scene) : null;
+  const heldActivityId = held?.activityId ?? null;
   const sceneId = scene?.id ?? null;
   const [pending, setPending] = useState(false);
-  const checked = useRef<Set<string>>(new Set());
 
-  // Entering a held scene: one re-read (a release recorded since the document loaded).
+  // Every entry into a held scene: one re-read (a release recorded since, e.g. the
+  // exercise's attempt quiz answered meanwhile). Staying on the scene asks no more.
   useEffect(() => {
-    if (!held || !stageId || !sceneId) return;
-    const key = `${stageId}:${sceneId}`;
-    if (checked.current.has(key)) return;
-    checked.current.add(key);
+    if (!heldActivityId || !stageId || !sceneId) return;
     void refreshReleasedScene(stageId, sceneId);
-  }, [held, sceneId, stageId]);
+  }, [heldActivityId, sceneId, stageId]);
 
   const showSolution = useCallback(async (): Promise<ShowSolutionOutcome> => {
     if (!held || !stageId || !sceneId) return { ok: false, reason: 'refused' };
