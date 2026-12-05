@@ -30,6 +30,7 @@
 import { createHash } from 'node:crypto';
 
 import type { SacredQuotePin } from '@/lib/types/teaching-package';
+import { annotationLabels } from '@/lib/whiteboard/lecture-board-text';
 
 export type SacredQuoteKind = 'quran' | 'hadith';
 export type SacredCanonicalStatus = 'matched' | 'mismatch' | 'unchecked';
@@ -801,6 +802,9 @@ function sceneText(scene: SacredSceneLike): SceneText {
       }
     } else if (isWhiteboardContent(action.type)) {
       out.display.push(stringsOf(action).join(' '));
+    } else if (action.type === 'annotate') {
+      // GTP DG4 B.11 item 5: an annotate label is written on the slide (g5.v16 only).
+      out.display.push(...annotationLabels([action]));
     } else if (WIDGET_TEXT_ACTIONS.has(action.type as string)) {
       // L-3: the widget posts this `content` into its frame for the learner.
       if (typeof action.content === 'string' && action.content.trim() !== '') {

@@ -59,7 +59,7 @@ import {
   normalizeGuideDigits,
 } from '@/lib/server/teaching-package/guide-answer-compare';
 import { ATTEMPT_OUTLINE_SUFFIX } from '@/lib/server/teaching-package/attempt-quizzes';
-import { lectureBoardLines } from '@/lib/whiteboard/lecture-board-text';
+import { annotationLabels, lectureBoardLines } from '@/lib/whiteboard/lecture-board-text';
 import {
   finalAnswerLine,
   formatGuideAnswer,
@@ -813,6 +813,8 @@ function spoken(actions: ReadonlyArray<{ type: string; text?: unknown }>): strin
   return actions
     .flatMap((action) => {
       if (action.type === 'speech') return typeof action.text === 'string' ? [action.text] : [];
+      // GTP DG4 B.11 item 5: an `annotate` label is written on the slide (g5.v16 only).
+      if (action.type === 'annotate') return annotationLabels([action]);
       return lectureBoardLines([action]).map((line) => line.value);
     })
     .join('\n');

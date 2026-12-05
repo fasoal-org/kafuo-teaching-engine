@@ -15,6 +15,22 @@ export type LectureBoardLine =
   | { kind: 'latex'; value: string }
   | { kind: 'row'; value: string };
 
+/**
+ * GTP DG4 B.11 item 5: the learner-visible `label` text of `annotate` Actions (mark
+ * `label`, or any mark carrying a label), in action order. Only a development version
+ * (g5.v16) generates `annotate`, so every other scene returns `[]`.
+ */
+export function annotationLabels(
+  actions: ReadonlyArray<{ type?: unknown }> | null | undefined,
+): string[] {
+  return (actions ?? []).flatMap((action) => {
+    const mark = action as { type?: unknown; label?: unknown };
+    return mark.type === 'annotate' && typeof mark.label === 'string' && mark.label.trim()
+      ? [mark.label]
+      : [];
+  });
+}
+
 export function lectureBoardLines(
   actions: ReadonlyArray<{ type?: unknown }> | null | undefined,
 ): LectureBoardLine[] {

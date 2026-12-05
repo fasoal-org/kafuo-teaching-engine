@@ -27,7 +27,7 @@ import {
   type ResolvedTeacherGuide,
 } from '@/lib/server/teaching-package/guide-answers';
 import { withoutNarrationAudio } from '@/lib/server/teaching-package/narration-audio-alignment';
-import { lectureBoardLines } from '@/lib/whiteboard/lecture-board-text';
+import { annotationLabels, lectureBoardLines } from '@/lib/whiteboard/lecture-board-text';
 import { readSourceVisualDataUrl } from '@/lib/server/teaching-package/source-visual-bytes';
 import type { ReviewBaseline } from '@/lib/server/teaching-package/package-review-store';
 import type { SourceVisualManifestEntry } from '@/lib/types/teaching-package';
@@ -318,6 +318,8 @@ export function sceneToReviewSlide(scene: AppScene): ReviewSlide {
     .map((action) => (action.text as string).trim())
     .filter(Boolean)
     .join('\n');
+  // GTP DG4 B.11 item 5 (g5.v16 only): an annotate label is visible slide text.
+  for (const label of annotationLabels(scene.actions)) visible.push(`Annotation: ${label}`);
   const role = (content as { contentRole?: unknown } | undefined)?.contentRole;
   const boardText = clip(
     lectureBoardLines(scene.actions)
