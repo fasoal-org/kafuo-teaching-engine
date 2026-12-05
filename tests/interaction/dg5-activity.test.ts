@@ -227,6 +227,48 @@ describe('WP4-T6 — academic validation', () => {
     expect(academicActivityFindings(act(), { subject: 'PHYSICS' })).toEqual([]);
   });
 
+  it('DG5 T1 — MATH with Skill v6: step completion keyed, guided discovery keyed or deferred, other patterns allowed', () => {
+    const v6 = { subject: 'MATH', mathSkill: 'v6' as const };
+    expect(academicActivityFindings(act({ pattern: 'step_completion' }), v6)).toEqual([]);
+    expect(
+      academicActivityFindings(
+        act({ pattern: 'step_completion', key: { kind: 'numeric', value: '' } }),
+        v6,
+      ).map((finding) => finding.code),
+    ).toContain('ACTIVITY_MATH_STEP_KEY_UNVERIFIED');
+    expect(academicActivityFindings(act({ pattern: 'guided_discovery' }), v6)).toEqual([]);
+    expect(
+      academicActivityFindings(
+        act({ pattern: 'guided_discovery', evaluation: 'graded', key: undefined }),
+        v6,
+      ),
+    ).toEqual([{ code: 'ACTIVITY_MATH_GUIDED_PRACTICE_DEFERRED', where: 'pattern' }]);
+    for (const pattern of ['understanding_check', 'error_detection', 'decision_making'] as const) {
+      expect(academicActivityFindings(act({ pattern }), v6)).toEqual([]);
+    }
+    expect(
+      academicActivityFindings(
+        act({ pattern: 'prediction', evaluation: 'ack', key: undefined }),
+        v6,
+      ),
+    ).toEqual([]);
+    // Without v6 (every other version): today's DEC-12 queue, unchanged.
+    expect(academicActivityFindings(act(), { subject: 'MATH' })).toContainEqual({
+      code: 'ACTIVITY_MATH_DEC12_PENDING',
+      where: 'pattern',
+    });
+  });
+
+  it('DG5 T1 — MATH pause with Skill v6: one per scene, a second one is the limit', () => {
+    expect(mathPauseFinding('MATH', { mathSkill: 'v6', pausesBefore: 0 })).toBeNull();
+    expect(mathPauseFinding('MATH', { mathSkill: 'v6', pausesBefore: 1 })).toEqual({
+      code: 'ACTIVITY_MATH_PAUSE_LIMIT',
+      where: 'pattern',
+    });
+    expect(mathPauseFinding('PHYSICS', { mathSkill: 'v6', pausesBefore: 3 })).toBeNull();
+    expect(mathPauseFinding('MATH', { pausesBefore: 0 })?.code).toBe('ACTIVITY_MATH_DEC12_PENDING');
+  });
+
   it('the guard texts are what a learner sees before the attempt (never key/explanation)', () => {
     const texts = activityGuardTexts(
       choice({ help: { hint: 'h', help: 'p', explanation: 'SECRET' } }),

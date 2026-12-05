@@ -297,7 +297,16 @@ export type AcademicActivityCode =
   /** MATH step completion without a verified key (X3 limitation). */
   | 'ACTIVITY_MATH_STEP_KEY_UNVERIFIED'
   /** A MATH activity or authored pause that needs DEC-12 (b)/(c), still deferred: queued. */
-  | 'ACTIVITY_MATH_DEC12_PENDING';
+  | 'ACTIVITY_MATH_DEC12_PENDING'
+  /**
+   * GTP DG5 T1 (Mathematics Skill v6, D-1): a MATH `guided_discovery` without a verified
+   * key is guided practice, which stays deferred (X3).
+   */
+  | 'ACTIVITY_MATH_GUIDED_PRACTICE_DEFERRED'
+  /** GTP DG5 T1 (Mathematics Skill v6): a second authored pause on one MATH scene. */
+  | 'ACTIVITY_MATH_PAUSE_LIMIT'
+  /** GTP DG5 T1: a text the learner sees before the attempt states a guide's approved answer. */
+  | 'ACTIVITY_GUIDE_ANSWER_LEAK';
 
 export interface AcademicActivityFinding {
   code: AcademicActivityCode;
@@ -384,7 +393,14 @@ export function academicActivityFindings(
     ActivityAction,
     'pattern' | 'evaluation' | 'inputType' | 'key' | 'options' | 'prompt' | 'help'
   >,
-  context: { subject?: string | null } = {},
+  context: {
+    subject?: string | null;
+    /**
+     * GTP DG5 T1: the Mathematics Skill the scene's Teaching Model pins (`v6` on g5.v16,
+     * d-9 b). Absent: every other version, judged exactly as before.
+     */
+    mathSkill?: 'v6';
+  } = {},
 ): AcademicActivityFinding[] {
   const out: AcademicActivityFinding[] = [];
   const verified = activity.evaluation === 'deterministic' && activityKeyVerified(activity);
@@ -399,7 +415,16 @@ export function academicActivityFindings(
   if (answers.some((answer) => helpTexts.some((tier) => states(tier, answer)))) {
     out.push({ code: 'ACTIVITY_ANSWER_LEAK', where: 'help' });
   }
-  if ((context.subject ?? '').toUpperCase() === 'MATH') {
+  if ((context.subject ?? '').toUpperCase() === 'MATH' && context.mathSkill === 'v6') {
+    // Mathematics Skill v6 (DG5 T1): step completion keeps its verified-key rule; a guided
+    // discovery needs a verified key too, or it is guided practice, still deferred (D-1);
+    // every other pattern is allowed.
+    if (activity.pattern === 'step_completion') {
+      if (!verified) out.push({ code: 'ACTIVITY_MATH_STEP_KEY_UNVERIFIED', where: 'key' });
+    } else if (activity.pattern === 'guided_discovery' && !verified) {
+      out.push({ code: 'ACTIVITY_MATH_GUIDED_PRACTICE_DEFERRED', where: 'pattern' });
+    }
+  } else if ((context.subject ?? '').toUpperCase() === 'MATH') {
     if (activity.pattern === 'step_completion') {
       if (!verified) out.push({ code: 'ACTIVITY_MATH_STEP_KEY_UNVERIFIED', where: 'key' });
     } else {
@@ -410,13 +435,23 @@ export function academicActivityFindings(
   return out;
 }
 
-/** DEC-12 (b): an authored pause on MATH waits for the owner's decision (queued). */
+/**
+ * DEC-12 (b): an authored pause on MATH waits for the owner's decision (queued). With
+ * Mathematics Skill v6 (GTP DG5 T1, d-9 b) one pause per scene is allowed: `pausesBefore`
+ * counts the pauses earlier in the same scene, and a second one is
+ * `ACTIVITY_MATH_PAUSE_LIMIT`.
+ */
 export function mathPauseFinding(
   subject: string | null | undefined,
+  context: { mathSkill?: 'v6'; pausesBefore?: number } = {},
 ): AcademicActivityFinding | null {
-  return (subject ?? '').toUpperCase() === 'MATH'
-    ? { code: 'ACTIVITY_MATH_DEC12_PENDING', where: 'pattern' }
-    : null;
+  if ((subject ?? '').toUpperCase() !== 'MATH') return null;
+  if (context.mathSkill === 'v6') {
+    return (context.pausesBefore ?? 0) > 0
+      ? { code: 'ACTIVITY_MATH_PAUSE_LIMIT', where: 'pattern' }
+      : null;
+  }
+  return { code: 'ACTIVITY_MATH_DEC12_PENDING', where: 'pattern' };
 }
 
 /**

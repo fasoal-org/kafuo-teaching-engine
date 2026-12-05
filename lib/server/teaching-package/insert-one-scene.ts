@@ -17,6 +17,7 @@
  *
  * Neither the reviewer's reason nor any edit directive is a parameter.
  */
+import type { Action } from '@openmaic/dsl';
 import {
   assertGeneratedSlideScene,
   buildCompleteScene,
@@ -47,6 +48,10 @@ import {
   type SpeechRegisterPolicy,
 } from '@/lib/server/speech/register-policy';
 import { validateSceneActionStructure } from '@/lib/server/teaching-package/action-validation';
+import {
+  activityGateFor,
+  settleActivityGate,
+} from '@/lib/server/teaching-package/activity-generation-gate';
 import { screenDevelopmentVisualActions } from '@/lib/server/teaching-package/development-visual-actions';
 import {
   TeachingPackageError,
@@ -429,12 +434,37 @@ export async function insertOneScene(input: InsertOneSceneInput): Promise<Insert
           outline.contentRole,
         ),
       );
+    // GTP DG5 T1 (H-1, g5.v16 only): every narration kept passes the activity gate first
+    // (one re-ask with a codes-only note, then the failing pause/activity leaves and the
+    // speech stays). A null gate (every other version), or nothing to judge: `null`, the
+    // narration kept as it came.
+    const activityGate = activityGateFor(
+      input.teachingModel,
+      stage.subjectCode,
+      leakGuard ?? null,
+      outline,
+    );
+    type Narration = Awaited<ReturnType<typeof narrate>>;
+    const gateActivities = (produced: Narration, guideNote?: string): Promise<Narration> | null =>
+      !activityGate || activityGate.check(produced as Action[]).length === 0
+        ? null
+        : (settleActivityGate(
+            activityGate,
+            produced as Action[],
+            async (correction) =>
+              (await narrate([guideNote, correction].filter(Boolean).join('\n\n'))) as Action[],
+          ) as Promise<Narration>);
     actions = await narrate();
+    const gated = gateActivities(actions);
+    if (gated) actions = await gated;
     // g5.v11: the inserted try-it slide's narration never states a checked answer:
     // one more narration with a correction naming no value, then kept (D-19) and marked.
     const spoken = leakGuard ? leakGuard.checkNarration(outline, actions) : [];
     if (leakGuard && spoken.length > 0) {
-      actions = await narrate(leakGuard.correction(outline, spoken));
+      const guideNote = leakGuard.correction(outline, spoken);
+      actions = await narrate(guideNote);
+      const regated = gateActivities(actions, guideNote);
+      if (regated) actions = await regated;
       const left = leakGuard.checkNarration(outline, actions);
       if (left.length > 0 && leakGuard.settleNarration(outline, left) === 'keep') {
         leaks.push(...left);

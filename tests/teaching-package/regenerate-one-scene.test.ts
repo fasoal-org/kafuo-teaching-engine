@@ -1876,6 +1876,59 @@ describe('regenerateOneScene — g5.v16 try on a solution slide (C7)', () => {
   });
 });
 
+// GTP DG5 T1 (H-1): a regenerated narration passes the activity gate on g5.v16 only.
+describe('regenerateOneScene — DG5 T1 activity gate', () => {
+  const leaking = {
+    id: 'act',
+    type: 'activity',
+    pattern: 'understanding_check',
+    prompt: 'الجواب 5 ، اكتبه',
+    inputType: 'numeric',
+    evaluation: 'deterministic',
+    key: { kind: 'numeric', value: '5' },
+  };
+  const physics = { ...stage, subjectCode: 'PHYSICS' } as unknown as AppStage;
+  const regenerate = async (version: string) => {
+    const generateActions = vi.fn(async () => [{ id: 'sp', type: 'speech', text: SAUDI }, leaking]);
+    const pre = preImage();
+    const result = await regenerateOneScene({
+      scene: pre,
+      scenes: [pre],
+      stage: physics,
+      outlineSnapshot: snapshot(),
+      instruction: INSTRUCTION,
+      teachingModel: { key: 'g5', version },
+      narrationOnly: true,
+      aiCallFor: model(content([image(SRC_3)])).aiCallFor,
+      registerPolicy: resolveSpeechRegisterPolicy({ language: 'ar', subjectCode: 'PHYSICS' }),
+      refuseFallbackActions: true,
+      generateActions: generateActions as never,
+      now: () => 42,
+    });
+    const options = generateActions.mock.calls.map(
+      (call) => (call as unknown as [unknown, unknown, unknown, Record<string, unknown>])[3],
+    );
+    return { result, options };
+  };
+
+  it('g5.v16: one re-ask with a codes-only note, then the activity leaves and the speech stays', async () => {
+    const { result, options } = await regenerate('g5.v16');
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(options).toHaveLength(2);
+    expect(String(options[1]!.correctiveContext)).toContain('ACTIVITY_ANSWER_LEAK');
+    expect(String(options[1]!.correctiveContext)).not.toContain('الجواب 5');
+    expect((result.scene.actions ?? []).map((action) => action.type)).toEqual(['speech']);
+  });
+
+  it('g5.v15: no gate, one narration call', async () => {
+    const { result, options } = await regenerate('g5.v15');
+    expect(result.ok).toBe(true);
+    expect(options).toHaveLength(1);
+    expect(String(options[0]!.correctiveContext ?? '')).not.toContain('ACTIVITY_');
+  });
+});
+
 // g5.v12 (W2.5, review LOW-1): a regenerated slide's canvas and narration get the v12
 // opener guidance (`bookPartOpener`) exactly as the run does; g5.v11 never does.
 describe('regenerateOneScene — g5.v12 bookPartOpener', () => {

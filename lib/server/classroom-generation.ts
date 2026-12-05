@@ -97,6 +97,12 @@ import {
 } from '@/lib/server/teaching-package/placeholder-slide';
 import { validateSceneActionStructure } from '@/lib/server/teaching-package/action-validation';
 import {
+  activityGateFor,
+  activityGateIssue,
+  settleActivityGate,
+  stripActivityGate,
+} from '@/lib/server/teaching-package/activity-generation-gate';
+import {
   guardedSceneContent,
   guideLeakIssue,
   type GuideAnswerGuard,
@@ -3895,6 +3901,17 @@ export async function generateClassroom(
         // g5.v11 (teacher-guide plan §8.5): a narration that states a checked answer
         // before the try is asked once more with this note. Unset on every other run.
         let guideNarrationNote: string | undefined;
+        // GTP DG5 T1 (g5.v16 only): the activity gate's one re-ask note. Unset on every
+        // other run (the gate is null), so their prompts never change.
+        let activityNarrationNote: string | undefined;
+        const activityGate = actionsAiCall
+          ? activityGateFor(
+              input.governed?.teachingModel,
+              input.subjectCode,
+              guideGuard,
+              safeOutline,
+            )
+          : null;
         const sceneIssuesBeforeActions = sceneIssues.length;
         // W6: the bank placeholder's narration is model-free and deterministic —
         // a successful Scene, never a fallback and never marked for review.
@@ -3954,7 +3971,11 @@ export async function generateClassroom(
                           bookPartOpener,
                           hasSlideImages,
                           slideImages,
-                          correctiveParts: [guideNarrationNote, correctiveContext],
+                          correctiveParts: [
+                            guideNarrationNote,
+                            activityNarrationNote,
+                            correctiveContext,
+                          ],
                           pageOpeners: independentSlideNarration,
                           onScientificIssueReports: (reports) => {
                             latestSceneScientificReports = reports;
@@ -4022,8 +4043,37 @@ export async function generateClassroom(
                   : undefined,
               );
         // C5.6: the narration, with every check and the guide-answer re-ask it always had.
+        // GTP DG5 T1 (H-1, g5.v16 only): every narration this Scene keeps passes the
+        // activity gate first (one re-ask with a codes-only note, then the failing pause or
+        // activity leaves and the speech stays), so the guide-answer check below always
+        // judges gated actions. A null gate (every other run), or a narration with nothing
+        // to judge: `null`, so the caller keeps its actions with no extra await (the run's
+        // pooled narrations keep their exact interleaving).
+        const gateActivities = (produced: Action[]): Promise<Action[]> | null =>
+          !activityGate || activityGate.check(produced).length === 0
+            ? null
+            : settleActivityGate(
+                activityGate,
+                produced,
+                async (correction) => {
+                  activityNarrationNote = correction;
+                  // The first narration's open issues are not the kept narration's.
+                  sceneIssues.length = sceneIssuesBeforeActions;
+                  try {
+                    return await produceActions();
+                  } finally {
+                    activityNarrationNote = undefined;
+                  }
+                },
+                {
+                  onCodes: (codes) => recordNarrationIssues(codes),
+                  onStripped: (findings) => void sceneIssues.push(activityGateIssue(findings)),
+                },
+              );
         const narrate = async () => {
           let actions = await produceActions();
+          const gated = gateActivities(actions);
+          if (gated) actions = await gated;
           // g5.v11 (plan §8.5): a try-it slide's or an attempt's narration never states a
           // checked answer. One more narration with a correction naming no value; still
           // stating it (D-19) → an attempt gets the model-free narration, a try-it slide
@@ -4039,6 +4089,8 @@ export async function generateClassroom(
               // The first narration's open issues are not the kept narration's.
               sceneIssues.length = sceneIssuesBeforeActions;
               actions = await produceActions();
+              const regated = gateActivities(actions);
+              if (regated) actions = await regated;
               const left = guideGuard.checkNarration(safeOutline, actions);
               if (left.length > 0) {
                 await recordNarrationIssues(['GUIDE_ANSWER_LEAK']);
@@ -4424,10 +4476,19 @@ export async function generateClassroom(
       const nativeContent = nativeGuard
         ? nativeGuard.cleanWording(planned, regenerated)
         : regenerated;
+      // GTP DG5 T1 (g5.v16 only): the native re-narration passes the activity gate too
+      // (no re-ask: what fails leaves, the speech stays). Null gate: the SAME actions.
+      const nativeGated = stripActivityGate(
+        activityGateFor(input.governed?.teachingModel, input.subjectCode, nativeGuard, planned),
+        nativeActions as never,
+      );
+      if (nativeGated.findings.length > 0) {
+        nativeRegisterIssues.push(activityGateIssue(nativeGated.findings));
+      }
       // Elements and actions are replaced together, only once both exist, so a
       // kept scene never pairs new element ids with old cues.
       canvas.elements = nativeContent.elements as never;
-      scene.actions = nativeActions as never;
+      scene.actions = nativeGated.actions as never;
       if (nativeRegisterIssues.length > 0) markSceneIssues(store, scene.id, nativeRegisterIssues);
     }
     loopSceneId = null;
@@ -4550,6 +4611,20 @@ export async function generateClassroom(
               ),
             );
             if (validatorFailed || fellBack || !trimmed || trimmed.length === 0) {
+              return null;
+            }
+            // GTP DG5 T1 (g5.v16 only): a trimmed narration whose pause or activity fails
+            // the activity gate is not kept; the original (gated) narration stays.
+            const trimGate = activityGateFor(
+              input.governed?.teachingModel,
+              input.subjectCode,
+              input.guideAnswerGuard,
+              safeOutline,
+            );
+            if (trimGate && trimGate.check(trimmed as never).length > 0) {
+              log.warn(
+                `Scene "${safeOutline.title}" narration trim failed the activity gate; keeping original narration`,
+              );
               return null;
             }
             return trimmed;

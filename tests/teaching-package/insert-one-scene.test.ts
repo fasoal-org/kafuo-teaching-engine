@@ -487,3 +487,61 @@ describe('insertOneScene — lecture board (W3)', () => {
     expect(result.scene.generationIssues?.[0]?.code).toBe('NARRATION_AUDIO_FAILED');
   });
 });
+
+// GTP DG5 T1 (H-1): the inserted slide's narration passes the activity gate on g5.v16 only.
+describe('insertOneScene — DG5 T1 activity gate', () => {
+  const leaking = {
+    id: 'act',
+    type: 'activity',
+    pattern: 'understanding_check',
+    prompt: 'الجواب 5 ، اكتبه',
+    inputType: 'numeric',
+    evaluation: 'deterministic',
+    key: { kind: 'numeric', value: '5' },
+  };
+  const actionsWith = () =>
+    vi.fn(async () => [{ id: 'a1', type: 'speech', text: 'Friction slows things.' }, leaking]);
+
+  it('g5.v16: re-asks once with a codes-only note, then strips the activity and keeps the speech', async () => {
+    const generateActions = actionsWith();
+    const { input } = run({
+      teachingModel: { key: 'g5', version: 'g5.v16' },
+      generateActions: generateActions as never,
+    });
+    const result = await insertOneScene(input);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(generateActions).toHaveBeenCalledTimes(2);
+    const second = (
+      generateActions.mock.calls[1] as unknown as [
+        unknown,
+        unknown,
+        unknown,
+        Record<string, unknown>,
+      ]
+    )[3];
+    expect(String(second.correctiveContext)).toContain('ACTIVITY_ANSWER_LEAK');
+    expect(String(second.correctiveContext)).not.toContain('الجواب');
+    expect((result.scene.actions ?? []).map((action) => action.type)).toEqual(['speech']);
+  });
+
+  it('g5.v15: no gate, one narration call (the version screen drops the activity as before)', async () => {
+    const generateActions = actionsWith();
+    const { input } = run({
+      teachingModel: { key: 'g5', version: 'g5.v15' },
+      generateActions: generateActions as never,
+    });
+    const result = await insertOneScene(input);
+    expect(result.ok).toBe(true);
+    expect(generateActions).toHaveBeenCalledTimes(1);
+    const first = (
+      generateActions.mock.calls[0] as unknown as [
+        unknown,
+        unknown,
+        unknown,
+        Record<string, unknown>,
+      ]
+    )[3];
+    expect(first).not.toHaveProperty('correctiveContext');
+  });
+});

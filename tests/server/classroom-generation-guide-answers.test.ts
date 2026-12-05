@@ -850,3 +850,74 @@ describe('generateClassroom — g5.v11 guide answer drawings (owner, 17 Nov 2026
     );
   });
 });
+
+// GTP DG5 T1 (H-1): a run's narration passes the activity gate on g5.v16 only: a slide's
+// leaking activity is re-asked once (codes-only note) and stripped (speech kept); a quiz
+// narration loses its activity without a re-ask (D-10). g5.v15 never re-asks.
+describe('generateClassroom — DG5 T1 activity gate', () => {
+  const ACTIVITY_ACTIONS = JSON.stringify([
+    { type: 'text', content: 'Canonical narration.' },
+    {
+      type: 'action',
+      name: 'activity',
+      params: {
+        pattern: 'understanding_check',
+        prompt: 'الجواب 5 ، اكتبه',
+        inputType: 'numeric',
+        evaluation: 'deterministic',
+        key: { kind: 'numeric', value: '5' },
+      },
+    },
+  ]);
+  const routeActivityModel = () => {
+    const narrations: string[] = [];
+    mocks.callLLM.mockImplementation(
+      async (request: { messages: Array<{ role: string; content: string }> }) => {
+        const system = request.messages.find((m) => m.role === 'system')?.content ?? '';
+        const user = request.messages.find((m) => m.role === 'user')?.content ?? '';
+        if (/Action Generator/.test(system)) {
+          narrations.push(user);
+          return { text: ACTIVITY_ACTIONS };
+        }
+        if (/^# Quiz Content Generator/m.test(system)) return { text: quizContent('A') };
+        return { text: slideContent('Body') };
+      },
+    );
+    return narrations;
+  };
+  const runFor = (version: string) =>
+    run({
+      ...baseInput,
+      governed: { ...baseInput.governed, teachingModel: { key: 'g5', version } },
+    });
+
+  it('g5.v16: each slide narration is asked once more, then the activity leaves', async () => {
+    const narrations = routeActivityModel();
+    const result = await runFor('g5.v16');
+    const corrected = narrations.filter((user) => user.includes('ACTIVITY_ANSWER_LEAK'));
+    // Two slides re-asked once each; the quiz narration never re-asked.
+    expect(corrected).toHaveLength(2);
+    expect(corrected.every((user) => !user.includes('الجواب 5 ،'))).toBe(true);
+    expect(narrations).toHaveLength(5);
+    for (const scene of result.scenes) {
+      expect((scene.actions ?? []).some((action) => action.type === 'activity')).toBe(false);
+      expect((scene.actions ?? []).some((action) => action.type === 'speech')).toBe(true);
+    }
+    const slide = result.scenes.find((scene) => scene.outlineId === 'open')!;
+    expect(
+      (slide as { generationIssues?: Array<{ code: string }> }).generationIssues?.map(
+        (issue) => issue.code,
+      ),
+    ).toContain('ACTIVITY_GATE_STRIPPED');
+  });
+
+  it('g5.v15: no gate, every narration asked once', async () => {
+    const narrations = routeActivityModel();
+    const result = await runFor('g5.v15');
+    expect(narrations).toHaveLength(3);
+    expect(narrations.some((user) => user.includes('ACTIVITY_'))).toBe(false);
+    for (const scene of result.scenes) {
+      expect((scene.actions ?? []).some((action) => action.type === 'activity')).toBe(false);
+    }
+  });
+});

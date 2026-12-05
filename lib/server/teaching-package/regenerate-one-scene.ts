@@ -15,6 +15,7 @@
  * `instruction` is the ONLY reviewer text this module receives. The audit
  * `reason` is deliberately not a parameter, so it can never reach a prompt.
  */
+import type { Action } from '@openmaic/dsl';
 import {
   assertGeneratedSlideScene,
   buildCompleteScene,
@@ -51,6 +52,12 @@ import {
   type SpeechRegisterPolicy,
 } from '@/lib/server/speech/register-policy';
 import { validateSceneActionStructure } from '@/lib/server/teaching-package/action-validation';
+import {
+  activityGateCodes,
+  activityGateFor,
+  settleActivityGate,
+  stripActivityGate,
+} from '@/lib/server/teaching-package/activity-generation-gate';
 import { screenDevelopmentVisualActions } from '@/lib/server/teaching-package/development-visual-actions';
 import { buildSceneAlignmentBaseline } from '@/lib/server/teaching-package/alignment';
 import { citedContentUnitIds } from '@/lib/server/teaching-package/content-unit-coverage';
@@ -1252,15 +1259,46 @@ async function slideActions(
       input.onNarrationIssues,
     );
   };
+  // GTP DG5 T1 (H-1, g5.v16 only): every narration kept passes the activity gate first
+  // (one re-ask with a codes-only note, then the failing pause/activity leaves and the
+  // speech stays), so the guide-answer check below judges gated actions. A null gate
+  // (every other version), or nothing to judge: `null`, the narration kept as it came.
+  const activityGate = activityGateFor(
+    input.teachingModel,
+    input.stage.subjectCode,
+    guard ?? null,
+    outline,
+  );
+  type Narration = Awaited<ReturnType<typeof narrationOf>>;
+  const gateActivities = (
+    produced: Narration,
+    narrationDirective: string | undefined,
+  ): Promise<Narration> | null =>
+    !activityGate || activityGate.check(produced as Action[]).length === 0
+      ? null
+      : (settleActivityGate(
+          activityGate,
+          produced as Action[],
+          async (correction) =>
+            (await narrationOf(
+              [narrationDirective, correction].filter(Boolean).join('\n\n'),
+            )) as Action[],
+          { onCodes: (codes) => input.onNarrationIssues?.(codes) },
+        ) as Promise<Narration>);
   let actions;
   try {
     actions = await narrationOf(directive);
+    const gated = gateActivities(actions, directive);
+    if (gated) actions = await gated;
     const leaks = guard ? guard.checkNarration(outline, actions) : [];
     if (guard && leaks.length > 0) {
       await input.onNarrationIssues?.(['GUIDE_ANSWER_LEAK']);
-      actions = await narrationOf(
-        [directive, guard.correction(outline, leaks)].filter(Boolean).join('\n\n'),
-      );
+      const guideDirective = [directive, guard.correction(outline, leaks)]
+        .filter(Boolean)
+        .join('\n\n');
+      actions = await narrationOf(guideDirective);
+      const regated = gateActivities(actions, guideDirective);
+      if (regated) actions = await regated;
       const left = guard.checkNarration(outline, actions);
       if (left.length > 0) {
         await input.onNarrationIssues?.(['GUIDE_ANSWER_LEAK']);
@@ -1570,6 +1608,16 @@ async function regenerateQuizScene(
       if (left.length > 0 && guard.settleNarration(settledOutline, left) === 'model_free') {
         actions = bankQuizActions(input.stage.language, input.stage.subjectCode);
       }
+    }
+    // GTP DG5 T1 (D-10, g5.v16 only): a quiz narration keeps no pause or activity (removed,
+    // never re-asked). A null gate (every other version): the SAME actions.
+    const quizGated = stripActivityGate(
+      activityGateFor(input.teachingModel, input.stage.subjectCode, guard ?? null, settledOutline),
+      actions as Action[],
+    );
+    if (quizGated.findings.length > 0) {
+      await input.onNarrationIssues?.(activityGateCodes(quizGated.findings));
+      actions = quizGated.actions as typeof actions;
     }
   } catch (error) {
     assertRoute();
