@@ -80,10 +80,7 @@
       "bookPartPlacement"
     ]
   },
-  "identityBumps": [
-    ["g5.v13", "g5.v14"],
-    ["g5.v15", "g5.v16"]
-  ],
+  "identityBumps": [["g5.v13", "g5.v14"]],
   "subjects": ["MATH", "PHYSICS", "CHEMISTRY", "BIOLOGY", "ARABIC", "SOCIAL_STUDIES", "ENGLISH"],
   "subjectSkills": {
     "MATH": { "skillId": "mathematics-academic-teaching", "version": "v4" },
