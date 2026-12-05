@@ -69,9 +69,11 @@ import {
 import {
   isBoardTeachingModel,
   isBookPartPlacementModel,
+  isDevelopmentTeachingModel,
   isLearnerFirstModel,
   isLessonBudgetModel,
   isMathV5Path,
+  isOneSlideCheckLesson,
   isTeacherParityModel,
 } from '@/lib/server/teaching-package/book-coverage';
 import {
@@ -131,6 +133,12 @@ export interface InsertOneSceneInput {
    * Present → an inserted try-it slide is leak-checked like the run's. Absent → unchanged.
    */
   guideAnswers?: GuideAnswerContext;
+  /**
+   * GTP DG2-WP4 W4 (g5.v16 only): the stored plan's outlines (`outline.outlines`), so the
+   * inserted slide's narration gets the plan's live questions and threads. Ignored on
+   * every other version.
+   */
+  planOutlines?: readonly SceneOutline[];
   now?: () => number;
   /** Test seams. */
   generateContent?: typeof generateSceneContent;
@@ -166,6 +174,28 @@ function lessonOutlinesWith(scenes: readonly AppScene[], outline: SceneOutline):
     ...ordered.filter((scene) => scene.order < outline.order).map(asOutline),
     outline,
     ...ordered.filter((scene) => scene.order >= outline.order).map(asOutline),
+  ];
+}
+
+/**
+ * GTP DG2-WP4 W4: the lesson's plan in Scene order — each live Scene as its stored plan
+ * outline (by outline id; its own outline when the plan has none) — with the inserted
+ * outline at its position.
+ */
+function planOutlinesWith(
+  scenes: readonly AppScene[],
+  planOutlines: readonly SceneOutline[],
+  outline: SceneOutline,
+): SceneOutline[] {
+  const byId = new Map(planOutlines.map((planned) => [planned.id, planned]));
+  const asPlanned = (scene: AppScene): SceneOutline =>
+    (scene.outlineId ? byId.get(scene.outlineId) : undefined) ??
+    outlineFromScene(scene as Scene, undefined);
+  const ordered = [...scenes].sort((a, b) => a.order - b.order);
+  return [
+    ...ordered.filter((scene) => scene.order < outline.order).map(asPlanned),
+    outline,
+    ...ordered.filter((scene) => scene.order >= outline.order).map(asPlanned),
   ];
 }
 
@@ -307,6 +337,15 @@ export async function insertOneScene(input: InsertOneSceneInput): Promise<Insert
       sentinel,
     ],
     sentinel,
+    // GTP DG2-WP4 W4 (g5.v16 only): the plan's live intents at the insertion point, and on
+    // MATH the same independence as full generation. Every other version: unchanged.
+    isDevelopmentTeachingModel(input.teachingModel)
+      ? {
+          outlines: planOutlinesWith(input.scenes, input.planOutlines ?? [], outline),
+          currentOutlineId: outline.id,
+          mathIndependent: isOneSlideCheckLesson(input.teachingModel, stage.subjectCode),
+        }
+      : undefined,
   );
   const fallbackCode: TeachingPackageErrorCode = input.governed
     ? 'GOVERNED_ACTION_GENERATION_FAILED'

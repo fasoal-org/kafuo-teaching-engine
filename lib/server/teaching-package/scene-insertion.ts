@@ -1170,6 +1170,10 @@ export async function insertGeneratedSlide(
       registerPolicy,
       ...(governedContext ? { governed: governedContext } : {}),
       teachingModel: context.version.teachingModel,
+      // GTP DG2-WP4 W4: the stored plan (read only on g5.v16, for its live intents).
+      ...(outlineRecord?.outlines
+        ? { planOutlines: outlineRecord.outlines as readonly SceneOutline[] }
+        : {}),
       // Quran and hadith (plan Q-14): a package generated under the rule pins
       // its book quotes; the chosen units' text supplies their exact wording.
       ...(readSacredQuotePins(outlineRecord?.sacredQuotes)

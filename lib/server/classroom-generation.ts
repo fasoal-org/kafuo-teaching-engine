@@ -28,6 +28,7 @@ import {
   isProhibitedWidgetOutline,
   visibleCanvasText,
   taughtPageNote,
+  liveIntentsFor,
   type AICallFn,
   type AgentInfo,
   type TaughtPageNote,
@@ -3593,6 +3594,9 @@ export async function generateClassroom(
     // the loop commits each Scene in plan order, as it awaits content. Every other run keeps
     // the serial step for step: a pool of one, committed before the next Scene starts.
     const slideNarrationIndependent = isMathLessonBudgetRun;
+    // GTP DG2-WP4 (owner DEC-09): the development Teaching Model's narration context.
+    const developmentRun =
+      input.governed !== undefined && isDevelopmentTeachingModel(input.governed.teachingModel);
     const assertNarrationAvailable = (): void => {
       if (narrationFailure !== undefined) throw narrationFailure;
     };
@@ -3858,6 +3862,9 @@ export async function generateClassroom(
           // g5.v13 only. Absent on every other run, so their narration prompt keeps its old
           // bytes (no planned-pages header, the 150-character speech tail, no earlier-pages list).
           ...(isLessonBudgetRun ? { taughtSoFar: [...taughtSoFar] } : {}),
+          // GTP DG2-WP4 W3 (g5.v16 only): the plan's live questions and threads at this
+          // page, read from the plan (never narration), so MATH independence is kept.
+          ...(developmentRun ? { liveIntents: liveIntentsFor(pages, pageIndex) } : {}),
         };
         let actionsFellBack = false;
         let latestSceneScientificReports: ScientificIssueReportInput[] = [];

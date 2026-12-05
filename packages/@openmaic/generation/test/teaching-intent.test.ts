@@ -13,6 +13,11 @@ import {
   stripIntentTags,
   withCarriedIntentTags,
 } from '../src/teaching-intent.js';
+import {
+  buildCourseContext,
+  LIVE_INTENTS_MAX_ENTRIES,
+  liveIntentLines,
+} from '../src/prompt-formatters.js';
 
 const PLAN = [
   { description: 'افتتاح الدرس. [open Q1: لماذا يتغير الميل؟] [thread T1: الدرج]' },
@@ -21,6 +26,50 @@ const PLAN = [
   { description: 'الميل بالقانون. [resolve Q1] [thread T1: الدرج] [visual: لاحظ الارتفاع]' },
   { description: 'الخلاصة. [resolve T1]' },
 ];
+
+describe('course context live-intent block (DG2-WP4 W2)', () => {
+  const ctx = {
+    pageIndex: 4,
+    totalPages: 5,
+    allTitles: ['أ', 'ب', 'ج', 'د', 'هـ'],
+    previousSpeeches: [],
+  };
+
+  it('absent or empty live intents give today’s bytes', () => {
+    const today = buildCourseContext(ctx);
+    expect(buildCourseContext({ ...ctx, liveIntents: undefined })).toBe(today);
+    expect(
+      buildCourseContext({ ...ctx, liveIntents: { open: [], resolvesHere: [], threadsHere: [] } }),
+    ).toBe(today);
+    expect(liveIntentLines(undefined)).toEqual([]);
+  });
+
+  it('present live intents append the plan block after the position lines', () => {
+    const text = buildCourseContext({ ...ctx, liveIntents: liveIntentsFor(PLAN, 4) });
+    expect(
+      text.endsWith(
+        [
+          '',
+          'Open questions and threads (from the lesson plan; ids and short labels only):',
+          '- Q1 (opened on page 1): لماذا يتغير الميل؟',
+          'This page resolves: Q1. Answer it explicitly and link back to it.',
+          'This page continues: T1 الدرج.',
+        ].join('\n'),
+      ),
+    ).toBe(true);
+  });
+
+  it('caps the entries at 6 and labels at 80 characters', () => {
+    const open = Array.from({ length: 9 }, (_, i) => ({
+      id: `Q${i + 1}`,
+      label: 'ل'.repeat(100),
+      openedOnPage: 1,
+    }));
+    const lines = liveIntentLines({ open, resolvesHere: [], threadsHere: [] });
+    expect(lines).toHaveLength(1 + LIVE_INTENTS_MAX_ENTRIES);
+    expect(lines[1]).toBe(`- Q1 (opened on page 1): ${'ل'.repeat(80)}`);
+  });
+});
 
 describe('teaching-intent tags (A1)', () => {
   it('parses every tag kind, labels capped at 80 characters', () => {

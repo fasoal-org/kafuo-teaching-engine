@@ -60,6 +60,13 @@ export function buildCourseContext(
     lines.push(...taught);
   }
 
+  // GTP DG2-WP4 W2 (g5.v16 only): the plan's live questions and threads at this page.
+  const intents = liveIntentLines(ctx.liveIntents);
+  if (intents.length > 0) {
+    lines.push('');
+    lines.push(...intents);
+  }
+
   // Previous page speech for transition reference
   if (ctx.previousSpeeches.length > 0) {
     lines.push('');
@@ -76,6 +83,42 @@ export function buildCourseContext(
   }
 
   return lines.join('\n');
+}
+
+/** At most this many live entries reach a prompt (W2: 6 entries × 80-character labels). */
+export const LIVE_INTENTS_MAX_ENTRIES = 6;
+const LIVE_INTENT_LABEL_MAX = 80;
+
+/**
+ * GTP DG2-WP4 W2: the live-intent block of the course context, or `[]` when there is
+ * none (every pinned version: the field is absent, so the prompt keeps its bytes).
+ */
+export function liveIntentLines(liveIntents: SceneGenerationContext['liveIntents']): string[] {
+  if (!liveIntents) return [];
+  const cap = (text: string) =>
+    text.length > LIVE_INTENT_LABEL_MAX ? text.slice(0, LIVE_INTENT_LABEL_MAX).trimEnd() : text;
+  const open = liveIntents.open.slice(0, LIVE_INTENTS_MAX_ENTRIES);
+  const threads = liveIntents.threadsHere.slice(
+    0,
+    Math.max(0, LIVE_INTENTS_MAX_ENTRIES - open.length),
+  );
+  const resolves = liveIntents.resolvesHere.slice(0, LIVE_INTENTS_MAX_ENTRIES);
+  if (open.length === 0 && threads.length === 0 && resolves.length === 0) return [];
+  const lines = ['Open questions and threads (from the lesson plan; ids and short labels only):'];
+  for (const entry of open) {
+    lines.push(`- ${entry.id} (opened on page ${entry.openedOnPage}): ${cap(entry.label)}`);
+  }
+  if (resolves.length > 0) {
+    lines.push(
+      `This page resolves: ${resolves.join(', ')}. Answer it explicitly and link back to it.`,
+    );
+  }
+  if (threads.length > 0) {
+    lines.push(
+      `This page continues: ${threads.map((thread) => `${thread.id} ${cap(thread.label)}`).join('; ')}.`,
+    );
+  }
+  return lines;
 }
 
 /** The most earlier pages {@link taughtSoFarLines} lists (the latest ones). */

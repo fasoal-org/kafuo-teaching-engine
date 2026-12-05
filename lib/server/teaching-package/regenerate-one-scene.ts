@@ -1142,7 +1142,19 @@ async function slideActions(
 
   let latestReports: ScientificIssueReportInput[] = [];
   const narrationOf = (narrationDirective: string | undefined) => {
-    const sceneCtx = actionContext(input.scenes as Scene[], pre as Scene);
+    // GTP DG2-WP4 W4 (g5.v16 only): the plan's live intents, and on MATH the same
+    // independence as full generation. Every other version: today's context.
+    const sceneCtx = actionContext(
+      input.scenes as Scene[],
+      pre as Scene,
+      isDevelopmentTeachingModel(input.teachingModel)
+        ? {
+            outlines: (input.outlineSnapshot?.outlines ?? []) as SceneOutline[],
+            currentOutlineId: outline.id,
+            mathIndependent: isOneSlideCheckLesson(input.teachingModel, input.stage.subjectCode),
+          }
+        : undefined,
+    );
     const spokenScript = resolveSpokenScriptOptions(input.stage.language, input.registerPolicy);
     return generateRegisterCompliantActions(
       async (registerCorrection) => {

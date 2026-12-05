@@ -32,6 +32,15 @@ export interface SceneGenerationContext {
    * another narration. Sent only with an empty `previousSpeeches`. Absent → unchanged prompt.
    */
   previousPage?: { title: string; keyPoints: readonly string[] };
+  /**
+   * g5.v16 (DG2-WP4): ids and short labels from the plan, never narration text; absent →
+   * unchanged prompt.
+   */
+  liveIntents?: {
+    open: Array<{ id: string; label: string; openedOnPage: number }>;
+    resolvesHere: string[];
+    threadsHere: Array<{ id: string; label: string }>;
+  };
 }
 
 /** One earlier generated page, as {@link SceneGenerationContext.taughtSoFar} lists it. */

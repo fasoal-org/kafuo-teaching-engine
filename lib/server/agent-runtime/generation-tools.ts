@@ -17,6 +17,7 @@ import {
   validateOutlineSlideSemantics,
   generateSceneActions,
   generateSceneContent,
+  liveIntentsFor,
   PBLGenerationError,
   type AICallFn,
   type ImageMapping,
@@ -363,11 +364,25 @@ export function collectUnresolvedMediaPlaceholders(scene: Scene): UnresolvedMedi
   return placeholders;
 }
 
-export function actionContext(scenes: readonly Scene[], current: Scene): SceneGenerationContext {
+export function actionContext(
+  scenes: readonly Scene[],
+  current: Scene,
+  /**
+   * GTP DG2-WP4 W4 (g5.v16 callers only): the lesson's plan in order and the current
+   * outline's id. The live questions and threads come from the plan (never narration);
+   * on a MATH lesson the context matches full generation: no previous narration, the
+   * previous page as its outline states it. Absent → today's context exactly.
+   */
+  v16?: {
+    outlines: readonly SceneOutline[];
+    currentOutlineId: string;
+    mathIndependent: boolean;
+  },
+): SceneGenerationContext {
   const ordered = [...scenes].sort((a, b) => a.order - b.order);
   const index = ordered.findIndex((scene) => scene.id === current.id);
   const previous = index > 0 ? ordered[index - 1] : undefined;
-  return {
+  const base: SceneGenerationContext = {
     pageIndex: Math.max(0, index) + 1,
     totalPages: ordered.length,
     allTitles: ordered.map((scene) => scene.title),
@@ -376,6 +391,29 @@ export function actionContext(scenes: readonly Scene[], current: Scene): SceneGe
       .map((action) => action.text)
       .filter(Boolean)
       .slice(-3),
+  };
+  if (!v16) return base;
+  const planIndex = v16.outlines.findIndex((outline) => outline.id === v16.currentOutlineId);
+  const liveIntents = planIndex >= 0 ? liveIntentsFor(v16.outlines, planIndex + 1) : undefined;
+  const previousOutline = planIndex > 0 ? v16.outlines[planIndex - 1] : undefined;
+  return {
+    ...base,
+    ...(v16.mathIndependent
+      ? {
+          previousSpeeches: [],
+          ...(previousOutline
+            ? {
+                previousPage: {
+                  title: previousOutline.title,
+                  keyPoints: (previousOutline.keyPoints ?? []).filter(
+                    (point) => typeof point === 'string',
+                  ),
+                },
+              }
+            : {}),
+        }
+      : {}),
+    ...(liveIntents ? { liveIntents } : {}),
   };
 }
 
