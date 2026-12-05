@@ -557,11 +557,13 @@ describe("invariant: legacy client + no new content = today's behaviour on every
 });
 
 describe('counterparts: a capable client or new content still fails closed', () => {
+  // GT-09: the capable cases run on new content (on an existing package the capability is
+  // not honoured: the GT-09 block below).
   it('document read: capable + context failure → AttemptHoldUnavailable; legacy + new content too', async () => {
-    reset('context', EXISTING);
+    reset('context', GENERATED);
     const capable = routeHold(true);
     await expect(
-      applyLearnerAttemptHold({ ...capable.input, body: documentOf(EXISTING) }, capable.deps),
+      applyLearnerAttemptHold({ ...capable.input, body: documentOf(GENERATED) }, capable.deps),
     ).rejects.toBeInstanceOf(AttemptHoldUnavailable);
     reset('context', GENERATED);
     const legacy = routeHold(false);
@@ -571,14 +573,15 @@ describe('counterparts: a capable client or new content still fails closed', () 
   });
 
   it('document read: normal conditions withhold the held check (capable; legacy on new content) and sign on new content', async () => {
-    reset('none', EXISTING);
+    reset('none', GENERATED);
     const capable = routeHold(true);
     const held = await applyLearnerAttemptHold(
-      { ...capable.input, body: documentOf(EXISTING) },
+      { ...capable.input, body: documentOf(GENERATED) },
       capable.deps,
     );
     expect(JSON.stringify(held.body)).not.toContain(SOLUTION_TEXT);
-    expect(held.signLinks).toBe(false);
+    expect(held.signLinks).toBe(true);
+    expect(state.calls.releases).toBe(1);
     reset('none', GENERATED);
     const legacy = routeHold(false);
     const generated = await applyLearnerAttemptHold(
@@ -623,21 +626,21 @@ describe('counterparts: a capable client or new content still fails closed', () 
   });
 
   it('TE Help: capable → withheld view; capable + context failure → SCENE_RUNTIME_UNAVAILABLE', async () => {
-    reset('none', EXISTING);
+    reset('none', GENERATED);
     const anchor = { versionId: VERSION, stageId: STAGE, sceneId: 'scene-check' };
     const shown = await resolveHelpAnchor(helpDeps(), grant, {
       ...anchor,
       attemptReleaseCapable: true,
     });
     expect(shown.sceneText).not.toContain(SOLUTION_TEXT);
-    reset('context', EXISTING);
+    reset('context', GENERATED);
     await expect(
       resolveHelpAnchor(helpDeps(), grant, { ...anchor, attemptReleaseCapable: true }),
     ).rejects.toMatchObject({ code: 'SCENE_RUNTIME_UNAVAILABLE' });
   });
 
   it('GTP DG5 T4: TE Help capable on a held scene → the anchor carries its guide answers (server-side)', async () => {
-    reset('none', EXISTING);
+    reset('none', GENERATED);
     state.guide = GUIDE;
     const anchor = await resolveHelpAnchor(helpDeps(), grant, {
       versionId: VERSION,
@@ -690,17 +693,18 @@ describe('N3: the Stage subject reaches the hold; an unknown subject keeps a che
   const anchor = { versionId: VERSION, stageId: STAGE, sceneId: 'scene-check' };
 
   it('TE Help (capable): run subject null → the Stage subject decides (CHEMISTRY ungates); none → held', async () => {
-    reset('none', EXISTING);
+    // GT-09: on new content (the capability is not honoured on an existing package).
+    reset('none', GENERATED);
     state.runSubject = null;
-    state.document = documentOf(EXISTING, 'CHEMISTRY');
+    state.document = documentOf(GENERATED, 'CHEMISTRY');
     const chemistry = await resolveHelpAnchor(helpDeps(), grant, {
       ...anchor,
       attemptReleaseCapable: true,
     });
     expect(chemistry.sceneText).toContain(SOLUTION_TEXT);
-    reset('none', EXISTING);
+    reset('none', GENERATED);
     state.runSubject = null;
-    state.document = documentOf(EXISTING, null);
+    state.document = documentOf(GENERATED, null);
     const unknown = await resolveHelpAnchor(helpDeps(), grant, {
       ...anchor,
       attemptReleaseCapable: true,
@@ -709,18 +713,59 @@ describe('N3: the Stage subject reaches the hold; an unknown subject keeps a che
   });
 
   it('per-scene read (capable): the subject comes from the loaded Stage; none → held', async () => {
+    // GT-09: on new content (the capability is not honoured on an existing package).
     const { input, deps } = routeHold(true);
-    reset('none', EXISTING);
+    reset('none', GENERATED);
     state.runSubject = null;
-    state.document = documentOf(EXISTING, 'CHEMISTRY');
+    state.document = documentOf(GENERATED, 'CHEMISTRY');
     const chemistry = await applyLearnerAttemptHold({ ...input, body: check }, deps);
     expect(chemistry.body).toBe(check);
-    reset('none', EXISTING);
+    reset('none', GENERATED);
     state.runSubject = null;
-    state.document = documentOf(EXISTING, null);
+    state.document = documentOf(GENERATED, null);
     const unknown = await applyLearnerAttemptHold({ ...input, body: check }, deps);
     expect(JSON.stringify(unknown.body)).not.toContain(SOLUTION_TEXT);
     expect(unknown.heldSceneIds).toEqual(['scene-check']);
+  });
+});
+
+/**
+ * GTP remediation GT-09: the client capability is never authorization. `attempt_release_v1`
+ * is honoured only on a Stage with new content; on an existing package a client that
+ * declares it gets exactly the legacy client's delivery on every path, under every fault.
+ */
+describe('GT-09: declaring attempt_release_v1 on an existing package acquires nothing', () => {
+  for (const fault of FAULTS) {
+    it(`document read (${fault}): the stored body, no release read, links unsigned`, async () => {
+      reset(fault, EXISTING);
+      const document = documentOf(EXISTING);
+      const { input, deps } = routeHold(true);
+      const out = await applyLearnerAttemptHold({ ...input, body: document }, deps);
+      expect(out.body).toBe(document);
+      expect(out.signLinks).toBe(false);
+      expect(out.heldSceneIds).toEqual([]);
+      expect(state.calls.releases).toBe(0);
+    });
+  }
+
+  it('per-scene read: the stored scene', async () => {
+    reset('none', EXISTING);
+    const { input, deps } = routeHold(true);
+    expect((await applyLearnerAttemptHold({ ...input, body: check }, deps)).body).toBe(check);
+  });
+
+  it('TE Help: grounds on the stored scene, no held answers, no access/context/release read', async () => {
+    reset('none', EXISTING);
+    state.guide = GUIDE;
+    const anchor = await resolveHelpAnchor(helpDeps(), grant, {
+      versionId: VERSION,
+      stageId: STAGE,
+      sceneId: 'scene-check',
+      attemptReleaseCapable: true,
+    });
+    expect(anchor.sceneText).toContain(SOLUTION_TEXT);
+    expect(heldAnswersOf(anchor)).toBeUndefined();
+    expect(state.calls).toEqual({ context: 0, releases: 0, access: 0, query: 0 });
   });
 });
 

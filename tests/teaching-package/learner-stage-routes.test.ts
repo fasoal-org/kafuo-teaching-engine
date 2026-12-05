@@ -17,6 +17,13 @@ const mocks = vi.hoisted(() => ({
   readLearnerScene: vi.fn(),
   context: vi.fn(),
   errors: [] as unknown[],
+  /** GT-09: the pinned version's own row (its Teaching Model decides admission). */
+  readVersion: vi.fn(),
+}));
+
+vi.mock('@/lib/persistence/teaching-package', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/persistence/teaching-package')>()),
+  readVersion: mocks.readVersion,
 }));
 
 vi.mock('@/lib/config/feature-flags', async (importOriginal) => ({
@@ -176,7 +183,69 @@ beforeEach(() => {
     document: { stage: { subjectCode: 'MATH' }, scenes: [explain, check] },
   });
   mocks.context.mockReset().mockResolvedValue(CONTEXT);
+  mocks.readVersion.mockReset().mockResolvedValue(versionRow('g5.v16'));
   errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+});
+
+function versionRow(teachingModelVersion: string) {
+  return {
+    id: VERSION,
+    tenantId: '7',
+    status: 'approved',
+    currentStageId: STAGE,
+    teachingModel: { key: 'g5', version: teachingModelVersion },
+  };
+}
+
+describe('GT-09: admission is server-side, by the pinned version (new content only)', () => {
+  const calls = () =>
+    mocks.showSolution.mock.calls.length +
+    mocks.recordActivityOutcome.mock.calls.length +
+    mocks.gradeLearnerStageQuiz.mock.calls.length;
+  const all = () => [
+    releases({
+      stageId: STAGE,
+      versionId: VERSION,
+      sceneId: 'scene-check',
+      activityId: 'one_slide_check:scene-check',
+      idempotencyKey: 'idem-1',
+    }),
+    outcomes({ stageId: STAGE, sceneId: 'scene-1', activityId: 'a1', outcome: 'answered' }),
+    quizGrades({ stageId: STAGE, sceneId: 'scene-q', answers: { q1: ['A'] } }),
+  ];
+
+  it('a learner on an existing package cannot reach any route by declaring the capability', async () => {
+    for (const pinned of ['g5.v15', 'g5.v12', 'g5.v1']) {
+      mocks.readVersion.mockResolvedValue(versionRow(pinned));
+      for (const response of await Promise.all(all())) {
+        expect(response.status).toBe(404);
+        expect(response.headers.get('cache-control')).toBe('no-store');
+      }
+    }
+    expect(calls()).toBe(0);
+    expect(mocks.access).not.toHaveBeenCalled();
+    // The version is read in the grant's own tenant.
+    expect(mocks.readVersion).toHaveBeenCalledWith(expect.anything(), VERSION, { tenantId: '7' });
+  });
+
+  it('an unknown version is 404; a version read failure is a retryable 503, never admitted', async () => {
+    mocks.readVersion.mockResolvedValue(null);
+    for (const response of await Promise.all(all())) expect(response.status).toBe(404);
+    mocks.readVersion.mockRejectedValue(new Error('db down'));
+    for (const response of await Promise.all(all())) expect(response.status).toBe(503);
+    expect(calls()).toBe(0);
+  });
+
+  it('a g5.v16 (new-content) version is admitted as before', async () => {
+    mocks.gradeLearnerStageQuiz.mockResolvedValue({ earned: 1, possible: 1, recorded: true });
+    const response = await quizGrades({
+      stageId: STAGE,
+      sceneId: 'scene-q',
+      answers: { q1: ['A'] },
+    });
+    expect(response.status).toBe(200);
+    expect(mocks.gradeLearnerStageQuiz).toHaveBeenCalledTimes(1);
+  });
 });
 afterEach(() => errorSpy.mockRestore());
 

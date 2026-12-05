@@ -174,6 +174,24 @@ function held() {
   return heldActivitiesOf(detectAttemptBoundaries(SCENES as never, CONTEXT.detector));
 }
 
+/**
+ * GTP remediation GT-09: the same scenes on a Stage with new content (the explanation's
+ * speech carries a measured duration, which only g5.v16 records). The capability is
+ * honoured only there, so every capable case below runs on it.
+ */
+function onNewContent<S extends { id: string }>(scenes: readonly S[]): S[] {
+  return scenes.map((s) =>
+    s.id === 'scene-explain'
+      ? ({
+          ...s,
+          actions: (s as unknown as { actions: object[] }).actions.map((action, index) =>
+            index === 0 ? { ...action, audioProvenance: { measuredDurationMs: 1200 } } : action,
+          ),
+        } as unknown as S)
+      : s,
+  );
+}
+
 beforeEach(() => {
   logs.info.mockClear();
   logs.warn.mockClear();
@@ -372,7 +390,7 @@ describe('applyLearnerAttemptHold (capability, releases, legacy)', () => {
       },
     ]);
     const out = await applyLearnerAttemptHold(
-      { ...base, body: document, scope, capable: true },
+      { ...base, body: { ...document, scenes: onNewContent(SCENES) }, scope, capable: true },
       { context: async () => CONTEXT, releases },
     );
     expect(releases).toHaveBeenCalledWith(
@@ -402,7 +420,7 @@ describe('applyLearnerAttemptHold (capability, releases, legacy)', () => {
       [scope, failing],
     ] as const) {
       const out = await applyLearnerAttemptHold(
-        { ...base, body: document, scope: s, capable: true },
+        { ...base, body: { ...document, scenes: onNewContent(SCENES) }, scope: s, capable: true },
         { context: async () => CONTEXT, releases },
       );
       expect(out.heldSceneIds).toEqual(['scene-check', 'scene-sol']);
@@ -413,7 +431,7 @@ describe('applyLearnerAttemptHold (capability, releases, legacy)', () => {
   it('the gated per-scene read: held → withheld scene, released → the stored scene', async () => {
     const deps = (released: boolean) => ({
       context: async () => CONTEXT,
-      loadScenes: async () => SCENES as never,
+      loadScenes: async () => onNewContent(SCENES) as never,
       releases: async () =>
         released
           ? [
@@ -542,8 +560,18 @@ describe('review M1: one held set everywhere, fail closed', () => {
 
   it('capable client + context failure → 503 (never a structural fallback)', async () => {
     await expect(
-      applyLearnerAttemptHold({ ...base, body: { scenes }, capable: true }, failing),
+      applyLearnerAttemptHold(
+        { ...base, body: { scenes: onNewContent(scenes) }, capable: true },
+        failing,
+      ),
     ).rejects.toBeInstanceOf(AttemptHoldUnavailable);
+    // GT-09: on an existing package the capability is not honoured: today's document.
+    const document = { scenes };
+    const legacy = await applyLearnerAttemptHold(
+      { ...base, body: document, capable: true },
+      failing,
+    );
+    expect(legacy.body).toBe(document);
   });
 
   it("R-291: legacy client + context failure + no new content → today's document, links unsigned", async () => {
@@ -579,7 +607,11 @@ describe('review M1: one held set everywhere, fail closed', () => {
         deps: { ...failing, releases: null },
       })(stageScenes as never, stageScenes[1] as never);
     await expect(hold(scenes, false)).resolves.toBe(scenes[1]);
-    await expect(hold(scenes, true)).rejects.toMatchObject({ code: 'SCENE_RUNTIME_UNAVAILABLE' });
+    // GT-09: a capable request on an existing package grounds as a legacy one.
+    await expect(hold(scenes, true)).resolves.toBe(scenes[1]);
+    await expect(hold(onNewContent(scenes), true)).rejects.toMatchObject({
+      code: 'SCENE_RUNTIME_UNAVAILABLE',
+    });
     await expect(hold(withBoundary(scenes, 'scene-ctx'), false)).rejects.toMatchObject({
       code: 'SCENE_RUNTIME_UNAVAILABLE',
     });
@@ -663,7 +695,7 @@ describe('review N3: an unknown subject never ungates a one-slide check', () => 
         tenantId: '1',
         scope: null,
         capable: true,
-        body: { scenes: SCENES },
+        body: { scenes: onNewContent(SCENES) },
       },
       { context: async () => unknown },
     );
@@ -685,7 +717,7 @@ describe('review M3: never hold an activity with no approved release event', () 
         tenantId: '1',
         scope: null,
         capable: true,
-        body: { scenes: SCENES },
+        body: { scenes: onNewContent(SCENES) },
       },
       { context: async () => chemistry },
     );
@@ -711,7 +743,7 @@ describe('review M4 + N1: Help grounds on the held view where enforcement applie
     const text = (scene: unknown) => renderSceneText(scene as AppScene, { quizAnalysis: false });
     const generated = withBoundary(SCENES, 'scene-check');
     for (const [capable, stage] of [
-      [true, SCENES],
+      [true, onNewContent(SCENES)],
       [false, generated],
     ] as const) {
       const check = stage.find((s) => s.id === 'scene-check')!;

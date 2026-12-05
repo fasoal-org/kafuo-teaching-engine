@@ -402,7 +402,9 @@ export function helpSceneHold(options: {
   stageSubjectCode?: string | null,
 ) => Promise<S> {
   return async (scenes, scene, stageSubjectCode) => {
-    if (!options.capable && !isNewContentStage(scenes)) return scene;
+    // GTP remediation GT-09: a capable request on an existing package grounds as a legacy
+    // one (the capability is honoured on new content only).
+    if (!isNewContentStage(scenes)) return scene;
     const scope = await options.scope().catch(() => null);
     // The enforcing path's own context read, kept for the held answers (no second read).
     let read: StageReleaseContext | null = null;
@@ -457,6 +459,9 @@ export function helpSceneHold(options: {
  * the Stage load or the database may fail and the output is unchanged (the context is read
  * only to log the DEC-04 (i) gap, best effort). Enforcement (withholding, and failing closed)
  * applies only to a capable client or a Stage with new content (condition 2).
+ * GT-09: on a loaded Stage, only a Stage with new content; a declared capability there only
+ * adds the release read. (A capable per-scene read whose Stage cannot be loaded still fails
+ * closed: that acquires nothing.)
  */
 export async function applyLearnerAttemptHold(
   input: LearnerAttemptHoldInput,
@@ -505,7 +510,10 @@ export async function applyLearnerAttemptHold(
   if (newContent && deps.markNewContent) {
     await deps.markNewContent(input.stageId).catch(() => undefined);
   }
-  if (!input.capable && !newContent) {
+  // GTP remediation GT-09: the client capability is never authorization. It is honoured only
+  // on a Stage with new content; on an existing package a client declaring it gets exactly
+  // the legacy client's body (no hold, no release read, links unchanged).
+  if (!newContent) {
     // Not awaited: the legacy read's latency and outcome stay today's.
     void logLegacyGap(scenes, { ...input, stageSubjectCode }, deps);
     return unchanged;

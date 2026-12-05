@@ -21,6 +21,8 @@ import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 
 import { parseClientCapabilities } from '@/lib/delivery/visual-action-compatibility';
+import { readVersion } from '@/lib/persistence/teaching-package';
+import { allowsDevelopmentVisualActions } from '@/lib/server/teaching-package/development-visual-actions';
 import { TeachingPackageError } from '@/lib/server/teaching-package/errors';
 import { readJsonObject } from '@/lib/server/teaching-package/route-helpers';
 import type { LearnerGrantContext, VerifiedLearnerGrant } from '@/lib/server/tutor/guards';
@@ -86,6 +88,35 @@ function kafuoErrorResponse(error: unknown): Response | null {
 }
 
 /**
+ * GTP remediation GT-09: server-side admission. These routes serve only a grant whose pinned
+ * version (read in the grant's own tenant) is a new-content Teaching Model version (g5.v16,
+ * `allowsDevelopmentVisualActions`); a learner on an existing package reads like an absent
+ * anchor (404) whatever capability it declares. A version that cannot be read is a retryable
+ * 503, never admission. Uses the existing version row and grant only (no flag).
+ *
+ * Which audience (supervised preview grants vs learner grants) may use them is the owner's
+ * open d-6 question; this check does not decide it.
+ */
+async function requireNewContentVersion(
+  deps: TutorRuntimeDeps,
+  grant: VerifiedLearnerGrant,
+): Promise<void> {
+  let version: Awaited<ReturnType<typeof readVersion>>;
+  try {
+    version = await readVersion(deps.pool, grant.versionId, { tenantId: grant.tenantId });
+  } catch {
+    throw new TeachingPackageError(
+      'LEARNER_ACCESS_UNAVAILABLE',
+      'the learner stage service is not available; try again shortly',
+      { retryAfterS: 5 },
+    );
+  }
+  if (!version || !allowsDevelopmentVisualActions(version.teachingModel)) {
+    throw new TeachingPackageError('NOT_FOUND', 'no learner stage route for this version');
+  }
+}
+
+/**
  * The body of one learner-stage route, run INSIDE the route's own `withLearnerGrant`:
  * capability, Stage grant, access scope, then `act`. The route wraps the guard's answer
  * in {@link withNoStore}.
@@ -118,6 +149,7 @@ export async function runLearnerStage(
   }
   const sceneId = id(body.sceneId, 'sceneId');
   const deps = await (options.resolveDeps ?? resolveTutorRuntimeDeps)();
+  await requireNewContentVersion(deps, grant);
   const access = await evaluateLearnerGrantAccess(grant, { pool: deps.pool });
   const refused = learnerDeliveryError(access);
   if (refused) throw refused;
