@@ -5,18 +5,25 @@ import { CLASSROOMS_DIR, isValidClassroomId } from '@/lib/server/classroom-stora
 import { parseRangeHeader } from '@/lib/server/http-range';
 import { createLogger } from '@/lib/logger';
 import {
-  decodeMediaAccessScope,
+  type ClassroomMediaSignature,
   type MediaAccessScope,
+  readClassroomMediaSignature,
   readGatedClassroomMediaAccess,
-  verifyClassroomMediaSignature,
 } from '@/lib/server/teaching-package/classroom-media-signature';
 import {
-  isProtectedMediaPath,
+  heldMediaOfVersion,
+  type HeldMediaClassification,
+  mediaFileKey,
   ProtectedMediaUnknown,
-  protectedMediaOfStage,
+  protectedMediaClassificationOfStage,
 } from '@/lib/server/teaching-package/protected-media';
+import { releasedFor } from '@/lib/server/teaching-package/learner-attempt-hold';
 import { readEditorGrants } from '@/lib/server/teaching-package/editor-grant';
 import { holdsLessonEditorGrant } from '@/lib/server/teaching-package/editor-grant-tenant-access';
+import {
+  getKafuoIntegrationClient,
+  isKafuoIntegrationConfigured,
+} from '@/lib/server/tutor/kafuo-integration-client';
 import { checkLearnerAccessScope, learnerDeliveryError } from '@/lib/server/tutor/learner-access';
 import { getVerdictStore } from '@/lib/server/visual-compliance';
 import { checksumOfFile, isHeldChecksum } from '@/lib/server/visual-compliance/delivery-hold';
@@ -64,6 +71,73 @@ async function learnerScopeRefusal(scope: MediaAccessScope): Promise<NextRespons
   );
 }
 
+function refuse(status: number, error: string, retryAfterS?: number): NextResponse {
+  return NextResponse.json(
+    { error },
+    {
+      status,
+      headers: {
+        'Cache-Control': 'no-store',
+        ...(retryAfterS === undefined ? {} : { 'Retry-After': String(retryAfterS) }),
+      },
+    },
+  );
+}
+
+/**
+ * GTP fix-plan V1.1 A3 rules 2, 3 and 5: the refusal for a protected (held) file, or null to
+ * serve it (`private, no-store`). Only an editor grant (authoring), or a v2/v3 learner link
+ * whose scope Kafuo still admits and one of whose held activities the backend reports
+ * released, serves it. Never a v1 link, the `openmaic_access` cookie or an unsigned request.
+ * On a classification fault the release cannot be read: a learner link is refused, retryable.
+ */
+async function heldMediaRefusal(input: {
+  req: NextRequest;
+  classroomId: string;
+  fileKey: string;
+  signed: ClassroomMediaSignature;
+  classificationFault: boolean;
+  stageHeld: HeldMediaClassification | undefined;
+  versionHeld: HeldMediaClassification | null;
+}): Promise<NextResponse | null> {
+  const { signed } = input;
+  if (await holdsLessonEditorGrant(input.req.headers, input.classroomId)) return null;
+  if (signed.kind === 'none' || signed.kind === 'v1') {
+    return refuse(401, 'Media link expired or invalid');
+  }
+  if (input.classificationFault) {
+    return refuse(503, 'Media temporarily unavailable; retry', 5);
+  }
+  // ET-16 (c) / GT-02: the learner the link was signed for must still be admitted.
+  const scopeRefusal = await learnerScopeRefusal(signed.scope);
+  if (scopeRefusal) return scopeRefusal;
+  // Rule 3: the release of the held activities that reference this file, read with the
+  // SIGNING version for v3 (rule 4) or the Stage's own version, derived on the server, for v2.
+  const classification =
+    input.versionHeld && input.versionHeld.activitiesByPath.has(input.fileKey)
+      ? input.versionHeld
+      : input.stageHeld;
+  const activities = classification?.activitiesByPath.get(input.fileKey) ?? [];
+  if (!classification || activities.length === 0) {
+    return refuse(403, 'Media not released');
+  }
+  const released = await releasedFor(
+    activities,
+    { scope: signed.scope, versionId: classification.versionId },
+    {
+      releases: isKafuoIntegrationConfigured()
+        ? (body) => getKafuoIntegrationClient().activityReleases(body)
+        : null,
+    },
+    classification.subjectCode,
+  );
+  // A file a released scene shows is no longer withheld from this learner.
+  if (!activities.some((activity) => released.has(activity.activityId))) {
+    return refuse(403, 'Media not released');
+  }
+  return null;
+}
+
 /** Bridge a fs ReadStream into a web ReadableStream, propagating errors and cancel. */
 function toWebStream(stream: ReadStream): ReadableStream {
   return new ReadableStream({
@@ -101,11 +175,66 @@ export async function GET(
     return NextResponse.json({ error: 'Invalid path' }, { status: 404 });
   }
 
+  // GTP DG1-WP3 T6 (D6 c, condition 3): a file a held scene references needs more than the
+  // ACCESS_CODE gate, WHATEVER `ACCESS_CODE` says, and is never cached publicly or immutably.
+  // Review N2 (R-292): only a Stage with NEW content is enforced. Every other classroom is
+  // served exactly as before, whatever fails (DEC-04, A3 rule 8).
+  // GTP fix-plan V1.1 A3: the set is the Stage's AND, for a v3 link, the signing version's
+  // (rule 4: a predecessor Stage's file a held scene references); a classification fault on
+  // a Stage known to carry new content, or of a v3 link's version, makes the requested file
+  // protected (rule 5); a protected file is served only by `heldMediaRefusal` (rules 2–3).
+  const accessCode = process.env.ACCESS_CODE;
+  const signed = readClassroomMediaSignature({
+    classroomId,
+    segments: pathSegments,
+    searchParams: new URL(req.url).searchParams,
+  });
+  const fileKey = mediaFileKey(classroomId, pathSegments);
+  let protectedFile = false;
+  let classificationFault = false;
+  let stageHeld: HeldMediaClassification | undefined;
+  let versionHeld: HeldMediaClassification | null = null;
+  try {
+    const stage = await protectedMediaClassificationOfStage(classroomId);
+    protectedFile = stage.paths.has(fileKey);
+    stageHeld = stage.held;
+  } catch (error) {
+    log.warn(
+      `Protected media set unavailable [classroomId=${classroomId}]: ${error instanceof Error ? error.name : 'unknown'}`,
+    );
+    classificationFault = error instanceof ProtectedMediaUnknown;
+    protectedFile = classificationFault;
+  }
+  if (signed.kind === 'v3') {
+    try {
+      versionHeld = await heldMediaOfVersion(signed.versionId, signed.scope.tenantId);
+      if (versionHeld.paths.has(fileKey)) protectedFile = true;
+    } catch (error) {
+      log.warn(
+        `Protected media set of the signing version unavailable [classroomId=${classroomId}]: ${error instanceof Error ? error.name : 'unknown'}`,
+      );
+      // A v3 link is issued only on new content: its version's set unknown is a fault.
+      classificationFault = true;
+      protectedFile = true;
+    }
+  }
+  if (protectedFile) {
+    const refused = await heldMediaRefusal({
+      req,
+      classroomId,
+      fileKey,
+      signed,
+      classificationFault,
+      stageHeld,
+      versionHeld,
+    });
+    if (refused) return refused;
+  }
+
   // ACCESS_CODE gate: a read needs the browser's access cookie (admins) or a
   // link signed at learner delivery (the mobile player, which sends no
   // credential). Without ACCESS_CODE the read stays open, as before.
-  const accessCode = process.env.ACCESS_CODE;
-  if (accessCode) {
+  if (accessCode && !protectedFile) {
     let access = readGatedClassroomMediaAccess({
       accessCode,
       accessCookie: req.cookies.get('openmaic_access')?.value,
@@ -133,53 +262,6 @@ export async function GET(
     // revoked learner stops receiving media before the grant expires. Fails closed.
     if (access.scope) {
       const refused = await learnerScopeRefusal(access.scope);
-      if (refused) return refused;
-    }
-  }
-
-  // GTP DG1-WP3 T6 (D6 c, condition 3): a file a held scene references needs a valid signed
-  // link (or an editor grant / the gated access cookie above) WHATEVER `ACCESS_CODE` says,
-  // and is never cached publicly or immutably.
-  // Review N2 (R-292): only a Stage with NEW content is enforced. Every other classroom is
-  // served exactly as before, whatever fails. On a Stage known to carry new content whose
-  // protected set cannot be read, the requested file is treated as protected (a signed link
-  // or an editor grant, `no-store`); a learner's links on such a Stage are signed.
-  let protectedFile = false;
-  try {
-    protectedFile = isProtectedMediaPath(
-      await protectedMediaOfStage(classroomId),
-      classroomId,
-      pathSegments,
-    );
-  } catch (error) {
-    log.warn(
-      `Protected media set unavailable [classroomId=${classroomId}]: ${error instanceof Error ? error.name : 'unknown'}`,
-    );
-    protectedFile = error instanceof ProtectedMediaUnknown;
-  }
-  if (protectedFile && !accessCode) {
-    const search = req.nextUrl.searchParams;
-    const signed = verifyClassroomMediaSignature(
-      classroomId,
-      pathSegments,
-      search.get('exp'),
-      search.get('sig'),
-      Date.now(),
-      search.get('as'),
-    );
-    if (!signed && !(await holdsLessonEditorGrant(req.headers, classroomId))) {
-      return NextResponse.json(
-        { error: 'Media link expired or invalid' },
-        { status: 401, headers: { 'Cache-Control': 'no-store' } },
-      );
-    }
-    // GTP remediation GT-02: a protected file on a link signed for a learner is re-validated
-    // with Kafuo exactly as under ACCESS_CODE (ET-16 c), so a revoked learner, or another
-    // student holding the link, stops receiving it before the link expires.
-    const scopeParam = search.get('as');
-    const scope = signed && scopeParam !== null ? decodeMediaAccessScope(scopeParam) : null;
-    if (scope) {
-      const refused = await learnerScopeRefusal(scope);
       if (refused) return refused;
     }
   }

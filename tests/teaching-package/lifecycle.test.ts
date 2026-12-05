@@ -711,6 +711,46 @@ describe('teaching package lifecycle', () => {
         toStatus: 'approved',
         relatedVersionId: null,
       });
+      // GTP fix-plan V1.1 A3 rule 7: a pinned approval records nothing (DEC-04).
+      expect(events.at(-1)?.data).toBeNull();
+    });
+
+    it('A3 rule 7: a g5.v16 approval records its attempt-protection classification', async () => {
+      const { versionId, stageId } = await seedVersion({ status: 'draft' });
+      const store = createOwnerBoundDocumentStore<AppScene, AppStage>({
+        pool,
+        ownerId: TEACHING_PACKAGE_STAGE_OWNER,
+        validateScene: validateAppScene,
+        validateStage: validateAppStage,
+        mutationFence: teachingPackageStageGuardFence(),
+      });
+      // A `pause` action is content only a development version generates (new content).
+      const scene = {
+        ...makeSlideScene('scene-1', stageId, 1),
+        actions: [
+          { id: 'p1', type: 'pause', purpose: 'thinking', resume: 'auto', durationMs: 2000 },
+        ],
+      } as unknown as AppScene;
+      await store.saveDocument(makeDocument(stageId, 'Lifecycle', [scene]));
+      await submitForReview(tx(), { tenantId: 'tenant-test', versionId, actorRef: 'actor-1' });
+      await pool.query(
+        `UPDATE teaching_package_versions SET teaching_model_version = 'g5.v16' WHERE id = $1`,
+        [versionId],
+      );
+      await approve(tx(), { tenantId: 'tenant-test', versionId, actorRef: 'reviewer-1' });
+      const events = await listReviewEvents(qp(), versionId);
+      expect(events.at(-1)).toMatchObject({
+        eventType: 'approved',
+        data: {
+          attemptProtection: {
+            v: 1,
+            stageId,
+            protectedMedia: [],
+            heldSceneIds: [],
+            activities: [],
+          },
+        },
+      });
     });
 
     it('refuses approval when the stage changed since submission', async () => {

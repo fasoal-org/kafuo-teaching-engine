@@ -48,6 +48,12 @@ const state = vi.hoisted(() => ({
   scopeChecks: 0,
   /** GT-01/GT-02 follow-up: the verified grants a Pi request carries. */
   piGrants: [] as unknown[],
+  /** GTP fix-plan V1.1 A3: the release the backend reports for every asked activity. */
+  releaseReasons: [] as string[],
+  /** A3: per-Stage documents (a predecessor Stage); falls back to `document`. */
+  documents: {} as Record<string, unknown>,
+  /** A3: the request's `openmaic_access` cookie. */
+  accessCookie: undefined as string | undefined,
   realpath: vi.fn(),
   stat: vi.fn(),
   createReadStream: vi.fn(),
@@ -126,9 +132,9 @@ vi.mock('@/lib/server/tutor/held-answer-guard', async (importOriginal) => {
 });
 vi.mock('@/lib/server/agent-runtime/owner-scoped-documents', () => ({
   getOwnerScopedDocumentStore: async () => ({
-    loadDocument: async () => {
+    loadDocument: async (stageId: string) => {
       if (state.fault === 'stage-load') throw new Error('stage store down');
-      return state.document;
+      return state.documents[stageId] ?? state.document;
     },
   }),
 }));
@@ -167,10 +173,18 @@ vi.mock('@/lib/server/tutor/kafuo-integration-client', async (importOriginal) =>
   ...(await importOriginal<typeof import('@/lib/server/tutor/kafuo-integration-client')>()),
   isKafuoIntegrationConfigured: () => true,
   getKafuoIntegrationClient: () => ({
-    activityReleases: async () => {
+    activityReleases: async (request: {
+      activities: Array<{ sceneId: string; activityId: string }>;
+    }) => {
       state.calls.releases += 1;
       if (state.fault === 'db') throw new Error('backend down');
-      return [];
+      return request.activities.flatMap((activity) =>
+        state.releaseReasons.map((reason) => ({
+          sceneId: activity.sceneId,
+          activityId: activity.activityId,
+          reason,
+        })),
+      );
     },
   }),
 }));
@@ -196,7 +210,13 @@ import {
   type LearnerAttemptHoldDeps,
 } from '@/lib/server/teaching-package/learner-attempt-hold';
 import { readLearnerScene, readVersionScene } from '@/lib/server/teaching-package/learner-scene';
-import { clearProtectedMediaCache } from '@/lib/server/teaching-package/protected-media';
+import {
+  attemptProtectionForApproval,
+  clearProtectedMediaCache,
+  heldMediaOfVersion,
+  invalidateProtectedMedia,
+} from '@/lib/server/teaching-package/protected-media';
+import { createAccessToken } from '@/lib/server/access-token';
 import {
   isMarkedProtectedStage,
   markProtectedStage,
@@ -420,11 +440,23 @@ function stream() {
 }
 
 function media(file: string, query = '', segments: string[] = ['media', file]) {
-  const url = `http://localhost/api/classroom-media/${STAGE}/${segments.join('/')}${query}`;
+  return mediaOf(STAGE, segments, query);
+}
+
+function mediaOf(classroomId: string, segments: string[], query = '') {
+  const url = `http://localhost/api/classroom-media/${classroomId}/${segments.join('/')}${query}`;
   const req = new Request(url);
-  Object.assign(req, { nextUrl: new URL(url), cookies: { get: () => undefined } });
+  Object.assign(req, {
+    nextUrl: new URL(url),
+    cookies: {
+      get: (name: string) =>
+        name === 'openmaic_access' && state.accessCookie
+          ? { value: state.accessCookie }
+          : undefined,
+    },
+  });
   return mediaGET(req as unknown as NextRequest, {
-    params: Promise.resolve({ classroomId: STAGE, path: segments }),
+    params: Promise.resolve({ classroomId, path: segments }),
   });
 }
 
@@ -438,6 +470,9 @@ function reset(fault: Fault, scenes: unknown[]) {
   state.scopeOutcome = { kind: 'allowed' };
   state.scopeChecks = 0;
   state.piGrants = [];
+  state.releaseReasons = [];
+  state.documents = {};
+  state.accessCookie = undefined;
   clearPiStageModelCacheForTests();
   clearStageReleaseContextCache();
   clearProtectedMediaCache();
@@ -713,9 +748,19 @@ describe('counterparts: a capable client or new content still fails closed', () 
     reset('none', GENERATED);
     expect((await media('tts-s-sol-abc.mp3')).status).toBe(401);
     expect((await media('tts-e1-abc.mp3')).status).toBe(200);
+    // GTP fix-plan V1.1 A3: a held file needs a learner-scoped link AND a release (an unscoped
+    // v1 link, which this test served before A3, is refused: rule 2).
+    const v1 = signLearnerMediaUrls(
+      `/api/classroom-media/${STAGE}/media/tts-s-sol-abc.mp3`,
+      Math.floor(Date.now() / 1000) + 600,
+    );
+    expect((await media('tts-s-sol-abc.mp3', v1.slice(v1.indexOf('?')))).status).toBe(401);
+    state.releaseReasons = ['show_solution', 'verified_attempt'];
     const signed = signLearnerMediaUrls(
       `/api/classroom-media/${STAGE}/media/tts-s-sol-abc.mp3`,
       Math.floor(Date.now() / 1000) + 600,
+      { tenantId: TENANT, studentRef: 'ref-1', learningItemId: '9', learningItemType: 'lesson' },
+      VERSION,
     );
     const ok = await media('tts-s-sol-abc.mp3', signed.slice(signed.indexOf('?')));
     expect(ok.status).toBe(200);
@@ -831,13 +876,22 @@ describe('GT-02: protected scene and media delivery fail closed on new content',
     expect((await media('tts-s-sol-abc.mp3')).status).toBe(401);
     expect((await media('tts-e1-abc.mp3')).status).toBe(401);
     expect(await isMarkedProtectedStage(STAGE)).toBe(true);
+    // GTP fix-plan V1.1 A3 rule 5 (A-N6): while the set is unknown a learner link cannot be
+    // checked against its release. Before A3 this signed v1 link was served; now an unscoped
+    // link is refused and a scoped one is refused retryably (503).
     const signed = signLearnerMediaUrls(
       `/api/classroom-media/${STAGE}/media/tts-s-sol-abc.mp3`,
       Math.floor(Date.now() / 1000) + 600,
     );
-    const ok = await media('tts-s-sol-abc.mp3', signed.slice(signed.indexOf('?')));
-    expect(ok.status).toBe(200);
-    expect(ok.headers.get('Cache-Control')).toBe('private, no-store');
+    const refused = await media('tts-s-sol-abc.mp3', signed.slice(signed.indexOf('?')));
+    expect(refused.status).toBe(401);
+    expect(refused.headers.get('Cache-Control')).toBe('no-store');
+    const scoped = signLearnerMediaUrls(
+      `/api/classroom-media/${STAGE}/media/tts-s-sol-abc.mp3`,
+      Math.floor(Date.now() / 1000) + 600,
+      { tenantId: TENANT, studentRef: 'ref-1', learningItemId: '9', learningItemType: 'lesson' },
+    );
+    expect((await media('tts-s-sol-abc.mp3', scoped.slice(scoped.indexOf('?')))).status).toBe(503);
   });
 
   it('media: a version-resolution failure on new content is never "nothing protected"', async () => {
@@ -884,6 +938,8 @@ describe('GT-02: protected scene and media delivery fail closed on new content',
       scope,
     );
     const query = signed.slice(signed.indexOf('?'));
+    // GTP fix-plan V1.1 A3 rule 3: served only once released (A-N4 in the A3 block).
+    state.releaseReasons = ['show_solution', 'verified_attempt'];
     expect((await media('tts-s-sol-abc.mp3', query)).status).toBe(200);
     expect(state.scopeChecks).toBe(1);
     state.scopeOutcome = { kind: 'denied', reason: 'subscription_inactive' };
@@ -1561,5 +1617,235 @@ describe('A2: guard corpus and the empty-set rule (Pi and Help)', () => {
     reset('none', GENERATED);
     vi.mocked(readVersion).mockRejectedValueOnce(new Error('db down'));
     await expect(helpGuard(staffGrant)).rejects.toThrow();
+  });
+});
+
+/**
+ * GTP fix-plan V1.1 A3 (GT-02, d-23): held media of a new-content (g5.v16) Stage. A valid
+ * signature alone never serves a held file: only an editor grant, or a v2/v3 learner link
+ * whose scope Kafuo still admits AND whose held activities the backend reports released
+ * (the existing release read). v1 links and the `openmaic_access` cookie never open a held
+ * file; a v3 link's set is its signing version's (the predecessor gap); a classification
+ * fault treats every learner-signed file of the Stage as protected (refused, retryable);
+ * pinned versions keep DEC-04.
+ */
+describe('A3: held media is released media; old links and the access cookie never open it', () => {
+  const stageDir = `${CLASSROOMS_ROOT}/${STAGE}`;
+  const SCOPE = {
+    tenantId: TENANT,
+    studentRef: 'ref-1',
+    learningItemId: '9',
+    learningItemType: 'lesson',
+  };
+  const HELD = 'tts-s-sol-abc.mp3';
+  const OPEN = 'tts-e1-abc.mp3';
+  const RELEASED = ['show_solution', 'verified_attempt'];
+  const exp = () => Math.floor(Date.now() / 1000) + 600;
+  function link(stageId: string, file: string, scope: typeof SCOPE | null, versionId?: string) {
+    const signed = signLearnerMediaUrls(
+      `/api/classroom-media/${stageId}/media/${file}`,
+      exp(),
+      scope,
+      versionId,
+    );
+    return signed.slice(signed.indexOf('?'));
+  }
+  beforeEach(async () => {
+    await mkdir(stageDir, { recursive: true });
+  });
+  afterEach(async () => {
+    await rm(CLASSROOMS_ROOT, { recursive: true, force: true });
+  });
+
+  it('rule 1: a v3 link binds the signing version; without a version the links are unchanged', async () => {
+    const v3 = link(STAGE, HELD, SCOPE, VERSION);
+    expect(v3).toContain(`&vid=${VERSION}&sig=`);
+    const e = exp();
+    const doc = { a: `/api/classroom-media/${STAGE}/media/${HELD}` };
+    expect(signLearnerMediaUrls(doc, e, SCOPE, null)).toEqual(signLearnerMediaUrls(doc, e, SCOPE));
+    expect(JSON.stringify(signLearnerMediaUrls(doc, e, SCOPE))).not.toContain('vid=');
+    // A v3 link with its version changed is no link at all.
+    reset('none', GENERATED);
+    state.releaseReasons = RELEASED;
+    expect((await media(OPEN, link(STAGE, OPEN, SCOPE, VERSION))).status).toBe(200);
+    const forged = link(STAGE, HELD, SCOPE, VERSION).replace(`vid=${VERSION}`, 'vid=tpv-other');
+    expect((await media(HELD, forged)).status).toBe(401);
+  });
+
+  it('A-N4: a held file on a valid v2 or v3 link is refused before release, served after', async () => {
+    for (const query of [link(STAGE, HELD, SCOPE), link(STAGE, HELD, SCOPE, VERSION)]) {
+      reset('none', GENERATED);
+      const refused = await media(HELD, query);
+      expect(refused.status).toBe(403);
+      expect(refused.headers.get('Cache-Control')).toBe('no-store');
+      expect(state.calls.releases).toBe(1);
+      state.releaseReasons = RELEASED;
+      const ok = await media(HELD, query);
+      expect(ok.status).toBe(200);
+      expect(ok.headers.get('Cache-Control')).toBe('private, no-store');
+    }
+  });
+
+  it('A-N4: a released file is still refused to a learner Kafuo no longer admits', async () => {
+    reset('none', GENERATED);
+    state.releaseReasons = RELEASED;
+    state.scopeOutcome = { kind: 'denied', reason: 'subscription_inactive' };
+    expect((await media(HELD, link(STAGE, HELD, SCOPE, VERSION))).status).toBe(403);
+  });
+
+  it('A-N10: an unscoped v1 link or the access cookie never opens a held file', async () => {
+    reset('none', GENERATED);
+    state.releaseReasons = RELEASED;
+    expect((await media(HELD, link(STAGE, HELD, null))).status).toBe(401);
+    vi.stubEnv('ACCESS_CODE', 'gate-code');
+    state.accessCookie = createAccessToken('gate-code');
+    const cookie = await media(HELD);
+    expect(cookie.status).toBe(401);
+    expect(cookie.headers.get('Cache-Control')).toBe('no-store');
+    expect((await media(HELD, link(STAGE, HELD, null))).status).toBe(401);
+    // A file no held scene references keeps the cookie and v1 paths (today's).
+    expect((await media(OPEN)).status).toBe(200);
+    state.accessCookie = undefined;
+    expect((await media(OPEN, link(STAGE, OPEN, null))).status).toBe(200);
+    // Under the gate the v3 learner link still serves a released held file.
+    expect((await media(HELD, link(STAGE, HELD, SCOPE, VERSION))).status).toBe(200);
+  });
+
+  it('A-N5: a predecessor-Stage file a held scene references is refused before release', async () => {
+    const PRED = 'stage-inv-pred';
+    const PRED_FILE = 'tts-s-sol-pred.mp3';
+    const predCheck = {
+      ...(GENERATED[1] as typeof check),
+      actions: check.actions.map((action) =>
+        action.id === 's-sol'
+          ? { ...action, audioUrl: `/api/classroom-media/${PRED}/media/${PRED_FILE}` }
+          : action,
+      ),
+    };
+    reset('none', [explain, predCheck]);
+    // The predecessor Stage itself carries no new content (its own classification is empty).
+    state.documents[PRED] = documentOf(EXISTING);
+    await mkdir(`${CLASSROOMS_ROOT}/${PRED}`, { recursive: true });
+    const query = link(PRED, PRED_FILE, SCOPE, VERSION);
+    const refused = await mediaOf(PRED, ['media', PRED_FILE], query);
+    expect(refused.status).toBe(403);
+    state.releaseReasons = RELEASED;
+    const ok = await mediaOf(PRED, ['media', PRED_FILE], query);
+    expect(ok.status).toBe(200);
+    expect(ok.headers.get('Cache-Control')).toBe('private, no-store');
+  });
+
+  it('A-N6: a cold classifier fault on a g5.v16 Stage refuses the held file and withholds the held scene', async () => {
+    reset('none', GENERATED);
+    state.releaseReasons = RELEASED;
+    expect((await media(OPEN)).status).toBe(200); // classifies and marks the Stage
+    clearProtectedMediaCache();
+    state.fault = 'stage-load';
+    for (const query of [link(STAGE, HELD, SCOPE), link(STAGE, HELD, SCOPE, VERSION)]) {
+      const res = await media(HELD, query);
+      expect(res.status).toBe(503);
+      expect(res.headers.get('Cache-Control')).toBe('no-store');
+      expect(res.headers.get('Retry-After')).toBe('5');
+    }
+    expect((await media(HELD, link(STAGE, HELD, null))).status).toBe(401);
+    const { input, deps } = routeHold(false);
+    await expect(applyLearnerAttemptHold({ ...input, body: check }, deps)).rejects.toBeInstanceOf(
+      AttemptHoldUnavailable,
+    );
+  });
+
+  it('A-N11: on a classification fault a v2 or v3 learner link to ANY file of the Stage is protected', async () => {
+    reset('context', GENERATED);
+    state.releaseReasons = RELEASED;
+    for (const query of [link(STAGE, OPEN, SCOPE), link(STAGE, OPEN, SCOPE, VERSION)]) {
+      const res = await media(OPEN, query);
+      expect(res.status).toBe(503);
+      expect(res.headers.get('Cache-Control')).toBe('no-store');
+    }
+    expect((await media(OPEN, link(STAGE, OPEN, null))).status).toBe(401);
+    expect((await media(OPEN)).status).toBe(401);
+  });
+
+  it('A-N13 / rule 8: pinned versions keep v1, v2 and the cookie exactly as today', async () => {
+    reset('none', EXISTING);
+    for (const query of ['', link(STAGE, HELD, null), link(STAGE, HELD, SCOPE)]) {
+      const res = await media(HELD, query);
+      expect(res.status).toBe(200);
+      expect(res.headers.get('Cache-Control')).toBe('public, max-age=86400, immutable');
+    }
+    vi.stubEnv('ACCESS_CODE', 'gate-code');
+    state.accessCookie = createAccessToken('gate-code');
+    const cookie = await media(HELD);
+    expect(cookie.status).toBe(200);
+    expect(cookie.headers.get('Cache-Control')).toBe('private, max-age=86400, immutable');
+    state.accessCookie = undefined;
+    for (const query of [link(STAGE, HELD, null), link(STAGE, HELD, SCOPE)]) {
+      const res = await media(HELD, query);
+      expect(res.status).toBe(200);
+      expect(res.headers.get('Cache-Control')).toBe('private, max-age=86400, immutable');
+    }
+    expect(state.calls.releases).toBe(0);
+  });
+
+  it('rule 6: an empty set of a new-content Stage is never cached; invalidation drops a cached set', async () => {
+    const paused = { ...explain, actions: [...explain.actions, { id: 'p1', type: 'pause' }] };
+    reset('none', [paused]);
+    expect((await media(OPEN)).status).toBe(200);
+    expect((await media(OPEN)).status).toBe(200);
+    expect(state.calls.query).toBe(2);
+    reset('none', GENERATED);
+    await media(OPEN);
+    await media(OPEN);
+    expect(state.calls.query).toBe(1);
+    invalidateProtectedMedia();
+    await media(OPEN);
+    expect(state.calls.query).toBe(2);
+  });
+
+  it('rule 7: an approval records the classification; the v3 path reads it first', async () => {
+    reset('none', GENERATED);
+    const recorded = await attemptProtectionForApproval({
+      id: VERSION,
+      tenantId: TENANT,
+      currentStageId: STAGE,
+    });
+    expect(recorded).toMatchObject({
+      v: 1,
+      stageId: STAGE,
+      heldSceneIds: ['scene-check'],
+      protectedMedia: expect.arrayContaining([`${STAGE}/media/${HELD}`]),
+    });
+    expect(recorded?.protectedMedia).not.toContain(`${STAGE}/media/${OPEN}`);
+    const set = await heldMediaOfVersion(VERSION, TENANT, {
+      readRecorded: async () => recorded,
+      loadVersionStage: async () => {
+        throw new Error('stage store down');
+      },
+    });
+    expect([...set.paths]).toEqual(recorded?.protectedMedia);
+    expect(set.activitiesByPath.get(`${STAGE}/media/${HELD}`)?.[0]?.sceneId).toBe('scene-check');
+    // No new content, or a context fault: nothing recorded (the approval is never blocked).
+    reset('none', EXISTING);
+    expect(
+      await attemptProtectionForApproval({ id: VERSION, tenantId: TENANT, currentStageId: STAGE }),
+    ).toBeNull();
+    reset('context', GENERATED);
+    expect(
+      await attemptProtectionForApproval({ id: VERSION, tenantId: TENANT, currentStageId: STAGE }),
+    ).toBeNull();
+  });
+
+  it('rule 4: a stored alias of a held file is canonical in the protected set', async () => {
+    const aliasCheck = {
+      ...(GENERATED[1] as typeof check),
+      actions: check.actions.map((action) =>
+        action.id === 's-sol'
+          ? { ...action, audioUrl: `/api/classroom-media/${STAGE}/media/./${HELD}` }
+          : action,
+      ),
+    };
+    reset('none', [explain, aliasCheck]);
+    expect((await media(HELD)).status).toBe(401);
+    expect((await media(HELD, link(STAGE, HELD, SCOPE, VERSION))).status).toBe(403);
   });
 });

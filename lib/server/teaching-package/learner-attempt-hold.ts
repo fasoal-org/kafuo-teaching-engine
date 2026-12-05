@@ -426,9 +426,14 @@ function isScene(body: unknown): body is SceneLike {
   );
 }
 
-async function releasedFor(
+/**
+ * The released subset of `held` for the learner `input.scope` (the backend release read).
+ * Any failure, a missing scope or no client reads as nothing released (fail closed).
+ * GTP fix-plan V1.1 A3: the media route reuses it for a held file (rule 3).
+ */
+export async function releasedFor(
   held: readonly HeldActivity[],
-  input: LearnerAttemptHoldInput,
+  input: Pick<LearnerAttemptHoldInput, 'scope' | 'versionId'>,
   deps: LearnerAttemptHoldDeps,
   subjectCode: string | null,
 ): Promise<Set<string>> {

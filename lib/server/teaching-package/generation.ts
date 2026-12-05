@@ -832,6 +832,8 @@ export async function completeGenerationAttempt(
   // so its media can go. Failure here is logged, never fatal — the lifecycle is
   // already correct and an orphaned directory is a benign leak, whereas failing
   // the attempt now would report a completed regeneration as failed.
+  // GTP fix-plan V1.1 A3 rule 6: the version's Stage changed; drop cached media sets.
+  (await import('@/lib/server/teaching-package/protected-media')).invalidateProtectedMedia();
   if (retiredStageId) {
     await removeStageMediaDir(retiredStageId).catch((error: unknown) => {
       console.warn(

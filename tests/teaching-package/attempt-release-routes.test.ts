@@ -27,19 +27,21 @@ vi.mock('fs', () => ({
 vi.mock('@/lib/logger', () => ({
   createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
 }));
-vi.mock('@/lib/server/teaching-package/protected-media', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@/lib/server/teaching-package/protected-media')>()),
-  protectedMediaOfStage: vi.fn(async () => {
-    if (mocks.protectedUnknown) {
-      const actual = await vi.importActual<
-        typeof import('@/lib/server/teaching-package/protected-media')
-      >('@/lib/server/teaching-package/protected-media');
-      throw new actual.ProtectedMediaUnknown();
-    }
+vi.mock('@/lib/server/teaching-package/protected-media', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('@/lib/server/teaching-package/protected-media')>();
+  const paths = async () => {
+    if (mocks.protectedUnknown) throw new actual.ProtectedMediaUnknown();
     if (mocks.protectedFails) throw new Error('db down');
     return mocks.protectedPaths;
-  }),
-}));
+  };
+  return {
+    ...actual,
+    protectedMediaOfStage: vi.fn(paths),
+    // GTP fix-plan V1.1 A3: the route reads the set with its classification (none here).
+    protectedMediaClassificationOfStage: vi.fn(async () => ({ paths: await paths() })),
+  };
+});
 vi.mock('@/lib/server/teaching-package/editor-grant-tenant-access', async (importOriginal) => ({
   ...(await importOriginal<
     typeof import('@/lib/server/teaching-package/editor-grant-tenant-access')
@@ -104,12 +106,19 @@ describe('media route: protected files (D6 c, condition 3)', () => {
     expect(mocks.createReadStream).not.toHaveBeenCalled();
   });
 
-  it('S-10: a validly signed protected file is served private, no-store (never public/immutable)', async () => {
+  it('S-10: a served protected file is private, no-store (never public/immutable)', async () => {
+    // GTP fix-plan V1.1 A3 rule 2: an unscoped v1 link (served here before A3) no longer opens
+    // a protected file; a learner link also needs its release (attempt-release-legacy-invariant
+    // A3 block). An editor grant is served, never public or immutable.
     const signed = signLearnerMediaUrls(
       `/api/classroom-media/${STAGE}/media/tts-sol.mp3`,
       Math.floor(Date.now() / 1000) + 600,
     );
     const query = signed.slice(signed.indexOf('?'));
+    const refused = await media('tts-sol.mp3', query);
+    expect(refused.status).toBe(401);
+    expect(refused.headers.get('Cache-Control')).toBe('no-store');
+    mocks.editorGrant.mockResolvedValueOnce(true);
     const res = await media('tts-sol.mp3', query);
     expect(res.status).toBe(200);
     expect(res.headers.get('Cache-Control')).toBe('private, no-store');
@@ -136,11 +145,24 @@ describe('media route: protected files (D6 c, condition 3)', () => {
     mocks.protectedUnknown = true;
     try {
       expect((await media('other.png')).status).toBe(401);
+      // GTP fix-plan V1.1 A3 rule 5: a learner link cannot be checked against its release
+      // while the set is unknown. The v1 link (served before A3) is refused; a scoped one is
+      // refused retryably; an editor grant is served private, no-store.
       const signed = signLearnerMediaUrls(
         `/api/classroom-media/${STAGE}/media/other.png`,
         Math.floor(Date.now() / 1000) + 600,
       );
-      const res = await media('other.png', signed.slice(signed.indexOf('?')));
+      expect((await media('other.png', signed.slice(signed.indexOf('?')))).status).toBe(401);
+      const scoped = signLearnerMediaUrls(
+        `/api/classroom-media/${STAGE}/media/other.png`,
+        Math.floor(Date.now() / 1000) + 600,
+        { tenantId: '1', studentRef: 'ref', learningItemId: '55', learningItemType: 'lesson' },
+      );
+      const retry = await media('other.png', scoped.slice(scoped.indexOf('?')));
+      expect(retry.status).toBe(503);
+      expect(retry.headers.get('Retry-After')).toBe('5');
+      mocks.editorGrant.mockResolvedValueOnce(true);
+      const res = await media('other.png');
       expect(res.status).toBe(200);
       expect(res.headers.get('Cache-Control')).toBe('private, no-store');
     } finally {

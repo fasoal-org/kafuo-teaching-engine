@@ -27,7 +27,18 @@
  * eviction, and a version that cannot be resolved for new-content scenes, fail closed
  * (`ProtectedMediaUnknown`). An aliased path spelling is checked in its canonical form. A
  * Stage that is not marked keeps today's behaviour under every fault (DEC-04).
+ *
+ * GTP fix-plan V1.1 A3: the classification also keeps, per protected file, the held
+ * activities whose scenes reference it (the route's release check, rule 3); a v3 link's
+ * set is the SIGNING version's (`heldMediaOfVersion`, rule 4); stored references are
+ * canonicalized like request paths; an empty set of a new-content Stage is never cached and
+ * every entry is dropped on approval or a Stage relink (rule 6); a g5.v16 approval records
+ * its classification in the `approved` review event (rule 7), which the v3 path reads first.
  */
+import {
+  heldSceneMediaPaths,
+  type HeldActivity,
+} from '@/lib/server/teaching-package/attempt-release';
 import {
   cachedStageReleaseContext,
   candidateAbleMediaPaths,
@@ -80,7 +91,14 @@ class NewContentVersionUnknown extends Error {
  * `at: 0` marks a Stage known to carry new content whose set could not be computed: never
  * served from the cache, only remembered so a later load failure still fails closed.
  */
-const cache = new Map<string, { at: number; newContent: boolean; paths: Set<string> }>();
+interface CacheEntry {
+  at: number;
+  newContent: boolean;
+  paths: Set<string>;
+  /** A3: the classification with its version (absent: no version, or no new content). */
+  held?: HeldMediaClassification;
+}
+const cache = new Map<string, CacheEntry>();
 
 async function pool() {
   const { getServerPersistenceProvider } = await import('@/lib/persistence/server-provider');
@@ -131,7 +149,7 @@ export class ProtectedMediaUnknown extends Error {
   }
 }
 
-function remember(stageId: string, entry: { at: number; newContent: boolean; paths: Set<string> }) {
+function remember(stageId: string, entry: CacheEntry) {
   if (!cache.has(stageId) && cache.size >= MAX_ENTRIES) {
     cache.delete(cache.keys().next().value as string);
   }
@@ -147,11 +165,31 @@ export async function protectedMediaOfStage(
   stageId: string,
   deps: ProtectedMediaDeps = {},
 ): Promise<Set<string>> {
+  return (await protectedMediaClassificationOfStage(stageId, deps)).paths;
+}
+
+/**
+ * GTP fix-plan V1.1 A3: {@link protectedMediaOfStage} with its classification (the held
+ * activities per file and the version they were read with, for the release check; absent
+ * when the Stage is no version's current Stage or carries no new content).
+ */
+export async function protectedMediaClassificationOfStage(
+  stageId: string,
+  deps: ProtectedMediaDeps = {},
+): Promise<{ paths: Set<string>; held?: HeldMediaClassification }> {
+  const result = await classifyStage(stageId, deps);
+  return result instanceof Set ? { paths: result } : result;
+}
+
+async function classifyStage(
+  stageId: string,
+  deps: ProtectedMediaDeps,
+): Promise<Set<string> | { paths: Set<string>; held?: HeldMediaClassification }> {
   // Teaching packages live only in the server database: without one there is none to protect.
   if (!deps.load && !process.env.DATABASE_URL) return new Set();
   const now = (deps.now ?? Date.now)();
   const hit = cache.get(stageId);
-  if (hit && hit.at > 0 && now - hit.at < TTL_MS) return hit.paths;
+  if (hit && hit.at > 0 && now - hit.at < TTL_MS) return { paths: hit.paths, held: hit.held };
   const knownNewContent = hit?.newContent === true;
   const marker = deps.marker ?? DISK_MARKER;
   let source: ProtectedStageSource | null;
@@ -175,8 +213,9 @@ export async function protectedMediaOfStage(
   // GT-02: a later cold failure of this Stage fails closed.
   await marker.mark(stageId);
   let paths: Set<string>;
+  let held: HeldMediaClassification | undefined;
   if (!source.version) {
-    paths = candidateAbleMediaPaths(source.scenes as never);
+    paths = new Set([...candidateAbleMediaPaths(source.scenes as never)].map(canonicalMediaPath));
   } else {
     try {
       const readContext =
@@ -184,19 +223,310 @@ export async function protectedMediaOfStage(
         (async (versionId: string, tenantId: string) =>
           cachedStageReleaseContext(await pool(), versionId, tenantId));
       const context = await readContext(source.version.id, source.version.tenantId);
-      paths = stageHeldSet(source.scenes as never, context, source.stageSubjectCode).protectedMedia;
+      held = classifyHeldMedia(source.scenes, context, source.stageSubjectCode, source.version);
+      paths = held.paths;
     } catch (error) {
       remember(stageId, { at: 0, newContent: true, paths: new Set() });
       throw new ProtectedMediaUnknown(error);
     }
   }
-  remember(stageId, { at: now, newContent: true, paths });
-  return paths;
+  // GTP fix-plan V1.1 A3 rule 6: an EMPTY set of a new-content Stage is never cached (a
+  // classification that found nothing is re-made on the next request); a non-empty one is,
+  // until `invalidateProtectedMedia` (approval, Stage relink) or the TTL.
+  remember(stageId, { at: paths.size > 0 ? now : 0, newContent: true, paths, held });
+  return { paths, held };
+}
+
+/**
+ * GTP fix-plan V1.1 A3: the held media of one classified version's Stage: every protected
+ * file with the held activities whose scenes reference it (the release check's input).
+ */
+export interface HeldMediaClassification {
+  versionId: string;
+  tenantId: string;
+  subjectCode: string | null;
+  paths: Set<string>;
+  activitiesByPath: Map<string, HeldActivity[]>;
+}
+
+function classifyHeldMedia(
+  scenes: unknown[],
+  context: StageReleaseContext,
+  stageSubjectCode: string | null,
+  version: { id: string; tenantId: string },
+): HeldMediaClassification {
+  const set = stageHeldSet(scenes as never, context, stageSubjectCode);
+  const activitiesByPath = new Map<string, HeldActivity[]>();
+  for (const activity of set.held) {
+    for (const file of heldSceneMediaPaths(scenes as never, [activity])) {
+      const key = canonicalMediaPath(file);
+      const list = activitiesByPath.get(key) ?? [];
+      list.push(activity);
+      activitiesByPath.set(key, list);
+    }
+  }
+  return {
+    versionId: version.id,
+    tenantId: version.tenantId,
+    subjectCode: set.subjectCode,
+    // A3 rule 4: a stored alias (`media//x`, `media/./x`) is the canonical file it names.
+    paths: new Set([...set.protectedMedia].map(canonicalMediaPath)),
+    activitiesByPath,
+  };
+}
+
+/** `<stageId>/media//x` and `<stageId>/media/./x` are `<stageId>/media/x` (GT-02, A3). */
+export function canonicalMediaPath(path: string): string {
+  return path
+    .split('/')
+    .filter((segment) => segment !== '' && segment !== '.')
+    .join('/');
+}
+
+/**
+ * GTP fix-plan V1.1 A3 rule 7: the classification a g5.v16 approval records in its
+ * `approved` review event (`data.attemptProtection`, an existing JSONB column: no migration).
+ * Only what the media route needs: the protected files and, per file, the held activities
+ * the release read takes.
+ */
+export interface RecordedAttemptProtection {
+  v: 1;
+  stageId: string;
+  subjectCode: string | null;
+  heldSceneIds: string[];
+  protectedMedia: string[];
+  activities: Array<{
+    sceneId: string;
+    activityId: string;
+    activityClass: HeldActivity['activityClass'];
+    attemptQuizSceneId?: string;
+    files: string[];
+  }>;
+}
+
+/**
+ * Rule 7, at approval: the version's current-Stage classification, or `null` when the Stage
+ * carries no new content or it cannot be computed (never blocks the approval: request-time
+ * classification and rule 5 still apply).
+ */
+export async function attemptProtectionForApproval(
+  version: { id: string; tenantId: string; currentStageId: string },
+  deps: Pick<ProtectedMediaDeps, 'context'> & {
+    loadStage?: (
+      stageId: string,
+    ) => Promise<{ scenes: unknown[]; stageSubjectCode: string | null } | null>;
+  } = {},
+): Promise<RecordedAttemptProtection | null> {
+  try {
+    const stage = await (deps.loadStage ?? defaultLoadStageDocument)(version.currentStageId);
+    if (!stage || stage.scenes.length === 0 || !isNewContentStage(stage.scenes)) return null;
+    const readContext =
+      deps.context ??
+      (async (id: string, tenant: string) => cachedStageReleaseContext(await pool(), id, tenant));
+    const held = classifyHeldMedia(
+      stage.scenes,
+      await readContext(version.id, version.tenantId),
+      stage.stageSubjectCode,
+      version,
+    );
+    const byActivity = new Map<string, RecordedAttemptProtection['activities'][number]>();
+    for (const [file, activities] of held.activitiesByPath) {
+      for (const activity of activities) {
+        const entry = byActivity.get(activity.activityId) ?? {
+          sceneId: activity.sceneId,
+          activityId: activity.activityId,
+          activityClass: activity.activityClass,
+          ...(activity.attemptQuizSceneId
+            ? { attemptQuizSceneId: activity.attemptQuizSceneId }
+            : {}),
+          files: [],
+        };
+        entry.files.push(file);
+        byActivity.set(activity.activityId, entry);
+      }
+    }
+    return {
+      v: 1,
+      stageId: version.currentStageId,
+      subjectCode: held.subjectCode,
+      heldSceneIds: [...new Set([...byActivity.values()].map((a) => a.sceneId))],
+      protectedMedia: [...held.paths].sort(),
+      activities: [...byActivity.values()],
+    };
+  } catch {
+    return null;
+  }
+}
+
+function fromRecorded(
+  recorded: RecordedAttemptProtection,
+  version: { id: string; tenantId: string },
+): HeldMediaClassification {
+  const activitiesByPath = new Map<string, HeldActivity[]>();
+  for (const entry of recorded.activities) {
+    // The release read and `releasedActivityIds` use only these fields.
+    const activity = {
+      sceneId: entry.sceneId,
+      activityId: entry.activityId,
+      activityClass: entry.activityClass,
+      ...(entry.attemptQuizSceneId ? { attemptQuizSceneId: entry.attemptQuizSceneId } : {}),
+    } as HeldActivity;
+    for (const file of entry.files) {
+      const list = activitiesByPath.get(file) ?? [];
+      list.push(activity);
+      activitiesByPath.set(file, list);
+    }
+  }
+  return {
+    versionId: version.id,
+    tenantId: version.tenantId,
+    subjectCode: recorded.subjectCode,
+    paths: new Set(recorded.protectedMedia),
+    activitiesByPath,
+  };
+}
+
+function isRecordedAttemptProtection(value: unknown): value is RecordedAttemptProtection {
+  const v = value as Partial<RecordedAttemptProtection> | null;
+  return (
+    !!v &&
+    typeof v === 'object' &&
+    v.v === 1 &&
+    Array.isArray(v.protectedMedia) &&
+    Array.isArray(v.activities)
+  );
+}
+
+/** Rule 7: the classification recorded by the version's approval, or `null` (none recorded). */
+async function defaultReadRecorded(
+  versionId: string,
+  tenantId: string,
+): Promise<RecordedAttemptProtection | null> {
+  const result = await (
+    await pool()
+  ).query<{ data: unknown }>(
+    `SELECT e.data FROM teaching_package_review_events e
+       JOIN teaching_package_versions v ON v.id = e.version_id
+      WHERE e.version_id = $1 AND v.tenant_id = $2 AND e.event_type = 'approved'
+      ORDER BY e.created_at DESC LIMIT 1`,
+    [versionId, tenantId],
+  );
+  const data = result.rows[0]?.data as { attemptProtection?: unknown } | null | undefined;
+  return isRecordedAttemptProtection(data?.attemptProtection) ? data.attemptProtection : null;
+}
+
+const versionCache = new Map<string, { at: number; value: HeldMediaClassification }>();
+
+/**
+ * GTP fix-plan V1.1 A3 rule 4: the held media of the SIGNING version (a v3 link's `vid`),
+ * read in the link's own tenant: its current Stage's held set, so a predecessor Stage's file
+ * a held scene of this version references is protected too. A classification recorded by the
+ * version's approval (rule 7) is used first. Pinned or no new content: an empty
+ * classification. Throws `ProtectedMediaUnknown` when it cannot be computed (a v3 link is
+ * only ever issued on a new-content Stage: the caller refuses). An empty set is not cached
+ * (rule 6).
+ */
+export async function heldMediaOfVersion(
+  versionId: string,
+  tenantId: string,
+  deps: ProtectedMediaDeps & {
+    loadVersionStage?: (
+      versionId: string,
+      tenantId: string,
+    ) => Promise<{ scenes: unknown[]; stageSubjectCode: string | null } | null>;
+    readRecorded?: (
+      versionId: string,
+      tenantId: string,
+    ) => Promise<RecordedAttemptProtection | null>;
+  } = {},
+): Promise<HeldMediaClassification> {
+  const now = (deps.now ?? Date.now)();
+  const key = `${tenantId}\u0000${versionId}`;
+  const hit = versionCache.get(key);
+  if (hit && now - hit.at < TTL_MS) return hit.value;
+  const empty: HeldMediaClassification = {
+    versionId,
+    tenantId,
+    subjectCode: null,
+    paths: new Set(),
+    activitiesByPath: new Map(),
+  };
+  let value: HeldMediaClassification;
+  try {
+    const recorded = await (deps.readRecorded ?? defaultReadRecorded)(versionId, tenantId);
+    if (recorded) {
+      value = fromRecorded(recorded, { id: versionId, tenantId });
+      if (value.paths.size > 0) rememberVersion(key, now, value);
+      return value;
+    }
+    const stage = await (deps.loadVersionStage ?? defaultLoadVersionStage)(versionId, tenantId);
+    if (!stage) throw new Error('no such version in this tenant');
+    if (stage.scenes.length === 0 || !isNewContentStage(stage.scenes)) return empty;
+    const readContext =
+      deps.context ??
+      (async (id: string, tenant: string) => cachedStageReleaseContext(await pool(), id, tenant));
+    value = classifyHeldMedia(
+      stage.scenes,
+      await readContext(versionId, tenantId),
+      stage.stageSubjectCode,
+      { id: versionId, tenantId },
+    );
+  } catch (error) {
+    throw new ProtectedMediaUnknown(error);
+  }
+  if (value.paths.size > 0) rememberVersion(key, now, value);
+  return value;
+}
+
+function rememberVersion(key: string, now: number, value: HeldMediaClassification) {
+  if (!versionCache.has(key) && versionCache.size >= MAX_ENTRIES) {
+    versionCache.delete(versionCache.keys().next().value as string);
+  }
+  versionCache.set(key, { at: now, value });
+}
+
+async function defaultLoadVersionStage(
+  versionId: string,
+  tenantId: string,
+): Promise<{ scenes: unknown[]; stageSubjectCode: string | null } | null> {
+  const { readVersion } = await import('@/lib/persistence/teaching-package');
+  const version = await readVersion(await pool(), versionId, { tenantId });
+  if (!version?.currentStageId) return null;
+  return defaultLoadStageDocument(version.currentStageId);
+}
+
+async function defaultLoadStageDocument(
+  stageId: string,
+): Promise<{ scenes: unknown[]; stageSubjectCode: string | null } | null> {
+  const { getOwnerScopedDocumentStore } =
+    await import('@/lib/server/agent-runtime/owner-scoped-documents');
+  const { TEACHING_PACKAGE_STAGE_OWNER } = await import('@/lib/server/teaching-package/owner');
+  const store = await getOwnerScopedDocumentStore(TEACHING_PACKAGE_STAGE_OWNER);
+  const document = (await store.loadDocument(stageId)) as {
+    stage?: { subjectCode?: unknown };
+    scenes?: unknown[];
+  } | null;
+  if (!document) return null;
+  return {
+    scenes: document.scenes ?? [],
+    stageSubjectCode:
+      typeof document.stage?.subjectCode === 'string' ? document.stage.subjectCode : null,
+  };
+}
+
+/**
+ * GTP fix-plan V1.1 A3 rule 6: drop every cached classification, synchronously. Called when a
+ * version is approved or its Stage changes (`lifecycle.ts`), so the next media request
+ * classifies again instead of serving a stale set for up to the TTL.
+ */
+export function invalidateProtectedMedia(): void {
+  cache.clear();
+  versionCache.clear();
 }
 
 /** Test seam. */
 export function clearProtectedMediaCache(): void {
-  cache.clear();
+  invalidateProtectedMedia();
 }
 
 export function isProtectedMediaPath(
@@ -206,6 +536,10 @@ export function isProtectedMediaPath(
 ): boolean {
   // GT-02: an aliased spelling (`media//x`, `media/./x`) reaches the same file on disk, so it
   // is checked in its canonical form. (`..` is refused by the route before this.)
-  const canonical = segments.filter((segment) => segment !== '' && segment !== '.');
-  return paths.has(`${classroomId}/${canonical.join('/')}`);
+  return paths.has(mediaFileKey(classroomId, segments));
+}
+
+/** The canonical `<stageId>/<media|audio>/<file>` key of a request (GT-02, A3). */
+export function mediaFileKey(classroomId: string, segments: readonly string[]): string {
+  return canonicalMediaPath(`${classroomId}/${segments.join('/')}`);
 }

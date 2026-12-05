@@ -1056,8 +1056,15 @@ async function withLearnerDelivery(
   // (R-292): the media route enforces only on a Stage with new content, so exactly those
   // reads sign every link (`signLinks`); a Stage with no new content keeps today's links.
   // Review m9: a pinned-delivery change in open mode, to verify on mobile.
+  // GTP fix-plan V1.1 A3 rule 1: on a new-content Stage (`signLinks`) a scoped link also
+  // binds the signing version (v3); every other read signs exactly as before.
   if (learner && (process.env.ACCESS_CODE || signLinks)) {
-    overlaid = signLearnerMediaUrls(overlaid, Math.floor(grantExpMs / 1000), scope);
+    overlaid = signLearnerMediaUrls(
+      overlaid,
+      Math.floor(grantExpMs / 1000),
+      scope,
+      signLinks && hold ? hold.input.versionId : null,
+    );
   }
   if (overlaid === body) return response;
   const headers = new Headers(response.headers);

@@ -48,6 +48,7 @@ import { describeErrorSafely } from '@/lib/server/teaching-package/safe-error';
 import { TEACHING_PACKAGE_STAGE_OWNER } from '@/lib/server/teaching-package/owner';
 import { getOwnerScopedDocumentStore } from '@/lib/server/agent-runtime/owner-scoped-documents';
 import { cloneStageForSuccessor } from '@/lib/server/teaching-package/stage-clone';
+import { allowsDevelopmentVisualActions } from '@/lib/server/teaching-package/development-visual-actions';
 import {
   droppedCheckQuizPositions,
   type ExactFlowViolation,
@@ -1314,7 +1315,25 @@ export async function approve(
   if (approving && approving.status === 'in_review') {
     await refuseStageWithGenerationIssues(approving.currentStageId);
   }
-  return runLifecycleCommand(pool, command, async (tx, locked, actorRef, now) => {
+  // GTP fix-plan V1.1 A3 rule 7: a new g5.v16 approval records its attempt-protection
+  // classification in the `approved` event (existing JSONB `data`, no migration), best effort
+  // and before the transaction; `null` (none recorded) never blocks the approval. Recorded
+  // only for the Stage the approval locks (checked below against the locked row).
+  const { attemptProtectionForApproval, invalidateProtectedMedia } =
+    await import('@/lib/server/teaching-package/protected-media');
+  const attemptProtection =
+    approving &&
+    approving.status === 'in_review' &&
+    allowsDevelopmentVisualActions({ version: approving.teachingModel?.version })
+      ? await attemptProtectionForApproval(approving, {
+          context: async (versionId, tenantId) => {
+            const { cachedStageReleaseContext } =
+              await import('@/lib/server/teaching-package/learner-attempt-hold');
+            return cachedStageReleaseContext(pool, versionId, tenantId);
+          },
+        })
+      : null;
+  const approved = await runLifecycleCommand(pool, command, async (tx, locked, actorRef, now) => {
     if (locked.status !== 'in_review') {
       throw invalidTransition(locked.status, 'approve');
     }
@@ -1397,6 +1416,9 @@ export async function approve(
         actorRef,
         comment: command.comment ?? null,
         relatedVersionId: predecessor && predecessor.id !== locked.id ? predecessor.id : null,
+        ...(attemptProtection && attemptProtection.stageId === locked.currentStageId
+          ? { data: { attemptProtection } }
+          : {}),
         createdAt: now,
       });
       await emitStatusChanged(tx, updated!, 'in_review', actorRef, now);
@@ -1411,6 +1433,9 @@ export async function approve(
       throw error;
     }
   });
+  // A3 rule 6: the media route classifies again after an approval (committed above).
+  invalidateProtectedMedia();
+  return approved;
 }
 
 /**
