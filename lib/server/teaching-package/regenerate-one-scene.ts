@@ -1346,7 +1346,9 @@ async function regenerateSlideNarration(
   );
   if (!generated.ok) return generated;
 
-  const { generationIssues: preIssues, ...rest } = pre;
+  // GTP DG4-L1: the pre-image's board verdict never carries over; the screen judges the
+  // new narration's board afresh (a passing board then raises no stale warning).
+  const { generationIssues: preIssues, visualValidation: _preVerdict, ...rest } = pre;
   const remaining = (preIssues ?? []).filter(
     (issue) => issue.code !== NARRATION_DELETED_IMAGE_ISSUE_CODE,
   );

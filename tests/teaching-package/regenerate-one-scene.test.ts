@@ -2006,6 +2006,31 @@ describe('regenerateOneScene — lecture board (W3)', () => {
     });
   });
 
+  it('DG4-L1: a narration-only regeneration never carries the old board verdict over', async () => {
+    const pre = {
+      ...explained(),
+      visualValidation: {
+        board: { outcome: 'stripped', codes: ['WB_STEP_NOT_EQUIVALENT'], validator: 'dg4-wp1@1' },
+      },
+    } as AppScene;
+    const result = await regenerateOneScene({
+      scene: pre,
+      scenes: [pre],
+      stage,
+      outlineSnapshot: snapshot({ contentRole: 'explanation' }),
+      instruction: INSTRUCTION,
+      teachingModel: BOARD_V,
+      narrationOnly: true,
+      aiCallFor: () => async () => boardAnswer,
+      registerPolicy: policy,
+      refuseFallbackActions: true,
+      now: () => 42,
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.scene).not.toHaveProperty('visualValidation');
+  });
+
   it('a full-slide regeneration yields a phase too', async () => {
     const { result, systems } = await regenerate(BOARD_V);
     expect(result.ok).toBe(true);
