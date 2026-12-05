@@ -28,6 +28,7 @@ vi.mock('@/lib/hooks/use-i18n', () => ({
 import type { ActivityAction } from '@openmaic/dsl';
 
 import { ActivityPanel } from '@/components/scene-renderers/activity-panel';
+import { activityPartition, loadAttemptLedger } from '@/lib/interaction/activity-storage';
 import { recordActivityOutcome, type RemoteActivityGrade } from '@/lib/playback/attempt-hold';
 
 (
@@ -239,7 +240,9 @@ describe('GT-08 contrasting response paths for the same activity', () => {
     expect(phaseOf(host)).toBe('evaluated');
     const [firstCall, secondCall] = gradeRemote.mock.calls.map((call) => call[0]);
     expect(secondCall!.submissionKey).not.toBe(firstCall!.submissionKey);
-    expect(secondCall!.submissionKey).toMatch(/^act:act-1:2:/);
+    // Challenge 2, item 5 (b): the re-ask is not an attempt, so the new submission keeps the
+    // attempt ordinal (a new random part: a new key all the same).
+    expect(secondCall!.submissionKey).toMatch(/^act:act-1:1:/);
   });
 
   it('pending review: not graded yet, never wrong, no remediation', async () => {
@@ -298,6 +301,130 @@ describe('GT-08 contrasting response paths for the same activity', () => {
     const again = await render(panel(gradeRemote, onRecap));
     expect(phaseOf(again)).toBe('answering');
     await answer(again, '5');
+    expect(again.textContent).toContain('activity.recognition.errorRecovered');
+    expect(again.textContent).not.toContain('activity.recognition.independentSuccess');
+  });
+});
+
+/** The ledger of the test activity, in the current learner's partition. */
+const ledgerNow = () => loadAttemptLedger(activityPartition(), 'stage-1', 'scene-1', 'act-1');
+
+/** An editor/preview delivery (no `gradeRemote`): keyed, graded by today's local rule. */
+const localAction: ActivityAction = {
+  ...learnerAction,
+  inputType: 'free_text',
+  key: { kind: 'numeric', value: '5' },
+};
+
+const localPanel = (onRecap: () => void) =>
+  createElement(ActivityPanel, {
+    event: { id: localAction.id, sceneId: 'scene-1', action: localAction },
+    stageId: 'stage-1',
+    lecturePaused: true,
+    onDone: vi.fn(),
+    onRecap,
+  });
+
+function typeIntoTextarea(textarea: HTMLTextAreaElement, value: string): void {
+  const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!;
+  act(() => {
+    setter.call(textarea, value);
+    textarea.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+}
+
+async function answerText(host: HTMLElement, value: string): Promise<void> {
+  typeIntoTextarea(host.querySelector('textarea')!, value);
+  await act(async () => buttonByText(host, 'activity.submit')!.click());
+}
+
+describe('GT-08 challenge 2, items 5 (a) and 5 (b)', () => {
+  it('5 (a): help opened after a wrong answer counts toward the recap offer', async () => {
+    const host = await render(
+      panel(
+        vi.fn(async () => grade({ status: 'incorrect' })),
+        vi.fn(),
+      ),
+    );
+    await answer(host, '4');
+    // Incorrect with no help asked: the explanation is offered, not a recap.
+    expect(buttonByText(host, 'activity.replaySlide')).toBeNull();
+    await act(async () => buttonByText(host, 'activity.helpHint')!.click());
+    expect(host.textContent).toContain('HINT-RUNG');
+    // The learner asked for help after the wrong answer: two explicit events agree.
+    expect(buttonByText(host, 'activity.replaySlide')).not.toBeNull();
+  });
+
+  it('5 (b) remote: an invalid reply rolls the attempt back (never wrong, never an attempt)', async () => {
+    const gradeRemote = vi.fn<GradeRemote>(async () => grade({ status: 'incorrect' }));
+    const onRecap = vi.fn();
+    const first = await render(panel(gradeRemote, onRecap));
+    await act(async () => buttonByText(first, 'activity.helpHint')!.click());
+    await answer(first, '4');
+    await act(async () => buttonByText(first, 'activity.replaySlide')!.click());
+    unmountAll();
+    expect(ledgerNow()).toMatchObject({ attempts: 1, lastStatus: 'incorrect' });
+
+    gradeRemote.mockImplementation(async () => grade({ status: 'invalid', code: 'UNREADABLE' }));
+    const again = await render(panel(gradeRemote, onRecap));
+    await answer(again, '5');
+    expect(phaseOf(again)).toBe('answering');
+    // The unreadable answer is not an attempt and never overwrites the real last verdict.
+    expect(ledgerNow()).toMatchObject({ attempts: 1, lastStatus: 'incorrect' });
+
+    gradeRemote.mockImplementation(async () => grade({ status: 'correct' }));
+    await answer(again, '5');
+    const keys = gradeRemote.mock.calls.map((call) => call[0].submissionKey);
+    expect(keys).toHaveLength(3);
+    expect(keys[0]).toMatch(/^act:act-1:1:/);
+    expect(keys[1]).toMatch(/^act:act-1:2:/);
+    expect(keys[2]).toMatch(/^act:act-1:2:/);
+    expect(new Set(keys).size).toBe(3);
+    expect(ledgerNow()).toMatchObject({ attempts: 2, lastStatus: 'correct' });
+    // The replay recovers the earlier error (the invalid re-ask did not hide it).
+    expect(again.textContent).toContain('activity.recognition.errorRecovered');
+    expect(again.textContent).not.toContain('activity.recognition.independentSuccess');
+  });
+
+  it('5 (b) remote: a second invalid reply for the same key does not roll back twice', async () => {
+    const gradeRemote = vi.fn<GradeRemote>(async () =>
+      grade({ status: 'invalid', code: 'UNREADABLE', recorded: false, retryable: true }),
+    );
+    const host = await render(panel(gradeRemote));
+    await answer(host, '5');
+    expect(phaseOf(host)).toBe('answering');
+    expect(ledgerNow()).toMatchObject({ attempts: 0 });
+    // The entry is still pending (unrecorded, retryable): a reconnect retries the same key.
+    await act(async () => {
+      window.dispatchEvent(new Event('online'));
+    });
+    expect(gradeRemote.mock.calls.length).toBeGreaterThanOrEqual(2);
+    expect(new Set(gradeRemote.mock.calls.map((call) => call[0].submissionKey)).size).toBe(1);
+    expect(ledgerNow()).toMatchObject({ attempts: 0 });
+    expect(phaseOf(host)).toBe('answering');
+  });
+
+  it('5 (b) local: an invalid answer is re-asked before it counts as an attempt', async () => {
+    const onRecap = vi.fn();
+    const first = await render(localPanel(onRecap));
+    await act(async () => buttonByText(first, 'activity.helpHint')!.click());
+    await answerText(first, '4');
+    expect(first.textContent).toContain('activity.feedback.incorrect');
+    await act(async () => buttonByText(first, 'activity.replaySlide')!.click());
+    unmountAll();
+    expect(ledgerNow()).toMatchObject({ attempts: 1, lastStatus: 'incorrect' });
+
+    const again = await render(localPanel(onRecap));
+    await answerText(again, 'abc');
+    expect(phaseOf(again)).toBe('answering');
+    expect((again.querySelector('textarea') as HTMLTextAreaElement).value).toBe('abc');
+    expect(again.textContent).toContain('activity.feedback.invalid');
+    expect(again.textContent).not.toContain('activity.feedback.incorrect');
+    expect(ledgerNow()).toMatchObject({ attempts: 1, lastStatus: 'incorrect' });
+
+    await answerText(again, '5');
+    expect(phaseOf(again)).toBe('evaluated');
+    expect(ledgerNow()).toMatchObject({ attempts: 2, lastStatus: 'correct' });
     expect(again.textContent).toContain('activity.recognition.errorRecovered');
     expect(again.textContent).not.toContain('activity.recognition.independentSuccess');
   });

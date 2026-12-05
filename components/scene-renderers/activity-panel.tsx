@@ -323,7 +323,21 @@ export function ActivityPanel({
       const verdict =
         remote && status && REMOTE_STATUSES.has(status) ? (status as ActivityResponseStatus) : null;
       if (verdict) {
-        updateLedger({ ...ledgerRef.current, lastStatus: verdict });
+        updateLedger(
+          verdict === 'invalid'
+            ? // GT-08 (D5), challenge 2 item 5 (b): an unreadable answer is a re-ask, never an
+              // attempt. The ordinal `postSubmission` advanced is rolled back and no `invalid`
+              // verdict is recorded (the real last verdict stays). The ledger lets go of the
+              // key, so a repeated reply for it (a retry) is not rolled back twice; the key
+              // keeps its random part, so the next submission is a new key all the same.
+              {
+                ...ledgerRef.current,
+                attempts: Math.max(0, ledgerRef.current.attempts - 1),
+                currentKey: null,
+                currentOutcome: null,
+              }
+            : { ...ledgerRef.current, lastStatus: verdict },
+        );
         // GT-08 (D5): the server's authorized explanation and feedback, after evaluation.
         setRemoteText({
           explanation: remote!.explanation,
@@ -398,14 +412,20 @@ export function ActivityPanel({
     setReasked(false);
     setRemoteText(null);
     setHelpAfter(0);
+    const local = hasRemote ? null : evaluateActivityResponse(action, draft);
+    if (local?.status === 'invalid') {
+      // GT-08 (D5), challenge 2 item 5 (b): an unreadable answer is re-asked (draft kept,
+      // timer running) BEFORE it counts: no attempt, no replay facts, no `invalid` verdict.
+      setReasked(true);
+      return;
+    }
     // GT-08: the replay facts of this attempt (WP6 recognition).
     setAttemptFacts({
       attemptNumber: prior.attempts + 1,
       previousIncorrect: prior.lastStatus === 'incorrect',
     });
     dispatch({ type: 'submit', now: Date.now() });
-    if (!hasRemote) {
-      const local = evaluateActivityResponse(action, draft);
+    if (local) {
       updateLedger({
         attempts: prior.attempts + 1,
         currentKey: null,
@@ -413,11 +433,6 @@ export function ActivityPanel({
         priorStatus: prior.lastStatus,
         lastStatus: local.status,
       });
-      if (local.status === 'invalid') {
-        setReasked(true);
-        dispatch(reasked);
-        return;
-      }
       dispatch(evaluatedLocally);
       return;
     }
@@ -503,7 +518,8 @@ export function ActivityPanel({
     ? adaptAfterActivity({
         outcome,
         status,
-        helpRungsOpened: state.helpShown.length,
+        // Challenge 2 item 5 (a): help opened after a wrong answer is help asked for too.
+        helpRungsOpened: state.helpShown.length + helpAfter,
         extensionsUsed: state.timer?.extensionsUsed ?? 0,
         interruptions: state.interruptions,
       }).offer
