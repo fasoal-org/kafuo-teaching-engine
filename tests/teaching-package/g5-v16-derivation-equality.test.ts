@@ -194,6 +194,27 @@ export const LEDGER: LedgerEntry[] = [
       ),
   },
   {
+    id: 'C2 (planner system prompt: the classification contract poses the book hook too; review M1)',
+    selects: (key) => isCell(key, { recipient: 'planner', part: 'system' }),
+    apply: (v15, key) =>
+      replaceOnce(
+        replaceOnce(
+          replaceOnce(
+            v15,
+            'and at most one recall — no hook, no objectives list, no invented big idea)',
+            "and at most one recall — the book's own hook question, posed and not answered, no objectives list, no invented big idea)",
+            key,
+          ),
+          'the one earlier idea the lesson needs — never a hook, an objectives list or an invented big idea — and it plans one simple visual.',
+          "the one earlier idea the lesson needs — the book's own hook question, posed and not answered, and never an objectives list or an invented big idea — and it plans one simple visual.",
+          key,
+        ),
+        "and one simple visual. It never tells an opening story or the book's hook question (the lesson answers it later), never lists objectives,",
+        "and one simple visual. It poses the book's own hook question or situation in the book's words, without answering it (tagged `[open Q1: …]`, with `[resolve Q1]` on the slide that answers it). It never tells an opening story, never lists objectives,",
+        key,
+      ),
+  },
+  {
     id: 'C8f (trim keeps tagged lines)',
     selects: (key) => key.startsWith('trim/'),
     apply: (v15) =>
@@ -327,6 +348,25 @@ describe('g5.v16 derivation (C0) and diff ledger', () => {
       );
       expect(changed.length, entry.id).toBeGreaterThan(0);
     }
+  });
+
+  it('review M1: no g5.v16 planner prompt both poses the book hook and forbids it', () => {
+    const forbids = [
+      "or the book's hook question (the lesson answers it later)",
+      'no hook,',
+      'never a hook,',
+      '(no hook',
+    ];
+    for (const key of V16_KEYS.filter(
+      (k) =>
+        isCell(k, { recipient: 'planner', part: 'system' }) ||
+        isCell(k, { recipient: 'planner', part: 'user' }),
+    )) {
+      const text = cellText(snapshot, key)!;
+      for (const phrase of forbids) expect(text, `${key}: ${phrase}`).not.toContain(phrase);
+    }
+    // The pinned g5.v15 planner keeps today's "no hook" wording.
+    expect(cellText(snapshot, 'gen/g5.v15/MATH/planner/system')).toContain('never a hook,');
   });
 
   it('C1 precondition: the opener narration reads the lesson_opener Flow entry', () => {
