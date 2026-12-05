@@ -78,32 +78,91 @@ const MSA_DIRECTIVE = [
   '- Spoken text contains no Latin, Chinese or other non-Arabic script.',
 ].join('\n');
 
+// ── Register 4 (GTP DG2-WP2, g5.v16 only) ───────────────────────────────────────
+
+/**
+ * GTP DG2-WP2 (prep doc §4.1–§4.2): register 4, selected for the development Teaching Model
+ * only. It is register 3 with ONE clause changed (light educational humor within limits)
+ * and, on Arabic-language lessons, one added humor line under the same limits. Built from
+ * the register-3 text by exact replacement, so register 3 can never drift.
+ */
+export const SPEECH_REGISTER_POLICY_VERSION_V4 = 'ar-speech-register-4';
+
+/** The Teaching Model versions that speak register 4 (the development version only). */
+const REGISTER_V4_TEACHING_MODEL_VERSIONS: ReadonlySet<string> = new Set(['g5.v16']);
+
+const REGISTER_3_LABEL = `Server language policy ${SPEECH_REGISTER_POLICY_VERSION}:`;
+const REGISTER_4_LABEL = `Server language policy ${SPEECH_REGISTER_POLICY_VERSION_V4}:`;
+const REGISTER_3_SAUDI_CLAUSE =
+  'No city-specific slang, jokes or exaggerated colloquial words, and no connector forced into every sentence.';
+const REGISTER_4_SAUDI_CLAUSE =
+  'No city-specific slang or exaggerated colloquial words, and no connector forced into every sentence. Light educational humor is welcome where it serves the idea (a humorous analogy that says where it stops being true, a playful contrast, a relatable everyday moment, a callback to something said earlier in the lesson): it stays respectful and age-appropriate, never mocks a learner, a group, a region or a way of speaking, never touches a Quran verse, a hadith or a religious matter, never changes, blurs or exaggerates the scientific meaning, a value or a definition, never hints at an answer the learner has not yet attempted, and is left out wherever it would distract from a difficult step. Never force a joke or add one by habit; a lesson may have none.';
+const REGISTER_4_MSA_HUMOR_LINE =
+  '- Light educational humor in clear Modern Standard Arabic is allowed under the same limits: respectful, age-appropriate, never beside or about a Quran verse, a hadith or a religious matter, never changing the meaning of an example or a rule, and left out wherever it would distract.';
+
+/** `text` with `from` replaced by `to`; throws unless `from` occurs exactly once. */
+function replaceExactlyOnce(text: string, from: string, to: string): string {
+  const count = text.split(from).length - 1;
+  if (count !== 1) {
+    throw new Error(`register 4: expected one occurrence of a register-3 line, found ${count}`);
+  }
+  return text.replace(from, () => to);
+}
+
+/** The register-4 Saudi directive, from the register-3 one. */
+function saudiDirectiveV4(allowLatinWords: boolean): string {
+  return replaceExactlyOnce(
+    replaceExactlyOnce(SAUDI_DIRECTIVE(allowLatinWords), REGISTER_3_LABEL, REGISTER_4_LABEL),
+    REGISTER_3_SAUDI_CLAUSE,
+    REGISTER_4_SAUDI_CLAUSE,
+  );
+}
+
+/** The register-4 MSA directive: register 3's lines, relabelled, plus the humor line. */
+function msaDirectiveV4(): string {
+  return `${replaceExactlyOnce(MSA_DIRECTIVE, REGISTER_3_LABEL, REGISTER_4_LABEL)}\n${REGISTER_4_MSA_HUMOR_LINE}`;
+}
+
+/** Whether a Teaching Model version speaks register 4 (g5.v16 only). */
+export function speaksRegisterV4(teachingModelVersion: string | null | undefined): boolean {
+  return (
+    typeof teachingModelVersion === 'string' &&
+    REGISTER_V4_TEACHING_MODEL_VERSIONS.has(teachingModelVersion)
+  );
+}
+
 /**
  * The authoritative register policy for a lesson, or `null` when the lesson
- * is not Arabic or its subject is not authoritatively known.
+ * is not Arabic or its subject is not authoritatively known. A register-4 version
+ * (`speaksRegisterV4`) gets register 4; any other version, or none, gets register 3,
+ * today's object byte for byte. The register itself and the validation rules are the
+ * same in both.
  */
 export function resolveSpeechRegisterPolicy(input: {
   language: string | null | undefined;
   subjectCode: string | null | undefined;
+  /** GTP DG2-WP2: the lesson's Teaching Model version. Absent → register 3. */
+  teachingModelVersion?: string | null;
 }): SpeechRegisterPolicy | null {
   if (!isArabicLanguage(input.language)) return null;
   const subject = input.subjectCode?.trim().toUpperCase();
   // Never inferred from content: without the routing code there is no policy.
   if (!subject) return null;
+  const v4 = speaksRegisterV4(input.teachingModelVersion);
   if (subject === ARABIC_LANGUAGE_SUBJECT) {
     return {
-      version: SPEECH_REGISTER_POLICY_VERSION,
+      version: v4 ? SPEECH_REGISTER_POLICY_VERSION_V4 : SPEECH_REGISTER_POLICY_VERSION,
       register: 'msa',
-      directive: MSA_DIRECTIVE,
+      directive: v4 ? msaDirectiveV4() : MSA_DIRECTIVE,
       allowLatinWords: false,
       notationSubject: null,
     };
   }
   const allowLatinWords = LATIN_CONTENT_SUBJECTS.has(subject);
   return {
-    version: SPEECH_REGISTER_POLICY_VERSION,
+    version: v4 ? SPEECH_REGISTER_POLICY_VERSION_V4 : SPEECH_REGISTER_POLICY_VERSION,
     register: 'saudi-white-spoken',
-    directive: SAUDI_DIRECTIVE(allowLatinWords),
+    directive: v4 ? saudiDirectiveV4(allowLatinWords) : SAUDI_DIRECTIVE(allowLatinWords),
     allowLatinWords,
     notationSubject: NOTATION_SUBJECTS.has(subject) ? (subject as ScientificSubjectCode) : null,
   };

@@ -12,6 +12,8 @@
  */
 import { describe, expect, it } from 'vitest';
 
+import { kafuoTeacherIdentityFor } from '@/packages/@openmaic/generation/src/teacher-identity';
+
 import { cellText, readSnapshot } from './effective-instructions/inventory';
 
 const snapshot = readSnapshot();
@@ -62,6 +64,21 @@ function replaceOnce(text: string, from: string, to: string, key: string): strin
   if (count !== 1) throw new Error(`${key}: expected one "${from.slice(0, 60)}…", found ${count}`);
   return text.replace(from, () => to);
 }
+
+// C2 (DG2-WP2): register 4 and the Kafuo teacher identity.
+const R3_LABEL = 'Server language policy ar-speech-register-3:';
+const R4_LABEL = 'Server language policy ar-speech-register-4:';
+const R3_SAUDI_CLAUSE =
+  'No city-specific slang, jokes or exaggerated colloquial words, and no connector forced into every sentence.';
+const R4_SAUDI_CLAUSE =
+  'No city-specific slang or exaggerated colloquial words, and no connector forced into every sentence. Light educational humor is welcome where it serves the idea (a humorous analogy that says where it stops being true, a playful contrast, a relatable everyday moment, a callback to something said earlier in the lesson): it stays respectful and age-appropriate, never mocks a learner, a group, a region or a way of speaking, never touches a Quran verse, a hadith or a religious matter, never changes, blurs or exaggerates the scientific meaning, a value or a definition, never hints at an answer the learner has not yet attempted, and is left out wherever it would distract from a difficult step. Never force a joke or add one by habit; a lesson may have none.';
+const MSA_NO_LATIN_LINE = '- Spoken text contains no Latin, Chinese or other non-Arabic script.';
+const R4_MSA_HUMOR_LINE =
+  '- Light educational humor in clear Modern Standard Arabic is allowed under the same limits: respectful, age-appropriate, never beside or about a Quran verse, a hadith or a religious matter, never changing the meaning of an example or a rule, and left out wherever it would distract.';
+const LEGACY_NARRATOR =
+  'You are an expert teacher at Kafuo, with deep subject knowledge and strong pedagogical expertise.';
+const CANVAS_PERSONA_END = 'Slides should read as neutral, professional visual aids.';
+const V16_IDENTITY = kafuoTeacherIdentityFor('g5.v16')!;
 
 const C8_LINE =
   "- A planned hook, analogy with its limit, humorous line, story beat, participation prompt or attention reset that carries this slide's idea is teaching, not filler. Filler is repetition, praise without content, and words that carry no idea.";
@@ -156,6 +173,26 @@ export const LEDGER: LedgerEntry[] = [
     selects: (key) => key.startsWith('trim/'),
     apply: (v15) =>
       `${v15} Keep every line that opens, carries or resolves a tagged question or thread.`,
+  },
+  {
+    id: 'C2-register-4 (label, Saudi humor clause, MSA humor line)',
+    selects: (key) => key.startsWith('gen/'),
+    apply: (v15) => {
+      const relabelled = v15.split(R3_LABEL).join(R4_LABEL);
+      const saudi = relabelled.split(R3_SAUDI_CLAUSE).join(R4_SAUDI_CLAUSE);
+      return saudi.split(MSA_NO_LATIN_LINE).join(`${MSA_NO_LATIN_LINE}\n${R4_MSA_HUMOR_LINE}`);
+    },
+  },
+  {
+    id: 'C2-identity (narrator line and canvas persona)',
+    selects: (key) => key.startsWith('gen/'),
+    apply: (v15) => {
+      const narrator = v15.split(LEGACY_NARRATOR).join(V16_IDENTITY.core);
+      const start = narrator.indexOf('Teacher Persona:\nName: ');
+      if (start < 0) return narrator;
+      const end = narrator.indexOf(CANVAS_PERSONA_END, start) + CANVAS_PERSONA_END.length;
+      return `${narrator.slice(0, start)}Teacher Persona:\n${V16_IDENTITY.canvasPersona}${narrator.slice(end)}`;
+    },
   },
 ];
 

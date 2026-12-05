@@ -58,7 +58,13 @@ const PROMPT_VARIABLE_DEFAULTS = {
   // policy replaces it (`spokenLanguagePolicyVars`).
   // Likewise its Arabic spoken-formula rules, unless the shared spoken-script
   // policy replaces them (`spokenScriptVars`).
-  'slide-actions': { legacyArabicRegisterRule: true, legacySpokenScriptRule: true },
+  // GTP DG2-WP2: the narrator's identity line renders unless a version with its own Kafuo
+  // teacher identity (g5.v16) replaces it.
+  'slide-actions': {
+    legacyArabicRegisterRule: true,
+    legacySpokenScriptRule: true,
+    legacyNarratorIdentity: true,
+  },
   'pbl-actions': {
     projectSummary:
       '(No generated milestones are available; introduce the project topic without inventing any.)',

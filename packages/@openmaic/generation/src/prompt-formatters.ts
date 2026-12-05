@@ -4,6 +4,7 @@
 
 import type { PdfImage } from './outline-types.js';
 import type { AgentInfo, SceneGenerationContext, TaughtPageNote } from './pipeline-types.js';
+import type { KafuoTeacherIdentity } from './teacher-identity.js';
 
 /** Build a course context string for injection into action prompts */
 export function buildCourseContext(
@@ -159,9 +160,19 @@ export function formatAgentsForPrompt(agents?: AgentInfo[]): string {
   return lines.join('\n');
 }
 
-/** Extract the teacher agent's persona for injection into outline/content prompts */
-export function formatTeacherPersonaForPrompt(agents?: AgentInfo[]): string {
+/**
+ * Extract the teacher agent's persona for injection into outline/content prompts. GTP
+ * DG2-WP2: a version with its own Kafuo teacher identity (g5.v16) uses that identity's
+ * canvas persona instead; without one (every pinned version) the text is today's.
+ */
+export function formatTeacherPersonaForPrompt(
+  agents?: AgentInfo[],
+  identity?: KafuoTeacherIdentity | null,
+): string {
   if (!agents || agents.length === 0) return '';
+  if (identity && agents.some((a) => a.role === 'teacher')) {
+    return `Teacher Persona:\n${identity.canvasPersona}`;
+  }
 
   const teacher = agents.find((a) => a.role === 'teacher');
   if (!teacher?.persona) return '';

@@ -530,6 +530,8 @@ async function runKafuoAttempt(
   const speechRegister = resolveSpeechRegisterPolicy({
     language: kafuo.language,
     subjectCode: kafuo.subjectCode,
+    // GTP DG2-WP2: register 4 on the development version only.
+    teachingModelVersion: kafuo.teachingModel.version,
   });
   if (speechRegister) {
     await recordSpeechRegister(pool, attemptId, {

@@ -775,7 +775,9 @@ describe('DG2-WP2 T4: a Pi request carrying any pinned version gets exactly toda
         expect(today.child).toContain('You are أستاذة سارة.\nA custom persona the user wrote.');
         expect(today.native).toContain('You are أستاذة سارة.\nA custom persona the user wrote.');
       }
-      for (const version of [...VERSIONS, 'g5.v15', 'g5.v16', 'other', '']) {
+      // GTP DG2-WP2 T4: the development version (g5.v16) has its own live teacher; every
+      // other version renders the no-version prompt.
+      for (const version of [...VERSIONS.filter((v) => v !== 'g5.v16'), 'g5.v17', 'other', '']) {
         const body = withVersion(version);
         expect(
           pi.buildChildPrompt(body, agent, [], [], ['spotlight']),
@@ -785,6 +787,26 @@ describe('DG2-WP2 T4: a Pi request carrying any pinned version gets exactly toda
           pi.buildNativeChildPrompt(body, agent, [], ['spotlight']),
           `${agent.id} ${version}`,
         ).toBe(today.native);
+      }
+      // g5.v16: a teacher speaks as «معلم كفو» with the identity's live persona, in place
+      // of its own name and persona and nothing else; a student agent is unchanged.
+      const v16 = {
+        child: pi.buildChildPrompt(withVersion('g5.v16'), agent, [], [], ['spotlight']),
+        native: pi.buildNativeChildPrompt(withVersion('g5.v16'), agent, [], ['spotlight']),
+      };
+      if (agent.role === 'teacher') {
+        const { kafuoTeacherIdentityFor } =
+          await import('@/packages/@openmaic/generation/src/index');
+        const identity = kafuoTeacherIdentityFor('g5.v16')!;
+        const swap = (text: string) =>
+          text
+            .split(`You are ${agent.name}.\n${agent.persona}`)
+            .join(`You are ${identity.liveName}.\n${identity.livePersona}`);
+        expect(v16.child).toBe(swap(today.child));
+        expect(v16.native).toBe(swap(today.native));
+        expect(v16.child).not.toBe(today.child);
+      } else {
+        expect(v16).toEqual(today);
       }
     }
   });

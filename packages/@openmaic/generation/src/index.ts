@@ -237,6 +237,8 @@ export type {
 export { sacredTextVars } from './sacred-text-policy.js';
 export type { SacredQuotePromptEntry, SacredTextPromptContext } from './sacred-text-policy.js';
 export { DEVELOPMENT_MODEL_VERSIONS, isDevelopmentModelVersion } from './development-model.js';
+export { KAFUO_TEACHER_IDENTITY_VERSION, kafuoTeacherIdentityFor } from './teacher-identity.js';
+export type { KafuoTeacherIdentity } from './teacher-identity.js';
 export {
   SPOKEN_SCRIPT_ASSETS,
   buildSpokenScriptContext,

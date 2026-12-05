@@ -2006,6 +2006,8 @@ export async function generateClassroom(
   const registerPolicy = resolveSpeechRegisterPolicy({
     language: input.language,
     subjectCode: input.subjectCode,
+    // GTP DG2-WP2: register 4 on the development version only.
+    teachingModelVersion: input.governed?.teachingModel.version ?? null,
   });
   // I4 (g5.v13 only): spoken chemical-symbol policy & validator gate.
   const isLessonBudgetRun =

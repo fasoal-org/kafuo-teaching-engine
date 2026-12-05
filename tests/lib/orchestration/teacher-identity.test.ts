@@ -5,6 +5,8 @@
  */
 import { describe, expect, it } from 'vitest';
 
+import { kafuoTeacherIdentityFor } from '@openmaic/generation';
+
 import matrix from '../../fixtures/version-subject-matrix.v1.json';
 import { getDefaultAgents, useAgentRegistry } from '@/lib/orchestration/registry/store';
 import {
@@ -12,6 +14,9 @@ import {
   liveAgentIdentity,
   teacherIdentityFor,
 } from '@/lib/orchestration/teacher-identity';
+
+/** Every table version but the development one (g5.v16 has its own identity). */
+const PINNED = matrix.versions.filter((version) => version !== 'g5.v16');
 
 describe('teacher identity module (DG2-WP2 T1)', () => {
   it('the default teacher agent reads its name and persona from the module', () => {
@@ -24,9 +29,30 @@ describe('teacher identity module (DG2-WP2 T1)', () => {
     expect(registered.persona).toBe(DEFAULT_TEACHER_AGENT_IDENTITY.persona);
   });
 
-  it('no routed version, and no request without a version, has an identity of its own', () => {
-    for (const version of [...matrix.versions, null, undefined, '', 'g5.v15', 'g5.v16']) {
+  it('no pinned version, and no request without a version, has an identity of its own', () => {
+    for (const version of [...PINNED, null, undefined, '', 'g5.v17']) {
       expect(teacherIdentityFor(version), String(version)).toBeNull();
+    }
+  });
+
+  it('g5.v16 (DG2-WP2) has the Kafuo teacher identity from the package’s one source', () => {
+    const identity = teacherIdentityFor('g5.v16')!;
+    const source = kafuoTeacherIdentityFor('g5.v16')!;
+    expect(identity).toEqual({
+      teachingModelVersion: 'g5.v16',
+      liveName: 'معلم كفو',
+      livePersona: source.livePersona,
+    });
+    expect(identity.livePersona.startsWith(source.core)).toBe(true);
+    expect(identity.livePersona).toContain('You are an AI teacher, not a person');
+    const agents = getDefaultAgents().map((agent) => ({ ...agent, persona: agent.persona ?? '' }));
+    for (const agent of agents) {
+      const live = liveAgentIdentity(agent, 'g5.v16');
+      expect(live).toEqual(
+        agent.role === 'teacher'
+          ? { name: 'معلم كفو', persona: source.livePersona }
+          : { name: agent.name, persona: agent.persona },
+      );
     }
   });
 
@@ -36,7 +62,7 @@ describe('teacher identity module (DG2-WP2 T1)', () => {
       { id: 'custom', role: 'teacher', name: 'أستاذة سارة', persona: 'Custom persona.' },
     ];
     for (const agent of agents) {
-      for (const version of [...matrix.versions, undefined]) {
+      for (const version of [...PINNED, undefined]) {
         expect(liveAgentIdentity(agent, version), `${agent.id} ${version}`).toEqual({
           name: agent.name,
           persona: agent.persona,

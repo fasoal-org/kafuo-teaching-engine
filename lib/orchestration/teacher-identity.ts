@@ -7,22 +7,20 @@
  *   here byte for byte from `DEFAULT_AGENTS` (`registry/store.ts`). The generation canvas
  *   writer and every narration prompt read it through `getDefaultAgents()`, the Pi and
  *   director-graph classroom agents through the agent registry.
- * - `teacherIdentityFor(version)` selects a Teaching Model version's own identity. No
- *   version on staging has one: the development version `g5.v16` (owner DEC-09) does not
- *   exist here yet (run log F-01), so every pinned version, and a request with no version,
- *   keeps today's text. Its identity text is prepared in
- *   `docs/frds/kafuo-global-teaching-performance-dg2-te-j-prep-2026-12-04.md` §4.3.
+ * - `teacherIdentityFor(version)` selects a Teaching Model version's own identity. Only the
+ *   development version `g5.v16` (owner DEC-09) has one (GTP DG2-WP2, prep doc §4.3); its
+ *   text is the package's one Kafuo teacher identity (`kafuoTeacherIdentityFor` in
+ *   `@openmaic/generation`, dependency-free), which also gives the g5.v16 narrator line and
+ *   canvas persona. Every pinned version, and a request with no version, keeps today's text.
  *
  * Not here, on purpose:
- * - The narrator's opening line (`slide-actions/system.md`) and the canvas writer's
- *   persona wrapper (`formatTeacherPersonaForPrompt`) are package prompt text of
- *   `@openmaic/generation`; they move with the g5.v16 package change (prep doc §4.3).
  * - The Free Chat and Lesson Help tutor keeps its own identity in `tutor-rules.ts`
  *   (`tutor-rules@r7`), unchanged (owner DEC-13).
  *
  * Every pinned prompt is guarded byte for byte by
  * `tests/teaching-package/effective-instruction-inventory.test.ts`.
  */
+import { kafuoTeacherIdentityFor } from '@openmaic/generation';
 
 /** The default teacher agent (`default-1`), exactly as `DEFAULT_AGENTS` held it. */
 export const DEFAULT_TEACHER_AGENT_IDENTITY = Object.freeze({
@@ -52,20 +50,21 @@ export interface KafuoTeacherIdentity {
 }
 
 /**
- * The versions with their own identity. Empty on staging: no pinned version changes
- * identity, and `g5.v16` joins here only when it exists (run log F-01, DEC-09).
- */
-const TEACHER_IDENTITY_BY_VERSION: ReadonlyMap<string, KafuoTeacherIdentity> = new Map();
-
-/**
  * The identity a Teaching Model version gives its live teacher, or `null` for today's
- * text: every pinned version, an unknown version and a request without one.
+ * text: every pinned version, an unknown version and a request without one. Only the
+ * development version (g5.v16) has one, from the package's single source.
  */
 export function teacherIdentityFor(
   teachingModelVersion: string | null | undefined,
 ): KafuoTeacherIdentity | null {
-  if (typeof teachingModelVersion !== 'string') return null;
-  return TEACHER_IDENTITY_BY_VERSION.get(teachingModelVersion) ?? null;
+  const identity = kafuoTeacherIdentityFor(teachingModelVersion);
+  return identity
+    ? {
+        teachingModelVersion: identity.teachingModelVersion,
+        liveName: identity.liveName,
+        livePersona: identity.livePersona,
+      }
+    : null;
 }
 
 /**

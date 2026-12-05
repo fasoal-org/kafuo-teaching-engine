@@ -945,6 +945,8 @@ export async function insertGeneratedSlide(
   const registerPolicy = resolveSpeechRegisterPolicy({
     language: stage.language,
     subjectCode: subjectCode ?? null,
+    // GTP DG2-WP2: register 4 on the development version only.
+    teachingModelVersion: context.version.teachingModel.version,
   });
   const insertionId = newSceneInsertionId();
   const route = await (deps.createRoute ?? createInsertionRoute)({

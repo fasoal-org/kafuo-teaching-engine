@@ -119,6 +119,7 @@ import { PlannerV2Error } from './pbl/planner-core.js';
 import type { PBLPlannerV2Input } from './pbl/types.js';
 import { sacredTextVars, type SacredTextPromptContext } from './sacred-text-policy.js';
 import { isDevelopmentModelVersion } from './development-model.js';
+import { kafuoTeacherIdentityFor, type KafuoTeacherIdentity } from './teacher-identity.js';
 
 function isGeneratedMediaPlaceholder(value: string | undefined): value is string {
   return !!value && /^gen_(img|vid)_[\w-]+$/i.test(value);
@@ -779,6 +780,7 @@ export async function generateSceneContent(
           contextVars,
           options.visibleWorkingSteps,
           options.bookPartOpener,
+          kafuoTeacherIdentityFor(options.flowContext?.teachingModelVersion),
         );
       let slide = await generateCanvas();
       if (!slide) return null;
@@ -830,6 +832,7 @@ export async function generateSceneContent(
           contextVars,
           options.visibleWorkingSteps,
           options.bookPartOpener,
+          kafuoTeacherIdentityFor(options.flowContext?.teachingModelVersion),
         );
         const stillMissing = native
           ? plannedVisualIssue({ mode: 'native' }, native.elements)
@@ -1307,6 +1310,8 @@ async function generateSlideContent(
   visibleWorkingSteps?: boolean,
   /** g5.v12 (W2.5): the opener carries no objectives and no big idea. */
   bookPartOpener?: boolean,
+  /** GTP DG2-WP2 (g5.v16 only): the Kafuo teacher identity's canvas persona. */
+  teacherIdentity?: KafuoTeacherIdentity | null,
 ): Promise<GeneratedSlideContent | null> {
   // Build assigned images description for the prompt
   let assignedImagesText = '无可用图片，禁止插入任何 image 元素';
@@ -1411,7 +1416,7 @@ async function generateSlideContent(
   const canvasWidth = 1000;
   const canvasHeight = 562.5;
 
-  const teacherContext = formatTeacherPersonaForPrompt(agents);
+  const teacherContext = formatTeacherPersonaForPrompt(agents, teacherIdentity);
 
   const prompts = buildPrompt(PROMPT_IDS.SLIDE_CONTENT, {
     title: visible.title,
@@ -2579,8 +2584,17 @@ export async function generateSceneActions(
     // GTP DG2 (owner DEC-09): the development Teaching Model's narration edits. Every other
     // version, and a call without a Flow, renders today's bytes.
     const developmentModel = isDevelopmentModelVersion(options.flowContext?.teachingModelVersion);
+    const teacherIdentity = kafuoTeacherIdentityFor(options.flowContext?.teachingModelVersion);
     const prompts = buildPrompt(PROMPT_IDS.SLIDE_ACTIONS, {
       ...(boardEligible ? { hasBoardTeaching: true } : {}),
+      // DG2-WP2 T1 (g5.v16): the Kafuo teacher identity replaces the narrator's line.
+      ...(teacherIdentity
+        ? {
+            legacyNarratorIdentity: false,
+            v16KafuoTeacherIdentity: true,
+            kafuoTeacherIdentityText: teacherIdentity.core,
+          }
+        : {}),
       // C8 (g5.v16): the positive definition of teaching vs filler.
       ...(developmentModel ? { v16TeachingNotFiller: true } : {}),
       ...spokenLanguagePolicyVars(options.spokenLanguagePolicy),

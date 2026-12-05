@@ -566,6 +566,8 @@ export async function regenerateSlideScene(
   const registerPolicy = resolveSpeechRegisterPolicy({
     language: stage.language,
     subjectCode: subjectCode ?? null,
+    // GTP DG2-WP2: register 4 on the development version only.
+    teachingModelVersion: version.teachingModel.version,
   });
 
   // A replay never re-runs: answer it before resolving any route.
