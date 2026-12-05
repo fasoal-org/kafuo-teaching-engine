@@ -210,3 +210,42 @@ describe('A1a: Help and Pi refuse a non-staff learner grant on g5.v16', () => {
     expect(preview.guard).toBeNull();
   });
 });
+
+/**
+ * GTP fix-plan V1.1 A5 (M01 cache): a grant on a version that is superseded after it was
+ * minted keeps working until its own `exp` (approved behaviour); an expired grant never does;
+ * a learner document read is `private, no-store`.
+ */
+describe('A5: superseded grants until exp; learner reads are never cached', () => {
+  async function supersede(target: GrantTarget) {
+    await pool.query(`UPDATE teaching_package_versions SET status = 'superseded' WHERE id = $1`, [
+      target.versionId,
+    ]);
+  }
+
+  it('a pinned learner grant keeps reading its superseded version until exp', async () => {
+    const cookie = grantCookie(mintLearnerGrant(PINNED));
+    expect((await readDocument(PINNED, cookie)).status).toBe(200);
+    await supersede(PINNED);
+    const document = await readDocument(PINNED, cookie);
+    expect(document.status).toBe(200);
+    expect(document.headers.get('Cache-Control')).toBe('private, no-store');
+    expect((await readScene(PINNED, cookie)).status).toBe(200);
+  });
+
+  it('a staff-preview grant on a superseded g5.v16 version keeps reading it until exp', async () => {
+    const cookie = grantCookie(mintStaffPreviewGrant(V16));
+    await supersede(V16);
+    const document = await readDocument(V16, cookie);
+    expect(document.status).toBe(200);
+    expect(document.headers.get('Cache-Control')).toBe('private, no-store');
+  });
+
+  it('an expired learner grant reads nothing', async () => {
+    const longAgo = Date.now() - 30 * 24 * 60 * 60 * 1000;
+    const cookie = grantCookie(mintLearnerGrant(PINNED, { now: longAgo }));
+    const document = await readDocument(PINNED, cookie);
+    expect(document.status).not.toBe(200);
+    expect(JSON.stringify(await document.json())).not.toContain('scene-1');
+  });
+});

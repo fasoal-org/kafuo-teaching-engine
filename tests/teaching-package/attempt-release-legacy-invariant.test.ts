@@ -1849,3 +1849,97 @@ describe('A3: held media is released media; old links and the access cookie neve
     expect((await media(HELD, link(STAGE, HELD, SCOPE, VERSION))).status).toBe(403);
   });
 });
+
+/**
+ * GTP fix-plan V1.1 A5 (M01 cache): the caches hold context and the Teaching Model, never
+ * release state. A release is read on every learner read, every Pi turn and every held media
+ * request, so a release (or its absence) is seen at once, within any cache's TTL.
+ */
+describe('A5: caches hold context and model, never release state', () => {
+  const RELEASED = ['show_solution', 'verified_attempt'];
+  const v16Version = {
+    id: VERSION,
+    tenantId: TENANT,
+    status: 'approved',
+    currentStageId: STAGE,
+    teachingModel: { key: 'g5', version: 'g5.v16' },
+  };
+  const clientState = () => ({
+    stage: { id: STAGE, language: 'ar' },
+    currentSceneId: 'scene-check',
+    scenes: [explain, check] as unknown[],
+  });
+  beforeEach(() => {
+    vi.stubEnv('TEACHING_ENGINE_SERVICE_KEY', 'svc');
+  });
+
+  it('cachedStageReleaseContext: the context is read once, the release on every read', async () => {
+    reset('none', GENERATED);
+    const { input, deps } = routeHold(true);
+    const first = await applyLearnerAttemptHold({ ...input, body: documentOf(GENERATED) }, deps);
+    expect(JSON.stringify(first.body)).not.toContain(SOLUTION_TEXT);
+    state.releaseReasons = RELEASED;
+    const second = await applyLearnerAttemptHold({ ...input, body: documentOf(GENERATED) }, deps);
+    expect(JSON.stringify(second.body)).toContain(SOLUTION_TEXT);
+    expect(state.calls.context).toBe(1);
+    expect(state.calls.releases).toBe(2);
+    // A withdrawn release is seen at once too (the context is still cached).
+    state.releaseReasons = [];
+    const third = await applyLearnerAttemptHold({ ...input, body: documentOf(GENERATED) }, deps);
+    expect(JSON.stringify(third.body)).not.toContain(SOLUTION_TEXT);
+    expect(state.calls.context).toBe(1);
+    expect(state.calls.releases).toBe(3);
+  });
+
+  it('resolvePiStageModel: the model never carries the release; each Pi turn reads it', async () => {
+    reset('none', GENERATED);
+    state.guide = GUIDE;
+    state.piGrants = [staffGrant];
+    vi.mocked(readVersion).mockResolvedValue(v16Version as never);
+    try {
+      const turn = async () => {
+        const model = await resolvePiStageModel(new Headers(), clientState().stage, async () =>
+          helpDeps(),
+        );
+        expect(model).not.toHaveProperty('released');
+        return resolvePiProtection(new Headers(), clientState(), async () => helpDeps(), model);
+      };
+      const held = await turn();
+      expect([...(held.heldScenes?.keys() ?? [])]).toEqual(['scene-check']);
+      state.releaseReasons = RELEASED;
+      const released = await turn();
+      expect([...(released.heldScenes?.keys() ?? [])]).toEqual([]);
+      expect(state.calls.releases).toBe(2);
+    } finally {
+      vi.mocked(readVersion).mockReset();
+      vi.mocked(readVersion).mockImplementation(
+        async () =>
+          ({ id: VERSION, tenantId: TENANT, status: 'approved', currentStageId: STAGE }) as never,
+      );
+    }
+  });
+
+  it('media: a cached protected set never caches the release (A3 rule 6 is the set rule)', async () => {
+    await mkdir(`${CLASSROOMS_ROOT}/${STAGE}`, { recursive: true });
+    try {
+      reset('none', GENERATED);
+      const signed = signLearnerMediaUrls(
+        `/api/classroom-media/${STAGE}/media/tts-s-sol-abc.mp3`,
+        Math.floor(Date.now() / 1000) + 600,
+        { tenantId: TENANT, studentRef: 'ref-1', learningItemId: '9', learningItemType: 'lesson' },
+        VERSION,
+      );
+      const query = signed.slice(signed.indexOf('?'));
+      expect((await media('tts-s-sol-abc.mp3', query)).status).toBe(403);
+      state.releaseReasons = RELEASED;
+      const ok = await media('tts-s-sol-abc.mp3', query);
+      expect(ok.status).toBe(200);
+      expect(ok.headers.get('Cache-Control')).toBe('private, no-store');
+      state.releaseReasons = [];
+      expect((await media('tts-s-sol-abc.mp3', query)).status).toBe(403);
+      expect(state.calls.releases).toBe(3);
+    } finally {
+      await rm(CLASSROOMS_ROOT, { recursive: true, force: true });
+    }
+  });
+});
