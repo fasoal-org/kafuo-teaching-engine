@@ -166,7 +166,8 @@ function learnerStageScenes(stageId: string): readonly unknown[] {
  * no timer): an uncertain refusal (409 `teaching_stage_quiz_outcome_uncertain`: a slow grader
  * may still finish), a 409 in progress, a 503, 429 or no answer (the TE gave up before the
  * backend's grader did), an unrecorded retryable grade and an unreadable accepted body. Only a
- * definitive refusal (the backend recorded nothing) removes it and keeps today's path. A new
+ * definitive refusal (the backend recorded nothing) removes it and keeps today's path (GTP
+ * fix-plan V1.1 K1: but a staff-preview refusal is "grading unavailable", never local). A new
  * answer under a new key replaces the scene's uncertain entries. Fix 6 ("never graded
  * twice") is kept and strengthened: a lost reply is fetched again under its key, never paid
  * for twice. The first post joins the retries' in-flight map, so a reconnect during it never
@@ -239,6 +240,13 @@ export async function remoteLearnerQuizResults(
       removePendingQuizGrade(partition, entry);
       return unavailable();
     }
+    if (!grade.ok && grade.staffPreviewOnly) {
+      // GTP fix-plan V1.1 K1: refused (403 `teaching_stage_staff_preview_only`), nothing
+      // recorded: never retried and never graded locally (a g5.v16 quiz is graded only by
+      // the backend), so not today's path either.
+      removePendingQuizGrade(partition, entry);
+      return shown({ ...STAFF_PREVIEW_REFUSED_RECORD }, unavailable());
+    }
     if (!grade.ok) {
       if (grade.uncertain) {
         keep(UNCERTAIN_RECORD.recordState);
@@ -266,6 +274,14 @@ export async function remoteLearnerQuizResults(
     if (quizGradeRetries.get(attemptId) === inFlight) quizGradeRetries.delete(attemptId);
   }
 }
+
+/** K1: a definitive refusal's record (unrecorded, not retried), as a retry reports it. */
+const STAFF_PREVIEW_REFUSED_RECORD: LearnerGradeRecord = {
+  recorded: false,
+  recordState: 'failed',
+  retryable: false,
+  provenance: null,
+};
 
 /** Challenge fix 2: no answer from the backend yet (offline, a 5xx, a timeout, 429). */
 function noQuizGradeAnswer(status: number): boolean {
@@ -349,6 +365,7 @@ export function syncPendingQuizGrade(
     if (grade.inProgress || noQuizGradeAnswer(grade.status)) {
       return { record: null, results: null };
     }
+    // Any other refusal (K1: 403 `teaching_stage_staff_preview_only` included) is definitive.
     removePendingQuizGrade(partition, entry);
     return {
       record: { recorded: false, recordState: 'failed', retryable: false, provenance: null },

@@ -165,6 +165,18 @@ function learnerBody<T extends { learnerKey?: string | null }>(input: T): Record
   return typeof learnerKey === 'string' ? { ...rest, learnerKey } : rest;
 }
 
+/**
+ * GTP fix-plan V1.1 K1: the backend's refusal of a g5.v16 write (and of the release read) for
+ * a student outside its staff-preview registry, relayed by the TE learner-stage route
+ * (`retryable: false`). A refusal: nothing was recorded; never retried, never graded locally,
+ * never a 503-style fault.
+ */
+export const STAFF_PREVIEW_ONLY_CODE = 'teaching_stage_staff_preview_only';
+
+export function isStaffPreviewRefusal(status: number, body: unknown): boolean {
+  return status === 403 && errorCodeOf(body) === STAFF_PREVIEW_ONLY_CODE;
+}
+
 /** GTP remediation I-1: the backend's refusal for a grading outcome that is unknown. */
 export const OUTCOME_UNCERTAIN_CODE = 'teaching_stage_quiz_outcome_uncertain';
 
@@ -247,6 +259,8 @@ export async function requestShowSolution(
   if (errorCodeOf(result.body) === 'teaching_activity_requires_attempt') {
     return { ok: false, reason: 'requires_attempt' };
   }
+  // K1: the staff-preview refusal is a refusal (the scene stays held), never a fault.
+  if (isStaffPreviewRefusal(result.status, result.body)) return { ok: false, reason: 'refused' };
   return {
     ok: false,
     reason: result.status === 0 || result.status >= 500 ? 'unavailable' : 'refused',
@@ -317,6 +331,8 @@ export async function recordActivityOutcome(
     if (isInProgressRefusal(result.status, result.body)) {
       return { ...unrecorded, ...IN_PROGRESS_RECORD };
     }
+    // K1: a staff-preview refusal (like every other definitive refusal) is unrecorded and
+    // not retryable: the outbox settles it as `failed` and never posts it again.
     return {
       ...unrecorded,
       recorded: false,
@@ -385,6 +401,8 @@ export async function gradeLearnerQuizResponse(
   inProgress: boolean;
   /** B2: 409 `learner_changed` (nothing recorded; the view re-mounts). */
   learnerChanged: boolean;
+  /** K1: 403 `teaching_stage_staff_preview_only` (nothing recorded; never graded locally). */
+  staffPreviewOnly: boolean;
   body: Record<string, unknown> | null;
 }> {
   const result = await postLearnerStage('learner-quiz-grades', learnerBody(input), fetchImpl);
@@ -394,6 +412,7 @@ export async function gradeLearnerQuizResponse(
     uncertain: !result.ok && isUncertainRefusal(result.status, result.body),
     inProgress: !result.ok && isInProgressRefusal(result.status, result.body),
     learnerChanged: !result.ok && isLearnerChangedRefusal(result.status, result.body),
+    staffPreviewOnly: !result.ok && isStaffPreviewRefusal(result.status, result.body),
     body:
       result.body && typeof result.body === 'object' && !Array.isArray(result.body)
         ? (result.body as Record<string, unknown>)

@@ -43,12 +43,22 @@ import {
 import { noteStageOwnership } from '@/lib/classroom/stage-ownership-signal';
 import {
   ANSWER_AGAIN_AFTER_MS,
+  flushPendingActivityOutcomes,
   openActivityPartition,
+  pendingActivityOutcomes,
   pendingQuizGrades,
   quizGradeNeedsAnswerAgain,
+  savePendingOutcome,
   savePendingQuizGrade,
+  sendActivityOutcome,
+  type ActivityOutcomeSend,
 } from '@/lib/interaction/activity-storage';
-import { resetLearnerStageGradingForTests } from '@/lib/playback/attempt-hold';
+import {
+  isStaffPreviewRefusal,
+  recordActivityOutcome,
+  requestShowSolution,
+  resetLearnerStageGradingForTests,
+} from '@/lib/playback/attempt-hold';
 import { useStageStore } from '@/lib/store/stage';
 import type { QuizQuestion } from '@/lib/types/stage';
 
@@ -789,5 +799,116 @@ describe('I-1: an uncertain quiz grade is pending sync', () => {
     expect(pendingOf()).toEqual([]);
     setLearner('tp:learner-A');
     expect(pendingOf()).toEqual([]);
+  });
+});
+
+/**
+ * GTP fix-plan V1.1 K1: the backend refuses a g5.v16 write for a student outside its
+ * staff-preview registry with 403 `teaching_stage_staff_preview_only` (relayed by the TE
+ * learner-stage route, `retryable: false`). The client maps it as a refusal: nothing
+ * recorded, never graded locally, never retried (the outbox entry is dropped or settled as
+ * failed), and "show solution" reads as refused (not a 503-style fault).
+ */
+describe('GTP fix-plan V1.1 K1: 403 teaching_stage_staff_preview_only is a refusal', () => {
+  const staffOnly = () =>
+    vi.fn(async () =>
+      Response.json(
+        { error: { code: 'teaching_stage_staff_preview_only', retryable: false } },
+        { status: 403 },
+      ),
+    ) as unknown as typeof fetch & ReturnType<typeof vi.fn>;
+  const refusedRecord = {
+    recorded: false,
+    recordState: 'failed',
+    retryable: false,
+    provenance: null,
+  };
+  const pendingOf = () =>
+    pendingQuizGrades(openActivityPartition(), { stageId: 'stage-k1', sceneId: 'scene-quiz' });
+
+  it('quiz first post: unavailable (never a local grade), nothing kept, no retry', async () => {
+    noteStageOwnership('stage-k1', true, { isOwner: false, learnerDelivery: true });
+    useStage('stage-k1', [{ id: 's', type: 'slide', actions: [{ id: 'p', type: 'pause' }] }]);
+    const fetchImpl = staffOnly();
+    const onRecord = vi.fn();
+    expect(
+      await remoteLearnerQuizResults(
+        { ...input('stage-k1'), attemptId: 'attempt-k1', onRecord },
+        fetchImpl,
+      ),
+    ).toEqual([{ questionId: 'q1', correct: null, status: 'unavailable', earned: 0 }]);
+    expect(onRecord).toHaveBeenCalledWith(refusedRecord);
+    expect(pendingOf()).toEqual([]);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it('quiz retry: the pending entry is dropped and reads as refused; no second post', async () => {
+    const partition = openActivityPartition();
+    const entry = {
+      submissionKey: 'attempt-k1-retry',
+      stageId: 'stage-k1',
+      sceneId: 'scene-quiz',
+      answers: { q1: ['A'] },
+    };
+    savePendingQuizGrade(partition, entry);
+    const fetchImpl = staffOnly();
+    expect(await syncPendingQuizGrade(partition, entry, QUESTIONS, fetchImpl)).toEqual({
+      record: refusedRecord,
+      results: null,
+    });
+    expect(pendingOf()).toEqual([]);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it('activity outcome: settled as failed and never posted again by the flush', async () => {
+    const partition = openActivityPartition();
+    const fetchImpl = staffOnly();
+    const send: ActivityOutcomeSend = (body) =>
+      recordActivityOutcome({ stageId: 'stage-k1', ...body }, fetchImpl);
+    const entry = {
+      submissionKey: 'act:a1:1:k1',
+      stageId: 'stage-k1',
+      sceneId: 's',
+      activityId: 'a1',
+      outcome: 'answered' as const,
+      response: '5',
+      sync: 'pending' as const,
+    };
+    savePendingOutcome(partition, entry);
+    const reply = await sendActivityOutcome(partition, entry, send);
+    expect(reply).toMatchObject({
+      code: 'teaching_stage_staff_preview_only',
+      recorded: false,
+      retryable: false,
+      recordState: 'failed',
+    });
+    expect(pendingActivityOutcomes(partition, { stageId: 'stage-k1' })).toEqual([
+      {
+        submissionKey: 'act:a1:1:k1',
+        stageId: 'stage-k1',
+        sceneId: 's',
+        activityId: 'a1',
+        outcome: 'answered',
+        sync: 'failed',
+      },
+    ]);
+    await flushPendingActivityOutcomes('stage-k1', send);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it('show solution: refused, not unavailable', async () => {
+    expect(
+      await requestShowSolution(
+        { stageId: 'stage-k1', sceneId: 's', activityId: 'a1', idempotencyKey: 'k' },
+        staffOnly(),
+      ),
+    ).toEqual({ ok: false, reason: 'refused' });
+  });
+
+  it('isStaffPreviewRefusal: only the 403 with that code', () => {
+    const body = { error: { code: 'teaching_stage_staff_preview_only' } };
+    expect(isStaffPreviewRefusal(403, body)).toBe(true);
+    expect(isStaffPreviewRefusal(503, body)).toBe(false);
+    expect(isStaffPreviewRefusal(403, { error: { code: 'other' } })).toBe(false);
   });
 });

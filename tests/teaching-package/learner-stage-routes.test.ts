@@ -517,6 +517,34 @@ describe('I-1: the uncertain refusal reaches the browser', () => {
       error: { code: 'teaching_stage_quiz_idempotency_conflict', retryable: false },
     });
   });
+
+  // GTP fix-plan V1.1 K1: the staff-preview refusal is relayed as a 403 refusal, not retryable
+  // (never a 503 fault).
+  it('K1: 403 teaching_stage_staff_preview_only is relayed as a non-retryable 403', async () => {
+    const staffOnly = () =>
+      new KafuoIntegrationError('x', 403, 'teaching_stage_staff_preview_only');
+    const expected = { error: { code: 'teaching_stage_staff_preview_only', retryable: false } };
+    mocks.recordActivityOutcome.mockRejectedValueOnce(staffOnly());
+    const outcome = await outcomes({
+      stageId: STAGE,
+      sceneId: 'scene-1',
+      activityId: 'a1',
+      outcome: 'answered',
+      response: '5',
+      submissionKey: 'act:a1:1:k1',
+    });
+    expect(outcome.status).toBe(403);
+    expect(await outcome.json()).toEqual(expected);
+    mocks.gradeLearnerStageQuiz.mockRejectedValueOnce(staffOnly());
+    const quiz = await quizGrades({
+      stageId: STAGE,
+      sceneId: 'scene-q',
+      answers: { q1: ['A'] },
+      submissionKey: 'sub-k1',
+    });
+    expect(quiz.status).toBe(403);
+    expect(await quiz.json()).toEqual(expected);
+  });
 });
 
 // GTP fix-plan V1.1 B2 (M03): a refusal-only binding. Every post carries the learnerKey of
