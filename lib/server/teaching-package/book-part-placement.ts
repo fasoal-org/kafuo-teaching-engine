@@ -379,6 +379,11 @@ export interface BookPartsRequirementOptions {
   reservedAttemptQuizzes?: number;
   /** g5.v13 only (W5): total scene cap (default 20). */
   maxScenes?: number;
+  /**
+   * g5.v15 MATH only (owner, 3 Dec 2026, D5): the scene number is a reference, not a limit,
+   * and the "aim for 10–15" target is not given (`isMathV5Path`).
+   */
+  mathV5Depth?: boolean;
 }
 
 /**
@@ -417,7 +422,9 @@ export function bookPartsRequirement(
     const reserved = Math.max(0, options.reservedAttemptQuizzes ?? 0);
     const maxOther = Math.max(1, maxScenes - reserved);
     budgetLines.push(
-      `LESSON SCENE BUDGET (g5.v13): plan at most ${maxScenes} scenes total including the ${reserved} attempt quiz${reserved === 1 ? '' : 'zes'} that will be injected after planning (this lesson reserves ${reserved} attempt quiz${reserved === 1 ? '' : 'zes'}; plan at most ${maxOther} other scenes; aim for 10–15 total). This lesson budget replaces any general duration or scenes-per-minute guidance.`,
+      options.mathV5Depth
+        ? `LESSON SCENE REFERENCE (g5.v15): about ${maxScenes} scenes is a reference, not a limit; plan the scenes the content and its teaching requirements need, with no repetition. ${reserved} reserved attempt quiz${reserved === 1 ? '' : 'zes'} will be added after planning. This reference replaces any general duration or scenes-per-minute guidance.`
+        : `LESSON SCENE BUDGET (g5.v13): plan at most ${maxScenes} scenes total including the ${reserved} attempt quiz${reserved === 1 ? '' : 'zes'} that will be injected after planning (this lesson reserves ${reserved} attempt quiz${reserved === 1 ? '' : 'zes'}; plan at most ${maxOther} other scenes; aim for 10–15 total). This lesson budget replaces any general duration or scenes-per-minute guidance.`,
     );
   }
   return [

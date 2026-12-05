@@ -96,6 +96,7 @@ import {
   withGuideWrittenQuestions,
 } from '@/lib/server/teaching-package/guide-written-attempts';
 import {
+  isBoardTeachingModel,
   isBookPartPlacementModel,
   isGuideAnswerModel,
   isLearnerFirstModel,
@@ -137,6 +138,7 @@ import {
   verifyCheckQuizKeys,
   type CheckQuizReference,
 } from '@/lib/server/teaching-package/check-quiz-keys';
+import { screenLectureBoardSacredText } from '@/lib/server/teaching-package/lecture-board-sacred-screen';
 import type { SceneOutline } from '@/lib/types/generation';
 import type { TeachingModelLineage } from '@/lib/types/teaching-package';
 import type { AppScene, QuizQuestion, Scene } from '@/lib/types/stage';
@@ -284,6 +286,21 @@ function sacredPromptOf(input: RegenerateOneSceneInput) {
   // package pins any book quote or the Stage is ARABIC, else the short line.
   const mode = sacredPolicyModeFor({ subjectCode: input.stage.subjectCode, pins: sacred.pins });
   return { sacredText: { quotes: sacredQuotesForPrompt(sacred.quotes), mode } };
+}
+
+/**
+ * Lecture whiteboard plan W4 (§5.9): before the alignment stamp and the checks, a board
+ * that shows a verse or hadith is removed (its speech stays). A copy when it changed.
+ */
+function sacredScreenedBoard(input: RegenerateOneSceneInput, candidate: AppScene): AppScene {
+  // The run's source quotes: every pinned quote the package shows on any slide, not only
+  // this one's, plus the candidate's own (W4 review).
+  const pins = readSacredQuotePins(input.outlineSnapshot?.sacredQuotes);
+  const quotes = pins
+    ? withCandidateQuotes(candidate, pins, pinnedQuotesIn(shownSceneTexts(input.scenes), pins))
+    : [];
+  const copy = { ...candidate };
+  return screenLectureBoardSacredText(copy, quotes) ? copy : candidate;
 }
 
 /** Narration stripped of quotes, then the one-scene checks; a finding writes nothing. */
@@ -962,6 +979,7 @@ export async function regenerateOneScene(
       } as AppScene;
     }
   }
+  candidate = sacredScreenedBoard(input, candidate);
   // GTP DG4: screened before the baseline stamp, so the stamp covers the kept actions
   // (`validatedSlideCandidate` screens again: then a no-op returning the same scene).
   candidate = screenDevelopmentVisualActions(candidate, input.teachingModel);
@@ -1147,6 +1165,12 @@ async function slideActions(
             ...(imageNotes ? { imageNotes } : {}),
             ...(options.learnerFirst ? { learnerFirst: true } : {}),
             ...(isBookPartPlacementModel(input.teachingModel) ? { bookPartOpener: true } : {}),
+            // Lecture whiteboard plan rev 4 §5.2 (W3): full-slide and narration-only
+            // regeneration of a board slide (`isBoardTeachingModel`), as in the run (never the
+            // quiz path).
+            ...(isBoardTeachingModel(input.teachingModel, input.stage.subjectCode)
+              ? { boardTeaching: true }
+              : {}),
             ...sacredPromptOf(input),
             scientificIssueReporting: true,
             onScientificIssueReports: (reports) => {
@@ -1279,7 +1303,11 @@ async function regenerateSlideNarration(
     updatedAt: now(),
     ...(remaining.length > 0 ? { generationIssues: remaining } : {}),
   } as AppScene;
-  return validatedSlideCandidate(input, candidate, generated.scientificIssueReports);
+  return validatedSlideCandidate(
+    input,
+    sacredScreenedBoard(input, candidate),
+    generated.scientificIssueReports,
+  );
 }
 
 /**

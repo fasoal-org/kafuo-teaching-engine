@@ -372,15 +372,18 @@ export async function repairFactGaps(
       }
     }
     if (anchorIndex < 0) continue;
-    const budgetHeadroom = lessonBudget
-      ? Math.max(
-          0,
-          lessonBudgetLimitsForBook(context.book).maxScenes -
-            reservedAttemptQuizCount(context.book) -
-            current.length -
-            toPlan.length,
-        )
-      : Number.POSITIVE_INFINITY;
+    // g5.v15 MATH (owner, 3 Dec 2026, D5/R10): the scene number is a reference, so a repair
+    // slide is planned instead of folding the facts into an existing slide at the cap.
+    const budgetHeadroom =
+      lessonBudget && context.book.mathV5Depth !== true
+        ? Math.max(
+            0,
+            lessonBudgetLimitsForBook(context.book).maxScenes -
+              reservedAttemptQuizCount(context.book) -
+              current.length -
+              toPlan.length,
+          )
+        : Number.POSITIVE_INFINITY;
     let plannedForUnit = 0;
     for (const [groupIndex, group] of orphans) {
       // W5 + P2 (g5.v13): plan repairs never pass 20 scenes; add concise deduplicated facts

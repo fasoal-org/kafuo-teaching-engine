@@ -44,6 +44,7 @@ import {
   learnerDeliveryError,
   type LearnerAccessScope,
 } from '@/lib/server/tutor/learner-access';
+import { withoutLectureBoardDelivery } from '@/lib/server/teaching-package/lecture-board-delivery';
 import { sanitizeLearnerDelivery } from '@/lib/server/teaching-package/learner-quiz-delivery';
 import {
   CLIENT_CAPABILITIES_HEADER,
@@ -1002,6 +1003,9 @@ async function withLearnerDelivery(
   // the unsanitized bytes); grading happens server-side via
   // `POST /api/teaching-packages/{versionId}/quiz-grades`.
   if (learner) delivered = sanitizeLearnerDelivery(delivered) as typeof delivered;
+  // (1c) Owner D-5 (lecture whiteboard plan §5.8): a LEARNER grant reads every scene
+  // without its `wb_*` Actions; the speech stands alone. Editor grants read it unchanged.
+  if (learner) delivered = withoutLectureBoardDelivery(delivered) as typeof delivered;
   let overlaid = await applyComplianceOverlay(delivered, await getVerdictStore());
   // D6 (c): a protected file needs a signed link even without ACCESS_CODE. Review N2
   // (R-292): the media route enforces only on a Stage with new content, so exactly those

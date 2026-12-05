@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { useCanvasStore } from '@/lib/store/canvas';
 import { useStageStore } from '@/lib/store/stage';
+import { openLectureBoard } from '@/lib/action/lecture-board';
 
 const mocks = vi.hoisted(() => ({
   refresh: vi.fn(),
@@ -56,8 +57,9 @@ function WhiteboardHarness() {
 
 afterEach(() => {
   mocks.refresh.mockReset();
-  useStageStore.setState({ stage: null });
+  useStageStore.setState({ stage: null, currentSceneId: null });
   useCanvasStore.setState({
+    lectureBoard: null,
     whiteboardOpen: false,
     whiteboardManualVisibilityRevision: 0,
     runtimeWhiteboardProjection: null,
@@ -113,6 +115,35 @@ describe('Whiteboard RuntimeStore projection recovery', () => {
     });
     expect(mocks.refresh).toHaveBeenCalledTimes(1);
     expect(mocks.refresh).toHaveBeenLastCalledWith('stage-2');
+
+    await act(async () => root.unmount());
+  });
+
+  // Whiteboard plan rev 4 §5.7 (W2): eraser and history act on the tutor's board only, and
+  // a return from the lecture's board to the tutor's reads the projection again.
+  it('hides eraser and history on the lecture board and refetches on the return to tutor', async () => {
+    mocks.refresh.mockResolvedValue(true);
+    useStageStore.setState({ stage: { id: 'stage-1' } as never, currentSceneId: 'scene-1' });
+    openLectureBoard('scene-1');
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const titled = (title: string) => container.querySelector(`[title="${title}"]`);
+
+    await act(async () => {
+      root.render(createElement(Whiteboard, { isOpen: true, onClose: vi.fn() }));
+    });
+    expect(titled('whiteboard.clear')).toBeNull();
+    expect(titled('whiteboard.history')).toBeNull();
+    mocks.refresh.mockClear();
+
+    await act(async () => {
+      useCanvasStore.getState().setWhiteboardOpenManually(true); // the tutor's board wins
+    });
+    expect(titled('whiteboard.clear')).not.toBeNull();
+    expect(titled('whiteboard.history')).not.toBeNull();
+    expect(mocks.refresh).toHaveBeenCalledTimes(1);
 
     await act(async () => root.unmount());
   });

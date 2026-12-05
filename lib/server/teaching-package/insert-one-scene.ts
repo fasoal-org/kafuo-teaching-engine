@@ -67,9 +67,11 @@ import {
   stageHasNarrationAudio,
 } from '@/lib/server/teaching-package/narration-audio-issue';
 import {
+  isBoardTeachingModel,
   isBookPartPlacementModel,
   isLearnerFirstModel,
   isLessonBudgetModel,
+  isMathV5Path,
   isTeacherParityModel,
 } from '@/lib/server/teaching-package/book-coverage';
 import {
@@ -87,6 +89,7 @@ import {
   withCandidateQuotes,
   type SacredQuotePin,
 } from '@/lib/server/teaching-package/sacred-text';
+import { screenLectureBoardSacredText } from '@/lib/server/teaching-package/lecture-board-sacred-screen';
 import type { AppScene, Scene } from '@/lib/types/stage';
 import type { TeachingModelLineage } from '@/lib/types/teaching-package';
 
@@ -189,7 +192,9 @@ export async function insertOneScene(input: InsertOneSceneInput): Promise<Insert
     isLessonBudgetModel(input.teachingModel),
     lessonBudgetLimits(stage.subjectCode).maxScenes,
   );
-  if (!budgetCheck.allowed) {
+  // g5.v15 MATH (owner, 3 Dec 2026, D5): the scene number is a reference reported as a
+  // warning on Submit and Approve; a needed slide is never refused because of it.
+  if (!budgetCheck.allowed && !isMathV5Path(input.teachingModel, stage.subjectCode)) {
     return failure('SCENE_CONTENT_GENERATION_FAILED', budgetCheck.message);
   }
   const assertRoute = input.assertRouteAvailable ?? (() => {});
@@ -336,6 +341,10 @@ export async function insertOneScene(input: InsertOneSceneInput): Promise<Insert
                 : {}),
               ...(isLearnerFirstModel(input.teachingModel) ? { learnerFirst: true } : {}),
               ...(isBookPartPlacementModel(input.teachingModel) ? { bookPartOpener: true } : {}),
+              // Lecture whiteboard plan rev 4 §5.2 (W3): `isBoardTeachingModel`, as in the run.
+              ...(isBoardTeachingModel(input.teachingModel, stage.subjectCode)
+                ? { boardTeaching: true }
+                : {}),
               ...sacredPrompt,
               onFallback: (info) => {
                 fellBack = info;
@@ -407,6 +416,15 @@ export async function insertOneScene(input: InsertOneSceneInput): Promise<Insert
   } catch (error) {
     return failure('SCENE_CONTENT_GENERATION_FAILED', (error as Error).message);
   }
+
+  // Lecture whiteboard plan W4 (§5.9): a board that shows a verse or hadith is removed
+  // (its speech stays) before the repair, the checks and the stamp.
+  screenLectureBoardSacredText(
+    assembled,
+    input.sacred && sacredQuotes
+      ? withCandidateQuotes(assembled, input.sacred.pins, sacredQuotes)
+      : (sacredQuotes ?? []),
+  );
 
   // 4. Validation (repeated in T2 on the exact snapshot).
   if (input.sacred && sacredQuotes) {

@@ -49,7 +49,7 @@ import {
   factNamedIn,
   factSlidesOfScenes,
 } from '@/lib/server/teaching-package/book-fact-coverage';
-import { isLessonBudgetModel } from '@/lib/server/teaching-package/book-coverage';
+import { isLessonBudgetModel, isMathV5Path } from '@/lib/server/teaching-package/book-coverage';
 import {
   canInsertSceneWithinBudget,
   LESSON_OVER_BUDGET,
@@ -520,6 +520,11 @@ export interface S8RepairLadderInput {
   totalSceneCount: number;
   /** Experiment (1 Dec 2026): the lesson's scene maximum (MATH 30, others 20). */
   maxScenes?: number;
+  /**
+   * g5.v15 MATH (owner, 3 Dec 2026, D5): the scene number is a reference reported as a
+   * warning on Submit and Approve, so a needed insert is never refused because of it.
+   */
+  scenesAreReference?: boolean;
   /** True when VISUAL_REQUIRED or a quiz-cited fact requires visible canvas changes. */
   visualRequired?: boolean;
   /** True when a quiz cites this fact (must be visible on canvas). */
@@ -643,7 +648,7 @@ export function chooseS8RepairAction(input: S8RepairLadderInput): S8RepairStep {
 
   // Step 5: insert only when no fitting scene exists AND lesson is below 20 scenes.
   const budget = canInsertSceneWithinBudget(totalSceneCount, true, input.maxScenes);
-  if (budget.allowed) {
+  if (budget.allowed || input.scenesAreReference === true) {
     return { step: 'insert_slide', unitId };
   }
   return {
@@ -679,6 +684,8 @@ export function createPackageReviewFixLoop(deps: FixLoopDeps = {}): FixLoop {
     const scenesById = new Map(context.scenes.map((scene) => [scene.id, scene]));
     const initialVersion = await readVersion(pool, review.versionId);
     const isLessonBudget = isLessonBudgetModel(initialVersion?.teachingModel);
+    // g5.v15 MATH (owner, 3 Dec 2026, D5): the scene number is a reference, never a refusal.
+    const isMathV5Depth = isMathV5Path(initialVersion?.teachingModel, review.subjectCode);
     /** W6 (g5.v13): scenes explicitly routed by the S8 repair ladder to narration vs full regen. */
     const s8NarrationTargets = new Set<string>();
     const s8FullTargets = new Set<string>();
@@ -769,6 +776,7 @@ export function createPackageReviewFixLoop(deps: FixLoopDeps = {}): FixLoop {
             samePartScenes: partScenes,
             totalSceneCount: scenesById.size,
             maxScenes: lessonBudgetLimits(review.subjectCode).maxScenes,
+            ...(isMathV5Depth ? { scenesAreReference: true } : {}),
             visualRequired,
             quizCitedFact,
           });

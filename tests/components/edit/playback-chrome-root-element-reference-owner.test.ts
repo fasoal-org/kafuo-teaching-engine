@@ -20,7 +20,10 @@ const mocks = vi.hoisted(() => ({
       }
     | undefined,
   handleUserInterrupt: vi.fn(),
+  startLecture: vi.fn(),
+  endSession: vi.fn(),
   engines: [] as unknown[],
+  started: [] as unknown[],
   stopped: [] as unknown[],
 }));
 
@@ -100,6 +103,7 @@ vi.mock('@/lib/store', () => {
     use: {
       failedOutlines: () => [],
       generationComplete: () => true,
+      stage: () => null,
     },
     getState: () => stageState,
   });
@@ -108,11 +112,21 @@ vi.mock('@/lib/store', () => {
 
 vi.mock('@/lib/store/canvas', () => ({
   useCanvasStore: {
+    // The shown board (whiteboard plan §5.7 W2) reads these.
     use: {
       whiteboardOpen: () => false,
-      setWhiteboardOpenManually: () => vi.fn(),
+      whiteboardClearing: () => false,
+      runtimeWhiteboardProjection: () => null,
+      lectureBoard: () => null,
     },
-    getState: () => ({ whiteboardOpen: false }),
+    // Scene entry ends a lecture board (whiteboard plan §5.7) through these setters.
+    getState: () => ({
+      whiteboardOpen: false,
+      lectureBoard: null,
+      setLectureBoard: vi.fn(),
+      setWhiteboardOpen: vi.fn(),
+      setWhiteboardClearing: vi.fn(),
+    }),
   },
 }));
 
@@ -238,8 +252,8 @@ vi.mock('@/components/chat/chat-area', async () => {
       React.useImperativeHandle(ref, () => ({
         sendMessage: mocks.sendMessage,
         endActiveSession: vi.fn().mockResolvedValue(undefined),
-        endSession: vi.fn().mockResolvedValue(undefined),
-        startLecture: vi.fn().mockResolvedValue('lecture-1'),
+        endSession: mocks.endSession,
+        startLecture: mocks.startLecture,
         addLectureMessage: vi.fn(),
         getLectureMessageId: vi.fn(),
         startDiscussion: vi.fn(),
@@ -293,8 +307,12 @@ vi.mock('@/lib/playback', () => ({
       mocks.handleUserInterrupt(text);
       mocks.engineOptions?.onUserInterrupt?.(text);
     }
-    start() {}
-    continuePlayback() {}
+    start() {
+      mocks.started.push(this);
+    }
+    continuePlayback() {
+      mocks.started.push(this);
+    }
     pause() {}
     confirmDiscussion() {}
     skipDiscussion() {}
@@ -372,7 +390,12 @@ describe('PlaybackChromeRoot element-reference ownership', () => {
     mocks.engineMode = 'idle';
     mocks.engineOptions = undefined;
     mocks.handleUserInterrupt.mockReset();
+    mocks.startLecture.mockReset();
+    mocks.startLecture.mockResolvedValue('lecture-1');
+    mocks.endSession.mockReset();
+    mocks.endSession.mockResolvedValue(undefined);
     mocks.engines = [];
+    mocks.started = [];
     mocks.stopped = [];
     stageState.scenes = [scene, secondScene];
     stageState.currentSceneId = scene.id;
@@ -785,8 +808,46 @@ describe('PlaybackChromeRoot element-reference ownership', () => {
     }
   });
 
-  // DG1-WP2 T5 (D-07): the auto-advance fence, ported verbatim from TE-J (`8b9496b7`) with
-  // its two tests, so the later rebase is mechanical.
+  // Whiteboard plan rev 4 W2 (F-12, acceptance 4): a delayed start after a switch never
+  // plays (or draws) on the wrong slide.
+  async function settle() {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10);
+    });
+  }
+
+  it('never starts an auto-play engine that a switch replaced while its lecture started', async () => {
+    vi.useFakeTimers();
+    settingsState.autoPlayLecture = true;
+    try {
+      await renderOwner();
+      let resolveStart: (id: string) => void = () => {};
+      mocks.startLecture.mockImplementationOnce(
+        () => new Promise<string>((resolve) => (resolveStart = resolve)),
+      );
+      act(() => mocks.engineOptions?.onComplete?.());
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1500);
+      });
+      await rerenderOwner(); // the second slide auto-starts and waits on its lecture
+      await settle();
+      expect(mocks.startLecture).toHaveBeenCalledWith(secondScene.id);
+      const waiting = mocks.engines.at(-1);
+
+      stageState.setCurrentSceneId(scene.id); // the learner switches away meanwhile
+      await rerenderOwner();
+      await settle();
+      await act(async () => {
+        resolveStart('lecture-2');
+        await vi.advanceTimersByTimeAsync(10);
+      });
+      expect(mocks.started).not.toContain(waiting);
+      expect(mocks.endSession).toHaveBeenCalledWith('lecture-2');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('never lets a replaced engine’s auto-advance move the slide', async () => {
     vi.useFakeTimers();
     settingsState.autoPlayLecture = true;
@@ -796,9 +857,7 @@ describe('PlaybackChromeRoot element-reference ownership', () => {
       act(() => mocks.engineOptions?.onComplete?.());
       stageState.setCurrentSceneId(secondScene.id); // a manual switch inside the pause
       await rerenderOwner();
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(10);
-      });
+      await settle();
       stageState.setCurrentSceneId.mockClear();
       await act(async () => {
         await vi.advanceTimersByTimeAsync(1500);
@@ -809,8 +868,32 @@ describe('PlaybackChromeRoot element-reference ownership', () => {
     }
   });
 
-  // DG1-WP2 (no effect from a replaced scene): TE-J's stop on the no-engine path, ported
-  // with its test — a dropped engine's effect timers never fire on the next slide.
+  it('never continues a manually started engine that a switch replaced', async () => {
+    vi.useFakeTimers();
+    try {
+      await renderOwner();
+      let resolveStart: (id: string) => void = () => {};
+      mocks.startLecture.mockImplementationOnce(
+        () => new Promise<string>((resolve) => (resolveStart = resolve)),
+      );
+      const first = mocks.engines.at(-1);
+      act(() => {
+        void (mocks.canvasProps?.onPlayPause as (() => Promise<void>) | undefined)?.();
+      });
+      stageState.setCurrentSceneId(secondScene.id);
+      await rerenderOwner();
+      await settle();
+      await act(async () => {
+        resolveStart('lecture-3');
+        await vi.advanceTimersByTimeAsync(10);
+      });
+      expect(mocks.started).not.toContain(first);
+      expect(mocks.endSession).toHaveBeenCalledWith('lecture-3');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('stops the engine it drops on a slide with nothing to play', async () => {
     vi.useFakeTimers();
     const quiz = { ...secondScene, id: 'scene-quiz', type: 'quiz' };
@@ -820,9 +903,7 @@ describe('PlaybackChromeRoot element-reference ownership', () => {
       const first = mocks.engines.at(-1);
       stageState.setCurrentSceneId(quiz.id);
       await rerenderOwner();
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(10);
-      });
+      await settle();
       expect(mocks.stopped).toContain(first);
       expect(mocks.engines.at(-1)).toBe(first); // no engine for the quiz
     } finally {
@@ -838,9 +919,7 @@ describe('PlaybackChromeRoot element-reference ownership', () => {
       act(() => mocks.engineOptions?.onComplete?.());
       stageState.scenes = [{ ...scene, title: 'Renamed' }, secondScene]; // the same slide, edited
       await rerenderOwner();
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(10);
-      });
+      await settle();
       await act(async () => {
         await vi.advanceTimersByTimeAsync(1500);
       });

@@ -12,7 +12,6 @@ import {
 } from 'react';
 import { useStageStore } from '@/lib/store';
 import { PENDING_SCENE_ID } from '@/lib/store/stage';
-import { useCanvasStore } from '@/lib/store/canvas';
 import { useSettingsStore } from '@/lib/store/settings';
 import { useI18n } from '@/lib/hooks/use-i18n';
 import { SceneSidebar } from '@/components/stage/scene-sidebar';
@@ -38,6 +37,8 @@ import {
 } from '@/lib/playback/action-resume';
 import { loadCursor, saveCursor, type PlaybackCursor } from '@/lib/playback/cursor';
 import { ActionEngine } from '@/lib/action/engine';
+import { endLectureBoard } from '@/lib/action/lecture-board';
+import { toggleShownBoard, useShownBoard } from '@/lib/whiteboard/shown-board';
 import { createAudioPlayer } from '@/lib/utils/audio-player';
 import { useDiscussionTTS } from '@/lib/hooks/use-discussion-tts';
 import { useWidgetIframeStore } from '@/lib/store/widget-iframe';
@@ -236,9 +237,10 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
     const [controlsVisible, setControlsVisible] = useState(true);
     const [isPresentationInteractionActive, setIsPresentationInteractionActive] = useState(false);
 
-    // Whiteboard state (from canvas store so AI tools can open it)
-    const whiteboardOpen = useCanvasStore.use.whiteboardOpen();
-    const setWhiteboardOpenManually = useCanvasStore.use.setWhiteboardOpenManually();
+    // Whiteboard state (from canvas store so AI tools can open it). W2: the shown board is
+    // the lecture's own board during a lecture phase, the tutor's otherwise.
+    const shownBoard = useShownBoard();
+    const whiteboardOpen = shownBoard.visible;
 
     // Selected agents from settings store (Zustand)
     const selectedAgentIds = useSettingsStore((s) => s.selectedAgentIds);
@@ -680,6 +682,7 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
     useEffect(() => {
       let cancelled = false;
       const initializeScene = async () => {
+        endLectureBoard(); // whiteboard plan §5.7: no lecture board rides into the next scene
         const previousSceneId = activeSceneIdRef.current;
         if (previousSceneId && previousSceneId !== currentScene?.id) {
           saveSceneResumePosition(previousSceneId, currentPlaybackActionIndexRef.current);
@@ -781,6 +784,7 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
           useStageStore,
           audioPlayerRef.current,
           widgetSendMessage,
+          currentScene.id, // W2: its lecture board writes stop when another scene is current
         );
 
         // Create new PlaybackEngine
@@ -974,9 +978,15 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
           (async () => {
             if (currentScene && chatAreaRef.current) {
               const sessionId = await chatAreaRef.current.startLecture(currentScene.id);
+              // W2 (F-12): a switch during the await replaced this engine; it never starts.
+              if (cancelled || engineRef.current !== engine) {
+                await chatAreaRef.current?.endSession(sessionId);
+                return;
+              }
               lectureSessionIdRef.current = sessionId;
               lectureActionCounterRef.current = 0;
             }
+            if (cancelled || engineRef.current !== engine) return;
             engine.start();
           })();
         } else {
@@ -1191,6 +1201,11 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
         // Starting playback - create/reuse lecture session
         if (currentScene && chatAreaRef.current) {
           const sessionId = await chatAreaRef.current.startLecture(currentScene.id);
+          // W2 (F-12): a switch during the await replaced this engine; it never starts.
+          if (engineRef.current !== engine) {
+            await chatAreaRef.current?.endSession(sessionId);
+            return;
+          }
           lectureSessionIdRef.current = sessionId;
         }
         if (wasCompleted) {
@@ -1453,7 +1468,7 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
     // whiteboard toggle
     const handleWhiteboardToggle = () => {
       if (!whiteboardOpen) setElementPickActive(false);
-      setWhiteboardOpenManually(!whiteboardOpen);
+      toggleShownBoard(shownBoard);
     };
 
     const isPresentationShortcutTarget = useCallback((target: EventTarget | null) => {

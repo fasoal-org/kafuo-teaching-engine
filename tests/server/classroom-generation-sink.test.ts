@@ -339,5 +339,50 @@ describe('generateClassroom persistence sink', () => {
       expect(mocks.generateTTSForClassroom).not.toHaveBeenCalled();
       expect(scene.generationIssues ?? []).toEqual([]);
     });
+
+    // Lecture whiteboard plan W4 (§5.9): before TTS, a board that shows a verse is removed.
+    it('removes a board showing a verse before TTS, and keeps a clean board', async () => {
+      const board = (content: string) => [
+        { id: 'a1', type: 'speech', text: 'first line' },
+        { id: 'o', type: 'wb_open' },
+        { id: 'd', type: 'wb_draw_text', content, x: 60, y: 40 },
+        { id: 'a2', type: 'speech', text: 'second line' },
+        { id: 'x', type: 'wb_close' },
+      ];
+      const typesAtTts: string[][] = [];
+      mocks.generateTTSForClassroom.mockImplementation(async (scenes) => {
+        typesAtTts.push(scenes[0].actions.map((action: { type: string }) => action.type));
+      });
+
+      mocks.generateSceneActions.mockResolvedValue(board('قال تعالى: وأنزلنا الحديد'));
+      const quoted = await persistedScene({ enableTTS: true });
+      expect(typesAtTts[0]).toEqual(['speech', 'speech']);
+      expect(quoted.actions?.map((action) => action.type)).toEqual(['speech', 'speech']);
+
+      mocks.generateSceneActions.mockResolvedValue(board('F = ma'));
+      const clean = await persistedScene({ enableTTS: true });
+      expect(clean.actions?.map((action) => action.type)).toContain('wb_draw_text');
+    });
+
+    it('screens the board with the run’s own source quotes', async () => {
+      const { shownQuotesIn } = await import('@/lib/server/teaching-package/sacred-text');
+      const quotes = shownQuotesIn([
+        '﴿ وَأَنزَلْنَا الْحَدِيدَ فِيهِ بَأْسٌ شَدِيدٌ وَمَنَافِعُ لِلنَّاسِ ﴾',
+      ]);
+      const copied = [
+        { id: 'a1', type: 'speech', text: 'first line' },
+        { id: 'o', type: 'wb_open' },
+        { id: 'd', type: 'wb_draw_text', content: 'وأنزلنا الحديد فيه بأس شديد', x: 60, y: 40 },
+        { id: 'a2', type: 'speech', text: 'second line' },
+        { id: 'x', type: 'wb_close' },
+      ];
+      mocks.generateSceneActions.mockResolvedValue(structuredClone(copied));
+      const without = await persistedScene({ enableTTS: false });
+      expect(without.actions?.map((action) => action.type)).toContain('wb_draw_text');
+
+      mocks.generateSceneActions.mockResolvedValue(structuredClone(copied));
+      const screened = await persistedScene({ enableTTS: false, sacredText: { quotes } });
+      expect(screened.actions?.map((action) => action.type)).toEqual(['speech', 'speech']);
+    });
   });
 });

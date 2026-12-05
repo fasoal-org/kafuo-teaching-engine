@@ -11,7 +11,6 @@ import {
   useImperativeHandle,
 } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { useCanvasStore } from '@/lib/store/canvas';
 import { ScreenElement } from '@/components/slide-renderer/Editor/ScreenElement';
 import { normalizeWhiteboardViewportRatio } from '@/lib/whiteboard/viewport';
 import type { PPTElement, Whiteboard } from '@openmaic/dsl';
@@ -389,13 +388,17 @@ const InteractiveWhiteboardCanvas = forwardRef<
  */
 export type WhiteboardCanvasProps = {
   whiteboard?: Whiteboard | null;
+  /** The shown board's clear animation (whiteboard plan rev 4 §5.7 W2: lecture or tutor). */
+  clearing?: boolean;
   onViewModifiedChange?: (modified: boolean) => void;
 };
 
 export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCanvasProps>(
-  function WhiteboardCanvas({ whiteboard, onViewModifiedChange }, ref) {
+  function WhiteboardCanvas(
+    { whiteboard, clearing: isClearing = false, onViewModifiedChange },
+    ref,
+  ) {
     const { t } = useI18n();
-    const isClearing = useCanvasStore.use.whiteboardClearing();
     const containerRef = useRef<HTMLDivElement>(null);
     const [containerSize, setContainerSize] = useState({ width: 0, height: 0 });
 

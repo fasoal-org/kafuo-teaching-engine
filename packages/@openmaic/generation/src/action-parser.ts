@@ -161,8 +161,9 @@ export function parseActionsAndReportsFromStructuredOutput(
           jsonStr,
           Allow.ARR | Allow.OBJ | Allow.STR | Allow.NUM | Allow.BOOL | Allow.NULL,
         );
-      } catch (e) {
-        log.warn('Failed to parse JSON array:', (e as Error).message);
+      } catch {
+        // §5.11: the JSON error message can quote the model's text, so only a code is logged.
+        log.warn('ACTION_JSON_UNPARSEABLE');
         return { actions: [], scientificIssueReports: [] };
       }
     }
@@ -214,9 +215,10 @@ export function parseActionsAndReportsFromStructuredOutput(
         // package generation fails (`/actions/N/type: unknown action type:
         // undefined`). One malformed item out of dozens must not cost the package,
         // so it is dropped here, at the boundary where model output first becomes
-        // an `Action`. Identity only in the log — never the action's content.
+        // an `Action`. A stable code only in the log — never the model's type name or the
+        // action's content (lecture whiteboard plan rev 4 §5.11).
         if (!isActionType(actionName)) {
-          log.warn(`Dropping action item with unknown type: ${JSON.stringify(actionName ?? null)}`);
+          log.warn('[Action parser] ACTION_TYPE_UNKNOWN: dropped one action item');
           continue;
         }
         // Params spread FIRST: `id` and `type` are the action's identity, and a
@@ -237,7 +239,7 @@ export function parseActionsAndReportsFromStructuredOutput(
         }
         actions.push(action);
       } catch (_e) {
-        log.warn('Invalid action item, skipping:', JSON.stringify(typedItem).slice(0, 100));
+        log.warn('[Action parser] ACTION_ITEM_INVALID: skipped one action item');
       }
     }
   }

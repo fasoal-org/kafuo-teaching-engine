@@ -169,12 +169,15 @@ export const useVideoRenderStore = create<VideoRenderState>()((set, get) => ({
     const { resolution, fps, quality, burnInSubtitles } = get().options;
     const { stage } = useStageStore.getState();
     const stageId = stage?.id;
+    // Whiteboard plan W3 (D-5): only an archive built without the lecture board is
+    // reused; one built before that rule never is.
     if (
       cachedZip &&
       (cachedZip.stageId !== stageId ||
         cachedZip.resolution !== resolution ||
         cachedZip.burnInSubtitles !== burnInSubtitles ||
-        cachedZip.locale !== locale)
+        cachedZip.locale !== locale ||
+        cachedZip.result.lectureBoardRemoved !== true)
     )
       invalidateCachedZip();
     const cached = cachedZip?.result;
