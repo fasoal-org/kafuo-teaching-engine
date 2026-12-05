@@ -50,6 +50,22 @@ const BOARD_V16_SECTION = `${readFileSync(
   'utf8',
 ).trim()}\n\n---\n\n`;
 
+/** GTP DG5 W1: the g5.v16 participation snippet as the template includes it. */
+const PARTICIPATION_V16_SECTION = `${readFileSync(
+  join(process.cwd(), 'packages/@openmaic/generation/snippets/slide-participation-v16.md'),
+  'utf8',
+).trim()}\n\n---\n\n`;
+
+/** GTP DG5 W1 (D-2): the quiz writer's typed-answer block, read from its template. */
+const QUIZ_TEMPLATE = readFileSync(
+  join(process.cwd(), 'packages/@openmaic/generation/templates/quiz-content/system.md'),
+  'utf8',
+);
+const TYPED_ANSWERS_SECTION = QUIZ_TEMPLATE.slice(
+  QUIZ_TEMPLATE.indexOf('{{#if v16TypedAnswers}}') + '{{#if v16TypedAnswers}}'.length,
+  QUIZ_TEMPLATE.indexOf('{{/if}}## Design Principles'),
+);
+
 /**
  * The C0 board section a v16 cell carries: from its heading to the g5.v16 board snippet
  * (DG4-L5) or, without it, to the next `## Design` heading.
@@ -343,6 +359,29 @@ export const LEDGER: LedgerEntry[] = [
         .join(
           'never invent motivation beyond one qualitative real use the context rules allow or repeat',
         ),
+  },
+  {
+    id: 'DG5 W1 participation snippet (WP4 pattern table, ack never judged, key and pause shapes, MATH v6)',
+    // Every narration system prompt, after the board sections (when present).
+    selects: (key) => isCell(key, { recipient: 'narration', part: 'system' }),
+    apply: (text, key) =>
+      replaceOnce(
+        text,
+        '## Design Requirements',
+        `${PARTICIPATION_V16_SECTION}## Design Requirements`,
+        key,
+      ),
+  },
+  {
+    id: 'DG5 W1 typed answers (quiz writer: numeric, math_expression, true_false keys; D-2)',
+    selects: (key) => isCell(key, { recipient: 'quiz-writer', part: 'system' }),
+    apply: (text, key) =>
+      replaceOnce(
+        text,
+        '## Design Principles',
+        `${TYPED_ANSWERS_SECTION}## Design Principles`,
+        key,
+      ),
   },
   {
     id: 'C5 (reviewer: package-review-v16 rubric, S4 humor line, AP1-AP5, v16 schema)',

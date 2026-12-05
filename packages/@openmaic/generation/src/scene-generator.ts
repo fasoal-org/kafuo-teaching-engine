@@ -952,6 +952,10 @@ export async function generateSceneContent(
           ...sceneSacredVars(outline, options.sacredText),
           // g5.v12 (QZ-1): the questions are written from the cited units' book text.
           ...questionSourceVars(outline, options.sourceUnits, options.bookGroundedQuestions, log),
+          // GTP DG5 W1 (D-2, g5.v16): how a typed question carries its key.
+          ...(isDevelopmentModelVersion(options.flowContext?.teachingModelVersion)
+            ? { v16TypedAnswers: true }
+            : {}),
         },
       );
     case 'pbl':
@@ -2627,6 +2631,9 @@ export async function generateSceneActions(
       ...(developmentModel ? { v16TeachingNotFiller: true } : {}),
       // DG2-WP3 Option A (A4, g5.v16): how to realise the planner's tags.
       ...(developmentModel ? { v16TeachingIntent: true } : {}),
+      // GTP DG5 W1 (g5.v16): in-slide participation, the WP4 pattern table (the TE's
+      // activity gate judges every activity and pause this prompt invites).
+      ...(developmentModel ? { v16Participation: true } : {}),
       // C-DEC05 (owner d-8, rows D-1…D-F): this slide role's eligible imagined framing and
       // real-world context (g5.v16 only).
       ...(developmentModel

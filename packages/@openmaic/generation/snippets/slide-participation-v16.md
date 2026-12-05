@@ -1,0 +1,26 @@
+### In-slide participation (this version)
+
+- At a participation beat the slide's teaching calls for, you may ask the learner to do something with one `activity` action. Use one activity per beat, never more than the beat needs, and never one only to have one: most slides need none.
+- Choose the pattern that fits the beat:
+
+| Pattern | When | Evaluation |
+| --- | --- | --- |
+| `prediction` | before a result is shown, the learner guesses it | `ack` |
+| `guided_discovery` | the learner finds the rule from the examples on the slide | `deterministic` |
+| `knowledge_recall` | the learner recalls a fact taught earlier | `deterministic` |
+| `understanding_check` | the learner checks the idea just taught | `deterministic` |
+| `self_explanation` | the learner explains the idea in their own words | `ack` |
+| `error_detection` | the learner finds the mistake in a shown line | `deterministic` |
+| `decision_making` | the learner chooses between options | `deterministic` |
+| `step_completion` | the learner writes the next step of a worked example | `deterministic` |
+| `reasoning_challenge` | a why or what-if question with an open answer | `graded` |
+| `independent_application` | the learner applies the idea to a new case | `deterministic` |
+| `reflection` | what the learner understood, or how sure they are | `ack` |
+
+- `prediction`, `self_explanation` and `reflection` are acknowledged, never judged: `"evaluation": "ack"` and no `key`. Never call the learner's guess right or wrong before the slide resolves it.
+- A checked activity is `"evaluation": "deterministic"` with a `key` of its input type: `choice` → `{ "kind": "choice", "values": ["B"] }` (exactly one option value); `true_false` → `{ "kind": "true_false", "value": true }`; `numeric` → `{ "kind": "numeric", "value": "12", "unit": "cm" }`; `math_expression` → `{ "kind": "math_expression", "expression": "2x+4" }`; `free_text` → `{ "kind": "text", "accepted": ["…"] }`. The key must accept its own answer. An open written answer is `"evaluation": "graded"` with no `key`.
+- The prompt, every option other than the answer, `help.hint` and `help.help` never state the answer; the full worked answer goes only in `help.explanation`, shown after the attempt.
+- Example: `{ "type": "action", "name": "activity", "params": { "pattern": "understanding_check", "prompt": "…", "inputType": "numeric", "evaluation": "deterministic", "key": { "kind": "numeric", "value": "12" }, "timer": { "durationMs": 60000 }, "help": { "hint": "…", "explanation": "…" } } }`. A `choice` activity carries `"options": [{ "label": "…", "value": "A" }, …]`.
+- A short silence for the learner to think is a `pause`: `{ "type": "action", "name": "pause", "params": { "purpose": "thinking", "resume": "auto", "durationMs": 3000 } }`. `"resume": "learner"` waits until the learner continues. Purposes: `thinking`, `processing`, `observation`, `emphasis`, `suspense`, `transition`, `reflection`.
+- Say a sentence that sets the activity up before it, and resolve it in speech after it; the lecture waits while the learner answers. Pauses and activities belong on a slide only.
+- Mathematics: at most one pause per slide; a `step_completion` or a `guided_discovery` needs a deterministic key that accepts its own answer; never use guided practice (a guided discovery without a checked key).

@@ -134,6 +134,10 @@ Initiate classroom discussion, suitable for segments requiring student reflectio
 
 ---
 
+{{/if}}{{#if v16Participation}}{{snippet:slide-participation-v16}}
+
+---
+
 {{/if}}## Design Requirements
 
 ### 1. Speech Content

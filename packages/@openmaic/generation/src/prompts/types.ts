@@ -33,7 +33,9 @@ export type SnippetId =
   | 'sacred-text-policy'
   | 'sacred-text-short-line'
   | 'slide-whiteboard'
-  | 'slide-whiteboard-v16';
+  | 'slide-whiteboard-v16'
+  /** GTP DG5 W1: in-slide participation (activity, pause) on the development version. */
+  | 'slide-participation-v16';
 
 /** Loaded prompt template. */
 export interface LoadedPrompt {
