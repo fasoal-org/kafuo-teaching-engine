@@ -44,6 +44,7 @@ import {
 } from '@openmaic/generation';
 import { createSceneWithActions } from '@/lib/server/scene-generation';
 import {
+  allowsDevelopmentVisualActions,
   recordsMeasuredSpeechDuration,
   screenDevelopmentVisualActionsInPlace,
 } from '@/lib/server/teaching-package/development-visual-actions';
@@ -3585,6 +3586,11 @@ export async function generateClassroom(
                 boardGuardFindings.set(params.safeOutline.id, findings),
             }
           : {}),
+        // GTP final review fix 3: the package screens a parse result unless the version keeps
+        // the development verbs and fields; the same switch as the G-9 screen below.
+        ...(allowsDevelopmentVisualActions(input.governed?.teachingModel)
+          ? { developmentActions: true as const }
+          : {}),
         ...(params.safeOutline.type === 'slide' && params.hasSlideImages
           ? {
               imageNotes: buildNarrationImageNotes(
@@ -4440,6 +4446,10 @@ export async function generateClassroom(
                   onBoardFindings: (findings: { codes: string[] }) =>
                     boardGuardFindings.set(planned.id, findings),
                 }
+              : {}),
+            // GTP final review fix 3: no Flow here, so the version is passed explicitly.
+            ...(allowsDevelopmentVisualActions(input.governed?.teachingModel)
+              ? { developmentActions: true as const }
               : {}),
           }),
         registerPolicy,

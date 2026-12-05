@@ -315,6 +315,14 @@ export interface SceneActionsOptions {
   /** GTP DG4-L2: receives the g5.v16 guard's strip codes (codes only). */
   onBoardFindings?: (findings: { codes: string[] }) => void;
   /**
+   * GTP final review fix 3: set by the caller whose Teaching Model keeps the development
+   * verbs and fields (the Teaching Engine's `allowsDevelopmentVisualActions`, g5.v16), also
+   * where no Flow context is passed (the native re-narration). Without it, and without a
+   * development Flow version, the parse result is screened (`screenNonDevelopmentActions`).
+   * Never changes a prompt.
+   */
+  developmentActions?: true;
+  /**
    * ONE resolved Teaching Model Flow position (Module 3/4 W1, TAE-RQ-009) —
    * the WHEN this scene teaches, resolved by orchestration. The generator
    * CONSUMES it; it never resolves, chooses, or re-derives it, so this is a
@@ -2708,7 +2716,7 @@ export async function generateSceneActions(
     );
     const { scientificIssueReports } = parsed;
     // GTP final review fix 3: a non-development version keeps only what DSL 0.11.6 parsed.
-    const actions = screenParsedActions(parsed.actions, developmentModel, log);
+    const actions = screenParsedActions(parsed.actions, options, log);
 
     if (actions.length > 0) {
       // Defence in depth: speech that reads out an internal identifier is a bad
@@ -2799,7 +2807,7 @@ export async function generateSceneActions(
     );
     const actions = screenParsedActions(
       parseActionsFromStructuredOutput(response, outline.type, undefined, log),
-      isDevelopmentModelVersion(options.flowContext?.teachingModelVersion),
+      options,
       log,
     );
 
@@ -2852,7 +2860,7 @@ export async function generateSceneActions(
     );
     const actions = screenParsedActions(
       parseActionsFromStructuredOutput(response, outline.type, INTERACTIVE_WIDGET_ACTIONS, log),
-      isDevelopmentModelVersion(options.flowContext?.teachingModelVersion),
+      options,
       log,
     );
 
@@ -2897,7 +2905,7 @@ export async function generateSceneActions(
     );
     const actions = screenParsedActions(
       parseActionsFromStructuredOutput(response, outline.type, undefined, log),
-      isDevelopmentModelVersion(options.flowContext?.teachingModelVersion),
+      options,
       log,
     );
 
@@ -3154,17 +3162,23 @@ function formatQuestionsForPrompt(questions: QuizQuestion[]): string {
 
 /**
  * GTP final review fix 3: a parse result as its version may keep it, judged before the
- * empty/fallback decision and before any reader. A development version keeps everything;
- * every other version (pinned or ungoverned) loses the development verbs and fields, as
- * DSL 0.11.6 dropped the verbs (with the same log line) and the Teaching Engine's G-9
- * screen drops the rest later anyway. The SAME list when nothing is screened.
+ * empty/fallback decision and before any reader. A development version (its Flow version,
+ * or the caller's `developmentActions`) keeps everything; every other version (pinned or
+ * ungoverned) loses the development verbs and fields, as DSL 0.11.6 dropped the verbs (with
+ * the same log line) and the Teaching Engine's G-9 screen drops the rest later anyway. The
+ * SAME list when nothing is screened.
  */
 function screenParsedActions(
   actions: Action[],
-  developmentModel: boolean,
+  options: Pick<SceneActionsOptions, 'flowContext' | 'developmentActions'>,
   log: GenerationLogger,
 ): Action[] {
-  if (developmentModel) return actions;
+  if (
+    options.developmentActions === true ||
+    isDevelopmentModelVersion(options.flowContext?.teachingModelVersion)
+  ) {
+    return actions;
+  }
   const screened = screenNonDevelopmentActions(actions);
   for (let dropped = actions.length - screened.length; dropped > 0; dropped -= 1) {
     log.warn('[Action parser] ACTION_TYPE_UNKNOWN: dropped one action item');

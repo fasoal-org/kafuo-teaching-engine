@@ -204,4 +204,28 @@ describe('fix 3: pinned generation never carries a development verb or field', (
       'speech',
     ]);
   });
+
+  it('a caller’s development version without a Flow (the native re-narration) keeps them', async () => {
+    vi.mocked(buildPrompt).mockReturnValue({ system: 's', user: 'u' });
+    const kept = await generateSceneActions(
+      slideOutline(),
+      slideContent as never,
+      vi.fn(async () => MIXED),
+      { developmentActions: true },
+    );
+    expect(kept.map((action) => action.type)).toEqual([
+      'speech',
+      'wb_transform',
+      'spotlight',
+      'annotate',
+      'speech',
+    ]);
+    // The same reply with no Flow and no flag (ungoverned): screened.
+    const ungoverned = await generateSceneActions(
+      slideOutline(),
+      slideContent as never,
+      vi.fn(async () => MIXED),
+    );
+    expect(ungoverned.map((action) => action.type)).toEqual(['speech', 'spotlight', 'speech']);
+  });
 });
