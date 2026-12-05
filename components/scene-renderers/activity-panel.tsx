@@ -14,6 +14,13 @@
  * Evaluation in the browser happens only when the delivered action carries its key (an
  * editor or a preview). A learner delivery never carries it: a deterministic activity is
  * then `grading unavailable` here (the Kafuo app grades through the backend; no guess).
+ *
+ * GTP remediation: GT-04 the persisted state is partitioned by the learner runtime identity
+ * (`activity-storage.ts`); GT-06 every outcome has a stable submission key and an unsaved one
+ * is retried and shown as "not saved yet"; GT-08 (D5) a learner sees the server's authorized
+ * explanation and feedback, routed by status (incorrect → explanation then the help rungs;
+ * invalid → asked again; pending review / unavailable → "not graded yet"; acknowledged →
+ * acknowledgement only), and recognition gets the replay and help facts.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Clock, HelpCircle, Lightbulb, SkipForward, Timer } from 'lucide-react';
@@ -119,7 +126,16 @@ export function ActivityPanel({
   }) => Promise<RemoteActivityGrade | null>;
 }) {
   const { t } = useI18n();
-  const [remoteFeedback, setRemoteFeedback] = useState<string | null>(null);
+  // GT-08 (D5): the server's authorized, learner-safe text for the current answer. Held in
+  // memory only (never stored): after a reload the verdict stays, the text does not.
+  const [remoteText, setRemoteText] = useState<{
+    explanation: string | null;
+    feedback: string | null;
+  } | null>(null);
+  // GT-08: an unreadable answer was re-asked (never counted wrong).
+  const [reaskShown, setReasked] = useState(false);
+  // GT-08: help rungs opened AFTER an incorrect answer (an offer; not assistance).
+  const [helpAfter, setHelpAfter] = useState(0);
   const action = useMemo(
     () =>
       event.action.help || !slideAssistance
@@ -140,6 +156,11 @@ export function ActivityPanel({
     loadAttemptLedger(partition, stageId, sceneId, event.action.id),
   );
   const ledgerRef = useRef(initialLedger);
+  // GT-08: the replay facts of the current attempt for recognition (WP6), from the ledger.
+  const [attemptFacts, setAttemptFacts] = useState(() => ({
+    attemptNumber: Math.max(1, initialLedger.attempts),
+    previousIncorrect: initialLedger.priorStatus === 'incorrect',
+  }));
   const [state, setState] = useState<ActivityRuntimeState>(() => {
     const restored = loadActivityState(partition, stageId, sceneId, action.id);
     if (!restored) return startActivity(action, Date.now());
@@ -253,6 +274,23 @@ export function ActivityPanel({
     [action],
   );
 
+  /**
+   * GT-08 (D5): back to answering after an unreadable answer (`invalid`): the draft stays,
+   * nothing is evaluated, and the timer runs again if the lecture does.
+   */
+  const lecturePausedRef = useRef(lecturePaused);
+  useEffect(() => {
+    lecturePausedRef.current = lecturePaused;
+  }, [lecturePaused]);
+  const reasked = useCallback((current: ActivityRuntimeState): ActivityRuntimeState => {
+    if (current.phase !== 'submitting') return current;
+    const timer =
+      current.timer && current.timer.remainingMs > 0 && !lecturePausedRef.current
+        ? { ...current.timer, since: Date.now() }
+        : current.timer;
+    return { ...current, phase: 'answering', response: null, evaluation: null, timer };
+  }, []);
+
   /** GT-06: posts through `gradeRemote` (read from a ref: the caller's closure may change). */
   const send = useCallback<ActivityOutcomeSend<RemoteActivityGrade>>(async (input) => {
     const grade = gradeRemoteRef.current;
@@ -281,7 +319,17 @@ export function ActivityPanel({
       const status = remote?.status;
       const verdict =
         remote && status && REMOTE_STATUSES.has(status) ? (status as ActivityResponseStatus) : null;
-      if (verdict) setRemoteFeedback(remote!.feedback);
+      if (verdict) {
+        updateLedger({ ...ledgerRef.current, lastStatus: verdict });
+        // GT-08 (D5): the server's authorized explanation and feedback, after evaluation.
+        setRemoteText({ explanation: remote!.explanation, feedback: remote!.feedback });
+      }
+      if (verdict === 'invalid') {
+        // GT-08 (D5): an unreadable answer is asked again (draft kept), never counted wrong.
+        setReasked(true);
+        dispatch((current) => (current.phase === 'submitting' ? reasked(current) : current));
+        return;
+      }
       const result: ActivityEvaluationResult | null = verdict
         ? {
             status: verdict,
@@ -301,7 +349,7 @@ export function ActivityPanel({
         return current;
       });
     },
-    [dispatch, evaluatedLocally],
+    [dispatch, evaluatedLocally, reasked, updateLedger],
   );
 
   /** GT-06: record a new submission in the outbox, then post it. */
@@ -323,6 +371,7 @@ export function ActivityPanel({
         attempts: ordinal,
         currentKey: entry.submissionKey,
         currentOutcome: outcome,
+        priorStatus: current.lastStatus,
       });
       savePendingOutcome(partition, entry);
       // The reply (or its absence) re-renders the sync state (`applyReply`).
@@ -334,8 +383,30 @@ export function ActivityPanel({
   const submit = () => {
     if (!submittable) return;
     const draft = state.draft;
+    const prior = ledgerRef.current;
+    setReasked(false);
+    setRemoteText(null);
+    setHelpAfter(0);
+    // GT-08: the replay facts of this attempt (WP6 recognition).
+    setAttemptFacts({
+      attemptNumber: prior.attempts + 1,
+      previousIncorrect: prior.lastStatus === 'incorrect',
+    });
     dispatch({ type: 'submit', now: Date.now() });
     if (!hasRemote) {
+      const local = evaluateActivityResponse(action, draft);
+      updateLedger({
+        attempts: prior.attempts + 1,
+        currentKey: null,
+        currentOutcome: 'answered',
+        priorStatus: prior.lastStatus,
+        lastStatus: local.status,
+      });
+      if (local.status === 'invalid') {
+        setReasked(true);
+        dispatch(reasked);
+        return;
+      }
       dispatch(evaluatedLocally);
       return;
     }
@@ -403,11 +474,17 @@ export function ActivityPanel({
         ? recognitionFor({
             outcome,
             status,
-            assisted: wasAssisted(state),
+            // GT-08: help is any explicit request: a rung opened, or a question to the
+            // teacher while the activity was open (assisted success is never independent).
+            assisted: wasAssisted(state) || state.interruptions > 0,
             pattern: action.pattern,
+            // GT-08: replay facts from the attempt ledger (no formal mastery is passed: an
+            // activity is formative and the response carries no mastery result).
+            attemptNumber: attemptFacts.attemptNumber,
+            previousIncorrect: attemptFacts.previousIncorrect,
           })
         : null,
-    [action.pattern, outcome, state, status],
+    [action.pattern, attemptFacts, outcome, state, status],
   );
   const offer = outcome
     ? adaptAfterActivity({
@@ -418,7 +495,21 @@ export function ActivityPanel({
         interruptions: state.interruptions,
       }).offer
     : 'continue';
-  const explanation = action.help?.explanation;
+  // GT-08 (D5): status routing. A learner (remote grading) sees only the server's authorized
+  // explanation, never the stripped local one; an editor or preview keeps its own.
+  const acknowledged = status === 'acknowledged';
+  const notGraded =
+    state.phase === 'grading_unavailable' ||
+    status === 'pending_review' ||
+    status === 'not_gradable';
+  const explanation = acknowledged
+    ? null
+    : hasRemote
+      ? (remoteText?.explanation ?? null)
+      : (action.help?.explanation ?? null);
+  const remoteFeedback = acknowledged ? null : (remoteText?.feedback ?? null);
+  // incorrect → the explanation, then the existing help rungs, one at a time.
+  const helpOffer = status === 'incorrect' ? helpRungs : [];
   const timeLeft = state.timer ? remainingMs(state.timer, now) : null;
 
   return (
@@ -494,6 +585,16 @@ export function ActivityPanel({
               placeholder={t('activity.answerPlaceholder')}
               className="min-h-[72px] w-full resize-none rounded-xl border border-gray-200 p-3 text-sm focus:border-violet-300 focus:outline-none dark:border-gray-600 dark:bg-gray-800/50"
             />
+          )}
+
+          {reaskShown && (
+            <p
+              className="text-xs text-amber-700 dark:text-amber-300"
+              data-testid="dg5-activity-reask"
+              role="status"
+            >
+              {t('activity.feedback.invalid')}
+            </p>
           )}
 
           {state.helpShown.length > 0 && (
@@ -584,9 +685,17 @@ export function ActivityPanel({
               {t(`activity.sync.${syncState}`)}
             </p>
           )}
+          {notGraded && (
+            <p
+              className="text-xs text-amber-700 dark:text-amber-300"
+              data-testid="dg5-activity-not-graded"
+            >
+              {t('activity.notGradedYet')}
+            </p>
+          )}
           {explanation && feedback.showExplanation && (
             <>
-              {showExplanation ? (
+              {showExplanation || status === 'incorrect' ? (
                 <p className="rounded-lg bg-blue-50 px-3 py-2 text-xs text-blue-800 dark:bg-blue-900/30 dark:text-blue-200">
                   {explanation}
                 </p>
@@ -603,6 +712,29 @@ export function ActivityPanel({
                 </button>
               )}
             </>
+          )}
+          {helpOffer.length > 0 && (
+            <div className="space-y-1.5" data-testid="dg5-activity-help-offer">
+              {helpOffer.slice(0, helpAfter).map((rung) => (
+                <p
+                  key={rung}
+                  className="flex items-start gap-1.5 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:bg-amber-900/30 dark:text-amber-200"
+                >
+                  <Lightbulb className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                  <span>{action.help?.[rung]}</span>
+                </p>
+              ))}
+              {helpAfter < helpOffer.length && (
+                <button
+                  type="button"
+                  onClick={() => setHelpAfter((count) => count + 1)}
+                  className="flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs text-gray-600 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-800"
+                >
+                  <HelpCircle className="h-3.5 w-3.5" />
+                  {helpAfter === 0 ? t('activity.helpHint') : t('activity.helpMore')}
+                </button>
+              )}
+            </div>
           )}
           <div className="flex items-center gap-2 pt-1">
             <button

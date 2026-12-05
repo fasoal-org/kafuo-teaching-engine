@@ -327,14 +327,17 @@ export async function flushPendingActivityOutcomes(
 
 /**
  * Per activity, in the learner's partition: how many attempts this learner made on this
- * device, the current attempt's submission (key and outcome, `null` before it ends), and the
- * last authoritative verdict. Kept across a recap (which clears only the UI state).
+ * device, the current attempt's submission (key and outcome, `null` before it ends), the
+ * last verdict and the verdict before the current attempt (GT-08: an error recovered on a
+ * replay is recognized as such, never as a first success). Kept across a recap (which
+ * clears only the UI state). Verdict codes only: no response, no text.
  */
 export interface ActivityAttemptLedger {
   attempts: number;
   currentKey: string | null;
   currentOutcome: PendingActivityOutcome['outcome'] | null;
   lastStatus: string | null;
+  priorStatus: string | null;
 }
 
 const EMPTY_LEDGER: ActivityAttemptLedger = {
@@ -342,6 +345,7 @@ const EMPTY_LEDGER: ActivityAttemptLedger = {
   currentKey: null,
   currentOutcome: null,
   lastStatus: null,
+  priorStatus: null,
 };
 
 function ledgerKey(partition: string, stageId: string, sceneId: string, activityId: string) {
@@ -372,6 +376,7 @@ export function loadAttemptLedger(
           ? parsed.currentOutcome
           : null,
       lastStatus: typeof parsed.lastStatus === 'string' ? parsed.lastStatus : null,
+      priorStatus: typeof parsed.priorStatus === 'string' ? parsed.priorStatus : null,
     };
   } catch {
     return EMPTY_LEDGER;
