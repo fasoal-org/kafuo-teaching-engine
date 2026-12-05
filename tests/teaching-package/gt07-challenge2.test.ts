@@ -132,6 +132,69 @@ async function quizWriterPrompts(version: string, keyed = false): Promise<string
   return prompts.filter((prompt) => prompt.includes('Check friction'));
 }
 
+describe('GT-07 challenge 2 (d): a governed regeneration clears the staff workbench mark', () => {
+  const MARK_CODE = 'WORKBENCH_UNGOVERNED_OUTPUT';
+  async function regenerateMarked(narrationOnly: boolean) {
+    const all = scenes();
+    const slide = all[1]!;
+    const marked = {
+      ...slide,
+      // The slide's kept classification (a regeneration never changes it).
+      content: { ...slide.content, contentRole: 'explanation', contentKind: 'concept' },
+      generationIssues: [{ code: MARK_CODE, message: 'staff output' }],
+    } as AppScene;
+    all[1] = marked;
+    return regenerateOneScene({
+      scene: marked,
+      scenes: all,
+      stage,
+      outlineSnapshot: snapshot,
+      instruction: 'Rewrite the slide',
+      teachingModel: { key: 'g5', version: 'g5.v16' },
+      governed: governed('g5.v16'),
+      sourceUnits: SOURCE,
+      aiCallFor: () => async () => '',
+      registerPolicy: null,
+      refuseFallbackActions: true,
+      ...(narrationOnly ? { narrationOnly: true } : {}),
+      generateContent: (async () => ({
+        elements: [
+          {
+            id: 'text-1',
+            type: 'text',
+            content: '<p>Friction</p>',
+            left: 10,
+            top: 10,
+            width: 300,
+            height: 50,
+            rotate: 0,
+            defaultFontName: 'Inter',
+            defaultColor: '#111111',
+          },
+        ],
+      })) as never,
+      generateActions: (async () => [
+        { id: 'n1', type: 'speech', text: 'Friction opposes the rolling ball.' },
+      ]) as never,
+      now: () => 42,
+    } as never);
+  }
+
+  it('a full governed slide regeneration replaces the slide: the mark is gone (Submit unblocked)', async () => {
+    const result = await regenerateMarked(false);
+    if (!result.ok) throw new Error(JSON.stringify(result));
+    const codes = (result.scene.generationIssues ?? []).map((issue) => issue.code);
+    expect(codes).not.toContain(MARK_CODE);
+  });
+
+  it('a narration-only regeneration keeps the canvas, so it keeps the mark (the staff content stays)', async () => {
+    const result = await regenerateMarked(true);
+    if (!result.ok) throw new Error(JSON.stringify(result));
+    const codes = (result.scene.generationIssues ?? []).map((issue) => issue.code);
+    expect(codes).toContain(MARK_CODE);
+  });
+});
+
 describe('GT-07 challenge 2 (a): quiz regeneration writes from the book on g5.v16', () => {
   it('the real quiz-writer prompt carries the cited unit text on g5.v16', async () => {
     const prompts = await quizWriterPrompts('g5.v16');
