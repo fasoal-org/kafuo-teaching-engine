@@ -87,6 +87,45 @@ describe('remoteLearnerQuizResults (fix 1 c)', () => {
     );
   });
 
+  // GTP remediation GT-13 (D2/D4/D5): reveal and persistence facts reach the quiz view.
+  it('GT-13: the projected answer, explanation and the record facts are passed on', async () => {
+    noteStageOwnership('stage-new', true, { isOwner: false, learnerDelivery: true });
+    useStage('stage-new', [{ id: 's', type: 'slide', actions: [{ id: 'p', type: 'pause' }] }]);
+    const fetchImpl = vi.fn(async () =>
+      Response.json({
+        results: [
+          {
+            questionId: 'q1',
+            status: 'incorrect',
+            earned: 0,
+            correctAnswer: ['A'],
+            explanation: 'EXPLANATION',
+          },
+        ],
+        recorded: false,
+        retryable: true,
+        recordState: 'pending',
+      }),
+    ) as unknown as typeof fetch;
+    const onRecord = vi.fn();
+    expect(await remoteLearnerQuizResults({ ...input('stage-new'), onRecord }, fetchImpl)).toEqual([
+      {
+        questionId: 'q1',
+        correct: false,
+        status: 'incorrect',
+        earned: 0,
+        correctAnswer: 'A',
+        explanation: 'EXPLANATION',
+      },
+    ]);
+    expect(onRecord).toHaveBeenCalledWith({
+      recorded: false,
+      recordState: 'pending',
+      retryable: true,
+      provenance: null,
+    });
+  });
+
   // GTP final review fix 6: once the backend accepted the grade, never a second (local) one.
   it('fix 6: an accepted grade without results, or unreadable, shows grading unavailable', async () => {
     noteStageOwnership('stage-new', true, { isOwner: false, learnerDelivery: true });

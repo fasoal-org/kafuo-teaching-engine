@@ -20,6 +20,14 @@ export interface QuestionResult {
   aiComment?: string;
   /** GTP DG5-WP3: the evaluator's reason on a typed question (feedback only). */
   code?: string;
+  /**
+   * GTP remediation GT-13 (D4/D5): a TE web learner's backend grade, projected under the
+   * current reveal policy: shown in review, never persisted (`learnerResultsForStorage`).
+   */
+  correctAnswer?: string;
+  explanation?: string;
+  feedback?: string;
+  feedbackShownAtSubmission?: true;
 }
 
 /** Totals over a set of results; the one scoring rule for review, completion and tutor views. */

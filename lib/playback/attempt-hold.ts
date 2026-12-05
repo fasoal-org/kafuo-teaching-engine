@@ -261,35 +261,119 @@ export async function gradeLearnerQuizResponse(
  * not gradable, …) carries no verdict and no score (`unavailable`), as today. `null` when
  * the body carries no results.
  */
-export function quizResultsFromLearnerGrade(
-  questions: ReadonlyArray<{ id: string }>,
-  grade: Record<string, unknown>,
-): Array<{
+export interface LearnerQuestionResult {
   questionId: string;
   correct: boolean | null;
   status: 'correct' | 'incorrect' | 'unanswered' | 'unavailable';
   earned: number;
-}> | null {
+  /**
+   * GTP remediation GT-13 (D4/D5): projected at read time under the CURRENT reveal policy;
+   * absent when reveal is off (null). Display only: never persisted on the client
+   * ({@link learnerResultsForStorage}).
+   */
+  correctAnswer?: string;
+  explanation?: string;
+  feedback?: string;
+  /** D4: a replay returns `feedbackAvailable: false` (AI feedback is not stored). */
+  feedbackShownAtSubmission?: true;
+}
+
+function revealedAnswerText(value: unknown): string | null {
+  if (typeof value === 'string') return value.trim() === '' ? null : value;
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+  if (Array.isArray(value)) {
+    const parts = value.filter(
+      (part): part is string | number =>
+        (typeof part === 'string' && part.trim() !== '') ||
+        (typeof part === 'number' && Number.isFinite(part)),
+    );
+    return parts.length > 0 ? parts.map(String).join(', ') : null;
+  }
+  return null;
+}
+
+/** GT-13: the reveal / feedback facts of one backend result (only those it carries). */
+function revealFacts(raw: Record<string, unknown> | undefined): Partial<LearnerQuestionResult> {
+  if (!raw) return {};
+  const text = (value: unknown) =>
+    typeof value === 'string' && value.trim() !== '' ? value : null;
+  const correctAnswer = revealedAnswerText(raw.correctAnswer ?? raw.correct_answer);
+  const explanation = text(raw.explanation);
+  const feedback = text(raw.feedback);
+  const feedbackAvailable = raw.feedbackAvailable ?? raw.feedback_available;
+  return {
+    ...(correctAnswer !== null ? { correctAnswer } : {}),
+    ...(explanation !== null ? { explanation } : {}),
+    ...(feedback !== null ? { feedback } : {}),
+    ...(feedback === null && feedbackAvailable === false
+      ? { feedbackShownAtSubmission: true as const }
+      : {}),
+  };
+}
+
+export function quizResultsFromLearnerGrade(
+  questions: ReadonlyArray<{ id: string }>,
+  grade: Record<string, unknown>,
+): LearnerQuestionResult[] | null {
   if (!Array.isArray(grade.results)) return null;
   const byId = new Map<string, Record<string, unknown>>();
   for (const raw of grade.results) {
-    if (
-      raw &&
-      typeof raw === 'object' &&
-      typeof (raw as { questionId?: unknown }).questionId === 'string'
-    ) {
-      byId.set((raw as { questionId: string }).questionId, raw as Record<string, unknown>);
-    }
+    if (!raw || typeof raw !== 'object') continue;
+    const id =
+      (raw as { questionId?: unknown }).questionId ??
+      (raw as { question_id?: unknown }).question_id;
+    if (typeof id === 'string') byId.set(id, raw as Record<string, unknown>);
   }
-  return questions.map((question) => {
+  return questions.map((question): LearnerQuestionResult => {
     const raw = byId.get(question.id);
     const status = raw?.status;
     const earned = typeof raw?.earned === 'number' && Number.isFinite(raw.earned) ? raw.earned : 0;
-    if (status === 'correct') return { questionId: question.id, correct: true, status, earned };
+    if (status === 'correct') {
+      return { questionId: question.id, correct: true, status, earned, ...revealFacts(raw) };
+    }
     if (status === 'incorrect' || status === 'unanswered') {
-      return { questionId: question.id, correct: false, status, earned };
+      return { questionId: question.id, correct: false, status, earned, ...revealFacts(raw) };
     }
     return { questionId: question.id, correct: null, status: 'unavailable', earned: 0 };
+  });
+}
+
+/**
+ * GTP remediation GT-13 (D2): the persistence facts of a stage-quiz grade. `recorded: true`
+ * only when durably stored; `recordState` (`recorded` | `pending` | `uncertain` | `failed`)
+ * and `provenance` when the body carries them (older bodies: `null`).
+ */
+export interface LearnerGradeRecord {
+  recorded: boolean;
+  recordState: string | null;
+  retryable: boolean;
+  provenance: string | null;
+}
+
+export function learnerGradeRecordOf(grade: Record<string, unknown>): LearnerGradeRecord {
+  const text = (value: unknown) => (typeof value === 'string' ? value : null);
+  return {
+    recorded: grade.recorded === true,
+    recordState: text(grade.recordState ?? grade.record_state),
+    retryable: grade.retryable === true,
+    provenance: text(grade.provenance),
+  };
+}
+
+/**
+ * GT-13 (D4): what the client's runtime store may keep of learner results: the verdict facts
+ * only. A revealed answer, explanation or feedback is shown, never persisted.
+ */
+export function learnerResultsForStorage<T extends object>(results: T[]): T[] {
+  return results.map((result) => {
+    const {
+      correctAnswer: _correctAnswer,
+      explanation: _explanation,
+      feedback: _feedback,
+      feedbackShownAtSubmission: _shown,
+      ...kept
+    } = result as T & Partial<LearnerQuestionResult>;
+    return kept as T;
   });
 }
 

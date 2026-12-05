@@ -39,8 +39,11 @@ import {
 import { isLearnerDeliveryStage } from '@/lib/classroom/stage-ownership-signal';
 import {
   gradeLearnerQuizResponse,
+  learnerGradeRecordOf,
+  learnerResultsForStorage,
   quizResultsFromLearnerGrade,
   usesLearnerStageGrading,
+  type LearnerGradeRecord,
 } from '@/lib/playback/attempt-hold';
 import { useStageStore } from '@/lib/store/stage';
 import { renderQuizMathText } from '@/lib/quiz/math-text';
@@ -145,10 +148,12 @@ export async function remoteLearnerQuizResults(
     questions: QuizQuestion[];
     answers: Record<string, string | string[]>;
     attemptId: string | null | undefined;
+    /** GT-13 (D2): the grade's persistence facts, when the backend answered. */
+    onRecord?: (record: LearnerGradeRecord) => void;
   },
   fetchImpl: typeof fetch = fetch,
 ): Promise<QuestionResult[] | null> {
-  const { stageId, sceneId, questions, answers, attemptId } = input;
+  const { stageId, sceneId, questions, answers, attemptId, onRecord } = input;
   if (!isLearnerDeliveryStage(stageId)) return null;
   if (!usesLearnerStageGrading(stageId, learnerStageScenes(stageId))) return null;
   const unavailable = () => questions.map(unavailableResult);
@@ -158,6 +163,7 @@ export async function remoteLearnerQuizResults(
     fetchImpl,
   );
   if (!grade.ok) return null;
+  if (grade.body) onRecord?.(learnerGradeRecordOf(grade.body));
   return (grade.body ? quizResultsFromLearnerGrade(questions, grade.body) : null) ?? unavailable();
 }
 
@@ -732,12 +738,42 @@ function QuestionCard({
       {/* Body */}
       {children}
 
-      {/* Analysis (review only) */}
-      {isReview && question.analysis && (
+      {/* GTP remediation GT-13 (D4/D5): a learner's revealed answer, under the current
+          reveal policy (the learner delivery carries no key of its own). */}
+      {isReview && result.correctAnswer && (
+        <p className="mt-3 text-xs text-gray-600 dark:text-gray-300">
+          <span className="font-medium">{t('quiz.correctAnswerLabel')}</span>{' '}
+          <QuizMathText
+            text={result.correctAnswer
+              .split(', ')
+              .map(
+                (value) =>
+                  question.options?.find((option) => option.value === value)?.label ?? value,
+              )
+              .join(', ')}
+          />
+        </p>
+      )}
+
+      {/* Analysis (review only); a learner's comes from the backend (GT-13, D5). */}
+      {isReview && (question.analysis || result.explanation) && (
         <div className="mt-3 p-3 rounded-lg bg-blue-50/70 dark:bg-blue-900/30 border border-blue-100 dark:border-blue-800 text-xs text-blue-700 dark:text-blue-300 leading-relaxed">
           <span className="font-medium">{t('quiz.analysis')}</span>
-          <QuizMathText text={question.analysis} allowDisplayMode />
+          <QuizMathText text={(question.analysis || result.explanation)!} allowDisplayMode />
         </div>
+      )}
+      {isReview && result.feedback && (
+        <p
+          className="mt-2 text-xs text-gray-700 dark:text-gray-200"
+          data-testid="quiz-learner-feedback"
+        >
+          <QuizMathText text={result.feedback} />
+        </p>
+      )}
+      {isReview && result.feedbackShownAtSubmission && (
+        <p className="mt-2 text-[11px] text-gray-400 dark:text-gray-500">
+          {t('quiz.feedbackShownAtSubmission')}
+        </p>
       )}
     </motion.div>
   );
@@ -840,6 +876,8 @@ export function QuizView({ questions, sceneId, stageId }: QuizViewProps) {
   const [phase, setPhase] = useState<Phase>('not_started');
   const [answers, setAnswers] = useState<Record<string, string | string[]>>({});
   const [results, setResults] = useState<QuestionResult[]>([]);
+  // GT-13 (D2): the backend's persistence facts of a learner grade (memory only).
+  const [learnerRecord, setLearnerRecord] = useState<LearnerGradeRecord | null>(null);
   // Latest questions for the hydration effect without re-running it on a new array.
   const questionsRef = useRef(questions);
   questionsRef.current = questions;
@@ -955,12 +993,16 @@ export function QuizView({ questions, sceneId, stageId }: QuizViewProps) {
       // attempt (the record releases an exercise solution). Any failure: today's results.
       // GTP final review fix 1 (c): only on a new-content Stage (`remoteLearnerQuizResults`).
       if (learner) {
+        let record: LearnerGradeRecord | null = null;
         const remote = await remoteLearnerQuizResults({
           stageId,
           sceneId,
           questions,
           answers,
           attemptId,
+          onRecord: (next) => {
+            record = next;
+          },
         });
         if (cancelled) return;
         if (remote) {
@@ -969,9 +1011,18 @@ export function QuizView({ questions, sceneId, stageId }: QuizViewProps) {
             setRuntimeGate({ status: 'error' });
             return;
           }
+          // GT-13 (D2): an unrecorded grade is shown as "not saved yet", never as recorded.
+          setLearnerRecord(record);
           try {
+            // GT-13 (D4): the revealed answer, explanation and feedback are shown, never kept.
             await persistQuizReview(
-              { stageId, sceneId, attemptId, answers, results: remote },
+              {
+                stageId,
+                sceneId,
+                attemptId,
+                answers,
+                results: learnerResultsForStorage(remote),
+              },
               runtimeWriter,
             );
           } catch (error) {
@@ -1043,6 +1094,7 @@ export function QuizView({ questions, sceneId, stageId }: QuizViewProps) {
         setPhase('not_started');
         setAnswers({});
         setResults([]);
+        setLearnerRecord(null);
         setRetrying(false);
       },
       (error) => {
@@ -1275,6 +1327,15 @@ export function QuizView({ questions, sceneId, stageId }: QuizViewProps) {
               ) : (
                 <p className="rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800 dark:border-amber-800 dark:bg-amber-900/30 dark:text-amber-200">
                   {t('quiz.gradingUnavailable')}
+                </p>
+              )}
+              {learnerRecord && !learnerRecord.recorded && (
+                <p
+                  className="text-xs text-amber-700 dark:text-amber-300"
+                  data-testid="quiz-learner-not-saved"
+                  data-record-state={learnerRecord.recordState ?? ''}
+                >
+                  {t('quiz.notSavedYet')}
                 </p>
               )}
 

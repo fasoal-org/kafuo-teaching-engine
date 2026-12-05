@@ -1015,6 +1015,9 @@
     "numericPlaceholder": "Type the number (e.g. 3.5)",
     "expressionPlaceholder": "Type the expression (e.g. 2x+4)",
     "ambiguousNumber": "This comma reads two ways. Use a decimal point.",
+    "correctAnswerLabel": "Correct answer:",
+    "feedbackShownAtSubmission": "The feedback was shown when you submitted.",
+    "notSavedYet": "Your result is not saved yet. It does not count until it is saved.",
     "unreadableNumber": "This cannot be read as a number. Check what you typed.",
     "unreadableExpression": "This expression cannot be read. Check what you typed."
   },

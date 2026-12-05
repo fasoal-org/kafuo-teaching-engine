@@ -1015,6 +1015,9 @@
     "numericPlaceholder": "اكتب الرقم (مثل ٣٫٥ أو 3.5)",
     "expressionPlaceholder": "اكتب التعبير (مثل 2x+4)",
     "ambiguousNumber": "الفاصلة هنا تُقرأ بطريقتين. استخدم ٫ أو نقطة للكسر العشري.",
+    "correctAnswerLabel": "الإجابة الصحيحة:",
+    "feedbackShownAtSubmission": "الملاحظات انعرضت لك وقت ما أرسلت.",
+    "notSavedYet": "نتيجتك ما انحفظت للحين، وما تنحسب إلا بعد ما تنحفظ.",
     "unreadableNumber": "ما قدرنا نقرأ هذا كرقم. تأكد من الكتابة.",
     "unreadableExpression": "ما قدرنا نقرأ هذا التعبير. تأكد من الكتابة."
   },
