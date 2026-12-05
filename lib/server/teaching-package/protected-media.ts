@@ -20,6 +20,13 @@
  *
  * No per-request query: an entry is reused for `TTL_MS` (an edit or a regeneration is seen
  * within it; the learner read withholds the held scenes' links at once regardless).
+ *
+ * GTP remediation GT-02: "known new content" no longer means only this process's cache. A
+ * new-content classification (here, or a learner read) leaves the durable marker beside the
+ * Stage's media (`protected-stage-marker.ts`), so a cold load failure after a restart or an
+ * eviction, and a version that cannot be resolved for new-content scenes, fail closed
+ * (`ProtectedMediaUnknown`). An aliased path spelling is checked in its canonical form. A
+ * Stage that is not marked keeps today's behaviour under every fault (DEC-04).
  */
 import {
   cachedStageReleaseContext,
@@ -28,6 +35,10 @@ import {
   stageHeldSet,
   type StageReleaseContext,
 } from '@/lib/server/teaching-package/learner-attempt-hold';
+import {
+  isMarkedProtectedStage,
+  markProtectedStage,
+} from '@/lib/server/teaching-package/protected-stage-marker';
 
 const MAX_ENTRIES = 256;
 const TTL_MS = 60_000;
@@ -44,6 +55,25 @@ export interface ProtectedMediaDeps {
   load?: (stageId: string) => Promise<ProtectedStageSource | null>;
   context?: (versionId: string, tenantId: string) => Promise<StageReleaseContext>;
   now?: () => number;
+  /**
+   * GTP remediation GT-02: the durable new-content marker (`protected-stage-marker.ts`):
+   * `known` decides a cold load failure, `mark` records a new-content classification.
+   */
+  marker?: { known(stageId: string): Promise<boolean>; mark(stageId: string): Promise<void> };
+}
+
+const DISK_MARKER = { known: isMarkedProtectedStage, mark: markProtectedStage };
+
+/**
+ * GT-02: the Stage's documents carry new content but its version could not be resolved:
+ * never "nothing protected".
+ */
+class NewContentVersionUnknown extends Error {
+  constructor(cause: unknown) {
+    super('the version of a new-content Stage could not be resolved');
+    this.name = 'NewContentVersionUnknown';
+    this.cause = cause;
+  }
 }
 
 /**
@@ -72,13 +102,18 @@ async function defaultLoad(stageId: string): Promise<ProtectedStageSource | null
     typeof document.stage?.subjectCode === 'string' ? document.stage.subjectCode : null;
   // The version is needed only to enforce; a Stage with no new content costs no more.
   if (!isNewContentStage(scenes)) return { scenes, stageSubjectCode, version: null };
-  const versions = await (
-    await pool()
-  ).query<{ id: string; tenant_id: string }>(
-    `SELECT id, tenant_id FROM teaching_package_versions
-      WHERE current_stage_id = $1 ORDER BY id LIMIT 1`,
-    [stageId],
-  );
+  let versions: { rows: { id: string; tenant_id: string }[] };
+  try {
+    versions = await (
+      await pool()
+    ).query<{ id: string; tenant_id: string }>(
+      `SELECT id, tenant_id FROM teaching_package_versions
+        WHERE current_stage_id = $1 ORDER BY id LIMIT 1`,
+      [stageId],
+    );
+  } catch (error) {
+    throw new NewContentVersionUnknown(error);
+  }
   const version = versions.rows[0];
   return {
     scenes,
@@ -118,18 +153,27 @@ export async function protectedMediaOfStage(
   const hit = cache.get(stageId);
   if (hit && hit.at > 0 && now - hit.at < TTL_MS) return hit.paths;
   const knownNewContent = hit?.newContent === true;
+  const marker = deps.marker ?? DISK_MARKER;
   let source: ProtectedStageSource | null;
   try {
     source = await (deps.load ?? defaultLoad)(stageId);
   } catch (error) {
-    // Never cached. Unknown on a Stage known to carry new content; today's otherwise.
-    if (knownNewContent) throw new ProtectedMediaUnknown(error);
+    // Never cached. Unknown on a Stage known to carry new content (this process's cache, or
+    // GT-02: the durable marker, which survives a restart or an eviction, or a version that
+    // could not be resolved for new-content scenes); today's otherwise.
+    if (error instanceof NewContentVersionUnknown) {
+      await marker.mark(stageId);
+      throw new ProtectedMediaUnknown(error);
+    }
+    if (knownNewContent || (await marker.known(stageId))) throw new ProtectedMediaUnknown(error);
     return new Set();
   }
   if (!source || source.scenes.length === 0 || !isNewContentStage(source.scenes)) {
     remember(stageId, { at: now, newContent: false, paths: new Set() });
     return new Set();
   }
+  // GT-02: a later cold failure of this Stage fails closed.
+  await marker.mark(stageId);
   let paths: Set<string>;
   if (!source.version) {
     paths = candidateAbleMediaPaths(source.scenes as never);
@@ -160,5 +204,8 @@ export function isProtectedMediaPath(
   classroomId: string,
   segments: readonly string[],
 ): boolean {
-  return paths.has(`${classroomId}/${segments.join('/')}`);
+  // GT-02: an aliased spelling (`media//x`, `media/./x`) reaches the same file on disk, so it
+  // is checked in its canonical form. (`..` is refused by the route before this.)
+  const canonical = segments.filter((segment) => segment !== '' && segment !== '.');
+  return paths.has(`${classroomId}/${canonical.join('/')}`);
 }

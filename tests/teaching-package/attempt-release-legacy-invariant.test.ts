@@ -25,6 +25,14 @@ const ITEM = '1) اكتب معادلة المستقيم الذي ميله 2 وم
 
 type Fault = 'none' | 'context' | 'stage-load' | 'db';
 
+// GTP remediation GT-02: the classroom files of this suite live in a private temporary root,
+// so the new-content marker (`protected-stage-marker.ts`) is written there and nowhere else.
+const CLASSROOMS_ROOT = vi.hoisted(() => {
+  const root = `${process.env.TMPDIR ?? '/tmp'}/gt02-invariant-classrooms-${process.pid}`;
+  process.env.OPENMAIC_CLASSROOMS_DIR = root;
+  return root;
+});
+
 const state = vi.hoisted(() => ({
   fault: 'none' as 'none' | 'context' | 'stage-load' | 'db',
   document: null as unknown,
@@ -175,6 +183,11 @@ import {
 } from '@/lib/server/teaching-package/learner-attempt-hold';
 import { readLearnerScene, readVersionScene } from '@/lib/server/teaching-package/learner-scene';
 import { clearProtectedMediaCache } from '@/lib/server/teaching-package/protected-media';
+import {
+  isMarkedProtectedStage,
+  markProtectedStage,
+} from '@/lib/server/teaching-package/protected-stage-marker';
+import { mkdir, rm } from 'fs/promises';
 import { resolveHelpAnchor } from '@/lib/server/tutor/help-service';
 import { readLegacyHelpSlide } from '@/lib/server/tutor/legacy-help-service';
 import { heldAnswersOf } from '@/lib/server/tutor/held-answer-guard';
@@ -331,6 +344,9 @@ function routeHold(capable: boolean): {
           stageSubjectCode: typeof subject === 'string' ? subject : null,
         };
       },
+      // GT-02: as the route, the durable new-content marker decides a Stage-load failure.
+      knownNewContent: isMarkedProtectedStage,
+      markNewContent: markProtectedStage,
     },
   };
 }
@@ -371,12 +387,12 @@ function stream() {
   return emitter;
 }
 
-function media(file: string, query = '') {
-  const url = `http://localhost/api/classroom-media/${STAGE}/media/${file}${query}`;
+function media(file: string, query = '', segments: string[] = ['media', file]) {
+  const url = `http://localhost/api/classroom-media/${STAGE}/${segments.join('/')}${query}`;
   const req = new Request(url);
   Object.assign(req, { nextUrl: new URL(url), cookies: { get: () => undefined } });
   return mediaGET(req as unknown as NextRequest, {
-    params: Promise.resolve({ classroomId: STAGE, path: ['media', file] }),
+    params: Promise.resolve({ classroomId: STAGE, path: segments }),
   });
 }
 
@@ -705,5 +721,98 @@ describe('N3: the Stage subject reaches the hold; an unknown subject keeps a che
     const unknown = await applyLearnerAttemptHold({ ...input, body: check }, deps);
     expect(JSON.stringify(unknown.body)).not.toContain(SOLUTION_TEXT);
     expect(unknown.heldSceneIds).toEqual(['scene-check']);
+  });
+});
+
+/**
+ * GTP remediation GT-02: uncertainty never becomes open delivery of new protected content.
+ * The Stage's media directory exists here (as in production), so the server's first
+ * new-content classification leaves the durable marker; a later cold failure (a restart, a
+ * cache eviction, the version query failing) fails closed. A Stage that is not marked keeps
+ * today's behaviour under every fault (the invariant block above).
+ */
+describe('GT-02: protected scene and media delivery fail closed on new content', () => {
+  const stageDir = `${CLASSROOMS_ROOT}/${STAGE}`;
+  beforeEach(async () => {
+    await mkdir(stageDir, { recursive: true });
+  });
+  afterEach(async () => {
+    await rm(CLASSROOMS_ROOT, { recursive: true, force: true });
+  });
+
+  it('media: a cold Stage-load failure after a restart protects every file of a new-content Stage', async () => {
+    reset('none', GENERATED);
+    // The first classification (a held file's request) marks the Stage.
+    expect((await media('tts-e1-abc.mp3')).status).toBe(200);
+    // A restart (the process cache is gone), then the Stage store fails.
+    clearProtectedMediaCache();
+    state.fault = 'stage-load';
+    expect((await media('tts-s-sol-abc.mp3')).status).toBe(401);
+    expect((await media('tts-e1-abc.mp3')).status).toBe(401);
+    expect(await isMarkedProtectedStage(STAGE)).toBe(true);
+    const signed = signLearnerMediaUrls(
+      `/api/classroom-media/${STAGE}/media/tts-s-sol-abc.mp3`,
+      Math.floor(Date.now() / 1000) + 600,
+    );
+    const ok = await media('tts-s-sol-abc.mp3', signed.slice(signed.indexOf('?')));
+    expect(ok.status).toBe(200);
+    expect(ok.headers.get('Cache-Control')).toBe('private, no-store');
+  });
+
+  it('media: a version-resolution failure on new content is never "nothing protected"', async () => {
+    reset('db', GENERATED);
+    expect((await media('tts-s-sol-abc.mp3')).status).toBe(401);
+  });
+
+  it('media: an aliased spelling of a held file is the same protected file', async () => {
+    reset('none', GENERATED);
+    for (const segments of [
+      ['media', '', 'tts-s-sol-abc.mp3'],
+      ['media', '.', 'tts-s-sol-abc.mp3'],
+    ]) {
+      const res = await media('tts-s-sol-abc.mp3', '', segments);
+      expect(res.status).toBe(401);
+    }
+  });
+
+  it('media: a link signed for another Stage or another file never opens a held file (already enforced)', async () => {
+    reset('none', GENERATED);
+    const exp = Math.floor(Date.now() / 1000) + 600;
+    const foreign = signLearnerMediaUrls(
+      '/api/classroom-media/stage-other/media/tts-s-sol-abc.mp3',
+      exp,
+    );
+    expect((await media('tts-s-sol-abc.mp3', foreign.slice(foreign.indexOf('?')))).status).toBe(
+      401,
+    );
+    const other = signLearnerMediaUrls(`/api/classroom-media/${STAGE}/media/tts-e1-abc.mp3`, exp);
+    expect((await media('tts-s-sol-abc.mp3', other.slice(other.indexOf('?')))).status).toBe(401);
+  });
+
+  it('per-scene read: a Stage-load failure on a marked Stage fails closed for a legacy client too', async () => {
+    await markProtectedStage(STAGE);
+    reset('stage-load', GENERATED);
+    const { input, deps } = routeHold(false);
+    // The scene itself carries no new-content signal; only the Stage knows.
+    await expect(applyLearnerAttemptHold({ ...input, body: check }, deps)).rejects.toBeInstanceOf(
+      AttemptHoldUnavailable,
+    );
+  });
+
+  it('a marker never overrides a Stage that reads: a legacy document is served as today', async () => {
+    await markProtectedStage(STAGE);
+    reset('none', EXISTING);
+    const res = await media('tts-s-sol-abc.mp3');
+    expect(res.status).toBe(200);
+    expect(res.headers.get('Cache-Control')).toBe('public, max-age=86400, immutable');
+    const { input, deps } = routeHold(false);
+    const document = documentOf(EXISTING);
+    expect((await applyLearnerAttemptHold({ ...input, body: document }, deps)).body).toBe(document);
+  });
+
+  it('a legacy Stage is never marked by its reads', async () => {
+    reset('none', EXISTING);
+    expect((await media('tts-s-sol-abc.mp3')).status).toBe(200);
+    expect(await isMarkedProtectedStage(STAGE)).toBe(false);
   });
 });

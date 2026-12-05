@@ -127,6 +127,14 @@ export interface LearnerAttemptHoldDeps {
   loadScenes?: (
     stageId: string,
   ) => Promise<SceneLike[] | { scenes: SceneLike[]; stageSubjectCode: string | null } | null>;
+  /**
+   * GTP remediation GT-02: the durable new-content marker (`protected-stage-marker.ts`). A
+   * per-scene read whose Stage cannot be loaded fails closed on a marked Stage; an error
+   * reading it counts as marked. Absent: today's decision on the scene alone.
+   */
+  knownNewContent?: (stageId: string) => Promise<boolean>;
+  /** GT-02: records an authoritative new-content classification (best effort). */
+  markNewContent?: (stageId: string) => Promise<void>;
 }
 
 export interface LearnerAttemptHoldInput {
@@ -481,12 +489,22 @@ export async function applyLearnerAttemptHold(
   if (!scenes || scenes.length === 0) {
     // Review N4: a per-scene read whose Stage cannot be loaded. A legacy client gets the
     // scene unchanged unless the scene itself is new content; a capable client fails closed.
-    if (single && (input.capable || isNewContentStage([single]))) {
+    // GT-02: or the Stage is durably known to carry new content (a check with no marker of
+    // its own, on a new-content Stage, is never delivered whole during the outage).
+    if (
+      single &&
+      (input.capable ||
+        isNewContentStage([single]) ||
+        (deps.knownNewContent && (await deps.knownNewContent(input.stageId).catch(() => true))))
+    ) {
       throw new AttemptHoldUnavailable();
     }
     return unchanged;
   }
   const newContent = isNewContentStage(scenes);
+  if (newContent && deps.markNewContent) {
+    await deps.markNewContent(input.stageId).catch(() => undefined);
+  }
   if (!input.capable && !newContent) {
     // Not awaited: the legacy read's latency and outcome stay today's.
     void logLegacyGap(scenes, { ...input, stageSubjectCode }, deps);

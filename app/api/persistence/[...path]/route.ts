@@ -62,6 +62,10 @@ import {
   type LearnerAttemptHoldInput,
 } from '@/lib/server/teaching-package/learner-attempt-hold';
 import {
+  isMarkedProtectedStage,
+  markProtectedStage,
+} from '@/lib/server/teaching-package/protected-stage-marker';
+import {
   getKafuoIntegrationClient,
   isKafuoIntegrationConfigured,
 } from '@/lib/server/tutor/kafuo-integration-client';
@@ -928,6 +932,10 @@ function attemptHoldFor(
           stageSubjectCode: typeof subject === 'string' ? subject : null,
         };
       },
+      // GTP remediation GT-02: the durable new-content marker decides a Stage-load failure
+      // (fail closed); a new-content read records it for the media route's cold failures.
+      knownNewContent: isMarkedProtectedStage,
+      markNewContent: markProtectedStage,
     },
   };
 }
