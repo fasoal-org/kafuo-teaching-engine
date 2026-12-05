@@ -731,6 +731,13 @@ export function guideLeakFindings(
 }
 
 /**
+ * The staff workbench mark (`UNGOVERNED_WORKBENCH_ISSUE.code`, agent-runtime
+ * `generation-tools.ts`), restated so this module does not load the agent runtime; a test
+ * keeps the two equal.
+ */
+export const WORKBENCH_UNGOVERNED_ISSUE_CODE = 'WORKBENCH_UNGOVERNED_OUTPUT';
+
+/**
  * 21 Nov 2026 (clear slide findings): each scene the run kept with a generation issue —
  * a placeholder slide, `NARRATION_MISSING`, `NARRATION_AUDIO_FAILED` or any other kept
  * code — is one must-fix `G1` finding, so the fix loop regenerates that slide once and
@@ -750,8 +757,14 @@ export function generationIssueFindings(
     const scene = byId.get(slide.id);
     if (!scene) continue;
     // Owner decision (2 Dec 2026, experiment C5.11): a note-only issue is never a G1.
+    // GT-07 challenge 2: nor the staff workbench mark — a G1 would send the fix loop to
+    // regenerate staff output with a paid call; the mark still refuses Submit
+    // (`slidesNeedingRegeneration`) until a governed regeneration replaces the slide.
     const issues = (scene.generationIssues ?? []).filter(
-      (issue) => issue.code !== GUIDE_LEAK_ISSUE_CODE && !isAdvisorySceneIssue(issue),
+      (issue) =>
+        issue.code !== GUIDE_LEAK_ISSUE_CODE &&
+        issue.code !== WORKBENCH_UNGOVERNED_ISSUE_CODE &&
+        !isAdvisorySceneIssue(issue),
     );
     if (issues.length === 0) continue;
     const codes = issues.map((issue) => issue.code).join(', ');

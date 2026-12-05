@@ -181,6 +181,7 @@ import {
 } from '@/lib/server/teaching-package/plan-fix-records';
 import {
   providerSafeImageDescription,
+  sourceUnitPromptText,
   stripProviderImageDescriptions,
 } from '@/lib/server/teaching-package/learner-first-source';
 import { dedupeCrossPartPrintedFacts } from '@/lib/server/teaching-package/v13-plan-dedupe';
@@ -228,7 +229,6 @@ import {
   sacredPolicyMode,
   sacredQuotesFromManifest,
   validateSacredText,
-  withoutSacredItems,
 } from '@/lib/server/teaching-package/sacred-text';
 import { findSplitUnitDuplicateImages } from '@/lib/server/teaching-package/split-unit-images';
 import { plannerSkillOptions } from '@/lib/server/teaching-package/scene-insertion';
@@ -972,12 +972,9 @@ async function runKafuoAttempt(
       : [],
   );
   /** A retained unit's prompt text: sacred exercise items out (g5.v8), figure descriptions out (g5.v10). */
-  const promptUnitText = (unit: { unitId: unknown; normalizedText: string }): string => {
-    const text = sacredExerciseUnitIds.has(String(unit.unitId))
-      ? withoutSacredItems(unit.normalizedText)
-      : unit.normalizedText;
-    return learnerFirst ? stripProviderImageDescriptions(text, kafuo.language) : text;
-  };
+  // GT-07 challenge 2: one shared rule (`sourceUnitPromptText`), also used by insertion.
+  const promptUnitText = (unit: { unitId: unknown; normalizedText: string }): string =>
+    sourceUnitPromptText(unit, { sacredExerciseUnitIds, learnerFirst, language: kafuo.language });
   /** The book-coverage repair's context (g5.v7 gaps; lesson 2-5's missing examples). */
   const coverageRepairContext = (): BookCoverageRepairContext => ({
     book: coverageBook!,

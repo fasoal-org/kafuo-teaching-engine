@@ -10,7 +10,9 @@ import {
   reviewStatusOf,
   teacherOnlyReason,
   toStoredFindings,
+  WORKBENCH_UNGOVERNED_ISSUE_CODE,
 } from '@/lib/server/teaching-package/package-review';
+import { UNGOVERNED_WORKBENCH_ISSUE } from '@/lib/server/agent-runtime/generation-tools';
 import {
   MAX_QUESTION_REVIEWS_IN_FLIGHT,
   QUESTION_REVIEW_LEASE_MS,
@@ -475,6 +477,30 @@ describe('every kept generation issue becomes a review finding (21 Nov 2026)', (
     expect(finding!.whatIsWrong).toContain('PLACEHOLDER_SLIDE');
     // Auto-fixable: the fix loop regenerates the slide once, like any other finding.
     expect(teacherOnlyReason(finding, reviewSlidesOf(scenes))).toBeNull();
+  });
+
+  it('GT-07 challenge 2: the staff workbench mark is no G1 (no paid regeneration of staff output) yet still refuses Submit', () => {
+    expect(WORKBENCH_UNGOVERNED_ISSUE_CODE).toBe(UNGOVERNED_WORKBENCH_ISSUE.code);
+    const marked = slideScene('w', 2, {
+      title: 'موظف',
+      generationIssues: [{ ...UNGOVERNED_WORKBENCH_ISSUE }],
+    });
+    const scenes = [slideScene('s0', 1), marked];
+    expect(generationIssueFindings(scenes, reviewSlidesOf(scenes))).toEqual([]);
+    expect(slidesNeedingRegeneration(scenes)).toEqual([
+      { position: 2, title: 'موظف', codes: ['WORKBENCH_UNGOVERNED_OUTPUT'] },
+    ]);
+    // Beside another kept issue the finding names only the other code.
+    const both = slideScene('w', 2, {
+      title: 'موظف',
+      generationIssues: [
+        { ...UNGOVERNED_WORKBENCH_ISSUE },
+        { code: 'NARRATION_MISSING', message: 'no spoken line' },
+      ],
+    });
+    const [finding] = generationIssueFindings([both], reviewSlidesOf([both]));
+    expect(finding!.whatIsWrong).toContain('NARRATION_MISSING');
+    expect(finding!.whatIsWrong).not.toContain('WORKBENCH_UNGOVERNED_OUTPUT');
   });
 
   it('the finding and the submit/approve gate name the same position (gaps, any array order)', () => {

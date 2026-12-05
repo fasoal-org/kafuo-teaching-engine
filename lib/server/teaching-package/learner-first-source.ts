@@ -11,6 +11,7 @@
  * - TD-4: one digit style per lesson, the book's (D-2.8). Slide text, quiz text and
  *   LaTeX are normalised after generation.
  */
+import { withoutSacredItems } from '@/lib/server/teaching-package/sacred-text';
 
 const LATIN_LETTER = /[A-Za-z]/g;
 const ARABIC_LETTER = /[\u0600-\u06FF]/g;
@@ -57,6 +58,26 @@ export function stripProviderImageDescriptions(
     return text;
   const kept = text.split('\n').filter((line) => !isProviderImageDescription(line));
   return kept.join('\n').replace(/\n{3,}/g, '\n\n');
+}
+
+/**
+ * A retained unit's prompt text — the generation runner's `promptUnitText`, extracted so
+ * the insertion path builds its source the same way (GT-07 challenge 2): the verse and
+ * hadith items out of a book exercise or check unit (g5.v8, `sacredExerciseUnitIds`), and
+ * the parser's figure descriptions out on a learner-first version (g5.v10).
+ */
+export function sourceUnitPromptText(
+  unit: { unitId: unknown; normalizedText: string },
+  scope: {
+    sacredExerciseUnitIds: ReadonlySet<string>;
+    learnerFirst: boolean;
+    language: string | null | undefined;
+  },
+): string {
+  const text = scope.sacredExerciseUnitIds.has(String(unit.unitId))
+    ? withoutSacredItems(unit.normalizedText)
+    : unit.normalizedText;
+  return scope.learnerFirst ? stripProviderImageDescriptions(text, scope.language) : text;
 }
 
 /** A figure description is never offered as an image's description (D-6). */

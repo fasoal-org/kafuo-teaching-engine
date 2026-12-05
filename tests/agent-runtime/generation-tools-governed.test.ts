@@ -16,6 +16,7 @@ import {
 import { deriveSceneAlignment } from '@/lib/server/teaching-package/alignment';
 import { teachingPackageStageGuardFence } from '@/lib/server/teaching-package/stage-guard';
 import { TEACHING_PACKAGE_STAGE_OWNER } from '@/lib/server/teaching-package/owner';
+import { buildDslCourseTools } from '@/lib/server/agent-runtime/dsl-tools';
 import { buildGenerationTools } from '@/lib/server/agent-runtime/generation-tools';
 import type { AppScene } from '@/lib/types/stage';
 import type { AppStage } from '@/lib/document-store/persistence-types';
@@ -396,6 +397,56 @@ describe('generation tools on a governed Stage (W4)', () => {
     }
     expect(v15.afterActions.alignmentBaseline?.origin).toBe('generation');
     expect(v15.afterActions.generationIssues ?? []).toEqual([]);
+  });
+
+  it('GT-07 challenge 2: a patch_stage write to a g5.v16 Stage’s actions or content is marked ungoverned (real default lineage read); g5.v15 unchanged', async () => {
+    const patch = async (version: string, op: Record<string, unknown>) => {
+      const { stageId } = await seedGovernedStage({ version });
+      const patchTool = buildDslCourseTools({
+        store: makeStore() as never,
+        stageAccess: async () => ({ kind: 'owned' as const }),
+        onCheckpoint: vi.fn(),
+      }).find((item) => item.name === 'patch_stage')!;
+      const outcome = await patchTool.execute(
+        'call-p',
+        { stageId, target: '/scenes/1', intent: 'Staff edit', ops: [op] } as never,
+        undefined,
+      );
+      return { outcome, after: (await makeStore().loadDocument(stageId))!.scenes[0]! };
+    };
+    const ACTIONS = {
+      op: 'set',
+      path: '/actions',
+      value: [{ id: 'p1', type: 'speech', text: 'x' }],
+    };
+    const CONTENT = {
+      op: 'add_element',
+      element: {
+        type: 'text',
+        left: 20,
+        top: 120,
+        width: 300,
+        height: 60,
+        rotate: 0,
+        content: '<p>Added</p>',
+        defaultFontName: 'Inter',
+        defaultColor: '#111',
+      },
+    };
+    for (const op of [ACTIONS, CONTENT]) {
+      const v16 = await patch('g5.v16', op);
+      expect(v16.outcome).not.toHaveProperty('isError');
+      expect((v16.outcome.details as { governance?: string }).governance).toBe(
+        'ungoverned_workbench',
+      );
+      expect(v16.after.generationIssues?.map((issue) => issue.code)).toContain(
+        'WORKBENCH_UNGOVERNED_OUTPUT',
+      );
+      const v15 = await patch('g5.v15', op);
+      expect(v15.outcome).not.toHaveProperty('isError');
+      expect(v15.outcome.details).not.toHaveProperty('governance');
+      expect(v15.after.generationIssues ?? []).toEqual([]);
+    }
   });
 
   it('g5.v12 (W2.5, review LOW-2): generate_scene and generate_actions pass bookPartOpener; g5.v11 never', async () => {

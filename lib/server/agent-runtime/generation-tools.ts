@@ -441,8 +441,11 @@ export function isUngovernedWorkbenchStage(
   return isDevelopmentTeachingModel(governed?.teachingModel);
 }
 
-/** The Scene with the workbench mark added once (other issues kept). */
-function markedUngoverned(scene: Scene): Scene {
+/**
+ * The Scene with the workbench mark added once (other issues kept). GT-07 challenge 2:
+ * also `patch_stage` on a development Teaching Model Stage (`dsl-tools.ts`).
+ */
+export function markedUngoverned(scene: Scene): Scene {
   const issues = scene.generationIssues ?? [];
   if (issues.some((issue) => issue.code === UNGOVERNED_WORKBENCH_ISSUE.code)) return scene;
   return { ...scene, generationIssues: [...issues, { ...UNGOVERNED_WORKBENCH_ISSUE }] };

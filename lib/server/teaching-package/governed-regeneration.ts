@@ -33,6 +33,7 @@ import {
 } from '@/lib/server/teaching-package/exact-flow';
 import { resolveFlowSkillPolicies } from '@/lib/server/teaching-package/skill-policy';
 import { TeachingPackageError } from '@/lib/server/teaching-package/errors';
+import { isDevelopmentTeachingModel } from '@/lib/server/teaching-package/book-coverage';
 
 /** The governed authority a regeneration path generates under, or refuses. */
 export interface GovernedRegenerationContext {
@@ -129,6 +130,31 @@ export async function resolveGovernedRegenerationContext(
  * one (non-DB runtimes and unit tests) there is no package lineage to read
  * and the answer is `undefined`.
  */
+/**
+ * GT-07 challenge 2: whether the Stage is the current Stage of a development Teaching
+ * Model (g5.v16) package version (the staff `patch_stage` marks its writes there). False
+ * without a DATABASE_URL or for a Stage no version names.
+ */
+export async function isDevelopmentModelStage(stageId: string): Promise<boolean> {
+  if (!process.env.DATABASE_URL) return false;
+  const { getServerPersistenceProvider } = await import('@/lib/persistence/server-provider');
+  const { pool } = await getServerPersistenceProvider(process.env.DATABASE_URL);
+  const result = await pool.query(
+    `SELECT teaching_model_key, teaching_model_version
+       FROM teaching_package_versions
+      WHERE current_stage_id = $1`,
+    [stageId],
+  );
+  return (
+    result.rows as Array<{ teaching_model_key: string; teaching_model_version: string }>
+  ).some((row) =>
+    isDevelopmentTeachingModel({
+      key: row.teaching_model_key,
+      version: row.teaching_model_version,
+    }),
+  );
+}
+
 export async function resolveGovernedRegenerationContextForStage(
   stageId: string,
   scene: Pick<Scene, 'teachingStage'>,

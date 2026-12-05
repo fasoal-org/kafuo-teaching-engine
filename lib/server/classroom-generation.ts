@@ -4373,17 +4373,28 @@ export async function generateClassroom(
             safeOutline: planned,
             content: null as never,
             // A slide with no saved context (kept from an earlier part of the run): its
-            // page and the plan's live intents, read from the plan; no earlier narration.
-            sceneCtx: {
-              pageIndex: outlines.findIndex((o) => o.id === planned.id) + 1,
-              totalPages: outlines.length,
-              allTitles: outlines.map((o) => o.title),
-              previousSpeeches: [],
-              liveIntents: liveIntentsFor(
-                outlines,
-                outlines.findIndex((o) => o.id === planned.id) + 1,
-              ),
-            },
+            // page and the plan's live intents, read from the plan; and, by the run's own
+            // rules (GT-07 challenge 2), the narration before it — none and the previous
+            // page from its outline on an independent MATH run, else the previous Scene's
+            // speech — and the «taught so far» notes of the earlier pages on a budget run.
+            sceneCtx: (() => {
+              const pageIndex = outlines.findIndex((o) => o.id === planned.id) + 1;
+              const before = scenes[scenes.findIndex((item) => item.id === scene.id) - 1];
+              return {
+                pageIndex,
+                totalPages: outlines.length,
+                allTitles: outlines.map((o) => o.title),
+                previousSpeeches:
+                  slideNarrationIndependent || !before ? [] : spokenTexts(before.actions ?? []),
+                ...(slideNarrationIndependent
+                  ? { previousPage: previousPageOf(outlines, pageIndex) }
+                  : {}),
+                ...(isLessonBudgetRun
+                  ? { taughtSoFar: taughtSoFar.filter((note) => note.page < pageIndex) }
+                  : {}),
+                liveIntents: liveIntentsFor(outlines, pageIndex),
+              };
+            })(),
             flowContext: resolveGovernedSceneFlowContext(input.governed, planned),
             resolvedSkills,
             bookPartOpener,
@@ -4402,6 +4413,14 @@ export async function generateClassroom(
                   ? { resolvedSkills: nativeGoverned.resolvedSkills }
                   : {}),
                 ...(input.sourceUnits?.length ? { sourceUnits: input.sourceUnits } : {}),
+                // GT-07 challenge 2: the normal content call's widget ban and book-grounded
+                // questions (a check slide sets its check's own book lines).
+                ...(input.prohibitedWidgetTypes?.length
+                  ? { prohibitedWidgetTypes: input.prohibitedWidgetTypes }
+                  : {}),
+                ...(input.sourceUnits?.length && input.bookGroundedQuestions
+                  ? { bookGroundedQuestions: input.bookGroundedQuestions }
+                  : {}),
               }
             : {}),
           agents,
@@ -4471,11 +4490,19 @@ export async function generateClassroom(
       }
       const nativeActionsAiCall = await getSceneActionsAiCall();
       const nativeRegisterIssues: SceneGenerationIssue[] = [];
+      // GT-07 challenge 2 (g5.v16 only): the last narration attempt's reports and fallback,
+      // kept as the normal narration keeps them (reset on every attempt).
+      let nativeScientificReports: ScientificIssueReportInput[] = [];
+      let nativeFellBack = false;
       const nativeActions = await generateRegisterCompliantActions(
-        (correctiveContext) =>
+        (correctiveContext) => {
+          if (nativeGoverned) {
+            nativeScientificReports = [];
+            nativeFellBack = false;
+          }
           // GT-07 (g5.v16 only): the SAME options builder as the slide's normal narration
           // (Flow, Skills, source, live intents, MATH independence, development verbs).
-          nativeGoverned
+          return nativeGoverned
             ? generateSceneActions(
                 nativeOutline,
                 regenerated,
@@ -4489,6 +4516,19 @@ export async function generateClassroom(
                   hasSlideImages: nativeGoverned.hasSlideImages,
                   slideImages: nativeGoverned.slideImages,
                   correctiveParts: [correctiveContext],
+                  // GT-07 challenge 2: the normal call's opener line (a MATH slide's
+                  // independent narration) and its report and fallback callbacks.
+                  pageOpeners: slideNarrationIndependent,
+                  onScientificIssueReports: (reports) => {
+                    nativeScientificReports = reports;
+                  },
+                  onFallback: (info) => {
+                    nativeFellBack = true;
+                    nativeScientificReports = [];
+                    log.warn(
+                      `Scene "${scene.title}" native re-narration fell back (${info.code}) on a governed run`,
+                    );
+                  },
                 }),
               )
             : generateSceneActions(nativeOutline, regenerated, nativeActionsAiCall, {
@@ -4514,7 +4554,8 @@ export async function generateClassroom(
                 ...(allowsDevelopmentVisualActions(input.governed?.teachingModel)
                   ? { developmentActions: true as const }
                   : {}),
-              }),
+              });
+        },
         registerPolicy,
         { title: scene.title, outlineId: planned.id },
         undefined,
@@ -4580,6 +4621,22 @@ export async function generateClassroom(
       // kept scene never pairs new element ids with old cues.
       canvas.elements = nativeContent.elements as never;
       scene.actions = nativeGated.actions as never;
+      if (nativeGoverned) {
+        // GT-07 challenge 2: as the normal narration — a fallback is marked for the reviewer,
+        // and the scene's reports are the ones of the narration it now carries.
+        if (nativeFellBack) {
+          nativeRegisterIssues.push({
+            code: 'GOVERNED_ACTION_GENERATION_FAILED',
+            message:
+              'the narration and actions could not be generated; a default narration was kept',
+          });
+        }
+        if (!nativeFellBack && nativeScientificReports.length > 0) {
+          sceneScientificReports.set(scene.id, nativeScientificReports);
+        } else {
+          sceneScientificReports.delete(scene.id);
+        }
+      }
       if (nativeRegisterIssues.length > 0) markSceneIssues(store, scene.id, nativeRegisterIssues);
     }
     loopSceneId = null;

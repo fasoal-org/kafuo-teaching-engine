@@ -19,6 +19,18 @@ import {
   omitReadSceneMediaBytes,
 } from './course-edit/media-byte-omission';
 import { COURSE_STAGE_ID_DESCRIPTION } from './course-stage';
+import {
+  markedUngoverned,
+  UNGOVERNED_WORKBENCH,
+  UNGOVERNED_WORKBENCH_ISSUE,
+} from './generation-tools';
+
+/** GT-07 challenge 2: the lazy default (package lineage, only with a DATABASE_URL). */
+async function defaultIsDevelopmentModelStage(stageId: string): Promise<boolean> {
+  const { isDevelopmentModelStage } =
+    await import('@/lib/server/teaching-package/governed-regeneration');
+  return isDevelopmentModelStage(stageId);
+}
 
 const READ_PAGE_CHARS = 12_000;
 const SEARCH_CONTEXT_CHARS = 200;
@@ -834,6 +846,24 @@ export function buildDslCourseTools(deps: CourseToolDeps): AgentTool<never, neve
           true,
         );
       }
+      // GT-07 challenge 2: every patch writes the scene's actions or content. On a
+      // development Teaching Model Stage (g5.v16) that write is staff output outside the
+      // governed generation context: marked ungoverned like `generate_scene` (it blocks
+      // Submit until a governed regeneration replaces the slide). A failed read writes
+      // nothing.
+      let ungoverned: boolean;
+      try {
+        ungoverned = await (deps.isDevelopmentModelStage ?? defaultIsDevelopmentModelStage)(
+          loaded.stageId,
+        );
+      } catch (error) {
+        return toolResult(
+          `patch_stage refused: the Stage's Teaching Model could not be read (${error instanceof Error ? error.message : String(error)}). Nothing was written.`,
+          { intent: params.intent },
+          true,
+        );
+      }
+      if (ungoverned) next = markedUngoverned(next);
       try {
         await runStageMutation(signal, () =>
           putSceneBringingCurrent(deps.store, loaded.stageId, next),
@@ -854,12 +884,23 @@ export function buildDslCourseTools(deps: CourseToolDeps): AgentTool<never, neve
         sceneType: next.type,
         detail: params.intent,
       });
-      return toolResult(`Updated scene "${next.title}": ${params.intent}`, {
-        intent: params.intent,
-        updated: { sceneId: next.id, order: next.order, type: next.type, ops: params.ops.length },
-        ops: opDetails,
-        tree: sceneTree(next),
-      });
+      return toolResult(
+        `Updated scene "${next.title}": ${params.intent}${
+          ungoverned ? ` Marked ungoverned: ${UNGOVERNED_WORKBENCH_ISSUE.message}.` : ''
+        }`,
+        {
+          intent: params.intent,
+          updated: {
+            sceneId: next.id,
+            order: next.order,
+            type: next.type,
+            ops: params.ops.length,
+          },
+          ops: opDetails,
+          tree: sceneTree(next),
+          ...(ungoverned ? { governance: UNGOVERNED_WORKBENCH } : {}),
+        },
+      );
     },
   };
 

@@ -133,6 +133,12 @@ type Options = Record<string, unknown>;
 async function run(
   version: string,
   speechOf: (call: number) => string = () => 'A governed narration.',
+  extra: {
+    input?: Record<string, unknown>;
+    options?: Record<string, unknown>;
+    /** Called with each narration call's options (1-based call number). */
+    onActions?: (call: number, options: Options) => void;
+  } = {},
 ) {
   const contentOptions: Array<{ outlineId: string; options: Options }> = [];
   const actionOptions: Array<{ outlineId: string; options: Options }> = [];
@@ -164,6 +170,7 @@ async function run(
   mocks.generateSceneActions.mockImplementation(
     async (outline: { id: string }, _content: unknown, _call: unknown, options: Options) => {
       actionOptions.push({ outlineId: outline.id, options });
+      extra.onActions?.(actionOptions.length, options);
       return [
         { id: `sp_${actionOptions.length}`, type: 'speech', text: speechOf(actionOptions.length) },
       ];
@@ -182,8 +189,9 @@ async function run(
         teachingModel: { key: 'g5', version },
         flow,
       },
+      ...extra.input,
     } as never,
-    { baseUrl: '', persistence: sink() },
+    { baseUrl: '', persistence: sink(), ...extra.options },
   );
   return { contentOptions, actionOptions, result };
 }
@@ -294,5 +302,166 @@ describe('GT-07 native visual fallback: the same governed context as normal gene
     expect((fine.generationIssues ?? []).map((issue) => issue.code)).not.toContain(
       'INTENT_DROPPED',
     );
+  });
+});
+
+describe('GT-07 challenge 2: the native fallback closes its remaining option gaps', () => {
+  const EXTRA_INPUT = {
+    // A non-Arabic lesson carries a spoken-script option, so the opener line shows.
+    language: 'en',
+    prohibitedWidgetTypes: ['game'],
+    bookGroundedQuestions: { checkUnitIds: ['u1'] },
+  };
+  const REPORT = {
+    category: 'factual_error',
+    suspectedContent: 'x',
+    proposedCorrection: 'y',
+    explanation: 'z',
+  };
+  type SceneOut = { id: string; outlineId?: string; generationIssues?: Array<{ code: string }> };
+
+  it('g5.v16: the opener line, the report and fallback callbacks, the widget ban and book-grounded questions', async () => {
+    const { contentOptions, actionOptions } = await run('g5.v16', undefined, {
+      input: EXTRA_INPUT,
+    });
+    const [normalContent, nativeContent] = contentOptions
+      .filter((entry) => entry.outlineId === 'g2')
+      .map((entry) => entry.options);
+    for (const key of ['prohibitedWidgetTypes', 'bookGroundedQuestions'] as const) {
+      expect(nativeContent![key], key).toEqual(normalContent![key]);
+      expect(nativeContent![key], key).toBeTruthy();
+    }
+    const [normal, native] = actionOptions
+      .filter((entry) => entry.outlineId === 'g2')
+      .map((entry) => entry.options);
+    // v16 MATH keeps its opener line (independent narration).
+    expect(native!.spokenScript).toEqual(normal!.spokenScript);
+    expect((native!.spokenScript as { pageOpeners?: boolean }).pageOpeners).toBe(true);
+    expect(typeof native!.onScientificIssueReports).toBe('function');
+    expect(typeof native!.onFallback).toBe('function');
+  });
+
+  it('g5.v16: the native narration’s reports become the scene’s; a native fallback is marked and keeps none', async () => {
+    const reported = await run('g5.v16', undefined, {
+      onActions: (call, options) => {
+        if (call === 3) {
+          (options.onScientificIssueReports as (reports: unknown[]) => void)([REPORT]);
+        }
+      },
+    });
+    const g2 = (reported.result.scenes as SceneOut[]).find((scene) => scene.outlineId === 'g2')!;
+    expect(
+      (reported.result as { scientificIssueReports?: Record<string, unknown[]> })
+        .scientificIssueReports?.[g2.id],
+    ).toEqual([REPORT]);
+    const fellBack = await run('g5.v16', undefined, {
+      onActions: (call, options) => {
+        if (call === 2) {
+          (options.onScientificIssueReports as (reports: unknown[]) => void)([REPORT]);
+        }
+        if (call === 3) (options.onFallback as (info: { code: string }) => void)({ code: 'X' });
+      },
+    });
+    const kept = (fellBack.result.scenes as SceneOut[]).find((scene) => scene.outlineId === 'g2')!;
+    expect((kept.generationIssues ?? []).map((issue) => issue.code)).toContain(
+      'GOVERNED_ACTION_GENERATION_FAILED',
+    );
+    // The normal narration's report described the narration the repair replaced.
+    expect(
+      (fellBack.result as { scientificIssueReports?: Record<string, unknown[]> })
+        .scientificIssueReports?.[kept.id],
+    ).toBeUndefined();
+  });
+
+  it('g5.v15 (pinned): none of them reach the native calls', async () => {
+    const { contentOptions, actionOptions } = await run('g5.v15', undefined, {
+      input: EXTRA_INPUT,
+    });
+    const nativeContent = contentOptions.filter((entry) => entry.outlineId === 'g2')[1]!.options;
+    expect(nativeContent).not.toHaveProperty('prohibitedWidgetTypes');
+    expect(nativeContent).not.toHaveProperty('bookGroundedQuestions');
+    const native = actionOptions.filter((entry) => entry.outlineId === 'g2')[1]!.options;
+    expect((native.spokenScript as { pageOpeners?: boolean }).pageOpeners).toBeUndefined();
+    expect(native).not.toHaveProperty('onScientificIssueReports');
+    expect(native).not.toHaveProperty('onFallback');
+  });
+
+  /** A resumed run that keeps both Scenes: g2's planned picture is unmapped, no saved context. */
+  async function resumed(subjectCode: string) {
+    const canvas = (elements: unknown[]) => ({
+      id: 'c',
+      viewportSize: 1000,
+      viewportRatio: 0.5625,
+      elements,
+      background: { type: 'solid', color: '#ffffff' },
+    });
+    const kept = [
+      {
+        id: 'sc1',
+        stageId: STAGE_ID,
+        type: 'slide',
+        title: 'Opening',
+        order: 1,
+        outlineId: 'g1',
+        content: { type: 'slide', canvas: canvas([{ id: 't1', ...text('Opening body', 100) }]) },
+        actions: [{ id: 'k1', type: 'speech', text: 'Earlier page speech.' }],
+      },
+      {
+        id: 'sc2',
+        stageId: STAGE_ID,
+        type: 'slide',
+        title: 'Slope picture',
+        order: 2,
+        outlineId: 'g2',
+        content: {
+          type: 'slide',
+          canvas: canvas([
+            { id: 't2', ...text('Slope body', 100) },
+            {
+              id: 'i2',
+              type: 'image',
+              src: 'gen_img_1',
+              left: 100,
+              top: 200,
+              width: 400,
+              height: 300,
+            },
+          ]),
+        },
+        actions: [{ id: 'k2', type: 'speech', text: 'Kept slope speech.' }],
+      },
+    ];
+    return run('g5.v16', undefined, {
+      input: { subjectCode },
+      options: {
+        correction: {
+          resumeOutlines: { outlines, courseTitle: null, languageDirective: 'English.' },
+          resumeScenes: {
+            stageId: STAGE_ID,
+            stage: { id: STAGE_ID, name: 'GT-07', createdAt: 1, updatedAt: 1 },
+            scenes: kept,
+            regenerateOutlineIds: [],
+            sourceServingMapping: {},
+            sourceManifest: [],
+          },
+        },
+      },
+    });
+  }
+
+  it('g5.v16 with no saved context: the run’s own narration rules (previous speech, taught so far; MATH: none and the previous page)', async () => {
+    const physics = await resumed('PHYSICS');
+    const physicsNative = physics.actionOptions.find((entry) => entry.outlineId === 'g2')!;
+    const physicsCtx = physicsNative.options.ctx as Record<string, unknown>;
+    expect(physicsCtx.previousSpeeches).toEqual(['Earlier page speech.']);
+    expect((physicsCtx.taughtSoFar as Array<{ page: number }>).map((note) => note.page)).toEqual([
+      1,
+    ]);
+    expect(physicsCtx).not.toHaveProperty('previousPage');
+    const math = await resumed('MATH');
+    const mathNative = math.actionOptions.find((entry) => entry.outlineId === 'g2')!;
+    const mathCtx = mathNative.options.ctx as Record<string, unknown>;
+    expect(mathCtx.previousSpeeches).toEqual([]);
+    expect(mathCtx.previousPage).toEqual({ title: 'Opening', keyPoints: ['Goal'] });
   });
 });

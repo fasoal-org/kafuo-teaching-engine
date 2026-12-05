@@ -52,9 +52,11 @@ import {
   isBookPartPlacementModel,
   isDevelopmentTeachingModel,
   isGuideAnswerModel,
+  isLearnerFirstModel,
   isTeacherParityModel,
   resolveSacredExerciseUnitIds,
 } from '@/lib/server/teaching-package/book-coverage';
+import { sourceUnitPromptText } from '@/lib/server/teaching-package/learner-first-source';
 import {
   bookPartBlocksFor,
   type BookPartBlocks,
@@ -1180,14 +1182,21 @@ export async function insertGeneratedSlide(
       ...(isBoardV16Model(context.version.teachingModel, stage.subjectCode)
         ? { boardSourceTexts: chosenUnits.map((unit) => unit.normalizedText) }
         : {}),
-      // GT-07 (g5.v16 only): the chosen units as the inserted slide's source boundary.
+      // GT-07 (g5.v16 only): the chosen units as the inserted slide's source boundary,
+      // their text built by the runner's own rule (challenge 2: verse and hadith items out
+      // of an exercise unit, figure descriptions out on a learner-first version).
       ...(isDevelopmentTeachingModel(context.version.teachingModel)
         ? {
             sourceUnits: chosenUnits.map((unit) => ({
               id: unit.unitId,
               title: unit.title,
               contentRevisionId: unit.contentRevisionId,
-              text: unit.normalizedText,
+              text: sourceUnitPromptText(unit, {
+                sacredExerciseUnitIds: new Set(exerciseUnitIds ?? []),
+                learnerFirst: isLearnerFirstModel(context.version.teachingModel),
+                // The same language this path's planner reads (`stage.language ?? 'ar-SA'`).
+                language: stage.language ?? 'ar-SA',
+              }),
             })),
           }
         : {}),

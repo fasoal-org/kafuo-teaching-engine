@@ -1500,7 +1500,16 @@ async function regenerateQuizScene(
       ...(input.governed ? { resolvedSkills: input.governed.resolvedSkills } : {}),
       ...(developmentQuiz && input.governed ? { flowContext: input.governed.flowContext } : {}),
       ...(quizSource && quizSource.relevantUnits.length > 0
-        ? { sourceUnits: quizSource.relevantUnits }
+        ? {
+            sourceUnits: quizSource.relevantUnits,
+            // Challenge 2 (GT-07 a): the writer renders a quiz's cited units only under
+            // `bookGroundedQuestions`, as full generation passes it (`classroom-generation`
+            // `generateContent`); the printed-facts line for a keyed check quiz only. A quiz
+            // cites no try-it slide units, so `checkUnitIds` is not read.
+            bookGroundedQuestions: keyReferences?.length
+              ? { checkUnitIds: [], printedFacts: true as const }
+              : { checkUnitIds: [] },
+          }
         : {}),
       ...sacredPromptOf(input),
       onFailure: (event) => {

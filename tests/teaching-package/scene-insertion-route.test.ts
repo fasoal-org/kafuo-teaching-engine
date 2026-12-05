@@ -377,6 +377,8 @@ describe('reviewer-generated slide insertion routes', () => {
       outline?: Partial<ReturnType<typeof makeOutline>>;
       /** A configured route frozen on the attempt (teaching-generation-model plan D-10). */
       generationRoute?: Record<string, unknown>;
+      /** GT-07 challenge 2: a unit's stored text, replaced. */
+      unitTexts?: Record<string, string>;
     } = {},
   ): Promise<Seed> {
     const governed = options.governed ?? false;
@@ -438,7 +440,15 @@ describe('reviewer-generated slide insertion routes', () => {
       sourceKind: 'kafuo_normalized',
     });
     if (options.units !== false) {
-      await upsertContentUnits(qp(), { tenantId: TENANT, attemptId, units: UNITS });
+      await upsertContentUnits(qp(), {
+        tenantId: TENANT,
+        attemptId,
+        units: UNITS.map((unit) =>
+          options.unitTexts?.[unit.unitId]
+            ? { ...unit, normalizedText: options.unitTexts[unit.unitId]! }
+            : unit,
+        ),
+      });
     }
     const { token } = buildEditorGrantPayload({
       tenantId: TENANT,
@@ -670,6 +680,39 @@ describe('reviewer-generated slide insertion routes', () => {
     expect(mocks.prompts[0]).not.toContain('UNIT-ONE-TEXT');
     expect(mocks.prompts[0]).toContain('<<<INSTRUCTION');
     expect(JSON.stringify(mocks.insert.mock.calls[0]![0])).not.toContain('REASON-MARK');
+  });
+
+  it('GT-07 challenge 2: on g5.v16 the source units are built by the runner’s rule (verse items out of an exercise unit, figure descriptions out); g5.v15 passes none', async () => {
+    const VERSE = '﴿ وَأَنزَلْنَا الْحَدِيدَ فِيهِ بَأْسٌ شَدِيدٌ ﴾';
+    const FIGURE =
+      'A diagram showing a blue box on a gray surface with arrows pointing left and right';
+    const unitTexts = { cu_3: `UNIT-THREE-TEXT about friction\n${VERSE}\n${FIGURE}` };
+    // The exercise scope from the outline (no book map on this attempt): cu_3 is practised.
+    const outline = {
+      outlines: [
+        {
+          id: 'o-ex',
+          type: 'slide',
+          title: 'Practice',
+          description: 'practice',
+          keyPoints: [],
+          order: 99,
+          contentRole: 'practice',
+          sourceContentUnitIds: ['cu_3'],
+        },
+      ],
+    } as never;
+    const v16 = await seed({ teachingModel: { key: 'g5', version: 'g5.v16' }, unitTexts, outline });
+    const v15 = await seed({ teachingModel: { key: 'g5', version: 'g5.v15' }, unitTexts, outline });
+    await post(v16, body());
+    await post(v15, body());
+    const calls = mocks.insert.mock.calls.map((call) => call[0] as InsertOneSceneInput);
+    expect(calls).toHaveLength(2);
+    const text = calls[0]!.sourceUnits?.map((unit) => unit.text).join('\n') ?? '';
+    expect(text).toContain('UNIT-THREE-TEXT about friction');
+    expect(text).not.toContain('وَأَنزَلْنَا');
+    expect(text).not.toContain('A diagram showing');
+    expect(calls[1]!.sourceUnits).toBeUndefined();
   });
 
   it('GT-10: the inserted slide’s voice gets the package version’s Teaching Model (measured durations on g5.v16)', async () => {
