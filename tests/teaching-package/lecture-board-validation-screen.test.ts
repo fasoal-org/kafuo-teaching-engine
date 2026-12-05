@@ -100,6 +100,22 @@ describe('enforce (g5.v16 checked board)', () => {
     });
   });
 
+  it('a clean retry (empty guard codes) records no guard strip', () => {
+    const scene = { actions: [{ type: 'speech', text: 'نشرح' }], content: { elements: [] } } as {
+      actions: unknown[];
+      content: unknown;
+      visualValidation?: SceneVisualValidation;
+    };
+    expect(
+      screenLectureBoardValidation(scene, {
+        mode: 'enforce',
+        sourceTexts: [],
+        guardFindings: { codes: [] },
+      }),
+    ).toBe('pass');
+    expect(scene.visualValidation).toBeUndefined();
+  });
+
   it('slide LaTeX is flagged, never stripped (Q3)', () => {
     const scene = {
       actions: [{ type: 'speech', text: 'نشرح' }],

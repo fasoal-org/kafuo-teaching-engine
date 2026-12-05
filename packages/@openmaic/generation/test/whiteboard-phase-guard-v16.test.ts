@@ -100,6 +100,22 @@ describe('g5.v16 guard profile: speech always stands', () => {
     expect(boardOf(out).filter((a) => a.type === 'wb_draw_latex')).toHaveLength(1);
   });
 
+  it('reports on every call, so a clean retry replaces an earlier strip (empty codes)', () => {
+    const findings: string[][] = [];
+    const onBoardFindings = (f: { codes: string[] }) => findings.push(f.codes);
+    normalizeLectureBoard([speech('a'), latex('\\text{x} = 1'), speech('b')], {
+      eligible: true,
+      profile: 'g5.v16',
+      onBoardFindings,
+    });
+    normalizeLectureBoard([speech('a'), latex('y = 1'), speech('b')], {
+      eligible: true,
+      profile: 'g5.v16',
+      onBoardFindings,
+    });
+    expect(findings).toEqual([['WB_GUARD_PROJECTION'], []]);
+  });
+
   it('the default profile is unchanged: no profile, no callback', () => {
     const input = [speech('S0'), latex('\\text{slope} = 3'), speech('S1')];
     const findings: unknown[] = [];

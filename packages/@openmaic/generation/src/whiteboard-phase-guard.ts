@@ -394,7 +394,7 @@ export interface NormalizeLectureBoardOptions {
    * speech. Absent → the default profile, byte for byte as before.
    */
   profile?: 'g5.v16';
-  /** g5.v16 profile: the codes of what the guard removed (called only when it removed some). */
+  /** g5.v16 profile: the codes of what the guard removed, on every call (`[]` when none). */
   onBoardFindings?: (findings: LectureBoardGuardFindings) => void;
 }
 
@@ -419,11 +419,11 @@ function normalizeLectureBoardV16(
     if (hadBoard) codes.push(code);
     return actions.filter((action) => !isBoard(action));
   };
+  // Reported on EVERY call, empty codes included, so a clean corrective retry or trim
+  // replaces an earlier attempt's codes (the screen reads empty codes as no guard strip).
   const report = (result: Action[]): Action[] => {
-    if (codes.length > 0) {
-      log.warn(`[Lecture board] ${codes.join(',')}`);
-      options.onBoardFindings?.({ codes: [...codes] });
-    }
+    if (codes.length > 0) log.warn(`[Lecture board] ${codes.join(',')}`);
+    options.onBoardFindings?.({ codes: [...codes] });
     return result;
   };
 
