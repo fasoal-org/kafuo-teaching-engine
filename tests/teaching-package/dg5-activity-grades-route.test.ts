@@ -12,6 +12,8 @@ const mocks = vi.hoisted(() => ({
   loadDocument: vi.fn(),
   /** GT-05 challenge 2 (g): the guide answers the hold's context read loads. */
   guideAnswers: undefined as undefined | Record<string, unknown[]>,
+  /** Round-3 fix 2: the retained run the same context read carries (for the slide plan). */
+  guideSource: undefined as undefined | { snapshot: unknown; units: unknown[] },
 }));
 
 vi.mock('@/lib/config/feature-flags', async (importOriginal) => ({
@@ -33,6 +35,7 @@ vi.mock('@/lib/server/teaching-package/learner-attempt-hold', async (importOrigi
   readStageReleaseContext: async () => ({
     detector: {},
     ...(mocks.guideAnswers ? { guideAnswers: mocks.guideAnswers } : {}),
+    ...(mocks.guideSource ? { guideSource: mocks.guideSource } : {}),
   }),
 }));
 vi.mock('@/lib/logger', () => ({
@@ -117,6 +120,118 @@ beforeEach(() => {
   });
   mocks.loadDocument.mockResolvedValue({ scenes: [scene] });
   mocks.guideAnswers = undefined;
+  mocks.guideSource = undefined;
+});
+
+describe('activity-grades route — round-3 fix 2: the slide plan is the grade-time evidence', () => {
+  it('a g5.v16 package grades with its stored outline plan, not every guide answer of the unit', async () => {
+    mocks.readVersion.mockResolvedValue({
+      id: 'tpv-1',
+      status: 'approved',
+      currentStageId: 'stage-1',
+      teachingModel: { key: 'g5', version: 'g5.v16' },
+    });
+    const tryScene = {
+      id: 'scene-try',
+      outlineId: 'o-try',
+      type: 'slide',
+      title: 'جرّب',
+      sourceContentUnitIds: ['6234'],
+      content: { type: 'slide', canvas: { elements: [{ id: 'el-1', type: 'text' }] } },
+      actions: [
+        { id: 's', type: 'speech', text: 'جرّب' },
+        {
+          id: 'act-try',
+          type: 'activity',
+          pattern: 'understanding_check',
+          prompt: 'ما الحد التالي؟',
+          inputType: 'numeric',
+          evaluation: 'deterministic',
+          key: { kind: 'numeric', value: '12' },
+        },
+      ],
+    };
+    mocks.loadDocument.mockResolvedValue({
+      stage: { id: 'stage-1', language: 'ar' },
+      outline: {
+        outlines: [
+          {
+            id: 'o-try',
+            type: 'slide',
+            order: 1,
+            title: 'جرّب',
+            description: 'd',
+            keyPoints: ['a'],
+            slideType: 'content',
+            contentRole: 'check_understanding',
+            sourceContentUnitIds: ['6234'],
+          },
+        ],
+      },
+      scenes: [tryScene],
+    });
+    // Unit-wide, a second item of the unit shares the answer (ambiguous: not_gradable)...
+    mocks.guideAnswers = {
+      '6234': [
+        { type: 'number', value: 12 },
+        { type: 'number', value: 12 },
+      ],
+    };
+    const post = async (response: string) => {
+      const { POST } = await import('@/app/api/teaching-packages/[id]/activity-grades/route');
+      return (
+        await POST(
+          new NextRequest('http://localhost/api/teaching-packages/tpv-1/activity-grades', {
+            method: 'POST',
+            headers: {
+              authorization: `Bearer ${SERVICE_KEY}`,
+              'content-type': 'application/json',
+            },
+            body: JSON.stringify({
+              tenantContext: { tenantId: TENANT },
+              sceneId: 'scene-try',
+              activityId: 'act-try',
+              response,
+            }),
+          }),
+          { params: Promise.resolve({ id: 'tpv-1' }) },
+        )
+      ).json();
+    };
+    expect(await post('12')).toMatchObject({ status: 'not_gradable' });
+    // ...the slide's own plan (rebuilt from the stored outline and the retained run) holds one.
+    mocks.guideSource = {
+      snapshot: {
+        bookStructure: {
+          templateVersionId: '3',
+          rules: [],
+          units: [
+            {
+              contentUnitId: '6234',
+              kind: 'UNDERSTANDING_CHECK',
+              element: 'try_it',
+              required: true,
+              partIndex: 1,
+            },
+          ],
+        },
+        teacherGuide: {
+          guideId: 'tg-1',
+          items: [
+            {
+              contentUnitId: '6234',
+              label: '1A',
+              status: 'approved',
+              answer: { type: 'number', value: 12 },
+            },
+          ],
+        },
+      },
+      units: [{ unitId: '6234', normalizedText: '1A) الأعداد 3، 6، 9 … ما الحد التالي؟' }],
+    };
+    expect(await post('12')).toMatchObject({ status: 'correct', evaluation: 'deterministic' });
+    expect(await post('13')).toMatchObject({ status: 'incorrect' });
+  });
 });
 
 describe('activity-grades route — GT-05 challenge 2 (g): key authority at grade time', () => {
