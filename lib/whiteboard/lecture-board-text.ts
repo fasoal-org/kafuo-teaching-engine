@@ -1,0 +1,35 @@
+/**
+ * The lecture board's written content, in action order (whiteboard plan F-19). One entry
+ * per board line: a `wb_draw_text` content, a `wb_draw_latex` formula, or one
+ * `wb_draw_table` row with its string cells joined by ` | `.
+ *
+ * The answer guard (`guide-answer-guard.ts` `spoken()`) and the package reviewer input
+ * (GTP DG1-WP4 T5, `package-review-input.ts`) read the board through this one helper, so
+ * the reviewer judges exactly what the guard screens. Values are returned raw; each
+ * caller formats them.
+ *
+ * Pure and dependency-free.
+ */
+export type LectureBoardLine =
+  | { kind: 'text'; value: string }
+  | { kind: 'latex'; value: string }
+  | { kind: 'row'; value: string };
+
+export function lectureBoardLines(
+  actions: ReadonlyArray<{ type?: unknown }> | null | undefined,
+): LectureBoardLine[] {
+  return (actions ?? []).flatMap((action): LectureBoardLine[] => {
+    const board = action as { type?: unknown; content?: unknown; latex?: unknown; data?: unknown };
+    if (board.type === 'wb_draw_text' && typeof board.content === 'string') {
+      return [{ kind: 'text', value: board.content }];
+    }
+    if (board.type === 'wb_draw_latex' && typeof board.latex === 'string') {
+      return [{ kind: 'latex', value: board.latex }];
+    }
+    if (board.type !== 'wb_draw_table' || !Array.isArray(board.data)) return [];
+    return (board.data as unknown[]).map((row) => ({
+      kind: 'row' as const,
+      value: Array.isArray(row) ? row.filter((cell) => typeof cell === 'string').join(' | ') : '',
+    }));
+  });
+}

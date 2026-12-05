@@ -59,6 +59,7 @@ import {
   normalizeGuideDigits,
 } from '@/lib/server/teaching-package/guide-answer-compare';
 import { ATTEMPT_OUTLINE_SUFFIX } from '@/lib/server/teaching-package/attempt-quizzes';
+import { lectureBoardLines } from '@/lib/whiteboard/lecture-board-text';
 import {
   finalAnswerLine,
   formatGuideAnswer,
@@ -807,17 +808,12 @@ function keyedValues(question: QuizQuestionLike): string[] {
 
 /** The speech, plus the lecture board's text, formulas and cell rows (whiteboard plan F-19). */
 function spoken(actions: ReadonlyArray<{ type: string; text?: unknown }>): string {
+  // GTP DG1-WP4 T5: the board half is the shared `lectureBoardLines` (the reviewer reads
+  // the same lines); the output is byte-identical to the inline version it replaced.
   return actions
     .flatMap((action) => {
-      const board = action as { content?: unknown; latex?: unknown; data?: unknown };
       if (action.type === 'speech') return typeof action.text === 'string' ? [action.text] : [];
-      if (action.type === 'wb_draw_text' && typeof board.content === 'string')
-        return [board.content];
-      if (action.type === 'wb_draw_latex' && typeof board.latex === 'string') return [board.latex];
-      if (action.type !== 'wb_draw_table' || !Array.isArray(board.data)) return [];
-      return (board.data as unknown[]).map((row) =>
-        Array.isArray(row) ? row.filter((cell) => typeof cell === 'string').join(' | ') : '',
-      );
+      return lectureBoardLines([action]).map((line) => line.value);
     })
     .join('\n');
 }

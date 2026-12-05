@@ -543,6 +543,13 @@ function renderSlide(slide: ReviewSlide, learnerFirst: boolean): string {
     `TITLE: ${slide.title}`,
   ];
   if (slide.visibleText) lines.push('VISIBLE TEXT:', slide.visibleText);
+  // GTP DG1-WP4 T5: only a board slide carries it; the system rubric is unchanged.
+  if (slide.board?.length) {
+    lines.push(
+      'LECTURE BOARD (written while the teacher speaks; the learner sees it; judge it like the visible text under S1–S8):',
+      ...slide.board,
+    );
+  }
   // g5.v10 quality plan W1: the pictures, charts and drawings, described (v2 only).
   if (learnerFirst && slide.visuals?.length) lines.push('PICTURES AND DRAWINGS:', ...slide.visuals);
   for (const [index, question] of (slide.questions ?? []).entries()) {

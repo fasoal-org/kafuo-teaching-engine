@@ -27,6 +27,7 @@ import {
   type ResolvedTeacherGuide,
 } from '@/lib/server/teaching-package/guide-answers';
 import { withoutNarrationAudio } from '@/lib/server/teaching-package/narration-audio-alignment';
+import { lectureBoardLines } from '@/lib/whiteboard/lecture-board-text';
 import { readSourceVisualDataUrl } from '@/lib/server/teaching-package/source-visual-bytes';
 import type { ReviewBaseline } from '@/lib/server/teaching-package/package-review-store';
 import type { SourceVisualManifestEntry } from '@/lib/types/teaching-package';
@@ -75,6 +76,12 @@ export interface ReviewSlide {
    * model answer. Absent on every other package, and on a slide with neither.
    */
   guideAnswers?: string[];
+  /**
+   * GTP DG1-WP4 T5 (closes D-12 for FR-DG1-07): what the lecture board writes, one line
+   * per board line in action order (`lectureBoardLines`: text with tags stripped,
+   * `LaTeX: …`, table rows). Absent on a board-free slide, so its digest is unchanged.
+   */
+  board?: string[];
   /** A bank quiz cannot be regenerated (`BANK_QUIZ_NOT_REGENERABLE`). */
   bankQuiz: boolean;
 }
@@ -312,6 +319,19 @@ export function sceneToReviewSlide(scene: AppScene): ReviewSlide {
     .filter(Boolean)
     .join('\n');
   const role = (content as { contentRole?: unknown } | undefined)?.contentRole;
+  const boardText = clip(
+    lectureBoardLines(scene.actions)
+      .map((line) =>
+        line.kind === 'text'
+          ? stripTags(line.value)
+          : line.kind === 'latex'
+            ? `LaTeX: ${line.value.trim()}`
+            : line.value.trim(),
+      )
+      .filter(Boolean)
+      .join('\n'),
+    REVIEW_SLIDE_TEXT_MAX_CHARS,
+  );
   return {
     id: scene.id,
     order: typeof scene.order === 'number' ? scene.order : 0,
@@ -323,6 +343,7 @@ export function sceneToReviewSlide(scene: AppScene): ReviewSlide {
     narration: clip(narration, REVIEW_SLIDE_TEXT_MAX_CHARS),
     ...(questions ? { questions } : {}),
     ...(visuals.length > 0 ? { visuals } : {}),
+    ...(boardText ? { board: boardText.split('\n') } : {}),
     bankQuiz: isBankQuizScene(scene as never),
   };
 }
