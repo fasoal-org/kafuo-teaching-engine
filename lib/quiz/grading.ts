@@ -28,7 +28,10 @@ export interface QuestionResult {
   explanation?: string;
   feedback?: string;
   feedbackShownAtSubmission?: true;
-  /** GTP fix-plan V1.1 B5 (K4): the bank question changed since grading (display only). */
+  /**
+   * GTP fix-plan V1.1 B5 (K4): no explanation for this bank question (its revision differs
+   * from the graded one, or no revision was stored). Display only.
+   */
   explanationUnavailable?: true;
 }
 

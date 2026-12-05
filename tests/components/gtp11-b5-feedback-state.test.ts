@@ -9,8 +9,9 @@
  * - "The feedback was shown when you submitted" appears only for `given_not_stored` (the
  *   feedback was given at the time); `none`, `withheld` and `pending` never claim it, and
  *   `shown` carries the feedback itself.
- * - `explanation_unavailable: true` (a bank question changed since grading) says the
- *   explanation is unavailable; it is display-only, never persisted.
+ * - `explanation_unavailable: true` (a bank question's revision mismatch, or no stored
+ *   revision) says the explanation is unavailable, without claiming why; it is
+ *   display-only, never persisted.
  * No paid call: the backend is a stub.
  */
 import { act, createElement, type ReactElement } from 'react';

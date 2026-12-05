@@ -301,7 +301,7 @@ export interface LearnerStageQuizGradeResult {
     feedbackAvailable?: boolean;
     /** GTP fix-plan V1.1 B5 (K4): `feedback_state`; only when sent. */
     feedbackState?: string;
-    /** B5 (K4): the bank question changed since grading: no explanation; only when true. */
+    /** B5 (K4): no explanation (revision mismatch or no stored revision); only when true. */
     explanationUnavailable?: true;
   }>;
   earned: number;

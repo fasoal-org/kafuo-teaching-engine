@@ -1017,7 +1017,7 @@
     "ambiguousNumber": "الفاصلة هنا تُقرأ بطريقتين. استخدم ٫ أو نقطة للكسر العشري.",
     "correctAnswerLabel": "الإجابة الصحيحة:",
     "feedbackShownAtSubmission": "الملاحظات انعرضت لك وقت ما أرسلت.",
-    "explanationUnavailable": "السؤال تغيّر بعد التصحيح، فشرحه مو متاح.",
+    "explanationUnavailable": "الشرح مو متاح.",
     "notSavedYet": "نتيجتك ما انحفظت للحين، وما تنحسب إلا بعد ما تنحفظ.",
     "notConfirmedAnswerAgain": "ما قدرنا نتأكد إن إجاباتك انحفظت. تقدر تجاوب مرة ثانية.",
     "answerAgain": "جاوب مرة ثانية",

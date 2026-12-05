@@ -597,7 +597,7 @@ export interface LearnerQuestionResult {
    * `given_not_stored` ({@link feedbackStateOf}).
    */
   feedbackShownAtSubmission?: true;
-  /** B5 (K4): the bank question changed since grading: no explanation. Display only. */
+  /** B5 (K4): no explanation (revision mismatch or no stored revision). Display only. */
   explanationUnavailable?: true;
 }
 
