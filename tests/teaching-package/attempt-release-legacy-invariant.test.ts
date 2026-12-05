@@ -245,7 +245,10 @@ import {
   resolvePiStageModel,
 } from '@/lib/server/tutor/pi-teaching-model';
 import { prepareHelpTurn, resolveHelpAnchor } from '@/lib/server/tutor/help-service';
-import { readLegacyHelpSlide } from '@/lib/server/tutor/legacy-help-service';
+import {
+  readLegacyHelpSlide,
+  resolveLegacyHelpSlide,
+} from '@/lib/server/tutor/legacy-help-service';
 import { heldAnswersOf } from '@/lib/server/tutor/held-answer-guard';
 import { getKafuoIntegrationClient } from '@/lib/server/tutor/kafuo-integration-client';
 import type { VerifiedLearnerGrant } from '@/lib/server/tutor/guards';
@@ -744,14 +747,25 @@ describe('counterparts: a capable client or new content still fails closed', () 
     expect(slide.heldAnswers).toEqual([{ answer: { type: 'number', value: 3 }, bookText: ITEM }]);
   });
 
-  it('backend Help card: new content → withheld view; new content + context failure → no slide', async () => {
+  // GTP fix-plan V1.1 A-review M2 (changed expectation, owner ruling A2-Q): the card no longer
+  // falls back to answering from the book units on a context fault of a new-content slide; it
+  // gets the answer-free reply (an empty held list, the answer-free guard). A held slide whose
+  // guard set is empty keeps its empty list (was dropped: no guard at all).
+  it('backend Help card: new content → withheld view; new content + context failure → answer-free', async () => {
     reset('none', GENERATED);
     const slide = await readLegacyHelpSlide(legacyRequest, pool);
     expect(slide.sceneText).not.toContain(SOLUTION_TEXT);
+    // No guide answer for this check: held with an EMPTY guard set (answer-free guard).
+    expect(slide.heldAnswers).toEqual([]);
     reset('context', GENERATED);
     await expect(readLegacyHelpSlide(legacyRequest, pool)).rejects.toMatchObject({
       code: 'SCENE_RUNTIME_UNAVAILABLE',
     });
+    const resolved = await resolveLegacyHelpSlide(
+      { ...legacyRequest, turnId: 'op:m2' },
+      { queryable: pool as never },
+    );
+    expect(resolved).toEqual({ sceneTitle: '', sceneText: '', heldAnswers: [] });
   });
 
   it('media: on new content a held file needs a signed link; an unreadable set protects the file', async () => {

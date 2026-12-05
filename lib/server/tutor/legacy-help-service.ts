@@ -80,6 +80,7 @@ import {
   parseStudentRef,
 } from '@/lib/server/tutor/student-context';
 import {
+  answerFreeReplyGuard,
   heldAnswerReply,
   heldAnswerReplyGuard,
   type HeldAnswer,
@@ -389,7 +390,8 @@ export interface LegacyHelpSlide {
 
 /**
  * The runner slide's grounding view through the real reader (`readVersionScene`). Throws on
- * any miss; `resolveSlide` turns that into "no slide grounding". Exported for the R-291
+ * any miss; `resolveLegacyHelpSlide` turns that into "no slide grounding" (A-review M2: the
+ * answer-free reply for a held-set fault on new content). Exported for the R-291
  * invariant test.
  */
 export async function readLegacyHelpSlide(
@@ -401,7 +403,7 @@ export async function readLegacyHelpSlide(
   const lesson = request.lesson;
   // Review M4 + N1: the backend-originated Help card (no client capability) grounds on the
   // held set's view only on a Stage with new content; elsewhere the stored slide, as before
-  // (R-291). On new content a failure drops the slide grounding (`resolveSlide`).
+  // (R-291). On new content a failure gives the answer-free reply (`resolveLegacyHelpSlide`).
   let heldAnswers: HeldAnswer[] | null = null;
   const hold = helpSceneHold({
     stageId: '',
@@ -436,17 +438,24 @@ export async function readLegacyHelpSlide(
   return {
     sceneTitle: scene.sceneTitle,
     sceneText: scene.sceneText,
-    ...(held && held.length > 0 ? { heldAnswers: held } : {}),
+    // GTP fix-plan V1.1 A-review M2 (A2-Q): an EMPTY list is kept: the slide is held with
+    // nothing to compare, so every reply gets the answer-free one (never no guard).
+    ...(held ? { heldAnswers: held } : {}),
   };
 }
 
 /**
  * The slide the student is on, as scene grounding. A miss never fails the card: the card
- * is still answered from the request's own units, exactly as before the slide was sent.
+ * is still answered from the request's own units, exactly as before the slide was sent,
+ * except (A-review M2) a new-content slide whose held set cannot be computed, which gets the
+ * answer-free reply. Exported for tests.
  */
-async function resolveSlide(
-  request: LegacyHelpTurnRequest,
-  deps: LegacyHelpDeps,
+export async function resolveLegacyHelpSlide(
+  request: Pick<
+    LegacyHelpTurnRequest,
+    'tenantId' | 'studentRef' | 'lesson' | 'helpScope' | 'turnId'
+  >,
+  deps: Pick<LegacyHelpDeps, 'loadSlide' | 'queryable'>,
 ): Promise<LegacyHelpSlide | null> {
   const slide = request.helpScope.slide;
   if (!slide) return null;
@@ -466,6 +475,12 @@ async function resolveSlide(
       }),
       describeErrorSafely(error),
     );
+    // GTP fix-plan V1.1 A-review M2 (A2-Q): the held set of a NEW-CONTENT slide could not be
+    // computed (only the enforcing path throws this). Never answered from the book units
+    // instead: no slide text, and an empty held list, so the reply is the answer-free one.
+    if (error instanceof TeachingPackageError && error.code === 'SCENE_RUNTIME_UNAVAILABLE') {
+      return { sceneTitle: '', sceneText: '', heldAnswers: [] };
+    }
     return null;
   }
 }
@@ -583,7 +598,7 @@ export async function runLegacyHelpTurn(
     academicLanguage: request.subject.academicLanguage,
   };
   const sceneTitle = request.lesson?.title || request.helpScope.label || null;
-  const slide = await resolveSlide(request, deps);
+  const slide = await resolveLegacyHelpSlide(request, deps);
   const units = request.grounding.units.map((unit) => ({
     title: unit.title,
     text: unit.text,
@@ -730,7 +745,10 @@ export async function runLegacyHelpTurn(
     );
   } else if (
     slide?.heldAnswers &&
-    heldAnswerReplyGuard(slide.heldAnswers, [slide.sceneText])(text)
+    // A-review M2 (A2-Q): an empty guard set replaces every reply (answer-free help).
+    (slide.heldAnswers.length === 0
+      ? answerFreeReplyGuard
+      : heldAnswerReplyGuard(slide.heldAnswers, [slide.sceneText]))(text)
   ) {
     // GTP DG5 T4 (R-286): the held slide's reply states its answer: the fixed "try first"
     // reply (never re-asked). Only a held slide (new content) carries answers.
