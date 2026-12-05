@@ -9,6 +9,7 @@ import {
 } from '@/lib/server/teaching-package/duration-ledger';
 import {
   isLessonBudgetModel,
+  isMathV5Path,
   LESSON_BUDGET_TEACHING_MODEL,
   LESSON_BUDGET_V14_TEACHING_MODEL,
   LESSON_BUDGET_V15_TEACHING_MODEL,
@@ -239,7 +240,8 @@ describe('duration policy table (D9, DEC-01 (b): reporting only)', () => {
       'g5.v13-v14-math',
       'g5.v15-math',
       'g5.v15-non-math',
-      'development',
+      'development-math',
+      'development-non-math',
       'g5.v12-and-older',
     ]);
     for (const row of DURATION_POLICY_TABLE) expect(row.ledgerEnforces).toBe(false);
@@ -252,7 +254,10 @@ describe('duration policy table (D9, DEC-01 (b): reporting only)', () => {
     expect(durationPolicyFor({ key: 'g5', version: 'g5.v15' }, 'CHEMISTRY').id).toBe(
       'g5.v15-non-math',
     );
-    expect(durationPolicyFor({ key: 'g5', version: 'g5.v16' }, 'MATH').id).toBe('development');
+    expect(durationPolicyFor({ key: 'g5', version: 'g5.v16' }, 'MATH').id).toBe('development-math');
+    expect(durationPolicyFor({ key: 'g5', version: 'g5.v16' }, 'BIOLOGY').id).toBe(
+      'development-non-math',
+    );
     expect(durationPolicyFor({ key: 'g5', version: 'g5.v12' }, 'MATH').id).toBe('g5.v12-and-older');
     expect(durationPolicyFor(null, null).id).toBe('g5.v12-and-older');
   });
@@ -281,7 +286,7 @@ describe('duration policy table (D9, DEC-01 (b): reporting only)', () => {
     [LESSON_BUDGET_TEACHING_MODEL.version]: ['g5.v13-v14-math', 'g5.v13-v14-non-math'],
     [LESSON_BUDGET_V14_TEACHING_MODEL.version]: ['g5.v13-v14-math', 'g5.v13-v14-non-math'],
     [LESSON_BUDGET_V15_TEACHING_MODEL.version]: ['g5.v15-math', 'g5.v15-non-math'],
-    [LESSON_BUDGET_V16_TEACHING_MODEL.version]: ['development'],
+    [LESSON_BUDGET_V16_TEACHING_MODEL.version]: ['development-math', 'development-non-math'],
   };
 
   it('selects the g5.v13/g5.v14 rows exactly for the registered g5.v13 and g5.v14 identities', () => {
@@ -309,14 +314,38 @@ describe('duration policy table (D9, DEC-01 (b): reporting only)', () => {
     }
   });
 
-  it('keeps g5.v15 MATH reference-only and g5.v16 without an enforcement rule (d-21 open)', () => {
+  it('keeps g5.v15 MATH reference-only; g5.v16 rows state what it inherits, the ledger never enforces and the final policy stays the owner’s (d-21 open)', () => {
     const v15Math = durationPolicyFor(LESSON_BUDGET_V15_TEACHING_MODEL, 'MATH');
     expect(v15Math.enforcement).toBe('existing-unchanged');
     expect(v15Math.ledgerEnforces).toBe(false);
-    const development = durationPolicyFor(LESSON_BUDGET_V16_TEACHING_MODEL, 'MATH');
-    expect(development.enforcement).toBe('none');
-    expect(development.ledgerEnforces).toBe(false);
-    expect(development.maxScenes).toBeNull();
+    // Challenge 2 (correction of the old pin `enforcement: 'none'`, `maxScenes: null`): the
+    // rows are bound to the switches generation actually reads for g5.v16.
+    const math = durationPolicyFor(LESSON_BUDGET_V16_TEACHING_MODEL, 'MATH');
+    const other = durationPolicyFor(LESSON_BUDGET_V16_TEACHING_MODEL, 'PHYSICS');
+    expect(isLessonBudgetModel(LESSON_BUDGET_V16_TEACHING_MODEL)).toBe(true);
+    expect(isMathV5Path(LESSON_BUDGET_V16_TEACHING_MODEL, 'MATH')).toBe(true);
+    expect(isMathV5Path(LESSON_BUDGET_V16_TEACHING_MODEL, 'PHYSICS')).toBe(false);
+    for (const [row, subject] of [
+      [math, 'MATH'],
+      [other, 'PHYSICS'],
+    ] as const) {
+      expect(row.enforcement).toBe('existing-unchanged');
+      expect(row.ledgerEnforces).toBe(false);
+      expect(row.maxScenes).toBe(lessonBudgetLimits(subject).maxScenes);
+      expect(row.confirmedPolicy).toContain('d-21');
+      expect(row.decisionBeforeEnforcement).toContain('d-21');
+    }
+    // MATH: reference-only (no trim, no insertion refusal); non-MATH: the trim enforces.
+    expect(math.existingBehavior).toMatch(/reference-only/);
+    expect(math.existingBehavior).toMatch(/no narration trim/);
+    expect(math.limits.map((limit) => limit.minutes)).toEqual([
+      lessonBudgetLimits('MATH').maxExplanationMinutes,
+      20,
+    ]);
+    expect(other.existingBehavior).toMatch(/narration trim .* enforce/);
+    expect(other.limits.map((limit) => limit.minutes)).toEqual([
+      lessonBudgetLimits('PHYSICS').maxExplanationMinutes,
+    ]);
   });
 });
 

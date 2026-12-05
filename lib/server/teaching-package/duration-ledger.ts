@@ -56,7 +56,8 @@ export type DurationPolicyId =
   | 'g5.v13-v14-math'
   | 'g5.v15-math'
   | 'g5.v15-non-math'
-  | 'development'
+  | 'development-math'
+  | 'development-non-math'
   | 'g5.v12-and-older';
 
 export interface DurationLimit {
@@ -151,19 +152,41 @@ export const DURATION_POLICY_TABLE: readonly DurationPolicyRow[] = [
     maxScenes: 20,
     limits: [INITIATIVE],
   },
+  // GT-14 (challenge 2): what g5.v16 actually inherits today, MATH and non-MATH apart
+  // (`isLessonBudgetModel` and `isMathV5Path` both include g5.v16). Its final enforcement
+  // policy is still the owner's (d-21 open); generation is not changed here.
   {
-    id: 'development',
+    id: 'development-math',
     versions: ['g5.v16'],
-    subjects: 'any',
-    existingBehavior: 'Inherits g5.v15',
-    confirmedPolicy: 'Per DEC-01',
-    requiredCorrection: 'Ledger is the enforcement basis once decided',
-    affectsGeneration: 'Yes, by design',
+    subjects: 'MATH',
+    existingBehavior:
+      'Inherits g5.v15 MATH (isLessonBudgetModel, isMathV5Path): 30-scene plan cap and 30-min duration as reference-only warnings; no narration trim, no insertion refusal (D4/D5)',
+    confirmedPolicy: 'Not decided: the g5.v16 enforcement policy is the owner’s (d-21 open)',
+    requiredCorrection:
+      'Report what is inherited; the ledger is the enforcement basis once decided',
+    affectsGeneration: 'Yes, inherited: the plan scene cap and its warning',
     compatibility: 'New version only',
-    decisionBeforeEnforcement: 'DEC-01, DEC-02 (set before g5.v16 approval, condition 5)',
-    enforcement: 'none',
+    decisionBeforeEnforcement: 'd-21 (DEC-01, DEC-02; set before g5.v16 approval, condition 5)',
+    enforcement: 'existing-unchanged',
     ledgerEnforces: false,
-    maxScenes: null,
+    maxScenes: 30,
+    limits: [EXPERIMENT_MATH, INITIATIVE],
+  },
+  {
+    id: 'development-non-math',
+    versions: ['g5.v16'],
+    subjects: 'non-MATH',
+    existingBehavior:
+      'Inherits g5.v15 non-MATH (= g5.v14, isLessonBudgetModel): 20 scenes / 20 min; narration trim (runner postNarrationTrim) and insertion refusal enforce; over budget is a warning',
+    confirmedPolicy: 'Not decided: the g5.v16 enforcement policy is the owner’s (d-21 open)',
+    requiredCorrection:
+      'Report what is inherited; the ledger is the enforcement basis once decided',
+    affectsGeneration: 'Yes, inherited: the scene cap, its warning and the narration trim',
+    compatibility: 'New version only',
+    decisionBeforeEnforcement: 'd-21 (DEC-01, DEC-02; set before g5.v16 approval, condition 5)',
+    enforcement: 'existing-unchanged',
+    ledgerEnforces: false,
+    maxScenes: 20,
     limits: [INITIATIVE],
   },
   {
@@ -199,7 +222,9 @@ export function durationPolicyFor(
   if (model?.key !== 'g5') return row('g5.v12-and-older');
   const number = /^g5\.v(\d+)$/.exec(model?.version ?? '')?.[1];
   if (number === '15') return row(math ? 'g5.v15-math' : 'g5.v15-non-math');
-  if (number !== undefined && Number(number) >= 16) return row('development');
+  if (number !== undefined && Number(number) >= 16) {
+    return row(math ? 'development-math' : 'development-non-math');
+  }
   return row('g5.v12-and-older');
 }
 
