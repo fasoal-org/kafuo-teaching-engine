@@ -13,6 +13,8 @@ import {
   stripIntentTags,
   withCarriedIntentTags,
 } from '../src/teaching-intent.js';
+import type { AICallFn, SceneOutline } from '../src/index.js';
+import { generateSceneActions, generateSceneContent } from '../src/index.js';
 import {
   buildCourseContext,
   LIVE_INTENTS_MAX_ENTRIES,
@@ -26,6 +28,80 @@ const PLAN = [
   { description: 'الميل بالقانون. [resolve Q1] [thread T1: الدرج] [visual: لاحظ الارتفاع]' },
   { description: 'الخلاصة. [resolve T1]' },
 ];
+
+describe('A5: the tags never reach the canvas or the quiz writers (g5.v16)', () => {
+  const flow = (version: string) => ({
+    teachingModelKey: 'g5',
+    teachingModelVersion: version,
+    stageKey: 'outcome_visual_explanations',
+    flowIndex: 1,
+    instructions: 'Teach O1.',
+  });
+  const TAGGED = 'شرح الميل. [open Q1: لماذا يتغير الميل؟] [thread T1: الدرج]';
+  const slide = {
+    id: 'o2',
+    type: 'slide',
+    contentRole: 'explanation',
+    title: 'الميل',
+    description: TAGGED,
+    keyPoints: ['الميل'],
+    order: 2,
+  } as unknown as SceneOutline;
+  const quiz = {
+    id: 'o3',
+    type: 'quiz',
+    title: 'تحقق',
+    description: `${TAGGED} [resolve Q1]`,
+    keyPoints: ['الميل'],
+    order: 3,
+    quizConfig: { questionCount: 1, difficulty: 'easy', questionTypes: ['single'] },
+  } as unknown as SceneOutline;
+  const captured = () => {
+    const prompts: string[] = [];
+    const call: AICallFn = async (system, user) => {
+      prompts.push(`${system}\n${user}`);
+      return JSON.stringify({ elements: [] });
+    };
+    return { call, prompts };
+  };
+
+  it('g5.v16: the slide canvas prompt has no tag; the narration prompt keeps them', async () => {
+    const content = captured();
+    await generateSceneContent(slide, content.call, { flowContext: flow('g5.v16') });
+    expect(content.prompts.length).toBeGreaterThan(0);
+    expect(content.prompts.join('\n')).not.toMatch(/\[(open|thread|resolve|beat|visual)\b/);
+    expect(content.prompts.join('\n')).toContain('شرح الميل.');
+    const actions = captured();
+    await generateSceneActions(slide, { elements: [] } as never, actions.call, {
+      flowContext: flow('g5.v16'),
+    });
+    expect(actions.prompts.join('\n')).toContain('[open Q1: لماذا يتغير الميل؟]');
+  });
+
+  it('g5.v16: the quiz writer and the quiz narration get no tag', async () => {
+    const content = captured();
+    await generateSceneContent(quiz, content.call, { flowContext: flow('g5.v16') });
+    expect(content.prompts.length).toBeGreaterThan(0);
+    expect(content.prompts.join('\n')).not.toMatch(/\[(open|thread|resolve)\b/);
+    const actions = captured();
+    await generateSceneActions(
+      quiz,
+      {
+        questions: [{ id: 'q1', type: 'single', question: 'س', options: [], answer: [] }],
+      } as never,
+      actions.call,
+      { flowContext: flow('g5.v16') },
+    );
+    expect(actions.prompts.length).toBeGreaterThan(0);
+    expect(actions.prompts.join('\n')).not.toMatch(/\[(open|thread|resolve)\b/);
+  });
+
+  it('a pinned version keeps the description exactly as given (today’s behaviour)', async () => {
+    const content = captured();
+    await generateSceneContent(slide, content.call, { flowContext: flow('g5.v15') });
+    expect(content.prompts.join('\n')).toContain(TAGGED);
+  });
+});
 
 describe('course context live-intent block (DG2-WP4 W2)', () => {
   const ctx = {

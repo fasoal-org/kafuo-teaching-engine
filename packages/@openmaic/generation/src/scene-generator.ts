@@ -925,7 +925,12 @@ export async function generateSceneContent(
     }
     case 'quiz':
       return generateQuizContent(
-        outline,
+        // GTP DG2-WP3 (g5.v16): a stray teaching-intent tag on a quiz outline never
+        // reaches the question writer. Pinned versions carry none: the same outline.
+        isDevelopmentModelVersion(options.flowContext?.teachingModelVersion) &&
+          hasIntentTags(outline.description)
+          ? { ...outline, description: stripIntentTags(outline.description) }
+          : outline,
         aiCall,
         languageDirective,
         log,
