@@ -20,6 +20,10 @@ import {
   resolveAgentConfigs,
 } from '@/lib/chat/pi/config';
 import { runPiDirectorLoop } from '@/lib/chat/pi/director-loop';
+import { bufferHeldAnswerReplies } from '@/lib/chat/pi/held-answer-buffer';
+import { heldAnswerReply } from '@/lib/server/tutor/held-answer-guard';
+import { resolvePiReplyGuard } from '@/lib/server/tutor/pi-held-answer';
+import { resolveTutorRuntimeDeps } from '@/lib/server/tutor/runtime-deps';
 import type { SendEvent } from '@/lib/chat/pi/types';
 import { resolveModel } from '@/lib/server/resolve-model';
 import { apiError } from '@/lib/server/api-response';
@@ -140,9 +144,20 @@ export async function POST(req: NextRequest) {
     const { readable, writable } = new TransformStream();
     const writer = writable.getWriter();
 
-    const send: SendEvent = async (event) => {
+    const writeEvent: SendEvent = async (event) => {
       await writer.write(encoder.encode(`data: ${JSON.stringify(event)}\n\n`));
     };
+    // GTP DG5 T4 (D-6): only a verified learner grant on a held current scene buffers each
+    // agent's reply until it ends and checks it; every other request keeps `writeEvent`.
+    const replyGuard = await resolvePiReplyGuard(
+      req.headers,
+      body.storeState,
+      resolveTutorRuntimeDeps,
+    );
+    const heldBuffer = replyGuard
+      ? bufferHeldAnswerReplies(writeEvent, replyGuard.check, heldAnswerReply(replyGuard.language))
+      : null;
+    const send: SendEvent = heldBuffer ? heldBuffer.send : writeEvent;
 
     const thinkingConfig: ThinkingConfig = resolvedThinkingConfig ?? {
       mode: 'disabled',
@@ -261,6 +276,7 @@ export async function POST(req: NextRequest) {
           return;
         }
 
+        await heldBuffer?.flush();
         stopHeartbeat();
         await writer.close();
       } catch (error) {

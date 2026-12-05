@@ -79,6 +79,11 @@ import {
   parseLocaleHint,
   parseStudentRef,
 } from '@/lib/server/tutor/student-context';
+import {
+  heldAnswerReply,
+  heldAnswerReplyGuard,
+  type HeldAnswer,
+} from '@/lib/server/tutor/held-answer-guard';
 import { resolveProxyRatio, UNIT_CHAR_CAP } from '@/lib/server/tutor/token-budget';
 import { TURN_IN_PROGRESS_WINDOW_S, classifyTurnFailure } from '@/lib/server/tutor/turn-runner';
 
@@ -368,7 +373,18 @@ export interface LegacyHelpDeps {
     tenantId: string;
     versionId: string;
     sceneId: string;
-  }) => Promise<{ sceneTitle: string; sceneText: string } | null>;
+  }) => Promise<LegacyHelpSlide | null>;
+}
+
+/** The runner slide's grounding view. */
+export interface LegacyHelpSlide {
+  sceneTitle: string;
+  sceneText: string;
+  /**
+   * GTP DG5 T4 (R-286): only when the slide came back held (new content): its guide
+   * answers, server-side only, for the reply guard. Absent on every legacy read.
+   */
+  heldAnswers?: HeldAnswer[];
 }
 
 /**
@@ -379,13 +395,14 @@ export interface LegacyHelpDeps {
 export async function readLegacyHelpSlide(
   request: Pick<LegacyHelpTurnRequest, 'tenantId' | 'studentRef' | 'lesson' | 'helpScope'>,
   pool: LearnerSceneDeps['pool'],
-): Promise<{ sceneTitle: string; sceneText: string }> {
+): Promise<LegacyHelpSlide> {
   const slide = request.helpScope.slide;
   if (!slide) throw new TeachingPackageError('NOT_FOUND', 'no runner slide');
   const lesson = request.lesson;
   // Review M4 + N1: the backend-originated Help card (no client capability) grounds on the
   // held set's view only on a Stage with new content; elsewhere the stored slide, as before
   // (R-291). On new content a failure drops the slide grounding (`resolveSlide`).
+  let heldAnswers: HeldAnswer[] | null = null;
   const hold = helpSceneHold({
     stageId: '',
     versionId: slide.versionId,
@@ -406,12 +423,21 @@ export async function readLegacyHelpSlide(
         ? (body) => getKafuoIntegrationClient().activityReleases(body)
         : null,
     },
+    // GTP DG5 T4 (R-286): the held slide's guide answers, server-side only (new content).
+    onHeldAnswers: (answers) => {
+      heldAnswers = answers;
+    },
   }) as NonNullable<LearnerSceneDeps['hold']>;
   const scene = await readVersionScene(
     { pool, hold },
     { tenantId: request.tenantId, versionId: slide.versionId, sceneId: slide.sceneId },
   );
-  return { sceneTitle: scene.sceneTitle, sceneText: scene.sceneText };
+  const held = heldAnswers as HeldAnswer[] | null;
+  return {
+    sceneTitle: scene.sceneTitle,
+    sceneText: scene.sceneText,
+    ...(held && held.length > 0 ? { heldAnswers: held } : {}),
+  };
 }
 
 /**
@@ -421,7 +447,7 @@ export async function readLegacyHelpSlide(
 async function resolveSlide(
   request: LegacyHelpTurnRequest,
   deps: LegacyHelpDeps,
-): Promise<{ sceneTitle: string; sceneText: string } | null> {
+): Promise<LegacyHelpSlide | null> {
   const slide = request.helpScope.slide;
   if (!slide) return null;
   const input = { tenantId: request.tenantId, versionId: slide.versionId, sceneId: slide.sceneId };
@@ -694,6 +720,28 @@ export async function runLegacyHelpTurn(
       ),
     );
     safety = safetyRecord(safetyPre, { applied: true, reason: 'identity_disclosure' });
+    log.info(
+      JSON.stringify({
+        event: 'tutor.safety_triggered',
+        turnId: request.turnId,
+        boundary: true,
+        reason: safety.reason,
+      }),
+    );
+  } else if (
+    slide?.heldAnswers &&
+    heldAnswerReplyGuard(slide.heldAnswers, [slide.sceneText])(text)
+  ) {
+    // GTP DG5 T4 (R-286): the held slide's reply states its answer: the fixed "try first"
+    // reply (never re-asked). Only a held slide (new content) carries answers.
+    text = heldAnswerReply(
+      replyLanguage(
+        detectScript(request.message),
+        request.localeHint,
+        request.subject.academicLanguage,
+      ),
+    );
+    safety = safetyRecord(safetyPre, { applied: true, reason: 'held_answer' });
     log.info(
       JSON.stringify({
         event: 'tutor.safety_triggered',

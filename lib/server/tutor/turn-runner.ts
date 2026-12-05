@@ -164,6 +164,7 @@ import {
   type SafetyRecord,
 } from '@/lib/server/tutor/experiment-guard';
 import { identityReply, namesProvider } from '@/lib/server/tutor/identity-guard';
+import { heldAnswerReply } from '@/lib/server/tutor/held-answer-guard';
 import {
   moderateTurn,
   moderationReply,
@@ -319,6 +320,12 @@ export interface PreparedTurn {
   groundingEvent?: { itemType?: string | null; reason?: string | null };
   /** When set, the turn answers with this template: no assembly, no reservation, no model. */
   clarification?: PreparedClarification;
+  /**
+   * GTP DG5 T4 (R-286): set by Help only for a held anchor. `true` → the reply states a
+   * held answer and is replaced with the fixed "try first" reply (reason `held_answer`).
+   * Free Chat never sets it.
+   */
+  replyGuard?: (reply: string) => boolean;
   /** Runs INSIDE the completion transaction (snapshot, lesson association). */
   commit?(
     q: Queryable,
@@ -1316,23 +1323,30 @@ async function streamTurn(args: StreamTurnArgs): Promise<void> {
     const violated = !post.ok || post.value.violation;
     // Layer 3 (guardrails review 28 Oct 2026): a reply naming the model or provider.
     const disclosed = !violated && namesProvider(text);
-    if (violated || disclosed) {
+    // GTP DG5 T4 (R-286): a held scene's reply stating its answer (Help only; never re-asked).
+    const heldAnswer =
+      !violated && !disclosed && prepared.replyGuard !== undefined && prepared.replyGuard(text);
+    if (violated || disclosed || heldAnswer) {
+      const language = () =>
+        replyLanguage(
+          detectScript(plan.text),
+          plan.localeHint,
+          plan.academicLanguage ?? prepared.academic?.academicLanguage ?? null,
+        );
       text = violated
         ? boundary
-        : identityReply(
-            replyLanguage(
-              detectScript(plan.text),
-              plan.localeHint,
-              plan.academicLanguage ?? prepared.academic?.academicLanguage ?? null,
-            ),
-          );
+        : disclosed
+          ? identityReply(language())
+          : heldAnswerReply(language());
       safety = safetyRecord(args.safety, {
         applied: true,
         reason: disclosed
           ? 'identity_disclosure'
-          : post.ok
-            ? (post.value.rule ?? 'operational_sequence')
-            : 'guard_error',
+          : heldAnswer
+            ? 'held_answer'
+            : post.ok
+              ? (post.value.rule ?? 'operational_sequence')
+              : 'guard_error',
       });
       finalizeReason = 'safety_boundary';
       if (firstDeltaAt === null) firstDeltaAt = nowS();

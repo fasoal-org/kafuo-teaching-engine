@@ -43,7 +43,9 @@ import {
   withholdStageScenes,
   type HeldActivity,
 } from '@/lib/server/teaching-package/attempt-release';
+import type { HeldAnswer } from '@/lib/server/tutor/held-answer-guard';
 import type { LearnerAccessScope } from '@/lib/server/tutor/learner-access';
+import type { KafuoTeacherGuideAnswer } from '@/lib/types/teaching-package';
 import type {
   ActivityReleaseEntry,
   ActivityReleasesRequest,
@@ -57,6 +59,51 @@ export interface StageReleaseContext {
   detector: BoundaryDetectorContext;
   subjectCode: string | null;
   unitTexts: Map<string, string>;
+  /**
+   * GTP DG5 T4 (R-286, D-7): the guide's approved answers per content unit (truth values
+   * included), for the reply guard of a held scene. Server-side only; never delivered.
+   */
+  guideAnswers?: Readonly<Record<string, readonly KafuoTeacherGuideAnswer[]>>;
+}
+
+/** GTP DG5 T4: the approved/settled answers of a guide, per unit (truth values included). */
+export function guideAnswersByUnit(
+  guide:
+    | {
+        items?: ReadonlyArray<{
+          contentUnitId?: unknown;
+          status?: unknown;
+          answer?: KafuoTeacherGuideAnswer;
+        }>;
+      }
+    | null
+    | undefined,
+): Record<string, KafuoTeacherGuideAnswer[]> {
+  const out: Record<string, KafuoTeacherGuideAnswer[]> = {};
+  for (const item of guide?.items ?? []) {
+    if (item.status !== 'approved' && item.status !== 'settled') continue;
+    const answer = item.answer;
+    if (!answer || answer.value === undefined || answer.value === null) continue;
+    const unitId = String(item.contentUnitId ?? '');
+    if (!unitId) continue;
+    (out[unitId] ??= []).push(answer);
+  }
+  return out;
+}
+
+/** GTP DG5 T4: the held answers of one scene (its units' guide answers), never delivered. */
+export function heldAnswersOfScene(
+  scene: { sourceContentUnitIds?: unknown },
+  context: Pick<StageReleaseContext, 'guideAnswers' | 'unitTexts'>,
+): HeldAnswer[] {
+  const units = Array.isArray(scene.sourceContentUnitIds) ? scene.sourceContentUnitIds : [];
+  return units.flatMap((unit) => {
+    const unitId = String(unit);
+    return (context.guideAnswers?.[unitId] ?? []).map((answer) => ({
+      answer,
+      bookText: context.unitTexts.get(unitId) ?? '',
+    }));
+  });
 }
 
 /** Review M1: the context could not be read; the caller answers 503 (retryable). */
@@ -171,6 +218,7 @@ export async function readStageReleaseContext(
     },
     subjectCode: snapshot.subjectCode ?? null,
     unitTexts,
+    guideAnswers: guideAnswersByUnit(snapshot.teacherGuide ?? null),
   };
 }
 
@@ -334,6 +382,12 @@ export function helpSceneHold(options: {
   capable: boolean;
   scope: () => Promise<LearnerAccessScope | null>;
   deps: Pick<LearnerAttemptHoldDeps, 'context' | 'releases'>;
+  /**
+   * GTP DG5 T4 (R-286): told, server-side only, the guide answers of the scene when it comes
+   * back held (unreleased), for the reply guard. Never called on the legacy early return
+   * below (no extra read), nor for a scene that is not held.
+   */
+  onHeldAnswers?: (answers: HeldAnswer[]) => void;
 }): <S extends SceneLike>(
   scenes: readonly S[],
   scene: S,
@@ -342,6 +396,18 @@ export function helpSceneHold(options: {
   return async (scenes, scene, stageSubjectCode) => {
     if (!options.capable && !isNewContentStage(scenes)) return scene;
     const scope = await options.scope().catch(() => null);
+    // The enforcing path's own context read, kept for the held answers (no second read).
+    let read: StageReleaseContext | null = null;
+    const deps: Pick<LearnerAttemptHoldDeps, 'context' | 'releases'> =
+      options.onHeldAnswers && options.deps.context
+        ? {
+            ...options.deps,
+            context: async (versionId, tenantId) => {
+              read = await options.deps.context!(versionId, tenantId);
+              return read;
+            },
+          }
+        : options.deps;
     try {
       const result = await applyLearnerAttemptHold(
         {
@@ -353,8 +419,13 @@ export function helpSceneHold(options: {
           capable: options.capable,
           ...(stageSubjectCode ? { stageSubjectCode } : {}),
         },
-        { ...options.deps, loadScenes: async () => scenes as unknown as SceneLike[] },
+        { ...deps, loadScenes: async () => scenes as unknown as SceneLike[] },
       );
+      const context = read as StageReleaseContext | null;
+      if (options.onHeldAnswers && context && result.heldSceneIds.includes(scene.id)) {
+        const answers = heldAnswersOfScene(scene, context);
+        if (answers.length > 0) options.onHeldAnswers(answers);
+      }
       return result.body as typeof scene;
     } catch (error) {
       // Fail closed (enforcing paths only): no grounding on a scene whose held set cannot be

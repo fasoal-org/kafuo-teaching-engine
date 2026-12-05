@@ -44,6 +44,12 @@ import {
   getKafuoIntegrationClient,
   isKafuoIntegrationConfigured,
 } from '@/lib/server/tutor/kafuo-integration-client';
+import {
+  heldAnswerReplyGuard,
+  heldAnswersOf,
+  rememberHeldAnswers,
+  type HeldAnswer,
+} from '@/lib/server/tutor/held-answer-guard';
 import { resolveSubjectModelPolicy } from '@/lib/server/teaching-model/resolve-policy';
 import { isSubjectCode } from '@/lib/server/teaching-model/subject-policy';
 import {
@@ -172,6 +178,8 @@ export async function resolveHelpAnchor(
   // Review M4 + N1: Help grounds on the held set's view of the scene where enforcement
   // applies (a capable client or a Stage with new content); elsewhere the stored scene, with
   // no access check, context read or release read (R-291).
+  // GTP DG5 T4 (R-286): a held anchor's guide answers, server-side only, for the reply guard.
+  let heldAnswers: HeldAnswer[] | null = null;
   const hold = helpSceneHold({
     stageId,
     versionId,
@@ -187,8 +195,11 @@ export async function resolveHelpAnchor(
         ? (body) => getKafuoIntegrationClient().activityReleases(body)
         : null,
     },
+    onHeldAnswers: (answers) => {
+      heldAnswers = answers;
+    },
   }) as NonNullable<LearnerSceneDeps['hold']>;
-  return readLearnerScene(
+  const anchor = await readLearnerScene(
     {
       pool: deps.pool,
       ...(deps.loadStageDocument ? { loadStageDocument: deps.loadStageDocument } : {}),
@@ -197,6 +208,9 @@ export async function resolveHelpAnchor(
     grant,
     { versionId, stageId, sceneId },
   );
+  const held = heldAnswers as HeldAnswer[] | null;
+  if (held && held.length > 0) rememberHeldAnswers(anchor, held);
+  return anchor;
 }
 
 // ---------------------------------------------------------------------------
@@ -525,12 +539,16 @@ export async function prepareHelpTurn(
         chars: unit.chars,
         orderIndex: index,
       }));
+  // GTP DG5 T4 (R-286): only an anchor that came back held carries answers; every other
+  // anchor (each legacy read included) gets no guard.
+  const heldAnswers = heldAnswersOf(anchor);
 
   return {
     academic: input.academic,
     grounding,
     history: { turns: ctx.history },
     helpMode: true,
+    ...(heldAnswers ? { replyGuard: heldAnswerReplyGuard(heldAnswers, [anchor.sceneText]) } : {}),
     lessonTitle: anchor.document.stage.name ?? null,
     // FC-A05 (D-2 a): additive SSE-only reason so the app can show the scope notice and the
     // Free Chat button. `grounding` above stays reason-less: the prompt does not change.

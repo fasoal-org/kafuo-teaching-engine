@@ -17,6 +17,7 @@ import { renderSceneText } from '@/lib/server/teaching-package/question-generati
 import { BASE_RATE_CARD } from '@/lib/server/teaching-model/rate-card';
 import { computeHelpTurnDigest } from '@/lib/server/tutor/canonical-json';
 import { SAFETY_BOUNDARY_MESSAGE_AR } from '@/lib/server/tutor/experiment-guard';
+import { HELD_ANSWER_REPLY_AR } from '@/lib/server/tutor/held-answer-guard';
 import { IDENTITY_REPLY_AR } from '@/lib/server/tutor/identity-guard';
 import { countTokens, effectiveCap } from '@/lib/server/tutor/token-budget';
 import { HELP_QUESTION_TEXT } from '@/lib/server/tutor/tutor-rules';
@@ -521,6 +522,64 @@ describe('POST /api/teaching-model/help-turns', () => {
     );
     expect(missing.status).toBe(200);
     await expect(missing.json()).resolves.toMatchObject({ groundingMode: 'insufficient' });
+  });
+
+  it('GTP DG5 T4: a held slide’s reply stating its answer is replaced with the "try first" reply; an unheld slide keeps its reply', async () => {
+    const { setLegacyHelpDepsForTests } = await import('@/app/api/teaching-model/help-turns/route');
+    const slideText = 'ما الحد التالي؟ 3، 6، 9، ...';
+    const loadSlide = vi.fn(async (input: { sceneId: string }) => ({
+      sceneTitle: 'تحقق',
+      sceneText: slideText,
+      ...(input.sceneId === 'scene-held'
+        ? { heldAnswers: [{ answer: { type: 'number' as const, value: 12 }, bookText: '' }] }
+        : {}),
+    }));
+    setLegacyHelpDepsForTests({
+      queryable: pool as never,
+      now,
+      workerId: 'host:1:test',
+      executor: {
+        rateCard: BASE_RATE_CARD,
+        completionRetryDelaysMs: [0, 0, 0],
+        idFactory: () => `tma-${++ids}`,
+      },
+      loadSlide,
+    });
+    const scope = (sceneId: string) => ({
+      kind: 'help_card',
+      label: 'تحقق',
+      cardKey: sceneId,
+      stepNumber: null,
+      intent: 'give_hint',
+      slide: { versionId: 'tpv-1', sceneId },
+      intentHint: 'hint',
+    });
+    mocks.callLLM.mockResolvedValueOnce(ok('الحد التالي هو 12 لأننا نضيف 3 كل مرة.'));
+    const held = await post(
+      body({
+        turnId: 'op:held',
+        grounding: { units: [], truncated: false },
+        helpScope: scope('scene-held'),
+      }),
+    );
+    expect(held.status).toBe(200);
+    expect(await held.json()).toMatchObject({
+      text: HELD_ANSWER_REPLY_AR,
+      safety: { triggered: true, boundary: true, reason: 'held_answer' },
+    });
+    // The same reply on a slide that is not held is kept as it came.
+    mocks.callLLM.mockResolvedValueOnce(ok('الحد التالي هو 12 لأننا نضيف 3 كل مرة.'));
+    const open = await post(
+      body({
+        turnId: 'op:open',
+        grounding: { units: [], truncated: false },
+        helpScope: scope('scene-open'),
+      }),
+    );
+    expect(await open.json()).toMatchObject({
+      text: 'الحد التالي هو 12 لأننا نضيف 3 كل مرة.',
+      safety: { boundary: false },
+    });
   });
 
   it('rejects a malformed slide anchor or an unknown intent hint', async () => {

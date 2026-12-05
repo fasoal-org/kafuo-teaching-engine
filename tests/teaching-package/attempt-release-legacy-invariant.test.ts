@@ -31,6 +31,10 @@ const state = vi.hoisted(() => ({
   /** The retained run's subject (N3: `null` = the run has none). */
   runSubject: 'MATH' as string | null,
   calls: { context: 0, releases: 0, access: 0, query: 0 },
+  /** GTP DG5 T4: the retained run's teacher guide (null on every earlier case). */
+  guide: null as unknown,
+  /** GTP DG5 T4: calls of the held-answer reply guard. */
+  guardCalls: 0,
   realpath: vi.fn(),
   stat: vi.fn(),
   createReadStream: vi.fn(),
@@ -79,7 +83,7 @@ vi.mock('@/lib/persistence/teaching-package', async (importOriginal) => ({
             { contentUnitId: 'u-check', element: 'try_it' },
           ],
         },
-        teacherGuide: null,
+        teacherGuide: state.guide,
       },
     };
   }),
@@ -92,6 +96,21 @@ vi.mock('@/lib/persistence/teaching-package', async (importOriginal) => ({
     ],
   })),
 }));
+// GTP DG5 T4: every reply-guard construction and check is counted.
+vi.mock('@/lib/server/tutor/held-answer-guard', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/server/tutor/held-answer-guard')>();
+  return {
+    ...actual,
+    heldAnswerViolation: (...args: Parameters<typeof actual.heldAnswerViolation>) => {
+      state.guardCalls += 1;
+      return actual.heldAnswerViolation(...args);
+    },
+    heldAnswerReplyGuard: (...args: Parameters<typeof actual.heldAnswerReplyGuard>) => {
+      state.guardCalls += 1;
+      return actual.heldAnswerReplyGuard(...args);
+    },
+  };
+});
 vi.mock('@/lib/server/agent-runtime/owner-scoped-documents', () => ({
   getOwnerScopedDocumentStore: async () => ({
     loadDocument: async () => {
@@ -158,6 +177,7 @@ import { readLearnerScene, readVersionScene } from '@/lib/server/teaching-packag
 import { clearProtectedMediaCache } from '@/lib/server/teaching-package/protected-media';
 import { resolveHelpAnchor } from '@/lib/server/tutor/help-service';
 import { readLegacyHelpSlide } from '@/lib/server/tutor/legacy-help-service';
+import { heldAnswersOf } from '@/lib/server/tutor/held-answer-guard';
 import { getKafuoIntegrationClient } from '@/lib/server/tutor/kafuo-integration-client';
 import type { VerifiedLearnerGrant } from '@/lib/server/tutor/guards';
 import type { TutorRuntimeDeps } from '@/lib/server/tutor/runtime-deps';
@@ -212,6 +232,18 @@ const check = {
     },
     { id: 'sp-sol', type: 'spotlight', elementId: 'el-sol' },
     { id: 's-sol', type: 'speech', text: SOLUTION_TEXT, audioUrl: audio('s-sol') },
+  ],
+};
+
+/** GTP DG5 T4: the check's approved guide answer (the intercept 3). */
+const GUIDE = {
+  items: [
+    {
+      contentUnitId: 'u-check',
+      label: '1',
+      status: 'approved',
+      answer: { type: 'number', value: 3 },
+    },
   ],
 };
 
@@ -338,6 +370,8 @@ function reset(fault: Fault, scenes: unknown[]) {
   state.document = documentOf(scenes);
   state.runSubject = 'MATH';
   state.calls = { context: 0, releases: 0, access: 0, query: 0 };
+  state.guide = null;
+  state.guardCalls = 0;
   clearStageReleaseContextCache();
   clearProtectedMediaCache();
 }
@@ -412,6 +446,34 @@ describe("invariant: legacy client + no new content = today's behaviour on every
         expect(now).toEqual(today);
         if (fault !== 'stage-load') expect(JSON.stringify(now)).toContain(SOLUTION_TEXT);
         expect(state.calls).toEqual({ context: 0, releases: 0, access: 0, query: 0 });
+      });
+
+      it('GTP DG5 T4: legacy TE Help never gets the reply guard and makes no extra read', async () => {
+        reset(fault, EXISTING);
+        state.guide = GUIDE;
+        const now = await outcome(async () => {
+          const anchor = await resolveHelpAnchor(helpDeps(), grant, {
+            versionId: VERSION,
+            stageId: STAGE,
+            sceneId: 'scene-check',
+            attemptReleaseCapable: false,
+          });
+          return heldAnswersOf(anchor) ?? 'no-guard';
+        });
+        if (fault !== 'stage-load') expect(now).toEqual({ ok: true, value: 'no-guard' });
+        expect(state.calls).toEqual({ context: 0, releases: 0, access: 0, query: 0 });
+        expect(state.guardCalls).toBe(0);
+      });
+
+      it('GTP DG5 T4: the legacy Help card never gets the reply guard and makes no extra read', async () => {
+        reset(fault, EXISTING);
+        state.guide = GUIDE;
+        const now = await outcome(() =>
+          readLegacyHelpSlide(legacyRequest, pool).then((slide) => 'heldAnswers' in slide),
+        );
+        if (fault !== 'stage-load') expect(now).toEqual({ ok: true, value: false });
+        expect(state.calls).toEqual({ context: 0, releases: 0, access: 0, query: 0 });
+        expect(state.guardCalls).toBe(0);
       });
 
       it('media (N2): every file served as before (public, immutable; no signature asked)', async () => {
@@ -494,6 +556,30 @@ describe('counterparts: a capable client or new content still fails closed', () 
     await expect(
       resolveHelpAnchor(helpDeps(), grant, { ...anchor, attemptReleaseCapable: true }),
     ).rejects.toMatchObject({ code: 'SCENE_RUNTIME_UNAVAILABLE' });
+  });
+
+  it('GTP DG5 T4: TE Help capable on a held scene → the anchor carries its guide answers (server-side)', async () => {
+    reset('none', EXISTING);
+    state.guide = GUIDE;
+    const anchor = await resolveHelpAnchor(helpDeps(), grant, {
+      versionId: VERSION,
+      stageId: STAGE,
+      sceneId: 'scene-check',
+      attemptReleaseCapable: true,
+    });
+    expect(anchor.sceneText).not.toContain(SOLUTION_TEXT);
+    expect(heldAnswersOf(anchor)).toEqual([
+      { answer: { type: 'number', value: 3 }, bookText: ITEM },
+    ]);
+    // The anchor's own shape is unchanged (nothing new reaches a response body).
+    expect(JSON.stringify(anchor)).not.toContain('heldAnswers');
+  });
+
+  it('GTP DG5 T4: backend Help card on new content → the held slide carries its guide answers', async () => {
+    reset('none', GENERATED);
+    state.guide = GUIDE;
+    const slide = await readLegacyHelpSlide(legacyRequest, pool);
+    expect(slide.heldAnswers).toEqual([{ answer: { type: 'number', value: 3 }, bookText: ITEM }]);
   });
 
   it('backend Help card: new content → withheld view; new content + context failure → no slide', async () => {
