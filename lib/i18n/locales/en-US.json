@@ -1041,6 +1041,10 @@
     "evidence": {
       "formative": "Practice: this does not count toward a grade or mastery."
     },
+    "sync": {
+      "pending": "Not saved yet. We will try again automatically.",
+      "failed": "This answer could not be saved."
+    },
     "pattern": {
       "prediction": "Predict",
       "guided_discovery": "Discover",

@@ -311,12 +311,16 @@ describe('client hold (D8)', () => {
       { stageId: 'stage-1', sceneId: 's', activityId: 'a1', outcome: 'answered', response: '4' },
       answer(200, { status: 'correct', feedback: 'f', recorded: true }),
     );
+    // GT-06/GT-13 (D2/D3): retryable, recordState and provenance pass through.
     expect(outcome).toEqual({
       status: 'correct',
       code: null,
       explanation: null,
       feedback: 'f',
       recorded: true,
+      retryable: false,
+      recordState: null,
+      provenance: null,
     });
     expect(calls.at(-1)![0]).toBe('/api/teaching-packages/learner-activity-outcomes');
     expect(
@@ -325,6 +329,50 @@ describe('client hold (D8)', () => {
         answer(503, {}),
       ),
     ).toBeNull();
+    expect(
+      await recordActivityOutcome(
+        {
+          stageId: 'stage-1',
+          sceneId: 's',
+          activityId: 'a1',
+          outcome: 'skipped',
+          submissionKey: 'act:a1:1:k',
+        },
+        answer(200, {
+          status: 'unanswered',
+          recorded: false,
+          retryable: true,
+          recordState: 'uncertain',
+          provenance: 'client_reported',
+        }),
+      ),
+    ).toEqual({
+      status: 'unanswered',
+      code: null,
+      explanation: null,
+      feedback: null,
+      recorded: false,
+      retryable: true,
+      recordState: 'uncertain',
+      provenance: 'client_reported',
+    });
+    expect(JSON.parse(String(calls.at(-1)![1].body)).submissionKey).toBe('act:a1:1:k');
+    // A definitive refusal is unrecorded and not retryable, with its code.
+    expect(
+      await recordActivityOutcome(
+        { stageId: 'stage-1', sceneId: 's', activityId: 'a1', outcome: 'skipped' },
+        answer(422, { error: { code: 'teaching_stage_activity_rejected' } }),
+      ),
+    ).toEqual({
+      status: null,
+      code: 'teaching_stage_activity_rejected',
+      explanation: null,
+      feedback: null,
+      recorded: false,
+      retryable: false,
+      recordState: 'failed',
+      provenance: null,
+    });
 
     const grade = await gradeLearnerQuiz(
       { stageId: 'stage-1', sceneId: 'q', answers: { q1: ['A'] } },

@@ -26,6 +26,7 @@ import { AuthoredPausePanel } from '@/components/scene-renderers/authored-pause-
 import { HeldScenePanel } from '@/components/scene-renderers/held-scene-panel';
 import { isLearnerDeliveryStage } from '@/lib/classroom/stage-ownership-signal';
 import { recordActivityOutcome } from '@/lib/playback/attempt-hold';
+import { flushPendingActivityOutcomes } from '@/lib/interaction/activity-storage';
 import { useAttemptRelease } from '@/lib/playback/use-attempt-release';
 import {
   canJumpWithinReconstructablePrefix,
@@ -212,6 +213,21 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
       currentScene,
       mode === 'playback' && learnerDelivery,
     );
+    // GTP remediation GT-06 (D2): a learner delivery retries the Stage's unsaved activity
+    // outcomes (same submission key, same payload) on load and on reconnect, also when the
+    // activity's panel is no longer on screen. No timer, no loop.
+    const flushLearnerOutcomes = mode === 'playback' && learnerDelivery ? learnerStageId : null;
+    useEffect(() => {
+      if (!flushLearnerOutcomes) return;
+      const flush = () => {
+        void flushPendingActivityOutcomes(flushLearnerOutcomes, (input) =>
+          recordActivityOutcome({ stageId: flushLearnerOutcomes, ...input }),
+        );
+      };
+      flush();
+      window.addEventListener('online', flush);
+      return () => window.removeEventListener('online', flush);
+    }, [flushLearnerOutcomes]);
 
     // Speaking agent tracking (Issue 2)
     const [speakingAgentId, setSpeakingAgentId] = useState<string | null>(null);
@@ -1757,10 +1773,12 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
                 }
                 {...(learnerDelivery
                   ? {
+                      // GT-06 (D1): the panel's stable submission key travels with the post.
                       gradeRemote: (input: {
                         activityId: string;
                         outcome: 'answered' | 'timed_out' | 'skipped';
                         response?: string;
+                        submissionKey: string;
                       }) =>
                         recordActivityOutcome({
                           stageId: learnerStageId,

@@ -45,8 +45,17 @@ import {
 import {
   clearActivityState,
   loadActivityState,
+  loadAttemptLedger,
+  newSubmissionKey,
   openActivityPartition,
+  pendingActivityOutcomes,
   saveActivityState,
+  saveAttemptLedger,
+  savePendingOutcome,
+  sendActivityOutcome,
+  type ActivityAttemptLedger,
+  type ActivityOutcomeSend,
+  type PendingActivityOutcome,
 } from '@/lib/interaction/activity-storage';
 import { adaptAfterActivity } from '@/lib/interaction/adaptation';
 import { feedbackFor, recognitionFor } from '@/lib/interaction/feedback';
@@ -97,11 +106,16 @@ export function ActivityPanel({
    * GTP DG5 T5 (d-6): a TE web learner's outcome goes to the backend (graded through the
    * TE, recorded, formative). An answer is graded there; a time-out and a skip are posted
    * too. `null` (a failure) falls back to today's local rule. Absent: today's panel.
+   *
+   * GTP remediation GT-06 (D1/D2): every post carries the submission's stable
+   * `submissionKey`; an unrecorded or failed post stays pending in the learner's outbox and
+   * is retried (same key, same payload) on reload, on reconnect and when the scene is left.
    */
   gradeRemote?: (input: {
     activityId: string;
     outcome: 'answered' | 'timed_out' | 'skipped';
     response?: string;
+    submissionKey: string;
   }) => Promise<RemoteActivityGrade | null>;
 }) {
   const { t } = useI18n();
@@ -113,20 +127,58 @@ export function ActivityPanel({
         : { ...event.action, help: { ...slideAssistance } },
     [event.action, slideAssistance],
   );
+  const sceneId = event.sceneId;
+  const hasRemote = !!gradeRemote;
+  const gradeRemoteRef = useRef(gradeRemote);
+  useEffect(() => {
+    gradeRemoteRef.current = gradeRemote;
+  }, [gradeRemote]);
   // GT-04: the learner runtime partition this panel reads and writes, bound once at mount
   // (opening it clears every other learner's, session's or version's activity entries).
   const [partition] = useState(openActivityPartition);
-  const [state, setState] = useState<ActivityRuntimeState>(
-    () =>
-      loadActivityState(partition, stageId, event.sceneId, action.id) ??
-      startActivity(action, Date.now()),
+  const [initialLedger] = useState<ActivityAttemptLedger>(() =>
+    loadAttemptLedger(partition, stageId, sceneId, event.action.id),
   );
+  const ledgerRef = useRef(initialLedger);
+  const [state, setState] = useState<ActivityRuntimeState>(() => {
+    const restored = loadActivityState(partition, stageId, sceneId, action.id);
+    if (!restored) return startActivity(action, Date.now());
+    // GT-06: the page closed while an answer was being posted. Its submission is still in
+    // the outbox (it may have been recorded): it is waited for, not answered again.
+    const current = initialLedger;
+    const inFlight =
+      restored.phase === 'answering' &&
+      current.currentOutcome === 'answered' &&
+      pendingActivityOutcomes(partition, { stageId, sceneId, activityId: action.id }).some(
+        (entry) =>
+          entry.submissionKey === current.currentKey &&
+          entry.sync === 'pending' &&
+          entry.response === restored.draft,
+      );
+    return inFlight ? reduceActivity(restored, { type: 'submit', now: Date.now() }) : restored;
+  });
   const [now, setNow] = useState(() => Date.now());
   const [showExplanation, setShowExplanation] = useState(false);
+  const [syncTick, setSyncTick] = useState(0);
   const stateRef = useRef(state);
   useEffect(() => {
     stateRef.current = state;
   }, [state]);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const updateLedger = useCallback(
+    (next: ActivityAttemptLedger) => {
+      ledgerRef.current = next;
+      saveAttemptLedger(partition, stageId, sceneId, action.id, next);
+    },
+    [action.id, partition, sceneId, stageId],
+  );
 
   const dispatch = useCallback(
     (next: ActivityRuntimeEvent | ((current: ActivityRuntimeState) => ActivityRuntimeState)) => {
@@ -189,57 +241,153 @@ export function ActivityPanel({
       ? checkTypedInput(action.inputType, state.draft) === 'readable'
       : state.draft.trim() !== '');
 
-  const evaluateLocally = (draft: string) => {
-    const result = evaluateActivityResponse(action, draft);
-    // A stripped key (learner delivery) cannot be judged here: grading unavailable.
-    if (action.evaluation === 'deterministic' && result.status === 'not_gradable') {
-      dispatch({ type: 'gradingFailed' });
-    } else {
-      dispatch({ type: 'evaluated', result });
-    }
-  };
+  /** Today's local rule on a submitted state (a stripped key: grading unavailable). */
+  const evaluatedLocally = useCallback(
+    (current: ActivityRuntimeState): ActivityRuntimeState => {
+      const result = evaluateActivityResponse(action, current.response ?? current.draft);
+      if (action.evaluation === 'deterministic' && result.status === 'not_gradable') {
+        return reduceActivity(current, { type: 'gradingFailed' });
+      }
+      return reduceActivity(current, { type: 'evaluated', result });
+    },
+    [action],
+  );
+
+  /** GT-06: posts through `gradeRemote` (read from a ref: the caller's closure may change). */
+  const send = useCallback<ActivityOutcomeSend<RemoteActivityGrade>>(async (input) => {
+    const grade = gradeRemoteRef.current;
+    if (!grade) return null;
+    return grade({
+      activityId: input.activityId,
+      outcome: input.outcome,
+      ...(input.response !== undefined ? { response: input.response } : {}),
+      submissionKey: input.submissionKey,
+    });
+  }, []);
+
+  /**
+   * GT-06: a reply to one submission. The outbox entry is already settled by
+   * `sendActivityOutcome`; here the panel shows it. A verdict for the CURRENT answer is
+   * applied (also late, after a retry: it replaces "grading unavailable"); no verdict falls
+   * back to today's local rule. Recording is shown separately ("not saved yet").
+   */
+  const applyReply = useCallback(
+    (entry: PendingActivityOutcome, remote: RemoteActivityGrade | null) => {
+      if (!mountedRef.current) return;
+      setSyncTick((tick) => tick + 1);
+      if (entry.outcome !== 'answered' || entry.submissionKey !== ledgerRef.current.currentKey) {
+        return;
+      }
+      const status = remote?.status;
+      const verdict =
+        remote && status && REMOTE_STATUSES.has(status) ? (status as ActivityResponseStatus) : null;
+      if (verdict) setRemoteFeedback(remote!.feedback);
+      const result: ActivityEvaluationResult | null = verdict
+        ? {
+            status: verdict,
+            ...(remote!.code ? { code: remote!.code as ActivityEvaluationResult['code'] } : {}),
+            evidenceClass: 'formative',
+          }
+        : null;
+      dispatch((current) => {
+        if (current.phase === 'submitting') {
+          return result
+            ? reduceActivity(current, { type: 'evaluated', result })
+            : evaluatedLocally(current);
+        }
+        if (current.phase === 'grading_unavailable' && result) {
+          return { ...current, phase: 'evaluated', evaluation: result };
+        }
+        return current;
+      });
+    },
+    [dispatch, evaluatedLocally],
+  );
+
+  /** GT-06: record a new submission in the outbox, then post it. */
+  const postSubmission = useCallback(
+    (outcome: PendingActivityOutcome['outcome'], response?: string) => {
+      const current = ledgerRef.current;
+      const ordinal = current.attempts + 1;
+      const entry: PendingActivityOutcome = {
+        submissionKey: newSubmissionKey(action.id, ordinal),
+        stageId,
+        sceneId,
+        activityId: action.id,
+        outcome,
+        ...(response !== undefined ? { response } : {}),
+        sync: 'pending',
+      };
+      updateLedger({
+        ...current,
+        attempts: ordinal,
+        currentKey: entry.submissionKey,
+        currentOutcome: outcome,
+      });
+      savePendingOutcome(partition, entry);
+      // The reply (or its absence) re-renders the sync state (`applyReply`).
+      void sendActivityOutcome(partition, entry, send).then((reply) => applyReply(entry, reply));
+    },
+    [action.id, applyReply, partition, sceneId, send, stageId, updateLedger],
+  );
 
   const submit = () => {
     if (!submittable) return;
     const draft = state.draft;
     dispatch({ type: 'submit', now: Date.now() });
-    if (!gradeRemote) {
-      evaluateLocally(draft);
+    if (!hasRemote) {
+      dispatch(evaluatedLocally);
       return;
     }
-    void gradeRemote({ activityId: action.id, outcome: 'answered', response: draft }).then(
-      (remote) => {
-        const status = remote?.status;
-        if (remote && status && REMOTE_STATUSES.has(status)) {
-          setRemoteFeedback(remote.feedback);
-          dispatch({
-            type: 'evaluated',
-            result: {
-              status: status as ActivityResponseStatus,
-              ...(remote.code ? { code: remote.code as ActivityEvaluationResult['code'] } : {}),
-              evidenceClass: 'formative',
-            },
-          });
-        } else {
-          evaluateLocally(draft);
-        }
-      },
-    );
+    postSubmission('answered', draft);
   };
 
-  // GTP DG5 T5: a time-out or a skip is posted once (no answer, never a wrong one); an
-  // ended activity restored from a reload was posted when it ended.
-  const postedEnd = useRef(false);
-  const mountedPhase = useRef(state.phase);
+  // GTP DG5 T5 / GT-06: a time-out or a skip is posted (no answer, never a wrong one) under
+  // its own submission key. An ended activity restored from a reload was entered in the
+  // outbox when it ended: the ledger says so, and the outbox retries it if it is unsaved.
   useEffect(() => {
-    if (!gradeRemote || postedEnd.current || state.phase === mountedPhase.current) return;
+    if (!hasRemote) return;
     if (state.phase !== 'timed_out' && state.phase !== 'skipped') return;
-    postedEnd.current = true;
-    void gradeRemote({
-      activityId: action.id,
-      outcome: state.phase === 'timed_out' ? 'timed_out' : 'skipped',
-    });
-  }, [action.id, gradeRemote, state.phase]);
+    const outcome = state.phase === 'timed_out' ? 'timed_out' : 'skipped';
+    const current = ledgerRef.current;
+    if (current.currentKey && current.currentOutcome === outcome) return;
+    postSubmission(outcome);
+  }, [hasRemote, postSubmission, state.phase]);
+
+  // GT-06 (D2): unsaved submissions of this activity are retried with their own key and
+  // payload on mount (a reload), on reconnect and when the scene is left.
+  useEffect(() => {
+    if (!hasRemote) return;
+    const retry = () => {
+      for (const entry of pendingActivityOutcomes(partition, {
+        stageId,
+        sceneId,
+        activityId: action.id,
+      })) {
+        if (entry.sync !== 'pending') continue;
+        void sendActivityOutcome(partition, entry, send).then((reply) => applyReply(entry, reply));
+      }
+    };
+    retry();
+    window.addEventListener('online', retry);
+    return () => {
+      window.removeEventListener('online', retry);
+      retry();
+    };
+  }, [action.id, applyReply, hasRemote, partition, sceneId, send, stageId]);
+
+  const unsynced = useMemo(
+    () =>
+      hasRemote && syncTick >= 0
+        ? pendingActivityOutcomes(partition, { stageId, sceneId, activityId: action.id })
+        : [],
+    [action.id, hasRemote, partition, sceneId, stageId, syncTick],
+  );
+  const syncState: 'pending' | 'failed' | null = unsynced.some((e) => e.sync === 'pending')
+    ? 'pending'
+    : unsynced.length > 0
+      ? 'failed'
+      : null;
 
   const helpRungs = availableHelpRungs(action);
   const done = isActivityDone(state);
@@ -427,6 +575,15 @@ export function ActivityPanel({
           <p className="text-[11px] text-gray-400 dark:text-gray-500">
             {t(feedback.evidenceNoteKey)}
           </p>
+          {syncState && (
+            <p
+              className="text-[11px] text-amber-700 dark:text-amber-300"
+              data-testid="dg5-activity-sync"
+              data-sync={syncState}
+            >
+              {t(`activity.sync.${syncState}`)}
+            </p>
+          )}
           {explanation && feedback.showExplanation && (
             <>
               {showExplanation ? (
@@ -461,7 +618,10 @@ export function ActivityPanel({
                 onClick={() => {
                   // A replay is a new attempt on this device: the ended state is cleared so
                   // the activity is presented fresh when the slide reaches it again.
-                  clearActivityState(partition, stageId, event.sceneId, action.id);
+                  // GT-06: only the UI state; an unsaved outcome stays in the outbox, and
+                  // the next attempt gets a new submission key.
+                  clearActivityState(partition, stageId, sceneId, action.id);
+                  updateLedger({ ...ledgerRef.current, currentKey: null, currentOutcome: null });
                   onRecap();
                 }}
                 className="rounded-lg px-3 py-1.5 text-xs text-gray-600 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-800"

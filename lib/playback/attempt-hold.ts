@@ -150,15 +150,33 @@ export async function requestShowSolution(
   };
 }
 
-/** GTP DG5 T5: the backend's answer to an activity outcome, or `null` on any failure. */
+/**
+ * GTP DG5 T5: the backend's answer to an activity outcome.
+ *
+ * GTP remediation GT-06/GT-13 (contract delta D2/D3/D5): `recorded` is true only when the
+ * outcome is durably stored; `retryable` says whether the same submission may be posted
+ * again (same `submissionKey`); `recordState` (`recorded` | `pending` | `uncertain` |
+ * `failed`) and `provenance` (`client_reported` for a time-out or skip) are passed through
+ * when the response carries them; `explanation` / `feedback` are the server's authorized,
+ * learner-safe text after evaluation (D5).
+ */
 export interface RemoteActivityGrade {
   status: string | null;
   code: string | null;
   explanation: string | null;
   feedback: string | null;
   recorded: boolean;
+  retryable: boolean;
+  recordState: string | null;
+  provenance: string | null;
 }
 
+/**
+ * One activity outcome post. `null`: the request did not get an answer (network, timeout,
+ * a 5xx): the caller keeps the submission pending and retries it with the same key. A
+ * definitive refusal (a 4xx: unknown activity, a key conflict, a closed grant) comes back as
+ * an unrecorded, non-retryable grade with no verdict and the refusal's code.
+ */
 export async function recordActivityOutcome(
   input: {
     stageId: string;
@@ -171,7 +189,20 @@ export async function recordActivityOutcome(
   fetchImpl: typeof fetch = fetch,
 ): Promise<RemoteActivityGrade | null> {
   const result = await postLearnerStage('learner-activity-outcomes', { ...input }, fetchImpl);
-  if (!result.ok || !result.body || typeof result.body !== 'object') return null;
+  if (!result.ok) {
+    if (result.status === 0 || result.status >= 500 || result.status === 429) return null;
+    return {
+      status: null,
+      code: errorCodeOf(result.body),
+      explanation: null,
+      feedback: null,
+      recorded: false,
+      retryable: false,
+      recordState: 'failed',
+      provenance: null,
+    };
+  }
+  if (!result.body || typeof result.body !== 'object') return null;
   const body = result.body as Record<string, unknown>;
   const text = (value: unknown) => (typeof value === 'string' ? value : null);
   return {
@@ -180,6 +211,9 @@ export async function recordActivityOutcome(
     explanation: text(body.explanation),
     feedback: text(body.feedback),
     recorded: body.recorded === true,
+    retryable: body.retryable === true,
+    recordState: text(body.recordState ?? body.record_state),
+    provenance: text(body.provenance),
   };
 }
 

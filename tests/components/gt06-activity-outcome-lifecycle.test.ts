@@ -1,0 +1,262 @@
+// @vitest-environment jsdom
+
+/**
+ * GTP remediation GT-06 (TE half, contract delta D1/D2): the activity outcome lifecycle.
+ * - Every outcome post (answered, timed_out, skipped) carries a stable `submissionKey`,
+ *   created once per logical submission, stored in the learner's partition and reused on
+ *   every retry with exactly the same payload.
+ * - `recorded: false` (or a failed post) is PENDING SYNC: shown as "not saved yet", never as
+ *   recorded, and retried on reload, on reconnect and when the scene is left. The lecture may
+ *   still continue (UI continuation is separate from recording).
+ * - A failed skip or time-out is retried, never dropped (audit probe c).
+ * - An unrecorded result is not restored as finished-and-saved (audit probe b).
+ * - A definitive refusal (`retryable: false`) is not retried automatically and is shown as
+ *   not saved.
+ */
+import { act, createElement, type ReactElement } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('@/lib/hooks/use-i18n', () => ({
+  useI18n: () => ({ t: (key: string) => key, locale: 'ar-SA', setLocale: () => {} }),
+}));
+
+import type { ActivityAction } from '@openmaic/dsl';
+
+import { ActivityPanel } from '@/components/scene-renderers/activity-panel';
+import * as activityStorage from '@/lib/interaction/activity-storage';
+import type { RemoteActivityGrade } from '@/lib/playback/attempt-hold';
+
+/** The learner's pending outbox for stage-1 (read through the module namespace). */
+const pendingOfStage = (stageId: string) => {
+  const storage = activityStorage as unknown as {
+    openActivityPartition: () => string;
+    pendingActivityOutcomes: (partition: string, filter: { stageId: string }) => unknown[];
+  };
+  return storage.pendingActivityOutcomes(storage.openActivityPartition(), { stageId });
+};
+
+(
+  globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
+).IS_REACT_ACT_ENVIRONMENT = true;
+
+const roots: Root[] = [];
+const COOKIE = 'teaching_package_learner_key';
+
+beforeEach(() => {
+  document.cookie = `${COOKIE}=${encodeURIComponent('tp:learner-A')}; path=/`;
+});
+
+function unmountAll(): void {
+  for (const root of roots.splice(0)) act(() => root.unmount());
+  document.body.innerHTML = '';
+}
+
+afterEach(() => {
+  unmountAll();
+  window.localStorage.clear();
+  document.cookie = `${COOKIE}=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/`;
+});
+
+async function render(node: ReactElement): Promise<HTMLElement> {
+  const host = document.createElement('div');
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  roots.push(root);
+  await act(async () => root.render(node));
+  return host;
+}
+
+function typeInto(input: HTMLInputElement, value: string): void {
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+  act(() => {
+    setter.call(input, value);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+}
+
+function buttonByText(host: HTMLElement, text: string): HTMLButtonElement {
+  const button = [...host.querySelectorAll('button')].find((b) => b.textContent?.includes(text));
+  if (!button) throw new Error(`no button ${text}`);
+  return button as HTMLButtonElement;
+}
+
+/** A learner delivery: the key is stripped. */
+const learnerAction: ActivityAction = {
+  id: 'act-1',
+  type: 'activity',
+  pattern: 'understanding_check',
+  prompt: 'كم ناتج ٢ + ٣؟',
+  inputType: 'numeric',
+  evaluation: 'deterministic',
+};
+
+const grade = (overrides: Partial<RemoteActivityGrade> = {}): RemoteActivityGrade => ({
+  status: 'correct',
+  code: null,
+  explanation: null,
+  feedback: null,
+  recorded: true,
+  retryable: false,
+  recordState: 'recorded',
+  provenance: null,
+  ...overrides,
+});
+
+type GradeRemote = (input: {
+  activityId: string;
+  outcome: 'answered' | 'timed_out' | 'skipped';
+  response?: string;
+  submissionKey: string;
+}) => Promise<RemoteActivityGrade | null>;
+
+const panel = (gradeRemote: GradeRemote) =>
+  createElement(ActivityPanel, {
+    event: { id: learnerAction.id, sceneId: 'scene-1', action: learnerAction },
+    stageId: 'stage-1',
+    lecturePaused: true,
+    onDone: vi.fn(),
+    gradeRemote,
+  });
+
+const syncOf = (host: HTMLElement) =>
+  host.querySelector('[data-testid="dg5-activity-sync"]')?.getAttribute('data-sync') ?? null;
+
+const phaseOf = (host: HTMLElement) =>
+  host.querySelector('[data-testid="dg5-activity-panel"]')!.getAttribute('data-phase');
+
+describe('GT-06 activity outcome lifecycle', () => {
+  it('an answer carries a stable submission key; a failed post is retried with the same key and payload', async () => {
+    const gradeRemote = vi.fn<GradeRemote>(async () => null);
+    const host = await render(panel(gradeRemote));
+    typeInto(host.querySelector('input')!, '5');
+    await act(async () => buttonByText(host, 'activity.submit').click());
+    expect(gradeRemote).toHaveBeenCalledTimes(1);
+    const first = gradeRemote.mock.calls[0]![0];
+    expect(first).toMatchObject({ activityId: 'act-1', outcome: 'answered', response: '5' });
+    expect(first.submissionKey).toMatch(/^act:act-1:1:[A-Za-z0-9_-]+$/);
+    expect(first.submissionKey.length).toBeLessThanOrEqual(200);
+    // Continuation is allowed, but the result is not saved yet.
+    expect(phaseOf(host)).toBe('grading_unavailable');
+    expect(syncOf(host)).toBe('pending');
+
+    // Reconnect: the same submission, the same key, the same payload.
+    gradeRemote.mockImplementation(async () => grade({ status: 'correct' }));
+    await act(async () => {
+      window.dispatchEvent(new Event('online'));
+    });
+    expect(gradeRemote).toHaveBeenCalledTimes(2);
+    expect(gradeRemote.mock.calls[1]![0]).toEqual(first);
+    expect(syncOf(host)).toBeNull();
+    // The late authoritative verdict replaces "grading unavailable".
+    expect(phaseOf(host)).toBe('evaluated');
+  });
+
+  it('probe (b): an unrecorded result is pending sync, and a reload retries it instead of restoring it as finished', async () => {
+    const gradeRemote = vi.fn<GradeRemote>(async () =>
+      grade({ status: 'correct', recorded: false, retryable: true, recordState: 'uncertain' }),
+    );
+    const host = await render(panel(gradeRemote));
+    typeInto(host.querySelector('input')!, '5');
+    await act(async () => buttonByText(host, 'activity.submit').click());
+    expect(phaseOf(host)).toBe('evaluated');
+    const shownBeforeReload = syncOf(host);
+    const key = gradeRemote.mock.calls[0]![0].submissionKey;
+
+    // Leaving the scene retries (the post is still unrecorded); then a reload retries again
+    // with the same key, and once recorded the pending state is gone.
+    unmountAll();
+    await act(async () => {});
+    const afterLeave = gradeRemote.mock.calls.length;
+    gradeRemote.mockImplementation(async () => grade({ status: 'correct' }));
+    const again = await render(panel(gradeRemote));
+    expect(gradeRemote.mock.calls.length).toBe(3);
+    expect(afterLeave).toBe(2);
+    expect(gradeRemote.mock.calls[2]![0]).toEqual({
+      activityId: 'act-1',
+      outcome: 'answered',
+      response: '5',
+      submissionKey: key,
+    });
+    expect(shownBeforeReload).toBe('pending');
+    expect(syncOf(again)).toBeNull();
+    expect(pendingOfStage('stage-1')).toEqual([]);
+  });
+
+  it('probe (c): a failed skip is retried after a reload with the same key, never suppressed', async () => {
+    const gradeRemote = vi.fn<GradeRemote>(async () => null);
+    const host = await render(panel(gradeRemote));
+    await act(async () => buttonByText(host, 'activity.skip').click());
+    expect(gradeRemote).toHaveBeenCalledTimes(1);
+    const skipped = gradeRemote.mock.calls[0]![0];
+    expect(skipped).toMatchObject({ activityId: 'act-1', outcome: 'skipped' });
+    expect(skipped.response).toBeUndefined();
+    const shownBeforeReload = syncOf(host);
+
+    unmountAll();
+    await act(async () => {});
+    const calls = gradeRemote.mock.calls.length;
+    gradeRemote.mockImplementation(async () => grade({ status: 'unanswered' }));
+    const again = await render(panel(gradeRemote));
+    expect(gradeRemote.mock.calls.length).toBe(calls + 1);
+    expect(gradeRemote.mock.calls.at(-1)![0]).toEqual(skipped);
+    expect(phaseOf(again)).toBe('skipped');
+    expect(shownBeforeReload).toBe('pending');
+    expect(syncOf(again)).toBeNull();
+  });
+
+  it('a recorded skip is not posted again after a reload', async () => {
+    const gradeRemote = vi.fn<GradeRemote>(async () => grade({ status: 'unanswered' }));
+    const host = await render(panel(gradeRemote));
+    await act(async () => buttonByText(host, 'activity.skip').click());
+    expect(syncOf(host)).toBeNull();
+    unmountAll();
+    await render(panel(gradeRemote));
+    expect(gradeRemote).toHaveBeenCalledTimes(1);
+  });
+
+  it('a definitive refusal is shown as not saved and not retried automatically', async () => {
+    const gradeRemote = vi.fn<GradeRemote>(async () =>
+      grade({ status: null, recorded: false, retryable: false, recordState: 'failed' }),
+    );
+    const host = await render(panel(gradeRemote));
+    typeInto(host.querySelector('input')!, '5');
+    await act(async () => buttonByText(host, 'activity.submit').click());
+    expect(syncOf(host)).toBe('failed');
+    await act(async () => {
+      window.dispatchEvent(new Event('online'));
+    });
+    unmountAll();
+    await render(panel(gradeRemote));
+    expect(gradeRemote).toHaveBeenCalledTimes(1);
+  });
+
+  it('the stage-level flush posts every pending outcome of the stage with its own key', async () => {
+    const failing = vi.fn<GradeRemote>(async () => null);
+    const host = await render(panel(failing));
+    await act(async () => buttonByText(host, 'activity.skip').click());
+    const key = failing.mock.calls[0]![0].submissionKey;
+    unmountAll();
+    await act(async () => {});
+
+    const { flushPendingActivityOutcomes } = activityStorage as unknown as {
+      flushPendingActivityOutcomes: (
+        stageId: string,
+        send: (input: Record<string, unknown>) => Promise<RemoteActivityGrade | null>,
+      ) => Promise<void>;
+    };
+    const send = vi.fn(async (_input: Record<string, unknown>) => grade({ status: 'unanswered' }));
+    await flushPendingActivityOutcomes('stage-1', send);
+    expect(send).toHaveBeenCalledWith({
+      sceneId: 'scene-1',
+      activityId: 'act-1',
+      outcome: 'skipped',
+      submissionKey: key,
+    });
+    expect(pendingOfStage('stage-1')).toEqual([]);
+    // Another stage's flush sends nothing.
+    send.mockClear();
+    await flushPendingActivityOutcomes('stage-2', send);
+    expect(send).not.toHaveBeenCalled();
+  });
+});

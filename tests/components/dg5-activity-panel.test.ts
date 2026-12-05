@@ -131,6 +131,9 @@ describe('DG5 activity panel', () => {
       explanation: null,
       feedback: 'REMOTE-FEEDBACK',
       recorded: true,
+      retryable: false,
+      recordState: 'recorded',
+      provenance: null,
     }));
     const learnerAction = numeric({ key: undefined });
     const host = render(
@@ -146,10 +149,12 @@ describe('DG5 activity panel', () => {
     await act(async () => {
       buttonByText(host, 'activity.submit').click();
     });
+    // GT-06 (D1): the post also carries its stable submission key.
     expect(gradeRemote).toHaveBeenCalledWith({
       activityId: 'act-1',
       outcome: 'answered',
       response: '4',
+      submissionKey: expect.stringMatching(/^act:act-1:1:/),
     });
     const feedback = host.querySelector('[data-testid="dg5-activity-feedback"]')!;
     expect(feedback.textContent).toContain('activity.feedback.incorrect');
@@ -191,7 +196,11 @@ describe('DG5 activity panel', () => {
       buttonByText(host, 'activity.skip').click();
     });
     expect(gradeRemote).toHaveBeenCalledTimes(1);
-    expect(gradeRemote).toHaveBeenCalledWith({ activityId: 'act-1', outcome: 'skipped' });
+    expect(gradeRemote).toHaveBeenCalledWith({
+      activityId: 'act-1',
+      outcome: 'skipped',
+      submissionKey: expect.stringMatching(/^act:act-1:1:/),
+    });
   });
 
   it('the held-scene panel: "show solution" only where allowed; an exercise asks for the quiz', async () => {
