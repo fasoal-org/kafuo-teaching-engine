@@ -38,6 +38,7 @@ import {
   type HeldAnswer,
 } from '@/lib/server/tutor/held-answer-guard';
 import { resolvePiReplyGuard } from '@/lib/server/tutor/pi-held-answer';
+import { TeachingPackageError } from '@/lib/server/teaching-package/errors';
 import type { StatelessEvent } from '@/lib/types/chat';
 
 const NUMBER: HeldAnswer = { answer: { type: 'number', value: 12 }, bookText: '3، 6، 9، ...' };
@@ -318,6 +319,64 @@ describe('Pi (D-6): buffer-then-check', () => {
         resolveDeps,
       ),
     ).toBeNull();
+    piMocks.grants = [];
+    vi.unstubAllEnvs();
+  });
+
+  // GTP final review fix 5: once a verified learner grant is on an enforcing request, any
+  // failure fails closed (the fixed reply guard); only a true not-found leaves it unguarded.
+  it('fix 5: a verified learner grant on a held scene fails closed on any error but NOT_FOUND', async () => {
+    vi.stubEnv('DATABASE_URL', 'postgres://stub');
+    vi.stubEnv('TEACHING_ENGINE_SERVICE_KEY', 'svc');
+    piMocks.grants = [
+      {
+        purpose: 'learner',
+        tenantId: '7',
+        versionId: 'tpv-1',
+        stageId: 'stage-1',
+        student: { studentRef: 'ref-1' },
+      },
+    ];
+    const state = {
+      stage: { id: 'stage-1', language: 'en' },
+      currentSceneId: 'scene-check',
+      scenes: [{ id: 'scene-check', actions: [], attemptBoundary: { state: 'held' } }],
+    };
+    const resolveDeps = vi.fn(async () => ({ pool: {} }) as never);
+    // A generic failure of the anchor read (a backend, database or code error).
+    piMocks.resolveHelpAnchor.mockReset().mockRejectedValue(new Error('backend down'));
+    const generic = await resolvePiReplyGuard(new Headers(), state, resolveDeps);
+    expect(generic?.language).toBe('en');
+    expect(generic?.check('any reply at all')).toBe(true);
+    // Another refusal of the Help surface fails closed too.
+    piMocks.resolveHelpAnchor.mockRejectedValue(
+      new TeachingPackageError('INVALID_TRANSITION', 'not approved'),
+    );
+    expect((await resolvePiReplyGuard(new Headers(), state, resolveDeps))?.check('x')).toBe(true);
+    // The runtime deps themselves cannot be built: fail closed.
+    const brokenDeps = vi.fn(async () => {
+      throw new Error('no pool');
+    });
+    expect((await resolvePiReplyGuard(new Headers(), state, brokenDeps))?.check('x')).toBe(true);
+    // A true not-found (no such anchor): no guard.
+    piMocks.resolveHelpAnchor.mockRejectedValue(new TeachingPackageError('NOT_FOUND', 'none'));
+    expect(await resolvePiReplyGuard(new Headers(), state, resolveDeps)).toBeNull();
+    // The legacy case is untouched: no capability, nothing new, no read, whatever would fail.
+    piMocks.resolveHelpAnchor.mockReset().mockRejectedValue(new Error('backend down'));
+    const legacyDeps = vi.fn();
+    expect(
+      await resolvePiReplyGuard(
+        new Headers(),
+        {
+          stage: { id: 'stage-1' },
+          currentSceneId: 'scene-1',
+          scenes: [{ id: 'scene-1', actions: [{ id: 's', type: 'speech', text: 'x' }] }],
+        },
+        legacyDeps,
+      ),
+    ).toBeNull();
+    expect(legacyDeps).not.toHaveBeenCalled();
+    expect(piMocks.resolveHelpAnchor).not.toHaveBeenCalled();
     piMocks.grants = [];
     vi.unstubAllEnvs();
   });

@@ -7,8 +7,10 @@
  *
  * Every other request is unchanged and makes no extra read: no grant for the Stage, no
  * capability and no new content in the scenes the client sent (the legacy case), or a
- * scene that is not held. A failure of the enforcing hold fails closed (every reply of the
- * turn is replaced), as Help refuses then; any other failure leaves the request unchanged.
+ * scene that is not held. Once a verified learner grant for the Stage is on an enforcing
+ * request (capable, or new content), any failure fails closed (every reply of the turn is
+ * replaced), as Help refuses then; only a true not-found (`NOT_FOUND`) leaves it unchanged
+ * (GTP final review fix 5).
  */
 import { isTeachingPackageApiConfigured } from '@/lib/config/feature-flags';
 import { declaresAttemptRelease } from '@/lib/server/teaching-package/attempt-release';
@@ -77,10 +79,11 @@ export async function resolvePiReplyGuard(
     const held = heldAnswersOf(anchor);
     return held ? { check: heldAnswerReplyGuard(held, [anchor.sceneText]), language } : null;
   } catch (error) {
-    // The enforcing hold could not be computed: fail closed, as Help does.
-    if (error instanceof TeachingPackageError && error.code === 'SCENE_RUNTIME_UNAVAILABLE') {
-      return { check: () => true, language };
-    }
-    return null;
+    // GTP final review fix 5: past the legacy return and with a verified learner grant for
+    // the Stage, this is the enforcing path; any failure fails closed (every reply of the
+    // turn is replaced, as for a held scene). Only a true not-found (no such anchor) leaves
+    // the request unguarded.
+    if (error instanceof TeachingPackageError && error.code === 'NOT_FOUND') return null;
+    return { check: () => true, language };
   }
 }
