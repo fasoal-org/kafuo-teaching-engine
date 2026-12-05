@@ -272,7 +272,11 @@ describe('generation screen, condition 2 and the hold', () => {
 });
 
 describe('WP4-T3 server activity grader (pure part)', () => {
-  const scenes = [slide([{ id: 's', type: 'speech', text: 'نجمع' }, ACTIVITY])];
+  // GT-05 challenge 2 (fixture correction): the grader re-checks key authority. The shared
+  // fixture's key carries a unit («5 cm») a unitless calculation («٢ + ٣») cannot back, so
+  // it has none; the graded fixture keys the calculation's own value («5»).
+  const GRADED = { ...ACTIVITY, key: { kind: 'numeric', value: '5' } };
+  const scenes = [slide([{ id: 's', type: 'speech', text: 'نجمع' }, GRADED])];
 
   it('grades against the stored key; reveal adds the explanation only after a response', () => {
     const graded = gradeActivityInScenes(scenes as never, 'scene-1', 'act-1', '٥ cm', true);
@@ -289,7 +293,7 @@ describe('WP4-T3 server activity grader (pure part)', () => {
   it('uses the hold context: a check that only the book map reveals is refused too', () => {
     const ITEM = '1) احسب ميل المستقيم المار بالنقطتين.';
     const checkScene = {
-      ...slide([{ id: 's-read', type: 'speech', text: 'نقرأ السؤال مع بعض.' }, ACTIVITY]),
+      ...slide([{ id: 's-read', type: 'speech', text: 'نقرأ السؤال مع بعض.' }, GRADED]),
       sourceContentUnitIds: ['u-check'],
       content: {
         type: 'slide',

@@ -9,7 +9,11 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import type { Action, ActivityAction } from '@openmaic/dsl';
+import { screenNonDevelopmentActions } from '@openmaic/generation';
 
+import { assessActivityKey } from '@/lib/interaction/activity';
+import { verifyCheckQuizKeys } from '@/lib/server/teaching-package/check-quiz-keys';
+import { gradeActivityInScenes } from '@/lib/server/teaching-package/learner-activity';
 import {
   activityGateFor,
   activityGateIssue,
@@ -104,16 +108,20 @@ describe('GT-05 adversarial fixtures: teacher-guide authority', () => {
         guideItems,
       }),
     ).toBeNull();
+    // Challenge 2 (correction, not a weakening): an exact approved answer allows no width,
+    // so even a 0.5 % tolerance marks a response the book does not give correct.
     expect(
       activityKeyAuthority(numeric('12', { unit: 'سم', tolerance: { relative: 0.005 } }), {
         guideItems,
       }),
-    ).toBe('teacher_guide');
+    ).toBeNull();
   });
 
   it('equivalent expressions and alternative notation have authority; non-equivalent ones none', () => {
     const guideItems = [item(text('2x+6'))];
-    expect(activityKeyAuthority(expression('2(x+3)'), { guideItems })).toBe('teacher_guide');
+    // Challenge 2 (correction, not a weakening): the key must be the approved answer as
+    // written (terms in any order); an unexpanded 2(x+3) is not the key of «expand → 2x+6».
+    expect(activityKeyAuthority(expression('2(x+3)'), { guideItems })).toBeNull();
     expect(activityKeyAuthority(expression('6+2x'), { guideItems })).toBe('teacher_guide');
     expect(activityKeyAuthority(expression('2x+3'), { guideItems })).toBeNull();
     // Arabic-Indic digits and decimal separator: the same approved number.
@@ -130,7 +138,10 @@ describe('GT-05 adversarial fixtures: teacher-guide authority', () => {
       { label: '12 سم', value: 'A' },
       { label: '15 سم', value: 'B' },
     ];
+    // Challenge 2 fixture correction: the default prompt («كم ناتج 15 ÷ 3؟») computes 5,
+    // which contradicts a key of 12 (P2); this fixture asks for the length instead.
     const chosen = activity({
+      prompt: 'ما طول الضلع؟',
       inputType: 'choice',
       options,
       key: { kind: 'choice', values: ['A'] },
@@ -138,6 +149,13 @@ describe('GT-05 adversarial fixtures: teacher-guide authority', () => {
     expect(activityKeyAuthority(chosen, { guideItems: [item(num(12, 'سم'))] })).toBe(
       'teacher_guide',
     );
+    // On the calculation prompt the same key contradicts the computed 5: none.
+    expect(
+      activityKeyAuthority(
+        { ...chosen, prompt: 'كم ناتج 15 ÷ 3؟' },
+        { guideItems: [item(num(12, 'سم'))] },
+      ),
+    ).toBeNull();
     // The keyed option is not the approved one, or another option states it too.
     expect(
       activityKeyAuthority(
@@ -318,6 +336,260 @@ describe('GT-05 at the gate (g5.v16): unscored, never scored on self-agreement',
     const check = activity({ prompt: 'ما مساحة المربع؟', key: { kind: 'numeric', value: '9' } });
     const kept = gate.strip([check], gate.check([check])) as ActivityAction[];
     expect(kept.map((action) => action.evaluation)).toEqual(['ack']);
+  });
+});
+
+describe('GT-05 challenge 2: the key is the approved answer, never close to it', () => {
+  const probe = (prompt: string, key: Record<string, unknown>): ActivityAction =>
+    activity({
+      pattern: 'reasoning_challenge',
+      prompt,
+      key: { kind: 'numeric', ...key } as ActivityAction['key'],
+    }) as ActivityAction;
+
+  it('P1 / P1b: a key inside the guide reading closeness (1 %, 5 %) is not the approved answer', () => {
+    const p1 = probe('ما مساحة المستطيل في التمرين؟', { value: '12.1' });
+    expect(activityKeyAuthority(p1, { guideItems: [item(num(12))] })).toBeNull();
+    const p1b = probe('قدّر الناتج', { value: '75' });
+    expect(
+      activityKeyAuthority(p1b, {
+        guideItems: [item({ type: 'number', value: 71.9, approximate: true })],
+      }),
+    ).toBeNull();
+    // The approved value itself keeps its authority.
+    expect(
+      activityKeyAuthority(probe('ما مساحة المستطيل في التمرين؟', { value: '12' }), {
+        guideItems: [item(num(12))],
+      }),
+    ).toBe('teacher_guide');
+  });
+
+  it('P2: a key that contradicts the prompt calculation has no authority, guide or not', () => {
+    const p2 = probe('احسب 3 × 5', { value: '12' });
+    expect(activityKeyAuthority(p2, { guideItems: [item(num(12)), item(num(40))] })).toBeNull();
+    const right = probe('احسب 3 × 5', { value: '15' });
+    expect(activityKeyAuthority(right, { guideItems: [item(num(15)), item(num(40))] })).toBe(
+      'teacher_guide',
+    );
+  });
+
+  it('P3 / P12: rounding or a tolerance wider than the approved answer has none', () => {
+    expect(
+      activityKeyAuthority(probe('كم عدد الطلاب؟', { value: '12', decimals: 0 }), {
+        guideItems: [item(num(12))],
+      }),
+    ).toBeNull();
+    expect(
+      activityKeyAuthority(probe('أوجد', { value: '100', tolerance: { absolute: 1 } }), {
+        guideItems: [item(num(100))],
+      }),
+    ).toBeNull();
+    // An approximate approved answer keeps the guide's own approximate reading as its width.
+    expect(
+      activityKeyAuthority(probe('قدّر الناتج', { value: '71.9', tolerance: { relative: 0.01 } }), {
+        guideItems: [item({ type: 'number', value: 71.9, approximate: true })],
+      }),
+    ).toBe('teacher_guide');
+  });
+
+  it('P4: rounding never covers a different value in a calculation', () => {
+    expect(activityKeyAuthority(probe('احسب 0.4 + 0.3', { value: '1', decimals: 0 }))).toBeNull();
+    expect(activityKeyAuthority(probe('احسب 0.4 + 0.3', { value: '0.7', decimals: 1 }))).toBeNull();
+    expect(activityKeyAuthority(probe('احسب 3 × 4', { value: '12', decimals: 0 }))).toBeNull();
+    expect(activityKeyAuthority(probe('احسب 0.4 + 0.3', { value: '0.7' }))).toBe(
+      'deterministic_calculation',
+    );
+    // A result with no finite decimal form is keyed rounded to the key's own decimals.
+    expect(activityKeyAuthority(probe('كم ناتج 2 ÷ 3؟', { value: '0.67', decimals: 2 }))).toBe(
+      'deterministic_calculation',
+    );
+  });
+
+  it('P5: decimals must be a whole number of 0 or more (structurally invalid otherwise)', () => {
+    const p5 = probe('احسب 7 × 8', { value: '56', decimals: -2, tolerance: { absolute: 50 } });
+    expect(activityKeyAuthority(p5)).toBeNull();
+    expect(assessActivityKey(p5).structural).toBe(false);
+    expect(assessActivityKey(probe('احسب 7 × 8', { value: '56', decimals: 1.5 })).structural).toBe(
+      false,
+    );
+    expect(assessActivityKey(probe('احسب 7 × 8', { value: '56', decimals: 0 })).structural).toBe(
+      true,
+    );
+  });
+
+  it('P7: an approved unit needs the key to state the same unit', () => {
+    const guide = { guideItems: [item(num(12, 'سم'))] };
+    expect(activityKeyAuthority(probe('ما الطول؟', { value: '12' }), guide)).toBeNull();
+    expect(activityKeyAuthority(probe('ما الطول؟', { value: '12', unit: 'm' }), guide)).toBeNull();
+    expect(activityKeyAuthority(probe('ما الطول؟', { value: '12', unit: 'سم' }), guide)).toBe(
+      'teacher_guide',
+    );
+  });
+
+  it('P9: an ambiguous expression is not a closed calculation', () => {
+    for (const prompt of [
+      'احسب 6 ÷ 2(1 + 2)',
+      'احسب 6/2(1+2)',
+      'احسب 6 ÷ (2)(3)',
+      'احسب -3^2',
+      'احسب −3^2',
+      'احسب 2 × -3^2',
+      'احسب 10 % 3',
+      'احسب 10 ٪ 3',
+    ]) {
+      expect(promptCalculationValue(prompt), prompt).toBeNull();
+    }
+    // Unambiguous neighbours are still computed.
+    expect(promptCalculationValue('احسب 6 ÷ 2 × (1 + 2)')).toBe(9);
+    expect(promptCalculationValue('احسب 5 - 3^2')).toBe(-4);
+    expect(promptCalculationValue('احسب (-3)^2')).toBe(9);
+    expect(promptCalculationValue('احسب 2(1 + 2) ÷ 6')).toBe(1);
+  });
+
+  it('P13: a text key on a number item states the approved number exactly', () => {
+    const typed = (accepted: string[]) =>
+      ({
+        ...activity({}),
+        pattern: 'reasoning_challenge',
+        prompt: 'اكتب',
+        inputType: 'free_text',
+        key: { kind: 'text', accepted },
+      }) as ActivityAction;
+    expect(activityKeyAuthority(typed(['12.1']), { guideItems: [item(num(12))] })).toBeNull();
+    expect(activityKeyAuthority(typed(['12']), { guideItems: [item(num(12))] })).toBe(
+      'teacher_guide',
+    );
+  });
+
+  it('a choice key on a number item: the keyed option states the approved number exactly', () => {
+    const options = [
+      { label: '12.1 سم', value: 'A' },
+      { label: '15 سم', value: 'B' },
+    ];
+    const chosen = activity({
+      inputType: 'choice',
+      options,
+      key: { kind: 'choice', values: ['A'] },
+    }) as ActivityAction;
+    expect(activityKeyAuthority(chosen, { guideItems: [item(num(12, 'سم'))] })).toBeNull();
+  });
+
+  it('P14: the typed check-quiz path never verifies 12.1 against 12 (g5.v16 only)', () => {
+    const reference = {
+      tag: 'ITEM_1',
+      item: { number: 1, answer: { type: 'number', value: 12 } },
+      question: null,
+    } as never;
+    const question = (answer: string) =>
+      ({
+        id: 'q1',
+        type: 'numeric',
+        question: 'ما المساحة؟',
+        answer: [answer],
+        reference: 'ITEM_1',
+      }) as never;
+    const wrong = verifyCheckQuizKeys([question('12.1')], [reference], { typedAnswers: true });
+    expect(wrong.verified).toHaveLength(0);
+    expect(wrong.failed[0]!.reason).toBe('its key is not the approved answer');
+    const right = verifyCheckQuizKeys([question('12')], [reference], { typedAnswers: true });
+    expect(right.verified).toHaveLength(1);
+    // Pinned path (typedAnswers off): unchanged, a typed question cannot be checked.
+    const pinned = verifyCheckQuizKeys([question('12')], [reference]);
+    expect(pinned.failed[0]!.reason).toBe('a numeric question cannot be checked');
+  });
+});
+
+describe('GT-05 challenge 2 (g): the grader re-checks key authority at grade time', () => {
+  const explanation = 'الطول 12 سم لأن';
+  const scene = (key: Record<string, unknown>, prompt = 'ما طول الضلع؟') => ({
+    id: 'scene-1',
+    type: 'slide',
+    title: 'الطول',
+    sourceContentUnitIds: ['u-1'],
+    content: { type: 'slide', canvas: { elements: [{ id: 'el', type: 'text' }] } },
+    actions: [
+      { id: 's', type: 'speech', text: 'نقيس' },
+      {
+        id: 'act-1',
+        type: 'activity',
+        pattern: 'understanding_check',
+        prompt,
+        inputType: 'numeric',
+        evaluation: 'deterministic',
+        key: { kind: 'numeric', ...key },
+        help: { hint: 'قِس', explanation },
+      },
+    ],
+  });
+  const guideAnswers = { 'u-1': [{ type: 'number' as const, value: 12, unit: 'سم' }] };
+
+  it('a key authorized at generation still grades with the guide answers the grader loads', () => {
+    const scenes = [scene({ value: '12', unit: 'سم' })] as never;
+    const right = gradeActivityInScenes(
+      scenes,
+      'scene-1',
+      'act-1',
+      '12 سم',
+      true,
+      {},
+      {
+        guideAnswers,
+      },
+    );
+    expect(right.result.status).toBe('correct');
+    expect(right.explanation).toBe(explanation);
+    const wrong = gradeActivityInScenes(
+      scenes,
+      'scene-1',
+      'act-1',
+      '13 سم',
+      false,
+      {},
+      {
+        guideAnswers,
+      },
+    );
+    expect(wrong.result.status).toBe('incorrect');
+  });
+
+  it('a key without authority (a pre-fix Stage, a workbench patch) is not_gradable, never right or wrong, and reveals nothing', () => {
+    for (const key of [{ value: '12.1', unit: 'سم' }, { value: '12' }, { value: '7' }]) {
+      const scenes = [scene(key)] as never;
+      for (const response of ['12.1 سم', '12', '7', '13']) {
+        const graded = gradeActivityInScenes(
+          scenes,
+          'scene-1',
+          'act-1',
+          response,
+          true,
+          {},
+          {
+            guideAnswers,
+          },
+        );
+        expect(graded.result.status).toBe('not_gradable');
+        expect(graded).not.toHaveProperty('explanation');
+      }
+      // A blank stays unanswered (the backend's existence check posts a null response).
+      expect(
+        gradeActivityInScenes(scenes, 'scene-1', 'act-1', null, true, {}, { guideAnswers }).result
+          .status,
+      ).toBe('unanswered');
+    }
+    // No guide answers loaded: only a closed calculation can authorize.
+    const calc = [scene({ value: '5' }, 'كم ناتج 15 ÷ 3؟')] as never;
+    expect(gradeActivityInScenes(calc, 'scene-1', 'act-1', '5', false).result.status).toBe(
+      'correct',
+    );
+    const wrongCalc = [scene({ value: '6' }, 'كم ناتج 15 ÷ 3؟')] as never;
+    expect(gradeActivityInScenes(wrongCalc, 'scene-1', 'act-1', '6', false).result.status).toBe(
+      'not_gradable',
+    );
+  });
+
+  it('pinned versions never carry an activity: the parse screen drops it', () => {
+    const actions = scene({ value: '7' }).actions;
+    expect(screenNonDevelopmentActions(actions).map((action) => action.type)).toEqual(['speech']);
   });
 });
 

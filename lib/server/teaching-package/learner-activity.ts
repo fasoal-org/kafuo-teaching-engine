@@ -31,7 +31,12 @@ import {
   type BoundaryDetectorContext,
   type BoundarySceneInput,
 } from '@/lib/server/teaching-package/attempt-boundary';
-import { readStageReleaseContext } from '@/lib/server/teaching-package/learner-attempt-hold';
+import { activityKeyAuthority } from '@/lib/server/teaching-package/activity-key-authority';
+import {
+  readStageReleaseContext,
+  type StageReleaseContext,
+} from '@/lib/server/teaching-package/learner-attempt-hold';
+import type { KafuoTeacherGuideAnswer } from '@/lib/types/teaching-package';
 import { LEARNER_HANDOFF_STATUSES } from '@/lib/server/teaching-package/editor-grant';
 import { TeachingPackageError } from '@/lib/server/teaching-package/errors';
 import { TEACHING_PACKAGE_STAGE_OWNER } from '@/lib/server/teaching-package/owner';
@@ -113,6 +118,16 @@ export function parseActivityResponse(value: unknown): string | null {
   return value;
 }
 
+/** The approved answers of the units a scene cites, as guide items (grade-time evidence). */
+function guideItemsOfScene(
+  scene: BoundarySceneInput,
+  guideAnswers: StageReleaseContext['guideAnswers'],
+): Array<{ answer: KafuoTeacherGuideAnswer }> {
+  const units = (scene as { sourceContentUnitIds?: unknown }).sourceContentUnitIds;
+  if (!guideAnswers || !Array.isArray(units)) return [];
+  return units.flatMap((unit) => (guideAnswers[String(unit)] ?? []).map((answer) => ({ answer })));
+}
+
 /**
  * Pure: grade one response against the scenes of a stored Stage. Exported for tests.
  * Throws `ACTIVITY_NOT_FOUND` for an unknown id or a scene that may be held.
@@ -125,6 +140,12 @@ export function gradeActivityInScenes(
   reveal: boolean,
   /** The same detector context the delivery hold reads (book map, units, guide answers). */
   detectorContext: BoundaryDetectorContext = {},
+  /**
+   * GT-05 challenge 2 (g): the guide's approved answers per unit (`readStageReleaseContext`),
+   * the trusted evidence a deterministic key is re-checked against at grade time. Absent:
+   * only a closed calculation in the prompt can authorize the key.
+   */
+  authorityEvidence: Pick<StageReleaseContext, 'guideAnswers'> = {},
 ): {
   result: ActivityEvaluationResult;
   activity: ActivityAction;
@@ -143,8 +164,22 @@ export function gradeActivityInScenes(
   if (detection.boundaryClass !== 'not-applicable') {
     throw new TeachingPackageError('ACTIVITY_NOT_FOUND', 'no such activity in this scene');
   }
-  const result = evaluateActivityResponse(activity, response);
-  const explanation = activity.help?.explanation?.trim();
+  const evaluated = evaluateActivityResponse(activity, response);
+  // GT-05 challenge 2 (g): the stored key is re-checked against trusted material whatever
+  // wrote it (a Stage generated before the fix, a workbench `patch_stage`, a persistence
+  // write). Without authority a response is `not_gradable` — never right or wrong — and the
+  // generated explanation is not revealed (as `ungradedActivity` removes it at generation).
+  // Only g5.v16 carries activities (pinned versions drop them at the parse).
+  const unauthoritative =
+    activity.evaluation === 'deterministic' &&
+    evaluated.status !== 'unanswered' &&
+    activityKeyAuthority(activity, {
+      guideItems: guideItemsOfScene(scene, authorityEvidence.guideAnswers),
+    }) === null;
+  const result: ActivityEvaluationResult = unauthoritative
+    ? { status: 'not_gradable', code: 'KEY_INVALID', evidenceClass: 'formative' }
+    : evaluated;
+  const explanation = unauthoritative ? undefined : activity.help?.explanation?.trim();
   const gradingContext = activityGradingContext(activity, result.status);
   return {
     result,
@@ -184,6 +219,7 @@ export async function gradeLearnerActivity(
     request.response,
     request.reveal,
     context.detector,
+    { guideAnswers: context.guideAnswers },
   );
   return {
     versionId: version.id,

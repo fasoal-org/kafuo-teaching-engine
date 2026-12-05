@@ -61,6 +61,7 @@ import {
   gradeTypedResponse,
   typedKeyProblem,
 } from '@/lib/interaction/typed-answers';
+import { parseSingleNumber, type AnswerKey } from '@/lib/math-evaluator';
 
 /** Why a single-scene regeneration of a check quiz with no verifiable key is refused. */
 export const CHECK_QUIZ_KEY_UNVERIFIED = 'CHECK_QUIZ_KEY_UNVERIFIED';
@@ -454,6 +455,26 @@ function stemStatesBookStatement(question: QuizQuestion, reference: CheckQuizRef
 }
 
 /**
+ * GT-05 (challenge 2): a number key states the approved number itself — the same value,
+ * exactly (never the 1 % / 5 % closeness `compareGuideAnswer` allows a printed final line),
+ * and the key itself grades the approved value correct. Shared by the typed check-quiz
+ * branch (g5.v16) and the in-slide activity key authority; the pinned single-choice path
+ * never calls it.
+ */
+export function numberKeyIsApproved(
+  approved: Extract<KafuoTeacherGuideAnswer, { type: 'number' }>,
+  key: Extract<AnswerKey, { type: 'numeric' }>,
+): boolean {
+  const value = parseSingleNumber(String(key.value));
+  if (value === null) return false;
+  const exact = Math.abs(value - approved.value) <= 1e-9 * Math.max(1, Math.abs(approved.value));
+  // A key that asks for its unit is offered the approved value with that unit.
+  const response =
+    key.unitRequired && key.unit ? `${approved.value} ${key.unit}` : String(approved.value);
+  return exact && gradeTypedResponse(response, [key]).outcome === 'correct';
+}
+
+/**
  * GTP DG5-WP3 T6: key verification of a typed check-quiz question (numeric, math
  * expression, true/false) against its reference's approved answer. Reached only when the
  * caller passes `typedAnswers` (a development Teaching Model version; none on staging), so
@@ -476,6 +497,9 @@ function typedKeyFailure(question: QuizQuestion, reference: CheckQuizReference):
         ? 'its key cannot be read one way'
         : 'its key is not the approved answer';
     }
+    // GT-05 (challenge 2, P14): the guide reading's 1 % / 5 % closeness is for a printed
+    // final line, never for a key: the key IS the approved value and accepts it.
+    if (!numberKeyIsApproved(approved, key)) return 'its key is not the approved answer';
     return null;
   }
   if (question.type === 'true_false') {

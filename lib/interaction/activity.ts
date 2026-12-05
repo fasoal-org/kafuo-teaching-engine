@@ -413,7 +413,13 @@ function keyStructural(activity: Pick<ActivityAction, 'key' | 'options' | 'input
     case 'text':
       return (key.accepted ?? []).some((entry) => normalizeText(String(entry)) !== '');
     case 'numeric':
-      return typeof key.value === 'string' && key.value.trim() !== '';
+      // GT-05 challenge 2 (P5): `decimals` is a whole number of 0 or more, or absent; a
+      // negative or fractional one is ignored by the evaluator and would widen authority.
+      return (
+        typeof key.value === 'string' &&
+        key.value.trim() !== '' &&
+        (key.decimals === undefined || (Number.isInteger(key.decimals) && key.decimals >= 0))
+      );
     case 'math_expression':
       return typeof key.expression === 'string' && key.expression.trim() !== '';
     default:
