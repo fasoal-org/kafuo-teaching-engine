@@ -214,7 +214,7 @@ import {
   clearPiStageModelCacheForTests,
   resolvePiStageModel,
 } from '@/lib/server/tutor/pi-teaching-model';
-import { resolveHelpAnchor } from '@/lib/server/tutor/help-service';
+import { prepareHelpTurn, resolveHelpAnchor } from '@/lib/server/tutor/help-service';
 import { readLegacyHelpSlide } from '@/lib/server/tutor/legacy-help-service';
 import { heldAnswersOf } from '@/lib/server/tutor/held-answer-guard';
 import { getKafuoIntegrationClient } from '@/lib/server/tutor/kafuo-integration-client';
@@ -1058,14 +1058,24 @@ describe('GT-01/GT-02: the Pi guard decision is server-authoritative', () => {
       });
       expect(failedVersion.guard?.check('أي رد')).toBe(true);
     }
-    // ...and otherwise behaves as today (no guard). Accepted residual (lead decision): during a
-    // version-read outage, a forged legacy-looking snapshot on a new-content Stage avoids the
-    // guard.
+    // GTP fix-plan V1.1 A2 (owner ruling A2-Q): the former residual is closed. A legacy-looking
+    // snapshot no longer decides anything: a grant WITHOUT the signed Teaching Model claim gets
+    // the answer-free reply (never fail open)...
+    expect(
+      (
+        await resolvePiProtection(new Headers(), clientState(), async () => helpDeps(), {
+          failed: true,
+        })
+      ).guard?.check('أي رد'),
+    ).toBe(true);
+    // ...and a grant whose signed claim names a pinned version keeps today's behaviour (DEC-04).
+    state.piGrants = [{ ...grant, teachingModelVersion: 'g5.v12' }];
     expect(
       await resolvePiProtection(new Headers(), clientState(), async () => helpDeps(), {
         failed: true,
       }),
     ).toEqual({ guard: null });
+    state.piGrants = [grant];
     // The held set cannot be computed (context, Stage store).
     for (const fault of ['context', 'stage-load'] as const) {
       reset(fault, GENERATED);
@@ -1247,14 +1257,32 @@ describe('GT-01/GT-02: the Pi guard decision is server-authoritative', () => {
     );
   });
 
-  it('route: a version-read fault with nothing cached keeps today’s behaviour on a legacy snapshot', async () => {
+  it('route: a version-read fault decides from the signed grant claim, never the snapshot (A2)', async () => {
     reset('none', EXISTING);
+    // GTP fix-plan V1.1 A2-Q: no claim (a grant minted before A2) ⇒ the answer-free reply,
+    // whatever legacy-looking snapshot the client sends.
     state.piGrants = [grant];
     vi.mocked(readVersion).mockRejectedValueOnce(new Error('db down'));
+    const unclaimed = await piTurn(new Headers(), clientState());
+    expect(unclaimed.teachingModelVersion).toBeUndefined();
+    expect(unclaimed.protection.guard?.check('أي رد')).toBe(true);
+    // A pinned claim keeps today's behaviour (no guard, today's identity) during the fault.
+    state.piGrants = [{ ...grant, teachingModelVersion: 'g5.v12' }];
+    vi.mocked(readVersion).mockRejectedValueOnce(new Error('db down'));
     expect(await piTurn(new Headers(), clientState())).toEqual({
-      teachingModelVersion: undefined,
+      teachingModelVersion: 'g5.v12',
       protection: { guard: null },
     });
+    // A g5.v16 claim (staff preview) fails closed even on a legacy-looking snapshot.
+    state.piGrants = [{ ...staffGrant, teachingModelVersion: 'g5.v16' }];
+    vi.mocked(readVersion).mockRejectedValueOnce(new Error('db down'));
+    const v16Claim = await piTurn(new Headers(), clientState());
+    expect(v16Claim.protection.guard?.check('أي رد')).toBe(true);
+    // A-N1 during the fault: a real learner whose claim is g5.v16 is refused.
+    state.piGrants = [{ ...grant, teachingModelVersion: 'g5.v16' }];
+    vi.mocked(readVersion).mockRejectedValueOnce(new Error('db down'));
+    expect((await piTurn(new Headers(), clientState())).protection.refused).toBe(true);
+    state.piGrants = [grant];
     // A snapshot showing new content still fails closed.
     vi.mocked(readVersion).mockRejectedValueOnce(new Error('db down'));
     const generated = await piTurn(new Headers(), { ...clientState(), scenes: GENERATED });
@@ -1348,16 +1376,27 @@ describe('GT-01/GT-02: the Pi guard decision is server-authoritative', () => {
       }
     });
 
-    it('one grant, version read fault: the legacy-on-fault rule (GENERATED still fails closed)', async () => {
+    it('one grant, version read fault: decided by the signed claim (A2), GENERATED fails closed', async () => {
       reset('none', EXISTING);
-      state.piGrants = [grant];
       vi.mocked(readVersion).mockReset();
       vi.mocked(readVersion).mockRejectedValue(new Error('db down'));
+      // GTP fix-plan V1.1 A2-Q: no claim ⇒ answer-free, even on a legacy snapshot.
+      state.piGrants = [grant];
+      expect(
+        (
+          await resolvePiProtection(new Headers(), unnamed(EXISTING), async () => helpDeps(), {
+            failed: false,
+          })
+        ).guard?.check('أي رد'),
+      ).toBe(true);
+      // A pinned claim: today's behaviour (DEC-04).
+      state.piGrants = [{ ...grant, teachingModelVersion: 'g5.v12' }];
       expect(
         await resolvePiProtection(new Headers(), unnamed(EXISTING), async () => helpDeps(), {
           failed: false,
         }),
       ).toEqual({ guard: null });
+      state.piGrants = [grant];
       // A snapshot showing new content (or a held marker, or the capability) fails closed.
       const generated = await resolvePiProtection(
         new Headers(),
@@ -1374,5 +1413,153 @@ describe('GT-01/GT-02: the Pi guard decision is server-authoritative', () => {
       );
       expect(capable.guard?.check('أي رد')).toBe(true);
     });
+
+    it('A2: several grants with a fault decide from their signed claims (pinned: no guard)', async () => {
+      reset('none', EXISTING);
+      state.piGrants = [
+        { ...grant, teachingModelVersion: 'g5.v12' },
+        { ...grant, stageId: 'stage-two', versionId: TWO, teachingModelVersion: 'g5.v12' },
+      ];
+      vi.mocked(readVersion).mockReset();
+      vi.mocked(readVersion).mockRejectedValue(new Error('db down'));
+      expect(
+        await resolvePiProtection(new Headers(), unnamed(EXISTING), async () => helpDeps(), {
+          failed: false,
+        }),
+      ).toEqual({ guard: null });
+    });
+  });
+});
+
+/**
+ * GTP fix-plan V1.1 A2 (GT-01, R3-04; owner ruling A2-Q): the guard corpus of a held scene
+ * also covers its activities' own stored keys and the value of a closed calculation its
+ * prompt asks for (provisional until C2 binds activity authority). A held scene whose guard
+ * set is still EMPTY gets the answer-free reply in both Pi (Stage-wide, whatever
+ * `currentSceneId` says) and Stage Help. A version read fault in Help never reaches the model.
+ */
+describe('A2: guard corpus and the empty-set rule (Pi and Help)', () => {
+  const v16 = {
+    teachingModelVersion: 'g5.v16',
+    failed: false,
+    version: { id: VERSION, currentStageId: STAGE, status: 'approved' },
+  };
+  const activity = (prompt: string, key: unknown) => ({
+    id: 'act-1',
+    type: 'activity',
+    pattern: 'check',
+    prompt,
+    inputType: 'numeric',
+    evaluation: 'deterministic',
+    key,
+  });
+  const withActivity = (act: unknown) => [
+    explain,
+    { ...check, attemptBoundary: { boundaryActionIndex: 3 }, actions: [...check.actions, act] },
+  ];
+  const piState = (scenes: unknown[], currentSceneId = 'scene-check') => ({
+    stage: { id: STAGE, language: 'ar' },
+    currentSceneId,
+    scenes,
+  });
+  beforeEach(() => {
+    vi.stubEnv('TEACHING_ENGINE_SERVICE_KEY', 'svc');
+  });
+
+  it('A-N3 / empty set: a held scene with no guide answer and no key gets the answer-free reply in Pi', async () => {
+    for (const currentSceneId of ['scene-check', 'scene-explain']) {
+      reset('none', GENERATED);
+      state.guide = null;
+      state.piGrants = [staffGrant];
+      const protection = await resolvePiProtection(
+        new Headers(),
+        piState(GENERATED, currentSceneId),
+        async () => helpDeps(),
+        v16,
+      );
+      expect([...(protection.heldScenes?.keys() ?? [])]).toEqual(['scene-check']);
+      // Stage-wide: every reply of the turn is replaced while the scene is held.
+      expect(protection.guard?.check('ابدأ بتحديد الميل.')).toBe(true);
+    }
+  });
+
+  it('the guard covers an activity key and the prompt’s closed-calculation value', async () => {
+    reset('none', withActivity(activity('كم ناتج 15 ÷ 3؟', { kind: 'numeric', value: '5' })));
+    state.piGrants = [staffGrant];
+    const byKey = await resolvePiProtection(
+      new Headers(),
+      piState(withActivity(activity('كم ناتج 15 ÷ 3؟', { kind: 'numeric', value: '5' }))),
+      async () => helpDeps(),
+      v16,
+    );
+    expect(byKey.guard?.check('الناتج يساوي 5')).toBe(true);
+    expect(byKey.guard?.check('ابدأ بتحديد الميل.')).toBe(false);
+    // No key at all: the prompt's own closed calculation is still guarded.
+    const noKey = withActivity(activity('كم ناتج 15 ÷ 3؟', undefined));
+    reset('none', noKey);
+    state.piGrants = [staffGrant];
+    const byCalculation = await resolvePiProtection(
+      new Headers(),
+      piState(noKey),
+      async () => helpDeps(),
+      v16,
+    );
+    expect(byCalculation.guard?.check('الناتج يساوي 5')).toBe(true);
+    expect(byCalculation.guard?.check('ابدأ بتحديد الميل.')).toBe(false);
+  });
+
+  async function helpGuard(grantUsed: VerifiedLearnerGrant) {
+    const anchor = await resolveHelpAnchor(helpDeps(), grantUsed, {
+      versionId: VERSION,
+      stageId: STAGE,
+      sceneId: 'scene-check',
+      attemptReleaseCapable: true,
+    });
+    const prepared = await prepareHelpTurn(
+      { history: [], turnId: 't-1' } as never,
+      {
+        academic: null,
+        selection: {
+          units: [],
+          capped: false,
+          droppedUnitIds: [],
+          totalChars: 0,
+          truncated: false,
+        },
+        scope: { decision: 'scene', overlap: 0, keywordCount: 0 },
+        lineage: { status: 'own_attempt', resolvedAttemptId: null },
+        anchor,
+        candidates: [],
+        stepRef: null,
+        intentHint: null,
+      } as never,
+    );
+    return (prepared as { replyGuard?: (reply: string) => boolean }).replyGuard;
+  }
+
+  it('A-N12: Stage Help on a held scene with an empty guard set gets the answer-free reply', async () => {
+    reset('none', GENERATED);
+    state.guide = null;
+    const guard = await helpGuard(staffGrant);
+    expect(guard).toBeDefined();
+    expect(guard?.('ابدأ بتحديد الميل.')).toBe(true);
+  });
+
+  it('Help with a non-empty set stays value-based (an activity key guarded)', async () => {
+    reset('none', withActivity(activity('كم ناتج 15 ÷ 3؟', { kind: 'numeric', value: '5' })));
+    const guard = await helpGuard(staffGrant);
+    expect(guard?.('الناتج يساوي 5')).toBe(true);
+    expect(guard?.('ابدأ بتحديد الميل.')).toBe(false);
+  });
+
+  it('legacy (pinned, no new content) Help still gets no guard', async () => {
+    reset('none', EXISTING);
+    expect(await helpGuard(grant)).toBeUndefined();
+  });
+
+  it('A2 Help: a version read fault never reaches the model (fails closed, retryable)', async () => {
+    reset('none', GENERATED);
+    vi.mocked(readVersion).mockRejectedValueOnce(new Error('db down'));
+    await expect(helpGuard(staffGrant)).rejects.toThrow();
   });
 });

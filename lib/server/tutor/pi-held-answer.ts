@@ -39,6 +39,7 @@ import { renderSceneText } from '@/lib/server/teaching-package/question-generati
 import { isVerifiedLearnerGrant, type VerifiedLearnerGrant } from '@/lib/server/tutor/guards';
 import { resolveHelpAnchor } from '@/lib/server/tutor/help-service';
 import {
+  answerFreeReplyGuard,
   heldAnswerReplyGuard,
   heldAnswersOf,
   type HeldAnswerReplyGuard,
@@ -84,23 +85,6 @@ type PiStoreState = { stage?: unknown; scenes?: unknown; currentSceneId?: string
 const FAIL_CLOSED = (language: 'ar' | 'en'): PiReplyGuard => ({ check: () => true, language });
 
 /**
- * Today's client-snapshot predicate ({@link legacyPiReplyGuard}): the capability, a held
- * marker or new content in the scenes the client sent. Any scene's marker counts.
- */
-function snapshotShowsNewContent(headers: Headers, storeState: PiStoreState): boolean {
-  const scenes = Array.isArray(storeState.scenes) ? storeState.scenes : [];
-  return (
-    declaresAttemptRelease(headers) ||
-    scenes.some(
-      (scene) =>
-        (scene as { attemptBoundary?: { state?: unknown } } | null)?.attemptBoundary?.state ===
-        'held',
-    ) ||
-    isNewContentStage(scenes)
-  );
-}
-
-/**
  * GTP remediation GT-01/GT-02 (FS-04): the protection of one Pi request, decided on the
  * SERVER whenever a verified learner grant names the Stage. `stageModel` is the route's one
  * version read (`resolvePiStageModel`, shared with GT-12); no second version read is made.
@@ -110,8 +94,10 @@ function snapshotShowsNewContent(headers: Headers, storeState: PiStoreState): bo
  *   that grant's Stage, read and decided as below (a read fault: the legacy-on-fault rule,
  *   round-3 fix 4); several → the fixed-reply guard when any grant's version is g5.v16 or
  *   unknown, else none (round-3 fix 4: each model through the cache).
- * - The version read failed: the fixed-reply guard (fail closed) on a cached g5.v16 version
- *   or a snapshot showing new content; otherwise no guard, as today (challenge fix 3).
+ * - The version read failed (GTP fix-plan V1.1 A2, owner ruling A2-Q): the grant's signed
+ *   Teaching Model claim decides (else a cached version): g5.v16 or no claim at all → the
+ *   fixed-reply guard (never fail open); a pinned claim → no guard (DEC-04). The client
+ *   snapshot never decides.
  * - No such version (a true not-found): no guard.
  * - A pinned version (any but g5.v16): no guard and no further read (DEC-04).
  * - g5.v16: the Stage is read and projected server-side with the learner read's own hold
@@ -155,8 +141,9 @@ export async function resolvePiProtection(
     if (learnerGrants.length !== 1) {
       for (const entry of learnerGrants) {
         const model = await resolvePiStageModel(headers, { id: entry.stageId }, resolveDeps);
+        // GTP fix-plan V1.1 A2: on a read fault the model is the grant's signed claim (or a
+        // cached version); none at all fails closed, a pinned one keeps today's behaviour.
         if (
-          model.failed ||
           !model.teachingModelVersion ||
           allowsDevelopmentVisualActions({ version: model.teachingModelVersion })
         ) {
@@ -174,18 +161,20 @@ export async function resolvePiProtection(
   // GTP fix-plan V1.1 A1a: a g5.v16 Stage is not served to a learner grant without the
   // staff-preview audience (the same decision as the document read, Help and the learner-stage
   // routes). A cached g5.v16 version decides it during a read fault too.
-  if (!learnerAudienceAdmits(grant, stageModel.teachingModelVersion)) {
+  // GTP fix-plan V1.1 A2: when the version cannot be read, the grant's SIGNED claim decides
+  // (then a cached version); the client snapshot never does.
+  const faultModel = stageModel.failed
+    ? (grant.teachingModelVersion ?? stageModel.teachingModelVersion)
+    : stageModel.teachingModelVersion;
+  if (!learnerAudienceAdmits(grant, faultModel)) {
     return { guard: null, refused: true };
   }
   if (stageModel.failed) {
-    // GTP remediation challenge fix 3: the version could not be read. A known g5.v16 Stage
-    // (cached), or a snapshot showing new content, a held marker or the capability (today's
-    // predicate), fails closed; anything else is served as today (no guard), so a pinned
-    // Stage is not answered with the fixed reply on every turn during a database fault.
-    // Accepted residual: during that fault, a forged legacy-looking snapshot of a
-    // new-content Stage whose version is not cached avoids the guard.
-    return allowsDevelopmentVisualActions({ version: stageModel.teachingModelVersion }) ||
-      snapshotShowsNewContent(headers, storeState)
+    // Owner ruling A2-Q (never fail open): a g5.v16 claim, or no claim at all (a grant minted
+    // before A2 with nothing cached), gets the answer-free reply. A pinned claim keeps today's
+    // behaviour (no guard), so a pinned Stage is not answered with the fixed reply on every
+    // turn during a database fault (DEC-04). The former snapshot residual is closed.
+    return !faultModel || allowsDevelopmentVisualActions({ version: faultModel })
       ? { guard: FAIL_CLOSED(language) }
       : { guard: null };
   }
@@ -239,8 +228,14 @@ export async function resolvePiProtection(
       const stored = storedScenes.find((entry) => entry.id === id);
       if (!stored) continue;
       const answers = readContext ? heldAnswersOfScene(stored, readContext) : [];
+      // GTP fix-plan V1.1 A2: a held scene with an empty guard set (no guide answer, key or
+      // closed calculation) gets the answer-free reply, Stage-wide.
       checks.push(
-        heldAnswerReplyGuard(answers, [renderSceneText(projectedScene, { quizAnalysis: false })]),
+        answers.length === 0
+          ? answerFreeReplyGuard
+          : heldAnswerReplyGuard(answers, [
+              renderSceneText(projectedScene, { quizAnalysis: false }),
+            ]),
       );
     }
     return {
@@ -347,7 +342,12 @@ async function legacyPiReplyGuard(
       attemptReleaseCapable: capable,
     });
     const held = heldAnswersOf(anchor);
-    return held ? { check: heldAnswerReplyGuard(held, [anchor.sceneText]), language } : null;
+    if (!held) return null;
+    return {
+      check:
+        held.length === 0 ? answerFreeReplyGuard : heldAnswerReplyGuard(held, [anchor.sceneText]),
+      language,
+    };
   } catch (error) {
     // GTP final review fix 5: past the legacy return and with a verified learner grant for
     // the Stage, this is the enforcing path; any failure fails closed (every reply of the

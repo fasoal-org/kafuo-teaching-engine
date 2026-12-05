@@ -151,6 +151,11 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       ...(mode === 'learner' && typeof learnerRef === 'string' ? { learnerRef } : {}),
       ...(student ? { student } : {}),
       ...(audience ? { audience } : {}),
+      // GTP fix-plan V1.1 A2: the version row read above names the Teaching Model; it is signed
+      // into the learner handoff (and from there the grant). Ignored for authoring modes.
+      ...(mode === 'learner' && typeof version.teachingModel?.version === 'string'
+        ? { teachingModelVersion: version.teachingModel.version }
+        : {}),
     });
     return NextResponse.json({
       url: `/api/teaching-packages/editor-handoff?token=${encodeURIComponent(token)}`,

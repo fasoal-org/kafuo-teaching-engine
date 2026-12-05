@@ -46,6 +46,7 @@ import {
   isKafuoIntegrationConfigured,
 } from '@/lib/server/tutor/kafuo-integration-client';
 import {
+  answerFreeReplyGuard,
   heldAnswerReplyGuard,
   heldAnswersOf,
   rememberHeldAnswers,
@@ -213,7 +214,8 @@ export async function resolveHelpAnchor(
     { versionId, stageId, sceneId },
   );
   const held = heldAnswers as HeldAnswer[] | null;
-  if (held && held.length > 0) rememberHeldAnswers(anchor, held);
+  // GTP fix-plan V1.1 A2: an empty list still marks the anchor held (answer-free help).
+  if (held) rememberHeldAnswers(anchor, held);
   return anchor;
 }
 
@@ -555,7 +557,15 @@ export async function prepareHelpTurn(
     grounding,
     history: { turns: ctx.history },
     helpMode: true,
-    ...(heldAnswers ? { replyGuard: heldAnswerReplyGuard(heldAnswers, [anchor.sceneText]) } : {}),
+    // GTP fix-plan V1.1 A2: a held anchor with an empty guard set gets the answer-free reply.
+    ...(heldAnswers
+      ? {
+          replyGuard:
+            heldAnswers.length === 0
+              ? answerFreeReplyGuard
+              : heldAnswerReplyGuard(heldAnswers, [anchor.sceneText]),
+        }
+      : {}),
     ...(teacherIdentity ? { teacherIdentity } : {}),
     lessonTitle: anchor.document.stage.name ?? null,
     // FC-A05 (D-2 a): additive SSE-only reason so the app can show the scope notice and the

@@ -43,6 +43,7 @@ import {
   withholdStageScenes,
   type HeldActivity,
 } from '@/lib/server/teaching-package/attempt-release';
+import { promptCalculationValue } from '@/lib/server/teaching-package/activity-key-authority';
 import type { HeldAnswer } from '@/lib/server/tutor/held-answer-guard';
 import type { LearnerAccessScope } from '@/lib/server/tutor/learner-access';
 import type { KafuoTeacherGuideAnswer } from '@/lib/types/teaching-package';
@@ -97,19 +98,97 @@ export function guideAnswersByUnit(
   return out;
 }
 
-/** GTP DG5 T4: the held answers of one scene (its units' guide answers), never delivered. */
+/**
+ * GTP DG5 T4: the held answers of one scene (its units' guide answers), never delivered.
+ * GTP fix-plan V1.1 A2 (guard corpus): plus its activities' own stored keys and the value of
+ * a closed calculation an activity prompt asks for ({@link activityHeldAnswers}). Provisional
+ * until C2 binds each activity to its authority: today every stored key of a held scene is
+ * guarded. Read from the STORED scene (a withheld view has no keys).
+ */
 export function heldAnswersOfScene(
-  scene: { sourceContentUnitIds?: unknown },
+  scene: { sourceContentUnitIds?: unknown; actions?: unknown },
   context: Pick<StageReleaseContext, 'guideAnswers' | 'unitTexts'>,
 ): HeldAnswer[] {
   const units = Array.isArray(scene.sourceContentUnitIds) ? scene.sourceContentUnitIds : [];
-  return units.flatMap((unit) => {
+  const guide = units.flatMap((unit) => {
     const unitId = String(unit);
     return (context.guideAnswers?.[unitId] ?? []).map((answer) => ({
       answer,
       bookText: context.unitTexts.get(unitId) ?? '',
     }));
   });
+  return [...guide, ...activityHeldAnswers(scene)];
+}
+
+const CHOICE_LETTER = /^[A-Da-dأبجد]$/u;
+
+function numberAnswer(value: string, unit?: string): KafuoTeacherGuideAnswer | null {
+  const parsed = Number(value.trim());
+  if (value.trim() === '' || !Number.isFinite(parsed)) return null;
+  return { type: 'number', value: parsed, ...(unit ? { unit } : {}) };
+}
+
+function textAnswer(value: string): KafuoTeacherGuideAnswer | null {
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  return numberAnswer(trimmed) ?? { type: 'text', value: trimmed };
+}
+
+/**
+ * GTP fix-plan V1.1 A2: the answers an activity of a held scene must not state before the
+ * learner's try: its stored key (every kind) and the value of the ONE closed calculation its
+ * prompt asks for (`promptCalculationValue`). The prompt is the given (a value it shows is
+ * not a leak).
+ */
+export function activityHeldAnswers(scene: { actions?: unknown }): HeldAnswer[] {
+  const actions = Array.isArray(scene.actions) ? scene.actions : [];
+  const out: HeldAnswer[] = [];
+  for (const raw of actions) {
+    const action = raw as {
+      type?: unknown;
+      prompt?: unknown;
+      key?: unknown;
+      options?: unknown;
+    } | null;
+    if (!action || action.type !== 'activity') continue;
+    const prompt = typeof action.prompt === 'string' ? action.prompt : '';
+    const push = (answer: KafuoTeacherGuideAnswer | null) => {
+      if (answer) out.push({ answer, bookText: prompt });
+    };
+    const calculated = promptCalculationValue(prompt);
+    if (calculated !== null) push({ type: 'number', value: calculated });
+    const key = action.key as
+      | { kind: 'choice'; values?: unknown }
+      | { kind: 'true_false'; value?: unknown }
+      | { kind: 'numeric'; value?: unknown; unit?: unknown }
+      | { kind: 'math_expression'; expression?: unknown }
+      | { kind: 'text'; accepted?: unknown }
+      | null
+      | undefined;
+    if (!key || typeof key !== 'object') continue;
+    if (key.kind === 'numeric' && typeof key.value === 'string') {
+      push(numberAnswer(key.value, typeof key.unit === 'string' ? key.unit : undefined));
+    } else if (key.kind === 'true_false' && typeof key.value === 'boolean') {
+      push({ type: 'bool', value: key.value });
+    } else if (key.kind === 'math_expression' && typeof key.expression === 'string') {
+      push(textAnswer(key.expression));
+    } else if (key.kind === 'text' && Array.isArray(key.accepted)) {
+      for (const accepted of key.accepted) {
+        if (typeof accepted === 'string') push(textAnswer(accepted));
+      }
+    } else if (key.kind === 'choice' && Array.isArray(key.values)) {
+      const options = Array.isArray(action.options)
+        ? (action.options as Array<{ label?: unknown; value?: unknown }>)
+        : [];
+      for (const value of key.values) {
+        if (typeof value !== 'string') continue;
+        if (CHOICE_LETTER.test(value.trim())) push({ type: 'choice', value: value.trim() });
+        const label = options.find((option) => option?.value === value)?.label;
+        push(textAnswer(typeof label === 'string' ? label : value));
+      }
+    }
+  }
+  return out;
 }
 
 /** Review M1: the context could not be read; the caller answers 503 (retryable). */
@@ -443,8 +522,9 @@ export function helpSceneHold(options: {
       );
       const context = read as StageReleaseContext | null;
       if (options.onHeldAnswers && context && result.heldSceneIds.includes(scene.id)) {
-        const answers = heldAnswersOfScene(scene, context);
-        if (answers.length > 0) options.onHeldAnswers(answers);
+        // GTP fix-plan V1.1 A2: told even when the set is empty (a held scene with nothing
+        // to compare gets the answer-free reply, never no guard).
+        options.onHeldAnswers(heldAnswersOfScene(scene, context));
       }
       return result.body as typeof scene;
     } catch (error) {

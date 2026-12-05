@@ -79,6 +79,11 @@ export interface EditorHandoffPayload {
    * (every handoff minted before the field existed) ⇒ a real learner.
    */
   audience?: LearnerGrantAudience;
+  /**
+   * GTP fix-plan V1.1 A2: learner handoffs only, the pinned version's Teaching Model version
+   * (`teachingModel.version` of the row the mint route read). Absent on older handoffs.
+   */
+  teachingModelVersion?: string;
 }
 
 export interface EditorGrantPayload {
@@ -105,6 +110,13 @@ export interface EditorGrantPayload {
    * grants minted before the field existed ⇒ a real learner.
    */
   audience?: LearnerGrantAudience;
+  /**
+   * GTP fix-plan V1.1 A2: learner grants only, the pinned version's Teaching Model version,
+   * signed at mint from the server's version row (approved / superseded versions are
+   * immutable). When the version cannot be read, Pi and Help decide from THIS claim, never from
+   * a client snapshot; a grant without it gets the answer-free reply (owner ruling A2-Q).
+   */
+  teachingModelVersion?: string;
 }
 
 export interface VerifiedEditorGrant {
@@ -119,6 +131,16 @@ export interface VerifiedEditorGrant {
   student?: LearnerStudentContext;
   /** GTP fix-plan V1.1 A1: present only on a learner grant of a registered staff test-student. */
   audience?: LearnerGrantAudience;
+  /** GTP fix-plan V1.1 A2: the signed Teaching Model claim (learner grants only). */
+  teachingModelVersion?: string;
+}
+
+const MAX_TEACHING_MODEL_VERSION_CHARS = 64;
+
+function isTeachingModelClaim(value: unknown): value is string {
+  return (
+    typeof value === 'string' && value !== '' && value.length <= MAX_TEACHING_MODEL_VERSION_CHARS
+  );
 }
 
 const HANDOFF_TTL_MS = 5 * 60 * 1000;
@@ -148,6 +170,8 @@ export function mintEditorHandoffToken(input: {
   student?: LearnerStudentContext;
   /** A1b: learner handoffs only; ignored for other purposes. */
   audience?: LearnerGrantAudience;
+  /** A2: learner handoffs only; ignored for other purposes. */
+  teachingModelVersion?: string;
   now?: number;
 }): { token: string; expiresAt: number } {
   const now = input.now ?? Date.now();
@@ -166,6 +190,9 @@ export function mintEditorHandoffToken(input: {
     ...(input.purpose === 'learner' && input.student ? { student: input.student } : {}),
     ...(input.purpose === 'learner' && input.audience === STAFF_PREVIEW_AUDIENCE
       ? { audience: STAFF_PREVIEW_AUDIENCE }
+      : {}),
+    ...(input.purpose === 'learner' && isTeachingModelClaim(input.teachingModelVersion)
+      ? { teachingModelVersion: input.teachingModelVersion }
       : {}),
   };
   return { token: encodeSigned(payload), expiresAt };
@@ -239,6 +266,11 @@ function grantFromPayload(payload: EditorGrantPayload): VerifiedEditorGrant | nu
     ...(payload.purpose === 'learner' && payload.audience === STAFF_PREVIEW_AUDIENCE
       ? { audience: STAFF_PREVIEW_AUDIENCE }
       : {}),
+    // A2: only a well-formed claim, only on a learner grant; anything else reads as absent
+    // (no claim ⇒ the answer-free reply on a version-read fault).
+    ...(payload.purpose === 'learner' && isTeachingModelClaim(payload.teachingModelVersion)
+      ? { teachingModelVersion: payload.teachingModelVersion }
+      : {}),
   };
 }
 
@@ -256,6 +288,8 @@ export function buildEditorGrantPayload(input: {
   student?: LearnerStudentContext;
   /** A1: the handoff's audience, carried onto the grant (learner purpose only). */
   audience?: LearnerGrantAudience;
+  /** A2: the pinned version's Teaching Model, signed onto the grant (learner purpose only). */
+  teachingModelVersion?: string;
   now?: number;
 }): { payload: EditorGrantPayload; token: string } {
   const now = input.now ?? Date.now();
@@ -274,6 +308,9 @@ export function buildEditorGrantPayload(input: {
     ...(input.purpose === 'learner' && input.student ? { student: input.student } : {}),
     ...(input.purpose === 'learner' && input.audience === STAFF_PREVIEW_AUDIENCE
       ? { audience: STAFF_PREVIEW_AUDIENCE }
+      : {}),
+    ...(input.purpose === 'learner' && isTeachingModelClaim(input.teachingModelVersion)
+      ? { teachingModelVersion: input.teachingModelVersion }
       : {}),
   };
   return { payload, token: encodeSigned(payload) };

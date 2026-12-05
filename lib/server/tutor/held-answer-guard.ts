@@ -92,11 +92,22 @@ export function heldAnswerReplyGuard(
   };
 }
 
+/**
+ * GTP fix-plan V1.1 A2 (owner ruling A2-Q): the guard of a held scene whose guard set is
+ * EMPTY (no guide answer, no activity key, no closed calculation). Nothing can be compared, so
+ * every reply is replaced with the answer-free one until the scene is released; never fail
+ * open. Callers use it in place of {@link heldAnswerReplyGuard} when the answers are empty.
+ */
+export const answerFreeReplyGuard: HeldAnswerReplyGuard = () => true;
+
 // ── anchor registry (server-side only; the anchor's shape is unchanged) ─────────────────
 
 const HELD_ANSWERS = new WeakMap<object, readonly HeldAnswer[]>();
 
-/** Marks a server-side anchor (a resolved Help scene) as held, with its answers. */
+/**
+ * Marks a server-side anchor (a resolved Help scene) as held, with its answers. A2: an empty
+ * list marks a held scene whose guard set is empty (answer-free help).
+ */
 export function rememberHeldAnswers(anchor: object, answers: readonly HeldAnswer[]): void {
   HELD_ANSWERS.set(anchor, answers);
 }

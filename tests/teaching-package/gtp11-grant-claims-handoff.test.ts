@@ -197,3 +197,46 @@ describe('A1b: audience from the verified backend handoff into the signed grant'
     expect(verifyEditorHandoffToken(forged)).toBeNull();
   });
 });
+
+/**
+ * GTP fix-plan V1.1 A2 (GT-01): the pinned version's Teaching Model is signed into the learner
+ * grant (from the server's own version read at mint; at redeem for a handoff minted before the
+ * field). Authoring grants never carry it (a draft's Teaching Model can be relinked).
+ */
+describe('A2: the signed teachingModelVersion claim', () => {
+  it('a learner handoff and its grant carry the version row’s Teaching Model', async () => {
+    for (const model of ['g5.v16', 'g5.v12']) {
+      routeMocks.getVersion.mockResolvedValue(version('approved', model));
+      const token = await handoffToken(
+        await mint({ mode: 'learner', learnerRef: LEARNER_REF, ...STUDENT_FIELDS }),
+      );
+      expect(verifyEditorHandoffToken(token)).toMatchObject({ teachingModelVersion: model });
+      expect(redeemedGrant(await redeem(token))).toMatchObject({
+        purpose: 'learner',
+        teachingModelVersion: model,
+      });
+    }
+  });
+
+  it('a learner handoff minted before the field gets the claim from the redeem’s version read', async () => {
+    routeMocks.getVersion.mockResolvedValue(version('approved', 'g5.v16'));
+    const { token } = mintEditorHandoffToken({
+      tenantId: 'tenant-c',
+      versionId: 'tpv-gtp11-claims',
+      stageId: 'stage-claims',
+      capability: 'read',
+      purpose: 'learner',
+      learnerRef: LEARNER_REF,
+    });
+    expect(redeemedGrant(await redeem(token))).toMatchObject({ teachingModelVersion: 'g5.v16' });
+  });
+
+  it('authoring preview/edit grants never carry the claim', async () => {
+    routeMocks.getVersion.mockResolvedValue(version('draft', 'g5.v16'));
+    for (const mode of ['preview', 'edit']) {
+      const token = await handoffToken(await mint({ mode }));
+      expect(verifyEditorHandoffToken(token)).not.toHaveProperty('teachingModelVersion');
+      expect(redeemedGrant(await redeem(token))).not.toHaveProperty('teachingModelVersion');
+    }
+  });
+});

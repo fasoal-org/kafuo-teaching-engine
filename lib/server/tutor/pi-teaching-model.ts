@@ -120,7 +120,11 @@ export async function resolvePiStageModel(
     }
     return { failed: false };
   } catch {
-    // A known g5.v16 version stays known (the protection fails closed on it).
-    return cached !== undefined ? { teachingModelVersion: cached, failed: true } : { failed: true };
+    // GTP fix-plan V1.1 A2: a learner grant's SIGNED Teaching Model claim names the version
+    // during the fault (then a cached one); the client's value is never used. With neither,
+    // the protection gives the answer-free reply (owner ruling A2-Q).
+    const claim = learnerRead ? grant.teachingModelVersion : undefined;
+    const known = claim ?? cached;
+    return known !== undefined ? { teachingModelVersion: known, failed: true } : { failed: true };
   }
 }

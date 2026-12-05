@@ -100,6 +100,13 @@ export async function GET(req: NextRequest) {
       ...(payload.purpose === 'learner' && payload.student ? { student: payload.student } : {}),
       // GTP fix-plan V1.1 A1b: the staff-preview audience rides from handoff to grant.
       ...(payload.purpose === 'learner' && payload.audience ? { audience: payload.audience } : {}),
+      // GTP fix-plan V1.1 A2: the signed Teaching Model claim, from the mint's version read, or
+      // (a handoff minted before the field) from the version row this redeem just read.
+      ...(payload.purpose === 'learner'
+        ? {
+            teachingModelVersion: payload.teachingModelVersion ?? version.teachingModel?.version,
+          }
+        : {}),
     });
     const cookieValue = grantCookieValueForRedeem(req.headers, grantToken, grant.stageId);
     // A native client asks for JSON: the IDENTICAL verification and cookies,
