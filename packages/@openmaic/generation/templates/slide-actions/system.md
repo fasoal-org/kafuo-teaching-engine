@@ -138,6 +138,10 @@ Initiate classroom discussion, suitable for segments requiring student reflectio
 
 ---
 
+{{/if}}{{#if v16VisualActions}}{{snippet:slide-visual-actions-v16}}
+
+---
+
 {{/if}}## Design Requirements
 
 ### 1. Speech Content

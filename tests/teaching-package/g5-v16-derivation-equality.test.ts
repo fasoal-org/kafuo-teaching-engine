@@ -66,6 +66,12 @@ const PARTICIPATION_V16_SECTION = `${readFileSync(
   'utf8',
 ).trim()}\n\n---\n\n`;
 
+/** Challenge 2 (WB03–WB06, DG4 B.11 item 2): the g5.v16 visual-actions snippet. */
+const VISUAL_ACTIONS_V16_SECTION = `${readFileSync(
+  join(process.cwd(), 'packages/@openmaic/generation/snippets/slide-visual-actions-v16.md'),
+  'utf8',
+).trim()}\n\n---\n\n`;
+
 /**
  * GT-05 (remediation, 5 Dec 2026): the participation snippet's key rules, as [DG5 W1 text,
  * GT-05 text]. A key never verifies itself (no «accepts its own answer»); the reasoning
@@ -414,6 +420,18 @@ export const LEDGER: LedgerEntry[] = [
       GT05_PARTICIPATION_CHANGES.reduce(
         (current, [before, after]) => replaceOnce(current, before, after, key),
         text,
+      ),
+  },
+  {
+    id: 'Challenge 2 WB03–WB06 visual actions (spotlight/laser target, annotate, reveal; no anchor; DG4 B.11 item 2)',
+    // Every narration system prompt, right after the participation section.
+    selects: (key) => isCell(key, { recipient: 'narration', part: 'system' }),
+    apply: (text, key) =>
+      replaceOnce(
+        text,
+        '## Design Requirements',
+        `${VISUAL_ACTIONS_V16_SECTION}## Design Requirements`,
+        key,
       ),
   },
   {

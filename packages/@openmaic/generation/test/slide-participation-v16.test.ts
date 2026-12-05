@@ -77,10 +77,16 @@ async function quizSystem(version?: string): Promise<string> {
 }
 
 describe('DG5 W1 — participation snippet (slide narration)', () => {
-  it('g5.v16: the snippet once, right before Design Requirements', async () => {
+  it('g5.v16: the snippet once, right before the visual-actions block and Design Requirements', async () => {
     const system = await narrationSystem('g5.v16');
     expect(system.split(SNIPPET).length - 1).toBe(1);
-    expect(system).toContain(`${SNIPPET}\n\n---\n\n## Design Requirements`);
+    // Challenge 2 (WB03–WB06): the g5.v16 visual-actions block now follows it, then
+    // Design Requirements, as before.
+    const VISUAL = readFileSync(
+      fileURLToPath(new URL('../snippets/slide-visual-actions-v16.md', import.meta.url)),
+      'utf8',
+    ).trim();
+    expect(system).toContain(`${SNIPPET}\n\n---\n\n${VISUAL}\n\n---\n\n## Design Requirements`);
     expect(system).toContain('`prediction`, `self_explanation` and `reflection` are acknowledged');
     expect(system).toContain('Mathematics: at most one pause per slide');
   });
