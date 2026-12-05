@@ -12,6 +12,27 @@
     "F-FORM-02": { "formation": "dropped", "guardLogs": ["WB_FORMATION_PREFIX"], "findings": [] },
     "F-FORM-03": { "formation": "dropped", "guardLogs": ["WB_FORMATION_CAP"], "findings": [] },
     "F-FORM-04": { "formation": "dropped", "guardLogs": ["WB_FORMATION_TYPE"], "findings": [] },
-    "F-FORM-05": { "formation": "kept", "parts": 4, "guardLogs": [], "findings": [] }
+    "F-FORM-05": { "formation": "kept", "parts": 4, "guardLogs": [], "findings": [] },
+    "N-CONN-01": {
+      "connector": {
+        "from": "wb_1",
+        "to": "wb_2",
+        "relation": "procedural",
+        "startX": 472,
+        "startY": 80,
+        "endX": 472,
+        "endY": 160
+      },
+      "guardLogs": [],
+      "findings": []
+    },
+    "F-REF-01": { "guardLogs": [], "findings": ["WB_REF_UNKNOWN"] },
+    "F-REF-02": { "guardLogs": [], "findings": ["WB_REF_FORWARD"] },
+    "F-REF-03": { "guardLogs": [], "findings": ["WB_REF_DELETED"] },
+    "F-REF-04": { "guardLogs": [], "findings": ["WB_REF_DUPLICATE"] },
+    "F-CONN-01": { "guardLogs": [], "findings": ["WB_CONNECTOR_SELF"] },
+    "N-DEL-01": { "guardLogs": [], "findings": [] },
+    "F-DEL-01": { "guardLogs": [], "findings": ["WB_REF_UNKNOWN"] },
+    "F-DEL-02": { "guardLogs": [], "findings": ["WB_DELETE_FINAL"] }
   }
 }

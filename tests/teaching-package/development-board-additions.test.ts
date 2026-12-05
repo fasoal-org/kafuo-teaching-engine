@@ -54,4 +54,16 @@ describe('G-9: the board additions on pinned versions', () => {
     const scene = { actions: [speech, withoutField(formed, 'formation')] };
     expect(screenDevelopmentVisualActions(scene, { key: 'g5', version: 'g5.v15' })).toBe(scene);
   });
+
+  it('DG4-L6 T1: a pinned version loses the connector fields; g5.v16 keeps them', () => {
+    const line = { id: 'l1', type: 'wb_draw_line', startX: 1, startY: 2, endX: 3, endY: 4 };
+    const connector = { ...line, from: 'wb_1', to: 'wb_2', relation: 'causal', label: 'x' };
+    const scene = { actions: [speech, connector] };
+    expect(screenDevelopmentVisualActions(scene, { key: 'g5', version: 'g5.v16' })).toBe(scene);
+    expect(screenDevelopmentVisualActions(scene, { key: 'g5', version: 'g5.v15' })).toEqual({
+      actions: [speech, line],
+    });
+    const plain = { actions: [speech, line] };
+    expect(screenDevelopmentVisualActions(plain, { key: 'g5', version: 'g5.v15' })).toBe(plain);
+  });
 });

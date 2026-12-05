@@ -31,6 +31,7 @@ export * from './table-direction.js';
 export * from './interactive.js';
 export * from './pbl.js';
 export * from './action.js';
+export * from './board-connector.js';
 export * from './validate.js';
 export * from './normalize.js';
 export * from './version.js';

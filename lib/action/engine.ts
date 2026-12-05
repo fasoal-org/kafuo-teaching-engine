@@ -39,6 +39,7 @@ import type {
   RevealAction,
 } from '@/lib/types/action';
 import type { CodeLine, PPTElement, PPTVideoElement } from '@openmaic/dsl';
+import { boardConnectorEndpoints, type BoardBox } from '@openmaic/dsl';
 import { applyLectureMark, resetLectureMarks } from '@/lib/store/lecture-marks';
 import {
   resolveVideoMediaForElement,
@@ -167,6 +168,34 @@ function finiteGeometry(action: object, required: string[], optional: string[] =
   return (
     required.every(finite) && optional.every((key) => fields[key] === undefined || finite(key))
   );
+}
+
+/** GTP DG4-L6 T5: a lecture board element the guard minted (`wb_N`). */
+const LECTURE_ELEMENT_ID = /^wb_\d+$/;
+const CONNECTOR_LABEL_WIDTH = 160;
+/** GTP DG4-L6 T1: the id of a connector's label element (owned by the connector). */
+const connectorLabelId = (elementId: string): string => `${elementId}_label`;
+
+/** GTP DG4-L6 T1: a drawn board element's box (a line's bounding box), or null. */
+function elementBox(element: PPTElement | undefined): BoardBox | null {
+  if (!element) return null;
+  const el = element as unknown as Record<string, unknown>;
+  const n = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) ? value : NaN);
+  if (element.type === 'line') {
+    const start = Array.isArray(el.start) ? el.start : [];
+    const end = Array.isArray(el.end) ? el.end : [];
+    const xs = [n(el.left) + n(start[0]), n(el.left) + n(end[0])];
+    const ys = [n(el.top) + n(start[1]), n(el.top) + n(end[1])];
+    if ([...xs, ...ys].some(Number.isNaN)) return null;
+    return {
+      x: Math.min(...xs),
+      y: Math.min(...ys),
+      width: Math.max(Math.abs(xs[0]! - xs[1]!), 1),
+      height: Math.max(Math.abs(ys[0]! - ys[1]!), 1),
+    };
+  }
+  const box = { x: n(el.left), y: n(el.top), width: n(el.width), height: n(el.height) };
+  return Object.values(box).some(Number.isNaN) ? null : box;
 }
 
 /** A rectangular table of strings, checked before any row is mapped. */
@@ -1011,10 +1040,23 @@ export class ActionEngine {
   }
 
   private async executeWbDrawLine(
-    action: WbDrawLineAction,
+    given: WbDrawLineAction,
     options: ActionExecutionOptions = {},
   ): Promise<void> {
     const lecture = options.origin === 'lecture';
+    let action = given;
+    const connector = lecture && (given.from !== undefined || given.to !== undefined);
+    if (connector) {
+      // GTP DG4-L6 T1: an element-bound connector follows its targets as drawn now.
+      const found = this.board(options);
+      const from = elementBox(found?.find(String(given.from)));
+      const to = elementBox(found?.find(String(given.to)));
+      if (!from || !to) {
+        log.warn('WB_CONNECTOR_TARGET_MISSING');
+        return;
+      }
+      action = { ...given, ...boardConnectorEndpoints(from, to) };
+    }
     if (lecture && !finiteGeometry(action, ['startX', 'startY', 'endX', 'endY'], ['width'])) {
       log.warn('WB_DRAW_INVALID');
       return;
@@ -1044,6 +1086,22 @@ export class ActionEngine {
       points: lecture && !LINE_POINTS.has(points) ? ['', ''] : (action.points ?? ['', '']),
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
     } as any);
+    if (connector && typeof action.label === 'string' && action.label.trim() && action.elementId) {
+      // The label is escaped text beside the connector's midpoint (owned with it).
+      board.add({
+        id: connectorLabelId(action.elementId),
+        type: 'text',
+        content: `<p style="font-size: 18px;">${escapeBoardText(action.label.trim())}</p>`,
+        left: Math.min((action.startX + action.endX) / 2 + 8, 1000 - CONNECTOR_LABEL_WIDTH),
+        top: Math.max((action.startY + action.endY) / 2 - 18, 0),
+        width: CONNECTOR_LABEL_WIDTH,
+        height: 36,
+        rotate: 0,
+        defaultFontName: 'Microsoft YaHei',
+        defaultColor: colourOr(action.color, '#333333'),
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      } as any);
+    }
 
     if (!options.silent) {
       // Wait for element fade-in animation
@@ -1163,7 +1221,23 @@ export class ActionEngine {
     const board = this.board(options);
     if (!board) return;
 
-    board.remove(action.elementId);
+    if (options.origin === 'lecture') {
+      // GTP DG4-L6 T5 (prep §3.6): the lecture erases only a drawing on its own board (the
+      // tutor board is unreachable by construction); anything else is a no-op with the
+      // code. An older stage's own element ids keep working: only a missing one is refused.
+      const id = action.elementId;
+      if (typeof id !== 'string' || !board.find(id)) {
+        log.warn('WB_DELETE_INVALID');
+      } else {
+        board.remove(id);
+        // A guard-minted connector owns its label element.
+        if (LECTURE_ELEMENT_ID.test(id) && board.find(connectorLabelId(id))) {
+          board.remove(connectorLabelId(id));
+        }
+      }
+    } else {
+      board.remove(action.elementId);
+    }
     if (!options.silent) await delay(WB_DELETE_MS);
   }
 

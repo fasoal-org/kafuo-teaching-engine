@@ -1,0 +1,129 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+/**
+ * GTP DG4-L6 (prep §3.2, §3.6; W5-5): on the lecture board a connector's endpoints are
+ * recomputed from its targets as they are drawn now, its label is an escaped text element
+ * it owns, and a lecture `wb_delete` erases only a drawing on the lecture board (F-DEL-03:
+ * the tutor's board is never reached; a missing id is a no-op with WB_DELETE_INVALID).
+ */
+const mocks = vi.hoisted(() => ({
+  warn: vi.fn(),
+  tutorDelete: vi.fn(),
+  tutorElements: [{ id: 'tutor_1', type: 'text' }],
+}));
+
+vi.mock('@/lib/logger', () => ({
+  createLogger: () => ({ warn: mocks.warn, info: vi.fn(), error: vi.fn(), debug: vi.fn() }),
+}));
+vi.mock('@/lib/api/stage-api', () => ({
+  createStageAPI: () => ({
+    whiteboard: {
+      get: () => ({ success: true, data: { id: 'wb-1', elements: mocks.tutorElements } }),
+      deleteElement: mocks.tutorDelete,
+      getElement: (id: string) => ({
+        success: true,
+        data: mocks.tutorElements.find((element) => element.id === id),
+      }),
+    },
+  }),
+}));
+vi.mock('@/lib/store/whiteboard-history', () => ({
+  useWhiteboardHistoryStore: { getState: () => ({ pushSnapshot: vi.fn() }) },
+}));
+vi.mock('@/lib/store/media-generation', () => ({
+  isMediaPlaceholder: () => false,
+  useMediaGenerationStore: {
+    getState: () => ({ tasks: {}, getTask: vi.fn() }),
+    subscribe: vi.fn(),
+  },
+}));
+vi.mock('@/lib/i18n', () => ({ getClientTranslation: () => '' }));
+
+import type { StageStore } from '@/lib/api/stage-api';
+import { ActionEngine } from '@/lib/action/engine';
+import { endLectureBoard, openLectureBoard } from '@/lib/action/lecture-board';
+import { useCanvasStore } from '@/lib/store/canvas';
+import type { Action } from '@/lib/types/action';
+
+const stage = { getState: () => ({ stage: null, scenes: [], currentSceneId: null }) };
+const engine = () => new ActionEngine(stage as unknown as StageStore);
+const LECTURE = { origin: 'lecture' as const, silent: true };
+const elements = () => useCanvasStore.getState().lectureBoard?.whiteboard.elements ?? [];
+const byId = (id: string) =>
+  elements().find((element) => element.id === id) as unknown as Record<string, unknown>;
+
+const latex = (id: string, y: number): Action =>
+  ({ id: `a-${id}`, type: 'wb_draw_latex', elementId: id, latex: 'x = 1', x: 60, y }) as Action;
+const connector = (extra: Record<string, unknown> = {}): Action =>
+  ({
+    id: 'a-c',
+    type: 'wb_draw_line',
+    elementId: 'wb_3',
+    from: 'wb_1',
+    to: 'wb_2',
+    startX: 0,
+    startY: 0,
+    endX: 10,
+    endY: 10,
+    points: ['', 'arrow'],
+    ...extra,
+  }) as Action;
+
+describe('lecture connectors and owned erase (DG4-L6)', () => {
+  beforeEach(() => {
+    endLectureBoard();
+    mocks.warn.mockClear();
+    mocks.tutorDelete.mockClear();
+    openLectureBoard('scene-1');
+  });
+  afterEach(() => endLectureBoard());
+
+  it('recomputes the endpoints from the drawn (moved) targets and writes the escaped label', async () => {
+    const run = engine();
+    await run.execute(latex('wb_1', 40), LECTURE);
+    await run.execute(latex('wb_2', 120), LECTURE);
+    await run.execute(connector({ label: 'a<b' }), LECTURE);
+    const line = byId('wb_3');
+    // Side route at x = 460 + 12 from y 80 to y 160 (the guard's N-CONN-01 numbers).
+    expect(line).toMatchObject({ left: 472, top: 80, start: [0, 0], end: [0, 80] });
+    expect(byId('wb_3_label')).toMatchObject({
+      type: 'text',
+      content: '<p style="font-size: 18px;">a&#60;b</p>',
+    });
+  });
+
+  it('a connector whose target is not on the board is a no-op with its code', async () => {
+    const run = engine();
+    await run.execute(latex('wb_1', 40), LECTURE);
+    await run.execute(connector(), LECTURE);
+    expect(elements().map((element) => element.id)).toEqual(['wb_1']);
+    expect(mocks.warn).toHaveBeenCalledWith('WB_CONNECTOR_TARGET_MISSING');
+  });
+
+  it('a lecture delete removes its own drawing and a connector with its label', async () => {
+    const run = engine();
+    await run.execute(latex('wb_1', 40), LECTURE);
+    await run.execute(latex('wb_2', 120), LECTURE);
+    await run.execute(connector({ label: 'x' }), LECTURE);
+    await run.execute({ id: 'd', type: 'wb_delete', elementId: 'wb_3' } as Action, LECTURE);
+    expect(elements().map((element) => element.id)).toEqual(['wb_1', 'wb_2']);
+    await run.execute({ id: 'd2', type: 'wb_delete', elementId: 'wb_1' } as Action, LECTURE);
+    expect(elements().map((element) => element.id)).toEqual(['wb_2']);
+    expect(mocks.warn).not.toHaveBeenCalled();
+  });
+
+  it('F-DEL-03: a lecture delete of a tutor element touches neither board', async () => {
+    const run = engine();
+    await run.execute(latex('wb_1', 40), LECTURE);
+    await run.execute({ id: 'd', type: 'wb_delete', elementId: 'tutor_1' } as Action, LECTURE);
+    expect(elements().map((element) => element.id)).toEqual(['wb_1']);
+    expect(mocks.tutorDelete).not.toHaveBeenCalled();
+    expect(mocks.warn).toHaveBeenCalledWith('WB_DELETE_INVALID');
+    // The chat engine (no origin) still deletes on the tutor board, as before.
+    useCanvasStore.setState({ whiteboardOpen: true });
+    await run.execute({ id: 'd3', type: 'wb_delete', elementId: 'tutor_1' } as Action, {
+      silent: true,
+    });
+    expect(mocks.tutorDelete).toHaveBeenCalledWith('tutor_1', 'wb-1');
+  });
+});

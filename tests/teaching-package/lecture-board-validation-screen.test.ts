@@ -18,6 +18,9 @@ vi.mock('@/lib/logger', () => ({
   }),
 }));
 
+import type { Action } from '@openmaic/dsl';
+import { normalizeLectureBoard } from '@openmaic/generation';
+
 import { screenLectureBoardValidation } from '@/lib/server/teaching-package/lecture-board-validation-screen';
 import type { SceneVisualValidation } from '@/lib/types/stage';
 import { withoutLectureBoard } from '@/lib/whiteboard/lecture-board-delivery';
@@ -229,6 +232,25 @@ describe('GTP DG4-L5 (W2-2): the formation fit rule and V10 diagram order', () =
     expect((scene.visualValidation as { board: { codes: string[] } }).board.codes).toContain(
       'WB_DIAGRAM_ORDER',
     );
+  });
+});
+
+describe('GTP DG4-L6: guarded WP5 boards through the screen', () => {
+  const guarded = (id: string) => {
+    const { scene, ctx } = sceneOf(id);
+    scene.actions = normalizeLectureBoard(scene.actions as Action[], {
+      eligible: true,
+      profile: 'g5.v16',
+    });
+    return { scene, ctx };
+  };
+
+  it.each(['N-CONN-01', 'N-DEL-01'])('%s: the guarded board passes and is kept', (id) => {
+    const { scene, ctx } = guarded(id);
+    const board = boardOf(scene.actions);
+    expect(board.length).toBeGreaterThan(0);
+    expect(screenLectureBoardValidation(scene, { ...ctx, mode: 'enforce' })).toBe('pass');
+    expect(boardOf(scene.actions)).toEqual(board);
   });
 });
 

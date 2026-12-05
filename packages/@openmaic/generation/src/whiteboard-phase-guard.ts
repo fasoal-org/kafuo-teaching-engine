@@ -11,6 +11,7 @@
  * Diagnostics carry codes and counts only.
  */
 import type { Action } from '@openmaic/dsl';
+import { BOARD_CONNECTOR_RELATIONS, boardConnectorEndpoints, type BoardBox } from '@openmaic/dsl';
 import { nanoid } from 'nanoid';
 
 import { findInternalLeaks } from './learner-facing.js';
@@ -29,6 +30,11 @@ const DRAWINGS: ReadonlySet<string> = new Set([
   'wb_draw_line',
   'wb_draw_shape',
 ]);
+const DEFAULT_DRAWINGS = DRAWINGS;
+/** GTP DG4-L6 (g5.v16 profile): the step operations, drawings plus the owned delete. */
+const V16_OPERATIONS: ReadonlySet<string> = new Set([...DRAWINGS, 'wb_delete', 'wb_transform']);
+/** GTP DG4-L6 §3.1: a phase-local board name a later connector, delete or transform uses. */
+const BOARD_NAME = /^[a-z][a-z0-9_]{0,15}$/;
 const HEX = /^#[0-9a-fA-F]{6}$/;
 /** §5.5: a control character, `://`, `\`, `$`, `^{`, `_{`, `&`, a `<…>` span, ﴾ or ﴿. */
 const FORBIDDEN_TEXT = /[\u0000-\u001f\u007f-\u009f\\$&﴾﴿]|:\/\/|\^\{|_\{|<[\s\S]*>/;
@@ -283,16 +289,155 @@ function checkedFormation(
 }
 
 /**
- * GTP DG4-L5: the g5.v16 projection. The default projection, then the checked `formation`
- * of a text or formula line (a formation code is logged only, never reported as a strip).
+ * GTP DG4-L6 T1 (prep §3.2): an element-bound connector. `from`/`to` are phase-local names
+ * (resolved to minted ids later); the endpoints are computed from the final boxes, so the
+ * model's coordinates are not read. A bad relation or label fails the projection.
  */
-function projectDrawingV16(action: Action, log: GenerationLogger): Fields | null {
+function projectConnector(p: Fields): { fields: Fields } | { strip: string } {
+  const from = typeof p.from === 'string' ? p.from.trim() : '';
+  const to = typeof p.to === 'string' ? p.to.trim() : '';
+  if (!from || !to) return { strip: 'WB_GUARD_PROJECTION' };
+  if (from === to) return { strip: 'WB_CONNECTOR_SELF' };
+  const relation = p.relation;
+  if (
+    relation !== undefined &&
+    !(BOARD_CONNECTOR_RELATIONS as readonly unknown[]).includes(relation)
+  ) {
+    return { strip: 'WB_GUARD_PROJECTION' };
+  }
+  const label = p.label === undefined ? undefined : boardString(p.label, 1, 40);
+  if (label === null) return { strip: 'WB_GUARD_PROJECTION' };
+  const given: unknown[] = Array.isArray(p.points) ? p.points : [];
+  const points = LINE_POINTS.find((pair) => pair[0] === given[0] && pair[1] === given[1]);
+  return {
+    fields: {
+      from,
+      to,
+      ...(relation !== undefined ? { relation } : {}),
+      ...(label !== undefined ? { label } : {}),
+      width: finite(p.width) ? clamp(p.width, 1, 4) : 2,
+      style: p.style === 'dashed' ? 'dashed' : 'solid',
+      points: [...(points ?? LINE_POINTS[1])],
+      ...colour('color', p.color),
+    },
+  };
+}
+
+/**
+ * GTP DG4-L5/L6: the g5.v16 projection. The default projection (or a connector), then the
+ * checked `formation` of a text or formula line (a formation code is logged only, never
+ * reported as a strip). A failure names the strip code.
+ */
+function projectDrawingV16(
+  action: Action,
+  log: GenerationLogger,
+): { fields: Fields } | { strip: string } {
+  const p = action as unknown as Fields;
+  if (action.type === 'wb_draw_line' && (p.from !== undefined || p.to !== undefined)) {
+    return projectConnector(p);
+  }
+  if (action.type === 'wb_delete') {
+    // T5 (prep §3.6): an owned erase; its name is resolved to an earlier kept drawing.
+    return typeof p.elementId === 'string' && p.elementId.trim()
+      ? { fields: { elementId: p.elementId.trim() } }
+      : { strip: 'WB_GUARD_PROJECTION' };
+  }
   const fields = projectDrawing(action);
-  if (!fields) return null;
-  const given = (action as unknown as Fields).formation;
-  const { formation, code } = checkedFormation(action.type, given, fields);
+  if (!fields) return { strip: 'WB_GUARD_PROJECTION' };
+  const { formation, code } = checkedFormation(action.type, p.formation, fields);
   if (code) log.warn(`[Lecture board] ${code}`);
-  return formation ? { ...fields, formation } : fields;
+  return { fields: formation ? { ...fields, formation } : fields };
+}
+
+/** A projected drawing's box (a line's is its bounding box). */
+function boxOf(fields: Fields): BoardBox {
+  if (fields.startX !== undefined) {
+    const xs = [fields.startX as number, fields.endX as number];
+    const ys = [fields.startY as number, fields.endY as number];
+    return {
+      x: Math.min(...xs),
+      y: Math.min(...ys),
+      width: Math.max(Math.max(...xs) - Math.min(...xs), 1),
+      height: Math.max(Math.max(...ys) - Math.min(...ys), 1),
+    };
+  }
+  return {
+    x: fields.x as number,
+    y: fields.y as number,
+    width: fields.width as number,
+    height: fields.height as number,
+  };
+}
+
+/**
+ * GTP DG4-L6 §3.1: phase-local references. A kept drawing whose model `elementId` is a
+ * board name registers it (a name used twice → `WB_REF_DUPLICATE`). A connector's
+ * `from`/`to` and a delete's or transform's `elementId` must name a drawing EARLIER in the
+ * phase that is still on the board; they are rewritten to its minted id. A delete may not
+ * remove a drawing of the last step (`WB_DELETE_FINAL`). Returns the failure code, or null.
+ */
+function resolveBoardRefs(
+  actions: readonly Action[],
+  order: readonly number[],
+  lastStep: ReadonlySet<number>,
+  rebuilt: Map<number, Fields>,
+  mintedIds: ReadonlyMap<number, string>,
+): string | null {
+  const declared = new Map<string, number>();
+  for (const index of order) {
+    const name = (actions[index] as unknown as Fields).elementId;
+    if (!mintedIds.has(index) || typeof name !== 'string' || !BOARD_NAME.test(name)) continue;
+    if (declared.has(name)) return 'WB_REF_DUPLICATE';
+    declared.set(name, index);
+  }
+  const deleted = new Set<string>();
+  const resolve = (name: unknown, at: number): number | string => {
+    if (typeof name !== 'string' || !declared.has(name)) return 'WB_REF_UNKNOWN';
+    const target = declared.get(name)!;
+    if (target >= at) return 'WB_REF_FORWARD';
+    if (deleted.has(name)) return 'WB_REF_DELETED';
+    return target;
+  };
+  for (const index of order) {
+    const fields = rebuilt.get(index)!;
+    const type: string = actions[index]!.type;
+    if (type === 'wb_draw_line' && fields.from !== undefined) {
+      for (const key of ['from', 'to'] as const) {
+        const target = resolve(fields[key], index);
+        if (typeof target === 'string') return target;
+        fields[key] = mintedIds.get(target);
+      }
+    } else if (type === 'wb_delete' || type === 'wb_transform') {
+      const name = fields.elementId;
+      const target = resolve(name, index);
+      if (typeof target === 'string') return target;
+      if (type === 'wb_delete') {
+        if (lastStep.has(target)) return 'WB_DELETE_FINAL';
+        deleted.add(name as string);
+      }
+      fields.elementId = mintedIds.get(target);
+    }
+  }
+  return null;
+}
+
+/** GTP DG4-L6 T1: each connector's endpoints from its two targets' final (moved) boxes. */
+function placeConnectors(
+  order: readonly number[],
+  rebuilt: Map<number, Fields>,
+  ids: Map<string, number>,
+) {
+  for (const index of order) {
+    const fields = rebuilt.get(index)!;
+    if (fields.from === undefined) continue;
+    const from = rebuilt.get(ids.get(fields.from as string)!)!;
+    const to = rebuilt.get(ids.get(fields.to as string)!)!;
+    const segment = boardConnectorEndpoints(boxOf(from), boxOf(to));
+    fields.startX = clamp(segment.startX, SAFE.left, SAFE.right);
+    fields.startY = clamp(segment.startY, SAFE.top, SAFE.bottom);
+    fields.endX = clamp(segment.endX, SAFE.left, SAFE.right);
+    fields.endY = clamp(segment.endY, SAFE.top, SAFE.bottom);
+  }
 }
 
 /**
@@ -378,7 +523,13 @@ function shiftOverlappingLines(
  * else inside; every `wb_*` inside that interval; at most 6 steps and 12 drawings; no
  * phase after a `play_video`; board ids unique across the scene. Returns issue codes.
  */
-export function checkLectureBoardPhase(actions: readonly Action[]): string[] {
+export function checkLectureBoardPhase(
+  actions: readonly Action[],
+  options: { profile?: 'g5.v16' } = {},
+): string[] {
+  // GTP DG4-L6 (prep §3.1): on the g5.v16 profile a `wb_delete` / `wb_transform` is a
+  // step operation like a drawing; without the profile the rule is unchanged.
+  const DRAWINGS = options.profile === 'g5.v16' ? V16_OPERATIONS : DEFAULT_DRAWINGS;
   const board = actions.flatMap((action, index) => (isBoard(action) ? [index] : []));
   if (board.length === 0) return [];
   const open = board[0]!;
@@ -492,9 +643,9 @@ function normalizeLectureBoardV16(
       return report(speechOnly('WB_GUARD_STEP_TOO_LONG'));
     }
     for (const index of step.drawings) {
-      const fields = projectDrawingV16(actions[index]!, log);
-      if (!fields) return report(speechOnly('WB_GUARD_PROJECTION'));
-      rebuilt.set(index, fields);
+      const projected = projectDrawingV16(actions[index]!, log);
+      if ('strip' in projected) return report(speechOnly(projected.strip));
+      rebuilt.set(index, projected.fields);
     }
   }
 
@@ -525,29 +676,45 @@ function normalizeLectureBoardV16(
   actions.forEach((action, index) => isBoard(action) && removed.add(index));
   kept.forEach((step) => step.drawings.forEach((index) => removed.delete(index)));
   const keptDrawings = kept.flatMap((step) => step.drawings);
+  // A drawing gets its minted `wb_N` id; a delete or a transform names its target's.
+  const mintedIds = new Map<number, string>();
+  for (const index of keptDrawings) {
+    if (actions[index]!.type.startsWith('wb_draw_')) {
+      mintedIds.set(index, `wb_${mintedIds.size + 1}`);
+    }
+  }
+  const refCode = resolveBoardRefs(
+    actions,
+    keptDrawings,
+    new Set(kept.at(-1)?.drawings ?? []),
+    rebuilt,
+    mintedIds,
+  );
+  if (refCode) return report(speechOnly(refCode));
   spaceStackedLines(keptDrawings, (index) => rebuilt.get(index));
   shiftOverlappingLines(keptDrawings, (index) => rebuilt.get(index));
+  placeConnectors(keptDrawings, rebuilt, new Map([...mintedIds].map(([index, id]) => [id, index])));
 
   const first = kept[0]?.drawings[0];
   const last = kept.length > 0 ? kept[kept.length - 1]!.speech.at(-1) : undefined;
   const result: Action[] = [];
-  let element = 0;
   actions.forEach((action, index) => {
     if (index === first) result.push(minted('wb_open'));
     if (!removed.has(index)) {
       const fields = rebuilt.get(index);
+      const id = mintedIds.get(index);
       result.push(
-        fields ? minted(action.type, { ...fields, elementId: `wb_${++element}` }) : action,
+        fields ? minted(action.type, { ...fields, ...(id ? { elementId: id } : {}) }) : action,
       );
     }
     if (index === last) result.push(minted('wb_clear'), minted('wb_close'));
   });
 
-  if (checkLectureBoardPhase(result).length > 0) {
+  if (checkLectureBoardPhase(result, { profile: 'g5.v16' }).length > 0) {
     codes.push('WB_GUARD_SEQUENCE_INVALID');
     return report(result.filter((action) => !isBoard(action)));
   }
-  log.info(`[Lecture board] v16 steps=${kept.length} drawings=${element}`);
+  log.info(`[Lecture board] v16 steps=${kept.length} drawings=${mintedIds.size}`);
   return report(result);
 }
 

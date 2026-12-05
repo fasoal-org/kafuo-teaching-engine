@@ -28,7 +28,13 @@ const V16_EXPECTATIONS = JSON.parse(
 ) as {
   guardV16: Record<
     string,
-    { formation?: 'kept' | 'dropped'; parts?: number; guardLogs: string[]; findings: string[] }
+    {
+      formation?: 'kept' | 'dropped';
+      parts?: number;
+      connector?: Record<string, unknown>;
+      guardLogs: string[];
+      findings: string[];
+    }
   >;
 };
 
@@ -73,8 +79,18 @@ describe('DG4-L2 guard profiles over the seeded fixtures', () => {
       });
       const formedIn = input.filter((action) => 'formation' in action);
       const formedOut = out.filter((action) => 'formation' in action);
-      expect(formedIn.length, id).toBeGreaterThan(0);
-      if (want.formation === 'kept') {
+      if (want.formation) expect(formedIn.length, id).toBeGreaterThan(0);
+      if (want.findings.length > 0) {
+        // A strip: the board goes, every speech stays (D-5).
+        expect(out, id).toEqual(input.filter((action) => action.type === 'speech'));
+      }
+      if (want.connector) {
+        const line = out.find((action) => 'from' in action);
+        expect(line, id).toMatchObject(want.connector);
+      }
+      if (want.formation === undefined) {
+        // not a formation fixture
+      } else if (want.formation === 'kept') {
         expect(formedOut.length, id).toBe(formedIn.length);
         const first = (
           formedOut[0] as unknown as { formation: { parts: string[]; partMs: number } }
@@ -90,7 +106,7 @@ describe('DG4-L2 guard profiles over the seeded fixtures', () => {
       }
       const codes = logs.map((line) => line.replace('[Lecture board] ', ''));
       expect(
-        codes.filter((code) => code.startsWith('WB_FORMATION')),
+        codes.filter((code) => code.startsWith('WB_FORMATION') || code.startsWith('WB_REGION')),
         id,
       ).toEqual(want.guardLogs);
       expect(findings.at(-1), id).toEqual(want.findings);

@@ -234,3 +234,147 @@ describe('g5.v16 guard: formation (DG4-L5, prep §2.2; presentational, never a s
     expect(warnings).toEqual([]);
   });
 });
+
+describe('g5.v16 guard: references, connectors and owned erase (DG4-L6 T1/T5, prep §3.1-§3.2, §3.6)', () => {
+  const named = (name: string, tex: string, y: number): Action =>
+    ({ id: `m${++n}`, type: 'wb_draw_latex', elementId: name, latex: tex, x: 60, y }) as Action;
+  const connector = (from: string, to: string, extra: Record<string, unknown> = {}): Action =>
+    ({ id: `m${++n}`, type: 'wb_draw_line', from, to, points: ['', 'arrow'], ...extra }) as Action;
+  const erase = (name: string): Action =>
+    ({ id: `m${++n}`, type: 'wb_delete', elementId: name }) as Action;
+  const fieldsOf = (actions: readonly Action[], type: string) =>
+    actions.filter((a) => a.type === type) as unknown as Record<string, unknown>[];
+
+  it('N-CONN-01: the connector joins the MOVED targets by a side route, ids minted', () => {
+    const input = [
+      speech('S0'),
+      named('e1', '2x + 4 = 10', 40),
+      named('e2', '2x = 6', 100),
+      connector('e1', 'e2', { relation: 'procedural', label: '− 4' }),
+      speech('step'),
+    ];
+    const { out, codes } = v16(input);
+    expect(codes).toEqual([]);
+    const [e1, e2] = fieldsOf(out, 'wb_draw_latex');
+    expect([e1!.elementId, e2!.elementId, e2!.y]).toEqual(['wb_1', 'wb_2', 120]);
+    expect(fieldsOf(out, 'wb_draw_line')[0]).toMatchObject({
+      elementId: 'wb_3',
+      from: 'wb_1',
+      to: 'wb_2',
+      relation: 'procedural',
+      label: '− 4',
+      startX: 472,
+      startY: 80,
+      endX: 472,
+      endY: 160,
+      points: ['', 'arrow'],
+    });
+    expect(checkLectureBoardPhase(out, { profile: 'g5.v16' })).toEqual([]);
+  });
+
+  it('boxes side by side: the segment joins the centres, clipped 6 px outside each box', () => {
+    const input = [
+      speech('S0'),
+      { ...named('a', 'x = 1', 40), width: 200 } as Action,
+      { ...named('b', 'y = 2', 40), x: 500, width: 200 } as Action,
+      connector('a', 'b'),
+      speech('step'),
+    ];
+    const { out, codes } = v16(input);
+    expect(codes).toEqual([]);
+    expect(fieldsOf(out, 'wb_draw_line')[0]).toMatchObject({
+      startX: 266,
+      startY: 80,
+      endX: 494,
+      endY: 80,
+    });
+  });
+
+  it.each([
+    ['F-REF-01', [named('e1', 'x = 1', 40), connector('e1', 'e9'), speech('T')], 'WB_REF_UNKNOWN'],
+    [
+      'F-REF-02',
+      [
+        named('e1', 'x = 1', 40),
+        connector('e1', 'e2'),
+        speech('T'),
+        named('e2', 'x = 2', 120),
+        speech('T2'),
+      ],
+      'WB_REF_FORWARD',
+    ],
+    [
+      'F-REF-03',
+      [
+        named('e1', 'x = 1', 40),
+        named('e2', 'x = 2', 120),
+        speech('T'),
+        erase('e1'),
+        speech('T2'),
+        connector('e1', 'e2'),
+        speech('T3'),
+      ],
+      'WB_REF_DELETED',
+    ],
+    [
+      'F-REF-04',
+      [named('e1', 'x = 1', 40), named('e1', 'x = 2', 120), speech('T')],
+      'WB_REF_DUPLICATE',
+    ],
+    [
+      'F-CONN-01',
+      [named('e1', 'x = 1', 40), connector('e1', 'e1'), speech('T')],
+      'WB_CONNECTOR_SELF',
+    ],
+    [
+      'F-DEL-01',
+      [named('e1', 'x = 1', 40), speech('S1'), erase('text_rule'), speech('T')],
+      'WB_REF_UNKNOWN',
+    ],
+    [
+      'F-DEL-02',
+      [named('e1', 'x = 1', 40), speech('S1'), named('r', 'x = 2', 120), erase('r'), speech('S2')],
+      'WB_DELETE_FINAL',
+    ],
+    [
+      'a connector label that breaks the board text rules',
+      [
+        named('e1', 'x = 1', 40),
+        named('e2', 'x = 2', 120),
+        connector('e1', 'e2', { label: 'a$b' }),
+        speech('T'),
+      ],
+      'WB_GUARD_PROJECTION',
+    ],
+  ])('%s: the board goes, every speech stays (%s)', (_id, steps, code) => {
+    const input = [speech('S0'), ...steps];
+    const { out, codes } = v16(input);
+    expect(codes).toEqual([code]);
+    expect(out).toEqual(speechOf(input));
+  });
+
+  it('N-DEL-01 shape: a named drawing deleted in a later step is the minted id; the phase is valid', () => {
+    const input = [
+      speech('S0'),
+      named('run', 'x = 1', 40),
+      speech('S1'),
+      erase('run'),
+      speech('S2'),
+      named('e3', 'x = 3', 200),
+      speech('S3'),
+    ];
+    const { out, codes } = v16(input);
+    expect(codes).toEqual([]);
+    expect(fieldsOf(out, 'wb_delete')[0]).toMatchObject({ elementId: 'wb_1' });
+    expect(fieldsOf(out, 'wb_draw_latex').map((f) => f.elementId)).toEqual(['wb_1', 'wb_2']);
+    expect(checkLectureBoardPhase(out, { profile: 'g5.v16' })).toEqual([]);
+    // Without the profile a delete is a foreign action, as before.
+    expect(checkLectureBoardPhase(out)).toContain('WB_PHASE_FOREIGN_ACTION');
+  });
+
+  it('the default profile still drops a delete step with its speech (unchanged)', () => {
+    const input = [speech('S0'), named('e1', 'x = 1', 40), speech('S1'), erase('e1'), speech('S2')];
+    const out = normalizeLectureBoard(input, { eligible: true });
+    expect(speechOf(out)).toEqual([input[0], input[2]]);
+  });
+});

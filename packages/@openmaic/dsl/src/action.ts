@@ -410,7 +410,21 @@ export interface WbDrawLineAction extends ActionBase {
   width?: number; // Line width, default 2
   style?: 'solid' | 'dashed'; // Default 'solid'
   points?: ['', 'arrow'] | ['arrow', ''] | ['arrow', 'arrow'] | ['', '']; // Endpoint markers, default ['', '']
+  /**
+   * GTP DG4-WP5 T1 (g5.v16 lecture board): an element-bound connector. `from` and `to`
+   * name earlier drawings of the phase (the guard writes their minted `wb_N` ids and the
+   * endpoints, `boardConnectorEndpoints`); the engine recomputes the endpoints from the
+   * drawn elements.
+   */
+  from?: string;
+  to?: string;
+  relation?: BoardConnectorRelation;
+  /** A short learner-visible label written beside the connector's midpoint. */
+  label?: string;
 }
+
+/** GTP DG4-WP5 T1: what a board connector says about its two drawings. */
+export type BoardConnectorRelation = 'causal' | 'logical' | 'spatial' | 'procedural';
 
 /** Clear all whiteboard elements */
 export interface WbClearAction extends ActionBase {

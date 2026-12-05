@@ -1,7 +1,8 @@
 /**
  * The lecture board's written content, in action order (whiteboard plan F-19). One entry
- * per board line: a `wb_draw_text` content, a `wb_draw_latex` formula, or one
- * `wb_draw_table` row with its string cells joined by ` | `.
+ * per board line: a `wb_draw_text` content, a `wb_draw_latex` formula, one
+ * `wb_draw_table` row with its string cells joined by ` | `, or (GTP DG4-L6) a
+ * connector's `label` and a `wb_transform` result.
  *
  * The answer guard (`guide-answer-guard.ts` `spoken()`) and the package reviewer input
  * (GTP DG1-WP4 T5, `package-review-input.ts`) read the board through this one helper, so
@@ -41,6 +42,11 @@ export function lectureBoardLines(
     }
     if (board.type === 'wb_draw_latex' && typeof board.latex === 'string') {
       return [{ kind: 'latex', value: board.latex }];
+    }
+    // GTP DG4-L6 T1: a connector's label is written beside it (only g5.v16 generates one).
+    const label = (action as { label?: unknown }).label;
+    if (board.type === 'wb_draw_line') {
+      return typeof label === 'string' && label.trim() ? [{ kind: 'text', value: label }] : [];
     }
     if (board.type !== 'wb_draw_table' || !Array.isArray(board.data)) return [];
     return (board.data as unknown[]).map((row) => ({

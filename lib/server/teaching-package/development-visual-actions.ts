@@ -66,6 +66,8 @@ const NO_CAPABILITIES: ReadonlySet<string> = new Set();
 const BOARD_ADDITION_FIELDS: Readonly<Record<string, readonly string[]>> = {
   wb_draw_text: ['formation'],
   wb_draw_latex: ['formation'],
+  // DG4-L6 T1: element-bound connectors.
+  wb_draw_line: ['from', 'to', 'relation', 'label'],
 };
 
 /** One action without the board additions; the SAME object when it carries none. */
