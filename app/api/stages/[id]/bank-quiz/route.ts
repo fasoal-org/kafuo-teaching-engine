@@ -29,6 +29,7 @@ import {
 } from '@/lib/server/teaching-package/regeneration-grant';
 import { readLiveScene } from '@/lib/server/teaching-package/scene-regeneration-store';
 import { TeachingPackageError } from '@/lib/server/teaching-package/errors';
+import { learnerGrantTeachingModel } from '@/lib/server/teaching-package/learner-audience';
 import { getKafuoIntegrationClient } from '@/lib/server/tutor/kafuo-integration-client';
 import {
   evaluateLearnerGrantAccess,
@@ -52,6 +53,7 @@ function depsFor({ pool }: ResolvedRegenerationGrant): BankQuizDeps {
       (await readLiveScene(pool, stageId, sceneId))?.scene ?? null,
     checkLearnerAccess: async (grant) =>
       learnerDeliveryError(await evaluateLearnerGrantAccess(grant, { pool })),
+    teachingModelOf: (grant) => learnerGrantTeachingModel(pool, grant),
     client: getKafuoIntegrationClient(),
   };
 }

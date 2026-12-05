@@ -14,6 +14,7 @@ import viVN from '@/lib/i18n/locales/vi-VN.json';
 import zhCN from '@/lib/i18n/locales/zh-CN.json';
 import zhTW from '@/lib/i18n/locales/zh-TW.json';
 import { bankAnswersPayload, isBankAnswerComplete, type BankQuestion } from '@/lib/quiz/bank-quiz';
+import { clearLearnerAudienceCacheForTests } from '@/lib/server/teaching-package/learner-audience';
 
 /**
  * W6 one question source: `GET|POST /api/stages/:id/bank-quiz`. The grant is
@@ -34,7 +35,12 @@ vi.mock('@/lib/server/teaching-package/regeneration-grant', async (importOrigina
   ...(await importOriginal<typeof import('@/lib/server/teaching-package/regeneration-grant')>()),
   resolveRegenerationGrant: mocks.resolveRegenerationGrant,
 }));
-vi.mock('@/lib/persistence/teaching-package', () => ({ readVersionById: mocks.readVersionById }));
+// A-review M1 (harness addition): the pinned version row, read for the learner audience check.
+const versionModel = vi.hoisted(() => ({ readVersion: vi.fn() }));
+vi.mock('@/lib/persistence/teaching-package', () => ({
+  readVersionById: mocks.readVersionById,
+  readVersion: versionModel.readVersion,
+}));
 vi.mock('@/lib/server/teaching-package/scene-regeneration-store', () => ({
   readLiveScene: mocks.readLiveScene,
 }));
@@ -87,6 +93,77 @@ beforeEach(() => {
     rev: 1,
   });
   mocks.evaluateLearnerGrantAccess.mockResolvedValue({ kind: 'allowed', scope: null });
+  clearLearnerAudienceCacheForTests();
+  versionModel.readVersion.mockReset().mockResolvedValue(pinned('g5.v15'));
+});
+
+function pinned(teachingModelVersion: string) {
+  return {
+    id: 'tpv-AAAAAAAAAAAA',
+    tenantId: '7',
+    status: 'approved',
+    teachingModel: { key: 'g5', version: teachingModelVersion },
+  };
+}
+
+// GTP fix-plan V1.1 A-review M1 (A1a, owner ruling S-1): a bank quiz of a g5.v16 version is
+// served to a learner grant only with the signed staff-preview audience; any other learner
+// reads it like an absent anchor (404) before any Kafuo call; a version-read fault is a
+// retryable 503, never an admission. Pinned versions and authoring grants: unchanged.
+describe('A-review M1: bank quiz learner audience (g5.v16 = staff preview only)', () => {
+  const get = async () => {
+    const { GET } = await import('@/app/api/stages/[id]/bank-quiz/route');
+    return GET(
+      new NextRequest(`http://te.test/api/stages/${STAGE}/bank-quiz?sceneId=scene-check`),
+      params,
+    );
+  };
+  const post = async () => {
+    const { POST } = await import('@/app/api/stages/[id]/bank-quiz/route');
+    return POST(
+      new NextRequest(`http://te.test/api/stages/${STAGE}/bank-quiz`, {
+        method: 'POST',
+        body: JSON.stringify({ sceneId: 'scene-check', answers: { 'bank:1': 'A' } }),
+      }),
+      params,
+    );
+  };
+
+  it('a real learner on g5.v16 is 404 on GET and POST; Kafuo is never called', async () => {
+    versionModel.readVersion.mockResolvedValue(pinned('g5.v16'));
+    expect((await get()).status).toBe(404);
+    expect((await post()).status).toBe(404);
+    expect(mocks.quizQuestions).not.toHaveBeenCalled();
+    expect(mocks.quizGrades).not.toHaveBeenCalled();
+  });
+
+  it('a staff-preview learner on g5.v16 is served', async () => {
+    versionModel.readVersion.mockResolvedValue(pinned('g5.v16'));
+    mocks.resolveRegenerationGrant.mockResolvedValue({
+      ok: true,
+      value: { grant: { ...learnerGrant(), audience: 'staff_preview' }, pool: {} },
+    });
+    mocks.quizQuestions.mockResolvedValue({ status: 'ready', questions: [] });
+    expect((await get()).status).toBe(200);
+  });
+
+  it('a version-read fault is a retryable 503, never an admission', async () => {
+    versionModel.readVersion.mockRejectedValue(new Error('db down'));
+    const response = await get();
+    expect(response.status).toBe(503);
+    expect(mocks.quizQuestions).not.toHaveBeenCalled();
+  });
+
+  it('authoring grants and pinned versions are unchanged (no version read for authoring)', async () => {
+    versionModel.readVersion.mockResolvedValue(pinned('g5.v16'));
+    mocks.resolveRegenerationGrant.mockResolvedValue({
+      ok: true,
+      value: { grant: editorGrant('preview'), pool: {} },
+    });
+    mocks.quizQuestions.mockResolvedValue({ status: 'ready', questions: [] });
+    expect((await get()).status).toBe(200);
+    expect(versionModel.readVersion).not.toHaveBeenCalled();
+  });
 });
 
 describe('bank quiz route', () => {

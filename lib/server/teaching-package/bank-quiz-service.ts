@@ -14,6 +14,7 @@
 import { TeachingPackageError } from '@/lib/server/teaching-package/errors';
 import { isBankQuizScene } from '@/lib/server/teaching-package/bank-quiz-scene';
 import type { VerifiedEditorGrant } from '@/lib/server/teaching-package/editor-grant';
+import { requireLearnerAudience } from '@/lib/server/teaching-package/learner-audience';
 import {
   KafuoIntegrationError,
   isKafuoUnreachableError,
@@ -40,6 +41,11 @@ export interface BankQuizDeps {
   readScene: (stageId: string, sceneId: string) => Promise<AppScene | null>;
   /** Learner grant re-validation (`evaluateLearnerGrantAccess` + `learnerDeliveryError`). */
   checkLearnerAccess: (grant: VerifiedEditorGrant) => Promise<TeachingPackageError | null>;
+  /**
+   * GTP fix-plan V1.1 A-review M1: a learner grant's pinned Teaching Model version
+   * (`learnerGrantTeachingModel`; throws a retryable 503 when it cannot be read).
+   */
+  teachingModelOf: (grant: VerifiedEditorGrant) => Promise<string | null>;
   client: {
     quizQuestions(scope: BankQuizScope): Promise<BankQuizQuestionsResult>;
     quizGrades(
@@ -124,6 +130,9 @@ async function scopeFor(
   deps: BankQuizDeps,
 ): Promise<BankQuizScope | null> {
   if (grant.purpose === 'learner') {
+    // A-review M1 (A1a, owner ruling S-1): a g5.v16 version is staff preview only, the same
+    // 404 every other learner path gives; a version-read fault is a 503, never an admission.
+    requireLearnerAudience(grant, await deps.teachingModelOf(grant));
     const refusal = await deps.checkLearnerAccess(grant);
     if (refusal) throw refusal;
   }

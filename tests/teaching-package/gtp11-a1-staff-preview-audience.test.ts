@@ -182,6 +182,25 @@ describe('A1a: Help and Pi refuse a non-staff learner grant on g5.v16', () => {
     await expect(resolveHelpAnchor(deps() as never, pinned, anchor(PINNED))).resolves.toBeTruthy();
   });
 
+  // GTP fix-plan V1.1 A-review minor 1: the Help history read applies the same decision.
+  it('A-review minor 1: the Help session GET refuses a real learner on g5.v16 (NOT_FOUND)', async () => {
+    const { getHelpSession } = await import('@/lib/server/tutor/help-service');
+    const real = learnerGrantOf(mintLearnerGrant(V16).token);
+    await expect(getHelpSession(deps() as never, real, anchor(V16))).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+    });
+    // Staff preview and a pinned learner pass the audience check (whatever access says next).
+    for (const [token, target] of [
+      [mintStaffPreviewGrant(V16).token, V16],
+      [mintLearnerGrant(PINNED).token, PINNED],
+    ] as const) {
+      const outcome = await getHelpSession(deps() as never, learnerGrantOf(token), anchor(target))
+        .then(() => null)
+        .catch((error: { code?: string }) => error.code ?? 'error');
+      expect(outcome).not.toBe('NOT_FOUND');
+    }
+  });
+
   async function piProtection(token: string, target: GrantTarget) {
     const { resolvePiProtection } = await import('@/lib/server/tutor/pi-held-answer');
     const { resolvePiStageModel } = await import('@/lib/server/tutor/pi-teaching-model');

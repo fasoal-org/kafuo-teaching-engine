@@ -31,7 +31,10 @@ import {
   type TutorHelpSession,
 } from '@/lib/persistence/tutor-runtime';
 import { TeachingPackageError } from '@/lib/server/teaching-package/errors';
-import { requireLearnerAudience } from '@/lib/server/teaching-package/learner-audience';
+import {
+  learnerGrantTeachingModel,
+  requireLearnerAudience,
+} from '@/lib/server/teaching-package/learner-audience';
 import {
   readLearnerScene,
   type LearnerScene,
@@ -238,6 +241,9 @@ export async function getHelpSession(
 ): Promise<{ session: WireHelpSession | null; messages: WireMessage[]; hasMore: boolean }> {
   const { versionId, stageId } = requireLearnerAnchor(grant, input);
   const sceneId = requireId(input.sceneId, 'sceneId');
+  // GTP fix-plan V1.1 A-review minor 1 (A1a): the history of a g5.v16 anchor is staff preview
+  // only, the same 404 as the turn; a version-read fault is a retryable 503, never admission.
+  requireLearnerAudience(grant, await learnerGrantTeachingModel(deps.pool, grant));
   const refusal = learnerHelpError(
     await evaluateLearnerGrantAccess(grant, { pool: deps.pool, client: deps.kafuo, now: deps.now }),
   );
