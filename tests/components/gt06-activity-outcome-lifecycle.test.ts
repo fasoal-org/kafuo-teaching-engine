@@ -223,6 +223,11 @@ describe('GT-06 activity outcome lifecycle', () => {
     typeInto(host.querySelector('input')!, '5');
     await act(async () => buttonByText(host, 'activity.submit').click());
     expect(syncOf(host)).toBe('failed');
+    // A failed entry is never retried: the learner's response is not kept.
+    const failedEntries = pendingOfStage('stage-1') as Array<Record<string, unknown>>;
+    expect(failedEntries).toHaveLength(1);
+    expect(failedEntries[0]).toMatchObject({ outcome: 'answered', sync: 'failed' });
+    expect('response' in failedEntries[0]!).toBe(false);
     await act(async () => {
       window.dispatchEvent(new Event('online'));
     });

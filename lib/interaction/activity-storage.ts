@@ -299,7 +299,10 @@ export function sendActivityOutcome<R extends ActivityOutcomeReply>(
     .then((reply) => {
       if (reply?.recorded === true) removePendingOutcome(partition, entry);
       else if (reply && reply.retryable !== true) {
-        savePendingOutcome(partition, { ...entry, sync: 'failed' });
+        // Never retried: the learner's response is not needed any more, so it is not kept
+        // (GT-04: nothing stored beyond what resume needs).
+        const { response: _response, ...withoutResponse } = entry;
+        savePendingOutcome(partition, { ...withoutResponse, sync: 'failed' });
       }
       return reply;
     })
