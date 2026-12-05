@@ -5,9 +5,11 @@
  * §4 (rows M1, M2, M5, M6, M8) and its "T2 (staging) built" section.
  *
  * One shared expectation table, `tests/fixtures/version-subject-matrix.v1.json`, is
- * mirrored byte-identical in zakrly-backend; the backend half reads the same rows. When
- * TE-J/BE-J land (DEC-11), the table gains g5.v15, the Math v5 override and the board
- * versions, and the TE-J rows M6/M7 join this file.
+ * mirrored byte-identical in zakrly-backend; the backend half reads the same rows. Since
+ * the TE-J/BE-J landing (DEC-11) the table holds g5.v15 and the Math v5 override, and the
+ * J rows joined this file: M3 (one digest vector per version with a projected subject
+ * Skill: v9, v14, v15), M6 (the board switch and its three readers) and M7 (the learner
+ * and export strips). The board versions follow the owner's rule (5 Dec 2026, O-3 / d-10).
  */
 import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -24,6 +26,14 @@ import {
   isTeacherParityModel,
 } from '@/lib/server/teaching-package/book-coverage';
 import { buildDeterministicKafuoRequirement } from '@/lib/server/teaching-package/kafuo-requirement';
+import {
+  canonicalRequestDigest,
+  parseKafuoGenerationRequest,
+} from '@/lib/server/teaching-package/kafuo-request';
+import {
+  withoutLectureBoard,
+  withoutLectureBoardDelivery,
+} from '@/lib/whiteboard/lecture-board-delivery';
 import {
   SUBJECT_TEACHING_SKILLS,
   subjectTeachingSkillFor,
@@ -170,22 +180,133 @@ describe('DG1-WP4 T2 matrix (TE half, staging g5.v1–g5.v14)', () => {
     });
   });
 
+  describe('M3: one digest vector per version with a projected subject Skill', () => {
+    // DG1-WP4 T2 J rows (landing): v9 and v14 pin Mathematics Skill v4, v15 pins v5. The
+    // backend's `canonical_request_digest` pins the same bytes (mirrored fixture).
+    const VECTORS = JSON.parse(
+      readFileSync(join(REPO_ROOT, 'tests', 'fixtures', 'kafuo-digest-vectors.json'), 'utf8'),
+    ) as { vectors: Array<{ request: Record<string, unknown>; digest: string }> };
+    const objectiveSkillVector = (version: string) =>
+      VECTORS.vectors.find((vector) => {
+        const tm = vector.request.teachingModel as { version: string; flow: unknown[] };
+        return (
+          tm.version === version &&
+          vector.request.teachingSkills === 'kafuo.teaching-skills.v1' &&
+          (vector.request.learningItem as { subjectOffering?: { code?: string } }).subjectOffering
+            ?.code === 'MATH'
+        );
+      });
+
+    for (const version of ['g5.v9', 'g5.v14', 'g5.v15']) {
+      it(`${version}: the vector parses, pins the version's MATH Skill and keeps its digest`, () => {
+        const vector = objectiveSkillVector(version);
+        expect(vector, version).toBeDefined();
+        const { request } = parseKafuoGenerationRequest(structuredClone(vector!.request));
+        expect(canonicalRequestDigest(request)).toBe(vector!.digest);
+        const objective = request.teachingModel.flow.find(
+          (entry) => entry.stage === 'outcome_visual_explanations',
+        );
+        const pinned = subjectTeachingSkillFor('MATH', version);
+        expect(objective?.skillPolicy?.required).toContainEqual({
+          skill: pinned,
+          scope: 'every_instructional_scene',
+          role: 'primary',
+        });
+      });
+    }
+
+    it('negative cell: a g5.v15 PHYSICS request naming the Math v5 Skill is refused', () => {
+      const body = structuredClone(objectiveSkillVector('g5.v15')!.request);
+      (body.learningItem as { subjectOffering: { code: string } }).subjectOffering.code = 'PHYSICS';
+      expect(() => parseKafuoGenerationRequest(body)).toThrow(
+        expect.objectContaining({ code: 'SKILL_POLICY_INVALID' }),
+      );
+    });
+  });
+
+  describe('M6: the lecture board', () => {
+    const isBoard = bookCoverage.isBoardTeachingModel;
+
+    it('the board switch answers exactly the table on every version × subject', () => {
+      // Owner, 5 Dec 2026 (GTP run 2, O-3 / d-10): the board is on the development
+      // version only; every pinned version stays off on every subject, unrouted included.
+      const on = new Set(MATRIX.switches.boardTeaching);
+      for (const version of MATRIX.versions) {
+        for (const subject of [...MATRIX.subjects, null]) {
+          const expected =
+            on.has(version) && ['MATH', 'PHYSICS', 'CHEMISTRY'].includes(subject ?? '');
+          expect(isBoard(model(version), subject), `${version} ${subject}`).toBe(expected);
+        }
+      }
+      expect(isBoard(model('g5.v99'), 'MATH')).toBe(false);
+      expect(isBoard({ key: 'other', version: 'g5.v16' }, 'MATH')).toBe(false);
+      expect(isBoard(null, 'MATH')).toBe(false);
+    });
+
+    it('generation, insert and regenerate read the one board switch', () => {
+      for (const file of [
+        'lib/server/teaching-package/generation-runner.ts',
+        'lib/server/teaching-package/insert-one-scene.ts',
+        'lib/server/teaching-package/regenerate-one-scene.ts',
+      ]) {
+        const source = readFileSync(join(REPO_ROOT, file), 'utf8');
+        expect(source, file).toMatch(/isBoardTeachingModel\(/);
+        // `boardTeaching: true` is only ever set behind that switch.
+        const sets = source.match(/boardTeaching: true/g) ?? [];
+        const guarded = source.match(
+          /isBoardTeachingModel\([^)]*\)\s*\?\s*\{\s*boardTeaching: true/g,
+        );
+        expect(guarded?.length ?? 0, file).toBe(sets.length);
+      }
+    });
+  });
+
+  describe('M7: learner reads and the video export never carry the lecture board', () => {
+    const boardScene = (version: string) => ({
+      id: `scene-${version}`,
+      teachingModelVersion: version,
+      actions: [
+        { id: 'a1', type: 'speech', text: 'نشوف' },
+        { id: 'a2', type: 'wb_open', origin: 'lecture' },
+        { id: 'a3', type: 'wb_draw_text', origin: 'lecture', content: 'x' },
+        { id: 'a4', type: 'spotlight', elementId: 'e1' },
+      ],
+    });
+    const hasBoard = (scene: unknown) =>
+      ((scene as { actions?: Array<{ type: string }> }).actions ?? []).some((action) =>
+        action.type.startsWith('wb_'),
+      );
+
+    it('every version: a learner document, a learner scene and the export lose every wb_* action', () => {
+      for (const version of [...MATRIX.versions, 'g5.v16', 'g5.v99']) {
+        const doc = withoutLectureBoardDelivery({ id: 'doc', scenes: [boardScene(version)] }) as {
+          scenes: unknown[];
+        };
+        expect(doc.scenes.some(hasBoard), version).toBe(false);
+        expect(hasBoard(withoutLectureBoardDelivery(boardScene(version))), version).toBe(false);
+        const exported = withoutLectureBoard(boardScene(version));
+        expect(hasBoard(exported), version).toBe(false);
+        expect(exported.actions.map((action) => action.id)).toEqual(['a1', 'a4']);
+      }
+    });
+
+    it('the export builder reads every scene through the strip', () => {
+      const source = readFileSync(
+        join(REPO_ROOT, 'lib', 'video-export-app', 'build-export-zip.ts'),
+        'utf8',
+      );
+      expect(source).toMatch(/stored\.map\(\(scene\) => withoutLectureBoard\(scene\)\)/);
+    });
+  });
+
   describe('M6 (staging): the lecture board', () => {
     it('no table version is a board version: the board landed off on g5.v14 and g5.v15', () => {
       // DEC-11 landed with TE-J's `isBoardTeachingModel`. Owner, 5 Dec 2026 (GTP run 2,
       // O-3): the board is `g5.v16` only, so every version in this table (g5.v1–g5.v14,
       // plus g5.v15) stays off on every subject, and their generation is unchanged.
       expect(MATRIX.switches.boardTeaching).toEqual([]);
-      const isBoard = (
-        bookCoverage as unknown as {
-          isBoardTeachingModel: (
-            model: { key: string; version: string },
-            subjectCode: string,
-          ) => boolean;
-        }
-      ).isBoardTeachingModel;
-      expect(typeof isBoard).toBe('function');
-      for (const version of [...MATRIX.versions, 'g5.v15']) {
+      const isBoard = bookCoverage.isBoardTeachingModel;
+      for (const version of MATRIX.versions) {
         for (const subject of ['MATH', 'PHYSICS', 'CHEMISTRY', 'BIOLOGY', 'ARABIC']) {
           expect(isBoard({ key: MATRIX.teachingModelKey, version }, subject)).toBe(false);
         }
