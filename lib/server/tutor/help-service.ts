@@ -74,6 +74,7 @@ import {
 } from '@/lib/server/tutor/prompt-assembly';
 import type { TutorRuntimeDeps } from '@/lib/server/tutor/runtime-deps';
 import { UNIT_CHAR_CAP } from '@/lib/server/tutor/token-budget';
+import { teacherIdentityFor } from '@/lib/orchestration/teacher-identity';
 import {
   HELP_SESSION_TURN_STORE,
   runTutorTurn,
@@ -542,6 +543,9 @@ export async function prepareHelpTurn(
   // GTP DG5 T4 (R-286): only an anchor that came back held carries answers; every other
   // anchor (each legacy read included) gets no guard.
   const heldAnswers = heldAnswersOf(anchor);
+  // GTP remediation GT-12: the Stage's own live teacher, from the server-resolved version
+  // (never the client); only g5.v16 has one, every pinned version keeps today's prompt.
+  const teacherIdentity = teacherIdentityFor(anchor.version?.teachingModel?.version);
 
   return {
     academic: input.academic,
@@ -549,6 +553,7 @@ export async function prepareHelpTurn(
     history: { turns: ctx.history },
     helpMode: true,
     ...(heldAnswers ? { replyGuard: heldAnswerReplyGuard(heldAnswers, [anchor.sceneText]) } : {}),
+    ...(teacherIdentity ? { teacherIdentity } : {}),
     lessonTitle: anchor.document.stage.name ?? null,
     // FC-A05 (D-2 a): additive SSE-only reason so the app can show the scope notice and the
     // Free Chat button. `grounding` above stays reason-less: the prompt does not change.

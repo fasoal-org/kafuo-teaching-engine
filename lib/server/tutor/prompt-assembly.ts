@@ -225,6 +225,13 @@ export interface AssembleTutorPromptInput {
    * before the turn note. It is not grounding, so no reduction step ever drops it.
    */
   helpQuestion?: HelpQuestionInput | null;
+  /**
+   * GTP remediation GT-12 (Help only): the Stage's authored live teacher
+   * (`teacherIdentityFor` of the server-resolved Teaching Model version; only g5.v16 has
+   * one). Its persona follows the rules as its own system message. Absent (every pinned
+   * version) and in Free Chat (DEC-13): today's prompt, byte for byte.
+   */
+  teacherIdentity?: { livePersona: string } | null;
   /** Tighter cap for bounded calls (title ≤ 300); never above the pair's tighter cap. */
   capTokens?: number;
 }
@@ -573,6 +580,9 @@ export function assembleTutorPrompt(input: AssembleTutorPromptInput): AssembledT
 
   const build = (): ModelMessage[] => {
     const messages: ModelMessage[] = [{ role: 'system', content: rules }];
+    if (helpMode && input.teacherIdentity) {
+      messages.push({ role: 'system', content: input.teacherIdentity.livePersona });
+    }
     if (academicBlock) messages.push({ role: 'system', content: academicBlock });
     const groundingInput: GroundingInput =
       groundingMode === 'insufficient'

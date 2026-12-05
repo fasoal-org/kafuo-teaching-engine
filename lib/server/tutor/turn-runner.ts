@@ -326,6 +326,11 @@ export interface PreparedTurn {
    * Free Chat never sets it.
    */
   replyGuard?: (reply: string) => boolean;
+  /**
+   * GTP remediation GT-12: set by Help only for a Stage whose server-resolved Teaching Model
+   * has its own live teacher (g5.v16). Free Chat never sets it (DEC-13).
+   */
+  teacherIdentity?: { livePersona: string };
   /** Runs INSIDE the completion transaction (snapshot, lesson association). */
   commit?(
     q: Queryable,
@@ -694,6 +699,7 @@ export async function runTutorTurn(plan: TurnPlan, deps: TurnRunnerDeps): Promis
         intentHint: plan.intentHint ?? null,
       },
       helpMode: prepared.helpMode === true,
+      ...(prepared.teacherIdentity ? { teacherIdentity: prepared.teacherIdentity } : {}),
     });
   } catch (error) {
     if (error instanceof TeachingPackageError && error.code === 'REQUEST_TOO_LARGE') {

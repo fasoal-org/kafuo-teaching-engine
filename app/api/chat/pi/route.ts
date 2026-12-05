@@ -24,6 +24,7 @@ import { bufferHeldAnswerReplies } from '@/lib/chat/pi/held-answer-buffer';
 import { createHeldOutputGate } from '@/lib/chat/pi/held-output-gate';
 import { heldAnswerReply } from '@/lib/server/tutor/held-answer-guard';
 import { resolvePiReplyGuard } from '@/lib/server/tutor/pi-held-answer';
+import { resolvePiTeachingModelVersion } from '@/lib/server/tutor/pi-teaching-model';
 import { resolveTutorRuntimeDeps } from '@/lib/server/tutor/runtime-deps';
 import type { SendEvent } from '@/lib/chat/pi/types';
 import { resolveModel } from '@/lib/server/resolve-model';
@@ -167,6 +168,19 @@ export async function POST(req: NextRequest) {
         )
       : null;
     const send: SendEvent = heldBuffer ? heldBuffer.send : writeEvent;
+
+    // GTP remediation GT-12: the teacher identity follows the Stage's authoritative Teaching
+    // Model, resolved here; a client-supplied version is never used.
+    const serverTeachingModelVersion = await resolvePiTeachingModelVersion(
+      req.headers,
+      body.storeState.stage,
+      resolveTutorRuntimeDeps,
+    );
+    if (serverTeachingModelVersion) {
+      body.storeState.teachingModelVersion = serverTeachingModelVersion;
+    } else {
+      delete body.storeState.teachingModelVersion;
+    }
 
     const thinkingConfig: ThinkingConfig = resolvedThinkingConfig ?? {
       mode: 'disabled',
