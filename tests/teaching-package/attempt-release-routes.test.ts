@@ -49,7 +49,15 @@ vi.mock('@/lib/server/teaching-package/editor-grant-tenant-access', async (impor
 
 import { GET } from '@/app/api/classroom-media/[classroomId]/[...path]/route';
 import { isOpenApiRequest } from '@/lib/config/access-code-allowlist';
-import { fetchReleasedScene, heldMarkerOf, withReleasedScene } from '@/lib/playback/attempt-hold';
+import {
+  fetchReleasedScene,
+  gradeLearnerQuiz,
+  heldMarkerOf,
+  quizResultsFromLearnerGrade,
+  recordActivityOutcome,
+  requestShowSolution,
+  withReleasedScene,
+} from '@/lib/playback/attempt-hold';
 import { CLASSROOMS_DIR } from '@/lib/server/classroom-storage';
 import { signLearnerMediaUrls } from '@/lib/server/teaching-package/classroom-media-signature';
 import { KafuoIntegrationClient } from '@/lib/server/tutor/kafuo-integration-client';
@@ -264,5 +272,106 @@ describe('client hold (D8)', () => {
       throw new Error('offline');
     }) as unknown as typeof fetch;
     expect(await fetchReleasedScene('stage-1', 'scene-check', failing)).toBeNull();
+  });
+
+  // GTP DG5 T5 (d-6): the TE web learner's client calls.
+  it('DG5 T5: show solution, activity outcome and quiz grade post to the learner-stage routes', async () => {
+    const calls: Array<[string, RequestInit]> = [];
+    const answer = (status: number, body: unknown) =>
+      vi.fn(async (url: string, init: RequestInit) => {
+        calls.push([url, init]);
+        return Response.json(body, { status });
+      }) as unknown as typeof fetch;
+    const input = {
+      stageId: 'stage-1',
+      sceneId: 'scene-check',
+      activityId: 'one_slide_check:scene-check',
+      idempotencyKey: 'show-solution:one_slide_check:scene-check',
+    };
+    expect(await requestShowSolution(input, answer(200, { reason: 'show_solution' }))).toEqual({
+      ok: true,
+    });
+    expect(calls[0]![0]).toBe('/api/teaching-packages/learner-activity-releases');
+    expect(new Headers(calls[0]![1].headers).get('x-kafuo-client-capabilities')).toBe(
+      'attempt_release_v1,activity_v1,pause_v1,typed_answer_v1',
+    );
+    expect(JSON.parse(String(calls[0]![1].body))).toEqual(input);
+    expect(
+      await requestShowSolution(
+        input,
+        answer(409, { error: { code: 'teaching_activity_requires_attempt' } }),
+      ),
+    ).toEqual({ ok: false, reason: 'requires_attempt' });
+    expect(await requestShowSolution(input, answer(503, {}))).toEqual({
+      ok: false,
+      reason: 'unavailable',
+    });
+
+    const outcome = await recordActivityOutcome(
+      { stageId: 'stage-1', sceneId: 's', activityId: 'a1', outcome: 'answered', response: '4' },
+      answer(200, { status: 'correct', feedback: 'f', recorded: true }),
+    );
+    expect(outcome).toEqual({
+      status: 'correct',
+      code: null,
+      explanation: null,
+      feedback: 'f',
+      recorded: true,
+    });
+    expect(calls.at(-1)![0]).toBe('/api/teaching-packages/learner-activity-outcomes');
+    expect(
+      await recordActivityOutcome(
+        { stageId: 'stage-1', sceneId: 's', activityId: 'a1', outcome: 'skipped' },
+        answer(503, {}),
+      ),
+    ).toBeNull();
+
+    const grade = await gradeLearnerQuiz(
+      { stageId: 'stage-1', sceneId: 'q', answers: { q1: ['A'] } },
+      answer(200, {
+        results: [
+          { questionId: 'q1', status: 'correct', earned: 2 },
+          { questionId: 'q2', status: 'pending_review', earned: 0 },
+        ],
+      }),
+    );
+    expect(calls.at(-1)![0]).toBe('/api/teaching-packages/learner-quiz-grades');
+    expect(quizResultsFromLearnerGrade([{ id: 'q1' }, { id: 'q2' }, { id: 'q3' }], grade!)).toEqual(
+      [
+        { questionId: 'q1', correct: true, status: 'correct', earned: 2 },
+        { questionId: 'q2', correct: null, status: 'unavailable', earned: 0 },
+        { questionId: 'q3', correct: null, status: 'unavailable', earned: 0 },
+      ],
+    );
+
+    // The TE web learner's re-read declares its whole capability list.
+    const reread = answer(200, { id: 'scene-check', actions: [] });
+    await fetchReleasedScene(
+      'stage-1',
+      'scene-check',
+      reread,
+      'attempt_release_v1,activity_v1,pause_v1,typed_answer_v1',
+    );
+    expect(calls.at(-1)![1].headers).toEqual({
+      'x-kafuo-client-capabilities': 'attempt_release_v1,activity_v1,pause_v1,typed_answer_v1',
+    });
+  });
+
+  it('DG5 T5: the learner-stage routes sit under the open teaching-packages prefix (self-authenticated)', () => {
+    for (const path of [
+      'learner-activity-releases',
+      'learner-activity-outcomes',
+      'learner-quiz-grades',
+    ]) {
+      const url = `http://localhost/api/teaching-packages/${path}`;
+      expect(
+        isOpenApiRequest({
+          nextUrl: new URL(url),
+          method: 'POST',
+          headers: new Headers(),
+          cookies: { get: () => undefined },
+        } as never),
+      ).toBe(true);
+    }
   });
 });

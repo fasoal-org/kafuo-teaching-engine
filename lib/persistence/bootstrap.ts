@@ -21,6 +21,10 @@ import { assertRuntimeStorageConfigurable, configureRuntimeStorage } from '@/lib
 import { getLearnerKey } from '@/lib/runtime/learner-key';
 import { readGrantLearnerKeyCookie } from '@/lib/persistence/grant-session';
 import {
+  CLIENT_CAPABILITIES_HEADER,
+  TE_WEB_LEARNER_CAPABILITIES,
+} from '@/lib/playback/attempt-hold';
+import {
   revisionAwareFetch,
   withExpectedSceneRevs,
 } from '@/lib/persistence/scene-revision-registry';
@@ -74,8 +78,16 @@ if (isBrowserPersistenceEnabled()) {
   // and learn the revisions they produced (single-slide-regeneration-plan
   // §11.3); a Stage the revision registry never bound adds nothing, so every
   // other document request is byte-identical to before.
-  const documentHeaders: HttpDocumentHeadersHook = async (context) =>
-    withExpectedSceneRevs(await headers(), context);
+  // GTP DG5 T5 (D-8): a Teaching Package grant session's document reads declare the TE web
+  // learner's capabilities. The server reads the declaration on a LEARNER grant only (the
+  // delivery projection and the attempt hold); a preview or edit grant reads the Stage
+  // unchanged whatever it declares. Outside a grant session nothing is added.
+  const documentHeaders: HttpDocumentHeadersHook = async (context) => {
+    const base = withExpectedSceneRevs(await headers(), context);
+    return readGrantLearnerKeyCookie()
+      ? { ...base, [CLIENT_CAPABILITIES_HEADER]: TE_WEB_LEARNER_CAPABILITIES }
+      : base;
+  };
   const documentOptions: DocumentStorageOptions = {
     store: ({ validateScene, validateStage }) =>
       new HttpDocumentStore({

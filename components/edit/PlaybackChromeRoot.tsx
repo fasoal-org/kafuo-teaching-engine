@@ -23,6 +23,10 @@ import type { EngineMode, TriggerEvent, Effect } from '@/lib/playback';
 import type { ActivityEvent, AuthoredPauseEvent } from '@/lib/playback/types';
 import { ActivityPanel } from '@/components/scene-renderers/activity-panel';
 import { AuthoredPausePanel } from '@/components/scene-renderers/authored-pause-panel';
+import { HeldScenePanel } from '@/components/scene-renderers/held-scene-panel';
+import { isLearnerDeliveryStage } from '@/lib/classroom/stage-ownership-signal';
+import { recordActivityOutcome } from '@/lib/playback/attempt-hold';
+import { useAttemptRelease } from '@/lib/playback/use-attempt-release';
 import {
   canJumpWithinReconstructablePrefix,
   isUnsafePlaybackNavigationAction,
@@ -198,6 +202,16 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
     // GTP DG5-WP1/WP4: the authored pause / in-slide activity the lecture waits on.
     const [authoredPause, setAuthoredPause] = useState<AuthoredPauseEvent | null>(null);
     const [activeActivity, setActiveActivity] = useState<ActivityEvent | null>(null);
+    // GTP DG5 T5 (d-6): a TE web learner delivery (the stage-meta sidecar's answer) is a
+    // capable client: its held scene shows the items card and, where allowed, "show
+    // solution"; its activity outcomes go to the backend. Every other viewer: unchanged.
+    const learnerStageId = stage?.id ?? currentScene?.stageId ?? '';
+    const learnerDelivery = learnerStageId !== '' && isLearnerDeliveryStage(learnerStageId);
+    const attemptRelease = useAttemptRelease(
+      learnerStageId,
+      currentScene,
+      mode === 'playback' && learnerDelivery,
+    );
 
     // Speaking agent tracking (Issue 2)
     const [speakingAgentId, setSpeakingAgentId] = useState<string | null>(null);
@@ -1741,12 +1755,34 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
                     ? currentScene.content.assistance
                     : undefined
                 }
+                {...(learnerDelivery
+                  ? {
+                      gradeRemote: (input: {
+                        activityId: string;
+                        outcome: 'answered' | 'timed_out' | 'skipped';
+                        response?: string;
+                      }) =>
+                        recordActivityOutcome({
+                          stageId: learnerStageId,
+                          sceneId: activeActivity.sceneId,
+                          ...input,
+                        }),
+                    }
+                  : {})}
               />
             )}
             {mode === 'playback' && !activeActivity && authoredPause && (
               <AuthoredPausePanel
                 pause={authoredPause}
                 onContinue={() => engineRef.current?.continueAfterPause()}
+              />
+            )}
+            {mode === 'playback' && !activeActivity && !authoredPause && attemptRelease.held && (
+              <HeldScenePanel
+                key={attemptRelease.held.activityId}
+                held={attemptRelease.held}
+                pending={attemptRelease.pending}
+                onShowSolution={attemptRelease.showSolution}
               />
             )}
           </div>

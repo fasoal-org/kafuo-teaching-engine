@@ -1,0 +1,345 @@
+/**
+ * GTP DG5 T5 (d-6): the TE web learner's three learner-stage routes. Each needs the learner
+ * grant for the Stage and the capability header, answers `no-store`, sends the student's
+ * own scope to the signed backend call, passes the backend's refusals through and never
+ * logs the body. "Show solution" is accepted only for an activity held on this Stage with
+ * `show_solution` among its release events (d-22: a MATH one-slide check).
+ */
+import { NextRequest } from 'next/server';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const mocks = vi.hoisted(() => ({
+  grants: [] as unknown[],
+  access: vi.fn(),
+  showSolution: vi.fn(),
+  recordActivityOutcome: vi.fn(),
+  gradeLearnerStageQuiz: vi.fn(),
+  readLearnerScene: vi.fn(),
+  context: vi.fn(),
+  errors: [] as unknown[],
+}));
+
+vi.mock('@/lib/config/feature-flags', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/config/feature-flags')>()),
+  isTeachingPackageApiConfigured: () => true,
+}));
+vi.mock('@/lib/server/teaching-package/editor-grant', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/server/teaching-package/editor-grant')>()),
+  readEditorGrants: () => mocks.grants,
+}));
+vi.mock('@/lib/server/tutor/learner-access', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/server/tutor/learner-access')>()),
+  evaluateLearnerGrantAccess: mocks.access,
+}));
+vi.mock('@/lib/server/tutor/runtime-deps', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/server/tutor/runtime-deps')>()),
+  resolveTutorRuntimeDeps: async () => ({ pool: {} }),
+}));
+vi.mock('@/lib/server/tutor/kafuo-integration-client', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/server/tutor/kafuo-integration-client')>()),
+  isKafuoIntegrationConfigured: () => true,
+  getKafuoIntegrationClient: () => ({
+    showSolution: mocks.showSolution,
+    recordActivityOutcome: mocks.recordActivityOutcome,
+    gradeLearnerStageQuiz: mocks.gradeLearnerStageQuiz,
+  }),
+}));
+vi.mock('@/lib/server/teaching-package/learner-scene', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/server/teaching-package/learner-scene')>()),
+  readLearnerScene: mocks.readLearnerScene,
+}));
+vi.mock('@/lib/server/teaching-package/learner-attempt-hold', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/server/teaching-package/learner-attempt-hold')>()),
+  cachedStageReleaseContext: mocks.context,
+}));
+vi.mock('@/lib/logger', () => ({
+  createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
+}));
+
+import {
+  KafuoIntegrationError,
+  KafuoUnreachableError,
+} from '@/lib/server/tutor/kafuo-integration-client';
+
+const STAGE = 'stage-1';
+const VERSION = 'tpv-1';
+const SECRET_RESPONSE = 'SECRET-LEARNER-RESPONSE';
+const ITEM = '1) اكتب معادلة المستقيم الذي ميله 2 ومقطعه 3.';
+
+const GRANT = {
+  purpose: 'learner',
+  tenantId: '7',
+  versionId: VERSION,
+  stageId: STAGE,
+  capability: 'read',
+  learnerKey: 'tp:learner',
+  student: { studentRef: 'ref-1' },
+};
+const SCOPE = {
+  tenantId: '7',
+  studentRef: 'ref-1',
+  learningItemId: '9',
+  learningItemType: 'lesson',
+};
+
+/** A MATH one-slide check: held until `show_solution`. */
+const check = {
+  id: 'scene-check',
+  type: 'slide',
+  order: 2,
+  title: 'تحقق',
+  sourceContentUnitIds: ['u-check'],
+  content: {
+    type: 'slide',
+    contentRole: 'worked_example',
+    canvas: {
+      elements: [
+        {
+          id: 'el-item',
+          type: 'text',
+          content: `<p>${ITEM}</p>`,
+          left: 0,
+          top: 0,
+          width: 9,
+          height: 9,
+        },
+        { id: 'el-sol', type: 'latex', latex: 'y=2x+3', left: 0, top: 20, width: 9, height: 9 },
+      ],
+    },
+  },
+  actions: [
+    { id: 'sp-item', type: 'spotlight', elementId: 'el-item' },
+    { id: 's-read', type: 'speech', text: 'السؤال: اكتب المعادلة.' },
+    { id: 's-cue', type: 'speech', text: 'وقف الفيديو الحين وجرّب تحل بنفسك.' },
+    { id: 'sp-sol', type: 'spotlight', elementId: 'el-sol' },
+    { id: 's-sol', type: 'speech', text: 'الحل.' },
+  ],
+};
+const explain = {
+  id: 'scene-explain',
+  type: 'slide',
+  order: 1,
+  title: 'الشرح',
+  sourceContentUnitIds: ['u-key'],
+  content: { type: 'slide', contentRole: 'explanation', canvas: { elements: [] } },
+  actions: [{ id: 'e1', type: 'speech', text: 'شرح.' }],
+};
+const CONTEXT = {
+  detector: {
+    units: [
+      { contentUnitId: 'u-key', element: 'key_concept', text: 'مفهوم' },
+      { contentUnitId: 'u-check', element: 'try_it', text: ITEM },
+    ],
+    expectedAnswers: {},
+  },
+  subjectCode: 'MATH',
+  unitTexts: new Map([['u-check', ITEM]]),
+};
+
+function request(path: string, body: unknown, capabilities: string | null) {
+  return new NextRequest(`http://localhost/api/teaching-packages/${path}`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      ...(capabilities ? { 'x-kafuo-client-capabilities': capabilities } : {}),
+    },
+    body: JSON.stringify(body),
+  });
+}
+
+async function releases(body: unknown, capabilities: string | null = 'attempt_release_v1') {
+  const { POST } = await import('@/app/api/teaching-packages/learner-activity-releases/route');
+  return POST(request('learner-activity-releases', body, capabilities));
+}
+async function outcomes(body: unknown, capabilities: string | null = 'activity_v1') {
+  const { POST } = await import('@/app/api/teaching-packages/learner-activity-outcomes/route');
+  return POST(request('learner-activity-outcomes', body, capabilities));
+}
+async function quizGrades(body: unknown, capabilities: string | null = 'attempt_release_v1') {
+  const { POST } = await import('@/app/api/teaching-packages/learner-quiz-grades/route');
+  return POST(request('learner-quiz-grades', body, capabilities));
+}
+
+let errorSpy: ReturnType<typeof vi.spyOn>;
+beforeEach(() => {
+  mocks.grants = [GRANT];
+  mocks.access.mockReset().mockResolvedValue({ kind: 'allowed', scope: SCOPE });
+  mocks.showSolution.mockReset().mockResolvedValue({
+    sceneId: 'scene-check',
+    activityId: 'one_slide_check:scene-check',
+    reason: 'show_solution',
+    releasedAt: '2026-12-05T00:00:00Z',
+  });
+  mocks.recordActivityOutcome.mockReset();
+  mocks.gradeLearnerStageQuiz.mockReset();
+  mocks.readLearnerScene.mockReset().mockResolvedValue({
+    document: { stage: { subjectCode: 'MATH' }, scenes: [explain, check] },
+  });
+  mocks.context.mockReset().mockResolvedValue(CONTEXT);
+  errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+});
+afterEach(() => errorSpy.mockRestore());
+
+describe('learner-activity-releases (C4)', () => {
+  const body = {
+    stageId: STAGE,
+    versionId: VERSION,
+    sceneId: 'scene-check',
+    activityId: 'one_slide_check:scene-check',
+    idempotencyKey: 'idem-1',
+  };
+
+  it('forwards a held MATH one-slide check with the student scope; no-store', async () => {
+    const response = await releases(body);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(await response.json()).toMatchObject({ reason: 'show_solution' });
+    expect(mocks.showSolution).toHaveBeenCalledWith({
+      tenantId: '7',
+      learningItemId: '9',
+      versionId: VERSION,
+      studentRef: 'ref-1',
+      sceneId: 'scene-check',
+      activityId: 'one_slide_check:scene-check',
+      activityClass: 'one_slide_check',
+      idempotencyKey: 'idem-1',
+    });
+  });
+
+  it('404 for an activity that is not held (or has no show_solution event); never forwarded', async () => {
+    const notHeld = await releases({
+      ...body,
+      sceneId: 'scene-explain',
+      activityId: 'one_slide_check:scene-explain',
+    });
+    expect(notHeld.status).toBe(404);
+    // Not MATH: a one-slide check has no show_solution event (d-22).
+    mocks.context.mockResolvedValue({ ...CONTEXT, subjectCode: 'PHYSICS' });
+    mocks.readLearnerScene.mockResolvedValue({
+      document: { stage: { subjectCode: 'PHYSICS' }, scenes: [explain, check] },
+    });
+    expect((await releases(body)).status).toBe(404);
+    expect(mocks.showSolution).not.toHaveBeenCalled();
+  });
+
+  it('requires the capability and a grant for the Stage', async () => {
+    const without = await releases(body, null);
+    expect(without.status).toBe(400);
+    expect(without.headers.get('cache-control')).toBe('no-store');
+    expect((await releases({ ...body, stageId: 'other' })).status).toBe(404);
+    mocks.grants = [];
+    expect((await releases(body)).status).toBe(401);
+    expect(mocks.showSolution).not.toHaveBeenCalled();
+  });
+
+  it('a denied learner is refused before any backend call', async () => {
+    mocks.access.mockResolvedValue({ kind: 'denied', reason: 'subscription_inactive' });
+    expect((await releases(body)).status).toBe(403);
+    expect(mocks.showSolution).not.toHaveBeenCalled();
+  });
+
+  it('passes the backend refusal through; a backend outage is a retryable 503', async () => {
+    mocks.showSolution.mockRejectedValueOnce(
+      new KafuoIntegrationError('x', 409, 'teaching_activity_requires_attempt'),
+    );
+    const refused = await releases(body);
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toEqual({
+      error: { code: 'teaching_activity_requires_attempt', retryable: false },
+    });
+    mocks.showSolution.mockRejectedValueOnce(new KafuoUnreachableError('down', { status: 502 }));
+    const down = await releases(body);
+    expect(down.status).toBe(503);
+    expect(down.headers.get('cache-control')).toBe('no-store');
+  });
+});
+
+describe('learner-activity-outcomes (C3)', () => {
+  it('forwards the outcome and response with the student scope; never logs the body', async () => {
+    mocks.recordActivityOutcome.mockResolvedValue({ activityId: 'a1', status: 'correct' });
+    const response = await outcomes({
+      stageId: STAGE,
+      sceneId: 'scene-1',
+      activityId: 'a1',
+      outcome: 'answered',
+      response: SECRET_RESPONSE,
+      submissionKey: 'sub-1',
+    });
+    expect(response.status).toBe(200);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(mocks.recordActivityOutcome).toHaveBeenCalledWith({
+      tenantId: '7',
+      learningItemId: '9',
+      versionId: VERSION,
+      studentRef: 'ref-1',
+      sceneId: 'scene-1',
+      activityId: 'a1',
+      outcome: 'answered',
+      response: SECRET_RESPONSE,
+      submissionKey: 'sub-1',
+    });
+    // An internal failure logs no body.
+    mocks.recordActivityOutcome.mockRejectedValueOnce(new Error('boom'));
+    const failed = await outcomes({
+      stageId: STAGE,
+      sceneId: 'scene-1',
+      activityId: 'a1',
+      outcome: 'answered',
+      response: SECRET_RESPONSE,
+    });
+    expect(failed.status).toBe(500);
+    expect(JSON.stringify(errorSpy.mock.calls)).not.toContain(SECRET_RESPONSE);
+  });
+
+  it('timed_out and skipped send no response; a bad outcome or the wrong capability is refused', async () => {
+    mocks.recordActivityOutcome.mockResolvedValue({ activityId: 'a1' });
+    await outcomes({
+      stageId: STAGE,
+      sceneId: 'scene-1',
+      activityId: 'a1',
+      outcome: 'timed_out',
+      response: 'x',
+    });
+    expect(mocks.recordActivityOutcome.mock.calls[0]![0]).not.toHaveProperty('response');
+    expect(
+      (await outcomes({ stageId: STAGE, sceneId: 's', activityId: 'a1', outcome: 'won' })).status,
+    ).toBe(400);
+    expect(
+      (
+        await outcomes(
+          { stageId: STAGE, sceneId: 's', activityId: 'a1', outcome: 'skipped' },
+          'attempt_release_v1',
+        )
+      ).status,
+    ).toBe(400);
+  });
+});
+
+describe('learner-quiz-grades (C5, D-9)', () => {
+  it('forwards the answers with the student scope; no-store', async () => {
+    mocks.gradeLearnerStageQuiz.mockResolvedValue({ earned: 1, possible: 1, recorded: true });
+    const response = await quizGrades({
+      stageId: STAGE,
+      sceneId: 'scene-q',
+      answers: { q1: ['A'] },
+      submissionKey: 'sub-q',
+    });
+    expect(response.status).toBe(200);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(mocks.gradeLearnerStageQuiz).toHaveBeenCalledWith({
+      tenantId: '7',
+      learningItemId: '9',
+      versionId: VERSION,
+      studentRef: 'ref-1',
+      sceneId: 'scene-q',
+      answers: { q1: ['A'] },
+      submissionKey: 'sub-q',
+    });
+    expect((await quizGrades({ stageId: STAGE, sceneId: 'scene-q', answers: [] })).status).toBe(
+      400,
+    );
+    expect(
+      (await quizGrades({ stageId: STAGE, sceneId: 'scene-q', answers: {} }, null)).status,
+    ).toBe(400);
+  });
+});

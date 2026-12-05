@@ -325,3 +325,153 @@ describe('grounding search (contracts §2.1)', () => {
     ).rejects.toMatchObject({ status: 403, code: 'offering_not_permitted' });
   });
 });
+
+// GTP DG5 T5 (d-6): the three signed learner-stage calls (C3–C5).
+describe('learner-stage calls (C3–C5)', () => {
+  const SCOPE = {
+    tenantId: '1',
+    learningItemId: '9',
+    versionId: 'tpv-1',
+    studentRef: 'x'.repeat(16),
+    sceneId: 'scene-1',
+  };
+  const signatureOf = (captured: Captured) => {
+    const headers = new Headers(captured.init.headers);
+    const timestamp = headers.get('x-teaching-engine-timestamp')!;
+    const expected = `v1=${createHmac('sha256', SECRET)
+      .update(`${timestamp}.${String(captured.init.body)}`)
+      .digest('hex')}`;
+    return { actual: headers.get('x-teaching-engine-signature'), expected };
+  };
+
+  it('showSolution: signed POST /learner-activity-releases; 409 passes its code', async () => {
+    const kafuo = stub(() =>
+      json(200, {
+        sceneId: 'scene-1',
+        activityId: 'one_slide_check:scene-1',
+        reason: 'show_solution',
+        releasedAt: '2026-12-05T00:00:00Z',
+      }),
+    );
+    const request = {
+      ...SCOPE,
+      activityId: 'one_slide_check:scene-1',
+      activityClass: 'one_slide_check',
+      idempotencyKey: 'idem-1',
+    };
+    expect(await client(kafuo.fetchImpl).showSolution(request)).toEqual({
+      sceneId: 'scene-1',
+      activityId: 'one_slide_check:scene-1',
+      reason: 'show_solution',
+      releasedAt: '2026-12-05T00:00:00Z',
+    });
+    expect(kafuo.captured[0]!.url).toBe(`${BASE}/learner-activity-releases`);
+    expect(JSON.parse(String(kafuo.captured[0]!.init.body))).toEqual(request);
+    const { actual, expected } = signatureOf(kafuo.captured[0]!);
+    expect(actual).toBe(expected);
+    const refused = stub(() =>
+      json(409, { error: { code: 'teaching_activity_requires_attempt' } }),
+    );
+    await expect(client(refused.fetchImpl).showSolution(request)).rejects.toMatchObject({
+      status: 409,
+      code: 'teaching_activity_requires_attempt',
+    });
+    const down = stub(() => json(503, { error: { code: 'x' } }));
+    await expect(client(down.fetchImpl).showSolution(request)).rejects.toBeInstanceOf(
+      KafuoUnreachableError,
+    );
+  });
+
+  it('recordActivityOutcome: POST /learner-activity-outcomes, camelCase answer', async () => {
+    const kafuo = stub(() =>
+      json(200, {
+        sceneId: 'scene-1',
+        activityId: 'a1',
+        outcome: 'answered',
+        status: 'incorrect',
+        code: 'MISMATCH',
+        evidenceClass: 'formative',
+        explanation: null,
+        feedback: 'راجع الخطوة الثانية',
+        recorded: true,
+        attemptId: 'att-1',
+        retryable: false,
+      }),
+    );
+    const result = await client(kafuo.fetchImpl).recordActivityOutcome({
+      ...SCOPE,
+      activityId: 'a1',
+      outcome: 'answered',
+      response: '7',
+    });
+    expect(kafuo.captured[0]!.url).toBe(`${BASE}/learner-activity-outcomes`);
+    expect(result).toMatchObject({
+      status: 'incorrect',
+      feedback: 'راجع الخطوة الثانية',
+      recorded: true,
+      attemptId: 'att-1',
+    });
+    const rejected = stub(() => json(422, { error: { code: 'teaching_stage_activity_rejected' } }));
+    await expect(
+      client(rejected.fetchImpl).recordActivityOutcome({
+        ...SCOPE,
+        activityId: 'a1',
+        outcome: 'skipped',
+      }),
+    ).rejects.toMatchObject({ status: 422, code: 'teaching_stage_activity_rejected' });
+  });
+
+  it('gradeLearnerStageQuiz: POST /learner-stage-quiz-grades, the snake_case body read', async () => {
+    const kafuo = stub(() =>
+      json(200, {
+        teaching_package_version_id: 'tpv-1',
+        scene_id: 'scene-q',
+        results: [
+          {
+            question_id: 'q1',
+            status: 'correct',
+            earned: 1,
+            possible: 1,
+            correct_answer: ['A'],
+            explanation: 'لأن',
+          },
+        ],
+        earned: 1,
+        possible: 1,
+        pending_possible: 0,
+        recorded: true,
+        attempt_id: 'att-9',
+        submission_key: 'sub-q',
+        retryable: false,
+      }),
+    );
+    const result = await client(kafuo.fetchImpl).gradeLearnerStageQuiz({
+      ...SCOPE,
+      sceneId: 'scene-q',
+      answers: { q1: ['A'] },
+      submissionKey: 'sub-q',
+    });
+    expect(kafuo.captured[0]!.url).toBe(`${BASE}/learner-stage-quiz-grades`);
+    expect(result).toEqual({
+      versionId: 'tpv-1',
+      sceneId: 'scene-q',
+      results: [
+        {
+          questionId: 'q1',
+          status: 'correct',
+          earned: 1,
+          possible: 1,
+          correctAnswer: ['A'],
+          explanation: 'لأن',
+        },
+      ],
+      earned: 1,
+      possible: 1,
+      pendingPossible: 0,
+      recorded: true,
+      attemptId: 'att-9',
+      submissionKey: 'sub-q',
+      retryable: false,
+    });
+  });
+});

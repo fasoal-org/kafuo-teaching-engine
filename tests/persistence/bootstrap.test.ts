@@ -161,6 +161,34 @@ describe('persistence client bootstrap', () => {
     expect(errorSpy.mock.calls[0]?.[0]).toContain('FATAL');
   });
 
+  // GTP DG5 T5 (D-8): a grant session's document reads declare the TE web learner's
+  // capabilities; outside one, the document headers are unchanged.
+  it('declares the TE web learner capabilities on a grant session’s document reads only', async () => {
+    const documentHeaders = async (cookie: string) => {
+      vi.resetModules();
+      vi.stubEnv('NEXT_PUBLIC_PERSISTENCE', '1');
+      vi.stubGlobal('window', {});
+      vi.stubGlobal('localStorage', memoryStorage());
+      vi.stubGlobal('document', { cookie });
+      const documents = await import('@/lib/document-store');
+      const store = documents.getDocumentStore() as unknown as {
+        headersHook: (context: { method: string; path: string }) => Promise<HeadersInit>;
+      };
+      const headers = new Headers(
+        await store.headersHook({ method: 'GET', path: '/documents/stage-1' }),
+      );
+      documents.resetDocumentStorageForTests();
+      return headers;
+    };
+    const granted = await documentHeaders('teaching_package_learner_key=tp%3Agrant-nonce-1');
+    expect(granted.get('x-kafuo-client-capabilities')).toBe(
+      'attempt_release_v1,activity_v1,pause_v1,typed_answer_v1',
+    );
+    expect(granted.get('x-learner-key')).toBe('tp:grant-nonce-1');
+    const plain = await documentHeaders('');
+    expect(plain.get('x-kafuo-client-capabilities')).toBeNull();
+  });
+
   it('preflights the asset seam too, so a sealed pool cannot half-configure bootstrap', async () => {
     vi.stubEnv('NEXT_PUBLIC_PERSISTENCE', '1');
     vi.stubGlobal('window', {});

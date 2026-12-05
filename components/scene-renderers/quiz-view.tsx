@@ -37,6 +37,7 @@ import {
   type QuizScoreSummary,
 } from '@/lib/quiz/grading';
 import { isLearnerDeliveryStage } from '@/lib/classroom/stage-ownership-signal';
+import { gradeLearnerQuiz, quizResultsFromLearnerGrade } from '@/lib/playback/attempt-hold';
 import { renderQuizMathText } from '@/lib/quiz/math-text';
 import { writeDraftRecovery } from '@/lib/quiz/persistence';
 import {
@@ -903,6 +904,34 @@ export function QuizView({ questions, sceneId, stageId }: QuizViewProps) {
       // 1. Grade choice questions locally (instant)
       // Under a learner grant nothing is graded in the browser (DG1-WP1 F08).
       const learner = isLearnerQuiz(stageId, questions);
+      // GTP DG5 T5 (D-9): a TE web learner delivery has the backend grade and record the
+      // attempt (the record releases an exercise solution). Any failure: today's results.
+      if (learner && isLearnerDeliveryStage(stageId)) {
+        const grade = await gradeLearnerQuiz({
+          stageId,
+          sceneId,
+          answers,
+          ...(attemptId ? { submissionKey: attemptId } : {}),
+        });
+        const remote = grade ? quizResultsFromLearnerGrade(questions, grade) : null;
+        if (cancelled) return;
+        if (remote && attemptId) {
+          try {
+            await persistQuizReview(
+              { stageId, sceneId, attemptId, answers, results: remote },
+              runtimeWriter,
+            );
+          } catch (error) {
+            log.warn('Failed to persist quiz review:', error);
+            if (!cancelled) setRuntimeGate({ status: 'error' });
+            return;
+          }
+          if (cancelled) return;
+          setResults(remote);
+          setPhase('reviewing');
+          return;
+        }
+      }
       const choiceResults = gradeChoiceQuestions(questions, answers, { learner });
       // GTP DG5-WP3: typed questions by the shared evaluator (editor/preview only).
       const typedResults = gradeTypedQuestions(questions, answers, { learner });

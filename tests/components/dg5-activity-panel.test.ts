@@ -21,6 +21,7 @@ import type { ActivityAction } from '@openmaic/dsl';
 
 import { ActivityPanel } from '@/components/scene-renderers/activity-panel';
 import { AuthoredPausePanel } from '@/components/scene-renderers/authored-pause-panel';
+import { HeldScenePanel } from '@/components/scene-renderers/held-scene-panel';
 
 (
   globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -118,6 +119,118 @@ describe('DG5 activity panel', () => {
     document.body.innerHTML = '';
     const again = render(panel(numeric()));
     expect((again.querySelector('input') as HTMLInputElement).value).toBe('٧');
+  });
+
+  // GTP DG5 T5 (d-6): a TE web learner's outcome is graded and recorded by the backend.
+  it('gradeRemote: an answer goes to the backend; its verdict and feedback are shown', async () => {
+    const gradeRemote = vi.fn(async () => ({
+      status: 'incorrect',
+      code: 'MISMATCH',
+      explanation: null,
+      feedback: 'REMOTE-FEEDBACK',
+      recorded: true,
+    }));
+    const learnerAction = numeric({ key: undefined });
+    const host = render(
+      createElement(ActivityPanel, {
+        event: { id: learnerAction.id, sceneId: 'scene-1', action: learnerAction },
+        stageId: 'stage-1',
+        lecturePaused: false,
+        onDone: vi.fn(),
+        gradeRemote,
+      }),
+    );
+    typeInto(host.querySelector('input')!, '4');
+    await act(async () => {
+      buttonByText(host, 'activity.submit').click();
+    });
+    expect(gradeRemote).toHaveBeenCalledWith({
+      activityId: 'act-1',
+      outcome: 'answered',
+      response: '4',
+    });
+    const feedback = host.querySelector('[data-testid="dg5-activity-feedback"]')!;
+    expect(feedback.textContent).toContain('activity.feedback.incorrect');
+    expect(feedback.textContent).toContain('REMOTE-FEEDBACK');
+  });
+
+  it('gradeRemote: a failure falls back to today’s rule (no key: grading unavailable, never a guess)', async () => {
+    const gradeRemote = vi.fn(async () => null);
+    const learnerAction = numeric({ key: undefined });
+    const host = render(
+      createElement(ActivityPanel, {
+        event: { id: learnerAction.id, sceneId: 'scene-1', action: learnerAction },
+        stageId: 'stage-1',
+        lecturePaused: false,
+        onDone: vi.fn(),
+        gradeRemote,
+      }),
+    );
+    typeInto(host.querySelector('input')!, '5');
+    await act(async () => {
+      buttonByText(host, 'activity.submit').click();
+    });
+    const root = host.querySelector('[data-testid="dg5-activity-panel"]')!;
+    expect(root.getAttribute('data-phase')).toBe('grading_unavailable');
+  });
+
+  it('gradeRemote: a skip is posted once, with no response', async () => {
+    const gradeRemote = vi.fn(async () => null);
+    const host = render(
+      createElement(ActivityPanel, {
+        event: { id: 'act-1', sceneId: 'scene-1', action: numeric() },
+        stageId: 'stage-1',
+        lecturePaused: false,
+        onDone: vi.fn(),
+        gradeRemote,
+      }),
+    );
+    await act(async () => {
+      buttonByText(host, 'activity.skip').click();
+    });
+    expect(gradeRemote).toHaveBeenCalledTimes(1);
+    expect(gradeRemote).toHaveBeenCalledWith({ activityId: 'act-1', outcome: 'skipped' });
+  });
+
+  it('the held-scene panel: "show solution" only where allowed; an exercise asks for the quiz', async () => {
+    const onShowSolution = vi.fn(async () => ({
+      ok: false as const,
+      reason: 'requires_attempt' as const,
+    }));
+    const check = render(
+      createElement(HeldScenePanel, {
+        held: {
+          state: 'held',
+          activityId: 'one_slide_check:scene-1',
+          activityClass: 'one_slide_check',
+          itemsCard: 'ITEMS-CARD',
+          releaseEvents: ['show_solution'],
+        },
+        pending: false,
+        onShowSolution,
+      }),
+    );
+    expect(check.textContent).toContain('ITEMS-CARD');
+    await act(async () => {
+      buttonByText(check, 'activity.held.showSolution').click();
+    });
+    expect(onShowSolution).toHaveBeenCalledTimes(1);
+    expect(check.textContent).toContain('activity.held.requiresAttempt');
+    const exercise = render(
+      createElement(HeldScenePanel, {
+        held: {
+          state: 'held',
+          activityId: 'exercise_solution:scene-2',
+          activityClass: 'exercise_solution',
+          itemsCard: null,
+          releaseEvents: ['verified_attempt'],
+        },
+        pending: false,
+        onShowSolution,
+      }),
+    );
+    expect(exercise.textContent).toContain('activity.held.answerQuizFirst');
+    expect(exercise.textContent).not.toContain('activity.held.showSolution');
   });
 
   it('the pause panel shows its purpose and continues', () => {

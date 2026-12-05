@@ -23,7 +23,12 @@ import type { SlideAssistance } from '@openmaic/dsl';
 import { cn } from '@/lib/utils';
 import { useI18n } from '@/lib/hooks/use-i18n';
 import type { ActivityEvent } from '@/lib/playback/types';
-import { evaluateActivityResponse } from '@/lib/interaction/activity';
+import {
+  evaluateActivityResponse,
+  type ActivityEvaluationResult,
+  type ActivityResponseStatus,
+} from '@/lib/interaction/activity';
+import type { RemoteActivityGrade } from '@/lib/playback/attempt-hold';
 import {
   availableHelpRungs,
   canExtend,
@@ -49,6 +54,17 @@ import { TypedAnswerField } from './typed-answer-field';
 
 const TICK_MS = 250;
 
+/** The verdicts a backend grade may carry (anything else falls back to the local rule). */
+const REMOTE_STATUSES: ReadonlySet<string> = new Set<ActivityResponseStatus>([
+  'correct',
+  'incorrect',
+  'unanswered',
+  'invalid',
+  'not_gradable',
+  'acknowledged',
+  'pending_review',
+]);
+
 function formatClock(ms: number): string {
   const total = Math.ceil(ms / 1000);
   const minutes = Math.floor(total / 60);
@@ -63,6 +79,7 @@ export function ActivityPanel({
   onDone,
   onRecap,
   slideAssistance,
+  gradeRemote,
 }: {
   event: ActivityEvent;
   stageId: string;
@@ -75,8 +92,19 @@ export function ActivityPanel({
    * activity carries none (hint → help; the explanation only after the attempt ends).
    */
   slideAssistance?: SlideAssistance;
+  /**
+   * GTP DG5 T5 (d-6): a TE web learner's outcome goes to the backend (graded through the
+   * TE, recorded, formative). An answer is graded there; a time-out and a skip are posted
+   * too. `null` (a failure) falls back to today's local rule. Absent: today's panel.
+   */
+  gradeRemote?: (input: {
+    activityId: string;
+    outcome: 'answered' | 'timed_out' | 'skipped';
+    response?: string;
+  }) => Promise<RemoteActivityGrade | null>;
 }) {
   const { t } = useI18n();
+  const [remoteFeedback, setRemoteFeedback] = useState<string | null>(null);
   const action = useMemo(
     () =>
       event.action.help || !slideAssistance
@@ -152,10 +180,8 @@ export function ActivityPanel({
       ? checkTypedInput(action.inputType, state.draft) === 'readable'
       : state.draft.trim() !== '');
 
-  const submit = () => {
-    if (!submittable) return;
-    dispatch({ type: 'submit', now: Date.now() });
-    const result = evaluateActivityResponse(action, state.draft);
+  const evaluateLocally = (draft: string) => {
+    const result = evaluateActivityResponse(action, draft);
     // A stripped key (learner delivery) cannot be judged here: grading unavailable.
     if (action.evaluation === 'deterministic' && result.status === 'not_gradable') {
       dispatch({ type: 'gradingFailed' });
@@ -163,6 +189,48 @@ export function ActivityPanel({
       dispatch({ type: 'evaluated', result });
     }
   };
+
+  const submit = () => {
+    if (!submittable) return;
+    const draft = state.draft;
+    dispatch({ type: 'submit', now: Date.now() });
+    if (!gradeRemote) {
+      evaluateLocally(draft);
+      return;
+    }
+    void gradeRemote({ activityId: action.id, outcome: 'answered', response: draft }).then(
+      (remote) => {
+        const status = remote?.status;
+        if (remote && status && REMOTE_STATUSES.has(status)) {
+          setRemoteFeedback(remote.feedback);
+          dispatch({
+            type: 'evaluated',
+            result: {
+              status: status as ActivityResponseStatus,
+              ...(remote.code ? { code: remote.code as ActivityEvaluationResult['code'] } : {}),
+              evidenceClass: 'formative',
+            },
+          });
+        } else {
+          evaluateLocally(draft);
+        }
+      },
+    );
+  };
+
+  // GTP DG5 T5: a time-out or a skip is posted once (no answer, never a wrong one); an
+  // ended activity restored from a reload was posted when it ended.
+  const postedEnd = useRef(false);
+  const mountedPhase = useRef(state.phase);
+  useEffect(() => {
+    if (!gradeRemote || postedEnd.current || state.phase === mountedPhase.current) return;
+    if (state.phase !== 'timed_out' && state.phase !== 'skipped') return;
+    postedEnd.current = true;
+    void gradeRemote({
+      activityId: action.id,
+      outcome: state.phase === 'timed_out' ? 'timed_out' : 'skipped',
+    });
+  }, [action.id, gradeRemote, state.phase]);
 
   const helpRungs = availableHelpRungs(action);
   const done = isActivityDone(state);
@@ -337,6 +405,14 @@ export function ActivityPanel({
           {recognition && recognition.claim !== 'none' && (
             <p className="text-sm font-medium text-emerald-700 dark:text-emerald-300">
               {t(recognition.key)}
+            </p>
+          )}
+          {remoteFeedback && (
+            <p
+              className="text-sm text-gray-700 dark:text-gray-200"
+              data-testid="dg5-activity-remote-feedback"
+            >
+              {remoteFeedback}
             </p>
           )}
           <p className="text-[11px] text-gray-400 dark:text-gray-500">

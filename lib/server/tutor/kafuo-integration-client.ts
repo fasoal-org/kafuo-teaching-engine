@@ -208,6 +208,83 @@ export interface ActivityReleaseEntry {
   reason: 'verified_attempt' | 'show_solution';
 }
 
+/**
+ * GTP DG5 T5 (d-6): the scope of one signed learner-stage call. `studentRef` is mandatory
+ * (missing → 400 `invalid_body`, unknown → 404 `student_ref_unknown`).
+ */
+export interface LearnerStageScope {
+  tenantId: string;
+  learningItemId: string;
+  versionId: string;
+  studentRef: string;
+  sceneId: string;
+}
+
+/** `POST /learner-activity-releases` (C4): the student's "show solution". */
+export interface ShowSolutionRequest extends LearnerStageScope {
+  /** `"{class}:{scene}"`. */
+  activityId: string;
+  activityClass: string;
+  idempotencyKey: string;
+}
+
+export interface ShowSolutionResult {
+  sceneId: string;
+  activityId: string;
+  reason: string;
+  releasedAt: string;
+}
+
+/** `POST /learner-activity-outcomes` (C3): one in-slide activity outcome. */
+export interface ActivityOutcomeRequest extends LearnerStageScope {
+  activityId: string;
+  outcome: 'answered' | 'timed_out' | 'skipped';
+  response?: string;
+  submissionKey?: string;
+  attemptId?: string;
+}
+
+export interface ActivityOutcomeResult {
+  sceneId: string;
+  activityId: string;
+  outcome: string;
+  status: string | null;
+  code: string | null;
+  evidenceClass: string;
+  explanation: string | null;
+  feedback: string | null;
+  recorded: boolean;
+  attemptId: string | null;
+  retryable: boolean;
+}
+
+/** `POST /learner-stage-quiz-grades` (C5, D-9): a stage quiz graded and recorded. */
+export interface LearnerStageQuizGradeRequest extends LearnerStageScope {
+  answers: Record<string, unknown>;
+  attemptId?: string;
+  submissionKey?: string;
+}
+
+export interface LearnerStageQuizGradeResult {
+  versionId: string;
+  sceneId: string;
+  results: Array<{
+    questionId: string;
+    status: string;
+    earned: number;
+    possible: number;
+    correctAnswer: unknown;
+    explanation: string | null;
+  }>;
+  earned: number;
+  possible: number;
+  pendingPossible: number;
+  recorded: boolean;
+  attemptId: string | null;
+  submissionKey: string | null;
+  retryable: boolean;
+}
+
 export interface GroundingSearchRequest {
   tenantId: string;
   studentRef: string;
@@ -683,6 +760,102 @@ export class KafuoIntegrationClient {
     }
     throw new KafuoIntegrationError(
       `Kafuo activity releases refused with HTTP ${status}`,
+      status,
+      errorCodeOf(body),
+    );
+  }
+
+  /**
+   * GTP DG5 T5 (C4): `POST /learner-activity-releases`, the student's "show solution" for a
+   * held activity. Any non-200 throws (a 4xx `KafuoIntegrationError` carrying the
+   * backend's `error.code`, a 5xx `KafuoUnreachableError`).
+   */
+  async showSolution(request: ShowSolutionRequest): Promise<ShowSolutionResult> {
+    const { status, body } = await this.post('/learner-activity-releases', request);
+    if (
+      status === 200 &&
+      isRecord(body) &&
+      typeof body.sceneId === 'string' &&
+      typeof body.activityId === 'string'
+    ) {
+      return {
+        sceneId: body.sceneId,
+        activityId: body.activityId,
+        reason: typeof body.reason === 'string' ? body.reason : 'show_solution',
+        releasedAt: typeof body.releasedAt === 'string' ? body.releasedAt : '',
+      };
+    }
+    throw new KafuoIntegrationError(
+      `Kafuo learner activity release refused with HTTP ${status}`,
+      status,
+      errorCodeOf(body),
+    );
+  }
+
+  /** GTP DG5 T5 (C3): `POST /learner-activity-outcomes`. Any non-200 throws. */
+  async recordActivityOutcome(request: ActivityOutcomeRequest): Promise<ActivityOutcomeResult> {
+    const { status, body } = await this.post('/learner-activity-outcomes', request);
+    if (status === 200 && isRecord(body) && typeof body.activityId === 'string') {
+      const text = (value: unknown) => (typeof value === 'string' ? value : null);
+      return {
+        sceneId: typeof body.sceneId === 'string' ? body.sceneId : request.sceneId,
+        activityId: body.activityId,
+        outcome: typeof body.outcome === 'string' ? body.outcome : request.outcome,
+        status: text(body.status),
+        code: text(body.code),
+        evidenceClass: typeof body.evidenceClass === 'string' ? body.evidenceClass : 'formative',
+        explanation: text(body.explanation),
+        feedback: text(body.feedback),
+        recorded: body.recorded === true,
+        attemptId: text(body.attemptId),
+        retryable: body.retryable === true,
+      };
+    }
+    throw new KafuoIntegrationError(
+      `Kafuo learner activity outcome refused with HTTP ${status}`,
+      status,
+      errorCodeOf(body),
+    );
+  }
+
+  /**
+   * GTP DG5 T5 (C5, D-9): `POST /learner-stage-quiz-grades`. The 200 body is snake_case
+   * (`quiz_grade_body`); read here into camelCase. Any non-200 throws.
+   */
+  async gradeLearnerStageQuiz(
+    request: LearnerStageQuizGradeRequest,
+  ): Promise<LearnerStageQuizGradeResult> {
+    const { status, body } = await this.post('/learner-stage-quiz-grades', request);
+    if (status === 200 && isRecord(body) && Array.isArray(body.results)) {
+      const text = (value: unknown) => (typeof value === 'string' ? value : null);
+      const results: LearnerStageQuizGradeResult['results'] = [];
+      for (const raw of body.results) {
+        if (!isRecord(raw) || typeof raw.question_id !== 'string' || typeof raw.status !== 'string')
+          continue;
+        results.push({
+          questionId: raw.question_id,
+          status: raw.status,
+          earned: finiteNumber(raw.earned, 0),
+          possible: finiteNumber(raw.possible, 0),
+          correctAnswer: raw.correct_answer ?? null,
+          explanation: text(raw.explanation),
+        });
+      }
+      return {
+        versionId: text(body.teaching_package_version_id) ?? request.versionId,
+        sceneId: text(body.scene_id) ?? request.sceneId,
+        results,
+        earned: finiteNumber(body.earned, 0),
+        possible: finiteNumber(body.possible, 0),
+        pendingPossible: finiteNumber(body.pending_possible, 0),
+        recorded: body.recorded === true,
+        attemptId: text(body.attempt_id),
+        submissionKey: text(body.submission_key),
+        retryable: body.retryable === true,
+      };
+    }
+    throw new KafuoIntegrationError(
+      `Kafuo learner stage quiz grades refused with HTTP ${status}`,
       status,
       errorCodeOf(body),
     );
