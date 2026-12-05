@@ -287,7 +287,16 @@ function playback(
     content: { type: 'slide', canvas: {} },
     actions,
   } as unknown as Scene;
-  const engine = { execute, clearEffects: vi.fn(), resetPlaybackVisualState: vi.fn() };
+  // GTP landing: the DG1-WP2 effect-lifetime methods PlaybackEngine now calls on staging.
+  const engine = {
+    execute,
+    clearEffects: vi.fn(),
+    resetPlaybackVisualState: vi.fn(),
+    pauseEffects: vi.fn(),
+    resumeEffects: vi.fn(),
+    releaseSpeechHeldEffects: vi.fn(),
+    releaseSpeechHoldsToFallback: vi.fn(),
+  };
   const audio = {
     play: vi.fn(async () => true),
     onEnded: vi.fn(),

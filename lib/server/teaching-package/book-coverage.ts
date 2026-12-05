@@ -257,15 +257,14 @@ export function isLessonBudgetModel(
 export const BOARD_TEACHING_SUBJECTS: readonly string[] = ['MATH', 'PHYSICS', 'CHEMISTRY'];
 
 /**
- * The Teaching Model versions whose slides may teach on the lecture board: g5.v14
- * (owner D-S1, 3 Dec 2026; it replaces the TE plan's g5.v11) and g5.v15 (owner, 3 Dec
- * 2026: the board with the math v5 scaffolding). Its own set, never borrowed from another
- * switch, so a later version gets the board only when it is added here.
+ * The Teaching Model versions whose slides may teach on the lecture board. Owner, 5 Dec
+ * 2026 (GTP run 2, O-3): `g5.v16` only. g5.v14 and g5.v15 land without the board, so
+ * their generation stays exactly as before the landing (the board never ran in
+ * production); d-10 makes the development version `g5.v16` the board version. Its own
+ * set, never borrowed from another switch, so a later version gets the board only when
+ * it is added here.
  */
-const BOARD_TEACHING_VERSIONS: ReadonlySet<string> = new Set([
-  LESSON_BUDGET_V14_TEACHING_MODEL.version,
-  LESSON_BUDGET_V15_TEACHING_MODEL.version,
-]);
+const BOARD_TEACHING_VERSIONS: ReadonlySet<string> = new Set(['g5.v16']);
 
 /**
  * The lecture board's ONE switch: a {@link BOARD_TEACHING_VERSIONS} version on a board
