@@ -6,6 +6,8 @@
  * version (DG4/DG5 additions, owner batch e-22). Spec: workspace
  * `docs/frds/kafuo-global-teaching-performance-dg2-te-j-prep-2026-12-04.md` §1.
  */
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { DEVELOPMENT_MODEL_VERSIONS, isDevelopmentModelVersion } from '@openmaic/generation';
 
@@ -74,11 +76,12 @@ describe('g5.v16 identity (C0)', () => {
     expect(teacherParityBook(book, V16, null, null, 'PHYSICS')).not.toHaveProperty('mathV5Depth');
   });
 
-  it('pins Mathematics Skill v5 explicitly; v14 and older keep v4', () => {
+  it('pins Mathematics Skill v6 explicitly (DEC-12(b)); g5.v15 keeps v5; v14 and older keep v4', () => {
     expect(subjectTeachingSkillFor('MATH', 'g5.v16')).toEqual({
       skillId: 'mathematics-academic-teaching',
-      version: 'v5',
+      version: 'v6',
     });
+    expect(subjectTeachingSkillFor('MATH', 'g5.v15')?.version).toBe('v5');
     for (const version of ['g5.v14', 'g5.v13', null]) {
       expect(subjectTeachingSkillFor('MATH', version)?.version).toBe('v4');
     }
@@ -87,6 +90,22 @@ describe('g5.v16 identity (C0)', () => {
         subjectTeachingSkillFor(subject, 'g5.v15'),
       );
     }
+  });
+
+  it('Mathematics Skill v6 is v5 plus exactly the one approved line (C6 text; v5 untouched)', () => {
+    const root = join(process.cwd(), 'skills/agent-runtime/mathematics-academic-teaching');
+    const v5 = readFileSync(join(root, 'versions/v5/SKILL.md'), 'utf8').split('\n');
+    const v6 = readFileSync(join(root, 'versions/v6/SKILL.md'), 'utf8').split('\n');
+    const added = v6.filter((line, index) => line !== v5[index - (index > 81 ? 1 : 0)]);
+    expect(added).toEqual([
+      '- Rhetorical predictions, a single authored pause before a reveal, and non-quiz participation are allowed when they add no quiz, no unvalidated guided practice and no change to R1–R11.',
+    ]);
+    expect(v6.filter((line) => !added.includes(line))).toEqual(v5);
+    const manifest = JSON.parse(readFileSync(join(root, 'skill-versions.json'), 'utf8')) as {
+      versions: Record<string, { digest: string }>;
+    };
+    expect(manifest.versions.v5!.digest).toBe('b960fc7479182bde');
+    expect(manifest.versions.v6!.digest).toBe('d8d4319f725fce0f');
   });
 
   it('is the board version: MATH, PHYSICS, CHEMISTRY and, on g5.v16 only, BIOLOGY', () => {

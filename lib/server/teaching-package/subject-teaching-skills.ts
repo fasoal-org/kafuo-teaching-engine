@@ -42,9 +42,10 @@ export const SUBJECT_TEACHING_SKILL_IDS: ReadonlySet<string> = new Set(
 /**
  * Teaching Model version → routing subject code → the Skill that version pins instead of
  * the base map (owner, 3 Dec 2026, decision X2): Mathematics Skill v5 is pinned to g5.v15
- * and g5.v16 (owner DEC-09), each explicitly; every earlier version keeps the base map's
- * pin. Kafuo mirrors it in `SUBJECT_TEACHING_SKILL_VERSION_OVERRIDES`; the shared fixture
- * states it as `versionOverrides`.
+ * only; g5.v16 (owner DEC-09, DEC-12(b) d-9 b) pins Mathematics Skill v6, v5 plus the one
+ * participation line, explicitly; every earlier version keeps the base map's pin. Kafuo
+ * mirrors it in `SUBJECT_TEACHING_SKILL_VERSION_OVERRIDES`; the shared fixture states it
+ * as `versionOverrides`.
  */
 export const SUBJECT_TEACHING_SKILL_VERSION_OVERRIDES: Readonly<
   Record<string, Readonly<Record<string, Readonly<TeachingSkillRef>>>>
@@ -53,7 +54,7 @@ export const SUBJECT_TEACHING_SKILL_VERSION_OVERRIDES: Readonly<
     MATH: Object.freeze({ skillId: 'mathematics-academic-teaching', version: 'v5' }),
   }),
   'g5.v16': Object.freeze({
-    MATH: Object.freeze({ skillId: 'mathematics-academic-teaching', version: 'v5' }),
+    MATH: Object.freeze({ skillId: 'mathematics-academic-teaching', version: 'v6' }),
   }),
 });
 
