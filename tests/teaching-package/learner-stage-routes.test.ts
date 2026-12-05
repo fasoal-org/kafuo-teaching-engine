@@ -414,8 +414,9 @@ describe('learner-quiz-grades (C5, D-9)', () => {
 });
 
 // GTP remediation I-1: the backend's uncertain 409 is relayed with its code and recordState,
-// never collapsed into a generic refusal. Follow-up 2: uncertain is final for its key (not
-// retryable); 409 in progress is transient (retryable with the same key).
+// never collapsed into a generic refusal. Challenge fix 2 (lead decision, the backend's
+// meaning): uncertain is retryable with the same key (a slow worker may still finish); 409 in
+// progress is transient (retryable with the same key).
 describe('I-1: the uncertain refusal reaches the browser', () => {
   const uncertain = () =>
     new KafuoIntegrationError('x', 409, 'teaching_stage_quiz_outcome_uncertain', 'uncertain');
@@ -423,7 +424,7 @@ describe('I-1: the uncertain refusal reaches the browser', () => {
     error: {
       code: 'teaching_stage_quiz_outcome_uncertain',
       recordState: 'uncertain',
-      retryable: false,
+      retryable: true,
     },
   };
 

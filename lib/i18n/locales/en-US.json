@@ -1018,7 +1018,6 @@
     "correctAnswerLabel": "Correct answer:",
     "feedbackShownAtSubmission": "The feedback was shown when you submitted.",
     "notSavedYet": "Your result is not saved yet. It does not count until it is saved.",
-    "notConfirmedAnswerAgain": "We couldn't confirm your answers were saved. You can answer again.",
     "unreadableNumber": "This cannot be read as a number. Check what you typed.",
     "unreadableExpression": "This expression cannot be read. Check what you typed."
   },
@@ -1048,8 +1047,7 @@
     "notGradedYet": "Not graded yet. This does not count against you.",
     "sync": {
       "pending": "Not saved yet. We will try again automatically.",
-      "failed": "This answer could not be saved.",
-      "uncertain": "We couldn't confirm this answer was saved. You can answer again."
+      "failed": "This answer could not be saved."
     },
     "pattern": {
       "prediction": "Predict",

@@ -265,9 +265,9 @@ describe('GT-06 activity outcome lifecycle', () => {
     expect(send).not.toHaveBeenCalled();
   });
 
-  // GTP remediation I-1 (follow-up 2): the backend's 409 `teaching_stage_quiz_outcome_uncertain`
-  // is final for its key (d1d52f82): never retried, kept visible as "could not confirm, you
-  // can answer again", never failed or recorded; a new answer takes a new key and drops it.
+  // GTP remediation I-1 + challenge fix 2: the backend's 409
+  // `teaching_stage_quiz_outcome_uncertain` (a slow worker may still finish) is pending under
+  // the same key, retried, never failed or recorded; a new answer takes a new key.
   const refusal = (code: string, extra: Record<string, unknown> = {}) =>
     Response.json({ error: { code, ...extra } }, { status: 409 });
   const realRemote = (fetchImpl: ReturnType<typeof vi.fn>): GradeRemote => {
@@ -280,7 +280,10 @@ describe('GT-06 activity outcome lifecycle', () => {
   const bodyOf = (fetchImpl: ReturnType<typeof vi.fn>, call: number) =>
     JSON.parse(String((fetchImpl.mock.calls[call]![1] as RequestInit).body));
 
-  it('I-1: an uncertain 409 is final for its key: shown, never retried, never failed; a new answer takes a new key and drops it', async () => {
+  // Challenge fix 2 (lead decision, reverses follow-up 2): uncertain means a slow worker may
+  // still finish; the entry stays PENDING under the same key with its payload, is retried on
+  // reconnect and reload (no timer), shows the calm pending note, never failed or recorded.
+  it('challenge fix 2: an uncertain 409 stays pending with the same key and payload and is retried; a new answer takes a new key and replaces it', async () => {
     const fetchImpl = vi.fn(async (_url: string | URL | Request, _init?: RequestInit) =>
       refusal('teaching_stage_quiz_outcome_uncertain', { recordState: 'uncertain' }),
     );
@@ -288,23 +291,26 @@ describe('GT-06 activity outcome lifecycle', () => {
     typeInto(host.querySelector('input')!, '5');
     await act(async () => buttonByText(host, 'activity.submit').click());
     expect(fetchImpl).toHaveBeenCalledTimes(1);
-    const firstKey = bodyOf(fetchImpl, 0).submissionKey;
+    const first = bodyOf(fetchImpl, 0);
+    const firstKey = first.submissionKey;
     expect(firstKey).toMatch(/^act:act-1:1:/);
-    expect(syncOf(host)).toBe('uncertain');
+    expect(syncOf(host)).toBe('pending');
     const entries = pendingOfStage('stage-1') as Array<Record<string, unknown>>;
     expect(entries).toHaveLength(1);
-    expect(entries[0]).toMatchObject({ submissionKey: firstKey, sync: 'uncertain' });
-    expect('response' in entries[0]!).toBe(false);
+    expect(entries[0]).toMatchObject({
+      submissionKey: firstKey,
+      sync: 'pending',
+      response: '5',
+      recordState: 'uncertain',
+    });
 
-    // Neither a reconnect nor a reload posts it again; it stays visible.
+    // A reconnect posts it again: the same key and payload.
     await act(async () => {
       window.dispatchEvent(new Event('online'));
     });
-    unmountAll();
-    await act(async () => {});
-    const again = await render(panel(realRemote(fetchImpl)));
-    expect(fetchImpl).toHaveBeenCalledTimes(1);
-    expect(syncOf(again)).toBe('uncertain');
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    expect(bodyOf(fetchImpl, 1)).toEqual(first);
+    expect(syncOf(host)).toBe('pending');
 
     // A new answer (the activity presented fresh) takes a NEW key; the uncertain entry goes.
     unmountAll();
@@ -314,18 +320,55 @@ describe('GT-06 activity outcome lifecycle', () => {
       'scene-1',
       'act-1',
     );
+    // The first key stays uncertain; a new key is recorded.
+    fetchImpl.mockImplementation(async (_url, init) =>
+      JSON.parse(String(init?.body)).submissionKey === firstKey
+        ? refusal('teaching_stage_quiz_outcome_uncertain', { recordState: 'uncertain' })
+        : Response.json({
+            activityId: 'act-1',
+            status: 'correct',
+            recorded: true,
+            retryable: false,
+          }),
+    );
+    const fresh = await render(panel(realRemote(fetchImpl)));
+    // The reload retried the first key with its own payload; it is still pending.
+    const keys = () => fetchImpl.mock.calls.map((_, call) => bodyOf(fetchImpl, call).submissionKey);
+    expect(
+      keys()
+        .slice(2)
+        .every((key) => key === firstKey),
+    ).toBe(true);
+    expect(pendingOfStage('stage-1')).toEqual([
+      expect.objectContaining({ submissionKey: firstKey, sync: 'pending', response: '5' }),
+    ]);
+    typeInto(fresh.querySelector('input')!, '6');
+    await act(async () => buttonByText(fresh, 'activity.submit').click());
+    const secondKey = keys().at(-1)!;
+    expect(secondKey).toMatch(/^act:act-1:2:/);
+    expect(secondKey).not.toBe(firstKey);
+    expect(bodyOf(fetchImpl, keys().length - 1).response).toBe('6');
+    expect(pendingOfStage('stage-1')).toEqual([]);
+    expect(syncOf(fresh)).toBeNull();
+  });
+
+  it('challenge fix 2: an uncertain activity outcome resolves to recorded on a same-key retry', async () => {
+    const fetchImpl = vi.fn(async (_url: string | URL | Request, _init?: RequestInit) =>
+      refusal('teaching_stage_quiz_outcome_uncertain', { recordState: 'uncertain' }),
+    );
+    const host = await render(panel(realRemote(fetchImpl)));
+    typeInto(host.querySelector('input')!, '5');
+    await act(async () => buttonByText(host, 'activity.submit').click());
     fetchImpl.mockImplementation(async () =>
       Response.json({ activityId: 'act-1', status: 'correct', recorded: true, retryable: false }),
     );
-    const fresh = await render(panel(realRemote(fetchImpl)));
-    typeInto(fresh.querySelector('input')!, '6');
-    await act(async () => buttonByText(fresh, 'activity.submit').click());
-    expect(fetchImpl).toHaveBeenCalledTimes(2);
-    const secondKey = bodyOf(fetchImpl, 1).submissionKey;
-    expect(secondKey).toMatch(/^act:act-1:2:/);
-    expect(secondKey).not.toBe(firstKey);
+    await act(async () => {
+      window.dispatchEvent(new Event('online'));
+    });
+    expect(bodyOf(fetchImpl, 1)).toEqual(bodyOf(fetchImpl, 0));
+    expect(syncOf(host)).toBeNull();
+    expect(phaseOf(host)).toBe('evaluated');
     expect(pendingOfStage('stage-1')).toEqual([]);
-    expect(syncOf(fresh)).toBeNull();
   });
 
   it('I-1: a 409 in progress is transient: pending with the same key and response, retried, never failed', async () => {
@@ -357,7 +400,7 @@ describe('GT-06 activity outcome lifecycle', () => {
     expect(phaseOf(host)).toBe('evaluated');
   });
 
-  it('I-1: the mapper: uncertain is final (not retryable), in progress is retryable, a key conflict is definitive', async () => {
+  it('I-1 + challenge fix 2: the mapper: uncertain and in progress are retryable, a key conflict is definitive', async () => {
     const answer = (body: unknown, status: number) =>
       vi.fn(async () => Response.json(body, { status })) as unknown as typeof fetch;
     const input = {
@@ -388,7 +431,7 @@ describe('GT-06 activity outcome lifecycle', () => {
       explanation: null,
       feedback: null,
       recorded: false,
-      retryable: false,
+      retryable: true,
       recordState: 'uncertain',
       provenance: null,
     });

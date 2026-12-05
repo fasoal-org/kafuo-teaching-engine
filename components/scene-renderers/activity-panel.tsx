@@ -457,16 +457,13 @@ export function ActivityPanel({
         : [],
     [action.id, hasRemote, partition, sceneId, stageId, syncTick],
   );
-  // I-1: `uncertain` (could not confirm; the learner may answer again) is never shown as failed.
-  const syncState: 'pending' | 'uncertain' | 'failed' | null = unsynced.some(
-    (e) => e.sync === 'pending',
-  )
+  // Challenge fix 2: an uncertain outcome is pending (the calm "not saved yet" note), never
+  // shown as failed or recorded.
+  const syncState: 'pending' | 'failed' | null = unsynced.some((e) => e.sync === 'pending')
     ? 'pending'
-    : unsynced.some((e) => e.sync === 'uncertain')
-      ? 'uncertain'
-      : unsynced.length > 0
-        ? 'failed'
-        : null;
+    : unsynced.length > 0
+      ? 'failed'
+      : null;
 
   const helpRungs = availableHelpRungs(action);
   const done = isActivityDone(state);

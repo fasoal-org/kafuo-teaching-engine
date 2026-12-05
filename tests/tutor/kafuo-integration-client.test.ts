@@ -589,6 +589,32 @@ describe('learner-stage calls (C3–C5)', () => {
     ).toBe('recorded');
   });
 
+  // GTP remediation challenge fix 2 (c): the learner stage-quiz grade outlives the backend's
+  // 20 s short-answer grader (composition.py) plus a margin; every other call keeps its own.
+  it('challenge fix 2: only the stage-quiz grade waits at least 30 s; other calls keep the configured timeout', async () => {
+    const timeout = vi.spyOn(AbortSignal, 'timeout');
+    try {
+      const ok = stub(() => json(200, { results: [], recorded: true, retryable: false }));
+      await client(ok.fetchImpl).gradeLearnerStageQuiz({ ...SCOPE, answers: {} });
+      expect(timeout).toHaveBeenLastCalledWith(30_000);
+      const outcome = stub(() => json(200, { activityId: 'a1', recorded: true }));
+      await client(outcome.fetchImpl).recordActivityOutcome({
+        ...SCOPE,
+        activityId: 'a1',
+        outcome: 'skipped',
+      });
+      expect(timeout).toHaveBeenLastCalledWith(10_000);
+      // A longer configured timeout is kept for the quiz grade too.
+      await client(ok.fetchImpl, { timeoutMs: 45_000 }).gradeLearnerStageQuiz({
+        ...SCOPE,
+        answers: {},
+      });
+      expect(timeout).toHaveBeenLastCalledWith(45_000);
+    } finally {
+      timeout.mockRestore();
+    }
+  });
+
   // GTP remediation I-1: the backend's uncertain 409 (`d1d52f82`) keeps its recordState.
   it('I-1: an uncertain 409 refusal carries its code and recordState (activity and quiz)', async () => {
     const uncertain = stub(() =>

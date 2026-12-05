@@ -34,6 +34,14 @@ import type { FinalizePayload } from '@/lib/persistence/meter-finalize-outbox';
 
 export const DEFAULT_KAFUO_INTEGRATION_TIMEOUT_MS = 10_000;
 
+/**
+ * GTP remediation challenge fix 2 (c): the least the learner stage-quiz grade call waits. The
+ * backend's short-answer grader times out at 20 s (`composition.py`,
+ * `short_answer_grading_timeout_seconds`); this outlives it with a margin, so a 10–20 s grade
+ * reaches the learner instead of a 503 the backend later records anyway. Only that call.
+ */
+export const LEARNER_STAGE_QUIZ_GRADE_MIN_TIMEOUT_MS = 30_000;
+
 /** `KAFUO_INTEGRATION_BASE_URL`, trimmed, without a trailing slash; '' when unset. */
 export function kafuoIntegrationBaseUrl(): string {
   return (process.env.KAFUO_INTEGRATION_BASE_URL ?? '').trim().replace(/\/+$/, '');
@@ -561,7 +569,11 @@ export class KafuoIntegrationClient {
    * or 5xx; returns the status and parsed body (or `null`) otherwise, so each
    * call maps its own 2xx/4xx vocabulary.
    */
-  private async post(path: string, body: unknown): Promise<RawResponse> {
+  private async post(
+    path: string,
+    body: unknown,
+    options: { minTimeoutMs?: number } = {},
+  ): Promise<RawResponse> {
     const base = this.baseUrl();
     const secret = this.secret();
     if (!base || !secret) throw notConfigured();
@@ -570,7 +582,10 @@ export class KafuoIntegrationClient {
     const timestamp = String(Math.floor(nowMs / 1000));
     const signature = signWebhookDelivery(secret, timestamp, rawBody);
     const fetchImpl = this.options.fetchImpl ?? fetch;
-    const timeoutMs = this.options.timeoutMs ?? kafuoIntegrationTimeoutMs();
+    const timeoutMs = Math.max(
+      this.options.timeoutMs ?? kafuoIntegrationTimeoutMs(),
+      options.minTimeoutMs ?? 0,
+    );
 
     let response: Response;
     try {
@@ -868,7 +883,9 @@ export class KafuoIntegrationClient {
   async gradeLearnerStageQuiz(
     request: LearnerStageQuizGradeRequest,
   ): Promise<LearnerStageQuizGradeResult> {
-    const { status, body } = await this.post('/learner-stage-quiz-grades', request);
+    const { status, body } = await this.post('/learner-stage-quiz-grades', request, {
+      minTimeoutMs: LEARNER_STAGE_QUIZ_GRADE_MIN_TIMEOUT_MS,
+    });
     if (status === 200 && isRecord(body) && Array.isArray(body.results)) {
       const text = (value: unknown) => (typeof value === 'string' ? value : null);
       const results: LearnerStageQuizGradeResult['results'] = [];

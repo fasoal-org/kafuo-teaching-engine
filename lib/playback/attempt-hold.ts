@@ -129,10 +129,12 @@ export const IN_PROGRESS_CODE = 'teaching_stage_quiz_in_progress';
 /**
  * GTP remediation I-1 (contract delta D2): whether a 4xx refusal says the grading outcome is
  * UNKNOWN (409 `teaching_stage_quiz_outcome_uncertain`, `recordState: 'uncertain'` on the
- * signed relay, `details.record_state` on a student route). The backend (`d1d52f82`) makes
- * it final for that key: never posted again, never shown as wrong, failed or recorded; the
- * learner may answer again under a NEW key. Only the code or the record state decide: a key
- * conflict (409 `teaching_stage_quiz_idempotency_conflict`) stays definitive.
+ * signed relay, `details.record_state` on a student route). GTP remediation challenge fix 2
+ * (lead decision: the backend's meaning, `6424ab7f`): a slow worker may still finish, so the
+ * submission stays PENDING under the same key with its payload and a same-key retry can
+ * resolve it to recorded; never shown as wrong, failed or recorded; a NEW learner answer
+ * takes a new key. Only the code or the record state decide: a key conflict (409
+ * `teaching_stage_quiz_idempotency_conflict`) stays definitive.
  */
 export function isUncertainRefusal(status: number, body: unknown): boolean {
   if (status < 400 || status >= 500) return false;
@@ -158,11 +160,11 @@ export function isInProgressRefusal(status: number, body: unknown): boolean {
   return status >= 400 && status < 500 && errorCodeOf(body) === IN_PROGRESS_CODE;
 }
 
-/** I-1: the persistence facts of an uncertain outcome (not recorded, final for its key). */
+/** I-1: the persistence facts of an uncertain outcome (not recorded, retried, same key). */
 export const UNCERTAIN_RECORD = {
   recorded: false,
   recordState: 'uncertain',
-  retryable: false,
+  retryable: true,
   provenance: null,
 } as const;
 
@@ -230,10 +232,10 @@ export interface RemoteActivityGrade {
  * a 5xx): the caller keeps the submission pending and retries it with the same key. A
  * definitive refusal (a 4xx: unknown activity, a key conflict, a closed grant) comes back as
  * an unrecorded, non-retryable grade with no verdict and the refusal's code. GTP remediation
- * I-1: an uncertain refusal ({@link isUncertainRefusal}) comes back unrecorded, not retryable,
- * with `recordState: 'uncertain'` (the outbox keeps it visible, never posts it again); 409 in
- * progress ({@link isInProgressRefusal}) comes back unrecorded and retryable, so the outbox
- * keeps it pending under the same key.
+ * I-1 + challenge fix 2: an uncertain refusal ({@link isUncertainRefusal}) comes back
+ * unrecorded and retryable with `recordState: 'uncertain'`, and 409 in progress
+ * ({@link isInProgressRefusal}) unrecorded and retryable: the outbox keeps either pending
+ * under the same key.
  */
 export async function recordActivityOutcome(
   input: {
@@ -303,9 +305,10 @@ export async function gradeLearnerQuiz(
  * backend recorded nothing) from an accepted one whose body is unreadable (`ok: true`,
  * `body: null`: the backend may have recorded the attempt, so it is never graded again).
  * GTP remediation I-1: `uncertain` marks a refusal whose grading outcome is unknown
- * ({@link isUncertainRefusal}; final for its key) and `inProgress` one whose key is being
- * graded right now ({@link isInProgressRefusal}; retried with the same key). Neither is
- * "nothing recorded", so neither is graded locally. `status` is the HTTP status (0: none).
+ * ({@link isUncertainRefusal}) and `inProgress` one whose key is being graded right now
+ * ({@link isInProgressRefusal}); both are retried with the same key (challenge fix 2).
+ * Neither is "nothing recorded", so neither is graded locally. `status` is the HTTP status
+ * (0: none).
  */
 export async function gradeLearnerQuizResponse(
   input: {
