@@ -730,6 +730,71 @@ describe('DG2-WP1 effective-instruction inventory: version-independent recipient
   });
 });
 
+// ── GT-12: the g5.v16 persona recipients ─────────────────────────────────────
+
+describe('GT-12: the g5.v16 persona recipients (Stage Help with the teacher identity, Pi)', () => {
+  it('the g5.v16 Stage Help prompt and Pi persona prompts equal the snapshot', async () => {
+    const { getDefaultAgents } = await import('@/lib/orchestration/registry/store');
+    const pi = await import('@/lib/chat/pi/prompts');
+    const { assembleTutorPrompt } = await import('@/lib/server/tutor/prompt-assembly');
+    const { teacherIdentityFor } = await import('@/lib/orchestration/teacher-identity');
+    const configs: AgentConfig[] = getDefaultAgents().map((agent, index) => ({
+      ...agent,
+      persona: agent.persona ?? '',
+      avatar: '',
+      color: '#000000',
+      allowedActions: [],
+      priority: 10 - index,
+      createdAt: new Date('2026-01-01T00:00:00Z'),
+      updatedAt: new Date('2026-01-01T00:00:00Z'),
+      isDefault: true,
+    }));
+    const base = piBody();
+    const body = {
+      ...base,
+      storeState: { ...base.storeState, teachingModelVersion: 'g5.v16' },
+    } as StatelessChatRequest;
+    for (const agent of configs) {
+      record(
+        `pi/g5.v16/child/${agent.id}`,
+        pi.buildChildPrompt(body, agent, [], [], ['spotlight']),
+      );
+      record(
+        `pi/g5.v16/native-child/${agent.id}`,
+        pi.buildNativeChildPrompt(body, agent, [], ['spotlight']),
+      );
+    }
+    // Stage Help on a g5.v16 package: the same assembly as `all/tutor/stage-help`, with the
+    // teacher identity `help-service` resolves from the version (`teacherIdentityFor`).
+    const identity = teacherIdentityFor('g5.v16');
+    expect(identity).not.toBeNull();
+    const joined = (result: ReturnType<typeof assembleTutorPrompt>) =>
+      result.messages.map((m) => `[${m.role}]\n${String(m.content)}`).join('\n\n');
+    record(
+      'tutor/g5.v16/stage-help',
+      joined(
+        assembleTutorPrompt({
+          academic: ACADEMIC,
+          grounding: {
+            mode: 'scene',
+            sceneTitle: 'مشهد-3',
+            sceneText: 'التغير = النهائية - الابتدائية',
+            units: [{ title: 'المفهوم', text: 'التغير هو الفرق بين القيمتين.' }],
+          },
+          history: { turns: [] },
+          message: 'ما معنى التغير؟',
+          policy: TUTOR_POLICY,
+          helpMode: true,
+          directives: { intentHint: 'explain' },
+          teacherIdentity: identity,
+        }),
+      ),
+    );
+    expectCellsEqual('pi');
+    expectCellsEqual('tutor');
+  });
+});
+
 // ── DG2-WP2 T4: Pi selection by Stage Teaching Model version ─────────────────
 
 describe('DG2-WP2 T4: a Pi request carrying any pinned version gets exactly today’s prompts', () => {

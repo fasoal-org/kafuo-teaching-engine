@@ -24144,6 +24144,66 @@
       "bytes": 4619,
       "sections": "7038262cfda85acc c6644c273f9345b5 1ccf34d6f5249c73 4241f47ee1127db9 64bab8eb1d9a8e46 8f2ca56a35b6a256 22016486f20b1690"
     },
+    "pi/g5.v16/child/default-1": {
+      "sha256": "05a611f05b20cbe779e30bc462ae8f2799781484a794ffd42493ed72432eb0e6",
+      "bytes": 4147,
+      "sections": "393cc5418362400f a524e52224ecbc5d 2f473d70707cbf5d 28d4b7bb54f30442 e3474c7d7d20a4f5 6d2719f450f18487 4d7ec1a39293b3f8"
+    },
+    "pi/g5.v16/child/default-2": {
+      "sha256": "c6799594ef3588197d0fbf84a4f662403ade31f2b82a98e4a9b71f99c7356e73",
+      "bytes": 3078,
+      "sections": "3799fb5545cd3a8c 0a3ce18712519f12 2f473d70707cbf5d 94219405fe072980 65d26a0e608428cd 4d7ec1a39293b3f8"
+    },
+    "pi/g5.v16/child/default-3": {
+      "sha256": "961b8bc9c55e033c7f26eaa71d3c1659799e7fd7a56ed0b865a1356bcd39b5b2",
+      "bytes": 3557,
+      "sections": "888bc6498b60e259 31a61d2edbf5b98f 2f473d70707cbf5d cfb2f6ae04fdd688 65d26a0e608428cd 4d7ec1a39293b3f8"
+    },
+    "pi/g5.v16/child/default-4": {
+      "sha256": "5d32cbdf244a4109cc8abaab436a34fdafa0570e7ec80c59e826538a3cea0211",
+      "bytes": 3540,
+      "sections": "7e48948d93e28c2d 31a61d2edbf5b98f 2f473d70707cbf5d cfb2f6ae04fdd688 65d26a0e608428cd 4d7ec1a39293b3f8"
+    },
+    "pi/g5.v16/child/default-5": {
+      "sha256": "d92b70b192293ffd09dca86027018ea1452e867d036c416e511d7dd664a8277a",
+      "bytes": 3460,
+      "sections": "45e4b8fdbaaec0af 31a61d2edbf5b98f 2f473d70707cbf5d cfb2f6ae04fdd688 65d26a0e608428cd 4d7ec1a39293b3f8"
+    },
+    "pi/g5.v16/child/default-6": {
+      "sha256": "fa8a3b46fa3b3aac7af9dd5969071927671c3a8bfbf96e9d25359448c52c62ef",
+      "bytes": 3567,
+      "sections": "97358fc45b4edaac 31a61d2edbf5b98f 2f473d70707cbf5d cfb2f6ae04fdd688 65d26a0e608428cd 4d7ec1a39293b3f8"
+    },
+    "pi/g5.v16/native-child/default-1": {
+      "sha256": "904ed7a194b63d4fe6a72186a5b787f8dc3a0bcf90c6f83c50252e758827d5b3",
+      "bytes": 2172,
+      "sections": "393cc5418362400f a524e52224ecbc5d 2f473d70707cbf5d 3fb7a5a6cadc1b18 b3d6431a466107d0 3b4504121fe25c78 3cef58a5fb20d390"
+    },
+    "pi/g5.v16/native-child/default-2": {
+      "sha256": "140a7cc273148fe96fabe356fa1d805ade11377ca4f656844e4039a0c13f316e",
+      "bytes": 2087,
+      "sections": "3799fb5545cd3a8c 0a3ce18712519f12 2f473d70707cbf5d 3fb7a5a6cadc1b18 b3d6431a466107d0 46b9dc36fde535b7 3cef58a5fb20d390"
+    },
+    "pi/g5.v16/native-child/default-3": {
+      "sha256": "266c96bc39a629759aea773752756b15f67a3fce1ca2f2373243d72ea07dc936",
+      "bytes": 2566,
+      "sections": "888bc6498b60e259 31a61d2edbf5b98f 2f473d70707cbf5d 3fb7a5a6cadc1b18 b3d6431a466107d0 bfd826992950a7af 3cef58a5fb20d390"
+    },
+    "pi/g5.v16/native-child/default-4": {
+      "sha256": "3c785ce9f012df9371daad397e06d8c637df21db129657766541ff0536acdda9",
+      "bytes": 2549,
+      "sections": "7e48948d93e28c2d 31a61d2edbf5b98f 2f473d70707cbf5d 3fb7a5a6cadc1b18 b3d6431a466107d0 bfd826992950a7af 3cef58a5fb20d390"
+    },
+    "pi/g5.v16/native-child/default-5": {
+      "sha256": "ac9db4a75faa5f73327527d1e2272f9c9911cd1eb0d68ffbfb986467a975fef5",
+      "bytes": 2469,
+      "sections": "45e4b8fdbaaec0af 31a61d2edbf5b98f 2f473d70707cbf5d 3fb7a5a6cadc1b18 b3d6431a466107d0 bfd826992950a7af 3cef58a5fb20d390"
+    },
+    "pi/g5.v16/native-child/default-6": {
+      "sha256": "e2269b0ec696bac39207753f6c1c23afcc24143aa2b2b328ae42111e6a94cb21",
+      "bytes": 2576,
+      "sections": "97358fc45b4edaac 31a61d2edbf5b98f 2f473d70707cbf5d 3fb7a5a6cadc1b18 b3d6431a466107d0 bfd826992950a7af 3cef58a5fb20d390"
+    },
     "repair/g5.v10/ARABIC/missing-example": {
       "sha256": "62ccbaaf3dd3b970c4ebadc256bfd8388ac272f6f375a633c050c90057fe5966",
       "bytes": 328,
@@ -26973,6 +27033,11 @@
       "sha256": "b6e3e6c1bda05753756d60f46b6de0e65e4283d602a2a62862030f12d02c53f8",
       "bytes": 362,
       "sections": "b6e3e6c1bda05753"
+    },
+    "tutor/g5.v16/stage-help": {
+      "sha256": "e4a387815d48e877a63bbfd3d66a18a32a020a39c76e4f9b5acb440a20bb84a9",
+      "bytes": 24269,
+      "sections": "64cdc126ea370286 d7b774bff7464e7c e82b4fdf2f78ec79 ffca7e04a20084d1 121eb63854f70fd3 c0199abe1bf51aa9 2e4ab2ebb3e3d5fe d654a0037acf5b7c 8692f2731069d8f9 c7ebbd16f8092aaa 5190cd3df4625571 e6dbe4eee61f8cfd 936153a28956b9a4 601732dfff8ec7fc 80344b6c5e367606 404e4c41d2a31df0 033eb4577f022bbc 5b545b1f8d2cfd0b a0e941488ebe14e7 bf6624806b5ae25d 698dbac16c4e2c3e b4ba21db7b0a196a 5fb6f4f2e3daf64c eb6be8f1ab791b70 6595ee51ec684f7c 261d912e68071444 d6f3fafd0c9b3235"
     }
   }
 }

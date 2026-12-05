@@ -25,8 +25,18 @@ import {
 import { cellText, readSnapshot } from './effective-instructions/inventory';
 
 const snapshot = readSnapshot();
+/**
+ * GT-12 (challenge 2): the g5.v16 persona recipients (`pi/g5.v16/…`, `tutor/g5.v16/…`) have
+ * no g5.v15 cell (every pinned version renders the version-independent `all/` prompt); they
+ * derive from their `all/` cell by the persona ledger entry below, not from g5.v15.
+ */
+const PERSONA_FAMILIES = ['pi', 'tutor'];
+const isPersonaKey = (key: string) => PERSONA_FAMILIES.includes(key.split('/')[0] ?? '');
 const V16_KEYS = Object.keys(snapshot.manifest.cells).filter(
-  (key) => key.split('/')[1] === 'g5.v16',
+  (key) => key.split('/')[1] === 'g5.v16' && !isPersonaKey(key),
+);
+const PERSONA_KEYS = Object.keys(snapshot.manifest.cells).filter(
+  (key) => key.split('/')[1] === 'g5.v16' && isPersonaKey(key),
 );
 const asV15 = (key: string) => key.replace('/g5.v16/', '/g5.v15/');
 const normalized = (text: string) => text.split('g5.v16').join('g5.v15');
@@ -487,6 +497,44 @@ describe('g5.v16 derivation (C0) and diff ledger', () => {
       expect(text).toContain('Flow position:  lesson_opener');
       expect(text).toContain('Teach the lesson_opener position.');
     }
+  });
+
+  it('GT-12 persona ledger entry: each g5.v16 Pi and Stage Help cell is its all/ cell with only the teacher identity applied', async () => {
+    const { getDefaultAgents } = await import('@/lib/orchestration/registry/store');
+    const identity = kafuoTeacherIdentityFor('g5.v16')!;
+    const agents = new Map(getDefaultAgents().map((agent) => [agent.id, agent]));
+    expect(PERSONA_KEYS.sort()).toEqual(
+      [
+        ...[...agents.keys()].flatMap((id) => [
+          `pi/g5.v16/child/${id}`,
+          `pi/g5.v16/native-child/${id}`,
+        ]),
+        'tutor/g5.v16/stage-help',
+      ].sort(),
+    );
+    let swapped = 0;
+    for (const key of PERSONA_KEYS.filter((k) => k.startsWith('pi/'))) {
+      const [, , kind, id] = key.split('/');
+      const today = cellText(snapshot, `all/pi/${kind}/${id}`)!;
+      const agent = agents.get(id!)!;
+      // A teacher speaks as «معلم كفو» with the identity's live persona; a student is unchanged.
+      const expected =
+        agent.role === 'teacher'
+          ? today
+              .split(`You are ${agent.name}.\n${agent.persona}`)
+              .join(`You are ${identity.liveName}.\n${identity.livePersona}`)
+          : today;
+      if (expected !== today) swapped += 1;
+      expect(cellText(snapshot, key), key).toBe(expected);
+    }
+    expect(swapped).toBeGreaterThan(0);
+    // Stage Help: the identity's live persona as its own system message right after the rules.
+    const help = cellText(snapshot, 'all/tutor/stage-help')!;
+    const rulesEnd = help.indexOf('\n\n[system]\n');
+    expect(rulesEnd).toBeGreaterThan(0);
+    expect(cellText(snapshot, 'tutor/g5.v16/stage-help')).toBe(
+      `${help.slice(0, rulesEnd)}\n\n[system]\n${identity.livePersona}${help.slice(rulesEnd)}`,
+    );
   });
 
   it('the C0 board section is the whiteboard snippet only', () => {
