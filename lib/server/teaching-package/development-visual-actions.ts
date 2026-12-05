@@ -63,7 +63,7 @@ const NO_CAPABILITIES: ReadonlySet<string> = new Set();
  * They are not delivery-list entries: a learner read and the export drop every `wb_*`
  * Action already (d-12), so only generation screens them.
  */
-const BOARD_ADDITION_FIELDS: Readonly<Record<string, readonly string[]>> = {
+export const BOARD_ADDITION_FIELDS: Readonly<Record<string, readonly string[]>> = {
   // DG4-L5 formation; DG4-L6 T4 regions on every drawing.
   wb_draw_text: ['formation', 'region'],
   wb_draw_latex: ['formation', 'region'],
@@ -73,8 +73,12 @@ const BOARD_ADDITION_FIELDS: Readonly<Record<string, readonly string[]>> = {
   wb_draw_table: ['region'],
 };
 
-/** DG4-L6 T3: the board verbs only the development version generates (dropped elsewhere). */
-const BOARD_ADDITION_ACTIONS: ReadonlySet<string> = new Set(['wb_transform']);
+/**
+ * DG4-L6 T3: the board verbs only the development version generates (dropped elsewhere).
+ * GTP final review fix 3: both board lists are mirrored in `@openmaic/generation`
+ * (`screenNonDevelopmentActions`, applied at the parse); a parity test keeps them equal.
+ */
+export const BOARD_ADDITION_ACTIONS: ReadonlySet<string> = new Set(['wb_transform']);
 
 /** One action without the board additions (`null`: not kept); the SAME object when none. */
 function withoutBoardAdditions(action: unknown): unknown {

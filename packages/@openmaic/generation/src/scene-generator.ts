@@ -72,6 +72,7 @@ import {
   parseActionsFromStructuredOutput,
   type ScientificIssueReportInput,
 } from './action-parser.js';
+import { screenNonDevelopmentActions } from './development-action-screen.js';
 import { normalizeLectureBoard } from './whiteboard-phase-guard.js';
 import { parseJsonResponse } from './json-repair.js';
 import {
@@ -2699,12 +2700,15 @@ export async function generateSceneActions(
         ? withActionsCorrection(prompts.user, options.correctiveContext)
         : prompts.user,
     );
-    const { actions, scientificIssueReports } = parseActionsAndReportsFromStructuredOutput(
+    const parsed = parseActionsAndReportsFromStructuredOutput(
       response,
       outline.type,
       undefined,
       log,
     );
+    const { scientificIssueReports } = parsed;
+    // GTP final review fix 3: a non-development version keeps only what DSL 0.11.6 parsed.
+    const actions = screenParsedActions(parsed.actions, developmentModel, log);
 
     if (actions.length > 0) {
       // Defence in depth: speech that reads out an internal identifier is a bad
@@ -2793,7 +2797,11 @@ export async function generateSceneActions(
         ? withActionsCorrection(prompts.user, options.correctiveContext)
         : prompts.user,
     );
-    const actions = parseActionsFromStructuredOutput(response, outline.type, undefined, log);
+    const actions = screenParsedActions(
+      parseActionsFromStructuredOutput(response, outline.type, undefined, log),
+      isDevelopmentModelVersion(options.flowContext?.teachingModelVersion),
+      log,
+    );
 
     if (actions.length > 0) {
       return processActions(actions, [], agents, log);
@@ -2842,10 +2850,9 @@ export async function generateSceneActions(
         ? withActionsCorrection(prompts.user, options.correctiveContext)
         : prompts.user,
     );
-    const actions = parseActionsFromStructuredOutput(
-      response,
-      outline.type,
-      INTERACTIVE_WIDGET_ACTIONS,
+    const actions = screenParsedActions(
+      parseActionsFromStructuredOutput(response, outline.type, INTERACTIVE_WIDGET_ACTIONS, log),
+      isDevelopmentModelVersion(options.flowContext?.teachingModelVersion),
       log,
     );
 
@@ -2888,7 +2895,11 @@ export async function generateSceneActions(
         ? withActionsCorrection(prompts.user, options.correctiveContext)
         : prompts.user,
     );
-    const actions = parseActionsFromStructuredOutput(response, outline.type, undefined, log);
+    const actions = screenParsedActions(
+      parseActionsFromStructuredOutput(response, outline.type, undefined, log),
+      isDevelopmentModelVersion(options.flowContext?.teachingModelVersion),
+      log,
+    );
 
     if (actions.length > 0) {
       return processActions(actions, [], agents, log);
@@ -3139,6 +3150,26 @@ function formatQuestionsForPrompt(questions: QuizQuestion[]): string {
       return `Q${i + 1} (${q.type}): ${q.question}\n${optionsText}`;
     })
     .join('\n\n');
+}
+
+/**
+ * GTP final review fix 3: a parse result as its version may keep it, judged before the
+ * empty/fallback decision and before any reader. A development version keeps everything;
+ * every other version (pinned or ungoverned) loses the development verbs and fields, as
+ * DSL 0.11.6 dropped the verbs (with the same log line) and the Teaching Engine's G-9
+ * screen drops the rest later anyway. The SAME list when nothing is screened.
+ */
+function screenParsedActions(
+  actions: Action[],
+  developmentModel: boolean,
+  log: GenerationLogger,
+): Action[] {
+  if (developmentModel) return actions;
+  const screened = screenNonDevelopmentActions(actions);
+  for (let dropped = actions.length - screened.length; dropped > 0; dropped -= 1) {
+    log.warn('[Action parser] ACTION_TYPE_UNKNOWN: dropped one action item');
+  }
+  return screened;
 }
 
 /**

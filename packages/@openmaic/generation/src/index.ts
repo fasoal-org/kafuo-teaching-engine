@@ -241,6 +241,13 @@ export type {
 export { sacredTextVars } from './sacred-text-policy.js';
 export type { SacredQuotePromptEntry, SacredTextPromptContext } from './sacred-text-policy.js';
 export { DEVELOPMENT_MODEL_VERSIONS, isDevelopmentModelVersion } from './development-model.js';
+// GTP final review fix 3: the parse-time screen for non-development versions (parity test).
+export {
+  NON_DEVELOPMENT_DROPPED_ACTIONS,
+  NON_DEVELOPMENT_STRIPPED_FIELDS,
+  NON_DEVELOPMENT_STRIPPED_PROVENANCE_FIELDS,
+  screenNonDevelopmentActions,
+} from './development-action-screen.js';
 export { KAFUO_TEACHER_IDENTITY_VERSION, kafuoTeacherIdentityFor } from './teacher-identity.js';
 export {
   TEACHING_INTENT_BEATS,
