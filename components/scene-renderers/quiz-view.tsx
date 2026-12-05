@@ -50,7 +50,9 @@ import {
 import {
   activityPartition,
   openActivityPartition,
+  notePendingQuizGradeReply,
   pendingQuizGrades,
+  quizGradeNeedsAnswerAgain,
   removePendingQuizGrade,
   removeUncertainQuizGrades,
   savePendingQuizGrade,
@@ -213,6 +215,7 @@ export async function remoteLearnerQuizResults(
     if (!grade.ok) {
       if (grade.uncertain) {
         keep(UNCERTAIN_RECORD.recordState);
+        notePendingQuizGradeReply(partition, entry, true);
         return shown({ ...UNCERTAIN_RECORD }, unavailable());
       }
       if (grade.inProgress || noQuizGradeAnswer(grade.status)) {
@@ -226,7 +229,10 @@ export async function remoteLearnerQuizResults(
     if (!grade.body) return shown({ ...IN_PROGRESS_RECORD }, unavailable());
     const record = learnerGradeRecordOf(grade.body);
     if (record.recorded || !record.retryable) removePendingQuizGrade(partition, entry);
-    else keep(record.recordState);
+    else {
+      keep(record.recordState);
+      notePendingQuizGradeReply(partition, entry, record.recordState === 'uncertain');
+    }
     return shown(record, quizResultsFromLearnerGrade(questions, grade.body) ?? unavailable());
   } finally {
     settle(joined);
@@ -289,7 +295,10 @@ export function syncPendingQuizGrade(
       if (!grade.body) return { record: null, results: null };
       const record = learnerGradeRecordOf(grade.body);
       if (record.recorded || !record.retryable) removePendingQuizGrade(partition, entry);
-      else keep(record.recordState);
+      else {
+        keep(record.recordState);
+        notePendingQuizGradeReply(partition, entry, record.recordState === 'uncertain');
+      }
       return {
         record,
         results:
@@ -299,6 +308,8 @@ export function syncPendingQuizGrade(
     if (grade.uncertain) {
       // Challenge fix 2: still pending under the same key; retried again later.
       keep(UNCERTAIN_RECORD.recordState);
+      // Round-3 fix 6: one more consecutive uncertain reply for this key.
+      notePendingQuizGradeReply(partition, entry, true);
       return { record: { ...UNCERTAIN_RECORD }, results: null };
     }
     if (grade.inProgress || noQuizGradeAnswer(grade.status)) {
@@ -1025,6 +1036,9 @@ export function QuizView({ questions, sceneId, stageId }: QuizViewProps) {
   const [results, setResults] = useState<QuestionResult[]>([]);
   // GT-13 (D2): the backend's persistence facts of a learner grade (memory only).
   const [learnerRecord, setLearnerRecord] = useState<LearnerGradeRecord | null>(null);
+  // Round-3 fix 6: the shown pending grade got 3 consecutive uncertain replies or is older
+  // than 24 h: the calm answer-again note replaces "not saved yet" (still retried, same key).
+  const [answerAgain, setAnswerAgain] = useState(false);
   // Latest questions for the hydration effect without re-running it on a new array.
   const questionsRef = useRef(questions);
   questionsRef.current = questions;
@@ -1248,6 +1262,7 @@ export function QuizView({ questions, sceneId, stageId }: QuizViewProps) {
         setAnswers({});
         setResults([]);
         setLearnerRecord(null);
+        setAnswerAgain(false);
         shownSubmissionRef.current = null;
         setRetrying(false);
         // I-1 follow-up 2: the retake is a new attempt with its own id, so its submission
@@ -1289,6 +1304,7 @@ export function QuizView({ questions, sceneId, stageId }: QuizViewProps) {
           shownSubmissionRef.current = entry.submissionKey;
         }
         if (shownSubmissionRef.current === entry.submissionKey) {
+          setAnswerAgain(quizGradeNeedsAnswerAgain(partition, entry));
           setLearnerRecord(
             (current) =>
               current ?? {
@@ -1302,6 +1318,7 @@ export function QuizView({ questions, sceneId, stageId }: QuizViewProps) {
         void syncPendingQuizGrade(partition, entry, questionsRef.current).then((synced) => {
           if (!active || shownSubmissionRef.current !== entry.submissionKey) return;
           if (phaseRef.current !== 'reviewing') return;
+          setAnswerAgain(quizGradeNeedsAnswerAgain(partition, entry));
           if (synced.record) setLearnerRecord(synced.record);
           if (synced.results) setResults(synced.results);
         });
@@ -1541,7 +1558,7 @@ export function QuizView({ questions, sceneId, stageId }: QuizViewProps) {
                   data-testid="quiz-learner-not-saved"
                   data-record-state={learnerRecord.recordState ?? ''}
                 >
-                  {t('quiz.notSavedYet')}
+                  {t(answerAgain ? 'quiz.notConfirmedAnswerAgain' : 'quiz.notSavedYet')}
                 </p>
               )}
 

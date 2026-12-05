@@ -215,6 +215,110 @@ export function newSubmissionKey(activityId: string, attemptOrdinal: number): st
   return `act:${activityId.slice(0, 200 - 4 - suffix.length)}${suffix}`;
 }
 
+// ── GTP remediation round-3 fix 6: when a pending entry asks the learner to answer again ──
+
+/** After this many consecutive uncertain replies for one key, the answer-again note shows. */
+export const ANSWER_AGAIN_AFTER_UNCERTAIN_REPLIES = 3;
+/** Or once the entry is this old (a worker that died before the stash is never taken over). */
+export const ANSWER_AGAIN_AFTER_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Round-3 fix 6: per outbox entry, when it was first written and how many consecutive
+ * uncertain replies its key got. A sidecar beside the entry (same learner partition, removed
+ * with it), so the entry itself stays exactly the payload that was posted.
+ */
+interface OutboxSyncMeta {
+  firstAt: number;
+  uncertain: number;
+}
+
+function syncMetaKey(partition: string, entryKey: string): string {
+  const prefix = partitionPrefix(partition);
+  return `${prefix}syncmeta:${entryKey.startsWith(prefix) ? entryKey.slice(prefix.length) : entryKey}`;
+}
+
+function readSyncMeta(partition: string, entryKey: string): OutboxSyncMeta | null {
+  const store = storage();
+  if (!store || activityPartition() !== partition) return null;
+  try {
+    const raw = store.getItem(syncMetaKey(partition, entryKey));
+    const parsed = raw ? (JSON.parse(raw) as Partial<OutboxSyncMeta>) : null;
+    if (!parsed || typeof parsed.firstAt !== 'number') return null;
+    return {
+      firstAt: parsed.firstAt,
+      uncertain:
+        typeof parsed.uncertain === 'number' && parsed.uncertain >= 0 ? parsed.uncertain : 0,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeSyncMeta(partition: string, entryKey: string, meta: OutboxSyncMeta): void {
+  const store = writable(partition);
+  if (!store) return;
+  try {
+    store.setItem(syncMetaKey(partition, entryKey), JSON.stringify(meta));
+  } catch {
+    // Quota or blocked storage: the note just stays the pending one.
+  }
+}
+
+/** The entry's first write: its age starts here (kept on every later rewrite). */
+function ensureSyncMeta(partition: string, entryKey: string): void {
+  if (!readSyncMeta(partition, entryKey)) {
+    writeSyncMeta(partition, entryKey, { firstAt: Date.now(), uncertain: 0 });
+  }
+}
+
+/** A reply the backend gave for the key: an uncertain one counts, any other resets the run. */
+function noteSyncReply(partition: string, entryKey: string, uncertain: boolean): void {
+  // Only for an entry still in the outbox (a new answer may have replaced it meanwhile).
+  try {
+    if (storage()?.getItem(entryKey) == null) return;
+  } catch {
+    return;
+  }
+  const meta = readSyncMeta(partition, entryKey) ?? { firstAt: Date.now(), uncertain: 0 };
+  writeSyncMeta(partition, entryKey, {
+    firstAt: meta.firstAt,
+    uncertain: uncertain ? meta.uncertain + 1 : 0,
+  });
+}
+
+function removeSyncMeta(partition: string, entryKey: string): void {
+  const store = storage();
+  if (!store) return;
+  try {
+    store.removeItem(syncMetaKey(partition, entryKey));
+  } catch {
+    // ignore
+  }
+}
+
+function answerAgainDue(partition: string, entryKey: string, now: number): boolean {
+  const meta = readSyncMeta(partition, entryKey);
+  if (!meta) return false;
+  return (
+    meta.uncertain >= ANSWER_AGAIN_AFTER_UNCERTAIN_REPLIES ||
+    now - meta.firstAt >= ANSWER_AGAIN_AFTER_MS
+  );
+}
+
+/**
+ * Round-3 fix 6: a pending activity outcome that got 3 consecutive uncertain replies, or is
+ * older than 24 h. It is KEPT (and still retried under its key); the panel shows the calm
+ * answer-again note instead of "not saved yet". A new key is never taken automatically: the
+ * learner's new answer takes one.
+ */
+export function activityOutcomeNeedsAnswerAgain(
+  partition: string,
+  entry: PendingActivityOutcome,
+  now: number = Date.now(),
+): boolean {
+  return entry.sync === 'pending' && answerAgainDue(partition, outboxKey(partition, entry), now);
+}
+
 export function savePendingOutcome(partition: string, entry: PendingActivityOutcome): void {
   const store = writable(partition);
   if (!store) return;
@@ -222,7 +326,9 @@ export function savePendingOutcome(partition: string, entry: PendingActivityOutc
     store.setItem(outboxKey(partition, entry), JSON.stringify(entry));
   } catch {
     // Quota or blocked storage: the post still happens, it just cannot be retried later.
+    return;
   }
+  ensureSyncMeta(partition, outboxKey(partition, entry));
 }
 
 function removePendingOutcome(partition: string, entry: PendingActivityOutcome): void {
@@ -233,6 +339,7 @@ function removePendingOutcome(partition: string, entry: PendingActivityOutcome):
   } catch {
     // ignore
   }
+  removeSyncMeta(partition, outboxKey(partition, entry));
 }
 
 function readPending(raw: string | null): PendingActivityOutcome | null {
@@ -326,9 +433,14 @@ export function sendActivityOutcome<R extends ActivityOutcomeReply>(
         // (GT-04: nothing stored beyond what resume needs).
         const { response: _response, recordState: _state, ...withoutResponse } = entry;
         savePendingOutcome(partition, { ...withoutResponse, sync: 'failed' });
-      } else if (reply?.recordState === 'uncertain' && entry.recordState !== 'uncertain') {
-        // Challenge fix 2: still pending (same key, same payload), marked unconfirmed.
-        savePendingOutcome(partition, { ...entry, recordState: 'uncertain' });
+      } else if (reply) {
+        // Round-3 fix 6: every consecutive uncertain reply counts; any other resets the run.
+        const uncertain = reply.recordState === 'uncertain';
+        if (uncertain && entry.recordState !== 'uncertain') {
+          // Challenge fix 2: still pending (same key, same payload), marked unconfirmed.
+          savePendingOutcome(partition, { ...entry, recordState: 'uncertain' });
+        }
+        noteSyncReply(partition, outboxKey(partition, entry), uncertain);
       }
       return reply;
     })
@@ -415,7 +527,9 @@ export function savePendingQuizGrade(partition: string, entry: PendingQuizGrade)
     store.setItem(quizOutboxKey(partition, entry), JSON.stringify(entry));
   } catch {
     // Quota or blocked storage: the grade is still shown as not saved, just not retried later.
+    return;
   }
+  ensureSyncMeta(partition, quizOutboxKey(partition, entry));
 }
 
 export function removePendingQuizGrade(partition: string, entry: PendingQuizGrade): void {
@@ -426,6 +540,31 @@ export function removePendingQuizGrade(partition: string, entry: PendingQuizGrad
   } catch {
     // ignore
   }
+  removeSyncMeta(partition, quizOutboxKey(partition, entry));
+}
+
+/**
+ * Round-3 fix 6: a reply the backend gave for a pending quiz grade's key (an uncertain one
+ * counts; any other the entry is kept for resets the run). No reply: call nothing.
+ */
+export function notePendingQuizGradeReply(
+  partition: string,
+  entry: PendingQuizGrade,
+  uncertain: boolean,
+): void {
+  noteSyncReply(partition, quizOutboxKey(partition, entry), uncertain);
+}
+
+/**
+ * Round-3 fix 6: a pending quiz grade that got 3 consecutive uncertain replies, or is older
+ * than 24 h: kept and still retried under its key, shown with the calm answer-again note.
+ */
+export function quizGradeNeedsAnswerAgain(
+  partition: string,
+  entry: PendingQuizGrade,
+  now: number = Date.now(),
+): boolean {
+  return answerAgainDue(partition, quizOutboxKey(partition, entry), now);
 }
 
 /** The partition's pending quiz grades of one quiz scene. */
@@ -454,8 +593,11 @@ export function pendingQuizGrades(
 
 /**
  * I-1: a new answer to this quiz scene under `submissionKey` replaces the scene's uncertain
- * entries of other keys (`recordState: 'uncertain'`). Any other pending entry of an earlier
- * attempt stays and keeps being retried under its own key.
+ * entries of other keys (`recordState: 'uncertain'`). GTP remediation round-3 fix 6: a retake
+ * takes a new attempt, so the earlier attempts' entries the backend never answered for (a
+ * 503, 429, no answer or a 409 in progress: no record state) are superseded too. A pending
+ * grade the backend produced (`recordState: 'pending'`) stays and keeps being retried under
+ * its own key.
  */
 export function removeUncertainQuizGrades(
   partition: string,
@@ -463,7 +605,10 @@ export function removeUncertainQuizGrades(
   submissionKey: string,
 ): void {
   for (const entry of pendingQuizGrades(partition, filter)) {
-    if (entry.recordState === 'uncertain' && entry.submissionKey !== submissionKey) {
+    if (
+      (entry.recordState === 'uncertain' || entry.recordState === undefined) &&
+      entry.submissionKey !== submissionKey
+    ) {
       removePendingQuizGrade(partition, entry);
     }
   }

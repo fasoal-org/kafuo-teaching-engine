@@ -456,4 +456,83 @@ describe('GT-06 activity outcome lifecycle', () => {
       ),
     ).toMatchObject({ recorded: false, retryable: false, recordState: 'failed' });
   });
+
+  // GTP remediation round-3 fix 6: a pending entry is never pending forever. After 3
+  // consecutive uncertain replies for its key, or once it is older than 24 h, it is KEPT
+  // (still retried under the same key) and shows the calm answer-again note; no new key is
+  // taken automatically.
+  it('round-3 fix 6: 3 consecutive uncertain replies show the answer-again note; the entry is kept and retried', async () => {
+    const fetchImpl = vi.fn(async (_url: string | URL | Request, _init?: RequestInit) =>
+      refusal('teaching_stage_quiz_outcome_uncertain', { recordState: 'uncertain' }),
+    );
+    const host = await render(panel(realRemote(fetchImpl)));
+    typeInto(host.querySelector('input')!, '5');
+    await act(async () => buttonByText(host, 'activity.submit').click());
+    const online = async () =>
+      act(async () => {
+        window.dispatchEvent(new Event('online'));
+      });
+    await online();
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    expect(syncOf(host)).toBe('pending');
+    await online();
+    expect(fetchImpl).toHaveBeenCalledTimes(3);
+    expect(syncOf(host)).toBe('uncertain');
+    expect(host.textContent).toContain('activity.sync.uncertain');
+    // Kept, same key and payload; still retried, never a new key.
+    const first = bodyOf(fetchImpl, 0);
+    await online();
+    expect(fetchImpl).toHaveBeenCalledTimes(4);
+    for (let call = 1; call < 4; call += 1) expect(bodyOf(fetchImpl, call)).toEqual(first);
+    expect(pendingOfStage('stage-1')).toEqual([
+      expect.objectContaining({ submissionKey: first.submissionKey, sync: 'pending' }),
+    ]);
+  });
+
+  it('round-3 fix 6: the uncertain run resets on another reply; an entry older than 24 h needs answering again', async () => {
+    const partition = activityStorage.openActivityPartition();
+    const entry = {
+      submissionKey: 'act:act-1:1:k',
+      stageId: 'stage-1',
+      sceneId: 'scene-1',
+      activityId: 'act-1',
+      outcome: 'answered' as const,
+      response: '5',
+      sync: 'pending' as const,
+    };
+    activityStorage.savePendingOutcome(partition, entry);
+    const uncertain = { recorded: false, retryable: true, recordState: 'uncertain' };
+    const pending = { recorded: false, retryable: true, recordState: 'pending' };
+    const due = () => activityStorage.activityOutcomeNeedsAnswerAgain(partition, entry);
+    for (const reply of [uncertain, uncertain, pending, uncertain, uncertain]) {
+      await activityStorage.sendActivityOutcome(partition, entry, async () => reply);
+    }
+    expect(due()).toBe(false);
+    await activityStorage.sendActivityOutcome(partition, entry, async () => uncertain);
+    expect(due()).toBe(true);
+    // A fresh entry is due once it is 24 h old (its first write), whatever the replies.
+    const fresh = { ...entry, submissionKey: 'act:act-1:2:k' };
+    activityStorage.savePendingOutcome(partition, fresh);
+    expect(activityStorage.activityOutcomeNeedsAnswerAgain(partition, fresh)).toBe(false);
+    expect(
+      activityStorage.activityOutcomeNeedsAnswerAgain(
+        partition,
+        fresh,
+        Date.now() + activityStorage.ANSWER_AGAIN_AFTER_MS,
+      ),
+    ).toBe(true);
+    // Recorded: the entry and its sync facts go.
+    await activityStorage.sendActivityOutcome(partition, entry, async () => ({
+      recorded: true,
+      retryable: false,
+    }));
+    expect(activityStorage.pendingActivityOutcomes(partition, { stageId: 'stage-1' })).toEqual([
+      fresh,
+    ]);
+    expect(
+      Array.from({ length: window.localStorage.length }, (_, index) =>
+        window.localStorage.key(index),
+      ).filter((key) => key?.includes('syncmeta:')),
+    ).toHaveLength(1);
+  });
 });

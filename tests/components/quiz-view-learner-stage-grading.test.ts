@@ -42,8 +42,10 @@ import {
 } from '@/components/scene-renderers/quiz-view';
 import { noteStageOwnership } from '@/lib/classroom/stage-ownership-signal';
 import {
+  ANSWER_AGAIN_AFTER_MS,
   openActivityPartition,
   pendingQuizGrades,
+  quizGradeNeedsAnswerAgain,
   savePendingQuizGrade,
 } from '@/lib/interaction/activity-storage';
 import { resetLearnerStageGradingForTests } from '@/lib/playback/attempt-hold';
@@ -347,6 +349,52 @@ describe('I-1: an uncertain quiz grade is pending sync', () => {
     expect(pendingOf()).toEqual([otherPending]);
   });
 
+  // GTP remediation round-3 fix 6: a retake takes a new attempt, so an earlier attempt's
+  // entry the backend never answered for (a 503, no answer, a 409 in progress: no record
+  // state) does not survive the new answer; a pending grade the backend produced does.
+  it('round-3 fix 6: a new answer supersedes the earlier 503 / in-progress entries, never a produced pending grade', async () => {
+    noteStageOwnership('stage-new', true, { isOwner: false, learnerDelivery: true });
+    useStage('stage-new', [{ id: 's', type: 'slide', actions: [{ id: 'p', type: 'pause' }] }]);
+    const partition = openActivityPartition();
+    const unanswered = { ...PENDING_ENTRY, submissionKey: 'attempt-1' };
+    delete (unanswered as { recordState?: string }).recordState;
+    const produced = { ...PENDING_ENTRY, submissionKey: 'attempt-0' };
+    savePendingQuizGrade(partition, unanswered);
+    savePendingQuizGrade(partition, produced);
+    await remoteLearnerQuizResults(
+      { ...input('stage-new'), attemptId: 'attempt-1:retry:1' },
+      graded(),
+    );
+    expect(pendingOf()).toEqual([produced]);
+  });
+
+  it('round-3 fix 6: 3 consecutive uncertain replies (or 24 h) ask to answer again; the entry is kept', async () => {
+    const partition = openActivityPartition();
+    savePendingQuizGrade(partition, ENTRY);
+    const due = () => quizGradeNeedsAnswerAgain(partition, ENTRY);
+    expect(due()).toBe(false);
+    expect(quizGradeNeedsAnswerAgain(partition, ENTRY, Date.now() + ANSWER_AGAIN_AFTER_MS)).toBe(
+      true,
+    );
+    const fetchImpl = vi.fn(async () => uncertain());
+    await syncPendingQuizGrade(partition, ENTRY, QUESTIONS, fetchImpl as unknown as typeof fetch);
+    await syncPendingQuizGrade(partition, ENTRY, QUESTIONS, fetchImpl as unknown as typeof fetch);
+    expect(due()).toBe(false);
+    // Another answer from the backend resets the run.
+    await syncPendingQuizGrade(
+      partition,
+      ENTRY,
+      QUESTIONS,
+      vi.fn(async () => pendingReply()) as unknown as typeof fetch,
+    );
+    await syncPendingQuizGrade(partition, ENTRY, QUESTIONS, fetchImpl as unknown as typeof fetch);
+    await syncPendingQuizGrade(partition, ENTRY, QUESTIONS, fetchImpl as unknown as typeof fetch);
+    expect(due()).toBe(false);
+    await syncPendingQuizGrade(partition, ENTRY, QUESTIONS, fetchImpl as unknown as typeof fetch);
+    expect(due()).toBe(true);
+    expect(pendingOf()).toEqual([ENTRY]);
+  });
+
   it('challenge fix 2: an uncertain entry is retried with the same key and answers and resolves', async () => {
     const partition = openActivityPartition();
     savePendingQuizGrade(partition, ENTRY);
@@ -629,6 +677,32 @@ describe('I-1: an uncertain quiz grade is pending sync', () => {
       expect(postedBody(fetchImpl, 1)).toEqual(postedBody(fetchImpl, 0));
       expect(note(host)).toBeNull();
       expect(pendingOf()).toEqual([]);
+    });
+
+    it('round-3 fix 6: after 3 consecutive uncertain replies the review asks to answer again; still retried, same key', async () => {
+      savePendingQuizGrade(openActivityPartition(), ENTRY);
+      const fetchImpl = vi.fn(async () => uncertain());
+      vi.stubGlobal('fetch', fetchImpl);
+      const host = await mount();
+      const online = async () => {
+        await act(async () => {
+          window.dispatchEvent(new Event('online'));
+        });
+        await act(async () => {});
+      };
+      await online();
+      expect(host.textContent).toContain('quiz.notSavedYet');
+      await online();
+      expect(fetchImpl).toHaveBeenCalledTimes(3);
+      expect(host.textContent).toContain('quiz.notConfirmedAnswerAgain');
+      expect(host.textContent).not.toContain('quiz.notSavedYet');
+      expect(note(host)).toBe('uncertain');
+      await online();
+      expect(fetchImpl).toHaveBeenCalledTimes(4);
+      for (let call = 1; call < 4; call += 1) {
+        expect(postedBody(fetchImpl, call)).toEqual(postedBody(fetchImpl, 0));
+      }
+      expect(pendingOf()).toEqual([ENTRY]);
     });
 
     it('follow-up 2: Retry quiz takes a new key and attempt id; the first attempt’s pending entry is kept as it was', async () => {

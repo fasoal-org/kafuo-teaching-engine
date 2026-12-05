@@ -50,6 +50,7 @@ import {
   type ActivityRuntimeState,
 } from '@/lib/interaction/activity-runtime';
 import {
+  activityOutcomeNeedsAnswerAgain,
   clearActivityState,
   loadActivityState,
   loadAttemptLedger,
@@ -481,12 +482,18 @@ export function ActivityPanel({
     [action.id, hasRemote, partition, sceneId, stageId, syncTick],
   );
   // Challenge fix 2: an uncertain outcome is pending (the calm "not saved yet" note), never
-  // shown as failed or recorded.
-  const syncState: 'pending' | 'failed' | null = unsynced.some((e) => e.sync === 'pending')
-    ? 'pending'
-    : unsynced.length > 0
-      ? 'failed'
-      : null;
+  // shown as failed or recorded. Round-3 fix 6: a pending entry with 3 consecutive uncertain
+  // replies, or older than 24 h, is kept (still retried under its key) and shows the calm
+  // answer-again note; the learner's new answer, never this panel, takes a new key.
+  const pendingEntries = unsynced.filter((e) => e.sync === 'pending');
+  const syncState: 'pending' | 'uncertain' | 'failed' | null =
+    pendingEntries.length > 0
+      ? pendingEntries.some((e) => activityOutcomeNeedsAnswerAgain(partition, e))
+        ? 'uncertain'
+        : 'pending'
+      : unsynced.length > 0
+        ? 'failed'
+        : null;
 
   const helpRungs = availableHelpRungs(action);
   const done = isActivityDone(state);
