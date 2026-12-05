@@ -253,6 +253,20 @@ describe('DG1-WP4 T2 matrix (TE half, staging g5.v1–g5.v14)', () => {
       expect(isBoard(null, 'MATH')).toBe(false);
     });
 
+    it('DG4 L0: the checked board (isBoardV16Model) is g5.v16 × its board subjects only', () => {
+      const checked = bookCoverage.isBoardV16Model;
+      for (const version of MATRIX.versions) {
+        for (const subject of [...MATRIX.subjects, null]) {
+          const expected =
+            version === 'g5.v16' &&
+            ['MATH', 'PHYSICS', 'CHEMISTRY', 'BIOLOGY'].includes(subject ?? '');
+          expect(checked(model(version), subject), `${version} ${subject}`).toBe(expected);
+        }
+      }
+      expect(checked({ key: 'other', version: 'g5.v16' }, 'MATH')).toBe(false);
+      expect(checked(null, 'MATH')).toBe(false);
+    });
+
     it('generation, insert and regenerate read the one board switch', () => {
       for (const file of [
         'lib/server/teaching-package/generation-runner.ts',

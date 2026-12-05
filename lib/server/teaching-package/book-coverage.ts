@@ -335,6 +335,19 @@ export function isBoardTeachingModel(
 }
 
 /**
+ * GTP DG4 (owner d-14, lead R-310): the CHECKED lecture board — a development Teaching
+ * Model version on a board subject. Only here are the board validators enforced and the
+ * g5.v16 guard profile (never deletes speech) used; every other board run keeps today's
+ * guard and is validated warn-only.
+ */
+export function isBoardV16Model(
+  model: { key?: string | null; version?: string | null } | null | undefined,
+  subjectCode: string | null | undefined,
+): boolean {
+  return isDevelopmentTeachingModel(model) && isBoardTeachingModel(model, subjectCode);
+}
+
+/**
  * g5.v10 quality plan W4: the outline checks' learner-first visual rules, with the
  * book's exercise units («تمارين»; never the checks): an exercise slide shows no
  * image of its exercise list.
