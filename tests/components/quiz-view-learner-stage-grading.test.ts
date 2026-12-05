@@ -5,6 +5,8 @@
  * (`learner-quiz-grades`) only on a new-content Stage (a held marker, a pause or activity,
  * a typed question). A pinned or existing Stage makes no request and keeps today's grading
  * (`remoteLearnerQuizResults` answers `null`).
+ *
+ * GTP final review fix 6: a grade the backend accepted is never graded again locally.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -83,6 +85,47 @@ describe('remoteLearnerQuizResults (fix 1 c)', () => {
     expect((fetchImpl as unknown as ReturnType<typeof vi.fn>).mock.calls[0]![0]).toBe(
       '/api/teaching-packages/learner-quiz-grades',
     );
+  });
+
+  // GTP final review fix 6: once the backend accepted the grade, never a second (local) one.
+  it('fix 6: an accepted grade without results, or unreadable, shows grading unavailable', async () => {
+    noteStageOwnership('stage-new', true, { isOwner: false, learnerDelivery: true });
+    useStage('stage-new', [
+      { id: 's', type: 'slide', actions: [{ id: 'a', type: 'activity', prompt: 'p' }] },
+      quizScene,
+    ]);
+    const unavailable = [{ questionId: 'q1', correct: null, status: 'unavailable', earned: 0 }];
+    const noResults = vi.fn(async () =>
+      Response.json({ versionId: 'v' }),
+    ) as unknown as typeof fetch;
+    expect(await remoteLearnerQuizResults(input('stage-new'), noResults)).toEqual(unavailable);
+    const unreadable = vi.fn(
+      async () => new Response('not json', { status: 200 }),
+    ) as unknown as typeof fetch;
+    expect(await remoteLearnerQuizResults(input('stage-new'), unreadable)).toEqual(unavailable);
+  });
+
+  it('fix 6: without the attempt there is no request, only grading unavailable', async () => {
+    noteStageOwnership('stage-new', true, { isOwner: false, learnerDelivery: true });
+    useStage('stage-new', [{ id: 's', type: 'slide', actions: [{ id: 'p', type: 'pause' }] }]);
+    const fetchImpl = graded();
+    expect(
+      await remoteLearnerQuizResults({ ...input('stage-new'), attemptId: null }, fetchImpl),
+    ).toEqual([{ questionId: 'q1', correct: null, status: 'unavailable', earned: 0 }]);
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('fix 6: a refused or failed request (nothing recorded) keeps today’s path', async () => {
+    noteStageOwnership('stage-new', true, { isOwner: false, learnerDelivery: true });
+    useStage('stage-new', [{ id: 's', type: 'slide', actions: [{ id: 'p', type: 'pause' }] }]);
+    const failing = vi.fn(async () =>
+      Response.json({}, { status: 503 }),
+    ) as unknown as typeof fetch;
+    expect(await remoteLearnerQuizResults(input('stage-new'), failing)).toBeNull();
+    const offline = vi.fn(async () => {
+      throw new Error('offline');
+    }) as unknown as typeof fetch;
+    expect(await remoteLearnerQuizResults(input('stage-new'), offline)).toBeNull();
   });
 
   it('a new-content Stage that is not a learner delivery, or another Stage in the store: no request', async () => {

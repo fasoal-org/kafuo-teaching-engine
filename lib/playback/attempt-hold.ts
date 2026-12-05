@@ -193,10 +193,32 @@ export async function gradeLearnerQuiz(
   },
   fetchImpl: typeof fetch = fetch,
 ): Promise<Record<string, unknown> | null> {
+  const result = await gradeLearnerQuizResponse(input, fetchImpl);
+  return result.ok ? result.body : null;
+}
+
+/**
+ * GTP final review fix 6: the same POST, telling a refused/failed grade (`ok: false`: the
+ * backend recorded nothing) from an accepted one whose body is unreadable (`ok: true`,
+ * `body: null`: the backend may have recorded the attempt, so it is never graded again).
+ */
+export async function gradeLearnerQuizResponse(
+  input: {
+    stageId: string;
+    sceneId: string;
+    answers: Record<string, unknown>;
+    submissionKey?: string;
+  },
+  fetchImpl: typeof fetch = fetch,
+): Promise<{ ok: boolean; body: Record<string, unknown> | null }> {
   const result = await postLearnerStage('learner-quiz-grades', { ...input }, fetchImpl);
-  return result.ok && result.body && typeof result.body === 'object'
-    ? (result.body as Record<string, unknown>)
-    : null;
+  return {
+    ok: result.ok,
+    body:
+      result.body && typeof result.body === 'object' && !Array.isArray(result.body)
+        ? (result.body as Record<string, unknown>)
+        : null,
+  };
 }
 
 /**

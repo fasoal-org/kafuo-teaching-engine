@@ -38,7 +38,7 @@ import {
 } from '@/lib/quiz/grading';
 import { isLearnerDeliveryStage } from '@/lib/classroom/stage-ownership-signal';
 import {
-  gradeLearnerQuiz,
+  gradeLearnerQuizResponse,
   quizResultsFromLearnerGrade,
   usesLearnerStageGrading,
 } from '@/lib/playback/attempt-hold';
@@ -130,6 +130,12 @@ function learnerStageScenes(stageId: string): readonly unknown[] {
  * delivery. GTP final review fix 1 (c): only on a new-content Stage in the store (a held
  * marker, a pause or activity, a typed question: `usesLearnerStageGrading`); every pinned
  * and existing Stage makes no request and keeps today's grading. `null`: today's path.
+ *
+ * GTP final review fix 6: never graded twice. Only a refused or failed request (the backend
+ * recorded nothing) falls back to today's path. Once the backend accepted the grade, results
+ * it does not carry show as "grading unavailable" (`unavailableResult`), never a local
+ * grade; and without the attempt there is no request at all (no key to record it under),
+ * only the unavailable state.
  * Exported for tests.
  */
 export async function remoteLearnerQuizResults(
@@ -145,12 +151,14 @@ export async function remoteLearnerQuizResults(
   const { stageId, sceneId, questions, answers, attemptId } = input;
   if (!isLearnerDeliveryStage(stageId)) return null;
   if (!usesLearnerStageGrading(stageId, learnerStageScenes(stageId))) return null;
-  const grade = await gradeLearnerQuiz(
-    { stageId, sceneId, answers, ...(attemptId ? { submissionKey: attemptId } : {}) },
+  const unavailable = () => questions.map(unavailableResult);
+  if (!attemptId) return unavailable();
+  const grade = await gradeLearnerQuizResponse(
+    { stageId, sceneId, answers, submissionKey: attemptId },
     fetchImpl,
   );
-  const remote = grade ? quizResultsFromLearnerGrade(questions, grade) : null;
-  return remote && attemptId ? remote : null;
+  if (!grade.ok) return null;
+  return (grade.body ? quizResultsFromLearnerGrade(questions, grade.body) : null) ?? unavailable();
 }
 
 /** Call /api/quiz-grade for a single short-answer question. Exported for tests. */
@@ -955,7 +963,12 @@ export function QuizView({ questions, sceneId, stageId }: QuizViewProps) {
           attemptId,
         });
         if (cancelled) return;
-        if (remote && attemptId) {
+        if (remote) {
+          // Fix 6: the backend's results (or "grading unavailable"), never a second grade.
+          if (!attemptId) {
+            setRuntimeGate({ status: 'error' });
+            return;
+          }
           try {
             await persistQuizReview(
               { stageId, sceneId, attemptId, answers, results: remote },
