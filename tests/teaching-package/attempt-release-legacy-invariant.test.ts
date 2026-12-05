@@ -1264,4 +1264,109 @@ describe('GT-01/GT-02: the Pi guard decision is server-authoritative', () => {
     });
     expect(protection.guard?.check('أي رد')).toBe(true);
   });
+
+  // GTP remediation round-3 fix 4: path (b) keeps the legacy invariant. Several learner grants
+  // none of which names the client's Stage: each grant's model comes through the cache; only
+  // a g5.v16 or unknown one fails closed. One grant with a read fault: today's legacy-on-fault
+  // rule (a cached g5.v16 or the snapshot predicate), never an unconditional fixed reply.
+  describe('round-3 fix 4: path (b), legacy snapshots', () => {
+    const TWO = 'tpv-two';
+    const rowOf = (versionId: string, stageId: string, model?: string) =>
+      ({
+        id: versionId,
+        tenantId: TENANT,
+        status: 'approved',
+        currentStageId: stageId,
+        ...(model ? { teachingModel: { key: 'g5', version: model } } : {}),
+      }) as never;
+    const twoGrants = () => [grant, { ...grant, stageId: 'stage-two', versionId: TWO }];
+    const unnamed = (scenes: unknown[]) => ({
+      ...clientState(),
+      stage: { id: 'stage-not-granted', language: 'ar' },
+      scenes,
+    });
+    const restore = () => {
+      vi.mocked(readVersion).mockReset();
+      vi.mocked(readVersion).mockImplementation(
+        async () =>
+          ({ id: VERSION, tenantId: TENANT, status: 'approved', currentStageId: STAGE }) as never,
+      );
+    };
+    afterEach(restore);
+
+    it('two pinned (g5.v12) grants: no guard, and no read beyond the cache', async () => {
+      reset('none', EXISTING);
+      state.piGrants = twoGrants();
+      vi.mocked(readVersion).mockReset();
+      vi.mocked(readVersion).mockImplementation(async (_pool, versionId) =>
+        versionId === TWO ? rowOf(TWO, 'stage-two', 'g5.v12') : rowOf(VERSION, STAGE, 'g5.v12'),
+      );
+      const turn = async () => {
+        const store = unnamed(EXISTING);
+        const stageModel = await resolvePiStageModel(new Headers(), store.stage, async () =>
+          helpDeps(),
+        );
+        return resolvePiProtection(new Headers(), store, async () => helpDeps(), stageModel);
+      };
+      // Cold: one read per grant fills the cache.
+      expect(await turn()).toEqual({ guard: null });
+      expect(readVersion).toHaveBeenCalledTimes(2);
+      vi.mocked(readVersion).mockClear();
+      // Warm: no read at all.
+      expect(await turn()).toEqual({ guard: null });
+      expect(readVersion).not.toHaveBeenCalled();
+      expect(state.calls).toEqual({ context: 0, releases: 0, access: 0, query: 0 });
+    });
+
+    it('several grants, one g5.v16 or unknown (fault, no model): fails closed', async () => {
+      for (const second of [
+        async () => rowOf(TWO, 'stage-two', 'g5.v16'),
+        async () => {
+          throw new Error('db down');
+        },
+        async () => rowOf(TWO, 'stage-two'),
+      ]) {
+        reset('none', EXISTING);
+        state.piGrants = twoGrants();
+        vi.mocked(readVersion).mockReset();
+        vi.mocked(readVersion).mockImplementation(async (_pool, versionId) =>
+          versionId === TWO ? second() : rowOf(VERSION, STAGE, 'g5.v12'),
+        );
+        const protection = await resolvePiProtection(
+          new Headers(),
+          unnamed(EXISTING),
+          async () => helpDeps(),
+          { failed: false },
+        );
+        expect(protection.guard?.check('أي رد')).toBe(true);
+      }
+    });
+
+    it('one grant, version read fault: the legacy-on-fault rule (GENERATED still fails closed)', async () => {
+      reset('none', EXISTING);
+      state.piGrants = [grant];
+      vi.mocked(readVersion).mockReset();
+      vi.mocked(readVersion).mockRejectedValue(new Error('db down'));
+      expect(
+        await resolvePiProtection(new Headers(), unnamed(EXISTING), async () => helpDeps(), {
+          failed: false,
+        }),
+      ).toEqual({ guard: null });
+      // A snapshot showing new content (or a held marker, or the capability) fails closed.
+      const generated = await resolvePiProtection(
+        new Headers(),
+        unnamed(GENERATED),
+        async () => helpDeps(),
+        { failed: false },
+      );
+      expect(generated.guard?.check('أي رد')).toBe(true);
+      const capable = await resolvePiProtection(
+        new Headers({ [CLIENT_CAPABILITIES_HEADER]: 'attempt_release_v1' }),
+        unnamed(EXISTING),
+        async () => helpDeps(),
+        { failed: false },
+      );
+      expect(capable.guard?.check('أي رد')).toBe(true);
+    });
+  });
 });

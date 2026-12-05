@@ -101,7 +101,9 @@ function snapshotShowsNewContent(headers: Headers, storeState: PiStoreState): bo
  *
  * - No verified learner grant at all: no guard (unchanged).
  * - Learner grant(s), none for the Stage the client named (challenge fix 1 b): exactly one →
- *   that grant's Stage, read and decided as below; several → the fixed-reply guard.
+ *   that grant's Stage, read and decided as below (a read fault: the legacy-on-fault rule,
+ *   round-3 fix 4); several → the fixed-reply guard when any grant's version is g5.v16 or
+ *   unknown, else none (round-3 fix 4: each model through the cache).
  * - The version read failed: the fixed-reply guard (fail closed) on a cached g5.v16 version
  *   or a snapshot showing new content; otherwise no guard, as today (challenge fix 3).
  * - No such version (a true not-found): no guard.
@@ -139,11 +141,28 @@ export async function resolvePiProtection(
     // GTP remediation challenge fix 1 (GT-01 b): learner grant(s), but none for the Stage the
     // client named (or none named). The client's Stage id is never trusted to leave a learner
     // unguarded: the one learner grant names the Stage (its own version read, only on this
-    // path); with several, which Stage is meant is unknown, so the request fails closed.
-    if (learnerGrants.length !== 1) return { guard: FAIL_CLOSED(language) };
+    // path); with several, which Stage is meant is unknown.
+    // GTP remediation round-3 fix 4 (legacy invariant): with several, each grant's Teaching
+    // Model is resolved through the cache (a cached pinned version needs no read); only a
+    // g5.v16 or unknown one (a read fault, no model) fails closed; all pinned → no guard,
+    // as today.
+    if (learnerGrants.length !== 1) {
+      for (const entry of learnerGrants) {
+        const model = await resolvePiStageModel(headers, { id: entry.stageId }, resolveDeps);
+        if (
+          model.failed ||
+          !model.teachingModelVersion ||
+          allowsDevelopmentVisualActions({ version: model.teachingModelVersion })
+        ) {
+          return { guard: FAIL_CLOSED(language) };
+        }
+      }
+      return { guard: null };
+    }
     grant = learnerGrants[0];
+    // Round-3 fix 4: a read fault falls to the legacy-on-fault rule below (a cached g5.v16
+    // version or the snapshot predicate), never an unconditional fixed reply.
     stageModel = await resolvePiStageModel(headers, { id: grant.stageId }, resolveDeps);
-    if (stageModel.failed) return { guard: FAIL_CLOSED(language) };
   }
   const stageId = grant.stageId;
   if (stageModel.failed) {
