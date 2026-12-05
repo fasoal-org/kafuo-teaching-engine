@@ -186,6 +186,133 @@ export interface ActivityOutcomeReply {
   retryable: boolean;
   /** I-1: `uncertain`: the backend could not confirm the outcome yet (retried, same key). */
   recordState?: string | null;
+  /** B3: the verdict code, the refusal code and the facts the terminal record keeps. */
+  status?: string | null;
+  code?: string | null;
+  currentSubmissionKey?: string;
+  feedbackAvailable?: boolean;
+  feedbackState?: string;
+}
+
+// ── GTP fix-plan V1.1 B3 (M05): the sanitized terminal record ───────────────────────────
+
+const LINEAGE_STATES: Readonly<Record<string, ActivityLineageConflict['state']>> = {
+  teaching_stage_answered_elsewhere: 'answered_elsewhere',
+  teaching_stage_attempt_superseded: 'superseded',
+  teaching_stage_attempt_already_superseded: 'already_superseded',
+};
+
+/**
+ * B3: what the learner's partition keeps of a submission the backend settled (recorded, or
+ * refused for good), whoever posted it (the panel or the stage-level flush): codes, counts
+ * and keys only. Never the response text, an explanation, feedback or a correct answer; the
+ * explanation is read back by key (`learner-submission-reads`) only when the learner opens
+ * it. One per activity (its latest settled submission); the panel restores from it.
+ */
+export interface ActivityTerminalRecord {
+  submissionKey: string;
+  outcome: PendingActivityOutcome['outcome'];
+  /** The attempt ordinal of the key (`act:<id>:<ordinal>:<random>`), when readable. */
+  ordinal: number | null;
+  /** `recorded`, `failed`, or the backend's record state. */
+  recordState: string | null;
+  /** The verdict code (`correct`, `incorrect`, …), when the backend gave one. */
+  status: string | null;
+  /** K4 `feedback_state`, when the reply carried it (B5). */
+  feedbackState?: string;
+  /** A keyed replay (the feedback was given at submission and is not kept). */
+  replay?: true;
+  /** B4: a lineage refusal (answered elsewhere / superseded / already superseded). */
+  lineage?: { state: ActivityLineageConflict['state']; currentSubmissionKey: string | null };
+}
+
+function terminalKey(partition: string, stageId: string, sceneId: string, activityId: string) {
+  return `${partitionPrefix(partition)}terminal:${[stageId, sceneId, activityId]
+    .map(encodeURIComponent)
+    .join(':')}`;
+}
+
+function ordinalOf(submissionKey: string): number | null {
+  const parts = submissionKey.split(':');
+  const ordinal = parts.length >= 4 ? Number(parts[parts.length - 2]) : NaN;
+  return Number.isInteger(ordinal) && ordinal > 0 ? ordinal : null;
+}
+
+function saveActivityTerminal(
+  partition: string,
+  entry: PendingActivityOutcome,
+  reply: ActivityOutcomeReply,
+): void {
+  const store = writable(partition);
+  if (!store) return;
+  const lineageState = typeof reply.code === 'string' ? LINEAGE_STATES[reply.code] : undefined;
+  const record: ActivityTerminalRecord = {
+    submissionKey: entry.submissionKey,
+    outcome: entry.outcome,
+    ordinal: ordinalOf(entry.submissionKey),
+    recordState: reply.recorded ? 'recorded' : (reply.recordState ?? 'failed'),
+    status: typeof reply.status === 'string' ? reply.status : null,
+    ...(typeof reply.feedbackState === 'string' ? { feedbackState: reply.feedbackState } : {}),
+    ...(reply.feedbackAvailable === false ? { replay: true as const } : {}),
+    ...(lineageState
+      ? {
+          lineage: {
+            state: lineageState,
+            currentSubmissionKey:
+              typeof reply.currentSubmissionKey === 'string' ? reply.currentSubmissionKey : null,
+          },
+        }
+      : {}),
+  };
+  try {
+    store.setItem(
+      terminalKey(partition, entry.stageId, entry.sceneId, entry.activityId),
+      JSON.stringify(record),
+    );
+  } catch {
+    // Quota or blocked storage: the panel restores from the read instead.
+  }
+}
+
+/** B3: the activity's latest settled submission, when this partition keeps one. */
+export function loadActivityTerminal(
+  partition: string,
+  stageId: string,
+  sceneId: string,
+  activityId: string,
+): ActivityTerminalRecord | null {
+  const store = storage();
+  if (!store || activityPartition() !== partition) return null;
+  try {
+    const raw = store.getItem(terminalKey(partition, stageId, sceneId, activityId));
+    const parsed = raw ? (JSON.parse(raw) as Partial<ActivityTerminalRecord>) : null;
+    if (
+      !parsed ||
+      typeof parsed.submissionKey !== 'string' ||
+      !['answered', 'timed_out', 'skipped'].includes(parsed.outcome as string)
+    ) {
+      return null;
+    }
+    const lineage = readConflict(
+      parsed.lineage ? { ...parsed.lineage, submissionKey: parsed.submissionKey } : null,
+    );
+    return {
+      submissionKey: parsed.submissionKey,
+      outcome: parsed.outcome as ActivityTerminalRecord['outcome'],
+      ordinal: typeof parsed.ordinal === 'number' ? parsed.ordinal : null,
+      recordState: typeof parsed.recordState === 'string' ? parsed.recordState : null,
+      status: typeof parsed.status === 'string' ? parsed.status : null,
+      ...(typeof parsed.feedbackState === 'string' ? { feedbackState: parsed.feedbackState } : {}),
+      ...(parsed.replay === true ? { replay: true as const } : {}),
+      ...(lineage
+        ? {
+            lineage: { state: lineage.state, currentSubmissionKey: lineage.currentSubmissionKey },
+          }
+        : {}),
+    };
+  } catch {
+    return null;
+  }
 }
 
 export type ActivityOutcomeSend<R extends ActivityOutcomeReply = ActivityOutcomeReply> = (input: {
@@ -466,6 +593,10 @@ export function sendActivityOutcome<R extends ActivityOutcomeReply>(
     .catch(() => null)
     .then((reply) => {
       if (retiredOutboxKeys.has(outboxKey(partition, entry))) return reply;
+      // B3: a settled submission (recorded, or refused for good) leaves its sanitized record.
+      if (reply && (reply.recorded === true || reply.retryable !== true)) {
+        saveActivityTerminal(partition, entry, reply);
+      }
       if (reply?.recorded === true) removePendingOutcome(partition, entry);
       else if (reply && reply.retryable !== true) {
         // Never retried: the learner's response is not needed any more, so it is not kept
@@ -599,6 +730,71 @@ export function removePendingQuizGrade(partition: string, entry: PendingQuizGrad
 export function retirePendingQuizGrade(partition: string, entry: PendingQuizGrade): void {
   retiredOutboxKeys.add(quizOutboxKey(partition, entry));
   removePendingQuizGrade(partition, entry);
+}
+
+/**
+ * GTP fix-plan V1.1 B3 (M05): what the learner's partition keeps of a quiz grade the backend
+ * settled (recorded, or refused for good with a lineage code): the key and record state, and a
+ * lineage refusal's state and newest key. Never a result, an answer, an explanation or
+ * feedback (F08: a client-stored result is never shown as a score): a reload restores the
+ * review from the read by this key. One per quiz scene (the latest settled grade).
+ */
+export interface QuizTerminalRecord {
+  submissionKey: string;
+  recordState: string | null;
+  lineage?: { state: ActivityLineageConflict['state']; currentSubmissionKey: string | null };
+}
+
+function quizTerminalKey(partition: string, filter: { stageId: string; sceneId: string }) {
+  return `${partitionPrefix(partition)}quizterminal:${[filter.stageId, filter.sceneId]
+    .map(encodeURIComponent)
+    .join(':')}`;
+}
+
+export function saveQuizTerminal(
+  partition: string,
+  filter: { stageId: string; sceneId: string },
+  record: QuizTerminalRecord,
+): void {
+  const store = writable(partition);
+  if (!store) return;
+  try {
+    store.setItem(
+      quizTerminalKey(partition, filter),
+      JSON.stringify({
+        submissionKey: record.submissionKey,
+        recordState: record.recordState,
+        ...(record.lineage ? { lineage: record.lineage } : {}),
+      }),
+    );
+  } catch {
+    // Quota or blocked storage: the review keeps today's "grading unavailable".
+  }
+}
+
+export function loadQuizTerminal(
+  partition: string,
+  filter: { stageId: string; sceneId: string },
+): QuizTerminalRecord | null {
+  const store = storage();
+  if (!store || activityPartition() !== partition) return null;
+  try {
+    const raw = store.getItem(quizTerminalKey(partition, filter));
+    const parsed = raw ? (JSON.parse(raw) as Partial<QuizTerminalRecord>) : null;
+    if (!parsed || typeof parsed.submissionKey !== 'string') return null;
+    const lineage = readConflict(
+      parsed.lineage ? { ...parsed.lineage, submissionKey: parsed.submissionKey } : null,
+    );
+    return {
+      submissionKey: parsed.submissionKey,
+      recordState: typeof parsed.recordState === 'string' ? parsed.recordState : null,
+      ...(lineage
+        ? { lineage: { state: lineage.state, currentSubmissionKey: lineage.currentSubmissionKey } }
+        : {}),
+    };
+  } catch {
+    return null;
+  }
 }
 
 /** B4: whether a late reply for this quiz grade must settle nothing (its entry was retired). */

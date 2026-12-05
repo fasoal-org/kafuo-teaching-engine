@@ -1096,3 +1096,136 @@ describe('GTP fix-plan V1.1 B4: quiz retake lineage', () => {
     }
   });
 });
+
+/**
+ * GTP fix-plan V1.1 B3 (M05): the quiz review after a reload. A grade the backend recorded
+ * (the first post or a retry) leaves a sanitized terminal record (key and record state only);
+ * a reload restores the review from the read by that key (the backend's results; F08: a
+ * client-stored result is never shown as a score), also on a second reload. A lineage refusal
+ * survives the reload with its note and "answer again".
+ */
+describe('GTP fix-plan V1.1 B3: quiz review restore', () => {
+  const roots: Root[] = [];
+  afterEach(() => {
+    for (const root of roots.splice(0)) act(() => root.unmount());
+    document.body.innerHTML = '';
+    vi.unstubAllGlobals();
+  });
+  const ENTRY_B3 = {
+    submissionKey: 'attempt-1',
+    stageId: 'stage-b3',
+    sceneId: 'scene-quiz',
+    answers: { q1: ['A'] },
+  };
+  const mountB3 = async () => {
+    noteStageOwnership('stage-b3', true, { isOwner: false, learnerDelivery: true });
+    useStageStore.setState({
+      stage: { id: 'stage-b3' } as never,
+      scenes: [{ id: 's', type: 'slide', actions: [{ id: 'p', type: 'pause' }] }] as never,
+    });
+    runtime.queue = [
+      {
+        attemptId: 'attempt-1',
+        state: {
+          sessionId: 'attempt-1',
+          status: 'completed',
+          phase: 'reviewed',
+          answers: { q1: ['A'] },
+          results: [],
+        },
+      },
+    ];
+    (
+      globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
+    ).IS_REACT_ACT_ENVIRONMENT = true;
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    roots.push(root);
+    await act(async () =>
+      root.render(
+        createElement(QuizView, {
+          questions: QUESTIONS,
+          sceneId: 'scene-quiz',
+          stageId: 'stage-b3',
+        }),
+      ),
+    );
+    await act(async () => {});
+    await act(async () => {});
+    return host;
+  };
+  const unmountAll = () => {
+    for (const root of roots.splice(0)) act(() => root.unmount());
+    document.body.innerHTML = '';
+  };
+  const recordedGrade = {
+    results: [{ questionId: 'q1', status: 'correct', earned: 1, possible: 1 }],
+    earned: 1,
+    possible: 1,
+    recorded: true,
+    recordState: 'recorded',
+    retryable: false,
+  };
+
+  it('a retried grade that was recorded restores from the read on reload, and again on a second reload', async () => {
+    savePendingQuizGrade(openActivityPartition(), ENTRY_B3);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => Response.json(recordedGrade)),
+    );
+    const first = await mountB3();
+    expect(first.textContent).not.toContain('quiz.gradingUnavailable');
+    unmountAll();
+    for (const reload of [1, 2]) {
+      const read = vi.fn(async (_url: string, _init?: RequestInit) =>
+        Response.json({
+          recordState: 'recorded',
+          superseded: false,
+          currentSubmissionKey: null,
+          grade: recordedGrade,
+          outcome: null,
+        }),
+      );
+      vi.stubGlobal('fetch', read);
+      const host = await mountB3();
+      expect(read.mock.calls.length, `reload ${reload}`).toBe(1);
+      expect(read.mock.calls[0]![0]).toBe('/api/teaching-packages/learner-submission-reads');
+      expect(JSON.parse(String((read.mock.calls[0]![1] as RequestInit).body))).toMatchObject({
+        submissionKey: 'attempt-1',
+      });
+      expect(host.textContent, `reload ${reload}`).not.toContain('quiz.gradingUnavailable');
+      expect(host.querySelector('[data-testid="quiz-learner-not-saved"]')).toBeNull();
+      unmountAll();
+    }
+    // The record keeps the key and record state only: never a result, answer or explanation.
+    const stored = JSON.stringify({ ...window.localStorage });
+    expect(stored).toContain('quizterminal');
+    expect(stored).not.toContain('correct');
+  });
+
+  it('a lineage refusal keeps its note and answer again across a reload', async () => {
+    savePendingQuizGrade(openActivityPartition(), ENTRY_B3);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        Response.json(
+          { error: { code: 'teaching_stage_answered_elsewhere', retryable: false } },
+          { status: 409 },
+        ),
+      ),
+    );
+    await mountB3();
+    unmountAll();
+    const quiet = vi.fn(async () => Response.json({}, { status: 503 }));
+    vi.stubGlobal('fetch', quiet);
+    const host = await mountB3();
+    expect(
+      host
+        .querySelector('[data-testid="quiz-learner-not-saved"]')
+        ?.getAttribute('data-record-state'),
+    ).toBe('answered_elsewhere');
+    expect(host.textContent).toContain('quiz.answerAgain');
+    expect(quiet).not.toHaveBeenCalled();
+  });
+});

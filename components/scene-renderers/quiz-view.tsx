@@ -49,6 +49,7 @@ import {
   learnerResultsForStorage,
   lineageRecordOf,
   quizResultsFromLearnerGrade,
+  readLearnerSubmission,
   IN_PROGRESS_RECORD,
   UNCERTAIN_RECORD,
   usesLearnerStageGrading,
@@ -56,6 +57,7 @@ import {
 } from '@/lib/playback/attempt-hold';
 import {
   isPendingQuizGradeRetired,
+  loadQuizTerminal,
   openActivityPartition,
   notePendingQuizGradeReply,
   pendingQuizGrades,
@@ -65,6 +67,7 @@ import {
   retirePendingQuizGrade,
   savePendingQuizGrade,
   saveQuizRetakeLineage,
+  saveQuizTerminal,
   takeQuizRetakeLineage,
   type PendingQuizGrade,
 } from '@/lib/interaction/activity-storage';
@@ -277,6 +280,7 @@ export async function remoteLearnerQuizResults(
       // B4 (K2): answered elsewhere / superseded / already superseded: nothing graded, never
       // retried, never graded locally. The review offers "answer again".
       retirePendingQuizGrade(partition, entry);
+      noteQuizTerminal(partition, entry, lineageRecordOf(grade.lineage));
       return shown(lineageRecordOf(grade.lineage), unavailable());
     }
     if (!grade.ok) {
@@ -295,6 +299,7 @@ export async function remoteLearnerQuizResults(
     }
     if (!grade.body) return shown({ ...IN_PROGRESS_RECORD }, unavailable());
     const record = learnerGradeRecordOf(grade.body);
+    noteQuizTerminal(partition, entry, record);
     if (record.recorded || !record.retryable) removePendingQuizGrade(partition, entry);
     else {
       keep(record.recordState);
@@ -305,6 +310,30 @@ export async function remoteLearnerQuizResults(
     settle(joined);
     if (quizGradeRetries.get(attemptId) === inFlight) quizGradeRetries.delete(attemptId);
   }
+}
+
+/**
+ * B3 (M05): a settled learner grade (recorded, or a lineage refusal) leaves the scene's
+ * sanitized terminal record (key, record state, lineage); a reload restores from it.
+ */
+function noteQuizTerminal(
+  partition: string,
+  entry: Pick<PendingQuizGrade, 'stageId' | 'sceneId' | 'submissionKey'>,
+  record: LearnerGradeRecord,
+): void {
+  const lineage = isLineageRecordState(record.recordState) ? record.recordState : null;
+  if (!record.recorded && !lineage) return;
+  saveQuizTerminal(
+    partition,
+    { stageId: entry.stageId, sceneId: entry.sceneId },
+    {
+      submissionKey: entry.submissionKey,
+      recordState: record.recorded ? 'recorded' : record.recordState,
+      ...(lineage
+        ? { lineage: { state: lineage, currentSubmissionKey: record.currentSubmissionKey ?? null } }
+        : {}),
+    },
+  );
 }
 
 /** B4: whether a record state is a lineage refusal's (`lineageRecordOf`). */
@@ -392,11 +421,13 @@ export function syncPendingQuizGrade(
     if (!grade.ok && grade.lineage) {
       // B4 (K2): never retried; the review offers "answer again".
       retirePendingQuizGrade(partition, entry);
+      noteQuizTerminal(partition, entry, lineageRecordOf(grade.lineage));
       return { record: lineageRecordOf(grade.lineage), results: null };
     }
     if (grade.ok) {
       if (!grade.body) return { record: null, results: null };
       const record = learnerGradeRecordOf(grade.body);
+      noteQuizTerminal(partition, entry, record);
       if (record.recorded || !record.retryable) removePendingQuizGrade(partition, entry);
       else {
         keep(record.recordState);
@@ -1202,12 +1233,35 @@ function QuizViewBody({
         setAnswers(next.answers);
         // Under a learner grant a stored result is client-written and untrusted:
         // never shown as a score (DG1-WP1 F08).
-        setResults(
-          isLearnerQuiz(stageId, questionsRef.current)
-            ? learnerSafeResults(questionsRef.current, next.results)
-            : next.results,
-        );
+        const learner = isLearnerQuiz(stageId, questionsRef.current);
+        setResults(learner ? learnerSafeResults(questionsRef.current, next.results) : next.results);
         setRuntimeGate({ status: 'ready', attemptId: nextAttemptId });
+        // GTP fix-plan V1.1 B3 (M05): a learner review whose grade was settled restores from
+        // its terminal record: a lineage refusal shows its note and "answer again"; a
+        // recorded grade is read back by key (the backend's results, shown and never stored),
+        // also on every later reload. No record, or no answer: today's review.
+        if (!learner || next.phase !== 'reviewing' || !nextAttemptId) return;
+        const terminal = loadQuizTerminal(openActivityPartition(), { stageId, sceneId });
+        if (!terminal || terminal.submissionKey !== nextAttemptId) return;
+        shownSubmissionRef.current = terminal.submissionKey;
+        if (terminal.lineage) {
+          setLearnerRecord(lineageRecordOf(terminal.lineage));
+          return;
+        }
+        if (terminal.recordState !== 'recorded') return;
+        void readLearnerSubmission({
+          stageId,
+          sceneId,
+          submissionKey: terminal.submissionKey,
+          learnerKey: boundLearnerKey,
+        }).then((result) => {
+          if (cancelled || result.kind !== 'read' || result.read.superseded) return;
+          const grade = result.read.grade;
+          const restored = grade ? quizResultsFromLearnerGrade(questionsRef.current, grade) : null;
+          if (!grade || !restored) return;
+          setResults(restored);
+          setLearnerRecord(learnerGradeRecordOf(grade));
+        });
       })
       .catch((error) => {
         log.warn('Failed to hydrate quiz runtime:', error);

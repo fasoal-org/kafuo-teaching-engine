@@ -1064,6 +1064,9 @@
       "superseded": "This attempt was replaced by a newer one.",
       "already_superseded": "You already answered again on another device."
     },
+    "seeThatAttempt": "See that attempt",
+    "thatAttemptUnavailable": "That attempt cannot be shown right now.",
+    "explanationUnavailable": "The explanation is not available.",
     "pattern": {
       "prediction": "Predict",
       "guided_discovery": "Discover",

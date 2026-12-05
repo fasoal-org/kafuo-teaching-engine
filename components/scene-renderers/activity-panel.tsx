@@ -35,7 +35,11 @@ import {
   type ActivityEvaluationResult,
   type ActivityResponseStatus,
 } from '@/lib/interaction/activity';
-import { lineageStateOf, type RemoteActivityGrade } from '@/lib/playback/attempt-hold';
+import {
+  lineageStateOf,
+  readLearnerSubmission,
+  type RemoteActivityGrade,
+} from '@/lib/playback/attempt-hold';
 import { isLearnerBindingCurrent, type LearnerBinding } from '@/lib/classroom/learner-binding';
 import {
   availableHelpRungs,
@@ -54,6 +58,7 @@ import {
   activityOutcomeNeedsAnswerAgain,
   clearActivityState,
   loadActivityState,
+  loadActivityTerminal,
   loadAttemptLedger,
   newSubmissionKey,
   openActivityPartition,
@@ -178,30 +183,116 @@ export function ActivityPanel({
   // GT-08: the replay facts of the current attempt for recognition (WP6), from the ledger.
   // GTP fix-plan V1.1 B4: the current submission's lineage refusal (from the ledger, so it
   // survives a reload): its note offers "answer again".
+  // GTP fix-plan V1.1 B3 (M05): the sanitized terminal record of the current submission
+  // (written by whoever settled it: this panel or the stage-level flush).
+  const [initialTerminal] = useState(() => {
+    const record = loadActivityTerminal(partition, stageId, sceneId, event.action.id);
+    return record && record.submissionKey === initialLedger.currentKey ? record : null;
+  });
+  // B4: the current submission's lineage refusal (ledger, else the terminal record, so it
+  // survives a reload and a refusal settled by the flush): its note offers "answer again".
   const [conflict, setConflict] = useState<ActivityLineageConflict | null>(
-    () => initialLedger.conflict ?? null,
+    () =>
+      initialLedger.conflict ??
+      (initialTerminal?.lineage
+        ? {
+            state: initialTerminal.lineage.state,
+            submissionKey: initialTerminal.submissionKey,
+            currentSubmissionKey: initialTerminal.lineage.currentSubmissionKey,
+          }
+        : null),
   );
   const [attemptFacts, setAttemptFacts] = useState(() => ({
     attemptNumber: Math.max(1, initialLedger.attempts),
     previousIncorrect: initialLedger.priorStatus === 'incorrect',
   }));
-  const [state, setState] = useState<ActivityRuntimeState>(() => {
+  /**
+   * The restored state, and (B3) the key to resolve through the read when nothing local
+   * settles it. GT-06: a submission still in the outbox is waited for, not answered again.
+   * B3: one settled meanwhile (the flush) restores from its terminal record (a verdict →
+   * evaluated; a lineage refusal → its note); one with no entry and no record (the page
+   * closed mid-post, and the post was settled elsewhere or never arrived) restores PENDING
+   * and is resolved by the read by key, never offered as unanswered.
+   */
+  const [initial] = useState<{
+    state: ActivityRuntimeState;
+    readKey: string | null;
+    restoredVerdict: boolean;
+  }>(() => {
     const restored = loadActivityState(partition, stageId, sceneId, action.id);
-    if (!restored) return startActivity(action, Date.now());
-    // GT-06: the page closed while an answer was being posted. Its submission is still in
-    // the outbox (it may have been recorded): it is waited for, not answered again.
+    const none = { readKey: null, restoredVerdict: false };
+    if (!restored) return { state: startActivity(action, Date.now()), ...none };
     const current = initialLedger;
+    const entries = pendingActivityOutcomes(partition, { stageId, sceneId, activityId: action.id });
     const inFlight =
       restored.phase === 'answering' &&
       current.currentOutcome === 'answered' &&
-      pendingActivityOutcomes(partition, { stageId, sceneId, activityId: action.id }).some(
+      entries.some(
         (entry) =>
           entry.submissionKey === current.currentKey &&
           entry.sync === 'pending' &&
           entry.response === restored.draft,
       );
-    return inFlight ? reduceActivity(restored, { type: 'submit', now: Date.now() }) : restored;
+    if (inFlight) {
+      return { state: reduceActivity(restored, { type: 'submit', now: Date.now() }), ...none };
+    }
+    const answeredKey = current.currentOutcome === 'answered' ? current.currentKey : null;
+    if (
+      !answeredKey ||
+      (restored.phase !== 'answering' && restored.phase !== 'grading_unavailable')
+    ) {
+      return { state: restored, ...none };
+    }
+    const submitted =
+      restored.phase === 'answering'
+        ? reduceActivity(restored, { type: 'submit', now: Date.now() })
+        : restored;
+    const verdict =
+      initialTerminal?.status &&
+      initialTerminal.status !== 'invalid' &&
+      REMOTE_STATUSES.has(initialTerminal.status)
+        ? (initialTerminal.status as ActivityResponseStatus)
+        : null;
+    if (verdict) {
+      const result: ActivityEvaluationResult = { status: verdict, evidenceClass: 'formative' };
+      return {
+        state:
+          submitted.phase === 'submitting'
+            ? reduceActivity(submitted, { type: 'evaluated', result })
+            : { ...submitted, phase: 'evaluated', evaluation: result },
+        readKey: null,
+        restoredVerdict: true,
+      };
+    }
+    if (initialTerminal?.lineage) {
+      return {
+        state:
+          submitted.phase === 'submitting'
+            ? reduceActivity(submitted, { type: 'gradingFailed' })
+            : submitted,
+        ...none,
+      };
+    }
+    const unsettled =
+      !initialTerminal &&
+      restored.phase === 'answering' &&
+      !entries.some((entry) => entry.submissionKey === answeredKey);
+    return unsettled
+      ? { state: submitted, readKey: answeredKey, restoredVerdict: false }
+      : { state: restored, ...none };
   });
+  const [state, setState] = useState<ActivityRuntimeState>(initial.state);
+  // B3: the verdict on screen came from the record or the read (no live reply this mount):
+  // the explanation is read by key only when the learner opens it.
+  const [restoredVerdict, setRestoredVerdict] = useState(initial.restoredVerdict);
+  const [explanationRead, setExplanationRead] = useState<'idle' | 'loading' | 'unavailable'>(
+    'idle',
+  );
+  // B3: "see that attempt" (a lineage refusal): the other attempt's verdict and explanation,
+  // read by key, shown only (never stored).
+  const [thatAttempt, setThatAttempt] = useState<
+    { status: string | null; explanation: string | null } | 'loading' | 'unavailable' | null
+  >(null);
   const [now, setNow] = useState(() => Date.now());
   const [showExplanation, setShowExplanation] = useState(false);
   const [syncTick, setSyncTick] = useState(0);
@@ -339,7 +430,27 @@ export function ActivityPanel({
    */
   const applyReply = useCallback(
     (entry: PendingActivityOutcome, remote: RemoteActivityGrade | null) => {
-      if (!mountedRef.current) return;
+      if (!mountedRef.current) {
+        // B3 (GT-08 D5): an unreadable answer whose reply arrives after unmount is still a
+        // re-ask, never an attempt: the stored ledger (this panel's ref is stale now) rolls the
+        // ordinal back once, only while it still names this key.
+        if (
+          isLearnerBindingCurrent(binding) &&
+          entry.outcome === 'answered' &&
+          remote?.status === 'invalid'
+        ) {
+          const stored = loadAttemptLedger(partition, stageId, sceneId, action.id);
+          if (stored.currentKey === entry.submissionKey) {
+            saveAttemptLedger(partition, stageId, sceneId, action.id, {
+              ...stored,
+              attempts: Math.max(0, stored.attempts - 1),
+              currentKey: null,
+              currentOutcome: null,
+            });
+          }
+        }
+        return;
+      }
       // B2: a reply for a learner who no longer holds this panel is dropped (never shown).
       if (!isLearnerBindingCurrent(binding)) return;
       setSyncTick((tick) => tick + 1);
@@ -419,8 +530,133 @@ export function ActivityPanel({
         return current;
       });
     },
-    [binding, dispatch, evaluatedLocally, reasked, updateLedger],
+    [
+      action.id,
+      binding,
+      dispatch,
+      evaluatedLocally,
+      partition,
+      reasked,
+      sceneId,
+      stageId,
+      updateLedger,
+    ],
   );
+
+  // B3 (M05): a submission restored PENDING with nothing local to settle it is resolved by
+  // the read by key: a recorded verdict is applied (its explanation is not: it is read only
+  // when opened); an unknown key (another session) is answered again; no answer leaves it
+  // "not graded yet" (read again on the next mount).
+  useEffect(() => {
+    const key = initial.readKey;
+    if (!key || !hasRemote) return;
+    let active = true;
+    void readLearnerSubmission({
+      stageId,
+      sceneId,
+      submissionKey: key,
+      activityId: action.id,
+      learnerKey: binding.learnerKey,
+    }).then((result) => {
+      if (!active || !mountedRef.current || !isLearnerBindingCurrent(binding)) return;
+      const read = result.kind === 'read' ? result.read : null;
+      const outcome = read && !read.superseded ? read.outcome : null;
+      if (outcome && outcome.status) {
+        setRestoredVerdict(true);
+        applyReply(
+          {
+            submissionKey: key,
+            stageId,
+            sceneId,
+            activityId: action.id,
+            outcome: 'answered',
+            sync: 'pending',
+          },
+          { ...outcome, explanation: null, feedback: null },
+        );
+        return;
+      }
+      if (result.kind === 'unknown') {
+        updateLedger({ ...ledgerRef.current, currentKey: null, currentOutcome: null });
+        dispatch((current) => (current.phase === 'submitting' ? reasked(current) : current));
+        return;
+      }
+      dispatch((current) =>
+        current.phase === 'submitting'
+          ? reduceActivity(current, { type: 'gradingFailed' })
+          : current,
+      );
+    });
+    return () => {
+      active = false;
+    };
+  }, [
+    action.id,
+    applyReply,
+    binding,
+    dispatch,
+    hasRemote,
+    initial.readKey,
+    reasked,
+    sceneId,
+    stageId,
+    updateLedger,
+  ]);
+
+  /** B3: the explanation of a restored verdict, read by key only when the learner opens it. */
+  const openExplanation = useCallback(async () => {
+    const key = ledgerRef.current.currentKey;
+    if (!key) return;
+    setExplanationRead('loading');
+    const result = await readLearnerSubmission({
+      stageId,
+      sceneId,
+      submissionKey: key,
+      activityId: action.id,
+      learnerKey: binding.learnerKey,
+    });
+    if (!mountedRef.current || !isLearnerBindingCurrent(binding)) return;
+    // Projected under the CURRENT release rules; none for a superseded attempt. Shown only.
+    const text =
+      result.kind === 'read' && !result.read.superseded
+        ? (result.read.outcome?.explanation ?? null)
+        : null;
+    if (text) {
+      setRemoteText({ explanation: text, feedback: null });
+      setShowExplanation(true);
+      setExplanationRead('idle');
+    } else {
+      setExplanationRead('unavailable');
+    }
+  }, [action.id, binding, sceneId, stageId]);
+
+  /** B3: "see that attempt" after a lineage refusal (read by key, shown only). */
+  const seeThatAttempt = useCallback(async () => {
+    if (!conflict) return;
+    const key =
+      conflict.state === 'already_superseded'
+        ? (conflict.currentSubmissionKey ?? conflict.submissionKey)
+        : conflict.submissionKey;
+    setThatAttempt('loading');
+    const result = await readLearnerSubmission({
+      stageId,
+      sceneId,
+      submissionKey: key,
+      activityId: action.id,
+      learnerKey: binding.learnerKey,
+    });
+    if (!mountedRef.current || !isLearnerBindingCurrent(binding)) return;
+    const outcome = result.kind === 'read' ? result.read.outcome : null;
+    setThatAttempt(
+      outcome
+        ? {
+            status: outcome.status,
+            explanation:
+              result.kind === 'read' && !result.read.superseded ? outcome.explanation : null,
+          }
+        : 'unavailable',
+    );
+  }, [action.id, binding, conflict, sceneId, stageId]);
 
   /** GT-06: record a new submission in the outbox, then post it. */
   const postSubmission = useCallback(
@@ -470,6 +706,10 @@ export function ActivityPanel({
     setHelpAfter(0);
     // B4: a new answer replaces any lineage note (the ledger drops it with the submission).
     setConflict(null);
+    // B3: and any restored verdict, explanation read or other attempt on screen.
+    setRestoredVerdict(false);
+    setExplanationRead('idle');
+    setThatAttempt(null);
     const local = hasRemote ? null : evaluateActivityResponse(action, draft);
     if (local?.status === 'invalid') {
       // GT-08 (D5), challenge 2 item 5 (b): an unreadable answer is re-asked (draft kept,
@@ -562,6 +802,9 @@ export function ActivityPanel({
       conflict: null,
     });
     setConflict(null);
+    setRestoredVerdict(false);
+    setExplanationRead('idle');
+    setThatAttempt(null);
     setRemoteText(null);
     setReasked(false);
     setHelpAfter(0);
@@ -878,15 +1121,71 @@ export function ActivityPanel({
               )}
             </div>
           )}
+          {hasRemote &&
+            restoredVerdict &&
+            !explanation &&
+            feedback.showExplanation &&
+            (status === 'correct' || status === 'incorrect') &&
+            (explanationRead === 'unavailable' ? (
+              <p
+                className="text-xs text-gray-500 dark:text-gray-400"
+                data-testid="dg5-activity-explanation-unavailable"
+              >
+                {t('activity.explanationUnavailable')}
+              </p>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void openExplanation()}
+                disabled={explanationRead === 'loading'}
+                className="text-xs text-gray-500 underline disabled:opacity-50"
+              >
+                {t('activity.showExplanation')}
+              </button>
+            ))}
           {conflict && (
-            <p
-              className="text-xs text-amber-700 dark:text-amber-300"
-              data-testid="dg5-activity-lineage"
-              data-lineage={conflict.state}
-              role="status"
-            >
-              {t(`activity.lineage.${conflict.state}`)}
-            </p>
+            <div className="space-y-1.5">
+              <p
+                className="text-xs text-amber-700 dark:text-amber-300"
+                data-testid="dg5-activity-lineage"
+                data-lineage={conflict.state}
+                role="status"
+              >
+                {t(`activity.lineage.${conflict.state}`)}
+              </p>
+              {conflict.state !== 'superseded' && thatAttempt === null && (
+                <button
+                  type="button"
+                  onClick={() => void seeThatAttempt()}
+                  className="text-xs text-violet-700 underline dark:text-violet-300"
+                >
+                  {t('activity.seeThatAttempt')}
+                </button>
+              )}
+              {thatAttempt !== null && thatAttempt !== 'loading' && (
+                <div
+                  className="rounded-lg bg-gray-50 px-3 py-2 text-xs text-gray-700 dark:bg-gray-800/60 dark:text-gray-200"
+                  data-testid="dg5-activity-that-attempt"
+                >
+                  {thatAttempt === 'unavailable' ? (
+                    t('activity.thatAttemptUnavailable')
+                  ) : (
+                    <>
+                      <p>
+                        {t(
+                          thatAttempt.status === 'correct'
+                            ? 'activity.feedback.correct'
+                            : thatAttempt.status === 'incorrect'
+                              ? 'activity.feedback.incorrect'
+                              : 'activity.feedback.unavailable',
+                        )}
+                      </p>
+                      {thatAttempt.explanation && <p className="mt-1">{thatAttempt.explanation}</p>}
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
           )}
           <div className="flex items-center gap-2 pt-1">
             {hasRemote && (conflict || syncState === 'uncertain') && (

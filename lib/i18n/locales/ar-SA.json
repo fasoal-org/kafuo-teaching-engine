@@ -1064,6 +1064,9 @@
       "superseded": "فيه محاولة أحدث بدل هذي المحاولة.",
       "already_superseded": "جاوبت مرة ثانية من جهاز ثاني."
     },
+    "seeThatAttempt": "شوف هذيك المحاولة",
+    "thatAttemptUnavailable": "ما نقدر نعرض هذيك المحاولة الحين.",
+    "explanationUnavailable": "الشرح مو متاح.",
     "pattern": {
       "prediction": "توقّع",
       "guided_discovery": "اكتشف بنفسك",
