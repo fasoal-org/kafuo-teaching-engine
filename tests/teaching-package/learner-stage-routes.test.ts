@@ -14,6 +14,8 @@ const mocks = vi.hoisted(() => ({
   showSolution: vi.fn(),
   recordActivityOutcome: vi.fn(),
   gradeLearnerStageQuiz: vi.fn(),
+  /** GTP fix-plan V1.1 B3 harness addition: the K3 read by submission key. */
+  readLearnerSubmission: vi.fn(),
   readLearnerScene: vi.fn(),
   context: vi.fn(),
   errors: [] as unknown[],
@@ -49,6 +51,7 @@ vi.mock('@/lib/server/tutor/kafuo-integration-client', async (importOriginal) =>
     showSolution: mocks.showSolution,
     recordActivityOutcome: mocks.recordActivityOutcome,
     gradeLearnerStageQuiz: mocks.gradeLearnerStageQuiz,
+    readLearnerSubmission: mocks.readLearnerSubmission,
   }),
 }));
 vi.mock('@/lib/server/teaching-package/learner-scene', async (importOriginal) => ({
@@ -180,6 +183,11 @@ async function quizGrades(body: unknown, capabilities: string | null = 'attempt_
   return POST(request('learner-quiz-grades', body, capabilities));
 }
 
+async function submissionReads(body: unknown, capabilities: string | null = 'attempt_release_v1') {
+  const { POST } = await import('@/app/api/teaching-packages/learner-submission-reads/route');
+  return POST(request('learner-submission-reads', body, capabilities));
+}
+
 let errorSpy: ReturnType<typeof vi.spyOn>;
 beforeEach(() => {
   mocks.grants = [GRANT];
@@ -192,6 +200,7 @@ beforeEach(() => {
   });
   mocks.recordActivityOutcome.mockReset();
   mocks.gradeLearnerStageQuiz.mockReset();
+  mocks.readLearnerSubmission.mockReset();
   mocks.readLearnerScene.mockReset().mockResolvedValue({
     document: { stage: { subjectCode: 'MATH' }, scenes: [explain, check] },
   });
@@ -708,5 +717,84 @@ describe('B4: retake lineage (supersedesSubmissionKey, lineage refusals)', () =>
       expect(quiz.status).toBe(409);
       expect(await quiz.json()).toEqual({ error: { code, retryable: false } });
     }
+  });
+});
+
+// GTP fix-plan V1.1 B3 (K3): the read by submission key. The browser asks the TE route, which
+// calls the backend's `learner-submission-reads` with the cookie grant's scope (never a scope
+// from the body); the same admission, capability, learnerKey and access checks as every
+// learner-stage route; the backend's refusals (404 `teaching_stage_submission_unknown`) pass
+// through; `no-store`.
+describe('B3: learner-submission-reads (K3)', () => {
+  const READ = {
+    recordState: 'recorded',
+    superseded: false,
+    currentSubmissionKey: null,
+    grade: null,
+    outcome: { activityId: 'a1', status: 'correct', recorded: true },
+  };
+
+  it('reads under the cookie grant scope, with the key and the activity', async () => {
+    mocks.readLearnerSubmission.mockResolvedValueOnce(READ);
+    const response = await submissionReads({
+      stageId: STAGE,
+      sceneId: 'scene-1',
+      submissionKey: 'act:a1:1:k',
+      activityId: 'a1',
+      tenantId: 'other-tenant',
+      studentRef: 'other-student',
+    });
+    expect(response.status).toBe(200);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(await response.json()).toEqual(READ);
+    expect(mocks.readLearnerSubmission).toHaveBeenCalledWith(
+      expect.objectContaining({
+        tenantId: SCOPE.tenantId,
+        studentRef: SCOPE.studentRef,
+        sceneId: 'scene-1',
+        submissionKey: 'act:a1:1:k',
+        activityId: 'a1',
+      }),
+    );
+  });
+
+  it('a quiz read has no activityId; a missing key is a 400 with no backend call', async () => {
+    mocks.readLearnerSubmission.mockResolvedValueOnce({ ...READ, outcome: null });
+    await submissionReads({ stageId: STAGE, sceneId: 'scene-q', submissionKey: 'sub-q' });
+    const quizRead = mocks.readLearnerSubmission.mock.calls.at(-1)![0];
+    expect(quizRead).toMatchObject({
+      tenantId: SCOPE.tenantId,
+      sceneId: 'scene-q',
+      submissionKey: 'sub-q',
+    });
+    expect(quizRead).not.toHaveProperty('activityId');
+    mocks.readLearnerSubmission.mockClear();
+    const missing = await submissionReads({ stageId: STAGE, sceneId: 'scene-q' });
+    expect(missing.status).toBe(400);
+    expect(mocks.readLearnerSubmission).not.toHaveBeenCalled();
+  });
+
+  it('404 submission_unknown passes through; another learner’s key is refused before any call', async () => {
+    mocks.readLearnerSubmission.mockRejectedValueOnce(
+      new KafuoIntegrationError('x', 404, 'teaching_stage_submission_unknown'),
+    );
+    const unknown = await submissionReads({
+      stageId: STAGE,
+      sceneId: 'scene-q',
+      submissionKey: 'sub-q',
+    });
+    expect(unknown.status).toBe(404);
+    expect(await unknown.json()).toEqual({
+      error: { code: 'teaching_stage_submission_unknown', retryable: false },
+    });
+    mocks.readLearnerSubmission.mockClear();
+    const stale = await submissionReads({
+      stageId: STAGE,
+      sceneId: 'scene-q',
+      submissionKey: 'sub-q',
+      learnerKey: 'tp:someone-else',
+    });
+    expect(stale.status).toBe(409);
+    expect(mocks.readLearnerSubmission).not.toHaveBeenCalled();
   });
 });

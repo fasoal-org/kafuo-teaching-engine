@@ -388,8 +388,13 @@ export async function recordActivityOutcome(
         : {}),
     };
   }
-  if (!result.body || typeof result.body !== 'object') return null;
-  const body = result.body as Record<string, unknown>;
+  return remoteActivityGradeOf(result.body);
+}
+
+/** An activity outcome body as {@link RemoteActivityGrade}; `null` when it is not an object. */
+function remoteActivityGradeOf(raw: unknown): RemoteActivityGrade | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const body = raw as Record<string, unknown>;
   const text = (value: unknown) => (typeof value === 'string' ? value : null);
   return {
     status: text(body.status),
@@ -403,6 +408,67 @@ export async function recordActivityOutcome(
     ...(typeof (body.feedbackAvailable ?? body.feedback_available) === 'boolean'
       ? { feedbackAvailable: (body.feedbackAvailable ?? body.feedback_available) as boolean }
       : {}),
+  };
+}
+
+/**
+ * GTP fix-plan V1.1 B3 (K3): one of the learner's own submissions read back by key (the TE
+ * route calls the backend under the cookie grant's scope). The explanation it carries is
+ * projected under the CURRENT release rules and is for display only: never stored. A
+ * superseded attempt is history (no explanation).
+ */
+export interface LearnerSubmissionRead {
+  recordState: string | null;
+  superseded: boolean;
+  currentSubmissionKey: string | null;
+  /** The quiz attempt's grade body (`quizResultsFromLearnerGrade` reads it). */
+  grade: Record<string, unknown> | null;
+  /** The activity attempt's outcome. */
+  outcome: RemoteActivityGrade | null;
+}
+
+export type LearnerSubmissionReadOutcome =
+  | { kind: 'read'; read: LearnerSubmissionRead }
+  /** 404 `teaching_stage_submission_unknown`: no attempt under that key in this session. */
+  | { kind: 'unknown' }
+  /** Any other failure (offline, a 5xx, a refusal): nothing is known. */
+  | { kind: 'unavailable' };
+
+export const SUBMISSION_UNKNOWN_CODE = 'teaching_stage_submission_unknown';
+
+export async function readLearnerSubmission(
+  input: {
+    stageId: string;
+    sceneId: string;
+    submissionKey: string;
+    activityId?: string;
+    /** B2: the learner key the reading view was mounted with. */
+    learnerKey?: string | null;
+  },
+  fetchImpl: typeof fetch = fetch,
+): Promise<LearnerSubmissionReadOutcome> {
+  const result = await postLearnerStage('learner-submission-reads', learnerBody(input), fetchImpl);
+  if (!result.ok) {
+    return result.status === 404 && errorCodeOf(result.body) === SUBMISSION_UNKNOWN_CODE
+      ? { kind: 'unknown' }
+      : { kind: 'unavailable' };
+  }
+  const body = result.body as Record<string, unknown> | null;
+  if (!body || typeof body !== 'object') return { kind: 'unavailable' };
+  const grade = body.grade;
+  return {
+    kind: 'read',
+    read: {
+      recordState: typeof body.recordState === 'string' ? body.recordState : null,
+      superseded: body.superseded === true,
+      currentSubmissionKey:
+        typeof body.currentSubmissionKey === 'string' ? body.currentSubmissionKey : null,
+      grade:
+        grade && typeof grade === 'object' && !Array.isArray(grade)
+          ? (grade as Record<string, unknown>)
+          : null,
+      outcome: remoteActivityGradeOf(body.outcome),
+    },
   };
 }
 

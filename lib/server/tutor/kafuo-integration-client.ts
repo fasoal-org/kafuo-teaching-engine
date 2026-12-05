@@ -309,6 +309,25 @@ export interface LearnerStageQuizGradeResult {
   recordState?: string;
 }
 
+/** GTP fix-plan V1.1 B3 (K3): `POST /learner-submission-reads`. */
+export interface LearnerSubmissionReadRequest extends LearnerStageScope {
+  submissionKey: string;
+  /** An in-slide activity's attempt; absent: the quiz scene's attempt. */
+  activityId?: string;
+}
+
+export interface LearnerSubmissionReadResult {
+  /** `recorded | pending | grading | uncertain | failed`. */
+  recordState: string | null;
+  /** History only: never current, no explanation projected. */
+  superseded: boolean;
+  currentSubmissionKey: string | null;
+  /** A recorded quiz attempt's grade body; else `null`. */
+  grade: LearnerStageQuizGradeResult | null;
+  /** A recorded activity attempt's outcome body; else `null`. */
+  outcome: ActivityOutcomeResult | null;
+}
+
 export interface GroundingSearchRequest {
   tenantId: string;
   studentRef: string;
@@ -569,6 +588,78 @@ function errorCurrentSubmissionKeyOf(body: unknown): string | null {
   return isRecord(error) && typeof error.currentSubmissionKey === 'string'
     ? error.currentSubmissionKey
     : null;
+}
+
+/**
+ * The `learner-activity-outcomes` 200 body (camelCase) as {@link ActivityOutcomeResult};
+ * `null` when it is not one. Shared by the outcome post and the B3 read (K3).
+ */
+function activityOutcomeOf(
+  body: unknown,
+  fallback: { sceneId: string; outcome?: string },
+): ActivityOutcomeResult | null {
+  if (!isRecord(body) || typeof body.activityId !== 'string') return null;
+  const text = (value: unknown) => (typeof value === 'string' ? value : null);
+  return {
+    sceneId: typeof body.sceneId === 'string' ? body.sceneId : fallback.sceneId,
+    activityId: body.activityId,
+    outcome: typeof body.outcome === 'string' ? body.outcome : (fallback.outcome ?? 'answered'),
+    status: text(body.status),
+    code: text(body.code),
+    evidenceClass: typeof body.evidenceClass === 'string' ? body.evidenceClass : 'formative',
+    explanation: text(body.explanation),
+    feedback: text(body.feedback),
+    recorded: body.recorded === true,
+    attemptId: text(body.attemptId),
+    retryable: body.retryable === true,
+    // GT-06 (D2/D3): additive; absent stays absent.
+    ...optionalText('recordState', body.recordState ?? body.record_state),
+    ...optionalText('provenance', body.provenance),
+    // GT-13 (D4), challenge fix 5: additive; absent stays absent.
+    ...optionalBoolean('feedbackAvailable', body.feedbackAvailable ?? body.feedback_available),
+  };
+}
+
+/**
+ * The `learner-stage-quiz-grades` 200 body (snake_case `quiz_grade_body`) as
+ * {@link LearnerStageQuizGradeResult}; `null` when it is not one. Shared by the grade post and
+ * the B3 read (K3).
+ */
+function quizGradeOf(
+  body: unknown,
+  fallback: { versionId: string; sceneId: string },
+): LearnerStageQuizGradeResult | null {
+  if (!isRecord(body) || !Array.isArray(body.results)) return null;
+  const text = (value: unknown) => (typeof value === 'string' ? value : null);
+  const results: LearnerStageQuizGradeResult['results'] = [];
+  for (const raw of body.results) {
+    if (!isRecord(raw) || typeof raw.question_id !== 'string' || typeof raw.status !== 'string')
+      continue;
+    results.push({
+      questionId: raw.question_id,
+      status: raw.status,
+      earned: finiteNumber(raw.earned, 0),
+      possible: finiteNumber(raw.possible, 0),
+      correctAnswer: raw.correct_answer ?? null,
+      explanation: text(raw.explanation),
+      // GT-13 (D4/D5): additive; absent stays absent.
+      ...('feedback' in raw ? { feedback: text(raw.feedback) } : {}),
+      ...optionalBoolean('feedbackAvailable', raw.feedbackAvailable ?? raw.feedback_available),
+    });
+  }
+  return {
+    versionId: text(body.teaching_package_version_id) ?? fallback.versionId,
+    sceneId: text(body.scene_id) ?? fallback.sceneId,
+    results,
+    earned: finiteNumber(body.earned, 0),
+    possible: finiteNumber(body.possible, 0),
+    pendingPossible: finiteNumber(body.pending_possible, 0),
+    recorded: body.recorded === true,
+    attemptId: text(body.attempt_id),
+    submissionKey: text(body.submission_key),
+    retryable: body.retryable === true,
+    ...optionalText('recordState', body.record_state ?? body.recordState),
+  };
 }
 
 export class KafuoIntegrationClient {
@@ -871,27 +962,8 @@ export class KafuoIntegrationClient {
   /** GTP DG5 T5 (C3): `POST /learner-activity-outcomes`. Any non-200 throws. */
   async recordActivityOutcome(request: ActivityOutcomeRequest): Promise<ActivityOutcomeResult> {
     const { status, body } = await this.post('/learner-activity-outcomes', request);
-    if (status === 200 && isRecord(body) && typeof body.activityId === 'string') {
-      const text = (value: unknown) => (typeof value === 'string' ? value : null);
-      return {
-        sceneId: typeof body.sceneId === 'string' ? body.sceneId : request.sceneId,
-        activityId: body.activityId,
-        outcome: typeof body.outcome === 'string' ? body.outcome : request.outcome,
-        status: text(body.status),
-        code: text(body.code),
-        evidenceClass: typeof body.evidenceClass === 'string' ? body.evidenceClass : 'formative',
-        explanation: text(body.explanation),
-        feedback: text(body.feedback),
-        recorded: body.recorded === true,
-        attemptId: text(body.attemptId),
-        retryable: body.retryable === true,
-        // GT-06 (D2/D3): additive; absent stays absent.
-        ...optionalText('recordState', body.recordState ?? body.record_state),
-        ...optionalText('provenance', body.provenance),
-        // GT-13 (D4), challenge fix 5: additive; absent stays absent.
-        ...optionalBoolean('feedbackAvailable', body.feedbackAvailable ?? body.feedback_available),
-      };
-    }
+    const parsed = activityOutcomeOf(body, request);
+    if (status === 200 && parsed) return parsed;
     throw new KafuoIntegrationError(
       `Kafuo learner activity outcome refused with HTTP ${status}`,
       status,
@@ -911,44 +983,41 @@ export class KafuoIntegrationClient {
     const { status, body } = await this.post('/learner-stage-quiz-grades', request, {
       minTimeoutMs: LEARNER_STAGE_QUIZ_GRADE_MIN_TIMEOUT_MS,
     });
-    if (status === 200 && isRecord(body) && Array.isArray(body.results)) {
-      const text = (value: unknown) => (typeof value === 'string' ? value : null);
-      const results: LearnerStageQuizGradeResult['results'] = [];
-      for (const raw of body.results) {
-        if (!isRecord(raw) || typeof raw.question_id !== 'string' || typeof raw.status !== 'string')
-          continue;
-        results.push({
-          questionId: raw.question_id,
-          status: raw.status,
-          earned: finiteNumber(raw.earned, 0),
-          possible: finiteNumber(raw.possible, 0),
-          correctAnswer: raw.correct_answer ?? null,
-          explanation: text(raw.explanation),
-          // GT-13 (D4/D5): additive; absent stays absent.
-          ...('feedback' in raw ? { feedback: text(raw.feedback) } : {}),
-          ...optionalBoolean('feedbackAvailable', raw.feedbackAvailable ?? raw.feedback_available),
-        });
-      }
-      return {
-        versionId: text(body.teaching_package_version_id) ?? request.versionId,
-        sceneId: text(body.scene_id) ?? request.sceneId,
-        results,
-        earned: finiteNumber(body.earned, 0),
-        possible: finiteNumber(body.possible, 0),
-        pendingPossible: finiteNumber(body.pending_possible, 0),
-        recorded: body.recorded === true,
-        attemptId: text(body.attempt_id),
-        submissionKey: text(body.submission_key),
-        retryable: body.retryable === true,
-        ...optionalText('recordState', body.record_state ?? body.recordState),
-      };
-    }
+    const parsed = quizGradeOf(body, request);
+    if (status === 200 && parsed) return parsed;
     throw new KafuoIntegrationError(
       `Kafuo learner stage quiz grades refused with HTTP ${status}`,
       status,
       errorCodeOf(body),
       errorRecordStateOf(body),
       errorCurrentSubmissionKeyOf(body),
+    );
+  }
+
+  /**
+   * GTP fix-plan V1.1 B3 (K3): `POST /learner-submission-reads`, the student's own submission
+   * read back by key in its session (stores nothing). `grade` / `outcome` are read by the
+   * same parsers as the posts. Any non-200 throws (404 `teaching_stage_submission_unknown`).
+   */
+  async readLearnerSubmission(
+    request: LearnerSubmissionReadRequest,
+  ): Promise<LearnerSubmissionReadResult> {
+    const { status, body } = await this.post('/learner-submission-reads', request);
+    if (status === 200 && isRecord(body)) {
+      return {
+        recordState: typeof body.recordState === 'string' ? body.recordState : null,
+        superseded: body.superseded === true,
+        currentSubmissionKey:
+          typeof body.currentSubmissionKey === 'string' ? body.currentSubmissionKey : null,
+        grade: quizGradeOf(body.grade, request),
+        outcome: activityOutcomeOf(body.outcome, request),
+      };
+    }
+    throw new KafuoIntegrationError(
+      `Kafuo learner submission read refused with HTTP ${status}`,
+      status,
+      errorCodeOf(body),
+      errorRecordStateOf(body),
     );
   }
 

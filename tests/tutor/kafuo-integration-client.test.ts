@@ -684,6 +684,54 @@ describe('learner-stage calls (C3–C5)', () => {
     ).rejects.toMatchObject({ status: 409, recordState: null });
   });
 
+  // GTP fix-plan V1.1 B3 (K3): the read by key posts the scope + key and reads `grade` /
+  // `outcome` with the same parsers as the posts; a 404 throws with its code.
+  it('B3: readLearnerSubmission posts the key and reads grade and outcome', async () => {
+    const read = stub(() =>
+      json(200, {
+        recordState: 'recorded',
+        superseded: false,
+        currentSubmissionKey: null,
+        grade: {
+          results: [{ question_id: 'q1', status: 'correct', earned: 1, possible: 1 }],
+          recorded: true,
+          record_state: 'recorded',
+        },
+        outcome: null,
+      }),
+    );
+    const result = await client(read.fetchImpl).readLearnerSubmission({
+      ...SCOPE,
+      sceneId: 'scene-q',
+      submissionKey: 'sub-q',
+    });
+    expect(read.captured[0]!.url).toContain('/learner-submission-reads');
+    expect(JSON.parse(String(read.captured[0]!.init.body))).toMatchObject({
+      sceneId: 'scene-q',
+      submissionKey: 'sub-q',
+    });
+    expect(result).toMatchObject({
+      recordState: 'recorded',
+      superseded: false,
+      currentSubmissionKey: null,
+      outcome: null,
+      grade: {
+        recorded: true,
+        recordState: 'recorded',
+        results: [{ questionId: 'q1', status: 'correct', earned: 1, possible: 1 }],
+      },
+    });
+    const unknown = stub(() => json(404, { error: { code: 'teaching_stage_submission_unknown' } }));
+    await expect(
+      client(unknown.fetchImpl).readLearnerSubmission({
+        ...SCOPE,
+        sceneId: 'scene-1',
+        submissionKey: 'act:a1:1:k',
+        activityId: 'a1',
+      }),
+    ).rejects.toMatchObject({ status: 404, code: 'teaching_stage_submission_unknown' });
+  });
+
   // GTP fix-plan V1.1 B4 (K2): a retake carries `supersedesSubmissionKey`; the refusal of a
   // second supersede carries the lineage's `currentSubmissionKey`.
   it('B4: supersedesSubmissionKey is posted; already_superseded carries currentSubmissionKey', async () => {
