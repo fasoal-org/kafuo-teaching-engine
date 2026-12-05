@@ -40,6 +40,12 @@ export interface LearnerSceneDeps {
     scene: AppScene,
     stageSubjectCode?: string | null,
   ) => Promise<AppScene>;
+  /**
+   * GTP fix-plan V1.1 A1a: the learner audience decision on the pinned version, run before
+   * the Stage is loaded (throws the non-enumerating 404). Absent → no audience decision
+   * (the backend's Help card, which names the version itself).
+   */
+  admit?: (version: TeachingPackageVersion) => void;
 }
 
 export interface LearnerSceneInput {
@@ -90,6 +96,7 @@ export async function readLearnerScene(
       `Help requires an approved or superseded version, not ${version.status}`,
     );
   }
+  deps.admit?.(version);
   const document = await loadDocument(deps, input.stageId);
   if (!document) throw notFound();
   const scene = (document.scenes as AppScene[]).find((entry) => entry.id === input.sceneId);

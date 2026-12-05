@@ -31,6 +31,7 @@ import {
   type TutorHelpSession,
 } from '@/lib/persistence/tutor-runtime';
 import { TeachingPackageError } from '@/lib/server/teaching-package/errors';
+import { requireLearnerAudience } from '@/lib/server/teaching-package/learner-audience';
 import {
   readLearnerScene,
   type LearnerScene,
@@ -205,6 +206,8 @@ export async function resolveHelpAnchor(
       pool: deps.pool,
       ...(deps.loadStageDocument ? { loadStageDocument: deps.loadStageDocument } : {}),
       hold,
+      // GTP fix-plan V1.1 A1a: a g5.v16 anchor only for a staff-preview learner grant.
+      admit: (version) => requireLearnerAudience(grant, version.teachingModel?.version),
     },
     grant,
     { versionId, stageId, sceneId },

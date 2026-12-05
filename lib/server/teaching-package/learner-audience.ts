@@ -1,0 +1,117 @@
+/**
+ * GTP fix-plan V1.1 A1a (GT-09; DEC-03; owner ruling S-1 Option 1): who may open a g5.v16
+ * (development) Stage under a LEARNER grant. Only a learner grant carrying the signed
+ * `audience: 'staff_preview'` claim (a registered staff test-student, supervised preview).
+ * Every other learner grant reads a g5.v16 Stage like an absent anchor (404), exactly as a
+ * legacy client: the document and per-scene reads, Stage Help, Pi and the learner-stage
+ * routes all use this ONE decision.
+ *
+ * - Authoring grants (`edit` / `preview`) are never decided here: full access, labelled
+ *   authoring, and never the identity answer protection is evaluated with.
+ * - Pinned versions (g5.v1–g5.v15) are unchanged for every learner (DEC-04).
+ * - The Teaching Model comes from the grant's signed claim when present (A2), else from the
+ *   pinned version row (read in the grant's own tenant; immutable for approved / superseded
+ *   versions, so cached). A read that fails is never an admission: the caller fails closed.
+ */
+import type { Queryable } from '@openmaic/storage/document/pg';
+
+import { readVersion } from '@/lib/persistence/teaching-package';
+import { allowsDevelopmentVisualActions } from '@/lib/server/teaching-package/development-visual-actions';
+import {
+  LEARNER_HANDOFF_STATUSES,
+  STAFF_PREVIEW_AUDIENCE,
+  type VerifiedEditorGrant,
+} from '@/lib/server/teaching-package/editor-grant';
+import { TeachingPackageError } from '@/lib/server/teaching-package/errors';
+
+type AudienceGrant = Pick<VerifiedEditorGrant, 'purpose' | 'audience'>;
+
+/** A learner grant of a registered staff test-student (never an authoring grant). */
+export function isStaffPreviewGrant(grant: AudienceGrant): boolean {
+  return grant.purpose === 'learner' && grant.audience === STAFF_PREVIEW_AUDIENCE;
+}
+
+/**
+ * What a grant is, for labels and audit: `authoring` (edit/preview: full access, never the
+ * protection-evaluation identity), `staff_preview` or `learner`.
+ */
+export function grantAudienceLabel(
+  grant: AudienceGrant,
+): 'authoring' | 'staff_preview' | 'learner' {
+  if (grant.purpose !== 'learner') return 'authoring';
+  return isStaffPreviewGrant(grant) ? 'staff_preview' : 'learner';
+}
+
+/**
+ * The pure decision: may this grant open a Stage of this Teaching Model version? Authoring
+ * grants and pinned versions: yes. g5.v16: only staff preview.
+ */
+export function learnerAudienceAdmits(
+  grant: AudienceGrant,
+  teachingModelVersion: string | null | undefined,
+): boolean {
+  if (grant.purpose !== 'learner') return true;
+  if (!allowsDevelopmentVisualActions({ version: teachingModelVersion })) return true;
+  return isStaffPreviewGrant(grant);
+}
+
+/** The refusal: non-enumerating, the same 404 a legacy client gets. */
+export function learnerAudienceRefusal(): TeachingPackageError {
+  return new TeachingPackageError('NOT_FOUND', 'no learner anchor for this stage');
+}
+
+/** Throws {@link learnerAudienceRefusal} when the grant may not open this version's Stage. */
+export function requireLearnerAudience(
+  grant: AudienceGrant,
+  teachingModelVersion: string | null | undefined,
+): void {
+  if (!learnerAudienceAdmits(grant, teachingModelVersion)) throw learnerAudienceRefusal();
+}
+
+const CACHE_LIMIT = 1000;
+/** `<tenant>\0<version>` → Teaching Model version (approved / superseded rows only). */
+const modelCache = new Map<string, string>();
+
+/** Tests only. */
+export function clearLearnerAudienceCacheForTests(): void {
+  modelCache.clear();
+}
+
+/**
+ * The Teaching Model version of a learner grant's pinned version: the grant's signed claim
+ * (A2) when it has one, else the version row (cached once approved or superseded). `null` when
+ * there is no such version. Throws `LEARNER_ACCESS_UNAVAILABLE` (503, retryable) when it cannot
+ * be read: never an admission.
+ */
+export async function learnerGrantTeachingModel(
+  pool: Queryable,
+  grant: Pick<VerifiedEditorGrant, 'tenantId' | 'versionId'> & {
+    teachingModelVersion?: string;
+  },
+): Promise<string | null> {
+  if (typeof grant.teachingModelVersion === 'string' && grant.teachingModelVersion) {
+    return grant.teachingModelVersion;
+  }
+  const key = `${grant.tenantId}\u0000${grant.versionId}`;
+  const cached = modelCache.get(key);
+  if (cached !== undefined) return cached;
+  let version: Awaited<ReturnType<typeof readVersion>>;
+  try {
+    version = await readVersion(pool, grant.versionId, { tenantId: grant.tenantId });
+  } catch {
+    throw new TeachingPackageError(
+      'LEARNER_ACCESS_UNAVAILABLE',
+      'the lesson cannot be opened right now; try again shortly',
+      { retryAfterS: 5 },
+    );
+  }
+  const model = version?.teachingModel?.version;
+  if (!version || typeof model !== 'string' || !model) return null;
+  if ((LEARNER_HANDOFF_STATUSES as readonly string[]).includes(version.status)) {
+    if (modelCache.size >= CACHE_LIMIT) {
+      modelCache.delete(modelCache.keys().next().value as string);
+    }
+    modelCache.set(key, model);
+  }
+  return model;
+}

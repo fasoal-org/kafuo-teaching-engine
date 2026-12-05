@@ -24,6 +24,7 @@ import { parseClientCapabilities } from '@/lib/delivery/visual-action-compatibil
 import { readVersion } from '@/lib/persistence/teaching-package';
 import { allowsDevelopmentVisualActions } from '@/lib/server/teaching-package/development-visual-actions';
 import { TeachingPackageError } from '@/lib/server/teaching-package/errors';
+import { requireLearnerAudience } from '@/lib/server/teaching-package/learner-audience';
 import { readJsonObject } from '@/lib/server/teaching-package/route-helpers';
 import type { LearnerGrantContext, VerifiedLearnerGrant } from '@/lib/server/tutor/guards';
 import {
@@ -112,8 +113,9 @@ function kafuoErrorResponse(error: unknown): Response | null {
  * anchor (404) whatever capability it declares. A version that cannot be read is a retryable
  * 503, never admission. Uses the existing version row and grant only (no flag).
  *
- * Which audience (supervised preview grants vs learner grants) may use them is the owner's
- * open d-6 question; this check does not decide it.
+ * GTP fix-plan V1.1 A1a (owner ruling S-1): on that g5.v16 version only a learner grant with
+ * the signed `audience: 'staff_preview'` claim is admitted (`requireLearnerAudience`, the one
+ * decision every learner path uses); any other learner grant is the same 404.
  */
 async function requireNewContentVersion(
   deps: TutorRuntimeDeps,
@@ -132,6 +134,7 @@ async function requireNewContentVersion(
   if (!version || !allowsDevelopmentVisualActions(version.teachingModel)) {
     throw new TeachingPackageError('NOT_FOUND', 'no learner stage route for this version');
   }
+  requireLearnerAudience(grant, version.teachingModel.version);
 }
 
 /**

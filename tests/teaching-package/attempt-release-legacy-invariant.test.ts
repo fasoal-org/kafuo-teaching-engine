@@ -385,6 +385,12 @@ const grant = {
   capability: 'read',
   student: { studentRef: 'ref-1' },
 } as unknown as VerifiedLearnerGrant;
+/**
+ * GTP fix-plan V1.1 A1a: a g5.v16 Stage is served only to a staff-preview learner grant (the
+ * supervised preview identity); the protection below is what that identity gets. A real
+ * learner grant on g5.v16 is refused before any protection (`gtp11-a1-…` tests).
+ */
+const staffGrant = { ...grant, audience: 'staff_preview' } as unknown as VerifiedLearnerGrant;
 
 function helpDeps(): TutorRuntimeDeps {
   return {
@@ -956,7 +962,7 @@ describe('GT-01/GT-02: the Pi guard decision is server-authoritative', () => {
   it('a client omitting the held marker on a held g5.v16 scene is still guarded', async () => {
     reset('none', GENERATED);
     state.guide = GUIDE_SEVEN;
-    state.piGrants = [grant];
+    state.piGrants = [staffGrant];
     const protection = await resolvePiProtection(
       new Headers(),
       clientState(),
@@ -977,7 +983,7 @@ describe('GT-01/GT-02: the Pi guard decision is server-authoritative', () => {
   it('read_scene of a held scene under a guarded request returns no solution', async () => {
     reset('none', GENERATED);
     state.guide = GUIDE;
-    state.piGrants = [grant];
+    state.piGrants = [staffGrant];
     const store = clientState();
     const protection = await resolvePiProtection(new Headers(), store, async () => helpDeps(), v16);
     const body = {
@@ -1063,7 +1069,7 @@ describe('GT-01/GT-02: the Pi guard decision is server-authoritative', () => {
     // The held set cannot be computed (context, Stage store).
     for (const fault of ['context', 'stage-load'] as const) {
       reset(fault, GENERATED);
-      state.piGrants = [grant];
+      state.piGrants = [staffGrant];
       const failed = await resolvePiProtection(
         new Headers(),
         clientState(),
@@ -1074,7 +1080,7 @@ describe('GT-01/GT-02: the Pi guard decision is server-authoritative', () => {
     }
     // No such version (a true not-found): no guard.
     reset('none', GENERATED);
-    state.piGrants = [grant];
+    state.piGrants = [staffGrant];
     expect(
       await resolvePiProtection(new Headers(), clientState(), async () => helpDeps(), {
         failed: false,
@@ -1102,7 +1108,7 @@ describe('GT-01/GT-02: the Pi guard decision is server-authoritative', () => {
     for (const currentSceneId of ['scene-explain', null]) {
       reset('none', GENERATED);
       state.guide = GUIDE_SEVEN;
-      state.piGrants = [grant];
+      state.piGrants = [staffGrant];
       const forged = { ...clientState(), currentSceneId };
       const protection = await resolvePiProtection(
         new Headers(),
@@ -1124,7 +1130,7 @@ describe('GT-01/GT-02: the Pi guard decision is server-authoritative', () => {
     for (const stage of [{ id: 'stage-not-granted', language: 'ar' }, { language: 'ar' }]) {
       reset('none', GENERATED);
       state.guide = GUIDE_SEVEN;
-      state.piGrants = [grant];
+      state.piGrants = [staffGrant];
       vi.mocked(readVersion).mockResolvedValueOnce({
         id: VERSION,
         tenantId: TENANT,

@@ -81,6 +81,9 @@ const GRANT = {
   capability: 'read',
   learnerKey: 'tp:learner',
   student: { studentRef: 'ref-1' },
+  // GTP fix-plan V1.1 A1a: these routes serve g5.v16 only, and g5.v16 only to a registered
+  // staff test-student (owner ruling S-1). A real learner grant is the A-N1 case below.
+  audience: 'staff_preview',
 };
 const SCOPE = {
   tenantId: '7',
@@ -236,7 +239,18 @@ describe('GT-09: admission is server-side, by the pinned version (new content on
     expect(calls()).toBe(0);
   });
 
-  it('a g5.v16 (new-content) version is admitted as before', async () => {
+  it('A1a / A-N1: a real learner grant (no staff-preview audience) is 404 on every route', async () => {
+    const { audience: _staff, ...realLearner } = GRANT;
+    mocks.grants = [realLearner];
+    for (const response of await Promise.all(all())) {
+      expect(response.status).toBe(404);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+    }
+    expect(calls()).toBe(0);
+    expect(mocks.access).not.toHaveBeenCalled();
+  });
+
+  it('a g5.v16 (new-content) version is admitted for a staff-preview grant', async () => {
     mocks.gradeLearnerStageQuiz.mockResolvedValue({ earned: 1, possible: 1, recorded: true });
     const response = await quizGrades({
       stageId: STAGE,

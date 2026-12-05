@@ -26,6 +26,7 @@ import {
   readEditorGrants,
 } from '@/lib/server/teaching-package/editor-grant';
 import { TeachingPackageError } from '@/lib/server/teaching-package/errors';
+import { learnerAudienceAdmits } from '@/lib/server/teaching-package/learner-audience';
 import {
   applyLearnerAttemptHold,
   cachedStageReleaseContext,
@@ -71,6 +72,11 @@ export interface PiProtection {
    * `storeState` see only what the learner may see.
    */
   heldScenes?: ReadonlyMap<string, unknown>;
+  /**
+   * GTP fix-plan V1.1 A1a: the learner grant for the Stage may not open it (a g5.v16 Stage
+   * without the staff-preview audience). The route answers 404 before any model call.
+   */
+  refused?: boolean;
 }
 
 type PiStoreState = { stage?: unknown; scenes?: unknown; currentSceneId?: string | null };
@@ -165,6 +171,12 @@ export async function resolvePiProtection(
     stageModel = await resolvePiStageModel(headers, { id: grant.stageId }, resolveDeps);
   }
   const stageId = grant.stageId;
+  // GTP fix-plan V1.1 A1a: a g5.v16 Stage is not served to a learner grant without the
+  // staff-preview audience (the same decision as the document read, Help and the learner-stage
+  // routes). A cached g5.v16 version decides it during a read fault too.
+  if (!learnerAudienceAdmits(grant, stageModel.teachingModelVersion)) {
+    return { guard: null, refused: true };
+  }
   if (stageModel.failed) {
     // GTP remediation challenge fix 3: the version could not be read. A known g5.v16 Stage
     // (cached), or a snapshot showing new content, a held marker or the capability (today's

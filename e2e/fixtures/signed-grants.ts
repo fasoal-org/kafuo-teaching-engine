@@ -4,6 +4,7 @@
  * Mints the grants the Teaching Engine verifies, through the REAL grant code
  * (`editor-grant.ts` → `signed-token.ts`), never a parallel signer:
  * - synthetic learner grants (`purpose: 'learner'`, with the Kafuo R1 student block);
+ * - synthetic staff-preview grants (learner grants with `audience: 'staff_preview'`, A1);
  * - authoring preview / edit grants (`purpose: 'preview' | 'edit'`).
  *
  * The signing secret is DISPOSABLE: {@link useDisposableGrantSecret} installs a random secret
@@ -16,6 +17,7 @@ import { randomBytes } from 'node:crypto';
 import {
   buildEditorGrantPayload,
   mintEditorHandoffToken,
+  STAFF_PREVIEW_AUDIENCE,
   TEACHING_PACKAGE_GRANT_COOKIE,
   type EditorGrantCapability,
   type EditorGrantPayload,
@@ -100,6 +102,26 @@ export function mintLearnerGrant(
     purpose: 'learner',
     learnerRef: options.learnerRef ?? syntheticStudentRef('ref'),
     ...(student ? { student } : {}),
+    ...(options.now !== undefined ? { now: options.now } : {}),
+  });
+  return { token, payload };
+}
+
+/**
+ * A synthetic STAFF-PREVIEW learner grant (`purpose: 'learner'`, `audience: 'staff_preview'`):
+ * the DEC-03 supervised preview identity. Every learner protection applies to it.
+ */
+export function mintStaffPreviewGrant(
+  target: GrantTarget,
+  options: { student?: LearnerStudentContext; learnerRef?: string; now?: number } = {},
+): MintedGrant {
+  const { payload, token } = buildEditorGrantPayload({
+    ...target,
+    capability: 'read',
+    purpose: 'learner',
+    learnerRef: options.learnerRef ?? syntheticStudentRef('staff'),
+    student: options.student ?? syntheticStudent({ studentRef: syntheticStudentRef('staff') }),
+    audience: STAFF_PREVIEW_AUDIENCE,
     ...(options.now !== undefined ? { now: options.now } : {}),
   });
   return { token, payload };

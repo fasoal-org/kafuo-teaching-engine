@@ -30,7 +30,15 @@ import {
   assertStageWritable,
   teachingPackageStageGuardFence,
 } from '@/lib/server/teaching-package/stage-guard';
-import { isTeachingPackageStageLockedError } from '@/lib/server/teaching-package/errors';
+import {
+  isTeachingPackageStageLockedError,
+  TeachingPackageError,
+} from '@/lib/server/teaching-package/errors';
+import {
+  learnerAudienceAdmits,
+  learnerAudienceRefusal,
+  learnerGrantTeachingModel,
+} from '@/lib/server/teaching-package/learner-audience';
 import {
   deriveDocumentStageId,
   deriveRuntimeScope,
@@ -494,6 +502,35 @@ async function evaluateEditorGrant(
       };
     }
     if (grant.purpose === 'learner') {
+      // GTP fix-plan V1.1 A1a: a g5.v16 Stage opens only for a staff-preview learner grant;
+      // any other learner grant reads it like an absent anchor (404). A Teaching Model that
+      // cannot be resolved is a retryable 503, never an admission.
+      let teachingModel: string | null;
+      try {
+        teachingModel = await learnerGrantTeachingModel(pool, grant);
+      } catch (error) {
+        if (!(error instanceof TeachingPackageError)) throw error;
+        return {
+          covered: true,
+          mode: 'documents',
+          grant,
+          refusal: {
+            status: error.status,
+            code: error.code,
+            message: error.message,
+            retryAfterS: 5,
+          },
+        };
+      }
+      if (!learnerAudienceAdmits(grant, teachingModel)) {
+        const refusal = learnerAudienceRefusal();
+        return {
+          covered: true,
+          mode: 'documents',
+          grant,
+          refusal: { status: refusal.status, code: refusal.code, message: refusal.message },
+        };
+      }
       const outcome = await evaluateLearnerGrantAccess(grant, { pool });
       const error = learnerDeliveryError(outcome);
       if (error) {

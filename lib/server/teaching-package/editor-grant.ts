@@ -39,6 +39,16 @@ export type EditorHandoffPurpose = 'edit' | 'preview' | 'learner';
 /** Versions a learner handoff may open: the approved one and pinned history. */
 export const LEARNER_HANDOFF_STATUSES = ['approved', 'superseded'] as const;
 
+/**
+ * GTP fix-plan V1.1 A1 (owner ruling S-1, Option 1): the audience of a LEARNER grant. The only
+ * value is `staff_preview`: a staff test-student registered by the backend, who runs the
+ * DEC-03 supervised preview through the whole learner path (every learner protection still
+ * applies: it stays `purpose: 'learner'`). Absent ⇒ a real learner. Never set on, and never
+ * read from, an authoring (`edit` / `preview`) grant.
+ */
+export const STAFF_PREVIEW_AUDIENCE = 'staff_preview' as const;
+export type LearnerGrantAudience = typeof STAFF_PREVIEW_AUDIENCE;
+
 export interface EditorHandoffPayload {
   v: 1;
   kind: 'handoff';
@@ -84,6 +94,11 @@ export interface EditorGrantPayload {
   purpose?: EditorHandoffPurpose;
   /** Learner context carried from the handoff (see `EditorHandoffPayload.student`). */
   student?: LearnerStudentContext;
+  /**
+   * GTP fix-plan V1.1 A1: learner grants only (see {@link STAFF_PREVIEW_AUDIENCE}). Absent on
+   * grants minted before the field existed ⇒ a real learner.
+   */
+  audience?: LearnerGrantAudience;
 }
 
 export interface VerifiedEditorGrant {
@@ -96,6 +111,8 @@ export interface VerifiedEditorGrant {
   purpose?: EditorHandoffPurpose;
   /** Present only on learner grants minted with the Kafuo R1 student context. */
   student?: LearnerStudentContext;
+  /** GTP fix-plan V1.1 A1: present only on a learner grant of a registered staff test-student. */
+  audience?: LearnerGrantAudience;
 }
 
 const HANDOFF_TTL_MS = 5 * 60 * 1000;
@@ -199,6 +216,11 @@ function grantFromPayload(payload: EditorGrantPayload): VerifiedEditorGrant | nu
     ...(payload.purpose === 'learner' && isLearnerStudentContext(payload.student)
       ? { student: payload.student }
       : {}),
+    // A1: only the one known value, only on a learner grant; anything else reads as absent
+    // (a real learner), never as staff preview.
+    ...(payload.purpose === 'learner' && payload.audience === STAFF_PREVIEW_AUDIENCE
+      ? { audience: STAFF_PREVIEW_AUDIENCE }
+      : {}),
   };
 }
 
@@ -214,6 +236,8 @@ export function buildEditorGrantPayload(input: {
   purpose?: EditorHandoffPurpose;
   /** The handoff's learner context, carried onto the grant (learner purpose only). */
   student?: LearnerStudentContext;
+  /** A1: the handoff's audience, carried onto the grant (learner purpose only). */
+  audience?: LearnerGrantAudience;
   now?: number;
 }): { payload: EditorGrantPayload; token: string } {
   const now = input.now ?? Date.now();
@@ -230,6 +254,9 @@ export function buildEditorGrantPayload(input: {
     exp: now + editorSessionSeconds() * 1000,
     ...(input.purpose ? { purpose: input.purpose } : {}),
     ...(input.purpose === 'learner' && input.student ? { student: input.student } : {}),
+    ...(input.purpose === 'learner' && input.audience === STAFF_PREVIEW_AUDIENCE
+      ? { audience: STAFF_PREVIEW_AUDIENCE }
+      : {}),
   };
   return { payload, token: encodeSigned(payload) };
 }
