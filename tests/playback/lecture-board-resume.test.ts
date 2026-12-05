@@ -428,6 +428,72 @@ describe('lecture board resume and cues', () => {
     expect(geometry()).toEqual(played);
   });
 
+  it('GT-10: a move waiting in its step through a pause/resume lands with the connector attached, as a seek gives', async () => {
+    const list: Action[] = [
+      speech('s0'),
+      verb('o', 'wb_open'),
+      formula('wb_1', 'a'),
+      { ...formula('wb_2', 'b'), y: 200 } as Action,
+      {
+        id: 'link',
+        type: 'wb_draw_line',
+        elementId: 'wb_3',
+        from: 'wb_1',
+        to: 'wb_2',
+        startX: 0,
+        startY: 0,
+        endX: 1,
+        endY: 1,
+        label: 'r',
+      } as Action,
+      {
+        id: 'shift',
+        type: 'wb_transform',
+        elementId: 'wb_2',
+        kind: 'geometric',
+        dx: 300,
+        dy: 150,
+      } as Action,
+      speech('s1'),
+      speech('s2'),
+      verb('c', 'wb_clear'),
+      verb('x', 'wb_close'),
+    ];
+    const geometry = () =>
+      Object.fromEntries(
+        (lectureBoard()?.whiteboard.elements ?? []).map((el) => {
+          const e = el as unknown as Record<string, unknown>;
+          return [el.id, { left: e.left, top: e.top, start: e.start, end: e.end }];
+        }),
+      );
+    // The same lesson without the move, at s2: the connector as first drawn.
+    const still = harness(list.filter((action) => action.id !== 'shift'));
+    expect(await still.engine.jumpToAction(6, { autoplay: false })).toBe(true); // s2
+    const unmoved = geometry();
+    still.engine.stop();
+    const sought = harness(list);
+    expect(await sought.engine.jumpToAction(7, { autoplay: false })).toBe(true); // s2
+    const expected = geometry();
+    expect(expected.wb_3).not.toEqual(unmoved.wb_3); // the connector followed the move
+    expect(expected.wb_3_label).not.toEqual(unmoved.wb_3_label);
+    sought.engine.stop();
+
+    const { engine, endSpeech } = harness(list);
+    engine.start();
+    await vi.advanceTimersByTimeAsync(0);
+    await endSpeech(); // s0 → open → wb_1 lands; wb_2, link and the move wait on the stagger
+    expect(drawnIds()).toEqual(['wb_1']);
+    engine.pause();
+    await vi.advanceTimersByTimeAsync(5000); // a paused step lands nothing
+    expect(drawnIds()).toEqual(['wb_1']);
+    // The harness audio is not active, so resume treats s1 as ended while paused and moves
+    // on: the step's rest lands in order before s2 (the flush), the move last.
+    engine.resume();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(drawnIds()).toEqual(['wb_1', 'wb_2', 'wb_3', 'wb_3_label']);
+    expect(geometry()).toEqual(expected);
+  });
+
   it('N-DEL-01 (GTP DG4-L6 T5): replay forward ends without the erased arrows; backward shows them', async () => {
     const list: Action[] = [
       speech('s0'),
