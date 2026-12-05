@@ -5,6 +5,8 @@ import { CLASSROOMS_DIR, isValidClassroomId } from '@/lib/server/classroom-stora
 import { parseRangeHeader } from '@/lib/server/http-range';
 import { createLogger } from '@/lib/logger';
 import {
+  decodeMediaAccessScope,
+  type MediaAccessScope,
   readGatedClassroomMediaAccess,
   verifyClassroomMediaSignature,
 } from '@/lib/server/teaching-package/classroom-media-signature';
@@ -38,6 +40,29 @@ const MIME_TYPES: Record<string, string> = {
 const CACHE_HEADERS = { 'Cache-Control': 'public, max-age=86400, immutable' } as const;
 /** Behind ACCESS_CODE: the device may cache, a shared cache may not. */
 const GATED_CACHE_HEADERS = { 'Cache-Control': 'private, max-age=86400, immutable' } as const;
+
+/** ET-16 (c): the refusal for a learner scope Kafuo no longer allows (fails closed), or null. */
+async function learnerScopeRefusal(scope: MediaAccessScope): Promise<NextResponse | null> {
+  const refusal = learnerDeliveryError(await checkLearnerAccessScope(scope));
+  if (!refusal) return null;
+  const retryAfter = (refusal.details as { retryAfterS?: unknown } | undefined)?.retryAfterS;
+  return NextResponse.json(
+    {
+      error: {
+        code: refusal.code,
+        message: refusal.message,
+        ...(refusal.details === undefined ? {} : { details: refusal.details }),
+      },
+    },
+    {
+      status: refusal.status,
+      headers: {
+        'Cache-Control': 'no-store',
+        ...(typeof retryAfter === 'number' ? { 'Retry-After': String(retryAfter) } : {}),
+      },
+    },
+  );
+}
 
 /** Bridge a fs ReadStream into a web ReadableStream, propagating errors and cancel. */
 function toWebStream(stream: ReadStream): ReadableStream {
@@ -107,26 +132,8 @@ export async function GET(
     // scope; Kafuo re-validates it (cached ≤ 5 min) before any byte is served, so a
     // revoked learner stops receiving media before the grant expires. Fails closed.
     if (access.scope) {
-      const refusal = learnerDeliveryError(await checkLearnerAccessScope(access.scope));
-      if (refusal) {
-        const retryAfter = (refusal.details as { retryAfterS?: unknown } | undefined)?.retryAfterS;
-        return NextResponse.json(
-          {
-            error: {
-              code: refusal.code,
-              message: refusal.message,
-              ...(refusal.details === undefined ? {} : { details: refusal.details }),
-            },
-          },
-          {
-            status: refusal.status,
-            headers: {
-              'Cache-Control': 'no-store',
-              ...(typeof retryAfter === 'number' ? { 'Retry-After': String(retryAfter) } : {}),
-            },
-          },
-        );
-      }
+      const refused = await learnerScopeRefusal(access.scope);
+      if (refused) return refused;
     }
   }
 
@@ -165,6 +172,15 @@ export async function GET(
         { error: 'Media link expired or invalid' },
         { status: 401, headers: { 'Cache-Control': 'no-store' } },
       );
+    }
+    // GTP remediation GT-02: a protected file on a link signed for a learner is re-validated
+    // with Kafuo exactly as under ACCESS_CODE (ET-16 c), so a revoked learner, or another
+    // student holding the link, stops receiving it before the link expires.
+    const scopeParam = search.get('as');
+    const scope = signed && scopeParam !== null ? decodeMediaAccessScope(scopeParam) : null;
+    if (scope) {
+      const refused = await learnerScopeRefusal(scope);
+      if (refused) return refused;
     }
   }
 

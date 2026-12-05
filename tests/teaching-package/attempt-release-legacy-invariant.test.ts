@@ -43,6 +43,9 @@ const state = vi.hoisted(() => ({
   guide: null as unknown,
   /** GTP DG5 T4: calls of the held-answer reply guard. */
   guardCalls: 0,
+  /** GT-02: the Kafuo re-validation of a signed link's learner scope. */
+  scopeOutcome: { kind: 'allowed' } as unknown,
+  scopeChecks: 0,
   realpath: vi.fn(),
   stat: vi.fn(),
   createReadStream: vi.fn(),
@@ -140,6 +143,10 @@ vi.mock('@/lib/persistence/server-provider', () => ({
 }));
 vi.mock('@/lib/server/tutor/learner-access', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/server/tutor/learner-access')>()),
+  checkLearnerAccessScope: vi.fn(async () => {
+    state.scopeChecks += 1;
+    return state.scopeOutcome;
+  }),
   evaluateLearnerGrantAccess: vi.fn(async () => {
     state.calls.access += 1;
     if (state.fault === 'db') throw new Error('access down');
@@ -403,6 +410,8 @@ function reset(fault: Fault, scenes: unknown[]) {
   state.calls = { context: 0, releases: 0, access: 0, query: 0 };
   state.guide = null;
   state.guardCalls = 0;
+  state.scopeOutcome = { kind: 'allowed' };
+  state.scopeChecks = 0;
   clearStageReleaseContextCache();
   clearProtectedMediaCache();
 }
@@ -832,6 +841,32 @@ describe('GT-02: protected scene and media delivery fail closed on new content',
     );
     const other = signLearnerMediaUrls(`/api/classroom-media/${STAGE}/media/tts-e1-abc.mp3`, exp);
     expect((await media('tts-s-sol-abc.mp3', other.slice(other.indexOf('?')))).status).toBe(401);
+  });
+
+  it('media: a held file on a scoped signed link is re-validated; a revoked or other learner is refused', async () => {
+    reset('none', GENERATED);
+    const scope = {
+      tenantId: TENANT,
+      studentRef: 'ref-1',
+      learningItemId: '9',
+      learningItemType: 'lesson',
+    };
+    const signed = signLearnerMediaUrls(
+      `/api/classroom-media/${STAGE}/media/tts-s-sol-abc.mp3`,
+      Math.floor(Date.now() / 1000) + 600,
+      scope,
+    );
+    const query = signed.slice(signed.indexOf('?'));
+    expect((await media('tts-s-sol-abc.mp3', query)).status).toBe(200);
+    expect(state.scopeChecks).toBe(1);
+    state.scopeOutcome = { kind: 'denied', reason: 'subscription_inactive' };
+    const refused = await media('tts-s-sol-abc.mp3', query);
+    expect(refused.status).toBe(403);
+    expect(refused.headers.get('Cache-Control')).toBe('no-store');
+    // A file that is not held keeps today's open delivery (no scope check).
+    state.scopeChecks = 0;
+    expect((await media('tts-e1-abc.mp3')).status).toBe(200);
+    expect(state.scopeChecks).toBe(0);
   });
 
   it('per-scene read: a Stage-load failure on a marked Stage fails closed for a legacy client too', async () => {
