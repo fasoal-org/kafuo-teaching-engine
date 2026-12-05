@@ -68,6 +68,7 @@ import {
 } from '@/lib/server/teaching-package/narration-audio-issue';
 import {
   isBoardTeachingModel,
+  isBoardV16Model,
   isBookPartPlacementModel,
   isDevelopmentTeachingModel,
   isLearnerFirstModel,
@@ -92,6 +93,7 @@ import {
   type SacredQuotePin,
 } from '@/lib/server/teaching-package/sacred-text';
 import { screenLectureBoardSacredText } from '@/lib/server/teaching-package/lecture-board-sacred-screen';
+import { screenLectureBoardValidation } from '@/lib/server/teaching-package/lecture-board-validation-screen';
 import type { AppScene, Scene } from '@/lib/types/stage';
 import type { TeachingModelLineage } from '@/lib/types/teaching-package';
 
@@ -139,6 +141,11 @@ export interface InsertOneSceneInput {
    * every other version.
    */
   planOutlines?: readonly SceneOutline[];
+  /**
+   * GTP DG4-L1 (checked board): the chosen units' text the board validators read. Absent
+   * → the validators see no source text (warn-only runs are unaffected).
+   */
+  boardSourceTexts?: readonly string[];
   now?: () => number;
   /** Test seams. */
   generateContent?: typeof generateSceneContent;
@@ -329,6 +336,8 @@ export async function insertOneScene(input: InsertOneSceneInput): Promise<Insert
     title: outline.title,
     actions: [],
   } as unknown as Scene;
+  // GTP DG4-L2: the g5.v16 board guard's strip codes (the last narration call wins).
+  const boardGuardFindings: { codes: string[] } | null = null;
   const sceneCtx = actionContext(
     [
       ...(input.scenes as Scene[]).map((scene) =>
@@ -464,6 +473,16 @@ export async function insertOneScene(input: InsertOneSceneInput): Promise<Insert
       ? withCandidateQuotes(assembled, input.sacred.pins, sacredQuotes)
       : (sacredQuotes ?? []),
   );
+  // GTP DG4-L1 (d-14, R-310 Q2): the board validators, after the sacred screen — enforced
+  // on the checked board, warn-only on every other governed board scene.
+  if (input.governed) {
+    screenLectureBoardValidation(assembled, {
+      mode: isBoardV16Model(input.teachingModel, stage.subjectCode) ? 'enforce' : 'warn-only',
+      sourceTexts: input.boardSourceTexts ?? [],
+      subjectCode: stage.subjectCode ?? null,
+      guardFindings: boardGuardFindings,
+    });
+  }
 
   // 4. Validation (repeated in T2 on the exact snapshot).
   if (input.sacred && sacredQuotes) {

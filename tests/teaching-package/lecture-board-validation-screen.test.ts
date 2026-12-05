@@ -1,0 +1,190 @@
+/**
+ * GTP DG4-L1 (d-14, d-12; lead R-310 Q1–Q3): the lecture board validation screen. On the
+ * checked board (g5.v16) a failing board is stripped with its speech kept and recorded; an
+ * unverifiable board is kept and flagged; a guard strip records codes only; slide LaTeX is
+ * flagged, never stripped. Any other version only logs a code. Logs never carry board text.
+ */
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+const logs = vi.hoisted(() => ({ warn: [] as string[] }));
+vi.mock('@/lib/logger', () => ({
+  createLogger: () => ({
+    info: vi.fn(),
+    warn: (message: string) => logs.warn.push(message),
+    error: vi.fn(),
+    debug: vi.fn(),
+  }),
+}));
+
+import { screenLectureBoardValidation } from '@/lib/server/teaching-package/lecture-board-validation-screen';
+import type { SceneVisualValidation } from '@/lib/types/stage';
+import { withoutLectureBoard } from '@/lib/whiteboard/lecture-board-delivery';
+
+import { boardInputOf, fixture } from './visual-validation/fixture-loader';
+
+const sceneOf = (id: string) => {
+  const entry = fixture(id);
+  return {
+    scene: {
+      id: 'scene-1',
+      content: { type: 'slide', elements: entry.slideElements ?? [] },
+      actions: boardInputOf(entry) as unknown[],
+    } as {
+      id: string;
+      content: unknown;
+      actions: unknown[];
+      visualValidation?: SceneVisualValidation;
+    },
+    ctx: { sourceTexts: entry.source ?? [], subjectCode: entry.subject },
+  };
+};
+const speechOf = (actions: unknown[]) =>
+  actions.filter((action) => (action as { type: string }).type === 'speech');
+const boardOf = (actions: unknown[]) =>
+  actions.filter((action) => (action as { type: string }).type.startsWith('wb_'));
+
+beforeEach(() => {
+  logs.warn = [];
+});
+
+describe('enforce (g5.v16 checked board)', () => {
+  it('a failing board is stripped, its speech kept, and the verdict recorded', () => {
+    const { scene, ctx } = sceneOf('F-EQ-01');
+    const speech = speechOf(scene.actions);
+    const board = boardOf(scene.actions);
+    expect(board.length).toBeGreaterThan(0);
+    expect(screenLectureBoardValidation(scene, { ...ctx, mode: 'enforce' })).toBe('stripped');
+    expect(boardOf(scene.actions)).toEqual([]);
+    expect(speechOf(scene.actions)).toEqual(speech);
+    expect(scene.visualValidation).toMatchObject({
+      board: { outcome: 'stripped', validator: 'dg4-wp1@1', removed: board },
+    });
+    expect((scene.visualValidation as { board: { codes: string[] } }).board.codes).toContain(
+      'WB_STEP_NOT_EQUIVALENT',
+    );
+  });
+
+  it('an unverifiable board is kept and flagged', () => {
+    const { scene, ctx } = sceneOf('U-EQ-01');
+    const before = scene.actions;
+    expect(screenLectureBoardValidation(scene, { ...ctx, mode: 'enforce' })).toBe('unverified');
+    expect(scene.actions).toBe(before);
+    expect(scene.visualValidation).toMatchObject({ board: { outcome: 'unverified' } });
+  });
+
+  it('a passing board is left untouched and unrecorded', () => {
+    const { scene, ctx } = sceneOf('N-EQ-01');
+    const before = scene.actions;
+    expect(screenLectureBoardValidation(scene, { ...ctx, mode: 'enforce' })).toBe('pass');
+    expect(scene.actions).toBe(before);
+    expect(scene.visualValidation).toBeUndefined();
+  });
+
+  it('a guard strip records its codes only (no removed drawings, Q1)', () => {
+    const scene = { actions: [{ type: 'speech', text: 'نشرح' }], content: { elements: [] } } as {
+      actions: unknown[];
+      content: unknown;
+      visualValidation?: SceneVisualValidation;
+    };
+    expect(
+      screenLectureBoardValidation(scene, {
+        mode: 'enforce',
+        sourceTexts: [],
+        guardFindings: { codes: ['WB_GUARD_STEP_TOO_LONG'] },
+      }),
+    ).toBe('guard-stripped');
+    expect(scene.visualValidation).toEqual({
+      board: { outcome: 'stripped', codes: ['WB_GUARD_STEP_TOO_LONG'], validator: 'dg4-wp1@1' },
+    });
+  });
+
+  it('slide LaTeX is flagged, never stripped (Q3)', () => {
+    const scene = {
+      actions: [{ type: 'speech', text: 'نشرح' }],
+      content: { elements: [{ id: 'e1', type: 'latex', latex: '\\frac{1}{' }] },
+    } as {
+      actions: unknown[];
+      content: { elements: unknown[] };
+      visualValidation?: SceneVisualValidation;
+    };
+    const elements = scene.content.elements;
+    screenLectureBoardValidation(scene, { mode: 'enforce', sourceTexts: [] });
+    expect(scene.content.elements).toBe(elements);
+    expect(scene.visualValidation).toMatchObject({ slideLatex: { elementIds: ['e1'] } });
+  });
+
+  it('logs carry codes only, never board text', () => {
+    const { scene, ctx } = sceneOf('F-EQ-01');
+    const texts = boardOf(scene.actions).flatMap((action) =>
+      Object.values(action as Record<string, unknown>).filter(
+        (value): value is string => typeof value === 'string' && value.length > 3,
+      ),
+    );
+    screenLectureBoardValidation(scene, { ...ctx, mode: 'enforce' });
+    for (const line of logs.warn) {
+      for (const text of texts.filter((t) => !t.startsWith('wb_') && !/^a\d+$/.test(t))) {
+        expect(line).not.toContain(text);
+      }
+    }
+  });
+});
+
+describe('warn-only (every other governed board scene)', () => {
+  it('a failing board is unchanged, with a would-fail code in the log', () => {
+    const { scene, ctx } = sceneOf('F-EQ-01');
+    const snapshot = structuredClone(scene);
+    expect(screenLectureBoardValidation(scene, { ...ctx, mode: 'warn-only' })).toBe('warned');
+    expect(scene).toEqual(snapshot);
+    expect(logs.warn.some((line) => line.startsWith('WB_VALIDATION_WOULD_FAIL codes='))).toBe(true);
+  });
+
+  it('a scene with no wb_* action is skipped (no slide LaTeX check)', () => {
+    const scene = {
+      actions: [{ type: 'speech', text: 'x' }],
+      content: { elements: [{ id: 'e1', type: 'latex', latex: '\\frac{1}{' }] },
+    };
+    expect(screenLectureBoardValidation(scene, { mode: 'warn-only', sourceTexts: [] })).toBe(
+      'skipped',
+    );
+    expect(scene).not.toHaveProperty('visualValidation');
+  });
+});
+
+describe('learner delivery and export drop the verdict (d-12)', () => {
+  it('withoutLectureBoard removes wb_* and visualValidation; a plain scene is the same object', () => {
+    const scene = {
+      id: 's',
+      actions: [{ type: 'speech' }, { type: 'wb_open' }],
+      visualValidation: { board: { outcome: 'unverified', codes: [], validator: 'x' } },
+    };
+    const delivered = withoutLectureBoard(scene) as Record<string, unknown>;
+    expect(delivered).not.toHaveProperty('visualValidation');
+    expect(delivered.actions).toEqual([{ type: 'speech' }]);
+    const plain = { id: 'p', actions: [{ type: 'speech' }] };
+    expect(withoutLectureBoard(plain)).toBe(plain);
+    const verdictOnly = { id: 'v', actions: [{ type: 'speech' }], visualValidation: {} };
+    expect(withoutLectureBoard(verdictOnly)).toEqual({ id: 'v', actions: [{ type: 'speech' }] });
+  });
+});
+
+describe('the three generation sites run the screen after the sacred screen', () => {
+  it('full generation, regenerate and insert: sacred screen first, then validation, governed only', () => {
+    for (const file of [
+      'lib/server/classroom-generation.ts',
+      'lib/server/teaching-package/regenerate-one-scene.ts',
+      'lib/server/teaching-package/insert-one-scene.ts',
+    ]) {
+      const source = readFileSync(join(process.cwd(), file), 'utf8');
+      const sacred = source.indexOf('screenLectureBoardSacredText(');
+      const validation = source.indexOf('screenLectureBoardValidation(');
+      expect(sacred, file).toBeGreaterThan(0);
+      expect(validation, file).toBeGreaterThan(sacred);
+      expect(source.slice(sacred, validation), file).toMatch(/if \(input\.governed\)/);
+      expect(source.slice(validation, validation + 200), file).toMatch(
+        /isBoardV16Model|checkedBoard/,
+      );
+    }
+  });
+});

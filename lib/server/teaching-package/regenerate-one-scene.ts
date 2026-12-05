@@ -97,6 +97,7 @@ import {
 } from '@/lib/server/teaching-package/guide-written-attempts';
 import {
   isBoardTeachingModel,
+  isBoardV16Model,
   isBookPartPlacementModel,
   isDevelopmentTeachingModel,
   isGuideAnswerModel,
@@ -140,6 +141,7 @@ import {
   type CheckQuizReference,
 } from '@/lib/server/teaching-package/check-quiz-keys';
 import { screenLectureBoardSacredText } from '@/lib/server/teaching-package/lecture-board-sacred-screen';
+import { screenLectureBoardValidation } from '@/lib/server/teaching-package/lecture-board-validation-screen';
 import type { SceneOutline } from '@/lib/types/generation';
 import type { TeachingModelLineage } from '@/lib/types/teaching-package';
 import type { AppScene, QuizQuestion, Scene } from '@/lib/types/stage';
@@ -293,7 +295,12 @@ function sacredPromptOf(input: RegenerateOneSceneInput) {
  * Lecture whiteboard plan W4 (§5.9): before the alignment stamp and the checks, a board
  * that shows a verse or hadith is removed (its speech stays). A copy when it changed.
  */
-function sacredScreenedBoard(input: RegenerateOneSceneInput, candidate: AppScene): AppScene {
+function sacredScreenedBoard(
+  input: RegenerateOneSceneInput,
+  candidate: AppScene,
+  /** GTP DG4-L2: the g5.v16 guard's strip codes for this candidate. */
+  guardFindings?: { codes: string[] } | null,
+): AppScene {
   // The run's source quotes: every pinned quote the package shows on any slide, not only
   // this one's, plus the candidate's own (W4 review).
   const pins = readSacredQuotePins(input.outlineSnapshot?.sacredQuotes);
@@ -301,7 +308,20 @@ function sacredScreenedBoard(input: RegenerateOneSceneInput, candidate: AppScene
     ? withCandidateQuotes(candidate, pins, pinnedQuotesIn(shownSceneTexts(input.scenes), pins))
     : [];
   const copy = { ...candidate };
-  return screenLectureBoardSacredText(copy, quotes) ? copy : candidate;
+  let changed = screenLectureBoardSacredText(copy, quotes);
+  // GTP DG4-L1 (d-14, R-310 Q2): the board validators, after the sacred screen — enforced
+  // on the checked board, warn-only on every other governed board scene.
+  if (input.governed) {
+    const before = copy.actions;
+    screenLectureBoardValidation(copy, {
+      mode: isBoardV16Model(input.teachingModel, input.stage.subjectCode) ? 'enforce' : 'warn-only',
+      sourceTexts: (input.sourceUnits ?? []).map((unit) => unit.text),
+      subjectCode: input.stage.subjectCode ?? null,
+      guardFindings: guardFindings ?? null,
+    });
+    changed = changed || copy.actions !== before || copy.visualValidation !== undefined;
+  }
+  return changed ? copy : candidate;
 }
 
 /** Narration stripped of quotes, then the one-scene checks; a finding writes nothing. */

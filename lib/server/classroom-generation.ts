@@ -123,6 +123,7 @@ import {
   type CheckQuizReference,
 } from '@/lib/server/teaching-package/check-quiz-keys';
 import {
+  isBoardV16Model,
   isBookPartPlacementModel,
   isDevelopmentTeachingModel,
   isLessonBudgetModel,
@@ -213,6 +214,7 @@ import {
   type SacredQuotePin,
 } from '@/lib/server/teaching-package/sacred-text';
 import { screenLectureBoardSacredText } from '@/lib/server/teaching-package/lecture-board-sacred-screen';
+import { screenLectureBoardValidation } from '@/lib/server/teaching-package/lecture-board-validation-screen';
 
 const log = createLogger('Classroom');
 
@@ -2904,6 +2906,8 @@ export async function generateClassroom(
     log.info('Stage 2: Generating scene content and actions...');
     let generatedScenes = 0;
     const sceneScientificReports = new Map<string, ScientificIssueReportInput[]>();
+    // GTP DG4-L2: the g5.v16 board guard's strip codes per outline id (the last call wins).
+    const boardGuardFindings = new Map<string, { codes: string[] }>();
     let previousSpeeches: string[] = [];
     // Experiment (owner, 1 Dec 2026, conceptual-teaching audit RC3): the pages this run has
     // actually generated so far, for the narration of later pages (actions are serial).
@@ -4586,6 +4590,21 @@ export async function generateClassroom(
     // removed with its speech kept, so the repairs below see the slide as it will play.
     for (const scene of freshScenes) {
       screenLectureBoardSacredText(scene, input.sacredText?.quotes ?? []);
+    }
+    // GTP DG4-L1 (d-14, R-310 Q2): the board validators, after the sacred screen. Enforced
+    // on the checked board (g5.v16 board subjects); warn-only on every other governed
+    // board scene; an ungoverned run skips.
+    if (input.governed) {
+      const checkedBoard = isBoardV16Model(input.governed.teachingModel, input.subjectCode);
+      const sourceTexts = (input.sourceUnits ?? []).map((unit) => unit.text);
+      for (const scene of freshScenes) {
+        screenLectureBoardValidation(scene, {
+          mode: checkedBoard ? 'enforce' : 'warn-only',
+          sourceTexts,
+          subjectCode: input.subjectCode ?? null,
+          guardFindings: scene.outlineId ? boardGuardFindings.get(scene.outlineId) : null,
+        });
+      }
     }
     if (input.sacredText?.exerciseUnitIds) {
       // 4 Nov 2026: a verse or hadith is never an exercise or check item.

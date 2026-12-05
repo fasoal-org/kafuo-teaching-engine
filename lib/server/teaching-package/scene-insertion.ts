@@ -48,6 +48,7 @@ import {
   type ContentUnitRow,
 } from '@/lib/persistence/teaching-package';
 import {
+  isBoardV16Model,
   isBookPartPlacementModel,
   isGuideAnswerModel,
   isTeacherParityModel,
@@ -1173,6 +1174,10 @@ export async function insertGeneratedSlide(
       // GTP DG2-WP4 W4: the stored plan (read only on g5.v16, for its live intents).
       ...(outlineRecord?.outlines
         ? { planOutlines: outlineRecord.outlines as readonly SceneOutline[] }
+        : {}),
+      // GTP DG4-L1: the chosen units' text for the checked board's validators.
+      ...(isBoardV16Model(context.version.teachingModel, stage.subjectCode)
+        ? { boardSourceTexts: chosenUnits.map((unit) => unit.normalizedText) }
         : {}),
       // Quran and hadith (plan Q-14): a package generated under the rule pins
       // its book quotes; the chosen units' text supplies their exact wording.

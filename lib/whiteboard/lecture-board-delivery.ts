@@ -15,11 +15,21 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 const isBoardAction = (action: unknown): boolean =>
   isRecord(action) && typeof action.type === 'string' && action.type.startsWith('wb_');
 
-/** The scene with every `wb_*` Action removed; the SAME object when it holds none. */
+/**
+ * The scene with every `wb_*` Action removed and without the reviewer-facing board verdict
+ * (`visualValidation`, GTP DG4-L1; owner d-12); the SAME object when it holds neither.
+ */
 export function withoutLectureBoard<T extends { actions?: unknown }>(scene: T): T {
   const actions = scene.actions;
-  if (!Array.isArray(actions) || !actions.some(isBoardAction)) return scene;
-  return { ...scene, actions: actions.filter((action) => !isBoardAction(action)) };
+  const hasBoard = Array.isArray(actions) && actions.some(isBoardAction);
+  const hasVerdict = isRecord(scene) && 'visualValidation' in scene;
+  if (!hasBoard && !hasVerdict) return scene;
+  const copy: Record<string, unknown> = { ...scene };
+  if (hasVerdict) delete copy.visualValidation;
+  if (hasBoard) {
+    copy.actions = (actions as unknown[]).filter((action) => !isBoardAction(action));
+  }
+  return copy as T;
 }
 
 /** A documents GET body (a whole document, or one scene) read as a learner reads it. */

@@ -30,6 +30,7 @@ import type { Queryable } from '@openmaic/storage/document/pg';
 
 import {
   isBookPartPlacementModel,
+  isDevelopmentTeachingModel,
   isLessonBudgetModel,
 } from '@/lib/server/teaching-package/book-coverage';
 import {
@@ -216,6 +217,74 @@ export const lessonBudgetWarningSource: WarningSource = async (context) => {
   ];
 };
 
+/** GTP DG4-L1: the checked board's warning codes. */
+export const LECTURE_BOARD_STRIPPED = 'LECTURE_BOARD_STRIPPED';
+export const LECTURE_BOARD_UNVERIFIED = 'LECTURE_BOARD_UNVERIFIED';
+export const SLIDE_LATEX_INVALID = 'SLIDE_LATEX_INVALID';
+
+/**
+ * GTP DG4-L1 (g5.v16 only, d-14): a slide whose board the validators or the g5.v16 guard
+ * stripped, whose board could not be verified, or whose slide LaTeX the strict check
+ * flags raises a warning on Submit and Approve, so a person looks at it (or waives it).
+ * Every pinned version: none. Pure read of `context.scenes()`; names codes and the slide
+ * only, never board text.
+ */
+export const lectureBoardValidationSource: WarningSource = async (context) => {
+  if (!isDevelopmentTeachingModel(context.version.teachingModel)) return [];
+  const scenes = await context.scenes();
+  const positions = scenePlayPositions(scenes);
+  const warnings: GateWarning[] = [];
+  for (const scene of scenes) {
+    const record = scene.visualValidation;
+    if (!record) continue;
+    const position = positions.get(scene.id) ?? 1;
+    const title = scene.title ?? '';
+    const entries: Array<{ code: string; codes: string[]; key: string }> = [
+      ...(record.board
+        ? [
+            {
+              code:
+                record.board.outcome === 'stripped'
+                  ? LECTURE_BOARD_STRIPPED
+                  : LECTURE_BOARD_UNVERIFIED,
+              codes: record.board.codes,
+              key: 'board',
+            },
+          ]
+        : []),
+      ...(record.slideLatex
+        ? [{ code: SLIDE_LATEX_INVALID, codes: record.slideLatex.codes, key: 'slide-latex' }]
+        : []),
+    ];
+    for (const entry of entries) {
+      warnings.push({
+        code: entry.code,
+        gate: context.gate,
+        scope: {
+          kind: 'slides',
+          sceneIds: [scene.id],
+          unitIds: [],
+          digest: slideScopeDigest([scene]),
+          key: `${scene.id}:${entry.key}`,
+        },
+        messageKey: `teachingPackage.warnings.${
+          entry.code === LECTURE_BOARD_STRIPPED
+            ? 'lectureBoardStripped'
+            : entry.code === LECTURE_BOARD_UNVERIFIED
+              ? 'lectureBoardUnverified'
+              : 'slideLatexInvalid'
+        }`,
+        message: `Slide ${position} ("${title}"): ${entry.code} (${entry.codes.join(', ')}).`,
+        params: { position, title, codes: entry.codes.join(',') },
+        scenes: [{ id: scene.id, position, title: scene.title ?? null }],
+        accepterRole: context.gate === 'approve' ? 'reviewer' : 'teacher',
+        reasonRequired: true,
+      });
+    }
+  }
+  return warnings;
+};
+
 /**
  * Each gate's warning sources, in the order the gate reads them.
  * SCI-02 (29 Nov 2026): `inconclusiveScientificIssueReportsSource` is registered
@@ -224,8 +293,16 @@ export const lessonBudgetWarningSource: WarningSource = async (context) => {
  * `approve` (g5.v13 only).
  */
 export const WARNING_SOURCES: Record<WarningGate, WarningSource[]> = {
-  submit: [inconclusiveScientificIssueReportsSource, lessonBudgetWarningSource],
-  approve: [inconclusiveScientificIssueReportsSource, lessonBudgetWarningSource],
+  submit: [
+    inconclusiveScientificIssueReportsSource,
+    lessonBudgetWarningSource,
+    lectureBoardValidationSource,
+  ],
+  approve: [
+    inconclusiveScientificIssueReportsSource,
+    lessonBudgetWarningSource,
+    lectureBoardValidationSource,
+  ],
 };
 
 async function resolveGate(

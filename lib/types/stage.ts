@@ -206,6 +206,12 @@ export type AppScene = DslScene<Action, SceneContent> & {
    */
   generationIssues?: SceneGenerationIssue[];
   /**
+   * GTP DG4-L1 (g5.v16 checked board only): what the board validators and the g5.v16
+   * guard decided for this scene. App-layer, optional, additive; reviewer-facing only —
+   * learner reads and the video export drop it (owner d-12).
+   */
+  visualValidation?: SceneVisualValidation;
+  /**
    * W6 one question source (1 Nov 2026): `'bank'` on a Kafuo quiz Scene at an
    * objective's `outcome_check_understanding` position. Its content carries no
    * questions (`{ questions: [] }`); the classroom reads the objective's
@@ -219,6 +225,22 @@ export type Scene = AppScene;
 
 /** Where a quiz Scene's questions come from (see `AppScene.questionSource`). */
 export type SceneQuestionSource = 'bank';
+
+/**
+ * GTP DG4-L1: the checked board's verdict on one scene. `codes` only, never board text in
+ * logs. `removed` holds the drawings a VALIDATOR strip took off (after the sacred screen);
+ * a guard strip stores codes only (lead R-310 Q1).
+ */
+export interface SceneVisualValidation {
+  board?: {
+    outcome: 'stripped' | 'unverified';
+    codes: string[];
+    removed?: unknown[];
+    validator: string;
+  };
+  /** Slide LaTeX the strict check flags (never stripped, Q3). */
+  slideLatex?: { codes: string[]; elementIds: string[] };
+}
 
 /** One problem package generation recorded on a scene it kept. */
 export interface SceneGenerationIssue {
