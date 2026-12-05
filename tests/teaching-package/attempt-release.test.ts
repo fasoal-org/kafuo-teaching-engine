@@ -338,11 +338,15 @@ describe('applyLearnerAttemptHold (capability, releases, legacy)', () => {
       { context: async () => CONTEXT, releases: vi.fn() },
     );
     expect(out.body).toBe(document);
-    expect(out.protectedMedia.size).toBeGreaterThan(0);
-    expect(logs.info).toHaveBeenCalledWith(
-      expect.stringContaining('attempt_release.legacy_delivery'),
+    // R-291/R-292: today's links (no signing, nothing protected) on a Stage with no new content.
+    expect(out.protectedMedia.size).toBe(0);
+    expect(out.signLinks).toBe(false);
+    await vi.waitFor(() =>
+      expect(logs.info).toHaveBeenCalledWith(
+        expect.stringContaining('attempt_release.legacy_delivery'),
+      ),
     );
-    expect(logs.info.mock.calls[0]![0]).not.toContain('ref-1');
+    expect(logs.info.mock.calls.map((call) => call[0]).join('')).not.toContain('ref-1');
   });
 
   it('condition 2: generated boundary markers are withheld from a client without the capability', async () => {
@@ -444,39 +448,55 @@ describe('capability and media set', () => {
     expect(declaresAttemptRelease(new Headers())).toBe(false);
   });
 
-  it('D6 (c): the media route protects every file a held scene references, cached per Stage revision', async () => {
+  it('D6 (c): on a new-content Stage the media route protects every file a held scene references, cached for a TTL', async () => {
     const source = {
-      scenes: SCENES as unknown[],
+      scenes: withBoundary(SCENES, 'scene-check') as unknown[],
       stageSubjectCode: 'MATH',
-      rev: 1,
       version: { id: 'tpv-1', tenantId: '1' },
     };
     const load = vi.fn(async () => source);
-    let rev = 1;
-    const deps = { load, revision: async () => rev, context: async () => CONTEXT };
+    let now = 1_000;
+    const deps = { load, context: async () => CONTEXT, now: () => now };
     const paths = await protectedMediaOfStage(STAGE, deps);
     expect(isProtectedMediaPath(paths, STAGE, ['media', 'tts-s-sol-abc.mp3'])).toBe(true);
     expect(isProtectedMediaPath(paths, STAGE, ['media', 'tts-x1-abc.mp3'])).toBe(true);
     expect(isProtectedMediaPath(paths, STAGE, ['media', 'other.png'])).toBe(false);
     await protectedMediaOfStage(STAGE, deps);
     expect(load).toHaveBeenCalledTimes(1);
-    // Review M1 (c): an edit bumps the revision; the set is recomputed at once.
-    rev = 2;
-    source.rev = 2;
+    // R-292: no per-request query; an edit is seen once the entry expires.
+    now += 61_000;
     await protectedMediaOfStage(STAGE, deps);
     expect(load).toHaveBeenCalledTimes(2);
-    expect(
-      (
-        await protectedMediaOfStage('stage-none', {
-          load: async () => null,
-          revision: async () => null,
-        })
-      ).size,
-    ).toBe(0);
+    expect((await protectedMediaOfStage('stage-none', { load: async () => null })).size).toBe(0);
+  });
+
+  it('R-292: a Stage with no new content protects nothing (today), whatever it holds', async () => {
+    const context = vi.fn(async () => CONTEXT);
+    const paths = await protectedMediaOfStage(STAGE, {
+      load: async () => ({
+        scenes: SCENES as unknown[],
+        stageSubjectCode: 'MATH',
+        version: { id: 'tpv-1', tenantId: '1' },
+      }),
+      context,
+    });
+    expect(paths.size).toBe(0);
+    expect(context).not.toHaveBeenCalled();
   });
 });
 
 // --- review fixes M1, M3, M4, m7 ----------------------------------------------------------
+
+/** The same scenes, the named one carrying a generated boundary marker (new content). */
+function withBoundary<S extends { id: string }>(
+  scenes: readonly S[],
+  sceneId: string,
+  boundaryActionIndex = sceneId === 'scene-check' ? 3 : 1,
+): S[] {
+  return scenes.map((s) =>
+    s.id === sceneId ? ({ ...s, attemptBoundary: { boundaryActionIndex } } as S) : s,
+  );
+}
 
 /** A check found only with the book map: no «تحقق» title, no cue (review M1 repro). */
 function contextOnlyCheck(): AppScene {
@@ -502,15 +522,14 @@ describe('review M1: one held set everywhere, fail closed', () => {
   it('a context-only check is held by the learner read AND protected by the media route', async () => {
     const set = stageHeldSet(scenes as never, CONTEXT, 'MATH');
     expect(set.held.map((a) => a.sceneId)).toEqual(['scene-ctx']);
+    // R-292: the media route enforces on a new-content Stage (a marker elsewhere on it).
     const source = {
-      scenes: scenes as unknown[],
+      scenes: [...scenes, withBoundary([solutionScene], 'scene-sol')[0]] as unknown[],
       stageSubjectCode: 'MATH',
-      rev: 1,
       version: { id: 'tpv-1', tenantId: '1' },
     };
     const paths = await protectedMediaOfStage('stage-ctx', {
       load: async () => source,
-      revision: async () => 1,
       context: async () => CONTEXT,
     });
     expect(isProtectedMediaPath(paths, STAGE, ['media', 'tts-c2-abc.mp3'])).toBe(true);
@@ -527,73 +546,91 @@ describe('review M1: one held set everywhere, fail closed', () => {
     ).rejects.toBeInstanceOf(AttemptHoldUnavailable);
   });
 
-  it("legacy client + context failure + no new content → today's document, links signed", async () => {
+  it("R-291: legacy client + context failure + no new content → today's document, links unsigned", async () => {
     const document = { scenes };
     const out = await applyLearnerAttemptHold({ ...base, body: document, capable: false }, failing);
     expect(out.body).toBe(document);
-    // Every candidate-able slide's files: the caller signs, so the media gate never 401s them.
-    expect(out.protectedMedia.has(`${STAGE}/media/tts-c2-abc.mp3`)).toBe(true);
-    expect(logs.warn).toHaveBeenCalledWith(
-      expect.stringContaining('attempt_release.context_unavailable_legacy'),
+    expect(out.signLinks).toBe(false);
+    expect(out.protectedMedia.size).toBe(0);
+    await vi.waitFor(() =>
+      expect(logs.warn).toHaveBeenCalledWith(
+        expect.stringContaining('attempt_release.context_unavailable_legacy'),
+      ),
     );
   });
 
   it('legacy client + new content + context failure → 503', async () => {
-    const generated = scenes.map((s) =>
-      s.id === 'scene-ctx' ? { ...s, attemptBoundary: { boundaryActionIndex: 1 } } : s,
-    );
     await expect(
-      applyLearnerAttemptHold({ ...base, body: { scenes: generated }, capable: false }, failing),
+      applyLearnerAttemptHold(
+        { ...base, body: { scenes: withBoundary(scenes, 'scene-ctx') }, capable: false },
+        failing,
+      ),
     ).rejects.toBeInstanceOf(AttemptHoldUnavailable);
   });
 
-  it('Help + context failure: fails closed only when the Stage may hold something', async () => {
-    const hold = (stageScenes: unknown[]) =>
+  it('N1: Help + context failure fails closed only for a capable request or new content', async () => {
+    const hold = (stageScenes: unknown[], capable: boolean) =>
       helpSceneHold({
         stageId: STAGE,
         versionId: 'tpv-1',
         tenantId: '1',
+        capable,
         scope: async () => null,
         deps: { ...failing, releases: null },
-      })(stageScenes as never, (stageScenes[0] ?? explainScene) as never);
-    await expect(hold([explainScene])).resolves.toBe(explainScene);
-    await expect(hold(scenes)).rejects.toMatchObject({ code: 'SCENE_RUNTIME_UNAVAILABLE' });
+      })(stageScenes as never, stageScenes[1] as never);
+    await expect(hold(scenes, false)).resolves.toBe(scenes[1]);
+    await expect(hold(scenes, true)).rejects.toMatchObject({ code: 'SCENE_RUNTIME_UNAVAILABLE' });
+    await expect(hold(withBoundary(scenes, 'scene-ctx'), false)).rejects.toMatchObject({
+      code: 'SCENE_RUNTIME_UNAVAILABLE',
+    });
   });
 
-  it('a failed media-set load is unknown (never cached as "nothing protected")', async () => {
-    const load = vi.fn(async () => Promise.reject(new Error('db down')));
-    await expect(
-      protectedMediaOfStage('stage-fail', { load, revision: async () => 1 }),
-    ).rejects.toBeInstanceOf(ProtectedMediaUnknown);
-    await expect(
-      protectedMediaOfStage('stage-fail', { load, revision: async () => 1 }),
-    ).rejects.toBeInstanceOf(ProtectedMediaUnknown);
-    expect(load).toHaveBeenCalledTimes(2);
+  it('N2: a failed media-set load is today (empty) unless the Stage is known to carry new content', async () => {
+    const failingLoad = vi.fn(async () => Promise.reject(new Error('db down')));
+    expect((await protectedMediaOfStage('stage-fail', { load: failingLoad })).size).toBe(0);
+    let now = 1_000;
+    const generated = {
+      scenes: withBoundary(scenes, 'scene-ctx') as unknown[],
+      stageSubjectCode: 'MATH',
+      version: { id: 'tpv-1', tenantId: '1' },
+    };
+    await protectedMediaOfStage('stage-known', {
+      load: async () => generated,
+      context: async () => CONTEXT,
+      now: () => now,
+    });
+    now += 61_000;
+    const deps = { load: failingLoad, now: () => now };
+    await expect(protectedMediaOfStage('stage-known', deps)).rejects.toBeInstanceOf(
+      ProtectedMediaUnknown,
+    );
+    // Never cached as "nothing protected".
+    await expect(protectedMediaOfStage('stage-known', deps)).rejects.toBeInstanceOf(
+      ProtectedMediaUnknown,
+    );
   });
 
-  it('media context failure: superset (not cached) without new content, 503 with it', async () => {
+  it('N2: media context failure: today without new content (context not read), unknown with it', async () => {
     const source = (stageScenes: unknown[]) => ({
       scenes: stageScenes,
       stageSubjectCode: 'MATH',
-      rev: 1,
       version: { id: 'tpv-1', tenantId: '1' },
     });
-    const load = vi.fn(async () => source(scenes as unknown[]));
-    const deps = { load, revision: async () => 1, ...failing };
-    const paths = await protectedMediaOfStage('stage-ctx-fail', deps);
-    expect(isProtectedMediaPath(paths, STAGE, ['media', 'tts-c2-abc.mp3'])).toBe(true);
-    await protectedMediaOfStage('stage-ctx-fail', deps);
-    expect(load).toHaveBeenCalledTimes(2);
-    const generated = scenes.map((s) =>
-      s.id === 'scene-ctx' ? { ...s, attemptBoundary: { boundaryActionIndex: 1 } } : s,
+    const context = vi.fn(failing.context);
+    const paths = await protectedMediaOfStage('stage-ctx-fail', {
+      load: async () => source(scenes as unknown[]),
+      context,
+    });
+    expect(paths.size).toBe(0);
+    expect(context).not.toHaveBeenCalled();
+    const load = vi.fn(async () => source(withBoundary(scenes, 'scene-ctx') as unknown[]));
+    await expect(protectedMediaOfStage('stage-ctx-new', { load, context })).rejects.toBeInstanceOf(
+      ProtectedMediaUnknown,
     );
-    await expect(
-      protectedMediaOfStage('stage-ctx-new', {
-        load: async () => source(generated as unknown[]),
-        revision: async () => 1,
-        ...failing,
-      }),
-    ).rejects.toBeInstanceOf(AttemptHoldUnavailable);
+    await expect(protectedMediaOfStage('stage-ctx-new', { load, context })).rejects.toBeInstanceOf(
+      ProtectedMediaUnknown,
+    );
+    expect(load).toHaveBeenCalledTimes(2);
   });
 
   it('condition 2: a typed question type marks a Stage as new content', async () => {
@@ -609,6 +646,28 @@ describe('review M1: one held set everywhere, fail closed', () => {
       { ...base, body: { scenes: [...scenes, typedQuiz] }, capable: false },
       { context: async () => CONTEXT },
     );
+    expect(JSON.stringify(out.body)).not.toContain(SOLUTION_TEXT);
+  });
+});
+
+describe('review N3: an unknown subject never ungates a one-slide check', () => {
+  it('no run subject and no Stage subject → the check is held, and a capable read withholds it', async () => {
+    const unknown = { ...CONTEXT, subjectCode: null };
+    const set = stageHeldSet(SCENES as never, unknown, null);
+    expect(set.held.map((a) => a.activityClass)).toContain('one_slide_check');
+    expect(set.ungated.map((a) => a.activityClass)).not.toContain('one_slide_check');
+    const out = await applyLearnerAttemptHold(
+      {
+        stageId: STAGE,
+        versionId: 'tpv-1',
+        tenantId: '1',
+        scope: null,
+        capable: true,
+        body: { scenes: SCENES },
+      },
+      { context: async () => unknown },
+    );
+    expect(out.heldSceneIds).toContain('scene-check');
     expect(JSON.stringify(out.body)).not.toContain(SOLUTION_TEXT);
   });
 });
@@ -638,29 +697,56 @@ describe('review M3: never hold an activity with no approved release event', () 
   });
 });
 
-describe('review M4: Help grounds on the held view for every client', () => {
-  it('withholds a held scene whatever the request declares, and fails closed', async () => {
-    const hold = helpSceneHold({
+describe('review M4 + N1: Help grounds on the held view where enforcement applies', () => {
+  it('withholds a held scene for a capable request or new content, and fails closed', async () => {
+    const make = (capable: boolean, context: () => Promise<typeof CONTEXT>) =>
+      helpSceneHold({
+        stageId: STAGE,
+        versionId: 'tpv-1',
+        tenantId: '1',
+        capable,
+        scope: async () => null,
+        deps: { context, releases: null },
+      });
+    const text = (scene: unknown) => renderSceneText(scene as AppScene, { quizAnalysis: false });
+    const generated = withBoundary(SCENES, 'scene-check');
+    for (const [capable, stage] of [
+      [true, SCENES],
+      [false, generated],
+    ] as const) {
+      const check = stage.find((s) => s.id === 'scene-check')!;
+      const shown = await make(capable, async () => CONTEXT)(stage as never, check as never);
+      expect(text(shown)).not.toContain(SOLUTION_TEXT);
+      await expect(
+        make(capable, async () => Promise.reject(new Error('down')))(
+          stage as never,
+          check as never,
+        ),
+      ).rejects.toMatchObject({ code: 'SCENE_RUNTIME_UNAVAILABLE' });
+    }
+  });
+
+  it("N1: a legacy request on an existing package grounds on today's scene, with no reads", async () => {
+    const scope = vi.fn(async () => null);
+    const context = vi.fn(async () => CONTEXT);
+    const releases = vi.fn(async () => []);
+    const check = checkScene();
+    const shown = await helpSceneHold({
       stageId: STAGE,
       versionId: 'tpv-1',
       tenantId: '1',
-      scope: async () => null,
-      deps: { context: async () => CONTEXT, releases: null },
-    });
-    const shown = await hold(SCENES as never, checkScene() as never);
-    expect(renderSceneText(shown as AppScene, { quizAnalysis: false })).not.toContain(
-      SOLUTION_TEXT,
-    );
-    const failing = helpSceneHold({
-      stageId: STAGE,
-      versionId: 'tpv-1',
-      tenantId: '1',
-      scope: async () => null,
-      deps: { context: async () => Promise.reject(new Error('down')), releases: null },
-    });
-    await expect(failing(SCENES as never, checkScene() as never)).rejects.toMatchObject({
-      code: 'SCENE_RUNTIME_UNAVAILABLE',
-    });
+      capable: false,
+      scope,
+      deps: { context, releases },
+    })(SCENES as never, check as never);
+    expect(shown).toBe(check);
+    expect(text(shown)).toContain(SOLUTION_TEXT);
+    expect(scope).not.toHaveBeenCalled();
+    expect(context).not.toHaveBeenCalled();
+    expect(releases).not.toHaveBeenCalled();
+    function text(scene: unknown) {
+      return renderSceneText(scene as AppScene, { quizAnalysis: false });
+    }
   });
 });
 

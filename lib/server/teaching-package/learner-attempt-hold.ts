@@ -5,10 +5,14 @@
  *
  * Review fixes (5 Dec 2026):
  * - **M1: one held set everywhere.** `stageHeldSet` is the only computation: the union of the
- *   structural and the book-map detection (`resolveHeldSet`). The book-map context is read
- *   for every read (cached per version), legacy clients included. A failed context read
- *   **fails closed** (`AttemptHoldUnavailable` → 503, retryable), never a structural
- *   fallback that could deliver a context-only check whole.
+ *   structural and the book-map detection (`resolveHeldSet`). On an enforcing read (a
+ *   capable client, or a Stage with new content) a failed context read **fails closed**
+ *   (`AttemptHoldUnavailable` → 503, retryable), never a structural fallback that could
+ *   deliver a context-only check whole.
+ * - **Governing invariant (review N1–N4, R-291):** a client without `attempt_release_v1` on a
+ *   Stage with no new content gets exactly today's behaviour on every path, including when
+ *   the context read, the Stage load or the database fails. Its context read is best effort,
+ *   not awaited, and only logs.
  * - **M3:** only activities with an approved release event are held; the others keep
  *   today's delivery for every client, logged per delivery (`attempt_release.no_release_event`).
  * - **Condition 2:** a Stage with new content (boundary markers, the DG4/DG5 actions, the
@@ -69,8 +73,13 @@ export interface LearnerAttemptHoldDeps {
   context?: (versionId: string, tenantId: string) => Promise<StageReleaseContext>;
   /** The backend release read; `null` when the integration is not configured. */
   releases?: ((request: ActivityReleasesRequest) => Promise<ActivityReleaseEntry[]>) | null;
-  /** The whole Stage, for a per-scene read (detection needs the neighbours). */
-  loadScenes?: (stageId: string) => Promise<SceneLike[] | null>;
+  /**
+   * The whole Stage, for a per-scene read (detection needs the neighbours). Review N3: it
+   * may carry the Stage's own subject, which the per-scene body does not.
+   */
+  loadScenes?: (
+    stageId: string,
+  ) => Promise<SceneLike[] | { scenes: SceneLike[]; stageSubjectCode: string | null } | null>;
 }
 
 export interface LearnerAttemptHoldInput {
@@ -82,26 +91,17 @@ export interface LearnerAttemptHoldInput {
   capable: boolean;
   /** The Stage's own subject (`stage.subjectCode`), when the retained run has none. */
   stageSubjectCode?: string | null;
-  /**
-   * Help (review M4): withhold held activities whatever the client declares. A context
-   * failure still fails closed for it (Help grounding is not "today's delivery").
-   */
-  withholdForAll?: boolean;
 }
 
 /**
  * Every file of every candidate-able slide (a `worked_example` or a structural candidate):
- * the fail-closed superset when no book-map context can be read (media route, legacy read).
+ * the media route's superset for a new-content Stage that is no version's current Stage.
  */
 export function candidateAbleMediaPaths(scenes: readonly SceneLike[]): Set<string> {
   return heldSceneMediaPaths(
     scenes,
     candidateAbleSceneIds(scenes).map((sceneId) => ({ sceneId }) as HeldActivity),
   );
-}
-
-function candidateAbleCount(scenes: readonly SceneLike[]): number {
-  return candidateAbleSceneIds(scenes).length;
 }
 
 function candidateAbleSceneIds(scenes: readonly SceneLike[]): string[] {
@@ -123,32 +123,11 @@ export interface LearnerAttemptHoldResult {
   protectedMedia: Set<string>;
   heldSceneIds: string[];
   /**
-   * A candidate-able slide (a `worked_example` or a structural candidate) references media
-   * stored under ANOTHER Stage id: the media route protects such files without a context
-   * (`protected-media.ts`), so the caller signs the links.
+   * R-291/R-292: sign the learner's media links. True exactly where the media route
+   * enforces (a Stage with new content); never on a Stage with no new content, which keeps
+   * today's links for every client.
    */
-  foreignCandidateMedia?: boolean;
-}
-
-/** See `LearnerAttemptHoldResult.foreignCandidateMedia`. */
-export function referencesForeignCandidateMedia(
-  scenes: readonly SceneLike[],
-  stageId: string,
-): boolean {
-  const structural = new Set(
-    detectAttemptBoundaries(scenes, {})
-      .filter((d) => d.candidate !== 'none')
-      .map((d) => d.sceneId),
-  );
-  return scenes.some((scene) => {
-    const role = (scene.content as { contentRole?: unknown } | null | undefined)?.contentRole;
-    if (role !== 'worked_example' && !structural.has(scene.id)) return false;
-    const text = JSON.stringify({ actions: scene.actions, content: scene.content });
-    for (const match of text.matchAll(/\/api\/classroom-media\/([A-Za-z0-9_-]+)\//g)) {
-      if (match[1] !== stageId) return true;
-    }
-    return false;
-  });
+  signLinks: boolean;
 }
 
 export interface StageHeldSet {
@@ -259,14 +238,23 @@ export function stageHeldSet(
   context: StageReleaseContext,
   stageSubjectCode?: string | null,
 ): StageHeldSet {
-  const subjectCode = context.subjectCode ?? stageSubjectCode ?? null;
-  const { held, ungated } = resolveHeldSet(
+  const subjectCode = context.subjectCode || stageSubjectCode || null;
+  const resolved = resolveHeldSet(
     {
       structural: detectAttemptBoundaries(scenes, {}),
       context: detectAttemptBoundaries(scenes, context.detector),
     },
     subjectCode,
   );
+  // Review N3: an unknown subject never ungates a one-slide check. It stays held, with no
+  // release event until the subject is known (fail closed on the enforcing paths).
+  const unknownSubject = !subjectCode || !subjectCode.trim();
+  const held = unknownSubject
+    ? [...resolved.held, ...resolved.ungated.filter((a) => a.activityClass === 'one_slide_check')]
+    : resolved.held;
+  const ungated = unknownSubject
+    ? resolved.ungated.filter((a) => a.activityClass !== 'one_slide_check')
+    : resolved.ungated;
   return {
     held,
     ungated,
@@ -328,20 +316,31 @@ async function releasedFor(
 }
 
 /**
- * Review M4: the Help grounding view of a scene, for BOTH Help paths (`help-service.ts`,
- * `legacy-help-service.ts` → `readVersionScene`), whatever the request declares: a held,
- * unreleased activity is withheld (the release read uses the student when there is one;
- * without one, or on any failure, it stays held). A Stage that holds nothing, or only
- * activities with no approved event, grounds on the stored scene as before.
+ * The Help grounding view of a scene, for BOTH Help paths (`help-service.ts`, and
+ * `legacy-help-service.ts` → `readVersionScene`).
+ *
+ * Review N1 (R-291): the hold applies only where enforcement applies, a capable request or a
+ * Stage that carries new content. Everywhere else (every existing package for a legacy
+ * client, and the backend runner's Help card on existing packages) Help grounds on the
+ * stored scene exactly as before: no access check, no context read, no release read, no new
+ * failure mode. Where it applies: a held, unreleased activity is withheld (the release read
+ * uses the student when there is one); a context failure fails closed.
  */
 export function helpSceneHold(options: {
   stageId: string;
   versionId: string;
   tenantId: string;
+  /** The request declared `attempt_release_v1`. */
+  capable: boolean;
   scope: () => Promise<LearnerAccessScope | null>;
   deps: Pick<LearnerAttemptHoldDeps, 'context' | 'releases'>;
-}): <S extends SceneLike>(scenes: readonly S[], scene: S) => Promise<S> {
-  return async (scenes, scene) => {
+}): <S extends SceneLike>(
+  scenes: readonly S[],
+  scene: S,
+  stageSubjectCode?: string | null,
+) => Promise<S> {
+  return async (scenes, scene, stageSubjectCode) => {
+    if (!options.capable && !isNewContentStage(scenes)) return scene;
     const scope = await options.scope().catch(() => null);
     try {
       const result = await applyLearnerAttemptHold(
@@ -351,16 +350,15 @@ export function helpSceneHold(options: {
           versionId: options.versionId,
           tenantId: options.tenantId,
           scope,
-          // Help is no client delivery: it withholds for every request (M4), and fails
-          // closed only where the context matters (R-290).
-          capable: false,
-          withholdForAll: true,
+          capable: options.capable,
+          ...(stageSubjectCode ? { stageSubjectCode } : {}),
         },
         { ...options.deps, loadScenes: async () => scenes as unknown as SceneLike[] },
       );
       return result.body as typeof scene;
     } catch (error) {
-      // Fail closed: no grounding on a scene whose held set cannot be computed.
+      // Fail closed (enforcing paths only): no grounding on a scene whose held set cannot be
+      // computed.
       if (error instanceof AttemptHoldUnavailable) {
         throw new TeachingPackageError(
           'SCENE_RUNTIME_UNAVAILABLE',
@@ -372,85 +370,75 @@ export function helpSceneHold(options: {
   };
 }
 
-/** D5: withhold the held activities of a learner read (whole document or one scene). */
+/**
+ * D5: withhold the held activities of a learner read (whole document or one scene).
+ *
+ * Governing invariant (R-291, DEC-04 i): a client without `attempt_release_v1` on a Stage
+ * that carries no new content gets exactly today's body, whatever happens: the context read,
+ * the Stage load or the database may fail and the output is unchanged (the context is read
+ * only to log the DEC-04 (i) gap, best effort). Enforcement (withholding, and failing closed)
+ * applies only to a capable client or a Stage with new content (condition 2).
+ */
 export async function applyLearnerAttemptHold(
   input: LearnerAttemptHoldInput,
   deps: LearnerAttemptHoldDeps,
 ): Promise<LearnerAttemptHoldResult> {
-  const unchanged = { body: input.body, protectedMedia: new Set<string>(), heldSceneIds: [] };
+  const unchanged: LearnerAttemptHoldResult = {
+    body: input.body,
+    protectedMedia: new Set<string>(),
+    heldSceneIds: [],
+    signLinks: false,
+  };
   const documentScenes = scenesOf(input.body);
   const single = documentScenes ? null : isScene(input.body) ? input.body : null;
   if (!documentScenes && !single) return unchanged;
-  const scenes =
-    documentScenes ?? (deps.loadScenes ? await deps.loadScenes(input.stageId) : null) ?? [];
-  if (scenes.length === 0) {
-    // A per-scene read whose Stage cannot be loaded: fail closed (review M1).
-    if (single) throw new AttemptHoldUnavailable();
+  let scenes: SceneLike[] | null = documentScenes;
+  let stageSubjectCode = input.stageSubjectCode ?? null;
+  if (!scenes) {
+    try {
+      const loaded = deps.loadScenes ? await deps.loadScenes(input.stageId) : null;
+      if (Array.isArray(loaded)) {
+        scenes = loaded;
+      } else if (loaded) {
+        scenes = loaded.scenes;
+        stageSubjectCode = stageSubjectCode ?? loaded.stageSubjectCode;
+      }
+    } catch {
+      scenes = null;
+    }
+  }
+  if (!scenes || scenes.length === 0) {
+    // Review N4: a per-scene read whose Stage cannot be loaded. A legacy client gets the
+    // scene unchanged unless the scene itself is new content; a capable client fails closed.
+    if (single && (input.capable || isNewContentStage([single]))) {
+      throw new AttemptHoldUnavailable();
+    }
     return unchanged;
   }
-  const foreignCandidateMedia = referencesForeignCandidateMedia(scenes, input.stageId);
-  const unchangedSigned = { ...unchanged, foreignCandidateMedia };
-  // Review M1: every client, the same context-based detection. A context failure fails
-  // closed (503) only where the context changes the outcome (R-290): a capable client, a
-  // Help view, or a Stage with new content. A legacy read of a Stage without new content
-  // gets today's delivery whatever the held set says (DEC-04 i), so it is served as today,
-  // with every candidate-able slide's links signed (the media route may protect them).
-  // Help: only when the Stage may hold something (a candidate-able slide) or is new.
-  const contextMatters =
-    input.capable ||
-    isNewContentStage(scenes) ||
-    (input.withholdForAll === true && candidateAbleCount(scenes) > 0);
+  const newContent = isNewContentStage(scenes);
+  if (!input.capable && !newContent) {
+    // Not awaited: the legacy read's latency and outcome stay today's.
+    void logLegacyGap(scenes, { ...input, stageSubjectCode }, deps);
+    return unchanged;
+  }
+  // Enforcing path: the book-map context is required; a failure fails closed (review M1).
   let context: StageReleaseContext;
   try {
     if (!deps.context) throw new Error('no context reader');
     context = await deps.context(input.versionId, input.tenantId);
   } catch (error) {
-    if (contextMatters) throw new AttemptHoldUnavailable(error);
-    log.warn(
-      JSON.stringify({
-        event: 'attempt_release.context_unavailable_legacy',
-        versionId: input.versionId,
-      }),
-    );
-    return {
-      body: input.body,
-      protectedMedia: candidateAbleMediaPaths(scenes),
-      heldSceneIds: [],
-      foreignCandidateMedia,
-    };
+    throw new AttemptHoldUnavailable(error);
   }
-  const set = stageHeldSet(scenes, context, input.stageSubjectCode ?? null);
-  if (set.ungated.length > 0) {
-    // Review M3: no approved release event → never held; the gap is logged per delivery.
-    log.info(
-      JSON.stringify({
-        event: 'attempt_release.no_release_event',
-        versionId: input.versionId,
-        activities: set.ungated.length,
-      }),
-    );
-  }
-  if (set.held.length === 0) return unchangedSigned;
-  if (!input.capable && !input.withholdForAll && !set.newContent) {
-    // DEC-04 (i): existing packages keep today's delivery for this client; gap logged.
-    log.info(
-      JSON.stringify({
-        event: 'attempt_release.legacy_delivery',
-        versionId: input.versionId,
-        heldScenes: set.held.length,
-      }),
-    );
-    return {
-      body: input.body,
-      protectedMedia: set.protectedMedia,
-      heldSceneIds: [],
-      foreignCandidateMedia,
-    };
-  }
-  const released =
-    input.capable || input.withholdForAll
-      ? await releasedFor(set.held, input, deps, set.subjectCode)
-      : new Set<string>();
+  const set = stageHeldSet(scenes, context, stageSubjectCode);
+  logUngated(set, input);
+  // Review N2: the media route enforces exactly on new-content Stages (`protected-media.ts`,
+  // which may protect a predecessor Stage's files too), so every learner link of such a
+  // Stage is signed; never on a Stage with no new content.
+  const signLinks = newContent;
+  if (set.held.length === 0) return { ...unchanged, signLinks };
+  const released = input.capable
+    ? await releasedFor(set.held, input, deps, set.subjectCode)
+    : new Set<string>();
   const withheld = withholdStageScenes(scenes, set.held, {
     released,
     subjectCode: set.subjectCode,
@@ -461,7 +449,7 @@ export async function applyLearnerAttemptHold(
       body: { ...(input.body as Record<string, unknown>), scenes: withheld.scenes },
       protectedMedia: set.protectedMedia,
       heldSceneIds: withheld.heldSceneIds,
-      foreignCandidateMedia,
+      signLinks,
     };
   }
   // The gated per-scene read: the full scene once released, else its withheld form.
@@ -472,6 +460,54 @@ export async function applyLearnerAttemptHold(
     body,
     protectedMedia: set.protectedMedia,
     heldSceneIds: withheld.heldSceneIds,
-    foreignCandidateMedia,
+    signLinks,
   };
+}
+
+function logUngated(set: StageHeldSet, input: LearnerAttemptHoldInput): void {
+  if (set.ungated.length === 0) return;
+  // Review M3: no approved release event → never held; the gap is logged per delivery.
+  log.info(
+    JSON.stringify({
+      event: 'attempt_release.no_release_event',
+      versionId: input.versionId,
+      activities: set.ungated.length,
+    }),
+  );
+}
+
+/**
+ * DEC-04 (i): the legacy delivery gap, logged per delivery. Best effort only: the body is
+ * today's whatever this read does, and no failure here can change it.
+ */
+async function logLegacyGap(
+  scenes: readonly SceneLike[],
+  input: LearnerAttemptHoldInput,
+  deps: LearnerAttemptHoldDeps,
+): Promise<void> {
+  try {
+    if (!deps.context) return;
+    const set = stageHeldSet(
+      scenes,
+      await deps.context(input.versionId, input.tenantId),
+      input.stageSubjectCode ?? null,
+    );
+    logUngated(set, input);
+    if (set.held.length > 0) {
+      log.info(
+        JSON.stringify({
+          event: 'attempt_release.legacy_delivery',
+          versionId: input.versionId,
+          heldScenes: set.held.length,
+        }),
+      );
+    }
+  } catch {
+    log.warn(
+      JSON.stringify({
+        event: 'attempt_release.context_unavailable_legacy',
+        versionId: input.versionId,
+      }),
+    );
+  }
 }

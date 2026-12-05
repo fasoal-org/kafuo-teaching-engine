@@ -3,17 +3,25 @@
  * are protected. The media route asks a valid signed link for each of them **whatever
  * `ACCESS_CODE` says**, and serves them `private, no-store` (never `public, immutable`).
  *
- * Review M1 (5 Dec 2026): the set is THE held set of the learner read (`stageHeldSet`: union
- * of structural and book-map detection, approved events only), computed with the version
- * whose current Stage this is. A Stage that is no version's current Stage (a predecessor
- * whose media a successor still references) has no context to read: every file of every
- * candidate-able slide (a `worked_example` or a structural candidate) is protected, a
- * superset. A load or context failure is **thrown** (the route answers 503) and never cached
- * as "nothing protected". The cache is keyed by the Stage revision, so an edit or a
- * regeneration is seen at once.
+ * Review N2 (R-292): enforcement applies only to a Stage that carries NEW content (condition
+ * 2), the only Stage whose learner reads sign their links without `ACCESS_CODE`
+ * (`LearnerAttemptHoldResult.signLinks`). Every other classroom (no teaching package, or a
+ * package with no new content) is served exactly as before, whatever happens: every read
+ * of this module is inside one try, and a failure there falls through to today's
+ * behaviour, never 503 or 401.
+ *
+ * On a new-content Stage the set is THE held set of the learner read (`stageHeldSet`),
+ * computed with the version whose current Stage this is; a Stage that is no version's
+ * current Stage (a predecessor whose media a successor still references) protects every
+ * file of every candidate-able slide, a superset. On a Stage KNOWN to carry new content, a
+ * load or context failure is never "nothing protected" and never cached: it throws
+ * `ProtectedMediaUnknown` and the route treats the requested file as protected (a learner's
+ * links on such a Stage are signed, so they still play).
+ *
+ * No per-request query: an entry is reused for `TTL_MS` (an edit or a regeneration is seen
+ * within it; the learner read withholds the held scenes' links at once regardless).
  */
 import {
-  AttemptHoldUnavailable,
   cachedStageReleaseContext,
   candidateAbleMediaPaths,
   isNewContentStage,
@@ -22,39 +30,31 @@ import {
 } from '@/lib/server/teaching-package/learner-attempt-hold';
 
 const MAX_ENTRIES = 256;
+const TTL_MS = 60_000;
 
 export interface ProtectedStageSource {
   scenes: unknown[];
   stageSubjectCode: string | null;
-  /** `document_stage_revision.rev`. */
-  rev: number;
-  /** The version whose current Stage this is, or `null`. */
+  /** The version whose current Stage this is, or `null` (read only for new content). */
   version: { id: string; tenantId: string } | null;
 }
 
 export interface ProtectedMediaDeps {
   /** `null`: no teaching-package Stage of this id (nothing to protect). */
   load?: (stageId: string) => Promise<ProtectedStageSource | null>;
-  /** The revision alone (cheap), to validate a cached entry. */
-  revision?: (stageId: string) => Promise<number | null>;
   context?: (versionId: string, tenantId: string) => Promise<StageReleaseContext>;
+  now?: () => number;
 }
 
-const cache = new Map<string, { rev: number; paths: Set<string> }>();
+/**
+ * `at: 0` marks a Stage known to carry new content whose set could not be computed: never
+ * served from the cache, only remembered so a later load failure still fails closed.
+ */
+const cache = new Map<string, { at: number; newContent: boolean; paths: Set<string> }>();
 
 async function pool() {
   const { getServerPersistenceProvider } = await import('@/lib/persistence/server-provider');
   return (await getServerPersistenceProvider(process.env.DATABASE_URL ?? '')).pool;
-}
-
-async function defaultRevision(stageId: string): Promise<number | null> {
-  const result = await (
-    await pool()
-  ).query<{ rev: string | number }>('SELECT rev FROM document_stage_revision WHERE stage_id = $1', [
-    stageId,
-  ]);
-  const row = result.rows[0];
-  return row ? Number(row.rev) : null;
 }
 
 async function defaultLoad(stageId: string): Promise<ProtectedStageSource | null> {
@@ -67,6 +67,11 @@ async function defaultLoad(stageId: string): Promise<ProtectedStageSource | null
     scenes?: unknown[];
   } | null;
   if (!document) return null;
+  const scenes = document.scenes ?? [];
+  const stageSubjectCode =
+    typeof document.stage?.subjectCode === 'string' ? document.stage.subjectCode : null;
+  // The version is needed only to enforce; a Stage with no new content costs no more.
+  if (!isNewContentStage(scenes)) return { scenes, stageSubjectCode, version: null };
   const versions = await (
     await pool()
   ).query<{ id: string; tenant_id: string }>(
@@ -76,16 +81,13 @@ async function defaultLoad(stageId: string): Promise<ProtectedStageSource | null
   );
   const version = versions.rows[0];
   return {
-    scenes: document.scenes ?? [],
-    stageSubjectCode:
-      typeof document.stage?.subjectCode === 'string' ? document.stage.subjectCode : null,
-    rev: (await defaultRevision(stageId)) ?? 0,
+    scenes,
+    stageSubjectCode,
     version: version ? { id: version.id, tenantId: String(version.tenant_id) } : null,
   };
 }
 
-/** Every file of every candidate-able slide: the fail-closed superset without a context. */
-/** R-290: the Stage could not be loaded; the requested file is treated as protected. */
+/** The set of a known new-content Stage could not be read; the file is treated as protected. */
 export class ProtectedMediaUnknown extends Error {
   constructor(cause?: unknown) {
     super('the protected media set could not be read');
@@ -94,47 +96,57 @@ export class ProtectedMediaUnknown extends Error {
   }
 }
 
-/** `<stageId>/<media|audio>/<file>` paths of a Stage's protected files (empty: none). */
+function remember(stageId: string, entry: { at: number; newContent: boolean; paths: Set<string> }) {
+  if (!cache.has(stageId) && cache.size >= MAX_ENTRIES) {
+    cache.delete(cache.keys().next().value as string);
+  }
+  cache.set(stageId, entry);
+}
+
+/**
+ * `<stageId>/<media|audio>/<file>` paths of a Stage's protected files (empty: none, today's
+ * behaviour). Throws only `ProtectedMediaUnknown`, and only for a Stage known to carry new
+ * content.
+ */
 export async function protectedMediaOfStage(
   stageId: string,
   deps: ProtectedMediaDeps = {},
 ): Promise<Set<string>> {
   // Teaching packages live only in the server database: without one there is none to protect.
   if (!deps.load && !process.env.DATABASE_URL) return new Set();
-  const revision = deps.revision ?? defaultRevision;
+  const now = (deps.now ?? Date.now)();
   const hit = cache.get(stageId);
-  if (hit && ((await revision(stageId)) ?? -1) === hit.rev) return hit.paths;
+  if (hit && hit.at > 0 && now - hit.at < TTL_MS) return hit.paths;
+  const knownNewContent = hit?.newContent === true;
   let source: ProtectedStageSource | null;
   try {
     source = await (deps.load ?? defaultLoad)(stageId);
   } catch (error) {
-    // R-290: unknown, never "nothing protected" and never cached. The route treats the
-    // requested file as protected (signed link, no-store) instead of failing the read.
-    throw new ProtectedMediaUnknown(error);
+    // Never cached. Unknown on a Stage known to carry new content; today's otherwise.
+    if (knownNewContent) throw new ProtectedMediaUnknown(error);
+    return new Set();
+  }
+  if (!source || source.scenes.length === 0 || !isNewContentStage(source.scenes)) {
+    remember(stageId, { at: now, newContent: false, paths: new Set() });
+    return new Set();
   }
   let paths: Set<string>;
-  if (!source || source.scenes.length === 0) {
-    paths = new Set();
-  } else if (!source.version) {
+  if (!source.version) {
     paths = candidateAbleMediaPaths(source.scenes as never);
   } else {
-    const readContext =
-      deps.context ??
-      (async (versionId: string, tenantId: string) =>
-        cachedStageReleaseContext(await pool(), versionId, tenantId));
     try {
+      const readContext =
+        deps.context ??
+        (async (versionId: string, tenantId: string) =>
+          cachedStageReleaseContext(await pool(), versionId, tenantId));
       const context = await readContext(source.version.id, source.version.tenantId);
       paths = stageHeldSet(source.scenes as never, context, source.stageSubjectCode).protectedMedia;
     } catch (error) {
-      // R-290: only a Stage with new content depends on the context for its media (503);
-      // otherwise the candidate-able superset, not cached.
-      if (isNewContentStage(source.scenes)) throw new AttemptHoldUnavailable(error);
-      return candidateAbleMediaPaths(source.scenes as never);
+      remember(stageId, { at: 0, newContent: true, paths: new Set() });
+      throw new ProtectedMediaUnknown(error);
     }
   }
-  if (cache.size >= MAX_ENTRIES) cache.delete(cache.keys().next().value as string);
-  // A Stage that is no package (no revision row) is cached as -1 until one appears.
-  cache.set(stageId, { rev: source ? source.rev : -1, paths });
+  remember(stageId, { at: now, newContent: true, paths });
   return paths;
 }
 

@@ -372,6 +372,49 @@ export interface LegacyHelpDeps {
 }
 
 /**
+ * The runner slide's grounding view through the real reader (`readVersionScene`). Throws on
+ * any miss; `resolveSlide` turns that into "no slide grounding". Exported for the R-291
+ * invariant test.
+ */
+export async function readLegacyHelpSlide(
+  request: Pick<LegacyHelpTurnRequest, 'tenantId' | 'studentRef' | 'lesson' | 'helpScope'>,
+  pool: LearnerSceneDeps['pool'],
+): Promise<{ sceneTitle: string; sceneText: string }> {
+  const slide = request.helpScope.slide;
+  if (!slide) throw new TeachingPackageError('NOT_FOUND', 'no runner slide');
+  const lesson = request.lesson;
+  // Review M4 + N1: the backend-originated Help card (no client capability) grounds on the
+  // held set's view only on a Stage with new content; elsewhere the stored slide, as before
+  // (R-291). On new content a failure drops the slide grounding (`resolveSlide`).
+  const hold = helpSceneHold({
+    stageId: '',
+    versionId: slide.versionId,
+    tenantId: request.tenantId,
+    capable: false,
+    scope: async () =>
+      lesson
+        ? {
+            tenantId: request.tenantId,
+            studentRef: request.studentRef,
+            learningItemId: lesson.learningItemId,
+            learningItemType: lesson.learningItemType,
+          }
+        : null,
+    deps: {
+      context: (version, tenant) => cachedStageReleaseContext(pool, version, tenant),
+      releases: isKafuoIntegrationConfigured()
+        ? (body) => getKafuoIntegrationClient().activityReleases(body)
+        : null,
+    },
+  }) as NonNullable<LearnerSceneDeps['hold']>;
+  const scene = await readVersionScene(
+    { pool, hold },
+    { tenantId: request.tenantId, versionId: slide.versionId, sceneId: slide.sceneId },
+  );
+  return { sceneTitle: scene.sceneTitle, sceneText: scene.sceneText };
+}
+
+/**
  * The slide the student is on, as scene grounding. A miss never fails the card: the card
  * is still answered from the request's own units, exactly as before the slide was sent.
  */
@@ -384,32 +427,10 @@ async function resolveSlide(
   const input = { tenantId: request.tenantId, versionId: slide.versionId, sceneId: slide.sceneId };
   try {
     if (deps.loadSlide) return await deps.loadSlide(input);
-    const pool = deps.queryable as unknown as LearnerSceneDeps['pool'];
-    const lesson = request.lesson;
-    // Review M4: the backend-originated Help card grounds on the held set's view of the
-    // slide, like the TE Help path; a failure drops the slide grounding (caught below).
-    const hold = helpSceneHold({
-      stageId: '',
-      versionId: slide.versionId,
-      tenantId: request.tenantId,
-      scope: async () =>
-        lesson
-          ? {
-              tenantId: request.tenantId,
-              studentRef: request.studentRef,
-              learningItemId: lesson.learningItemId,
-              learningItemType: lesson.learningItemType,
-            }
-          : null,
-      deps: {
-        context: (version, tenant) => cachedStageReleaseContext(pool, version, tenant),
-        releases: isKafuoIntegrationConfigured()
-          ? (body) => getKafuoIntegrationClient().activityReleases(body)
-          : null,
-      },
-    }) as NonNullable<LearnerSceneDeps['hold']>;
-    const scene = await readVersionScene({ pool, hold }, input);
-    return { sceneTitle: scene.sceneTitle, sceneText: scene.sceneText };
+    return await readLegacyHelpSlide(
+      request,
+      deps.queryable as unknown as LearnerSceneDeps['pool'],
+    );
   } catch (error) {
     log.warn(
       JSON.stringify({

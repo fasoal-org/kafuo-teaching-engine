@@ -915,8 +915,17 @@ function attemptHoldFor(
         const { getOwnerScopedDocumentStore } =
           await import('@/lib/server/agent-runtime/owner-scoped-documents');
         const store = await getOwnerScopedDocumentStore(TEACHING_PACKAGE_STAGE_OWNER);
-        const document = (await store.loadDocument(stageId)) as { scenes?: unknown[] } | null;
-        return (document?.scenes ?? null) as never;
+        const document = (await store.loadDocument(stageId)) as {
+          stage?: { subjectCode?: unknown };
+          scenes?: unknown[];
+        } | null;
+        if (!document?.scenes) return null;
+        // Review N3: the per-scene body carries no Stage; its subject comes from here.
+        const subject = document.stage?.subjectCode;
+        return {
+          scenes: document.scenes as never,
+          stageSubjectCode: typeof subject === 'string' ? subject : null,
+        };
       },
     },
   };
@@ -950,8 +959,7 @@ async function withLearnerDelivery(
   }
   // (1a) GTP DG1-WP3 T6: held activities withheld (before any link is signed), then the
   // quiz keys stripped from whatever is delivered.
-  let protectedMedia = new Set<string>();
-  let foreignCandidateMedia = false;
+  let signLinks = false;
   if (learner && hold) {
     try {
       const stageSubjectCode = (delivered as { stage?: { subjectCode?: unknown } } | null)?.stage
@@ -965,8 +973,7 @@ async function withLearnerDelivery(
         hold.deps,
       );
       delivered = held.body as typeof delivered;
-      protectedMedia = held.protectedMedia;
-      foreignCandidateMedia = held.foreignCandidateMedia === true;
+      signLinks = held.signLinks;
     } catch (error) {
       // Review M1: the held set could not be computed; never deliver what it might hold.
       if (error instanceof AttemptHoldUnavailable) {
@@ -996,12 +1003,11 @@ async function withLearnerDelivery(
   // `POST /api/teaching-packages/{versionId}/quiz-grades`.
   if (learner) delivered = sanitizeLearnerDelivery(delivered) as typeof delivered;
   let overlaid = await applyComplianceOverlay(delivered, await getVerdictStore());
-  // D6 (c): a protected file needs a signed link even without ACCESS_CODE. The media route
-  // uses this read's held set for this Stage (review M1); for media stored under ANOTHER
-  // Stage id (a successor's clone, which is no version's current Stage) it protects every
-  // candidate-able slide's files, so those links are signed too. Review m9: a pinned-delivery
-  // change in open mode, to verify on mobile.
-  if (learner && (process.env.ACCESS_CODE || protectedMedia.size > 0 || foreignCandidateMedia)) {
+  // D6 (c): a protected file needs a signed link even without ACCESS_CODE. Review N2
+  // (R-292): the media route enforces only on a Stage with new content, so exactly those
+  // reads sign every link (`signLinks`); a Stage with no new content keeps today's links.
+  // Review m9: a pinned-delivery change in open mode, to verify on mobile.
+  if (learner && (process.env.ACCESS_CODE || signLinks)) {
     overlaid = signLearnerMediaUrls(overlaid, Math.floor(grantExpMs / 1000), scope);
   }
   if (overlaid === body) return response;

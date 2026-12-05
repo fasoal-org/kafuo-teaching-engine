@@ -32,9 +32,14 @@ export interface LearnerSceneDeps {
   /**
    * GTP DG1-WP3 T6 (D7): the learner's view of a held scene (protected actions and elements
    * withheld until the backend records its release). Help then grounds on what the learner
-   * may see. Absent → the stored scene, exactly as before.
+   * may see. Absent → the stored scene, exactly as before. Review N3: it receives the
+   * Stage's own subject (`stage.subjectCode`) for a retained run that has none.
    */
-  hold?: (scenes: readonly AppScene[], scene: AppScene) => Promise<AppScene>;
+  hold?: (
+    scenes: readonly AppScene[],
+    scene: AppScene,
+    stageSubjectCode?: string | null,
+  ) => Promise<AppScene>;
 }
 
 export interface LearnerSceneInput {
@@ -89,7 +94,14 @@ export async function readLearnerScene(
   if (!document) throw notFound();
   const scene = (document.scenes as AppScene[]).find((entry) => entry.id === input.sceneId);
   if (!scene) throw notFound();
-  const shown = deps.hold ? await deps.hold(document.scenes as AppScene[], scene) : scene;
+  const stageSubjectCode = (document as { stage?: { subjectCode?: unknown } }).stage?.subjectCode;
+  const shown = deps.hold
+    ? await deps.hold(
+        document.scenes as AppScene[],
+        scene,
+        typeof stageSubjectCode === 'string' ? stageSubjectCode : null,
+      )
+    : scene;
   return {
     version,
     document,

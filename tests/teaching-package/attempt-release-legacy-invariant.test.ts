@@ -1,0 +1,561 @@
+import { EventEmitter } from 'events';
+
+import type { NextRequest } from 'next/server';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+/**
+ * GTP DG1-WP3 review §5 (N1–N4, R-291/R-292): the governing invariant.
+ *
+ * "A client without `attempt_release_v1`, on a Stage that carries no new content, gets
+ * exactly today's behaviour on every path — document read, per-scene read, Help (both
+ * paths), media — including when the context read, the Stage load or the database fails."
+ *
+ * Every path is driven through its real wiring (the persistence route's hold inputs, the TE
+ * Help anchor, the backend Help card's slide reader, the media route over the real
+ * protected-media module); only the storage, the backend client and the file system are
+ * stubbed. "Today" is the same read without the hold. The capable and new-content
+ * counterparts still fail closed.
+ */
+
+const STAGE = 'stage-inv';
+const VERSION = 'tpv-inv';
+const TENANT = '7';
+const SOLUTION_TEXT = 'نعوّض الميل والمقطع، فتطلع المعادلة واي يساوي اثنين إكس زائد ثلاثة.';
+const ITEM = '1) اكتب معادلة المستقيم الذي ميله 2 ومقطعه 3.';
+
+type Fault = 'none' | 'context' | 'stage-load' | 'db';
+
+const state = vi.hoisted(() => ({
+  fault: 'none' as 'none' | 'context' | 'stage-load' | 'db',
+  document: null as unknown,
+  /** The retained run's subject (N3: `null` = the run has none). */
+  runSubject: 'MATH' as string | null,
+  calls: { context: 0, releases: 0, access: 0, query: 0 },
+  realpath: vi.fn(),
+  stat: vi.fn(),
+  createReadStream: vi.fn(),
+}));
+
+// Only the classroom files are stubbed; every other read (prompt snippets) is real.
+vi.mock('fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('fs')>();
+  const ours = (file: unknown) => String(file).includes('stage-inv');
+  const promises = {
+    ...actual.promises,
+    realpath: (file: string, ...rest: never[]) =>
+      ours(file) ? state.realpath(file) : actual.promises.realpath(file, ...rest),
+    stat: (file: string, ...rest: never[]) =>
+      ours(file) ? state.stat(file) : actual.promises.stat(file, ...rest),
+  };
+  const createReadStream = (file: string, ...rest: never[]) =>
+    ours(file) ? state.createReadStream(file) : actual.createReadStream(file, ...rest);
+  return {
+    ...actual,
+    default: { ...actual, promises, createReadStream },
+    promises,
+    createReadStream,
+  };
+});
+vi.mock('@/lib/logger', () => ({
+  createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
+}));
+vi.mock('@/lib/persistence/teaching-package', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/persistence/teaching-package')>()),
+  readVersion: vi.fn(async () => ({
+    id: VERSION,
+    tenantId: TENANT,
+    status: 'approved',
+    currentStageId: STAGE,
+  })),
+  readRetainedVersionContext: vi.fn(async () => {
+    state.calls.context += 1;
+    if (state.fault === 'context' || state.fault === 'db') throw new Error('context down');
+    return {
+      inputSnapshot: {
+        subjectCode: state.runSubject,
+        bookStructure: {
+          units: [
+            { contentUnitId: 'u-key', element: 'key_concept' },
+            { contentUnitId: 'u-check', element: 'try_it' },
+          ],
+        },
+        teacherGuide: null,
+      },
+    };
+  }),
+  readAllContentUnitsForVersion: vi.fn(async () => ({
+    lineageStatus: 'own_attempt',
+    resolvedAttemptId: 'a1',
+    units: [
+      { unitId: 'u-key', normalizedText: 'مفهوم' },
+      { unitId: 'u-check', normalizedText: ITEM },
+    ],
+  })),
+}));
+vi.mock('@/lib/server/agent-runtime/owner-scoped-documents', () => ({
+  getOwnerScopedDocumentStore: async () => ({
+    loadDocument: async () => {
+      if (state.fault === 'stage-load') throw new Error('stage store down');
+      return state.document;
+    },
+  }),
+}));
+vi.mock('@/lib/persistence/server-provider', () => ({
+  getServerPersistenceProvider: async () => ({
+    pool: {
+      query: async () => {
+        state.calls.query += 1;
+        if (state.fault === 'db') throw new Error('db down');
+        return { rows: [{ id: VERSION, tenant_id: TENANT }] };
+      },
+    },
+  }),
+}));
+vi.mock('@/lib/server/tutor/learner-access', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/server/tutor/learner-access')>()),
+  evaluateLearnerGrantAccess: vi.fn(async () => {
+    state.calls.access += 1;
+    if (state.fault === 'db') throw new Error('access down');
+    return {
+      kind: 'allowed',
+      scope: {
+        tenantId: TENANT,
+        studentRef: 'ref-1',
+        learningItemId: '9',
+        learningItemType: 'lesson',
+      },
+    };
+  }),
+}));
+vi.mock('@/lib/server/tutor/kafuo-integration-client', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/server/tutor/kafuo-integration-client')>()),
+  isKafuoIntegrationConfigured: () => true,
+  getKafuoIntegrationClient: () => ({
+    activityReleases: async () => {
+      state.calls.releases += 1;
+      if (state.fault === 'db') throw new Error('backend down');
+      return [];
+    },
+  }),
+}));
+vi.mock('@/lib/server/teaching-package/editor-grant-tenant-access', async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import('@/lib/server/teaching-package/editor-grant-tenant-access')
+  >()),
+  holdsLessonEditorGrant: async () => false,
+}));
+
+import { GET as mediaGET } from '@/app/api/classroom-media/[classroomId]/[...path]/route';
+import { signLearnerMediaUrls } from '@/lib/server/teaching-package/classroom-media-signature';
+import {
+  applyLearnerAttemptHold,
+  AttemptHoldUnavailable,
+  cachedStageReleaseContext,
+  clearStageReleaseContextCache,
+  type LearnerAttemptHoldDeps,
+} from '@/lib/server/teaching-package/learner-attempt-hold';
+import { readLearnerScene, readVersionScene } from '@/lib/server/teaching-package/learner-scene';
+import { clearProtectedMediaCache } from '@/lib/server/teaching-package/protected-media';
+import { resolveHelpAnchor } from '@/lib/server/tutor/help-service';
+import { readLegacyHelpSlide } from '@/lib/server/tutor/legacy-help-service';
+import { getKafuoIntegrationClient } from '@/lib/server/tutor/kafuo-integration-client';
+import type { VerifiedLearnerGrant } from '@/lib/server/tutor/guards';
+import type { TutorRuntimeDeps } from '@/lib/server/tutor/runtime-deps';
+
+const audio = (id: string) => `/api/classroom-media/${STAGE}/media/tts-${id}-abc.mp3`;
+
+const explain = {
+  id: 'scene-explain',
+  stageId: STAGE,
+  type: 'slide',
+  order: 1,
+  title: 'الشرح',
+  sourceContentUnitIds: ['u-key'],
+  content: { type: 'slide', contentRole: 'explanation', canvas: { elements: [] } },
+  actions: [{ id: 'e1', type: 'speech', text: 'شرح.', audioUrl: audio('e1') }],
+};
+
+/** A MATH one-slide check: held for a capable client until `show_solution`. */
+const check = {
+  id: 'scene-check',
+  stageId: STAGE,
+  type: 'slide',
+  order: 2,
+  title: 'تحقق: الميل والمقطع',
+  sourceContentUnitIds: ['u-check'],
+  content: {
+    type: 'slide',
+    contentRole: 'worked_example',
+    canvas: {
+      elements: [
+        {
+          id: 'el-item',
+          type: 'text',
+          content: `<p>${ITEM}</p>`,
+          left: 0,
+          top: 0,
+          width: 9,
+          height: 9,
+        },
+        { id: 'el-sol', type: 'latex', latex: 'y=2x+3', left: 0, top: 20, width: 9, height: 9 },
+      ],
+    },
+  },
+  actions: [
+    { id: 'sp-item', type: 'spotlight', elementId: 'el-item' },
+    { id: 's-read', type: 'speech', text: 'السؤال: اكتب المعادلة.', audioUrl: audio('s-read') },
+    {
+      id: 's-cue',
+      type: 'speech',
+      text: 'وقف الفيديو الحين وجرّب تحل بنفسك.',
+      audioUrl: audio('s-cue'),
+    },
+    { id: 'sp-sol', type: 'spotlight', elementId: 'el-sol' },
+    { id: 's-sol', type: 'speech', text: SOLUTION_TEXT, audioUrl: audio('s-sol') },
+  ],
+};
+
+const EXISTING = [explain, check];
+/** The same Stage with a generated boundary marker: new content (condition 2). */
+const GENERATED = [explain, { ...check, attemptBoundary: { boundaryActionIndex: 3 } }];
+
+function documentOf(scenes: unknown[], subjectCode: string | null = 'MATH') {
+  return { stage: { id: STAGE, subjectCode }, scenes };
+}
+
+const FAULTS: Fault[] = ['none', 'context', 'stage-load', 'db'];
+
+type Outcome = { ok: true; value: unknown } | { ok: false; error: string };
+
+async function outcome(run: () => Promise<unknown>): Promise<Outcome> {
+  try {
+    return { ok: true, value: await run() };
+  } catch (error) {
+    return {
+      ok: false,
+      error: error instanceof Error ? `${error.name}:${error.message}` : String(error),
+    };
+  }
+}
+
+const pool = {
+  query: async () => {
+    state.calls.query += 1;
+    if (state.fault === 'db') throw new Error('db down');
+    return { rows: [] };
+  },
+} as never;
+
+/**
+ * A copy of the persistence route's hold inputs (`attemptHoldFor`, not exported): the same
+ * deps, `loadScenes` in the same object form (scenes + the Stage subject).
+ */
+function routeHold(capable: boolean): {
+  input: Parameters<typeof applyLearnerAttemptHold>[0];
+  deps: LearnerAttemptHoldDeps;
+} {
+  return {
+    input: {
+      body: null,
+      stageId: STAGE,
+      versionId: VERSION,
+      tenantId: TENANT,
+      scope: {
+        tenantId: TENANT,
+        studentRef: 'ref-1',
+        learningItemId: '9',
+        learningItemType: 'lesson',
+      },
+      capable,
+    },
+    deps: {
+      context: (versionId, tenantId) => cachedStageReleaseContext(pool, versionId, tenantId),
+      releases: (body) => getKafuoIntegrationClient().activityReleases(body),
+      loadScenes: async () => {
+        if (state.fault === 'stage-load') throw new Error('stage store down');
+        const document = state.document as {
+          stage?: { subjectCode?: unknown };
+          scenes?: never[];
+        } | null;
+        if (!document?.scenes) return null;
+        const subject = document.stage?.subjectCode;
+        return {
+          scenes: document.scenes,
+          stageSubjectCode: typeof subject === 'string' ? subject : null,
+        };
+      },
+    },
+  };
+}
+
+const grant = {
+  purpose: 'learner',
+  tenantId: TENANT,
+  versionId: VERSION,
+  stageId: STAGE,
+  capability: 'read',
+  student: { studentRef: 'ref-1' },
+} as unknown as VerifiedLearnerGrant;
+
+function helpDeps(): TutorRuntimeDeps {
+  return {
+    pool,
+    loadStageDocument: async () => {
+      if (state.fault === 'stage-load') throw new Error('stage store down');
+      return state.document;
+    },
+  } as unknown as TutorRuntimeDeps;
+}
+
+const legacyRequest = {
+  tenantId: TENANT,
+  studentRef: 'ref-1',
+  lesson: { learningItemType: 'lesson', learningItemId: '9', title: 'درس' },
+  helpScope: { slide: { versionId: VERSION, sceneId: 'scene-check' } },
+} as unknown as Parameters<typeof readLegacyHelpSlide>[0];
+
+function stream() {
+  const emitter = new EventEmitter() as EventEmitter & { destroy: () => void };
+  emitter.destroy = vi.fn();
+  queueMicrotask(() => {
+    emitter.emit('data', Buffer.from('mp3'));
+    emitter.emit('end');
+  });
+  return emitter;
+}
+
+function media(file: string, query = '') {
+  const url = `http://localhost/api/classroom-media/${STAGE}/media/${file}${query}`;
+  const req = new Request(url);
+  Object.assign(req, { nextUrl: new URL(url), cookies: { get: () => undefined } });
+  return mediaGET(req as unknown as NextRequest, {
+    params: Promise.resolve({ classroomId: STAGE, path: ['media', file] }),
+  });
+}
+
+function reset(fault: Fault, scenes: unknown[]) {
+  state.fault = fault;
+  state.document = documentOf(scenes);
+  state.runSubject = 'MATH';
+  state.calls = { context: 0, releases: 0, access: 0, query: 0 };
+  clearStageReleaseContextCache();
+  clearProtectedMediaCache();
+}
+
+beforeEach(() => {
+  vi.stubEnv('ACCESS_CODE', '');
+  vi.stubEnv('DATABASE_URL', 'postgres://stub');
+  vi.stubEnv('TEACHING_PACKAGE_GRANT_SECRET', 'grant-secret-for-media-tests-0123456789');
+  state.realpath.mockImplementation(async (file: string) => file);
+  state.stat.mockResolvedValue({ isFile: () => true, size: 3 });
+  state.createReadStream.mockImplementation(() => stream());
+});
+afterEach(() => vi.unstubAllEnvs());
+
+describe("invariant: legacy client + no new content = today's behaviour on every path", () => {
+  for (const fault of FAULTS) {
+    describe(`fault: ${fault}`, () => {
+      it('document read: the stored body, links unsigned', async () => {
+        reset(fault, EXISTING);
+        const document = documentOf(EXISTING);
+        const { input, deps } = routeHold(false);
+        const out = await applyLearnerAttemptHold({ ...input, body: document }, deps);
+        expect(out.body).toBe(document);
+        expect(out.signLinks).toBe(false);
+        expect(state.calls.releases).toBe(0);
+      });
+
+      it('per-scene read (N4): the stored scene, never 503', async () => {
+        reset(fault, EXISTING);
+        const { input, deps } = routeHold(false);
+        const out = await applyLearnerAttemptHold({ ...input, body: check }, deps);
+        expect(out.body).toBe(check);
+        expect(out.signLinks).toBe(false);
+        expect(state.calls.releases).toBe(0);
+      });
+
+      it('TE Help (N1): grounds exactly as without the hold, with no access/context/release read', async () => {
+        reset(fault, EXISTING);
+        const today = await outcome(() =>
+          readLearnerScene(
+            { pool, loadStageDocument: helpDeps().loadStageDocument as never },
+            grant,
+            { versionId: VERSION, stageId: STAGE, sceneId: 'scene-check' },
+          ).then((scene) => scene.sceneText),
+        );
+        reset(fault, EXISTING);
+        const now = await outcome(() =>
+          resolveHelpAnchor(helpDeps(), grant, {
+            versionId: VERSION,
+            stageId: STAGE,
+            sceneId: 'scene-check',
+            attemptReleaseCapable: false,
+          }).then((scene) => scene.sceneText),
+        );
+        expect(now).toEqual(today);
+        if (fault !== 'stage-load') expect(JSON.stringify(now)).toContain(SOLUTION_TEXT);
+        expect(state.calls).toEqual({ context: 0, releases: 0, access: 0, query: 0 });
+      });
+
+      it('backend Help card (N1): grounds exactly as without the hold, with no context/release read', async () => {
+        reset(fault, EXISTING);
+        const today = await outcome(() =>
+          readVersionScene(
+            { pool },
+            { tenantId: TENANT, versionId: VERSION, sceneId: 'scene-check' },
+          ).then((scene) => scene.sceneText),
+        );
+        reset(fault, EXISTING);
+        const now = await outcome(() =>
+          readLegacyHelpSlide(legacyRequest, pool).then((slide) => slide.sceneText),
+        );
+        expect(now).toEqual(today);
+        if (fault !== 'stage-load') expect(JSON.stringify(now)).toContain(SOLUTION_TEXT);
+        expect(state.calls).toEqual({ context: 0, releases: 0, access: 0, query: 0 });
+      });
+
+      it('media (N2): every file served as before (public, immutable; no signature asked)', async () => {
+        reset(fault, EXISTING);
+        for (const file of ['tts-s-sol-abc.mp3', 'tts-e1-abc.mp3']) {
+          const res = await media(file);
+          expect(res.status).toBe(200);
+          expect(res.headers.get('Cache-Control')).toBe('public, max-age=86400, immutable');
+        }
+        expect(state.calls.context).toBe(0);
+        expect(state.calls.query).toBe(0);
+      });
+    });
+  }
+
+  it('media (N2): a classroom that is no teaching package is served as before', async () => {
+    reset('none', EXISTING);
+    state.document = null;
+    const res = await media('tts-s-sol-abc.mp3');
+    expect(res.status).toBe(200);
+    expect(res.headers.get('Cache-Control')).toBe('public, max-age=86400, immutable');
+  });
+});
+
+describe('counterparts: a capable client or new content still fails closed', () => {
+  it('document read: capable + context failure → AttemptHoldUnavailable; legacy + new content too', async () => {
+    reset('context', EXISTING);
+    const capable = routeHold(true);
+    await expect(
+      applyLearnerAttemptHold({ ...capable.input, body: documentOf(EXISTING) }, capable.deps),
+    ).rejects.toBeInstanceOf(AttemptHoldUnavailable);
+    reset('context', GENERATED);
+    const legacy = routeHold(false);
+    await expect(
+      applyLearnerAttemptHold({ ...legacy.input, body: documentOf(GENERATED) }, legacy.deps),
+    ).rejects.toBeInstanceOf(AttemptHoldUnavailable);
+  });
+
+  it('document read: normal conditions withhold the held check (capable; legacy on new content) and sign on new content', async () => {
+    reset('none', EXISTING);
+    const capable = routeHold(true);
+    const held = await applyLearnerAttemptHold(
+      { ...capable.input, body: documentOf(EXISTING) },
+      capable.deps,
+    );
+    expect(JSON.stringify(held.body)).not.toContain(SOLUTION_TEXT);
+    expect(held.signLinks).toBe(false);
+    reset('none', GENERATED);
+    const legacy = routeHold(false);
+    const generated = await applyLearnerAttemptHold(
+      { ...legacy.input, body: documentOf(GENERATED) },
+      legacy.deps,
+    );
+    expect(JSON.stringify(generated.body)).not.toContain(SOLUTION_TEXT);
+    expect(generated.signLinks).toBe(true);
+  });
+
+  it('per-scene read: capable + Stage-load failure → AttemptHoldUnavailable; a new-content scene too', async () => {
+    reset('stage-load', EXISTING);
+    const capable = routeHold(true);
+    await expect(
+      applyLearnerAttemptHold({ ...capable.input, body: check }, capable.deps),
+    ).rejects.toBeInstanceOf(AttemptHoldUnavailable);
+    reset('stage-load', GENERATED);
+    const legacy = routeHold(false);
+    await expect(
+      applyLearnerAttemptHold({ ...legacy.input, body: GENERATED[1] }, legacy.deps),
+    ).rejects.toBeInstanceOf(AttemptHoldUnavailable);
+  });
+
+  it('TE Help: capable → withheld view; capable + context failure → SCENE_RUNTIME_UNAVAILABLE', async () => {
+    reset('none', EXISTING);
+    const anchor = { versionId: VERSION, stageId: STAGE, sceneId: 'scene-check' };
+    const shown = await resolveHelpAnchor(helpDeps(), grant, {
+      ...anchor,
+      attemptReleaseCapable: true,
+    });
+    expect(shown.sceneText).not.toContain(SOLUTION_TEXT);
+    reset('context', EXISTING);
+    await expect(
+      resolveHelpAnchor(helpDeps(), grant, { ...anchor, attemptReleaseCapable: true }),
+    ).rejects.toMatchObject({ code: 'SCENE_RUNTIME_UNAVAILABLE' });
+  });
+
+  it('backend Help card: new content → withheld view; new content + context failure → no slide', async () => {
+    reset('none', GENERATED);
+    const slide = await readLegacyHelpSlide(legacyRequest, pool);
+    expect(slide.sceneText).not.toContain(SOLUTION_TEXT);
+    reset('context', GENERATED);
+    await expect(readLegacyHelpSlide(legacyRequest, pool)).rejects.toMatchObject({
+      code: 'SCENE_RUNTIME_UNAVAILABLE',
+    });
+  });
+
+  it('media: on new content a held file needs a signed link; an unreadable set protects the file', async () => {
+    reset('none', GENERATED);
+    expect((await media('tts-s-sol-abc.mp3')).status).toBe(401);
+    expect((await media('tts-e1-abc.mp3')).status).toBe(200);
+    const signed = signLearnerMediaUrls(
+      `/api/classroom-media/${STAGE}/media/tts-s-sol-abc.mp3`,
+      Math.floor(Date.now() / 1000) + 600,
+    );
+    const ok = await media('tts-s-sol-abc.mp3', signed.slice(signed.indexOf('?')));
+    expect(ok.status).toBe(200);
+    expect(ok.headers.get('Cache-Control')).toBe('private, no-store');
+    reset('context', GENERATED);
+    expect((await media('tts-e1-abc.mp3')).status).toBe(401);
+  });
+});
+
+describe('N3: the Stage subject reaches the hold; an unknown subject keeps a check held', () => {
+  const anchor = { versionId: VERSION, stageId: STAGE, sceneId: 'scene-check' };
+
+  it('TE Help (capable): run subject null → the Stage subject decides (CHEMISTRY ungates); none → held', async () => {
+    reset('none', EXISTING);
+    state.runSubject = null;
+    state.document = documentOf(EXISTING, 'CHEMISTRY');
+    const chemistry = await resolveHelpAnchor(helpDeps(), grant, {
+      ...anchor,
+      attemptReleaseCapable: true,
+    });
+    expect(chemistry.sceneText).toContain(SOLUTION_TEXT);
+    reset('none', EXISTING);
+    state.runSubject = null;
+    state.document = documentOf(EXISTING, null);
+    const unknown = await resolveHelpAnchor(helpDeps(), grant, {
+      ...anchor,
+      attemptReleaseCapable: true,
+    });
+    expect(unknown.sceneText).not.toContain(SOLUTION_TEXT);
+  });
+
+  it('per-scene read (capable): the subject comes from the loaded Stage; none → held', async () => {
+    const { input, deps } = routeHold(true);
+    reset('none', EXISTING);
+    state.runSubject = null;
+    state.document = documentOf(EXISTING, 'CHEMISTRY');
+    const chemistry = await applyLearnerAttemptHold({ ...input, body: check }, deps);
+    expect(chemistry.body).toBe(check);
+    reset('none', EXISTING);
+    state.runSubject = null;
+    state.document = documentOf(EXISTING, null);
+    const unknown = await applyLearnerAttemptHold({ ...input, body: check }, deps);
+    expect(JSON.stringify(unknown.body)).not.toContain(SOLUTION_TEXT);
+    expect(unknown.heldSceneIds).toEqual(['scene-check']);
+  });
+});

@@ -124,7 +124,7 @@ describe('media route: protected files (D6 c, condition 3)', () => {
     expect(path.isAbsolute(CLASSROOMS_DIR)).toBe(true);
   });
 
-  it('R-290: an unloadable Stage never fails a legacy read: the file is treated as protected', async () => {
+  it('R-292: a known new-content Stage whose set cannot be read: the file is treated as protected', async () => {
     mocks.protectedUnknown = true;
     try {
       expect((await media('other.png')).status).toBe(401);
@@ -140,13 +140,12 @@ describe('media route: protected files (D6 c, condition 3)', () => {
     }
   });
 
-  it('review M1 (c): a context failure on a Stage with new content is a 503, never an open file', async () => {
+  it("N2: any other failure of the protected-set read is today's behaviour, never 503 or 401", async () => {
     mocks.protectedFails = true;
     try {
       const res = await media('tts-sol.mp3');
-      expect(res.status).toBe(503);
-      expect(res.headers.get('Cache-Control')).toBe('no-store');
-      expect(mocks.createReadStream).not.toHaveBeenCalled();
+      expect(res.status).toBe(200);
+      expect(res.headers.get('Cache-Control')).toBe('public, max-age=86400, immutable');
     } finally {
       mocks.protectedFails = false;
     }

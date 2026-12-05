@@ -133,11 +133,11 @@ export async function GET(
   // GTP DG1-WP3 T6 (D6 c, condition 3): a file a held scene references needs a valid signed
   // link (or an editor grant / the gated access cookie above) WHATEVER `ACCESS_CODE` says,
   // and is never cached publicly or immutably.
-  // Review M1 / R-290: a failed read of the protected set is never "nothing protected".
-  // - The Stage could not be loaded: the requested file is treated as protected (a signed
-  //   link or an editor grant, `no-store`); a learner's link is signed, so it still plays.
-  // - The context could not be read for a Stage with NEW content: 503 (retryable).
-  let protectedFile: boolean;
+  // Review N2 (R-292): only a Stage with NEW content is enforced. Every other classroom is
+  // served exactly as before, whatever fails. On a Stage known to carry new content whose
+  // protected set cannot be read, the requested file is treated as protected (a signed link
+  // or an editor grant, `no-store`); a learner's links on such a Stage are signed.
+  let protectedFile = false;
   try {
     protectedFile = isProtectedMediaPath(
       await protectedMediaOfStage(classroomId),
@@ -148,13 +148,7 @@ export async function GET(
     log.warn(
       `Protected media set unavailable [classroomId=${classroomId}]: ${error instanceof Error ? error.name : 'unknown'}`,
     );
-    if (!(error instanceof ProtectedMediaUnknown)) {
-      return NextResponse.json(
-        { error: 'Media temporarily unavailable' },
-        { status: 503, headers: { 'Cache-Control': 'no-store', 'Retry-After': '5' } },
-      );
-    }
-    protectedFile = true;
+    protectedFile = error instanceof ProtectedMediaUnknown;
   }
   if (protectedFile && !accessCode) {
     const search = req.nextUrl.searchParams;
