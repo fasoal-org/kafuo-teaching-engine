@@ -10,10 +10,11 @@ import { useCanvasStore, type LectureBoardState } from '@/lib/store/canvas';
 
 /**
  * Owner, 22 Nov 2026 («the teacher voice is delayed than the board writing»): the lecture
- * board opens quickly, and a step's drawings land one by one while its speech plays.
+ * board opens quickly, and a step's drawings land one by one while its speech plays
+ * (`LECTURE_DRAW_STAGGER_MS`, kept in the store-free formation module since GTP DG4-L5).
  */
 export const LECTURE_WB_OPEN_MS = 500;
-export const LECTURE_DRAW_STAGGER_MS = 900;
+export { LECTURE_DRAW_STAGGER_MS } from './lecture-board-formation';
 
 let epoch = 0;
 
@@ -69,7 +70,14 @@ export function openLectureBoard(sceneId: string | null): void {
   write(
     board && board.sceneId === sceneId
       ? { ...board, open: true, minimized: false }
-      : { sceneId, whiteboard: emptyWhiteboard(), open: true, clearing: false, minimized: false },
+      : {
+          sceneId,
+          whiteboard: emptyWhiteboard(),
+          open: true,
+          clearing: false,
+          minimized: false,
+          settle: 0,
+        },
   );
 }
 
@@ -111,14 +119,25 @@ export function emptyLectureBoard(): void {
   setElements([]);
 }
 
+/**
+ * GTP DG4-L5: an element still forming part by part shows its final value now (a pause,
+ * a fence or the board's end; prep §2.3).
+ */
+export function settleLectureBoard(): void {
+  const board = current();
+  if (board) patch({ settle: (board.settle ?? 0) + 1 });
+}
+
 /** Seek and interrupt: no earlier lecture write lands after this point. */
 export function fenceLectureBoard(): void {
   epoch += 1;
   setLectureBoardClearing(false);
+  settleLectureBoard();
 }
 
 /** Scene entry, seek reset and engine stop: fence, then drop the lecture board. */
 export function endLectureBoard(): void {
   epoch += 1;
+  settleLectureBoard();
   if (current()) write(null);
 }

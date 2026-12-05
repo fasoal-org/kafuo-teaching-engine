@@ -14,6 +14,8 @@
  *
  * Logs carry codes only, never board text (prep §5.11).
  */
+import { lectureFormationOf, lectureStepBoardMs } from '@/lib/action/lecture-board-formation';
+import { estimateSpeechDurationMs } from '@/lib/choreography/timing';
 import { createLogger } from '@/lib/logger';
 import { canvasLines } from '@/lib/server/teaching-package/guide-answer-guard';
 import { validateSlideLatex } from '@/lib/server/teaching-package/visual-validation/tex-check';
@@ -53,6 +55,43 @@ const isBoardAction = (action: unknown): boolean =>
 function elementsOf(content: unknown): { id?: unknown; type?: unknown; latex?: unknown }[] {
   const elements = (content as { elements?: unknown } | null | undefined)?.elements;
   return Array.isArray(elements) ? (elements as { id?: unknown; type?: unknown }[]) : [];
+}
+
+const isDrawing = (action: BoardActionInput): boolean => action.type.startsWith('wb_draw_');
+
+/**
+ * GTP DG4-L5 (WP2 §2.2 fit rule): a step's board time `Σ(stagger + formation)` must fit
+ * the estimate of the speech its drawings land in (the first speech after the run, which
+ * is when playback draws the rest at once). Over it, formation is dropped from the LAST
+ * formed drawing first until the step fits or nothing is formed. Formation only: the
+ * drawings themselves stay. Returns a new list when anything changed.
+ */
+export function fitFormationToSpeech(actions: readonly BoardActionInput[]): {
+  actions: BoardActionInput[];
+  dropped: number;
+} {
+  const out = [...actions];
+  let dropped = 0;
+  for (let start = 0; start < out.length; start++) {
+    if (!isDrawing(out[start]!)) continue;
+    let end = start;
+    while (end < out.length && isDrawing(out[end]!)) end++;
+    const speech = out[end];
+    if (speech?.type === 'speech') {
+      const budget = estimateSpeechDurationMs(speech.text ?? '');
+      for (let last = end - 1; last >= start; last--) {
+        if (lectureStepBoardMs(out.slice(start, end)) <= budget) break;
+        if (lectureFormationOf(out[last]) === null) continue;
+        const { formation: _formation, ...rest } = out[last] as BoardActionInput & {
+          formation?: unknown;
+        };
+        out[last] = rest as BoardActionInput;
+        dropped += 1;
+      }
+    }
+    start = end - 1;
+  }
+  return { actions: dropped > 0 ? out : [...actions], dropped };
 }
 
 /** Screens one scene in place; returns what it decided. */
@@ -115,6 +154,14 @@ export function screenLectureBoardValidation(
       };
       log.warn(`LECTURE_BOARD_UNVERIFIED codes=${codes.join(',')}`);
       outcome = 'unverified';
+    }
+  }
+  if (outcome !== 'stripped' && hasBoard) {
+    // GTP DG4-L5 (WP2 fit rule; g5.v16, enforce only): presentational, log only.
+    const fitted = fitFormationToSpeech(scene.actions as BoardActionInput[]);
+    if (fitted.dropped > 0) {
+      scene.actions = fitted.actions;
+      log.warn(`WB_FORMATION_TOO_LONG drops=${fitted.dropped}`);
     }
   }
   if (!record.board && guardCodes.length > 0) {

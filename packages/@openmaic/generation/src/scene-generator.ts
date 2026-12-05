@@ -2613,6 +2613,8 @@ export async function generateSceneActions(
     const teacherIdentity = kafuoTeacherIdentityFor(options.flowContext?.teachingModelVersion);
     const prompts = buildPrompt(PROMPT_IDS.SLIDE_ACTIONS, {
       ...(boardEligible ? { hasBoardTeaching: true } : {}),
+      // GTP DG4-L5 (g5.v16 checked board): build order and progressive writing.
+      ...(boardEligible && options.boardV16 ? { hasBoardTeachingV16: true } : {}),
       // DG2-WP2 T1 (g5.v16): the Kafuo teacher identity replaces the narrator's line.
       ...(teacherIdentity
         ? {

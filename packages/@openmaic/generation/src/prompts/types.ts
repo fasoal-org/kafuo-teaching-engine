@@ -32,7 +32,8 @@ export type SnippetId =
   | 'spoken-language-policy'
   | 'sacred-text-policy'
   | 'sacred-text-short-line'
-  | 'slide-whiteboard';
+  | 'slide-whiteboard'
+  | 'slide-whiteboard-v16';
 
 /** Loaded prompt template. */
 export interface LoadedPrompt {

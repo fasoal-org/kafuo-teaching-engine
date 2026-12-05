@@ -128,3 +128,109 @@ describe('g5.v16 guard profile: speech always stands', () => {
     expect(speechOf(out)).toEqual([input[0]]);
   });
 });
+
+describe('g5.v16 guard: formation (DG4-L5, prep §2.2; presentational, never a strip)', () => {
+  const formed = (type: 'wb_draw_latex' | 'wb_draw_text', value: string, parts: unknown) =>
+    ({
+      id: `m${++n}`,
+      type,
+      ...(type === 'wb_draw_latex' ? { latex: value } : { content: value }),
+      x: 60,
+      y: 40,
+      formation: { parts, partMs: 99 },
+    }) as unknown as Action;
+
+  function guard(drawing: Action, profile: 'g5.v16' | null = 'g5.v16') {
+    const warnings: string[] = [];
+    const findings: string[][] = [];
+    const logger = {
+      debug: () => {},
+      info: () => {},
+      warn: (message: string) => warnings.push(message),
+      error: () => {},
+    };
+    const out = normalizeLectureBoard([speech('a'), drawing, speech('b')], {
+      eligible: true,
+      logger,
+      ...(profile ? { profile, onBoardFindings: (f) => findings.push(f.codes) } : {}),
+    });
+    const kept = out.find((action) => action.type === drawing.type) as unknown as
+      | Record<string, unknown>
+      | undefined;
+    return { kept, warnings, findings };
+  }
+
+  it('N-FORM-01: a latex formation is kept, its prefixes checked by the grammar only', () => {
+    const { kept, warnings, findings } = guard(
+      formed('wb_draw_latex', 'y = 3(0) + 8 = 8', ['y =', '3(0) + 8', '= 8']),
+    );
+    expect(kept?.formation).toEqual({ parts: ['y =', '3(0) + 8', '= 8'], partMs: 700 });
+    expect(warnings).toEqual([]);
+    expect(findings).toEqual([[]]);
+  });
+
+  it('N-FORM-02: a text formation is kept (the model partMs is ignored)', () => {
+    const { kept } = guard(
+      formed('wb_draw_text', 'نقطة المقطع: (0، 8)', ['نقطة المقطع:', '(0، 8)']),
+    );
+    expect(kept?.formation).toEqual({ parts: ['نقطة المقطع:', '(0، 8)'], partMs: 700 });
+  });
+
+  it.each([
+    ['F-FORM-01', formed('wb_draw_latex', 'y = 3x + 8', ['y =', '3x']), 'WB_FORMATION_MISMATCH'],
+    [
+      'F-FORM-02',
+      formed('wb_draw_latex', 'y = \\frac{3}{4}x', ['y = \\frac{3}', '{4}x']),
+      'WB_FORMATION_PREFIX',
+    ],
+    [
+      'F-FORM-03',
+      formed('wb_draw_latex', 'y = 3(1) + 8 = 3 + 8 = 11', [
+        'y =',
+        '3(1)',
+        '+ 8',
+        '=',
+        '3 + 8',
+        '=',
+        '11',
+      ]),
+      'WB_FORMATION_CAP',
+    ],
+    ['one part', formed('wb_draw_latex', 'y = 8', ['y = 8']), 'WB_FORMATION_CAP'],
+    ['an empty part', formed('wb_draw_latex', 'y = 8', ['y =', ' ', '8']), 'WB_FORMATION_CAP'],
+    [
+      'F-FORM-04',
+      {
+        id: 'table-1',
+        type: 'wb_draw_table',
+        data: [
+          ['x', 'y'],
+          ['0', '8'],
+        ],
+        x: 60,
+        y: 40,
+        width: 300,
+        height: 80,
+        formation: { parts: ['x', 'y'] },
+      } as unknown as Action,
+      'WB_FORMATION_TYPE',
+    ],
+  ])('%s: the field is dropped, the drawing kept, the code logged only', (_id, drawing, code) => {
+    const { kept, warnings, findings } = guard(drawing);
+    expect(kept).toBeDefined();
+    expect(kept).not.toHaveProperty('formation');
+    expect(warnings).toEqual([`[Lecture board] ${code}`]);
+    // Never a strip finding: the L1 screen would read it as a stripped board.
+    expect(findings).toEqual([[]]);
+  });
+
+  it('R-FORM-PIN: the default profile never keeps a formation field', () => {
+    const { kept, warnings } = guard(
+      formed('wb_draw_latex', 'y = 3(0) + 8 = 8', ['y =', '3(0) + 8', '= 8']),
+      null,
+    );
+    expect(kept).toBeDefined();
+    expect(kept).not.toHaveProperty('formation');
+    expect(warnings).toEqual([]);
+  });
+});

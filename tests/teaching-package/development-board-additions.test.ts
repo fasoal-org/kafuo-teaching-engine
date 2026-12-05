@@ -1,0 +1,57 @@
+/**
+ * GTP DG4-L5/L6 (G-9): once the DSL lists the lecture board additions, a pinned version's
+ * generated output never keeps them. `screenDevelopmentVisualActions` strips `formation`
+ * on every version but the development one (g5.v16), and keeps the SAME object when a
+ * scene carries none of them.
+ */
+import { describe, expect, it } from 'vitest';
+
+import { screenDevelopmentVisualActions } from '@/lib/server/teaching-package/development-visual-actions';
+
+const formed = {
+  id: 'a1',
+  type: 'wb_draw_latex',
+  latex: 'y = 3(0) + 8 = 8',
+  x: 60,
+  y: 40,
+  formation: { parts: ['y =', '3(0) + 8', '= 8'], partMs: 700 },
+};
+const formedText = {
+  id: 'a2',
+  type: 'wb_draw_text',
+  content: 'نقطة المقطع: (0، 8)',
+  x: 60,
+  y: 120,
+  formation: { parts: ['نقطة المقطع:', '(0، 8)'], partMs: 700 },
+};
+const speech = { id: 's1', type: 'speech', text: 'A line.' };
+const withoutField = <T extends Record<string, unknown>>(action: T, field: string) => {
+  const copy: Record<string, unknown> = { ...action };
+  delete copy[field];
+  return copy;
+};
+
+describe('G-9: the board additions on pinned versions', () => {
+  it('g5.v16 keeps formation (the same scene)', () => {
+    const scene = { actions: [speech, formed, formedText] };
+    expect(screenDevelopmentVisualActions(scene, { key: 'g5', version: 'g5.v16' })).toBe(scene);
+  });
+
+  it('every pinned version and an ungoverned run lose formation, nothing else', () => {
+    for (const model of [{ key: 'g5', version: 'g5.v1' }, { key: 'g5', version: 'g5.v15' }, null]) {
+      const scene = { id: 'x', actions: [speech, formed, formedText] };
+      const out = screenDevelopmentVisualActions(scene, model);
+      expect(out).not.toBe(scene);
+      expect(out).toEqual({
+        id: 'x',
+        actions: [speech, withoutField(formed, 'formation'), withoutField(formedText, 'formation')],
+      });
+      expect(scene.actions[1]).toHaveProperty('formation'); // the input is not mutated
+    }
+  });
+
+  it('a pinned scene without any addition is the same object', () => {
+    const scene = { actions: [speech, withoutField(formed, 'formation')] };
+    expect(screenDevelopmentVisualActions(scene, { key: 'g5', version: 'g5.v15' })).toBe(scene);
+  });
+});

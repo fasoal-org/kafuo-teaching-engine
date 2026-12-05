@@ -1,0 +1,17 @@
+{
+  "schema": "dg4-board-v16-expectations.v1",
+  "about": "GTP DG4-L5/L6: machine-readable g5.v16 guard expectations for fixtures of dg4-board-seeded-faults.v1.json (that file is pinned and never edited). guardLogs are the guard's log-only codes; findings are its strip codes (onBoardFindings).",
+  "guardV16": {
+    "N-FORM-01": { "formation": "kept", "parts": 3, "guardLogs": [], "findings": [] },
+    "N-FORM-02": { "formation": "kept", "parts": 2, "guardLogs": [], "findings": [] },
+    "F-FORM-01": {
+      "formation": "dropped",
+      "guardLogs": ["WB_FORMATION_MISMATCH"],
+      "findings": []
+    },
+    "F-FORM-02": { "formation": "dropped", "guardLogs": ["WB_FORMATION_PREFIX"], "findings": [] },
+    "F-FORM-03": { "formation": "dropped", "guardLogs": ["WB_FORMATION_CAP"], "findings": [] },
+    "F-FORM-04": { "formation": "dropped", "guardLogs": ["WB_FORMATION_TYPE"], "findings": [] },
+    "F-FORM-05": { "formation": "kept", "parts": 4, "guardLogs": [], "findings": [] }
+  }
+}

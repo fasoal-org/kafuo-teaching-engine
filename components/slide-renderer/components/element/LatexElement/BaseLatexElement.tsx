@@ -2,16 +2,20 @@
 
 import { useRef, useState, useLayoutEffect } from 'react';
 import type { PPTLatexElement } from '@openmaic/dsl';
+import { useFormationFrame } from '../hooks/useFormationFrame';
 
 export interface BaseLatexElementProps {
   elementInfo: PPTLatexElement;
+  /** The whiteboard's screen elements: a formed lecture formula is written part by part. */
+  animate?: boolean;
 }
 
 /**
  * Base latex element for read-only/playback mode.
  * Renders KaTeX HTML if available, falls back to legacy SVG path.
  */
-export function BaseLatexElement({ elementInfo }: BaseLatexElementProps) {
+export function BaseLatexElement({ elementInfo, animate }: BaseLatexElementProps) {
+  const frame = useFormationFrame(elementInfo.formation, animate);
   return (
     <div
       className="base-element-latex absolute"
@@ -33,6 +37,7 @@ export function BaseLatexElement({ elementInfo }: BaseLatexElementProps) {
           {elementInfo.html ? (
             <KatexContent
               html={elementInfo.html}
+              frame={frame}
               width={elementInfo.width}
               height={elementInfo.height}
               align={elementInfo.align}
@@ -72,11 +77,14 @@ const ALIGN_MAP = {
 
 function KatexContent({
   html,
+  frame = null,
   width,
   height,
   align = 'center',
 }: {
   html: string;
+  /** GTP DG4-L5: a formation prefix shown over the (hidden) final formula's box. */
+  frame?: string | null;
   width: number;
   height: number;
   align?: 'left' | 'center' | 'right';
@@ -108,16 +116,36 @@ function KatexContent({
         justifyContent: justify,
       }}
     >
-      <div
-        ref={innerRef}
-        className="[&_.katex-display]:!m-0"
-        style={{
-          transformOrigin: origin,
-          transform: `scale(${scale})`,
-          whiteSpace: 'nowrap',
-        }}
-        dangerouslySetInnerHTML={{ __html: html }}
-      />
+      {frame === null ? (
+        <div
+          ref={innerRef}
+          className="[&_.katex-display]:!m-0"
+          style={{
+            transformOrigin: origin,
+            transform: `scale(${scale})`,
+            whiteSpace: 'nowrap',
+          }}
+          dangerouslySetInnerHTML={{ __html: html }}
+        />
+      ) : (
+        // The final formula keeps the box and the scale; the prefix is written from its
+        // start, so the line grows in place to the final value.
+        <div
+          ref={innerRef}
+          className="[&_.katex-display]:!m-0 relative"
+          style={{
+            transformOrigin: origin,
+            transform: `scale(${scale})`,
+            whiteSpace: 'nowrap',
+          }}
+        >
+          <div style={{ visibility: 'hidden' }} dangerouslySetInnerHTML={{ __html: html }} />
+          <div
+            className="[&_.katex-display]:!m-0 [&_.katex-display]:!text-left absolute top-0 left-0"
+            dangerouslySetInnerHTML={{ __html: frame }}
+          />
+        </div>
+      )}
     </div>
   );
 }

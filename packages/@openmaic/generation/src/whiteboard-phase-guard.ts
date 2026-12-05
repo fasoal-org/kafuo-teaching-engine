@@ -240,6 +240,62 @@ function projectDrawing(action: Action): Fields | null {
 }
 
 /**
+ * GTP DG4-WP2 (g5.v16 profile only): the provisional part duration of progressive writing
+ * (prep §2.1 T1, provisional 700 ms). A model `partMs` is ignored; the guard writes this.
+ */
+const FORMATION_PART_MS = 700;
+const FORMATION_TYPES: ReadonlySet<string> = new Set(['wb_draw_text', 'wb_draw_latex']);
+const withoutSpace = (text: string): string => text.replace(/\s+/g, '');
+
+/**
+ * GTP DG4-WP2 §2.2: a drawing's `formation`, checked against its projected final value.
+ * Formation is presentational: a violation drops the field only (the drawing stays) and
+ * returns its code for the log; it is never a strip finding.
+ */
+function checkedFormation(
+  type: string,
+  given: unknown,
+  fields: Fields,
+): { formation?: { parts: string[]; partMs: number }; code?: string } {
+  if (given === undefined) return {};
+  if (!FORMATION_TYPES.has(type)) return { code: 'WB_FORMATION_TYPE' };
+  const raw = (given as { parts?: unknown } | null)?.parts;
+  if (!Array.isArray(raw) || raw.length < 2 || raw.length > 6) {
+    return { code: 'WB_FORMATION_CAP' };
+  }
+  const parts = raw.map((part) => (typeof part === 'string' ? part.trim() : ''));
+  if (parts.some((part) => part.length === 0)) return { code: 'WB_FORMATION_CAP' };
+  const whole = type === 'wb_draw_latex' ? (fields.latex as string) : (fields.content as string);
+  if (withoutSpace(parts.join('')) !== withoutSpace(whole)) {
+    return { code: 'WB_FORMATION_MISMATCH' };
+  }
+  for (let k = 1; k <= parts.length; k++) {
+    const prefix = parts.slice(0, k).join(' ');
+    // A latex prefix passes the TeX grammar only: `y =` is unfinished on purpose (V1b is
+    // never applied to a prefix). A text prefix passes the board text rules.
+    const ok =
+      type === 'wb_draw_latex'
+        ? isBoardTex(prefix) && findInternalLeaks([prefix]).length === 0
+        : boardString(prefix, 1, 120) !== null;
+    if (!ok) return { code: 'WB_FORMATION_PREFIX' };
+  }
+  return { formation: { parts, partMs: FORMATION_PART_MS } };
+}
+
+/**
+ * GTP DG4-L5: the g5.v16 projection. The default projection, then the checked `formation`
+ * of a text or formula line (a formation code is logged only, never reported as a strip).
+ */
+function projectDrawingV16(action: Action, log: GenerationLogger): Fields | null {
+  const fields = projectDrawing(action);
+  if (!fields) return null;
+  const given = (action as unknown as Fields).formation;
+  const { formation, code } = checkedFormation(action.type, given, fields);
+  if (code) log.warn(`[Lecture board] ${code}`);
+  return formation ? { ...fields, formation } : fields;
+}
+
+/**
  * Owner, 22 Nov 2026 (formulas written one under another touched on the board): a text or
  * formula line that overlaps an earlier one in the same column starts at least `LINE_GAP`
  * below it. Lines side by side, lines and circles are never moved.
@@ -436,7 +492,7 @@ function normalizeLectureBoardV16(
       return report(speechOnly('WB_GUARD_STEP_TOO_LONG'));
     }
     for (const index of step.drawings) {
-      const fields = projectDrawing(actions[index]!);
+      const fields = projectDrawingV16(actions[index]!, log);
       if (!fields) return report(speechOnly('WB_GUARD_PROJECTION'));
       rebuilt.set(index, fields);
     }

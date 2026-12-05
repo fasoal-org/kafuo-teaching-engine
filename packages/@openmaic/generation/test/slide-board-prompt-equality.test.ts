@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+
 import { describe, expect, it } from 'vitest';
 
 import type { PPTElement } from '@openmaic/dsl';
@@ -71,5 +74,36 @@ describe('slide-actions prompt with and without board teaching', () => {
     expect(system.startsWith(before!)).toBe(true);
     expect(system.endsWith(`## Design Requirements${after}`)).toBe(true);
     expect(board.prompts[0]!.user).toBe(plain.prompts[0]!.user);
+  });
+
+  it('(d) boardV16 set, role explanation: the board prompt plus the v16 snippet before Design Requirements (GTP DG4-L5)', async () => {
+    const board = capture();
+    const v16 = capture();
+    await generateSceneActions(outline('explanation'), CONTENT, board.call, {
+      boardTeaching: true,
+    });
+    await generateSceneActions(outline('explanation'), CONTENT, v16.call, {
+      boardTeaching: true,
+      boardV16: true,
+    });
+    const system = v16.prompts[0]!.system;
+    await expect(system).toMatchFileSnapshot(`${FIXTURES}/v16-explanation.system.txt`);
+    const snippet = readFileSync(
+      fileURLToPath(new URL('../snippets/slide-whiteboard-v16.md', import.meta.url)),
+      'utf8',
+    ).trim();
+    const [before, after] = board.prompts[0]!.system.split('## Design Requirements');
+    expect(system).toBe(`${before}${snippet}\n\n---\n\n## Design Requirements${after}`);
+    expect(system).not.toContain('{{');
+    expect(v16.prompts[0]!.user).toBe(board.prompts[0]!.user);
+  });
+
+  it('(e) boardV16 set, role practice: the pre-W1 bytes (no board, no v16 snippet)', async () => {
+    const { call, prompts } = capture();
+    await generateSceneActions(outline('practice'), CONTENT, call, {
+      boardTeaching: true,
+      boardV16: true,
+    });
+    await expect(prompts[0]!.system).toMatchFileSnapshot(`${FIXTURES}/set-practice.system.txt`);
   });
 });

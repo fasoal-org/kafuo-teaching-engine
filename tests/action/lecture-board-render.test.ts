@@ -181,6 +181,54 @@ describe('lecture-origin board rendering', () => {
     expect(mocks.warn.mock.calls).toEqual([['WB_LATEX_RENDER_FAILED']]);
   });
 
+  test('GTP DG4-L5 (W2-3): animated lecture play writes the formation frames, the last one final', async () => {
+    mocks.renderToString.mockImplementation((latex: string) => `<k>${latex}</k>`);
+    const formula = {
+      type: 'wb_draw_latex',
+      latex: 'y = 3(0) + 8 = 8',
+      x: 60,
+      y: 40,
+      formation: { parts: ['y =', '3(0) + 8', '= 8'], partMs: 700 },
+    };
+    const animated = await draw(formula, { origin: 'lecture', formation: 'animate' });
+    expect(animated?.html).toBe('<k>y = 3(0) + 8 = 8</k>');
+    expect(animated?.formation).toEqual({
+      frames: ['<k>y =</k>', '<k>y = 3(0) + 8</k>', '<k>y = 3(0) + 8 = 8</k>'],
+      partMs: 700,
+    });
+    // A silent replay, a flush (lecture without `animate`) and the chat engine: final at once.
+    const silent = await draw(formula, { origin: 'lecture', silent: true });
+    expect(silent).not.toHaveProperty('formation');
+    expect(silent).toEqual({ ...animated, formation: undefined, id: silent?.id });
+    expect(await draw(formula, { formation: 'animate' })).not.toHaveProperty('formation');
+    // A formation that is not checked (one part) is never animated.
+    const single = { ...formula, formation: { parts: ['y = 3(0) + 8 = 8'] } };
+    expect(await draw(single, { origin: 'lecture', formation: 'animate' })).not.toHaveProperty(
+      'formation',
+    );
+    mocks.renderToString.mockImplementation((latex: string) => {
+      if (latex === 'THROW') throw new Error('katex failed on THROW');
+      return '<span class="katex-display">rendered</span>';
+    });
+  });
+
+  test('GTP DG4-L5 (W2-3): text frames are escaped like the final line', async () => {
+    const line = text('a<b: (0، 8)', {
+      fontSize: 24,
+      formation: { parts: ['a<b:', '(0، 8)'], partMs: 700 },
+    });
+    const element = await draw(line, { origin: 'lecture', formation: 'animate' });
+    expect(element?.content).toBe('<p style="font-size: 24px;">a&#60;b: (0، 8)</p>');
+    expect(element?.formation).toEqual({
+      frames: [
+        '<p style="font-size: 24px;">a&#60;b:</p>',
+        '<p style="font-size: 24px;">a&#60;b: (0، 8)</p>',
+      ],
+      partMs: 700,
+    });
+    expect(await draw(line, LECTURE)).not.toHaveProperty('formation');
+  });
+
   test('keeps the chat renderer unchanged when no origin is set', async () => {
     expect((await draw(text('<b>x</b>')))?.content).toBe('<b>x</b>');
     expect((await draw(text('plain', { color: 'red' })))?.defaultColor).toBe('red');

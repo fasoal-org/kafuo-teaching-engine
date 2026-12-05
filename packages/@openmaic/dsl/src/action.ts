@@ -317,6 +317,16 @@ export interface WbOpenAction extends ActionBase {
   type: 'wb_open';
 }
 
+/**
+ * GTP DG4-WP2 (g5.v16 lecture board): the unit forms part by part; the parts joined
+ * (whitespace ignored) equal the whole line. The board guard checks it and sets `partMs`;
+ * a version other than the development one never keeps it.
+ */
+export interface BoardFormation {
+  parts: string[];
+  partMs?: number;
+}
+
 /** Draw text on whiteboard (wait for render) */
 export interface WbDrawTextAction extends ActionBase {
   type: 'wb_draw_text';
@@ -328,6 +338,8 @@ export interface WbDrawTextAction extends ActionBase {
   height?: number; // default 100
   fontSize?: number; // default 18
   color?: string; // default '#333333'
+  /** GTP DG4-WP2: progressive writing (g5.v16 lecture board only). */
+  formation?: BoardFormation;
 }
 
 /** Draw shape on whiteboard (wait for render) */
@@ -369,6 +381,8 @@ export interface WbDrawLatexAction extends ActionBase {
   width?: number; // default 400
   height?: number; // auto-calculated based on formula aspect ratio
   color?: string; // default '#000000'
+  /** GTP DG4-WP2: progressive writing (g5.v16 lecture board only). */
+  formation?: BoardFormation;
 }
 
 /** Draw table on whiteboard (wait for render) */

@@ -274,4 +274,38 @@ describe('lecture board resume and cues', () => {
     await vi.advanceTimersByTimeAsync(5000);
     expect(boardState()).toEqual({ open: false, drawn: [] }); // no drawing reopens it
   });
+
+  it('R-FORM-SEEK (GTP DG4-L5): a jump past a formed formula shows it final, linear play minus formation', async () => {
+    const formed = {
+      id: 'f1',
+      type: 'wb_draw_latex',
+      elementId: 'f1',
+      latex: 'y = 3(0) + 8 = 8',
+      x: 60,
+      y: 40,
+      formation: { parts: ['y =', '3(0) + 8', '= 8'], partMs: 700 },
+    } as Action;
+    const list: Action[] = [
+      speech('s0'),
+      verb('o', 'wb_open'),
+      formed,
+      speech('s1'),
+      speech('s2'),
+      verb('c', 'wb_clear'),
+      verb('x', 'wb_close'),
+    ];
+    const linear = harness(list);
+    linear.engine.start();
+    await vi.advanceTimersByTimeAsync(0);
+    await linear.endSpeech(); // s0 → open → f1 with s1
+    const played = lectureBoard()!.whiteboard.elements[0] as unknown as Record<string, unknown>;
+    expect(played.formation).toBeDefined();
+    linear.engine.stop();
+
+    const sought = harness(list);
+    expect(await sought.engine.jumpToAction(4, { autoplay: false })).toBe(true);
+    const replayed = lectureBoard()!.whiteboard.elements[0] as unknown as Record<string, unknown>;
+    const { formation: _formation, ...final } = played;
+    expect(replayed).toEqual(final);
+  });
 });

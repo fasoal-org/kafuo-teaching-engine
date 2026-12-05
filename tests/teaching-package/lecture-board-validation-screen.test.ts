@@ -168,6 +168,70 @@ describe('warn-only (every other governed board scene)', () => {
   });
 });
 
+describe('GTP DG4-L5 (W2-2): the formation fit rule and V10 diagram order', () => {
+  const formedOf = (actions: unknown[]) =>
+    actions
+      .filter((action) => (action as { type: string }).type === 'wb_draw_latex')
+      .map((action) => 'formation' in (action as object));
+
+  it('F-FORM-05: formation goes from the last drawing first; the drawings and speech stay', () => {
+    const { scene, ctx } = sceneOf('F-FORM-05');
+    const before = scene.actions;
+    expect(formedOf(scene.actions)).toEqual([true, true, true]);
+    const outcome = screenLectureBoardValidation(scene, { ...ctx, mode: 'enforce' });
+    expect(outcome).not.toBe('stripped');
+    // «نطرح.» is floored at 2000 ms. The board time (first landing → last formed) goes
+    // 7400 → 6000 → 3900 → 1800: all three go (3, then 2, then 1 at the provisional 700 ms).
+    expect(formedOf(scene.actions)).toEqual([false, false, false]);
+    expect(scene.actions).toHaveLength(before.length);
+    expect(speechOf(scene.actions)).toEqual(speechOf(before));
+    expect(logs.warn).toContain('WB_FORMATION_TOO_LONG drops=3');
+    // Log only: never a recorded code or a gate warning.
+    expect(JSON.stringify(scene.visualValidation ?? {})).not.toContain('WB_FORMATION');
+  });
+
+  it('F-FORM-05 with a longer speech: drawing 3, then 2, until the step fits', () => {
+    const { scene, ctx } = sceneOf('F-FORM-05');
+    const words = Array.from({ length: 20 }, (_, i) => `w${i}`).join(' '); // 4800 ms
+    scene.actions = scene.actions.map((action) =>
+      (action as { type: string }).type === 'speech' &&
+      (action as { text: string }).text === 'نطرح.'
+        ? { ...(action as object), text: words }
+        : action,
+    );
+    screenLectureBoardValidation(scene, { ...ctx, mode: 'enforce' });
+    // 7400 → 6000 (drawing 3) → 3900 (drawing 2) ≤ 4800: drawing 1 keeps its formation.
+    expect(formedOf(scene.actions)).toEqual([true, false, false]);
+    expect(logs.warn).toContain('WB_FORMATION_TOO_LONG drops=2');
+  });
+
+  it('a step that fits keeps its formation and the same list', () => {
+    const { scene, ctx } = sceneOf('N-FORM-01');
+    const before = scene.actions;
+    screenLectureBoardValidation(scene, { ...ctx, mode: 'enforce' });
+    expect(logs.warn.filter((line) => line.startsWith('WB_FORMATION'))).toEqual([]);
+    expect(scene.actions).toBe(before);
+  });
+
+  it('warn-only never changes formation', () => {
+    const { scene, ctx } = sceneOf('F-FORM-05');
+    const before = scene.actions;
+    screenLectureBoardValidation(scene, { ...ctx, mode: 'warn-only' });
+    expect(scene.actions).toBe(before);
+    expect(formedOf(scene.actions)).toEqual([true, true, true]);
+  });
+
+  it('F-ORDER-01: a point drawn before both axes is kept and flagged WB_DIAGRAM_ORDER', () => {
+    const { scene, ctx } = sceneOf('F-ORDER-01');
+    const board = boardOf(scene.actions);
+    expect(screenLectureBoardValidation(scene, { ...ctx, mode: 'enforce' })).toBe('unverified');
+    expect(boardOf(scene.actions)).toEqual(board);
+    expect((scene.visualValidation as { board: { codes: string[] } }).board.codes).toContain(
+      'WB_DIAGRAM_ORDER',
+    );
+  });
+});
+
 describe('learner delivery and export drop the verdict (d-12)', () => {
   it('withoutLectureBoard removes wb_* and visualValidation; a plain scene is the same object', () => {
     const scene = {

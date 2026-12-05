@@ -73,6 +73,7 @@ import {
   setLectureBoardClearing,
   updateLectureBoardElement,
 } from './lecture-board';
+import { lectureFormationOf } from './lecture-board-formation';
 
 /**
  * The board one Action writes to (whiteboard plan rev 4 §5.7 W2): the lecture's own board
@@ -257,6 +258,13 @@ export interface ActionExecutionOptions {
    * engine never sets it, so its rendering is unchanged.
    */
   origin?: 'lecture';
+  /**
+   * GTP DG4-L5 (WP2): set only by `PlaybackEngine` when linear play draws a lecture
+   * drawing. A lecture text or formula with a checked `formation` is then written with
+   * its pre-rendered frames; a silent replay, a flush or the chat engine never sets it,
+   * so the element is final at once.
+   */
+  formation?: 'animate';
 }
 
 /** One live effect's lifetime: its speech hold and its pausable cap timer. */
@@ -767,11 +775,29 @@ export class ActionEngine {
     const lectureSize =
       typeof size === 'number' && Number.isInteger(size) && size >= 16 && size <= 32 ? size : 18;
     const fontSize = lecture ? lectureSize : (action.fontSize ?? 18);
+    const paragraph = (text: string) =>
+      `<p style="font-size: ${fontSize}px;">${escapeBoardText(text)}</p>`;
     if (lecture) {
-      htmlContent = `<p style="font-size: ${fontSize}px;">${escapeBoardText(htmlContent)}</p>`;
+      htmlContent = paragraph(htmlContent);
     } else if (!htmlContent.startsWith('<')) {
       htmlContent = `<p style="font-size: ${fontSize}px;">${htmlContent}</p>`;
     }
+    // GTP DG4-L5: animated linear play only; the last frame is the final content itself.
+    const formation =
+      lecture && options.formation === 'animate' ? lectureFormationOf(action) : null;
+    const frames = formation
+      ? [
+          ...formation.parts.slice(0, -1).map((_, k) =>
+            paragraph(
+              formation.parts
+                .slice(0, k + 1)
+                .map((part) => part.trim())
+                .join(' '),
+            ),
+          ),
+          htmlContent,
+        ]
+      : null;
 
     board.add({
       id: action.elementId || '',
@@ -784,6 +810,7 @@ export class ActionEngine {
       rotate: 0,
       defaultFontName: 'Microsoft YaHei',
       defaultColor: lecture ? colourOr(action.color, '#333333') : (action.color ?? '#333333'),
+      ...(frames && formation ? { formation: { frames, partMs: formation.partMs } } : {}),
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
     } as any);
 
@@ -866,11 +893,30 @@ export class ActionEngine {
     if (!board) return;
 
     try {
-      const html = katex.renderToString(action.latex, {
-        throwOnError: false,
-        displayMode: true,
-        output: 'html',
-      });
+      const render = (latex: string) =>
+        katex.renderToString(latex, {
+          throwOnError: false,
+          displayMode: true,
+          output: 'html',
+        });
+      const html = render(action.latex);
+      // GTP DG4-L5: animated linear play only; the cumulative prefixes (parts joined by one
+      // space), the last frame being the final html itself.
+      const formation =
+        lecture && options.formation === 'animate' ? lectureFormationOf(action) : null;
+      const frames = formation
+        ? [
+            ...formation.parts.slice(0, -1).map((_, k) =>
+              render(
+                formation.parts
+                  .slice(0, k + 1)
+                  .map((part) => part.trim())
+                  .join(' '),
+              ),
+            ),
+            html,
+          ]
+        : null;
 
       board.add({
         id: action.elementId || '',
@@ -884,6 +930,7 @@ export class ActionEngine {
         html,
         color: lecture ? colourOr(action.color, '#000000') : (action.color ?? '#000000'),
         fixedRatio: true,
+        ...(frames && formation ? { formation: { frames, partMs: formation.partMs } } : {}),
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
       } as any);
     } catch (err) {

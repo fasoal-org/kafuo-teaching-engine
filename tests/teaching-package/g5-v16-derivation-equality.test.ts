@@ -10,6 +10,9 @@
  * ledger: every other difference is named by its checkpoint id, appears only in the cells
  * that entry selects, and is exactly that entry's text change.
  */
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
 import { describe, expect, it } from 'vitest';
 
 import { kafuoTeacherIdentityFor } from '@/packages/@openmaic/generation/src/teacher-identity';
@@ -39,12 +42,24 @@ interface LedgerEntry {
 const BOARD_SUBJECTS = ['MATH', 'PHYSICS', 'CHEMISTRY', 'BIOLOGY'];
 const BOARD_ROLES = ['explanation-definition', 'worked-example', 'check-solution'];
 const BOARD_HEADING = '## Lecture Whiteboard (this slide)';
+/** GTP DG4-L5: the g5.v16 board snippet's heading (it follows the C0 board section). */
+const BOARD_V16_HEADING = '### Board build order';
+/** The g5.v16 board snippet as the template includes it (trimmed, then the separator). */
+const BOARD_V16_SECTION = `${readFileSync(
+  join(process.cwd(), 'packages/@openmaic/generation/snippets/slide-whiteboard-v16.md'),
+  'utf8',
+).trim()}\n\n---\n\n`;
 
-/** The board section a v16 cell carries: from its heading to the next `## Design` heading. */
+/**
+ * The C0 board section a v16 cell carries: from its heading to the g5.v16 board snippet
+ * (DG4-L5) or, without it, to the next `## Design` heading.
+ */
 function boardSectionOf(key: string): string {
   const v16 = normalized(cellText(snapshot, key) ?? '');
   const start = v16.indexOf(BOARD_HEADING);
-  const end = v16.indexOf('## Design Requirements', start);
+  const design = v16.indexOf('## Design Requirements', start);
+  const v16Board = v16.indexOf(BOARD_V16_HEADING, start);
+  const end = v16Board >= 0 && v16Board < design ? v16Board : design;
   if (start < 0 || end < 0) throw new Error(`${key}: no board section`);
   return v16.slice(start, end);
 }
@@ -123,6 +138,26 @@ export const LEDGER: LedgerEntry[] = [
     // A replacer function: the board text holds `$` sequences a replacement string reads.
     apply: (v15, key) =>
       v15.replace('## Design Requirements', (heading) => `${boardSectionOf(key)}${heading}`),
+  },
+  {
+    id: 'DG4-L5 board v16 snippet (build order, formation; WP5 lines from DG4-L6)',
+    // The same board cells as C0: the g5.v16 snippet right after the C0 board section.
+    selects: (key) => {
+      const [, , subject, recipient, role, part] = key.split('/');
+      return (
+        BOARD_SUBJECTS.includes(subject ?? '') &&
+        recipient === 'narration' &&
+        BOARD_ROLES.includes(role ?? '') &&
+        part === 'system'
+      );
+    },
+    apply: (text, key) =>
+      replaceOnce(
+        text,
+        '---\n\n## Design Requirements',
+        `---\n\n${BOARD_V16_SECTION}## Design Requirements`,
+        key,
+      ),
   },
   {
     id: 'C1a (opener rule defers its length to the Flow)',

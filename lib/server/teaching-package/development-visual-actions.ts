@@ -59,20 +59,53 @@ export function withMeasuredDuration<T extends { measuredDurationMs?: number } |
 const NO_CAPABILITIES: ReadonlySet<string> = new Set();
 
 /**
+ * GTP DG4-L5/L6 (G-9): the lecture board fields only the development version generates.
+ * They are not delivery-list entries: a learner read and the export drop every `wb_*`
+ * Action already (d-12), so only generation screens them.
+ */
+const BOARD_ADDITION_FIELDS: Readonly<Record<string, readonly string[]>> = {
+  wb_draw_text: ['formation'],
+  wb_draw_latex: ['formation'],
+};
+
+/** One action without the board additions; the SAME object when it carries none. */
+function withoutBoardAdditions(action: unknown): unknown {
+  if (typeof action !== 'object' || action === null) return action;
+  const fields = BOARD_ADDITION_FIELDS[(action as { type?: unknown }).type as string];
+  if (!fields || !fields.some((field) => field in action)) return action;
+  const next: Record<string, unknown> = { ...(action as Record<string, unknown>) };
+  for (const field of fields) delete next[field];
+  return next;
+}
+
+/** An action list without the board additions; the SAME array when nothing changes. */
+function screenBoardAdditions(actions: readonly unknown[]): unknown[] {
+  let changed = false;
+  const out = actions.map((action) => {
+    const next = withoutBoardAdditions(action);
+    if (next !== action) changed = true;
+    return next;
+  });
+  return changed ? out : (actions as unknown[]);
+}
+
+/**
  * A generated scene as its version may keep it: for a version outside the set, every
- * DG4 addition is removed (the same projection a client without capabilities receives).
- * The SAME object when nothing is removed, so today's scenes pass through untouched.
+ * DG4 addition is removed (the same projection a client without capabilities receives),
+ * and so is every lecture board addition (G-9: `formation`). The SAME object when nothing
+ * is removed, so today's scenes pass through untouched.
  */
 export function screenDevelopmentVisualActions<T extends { actions?: unknown }>(
   scene: T,
   model: ModelLike,
 ): T {
   if (allowsDevelopmentVisualActions(model) || !Array.isArray(scene.actions)) return scene;
-  if (!scene.actions.some(isDevelopmentVisualAction)) return scene;
-  return {
-    ...scene,
-    actions: projectActionsFor(scene.actions as unknown[], NO_CAPABILITIES),
-  } as T;
+  const visual = scene.actions.some(isDevelopmentVisualAction)
+    ? projectActionsFor(scene.actions as unknown[], NO_CAPABILITIES)
+    : (scene.actions as unknown[]);
+  const actions = screenBoardAdditions(visual);
+  if (actions === scene.actions) return scene;
+  return { ...scene, actions } as T;
 }
 
 /** In place, for a scene list a generation step owns (returns how many scenes changed). */

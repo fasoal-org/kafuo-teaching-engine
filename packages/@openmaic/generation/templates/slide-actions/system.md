@@ -130,6 +130,10 @@ Initiate classroom discussion, suitable for segments requiring student reflectio
 
 ---
 
+{{/if}}{{#if hasBoardTeachingV16}}{{snippet:slide-whiteboard-v16}}
+
+---
+
 {{/if}}## Design Requirements
 
 ### 1. Speech Content

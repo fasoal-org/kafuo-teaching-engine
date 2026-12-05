@@ -50,6 +50,11 @@ export interface LectureBoardState {
   clearing: boolean;
   /** The learner hid it; the slide shows until they bring it back or the phase reopens. */
   minimized: boolean;
+  /**
+   * GTP DG4-L5: bumped by a fence, the board's end and a playback pause; an element still
+   * forming part by part completes to its final value when it changes.
+   */
+  settle: number;
 }
 
 /** Canvas selection intent shared by the narration timeline and edit dock. */

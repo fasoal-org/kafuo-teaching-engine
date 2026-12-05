@@ -50,7 +50,9 @@ import {
   isLectureBoardOpen,
   LECTURE_DRAW_STAGGER_MS,
   lectureBoardEpoch,
+  settleLectureBoard,
 } from '@/lib/action/lecture-board';
+import { lectureDrawOffsets, lectureFormationOf } from '@/lib/action/lecture-board-formation';
 
 /** The drawing verbs a lecture board step is built from (whiteboard plan §5.1). */
 const LECTURE_DRAWINGS: ReadonlySet<string> = new Set([
@@ -328,6 +330,7 @@ export class PlaybackEngine {
         this.authoredPauseTimer = null;
       }
       this.actionEngine.pauseEffects(); // DG1-WP2 D3: effect caps stop counting
+      settleLectureBoard(); // GTP DG4-L5: a line still forming shows its final value
       this.setMode('paused');
       // Freeze TTS — but skip if waiting on ProactiveCard (no active speech)
       if (!this.currentTrigger) {
@@ -1014,7 +1017,10 @@ export class PlaybackEngine {
       case 'wb_draw_table':
       case 'wb_draw_line': {
         if (this.drawWhileSpeaking(action, generation)) break;
-        await this.actionEngine.execute(action, { origin: 'lecture' });
+        await this.actionEngine.execute(action, {
+          origin: 'lecture',
+          ...this.formationOption(action, true),
+        });
         if (!this.isCurrentGeneration(generation)) return;
         if (this.mode === 'playing') this.processNext(generation);
         break;
@@ -1055,8 +1061,21 @@ export class PlaybackEngine {
    * generation or a fenced board) drops the drawings not yet drawn. Returns false, and
    * changes nothing, when no speech follows the run.
    */
-  private drawLecture(drawing: Action): void {
-    void this.actionEngine.execute(drawing, { origin: 'lecture', silent: true });
+  private drawLecture(drawing: Action, animate = false): void {
+    void this.actionEngine.execute(drawing, {
+      origin: 'lecture',
+      silent: true,
+      ...this.formationOption(drawing, animate),
+    });
+  }
+
+  /**
+   * GTP DG4-L5: only a formed drawing landing in linear play forms part by part; a flush
+   * (the speech already ended) or a seek replay writes it final at once. A drawing without
+   * formation is executed exactly as before.
+   */
+  private formationOption(drawing: Action, animate: boolean): { formation?: 'animate' } {
+    return animate && lectureFormationOf(drawing) !== null ? { formation: 'animate' } : {};
   }
 
   /**
@@ -1088,7 +1107,13 @@ export class PlaybackEngine {
     };
     this.actionIndex = end;
     this.pendingDrawings = pending;
-    this.drawLecture(first);
+    // GTP DG4-L5: with a formed drawing in the step, the next one waits for it to finish
+    // forming (cumulative offsets); without formation the offsets stay (i + 1) · stagger.
+    const step = [first, ...pending.drawings];
+    const offsets = step.some((drawing) => lectureFormationOf(drawing) !== null)
+      ? lectureDrawOffsets(step, LECTURE_DRAW_STAGGER_MS).slice(1)
+      : null;
+    this.drawLecture(first, true);
     pending.drawings.forEach((_, i) => {
       pending.timers.push(
         setTimeout(
@@ -1098,9 +1123,9 @@ export class PlaybackEngine {
               return;
             }
             const drawing = pending.drawings.shift();
-            if (drawing) this.drawLecture(drawing);
+            if (drawing) this.drawLecture(drawing, true);
           },
-          (i + 1) * LECTURE_DRAW_STAGGER_MS,
+          offsets ? offsets[i]! : (i + 1) * LECTURE_DRAW_STAGGER_MS,
         ),
       );
     });
