@@ -181,6 +181,21 @@ import { heldAnswersOf } from '@/lib/server/tutor/held-answer-guard';
 import { getKafuoIntegrationClient } from '@/lib/server/tutor/kafuo-integration-client';
 import type { VerifiedLearnerGrant } from '@/lib/server/tutor/guards';
 import type { TutorRuntimeDeps } from '@/lib/server/tutor/runtime-deps';
+import {
+  CLIENT_CAPABILITIES_HEADER,
+  declaresAttemptRelease,
+} from '@/lib/server/teaching-package/attempt-release';
+import {
+  parseClientCapabilities,
+  projectDeliveryFor,
+} from '@/lib/delivery/visual-action-compatibility';
+import {
+  carriesLearnerStageContent,
+  heldMarkerOf,
+  resetLearnerStageGradingForTests,
+  TE_WEB_DOCUMENT_CAPABILITIES,
+  usesLearnerStageGrading,
+} from '@/lib/playback/attempt-hold';
 
 const audio = (id: string) => `/api/classroom-media/${STAGE}/media/tts-${id}-abc.mp3`;
 
@@ -399,6 +414,33 @@ describe("invariant: legacy client + no new content = today's behaviour on every
         expect(state.calls.releases).toBe(0);
       });
 
+      // GTP final review fix 1: the TE web learner's document read of a pinned/existing
+      // Stage declares no `attempt_release_v1` and gets today's document (no release read;
+      // the delivery projection of its other capabilities is the identity).
+      it('TE web learner document read: no attempt_release_v1, today’s document', async () => {
+        reset(fault, EXISTING);
+        const headers = new Headers({
+          [CLIENT_CAPABILITIES_HEADER]: TE_WEB_DOCUMENT_CAPABILITIES,
+        });
+        expect(declaresAttemptRelease(headers)).toBe(false);
+        const document = documentOf(EXISTING);
+        const { input, deps } = routeHold(declaresAttemptRelease(headers));
+        const out = await applyLearnerAttemptHold({ ...input, body: document }, deps);
+        expect(out.body).toBe(document);
+        expect(out.signLinks).toBe(false);
+        expect(
+          projectDeliveryFor(
+            out.body,
+            parseClientCapabilities(headers.get(CLIENT_CAPABILITIES_HEADER)),
+          ),
+        ).toBe(document);
+        expect(state.calls.releases).toBe(0);
+        // The quiz: no backend grading on this Stage, today's path (fix 1 c).
+        resetLearnerStageGradingForTests();
+        expect(carriesLearnerStageContent(document.scenes)).toBe(false);
+        expect(usesLearnerStageGrading(STAGE, document.scenes)).toBe(false);
+      });
+
       it('per-scene read (N4): the stored scene, never 503', async () => {
         reset(fault, EXISTING);
         const { input, deps } = routeHold(false);
@@ -529,6 +571,26 @@ describe('counterparts: a capable client or new content still fails closed', () 
     );
     expect(JSON.stringify(generated.body)).not.toContain(SOLUTION_TEXT);
     expect(generated.signLinks).toBe(true);
+  });
+
+  // GTP final review fix 1 (b, c): on new content the TE web learner's document read (no
+  // `attempt_release_v1`) is enforced and marks the held scene, which is what makes the
+  // player re-read that one scene with the capability, and what routes its quiz to the
+  // backend. The marker stays the signal after the released scene is swapped in.
+  it('TE web learner document read on new content: held and marked; its quiz goes to the backend', async () => {
+    reset('none', GENERATED);
+    const headers = new Headers({ [CLIENT_CAPABILITIES_HEADER]: TE_WEB_DOCUMENT_CAPABILITIES });
+    const { input, deps } = routeHold(declaresAttemptRelease(headers));
+    const out = await applyLearnerAttemptHold({ ...input, body: documentOf(GENERATED) }, deps);
+    expect(JSON.stringify(out.body)).not.toContain(SOLUTION_TEXT);
+    expect(state.calls.releases).toBe(0);
+    const scenes = (out.body as { scenes: unknown[] }).scenes;
+    expect(heldMarkerOf(scenes[1])).toMatchObject({ state: 'held' });
+    resetLearnerStageGradingForTests();
+    expect(usesLearnerStageGrading(STAGE, scenes)).toBe(true);
+    // A released scene swapped in loses its marker; the Stage keeps the backend grading.
+    expect(usesLearnerStageGrading(STAGE, [explain, check])).toBe(true);
+    resetLearnerStageGradingForTests();
   });
 
   it('per-scene read: capable + Stage-load failure → AttemptHoldUnavailable; a new-content scene too', async () => {

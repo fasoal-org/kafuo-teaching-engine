@@ -10,11 +10,14 @@
  * the player re-reads the gated per-scene read and swaps the released scene in.
  *
  * GTP DG5 T5 (d-6, D-8): the TE web player is the first capable client. A grant session's
- * document reads declare `TE_WEB_LEARNER_CAPABILITIES`; "show solution", activity outcomes
+ * document reads declare `TE_WEB_DOCUMENT_CAPABILITIES` (no `attempt_release_v1`: GTP final
+ * review fix 1); the per-scene re-read of a held scene declares
+ * `TE_WEB_LEARNER_CAPABILITIES`, and so do "show solution", activity outcomes
  * and stage quiz grades go through the TE's learner-stage routes, which forward them signed
  * to the backend under the student's own scope (`use-attempt-release.ts`,
  * `held-scene-panel.tsx`). The structural hold still needs no client code.
  */
+import { isTypedQuestionType } from '@/lib/delivery/interactive-compatibility';
 import type { Scene } from '@/lib/types/stage';
 
 export const ATTEMPT_RELEASE_CAPABILITY = 'attempt_release_v1';
@@ -26,6 +29,17 @@ export const CLIENT_CAPABILITIES_HEADER = 'x-kafuo-client-capabilities';
  */
 export const TE_WEB_LEARNER_CAPABILITIES =
   'attempt_release_v1,activity_v1,pause_v1,typed_answer_v1';
+
+/**
+ * GTP final review fix 1: what a grant session's DOCUMENT reads declare. No
+ * `attempt_release_v1`: on a Stage with no new content (every pinned g5.v1–g5.v15 package
+ * and every existing one) the read is exactly today's (no hold, no release read, no new
+ * failure mode); the projection is the identity there, as those documents carry no pause,
+ * activity or typed question. On a new-content Stage the server enforces the hold anyway
+ * and marks each held scene (`attemptBoundary`); only then does the player re-read that one
+ * scene with {@link TE_WEB_LEARNER_CAPABILITIES} (`use-attempt-release.ts`).
+ */
+export const TE_WEB_DOCUMENT_CAPABILITIES = 'activity_v1,pause_v1,typed_answer_v1';
 
 export interface HeldMarker {
   state: 'held';
@@ -221,6 +235,61 @@ export function quizResultsFromLearnerGrade(
     }
     return { questionId: question.id, correct: null, status: 'unavailable', earned: 0 };
   });
+}
+
+/**
+ * GTP final review fix 1 (c): whether the scenes a learner delivery holds are new content
+ * the capable path belongs to: a scene the hold marked (`attemptBoundary`), a `pause` or
+ * `activity` action, or a typed quiz question. Every pinned and existing Stage has none.
+ * Pure and client-safe (no server module).
+ */
+export function carriesLearnerStageContent(scenes: readonly unknown[]): boolean {
+  return scenes.some((scene) => {
+    if (!scene || typeof scene !== 'object') return false;
+    const { actions, content, attemptBoundary } = scene as {
+      actions?: unknown;
+      content?: unknown;
+      attemptBoundary?: unknown;
+    };
+    if (attemptBoundary !== undefined && attemptBoundary !== null) return true;
+    if (
+      Array.isArray(actions) &&
+      actions.some((action) => {
+        const type = (action as { type?: unknown } | null)?.type;
+        return type === 'pause' || type === 'activity';
+      })
+    ) {
+      return true;
+    }
+    const questions = (content as { questions?: unknown } | null)?.questions;
+    return (
+      Array.isArray(questions) &&
+      questions.some((question) =>
+        isTypedQuestionType((question as { type?: unknown } | null)?.type),
+      )
+    );
+  });
+}
+
+/** Stages already seen as new content (a released scene swapped in loses its marker). */
+const learnerStageGradingStages = new Set<string>();
+
+/**
+ * GTP final review fix 1 (c): whether a learner delivery's quiz on `stageId` is graded by the
+ * backend (`gradeLearnerQuiz`). Only on new content ({@link carriesLearnerStageContent});
+ * once seen, it stays so for the Stage, as the swap of a released scene removes its marker.
+ * Every other Stage keeps today's grading.
+ */
+export function usesLearnerStageGrading(stageId: string, scenes: readonly unknown[]): boolean {
+  if (learnerStageGradingStages.has(stageId)) return true;
+  if (!carriesLearnerStageContent(scenes)) return false;
+  learnerStageGradingStages.add(stageId);
+  return true;
+}
+
+/** Tests only. */
+export function resetLearnerStageGradingForTests(): void {
+  learnerStageGradingStages.clear();
 }
 
 /** Swap a released scene in, by id; every other scene (and the order) is kept. */

@@ -162,7 +162,8 @@ describe('persistence client bootstrap', () => {
   });
 
   // GTP DG5 T5 (D-8): a grant session's document reads declare the TE web learner's
-  // capabilities; outside one, the document headers are unchanged.
+  // delivery capabilities; outside one, the document headers are unchanged.
+  // GTP final review fix 1: never `attempt_release_v1` on a document read.
   it('declares the TE web learner capabilities on a grant session’s document reads only', async () => {
     const documentHeaders = async (cookie: string) => {
       vi.resetModules();
@@ -181,9 +182,8 @@ describe('persistence client bootstrap', () => {
       return headers;
     };
     const granted = await documentHeaders('teaching_package_learner_key=tp%3Agrant-nonce-1');
-    expect(granted.get('x-kafuo-client-capabilities')).toBe(
-      'attempt_release_v1,activity_v1,pause_v1,typed_answer_v1',
-    );
+    expect(granted.get('x-kafuo-client-capabilities')).toBe('activity_v1,pause_v1,typed_answer_v1');
+    expect(granted.get('x-kafuo-client-capabilities')).not.toContain('attempt_release_v1');
     expect(granted.get('x-learner-key')).toBe('tp:grant-nonce-1');
     const plain = await documentHeaders('');
     expect(plain.get('x-kafuo-client-capabilities')).toBeNull();

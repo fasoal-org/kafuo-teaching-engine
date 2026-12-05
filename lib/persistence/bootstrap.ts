@@ -22,7 +22,7 @@ import { getLearnerKey } from '@/lib/runtime/learner-key';
 import { readGrantLearnerKeyCookie } from '@/lib/persistence/grant-session';
 import {
   CLIENT_CAPABILITIES_HEADER,
-  TE_WEB_LEARNER_CAPABILITIES,
+  TE_WEB_DOCUMENT_CAPABILITIES,
 } from '@/lib/playback/attempt-hold';
 import {
   revisionAwareFetch,
@@ -79,13 +79,15 @@ if (isBrowserPersistenceEnabled()) {
   // §11.3); a Stage the revision registry never bound adds nothing, so every
   // other document request is byte-identical to before.
   // GTP DG5 T5 (D-8): a Teaching Package grant session's document reads declare the TE web
-  // learner's capabilities. The server reads the declaration on a LEARNER grant only (the
-  // delivery projection and the attempt hold); a preview or edit grant reads the Stage
-  // unchanged whatever it declares. Outside a grant session nothing is added.
+  // learner's delivery capabilities. The server reads the declaration on a LEARNER grant only
+  // (the delivery projection); a preview or edit grant reads the Stage unchanged whatever it
+  // declares. Outside a grant session nothing is added.
+  // GTP final review fix 1: never `attempt_release_v1` here, so a pinned or existing Stage is
+  // read exactly as today; only the per-scene re-read of a held scene declares it.
   const documentHeaders: HttpDocumentHeadersHook = async (context) => {
     const base = withExpectedSceneRevs(await headers(), context);
     return readGrantLearnerKeyCookie()
-      ? { ...base, [CLIENT_CAPABILITIES_HEADER]: TE_WEB_LEARNER_CAPABILITIES }
+      ? { ...base, [CLIENT_CAPABILITIES_HEADER]: TE_WEB_DOCUMENT_CAPABILITIES }
       : base;
   };
   const documentOptions: DocumentStorageOptions = {

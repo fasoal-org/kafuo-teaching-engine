@@ -37,7 +37,12 @@ import {
   type QuizScoreSummary,
 } from '@/lib/quiz/grading';
 import { isLearnerDeliveryStage } from '@/lib/classroom/stage-ownership-signal';
-import { gradeLearnerQuiz, quizResultsFromLearnerGrade } from '@/lib/playback/attempt-hold';
+import {
+  gradeLearnerQuiz,
+  quizResultsFromLearnerGrade,
+  usesLearnerStageGrading,
+} from '@/lib/playback/attempt-hold';
+import { useStageStore } from '@/lib/store/stage';
 import { renderQuizMathText } from '@/lib/quiz/math-text';
 import { writeDraftRecovery } from '@/lib/quiz/persistence';
 import {
@@ -112,6 +117,40 @@ export const QuizMathText = memo(function QuizMathText({
  */
 export function isLearnerQuiz(stageId: string, questions: QuizQuestion[]): boolean {
   return isLearnerDeliveryStage(stageId) || questions.some(isLearnerDeliveredQuestion);
+}
+
+/** The scenes the store holds for `stageId` (none when it holds another Stage). */
+function learnerStageScenes(stageId: string): readonly unknown[] {
+  const { stage, scenes } = useStageStore.getState();
+  return stage?.id === stageId ? scenes : [];
+}
+
+/**
+ * GTP DG5 T5 (D-9): a learner quiz graded and recorded by the backend, for a TE web learner
+ * delivery. GTP final review fix 1 (c): only on a new-content Stage in the store (a held
+ * marker, a pause or activity, a typed question: `usesLearnerStageGrading`); every pinned
+ * and existing Stage makes no request and keeps today's grading. `null`: today's path.
+ * Exported for tests.
+ */
+export async function remoteLearnerQuizResults(
+  input: {
+    stageId: string;
+    sceneId: string;
+    questions: QuizQuestion[];
+    answers: Record<string, string | string[]>;
+    attemptId: string | null | undefined;
+  },
+  fetchImpl: typeof fetch = fetch,
+): Promise<QuestionResult[] | null> {
+  const { stageId, sceneId, questions, answers, attemptId } = input;
+  if (!isLearnerDeliveryStage(stageId)) return null;
+  if (!usesLearnerStageGrading(stageId, learnerStageScenes(stageId))) return null;
+  const grade = await gradeLearnerQuiz(
+    { stageId, sceneId, answers, ...(attemptId ? { submissionKey: attemptId } : {}) },
+    fetchImpl,
+  );
+  const remote = grade ? quizResultsFromLearnerGrade(questions, grade) : null;
+  return remote && attemptId ? remote : null;
 }
 
 /** Call /api/quiz-grade for a single short-answer question. Exported for tests. */
@@ -906,14 +945,15 @@ export function QuizView({ questions, sceneId, stageId }: QuizViewProps) {
       const learner = isLearnerQuiz(stageId, questions);
       // GTP DG5 T5 (D-9): a TE web learner delivery has the backend grade and record the
       // attempt (the record releases an exercise solution). Any failure: today's results.
-      if (learner && isLearnerDeliveryStage(stageId)) {
-        const grade = await gradeLearnerQuiz({
+      // GTP final review fix 1 (c): only on a new-content Stage (`remoteLearnerQuizResults`).
+      if (learner) {
+        const remote = await remoteLearnerQuizResults({
           stageId,
           sceneId,
+          questions,
           answers,
-          ...(attemptId ? { submissionKey: attemptId } : {}),
+          attemptId,
         });
-        const remote = grade ? quizResultsFromLearnerGrade(questions, grade) : null;
         if (cancelled) return;
         if (remote && attemptId) {
           try {
