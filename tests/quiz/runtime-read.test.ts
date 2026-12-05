@@ -12,6 +12,8 @@ import {
   ATTEMPT_ID_KEY_PREFIX,
   DRAFT_KEY_PREFIX,
   RESULTS_KEY_PREFIX,
+  attemptRecoveryKey,
+  draftRecoveryKey,
   writeDraftRecovery,
 } from '@/lib/quiz/persistence';
 import type { QuestionResult } from '@/lib/quiz/grading';
@@ -220,12 +222,14 @@ describe('quiz runtime authoritative reads', () => {
 
   it('does not clear a newer recovery journal written while migration commits', async () => {
     const store = makeStore();
+    // Challenge fix 4: the journal is the learner's own (scoped, its own attempt lineage).
+    const own = `${quizAttemptId('stage-1', 'quiz-1', 'learner-a')}:retry:1`;
     const migratingStore = new Proxy(store, {
       get(target, property) {
         if (property === 'appendRecord') {
           return async (...args: Parameters<RuntimeStore['appendRecord']>) => {
             const result = await store.appendRecord(...args);
-            writeDraftRecovery('quiz-1', 'legacy-attempt', { q1: 'newer' });
+            writeDraftRecovery('quiz-1', own, { q1: 'newer' });
             return result;
           };
         }
@@ -233,17 +237,86 @@ describe('quiz runtime authoritative reads', () => {
         return typeof value === 'function' ? value.bind(target) : value;
       },
     }) as RuntimeStore;
-    writeDraftRecovery('quiz-1', 'legacy-attempt', { q1: 'migrating' });
+    writeDraftRecovery('quiz-1', own, { q1: 'migrating' });
 
     await loadQuizAttemptState(
       { stageId: 'stage-1', sceneId: 'quiz-1' },
       deps(migratingStore, 'learner-a'),
     );
 
-    expect(localStorageStub.getItem(DRAFT_KEY_PREFIX + 'quiz-1')).toBe(
+    expect(localStorageStub.getItem(draftRecoveryKey('quiz-1'))).toBe(
       JSON.stringify({ q1: 'newer' }),
     );
-    expect(localStorageStub.getItem(ATTEMPT_ID_KEY_PREFIX + 'quiz-1')).toBe('legacy-attempt');
+    expect(localStorageStub.getItem(attemptRecoveryKey('quiz-1'))).toBe(own);
+  });
+
+  // GTP remediation challenge fix 4 (GT-04): one learner's unflushed draft is never adopted
+  // into another learner's attempt on the same browser; the same learner still resumes it.
+  describe('challenge fix 4: the draft journal is scoped by learner', () => {
+    const COOKIE = 'teaching_package_learner_key';
+    const asLearner = (key: string) =>
+      vi.stubGlobal('document', { cookie: `${COOKIE}=${encodeURIComponent(key)}` });
+
+    it("never adopts learner A's unflushed draft into learner B's attempt", async () => {
+      const store = makeStore();
+      asLearner('tp:learner-a');
+      writeDraftRecovery('quiz-1', quizAttemptId('stage-1', 'quiz-1', 'tp:learner-a'), {
+        q1: 'A-draft',
+      });
+      asLearner('tp:learner-b');
+      const loaded = await loadQuizAttemptState(
+        { stageId: 'stage-1', sceneId: 'quiz-1' },
+        deps(store, 'tp:learner-b'),
+      );
+      expect(loaded.state).toBeUndefined();
+      expect(loaded.attemptId).toBe(quizAttemptId('stage-1', 'quiz-1', 'tp:learner-b'));
+    });
+
+    it("never adopts a draft written into B's partition under A's attempt (another tab)", async () => {
+      const store = makeStore();
+      asLearner('tp:learner-b');
+      writeDraftRecovery('quiz-1', quizAttemptId('stage-1', 'quiz-1', 'tp:learner-a'), {
+        q1: 'A-draft',
+      });
+      const loaded = await loadQuizAttemptState(
+        { stageId: 'stage-1', sceneId: 'quiz-1' },
+        deps(store, 'tp:learner-b'),
+      );
+      expect(loaded.state).toBeUndefined();
+      expect(localStorageStub.getItem(draftRecoveryKey('quiz-1'))).toBeNull();
+    });
+
+    it('invalidates an old unscoped draft journal and never adopts it', async () => {
+      const store = makeStore();
+      asLearner('tp:learner-b');
+      localStorageStub.setItem(DRAFT_KEY_PREFIX + 'quiz-1', JSON.stringify({ q1: 'old' }));
+      localStorageStub.setItem(
+        ATTEMPT_ID_KEY_PREFIX + 'quiz-1',
+        quizAttemptId('stage-1', 'quiz-1', 'tp:learner-b'),
+      );
+      const loaded = await loadQuizAttemptState(
+        { stageId: 'stage-1', sceneId: 'quiz-1' },
+        deps(store, 'tp:learner-b'),
+      );
+      expect(loaded.state).toBeUndefined();
+      expect(localStorageStub.getItem(DRAFT_KEY_PREFIX + 'quiz-1')).toBeNull();
+      expect(localStorageStub.getItem(ATTEMPT_ID_KEY_PREFIX + 'quiz-1')).toBeNull();
+    });
+
+    it('the same learner resumes an unflushed draft', async () => {
+      const store = makeStore();
+      asLearner('tp:learner-a');
+      const own = quizAttemptId('stage-1', 'quiz-1', 'tp:learner-a');
+      writeDraftRecovery('quiz-1', own, { q1: 'mine' });
+      const loaded = await loadQuizAttemptState(
+        { stageId: 'stage-1', sceneId: 'quiz-1' },
+        deps(store, 'tp:learner-a'),
+      );
+      expect(loaded).toMatchObject({
+        attemptId: own,
+        state: { phase: 'draft', answers: { q1: 'mine' } },
+      });
+    });
   });
 
   it('keeps a stronger runtime submission over a stale legacy draft', async () => {
@@ -349,8 +422,9 @@ describe('quiz runtime authoritative reads', () => {
       },
       runtimeDeps,
     );
-    localStorageStub.setItem(ATTEMPT_ID_KEY_PREFIX + 'quiz-1', 'new-retry');
-    localStorageStub.setItem(DRAFT_KEY_PREFIX + 'quiz-1', JSON.stringify({ q1: 'B' }));
+    // Challenge fix 4: the learner's own scoped journal, in its own attempt lineage.
+    const newRetry = `${quizAttemptId('stage-1', 'quiz-1', 'learner-a')}:retry:1`;
+    writeDraftRecovery('quiz-1', newRetry, { q1: 'B' });
 
     const loaded = await loadQuizAttemptState(
       { stageId: 'stage-1', sceneId: 'quiz-1' },
@@ -358,9 +432,9 @@ describe('quiz runtime authoritative reads', () => {
     );
 
     expect(loaded).toMatchObject({
-      attemptId: 'new-retry',
+      attemptId: newRetry,
       state: {
-        sessionId: 'new-retry',
+        sessionId: newRetry,
         phase: 'draft',
         status: 'active',
         answers: { q1: 'B' },
@@ -382,7 +456,9 @@ describe('quiz runtime authoritative reads', () => {
       },
       runtimeDeps,
     );
-    localStorageStub.setItem(ATTEMPT_ID_KEY_PREFIX + 'quiz-1', 'new-empty-retry');
+    // Challenge fix 4: the learner's own scoped pointer, in its own attempt lineage.
+    const newEmptyRetry = `${quizAttemptId('stage-1', 'quiz-1', 'learner-a')}:retry:1`;
+    localStorageStub.setItem(attemptRecoveryKey('quiz-1'), newEmptyRetry);
 
     const loaded = await loadQuizAttemptState(
       { stageId: 'stage-1', sceneId: 'quiz-1' },
@@ -390,9 +466,9 @@ describe('quiz runtime authoritative reads', () => {
     );
 
     expect(loaded).toMatchObject({
-      attemptId: 'new-empty-retry',
+      attemptId: newEmptyRetry,
       state: {
-        sessionId: 'new-empty-retry',
+        sessionId: newEmptyRetry,
         phase: 'draft',
         status: 'active',
         answers: {},
@@ -413,8 +489,8 @@ describe('quiz runtime authoritative reads', () => {
       },
       runtimeDeps,
     );
-    localStorageStub.setItem(ATTEMPT_ID_KEY_PREFIX + 'quiz-1', 'same-attempt');
-    localStorageStub.setItem(DRAFT_KEY_PREFIX + 'quiz-1', JSON.stringify({ q1: 'latest' }));
+    // Challenge fix 4: the scoped journal of this learner's own latest attempt.
+    writeDraftRecovery('quiz-1', 'same-attempt', { q1: 'latest' });
 
     const loaded = await loadQuizAttemptState(
       { stageId: 'stage-1', sceneId: 'quiz-1' },

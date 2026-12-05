@@ -475,6 +475,20 @@ describe('I-1: an uncertain quiz grade is pending sync', () => {
         .querySelector('[data-testid="quiz-learner-not-saved"]')
         ?.getAttribute('data-record-state') ?? null;
 
+    // Challenge fix 4 (GT-04): the mount retries only the current attempt's lineage.
+    it('challenge fix 4: an entry of another attempt lineage in the scene is never posted', async () => {
+      const foreign = { ...PENDING_ENTRY, submissionKey: 'quiz-attempt:stage-new:scene-quiz:B' };
+      savePendingQuizGrade(openActivityPartition(), foreign);
+      const fetchImpl = vi.fn(async () => pendingReply());
+      vi.stubGlobal('fetch', fetchImpl);
+      const host = await mount();
+      await act(async () => {
+        window.dispatchEvent(new Event('online'));
+      });
+      expect(fetchImpl).not.toHaveBeenCalled();
+      expect(note(host)).toBeNull();
+    });
+
     it('no pending entry: mounting a reviewed learner quiz makes no request', async () => {
       const fetchImpl = vi.fn(async () => uncertain());
       vi.stubGlobal('fetch', fetchImpl);
@@ -561,6 +575,19 @@ describe('I-1: an uncertain quiz grade is pending sync', () => {
       expect(note(host)).toBeNull();
       expect(pendingOf()).toEqual([]);
     });
+  });
+
+  // Challenge fix 4 (GT-04): the reply is saved under the learner who submitted.
+  it('challenge fix 4: a reply arriving after another learner took the browser is saved for nobody else', async () => {
+    noteStageOwnership('stage-new', true, { isOwner: false, learnerDelivery: true });
+    useStage('stage-new', [{ id: 's', type: 'slide', actions: [{ id: 'p', type: 'pause' }] }]);
+    const fetchImpl = vi.fn(async () => {
+      // Another tab redeems learner B while A's grade is in flight.
+      setLearner('tp:learner-B');
+      return pendingReply();
+    });
+    await remoteLearnerQuizResults(input('stage-new'), fetchImpl as unknown as typeof fetch);
+    expect(pendingOf()).toEqual([]);
   });
 
   it('GT-04: another learner on this browser never sees or retries the entry', async () => {

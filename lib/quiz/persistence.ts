@@ -1,3 +1,4 @@
+import { activityPartition } from '@/lib/interaction/activity-storage';
 import type { QuestionResult } from '@/lib/quiz/grading';
 
 /**
@@ -10,16 +11,44 @@ import type { QuestionResult } from '@/lib/quiz/grading';
  *   quizResults:<sceneId>
  *   quizAttemptId:<sceneId>
  *
- * RuntimeStore is the only live read source. The draft key also acts as a
- * synchronous crash-recovery journal while an async RuntimeStore write is in
- * flight; `loadQuizAttemptState` consumes it, commits the strongest valid state
- * to the current learner partition, then deletes all four keys.
+ * RuntimeStore is the only live read source. A synchronous crash-recovery
+ * journal (the draft and its attempt pointer) covers an async RuntimeStore write
+ * in flight; `loadQuizAttemptState` consumes it, commits the strongest valid state
+ * to the current learner partition, then deletes it with the legacy keys.
+ *
+ * GTP remediation challenge fix 4: that journal is now scoped by learner partition
+ * (`quizRecovery.v2:<partition>:draft|attempt:<sceneId>`); the unscoped draft and
+ * attempt keys above are invalidated when read, never adopted.
  */
 
 export const DRAFT_KEY_PREFIX = 'quizDraft:';
 export const ANSWERS_KEY_PREFIX = 'quizAnswers:';
 export const RESULTS_KEY_PREFIX = 'quizResults:';
 export const ATTEMPT_ID_KEY_PREFIX = 'quizAttemptId:';
+
+/**
+ * GTP remediation challenge fix 4 (GT-04): the synchronous draft journal (the draft and its
+ * attempt pointer) is scoped by the learner partition of the session (`activityPartition`:
+ * the grant session's learner key, `local` outside a grant), so one learner's unflushed
+ * draft is never read in another learner's session on the same browser. The old unscoped
+ * `quizDraft:<sceneId>` / `quizAttemptId:<sceneId>` entries are invalidated (deleted when
+ * read), never adopted.
+ */
+const RECOVERY_PREFIX = 'quizRecovery.v2:';
+
+function recoveryKey(kind: 'draft' | 'attempt', sceneId: string, partition: string): string {
+  return `${RECOVERY_PREFIX}${encodeURIComponent(partition)}:${kind}:${encodeURIComponent(sceneId)}`;
+}
+
+/** The current learner partition's draft journal key of a scene. Exported for tests. */
+export function draftRecoveryKey(sceneId: string): string {
+  return recoveryKey('draft', sceneId, activityPartition());
+}
+
+/** The current learner partition's attempt pointer key of a scene. Exported for tests. */
+export function attemptRecoveryKey(sceneId: string): string {
+  return recoveryKey('attempt', sceneId, activityPartition());
+}
 
 export type QuizAnswers = Record<string, string | string[]>;
 
@@ -53,8 +82,13 @@ function isQuizAnswers(value: unknown): value is QuizAnswers {
 }
 
 export function hasLegacyQuizState(sceneId: string): boolean {
-  return [DRAFT_KEY_PREFIX, ANSWERS_KEY_PREFIX, RESULTS_KEY_PREFIX, ATTEMPT_ID_KEY_PREFIX].some(
-    (prefix) => safeGet(prefix + sceneId) !== null,
+  if (typeof window === 'undefined') return false;
+  return (
+    [DRAFT_KEY_PREFIX, ANSWERS_KEY_PREFIX, RESULTS_KEY_PREFIX, ATTEMPT_ID_KEY_PREFIX].some(
+      (prefix) => safeGet(prefix + sceneId) !== null,
+    ) ||
+    safeGet(draftRecoveryKey(sceneId)) !== null ||
+    safeGet(attemptRecoveryKey(sceneId)) !== null
   );
 }
 
@@ -132,10 +166,13 @@ export function readLegacyAttemptId(sceneId: string): string | null {
 
 /** Capture one coherent cleanup token for a one-time legacy migration. */
 export function readLegacyQuizStateSnapshot(sceneId: string): LegacyQuizStateSnapshot {
-  const rawDraft = safeGet(DRAFT_KEY_PREFIX + sceneId);
+  // Challenge fix 4: an unscoped journal may be another learner's; invalidated, never adopted.
+  safeRemove(DRAFT_KEY_PREFIX + sceneId);
+  safeRemove(ATTEMPT_ID_KEY_PREFIX + sceneId);
+  const rawDraft = safeGet(draftRecoveryKey(sceneId));
   const rawAnswers = safeGet(ANSWERS_KEY_PREFIX + sceneId);
   const rawResults = safeGet(RESULTS_KEY_PREFIX + sceneId);
-  const rawAttemptId = safeGet(ATTEMPT_ID_KEY_PREFIX + sceneId);
+  const rawAttemptId = safeGet(attemptRecoveryKey(sceneId));
   return {
     hasState: [rawDraft, rawAnswers, rawResults, rawAttemptId].some((value) => value !== null),
     draft: parseDraftState(rawDraft),
@@ -150,16 +187,20 @@ export function readLegacyQuizStateSnapshot(sceneId: string): LegacyQuizStateSna
 
 /** Synchronously journal the latest draft before its async RuntimeStore write. */
 export function writeDraftRecovery(sceneId: string, attemptId: string, answers: QuizAnswers): void {
-  safeSet(DRAFT_KEY_PREFIX + sceneId, JSON.stringify(answers));
-  safeSet(ATTEMPT_ID_KEY_PREFIX + sceneId, attemptId);
+  if (typeof window === 'undefined') return;
+  safeSet(draftRecoveryKey(sceneId), JSON.stringify(answers));
+  safeSet(attemptRecoveryKey(sceneId), attemptId);
 }
 
 /** Retire only the recovery snapshot proven durable by this exact write. */
 export function clearDraftRecovery(sceneId: string, attemptId: string, answers: QuizAnswers): void {
-  if (safeGet(ATTEMPT_ID_KEY_PREFIX + sceneId) !== attemptId) return;
-  if (safeGet(DRAFT_KEY_PREFIX + sceneId) !== JSON.stringify(answers)) return;
-  safeRemove(DRAFT_KEY_PREFIX + sceneId);
-  safeRemove(ATTEMPT_ID_KEY_PREFIX + sceneId);
+  if (typeof window === 'undefined') return;
+  const draftKey = draftRecoveryKey(sceneId);
+  const attemptKey = attemptRecoveryKey(sceneId);
+  if (safeGet(attemptKey) !== attemptId) return;
+  if (safeGet(draftKey) !== JSON.stringify(answers)) return;
+  safeRemove(draftKey);
+  safeRemove(attemptKey);
 }
 
 /** Retire only the legacy values captured by one completed migration. */
@@ -167,8 +208,9 @@ export function clearLegacyQuizStateSnapshot(
   sceneId: string,
   snapshot: LegacyQuizStateSnapshot,
 ): void {
-  const draftKey = DRAFT_KEY_PREFIX + sceneId;
-  const attemptKey = ATTEMPT_ID_KEY_PREFIX + sceneId;
+  if (typeof window === 'undefined') return;
+  const draftKey = draftRecoveryKey(sceneId);
+  const attemptKey = attemptRecoveryKey(sceneId);
   if (safeGet(draftKey) === snapshot.rawDraft && safeGet(attemptKey) === snapshot.rawAttemptId) {
     safeRemove(draftKey);
     safeRemove(attemptKey);
@@ -188,4 +230,20 @@ export function clearAllForScene(sceneId: string): void {
   safeRemove(ANSWERS_KEY_PREFIX + sceneId);
   safeRemove(RESULTS_KEY_PREFIX + sceneId);
   safeRemove(ATTEMPT_ID_KEY_PREFIX + sceneId);
+  // Challenge fix 4: the scene's scoped draft journal of every learner partition.
+  if (typeof window === 'undefined') return;
+  const scene = encodeURIComponent(sceneId);
+  try {
+    const stale: string[] = [];
+    for (let index = 0; index < localStorage.length; index += 1) {
+      const key = localStorage.key(index);
+      if (!key?.startsWith(RECOVERY_PREFIX)) continue;
+      const rest = key.slice(RECOVERY_PREFIX.length);
+      const tail = rest.slice(rest.indexOf(':') + 1);
+      if (tail === `draft:${scene}` || tail === `attempt:${scene}`) stale.push(key);
+    }
+    for (const key of stale) safeRemove(key);
+  } catch {
+    // Blocked storage: nothing to clear.
+  }
 }

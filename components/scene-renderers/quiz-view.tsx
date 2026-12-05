@@ -63,6 +63,7 @@ import {
   createQuizAttemptWriter,
   loadQuizAttemptState,
   QuizRetryProgressedError,
+  rootAttemptId,
   type QuizAttemptWriter,
 } from '@/lib/quiz/runtime';
 import {
@@ -177,8 +178,12 @@ export async function remoteLearnerQuizResults(
   if (!usesLearnerStageGrading(stageId, learnerStageScenes(stageId))) return null;
   const unavailable = () => questions.map(unavailableResult);
   if (!attemptId) return unavailable();
+  // Challenge fix 4 (GT-04): the learner partition of THIS submission, read at submit. The
+  // reply is saved into it, never into whichever learner holds the browser when it arrives
+  // (the save is skipped when the partition changed meanwhile).
+  const partition = activityPartition();
   // I-1 follow-up 2: answering again under a new key drops the scene's unconfirmed grades.
-  removeUncertainQuizGrades(activityPartition(), { stageId, sceneId }, attemptId);
+  removeUncertainQuizGrades(partition, { stageId, sceneId }, attemptId);
   const grade = await gradeLearnerQuizResponse(
     { stageId, sceneId, answers, submissionKey: attemptId },
     fetchImpl,
@@ -196,7 +201,7 @@ export async function remoteLearnerQuizResults(
     // Retried (unrecorded and retryable) or, when uncertain and final, kept only to be shown.
     const final = !record.retryable && record.recordState === UNCERTAIN_RECORD.recordState;
     if (!record.recorded && (record.retryable || final)) {
-      savePendingQuizGrade(activityPartition(), {
+      savePendingQuizGrade(partition, {
         submissionKey: attemptId,
         stageId,
         sceneId,
@@ -1255,6 +1260,9 @@ export function QuizView({ questions, sceneId, stageId }: QuizViewProps) {
     let active = true;
     const retry = () => {
       for (const entry of pendingQuizGrades(partition, { stageId, sceneId })) {
+        // Challenge fix 4 (GT-04): only this learner's attempts of this quiz (the current
+        // attempt's lineage: the attempt and its retakes); never another entry of the scene.
+        if (rootAttemptId(entry.submissionKey) !== rootAttemptId(attemptId)) continue;
         if (
           shownSubmissionRef.current === null &&
           entry.submissionKey === attemptId &&

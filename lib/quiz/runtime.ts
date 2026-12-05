@@ -289,10 +289,23 @@ async function migrateLegacyQuizState(
   learnerKey: string,
   deps: QuizAttemptRuntimeDeps,
 ): Promise<void> {
-  const legacySnapshot = readLegacyQuizStateSnapshot(input.sceneId);
-  if (!legacySnapshot.hasState) return;
-
+  const readSnapshot = readLegacyQuizStateSnapshot(input.sceneId);
+  if (!readSnapshot.hasState) return;
   const existing = await readLatestQuizAttemptState(input, store, learnerKey);
+  // GTP remediation challenge fix 4 (GT-04): the draft journal is adopted only into its own
+  // learner's attempt lineage (this learner's root attempt, or the lineage of this learner's
+  // latest attempt). A journal whose pointer belongs to another learner (written by another
+  // tab after the partition changed), or that has no pointer, is never adopted; it is
+  // cleared below with the rest of the snapshot.
+  const pointerRoot =
+    readSnapshot.attemptId !== null ? rootAttemptId(readSnapshot.attemptId) : null;
+  const ownJournal =
+    pointerRoot !== null &&
+    (pointerRoot === quizAttemptId(input.stageId, input.sceneId, learnerKey) ||
+      (existing !== undefined && pointerRoot === rootAttemptId(existing.sessionId)));
+  const legacySnapshot = ownJournal
+    ? readSnapshot
+    : { ...readSnapshot, draft: null, attemptId: null };
   const { submitted, draft, attemptId: legacyAttemptId } = legacySnapshot;
   const legacyPhase: QuizAttemptPhase | undefined =
     submitted?.kind === 'reviewing'
@@ -426,7 +439,8 @@ function rolloverAttemptId(attemptId: string, index: number): string {
   return `${attemptId}:retry:${index}`;
 }
 
-function rootAttemptId(attemptId: string): string {
+/** The root attempt of a quiz attempt id (its `:retry:<n>` suffixes removed). */
+export function rootAttemptId(attemptId: string): string {
   return attemptId.replace(/(?::retry:\d+)+$/, '');
 }
 
