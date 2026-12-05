@@ -10,7 +10,9 @@
  * `flagged: true`. Without a measured duration the cue stays at the segment start
  * (today's behaviour). A cue never lands past the segment's end.
  *
- * Pure (imports only `@openmaic/dsl` types).
+ * Pure (imports only `@openmaic/dsl` types). Intentionally dormant: engine timing of anchors
+ * is not wired (run log R-230), and no generation path emits anchors (Q7); GT-10 pins that no
+ * path calls it.
  */
 import type { ActionAnchor, SpeechAction } from '@openmaic/dsl';
 

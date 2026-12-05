@@ -447,6 +447,28 @@ describe('slide regeneration routes', () => {
     expect(audit.length).toBeGreaterThan(0);
   });
 
+  it('GT-10: the voice of the regenerated slide gets the package version’s Teaching Model (measured durations on g5.v16)', async () => {
+    const { regenerateSlideScene } =
+      await import('@/lib/server/teaching-package/scene-regeneration');
+    const voice = vi.fn(async (candidate: AppScene, _stage: unknown, _deps: unknown) => candidate);
+    const grant = {
+      tenantId: 'tenant-test',
+      versionId: `tpv-${STAGE}`,
+      stageId: STAGE,
+      learnerKey: 'system:package-reviewer',
+    };
+    const response = await regenerateSlideScene(grant, 'scene-1', body('key-gt10-voice'), {
+      pool: pool as never,
+      actor: { actorRef: 'system:package-reviewer', sessionRef: null },
+      voice: voice as never,
+    });
+    expect(response.status).toBe(200);
+    expect(voice).toHaveBeenCalledTimes(1);
+    expect(voice.mock.calls[0]![2]).toMatchObject({
+      teachingModel: { key: 'g5', version: 'g5.v1' },
+    });
+  });
+
   const reviewerGrant = {
     tenantId: 'tenant-test',
     versionId: `tpv-${STAGE}`,

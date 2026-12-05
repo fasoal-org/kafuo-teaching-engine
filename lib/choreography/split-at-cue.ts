@@ -5,9 +5,11 @@
  * to just before the part where its phrase starts, with its `anchor` removed. Playback
  * then needs nothing new: today's engine fires a cue at a segment boundary exactly.
  *
- * Code only. It is selectable only on a development Teaching Model version
- * (`splitAtCueSelectable`, an empty set on staging) and is wired into no generation path
- * here: the g5.v16 wiring is Prep for TE-J (DG4 evidence Part B). It runs before TTS:
+ * Code only, intentionally dormant. It is selectable only on a development Teaching Model
+ * version (`splitAtCueSelectable`: g5.v16) and is wired into no generation path: lead
+ * decision Q7 (run log R-310) keeps speech anchors out of the prompt (anchor ids are minted
+ * after generation), so split at cue in generation is not built. GT-10 pins that no path
+ * calls it (`tests/choreography/dg4-speech-timing.test.ts`). It would run before TTS:
  * a speech that already has audio is never split (its audio would no longer match).
  *
  * Rules (deterministic, no model call):

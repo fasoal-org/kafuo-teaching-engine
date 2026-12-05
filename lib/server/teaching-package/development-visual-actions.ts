@@ -11,8 +11,10 @@
  *   insert, agent runtime). The DSL now knows the new types, so a model that invents an
  *   `annotate` would no longer be dropped by the parser; this screen drops it (and any
  *   invented `target` / `anchor` field) again, exactly as before 0.11.7.
- * - `recordsMeasuredSpeechDuration` gates the TTS batch's new duration field.
- * - `splitAtCueSelectable` gates the split-at-cue option (code only, not wired).
+ * - `recordsMeasuredSpeechDuration` gates the new duration field: the TTS batch and (GT-10)
+ *   the scene paths (regeneration, insertion, audio repair) through `synthesizeSceneNarration`.
+ * - `splitAtCueSelectable` gates the split-at-cue option (code only, intentionally not wired:
+ *   lead decision Q7).
  */
 import {
   isDevelopmentVisualAction,

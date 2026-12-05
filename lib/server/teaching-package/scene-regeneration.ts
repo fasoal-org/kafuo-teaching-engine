@@ -1019,6 +1019,8 @@ export async function regenerateSlideScene(
       ...(deps.signal ? { signal: deps.signal } : {}),
       deadlineMs: row.leaseExpiresAt - VOICE_LEASE_MARGIN_MS,
       now: clock,
+      // GT-10: the package's model decides the measured durations, as in full generation.
+      teachingModel: version.teachingModel,
     });
   } catch (error) {
     if (error instanceof TeachingPackageError) {

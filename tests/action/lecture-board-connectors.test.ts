@@ -147,6 +147,93 @@ describe('lecture connectors and owned erase (DG4-L6)', () => {
     expect(byId('wb_1')).toMatchObject({ left: 60, top: 40 });
   });
 
+  // GT-10 (VIX-08): a connector stays attached when a connected target moves later.
+  const move = (elementId: string, dx: number, dy: number): Action =>
+    ({
+      id: `t-${elementId}`,
+      type: 'wb_transform',
+      elementId,
+      kind: 'geometric',
+      dx,
+      dy,
+    }) as Action;
+
+  it('GT-10: a geometric transform of a connected target moves the connector and its label', async () => {
+    const run = engine();
+    await run.execute(latex('wb_1', 40), LECTURE);
+    await run.execute(latex('wb_2', 120), LECTURE);
+    await run.execute(connector({ label: 'r' }), LECTURE);
+    // The same geometry a connector drawn after the move gets (the reference).
+    const reference = engine();
+    endLectureBoard();
+    openLectureBoard('scene-1');
+    await reference.execute(latex('wb_1', 40), LECTURE);
+    await reference.execute(latex('wb_2', 120), LECTURE);
+    await reference.execute(move('wb_2', 300, 200), LECTURE);
+    await reference.execute(connector({ label: 'r' }), LECTURE);
+    const expectedLine = { ...byId('wb_3') };
+    const expectedLabel = { ...byId('wb_3_label') };
+
+    endLectureBoard();
+    openLectureBoard('scene-1');
+    await run.execute(latex('wb_1', 40), LECTURE);
+    await run.execute(latex('wb_2', 120), LECTURE);
+    await run.execute(connector({ label: 'r' }), LECTURE);
+    const before = { ...byId('wb_3') };
+    await run.execute(move('wb_2', 300, 200), LECTURE);
+    expect(byId('wb_3')).not.toMatchObject({ left: before.left, top: before.top });
+    expect(byId('wb_3')).toEqual(expectedLine);
+    expect(byId('wb_3_label')).toEqual(expectedLabel);
+    // The moved target itself moved; the untouched one did not.
+    expect(byId('wb_2')).toMatchObject({ left: 360, top: 320 });
+    expect(byId('wb_1')).toMatchObject({ left: 60, top: 40 });
+  });
+
+  it('GT-10: the from end follows too, and a content transform keeps the connector where it is', async () => {
+    const run = engine();
+    await run.execute(latex('wb_1', 40), LECTURE);
+    await run.execute(latex('wb_2', 300), LECTURE);
+    await run.execute(connector(), LECTURE);
+    const drawn = { ...byId('wb_3') };
+    await run.execute(
+      {
+        id: 'r',
+        type: 'wb_transform',
+        elementId: 'wb_1',
+        kind: 'representation',
+        latex: 'x=2',
+      } as Action,
+      LECTURE,
+    );
+    expect(byId('wb_3')).toEqual(drawn);
+    await run.execute(move('wb_1', 0, 100), LECTURE);
+    const moved = byId('wb_3') as { top: number };
+    expect(moved.top).toBeGreaterThan(drawn.top as number);
+  });
+
+  it('GT-10: a connector whose target was erased stays as drawn; moving the connector itself is a plain move', async () => {
+    const run = engine();
+    await run.execute(latex('wb_1', 40), LECTURE);
+    await run.execute(latex('wb_2', 300), LECTURE);
+    await run.execute(connector({ label: 'r' }), LECTURE);
+    const drawn = { ...byId('wb_3') };
+    const label = { ...byId('wb_3_label') };
+    await run.execute({ id: 'd', type: 'wb_delete', elementId: 'wb_2' } as Action, LECTURE);
+    await run.execute(move('wb_1', 0, 50), LECTURE);
+    expect(byId('wb_3')).toEqual(drawn);
+    expect(byId('wb_3_label')).toEqual(label);
+    await run.execute(move('wb_3', 5, 5), LECTURE);
+    expect(byId('wb_3')).toMatchObject({
+      left: (drawn.left as number) + 5,
+      top: (drawn.top as number) + 5,
+    });
+    // Its owned label goes with it.
+    expect(byId('wb_3_label')).toMatchObject({
+      left: (label.left as number) + 5,
+      top: (label.top as number) + 5,
+    });
+  });
+
   it('F-DEL-03: a lecture delete of a tutor element touches neither board', async () => {
     const run = engine();
     await run.execute(latex('wb_1', 40), LECTURE);

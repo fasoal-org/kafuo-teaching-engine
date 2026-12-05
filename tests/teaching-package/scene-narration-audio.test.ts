@@ -25,13 +25,17 @@ vi.mock('@/lib/logger', () => ({
   createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
 }));
 
-const versionState = { status: 'draft' as string };
+const versionState = {
+  status: 'draft' as string,
+  teachingModel: undefined as { key: string; version: string } | undefined,
+};
 vi.mock('@/lib/persistence/teaching-package', () => ({
   readVersionById: vi.fn(async () => ({
     id: 'tpv-1',
     tenantId: 't-1',
     currentStageId: 'stage-1',
     status: versionState.status,
+    ...(versionState.teachingModel ? { teachingModel: versionState.teachingModel } : {}),
   })),
 }));
 
@@ -151,6 +155,7 @@ function deps(overrides: Partial<NarrationAudioDeps> = {}) {
 
 beforeEach(() => {
   versionState.status = 'draft';
+  versionState.teachingModel = undefined;
   storeState.running = [];
   storeState.live = null;
 });
@@ -282,6 +287,20 @@ describe('regenerateSceneNarrationAudio', () => {
     storeState.live = { scene: quiz([line('a1')]), rev: 1 };
     await regenerateSceneNarrationAudio(GRANT, 'scene-q', deps({ synthesize: legacy }).value);
     expect(legacy.mock.calls[0]![0]).not.toHaveProperty('stage.ttsRoute');
+  });
+
+  it('GT-10: a re-voice of a g5.v16 package records measured durations as full generation does; pinned versions do not', async () => {
+    const asked = async (teachingModel?: { key: string; version: string }) => {
+      versionState.teachingModel = teachingModel;
+      storeState.live = { scene: quiz([line('a1')]), rev: 1 };
+      const synthesize = synthesizer();
+      await regenerateSceneNarrationAudio(GRANT, 'scene-q', deps({ synthesize }).value);
+      return (synthesize.mock.calls[0]![0] as { recordMeasuredDuration?: boolean })
+        .recordMeasuredDuration;
+    };
+    expect(await asked({ key: 'g5', version: 'g5.v16' })).toBe(true);
+    expect(await asked({ key: 'g5', version: 'g5.v15' })).toBeUndefined();
+    expect(await asked()).toBeUndefined();
   });
 
   it('LOW-1: a reviewer run signal reaches synthesis; aborted, nothing is written (absent, exactly as before)', async () => {

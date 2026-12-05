@@ -46,7 +46,21 @@ const mocks = vi.hoisted(() => ({
   /** Runs between the new-run checks and T1 (the route is resolved there). */
   duringRoute: null as null | (() => Promise<void>),
   warn: vi.fn(),
+  /** GT-10: what the inserted slide's voice is handed (the real voice still runs). */
+  voiceDeps: [] as unknown[],
 }));
+
+vi.mock('@/lib/server/teaching-package/regenerated-scene-voice', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('@/lib/server/teaching-package/regenerated-scene-voice')>();
+  return {
+    ...actual,
+    voiceRegeneratedScene: (...args: Parameters<typeof actual.voiceRegeneratedScene>) => {
+      mocks.voiceDeps.push(args[2]);
+      return actual.voiceRegeneratedScene(...args);
+    },
+  };
+});
 
 vi.mock('@/lib/server/teaching-package/insert-one-scene', () => ({
   insertOneScene: mocks.insert,
@@ -656,6 +670,14 @@ describe('reviewer-generated slide insertion routes', () => {
     expect(mocks.prompts[0]).not.toContain('UNIT-ONE-TEXT');
     expect(mocks.prompts[0]).toContain('<<<INSTRUCTION');
     expect(JSON.stringify(mocks.insert.mock.calls[0]![0])).not.toContain('REASON-MARK');
+  });
+
+  it('GT-10: the inserted slide’s voice gets the package version’s Teaching Model (measured durations on g5.v16)', async () => {
+    mocks.voiceDeps.length = 0;
+    const seeded = await seed();
+    expect((await post(seeded, body({ idempotencyKey: 'key-gt10-voice' }))).status).toBe(200);
+    expect(mocks.voiceDeps).toHaveLength(1);
+    expect(mocks.voiceDeps[0]).toMatchObject({ teachingModel: { key: 'g5', version: 'g5.v1' } });
   });
 
   it('teaching-generation-model plan D-6: the producing attempt’s frozen route reaches the model route (absent → not passed)', async () => {

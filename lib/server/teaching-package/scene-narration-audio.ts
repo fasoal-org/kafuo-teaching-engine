@@ -28,6 +28,7 @@ import {
 import { omitUndefinedObjectMembers } from '@/lib/persistence/plain-json';
 import { readVersionById } from '@/lib/persistence/teaching-package';
 import { synthesizeSceneNarration } from '@/lib/server/agent-runtime/scene-tts';
+import { recordsMeasuredSpeechDuration } from '@/lib/server/teaching-package/development-visual-actions';
 import { carryAlignmentBaselineForward } from '@/lib/server/teaching-package/narration-audio-alignment';
 import { TeachingPackageError } from '@/lib/server/teaching-package/errors';
 import {
@@ -265,6 +266,10 @@ export async function regenerateSceneNarrationAudio(
       transientAttempts: 2,
       entry: 'batch',
       ...(deps.signal ? { signal: deps.signal } : {}),
+      // GT-10: a g5.v16 re-voice records measured durations as full generation does.
+      ...(recordsMeasuredSpeechDuration(version.teachingModel)
+        ? { recordMeasuredDuration: true }
+        : {}),
     });
   } catch (error) {
     if (deps.signal?.aborted) {

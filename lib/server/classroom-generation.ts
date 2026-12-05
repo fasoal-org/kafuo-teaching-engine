@@ -4829,7 +4829,8 @@ export async function generateClassroom(
       try {
         const ttsSummary = await generateTTSForClassroom(freshScenes, stageId, options.baseUrl, {
           stage,
-          // GTP DG4-WP6 T1: measured durations only for a development version (none yet).
+          // GTP DG4-WP6 T1: measured durations only for a development version (g5.v16). GT-10:
+          // the scene paths (regeneration, insertion, audio repair) use the same gate.
           ...(recordsMeasuredSpeechDuration(input.governed?.teachingModel)
             ? { recordMeasuredDuration: true }
             : {}),

@@ -350,6 +350,84 @@ describe('lecture board resume and cues', () => {
     expect(replayed).not.toHaveProperty('transformFrom');
   });
 
+  it('GT-10: a connector follows a moved target in linear play, after a seek either way and after a resume', async () => {
+    const link = {
+      id: 'link',
+      type: 'wb_draw_line',
+      elementId: 'wb_3',
+      from: 'wb_1',
+      to: 'wb_2',
+      startX: 0,
+      startY: 0,
+      endX: 1,
+      endY: 1,
+      label: 'r',
+    } as Action;
+    const shift = {
+      id: 'shift',
+      type: 'wb_transform',
+      elementId: 'wb_2',
+      kind: 'geometric',
+      dx: 300,
+      dy: 150,
+    } as Action;
+    const list: Action[] = [
+      speech('s0'),
+      verb('o', 'wb_open'),
+      { ...formula('wb_1', 'a'), id: 'wb_1' } as Action,
+      { ...formula('wb_2', 'b'), id: 'wb_2', y: 200 } as Action,
+      link,
+      speech('s1'),
+      shift,
+      speech('s2'),
+      speech('s3'),
+      verb('c', 'wb_clear'),
+      verb('x', 'wb_close'),
+    ];
+    const geometry = () =>
+      Object.fromEntries(
+        (lectureBoard()?.whiteboard.elements ?? []).map((el) => {
+          const e = el as unknown as Record<string, unknown>;
+          return [el.id, { left: e.left, top: e.top, start: e.start, end: e.end }];
+        }),
+      );
+
+    // Linear play past the move (drawings land while their speech plays).
+    const linear = harness(list);
+    linear.engine.start();
+    await vi.advanceTimersByTimeAsync(0);
+    await linear.endSpeech(); // s0 → open → wb_1, wb_2, link with s1
+    await vi.advanceTimersByTimeAsync(2000);
+    const beforeMove = geometry();
+    await linear.endSpeech(); // s1 → the move lands with s2
+    await vi.advanceTimersByTimeAsync(2000);
+    const played = geometry();
+    expect(played.wb_3).not.toEqual(beforeMove.wb_3);
+    linear.engine.stop();
+
+    // A forward seek to s3 rebuilds the same attached geometry silently.
+    const sought = harness(list);
+    expect(await sought.engine.jumpToAction(8, { autoplay: false })).toBe(true);
+    expect(geometry()).toEqual(played);
+    // A backward seek to s1 (before the move) restores the original geometry.
+    expect(await sought.engine.jumpToAction(5, { autoplay: false })).toBe(true);
+    expect(geometry()).toEqual(beforeMove);
+
+    // A question during s2 (after the move landed): continue rebuilds it attached.
+    const resumed = harness(list);
+    resumed.engine.start();
+    await vi.advanceTimersByTimeAsync(0);
+    await resumed.endSpeech();
+    await vi.advanceTimersByTimeAsync(2000);
+    await resumed.endSpeech(); // → s2 with the move
+    await vi.advanceTimersByTimeAsync(2000);
+    resumed.engine.handleUserInterrupt('why?');
+    resumed.engine.handleEndDiscussion();
+    resumed.engine.continuePlayback();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(geometry()).toEqual(played);
+  });
+
   it('N-DEL-01 (GTP DG4-L6 T5): replay forward ends without the erased arrows; backward shows them', async () => {
     const list: Action[] = [
       speech('s0'),

@@ -24,6 +24,7 @@ import type { AppStage } from '@/lib/document-store/persistence-types';
 import { omitUndefinedObjectMembers } from '@/lib/persistence/plain-json';
 import { synthesizeSceneNarration } from '@/lib/server/agent-runtime/scene-tts';
 import { TeachingPackageError } from '@/lib/server/teaching-package/errors';
+import { recordsMeasuredSpeechDuration } from '@/lib/server/teaching-package/development-visual-actions';
 import { carryAlignmentBaselineForward } from '@/lib/server/teaching-package/narration-audio-alignment';
 import {
   NARRATION_AUDIO_ISSUE_CODE,
@@ -48,6 +49,12 @@ export interface VoiceSceneDeps {
   /** Epoch ms by which the voice must stop (the run's lease less a margin). */
   deadlineMs?: number;
   now?: () => number;
+  /**
+   * GT-10: the package version's Teaching Model. g5.v16 records each new clip's measured
+   * duration as full generation does (`recordsMeasuredSpeechDuration`); absent or pinned →
+   * today's provenance.
+   */
+  teachingModel?: { key?: string; version?: string | null } | null;
 }
 
 /**
@@ -95,6 +102,9 @@ export async function voiceRegeneratedScene(
       transientAttempts: 2,
       entry: 'batch',
       signal,
+      ...(recordsMeasuredSpeechDuration(deps.teachingModel)
+        ? { recordMeasuredDuration: true }
+        : {}),
     });
     if (deadline.signal.aborted && !deps.signal?.aborted) {
       log.warn(`scene ${candidate.id}: the voice ran past its time; the audio mark stays`);

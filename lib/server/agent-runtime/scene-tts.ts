@@ -20,6 +20,7 @@ import {
 } from '@/lib/server/speech/narration-synthesis';
 import { prepareNarration } from '@/lib/server/speech/prepare';
 import { governedSubjectFromStore } from '@/lib/server/speech/speech-context';
+import { withMeasuredDuration } from '@/lib/server/teaching-package/development-visual-actions';
 import {
   routedProviderStatus,
   routedProviderUnavailableMessage,
@@ -56,6 +57,12 @@ export interface SceneTtsInput {
   /** Total attempts for transient provider errors (429/5xx/timeout). Absent → 1. */
   transientAttempts?: number;
   entry?: NarrationEntry;
+  /**
+   * GT-10: store each new clip's measured duration as `audioProvenance.measuredDurationMs`,
+   * exactly as the package build's batch does (`withMeasuredDuration`). Callers set it from
+   * `recordsMeasuredSpeechDuration(teachingModel)` (g5.v16 only); absent = today's provenance.
+   */
+  recordMeasuredDuration?: boolean;
 }
 
 function enabledProviderIds(): TTSProviderId[] {
@@ -202,7 +209,9 @@ export async function synthesizeSceneNarration(input: SceneTtsInput): Promise<Sc
       // element / fetch fallback plays. Stamp the same relative path on both.
       speech.audioId = outcome.audioRef;
       (speech as LegacySpeechAction).audioUrl = outcome.audioRef;
-      speech.audioProvenance = outcome.provenance;
+      speech.audioProvenance = input.recordMeasuredDuration
+        ? withMeasuredDuration(outcome.provenance, outcome.audio?.durationSeconds)
+        : outcome.provenance;
       generated += 1;
     } catch (error) {
       if (input.signal?.aborted) throw error;

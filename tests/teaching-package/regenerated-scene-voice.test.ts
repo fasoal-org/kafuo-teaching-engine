@@ -169,4 +169,22 @@ describe('voiceRegeneratedScene', () => {
       }),
     ).rejects.toMatchObject({ code: 'ABORTED' });
   });
+
+  // GT-10: a regenerated or inserted slide of the development model gets the same measured
+  // speech durations as full generation (`recordsMeasuredSpeechDuration`); pinned do not.
+  it('GT-10: g5.v16 asks the synthesis to record measured durations; pinned versions do not', async () => {
+    const asked = async (teachingModel?: { key: string; version: string }) => {
+      const synth = voicing(['a1', 'a2']);
+      await voiceRegeneratedScene(scene([MARK]), STAGE, {
+        synthesize: synth as never,
+        ...(teachingModel ? { teachingModel } : {}),
+      });
+      return (synth.mock.calls[0]![0] as { recordMeasuredDuration?: boolean })
+        .recordMeasuredDuration;
+    };
+    expect(await asked({ key: 'g5', version: 'g5.v16' })).toBe(true);
+    expect(await asked({ key: 'g5', version: 'g5.v15' })).toBeUndefined();
+    expect(await asked({ key: 'g5', version: 'g5.v1' })).toBeUndefined();
+    expect(await asked()).toBeUndefined();
+  });
 });

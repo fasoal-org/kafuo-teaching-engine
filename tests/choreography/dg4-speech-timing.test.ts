@@ -3,6 +3,9 @@
  * flagged proportional anchor mapper, and the split-at-cue generation option (code only,
  * selectable on no version today).
  */
+import fs from 'node:fs';
+import path from 'node:path';
+
 import { describe, expect, it } from 'vitest';
 
 import type { Action, SpeechAction } from '@openmaic/dsl';
@@ -213,5 +216,56 @@ describe('split at cue (T3, code only)', () => {
       { id: 's', type: 'speech', text: 'نص عادي' },
     ] as Action[];
     expect(splitSpeechAtCues(actions).actions).toEqual(actions);
+  });
+});
+
+/**
+ * GT-10: split at cue and the proportional anchor mapper are intentionally dormant.
+ * - Lead decision Q7 (run log R-310): speech anchors stay out of the prompt (anchor ids are
+ *   minted after generation), so split at cue in generation is code only, not built.
+ * - R-230: engine timing of anchors is not wired (the proportional rung missed the window).
+ * This pins that no generation, server, playback or client path calls them; wiring either
+ * is a later, separately approved task, never a side effect.
+ */
+describe('GT-10: the cue helpers have no live caller (Q7, R-230)', () => {
+  const ROOT = path.resolve(__dirname, '../..');
+  const HELPER_FILES = new Set([
+    'lib/choreography/split-at-cue.ts',
+    'lib/choreography/speech-anchor.ts',
+    // The version gate defines `splitAtCueSelectable`; it is the definition, not a caller.
+    'lib/server/teaching-package/development-visual-actions.ts',
+  ]);
+  // `isWellFormedAnchor` (speech-anchor.ts) is live on purpose: the action validator checks
+  // an anchor's shape (action-validation.ts). Only the timing helpers are dormant.
+  const DORMANT = [
+    /\bsplitSpeechAtCues\b/,
+    /\bwordBoundariesOf\b/,
+    /\banchorOffsetMs\b/,
+    /\bmeasuredDurationMsOf\b/,
+    /\bsplitAtCueSelectable\b/,
+    /choreography\/split-at-cue/,
+  ];
+  const sources = (dir: string): string[] =>
+    fs
+      .readdirSync(path.join(ROOT, dir), { recursive: true, encoding: 'utf8' })
+      .filter((file) => /\.(ts|tsx|mts|js|mjs)$/.test(file))
+      .map((file) => path.join(dir, file).split(path.sep).join('/'))
+      .filter((file) => !/(^|\/)(node_modules|dist|__tests__)\//.test(file))
+      .filter((file) => !/\.(test|spec)\.[cm]?[jt]sx?$/.test(file));
+
+  it('no source under lib, app, components or the packages imports or calls them', () => {
+    const packages = fs
+      .readdirSync(path.join(ROOT, 'packages/@openmaic'))
+      .map((name) => `packages/@openmaic/${name}/src`)
+      .filter((dir) => fs.existsSync(path.join(ROOT, dir)));
+    const scanned = ['lib', 'app', 'components', ...packages].flatMap(sources);
+    expect(scanned.length).toBeGreaterThan(100);
+    const callers = scanned
+      .filter((file) => !HELPER_FILES.has(file))
+      .filter((file) => {
+        const text = fs.readFileSync(path.join(ROOT, file), 'utf8');
+        return DORMANT.some((pattern) => pattern.test(text));
+      });
+    expect(callers).toEqual([]);
   });
 });

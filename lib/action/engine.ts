@@ -199,6 +199,136 @@ function elementBox(element: PPTElement | undefined): BoardBox | null {
   return Object.values(box).some(Number.isNaN) ? null : box;
 }
 
+/** A line segment in board coordinates. */
+interface LineSegment {
+  startX: number;
+  startY: number;
+  endX: number;
+  endY: number;
+}
+
+/** A line element's placement: left/top at the minimum, start/end relative to it. */
+function linePlacement(segment: LineSegment): {
+  left: number;
+  top: number;
+  start: [number, number];
+  end: [number, number];
+} {
+  const left = Math.min(segment.startX, segment.endX);
+  const top = Math.min(segment.startY, segment.endY);
+  return {
+    left,
+    top,
+    start: [segment.startX - left, segment.startY - top],
+    end: [segment.endX - left, segment.endY - top],
+  };
+}
+
+/** GTP DG4-L6 T1: a connector label's place, beside the connector's midpoint. */
+function connectorLabelPlace(segment: LineSegment): { left: number; top: number } {
+  return {
+    left: Math.min((segment.startX + segment.endX) / 2 + 8, 1000 - CONNECTOR_LABEL_WIDTH),
+    top: Math.max((segment.startY + segment.endY) / 2 - 18, 0),
+  };
+}
+
+/** A drawn line element's segment in board coordinates, or null. */
+function lineSegmentOf(element: PPTElement | undefined): LineSegment | null {
+  if (element?.type !== 'line') return null;
+  const el = element as unknown as Record<string, unknown>;
+  const start = Array.isArray(el.start) ? el.start : [];
+  const end = Array.isArray(el.end) ? el.end : [];
+  const values = [
+    Number(el.left) + Number(start[0]),
+    Number(el.top) + Number(start[1]),
+    Number(el.left) + Number(end[0]),
+    Number(el.top) + Number(end[1]),
+  ];
+  if (values.some((value) => !Number.isFinite(value))) return null;
+  const [startX, startY, endX, endY] = values as [number, number, number, number];
+  return { startX, startY, endX, endY };
+}
+
+/**
+ * GT-10 (VIX-08): the targets a lecture connector is bound to, kept on its line element
+ * when it is drawn, so a later move of a target can re-route it.
+ */
+interface ConnectorBinding {
+  from: string;
+  to: string;
+}
+
+function connectorBindingOf(element: PPTElement | undefined): ConnectorBinding | null {
+  if (element?.type !== 'line') return null;
+  const binding = (element as unknown as { connector?: Partial<ConnectorBinding> }).connector;
+  return binding && typeof binding.from === 'string' && typeof binding.to === 'string'
+    ? { from: binding.from, to: binding.to }
+    : null;
+}
+
+const sameJson = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
+
+/**
+ * GT-10 (VIX-08): the board elements that change after `movedId` changed in place.
+ * - Every connector bound to it is re-routed from its targets' current boxes, by the same
+ *   rule as when it was drawn (`boardConnectorEndpoints`); its owned label follows.
+ * - A re-routed connector can itself be a target, so this repeats (each element once).
+ * - A connector whose other target is gone stays as drawn.
+ * - A connector that moved by itself keeps its new place; its owned label goes with it.
+ * Pure: the same input gives the same result, so linear play, a seek replay and a resume
+ * rebuild reach the same geometry.
+ */
+function connectorsFollowing(elements: readonly PPTElement[], movedId: string): PPTElement[] {
+  const current = new Map(elements.map((element) => [element.id, element]));
+  const changed = new Map<string, PPTElement>();
+  const write = (element: PPTElement) => {
+    current.set(element.id, element);
+    changed.set(element.id, element);
+  };
+  const placeLabelOf = (line: PPTElement) => {
+    const label = current.get(connectorLabelId(line.id));
+    const segment = lineSegmentOf(line);
+    if (!label || !segment) return;
+    const place = connectorLabelPlace(segment);
+    const was = label as unknown as { left: number; top: number };
+    if (was.left !== place.left || was.top !== place.top) {
+      write({ ...label, ...place } as PPTElement);
+    }
+  };
+  const moved = current.get(movedId);
+  if (moved && connectorBindingOf(moved)) placeLabelOf(moved);
+  const queue = [movedId];
+  const visited = new Set<string>();
+  while (queue.length > 0) {
+    const id = queue.shift()!;
+    if (visited.has(id)) continue;
+    visited.add(id);
+    for (const element of [...current.values()]) {
+      const binding = connectorBindingOf(element);
+      if (!binding || visited.has(element.id)) continue;
+      if (binding.from !== id && binding.to !== id) continue;
+      const from = elementBox(current.get(binding.from));
+      const to = elementBox(current.get(binding.to));
+      if (!from || !to) continue;
+      const placement = linePlacement(boardConnectorEndpoints(from, to));
+      const el = element as unknown as Record<string, unknown>;
+      if (
+        el.left === placement.left &&
+        el.top === placement.top &&
+        sameJson(el.start, placement.start) &&
+        sameJson(el.end, placement.end)
+      ) {
+        continue;
+      }
+      const next = { ...element, ...placement } as PPTElement;
+      write(next);
+      placeLabelOf(next);
+      queue.push(element.id);
+    }
+  }
+  return [...changed.values()];
+}
+
 /** A rectangular table of strings, checked before any row is mapped. */
 function isStringTable(data: unknown): data is string[][] {
   if (!Array.isArray(data) || data.length === 0 || !Array.isArray(data[0])) return false;
@@ -1075,13 +1205,8 @@ export class ActionEngine {
     if (!board) return;
     const points = Array.isArray(action.points) ? action.points.join('|') : '';
 
-    // Calculate bounding box — left/top is the minimum of start/end coordinates
-    const left = Math.min(action.startX, action.endX);
-    const top = Math.min(action.startY, action.endY);
-
-    // Convert absolute coordinates to relative coordinates (relative to left/top)
-    const start: [number, number] = [action.startX - left, action.startY - top];
-    const end: [number, number] = [action.endX - left, action.endY - top];
+    // Bounding box at the minimum of start/end; start/end relative to it.
+    const { left, top, start, end } = linePlacement(action);
 
     board.add({
       id: action.elementId || '',
@@ -1094,6 +1219,8 @@ export class ActionEngine {
       style: lecture && action.style !== 'dashed' ? 'solid' : (action.style ?? 'solid'),
       color: lecture ? colourOr(action.color, '#333333') : (action.color ?? '#333333'),
       points: lecture && !LINE_POINTS.has(points) ? ['', ''] : (action.points ?? ['', '']),
+      // GT-10: a connector keeps its targets, so a later move of one re-routes it.
+      ...(connector ? { connector: { from: String(given.from), to: String(given.to) } } : {}),
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
     } as any);
     if (connector && typeof action.label === 'string' && action.label.trim() && action.elementId) {
@@ -1102,8 +1229,7 @@ export class ActionEngine {
         id: connectorLabelId(action.elementId),
         type: 'text',
         content: `<p style="font-size: 18px;">${escapeBoardText(action.label.trim())}</p>`,
-        left: Math.min((action.startX + action.endX) / 2 + 8, 1000 - CONNECTOR_LABEL_WIDTH),
-        top: Math.max((action.startY + action.endY) / 2 - 18, 0),
+        ...connectorLabelPlace(action),
         width: CONNECTOR_LABEL_WIDTH,
         height: 36,
         rotate: 0,
@@ -1315,6 +1441,12 @@ export class ActionEngine {
       return;
     }
     board.update(next);
+    // GT-10 (VIX-08): connectors bound to the moved drawing follow it at once (live, seek
+    // replay and resume rebuild alike: every path replays this same transform).
+    const moved = this.board(options);
+    if (moved) {
+      for (const element of connectorsFollowing(moved.elements, next.id)) moved.update(element);
+    }
     if (!options.silent) await delay(WB_DRAW_MS);
   }
 

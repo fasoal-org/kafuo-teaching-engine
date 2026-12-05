@@ -1213,6 +1213,8 @@ export async function insertGeneratedSlide(
     candidate = await (deps.voice ?? voiceRegeneratedScene)(generated.scene, stage, {
       deadlineMs: row.leaseExpiresAt - VOICE_LEASE_MARGIN_MS,
       now: clock,
+      // GT-10: the package's model decides the measured durations, as in full generation.
+      teachingModel: context.version.teachingModel,
     });
   } catch (error) {
     if (error instanceof TeachingPackageError) return failAndThrow(error);
