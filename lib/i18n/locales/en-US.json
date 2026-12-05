@@ -1017,6 +1017,7 @@
     "ambiguousNumber": "This comma reads two ways. Use a decimal point.",
     "correctAnswerLabel": "Correct answer:",
     "feedbackShownAtSubmission": "The feedback was shown when you submitted.",
+    "explanationUnavailable": "This question changed after grading, so its explanation is not available.",
     "notSavedYet": "Your result is not saved yet. It does not count until it is saved.",
     "notConfirmedAnswerAgain": "We couldn't confirm your answers were saved. You can answer again.",
     "answerAgain": "Answer again",

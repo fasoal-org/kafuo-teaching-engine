@@ -36,6 +36,7 @@ import {
   type ActivityResponseStatus,
 } from '@/lib/interaction/activity';
 import {
+  feedbackStateOf,
   lineageStateOf,
   readLearnerSubmission,
   type RemoteActivityGrade,
@@ -500,7 +501,16 @@ export function ActivityPanel({
         setRemoteText({
           explanation: remote!.explanation,
           feedback: remote!.feedback,
-          ...(remote!.feedback === null && remote!.feedbackAvailable === false
+          // B5 (K4): only for `given_not_stored` (the state wins; an old backend's boolean
+          // is mapped by the one parser).
+          ...(remote!.feedback === null &&
+          feedbackStateOf(
+            {
+              feedbackState: remote!.feedbackState,
+              feedbackAvailable: remote!.feedbackAvailable,
+            },
+            remote!.feedback,
+          ) === 'given_not_stored'
             ? { feedbackShownAtSubmission: true as const }
             : {}),
         });

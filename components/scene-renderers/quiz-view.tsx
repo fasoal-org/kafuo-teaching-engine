@@ -1068,6 +1068,14 @@ function QuestionCard({
           {t('quiz.feedbackShownAtSubmission')}
         </p>
       )}
+      {isReview && result.explanationUnavailable && (
+        <p
+          className="mt-2 text-[11px] text-gray-400 dark:text-gray-500"
+          data-testid="quiz-explanation-unavailable"
+        >
+          {t('quiz.explanationUnavailable')}
+        </p>
+      )}
     </motion.div>
   );
 }

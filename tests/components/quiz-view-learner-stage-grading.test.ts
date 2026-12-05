@@ -1228,4 +1228,35 @@ describe('GTP fix-plan V1.1 B3: quiz review restore', () => {
     expect(host.textContent).toContain('quiz.answerAgain');
     expect(quiet).not.toHaveBeenCalled();
   });
+
+  // GTP fix-plan V1.1 B5 (K4): the review says the explanation is unavailable (a changed bank
+  // question) and never claims the feedback was shown unless the state is given_not_stored.
+  it('B5: review shows explanation unavailable and no "shown at submission" for state none', async () => {
+    savePendingQuizGrade(openActivityPartition(), ENTRY_B3);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        Response.json({
+          ...recordedGrade,
+          results: [
+            {
+              questionId: 'q1',
+              status: 'correct',
+              earned: 1,
+              possible: 1,
+              explanation: null,
+              feedback: null,
+              feedbackAvailable: false,
+              feedbackState: 'none',
+              explanationUnavailable: true,
+            },
+          ],
+        }),
+      ),
+    );
+    const host = await mountB3();
+    expect(host.querySelector('[data-testid="quiz-explanation-unavailable"]')).not.toBeNull();
+    expect(host.textContent).toContain('quiz.explanationUnavailable');
+    expect(host.textContent).not.toContain('quiz.feedbackShownAtSubmission');
+  });
 });

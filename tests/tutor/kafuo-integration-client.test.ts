@@ -549,6 +549,69 @@ describe('learner-stage calls (C3–C5)', () => {
     });
   });
 
+  // GTP fix-plan V1.1 B5 (K4): the TE server relays feedback_state and explanation_unavailable
+  // (they feed the grade routes and the B3 read); absent stays absent.
+  it('B5: the activity and quiz mappers relay feedbackState and explanationUnavailable', async () => {
+    const body = {
+      sceneId: 'scene-1',
+      activityId: 'a1',
+      outcome: 'answered',
+      status: 'incorrect',
+      feedback: null,
+      feedbackAvailable: false,
+      recorded: true,
+      retryable: false,
+    };
+    const request = { ...SCOPE, activityId: 'a1', outcome: 'answered' as const, response: '7' };
+    const camel = stub(() => json(200, { ...body, feedbackState: 'none' }));
+    expect(await client(camel.fetchImpl).recordActivityOutcome(request)).toMatchObject({
+      feedbackAvailable: false,
+      feedbackState: 'none',
+    });
+    const snake = stub(() => json(200, { ...body, feedback_state: 'given_not_stored' }));
+    expect(await client(snake.fetchImpl).recordActivityOutcome(request)).toMatchObject({
+      feedbackState: 'given_not_stored',
+    });
+    const old = stub(() => json(200, body));
+    expect('feedbackState' in (await client(old.fetchImpl).recordActivityOutcome(request))!).toBe(
+      false,
+    );
+    const quiz = stub(() =>
+      json(200, {
+        results: [
+          {
+            question_id: 'q1',
+            status: 'correct',
+            earned: 1,
+            possible: 1,
+            correct_answer: null,
+            explanation: null,
+            feedback: null,
+            feedback_available: false,
+            feedback_state: 'withheld',
+            explanation_unavailable: true,
+          },
+          { question_id: 'q2', status: 'correct', earned: 1, possible: 1 },
+        ],
+        recorded: true,
+        record_state: 'recorded',
+        retryable: false,
+      }),
+    );
+    const graded = await client(quiz.fetchImpl).gradeLearnerStageQuiz({
+      ...SCOPE,
+      sceneId: 'scene-q',
+      answers: {},
+    });
+    expect(graded.results[0]).toMatchObject({
+      feedbackAvailable: false,
+      feedbackState: 'withheld',
+      explanationUnavailable: true,
+    });
+    expect('feedbackState' in graded.results[1]!).toBe(false);
+    expect('explanationUnavailable' in graded.results[1]!).toBe(false);
+  });
+
   it('gradeLearnerStageQuiz passes recordState and per-result feedback / feedbackAvailable through', async () => {
     const kafuo = stub(() =>
       json(200, {

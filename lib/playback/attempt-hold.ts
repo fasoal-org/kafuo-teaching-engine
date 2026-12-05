@@ -329,8 +329,40 @@ export interface RemoteActivityGrade {
    * `feedback` is null): the feedback was shown at submission. Only when sent.
    */
   feedbackAvailable?: boolean;
+  /** GTP fix-plan V1.1 B5 (K4): the reply's feedback state, only when sent ({@link feedbackStateOf}). */
+  feedbackState?: FeedbackState;
   /** GTP fix-plan V1.1 B4 (K2): the lineage's newest key, on `already_superseded` only. */
   currentSubmissionKey?: string;
+}
+
+/** GTP fix-plan V1.1 B5 (K4): what the learner was told about AI feedback. */
+export type FeedbackState = 'shown' | 'given_not_stored' | 'none' | 'pending' | 'withheld';
+
+const FEEDBACK_STATES: ReadonlySet<string> = new Set([
+  'shown',
+  'given_not_stored',
+  'none',
+  'pending',
+  'withheld',
+]);
+
+/**
+ * B5 (K4): the one feedback-state parser. A sent `feedback_state` / `feedbackState` wins over
+ * the old `feedback_available` boolean; an unknown state is `none` (never the boolean). An
+ * old backend (no state) keeps today's mapping: `false` with no feedback text is
+ * `given_not_stored` (a replay: shown at submission, not kept), feedback text is `shown`,
+ * anything else `none`.
+ */
+export function feedbackStateOf(
+  raw: Record<string, unknown>,
+  feedbackText: string | null,
+): FeedbackState {
+  const sent = raw.feedbackState ?? raw.feedback_state;
+  if (typeof sent === 'string') {
+    return FEEDBACK_STATES.has(sent) ? (sent as FeedbackState) : 'none';
+  }
+  if (feedbackText !== null) return 'shown';
+  return (raw.feedbackAvailable ?? raw.feedback_available) === false ? 'given_not_stored' : 'none';
 }
 
 /**
@@ -407,6 +439,9 @@ function remoteActivityGradeOf(raw: unknown): RemoteActivityGrade | null {
     provenance: text(body.provenance),
     ...(typeof (body.feedbackAvailable ?? body.feedback_available) === 'boolean'
       ? { feedbackAvailable: (body.feedbackAvailable ?? body.feedback_available) as boolean }
+      : {}),
+    ...(typeof (body.feedbackState ?? body.feedback_state) === 'string'
+      ? { feedbackState: feedbackStateOf(body, text(body.feedback)) }
       : {}),
   };
 }
@@ -557,8 +592,13 @@ export interface LearnerQuestionResult {
   correctAnswer?: string;
   explanation?: string;
   feedback?: string;
-  /** D4: a replay returns `feedbackAvailable: false` (AI feedback is not stored). */
+  /**
+   * D4: the feedback was given at submission and is not kept. B5 (K4): only for the state
+   * `given_not_stored` ({@link feedbackStateOf}).
+   */
   feedbackShownAtSubmission?: true;
+  /** B5 (K4): the bank question changed since grading: no explanation. Display only. */
+  explanationUnavailable?: true;
 }
 
 function revealedAnswerText(value: unknown): string | null {
@@ -583,13 +623,15 @@ function revealFacts(raw: Record<string, unknown> | undefined): Partial<LearnerQ
   const correctAnswer = revealedAnswerText(raw.correctAnswer ?? raw.correct_answer);
   const explanation = text(raw.explanation);
   const feedback = text(raw.feedback);
-  const feedbackAvailable = raw.feedbackAvailable ?? raw.feedback_available;
   return {
     ...(correctAnswer !== null ? { correctAnswer } : {}),
     ...(explanation !== null ? { explanation } : {}),
     ...(feedback !== null ? { feedback } : {}),
-    ...(feedback === null && feedbackAvailable === false
+    ...(feedback === null && feedbackStateOf(raw, feedback) === 'given_not_stored'
       ? { feedbackShownAtSubmission: true as const }
+      : {}),
+    ...((raw.explanationUnavailable ?? raw.explanation_unavailable) === true
+      ? { explanationUnavailable: true as const }
       : {}),
   };
 }
@@ -670,6 +712,7 @@ export function learnerResultsForStorage<T extends object>(results: T[]): T[] {
       explanation: _explanation,
       feedback: _feedback,
       feedbackShownAtSubmission: _shown,
+      explanationUnavailable: _unavailable,
       ...kept
     } = result as T & Partial<LearnerQuestionResult>;
     return kept as T;

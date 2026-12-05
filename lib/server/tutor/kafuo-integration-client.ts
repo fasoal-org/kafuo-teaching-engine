@@ -272,6 +272,8 @@ export interface ActivityOutcomeResult {
   provenance?: string;
   /** GT-13 (D4), challenge fix 5: `false` on a replay (AI feedback is not stored); when sent. */
   feedbackAvailable?: boolean;
+  /** GTP fix-plan V1.1 B5 (K4): `feedbackState`; only when sent. */
+  feedbackState?: string;
 }
 
 /** `POST /learner-stage-quiz-grades` (C5, D-9): a stage quiz graded and recorded. */
@@ -297,6 +299,10 @@ export interface LearnerStageQuizGradeResult {
     feedback?: string | null;
     /** GT-13 (D4): `false` on a replay (AI feedback is not stored); only when sent. */
     feedbackAvailable?: boolean;
+    /** GTP fix-plan V1.1 B5 (K4): `feedback_state`; only when sent. */
+    feedbackState?: string;
+    /** B5 (K4): the bank question changed since grading: no explanation; only when true. */
+    explanationUnavailable?: true;
   }>;
   earned: number;
   possible: number;
@@ -617,6 +623,8 @@ function activityOutcomeOf(
     ...optionalText('provenance', body.provenance),
     // GT-13 (D4), challenge fix 5: additive; absent stays absent.
     ...optionalBoolean('feedbackAvailable', body.feedbackAvailable ?? body.feedback_available),
+    // GTP fix-plan V1.1 B5 (K4): additive; absent stays absent (the browser maps it).
+    ...optionalText('feedbackState', body.feedbackState ?? body.feedback_state),
   };
 }
 
@@ -645,6 +653,11 @@ function quizGradeOf(
       // GT-13 (D4/D5): additive; absent stays absent.
       ...('feedback' in raw ? { feedback: text(raw.feedback) } : {}),
       ...optionalBoolean('feedbackAvailable', raw.feedbackAvailable ?? raw.feedback_available),
+      // GTP fix-plan V1.1 B5 (K4): additive; absent stays absent.
+      ...optionalText('feedbackState', raw.feedbackState ?? raw.feedback_state),
+      ...((raw.explanationUnavailable ?? raw.explanation_unavailable) === true
+        ? { explanationUnavailable: true as const }
+        : {}),
     });
   }
   return {

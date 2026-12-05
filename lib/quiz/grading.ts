@@ -28,6 +28,8 @@ export interface QuestionResult {
   explanation?: string;
   feedback?: string;
   feedbackShownAtSubmission?: true;
+  /** GTP fix-plan V1.1 B5 (K4): the bank question changed since grading (display only). */
+  explanationUnavailable?: true;
 }
 
 /** Totals over a set of results; the one scoring rule for review, completion and tutor views. */
