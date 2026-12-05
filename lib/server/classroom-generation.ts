@@ -100,6 +100,7 @@ import { validateSceneActionStructure } from '@/lib/server/teaching-package/acti
 import {
   activityGateFor,
   activityGateIssue,
+  removalFindings,
   settleActivityGate,
   stripActivityGate,
 } from '@/lib/server/teaching-package/activity-generation-gate';
@@ -4371,11 +4372,17 @@ export async function generateClassroom(
             narrationOutline: planned,
             safeOutline: planned,
             content: null as never,
+            // A slide with no saved context (kept from an earlier part of the run): its
+            // page and the plan's live intents, read from the plan; no earlier narration.
             sceneCtx: {
               pageIndex: outlines.findIndex((o) => o.id === planned.id) + 1,
               totalPages: outlines.length,
               allTitles: outlines.map((o) => o.title),
               previousSpeeches: [],
+              liveIntents: liveIntentsFor(
+                outlines,
+                outlines.findIndex((o) => o.id === planned.id) + 1,
+              ),
             },
             flowContext: resolveGovernedSceneFlowContext(input.governed, planned),
             resolvedSkills,
@@ -4553,8 +4560,10 @@ export async function generateClassroom(
         activityGateFor(input.governed?.teachingModel, input.subjectCode, nativeGuard, planned),
         nativeActions as never,
       );
-      if (nativeGated.findings.length > 0) {
-        nativeRegisterIssues.push(activityGateIssue(nativeGated.findings));
+      // GT-05: an activity kept unscored (no key authority) is no scene issue.
+      const nativeRemoved = removalFindings(nativeGated.findings);
+      if (nativeRemoved.length > 0) {
+        nativeRegisterIssues.push(activityGateIssue(nativeRemoved));
       }
       // GT-07 (g5.v16 only): the repair must keep the slide's tagged question or thread;
       // a drop is marked for the reviewer (the new elements need the new narration).
@@ -4703,13 +4712,18 @@ export async function generateClassroom(
               input.guideAnswerGuard,
               safeOutline,
             );
-            if (trimGate && trimGate.check(trimmed as never).length > 0) {
+            const trimFindings = trimGate ? trimGate.check(trimmed as never) : [];
+            if (removalFindings(trimFindings).length > 0) {
               log.warn(
                 `Scene "${safeOutline.title}" narration trim failed the activity gate; keeping original narration`,
               );
               return null;
             }
-            return trimmed;
+            // GT-05: an activity whose key has no authority is kept unscored, as in the
+            // main narration (the trim is not refused for it).
+            return trimFindings.length > 0
+              ? (trimGate!.strip(trimmed as never, trimFindings) as typeof trimmed)
+              : trimmed;
           } catch (error) {
             log.warn(
               `Scene "${safeOutline.title}" narration trim rejected by validators; keeping original narration:`,

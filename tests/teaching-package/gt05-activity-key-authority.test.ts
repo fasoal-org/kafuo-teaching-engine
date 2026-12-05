@@ -13,6 +13,7 @@ import type { Action, ActivityAction } from '@openmaic/dsl';
 import {
   activityGateFor,
   activityGateIssue,
+  removalFindings,
   settleActivityGate,
 } from '@/lib/server/teaching-package/activity-generation-gate';
 import {
@@ -249,8 +250,27 @@ describe('GT-05 at the gate (g5.v16): unscored, never scored on self-agreement',
       expect(kept[0]!.key).toBeUndefined();
       expect(kept[0]!.help).toEqual({ hint: 'h' });
       expect(gate.check(kept)).toEqual([]);
-      expect(activityGateIssue(onStripped.mock.calls[0]![0]).message).toContain('unscored');
+      // Recorded as codes only: nothing was removed, so no scene issue (never blocks Submit).
+      expect(onStripped).not.toHaveBeenCalled();
+      expect(removalFindings(findings)).toEqual([]);
     }
+  });
+
+  it('a removal beside an unscored activity is the only scene issue', async () => {
+    const gate = activityGateFor(V16, 'PHYSICS', null, slide)!;
+    const unproven = numeric('7');
+    const leaky = activity({ id: 'leak', prompt: 'الجواب 5 ، اكتبه' });
+    const onStripped = vi.fn();
+    const kept = await settleActivityGate(
+      gate,
+      [unproven as Action, leaky],
+      async () => [unproven as Action, leaky],
+      { onStripped },
+    );
+    expect(kept.map((action) => (action as ActivityAction).evaluation)).toEqual(['ack']);
+    const removed = onStripped.mock.calls[0]![0] as Array<{ index: number }>;
+    expect(removed.every((finding) => finding.index === 1)).toBe(true);
+    expect(activityGateIssue(removed as never).message).toContain('ACTIVITY_ANSWER_LEAK');
   });
 
   it('a graded open activity is kept acknowledged (its only reference is generated)', () => {

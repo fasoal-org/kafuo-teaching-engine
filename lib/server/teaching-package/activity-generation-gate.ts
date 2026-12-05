@@ -230,16 +230,17 @@ export function activityGateFor(
   };
 }
 
-/** GT-05: whether every finding only left an activity unscored (none removed it). */
-function onlyUngraded(findings: readonly ActivityGateFinding[]): boolean {
-  const byIndex = new Map<number, ActivityGateCode[]>();
-  for (const finding of findings) {
-    byIndex.set(finding.index, [...(byIndex.get(finding.index) ?? []), finding.code]);
-  }
-  return (
-    findings.length > 0 &&
-    [...byIndex.values()].every((codes) => codes.every((code) => AUTHORITY_CODES.has(code)))
+/**
+ * GT-05: the findings of the pauses/activities that `strip` REMOVES. An activity failing
+ * only for missing key authority is kept unscored, not removed: its codes are recorded
+ * (`onCodes`, the run's narration issue codes) but it is no scene issue, so it never
+ * blocks Submit (a regeneration meets the same missing evidence and could never clear it).
+ */
+export function removalFindings(findings: readonly ActivityGateFinding[]): ActivityGateFinding[] {
+  const removed = new Set(
+    findings.filter((finding) => !AUTHORITY_CODES.has(finding.code)).map((f) => f.index),
   );
+  return findings.filter((finding) => removed.has(finding.index));
 }
 
 /** The distinct codes of a set of findings (what the issue hooks record). */
@@ -252,16 +253,9 @@ export function activityGateIssue(findings: readonly ActivityGateFinding[]): {
   code: 'ACTIVITY_GATE_STRIPPED';
   message: string;
 } {
-  if (onlyUngraded(findings)) {
-    // GT-05: nothing left the slide; the activity is kept unscored.
-    return {
-      code: 'ACTIVITY_GATE_STRIPPED',
-      message: `an in-slide activity key has no authoritative evidence (${activityGateCodes(findings).join(', ')}); the activity is kept unscored (acknowledged), its key and generated explanation removed; the speech was kept`,
-    };
-  }
   return {
     code: 'ACTIVITY_GATE_STRIPPED',
-    message: `an in-slide activity or pause failed the academic gate (${activityGateCodes(findings).join(', ')}) and was removed (an activity failing only for missing key authority is kept unscored); the speech was kept`,
+    message: `an in-slide activity or pause failed the academic gate (${activityGateCodes(findings).join(', ')}) and was removed; the speech was kept`,
   };
 }
 
@@ -303,6 +297,8 @@ export async function settleActivityGate(
     if (findings.length === 0) return current;
     await hooks.onCodes?.(activityGateCodes(findings));
   }
-  hooks.onStripped?.(findings);
+  // GT-05: only what is removed is a scene issue; an unscored activity is codes only.
+  const removed = removalFindings(findings);
+  if (removed.length > 0) hooks.onStripped?.(removed);
   return gate.strip(current, findings);
 }

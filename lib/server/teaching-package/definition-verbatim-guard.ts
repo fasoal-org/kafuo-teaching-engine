@@ -391,6 +391,10 @@ const ADVISORY_SCENE_ISSUE_CODES: ReadonlySet<string> = new Set([
   // Experiment C5.17 (owner, 2 Dec 2026): a narration that never names its key concept
   // (`key-concept-titles.ts`) is a note too.
   'KEY_CONCEPT_TITLE_NOT_SAID',
+  // GT-07 (g5.v16 only): a repaired narration that no longer voices the slide's tagged
+  // question or thread (`intent-preservation.ts`) is a note: teaching-intent diagnostics
+  // are warnings only, never a refusal.
+  'INTENT_DROPPED',
 ]);
 
 /** Whether a scene issue is a note only (it never blocks or triggers a regeneration). */

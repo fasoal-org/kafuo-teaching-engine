@@ -17,8 +17,10 @@ import {
   insertOneScene,
   type InsertOneSceneInput,
 } from '@/lib/server/teaching-package/insert-one-scene';
+import { isAdvisorySceneIssue } from '@/lib/server/teaching-package/definition-verbatim-guard';
 import {
   droppedIntentIds,
+  intentDroppedIssue,
   intentPlanWarnings,
 } from '@/lib/server/teaching-package/intent-preservation';
 import { runLessonBudgetNarrationTrimPass } from '@/lib/server/teaching-package/lesson-budget';
@@ -71,6 +73,9 @@ const PLAN: SceneOutline[] = [
     description: 'Explain friction. [thread T1: the rolling ball]',
     keyPoints: ['friction opposes motion'],
     sourceContentUnitIds: ['u1'],
+    slideType: 'content',
+    contentRole: 'explanation',
+    contentKind: 'concept',
   },
   {
     id: 'p3',
@@ -106,6 +111,9 @@ function scenes(): AppScene[] {
         ? { type: 'quiz', questions: [{ id: 'q1', type: 'single', question: 'old' }] }
         : {
             type: 'slide',
+            ...(outline.contentRole
+              ? { contentRole: outline.contentRole, contentKind: outline.contentKind }
+              : {}),
             canvas: { id: `c${index}`, type: 'content', elements: [], viewportSize: 1000 },
           },
     actions: [{ id: `a${index}`, type: 'speech', text: `narration ${index + 1}` }],
@@ -184,6 +192,80 @@ describe('GT-07 quiz regeneration: the governed quiz context of full generation'
         totalPages: 3,
         allTitles: ['Opening', 'Friction', 'Check'],
         previousSpeeches: ['narration 2'],
+      });
+    }
+  });
+});
+
+describe('GT-07 slide regeneration: the same lesson context on the slide path', () => {
+  async function regenerateSlide(version: string) {
+    const generateContent = vi.fn(async () => ({
+      elements: [
+        {
+          id: 'text-1',
+          type: 'text',
+          content: '<p>Friction</p>',
+          left: 10,
+          top: 10,
+          width: 300,
+          height: 50,
+          rotate: 0,
+          defaultFontName: 'Inter',
+          defaultColor: '#111111',
+        },
+      ],
+    }));
+    const generateActions = vi.fn(async () => [
+      { id: 'n1', type: 'speech', text: 'Friction opposes the rolling ball.' },
+    ]);
+    const all = scenes();
+    const result = await regenerateOneScene({
+      scene: all[1]!,
+      scenes: all,
+      stage,
+      outlineSnapshot: snapshot,
+      instruction: 'Rewrite the slide',
+      teachingModel: { key: 'g5', version },
+      governed: governed(version),
+      sourceUnits: SOURCE,
+      aiCallFor: () => async () => '',
+      registerPolicy: null,
+      refuseFallbackActions: true,
+      generateContent: generateContent as never,
+      generateActions: generateActions as never,
+      now: () => 42,
+    });
+    const at = (spy: { mock: { calls: unknown[][] } }, index: number) =>
+      spy.mock.calls.map((call) => call[index] as Record<string, unknown>);
+    return { result, content: at(generateContent, 2), actions: at(generateActions, 3) };
+  }
+
+  it('g5.v16: Flow and source on both writers, the thread live on the narration', async () => {
+    const { result, content, actions } = await regenerateSlide('g5.v16');
+    if (!result.ok) throw new Error(JSON.stringify(result));
+    expect(content[0]!.flowContext).toEqual(FLOW('g5.v16'));
+    expect(content[0]!.sourceUnits).toEqual(SOURCE);
+    expect(actions.length).toBeGreaterThan(0);
+    for (const options of actions) {
+      expect(options.flowContext).toEqual(FLOW('g5.v16'));
+      expect(options.sourceUnits).toEqual(SOURCE);
+      expect((options.ctx as { liveIntents?: unknown }).liveIntents).toEqual({
+        open: [{ id: 'Q1', label: 'why does the ball slow down?', openedOnPage: 1 }],
+        resolvesHere: [],
+        threadsHere: [{ id: 'T1', label: 'the rolling ball' }],
+      });
+    }
+  });
+
+  it('g5.v15 (pinned): today’s page context, no live intents', async () => {
+    const { result, actions } = await regenerateSlide('g5.v15');
+    expect(result.ok).toBe(true);
+    for (const options of actions) {
+      expect(options.ctx).toEqual({
+        pageIndex: 2,
+        totalPages: 3,
+        allTitles: ['Opening', 'Friction', 'Check'],
+        previousSpeeches: ['narration 1'],
       });
     }
   });
@@ -343,5 +425,9 @@ describe('GT-07 deterministic intent diagnostics and drop detection', () => {
     ).toEqual(['Q1']);
     expect(droppedIntentIds(PLAN, 'p3', 'the answer is A', 'the answer is B')).toEqual([]);
     expect(droppedIntentIds(PLAN, 'unknown', 'ball', '')).toEqual([]);
+  });
+
+  it('a dropped intent is a reviewer note, never a Submit blocker (warnings only)', () => {
+    expect(isAdvisorySceneIssue(intentDroppedIssue(['Q1']))).toBe(true);
   });
 });
