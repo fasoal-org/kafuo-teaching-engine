@@ -13,7 +13,10 @@ import { screenNonDevelopmentActions } from '@openmaic/generation';
 
 import { assessActivityKey } from '@/lib/interaction/activity';
 import { verifyCheckQuizKeys } from '@/lib/server/teaching-package/check-quiz-keys';
-import { gradeActivityInScenes } from '@/lib/server/teaching-package/learner-activity';
+import {
+  gradeActivityInScenes,
+  scenePlanGuideItems,
+} from '@/lib/server/teaching-package/learner-activity';
 import {
   activityGateFor,
   activityGateIssue,
@@ -585,6 +588,150 @@ describe('GT-05 challenge 2 (g): the grader re-checks key authority at grade tim
     expect(gradeActivityInScenes(wrongCalc, 'scene-1', 'act-1', '6', false).result.status).toBe(
       'not_gradable',
     );
+  });
+
+  // GTP remediation round-3 fix 2: the grader rebuilds the SAME evidence generation used
+  // (the slide's own guide plan items), so a key's authority is the same at both times.
+  it('round-3 fix 2: another unit item sharing the answer never turns a valid key not_gradable', () => {
+    const twelve = { type: 'number' as const, value: 12 };
+    const probe = {
+      ...scene({ value: '12' }, 'ما ناتج السؤال الثالث؟'),
+      sourceContentUnitIds: ['u-ex'],
+    };
+    // The slide's plan holds item 3 (12); the unit also holds item 5 (12) / item 6 (12.1).
+    for (const unitAnswers of [
+      [twelve, { type: 'number' as const, value: 5 }, twelve],
+      [twelve, { type: 'number' as const, value: 12.1 }],
+    ]) {
+      const evidence = { guideAnswers: { 'u-ex': unitAnswers }, planItems: [{ answer: twelve }] };
+      const right = gradeActivityInScenes(
+        [probe] as never,
+        'scene-1',
+        'act-1',
+        '12',
+        true,
+        {},
+        evidence,
+      );
+      expect(right.result.status).toBe('correct');
+      const wrong = gradeActivityInScenes(
+        [probe] as never,
+        'scene-1',
+        'act-1',
+        '13',
+        false,
+        {},
+        evidence,
+      );
+      expect(wrong.result.status).toBe('incorrect');
+    }
+    // No plan item for the slide (generation had none): no guide authority, as at generation.
+    expect(
+      gradeActivityInScenes(
+        [probe] as never,
+        'scene-1',
+        'act-1',
+        '12',
+        false,
+        {},
+        {
+          guideAnswers: { 'u-ex': [twelve] },
+          planItems: [],
+        },
+      ).result.status,
+    ).toBe('not_gradable');
+    // A real mismatch with the plan still fails closed.
+    expect(
+      gradeActivityInScenes(
+        [probe] as never,
+        'scene-1',
+        'act-1',
+        '12',
+        false,
+        {},
+        {
+          planItems: [{ answer: { type: 'number' as const, value: 7 } }],
+        },
+      ).result.status,
+    ).toBe('not_gradable');
+  });
+
+  it('round-3 fix 2: the plan items are rebuilt from the stored outline like a regeneration', () => {
+    const snapshot = {
+      bookStructure: {
+        templateVersionId: '3',
+        rules: [],
+        units: [
+          {
+            contentUnitId: '6234',
+            kind: 'UNDERSTANDING_CHECK',
+            element: 'try_it',
+            required: true,
+            partIndex: 1,
+          },
+        ],
+      },
+      teacherGuide: {
+        guideId: 'tg-1',
+        items: [
+          {
+            contentUnitId: '6234',
+            label: '1A',
+            status: 'approved',
+            answer: { type: 'number', value: 12 },
+          },
+        ],
+      },
+    };
+    const outlines = [
+      {
+        id: 'o-try',
+        type: 'slide',
+        order: 1,
+        title: 'جرّب',
+        description: 'd',
+        keyPoints: ['a'],
+        slideType: 'content',
+        contentRole: 'check_understanding',
+        sourceContentUnitIds: ['6234'],
+      },
+    ];
+    const units = [{ unitId: '6234', normalizedText: '1A) الأعداد 3، 6، 9 … ما الحد التالي؟' }];
+    const input = {
+      scene: { id: 'scene-1', outlineId: 'o-try' },
+      outlines,
+      teachingModel: V16,
+      guideSource: { snapshot, units },
+      language: 'ar',
+    };
+    expect(scenePlanGuideItems(input)?.map((item) => item.answer)).toEqual([
+      { type: 'number', value: 12 },
+    ]);
+    // A stored outline with no keyed item: no guide evidence (as generation had none).
+    const explain = {
+      ...outlines[0],
+      id: 'o-explain',
+      order: 0,
+      contentRole: 'explanation',
+      sourceContentUnitIds: [],
+    };
+    expect(
+      scenePlanGuideItems({
+        ...input,
+        outlines: [explain, ...outlines],
+        scene: { id: 'scene-0', outlineId: 'o-explain' },
+      }),
+    ).toEqual([]);
+    // Cannot be rebuilt (the scene's outline is not stored, a pinned non-guide model, no
+    // stored outline, no retained run): undefined, so the grader keeps the unit-wide evidence.
+    expect(
+      scenePlanGuideItems({ ...input, scene: { id: 'scene-1', outlineId: 'o-x' } }),
+    ).toBeUndefined();
+    expect(
+      scenePlanGuideItems({ ...input, teachingModel: { key: 'g5', version: 'g5.v8' } }),
+    ).toBeUndefined();
+    expect(scenePlanGuideItems({ ...input, outlines: undefined })).toBeUndefined();
+    expect(scenePlanGuideItems({ ...input, guideSource: undefined })).toBeUndefined();
   });
 
   it('pinned versions never carry an activity: the parse screen drops it', () => {

@@ -36,6 +36,11 @@ import {
   readStageReleaseContext,
   type StageReleaseContext,
 } from '@/lib/server/teaching-package/learner-attempt-hold';
+import {
+  guideAnswerContextOf,
+  guideAnswerGuardFor,
+} from '@/lib/server/teaching-package/guide-answer-context';
+import type { SceneOutline } from '@/lib/types/generation';
 import type { KafuoTeacherGuideAnswer } from '@/lib/types/teaching-package';
 import { LEARNER_HANDOFF_STATUSES } from '@/lib/server/teaching-package/editor-grant';
 import { TeachingPackageError } from '@/lib/server/teaching-package/errors';
@@ -129,6 +134,45 @@ function guideItemsOfScene(
 }
 
 /**
+ * GTP remediation round-3 fix 2: the guide plan items of the scene's own outline, rebuilt
+ * from the stored outline and the retained run exactly as a single-scene regeneration
+ * rebuilds them (`guideAnswerContextOf` → `guideAnswerGuardFor(...).planOf(outline)`): the
+ * SAME evidence the generation gate checked the key against (`activityGateFor`). `[]`: the
+ * outline holds no keyed item (no guide authority, as at generation). `undefined`: the plan
+ * cannot be rebuilt (not a guide-answer Teaching Model, no stored outline or retained run,
+ * the scene's outline not stored, a malformed snapshot); the caller then keeps the unit-wide
+ * evidence. Pure; never throws. Exported for tests.
+ */
+export function scenePlanGuideItems(input: {
+  scene: { id: string; outlineId?: unknown };
+  outlines: unknown;
+  teachingModel: { key?: string | null; version?: string | null } | null | undefined;
+  guideSource: StageReleaseContext['guideSource'];
+  language: string | null | undefined;
+}): Array<{ answer: KafuoTeacherGuideAnswer }> | undefined {
+  if (!input.guideSource || !Array.isArray(input.outlines)) return undefined;
+  const outlines = input.outlines as SceneOutline[];
+  const outlineId =
+    typeof input.scene.outlineId === 'string' && input.scene.outlineId
+      ? input.scene.outlineId
+      : input.scene.id;
+  if (!outlines.some((outline) => outline?.id === outlineId)) return undefined;
+  try {
+    const context = guideAnswerContextOf({
+      teachingModel: input.teachingModel,
+      snapshot: input.guideSource.snapshot as never,
+      units: input.guideSource.units as never,
+      language: input.language,
+    });
+    if (!context) return undefined;
+    const plan = guideAnswerGuardFor(context, outlines).planOf(outlineId);
+    return (plan?.items ?? []).map((item) => ({ answer: item.answer }));
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * Pure: grade one response against the scenes of a stored Stage. Exported for tests.
  * Throws `ACTIVITY_NOT_FOUND` for an unknown id or a scene that may be held.
  */
@@ -145,7 +189,13 @@ export function gradeActivityInScenes(
    * the trusted evidence a deterministic key is re-checked against at grade time. Absent:
    * only a closed calculation in the prompt can authorize the key.
    */
-  authorityEvidence: Pick<StageReleaseContext, 'guideAnswers'> = {},
+  authorityEvidence: Pick<StageReleaseContext, 'guideAnswers'> & {
+    /**
+     * Round-3 fix 2: the scene's own guide plan items ({@link scenePlanGuideItems}), the
+     * generation-time evidence. When present they replace the unit-wide answers.
+     */
+    planItems?: ReadonlyArray<{ answer: KafuoTeacherGuideAnswer }>;
+  } = {},
 ): {
   result: ActivityEvaluationResult;
   activity: ActivityAction;
@@ -174,7 +224,8 @@ export function gradeActivityInScenes(
     activity.evaluation === 'deterministic' &&
     evaluated.status !== 'unanswered' &&
     activityKeyAuthority(activity, {
-      guideItems: guideItemsOfScene(scene, authorityEvidence.guideAnswers),
+      guideItems:
+        authorityEvidence.planItems ?? guideItemsOfScene(scene, authorityEvidence.guideAnswers),
     }) === null;
   const result: ActivityEvaluationResult = unauthoritative
     ? { status: 'not_gradable', code: 'KEY_INVALID', evidenceClass: 'formative' }
@@ -211,7 +262,22 @@ export async function gradeLearnerActivity(
   }
   // The hold's own context (one read per grade), so a scene the delivery holds is refused
   // here too — not only the scenes a context-free detection would catch.
-  const context = await readStageReleaseContext(pool, version.id, request.tenantId);
+  // Round-3 fix 2: the same read also carries the retained run, for the slide's guide plan.
+  const context = await readStageReleaseContext(pool, version.id, request.tenantId, {
+    guideSource: true,
+  });
+  const scene = (document.scenes as unknown as Array<{ id: string; outlineId?: unknown }>).find(
+    (entry) => entry?.id === request.sceneId,
+  );
+  const planItems = scene
+    ? scenePlanGuideItems({
+        scene,
+        outlines: (document.outline as { outlines?: unknown } | null | undefined)?.outlines,
+        teachingModel: version.teachingModel,
+        guideSource: context.guideSource,
+        language: (document.stage as { language?: string | null } | undefined)?.language,
+      })
+    : undefined;
   const graded = gradeActivityInScenes(
     document.scenes as unknown as BoundarySceneInput[],
     request.sceneId,
@@ -219,7 +285,7 @@ export async function gradeLearnerActivity(
     request.response,
     request.reveal,
     context.detector,
-    { guideAnswers: context.guideAnswers },
+    { guideAnswers: context.guideAnswers, ...(planItems ? { planItems } : {}) },
   );
   return {
     versionId: version.id,

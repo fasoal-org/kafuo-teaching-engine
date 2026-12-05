@@ -64,6 +64,12 @@ export interface StageReleaseContext {
    * included), for the reply guard of a held scene. Server-side only; never delivered.
    */
   guideAnswers?: Readonly<Record<string, readonly KafuoTeacherGuideAnswer[]>>;
+  /**
+   * GTP remediation round-3 fix 2: the retained run's input snapshot and content units, only
+   * when the caller asks (the activity grader rebuilds the slide's guide plan from them, as a
+   * regeneration does). Server-side only; never cached or delivered.
+   */
+  guideSource?: { snapshot: unknown; units: readonly unknown[] };
 }
 
 /** GTP DG5 T4: the approved/settled answers of a guide, per unit (truth values included). */
@@ -199,6 +205,7 @@ export async function readStageReleaseContext(
   pool: Queryable,
   versionId: string,
   tenantId: string,
+  options: { guideSource?: boolean } = {},
 ): Promise<StageReleaseContext> {
   const { readRetainedVersionContext, readAllContentUnitsForVersion } =
     await import('@/lib/persistence/teaching-package');
@@ -227,6 +234,9 @@ export async function readStageReleaseContext(
     subjectCode: snapshot.subjectCode ?? null,
     unitTexts,
     guideAnswers: guideAnswersByUnit(snapshot.teacherGuide ?? null),
+    ...(options.guideSource && retained && units.lineageStatus !== 'unavailable'
+      ? { guideSource: { snapshot: retained.inputSnapshot, units: units.units } }
+      : {}),
   };
 }
 
