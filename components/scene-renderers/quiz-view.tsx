@@ -42,9 +42,18 @@ import {
   learnerGradeRecordOf,
   learnerResultsForStorage,
   quizResultsFromLearnerGrade,
+  UNCERTAIN_RECORD,
   usesLearnerStageGrading,
   type LearnerGradeRecord,
 } from '@/lib/playback/attempt-hold';
+import {
+  activityPartition,
+  openActivityPartition,
+  pendingQuizGrades,
+  removePendingQuizGrade,
+  savePendingQuizGrade,
+  type PendingQuizGrade,
+} from '@/lib/interaction/activity-storage';
 import { useStageStore } from '@/lib/store/stage';
 import { renderQuizMathText } from '@/lib/quiz/math-text';
 import { writeDraftRecovery } from '@/lib/quiz/persistence';
@@ -139,6 +148,12 @@ function learnerStageScenes(stageId: string): readonly unknown[] {
  * it does not carry show as "grading unavailable" (`unavailableResult`), never a local
  * grade; and without the attempt there is no request at all (no key to record it under),
  * only the unavailable state.
+ *
+ * GTP remediation I-1 (contract delta D2): an uncertain refusal (409
+ * `teaching_stage_quiz_outcome_uncertain`: the grading outcome is unknown) is not "nothing
+ * recorded": it shows "grading unavailable" with the not-saved-yet record, never a local
+ * grade. That grade, and any grade answered `recorded: false` with `retryable: true`, is
+ * kept as pending sync (key and answers, learner-scoped) for {@link syncPendingQuizGrade}.
  * Exported for tests.
  */
 export async function remoteLearnerQuizResults(
@@ -162,9 +177,96 @@ export async function remoteLearnerQuizResults(
     { stageId, sceneId, answers, submissionKey: attemptId },
     fetchImpl,
   );
-  if (!grade.ok) return null;
-  if (grade.body) onRecord?.(learnerGradeRecordOf(grade.body));
+  if (!grade.ok && !grade.uncertain) return null;
+  const record: LearnerGradeRecord | null = grade.uncertain
+    ? { ...UNCERTAIN_RECORD }
+    : grade.body
+      ? learnerGradeRecordOf(grade.body)
+      : null;
+  if (record) {
+    onRecord?.(record);
+    if (!record.recorded && record.retryable) {
+      savePendingQuizGrade(activityPartition(), {
+        submissionKey: attemptId,
+        stageId,
+        sceneId,
+        answers,
+        ...(record.recordState !== null ? { recordState: record.recordState } : {}),
+      });
+    }
+  }
+  if (grade.uncertain) return unavailable();
   return (grade.body ? quizResultsFromLearnerGrade(questions, grade.body) : null) ?? unavailable();
+}
+
+/** I-1: what one retry of a pending quiz grade showed (`null`: nothing new to show). */
+export interface PendingQuizGradeSync {
+  record: LearnerGradeRecord | null;
+  results: QuestionResult[] | null;
+}
+
+/** Retries in flight, by submission key: mount, reconnect and a re-render never post twice. */
+const quizGradeRetries = new Map<string, Promise<PendingQuizGradeSync>>();
+
+/**
+ * GTP remediation I-1 (contract delta D1/D2): retry one pending quiz grade with its SAME key
+ * and exactly the answers first posted (the backend replays or finishes it; it never regrades
+ * silently). Settles the entry:
+ * - recorded, or answered as not retryable → removed;
+ * - unrecorded and retryable, or uncertain again → kept;
+ * - no answer (offline, 5xx, 429) or an unreadable accepted body → kept, nothing new shown;
+ * - any other refusal (a key conflict, a closed grant) → removed and shown as failed.
+ * Exported for tests.
+ */
+export function syncPendingQuizGrade(
+  partition: string,
+  entry: PendingQuizGrade,
+  questions: QuizQuestion[],
+  fetchImpl: typeof fetch = fetch,
+): Promise<PendingQuizGradeSync> {
+  const running = quizGradeRetries.get(entry.submissionKey);
+  if (running) return running;
+  const keep = (recordState: string | null) =>
+    savePendingQuizGrade(partition, {
+      ...entry,
+      ...(recordState !== null ? { recordState } : {}),
+    });
+  const post = (async (): Promise<PendingQuizGradeSync> => {
+    const grade = await gradeLearnerQuizResponse(
+      {
+        stageId: entry.stageId,
+        sceneId: entry.sceneId,
+        answers: entry.answers,
+        submissionKey: entry.submissionKey,
+      },
+      fetchImpl,
+    );
+    if (grade.ok) {
+      if (!grade.body) return { record: null, results: null };
+      const record = learnerGradeRecordOf(grade.body);
+      if (record.recorded || !record.retryable) removePendingQuizGrade(partition, entry);
+      else keep(record.recordState);
+      return {
+        record,
+        results:
+          quizResultsFromLearnerGrade(questions, grade.body) ?? questions.map(unavailableResult),
+      };
+    }
+    if (grade.uncertain) {
+      keep(UNCERTAIN_RECORD.recordState);
+      return { record: { ...UNCERTAIN_RECORD }, results: null };
+    }
+    if (grade.status === 0 || grade.status >= 500 || grade.status === 429) {
+      return { record: null, results: null };
+    }
+    removePendingQuizGrade(partition, entry);
+    return {
+      record: { recorded: false, recordState: 'failed', retryable: false, provenance: null },
+      results: null,
+    };
+  })().finally(() => quizGradeRetries.delete(entry.submissionKey));
+  quizGradeRetries.set(entry.submissionKey, post);
+  return post;
 }
 
 /** Call /api/quiz-grade for a single short-answer question. Exported for tests. */
@@ -881,6 +983,11 @@ export function QuizView({ questions, sceneId, stageId }: QuizViewProps) {
   // Latest questions for the hydration effect without re-running it on a new array.
   const questionsRef = useRef(questions);
   questionsRef.current = questions;
+  // I-1: the phase now, and the learner submission whose review this view shows (a late
+  // retry result paints only that review, never a new attempt).
+  const phaseRef = useRef<Phase>('not_started');
+  phaseRef.current = phase;
+  const shownSubmissionRef = useRef<string | null>(null);
   const [runtimeGate, setRuntimeGate] = useState<QuizRuntimeGate>({ status: 'loading' });
   const [hydrationVersion, setHydrationVersion] = useState(0);
   const [retrying, setRetrying] = useState(false);
@@ -1013,6 +1120,7 @@ export function QuizView({ questions, sceneId, stageId }: QuizViewProps) {
           }
           // GT-13 (D2): an unrecorded grade is shown as "not saved yet", never as recorded.
           setLearnerRecord(record);
+          shownSubmissionRef.current = attemptId;
           try {
             // GT-13 (D4): the revealed answer, explanation and feedback are shown, never kept.
             await persistQuizReview(
@@ -1095,6 +1203,7 @@ export function QuizView({ questions, sceneId, stageId }: QuizViewProps) {
         setAnswers({});
         setResults([]);
         setLearnerRecord(null);
+        shownSubmissionRef.current = null;
         setRetrying(false);
       },
       (error) => {
@@ -1108,6 +1217,51 @@ export function QuizView({ questions, sceneId, stageId }: QuizViewProps) {
       },
     );
   }, [attemptId, retrying, runtimeWriter, sceneId, stageId, viewLifetime]);
+
+  // GTP remediation I-1 (D2): a learner grade the backend has not recorded yet (uncertain,
+  // pending) is retried with its same key and answers on mount (a reload) and on reconnect.
+  // No entry, no request. Its review keeps the not-saved-yet note until it is recorded. A
+  // resolved grade is shown, not written to the runtime store again (a second review record
+  // would roll the completed attempt over into a new one).
+  useEffect(() => {
+    if (!attemptId || !isLearnerQuiz(stageId, questionsRef.current)) return;
+    const partition = openActivityPartition();
+    let active = true;
+    const retry = () => {
+      for (const entry of pendingQuizGrades(partition, { stageId, sceneId })) {
+        if (
+          shownSubmissionRef.current === null &&
+          entry.submissionKey === attemptId &&
+          phaseRef.current === 'reviewing'
+        ) {
+          shownSubmissionRef.current = entry.submissionKey;
+        }
+        if (shownSubmissionRef.current === entry.submissionKey) {
+          setLearnerRecord(
+            (current) =>
+              current ?? {
+                recorded: false,
+                recordState: entry.recordState ?? null,
+                retryable: true,
+                provenance: null,
+              },
+          );
+        }
+        void syncPendingQuizGrade(partition, entry, questionsRef.current).then((synced) => {
+          if (!active || shownSubmissionRef.current !== entry.submissionKey) return;
+          if (phaseRef.current !== 'reviewing') return;
+          if (synced.record) setLearnerRecord(synced.record);
+          if (synced.results) setResults(synced.results);
+        });
+      }
+    };
+    retry();
+    window.addEventListener('online', retry);
+    return () => {
+      active = false;
+      window.removeEventListener('online', retry);
+    };
+  }, [attemptId, sceneId, stageId]);
 
   // One scoring rule (shared with completion and tutor summaries): `unavailable`
   // leaves the denominator, `unanswered` counts with 0.

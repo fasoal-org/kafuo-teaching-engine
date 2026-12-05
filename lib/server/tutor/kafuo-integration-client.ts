@@ -469,12 +469,24 @@ export class KafuoIntegrationError extends Error {
   readonly status: number;
   /** Kafuo's `error.code` when the body carried one (`student_ref_unknown`, …). */
   readonly code: string | null;
+  /**
+   * GTP remediation I-1 (contract delta D2): the refusal's `error.recordState` when it carries
+   * one, e.g. `uncertain` on 409 `teaching_stage_quiz_outcome_uncertain` (the grading outcome
+   * is unknown: the same key is retried, never a terminal failure).
+   */
+  readonly recordState: string | null;
 
-  constructor(message: string, status: number, code: string | null) {
+  constructor(
+    message: string,
+    status: number,
+    code: string | null,
+    recordState: string | null = null,
+  ) {
     super(message);
     this.name = 'KafuoIntegrationError';
     this.status = status;
     this.code = code;
+    this.recordState = recordState;
   }
 }
 
@@ -520,6 +532,13 @@ function errorCodeOf(body: unknown): string | null {
   if (!isRecord(body)) return null;
   const error = body.error;
   return isRecord(error) && typeof error.code === 'string' ? error.code : null;
+}
+
+/** I-1: a learner-stage refusal's `error.recordState` (signed routes are camelCase). */
+function errorRecordStateOf(body: unknown): string | null {
+  if (!isRecord(body)) return null;
+  const error = body.error;
+  return isRecord(error) && typeof error.recordState === 'string' ? error.recordState : null;
 }
 
 export class KafuoIntegrationClient {
@@ -838,6 +857,7 @@ export class KafuoIntegrationClient {
       `Kafuo learner activity outcome refused with HTTP ${status}`,
       status,
       errorCodeOf(body),
+      errorRecordStateOf(body),
     );
   }
 
@@ -885,6 +905,7 @@ export class KafuoIntegrationClient {
       `Kafuo learner stage quiz grades refused with HTTP ${status}`,
       status,
       errorCodeOf(body),
+      errorRecordStateOf(body),
     );
   }
 

@@ -25,7 +25,7 @@ import type { ActivityAction } from '@openmaic/dsl';
 
 import { ActivityPanel } from '@/components/scene-renderers/activity-panel';
 import * as activityStorage from '@/lib/interaction/activity-storage';
-import type { RemoteActivityGrade } from '@/lib/playback/attempt-hold';
+import { recordActivityOutcome, type RemoteActivityGrade } from '@/lib/playback/attempt-hold';
 
 /** The learner's pending outbox for stage-1 (read through the module namespace). */
 const pendingOfStage = (stageId: string) => {
@@ -263,5 +263,115 @@ describe('GT-06 activity outcome lifecycle', () => {
     send.mockClear();
     await flushPendingActivityOutcomes('stage-2', send);
     expect(send).not.toHaveBeenCalled();
+  });
+
+  // GTP remediation I-1: the backend's 409 `teaching_stage_quiz_outcome_uncertain` (relayed by
+  // the TE route) means the outcome is unknown: pending sync under the same key, never failed.
+  it('I-1: an uncertain 409 stays pending with the same key and payload and is retried, never failed', async () => {
+    const uncertain = () =>
+      Response.json(
+        {
+          error: {
+            code: 'teaching_stage_quiz_outcome_uncertain',
+            recordState: 'uncertain',
+            retryable: true,
+          },
+        },
+        { status: 409 },
+      );
+    const fetchImpl = vi.fn(async (_url: string | URL | Request, _init?: RequestInit) =>
+      uncertain(),
+    );
+    const gradeRemote: GradeRemote = (input) =>
+      recordActivityOutcome(
+        { stageId: 'stage-1', sceneId: 'scene-1', ...input },
+        fetchImpl as unknown as typeof fetch,
+      );
+    const host = await render(panel(gradeRemote));
+    typeInto(host.querySelector('input')!, '5');
+    await act(async () => buttonByText(host, 'activity.submit').click());
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    const firstBody = JSON.parse(String(fetchImpl.mock.calls[0]![1]!.body));
+    expect(firstBody.submissionKey).toMatch(/^act:act-1:1:/);
+    expect(syncOf(host)).toBe('pending');
+    const [entry] = pendingOfStage('stage-1') as Array<Record<string, unknown>>;
+    expect(entry).toMatchObject({
+      submissionKey: firstBody.submissionKey,
+      sync: 'pending',
+      response: '5',
+    });
+
+    // Reconnect: still uncertain, still pending, same key and payload.
+    await act(async () => {
+      window.dispatchEvent(new Event('online'));
+    });
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(String(fetchImpl.mock.calls[1]![1]!.body))).toEqual(firstBody);
+    expect(syncOf(host)).toBe('pending');
+
+    // It can still resolve to recorded under the same key.
+    fetchImpl.mockImplementation(async () =>
+      Response.json({
+        activityId: 'act-1',
+        status: 'correct',
+        recorded: true,
+        retryable: false,
+        recordState: 'recorded',
+      }),
+    );
+    await act(async () => {
+      window.dispatchEvent(new Event('online'));
+    });
+    expect(fetchImpl).toHaveBeenCalledTimes(3);
+    expect(JSON.parse(String(fetchImpl.mock.calls[2]![1]!.body))).toEqual(firstBody);
+    expect(syncOf(host)).toBeNull();
+    expect(phaseOf(host)).toBe('evaluated');
+    expect(pendingOfStage('stage-1')).toEqual([]);
+  });
+
+  it('I-1: the mapper keeps an uncertain refusal retryable and a key conflict definitive', async () => {
+    const answer = (body: unknown, status: number) =>
+      vi.fn(async () => Response.json(body, { status })) as unknown as typeof fetch;
+    const input = {
+      stageId: 'stage-1',
+      sceneId: 'scene-1',
+      activityId: 'act-1',
+      outcome: 'answered' as const,
+      response: '5',
+      submissionKey: 'act:act-1:1:k',
+    };
+    expect(
+      await recordActivityOutcome(
+        input,
+        answer(
+          {
+            error: {
+              code: 'teaching_stage_quiz_outcome_uncertain',
+              recordState: 'uncertain',
+              retryable: true,
+            },
+          },
+          409,
+        ),
+      ),
+    ).toEqual({
+      status: null,
+      code: 'teaching_stage_quiz_outcome_uncertain',
+      explanation: null,
+      feedback: null,
+      recorded: false,
+      retryable: true,
+      recordState: 'uncertain',
+      provenance: null,
+    });
+    expect(
+      await recordActivityOutcome(
+        input,
+        answer(
+          { error: { code: 'teaching_stage_quiz_idempotency_conflict', retryable: false } },
+          409,
+        ),
+      ),
+    ).toMatchObject({ recorded: false, retryable: false, recordState: 'failed' });
   });
 });

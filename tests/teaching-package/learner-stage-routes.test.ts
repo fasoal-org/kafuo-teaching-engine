@@ -412,3 +412,57 @@ describe('learner-quiz-grades (C5, D-9)', () => {
     ).toBe(400);
   });
 });
+
+// GTP remediation I-1: the backend's uncertain 409 is relayed with its code and recordState,
+// retryable (the same key is posted again), never collapsed into a generic refusal.
+describe('I-1: the uncertain refusal reaches the browser', () => {
+  const uncertain = () =>
+    new KafuoIntegrationError('x', 409, 'teaching_stage_quiz_outcome_uncertain', 'uncertain');
+  const relayed = {
+    error: {
+      code: 'teaching_stage_quiz_outcome_uncertain',
+      recordState: 'uncertain',
+      retryable: true,
+    },
+  };
+
+  it('learner-activity-outcomes and learner-quiz-grades relay code, recordState and retryable', async () => {
+    mocks.recordActivityOutcome.mockRejectedValueOnce(uncertain());
+    const outcome = await outcomes({
+      stageId: STAGE,
+      sceneId: 'scene-1',
+      activityId: 'a1',
+      outcome: 'answered',
+      response: '5',
+      submissionKey: 'act:a1:1:k',
+    });
+    expect(outcome.status).toBe(409);
+    expect(outcome.headers.get('cache-control')).toBe('no-store');
+    expect(await outcome.json()).toEqual(relayed);
+
+    mocks.gradeLearnerStageQuiz.mockRejectedValueOnce(uncertain());
+    const quiz = await quizGrades({
+      stageId: STAGE,
+      sceneId: 'scene-q',
+      answers: { q1: ['A'] },
+      submissionKey: 'sub-q',
+    });
+    expect(quiz.status).toBe(409);
+    expect(await quiz.json()).toEqual(relayed);
+  });
+
+  it('an idempotency conflict stays a definitive refusal', async () => {
+    mocks.recordActivityOutcome.mockRejectedValueOnce(
+      new KafuoIntegrationError('x', 409, 'teaching_stage_quiz_idempotency_conflict'),
+    );
+    const refused = await outcomes({
+      stageId: STAGE,
+      sceneId: 'scene-1',
+      activityId: 'a1',
+      outcome: 'skipped',
+    });
+    expect(await refused.json()).toEqual({
+      error: { code: 'teaching_stage_quiz_idempotency_conflict', retryable: false },
+    });
+  });
+});

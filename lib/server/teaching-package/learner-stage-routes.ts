@@ -69,12 +69,24 @@ export function withNoStore(response: Response): Response {
   return response;
 }
 
-/** The backend's refusal as this route's answer (status and code kept; never the body). */
+/**
+ * The backend's refusal as this route's answer (status and code kept; never the body).
+ * GTP remediation I-1 (D2): its `recordState` is relayed when it carries one; `uncertain`
+ * (409 `teaching_stage_quiz_outcome_uncertain`: the outcome is unknown) is retryable with
+ * the same submission key. Every other refusal stays definitive.
+ */
 function kafuoErrorResponse(error: unknown): Response | null {
   if (error instanceof KafuoIntegrationError) {
     const status = error.status >= 400 && error.status < 500 ? error.status : 502;
+    const recordState = typeof error.recordState === 'string' ? error.recordState : null;
     return NextResponse.json(
-      { error: { code: error.code ?? 'learner_stage_refused', retryable: false } },
+      {
+        error: {
+          code: error.code ?? 'learner_stage_refused',
+          ...(recordState !== null ? { recordState } : {}),
+          retryable: recordState === 'uncertain',
+        },
+      },
       { status },
     );
   }

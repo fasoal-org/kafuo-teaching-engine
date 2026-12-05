@@ -588,4 +588,49 @@ describe('learner-stage calls (C3–C5)', () => {
       ).recordState,
     ).toBe('recorded');
   });
+
+  // GTP remediation I-1: the backend's uncertain 409 (`d1d52f82`) keeps its recordState.
+  it('I-1: an uncertain 409 refusal carries its code and recordState (activity and quiz)', async () => {
+    const uncertain = stub(() =>
+      json(409, {
+        error: { code: 'teaching_stage_quiz_outcome_uncertain', recordState: 'uncertain' },
+      }),
+    );
+    await expect(
+      client(uncertain.fetchImpl).recordActivityOutcome({
+        ...SCOPE,
+        activityId: 'a1',
+        outcome: 'answered',
+        response: '5',
+        submissionKey: 'act:a1:1:k',
+      }),
+    ).rejects.toMatchObject({
+      status: 409,
+      code: 'teaching_stage_quiz_outcome_uncertain',
+      recordState: 'uncertain',
+    });
+    await expect(
+      client(uncertain.fetchImpl).gradeLearnerStageQuiz({
+        ...SCOPE,
+        sceneId: 'scene-q',
+        answers: { q1: ['A'] },
+        submissionKey: 'sub-q',
+      }),
+    ).rejects.toMatchObject({
+      status: 409,
+      code: 'teaching_stage_quiz_outcome_uncertain',
+      recordState: 'uncertain',
+    });
+    // A refusal without one carries none.
+    const conflict = stub(() =>
+      json(409, { error: { code: 'teaching_stage_quiz_idempotency_conflict' } }),
+    );
+    await expect(
+      client(conflict.fetchImpl).recordActivityOutcome({
+        ...SCOPE,
+        activityId: 'a1',
+        outcome: 'skipped',
+      }),
+    ).rejects.toMatchObject({ status: 409, recordState: null });
+  });
 });

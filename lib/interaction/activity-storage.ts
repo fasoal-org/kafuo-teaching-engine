@@ -326,6 +326,98 @@ export async function flushPendingActivityOutcomes(
   await Promise.all(pending.map((entry) => sendActivityOutcome(partition, entry, send)));
 }
 
+// ── GTP remediation I-1 (contract delta D1/D2): the stage-quiz grade outbox ──────────────
+
+/**
+ * One learner stage-quiz submission whose grade the backend has not durably recorded but may
+ * still record (`recorded: false` with `retryable: true`, e.g. the 409 uncertain refusal). It
+ * holds exactly what was posted: the key (the quiz attempt id) and the learner's own answers,
+ * so a retry posts the same envelope; never a revealed answer, explanation or feedback.
+ * Same partition as the activity outbox (GT-04): another learner's entries are deleted when
+ * the partition is opened. Removed once the backend records it or refuses it definitively.
+ */
+export interface PendingQuizGrade {
+  submissionKey: string;
+  stageId: string;
+  sceneId: string;
+  answers: Record<string, string | string[]>;
+  /** The last record state the backend gave (`uncertain`, `pending`), for the note. */
+  recordState?: string;
+}
+
+function quizOutboxPrefix(partition: string, stageId: string, sceneId: string): string {
+  return `${partitionPrefix(partition)}quizgrade:${[stageId, sceneId].map(encodeURIComponent).join(':')}:`;
+}
+
+function quizOutboxKey(partition: string, entry: PendingQuizGrade): string {
+  return `${quizOutboxPrefix(partition, entry.stageId, entry.sceneId)}${encodeURIComponent(entry.submissionKey)}`;
+}
+
+function readPendingQuizGrade(raw: string | null): PendingQuizGrade | null {
+  if (!raw) return null;
+  try {
+    const entry = JSON.parse(raw) as Partial<PendingQuizGrade>;
+    if (
+      typeof entry.submissionKey !== 'string' ||
+      typeof entry.stageId !== 'string' ||
+      typeof entry.sceneId !== 'string' ||
+      !entry.answers ||
+      typeof entry.answers !== 'object' ||
+      Array.isArray(entry.answers) ||
+      (entry.recordState !== undefined && typeof entry.recordState !== 'string')
+    ) {
+      return null;
+    }
+    return entry as PendingQuizGrade;
+  } catch {
+    return null;
+  }
+}
+
+export function savePendingQuizGrade(partition: string, entry: PendingQuizGrade): void {
+  const store = writable(partition);
+  if (!store) return;
+  try {
+    store.setItem(quizOutboxKey(partition, entry), JSON.stringify(entry));
+  } catch {
+    // Quota or blocked storage: the grade is still shown as not saved, just not retried later.
+  }
+}
+
+export function removePendingQuizGrade(partition: string, entry: PendingQuizGrade): void {
+  const store = storage();
+  if (!store) return;
+  try {
+    store.removeItem(quizOutboxKey(partition, entry));
+  } catch {
+    // ignore
+  }
+}
+
+/** The partition's pending quiz grades of one quiz scene. */
+export function pendingQuizGrades(
+  partition: string,
+  filter: { stageId: string; sceneId: string },
+): PendingQuizGrade[] {
+  const store = storage();
+  if (!store || activityPartition() !== partition) return [];
+  const prefix = quizOutboxPrefix(partition, filter.stageId, filter.sceneId);
+  const entries: PendingQuizGrade[] = [];
+  try {
+    for (let index = 0; index < store.length; index += 1) {
+      const key = store.key(index);
+      if (!key || !key.startsWith(prefix)) continue;
+      const entry = readPendingQuizGrade(store.getItem(key));
+      if (entry && entry.stageId === filter.stageId && entry.sceneId === filter.sceneId) {
+        entries.push(entry);
+      }
+    }
+  } catch {
+    return [];
+  }
+  return entries.sort((a, b) => a.submissionKey.localeCompare(b.submissionKey));
+}
+
 // ── attempt ledger (D1 attempt ordinal; GT-08 replay facts) ──────────────────────────
 
 /**

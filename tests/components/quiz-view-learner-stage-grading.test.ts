@@ -14,8 +14,16 @@ vi.mock('@/lib/utils/model-config', () => ({
   getCurrentModelConfig: () => ({ modelString: 'test:model', apiKey: 'test-key' }),
 }));
 
-import { remoteLearnerQuizResults } from '@/components/scene-renderers/quiz-view';
+import {
+  remoteLearnerQuizResults,
+  syncPendingQuizGrade,
+} from '@/components/scene-renderers/quiz-view';
 import { noteStageOwnership } from '@/lib/classroom/stage-ownership-signal';
+import {
+  openActivityPartition,
+  pendingQuizGrades,
+  savePendingQuizGrade,
+} from '@/lib/interaction/activity-storage';
 import { resetLearnerStageGradingForTests } from '@/lib/playback/attempt-hold';
 import { useStageStore } from '@/lib/store/stage';
 import type { QuizQuestion } from '@/lib/types/stage';
@@ -175,5 +183,134 @@ describe('remoteLearnerQuizResults (fix 1 c)', () => {
     noteStageOwnership('stage-other', true, { isOwner: false, learnerDelivery: true });
     expect(await remoteLearnerQuizResults(input('stage-other'), fetchImpl)).toBeNull();
     expect(fetchImpl).not.toHaveBeenCalled();
+  });
+});
+
+// GTP remediation I-1: the backend's 409 `teaching_stage_quiz_outcome_uncertain` (relayed by
+// the TE route) means the grading outcome is unknown. The quiz shows "not saved yet" (the
+// record), never a local grade, and keeps the same key and answers for a retry.
+describe('I-1: an uncertain quiz grade is pending sync', () => {
+  const COOKIE = 'teaching_package_learner_key';
+  const setLearner = (key: string) => {
+    document.cookie = `${COOKIE}=${encodeURIComponent(key)}; path=/`;
+  };
+  beforeEach(() => setLearner('tp:learner-A'));
+  afterEach(() => {
+    window.localStorage.clear();
+    document.cookie = `${COOKIE}=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/`;
+  });
+
+  const UNCERTAIN_RECORD = {
+    recorded: false,
+    recordState: 'uncertain',
+    retryable: true,
+    provenance: null,
+  };
+  const uncertain = () =>
+    Response.json(
+      {
+        error: {
+          code: 'teaching_stage_quiz_outcome_uncertain',
+          recordState: 'uncertain',
+          retryable: true,
+        },
+      },
+      { status: 409 },
+    );
+  const ENTRY = {
+    submissionKey: 'attempt-1',
+    stageId: 'stage-new',
+    sceneId: 'scene-quiz',
+    answers: { q1: ['A'] },
+    recordState: 'uncertain',
+  };
+  const postedBody = (fetchImpl: ReturnType<typeof vi.fn>, call: number) =>
+    JSON.parse(String((fetchImpl.mock.calls[call]![1] as RequestInit).body));
+  const pendingOf = () =>
+    pendingQuizGrades(openActivityPartition(), { stageId: 'stage-new', sceneId: 'scene-quiz' });
+
+  it('the first post: not saved yet (the record), no local grade, a pending entry under the same key', async () => {
+    noteStageOwnership('stage-new', true, { isOwner: false, learnerDelivery: true });
+    useStage('stage-new', [{ id: 's', type: 'slide', actions: [{ id: 'p', type: 'pause' }] }]);
+    const fetchImpl = vi.fn(async () => uncertain());
+    const onRecord = vi.fn();
+    expect(
+      await remoteLearnerQuizResults(
+        { ...input('stage-new'), onRecord },
+        fetchImpl as unknown as typeof fetch,
+      ),
+    ).toEqual([{ questionId: 'q1', correct: null, status: 'unavailable', earned: 0 }]);
+    expect(onRecord).toHaveBeenCalledWith(UNCERTAIN_RECORD);
+    expect(postedBody(fetchImpl, 0)).toMatchObject({ submissionKey: 'attempt-1' });
+    // Only the key, the ids and the learner's own answers are kept (nothing revealed).
+    expect(pendingOf()).toEqual([ENTRY]);
+  });
+
+  it('a retry posts the same key and answers; uncertain stays pending; it can still resolve to recorded', async () => {
+    const partition = openActivityPartition();
+    savePendingQuizGrade(partition, ENTRY);
+    const fetchImpl = vi.fn(async () => uncertain());
+    const send = fetchImpl as unknown as typeof fetch;
+    expect(await syncPendingQuizGrade(partition, ENTRY, QUESTIONS, send)).toEqual({
+      record: UNCERTAIN_RECORD,
+      results: null,
+    });
+    const first = postedBody(fetchImpl, 0);
+    expect(first).toEqual({
+      stageId: 'stage-new',
+      sceneId: 'scene-quiz',
+      answers: { q1: ['A'] },
+      submissionKey: 'attempt-1',
+    });
+    expect(pendingOf()).toEqual([ENTRY]);
+
+    // A transport failure keeps it pending too.
+    fetchImpl.mockImplementation(async () => {
+      throw new Error('offline');
+    });
+    expect(await syncPendingQuizGrade(partition, ENTRY, QUESTIONS, send)).toEqual({
+      record: null,
+      results: null,
+    });
+    expect(pendingOf()).toEqual([ENTRY]);
+
+    fetchImpl.mockImplementation(async () =>
+      Response.json({
+        results: [{ questionId: 'q1', status: 'correct', earned: 1 }],
+        recorded: true,
+        recordState: 'recorded',
+        retryable: false,
+      }),
+    );
+    expect(await syncPendingQuizGrade(partition, ENTRY, QUESTIONS, send)).toEqual({
+      record: { recorded: true, recordState: 'recorded', retryable: false, provenance: null },
+      results: [{ questionId: 'q1', correct: true, status: 'correct', earned: 1 }],
+    });
+    expect(postedBody(fetchImpl, 2)).toEqual(first);
+    expect(pendingOf()).toEqual([]);
+  });
+
+  it('a definitive refusal on retry drops the entry and reads as failed', async () => {
+    const partition = openActivityPartition();
+    savePendingQuizGrade(partition, ENTRY);
+    const conflict = vi.fn(async () =>
+      Response.json(
+        { error: { code: 'teaching_stage_quiz_idempotency_conflict', retryable: false } },
+        { status: 409 },
+      ),
+    ) as unknown as typeof fetch;
+    expect(await syncPendingQuizGrade(partition, ENTRY, QUESTIONS, conflict)).toEqual({
+      record: { recorded: false, recordState: 'failed', retryable: false, provenance: null },
+      results: null,
+    });
+    expect(pendingOf()).toEqual([]);
+  });
+
+  it('GT-04: another learner on this browser never sees or retries the entry', async () => {
+    savePendingQuizGrade(openActivityPartition(), ENTRY);
+    setLearner('tp:learner-B');
+    expect(pendingOf()).toEqual([]);
+    setLearner('tp:learner-A');
+    expect(pendingOf()).toEqual([]);
   });
 });
