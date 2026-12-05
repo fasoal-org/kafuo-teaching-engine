@@ -23,7 +23,9 @@ const TENANT = '7';
 const SOLUTION_TEXT = 'نعوّض الميل والمقطع، فتطلع المعادلة واي يساوي اثنين إكس زائد ثلاثة.';
 const ITEM = '1) اكتب معادلة المستقيم الذي ميله 2 ومقطعه 3.';
 
-type Fault = 'none' | 'context' | 'stage-load' | 'db';
+// A-review minor 3 (harness addition): `release` faults only the backend release read (a
+// transport failure); `release-refused` makes it a definitive 403 refusal.
+type Fault = 'none' | 'context' | 'stage-load' | 'db' | 'release' | 'release-refused';
 
 // GTP remediation GT-02: the classroom files of this suite live in a private temporary root,
 // so the new-content marker (`protected-stage-marker.ts`) is written there and nowhere else.
@@ -34,7 +36,7 @@ const CLASSROOMS_ROOT = vi.hoisted(() => {
 });
 
 const state = vi.hoisted(() => ({
-  fault: 'none' as 'none' | 'context' | 'stage-load' | 'db',
+  fault: 'none' as Fault,
   document: null as unknown,
   /** The retained run's subject (N3: `null` = the run has none). */
   runSubject: 'MATH' as string | null,
@@ -169,25 +171,33 @@ vi.mock('@/lib/server/tutor/learner-access', async (importOriginal) => ({
     };
   }),
 }));
-vi.mock('@/lib/server/tutor/kafuo-integration-client', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@/lib/server/tutor/kafuo-integration-client')>()),
-  isKafuoIntegrationConfigured: () => true,
-  getKafuoIntegrationClient: () => ({
-    activityReleases: async (request: {
-      activities: Array<{ sceneId: string; activityId: string }>;
-    }) => {
-      state.calls.releases += 1;
-      if (state.fault === 'db') throw new Error('backend down');
-      return request.activities.flatMap((activity) =>
-        state.releaseReasons.map((reason) => ({
-          sceneId: activity.sceneId,
-          activityId: activity.activityId,
-          reason,
-        })),
-      );
-    },
-  }),
-}));
+vi.mock('@/lib/server/tutor/kafuo-integration-client', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('@/lib/server/tutor/kafuo-integration-client')>();
+  return {
+    ...actual,
+    isKafuoIntegrationConfigured: () => true,
+    getKafuoIntegrationClient: () => ({
+      activityReleases: async (request: {
+        activities: Array<{ sceneId: string; activityId: string }>;
+      }) => {
+        state.calls.releases += 1;
+        if (state.fault === 'db') throw new Error('backend down');
+        if (state.fault === 'release') throw new actual.KafuoUnreachableError('backend down');
+        if (state.fault === 'release-refused') {
+          throw new actual.KafuoIntegrationError('x', 403, 'teaching_stage_staff_preview_only');
+        }
+        return request.activities.flatMap((activity) =>
+          state.releaseReasons.map((reason) => ({
+            sceneId: activity.sceneId,
+            activityId: activity.activityId,
+            reason,
+          })),
+        );
+      },
+    }),
+  };
+});
 // GT-01/GT-02 follow-up: the Pi request's grant cookie (empty everywhere else).
 vi.mock('@/lib/server/teaching-package/editor-grant', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/server/teaching-package/editor-grant')>()),
@@ -1846,6 +1856,79 @@ describe('A3: held media is released media; old links and the access cookie neve
     expect(
       await attemptProtectionForApproval({ id: VERSION, tenantId: TENANT, currentStageId: STAGE }),
     ).toBeNull();
+  });
+
+  // A-review blocker B1: only a file an unreleased activity actually WITHHOLDS waits for the
+  // release. The question narration and the try cue the held view keeps are delivered to the
+  // learner (signed), so they are served before release to an admitted v2/v3 scope; they stay
+  // in the superset (a signature is required; `private, no-store`).
+  it('A-review B1: the kept narration of a held scene is served before release; the solution is not', async () => {
+    for (const kept of ['tts-s-read-abc.mp3', 'tts-s-cue-abc.mp3']) {
+      for (const query of [link(STAGE, kept, SCOPE), link(STAGE, kept, SCOPE, VERSION)]) {
+        reset('none', GENERATED);
+        const ok = await media(kept, query);
+        expect(ok.status).toBe(200);
+        expect(ok.headers.get('Cache-Control')).toBe('private, no-store');
+        expect(state.calls.releases).toBe(0);
+      }
+      // Still in the superset: never unsigned, never a v1 link or the access cookie.
+      expect((await media(kept)).status).toBe(401);
+      expect((await media(kept, link(STAGE, kept, null))).status).toBe(401);
+      // An admitted scope is still required.
+      state.scopeOutcome = { kind: 'denied', reason: 'subscription_inactive' };
+      expect((await media(kept, link(STAGE, kept, SCOPE, VERSION))).status).toBe(403);
+    }
+    reset('none', GENERATED);
+    expect((await media(HELD, link(STAGE, HELD, SCOPE, VERSION))).status).toBe(403);
+  });
+
+  it('A-review B1: the approval records per activity only the files it withholds', async () => {
+    reset('none', GENERATED);
+    const recorded = await attemptProtectionForApproval({
+      id: VERSION,
+      tenantId: TENANT,
+      currentStageId: STAGE,
+    });
+    expect(recorded?.activities).toHaveLength(1);
+    expect(recorded?.activities[0]?.files).toEqual([`${STAGE}/media/${HELD}`]);
+    // The superset (signature required) still lists the kept narration.
+    expect(recorded?.protectedMedia).toEqual(
+      expect.arrayContaining([
+        `${STAGE}/media/tts-s-read-abc.mp3`,
+        `${STAGE}/media/tts-s-cue-abc.mp3`,
+        `${STAGE}/media/${HELD}`,
+      ]),
+    );
+  });
+
+  it('A-review B1: a withheld file another (unheld) scene shows openly is not release-gated', async () => {
+    const shared = {
+      ...explain,
+      actions: [
+        ...explain.actions,
+        { id: 'e2', type: 'speech', text: 'x', audioUrl: audio('s-sol') },
+      ],
+    };
+    reset('none', [shared, GENERATED[1]]);
+    const ok = await media(HELD, link(STAGE, HELD, SCOPE, VERSION));
+    expect(ok.status).toBe(200);
+    expect(state.calls.releases).toBe(0);
+  });
+
+  // A-review minor 3 + K1: a release-read FAULT is a retryable 503, never "not released"; a
+  // definitive backend refusal (403 teaching_stage_staff_preview_only) is "not released".
+  it('A-review minor 3: a release-read fault is 503 Retry-After; a backend refusal is 403', async () => {
+    for (const query of [link(STAGE, HELD, SCOPE), link(STAGE, HELD, SCOPE, VERSION)]) {
+      reset('release', GENERATED);
+      const fault = await media(HELD, query);
+      expect(fault.status).toBe(503);
+      expect(fault.headers.get('Retry-After')).toBe('5');
+      expect(fault.headers.get('Cache-Control')).toBe('no-store');
+      reset('release-refused', GENERATED);
+      const refused = await media(HELD, query);
+      expect(refused.status).toBe(403);
+      expect(refused.headers.get('Retry-After')).toBeNull();
+    }
   });
 
   it('rule 4: a stored alias of a held file is canonical in the protected set', async () => {

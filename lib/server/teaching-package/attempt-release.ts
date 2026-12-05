@@ -364,6 +364,36 @@ export function heldSceneMediaPaths<T extends SceneLike>(
   return out;
 }
 
+/**
+ * GTP fix-plan V1.1 A-review B1: per held activity, the files it actually WITHHOLDS (its
+ * scene's withheld actions and elements reference them, {@link protectedMediaPaths}), minus
+ * every file the same Stage hands out openly: a kept part of a held scene or any part of an
+ * unheld scene. Only these wait for the activity's release; the rest of
+ * {@link heldSceneMediaPaths} only needs a signed, admitted learner link.
+ */
+export function withheldMediaByActivity<T extends SceneLike>(
+  scenes: readonly T[],
+  held: readonly HeldActivity[],
+): Map<string, Set<string>> {
+  const bySceneId = new Map(held.map((activity) => [activity.sceneId, activity]));
+  const open = new Set<string>();
+  const out = new Map<string, Set<string>>();
+  for (const scene of scenes) {
+    const activity = typeof scene.id === 'string' ? bySceneId.get(scene.id) : undefined;
+    if (!activity) {
+      mediaRefsIn({ actions: scene.actions, content: scene.content }, open);
+      continue;
+    }
+    const kept = withholdScene(scene, activity, { itemsCard: null, releaseEvents: [] });
+    mediaRefsIn({ actions: kept.actions, content: kept.content }, open);
+    out.set(activity.activityId, protectedMediaPaths(scene, activity));
+  }
+  for (const files of out.values()) {
+    for (const file of [...files]) if (open.has(file)) files.delete(file);
+  }
+  return out;
+}
+
 /** The items card: the `try_it` / exercise unit text the scene cites (deterministic). */
 export function itemsCardOf(
   activity: HeldActivity,

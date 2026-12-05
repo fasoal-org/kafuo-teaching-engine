@@ -17,12 +17,13 @@ import {
   ProtectedMediaUnknown,
   protectedMediaClassificationOfStage,
 } from '@/lib/server/teaching-package/protected-media';
-import { releasedFor } from '@/lib/server/teaching-package/learner-attempt-hold';
+import { readReleased } from '@/lib/server/teaching-package/learner-attempt-hold';
 import { readEditorGrants } from '@/lib/server/teaching-package/editor-grant';
 import { holdsLessonEditorGrant } from '@/lib/server/teaching-package/editor-grant-tenant-access';
 import {
   getKafuoIntegrationClient,
   isKafuoIntegrationConfigured,
+  KafuoIntegrationError,
 } from '@/lib/server/tutor/kafuo-integration-client';
 import { checkLearnerAccessScope, learnerDeliveryError } from '@/lib/server/tutor/learner-access';
 import { getVerdictStore } from '@/lib/server/visual-compliance';
@@ -114,20 +115,37 @@ async function heldMediaRefusal(input: {
   // Rule 3: the release of the held activities that reference this file, read with the
   // SIGNING version for v3 (rule 4) or the Stage's own version, derived on the server, for v2.
   const classification = signed.kind === 'v3' ? input.versionHeld : input.stageHeld;
-  const activities = classification?.activitiesByPath.get(input.fileKey) ?? [];
-  if (!classification || activities.length === 0) {
-    return refuse(403, 'Media not released');
+  // A Stage that is no version's current Stage has no classification: fail closed.
+  if (!classification) return refuse(403, 'Media not released');
+  const activities = classification.activitiesByPath.get(input.fileKey) ?? [];
+  // A-review B1: a superset file no unreleased activity withholds (the question narration,
+  // the try cue, the item image the held view keeps) is what the learner's own delivery
+  // hands out: served to the admitted, signed scope, `private, no-store`.
+  if (activities.length === 0) return null;
+  let released: Set<string>;
+  try {
+    released = await readReleased(
+      activities,
+      { scope: signed.scope, versionId: classification.versionId },
+      {
+        releases: isKafuoIntegrationConfigured()
+          ? (body) => getKafuoIntegrationClient().activityReleases(body)
+          : null,
+      },
+      classification.subjectCode,
+    );
+  } catch (error) {
+    // A-review minor 3 + K1: a definitive backend refusal (a 4xx, e.g. 403
+    // `teaching_stage_staff_preview_only`) is "not released", never retried; a fault (no
+    // answer, a 5xx) is a retryable 503, never "not released".
+    if (error instanceof KafuoIntegrationError && error.status >= 400 && error.status < 500) {
+      return refuse(403, 'Media not released');
+    }
+    log.warn(
+      `Media release read unavailable [classroomId=${input.classroomId}]: ${error instanceof Error ? error.name : 'unknown'}`,
+    );
+    return refuse(503, 'Media temporarily unavailable; retry', 5);
   }
-  const released = await releasedFor(
-    activities,
-    { scope: signed.scope, versionId: classification.versionId },
-    {
-      releases: isKafuoIntegrationConfigured()
-        ? (body) => getKafuoIntegrationClient().activityReleases(body)
-        : null,
-    },
-    classification.subjectCode,
-  );
   // A file a released scene shows is no longer withheld from this learner.
   if (!activities.some((activity) => released.has(activity.activityId))) {
     return refuse(403, 'Media not released');

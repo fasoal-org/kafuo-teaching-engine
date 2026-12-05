@@ -36,7 +36,7 @@
  * its classification in the `approved` review event (rule 7), which the v3 path reads first.
  */
 import {
-  heldSceneMediaPaths,
+  withheldMediaByActivity,
   type HeldActivity,
 } from '@/lib/server/teaching-package/attempt-release';
 import {
@@ -238,8 +238,11 @@ async function classifyStage(
 }
 
 /**
- * GTP fix-plan V1.1 A3: the held media of one classified version's Stage: every protected
- * file with the held activities whose scenes reference it (the release check's input).
+ * GTP fix-plan V1.1 A3: the held media of one classified version's Stage. `paths` is the
+ * superset (every file a held scene references: a signed, admitted learner link is required,
+ * `private, no-store`); A-review B1: `activitiesByPath` lists, per file, only the held
+ * activities that actually withhold it (the release check's input). A superset file no
+ * activity withholds is served to an admitted v2/v3 scope without a release read.
  */
 export interface HeldMediaClassification {
   versionId: string;
@@ -257,8 +260,11 @@ function classifyHeldMedia(
 ): HeldMediaClassification {
   const set = stageHeldSet(scenes as never, context, stageSubjectCode);
   const activitiesByPath = new Map<string, HeldActivity[]>();
+  // A-review B1: an activity gates only the files it actually withholds (not the kept
+  // question narration, try cue or item image, nor a file another part of the Stage shows).
+  const withheld = withheldMediaByActivity(scenes as never, set.held);
   for (const activity of set.held) {
-    for (const file of heldSceneMediaPaths(scenes as never, [activity])) {
+    for (const file of withheld.get(activity.activityId) ?? []) {
       const key = canonicalMediaPath(file);
       const list = activitiesByPath.get(key) ?? [];
       list.push(activity);

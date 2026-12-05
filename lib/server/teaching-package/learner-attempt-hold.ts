@@ -437,21 +437,8 @@ export async function releasedFor(
   deps: LearnerAttemptHoldDeps,
   subjectCode: string | null,
 ): Promise<Set<string>> {
-  if (held.length === 0 || !input.scope || !deps.releases) return new Set();
   try {
-    const entries = await deps.releases({
-      tenantId: input.scope.tenantId,
-      learningItemId: input.scope.learningItemId,
-      versionId: input.versionId,
-      studentRef: input.scope.studentRef,
-      activities: held.map((activity) => ({
-        sceneId: activity.sceneId,
-        activityId: activity.activityId,
-        activityClass: activity.activityClass,
-        ...(activity.attemptQuizSceneId ? { attemptQuizSceneId: activity.attemptQuizSceneId } : {}),
-      })),
-    });
-    return releasedActivityIds(held, entries, subjectCode);
+    return await readReleased(held, input, deps, subjectCode);
   } catch (error) {
     log.warn(
       JSON.stringify({
@@ -463,6 +450,33 @@ export async function releasedFor(
     );
     return new Set();
   }
+}
+
+/**
+ * GTP fix-plan V1.1 A-review minor 3: {@link releasedFor} that lets a release-read failure
+ * through, so the media route can tell a FAULT (retryable 503) from "not released". No scope
+ * or no client still reads as nothing released.
+ */
+export async function readReleased(
+  held: readonly HeldActivity[],
+  input: Pick<LearnerAttemptHoldInput, 'scope' | 'versionId'>,
+  deps: LearnerAttemptHoldDeps,
+  subjectCode: string | null,
+): Promise<Set<string>> {
+  if (held.length === 0 || !input.scope || !deps.releases) return new Set();
+  const entries = await deps.releases({
+    tenantId: input.scope.tenantId,
+    learningItemId: input.scope.learningItemId,
+    versionId: input.versionId,
+    studentRef: input.scope.studentRef,
+    activities: held.map((activity) => ({
+      sceneId: activity.sceneId,
+      activityId: activity.activityId,
+      activityClass: activity.activityClass,
+      ...(activity.attemptQuizSceneId ? { attemptQuizSceneId: activity.attemptQuizSceneId } : {}),
+    })),
+  });
+  return releasedActivityIds(held, entries, subjectCode);
 }
 
 /**
