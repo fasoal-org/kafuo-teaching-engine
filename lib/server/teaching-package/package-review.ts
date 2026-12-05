@@ -53,6 +53,7 @@ import {
 import { guideLeakIssueItems } from '@/lib/server/teaching-package/guide-answer-guard';
 import {
   isBookPartPlacementModel,
+  isDevelopmentTeachingModel,
   isGuideAnswerModel,
   isLearnerFirstModel,
 } from '@/lib/server/teaching-package/book-coverage';
@@ -112,14 +113,17 @@ import {
   PACKAGE_REVIEW_SCHEMA,
   PACKAGE_REVIEW_SCHEMA_V2,
   PACKAGE_REVIEW_SCHEMA_V12,
+  PACKAGE_REVIEW_SCHEMA_V16,
   PACKAGE_REVIEW_SYSTEM,
   PACKAGE_REVIEW_SYSTEM_V2,
   PACKAGE_REVIEW_SYSTEM_V11,
   PACKAGE_REVIEW_SYSTEM_V12,
+  PACKAGE_REVIEW_SYSTEM_V16,
   parseReviewerAnswer,
   renderBookBlock,
   renderCandidateReports,
   renderFactCheck,
+  renderPlannedIntents,
   renderSlidesBlock,
   type ReviewerAnswer,
   type ReviewFactCheck,
@@ -159,6 +163,7 @@ import { describeErrorSafely } from '@/lib/server/teaching-package/safe-error';
 import { enqueueWebhookEvent } from '@/lib/server/teaching-package/webhook-events';
 import type { SceneOutline } from '@/lib/types/generation';
 import type { AppScene } from '@/lib/types/stage';
+import { parseIntentTags } from '@openmaic/generation';
 import { isAdvisorySceneIssue } from '@/lib/server/teaching-package/definition-verbatim-guard';
 
 const log = createLogger('PackageReview');
@@ -211,6 +216,11 @@ export interface ReviewCallRequest {
    * Absent or empty → reviewer prompt renders byte-identically.
    */
   candidateReports?: readonly CandidateScientificIssueReport[];
+  /**
+   * GTP DG2-WP5 (g5.v16 only): the rendered PLANNED QUESTIONS AND THREADS block
+   * (`plannedIntentsBlock`), placed after the slides block. Absent on every other package.
+   */
+  plannedIntents?: string;
 }
 
 export interface ReviewCallAnswer {
@@ -353,6 +363,39 @@ export async function loadLiveOutlines(
 ): Promise<SceneOutline[]> {
   const document = (await documentStore(pool).loadDocument(stageId)) as AppDocument | null;
   return (document?.outline as { outlines?: SceneOutline[] } | null | undefined)?.outlines ?? [];
+}
+
+/**
+ * GTP DG2-WP5: the plan's teaching-intent questions and threads as the reviewer reads
+ * them: each id, the slide (Scene id) that opens it and the one that resolves it, and its
+ * label. `''` when the plan carries no tags (every plan but a g5.v16 one).
+ */
+export function plannedIntentsBlock(
+  outlines: readonly SceneOutline[],
+  scenes: readonly AppScene[],
+): string {
+  const sceneOf = new Map(
+    scenes.filter((scene) => scene.outlineId).map((scene) => [scene.outlineId!, scene.id]),
+  );
+  const entries = new Map<
+    string,
+    { id: string; label: string; openedOn: string; resolvedOn: string | null }
+  >();
+  for (const outline of outlines) {
+    const slide = sceneOf.get(outline.id);
+    if (!slide) continue;
+    const tags = parseIntentTags(outline.description);
+    for (const opened of [...tags.opens, ...tags.threads]) {
+      if (!entries.has(opened.id)) {
+        entries.set(opened.id, { ...opened, openedOn: slide, resolvedOn: null });
+      }
+    }
+    for (const id of tags.resolves) {
+      const entry = entries.get(id);
+      if (entry && entry.resolvedOn === null) entry.resolvedOn = slide;
+    }
+  }
+  return renderPlannedIntents([...entries.values()]);
 }
 
 /**
@@ -501,8 +544,12 @@ export async function callPackageReviewer(
     request.candidateReports && request.candidateReports.length > 0
       ? renderCandidateReports(request.candidateReports)
       : '';
+  // GTP DG2-WP5 (g5.v16 only): the authored-performance rubric (AP1–AP5, the v16 S4 line)
+  // comes FIRST: g5.v16 is also a book-part version. Every other package is unchanged.
+  const developmentRubric = isDevelopmentTeachingModel(attempt?.teachingModel);
   const promptParts = [
     slidesBlock,
+    ...(developmentRubric && request.plannedIntents ? [request.plannedIntents] : []),
     ...(bookFigures && request.factCheck ? [renderFactCheck(request.factCheck)] : []),
     ...(candidateBlock ? [candidateBlock] : []),
   ];
@@ -522,13 +569,15 @@ export async function callPackageReviewer(
       reviewId: review.id,
     },
     aggregate: { tenantId: review.tenantId, learningItem: review.learningItem },
-    system: bookFigures
-      ? PACKAGE_REVIEW_SYSTEM_V12
-      : guideAnswers
-        ? PACKAGE_REVIEW_SYSTEM_V11
-        : learnerFirst
-          ? PACKAGE_REVIEW_SYSTEM_V2
-          : PACKAGE_REVIEW_SYSTEM,
+    system: developmentRubric
+      ? PACKAGE_REVIEW_SYSTEM_V16
+      : bookFigures
+        ? PACKAGE_REVIEW_SYSTEM_V12
+        : guideAnswers
+          ? PACKAGE_REVIEW_SYSTEM_V11
+          : learnerFirst
+            ? PACKAGE_REVIEW_SYSTEM_V2
+            : PACKAGE_REVIEW_SYSTEM,
     stablePrompt: renderBookBlock(units, { truncated: request.bookTruncated === true }),
     ...(figures.length > 0
       ? { images: figureImages(figures, request.figuresIncomplete === true) }
@@ -544,12 +593,15 @@ export async function callPackageReviewer(
           ...(focusIds ? { focusIds } : {}),
           ...(learnerFirst ? { learnerFirst } : {}),
           ...(bookFigures ? { bookFacts: true } : {}),
+          ...(developmentRubric ? { developmentRubric: true } : {}),
         }),
-      jsonSchema: bookFigures
-        ? PACKAGE_REVIEW_SCHEMA_V12
-        : learnerFirst
-          ? PACKAGE_REVIEW_SCHEMA_V2
-          : PACKAGE_REVIEW_SCHEMA,
+      jsonSchema: developmentRubric
+        ? PACKAGE_REVIEW_SCHEMA_V16
+        : bookFigures
+          ? PACKAGE_REVIEW_SCHEMA_V12
+          : learnerFirst
+            ? PACKAGE_REVIEW_SCHEMA_V2
+            : PACKAGE_REVIEW_SCHEMA,
     },
     ...(request.signal ? { signal: request.signal } : {}),
   });
@@ -1030,6 +1082,15 @@ export async function runPackageReview(
         );
       }
     }
+    // GTP DG2-WP5 (g5.v16 only): the plan's questions and threads, after the slides block
+    // of every call. A failed read states none -- never a new failure point.
+    let plannedIntents = '';
+    if (isDevelopmentTeachingModel(attempt?.teachingModel)) {
+      const outlines = await (deps.loadOutlines ?? loadLiveOutlines)(pool, claimed.stageId).catch(
+        () => [],
+      );
+      plannedIntents = plannedIntentsBlock(outlines, scenes ?? []);
+    }
     // What a fresh first run may send (a hold within it is curable), and this run's share.
     const freshRunBudget = bookFigures ? reviewImageTokenBudget() : 0;
     const figureBudget = claimed.runAttempts === 1 ? freshRunBudget : 0;
@@ -1117,6 +1178,7 @@ export async function runPackageReview(
       const send = (figures: readonly ReviewFigure[], evidence: ReviewFigureEvidence | null) =>
         (deps.callReviewer ?? callPackageReviewer)({
           ...request,
+          ...(plannedIntents ? { plannedIntents } : {}),
           bookTruncated: book.truncated,
           ...(figures.length > 0
             ? { figures, ...(evidence && incomplete(evidence) ? { figuresIncomplete: true } : {}) }

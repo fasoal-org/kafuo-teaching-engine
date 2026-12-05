@@ -13,6 +13,10 @@
 import { describe, expect, it } from 'vitest';
 
 import { kafuoTeacherIdentityFor } from '@/packages/@openmaic/generation/src/teacher-identity';
+import {
+  PACKAGE_REVIEW_SYSTEM_V12,
+  PACKAGE_REVIEW_SYSTEM_V16,
+} from '@/lib/server/teaching-package/package-review-prompt';
 
 import { cellText, readSnapshot } from './effective-instructions/inventory';
 
@@ -228,6 +232,14 @@ export const LEDGER: LedgerEntry[] = [
     id: 'C3a-A4 (narration: realise the planner tags)',
     selects: (key) => isCell(key, { recipient: 'narration', part: 'system' }),
     apply: (text, key) => replaceOnce(text, `${C8_LINE}\n`, `${C8_LINE}\n${A4_LINE}\n`, key),
+  },
+  {
+    id: 'C5 (reviewer: package-review-v16 rubric, S4 humor line, AP1-AP5, v16 schema)',
+    selects: (key) => key === 'reviewer/g5.v16/system',
+    apply: (text, key) => {
+      expect(text, key).toBe(PACKAGE_REVIEW_SYSTEM_V12);
+      return PACKAGE_REVIEW_SYSTEM_V16;
+    },
   },
 ];
 
