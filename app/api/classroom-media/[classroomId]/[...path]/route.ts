@@ -113,10 +113,7 @@ async function heldMediaRefusal(input: {
   if (scopeRefusal) return scopeRefusal;
   // Rule 3: the release of the held activities that reference this file, read with the
   // SIGNING version for v3 (rule 4) or the Stage's own version, derived on the server, for v2.
-  const classification =
-    input.versionHeld && input.versionHeld.activitiesByPath.has(input.fileKey)
-      ? input.versionHeld
-      : input.stageHeld;
+  const classification = signed.kind === 'v3' ? input.versionHeld : input.stageHeld;
   const activities = classification?.activitiesByPath.get(input.fileKey) ?? [];
   if (!classification || activities.length === 0) {
     return refuse(403, 'Media not released');
@@ -208,7 +205,10 @@ export async function GET(
   if (signed.kind === 'v3') {
     try {
       versionHeld = await heldMediaOfVersion(signed.versionId, signed.scope.tenantId);
-      if (versionHeld.paths.has(fileKey)) protectedFile = true;
+      // Rule 4: for a v3 link the SIGNING version alone decides whether the file is held (a
+      // successor that no longer holds a file it shares with its predecessor's Stage serves
+      // it, as its own delivery did); a fault of the Stage's set still applies (rule 5).
+      if (!classificationFault) protectedFile = versionHeld.paths.has(fileKey);
     } catch (error) {
       log.warn(
         `Protected media set of the signing version unavailable [classroomId=${classroomId}]: ${error instanceof Error ? error.name : 'unknown'}`,

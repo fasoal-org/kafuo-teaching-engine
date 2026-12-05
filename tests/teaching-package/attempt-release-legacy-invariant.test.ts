@@ -1848,6 +1848,42 @@ describe('A3: held media is released media; old links and the access cookie neve
     expect((await media(HELD)).status).toBe(401);
     expect((await media(HELD, link(STAGE, HELD, SCOPE, VERSION))).status).toBe(403);
   });
+
+  it('rule 4: for a v3 link the signing version alone decides (a successor that no longer holds the file)', async () => {
+    const SUCCESSOR = 'tpv-inv-succ';
+    const SUCCESSOR_STAGE = 'stage-inv-succ';
+    const paused = {
+      ...explain,
+      stageId: SUCCESSOR_STAGE,
+      actions: [...explain.actions, { id: 'p1', type: 'pause' }],
+    };
+    reset('none', GENERATED);
+    state.documents[SUCCESSOR_STAGE] = documentOf([paused]);
+    vi.mocked(readVersion).mockImplementation(
+      async (_pool, id) =>
+        ({
+          id,
+          tenantId: TENANT,
+          status: 'approved',
+          currentStageId: id === SUCCESSOR ? SUCCESSOR_STAGE : STAGE,
+        }) as never,
+    );
+    try {
+      // The successor's delivery showed this predecessor-Stage file unwithheld: served, with
+      // no release read under a version this learner never used.
+      const ok = await media(HELD, link(STAGE, HELD, SCOPE, SUCCESSOR));
+      expect(ok.status).toBe(200);
+      expect(state.calls.releases).toBe(0);
+      // The Stage's own learners (v2, or v3 of its own version) still need the release.
+      expect((await media(HELD, link(STAGE, HELD, SCOPE))).status).toBe(403);
+      expect((await media(HELD, link(STAGE, HELD, SCOPE, VERSION))).status).toBe(403);
+    } finally {
+      vi.mocked(readVersion).mockImplementation(
+        async () =>
+          ({ id: VERSION, tenantId: TENANT, status: 'approved', currentStageId: STAGE }) as never,
+      );
+    }
+  });
 });
 
 /**
