@@ -17,7 +17,10 @@
 import { isTeachingPackageApiConfigured } from '@/lib/config/feature-flags';
 import { readVersion } from '@/lib/persistence/teaching-package';
 import { allowsDevelopmentVisualActions } from '@/lib/server/teaching-package/development-visual-actions';
-import { readEditorGrants } from '@/lib/server/teaching-package/editor-grant';
+import {
+  LEARNER_HANDOFF_STATUSES,
+  readEditorGrants,
+} from '@/lib/server/teaching-package/editor-grant';
 import { isVerifiedLearnerGrant } from '@/lib/server/tutor/guards';
 import type { TutorRuntimeDeps } from '@/lib/server/tutor/runtime-deps';
 
@@ -35,7 +38,8 @@ export interface PiStageModel {
 
 /**
  * GTP remediation challenge fix 3: the Teaching Model version a version row pins, by
- * `<tenantId>:<versionId>`, in process memory (bounded, least recently used first out). A
+ * `<tenantId>:<versionId>:<stageId>` (round-3 fix 1; only a verified learner read of an
+ * approved or superseded version is kept), in process memory (bounded, least recently used first out). A
  * version's Teaching Model never changes once pinned, so a pinned-version Stage (any but
  * g5.v16) is resolved from here with no read: legacy Pi turns make at most one version read
  * per version per process. A g5.v16 version is still read on every turn (the protection
@@ -85,7 +89,9 @@ export async function resolvePiStageModel(
     return { failed: false };
   }
   if (!grant) return { failed: false };
-  const cacheKey = `${grant.tenantId}:${grant.versionId}`;
+  // GTP remediation round-3 fix 1: keyed by the Stage too (a relinked draft names a new one).
+  const cacheKey = `${grant.tenantId}:${grant.versionId}:${grant.stageId}`;
+  const learnerRead = isVerifiedLearnerGrant(grant);
   const cached = cachedTeachingModel(cacheKey);
   // A pinned version: today's identity and no protection, so no read is needed.
   if (cached !== undefined && !allowsDevelopmentVisualActions({ version: cached })) {
@@ -96,7 +102,12 @@ export async function resolvePiStageModel(
     const version = await readVersion(pool, grant.versionId, { tenantId: grant.tenantId });
     const teachingModelVersion = version?.teachingModel?.version;
     if (typeof teachingModelVersion === 'string' && teachingModelVersion && version) {
-      rememberTeachingModel(cacheKey, teachingModelVersion);
+      // Round-3 fix 1: only a verified learner read of a learner-servable version (approved or
+      // superseded: its Teaching Model can no longer be relinked) is cached; a preview or
+      // edit grant, or a draft, is read every turn.
+      if (learnerRead && (LEARNER_HANDOFF_STATUSES as readonly string[]).includes(version.status)) {
+        rememberTeachingModel(cacheKey, teachingModelVersion);
+      }
       return {
         teachingModelVersion,
         failed: false,

@@ -1181,6 +1181,66 @@ describe('GT-01/GT-02: the Pi guard decision is server-authoritative', () => {
     expect(readVersion).toHaveBeenCalledTimes(1);
   });
 
+  // GTP remediation round-3 fix 1: a draft's Teaching Model can change (`relinkVersionStage`
+  // rewrites it with a new Stage), so only a learner read of a learner-servable version
+  // (approved / superseded) is cached, keyed by tenant, version AND Stage.
+  it('round-3 fix 1: a draft relinked from g5.v15 to g5.v16 is re-read; preview and draft reads never fill the cache', async () => {
+    reset('none', EXISTING);
+    const row = (model: string, stageId: string, status: string) =>
+      ({
+        id: VERSION,
+        tenantId: TENANT,
+        status,
+        currentStageId: stageId,
+        teachingModel: { key: 'g5', version: model },
+      }) as never;
+    const preview = { ...grant, purpose: 'preview', student: undefined, stageId: 'stage-old' };
+    // Start from a clean mock (no queued value of an earlier case).
+    vi.mocked(readVersion).mockReset();
+    // 1) A staff preview of the g5.v15 draft on its old Stage.
+    state.piGrants = [preview];
+    vi.mocked(readVersion).mockResolvedValueOnce(row('g5.v15', 'stage-old', 'draft'));
+    const first = await resolvePiStageModel(new Headers(), { id: 'stage-old' }, async () =>
+      helpDeps(),
+    );
+    expect(first.teachingModelVersion).toBe('g5.v15');
+    // 2) The draft is regenerated on g5.v16 (same version id, new Stage), approved, and a
+    //    learner opens the new Stage: read again, never the stale g5.v15.
+    state.piGrants = [grant];
+    vi.mocked(readVersion).mockResolvedValueOnce(row('g5.v16', STAGE, 'approved'));
+    const second = await resolvePiStageModel(new Headers(), { id: STAGE }, async () => helpDeps());
+    expect(second.teachingModelVersion).toBe('g5.v16');
+    expect(readVersion).toHaveBeenCalledTimes(2);
+    // A learner read of a draft is not cached either (its model may still be relinked).
+    reset('none', EXISTING);
+    state.piGrants = [grant];
+    vi.mocked(readVersion).mockClear();
+    vi.mocked(readVersion).mockResolvedValueOnce(row('g5.v15', STAGE, 'draft'));
+    vi.mocked(readVersion).mockResolvedValueOnce(row('g5.v16', STAGE, 'draft'));
+    expect(
+      (await resolvePiStageModel(new Headers(), { id: STAGE }, async () => helpDeps()))
+        .teachingModelVersion,
+    ).toBe('g5.v15');
+    expect(
+      (await resolvePiStageModel(new Headers(), { id: STAGE }, async () => helpDeps()))
+        .teachingModelVersion,
+    ).toBe('g5.v16');
+    expect(readVersion).toHaveBeenCalledTimes(2);
+    // A preview read of an approved version is not cached (only a learner read is).
+    reset('none', EXISTING);
+    state.piGrants = [{ ...preview, stageId: STAGE }];
+    vi.mocked(readVersion).mockClear();
+    vi.mocked(readVersion).mockResolvedValue(row('g5.v12', STAGE, 'approved'));
+    await resolvePiStageModel(new Headers(), { id: STAGE }, async () => helpDeps());
+    await resolvePiStageModel(new Headers(), { id: STAGE }, async () => helpDeps());
+    expect(readVersion).toHaveBeenCalledTimes(2);
+    vi.mocked(readVersion).mockReset();
+    vi.mocked(readVersion).mockImplementation(
+      async () =>
+        ({ id: VERSION, tenantId: TENANT, status: 'approved', currentStageId: STAGE }) as never,
+    );
+  });
+
   it('route: a version-read fault with nothing cached keeps today’s behaviour on a legacy snapshot', async () => {
     reset('none', EXISTING);
     state.piGrants = [grant];

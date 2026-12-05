@@ -96,6 +96,9 @@ async function served(payload: Record<string, unknown>): Promise<string | undefi
 const version = (teachingModelVersion: string) => ({
   id: 'tpv-1',
   tenantId: '7',
+  // A learner grant is only issued for a learner-servable version (round-3 fix 1: only such a
+  // read is cached).
+  status: 'approved',
   currentStageId: 'stage-1',
   teachingModel: { key: 'g5', version: teachingModelVersion },
 });
