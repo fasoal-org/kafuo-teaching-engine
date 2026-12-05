@@ -2737,7 +2737,7 @@ export async function generateSceneActions(
             }
           }
           // Validate and fill in Action IDs
-          return processActions(guarded, content.elements, agents, log);
+          return processActions(guarded, content.elements, agents, log, developmentModel);
         }
       } else {
         log.error(`Narration for "${outline.title}" exposes internal text (${leaks.join(', ')})`);
@@ -3140,13 +3140,30 @@ function processActions(
   elements: PPTElement[],
   agents?: AgentInfo[],
   log: GenerationLogger = noopGenerationLogger,
+  /**
+   * GTP DG4 B.11 item 3 (g5.v16 only, lead R-310 Q8): a spotlight with a subpart `target`
+   * whose element does not exist is dropped (a code in the log), never moved to another
+   * element where its target would point at the wrong thing. Absent → today's retarget.
+   */
+  developmentModel?: boolean,
 ): Action[] {
   const elementIds = new Set(elements.map((el) => el.id));
   const agentIds = new Set(agents?.map((a) => a.id) || []);
   const studentAgents = agents?.filter((a) => a.role === 'student') || [];
   const nonTeacherAgents = agents?.filter((a) => a.role !== 'teacher') || [];
 
-  return actions.map((action) => {
+  const kept = developmentModel
+    ? actions.filter((action) => {
+        const targeted =
+          action.type === 'spotlight' &&
+          (action as { target?: unknown }).target !== undefined &&
+          (!action.elementId || !elementIds.has(action.elementId));
+        if (targeted) log.warn('[Spotlight] SPOTLIGHT_TARGET_ELEMENT_MISSING dropped');
+        return !targeted;
+      })
+    : actions;
+
+  return kept.map((action) => {
     // Ensure each action has an ID
     const processedAction: Action = {
       ...action,
