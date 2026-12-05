@@ -112,8 +112,14 @@ describe('DG1-WP4 T2 matrix (TE half, staging g5.v1–g5.v14)', () => {
   });
 
   describe('M1 and the subject rows', () => {
-    it('the subject Skill per subject is the table, with no version override on staging', () => {
-      expect(MATRIX.skillVersionOverrides).toEqual({});
+    it('the subject Skill per subject is the table, with the version overrides it names', () => {
+      // Since the DEC-11 landing: g5.v15 MATH pins Mathematics Skill v5 (owner X2).
+      for (const [version, bySubject] of Object.entries(MATRIX.skillVersionOverrides)) {
+        expect(MATRIX.versions).toContain(version);
+        for (const [subject, ref] of Object.entries(bySubject)) {
+          expect(subjectTeachingSkillFor(subject, version), `${version} ${subject}`).toEqual(ref);
+        }
+      }
       for (const subject of MATRIX.subjects) {
         expect(subjectTeachingSkillFor(subject), subject).toEqual(MATRIX.subjectSkills[subject]);
         expect(subjectTeachingSkillFor(` ${subject.toLowerCase()} `), subject).toEqual(
