@@ -167,6 +167,12 @@ export interface PendingActivityOutcome {
   sync: 'pending' | 'failed';
   /** Challenge fix 2: the backend could not confirm the outcome yet (still retried). */
   recordState?: 'uncertain';
+  /**
+   * GTP fix-plan V1.1 B2: the per-Stage learner key the panel was mounted with; every post
+   * of this entry (first and retries) carries it, so the server refuses it under another
+   * learner (409 `learner_changed`).
+   */
+  learnerKey?: string;
 }
 
 /** What a send returns: the backend's grade, or `null` when the post got no answer. */
@@ -183,6 +189,8 @@ export type ActivityOutcomeSend<R extends ActivityOutcomeReply = ActivityOutcome
   outcome: PendingActivityOutcome['outcome'];
   response?: string;
   submissionKey: string;
+  /** B2: the entry's bound learner key, when it has one. */
+  learnerKey?: string;
 }) => Promise<R | null>;
 
 function outboxPrefix(partition: string, stageId?: string): string {
@@ -424,6 +432,7 @@ export function sendActivityOutcome<R extends ActivityOutcomeReply>(
     outcome: entry.outcome,
     ...(entry.response !== undefined ? { response: entry.response } : {}),
     submissionKey: entry.submissionKey,
+    ...(entry.learnerKey !== undefined ? { learnerKey: entry.learnerKey } : {}),
   })
     .catch(() => null)
     .then((reply) => {
@@ -483,6 +492,8 @@ export interface PendingQuizGrade {
   answers: Record<string, string | string[]>;
   /** The last record state the backend gave (`uncertain`, `pending`), for the note. */
   recordState?: string;
+  /** GTP fix-plan V1.1 B2: the per-Stage learner key the quiz view was mounted with. */
+  learnerKey?: string;
 }
 
 function quizOutboxPrefix(partition: string, stageId: string, sceneId: string): string {
@@ -504,7 +515,8 @@ function readPendingQuizGrade(raw: string | null): PendingQuizGrade | null {
       !entry.answers ||
       typeof entry.answers !== 'object' ||
       Array.isArray(entry.answers) ||
-      (entry.recordState !== undefined && typeof entry.recordState !== 'string')
+      (entry.recordState !== undefined && typeof entry.recordState !== 'string') ||
+      (entry.learnerKey !== undefined && typeof entry.learnerKey !== 'string')
     ) {
       return null;
     }
@@ -514,6 +526,7 @@ function readPendingQuizGrade(raw: string | null): PendingQuizGrade | null {
       sceneId: entry.sceneId,
       answers: entry.answers,
       ...(entry.recordState !== undefined ? { recordState: entry.recordState } : {}),
+      ...(entry.learnerKey !== undefined ? { learnerKey: entry.learnerKey } : {}),
     };
   } catch {
     return null;

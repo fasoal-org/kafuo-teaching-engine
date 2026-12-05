@@ -19,6 +19,7 @@ import { MediaStageProvider } from '@/lib/contexts/media-stage-context';
 import { generateMediaForOutlines } from '@/lib/media/media-orchestrator';
 import { useAgentRegistry } from '@/lib/orchestration/registry/store';
 import { fetchStageMeta } from '@/lib/classroom/stage-meta-client';
+import { purgeOtherLearnerPartitions } from '@/lib/classroom/learner-binding';
 import {
   classroomGenerationOwnership,
   mayStartOwnerGeneration,
@@ -108,7 +109,12 @@ export default function ClassroomDetailPage() {
             noteStageOwnership(classroomId, true, {
               isOwner: result.meta.isOwner,
               learnerDelivery: result.meta.learnerDelivery,
+              // GTP fix-plan V1.1 B2: the Stage grant's own learner key (the panels' binding).
+              learnerKey: result.meta.learnerKey ?? null,
             });
+            // B2: a sign-out or another learner's sign-in on this browser purges every other
+            // learner partition (activity entries, quiz outbox, draft journals).
+            purgeOtherLearnerPartitions();
             useStageStore.getState().setViewerAccess({
               isOwner: result.meta.isOwner,
               // Named explicitly: this answer may land before the document has

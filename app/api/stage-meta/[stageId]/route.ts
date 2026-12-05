@@ -109,6 +109,11 @@ export async function GET(req: NextRequest, { params }: Params) {
           // DG1-WP1 F08: the viewer holds this Stage through a LEARNER grant. Server-derived
           // from the signed grant; the classroom never grades or shows scores locally then.
           learnerDelivery: editorGrant?.purpose === 'learner',
+          // GTP fix-plan V1.1 B2 (M03): the Stage grant's OWN learner key (the readable
+          // learner cookie is one value, overwritten by every redeem). The panels bind it at
+          // mount and send it with every learner post; the server refuses a mismatch. A
+          // partition name, never a credential. Only for a learner grant.
+          ...(editorGrant?.purpose === 'learner' ? { learnerKey: editorGrant.learnerKey } : {}),
           // Which layer answered. Diagnostic only — the client must not branch
           // on it.
           source: access.source,

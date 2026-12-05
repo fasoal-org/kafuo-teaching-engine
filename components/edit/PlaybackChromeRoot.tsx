@@ -25,7 +25,12 @@ import { ActivityPanel } from '@/components/scene-renderers/activity-panel';
 import { AuthoredPausePanel } from '@/components/scene-renderers/authored-pause-panel';
 import { HeldScenePanel } from '@/components/scene-renderers/held-scene-panel';
 import { isLearnerDeliveryStage } from '@/lib/classroom/stage-ownership-signal';
-import { recordActivityOutcome } from '@/lib/playback/attempt-hold';
+import { LEARNER_CHANGED_EVENT, recordActivityOutcome } from '@/lib/playback/attempt-hold';
+import {
+  noteLearnerChanged,
+  stageLearnerKey,
+  useStageLearnerKey,
+} from '@/lib/classroom/learner-binding';
 import { flushPendingActivityOutcomes } from '@/lib/interaction/activity-storage';
 import { useAttemptRelease } from '@/lib/playback/use-attempt-release';
 import {
@@ -212,10 +217,14 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
     // solution"; its activity outcomes go to the backend. Every other viewer: unchanged.
     const learnerStageId = stage?.id ?? currentScene?.stageId ?? '';
     const learnerDelivery = learnerStageId !== '' && isLearnerDeliveryStage(learnerStageId);
+    // GTP fix-plan V1.1 B2 (M03): the Stage learner grant's own key (stage-meta). The learner
+    // panels are keyed by it (a new learner re-mounts them) and bind it at mount.
+    const stageLearnerKeyNow = useStageLearnerKey(learnerStageId);
     const attemptRelease = useAttemptRelease(
       learnerStageId,
       currentScene,
       mode === 'playback' && learnerDelivery,
+      learnerDelivery ? stageLearnerKeyNow : null,
     );
     // GTP remediation GT-06 (D2): a learner delivery retries the Stage's unsaved activity
     // outcomes (same submission key, same payload) on load and on reconnect, also when the
@@ -225,13 +234,29 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
       if (!flushLearnerOutcomes) return;
       const flush = () => {
         void flushPendingActivityOutcomes(flushLearnerOutcomes, (input) =>
-          recordActivityOutcome({ stageId: flushLearnerOutcomes, ...input }),
+          // B2: an entry posts its own bound key; one written before B2 (no key) the Stage's
+          // current key, whose partition holds it.
+          recordActivityOutcome({
+            stageId: flushLearnerOutcomes,
+            learnerKey: stageLearnerKey(flushLearnerOutcomes),
+            ...input,
+          }),
         );
       };
       flush();
       window.addEventListener('online', flush);
       return () => window.removeEventListener('online', flush);
     }, [flushLearnerOutcomes]);
+    // B2: a `learner_changed` refusal asks stage-meta again (re-keys the panels, purges the
+    // other learners' partitions).
+    useEffect(() => {
+      const changed = (event: Event) => {
+        const stageId = (event as CustomEvent<{ stageId?: unknown }>).detail?.stageId;
+        if (typeof stageId === 'string') void noteLearnerChanged(stageId);
+      };
+      window.addEventListener(LEARNER_CHANGED_EVENT, changed);
+      return () => window.removeEventListener(LEARNER_CHANGED_EVENT, changed);
+    }, []);
 
     // Speaking agent tracking (Issue 2)
     const [speakingAgentId, setSpeakingAgentId] = useState<string | null>(null);
@@ -1771,7 +1796,8 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
             {/* GTP DG5-WP1/WP4: an authored pause or an in-slide activity, over the slide. */}
             {mode === 'playback' && activeActivity && (
               <ActivityPanel
-                key={`${activeActivity.sceneId}:${activeActivity.id}`}
+                key={`${stageLearnerKeyNow ?? ''}:${activeActivity.sceneId}:${activeActivity.id}`}
+                learnerKey={learnerDelivery ? stageLearnerKeyNow : null}
                 event={activeActivity}
                 stageId={stage?.id ?? currentScene?.stageId ?? ''}
                 lecturePaused={engineMode !== 'playing'}
@@ -1811,7 +1837,7 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
             )}
             {mode === 'playback' && !activeActivity && !authoredPause && attemptRelease.held && (
               <HeldScenePanel
-                key={attemptRelease.held.activityId}
+                key={`${stageLearnerKeyNow ?? ''}:${attemptRelease.held.activityId}`}
                 held={attemptRelease.held}
                 pending={attemptRelease.pending}
                 pauseEnded={currentScene ? pauseEndedScenes.has(currentScene.id) : false}

@@ -22,6 +22,8 @@ export interface StageMetaView {
   generationComplete: boolean;
   /** The viewer holds this Stage through a learner grant (server-derived); absent = no. */
   learnerDelivery?: boolean;
+  /** GTP fix-plan V1.1 B2: the Stage learner grant's own learner key; `null` otherwise. */
+  learnerKey?: string | null;
   /** Which layer answered. Diagnostic only — nothing may branch on it. */
   source?: string;
 }
@@ -59,6 +61,10 @@ export async function fetchStageMeta(
         publishedAt: typeof body.publishedAt === 'number' ? body.publishedAt : null,
         generationComplete: body.generationComplete === true,
         learnerDelivery: body.learnerDelivery === true,
+        learnerKey:
+          body.learnerDelivery === true && typeof body.learnerKey === 'string'
+            ? body.learnerKey
+            : null,
         ...(typeof body.source === 'string' ? { source: body.source } : {}),
       },
     };

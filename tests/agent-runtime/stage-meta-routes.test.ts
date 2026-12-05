@@ -143,6 +143,43 @@ describe('GET /api/stage-meta/[stageId]', () => {
     vi.unstubAllEnvs();
   });
 
+  // GTP fix-plan V1.1 B2 (M03): the Stage grant's own learner key, for a learner grant only.
+  it('returns the learner grant’s own learnerKey; no key for an editor grant', async () => {
+    vi.stubEnv('TEACHING_ENGINE_SERVICE_KEY', 'stage-meta-grant-key');
+    mocks.accessRow!.meta_owner_id = 'service:teaching-package';
+    const { payload, token } = buildEditorGrantPayload({
+      tenantId: 'tenant-grant',
+      versionId: 'tpv-1',
+      stageId: STAGE_ID,
+      capability: 'read',
+      purpose: 'learner',
+      learnerRef: 'learner-ref-1',
+    });
+    const learner = await getStageMeta(
+      new NextRequest(`http://localhost/api/stage-meta/${STAGE_ID}`, {
+        headers: {
+          cookie: `teaching_package_grant=${encodeURIComponent(
+            grantCookieValueForRedeem(new Headers(), token, STAGE_ID),
+          )}`,
+        },
+      }),
+      stageMetaParams(STAGE_ID),
+    );
+    expect(payload.learnerKey).toMatch(/^tp:/);
+    await expect(learner.json()).resolves.toMatchObject({
+      learnerDelivery: true,
+      learnerKey: payload.learnerKey,
+    });
+    const editor = await getStageMeta(
+      new NextRequest(`http://localhost/api/stage-meta/${STAGE_ID}`, {
+        headers: { cookie: grantCookieFor(STAGE_ID, 'write') },
+      }),
+      stageMetaParams(STAGE_ID),
+    );
+    expect(await editor.json()).not.toHaveProperty('learnerKey');
+    vi.unstubAllEnvs();
+  });
+
   it('answers 404 for an absent or tombstoned course', async () => {
     mocks.accessRow = {
       meta_owner_id: null,

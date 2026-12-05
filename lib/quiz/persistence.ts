@@ -1,4 +1,5 @@
 import { activityPartition } from '@/lib/interaction/activity-storage';
+import { isTeachingPackageGrantSession } from '@/lib/persistence/grant-session';
 import type { QuestionResult } from '@/lib/quiz/grading';
 
 /**
@@ -169,6 +170,13 @@ export function readLegacyQuizStateSnapshot(sceneId: string): LegacyQuizStateSna
   // Challenge fix 4: an unscoped journal may be another learner's; invalidated, never adopted.
   safeRemove(DRAFT_KEY_PREFIX + sceneId);
   safeRemove(ATTEMPT_ID_KEY_PREFIX + sceneId);
+  // GTP fix-plan V1.1 B2 (M03): inside a grant session the unscoped submitted answers and
+  // results may be another learner's: invalidated, never adopted. The same learner's resume
+  // comes from the backend (replay / B3). Outside a grant (one local user): unchanged.
+  if (isTeachingPackageGrantSession()) {
+    safeRemove(ANSWERS_KEY_PREFIX + sceneId);
+    safeRemove(RESULTS_KEY_PREFIX + sceneId);
+  }
   const rawDraft = safeGet(draftRecoveryKey(sceneId));
   const rawAnswers = safeGet(ANSWERS_KEY_PREFIX + sceneId);
   const rawResults = safeGet(RESULTS_KEY_PREFIX + sceneId);
@@ -221,6 +229,25 @@ export function clearLegacyQuizStateSnapshot(
   if (safeGet(answersKey) === snapshot.rawAnswers && safeGet(resultsKey) === snapshot.rawResults) {
     safeRemove(answersKey);
     safeRemove(resultsKey);
+  }
+}
+
+/**
+ * GTP fix-plan V1.1 B2: delete every draft journal of a learner partition other than
+ * `partition` (a sign-out or another learner's sign-in on this browser).
+ */
+export function purgeOtherQuizRecoveryPartitions(partition: string): void {
+  if (typeof window === 'undefined') return;
+  const keep = `${RECOVERY_PREFIX}${encodeURIComponent(partition)}:`;
+  try {
+    const stale: string[] = [];
+    for (let index = 0; index < localStorage.length; index += 1) {
+      const key = localStorage.key(index);
+      if (key?.startsWith(RECOVERY_PREFIX) && !key.startsWith(keep)) stale.push(key);
+    }
+    for (const key of stale) safeRemove(key);
+  } catch {
+    // Blocked storage: nothing to clear.
   }
 }
 

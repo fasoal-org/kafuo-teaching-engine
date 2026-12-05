@@ -88,6 +88,12 @@ export interface QuizAttemptWriterOptions {
   debounceMs?: number;
   write?: (input: QuizAttemptRecordInput) => Promise<void>;
   onError?: (error: unknown) => void;
+  /**
+   * GTP fix-plan V1.1 B2 (M03): the learner partition this writer was bound to at mount (the
+   * Stage learner grant's own key). Every write of this writer goes to that partition, never
+   * to whichever learner the browser holds at write time. Absent: today's resolution.
+   */
+  learnerKey?: string;
 }
 
 const PHASE_ORDER: Record<QuizAttemptPhase, number> = {
@@ -135,7 +141,10 @@ export function createQuizAttemptWriter(options: QuizAttemptWriterOptions = {}):
   const write =
     options.write ??
     (async (input) => {
-      await recordQuizAttempt(input);
+      await recordQuizAttempt(
+        input,
+        options.learnerKey !== undefined ? { learnerKey: options.learnerKey } : {},
+      );
       clearDraftRecovery(input.sceneId, input.attemptId, input.answers);
     });
   const onError = options.onError ?? (() => {});

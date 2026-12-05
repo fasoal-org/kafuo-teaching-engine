@@ -121,6 +121,7 @@ async function postLearnerStage(
     } catch {
       parsed = null;
     }
+    if (isLearnerChangedRefusal(response.status, parsed)) announceLearnerChanged(body.stageId);
     return { ok: response.ok, status: response.status, body: parsed };
   } catch {
     return { ok: false, status: 0, body: null };
@@ -131,6 +132,38 @@ const errorCodeOf = (body: unknown): string | null => {
   const error = (body as { error?: { code?: unknown } } | null)?.error;
   return typeof error?.code === 'string' ? error.code : null;
 };
+
+/**
+ * GTP fix-plan V1.1 B2 (M03): the TE server's refusal of a post bound to another learner
+ * than the cookie grant's (409 `learner_changed`). Nothing was recorded; definitive for that
+ * binding (never retried under it).
+ */
+export const LEARNER_CHANGED_CODE = 'learner_changed';
+
+/** B2: the window event a `learner_changed` refusal raises (`detail.stageId`). */
+export const LEARNER_CHANGED_EVENT = 'kafuo:learner-changed';
+
+export function isLearnerChangedRefusal(status: number, body: unknown): boolean {
+  return status === 409 && errorCodeOf(body) === LEARNER_CHANGED_CODE;
+}
+
+function announceLearnerChanged(stageId: unknown): void {
+  if (typeof window === 'undefined' || typeof stageId !== 'string') return;
+  try {
+    window.dispatchEvent(new CustomEvent(LEARNER_CHANGED_EVENT, { detail: { stageId } }));
+  } catch {
+    // No CustomEvent (an old runtime): the reply is still dropped by its binding.
+  }
+}
+
+/**
+ * B2: the bound learner key as a post field (absent when the panel has none: the server
+ * then refuses the post on a g5.v16 route, which is the only route these posts reach).
+ */
+function learnerBody<T extends { learnerKey?: string | null }>(input: T): Record<string, unknown> {
+  const { learnerKey, ...rest } = input;
+  return typeof learnerKey === 'string' ? { ...rest, learnerKey } : rest;
+}
 
 /** GTP remediation I-1: the backend's refusal for a grading outcome that is unknown. */
 export const OUTCOME_UNCERTAIN_CODE = 'teaching_stage_quiz_outcome_uncertain';
@@ -204,10 +237,12 @@ export async function requestShowSolution(
     sceneId: string;
     activityId: string;
     idempotencyKey: string;
+    /** GTP fix-plan V1.1 B2: the learner key the held panel was mounted with. */
+    learnerKey?: string | null;
   },
   fetchImpl: typeof fetch = fetch,
 ): Promise<ShowSolutionOutcome> {
-  const result = await postLearnerStage('learner-activity-releases', { ...input }, fetchImpl);
+  const result = await postLearnerStage('learner-activity-releases', learnerBody(input), fetchImpl);
   if (result.ok) return { ok: true };
   if (errorCodeOf(result.body) === 'teaching_activity_requires_attempt') {
     return { ok: false, reason: 'requires_attempt' };
@@ -262,10 +297,12 @@ export async function recordActivityOutcome(
     outcome: 'answered' | 'timed_out' | 'skipped';
     response?: string;
     submissionKey?: string;
+    /** GTP fix-plan V1.1 B2: the learner key the panel was mounted with. */
+    learnerKey?: string | null;
   },
   fetchImpl: typeof fetch = fetch,
 ): Promise<RemoteActivityGrade | null> {
-  const result = await postLearnerStage('learner-activity-outcomes', { ...input }, fetchImpl);
+  const result = await postLearnerStage('learner-activity-outcomes', learnerBody(input), fetchImpl);
   if (!result.ok) {
     if (result.status === 0 || result.status >= 500 || result.status === 429) return null;
     const unrecorded = {
@@ -313,6 +350,7 @@ export async function gradeLearnerQuiz(
     sceneId: string;
     answers: Record<string, unknown>;
     submissionKey?: string;
+    learnerKey?: string | null;
   },
   fetchImpl: typeof fetch = fetch,
 ): Promise<Record<string, unknown> | null> {
@@ -336,6 +374,8 @@ export async function gradeLearnerQuizResponse(
     sceneId: string;
     answers: Record<string, unknown>;
     submissionKey?: string;
+    /** GTP fix-plan V1.1 B2: the learner key the quiz view was mounted with. */
+    learnerKey?: string | null;
   },
   fetchImpl: typeof fetch = fetch,
 ): Promise<{
@@ -343,14 +383,17 @@ export async function gradeLearnerQuizResponse(
   status: number;
   uncertain: boolean;
   inProgress: boolean;
+  /** B2: 409 `learner_changed` (nothing recorded; the view re-mounts). */
+  learnerChanged: boolean;
   body: Record<string, unknown> | null;
 }> {
-  const result = await postLearnerStage('learner-quiz-grades', { ...input }, fetchImpl);
+  const result = await postLearnerStage('learner-quiz-grades', learnerBody(input), fetchImpl);
   return {
     ok: result.ok,
     status: result.status,
     uncertain: !result.ok && isUncertainRefusal(result.status, result.body),
     inProgress: !result.ok && isInProgressRefusal(result.status, result.body),
+    learnerChanged: !result.ok && isLearnerChangedRefusal(result.status, result.body),
     body:
       result.body && typeof result.body === 'object' && !Array.isArray(result.body)
         ? (result.body as Record<string, unknown>)

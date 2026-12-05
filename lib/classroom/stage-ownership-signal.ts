@@ -21,6 +21,11 @@ export interface StageAccessSignal {
   isOwner: boolean;
   /** DG1-WP1 F08: held through a learner grant (server-derived); absent = not known. */
   learnerDelivery?: boolean;
+  /**
+   * GTP fix-plan V1.1 B2 (M03): the Stage learner grant's own learner key (stage-meta), the
+   * binding every learner post carries. Absent outside a learner grant.
+   */
+  learnerKey?: string | null;
 }
 
 /**
@@ -32,7 +37,25 @@ export function isLearnerDeliveryStage(stageId: string): boolean {
   return stageOwnership.get(stageId)?.access?.learnerDelivery === true;
 }
 
+/**
+ * GTP fix-plan V1.1 B2: the learner key of the Stage's learner grant as stage-meta reported
+ * it last; `null` when unknown or not a learner delivery.
+ */
+export function stageLearnerKey(stageId: string): string | null {
+  const access = stageOwnership.get(stageId)?.access;
+  return access?.learnerDelivery === true && typeof access.learnerKey === 'string'
+    ? access.learnerKey
+    : null;
+}
+
 const stageOwnership = new Map<string, { resolved: boolean; access: StageAccessSignal | null }>();
+const ownershipListeners = new Set<() => void>();
+
+/** B2: be told when a recorded outcome changes (the learner panels re-mount on a new key). */
+export function subscribeStageOwnership(listener: () => void): () => void {
+  ownershipListeners.add(listener);
+  return () => ownershipListeners.delete(listener);
+}
 
 /**
  * Record what the most recent load of `stageId` learned about ownership.
@@ -47,6 +70,7 @@ export function noteStageOwnership(
   access: StageAccessSignal | null = null,
 ): void {
   stageOwnership.set(stageId, { resolved, access });
+  for (const listener of [...ownershipListeners]) listener();
 }
 
 /** True when the most recent load of `stageId` could not establish ownership. */

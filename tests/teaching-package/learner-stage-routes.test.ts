@@ -146,14 +146,24 @@ const CONTEXT = {
   unitTexts: new Map([['u-check', ITEM]]),
 };
 
+/**
+ * GTP fix-plan V1.1 B2 (changed harness, labelled): every learner post now carries the
+ * `learnerKey` its panel was bound to at mount, so a body that does not name one is sent with
+ * the Stage grant's own key (`tp:learner`). The B2 block below sends a missing or another key
+ * explicitly.
+ */
 function request(path: string, body: unknown, capabilities: string | null) {
+  const bound =
+    body && typeof body === 'object' && !Array.isArray(body) && !('learnerKey' in body)
+      ? { ...body, learnerKey: GRANT.learnerKey }
+      : body;
   return new NextRequest(`http://localhost/api/teaching-packages/${path}`, {
     method: 'POST',
     headers: {
       'content-type': 'application/json',
       ...(capabilities ? { 'x-kafuo-client-capabilities': capabilities } : {}),
     },
-    body: JSON.stringify(body),
+    body: JSON.stringify(bound),
   });
 }
 
@@ -506,5 +516,71 @@ describe('I-1: the uncertain refusal reaches the browser', () => {
     expect(await refused.json()).toEqual({
       error: { code: 'teaching_stage_quiz_idempotency_conflict', retryable: false },
     });
+  });
+});
+
+// GTP fix-plan V1.1 B2 (M03): a refusal-only binding. Every post carries the learnerKey of
+// the per-Stage grant its panel was mounted with; the server compares it with the cookie
+// grant's own key for that Stage and, on a mismatch or a missing value, answers 409
+// `learner_changed` before any backend call. The field never chooses whose record is
+// written (the backend call still carries only the cookie grant's scope).
+describe('B2: learnerKey binding (409 learner_changed, nothing recorded)', () => {
+  const quizBody = { stageId: STAGE, sceneId: 'scene-q', answers: { q1: ['A'] } };
+  const outcomeBody = { stageId: STAGE, sceneId: 's', activityId: 'a1', outcome: 'skipped' };
+  const releaseBody = {
+    stageId: STAGE,
+    sceneId: 'scene-check',
+    activityId: 'one_slide_check:scene-check',
+    idempotencyKey: 'k-1',
+  };
+  const changed = { error: { code: 'learner_changed', retryable: false } };
+
+  it('a missing learnerKey is refused on all three routes; the backend is never called', async () => {
+    for (const response of [
+      await quizGrades({ ...quizBody, learnerKey: undefined }),
+      await outcomes({ ...outcomeBody, learnerKey: undefined }),
+      await releases({ ...releaseBody, learnerKey: undefined }),
+    ]) {
+      expect(response.status).toBe(409);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(await response.json()).toEqual(changed);
+    }
+    expect(mocks.gradeLearnerStageQuiz).not.toHaveBeenCalled();
+    expect(mocks.recordActivityOutcome).not.toHaveBeenCalled();
+    expect(mocks.showSolution).not.toHaveBeenCalled();
+  });
+
+  it('another learner’s key (a stale panel after a new sign-in) is refused', async () => {
+    for (const response of [
+      await quizGrades({ ...quizBody, learnerKey: 'tp:previous-learner' }),
+      await outcomes({ ...outcomeBody, learnerKey: 'tp:previous-learner' }),
+      await releases({ ...releaseBody, learnerKey: 'tp:previous-learner' }),
+    ]) {
+      expect(response.status).toBe(409);
+      expect(await response.json()).toEqual(changed);
+    }
+    expect(mocks.gradeLearnerStageQuiz).not.toHaveBeenCalled();
+    expect(mocks.recordActivityOutcome).not.toHaveBeenCalled();
+    expect(mocks.showSolution).not.toHaveBeenCalled();
+    expect(mocks.access).not.toHaveBeenCalled();
+  });
+
+  it('the bound key only admits: the backend call carries the cookie scope, never the key', async () => {
+    mocks.gradeLearnerStageQuiz.mockResolvedValue({ recorded: true });
+    const response = await quizGrades({ ...quizBody, learnerKey: GRANT.learnerKey });
+    expect(response.status).toBe(200);
+    expect(mocks.gradeLearnerStageQuiz).toHaveBeenCalledWith({
+      tenantId: '7',
+      learningItemId: '9',
+      versionId: VERSION,
+      studentRef: 'ref-1',
+      sceneId: 'scene-q',
+      answers: { q1: ['A'] },
+    });
+  });
+
+  it('an existing (non-g5.v16) version keeps its 404, whatever key is sent', async () => {
+    mocks.readVersion.mockResolvedValue(versionRow('g5.v15'));
+    expect((await quizGrades({ ...quizBody, learnerKey: undefined })).status).toBe(404);
   });
 });

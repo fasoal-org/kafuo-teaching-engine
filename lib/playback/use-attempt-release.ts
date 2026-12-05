@@ -63,6 +63,8 @@ export function useAttemptRelease(
   stageId: string | null | undefined,
   scene: Scene | null | undefined,
   enabled: boolean,
+  /** GTP fix-plan V1.1 B2: the Stage learner key the held panel is mounted under. */
+  learnerKey: string | null = null,
 ): AttemptReleaseState {
   const held = enabled && scene ? heldMarkerOf(scene) : null;
   const heldActivityId = held?.activityId ?? null;
@@ -85,13 +87,14 @@ export function useAttemptRelease(
         sceneId,
         activityId: held.activityId,
         idempotencyKey: `show-solution:${held.activityId}`,
+        learnerKey,
       });
       if (outcome.ok) await refreshReleasedScene(stageId, sceneId);
       return outcome;
     } finally {
       setPending(false);
     }
-  }, [held, sceneId, stageId]);
+  }, [held, learnerKey, sceneId, stageId]);
 
   return { held, showSolution, pending };
 }

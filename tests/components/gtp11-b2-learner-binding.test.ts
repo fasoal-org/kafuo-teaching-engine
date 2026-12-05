@@ -1,0 +1,280 @@
+// @vitest-environment jsdom
+
+/**
+ * GTP fix-plan V1.1 B2 (M03): ownership is a binding check, never trust in client identity.
+ * stage-meta returns the Stage learner grant's own `learnerKey`; the panels bind it at mount
+ * and send it with every learner post; a reply whose binding is no longer current is dropped;
+ * a `learner_changed` refusal records nothing and re-asks stage-meta; every other learner
+ * partition is purged; the unscoped legacy `quizAnswers:` / `quizResults:` are invalidated
+ * inside a grant session, never adopted. Backend calls are stubbed.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('@/lib/utils/model-config', () => ({
+  getCurrentModelConfig: () => ({ modelString: 'test:model', apiKey: 'test-key' }),
+}));
+
+import { remoteLearnerQuizResults } from '@/components/scene-renderers/quiz-view';
+import {
+  bindLearner,
+  isLearnerBindingCurrent,
+  noteLearnerChanged,
+  purgeOtherLearnerPartitions,
+} from '@/lib/classroom/learner-binding';
+import { fetchStageMeta } from '@/lib/classroom/stage-meta-client';
+import {
+  noteStageOwnership,
+  resetStageOwnershipSignals,
+  stageLearnerKey,
+} from '@/lib/classroom/stage-ownership-signal';
+import {
+  activityStorageKey,
+  pendingActivityOutcomes,
+  pendingQuizGrades,
+  savePendingOutcome,
+  sendActivityOutcome,
+} from '@/lib/interaction/activity-storage';
+import {
+  LEARNER_CHANGED_EVENT,
+  recordActivityOutcome,
+  requestShowSolution,
+  resetLearnerStageGradingForTests,
+} from '@/lib/playback/attempt-hold';
+import {
+  ANSWERS_KEY_PREFIX,
+  RESULTS_KEY_PREFIX,
+  readLegacyQuizStateSnapshot,
+} from '@/lib/quiz/persistence';
+import { useStageStore } from '@/lib/store/stage';
+import type { QuizQuestion } from '@/lib/types/stage';
+
+const STAGE = 'stage-new';
+const KEY_A = 'tp:learner-a';
+const KEY_B = 'tp:learner-b';
+
+function signIn(key: string | null) {
+  document.cookie = key
+    ? `teaching_package_learner_key=${encodeURIComponent(key)}; path=/`
+    : 'teaching_package_learner_key=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/';
+}
+
+function meta(key: string | null) {
+  noteStageOwnership(STAGE, true, { isOwner: false, learnerDelivery: true, learnerKey: key });
+}
+
+const bodyOf = (fetchImpl: ReturnType<typeof vi.fn>, call = 0) =>
+  JSON.parse((fetchImpl.mock.calls[call][1] as RequestInit).body as string) as Record<
+    string,
+    unknown
+  >;
+
+beforeEach(() => {
+  localStorage.clear();
+  resetStageOwnershipSignals();
+  resetLearnerStageGradingForTests();
+  signIn(KEY_A);
+  meta(KEY_A);
+});
+afterEach(() => {
+  signIn(null);
+  useStageStore.setState({ stage: null as never, scenes: [] });
+});
+
+describe('B2: stage-meta carries the Stage grant’s own key', () => {
+  it('parsed only for a learner delivery', async () => {
+    const answer = (body: unknown) => vi.fn(async () => Response.json(body)) as never;
+    const learner = await fetchStageMeta(
+      STAGE,
+      answer({ isOwner: false, learnerDelivery: true, learnerKey: KEY_A }),
+    );
+    expect(learner).toMatchObject({ outcome: 'found', meta: { learnerKey: KEY_A } });
+    const editor = await fetchStageMeta(
+      STAGE,
+      answer({ isOwner: true, learnerDelivery: false, learnerKey: KEY_A }),
+    );
+    expect(editor).toMatchObject({ outcome: 'found', meta: { learnerKey: null } });
+  });
+
+  it('the signal exposes it for a learner delivery only', () => {
+    expect(stageLearnerKey(STAGE)).toBe(KEY_A);
+    noteStageOwnership(STAGE, true, { isOwner: true, learnerDelivery: false, learnerKey: KEY_A });
+    expect(stageLearnerKey(STAGE)).toBeNull();
+  });
+});
+
+describe('B2: every learner post carries the bound key', () => {
+  it('activity outcome, show solution: the key is sent; a null key is never sent', async () => {
+    const ok = vi.fn(async () => Response.json({ recorded: true, status: 'correct' }));
+    await recordActivityOutcome(
+      { stageId: STAGE, sceneId: 's', activityId: 'a', outcome: 'skipped', learnerKey: KEY_A },
+      ok as never,
+    );
+    expect(bodyOf(ok)).toMatchObject({ learnerKey: KEY_A });
+    await requestShowSolution(
+      { stageId: STAGE, sceneId: 's', activityId: 'a', idempotencyKey: 'k', learnerKey: null },
+      ok as never,
+    );
+    expect(bodyOf(ok, 1)).not.toHaveProperty('learnerKey');
+  });
+
+  it('the activity outbox posts each entry with its own bound key (first post and retry)', async () => {
+    const entry = {
+      submissionKey: 'act:a:1:x',
+      stageId: STAGE,
+      sceneId: 's',
+      activityId: 'a',
+      outcome: 'answered' as const,
+      response: '5',
+      sync: 'pending' as const,
+      learnerKey: KEY_A,
+    };
+    savePendingOutcome(KEY_A, entry);
+    const send = vi.fn(async () => ({ recorded: true, retryable: false }));
+    await sendActivityOutcome(KEY_A, entry, send);
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({ learnerKey: KEY_A }));
+  });
+
+  it('a learner_changed refusal: nothing recorded, never retried, stage-meta re-asked', async () => {
+    const refused = vi.fn(async () =>
+      Response.json({ error: { code: 'learner_changed', retryable: false } }, { status: 409 }),
+    );
+    const heard: string[] = [];
+    const listener = (event: Event) =>
+      heard.push((event as CustomEvent<{ stageId: string }>).detail.stageId);
+    window.addEventListener(LEARNER_CHANGED_EVENT, listener);
+    const grade = await recordActivityOutcome(
+      { stageId: STAGE, sceneId: 's', activityId: 'a', outcome: 'skipped', learnerKey: KEY_A },
+      refused as never,
+    );
+    window.removeEventListener(LEARNER_CHANGED_EVENT, listener);
+    expect(grade).toMatchObject({ recorded: false, retryable: false, code: 'learner_changed' });
+    expect(heard).toEqual([STAGE]);
+  });
+});
+
+describe('B2: stale replies are dropped; the quiz view binds at mount', () => {
+  const QUESTIONS: QuizQuestion[] = [
+    { id: 'q1', type: 'single', question: '2 + 2?', options: [{ label: '4', value: 'A' }] },
+  ];
+  const quizInput = (learnerKey: string | null, onRecord = vi.fn()) => ({
+    stageId: STAGE,
+    sceneId: 'scene-quiz',
+    questions: QUESTIONS,
+    answers: { q1: ['A'] },
+    attemptId: 'attempt-1',
+    learnerKey,
+    onRecord,
+  });
+  beforeEach(() => {
+    useStageStore.setState({
+      stage: { id: STAGE } as never,
+      scenes: [
+        {
+          id: 'scene-quiz',
+          type: 'quiz',
+          content: { type: 'quiz', questions: QUESTIONS },
+          attemptBoundary: { state: 'held', activityId: 'x', releaseEvents: [] },
+          actions: [],
+        },
+      ] as never,
+    });
+  });
+
+  it('the grade post carries the view’s bound key', async () => {
+    const graded = vi.fn(async () =>
+      Response.json({ results: [{ questionId: 'q1', status: 'correct', earned: 1 }] }),
+    );
+    await remoteLearnerQuizResults(quizInput(KEY_A), graded as never);
+    expect(bodyOf(graded)).toMatchObject({ learnerKey: KEY_A, submissionKey: 'attempt-1' });
+  });
+
+  it('a reply that lands after another learner signed in is dropped (never shown)', async () => {
+    const onRecord = vi.fn();
+    const graded = vi.fn(async () => {
+      // Another tab signs learner B in while the post is in flight.
+      signIn(KEY_B);
+      meta(KEY_B);
+      return Response.json({
+        recorded: true,
+        results: [{ questionId: 'q1', status: 'correct', earned: 1 }],
+      });
+    });
+    const results = await remoteLearnerQuizResults(quizInput(KEY_A, onRecord), graded as never);
+    expect(onRecord).not.toHaveBeenCalled();
+    expect(results?.every((result) => result.status === 'unavailable')).toBe(true);
+  });
+
+  it('a view bound to a learner who already left posts nothing', async () => {
+    const graded = vi.fn();
+    const results = await remoteLearnerQuizResults(quizInput(KEY_B), graded as never);
+    expect(graded).not.toHaveBeenCalled();
+    expect(results?.every((result) => result.status === 'unavailable')).toBe(true);
+  });
+
+  it('a learner_changed refusal is never graded locally and leaves no pending entry', async () => {
+    const refused = vi.fn(async () =>
+      Response.json({ error: { code: 'learner_changed', retryable: false } }, { status: 409 }),
+    );
+    const results = await remoteLearnerQuizResults(quizInput(KEY_A), refused as never);
+    expect(results?.every((result) => result.status === 'unavailable')).toBe(true);
+    expect(pendingQuizGrades(KEY_A, { stageId: STAGE, sceneId: 'scene-quiz' })).toEqual([]);
+  });
+
+  it('a binding is current only while the Stage key and the partition are unchanged', () => {
+    const binding = bindLearner(STAGE, KEY_A);
+    expect(isLearnerBindingCurrent(binding)).toBe(true);
+    signIn(KEY_B);
+    expect(isLearnerBindingCurrent(binding)).toBe(false);
+    signIn(KEY_A);
+    meta(KEY_B);
+    expect(isLearnerBindingCurrent(binding)).toBe(false);
+  });
+});
+
+describe('B2: sign-out purge; legacy unscoped quiz state never adopted', () => {
+  it('a sign-out purges every learner partition (activity state, outbox, journals)', () => {
+    localStorage.setItem(activityStorageKey(KEY_A, STAGE, 's', 'a'), '{}');
+    savePendingOutcome(KEY_A, {
+      submissionKey: 'act:a:1:x',
+      stageId: STAGE,
+      sceneId: 's',
+      activityId: 'a',
+      outcome: 'skipped',
+      sync: 'pending',
+    });
+    localStorage.setItem(`quizRecovery.v2:${encodeURIComponent(KEY_A)}:draft:q`, '{}');
+    signIn(null);
+    purgeOtherLearnerPartitions();
+    expect(localStorage.getItem(activityStorageKey(KEY_A, STAGE, 's', 'a'))).toBeNull();
+    expect(localStorage.getItem(`quizRecovery.v2:${encodeURIComponent(KEY_A)}:draft:q`)).toBeNull();
+    signIn(KEY_A);
+    expect(pendingActivityOutcomes(KEY_A, { stageId: STAGE })).toEqual([]);
+  });
+
+  it('inside a grant session the unscoped answers and results are invalidated, not adopted', () => {
+    localStorage.setItem(`${ANSWERS_KEY_PREFIX}q`, JSON.stringify({ q1: 'A' }));
+    localStorage.setItem(`${RESULTS_KEY_PREFIX}q`, '[]');
+    const snapshot = readLegacyQuizStateSnapshot('q');
+    expect(snapshot.submitted).toBeNull();
+    expect(localStorage.getItem(`${ANSWERS_KEY_PREFIX}q`)).toBeNull();
+    expect(localStorage.getItem(`${RESULTS_KEY_PREFIX}q`)).toBeNull();
+  });
+
+  it('outside a grant (one local user) the legacy migration is unchanged', () => {
+    signIn(null);
+    localStorage.setItem(`${ANSWERS_KEY_PREFIX}q`, JSON.stringify({ q1: 'A' }));
+    expect(readLegacyQuizStateSnapshot('q').submitted).toEqual({
+      kind: 'answering',
+      answers: { q1: 'A' },
+    });
+  });
+
+  it('a learner_changed refusal re-asks stage-meta: a new key re-keys the panels', async () => {
+    signIn(KEY_B);
+    const answer = vi.fn(async () =>
+      Response.json({ isOwner: false, learnerDelivery: true, learnerKey: KEY_B }),
+    );
+    await noteLearnerChanged(STAGE, answer as never);
+    expect(stageLearnerKey(STAGE)).toBe(KEY_B);
+  });
+});

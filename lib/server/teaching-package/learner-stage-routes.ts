@@ -43,6 +43,9 @@ import type { TutorRuntimeDeps } from '@/lib/server/tutor/runtime-deps';
 
 const NO_STORE = 'no-store';
 
+/** GTP fix-plan V1.1 B2: the refusal of a post bound to another learner than the cookie's. */
+export const LEARNER_CHANGED_CODE = 'learner_changed';
+
 export interface LearnerStageContext {
   grant: VerifiedLearnerGrant;
   /** The signed calls' scope for this scene (the student's own, from the access check). */
@@ -171,6 +174,16 @@ export async function runLearnerStage(
   const sceneId = id(body.sceneId, 'sceneId');
   const deps = await (options.resolveDeps ?? resolveTutorRuntimeDeps)();
   await requireNewContentVersion(deps, grant);
+  // GTP fix-plan V1.1 B2 (M03): the post carries the learnerKey of the per-Stage grant its
+  // panel was mounted with (from stage-meta). A missing or different key means the browser's
+  // learner changed since then (sign-out/in, another tab, a replaced grant): refused, nothing
+  // recorded. The field can only refuse; the record is still written under the cookie grant.
+  if (body.learnerKey !== grant.learnerKey) {
+    return NextResponse.json(
+      { error: { code: LEARNER_CHANGED_CODE, retryable: false } },
+      { status: 409 },
+    );
+  }
   const access = await evaluateLearnerGrantAccess(grant, { pool: deps.pool });
   const refused = learnerDeliveryError(access);
   if (refused) throw refused;

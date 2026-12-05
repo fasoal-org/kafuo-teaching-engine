@@ -38,6 +38,12 @@ import {
 } from '@/lib/quiz/grading';
 import { isLearnerDeliveryStage } from '@/lib/classroom/stage-ownership-signal';
 import {
+  bindLearner,
+  isLearnerBindingCurrent,
+  stageLearnerKey,
+  useStageLearnerKey,
+} from '@/lib/classroom/learner-binding';
+import {
   gradeLearnerQuizResponse,
   learnerGradeRecordOf,
   learnerResultsForStorage,
@@ -48,7 +54,6 @@ import {
   type LearnerGradeRecord,
 } from '@/lib/playback/attempt-hold';
 import {
-  activityPartition,
   openActivityPartition,
   notePendingQuizGradeReply,
   pendingQuizGrades,
@@ -176,6 +181,12 @@ export async function remoteLearnerQuizResults(
     attemptId: string | null | undefined;
     /** GT-13 (D2): the grade's persistence facts, when the backend answered. */
     onRecord?: (record: LearnerGradeRecord) => void;
+    /**
+     * GTP fix-plan V1.1 B2 (M03): the Stage learner key the view was mounted with. The post
+     * carries it (the server refuses another learner's), and a reply whose binding is no
+     * longer current is dropped: never shown, never stored.
+     */
+    learnerKey?: string | null;
   },
   fetchImpl: typeof fetch = fetch,
 ): Promise<QuestionResult[] | null> {
@@ -184,15 +195,24 @@ export async function remoteLearnerQuizResults(
   if (!usesLearnerStageGrading(stageId, learnerStageScenes(stageId))) return null;
   const unavailable = () => questions.map(unavailableResult);
   if (!attemptId) return unavailable();
+  // B2: bound at mount; a view whose learner already changed posts nothing.
+  const binding = bindLearner(stageId, input.learnerKey ?? null);
+  if (stageLearnerKey(stageId) !== binding.learnerKey) return unavailable();
   // Challenge fix 4 (GT-04): the learner partition of THIS submission, read at submit. The
   // reply is saved into it, never into whichever learner holds the browser when it arrives
   // (the save is skipped when the partition changed meanwhile).
-  const partition = activityPartition();
+  const partition = binding.partition;
   // I-1: answering again under a new key replaces the scene's unconfirmed grades.
   removeUncertainQuizGrades(partition, { stageId, sceneId }, attemptId);
   // Challenge fix 2 (a): the entry exists before the post, so a reply lost to a timeout is
   // fetched again under this key, never graded again.
-  const entry: PendingQuizGrade = { submissionKey: attemptId, stageId, sceneId, answers };
+  const entry: PendingQuizGrade = {
+    submissionKey: attemptId,
+    stageId,
+    sceneId,
+    answers,
+    ...(binding.learnerKey !== null ? { learnerKey: binding.learnerKey } : {}),
+  };
   savePendingQuizGrade(partition, entry);
   const keep = (recordState: string | null) =>
     savePendingQuizGrade(partition, { ...entry, ...(recordState !== null ? { recordState } : {}) });
@@ -203,15 +223,22 @@ export async function remoteLearnerQuizResults(
   });
   quizGradeRetries.set(attemptId, inFlight);
   const shown = (record: LearnerGradeRecord, results: QuestionResult[]) => {
+    // B2: a reply for a learner who no longer holds this view is dropped.
+    if (!isLearnerBindingCurrent(binding)) return unavailable();
     onRecord?.(record);
     joined = { record, results };
     return results;
   };
   try {
     const grade = await gradeLearnerQuizResponse(
-      { stageId, sceneId, answers, submissionKey: attemptId },
+      { stageId, sceneId, answers, submissionKey: attemptId, learnerKey: binding.learnerKey },
       fetchImpl,
     );
+    if (!grade.ok && grade.learnerChanged) {
+      // B2: refused, nothing recorded; the view re-mounts under the new learner.
+      removePendingQuizGrade(partition, entry);
+      return unavailable();
+    }
     if (!grade.ok) {
       if (grade.uncertain) {
         keep(UNCERTAIN_RECORD.recordState);
@@ -288,9 +315,16 @@ export function syncPendingQuizGrade(
         sceneId: entry.sceneId,
         answers: entry.answers,
         submissionKey: entry.submissionKey,
+        // B2: the entry's own binding (an entry from before B2: the Stage's current key,
+        // whose partition holds it).
+        learnerKey: entry.learnerKey ?? stageLearnerKey(entry.stageId),
       },
       fetchImpl,
     );
+    if (!grade.ok && grade.learnerChanged) {
+      removePendingQuizGrade(partition, entry);
+      return { record: null, results: null };
+    }
     if (grade.ok) {
       if (!grade.body) return { record: null, results: null };
       const record = learnerGradeRecordOf(grade.body);
@@ -1028,8 +1062,24 @@ function ScoreBanner({ summary }: { summary: QuizScoreSummary }) {
 
 // ─── Main Component ─────────────────────────────────────────────────────────
 
-export function QuizView({ questions, sceneId, stageId }: QuizViewProps) {
+/**
+ * GTP fix-plan V1.1 B2 (M03): the view is keyed by the Stage's learner key (stage-meta), so a
+ * new learner on this browser re-mounts it with a fresh binding; the body binds the key once.
+ */
+export function QuizView(props: QuizViewProps) {
+  const learnerKey = useStageLearnerKey(props.stageId);
+  return <QuizViewBody key={learnerKey ?? ''} {...props} learnerKey={learnerKey} />;
+}
+
+function QuizViewBody({
+  questions,
+  sceneId,
+  stageId,
+  learnerKey,
+}: QuizViewProps & { readonly learnerKey: string | null }) {
   const { t, locale } = useI18n();
+  // B2: the learner this view belongs to, bound at mount (the key re-mounts on a change).
+  const [boundLearnerKey] = useState(learnerKey);
 
   const [phase, setPhase] = useState<Phase>('not_started');
   const [answers, setAnswers] = useState<Record<string, string | string[]>>({});
@@ -1056,6 +1106,8 @@ export function QuizView({ questions, sceneId, stageId }: QuizViewProps) {
   const runtimeWriterRef = useRef<QuizAttemptWriter | null>(null);
   runtimeWriterRef.current ??= createQuizAttemptWriter({
     onError: (error) => log.warn('Failed to persist quiz runtime:', error),
+    // B2: the draft writer writes to the learner bound at mount, never the write-time one.
+    ...(boundLearnerKey !== null ? { learnerKey: boundLearnerKey } : {}),
   });
   const runtimeWriter = runtimeWriterRef.current;
 
@@ -1069,7 +1121,10 @@ export function QuizView({ questions, sceneId, stageId }: QuizViewProps) {
     let cancelled = false;
     setRuntimeGate({ status: 'loading' });
     setRetrying(false);
-    void loadQuizAttemptState({ stageId, sceneId })
+    void loadQuizAttemptState(
+      { stageId, sceneId },
+      boundLearnerKey !== null ? { learnerKey: boundLearnerKey } : {},
+    )
       .then(({ attemptId: nextAttemptId, state }) => {
         if (cancelled) return;
         const next = quizViewStateFromAttempt(state);
@@ -1093,7 +1148,7 @@ export function QuizView({ questions, sceneId, stageId }: QuizViewProps) {
       viewLifetime.invalidate();
       void runtimeWriter.flushDraft();
     };
-  }, [hydrationVersion, runtimeWriter, sceneId, stageId, viewLifetime]);
+  }, [boundLearnerKey, hydrationVersion, runtimeWriter, sceneId, stageId, viewLifetime]);
 
   const attemptId = isQuizRuntimeReady(runtimeGate) ? runtimeGate.attemptId : null;
 
@@ -1169,6 +1224,7 @@ export function QuizView({ questions, sceneId, stageId }: QuizViewProps) {
           onRecord: (next) => {
             record = next;
           },
+          learnerKey: boundLearnerKey,
         });
         if (cancelled) return;
         if (remote) {
@@ -1248,7 +1304,17 @@ export function QuizView({ questions, sceneId, stageId }: QuizViewProps) {
     return () => {
       cancelled = true;
     };
-  }, [phase, questions, answers, locale, sceneId, stageId, attemptId, runtimeWriter]);
+  }, [
+    phase,
+    questions,
+    answers,
+    locale,
+    sceneId,
+    stageId,
+    attemptId,
+    runtimeWriter,
+    boundLearnerKey,
+  ]);
 
   const handleRetry = useCallback(async () => {
     if (!attemptId || retrying) return;

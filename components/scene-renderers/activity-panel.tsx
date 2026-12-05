@@ -36,6 +36,7 @@ import {
   type ActivityResponseStatus,
 } from '@/lib/interaction/activity';
 import type { RemoteActivityGrade } from '@/lib/playback/attempt-hold';
+import { isLearnerBindingCurrent, type LearnerBinding } from '@/lib/classroom/learner-binding';
 import {
   availableHelpRungs,
   canExtend,
@@ -99,7 +100,14 @@ export function ActivityPanel({
   onRecap,
   slideAssistance,
   gradeRemote,
+  learnerKey = null,
 }: {
+  /**
+   * GTP fix-plan V1.1 B2 (M03): the Stage learner grant's own key (stage-meta), bound at
+   * mount: every outcome of this panel carries it (the server refuses another learner's) and
+   * a reply whose binding is no longer current is dropped. The parent keys the panel by it.
+   */
+  learnerKey?: string | null;
   event: ActivityEvent;
   stageId: string;
   /** The lecture is paused (or live): the timer stops with it. */
@@ -125,6 +133,7 @@ export function ActivityPanel({
     outcome: 'answered' | 'timed_out' | 'skipped';
     response?: string;
     submissionKey: string;
+    learnerKey?: string;
   }) => Promise<RemoteActivityGrade | null>;
 }) {
   const { t } = useI18n();
@@ -156,6 +165,8 @@ export function ActivityPanel({
   // GT-04: the learner runtime partition this panel reads and writes, bound once at mount
   // (opening it clears every other learner's, session's or version's activity entries).
   const [partition] = useState(openActivityPartition);
+  // GTP fix-plan V1.1 B2: the learner this panel belongs to (Stage key + partition), at mount.
+  const [binding] = useState<LearnerBinding>(() => ({ stageId, learnerKey, partition }));
   const [initialLedger] = useState<ActivityAttemptLedger>(() =>
     loadAttemptLedger(partition, stageId, sceneId, event.action.id),
   );
@@ -304,6 +315,7 @@ export function ActivityPanel({
       outcome: input.outcome,
       ...(input.response !== undefined ? { response: input.response } : {}),
       submissionKey: input.submissionKey,
+      ...(input.learnerKey !== undefined ? { learnerKey: input.learnerKey } : {}),
     });
   }, []);
 
@@ -316,6 +328,8 @@ export function ActivityPanel({
   const applyReply = useCallback(
     (entry: PendingActivityOutcome, remote: RemoteActivityGrade | null) => {
       if (!mountedRef.current) return;
+      // B2: a reply for a learner who no longer holds this panel is dropped (never shown).
+      if (!isLearnerBindingCurrent(binding)) return;
       setSyncTick((tick) => tick + 1);
       if (entry.outcome !== 'answered' || entry.submissionKey !== ledgerRef.current.currentKey) {
         return;
@@ -373,7 +387,7 @@ export function ActivityPanel({
         return current;
       });
     },
-    [dispatch, evaluatedLocally, reasked, updateLedger],
+    [binding, dispatch, evaluatedLocally, reasked, updateLedger],
   );
 
   /** GT-06: record a new submission in the outbox, then post it. */
@@ -389,6 +403,8 @@ export function ActivityPanel({
         outcome,
         ...(response !== undefined ? { response } : {}),
         sync: 'pending',
+        // B2: every post of this entry carries the learner the panel was mounted with.
+        ...(binding.learnerKey !== null ? { learnerKey: binding.learnerKey } : {}),
       };
       updateLedger({
         ...current,
@@ -403,7 +419,7 @@ export function ActivityPanel({
       // The reply (or its absence) re-renders the sync state (`applyReply`).
       void sendActivityOutcome(partition, entry, send).then((reply) => applyReply(entry, reply));
     },
-    [action.id, applyReply, partition, sceneId, send, stageId, updateLedger],
+    [action.id, applyReply, binding, partition, sceneId, send, stageId, updateLedger],
   );
 
   const submit = () => {
