@@ -26,6 +26,7 @@ export {
   compareParsedEquations,
   compareParsedExpressions,
   evaluate,
+  evaluateExact,
   MAX_VARIABLES,
   MIN_VALID_TUPLES,
   T16,

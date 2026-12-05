@@ -408,6 +408,30 @@ describe('GT-05 challenge 2: the key is the approved answer, never close to it',
     );
   });
 
+  // GTP remediation round-3 fix 7: a closed calculation is compared as an exact rational: a
+  // finite decimal (denominator of 2s and 5s only) is keyed exactly, whatever its size or
+  // number of places; only a non-terminating one is keyed rounded to the key's decimals.
+  it('round-3 fix 7: exact rational calculation (large values, finite decimals past 9 places)', () => {
+    const calc = (prompt: string, key: Record<string, unknown>) =>
+      activityKeyAuthority(probe(prompt, key));
+    // 2000000001 ÷ 2 = 1000000000.5: a key off by 0.5 has no authority.
+    expect(calc('احسب 2000000001 ÷ 2', { value: '1000000001' })).toBeNull();
+    expect(calc('احسب 2000000001 ÷ 2', { value: '1000000000' })).toBeNull();
+    expect(calc('احسب 2000000001 ÷ 2', { value: '1000000000.5' })).toBe(
+      'deterministic_calculation',
+    );
+    expect(calc('احسب 4000000002 ÷ 2', { value: '2000000001' })).toBe('deterministic_calculation');
+    // 1 ÷ 1024 = 0.0009765625 (finite): never keyed rounded.
+    expect(calc('احسب 1 ÷ 1024', { value: '0.001', decimals: 3 })).toBeNull();
+    expect(calc('احسب 1 ÷ 1024', { value: '0.0009765625' })).toBe('deterministic_calculation');
+    // Unchanged: float noise, a non-terminating value rounded to the key's places.
+    expect(calc('احسب 0.1 + 0.2', { value: '0.3' })).toBe('deterministic_calculation');
+    expect(calc('كم ناتج 1 ÷ 3؟', { value: '0.33', decimals: 2 })).toBe(
+      'deterministic_calculation',
+    );
+    expect(calc('كم ناتج 1 ÷ 3؟', { value: '0.33' })).toBeNull();
+  });
+
   it('P5: decimals must be a whole number of 0 or more (structurally invalid otherwise)', () => {
     const p5 = probe('احسب 7 × 8', { value: '56', decimals: -2, tolerance: { absolute: 50 } });
     expect(activityKeyAuthority(p5)).toBeNull();

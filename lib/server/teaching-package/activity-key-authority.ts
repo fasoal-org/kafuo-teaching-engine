@@ -47,7 +47,13 @@ import {
   type ActivityKeyAuthority,
 } from '@/lib/interaction/activity';
 import { answerKeysOfActivity, gradeTypedResponse } from '@/lib/interaction/typed-answers';
-import { evaluate, normalizeDigits, parseMath, parseSingleNumber } from '@/lib/math-evaluator';
+import {
+  evaluate,
+  evaluateExact,
+  normalizeDigits,
+  parseMath,
+  parseSingleNumber,
+} from '@/lib/math-evaluator';
 import { numberKeyIsApproved, statesApproved } from '@/lib/server/teaching-package/check-quiz-keys';
 import { normalizeGuideUnit } from '@/lib/server/teaching-package/guide-answer-compare';
 import type { KeyedGuideItem } from '@/lib/server/teaching-package/guide-answers';
@@ -267,8 +273,16 @@ const AMBIGUOUS: readonly RegExp[] = [
   /[\p{Nd}.٫]\s+[\p{Nd}.٫]/u,
 ];
 
-/** The value of the ONE closed calculation the prompt asks for, or null (unsupported). */
-export function promptCalculationValue(prompt: string | null | undefined): number | null {
+/**
+ * One closed calculation: its value, and (round-3 fix 7) its exact rational value when every
+ * input is rational (`null`: π, an irrational root).
+ */
+interface PromptCalculation {
+  value: number;
+  exact: { n: bigint; d: bigint } | null;
+}
+
+function promptCalculation(prompt: string | null | undefined): PromptCalculation | null {
   if (typeof prompt !== 'string') return null;
   const text = prompt.normalize('NFKC').trim();
   const cue = CALCULATION_CUE.exec(text);
@@ -281,7 +295,12 @@ export function promptCalculationValue(prompt: string | null | undefined): numbe
   const result = evaluate(parsed.ast, {});
   if (!result.ok || !Number.isFinite(result.value)) return null;
   if (Object.values(result.units).some((power) => power !== 0)) return null;
-  return result.value;
+  return { value: result.value, exact: result.exact ? evaluateExact(parsed.ast) : null };
+}
+
+/** The value of the ONE closed calculation the prompt asks for, or null (unsupported). */
+export function promptCalculationValue(prompt: string | null | undefined): number | null {
+  return promptCalculation(prompt)?.value ?? null;
 }
 
 /** Whether a value has a finite decimal form (within 9 places; float noise aside). */
@@ -293,27 +312,70 @@ function terminates(value: number): boolean {
   return false;
 }
 
+const TWO = BigInt(2);
+const FIVE = BigInt(5);
+const ZERO = BigInt(0);
+const ONE = BigInt(1);
+
+/** Round-3 fix 7: a rational in lowest terms has a finite decimal form iff its denominator has only 2s and 5s. */
+function terminatingDenominator(d: bigint): boolean {
+  let rest = d < ZERO ? -d : d;
+  if (rest === ZERO) return false;
+  while (rest % TWO === ZERO) rest /= TWO;
+  while (rest % FIVE === ZERO) rest /= FIVE;
+  return rest === ONE;
+}
+
+/** Round-3 fix 7: a parsed key number as an exact decimal rational (null: an exponent form). */
+function exactDecimal(value: number): { n: bigint; d: bigint } | null {
+  const match = /^(-?)(\d+)(?:\.(\d+))?$/.exec(String(value));
+  if (!match) return null;
+  const places = match[3] ?? '';
+  const n = BigInt(`${match[2]}${places}`);
+  return { n: match[1] === '-' ? -n : n, d: BigInt(10) ** BigInt(places.length) };
+}
+
+/**
+ * Round-3 fix 7: whether a written value IS the computed one: an exact rational is compared
+ * exactly; a float result (π, a root) within float noise (an absolute 1e-9 for a whole
+ * number, never a relative width that grows with the value).
+ */
+function equalsComputed(value: number, computed: PromptCalculation): boolean {
+  if (computed.exact) {
+    const keyed = exactDecimal(value);
+    return keyed !== null && keyed.n * computed.exact.d === computed.exact.n * keyed.d;
+  }
+  return Number.isInteger(value)
+    ? Math.abs(value - computed.value) <= 1e-9
+    : same(value, computed.value);
+}
+
 /** Whether a numeric key's value IS the computed value (its unit not read here). */
-function statesCalculation(key: NumericKey, computed: number): boolean {
+function statesCalculation(key: NumericKey, computed: PromptCalculation): boolean {
   const value = parseSingleNumber(key.value);
   const decimals = keyDecimals(key);
   if (value === null || decimals === null) return false;
   const tolerance = toleranceWidth(key, value);
-  if (terminates(computed)) {
+  // Round-3 fix 7: an exact result terminates iff its denominator has only 2s and 5s (1 ÷ 1024
+  // is a finite decimal past 9 places); a float result keeps the 9-place reading.
+  const finite = computed.exact
+    ? terminatingDenominator(computed.exact.d)
+    : terminates(computed.value);
+  if (finite) {
     // A finite decimal is keyed exactly: any rounding or tolerance would accept a
     // different value (P4: «0.4 + 0.3» keyed 1 to 0 places accepts 1.4).
-    return same(value, computed) && decimals === undefined && tolerance === 0;
+    return equalsComputed(value, computed) && decimals === undefined && tolerance === 0;
   }
   // No finite decimal form (1 ÷ 3): the value rounded to the key's own places, never wider.
   return (
     decimals !== undefined &&
-    same(value, roundTo(computed, decimals)) &&
+    same(value, roundTo(computed.value, decimals)) &&
     tolerance <= 0.5 * 10 ** -decimals + 1e-12
   );
 }
 
 /** Challenge 2 (P2): whether the key states the prompt's own calculation. */
-function statesPromptCalculation(activity: KeyedActivity, computed: number): boolean {
+function statesPromptCalculation(activity: KeyedActivity, computed: PromptCalculation): boolean {
   const key = activity.key;
   if (!key) return false;
   switch (key.kind) {
@@ -322,10 +384,10 @@ function statesPromptCalculation(activity: KeyedActivity, computed: number): boo
     case 'choice': {
       const keyed = (activity.options ?? []).find((option) => option.value === key.values?.[0]);
       const value = keyed ? parseSingleNumber(keyed.label) : null;
-      return value !== null && same(value, computed);
+      return value !== null && equalsComputed(value, computed);
     }
     default:
-      return evaluateActivityResponse(activity, String(computed)).status === 'correct';
+      return evaluateActivityResponse(activity, String(computed.value)).status === 'correct';
   }
 }
 
@@ -340,7 +402,7 @@ export function activityKeyAuthority(
   if (activity.evaluation !== 'deterministic' || !activityKeyEvaluable(activity)) return null;
   // Challenge 2 (P5): an invalid `decimals` is structurally invalid.
   if (!assessActivityKey(activity).evaluable) return null;
-  const computed = promptCalculationValue(activity.prompt);
+  const computed = promptCalculation(activity.prompt);
   // Challenge 2 (P2): a key that contradicts the prompt's own calculation has none.
   if (computed !== null && !statesPromptCalculation(activity, computed)) return null;
   const candidates = (evidence.guideItems ?? []).filter((item) => readsAsItem(activity, item));

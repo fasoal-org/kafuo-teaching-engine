@@ -200,6 +200,18 @@ export function evaluate(
   return { ok: true, value: toNumber(result.v), exact: result.v.exact, units: { ...result.u } };
 }
 
+/**
+ * GTP remediation round-3 fix 7: the exact rational value (lowest terms, positive
+ * denominator) of a closed, unitless expression; `null` when it is not exact (π, an
+ * irrational root), carries a unit or does not evaluate.
+ */
+export function evaluateExact(ast: MathNode): { n: bigint; d: bigint } | null {
+  const result = evalNode(ast, new Map());
+  if (typeof result === 'string' || !result.v.exact) return null;
+  if (Object.values(result.u).some((power) => power !== 0)) return null;
+  return { n: result.v.n, d: result.v.d };
+}
+
 /** E-3 rule 3: the j-th sample tuple over the sorted variables. */
 function tuple(variables: readonly string[], j: number): Map<string, Num> {
   const env = new Map<string, Num>();
