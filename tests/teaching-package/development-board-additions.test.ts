@@ -67,6 +67,18 @@ describe('G-9: the board additions on pinned versions', () => {
     expect(screenDevelopmentVisualActions(plain, { key: 'g5', version: 'g5.v15' })).toBe(plain);
   });
 
+  it('DG4-L6 T4: a pinned version loses region on every drawing; g5.v16 keeps it', () => {
+    const shape = { id: 'p1', type: 'wb_draw_shape', shape: 'circle', x: 1, y: 2, width: 9 };
+    const table = { id: 'b1', type: 'wb_draw_table', x: 1, y: 2, width: 9, height: 9, data: [] };
+    const plainText = withoutField(formedText, 'formation');
+    const actions = [shape, table, plainText].map((action) => ({ ...action, region: 'work' }));
+    const scene = { actions };
+    expect(screenDevelopmentVisualActions(scene, { key: 'g5', version: 'g5.v16' })).toBe(scene);
+    expect(screenDevelopmentVisualActions(scene, { key: 'g5', version: 'g5.v15' })).toEqual({
+      actions: [shape, table, plainText],
+    });
+  });
+
   it('DG4-L6 T3: a pinned version never keeps a wb_transform; g5.v16 does', () => {
     const transform = { id: 't1', type: 'wb_transform', elementId: 'wb_1', kind: 'equivalence' };
     const scene = { actions: [speech, formed, transform] };

@@ -421,3 +421,103 @@ describe('g5.v16 guard: references, connectors and owned erase (DG4-L6 T1/T5, pr
     expect(speechOf(out)).toEqual([input[0], input[2]]);
   });
 });
+
+describe('g5.v16 guard: regions (DG4-L6 T4, prep §3.5)', () => {
+  const placed = (type: string, region: unknown, extra: Record<string, unknown>): Action =>
+    ({ id: `m${++n}`, type, region, ...extra }) as unknown as Action;
+  function run(input: Action[]) {
+    const logs: string[] = [];
+    const out = normalizeLectureBoard(input, {
+      eligible: true,
+      profile: 'g5.v16',
+      logger: { debug() {}, info() {}, error() {}, warn: (message) => logs.push(message) },
+    });
+    return {
+      out,
+      logs,
+      board: out.filter((a) => a.type.startsWith('wb_draw_')) as unknown as Record<
+        string,
+        unknown
+      >[],
+    };
+  }
+
+  it('N-REG-01: the k-th compare rows share the lower y; the regions are kept', () => {
+    const { board, logs } = run([
+      speech('S0'),
+      placed('wb_draw_text', 'compare_right', {
+        content: 'كلوريد الصوديوم',
+        x: 520,
+        y: 120,
+        fontSize: 24,
+      }),
+      placed('wb_draw_text', 'compare_left', { content: 'الماء', x: 60, y: 120, fontSize: 24 }),
+      speech('S1'),
+      placed('wb_draw_latex', 'compare_right', { latex: '\\mathrm{NaCl}', x: 520, y: 200 }),
+      placed('wb_draw_latex', 'compare_left', { latex: '\\mathrm{H}_2\\mathrm{O}', x: 60, y: 210 }),
+      speech('S2'),
+    ]);
+    expect(logs.filter((line) => line.includes('WB_'))).toEqual([]);
+    expect(board.map((f) => [f.region, f.y])).toEqual([
+      ['compare_right', 120],
+      ['compare_left', 120],
+      ['compare_right', 210],
+      ['compare_left', 210],
+    ]);
+  });
+
+  it('a coordinate label is never moved by the comparison rows', () => {
+    const { board } = run([
+      speech('S0'),
+      placed('wb_draw_text', 'compare_right', {
+        content: '(1، 11)',
+        x: 605,
+        y: 135,
+        width: 120,
+        height: 40,
+      }),
+      placed('wb_draw_text', 'compare_left', {
+        content: '(1، 6)',
+        x: 155,
+        y: 225,
+        width: 120,
+        height: 40,
+      }),
+      speech('S1'),
+    ]);
+    expect(board.map((f) => f.y)).toEqual([135, 225]);
+  });
+
+  it('a drawing is kept inside its region box; lines are spaced per region', () => {
+    const { board } = run([
+      speech('S0'),
+      placed('wb_draw_latex', 'reference', { latex: 'y = mx + b', x: 60, y: 300 }),
+      placed('wb_draw_latex', 'work', { latex: 'y = 3x + 8', x: 700, y: 40 }),
+      placed('wb_draw_line', 'graph', { startX: 100, startY: 480, endX: 990, endY: 480 }),
+      speech('S1'),
+    ]);
+    expect(board[0]).toMatchObject({ region: 'reference', y: 20, height: 80 });
+    expect(board[1]).toMatchObject({ region: 'work', x: 80, y: 110 });
+    expect(board[2]).toMatchObject({ region: 'graph', startX: 520, endX: 960 });
+  });
+
+  it('F-REG-03: an unknown region is dropped and logged only; the drawing stays', () => {
+    const { board, logs, out } = run([
+      speech('S0'),
+      placed('wb_draw_latex', 'sidebar', { latex: 'y = 3x + 8', x: 60, y: 40 }),
+      speech('S1'),
+    ]);
+    expect(board).toHaveLength(1);
+    expect(board[0]).not.toHaveProperty('region');
+    expect(board[0]).toMatchObject({ x: 60, y: 40 });
+    expect(logs).toContain('[Lecture board] WB_REGION_UNKNOWN');
+    expect(checkLectureBoardPhase(out, { profile: 'g5.v16' })).toEqual([]);
+  });
+
+  it('without regions the spacing is exactly the default profile’s', () => {
+    const input = [speech('S0'), latex('y = 1'), latex('y = 2'), speech('S1')];
+    const strip = (actions: readonly Action[]) =>
+      actions.map(({ id: _id, ...rest }) => rest as Record<string, unknown>);
+    expect(strip(run(input).out)).toEqual(strip(normalizeLectureBoard(input, { eligible: true })));
+  });
+});

@@ -323,6 +323,78 @@ function projectConnector(p: Fields): { fields: Fields } | { strip: string } {
   };
 }
 
+/** GTP DG4-L6 T4 (prep §3.5): the region boxes, inside the safe zone. */
+type Bounds = { left: number; top: number; right: number; bottom: number };
+const REGION_BOXES: Readonly<Record<string, Bounds>> = {
+  reference: { left: 20, top: 20, right: 980, bottom: 100 },
+  work: { left: 40, top: 110, right: 480, bottom: 542 },
+  graph: { left: 520, top: 110, right: 960, bottom: 542 },
+  compare_right: { left: 510, top: 110, right: 960, bottom: 542 },
+  compare_left: { left: 40, top: 110, right: 490, bottom: 542 },
+};
+const regionOf = (fields: Fields | undefined): Bounds | undefined =>
+  typeof fields?.region === 'string' ? REGION_BOXES[fields.region] : undefined;
+
+/** A projected drawing kept inside its region box (a line: its endpoints). In place. */
+function placeInRegion(fields: Fields, bounds: Bounds): void {
+  if (fields.startX !== undefined) {
+    fields.startX = clamp(fields.startX as number, bounds.left, bounds.right);
+    fields.endX = clamp(fields.endX as number, bounds.left, bounds.right);
+    fields.startY = clamp(fields.startY as number, bounds.top, bounds.bottom);
+    fields.endY = clamp(fields.endY as number, bounds.top, bounds.bottom);
+    return;
+  }
+  const width = Math.min(fields.width as number, bounds.right - bounds.left);
+  const height = Math.min(fields.height as number, bounds.bottom - bounds.top);
+  fields.width = width;
+  fields.height = height;
+  fields.x = clamp(fields.x as number, bounds.left, bounds.right - width);
+  fields.y = clamp(fields.y as number, bounds.top, bounds.bottom - height);
+}
+
+/** V3's coordinate label (`(1، 11)`): a graph label, never moved by the comparison rows. */
+const COORDINATE_LABEL = /^\(\s*-?\d+(?:\.\d+)?\s*[،,]\s*-?\d+(?:\.\d+)?\s*\)$/;
+const isCoordinateLabel = (content: unknown): boolean =>
+  typeof content === 'string' &&
+  COORDINATE_LABEL.test(
+    content.replace(/[٠-٩]/g, (digit) => String(digit.charCodeAt(0) - 0x0660)).trim(),
+  );
+
+/**
+ * GTP DG4-L6 T4: lines one under another are spaced within their own region (a drawing
+ * without a region keeps today's rule), then kept inside it; with both compare regions,
+ * the k-th text or formula line on each side shares the lower of the two y values
+ * (coordinate labels excluded).
+ */
+function spaceByRegion(order: readonly number[], rebuilt: Map<number, Fields>): void {
+  const groups = new Map<string, number[]>();
+  for (const index of order) {
+    const key = (rebuilt.get(index)?.region as string | undefined) ?? '';
+    groups.set(key, [...(groups.get(key) ?? []), index]);
+  }
+  for (const [key, group] of groups) {
+    spaceStackedLines(group, (index) => rebuilt.get(index));
+    const bounds = REGION_BOXES[key];
+    if (bounds) group.forEach((index) => placeInRegion(rebuilt.get(index)!, bounds));
+  }
+  const rows = (region: string) =>
+    (groups.get(region) ?? [])
+      .map((index) => rebuilt.get(index)!)
+      .filter(
+        (fields) =>
+          fields.latex !== undefined ||
+          (fields.content !== undefined && !isCoordinateLabel(fields.content)),
+      );
+  const right = rows('compare_right');
+  const left = rows('compare_left');
+  for (let k = 0; k < Math.min(right.length, left.length); k++) {
+    const y = Math.max(right[k]!.y as number, left[k]!.y as number);
+    for (const fields of [right[k]!, left[k]!]) {
+      fields.y = Math.min(y, regionOf(fields)!.bottom - (fields.height as number));
+    }
+  }
+}
+
 const TRANSFORM_KINDS: readonly unknown[] = [
   'equivalence',
   'approximation',
@@ -382,6 +454,17 @@ function projectDrawingV16(
   if (!fields) return { strip: 'WB_GUARD_PROJECTION' };
   const { formation, code } = checkedFormation(action.type, p.formation, fields);
   if (code) log.warn(`[Lecture board] ${code}`);
+  // T4 (prep §3.5): a known region places the drawing inside its box; an unknown value
+  // is dropped (repaired, logged only).
+  if (p.region !== undefined) {
+    const bounds = typeof p.region === 'string' ? REGION_BOXES[p.region] : undefined;
+    if (bounds) {
+      placeInRegion(fields, bounds);
+      fields.region = p.region;
+    } else {
+      log.warn('[Lecture board] WB_REGION_UNKNOWN');
+    }
+  }
   return { fields: formation ? { ...fields, formation } : fields };
 }
 
@@ -727,7 +810,7 @@ function normalizeLectureBoardV16(
     mintedIds,
   );
   if (refCode) return report(speechOnly(refCode));
-  spaceStackedLines(keptDrawings, (index) => rebuilt.get(index));
+  spaceByRegion(keptDrawings, rebuilt);
   shiftOverlappingLines(keptDrawings, (index) => rebuilt.get(index));
   placeConnectors(keptDrawings, rebuilt, new Map([...mintedIds].map(([index, id]) => [id, index])));
 

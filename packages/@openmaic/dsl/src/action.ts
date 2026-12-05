@@ -340,6 +340,8 @@ export interface WbDrawTextAction extends ActionBase {
   color?: string; // default '#333333'
   /** GTP DG4-WP2: progressive writing (g5.v16 lecture board only). */
   formation?: BoardFormation;
+  /** GTP DG4-WP5 T4: the board region it is placed in (g5.v16 lecture board only). */
+  region?: BoardRegion;
 }
 
 /** Draw shape on whiteboard (wait for render) */
@@ -352,6 +354,8 @@ export interface WbDrawShapeAction extends ActionBase {
   width: number;
   height: number;
   fillColor?: string; // default '#5b9bd5'
+  /** GTP DG4-WP5 T4: the board region it is placed in (g5.v16 lecture board only). */
+  region?: BoardRegion;
 }
 
 /** Draw chart on whiteboard (wait for render) */
@@ -383,6 +387,8 @@ export interface WbDrawLatexAction extends ActionBase {
   color?: string; // default '#000000'
   /** GTP DG4-WP2: progressive writing (g5.v16 lecture board only). */
   formation?: BoardFormation;
+  /** GTP DG4-WP5 T4: the board region it is placed in (g5.v16 lecture board only). */
+  region?: BoardRegion;
 }
 
 /** Draw table on whiteboard (wait for render) */
@@ -396,6 +402,8 @@ export interface WbDrawTableAction extends ActionBase {
   data: string[][]; // Simplified 2D string array, first row is header
   outline?: { width: number; style: string; color: string };
   theme?: { color: string };
+  /** GTP DG4-WP5 T4: the board region it is placed in (g5.v16 lecture board only). */
+  region?: BoardRegion;
 }
 
 /** Draw line/arrow on whiteboard (wait for render) */
@@ -421,10 +429,19 @@ export interface WbDrawLineAction extends ActionBase {
   relation?: BoardConnectorRelation;
   /** A short learner-visible label written beside the connector's midpoint. */
   label?: string;
+  /** GTP DG4-WP5 T4: the board region it is placed in (g5.v16 lecture board only). */
+  region?: BoardRegion;
 }
 
 /** GTP DG4-WP5 T1: what a board connector says about its two drawings. */
 export type BoardConnectorRelation = 'causal' | 'logical' | 'spatial' | 'procedural';
+
+/**
+ * GTP DG4-WP5 T4 (prep §3.5): a board region. `reference` is a top band kept for the
+ * rule; a comparison puts its first item in `compare_right` (Arabic reading order) and
+ * its second in `compare_left`.
+ */
+export type BoardRegion = 'reference' | 'work' | 'graph' | 'compare_right' | 'compare_left';
 
 /** Clear all whiteboard elements */
 export interface WbClearAction extends ActionBase {

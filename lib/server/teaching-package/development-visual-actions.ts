@@ -64,10 +64,13 @@ const NO_CAPABILITIES: ReadonlySet<string> = new Set();
  * Action already (d-12), so only generation screens them.
  */
 const BOARD_ADDITION_FIELDS: Readonly<Record<string, readonly string[]>> = {
-  wb_draw_text: ['formation'],
-  wb_draw_latex: ['formation'],
+  // DG4-L5 formation; DG4-L6 T4 regions on every drawing.
+  wb_draw_text: ['formation', 'region'],
+  wb_draw_latex: ['formation', 'region'],
   // DG4-L6 T1: element-bound connectors.
-  wb_draw_line: ['from', 'to', 'relation', 'label'],
+  wb_draw_line: ['from', 'to', 'relation', 'label', 'region'],
+  wb_draw_shape: ['region'],
+  wb_draw_table: ['region'],
 };
 
 /** DG4-L6 T3: the board verbs only the development version generates (dropped elsewhere). */
@@ -100,7 +103,8 @@ function screenBoardAdditions(actions: readonly unknown[]): unknown[] {
 /**
  * A generated scene as its version may keep it: for a version outside the set, every
  * DG4 addition is removed (the same projection a client without capabilities receives),
- * and so is every lecture board addition (G-9: `formation`). The SAME object when nothing
+ * and so is every lecture board addition (G-9: `formation`, the connector fields, `region`
+ * and the `wb_transform` verb). The SAME object when nothing
  * is removed, so today's scenes pass through untouched.
  */
 export function screenDevelopmentVisualActions<T extends { actions?: unknown }>(

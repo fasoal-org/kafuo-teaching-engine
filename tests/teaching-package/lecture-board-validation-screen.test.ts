@@ -263,7 +263,19 @@ describe('GTP DG4-L6: guarded WP5 boards through the screen', () => {
     expect(JSON.stringify(withoutLectureBoard(scene))).not.toContain('wb_transform');
   });
 
-  it.each(['N-CONN-01', 'N-DEL-01', 'N-TR-01'])(
+  it.each([
+    ['F-REG-01', 'WB_COMPARE_SCALE_MISMATCH'],
+    ['F-REG-02', 'WB_COMPARE_UNPAIRED'],
+  ])('T4 %s: V11 keeps the guarded comparison and flags %s', (id, code) => {
+    const { scene, ctx } = guarded(id);
+    const board = boardOf(scene.actions);
+    expect(board.some((a) => 'region' in (a as object))).toBe(true);
+    expect(screenLectureBoardValidation(scene, { ...ctx, mode: 'enforce' })).toBe('unverified');
+    expect(boardOf(scene.actions)).toEqual(board);
+    expect((scene.visualValidation as { board: { codes: string[] } }).board.codes).toContain(code);
+  });
+
+  it.each(['N-CONN-01', 'N-DEL-01', 'N-TR-01', 'N-REG-01', 'F-REG-03'])(
     '%s: the guarded board passes and is kept',
     (id) => {
       const { scene, ctx } = guarded(id);

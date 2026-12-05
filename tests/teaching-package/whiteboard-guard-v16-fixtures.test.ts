@@ -32,6 +32,7 @@ const V16_EXPECTATIONS = JSON.parse(
       formation?: 'kept' | 'dropped';
       parts?: number;
       connector?: Record<string, unknown>;
+      alignedY?: number[];
       guardLogs: string[];
       findings: string[];
     }
@@ -83,6 +84,13 @@ describe('DG4-L2 guard profiles over the seeded fixtures', () => {
       if (want.findings.length > 0) {
         // A strip: the board goes, every speech stays (D-5).
         expect(out, id).toEqual(input.filter((action) => action.type === 'speech'));
+      }
+      if (want.alignedY) {
+        const rows = out.filter((action) => 'region' in action) as unknown as { y: number }[];
+        expect(
+          rows.map((row) => row.y),
+          id,
+        ).toEqual(want.alignedY);
       }
       if (want.connector) {
         const line = out.find((action) => 'from' in action);
