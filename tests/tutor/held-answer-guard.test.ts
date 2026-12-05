@@ -11,6 +11,16 @@ vi.mock('@/lib/logger', () => ({
   createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
 }));
 
+const piMocks = vi.hoisted(() => ({ grants: [] as unknown[], resolveHelpAnchor: vi.fn() }));
+vi.mock('@/lib/server/teaching-package/editor-grant', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/server/teaching-package/editor-grant')>()),
+  readEditorGrants: () => piMocks.grants,
+}));
+vi.mock('@/lib/server/tutor/help-service', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/server/tutor/help-service')>()),
+  resolveHelpAnchor: piMocks.resolveHelpAnchor,
+}));
+
 import { bufferHeldAnswerReplies } from '@/lib/chat/pi/held-answer-buffer';
 import {
   guideAnswersByUnit,
@@ -257,6 +267,58 @@ describe('Pi (D-6): buffer-then-check', () => {
     );
     expect(capable).toBeNull();
     expect(resolveDeps).not.toHaveBeenCalled();
+    vi.unstubAllEnvs();
+  });
+
+  it('a learner grant on a current scene the client holds with the hold marker gets the guard', async () => {
+    vi.stubEnv('DATABASE_URL', 'postgres://stub');
+    vi.stubEnv('TEACHING_ENGINE_SERVICE_KEY', 'svc');
+    piMocks.grants = [
+      {
+        purpose: 'learner',
+        tenantId: '7',
+        versionId: 'tpv-1',
+        stageId: 'stage-1',
+        student: { studentRef: 'ref-1' },
+      },
+    ];
+    const anchor = { sceneText: '3، 6، 9، ...' };
+    rememberHeldAnswers(anchor, [NUMBER]);
+    piMocks.resolveHelpAnchor.mockReset().mockResolvedValue(anchor);
+    const resolveDeps = vi.fn(async () => ({ pool: {} }) as never);
+    const guard = await resolvePiReplyGuard(
+      new Headers(),
+      {
+        stage: { id: 'stage-1', language: 'ar' },
+        currentSceneId: 'scene-check',
+        scenes: [{ id: 'scene-check', actions: [], attemptBoundary: { state: 'held' } }],
+      },
+      resolveDeps,
+    );
+    expect(resolveDeps).toHaveBeenCalledTimes(1);
+    expect(piMocks.resolveHelpAnchor.mock.calls[0]![2]).toMatchObject({
+      versionId: 'tpv-1',
+      stageId: 'stage-1',
+      sceneId: 'scene-check',
+      attemptReleaseCapable: true,
+    });
+    expect(guard?.language).toBe('ar');
+    expect(guard?.check('الحد التالي 12')).toBe(true);
+    expect(guard?.check('لاحظ الفرق بين 3 و 6.')).toBe(false);
+    // The same request on a scene that comes back not held: no guard.
+    piMocks.resolveHelpAnchor.mockResolvedValue({ sceneText: 'x' });
+    expect(
+      await resolvePiReplyGuard(
+        new Headers(),
+        {
+          stage: { id: 'stage-1' },
+          currentSceneId: 'scene-check',
+          scenes: [{ id: 'scene-check', actions: [], attemptBoundary: { state: 'held' } }],
+        },
+        resolveDeps,
+      ),
+    ).toBeNull();
+    piMocks.grants = [];
     vi.unstubAllEnvs();
   });
 });

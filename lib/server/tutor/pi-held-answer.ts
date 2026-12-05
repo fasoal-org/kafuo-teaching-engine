@@ -46,8 +46,15 @@ export async function resolvePiReplyGuard(
   if (typeof stageId !== 'string' || !stageId || typeof sceneId !== 'string' || !sceneId) {
     return null;
   }
-  const capable = declaresAttemptRelease(headers);
   const scenes = Array.isArray(storeState.scenes) ? storeState.scenes : [];
+  // A capable client (the TE web learner's document reads declare the capability, its Pi
+  // requests do not) holds its current scene with the hold's marker: that marker counts as
+  // the declaration. A forged marker only adds a guard and a read to the sender's own
+  // session; a legacy client never receives one on existing content.
+  const current = scenes.find((scene) => (scene as { id?: unknown } | null)?.id === sceneId) as
+    | { attemptBoundary?: { state?: unknown } }
+    | undefined;
+  const capable = declaresAttemptRelease(headers) || current?.attemptBoundary?.state === 'held';
   // The legacy case: no capability and nothing new in what the client holds. No read.
   if (!capable && !isNewContentStage(scenes)) return null;
   let grant;
