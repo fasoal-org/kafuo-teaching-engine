@@ -362,6 +362,42 @@ describe('generation tools on a governed Stage (W4)', () => {
     expect(deriveSceneAlignment(after)).toMatchObject({ state: 'current', aligned: true });
   });
 
+  it('GT-07: on a g5.v16 Stage the workbench output is marked ungoverned, never stamped as governed generation; g5.v15 unchanged', async () => {
+    const run = async (version: string) => {
+      const { stageId } = await seedGovernedStage({ version });
+      const { generateActions, generateScene } = tools();
+      const actionsOutcome = await generateActions.execute(
+        'call-a',
+        { stageId, order: 1 } as never,
+        undefined,
+      );
+      const afterActions = (await makeStore().loadDocument(stageId))!.scenes[0]!;
+      const sceneOutcome = await generateScene.execute(
+        'call-s',
+        { stageId, order: 1, title: 'Opening', brief: 'Rewrite it', type: 'slide' } as never,
+        undefined,
+      );
+      const afterScene = (await makeStore().loadDocument(stageId))!.scenes[0]!;
+      return { actionsOutcome, afterActions, sceneOutcome, afterScene };
+    };
+    const v16 = await run('g5.v16');
+    for (const outcome of [v16.actionsOutcome, v16.sceneOutcome]) {
+      expect((outcome.details as { governance?: string }).governance).toBe('ungoverned_workbench');
+    }
+    for (const scene of [v16.afterActions, v16.afterScene]) {
+      expect(scene.generationIssues?.map((issue) => issue.code)).toContain(
+        'WORKBENCH_UNGOVERNED_OUTPUT',
+      );
+      expect(deriveSceneAlignment(scene)).not.toMatchObject({ state: 'current', aligned: true });
+    }
+    const v15 = await run('g5.v15');
+    for (const outcome of [v15.actionsOutcome, v15.sceneOutcome]) {
+      expect(outcome.details).not.toHaveProperty('governance');
+    }
+    expect(v15.afterActions.alignmentBaseline?.origin).toBe('generation');
+    expect(v15.afterActions.generationIssues ?? []).toEqual([]);
+  });
+
   it('g5.v12 (W2.5, review LOW-2): generate_scene and generate_actions pass bookPartOpener; g5.v11 never', async () => {
     const optionsAfter = async (version: string) => {
       const { stageId } = await seedGovernedStage({ version });

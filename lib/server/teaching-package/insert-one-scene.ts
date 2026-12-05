@@ -28,6 +28,7 @@ import {
   type PdfImage,
   type SceneActionsFallback,
   type SceneOutline,
+  type SourceUnitText,
 } from '@openmaic/generation';
 
 import type { AppStage } from '@/lib/document-store/persistence-types';
@@ -151,6 +152,12 @@ export interface InsertOneSceneInput {
    * → the validators see no source text (warn-only runs are unaffected).
    */
   boardSourceTexts?: readonly string[];
+  /**
+   * GT-07 (g5.v16 only): the chosen units' book text, the inserted slide's source
+   * boundary for its content and narration, as full generation gives them. Absent on
+   * every other version (their prompts unchanged).
+   */
+  sourceUnits?: readonly SourceUnitText[];
   now?: () => number;
   /** Test seams. */
   generateContent?: typeof generateSceneContent;
@@ -278,6 +285,7 @@ export async function insertOneScene(input: InsertOneSceneInput): Promise<Insert
   // Re-review finding 5c: what the kept try-it slide may still state after its check
   // (canvas or narration); it is marked like the run's, so the reviewer sees it.
   const leaks: GuideAnswerFinding[] = [];
+  const developmentInsert = isDevelopmentTeachingModel(input.teachingModel);
   const generateSlide = (correctiveNote?: string) =>
     generateContent(outline, input.aiCallFor(sceneContentStage('slide')), {
       agents,
@@ -286,6 +294,9 @@ export async function insertOneScene(input: InsertOneSceneInput): Promise<Insert
       allowProceduralSkill: true,
       ...(assignedImages.length > 0 ? { assignedImages, imageMapping } : {}),
       ...(input.governed ? { resolvedSkills: input.governed.resolvedSkills } : {}),
+      // GT-07 (g5.v16 only): the Flow position and the source boundary of full generation.
+      ...(developmentInsert && input.governed ? { flowContext: input.governed.flowContext } : {}),
+      ...(developmentInsert && input.sourceUnits?.length ? { sourceUnits: input.sourceUnits } : {}),
       ...(isTeacherParityModel(input.teachingModel) ? { visibleWorkingSteps: true } : {}),
       // g5.v10 (learner-first plan W4): the same canvas rules as the run.
       ...(isLearnerFirstModel(input.teachingModel) ? { learnerFirst: true } : {}),
@@ -389,6 +400,9 @@ export async function insertOneScene(input: InsertOneSceneInput): Promise<Insert
               ...(correctiveContext ? { correctiveContext } : {}),
               ...(input.governed ? { flowContext: input.governed.flowContext } : {}),
               ...(input.governed ? { resolvedSkills: input.governed.resolvedSkills } : {}),
+              ...(developmentInsert && input.sourceUnits?.length
+                ? { sourceUnits: input.sourceUnits }
+                : {}),
               ...(assignedImages.length > 0
                 ? { imageNotes: buildNarrationImageNotes(outline, assignedImages, imageMapping) }
                 : {}),

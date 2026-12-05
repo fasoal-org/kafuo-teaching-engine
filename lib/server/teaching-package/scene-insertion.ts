@@ -50,6 +50,7 @@ import {
 import {
   isBoardV16Model,
   isBookPartPlacementModel,
+  isDevelopmentTeachingModel,
   isGuideAnswerModel,
   isTeacherParityModel,
   resolveSacredExerciseUnitIds,
@@ -1178,6 +1179,17 @@ export async function insertGeneratedSlide(
       // GTP DG4-L1: the chosen units' text for the checked board's validators.
       ...(isBoardV16Model(context.version.teachingModel, stage.subjectCode)
         ? { boardSourceTexts: chosenUnits.map((unit) => unit.normalizedText) }
+        : {}),
+      // GT-07 (g5.v16 only): the chosen units as the inserted slide's source boundary.
+      ...(isDevelopmentTeachingModel(context.version.teachingModel)
+        ? {
+            sourceUnits: chosenUnits.map((unit) => ({
+              id: unit.unitId,
+              title: unit.title,
+              contentRevisionId: unit.contentRevisionId,
+              text: unit.normalizedText,
+            })),
+          }
         : {}),
       // Quran and hadith (plan Q-14): a package generated under the rule pins
       // its book quotes; the chosen units' text supplies their exact wording.

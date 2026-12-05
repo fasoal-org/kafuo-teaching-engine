@@ -34,6 +34,7 @@ import {
 } from '@/lib/persistence/teaching-package';
 import {
   isBookPartPlacementModel,
+  isDevelopmentTeachingModel,
   isGuideAnswerModel,
   isLearnerFirstModel,
   isLessonBudgetModel,
@@ -823,8 +824,12 @@ export async function regenerateSlideScene(
       retainedUnitsResult && retainedUnitsResult.lineageStatus !== 'unavailable'
         ? retainedUnitsResult.units
         : null;
+    // GT-07 (g5.v16 only): a regenerated quiz keeps its source boundary too (the cited
+    // units' book text, as full generation gives the quiz writer). Every other version:
+    // slides only, as before.
     const slideSourceUnits =
-      row.previousScene.type === 'slide' && retainedUnits
+      (row.previousScene.type === 'slide' || isDevelopmentTeachingModel(version.teachingModel)) &&
+      retainedUnits
         ? retainedUnits.map((unit) => {
             const text = sacredExerciseUnitIds?.includes(unit.unitId)
               ? withoutSacredItems(unit.normalizedText)

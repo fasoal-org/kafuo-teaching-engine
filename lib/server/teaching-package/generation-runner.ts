@@ -115,6 +115,7 @@ import {
   isBoardV16Model,
   isBookPartPlacementModel,
   isGuideAnswerModel,
+  isDevelopmentTeachingModel,
   isLearnerFirstModel,
   isLessonBudgetModel,
   isSacredExerciseElement,
@@ -129,6 +130,7 @@ import {
   withTypedPracticeUnits,
   type PlanWarning,
 } from '@/lib/server/teaching-package/book-coverage';
+import { intentPlanWarnings } from '@/lib/server/teaching-package/intent-preservation';
 import {
   bookPartsRequirement,
   bookPartMapFor,
@@ -2134,6 +2136,12 @@ async function runKafuoAttempt(
                   if (coverageBook?.bookPartPlacement === true) {
                     planWarnings = bookPartPlacementWarnings(settled, coverageBook);
                   }
+                  // GT-07 (g5.v16 only): the plan's teaching-intent diagnostics (an
+                  // unresolved question or thread, a duplicate open, an unknown resolve)
+                  // join the run's plan warnings for the reviewer. Warnings only.
+                  if (isDevelopmentTeachingModel(kafuo.teachingModel)) {
+                    planWarnings = [...planWarnings, ...intentPlanWarnings(settled)];
+                  }
                   // Experiment (owner, 1 Dec 2026, audit RC5), g5.v13 only: the first slide
                   // of a key concept that is not classified `definition` gets a writer note
                   // to present and explain the unit's formal definition there, if it states
@@ -2262,6 +2270,13 @@ async function runKafuoAttempt(
                 if (trimResult.ran) {
                   log.info(
                     `Teaching package attempt ${attemptId}: F4 narration trim pass trimmed ${trimResult.trimmedSceneIds.length} slide(s), kept original on ${trimResult.rejectedSceneIds.length} slide(s)`,
+                  );
+                }
+                // GT-07 (g5.v16 only): a trim that dropped a tagged question or thread was
+                // not kept; named by scene and intent id (never narration text).
+                for (const dropped of trimResult.intentDropped ?? []) {
+                  log.warn(
+                    `Teaching package attempt ${attemptId}: the narration trim of scene ${dropped.sceneId} dropped tagged intent ${dropped.ids.join(', ')}; the original narration was kept`,
                   );
                 }
               },

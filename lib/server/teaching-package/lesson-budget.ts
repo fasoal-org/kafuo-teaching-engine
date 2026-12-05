@@ -27,6 +27,7 @@ import {
   type CoverageBookStructure,
 } from '@/lib/server/teaching-package/book-coverage';
 import { mapWithConcurrency } from '@/lib/utils/concurrency';
+import { droppedIntentIds, spokenTextOf } from '@/lib/server/teaching-package/intent-preservation';
 import type { BookUnitFacts } from '@/lib/server/teaching-package/hidden-step-types';
 import {
   FactHaystack,
@@ -281,6 +282,12 @@ export interface NarrationTrimPassResult {
   ran: boolean;
   trimmedSceneIds: string[];
   rejectedSceneIds: string[];
+  /**
+   * GT-07 (g5.v16 only): the rejected trims that dropped the slide's tagged question or
+   * thread (`droppedIntentIds`), by scene id with the dropped ids. Absent on every other
+   * version and when none dropped one.
+   */
+  intentDropped?: Array<{ sceneId: string; ids: string[] }>;
 }
 
 export interface NarrationTrimActionLike {
@@ -371,6 +378,7 @@ export async function runLessonBudgetNarrationTrimPass<
 
   const trimmedSceneIds: string[] = [];
   const rejectedSceneIds: string[] = [];
+  const intentDropped: Array<{ sceneId: string; ids: string[] }> = [];
   const sceneById = new Map(scenes.map((s) => [s.id, s]));
 
   // Experiment C5.6 (owner, 1 Dec 2026, N1 narration): the trim narrations may run side by
@@ -424,6 +432,21 @@ export async function runLessonBudgetNarrationTrimPass<
       .join(' ');
     const visibleCanvasText = (outline.keyPoints ?? []).join('\n');
 
+    // GT-07 (g5.v16 only): the trim keeps the slide's tagged question or thread, checked
+    // (not only asked for): a trim that drops one is not kept, as a dropped fact is not.
+    const droppedIntents = developmentModel
+      ? droppedIntentIds(
+          outlines,
+          outline.id,
+          spokenTextOf(scene.actions as never),
+          spokenTextOf(nextActions as never),
+        )
+      : [];
+    if (droppedIntents.length > 0) {
+      rejectedSceneIds.push(scene.id);
+      intentDropped.push({ sceneId: scene.id, ids: droppedIntents });
+      continue;
+    }
     if (trimPreservesPlannedFacts(outline, visibleCanvasText, trimmedSpeechText, factUnits)) {
       scene.actions = nextActions;
       trimmedSceneIds.push(scene.id);
@@ -432,7 +455,12 @@ export async function runLessonBudgetNarrationTrimPass<
     }
   }
 
-  return { ran: true, trimmedSceneIds, rejectedSceneIds };
+  return {
+    ran: true,
+    trimmedSceneIds,
+    rejectedSceneIds,
+    ...(intentDropped.length > 0 ? { intentDropped } : {}),
+  };
 }
 
 /**

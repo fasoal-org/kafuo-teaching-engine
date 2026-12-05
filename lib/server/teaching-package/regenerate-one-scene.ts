@@ -1175,17 +1175,7 @@ async function slideActions(
   const narrationOf = (narrationDirective: string | undefined) => {
     // GTP DG2-WP4 W4 (g5.v16 only): the plan's live intents, and on MATH the same
     // independence as full generation. Every other version: today's context.
-    const sceneCtx = actionContext(
-      input.scenes as Scene[],
-      pre as Scene,
-      isDevelopmentTeachingModel(input.teachingModel)
-        ? {
-            outlines: (input.outlineSnapshot?.outlines ?? []) as SceneOutline[],
-            currentOutlineId: outline.id,
-            mathIndependent: isOneSlideCheckLesson(input.teachingModel, input.stage.subjectCode),
-          }
-        : undefined,
-    );
+    const sceneCtx = regenerationActionContext(input, pre, outline.id);
     const spokenScript = resolveSpokenScriptOptions(input.stage.language, input.registerPolicy);
     return generateRegisterCompliantActions(
       async (registerCorrection) => {
@@ -1404,6 +1394,30 @@ async function regenerateSlideNarration(
 }
 
 /**
+ * The narration page context of a regenerated Scene: on the development Teaching Model
+ * (g5.v16, DG2-WP4 W4 and GT-07) the plan's live intents and, on a MATH lesson, the same
+ * narration independence as full generation; every other version today's context
+ * exactly. One builder for the slide and the quiz regeneration.
+ */
+function regenerationActionContext(
+  input: RegenerateOneSceneInput,
+  pre: AppScene,
+  outlineId: string,
+) {
+  return actionContext(
+    input.scenes as Scene[],
+    pre as Scene,
+    isDevelopmentTeachingModel(input.teachingModel)
+      ? {
+          outlines: (input.outlineSnapshot?.outlines ?? []) as SceneOutline[],
+          currentOutlineId: outlineId,
+          mathIndependent: isOneSlideCheckLesson(input.teachingModel, input.stage.subjectCode),
+        }
+      : undefined,
+  );
+}
+
+/**
  * A reviewer's regeneration of one quiz Scene (3 Oct 2026) — the slide path's
  * contract, minus the canvas: the outline seeded from the persisted Scene, the
  * reviewer's requirements (with the current questions) as the edit directive,
@@ -1467,12 +1481,27 @@ async function regenerateQuizScene(
   // g5.v11 (review finding 2): an attempt's regenerated key is checked like the run's.
   const guard = guided?.guard ?? null;
   let settledOutline = outline;
+  // GT-07 (g5.v16 only): the quiz writer gets the governed context full generation gives
+  // it: the Flow position (which selects the typed-answer block and strips intent tags)
+  // and the cited units' book text. Every other version: today's inputs exactly.
+  const developmentQuiz = isDevelopmentTeachingModel(input.teachingModel);
+  const quizSource = developmentQuiz
+    ? resolveRegenerationSourceUnits(
+        sourceOutlineOf(input, outline),
+        input.sourceUnits,
+        input.reviewEvidence,
+      )
+    : null;
   const generateQuiz = (fromOutline: SceneOutline, correction?: string) =>
     generateContent(fromOutline, input.aiCallFor(sceneContentStage('quiz')), {
       agents,
       languageDirective,
       editDirective: correction ? `${editDirective}\n\n${correction}` : editDirective,
       ...(input.governed ? { resolvedSkills: input.governed.resolvedSkills } : {}),
+      ...(developmentQuiz && input.governed ? { flowContext: input.governed.flowContext } : {}),
+      ...(quizSource && quizSource.relevantUnits.length > 0
+        ? { sourceUnits: quizSource.relevantUnits }
+        : {}),
       ...sacredPromptOf(input),
       onFailure: (event) => {
         contentFailure = event;
@@ -1551,7 +1580,9 @@ async function regenerateQuizScene(
   const quizContent = content;
   let actions;
   try {
-    const sceneCtx = actionContext(input.scenes as Scene[], pre as Scene);
+    // GT-07 (g5.v16 only): the same page context as the slide regeneration and the run
+    // (the plan's live intents; on MATH no earlier narration). Others: today's context.
+    const sceneCtx = regenerationActionContext(input, pre, outline.id);
     const spokenScript = resolveSpokenScriptOptions(input.stage.language, input.registerPolicy);
     const narrate = (guideNote?: string) =>
       generateRegisterCompliantActions(

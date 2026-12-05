@@ -34,7 +34,10 @@ import type { Action } from '@/lib/types/action';
 import type { Scene } from '@/lib/types/stage';
 import { buildSceneAlignmentBaseline } from '@/lib/server/teaching-package/alignment';
 import { screenDevelopmentVisualActions } from '@/lib/server/teaching-package/development-visual-actions';
-import { isBookPartPlacementModel } from '@/lib/server/teaching-package/book-coverage';
+import {
+  isBookPartPlacementModel,
+  isDevelopmentTeachingModel,
+} from '@/lib/server/teaching-package/book-coverage';
 import type { GovernedRegenerationContext } from '@/lib/server/teaching-package/governed-regeneration';
 import { COURSE_STAGE_ID_DESCRIPTION } from './course-stage';
 import type { CourseToolDeps } from './course-tools';
@@ -415,6 +418,34 @@ export function actionContext(
       : {}),
     ...(liveIntents ? { liveIntents } : {}),
   };
+}
+
+/**
+ * GT-07: the staff workbench's `generate_scene` / `generate_actions` are standalone tools.
+ * On a development Teaching Model Stage (g5.v16) they write WITHOUT that version's
+ * generation context (no activity gate, no development verbs, no plan live intents), so
+ * their output is intentionally ungoverned there: never stamped as governed generation
+ * (no generation-origin baseline: it derives validation-required), marked on the Scene
+ * for the reviewer, and named in the tool result. Every other Stage: unchanged.
+ */
+export const UNGOVERNED_WORKBENCH = 'ungoverned_workbench';
+export const UNGOVERNED_WORKBENCH_ISSUE = {
+  code: 'WORKBENCH_UNGOVERNED_OUTPUT',
+  message:
+    'written by a staff workbench tool without the development Teaching Model generation context; regenerate it through the governed path before treating it as governed output',
+} as const;
+
+export function isUngovernedWorkbenchStage(
+  governed: Pick<GovernedRegenerationContext, 'teachingModel'> | null | undefined,
+): boolean {
+  return isDevelopmentTeachingModel(governed?.teachingModel);
+}
+
+/** The Scene with the workbench mark added once (other issues kept). */
+function markedUngoverned(scene: Scene): Scene {
+  const issues = scene.generationIssues ?? [];
+  if (issues.some((issue) => issue.code === UNGOVERNED_WORKBENCH_ISSUE.code)) return scene;
+  return { ...scene, generationIssues: [...issues, { ...UNGOVERNED_WORKBENCH_ISSUE }] };
 }
 
 /** Drop action names unknown to the current DSL before they reach persistence. */
@@ -824,7 +855,14 @@ export function buildGenerationTools(deps: GenerationToolDeps): AgentTool<never,
       );
       if (!built) return result('Page assembly failed; nothing was written.', {}, true);
       if (!legacyInPlace) assertGeneratedSlideScene(built);
-      const scene = (governed ? stampGenerationBaseline(built as Scene) : built) as Scene;
+      const ungoverned = isUngovernedWorkbenchStage(governed);
+      const scene = (
+        ungoverned
+          ? markedUngoverned(built as Scene)
+          : governed
+            ? stampGenerationBaseline(built as Scene)
+            : built
+      ) as Scene;
       await runStageMutation(signal, () =>
         putSceneBringingCurrent(deps.store, params.stageId, scene),
       );
@@ -854,12 +892,13 @@ export function buildGenerationTools(deps: GenerationToolDeps): AgentTool<never,
           mediaPlaceholders.length
             ? ` ${mediaPlaceholders.length} media placeholder(s) still render as skeletons.`
             : ''
-        }`,
+        }${ungoverned ? ` Marked ungoverned: ${UNGOVERNED_WORKBENCH_ISSUE.message}.` : ''}`,
         {
           sceneId: scene.id,
           order: scene.order,
           type: scene.type,
           actionCount: actions.length,
+          ...(ungoverned ? { governance: UNGOVERNED_WORKBENCH } : {}),
           skill: skill?.id,
           ...(skillViolations.length ? { skillViolations } : {}),
           ...(mediaPlaceholders.length ? { mediaPlaceholders } : {}),
@@ -927,8 +966,13 @@ export function buildGenerationTools(deps: GenerationToolDeps): AgentTool<never,
       // generation-origin baseline is stamped after the final Actions exist
       // (governed runs only; buildSceneAlignmentBaseline returns null for an
       // unclassified Scene, which then derives validation-required).
+      const ungoverned = isUngovernedWorkbenchStage(governed);
       const next = (
-        governed ? stampGenerationBaseline({ ...scene, actions } as Scene) : { ...scene, actions }
+        ungoverned
+          ? markedUngoverned({ ...scene, actions } as Scene)
+          : governed
+            ? stampGenerationBaseline({ ...scene, actions } as Scene)
+            : { ...scene, actions }
       ) as Scene;
       await runStageMutation(signal, () =>
         putSceneBringingCurrent(deps.store, params.stageId, next),
@@ -962,11 +1006,17 @@ export function buildGenerationTools(deps: GenerationToolDeps): AgentTool<never,
           });
         }
       }
-      return result(`Persisted ${actions.length} known actions for "${scene.title}".`, {
-        sceneId: scene.id,
-        actions,
-        ...(audio ? { audio } : {}),
-      });
+      return result(
+        `Persisted ${actions.length} known actions for "${scene.title}".${
+          ungoverned ? ` Marked ungoverned: ${UNGOVERNED_WORKBENCH_ISSUE.message}.` : ''
+        }`,
+        {
+          sceneId: scene.id,
+          actions,
+          ...(ungoverned ? { governance: UNGOVERNED_WORKBENCH } : {}),
+          ...(audio ? { audio } : {}),
+        },
+      );
     },
   };
 

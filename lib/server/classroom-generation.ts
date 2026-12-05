@@ -104,6 +104,11 @@ import {
   stripActivityGate,
 } from '@/lib/server/teaching-package/activity-generation-gate';
 import {
+  droppedIntentIds,
+  intentDroppedIssue,
+  spokenTextOf,
+} from '@/lib/server/teaching-package/intent-preservation';
+import {
   guardedSceneContent,
   guideLeakIssue,
   type GuideAnswerGuard,
@@ -3926,7 +3931,9 @@ export async function generateClassroom(
         const sceneIssuesBeforeActions = sceneIssues.length;
         // W6: the bank placeholder's narration is model-free and deterministic —
         // a successful Scene, never a fallback and never marked for review.
-        if (options.postNarrationTrim) {
+        // GT-07: a development run keeps it too, so the native visual fallback re-narrates
+        // a slide with the same governed context (no other run changes).
+        if (options.postNarrationTrim || developmentRun) {
           sceneNarrationContextByOutlineId.set(safeOutline.id, {
             narrationOutline,
             safeOutline,
@@ -4356,9 +4363,40 @@ export async function generateClassroom(
       const nativeIssues: SceneGenerationIssue[] = [];
       const nativeRefusals: TeachingModelUnavailableError[] = [];
       sceneRefusalScope = input.governed ? { refusals: nativeRefusals } : null;
+      // GT-07 (g5.v16 only): the slide's own governed context from its normal generation
+      // (Flow position, resolved Skills, source boundary, page context and live intents).
+      // Every other run: undefined, so its native calls keep today's inputs exactly.
+      const nativeGoverned = developmentRun
+        ? (sceneNarrationContextByOutlineId.get(planned.id) ?? {
+            narrationOutline: planned,
+            safeOutline: planned,
+            content: null as never,
+            sceneCtx: {
+              pageIndex: outlines.findIndex((o) => o.id === planned.id) + 1,
+              totalPages: outlines.length,
+              allTitles: outlines.map((o) => o.title),
+              previousSpeeches: [],
+            },
+            flowContext: resolveGovernedSceneFlowContext(input.governed, planned),
+            resolvedSkills,
+            bookPartOpener,
+            hasSlideImages: false,
+            slideImages: undefined,
+          })
+        : undefined;
       let regenerated: Awaited<ReturnType<typeof generateSceneContent>> = null;
       try {
         regenerated = await generateSceneContent(nativeOutline, contentCall.aiCall, {
+          ...(nativeGoverned
+            ? {
+                flowContext: nativeGoverned.flowContext,
+                allowProceduralSkill: vocationalActive,
+                ...(nativeGoverned.resolvedSkills
+                  ? { resolvedSkills: nativeGoverned.resolvedSkills }
+                  : {}),
+                ...(input.sourceUnits?.length ? { sourceUnits: input.sourceUnits } : {}),
+              }
+            : {}),
           agents,
           languageDirective,
           ...(textDirection !== undefined ? { textDirection } : {}),
@@ -4428,30 +4466,48 @@ export async function generateClassroom(
       const nativeRegisterIssues: SceneGenerationIssue[] = [];
       const nativeActions = await generateRegisterCompliantActions(
         (correctiveContext) =>
-          generateSceneActions(nativeOutline, regenerated, nativeActionsAiCall, {
-            agents,
-            languageDirective,
-            ...(registerPolicy ? { spokenLanguagePolicy: registerPolicy.directive } : {}),
-            ...(spokenScript ? { spokenScript } : {}),
-            ...(correctiveContext ? { correctiveContext } : {}),
-            ...(input.sourceUnits?.length ? { sourceUnits: input.sourceUnits } : {}),
-            ...(sacredPrompt ? { sacredText: sacredPrompt } : {}),
-            ...(input.learnerFirst ? { learnerFirst: true } : {}),
-            ...(bookPartOpener ? { bookPartOpener: true } : {}),
-            ...(input.boardTeaching ? { boardTeaching: true } : {}),
-            // GTP DG4-L2: the same guard profile (the native re-narration has no Flow).
-            ...(input.boardTeaching && input.boardV16
-              ? {
-                  boardV16: true as const,
-                  onBoardFindings: (findings: { codes: string[] }) =>
-                    boardGuardFindings.set(planned.id, findings),
-                }
-              : {}),
-            // GTP final review fix 3: no Flow here, so the version is passed explicitly.
-            ...(allowsDevelopmentVisualActions(input.governed?.teachingModel)
-              ? { developmentActions: true as const }
-              : {}),
-          }),
+          // GT-07 (g5.v16 only): the SAME options builder as the slide's normal narration
+          // (Flow, Skills, source, live intents, MATH independence, development verbs).
+          nativeGoverned
+            ? generateSceneActions(
+                nativeOutline,
+                regenerated,
+                nativeActionsAiCall,
+                buildSceneActionsOptions({
+                  sceneCtx: nativeGoverned.sceneCtx,
+                  safeOutline: nativeGoverned.safeOutline,
+                  flowContext: nativeGoverned.flowContext,
+                  resolvedSkills: nativeGoverned.resolvedSkills,
+                  bookPartOpener: nativeGoverned.bookPartOpener,
+                  hasSlideImages: nativeGoverned.hasSlideImages,
+                  slideImages: nativeGoverned.slideImages,
+                  correctiveParts: [correctiveContext],
+                }),
+              )
+            : generateSceneActions(nativeOutline, regenerated, nativeActionsAiCall, {
+                agents,
+                languageDirective,
+                ...(registerPolicy ? { spokenLanguagePolicy: registerPolicy.directive } : {}),
+                ...(spokenScript ? { spokenScript } : {}),
+                ...(correctiveContext ? { correctiveContext } : {}),
+                ...(input.sourceUnits?.length ? { sourceUnits: input.sourceUnits } : {}),
+                ...(sacredPrompt ? { sacredText: sacredPrompt } : {}),
+                ...(input.learnerFirst ? { learnerFirst: true } : {}),
+                ...(bookPartOpener ? { bookPartOpener: true } : {}),
+                ...(input.boardTeaching ? { boardTeaching: true } : {}),
+                // GTP DG4-L2: the same guard profile (the native re-narration has no Flow).
+                ...(input.boardTeaching && input.boardV16
+                  ? {
+                      boardV16: true as const,
+                      onBoardFindings: (findings: { codes: string[] }) =>
+                        boardGuardFindings.set(planned.id, findings),
+                    }
+                  : {}),
+                // GTP final review fix 3: no Flow here, so the version is passed explicitly.
+                ...(allowsDevelopmentVisualActions(input.governed?.teachingModel)
+                  ? { developmentActions: true as const }
+                  : {}),
+              }),
         registerPolicy,
         { title: scene.title, outlineId: planned.id },
         undefined,
@@ -4499,6 +4555,17 @@ export async function generateClassroom(
       );
       if (nativeGated.findings.length > 0) {
         nativeRegisterIssues.push(activityGateIssue(nativeGated.findings));
+      }
+      // GT-07 (g5.v16 only): the repair must keep the slide's tagged question or thread;
+      // a drop is marked for the reviewer (the new elements need the new narration).
+      if (nativeGoverned) {
+        const dropped = droppedIntentIds(
+          outlines,
+          planned.id,
+          spokenTextOf(scene.actions as never),
+          spokenTextOf(nativeGated.actions as never),
+        );
+        if (dropped.length > 0) nativeRegisterIssues.push(intentDroppedIssue(dropped));
       }
       // Elements and actions are replaced together, only once both exist, so a
       // kept scene never pairs new element ids with old cues.
