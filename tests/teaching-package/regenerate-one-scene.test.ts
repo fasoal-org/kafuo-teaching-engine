@@ -596,6 +596,43 @@ describe('regenerateOneScene — quiz', () => {
     expect(wrong.prompts.filter((prompt) => prompt.stage === 'scene-content:quiz')).toHaveLength(2);
   });
 
+  // GTP DG5 T2 (D-2): a typed check question's key is checked against the approved answer
+  // on g5.v16 only; every other version keeps today's rule (it cannot be checked).
+  it('DG5 T2: a typed numeric key equal to the approved answer is kept on g5.v16, never on g5.v15', async () => {
+    const typed = JSON.stringify([
+      {
+        id: 'n1',
+        type: 'numeric',
+        question: 'ما الحد التالي؟ 2، 4، 6، ...',
+        answer: ['8'],
+        numeric: {},
+        points: 1,
+        reference: 'ITEM_1',
+      },
+    ]);
+    const v16 = await run(typed, {
+      pre: quizPre(),
+      outline: quizOutline(),
+      checkQuizReferences: [REFERENCE],
+      teachingModel: { key: 'g5', version: 'g5.v16' },
+    });
+    expect(v16.result.ok).toBe(true);
+    if (v16.result.ok && v16.result.scene.content.type === 'quiz') {
+      expect(v16.result.scene.content.questions[0]).toMatchObject({ type: 'numeric' });
+      expect(v16.result.scene.content.questions[0]).not.toHaveProperty('reference');
+    }
+    const v15 = await run(typed, {
+      pre: quizPre(),
+      outline: quizOutline(),
+      checkQuizReferences: [REFERENCE],
+      teachingModel: { key: 'g5', version: 'g5.v15' },
+    });
+    expect(v15.result).toMatchObject({
+      ok: false,
+      details: { failure: 'CHECK_QUIZ_KEY_UNVERIFIED' },
+    });
+  });
+
   // g5.v12 (fact coverage F-W4): a printed fact as a reference; its key is the fact as printed.
   const FACT = {
     tag: 'FACT_1',

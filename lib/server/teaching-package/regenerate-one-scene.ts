@@ -1499,12 +1499,15 @@ async function regenerateQuizScene(
     // g5.v12 (QZ-2): every key checked; one regeneration naming the approved answers;
     // what is still unverified is dropped, and a quiz left with none is not written.
     if (keyReferences && content && 'questions' in content) {
-      let checked = verifyCheckQuizKeys(content.questions, keyReferences);
+      // GTP DG5 T2 (D-2): g5.v16 checks a typed question's key against the approved answer;
+      // every other version keeps today's rule (it cannot be checked).
+      const keyVerification = { typedAnswers: isDevelopmentTeachingModel(input.teachingModel) };
+      let checked = verifyCheckQuizKeys(content.questions, keyReferences, keyVerification);
       if (checked.failed.length > 0) {
         const again = await generateQuiz(outline, keyCorrection(checked.failed, keyReferences));
         assertRoute();
         if (again && 'questions' in again) {
-          const second = verifyCheckQuizKeys(again.questions, keyReferences);
+          const second = verifyCheckQuizKeys(again.questions, keyReferences, keyVerification);
           if (second.verified.length >= checked.verified.length) {
             checked = second;
             content = again;

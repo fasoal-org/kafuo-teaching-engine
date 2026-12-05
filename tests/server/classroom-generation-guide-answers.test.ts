@@ -921,3 +921,61 @@ describe('generateClassroom — DG5 T1 activity gate', () => {
     }
   });
 });
+
+// GTP DG5 T2 (D-2): a run's check quiz keeps a typed question whose key is the approved
+// answer on g5.v16 only; every other version keeps today's rule (it cannot be checked).
+describe('generateClassroom — DG5 T2 typed check-quiz keys', () => {
+  const REFERENCE = {
+    tag: 'ITEM_1',
+    item: { ...ITEM, answer: { type: 'number' as const, value: 12 } },
+    question: 'ما الحد التالي؟ 3، 6، 9، ...',
+  };
+  const typedQuiz = JSON.stringify([
+    {
+      id: 'n1',
+      type: 'numeric',
+      question: 'ما الحد التالي؟ 3، 6، 9، ...',
+      answer: ['12'],
+      numeric: {},
+      points: 1,
+      reference: 'ITEM_1',
+    },
+  ]);
+  const runFor = (version: string) => {
+    let quizCalls = 0;
+    mocks.callLLM.mockImplementation(
+      async (request: { messages: Array<{ role: string; content: string }> }) => {
+        const system = request.messages.find((m) => m.role === 'system')?.content ?? '';
+        if (/Action Generator/.test(system)) return { text: ACTIONS };
+        if (/^# Quiz Content Generator/m.test(system)) {
+          quizCalls += 1;
+          return { text: typedQuiz };
+        }
+        return { text: slideContent('Body') };
+      },
+    );
+    return run({
+      ...baseInput,
+      governed: { ...baseInput.governed, teachingModel: { key: 'g5', version } },
+      checkQuizKeys: {
+        referencesOf: (outline: SceneOutline) =>
+          outline.id === 'sol-attempt' ? [REFERENCE] : null,
+      },
+    }).then((result) => ({ result, quizCalls }));
+  };
+  const quizOf = (result: Awaited<ReturnType<typeof run>>) =>
+    result.scenes.find((scene) => scene.outlineId === 'sol-attempt');
+
+  it('g5.v16 keeps the verified typed question (one quiz call); g5.v15 drops it', async () => {
+    const v16 = await runFor('g5.v16');
+    expect(v16.quizCalls).toBe(1);
+    const kept = quizOf(v16.result);
+    expect(kept?.content).toMatchObject({ questions: [{ type: 'numeric' }] });
+    const v15 = await runFor('g5.v15');
+    expect(v15.quizCalls).toBe(2);
+    const dropped = quizOf(v15.result);
+    const questions = (dropped?.content as { questions?: Array<{ type: string }> } | undefined)
+      ?.questions;
+    expect((questions ?? []).some((question) => question.type === 'numeric')).toBe(false);
+  });
+});

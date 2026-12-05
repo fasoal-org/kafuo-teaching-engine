@@ -3250,7 +3250,12 @@ export async function generateClassroom(
           if (keyReferences.length === 0) {
             content = unverified('no approved answer for the book items it tests');
           } else if (content && 'questions' in content) {
-            let checked = verifyCheckQuizKeys(content.questions, keyReferences);
+            // GTP DG5 T2 (D-2): g5.v16 checks a typed question's key against the approved
+            // answer; every other version keeps today's rule (it cannot be checked).
+            const keyVerification = {
+              typedAnswers: isDevelopmentTeachingModel(input.governed?.teachingModel),
+            };
+            let checked = verifyCheckQuizKeys(content.questions, keyReferences, keyVerification);
             let untested = quizUnitsNotTested(checked, keyReferences);
             if ((checked.failed.length > 0 || untested.length > 0) && routeFailure === null) {
               log.warn(
@@ -3270,7 +3275,7 @@ export async function generateClassroom(
               );
               assertRouteAvailable();
               if (again && 'questions' in again) {
-                const second = verifyCheckQuizKeys(again.questions, keyReferences);
+                const second = verifyCheckQuizKeys(again.questions, keyReferences, keyVerification);
                 if (second.verified.length >= checked.verified.length) {
                   checked = second;
                   content = again;
