@@ -21,7 +21,10 @@ vi.mock('@/lib/logger', () => ({
 import type { Action } from '@openmaic/dsl';
 import { normalizeLectureBoard } from '@openmaic/generation';
 
-import { screenLectureBoardValidation } from '@/lib/server/teaching-package/lecture-board-validation-screen';
+import {
+  fitFormationToSpeech,
+  screenLectureBoardValidation,
+} from '@/lib/server/teaching-package/lecture-board-validation-screen';
 import type { SceneVisualValidation } from '@/lib/types/stage';
 import { withoutLectureBoard } from '@/lib/whiteboard/lecture-board-delivery';
 
@@ -206,6 +209,29 @@ describe('GTP DG4-L5 (W2-2): the formation fit rule and V10 diagram order', () =
     // 7400 → 6000 (drawing 3) → 3900 (drawing 2) ≤ 4800: drawing 1 keeps its formation.
     expect(formedOf(scene.actions)).toEqual([true, false, false]);
     expect(logs.warn).toContain('WB_FORMATION_TOO_LONG drops=2');
+  });
+
+  it('a transform in the step counts like a drawing (GTP DG4-L6 fix: as playback staggers it)', () => {
+    const formed = {
+      id: 'f',
+      type: 'wb_draw_latex',
+      elementId: 'wb_1',
+      latex: '2x + 4 = 10',
+      x: 60,
+      y: 40,
+      formation: { parts: ['2x + 4', '=', '10'], partMs: 700 },
+    };
+    const transform = { id: 't', type: 'wb_transform', elementId: 'wb_1', kind: 'equivalence' };
+    const { actions, dropped } = fitFormationToSpeech([
+      formed,
+      transform,
+      { id: 's', type: 'speech', text: 'نطرح.' },
+    ] as never[]);
+    // 1400 alone fits the 2000 ms floor; 1400 + 900 (the transform lands after the
+    // formula has formed) does not.
+    expect(dropped).toBe(1);
+    expect(actions[0]).not.toHaveProperty('formation');
+    expect(actions[1]).toBe(transform);
   });
 
   it('a step that fits keeps its formation and the same list', () => {

@@ -57,7 +57,9 @@ function elementsOf(content: unknown): { id?: unknown; type?: unknown; latex?: u
   return Array.isArray(elements) ? (elements as { id?: unknown; type?: unknown }[]) : [];
 }
 
-const isDrawing = (action: BoardActionInput): boolean => action.type.startsWith('wb_draw_');
+/** A step's landing operations, as playback staggers them (`LECTURE_DRAWINGS`). */
+const isDrawing = (action: BoardActionInput): boolean =>
+  action.type.startsWith('wb_draw_') || action.type === 'wb_transform';
 
 /**
  * GTP DG4-L5 (WP2 §2.2 fit rule): a step's board time `Σ(stagger + formation)` must fit

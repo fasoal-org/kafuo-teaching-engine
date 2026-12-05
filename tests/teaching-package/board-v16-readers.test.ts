@@ -60,3 +60,28 @@ describe('connector labels are read as board text (DG4-L6 T1)', () => {
     expect(plain).toEqual(sceneToReviewSlide(sceneWith(BOARD)));
   });
 });
+
+describe('wb_transform results are read as board text (DG4-L6 T3)', () => {
+  const RESULT = 'النتيجة النهائية للتحويل';
+  const TRANSFORM = {
+    id: 'a5',
+    type: 'wb_transform',
+    elementId: 'wb_1',
+    kind: 'representation',
+    content: RESULT,
+  };
+
+  it('lectureBoardLines, the sacred-text shown texts and the reviewer read the result', () => {
+    expect(lectureBoardLines([TRANSFORM]).at(-1)).toEqual({ kind: 'text', value: RESULT });
+    const formula: { type: string; latex: string } = {
+      type: 'wb_transform',
+      latex: '0.75',
+    };
+    expect(lectureBoardLines([formula])).toEqual([{ kind: 'latex', value: '0.75' }]);
+    expect(shownSceneTexts([sceneWith([...BOARD, TRANSFORM]) as never]).join('\n')).toContain(
+      RESULT,
+    );
+    expect(shownSceneTexts([sceneWith(BOARD) as never]).join('\n')).not.toContain(RESULT);
+    expect(JSON.stringify(sceneToReviewSlide(sceneWith([...BOARD, TRANSFORM])))).toContain(RESULT);
+  });
+});

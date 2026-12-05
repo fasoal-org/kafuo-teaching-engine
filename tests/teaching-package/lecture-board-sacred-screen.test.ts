@@ -46,6 +46,8 @@ describe('screenLectureBoardSacredText', () => {
   });
 
   it('F-TR-05 (GTP DG4-L6 T3): a transform that writes a verse is screened like a drawing', () => {
+    // Control: the board before the transform holds no quote.
+    expect(screenLectureBoardSacredText({ actions: phase(text('نص تمهيدي')) }, [])).toBe(false);
     const scene = {
       actions: phase(text('نص تمهيدي'), {
         id: 't1',
@@ -60,15 +62,26 @@ describe('screenLectureBoardSacredText', () => {
   });
 
   it('a connector label carrying a hadith is screened (GTP DG4-L6 T1)', () => {
+    const line = {
+      id: 'l1',
+      type: 'wb_draw_line',
+      startX: 100,
+      startY: 100,
+      endX: 200,
+      endY: 100,
+    };
+    // Control: the same board with a plain label holds no quote.
+    expect(
+      screenLectureBoardSacredText(
+        { actions: phase(text('نص تمهيدي'), { ...line, label: 'نص' }) },
+        [],
+      ),
+    ).toBe(false);
+    // The hadith of the split case above, written as the connector's label.
     const scene = {
-      actions: phase(text('قال رسول الله ﷺ:'), {
-        id: 'l1',
-        type: 'wb_draw_line',
-        startX: 100,
-        startY: 100,
-        endX: 200,
-        endY: 100,
-        label: '«الطهور شطر الإيمان»',
+      actions: phase(text('نص تمهيدي'), {
+        ...line,
+        label: 'قال رسول الله ﷺ: «الطهور شطر الإيمان»',
       }),
     };
     expect(screenLectureBoardSacredText(scene, [])).toBe(true);
