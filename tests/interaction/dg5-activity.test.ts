@@ -12,8 +12,10 @@ import type { ActivityAction } from '@openmaic/dsl';
 import {
   academicActivityFindings,
   activityGuardTexts,
-  activityKeyVerified,
+  activityKeyEvaluable,
   activityStructureProblems,
+  assessActivityKey,
+  ungradedActivity,
   evaluateActivityResponse,
   mathPauseFinding,
   pauseStructureProblems,
@@ -188,30 +190,73 @@ describe('WP4-T3 — evaluation per input type (formative always)', () => {
 });
 
 describe('WP4-T6 — academic validation', () => {
-  it('verifies keys (they accept themselves)', () => {
-    expect(activityKeyVerified(act())).toBe(true);
-    expect(activityKeyVerified(act({ key: { kind: 'numeric', value: '5,0' } }))).toBe(false);
-    expect(activityKeyVerified(choice({ key: { kind: 'choice', values: ['Z'] } }))).toBe(false);
+  // GT-05: a key that accepts itself is EVALUABLE, never verified; only a key with
+  // authority (supplied by the server from trusted material) is verified.
+  const guide = { keyAuthority: 'teacher_guide' as const };
+
+  it('evaluability is the key accepting its own form; it is never authority (GT-05)', () => {
+    expect(activityKeyEvaluable(act())).toBe(true);
+    expect(activityKeyEvaluable(act({ key: { kind: 'numeric', value: '5,0' } }))).toBe(false);
+    expect(activityKeyEvaluable(choice({ key: { kind: 'choice', values: ['Z'] } }))).toBe(false);
+    // A self-consistent key alone is not gradable: no authority, no score, never mastery.
+    expect(assessActivityKey(act())).toEqual({
+      structural: true,
+      expressionValid: true,
+      evaluable: true,
+      authority: null,
+      gradable: false,
+      masteryEligible: false,
+    });
+    expect(assessActivityKey(act(), 'teacher_guide').gradable).toBe(true);
+    // Authority never rescues a key the evaluator cannot read.
+    const unreadable = assessActivityKey(
+      act({ key: { kind: 'numeric', value: '5,0' } }),
+      'teacher_guide',
+    );
+    expect(unreadable.authority).toBeNull();
+    expect(unreadable.gradable).toBe(false);
+    expect(academicActivityFindings(act())).toEqual([
+      { code: 'ACTIVITY_KEY_UNAUTHORITATIVE', where: 'key' },
+    ]);
+    expect(academicActivityFindings(act({ evaluation: 'graded', key: undefined }))).toEqual([
+      { code: 'ACTIVITY_GRADED_UNAUTHORITATIVE', where: 'key' },
+    ]);
+  });
+
+  it('the ungraded form drops the key and the generated explanation (GT-05)', () => {
+    const graded = act({ help: { hint: 'h', explanation: 'شرح' } });
+    const ungraded = ungradedActivity(graded);
+    expect(ungraded.evaluation).toBe('ack');
+    expect(ungraded.key).toBeUndefined();
+    expect(ungraded.help).toEqual({ hint: 'h' });
+    expect(activityStructureProblems(ungraded as unknown as Record<string, unknown>)).toEqual([]);
+    expect(ungradedActivity(act({ help: { explanation: 'شرح' } })).help).toBeUndefined();
+    const ack = act({ pattern: 'prediction', evaluation: 'ack', key: undefined });
+    expect(ungradedActivity(ack)).toBe(ack);
   });
 
   it('flags a prompt or a hint that states the answer', () => {
     const leaky = act({ prompt: 'الجواب 5، اكتبه', key: { kind: 'numeric', value: '5' } });
-    expect(academicActivityFindings(leaky)).toContainEqual({
+    expect(academicActivityFindings(leaky, guide)).toContainEqual({
       code: 'ACTIVITY_ANSWER_LEAK',
       where: 'prompt',
     });
     const hintLeak = choice({ help: { hint: 'فكّر في التكثف' } });
-    expect(academicActivityFindings(hintLeak)).toContainEqual({
+    expect(academicActivityFindings(hintLeak, guide)).toContainEqual({
       code: 'ACTIVITY_ANSWER_LEAK',
       where: 'help',
     });
     // A digit inside another number is not a statement of the answer.
-    expect(academicActivityFindings(act({ prompt: 'كم ناتج 15 ÷ 3؟' }))).toEqual([]);
+    expect(academicActivityFindings(act({ prompt: 'كم ناتج 15 ÷ 3؟' }), guide)).toEqual([]);
   });
 
   it('MATH: step completion only with a verified key; other patterns queued (DEC-12)', () => {
     const step = act({ pattern: 'step_completion' });
-    expect(academicActivityFindings(step, { subject: 'MATH' })).toEqual([]);
+    expect(academicActivityFindings(step, { subject: 'MATH', ...guide })).toEqual([]);
+    // GT-05: a step key that only accepts itself is not verified.
+    expect(
+      academicActivityFindings(step, { subject: 'MATH' }).map((finding) => finding.code),
+    ).toEqual(['ACTIVITY_KEY_UNAUTHORITATIVE', 'ACTIVITY_MATH_STEP_KEY_UNVERIFIED']);
     expect(
       academicActivityFindings(
         act({ pattern: 'step_completion', key: { kind: 'numeric', value: '' } }),
@@ -224,12 +269,28 @@ describe('WP4-T6 — academic validation', () => {
       code: 'ACTIVITY_MATH_DEC12_PENDING',
       where: 'pattern',
     });
-    expect(academicActivityFindings(act(), { subject: 'PHYSICS' })).toEqual([]);
+    expect(academicActivityFindings(act(), { subject: 'PHYSICS', ...guide })).toEqual([]);
+    // GT-05: PHYSICS keys need authority too.
+    expect(academicActivityFindings(act(), { subject: 'PHYSICS' })).toEqual([
+      { code: 'ACTIVITY_KEY_UNAUTHORITATIVE', where: 'key' },
+    ]);
   });
 
   it('DG5 T1 — MATH with Skill v6: step completion keyed, guided discovery keyed or deferred, other patterns allowed', () => {
-    const v6 = { subject: 'MATH', mathSkill: 'v6' as const };
+    const v6 = { subject: 'MATH', mathSkill: 'v6' as const, ...guide };
+    const v6Unproven = { subject: 'MATH', mathSkill: 'v6' as const };
     expect(academicActivityFindings(act({ pattern: 'step_completion' }), v6)).toEqual([]);
+    // GT-05: without authority, step completion and guided discovery fail their MATH rules.
+    expect(
+      academicActivityFindings(act({ pattern: 'step_completion' }), v6Unproven).map(
+        (finding) => finding.code,
+      ),
+    ).toContain('ACTIVITY_MATH_STEP_KEY_UNVERIFIED');
+    expect(
+      academicActivityFindings(act({ pattern: 'guided_discovery' }), v6Unproven).map(
+        (finding) => finding.code,
+      ),
+    ).toContain('ACTIVITY_MATH_GUIDED_PRACTICE_DEFERRED');
     expect(
       academicActivityFindings(
         act({ pattern: 'step_completion', key: { kind: 'numeric', value: '' } }),
@@ -242,7 +303,10 @@ describe('WP4-T6 — academic validation', () => {
         act({ pattern: 'guided_discovery', evaluation: 'graded', key: undefined }),
         v6,
       ),
-    ).toEqual([{ code: 'ACTIVITY_MATH_GUIDED_PRACTICE_DEFERRED', where: 'pattern' }]);
+    ).toEqual([
+      { code: 'ACTIVITY_GRADED_UNAUTHORITATIVE', where: 'key' },
+      { code: 'ACTIVITY_MATH_GUIDED_PRACTICE_DEFERRED', where: 'pattern' },
+    ]);
     for (const pattern of ['understanding_check', 'error_detection', 'decision_making'] as const) {
       expect(academicActivityFindings(act({ pattern }), v6)).toEqual([]);
     }

@@ -56,6 +56,31 @@ const PARTICIPATION_V16_SECTION = `${readFileSync(
   'utf8',
 ).trim()}\n\n---\n\n`;
 
+/**
+ * GT-05 (remediation, 5 Dec 2026): the participation snippet's key rules, as [DG5 W1 text,
+ * GT-05 text]. A key never verifies itself (no «accepts its own answer»); the reasoning
+ * challenge is deterministic first (WP4 row 9); an open written answer is acknowledged.
+ */
+const GT05_PARTICIPATION_CHANGES: ReadonlyArray<readonly [string, string]> = [
+  [
+    '| `reasoning_challenge` | a why or what-if question with an open answer | `graded` |',
+    '| `reasoning_challenge` | a why or what-if question the learner answers by choosing or computing | `deterministic` |',
+  ],
+  [
+    'The key must accept its own answer. An open written answer is `"evaluation": "graded"` with no `key`.',
+    'A key is checked only when it is the approved answer of a book item on this slide, or the value of the one calculation the prompt states in full (for example «كم ناتج 15 ÷ 3؟»); any other activity is `"evaluation": "ack"` with no `key`. An open written answer is `"evaluation": "ack"` with no `key`.',
+  ],
+  [
+    'a `step_completion` or a `guided_discovery` needs a deterministic key that accepts its own answer;',
+    'a `step_completion` or a `guided_discovery` needs a checked key (an approved answer, or the calculation the prompt states), otherwise leave it out;',
+  ],
+];
+/** The participation section as DG5 W1 wrote it (the live snippet with GT-05 undone). */
+const PARTICIPATION_V16_SECTION_DG5 = GT05_PARTICIPATION_CHANGES.reduce(
+  (text, [before, after]) => replaceOnce(text, after, before, 'participation snippet'),
+  PARTICIPATION_V16_SECTION,
+);
+
 /** GTP DG5 W1 (D-2): the quiz writer's typed-answer block, read from its template. */
 const QUIZ_TEMPLATE = readFileSync(
   join(process.cwd(), 'packages/@openmaic/generation/templates/quiz-content/system.md'),
@@ -368,8 +393,17 @@ export const LEDGER: LedgerEntry[] = [
       replaceOnce(
         text,
         '## Design Requirements',
-        `${PARTICIPATION_V16_SECTION}## Design Requirements`,
+        `${PARTICIPATION_V16_SECTION_DG5}## Design Requirements`,
         key,
+      ),
+  },
+  {
+    id: 'GT-05 participation key authority (no self-verifying key; reasoning challenge deterministic first; open answer ack)',
+    selects: (key) => isCell(key, { recipient: 'narration', part: 'system' }),
+    apply: (text, key) =>
+      GT05_PARTICIPATION_CHANGES.reduce(
+        (current, [before, after]) => replaceOnce(current, before, after, key),
+        text,
       ),
   },
   {

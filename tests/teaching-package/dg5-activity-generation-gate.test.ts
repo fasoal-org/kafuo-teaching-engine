@@ -90,10 +90,14 @@ describe('activityGateFor — g5.v16', () => {
       pause('p2'),
     ];
     const findings = gate.check(actions);
+    // GT-05: the leaking prompt states no calculation, so its key has no authority either;
+    // the graded guided discovery has none (its only reference is generated).
     expect(findings).toEqual([
+      { code: 'ACTIVITY_KEY_UNAUTHORITATIVE', index: 1, type: 'activity' },
       { code: 'ACTIVITY_ANSWER_LEAK', index: 1, type: 'activity' },
       { code: 'ACTIVITY_KEY_UNVERIFIED', index: 2, type: 'activity' },
       { code: 'ACTIVITY_STRUCTURE_INVALID', index: 3, type: 'activity' },
+      { code: 'ACTIVITY_GRADED_UNAUTHORITATIVE', index: 4, type: 'activity' },
       { code: 'ACTIVITY_MATH_GUIDED_PRACTICE_DEFERRED', index: 4, type: 'activity' },
       { code: 'ACTIVITY_MATH_PAUSE_LIMIT', index: 6, type: 'pause' },
     ]);

@@ -11,7 +11,12 @@
  * prompt, an option, a hint or a key):
  * - the structure rules (`activityStructureProblems` / `pauseStructureProblems`), so a
  *   judged prediction or a key on an `ack` activity never reaches the write gate;
- * - `academicActivityFindings` (on MATH with the Skill the version pins: v6 on g5.v16);
+ * - `academicActivityFindings` (on MATH with the Skill the version pins: v6 on g5.v16),
+ *   with the key's authority from trusted material only (GT-05, `activity-key-authority`:
+ *   the scene's guide-plan answers or a supported calculation; a key never verifies
+ *   itself). A key with no authority, and a `graded` activity, are never re-asked (no
+ *   extra call): kept acknowledged (key and generated explanation out) where that form
+ *   passes, else removed — a MATH step completion or guided discovery always leaves;
  * - the guide-answer guard's narration check over `activityGuardTexts` (D-7 truth values
  *   included), only when the outline has a guide plan;
  * - the MATH pause rule (`mathPauseFinding`, one per scene with v6);
@@ -29,8 +34,10 @@ import {
   activityStructureProblems,
   mathPauseFinding,
   pauseStructureProblems,
+  ungradedActivity,
   type AcademicActivityCode,
 } from '@/lib/interaction/activity';
+import { activityKeyAuthority } from '@/lib/server/teaching-package/activity-key-authority';
 import { isDevelopmentTeachingModel } from '@/lib/server/teaching-package/book-coverage';
 import type { GuideAnswerGuard } from '@/lib/server/teaching-package/guide-answer-guard';
 import { subjectTeachingSkillFor } from '@/lib/server/teaching-package/subject-teaching-skills';
@@ -67,14 +74,17 @@ const INTERACTIVE = new Set(['pause', 'activity']);
 
 const FIX_OF: Record<ActivityGateCode, string> = {
   ACTIVITY_KEY_UNVERIFIED:
-    'a deterministic activity needs a key the evaluator reads and that accepts its own answer, or use ack',
+    'a checked activity needs a key of its input type written in a form the evaluator reads, or use ack',
+  ACTIVITY_KEY_UNAUTHORITATIVE:
+    'a checked key must be the approved answer of a book item on this slide or the value of the one calculation the prompt states; otherwise use ack',
+  ACTIVITY_GRADED_UNAUTHORITATIVE: 'an open written answer is ack, never graded',
   ACTIVITY_ANSWER_LEAK:
     'the prompt, the options other than the answer and the hint/help must never state the answer',
   ACTIVITY_MATH_STEP_KEY_UNVERIFIED:
-    'a MATH step completion needs a verified deterministic key, or leave the activity out',
+    'a MATH step completion needs a checked key from an approved answer, or leave the activity out',
   ACTIVITY_MATH_DEC12_PENDING: 'leave this MATH activity or pause out',
   ACTIVITY_MATH_GUIDED_PRACTICE_DEFERRED:
-    'guided practice is not used on MATH: a guided discovery needs a verified deterministic key, or leave it out',
+    'guided practice is not used on MATH: a guided discovery needs a checked key from an approved answer, or leave it out',
   ACTIVITY_MATH_PAUSE_LIMIT: 'a MATH slide has at most one pause',
   ACTIVITY_GUIDE_ANSWER_LEAK:
     "the activity comes BEFORE the learner's try: its prompt, options and hints never state, compute or hint the checked answer",
@@ -82,6 +92,22 @@ const FIX_OF: Record<ActivityGateCode, string> = {
     'the action must follow its shape (a prediction, a self-explanation and a reflection are ack, never judged)',
   ACTIVITY_NON_SLIDE_SCENE: 'a pause or an activity belongs on a slide only',
 };
+
+/**
+ * GT-05: the codes of a key with no authoritative evidence. A re-ask cannot supply the
+ * evidence (the writer has no more trusted material than before), so they never ask the
+ * model again (no extra paid call): the activity is kept unscored (acknowledged) when that
+ * is all that fails, else it leaves.
+ */
+const AUTHORITY_CODES: ReadonlySet<ActivityGateCode> = new Set([
+  'ACTIVITY_KEY_UNAUTHORITATIVE',
+  'ACTIVITY_GRADED_UNAUTHORITATIVE',
+]);
+/** The MATH key rules that, beside an authority code, fail for the same missing evidence. */
+const MATH_KEY_CODES: ReadonlySet<ActivityGateCode> = new Set([
+  'ACTIVITY_MATH_STEP_KEY_UNVERIFIED',
+  'ACTIVITY_MATH_GUIDED_PRACTICE_DEFERRED',
+]);
 
 function mathSkillOf(model: ModelLike, subject: string | null | undefined): 'v6' | undefined {
   const ref = subjectTeachingSkillFor(subject, model?.version ?? null);
@@ -103,7 +129,22 @@ export function activityGateFor(
   if (!isDevelopmentTeachingModel(model)) return null;
   const mathSkill = mathSkillOf(model, subject);
   const slide = outline.type === 'slide';
-  const guarded = guard && guard.planOf(outline.id) ? guard : null;
+  const plan = guard ? guard.planOf(outline.id) : undefined;
+  const guarded = guard && plan ? guard : null;
+  // GT-05: the trusted material a key can be checked against (the scene's keyed items).
+  const guideItems = plan?.items ?? [];
+  /** The academic and guide-leak codes of one structurally valid activity. */
+  const activityCodes = (activity: Extract<Action, { type: 'activity' }>): ActivityGateCode[] => {
+    const codes: ActivityGateCode[] = academicActivityFindings(activity, {
+      subject,
+      ...(mathSkill ? { mathSkill } : {}),
+      keyAuthority: activityKeyAuthority(activity, { guideItems }),
+    }).map((finding) => finding.code);
+    if (guarded && guarded.checkNarration(outline, activityGuardTexts(activity)).length > 0) {
+      codes.push('ACTIVITY_GUIDE_ANSWER_LEAK');
+    }
+    return codes;
+  };
   return {
     check(actions) {
       const out: ActivityGateFinding[] = [];
@@ -132,21 +173,23 @@ export function activityGateFor(
           push('ACTIVITY_STRUCTURE_INVALID');
           return;
         }
-        const activity = action as Extract<Action, { type: 'activity' }>;
-        for (const finding of academicActivityFindings(activity, {
-          subject,
-          ...(mathSkill ? { mathSkill } : {}),
-        })) {
-          push(finding.code);
-        }
-        if (guarded && guarded.checkNarration(outline, activityGuardTexts(activity)).length > 0) {
-          push('ACTIVITY_GUIDE_ANSWER_LEAK');
+        for (const code of activityCodes(action as Extract<Action, { type: 'activity' }>)) {
+          push(code);
         }
       });
       return out;
     },
     reaskable(findings) {
-      return findings.some((finding) => finding.code !== 'ACTIVITY_NON_SLIDE_SCENE');
+      const unauthoritative = new Set(
+        findings.filter((finding) => AUTHORITY_CODES.has(finding.code)).map((f) => f.index),
+      );
+      return findings.some(
+        (finding) =>
+          finding.code !== 'ACTIVITY_NON_SLIDE_SCENE' &&
+          !AUTHORITY_CODES.has(finding.code) &&
+          // GT-05: a MATH key rule failing only for the missing evidence is not re-asked.
+          !(MATH_KEY_CODES.has(finding.code) && unauthoritative.has(finding.index)),
+      );
     },
     correction(findings) {
       const codes = [...new Set(findings.map((finding) => finding.code))];
@@ -157,12 +200,46 @@ export function activityGateFor(
     },
     strip(actions, findings) {
       if (findings.length === 0) return actions as Action[];
-      const failing = new Set(findings.map((finding) => finding.index));
-      return actions.filter(
-        (action, index) => !(failing.has(index) && INTERACTIVE.has(action.type)),
-      );
+      const codesAt = new Map<number, ActivityGateCode[]>();
+      for (const finding of findings) {
+        codesAt.set(finding.index, [...(codesAt.get(finding.index) ?? []), finding.code]);
+      }
+      const out: Action[] = [];
+      actions.forEach((action, index) => {
+        const codes = codesAt.get(index);
+        if (!codes || !INTERACTIVE.has(action.type)) {
+          out.push(action);
+          return;
+        }
+        // GT-05: an activity failing ONLY for a missing authority is kept unscored
+        // (acknowledged, key and generated explanation out) when that form passes the
+        // gate; a MATH step completion or guided discovery never does (X3 / d-9 (c)).
+        if (action.type === 'activity' && codes.every((code) => AUTHORITY_CODES.has(code))) {
+          const ungraded = ungradedActivity(action as Extract<Action, { type: 'activity' }>);
+          if (
+            activityStructureProblems(ungraded as unknown as Record<string, unknown>).length ===
+              0 &&
+            activityCodes(ungraded).length === 0
+          ) {
+            out.push(ungraded as Action);
+          }
+        }
+      });
+      return out;
     },
   };
+}
+
+/** GT-05: whether every finding only left an activity unscored (none removed it). */
+function onlyUngraded(findings: readonly ActivityGateFinding[]): boolean {
+  const byIndex = new Map<number, ActivityGateCode[]>();
+  for (const finding of findings) {
+    byIndex.set(finding.index, [...(byIndex.get(finding.index) ?? []), finding.code]);
+  }
+  return (
+    findings.length > 0 &&
+    [...byIndex.values()].every((codes) => codes.every((code) => AUTHORITY_CODES.has(code)))
+  );
 }
 
 /** The distinct codes of a set of findings (what the issue hooks record). */
@@ -175,9 +252,16 @@ export function activityGateIssue(findings: readonly ActivityGateFinding[]): {
   code: 'ACTIVITY_GATE_STRIPPED';
   message: string;
 } {
+  if (onlyUngraded(findings)) {
+    // GT-05: nothing left the slide; the activity is kept unscored.
+    return {
+      code: 'ACTIVITY_GATE_STRIPPED',
+      message: `an in-slide activity key has no authoritative evidence (${activityGateCodes(findings).join(', ')}); the activity is kept unscored (acknowledged), its key and generated explanation removed; the speech was kept`,
+    };
+  }
   return {
     code: 'ACTIVITY_GATE_STRIPPED',
-    message: `an in-slide activity or pause failed the academic gate (${activityGateCodes(findings).join(', ')}) and was removed; the speech was kept`,
+    message: `an in-slide activity or pause failed the academic gate (${activityGateCodes(findings).join(', ')}) and was removed (an activity failing only for missing key authority is kept unscored); the speech was kept`,
   };
 }
 

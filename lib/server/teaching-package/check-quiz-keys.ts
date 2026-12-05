@@ -601,9 +601,10 @@ function negations(text: string): number {
  * Whether an option label states the approved answer AS A KEY: the shared comparator for
  * numbers (tolerance and unit) and truth values; for text, the same words after
  * normalization — never mere containment, and never with a negation the answer does not
- * carry («ليس الكلوروفيل» is not «الكلوروفيل»: review M1).
+ * carry («ليس الكلوروفيل» is not «الكلوروفيل»: review M1). Exported unchanged for the
+ * in-slide activity key authority (GT-05, `activity-key-authority.ts`).
  */
-function statesApproved(
+export function statesApproved(
   approved: KafuoTeacherGuideAnswer,
   label: string,
 ): { match: boolean; undecided?: true } {

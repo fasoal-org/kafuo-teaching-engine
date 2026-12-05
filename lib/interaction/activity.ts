@@ -8,8 +8,10 @@
  * - {@link evaluateActivityResponse}: acknowledgment or deterministic evaluation (T3).
  *   `ack` patterns are never judged; `graded` has no approved grader wired, so it is kept
  *   for review and never scored; a `deterministic` activity needs a usable key.
- * - {@link academicActivityFindings}: academic validation (T6) — the key must be verifiable,
- *   the prompt and help must not state the answer, and the MATH limits (X3, DEC-12) hold.
+ * - {@link academicActivityFindings}: academic validation (T6) — the key must be evaluable
+ *   AND carry authoritative evidence (GT-05, {@link assessActivityKey}: a key never verifies
+ *   itself), the prompt and help must not state the answer, and the MATH limits (X3,
+ *   DEC-12) hold.
  *
  * Evidence class: every activity response is FORMATIVE (FR-E8-05). Nothing here can
  * produce mastery or formal credit.
@@ -292,6 +294,16 @@ export function evaluateActivityResponse(
 export type AcademicActivityCode =
   /** The key cannot be read by the evaluator or does not accept its own answer. */
   | 'ACTIVITY_KEY_UNVERIFIED'
+  /**
+   * GT-05: an evaluable key with no authoritative evidence (no approved guide answer, no
+   * supported calculation): the activity is not scored (acknowledged, or it leaves).
+   */
+  | 'ACTIVITY_KEY_UNAUTHORITATIVE'
+  /**
+   * GT-05: a `graded` activity: its only reference is the generated explanation, so it is
+   * not scored (acknowledged, or it leaves).
+   */
+  | 'ACTIVITY_GRADED_UNAUTHORITATIVE'
   /** The prompt, an option text other than the answer, or the hint/help states the answer. */
   | 'ACTIVITY_ANSWER_LEAK'
   /** MATH step completion without a verified key (X3 limitation). */
@@ -353,8 +365,68 @@ function states(haystack: string, answer: string): boolean {
   return true;
 }
 
-/** Key verification (extends `check-quiz-keys` to activities): the key accepts itself. */
-export function activityKeyVerified(
+/**
+ * GT-05: where a key's academic truth comes from. Never the key itself: a generated
+ * answer that accepts its own form proves only that the evaluator can read it.
+ * - `teacher_guide`: the key states the approved answer of the one keyed book item of the
+ *   scene's guide plan it matches (`activity-key-authority.ts`, the `check-quiz-keys`
+ *   comparators);
+ * - `deterministic_calculation`: the prompt is one closed calculation the shared evaluator
+ *   computes, and the key is its value.
+ */
+export type ActivityKeyAuthority = 'teacher_guide' | 'deterministic_calculation';
+
+/**
+ * GT-05: the separate facts about one activity key, each answered on its own:
+ * - `structural`: a key of the input type's kind (a choice key names exactly one option);
+ * - `expressionValid`: the evaluator reads the key (numeric and math expression);
+ * - `evaluable`: the evaluator accepts the key's own form, so a response can be judged
+ *   deterministically — NOT that the key is right;
+ * - `authority`: the evidence the key is right, supplied by the server from trusted
+ *   material (`null`: none);
+ * - `gradable`: a deterministic, evaluable key with authority — the only key that scores;
+ * - `masteryEligible`: always false (FR-E8-05: an activity is formative evidence).
+ */
+export interface ActivityKeyAssessment {
+  structural: boolean;
+  expressionValid: boolean;
+  evaluable: boolean;
+  authority: ActivityKeyAuthority | null;
+  gradable: boolean;
+  masteryEligible: false;
+}
+
+function keyStructural(activity: Pick<ActivityAction, 'key' | 'options' | 'inputType'>): boolean {
+  const key = activity.key;
+  if (!key || typeof key !== 'object') return false;
+  const wanted = isIn(ACTIVITY_INPUT_TYPES, activity.inputType)
+    ? KEY_KIND_OF_INPUT[activity.inputType]
+    : null;
+  if (key.kind !== wanted) return false;
+  switch (key.kind) {
+    case 'choice': {
+      const values = new Set((activity.options ?? []).map((option) => option.value));
+      return Array.isArray(key.values) && key.values.length === 1 && values.has(key.values[0]!);
+    }
+    case 'true_false':
+      return typeof key.value === 'boolean';
+    case 'text':
+      return (key.accepted ?? []).some((entry) => normalizeText(String(entry)) !== '');
+    case 'numeric':
+      return typeof key.value === 'string' && key.value.trim() !== '';
+    case 'math_expression':
+      return typeof key.expression === 'string' && key.expression.trim() !== '';
+    default:
+      return false;
+  }
+}
+
+/**
+ * Deterministic evaluability (WP4-T6, formerly `activityKeyVerified`): the key is
+ * structural and the evaluator accepts its own form. This is a property of the key's
+ * SHAPE; it never says the key is the right answer (GT-05).
+ */
+export function activityKeyEvaluable(
   activity: Pick<ActivityAction, 'key' | 'options' | 'inputType'>,
 ): boolean {
   const key = activity.key;
@@ -383,6 +455,48 @@ export function activityKeyVerified(
   }
 }
 
+/** GT-05: every fact about one key; `authority` is passed in, never derived from the key. */
+export function assessActivityKey(
+  activity: Pick<ActivityAction, 'key' | 'options' | 'inputType' | 'evaluation'>,
+  authority: ActivityKeyAuthority | null = null,
+): ActivityKeyAssessment {
+  const structural = keyStructural(activity);
+  const key = activity.key;
+  const expressionValid =
+    structural &&
+    (key?.kind === 'numeric' || key?.kind === 'math_expression'
+      ? gradeTypedResponse('0', answerKeysOfActivity(key)).code !== 'KEY_INVALID'
+      : true);
+  const evaluable = expressionValid && activityKeyEvaluable(activity);
+  const grantedAuthority = evaluable ? authority : null;
+  return {
+    structural,
+    expressionValid,
+    evaluable,
+    authority: grantedAuthority,
+    gradable: activity.evaluation === 'deterministic' && evaluable && grantedAuthority !== null,
+    masteryEligible: false,
+  };
+}
+
+/**
+ * GT-05: the ungraded form of an activity whose key has no authority (or a `graded`
+ * activity, whose only reference is the generated explanation): acknowledged, its key and
+ * its generated explanation out (an unverified worked answer is never shown as the
+ * answer); prompt, options, timer, hint and help kept. The SAME activity when it is `ack`.
+ */
+export function ungradedActivity<T extends ActivityAction>(activity: T): T {
+  if (activity.evaluation === 'ack') return activity;
+  const { key: _key, ...rest } = activity;
+  const out = { ...rest, evaluation: 'ack' } as T;
+  if (activity.help) {
+    const { explanation: _explanation, ...help } = activity.help;
+    if (Object.keys(help).length > 0) out.help = help;
+    else delete out.help;
+  }
+  return out;
+}
+
 /**
  * WP4-T6 academic validation of one activity. `subject` is the Stage subject code
  * (`MATH`, `PHYSICS`, …). Callers with a guide-answer guard also run its narration check
@@ -400,12 +514,24 @@ export function academicActivityFindings(
      * d-9 b). Absent: every other version, judged exactly as before.
      */
     mathSkill?: 'v6';
+    /**
+     * GT-05: the authoritative evidence for the key, found by the server from trusted
+     * material (`activity-key-authority.ts`). Absent or `null`: none — a deterministic key
+     * is then never verified, however well it accepts itself.
+     */
+    keyAuthority?: ActivityKeyAuthority | null;
   } = {},
 ): AcademicActivityFinding[] {
   const out: AcademicActivityFinding[] = [];
-  const verified = activity.evaluation === 'deterministic' && activityKeyVerified(activity);
-  if (activity.evaluation === 'deterministic' && !verified) {
+  const assessment = assessActivityKey(activity, context.keyAuthority ?? null);
+  // GT-05: verified = gradable (evaluable AND authoritative); self-agreement is not enough.
+  const verified = assessment.gradable;
+  if (activity.evaluation === 'deterministic' && !assessment.evaluable) {
     out.push({ code: 'ACTIVITY_KEY_UNVERIFIED', where: 'key' });
+  } else if (activity.evaluation === 'deterministic' && !verified) {
+    out.push({ code: 'ACTIVITY_KEY_UNAUTHORITATIVE', where: 'key' });
+  } else if (activity.evaluation === 'graded') {
+    out.push({ code: 'ACTIVITY_GRADED_UNAUTHORITATIVE', where: 'key' });
   }
   const answers = answerTextsOf(activity);
   if (answers.some((answer) => states(activity.prompt ?? '', answer))) {
