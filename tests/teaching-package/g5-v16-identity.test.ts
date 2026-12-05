@@ -7,6 +7,7 @@
  * `docs/frds/kafuo-global-teaching-performance-dg2-te-j-prep-2026-12-04.md` §1.
  */
 import { describe, expect, it } from 'vitest';
+import { DEVELOPMENT_MODEL_VERSIONS, isDevelopmentModelVersion } from '@openmaic/generation';
 
 import {
   BOARD_TEACHING_SUBJECTS,
@@ -114,5 +115,14 @@ describe('g5.v16 identity (C0)', () => {
     }
     expect(isDevelopmentTeachingModel({ key: 'other', version: 'g5.v16' })).toBe(false);
     expect(isDevelopmentTeachingModel(null)).toBe(false);
+  });
+
+  it('the generation package names the same development versions', () => {
+    expect([...DEVELOPMENT_MODEL_VERSIONS]).toEqual(['g5.v16']);
+    for (const version of [...PINNED, 'g5.v16', 'g5.v17']) {
+      expect(isDevelopmentModelVersion(version), version).toBe(
+        isDevelopmentTeachingModel({ key: 'g5', version }),
+      );
+    }
   });
 });

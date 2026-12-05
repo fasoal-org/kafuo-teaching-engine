@@ -229,6 +229,17 @@ const BOOK_PART_NARRATION_RULES: Readonly<Record<string, string>> = {
     "About 4–6 sentences (roughly 20–35 seconds): the greeting (already required on page 1), the lesson name, one reason to listen from the given content (the book's own hook question or situation, posed and not answered, or one everyday use the content prints), what we will learn in one spoken sentence naming 2–3 ideas of the lesson in book order (never a list of objectives, never read mechanically from the screen), a one-line link to the earlier idea only when the slide is given it, and a natural handoff to the first idea. Still forbidden: teaching new content, invented stories, values or examples, and any list of objectives or vocabulary.",
 };
 
+/**
+ * GTP DG2 C1a (g5.v16 only): the same opener rule with its length deferred to the
+ * Teaching Model Flow's opener (one opener spec per version, owned by the Flow).
+ */
+const BOOK_PART_NARRATION_RULES_V16: Readonly<Record<string, string>> = {
+  orientation: BOOK_PART_NARRATION_RULES.orientation!.replace(
+    'About 4–6 sentences (roughly 20–35 seconds):',
+    "As long as the Teaching Model Flow's opener sets:",
+  ),
+};
+
 const EXPLANATION_VISUAL_GROUNDING =
   '**Textbook-grounded visual (mandatory).** The visual must stabilise the exact idea taught by this explanation and must follow the authoritative source. Use the selected textbook image when one is available. Otherwise build a native diagram only from the facts, relationships and sequence already supplied for this scene. Do not invent a new example, fact, analogy or context, and do not use decoration as the visual.';
 
@@ -300,7 +311,12 @@ const LEARNER_FIRST_NARRATION_RULES: Readonly<Record<string, string>> = {
 /** Role guidance for the slide NARRATION (actions) generator. */
 export function buildSlideNarrationRoleContext(
   input: SlideRoleGuidanceInput,
-  options: { learnerFirst?: boolean; bookPartOpener?: boolean } = {},
+  options: {
+    learnerFirst?: boolean;
+    bookPartOpener?: boolean;
+    /** GTP DG2 (g5.v16 only): the development Teaching Model's rules. Absent → today's. */
+    developmentModel?: boolean;
+  } = {},
 ): SlideRoleContext {
   const file = variantFile(input);
   if (!file) return NO_GUIDANCE;
@@ -311,6 +327,9 @@ export function buildSlideNarrationRoleContext(
       : loadVariant(file)
   ).split('\n\n')[0];
   const rule =
+    (options.bookPartOpener && options.developmentModel
+      ? BOOK_PART_NARRATION_RULES_V16[file]
+      : undefined) ??
     (options.bookPartOpener ? BOOK_PART_NARRATION_RULES[file] : undefined) ??
     (options.learnerFirst ? LEARNER_FIRST_NARRATION_RULES[file] : undefined) ??
     NARRATION_RULES[file];

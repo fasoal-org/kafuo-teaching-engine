@@ -22,7 +22,10 @@ import {
   type MeterSceneInput,
 } from '@/lib/server/speech/narration-style-meter';
 import { planAttemptQuizCount } from '@/lib/server/teaching-package/attempt-quizzes';
-import type { CoverageBookStructure } from '@/lib/server/teaching-package/book-coverage';
+import {
+  isDevelopmentTeachingModel,
+  type CoverageBookStructure,
+} from '@/lib/server/teaching-package/book-coverage';
 import { mapWithConcurrency } from '@/lib/utils/concurrency';
 import type { BookUnitFacts } from '@/lib/server/teaching-package/hidden-step-types';
 import {
@@ -321,6 +324,12 @@ export async function runLessonBudgetNarrationTrimPass<
    * at a time, as before.
    */
   concurrency?: number;
+  /**
+   * GTP DG2 C8f: the run's Teaching Model. On the development version (g5.v16) the note
+   * also keeps every line that opens, carries or resolves a tagged question or thread.
+   * Absent, or any pinned version → today's note.
+   */
+  teachingModel?: { key?: string | null; version?: string | null } | null;
   regenerateNarration: (
     scene: T,
     outline: SceneOutline,
@@ -329,6 +338,7 @@ export async function runLessonBudgetNarrationTrimPass<
 }): Promise<NarrationTrimPassResult> {
   const { scenes, outlines, factUnits, unitRolesByUnitId, regenerateNarration } = input;
   const maxSlideWords = input.maxSlideWords ?? LESSON_BUDGET_MAX_SLIDE_WORDS;
+  const developmentModel = isDevelopmentTeachingModel(input.teachingModel);
   const outlineById = new Map(outlines.map((o) => [o.id, o]));
 
   const meterInput: MeterSceneInput[] = scenes.map((scene, idx) => {
@@ -378,7 +388,10 @@ export async function runLessonBudgetNarrationTrimPass<
       .join(' | ');
     const fixNote =
       `Shorten this slide's narration to under ${maxSlideWords} words (currently ${candidate.words} words). ` +
-      `Keep every required fact from keyPoints and narrationPoints intact (${mustKeep}); trim only filler, repetition, and wordiness.`;
+      `Keep every required fact from keyPoints and narrationPoints intact (${mustKeep}); trim only filler, repetition, and wordiness.` +
+      (developmentModel
+        ? ' Keep every line that opens, carries or resolves a tagged question or thread.'
+        : '');
     return [{ scene, outline, fixNote }];
   });
   const regenerated = await mapWithConcurrency(

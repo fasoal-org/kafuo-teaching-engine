@@ -97,8 +97,11 @@ const FLOW_CARRYING: readonly string[] = [
 // `{{#if hasBookPartOpenerPolicy}}` block, rendered only on a book-part run.
 // The lecture whiteboard (plan rev 4 §5.3, 18 Nov 2026) likewise: `{{#if hasBoardTeaching}}`,
 // set only for an eligible board slide, keeps all its whitespace inside the block.
+// GTP DG2 (g5.v16, 5 Dec 2026) re-seeds nothing: the opener policy line is split into
+// sibling blocks set only on a book-part run (`hasBookPartOpenerPolicyLegacyLength` /
+// `…V16Length`), and the development version's own lines (`v16…`) render only on g5.v16.
 const POLICY_BLOCK =
-  /\{\{#if (?:hasSpokenLanguagePolicy|hasSpokenScriptPolicy|hasSacredTextPolicy|hasSacredTextShortLine|hasBookPartOpenerPolicy|hasBoardTeaching)\}\}[\s\S]*?\{\{\/if\}\}/g;
+  /\{\{#if (?:hasSpokenLanguagePolicy|hasSpokenScriptPolicy|hasSacredTextPolicy|hasSacredTextShortLine|hasBookPartOpenerPolicy\w*|hasBoardTeaching|v16\w+)\}\}[\s\S]*?\{\{\/if\}\}/g;
 const LEGACY_RULE = /\{\{#if legacy\w+\}\}([\s\S]*?)\{\{\/if\}\}/g;
 
 function stripConditionalFamily(template: (typeof TEMPLATES)[number]): string {

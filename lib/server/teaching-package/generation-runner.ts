@@ -2250,6 +2250,8 @@ async function runKafuoAttempt(
                   maxExplanationMinutes: lessonBudgetCaps.maxExplanationMinutes,
                   // C5.6 (owner, 1 Dec 2026): the trim narrations run in the slide-content pool.
                   concurrency: sceneContentConcurrency(),
+                  // GTP DG2 C8f: the version selects the trim note (g5.v16 keeps tagged lines).
+                  teachingModel: kafuo.teachingModel,
                   regenerateNarration,
                 });
                 if (trimResult.ran) {

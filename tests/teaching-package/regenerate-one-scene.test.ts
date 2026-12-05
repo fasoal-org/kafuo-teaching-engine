@@ -2,6 +2,9 @@ import { createHash } from 'node:crypto';
 
 import { describe, expect, it, vi } from 'vitest';
 
+import { isStrongAttemptCue } from '@/lib/server/teaching-package/attempt-boundary';
+import { asksForTry } from '@/lib/server/teaching-package/try-prompt';
+
 import { checkLectureBoardPhase } from '@openmaic/generation';
 
 import type { AppDocumentOutline, AppStage } from '@/lib/document-store/persistence-types';
@@ -1826,6 +1829,50 @@ describe('regenerateOneScene — g5.v13 MATH one-slide check (D-08 / D-09)', () 
       speech: `${SAUDI} ${CANONICAL_CUE}`,
     });
     expect(result).toMatchObject({ details: { failure: 'TRY_ON_SOLUTION_SLIDE' } });
+  });
+});
+
+// GTP DG2 C7 (g5.v16 only): a regenerated exercise solution slide is refused for a try
+// the DG1-WP3 classifier's strong cue set recognises, not only for the fixed `TRY_PROMPT`
+// wording; every pinned version keeps the fixed detector.
+describe('regenerateOneScene — g5.v16 try on a solution slide (C7)', () => {
+  const STOP_CUE = 'وقفوا الفيديو شوي.';
+  const solutionPre = (): AppScene => {
+    const pre = preImage();
+    return {
+      ...pre,
+      title: 'حل التمرين ٤',
+      sourceContentUnitIds: ['cu-exercise'],
+      content: { ...pre.content, contentRole: 'worked_example' },
+    } as unknown as AppScene;
+  };
+  const solved = content([
+    image(SRC_3),
+    { type: 'text', content: '<p>y = 2x + 3</p>', left: 60, top: 200, width: 400, height: 40 },
+  ]);
+  const regenerate = (version: string) =>
+    run(solved, {
+      pre: solutionPre(),
+      outline: snapshot({
+        title: 'حل التمرين ٤',
+        contentRole: 'worked_example',
+        sourceContentUnitIds: ['cu-exercise'],
+      }),
+      teachingModel: { key: 'g5', version },
+      speech: `${SAUDI} ${STOP_CUE}`,
+      oneSlideCheckUnitIds: ['cu-check'],
+    });
+
+  it('the stop cue is a strong classifier cue that the fixed TRY_PROMPT does not match', () => {
+    expect(isStrongAttemptCue(STOP_CUE)).toBe(true);
+    expect(asksForTry(STOP_CUE)).toBe(false);
+  });
+
+  it('refuses it on g5.v16 and keeps today’s result on g5.v15', async () => {
+    const v16 = await regenerate('g5.v16');
+    expect(v16.result).toMatchObject({ details: { failure: 'TRY_ON_SOLUTION_SLIDE' } });
+    const v15 = await regenerate('g5.v15');
+    expect(v15.result.ok).toBe(true);
   });
 });
 

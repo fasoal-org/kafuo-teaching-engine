@@ -118,6 +118,7 @@ import {
 import { PlannerV2Error } from './pbl/planner-core.js';
 import type { PBLPlannerV2Input } from './pbl/types.js';
 import { sacredTextVars, type SacredTextPromptContext } from './sacred-text-policy.js';
+import { isDevelopmentModelVersion } from './development-model.js';
 
 function isGeneratedMediaPlaceholder(value: string | undefined): value is string {
   return !!value && /^gen_(img|vid)_[\w-]+$/i.test(value);
@@ -2575,8 +2576,13 @@ export async function generateSceneActions(
     const boardEligible =
       boardTeaching &&
       (outline.contentRole === 'explanation' || outline.contentRole === 'worked_example');
+    // GTP DG2 (owner DEC-09): the development Teaching Model's narration edits. Every other
+    // version, and a call without a Flow, renders today's bytes.
+    const developmentModel = isDevelopmentModelVersion(options.flowContext?.teachingModelVersion);
     const prompts = buildPrompt(PROMPT_IDS.SLIDE_ACTIONS, {
       ...(boardEligible ? { hasBoardTeaching: true } : {}),
+      // C8 (g5.v16): the positive definition of teaching vs filler.
+      ...(developmentModel ? { v16TeachingNotFiller: true } : {}),
       ...spokenLanguagePolicyVars(options.spokenLanguagePolicy),
       ...spokenScriptVars(options, outline),
       ...learnerFirstNarrationVars(learnerFirst, outline.contentRole),
@@ -2591,19 +2597,32 @@ export async function generateSceneActions(
       description: guidance.description,
       elements: elementsText,
       // g5.v12 (W2.5, re-review NIT-c): page 1 is the short opener, not a course intro.
+      // C1c (g5.v16): the opener's length is the Teaching Model Flow's.
       courseContext: buildCourseContext(
         ctx,
-        options.bookPartOpener ? { bookPartOpener: true } : {},
+        options.bookPartOpener
+          ? { bookPartOpener: true, ...(developmentModel ? { openerLengthFromFlow: true } : {}) }
+          : {},
       ),
-      ...(options.bookPartOpener ? { hasBookPartOpenerPolicy: true } : {}),
+      // C1b (g5.v16): the opener length clause is split out of the opener policy line.
+      ...(options.bookPartOpener
+        ? {
+            hasBookPartOpenerPolicy: true,
+            ...(developmentModel
+              ? { hasBookPartOpenerPolicyV16Length: true }
+              : { hasBookPartOpenerPolicyLegacyLength: true }),
+          }
+        : {}),
       agents: agentsText,
       userProfile: userProfile || '',
       languageDirective: languageDirective || '',
       ...buildSceneFlowContext(options.flowContext, { role: outline.contentRole }),
       ...buildSceneSkillContext(guidance, options.resolvedSkills),
+      // C1a (g5.v16): the opener rule defers its length to the Flow.
       ...buildSlideNarrationRoleContext(guidance, {
         ...(learnerFirst ? { learnerFirst } : {}),
         ...(options.bookPartOpener ? { bookPartOpener: true } : {}),
+        ...(developmentModel ? { developmentModel: true } : {}),
       }),
       ...sceneSourceVars(outline, sourceContext, log),
       ...sceneSacredVars(outline, options.sacredText),

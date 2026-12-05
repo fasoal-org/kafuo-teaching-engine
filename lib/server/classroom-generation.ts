@@ -123,6 +123,7 @@ import {
 } from '@/lib/server/teaching-package/check-quiz-keys';
 import {
   isBookPartPlacementModel,
+  isDevelopmentTeachingModel,
   isLessonBudgetModel,
 } from '@/lib/server/teaching-package/book-coverage';
 import {
@@ -2167,6 +2168,11 @@ export async function generateClassroom(
           // already knows (languageDirective, id, order, teachingSkills). An explicit Teaching
           // Model check, as every g5.v13 behaviour is gated.
           ...(lessonBudgetPlanner ? { lessonBudget: true } : {}),
+          // GTP DG2 (owner DEC-09): the development Teaching Model's planner edits. The
+          // same explicit identity check; every pinned version is byte-identical.
+          ...(input.governed && isDevelopmentTeachingModel(input.governed.teachingModel)
+            ? { developmentModel: true }
+            : {}),
           // g5.v13 book-part runs: the stage too, through the caller's hook.
           ...(input.assignPlanFields ? { assignPlanFields: input.assignPlanFields } : {}),
           ...(correctiveContext ? { correctiveContext } : {}),

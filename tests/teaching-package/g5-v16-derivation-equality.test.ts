@@ -42,6 +42,30 @@ function boardSectionOf(key: string): string {
   return v16.slice(start, end);
 }
 
+/** `gen/<version>/<subject>/<recipient>[/<role>]/<part>` matched against a pattern. */
+function isCell(key: string, want: { recipient: string; role?: string; part: string }): boolean {
+  const parts = key.split('/');
+  if (parts[0] !== 'gen') return false;
+  const recipient = parts[3];
+  const part = parts[parts.length - 1];
+  const role = parts.length === 6 ? parts[4] : undefined;
+  return (
+    recipient === want.recipient &&
+    part === want.part &&
+    (want.role === undefined || role === want.role)
+  );
+}
+
+/** `text` with `from` replaced by `to`; `from` must occur exactly once. */
+function replaceOnce(text: string, from: string, to: string, key: string): string {
+  const count = text.split(from).length - 1;
+  if (count !== 1) throw new Error(`${key}: expected one "${from.slice(0, 60)}…", found ${count}`);
+  return text.replace(from, () => to);
+}
+
+const C8_LINE =
+  "- A planned hook, analogy with its limit, humorous line, story beat, participation prompt or attention reset that carries this slide's idea is teaching, not filler. Filler is repetition, praise without content, and words that carry no idea.";
+
 export const LEDGER: LedgerEntry[] = [
   {
     id: 'C0-board (O-3, d-10, d-13)',
@@ -57,6 +81,81 @@ export const LEDGER: LedgerEntry[] = [
     // A replacer function: the board text holds `$` sequences a replacement string reads.
     apply: (v15, key) =>
       v15.replace('## Design Requirements', (heading) => `${boardSectionOf(key)}${heading}`),
+  },
+  {
+    id: 'C1a (opener rule defers its length to the Flow)',
+    // The orientation rule file serves the opener and the learning-map slide alike.
+    selects: (key) =>
+      isCell(key, { recipient: 'narration', role: 'orientation', part: 'user' }) ||
+      isCell(key, { recipient: 'narration', role: 'learning-map', part: 'user' }),
+    apply: (v15, key) =>
+      replaceOnce(
+        v15,
+        '**For this slide:** About 4–6 sentences (roughly 20–35 seconds):',
+        "**For this slide:** As long as the Teaching Model Flow's opener sets:",
+        key,
+      ),
+  },
+  {
+    id: 'C1c (course context: first-page length from the Flow)',
+    selects: (key) => isCell(key, { recipient: 'narration', role: 'orientation', part: 'user' }),
+    apply: (v15, key) =>
+      replaceOnce(
+        v15,
+        "Position: This is the FIRST page, the lesson's light intro: about 4–6 sentences (roughly 20–35 seconds), no course introduction.",
+        "Position: This is the FIRST page, the lesson's light intro, as long as the Teaching Model Flow's opener sets; no course introduction.",
+        key,
+      ),
+  },
+  {
+    id: 'C1b (narration template: opener length clause from the Flow)',
+    selects: (key) => isCell(key, { recipient: 'narration', part: 'system' }),
+    apply: (v15, key) =>
+      replaceOnce(
+        v15,
+        'light lesson intro instead: about 4–6 sentences (roughly 20–35 seconds), naming the lesson',
+        "light lesson intro instead: as long as the Teaching Model Flow's opener sets, naming the lesson",
+        key,
+      ),
+  },
+  {
+    id: 'C8 (positive definition: teaching, not filler)',
+    selects: (key) => isCell(key, { recipient: 'narration', part: 'system' }),
+    apply: (v15, key) =>
+      replaceOnce(
+        v15,
+        'fill time with praise. Vary your wording naturally.\n',
+        `fill time with praise. Vary your wording naturally.\n${C8_LINE}\n`,
+        key,
+      ),
+  },
+  {
+    id: 'C2 (planner user prompt: the opener poses the book hook)',
+    selects: (key) => isCell(key, { recipient: 'planner', part: 'user' }),
+    apply: (v15, key) =>
+      replaceOnce(
+        v15,
+        "It never tells an opening story or the book's hook question (the lesson answers it later), never lists objectives",
+        "It poses the book's own hook question or situation (the LESSON_OPENER unit) in the book's words, without answering it, and names in its description the slide that answers it. It never tells an opening story, never lists objectives",
+        key,
+      ),
+  },
+  {
+    id: 'C2 (planner system prompt: the opener poses the book hook)',
+    selects: (key) => isCell(key, { recipient: 'planner', part: 'system' }),
+    apply: (v15, key) =>
+      replaceOnce(
+        v15,
+        'at most one recall a unit states (no hook, no learning-objectives list',
+        "at most one recall a unit states (the book's own hook question, posed and not answered; no learning-objectives list",
+        key,
+      ),
+  },
+  {
+    id: 'C8f (trim keeps tagged lines)',
+    selects: (key) => key.startsWith('trim/'),
+    apply: (v15) =>
+      `${v15} Keep every line that opens, carries or resolves a tagged question or thread.`,
   },
 ];
 
@@ -88,6 +187,18 @@ describe('g5.v16 derivation (C0) and diff ledger', () => {
           normalized(cellText(snapshot, key)!) !== cellText(snapshot, asV15(key)),
       );
       expect(changed.length, entry.id).toBeGreaterThan(0);
+    }
+  });
+
+  it('C1 precondition: the opener narration reads the lesson_opener Flow entry', () => {
+    // C1 hands the opener's length to the Flow, so the opener slide's narration must
+    // receive the `lesson_opener` entry in full (`flowInstructionsForRole` keeps the whole
+    // text for `orientation`). The Backend half (`test_g5_v16_flow.py`) asserts that entry
+    // carries the Flow's "about 5–7 sentences (roughly 25–40 seconds)".
+    for (const subject of ['MATH', 'PHYSICS', 'ARABIC']) {
+      const text = cellText(snapshot, `gen/g5.v16/${subject}/narration/orientation/system`)!;
+      expect(text).toContain('Flow position:  lesson_opener');
+      expect(text).toContain('Teach the lesson_opener position.');
     }
   });
 

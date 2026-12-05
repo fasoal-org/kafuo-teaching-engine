@@ -152,6 +152,11 @@ export interface OutlinePromptContext {
    */
   bookPartPlacement?: boolean;
   /**
+   * GTP DG2 (owner DEC-09): the run's Teaching Model is a development version (g5.v16).
+   * Its planner edits apply; absent → every outline prompt is byte-identical.
+   */
+  developmentModel?: boolean;
+  /**
    * g5.v12 only (Wave 2, MI-3): the subject's Teaching Skill body (its SKILL.md), sent to
    * the planner ranked above the flow text, so each subject plans with its own Skill.
    * Absent → the prompt is byte-identical.
@@ -845,6 +850,12 @@ export function buildOutlinePrompt(
     // ones; every other caller keeps them (the loader's default).
     bookPartPlacement: context.bookPartPlacement === true,
     standardOpener: context.bookPartPlacement !== true,
+    // GTP DG2 C2 (g5.v16 only): the opener poses the book's own hook question, as the
+    // Flow says; every other book-part run keeps today's clause.
+    bookPartPlacementLegacyHook:
+      context.bookPartPlacement === true && context.developmentModel !== true,
+    bookPartPlacementV16Hook:
+      context.bookPartPlacement === true && context.developmentModel === true,
     hasSubjectSkill: Boolean(context.subjectSkillText?.trim()),
     subjectSkillText: context.subjectSkillText?.trim() ?? '',
     hasSkillPolicy,

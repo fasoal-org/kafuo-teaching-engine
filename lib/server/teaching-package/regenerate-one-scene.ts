@@ -98,13 +98,14 @@ import {
 import {
   isBoardTeachingModel,
   isBookPartPlacementModel,
+  isDevelopmentTeachingModel,
   isGuideAnswerModel,
   isLearnerFirstModel,
   isOneSlideCheckLesson,
   isTeacherParityModel,
 } from '@/lib/server/teaching-package/book-coverage';
 import { asksForTry } from '@/lib/server/teaching-package/try-prompt';
-import { isAttemptCue } from '@/lib/server/teaching-package/attempt-boundary';
+import { isAttemptCue, isStrongAttemptCue } from '@/lib/server/teaching-package/attempt-boundary';
 import { retitledExerciseSolution } from '@/lib/server/teaching-package/exercise-slide-title';
 import {
   normalizeQuizPoints,
@@ -566,8 +567,14 @@ function posesTryOnSolution(
   if (!isGuideAnswerModel(input.teachingModel)) return false;
   if (pre.content.type !== 'slide' || pre.content.contentRole !== 'worked_example') return false;
   if (isOneSlideCheckSlide(input)) return false;
-  if (elements.some((element) => asksForTry(element.content))) return true;
-  return (actions ?? []).some((action) => action.type === 'speech' && asksForTry(action.text));
+  // GTP DG2 C7 (g5.v16 only): the DG1-WP3 boundary classifier's strong cue set (which
+  // includes `TRY_PROMPT`) decides, so the check never depends on one spoken phrase. Every
+  // pinned version keeps the fixed `TRY_PROMPT` detector unchanged.
+  const posesTry = isDevelopmentTeachingModel(input.teachingModel)
+    ? isStrongAttemptCue
+    : asksForTry;
+  if (elements.some((element) => posesTry(element.content))) return true;
+  return (actions ?? []).some((action) => action.type === 'speech' && posesTry(action.text));
 }
 
 /**

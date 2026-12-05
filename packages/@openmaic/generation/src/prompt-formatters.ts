@@ -9,7 +9,11 @@ import type { AgentInfo, SceneGenerationContext, TaughtPageNote } from './pipeli
 export function buildCourseContext(
   ctx?: SceneGenerationContext,
   /** g5.v12 (W2.5): page 1 is the lesson's short opening, never a course introduction. */
-  options: { bookPartOpener?: boolean } = {},
+  options: {
+    bookPartOpener?: boolean;
+    /** GTP DG2 C1c (g5.v16 only): the opener's length is the Teaching Model Flow's. */
+    openerLengthFromFlow?: boolean;
+  } = {},
 ): string {
   if (!ctx) return '';
 
@@ -30,9 +34,11 @@ export function buildCourseContext(
   lines.push('');
   if (ctx.pageIndex === 1) {
     lines.push(
-      options.bookPartOpener
-        ? "Position: This is the FIRST page, the lesson's light intro: about 4–6 sentences (roughly 20–35 seconds), no course introduction."
-        : 'Position: This is the FIRST page. Open with a greeting and course introduction.',
+      options.bookPartOpener && options.openerLengthFromFlow
+        ? "Position: This is the FIRST page, the lesson's light intro, as long as the Teaching Model Flow's opener sets; no course introduction."
+        : options.bookPartOpener
+          ? "Position: This is the FIRST page, the lesson's light intro: about 4–6 sentences (roughly 20–35 seconds), no course introduction."
+          : 'Position: This is the FIRST page. Open with a greeting and course introduction.',
     );
   } else if (ctx.pageIndex === ctx.totalPages) {
     lines.push('Position: This is the LAST page. Conclude the course with a summary and closing.');

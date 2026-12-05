@@ -537,6 +537,8 @@ describe('DG2-WP1 effective-instruction inventory: reviewer, trim and repair per
           ] as never,
           factUnits: [],
           maxExplanationMinutes: subject === 'MATH' ? 30 : 20,
+          // As the runner passes it (`generation-runner.ts`, GTP DG2 C8f).
+          teachingModel: { key: 'g5', version },
           regenerateNarration: async (_scene, _outline, fixNote) => {
             notes.push(fixNote);
             return null;

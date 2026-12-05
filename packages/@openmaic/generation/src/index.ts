@@ -236,6 +236,7 @@ export type {
 } from './source-unit-context.js';
 export { sacredTextVars } from './sacred-text-policy.js';
 export type { SacredQuotePromptEntry, SacredTextPromptContext } from './sacred-text-policy.js';
+export { DEVELOPMENT_MODEL_VERSIONS, isDevelopmentModelVersion } from './development-model.js';
 export {
   SPOKEN_SCRIPT_ASSETS,
   buildSpokenScriptContext,
