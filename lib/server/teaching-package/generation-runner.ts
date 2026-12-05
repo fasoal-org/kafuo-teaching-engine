@@ -112,6 +112,7 @@ import {
   bookUnitFactsOf,
   exerciseBlockRequirement,
   isBoardTeachingModel,
+  isBoardV16Model,
   isBookPartPlacementModel,
   isGuideAnswerModel,
   isLearnerFirstModel,
@@ -1330,6 +1331,8 @@ async function runKafuoAttempt(
     ...(isBoardTeachingModel(kafuo.teachingModel, kafuo.subjectCode)
       ? { boardTeaching: true }
       : {}),
+    // GTP DG4-L2 (d-14): the checked board runs the g5.v16 guard profile.
+    ...(isBoardV16Model(kafuo.teachingModel, kafuo.subjectCode) ? { boardV16: true } : {}),
     // g5.v11 only: the approved answers' code check is added per run (`runExecution`).
     // Module 3/4 W1: the governed authority travels as ONE value built here,
     // from the marker alone — `input.governed !== undefined` is the pipeline's

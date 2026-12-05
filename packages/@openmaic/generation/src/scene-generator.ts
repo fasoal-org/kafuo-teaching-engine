@@ -306,6 +306,14 @@ export interface SceneActionsOptions {
    */
   boardTeaching?: true;
   /**
+   * GTP DG4-L2 (d-14): the checked board (`isBoardV16Model`). With `boardTeaching`, the
+   * guard runs its g5.v16 profile (never deletes speech). Set by the caller, never read
+   * from the Flow context (the native re-narration has none). Absent → today's guard.
+   */
+  boardV16?: true;
+  /** GTP DG4-L2: receives the g5.v16 guard's strip codes (codes only). */
+  onBoardFindings?: (findings: { codes: string[] }) => void;
+  /**
    * ONE resolved Teaching Model Flow position (Module 3/4 W1, TAE-RQ-009) —
    * the WHEN this scene teaches, resolved by orchestration. The generator
    * CONSUMES it; it never resolves, chooses, or re-derives it, so this is a
@@ -2698,7 +2706,18 @@ export async function generateSceneActions(
         // Lecture whiteboard plan §5.4: at most one checked board phase, before the
         // spotlight and discussion repairs; a list left with no speech takes the defaults.
         const guarded = boardTeaching
-          ? normalizeLectureBoard(actions, { eligible: boardEligible, logger: log })
+          ? normalizeLectureBoard(actions, {
+              eligible: boardEligible,
+              logger: log,
+              ...(options.boardV16
+                ? {
+                    profile: 'g5.v16' as const,
+                    ...(options.onBoardFindings
+                      ? { onBoardFindings: options.onBoardFindings }
+                      : {}),
+                  }
+                : {}),
+            })
           : actions;
         if (!boardTeaching || guarded.some((action) => action.type === 'speech')) {
           if (

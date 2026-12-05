@@ -55,6 +55,10 @@ export {
   isBoardTex,
   normalizeLectureBoard,
 } from './whiteboard-phase-guard.js';
+export type {
+  LectureBoardGuardFindings,
+  NormalizeLectureBoardOptions,
+} from './whiteboard-phase-guard.js';
 export { postProcessInteractiveHtml } from './interactive-post-processor.js';
 export {
   KAFUO_DRAG_RUNTIME_MARKER,

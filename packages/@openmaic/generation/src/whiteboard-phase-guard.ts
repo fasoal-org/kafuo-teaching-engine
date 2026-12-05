@@ -381,11 +381,126 @@ function stepsOf(actions: readonly Action[]): Step[] {
 const minted = (type: string, fields: Fields = {}): Action =>
   ({ ...fields, id: `action_${nanoid(8)}`, type }) as unknown as Action;
 
+/** The guard's own strip codes (GTP DG4-L2, g5.v16 profile; codes only, never text). */
+export interface LectureBoardGuardFindings {
+  codes: string[];
+}
+
+export interface NormalizeLectureBoardOptions {
+  eligible: boolean;
+  logger?: GenerationLogger;
+  /**
+   * GTP DG4-L2 (owner d-14): `g5.v16` — the checked board's profile, which never deletes
+   * speech. Absent → the default profile, byte for byte as before.
+   */
+  profile?: 'g5.v16';
+  /** g5.v16 profile: the codes of what the guard removed (called only when it removed some). */
+  onBoardFindings?: (findings: LectureBoardGuardFindings) => void;
+}
+
+/**
+ * GTP DG4-L2: the g5.v16 guard profile. The same phase rules as the default profile, but
+ * the narration always stands (D-5): whatever fails, only `wb_*` Actions are removed.
+ * - ineligible slide, a video before the phase, or an invalid final sequence → every
+ *   `wb_*` goes, speech kept;
+ * - any drawing that does not project, or a step with more than 4 drawings → the whole
+ *   board goes, speech kept (lead R-310 Q4);
+ * - a drawing run with no speech after it, a step after the phase's cue, or a step past
+ *   the caps → that step's drawings go, its speech stays.
+ */
+function normalizeLectureBoardV16(
+  actions: readonly Action[],
+  options: NormalizeLectureBoardOptions,
+): Action[] {
+  const log = options.logger ?? noopGenerationLogger;
+  const codes: string[] = [];
+  const speechOnly = (code: string): Action[] => {
+    const hadBoard = actions.some(isBoard);
+    if (hadBoard) codes.push(code);
+    return actions.filter((action) => !isBoard(action));
+  };
+  const report = (result: Action[]): Action[] => {
+    if (codes.length > 0) {
+      log.warn(`[Lecture board] ${codes.join(',')}`);
+      options.onBoardFindings?.({ codes: [...codes] });
+    }
+    return result;
+  };
+
+  const steps = stepsOf(actions);
+  if (!options.eligible) return report(speechOnly('WB_GUARD_INELIGIBLE'));
+
+  const rebuilt = new Map<number, Fields>();
+  for (const step of steps) {
+    if (step.drawings.length > MAX_STEP_DRAWINGS) {
+      return report(speechOnly('WB_GUARD_STEP_TOO_LONG'));
+    }
+    for (const index of step.drawings) {
+      const fields = projectDrawing(actions[index]!);
+      if (!fields) return report(speechOnly('WB_GUARD_PROJECTION'));
+      rebuilt.set(index, fields);
+    }
+  }
+
+  let kept = steps.filter((step) => step.speech.length > 0);
+  if (kept.length < steps.length) codes.push('WB_GUARD_NO_SPEECH');
+  const start = kept[0]?.drawings[0];
+  if (start !== undefined) {
+    if (actions.slice(0, start).some((action) => action.type === 'play_video')) {
+      return report(speechOnly('WB_GUARD_VIDEO_BEFORE'));
+    }
+    const end = actions.findIndex((a, i) => i > start && a.type !== 'speech' && !isBoard(a));
+    const inPhase = kept.filter((step) => end === -1 || step.drawings[0]! < end);
+    if (inPhase.length < kept.length) codes.push('WB_GUARD_AFTER_CUE');
+    kept = inPhase;
+    let drawings = 0;
+    const capped = kept.findIndex(
+      (step, n) => n >= MAX_STEPS || (drawings += step.drawings.length) > MAX_DRAWINGS,
+    );
+    if (capped !== -1) {
+      codes.push('WB_GUARD_CAP');
+      kept = kept.slice(0, capped);
+    }
+  }
+
+  // Only board Actions are ever removed: every model wb_* goes, the kept steps' drawings
+  // come back rebuilt.
+  const removed = new Set<number>();
+  actions.forEach((action, index) => isBoard(action) && removed.add(index));
+  kept.forEach((step) => step.drawings.forEach((index) => removed.delete(index)));
+  const keptDrawings = kept.flatMap((step) => step.drawings);
+  spaceStackedLines(keptDrawings, (index) => rebuilt.get(index));
+  shiftOverlappingLines(keptDrawings, (index) => rebuilt.get(index));
+
+  const first = kept[0]?.drawings[0];
+  const last = kept.length > 0 ? kept[kept.length - 1]!.speech.at(-1) : undefined;
+  const result: Action[] = [];
+  let element = 0;
+  actions.forEach((action, index) => {
+    if (index === first) result.push(minted('wb_open'));
+    if (!removed.has(index)) {
+      const fields = rebuilt.get(index);
+      result.push(
+        fields ? minted(action.type, { ...fields, elementId: `wb_${++element}` }) : action,
+      );
+    }
+    if (index === last) result.push(minted('wb_clear'), minted('wb_close'));
+  });
+
+  if (checkLectureBoardPhase(result).length > 0) {
+    codes.push('WB_GUARD_SEQUENCE_INVALID');
+    return report(result.filter((action) => !isBoard(action)));
+  }
+  log.info(`[Lecture board] v16 steps=${kept.length} drawings=${element}`);
+  return report(result);
+}
+
 /** §5.4 steps 1–9 on a board-taught slide's parsed Actions. */
 export function normalizeLectureBoard(
   actions: readonly Action[],
-  options: { eligible: boolean; logger?: GenerationLogger },
+  options: NormalizeLectureBoardOptions,
 ): Action[] {
+  if (options.profile === 'g5.v16') return normalizeLectureBoardV16(actions, options);
   const log = options.logger ?? noopGenerationLogger;
   const steps = stepsOf(actions);
   const removed = new Set<number>();

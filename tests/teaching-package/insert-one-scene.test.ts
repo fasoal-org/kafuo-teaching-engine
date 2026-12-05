@@ -395,6 +395,18 @@ describe('insertOneScene — lecture board (W3)', () => {
       .boardTeaching;
   };
 
+  it('DG4-L2: the checked board also passes the g5.v16 guard profile; g5.v15 does not', async () => {
+    const optionsOf = async (teachingModel: { key: string; version: string }) => {
+      const { input, generateActions } = run({ teachingModel, stage: math });
+      await insertOneScene(input);
+      return (generateActions.mock.calls[0] as unknown as [0, 0, 0, Record<string, unknown>])[3];
+    };
+    const v16 = await optionsOf(BOARD_V);
+    expect(v16.boardV16).toBe(true);
+    expect(typeof v16.onBoardFindings).toBe('function');
+    expect(await optionsOf({ key: 'g5', version: 'g5.v15' })).not.toHaveProperty('boardV16');
+  });
+
   it('passes boardTeaching for g5.v16 MATH, PHYSICS, CHEMISTRY and BIOLOGY only (d-13)', async () => {
     expect(await boardOptionOf(BOARD_V)).toBe(true);
     for (const subjectCode of ['PHYSICS', 'CHEMISTRY', 'BIOLOGY']) {

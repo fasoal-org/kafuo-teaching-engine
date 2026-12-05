@@ -454,7 +454,11 @@ describe('teaching package generation runner — Kafuo Layer B', () => {
     const boardVersion = { key: 'g5', version: 'g5.v16' };
     const offering = (code: string) => ({ ...kafuoContext().subjectOffering!, code });
     await startKafuo({ ...kafuoContext(), teachingModel: boardVersion });
-    expect(mocks.generateClassroom.mock.calls[0]![0]).toMatchObject({ boardTeaching: true });
+    // GTP DG4-L2: the checked board also runs the g5.v16 guard profile.
+    expect(mocks.generateClassroom.mock.calls[0]![0]).toMatchObject({
+      boardTeaching: true,
+      boardV16: true,
+    });
     for (const code of ['PHYSICS', 'CHEMISTRY', 'BIOLOGY']) {
       mocks.generateClassroom.mockClear();
       await startKafuo({
@@ -487,6 +491,7 @@ describe('teaching package generation runner — Kafuo Layer B', () => {
       await startKafuo(context);
       expect(mocks.generateClassroom).toHaveBeenCalledTimes(1);
       expect(mocks.generateClassroom.mock.calls[0]![0]).not.toHaveProperty('boardTeaching');
+      expect(mocks.generateClassroom.mock.calls[0]![0]).not.toHaveProperty('boardV16');
     }
   });
 

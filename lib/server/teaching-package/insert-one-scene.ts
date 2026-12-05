@@ -337,7 +337,7 @@ export async function insertOneScene(input: InsertOneSceneInput): Promise<Insert
     actions: [],
   } as unknown as Scene;
   // GTP DG4-L2: the g5.v16 board guard's strip codes (the last narration call wins).
-  const boardGuardFindings: { codes: string[] } | null = null;
+  let boardGuardFindings: { codes: string[] } | null = null;
   const sceneCtx = actionContext(
     [
       ...(input.scenes as Scene[]).map((scene) =>
@@ -392,6 +392,15 @@ export async function insertOneScene(input: InsertOneSceneInput): Promise<Insert
               // Lecture whiteboard plan rev 4 §5.2 (W3): `isBoardTeachingModel`, as in the run.
               ...(isBoardTeachingModel(input.teachingModel, stage.subjectCode)
                 ? { boardTeaching: true }
+                : {}),
+              // GTP DG4-L2 (d-14): the checked board's guard profile and its strip codes.
+              ...(isBoardV16Model(input.teachingModel, stage.subjectCode)
+                ? {
+                    boardV16: true,
+                    onBoardFindings: (findings: { codes: string[] }) => {
+                      boardGuardFindings = findings;
+                    },
+                  }
                 : {}),
               ...sacredPrompt,
               onFallback: (info) => {

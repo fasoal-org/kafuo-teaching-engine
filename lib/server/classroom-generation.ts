@@ -831,6 +831,11 @@ export interface GenerateClassroomInput {
   /** A board version and subject (`isBoardTeachingModel`): slide narration may use the board. */
   boardTeaching?: true;
   /**
+   * GTP DG4-L2 (d-14): the checked board (`isBoardV16Model`): the guard runs its g5.v16
+   * profile (never deletes speech). Set by the caller beside `boardTeaching`.
+   */
+  boardV16?: true;
+  /**
    * g5.v13 only (W3, decision D-4): allow slide outlines to carry
    * `narrationPoints: string[]`. Absent/false → v12 and older reject them.
    */
@@ -3560,6 +3565,15 @@ export async function generateClassroom(
         // Lecture whiteboard plan rev 4 §5.2: here once, so the main pass and the g5.v13
         // narration trim keep the same board rules (guarded phase, sacred screen before audio).
         ...(input.boardTeaching ? { boardTeaching: true as const } : {}),
+        // GTP DG4-L2: the checked board's guard profile and its strip codes (the last call
+        // for an outline wins: a corrective retry replaces the first answer's codes).
+        ...(input.boardTeaching && input.boardV16
+          ? {
+              boardV16: true as const,
+              onBoardFindings: (findings: { codes: string[] }) =>
+                boardGuardFindings.set(params.safeOutline.id, findings),
+            }
+          : {}),
         ...(params.safeOutline.type === 'slide' && params.hasSlideImages
           ? {
               imageNotes: buildNarrationImageNotes(
@@ -4362,6 +4376,14 @@ export async function generateClassroom(
             ...(input.learnerFirst ? { learnerFirst: true } : {}),
             ...(bookPartOpener ? { bookPartOpener: true } : {}),
             ...(input.boardTeaching ? { boardTeaching: true } : {}),
+            // GTP DG4-L2: the same guard profile (the native re-narration has no Flow).
+            ...(input.boardTeaching && input.boardV16
+              ? {
+                  boardV16: true as const,
+                  onBoardFindings: (findings: { codes: string[] }) =>
+                    boardGuardFindings.set(planned.id, findings),
+                }
+              : {}),
           }),
         registerPolicy,
         { title: scene.title, outlineId: planned.id },

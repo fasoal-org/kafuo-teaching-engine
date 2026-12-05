@@ -57,6 +57,9 @@ type _SceneActionKeys = Assert<
     | 'learnerFirst'
     | 'bookPartOpener'
     | 'boardTeaching'
+    // GTP DG4-L2: the checked board's guard profile and its strip codes.
+    | 'boardV16'
+    | 'onBoardFindings'
     | 'flowContext'
     | 'resolvedSkills'
     | 'onFallback'

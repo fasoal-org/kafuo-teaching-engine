@@ -1006,7 +1006,7 @@ export async function regenerateOneScene(
       } as AppScene;
     }
   }
-  candidate = sacredScreenedBoard(input, candidate);
+  candidate = sacredScreenedBoard(input, candidate, generatedActions.boardGuardFindings);
   // GTP DG4: screened before the baseline stamp, so the stamp covers the kept actions
   // (`validatedSlideCandidate` screens again: then a no-op returning the same scene).
   candidate = screenDevelopmentVisualActions(candidate, input.teachingModel);
@@ -1115,6 +1115,8 @@ type SlideActionsResult =
       ok: true;
       actions: ReturnType<typeof filterKnownActions>;
       scientificIssueReports?: ScientificIssueReportInput[];
+      /** GTP DG4-L2: the g5.v16 guard's strip codes (the last narration call wins). */
+      boardGuardFindings?: { codes: string[] };
     }
   | RegenerationFailure;
 
@@ -1143,6 +1145,8 @@ async function slideActions(
   const pre = input.scene;
   const assertRoute = input.assertRouteAvailable ?? (() => {});
   const generateActions = input.generateActions ?? generateSceneActions;
+  // GTP DG4-L2: the g5.v16 guard's strip codes (the last narration call wins).
+  let boardGuardFindings: { codes: string[] } | null = null;
   const agents = input.stage.generatedAgentConfigs;
   const languageDirective = input.registerPolicy?.directive ?? input.stage.languageDirective ?? '';
   const fallbackCode: TeachingPackageErrorCode = input.governed
@@ -1210,6 +1214,15 @@ async function slideActions(
             ...(isBoardTeachingModel(input.teachingModel, input.stage.subjectCode)
               ? { boardTeaching: true }
               : {}),
+            // GTP DG4-L2 (d-14): the checked board's guard profile and its strip codes.
+            ...(isBoardV16Model(input.teachingModel, input.stage.subjectCode)
+              ? {
+                  boardV16: true,
+                  onBoardFindings: (findings: { codes: string[] }) => {
+                    boardGuardFindings = findings;
+                  },
+                }
+              : {}),
             ...sacredPromptOf(input),
             scientificIssueReporting: true,
             onScientificIssueReports: (reports) => {
@@ -1271,6 +1284,7 @@ async function slideActions(
     ok: true,
     actions,
     ...(latestReports.length > 0 ? { scientificIssueReports: latestReports } : {}),
+    ...(boardGuardFindings ? { boardGuardFindings } : {}),
   };
 }
 
@@ -1344,7 +1358,7 @@ async function regenerateSlideNarration(
   } as AppScene;
   return validatedSlideCandidate(
     input,
-    sacredScreenedBoard(input, candidate),
+    sacredScreenedBoard(input, candidate, generated.boardGuardFindings),
     generated.scientificIssueReports,
   );
 }

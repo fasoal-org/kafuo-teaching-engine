@@ -33,6 +33,7 @@ import { dirname, join } from 'node:path';
 import {
   exerciseBlockRequirement,
   isBoardTeachingModel,
+  isBoardV16Model,
   isBookPartPlacementModel,
   isGuideAnswerModel,
   isLearnerFirstModel,
@@ -240,6 +241,8 @@ export function generationInputFor(version: string, subject: string): Record<str
     // :1328 — the lecture board's one switch (g5.v16 only since O-3 / d-10; never on a
     // pinned version, so no pinned cell changes).
     ...(isBoardTeachingModel(model, subject) ? { boardTeaching: true } : {}),
+    // GTP DG4-L2 — the checked board's guard profile (no prompt change).
+    ...(isBoardV16Model(model, subject) ? { boardV16: true } : {}),
   };
 }
 

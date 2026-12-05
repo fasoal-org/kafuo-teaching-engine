@@ -2021,8 +2021,9 @@ describe('regenerateOneScene — lecture board (W3)', () => {
     }
     const example = await regenerate(BOARD_V, { narrationOnly: true, role: 'example' });
     expect(example.systems[0]).not.toContain(BOARD);
-    // The guard (W1) drops an ineligible slide's board step with its speech.
-    expect(example.result.ok && types(example.result.scene)).toEqual(['speech']);
+    // The guard drops an ineligible slide's board step. On g5.v16 (the checked board, owner
+    // d-14, GTP DG4-L2) its g5.v16 profile never deletes speech: the step's words stay.
+    expect(example.result.ok && types(example.result.scene)).toEqual(['speech', 'speech']);
   });
 
   it('removes a board that shows a verse before the stamp and checks, keeping the speech (W4)', async () => {
