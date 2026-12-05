@@ -182,6 +182,7 @@ Every `text` must make full sense with the board removed. Never say "the board",
 - Give each drawing you will mention again a short `elementId` (`eq1`, `axis_x`, `p1`). Use each name once.
 - To show a line being written part by part, add `"formation": { "parts": [...] }` to `wb_draw_latex` or `wb_draw_text`: 2–6 parts that join to exactly the whole line, each part ending where a reader can pause (`["y =", "3(0) + 8", "= 8"]`). Use it only for the line the step is about.
 - To join two drawings, draw `wb_draw_line` with `"from"` and `"to"` set to their names; you may add `"relation"` (`causal`, `logical`, `spatial`, `procedural`) and a short `"label"`.
+- To turn one formula into the next form in place, use `{ "type": "action", "name": "wb_transform", "params": { "elementId": "eq1", "kind": "equivalence", "latex": "2x = 6" } }`. `kind` is `equivalence` (same solutions), `approximation` (≈), `representation` (the same value written another way) or `geometric` (moving a drawing).
 - To remove a temporary mark, use `wb_delete` with the drawing's name. Never remove the last step's result.
 - Every `text` still stands alone without the board.
 

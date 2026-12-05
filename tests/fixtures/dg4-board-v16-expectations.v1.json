@@ -33,6 +33,11 @@
     "F-CONN-01": { "guardLogs": [], "findings": ["WB_CONNECTOR_SELF"] },
     "N-DEL-01": { "guardLogs": [], "findings": [] },
     "F-DEL-01": { "guardLogs": [], "findings": ["WB_REF_UNKNOWN"] },
-    "F-DEL-02": { "guardLogs": [], "findings": ["WB_DELETE_FINAL"] }
+    "F-DEL-02": { "guardLogs": [], "findings": ["WB_DELETE_FINAL"] },
+    "N-TR-01": { "guardLogs": [], "findings": [] },
+    "F-TR-01": { "guardLogs": [], "findings": [] },
+    "U-TR-01": { "guardLogs": [], "findings": [] },
+    "F-TR-02": { "guardLogs": [], "findings": [] },
+    "F-TR-03": { "guardLogs": [], "findings": [] }
   }
 }

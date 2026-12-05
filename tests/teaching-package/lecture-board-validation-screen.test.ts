@@ -245,13 +245,34 @@ describe('GTP DG4-L6: guarded WP5 boards through the screen', () => {
     return { scene, ctx };
   };
 
-  it.each(['N-CONN-01', 'N-DEL-01'])('%s: the guarded board passes and is kept', (id) => {
+  it.each([
+    ['F-TR-01', 'stripped', 'WB_TRANSFORM_NOT_EQUIVALENT'],
+    ['U-TR-01', 'unverified', 'WB_TRANSFORM_UNVERIFIED'],
+    ['F-TR-02', 'stripped', 'WB_APPROX_OUT_OF_TOLERANCE'],
+    ['F-TR-03', 'stripped', 'WB_TRANSFORM_TARGET_KIND'],
+  ])('T3 %s: the guarded transform is judged by its kind rule (%s)', (id, outcome, code) => {
     const { scene, ctx } = guarded(id);
-    const board = boardOf(scene.actions);
-    expect(board.length).toBeGreaterThan(0);
-    expect(screenLectureBoardValidation(scene, { ...ctx, mode: 'enforce' })).toBe('pass');
-    expect(boardOf(scene.actions)).toEqual(board);
+    const speech = speechOf(scene.actions);
+    expect(
+      boardOf(scene.actions).some((a) => (a as { type: string }).type === 'wb_transform'),
+    ).toBe(true);
+    expect(screenLectureBoardValidation(scene, { ...ctx, mode: 'enforce' })).toBe(outcome);
+    expect((scene.visualValidation as { board: { codes: string[] } }).board.codes).toContain(code);
+    expect(speechOf(scene.actions)).toEqual(speech);
+    // Delivery (d-12): a learner read and the export carry no wb_transform.
+    expect(JSON.stringify(withoutLectureBoard(scene))).not.toContain('wb_transform');
   });
+
+  it.each(['N-CONN-01', 'N-DEL-01', 'N-TR-01'])(
+    '%s: the guarded board passes and is kept',
+    (id) => {
+      const { scene, ctx } = guarded(id);
+      const board = boardOf(scene.actions);
+      expect(board.length).toBeGreaterThan(0);
+      expect(screenLectureBoardValidation(scene, { ...ctx, mode: 'enforce' })).toBe('pass');
+      expect(boardOf(scene.actions)).toEqual(board);
+    },
+  );
 });
 
 describe('learner delivery and export drop the verdict (d-12)', () => {

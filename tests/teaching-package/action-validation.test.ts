@@ -105,11 +105,13 @@ const VALID_BY_TYPE: Record<string, Record<string, unknown>> = {
     evaluation: 'deterministic',
     key: { kind: 'numeric', value: '5' },
   },
+  // GTP DG4-L6 T3: the g5.v16 lecture board transform.
+  wb_transform: { type: 'wb_transform', elementId: 'wb_1', kind: 'equivalence', latex: 'x = 3' },
 };
 
 describe('validateSceneActionStructure — canonical structure', () => {
   it('produces zero findings for a valid sweep over ALL canonical types', () => {
-    expect(ACTION_TYPES).toHaveLength(25);
+    expect(ACTION_TYPES).toHaveLength(26);
     const actions = ACTION_TYPES.map((type, index) =>
       action({ ...VALID_BY_TYPE[type]!, id: `action-${index + 1}` }),
     );

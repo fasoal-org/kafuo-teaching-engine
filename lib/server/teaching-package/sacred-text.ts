@@ -747,7 +747,13 @@ function actionsOf(scene: SacredSceneLike): Array<Record<string, unknown>> {
 
 /** S-6: every whiteboard action that draws or edits learner-visible content. */
 function isWhiteboardContent(type: unknown): boolean {
-  return typeof type === 'string' && (type.startsWith('wb_draw_') || type.startsWith('wb_edit_'));
+  return (
+    typeof type === 'string' &&
+    (type.startsWith('wb_draw_') ||
+      type.startsWith('wb_edit_') ||
+      // GTP DG4-L6 T3 (G-8): a transform writes its result on the board.
+      type === 'wb_transform')
+  );
 }
 
 /** L-3: widget actions whose `content` the widget frame shows the learner. */

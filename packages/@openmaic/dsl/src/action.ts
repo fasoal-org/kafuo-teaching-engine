@@ -437,6 +437,23 @@ export interface WbDeleteAction extends ActionBase {
   elementId: string;
 }
 
+/**
+ * GTP DG4-WP5 T3 (g5.v16 lecture board): turn one drawing into its next form in place.
+ * `elementId` is a phase-local name the guard rewrites to the target's minted `wb_N`.
+ */
+export interface WbTransformAction extends ActionBase {
+  type: 'wb_transform';
+  elementId: string;
+  kind: 'equivalence' | 'approximation' | 'representation' | 'geometric';
+  /** The result for a formula target. */
+  latex?: string;
+  /** The result for a text target. */
+  content?: string;
+  /** `geometric`: a translation only (first cut). */
+  dx?: number;
+  dy?: number;
+}
+
 /** Close whiteboard (wait for animation) */
 export interface WbCloseAction extends ActionBase {
   type: 'wb_close';
@@ -536,7 +553,8 @@ export type Action =
   | AnnotateAction
   | RevealAction
   | PauseAction
-  | ActivityAction;
+  | ActivityAction
+  | WbTransformAction;
 
 export type ActionType = Action['type'];
 
@@ -570,6 +588,8 @@ export const SYNC_ACTIONS: ActionType[] = [
   // GTP DG5: an authored pause and an in-slide activity block the lecture until they end.
   'pause',
   'activity',
+  // GTP DG4-L6 T3: a lecture board transform lands like a drawing.
+  'wb_transform',
 ];
 
 /** Frozen set of every valid {@link ActionType}, for cheap membership checks. */
@@ -599,6 +619,7 @@ export const ACTION_TYPES = [
   'reveal',
   'pause',
   'activity',
+  'wb_transform',
 ] as const satisfies readonly ActionType[];
 
 // Compile-time exhaustiveness: every ActionType must appear in ACTION_TYPES.

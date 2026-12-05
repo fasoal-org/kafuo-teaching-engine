@@ -372,6 +372,49 @@ describe('g5.v16 guard: references, connectors and owned erase (DG4-L6 T1/T5, pr
     expect(checkLectureBoardPhase(out)).toContain('WB_PHASE_FOREIGN_ACTION');
   });
 
+  it('T3: a transform names its target by the minted id; a bad kind or result fails the projection', () => {
+    const transform = (params: Record<string, unknown>): Action =>
+      ({ id: `m${++n}`, type: 'wb_transform', ...params }) as unknown as Action;
+    const base = [speech('S0'), named('f1', '\\frac{3}{4}', 40), speech('T')];
+    const { out, codes } = v16([
+      ...base,
+      transform({ elementId: 'f1', kind: 'representation', latex: '0.75', x: 9 }),
+      speech('T2'),
+    ]);
+    expect(codes).toEqual([]);
+    expect(fieldsOf(out, 'wb_transform')[0]).toMatchObject({
+      elementId: 'wb_1',
+      kind: 'representation',
+      latex: '0.75',
+    });
+    expect(fieldsOf(out, 'wb_transform')[0]).not.toHaveProperty('x');
+    expect(checkLectureBoardPhase(out, { profile: 'g5.v16' })).toEqual([]);
+    const geometric = v16([
+      ...base,
+      transform({ elementId: 'f1', kind: 'geometric', dx: 10 }),
+      speech('T2'),
+    ]);
+    expect(fieldsOf(geometric.out, 'wb_transform')[0]).toMatchObject({ dx: 10, dy: 0 });
+    for (const bad of [
+      { elementId: 'f1', kind: 'rotate', latex: '0.75' },
+      { elementId: 'f1', kind: 'equivalence', latex: '\\text{x}' },
+      { elementId: 'f1', kind: 'equivalence' },
+      { elementId: 'f1', kind: 'geometric', dx: Number.NaN },
+    ]) {
+      const input = [...base, transform(bad), speech('T2')];
+      const result = v16(input);
+      expect(result.codes).toEqual(['WB_GUARD_PROJECTION']);
+      expect(result.out).toEqual(speechOf(input));
+    }
+    expect(
+      v16([
+        ...base,
+        transform({ elementId: 'f9', kind: 'representation', latex: '1' }),
+        speech('T2'),
+      ]).codes,
+    ).toEqual(['WB_REF_UNKNOWN']);
+  });
+
   it('the default profile still drops a delete step with its speech (unchanged)', () => {
     const input = [speech('S0'), named('e1', 'x = 1', 40), speech('S1'), erase('e1'), speech('S2')];
     const out = normalizeLectureBoard(input, { eligible: true });

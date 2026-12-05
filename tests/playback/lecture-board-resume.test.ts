@@ -6,6 +6,7 @@ import { endLectureBoard } from '@/lib/action/lecture-board';
 import {
   getSafeSpeechAtOrBeforeActionIndex,
   hasLectureBoardDrawingsBefore,
+  isLectureBoardCue,
 } from '@/lib/playback/action-navigation';
 import { PlaybackEngine } from '@/lib/playback/engine';
 import { useCanvasStore } from '@/lib/store/canvas';
@@ -307,5 +308,69 @@ describe('lecture board resume and cues', () => {
     const replayed = lectureBoard()!.whiteboard.elements[0] as unknown as Record<string, unknown>;
     const { formation: _formation, ...final } = played;
     expect(replayed).toEqual(final);
+  });
+
+  const formula = (id: string, tex: string): Action =>
+    ({ id, type: 'wb_draw_latex', elementId: id, latex: tex, x: 60, y: 40 }) as Action;
+
+  it('F-NAV-01 (GTP DG4-L6 T3): a wb_transform inside a phase is no cue; the board stays open', async () => {
+    const transform = {
+      id: 't',
+      type: 'wb_transform',
+      elementId: 'wb_1',
+      kind: 'representation',
+      latex: '0.75',
+    } as Action;
+    expect(isLectureBoardCue(transform)).toBe(false);
+    const list: Action[] = [
+      speech('s0'),
+      verb('o', 'wb_open'),
+      formula('wb_1', '\\frac{3}{4}'),
+      speech('s1'),
+      transform,
+      speech('s2'),
+      verb('c', 'wb_clear'),
+      verb('x', 'wb_close'),
+    ];
+    const { engine, endSpeech, times } = harness(list);
+    engine.start();
+    await vi.advanceTimersByTimeAsync(0);
+    await endSpeech(); // s0 → open → wb_1 with s1
+    await endSpeech(); // s1 → the transform lands with s2
+    expect(times('s2')).toBe(1);
+    expect(boardState()).toEqual({ open: true, drawn: ['wb_1'] });
+    const element = lectureBoard()!.whiteboard.elements[0] as unknown as Record<string, unknown>;
+    expect(element.latex).toBe('0.75');
+    expect(element.transformFrom).toEqual(expect.any(String)); // animated linear play
+    // A seek replays it silently: the final value, no cross-fade source.
+    const sought = harness(list);
+    expect(await sought.engine.jumpToAction(5, { autoplay: false })).toBe(true);
+    const replayed = lectureBoard()!.whiteboard.elements[0] as unknown as Record<string, unknown>;
+    expect(replayed.latex).toBe('0.75');
+    expect(replayed).not.toHaveProperty('transformFrom');
+  });
+
+  it('N-DEL-01 (GTP DG4-L6 T5): replay forward ends without the erased arrows; backward shows them', async () => {
+    const list: Action[] = [
+      speech('s0'),
+      verb('o', 'wb_open'),
+      formula('wb_1', 'y = 3x + 8'),
+      speech('s1'),
+      draw('wb_2'),
+      draw('wb_3'),
+      speech('s2'),
+      { id: 'del-run', type: 'wb_delete', elementId: 'wb_2' } as Action,
+      { id: 'del-rise', type: 'wb_delete', elementId: 'wb_3' } as Action,
+      speech('s3'),
+      draw('wb_4'),
+      speech('s4'),
+      verb('c', 'wb_clear'),
+      verb('x', 'wb_close'),
+    ];
+    const { engine } = harness(list);
+    expect(await engine.jumpToAction(11, { autoplay: false })).toBe(true); // s4
+    expect(drawnIds()).toEqual(['wb_1', 'wb_4']);
+    expect(await engine.jumpToAction(6, { autoplay: false })).toBe(true); // s2, before the deletes
+    expect(drawnIds()).toEqual(['wb_1', 'wb_2', 'wb_3']);
   });
 });

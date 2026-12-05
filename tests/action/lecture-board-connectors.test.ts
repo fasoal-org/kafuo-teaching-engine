@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 /**
- * GTP DG4-L6 (prep §3.2, §3.6; W5-5): on the lecture board a connector's endpoints are
- * recomputed from its targets as they are drawn now, its label is an escaped text element
- * it owns, and a lecture `wb_delete` erases only a drawing on the lecture board (F-DEL-03:
- * the tutor's board is never reached; a missing id is a no-op with WB_DELETE_INVALID).
+ * GTP DG4-L6 (prep §3.2-§3.4, §3.6; W5-5): on the lecture board a connector's endpoints
+ * are recomputed from its targets as they are drawn now, its label is an escaped text
+ * element it owns, a `wb_transform` changes its drawing in place (animated play only keeps
+ * the replaced value for the cross-fade), and a lecture `wb_delete` erases only a drawing
+ * on the lecture board (F-DEL-03: the tutor's board is never reached; a missing id is a
+ * no-op with WB_DELETE_INVALID).
  */
 const mocks = vi.hoisted(() => ({
   warn: vi.fn(),
@@ -110,6 +112,39 @@ describe('lecture connectors and owned erase (DG4-L6)', () => {
     await run.execute({ id: 'd2', type: 'wb_delete', elementId: 'wb_1' } as Action, LECTURE);
     expect(elements().map((element) => element.id)).toEqual(['wb_2']);
     expect(mocks.warn).not.toHaveBeenCalled();
+  });
+
+  it('T3: a transform changes the drawing in place; only animated play keeps transformFrom', async () => {
+    const run = engine();
+    await run.execute(latex('wb_1', 40), LECTURE);
+    const before = byId('wb_1');
+    const transform = (extra: Record<string, unknown>) =>
+      ({ id: 't', type: 'wb_transform', elementId: 'wb_1', ...extra }) as Action;
+    await run.execute(transform({ kind: 'representation', latex: '0.75' }), {
+      ...LECTURE,
+      formation: 'animate',
+    });
+    const animated = byId('wb_1');
+    expect(animated).toMatchObject({ id: 'wb_1', latex: '0.75', left: 60, top: 40 });
+    expect(animated.html).not.toBe(before.html);
+    expect(animated.transformFrom).toBe(before.html);
+    await run.execute(transform({ kind: 'representation', latex: '\\frac{3}{4}' }), LECTURE);
+    expect(byId('wb_1')).not.toHaveProperty('transformFrom');
+    expect(byId('wb_1').latex).toBe('\\frac{3}{4}');
+    await run.execute(transform({ kind: 'geometric', dx: 10, dy: -5 }), LECTURE);
+    expect(byId('wb_1')).toMatchObject({ left: 70, top: 35 });
+    expect(elements()).toHaveLength(1);
+  });
+
+  it('T3: a transform of a missing target is a no-op with its code; the chat engine ignores it', async () => {
+    const run = engine();
+    await run.execute(latex('wb_1', 40), LECTURE);
+    await run.execute(
+      { id: 't', type: 'wb_transform', elementId: 'wb_9', kind: 'geometric', dx: 1 } as Action,
+      LECTURE,
+    );
+    expect(mocks.warn).toHaveBeenCalledWith('WB_TRANSFORM_TARGET_MISSING');
+    expect(byId('wb_1')).toMatchObject({ left: 60, top: 40 });
   });
 
   it('F-DEL-03: a lecture delete of a tutor element touches neither board', async () => {

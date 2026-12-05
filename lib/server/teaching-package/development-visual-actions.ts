@@ -70,10 +70,15 @@ const BOARD_ADDITION_FIELDS: Readonly<Record<string, readonly string[]>> = {
   wb_draw_line: ['from', 'to', 'relation', 'label'],
 };
 
-/** One action without the board additions; the SAME object when it carries none. */
+/** DG4-L6 T3: the board verbs only the development version generates (dropped elsewhere). */
+const BOARD_ADDITION_ACTIONS: ReadonlySet<string> = new Set(['wb_transform']);
+
+/** One action without the board additions (`null`: not kept); the SAME object when none. */
 function withoutBoardAdditions(action: unknown): unknown {
   if (typeof action !== 'object' || action === null) return action;
-  const fields = BOARD_ADDITION_FIELDS[(action as { type?: unknown }).type as string];
+  const type = (action as { type?: unknown }).type as string;
+  if (BOARD_ADDITION_ACTIONS.has(type)) return null;
+  const fields = BOARD_ADDITION_FIELDS[type];
   if (!fields || !fields.some((field) => field in action)) return action;
   const next: Record<string, unknown> = { ...(action as Record<string, unknown>) };
   for (const field of fields) delete next[field];
@@ -83,11 +88,12 @@ function withoutBoardAdditions(action: unknown): unknown {
 /** An action list without the board additions; the SAME array when nothing changes. */
 function screenBoardAdditions(actions: readonly unknown[]): unknown[] {
   let changed = false;
-  const out = actions.map((action) => {
+  const out: unknown[] = [];
+  for (const action of actions) {
     const next = withoutBoardAdditions(action);
     if (next !== action) changed = true;
-    return next;
-  });
+    if (next !== null) out.push(next);
+  }
   return changed ? out : (actions as unknown[]);
 }
 

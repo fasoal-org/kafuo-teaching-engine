@@ -30,6 +30,7 @@ export type {
   WbDrawLineAction,
   WbClearAction,
   WbDeleteAction,
+  WbTransformAction,
   WbCloseAction,
   WbDrawCodeAction,
   WbEditCodeAction,

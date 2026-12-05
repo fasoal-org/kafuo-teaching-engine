@@ -323,6 +323,41 @@ function projectConnector(p: Fields): { fields: Fields } | { strip: string } {
   };
 }
 
+const TRANSFORM_KINDS: readonly unknown[] = [
+  'equivalence',
+  'approximation',
+  'representation',
+  'geometric',
+];
+
+/**
+ * GTP DG4-L6 T3 (prep §3.4): a `wb_transform` rebuilt from checked fields. Its target name
+ * is resolved later; whether the result fits the target and the kind (equivalence,
+ * tolerance, target kind) is the validation screen's (`board-math` `checkTransform`).
+ */
+function projectTransform(p: Fields): { fields: Fields } | { strip: string } {
+  const elementId = typeof p.elementId === 'string' ? p.elementId.trim() : '';
+  if (!elementId || !TRANSFORM_KINDS.includes(p.kind)) return { strip: 'WB_GUARD_PROJECTION' };
+  if (p.kind === 'geometric') {
+    const dx = p.dx === undefined ? 0 : p.dx;
+    const dy = p.dy === undefined ? 0 : p.dy;
+    if (!finite(dx) || !finite(dy) || Math.abs(dx) > 960 || Math.abs(dy) > 522) {
+      return { strip: 'WB_GUARD_PROJECTION' };
+    }
+    return { fields: { elementId, kind: p.kind, dx, dy } };
+  }
+  if (typeof p.latex === 'string' && p.content === undefined) {
+    const latex = p.latex.trim();
+    return isBoardTex(latex) && findInternalLeaks([latex]).length === 0
+      ? { fields: { elementId, kind: p.kind, latex } }
+      : { strip: 'WB_GUARD_PROJECTION' };
+  }
+  const content = p.latex === undefined ? boardString(p.content, 1, 120) : null;
+  return content === null
+    ? { strip: 'WB_GUARD_PROJECTION' }
+    : { fields: { elementId, kind: p.kind, content } };
+}
+
 /**
  * GTP DG4-L5/L6: the g5.v16 projection. The default projection (or a connector), then the
  * checked `formation` of a text or formula line (a formation code is logged only, never
@@ -336,6 +371,7 @@ function projectDrawingV16(
   if (action.type === 'wb_draw_line' && (p.from !== undefined || p.to !== undefined)) {
     return projectConnector(p);
   }
+  if (action.type === 'wb_transform') return projectTransform(p);
   if (action.type === 'wb_delete') {
     // T5 (prep §3.6): an owned erase; its name is resolved to an earlier kept drawing.
     return typeof p.elementId === 'string' && p.elementId.trim()

@@ -245,6 +245,8 @@ export interface PPTTextElement extends PPTBaseElement {
    * prefixes, shown one every `partMs`; the element then shows `content`.
    */
   formation?: PPTElementFormation;
+  /** GTP DG4-WP5 T3 (lecture board, animated play only): the value a transform replaced. */
+  transformFrom?: string;
 }
 
 /**
@@ -737,6 +739,8 @@ export interface PPTLatexElement extends PPTBaseElement {
    * prefixes, shown one every `partMs`; the element then shows `html`.
    */
   formation?: PPTElementFormation;
+  /** GTP DG4-WP5 T3 (lecture board, animated play only): the html a transform replaced. */
+  transformFrom?: string;
 }
 
 /**

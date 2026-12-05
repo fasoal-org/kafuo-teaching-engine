@@ -20,10 +20,11 @@ import {
 
 describe('DG5 interactive actions in the DSL', () => {
   it('appends pause and activity to the vocabulary as blocking (sync) actions', () => {
-    expect(ACTION_TYPES.slice(-2)).toEqual(['pause', 'activity']);
+    // GTP DG4-L6 appended `wb_transform` after them (never reordered).
+    expect(ACTION_TYPES.slice(-3, -1)).toEqual(['pause', 'activity']);
     expect(isActionType('pause')).toBe(true);
     expect(isActionType('activity')).toBe(true);
-    expect(SYNC_ACTIONS.slice(-2)).toEqual(['pause', 'activity']);
+    expect(SYNC_ACTIONS.slice(-3, -1)).toEqual(['pause', 'activity']);
     expect(FIRE_AND_FORGET_ACTIONS).not.toContain('pause');
     expect(SLIDE_ONLY_ACTIONS).not.toContain('activity');
   });

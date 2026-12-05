@@ -61,12 +61,15 @@ const CANONICAL_ACTION_TYPES = [
   // to a client that declares them (lib/delivery/interactive-compatibility.ts).
   'pause',
   'activity',
+  // GTP DG4-L6 T3 (W5-8): appended, never reordered; a lecture board verb only g5.v16
+  // generates (G-9 drops it elsewhere; learner reads and the export drop every wb_*).
+  'wb_transform',
 ] as const;
 
 describe('W6.1 — the canonical Action vocabulary is pinned at the source', () => {
-  it('ACTION_TYPES holds exactly the 25 members, in order', () => {
+  it('ACTION_TYPES holds exactly the 26 members, in order', () => {
     expect([...ACTION_TYPES]).toEqual([...CANONICAL_ACTION_TYPES]);
-    expect(ACTION_TYPES).toHaveLength(25);
+    expect(ACTION_TYPES).toHaveLength(26);
   });
 
   it('the three behavior sets hold their exact members (no silent reclassification)', () => {
@@ -95,6 +98,8 @@ describe('W6.1 — the canonical Action vocabulary is pinned at the source', () 
       // GTP DG5: they block until the pause or the activity ends.
       'pause',
       'activity',
+      // GTP DG4-L6 T3: lands like a drawing.
+      'wb_transform',
     ]);
     // Fire-and-forget and sync partition the vocabulary exactly — a new member
     // that lands in neither (or both) is a classification change, not an

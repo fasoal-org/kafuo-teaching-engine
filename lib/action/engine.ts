@@ -28,6 +28,7 @@ import type {
   WbDrawLatexAction,
   WbDrawTableAction,
   WbDeleteAction,
+  WbTransformAction,
   WbDrawLineAction,
   WbDrawCodeAction,
   WbEditCodeAction,
@@ -290,8 +291,9 @@ export interface ActionExecutionOptions {
   /**
    * GTP DG4-L5 (WP2): set only by `PlaybackEngine` when linear play draws a lecture
    * drawing. A lecture text or formula with a checked `formation` is then written with
-   * its pre-rendered frames; a silent replay, a flush or the chat engine never sets it,
-   * so the element is final at once.
+   * its pre-rendered frames, and (GTP DG4-L6 T3) a `wb_transform` keeps the value it
+   * replaced for the cross-fade; a silent replay, a flush or the chat engine never sets
+   * it, so the element is final at once.
    */
   formation?: 'animate';
 }
@@ -374,7 +376,13 @@ export class ActionEngine {
     }
 
     // Auto-open whiteboard if a draw/clear/delete action is attempted while it's closed
-    if (action.type.startsWith('wb_') && action.type !== 'wb_open' && action.type !== 'wb_close') {
+    if (
+      action.type.startsWith('wb_') &&
+      action.type !== 'wb_open' &&
+      action.type !== 'wb_close' &&
+      // GTP DG4-L6 T3: a transform is lecture-only; the chat engine never opens a board for it.
+      (action.type !== 'wb_transform' || options.origin === 'lecture')
+    ) {
       const fence = lectureBoardEpoch();
       await this.ensureWhiteboardOpen(options);
       // §5.7: a lecture drawing whose auto-open wait was fenced (seek, interrupt, scene
@@ -419,6 +427,8 @@ export class ActionEngine {
         return this.executeWbClear(options);
       case 'wb_delete':
         return this.executeWbDelete(action as WbDeleteAction, options);
+      case 'wb_transform':
+        return this.executeWbTransform(action, options);
       case 'wb_close':
         return this.executeWbClose(options);
       case 'discussion':
@@ -1239,6 +1249,73 @@ export class ActionEngine {
       board.remove(action.elementId);
     }
     if (!options.silent) await delay(WB_DELETE_MS);
+  }
+
+  /**
+   * GTP DG4-L6 T3 (prep §3.4): a lecture drawing becomes its next form in place (a new
+   * formula or text, or a translated line or point). Animated linear play keeps the value
+   * it replaced as `transformFrom` for the whiteboard's cross-fade; a silent replay writes
+   * the final state. Only the lecture uses it; a missing target is a no-op with the code.
+   */
+  private async executeWbTransform(
+    action: WbTransformAction,
+    options: ActionExecutionOptions = {},
+  ): Promise<void> {
+    if (options.origin !== 'lecture') return;
+    const board = this.board(options);
+    if (!board) return;
+    const target = board.find(String(action.elementId));
+    if (!target) {
+      log.warn('WB_TRANSFORM_TARGET_MISSING');
+      return;
+    }
+    const {
+      formation: _formation,
+      transformFrom: _from,
+      ...base
+    } = target as PPTElement & {
+      formation?: unknown;
+      transformFrom?: unknown;
+    };
+    const animate = options.formation === 'animate';
+    let next: PPTElement | null = null;
+    if (action.kind === 'geometric') {
+      const dx = action.dx ?? 0;
+      const dy = action.dy ?? 0;
+      if (Number.isFinite(dx) && Number.isFinite(dy)) {
+        next = { ...base, left: base.left + dx, top: base.top + dy } as PPTElement;
+      }
+    } else if (base.type === 'latex' && typeof action.latex === 'string') {
+      try {
+        const html = katex.renderToString(action.latex, {
+          throwOnError: false,
+          displayMode: true,
+          output: 'html',
+        });
+        next = {
+          ...base,
+          latex: action.latex,
+          html,
+          ...(animate && base.html ? { transformFrom: base.html } : {}),
+        } as PPTElement;
+      } catch {
+        log.warn('WB_LATEX_RENDER_FAILED');
+        return;
+      }
+    } else if (base.type === 'text' && typeof action.content === 'string') {
+      const size = /font-size: (\d+)px/.exec(base.content)?.[1] ?? '24';
+      next = {
+        ...base,
+        content: `<p style="font-size: ${size}px;">${escapeBoardText(action.content)}</p>`,
+        ...(animate ? { transformFrom: base.content } : {}),
+      } as PPTElement;
+    }
+    if (!next) {
+      log.warn('WB_TRANSFORM_INVALID');
+      return;
+    }
+    board.update(next);
+    if (!options.silent) await delay(WB_DRAW_MS);
   }
 
   private async executeWbClear(options: ActionExecutionOptions = {}): Promise<void> {

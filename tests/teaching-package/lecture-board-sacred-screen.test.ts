@@ -25,6 +25,8 @@ const phase = (...drawings: Array<Record<string, unknown>>) => [
   { id: 'x', type: 'wb_close' },
   { id: 'sp', type: 'spotlight', elementId: 'el-1' },
 ];
+/** This file's first pinned verse (DG4 F-TR-05 reuses it, never retyped). */
+const PINNED_VERSE = '﴿ وَجَعَلْنَا مِنَ الْمَاءِ كُلَّ شَيْءٍ حَيٍّ ﴾';
 const kept = (scene: { actions?: unknown }) =>
   (scene.actions as Array<{ type: string }>).map((action) => action.type);
 
@@ -38,9 +40,38 @@ describe('screenLectureBoardSacredText', () => {
 
   // Defence in depth: the guard already rejects a drawing with ﴿ or ﴾.
   it('removes the whole board, keeping speech and cues, when a drawing shows a verse', () => {
-    const scene = { actions: phase(text('﴿ وَجَعَلْنَا مِنَ الْمَاءِ كُلَّ شَيْءٍ حَيٍّ ﴾')) };
+    const scene = { actions: phase(text(PINNED_VERSE)) };
     expect(screenLectureBoardSacredText(scene, [])).toBe(true);
     expect(kept(scene)).toEqual(['speech', 'speech', 'spotlight']);
+  });
+
+  it('F-TR-05 (GTP DG4-L6 T3): a transform that writes a verse is screened like a drawing', () => {
+    const scene = {
+      actions: phase(text('نص تمهيدي'), {
+        id: 't1',
+        type: 'wb_transform',
+        elementId: 'wb_1',
+        kind: 'representation',
+        content: PINNED_VERSE,
+      }),
+    };
+    expect(screenLectureBoardSacredText(scene, [])).toBe(true);
+    expect(kept(scene)).toEqual(['speech', 'speech', 'spotlight']);
+  });
+
+  it('a connector label carrying a hadith is screened (GTP DG4-L6 T1)', () => {
+    const scene = {
+      actions: phase(text('قال رسول الله ﷺ:'), {
+        id: 'l1',
+        type: 'wb_draw_line',
+        startX: 100,
+        startY: 100,
+        endX: 200,
+        endY: 100,
+        label: '«الطهور شطر الإيمان»',
+      }),
+    };
+    expect(screenLectureBoardSacredText(scene, [])).toBe(true);
   });
 
   it('catches a hadith split across two drawings, and a verse introduction', () => {

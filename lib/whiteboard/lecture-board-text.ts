@@ -48,6 +48,11 @@ export function lectureBoardLines(
     if (board.type === 'wb_draw_line') {
       return typeof label === 'string' && label.trim() ? [{ kind: 'text', value: label }] : [];
     }
+    // GTP DG4-L6 T3: a transform writes its result in place (only g5.v16 generates one).
+    if (board.type === 'wb_transform') {
+      if (typeof board.latex === 'string') return [{ kind: 'latex', value: board.latex }];
+      return typeof board.content === 'string' ? [{ kind: 'text', value: board.content }] : [];
+    }
     if (board.type !== 'wb_draw_table' || !Array.isArray(board.data)) return [];
     return (board.data as unknown[]).map((row) => ({
       kind: 'row' as const,

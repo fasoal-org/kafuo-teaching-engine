@@ -66,4 +66,13 @@ describe('G-9: the board additions on pinned versions', () => {
     const plain = { actions: [speech, line] };
     expect(screenDevelopmentVisualActions(plain, { key: 'g5', version: 'g5.v15' })).toBe(plain);
   });
+
+  it('DG4-L6 T3: a pinned version never keeps a wb_transform; g5.v16 does', () => {
+    const transform = { id: 't1', type: 'wb_transform', elementId: 'wb_1', kind: 'equivalence' };
+    const scene = { actions: [speech, formed, transform] };
+    expect(screenDevelopmentVisualActions(scene, { key: 'g5', version: 'g5.v16' })).toBe(scene);
+    expect(screenDevelopmentVisualActions(scene, { key: 'g5', version: 'g5.v14' })).toEqual({
+      actions: [speech, withoutField(formed, 'formation')],
+    });
+  });
 });

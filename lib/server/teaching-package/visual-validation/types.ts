@@ -8,7 +8,7 @@
  *
  * A finding carries a code and drawing ids only — never board text (prep §1.3, §5.11).
  */
-import type { Action } from '@openmaic/dsl';
+import type { Action, WbTransformAction } from '@openmaic/dsl';
 
 export type FindingVerdict = 'fail' | 'unverifiable';
 export type BoardVerdict = 'pass' | FindingVerdict;
@@ -27,17 +27,14 @@ export interface BoardValidationContext {
   subjectCode?: string;
 }
 
-/** DG4-WP5-T3 `wb_transform` (TE-J DSL addition), read as plain data. */
-export interface BoardTransformAction {
-  type: 'wb_transform';
+/**
+ * DG4-WP5-T3 `wb_transform`: the DSL type since GTP DG4-L6 (`@openmaic/dsl`), read
+ * leniently (a model list may carry any `kind` and no id; the kind rules judge it).
+ */
+export type BoardTransformAction = Omit<WbTransformAction, 'id' | 'kind'> & {
   id?: string;
-  elementId: string;
   kind: string;
-  latex?: string;
-  content?: unknown;
-  dx?: number;
-  dy?: number;
-}
+};
 
 export type BoardActionInput = Action | BoardTransformAction;
 

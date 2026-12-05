@@ -93,6 +93,19 @@ function AnimatedElementBase({
   );
 }
 
+/**
+ * GTP DG4-L6 T3: a lecture element a `wb_transform` just changed in animated play carries
+ * `transformFrom`; keying on it lets the old value leave (exit fade) while the new one
+ * enters, a cross-fade in place. Every other element keeps its id as the key.
+ */
+function transformKey(element: PPTElement): string {
+  const from = (element as { transformFrom?: unknown }).transformFrom;
+  if (typeof from !== 'string' || from === '') return element.id;
+  let hash = 5381;
+  for (let i = 0; i < from.length; i++) hash = ((hash << 5) + hash + from.charCodeAt(i)) | 0;
+  return `${element.id}~${(hash >>> 0).toString(36)}`;
+}
+
 // Memoized so whiteboard pan/zoom state changes (which rerender the parent
 // on every pointer/wheel event) do not cascade into ScreenElement rerenders.
 // Without this, motion's projection system inside CodeLineRow remeasures
@@ -369,7 +382,7 @@ const InteractiveWhiteboardCanvas = forwardRef<
           <AnimatePresence mode="popLayout">
             {elements.map((element, index) => (
               <AnimatedElement
-                key={element.id}
+                key={transformKey(element)}
                 element={element}
                 index={index}
                 isClearing={isClearing}

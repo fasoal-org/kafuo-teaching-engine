@@ -126,6 +126,8 @@ const VALID_BY_TYPE: Record<string, Record<string, unknown>> = {
   wb_edit_code: { type: 'wb_edit_code', elementId: 'wb-el-1', operation: 'append' },
   wb_clear: { type: 'wb_clear' },
   wb_delete: { type: 'wb_delete', elementId: 'wb-el-1' },
+  // GTP DG4-L6 T3: lecture-only; the chat engine ignores it.
+  wb_transform: { type: 'wb_transform', elementId: 'wb-el-1', kind: 'geometric', dx: 1 },
   wb_close: { type: 'wb_close' },
   discussion: { type: 'discussion', topic: 'Check', agentId: 'agent-1' },
   widget_highlight: { type: 'widget_highlight', target: '#chart' },

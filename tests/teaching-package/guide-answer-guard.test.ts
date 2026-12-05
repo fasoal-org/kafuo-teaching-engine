@@ -303,6 +303,25 @@ describe('the try-it leak guard', () => {
       }),
     ).toEqual(['1A']);
     expect(board({ type: 'wb_draw_text', content: '3، 6، 9 …', x: 60, y: 40 })).toEqual([]);
+    // GTP DG4-L6 (F-TR-04): a transform's result and a connector's label are board text.
+    expect(
+      board({
+        type: 'wb_transform',
+        elementId: 'wb_1',
+        kind: 'representation',
+        content: 'الحد التالي 12',
+      }),
+    ).toEqual(['1A']);
+    expect(
+      board({
+        type: 'wb_draw_line',
+        startX: 100,
+        startY: 100,
+        endX: 200,
+        endY: 100,
+        label: 'الحد التالي 12',
+      }),
+    ).toEqual(['1A']);
   });
 
   it('checks the narration of a try-it slide, never of a solution slide', () => {

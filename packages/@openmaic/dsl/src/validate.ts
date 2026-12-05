@@ -84,6 +84,7 @@ const ACTION_REQUIRED_FIELDS: Record<ActionType, Readonly<Record<string, FieldKi
   reveal: { elementIds: 'array' },
   pause: { purpose: 'string', resume: 'string' },
   activity: { pattern: 'string', prompt: 'string', inputType: 'string', evaluation: 'string' },
+  wb_transform: { elementId: 'string', kind: 'string' },
 };
 
 function matchesKind(value: unknown, kind: FieldKind): boolean {

@@ -35,6 +35,8 @@ const WHITEBOARD_ACTION_TYPES = new Set<Action['type']>([
   'wb_clear',
   'wb_delete',
   'wb_close',
+  // GTP DG4-L6 T3 (G-7): a board operation, never a slide cue; a seek replays it silently.
+  'wb_transform',
 ]);
 
 export function isUnsafePlaybackNavigationAction(action: Action): boolean {

@@ -61,6 +61,8 @@ const LECTURE_DRAWINGS: ReadonlySet<string> = new Set([
   'wb_draw_latex',
   'wb_draw_table',
   'wb_draw_line',
+  // GTP DG4-L6 T3: a transform lands with its step's speech like a drawing.
+  'wb_transform',
 ]);
 import {
   resolvePlaybackCursor,
@@ -1015,7 +1017,8 @@ export class PlaybackEngine {
       case 'wb_draw_shape':
       case 'wb_draw_latex':
       case 'wb_draw_table':
-      case 'wb_draw_line': {
+      case 'wb_draw_line':
+      case 'wb_transform': {
         if (this.drawWhileSpeaking(action, generation)) break;
         await this.actionEngine.execute(action, {
           origin: 'lecture',
@@ -1075,7 +1078,9 @@ export class PlaybackEngine {
    * formation is executed exactly as before.
    */
   private formationOption(drawing: Action, animate: boolean): { formation?: 'animate' } {
-    return animate && lectureFormationOf(drawing) !== null ? { formation: 'animate' } : {};
+    // GTP DG4-L6 T3: a transform in linear play cross-fades from the value it replaces.
+    const animates = lectureFormationOf(drawing) !== null || drawing.type === 'wb_transform';
+    return animate && animates ? { formation: 'animate' } : {};
   }
 
   /**

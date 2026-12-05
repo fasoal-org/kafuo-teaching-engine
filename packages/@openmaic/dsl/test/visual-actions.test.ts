@@ -22,14 +22,32 @@ const validateActionSchema = ajv.compile(generateSchema('Action'));
 
 describe('DG4 action vocabulary (additive)', () => {
   it('appends annotate and reveal, fire-and-forget and slide-only', () => {
-    // GTP DG5 appended `pause` and `activity` after them (never reordered).
-    expect(ACTION_TYPES.slice(-4, -2)).toEqual(['annotate', 'reveal']);
+    // GTP DG5 appended `pause` and `activity` after them, then GTP DG4-L6 `wb_transform`
+    // (never reordered).
+    expect(ACTION_TYPES.slice(-5, -3)).toEqual(['annotate', 'reveal']);
     expect(isActionType('annotate')).toBe(true);
     expect(isActionType('reveal')).toBe(true);
     expect(FIRE_AND_FORGET_ACTIONS).toEqual(['spotlight', 'laser', 'annotate', 'reveal']);
     expect(SLIDE_ONLY_ACTIONS).toEqual(['spotlight', 'laser', 'annotate', 'reveal']);
     expect(SYNC_ACTIONS).not.toContain('annotate');
     expect(SYNC_ACTIONS).not.toContain('reveal');
+  });
+
+  it('GTP DG4-L6 T3: wb_transform is appended last, sync, and requires {elementId, kind}', () => {
+    expect(ACTION_TYPES.at(-1)).toBe('wb_transform');
+    expect(SYNC_ACTIONS.at(-1)).toBe('wb_transform');
+    expect(FIRE_AND_FORGET_ACTIONS).not.toContain('wb_transform');
+    const transform = {
+      id: 't',
+      type: 'wb_transform',
+      elementId: 'wb_1',
+      kind: 'equivalence',
+      latex: '2x = 6',
+    };
+    expect(validateAction(transform)).toEqual({ valid: true });
+    expect(validateActionSchema(transform)).toBe(true);
+    expect(validateAction({ id: 't', type: 'wb_transform', elementId: 'wb_1' }).valid).toBe(false);
+    expect(validateActionSchema({ ...transform, kind: 'rotate' })).toBe(false);
   });
 
   it('validateAction and the schema require annotate {elementId, mark} and reveal {elementIds}', () => {
