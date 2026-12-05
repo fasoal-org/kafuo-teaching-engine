@@ -25,6 +25,33 @@ export interface ActionBase {
   description?: string;
 }
 
+// ==================== Visual targeting (additive, GTP DG4) ====================
+
+/**
+ * A subpart of one slide element (GTP DG4-WP3). Optional everywhere it appears;
+ * a consumer that cannot resolve it treats the action as whole-element (today's
+ * behaviour), never as a different element.
+ *
+ * - `text`: the `occurrence`-th (1-based, default 1) appearance of `text` in the
+ *   element's visible text (tags removed, entities decoded, whitespace collapsed).
+ * - `region`: a box inside the element, as fractions (0–1) of the element's own
+ *   width and height, origin at its top-left corner.
+ */
+export type ActionTarget =
+  | { kind: 'text'; text: string; occurrence?: number }
+  | { kind: 'region'; x: number; y: number; width: number; height: number };
+
+/**
+ * Where inside a speech segment a visual cue belongs (GTP DG4-WP6): a character
+ * offset into the `text` of the speech action `speechActionId` of the same scene.
+ * A hint only: a consumer that ignores it fires the cue at its place in the action
+ * list (segment level, today's behaviour).
+ */
+export interface ActionAnchor {
+  speechActionId: string;
+  textOffset: number;
+}
+
 // ==================== Fire-and-forget actions ====================
 
 /** Spotlight — focus on a single element, dim everything else */
@@ -32,6 +59,10 @@ export interface SpotlightAction extends ActionBase {
   type: 'spotlight';
   elementId: string;
   dimOpacity?: number; // default 0.5
+  /** A subpart of the element (GTP DG4-WP3). Absent: the whole element. */
+  target?: ActionTarget;
+  /** Phrase-level cue position (GTP DG4-WP6). Absent: segment level. */
+  anchor?: ActionAnchor;
 }
 
 /** Laser — point at an element with a laser effect */
@@ -39,6 +70,39 @@ export interface LaserAction extends ActionBase {
   type: 'laser';
   elementId: string;
   color?: string; // default '#ff0000'
+  /** A subpart of the element (GTP DG4-WP3). Absent: the element's centre. */
+  target?: ActionTarget;
+  /** Phrase-level cue position (GTP DG4-WP6). Absent: segment level. */
+  anchor?: ActionAnchor;
+}
+
+/**
+ * Annotate — a teaching mark bound to an existing slide element (GTP DG4-WP3,
+ * FR-WB05). Drawn in a lecture-owned overlay: the slide element is never changed,
+ * so removing the mark leaves the content intact. Lives until the scene ends.
+ */
+export interface AnnotateAction extends ActionBase {
+  type: 'annotate';
+  elementId: string;
+  mark: 'underline' | 'circle' | 'box' | 'label';
+  /** A subpart of the element. Absent: the whole element. */
+  target?: ActionTarget;
+  /** The label text; required when `mark` is `'label'`. */
+  label?: string;
+  color?: string; // default '#e8590c'
+  anchor?: ActionAnchor;
+}
+
+/**
+ * Reveal — show slide elements that stay hidden until this action plays (GTP
+ * DG4-WP4, FR-WB06). Every element named by any `reveal` of a scene starts hidden
+ * at playback. Answer-bearing elements behind an attempt boundary are withheld at
+ * delivery as well (DG1-WP3), so a reveal can never show what was not delivered.
+ */
+export interface RevealAction extends ActionBase {
+  type: 'reveal';
+  elementIds: string[];
+  anchor?: ActionAnchor;
 }
 
 // ==================== Synchronous actions ====================
@@ -85,6 +149,12 @@ export interface SpeechAudioProvenance {
   /** ISO timestamp; informational, NOT part of the fingerprint. */
   generatedAt: string;
   reason: 'initial' | 'stale' | 'manual' | 'policy' | 'repair';
+  /**
+   * Measured duration of this audio asset in ms (GTP DG4-WP6). Informational, NOT
+   * part of the fingerprint; it lives here so it disappears wherever `audioId` and
+   * its provenance are removed. Absent on audio measured before it existed.
+   */
+  measuredDurationMs?: number;
 }
 
 /** Speech — teacher narration (wait for TTS to finish) */
@@ -299,15 +369,17 @@ export type Action =
   | WidgetHighlightAction
   | WidgetSetStateAction
   | WidgetAnnotationAction
-  | WidgetRevealAction;
+  | WidgetRevealAction
+  | AnnotateAction
+  | RevealAction;
 
 export type ActionType = Action['type'];
 
 /** Action types that fire immediately without blocking */
-export const FIRE_AND_FORGET_ACTIONS: ActionType[] = ['spotlight', 'laser'];
+export const FIRE_AND_FORGET_ACTIONS: ActionType[] = ['spotlight', 'laser', 'annotate', 'reveal'];
 
 /** Action types that only work on slide scenes (require slide canvas elements) */
-export const SLIDE_ONLY_ACTIONS: ActionType[] = ['spotlight', 'laser'];
+export const SLIDE_ONLY_ACTIONS: ActionType[] = ['spotlight', 'laser', 'annotate', 'reveal'];
 
 /** Action types that must complete before the next action runs */
 export const SYNC_ACTIONS: ActionType[] = [
@@ -355,6 +427,8 @@ export const ACTION_TYPES = [
   'widget_setState',
   'widget_annotation',
   'widget_reveal',
+  'annotate',
+  'reveal',
 ] as const satisfies readonly ActionType[];
 
 // Compile-time exhaustiveness: every ActionType must appear in ACTION_TYPES.

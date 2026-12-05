@@ -92,11 +92,14 @@ const VALID_BY_TYPE: Record<string, Record<string, unknown>> = {
   widget_setState: { type: 'widget_setState', state: { mode: 'idle' } },
   widget_annotation: { type: 'widget_annotation', target: '#chart .bar' },
   widget_reveal: { type: 'widget_reveal', target: '#answer' },
+  // GTP DG4 (@openmaic/dsl 0.11.7)
+  annotate: { type: 'annotate', elementId: ELEMENT_ID, mark: 'underline' },
+  reveal: { type: 'reveal', elementIds: [ELEMENT_ID] },
 };
 
 describe('validateSceneActionStructure — canonical structure', () => {
   it('produces zero findings for a valid sweep over ALL canonical types', () => {
-    expect(ACTION_TYPES).toHaveLength(21);
+    expect(ACTION_TYPES).toHaveLength(23);
     const actions = ACTION_TYPES.map((type, index) =>
       action({ ...VALID_BY_TYPE[type]!, id: `action-${index + 1}` }),
     );

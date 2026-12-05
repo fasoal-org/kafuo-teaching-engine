@@ -43,6 +43,10 @@ import {
 } from '@openmaic/generation';
 import { createSceneWithActions } from '@/lib/server/scene-generation';
 import {
+  recordsMeasuredSpeechDuration,
+  screenDevelopmentVisualActionsInPlace,
+} from '@/lib/server/teaching-package/development-visual-actions';
+import {
   NARRATION_MISSING_ISSUE_CODE,
   narrationMissing,
 } from '@/lib/server/teaching-package/narration-audio-issue';
@@ -4506,6 +4510,10 @@ export async function generateClassroom(
     // attempt for an admin after persisting — it is removed here and its scene
     // is marked, so the runner's Action gate finds nothing and the package
     // completes for the reviewer. Before TTS, so no audio is made for it.
+    // GTP DG4: only a development Teaching Model version keeps the DG4 visual additions
+    // (`annotate`, `reveal`, `target`, `anchor`); every other run drops them as the action
+    // parser did before @openmaic/dsl 0.11.7. A no-op for every scene without them.
+    screenDevelopmentVisualActionsInPlace(scenes, input.governed?.teachingModel);
     if (input.governed) {
       const repaired = repairInvalidActions(scenes, stage);
       if (repaired > 0) {
@@ -4572,6 +4580,10 @@ export async function generateClassroom(
       try {
         const ttsSummary = await generateTTSForClassroom(freshScenes, stageId, options.baseUrl, {
           stage,
+          // GTP DG4-WP6 T1: measured durations only for a development version (none yet).
+          ...(recordsMeasuredSpeechDuration(input.governed?.teachingModel)
+            ? { recordMeasuredDuration: true }
+            : {}),
           usageScope: input.attribution
             ? {
                 tenantId: input.attribution.tenantId,

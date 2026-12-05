@@ -1,0 +1,171 @@
+/**
+ * GTP DG4 (WP3-T5, WP4, WP6): the delivery compatibility list (AD-6) for the visual
+ * teaching additions of `@openmaic/dsl` 0.11.7.
+ *
+ * A client receives a new action type or field only when it declares the capability that
+ * names it (`x-kafuo-client-capabilities`, comma separated). A declaration establishes
+ * compatibility, never authorization: protected content stays behind the DG1-WP3 hold.
+ * A client that declares nothing (every mobile build today, and the TE web player on a
+ * learner read) gets today's delivery: the new actions removed, the new fields stripped.
+ *
+ * | Addition | Where | Capability |
+ * |---|---|---|
+ * | `annotate` action | scene actions | `annotate_v1` |
+ * | `reveal` action | scene actions | `reveal_v1` |
+ * | `target` field | spotlight, laser | `action_target_v1` |
+ * | `anchor` field | spotlight, laser, annotate, reveal | `speech_timing_v1` |
+ * | `audioProvenance.measuredDurationMs` | speech | `speech_timing_v1` |
+ *
+ * The projection is the identity (the SAME object) for a payload with none of them, so
+ * every existing package is delivered byte for byte as before.
+ *
+ * Pure and dependency-free on purpose: the server persistence route and any browser
+ * export can import it.
+ */
+
+export const ANNOTATE_CAPABILITY = 'annotate_v1';
+export const REVEAL_CAPABILITY = 'reveal_v1';
+export const ACTION_TARGET_CAPABILITY = 'action_target_v1';
+export const SPEECH_TIMING_CAPABILITY = 'speech_timing_v1';
+
+export type VisualDeliveryCapability =
+  | typeof ANNOTATE_CAPABILITY
+  | typeof REVEAL_CAPABILITY
+  | typeof ACTION_TARGET_CAPABILITY
+  | typeof SPEECH_TIMING_CAPABILITY;
+
+export type DeliveryCompatibilityEntry =
+  | { kind: 'action'; actionType: string; capability: VisualDeliveryCapability }
+  | {
+      kind: 'field';
+      actionTypes: readonly string[];
+      field: string;
+      capability: VisualDeliveryCapability;
+    }
+  | { kind: 'provenance'; field: string; capability: VisualDeliveryCapability };
+
+/** The list itself. A new action or field joins it in the same change that adds it. */
+export const VISUAL_DELIVERY_COMPATIBILITY: readonly DeliveryCompatibilityEntry[] = [
+  { kind: 'action', actionType: 'annotate', capability: ANNOTATE_CAPABILITY },
+  { kind: 'action', actionType: 'reveal', capability: REVEAL_CAPABILITY },
+  {
+    kind: 'field',
+    actionTypes: ['spotlight', 'laser'],
+    field: 'target',
+    capability: ACTION_TARGET_CAPABILITY,
+  },
+  {
+    kind: 'field',
+    actionTypes: ['spotlight', 'laser', 'annotate', 'reveal'],
+    field: 'anchor',
+    capability: SPEECH_TIMING_CAPABILITY,
+  },
+  { kind: 'provenance', field: 'measuredDurationMs', capability: SPEECH_TIMING_CAPABILITY },
+];
+
+const NEW_ACTION_TYPES = new Set(
+  VISUAL_DELIVERY_COMPATIBILITY.flatMap((entry) =>
+    entry.kind === 'action' ? [entry.actionType] : [],
+  ),
+);
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** The capabilities a header value declares (trimmed, lower case). Never throws. */
+export function parseClientCapabilities(raw: string | null | undefined): Set<string> {
+  return new Set(
+    (raw ?? '')
+      .split(',')
+      .map((part) => part.trim().toLowerCase())
+      .filter(Boolean),
+  );
+}
+
+/** One action as a client with `capabilities` may receive it; `null` = not delivered. */
+function projectAction(action: unknown, capabilities: ReadonlySet<string>): unknown {
+  if (!isRecord(action) || typeof action.type !== 'string') return action;
+  let next: Record<string, unknown> = action;
+  for (const entry of VISUAL_DELIVERY_COMPATIBILITY) {
+    if (capabilities.has(entry.capability)) continue;
+    if (entry.kind === 'action') {
+      if (action.type === entry.actionType) return null;
+    } else if (entry.kind === 'field') {
+      if (entry.actionTypes.includes(action.type) && entry.field in next) {
+        const { [entry.field]: _dropped, ...rest } = next;
+        next = rest;
+      }
+    } else if (action.type === 'speech' && isRecord(next.audioProvenance)) {
+      const provenance = next.audioProvenance;
+      if (entry.field in provenance) {
+        const { [entry.field]: _dropped, ...rest } = provenance;
+        next = { ...next, audioProvenance: rest };
+      }
+    }
+  }
+  return next;
+}
+
+/** An action list for `capabilities`: the SAME array when nothing is removed or stripped. */
+export function projectActionsFor<T>(
+  actions: readonly T[],
+  capabilities: ReadonlySet<string>,
+): T[] {
+  let changed = false;
+  const out: T[] = [];
+  for (const action of actions) {
+    const projected = projectAction(action, capabilities);
+    if (projected !== action) changed = true;
+    if (projected !== null) out.push(projected as T);
+  }
+  return changed ? out : (actions as T[]);
+}
+
+/** A scene for `capabilities`: the SAME object when its actions are unchanged. */
+export function projectSceneFor<T extends { actions?: unknown }>(
+  scene: T,
+  capabilities: ReadonlySet<string>,
+): T {
+  if (!Array.isArray(scene.actions)) return scene;
+  const actions = projectActionsFor(scene.actions as unknown[], capabilities);
+  return actions === scene.actions ? scene : { ...scene, actions };
+}
+
+/**
+ * A documents GET body (a whole document with `scenes`, or one scene) for a client
+ * declaring `capabilities`. The SAME object when nothing changes.
+ */
+export function projectDeliveryFor(payload: unknown, capabilities: ReadonlySet<string>): unknown {
+  if (!isRecord(payload)) return payload;
+  if (!Array.isArray(payload.scenes)) return projectSceneFor(payload, capabilities);
+  const scenes = payload.scenes.map((scene) =>
+    isRecord(scene) ? projectSceneFor(scene, capabilities) : scene,
+  );
+  return scenes.every((scene, index) => scene === (payload.scenes as unknown[])[index])
+    ? payload
+    : { ...payload, scenes };
+}
+
+/** True when an action carries any addition of the list (a new type or a new field). */
+export function isDevelopmentVisualAction(action: unknown): boolean {
+  return projectAction(action, new Set()) !== action;
+}
+
+/**
+ * True when any scene carries an addition of the list. Only a development Teaching Model
+ * version generates them, so such a Stage is new content (DG1-WP3 condition 2).
+ */
+export function carriesDevelopmentVisualActions(scenes: readonly unknown[]): boolean {
+  return scenes.some(
+    (scene) =>
+      isRecord(scene) &&
+      Array.isArray(scene.actions) &&
+      scene.actions.some(isDevelopmentVisualAction),
+  );
+}
+
+/** The action types the list introduces (for engines and validators that switch on type). */
+export function isNewVisualActionType(type: unknown): boolean {
+  return typeof type === 'string' && NEW_ACTION_TYPES.has(type);
+}

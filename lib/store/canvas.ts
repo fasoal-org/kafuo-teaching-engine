@@ -3,7 +3,7 @@ import { createSelectors } from '@/lib/utils/create-selectors';
 import type { TextAttrs } from '@/lib/prosemirror/utils';
 import { defaultRichTextAttrs } from '@/lib/prosemirror/utils';
 import type { TextFormatPainter, ShapeFormatPainter, CreatingElement } from '@/lib/types/edit';
-import type { PercentageGeometry } from '@/lib/types/action';
+import type { ActionTarget, PercentageGeometry } from '@/lib/types/action';
 import type { Whiteboard } from '@openmaic/dsl';
 
 /**
@@ -13,6 +13,8 @@ export interface SpotlightOptions {
   radius?: number; // Spotlight radius (pixels)
   dimness?: number; // Background dimming level (0-1)
   transition?: number; // Transition animation duration (milliseconds)
+  /** GTP DG4-WP3: a subpart of the element, drawn by the lecture overlay. */
+  target?: ActionTarget;
 }
 
 /**
@@ -31,6 +33,8 @@ export interface HighlightOverlayOptions {
 export interface LaserOptions {
   color?: string; // Laser pointer color, default red
   duration?: number; // Duration (milliseconds)
+  /** GTP DG4-WP3: a subpart of the element; the lecture overlay points at it instead. */
+  target?: ActionTarget;
 }
 
 /** Canvas selection intent shared by the narration timeline and edit dock. */

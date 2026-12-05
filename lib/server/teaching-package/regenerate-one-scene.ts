@@ -51,6 +51,7 @@ import {
   type SpeechRegisterPolicy,
 } from '@/lib/server/speech/register-policy';
 import { validateSceneActionStructure } from '@/lib/server/teaching-package/action-validation';
+import { screenDevelopmentVisualActions } from '@/lib/server/teaching-package/development-visual-actions';
 import { buildSceneAlignmentBaseline } from '@/lib/server/teaching-package/alignment';
 import { citedContentUnitIds } from '@/lib/server/teaching-package/content-unit-coverage';
 import { namedFigures } from '@/lib/server/teaching-package/package-review-input';
@@ -942,6 +943,9 @@ export async function regenerateOneScene(
       } as AppScene;
     }
   }
+  // GTP DG4: screened before the baseline stamp, so the stamp covers the kept actions
+  // (`validatedSlideCandidate` screens again: then a no-op returning the same scene).
+  candidate = screenDevelopmentVisualActions(candidate, input.teachingModel);
   if (input.governed) {
     // A governed regeneration is a fresh generation-origin baseline (W4.4).
     const stamped = buildSceneAlignmentBaseline(candidate, { origin: 'generation', now: now() });
@@ -1003,6 +1007,8 @@ function validatedSlideCandidate(
   scientificIssueReports?: ScientificIssueReportInput[],
 ): RegenerateOneSceneResult {
   const pre = input.scene;
+  // GTP DG4: DG4 visual additions are kept only on a development version (none yet).
+  candidate = screenDevelopmentVisualActions(candidate, input.teachingModel);
   const sacredRefusal = sacredTextRefusal(input, candidate);
   if (sacredRefusal) return sacredRefusal;
   const violations = regenerationInvariantViolations(pre, candidate, input.sourceContentUnitIds);

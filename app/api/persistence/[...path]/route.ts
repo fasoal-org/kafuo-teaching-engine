@@ -45,7 +45,14 @@ import {
   type LearnerAccessScope,
 } from '@/lib/server/tutor/learner-access';
 import { sanitizeLearnerDelivery } from '@/lib/server/teaching-package/learner-quiz-delivery';
-import { declaresAttemptRelease } from '@/lib/server/teaching-package/attempt-release';
+import {
+  CLIENT_CAPABILITIES_HEADER,
+  declaresAttemptRelease,
+} from '@/lib/server/teaching-package/attempt-release';
+import {
+  parseClientCapabilities,
+  projectDeliveryFor,
+} from '@/lib/delivery/visual-action-compatibility';
 import {
   applyLearnerAttemptHold,
   readStageReleaseContext,
@@ -835,6 +842,7 @@ export async function handlePersistenceRequest(
                     },
                   )
                 : null,
+              parseClientCapabilities(request.headers.get(CLIENT_CAPABILITIES_HEADER)),
             )
           : response;
       for (const [name, value] of responseHeaders.entries()) overlaid.headers.append(name, value);
@@ -924,6 +932,7 @@ async function withLearnerDelivery(
   grantExpMs: number,
   scope: LearnerAccessScope | null = null,
   hold: AttemptHold | null = null,
+  capabilities: ReadonlySet<string> = new Set(),
 ): Promise<Response> {
   if (!response.ok || !response.headers.get('content-type')?.includes('application/json')) {
     return response;
@@ -946,6 +955,11 @@ async function withLearnerDelivery(
     delivered = held.body as typeof delivered;
     protectedMedia = held.protectedMedia;
   }
+  // (1a') GTP DG4 delivery compatibility (AD-6): the DG4 visual additions (`annotate`,
+  // `reveal`, `target`, `anchor`, measured durations) reach a LEARNER only when the client
+  // declares their capability; everyone else gets today's delivery. The identity for a
+  // document without them. Preview and edit grants read the Stage unchanged (DEC-03 c).
+  if (learner) delivered = projectDeliveryFor(delivered, capabilities) as typeof delivered;
   // (1b) A LEARNER grant never receives quiz grading secrets: answer keys,
   // explanations, rubrics. Every quiz payload is rebuilt through an allowlist
   // (always a new object, so the identity check below cannot short-circuit to

@@ -47,6 +47,7 @@ import {
   type SpeechRegisterPolicy,
 } from '@/lib/server/speech/register-policy';
 import { validateSceneActionStructure } from '@/lib/server/teaching-package/action-validation';
+import { screenDevelopmentVisualActions } from '@/lib/server/teaching-package/development-visual-actions';
 import {
   TeachingPackageError,
   type TeachingPackageErrorCode,
@@ -390,7 +391,8 @@ export async function insertOneScene(input: InsertOneSceneInput): Promise<Insert
     return failure('SCENE_CONTENT_GENERATION_FAILED', 'the slide could not be assembled');
   }
   const assembled: AppScene = {
-    ...built,
+    // GTP DG4: DG4 visual additions are kept only on a development version (none yet).
+    ...screenDevelopmentVisualActions(built, input.teachingModel),
     id: input.newSceneId,
     outlineId: outline.id,
     order: outline.order,

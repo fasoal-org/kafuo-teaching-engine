@@ -53,17 +53,21 @@ const CANONICAL_ACTION_TYPES = [
   'widget_setState',
   'widget_annotation',
   'widget_reveal',
+  // GTP DG4 (@openmaic/dsl 0.11.7): appended, never reordered; delivered only to a client
+  // that declares them (lib/delivery/visual-action-compatibility.ts).
+  'annotate',
+  'reveal',
 ] as const;
 
 describe('W6.1 — the canonical Action vocabulary is pinned at the source', () => {
-  it('ACTION_TYPES holds exactly the 21 members, in order', () => {
+  it('ACTION_TYPES holds exactly the 23 members, in order', () => {
     expect([...ACTION_TYPES]).toEqual([...CANONICAL_ACTION_TYPES]);
-    expect(ACTION_TYPES).toHaveLength(21);
+    expect(ACTION_TYPES).toHaveLength(23);
   });
 
   it('the three behavior sets hold their exact members (no silent reclassification)', () => {
-    expect(FIRE_AND_FORGET_ACTIONS).toEqual(['spotlight', 'laser']);
-    expect(SLIDE_ONLY_ACTIONS).toEqual(['spotlight', 'laser']);
+    expect(FIRE_AND_FORGET_ACTIONS).toEqual(['spotlight', 'laser', 'annotate', 'reveal']);
+    expect(SLIDE_ONLY_ACTIONS).toEqual(['spotlight', 'laser', 'annotate', 'reveal']);
     expect(SYNC_ACTIONS).toEqual([
       'speech',
       'play_video',

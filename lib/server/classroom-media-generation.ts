@@ -57,6 +57,7 @@ import { resolveImageSize } from '@/lib/server/image-sizing';
 import { screenVisualWithDefaults, type ImageTextPolicy } from '@/lib/server/visual-compliance';
 import { applyImagePromptPolicy } from '@/lib/server/visual-compliance/prompt-policy';
 import { VOXCPM_AUTO_VOICE_ID, VOXCPM_TTS_PROVIDER_ID } from '@/lib/audio/voxcpm';
+import { withMeasuredDuration } from '@/lib/server/teaching-package/development-visual-actions';
 import {
   createConcurrencyLimiter,
   createStartSpacer,
@@ -396,6 +397,12 @@ export async function generateTTSForClassroom(
   options: {
     stage?: ClassroomTtsStage | null;
     usageScope?: import('@/lib/persistence/generation-usage').UsageScope;
+    /**
+     * GTP DG4-WP6 T1: store each new clip's measured duration as
+     * `audioProvenance.measuredDurationMs`. Set only for a development Teaching Model
+     * version (`recordsMeasuredSpeechDuration`); absent = today's provenance, unchanged.
+     */
+    recordMeasuredDuration?: boolean;
   } = {},
 ): Promise<ClassroomTtsSummary | void> {
   const audioDir = path.join(CLASSROOMS_DIR, classroomId, 'audio');
@@ -622,7 +629,9 @@ export async function generateTTSForClassroom(
         const subPath = outcome.audioRef.split(`/api/classroom-media/${classroomId}/`)[1]!;
         speechAction.audioId = audioId;
         speechAction.audioUrl = mediaServingUrl(baseUrl, classroomId, subPath);
-        speechAction.audioProvenance = outcome.provenance;
+        speechAction.audioProvenance = options.recordMeasuredDuration
+          ? withMeasuredDuration(outcome.provenance, outcome.audio?.durationSeconds)
+          : outcome.provenance;
         log.info(`Generated TTS: ${subPath} (${outcome.audio?.bytes.length ?? 0} bytes)`);
       } catch (err) {
         summary.failed += 1;

@@ -16,6 +16,7 @@
  *   valid signature for them, D6 c).
  */
 import { createLogger } from '@/lib/logger';
+import { carriesDevelopmentVisualActions } from '@/lib/delivery/visual-action-compatibility';
 import type { Queryable } from '@openmaic/storage/document/pg';
 import {
   detectAttemptBoundaries,
@@ -183,7 +184,10 @@ export async function applyLearnerAttemptHold(
   // Every file a held scene references: links are signed whenever there is one, because
   // the media route asks a signature for them (its own superset, `protected-media.ts`).
   const allMedia = heldSceneMediaPaths(scenes, held);
-  const generated = carriesGeneratedBoundaries(scenes);
+  // Condition 2: new content is withheld from a client without the capability. Only a
+  // development version generates boundary markers or the DG4 visual additions
+  // (`annotate`, `reveal`, `target`, `anchor`), so either one marks the Stage as new.
+  const generated = carriesGeneratedBoundaries(scenes) || carriesDevelopmentVisualActions(scenes);
   if (!input.capable && !generated) {
     // DEC-04 (i): existing packages keep today's delivery for this client; gap logged.
     log.info(

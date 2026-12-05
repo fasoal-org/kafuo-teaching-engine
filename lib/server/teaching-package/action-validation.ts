@@ -58,6 +58,8 @@
  */
 import { isActionType, validateAction, type Action } from '@openmaic/dsl';
 
+import { isWellFormedAnchor } from '@/lib/choreography/speech-anchor';
+import { targetProblem } from '@/lib/choreography/visual-targets';
 import type { AppScene, Stage } from '@/lib/types/stage';
 
 /** The three refusal codes (plan §7.3 / §9.3). */
@@ -66,8 +68,8 @@ export type ActionValidationCode =
   | 'ACTION_TYPE_UNKNOWN'
   | 'ACTION_REFERENCE_INVALID';
 
-/** Reference categories actually validated (§9.2). */
-export type ActionReferenceCategory = 'element' | 'media' | 'agent';
+/** Reference categories actually validated (§9.2; `speech` for a GTP DG4 anchor). */
+export type ActionReferenceCategory = 'element' | 'media' | 'agent' | 'speech';
 
 /** One finding. Identity only — see the diagnostics contract above. */
 export interface ActionValidationFinding {
@@ -218,7 +220,141 @@ export function validateSceneActionStructure(
           });
         }
       }
+
+      // 5. GTP DG4 additions — checked only on actions that carry them, so every
+      //    existing action is judged exactly as before.
+      findings.push(
+        ...visualAdditionFindings(scene, action, record, identity, ownElementIds, actions),
+      );
     }
   }
   return findings;
+}
+
+const ANNOTATE_MARKS = new Set(['underline', 'circle', 'box', 'label']);
+const ANCHORED_TYPES = new Set(['spotlight', 'laser', 'annotate', 'reveal']);
+
+/**
+ * GTP DG4-WP3 T1/T4, WP4, WP6 T2: `target` (spotlight, laser, annotate), `annotate`,
+ * `reveal` and `anchor`. A target that does not resolve inside its own element is a
+ * finding (T4): it is never moved to another element or match, which is what a silently
+ * retargeted target-bearing action would otherwise do. Identity only in messages — never
+ * the target text or a label.
+ */
+function visualAdditionFindings(
+  scene: AppScene,
+  action: Action,
+  record: Record<string, unknown>,
+  identity: Pick<ActionValidationFinding, 'sceneId' | 'actionId' | 'actionType'>,
+  ownElementIds: ReadonlySet<string>,
+  actions: readonly Action[],
+): ActionValidationFinding[] {
+  const out: ActionValidationFinding[] = [];
+  const where = `${action.type} on scene ${JSON.stringify(scene.id)}`;
+  const elementOf = (id: unknown) =>
+    typeof id === 'string'
+      ? (canvasElements(scene) as unknown as Array<Record<string, unknown>>).find(
+          (element) => element.id === id,
+        )
+      : undefined;
+
+  if (action.type === 'annotate') {
+    if (typeof record.elementId === 'string' && !ownElementIds.has(record.elementId)) {
+      out.push({
+        ...identity,
+        code: 'ACTION_REFERENCE_INVALID',
+        path: '/elementId',
+        category: 'element',
+        message: `${where} references an element that is not in the scene's canvas`,
+      });
+    }
+    if (!ANNOTATE_MARKS.has(record.mark as string)) {
+      out.push({
+        ...identity,
+        code: 'ACTION_STRUCTURE_INVALID',
+        path: '/mark',
+        message: `${where} has an unknown mark`,
+      });
+    }
+    const label = record.label;
+    if (
+      (label !== undefined && typeof label !== 'string') ||
+      (record.mark === 'label' && (typeof label !== 'string' || label.trim() === ''))
+    ) {
+      out.push({
+        ...identity,
+        code: 'ACTION_STRUCTURE_INVALID',
+        path: '/label',
+        message: `${where} needs a non-empty label for a label mark`,
+      });
+    }
+  }
+
+  if (action.type === 'reveal') {
+    const ids = record.elementIds;
+    if (!Array.isArray(ids) || ids.length === 0) {
+      out.push({
+        ...identity,
+        code: 'ACTION_STRUCTURE_INVALID',
+        path: '/elementIds',
+        message: `${where} names no element`,
+      });
+    } else {
+      ids.forEach((id, index) => {
+        if (typeof id === 'string' && ownElementIds.has(id)) return;
+        out.push({
+          ...identity,
+          code: 'ACTION_REFERENCE_INVALID',
+          path: `/elementIds/${index}`,
+          category: 'element',
+          message: `${where} reveals an element that is not in the scene's canvas`,
+        });
+      });
+    }
+  }
+
+  if (
+    record.target !== undefined &&
+    (action.type === 'spotlight' || action.type === 'laser' || action.type === 'annotate')
+  ) {
+    const element = elementOf(record.elementId);
+    // A missing element is already reported by the element reference check.
+    const problem = element ? targetProblem(record.target, element) : null;
+    if (problem) {
+      out.push({
+        ...identity,
+        code:
+          problem === 'TARGET_MALFORMED' ? 'ACTION_STRUCTURE_INVALID' : 'ACTION_REFERENCE_INVALID',
+        path: '/target',
+        ...(problem === 'TARGET_MALFORMED' ? {} : { category: 'element' as const }),
+        message: `${where} has a target that does not resolve in its element (${problem})`,
+      });
+    }
+  }
+
+  if (record.anchor !== undefined && ANCHORED_TYPES.has(action.type)) {
+    const anchor = record.anchor;
+    if (!isWellFormedAnchor(anchor)) {
+      out.push({
+        ...identity,
+        code: 'ACTION_STRUCTURE_INVALID',
+        path: '/anchor',
+        message: `${where} has a malformed anchor`,
+      });
+    } else {
+      const speech = actions.find(
+        (candidate) => candidate.type === 'speech' && candidate.id === anchor.speechActionId,
+      );
+      if (!speech || speech.type !== 'speech' || anchor.textOffset > speech.text.length) {
+        out.push({
+          ...identity,
+          code: 'ACTION_REFERENCE_INVALID',
+          path: '/anchor',
+          category: 'speech',
+          message: `${where} anchors to a speech position that is not in the scene`,
+        });
+      }
+    }
+  }
+  return out;
 }

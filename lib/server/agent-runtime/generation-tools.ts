@@ -32,6 +32,7 @@ import type { SceneOutline } from '@/lib/types/generation';
 import type { Action } from '@/lib/types/action';
 import type { Scene } from '@/lib/types/stage';
 import { buildSceneAlignmentBaseline } from '@/lib/server/teaching-package/alignment';
+import { screenDevelopmentVisualActions } from '@/lib/server/teaching-package/development-visual-actions';
 import { isBookPartPlacementModel } from '@/lib/server/teaching-package/book-coverage';
 import type { GovernedRegenerationContext } from '@/lib/server/teaching-package/governed-regeneration';
 import { COURSE_STAGE_ID_DESCRIPTION } from './course-stage';
@@ -381,6 +382,15 @@ export function actionContext(scenes: readonly Scene[], current: Scene): SceneGe
 /** Drop action names unknown to the current DSL before they reach persistence. */
 export function filterKnownActions(actions: readonly Action[]): Action[] {
   return actions.filter((action) => isActionType(action.type));
+}
+
+/**
+ * GTP DG4: the agent runtime carries no Teaching Model version, so it never keeps the
+ * DG4 visual additions (`annotate`, `reveal`, `target`, `anchor`): they are dropped as
+ * the action parser dropped them before @openmaic/dsl 0.11.7.
+ */
+function agentRuntimeActions(actions: readonly Action[]): Action[] {
+  return screenDevelopmentVisualActions({ actions: filterKnownActions(actions) }, null).actions;
 }
 
 export function buildGenerationTools(deps: GenerationToolDeps): AgentTool<never, never>[] {
@@ -746,7 +756,7 @@ export function buildGenerationTools(deps: GenerationToolDeps): AgentTool<never,
           true,
         );
       }
-      const actions = filterKnownActions(
+      const actions = agentRuntimeActions(
         await actionGenerator(outline, content, aiCallFor('scene-actions'), {
           // Page position, so first/last-page cues exist on the agent path too.
           ctx: actionContext(
@@ -857,7 +867,7 @@ export function buildGenerationTools(deps: GenerationToolDeps): AgentTool<never,
       );
       if (governedRefusal) return governedRefusal;
       const outline = outlineFromScene(scene, doc.outline);
-      const actions = filterKnownActions(
+      const actions = agentRuntimeActions(
         await actionGenerator(
           outline,
           toGenerationContent(scene.content),

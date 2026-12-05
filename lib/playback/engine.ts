@@ -49,6 +49,11 @@ import {
   isWhiteboardPlaybackAction,
 } from '@/lib/playback/action-navigation';
 import { useCanvasStore } from '@/lib/store/canvas';
+import {
+  applyLectureMark,
+  resetLectureMarks,
+  restoreLectureMarksAt,
+} from '@/lib/store/lecture-marks';
 import { useSettingsStore } from '@/lib/store/settings';
 import { isTTSProviderEnabled } from '@/lib/audio/provider-enablement';
 import { createLogger } from '@/lib/logger';
@@ -147,6 +152,10 @@ export class PlaybackEngine {
     this.sceneIndex = snapshot.sceneIndex;
     this.actionIndex = snapshot.actionIndex;
     this.consumedDiscussions = new Set(snapshot.consumedDiscussions);
+    // GTP DG4-WP4 T3: a reload mid-scene rebuilds the scene's lecture marks from the
+    // action prefix (a no-op for scenes without `annotate` / `reveal`).
+    const scene = this.scenes[snapshot.sceneIndex];
+    restoreLectureMarksAt(scene?.id, scene?.actions ?? [], snapshot.actionIndex);
   }
 
   /** idle → playing (from beginning) */
@@ -208,6 +217,9 @@ export class PlaybackEngine {
 
     if (!this.isCurrentGeneration(generation)) return false;
     this.actionEngine.clearEffects();
+    // GTP DG4-WP4 T3: the lecture marks (annotations, revealed elements) at the target are
+    // exactly those of the prefix; nothing past the target is shown.
+    restoreLectureMarksAt(this.scenes[0]?.id, actions, actionIndex);
     // DG1-WP2 D4: an effect whose following speech has not finished at the target is
     // still on screen there. Restored silently: `onEffectFire` already logged it.
     for (const alive of effectsAliveAt(actions, actionIndex)) {
@@ -589,6 +601,7 @@ export class PlaybackEngine {
     if (this.actionIndex === 0 && this.sceneIndex < this.scenes.length) {
       const scene = this.scenes[this.sceneIndex];
       this.actionEngine.clearEffects();
+      resetLectureMarks(); // GTP DG4: a scene starts with no marks (no-op when none exist)
       this.callbacks.onSceneChange?.(scene.id);
       this.callbacks.onSpeakerChange?.('teacher');
     }
@@ -712,6 +725,17 @@ export class PlaybackEngine {
           if (this.isCurrentGeneration(generation)) {
             this.processNext(generation);
           }
+        });
+        break;
+      }
+
+      case 'annotate':
+      case 'reveal': {
+        // GTP DG4-WP3 T3 / WP4 T1: scene-scoped marks, applied for the playing scene and
+        // never blocking (like the effects above).
+        applyLectureMark(current.sceneId, action);
+        queueMicrotask(() => {
+          if (this.isCurrentGeneration(generation)) this.processNext(generation);
         });
         break;
       }

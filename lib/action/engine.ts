@@ -35,8 +35,11 @@ import type {
   WidgetSetStateAction,
   WidgetAnnotationAction,
   WidgetRevealAction,
+  AnnotateAction,
+  RevealAction,
 } from '@/lib/types/action';
 import type { CodeLine, PPTVideoElement } from '@openmaic/dsl';
+import { applyLectureMark, resetLectureMarks } from '@/lib/store/lecture-marks';
 import {
   resolveVideoMediaForElement,
   type VideoMediaTaskResolution,
@@ -307,6 +310,12 @@ export class ActionEngine {
         return this.executeWidgetAnnotation(action as WidgetAnnotationAction);
       case 'widget_reveal':
         return this.executeWidgetReveal(action as WidgetRevealAction);
+
+      // GTP DG4: scene-scoped lecture marks (instant, non-blocking).
+      case 'annotate':
+      case 'reveal':
+        this.executeLectureMark(action);
+        return;
     }
   }
 
@@ -403,6 +412,8 @@ export class ActionEngine {
 
   resetPlaybackVisualState(): void {
     this.clearEffects();
+    resetLectureMarks(); // GTP DG4: a no-op when no scene has marks
+
     useCanvasStore.getState().pauseVideo();
     useCanvasStore.getState().setWhiteboardOpen(false);
     useCanvasStore.getState().setWhiteboardClearing(false);
@@ -443,6 +454,9 @@ export class ActionEngine {
   private executeSpotlight(action: SpotlightAction, lifetime?: EffectLifetimeOptions): void {
     useCanvasStore.getState().setSpotlight(action.elementId, {
       dimness: action.dimOpacity ?? 0.5,
+      // GTP DG4-WP3: a subpart target rides on the effect (cleared with it). Absent on
+      // every existing action, so the call is unchanged for them.
+      ...(action.target ? { target: action.target } : {}),
     });
     this.scheduleEffectClear('spotlight', lifetime);
   }
@@ -450,8 +464,20 @@ export class ActionEngine {
   private executeLaser(action: LaserAction, lifetime?: EffectLifetimeOptions): void {
     useCanvasStore.getState().setLaser(action.elementId, {
       color: action.color ?? '#ff0000',
+      ...(action.target ? { target: action.target } : {}),
     });
     this.scheduleEffectClear('laser', lifetime);
+  }
+
+  // ==================== Lecture marks (GTP DG4-WP3 / WP4) ====================
+
+  /**
+   * An `annotate` mark or a `reveal`: scene-scoped state (not an effect), applied for the
+   * current scene. Also applied when `silent`, because a jump rebuilds it from the prefix.
+   */
+  private executeLectureMark(action: AnnotateAction | RevealAction): void {
+    const sceneId = this.stageStore.getState().currentSceneId;
+    if (sceneId) applyLectureMark(sceneId, action);
   }
 
   // ==================== Synchronous — Speech ====================

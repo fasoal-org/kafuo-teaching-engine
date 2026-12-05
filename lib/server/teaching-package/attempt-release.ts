@@ -21,7 +21,10 @@
  *   event (a non-MATH check or pause-and-try) stays held: unconfident → protected
  *   (condition 4); queued for the owner (run log R-14x).
  */
+import { projectActionsFor } from '@/lib/delivery/visual-action-compatibility';
 import type { SceneAttemptBoundary } from '@/lib/server/teaching-package/attempt-boundary';
+
+const NO_VISUAL_CAPABILITIES: ReadonlySet<string> = new Set();
 
 export const ATTEMPT_RELEASE_CAPABILITY = 'attempt_release_v1';
 /** A client declares capabilities here (comma separated). It never authorizes by itself. */
@@ -170,7 +173,15 @@ export function withholdScene<T extends SceneLike>(
       : [...detection.decorationElementIds, ...detection.itemElementIds],
   );
   const actions = Array.isArray(scene.actions) ? (scene.actions as Action[]) : [];
-  const keptActions = actions.filter((action, index) => keepActions.has(actionIdAt(action, index)));
+  // GTP DG4-WP4 T2: a held scene never carries the DG4 visual additions, whatever the
+  // client declares: an `annotate` label is new text the detector does not read, and a
+  // `reveal`, `target` or `anchor` may name withheld content. They are removed from the
+  // kept actions (the projection of a client that declares nothing); a no-op for every
+  // scene without them, so existing withholding is unchanged.
+  const keptActions = projectActionsFor(
+    actions.filter((action, index) => keepActions.has(actionIdAt(action, index))),
+    NO_VISUAL_CAPABILITIES,
+  );
   const content = (scene.content ?? null) as Record<string, unknown> | null;
   const canvas = (content?.canvas ?? null) as Record<string, unknown> | null;
   const elements = Array.isArray(canvas?.elements) ? (canvas!.elements as Element[]) : null;
