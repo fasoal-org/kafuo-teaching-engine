@@ -121,6 +121,7 @@ import { sacredTextVars, type SacredTextPromptContext } from './sacred-text-poli
 import { isDevelopmentModelVersion } from './development-model.js';
 import { kafuoTeacherIdentityFor, type KafuoTeacherIdentity } from './teacher-identity.js';
 import { hasIntentTags, stripIntentTags } from './teaching-intent.js';
+import { contextBoundariesFor } from './context-boundaries.js';
 
 function isGeneratedMediaPlaceholder(value: string | undefined): value is string {
   return !!value && /^gen_(img|vid)_[\w-]+$/i.test(value);
@@ -461,6 +462,8 @@ function spokenScriptVars(
       options.spokenScript,
       classifySceneTransition(outline, ctx),
       ctx?.previousSpeeches[0],
+      // GTP DG2 C-DEC05 (R-6, R-7): the development Teaching Model's transition wording.
+      isDevelopmentModelVersion(options.flowContext?.teachingModelVersion),
     ),
     // The shared policy replaces the slide template's own Arabic wording and
     // formula rules, never combined with them.
@@ -2614,6 +2617,14 @@ export async function generateSceneActions(
       ...(developmentModel ? { v16TeachingNotFiller: true } : {}),
       // DG2-WP3 Option A (A4, g5.v16): how to realise the planner's tags.
       ...(developmentModel ? { v16TeachingIntent: true } : {}),
+      // C-DEC05 (owner d-8, rows D-1…D-F): this slide role's eligible imagined framing and
+      // real-world context (g5.v16 only).
+      ...(developmentModel
+        ? {
+            v16ContextBoundaries: true,
+            v16ContextBoundariesText: contextBoundariesFor(outline.contentRole),
+          }
+        : {}),
       ...spokenLanguagePolicyVars(options.spokenLanguagePolicy),
       ...spokenScriptVars(options, outline),
       ...learnerFirstNarrationVars(learnerFirst, outline.contentRole),

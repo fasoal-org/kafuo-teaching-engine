@@ -237,6 +237,10 @@ const BOOK_PART_NARRATION_RULES_V16: Readonly<Record<string, string>> = {
   orientation: BOOK_PART_NARRATION_RULES.orientation!.replace(
     'About 4–6 sentences (roughly 20–35 seconds):',
     "As long as the Teaching Model Flow's opener sets:",
+  ).replace(
+    // R-5 (owner d-8, DEC-05 row D-1): the opener rule's allowance, never more.
+    'Still forbidden: teaching new content, invented stories, values or examples, and any list of objectives or vocabulary.',
+    'Still forbidden: teaching new content, invented stories, values or examples beyond what the opener rule allows, and any list of objectives or vocabulary.',
   ),
 };
 

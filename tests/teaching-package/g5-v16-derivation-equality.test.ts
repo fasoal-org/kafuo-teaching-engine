@@ -13,6 +13,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { kafuoTeacherIdentityFor } from '@/packages/@openmaic/generation/src/teacher-identity';
+import { contextBoundariesFor } from '@/packages/@openmaic/generation/src/context-boundaries';
 import {
   PACKAGE_REVIEW_SYSTEM_V12,
   PACKAGE_REVIEW_SYSTEM_V16,
@@ -91,6 +92,18 @@ const A3_SENTENCE =
   "Tag the opener's book hook question `[open Q1: …]` and the slide that answers it `[resolve Q1]`. ";
 const A4_LINE =
   "- Planner's tags. If the planner's note carries `[open Qn: …]`, pose that question naturally and do not answer it on this slide. If it carries `[resolve Qn]`, answer the question explicitly and say that it answers the question asked earlier (for example «تذكرون سؤالنا في البداية؟»). If it carries `[thread Tn]`, continue the same example or scenario. A `[beat: …]` tag tells you what this moment is for; realise it only through what this slide teaches. Never read a tag aloud, and never mention the planner.";
+
+// C-DEC05: the per-role context-boundaries line (implementer wording from rows D-1…D-F).
+const BOUNDARIES_HEAD = '**Imagined framing and real-world context (this lesson):**';
+const BOUNDARY_LINES = [
+  'orientation',
+  'explanation',
+  'worked_example',
+  'practice',
+  'check_understanding',
+  'summary',
+  null,
+].map((role) => `- ${contextBoundariesFor(role)}\n`);
 
 const C8_LINE =
   "- A planned hook, analogy with its limit, humorous line, story beat, participation prompt or attention reset that carries this slide's idea is teaching, not filler. Filler is repetition, praise without content, and words that carry no idea.";
@@ -232,6 +245,48 @@ export const LEDGER: LedgerEntry[] = [
     id: 'C3a-A4 (narration: realise the planner tags)',
     selects: (key) => isCell(key, { recipient: 'narration', part: 'system' }),
     apply: (text, key) => replaceOnce(text, `${C8_LINE}\n`, `${C8_LINE}\n${A4_LINE}\n`, key),
+  },
+  {
+    id: 'C-DEC05 block (owner d-8: DEC-05 rows D-1…D-F, one line per slide role)',
+    selects: (key) => isCell(key, { recipient: 'narration', part: 'system' }),
+    apply: (text, key) => {
+      const v16 = normalized(cellText(snapshot, key) ?? '');
+      const start = v16.indexOf(`${A4_LINE}\n- ${BOUNDARIES_HEAD}`);
+      if (start < 0) throw new Error(`${key}: no context-boundaries line`);
+      const lineStart = start + A4_LINE.length + 1;
+      const line = v16.slice(lineStart, v16.indexOf('\n', lineStart) + 1);
+      expect(BOUNDARY_LINES, key).toContain(line);
+      return replaceOnce(text, `${A4_LINE}\n`, `${A4_LINE}\n${line}`, key);
+    },
+  },
+  {
+    id: 'C-DEC05 R-5 (the opener rule allowance)',
+    selects: (key) =>
+      isCell(key, { recipient: 'narration', role: 'orientation', part: 'user' }) ||
+      isCell(key, { recipient: 'narration', role: 'learning-map', part: 'user' }),
+    apply: (text, key) =>
+      replaceOnce(
+        text,
+        'invented stories, values or examples, and any list of objectives or vocabulary.',
+        'invented stories, values or examples beyond what the opener rule allows, and any list of objectives or vocabulary.',
+        key,
+      ),
+  },
+  {
+    id: 'C-DEC05 R-6/R-7 (transition wording, where the scene has that transition)',
+    selects: (key) => key.startsWith('gen/') && key.split('/')[3] === 'narration',
+    apply: (text) =>
+      text
+        .split(
+          'Keep it scientifically correct and add no fact, value or story the source does not give.',
+        )
+        .join(
+          'Keep it scientifically correct and add no fact, value or story the source does not give, except the one everyday use the opener rule allows.',
+        )
+        .split('never invent motivation or repeat')
+        .join(
+          'never invent motivation beyond one qualitative real use the context rules allow or repeat',
+        ),
   },
   {
     id: 'C5 (reviewer: package-review-v16 rubric, S4 humor line, AP1-AP5, v16 schema)',
