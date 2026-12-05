@@ -21,6 +21,9 @@ import { CanvasArea } from '@/components/canvas/canvas-area';
 import { Roundtable } from '@/components/roundtable';
 import { PlaybackEngine, computePlaybackView, shouldAutoResumeLecture } from '@/lib/playback';
 import type { EngineMode, TriggerEvent, Effect } from '@/lib/playback';
+import type { ActivityEvent, AuthoredPauseEvent } from '@/lib/playback/types';
+import { ActivityPanel } from '@/components/scene-renderers/activity-panel';
+import { AuthoredPausePanel } from '@/components/scene-renderers/authored-pause-panel';
 import {
   canJumpWithinReconstructablePrefix,
   isUnsafePlaybackNavigationAction,
@@ -191,6 +194,9 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
     const [liveSpeech, setLiveSpeech] = useState<string | null>(null); // From buffer (discussion/QA)
     const [speechProgress, setSpeechProgress] = useState<number | null>(null); // StreamBuffer reveal progress (0–1)
     const [discussionTrigger, setDiscussionTrigger] = useState<TriggerEvent | null>(null);
+    // GTP DG5-WP1/WP4: the authored pause / in-slide activity the lecture waits on.
+    const [authoredPause, setAuthoredPause] = useState<AuthoredPauseEvent | null>(null);
+    const [activeActivity, setActiveActivity] = useState<ActivityEvent | null>(null);
 
     // Speaking agent tracking (Issue 2)
     const [speakingAgentId, setSpeakingAgentId] = useState<string | null>(null);
@@ -852,6 +858,18 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
           onProactiveHide: () => {
             setDiscussionTrigger(null);
           },
+          // GTP DG5-WP1/WP4: authored pauses and in-slide activities (only a development
+          // Teaching Model version generates them; absent from every existing package).
+          onAuthoredPauseStart: (pause) => {
+            if (engineRef.current !== null && engineRef.current !== engine) return;
+            setAuthoredPause(pause);
+          },
+          onAuthoredPauseEnd: () => setAuthoredPause(null),
+          onActivityStart: (activity) => {
+            if (engineRef.current !== null && engineRef.current !== engine) return;
+            setActiveActivity(activity);
+          },
+          onActivityEnd: () => setActiveActivity(null),
           onDiscussionConfirmed: (topic, prompt, agentId) => {
             // Start SSE discussion via ChatArea
             handleDiscussionSSE(topic, prompt, agentId);
@@ -1691,6 +1709,31 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
                   : undefined
               }
             />
+            {/* GTP DG5-WP1/WP4: an authored pause or an in-slide activity, over the slide. */}
+            {mode === 'playback' && activeActivity && (
+              <ActivityPanel
+                key={`${activeActivity.sceneId}:${activeActivity.id}`}
+                event={activeActivity}
+                stageId={stage?.id ?? currentScene?.stageId ?? ''}
+                lecturePaused={engineMode !== 'playing'}
+                onDone={(activityId) => engineRef.current?.completeActivity(activityId)}
+                onRecap={() => {
+                  // WP7-T1: the learner's explicit choice; the slide replays from its start.
+                  void engineRef.current?.jumpToAction(0, { autoplay: true });
+                }}
+                slideAssistance={
+                  currentScene?.content.type === 'slide'
+                    ? currentScene.content.assistance
+                    : undefined
+                }
+              />
+            )}
+            {mode === 'playback' && !activeActivity && authoredPause && (
+              <AuthoredPausePanel
+                pause={authoredPause}
+                onContinue={() => engineRef.current?.continueAfterPause()}
+              />
+            )}
           </div>
 
           {/* Roundtable Area */}

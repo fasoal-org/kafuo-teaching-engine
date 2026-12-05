@@ -1,0 +1,323 @@
+/**
+ * GTP DG5 delivery compatibility (AD-6) and answer protection:
+ * - `pause` / `activity` reach a learner only with `pause_v1` / `activity_v1`;
+ * - typed quiz questions reach a learner as themselves only with `typed_answer_v1`, else
+ *   downgraded to a type the old client renders, and the server grader (stored type) then
+ *   grades what the client showed — no phantom `unanswered`;
+ * - an activity's key and explanation never reach ANY learner (allowlist);
+ * - a held scene never carries a pause or an activity; a Stage carrying them is new content
+ *   (condition 2); pinned versions never keep them at generation;
+ * - existing documents are delivered as the SAME object (byte identity);
+ * - the activity grader refuses a scene that may be held.
+ */
+import { describe, expect, it, vi } from 'vitest';
+
+vi.mock('@/lib/logger', () => ({
+  createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
+}));
+
+import {
+  ACTIVITY_CAPABILITY,
+  PAUSE_CAPABILITY,
+  TYPED_ANSWER_CAPABILITY,
+  learnerActivityAction,
+} from '@/lib/delivery/interactive-compatibility';
+import {
+  carriesDevelopmentVisualActions,
+  projectDeliveryFor,
+  VISUAL_DELIVERY_COMPATIBILITY,
+} from '@/lib/delivery/visual-action-compatibility';
+import { detectAttemptBoundaries } from '@/lib/server/teaching-package/attempt-boundary';
+import { heldActivitiesOf, withholdScene } from '@/lib/server/teaching-package/attempt-release';
+import { screenDevelopmentVisualActions } from '@/lib/server/teaching-package/development-visual-actions';
+import { gradeActivityInScenes } from '@/lib/server/teaching-package/learner-activity';
+import { gradeQuizQuestions } from '@/lib/server/teaching-package/learner-quiz';
+import { sanitizeLearnerDelivery } from '@/lib/server/teaching-package/learner-quiz-delivery';
+import type { QuizQuestion } from '@/lib/types/stage';
+
+const SECRET_EXPLANATION = 'الحل: ٢ + ٣ = ٥ لأن';
+
+const ACTIVITY = {
+  id: 'act-1',
+  type: 'activity',
+  pattern: 'understanding_check',
+  prompt: 'كم ناتج ٢ + ٣؟',
+  inputType: 'numeric',
+  evaluation: 'deterministic',
+  key: { kind: 'numeric', value: '5', unit: 'cm' },
+  timer: { durationMs: 30_000, extensionMs: 15_000 },
+  help: { hint: 'اجمع', help: 'ابدأ من ٢', explanation: SECRET_EXPLANATION },
+};
+const PAUSE = { id: 'p-1', type: 'pause', purpose: 'thinking', resume: 'auto', durationMs: 3000 };
+
+function slide(actions: unknown[]) {
+  return {
+    id: 'scene-1',
+    type: 'slide',
+    title: 'الجمع',
+    content: { type: 'slide', canvas: { elements: [{ id: 'el-1', type: 'text' }] } },
+    actions,
+  };
+}
+
+const TYPED: QuizQuestion[] = [
+  { id: 'n', type: 'numeric', question: 'احسب', answer: ['3.5'], numeric: { unit: 'm' } },
+  { id: 'e', type: 'math_expression', question: 'بسّط', answer: ['2(x+2)'] },
+  { id: 't', type: 'true_false', question: '٤ عدد زوجي', answer: ['true'] },
+];
+const quiz = (questions: QuizQuestion[]) => ({
+  id: 'scene-q',
+  type: 'quiz',
+  title: 'اختبار',
+  content: { type: 'quiz', questions },
+  actions: [],
+});
+
+const NONE = new Set<string>();
+const ALL = new Set([PAUSE_CAPABILITY, ACTIVITY_CAPABILITY, TYPED_ANSWER_CAPABILITY]);
+
+describe('the DG4 list is unchanged; DG5 entries are applied after it', () => {
+  it('VISUAL_DELIVERY_COMPATIBILITY still names exactly the five DG4 entries', () => {
+    expect(VISUAL_DELIVERY_COMPATIBILITY).toHaveLength(5);
+    expect(VISUAL_DELIVERY_COMPATIBILITY.map((entry) => entry.capability)).not.toContain(
+      PAUSE_CAPABILITY,
+    );
+  });
+});
+
+describe('pause / activity delivery', () => {
+  const document = { scenes: [slide([PAUSE, { id: 's', type: 'speech', text: 'x' }, ACTIVITY])] };
+
+  it('a client declaring nothing receives neither (today’s document)', () => {
+    const out = projectDeliveryFor(document, NONE) as typeof document;
+    expect(out.scenes[0]!.actions.map((a) => (a as { type: string }).type)).toEqual(['speech']);
+  });
+
+  it('each capability unlocks exactly its own action', () => {
+    const pauseOnly = projectDeliveryFor(document, new Set([PAUSE_CAPABILITY])) as typeof document;
+    expect(pauseOnly.scenes[0]!.actions.map((a) => (a as { type: string }).type)).toEqual([
+      'pause',
+      'speech',
+    ]);
+    const all = projectDeliveryFor(document, ALL);
+    expect(all).toBe(document);
+  });
+
+  it('a document without DG5 additions is the SAME object for every client', () => {
+    const plain = { scenes: [slide([{ id: 's', type: 'speech', text: 'x' }]), quiz([])] };
+    expect(projectDeliveryFor(plain, NONE)).toBe(plain);
+    expect(projectDeliveryFor(plain, ALL)).toBe(plain);
+  });
+
+  it('the activity key and explanation never reach a learner, whatever it declares', () => {
+    const delivered = sanitizeLearnerDelivery(projectDeliveryFor(document, ALL));
+    const text = JSON.stringify(delivered);
+    expect(text).not.toContain(SECRET_EXPLANATION);
+    expect(text).not.toContain('"key"');
+    const activity = (delivered as typeof document).scenes[0]!.actions[2] as Record<
+      string,
+      unknown
+    >;
+    expect(activity).toEqual({
+      type: 'activity',
+      id: 'act-1',
+      pattern: 'understanding_check',
+      prompt: 'كم ناتج ٢ + ٣؟',
+      inputType: 'numeric',
+      evaluation: 'deterministic',
+      timer: { durationMs: 30_000, extensionMs: 15_000 },
+      help: { hint: 'اجمع', help: 'ابدأ من ٢' },
+      expectedUnit: 'cm',
+    });
+    expect(learnerActivityAction({ ...ACTIVITY, injected: 'x' })).not.toHaveProperty('injected');
+  });
+});
+
+describe('typed quiz questions (WP3) for capable and legacy clients', () => {
+  it('a capable learner receives the typed types, keys stripped, unit shown', () => {
+    const delivered = sanitizeLearnerDelivery(projectDeliveryFor(quiz(TYPED), ALL)) as {
+      content: { questions: Array<Record<string, unknown>> };
+    };
+    expect(delivered.content.questions).toEqual([
+      { id: 'n', type: 'numeric', question: 'احسب', unit: 'm' },
+      { id: 'e', type: 'math_expression', question: 'بسّط' },
+      { id: 't', type: 'true_false', question: '٤ عدد زوجي' },
+    ]);
+  });
+
+  it('a legacy learner receives short answer / single choice it can render', () => {
+    const delivered = sanitizeLearnerDelivery(projectDeliveryFor(quiz(TYPED), NONE)) as {
+      content: { questions: Array<Record<string, unknown>> };
+    };
+    expect(delivered.content.questions).toEqual([
+      { id: 'n', type: 'short_answer', question: 'احسب' },
+      { id: 'e', type: 'short_answer', question: 'بسّط' },
+      {
+        id: 't',
+        type: 'single',
+        question: '٤ عدد زوجي',
+        options: [
+          { label: 'صح', value: 'true' },
+          { label: 'خطأ', value: 'false' },
+        ],
+      },
+    ]);
+  });
+
+  it('what the legacy client submits is graded by the stored type: no phantom unanswered', () => {
+    const graded = gradeQuizQuestions(TYPED, { n: ['3.5 m'], e: ['2x+4'], t: ['true'] }, false);
+    expect(graded.results.map((r) => r.status)).toEqual(['correct', 'correct', 'correct']);
+    expect(graded).toMatchObject({ earned: 3, possible: 3, pendingPossible: 0 });
+  });
+
+  it('existing quiz questions are untouched by the projection (same object)', () => {
+    const legacy = quiz([
+      {
+        id: 'c',
+        type: 'single',
+        question: 'q',
+        options: [{ label: 'a', value: 'A' }],
+        answer: ['A'],
+      },
+    ]);
+    expect(projectDeliveryFor({ scenes: [legacy] }, NONE)).toEqual({ scenes: [legacy] });
+    expect(
+      (projectDeliveryFor({ scenes: [legacy] }, NONE) as { scenes: unknown[] }).scenes[0],
+    ).toBe(legacy);
+  });
+});
+
+describe('generation screen, condition 2 and the hold', () => {
+  it('a pinned version never keeps a model-invented pause or activity', () => {
+    const scene = slide([PAUSE, { id: 's', type: 'speech', text: 'x' }, ACTIVITY]);
+    for (const version of ['g5.v14', 'g5.v15', 'g5.v16', null]) {
+      const screened = screenDevelopmentVisualActions(scene, { version });
+      expect(screened.actions.map((a) => (a as { type: string }).type)).toEqual(['speech']);
+    }
+    const plain = slide([{ id: 's', type: 'speech', text: 'x' }]);
+    expect(screenDevelopmentVisualActions(plain, { version: 'g5.v14' })).toBe(plain);
+  });
+
+  it('a Stage carrying a pause or an activity is new content (condition 2)', () => {
+    expect(carriesDevelopmentVisualActions([slide([PAUSE])])).toBe(true);
+    expect(carriesDevelopmentVisualActions([slide([ACTIVITY])])).toBe(true);
+    expect(carriesDevelopmentVisualActions([slide([{ id: 's', type: 'speech', text: 'x' }])])).toBe(
+      false,
+    );
+  });
+
+  it('a held scene carries no pause and no activity, whatever was authored', () => {
+    const ITEM = '1) اكتب معادلة المستقيم الذي ميله 2 ومقطعه 3.';
+    const scene = {
+      id: 'scene-check',
+      type: 'slide',
+      order: 2,
+      title: 'تحقق: الميل والمقطع',
+      sourceContentUnitIds: ['u-check'],
+      content: {
+        type: 'slide',
+        contentRole: 'worked_example',
+        canvas: {
+          elements: [
+            {
+              id: 'el-item',
+              type: 'text',
+              content: `<p>${ITEM}</p>`,
+              left: 0,
+              top: 0,
+              width: 9,
+              height: 9,
+            },
+            {
+              id: 'el-solution',
+              type: 'latex',
+              latex: 'y=2x+3',
+              left: 0,
+              top: 20,
+              width: 9,
+              height: 9,
+            },
+          ],
+        },
+      },
+      actions: [
+        {
+          id: 's-read',
+          type: 'speech',
+          text: 'السؤال: اكتب معادلة المستقيم الذي ميله اثنين ومقطعه ثلاثة.',
+        },
+        { ...PAUSE, id: 'p-pre' },
+        { ...ACTIVITY, id: 'act-pre' },
+        { id: 's-cue', type: 'speech', text: 'وقف الفيديو الحين وجرّب تحل بنفسك.' },
+        { id: 's-sol', type: 'speech', text: 'نعوّض الميل والمقطع.' },
+      ],
+    };
+    const [held] = heldActivitiesOf(
+      detectAttemptBoundaries(
+        [scene] as never,
+        {
+          units: [{ contentUnitId: 'u-check', element: 'try_it', text: ITEM }],
+        } as never,
+      ),
+    );
+    expect(held).toBeDefined();
+    const withheld = withholdScene(scene, held!, { itemsCard: ITEM, releaseEvents: [] });
+    const types = (withheld.actions as Array<{ type: string }>).map((action) => action.type);
+    expect(types).not.toContain('pause');
+    expect(types).not.toContain('activity');
+    expect(JSON.stringify(withheld)).not.toContain(SECRET_EXPLANATION);
+  });
+});
+
+describe('WP4-T3 server activity grader (pure part)', () => {
+  const scenes = [slide([{ id: 's', type: 'speech', text: 'نجمع' }, ACTIVITY])];
+
+  it('grades against the stored key; reveal adds the explanation only after a response', () => {
+    const graded = gradeActivityInScenes(scenes as never, 'scene-1', 'act-1', '٥ cm', true);
+    expect(graded.result).toEqual({ status: 'correct', code: 'MATCH', evidenceClass: 'formative' });
+    expect(graded.explanation).toBe(SECRET_EXPLANATION);
+    const blank = gradeActivityInScenes(scenes as never, 'scene-1', 'act-1', null, true);
+    expect(blank.result.status).toBe('unanswered');
+    expect(blank).not.toHaveProperty('explanation');
+    expect(
+      gradeActivityInScenes(scenes as never, 'scene-1', 'act-1', '6', false),
+    ).not.toHaveProperty('explanation');
+  });
+
+  it('uses the hold context: a check that only the book map reveals is refused too', () => {
+    const ITEM = '1) احسب ميل المستقيم المار بالنقطتين.';
+    const checkScene = {
+      ...slide([{ id: 's-read', type: 'speech', text: 'نقرأ السؤال مع بعض.' }, ACTIVITY]),
+      sourceContentUnitIds: ['u-check'],
+      content: {
+        type: 'slide',
+        contentRole: 'worked_example',
+        canvas: { elements: [{ id: 'el-1', type: 'text', content: `<p>${ITEM}</p>` }] },
+      },
+    };
+    const context = { units: [{ contentUnitId: 'u-check', element: 'try_it', text: ITEM }] };
+    // Context-free, the scene is not a candidate (graded) …
+    expect(
+      gradeActivityInScenes([checkScene] as never, 'scene-1', 'act-1', '5', false).result.status,
+    ).toBe('correct');
+    // … with the hold's context it is, and the grader refuses it.
+    expect(() =>
+      gradeActivityInScenes([checkScene] as never, 'scene-1', 'act-1', '5', true, context as never),
+    ).toThrow(/no such activity/);
+  });
+
+  it('refuses an unknown activity and a scene that may be held (no existence leak)', () => {
+    expect(() => gradeActivityInScenes(scenes as never, 'scene-1', 'nope', '5', false)).toThrow(
+      /no such activity/,
+    );
+    const cueScene = slide([
+      { id: 's-read', type: 'speech', text: 'حل المسألة.' },
+      ACTIVITY,
+      { id: 's-cue', type: 'speech', text: 'وقف الفيديو الحين وجرّب تحل بنفسك قبل ما نشوف الحل.' },
+      { id: 's-sol', type: 'speech', text: 'الحل خمسة.' },
+    ]);
+    expect(() => gradeActivityInScenes([cueScene] as never, 'scene-1', 'act-1', '5', true)).toThrow(
+      /no such activity/,
+    );
+  });
+});

@@ -95,11 +95,21 @@ const VALID_BY_TYPE: Record<string, Record<string, unknown>> = {
   // GTP DG4 (@openmaic/dsl 0.11.7)
   annotate: { type: 'annotate', elementId: ELEMENT_ID, mark: 'underline' },
   reveal: { type: 'reveal', elementIds: [ELEMENT_ID] },
+  // GTP DG5 (@openmaic/dsl 0.11.7, DG5 part)
+  pause: { type: 'pause', purpose: 'thinking', resume: 'auto', durationMs: 3000 },
+  activity: {
+    type: 'activity',
+    pattern: 'understanding_check',
+    prompt: 'What is 2 + 3?',
+    inputType: 'numeric',
+    evaluation: 'deterministic',
+    key: { kind: 'numeric', value: '5' },
+  },
 };
 
 describe('validateSceneActionStructure — canonical structure', () => {
   it('produces zero findings for a valid sweep over ALL canonical types', () => {
-    expect(ACTION_TYPES).toHaveLength(23);
+    expect(ACTION_TYPES).toHaveLength(25);
     const actions = ACTION_TYPES.map((type, index) =>
       action({ ...VALID_BY_TYPE[type]!, id: `action-${index + 1}` }),
     );

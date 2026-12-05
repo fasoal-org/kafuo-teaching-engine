@@ -104,6 +104,11 @@ export type TeachingPackageErrorCode =
   | 'QUIZ_SCENE_NOT_FOUND'
   /** The submission names question ids the stored quiz scene does not contain. */
   | 'QUIZ_QUESTION_NOT_IN_SCENE'
+  /**
+   * GTP DG5-WP4: the id is not an in-slide activity a learner may be graded on (absent, or
+   * in a scene that may be held behind an attempt boundary).
+   */
+  | 'ACTIVITY_NOT_FOUND'
   // --- Teaching Skills canonical versioning (Module 2 W1, plan §M) ---
   /**
    * A historical exact canonical Skill version cannot be resolved for
@@ -594,6 +599,7 @@ const CODE_STATUSES: Record<TeachingPackageErrorCode, number> = {
   INTRODUCTION_INCOMPLETE: 422,
   QUIZ_SCENE_NOT_FOUND: 404,
   QUIZ_QUESTION_NOT_IN_SCENE: 422,
+  ACTIVITY_NOT_FOUND: 404,
   QUESTION_GENERATION_MODEL_UNAVAILABLE: 503,
   QUESTION_GENERATION_OUTPUT_INVALID: 502,
   SKILL_LINEAGE_UNRESOLVABLE: 409,

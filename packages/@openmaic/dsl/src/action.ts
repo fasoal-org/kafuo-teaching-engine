@@ -105,6 +105,141 @@ export interface RevealAction extends ActionBase {
   anchor?: ActionAnchor;
 }
 
+// ==================== Interactive teaching (additive, GTP DG5) ====================
+
+/** Why an authored pause exists (GTP DG5-WP1, FR-E4-01). */
+export const PAUSE_PURPOSES = [
+  'thinking',
+  'processing',
+  'observation',
+  'emphasis',
+  'suspense',
+  'transition',
+  'reflection',
+] as const;
+export type PausePurpose = (typeof PAUSE_PURPOSES)[number];
+
+/** How an authored pause ends. */
+export const PAUSE_RESUME_MODES = ['auto', 'learner'] as const;
+export type PauseResumeMode = (typeof PAUSE_RESUME_MODES)[number];
+
+/**
+ * Pause — a real, purposeful interval in the lecture (GTP DG5-WP1, FR-E4-01/02).
+ * The canvas and every effect still alive stay on screen; nothing is spoken.
+ *
+ * - `resume: 'auto'`: playback continues after `durationMs` (required, wall-clock
+ *   milliseconds: a thinking interval is the learner's, so it is not shortened by the
+ *   playback speed). Counted as authored teaching time (DEC-02 a).
+ * - `resume: 'learner'`: playback waits until the learner continues (`durationMs`, if
+ *   present, is only a suggested length). Student-controlled time: never counted.
+ *
+ * A consumer that does not know the action skips it (today's engines do), so an old
+ * client loses only the silence.
+ */
+export interface PauseAction extends ActionBase {
+  type: 'pause';
+  purpose: PausePurpose;
+  durationMs?: number;
+  resume: PauseResumeMode;
+}
+
+/** The in-slide participation patterns (GTP DG5-WP4, FR-E8-01). */
+export const ACTIVITY_PATTERNS = [
+  'prediction',
+  'guided_discovery',
+  'knowledge_recall',
+  'understanding_check',
+  'self_explanation',
+  'error_detection',
+  'decision_making',
+  'step_completion',
+  'reasoning_challenge',
+  'independent_application',
+  'reflection',
+] as const;
+export type ActivityPattern = (typeof ACTIVITY_PATTERNS)[number];
+
+/** What the learner enters (GTP DG5-WP3/WP4, FR-E8-02). */
+export const ACTIVITY_INPUT_TYPES = [
+  'choice',
+  'true_false',
+  'numeric',
+  'math_expression',
+  'free_text',
+] as const;
+export type ActivityInputType = (typeof ACTIVITY_INPUT_TYPES)[number];
+
+/**
+ * How a response is treated: `ack` is acknowledged, never judged; `deterministic` is
+ * checked against `key` by the shared evaluator; `graded` needs an approved grader
+ * (none is wired: such a response is kept for review and never scored).
+ */
+export const ACTIVITY_EVALUATIONS = ['ack', 'deterministic', 'graded'] as const;
+export type ActivityEvaluation = (typeof ACTIVITY_EVALUATIONS)[number];
+
+export interface ActivityOption {
+  label: string;
+  value: string;
+}
+
+/**
+ * The answer key of a `deterministic` activity. A grading secret: it never reaches a
+ * learner (the delivery allowlist drops it), only the server grader and editors.
+ */
+export type ActivityKey =
+  | { kind: 'choice'; values: string[] }
+  | { kind: 'true_false'; value: boolean }
+  | {
+      kind: 'numeric';
+      value: string;
+      tolerance?: { absolute?: number; relative?: number };
+      decimals?: number;
+      unit?: string;
+      unitRequired?: boolean;
+    }
+  | { kind: 'math_expression'; expression: string; syntax?: 'plain' | 'board_tex' }
+  | { kind: 'text'; accepted: string[] };
+
+/**
+ * An activity-scoped timer (GTP DG5-WP2, FR-E4-03). Expiry ends the attempt with no
+ * answer (never a wrong one) and releases nothing by itself.
+ */
+export interface ActivityTimer {
+  durationMs: number;
+  /** "More time": each extension adds this many ms. Absent: no extension offered. */
+  extensionMs?: number;
+  /** How many extensions are allowed (default 1 when `extensionMs` is set). */
+  maxExtensions?: number;
+}
+
+/** Escalating help for an activity (same tiers as `SlideAssistance`). */
+export interface ActivityHelp {
+  /** A nudge that does not reveal the method. */
+  hint?: string;
+  /** The approach or a partial structure. */
+  help?: string;
+  /** The full worked explanation: withheld from a learner until the attempt ends. */
+  explanation?: string;
+}
+
+/**
+ * Activity — a response-expected formative task inside a slide (GTP DG5-WP4). The
+ * lecture waits on it; its evidence is formative only (never mastery). Formal
+ * assessment stays in quiz scenes.
+ */
+export interface ActivityAction extends ActionBase {
+  type: 'activity';
+  pattern: ActivityPattern;
+  prompt: string;
+  inputType: ActivityInputType;
+  /** The choices, for `choice` (and optionally labels for `true_false`). */
+  options?: ActivityOption[];
+  evaluation: ActivityEvaluation;
+  key?: ActivityKey;
+  timer?: ActivityTimer;
+  help?: ActivityHelp;
+}
+
 // ==================== Synchronous actions ====================
 
 /**
@@ -371,7 +506,9 @@ export type Action =
   | WidgetAnnotationAction
   | WidgetRevealAction
   | AnnotateAction
-  | RevealAction;
+  | RevealAction
+  | PauseAction
+  | ActivityAction;
 
 export type ActionType = Action['type'];
 
@@ -402,6 +539,9 @@ export const SYNC_ACTIONS: ActionType[] = [
   'widget_setState',
   'widget_annotation',
   'widget_reveal',
+  // GTP DG5: an authored pause and an in-slide activity block the lecture until they end.
+  'pause',
+  'activity',
 ];
 
 /** Frozen set of every valid {@link ActionType}, for cheap membership checks. */
@@ -429,6 +569,8 @@ export const ACTION_TYPES = [
   'widget_reveal',
   'annotate',
   'reveal',
+  'pause',
+  'activity',
 ] as const satisfies readonly ActionType[];
 
 // Compile-time exhaustiveness: every ActionType must appear in ACTION_TYPES.

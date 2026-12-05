@@ -7,6 +7,8 @@
  * points }] }`. Answer keys (`answer`), explanations (`analysis`), rubrics
  * (`commentPrompt`), `hasAnswer` and any field added later are withheld.
  */
+import { isActivityAction, learnerActivityAction } from '@/lib/delivery/interactive-compatibility';
+
 // --------------------------------------------------------------------------
 // Delivery: the learner-safe projection
 // --------------------------------------------------------------------------
@@ -30,6 +32,11 @@ function learnerQuestion(raw: unknown): Record<string, unknown> | null {
   if (typeof raw.points === 'number' && Number.isFinite(raw.points)) {
     question.points = raw.points;
   }
+  // GTP DG5-WP3: a `numeric` question shows its expected unit (part of the task, not the
+  // key). Absent on every other question, so their projection is unchanged.
+  if (raw.type === 'numeric' && isRecord(raw.numeric) && typeof raw.numeric.unit === 'string') {
+    question.unit = raw.numeric.unit;
+  }
   return question;
 }
 
@@ -45,6 +52,9 @@ export function isQuizContent(value: unknown): value is Record<string, unknown> 
 export function sanitizeLearnerDelivery(payload: unknown): unknown {
   if (Array.isArray(payload)) return payload.map(sanitizeLearnerDelivery);
   if (!isRecord(payload)) return payload;
+  // GTP DG5-WP4: an in-slide activity's key and full explanation never reach a learner,
+  // whatever the client declares (allowlist, like quiz content).
+  if (isActivityAction(payload)) return learnerActivityAction(payload);
   if (isQuizContent(payload)) {
     return {
       type: 'quiz',

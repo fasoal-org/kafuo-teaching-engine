@@ -1007,7 +1007,79 @@
     "trueFalse": "True / False",
     "questionOf": "Question {{current}} of {{total}}",
     "next": "Next",
-    "previous": "Previous"
+    "previous": "Previous",
+    "trueOption": "True",
+    "falseOption": "False",
+    "numericAnswer": "Numeric answer",
+    "mathExpressionAnswer": "Math expression",
+    "numericPlaceholder": "Type the number (e.g. 3.5)",
+    "expressionPlaceholder": "Type the expression (e.g. 2x+4)",
+    "ambiguousNumber": "This comma reads two ways. Use a decimal point.",
+    "unreadableNumber": "This cannot be read as a number. Check what you typed.",
+    "unreadableExpression": "This expression cannot be read. Check what you typed."
+  },
+  "activity": {
+    "label": "Activity",
+    "submit": "Submit",
+    "skip": "Skip",
+    "moreTime": "More time",
+    "helpHint": "Hint",
+    "helpMore": "More help",
+    "timeUp": "Time is up",
+    "continue": "Continue",
+    "showExplanation": "Show the explanation",
+    "replaySlide": "Replay this slide",
+    "answerPlaceholder": "Type your answer here...",
+    "evidence": {
+      "formative": "Practice: this does not count toward a grade or mastery."
+    },
+    "pattern": {
+      "prediction": "Predict",
+      "guided_discovery": "Discover",
+      "knowledge_recall": "Recall",
+      "understanding_check": "Check your understanding",
+      "self_explanation": "Explain in your words",
+      "error_detection": "Find the error",
+      "decision_making": "Decide",
+      "step_completion": "Complete the step",
+      "reasoning_challenge": "Challenge",
+      "independent_application": "Apply it yourself",
+      "reflection": "Reflect"
+    },
+    "pause": {
+      "thinking": "Take a moment to think",
+      "processing": "Let it sink in",
+      "observation": "Look at the slide",
+      "emphasis": "Notice this point",
+      "suspense": "What do you expect?",
+      "transition": "On to the next idea",
+      "reflection": "A moment to reflect"
+    },
+    "feedback": {
+      "correct": "Your answer is correct.",
+      "incorrect": "Your answer is not correct this time.",
+      "predictionNoted": "Your prediction is noted. Keep watching to see what happens.",
+      "acknowledged": "Your answer was received. Thank you.",
+      "received": "Your answer was received.",
+      "invalid": "Your answer could not be read. Try typing it again.",
+      "unavailable": "This answer cannot be checked right now.",
+      "timedOut": "Time ran out with no answer; it does not count against you.",
+      "skipped": "You skipped the activity; it does not count against you."
+    },
+    "recognition": {
+      "independentSuccess": "Well done, you solved it on your own.",
+      "understood": "Well done, you clearly understand the idea.",
+      "assistedSuccess": "You reached the answer with a hint; next time try it on your own.",
+      "errorRecovered": "You corrected your mistake; that is learning.",
+      "notYet": "Close. Let us go over it together.",
+      "timedOut": "Take your time; let us continue together.",
+      "noAnswer": "No problem; let us continue together.",
+      "predictionNoted": "Your prediction is noted; the explanation will show you.",
+      "thinkingNoted": "Thank you for your thinking.",
+      "received": "Your answer was received.",
+      "lessonCompleted": "You finished the lesson.",
+      "mastery": "You mastered this objective."
+    }
   },
   "roundtable": {
     "teacher": "TEACHER",

@@ -55,6 +55,12 @@ import {
 import type { SceneOutline } from '@/lib/types/generation';
 import type { KafuoBookStructure, KafuoTeacherGuideAnswer } from '@/lib/types/teaching-package';
 import type { QuizQuestion } from '@/lib/types/stage';
+import { isTypedQuestionType } from '@/lib/delivery/interactive-compatibility';
+import {
+  answerKeysOfQuestion,
+  gradeTypedResponse,
+  typedKeyProblem,
+} from '@/lib/interaction/typed-answers';
 
 /** Why a single-scene regeneration of a check quiz with no verifiable key is refused. */
 export const CHECK_QUIZ_KEY_UNVERIFIED = 'CHECK_QUIZ_KEY_UNVERIFIED';
@@ -423,10 +429,81 @@ export function quizUnitsNotTestedOf(
     .map(({ unit }) => String(unit.contentUnitId));
 }
 
+/**
+ * A true/false key is only as good as its stem: the stem must state the book's own
+ * statement, with no added or dropped negation (review H1).
+ */
+function stemStatesBookStatement(question: QuizQuestion, reference: CheckQuizReference): boolean {
+  const stem = normalizeGuideText(question.question ?? '');
+  // The item's text; for a one-item check only (read whole: no item number), also its
+  // statement — every line after the box title that is not an instruction ending in
+  // «:», joined, so a statement wrapped over lines is matched whole (re-review N1;
+  // follow-on review: never another item's line, never one line of a wrapped one).
+  const lines = (reference.question ?? '')
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line !== '');
+  const statementLines = lines.slice(1).filter((line) => !/[:：]$/.test(line));
+  const statements = [
+    reference.question ?? '',
+    ...(reference.item.number === null ? [statementLines.join(' ')] : []),
+  ]
+    .map((text) => normalizeGuideText(text))
+    .filter((text) => text.length >= 8);
+  return statements.some((book) => stem.includes(book) && negations(stem) === negations(book));
+}
+
+/**
+ * GTP DG5-WP3 T6: key verification of a typed check-quiz question (numeric, math
+ * expression, true/false) against its reference's approved answer. Reached only when the
+ * caller passes `typedAnswers` (a development Teaching Model version; none on staging), so
+ * every pinned version keeps today's rule: such a question "cannot be checked" and is
+ * dropped. Returns the failure reason, or `null` when verified.
+ */
+function typedKeyFailure(question: QuizQuestion, reference: CheckQuizReference): string | null {
+  const problem = typedKeyProblem(question);
+  if (problem) return problem;
+  const approved = reference.item.answer;
+  const keys = answerKeysOfQuestion(question);
+  if (question.type === 'numeric') {
+    if (approved.type !== 'number') return 'a numeric key needs a numeric book answer';
+    const key = keys[0];
+    if (!key || key.type !== 'numeric') return 'typed question has no usable answer key';
+    const stated = `${key.value}${key.unit ? ` ${key.unit}` : ''}`;
+    const comparison = compareGuideAnswer(approved, stated);
+    if (!comparison.match) {
+      return comparison.undecided
+        ? 'its key cannot be read one way'
+        : 'its key is not the approved answer';
+    }
+    return null;
+  }
+  if (question.type === 'true_false') {
+    if (approved.type !== 'bool') return 'a true/false key needs a true/false book answer';
+    const key = keys[0];
+    if (!key || key.type !== 'true_false' || key.value !== approved.value) {
+      return 'its key is not the approved answer';
+    }
+    return stemStatesBookStatement(question, reference)
+      ? null
+      : 'its statement is not the book’s own';
+  }
+  // math_expression: the book's answer must be accepted by the key (the evaluator, any-of).
+  if (approved.type !== 'text' && approved.type !== 'number') {
+    return 'a math-expression key needs a written book answer';
+  }
+  const verdict = gradeTypedResponse(String(approved.value), keys);
+  if (verdict.outcome === 'correct') return null;
+  return verdict.outcome === 'unverifiable' || verdict.outcome === 'invalid'
+    ? 'its key cannot be read one way'
+    : 'its key is not the approved answer';
+}
+
 /** Each question's key against its reference; only a verified question is kept. */
 export function verifyCheckQuizKeys(
   questions: readonly QuizQuestion[],
   references: readonly CheckQuizReference[],
+  verification: { typedAnswers?: boolean } = {},
 ): CheckQuizVerification {
   const byTag = new Map(references.map((reference) => [reference.tag, reference] as const));
   const used = new Set<string>();
@@ -440,6 +517,22 @@ export function verifyCheckQuizKeys(
     const reference = tag ? byTag.get(tag) : undefined;
     if (!reference) return fail(tag ? 'names an unknown book item' : 'names no book item');
     if (used.has(reference.tag)) return fail('a second question on the same book item');
+    if (verification.typedAnswers && isTypedQuestionType(question.type)) {
+      const shownText = [question.question, question.analysis ?? ''];
+      if (shownText.some((text) => INTERNAL_TAG.test(text ?? ''))) {
+        return fail('it shows an internal item tag');
+      }
+      const failure = typedKeyFailure(question, reference);
+      if (failure) return fail(failure);
+      used.add(reference.tag);
+      const { [REFERENCE_FIELD]: _typedTag, ...typedRest } = question as unknown as Record<
+        string,
+        unknown
+      >;
+      verified.push(typedRest as unknown as QuizQuestion);
+      verifiedTags.push(reference.tag);
+      return;
+    }
     if (question.type !== 'single') return fail(`a ${question.type} question cannot be checked`);
     const approved = reference.item.answer;
     // A book choice names the book's OWN options by letter: code cannot tie the model's
@@ -465,26 +558,11 @@ export function verifyCheckQuizKeys(
     // A true/false key is only as good as its stem: the stem must state the book's own
     // statement, with no added or dropped negation (review H1).
     if (approved.type === 'bool') {
-      const stem = normalizeGuideText(question.question ?? '');
-      // The item's text; for a one-item check only (read whole: no item number), also its
-      // statement — every line after the box title that is not an instruction ending in
-      // «:», joined, so a statement wrapped over lines is matched whole (re-review N1;
-      // follow-on review: never another item's line, never one line of a wrapped one).
-      const lines = (reference.question ?? '')
-        .split('\n')
-        .map((line) => line.trim())
-        .filter((line) => line !== '');
-      const statementLines = lines.slice(1).filter((line) => !/[:：]$/.test(line));
-      const statements = [
-        reference.question ?? '',
-        ...(reference.item.number === null ? [statementLines.join(' ')] : []),
-      ]
-        .map((text) => normalizeGuideText(text))
-        .filter((text) => text.length >= 8);
-      const stated = statements.some(
-        (book) => stem.includes(book) && negations(stem) === negations(book),
-      );
-      if (!stated) return fail('its statement is not the book’s own');
+      // GTP DG5-WP3 T6: the stem rule moved verbatim into `stemStatesBookStatement` so the
+      // typed true/false branch applies the same rule.
+      if (!stemStatesBookStatement(question, reference)) {
+        return fail('its statement is not the book’s own');
+      }
     }
     const comparison = statesApproved(approved, option.label);
     if (!comparison.match) {

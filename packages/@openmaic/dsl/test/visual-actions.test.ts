@@ -22,7 +22,8 @@ const validateActionSchema = ajv.compile(generateSchema('Action'));
 
 describe('DG4 action vocabulary (additive)', () => {
   it('appends annotate and reveal, fire-and-forget and slide-only', () => {
-    expect(ACTION_TYPES.slice(-2)).toEqual(['annotate', 'reveal']);
+    // GTP DG5 appended `pause` and `activity` after them (never reordered).
+    expect(ACTION_TYPES.slice(-4, -2)).toEqual(['annotate', 'reveal']);
     expect(isActionType('annotate')).toBe(true);
     expect(isActionType('reveal')).toBe(true);
     expect(FIRE_AND_FORGET_ACTIONS).toEqual(['spotlight', 'laser', 'annotate', 'reveal']);

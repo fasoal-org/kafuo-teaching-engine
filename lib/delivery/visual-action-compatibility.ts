@@ -21,7 +21,17 @@
  *
  * Pure and dependency-free on purpose: the server persistence route and any browser
  * export can import it.
+ *
+ * GTP DG5: the projection also applies the interactive entries of
+ * `./interactive-compatibility` (`pause` → `pause_v1`, `activity` → `activity_v1`, typed
+ * quiz questions → `typed_answer_v1`). This list itself is unchanged; the DG5 entries are
+ * read after it, so every function below (delivery, generation screen, held-scene
+ * projection, condition 2) covers both.
  */
+import {
+  INTERACTIVE_ACTION_COMPATIBILITY,
+  projectQuizContentFor,
+} from './interactive-compatibility';
 
 export const ANNOTATE_CAPABILITY = 'annotate_v1';
 export const REVEAL_CAPABILITY = 'reveal_v1';
@@ -63,6 +73,12 @@ export const VISUAL_DELIVERY_COMPATIBILITY: readonly DeliveryCompatibilityEntry[
   { kind: 'provenance', field: 'measuredDurationMs', capability: SPEECH_TIMING_CAPABILITY },
 ];
 
+/** The DG4 list followed by the DG5 action entries: what the projection applies. */
+const DELIVERY_ENTRIES: readonly (
+  | DeliveryCompatibilityEntry
+  | (typeof INTERACTIVE_ACTION_COMPATIBILITY)[number]
+)[] = [...VISUAL_DELIVERY_COMPATIBILITY, ...INTERACTIVE_ACTION_COMPATIBILITY];
+
 const NEW_ACTION_TYPES = new Set(
   VISUAL_DELIVERY_COMPATIBILITY.flatMap((entry) =>
     entry.kind === 'action' ? [entry.actionType] : [],
@@ -87,7 +103,7 @@ export function parseClientCapabilities(raw: string | null | undefined): Set<str
 function projectAction(action: unknown, capabilities: ReadonlySet<string>): unknown {
   if (!isRecord(action) || typeof action.type !== 'string') return action;
   let next: Record<string, unknown> = action;
-  for (const entry of VISUAL_DELIVERY_COMPATIBILITY) {
+  for (const entry of DELIVERY_ENTRIES) {
     if (capabilities.has(entry.capability)) continue;
     if (entry.kind === 'action') {
       if (action.type === entry.actionType) return null;
@@ -127,9 +143,14 @@ export function projectSceneFor<T extends { actions?: unknown }>(
   scene: T,
   capabilities: ReadonlySet<string>,
 ): T {
-  if (!Array.isArray(scene.actions)) return scene;
-  const actions = projectActionsFor(scene.actions as unknown[], capabilities);
-  return actions === scene.actions ? scene : { ...scene, actions };
+  // GTP DG5-WP3: typed quiz questions are downgraded for a client without the capability.
+  const content = (scene as { content?: unknown }).content;
+  const projectedContent = projectQuizContentFor(content, capabilities);
+  const withContent =
+    projectedContent === content ? scene : ({ ...scene, content: projectedContent } as T);
+  if (!Array.isArray(withContent.actions)) return withContent;
+  const actions = projectActionsFor(withContent.actions as unknown[], capabilities);
+  return actions === withContent.actions ? withContent : { ...withContent, actions };
 }
 
 /**

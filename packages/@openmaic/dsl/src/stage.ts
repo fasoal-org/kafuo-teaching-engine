@@ -295,9 +295,31 @@ export interface QuizOption {
   value: string; // Selection key: "A", "B", "C", "D"
 }
 
+/**
+ * Typed answer questions (additive, GTP DG5-WP3, FR-E8-02). Their `answer` holds the
+ * key as text: `numeric` → the value (a decimal or `a/b`), `math_expression` → one or
+ * more accepted expressions or equations, `true_false` → `'true'` or `'false'`. They are
+ * graded by the shared deterministic evaluator on the server only, and are delivered as
+ * themselves only to a client that declares `typed_answer_v1`.
+ */
+export const TYPED_QUIZ_QUESTION_TYPES = ['numeric', 'math_expression', 'true_false'] as const;
+export type TypedQuizQuestionType = (typeof TYPED_QUIZ_QUESTION_TYPES)[number];
+
+/** Grading rule of a `numeric` question (a grading secret, like `answer`). */
+export interface QuizNumericRule {
+  /** Accept within `max(absolute, relative·|key|)`. Absent: exact. */
+  tolerance?: { absolute?: number; relative?: number };
+  /** The answer is asked rounded to this many decimals. */
+  decimals?: number;
+  /** Checked only when set (`m/s`, `g mol^-1`, `%`). Also shown to the learner. */
+  unit?: string;
+  /** With `unit`: a response with no unit is incorrect (`MISSING_UNIT`). */
+  unitRequired?: boolean;
+}
+
 export interface QuizQuestion {
   id: string;
-  type: 'single' | 'multiple' | 'short_answer';
+  type: 'single' | 'multiple' | 'short_answer' | TypedQuizQuestionType;
   question: string;
   options?: QuizOption[];
   answer?: string[]; // Correct answer values: ["A"], ["A","C"], or undefined for text
@@ -305,6 +327,10 @@ export interface QuizQuestion {
   commentPrompt?: string; // Grading guidance for text questions
   hasAnswer?: boolean; // Whether auto-grading is possible
   points?: number; // Points per question (default 1)
+  /** `numeric` only (GTP DG5-WP3). */
+  numeric?: QuizNumericRule;
+  /** `math_expression` only: how the key is written (default `plain`). */
+  expressionSyntax?: 'plain' | 'board_tex';
 }
 
 /**

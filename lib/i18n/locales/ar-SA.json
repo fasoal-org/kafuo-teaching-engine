@@ -1007,7 +1007,79 @@
     "trueFalse": "صح / خطأ",
     "questionOf": "السؤال {{current}} من {{total}}",
     "next": "التالي",
-    "previous": "السابق"
+    "previous": "السابق",
+    "trueOption": "صح",
+    "falseOption": "خطأ",
+    "numericAnswer": "إجابة رقمية",
+    "mathExpressionAnswer": "تعبير رياضي",
+    "numericPlaceholder": "اكتب الرقم (مثل ٣٫٥ أو 3.5)",
+    "expressionPlaceholder": "اكتب التعبير (مثل 2x+4)",
+    "ambiguousNumber": "الفاصلة هنا تُقرأ بطريقتين. استخدم ٫ أو نقطة للكسر العشري.",
+    "unreadableNumber": "ما قدرنا نقرأ هذا كرقم. تأكد من الكتابة.",
+    "unreadableExpression": "ما قدرنا نقرأ هذا التعبير. تأكد من الكتابة."
+  },
+  "activity": {
+    "label": "نشاط",
+    "submit": "أرسل",
+    "skip": "تخطَّ",
+    "moreTime": "أبي وقت زيادة",
+    "helpHint": "تلميح",
+    "helpMore": "مساعدة أكثر",
+    "timeUp": "انتهى الوقت",
+    "continue": "كمّل",
+    "showExplanation": "اعرض الشرح",
+    "replaySlide": "أعد شرح الشريحة",
+    "answerPlaceholder": "اكتب إجابتك هنا...",
+    "evidence": {
+      "formative": "هذا تدريب: ما يُحسب في الدرجة ولا في الإتقان."
+    },
+    "pattern": {
+      "prediction": "توقّع",
+      "guided_discovery": "اكتشف بنفسك",
+      "knowledge_recall": "تذكّر",
+      "understanding_check": "تحقّق من فهمك",
+      "self_explanation": "اشرح بأسلوبك",
+      "error_detection": "اكتشف الخطأ",
+      "decision_making": "اختر وقرّر",
+      "step_completion": "أكمل الخطوة",
+      "reasoning_challenge": "تحدٍّ",
+      "independent_application": "طبّق بنفسك",
+      "reflection": "تأمّل"
+    },
+    "pause": {
+      "thinking": "خذ لحظة وفكّر",
+      "processing": "خلّها تثبت في بالك",
+      "observation": "تأمّل الشريحة",
+      "emphasis": "انتبه لهذي النقطة",
+      "suspense": "وش تتوقع يصير؟",
+      "transition": "ننتقل للفكرة الجاية",
+      "reflection": "وقفة تأمّل"
+    },
+    "feedback": {
+      "correct": "إجابتك صحيحة.",
+      "incorrect": "إجابتك غير صحيحة هالمرة.",
+      "predictionNoted": "سجّلنا توقّعك. تابع الشرح وشوف وش يصير.",
+      "acknowledged": "وصلتنا إجابتك، شكرًا.",
+      "received": "وصلتنا إجابتك.",
+      "invalid": "ما قدرنا نقرأ إجابتك. جرّب تكتبها مرة ثانية.",
+      "unavailable": "ما نقدر نصحّح هذي الإجابة الحين.",
+      "timedOut": "انتهى الوقت بدون إجابة، ولا يُحسب عليك.",
+      "skipped": "تخطّيت النشاط، ولا يُحسب عليك."
+    },
+    "recognition": {
+      "independentSuccess": "كفو! حلّيتها بنفسك.",
+      "understood": "كفو! واضح إنك فاهم الفكرة.",
+      "assistedSuccess": "وصلت للإجابة بمساعدة التلميح، المرة الجاية جرّبها بنفسك.",
+      "errorRecovered": "صحّحت خطأك، وهذا هو التعلّم.",
+      "notYet": "قريب، خلنا نراجعها مع بعض.",
+      "timedOut": "خذ وقتك، نكمل مع بعض.",
+      "noAnswer": "ما عليه، نكمل مع بعض.",
+      "predictionNoted": "توقّعك مسجّل، والشرح بيوضح لك.",
+      "thinkingNoted": "شكرًا على تفكيرك.",
+      "received": "وصلتنا إجابتك.",
+      "lessonCompleted": "خلّصت الدرس.",
+      "mastery": "أتقنت هذا الهدف."
+    }
   },
   "roundtable": {
     "teacher": "المعلم",

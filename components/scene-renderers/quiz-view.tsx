@@ -22,8 +22,12 @@ import { createLogger } from '@/lib/logger';
 const log = createLogger('QuizView');
 import type { QuizQuestion } from '@/lib/types/stage';
 import { SpeechButton } from '@/components/audio/speech-button';
+import { isTypedQuestionType } from '@/lib/delivery/interactive-compatibility';
+import type { TypedAnswerType } from '@/lib/interaction/typed-answers';
+import { TypedAnswerField, typedInputSubmittable } from './typed-answer-field';
 import {
   gradeChoiceQuestions,
+  gradeTypedQuestions,
   isLearnerDeliveredQuestion,
   isShortAnswer,
   learnerSafeResults,
@@ -523,6 +527,73 @@ function ShortAnswerQuestion({
   );
 }
 
+/** GTP DG5-WP3 T5: a numeric, math-expression or true/false question. */
+function TypedAnswerQuestion({
+  question,
+  index,
+  value,
+  onChange,
+  disabled,
+  result,
+}: {
+  question: QuizQuestion;
+  index: number;
+  value?: string;
+  onChange: (value: string) => void;
+  disabled?: boolean;
+  result?: QuestionResult;
+}) {
+  const { t } = useI18n();
+  const type = question.type as TypedAnswerType;
+  // The unit arrives as `unit` in a learner delivery and as `numeric.unit` for editors.
+  const unit = (question as { unit?: unknown }).unit ?? question.numeric?.unit ?? undefined;
+  return (
+    <QuestionCard question={question} index={index} result={result}>
+      {!result ? (
+        <TypedAnswerField
+          type={type}
+          value={value}
+          onChange={onChange}
+          disabled={disabled}
+          unit={typeof unit === 'string' ? unit : undefined}
+        />
+      ) : (
+        <div className="rounded-xl border border-gray-100 bg-gray-50 p-3 text-sm text-gray-700 dark:border-gray-700 dark:bg-gray-800/50 dark:text-gray-300">
+          <p className="mb-1 text-xs text-gray-400 dark:text-gray-500">{t('quiz.yourAnswer')}</p>
+          {value ? (
+            <span dir="ltr">
+              {type === 'true_false'
+                ? value === 'true'
+                  ? t('quiz.trueOption')
+                  : t('quiz.falseOption')
+                : value}
+            </span>
+          ) : (
+            <span className="italic text-gray-400 dark:text-gray-500">{t('quiz.notAnswered')}</span>
+          )}
+        </div>
+      )}
+    </QuestionCard>
+  );
+}
+
+function questionTypeLabel(type: QuizQuestion['type'], t: (key: string) => string): string {
+  switch (type) {
+    case 'single':
+      return t('quiz.singleChoice');
+    case 'multiple':
+      return t('quiz.multipleChoice');
+    case 'numeric':
+      return t('quiz.numericAnswer');
+    case 'math_expression':
+      return t('quiz.mathExpressionAnswer');
+    case 'true_false':
+      return t('quiz.trueFalse');
+    default:
+      return t('quiz.shortAnswer');
+  }
+}
+
 function QuestionCard({
   question,
   index,
@@ -587,11 +658,7 @@ function QuestionCard({
               <QuizMathText text={question.question} allowDisplayMode />
             </div>
             <p className="text-xs text-gray-400 mt-0.5">
-              {question.type === 'single'
-                ? t('quiz.singleChoice')
-                : question.type === 'multiple'
-                  ? t('quiz.multipleChoice')
-                  : t('quiz.shortAnswer')}
+              {questionTypeLabel(question.type, t)}
               {' · '}
               {pts} {t('quiz.pointsSuffix')}
             </p>
@@ -788,6 +855,8 @@ export function QuizView({ questions, sceneId, stageId }: QuizViewProps) {
       const a = answers[q.id];
       if (!a) return false;
       if (Array.isArray(a)) return a.length > 0;
+      // GTP DG5-WP3 T5: a typed answer must be readable before it can be submitted.
+      if (isTypedQuestionType(q.type)) return typedInputSubmittable(q.type as TypedAnswerType, a);
       return (a as string).trim().length > 0;
     });
   }, [questions, answers]);
@@ -835,6 +904,8 @@ export function QuizView({ questions, sceneId, stageId }: QuizViewProps) {
       // Under a learner grant nothing is graded in the browser (DG1-WP1 F08).
       const learner = isLearnerQuiz(stageId, questions);
       const choiceResults = gradeChoiceQuestions(questions, answers, { learner });
+      // GTP DG5-WP3: typed questions by the shared evaluator (editor/preview only).
+      const typedResults = gradeTypedQuestions(questions, answers, { learner });
 
       // 2. Grade short-answer questions via AI API (parallel)
       const shortAnswerQs = questions.filter(isShortAnswer);
@@ -850,7 +921,7 @@ export function QuizView({ questions, sceneId, stageId }: QuizViewProps) {
 
       // 3. Merge results in original question order
       const allResultsMap = new Map<string, QuestionResult>();
-      for (const r of [...choiceResults, ...aiResults]) {
+      for (const r of [...choiceResults, ...typedResults, ...aiResults]) {
         allResultsMap.set(r.questionId, r);
       }
       const ordered = questions.map((q) => allResultsMap.get(q.id)!).filter(Boolean);
@@ -1027,6 +1098,17 @@ export function QuizView({ questions, sceneId, stageId }: QuizViewProps) {
                     />
                   );
                 }
+                if (isTypedQuestionType(q.type)) {
+                  return (
+                    <TypedAnswerQuestion
+                      key={q.id}
+                      question={q}
+                      index={i}
+                      value={answers[q.id] as string | undefined}
+                      onChange={(v) => handleSetAnswer(q.id, v)}
+                    />
+                  );
+                }
                 return (
                   <ShortAnswerQuestion
                     key={q.id}
@@ -1136,6 +1218,19 @@ export function QuizView({ questions, sceneId, stageId }: QuizViewProps) {
                       question={q}
                       index={i}
                       value={answers[q.id] as string[] | undefined}
+                      onChange={() => {}}
+                      disabled
+                      result={r}
+                    />
+                  );
+                }
+                if (isTypedQuestionType(q.type)) {
+                  return (
+                    <TypedAnswerQuestion
+                      key={q.id}
+                      question={q}
+                      index={i}
+                      value={answers[q.id] as string | undefined}
                       onChange={() => {}}
                       disabled
                       result={r}

@@ -1,4 +1,6 @@
 import type { QuizQuestion } from '@/lib/types/stage';
+import { isTypedQuestionType } from '@/lib/delivery/interactive-compatibility';
+import { answerKeysOfQuestion, gradeTypedResponse } from '@/lib/interaction/typed-answers';
 
 export interface QuestionResult {
   questionId: string;
@@ -16,6 +18,8 @@ export interface QuestionResult {
   status: 'correct' | 'incorrect' | 'unanswered' | 'unavailable';
   earned: number;
   aiComment?: string;
+  /** GTP DG5-WP3: the evaluator's reason on a typed question (feedback only). */
+  code?: string;
 }
 
 /** Totals over a set of results; the one scoring rule for review, completion and tutor views. */
@@ -179,7 +183,7 @@ export function gradeChoiceQuestions(
   options: { learner?: boolean } = {},
 ): QuestionResult[] {
   return questions
-    .filter((q) => !isShortAnswer(q))
+    .filter((q) => !isShortAnswer(q) && !isTypedQuestionType(q.type))
     .map((q) => {
       const pts = q.points ?? 1;
       // Compatibility resolution applies to the persisted key only. The
@@ -200,6 +204,42 @@ export function gradeChoiceQuestions(
         correct,
         status: correct ? ('correct' as const) : ('incorrect' as const),
         earned: correct ? pts : 0,
+      };
+    });
+}
+
+/**
+ * GTP DG5-WP3: grade the typed questions (numeric, math expression, true/false) locally
+ * with the shared evaluator, for an editor or preview (the key is present). Under a
+ * learner grant nothing is graded in the browser (`unavailable`), exactly like choices.
+ * An unreadable or undecidable response is `unavailable` (never a guessed verdict).
+ */
+export function gradeTypedQuestions(
+  questions: QuizQuestion[],
+  answers: Record<string, string | string[]>,
+  options: { learner?: boolean } = {},
+): QuestionResult[] {
+  return questions
+    .filter((q) => isTypedQuestionType(q.type))
+    .map((q) => {
+      const pts = q.points ?? 1;
+      const keys = options.learner ? [] : answerKeysOfQuestion(q);
+      if (keys.length === 0) return unavailableResult(q);
+      const raw = toArray(answers[q.id])[0] ?? '';
+      const verdict = gradeTypedResponse(raw, keys);
+      if (verdict.outcome === 'blank') {
+        return { questionId: q.id, correct: false, status: 'unanswered' as const, earned: 0 };
+      }
+      if (verdict.outcome !== 'correct' && verdict.outcome !== 'incorrect') {
+        return { ...unavailableResult(q), code: verdict.code };
+      }
+      const correct = verdict.outcome === 'correct';
+      return {
+        questionId: q.id,
+        correct,
+        status: correct ? ('correct' as const) : ('incorrect' as const),
+        earned: correct ? pts : 0,
+        code: verdict.code,
       };
     });
 }

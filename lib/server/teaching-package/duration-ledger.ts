@@ -34,6 +34,7 @@ import {
   type BoundaryDetectorContext,
   type BoundarySceneInput,
 } from '@/lib/server/teaching-package/attempt-boundary';
+import { authoredPauseMs } from '@/lib/choreography/pause';
 
 /**
  * The g5.v13/g5.v14 identity of `isLessonBudgetModel` (`book-coverage.ts`), restated so
@@ -274,8 +275,10 @@ export interface DurationLedger {
 export interface LedgerActionInput extends MeterActionInput {
   id?: string;
   elementId?: unknown;
-  /** Authored pause length (a future `pause` action, DG5-WP1); none exists on staging. */
+  /** Authored pause length (GTP DG5-WP1 `pause`). */
   durationMs?: number | null;
+  /** GTP DG5-WP1: how a `pause` ends; `learner` pauses are student-controlled (not counted). */
+  resume?: string | null;
 }
 
 export interface LedgerSceneInput extends MeterSceneInput {
@@ -318,7 +321,7 @@ const NOTES: Partial<Record<DurationCategoryKey, string>> = {
   questionReading:
     'No read-aloud path for quiz questions exists on staging; quiz speech is quiz narration',
   authoredPauses:
-    'No pause action exists in the staging DSL (DG5-WP1); a `pause` action would count here',
+    'Automatic `pause` intervals (DG5-WP1, DEC-02 a); only a development Teaching Model version generates them, so pinned packages report 0',
   otherSceneNarration: 'Speech of interactive / PBL scenes, reported on its own line',
   oneSlideCheckSolution: 'Solution speech after a clean one-slide check boundary',
   studentPauses: 'Student-controlled; runtime only',
@@ -470,15 +473,17 @@ export function buildDurationLedger(input: DurationLedgerInput): DurationLedger 
         sceneMeasured - actionKnown,
       );
     }
-    // Authored pauses (a future DSL action): their own length is both estimate and measure.
+    // Authored pauses (GTP DG5-WP1 `pause`, DEC-02 a): an AUTOMATIC pause's own interval is
+    // both estimate and measure (`authoredPauseMs`, the engine's rule). A learner-resumed
+    // pause is student-controlled time: never counted here (runtime only).
     (scene.actions ?? []).forEach((action) => {
       if (action?.type !== 'pause') return;
-      const seconds = finite(action.durationMs)
-        ? action.durationMs / 1000
-        : finite(action.durationSeconds)
-          ? action.durationSeconds
-          : null;
-      if (seconds === null) return;
+      const ms = authoredPauseMs({
+        resume: action.resume === 'learner' ? 'learner' : 'auto',
+        durationMs: finite(action.durationMs) ? action.durationMs : undefined,
+      });
+      if (ms <= 0) return;
+      const seconds = ms / 1000;
       const bucket = totals.get('authoredPauses')!;
       bucket.scenes.add(sceneIndex);
       bucket.estimatedSeconds += seconds;

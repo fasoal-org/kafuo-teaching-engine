@@ -1,0 +1,392 @@
+'use client';
+
+/**
+ * GTP DG5-WP4 T2 (runtime renderer per input type), WP2 (timer, more time, persist and
+ * restore), WP5 (help rungs, return with the draft kept, feedback with its evidence
+ * class), WP6 (recognition from evidence), WP7-T1 (explicit-event offer).
+ *
+ * Shown over the slide while the lecture waits on an in-slide `activity`. It owns the
+ * activity's runtime state (`lib/interaction/activity-runtime`), persisted per viewer so a
+ * reload or a question to the teacher returns to the same draft and the same remaining
+ * time. The lecture continues only when the learner presses "continue" after an ended
+ * activity (`onDone`).
+ *
+ * Evaluation in the browser happens only when the delivered action carries its key (an
+ * editor or a preview). A learner delivery never carries it: a deterministic activity is
+ * then `grading unavailable` here (the Kafuo app grades through the backend; no guess).
+ */
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Clock, HelpCircle, Lightbulb, SkipForward, Timer } from 'lucide-react';
+
+import type { SlideAssistance } from '@openmaic/dsl';
+
+import { cn } from '@/lib/utils';
+import { useI18n } from '@/lib/hooks/use-i18n';
+import type { ActivityEvent } from '@/lib/playback/types';
+import { evaluateActivityResponse } from '@/lib/interaction/activity';
+import {
+  availableHelpRungs,
+  canExtend,
+  isActivityDone,
+  openNextHelpRung,
+  outcomeClassOf,
+  reduceActivity,
+  remainingMs,
+  startActivity,
+  wasAssisted,
+  type ActivityRuntimeEvent,
+  type ActivityRuntimeState,
+} from '@/lib/interaction/activity-runtime';
+import {
+  clearActivityState,
+  loadActivityState,
+  saveActivityState,
+} from '@/lib/interaction/activity-storage';
+import { adaptAfterActivity } from '@/lib/interaction/adaptation';
+import { feedbackFor, recognitionFor } from '@/lib/interaction/feedback';
+import { checkTypedInput } from '@/lib/interaction/typed-answers';
+import { TypedAnswerField } from './typed-answer-field';
+
+const TICK_MS = 250;
+
+function formatClock(ms: number): string {
+  const total = Math.ceil(ms / 1000);
+  const minutes = Math.floor(total / 60);
+  const seconds = total % 60;
+  return `${minutes}:${String(seconds).padStart(2, '0')}`;
+}
+
+export function ActivityPanel({
+  event,
+  stageId,
+  lecturePaused,
+  onDone,
+  onRecap,
+  slideAssistance,
+}: {
+  event: ActivityEvent;
+  stageId: string;
+  /** The lecture is paused (or live): the timer stops with it. */
+  lecturePaused: boolean;
+  onDone: (activityId: string) => void;
+  onRecap?: () => void;
+  /**
+   * WP5-T2: the slide's own `SlideAssistance`, used as the activity's help rungs when the
+   * activity carries none (hint → help; the explanation only after the attempt ends).
+   */
+  slideAssistance?: SlideAssistance;
+}) {
+  const { t } = useI18n();
+  const action = useMemo(
+    () =>
+      event.action.help || !slideAssistance
+        ? event.action
+        : { ...event.action, help: { ...slideAssistance } },
+    [event.action, slideAssistance],
+  );
+  const [state, setState] = useState<ActivityRuntimeState>(
+    () => loadActivityState(stageId, event.sceneId, action.id) ?? startActivity(action, Date.now()),
+  );
+  const [now, setNow] = useState(() => Date.now());
+  const [showExplanation, setShowExplanation] = useState(false);
+  const stateRef = useRef(state);
+  useEffect(() => {
+    stateRef.current = state;
+  }, [state]);
+
+  const dispatch = useCallback(
+    (next: ActivityRuntimeEvent | ((current: ActivityRuntimeState) => ActivityRuntimeState)) => {
+      setState((current) => {
+        const updated = typeof next === 'function' ? next(current) : reduceActivity(current, next);
+        if (updated !== current) saveActivityState(stageId, event.sceneId, updated, Date.now());
+        return updated;
+      });
+    },
+    [event.sceneId, stageId],
+  );
+
+  // The timer runs only while the lecture plays (pause, question, reload: stopped).
+  useEffect(() => {
+    // Applied from a task (not synchronously in the effect body): the lecture mode is an
+    // external signal this panel follows.
+    const handle = setTimeout(
+      () => dispatch({ type: lecturePaused ? 'stopTimer' : 'startTimer', now: Date.now() }),
+      0,
+    );
+    return () => clearTimeout(handle);
+  }, [dispatch, lecturePaused]);
+
+  useEffect(() => {
+    if (!state.timer || state.timer.since === null || state.phase !== 'answering') return;
+    const handle = setInterval(() => {
+      const at = Date.now();
+      setNow(at);
+      dispatch({ type: 'tick', now: at });
+    }, TICK_MS);
+    return () => clearInterval(handle);
+  }, [dispatch, state.phase, state.timer]);
+
+  // Leaving while open (a question to the teacher, a jump): the draft and the frozen time
+  // are kept for the return (WP5-T3).
+  useEffect(() => {
+    return () => {
+      const current = stateRef.current;
+      if (current.phase === 'answering') {
+        saveActivityState(
+          stageId,
+          event.sceneId,
+          reduceActivity(current, { type: 'interrupted', now: Date.now() }),
+          Date.now(),
+        );
+      }
+    };
+  }, [event.sceneId, stageId]);
+
+  const typed =
+    action.inputType === 'numeric' ||
+    action.inputType === 'math_expression' ||
+    action.inputType === 'true_false';
+  const submittable =
+    state.phase === 'answering' &&
+    (action.inputType === 'numeric' || action.inputType === 'math_expression'
+      ? checkTypedInput(action.inputType, state.draft) === 'readable'
+      : state.draft.trim() !== '');
+
+  const submit = () => {
+    if (!submittable) return;
+    dispatch({ type: 'submit', now: Date.now() });
+    const result = evaluateActivityResponse(action, state.draft);
+    // A stripped key (learner delivery) cannot be judged here: grading unavailable.
+    if (action.evaluation === 'deterministic' && result.status === 'not_gradable') {
+      dispatch({ type: 'gradingFailed' });
+    } else {
+      dispatch({ type: 'evaluated', result });
+    }
+  };
+
+  const helpRungs = availableHelpRungs(action);
+  const done = isActivityDone(state);
+  const outcome = outcomeClassOf(state);
+  const status = state.evaluation?.status ?? null;
+  const feedback = useMemo(
+    () => (outcome ? feedbackFor(outcome, status, action.pattern) : null),
+    [action.pattern, outcome, status],
+  );
+  const recognition = useMemo(
+    () =>
+      outcome
+        ? recognitionFor({
+            outcome,
+            status,
+            assisted: wasAssisted(state),
+            pattern: action.pattern,
+          })
+        : null,
+    [action.pattern, outcome, state, status],
+  );
+  const offer = outcome
+    ? adaptAfterActivity({
+        outcome,
+        status,
+        helpRungsOpened: state.helpShown.length,
+        extensionsUsed: state.timer?.extensionsUsed ?? 0,
+        interruptions: state.interruptions,
+      }).offer
+    : 'continue';
+  const explanation = action.help?.explanation;
+  const timeLeft = state.timer ? remainingMs(state.timer, now) : null;
+
+  return (
+    <div
+      className="absolute inset-x-4 bottom-4 z-30 mx-auto max-w-xl rounded-2xl border border-violet-200 bg-white/95 p-4 shadow-lg backdrop-blur dark:border-violet-800 dark:bg-gray-900/95"
+      role="dialog"
+      aria-label={t('activity.label')}
+      data-testid="dg5-activity-panel"
+      data-phase={state.phase}
+    >
+      <div className="mb-2 flex items-center justify-between gap-2">
+        <span className="text-xs font-semibold text-violet-600 dark:text-violet-300">
+          {t(`activity.pattern.${action.pattern}`)}
+        </span>
+        {state.timer && (
+          <span
+            className={cn(
+              'flex items-center gap-1 text-xs tabular-nums',
+              state.phase === 'timed_out' ? 'text-amber-600' : 'text-gray-500 dark:text-gray-400',
+            )}
+            aria-live="polite"
+            data-testid="dg5-activity-timer"
+          >
+            <Timer className="h-3.5 w-3.5" />
+            {state.phase === 'timed_out' ? t('activity.timeUp') : formatClock(timeLeft ?? 0)}
+          </span>
+        )}
+      </div>
+
+      <p className="mb-3 text-sm font-medium leading-relaxed text-gray-800 dark:text-gray-100">
+        {action.prompt}
+      </p>
+
+      {!done && (
+        <div className="space-y-3">
+          {action.inputType === 'choice' ? (
+            <div className="grid gap-2" role="radiogroup">
+              {(action.options ?? []).map((option) => (
+                <button
+                  key={option.value}
+                  type="button"
+                  role="radio"
+                  aria-checked={state.draft === option.value}
+                  disabled={state.phase !== 'answering'}
+                  onClick={() => dispatch({ type: 'edit', draft: option.value })}
+                  className={cn(
+                    'rounded-xl border px-3 py-2 text-start text-sm transition-all',
+                    state.draft === option.value
+                      ? 'border-violet-400 bg-violet-50 dark:bg-violet-900/30'
+                      : 'border-gray-200 hover:border-violet-200 dark:border-gray-600',
+                  )}
+                >
+                  {option.label}
+                </button>
+              ))}
+            </div>
+          ) : typed ? (
+            <TypedAnswerField
+              type={action.inputType as 'numeric' | 'math_expression' | 'true_false'}
+              value={state.draft}
+              onChange={(draft) => dispatch({ type: 'edit', draft })}
+              disabled={state.phase !== 'answering'}
+              unit={
+                (action as { expectedUnit?: string }).expectedUnit ??
+                (action.key?.kind === 'numeric' ? action.key.unit : undefined)
+              }
+            />
+          ) : (
+            <textarea
+              value={state.draft}
+              onChange={(e) => dispatch({ type: 'edit', draft: e.target.value })}
+              disabled={state.phase !== 'answering'}
+              placeholder={t('activity.answerPlaceholder')}
+              className="min-h-[72px] w-full resize-none rounded-xl border border-gray-200 p-3 text-sm focus:border-violet-300 focus:outline-none dark:border-gray-600 dark:bg-gray-800/50"
+            />
+          )}
+
+          {state.helpShown.length > 0 && (
+            <div className="space-y-1.5" data-testid="dg5-activity-help">
+              {state.helpShown.map((rung) => (
+                <p
+                  key={rung}
+                  className="flex items-start gap-1.5 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:bg-amber-900/30 dark:text-amber-200"
+                >
+                  <Lightbulb className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                  <span>{action.help?.[rung]}</span>
+                </p>
+              ))}
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={submit}
+              disabled={!submittable}
+              className={cn(
+                'rounded-lg px-4 py-1.5 text-xs font-medium',
+                submittable
+                  ? 'bg-violet-600 text-white hover:bg-violet-700'
+                  : 'cursor-not-allowed bg-gray-100 text-gray-400 dark:bg-gray-700',
+              )}
+            >
+              {t('activity.submit')}
+            </button>
+            {helpRungs.length > state.helpShown.length && (
+              <button
+                type="button"
+                onClick={() => dispatch((current) => openNextHelpRung(current, action))}
+                className="flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs text-gray-600 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-800"
+              >
+                <HelpCircle className="h-3.5 w-3.5" />
+                {state.helpShown.length === 0 ? t('activity.helpHint') : t('activity.helpMore')}
+              </button>
+            )}
+            {canExtend(state) && (
+              <button
+                type="button"
+                onClick={() => dispatch({ type: 'extend', now: Date.now() })}
+                className="flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs text-gray-600 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-800"
+              >
+                <Clock className="h-3.5 w-3.5" />
+                {t('activity.moreTime')}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => dispatch({ type: 'skip', now: Date.now() })}
+              className="ms-auto flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-800"
+            >
+              <SkipForward className="h-3.5 w-3.5" />
+              {t('activity.skip')}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {done && feedback && (
+        <div className="space-y-2" data-testid="dg5-activity-feedback">
+          <p className="text-sm text-gray-800 dark:text-gray-100">{t(feedback.key)}</p>
+          {recognition && recognition.claim !== 'none' && (
+            <p className="text-sm font-medium text-emerald-700 dark:text-emerald-300">
+              {t(recognition.key)}
+            </p>
+          )}
+          <p className="text-[11px] text-gray-400 dark:text-gray-500">
+            {t(feedback.evidenceNoteKey)}
+          </p>
+          {explanation && feedback.showExplanation && (
+            <>
+              {showExplanation ? (
+                <p className="rounded-lg bg-blue-50 px-3 py-2 text-xs text-blue-800 dark:bg-blue-900/30 dark:text-blue-200">
+                  {explanation}
+                </p>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setShowExplanation(true)}
+                  className={cn(
+                    'text-xs underline',
+                    offer === 'offer_explanation' ? 'text-violet-700' : 'text-gray-500',
+                  )}
+                >
+                  {t('activity.showExplanation')}
+                </button>
+              )}
+            </>
+          )}
+          <div className="flex items-center gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => onDone(action.id)}
+              className="rounded-lg bg-violet-600 px-4 py-1.5 text-xs font-medium text-white hover:bg-violet-700"
+            >
+              {t('activity.continue')}
+            </button>
+            {offer === 'offer_recap' && onRecap && (
+              <button
+                type="button"
+                onClick={() => {
+                  // A replay is a new attempt on this device: the ended state is cleared so
+                  // the activity is presented fresh when the slide reaches it again.
+                  clearActivityState(stageId, event.sceneId, action.id);
+                  onRecap();
+                }}
+                className="rounded-lg px-3 py-1.5 text-xs text-gray-600 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-800"
+              >
+                {t('activity.replaySlide')}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

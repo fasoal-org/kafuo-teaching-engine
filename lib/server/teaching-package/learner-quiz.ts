@@ -43,6 +43,9 @@ import {
 } from '@/lib/server/teaching-package/guide-written-attempts';
 import { TEACHING_PACKAGE_STAGE_OWNER } from '@/lib/server/teaching-package/owner';
 import type { AppScene, QuizQuestion } from '@/lib/types/stage';
+import { isTypedQuestionType } from '@/lib/delivery/interactive-compatibility';
+import { answerKeysOfQuestion, gradeTypedResponse } from '@/lib/interaction/typed-answers';
+import type { AnswerCode } from '@/lib/math-evaluator';
 
 import { isQuizContent, isRecord } from './learner-quiz-delivery';
 
@@ -83,7 +86,13 @@ export type LearnerGradeStatus =
   | 'incorrect'
   | 'unanswered'
   | 'pending_review'
-  | 'not_gradable';
+  | 'not_gradable'
+  /**
+   * GTP DG5-WP3, typed questions only: the response cannot be read (not a number, an
+   * ambiguous «3,5», an unparsable expression). Not wrong and not counted, like
+   * `not_gradable`; distinguishable from both (FR-E8-02).
+   */
+  | 'invalid';
 
 export interface LearnerQuestionGrade {
   questionId: string;
@@ -104,6 +113,11 @@ export interface LearnerQuestionGrade {
    * learner payload; the Backend drops it before answering the learner.
    */
   gradingContext?: GuideGradingContext;
+  /**
+   * GTP DG5-WP3, typed questions only: the evaluator's reason (`WITHIN_TOLERANCE`,
+   * `WRONG_UNIT`, `PRECISION`, `NOT_A_NUMBER`…), for feedback. Never the key.
+   */
+  code?: AnswerCode;
 }
 
 export interface LearnerQuizGrade {
@@ -169,13 +183,45 @@ function gradeQuestion(
     if (!reveal || isGuideWrittenQuestionId(question.id)) return {};
     const explanation = question.analysis?.trim();
     const correctAnswer =
-      question.type === 'short_answer' ? key : key.map((a) => resolveAnswerKeyToValue(question, a));
+      question.type === 'short_answer' || isTypedQuestionType(question.type)
+        ? key
+        : key.map((a) => resolveAnswerKeyToValue(question, a));
     return {
       ...(correctAnswer.length > 0 ? { correctAnswer } : {}),
       ...(explanation ? { explanation } : {}),
     };
   };
   const base = { questionId: question.id, possible };
+
+  // GTP DG5-WP3: typed questions are graded by the shared deterministic evaluator. A new
+  // branch only: the choice and short-answer rules below are unchanged.
+  if (
+    question.type === 'numeric' ||
+    question.type === 'math_expression' ||
+    question.type === 'true_false'
+  ) {
+    const keys = answerKeysOfQuestion(question);
+    if (keys.length === 0) return { ...base, status: 'not_gradable', earned: 0, ...revealed() };
+    if (!isAnswered(submitted)) return { ...base, status: 'unanswered', earned: 0, ...revealed() };
+    const verdict = gradeTypedResponse(submitted[0]!, keys);
+    const status: LearnerGradeStatus =
+      verdict.outcome === 'correct'
+        ? 'correct'
+        : verdict.outcome === 'incorrect'
+          ? 'incorrect'
+          : verdict.outcome === 'blank'
+            ? 'unanswered'
+            : verdict.outcome === 'invalid'
+              ? 'invalid'
+              : 'not_gradable';
+    return {
+      ...base,
+      status,
+      earned: status === 'correct' ? possible : 0,
+      code: verdict.code,
+      ...revealed(),
+    };
+  }
 
   if (question.type === 'short_answer') {
     const accepted = key.map(normalizeAnswerText).filter((entry) => entry !== '');

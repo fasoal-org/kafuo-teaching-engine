@@ -60,6 +60,7 @@ import { isActionType, validateAction, type Action } from '@openmaic/dsl';
 
 import { isWellFormedAnchor } from '@/lib/choreography/speech-anchor';
 import { targetProblem } from '@/lib/choreography/visual-targets';
+import { activityStructureProblems, pauseStructureProblems } from '@/lib/interaction/activity';
 import type { AppScene, Stage } from '@/lib/types/stage';
 
 /** The three refusal codes (plan §7.3 / §9.3). */
@@ -226,6 +227,23 @@ export function validateSceneActionStructure(
       findings.push(
         ...visualAdditionFindings(scene, action, record, identity, ownElementIds, actions),
       );
+
+      // 6. GTP DG5-WP1/WP4: `pause` and `activity` structure (identity-only messages).
+      //    Reached only by those two types, so every existing action is unchanged.
+      const interactive =
+        action.type === 'pause'
+          ? pauseStructureProblems(record)
+          : action.type === 'activity'
+            ? activityStructureProblems(record)
+            : [];
+      for (const problem of interactive) {
+        findings.push({
+          ...identity,
+          code: 'ACTION_STRUCTURE_INVALID',
+          path: problem.path,
+          message: `${action.type} on scene ${JSON.stringify(scene.id)}: ${problem.message}`,
+        });
+      }
     }
   }
   return findings;

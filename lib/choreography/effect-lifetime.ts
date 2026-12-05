@@ -45,7 +45,9 @@ export function isEffectKind(type: string): type is EffectKind {
 
 /** Actions that end the search for a following speech (the canvas moves on). */
 function stopsHoldSearch(type: string): boolean {
-  return type === 'discussion' || type === 'play_video';
+  // GTP DG5-WP4: an in-slide activity hands the canvas to the learner, like a discussion.
+  // (An authored `pause` does not stop the search: the effect stays through the interval.)
+  return type === 'discussion' || type === 'play_video' || type === 'activity';
 }
 
 /** The following speech of the effect at `effectIndex`, or `null`. */

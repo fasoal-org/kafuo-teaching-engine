@@ -29,6 +29,7 @@ import type {
   WbEditCodeAction,
   DiscussionAction,
   WbClearAction,
+  PauseAction,
 } from '@openmaic/dsl';
 import { FIRE_AND_FORGET_ACTIONS } from '@openmaic/dsl';
 import { EMPTY_SCENE_DWELL } from './cursor';
@@ -48,6 +49,7 @@ import {
   estimateSpeechDurationMs,
 } from './timing';
 import { planEffectLifetime } from './effect-lifetime';
+import { authoredPauseMs } from './pause';
 
 const FIRE_AND_FORGET = new Set<string>(FIRE_AND_FORGET_ACTIONS);
 
@@ -257,6 +259,13 @@ function actionDurationMs(action: Action, opts: ResolveTimelineOptions): number 
     case 'widget_annotation':
     case 'widget_reveal':
       return WIDGET_MS;
+    case 'pause':
+      // GTP DG5-WP1: an automatic pause is its interval (wall clock, not scaled by speed);
+      // a learner pause waits on the viewer, which unattended playback does not model.
+      return authoredPauseMs(action as PauseAction);
+    case 'activity':
+      // GTP DG5-WP4: waits on the learner; unattended playback/export models no dwell.
+      return 0;
     default:
       return 0;
   }

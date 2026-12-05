@@ -82,6 +82,8 @@ const ACTION_REQUIRED_FIELDS: Record<ActionType, Readonly<Record<string, FieldKi
   widget_reveal: { target: 'string' },
   annotate: { elementId: 'string', mark: 'string' },
   reveal: { elementIds: 'array' },
+  pause: { purpose: 'string', resume: 'string' },
+  activity: { pattern: 'string', prompt: 'string', inputType: 'string', evaluation: 'string' },
 };
 
 function matchesKind(value: unknown, kind: FieldKind): boolean {

@@ -57,12 +57,16 @@ const CANONICAL_ACTION_TYPES = [
   // that declares them (lib/delivery/visual-action-compatibility.ts).
   'annotate',
   'reveal',
+  // GTP DG5 (@openmaic/dsl 0.11.7, DG5 part): appended, never reordered; delivered only
+  // to a client that declares them (lib/delivery/interactive-compatibility.ts).
+  'pause',
+  'activity',
 ] as const;
 
 describe('W6.1 — the canonical Action vocabulary is pinned at the source', () => {
-  it('ACTION_TYPES holds exactly the 23 members, in order', () => {
+  it('ACTION_TYPES holds exactly the 25 members, in order', () => {
     expect([...ACTION_TYPES]).toEqual([...CANONICAL_ACTION_TYPES]);
-    expect(ACTION_TYPES).toHaveLength(23);
+    expect(ACTION_TYPES).toHaveLength(25);
   });
 
   it('the three behavior sets hold their exact members (no silent reclassification)', () => {
@@ -88,6 +92,9 @@ describe('W6.1 — the canonical Action vocabulary is pinned at the source', () 
       'widget_setState',
       'widget_annotation',
       'widget_reveal',
+      // GTP DG5: they block until the pause or the activity ends.
+      'pause',
+      'activity',
     ]);
     // Fire-and-forget and sync partition the vocabulary exactly — a new member
     // that lands in neither (or both) is a classification change, not an

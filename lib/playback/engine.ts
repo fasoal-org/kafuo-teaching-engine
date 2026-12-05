@@ -24,7 +24,14 @@
  */
 
 import type { Scene } from '@/lib/types/stage';
-import type { Action, SpeechAction, DiscussionAction } from '@/lib/types/action';
+import type {
+  Action,
+  ActivityAction,
+  DiscussionAction,
+  PauseAction,
+  SpeechAction,
+} from '@/lib/types/action';
+import { authoredPauseMs } from '@/lib/choreography/pause';
 import type {
   EngineMode,
   TopicState,
@@ -102,6 +109,15 @@ export class PlaybackEngine {
   private browserTTSPausedChunks: string[] = []; // remaining chunks saved on pause (for cancel+re-speak)
   private speechTimerRemaining: number = 0; // remaining ms (set on pause)
   private playbackGeneration: number = 0;
+
+  // GTP DG5-WP1: the authored pause in progress (automatic: its wall-clock timer, which
+  // pause()/resume() freeze and reschedule; learner: waiting for continueAfterPause()).
+  private authoredPause: { id: string; resume: 'auto' | 'learner' } | null = null;
+  private authoredPauseTimer: ReturnType<typeof setTimeout> | null = null;
+  private authoredPauseRemaining: number = 0;
+  private authoredPauseStart: number = 0;
+  // GTP DG5-WP4: the in-slide activity the lecture waits on (completeActivity()).
+  private currentActivity: { id: string } | null = null;
 
   constructor(
     scenes: Scene[],
@@ -260,6 +276,15 @@ export class PlaybackEngine {
         clearTimeout(this.speechTimer);
         this.speechTimer = null;
       }
+      if (this.authoredPauseTimer) {
+        // GTP DG5-WP1: an automatic pause freezes with the lecture.
+        this.authoredPauseRemaining = Math.max(
+          0,
+          this.authoredPauseRemaining - (Date.now() - this.authoredPauseStart),
+        );
+        clearTimeout(this.authoredPauseTimer);
+        this.authoredPauseTimer = null;
+      }
       this.actionEngine.pauseEffects(); // DG1-WP2 D3: effect caps stop counting
       this.setMode('paused');
       // Freeze TTS — but skip if waiting on ProactiveCard (no active speech)
@@ -300,6 +325,14 @@ export class PlaybackEngine {
       // Waiting on ProactiveCard — just resume mode, don't touch audio
       this.actionEngine.resumeEffects();
       this.setMode('playing');
+    } else if (this.currentActivity || this.authoredPause) {
+      // GTP DG5-WP1/WP4: waiting on an activity or a learner pause — resume the mode only;
+      // an automatic pause continues its remaining interval.
+      this.actionEngine.resumeEffects();
+      this.setMode('playing');
+      if (this.authoredPause?.resume === 'auto' && !this.currentActivity) {
+        this.scheduleAuthoredPause(this.authoredPauseRemaining, this.playbackGeneration);
+      }
     } else {
       // Resume lecture
       this.actionEngine.resumeEffects();
@@ -358,6 +391,7 @@ export class PlaybackEngine {
       this.speechTimer = null;
     }
     this.speechTimerRemaining = 0;
+    this.clearInteractiveWait(); // GTP DG5: no pause or activity outlives a stop
     this.sceneIndex = 0;
     this.actionIndex = 0;
     this.savedSceneIndex = null;
@@ -489,6 +523,10 @@ export class PlaybackEngine {
     // processNext that would advance actionIndex past the interrupted speech.
     this.currentTopicState = 'active';
     this.setMode('live');
+    // GTP DG5-WP5 T3: a question during a pause or an open activity closes it here; the
+    // saved cursor points at it, so the return presents it again (its draft is kept by
+    // the activity runtime store, never submitted).
+    this.clearInteractiveWait();
     this.audioPlayer.stop();
     this.cancelBrowserTTS();
     // DG1-WP2: the stopped speech never ends normally, so held effects fall back to the
@@ -559,7 +597,85 @@ export class PlaybackEngine {
       this.speechTimer = null;
     }
     this.speechTimerRemaining = 0;
+    this.clearInteractiveWait(); // GTP DG5: a jump leaves any pause or activity
     this.callbacks.onProactiveHide?.();
+  }
+
+  // ==================== GTP DG5: pauses and activities ====================
+
+  /** Clears the authored pause and the activity wait, telling the UI (no-op when none). */
+  private clearInteractiveWait(): void {
+    if (this.authoredPauseTimer) {
+      clearTimeout(this.authoredPauseTimer);
+      this.authoredPauseTimer = null;
+    }
+    this.authoredPauseRemaining = 0;
+    if (this.authoredPause) {
+      const id = this.authoredPause.id;
+      this.authoredPause = null;
+      this.callbacks.onAuthoredPauseEnd?.(id);
+    }
+    if (this.currentActivity) {
+      const id = this.currentActivity.id;
+      this.currentActivity = null;
+      this.callbacks.onActivityEnd?.(id);
+    }
+  }
+
+  private scheduleAuthoredPause(ms: number, generation: number): void {
+    this.authoredPauseRemaining = ms;
+    this.authoredPauseStart = Date.now();
+    this.authoredPauseTimer = setTimeout(() => {
+      if (!this.isCurrentGeneration(generation)) return;
+      this.authoredPauseTimer = null;
+      this.endAuthoredPause();
+      if (this.mode === 'playing') this.processNext(generation);
+    }, ms);
+  }
+
+  private endAuthoredPause(): void {
+    if (this.authoredPauseTimer) {
+      clearTimeout(this.authoredPauseTimer);
+      this.authoredPauseTimer = null;
+    }
+    this.authoredPauseRemaining = 0;
+    const id = this.authoredPause?.id;
+    this.authoredPause = null;
+    if (id !== undefined) this.callbacks.onAuthoredPauseEnd?.(id);
+  }
+
+  /** The id of the authored pause the lecture waits on, or null. */
+  getAuthoredPauseId(): string | null {
+    return this.authoredPause?.id ?? null;
+  }
+
+  /** The id of the activity the lecture waits on, or null. */
+  getActiveActivityId(): string | null {
+    return this.currentActivity?.id ?? null;
+  }
+
+  /**
+   * GTP DG5-WP1 (FR-E4-02): the learner continues from an authored pause (a learner pause,
+   * or ending a thinking interval early). Returns false when no pause is waiting.
+   */
+  continueAfterPause(): boolean {
+    if (!this.authoredPause) return false;
+    this.endAuthoredPause();
+    if (this.mode === 'playing') this.processNext(this.playbackGeneration);
+    return true;
+  }
+
+  /**
+   * GTP DG5-WP4: the activity `activityId` ended (answered, skipped, timed out or
+   * acknowledged — its outcome is the runtime's record, never the engine's). The lecture
+   * continues from the next action. Returns false for any other id.
+   */
+  completeActivity(activityId: string): boolean {
+    if (!this.currentActivity || this.currentActivity.id !== activityId) return false;
+    this.currentActivity = null;
+    this.callbacks.onActivityEnd?.(activityId);
+    if (this.mode === 'playing') this.processNext(this.playbackGeneration);
+    return true;
   }
 
   private setMode(mode: EngineMode): void {
@@ -736,6 +852,46 @@ export class PlaybackEngine {
         applyLectureMark(current.sceneId, action);
         queueMicrotask(() => {
           if (this.isCurrentGeneration(generation)) this.processNext(generation);
+        });
+        break;
+      }
+
+      case 'pause': {
+        // GTP DG5-WP1 (FR-E4-01/02): a real interval. The canvas and every alive effect stay
+        // (an effect's lifetime runs to its following speech, DG1-WP2). Wall-clock: the
+        // playback speed does not shorten a thinking interval.
+        const pause = action as PauseAction;
+        const ms = authoredPauseMs(pause);
+        const waitsForLearner = pause.resume === 'learner' && !!this.callbacks.onAuthoredPauseStart;
+        if (!waitsForLearner && ms <= 0) {
+          this.processNext(generation);
+          return;
+        }
+        this.authoredPause = { id: pause.id, resume: waitsForLearner ? 'learner' : 'auto' };
+        this.callbacks.onAuthoredPauseStart?.({
+          id: pause.id,
+          sceneId: current.sceneId,
+          purpose: pause.purpose,
+          resume: pause.resume,
+          ...(typeof pause.durationMs === 'number' ? { durationMs: pause.durationMs } : {}),
+        });
+        if (!waitsForLearner) this.scheduleAuthoredPause(ms, generation);
+        break;
+      }
+
+      case 'activity': {
+        // GTP DG5-WP4: the lecture waits until the runtime calls completeActivity(). A
+        // consumer with no activity UI skips it (today's behaviour for an unknown action).
+        const activity = action as ActivityAction;
+        if (!this.callbacks.onActivityStart) {
+          this.processNext(generation);
+          return;
+        }
+        this.currentActivity = { id: activity.id };
+        this.callbacks.onActivityStart({
+          id: activity.id,
+          sceneId: current.sceneId,
+          action: activity,
         });
         break;
       }

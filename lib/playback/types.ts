@@ -1,6 +1,7 @@
 /**
  * Playback Types - Types for lecture playback and live discussion engine
  */
+import type { ActivityAction } from '@openmaic/dsl';
 
 export interface PlaybackSnapshot {
   sceneIndex: number;
@@ -62,4 +63,32 @@ export interface PlaybackEngineCallbacks {
   getPlaybackSpeed?: () => number;
 
   onComplete?: () => void;
+
+  // GTP DG5-WP1: authored pauses. Absent handler: an automatic pause still waits its
+  // interval silently; a learner-resumed pause without a handler is skipped (nothing
+  // could resume it).
+  onAuthoredPauseStart?: (pause: AuthoredPauseEvent) => void;
+  onAuthoredPauseEnd?: (pauseId: string) => void;
+
+  // GTP DG5-WP4: in-slide activities. Absent handler: the activity is skipped (today's
+  // behaviour for an unknown action), so a consumer without the UI never stalls.
+  onActivityStart?: (activity: ActivityEvent) => void;
+  onActivityEnd?: (activityId: string) => void;
+}
+
+/** GTP DG5-WP1: an authored pause as the UI sees it. */
+export interface AuthoredPauseEvent {
+  id: string;
+  sceneId: string;
+  purpose: string;
+  resume: 'auto' | 'learner';
+  /** Automatic: the interval; learner: a suggested length (may be absent). */
+  durationMs?: number;
+}
+
+/** GTP DG5-WP4: an in-slide activity as the UI sees it (the action as delivered). */
+export interface ActivityEvent {
+  id: string;
+  sceneId: string;
+  action: ActivityAction;
 }
