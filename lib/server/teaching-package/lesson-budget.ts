@@ -10,7 +10,7 @@
  * - Over budget: generate as planned, flag LESSON_OVER_BUDGET -> awaiting_admin_correction.
  *   No content cut, no compression call (owner D-2), no subject-specific cap.
  */
-import type { OutlineDiagnostic, SceneOutline } from '@openmaic/generation';
+import { parseIntentTags, type OutlineDiagnostic, type SceneOutline } from '@openmaic/generation';
 import {
   DEFAULT_LESSON_BUDGET_LIMITS,
   LESSON_BUDGET_MAX_EXPLANATION_MINUTES,
@@ -383,7 +383,18 @@ export async function runLessonBudgetNarrationTrimPass<
     const outline = scene.outlineId ? outlineById.get(scene.outlineId) : undefined;
     if (!outline) return [];
 
-    const mustKeep = [...(outline.keyPoints ?? []), ...(outline.narrationPoints ?? [])]
+    // GTP DG2-WP3 A6 (g5.v16 only): the slide's tagged questions and threads are kept too.
+    const intentLabels = developmentModel
+      ? (() => {
+          const tags = parseIntentTags(outline.description);
+          return [...tags.opens, ...tags.threads].map((tag) => `${tag.id}: ${tag.label}`);
+        })()
+      : [];
+    const mustKeep = [
+      ...(outline.keyPoints ?? []),
+      ...(outline.narrationPoints ?? []),
+      ...intentLabels,
+    ]
       .filter((p) => typeof p === 'string' && p.trim().length > 0)
       .join(' | ');
     const fixNote =

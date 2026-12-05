@@ -120,6 +120,7 @@ import type { PBLPlannerV2Input } from './pbl/types.js';
 import { sacredTextVars, type SacredTextPromptContext } from './sacred-text-policy.js';
 import { isDevelopmentModelVersion } from './development-model.js';
 import { kafuoTeacherIdentityFor, type KafuoTeacherIdentity } from './teacher-identity.js';
+import { hasIntentTags, stripIntentTags } from './teaching-intent.js';
 
 function isGeneratedMediaPlaceholder(value: string | undefined): value is string {
   return !!value && /^gen_(img|vid)_[\w-]+$/i.test(value);
@@ -738,7 +739,16 @@ export async function generateSceneContent(
       // Typed boundary: the canvas generator receives the learner-visible
       // content and the planner guidance — never the whole outline, so the
       // hidden `assistancePlan` is structurally absent from its inputs.
-      const guidance = toPlannerGuidance(outline);
+      const plannedGuidance = toPlannerGuidance(outline);
+      // GTP DG2-WP3 Option A (A5, g5.v16 only): the teaching-intent tags are plan text for
+      // the narration; the canvas and every content-side prompt get the description
+      // without them. Pinned versions carry no tags and keep the same object.
+      const guidance =
+        isDevelopmentModelVersion(options.flowContext?.teachingModelVersion) &&
+        typeof plannedGuidance.description === 'string' &&
+        hasIntentTags(plannedGuidance.description)
+          ? { ...plannedGuidance, description: stripIntentTags(plannedGuidance.description) }
+          : plannedGuidance;
       const isLessonBudget = isLessonBudgetVersion(options.flowContext?.teachingModelVersion);
       const contextVars = {
         ...buildSceneFlowContext(options.flowContext, { role: outline.contentRole }),
@@ -2597,6 +2607,8 @@ export async function generateSceneActions(
         : {}),
       // C8 (g5.v16): the positive definition of teaching vs filler.
       ...(developmentModel ? { v16TeachingNotFiller: true } : {}),
+      // DG2-WP3 Option A (A4, g5.v16): how to realise the planner's tags.
+      ...(developmentModel ? { v16TeachingIntent: true } : {}),
       ...spokenLanguagePolicyVars(options.spokenLanguagePolicy),
       ...spokenScriptVars(options, outline),
       ...learnerFirstNarrationVars(learnerFirst, outline.contentRole),
@@ -2710,7 +2722,13 @@ export async function generateSceneActions(
       ...spokenScriptVars(options, outline),
       title: outline.title,
       keyPoints: (outline.keyPoints || []).map((p, i) => `${i + 1}. ${p}`).join('\n'),
-      description: outline.description,
+      // GTP DG2-WP3 (g5.v16): tags belong to slide outlines; a stray one never reaches
+      // the quiz narration. Pinned versions carry none and keep the same text.
+      description:
+        isDevelopmentModelVersion(options.flowContext?.teachingModelVersion) &&
+        hasIntentTags(outline.description)
+          ? stripIntentTags(outline.description)
+          : outline.description,
       questions: questionsText,
       courseContext: buildCourseContext(ctx),
       agents: agentsText,

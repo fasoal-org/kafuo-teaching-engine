@@ -16,7 +16,11 @@
  * No plan (no flow, no stage on the slide) is not a failure: the caller keeps
  * the edit-mode regeneration with the move directive.
  */
-import { normalizeSourceGroundedVisuals, type SceneOutline } from '@openmaic/generation';
+import {
+  normalizeSourceGroundedVisuals,
+  withCarriedIntentTags,
+  type SceneOutline,
+} from '@openmaic/generation';
 
 import type { ConnectableQueryable } from '@openmaic/storage/server/reference';
 
@@ -169,5 +173,21 @@ export async function replanMovedSlide(
       ...(planned.details === undefined ? {} : { details: planned.details }),
     };
   }
-  return { kind: 'planned', outline: planned.outline };
+  // GTP DG2-WP3 A7 (g5.v16 plans only): the re-planned slide keeps every teaching-intent
+  // tag its old plan carried, so the lesson's questions and threads still resolve. Only
+  // g5.v16 plans carry tags; for every other plan this returns the same description.
+  const previousDescription = input.outlineRecord?.outlines?.find(
+    (outline) => outline.id === (input.scene.outlineId ?? input.scene.id),
+  )?.description;
+  const description = withCarriedIntentTags(
+    planned.outline.description ?? '',
+    typeof previousDescription === 'string' ? previousDescription : null,
+  );
+  return {
+    kind: 'planned',
+    outline:
+      description === (planned.outline.description ?? '')
+        ? planned.outline
+        : { ...planned.outline, description },
+  };
 }

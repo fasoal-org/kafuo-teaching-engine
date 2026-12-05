@@ -238,6 +238,24 @@ export { sacredTextVars } from './sacred-text-policy.js';
 export type { SacredQuotePromptEntry, SacredTextPromptContext } from './sacred-text-policy.js';
 export { DEVELOPMENT_MODEL_VERSIONS, isDevelopmentModelVersion } from './development-model.js';
 export { KAFUO_TEACHER_IDENTITY_VERSION, kafuoTeacherIdentityFor } from './teacher-identity.js';
+export {
+  TEACHING_INTENT_BEATS,
+  TEACHING_INTENT_LABEL_MAX,
+  hasIntentTags,
+  intentDiagnostics,
+  intentTagsOf,
+  liveIntentsFor,
+  parseIntentTags,
+  stripIntentTags,
+  withCarriedIntentTags,
+} from './teaching-intent.js';
+export type {
+  IntentDiagnostic,
+  IntentDiagnosticCode,
+  LiveIntents,
+  ParsedIntentTags,
+  TeachingIntentBeat,
+} from './teaching-intent.js';
 export type { KafuoTeacherIdentity } from './teacher-identity.js';
 export {
   SPOKEN_SCRIPT_ASSETS,

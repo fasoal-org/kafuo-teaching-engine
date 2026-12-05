@@ -856,6 +856,8 @@ export function buildOutlinePrompt(
       context.bookPartPlacement === true && context.developmentModel !== true,
     bookPartPlacementV16Hook:
       context.bookPartPlacement === true && context.developmentModel === true,
+    // GTP DG2-WP3 Option A (A2/A3, g5.v16 only): the planner writes teaching-intent tags.
+    v16TeachingIntent: context.developmentModel === true,
     hasSubjectSkill: Boolean(context.subjectSkillText?.trim()),
     subjectSkillText: context.subjectSkillText?.trim() ?? '',
     hasSkillPolicy,

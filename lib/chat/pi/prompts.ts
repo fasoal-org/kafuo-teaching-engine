@@ -1,4 +1,5 @@
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
+import { hasIntentTags, stripIntentTags } from '@openmaic/generation';
 import type { AgentConfig } from '@/lib/orchestration/registry/types';
 import { resolveSceneOutline } from '@/lib/agent/client/resolve-scene-outline';
 import { buildPeerContextSection } from '@/lib/orchestration/summarizers/peer-context';
@@ -8,6 +9,10 @@ import { liveAgentIdentity } from '@/lib/orchestration/teacher-identity';
 import { getActionDescriptions } from '@/lib/orchestration/tool-schemas';
 import type { AgentTurnSummary, WhiteboardActionRecord } from '@/lib/orchestration/types';
 import type { StatelessChatRequest } from '@/lib/types/chat';
+
+function withoutIntentTags(description: string): string {
+  return hasIntentTags(description) ? stripIntentTags(description) : description;
+}
 
 function compactOutlineText(value: string, maxLength: number): string {
   const compact = value.replace(/\s+/g, ' ').trim();
@@ -43,7 +48,9 @@ function buildDirectorCourseOutline(body: StatelessChatRequest): string {
         `sceneId="${scene.id}"`,
         `type=${outline.type}`,
         `title="${compactOutlineText(outline.title ?? '', 160)}"`,
-        `description="${compactOutlineText(outline.description ?? '', 240)}"`,
+        // GTP DG2-WP3 (§5.1): the teaching-intent tags of a g5.v16 plan stay out of the
+        // Pi course map; a plan without tags (every pinned version) is unchanged.
+        `description="${compactOutlineText(withoutIntentTags(outline.description ?? ''), 240)}"`,
         `keyPoints="${keyPoints}"`,
       ].join(', ');
     })

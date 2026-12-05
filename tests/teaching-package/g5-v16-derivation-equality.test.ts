@@ -80,6 +80,14 @@ const LEGACY_NARRATOR =
 const CANVAS_PERSONA_END = 'Slides should read as neutral, professional visual aids.';
 const V16_IDENTITY = kafuoTeacherIdentityFor('g5.v16')!;
 
+// C3a (DG2-WP3 Option A): the planner's teaching-intent tags and their narration rule.
+const A2_LINE =
+  "   - TEACHING INTENT (in `description`, never on the slide). Plan the lesson's curiosity and continuity as short tags at the end of a slide's description: `[open Q1: <the question in the learner's words>]` on the slide that raises a question the lesson will answer (the book's hook or «لماذا؟» question first); `[resolve Q1]` on the slide whose taught idea answers it; `[thread T1: <short label>]` on each slide that carries one running example or approved scenario, and `[resolve T1]` where it concludes; `[beat: reset]`, `[beat: participation]`, `[beat: humor]`, `[beat: breathing]` or `[beat: reveal]` only where that slide's content benefits; `[visual: <what the learner should notice>]` when the visual's purpose is not obvious. Every opened id is resolved on a later slide, on the closing slide at the latest. There is no quota: a lesson may carry no tag. A tag never adds content: a question comes from the book's units and a thread from the book or an approved context; a tag never names or hints at a checked answer. Tags go on slide outlines only, never on a quiz.";
+const A3_SENTENCE =
+  "Tag the opener's book hook question `[open Q1: …]` and the slide that answers it `[resolve Q1]`. ";
+const A4_LINE =
+  "- Planner's tags. If the planner's note carries `[open Qn: …]`, pose that question naturally and do not answer it on this slide. If it carries `[resolve Qn]`, answer the question explicitly and say that it answers the question asked earlier (for example «تذكرون سؤالنا في البداية؟»). If it carries `[thread Tn]`, continue the same example or scenario. A `[beat: …]` tag tells you what this moment is for; realise it only through what this slide teaches. Never read a tag aloud, and never mention the planner.";
+
 const C8_LINE =
   "- A planned hook, analogy with its limit, humorous line, story beat, participation prompt or attention reset that carries this slide's idea is teaching, not filler. Filler is repetition, praise without content, and words that carry no idea.";
 
@@ -193,6 +201,33 @@ export const LEDGER: LedgerEntry[] = [
       const end = narrator.indexOf(CANVAS_PERSONA_END, start) + CANVAS_PERSONA_END.length;
       return `${narrator.slice(0, start)}Teacher Persona:\n${V16_IDENTITY.canvasPersona}${narrator.slice(end)}`;
     },
+  },
+  {
+    id: 'C3a-A2 (planner system: the teaching-intent rule)',
+    selects: (key) => isCell(key, { recipient: 'planner', part: 'system' }),
+    apply: (text, key) =>
+      replaceOnce(
+        text,
+        '\n5. `quiz` scenes must include `quizConfig`.',
+        `\n${A2_LINE}\n5. \`quiz\` scenes must include \`quizConfig\`.`,
+        key,
+      ),
+  },
+  {
+    id: 'C3a-A3 (planner user: tag the opener hook and its answer)',
+    selects: (key) => isCell(key, { recipient: 'planner', part: 'user' }),
+    apply: (text, key) =>
+      replaceOnce(
+        text,
+        'the slide that answers it. It never tells an opening story,',
+        `the slide that answers it. ${A3_SENTENCE}It never tells an opening story,`,
+        key,
+      ),
+  },
+  {
+    id: 'C3a-A4 (narration: realise the planner tags)',
+    selects: (key) => isCell(key, { recipient: 'narration', part: 'system' }),
+    apply: (text, key) => replaceOnce(text, `${C8_LINE}\n`, `${C8_LINE}\n${A4_LINE}\n`, key),
   },
 ];
 
