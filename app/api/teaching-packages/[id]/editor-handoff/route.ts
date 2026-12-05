@@ -22,6 +22,7 @@ import { getTeachingPackageVersion } from '@/lib/server/teaching-package/resolve
 import {
   LEARNER_HANDOFF_STATUSES,
   mintEditorHandoffToken,
+  STAFF_PREVIEW_AUDIENCE,
 } from '@/lib/server/teaching-package/editor-grant';
 import {
   parseTenantContext,
@@ -103,6 +104,20 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     // Parsed before any lookup so a malformed learner context is refused
     // without touching the database; only learner mode may carry it.
     const student = mode === 'learner' ? parseLearnerStudent(body) : undefined;
+    // GTP fix-plan V1.1 A1b (owner ruling S-1): the backend marks a registered staff
+    // test-student's learner handoff `audience: "staff_preview"`. Absent ⇒ a real learner.
+    // Any other value, or an audience on an authoring (edit/preview) handoff, is refused so
+    // the backend learns at once; it is never read as staff preview.
+    let audience: typeof STAFF_PREVIEW_AUDIENCE | undefined;
+    if (body.audience !== undefined) {
+      if (mode !== 'learner' || body.audience !== STAFF_PREVIEW_AUDIENCE) {
+        throw new TeachingPackageError(
+          'INVALID_REQUEST',
+          `audience must be "${STAFF_PREVIEW_AUDIENCE}" on a learner handoff, or absent`,
+        );
+      }
+      audience = STAFF_PREVIEW_AUDIENCE;
+    }
 
     const tenantId = parseTenantContext(body);
     const version = await getTeachingPackageVersion(id, { tenantId });
@@ -135,6 +150,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       purpose: mode,
       ...(mode === 'learner' && typeof learnerRef === 'string' ? { learnerRef } : {}),
       ...(student ? { student } : {}),
+      ...(audience ? { audience } : {}),
     });
     return NextResponse.json({
       url: `/api/teaching-packages/editor-handoff?token=${encodeURIComponent(token)}`,

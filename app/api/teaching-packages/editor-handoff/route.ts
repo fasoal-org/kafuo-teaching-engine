@@ -98,6 +98,8 @@ export async function GET(req: NextRequest) {
       ...(payload.purpose ? { purpose: payload.purpose } : {}),
       // Kafuo R1 (contracts §3.2): the student block rides from handoff to grant.
       ...(payload.purpose === 'learner' && payload.student ? { student: payload.student } : {}),
+      // GTP fix-plan V1.1 A1b: the staff-preview audience rides from handoff to grant.
+      ...(payload.purpose === 'learner' && payload.audience ? { audience: payload.audience } : {}),
     });
     const cookieValue = grantCookieValueForRedeem(req.headers, grantToken, grant.stageId);
     // A native client asks for JSON: the IDENTICAL verification and cookies,

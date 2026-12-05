@@ -73,6 +73,12 @@ export interface EditorHandoffPayload {
    * field existed still verify; Help refuses a grant without it.
    */
   student?: LearnerStudentContext;
+  /**
+   * GTP fix-plan V1.1 A1b: learner handoffs only, copied from the backend's verified handoff
+   * request (`audience: "staff_preview"`) and carried onto the grant at redeem. Absent
+   * (every handoff minted before the field existed) ⇒ a real learner.
+   */
+  audience?: LearnerGrantAudience;
 }
 
 export interface EditorGrantPayload {
@@ -140,6 +146,8 @@ export function mintEditorHandoffToken(input: {
   learnerRef?: string;
   /** Learner handoffs only (contracts §3.2); ignored for other purposes. */
   student?: LearnerStudentContext;
+  /** A1b: learner handoffs only; ignored for other purposes. */
+  audience?: LearnerGrantAudience;
   now?: number;
 }): { token: string; expiresAt: number } {
   const now = input.now ?? Date.now();
@@ -156,6 +164,9 @@ export function mintEditorHandoffToken(input: {
     ...(input.purpose ? { purpose: input.purpose } : {}),
     ...(input.learnerRef ? { learnerRef: input.learnerRef } : {}),
     ...(input.purpose === 'learner' && input.student ? { student: input.student } : {}),
+    ...(input.purpose === 'learner' && input.audience === STAFF_PREVIEW_AUDIENCE
+      ? { audience: STAFF_PREVIEW_AUDIENCE }
+      : {}),
   };
   return { token: encodeSigned(payload), expiresAt };
 }
@@ -192,6 +203,13 @@ export function verifyEditorHandoffToken(token: string): EditorHandoffPayload | 
   if (typeof payload.exp !== 'number' || payload.exp < Date.now()) return null;
   if (typeof payload.tenantId !== 'string' || payload.tenantId === '') return null;
   if (payload.student !== undefined && !isLearnerStudentContext(payload.student)) return null;
+  // A1b: an audience is only ever the one known value, on a learner handoff.
+  if (
+    payload.audience !== undefined &&
+    (payload.audience !== STAFF_PREVIEW_AUDIENCE || payload.purpose !== 'learner')
+  ) {
+    return null;
+  }
   return payload;
 }
 
