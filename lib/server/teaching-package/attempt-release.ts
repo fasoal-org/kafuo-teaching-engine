@@ -182,7 +182,14 @@ export function withholdScene<T extends SceneLike>(
     actions.filter((action, index) => keepActions.has(actionIdAt(action, index))),
     NO_VISUAL_CAPABILITIES,
   );
-  const content = (scene.content ?? null) as Record<string, unknown> | null;
+  const storedContent = (scene.content ?? null) as Record<string, unknown> | null;
+  // GTP DG1-WP3 (run log R-264 fix): slide `content.assistance` can carry the full
+  // explanation (the solution). A held scene never carries it; it returns with the
+  // released scene. A no-op for content without assistance.
+  const content =
+    storedContent && 'assistance' in storedContent
+      ? Object.fromEntries(Object.entries(storedContent).filter(([key]) => key !== 'assistance'))
+      : storedContent;
   const canvas = (content?.canvas ?? null) as Record<string, unknown> | null;
   const elements = Array.isArray(canvas?.elements) ? (canvas!.elements as Element[]) : null;
   const marker: AttemptBoundaryMarker = {
@@ -211,7 +218,9 @@ export function withholdScene<T extends SceneLike>(
             },
           },
         }
-      : {}),
+      : content !== storedContent
+        ? { content }
+        : {}),
     attemptBoundary: marker,
   };
 }

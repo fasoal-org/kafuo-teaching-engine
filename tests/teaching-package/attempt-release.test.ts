@@ -268,6 +268,29 @@ describe('withholdScene (D3, D5)', () => {
     expect(renderSceneText(checkScene(), { quizAnalysis: false })).toContain(SOLUTION_TEXT);
   });
 
+  it('R-264: a held scene never carries the slide assistance (its explanation is the solution)', () => {
+    const [check] = held();
+    const stored = checkScene();
+    const withAssistance = {
+      ...stored,
+      content: {
+        ...(stored.content as unknown as Record<string, unknown>),
+        assistance: { hint: 'h', explanation: SOLUTION_TEXT },
+      },
+    } as unknown as AppScene;
+    const scene = withholdScene(withAssistance, check!, { itemsCard: null, releaseEvents: [] });
+    expect(JSON.stringify(scene)).not.toContain(SOLUTION_TEXT);
+    expect((scene.content as unknown as Record<string, unknown>).assistance).toBeUndefined();
+    // The stored scene is untouched.
+    expect(
+      (
+        (withAssistance.content as unknown as Record<string, unknown>).assistance as {
+          explanation: string;
+        }
+      ).explanation,
+    ).toBe(SOLUTION_TEXT);
+  });
+
   it('D6: the protected media are exactly the withheld files', () => {
     const [check] = held();
     expect([...protectedMediaPaths(checkScene(), check!)].sort()).toEqual([
