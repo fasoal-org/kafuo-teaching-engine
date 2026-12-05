@@ -13,9 +13,14 @@
  *   `@openmaic/generation`, dependency-free), which also gives the g5.v16 narrator line and
  *   canvas persona. Every pinned version, and a request with no version, keeps today's text.
  *
+ * - GTP remediation GT-12 (owner remediation brief): Classroom (Stage) Help and Pi take the
+ *   identity of the Stage's Teaching Model, resolved on the server (`help-service.ts`
+ *   `prepareHelpTurn`, `pi-teaching-model.ts`); a client-supplied version is never used.
+ *
  * Not here, on purpose:
- * - The Free Chat and Lesson Help tutor keeps its own identity in `tutor-rules.ts`
- *   (`tutor-rules@r7`), unchanged (owner DEC-13).
+ * - The Free Chat tutor keeps its own identity in `tutor-rules.ts` (`tutor-rules@r7`),
+ *   unchanged (owner DEC-13). Stage Help keeps those rules too and, on g5.v16 only, adds
+ *   this identity's live persona after them.
  *
  * Every pinned prompt is guarded byte for byte by
  * `tests/teaching-package/effective-instruction-inventory.test.ts`.

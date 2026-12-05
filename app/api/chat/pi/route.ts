@@ -23,8 +23,8 @@ import { runPiDirectorLoop } from '@/lib/chat/pi/director-loop';
 import { bufferHeldAnswerReplies } from '@/lib/chat/pi/held-answer-buffer';
 import { createHeldOutputGate } from '@/lib/chat/pi/held-output-gate';
 import { heldAnswerReply } from '@/lib/server/tutor/held-answer-guard';
-import { resolvePiReplyGuard } from '@/lib/server/tutor/pi-held-answer';
-import { resolvePiTeachingModelVersion } from '@/lib/server/tutor/pi-teaching-model';
+import { resolvePiProtection, withServerHeldScenes } from '@/lib/server/tutor/pi-held-answer';
+import { resolvePiStageModel } from '@/lib/server/tutor/pi-teaching-model';
 import { resolveTutorRuntimeDeps } from '@/lib/server/tutor/runtime-deps';
 import type { SendEvent } from '@/lib/chat/pi/types';
 import { resolveModel } from '@/lib/server/resolve-model';
@@ -149,13 +149,33 @@ export async function POST(req: NextRequest) {
     const writeEvent: SendEvent = async (event) => {
       await writer.write(encoder.encode(`data: ${JSON.stringify(event)}\n\n`));
     };
-    // GTP DG5 T4 (D-6): only a verified learner grant on a held current scene buffers each
-    // agent's reply until it ends and checks it; every other request keeps `writeEvent`.
-    const replyGuard = await resolvePiReplyGuard(
+    // GTP remediation GT-12: the teacher identity follows the Stage's authoritative Teaching
+    // Model, resolved here; a client-supplied version is never used. The same read decides
+    // the held-answer protection below (no second version read).
+    const stageModel = await resolvePiStageModel(
+      req.headers,
+      body.storeState.stage,
+      resolveTutorRuntimeDeps,
+    );
+    if (stageModel.teachingModelVersion) {
+      body.storeState.teachingModelVersion = stageModel.teachingModelVersion;
+    } else {
+      delete body.storeState.teachingModelVersion;
+    }
+    // GTP DG5 T4 (D-6) + remediation GT-01/GT-02 (FS-04): with a verified learner grant the
+    // SERVER decides: on a g5.v16 Stage every held scene the client sent is replaced by the
+    // server's withheld view (what `read_scene` and the prompts read), and a held current
+    // scene buffers and checks each agent's reply; every other request keeps `writeEvent`.
+    const protection = await resolvePiProtection(
       req.headers,
       body.storeState,
       resolveTutorRuntimeDeps,
+      stageModel,
     );
+    if (protection.heldScenes) {
+      body.storeState.scenes = withServerHeldScenes(body.storeState.scenes, protection.heldScenes);
+    }
+    const replyGuard = protection.guard;
     // GTP remediation GT-01: the same guard checks every content-bearing action before it is
     // sent or persisted (`held-output-gate.ts`); the buffer replaces a withheld turn's reply.
     const heldOutputGate = replyGuard ? createHeldOutputGate(replyGuard.check) : undefined;
@@ -168,19 +188,6 @@ export async function POST(req: NextRequest) {
         )
       : null;
     const send: SendEvent = heldBuffer ? heldBuffer.send : writeEvent;
-
-    // GTP remediation GT-12: the teacher identity follows the Stage's authoritative Teaching
-    // Model, resolved here; a client-supplied version is never used.
-    const serverTeachingModelVersion = await resolvePiTeachingModelVersion(
-      req.headers,
-      body.storeState.stage,
-      resolveTutorRuntimeDeps,
-    );
-    if (serverTeachingModelVersion) {
-      body.storeState.teachingModelVersion = serverTeachingModelVersion;
-    } else {
-      delete body.storeState.teachingModelVersion;
-    }
 
     const thinkingConfig: ThinkingConfig = resolvedThinkingConfig ?? {
       mode: 'disabled',

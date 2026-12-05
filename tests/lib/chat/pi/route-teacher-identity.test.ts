@@ -29,7 +29,10 @@ vi.mock('@/lib/server/resolve-model', () => ({
   })),
 }));
 vi.mock('@/lib/chat/pi/director-loop', () => ({ runPiDirectorLoop: mocks.runPiDirectorLoop }));
-vi.mock('@/lib/server/tutor/pi-held-answer', () => ({ resolvePiReplyGuard: async () => null }));
+vi.mock('@/lib/server/tutor/pi-held-answer', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/server/tutor/pi-held-answer')>()),
+  resolvePiProtection: async () => ({ guard: null }),
+}));
 vi.mock('@/lib/server/teaching-package/editor-grant', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/server/teaching-package/editor-grant')>()),
   readEditorGrants: () => mocks.grants,

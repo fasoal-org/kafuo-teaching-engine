@@ -46,6 +46,8 @@ const state = vi.hoisted(() => ({
   /** GT-02: the Kafuo re-validation of a signed link's learner scope. */
   scopeOutcome: { kind: 'allowed' } as unknown,
   scopeChecks: 0,
+  /** GT-01/GT-02 follow-up: the verified grants a Pi request carries. */
+  piGrants: [] as unknown[],
   realpath: vi.fn(),
   stat: vi.fn(),
   createReadStream: vi.fn(),
@@ -172,6 +174,11 @@ vi.mock('@/lib/server/tutor/kafuo-integration-client', async (importOriginal) =>
     },
   }),
 }));
+// GT-01/GT-02 follow-up: the Pi request's grant cookie (empty everywhere else).
+vi.mock('@/lib/server/teaching-package/editor-grant', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/server/teaching-package/editor-grant')>()),
+  readEditorGrants: () => state.piGrants,
+}));
 vi.mock('@/lib/server/teaching-package/editor-grant-tenant-access', async (importOriginal) => ({
   ...(await importOriginal<
     typeof import('@/lib/server/teaching-package/editor-grant-tenant-access')
@@ -195,6 +202,13 @@ import {
   markProtectedStage,
 } from '@/lib/server/teaching-package/protected-stage-marker';
 import { mkdir, rm } from 'fs/promises';
+import { buildReadSceneTool } from '@/lib/chat/pi/tools/read-scene';
+import {
+  resolvePiProtection,
+  resolvePiReplyGuard,
+  withServerHeldScenes,
+} from '@/lib/server/tutor/pi-held-answer';
+import type { StatelessChatRequest } from '@/lib/types/chat';
 import { resolveHelpAnchor } from '@/lib/server/tutor/help-service';
 import { readLegacyHelpSlide } from '@/lib/server/tutor/legacy-help-service';
 import { heldAnswersOf } from '@/lib/server/tutor/held-answer-guard';
@@ -412,6 +426,7 @@ function reset(fault: Fault, scenes: unknown[]) {
   state.guardCalls = 0;
   state.scopeOutcome = { kind: 'allowed' };
   state.scopeChecks = 0;
+  state.piGrants = [];
   clearStageReleaseContextCache();
   clearProtectedMediaCache();
 }
@@ -894,5 +909,161 @@ describe('GT-02: protected scene and media delivery fail closed on new content',
     reset('none', EXISTING);
     expect((await media('tts-s-sol-abc.mp3')).status).toBe(200);
     expect(await isMarkedProtectedStage(STAGE)).toBe(false);
+  });
+});
+
+/**
+ * GTP remediation GT-01/GT-02 follow-up (FS-04): with a verified learner grant the SERVER
+ * decides the Pi protection from the route's one version read. A client that omits the
+ * held marker (and sends the full stored scene) on a held g5.v16 scene is still guarded,
+ * and `read_scene` reads only the server's withheld view. A pinned Stage gets no guard and
+ * no extra read; a failure fails closed.
+ */
+describe('GT-01/GT-02: the Pi guard decision is server-authoritative', () => {
+  const v16 = {
+    teachingModelVersion: 'g5.v16',
+    failed: false,
+    version: { id: VERSION, currentStageId: STAGE, status: 'approved' },
+  };
+  // A modified client: the stored held scene in full, no held marker, no capability.
+  const clientState = () => ({
+    stage: { id: STAGE, language: 'ar' },
+    currentSceneId: 'scene-check',
+    scenes: [explain, check] as unknown[],
+  });
+  beforeEach(() => {
+    vi.stubEnv('TEACHING_ENGINE_SERVICE_KEY', 'svc');
+  });
+
+  // A guide answer the item text does not already give (3 is a given of the item).
+  const GUIDE_SEVEN = {
+    items: [
+      {
+        contentUnitId: 'u-check',
+        label: '1',
+        status: 'approved',
+        answer: { type: 'number', value: 7 },
+      },
+    ],
+  };
+
+  it('a client omitting the held marker on a held g5.v16 scene is still guarded', async () => {
+    reset('none', GENERATED);
+    state.guide = GUIDE_SEVEN;
+    state.piGrants = [grant];
+    const protection = await resolvePiProtection(
+      new Headers(),
+      clientState(),
+      async () => helpDeps(),
+      v16,
+    );
+    // FS-04 as it was: the client-snapshot decision (no server stage model) is bypassed by
+    // this very request.
+    const legacyResolveDeps = vi.fn(async () => helpDeps());
+    expect(await resolvePiReplyGuard(new Headers(), clientState(), legacyResolveDeps)).toBeNull();
+    expect(legacyResolveDeps).not.toHaveBeenCalled();
+    expect(protection.guard?.check('الناتج يساوي 7')).toBe(true);
+    expect(protection.guard?.check('ما هو الميل؟ ابدأ من المعادلة العامة.')).toBe(false);
+    expect([...(protection.heldScenes?.keys() ?? [])]).toEqual(['scene-check']);
+    expect(JSON.stringify(protection.heldScenes?.get('scene-check'))).not.toContain(SOLUTION_TEXT);
+  });
+
+  it('read_scene of a held scene under a guarded request returns no solution', async () => {
+    reset('none', GENERATED);
+    state.guide = GUIDE;
+    state.piGrants = [grant];
+    const store = clientState();
+    const protection = await resolvePiProtection(new Headers(), store, async () => helpDeps(), v16);
+    const body = {
+      messages: [],
+      storeState: {
+        ...store,
+        mode: 'autonomous',
+        whiteboardOpen: false,
+        scenes: withServerHeldScenes(store.scenes as { id?: unknown }[], protection.heldScenes),
+      },
+      config: { agentIds: ['default-1'] },
+      apiKey: '',
+    } as unknown as StatelessChatRequest;
+    const tool = buildReadSceneTool({ body });
+    const read = await tool.execute('read-1', { sceneId: 'scene-check' });
+    const text = JSON.stringify(read);
+    expect(text).toContain('"status":"ok"');
+    // The protected solution element (spotlighted only after the try cue) is withheld.
+    expect(text).not.toContain('y=2x+3');
+    expect(text).not.toContain(SOLUTION_TEXT);
+    // The client's own copy, unprojected, would have carried it.
+    const raw = await buildReadSceneTool({
+      body: { ...body, storeState: { ...body.storeState, scenes: [explain, check] } },
+    } as never).execute('read-2', { sceneId: 'scene-check' });
+    expect(JSON.stringify(raw)).toContain('y=2x+3');
+  });
+
+  it('pinned versions: no guard and no read beyond the route version read', async () => {
+    reset('none', GENERATED);
+    state.piGrants = [grant];
+    const resolveDeps = vi.fn(async () => helpDeps());
+    for (const pinned of ['g5.v15', 'g5.v12', 'g5.v1']) {
+      const capableHeaders = new Headers({ [CLIENT_CAPABILITIES_HEADER]: 'attempt_release_v1' });
+      const marked = {
+        ...clientState(),
+        scenes: [explain, { ...check, attemptBoundary: { state: 'held' } }],
+      };
+      const protection = await resolvePiProtection(capableHeaders, marked, resolveDeps, {
+        ...v16,
+        teachingModelVersion: pinned,
+      });
+      expect(protection).toEqual({ guard: null });
+    }
+    expect(resolveDeps).not.toHaveBeenCalled();
+    expect(state.calls).toEqual({ context: 0, releases: 0, access: 0, query: 0 });
+  });
+
+  it('a read failure on a verified grant fails closed; a true not-found and no grant do not', async () => {
+    state.piGrants = [grant];
+    // The route's version read failed.
+    reset('none', GENERATED);
+    state.piGrants = [grant];
+    const failedVersion = await resolvePiProtection(
+      new Headers(),
+      clientState(),
+      async () => helpDeps(),
+      { failed: true },
+    );
+    expect(failedVersion.guard?.check('أي رد')).toBe(true);
+    // The held set cannot be computed (context, Stage store).
+    for (const fault of ['context', 'stage-load'] as const) {
+      reset(fault, GENERATED);
+      state.piGrants = [grant];
+      const failed = await resolvePiProtection(
+        new Headers(),
+        clientState(),
+        async () => helpDeps(),
+        v16,
+      );
+      expect(failed.guard?.check('أي رد')).toBe(true);
+    }
+    // No such version (a true not-found): no guard.
+    reset('none', GENERATED);
+    state.piGrants = [grant];
+    expect(
+      await resolvePiProtection(new Headers(), clientState(), async () => helpDeps(), {
+        failed: false,
+      }),
+    ).toEqual({ guard: null });
+    // A version whose current Stage is another: not found, no guard.
+    expect(
+      (
+        await resolvePiProtection(new Headers(), clientState(), async () => helpDeps(), {
+          ...v16,
+          version: { ...v16.version, currentStageId: 'stage-other' },
+        })
+      ).guard,
+    ).toBeNull();
+    // No grant: unchanged.
+    state.piGrants = [];
+    expect(
+      await resolvePiProtection(new Headers(), clientState(), async () => helpDeps(), v16),
+    ).toEqual({ guard: null });
   });
 });
