@@ -35,7 +35,7 @@ import {
 } from '@/lib/server/teaching-package/learner-attempt-hold';
 import { TEACHING_PACKAGE_STAGE_OWNER } from '@/lib/server/teaching-package/owner';
 import { renderSceneText } from '@/lib/server/teaching-package/question-generation';
-import { isVerifiedLearnerGrant } from '@/lib/server/tutor/guards';
+import { isVerifiedLearnerGrant, type VerifiedLearnerGrant } from '@/lib/server/tutor/guards';
 import { resolveHelpAnchor } from '@/lib/server/tutor/help-service';
 import {
   heldAnswerReplyGuard,
@@ -47,7 +47,7 @@ import {
   isKafuoIntegrationConfigured,
 } from '@/lib/server/tutor/kafuo-integration-client';
 import { evaluateLearnerGrantAccess } from '@/lib/server/tutor/learner-access';
-import type { PiStageModel } from '@/lib/server/tutor/pi-teaching-model';
+import { resolvePiStageModel, type PiStageModel } from '@/lib/server/tutor/pi-teaching-model';
 import type { TutorRuntimeDeps } from '@/lib/server/tutor/runtime-deps';
 import type { AppScene } from '@/lib/types/stage';
 
@@ -82,13 +82,16 @@ const FAIL_CLOSED = (language: 'ar' | 'en'): PiReplyGuard => ({ check: () => tru
  * SERVER whenever a verified learner grant names the Stage. `stageModel` is the route's one
  * version read (`resolvePiStageModel`, shared with GT-12); no second version read is made.
  *
- * - No verified learner grant for the Stage: no guard (unchanged).
+ * - No verified learner grant at all: no guard (unchanged).
+ * - Learner grant(s), none for the Stage the client named (challenge fix 1 b): exactly one →
+ *   that grant's Stage, read and decided as below; several → the fixed-reply guard.
  * - The version read failed: the fixed-reply guard (fail closed).
  * - No such version (a true not-found): no guard.
  * - A pinned version (any but g5.v16): no guard and no further read (DEC-04).
  * - g5.v16: the Stage is read and projected server-side with the learner read's own hold
  *   (`applyLearnerAttemptHold`, release reads honoured): every held scene comes back in its
- *   withheld view, and a held current scene gets the guard, WHATEVER the client sent (a
+ *   withheld view, and while any scene is held the request gets the guard over the answers
+ *   of EVERY held scene (challenge fix 1 a), WHATEVER the client sent (its current scene, a
  *   missing held marker, no capability, scenes of its own). Any failure but a true
  *   not-found fails closed.
  *
@@ -103,27 +106,33 @@ export async function resolvePiProtection(
 ): Promise<PiProtection> {
   if (!stageModel) return { guard: await legacyPiReplyGuard(headers, storeState, resolveDeps) };
   if (!isTeachingPackageApiConfigured()) return { guard: null };
-  const stageId = (storeState.stage as { id?: unknown } | null)?.id;
-  if (typeof stageId !== 'string' || !stageId) return { guard: null };
-  let grant;
+  const sentStageId = (storeState.stage as { id?: unknown } | null)?.id;
+  let learnerGrants: VerifiedLearnerGrant[];
   try {
-    grant = readEditorGrants(headers)
-      .filter(isVerifiedLearnerGrant)
-      .find((entry) => entry.stageId === stageId);
+    learnerGrants = readEditorGrants(headers).filter(isVerifiedLearnerGrant);
   } catch {
     return { guard: null };
   }
-  if (!grant) return { guard: null };
   const language = languageOf(storeState.stage);
+  let grant = learnerGrants.find((entry) => entry.stageId === sentStageId);
+  if (!grant) {
+    // No learner grant at all: unchanged (no guard, no read).
+    if (learnerGrants.length === 0) return { guard: null };
+    // GTP remediation challenge fix 1 (GT-01 b): learner grant(s), but none for the Stage the
+    // client named (or none named). The client's Stage id is never trusted to leave a learner
+    // unguarded: the one learner grant names the Stage (its own version read, only on this
+    // path); with several, which Stage is meant is unknown, so the request fails closed.
+    if (learnerGrants.length !== 1) return { guard: FAIL_CLOSED(language) };
+    grant = learnerGrants[0];
+    stageModel = await resolvePiStageModel(headers, { id: grant.stageId }, resolveDeps);
+    if (stageModel.failed) return { guard: FAIL_CLOSED(language) };
+  }
+  const stageId = grant.stageId;
   if (stageModel.failed) return { guard: FAIL_CLOSED(language) };
   if (!stageModel.teachingModelVersion) return { guard: null };
   if (!allowsDevelopmentVisualActions({ version: stageModel.teachingModelVersion })) {
     return { guard: null };
   }
-  const sceneId =
-    typeof storeState.currentSceneId === 'string' && storeState.currentSceneId
-      ? storeState.currentSceneId
-      : null;
   try {
     const deps = await resolveDeps();
     // The Stage the grant pins (version, tenant, learner statuses re-checked).
@@ -157,18 +166,25 @@ export async function resolvePiProtection(
       const scene = scenes.find((entry) => entry.id === id);
       if (scene) heldScenes.set(id, scene);
     }
-    const current = sceneId ? heldScenes.get(sceneId) : undefined;
-    const stored = sceneId
-      ? (document.scenes as AppScene[]).find((entry) => entry.id === sceneId)
-      : undefined;
-    if (!current || !stored) return { guard: null, heldScenes };
+    if (heldScenes.size === 0) return { guard: null, heldScenes };
+    // GTP remediation challenge fix 1 (GT-01 a): every held scene of the Stage is guarded,
+    // whatever `currentSceneId` the client sent (a learner may ask about a held exercise from
+    // another scene). One guard per held scene, over its own answers and its own visible text
+    // (a value one scene shows never excuses another scene's answer); a reply is replaced
+    // when any of them flags it. No extra read: the held set is the one computed above.
     const readContext = context as StageReleaseContext | null;
-    const answers = readContext ? heldAnswersOfScene(stored, readContext) : [];
+    const storedScenes = document.scenes as AppScene[];
+    const checks: HeldAnswerReplyGuard[] = [];
+    for (const [id, projectedScene] of heldScenes) {
+      const stored = storedScenes.find((entry) => entry.id === id);
+      if (!stored) continue;
+      const answers = readContext ? heldAnswersOfScene(stored, readContext) : [];
+      checks.push(
+        heldAnswerReplyGuard(answers, [renderSceneText(projectedScene, { quizAnalysis: false })]),
+      );
+    }
     return {
-      guard: {
-        check: heldAnswerReplyGuard(answers, [renderSceneText(current, { quizAnalysis: false })]),
-        language,
-      },
+      guard: { check: (reply) => checks.some((check) => check(reply)), language },
       heldScenes,
     };
   } catch (error) {

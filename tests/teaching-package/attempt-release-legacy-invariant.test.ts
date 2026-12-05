@@ -209,6 +209,7 @@ import {
   withServerHeldScenes,
 } from '@/lib/server/tutor/pi-held-answer';
 import type { StatelessChatRequest } from '@/lib/types/chat';
+import { readVersion } from '@/lib/persistence/teaching-package';
 import { resolveHelpAnchor } from '@/lib/server/tutor/help-service';
 import { readLegacyHelpSlide } from '@/lib/server/tutor/legacy-help-service';
 import { heldAnswersOf } from '@/lib/server/tutor/held-answer-guard';
@@ -1065,5 +1066,61 @@ describe('GT-01/GT-02: the Pi guard decision is server-authoritative', () => {
     expect(
       await resolvePiProtection(new Headers(), clientState(), async () => helpDeps(), v16),
     ).toEqual({ guard: null });
+  });
+
+  // GTP remediation challenge fix 1 (GT-01): the guard never depends on the client's
+  // `currentSceneId`: on a verified g5.v16 grant it covers every held scene of the Stage.
+  it('a client pointing currentSceneId at a non-held scene is still guarded on the held one', async () => {
+    for (const currentSceneId of ['scene-explain', null]) {
+      reset('none', GENERATED);
+      state.guide = GUIDE_SEVEN;
+      state.piGrants = [grant];
+      const forged = { ...clientState(), currentSceneId };
+      const protection = await resolvePiProtection(
+        new Headers(),
+        forged,
+        async () => helpDeps(),
+        v16,
+      );
+      expect([...(protection.heldScenes?.keys() ?? [])]).toEqual(['scene-check']);
+      expect(protection.guard).not.toBeNull();
+      expect(protection.guard?.check('الناتج يساوي 7')).toBe(true);
+      expect(protection.guard?.check('ما هو الميل؟ ابدأ من المعادلة العامة.')).toBe(false);
+    }
+  });
+
+  // GTP remediation challenge fix 1 (GT-01 b): a Stage id the cookie holds no learner grant
+  // for (or none at all) never makes a learner request unguarded: the one learner grant
+  // names the Stage; with several, the request fails closed.
+  it('a stage id the cookie holds no grant for resolves the Stage from the one learner grant', async () => {
+    for (const stage of [{ id: 'stage-not-granted', language: 'ar' }, { language: 'ar' }]) {
+      reset('none', GENERATED);
+      state.guide = GUIDE_SEVEN;
+      state.piGrants = [grant];
+      vi.mocked(readVersion).mockResolvedValueOnce({
+        id: VERSION,
+        tenantId: TENANT,
+        status: 'approved',
+        currentStageId: STAGE,
+        teachingModel: { key: 'g5', version: 'g5.v16' },
+      } as never);
+      const forged = { ...clientState(), stage };
+      const protection = await resolvePiProtection(new Headers(), forged, async () => helpDeps(), {
+        failed: false,
+      });
+      expect(protection.guard).not.toBeNull();
+      expect(protection.guard?.check('الناتج يساوي 7')).toBe(true);
+      expect([...(protection.heldScenes?.keys() ?? [])]).toEqual(['scene-check']);
+    }
+  });
+
+  it('a stage id matching none of several learner grants fails closed', async () => {
+    reset('none', GENERATED);
+    state.piGrants = [grant, { ...grant, stageId: 'stage-two', versionId: 'tpv-two' }];
+    const forged = { ...clientState(), stage: { id: 'stage-not-granted', language: 'ar' } };
+    const protection = await resolvePiProtection(new Headers(), forged, async () => helpDeps(), {
+      failed: false,
+    });
+    expect(protection.guard?.check('أي رد')).toBe(true);
   });
 });
