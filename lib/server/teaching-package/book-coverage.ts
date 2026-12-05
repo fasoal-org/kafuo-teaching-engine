@@ -118,6 +118,8 @@ const TEACHER_PARITY_VERSIONS: ReadonlySet<string> = new Set([
   'g5.v14',
   // g5.v15 (owner, 3 Dec 2026): g5.v14 under its own identity, every behaviour unchanged.
   'g5.v15',
+  // g5.v16 (owner DEC-09): g5.v15 under its own identity.
+  'g5.v16',
 ]);
 
 /** The ONE g5.v8–g5.v12 teacher-parity switch: an explicit Teaching Model identity check. */
@@ -177,12 +179,39 @@ export const LESSON_BUDGET_V14_TEACHING_MODEL = { key: 'g5', version: 'g5.v14' }
  */
 export const LESSON_BUDGET_V15_TEACHING_MODEL = { key: 'g5', version: 'g5.v15' } as const;
 
+/**
+ * g5.v16 (owner DEC-09, 3 Dec 2026): the development Teaching Model, g5.v15 under its own
+ * identity; every g5.v15 behaviour applies unchanged, Math Skill v5 pinned explicitly;
+ * assigned to no curriculum.
+ */
+export const LESSON_BUDGET_V16_TEACHING_MODEL = { key: 'g5', version: 'g5.v16' } as const;
+
 /** The Teaching Model versions that get every g5.v13 lesson-budget behaviour. */
 const LESSON_BUDGET_VERSIONS: ReadonlySet<string> = new Set([
   LESSON_BUDGET_TEACHING_MODEL.version,
   LESSON_BUDGET_V14_TEACHING_MODEL.version,
   LESSON_BUDGET_V15_TEACHING_MODEL.version,
+  LESSON_BUDGET_V16_TEACHING_MODEL.version,
 ]);
+
+/**
+ * The development Teaching Model versions (GTP DG2, owner DEC-09): the only versions that
+ * get the DG2 teaching-performance prompt changes. Pinned versions never join this set.
+ */
+const DEVELOPMENT_TEACHING_MODEL_VERSIONS: ReadonlySet<string> = new Set([
+  LESSON_BUDGET_V16_TEACHING_MODEL.version,
+]);
+
+/** The ONE DG2 switch: an explicit development Teaching Model identity check. */
+export function isDevelopmentTeachingModel(
+  model: { key?: string | null; version?: string | null } | null | undefined,
+): boolean {
+  return (
+    model?.key === LESSON_BUDGET_V16_TEACHING_MODEL.key &&
+    typeof model?.version === 'string' &&
+    DEVELOPMENT_TEACHING_MODEL_VERSIONS.has(model.version)
+  );
+}
 
 /** The Teaching Model versions that get every g5.v10 learner-first behaviour. */
 const LEARNER_FIRST_VERSIONS: ReadonlySet<string> = new Set([
@@ -264,22 +293,39 @@ export const BOARD_TEACHING_SUBJECTS: readonly string[] = ['MATH', 'PHYSICS', 'C
  * set, never borrowed from another switch, so a later version gets the board only when
  * it is added here.
  */
-const BOARD_TEACHING_VERSIONS: ReadonlySet<string> = new Set(['g5.v16']);
+const BOARD_TEACHING_VERSIONS: ReadonlySet<string> = new Set([
+  LESSON_BUDGET_V16_TEACHING_MODEL.version,
+]);
+
+/**
+ * Board subjects a single version adds to {@link BOARD_TEACHING_SUBJECTS}, never shared
+ * with another version. Owner, 5 Dec 2026 (GTP run 2, d-13): BIOLOGY teaches on the board
+ * on g5.v16 only; the base subject list is unchanged for every other version.
+ */
+const BOARD_TEACHING_EXTRA_SUBJECTS_BY_VERSION: ReadonlyMap<string, readonly string[]> = new Map([
+  [LESSON_BUDGET_V16_TEACHING_MODEL.version, ['BIOLOGY']],
+]);
 
 /**
  * The lecture board's ONE switch: a {@link BOARD_TEACHING_VERSIONS} version on a board
- * subject. Both values come from the stored request, so a replay or resume reads the same
- * answer.
+ * subject (the base list, plus that version's own extra subjects). Both values come from
+ * the stored request, so a replay or resume reads the same answer.
  */
 export function isBoardTeachingModel(
   model: { key?: string | null; version?: string | null } | null | undefined,
   subjectCode: string | null | undefined,
 ): boolean {
+  if (
+    model?.key !== LESSON_BUDGET_V14_TEACHING_MODEL.key ||
+    typeof model?.version !== 'string' ||
+    !BOARD_TEACHING_VERSIONS.has(model.version)
+  ) {
+    return false;
+  }
+  const subject = subjectCode ?? '';
   return (
-    model?.key === LESSON_BUDGET_V14_TEACHING_MODEL.key &&
-    typeof model?.version === 'string' &&
-    BOARD_TEACHING_VERSIONS.has(model.version) &&
-    BOARD_TEACHING_SUBJECTS.includes(subjectCode ?? '')
+    BOARD_TEACHING_SUBJECTS.includes(subject) ||
+    (BOARD_TEACHING_EXTRA_SUBJECTS_BY_VERSION.get(model.version) ?? []).includes(subject)
   );
 }
 
@@ -488,14 +534,21 @@ export function isOneSlideCheckLesson(
  * as warnings: no duration-triggered narration trim, no refused scene insert, no repair
  * folded into an existing slide because of the scene count, and no blocking budget
  * diagnostic. Every other lesson (g5.v14 included) keeps today's behaviour exactly.
+ * g5.v16 (owner DEC-09) keeps g5.v15's MATH depth path, so the versions are a set.
  */
+const MATH_V5_DEPTH_VERSIONS: ReadonlySet<string> = new Set([
+  LESSON_BUDGET_V15_TEACHING_MODEL.version,
+  LESSON_BUDGET_V16_TEACHING_MODEL.version,
+]);
+
 export function isMathV5Path(
   teachingModel: { key?: string | null; version?: string | null } | null | undefined,
   subjectCode: string | null | undefined,
 ): boolean {
   return (
     teachingModel?.key === LESSON_BUDGET_V15_TEACHING_MODEL.key &&
-    teachingModel?.version === LESSON_BUDGET_V15_TEACHING_MODEL.version &&
+    typeof teachingModel?.version === 'string' &&
+    MATH_V5_DEPTH_VERSIONS.has(teachingModel.version) &&
     (subjectCode ?? '').trim().toUpperCase() === 'MATH'
   );
 }

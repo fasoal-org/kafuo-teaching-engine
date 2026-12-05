@@ -190,10 +190,12 @@ describe('typed quiz questions (WP3) for capable and legacy clients', () => {
 describe('generation screen, condition 2 and the hold', () => {
   it('a pinned version never keeps a model-invented pause or activity', () => {
     const scene = slide([PAUSE, { id: 's', type: 'speech', text: 'x' }, ACTIVITY]);
-    for (const version of ['g5.v14', 'g5.v15', 'g5.v16', null]) {
+    for (const version of ['g5.v14', 'g5.v15', null]) {
       const screened = screenDevelopmentVisualActions(scene, { version });
       expect(screened.actions.map((a) => (a as { type: string }).type)).toEqual(['speech']);
     }
+    // g5.v16, the development version (owner batch e-22), keeps them.
+    expect(screenDevelopmentVisualActions(scene, { version: 'g5.v16' })).toBe(scene);
     const plain = slide([{ id: 's', type: 'speech', text: 'x' }]);
     expect(screenDevelopmentVisualActions(plain, { version: 'g5.v14' })).toBe(plain);
   });

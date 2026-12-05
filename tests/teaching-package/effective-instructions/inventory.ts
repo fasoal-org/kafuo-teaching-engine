@@ -32,6 +32,7 @@ import { dirname, join } from 'node:path';
 
 import {
   exerciseBlockRequirement,
+  isBoardTeachingModel,
   isBookPartPlacementModel,
   isGuideAnswerModel,
   isLearnerFirstModel,
@@ -236,6 +237,9 @@ export function generationInputFor(version: string, subject: string): Record<str
       : {}),
     // :1323 — every Kafuo request since Module 2 carries the Teaching Skills marker.
     governed: { contract: TEACHING_SKILLS_CONTRACT_V1, teachingModel: model, flow },
+    // :1328 — the lecture board's one switch (g5.v16 only since O-3 / d-10; never on a
+    // pinned version, so no pinned cell changes).
+    ...(isBoardTeachingModel(model, subject) ? { boardTeaching: true } : {}),
   };
 }
 

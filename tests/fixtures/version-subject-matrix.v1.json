@@ -1,6 +1,6 @@
 {
   "contract": "kafuo.version-subject-matrix.v1",
-  "description": "Global Teaching Performance DG1-WP4 T2 (staging part): which Teaching Model version gets which behaviour, and which subject gets which Skill, cap and board. Mirrored byte-identical in zakrly-backend tests/fixtures/version-subject-matrix.v1.json. Staging truth: g5.v1-g5.v15 (g5.v15 joined at the TE-J/BE-J landing, DEC-11). The lecture board is on no version in this table (owner, 5 Dec 2026, GTP run 2 O-3: g5.v16 only). g5.v15 MATH pins Mathematics Skill v5 (skillVersionOverrides; owner X2, 3 Dec 2026).",
+  "description": "Global Teaching Performance DG1-WP4 T2: which Teaching Model version gets which behaviour, and which subject gets which Skill, cap and board. Mirrored byte-identical in zakrly-backend tests/fixtures/version-subject-matrix.v1.json. Staging truth: g5.v1-g5.v16 (g5.v15 joined at the TE-J/BE-J landing, DEC-11; g5.v16, the development version, joined at GTP DG2 C0, owner DEC-09, assigned to no curriculum). The lecture board is on g5.v16 only (owner, 5 Dec 2026, GTP run 2 O-3 / d-10) for MATH, PHYSICS and CHEMISTRY, plus BIOLOGY on g5.v16 only (d-13, boardExtraSubjects). g5.v15 and g5.v16 MATH pin Mathematics Skill v5 (skillVersionOverrides; owner X2, 3 Dec 2026, and DEC-09).",
   "teachingModelKey": "g5",
   "versions": [
     "g5.v1",
@@ -17,18 +17,49 @@
     "g5.v12",
     "g5.v13",
     "g5.v14",
-    "g5.v15"
+    "g5.v15",
+    "g5.v16"
   ],
   "switches": {
-    "bookStructured": ["g5.v7", "g5.v8", "g5.v9", "g5.v10", "g5.v11", "g5.v12", "g5.v13", "g5.v14", "g5.v15"],
-    "teacherParity": ["g5.v8", "g5.v9", "g5.v10", "g5.v11", "g5.v12", "g5.v13", "g5.v14", "g5.v15"],
-    "subjectSkill": ["g5.v9", "g5.v10", "g5.v11", "g5.v12", "g5.v13", "g5.v14", "g5.v15"],
-    "openingBoxesExcluded": ["g5.v9", "g5.v10", "g5.v11", "g5.v12", "g5.v13", "g5.v14", "g5.v15"],
-    "learnerFirst": ["g5.v10", "g5.v11", "g5.v12", "g5.v13", "g5.v14", "g5.v15"],
-    "guideAnswer": ["g5.v11", "g5.v12", "g5.v13", "g5.v14", "g5.v15"],
-    "bookPartPlacement": ["g5.v12", "g5.v13", "g5.v14", "g5.v15"],
-    "lessonBudget": ["g5.v13", "g5.v14", "g5.v15"],
-    "boardTeaching": []
+    "bookStructured": [
+      "g5.v7",
+      "g5.v8",
+      "g5.v9",
+      "g5.v10",
+      "g5.v11",
+      "g5.v12",
+      "g5.v13",
+      "g5.v14",
+      "g5.v15",
+      "g5.v16"
+    ],
+    "teacherParity": [
+      "g5.v8",
+      "g5.v9",
+      "g5.v10",
+      "g5.v11",
+      "g5.v12",
+      "g5.v13",
+      "g5.v14",
+      "g5.v15",
+      "g5.v16"
+    ],
+    "subjectSkill": ["g5.v9", "g5.v10", "g5.v11", "g5.v12", "g5.v13", "g5.v14", "g5.v15", "g5.v16"],
+    "openingBoxesExcluded": [
+      "g5.v9",
+      "g5.v10",
+      "g5.v11",
+      "g5.v12",
+      "g5.v13",
+      "g5.v14",
+      "g5.v15",
+      "g5.v16"
+    ],
+    "learnerFirst": ["g5.v10", "g5.v11", "g5.v12", "g5.v13", "g5.v14", "g5.v15", "g5.v16"],
+    "guideAnswer": ["g5.v11", "g5.v12", "g5.v13", "g5.v14", "g5.v15", "g5.v16"],
+    "bookPartPlacement": ["g5.v12", "g5.v13", "g5.v14", "g5.v15", "g5.v16"],
+    "lessonBudget": ["g5.v13", "g5.v14", "g5.v15", "g5.v16"],
+    "boardTeaching": ["g5.v16"]
   },
   "switchOwners": {
     "teachingEngine": [
@@ -49,7 +80,10 @@
       "bookPartPlacement"
     ]
   },
-  "identityBumps": [["g5.v13", "g5.v14"]],
+  "identityBumps": [
+    ["g5.v13", "g5.v14"],
+    ["g5.v15", "g5.v16"]
+  ],
   "subjects": ["MATH", "PHYSICS", "CHEMISTRY", "BIOLOGY", "ARABIC", "SOCIAL_STUDIES", "ENGLISH"],
   "subjectSkills": {
     "MATH": { "skillId": "mathematics-academic-teaching", "version": "v4" },
@@ -61,8 +95,11 @@
     "ENGLISH": null
   },
   "skillVersionOverrides": {
-    "g5.v15": { "MATH": { "skillId": "mathematics-academic-teaching", "version": "v5" } }
+    "g5.v15": { "MATH": { "skillId": "mathematics-academic-teaching", "version": "v5" } },
+    "g5.v16": { "MATH": { "skillId": "mathematics-academic-teaching", "version": "v5" } }
   },
+  "boardSubjects": ["MATH", "PHYSICS", "CHEMISTRY"],
+  "boardExtraSubjects": { "g5.v16": ["BIOLOGY"] },
   "oneSlideCheckSubjects": ["MATH"],
   "lessonBudgetCaps": {
     "MATH": { "maxScenes": 30, "maxExplanationMinutes": 30 },

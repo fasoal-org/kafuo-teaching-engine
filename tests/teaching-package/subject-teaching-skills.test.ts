@@ -107,11 +107,13 @@ describe('subject → Skill map', () => {
     expect(Object.keys(SUBJECT_TEACHING_SKILLS)).toEqual([...SUBJECTS]);
   });
 
-  it('pins Mathematics Skill v5 to g5.v15 only (decision X2, owner 3 Dec 2026)', () => {
-    expect(subjectTeachingSkillFor('MATH', 'g5.v15')).toEqual({
-      skillId: 'mathematics-academic-teaching',
-      version: 'v5',
-    });
+  it('pins Mathematics Skill v5 to g5.v15 and g5.v16 (decision X2, owner 3 Dec 2026; DEC-09)', () => {
+    for (const version of ['g5.v15', 'g5.v16']) {
+      expect(subjectTeachingSkillFor('MATH', version)).toEqual({
+        skillId: 'mathematics-academic-teaching',
+        version: 'v5',
+      });
+    }
     for (const version of ['g5.v14', 'g5.v13', 'g5.v9', null, undefined]) {
       expect(subjectTeachingSkillFor('MATH', version)).toEqual({
         skillId: 'mathematics-academic-teaching',

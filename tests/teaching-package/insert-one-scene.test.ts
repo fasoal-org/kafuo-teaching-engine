@@ -395,9 +395,9 @@ describe('insertOneScene — lecture board (W3)', () => {
       .boardTeaching;
   };
 
-  it('passes boardTeaching for g5.v16 MATH, PHYSICS and CHEMISTRY only', async () => {
+  it('passes boardTeaching for g5.v16 MATH, PHYSICS, CHEMISTRY and BIOLOGY only (d-13)', async () => {
     expect(await boardOptionOf(BOARD_V)).toBe(true);
-    for (const subjectCode of ['PHYSICS', 'CHEMISTRY']) {
+    for (const subjectCode of ['PHYSICS', 'CHEMISTRY', 'BIOLOGY']) {
       expect(await boardOptionOf(BOARD_V, { ...stage, subjectCode } as AppStage)).toBe(true);
     }
     for (const version of ['g5.v10', 'g5.v11', 'g5.v12', 'g5.v13', 'g5.v14', 'g5.v15']) {
@@ -405,7 +405,13 @@ describe('insertOneScene — lecture board (W3)', () => {
     }
     expect(await boardOptionOf(BOARD_V, stage)).toBeUndefined();
     expect(
-      await boardOptionOf(BOARD_V, { ...stage, subjectCode: 'BIOLOGY' } as AppStage),
+      await boardOptionOf({ key: 'g5', version: 'g5.v15' }, {
+        ...stage,
+        subjectCode: 'BIOLOGY',
+      } as AppStage),
+    ).toBeUndefined();
+    expect(
+      await boardOptionOf(BOARD_V, { ...stage, subjectCode: 'ARABIC' } as AppStage),
     ).toBeUndefined();
   });
 

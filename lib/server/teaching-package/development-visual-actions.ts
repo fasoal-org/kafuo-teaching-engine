@@ -3,8 +3,8 @@
  * teaching additions of `@openmaic/dsl` 0.11.7 (`annotate`, `reveal`, `target`, `anchor`,
  * measured speech durations, split at cue). Versions are the switch (no feature flag).
  *
- * The set is EMPTY on staging: g5.v16, the development version (DEC-09), exists only after
- * the TE-J landing (run log F-01), and joins here in that change. So every pinned version
+ * The set holds g5.v16 only, the development version (DEC-09), which joined here in the
+ * change that created it (owner batch e-22, GTP DG2 C0). Every pinned version
  * (g5.v1–g5.v15) and every ungoverned generation keeps today's output:
  *
  * - `screenDevelopmentVisualActions` runs at the generation sites (generate, regenerate,
@@ -18,9 +18,12 @@ import {
   isDevelopmentVisualAction,
   projectActionsFor,
 } from '@/lib/delivery/visual-action-compatibility';
+import { LESSON_BUDGET_V16_TEACHING_MODEL } from '@/lib/server/teaching-package/book-coverage';
 
-/** The development versions that generate the DG4 additions. g5.v16 joins at the landing. */
-export const DEVELOPMENT_VISUAL_MODEL_VERSIONS: ReadonlySet<string> = new Set<string>();
+/** The development versions that generate the DG4 additions: g5.v16 only (e-22). */
+export const DEVELOPMENT_VISUAL_MODEL_VERSIONS: ReadonlySet<string> = new Set<string>([
+  LESSON_BUDGET_V16_TEACHING_MODEL.version,
+]);
 
 type ModelLike = { key?: string; version?: string | null } | null | undefined;
 

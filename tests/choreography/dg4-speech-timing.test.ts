@@ -34,10 +34,19 @@ const PINNED = [
   'g5.v15',
 ];
 
-describe('version gate (versions are the switch; empty until g5.v16 lands)', () => {
+describe('version gate (versions are the switch; g5.v16 only, owner batch e-22)', () => {
+  it('g5.v16 generates the DG4 additions; g5.v1–g5.v15 never join the set', () => {
+    expect([...DEVELOPMENT_VISUAL_MODEL_VERSIONS]).toEqual(['g5.v16']);
+    for (const version of PINNED)
+      expect(DEVELOPMENT_VISUAL_MODEL_VERSIONS.has(version)).toBe(false);
+    const development = { key: 'g5', version: 'g5.v16' };
+    expect(allowsDevelopmentVisualActions(development)).toBe(true);
+    expect(recordsMeasuredSpeechDuration(development)).toBe(true);
+    expect(splitAtCueSelectable(development)).toBe(true);
+  });
+
   it('no pinned or unknown version generates any DG4 addition', () => {
-    expect([...DEVELOPMENT_VISUAL_MODEL_VERSIONS]).toEqual([]);
-    for (const version of [...PINNED, 'g5.v16', '', 'unknown']) {
+    for (const version of [...PINNED, 'g5.v17', '', 'unknown']) {
       const model = { key: 'g5', version };
       expect(allowsDevelopmentVisualActions(model)).toBe(false);
       expect(recordsMeasuredSpeechDuration(model)).toBe(false);

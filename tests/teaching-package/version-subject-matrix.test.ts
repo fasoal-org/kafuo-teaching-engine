@@ -51,6 +51,8 @@ interface Matrix {
   subjects: string[];
   subjectSkills: Record<string, { skillId: string; version: string } | null>;
   skillVersionOverrides: Record<string, Record<string, { skillId: string; version: string }>>;
+  boardSubjects: string[];
+  boardExtraSubjects: Record<string, string[]>;
   oneSlideCheckSubjects: string[];
   lessonBudgetCaps: Record<string, { maxScenes: number; maxExplanationMinutes: number }>;
 }
@@ -230,14 +232,22 @@ describe('DG1-WP4 T2 matrix (TE half, staging g5.v1–g5.v14)', () => {
     it('the board switch answers exactly the table on every version × subject', () => {
       // Owner, 5 Dec 2026 (GTP run 2, O-3 / d-10): the board is on the development
       // version only; every pinned version stays off on every subject, unrouted included.
+      // d-13: BIOLOGY is a board subject on g5.v16 only (`boardExtraSubjects`).
+      expect(MATRIX.switches.boardTeaching).toEqual(['g5.v16']);
+      expect(MATRIX.boardSubjects).toEqual([...bookCoverage.BOARD_TEACHING_SUBJECTS]);
       const on = new Set(MATRIX.switches.boardTeaching);
       for (const version of MATRIX.versions) {
+        const subjects = [...MATRIX.boardSubjects, ...(MATRIX.boardExtraSubjects[version] ?? [])];
         for (const subject of [...MATRIX.subjects, null]) {
-          const expected =
-            on.has(version) && ['MATH', 'PHYSICS', 'CHEMISTRY'].includes(subject ?? '');
+          const expected = on.has(version) && subjects.includes(subject ?? '');
           expect(isBoard(model(version), subject), `${version} ${subject}`).toBe(expected);
         }
       }
+      for (const version of MATRIX.versions.filter((v) => v !== 'g5.v16')) {
+        expect(on.has(version), version).toBe(false);
+      }
+      expect(isBoard(model('g5.v16'), 'BIOLOGY')).toBe(true);
+      expect(isBoard(model('g5.v15'), 'BIOLOGY')).toBe(false);
       expect(isBoard(model('g5.v99'), 'MATH')).toBe(false);
       expect(isBoard({ key: 'other', version: 'g5.v16' }, 'MATH')).toBe(false);
       expect(isBoard(null, 'MATH')).toBe(false);
@@ -296,22 +306,6 @@ describe('DG1-WP4 T2 matrix (TE half, staging g5.v1–g5.v14)', () => {
         'utf8',
       );
       expect(source).toMatch(/stored\.map\(\(scene\) => withoutLectureBoard\(scene\)\)/);
-    });
-  });
-
-  describe('M6 (staging): the lecture board', () => {
-    it('no table version is a board version: the board landed off on g5.v14 and g5.v15', () => {
-      // DEC-11 landed with TE-J's `isBoardTeachingModel`. Owner, 5 Dec 2026 (GTP run 2,
-      // O-3): the board is `g5.v16` only, so every version in this table (g5.v1–g5.v14,
-      // plus g5.v15) stays off on every subject, and their generation is unchanged.
-      expect(MATRIX.switches.boardTeaching).toEqual([]);
-      const isBoard = bookCoverage.isBoardTeachingModel;
-      for (const version of MATRIX.versions) {
-        for (const subject of ['MATH', 'PHYSICS', 'CHEMISTRY', 'BIOLOGY', 'ARABIC']) {
-          expect(isBoard({ key: MATRIX.teachingModelKey, version }, subject)).toBe(false);
-        }
-      }
-      expect(isBoard({ key: MATRIX.teachingModelKey, version: 'g5.v16' }, 'MATH')).toBe(true);
     });
   });
 

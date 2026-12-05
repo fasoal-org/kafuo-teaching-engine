@@ -2,7 +2,7 @@
   "contract": "kafuo.subject-teaching-skills.v1",
   "teachingModel": {
     "key": "g5",
-    "versions": ["g5.v15", "g5.v14", "g5.v13", "g5.v12", "g5.v11", "g5.v10", "g5.v9"]
+    "versions": ["g5.v16", "g5.v15", "g5.v14", "g5.v13", "g5.v12", "g5.v11", "g5.v10", "g5.v9"]
   },
   "stage": "outcome_visual_explanations",
   "requirement": { "scope": "every_instructional_scene", "role": "primary" },
@@ -15,6 +15,9 @@
   },
   "versionOverrides": {
     "g5.v15": {
+      "MATH": { "skillId": "mathematics-academic-teaching", "version": "v5" }
+    },
+    "g5.v16": {
       "MATH": { "skillId": "mathematics-academic-teaching", "version": "v5" }
     }
   }

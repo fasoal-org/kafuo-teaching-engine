@@ -448,13 +448,14 @@ describe('teaching package generation runner — Kafuo Layer B', () => {
     vi.restoreAllMocks();
   });
 
-  // Owner, 5 Dec 2026 (GTP run 2, O-3): the board version is `g5.v16` only.
-  it('hands generation boardTeaching for g5.v16 MATH, PHYSICS and CHEMISTRY only (§5.2, W4, O-3)', async () => {
+  // Owner, 5 Dec 2026 (GTP run 2, O-3): the board version is `g5.v16` only; d-13 adds
+  // BIOLOGY on g5.v16 only.
+  it('hands generation boardTeaching for g5.v16 MATH, PHYSICS, CHEMISTRY and BIOLOGY only (§5.2, W4, O-3, d-13)', async () => {
     const boardVersion = { key: 'g5', version: 'g5.v16' };
     const offering = (code: string) => ({ ...kafuoContext().subjectOffering!, code });
     await startKafuo({ ...kafuoContext(), teachingModel: boardVersion });
     expect(mocks.generateClassroom.mock.calls[0]![0]).toMatchObject({ boardTeaching: true });
-    for (const code of ['PHYSICS', 'CHEMISTRY']) {
+    for (const code of ['PHYSICS', 'CHEMISTRY', 'BIOLOGY']) {
       mocks.generateClassroom.mockClear();
       await startKafuo({
         ...kafuoContext(),
@@ -471,9 +472,15 @@ describe('teaching package generation runner — Kafuo Layer B', () => {
       })),
       {
         ...kafuoContext(),
-        teachingModel: boardVersion,
+        teachingModel: { key: 'g5', version: 'g5.v15' },
         subjectCode: 'BIOLOGY',
         subjectOffering: offering('BIOLOGY'),
+      },
+      {
+        ...kafuoContext(),
+        teachingModel: boardVersion,
+        subjectCode: 'ARABIC',
+        subjectOffering: offering('ARABIC'),
       },
     ]) {
       mocks.generateClassroom.mockClear();

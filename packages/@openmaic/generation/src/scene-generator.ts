@@ -509,10 +509,13 @@ const NO_SKILL_CONTEXT: SceneSkillPromptContext = { hasSkillContext: false, skil
 
 /**
  * g5.v13, g5.v14 (owner, 2 Dec 2026: g5.v13 under a new identity) and g5.v15 (owner,
- * 3 Dec 2026: g5.v14 under a new identity) share every behaviour here.
+ * 3 Dec 2026: g5.v14 under a new identity) share every behaviour here, and so does
+ * g5.v16 (owner DEC-09: g5.v15 under its own identity, the development version).
  */
 function isLessonBudgetVersion(version: string | undefined): boolean {
-  return version === 'g5.v13' || version === 'g5.v14' || version === 'g5.v15';
+  return (
+    version === 'g5.v13' || version === 'g5.v14' || version === 'g5.v15' || version === 'g5.v16'
+  );
 }
 
 export interface SceneFlowPromptContext {
