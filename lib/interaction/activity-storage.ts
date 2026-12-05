@@ -173,6 +173,11 @@ export interface PendingActivityOutcome {
    * learner (409 `learner_changed`).
    */
   learnerKey?: string;
+  /**
+   * GTP fix-plan V1.1 B4 (K2): a retake's superseded key ("answer again"). Part of the posted
+   * body, so every retry carries it (the backend's envelope includes it).
+   */
+  supersedesSubmissionKey?: string;
 }
 
 /** What a send returns: the backend's grade, or `null` when the post got no answer. */
@@ -191,6 +196,8 @@ export type ActivityOutcomeSend<R extends ActivityOutcomeReply = ActivityOutcome
   submissionKey: string;
   /** B2: the entry's bound learner key, when it has one. */
   learnerKey?: string;
+  /** B4: the retake's superseded key, when it is one. */
+  supersedesSubmissionKey?: string;
 }) => Promise<R | null>;
 
 function outboxPrefix(partition: string, stageId?: string): string {
@@ -328,6 +335,8 @@ export function activityOutcomeNeedsAnswerAgain(
 }
 
 export function savePendingOutcome(partition: string, entry: PendingActivityOutcome): void {
+  // B4: an entry written explicitly is live again (late replies check before any write).
+  retiredOutboxKeys.delete(outboxKey(partition, entry));
   const store = writable(partition);
   if (!store) return;
   try {
@@ -362,7 +371,9 @@ function readPending(raw: string | null): PendingActivityOutcome | null {
       typeof entry.activityId !== 'string' ||
       !outcomes.includes(entry.outcome as string) ||
       (entry.sync !== 'pending' && entry.sync !== 'failed') ||
-      (entry.recordState !== undefined && entry.recordState !== 'uncertain')
+      (entry.recordState !== undefined && entry.recordState !== 'uncertain') ||
+      (entry.supersedesSubmissionKey !== undefined &&
+        typeof entry.supersedesSubmissionKey !== 'string')
     ) {
       return null;
     }
@@ -406,8 +417,22 @@ export function removeUncertainActivityOutcomes(
   filter: { stageId: string; sceneId: string; activityId: string },
 ): void {
   for (const entry of pendingActivityOutcomes(partition, filter)) {
-    if (entry.recordState === 'uncertain') removePendingOutcome(partition, entry);
+    if (entry.recordState === 'uncertain') retirePendingOutcome(partition, entry);
   }
+}
+
+/**
+ * GTP fix-plan V1.1 B4 (I-1, R3-06): outbox keys a newer answer replaced (retired), in this
+ * page. A reply that arrives later for one of them settles nothing: it neither revives nor
+ * rewrites the retired entry (its fact is on the backend row). Kept in memory, so blocked
+ * storage cannot hide a live entry; a reload has no post in flight for a retired key.
+ */
+const retiredOutboxKeys = new Set<string>();
+
+/** B4: an activity entry replaced by a newer answer ("answer again", a new key). */
+export function retirePendingOutcome(partition: string, entry: PendingActivityOutcome): void {
+  retiredOutboxKeys.add(outboxKey(partition, entry));
+  removePendingOutcome(partition, entry);
 }
 
 /** Posts in flight, by submission key: a retry never runs twice at once. */
@@ -417,7 +442,8 @@ const inFlight = new Map<string, Promise<unknown>>();
  * Post one submission (first post or retry) and settle its outbox entry from the reply:
  * recorded → removed; no answer, or unrecorded and retryable → kept `pending` (an `uncertain`
  * reply marks it so: challenge fix 2); unrecorded and not retryable → `failed`.
- * A post already in flight for the same key is joined, not repeated.
+ * A post already in flight for the same key is joined, not repeated. B4: a reply for an entry
+ * retired meanwhile settles nothing.
  */
 export function sendActivityOutcome<R extends ActivityOutcomeReply>(
   partition: string,
@@ -433,9 +459,13 @@ export function sendActivityOutcome<R extends ActivityOutcomeReply>(
     ...(entry.response !== undefined ? { response: entry.response } : {}),
     submissionKey: entry.submissionKey,
     ...(entry.learnerKey !== undefined ? { learnerKey: entry.learnerKey } : {}),
+    ...(entry.supersedesSubmissionKey !== undefined
+      ? { supersedesSubmissionKey: entry.supersedesSubmissionKey }
+      : {}),
   })
     .catch(() => null)
     .then((reply) => {
+      if (retiredOutboxKeys.has(outboxKey(partition, entry))) return reply;
       if (reply?.recorded === true) removePendingOutcome(partition, entry);
       else if (reply && reply.retryable !== true) {
         // Never retried: the learner's response is not needed any more, so it is not kept
@@ -494,6 +524,8 @@ export interface PendingQuizGrade {
   recordState?: string;
   /** GTP fix-plan V1.1 B2: the per-Stage learner key the quiz view was mounted with. */
   learnerKey?: string;
+  /** GTP fix-plan V1.1 B4 (K2): a retake's superseded key; posted on every retry. */
+  supersedesSubmissionKey?: string;
 }
 
 function quizOutboxPrefix(partition: string, stageId: string, sceneId: string): string {
@@ -516,7 +548,9 @@ function readPendingQuizGrade(raw: string | null): PendingQuizGrade | null {
       typeof entry.answers !== 'object' ||
       Array.isArray(entry.answers) ||
       (entry.recordState !== undefined && typeof entry.recordState !== 'string') ||
-      (entry.learnerKey !== undefined && typeof entry.learnerKey !== 'string')
+      (entry.learnerKey !== undefined && typeof entry.learnerKey !== 'string') ||
+      (entry.supersedesSubmissionKey !== undefined &&
+        typeof entry.supersedesSubmissionKey !== 'string')
     ) {
       return null;
     }
@@ -527,6 +561,9 @@ function readPendingQuizGrade(raw: string | null): PendingQuizGrade | null {
       answers: entry.answers,
       ...(entry.recordState !== undefined ? { recordState: entry.recordState } : {}),
       ...(entry.learnerKey !== undefined ? { learnerKey: entry.learnerKey } : {}),
+      ...(entry.supersedesSubmissionKey !== undefined
+        ? { supersedesSubmissionKey: entry.supersedesSubmissionKey }
+        : {}),
     };
   } catch {
     return null;
@@ -534,6 +571,8 @@ function readPendingQuizGrade(raw: string | null): PendingQuizGrade | null {
 }
 
 export function savePendingQuizGrade(partition: string, entry: PendingQuizGrade): void {
+  // B4: an entry written explicitly is live again (late replies check before any write).
+  retiredOutboxKeys.delete(quizOutboxKey(partition, entry));
   const store = writable(partition);
   if (!store) return;
   try {
@@ -554,6 +593,76 @@ export function removePendingQuizGrade(partition: string, entry: PendingQuizGrad
     // ignore
   }
   removeSyncMeta(partition, quizOutboxKey(partition, entry));
+}
+
+/** B4: a quiz grade replaced by a newer answer (a retake under a new key). */
+export function retirePendingQuizGrade(partition: string, entry: PendingQuizGrade): void {
+  retiredOutboxKeys.add(quizOutboxKey(partition, entry));
+  removePendingQuizGrade(partition, entry);
+}
+
+/** B4: whether a late reply for this quiz grade must settle nothing (its entry was retired). */
+export function isPendingQuizGradeRetired(partition: string, entry: PendingQuizGrade): boolean {
+  return retiredOutboxKeys.has(quizOutboxKey(partition, entry));
+}
+
+/**
+ * B4 (K2): "answer again" on a quiz whose grade is unresolved stores the key the next attempt's
+ * grade supersedes, per quiz scene in the learner's partition, so a reload before that answer
+ * keeps it. The first grade post of the next attempt takes it onto its entry
+ * ({@link takeQuizRetakeLineage}); it is never sent twice from here.
+ */
+function quizLineageKey(partition: string, filter: { stageId: string; sceneId: string }) {
+  return `${partitionPrefix(partition)}quizlineage:${[filter.stageId, filter.sceneId]
+    .map(encodeURIComponent)
+    .join(':')}`;
+}
+
+export function saveQuizRetakeLineage(
+  partition: string,
+  filter: { stageId: string; sceneId: string },
+  supersedesSubmissionKey: string,
+): void {
+  const store = writable(partition);
+  if (!store) return;
+  try {
+    store.setItem(quizLineageKey(partition, filter), JSON.stringify({ supersedesSubmissionKey }));
+  } catch {
+    // Quota or blocked storage: the retake is posted without its lineage (today's behaviour).
+  }
+}
+
+export function loadQuizRetakeLineage(
+  partition: string,
+  filter: { stageId: string; sceneId: string },
+): string | null {
+  const store = storage();
+  if (!store || activityPartition() !== partition) return null;
+  try {
+    const raw = store.getItem(quizLineageKey(partition, filter));
+    const parsed = raw ? (JSON.parse(raw) as { supersedesSubmissionKey?: unknown }) : null;
+    return typeof parsed?.supersedesSubmissionKey === 'string'
+      ? parsed.supersedesSubmissionKey
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/** B4: the stored retake lineage of a quiz scene, removed as it is taken. */
+export function takeQuizRetakeLineage(
+  partition: string,
+  filter: { stageId: string; sceneId: string },
+): string | null {
+  const lineage = loadQuizRetakeLineage(partition, filter);
+  if (lineage !== null) {
+    try {
+      storage()?.removeItem(quizLineageKey(partition, filter));
+    } catch {
+      // ignore
+    }
+  }
+  return lineage;
 }
 
 /**
@@ -622,7 +731,8 @@ export function removeUncertainQuizGrades(
       (entry.recordState === 'uncertain' || entry.recordState === undefined) &&
       entry.submissionKey !== submissionKey
     ) {
-      removePendingQuizGrade(partition, entry);
+      // B4: retired, so a late reply for it never writes it back.
+      retirePendingQuizGrade(partition, entry);
     }
   }
 }
@@ -642,6 +752,41 @@ export interface ActivityAttemptLedger {
   currentOutcome: PendingActivityOutcome['outcome'] | null;
   lastStatus: string | null;
   priorStatus: string | null;
+  /**
+   * GTP fix-plan V1.1 B4 (K2): the key the NEXT submission supersedes, set by "answer again"
+   * and moved onto that submission's outbox entry (kept here across a reload meanwhile).
+   */
+  supersedesKey?: string | null;
+  /**
+   * B4: the current submission's lineage refusal (codes and keys only), so the note and its
+   * "answer again" survive a reload. `currentSubmissionKey`: the lineage's newest key.
+   */
+  conflict?: ActivityLineageConflict | null;
+}
+
+export interface ActivityLineageConflict {
+  state: 'answered_elsewhere' | 'superseded' | 'already_superseded';
+  submissionKey: string;
+  currentSubmissionKey: string | null;
+}
+
+function readConflict(value: unknown): ActivityLineageConflict | null {
+  const conflict = value as Partial<ActivityLineageConflict> | null | undefined;
+  if (
+    !conflict ||
+    (conflict.state !== 'answered_elsewhere' &&
+      conflict.state !== 'superseded' &&
+      conflict.state !== 'already_superseded') ||
+    typeof conflict.submissionKey !== 'string'
+  ) {
+    return null;
+  }
+  return {
+    state: conflict.state,
+    submissionKey: conflict.submissionKey,
+    currentSubmissionKey:
+      typeof conflict.currentSubmissionKey === 'string' ? conflict.currentSubmissionKey : null,
+  };
 }
 
 const EMPTY_LEDGER: ActivityAttemptLedger = {
@@ -681,6 +826,8 @@ export function loadAttemptLedger(
           : null,
       lastStatus: typeof parsed.lastStatus === 'string' ? parsed.lastStatus : null,
       priorStatus: typeof parsed.priorStatus === 'string' ? parsed.priorStatus : null,
+      ...(typeof parsed.supersedesKey === 'string' ? { supersedesKey: parsed.supersedesKey } : {}),
+      ...(readConflict(parsed.conflict) ? { conflict: readConflict(parsed.conflict) } : {}),
     };
   } catch {
     return EMPTY_LEDGER;

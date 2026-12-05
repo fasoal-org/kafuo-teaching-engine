@@ -683,4 +683,61 @@ describe('learner-stage calls (C3–C5)', () => {
       }),
     ).rejects.toMatchObject({ status: 409, recordState: null });
   });
+
+  // GTP fix-plan V1.1 B4 (K2): a retake carries `supersedesSubmissionKey`; the refusal of a
+  // second supersede carries the lineage's `currentSubmissionKey`.
+  it('B4: supersedesSubmissionKey is posted; already_superseded carries currentSubmissionKey', async () => {
+    const refusal = stub(() =>
+      json(409, {
+        error: {
+          code: 'teaching_stage_attempt_already_superseded',
+          currentSubmissionKey: 'act:a1:3:new',
+        },
+      }),
+    );
+    await expect(
+      client(refusal.fetchImpl).recordActivityOutcome({
+        ...SCOPE,
+        activityId: 'a1',
+        outcome: 'answered',
+        response: '5',
+        submissionKey: 'act:a1:2:k',
+        supersedesSubmissionKey: 'act:a1:1:k',
+      }),
+    ).rejects.toMatchObject({
+      status: 409,
+      code: 'teaching_stage_attempt_already_superseded',
+      currentSubmissionKey: 'act:a1:3:new',
+    });
+    expect(JSON.parse(String(refusal.captured[0]!.init.body))).toMatchObject({
+      submissionKey: 'act:a1:2:k',
+      supersedesSubmissionKey: 'act:a1:1:k',
+    });
+    await expect(
+      client(refusal.fetchImpl).gradeLearnerStageQuiz({
+        ...SCOPE,
+        sceneId: 'scene-q',
+        answers: { q1: ['A'] },
+        submissionKey: 'sub-q:2',
+        supersedesSubmissionKey: 'sub-q',
+      }),
+    ).rejects.toMatchObject({ currentSubmissionKey: 'act:a1:3:new' });
+    expect(JSON.parse(String(refusal.captured[1]!.init.body))).toMatchObject({
+      supersedesSubmissionKey: 'sub-q',
+    });
+    // A refusal without one carries none.
+    const elsewhere = stub(() =>
+      json(409, { error: { code: 'teaching_stage_answered_elsewhere' } }),
+    );
+    await expect(
+      client(elsewhere.fetchImpl).recordActivityOutcome({
+        ...SCOPE,
+        activityId: 'a1',
+        outcome: 'skipped',
+      }),
+    ).rejects.toMatchObject({
+      code: 'teaching_stage_answered_elsewhere',
+      currentSubmissionKey: null,
+    });
+  });
 });

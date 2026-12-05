@@ -177,6 +177,44 @@ export function isStaffPreviewRefusal(status: number, body: unknown): boolean {
   return status === 403 && errorCodeOf(body) === STAFF_PREVIEW_ONLY_CODE;
 }
 
+/**
+ * GTP fix-plan V1.1 B4 (K2): the backend's retake-lineage refusals (409, nothing graded,
+ * never retried), by the state the learner sees:
+ * - `answered_elsewhere`: the same key is bound to another answer (another device); the
+ *   learner may see that attempt (B3 read) or answer again;
+ * - `superseded`: this attempt was already retaken (history only);
+ * - `already_superseded`: the old attempt this retake names was already retaken elsewhere;
+ *   `currentSubmissionKey` is the lineage's newest key (answer again supersedes it).
+ */
+export type LineageState = 'answered_elsewhere' | 'superseded' | 'already_superseded';
+
+export interface LineageRefusal {
+  state: LineageState;
+  currentSubmissionKey: string | null;
+}
+
+const LINEAGE_CODES: Readonly<Record<string, LineageState>> = {
+  teaching_stage_answered_elsewhere: 'answered_elsewhere',
+  teaching_stage_attempt_superseded: 'superseded',
+  teaching_stage_attempt_already_superseded: 'already_superseded',
+};
+
+/** B4: the lineage state of a backend error code (`null`: not a lineage refusal). */
+export function lineageStateOf(code: string | null | undefined): LineageState | null {
+  return typeof code === 'string' && Object.hasOwn(LINEAGE_CODES, code)
+    ? LINEAGE_CODES[code]!
+    : null;
+}
+
+export function lineageRefusalOf(status: number, body: unknown): LineageRefusal | null {
+  if (status !== 409) return null;
+  const state = lineageStateOf(errorCodeOf(body));
+  if (!state) return null;
+  const current = (body as { error?: { currentSubmissionKey?: unknown } } | null)?.error
+    ?.currentSubmissionKey;
+  return { state, currentSubmissionKey: typeof current === 'string' ? current : null };
+}
+
 /** GTP remediation I-1: the backend's refusal for a grading outcome that is unknown. */
 export const OUTCOME_UNCERTAIN_CODE = 'teaching_stage_quiz_outcome_uncertain';
 
@@ -291,6 +329,8 @@ export interface RemoteActivityGrade {
    * `feedback` is null): the feedback was shown at submission. Only when sent.
    */
   feedbackAvailable?: boolean;
+  /** GTP fix-plan V1.1 B4 (K2): the lineage's newest key, on `already_superseded` only. */
+  currentSubmissionKey?: string;
 }
 
 /**
@@ -311,6 +351,8 @@ export async function recordActivityOutcome(
     outcome: 'answered' | 'timed_out' | 'skipped';
     response?: string;
     submissionKey?: string;
+    /** GTP fix-plan V1.1 B4 (K2): a retake's superseded key (only with `submissionKey`). */
+    supersedesSubmissionKey?: string;
     /** GTP fix-plan V1.1 B2: the learner key the panel was mounted with. */
     learnerKey?: string | null;
   },
@@ -333,12 +375,17 @@ export async function recordActivityOutcome(
     }
     // K1: a staff-preview refusal (like every other definitive refusal) is unrecorded and
     // not retryable: the outbox settles it as `failed` and never posts it again.
+    // B4: so is a lineage refusal; `already_superseded` names the lineage's newest key.
+    const lineage = lineageRefusalOf(result.status, result.body);
     return {
       ...unrecorded,
       recorded: false,
       retryable: false,
       recordState: 'failed',
       provenance: null,
+      ...(lineage?.currentSubmissionKey
+        ? { currentSubmissionKey: lineage.currentSubmissionKey }
+        : {}),
     };
   }
   if (!result.body || typeof result.body !== 'object') return null;
@@ -390,6 +437,8 @@ export async function gradeLearnerQuizResponse(
     sceneId: string;
     answers: Record<string, unknown>;
     submissionKey?: string;
+    /** GTP fix-plan V1.1 B4 (K2): a retake's superseded key (only with `submissionKey`). */
+    supersedesSubmissionKey?: string;
     /** GTP fix-plan V1.1 B2: the learner key the quiz view was mounted with. */
     learnerKey?: string | null;
   },
@@ -403,6 +452,8 @@ export async function gradeLearnerQuizResponse(
   learnerChanged: boolean;
   /** K1: 403 `teaching_stage_staff_preview_only` (nothing recorded; never graded locally). */
   staffPreviewOnly: boolean;
+  /** B4: a lineage refusal (nothing graded; never retried, never graded locally). */
+  lineage: LineageRefusal | null;
   body: Record<string, unknown> | null;
 }> {
   const result = await postLearnerStage('learner-quiz-grades', learnerBody(input), fetchImpl);
@@ -413,6 +464,7 @@ export async function gradeLearnerQuizResponse(
     inProgress: !result.ok && isInProgressRefusal(result.status, result.body),
     learnerChanged: !result.ok && isLearnerChangedRefusal(result.status, result.body),
     staffPreviewOnly: !result.ok && isStaffPreviewRefusal(result.status, result.body),
+    lineage: result.ok ? null : lineageRefusalOf(result.status, result.body),
     body:
       result.body && typeof result.body === 'object' && !Array.isArray(result.body)
         ? (result.body as Record<string, unknown>)
@@ -513,6 +565,22 @@ export interface LearnerGradeRecord {
   recordState: string | null;
   retryable: boolean;
   provenance: string | null;
+  /** GTP fix-plan V1.1 B4: on a lineage refusal (`already_superseded`), the newest key. */
+  currentSubmissionKey?: string;
+}
+
+/**
+ * B4: the record a lineage refusal shows (`recordState` = its {@link LineageState}): not
+ * recorded, not retried; the learner answers again (or, B3, sees that attempt).
+ */
+export function lineageRecordOf(lineage: LineageRefusal): LearnerGradeRecord {
+  return {
+    recorded: false,
+    recordState: lineage.state,
+    retryable: false,
+    provenance: null,
+    ...(lineage.currentSubmissionKey ? { currentSubmissionKey: lineage.currentSubmissionKey } : {}),
+  };
 }
 
 export function learnerGradeRecordOf(grade: Record<string, unknown>): LearnerGradeRecord {

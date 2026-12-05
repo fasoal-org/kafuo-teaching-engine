@@ -35,7 +35,7 @@ import {
   type ActivityEvaluationResult,
   type ActivityResponseStatus,
 } from '@/lib/interaction/activity';
-import type { RemoteActivityGrade } from '@/lib/playback/attempt-hold';
+import { lineageStateOf, type RemoteActivityGrade } from '@/lib/playback/attempt-hold';
 import { isLearnerBindingCurrent, type LearnerBinding } from '@/lib/classroom/learner-binding';
 import {
   availableHelpRungs,
@@ -59,11 +59,13 @@ import {
   openActivityPartition,
   pendingActivityOutcomes,
   removeUncertainActivityOutcomes,
+  retirePendingOutcome,
   saveActivityState,
   saveAttemptLedger,
   savePendingOutcome,
   sendActivityOutcome,
   type ActivityAttemptLedger,
+  type ActivityLineageConflict,
   type ActivityOutcomeSend,
   type PendingActivityOutcome,
 } from '@/lib/interaction/activity-storage';
@@ -134,6 +136,8 @@ export function ActivityPanel({
     response?: string;
     submissionKey: string;
     learnerKey?: string;
+    /** GTP fix-plan V1.1 B4 (K2): a retake's superseded key ("answer again"). */
+    supersedesSubmissionKey?: string;
   }) => Promise<RemoteActivityGrade | null>;
 }) {
   const { t } = useI18n();
@@ -172,6 +176,11 @@ export function ActivityPanel({
   );
   const ledgerRef = useRef(initialLedger);
   // GT-08: the replay facts of the current attempt for recognition (WP6), from the ledger.
+  // GTP fix-plan V1.1 B4: the current submission's lineage refusal (from the ledger, so it
+  // survives a reload): its note offers "answer again".
+  const [conflict, setConflict] = useState<ActivityLineageConflict | null>(
+    () => initialLedger.conflict ?? null,
+  );
   const [attemptFacts, setAttemptFacts] = useState(() => ({
     attemptNumber: Math.max(1, initialLedger.attempts),
     previousIncorrect: initialLedger.priorStatus === 'incorrect',
@@ -316,6 +325,9 @@ export function ActivityPanel({
       ...(input.response !== undefined ? { response: input.response } : {}),
       submissionKey: input.submissionKey,
       ...(input.learnerKey !== undefined ? { learnerKey: input.learnerKey } : {}),
+      ...(input.supersedesSubmissionKey !== undefined
+        ? { supersedesSubmissionKey: input.supersedesSubmissionKey }
+        : {}),
     });
   }, []);
 
@@ -332,6 +344,26 @@ export function ActivityPanel({
       if (!isLearnerBindingCurrent(binding)) return;
       setSyncTick((tick) => tick + 1);
       if (entry.outcome !== 'answered' || entry.submissionKey !== ledgerRef.current.currentKey) {
+        return;
+      }
+      // GTP fix-plan V1.1 B4 (K2): a lineage refusal (answered elsewhere, superseded, already
+      // superseded): nothing graded, never retried (the outbox settled it as failed) and
+      // never graded locally. The note offers "answer again" (a retake of this key, or of the
+      // lineage's newest key).
+      const lineage = remote && !remote.recorded ? lineageStateOf(remote.code) : null;
+      if (lineage) {
+        const next: ActivityLineageConflict = {
+          state: lineage,
+          submissionKey: entry.submissionKey,
+          currentSubmissionKey: remote!.currentSubmissionKey ?? null,
+        };
+        updateLedger({ ...ledgerRef.current, conflict: next });
+        setConflict(next);
+        dispatch((current) =>
+          current.phase === 'submitting'
+            ? reduceActivity(current, { type: 'gradingFailed' })
+            : current,
+        );
         return;
       }
       const status = remote?.status;
@@ -405,6 +437,11 @@ export function ActivityPanel({
         sync: 'pending',
         // B2: every post of this entry carries the learner the panel was mounted with.
         ...(binding.learnerKey !== null ? { learnerKey: binding.learnerKey } : {}),
+        // B4 (K2): "answer again" names the key this retake supersedes; it moves onto the
+        // entry, so every post of it (first, retries, after a reload) carries it.
+        ...(typeof current.supersedesKey === 'string'
+          ? { supersedesSubmissionKey: current.supersedesKey }
+          : {}),
       };
       updateLedger({
         ...current,
@@ -412,6 +449,8 @@ export function ActivityPanel({
         currentKey: entry.submissionKey,
         currentOutcome: outcome,
         priorStatus: current.lastStatus,
+        supersedesKey: null,
+        conflict: null,
       });
       // I-1: answering again (a new key) drops this activity's unconfirmed outcomes.
       removeUncertainActivityOutcomes(partition, { stageId, sceneId, activityId: action.id });
@@ -429,6 +468,8 @@ export function ActivityPanel({
     setReasked(false);
     setRemoteText(null);
     setHelpAfter(0);
+    // B4: a new answer replaces any lineage note (the ledger drops it with the submission).
+    setConflict(null);
     const local = hasRemote ? null : evaluateActivityResponse(action, draft);
     if (local?.status === 'invalid') {
       // GT-08 (D5), challenge 2 item 5 (b): an unreadable answer is re-asked (draft kept,
@@ -489,6 +530,45 @@ export function ActivityPanel({
       retry();
     };
   }, [action.id, applyReply, hasRemote, partition, sceneId, send, stageId]);
+
+  /**
+   * GTP fix-plan V1.1 B4 (K2, K6): "answer again", the learner's explicit retake of an
+   * unresolved submission: a lineage refusal (the retake supersedes the lineage's newest key,
+   * else the refused key) or an outcome the backend could not confirm (the answer-again note;
+   * the retake supersedes the unconfirmed key). The replaced entry is retired (never retried,
+   * a late reply for it settles nothing), the activity opens fresh, and the next submission
+   * takes a new key carrying `supersedesSubmissionKey`. Nothing is sent until the learner
+   * answers.
+   */
+  const answerAgain = useCallback(() => {
+    const ledger = ledgerRef.current;
+    const entries = pendingActivityOutcomes(partition, { stageId, sceneId, activityId: action.id });
+    const unconfirmed = conflict
+      ? undefined
+      : entries.find(
+          (entry) => entry.sync === 'pending' && activityOutcomeNeedsAnswerAgain(partition, entry),
+        );
+    const replaced = conflict ? conflict.submissionKey : unconfirmed?.submissionKey;
+    if (!replaced) return;
+    const supersedes = conflict ? (conflict.currentSubmissionKey ?? replaced) : replaced;
+    for (const entry of entries) {
+      if (entry.submissionKey === replaced) retirePendingOutcome(partition, entry);
+    }
+    updateLedger({
+      ...ledger,
+      currentKey: null,
+      currentOutcome: null,
+      supersedesKey: supersedes,
+      conflict: null,
+    });
+    setConflict(null);
+    setRemoteText(null);
+    setReasked(false);
+    setHelpAfter(0);
+    setShowExplanation(false);
+    dispatch(() => startActivity(action, Date.now()));
+    setSyncTick((tick) => tick + 1);
+  }, [action, conflict, dispatch, partition, sceneId, stageId, updateLedger]);
 
   const unsynced = useMemo(
     () =>
@@ -798,7 +878,26 @@ export function ActivityPanel({
               )}
             </div>
           )}
+          {conflict && (
+            <p
+              className="text-xs text-amber-700 dark:text-amber-300"
+              data-testid="dg5-activity-lineage"
+              data-lineage={conflict.state}
+              role="status"
+            >
+              {t(`activity.lineage.${conflict.state}`)}
+            </p>
+          )}
           <div className="flex items-center gap-2 pt-1">
+            {hasRemote && (conflict || syncState === 'uncertain') && (
+              <button
+                type="button"
+                onClick={answerAgain}
+                className="rounded-lg border border-violet-300 px-3 py-1.5 text-xs font-medium text-violet-700 hover:bg-violet-50 dark:border-violet-700 dark:text-violet-300 dark:hover:bg-violet-900/30"
+              >
+                {t('activity.answerAgain')}
+              </button>
+            )}
             <button
               type="button"
               onClick={() => onDone(action.id)}

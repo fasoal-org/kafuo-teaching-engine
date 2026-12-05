@@ -3,7 +3,8 @@
  * learner's stage quiz, graded and recorded by the backend (C5) — the recorded attempt is
  * what releases an exercise solution (`verified_attempt`).
  *
- * Body `{ stageId, versionId?, sceneId, answers, attemptId?, submissionKey? }`; learner
+ * Body `{ stageId, versionId?, sceneId, answers, attemptId?, submissionKey?,
+ * supersedesSubmissionKey? }` (B4: a retake's superseded key, only beside its own key); learner
  * grant cookie for exactly that Stage; header `x-kafuo-client-capabilities` with
  * `attempt_release_v1`. `200 { versionId, sceneId, results[{ questionId, status, earned,
  * possible, correctAnswer, explanation }], earned, possible, pendingPossible, recorded,
@@ -15,6 +16,7 @@ import type { NextRequest } from 'next/server';
 import { ATTEMPT_RELEASE_CAPABILITY } from '@/lib/server/teaching-package/attempt-release';
 import { TeachingPackageError } from '@/lib/server/teaching-package/errors';
 import {
+  lineageFields,
   optionalId,
   runLearnerStage,
   withNoStore,
@@ -47,11 +49,12 @@ async function gradeQuiz(ctx: LearnerStageContext): Promise<unknown> {
     throw new TeachingPackageError('INVALID_REQUEST', 'answers must be a small JSON object');
   }
   const attemptId = optionalId(ctx.body.attemptId, 'attemptId');
-  const submissionKey = optionalId(ctx.body.submissionKey, 'submissionKey');
+  // GTP fix-plan V1.1 B4 (K2): `submissionKey` and a retake's `supersedesSubmissionKey`.
+  const lineage = lineageFields(ctx.body);
   return getKafuoIntegrationClient().gradeLearnerStageQuiz({
     ...ctx.scope,
     answers: answers as Record<string, unknown>,
     ...(attemptId ? { attemptId } : {}),
-    ...(submissionKey ? { submissionKey } : {}),
+    ...lineage,
   });
 }

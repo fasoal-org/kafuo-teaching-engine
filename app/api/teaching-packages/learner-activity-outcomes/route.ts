@@ -4,7 +4,8 @@
  * it through the TE (C1) and records it (formative evidence only).
  *
  * Body `{ stageId, versionId?, sceneId, activityId, outcome: 'answered' | 'timed_out' |
- * 'skipped', response?, submissionKey?, attemptId? }`; learner grant cookie for exactly
+ * 'skipped', response?, submissionKey?, supersedesSubmissionKey?, attemptId? }` (B4: a
+ * retake's superseded key, only beside its own `submissionKey`); learner grant cookie for exactly
  * that Stage; header `x-kafuo-client-capabilities` with `activity_v1`.
  * `200 { sceneId, activityId, outcome, status, code, evidenceClass, explanation, feedback,
  * recorded, attemptId, retryable }`; the backend's refusals pass through. `no-store`; the
@@ -16,6 +17,7 @@ import { ACTIVITY_CAPABILITY } from '@/lib/delivery/interactive-compatibility';
 import { TeachingPackageError } from '@/lib/server/teaching-package/errors';
 import { MAX_ACTIVITY_RESPONSE_CHARS } from '@/lib/server/teaching-package/learner-activity';
 import {
+  lineageFields,
   optionalId,
   runLearnerStage,
   withNoStore,
@@ -54,14 +56,15 @@ async function recordOutcome(ctx: LearnerStageContext): Promise<unknown> {
   ) {
     throw new TeachingPackageError('INVALID_REQUEST', 'response must be a short string');
   }
-  const submissionKey = optionalId(ctx.body.submissionKey, 'submissionKey');
+  // GTP fix-plan V1.1 B4 (K2): `submissionKey` and a retake's `supersedesSubmissionKey`.
+  const lineage = lineageFields(ctx.body);
   const attemptId = optionalId(ctx.body.attemptId, 'attemptId');
   return getKafuoIntegrationClient().recordActivityOutcome({
     ...ctx.scope,
     activityId,
     outcome: outcome as 'answered' | 'timed_out' | 'skipped',
     ...(outcome === 'answered' && typeof response === 'string' ? { response } : {}),
-    ...(submissionKey ? { submissionKey } : {}),
+    ...lineage,
     ...(attemptId ? { attemptId } : {}),
   });
 }

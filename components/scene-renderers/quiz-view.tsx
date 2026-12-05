@@ -47,6 +47,7 @@ import {
   gradeLearnerQuizResponse,
   learnerGradeRecordOf,
   learnerResultsForStorage,
+  lineageRecordOf,
   quizResultsFromLearnerGrade,
   IN_PROGRESS_RECORD,
   UNCERTAIN_RECORD,
@@ -54,13 +55,17 @@ import {
   type LearnerGradeRecord,
 } from '@/lib/playback/attempt-hold';
 import {
+  isPendingQuizGradeRetired,
   openActivityPartition,
   notePendingQuizGradeReply,
   pendingQuizGrades,
   quizGradeNeedsAnswerAgain,
   removePendingQuizGrade,
   removeUncertainQuizGrades,
+  retirePendingQuizGrade,
   savePendingQuizGrade,
+  saveQuizRetakeLineage,
+  takeQuizRetakeLineage,
   type PendingQuizGrade,
 } from '@/lib/interaction/activity-storage';
 import { useStageStore } from '@/lib/store/stage';
@@ -205,6 +210,9 @@ export async function remoteLearnerQuizResults(
   const partition = binding.partition;
   // I-1: answering again under a new key replaces the scene's unconfirmed grades.
   removeUncertainQuizGrades(partition, { stageId, sceneId }, attemptId);
+  // GTP fix-plan V1.1 B4 (K2): an "answer again" retake names the key it supersedes; it moves
+  // onto this entry (every post of it carries it). Never the attempt's own key.
+  const supersedes = takeQuizRetakeLineage(partition, { stageId, sceneId });
   // Challenge fix 2 (a): the entry exists before the post, so a reply lost to a timeout is
   // fetched again under this key, never graded again.
   const entry: PendingQuizGrade = {
@@ -213,10 +221,16 @@ export async function remoteLearnerQuizResults(
     sceneId,
     answers,
     ...(binding.learnerKey !== null ? { learnerKey: binding.learnerKey } : {}),
+    ...(supersedes !== null && supersedes !== attemptId
+      ? { supersedesSubmissionKey: supersedes }
+      : {}),
   };
   savePendingQuizGrade(partition, entry);
-  const keep = (recordState: string | null) =>
+  // B4: a reply for an entry retired meanwhile (a newer answer) writes nothing.
+  const keep = (recordState: string | null) => {
+    if (isPendingQuizGradeRetired(partition, entry)) return;
     savePendingQuizGrade(partition, { ...entry, ...(recordState !== null ? { recordState } : {}) });
+  };
   let joined: PendingQuizGradeSync = { record: null, results: null };
   let settle!: (sync: PendingQuizGradeSync) => void;
   const inFlight = new Promise<PendingQuizGradeSync>((resolve) => {
@@ -232,9 +246,21 @@ export async function remoteLearnerQuizResults(
   };
   try {
     const grade = await gradeLearnerQuizResponse(
-      { stageId, sceneId, answers, submissionKey: attemptId, learnerKey: binding.learnerKey },
+      {
+        stageId,
+        sceneId,
+        answers,
+        submissionKey: attemptId,
+        learnerKey: binding.learnerKey,
+        ...(entry.supersedesSubmissionKey !== undefined
+          ? { supersedesSubmissionKey: entry.supersedesSubmissionKey }
+          : {}),
+      },
       fetchImpl,
     );
+    // B4 (R3-06): a late reply for a retired key neither revives nor rewrites its entry and
+    // is not shown (the newer answer is the current one).
+    if (isPendingQuizGradeRetired(partition, entry)) return unavailable();
     if (!grade.ok && grade.learnerChanged) {
       // B2: refused, nothing recorded; the view re-mounts under the new learner.
       removePendingQuizGrade(partition, entry);
@@ -246,6 +272,12 @@ export async function remoteLearnerQuizResults(
       // the backend), so not today's path either.
       removePendingQuizGrade(partition, entry);
       return shown({ ...STAFF_PREVIEW_REFUSED_RECORD }, unavailable());
+    }
+    if (!grade.ok && grade.lineage) {
+      // B4 (K2): answered elsewhere / superseded / already superseded: nothing graded, never
+      // retried, never graded locally. The review offers "answer again".
+      retirePendingQuizGrade(partition, entry);
+      return shown(lineageRecordOf(grade.lineage), unavailable());
     }
     if (!grade.ok) {
       if (grade.uncertain) {
@@ -273,6 +305,13 @@ export async function remoteLearnerQuizResults(
     settle(joined);
     if (quizGradeRetries.get(attemptId) === inFlight) quizGradeRetries.delete(attemptId);
   }
+}
+
+/** B4: whether a record state is a lineage refusal's (`lineageRecordOf`). */
+function isLineageRecordState(
+  state: string | null,
+): state is 'answered_elsewhere' | 'superseded' | 'already_superseded' {
+  return state === 'answered_elsewhere' || state === 'superseded' || state === 'already_superseded';
 }
 
 /** K1: a definitive refusal's record (unrecorded, not retried), as a retry reports it. */
@@ -319,11 +358,14 @@ export function syncPendingQuizGrade(
 ): Promise<PendingQuizGradeSync> {
   const running = quizGradeRetries.get(entry.submissionKey);
   if (running) return running;
-  const keep = (recordState: string | null) =>
+  // B4: a reply for an entry retired meanwhile (a newer answer) writes nothing.
+  const keep = (recordState: string | null) => {
+    if (isPendingQuizGradeRetired(partition, entry)) return;
     savePendingQuizGrade(partition, {
       ...entry,
       ...(recordState !== null ? { recordState } : {}),
     });
+  };
   const post = (async (): Promise<PendingQuizGradeSync> => {
     const grade = await gradeLearnerQuizResponse(
       {
@@ -334,12 +376,23 @@ export function syncPendingQuizGrade(
         // B2: the entry's own binding (an entry from before B2: the Stage's current key,
         // whose partition holds it).
         learnerKey: entry.learnerKey ?? stageLearnerKey(entry.stageId),
+        // B4 (K2): the retake's lineage, exactly as first posted.
+        ...(entry.supersedesSubmissionKey !== undefined
+          ? { supersedesSubmissionKey: entry.supersedesSubmissionKey }
+          : {}),
       },
       fetchImpl,
     );
+    // B4 (R3-06): a late reply for a retired key settles and shows nothing.
+    if (isPendingQuizGradeRetired(partition, entry)) return { record: null, results: null };
     if (!grade.ok && grade.learnerChanged) {
       removePendingQuizGrade(partition, entry);
       return { record: null, results: null };
+    }
+    if (!grade.ok && grade.lineage) {
+      // B4 (K2): never retried; the review offers "answer again".
+      retirePendingQuizGrade(partition, entry);
+      return { record: lineageRecordOf(grade.lineage), results: null };
     }
     if (grade.ok) {
       if (!grade.body) return { record: null, results: null };
@@ -1364,6 +1417,28 @@ function QuizViewBody({
     );
   }, [attemptId, retrying, runtimeWriter, sceneId, stageId, viewLifetime]);
 
+  /**
+   * GTP fix-plan V1.1 B4 (K2, K6): "answer again" from an unresolved learner grade (not
+   * confirmed, answered elsewhere, superseded): the shown grade's entry is retired (never
+   * retried again), the key the retake supersedes is stored (the lineage's newest key on
+   * `already_superseded`) and a new attempt starts; its grade posts the key as
+   * `supersedesSubmissionKey`. Nothing is graded until the learner submits.
+   */
+  const handleAnswerAgain = useCallback(() => {
+    if (!attemptId || !learnerRecord || learnerRecord.recorded) return;
+    const partition = openActivityPartition();
+    const shownKey = shownSubmissionRef.current ?? attemptId;
+    for (const entry of pendingQuizGrades(partition, { stageId, sceneId })) {
+      if (entry.submissionKey === shownKey) retirePendingQuizGrade(partition, entry);
+    }
+    saveQuizRetakeLineage(
+      partition,
+      { stageId, sceneId },
+      learnerRecord.currentSubmissionKey ?? shownKey,
+    );
+    void handleRetry();
+  }, [attemptId, handleRetry, learnerRecord, sceneId, stageId]);
+
   // GTP remediation I-1 (D2) + challenge fix 2: a learner grade the backend has not recorded
   // yet (pending, in progress, uncertain, unanswered) is retried with its same key and answers
   // on mount (a reload) and on reconnect; no timer. No entry, no request. Its review keeps the
@@ -1417,6 +1492,12 @@ function QuizViewBody({
 
   // One scoring rule (shared with completion and tutor summaries): `unavailable`
   // leaves the denominator, `unanswered` counts with 0.
+  // B4: the shown grade's lineage refusal, when it is one (its note offers "answer again").
+  const lineageState =
+    learnerRecord && !learnerRecord.recorded && isLineageRecordState(learnerRecord.recordState)
+      ? learnerRecord.recordState
+      : null;
+
   const scoreSummary = useMemo(
     () => summarizeQuizResults(questions, results),
     [questions, results],
@@ -1636,13 +1717,31 @@ function QuizViewBody({
                 </p>
               )}
               {learnerRecord && !learnerRecord.recorded && (
-                <p
-                  className="text-xs text-amber-700 dark:text-amber-300"
-                  data-testid="quiz-learner-not-saved"
-                  data-record-state={learnerRecord.recordState ?? ''}
-                >
-                  {t(answerAgain ? 'quiz.notConfirmedAnswerAgain' : 'quiz.notSavedYet')}
-                </p>
+                <div className="space-y-2">
+                  <p
+                    className="text-xs text-amber-700 dark:text-amber-300"
+                    data-testid="quiz-learner-not-saved"
+                    data-record-state={learnerRecord.recordState ?? ''}
+                  >
+                    {t(
+                      lineageState
+                        ? `quiz.lineage.${lineageState}`
+                        : answerAgain
+                          ? 'quiz.notConfirmedAnswerAgain'
+                          : 'quiz.notSavedYet',
+                    )}
+                  </p>
+                  {(lineageState || answerAgain) && (
+                    <button
+                      type="button"
+                      onClick={handleAnswerAgain}
+                      disabled={retrying}
+                      className="rounded-lg border border-violet-300 px-3 py-1.5 text-xs font-medium text-violet-700 hover:bg-violet-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-violet-700 dark:text-violet-300 dark:hover:bg-violet-900/30"
+                    >
+                      {t('quiz.answerAgain')}
+                    </button>
+                  )}
+                </div>
               )}
 
               {questions.map((q, i) => {

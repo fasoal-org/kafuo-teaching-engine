@@ -67,6 +67,32 @@ export function optionalId(value: unknown, name: string): string | undefined {
   return value === undefined || value === null ? undefined : id(value, name);
 }
 
+/**
+ * GTP fix-plan V1.1 B4 (K2): a retake's lineage fields. `supersedesSubmissionKey` is valid
+ * only beside the retake's own `submissionKey` (else 400, nothing called); a self-supersede
+ * is left to the backend (422 `teaching_stage_supersedes_unknown`).
+ */
+export function lineageFields(body: Record<string, unknown>): {
+  submissionKey?: string;
+  supersedesSubmissionKey?: string;
+} {
+  const submissionKey = optionalId(body.submissionKey, 'submissionKey');
+  const supersedesSubmissionKey = optionalId(
+    body.supersedesSubmissionKey,
+    'supersedesSubmissionKey',
+  );
+  if (supersedesSubmissionKey && !submissionKey) {
+    throw new TeachingPackageError(
+      'INVALID_REQUEST',
+      'supersedesSubmissionKey needs the retake’s own submissionKey',
+    );
+  }
+  return {
+    ...(submissionKey ? { submissionKey } : {}),
+    ...(supersedesSubmissionKey ? { supersedesSubmissionKey } : {}),
+  };
+}
+
 /** Every outcome of a learner-stage route, the guard's own refusals included. */
 export function withNoStore(response: Response): Response {
   response.headers.set('Cache-Control', NO_STORE);
@@ -86,11 +112,15 @@ function kafuoErrorResponse(error: unknown): Response | null {
   if (error instanceof KafuoIntegrationError) {
     const status = error.status >= 400 && error.status < 500 ? error.status : 502;
     const recordState = typeof error.recordState === 'string' ? error.recordState : null;
+    // GTP fix-plan V1.1 B4 (K2): the lineage's newest key on 409 already_superseded.
+    const currentSubmissionKey =
+      typeof error.currentSubmissionKey === 'string' ? error.currentSubmissionKey : null;
     return NextResponse.json(
       {
         error: {
           code: error.code ?? 'learner_stage_refused',
           ...(recordState !== null ? { recordState } : {}),
+          ...(currentSubmissionKey !== null ? { currentSubmissionKey } : {}),
           retryable:
             error.code === 'teaching_stage_quiz_in_progress' ||
             error.code === 'teaching_stage_quiz_outcome_uncertain' ||

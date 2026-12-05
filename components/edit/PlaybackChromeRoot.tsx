@@ -1814,11 +1814,14 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
                 {...(learnerDelivery
                   ? {
                       // GT-06 (D1): the panel's stable submission key travels with the post.
+                      // B4: a retake's `supersedesSubmissionKey` travels with it too.
                       gradeRemote: (input: {
                         activityId: string;
                         outcome: 'answered' | 'timed_out' | 'skipped';
                         response?: string;
                         submissionKey: string;
+                        learnerKey?: string;
+                        supersedesSubmissionKey?: string;
                       }) =>
                         recordActivityOutcome({
                           stageId: learnerStageId,

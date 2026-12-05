@@ -249,6 +249,8 @@ export interface ActivityOutcomeRequest extends LearnerStageScope {
   outcome: 'answered' | 'timed_out' | 'skipped';
   response?: string;
   submissionKey?: string;
+  /** GTP fix-plan V1.1 B4 (K2): a retake's superseded key (only with `submissionKey`). */
+  supersedesSubmissionKey?: string;
   attemptId?: string;
 }
 
@@ -277,6 +279,8 @@ export interface LearnerStageQuizGradeRequest extends LearnerStageScope {
   answers: Record<string, unknown>;
   attemptId?: string;
   submissionKey?: string;
+  /** GTP fix-plan V1.1 B4 (K2): a retake's superseded key (only with `submissionKey`). */
+  supersedesSubmissionKey?: string;
 }
 
 export interface LearnerStageQuizGradeResult {
@@ -485,18 +489,25 @@ export class KafuoIntegrationError extends Error {
    * is unknown: the same key is retried, never a terminal failure).
    */
   readonly recordState: string | null;
+  /**
+   * GTP fix-plan V1.1 B4 (K2): the newest key of the retake lineage, on 409
+   * `teaching_stage_attempt_already_superseded` (another device already retook the attempt).
+   */
+  readonly currentSubmissionKey: string | null;
 
   constructor(
     message: string,
     status: number,
     code: string | null,
     recordState: string | null = null,
+    currentSubmissionKey: string | null = null,
   ) {
     super(message);
     this.name = 'KafuoIntegrationError';
     this.status = status;
     this.code = code;
     this.recordState = recordState;
+    this.currentSubmissionKey = currentSubmissionKey;
   }
 }
 
@@ -549,6 +560,15 @@ function errorRecordStateOf(body: unknown): string | null {
   if (!isRecord(body)) return null;
   const error = body.error;
   return isRecord(error) && typeof error.recordState === 'string' ? error.recordState : null;
+}
+
+/** B4 (K2): a lineage refusal's `error.currentSubmissionKey` (signed routes are camelCase). */
+function errorCurrentSubmissionKeyOf(body: unknown): string | null {
+  if (!isRecord(body)) return null;
+  const error = body.error;
+  return isRecord(error) && typeof error.currentSubmissionKey === 'string'
+    ? error.currentSubmissionKey
+    : null;
 }
 
 export class KafuoIntegrationClient {
@@ -877,6 +897,7 @@ export class KafuoIntegrationClient {
       status,
       errorCodeOf(body),
       errorRecordStateOf(body),
+      errorCurrentSubmissionKeyOf(body),
     );
   }
 
@@ -927,6 +948,7 @@ export class KafuoIntegrationClient {
       status,
       errorCodeOf(body),
       errorRecordStateOf(body),
+      errorCurrentSubmissionKeyOf(body),
     );
   }
 

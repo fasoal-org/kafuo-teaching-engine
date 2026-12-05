@@ -612,3 +612,101 @@ describe('B2: learnerKey binding (409 learner_changed, nothing recorded)', () =>
     expect((await quizGrades({ ...quizBody, learnerKey: undefined })).status).toBe(404);
   });
 });
+
+// GTP fix-plan V1.1 B4 (K2): a retake's `supersedesSubmissionKey` is forwarded (only with its
+// own `submissionKey`: otherwise 400 before any backend call); the lineage refusals pass
+// through with `currentSubmissionKey` when the backend names one, never retryable.
+describe('B4: retake lineage (supersedesSubmissionKey, lineage refusals)', () => {
+  it('forwards supersedesSubmissionKey on both routes', async () => {
+    mocks.recordActivityOutcome.mockResolvedValueOnce({ activityId: 'a1', recorded: true });
+    const outcome = await outcomes({
+      stageId: STAGE,
+      sceneId: 'scene-1',
+      activityId: 'a1',
+      outcome: 'answered',
+      response: '5',
+      submissionKey: 'act:a1:2:k',
+      supersedesSubmissionKey: 'act:a1:1:k',
+    });
+    expect(outcome.status).toBe(200);
+    expect(mocks.recordActivityOutcome).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        submissionKey: 'act:a1:2:k',
+        supersedesSubmissionKey: 'act:a1:1:k',
+      }),
+    );
+    mocks.gradeLearnerStageQuiz.mockResolvedValueOnce({ results: [] });
+    const quiz = await quizGrades({
+      stageId: STAGE,
+      sceneId: 'scene-q',
+      answers: { q1: ['A'] },
+      submissionKey: 'sub-q:2',
+      supersedesSubmissionKey: 'sub-q',
+    });
+    expect(quiz.status).toBe(200);
+    expect(mocks.gradeLearnerStageQuiz).toHaveBeenLastCalledWith(
+      expect.objectContaining({ submissionKey: 'sub-q:2', supersedesSubmissionKey: 'sub-q' }),
+    );
+  });
+
+  it('supersedesSubmissionKey without submissionKey is a 400; nothing is called', async () => {
+    mocks.recordActivityOutcome.mockClear();
+    mocks.gradeLearnerStageQuiz.mockClear();
+    const outcome = await outcomes({
+      stageId: STAGE,
+      sceneId: 'scene-1',
+      activityId: 'a1',
+      outcome: 'skipped',
+      supersedesSubmissionKey: 'act:a1:1:k',
+    });
+    expect(outcome.status).toBe(400);
+    const quiz = await quizGrades({
+      stageId: STAGE,
+      sceneId: 'scene-q',
+      answers: {},
+      supersedesSubmissionKey: 'sub-q',
+    });
+    expect(quiz.status).toBe(400);
+    expect(mocks.recordActivityOutcome).not.toHaveBeenCalled();
+    expect(mocks.gradeLearnerStageQuiz).not.toHaveBeenCalled();
+  });
+
+  it('relays the lineage refusals with currentSubmissionKey, never retryable', async () => {
+    mocks.recordActivityOutcome.mockRejectedValueOnce(
+      new KafuoIntegrationError(
+        'x',
+        409,
+        'teaching_stage_attempt_already_superseded',
+        null,
+        'act:a1:3:new',
+      ),
+    );
+    const already = await outcomes({
+      stageId: STAGE,
+      sceneId: 'scene-1',
+      activityId: 'a1',
+      outcome: 'skipped',
+      submissionKey: 'act:a1:2:k',
+      supersedesSubmissionKey: 'act:a1:1:k',
+    });
+    expect(already.status).toBe(409);
+    expect(await already.json()).toEqual({
+      error: {
+        code: 'teaching_stage_attempt_already_superseded',
+        currentSubmissionKey: 'act:a1:3:new',
+        retryable: false,
+      },
+    });
+    for (const code of ['teaching_stage_answered_elsewhere', 'teaching_stage_attempt_superseded']) {
+      mocks.gradeLearnerStageQuiz.mockRejectedValueOnce(new KafuoIntegrationError('x', 409, code));
+      const quiz = await quizGrades({
+        stageId: STAGE,
+        sceneId: 'scene-q',
+        answers: { q1: ['A'] },
+        submissionKey: 'sub-q',
+      });
+      expect(quiz.status).toBe(409);
+      expect(await quiz.json()).toEqual({ error: { code, retryable: false } });
+    }
+  });
+});

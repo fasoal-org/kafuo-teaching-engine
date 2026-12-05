@@ -1019,6 +1019,12 @@
     "feedbackShownAtSubmission": "The feedback was shown when you submitted.",
     "notSavedYet": "Your result is not saved yet. It does not count until it is saved.",
     "notConfirmedAnswerAgain": "We couldn't confirm your answers were saved. You can answer again.",
+    "answerAgain": "Answer again",
+    "lineage": {
+      "answered_elsewhere": "You already answered this on another device.",
+      "superseded": "This attempt was replaced by a newer one.",
+      "already_superseded": "You already answered again on another device."
+    },
     "unreadableNumber": "This cannot be read as a number. Check what you typed.",
     "unreadableExpression": "This expression cannot be read. Check what you typed."
   },
@@ -1051,6 +1057,12 @@
       "pending": "Not saved yet. We will try again automatically.",
       "failed": "This answer could not be saved.",
       "uncertain": "We couldn't confirm this answer was saved. You can answer again."
+    },
+    "answerAgain": "Answer again",
+    "lineage": {
+      "answered_elsewhere": "You already answered this on another device.",
+      "superseded": "This attempt was replaced by a newer one.",
+      "already_superseded": "You already answered again on another device."
     },
     "pattern": {
       "prediction": "Predict",

@@ -44,12 +44,15 @@ import { noteStageOwnership } from '@/lib/classroom/stage-ownership-signal';
 import {
   ANSWER_AGAIN_AFTER_MS,
   flushPendingActivityOutcomes,
+  loadQuizRetakeLineage,
   openActivityPartition,
   pendingActivityOutcomes,
   pendingQuizGrades,
   quizGradeNeedsAnswerAgain,
+  removeUncertainQuizGrades,
   savePendingOutcome,
   savePendingQuizGrade,
+  saveQuizRetakeLineage,
   sendActivityOutcome,
   type ActivityOutcomeSend,
 } from '@/lib/interaction/activity-storage';
@@ -910,5 +913,186 @@ describe('GTP fix-plan V1.1 K1: 403 teaching_stage_staff_preview_only is a refus
     expect(isStaffPreviewRefusal(403, body)).toBe(true);
     expect(isStaffPreviewRefusal(503, body)).toBe(false);
     expect(isStaffPreviewRefusal(403, { error: { code: 'other' } })).toBe(false);
+  });
+});
+
+/**
+ * GTP fix-plan V1.1 B4 (K2, K6): the quiz's retake lineage. "Answer again" from an unresolved
+ * grade (not confirmed, answered elsewhere, superseded) takes a new attempt whose grade posts
+ * the old key as `supersedesSubmissionKey` (also after a reload, and on every retry); a
+ * lineage refusal is never retried or graded locally; a late reply for a retired key never
+ * rewrites its entry.
+ */
+describe('GTP fix-plan V1.1 B4: quiz retake lineage', () => {
+  const lineageReply = (code: string, currentSubmissionKey?: string) =>
+    Response.json(
+      {
+        error: {
+          code,
+          retryable: false,
+          ...(currentSubmissionKey ? { currentSubmissionKey } : {}),
+        },
+      },
+      { status: 409 },
+    );
+  const uncertainReply = () =>
+    Response.json(
+      {
+        error: {
+          code: 'teaching_stage_quiz_outcome_uncertain',
+          recordState: 'uncertain',
+          retryable: true,
+        },
+      },
+      { status: 409 },
+    );
+  const bodyOf = (fetchImpl: ReturnType<typeof vi.fn>, call: number) =>
+    JSON.parse(String((fetchImpl.mock.calls[call]![1] as RequestInit).body));
+  const pendingB4 = () =>
+    pendingQuizGrades(openActivityPartition(), { stageId: 'stage-b4', sceneId: 'scene-quiz' });
+  const unavailable = [{ questionId: 'q1', correct: null, status: 'unavailable', earned: 0 }];
+  beforeEach(() => {
+    noteStageOwnership('stage-b4', true, { isOwner: false, learnerDelivery: true });
+    useStage('stage-b4', [{ id: 's', type: 'slide', actions: [{ id: 'p', type: 'pause' }] }]);
+  });
+
+  it('a lineage refusal: grading unavailable (never local), the record names it, nothing kept', async () => {
+    for (const [code, state, current] of [
+      ['teaching_stage_answered_elsewhere', 'answered_elsewhere', undefined],
+      ['teaching_stage_attempt_already_superseded', 'already_superseded', 'attempt-b4:3'],
+      ['teaching_stage_attempt_superseded', 'superseded', undefined],
+    ] as const) {
+      const fetchImpl = vi.fn(async () => lineageReply(code, current));
+      const onRecord = vi.fn();
+      expect(
+        await remoteLearnerQuizResults(
+          { ...input('stage-b4'), attemptId: `attempt-${state}`, onRecord },
+          fetchImpl as unknown as typeof fetch,
+        ),
+      ).toEqual(unavailable);
+      expect(onRecord).toHaveBeenCalledWith({
+        recorded: false,
+        recordState: state,
+        retryable: false,
+        provenance: null,
+        ...(current ? { currentSubmissionKey: current } : {}),
+      });
+      expect(pendingB4()).toEqual([]);
+    }
+  });
+
+  it('a saved retake lineage is posted with the new attempt, kept on its entry and retried with it', async () => {
+    const partition = openActivityPartition();
+    saveQuizRetakeLineage(partition, { stageId: 'stage-b4', sceneId: 'scene-quiz' }, 'attempt-old');
+    const fetchImpl = vi.fn(async () => Response.json({}, { status: 503 }));
+    await remoteLearnerQuizResults(
+      { ...input('stage-b4'), attemptId: 'attempt-new' },
+      fetchImpl as unknown as typeof fetch,
+    );
+    expect(bodyOf(fetchImpl, 0)).toMatchObject({
+      submissionKey: 'attempt-new',
+      supersedesSubmissionKey: 'attempt-old',
+    });
+    const [kept] = pendingB4();
+    expect(kept).toMatchObject({
+      submissionKey: 'attempt-new',
+      supersedesSubmissionKey: 'attempt-old',
+    });
+    // Consumed: the lineage now travels with the entry only.
+    expect(
+      loadQuizRetakeLineage(partition, { stageId: 'stage-b4', sceneId: 'scene-quiz' }),
+    ).toBeNull();
+    await syncPendingQuizGrade(partition, kept!, QUESTIONS, fetchImpl as unknown as typeof fetch);
+    expect(bodyOf(fetchImpl, 1)).toEqual(bodyOf(fetchImpl, 0));
+  });
+
+  it('a late reply for a retired key never rewrites its entry', async () => {
+    let answerWith!: (response: Response) => void;
+    const fetchImpl = vi.fn(
+      () =>
+        new Promise<Response>((resolve) => {
+          answerWith = resolve;
+        }),
+    );
+    const first = remoteLearnerQuizResults(
+      { ...input('stage-b4'), attemptId: 'attempt-a' },
+      fetchImpl as unknown as typeof fetch,
+    );
+    await Promise.resolve();
+    expect(pendingB4().map((entry) => entry.submissionKey)).toEqual(['attempt-a']);
+    // The learner answered again under a new key: attempt-a is retired.
+    removeUncertainQuizGrades(
+      openActivityPartition(),
+      { stageId: 'stage-b4', sceneId: 'scene-quiz' },
+      'attempt-b',
+    );
+    expect(pendingB4()).toEqual([]);
+    answerWith(uncertainReply());
+    await first;
+    expect(pendingB4()).toEqual([]);
+  });
+
+  it('rendered: answered elsewhere offers answer again, which saves the lineage of the new attempt', async () => {
+    const roots: Root[] = [];
+    try {
+      const partition = openActivityPartition();
+      const stale = {
+        submissionKey: 'attempt-1',
+        stageId: 'stage-b4',
+        sceneId: 'scene-quiz',
+        answers: { q1: ['A'] },
+      };
+      savePendingQuizGrade(partition, stale);
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => lineageReply('teaching_stage_answered_elsewhere')),
+      );
+      runtime.queue = [
+        {
+          attemptId: 'attempt-1',
+          state: {
+            sessionId: 'attempt-1',
+            status: 'completed',
+            phase: 'reviewed',
+            answers: { q1: ['A'] },
+            results: [],
+          },
+        },
+      ];
+      (
+        globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
+      ).IS_REACT_ACT_ENVIRONMENT = true;
+      const host = document.createElement('div');
+      document.body.appendChild(host);
+      const root = createRoot(host);
+      roots.push(root);
+      await act(async () =>
+        root.render(
+          createElement(QuizView, {
+            questions: QUESTIONS,
+            sceneId: 'scene-quiz',
+            stageId: 'stage-b4',
+          }),
+        ),
+      );
+      await act(async () => {});
+      const note = host.querySelector('[data-testid="quiz-learner-not-saved"]');
+      expect(note?.getAttribute('data-record-state')).toBe('answered_elsewhere');
+      expect(host.textContent).toContain('quiz.lineage.answered_elsewhere');
+      expect(pendingB4()).toEqual([]);
+      const again = [...host.querySelectorAll('button')].find((b) =>
+        b.textContent?.includes('quiz.answerAgain'),
+      );
+      expect(again).toBeDefined();
+      await act(async () => again!.click());
+      await act(async () => {});
+      expect(loadQuizRetakeLineage(partition, { stageId: 'stage-b4', sceneId: 'scene-quiz' })).toBe(
+        'attempt-1',
+      );
+    } finally {
+      for (const root of roots.splice(0)) act(() => root.unmount());
+      document.body.innerHTML = '';
+      vi.unstubAllGlobals();
+    }
   });
 });
