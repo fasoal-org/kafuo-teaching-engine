@@ -10,6 +10,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   readVersion: vi.fn(),
   loadDocument: vi.fn(),
+  /** GT-05 challenge 2 (g): the guide answers the hold's context read loads. */
+  guideAnswers: undefined as undefined | Record<string, unknown[]>,
 }));
 
 vi.mock('@/lib/config/feature-flags', async (importOriginal) => ({
@@ -28,7 +30,10 @@ vi.mock('@/lib/server/agent-runtime/owner-scoped-documents', () => ({
 }));
 vi.mock('@/lib/server/teaching-package/learner-attempt-hold', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/server/teaching-package/learner-attempt-hold')>()),
-  readStageReleaseContext: async () => ({ detector: {} }),
+  readStageReleaseContext: async () => ({
+    detector: {},
+    ...(mocks.guideAnswers ? { guideAnswers: mocks.guideAnswers } : {}),
+  }),
 }));
 vi.mock('@/lib/logger', () => ({
   createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
@@ -42,6 +47,7 @@ const scene = {
   id: 'scene-1',
   type: 'slide',
   title: 'التبخر',
+  sourceContentUnitIds: ['u-1'],
   content: { type: 'slide', canvas: { elements: [{ id: 'el-1', type: 'text' }] } },
   actions: [
     { id: 's', type: 'speech', text: 'سؤال' },
@@ -70,6 +76,16 @@ const scene = {
       inputType: 'numeric',
       evaluation: 'deterministic',
       key: { kind: 'numeric', value: '5' },
+    },
+    {
+      id: 'act-guide',
+      type: 'activity',
+      pattern: 'understanding_check',
+      prompt: 'ما طول الضلع؟',
+      inputType: 'numeric',
+      evaluation: 'deterministic',
+      key: { kind: 'numeric', value: '12', unit: 'سم' },
+      help: { explanation: 'الطول 12 سم' },
     },
   ],
 };
@@ -100,6 +116,24 @@ beforeEach(() => {
     currentStageId: 'stage-1',
   });
   mocks.loadDocument.mockResolvedValue({ scenes: [scene] });
+  mocks.guideAnswers = undefined;
+});
+
+describe('activity-grades route — GT-05 challenge 2 (g): key authority at grade time', () => {
+  it('a guide-backed key grades with the guide answers the route loads; without them it is not_gradable', async () => {
+    mocks.guideAnswers = { 'u-1': [{ type: 'number', value: 12, unit: 'سم' }] };
+    expect(await (await grade('act-guide', '12 سم')).json()).toMatchObject({
+      status: 'correct',
+      evaluation: 'deterministic',
+    });
+    expect(await (await grade('act-guide', '13 سم')).json()).toMatchObject({
+      status: 'incorrect',
+    });
+    mocks.guideAnswers = undefined;
+    const unproven = await (await grade('act-guide', '12 سم')).json();
+    expect(unproven).toMatchObject({ status: 'not_gradable', evaluation: 'deterministic' });
+    expect(unproven).not.toHaveProperty('explanation');
+  });
 });
 
 describe('activity-grades route — DG5 additive fields', () => {
