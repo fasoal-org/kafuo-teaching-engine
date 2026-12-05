@@ -207,12 +207,17 @@ describe('held activities and release events (DEC-04 a)', () => {
     ]);
   });
 
-  it('show_solution opens only MATH one-slide checks (DEC-04 a exactly); verified_attempt only exercises', () => {
+  it('the release matrix (GTP fix-plan V1.1 A4, owner ruling d-22/d-27; was DEC-04 a only)', () => {
     expect(releaseEventsFor('one_slide_check', 'MATH')).toEqual(['show_solution']);
-    // Review M3 (changed expectation): MATH slide_try is an owner decision, no event yet.
-    expect(releaseEventsFor('slide_try', 'math')).toEqual([]);
-    expect(releaseEventsFor('independent_attempt', 'MATH')).toEqual([]);
-    expect(releaseEventsFor('one_slide_check', 'CHEMISTRY')).toEqual([]);
+    // A4 (changed expectation, owner ruling d-22/d-27): a MATH slide_try now opens by a
+    // verified attempt or "show solution"; an independent application by a verified attempt;
+    // a non-MATH check by either. The full matrix: `gtp11-a4-release-matrix.test.ts`.
+    expect(releaseEventsFor('slide_try', 'math')).toEqual(['verified_attempt', 'show_solution']);
+    expect(releaseEventsFor('independent_attempt', 'MATH')).toEqual(['verified_attempt']);
+    expect(releaseEventsFor('one_slide_check', 'CHEMISTRY')).toEqual([
+      'verified_attempt',
+      'show_solution',
+    ]);
     expect(releaseEventsFor('exercise_solution', 'CHEMISTRY')).toEqual(['verified_attempt']);
   });
 
@@ -236,6 +241,9 @@ describe('held activities and release events (DEC-04 a)', () => {
       'MATH',
     );
     expect([...released]).toEqual([]);
+    // GTP fix-plan V1.1 A4: a MATH check is never opened by a verified attempt (the event the
+    // matrix does not list for it). Before A4 this case was a CHEMISTRY check opened by "show
+    // solution", which the approved matrix now allows.
     expect([
       ...releasedActivityIds(
         activities,
@@ -243,10 +251,10 @@ describe('held activities and release events (DEC-04 a)', () => {
           {
             sceneId: 'scene-check',
             activityId: 'one_slide_check:scene-check',
-            reason: 'show_solution',
+            reason: 'verified_attempt',
           },
         ],
-        'CHEMISTRY',
+        'MATH',
       ),
     ]).toEqual([]);
   });
@@ -704,12 +712,18 @@ describe('review N3: an unknown subject never ungates a one-slide check', () => 
   });
 });
 
-describe('review M3: never hold an activity with no approved release event', () => {
-  it("a non-MATH check and any slide_try keep today's delivery for every client (gap logged)", async () => {
+describe('review M3 under A4: every matrix class now has an approved event, so it is held', () => {
+  // GTP fix-plan V1.1 A4 (changed expectation, owner ruling d-22/d-27): before A4 a non-MATH
+  // check had no approved event and kept today's (open) delivery; it is now held until a
+  // verified attempt or "show solution". The no-event rule itself is unchanged.
+  it('a non-MATH check is held (verified attempt or show solution), with the exercise', async () => {
     const chemistry = { ...CONTEXT, subjectCode: 'CHEMISTRY' };
     const set = stageHeldSet(SCENES as never, chemistry, null);
-    expect(set.held.map((a) => a.activityClass)).toEqual(['exercise_solution']);
-    expect(set.ungated.map((a) => a.activityClass)).toEqual(['one_slide_check']);
+    expect(set.held.map((a) => a.activityClass).sort()).toEqual([
+      'exercise_solution',
+      'one_slide_check',
+    ]);
+    expect(set.ungated).toEqual([]);
     const out = await applyLearnerAttemptHold(
       {
         stageId: STAGE,
@@ -721,11 +735,8 @@ describe('review M3: never hold an activity with no approved release event', () 
       },
       { context: async () => chemistry },
     );
-    expect(JSON.stringify(out.body)).toContain(SOLUTION_TEXT);
-    expect(out.heldSceneIds).toEqual(['scene-sol']);
-    expect(logs.info).toHaveBeenCalledWith(
-      expect.stringContaining('attempt_release.no_release_event'),
-    );
+    expect(JSON.stringify(out.body)).not.toContain(SOLUTION_TEXT);
+    expect([...out.heldSceneIds].sort()).toEqual(['scene-check', 'scene-sol']);
   });
 });
 

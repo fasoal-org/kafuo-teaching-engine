@@ -11,21 +11,34 @@ import { useState } from 'react';
 import { Lightbulb } from 'lucide-react';
 
 import { useI18n } from '@/lib/hooks/use-i18n';
-import type { HeldMarker, ShowSolutionOutcome } from '@/lib/playback/attempt-hold';
+import {
+  canOfferShowSolution,
+  type HeldMarker,
+  type ShowSolutionOutcome,
+} from '@/lib/playback/attempt-hold';
 
 export function HeldScenePanel({
   held,
   pending,
+  pauseEnded = false,
   onShowSolution,
 }: {
   held: HeldMarker;
   pending: boolean;
+  /** GTP fix-plan V1.1 A4: this scene's authored pause has ended (pause-and-try gate). */
+  pauseEnded?: boolean;
   onShowSolution: () => Promise<ShowSolutionOutcome>;
 }) {
   const { t } = useI18n();
   const [notice, setNotice] = useState<string | null>(null);
-  const canShow = held.releaseEvents.includes('show_solution');
-  const needsQuiz = !canShow && held.releaseEvents.includes('verified_attempt');
+  // A4 (owner ruling d-22/d-27): offered only where the matrix lists "show solution", and
+  // for a non-Math pause-and-try only after its pause ends.
+  const canShow = canOfferShowSolution(held, pauseEnded);
+  const waitsForPause =
+    !canShow &&
+    held.releaseEvents.includes('show_solution') &&
+    held.showSolutionAfterPause === true;
+  const needsQuiz = !canShow && !waitsForPause && held.releaseEvents.includes('verified_attempt');
 
   const show = async () => {
     setNotice(null);
@@ -57,6 +70,11 @@ export function HeldScenePanel({
       {needsQuiz ? (
         <p className="mt-2 text-xs text-gray-600 dark:text-gray-300">
           {t('activity.held.answerQuizFirst')}
+        </p>
+      ) : null}
+      {waitsForPause ? (
+        <p className="mt-2 text-xs text-gray-600 dark:text-gray-300">
+          {t('activity.held.afterThinkingTime')}
         </p>
       ) : null}
       {canShow ? (

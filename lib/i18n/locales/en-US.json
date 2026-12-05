@@ -1039,6 +1039,7 @@
       "body": "Solve the question on your own before you see the solution.",
       "showSolution": "Show the solution",
       "answerQuizFirst": "Answer the quiz first; the solution opens after your attempt.",
+      "afterThinkingTime": "Take the thinking time first; then you can show the solution.",
       "requiresAttempt": "Answer the question first; then the solution opens.",
       "unavailable": "The solution cannot be opened right now. Try again shortly."
     },

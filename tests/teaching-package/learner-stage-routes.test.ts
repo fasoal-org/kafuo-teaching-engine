@@ -296,13 +296,21 @@ describe('learner-activity-releases (C4)', () => {
       activityId: 'one_slide_check:scene-explain',
     });
     expect(notHeld.status).toBe(404);
-    // Not MATH: a one-slide check has no show_solution event (d-22).
+    // An activity id of a class the scene does not hold (never offered "show solution").
+    const wrongClass = await releases({ ...body, activityId: 'exercise_solution:scene-check' });
+    expect(wrongClass.status).toBe(404);
+    expect(mocks.showSolution).not.toHaveBeenCalled();
+  });
+
+  it('GTP fix-plan V1.1 A4: a non-MATH check now offers "show solution" (owner ruling d-22/d-27)', async () => {
+    // Changed expectation: before A4 a PHYSICS one-slide check had no show_solution event
+    // (404, never forwarded); the approved matrix gives a non-Math check either event.
     mocks.context.mockResolvedValue({ ...CONTEXT, subjectCode: 'PHYSICS' });
     mocks.readLearnerScene.mockResolvedValue({
       document: { stage: { subjectCode: 'PHYSICS' }, scenes: [explain, check] },
     });
-    expect((await releases(body)).status).toBe(404);
-    expect(mocks.showSolution).not.toHaveBeenCalled();
+    expect((await releases(body)).status).toBe(200);
+    expect(mocks.showSolution).toHaveBeenCalledTimes(1);
   });
 
   it('requires the capability and a grant for the Stage', async () => {

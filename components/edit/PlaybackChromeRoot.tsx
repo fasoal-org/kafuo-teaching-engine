@@ -202,6 +202,10 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
     const [discussionTrigger, setDiscussionTrigger] = useState<TriggerEvent | null>(null);
     // GTP DG5-WP1/WP4: the authored pause / in-slide activity the lecture waits on.
     const [authoredPause, setAuthoredPause] = useState<AuthoredPauseEvent | null>(null);
+    // GTP fix-plan V1.1 A4: the scenes whose authored pause has ended (a non-Math
+    // pause-and-try offers "show solution" only after it).
+    const authoredPauseRef = useRef<AuthoredPauseEvent | null>(null);
+    const [pauseEndedScenes, setPauseEndedScenes] = useState<ReadonlySet<string>>(() => new Set());
     const [activeActivity, setActiveActivity] = useState<ActivityEvent | null>(null);
     // GTP DG5 T5 (d-6): a TE web learner delivery (the stage-meta sidecar's answer) is a
     // capable client: its held scene shows the items card and, where allowed, "show
@@ -896,9 +900,19 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
           // Teaching Model version generates them; absent from every existing package).
           onAuthoredPauseStart: (pause) => {
             if (engineRef.current !== null && engineRef.current !== engine) return;
+            authoredPauseRef.current = pause;
             setAuthoredPause(pause);
           },
-          onAuthoredPauseEnd: () => setAuthoredPause(null),
+          onAuthoredPauseEnd: () => {
+            const ended = authoredPauseRef.current;
+            authoredPauseRef.current = null;
+            setAuthoredPause(null);
+            if (ended) {
+              setPauseEndedScenes((previous) =>
+                previous.has(ended.sceneId) ? previous : new Set(previous).add(ended.sceneId),
+              );
+            }
+          },
           onActivityStart: (activity) => {
             if (engineRef.current !== null && engineRef.current !== engine) return;
             setActiveActivity(activity);
@@ -1800,6 +1814,7 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
                 key={attemptRelease.held.activityId}
                 held={attemptRelease.held}
                 pending={attemptRelease.pending}
+                pauseEnded={currentScene ? pauseEndedScenes.has(currentScene.id) : false}
                 onShowSolution={attemptRelease.showSolution}
               />
             )}

@@ -773,8 +773,10 @@ describe('counterparts: a capable client or new content still fails closed', () 
 describe('N3: the Stage subject reaches the hold; an unknown subject keeps a check held', () => {
   const anchor = { versionId: VERSION, stageId: STAGE, sceneId: 'scene-check' };
 
-  it('TE Help (capable): run subject null → the Stage subject decides (CHEMISTRY ungates); none → held', async () => {
+  it('TE Help (capable): run subject null → the Stage subject decides; CHEMISTRY or none → held', async () => {
     // GT-09: on new content (the capability is not honoured on an existing package).
+    // GTP fix-plan V1.1 A4 (changed expectation, owner ruling d-22/d-27): a CHEMISTRY check
+    // now has approved events (verified attempt or show solution), so it is held, not ungated.
     reset('none', GENERATED);
     state.runSubject = null;
     state.document = documentOf(GENERATED, 'CHEMISTRY');
@@ -782,7 +784,7 @@ describe('N3: the Stage subject reaches the hold; an unknown subject keeps a che
       ...anchor,
       attemptReleaseCapable: true,
     });
-    expect(chemistry.sceneText).toContain(SOLUTION_TEXT);
+    expect(chemistry.sceneText).not.toContain(SOLUTION_TEXT);
     reset('none', GENERATED);
     state.runSubject = null;
     state.document = documentOf(GENERATED, null);
@@ -800,13 +802,24 @@ describe('N3: the Stage subject reaches the hold; an unknown subject keeps a che
     state.runSubject = null;
     state.document = documentOf(GENERATED, 'CHEMISTRY');
     const chemistry = await applyLearnerAttemptHold({ ...input, body: check }, deps);
-    expect(chemistry.body).toBe(check);
+    // A4 (changed expectation): held under CHEMISTRY too; the Stage subject still reaches
+    // the hold, as the events of its marker show (non-Math check: either event).
+    expect(JSON.stringify(chemistry.body)).not.toContain(SOLUTION_TEXT);
+    expect(
+      (chemistry.body as { attemptBoundary?: { releaseEvents?: string[] } }).attemptBoundary
+        ?.releaseEvents,
+    ).toEqual(['verified_attempt', 'show_solution']);
     reset('none', GENERATED);
     state.runSubject = null;
     state.document = documentOf(GENERATED, null);
     const unknown = await applyLearnerAttemptHold({ ...input, body: check }, deps);
     expect(JSON.stringify(unknown.body)).not.toContain(SOLUTION_TEXT);
     expect(unknown.heldSceneIds).toEqual(['scene-check']);
+    // An unknown subject: the most restrictive events.
+    expect(
+      (unknown.body as { attemptBoundary?: { releaseEvents?: string[] } }).attemptBoundary
+        ?.releaseEvents,
+    ).toEqual(['show_solution']);
   });
 });
 

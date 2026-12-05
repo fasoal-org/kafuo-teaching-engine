@@ -15,16 +15,15 @@
  *   decoration; the canvas waits behind the items card. The scene carries an
  *   `attemptBoundary` marker (additive) naming the activity, the card text and the approved
  *   release events (DEC-04 a).
- * - **Release events honoured (DEC-04 a, T8).** `verified_attempt` for an exercise solution;
- *   `show_solution` for a one-slide check or a slide pause-and-try on a **MATH** Stage. A
- *   release with any other pairing is ignored (still held). A held activity with no approved
- *   event (a non-MATH check or pause-and-try) stays held: unconfident → protected
- *   (condition 4); queued for the owner (run log R-14x).
+ * - **Release events honoured.** GTP fix-plan V1.1 A4 (owner ruling d-22/d-27): the matrix of
+ *   {@link releaseEventsFor}. A release with any other pairing is ignored (still held).
  */
+import { PAUSE_CAPABILITY } from '@/lib/delivery/interactive-compatibility';
 import { projectActionsFor } from '@/lib/delivery/visual-action-compatibility';
 import type { SceneAttemptBoundary } from '@/lib/server/teaching-package/attempt-boundary';
 
 const NO_VISUAL_CAPABILITIES: ReadonlySet<string> = new Set();
+const PAUSE_ONLY_CAPABILITIES: ReadonlySet<string> = new Set([PAUSE_CAPABILITY]);
 
 export const ATTEMPT_RELEASE_CAPABILITY = 'attempt_release_v1';
 /** A client declares capabilities here (comma separated). It never authorizes by itself. */
@@ -54,6 +53,12 @@ export interface AttemptBoundaryMarker {
   itemsCard: string | null;
   /** The release events that can open it (DEC-04 a); empty: none approved yet. */
   releaseEvents: ReleaseEvent[];
+  /**
+   * GTP fix-plan V1.1 A4 (additive): a non-Math pause-and-try whose delivered scene keeps its
+   * pause offers "show solution" only after that pause ends (the player enforces it; the
+   * backend has no pause clock).
+   */
+  showSolutionAfterPause?: true;
   capability: typeof ATTEMPT_RELEASE_CAPABILITY;
 }
 
@@ -101,16 +106,42 @@ function isMath(subjectCode: string | null | undefined): boolean {
   return (subjectCode ?? '').trim().toUpperCase() === 'MATH';
 }
 
-/** DEC-04 (a): the events that may release an activity on this Stage. */
+function isKnownSubject(subjectCode: string | null | undefined): boolean {
+  return (subjectCode ?? '').trim() !== '';
+}
+
+/**
+ * The events that may release an activity on this Stage. GTP fix-plan V1.1 A4 (owner ruling
+ * d-22/d-27, contract K5), which knowingly reverses review m1 for the listed in-slide classes:
+ * - scored exercise: a verified attempt;
+ * - check: Math "show solution"; non-Math a verified attempt or "show solution";
+ * - try: Math a verified attempt or "show solution"; non-Math "show solution" after its pause
+ *   (the TE enforces the pause, {@link withholdScene});
+ * - independent application: a verified attempt only;
+ * - an unknown subject: the most restrictive (checks and tries "show solution" only, as the
+ *   backend writes a verified attempt for neither without a resolved subject).
+ * Skip and timeout never release (no event is ever written for them).
+ */
 export function releaseEventsFor(
   activityClass: HeldActivityClass,
   subjectCode: string | null | undefined,
 ): ReleaseEvent[] {
-  if (activityClass === 'exercise_solution') return ['verified_attempt'];
-  // Review M3: exactly DEC-04 (a), "show solution" for MATH one-slide checks. A MATH
-  // `slide_try` is an owner decision (run log R-28x); until then it has no event.
-  if (activityClass === 'one_slide_check' && isMath(subjectCode)) return ['show_solution'];
-  return [];
+  if (activityClass === 'exercise_solution' || activityClass === 'independent_attempt') {
+    return ['verified_attempt'];
+  }
+  if (!isKnownSubject(subjectCode)) return ['show_solution'];
+  if (activityClass === 'one_slide_check') {
+    return isMath(subjectCode) ? ['show_solution'] : ['verified_attempt', 'show_solution'];
+  }
+  return isMath(subjectCode) ? ['verified_attempt', 'show_solution'] : ['show_solution'];
+}
+
+/** A4: a non-Math (or unknown-subject) try offers "show solution" only after its pause. */
+function showSolutionAfterPause(
+  activityClass: HeldActivityClass,
+  subjectCode: string | null | undefined,
+): boolean {
+  return activityClass === 'slide_try' && !isMath(subjectCode);
 }
 
 /**
@@ -197,7 +228,12 @@ function actionIdAt(action: Action, index: number): string {
 export function withholdScene<T extends SceneLike>(
   scene: T,
   activity: HeldActivity,
-  options: { itemsCard: string | null; releaseEvents: ReleaseEvent[] },
+  options: {
+    itemsCard: string | null;
+    releaseEvents: ReleaseEvent[];
+    /** A4: the Stage subject (decides the pause gate of a try); absent: no gate. */
+    subjectCode?: string | null;
+  },
 ): T {
   const detection = activity.detection;
   const keepActions = new Set(detection.preReleaseActionIds);
@@ -212,9 +248,17 @@ export function withholdScene<T extends SceneLike>(
   // `reveal`, `target` or `anchor` may name withheld content. They are removed from the
   // kept actions (the projection of a client that declares nothing); a no-op for every
   // scene without them, so existing withholding is unchanged.
+  // GTP fix-plan V1.1 A4: a non-Math pause-and-try keeps its kept `pause` (no text, no
+  // element: nothing it could reveal), so the player can end it before offering "show
+  // solution". The learner delivery projection still removes it for a client without
+  // `pause_v1`. Every other held scene is projected exactly as before.
+  const pauseGated =
+    'subjectCode' in options &&
+    options.releaseEvents.includes('show_solution') &&
+    showSolutionAfterPause(activity.activityClass, options.subjectCode);
   const keptActions = projectActionsFor(
     actions.filter((action, index) => keepActions.has(actionIdAt(action, index))),
-    NO_VISUAL_CAPABILITIES,
+    pauseGated ? PAUSE_ONLY_CAPABILITIES : NO_VISUAL_CAPABILITIES,
   );
   const storedContent = (scene.content ?? null) as Record<string, unknown> | null;
   // GTP DG1-WP3 (run log R-264 fix): slide `content.assistance` can carry the full
@@ -233,6 +277,9 @@ export function withholdScene<T extends SceneLike>(
     boundaryClass: detection.boundaryClass,
     itemsCard: options.itemsCard,
     releaseEvents: options.releaseEvents,
+    ...(pauseGated && keptActions.some((action) => (action as Action).type === 'pause')
+      ? { showSolutionAfterPause: true as const }
+      : {}),
     capability: ATTEMPT_RELEASE_CAPABILITY,
   };
   return {
@@ -360,6 +407,7 @@ export function withholdStageScenes<T extends SceneLike>(
     return withholdScene(scene, activity, {
       itemsCard: itemsCardOf(activity, options.unitTexts),
       releaseEvents: releaseEventsFor(activity.activityClass, options.subjectCode),
+      subjectCode: options.subjectCode ?? null,
     });
   });
   return { scenes: out, heldSceneIds, protectedMedia };

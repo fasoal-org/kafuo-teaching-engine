@@ -47,6 +47,18 @@ export interface HeldMarker {
   activityClass: string;
   itemsCard: string | null;
   releaseEvents: string[];
+  /** GTP fix-plan V1.1 A4: offer "show solution" only after the scene's pause ends. */
+  showSolutionAfterPause?: boolean;
+}
+
+/**
+ * GTP fix-plan V1.1 A4: whether the held panel offers "show solution" now: only where the
+ * marker lists the event, and for a non-Math pause-and-try only once its pause has ended.
+ * Offering it never releases anything by itself: the backend records the release.
+ */
+export function canOfferShowSolution(held: HeldMarker, pauseEnded: boolean): boolean {
+  if (!held.releaseEvents.includes('show_solution')) return false;
+  return held.showSolutionAfterPause === true ? pauseEnded : true;
 }
 
 export function heldMarkerOf(scene: unknown): HeldMarker | null {
