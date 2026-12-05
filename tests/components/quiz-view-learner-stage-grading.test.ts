@@ -13,8 +13,27 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('@/lib/utils/model-config', () => ({
   getCurrentModelConfig: () => ({ modelString: 'test:model', apiKey: 'test-key' }),
 }));
+vi.mock('@/lib/hooks/use-i18n', () => ({
+  useI18n: () => ({ t: (key: string) => key, locale: 'ar-SA', setLocale: () => {} }),
+}));
+// I-1 render test: the quiz runtime store is stubbed (a reviewed attempt, a no-op writer).
+const runtime = vi.hoisted(() => ({ attempt: null as unknown }));
+vi.mock('@/lib/quiz/runtime', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/quiz/runtime')>()),
+  loadQuizAttemptState: vi.fn(async () => runtime.attempt),
+  createQuizAttemptWriter: () => ({
+    scheduleDraft: () => {},
+    flushDraft: async () => {},
+    cancelDraft: () => {},
+    recordPhase: async () => {},
+  }),
+}));
+
+import { act, createElement } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
 
 import {
+  QuizView,
   remoteLearnerQuizResults,
   syncPendingQuizGrade,
 } from '@/components/scene-renderers/quiz-view';
@@ -304,6 +323,91 @@ describe('I-1: an uncertain quiz grade is pending sync', () => {
       results: null,
     });
     expect(pendingOf()).toEqual([]);
+  });
+
+  describe('QuizView (rendered)', () => {
+    (
+      globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
+    ).IS_REACT_ACT_ENVIRONMENT = true;
+    const roots: Root[] = [];
+    afterEach(() => {
+      for (const root of roots.splice(0)) act(() => root.unmount());
+      document.body.innerHTML = '';
+      vi.unstubAllGlobals();
+    });
+    const mount = async () => {
+      noteStageOwnership('stage-new', true, { isOwner: false, learnerDelivery: true });
+      runtime.attempt = {
+        attemptId: 'attempt-1',
+        state: {
+          sessionId: 'attempt-1',
+          status: 'completed',
+          phase: 'reviewed',
+          answers: { q1: ['A'] },
+          results: [],
+        },
+      };
+      const host = document.createElement('div');
+      document.body.appendChild(host);
+      const root = createRoot(host);
+      roots.push(root);
+      await act(async () =>
+        root.render(
+          createElement(QuizView, {
+            questions: QUESTIONS,
+            sceneId: 'scene-quiz',
+            stageId: 'stage-new',
+          }),
+        ),
+      );
+      await act(async () => {});
+      return host;
+    };
+    const note = (host: HTMLElement) =>
+      host
+        .querySelector('[data-testid="quiz-learner-not-saved"]')
+        ?.getAttribute('data-record-state') ?? null;
+
+    it('no pending entry: mounting a reviewed learner quiz makes no request', async () => {
+      const fetchImpl = vi.fn(async () => uncertain());
+      vi.stubGlobal('fetch', fetchImpl);
+      const host = await mount();
+      expect(fetchImpl).not.toHaveBeenCalled();
+      expect(note(host)).toBeNull();
+    });
+
+    it('a reload shows not saved yet and retries the same key and answers; online resolves it', async () => {
+      savePendingQuizGrade(openActivityPartition(), ENTRY);
+      const fetchImpl = vi.fn(async () => uncertain());
+      vi.stubGlobal('fetch', fetchImpl);
+      const host = await mount();
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+      expect(postedBody(fetchImpl, 0)).toEqual({
+        stageId: 'stage-new',
+        sceneId: 'scene-quiz',
+        answers: { q1: ['A'] },
+        submissionKey: 'attempt-1',
+      });
+      expect(note(host)).toBe('uncertain');
+      expect(host.textContent).toContain('quiz.notSavedYet');
+
+      fetchImpl.mockImplementation(async () =>
+        Response.json({
+          results: [{ questionId: 'q1', status: 'correct', earned: 1 }],
+          recorded: true,
+          recordState: 'recorded',
+          retryable: false,
+        }),
+      );
+      await act(async () => {
+        window.dispatchEvent(new Event('online'));
+      });
+      await act(async () => {});
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+      expect(postedBody(fetchImpl, 1)).toEqual(postedBody(fetchImpl, 0));
+      expect(note(host)).toBeNull();
+      expect(pendingOf()).toEqual([]);
+    });
   });
 
   it('GT-04: another learner on this browser never sees or retries the entry', async () => {
