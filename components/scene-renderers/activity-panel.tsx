@@ -45,6 +45,7 @@ import {
 import {
   clearActivityState,
   loadActivityState,
+  openActivityPartition,
   saveActivityState,
 } from '@/lib/interaction/activity-storage';
 import { adaptAfterActivity } from '@/lib/interaction/adaptation';
@@ -112,8 +113,13 @@ export function ActivityPanel({
         : { ...event.action, help: { ...slideAssistance } },
     [event.action, slideAssistance],
   );
+  // GT-04: the learner runtime partition this panel reads and writes, bound once at mount
+  // (opening it clears every other learner's, session's or version's activity entries).
+  const [partition] = useState(openActivityPartition);
   const [state, setState] = useState<ActivityRuntimeState>(
-    () => loadActivityState(stageId, event.sceneId, action.id) ?? startActivity(action, Date.now()),
+    () =>
+      loadActivityState(partition, stageId, event.sceneId, action.id) ??
+      startActivity(action, Date.now()),
   );
   const [now, setNow] = useState(() => Date.now());
   const [showExplanation, setShowExplanation] = useState(false);
@@ -126,11 +132,13 @@ export function ActivityPanel({
     (next: ActivityRuntimeEvent | ((current: ActivityRuntimeState) => ActivityRuntimeState)) => {
       setState((current) => {
         const updated = typeof next === 'function' ? next(current) : reduceActivity(current, next);
-        if (updated !== current) saveActivityState(stageId, event.sceneId, updated, Date.now());
+        if (updated !== current) {
+          saveActivityState(partition, stageId, event.sceneId, updated, Date.now());
+        }
         return updated;
       });
     },
-    [event.sceneId, stageId],
+    [event.sceneId, partition, stageId],
   );
 
   // The timer runs only while the lecture plays (pause, question, reload: stopped).
@@ -161,6 +169,7 @@ export function ActivityPanel({
       const current = stateRef.current;
       if (current.phase === 'answering') {
         saveActivityState(
+          partition,
           stageId,
           event.sceneId,
           reduceActivity(current, { type: 'interrupted', now: Date.now() }),
@@ -168,7 +177,7 @@ export function ActivityPanel({
         );
       }
     };
-  }, [event.sceneId, stageId]);
+  }, [event.sceneId, partition, stageId]);
 
   const typed =
     action.inputType === 'numeric' ||
@@ -452,7 +461,7 @@ export function ActivityPanel({
                 onClick={() => {
                   // A replay is a new attempt on this device: the ended state is cleared so
                   // the activity is presented fresh when the slide reaches it again.
-                  clearActivityState(stageId, event.sceneId, action.id);
+                  clearActivityState(partition, stageId, event.sceneId, action.id);
                   onRecap();
                 }}
                 className="rounded-lg px-3 py-1.5 text-xs text-gray-600 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-800"
