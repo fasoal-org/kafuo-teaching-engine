@@ -37,9 +37,11 @@ import {
 import { authoredPauseMs } from '@/lib/choreography/pause';
 
 /**
- * The g5.v13/g5.v14 identity of `isLessonBudgetModel` (`book-coverage.ts`), restated so
- * this module stays free of `@openmaic/generation` and runs under `tsx` scripts; a test
- * pins the two to the same answer.
+ * The g5.v13/g5.v14 identity (`LESSON_BUDGET_TEACHING_MODEL` and
+ * `LESSON_BUDGET_V14_TEACHING_MODEL`, `book-coverage.ts`), restated so this module stays
+ * free of `@openmaic/generation` and runs under `tsx` scripts. `isLessonBudgetModel` is the
+ * wider family (g5.v13-g5.v16); a test pins this identity to the two registered constants
+ * and every family member to its own row (GT-14).
  */
 function isLessonBudgetIdentity(
   model: { key?: string | null; version?: string | null } | null | undefined,
@@ -192,6 +194,9 @@ export function durationPolicyFor(
 ): DurationPolicyRow {
   const math = (subjectCode ?? '').trim().toUpperCase() === 'MATH';
   if (isLessonBudgetIdentity(model)) return row(math ? 'g5.v13-v14-math' : 'g5.v13-v14-non-math');
+  // GT-14: like the g5.v13/g5.v14 identity, the g5.v15 and development rows are the `g5`
+  // Teaching Model's own; another key with a `g5.vN` version string is not in the family.
+  if (model?.key !== 'g5') return row('g5.v12-and-older');
   const number = /^g5\.v(\d+)$/.exec(model?.version ?? '')?.[1];
   if (number === '15') return row(math ? 'g5.v15-math' : 'g5.v15-non-math');
   if (number !== undefined && Number(number) >= 16) return row('development');

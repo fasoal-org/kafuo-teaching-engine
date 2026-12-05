@@ -7,7 +7,13 @@ import {
   type DurationLedgerInput,
   type LedgerSceneInput,
 } from '@/lib/server/teaching-package/duration-ledger';
-import { isLessonBudgetModel } from '@/lib/server/teaching-package/book-coverage';
+import {
+  isLessonBudgetModel,
+  LESSON_BUDGET_TEACHING_MODEL,
+  LESSON_BUDGET_V14_TEACHING_MODEL,
+  LESSON_BUDGET_V15_TEACHING_MODEL,
+  LESSON_BUDGET_V16_TEACHING_MODEL,
+} from '@/lib/server/teaching-package/book-coverage';
 import { evaluateRunnerLessonBudget } from '@/lib/server/teaching-package/generation-runner';
 import { lessonBudgetLimits } from '@/lib/server/teaching-package/lesson-budget';
 
@@ -251,20 +257,66 @@ describe('duration policy table (D9, DEC-01 (b): reporting only)', () => {
     expect(durationPolicyFor(null, null).id).toBe('g5.v12-and-older');
   });
 
-  it('agrees with isLessonBudgetModel on which versions are g5.v13/g5.v14', () => {
-    const models = [
-      { key: 'g5', version: 'g5.v13' },
-      { key: 'g5', version: 'g5.v14' },
-      { key: 'g5', version: 'g5.v12' },
-      { key: 'g5', version: 'g5.v15' },
-      { key: 'other', version: 'g5.v13' },
-      null,
-    ];
-    for (const model of models) {
-      expect(durationPolicyFor(model, 'PHYSICS').id === 'g5.v13-v14-non-math').toBe(
-        isLessonBudgetModel(model),
-      );
+  // GT-14: the registered lesson-budget family (`isLessonBudgetModel`) is g5.v13-g5.v16; the
+  // g5.v13/g5.v14 row is exactly the two registered constants of that family, and every
+  // other family member has its own row (g5.v15 reference-only, g5.v16 development).
+  const MODELS = [
+    LESSON_BUDGET_TEACHING_MODEL,
+    LESSON_BUDGET_V14_TEACHING_MODEL,
+    LESSON_BUDGET_V15_TEACHING_MODEL,
+    LESSON_BUDGET_V16_TEACHING_MODEL,
+    { key: 'g5', version: 'g5.v12' },
+    { key: 'g5', version: 'g5.v1' },
+    { key: 'other', version: 'g5.v13' },
+    { key: 'other', version: 'g5.v15' },
+    { key: 'other', version: 'g5.v16' },
+    { key: 'g5', version: null },
+    null,
+  ];
+  const V13_V14 = new Set<string>([
+    LESSON_BUDGET_TEACHING_MODEL.version,
+    LESSON_BUDGET_V14_TEACHING_MODEL.version,
+  ]);
+  const FAMILY_ROW_OF: Record<string, readonly string[]> = {
+    [LESSON_BUDGET_TEACHING_MODEL.version]: ['g5.v13-v14-math', 'g5.v13-v14-non-math'],
+    [LESSON_BUDGET_V14_TEACHING_MODEL.version]: ['g5.v13-v14-math', 'g5.v13-v14-non-math'],
+    [LESSON_BUDGET_V15_TEACHING_MODEL.version]: ['g5.v15-math', 'g5.v15-non-math'],
+    [LESSON_BUDGET_V16_TEACHING_MODEL.version]: ['development'],
+  };
+
+  it('selects the g5.v13/g5.v14 rows exactly for the registered g5.v13 and g5.v14 identities', () => {
+    for (const subject of ['PHYSICS', 'MATH']) {
+      for (const model of MODELS) {
+        const id = durationPolicyFor(model, subject).id;
+        const registered =
+          isLessonBudgetModel(model) && V13_V14.has((model as { version: string }).version);
+        expect(id === 'g5.v13-v14-non-math' || id === 'g5.v13-v14-math').toBe(registered);
+      }
     }
+  });
+
+  it('maps every member of the registered lesson-budget family to its own row, never to the older one', () => {
+    for (const subject of ['PHYSICS', 'MATH']) {
+      for (const model of MODELS) {
+        const id = durationPolicyFor(model, subject).id;
+        if (isLessonBudgetModel(model)) {
+          expect(FAMILY_ROW_OF[(model as { version: string }).version]).toContain(id);
+        } else {
+          // Outside the family (an older version, another key): the older row only.
+          expect(id).toBe('g5.v12-and-older');
+        }
+      }
+    }
+  });
+
+  it('keeps g5.v15 MATH reference-only and g5.v16 without an enforcement rule (d-21 open)', () => {
+    const v15Math = durationPolicyFor(LESSON_BUDGET_V15_TEACHING_MODEL, 'MATH');
+    expect(v15Math.enforcement).toBe('existing-unchanged');
+    expect(v15Math.ledgerEnforces).toBe(false);
+    const development = durationPolicyFor(LESSON_BUDGET_V16_TEACHING_MODEL, 'MATH');
+    expect(development.enforcement).toBe('none');
+    expect(development.ledgerEnforces).toBe(false);
+    expect(development.maxScenes).toBeNull();
   });
 });
 
