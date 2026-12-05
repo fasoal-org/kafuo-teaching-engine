@@ -96,6 +96,28 @@ export function renumberCourseOrders(
   return { scenes: numbered, outline: { ...outline, outlines } };
 }
 
+/**
+ * GTP V1.1 E4: whether `generate_tts` stores each new clip's measured duration
+ * (`audioProvenance.measuredDurationMs`), as the package build's batch does. Only on the
+ * current Stage of a development (g5.v16) package version, read from the package lineage;
+ * a failed or missing read records nothing (today's provenance).
+ */
+async function recordsMeasuredDurationForStage(
+  deps: CourseToolDeps,
+  stageId: string,
+): Promise<boolean> {
+  try {
+    if (deps.isDevelopmentModelStage) return await deps.isDevelopmentModelStage(stageId);
+    // No package lineage without a database (the default read answers false there too).
+    if (!process.env.DATABASE_URL) return false;
+    const { isDevelopmentModelStage } =
+      await import('@/lib/server/teaching-package/governed-regeneration');
+    return await isDevelopmentModelStage(stageId);
+  } catch {
+    return false;
+  }
+}
+
 export function buildCourseAudioAndDeckTools(deps: CourseToolDeps): AgentTool<never, never>[] {
   const generateTts: AgentTool<typeof GenerateTtsParams> = {
     name: 'generate_tts',
@@ -107,12 +129,14 @@ export function buildCourseAudioAndDeckTools(deps: CourseToolDeps): AgentTool<ne
       const doc = await deps.store.loadDocument(params.stageId);
       const scene = resolveScene(doc?.scenes ?? [], params);
       if (!doc || !scene) return result('Page not found. Call list_scenes.', {}, true);
+      const recordMeasuredDuration = await recordsMeasuredDurationForStage(deps, params.stageId);
       const summary = await (deps.synthesizeTts ?? synthesizeSceneNarration)({
         scene,
         force: params.force ?? false,
         roster: doc.stage.generatedAgentConfigs,
         stage: doc.stage,
         signal,
+        ...(recordMeasuredDuration ? { recordMeasuredDuration: true } : {}),
       });
       if (!summary.available) {
         return result(

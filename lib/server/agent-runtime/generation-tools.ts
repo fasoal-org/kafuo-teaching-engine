@@ -33,7 +33,10 @@ import type { SceneOutline } from '@/lib/types/generation';
 import type { Action } from '@/lib/types/action';
 import type { Scene } from '@/lib/types/stage';
 import { buildSceneAlignmentBaseline } from '@/lib/server/teaching-package/alignment';
-import { screenDevelopmentVisualActions } from '@/lib/server/teaching-package/development-visual-actions';
+import {
+  recordsMeasuredSpeechDuration,
+  screenDevelopmentVisualActions,
+} from '@/lib/server/teaching-package/development-visual-actions';
 import {
   isBookPartPlacementModel,
   isDevelopmentTeachingModel,
@@ -995,6 +998,11 @@ export function buildGenerationTools(deps: GenerationToolDeps): AgentTool<never,
           roster: doc.stage.generatedAgentConfigs,
           stage: doc.stage,
           signal,
+          // GTP V1.1 E4: new clips carry their measured duration exactly as the package
+          // build's batch writes it (g5.v16 only; pinned versions keep today's provenance).
+          ...(recordsMeasuredSpeechDuration(governed?.teachingModel)
+            ? { recordMeasuredDuration: true }
+            : {}),
         });
         if (audio.changed) {
           await runStageMutation(signal, () =>

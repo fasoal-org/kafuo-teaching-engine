@@ -248,5 +248,27 @@ describe('setSpeechText / setElementId', () => {
     // Without a new provenance, an existing one is left untouched.
     const kept = setAudioId([{ ...A('a', 'speech'), audioProvenance } as Action], 0, 'tts_b')[0]!;
     expect(kept).toMatchObject({ audioId: 'tts_b', audioProvenance });
+    // GTP V1.1 E4: the editor's line regenerate stamps the new clip's measured duration
+    // with its provenance; a new clip without one never inherits the old clip's duration.
+    const measured = { ...audioProvenance, measuredDurationMs: 4200 };
+    const regenerated = setAudioIdById(
+      [{ ...A('a', 'speech'), audioId: 'tts_a', audioProvenance } as Action],
+      'a',
+      'tts_b',
+      measured,
+    )[0]!;
+    expect(regenerated).toMatchObject({ audioProvenance: { measuredDurationMs: 4200 } });
+    const replaced = setAudioId(
+      [{ ...A('a', 'speech'), audioId: 'tts_a', audioProvenance: measured } as Action],
+      0,
+      'tts_c',
+    )[0] as { audioProvenance?: Record<string, unknown> };
+    expect(replaced.audioProvenance).toEqual(audioProvenance);
+    const same = setAudioId(
+      [{ ...A('a', 'speech'), audioId: 'tts_a', audioProvenance: measured } as Action],
+      0,
+      'tts_a',
+    )[0] as { audioProvenance?: Record<string, unknown> };
+    expect(same.audioProvenance).toEqual(measured);
   });
 });

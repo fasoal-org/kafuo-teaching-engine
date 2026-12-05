@@ -195,6 +195,13 @@ export function setAudioId(
     ...(audioProvenance ? { audioProvenance } : {}),
   } as Action & { audioInvalidated?: boolean };
   delete updated.audioInvalidated;
+  // GTP V1.1 E4: a measured duration describes one clip. A new clip stamped without a new
+  // provenance keeps the old provenance, but never the old clip's measured duration.
+  const kept = updated.type === 'speech' ? updated.audioProvenance : undefined;
+  if (!audioProvenance && kept?.measuredDurationMs !== undefined && a.audioId !== audioId) {
+    const { measuredDurationMs: _stale, ...rest } = kept;
+    (updated as Action & { audioProvenance?: SpeechAudioProvenance }).audioProvenance = rest;
+  }
   next[index] = updated;
   return next;
 }

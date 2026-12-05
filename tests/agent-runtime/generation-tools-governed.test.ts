@@ -168,19 +168,21 @@ describe('generation tools on a governed Stage (W4)', () => {
     });
   }
 
+  const synthesizeTts = vi.fn(async (_input: unknown) => ({
+    available: true,
+    changed: false,
+    generated: 0,
+    skipped: 0,
+    failed: [],
+  }));
+
   function tools() {
     const built = buildGenerationTools({
       store: makeStore() as never,
       stageAccess: async () => ({ kind: 'owned' as const }),
       sessionId: 'session-w4',
       onCheckpoint: vi.fn(),
-      synthesizeTts: vi.fn(async () => ({
-        available: true,
-        changed: false,
-        generated: 0,
-        skipped: 0,
-        failed: [],
-      })),
+      synthesizeTts: synthesizeTts as never,
       aiCall: (async (system: string, user: string) => {
         calls.push({ system, user });
         if (system.includes('Slide Assistance Author')) return ASSISTANCE_REPLY;
@@ -397,6 +399,20 @@ describe('generation tools on a governed Stage (W4)', () => {
     }
     expect(v15.afterActions.alignmentBaseline?.origin).toBe('generation');
     expect(v15.afterActions.generationIssues ?? []).toEqual([]);
+  });
+
+  it('GTP V1.1 E4: generate_actions records measured clip durations on g5.v16 only (stubbed TTS)', async () => {
+    const recordOption = async (version: string) => {
+      const { stageId } = await seedGovernedStage({ version });
+      synthesizeTts.mockClear();
+      const { generateActions } = tools();
+      await generateActions.execute('call-e4', { stageId, order: 1 } as never, undefined);
+      expect(synthesizeTts).toHaveBeenCalledTimes(1);
+      return (synthesizeTts.mock.calls[0]![0] as { recordMeasuredDuration?: boolean })
+        .recordMeasuredDuration;
+    };
+    expect(await recordOption('g5.v16')).toBe(true);
+    expect(await recordOption('g5.v15')).toBeUndefined();
   });
 
   it('GT-07 challenge 2: a patch_stage write to a g5.v16 Stage’s actions or content is marked ungoverned (real default lineage read); g5.v15 unchanged', async () => {
