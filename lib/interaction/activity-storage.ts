@@ -151,6 +151,9 @@ export function clearActivityState(
  *   reload, on reconnect and when the scene is left.
  * - `failed`: a definitive refusal (`retryable: false`) → shown as not saved, never retried
  *   automatically.
+ * - `uncertain` (GTP remediation I-1): the backend could not confirm the outcome, final for
+ *   that key → shown as "could not confirm, you can answer again", never retried, never
+ *   failed or recorded; removed when the learner submits this activity again (a new key).
  */
 export interface PendingActivityOutcome {
   submissionKey: string;
@@ -160,13 +163,15 @@ export interface PendingActivityOutcome {
   outcome: 'answered' | 'timed_out' | 'skipped';
   /** The submitted response (an answer only): what a retry needs, nothing more. */
   response?: string;
-  sync: 'pending' | 'failed';
+  sync: 'pending' | 'failed' | 'uncertain';
 }
 
 /** What a send returns: the backend's grade, or `null` when the post got no answer. */
 export interface ActivityOutcomeReply {
   recorded: boolean;
   retryable: boolean;
+  /** I-1: `uncertain` marks an outcome that is final for its key, never posted again. */
+  recordState?: string | null;
 }
 
 export type ActivityOutcomeSend<R extends ActivityOutcomeReply = ActivityOutcomeReply> = (input: {
@@ -238,7 +243,7 @@ function readPending(raw: string | null): PendingActivityOutcome | null {
       typeof entry.sceneId !== 'string' ||
       typeof entry.activityId !== 'string' ||
       !outcomes.includes(entry.outcome as string) ||
-      (entry.sync !== 'pending' && entry.sync !== 'failed')
+      (entry.sync !== 'pending' && entry.sync !== 'failed' && entry.sync !== 'uncertain')
     ) {
       return null;
     }
@@ -273,13 +278,28 @@ export function pendingActivityOutcomes(
   return entries.sort((a, b) => a.submissionKey.localeCompare(b.submissionKey));
 }
 
+/**
+ * I-1: a new submission of an activity (a new key) drops that activity's `uncertain`
+ * entries: the learner answered again, so the unconfirmed one is no longer shown.
+ */
+export function removeUncertainActivityOutcomes(
+  partition: string,
+  filter: { stageId: string; sceneId: string; activityId: string },
+): void {
+  for (const entry of pendingActivityOutcomes(partition, filter)) {
+    if (entry.sync === 'uncertain') removePendingOutcome(partition, entry);
+  }
+}
+
 /** Posts in flight, by submission key: a retry never runs twice at once. */
 const inFlight = new Map<string, Promise<unknown>>();
 
 /**
  * Post one submission (first post or retry) and settle its outbox entry from the reply:
- * recorded → removed; no answer, or unrecorded and retryable → kept `pending`; unrecorded and
- * not retryable → `failed`. A post already in flight for the same key is joined, not repeated.
+ * recorded → removed; no answer, or unrecorded and retryable → kept `pending`; unrecorded,
+ * not retryable and `uncertain` (I-1) → `uncertain`, never posted again; otherwise unrecorded
+ * and not retryable → `failed`.
+ * A post already in flight for the same key is joined, not repeated.
  */
 export function sendActivityOutcome<R extends ActivityOutcomeReply>(
   partition: string,
@@ -300,9 +320,13 @@ export function sendActivityOutcome<R extends ActivityOutcomeReply>(
       if (reply?.recorded === true) removePendingOutcome(partition, entry);
       else if (reply && reply.retryable !== true) {
         // Never retried: the learner's response is not needed any more, so it is not kept
-        // (GT-04: nothing stored beyond what resume needs).
+        // (GT-04: nothing stored beyond what resume needs). A non-retryable `uncertain` (the
+        // 409 refusal, final for its key) is shown as unconfirmed, never as failed.
         const { response: _response, ...withoutResponse } = entry;
-        savePendingOutcome(partition, { ...withoutResponse, sync: 'failed' });
+        savePendingOutcome(partition, {
+          ...withoutResponse,
+          sync: reply.recordState === 'uncertain' ? 'uncertain' : 'failed',
+        });
       }
       return reply;
     })
@@ -330,7 +354,9 @@ export async function flushPendingActivityOutcomes(
 
 /**
  * One learner stage-quiz submission whose grade the backend has not durably recorded but may
- * still record (`recorded: false` with `retryable: true`, e.g. the 409 uncertain refusal). It
+ * still record (`recorded: false` with `retryable: true`, a D2 pending grade, a 409 in
+ * progress), retried under its key; or (`final`, the 409 uncertain refusal) one the backend
+ * could not confirm, final for its key: kept only to be shown, never posted again. It
  * holds exactly what was posted: the key (the quiz attempt id) and the learner's own answers,
  * so a retry posts the same envelope; never a revealed answer, explanation or feedback.
  * Same partition as the activity outbox (GT-04): another learner's entries are deleted when
@@ -343,6 +369,8 @@ export interface PendingQuizGrade {
   answers: Record<string, string | string[]>;
   /** The last record state the backend gave (`uncertain`, `pending`), for the note. */
   recordState?: string;
+  /** I-1 follow-up 2: not retryable (the 409 uncertain refusal): shown, never posted again. */
+  final?: true;
 }
 
 function quizOutboxPrefix(partition: string, stageId: string, sceneId: string): string {
@@ -364,7 +392,8 @@ function readPendingQuizGrade(raw: string | null): PendingQuizGrade | null {
       !entry.answers ||
       typeof entry.answers !== 'object' ||
       Array.isArray(entry.answers) ||
-      (entry.recordState !== undefined && typeof entry.recordState !== 'string')
+      (entry.recordState !== undefined && typeof entry.recordState !== 'string') ||
+      (entry.final !== undefined && entry.final !== true)
     ) {
       return null;
     }
@@ -416,6 +445,23 @@ export function pendingQuizGrades(
     return [];
   }
   return entries.sort((a, b) => a.submissionKey.localeCompare(b.submissionKey));
+}
+
+/**
+ * I-1: a new answer to this quiz scene under `submissionKey` drops the scene's `final`
+ * (uncertain) entries of other keys, kept only to be shown. A retryable entry of an earlier
+ * attempt stays and keeps being retried under its own key.
+ */
+export function removeUncertainQuizGrades(
+  partition: string,
+  filter: { stageId: string; sceneId: string },
+  submissionKey: string,
+): void {
+  for (const entry of pendingQuizGrades(partition, filter)) {
+    if (entry.final === true && entry.submissionKey !== submissionKey) {
+      removePendingQuizGrade(partition, entry);
+    }
+  }
 }
 
 // ── attempt ledger (D1 attempt ordinal; GT-08 replay facts) ──────────────────────────

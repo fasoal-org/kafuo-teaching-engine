@@ -414,7 +414,8 @@ describe('learner-quiz-grades (C5, D-9)', () => {
 });
 
 // GTP remediation I-1: the backend's uncertain 409 is relayed with its code and recordState,
-// retryable (the same key is posted again), never collapsed into a generic refusal.
+// never collapsed into a generic refusal. Follow-up 2: uncertain is final for its key (not
+// retryable); 409 in progress is transient (retryable with the same key).
 describe('I-1: the uncertain refusal reaches the browser', () => {
   const uncertain = () =>
     new KafuoIntegrationError('x', 409, 'teaching_stage_quiz_outcome_uncertain', 'uncertain');
@@ -422,9 +423,27 @@ describe('I-1: the uncertain refusal reaches the browser', () => {
     error: {
       code: 'teaching_stage_quiz_outcome_uncertain',
       recordState: 'uncertain',
-      retryable: true,
+      retryable: false,
     },
   };
+
+  it('a 409 in progress is relayed as retryable on both routes', async () => {
+    const inProgress = () => new KafuoIntegrationError('x', 409, 'teaching_stage_quiz_in_progress');
+    const transient = { error: { code: 'teaching_stage_quiz_in_progress', retryable: true } };
+    mocks.recordActivityOutcome.mockRejectedValueOnce(inProgress());
+    const outcome = await outcomes({
+      stageId: STAGE,
+      sceneId: 'scene-1',
+      activityId: 'a1',
+      outcome: 'skipped',
+    });
+    expect(outcome.status).toBe(409);
+    expect(await outcome.json()).toEqual(transient);
+    mocks.gradeLearnerStageQuiz.mockRejectedValueOnce(inProgress());
+    const quiz = await quizGrades({ stageId: STAGE, sceneId: 'scene-q', answers: { q1: ['A'] } });
+    expect(quiz.status).toBe(409);
+    expect(await quiz.json()).toEqual(transient);
+  });
 
   it('learner-activity-outcomes and learner-quiz-grades relay code, recordState and retryable', async () => {
     mocks.recordActivityOutcome.mockRejectedValueOnce(uncertain());

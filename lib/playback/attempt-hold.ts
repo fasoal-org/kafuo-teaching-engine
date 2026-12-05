@@ -123,13 +123,16 @@ const errorCodeOf = (body: unknown): string | null => {
 /** GTP remediation I-1: the backend's refusal for a grading outcome that is unknown. */
 export const OUTCOME_UNCERTAIN_CODE = 'teaching_stage_quiz_outcome_uncertain';
 
+/** GTP remediation I-1: another request is grading the same key right now (transient). */
+export const IN_PROGRESS_CODE = 'teaching_stage_quiz_in_progress';
+
 /**
  * GTP remediation I-1 (contract delta D2): whether a 4xx refusal says the grading outcome is
  * UNKNOWN (409 `teaching_stage_quiz_outcome_uncertain`, `recordState: 'uncertain'` on the
- * signed relay, `details.record_state` on a student route). Such a submission is pending
- * sync under the SAME key, never a terminal failure; it may still resolve to recorded and
- * is never regraded silently. Only the code or the record state decide: a key conflict
- * (409 `teaching_stage_quiz_idempotency_conflict`) stays definitive.
+ * signed relay, `details.record_state` on a student route). The backend (`d1d52f82`) makes
+ * it final for that key: never posted again, never shown as wrong, failed or recorded; the
+ * learner may answer again under a NEW key. Only the code or the record state decide: a key
+ * conflict (409 `teaching_stage_quiz_idempotency_conflict`) stays definitive.
  */
 export function isUncertainRefusal(status: number, body: unknown): boolean {
   if (status < 400 || status >= 500) return false;
@@ -147,10 +150,26 @@ export function isUncertainRefusal(status: number, body: unknown): boolean {
   );
 }
 
-/** I-1: the persistence facts of an uncertain outcome (not recorded, retried, same key). */
+/**
+ * I-1: whether a 4xx refusal is 409 `teaching_stage_quiz_in_progress`: the same key is being
+ * graded by another request, so the submission stays pending and is retried with that key.
+ */
+export function isInProgressRefusal(status: number, body: unknown): boolean {
+  return status >= 400 && status < 500 && errorCodeOf(body) === IN_PROGRESS_CODE;
+}
+
+/** I-1: the persistence facts of an uncertain outcome (not recorded, final for its key). */
 export const UNCERTAIN_RECORD = {
   recorded: false,
   recordState: 'uncertain',
+  retryable: false,
+  provenance: null,
+} as const;
+
+/** I-1: the persistence facts of a submission still being graded (retried, same key). */
+export const IN_PROGRESS_RECORD = {
+  recorded: false,
+  recordState: null,
   retryable: true,
   provenance: null,
 } as const;
@@ -211,9 +230,10 @@ export interface RemoteActivityGrade {
  * a 5xx): the caller keeps the submission pending and retries it with the same key. A
  * definitive refusal (a 4xx: unknown activity, a key conflict, a closed grant) comes back as
  * an unrecorded, non-retryable grade with no verdict and the refusal's code. GTP remediation
- * I-1: an uncertain refusal ({@link isUncertainRefusal}) is not definitive: it comes back
- * unrecorded and RETRYABLE (`recordState: 'uncertain'`), so the outbox keeps it pending under
- * the same key.
+ * I-1: an uncertain refusal ({@link isUncertainRefusal}) comes back unrecorded, not retryable,
+ * with `recordState: 'uncertain'` (the outbox keeps it visible, never posts it again); 409 in
+ * progress ({@link isInProgressRefusal}) comes back unrecorded and retryable, so the outbox
+ * keeps it pending under the same key.
  */
 export async function recordActivityOutcome(
   input: {
@@ -237,6 +257,9 @@ export async function recordActivityOutcome(
     };
     if (isUncertainRefusal(result.status, result.body)) {
       return { ...unrecorded, ...UNCERTAIN_RECORD };
+    }
+    if (isInProgressRefusal(result.status, result.body)) {
+      return { ...unrecorded, ...IN_PROGRESS_RECORD };
     }
     return {
       ...unrecorded,
@@ -280,8 +303,9 @@ export async function gradeLearnerQuiz(
  * backend recorded nothing) from an accepted one whose body is unreadable (`ok: true`,
  * `body: null`: the backend may have recorded the attempt, so it is never graded again).
  * GTP remediation I-1: `uncertain` marks a refusal whose grading outcome is unknown
- * ({@link isUncertainRefusal}): not "nothing recorded", so never graded locally; it is pending
- * sync under the same key. `status` is the HTTP status (0: no answer).
+ * ({@link isUncertainRefusal}; final for its key) and `inProgress` one whose key is being
+ * graded right now ({@link isInProgressRefusal}; retried with the same key). Neither is
+ * "nothing recorded", so neither is graded locally. `status` is the HTTP status (0: none).
  */
 export async function gradeLearnerQuizResponse(
   input: {
@@ -295,6 +319,7 @@ export async function gradeLearnerQuizResponse(
   ok: boolean;
   status: number;
   uncertain: boolean;
+  inProgress: boolean;
   body: Record<string, unknown> | null;
 }> {
   const result = await postLearnerStage('learner-quiz-grades', { ...input }, fetchImpl);
@@ -302,6 +327,7 @@ export async function gradeLearnerQuizResponse(
     ok: result.ok,
     status: result.status,
     uncertain: !result.ok && isUncertainRefusal(result.status, result.body),
+    inProgress: !result.ok && isInProgressRefusal(result.status, result.body),
     body:
       result.body && typeof result.body === 'object' && !Array.isArray(result.body)
         ? (result.body as Record<string, unknown>)

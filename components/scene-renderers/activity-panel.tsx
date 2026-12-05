@@ -56,6 +56,7 @@ import {
   newSubmissionKey,
   openActivityPartition,
   pendingActivityOutcomes,
+  removeUncertainActivityOutcomes,
   saveActivityState,
   saveAttemptLedger,
   savePendingOutcome,
@@ -373,6 +374,8 @@ export function ActivityPanel({
         currentOutcome: outcome,
         priorStatus: current.lastStatus,
       });
+      // I-1: answering again (a new key) drops this activity's unconfirmed outcomes.
+      removeUncertainActivityOutcomes(partition, { stageId, sceneId, activityId: action.id });
       savePendingOutcome(partition, entry);
       // The reply (or its absence) re-renders the sync state (`applyReply`).
       void sendActivityOutcome(partition, entry, send).then((reply) => applyReply(entry, reply));
@@ -454,11 +457,16 @@ export function ActivityPanel({
         : [],
     [action.id, hasRemote, partition, sceneId, stageId, syncTick],
   );
-  const syncState: 'pending' | 'failed' | null = unsynced.some((e) => e.sync === 'pending')
+  // I-1: `uncertain` (could not confirm; the learner may answer again) is never shown as failed.
+  const syncState: 'pending' | 'uncertain' | 'failed' | null = unsynced.some(
+    (e) => e.sync === 'pending',
+  )
     ? 'pending'
-    : unsynced.length > 0
-      ? 'failed'
-      : null;
+    : unsynced.some((e) => e.sync === 'uncertain')
+      ? 'uncertain'
+      : unsynced.length > 0
+        ? 'failed'
+        : null;
 
   const helpRungs = availableHelpRungs(action);
   const done = isActivityDone(state);

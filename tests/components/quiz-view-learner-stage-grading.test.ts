@@ -17,10 +17,13 @@ vi.mock('@/lib/hooks/use-i18n', () => ({
   useI18n: () => ({ t: (key: string) => key, locale: 'ar-SA', setLocale: () => {} }),
 }));
 // I-1 render test: the quiz runtime store is stubbed (a reviewed attempt, a no-op writer).
-const runtime = vi.hoisted(() => ({ attempt: null as unknown }));
+// Each load answers the next queued attempt (the last one repeats).
+const runtime = vi.hoisted(() => ({ queue: [] as unknown[] }));
 vi.mock('@/lib/quiz/runtime', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/quiz/runtime')>()),
-  loadQuizAttemptState: vi.fn(async () => runtime.attempt),
+  loadQuizAttemptState: vi.fn(async () =>
+    runtime.queue.length > 1 ? runtime.queue.shift() : runtime.queue[0],
+  ),
   createQuizAttemptWriter: () => ({
     scheduleDraft: () => {},
     flushDraft: async () => {},
@@ -219,12 +222,26 @@ describe('I-1: an uncertain quiz grade is pending sync', () => {
     document.cookie = `${COOKIE}=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/`;
   });
 
+  // Follow-up 2: uncertain is final for its key (d1d52f82): not retryable, kept visible.
   const UNCERTAIN_RECORD = {
     recorded: false,
     recordState: 'uncertain',
-    retryable: true,
+    retryable: false,
     provenance: null,
   };
+  const inProgress = () =>
+    Response.json(
+      { error: { code: 'teaching_stage_quiz_in_progress', retryable: true } },
+      { status: 409 },
+    );
+  /** A D2 pending grade: produced, not finalized yet; retried with the same key. */
+  const pendingReply = () =>
+    Response.json({
+      results: [{ questionId: 'q1', status: 'correct', earned: 1 }],
+      recorded: false,
+      retryable: true,
+      recordState: 'pending',
+    });
   const uncertain = () =>
     Response.json(
       {
@@ -242,6 +259,14 @@ describe('I-1: an uncertain quiz grade is pending sync', () => {
     sceneId: 'scene-quiz',
     answers: { q1: ['A'] },
     recordState: 'uncertain',
+    final: true as const,
+  };
+  const PENDING_ENTRY = {
+    submissionKey: 'attempt-1',
+    stageId: 'stage-new',
+    sceneId: 'scene-quiz',
+    answers: { q1: ['A'] },
+    recordState: 'pending',
   };
   const postedBody = (fetchImpl: ReturnType<typeof vi.fn>, call: number) =>
     JSON.parse(String((fetchImpl.mock.calls[call]![1] as RequestInit).body));
@@ -261,18 +286,85 @@ describe('I-1: an uncertain quiz grade is pending sync', () => {
     ).toEqual([{ questionId: 'q1', correct: null, status: 'unavailable', earned: 0 }]);
     expect(onRecord).toHaveBeenCalledWith(UNCERTAIN_RECORD);
     expect(postedBody(fetchImpl, 0)).toMatchObject({ submissionKey: 'attempt-1' });
-    // Only the key, the ids and the learner's own answers are kept (nothing revealed).
+    // Kept only to stay visible (never retried): the key, the ids and the learner's own
+    // answers (nothing revealed).
     expect(pendingOf()).toEqual([ENTRY]);
   });
 
-  it('a retry posts the same key and answers; uncertain stays pending; it can still resolve to recorded', async () => {
+  it('follow-up 2: a first post in progress is pending (not saved yet), kept under the same key', async () => {
+    noteStageOwnership('stage-new', true, { isOwner: false, learnerDelivery: true });
+    useStage('stage-new', [{ id: 's', type: 'slide', actions: [{ id: 'p', type: 'pause' }] }]);
+    const onRecord = vi.fn();
+    expect(
+      await remoteLearnerQuizResults(
+        { ...input('stage-new'), onRecord },
+        vi.fn(async () => inProgress()) as unknown as typeof fetch,
+      ),
+    ).toEqual([{ questionId: 'q1', correct: null, status: 'unavailable', earned: 0 }]);
+    expect(onRecord).toHaveBeenCalledWith({
+      recorded: false,
+      recordState: null,
+      retryable: true,
+      provenance: null,
+    });
+    expect(pendingOf()).toEqual([
+      {
+        submissionKey: 'attempt-1',
+        stageId: 'stage-new',
+        sceneId: 'scene-quiz',
+        answers: { q1: ['A'] },
+      },
+    ]);
+  });
+
+  it('follow-up 2: a new answer (a new key) drops the scene’s uncertain entry, never a pending one', async () => {
+    noteStageOwnership('stage-new', true, { isOwner: false, learnerDelivery: true });
+    useStage('stage-new', [{ id: 's', type: 'slide', actions: [{ id: 'p', type: 'pause' }] }]);
     const partition = openActivityPartition();
     savePendingQuizGrade(partition, ENTRY);
+    const otherPending = { ...PENDING_ENTRY, submissionKey: 'attempt-0' };
+    savePendingQuizGrade(partition, otherPending);
+    await remoteLearnerQuizResults(
+      { ...input('stage-new'), attemptId: 'attempt-1:retry:1' },
+      graded(),
+    );
+    expect(pendingOf()).toEqual([otherPending]);
+  });
+
+  it('follow-up 2: an uncertain entry is never posted again', async () => {
+    const partition = openActivityPartition();
+    savePendingQuizGrade(partition, ENTRY);
+    const fetchImpl = vi.fn(async () => pendingReply());
+    expect(
+      await syncPendingQuizGrade(partition, ENTRY, QUESTIONS, fetchImpl as unknown as typeof fetch),
+    ).toEqual({ record: UNCERTAIN_RECORD, results: null });
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(pendingOf()).toEqual([ENTRY]);
+  });
+
+  it('a pending grade that comes back uncertain is kept as uncertain and not retried', async () => {
+    const partition = openActivityPartition();
+    savePendingQuizGrade(partition, PENDING_ENTRY);
     const fetchImpl = vi.fn(async () => uncertain());
     const send = fetchImpl as unknown as typeof fetch;
-    expect(await syncPendingQuizGrade(partition, ENTRY, QUESTIONS, send)).toEqual({
+    expect(await syncPendingQuizGrade(partition, PENDING_ENTRY, QUESTIONS, send)).toEqual({
       record: UNCERTAIN_RECORD,
       results: null,
+    });
+    expect(pendingOf()).toEqual([ENTRY]);
+    await syncPendingQuizGrade(partition, pendingOf()[0]!, QUESTIONS, send);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it('a pending grade is retried with the same key and answers until it is recorded', async () => {
+    const ENTRY = PENDING_ENTRY;
+    const partition = openActivityPartition();
+    savePendingQuizGrade(partition, ENTRY);
+    const fetchImpl = vi.fn(async () => pendingReply());
+    const send = fetchImpl as unknown as typeof fetch;
+    expect(await syncPendingQuizGrade(partition, ENTRY, QUESTIONS, send)).toEqual({
+      record: { recorded: false, recordState: 'pending', retryable: true, provenance: null },
+      results: [{ questionId: 'q1', correct: true, status: 'correct', earned: 1 }],
     });
     const first = postedBody(fetchImpl, 0);
     expect(first).toEqual({
@@ -293,6 +385,14 @@ describe('I-1: an uncertain quiz grade is pending sync', () => {
     });
     expect(pendingOf()).toEqual([ENTRY]);
 
+    // Follow-up 2: another request grading the same key (409 in progress) is transient.
+    fetchImpl.mockImplementation(async () => inProgress());
+    expect(await syncPendingQuizGrade(partition, ENTRY, QUESTIONS, send)).toEqual({
+      record: null,
+      results: null,
+    });
+    expect(pendingOf()).toEqual([ENTRY]);
+
     fetchImpl.mockImplementation(async () =>
       Response.json({
         results: [{ questionId: 'q1', status: 'correct', earned: 1 }],
@@ -305,11 +405,12 @@ describe('I-1: an uncertain quiz grade is pending sync', () => {
       record: { recorded: true, recordState: 'recorded', retryable: false, provenance: null },
       results: [{ questionId: 'q1', correct: true, status: 'correct', earned: 1 }],
     });
-    expect(postedBody(fetchImpl, 2)).toEqual(first);
+    expect(postedBody(fetchImpl, 3)).toEqual(first);
     expect(pendingOf()).toEqual([]);
   });
 
   it('a definitive refusal on retry drops the entry and reads as failed', async () => {
+    const ENTRY = PENDING_ENTRY;
     const partition = openActivityPartition();
     savePendingQuizGrade(partition, ENTRY);
     const conflict = vi.fn(async () =>
@@ -335,18 +436,24 @@ describe('I-1: an uncertain quiz grade is pending sync', () => {
       document.body.innerHTML = '';
       vi.unstubAllGlobals();
     });
-    const mount = async () => {
+    const REVIEWED = {
+      attemptId: 'attempt-1',
+      state: {
+        sessionId: 'attempt-1',
+        status: 'completed',
+        phase: 'reviewed',
+        answers: { q1: ['A'] },
+        results: [],
+      },
+    };
+    const mount = async (...later: unknown[]) => {
       noteStageOwnership('stage-new', true, { isOwner: false, learnerDelivery: true });
-      runtime.attempt = {
-        attemptId: 'attempt-1',
-        state: {
-          sessionId: 'attempt-1',
-          status: 'completed',
-          phase: 'reviewed',
-          answers: { q1: ['A'] },
-          results: [],
-        },
-      };
+      // A new-content Stage in the store (the learner grading path).
+      useStageStore.setState({
+        stage: { id: 'stage-new' } as never,
+        scenes: [{ id: 's', type: 'slide', actions: [{ id: 'p', type: 'pause' }] }] as never,
+      });
+      runtime.queue = [REVIEWED, ...later];
       const host = document.createElement('div');
       document.body.appendChild(host);
       const root = createRoot(host);
@@ -376,9 +483,55 @@ describe('I-1: an uncertain quiz grade is pending sync', () => {
       expect(note(host)).toBeNull();
     });
 
-    it('a reload shows not saved yet and retries the same key and answers; online resolves it', async () => {
+    it('follow-up 2: a reload of an uncertain grade shows "could not confirm, answer again" and never posts', async () => {
       savePendingQuizGrade(openActivityPartition(), ENTRY);
-      const fetchImpl = vi.fn(async () => uncertain());
+      const fetchImpl = vi.fn(async () => pendingReply());
+      vi.stubGlobal('fetch', fetchImpl);
+      const host = await mount();
+      expect(note(host)).toBe('uncertain');
+      expect(host.textContent).toContain('quiz.notConfirmedAnswerAgain');
+      expect(host.textContent).not.toContain('quiz.notSavedYet');
+      await act(async () => {
+        window.dispatchEvent(new Event('online'));
+      });
+      expect(fetchImpl).not.toHaveBeenCalled();
+      expect(pendingOf()).toEqual([ENTRY]);
+    });
+
+    it('follow-up 2: Retry quiz takes a new key and attempt id; the first attempt’s pending entry is kept as it was', async () => {
+      savePendingQuizGrade(openActivityPartition(), PENDING_ENTRY);
+      const fetchImpl = vi.fn(async () => pendingReply());
+      vi.stubGlobal('fetch', fetchImpl);
+      const RETAKE = {
+        attemptId: 'attempt-1:retry:1',
+        state: {
+          sessionId: 'attempt-1:retry:1',
+          status: 'active',
+          phase: 'draft',
+          answers: { q1: ['B'] },
+        },
+      };
+      const host = await mount(RETAKE);
+      const buttonByText = (text: string) =>
+        [...host.querySelectorAll('button')].find((b) => b.textContent?.includes(text))!;
+      await act(async () => buttonByText('quiz.retry').click());
+      await act(async () => {});
+      await act(async () => buttonByText('quiz.submitAnswers').click());
+      await act(async () => {});
+      await act(async () => {});
+      const keys = fetchImpl.mock.calls.map((_, i) => postedBody(fetchImpl, i).submissionKey);
+      expect(keys).toContain('attempt-1:retry:1');
+      const retake = keys.indexOf('attempt-1:retry:1');
+      expect(postedBody(fetchImpl, retake).answers).toEqual({ q1: ['B'] });
+      expect(pendingOf()).toEqual([
+        PENDING_ENTRY,
+        { ...PENDING_ENTRY, submissionKey: 'attempt-1:retry:1', answers: { q1: ['B'] } },
+      ]);
+    });
+
+    it('a reload shows not saved yet and retries the same key and answers; online resolves it', async () => {
+      savePendingQuizGrade(openActivityPartition(), PENDING_ENTRY);
+      const fetchImpl = vi.fn(async () => pendingReply());
       vi.stubGlobal('fetch', fetchImpl);
       const host = await mount();
       expect(fetchImpl).toHaveBeenCalledTimes(1);
@@ -388,7 +541,7 @@ describe('I-1: an uncertain quiz grade is pending sync', () => {
         answers: { q1: ['A'] },
         submissionKey: 'attempt-1',
       });
-      expect(note(host)).toBe('uncertain');
+      expect(note(host)).toBe('pending');
       expect(host.textContent).toContain('quiz.notSavedYet');
 
       fetchImpl.mockImplementation(async () =>

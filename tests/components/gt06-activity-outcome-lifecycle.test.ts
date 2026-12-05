@@ -265,71 +265,99 @@ describe('GT-06 activity outcome lifecycle', () => {
     expect(send).not.toHaveBeenCalled();
   });
 
-  // GTP remediation I-1: the backend's 409 `teaching_stage_quiz_outcome_uncertain` (relayed by
-  // the TE route) means the outcome is unknown: pending sync under the same key, never failed.
-  it('I-1: an uncertain 409 stays pending with the same key and payload and is retried, never failed', async () => {
-    const uncertain = () =>
-      Response.json(
-        {
-          error: {
-            code: 'teaching_stage_quiz_outcome_uncertain',
-            recordState: 'uncertain',
-            retryable: true,
-          },
-        },
-        { status: 409 },
-      );
-    const fetchImpl = vi.fn(async (_url: string | URL | Request, _init?: RequestInit) =>
-      uncertain(),
-    );
-    const gradeRemote: GradeRemote = (input) =>
+  // GTP remediation I-1 (follow-up 2): the backend's 409 `teaching_stage_quiz_outcome_uncertain`
+  // is final for its key (d1d52f82): never retried, kept visible as "could not confirm, you
+  // can answer again", never failed or recorded; a new answer takes a new key and drops it.
+  const refusal = (code: string, extra: Record<string, unknown> = {}) =>
+    Response.json({ error: { code, ...extra } }, { status: 409 });
+  const realRemote = (fetchImpl: ReturnType<typeof vi.fn>): GradeRemote => {
+    return (input) =>
       recordActivityOutcome(
         { stageId: 'stage-1', sceneId: 'scene-1', ...input },
         fetchImpl as unknown as typeof fetch,
       );
-    const host = await render(panel(gradeRemote));
+  };
+  const bodyOf = (fetchImpl: ReturnType<typeof vi.fn>, call: number) =>
+    JSON.parse(String((fetchImpl.mock.calls[call]![1] as RequestInit).body));
+
+  it('I-1: an uncertain 409 is final for its key: shown, never retried, never failed; a new answer takes a new key and drops it', async () => {
+    const fetchImpl = vi.fn(async (_url: string | URL | Request, _init?: RequestInit) =>
+      refusal('teaching_stage_quiz_outcome_uncertain', { recordState: 'uncertain' }),
+    );
+    const host = await render(panel(realRemote(fetchImpl)));
     typeInto(host.querySelector('input')!, '5');
     await act(async () => buttonByText(host, 'activity.submit').click());
     expect(fetchImpl).toHaveBeenCalledTimes(1);
-    const firstBody = JSON.parse(String(fetchImpl.mock.calls[0]![1]!.body));
-    expect(firstBody.submissionKey).toMatch(/^act:act-1:1:/);
-    expect(syncOf(host)).toBe('pending');
-    const [entry] = pendingOfStage('stage-1') as Array<Record<string, unknown>>;
-    expect(entry).toMatchObject({
-      submissionKey: firstBody.submissionKey,
-      sync: 'pending',
-      response: '5',
-    });
+    const firstKey = bodyOf(fetchImpl, 0).submissionKey;
+    expect(firstKey).toMatch(/^act:act-1:1:/);
+    expect(syncOf(host)).toBe('uncertain');
+    const entries = pendingOfStage('stage-1') as Array<Record<string, unknown>>;
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({ submissionKey: firstKey, sync: 'uncertain' });
+    expect('response' in entries[0]!).toBe(false);
 
-    // Reconnect: still uncertain, still pending, same key and payload.
+    // Neither a reconnect nor a reload posts it again; it stays visible.
     await act(async () => {
       window.dispatchEvent(new Event('online'));
     });
-    expect(fetchImpl).toHaveBeenCalledTimes(2);
-    expect(JSON.parse(String(fetchImpl.mock.calls[1]![1]!.body))).toEqual(firstBody);
-    expect(syncOf(host)).toBe('pending');
+    unmountAll();
+    await act(async () => {});
+    const again = await render(panel(realRemote(fetchImpl)));
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(syncOf(again)).toBe('uncertain');
 
-    // It can still resolve to recorded under the same key.
+    // A new answer (the activity presented fresh) takes a NEW key; the uncertain entry goes.
+    unmountAll();
+    activityStorage.clearActivityState(
+      activityStorage.openActivityPartition(),
+      'stage-1',
+      'scene-1',
+      'act-1',
+    );
     fetchImpl.mockImplementation(async () =>
-      Response.json({
-        activityId: 'act-1',
-        status: 'correct',
-        recorded: true,
-        retryable: false,
-        recordState: 'recorded',
+      Response.json({ activityId: 'act-1', status: 'correct', recorded: true, retryable: false }),
+    );
+    const fresh = await render(panel(realRemote(fetchImpl)));
+    typeInto(fresh.querySelector('input')!, '6');
+    await act(async () => buttonByText(fresh, 'activity.submit').click());
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    const secondKey = bodyOf(fetchImpl, 1).submissionKey;
+    expect(secondKey).toMatch(/^act:act-1:2:/);
+    expect(secondKey).not.toBe(firstKey);
+    expect(pendingOfStage('stage-1')).toEqual([]);
+    expect(syncOf(fresh)).toBeNull();
+  });
+
+  it('I-1: a 409 in progress is transient: pending with the same key and response, retried, never failed', async () => {
+    const fetchImpl = vi.fn(async (_url: string | URL | Request, _init?: RequestInit) =>
+      refusal('teaching_stage_quiz_in_progress'),
+    );
+    const host = await render(panel(realRemote(fetchImpl)));
+    typeInto(host.querySelector('input')!, '5');
+    await act(async () => buttonByText(host, 'activity.submit').click());
+    const first = bodyOf(fetchImpl, 0);
+    expect(syncOf(host)).toBe('pending');
+    expect(pendingOfStage('stage-1')).toEqual([
+      expect.objectContaining({
+        submissionKey: first.submissionKey,
+        sync: 'pending',
+        response: '5',
       }),
+    ]);
+
+    fetchImpl.mockImplementation(async () =>
+      Response.json({ activityId: 'act-1', status: 'correct', recorded: true, retryable: false }),
     );
     await act(async () => {
       window.dispatchEvent(new Event('online'));
     });
-    expect(fetchImpl).toHaveBeenCalledTimes(3);
-    expect(JSON.parse(String(fetchImpl.mock.calls[2]![1]!.body))).toEqual(firstBody);
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    expect(bodyOf(fetchImpl, 1)).toEqual(first);
     expect(syncOf(host)).toBeNull();
     expect(phaseOf(host)).toBe('evaluated');
-    expect(pendingOfStage('stage-1')).toEqual([]);
   });
 
-  it('I-1: the mapper keeps an uncertain refusal retryable and a key conflict definitive', async () => {
+  it('I-1: the mapper: uncertain is final (not retryable), in progress is retryable, a key conflict is definitive', async () => {
     const answer = (body: unknown, status: number) =>
       vi.fn(async () => Response.json(body, { status })) as unknown as typeof fetch;
     const input = {
@@ -360,9 +388,20 @@ describe('GT-06 activity outcome lifecycle', () => {
       explanation: null,
       feedback: null,
       recorded: false,
-      retryable: true,
+      retryable: false,
       recordState: 'uncertain',
       provenance: null,
+    });
+    expect(
+      await recordActivityOutcome(
+        input,
+        answer({ error: { code: 'teaching_stage_quiz_in_progress', retryable: true } }, 409),
+      ),
+    ).toMatchObject({
+      code: 'teaching_stage_quiz_in_progress',
+      recorded: false,
+      retryable: true,
+      recordState: null,
     });
     expect(
       await recordActivityOutcome(
