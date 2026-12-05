@@ -132,6 +132,8 @@ export function ActivityPanel({
   const [remoteText, setRemoteText] = useState<{
     explanation: string | null;
     feedback: string | null;
+    /** GT-13 (D4), challenge fix 5: a replay whose feedback was shown at submission. */
+    feedbackShownAtSubmission?: true;
   } | null>(null);
   // GT-08: an unreadable answer was re-asked (never counted wrong).
   const [reaskShown, setReasked] = useState(false);
@@ -323,7 +325,13 @@ export function ActivityPanel({
       if (verdict) {
         updateLedger({ ...ledgerRef.current, lastStatus: verdict });
         // GT-08 (D5): the server's authorized explanation and feedback, after evaluation.
-        setRemoteText({ explanation: remote!.explanation, feedback: remote!.feedback });
+        setRemoteText({
+          explanation: remote!.explanation,
+          feedback: remote!.feedback,
+          ...(remote!.feedback === null && remote!.feedbackAvailable === false
+            ? { feedbackShownAtSubmission: true as const }
+            : {}),
+        });
       }
       if (verdict === 'invalid') {
         // GT-08 (D5): an unreadable answer is asked again (draft kept), never counted wrong.
@@ -513,6 +521,8 @@ export function ActivityPanel({
       ? (remoteText?.explanation ?? null)
       : (action.help?.explanation ?? null);
   const remoteFeedback = acknowledged ? null : (remoteText?.feedback ?? null);
+  const feedbackShownAtSubmission =
+    !acknowledged && !remoteFeedback && remoteText?.feedbackShownAtSubmission === true;
   // incorrect → the explanation, then the existing help rungs, one at a time.
   const helpOffer = status === 'incorrect' ? helpRungs : [];
   const timeLeft = state.timer ? remainingMs(state.timer, now) : null;
@@ -676,6 +686,14 @@ export function ActivityPanel({
               data-testid="dg5-activity-remote-feedback"
             >
               {remoteFeedback}
+            </p>
+          )}
+          {feedbackShownAtSubmission && (
+            <p
+              className="text-xs text-gray-500 dark:text-gray-400"
+              data-testid="dg5-activity-feedback-shown-at-submission"
+            >
+              {t('quiz.feedbackShownAtSubmission')}
             </p>
           )}
           <p className="text-[11px] text-gray-400 dark:text-gray-500">

@@ -28,7 +28,7 @@ vi.mock('@/lib/hooks/use-i18n', () => ({
 import type { ActivityAction } from '@openmaic/dsl';
 
 import { ActivityPanel } from '@/components/scene-renderers/activity-panel';
-import type { RemoteActivityGrade } from '@/lib/playback/attempt-hold';
+import { recordActivityOutcome, type RemoteActivityGrade } from '@/lib/playback/attempt-hold';
 
 (
   globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -120,6 +120,57 @@ const has = (host: HTMLElement, testId: string) =>
   host.querySelector(`[data-testid="${testId}"]`) !== null;
 
 describe('GT-08 contrasting response paths for the same activity', () => {
+  // GTP remediation challenge fix 5 (GT-13, D4): a keyed replay carries no AI feedback
+  // (`feedback: null`, `feedbackAvailable: false`); the panel says it was shown at submission.
+  it('challenge fix 5: a replay without stored feedback says it was shown at submission', async () => {
+    const replay = await render(
+      panel(
+        vi.fn(async () =>
+          grade({
+            status: 'incorrect',
+            code: 'MISMATCH',
+            feedback: null,
+            feedbackAvailable: false,
+          }),
+        ),
+      ),
+    );
+    await answer(replay, '7');
+    expect(replay.textContent).toContain('quiz.feedbackShownAtSubmission');
+    unmountAll();
+    window.localStorage.clear();
+    for (const extra of [{ feedbackAvailable: true }, {}]) {
+      const live = await render(
+        panel(vi.fn(async () => grade({ status: 'incorrect', feedback: null, ...extra }))),
+      );
+      await answer(live, '7');
+      expect(live.textContent).not.toContain('quiz.feedbackShownAtSubmission');
+      unmountAll();
+      window.localStorage.clear();
+    }
+  });
+
+  it('challenge fix 5: the activity mapper passes feedbackAvailable through, absent stays absent', async () => {
+    const input = {
+      stageId: 'stage-1',
+      sceneId: 'scene-1',
+      activityId: 'act-1',
+      outcome: 'answered' as const,
+      response: '7',
+      submissionKey: 'act:act-1:1:k',
+    };
+    const reply = (body: Record<string, unknown>) =>
+      vi.fn(async () => Response.json(body)) as unknown as typeof fetch;
+    const base = { activityId: 'act-1', status: 'incorrect', recorded: true, feedback: null };
+    expect(
+      await recordActivityOutcome(input, reply({ ...base, feedbackAvailable: false })),
+    ).toMatchObject({ feedback: null, feedbackAvailable: false });
+    expect(
+      await recordActivityOutcome(input, reply({ ...base, feedback_available: false })),
+    ).toMatchObject({ feedbackAvailable: false });
+    expect('feedbackAvailable' in (await recordActivityOutcome(input, reply(base)))!).toBe(false);
+  });
+
   it('correct: independent success, no remediation offered', async () => {
     const host = await render(panel(vi.fn(async () => grade({ status: 'correct' }))));
     await answer(host, '5');

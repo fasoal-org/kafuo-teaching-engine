@@ -523,6 +523,30 @@ describe('learner-stage calls (C3–C5)', () => {
     });
     expect('recordState' in plain).toBe(false);
     expect('provenance' in plain).toBe(false);
+    expect('feedbackAvailable' in plain).toBe(false);
+  });
+
+  // GTP remediation challenge fix 5 (GT-13, D4): a replay's `feedbackAvailable` is kept.
+  it('challenge fix 5: recordActivityOutcome passes feedbackAvailable through (camelCase and snake_case)', async () => {
+    const body = {
+      sceneId: 'scene-1',
+      activityId: 'a1',
+      outcome: 'answered',
+      status: 'incorrect',
+      feedback: null,
+      recorded: true,
+      retryable: false,
+    };
+    const request = { ...SCOPE, activityId: 'a1', outcome: 'answered' as const, response: '7' };
+    const camel = stub(() => json(200, { ...body, feedbackAvailable: false }));
+    expect(await client(camel.fetchImpl).recordActivityOutcome(request)).toMatchObject({
+      feedback: null,
+      feedbackAvailable: false,
+    });
+    const snake = stub(() => json(200, { ...body, feedback_available: true }));
+    expect(await client(snake.fetchImpl).recordActivityOutcome(request)).toMatchObject({
+      feedbackAvailable: true,
+    });
   });
 
   it('gradeLearnerStageQuiz passes recordState and per-result feedback / feedbackAvailable through', async () => {

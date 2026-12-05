@@ -225,6 +225,11 @@ export interface RemoteActivityGrade {
   retryable: boolean;
   recordState: string | null;
   provenance: string | null;
+  /**
+   * GT-13 (D4), challenge fix 5: `false` on a keyed replay (AI feedback is not stored, so
+   * `feedback` is null): the feedback was shown at submission. Only when sent.
+   */
+  feedbackAvailable?: boolean;
 }
 
 /**
@@ -283,6 +288,9 @@ export async function recordActivityOutcome(
     retryable: body.retryable === true,
     recordState: text(body.recordState ?? body.record_state),
     provenance: text(body.provenance),
+    ...(typeof (body.feedbackAvailable ?? body.feedback_available) === 'boolean'
+      ? { feedbackAvailable: (body.feedbackAvailable ?? body.feedback_available) as boolean }
+      : {}),
   };
 }
 

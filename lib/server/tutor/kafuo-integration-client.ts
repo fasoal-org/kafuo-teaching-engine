@@ -268,6 +268,8 @@ export interface ActivityOutcomeResult {
   recordState?: string;
   /** GT-06 (D3): `client_reported` for a time-out or skip; only when sent. */
   provenance?: string;
+  /** GT-13 (D4), challenge fix 5: `false` on a replay (AI feedback is not stored); when sent. */
+  feedbackAvailable?: boolean;
 }
 
 /** `POST /learner-stage-quiz-grades` (C5, D-9): a stage quiz graded and recorded. */
@@ -866,6 +868,8 @@ export class KafuoIntegrationClient {
         // GT-06 (D2/D3): additive; absent stays absent.
         ...optionalText('recordState', body.recordState ?? body.record_state),
         ...optionalText('provenance', body.provenance),
+        // GT-13 (D4), challenge fix 5: additive; absent stays absent.
+        ...optionalBoolean('feedbackAvailable', body.feedbackAvailable ?? body.feedback_available),
       };
     }
     throw new KafuoIntegrationError(
