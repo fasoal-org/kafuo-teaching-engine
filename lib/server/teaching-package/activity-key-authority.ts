@@ -49,6 +49,7 @@ import {
 import { answerKeysOfActivity, gradeTypedResponse } from '@/lib/interaction/typed-answers';
 import { evaluate, normalizeDigits, parseMath, parseSingleNumber } from '@/lib/math-evaluator';
 import { numberKeyIsApproved, statesApproved } from '@/lib/server/teaching-package/check-quiz-keys';
+import { normalizeGuideUnit } from '@/lib/server/teaching-package/guide-answer-compare';
 import type { KeyedGuideItem } from '@/lib/server/teaching-package/guide-answers';
 import type { KafuoTeacherGuideAnswer } from '@/lib/types/teaching-package';
 
@@ -204,8 +205,17 @@ function isApprovedAnswer(activity: KeyedActivity, item: Pick<KeyedGuideItem, 'a
   switch (key.kind) {
     case 'numeric': {
       if (approved.type !== 'number') return false;
-      // A unit the guide states, the key states too (P7).
-      if (approved.unit && !(key.unit ?? '').trim()) return false;
+      // A unit the guide states, the key states too (P7) — the SAME unit (round-3 fix 5:
+      // `normalizeGuideUnit` equality, never the guide reading's «starts with» leniency).
+      if (approved.unit) {
+        const keyUnit = (key.unit ?? '').trim();
+        if (!keyUnit || normalizeGuideUnit(keyUnit) !== normalizeGuideUnit(approved.unit)) {
+          return false;
+        }
+      } else if (key.unitRequired === true) {
+        // Round-3 fix 5: a unitless approved answer never authorizes a required unit.
+        return false;
+      }
       const evaluatorKey = answerKeysOfActivity(key)[0];
       if (!evaluatorKey || evaluatorKey.type !== 'numeric') return false;
       if (!numberKeyIsApproved(approved, evaluatorKey)) return false;

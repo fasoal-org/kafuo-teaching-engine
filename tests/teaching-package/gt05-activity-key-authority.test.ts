@@ -429,6 +429,34 @@ describe('GT-05 challenge 2: the key is the approved answer, never close to it',
     );
   });
 
+  // GTP remediation round-3 fix 5: authority needs the SAME unit (normalizeGuideUnit
+  // equality), never a unit that only starts with it; a unitless approved answer never
+  // authorizes a key that requires a unit.
+  it('round-3 fix 5: the key unit equals the approved unit; a required unit needs an approved one', () => {
+    const km = { guideItems: [item(num(12, 'كم'))] };
+    for (const unit of ['كم في الساعة', 'كم لكل ساعة', 'كم/ساعة', 'm per s', 'سم']) {
+      expect(
+        activityKeyAuthority(probe('ما المسافة؟', { value: '12', unit }), km),
+        unit,
+      ).toBeNull();
+    }
+    for (const unit of ['كم', 'كيلومتر']) {
+      expect(activityKeyAuthority(probe('ما المسافة؟', { value: '12', unit }), km), unit).toBe(
+        'teacher_guide',
+      );
+    }
+    const unitless = { guideItems: [item(num(12))] };
+    expect(
+      activityKeyAuthority(
+        probe('ما عدد الطلاب؟', { value: '12', unit: 'سم', unitRequired: true }),
+        unitless,
+      ),
+    ).toBeNull();
+    expect(activityKeyAuthority(probe('ما عدد الطلاب؟', { value: '12' }), unitless)).toBe(
+      'teacher_guide',
+    );
+  });
+
   it('P9: an ambiguous expression is not a closed calculation', () => {
     for (const prompt of [
       'احسب 6 ÷ 2(1 + 2)',
