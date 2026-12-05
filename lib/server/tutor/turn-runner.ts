@@ -1247,6 +1247,13 @@ async function streamTurn(args: StreamTurnArgs): Promise<void> {
   });
   // Student-perceived time to first streamed content (epoch seconds, P7).
   let firstDeltaAt: number | null = null;
+  // GTP final review fix 2 (R-286): a held anchor's reply is checked BEFORE any of it is
+  // streamed. With a reply guard no delta is written: the executor's own buffer is the
+  // reply (`result.text`, the final route's deltas; a model fallback starts it again, and as
+  // nothing was sent no restart is written), and the post-check emits the text, or its fixed
+  // replacement, once. Without one (Free Chat, every legacy Help turn) the stream is exactly
+  // today's.
+  const guarded = prepared.replyGuard !== undefined;
 
   // Ledger completions are collected here and written in the turn transaction (§7.7 step 2).
   const pendingCompletions: Array<{ attemptId: string; completion: AttemptCompletionInput }> = [];
@@ -1283,11 +1290,13 @@ async function streamTurn(args: StreamTurnArgs): Promise<void> {
       },
       { messages: assembled.messages },
       {
-        onDelta: (delta) => {
-          if (firstDeltaAt === null && delta.length > 0) firstDeltaAt = nowS();
-          sse.textDelta(delta);
-        },
-        onRestart: () => sse.restart('fallback'),
+        onDelta: guarded
+          ? () => {}
+          : (delta) => {
+              if (firstDeltaAt === null && delta.length > 0) firstDeltaAt = nowS();
+              sse.textDelta(delta);
+            },
+        onRestart: guarded ? () => {} : () => sse.restart('fallback'),
         onFinish: () => {},
       },
       {
@@ -1358,8 +1367,13 @@ async function streamTurn(args: StreamTurnArgs): Promise<void> {
           reason: safety.reason,
         }),
       );
-      // The client discards the partial model text and shows the boundary.
-      sse.restart('fallback', 'safety_boundary');
+      // The client discards the partial model text and shows the boundary. Fix 2: a guarded
+      // turn streamed nothing yet, so there is nothing to discard.
+      if (!guarded) sse.restart('fallback', 'safety_boundary');
+      sse.textDelta(text);
+    } else if (guarded && text.length > 0) {
+      // Fix 2: the checked reply, once (the buffered deltas are exactly `text`).
+      if (firstDeltaAt === null) firstDeltaAt = nowS();
       sse.textDelta(text);
     }
   }
