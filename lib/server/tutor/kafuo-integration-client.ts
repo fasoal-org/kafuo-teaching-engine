@@ -256,6 +256,10 @@ export interface ActivityOutcomeResult {
   recorded: boolean;
   attemptId: string | null;
   retryable: boolean;
+  /** GT-06 (D2): `recorded` | `pending` | `uncertain` | `failed`; only when sent. */
+  recordState?: string;
+  /** GT-06 (D3): `client_reported` for a time-out or skip; only when sent. */
+  provenance?: string;
 }
 
 /** `POST /learner-stage-quiz-grades` (C5, D-9): a stage quiz graded and recorded. */
@@ -275,6 +279,10 @@ export interface LearnerStageQuizGradeResult {
     possible: number;
     correctAnswer: unknown;
     explanation: string | null;
+    /** GT-13 (D4/D5): learner-safe feedback; only when sent (a replay sends `null`). */
+    feedback?: string | null;
+    /** GT-13 (D4): `false` on a replay (AI feedback is not stored); only when sent. */
+    feedbackAvailable?: boolean;
   }>;
   earned: number;
   possible: number;
@@ -283,6 +291,8 @@ export interface LearnerStageQuizGradeResult {
   attemptId: string | null;
   submissionKey: string | null;
   retryable: boolean;
+  /** GT-06/GT-13 (D2): only when sent. */
+  recordState?: string;
 }
 
 export interface GroundingSearchRequest {
@@ -385,6 +395,16 @@ export interface BankQuizGradesResult {
 
 function finiteNumber(value: unknown, fallback: number): number {
   return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+}
+
+/** GT-06/GT-13: an additive string field, present only when the body sent a string. */
+function optionalText<K extends string>(key: K, value: unknown): { [P in K]?: string } {
+  return (typeof value === 'string' ? { [key]: value } : {}) as { [P in K]?: string };
+}
+
+/** GT-13: an additive boolean field, present only when the body sent a boolean. */
+function optionalBoolean<K extends string>(key: K, value: unknown): { [P in K]?: boolean } {
+  return (typeof value === 'boolean' ? { [key]: value } : {}) as { [P in K]?: boolean };
 }
 
 /** Allowlist projection of one bank question; anything else Kafuo sends is dropped. */
@@ -809,6 +829,9 @@ export class KafuoIntegrationClient {
         recorded: body.recorded === true,
         attemptId: text(body.attemptId),
         retryable: body.retryable === true,
+        // GT-06 (D2/D3): additive; absent stays absent.
+        ...optionalText('recordState', body.recordState ?? body.record_state),
+        ...optionalText('provenance', body.provenance),
       };
     }
     throw new KafuoIntegrationError(
@@ -839,6 +862,9 @@ export class KafuoIntegrationClient {
           possible: finiteNumber(raw.possible, 0),
           correctAnswer: raw.correct_answer ?? null,
           explanation: text(raw.explanation),
+          // GT-13 (D4/D5): additive; absent stays absent.
+          ...('feedback' in raw ? { feedback: text(raw.feedback) } : {}),
+          ...optionalBoolean('feedbackAvailable', raw.feedbackAvailable ?? raw.feedback_available),
         });
       }
       return {
@@ -852,6 +878,7 @@ export class KafuoIntegrationClient {
         attemptId: text(body.attempt_id),
         submissionKey: text(body.submission_key),
         retryable: body.retryable === true,
+        ...optionalText('recordState', body.record_state ?? body.recordState),
       };
     }
     throw new KafuoIntegrationError(

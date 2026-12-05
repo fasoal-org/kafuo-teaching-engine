@@ -474,4 +474,118 @@ describe('learner-stage calls (C3–C5)', () => {
       retryable: false,
     });
   });
+
+  // GTP remediation GT-06/GT-13 (contract delta D2/D3/D4): additive passthrough.
+  it('recordActivityOutcome passes recordState and provenance through; absent stays absent', async () => {
+    const body = {
+      sceneId: 'scene-1',
+      activityId: 'a1',
+      outcome: 'skipped',
+      status: 'unanswered',
+      code: null,
+      evidenceClass: 'formative',
+      explanation: null,
+      feedback: null,
+      recorded: false,
+      attemptId: null,
+      retryable: true,
+    };
+    const kafuo = stub(() =>
+      json(200, { ...body, recordState: 'uncertain', provenance: 'client_reported' }),
+    );
+    const result = await client(kafuo.fetchImpl).recordActivityOutcome({
+      ...SCOPE,
+      activityId: 'a1',
+      outcome: 'skipped',
+      submissionKey: 'act:a1:1:k',
+    });
+    expect(result).toMatchObject({
+      recorded: false,
+      retryable: true,
+      recordState: 'uncertain',
+      provenance: 'client_reported',
+    });
+    // snake_case is read too.
+    const snake = stub(() => json(200, { ...body, record_state: 'failed' }));
+    expect(
+      await client(snake.fetchImpl).recordActivityOutcome({
+        ...SCOPE,
+        activityId: 'a1',
+        outcome: 'skipped',
+      }),
+    ).toMatchObject({ recordState: 'failed' });
+    // An older body: neither key appears.
+    const older = stub(() => json(200, body));
+    const plain = await client(older.fetchImpl).recordActivityOutcome({
+      ...SCOPE,
+      activityId: 'a1',
+      outcome: 'skipped',
+    });
+    expect('recordState' in plain).toBe(false);
+    expect('provenance' in plain).toBe(false);
+  });
+
+  it('gradeLearnerStageQuiz passes recordState and per-result feedback / feedbackAvailable through', async () => {
+    const kafuo = stub(() =>
+      json(200, {
+        teaching_package_version_id: 'tpv-1',
+        scene_id: 'scene-q',
+        results: [
+          {
+            question_id: 'q1',
+            status: 'incorrect',
+            earned: 0,
+            possible: 1,
+            correct_answer: null,
+            explanation: null,
+            feedback: 'راجع المثال',
+            feedback_available: true,
+          },
+          {
+            question_id: 'q2',
+            status: 'correct',
+            earned: 1,
+            possible: 1,
+            correct_answer: null,
+            explanation: null,
+            feedback: null,
+            feedbackAvailable: false,
+          },
+          { question_id: 'q3', status: 'correct', earned: 1, possible: 1 },
+        ],
+        earned: 1,
+        possible: 3,
+        pending_possible: 0,
+        recorded: false,
+        record_state: 'pending',
+        attempt_id: 'att-9',
+        submission_key: 'sub-q',
+        retryable: true,
+      }),
+    );
+    const result = await client(kafuo.fetchImpl).gradeLearnerStageQuiz({
+      ...SCOPE,
+      sceneId: 'scene-q',
+      answers: { q1: ['B'] },
+      submissionKey: 'sub-q',
+    });
+    expect(result.recordState).toBe('pending');
+    expect(result.results[0]).toMatchObject({ feedback: 'راجع المثال', feedbackAvailable: true });
+    expect(result.results[1]).toMatchObject({ feedback: null, feedbackAvailable: false });
+    expect('feedback' in result.results[2]!).toBe(false);
+    expect('feedbackAvailable' in result.results[2]!).toBe(false);
+    // camelCase top level is read too.
+    const camel = stub(() =>
+      json(200, { results: [], recorded: true, recordState: 'recorded', retryable: false }),
+    );
+    expect(
+      (
+        await client(camel.fetchImpl).gradeLearnerStageQuiz({
+          ...SCOPE,
+          sceneId: 'scene-q',
+          answers: {},
+        })
+      ).recordState,
+    ).toBe('recorded');
+  });
 });
