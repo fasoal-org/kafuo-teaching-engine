@@ -100,9 +100,12 @@ const version = (teachingModelVersion: string) => ({
   teachingModel: { key: 'g5', version: teachingModelVersion },
 });
 
-beforeEach(() => {
+beforeEach(async () => {
   mocks.grants = [GRANT];
   mocks.readVersion.mockReset();
+  // Challenge fix 3: the Teaching Model is cached per version; each case starts cold.
+  const { clearPiStageModelCacheForTests } = await import('@/lib/server/tutor/pi-teaching-model');
+  clearPiStageModelCacheForTests();
 });
 
 describe('GT-12: Pi teacher identity from the server-resolved Stage Teaching Model', () => {
@@ -128,8 +131,23 @@ describe('GT-12: Pi teacher identity from the server-resolved Stage Teaching Mod
   it('a client-supplied version never overrides the server', async () => {
     mocks.readVersion.mockResolvedValue(version('g5.v12'));
     expect(await served(body({}, { teachingModelVersion: 'g5.v16' }))).toBe('g5.v12');
+    // Another version row under the same id (a pinned one is cached per version: start cold).
+    const { clearPiStageModelCacheForTests } = await import('@/lib/server/tutor/pi-teaching-model');
+    clearPiStageModelCacheForTests();
     mocks.readVersion.mockResolvedValue(version('g5.v16'));
     expect(await served(body({}, { teachingModelVersion: 'g5.v1' }))).toBe('g5.v16');
+  });
+
+  // GTP remediation challenge fix 3: a pinned version is immutable; the route reads it once
+  // per version per process, and a later read fault keeps its identity (no fixed reply).
+  it('a pinned-version Stage: one version read across turns; a later fault keeps today’s prompts', async () => {
+    mocks.readVersion.mockResolvedValue(version('g5.v12'));
+    expect(await served(body())).toBe('g5.v12');
+    expect(await served(body())).toBe('g5.v12');
+    expect(mocks.readVersion).toHaveBeenCalledTimes(1);
+    mocks.readVersion.mockRejectedValue(new Error('db down'));
+    expect(await served(body())).toBe('g5.v12');
+    expect(mocks.readVersion).toHaveBeenCalledTimes(1);
   });
 
   it('no grant for the Stage, or a failed read: today’s prompts (no version), whatever is sent', async () => {

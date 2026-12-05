@@ -210,6 +210,10 @@ import {
 } from '@/lib/server/tutor/pi-held-answer';
 import type { StatelessChatRequest } from '@/lib/types/chat';
 import { readVersion } from '@/lib/persistence/teaching-package';
+import {
+  clearPiStageModelCacheForTests,
+  resolvePiStageModel,
+} from '@/lib/server/tutor/pi-teaching-model';
 import { resolveHelpAnchor } from '@/lib/server/tutor/help-service';
 import { readLegacyHelpSlide } from '@/lib/server/tutor/legacy-help-service';
 import { heldAnswersOf } from '@/lib/server/tutor/held-answer-guard';
@@ -428,6 +432,7 @@ function reset(fault: Fault, scenes: unknown[]) {
   state.scopeOutcome = { kind: 'allowed' };
   state.scopeChecks = 0;
   state.piGrants = [];
+  clearPiStageModelCacheForTests();
   clearStageReleaseContextCache();
   clearProtectedMediaCache();
 }
@@ -1022,16 +1027,39 @@ describe('GT-01/GT-02: the Pi guard decision is server-authoritative', () => {
 
   it('a read failure on a verified grant fails closed; a true not-found and no grant do not', async () => {
     state.piGrants = [grant];
-    // The route's version read failed.
+    // The route's version read failed (no cached version): GTP remediation challenge fix 3
+    // (lead decision) fails closed when the client's snapshot shows new content, a held
+    // marker or the capability (today's predicate)...
     reset('none', GENERATED);
     state.piGrants = [grant];
-    const failedVersion = await resolvePiProtection(
-      new Headers(),
-      clientState(),
-      async () => helpDeps(),
-      { failed: true },
-    );
-    expect(failedVersion.guard?.check('أي رد')).toBe(true);
+    const snapshots = [
+      { headers: new Headers(), store: { ...clientState(), scenes: GENERATED } },
+      {
+        headers: new Headers(),
+        store: {
+          ...clientState(),
+          scenes: [explain, { ...check, attemptBoundary: { state: 'held' } }],
+        },
+      },
+      {
+        headers: new Headers({ [CLIENT_CAPABILITIES_HEADER]: 'attempt_release_v1' }),
+        store: clientState(),
+      },
+    ];
+    for (const { headers, store } of snapshots) {
+      const failedVersion = await resolvePiProtection(headers, store, async () => helpDeps(), {
+        failed: true,
+      });
+      expect(failedVersion.guard?.check('أي رد')).toBe(true);
+    }
+    // ...and otherwise behaves as today (no guard). Accepted residual (lead decision): during a
+    // version-read outage, a forged legacy-looking snapshot on a new-content Stage avoids the
+    // guard.
+    expect(
+      await resolvePiProtection(new Headers(), clientState(), async () => helpDeps(), {
+        failed: true,
+      }),
+    ).toEqual({ guard: null });
     // The held set cannot be computed (context, Stage store).
     for (const fault of ['context', 'stage-load'] as const) {
       reset(fault, GENERATED);
@@ -1112,6 +1140,59 @@ describe('GT-01/GT-02: the Pi guard decision is server-authoritative', () => {
       expect(protection.guard?.check('الناتج يساوي 7')).toBe(true);
       expect([...(protection.heldScenes?.keys() ?? [])]).toEqual(['scene-check']);
     }
+  });
+
+  /** The Pi route's own composition (`app/api/chat/pi/route.ts`): one stage model, then the protection. */
+  async function piTurn(headers: Headers, store: ReturnType<typeof clientState>) {
+    const stageModel = await resolvePiStageModel(headers, store.stage, async () => helpDeps());
+    const protection = await resolvePiProtection(
+      headers,
+      store,
+      async () => helpDeps(),
+      stageModel,
+    );
+    return { teachingModelVersion: stageModel.teachingModelVersion, protection };
+  }
+  const pinnedRow = (teachingModelVersion: string) =>
+    ({
+      id: VERSION,
+      tenantId: TENANT,
+      status: 'approved',
+      currentStageId: STAGE,
+      teachingModel: { key: 'g5', version: teachingModelVersion },
+    }) as never;
+
+  // GTP remediation challenge fix 3: a pinned version is immutable, so its Teaching Model is
+  // read at most once per version per process; a version-read fault on a pinned Stage keeps
+  // today's behaviour (no guard, today's identity), never the fixed reply on every turn.
+  it('route: a pinned-version Stage makes at most one version read per version per process', async () => {
+    reset('none', EXISTING);
+    state.piGrants = [grant];
+    vi.mocked(readVersion).mockClear();
+    vi.mocked(readVersion).mockResolvedValueOnce(pinnedRow('g5.v12'));
+    const first = await piTurn(new Headers(), clientState());
+    const second = await piTurn(new Headers(), clientState());
+    expect(first).toEqual({ teachingModelVersion: 'g5.v12', protection: { guard: null } });
+    expect(second).toEqual(first);
+    expect(readVersion).toHaveBeenCalledTimes(1);
+    // A cached pinned version survives a later read fault: no read, today's behaviour.
+    vi.mocked(readVersion).mockRejectedValueOnce(new Error('db down'));
+    expect(await piTurn(new Headers(), clientState())).toEqual(first);
+    expect(readVersion).toHaveBeenCalledTimes(1);
+  });
+
+  it('route: a version-read fault with nothing cached keeps today’s behaviour on a legacy snapshot', async () => {
+    reset('none', EXISTING);
+    state.piGrants = [grant];
+    vi.mocked(readVersion).mockRejectedValueOnce(new Error('db down'));
+    expect(await piTurn(new Headers(), clientState())).toEqual({
+      teachingModelVersion: undefined,
+      protection: { guard: null },
+    });
+    // A snapshot showing new content still fails closed.
+    vi.mocked(readVersion).mockRejectedValueOnce(new Error('db down'));
+    const generated = await piTurn(new Headers(), { ...clientState(), scenes: GENERATED });
+    expect(generated.protection.guard?.check('أي رد')).toBe(true);
   });
 
   it('a stage id matching none of several learner grants fails closed', async () => {

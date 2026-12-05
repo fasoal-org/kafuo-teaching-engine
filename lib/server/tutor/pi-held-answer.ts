@@ -78,6 +78,23 @@ type PiStoreState = { stage?: unknown; scenes?: unknown; currentSceneId?: string
 const FAIL_CLOSED = (language: 'ar' | 'en'): PiReplyGuard => ({ check: () => true, language });
 
 /**
+ * Today's client-snapshot predicate ({@link legacyPiReplyGuard}): the capability, a held
+ * marker or new content in the scenes the client sent. Any scene's marker counts.
+ */
+function snapshotShowsNewContent(headers: Headers, storeState: PiStoreState): boolean {
+  const scenes = Array.isArray(storeState.scenes) ? storeState.scenes : [];
+  return (
+    declaresAttemptRelease(headers) ||
+    scenes.some(
+      (scene) =>
+        (scene as { attemptBoundary?: { state?: unknown } } | null)?.attemptBoundary?.state ===
+        'held',
+    ) ||
+    isNewContentStage(scenes)
+  );
+}
+
+/**
  * GTP remediation GT-01/GT-02 (FS-04): the protection of one Pi request, decided on the
  * SERVER whenever a verified learner grant names the Stage. `stageModel` is the route's one
  * version read (`resolvePiStageModel`, shared with GT-12); no second version read is made.
@@ -85,7 +102,8 @@ const FAIL_CLOSED = (language: 'ar' | 'en'): PiReplyGuard => ({ check: () => tru
  * - No verified learner grant at all: no guard (unchanged).
  * - Learner grant(s), none for the Stage the client named (challenge fix 1 b): exactly one →
  *   that grant's Stage, read and decided as below; several → the fixed-reply guard.
- * - The version read failed: the fixed-reply guard (fail closed).
+ * - The version read failed: the fixed-reply guard (fail closed) on a cached g5.v16 version
+ *   or a snapshot showing new content; otherwise no guard, as today (challenge fix 3).
  * - No such version (a true not-found): no guard.
  * - A pinned version (any but g5.v16): no guard and no further read (DEC-04).
  * - g5.v16: the Stage is read and projected server-side with the learner read's own hold
@@ -128,7 +146,18 @@ export async function resolvePiProtection(
     if (stageModel.failed) return { guard: FAIL_CLOSED(language) };
   }
   const stageId = grant.stageId;
-  if (stageModel.failed) return { guard: FAIL_CLOSED(language) };
+  if (stageModel.failed) {
+    // GTP remediation challenge fix 3: the version could not be read. A known g5.v16 Stage
+    // (cached), or a snapshot showing new content, a held marker or the capability (today's
+    // predicate), fails closed; anything else is served as today (no guard), so a pinned
+    // Stage is not answered with the fixed reply on every turn during a database fault.
+    // Accepted residual: during that fault, a forged legacy-looking snapshot of a
+    // new-content Stage whose version is not cached avoids the guard.
+    return allowsDevelopmentVisualActions({ version: stageModel.teachingModelVersion }) ||
+      snapshotShowsNewContent(headers, storeState)
+      ? { guard: FAIL_CLOSED(language) }
+      : { guard: null };
+  }
   if (!stageModel.teachingModelVersion) return { guard: null };
   if (!allowsDevelopmentVisualActions({ version: stageModel.teachingModelVersion })) {
     return { guard: null };
