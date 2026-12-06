@@ -111,12 +111,15 @@ export async function submitBankAnswers(
   sceneId: string,
   answers: Record<string, BankAnswer>,
   fetchImpl: typeof fetch = fetch,
+  // GTP fix-plan V1.1 B-review minor 6: the Stage learner key the view was mounted with
+  // (B2); the server refuses a learner post without its grant's own key.
+  learnerKey: string | null = null,
 ): Promise<BankGradesResponse> {
   const response = await fetchImpl(routeOf(stageId), {
     method: 'POST',
     credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ sceneId, answers }),
+    body: JSON.stringify({ sceneId, answers, ...(learnerKey !== null ? { learnerKey } : {}) }),
   });
   if (!response.ok) throw await errorOf(response);
   return (await response.json()) as BankGradesResponse;

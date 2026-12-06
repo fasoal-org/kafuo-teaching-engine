@@ -182,15 +182,33 @@ export async function readBankQuizQuestions(
   }
 }
 
+/**
+ * GTP fix-plan V1.1 B-review minor 6: a learner grade post whose `learnerKey` is missing or
+ * is not the Stage learner grant's own key (the browser's learner changed since the view
+ * mounted). The route answers 409 `learner_changed`; nothing is graded.
+ */
+export class BankQuizLearnerChangedError extends Error {
+  constructor() {
+    super('the learner of this Stage changed since the quiz was opened');
+    this.name = 'BankQuizLearnerChangedError';
+  }
+}
+
 export async function gradeBankQuiz(
   grant: VerifiedEditorGrant,
   sceneId: string,
   answers: Record<string, BankQuizAnswer>,
   deps: BankQuizDeps,
+  options: { learnerKey?: unknown } = {},
 ): Promise<BankQuizGradesResult> {
   const scope = await scopeFor(grant, sceneId, deps);
   if (!scope) {
     throw new TeachingPackageError('INVALID_REQUEST', 'this quiz is not a question-bank quiz');
+  }
+  // B-review minor 6: checked after the access and audience refusals (they keep their own
+  // answers), before Kafuo grades. The key can only refuse; the scope is the grant's.
+  if (grant.purpose === 'learner' && options.learnerKey !== grant.learnerKey) {
+    throw new BankQuizLearnerChangedError();
   }
   try {
     return await deps.client.quizGrades(scope, answers);

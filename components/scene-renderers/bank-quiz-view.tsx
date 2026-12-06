@@ -39,6 +39,12 @@ import {
   type BankGradesResponse,
   type BankQuestion,
 } from '@/lib/quiz/bank-quiz';
+import {
+  noteLearnerChanged,
+  stageLearnerKey,
+  useStageLearnerKey,
+} from '@/lib/classroom/learner-binding';
+import { LEARNER_CHANGED_CODE } from '@/lib/playback/attempt-hold';
 import { QuizMathText, QuizView } from './quiz-view';
 
 const log = createLogger('BankQuizView');
@@ -233,6 +239,21 @@ export function BankQuizView({ questions: sceneQuestions, sceneId, stageId }: Ba
   const [answers, setAnswers] = useState<Record<string, BankAnswer>>({});
   const [phase, setPhase] = useState<Phase>('answering');
   const [grades, setGrades] = useState<BankGradesResponse | null>(null);
+  // GTP fix-plan V1.1 B-review minor 6: the Stage learner key, bound to the view (the first
+  // known value: stage-meta may answer after mount). Every grade post carries it; a learner
+  // change since then is refused by the server (409 `learner_changed`), which asks stage-meta
+  // again; a new learner key starts the quiz over (the previous learner's answers go).
+  const learnerKeyNow = useStageLearnerKey(stageId);
+  const [boundLearnerKey, setBoundLearnerKey] = useState(learnerKeyNow);
+  if (learnerKeyNow !== null && learnerKeyNow !== boundLearnerKey) {
+    setBoundLearnerKey(learnerKeyNow);
+    if (boundLearnerKey !== null) {
+      setAnswers({});
+      setGrades(null);
+      setIndex(0);
+      setPhase('answering');
+    }
+  }
 
   useEffect(() => {
     // Starts as `loading` (the view is keyed by Scene); a retry sets it first.
@@ -300,15 +321,29 @@ export function BankQuizView({ questions: sceneQuestions, sceneId, stageId }: Ba
         stageId,
         sceneId,
         bankAnswersPayload(bankQuestions, answers),
+        fetch,
+        boundLearnerKey,
       );
+      // A reply for a learner who is no longer this Stage's is dropped (never left grading).
+      if (stageLearnerKey(stageId) !== boundLearnerKey) {
+        setPhase('answering');
+        return;
+      }
       setGrades(graded);
       setIndex(0);
       setPhase('reviewing');
     } catch (error) {
       log.warn('Failed to grade bank quiz:', error);
+      if (
+        error instanceof BankQuizRequestError &&
+        error.status === 409 &&
+        error.code === LEARNER_CHANGED_CODE
+      ) {
+        void noteLearnerChanged(stageId);
+      }
       setPhase('grade_error');
     }
-  }, [answers, bankQuestions, sceneId, stageId]);
+  }, [answers, bankQuestions, boundLearnerKey, sceneId, stageId]);
 
   const restart = useCallback(() => {
     setAnswers({});

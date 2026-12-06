@@ -279,6 +279,9 @@ describe('bank quiz route', () => {
           answers: { 'bank:1': 'A' },
           tenantId: '999',
           studentRef: 'forged',
+          // GTP fix-plan V1.1 B-review minor 6 (changed input): a learner post now carries the
+          // Stage grant's own learnerKey, as the bank quiz view sends it.
+          learnerKey: 'lk',
         }),
       }),
       params,
@@ -314,6 +317,54 @@ describe('bank quiz route', () => {
       error: { code: 'LEARNER_ACCESS_REVOKED' },
     });
     expect(mocks.quizGrades).not.toHaveBeenCalled();
+  });
+});
+
+// GTP fix-plan V1.1 B-review minor 6: the bank quiz POST carries the Stage learner grant's
+// own learnerKey (bound at mount, B2); a learner post with a missing or different key is
+// refused 409 `learner_changed` and Kafuo never grades it. Authoring grants: unchanged.
+describe('B-review minor 6: the bank quiz POST carries and checks learnerKey', () => {
+  const post = async (extra: Record<string, unknown>) => {
+    const { POST } = await import('@/app/api/stages/[id]/bank-quiz/route');
+    return POST(
+      new NextRequest(`http://te.test/api/stages/${STAGE}/bank-quiz`, {
+        method: 'POST',
+        body: JSON.stringify({ sceneId: 'scene-check', answers: { 'bank:1': 'A' }, ...extra }),
+      }),
+      params,
+    );
+  };
+
+  it('a learner post with a missing or another key is 409 learner_changed; nothing graded', async () => {
+    mocks.quizGrades.mockResolvedValue({ results: [], earned: 0, possible: 1, pendingPossible: 0 });
+    for (const extra of [{}, { learnerKey: 'other' }, { learnerKey: 7 }]) {
+      const response = await post(extra);
+      expect(response.status).toBe(409);
+      await expect(response.json()).resolves.toMatchObject({
+        error: { code: 'learner_changed' },
+      });
+    }
+    expect(mocks.quizGrades).not.toHaveBeenCalled();
+    expect((await post({ learnerKey: 'lk' })).status).toBe(200);
+  });
+
+  it('an authoring grant needs no learnerKey', async () => {
+    mocks.resolveRegenerationGrant.mockResolvedValue({
+      ok: true,
+      value: { grant: editorGrant('preview'), pool: {} },
+    });
+    mocks.quizGrades.mockResolvedValue({ results: [], earned: 0, possible: 1, pendingPossible: 0 });
+    expect((await post({})).status).toBe(200);
+  });
+
+  it('the browser helper sends the bound learnerKey', async () => {
+    const { submitBankAnswers } = await import('@/lib/quiz/bank-quiz');
+    const fetchImpl = vi.fn(
+      async () => new Response(JSON.stringify({ results: [] }), { status: 200 }),
+    );
+    await submitBankAnswers(STAGE, 'scene-check', { 'bank:1': 'A' }, fetchImpl, 'lk');
+    const init = (fetchImpl.mock.calls[0] as unknown as [string, RequestInit])[1];
+    expect(JSON.parse(String(init.body))).toMatchObject({ learnerKey: 'lk' });
   });
 });
 
