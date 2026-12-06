@@ -130,15 +130,17 @@ export function heldClassOf(detection: SceneAttemptBoundary): HeldActivityClass 
 }
 
 function classOf(detection: SceneAttemptBoundary): HeldActivityClass | null {
+  // GTP fix-plan V1.1 C1 lead ruling (6 Dec): an in-slide held scene whose bound proof is an
+  // `independent_application` (the detector's `independent_application_proof`) is an
+  // independent attempt. Was: a development-only scene flag nothing set.
+  const independent = detection.reasons.includes('independent_application_proof');
   switch (detection.candidate) {
     case 'one-slide-check':
-      return detection.reasons.includes('independent_attempt_flag')
-        ? 'independent_attempt'
-        : 'one_slide_check';
+      return independent ? 'independent_attempt' : 'one_slide_check';
     case 'exercise-solution':
       return 'exercise_solution';
     case 'slide-try':
-      return 'slide_try';
+      return independent ? 'independent_attempt' : 'slide_try';
     default:
       return null;
   }

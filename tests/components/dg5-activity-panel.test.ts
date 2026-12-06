@@ -9,7 +9,7 @@
  * - The pause panel continues.
  * Written with `createElement` because the vitest include covers `*.test.ts` only.
  */
-import { act, createElement, type ReactElement } from 'react';
+import { act, createElement, useEffect, type ReactElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -318,6 +318,73 @@ describe('DG5 activity panel', () => {
     };
     await act(async () => root.render(createElement(Off)));
     expect(fetchMock).not.toHaveBeenCalled();
+    vi.unstubAllGlobals();
+  });
+
+  // GTP fix-plan V1.1 C1 lead ruling (6 Dec): after a RECORDED verified attempt (an answered
+  // outcome graded correct / incorrect / partial, the backend's K5 proof) in the held scene,
+  // the player re-reads it at once, so the released solution appears without leaving it.
+  it('use-attempt-release: a recorded verified attempt in the held scene re-reads it at once', async () => {
+    const marker = {
+      state: 'held',
+      activityId: 'independent_attempt:scene-held',
+      activityClass: 'independent_attempt',
+      itemsCard: null,
+      releaseEvents: ['verified_attempt'],
+    };
+    const heldScene = {
+      id: 'scene-held',
+      stageId: 'stage-1',
+      type: 'slide',
+      title: 'Held',
+      order: 1,
+      content: { type: 'slide', canvas: { elements: [] } },
+      actions: [],
+      attemptBoundary: marker,
+    };
+    const released = { ...heldScene, attemptBoundary: undefined, actions: [{ id: 'sol' }] };
+    const fetchMock = vi.fn(async () => Response.json(heldScene));
+    vi.stubGlobal('fetch', fetchMock);
+    const captured: { current: ReturnType<typeof useAttemptRelease> | null } = { current: null };
+    const Probe = () => {
+      const release = useAttemptRelease('stage-1', heldScene as never, true);
+      useEffect(() => {
+        captured.current = release;
+      });
+      return null;
+    };
+    const state = () => captured.current!;
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    roots.push(root);
+    await act(async () => root.render(createElement(Probe)));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const grade = (status: string | null, recorded: boolean) => ({
+      status,
+      code: null,
+      explanation: null,
+      feedback: null,
+      recorded,
+      retryable: false,
+      recordState: recorded ? 'recorded' : 'pending',
+      provenance: null,
+    });
+    // Not a verified attempt: unrecorded, invalid, acknowledged, another scene → no re-read.
+    await act(async () => state().afterOutcome('scene-held', grade('correct', false)));
+    await act(async () => state().afterOutcome('scene-held', grade('invalid', true)));
+    await act(async () => state().afterOutcome('scene-held', grade('acknowledged', true)));
+    await act(async () => state().afterOutcome('scene-held', null));
+    await act(async () => state().afterOutcome('scene-other', grade('correct', true)));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    // A recorded wrong answer is a verified attempt too (attempt before reveal).
+    useStageStore.setState({ scenes: [heldScene as never] });
+    fetchMock.mockImplementation(async () => Response.json(released));
+    await act(async () => state().afterOutcome('scene-held', grade('incorrect', true)));
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const swapped = useStageStore.getState().scenes[0] as unknown as Record<string, unknown>;
+    expect(swapped.attemptBoundary).toBeUndefined();
+    expect(swapped.actions).toEqual([{ id: 'sol' }]);
     vi.unstubAllGlobals();
   });
 

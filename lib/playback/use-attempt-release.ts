@@ -6,7 +6,8 @@
  * per-scene read once; a released scene (a recorded attempt, or "show solution") is swapped in by id
  * (`withReleasedScene`), in the store only — never written back, and with no change to
  * `PlaybackEngine`. "Show solution" posts through the TE's learner-stage route, then
- * re-reads.
+ * re-reads. GTP fix-plan V1.1 C1 lead ruling (6 Dec): so does a recorded verified attempt on
+ * an in-slide activity of the held scene (`afterOutcome`).
  *
  * Enabled only for a learner delivery (the stage-meta sidecar's `learnerDelivery`); every
  * other viewer (owner, editor, preview, a local course) gets `held: null` and no request.
@@ -22,6 +23,7 @@ import {
   TE_WEB_LEARNER_CAPABILITIES,
   withReleasedScene,
   type HeldMarker,
+  type RemoteActivityGrade,
   type ShowSolutionOutcome,
 } from '@/lib/playback/attempt-hold';
 import { useStageStore } from '@/lib/store';
@@ -31,6 +33,24 @@ export interface AttemptReleaseState {
   held: HeldMarker | null;
   showSolution: () => Promise<ShowSolutionOutcome>;
   pending: boolean;
+  /**
+   * GTP fix-plan V1.1 C1 lead ruling (6 Dec): the reply to an in-slide activity outcome of
+   * scene `sceneId`. A recorded verified attempt ({@link isVerifiedAttemptGrade}) in the held
+   * scene re-reads it once, so a release it caused appears at once (not only on entry).
+   */
+  afterOutcome: (sceneId: string, grade: RemoteActivityGrade | null) => Promise<void>;
+}
+
+/** Contract K5 (BE-review-2 m-B): the graded results that prove an attempt. */
+const VERIFIED_STATUSES: ReadonlySet<string> = new Set(['correct', 'incorrect', 'partial']);
+
+/**
+ * A recorded, graded attempt the backend may count as the K5 proof: recorded, with status
+ * `correct`, `incorrect` or `partial`. `invalid`, `acknowledged`, unrecorded or no reply:
+ * never (the backend decides the release; this only decides whether to ask again).
+ */
+export function isVerifiedAttemptGrade(grade: RemoteActivityGrade | null): boolean {
+  return !!grade && grade.recorded === true && VERIFIED_STATUSES.has(grade.status ?? '');
 }
 
 /**
@@ -96,5 +116,14 @@ export function useAttemptRelease(
     }
   }, [held, learnerKey, sceneId, stageId]);
 
-  return { held, showSolution, pending };
+  const afterOutcome = useCallback(
+    async (outcomeSceneId: string, grade: RemoteActivityGrade | null): Promise<void> => {
+      if (!heldActivityId || !stageId || !sceneId || outcomeSceneId !== sceneId) return;
+      if (!isVerifiedAttemptGrade(grade)) return;
+      await refreshReleasedScene(stageId, sceneId);
+    },
+    [heldActivityId, sceneId, stageId],
+  );
+
+  return { held, showSolution, pending, afterOutcome };
 }

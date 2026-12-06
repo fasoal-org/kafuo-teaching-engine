@@ -87,7 +87,9 @@ const scene = (actions: unknown[]) => ({
   type: 'slide',
   title: 'تطبيق مستقل',
   order: 1,
-  independentAttempt: true,
+  // C1 lead ruling (6 Dec, independent_attempt derived): no scene flag; the class comes
+  // from the bound proof activity's pattern (`independent_application`). Was:
+  // `independentAttempt: true` (a development-only flag nothing in the TE ever set).
   sourceContentUnitIds: ['u-1'],
   content: {
     type: 'slide',
@@ -155,7 +157,9 @@ const activitiesOf = (delivered: Record<string, unknown>) =>
 describe('C1 ruling 1 (a): a held independent attempt is answered before its reveal', () => {
   it('the real detector context holds the scene as an independent attempt with its proof', () => {
     const detection = detectSceneAttemptBoundary(SCENES as never, 0, context().detector);
-    expect(detection.reasons).toContain('independent_attempt_flag');
+    // Changed expectation (labelled): the reason names the proof's pattern, not a flag.
+    expect(detection.reasons).toContain('independent_application_proof');
+    expect(detection.reasons).not.toContain('independent_attempt_flag');
     expect(detection.boundaryClass).not.toBe('not-applicable');
     const set = stageHeldSet(SCENES as never, context());
     expect(set.held).toHaveLength(1);
@@ -266,6 +270,42 @@ describe('C1 ruling 1 (a): a held independent attempt is answered before its rev
         },
       ),
     ).toThrow(/no such activity/);
+  });
+
+  it('independent_attempt is derived only from the proof pattern (lead ruling, 6 Dec)', () => {
+    // The same held try with its proof as an understanding check: a slide try, not independent.
+    const check = scene([
+      { id: 's-read', type: 'speech', text: 'نقرأ السؤال: أوجد طول ضلع المربع الذي محيطه 48 سم.' },
+      { ...PROOF, pattern: 'understanding_check' },
+      { id: 's-cue', type: 'speech', text: 'جرّب تحل بنفسك قبل ما نشوف الحل.' },
+      { id: 's-sol', type: 'speech', text: SECRET },
+    ]);
+    const checkSet = stageHeldSet([check] as never, context());
+    expect(checkSet.held[0]).toMatchObject({
+      activityClass: 'slide_try',
+      proofActivityId: 'act-proof',
+    });
+    // An independent_application that is NOT a bound proof (no authority) derives nothing.
+    const unboundIndependent = scene([
+      { id: 's-read', type: 'speech', text: 'نقرأ السؤال: أوجد طول ضلع المربع الذي محيطه 48 سم.' },
+      { ...PROOF, authority: undefined },
+      { id: 's-cue', type: 'speech', text: 'جرّب تحل بنفسك قبل ما نشوف الحل.' },
+      { id: 's-sol', type: 'speech', text: SECRET },
+    ]);
+    expect(stageHeldSet([unboundIndependent] as never, context()).held[0]!.activityClass).toBe(
+      'slide_try',
+    );
+    // The removed development flag no longer makes any slide a candidate on its own.
+    const flagOnly = {
+      id: 'scene-9',
+      type: 'slide',
+      title: 'شرح',
+      order: 1,
+      independentAttempt: true,
+      content: { type: 'slide', canvas: { elements: [] } },
+      actions: [{ id: 's-1', type: 'speech', text: 'نشرح الفكرة.' }],
+    };
+    expect(detectSceneAttemptBoundary([flagOnly] as never, 0, {}).candidate).toBe('none');
   });
 
   // The grader reads "held" exactly as the delivery does (the union of the structural and the

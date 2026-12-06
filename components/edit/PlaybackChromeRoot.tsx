@@ -1848,6 +1848,11 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
                           stageId: learnerStageId,
                           sceneId: activeActivity.sceneId,
                           ...input,
+                        }).then((grade) => {
+                          // C1 lead ruling (6 Dec): a recorded verified attempt in a held
+                          // scene re-reads it, so its released solution appears at once.
+                          void attemptRelease.afterOutcome(activeActivity.sceneId, grade);
+                          return grade;
                         }),
                     }
                   : {})}

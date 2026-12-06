@@ -54,6 +54,7 @@
  *   one-slide check, with no item text (only D2's spotlight rule can show an element).
  */
 import { validateOneSlideCheckAnswerBoundary } from '@/lib/server/speech/register-policy';
+import { proofActivityIdOf } from '@/lib/server/teaching-package/attempt-release';
 import { asksForTry } from '@/lib/server/teaching-package/try-prompt';
 
 export type AttemptBoundarySpeechClass =
@@ -95,8 +96,6 @@ export interface BoundarySceneInput {
     questions?: ReadonlyArray<{ question?: unknown; options?: unknown }>;
   } | null;
   actions?: readonly BoundaryActionInput[];
-  /** Development version only: the scene is an independent attempt (no attempt quiz). */
-  independentAttempt?: boolean;
 }
 
 export interface BoundaryBookUnit {
@@ -385,6 +384,16 @@ function isSlide(scene: BoundarySceneInput): boolean {
   return (scene.type ?? scene.content?.type ?? 'slide') === 'slide';
 }
 
+/** The pattern of the scene's ONE bound proof activity (K5), or `null`. */
+function proofPatternOf(scene: BoundarySceneInput): string | null {
+  const proofId = proofActivityIdOf(scene);
+  if (!proofId) return null;
+  const proof = (scene.actions ?? []).find(
+    (action) => action.type === 'activity' && action.id === proofId,
+  );
+  return typeof proof?.pattern === 'string' ? proof.pattern : null;
+}
+
 function isWorkedExample(scene: BoundarySceneInput): boolean {
   return isSlide(scene) && scene.content?.contentRole === 'worked_example';
 }
@@ -561,10 +570,6 @@ function candidateOf(
     if (!units || checks.length + exercises.length > 0) {
       return { kind: 'exercise-solution', checkUnitIds: [...checks, ...exercises] };
     }
-  }
-  if (scene.independentAttempt === true) {
-    reasons.push('independent_attempt_flag');
-    return { kind: 'one-slide-check', checkUnitIds: [...checks, ...exercises] };
   }
   if (isWorkedExample(scene) && checks.length > 0) {
     return { kind: 'one-slide-check', checkUnitIds: checks };
@@ -831,6 +836,16 @@ export function detectSceneAttemptBoundary(
     : null;
   const { kind, checkUnitIds } = candidateOf(scenes, index, units, reasons);
   if (kind === 'none') return notApplicable(scene, kind, reasons);
+  // GTP fix-plan V1.1 C1 lead ruling (6 Dec): an in-slide held scene whose bound proof
+  // activity (K5, `proofActivityIdOf`) is an `independent_application` is an independent
+  // attempt — derived from the stored activity, no scene flag (the development-only
+  // `independentAttempt` flag, which nothing set, is gone).
+  if (
+    (kind === 'one-slide-check' || kind === 'slide-try') &&
+    proofPatternOf(scene) === 'independent_application'
+  ) {
+    reasons.push('independent_application_proof');
+  }
 
   const actions = scene.actions ?? [];
   const elements = elementsOf(scene);
