@@ -175,6 +175,8 @@ type NumericReading = {
   /** Decimal places as written (an integer: 0); `null` for a fraction or scientific form. */
   decimals: number | null;
   form: NumberForm;
+  /** C-review m1: a scientific form whose mantissa satisfies 1 ≤ |a| < 10. */
+  normalized?: boolean;
   unitText: string;
 };
 
@@ -222,7 +224,8 @@ function readNumberPrefix(raw: string): (NumericReading & { rest: string }) | 'A
           : 'integer';
   const decimals =
     form === 'decimal' ? match[2]!.split('.')[1]!.length : form === 'integer' ? 0 : null;
-  return { value, decimals, form, unitText: '', rest: match[6]!.trim() };
+  const normalized = form === 'scientific' && /^[1-9](?:\.\d+)?$/.test(match[2]!);
+  return { value, decimals, form, normalized, unitText: '', rest: match[6]!.trim() };
 }
 
 /**
@@ -238,6 +241,7 @@ function readNumeric(raw: string): NumericReading | 'AMBIGUOUS' | null {
     value: reading.value,
     decimals: reading.decimals,
     form: reading.form,
+    normalized: reading.normalized,
     unitText: reading.rest,
   };
 }
@@ -294,17 +298,19 @@ function compareNumeric(
   const value = compareNumericValue(reading, keyReading, key);
   if (value.outcome !== 'correct') return value;
   // C4: the right value in the written form the task asks for.
-  return writtenInForm(reading.form, key.form) ? value : verdict('incorrect', 'FORM');
+  return writtenInForm(reading, key.form) ? value : verdict('incorrect', 'FORM');
 }
 
-function writtenInForm(written: NumberForm, form: string | undefined): boolean {
+function writtenInForm(reading: NumericReading, form: string | undefined): boolean {
+  const written = reading.form;
   switch (form) {
     case 'fraction':
       return written === 'fraction' || written === 'integer';
     case 'decimal':
       return written === 'decimal' || written === 'integer';
     case 'scientific':
-      return written === 'scientific';
+      // C-review m1: scientific notation proper (1 ≤ |a| < 10), never `12e3` or `0.12 × 10^5`.
+      return written === 'scientific' && reading.normalized === true;
     default:
       return true;
   }

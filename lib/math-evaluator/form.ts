@@ -101,11 +101,15 @@ function sumText(node: MathNode): string {
 function holdsUnexpandedSum(node: MathNode): boolean {
   switch (node.t) {
     case 'neg':
+      // C-review m1: a negated sum `-(x+1)` is not expanded (`-x+1` negates `x` only).
+      return isSum(node.a) || holdsUnexpandedSum(node.a);
     case 'sqrt':
     case 'pct':
       return holdsUnexpandedSum(node.a);
     case 'bin':
       if (node.op === '*' && (isSum(node.a) || isSum(node.b))) return true;
+      // C-review m1 (same class): a subtracted sum `x-(y+1)`; parentheses alone make it so.
+      if (node.op === '-' && isSum(node.b)) return true;
       if ((node.op === '/' || node.op === '^') && isSum(node.a)) return true;
       return holdsUnexpandedSum(node.a) || holdsUnexpandedSum(node.b);
     case 'rel':
@@ -120,6 +124,58 @@ function isNumber(node: MathNode): boolean {
   return bare.t === 'num' || (bare.t === 'bin' && isNumber(bare.a) && isNumber(bare.b));
 }
 
+/** A written whole-number literal's value («3», never «0.5»), else null. */
+function integerLiteral(node: MathNode): bigint | null {
+  const bare = strip(node);
+  if (bare.t !== 'num' || !bare.value.exact || bare.value.d !== BigInt(1)) return null;
+  return /^\d+$/.test(bare.text.trim()) ? (bare.value.n < 0 ? -bare.value.n : bare.value.n) : null;
+}
+
+const isOne = (node: MathNode) => integerLiteral(node) === BigInt(1);
+
+function gcd(a: bigint, b: bigint): bigint {
+  return b === BigInt(0) ? a : gcd(b, a % b);
+}
+
+/** The product of a term's whole-number literal factors (1 when it has none). */
+function integerCoefficient(node: MathNode): bigint {
+  return factorsOf(strip(node), []).reduce((product, factor) => {
+    const value = integerLiteral(factor);
+    return value === null ? product : product * value;
+  }, BigInt(1));
+}
+
+/**
+ * C-review m1: a quotient anywhere whose whole-number coefficients share a factor (`3/6`,
+ * `6/3`, `3x/6`) or whose denominator is 1: not reduced.
+ */
+function holdsUnreducedQuotient(node: MathNode): boolean {
+  switch (node.t) {
+    case 'neg':
+    case 'sqrt':
+    case 'pct':
+      return holdsUnreducedQuotient(node.a);
+    case 'rel':
+      return node.members.some(holdsUnreducedQuotient);
+    case 'bin':
+      if (node.op === '/') {
+        const denominator = integerCoefficient(node.b);
+        if (isOne(node.b)) return true;
+        if (denominator > BigInt(1) && gcd(integerCoefficient(node.a), denominator) > BigInt(1))
+          return true;
+      }
+      return holdsUnreducedQuotient(node.a) || holdsUnreducedQuotient(node.b);
+    default:
+      return false;
+  }
+}
+
+/** The base a factor raises (`x` for `x^2`), as written. */
+function baseOf(factor: MathNode): string {
+  const bare = strip(factor);
+  return canonicalForm(bare.t === 'bin' && bare.op === '^' ? bare.a : bare);
+}
+
 /** Whether `node` is written in `form` (any order). `any`: always. */
 export function hasExpressionForm(node: MathNode, form: ExpressionForm | undefined): boolean {
   switch (form) {
@@ -128,14 +184,23 @@ export function hasExpressionForm(node: MathNode, form: ExpressionForm | undefin
     case 'factored': {
       let top = strip(node);
       if (top.t === 'bin' && top.op === '/') top = strip(top.a);
-      return top.t === 'bin' && (top.op === '*' || top.op === '^');
+      if (top.t !== 'bin') return false;
+      // C-review m1: a trivial factor `1*(…)` or power `(…)^1` is not a factorization.
+      if (top.op === '*') return !factorsOf(top, []).some(isOne);
+      if (top.op === '^') return !isOne(top.b);
+      return false;
     }
     case 'simplified': {
       if (holdsUnexpandedSum(node)) return false;
+      // C-review m1: an unreduced number fraction (`3/6`).
+      if (holdsUnreducedQuotient(node)) return false;
       const signatures = new Set<string>();
       for (const term of termsOf(node, 1, [])) {
         const factors = factorsOf(strip(term.node), []);
         if (factors.filter(isNumber).length > 1) return false;
+        // C-review m1: a repeated factor (`x*x`, `x*x^2`) is not simplified.
+        const bases = factors.filter((factor) => !isNumber(factor)).map(baseOf);
+        if (new Set(bases).size !== bases.length) return false;
         const signature = factors
           .filter((factor) => !isNumber(factor))
           .map(canonicalForm)
