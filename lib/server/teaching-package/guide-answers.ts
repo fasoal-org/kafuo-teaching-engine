@@ -428,15 +428,32 @@ export function guideItemQuestionText(
   text: string,
   item: Pick<ResolvedGuideItem, 'element' | 'number' | 'letter'>,
 ): string {
-  if (item.number !== null) {
-    // Lesson 2-5: a question sharing its book line («(13 … (14 …») is its own.
-    const own =
-      item.element === 'exercise'
-        ? exerciseQuestionText(text, item.number, item.letter, true)
-        : checkItemText(text, item.number, item.letter);
-    if (own !== null) return own;
-  }
-  return withoutItemLabels(text);
+  return numberedItemText(text, item) ?? withoutItemLabels(text);
+}
+
+/** A numbered item's own question span in its unit, or null (no number, or not printed). */
+function numberedItemText(
+  text: string,
+  item: Pick<ResolvedGuideItem, 'element' | 'number' | 'letter'>,
+): string | null {
+  if (item.number === null) return null;
+  // Lesson 2-5: a question sharing its book line («(13 … (14 …») is its own.
+  return item.element === 'exercise'
+    ? exerciseQuestionText(text, item.number, item.letter, true)
+    : checkItemText(text, item.number, item.letter);
+}
+
+/**
+ * GTP fix-plan V1.1 C-review m4: whether `guideItemQuestionText` is the item's OWN question
+ * — a numbered item found in its unit, or an item with no number (its unit is its question,
+ * as `guideItemOwnText` reads it) — rather than the whole-unit fallback of a numbered item
+ * the unit does not print. Task semantics (form, rounding) are read only from an own text.
+ */
+export function guideItemQuestionIsOwn(
+  text: string,
+  item: Pick<ResolvedGuideItem, 'element' | 'number' | 'letter'>,
+): boolean {
+  return item.number === null ? text.trim() !== '' : numberedItemText(text, item) !== null;
 }
 
 /**

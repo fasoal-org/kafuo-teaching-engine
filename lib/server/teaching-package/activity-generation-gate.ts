@@ -161,7 +161,13 @@ export function activityGateFor(
   const bindable: BindableGuideItem[] = plan
     ? [...(plan.items ?? []), ...(plan.beforeTry ?? []), ...(plan.modelAnswers ?? [])]
         .filter((item) => typeof item?.contentUnitId === 'string')
-        .map((item) => bindableGuideItem(item, guard?.itemQuestionText?.(item) ?? ''))
+        .map((item) =>
+          bindableGuideItem(
+            item,
+            guard?.itemQuestionText?.(item) ?? '',
+            guard?.itemQuestionIsOwn?.(item) ?? true,
+          ),
+        )
     : [];
   /** The academic and guide-leak codes of one structurally valid activity. */
   const activityCodes = (activity: Extract<Action, { type: 'activity' }>): ActivityGateCode[] => {

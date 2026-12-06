@@ -64,6 +64,7 @@ import {
   finalAnswerLine,
   formatGuideAnswer,
   guideItemKey,
+  guideItemQuestionIsOwn,
   guideItemQuestionText,
   keyedInAttempt,
   parseGuideLabel,
@@ -151,6 +152,11 @@ export interface GuideAnswerGuard {
    * as the grader does). Optional: a guard without it binds nothing by restatement.
    */
   itemQuestionText?(item: ResolvedGuideItem): string;
+  /**
+   * C-review m4: whether `itemQuestionText` is the item's own question (not the whole-unit
+   * fallback); task semantics are read only from an own text. Absent: own.
+   */
+  itemQuestionIsOwn?(item: ResolvedGuideItem): boolean;
   /** Every outline's plan, settled items out (what a resumed run injects). */
   effectivePlans(): Map<string, GuideOutlinePlan>;
   /** Per solution slide, the exercises a settlement removed (its «left out» note). */
@@ -1166,6 +1172,8 @@ export function createGuideAnswerGuard(options: {
     // GTP fix-plan V1.1 C2: the item's own question text (`bookText` reads only its unit,
     // label, element, number and letter).
     itemQuestionText: (item) => bookText(item as KeyedGuideItem),
+    itemQuestionIsOwn: (item) =>
+      guideItemQuestionIsOwn(options.unitTexts.get(item.contentUnitId) ?? '', item),
     effectivePlans() {
       const result = new Map<string, GuideOutlinePlan>();
       for (const id of plans.keys()) {

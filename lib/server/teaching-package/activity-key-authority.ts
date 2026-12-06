@@ -74,6 +74,7 @@ import {
   statedRounding,
 } from '@/lib/server/teaching-package/task-semantics';
 import {
+  guideItemQuestionIsOwn,
   guideItemQuestionText,
   parseGuideLabel,
   type KeyedGuideItem,
@@ -534,8 +535,11 @@ export function taskKeyOf<T extends Pick<ActivityAction, 'key' | 'prompt'>>(
   const key = activity.key;
   if (!key || !verified) return activity;
   const item = verified.item;
+  // C-review m4: never from a whole-unit fallback text (another item's instruction).
   const source = item
-    ? item.questionText
+    ? item.ownQuestion === false
+      ? ''
+      : item.questionText
     : verified.binding?.source === 'calculation'
       ? (activity.prompt ?? '')
       : '';
@@ -618,12 +622,18 @@ export interface BindableGuideItem {
   answer?: KafuoTeacherGuideAnswer;
   modelAnswer?: KafuoTeacherGuideModelAnswer;
   questionText: string;
+  /**
+   * C-review m4: `false` when `questionText` is the whole-unit fallback (the unit does not
+   * print this numbered item): no form or rounding is read from it.
+   */
+  ownQuestion?: false;
 }
 
 /** C2: a resolved guide item as a bindable one (its question text given). */
 export function bindableGuideItem(
   item: ResolvedGuideItem & { answer?: KafuoTeacherGuideAnswer; modelAnswer?: unknown },
   questionText: string,
+  ownQuestion = true,
 ): BindableGuideItem {
   return {
     contentUnitId: String(item.contentUnitId),
@@ -633,6 +643,7 @@ export function bindableGuideItem(
     ...(item.answer ? { answer: item.answer } : {}),
     ...(item.modelAnswer ? { modelAnswer: item.modelAnswer as KafuoTeacherGuideModelAnswer } : {}),
     questionText,
+    ...(ownQuestion ? {} : { ownQuestion: false as const }),
   };
 }
 
@@ -645,13 +656,17 @@ export function guideBindableItems(
   resolved: Pick<ResolvedTeacherGuide, 'keyed' | 'modelAnswers'>,
   unitTexts: ReadonlyMap<string, string>,
 ): BindableGuideItem[] {
-  const textOf = (item: ResolvedGuideItem) =>
-    guideItemQuestionText(unitTexts.get(String(item.contentUnitId)) ?? '', item);
+  const bindable = (item: ResolvedGuideItem & { answer?: KafuoTeacherGuideAnswer }) => {
+    const unit = unitTexts.get(String(item.contentUnitId)) ?? '';
+    return bindableGuideItem(
+      item,
+      guideItemQuestionText(unit, item),
+      guideItemQuestionIsOwn(unit, item),
+    );
+  };
   return [
-    ...resolved.keyed.map((item: KeyedGuideItem) => bindableGuideItem(item, textOf(item))),
-    ...resolved.modelAnswers.map((item: ModelAnswerGuideItem) =>
-      bindableGuideItem(item, textOf(item)),
-    ),
+    ...resolved.keyed.map((item: KeyedGuideItem) => bindable(item)),
+    ...resolved.modelAnswers.map((item: ModelAnswerGuideItem) => bindable(item)),
   ];
 }
 
