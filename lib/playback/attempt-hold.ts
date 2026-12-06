@@ -388,6 +388,11 @@ export interface RemoteActivityGrade {
    * `connection`), from the TE grader through the backend; only when sent and known.
    */
   recognitionEvidence?: RecognitionEvidence;
+  /**
+   * GTP fix-plan V1.1 D1: the chosen option's authored rationale after an incorrect choice
+   * (the TE grader through the backend), for the remediation; only when sent as text.
+   */
+  rationale?: string;
 }
 
 /** GTP fix-plan V1.1 B5 (K4): what the learner was told about AI feedback. */
@@ -501,6 +506,10 @@ function remoteActivityGradeOf(raw: unknown): RemoteActivityGrade | null {
       : {}),
     // D3: a known tag only; absent stays absent.
     ...(evidence ? { recognitionEvidence: evidence } : {}),
+    // D1: text only; absent stays absent.
+    ...(typeof body.rationale === 'string' && body.rationale.trim() !== ''
+      ? { rationale: body.rationale }
+      : {}),
   };
 }
 

@@ -27,6 +27,7 @@ import {
   evaluateActivityResponse,
   type ActivityEvaluationResult,
 } from '@/lib/interaction/activity';
+import { optionRationaleOf } from '@/lib/interaction/adaptation';
 import { recognitionEvidenceOf, type RecognitionEvidence } from '@/lib/interaction/feedback';
 import { getOwnerScopedDocumentStore } from '@/lib/server/agent-runtime/owner-scoped-documents';
 import {
@@ -154,6 +155,13 @@ export interface LearnerActivityGrade extends ActivityEvaluationResult {
    * absent otherwise. The backend forwards it on its recorded reply (never stores a claim).
    */
   recognitionEvidence?: RecognitionEvidence;
+  /**
+   * GTP fix-plan V1.1 D1 (additive): the authored rationale of the CHOSEN option of a
+   * `deterministic` `choice` graded `incorrect` ({@link optionRationaleOf}); only with
+   * `reveal` and never for a held scene (like the explanation). The backend forwards it on
+   * its reply for the learner's remediation; it is never stored as a claim.
+   */
+  rationale?: string;
 }
 
 const capped = (value: string): string => value.slice(0, MAX_GRADING_CONTEXT_CHARS);
@@ -249,6 +257,7 @@ export function gradeActivityInScenes(
   explanation?: string;
   gradingContext?: ActivityGradingContext;
   recognitionEvidence?: RecognitionEvidence;
+  rationale?: string;
 } {
   const index = scenes.findIndex((scene) => scene.id === sceneId);
   const scene = index >= 0 ? scenes[index] : undefined;
@@ -313,12 +322,19 @@ export function gradeActivityInScenes(
   const gradingContext = activityGradingContext(activity, result.status, boundItem);
   // D3: only an authoritative `correct` (a verified binding) can show evidence.
   const recognitionEvidence = recognitionEvidenceOf(activity, response, result.status);
+  // D1: the chosen option's authored rationale, released like the explanation (an
+  // authoritative verdict, `reveal`, not a held scene).
+  const rationale =
+    reveal && !unauthoritative && !held
+      ? optionRationaleOf(activity, response, result.status)
+      : null;
   return {
     result,
     activity,
     ...(reveal && result.status !== 'unanswered' && explanation ? { explanation } : {}),
     ...(gradingContext ? { gradingContext } : {}),
     ...(recognitionEvidence ? { recognitionEvidence } : {}),
+    ...(rationale ? { rationale } : {}),
   };
 }
 
@@ -391,5 +407,6 @@ export async function gradeLearnerActivity(
     ...(graded.explanation ? { explanation: graded.explanation } : {}),
     ...(graded.gradingContext ? { gradingContext: graded.gradingContext } : {}),
     ...(graded.recognitionEvidence ? { recognitionEvidence: graded.recognitionEvidence } : {}),
+    ...(graded.rationale ? { rationale: graded.rationale } : {}),
   };
 }

@@ -284,6 +284,11 @@ export interface ActivityOutcomeResult {
    * forwarded by the backend on its reply; only when sent and known.
    */
   recognitionEvidence?: 'strategy' | 'connection';
+  /**
+   * GTP fix-plan V1.1 D1: the TE grader's `rationale` (the chosen option's authored
+   * rationale after an incorrect choice), forwarded by the backend; only when sent as text.
+   */
+  rationale?: string;
 }
 
 /** `POST /learner-stage-quiz-grades` (C5, D-9): a stage quiz graded and recorded. */
@@ -637,6 +642,8 @@ function activityOutcomeOf(
     ...optionalText('feedbackState', body.feedbackState ?? body.feedback_state),
     // GTP fix-plan V1.1 D3: additive; a known tag only, absent stays absent.
     ...recognitionEvidenceField(body.recognitionEvidence ?? body.recognition_evidence),
+    // GTP fix-plan V1.1 D1: additive; text only, absent stays absent.
+    ...optionalText('rationale', body.rationale),
   };
 }
 

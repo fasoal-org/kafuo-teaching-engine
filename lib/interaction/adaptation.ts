@@ -13,6 +13,8 @@
  *
  * Pure; no I/O, no timers.
  */
+import type { ActivityAction } from '@openmaic/dsl';
+
 import type { ActivityResponseStatus } from '@/lib/interaction/activity';
 import type { ActivityOutcomeClass } from '@/lib/interaction/activity-runtime';
 
@@ -138,6 +140,23 @@ export interface TeachingDecisionFacts extends ExplicitActivityEvents {
   reentered?: boolean;
   /** The activity has authored help rungs to offer. */
   helpAvailable?: boolean;
+}
+
+/**
+ * D1 (the TE grader, from the STORED action): the authored rationale of the CHOSEN option of
+ * a `deterministic` `choice` graded `incorrect`; `null` for anything else (another verdict,
+ * evaluation or input type, an option without one). The grader adds its own release rules.
+ */
+export function optionRationaleOf(
+  activity: Pick<ActivityAction, 'evaluation' | 'inputType' | 'options'>,
+  response: string | null | undefined,
+  status: ActivityResponseStatus | null | undefined,
+): string | null {
+  if (activity.evaluation !== 'deterministic' || activity.inputType !== 'choice') return null;
+  if (status !== 'incorrect' || typeof response !== 'string') return null;
+  const chosen = (activity.options ?? []).find((option) => option.value === response);
+  const rationale = chosen?.rationale;
+  return typeof rationale === 'string' && rationale.trim() !== '' ? rationale.trim() : null;
 }
 
 const REENTER_HINT: Record<string, TeachingDecision['hint']> = {
