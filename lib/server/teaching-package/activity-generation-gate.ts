@@ -16,9 +16,13 @@
  *   `verifyActivityBinding`: the guide item the author names, cited or restated by the
  *   prompt, whose approved answer the key is; or the one calculation the prompt states; a
  *   key never verifies itself, and value matching alone never binds). A verified binding is
- *   written onto the activity in canonical form (`check`). A key with no authority, and a `graded` activity, are never re-asked (no
- *   extra call): kept acknowledged (key and generated explanation out) where that form
- *   passes, else removed — a MATH step completion or guided discovery always leaves;
+ *   written onto the activity in canonical form (`check`). GTP fix-plan V1.1 C1: a `graded`
+ *   open answer bound to a guide proof / possible answer is graded. C1-refusal (C-R): a key
+ *   or open answer with no authority joins the single bounded re-ask; still failing, it is
+ *   kept acknowledged (key and generated explanation out) where that form passes — labelled
+ *   ungraded practice, or a blocking ACTIVITY_AUTHORITY_MISSING issue for a required
+ *   `independent_application` — else removed (a MATH step completion or guided discovery
+ *   always leaves);
  * - the guide-answer guard's narration check over `activityGuardTexts` (D-7 truth values
  *   included), only when the outline has a guide plan;
  * - the MATH pause rule (`mathPauseFinding`, one per scene with v6);
@@ -82,8 +86,9 @@ const FIX_OF: Record<ActivityGateCode, string> = {
   ACTIVITY_KEY_UNVERIFIED:
     'a checked activity needs a key of its input type written in a form the evaluator reads, or use ack',
   ACTIVITY_KEY_UNAUTHORITATIVE:
-    'a checked key must be the approved answer of a book item on this slide or the value of the one calculation the prompt states; otherwise use ack',
-  ACTIVITY_GRADED_UNAUTHORITATIVE: 'an open written answer is ack, never graded',
+    'a checked key must be the approved answer of a book item on this slide, named in its authority and cited or restated by the prompt, or the value of the one calculation the prompt states; otherwise use ack',
+  ACTIVITY_GRADED_UNAUTHORITATIVE:
+    'an open written answer is graded only when its authority names a book item whose teacher guide gives a proof or a possible answer, cited or restated by the prompt; otherwise use ack',
   ACTIVITY_ANSWER_LEAK:
     'the prompt, the options other than the answer and the hint/help must never state the answer',
   ACTIVITY_MATH_STEP_KEY_UNVERIFIED:
@@ -100,20 +105,22 @@ const FIX_OF: Record<ActivityGateCode, string> = {
 };
 
 /**
- * GT-05: the codes of a key with no authoritative evidence. A re-ask cannot supply the
- * evidence (the writer has no more trusted material than before), so they never ask the
- * model again (no extra paid call): the activity is kept unscored (acknowledged) when that
- * is all that fails, else it leaves.
+ * GT-05: the codes of a key with no authoritative evidence. GTP fix-plan V1.1 C1-refusal
+ * (owner ruling C-R): they join the EXISTING single bounded re-ask (the writer can name the
+ * item it asks in `authority`); still failing after it, the activity is kept unscored
+ * (acknowledged) when that is all that fails — labelled ungraded practice when optional, a
+ * blocking ACTIVITY_AUTHORITY_MISSING scene issue when required — else it leaves.
  */
 const AUTHORITY_CODES: ReadonlySet<ActivityGateCode> = new Set([
   'ACTIVITY_KEY_UNAUTHORITATIVE',
   'ACTIVITY_GRADED_UNAUTHORITATIVE',
 ]);
-/** The MATH key rules that, beside an authority code, fail for the same missing evidence. */
-const MATH_KEY_CODES: ReadonlySet<ActivityGateCode> = new Set([
-  'ACTIVITY_MATH_STEP_KEY_UNVERIFIED',
-  'ACTIVITY_MATH_GUIDED_PRACTICE_DEFERRED',
-]);
+/**
+ * C1-refusal (C-R): a REQUIRED activity is the lesson's independent application (pattern
+ * `independent_application`): kept unscored without authority, it blocks validation. Every
+ * other pattern is optional practice.
+ */
+const REQUIRED_PATTERNS: ReadonlySet<string> = new Set(['independent_application']);
 
 function mathSkillOf(model: ModelLike, subject: string | null | undefined): 'v6' | undefined {
   const ref = subjectTeachingSkillFor(subject, model?.version ?? null);
@@ -202,16 +209,9 @@ export function activityGateFor(
       return out;
     },
     reaskable(findings) {
-      const unauthoritative = new Set(
-        findings.filter((finding) => AUTHORITY_CODES.has(finding.code)).map((f) => f.index),
-      );
-      return findings.some(
-        (finding) =>
-          finding.code !== 'ACTIVITY_NON_SLIDE_SCENE' &&
-          !AUTHORITY_CODES.has(finding.code) &&
-          // GT-05: a MATH key rule failing only for the missing evidence is not re-asked.
-          !(MATH_KEY_CODES.has(finding.code) && unauthoritative.has(finding.index)),
-      );
+      // C1-refusal (C-R): the authority codes (and the MATH key rules failing beside them
+      // for the same missing evidence) are re-asked too, in the same single re-ask.
+      return findings.some((finding) => finding.code !== 'ACTIVITY_NON_SLIDE_SCENE');
     },
     correction(findings) {
       const codes = [...new Set(findings.map((finding) => finding.code))];
@@ -265,6 +265,46 @@ export function removalFindings(findings: readonly ActivityGateFinding[]): Activ
   return findings.filter((finding) => removed.has(finding.index));
 }
 
+/**
+ * C1-refusal (C-R): the activities `strip` keeps unscored (failing only for missing
+ * authority), split by whether the activity is required.
+ */
+function unscoredFindings(
+  actions: readonly Action[],
+  findings: readonly ActivityGateFinding[],
+  required: boolean,
+): ActivityGateFinding[] {
+  const kept = new Set(removalFindings(findings).map((finding) => finding.index));
+  return findings.filter((finding) => {
+    if (kept.has(finding.index) || !AUTHORITY_CODES.has(finding.code)) return false;
+    const action = actions[finding.index] as { type?: string; pattern?: unknown } | undefined;
+    if (action?.type !== 'activity') return false;
+    return REQUIRED_PATTERNS.has(String(action.pattern)) === required;
+  });
+}
+
+/** C1-refusal: the REQUIRED activities `strip` would keep unscored (blocking). */
+export function authorityMissingFindings(
+  actions: readonly Action[],
+  findings: readonly ActivityGateFinding[],
+): ActivityGateFinding[] {
+  return unscoredFindings(actions, findings, true);
+}
+
+/** C1-refusal: the reviewer's blocking scene issue for a required activity kept unscored. */
+export function activityAuthorityMissingIssue(findings: readonly ActivityGateFinding[]): {
+  code: 'ACTIVITY_AUTHORITY_MISSING';
+  message: string;
+} {
+  return {
+    code: 'ACTIVITY_AUTHORITY_MISSING',
+    message: `a required in-slide activity (independent application) has no trusted answer authority (${activityGateCodes(findings).join(', ')}); it is kept unscored and must be bound to a book item or replaced before the lesson is validated`,
+  };
+}
+
+/** C1-refusal: the code recorded for an optional activity kept as ungraded practice. */
+export const ACTIVITY_UNGRADED_PRACTICE = 'ACTIVITY_UNGRADED_PRACTICE';
+
 /** The distinct codes of a set of findings (what the issue hooks record). */
 export function activityGateCodes(findings: readonly ActivityGateFinding[]): string[] {
   return [...new Set(findings.map((finding) => finding.code))];
@@ -288,10 +328,19 @@ export function activityGateIssue(findings: readonly ActivityGateFinding[]): {
 export function stripActivityGate(
   gate: ActivityGate | null,
   actions: Action[],
-): { actions: Action[]; findings: ActivityGateFinding[] } {
-  if (!gate) return { actions, findings: [] };
+): {
+  actions: Action[];
+  findings: ActivityGateFinding[];
+  /** C1-refusal: the required activities kept unscored (a blocking scene issue). */
+  authorityMissing: ActivityGateFinding[];
+} {
+  if (!gate) return { actions, findings: [], authorityMissing: [] };
   const findings = gate.check(actions);
-  return { actions: gate.strip(actions, findings), findings };
+  return {
+    actions: gate.strip(actions, findings),
+    findings,
+    authorityMissing: unscoredFindings(actions, findings, true),
+  };
 }
 
 /**
@@ -306,6 +355,8 @@ export async function settleActivityGate(
   hooks: {
     onCodes?: (codes: readonly string[]) => void | Promise<void>;
     onStripped?: (findings: readonly ActivityGateFinding[]) => void;
+    /** C1-refusal: required activities kept unscored (the caller's blocking scene issue). */
+    onAuthorityMissing?: (findings: readonly ActivityGateFinding[]) => void;
   } = {},
 ): Promise<Action[]> {
   if (!gate) return actions;
@@ -319,8 +370,15 @@ export async function settleActivityGate(
     if (findings.length === 0) return current;
     await hooks.onCodes?.(activityGateCodes(findings));
   }
-  // GT-05: only what is removed is a scene issue; an unscored activity is codes only.
+  // GT-05: what is removed is a scene issue. C1-refusal (C-R): an optional activity kept
+  // unscored is labelled ungraded practice (a recorded code, not blocking); a required one
+  // kept unscored is a blocking ACTIVITY_AUTHORITY_MISSING issue.
   const removed = removalFindings(findings);
   if (removed.length > 0) hooks.onStripped?.(removed);
+  if (unscoredFindings(current, findings, false).length > 0) {
+    await hooks.onCodes?.([ACTIVITY_UNGRADED_PRACTICE]);
+  }
+  const missing = unscoredFindings(current, findings, true);
+  if (missing.length > 0) hooks.onAuthorityMissing?.(missing);
   return gate.strip(current, findings);
 }

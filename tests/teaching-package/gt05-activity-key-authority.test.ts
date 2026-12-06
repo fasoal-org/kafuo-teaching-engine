@@ -272,7 +272,10 @@ describe('GT-05 at the gate (g5.v16): unscored, never scored on self-agreement',
     );
   });
 
-  it('PHYSICS, CHEMISTRY, BIOLOGY: an unauthoritative key is kept acknowledged, key and explanation out, with no re-ask', async () => {
+  // GTP fix-plan V1.1 C1-refusal (owner ruling C-R, changed expectation): the missing
+  // authority now joins the single bounded re-ask (was: never re-asked); still failing after
+  // it, the optional activity is kept acknowledged as before, labelled ungraded practice.
+  it('PHYSICS, CHEMISTRY, BIOLOGY: an unauthoritative key gets the one re-ask, then is kept acknowledged, key and explanation out', async () => {
     for (const subject of ['PHYSICS', 'CHEMISTRY', 'BIOLOGY']) {
       const gate = activityGateFor(V16, subject, null, slide)!;
       const unproven = numeric('7', { unit: 'm/s' });
@@ -281,16 +284,17 @@ describe('GT-05 at the gate (g5.v16): unscored, never scored on self-agreement',
       expect(findings).toEqual([
         { code: 'ACTIVITY_KEY_UNAUTHORITATIVE', index: 0, type: 'activity' },
       ]);
-      expect(gate.reaskable(findings)).toBe(false);
-      const reask = vi.fn();
+      expect(gate.reaskable(findings)).toBe(true);
+      const reask = vi.fn(async () => [withHelp]);
       const onCodes = vi.fn();
       const onStripped = vi.fn();
       const kept = (await settleActivityGate(gate, [withHelp], reask, {
         onCodes,
         onStripped,
       })) as ActivityAction[];
-      expect(reask).not.toHaveBeenCalled();
+      expect(reask).toHaveBeenCalledTimes(1);
       expect(onCodes).toHaveBeenCalledWith(['ACTIVITY_KEY_UNAUTHORITATIVE']);
+      expect(onCodes).toHaveBeenCalledWith(['ACTIVITY_UNGRADED_PRACTICE']);
       expect(kept).toHaveLength(1);
       expect(kept[0]!.evaluation).toBe('ack');
       expect(kept[0]!.key).toBeUndefined();
@@ -333,7 +337,10 @@ describe('GT-05 at the gate (g5.v16): unscored, never scored on self-agreement',
     expect(kept[0]!.help).toBeUndefined();
   });
 
-  it('MATH v6: an unproven step completion or guided discovery leaves (X3 / d-9 (c)), never becomes guided practice, with no re-ask', async () => {
+  // GTP fix-plan V1.1 C1-refusal (changed expectation): the one bounded re-ask now covers the
+  // missing authority too (was: never re-asked); a step still unproven after it still leaves
+  // (X3 / d-9 (c) and the Math guided-practice restriction unchanged).
+  it('MATH v6: an unproven step completion or guided discovery leaves (X3 / d-9 (c)), never becomes guided practice, after the one re-ask', async () => {
     const gate = activityGateFor(V16, 'MATH', guardWith([num(3)]), slide)!;
     // Wrong and right intermediate steps alike: the guide states only the final answer.
     for (const value of ['7', '6']) {
@@ -344,10 +351,10 @@ describe('GT-05 at the gate (g5.v16): unscored, never scored on self-agreement',
           key: { kind: 'numeric', value },
         });
         const findings = gate.check([step]);
-        expect(gate.reaskable(findings)).toBe(false);
-        const reask = vi.fn();
+        expect(gate.reaskable(findings)).toBe(true);
+        const reask = vi.fn(async () => [speech(), step]);
         expect(await settleActivityGate(gate, [speech(), step], reask)).toEqual([speech()]);
-        expect(reask).not.toHaveBeenCalled();
+        expect(reask).toHaveBeenCalledTimes(1);
       }
     }
     // A leak beside the missing authority still gets its one re-ask (existing rule).

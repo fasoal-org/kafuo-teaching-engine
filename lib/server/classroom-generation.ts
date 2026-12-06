@@ -98,8 +98,10 @@ import {
 } from '@/lib/server/teaching-package/placeholder-slide';
 import { validateSceneActionStructure } from '@/lib/server/teaching-package/action-validation';
 import {
+  activityAuthorityMissingIssue,
   activityGateFor,
   activityGateIssue,
+  authorityMissingFindings,
   removalFindings,
   settleActivityGate,
   stripActivityGate,
@@ -4087,6 +4089,9 @@ export async function generateClassroom(
                 {
                   onCodes: (codes) => recordNarrationIssues(codes),
                   onStripped: (findings) => void sceneIssues.push(activityGateIssue(findings)),
+                  // GTP fix-plan V1.1 C1-refusal: a required activity kept unscored blocks.
+                  onAuthorityMissing: (findings) =>
+                    void sceneIssues.push(activityAuthorityMissingIssue(findings)),
                 },
               );
         const narrate = async () => {
@@ -4606,6 +4611,10 @@ export async function generateClassroom(
       if (nativeRemoved.length > 0) {
         nativeRegisterIssues.push(activityGateIssue(nativeRemoved));
       }
+      // GTP fix-plan V1.1 C1-refusal: a required activity kept unscored blocks validation.
+      if (nativeGated.authorityMissing.length > 0) {
+        nativeRegisterIssues.push(activityAuthorityMissingIssue(nativeGated.authorityMissing));
+      }
       // GT-07 (g5.v16 only): the repair must keep the slide's tagged question or thread;
       // a drop is marked for the reviewer (the new elements need the new narration).
       if (nativeGoverned) {
@@ -4770,7 +4779,12 @@ export async function generateClassroom(
               safeOutline,
             );
             const trimFindings = trimGate ? trimGate.check(trimmed as never) : [];
-            if (removalFindings(trimFindings).length > 0) {
+            // GTP fix-plan V1.1 C1-refusal: a trim leaving a REQUIRED activity unscored is
+            // refused too (the original gated narration stays).
+            if (
+              removalFindings(trimFindings).length > 0 ||
+              authorityMissingFindings(trimmed as never, trimFindings).length > 0
+            ) {
               log.warn(
                 `Scene "${safeOutline.title}" narration trim failed the activity gate; keeping original narration`,
               );
