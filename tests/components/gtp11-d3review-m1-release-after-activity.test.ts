@@ -34,6 +34,8 @@ const mocks = vi.hoisted(() => ({
   log: [] as string[],
   mode: 'playing' as 'playing' | 'paused' | 'live' | 'idle',
   adoptRefuses: false,
+  /** The stage outbox flush (D3-review-2 item 3). */
+  flush: (async () => undefined) as (stageId: string, send: unknown) => Promise<unknown>,
   endActiveSession: null as unknown as import('vitest').Mock<(...args: unknown[]) => unknown>,
 }));
 
@@ -287,7 +289,7 @@ vi.mock('@/lib/classroom/learner-binding', () => ({
   useStageLearnerKey: () => 'learner-1',
 }));
 vi.mock('@/lib/interaction/activity-storage', () => ({
-  flushPendingActivityOutcomes: vi.fn().mockResolvedValue(undefined),
+  flushPendingActivityOutcomes: (stageId: string, send: unknown) => mocks.flush(stageId, send),
 }));
 vi.mock('@/lib/playback/attempt-hold', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/playback/attempt-hold')>()),
@@ -331,6 +333,7 @@ describe('D3-review M1: the released scene waits until the activity ends', () =>
     mocks.mode = 'playing';
     mocks.adoptRefuses = false;
     mocks.endActiveSession = vi.fn().mockResolvedValue(undefined);
+    mocks.flush = async () => undefined;
     fetchMock = vi.fn(async () => Response.json(heldScene));
     vi.stubGlobal('fetch', fetchMock);
     (useStageStore as unknown as { setState: (s: unknown) => void }).setState({
@@ -595,5 +598,55 @@ describe('D3-review M1: the released scene waits until the activity ends', () =>
       window.sessionStorage.getItem('openmaic:playback-action-resume:stage-1') ?? '{}',
     ) as { scenes?: Record<string, { actionId: string }> };
     expect(stored.scenes?.[heldScene.id]?.actionId).toBe('sp-solution');
+  });
+
+  // D3-review-2 item 3: a stage-outbox flush that records a verified attempt re-reads too.
+  it('a successful outbox flush of a verified attempt triggers the same deferred re-read', async () => {
+    await act(async () => {
+      root.render(createElement(PlaybackChromeRoot, {}));
+      await settle();
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1); // the entry re-read
+    fetchMock.mockImplementation(async () => Response.json(releasedScene));
+    mocks.flush = async (_stageId, send) =>
+      (send as (input: Record<string, unknown>) => Promise<unknown>)({
+        sceneId: heldScene.id,
+        activityId: proof.id,
+        outcome: 'answered',
+        response: '42',
+        submissionKey: 'k-offline',
+      });
+    await act(async () => {
+      window.dispatchEvent(new Event('online'));
+      await settle();
+    });
+    await act(async () => {
+      await settle();
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(storedScene().attemptBoundary).toBeUndefined();
+    expect(mocks.engines).toHaveLength(1);
+    expect(mocks.log).toEqual(['adopt:sp-1,act-proof,sp-solution,sp-next', 'jump:2:true']);
+  });
+
+  it('an outbox flush of an unverified attempt re-reads nothing', async () => {
+    await act(async () => {
+      root.render(createElement(PlaybackChromeRoot, {}));
+      await settle();
+    });
+    mocks.record = async () => ({ ...verified, status: 'pending_review' });
+    mocks.flush = async (_stageId, send) =>
+      (send as (input: Record<string, unknown>) => Promise<unknown>)({
+        sceneId: heldScene.id,
+        activityId: proof.id,
+        outcome: 'answered',
+        submissionKey: 'k-offline',
+      });
+    await act(async () => {
+      window.dispatchEvent(new Event('online'));
+      await settle();
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(mocks.log).toEqual([]);
   });
 });

@@ -279,6 +279,12 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
             stageId: flushLearnerOutcomes,
             learnerKey: stageLearnerKey(flushLearnerOutcomes),
             ...input,
+          }).then((grade) => {
+            // GTP fix-plan V1.1 D3-review-2: a flushed verified attempt on the held scene
+            // re-reads it exactly like one posted from its panel (deferred while an activity
+            // or a live session is open).
+            void attemptReleaseRef.current.afterOutcome(input.sceneId, grade, input.activityId);
+            return grade;
           }),
         );
       };
