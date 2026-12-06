@@ -236,8 +236,12 @@ export function gradeActivityInScenes(
   const evaluated = evaluateActivityResponse(taskKeyOf(activity, verified), response);
   // C-review M2: a required activity the gate kept `unvalidated` is never graded.
   const unvalidated = (activity as { unvalidated?: unknown }).unvalidated === true;
+  // C-review m5: an unbound `graded` activity is `not_gradable` too (never `pending_review`:
+  // no review has the authority to run on it).
   const unauthoritative =
-    (activity.evaluation === 'deterministic' && evaluated.status !== 'unanswered' && !verified) ||
+    ((activity.evaluation === 'deterministic' || activity.evaluation === 'graded') &&
+      evaluated.status !== 'unanswered' &&
+      !verified) ||
     (unvalidated && evaluated.status !== 'unanswered');
   const result: ActivityEvaluationResult = unauthoritative
     ? { status: 'not_gradable', code: 'KEY_INVALID', evidenceClass: 'formative' }

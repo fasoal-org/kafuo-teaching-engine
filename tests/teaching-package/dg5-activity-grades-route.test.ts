@@ -261,7 +261,9 @@ describe('activity-grades route — DG5 additive fields', () => {
   // grading context: its generated help explanation is never the model answer (the bound
   // case, with the guide answer and guideAnswerKind, is gtp11-c1-guide-bound-grading).
   // Was: the context carried `help.explanation` (MODEL_ANSWER) as the model answer.
-  it('an unbound graded response: pending_review with evaluation, no grading context, no-store', async () => {
+  // GTP fix-plan V1.1 C-review m5 (changed expectation): unbound, it is `not_gradable`.
+  // Was: `status: 'pending_review'`.
+  it('an unbound graded response: not_gradable with evaluation, no grading context, no-store', async () => {
     const response = await grade('act-open', 'حرارة');
     expect(response.status).toBe(200);
     expect(response.headers.get('cache-control')).toBe('no-store');
@@ -269,7 +271,7 @@ describe('activity-grades route — DG5 additive fields', () => {
     expect(body).toMatchObject({
       sceneId: 'scene-1',
       activityId: 'act-open',
-      status: 'pending_review',
+      status: 'not_gradable',
       evaluation: 'graded',
       evidenceClass: 'formative',
     });
