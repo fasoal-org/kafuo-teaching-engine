@@ -404,7 +404,7 @@ function unreadableSlide(): LegacyHelpSlide {
  * B-review Major 5: the Stage each pinned version was last read with (process memo, bounded).
  * A fault-surviving signal: when a later read of the version or its document faults, the
  * durable new-content marker of THAT Stage decides (`protected-stage-marker.ts`). A version
- * never read in this process has no entry: today's fallback (reported residual).
+ * never read in this process has no entry: its fault is answer-free (F4-review, A2-Q).
  */
 const SLIDE_STAGE_MEMO_MAX = 1024;
 const slideStageByVersion = new Map<string, string>();
@@ -522,10 +522,15 @@ export async function resolveLegacyHelpSlide(
     // Stage document; a miss is a TeachingPackageError and keeps today's fallback) is
     // answer-free when the Stage this version was read with carries the durable new-content
     // marker. A legacy Stage is never marked, so its fallback is unchanged (R-291).
+    // GTP fix-plan V1.1 F4-review (owner ruling A2-Q, never fail open): a raw fault on a
+    // version this process never read (no remembered Stage) leaves the protection context
+    // unresolved, so it is answer-free too (was: the unguarded book-unit card with a model call).
+    // A remembered legacy (unmarked) Stage keeps today's fallback (R-291).
     if (!(error instanceof TeachingPackageError)) {
       const stageId = slideStageByVersion.get(slide.versionId);
+      if (!stageId) return unreadableSlide();
       const known = deps.knownNewContent ?? isMarkedProtectedStage;
-      if (stageId && (await known(stageId).catch(() => true))) return unreadableSlide();
+      if (await known(stageId).catch(() => true)) return unreadableSlide();
     }
     return null;
   }

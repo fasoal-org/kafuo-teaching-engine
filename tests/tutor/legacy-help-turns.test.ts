@@ -688,6 +688,50 @@ describe('POST /api/teaching-model/help-turns', () => {
     expect(mocks.callLLM).not.toHaveBeenCalled();
   });
 
+  // GTP fix-plan V1.1 F4-review (owner ruling A2-Q, never fail open): a raw read fault on a
+  // slide whose version this process never read leaves the protection context unresolved:
+  // the answer-free reply with no model call (was: the unguarded book-unit card).
+  it('F4-review: a raw read fault on a never-read version answers answer-free with no model call', async () => {
+    const { setLegacyHelpDepsForTests } = await import('@/app/api/teaching-model/help-turns/route');
+    setLegacyHelpDepsForTests({
+      queryable: pool as never,
+      now,
+      workerId: 'host:1:test',
+      executor: {
+        rateCard: BASE_RATE_CARD,
+        completionRetryDelaysMs: [0, 0, 0],
+        idFactory: () => `tma-${++ids}`,
+      },
+      loadSlide: vi.fn(async () => {
+        throw new Error('db down');
+      }),
+    });
+    mocks.callLLM.mockResolvedValue(ok('الجواب هو 12.'));
+    const response = await post(
+      body({
+        // The default body carries a book unit: the fault must not ground on it.
+        turnId: 'op:f4-raw-fault',
+        helpScope: {
+          kind: 'help_card',
+          label: 'تحقق',
+          cardKey: 'scene-raw-fault',
+          stepNumber: null,
+          intent: 'give_hint',
+          slide: { versionId: 'tpv-never-read', sceneId: 'scene-raw-fault' },
+          intentHint: 'hint',
+        },
+      }),
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      text: HELD_ANSWER_REPLY_AR,
+      safety: { triggered: true, boundary: true, reason: 'held_answer' },
+      groundingMode: 'insufficient',
+      attemptIds: [],
+    });
+    expect(mocks.callLLM).toHaveBeenCalledTimes(0);
+  });
+
   it('rejects a malformed slide anchor or an unknown intent hint', async () => {
     const bad = (helpScope: Record<string, unknown>) =>
       post(

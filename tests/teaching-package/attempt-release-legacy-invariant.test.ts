@@ -1046,6 +1046,36 @@ describe('GT-02: protected scene and media delivery fail closed on new content',
     expect(await resolveLegacyHelpSlide(request, deps)).toBeNull();
   });
 
+  // GTP fix-plan V1.1 F4-review (owner ruling A2-Q, never fail open): a raw fault reading a
+  // version this process never read leaves no remembered Stage, so the protection context is
+  // unresolved: answer-free, never the unguarded book-unit card. A pinned version that reads
+  // normally is unchanged (its stored slide, no guard).
+  it('F4-review: a raw fault on a never-read version → answer-free; a normal pinned read unchanged', async () => {
+    const ANSWER_FREE = { sceneTitle: '', sceneText: '', heldAnswers: [], unreadable: true };
+    const neverRead = {
+      ...legacyRequest,
+      turnId: 'op:f4-never-read',
+      helpScope: {
+        ...legacyRequest.helpScope,
+        slide: { ...legacyRequest.helpScope.slide!, versionId: 'tpv-f4-never-read' },
+      },
+    };
+    reset('none', EXISTING);
+    vi.mocked(readVersion).mockRejectedValueOnce(new Error('db down'));
+    expect(await resolveLegacyHelpSlide(neverRead, { queryable: pool as never })).toEqual(
+      ANSWER_FREE,
+    );
+    reset('none', EXISTING);
+    const normal = await resolveLegacyHelpSlide(
+      { ...legacyRequest, turnId: 'op:f4-normal' },
+      { queryable: pool as never },
+    );
+    expect(normal).not.toBeNull();
+    expect(normal).not.toHaveProperty('unreadable');
+    expect(normal).not.toHaveProperty('heldAnswers');
+    expect(normal!.sceneText).toContain(SOLUTION_TEXT);
+  });
+
   it('a legacy Stage is never marked by its reads', async () => {
     reset('none', EXISTING);
     expect((await media('tts-s-sol-abc.mp3')).status).toBe(200);
