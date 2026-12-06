@@ -62,6 +62,9 @@ function createActionEngine() {
       resumeEffects: vi.fn(),
       releaseSpeechHeldEffects: vi.fn(),
       releaseSpeechHoldsToFallback: vi.fn(),
+      setMediaClock: vi.fn(),
+      setEffectSpeed: vi.fn(),
+      rebaseEffectClocks: vi.fn(),
     } as unknown as ActionEngine,
   };
 }

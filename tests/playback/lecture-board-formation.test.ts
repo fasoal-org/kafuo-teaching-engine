@@ -33,7 +33,15 @@ vi.mock('@/lib/store/media-generation', () => ({
 }));
 vi.mock('@/lib/i18n', () => ({ getClientTranslation: () => '' }));
 
-const speech = (id: string): Action => ({ id, type: 'speech', text: `line ${id}` }) as Action;
+const speech = (id: string, text = `line ${id}`): Action =>
+  ({ id, type: 'speech', text }) as Action;
+/**
+ * GTP V1.1 E2 (WB01): a formed step is fitted to the clip it lands in (here the text
+ * estimate, 240 ms a word). The step below forms for 4,600 ms, so its speech is long
+ * enough (20 words, 4,800 ms) for the authored timing to stand, as the generation fit rule
+ * (`fitFormationToSpeech`) guarantees for a generated step.
+ */
+const STEP_SPEECH = Array.from({ length: 20 }, () => 'word').join(' ');
 const verb = (id: string, type: string): Action => ({ id, type }) as Action;
 const formula = (id: string, parts?: string[]): Action =>
   ({
@@ -55,7 +63,7 @@ const phase = (formed: boolean): Action[] => [
   formula('d1', formed ? THREE : undefined),
   line('d2'),
   formula('d3', formed ? THREE : undefined),
-  speech('s1'),
+  speech('s1', STEP_SPEECH),
   verb('c', 'wb_clear'),
   verb('x', 'wb_close'),
 ];
@@ -64,7 +72,7 @@ const lectureBoard = () => useCanvasStore.getState().lectureBoard;
 const elements = () => lectureBoard()?.whiteboard.elements ?? [];
 const drawnIds = () => elements().map((el) => el.id);
 
-function harness(actions: Action[]) {
+function harness(actions: Action[], speed = 1) {
   let ended: (() => void) | null = null;
   const audio = {
     play: vi.fn(async () => true),
@@ -86,7 +94,9 @@ function harness(actions: Action[]) {
   } as unknown as Scene;
   const stage = { getState: () => ({ stage: null, scenes: [], currentSceneId: null }) };
   const actionEngine = new ActionEngine(stage as unknown as StageStore, audio);
-  const engine = new PlaybackEngine([scene], actionEngine, audio, {});
+  const engine = new PlaybackEngine([scene], actionEngine, audio, {
+    getPlaybackSpeed: () => speed,
+  });
   const endSpeech = async (ms: number) => {
     ended?.();
     await vi.advanceTimersByTimeAsync(ms);
@@ -95,8 +105,8 @@ function harness(actions: Action[]) {
 }
 
 /** Start, end the intro speech and let the lecture open (500 ms): d1 lands, s1 plays. */
-async function toFirstDrawing(actions: Action[]) {
-  const run = harness(actions);
+async function toFirstDrawing(actions: Action[], speed = 1) {
+  const run = harness(actions, speed);
   run.engine.start();
   await vi.advanceTimersByTimeAsync(0);
   await run.endSpeech(500);
@@ -148,6 +158,63 @@ describe('lecture board formation timing (DG4-L5)', () => {
     await endSpeech(0);
     expect(drawnIds()).toEqual(['d1', 'd2', 'd3']);
     expect(elements()[2]).not.toHaveProperty('formation');
+  });
+
+  it('GTP V1.1 E2 (WB01): a formed step is fitted to the measured clip it lands in', async () => {
+    // The clip measures 2,300 ms; the step forms for 4,600 ms: everything runs at half time.
+    const actions = phase(true).map((action) =>
+      action.id === 's1'
+        ? ({ ...action, audioProvenance: { measuredDurationMs: 2300 } } as Action)
+        : action,
+    );
+    await toFirstDrawing(actions);
+    const first = elements()[0] as unknown as { formation?: { partMs: number } };
+    expect(first.formation?.partMs).toBe(350);
+    await vi.advanceTimersByTimeAsync(1149); // (900 + 2 · 700) / 2
+    expect(drawnIds()).toEqual(['d1']);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(drawnIds()).toEqual(['d1', 'd2']);
+    await vi.advanceTimersByTimeAsync(450);
+    expect(drawnIds()).toEqual(['d1', 'd2', 'd3']);
+    expect((elements()[2] as unknown as { formation?: { partMs: number } }).formation?.partMs).toBe(
+      350,
+    );
+  });
+
+  it('GTP V1.1 E2: a step that fits its measured clip keeps the authored timing', async () => {
+    const actions = phase(true).map((action) =>
+      action.id === 's1'
+        ? ({ ...action, audioProvenance: { measuredDurationMs: 9000 } } as Action)
+        : action,
+    );
+    await toFirstDrawing(actions);
+    expect((elements()[0] as unknown as { formation?: { partMs: number } }).formation?.partMs).toBe(
+      700,
+    );
+    await vi.advanceTimersByTimeAsync(2300);
+    expect(drawnIds()).toEqual(['d1', 'd2']);
+  });
+
+  it('GTP V1.1 E2: at 1.5× the offsets and part times are media time (÷ speed)', async () => {
+    await toFirstDrawing(phase(true), 1.5);
+    const first = elements()[0] as unknown as { formation?: { partMs: number } };
+    expect(first.formation?.partMs).toBeCloseTo(700 / 1.5);
+    await vi.advanceTimersByTimeAsync(1532); // 2,300 / 1.5 ≈ 1,533
+    expect(drawnIds()).toEqual(['d1']);
+    await vi.advanceTimersByTimeAsync(2);
+    expect(drawnIds()).toEqual(['d1', 'd2']);
+  });
+
+  it('GTP V1.1 E2: a speed change reschedules the drawings still waiting to land', async () => {
+    const { engine } = await toFirstDrawing(phase(false));
+    await vi.advanceTimersByTimeAsync(450); // half of d2's 900 ms media offset
+    engine.setPlaybackSpeed(1.5); // 450 media ms left → 300 wall ms
+    await vi.advanceTimersByTimeAsync(299);
+    expect(drawnIds()).toEqual(['d1']);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(drawnIds()).toEqual(['d1', 'd2']);
+    await vi.advanceTimersByTimeAsync(600); // d3: 1,800 media ms → 900 + 900/1.5
+    expect(drawnIds()).toEqual(['d1', 'd2', 'd3']);
   });
 
   it('a pause bumps settle, so a line still forming shows its final value', async () => {

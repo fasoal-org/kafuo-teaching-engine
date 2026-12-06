@@ -426,17 +426,47 @@ export interface ActionExecutionOptions {
    * it, so the element is final at once.
    */
   formation?: 'animate';
+  /**
+   * GTP V1.1 E2 (WB01): the wall ms per formation part, fitted by `PlaybackEngine` to the
+   * clip the drawing lands in and to the playback speed. Absent: the authored `partMs`.
+   */
+  formationPartMs?: number;
 }
+
+/** The wall ms per part a formed lecture element animates with (E2 WB01). */
+function formationPartMs(authored: number, options: ActionExecutionOptions): number {
+  const fitted = options.formationPartMs;
+  return typeof fitted === 'number' && Number.isFinite(fitted) && fitted > 0 ? fitted : authored;
+}
+
+/**
+ * GTP V1.1 E2 (media-time authority): the active narration clip, read by the playback
+ * engine from `AudioPlayer.getCurrentTime()`. `clip` identifies one clip; `ms` is its
+ * media position. `null` when no clip plays (reading timer, gaps, live chat).
+ */
+export type MediaClock = () => { clip: number; ms: number } | null;
 
 /** One live effect's lifetime: its speech hold and its pausable cap timer. */
 interface LiveEffect {
   token: number;
   held: boolean;
   timer: ReturnType<typeof setTimeout> | null;
-  /** Wall ms left on the cap (kept while paused), or `null` for no cap. */
+  /**
+   * MEDIA ms left on the cap at `startedAt` (kept while paused), or `null` for no cap.
+   * GTP V1.1 E2: media, not wall, so a speed change (also while paused) only changes the
+   * divisor the next timer uses.
+   */
   remainingMs: number | null;
+  /** Wall time the remaining cap was last measured at. */
   startedAt: number;
+  /** The playback speed the running timer was armed with. */
+  speed: number;
+  /** The clip position the remaining cap was last measured at, when a clip played. */
+  clipAt: { clip: number; ms: number } | null;
 }
+
+/** A cap timer that fires this close to its media deadline clears (clock granularity). */
+const MEDIA_CAP_TOLERANCE_MS = 20;
 
 export class ActionEngine {
   private stageStore: StageStore;
@@ -447,6 +477,10 @@ export class ActionEngine {
   private liveEffects: Partial<Record<EffectKind, LiveEffect>> = {};
   private effectToken = 0;
   private effectsPaused = false;
+  /** GTP V1.1 E2: the playback speed live caps run at (set by `setEffectSpeed`). */
+  private effectSpeed = 1;
+  /** GTP V1.1 E2: the active clip's media clock, set by `PlaybackEngine` only. */
+  private mediaClock: MediaClock | null = null;
   private widgetMessageCallback: WidgetMessageCallback | null = null;
   /**
    * The scene this playback engine plays (whiteboard plan §5.7 W2). The previous scene's
@@ -610,21 +644,81 @@ export class ActionEngine {
       if (!live?.held) continue;
       live.held = false;
       if (live.remainingMs === null) {
+        // GTP V1.1 E2: the fallback is media time like every cap (÷ playback speed).
         this.armEffectTimer(kind, live, EFFECT_FALLBACK_MS);
       }
     }
+  }
+
+  /**
+   * GTP V1.1 E2: the media clock of the active narration clip. Set by `PlaybackEngine`;
+   * the chat engine has none, so its caps count wall time × speed as before.
+   */
+  setMediaClock(clock: MediaClock | null): void {
+    this.mediaClock = clock;
+  }
+
+  /**
+   * GTP V1.1 E2 (FR-DG1-03, WB03/WB04): the playback speed changed. Every live cap keeps the
+   * media time it has left and runs on at the new speed; while paused, only the speed its
+   * resume uses changes.
+   */
+  setEffectSpeed(speed: number): void {
+    const next = speed > 0 && Number.isFinite(speed) ? speed : 1;
+    this.effectSpeed = next;
+    for (const kind of Object.keys(this.liveEffects) as EffectKind[]) {
+      const live = this.liveEffects[kind];
+      if (!live) continue;
+      if (live.timer) {
+        this.measureEffect(live);
+        live.speed = next;
+        this.armEffectTimer(kind, live, live.remainingMs ?? 0);
+      } else {
+        live.speed = next;
+      }
+    }
+  }
+
+  /**
+   * GTP V1.1 E2: a new narration clip started. Running caps are measured up to now and from
+   * here on counted on that clip's media clock (`getCurrentTime`), not on the wall clock.
+   */
+  rebaseEffectClocks(): void {
+    for (const kind of Object.keys(this.liveEffects) as EffectKind[]) {
+      const live = this.liveEffects[kind];
+      if (!live?.timer || live.remainingMs === null) continue;
+      this.measureEffect(live);
+      this.armEffectTimer(kind, live, live.remainingMs);
+    }
+  }
+
+  /** Media ms a running cap has used since it was last measured. */
+  private elapsedMediaMs(live: LiveEffect, now: number): number {
+    const clock = this.mediaClock?.() ?? null;
+    if (live.clipAt && clock && clock.clip === live.clipAt.clip) {
+      return Math.max(0, clock.ms - live.clipAt.ms);
+    }
+    return Math.max(0, (now - live.startedAt) * live.speed);
+  }
+
+  /** Brings a running cap's remaining media time up to now. */
+  private measureEffect(live: LiveEffect): void {
+    if (live.remainingMs === null) return;
+    const now = Date.now();
+    live.remainingMs = Math.max(0, live.remainingMs - this.elapsedMediaMs(live, now));
+    live.startedAt = now;
+    live.clipAt = this.mediaClock?.() ?? null;
   }
 
   /** Playback paused: cap timers stop counting (DG1-WP2 D3). */
   pauseEffects(): void {
     if (this.effectsPaused) return;
     this.effectsPaused = true;
-    const now = Date.now();
     for (const live of Object.values(this.liveEffects)) {
       if (!live?.timer || live.remainingMs === null) continue;
       clearTimeout(live.timer);
+      this.measureEffect(live);
       live.timer = null;
-      live.remainingMs = Math.max(0, live.remainingMs - (now - live.startedAt));
     }
   }
 
@@ -660,18 +754,30 @@ export class ActionEngine {
     else canvas.clearLaser();
   }
 
-  private armEffectTimer(kind: EffectKind, live: LiveEffect, wallMs: number): void {
+  /**
+   * Arms a cap of `mediaMs` media time from now. GTP V1.1 E2: the timer is a wall estimate
+   * (`mediaMs / speed`); when it fires the cap is measured on the active clip, and a clip
+   * that has not reached the deadline yet (a stall, a slow start) re-arms for the rest.
+   */
+  private armEffectTimer(kind: EffectKind, live: LiveEffect, mediaMs: number): void {
     if (live.timer) clearTimeout(live.timer);
-    live.remainingMs = wallMs;
+    live.timer = null;
+    live.remainingMs = mediaMs;
     live.startedAt = Date.now();
-    if (this.effectsPaused) {
-      live.timer = null;
-      return;
-    }
-    live.timer = setTimeout(() => {
-      if (this.liveEffects[kind]?.token !== live.token) return; // replaced or cleared
-      this.clearEffect(kind);
-    }, wallMs);
+    live.clipAt = this.mediaClock?.() ?? null;
+    if (this.effectsPaused) return;
+    live.timer = setTimeout(
+      () => {
+        if (this.liveEffects[kind]?.token !== live.token) return; // replaced or cleared
+        this.measureEffect(live);
+        if ((live.remainingMs ?? 0) > MEDIA_CAP_TOLERANCE_MS) {
+          this.armEffectTimer(kind, live, live.remainingMs as number);
+          return;
+        }
+        this.clearEffect(kind);
+      },
+      Math.max(0, mediaMs / live.speed),
+    );
   }
 
   resetPlaybackVisualState(): void {
@@ -727,20 +833,23 @@ export class ActionEngine {
     if (previous?.timer) clearTimeout(previous.timer);
     this.effectToken += 1;
     const plan = lifetime ?? { holdUntilSpeechEnd: false, capMs: EFFECT_FALLBACK_MS };
-    const speed = plan.speed && plan.speed > 0 ? plan.speed : 1;
+    const speed = plan.speed && plan.speed > 0 ? plan.speed : this.effectSpeed;
     const live: LiveEffect = {
       token: this.effectToken,
       held: plan.holdUntilSpeechEnd,
       timer: null,
       remainingMs: null,
       startedAt: Date.now(),
+      speed,
+      clipAt: null,
     };
     this.liveEffects[kind] = live;
+    // GTP V1.1 E2: caps are media time; the timer divides by the live speed.
     if (plan.capMs !== null) {
-      this.armEffectTimer(kind, live, plan.capMs / speed);
+      this.armEffectTimer(kind, live, plan.capMs);
     } else if (!plan.holdUntilSpeechEnd) {
       // Neither a hold nor a cap would never clear: keep the fallback.
-      this.armEffectTimer(kind, live, EFFECT_FALLBACK_MS / speed);
+      this.armEffectTimer(kind, live, EFFECT_FALLBACK_MS);
     }
   }
 
@@ -979,7 +1088,9 @@ export class ActionEngine {
       rotate: 0,
       defaultFontName: 'Microsoft YaHei',
       defaultColor: lecture ? colourOr(action.color, '#333333') : (action.color ?? '#333333'),
-      ...(frames && formation ? { formation: { frames, partMs: formation.partMs } } : {}),
+      ...(frames && formation
+        ? { formation: { frames, partMs: formationPartMs(formation.partMs, options) } }
+        : {}),
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
     } as any);
 
@@ -1099,7 +1210,9 @@ export class ActionEngine {
         html,
         color: lecture ? colourOr(action.color, '#000000') : (action.color ?? '#000000'),
         fixedRatio: true,
-        ...(frames && formation ? { formation: { frames, partMs: formation.partMs } } : {}),
+        ...(frames && formation
+          ? { formation: { frames, partMs: formationPartMs(formation.partMs, options) } }
+          : {}),
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
       } as any);
     } catch (err) {

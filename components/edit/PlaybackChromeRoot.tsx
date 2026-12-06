@@ -1178,6 +1178,9 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
     const playbackSpeed = useSettingsStore((s) => s.playbackSpeed);
     useEffect(() => {
       audioPlayerRef.current.setPlaybackRate(playbackSpeed);
+      // GTP V1.1 E2: running effect caps, reading timers and landing drawings follow the
+      // new speed in media time (also while paused).
+      engineRef.current?.setPlaybackSpeed(playbackSpeed || 1);
     }, [playbackSpeed]);
 
     /**

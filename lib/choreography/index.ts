@@ -24,3 +24,4 @@ export * from './cursor';
 export * from './timeline';
 export * from './descriptors/index';
 export * from './effect-lifetime';
+export * from './media-time';

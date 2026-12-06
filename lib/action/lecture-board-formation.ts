@@ -58,6 +58,23 @@ export function lectureDrawOffsets(
 }
 
 /**
+ * GTP V1.1 E2 (WB01): the factor a formed step's timing (landing offsets and part
+ * durations) is scaled by so it finishes forming inside the clip it lands in (`clipMs`, the
+ * measured clip duration where present, else the text estimate). 1 when the step has no
+ * formation (today's stagger, unchanged) or already fits; never stretches a step.
+ */
+export function lectureStepFitFactor(
+  drawings: readonly unknown[],
+  clipMs: number,
+  staggerMs: number = LECTURE_DRAW_STAGGER_MS,
+): number {
+  if (!drawings.some((drawing) => lectureFormationOf(drawing) !== null)) return 1;
+  if (!Number.isFinite(clipMs) || clipMs <= 0) return 1;
+  const boardMs = lectureStepBoardMs(drawings, staggerMs);
+  return boardMs > clipMs ? clipMs / boardMs : 1;
+}
+
+/**
  * The step's board time as the fit rule reads it: from the first drawing landing (with
  * its speech) until the last one has finished forming, `Σ(stagger + formationMs) − stagger`
  * (the prep's `Σ(900 + (parts − 1) · partMs)` less the first drawing's slot: it lands at

@@ -82,12 +82,19 @@ export function planEffectLifetime(
 /**
  * The effects visible when playback starts at `targetIndex` of a scene (a seek):
  * per kind, the latest effect before the target whose following speech is at or
- * after the target (it has not finished yet). Cap-only effects are not restored:
- * their remaining time depends on wall-clock history a seek does not have.
+ * after the target (it has not finished yet). Without `mediaDurationOf`, cap-only
+ * effects are not restored (their remaining time depends on history a seek does not
+ * have) and a restored cap is the full cap, as before.
+ *
+ * GTP V1.1 E2 (WB03/WB04): with `mediaDurationOf` (the media ms an action holds the
+ * cursor: a speech's clip, a pause's interval; 0 for the rest), the media time from the
+ * effect to the target is known. A cap-only effect still inside its cap is restored, and
+ * every restored cap carries only what is left of it (`capMs`), never a fresh full cap.
  */
 export function effectsAliveAt(
   actions: readonly Action[],
   targetIndex: number,
+  mediaDurationOf?: (action: Action) => number,
 ): { index: number; lifetime: EffectLifetime }[] {
   const alive: { index: number; lifetime: EffectLifetime }[] = [];
   const seen = new Set<EffectKind>();
@@ -96,9 +103,25 @@ export function effectsAliveAt(
     if (!isEffectKind(type) || seen.has(type)) continue;
     seen.add(type);
     const lifetime = planEffectLifetime(actions, i);
-    if (lifetime && lifetime.holdSpeechIndex !== null && lifetime.holdSpeechIndex >= targetIndex) {
-      alive.push({ index: i, lifetime });
+    if (!lifetime) continue;
+    const held = lifetime.holdSpeechIndex !== null && lifetime.holdSpeechIndex >= targetIndex;
+    if (!mediaDurationOf) {
+      if (held) alive.push({ index: i, lifetime });
+      continue;
     }
+    // A hold that already ended (its speech is before the target) ended the effect too.
+    if (!held && lifetime.holdSpeechIndex !== null) continue;
+    if (lifetime.capMs === null) {
+      if (held) alive.push({ index: i, lifetime });
+      continue;
+    }
+    let elapsed = 0;
+    for (let j = i + 1; j < targetIndex && j < actions.length; j++) {
+      const ms = mediaDurationOf(actions[j]);
+      if (Number.isFinite(ms) && ms > 0) elapsed += ms;
+    }
+    const capMs = lifetime.capMs - elapsed;
+    if (capMs > 0) alive.push({ index: i, lifetime: { ...lifetime, capMs } });
   }
   return alive.reverse();
 }

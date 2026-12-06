@@ -52,7 +52,11 @@ import {
   lectureBoardEpoch,
   settleLectureBoard,
 } from '@/lib/action/lecture-board';
-import { lectureDrawOffsets, lectureFormationOf } from '@/lib/action/lecture-board-formation';
+import {
+  lectureDrawOffsets,
+  lectureFormationOf,
+  lectureStepFitFactor,
+} from '@/lib/action/lecture-board-formation';
 
 /** The drawing verbs a lecture board step is built from (whiteboard plan §5.1). */
 const LECTURE_DRAWINGS: ReadonlySet<string> = new Set([
@@ -70,6 +74,8 @@ import {
   DISCUSSION_TRIGGER_DELAY_MS,
   effectsAliveAt,
   planEffectLifetime,
+  actionMediaMs,
+  speechClipMediaMs,
   type EffectLifetime,
 } from '@/lib/choreography';
 import {
@@ -142,7 +148,20 @@ export class PlaybackEngine {
     fence: number;
     drawings: Action[];
     timers: ReturnType<typeof setTimeout>[];
+    /** GTP V1.1 E2: the wall time each not-yet-landed drawing is due (null once landed). */
+    due: (number | null)[];
+    /** The playback speed the timers were armed with. */
+    speed: number;
+    /** WB01: the factor the step's timing is fitted to its clip by (1 = as authored). */
+    fit: number;
+    generation: number;
   } | null = null;
+  // GTP V1.1 E2: the speed the running reading timer counts at, and the active narration
+  // clip (a counter; null while no clip plays) that effect caps count media time on.
+  private speechTimerSpeed: number = 1;
+  private speechTimerGeneration: number = 0;
+  private activeClip: number | null = null;
+  private clipCounter: number = 0;
 
   // GTP DG5-WP1: the authored pause in progress (automatic: its wall-clock timer, which
   // pause()/resume() freeze and reschedule; learner: waiting for continueAfterPause()).
@@ -164,6 +183,66 @@ export class PlaybackEngine {
     this.actionEngine = actionEngine;
     this.audioPlayer = audioPlayer;
     this.callbacks = callbacks;
+    // GTP V1.1 E2 (media-time authority): effect caps count on the active clip's media
+    // clock (`AudioPlayer.getCurrentTime`) while one plays.
+    actionEngine.setMediaClock(() => this.mediaClockNow());
+  }
+
+  /** The active narration clip's media position, or null when no clip plays. */
+  private mediaClockNow(): { clip: number; ms: number } | null {
+    if (this.activeClip === null || !this.audioPlayer.hasActiveAudio()) return null;
+    const read = (this.audioPlayer as Partial<AudioPlayer>).getCurrentTime;
+    if (typeof read !== 'function') return null;
+    const ms = read.call(this.audioPlayer);
+    return Number.isFinite(ms) ? { clip: this.activeClip, ms } : null;
+  }
+
+  private currentSpeed(): number {
+    const speed = this.callbacks.getPlaybackSpeed?.() ?? 1;
+    return speed > 0 && Number.isFinite(speed) ? speed : 1;
+  }
+
+  /**
+   * GTP V1.1 E2 (WB12, FR-DG1-03, WB03/WB04): the playback speed changed (the audio rate
+   * is set by the caller). Every running timer keeps the MEDIA time it has left and runs on
+   * at the new speed: effect caps (also while paused), the reading timer of a speech with
+   * no audio, and the step drawings still waiting to land. Authored pauses stay wall clock
+   * (DG5-WP1).
+   */
+  setPlaybackSpeed(speed: number): void {
+    const next = speed > 0 && Number.isFinite(speed) ? speed : 1;
+    this.actionEngine.setEffectSpeed(next);
+    const previous = this.speechTimerSpeed;
+    if (this.speechTimer) {
+      const leftWall = Math.max(
+        0,
+        this.speechTimerRemaining - (Date.now() - this.speechTimerStart),
+      );
+      clearTimeout(this.speechTimer);
+      this.speechTimer = null;
+      this.speechTimerSpeed = next;
+      this.startSpeechTimer((leftWall * previous) / next, this.speechTimerGeneration);
+    } else {
+      if (this.speechTimerRemaining > 0) {
+        this.speechTimerRemaining = (this.speechTimerRemaining * previous) / next;
+      }
+      this.speechTimerSpeed = next;
+    }
+    this.reschedulePendingDrawings(next);
+  }
+
+  /** The reading timer of a speech with no audio: `wallMs` until the speech ends. */
+  private startSpeechTimer(wallMs: number, generation: number): void {
+    this.speechTimerGeneration = generation;
+    this.speechTimerStart = Date.now();
+    this.speechTimerRemaining = wallMs;
+    this.speechTimer = setTimeout(() => {
+      if (!this.isCurrentGeneration(generation)) return;
+      this.speechTimer = null;
+      this.speechTimerRemaining = 0;
+      this.finishSpeech();
+      if (this.mode === 'playing') this.processNext(generation);
+    }, wallMs);
   }
 
   // ==================== Public API ====================
@@ -284,7 +363,11 @@ export class PlaybackEngine {
     restoreLectureMarksAt(this.scenes[0]?.id, actions, actionIndex);
     // DG1-WP2 D4: an effect whose following speech has not finished at the target is
     // still on screen there. Restored silently: `onEffectFire` already logged it.
-    for (const alive of effectsAliveAt(actions, actionIndex)) {
+    // GTP V1.1 E2 (WB03/WB04): a capped spotlight or laser still inside its cap at the
+    // target is restored too, with only the media time left on its cap.
+    const speed = this.currentSpeed();
+    this.actionEngine.setEffectSpeed(speed);
+    for (const alive of effectsAliveAt(actions, actionIndex, (a) => actionMediaMs(a, speed))) {
       this.actionEngine.execute(actions[alive.index], {
         effectLifetime: this.effectLifetimeOptions(alive.lifetime),
       });
@@ -404,15 +487,7 @@ export class PlaybackEngine {
         this.audioPlayer.resume();
       } else if (this.speechTimerRemaining > 0) {
         // Reading timer was paused — reschedule with remaining time
-        const generation = this.playbackGeneration;
-        this.speechTimerStart = Date.now();
-        this.speechTimer = setTimeout(() => {
-          if (!this.isCurrentGeneration(generation)) return;
-          this.speechTimer = null;
-          this.speechTimerRemaining = 0;
-          this.finishSpeech();
-          if (this.mode === 'playing') this.processNext(generation);
-        }, this.speechTimerRemaining);
+        this.startSpeechTimer(this.speechTimerRemaining, this.playbackGeneration);
       } else {
         // TTS finished while paused, continue to next event
         this.processNext();
@@ -428,6 +503,7 @@ export class PlaybackEngine {
     // Set mode BEFORE stopping audio to prevent spurious processNext from
     // synchronous onend callbacks (see handleUserInterrupt for details).
     this.setMode('idle');
+    this.endActiveClip();
     this.audioPlayer.stop();
     this.cancelBrowserTTS();
     this.actionEngine.clearEffects();
@@ -580,6 +656,7 @@ export class PlaybackEngine {
     // saved cursor points at it, so the return presents it again (its draft is kept by
     // the activity runtime store, never submitted).
     this.clearInteractiveWait();
+    this.endActiveClip();
     this.audioPlayer.stop();
     this.cancelBrowserTTS();
     // DG1-WP2: the stopped speech never ends normally, so held effects fall back to the
@@ -623,6 +700,7 @@ export class PlaybackEngine {
 
   /** A lecture speech ended: effects held for it clear, then consumers hear of it. */
   private finishSpeech(): void {
+    this.endActiveClip();
     this.actionEngine.releaseSpeechHeldEffects();
     this.callbacks.onSpeechEnd?.();
   }
@@ -635,7 +713,19 @@ export class PlaybackEngine {
     };
   }
 
+  /**
+   * GTP V1.1 E2: no clip plays any more (ended, stopped, replaced). Running caps are
+   * measured on it up to now, then count wall time × speed until the next clip starts.
+   */
+  private endActiveClip(): void {
+    if (this.activeClip === null) return;
+    this.actionEngine.rebaseEffectClocks();
+    this.activeClip = null;
+    this.actionEngine.rebaseEffectClocks();
+  }
+
   private cancelActivePlaybackWork(): void {
+    this.endActiveClip();
     this.audioPlayer.stop();
     this.cancelBrowserTTS();
     this.actionEngine.clearEffects();
@@ -844,15 +934,8 @@ export class PlaybackEngine {
           if (!this.isCurrentGeneration(generation)) return;
           const speed = this.callbacks.getPlaybackSpeed?.() ?? 1;
           const readingMs = estimateSpeechDurationMs(speechAction.text, { speed });
-          this.speechTimerStart = Date.now();
-          this.speechTimerRemaining = readingMs;
-          this.speechTimer = setTimeout(() => {
-            if (!this.isCurrentGeneration(generation)) return;
-            this.speechTimer = null;
-            this.speechTimerRemaining = 0;
-            this.finishSpeech();
-            if (this.mode === 'playing') this.processNext(generation);
-          }, readingMs);
+          this.speechTimerSpeed = this.currentSpeed();
+          this.startSpeechTimer(readingMs, generation);
         };
 
         // A speech line with no text (e.g. a freshly inserted blank slide's
@@ -868,6 +951,12 @@ export class PlaybackEngine {
           .play(speechAction.audioId || '', (speechAction as LegacySpeechAction).audioUrl)
           .then((audioStarted) => {
             if (!this.isCurrentGeneration(generation)) return;
+            if (audioStarted) {
+              // GTP V1.1 E2: from here effect caps count on this clip's media clock.
+              this.endActiveClip();
+              this.activeClip = ++this.clipCounter;
+              this.actionEngine.rebaseEffectClocks();
+            }
             if (!audioStarted) {
               // No pre-generated audio — try browser-native TTS only when it is
               // the selected provider AND actually enabled (opt-in, #665).
@@ -1064,12 +1153,54 @@ export class PlaybackEngine {
    * generation or a fenced board) drops the drawings not yet drawn. Returns false, and
    * changes nothing, when no speech follows the run.
    */
-  private drawLecture(drawing: Action, animate = false): void {
+  private drawLecture(
+    drawing: Action,
+    animate = false,
+    timing?: { fit: number; speed: number },
+  ): void {
+    const formed = animate ? lectureFormationOf(drawing) : null;
     void this.actionEngine.execute(drawing, {
       origin: 'lecture',
       silent: true,
       ...this.formationOption(drawing, animate),
+      // GTP V1.1 E2 (WB01): its parts form in media time, fitted to the clip it lands in.
+      ...(formed && timing ? { formationPartMs: (formed.partMs * timing.fit) / timing.speed } : {}),
     });
+  }
+
+  /**
+   * GTP V1.1 E2: a speed change while a step's drawings are still landing. Each waiting
+   * drawing keeps the media time it had left and lands at the new speed.
+   */
+  private reschedulePendingDrawings(speed: number): void {
+    const pending = this.pendingDrawings;
+    if (!pending) return;
+    const now = Date.now();
+    const previous = pending.speed;
+    pending.speed = speed;
+    pending.due.forEach((due, i) => {
+      if (due === null) return;
+      clearTimeout(pending.timers[i]);
+      const wall = (Math.max(0, due - now) * previous) / speed;
+      this.armPendingDrawing(pending, i, wall);
+    });
+  }
+
+  private armPendingDrawing(
+    pending: NonNullable<PlaybackEngine['pendingDrawings']>,
+    i: number,
+    wallMs: number,
+  ): void {
+    pending.due[i] = Date.now() + wallMs;
+    pending.timers[i] = setTimeout(() => {
+      pending.due[i] = null;
+      // A pause skips the timer: the drawing then lands when the speech ends.
+      if (!this.isCurrentGeneration(pending.generation) || pending.fence !== lectureBoardEpoch()) {
+        return;
+      }
+      const drawing = pending.drawings.shift();
+      if (drawing) this.drawLecture(drawing, true, pending);
+    }, wallMs);
   }
 
   /**
@@ -1104,35 +1235,32 @@ export class PlaybackEngine {
     while (end < actions.length && LECTURE_DRAWINGS.has(actions[end].type)) end++;
     if (actions[end]?.type !== 'speech') return false;
 
-    const pending = {
+    const drawings = actions.slice(this.actionIndex, end);
+    const step = [first, ...drawings];
+    // GTP V1.1 E2 (WB01): a formed step is fitted to the clip it lands in (the measured
+    // clip duration where present, else the text estimate); every offset is media time.
+    const fit = lectureStepFitFactor(step, speechClipMediaMs(actions[end] as SpeechAction));
+    const pending: NonNullable<PlaybackEngine['pendingDrawings']> = {
       speechIndex: end,
       fence: lectureBoardEpoch(),
-      drawings: actions.slice(this.actionIndex, end),
-      timers: [] as ReturnType<typeof setTimeout>[],
+      drawings,
+      timers: [],
+      due: [],
+      speed: this.currentSpeed(),
+      fit,
+      generation,
     };
     this.actionIndex = end;
     this.pendingDrawings = pending;
     // GTP DG4-L5: with a formed drawing in the step, the next one waits for it to finish
     // forming (cumulative offsets); without formation the offsets stay (i + 1) · stagger.
-    const step = [first, ...pending.drawings];
     const offsets = step.some((drawing) => lectureFormationOf(drawing) !== null)
       ? lectureDrawOffsets(step, LECTURE_DRAW_STAGGER_MS).slice(1)
       : null;
-    this.drawLecture(first, true);
+    this.drawLecture(first, true, pending);
     pending.drawings.forEach((_, i) => {
-      pending.timers.push(
-        setTimeout(
-          () => {
-            // A pause skips the timer: the drawing then lands when the speech ends.
-            if (!this.isCurrentGeneration(generation) || pending.fence !== lectureBoardEpoch()) {
-              return;
-            }
-            const drawing = pending.drawings.shift();
-            if (drawing) this.drawLecture(drawing, true);
-          },
-          offsets ? offsets[i]! : (i + 1) * LECTURE_DRAW_STAGGER_MS,
-        ),
-      );
+      const mediaMs = offsets ? offsets[i]! : (i + 1) * LECTURE_DRAW_STAGGER_MS;
+      this.armPendingDrawing(pending, i, (mediaMs * fit) / pending.speed);
     });
     queueMicrotask(() => {
       if (this.isCurrentGeneration(generation) && this.mode === 'playing') {
