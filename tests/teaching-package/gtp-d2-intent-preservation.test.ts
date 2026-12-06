@@ -203,3 +203,80 @@ describe.each([
     });
   },
 );
+
+describe('GTP V1.1 D2: a quiz regeneration keeps the question it resolves (g5.v16)', () => {
+  /** The quiz p3 resolves Q1 ("why does the ball slow down?"). */
+  const QUIZ_PLAN = [
+    PLAN[0]!,
+    {
+      id: 'p3',
+      type: 'quiz',
+      order: 2,
+      title: 'Check',
+      description: 'Check friction. [resolve Q1]',
+      keyPoints: ['friction'],
+      quizConfig: { questionCount: 1, difficulty: 'medium', questionTypes: ['single'] },
+    },
+  ] as unknown as SceneOutline[];
+
+  async function regenerateQuiz(version: string, before: string, after: string) {
+    const all = [
+      scenes('unused')[0]!,
+      {
+        id: 's3',
+        stageId: STAGE,
+        outlineId: 'p3',
+        order: 2,
+        title: 'Check',
+        type: 'quiz',
+        createdAt: 1,
+        updatedAt: 1,
+        content: { type: 'quiz', questions: [{ id: 'q1', type: 'single', question: 'old' }] },
+        actions: [{ id: 'aq', type: 'speech', text: before }],
+      },
+    ] as unknown as AppScene[];
+    const result = await regenerateOneScene({
+      scene: all[1]!,
+      scenes: all,
+      stage,
+      outlineSnapshot: {
+        outlines: QUIZ_PLAN,
+        createdAt: 1,
+        updatedAt: 1,
+      } as unknown as AppDocumentOutline,
+      instruction: 'Rewrite the check',
+      teachingModel: { key: 'g5', version },
+      governed: governed(version),
+      aiCallFor: () => async () => '',
+      registerPolicy: null,
+      refuseFallbackActions: true,
+      generateContent: vi.fn(async () => ({
+        questions: [
+          {
+            id: 'q1',
+            type: 'single',
+            question: 'Which force opposes motion?',
+            options: [
+              { label: 'friction', value: 'A' },
+              { label: 'gravity', value: 'B' },
+            ],
+            answer: ['A'],
+          },
+        ],
+      })) as never,
+      generateActions: vi.fn(async () => [{ id: 'n1', type: 'speech', text: after }]) as never,
+      now: () => 42,
+    });
+    if (!result.ok) throw new Error(JSON.stringify(result));
+    return (result.scene.generationIssues ?? []).filter((issue) => issue.code === INTENT_DROPPED);
+  }
+
+  it('a quiz narration that stops voicing the question is marked; one that keeps it is not', async () => {
+    const asked = 'Now we know why the ball slows down.';
+    expect(await regenerateQuiz('g5.v16', asked, 'Answer the question.')).toEqual([
+      intentDroppedIssue(['Q1']),
+    ]);
+    expect(await regenerateQuiz('g5.v16', asked, asked)).toEqual([]);
+    expect(await regenerateQuiz('g5.v15', asked, 'Answer the question.')).toEqual([]);
+  });
+});

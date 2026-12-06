@@ -1089,8 +1089,9 @@ function logicNotationNormalized(input: RegenerateOneSceneInput, candidate: AppS
 }
 
 /**
- * GTP Fix Plan V1.1 D2 (g5.v16 only, audit GT-07): the regenerated narration keeps the
- * slide's tagged question or thread, or the slide carries a blocking `INTENT_DROPPED`
+ * GTP Fix Plan V1.1 D2 (g5.v16 only, audit GT-07): the regenerated narration (slide,
+ * narration-only or quiz) keeps the Scene's tagged question or thread (a quiz: the
+ * question it resolves), or the Scene carries a blocking `INTENT_DROPPED`
  * (the trim's and the native fallback's lexical check, on the same outlines the
  * narration writer's live intents came from). A slide already marked compares against
  * its tag labels, so a narration that still omits them stays marked; one that voices
@@ -1803,6 +1804,8 @@ async function regenerateQuizScene(
     const first = findings[0]!;
     return failure(first.code, first.message, { findings: findings.length });
   }
+  // GTP Fix Plan V1.1 D2: the question the quiz resolves, as on the slide paths.
+  candidate = withIntentCheck(input, candidate, outline.id);
   const storable = omitUndefinedObjectMembers(withNarrationAudioMark(candidate, input.scenes));
   const validation = validateAppScene(storable);
   if (!validation.valid) {
