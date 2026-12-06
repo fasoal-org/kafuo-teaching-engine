@@ -6,7 +6,20 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+
+// GT-10 (E-review minor): the authored-cue step, spied, so the pin below counts its calls.
+const authoredCueCalls = vi.hoisted(() => ({ count: 0 }));
+vi.mock('@/lib/choreography/authored-cues', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/choreography/authored-cues')>();
+  return {
+    ...actual,
+    placeAuthoredCues: (...args: Parameters<typeof actual.placeAuthoredCues>) => {
+      authoredCueCalls.count += 1;
+      return actual.placeAuthoredCues(...args);
+    },
+  };
+});
 
 import type { Action, SpeechAction } from '@openmaic/dsl';
 import { anchorOffsetMs, isWellFormedAnchor } from '@/lib/choreography/speech-anchor';
@@ -15,6 +28,7 @@ import {
   DEVELOPMENT_VISUAL_MODEL_VERSIONS,
   allowsDevelopmentVisualActions,
   recordsMeasuredSpeechDuration,
+  screenDevelopmentVisualActions,
   splitAtCueSelectable,
   withMeasuredDuration,
 } from '@/lib/server/teaching-package/development-visual-actions';
@@ -291,5 +305,41 @@ describe('GT-10: the cue helpers have no live caller (Q7, R-230)', () => {
         ),
       );
     expect(callers).toEqual([]);
+  });
+
+  // E-review minor: `placeAuthoredCues` runs only on the g5.v16 branch of the generation
+  // screen. Static: one source names it; behavioural: the screen calls it for g5.v16 only.
+  it('placeAuthoredCues is reached only from the g5.v16 branch of the generation screen', () => {
+    const packages = fs
+      .readdirSync(path.join(ROOT, 'packages/@openmaic'))
+      .map((name) => `packages/@openmaic/${name}/src`)
+      .filter((dir) => fs.existsSync(path.join(ROOT, dir)));
+    const scanned = ['lib', 'app', 'components', ...packages].flatMap(sources);
+    const callers = scanned
+      .filter((file) => file !== 'lib/choreography/authored-cues.ts')
+      .filter((file) =>
+        /\bplaceAuthoredCues\b|choreography\/authored-cues/.test(
+          fs.readFileSync(path.join(ROOT, file), 'utf8'),
+        ),
+      );
+    expect(callers).toEqual(['lib/server/teaching-package/development-visual-actions.ts']);
+
+    const anchored = () => ({
+      actions: [
+        { id: 'm1', type: 'annotate', elementId: 'e1', mark: 'underline', anchor: { text: 'b' } },
+        { id: 's1', type: 'speech', text: 'a b' },
+      ] as unknown as Action[],
+    });
+    const models = [
+      null,
+      undefined,
+      { key: 'g5', version: null },
+      ...PINNED.map((version) => ({ key: 'g5', version })),
+    ];
+    authoredCueCalls.count = 0;
+    for (const model of models) screenDevelopmentVisualActions(anchored(), model);
+    expect(authoredCueCalls.count).toBe(0);
+    screenDevelopmentVisualActions(anchored(), { key: 'g5', version: 'g5.v16' });
+    expect(authoredCueCalls.count).toBe(1);
   });
 });
