@@ -36,6 +36,7 @@
 import type { Action } from '@openmaic/dsl';
 
 import {
+  ACK_ONLY_PATTERNS,
   academicActivityFindings,
   activityGuardTexts,
   activityStructureProblems,
@@ -241,6 +242,15 @@ export function activityGateFor(
         // C1-refusal (lead ruling 2): a required activity authored `ack` has no authority.
         if (record.evaluation === 'ack' && REQUIRED_PATTERNS.has(String(record.pattern))) {
           push('ACTIVITY_REQUIRED_UNSCORED');
+        } else if (
+          // C-review m6: an optional ASSESSMENT pattern authored `ack` from the start is
+          // ungraded practice, labelled like one `strip` converted (in place, idempotent;
+          // never an ack-only pattern: a prediction is not practice).
+          record.evaluation === 'ack' &&
+          !ACK_ONLY_PATTERNS.has(String(record.pattern)) &&
+          record.practice === undefined
+        ) {
+          record.practice = 'ungraded';
         }
       });
       return out;
@@ -299,10 +309,12 @@ export function activityGateFor(
 }
 
 /**
- * GT-05: the findings of the pauses/activities that `strip` REMOVES. An activity failing
- * only for missing key authority is kept unscored, not removed: its codes are recorded
- * (`onCodes`, the run's narration issue codes) but it is no scene issue, so it never
- * blocks Submit (a regeneration meets the same missing evidence and could never clear it).
+ * GT-05: the findings of the pauses/activities that `strip` REMOVES (the
+ * ACTIVITY_GATE_STRIPPED scene issue). An activity failing only for missing key authority
+ * is kept, not removed, so it is not among them (C1-refusal C-R, C-review M2): an OPTIONAL
+ * one is kept as labelled ungraded practice (ACTIVITY_UNGRADED_PRACTICE recorded, never
+ * blocking); a REQUIRED one is kept `unvalidated` with its evaluation and key, and blocks
+ * through its own ACTIVITY_AUTHORITY_MISSING issue ({@link authorityMissingFindings}).
  */
 export function removalFindings(findings: readonly ActivityGateFinding[]): ActivityGateFinding[] {
   const removed = new Set(
