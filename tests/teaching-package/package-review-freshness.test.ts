@@ -50,6 +50,7 @@ import {
   readPackageReview,
   saveReviewProgress,
   type PackageReview,
+  type StoredFinding,
 } from '@/lib/server/teaching-package/package-review-store';
 import { teachingPackageStageGuardFence } from '@/lib/server/teaching-package/stage-guard';
 import type { AppScene } from '@/lib/types/stage';
@@ -141,6 +142,7 @@ describe('A-34b: a verdict is stale only when what the reviewer reads changed', 
     status: 'passed' | 'needs_teacher' | 'unavailable',
     about: 'now' | 'none' | { rev: number | null; digest: string | null } = 'now',
     id = 'tpr-a34',
+    findings: StoredFinding[] = [],
   ): Promise<PackageReview> {
     await insertQueuedReview(qp(), {
       id,
@@ -162,13 +164,7 @@ describe('A-34b: a verdict is stale only when what the reviewer reads changed', 
         : about === 'none'
           ? { reviewedStageRev: null, reviewedStageDigest: null }
           : { reviewedStageRev: about.rev, reviewedStageDigest: about.digest };
-    const done = await finishReview(
-      qp(),
-      id,
-      'w',
-      { status, findings: [], fixes: [], ...verdict },
-      4,
-    );
+    const done = await finishReview(qp(), id, 'w', { status, findings, fixes: [], ...verdict }, 4);
     return done!;
   }
 
@@ -349,6 +345,66 @@ describe('A-34b: a verdict is stale only when what the reviewer reads changed', 
     await expect(
       refuseStaleReview(qp(), { ...version, status: 'rejected' }, await currentRev()),
     ).rejects.toMatchObject({ details: { remedy: 'regenerate_flagged' } });
+  });
+
+  it('GTP V1.1 D2: an open AP1 or AP4 on a fresh verdict refuses Submit and Approve; fixed, other checks or a stale verdict do not', async () => {
+    const apFinding = (
+      id: string,
+      check: StoredFinding['check'],
+      status: StoredFinding['status'],
+    ): StoredFinding => ({
+      id,
+      targetId: 'scene-1',
+      targetTitle: 't',
+      targetOrder: 1,
+      check,
+      severity: 'high',
+      bookEvidence: { quote: '', unitId: null },
+      whatIsWrong: 'w',
+      fixNote: 'n',
+      status,
+      teacherReason: check === 'AP1' ? 'TEACHING_NOTE' : null,
+    });
+    await finished('needs_teacher', 'now', 'tpr-ap', [
+      apFinding('f1', 'AP1', 'open'),
+      apFinding('f2', 'AP4', 'fixed'),
+      apFinding('f3', 'AP2', 'open'),
+      apFinding('f4', 'AP4', 'open'),
+    ]);
+    await expect(refuse()).rejects.toMatchObject({
+      code: 'PACKAGE_REVIEW_INTENT_OPEN',
+      status: 409,
+      details: { findingIds: ['f1', 'f4'], sceneIds: ['scene-1'], remedy: 'regenerate_flagged' },
+    });
+    await expect(
+      refuseStaleReview(qp(), { ...version, status: 'in_review' }, await currentRev()),
+    ).rejects.toMatchObject({
+      code: 'PACKAGE_REVIEW_INTENT_OPEN',
+      details: { remedy: 'start_edit_then_regenerate_flagged' },
+    });
+    // A stale verdict is refused as stale first (its findings are of another Stage).
+    await editText();
+    await expect(refuse()).rejects.toMatchObject({ code: 'PACKAGE_REVIEW_STALE' });
+  });
+
+  it('GTP V1.1 D2: only open AP1/AP4 refuse; an unavailable review is not this gate’s', async () => {
+    const open = (check: StoredFinding['check']): StoredFinding => ({
+      id: `f-${check}`,
+      targetId: 'scene-2',
+      targetTitle: 't',
+      targetOrder: 2,
+      check,
+      severity: 'medium',
+      bookEvidence: { quote: '', unitId: null },
+      whatIsWrong: 'w',
+      fixNote: 'n',
+      status: 'open',
+      teacherReason: null,
+    });
+    await finished('needs_teacher', 'now', 'tpr-other', [open('AP2'), open('AP3'), open('AP5')]);
+    await expect(refuse()).resolves.toBeUndefined();
+    await finished('unavailable', 'now', 'tpr-unavailable', [open('AP1')]);
+    await expect(refuse()).resolves.toBeUndefined();
   });
 
   it('LOW: renumbering the slides without moving one stays fresh', async () => {

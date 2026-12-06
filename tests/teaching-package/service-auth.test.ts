@@ -281,6 +281,8 @@ describe('teaching package service auth', () => {
       PACKAGE_REVIEW_IN_PROGRESS: 409,
       // A-34: a verdict on another revision of the Stage.
       PACKAGE_REVIEW_STALE: 409,
+      // GTP V1.1 D2: an open AP1/AP4 on a fresh g5.v16 verdict.
+      PACKAGE_REVIEW_INTENT_OPEN: 409,
       NO_REGENERABLE_SLIDES: 409,
       // Kafuo Agent API E3: delete a duplicate slide (delete-duplicate-scene.ts).
       SCENE_NOT_DUPLICATE: 422,

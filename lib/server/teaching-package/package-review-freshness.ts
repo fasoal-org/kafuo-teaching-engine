@@ -109,10 +109,49 @@ export async function isReviewStaleOn(
 }
 
 /**
+ * GTP Fix Plan V1.1 D2 (teaching-intent preservation): the `package-review-v16` checks
+ * whose open finding is a semantic intent loss -- AP1 (a question the lesson opens and
+ * never answers) and AP4 (a joke or analogy that changes the meaning). Only the g5.v16
+ * rubric reports them, so no other Teaching Model is affected.
+ */
+const INTENT_LOSS_CHECKS: ReadonlySet<string> = new Set(['AP1', 'AP4']);
+
+/**
+ * Refuse `PACKAGE_REVIEW_INTENT_OPEN` (409, ids only) when a FRESH finished verdict keeps an
+ * open AP1 or AP4: where the review runs, the loss blocks Submit and Approve instead of only
+ * being reported. A review still queued or running, an `unavailable` one and a version with
+ * no review gate nothing here (the structural `INTENT_DROPPED` mark still does).
+ */
+function refuseOpenIntentFindings(
+  review: Pick<PackageReview, 'status' | 'findings'>,
+  version: { status: string },
+): void {
+  if (!VERDICT_STATUSES.has(review.status)) return;
+  const open = review.findings.filter(
+    (finding) => finding.status === 'open' && INTENT_LOSS_CHECKS.has(finding.check),
+  );
+  if (open.length === 0) return;
+  const inReview = version.status === 'in_review';
+  throw new TeachingPackageError(
+    'PACKAGE_REVIEW_INTENT_OPEN',
+    inReview
+      ? 'the AI review found a question the lesson never answers or an analogy that changes the meaning; start an edit, fix the slide, press Regenerate flagged, then submit'
+      : 'the AI review found a question the lesson never answers or an analogy that changes the meaning; fix the slide, then press Regenerate flagged to review it again',
+    {
+      findingIds: open.map((finding) => finding.id),
+      checks: [...new Set(open.map((finding) => finding.check))],
+      sceneIds: [...new Set(open.map((finding) => finding.targetId))],
+      remedy: inReview ? 'start_edit_then_regenerate_flagged' : 'regenerate_flagged',
+    },
+  );
+}
+
+/**
  * Refuse `PACKAGE_REVIEW_STALE` (409, `{ reviewedStageRev, currentRev }`) when the version's
  * newest review of its current Stage is a finished verdict on what the reviewer no longer
- * sees. For `submitForReview` and `approve`, inside their transaction, under the aggregate
- * lock, with the revision they just read.
+ * sees; on a fresh verdict, `PACKAGE_REVIEW_INTENT_OPEN` (GTP V1.1 D2) when it keeps an open
+ * AP1 or AP4. For `submitForReview` and `approve`, inside their transaction, under the
+ * aggregate lock, with the revision they just read (and the submit-validation preview).
  */
 export async function refuseStaleReview(
   tx: Queryable,
@@ -126,7 +165,10 @@ export async function refuseStaleReview(
   });
   if (!review) return;
   const stale = await isReviewStaleOn(tx, review, currentRev, version);
-  if (!stale) return;
+  if (!stale) {
+    refuseOpenIntentFindings(review, version);
+    return;
+  }
   // Review MEDIUM-1: the refusal names the remedy that applies to this status -- a version
   // in review (an Approve) takes Start Edit first, since a press asks again only for a
   // draft or a rejected version.

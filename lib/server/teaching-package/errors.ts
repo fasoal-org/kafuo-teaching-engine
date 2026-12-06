@@ -459,6 +459,12 @@ export type TeachingPackageErrorCode =
    * asks one fresh review that only reviews.
    */
   | 'PACKAGE_REVIEW_STALE'
+  /**
+   * GTP Fix Plan V1.1 D2: the fresh `package-review-v16` verdict keeps an open AP1 (a
+   * question the lesson opens and never answers) or AP4 (a joke or analogy that changes
+   * the meaning): a teaching-intent loss blocks Submit and Approve.
+   */
+  | 'PACKAGE_REVIEW_INTENT_OPEN'
   /** No open finding sits on a slide a regeneration may fix (only teacher-only issues remain). */
   | 'NO_REGENERABLE_SLIDES'
   // --- Kafuo Agent API E3: delete a duplicate slide (delete-duplicate-scene.ts) ---
@@ -524,6 +530,7 @@ const CODE_STATUSES: Record<TeachingPackageErrorCode, number> = {
   PACKAGE_REVIEW_NOT_READY: 409,
   PACKAGE_REVIEW_IN_PROGRESS: 409,
   PACKAGE_REVIEW_STALE: 409,
+  PACKAGE_REVIEW_INTENT_OPEN: 409,
   NO_REGENERABLE_SLIDES: 409,
   SCENE_NOT_DUPLICATE: 422,
   PART_WOULD_BE_UNTAUGHT: 422,
