@@ -16,8 +16,12 @@ import { cn } from '@/lib/utils';
 import { useI18n } from '@/lib/hooks/use-i18n';
 import { checkTypedInput, type TypedAnswerType } from '@/lib/interaction/typed-answers';
 
+/**
+ * A typed QUIZ answer can be submitted. GTP fix-plan V1.1 D3-review-2 (m10 browser): a typed
+ * quiz question exists only in a g5.v16 package, so it reads as its g5.v16 key (`gtp11`).
+ */
 export function typedInputSubmittable(type: TypedAnswerType, value: string | undefined): boolean {
-  return checkTypedInput(type, value ?? '') === 'readable';
+  return checkTypedInput(type, value ?? '', { gtp11: true }) === 'readable';
 }
 
 export function TypedAnswerField({

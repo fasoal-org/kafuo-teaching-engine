@@ -236,7 +236,10 @@ export function gradeTypedQuestions(
     .filter((q) => isTypedQuestionType(q.type))
     .map((q) => {
       const pts = q.points ?? 1;
-      const keys = options.learner ? [] : answerKeysOfQuestion(q);
+      // GTP fix-plan V1.1 D3-review-2 (m10 browser): a typed question exists only in a g5.v16
+      // package (the check-quiz keeps one only with `typedAnswers`), so its key reads as the
+      // server grades a g5.v16 typed key (`rules: 'gtp11'`); pinned versions carry none.
+      const keys = options.learner ? [] : answerKeysOfQuestion(q, { gtp11: true });
       if (keys.length === 0) return unavailableResult(q);
       const raw = toArray(answers[q.id])[0] ?? '';
       const verdict = gradeTypedResponse(raw, keys);

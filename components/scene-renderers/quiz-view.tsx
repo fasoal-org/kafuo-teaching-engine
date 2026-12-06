@@ -907,6 +907,8 @@ function TypedAnswerQuestion({
           onChange={onChange}
           disabled={disabled}
           unit={typeof unit === 'string' ? unit : undefined}
+          // D3-review-2 (m10 browser): a typed quiz question is g5.v16 only.
+          gtp11
         />
       ) : (
         <div className="rounded-xl border border-gray-100 bg-gray-50 p-3 text-sm text-gray-700 dark:border-gray-700 dark:bg-gray-800/50 dark:text-gray-300">
