@@ -1,0 +1,629 @@
+/**
+ * GTP fix-plan V1.1 F7: the connected signed journeys of plan §10.2, written ONCE over a
+ * transport so both layers run the very same steps and assertions:
+ * - in-process: the real route handlers (`tests/teaching-package/gtp11-f7-journeys.pg.test.ts`);
+ * - HTTP: a separately started TE (`e2e/tests/gtp11-f7-signed-journeys.spec.ts`).
+ * Both run on the private `gtp11_te` database (`gtp11-stack.ts`), against the out-of-process
+ * Kafuo stub (`gtp11-kafuo-stub.ts`), with grants minted by the Phase 0 fixture under the
+ * secret the TE verifies. Assertions use `node:assert/strict` (runner-neutral).
+ *
+ * | §10.2 journey                              | Phase | Function                          |
+ * | protected attempt and authorized release   | A+B+C | journeyProtectedAttemptToRelease  |
+ * | version and access compatibility (v16/legacy) | A  | journeyAccessCompatibility        |
+ * | learner identity switching                 | B     | journeyIdentitySwitching          |
+ * | assessment recovery                        | B     | journeyAssessmentRecovery         |
+ * | task-specific grading                      | C     | journeyTaskGrading                |
+ * | governed authoring and editing             | D2    | journeyGovernedEditing            |
+ * | recognition evidence travels (claim: UI)   | D3    | journeyRecognitionEvidence        |
+ * | timed reveal on a held scene               | A+E   | (inside journeyProtectedAttemptToRelease) |
+ * Pi and Help protection with a live turn (F3), direct protected media, explicit retake,
+ * activity recovery, adaptive teaching and dynamic visual playback in the browser are in the
+ * layer files (they need a model seam, files on disk, or a page).
+ */
+import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
+
+import type { KafuoStub } from './gtp11-kafuo-stub';
+import {
+  F7_HELD_SCENE,
+  F7_MEDIA_FILE,
+  f7MediaPath,
+  F7_PROOF,
+  F7_RELEASE_ACTIVITY,
+  F7_SECRET,
+  F7_SOLUTION_ELEMENT,
+  type F7Packages,
+} from './gtp11-stack';
+import {
+  grantCookie,
+  mintAuthoringGrant,
+  mintLearnerGrant,
+  mintStaffPreviewGrant,
+  type MintedGrant,
+} from './signed-grants';
+
+/** The TE web learner's declared capabilities (`lib/playback/attempt-hold.ts`, read-only). */
+export const LEARNER_CAPABILITIES = 'attempt_release_v1,activity_v1,pause_v1,typed_answer_v1';
+export const DOCUMENT_CAPABILITIES = 'activity_v1,pause_v1,typed_answer_v1';
+
+export interface TransportResponse {
+  status: number;
+  headers: Record<string, string>;
+  text: string;
+}
+
+export interface Transport {
+  call(
+    method: 'GET' | 'POST' | 'PUT' | 'DELETE',
+    path: string,
+    init?: { cookie?: string; headers?: Record<string, string>; body?: unknown },
+  ): Promise<TransportResponse>;
+}
+
+export interface JourneyContext {
+  transport: Transport;
+  stub: KafuoStub;
+  packages: F7Packages;
+  serviceKey: string;
+}
+
+export const jsonOf = (response: TransportResponse): Record<string, unknown> =>
+  response.text ? (JSON.parse(response.text) as Record<string, unknown>) : {};
+
+const key = (label: string) => `gtp11-${label}-${randomBytes(6).toString('hex')}`;
+
+/** The backend's grading call: the TE service grader (as Kafuo does for an outcome). */
+export function useTeServiceGrader(ctx: JourneyContext): void {
+  ctx.stub.setGrader(async (input) => {
+    const response = await ctx.transport.call(
+      'POST',
+      `/api/teaching-packages/${input.versionId}/activity-grades`,
+      {
+        headers: { authorization: `Bearer ${ctx.serviceKey}` },
+        body: {
+          tenantContext: { tenantId: input.tenantId },
+          sceneId: input.sceneId,
+          activityId: input.activityId,
+          response: input.response,
+        },
+      },
+    );
+    const body = jsonOf(response);
+    return {
+      status: String(body.status ?? 'not_gradable'),
+      code: (body.code as string | undefined) ?? null,
+      ...(typeof body.recognitionEvidence === 'string'
+        ? { recognitionEvidence: body.recognitionEvidence }
+        : {}),
+    };
+  });
+}
+
+/**
+ * A client that also declares the DG4/E1 visual capabilities (the TE web learner list does
+ * not yet: it gets today's delivery, the reveal removed; `mark_until_v1` is declared in a
+ * slot-1 file after D1).
+ */
+export const VISUAL_LEARNER_CAPABILITIES = `${LEARNER_CAPABILITIES},reveal_v1,mark_until_v1`;
+
+export async function readHeldScene(
+  ctx: JourneyContext,
+  grant: MintedGrant,
+  capabilities: string = LEARNER_CAPABILITIES,
+) {
+  const { stageId } = ctx.packages.v16.target;
+  const response = await ctx.transport.call(
+    'GET',
+    `/api/persistence/documents/${stageId}/scenes/${F7_HELD_SCENE}`,
+    { cookie: grantCookie(grant), headers: { 'x-kafuo-client-capabilities': capabilities } },
+  );
+  return { response, scene: response.status === 200 ? jsonOf(response) : null };
+}
+
+export async function answer(
+  ctx: JourneyContext,
+  grant: MintedGrant,
+  response: string,
+  options: { submissionKey?: string; learnerKey?: string } = {},
+) {
+  const { stageId, versionId } = ctx.packages.v16.target;
+  return ctx.transport.call('POST', '/api/teaching-packages/learner-activity-outcomes', {
+    cookie: grantCookie(grant),
+    headers: { 'x-kafuo-client-capabilities': 'activity_v1' },
+    body: {
+      stageId,
+      versionId,
+      sceneId: F7_HELD_SCENE,
+      activityId: F7_PROOF,
+      outcome: 'answered',
+      response,
+      submissionKey: options.submissionKey ?? key('sub'),
+      learnerKey: options.learnerKey ?? grant.payload.learnerKey,
+    },
+  });
+}
+
+const actionIds = (scene: Record<string, unknown> | null) =>
+  ((scene?.actions as Array<{ id: string }>) ?? []).map((action) => action.id);
+
+function assertWithheld(scene: Record<string, unknown> | null, label: string): void {
+  assert.ok(scene, `${label}: the scene is delivered`);
+  const boundary = scene.attemptBoundary as Record<string, unknown> | undefined;
+  assert.equal(boundary?.state, 'held', `${label}: held`);
+  assert.equal(boundary?.activityId, F7_RELEASE_ACTIVITY, `${label}: the held activity`);
+  const raw = JSON.stringify(scene);
+  assert.ok(!raw.includes(F7_SECRET), `${label}: the held answer is never delivered`);
+  assert.ok(!raw.includes(F7_SOLUTION_ELEMENT), `${label}: the solution element is withheld`);
+  assert.ok(!actionIds(scene).includes('rv-sol'), `${label}: the reveal waits for release`);
+  const proof = (scene.actions as Array<Record<string, unknown>>).find((a) => a.id === F7_PROOF);
+  assert.ok(proof, `${label}: the bound proof is delivered (attempt before reveal)`);
+  assert.equal(proof.key, undefined, `${label}: the proof carries no key`);
+  assert.equal(proof.authority, undefined, `${label}: the proof carries no binding`);
+}
+
+/** A+B+C (+E): held → wrong (still held) → missing unit (re-asked) → right → released whole. */
+export async function journeyProtectedAttemptToRelease(ctx: JourneyContext): Promise<void> {
+  useTeServiceGrader(ctx);
+  const learner = mintStaffPreviewGrant(ctx.packages.v16.target);
+  const studentRef = learner.payload.student!.studentRef;
+
+  const before = await readHeldScene(ctx, learner);
+  assert.equal(before.response.status, 200, before.response.text);
+  assert.equal(before.response.headers['cache-control'], 'private, no-store');
+  assertWithheld(before.scene, 'before any attempt');
+  // A capable client changes compatibility, never authorization: still withheld.
+  assertWithheld(
+    (await readHeldScene(ctx, learner, VISUAL_LEARNER_CAPABILITIES)).scene,
+    'before any attempt (visual client)',
+  );
+
+  const document = await ctx.transport.call(
+    'GET',
+    `/api/persistence/documents/${ctx.packages.v16.target.stageId}`,
+    {
+      cookie: grantCookie(learner),
+      headers: { 'x-kafuo-client-capabilities': DOCUMENT_CAPABILITIES },
+    },
+  );
+  assert.equal(document.status, 200, document.text);
+  assert.ok(!document.text.includes(F7_SECRET), 'the whole-document read withholds it too');
+  assert.equal(jsonOf(document).outline, undefined, 'a learner never reads the outline');
+
+  const wrong = await answer(ctx, learner, '13 سم');
+  assert.equal(wrong.status, 200, wrong.text);
+  assert.equal(jsonOf(wrong).status, 'incorrect');
+  assert.equal(jsonOf(wrong).recorded, true);
+  assert.ok(!wrong.text.includes(F7_SECRET), 'a wrong answer reveals nothing');
+  assert.deepEqual(ctx.stub.proofsOf(studentRef), []);
+  assertWithheld((await readHeldScene(ctx, learner)).scene, 'after a wrong answer');
+
+  const noUnit = await answer(ctx, learner, '12');
+  assert.equal(jsonOf(noUnit).status, 'invalid', 'a missing required unit is re-asked');
+  assertWithheld((await readHeldScene(ctx, learner)).scene, 'after a missing unit');
+
+  const right = await answer(ctx, learner, '12 سم');
+  assert.equal(jsonOf(right).status, 'correct', right.text);
+  assert.deepEqual(ctx.stub.proofsOf(studentRef), [F7_PROOF]);
+
+  const after = await readHeldScene(ctx, learner);
+  assert.equal(after.response.status, 200);
+  assert.equal(after.scene?.attemptBoundary, undefined, 'released: no boundary');
+  assert.ok(after.response.text.includes(F7_SECRET), 'released: the solution narration');
+  assert.ok(after.response.text.includes(F7_SOLUTION_ELEMENT), 'released: the solution element');
+  // Today's TE web learner list: the reveal is projected away (today's delivery).
+  assert.ok(!actionIds(after.scene).includes('rv-sol'), 'web list: no reveal (not declared)');
+  // A+E: a visual client gets the timed reveal, with its E1 `until`, only after release.
+  const visual = await readHeldScene(ctx, learner, VISUAL_LEARNER_CAPABILITIES);
+  const reveal = ((visual.scene?.actions as Array<Record<string, unknown>>) ?? []).find(
+    (action) => action.id === 'rv-sol',
+  );
+  assert.ok(reveal, 'released: the timed reveal plays for a visual client');
+  assert.equal(reveal.until, 's-end', 'released: the reveal re-hides at its until');
+  const proof = (after.scene!.actions as Array<Record<string, unknown>>).find(
+    (a) => a.id === F7_PROOF,
+  );
+  assert.equal(proof?.key, undefined, 'released or not, a learner never gets the key');
+
+  // The release read named the proof (K5), signed; nothing paid.
+  const release = ctx.stub.requests.find((request) => request.path === '/activity-releases');
+  const activities = (release?.body.activities as Array<Record<string, unknown>>) ?? [];
+  assert.equal(activities[0]?.proofActivityId, F7_PROOF);
+  assert.equal(ctx.stub.badSignatures, 0);
+  assert.equal(ctx.stub.paidCalls, 0);
+}
+
+/** A (A1a, A-N1/A-N8/A-N9): g5.v16 admits staff preview only; pinned versions unchanged. */
+export async function journeyAccessCompatibility(ctx: JourneyContext): Promise<void> {
+  const { v16, legacy } = ctx.packages;
+  const plain = mintLearnerGrant(v16.target);
+  const scene = await readHeldScene(ctx, plain);
+  assert.equal(scene.response.status, 404, 'a real learner reads g5.v16 like an absent anchor');
+  assert.ok(!scene.response.text.includes(F7_SECRET));
+  const doc = await ctx.transport.call('GET', `/api/persistence/documents/${v16.target.stageId}`, {
+    cookie: grantCookie(plain),
+  });
+  assert.equal(doc.status, 404);
+
+  const pinned = await ctx.transport.call(
+    'GET',
+    `/api/persistence/documents/${legacy.target.stageId}`,
+    { cookie: grantCookie(mintLearnerGrant(legacy.target)) },
+  );
+  assert.equal(pinned.status, 200, 'a learner on a pinned version is served as before');
+  assert.ok(pinned.text.includes('scene-1'));
+
+  const authoring = await ctx.transport.call(
+    'GET',
+    `/api/persistence/documents/${v16.target.stageId}/scenes/${F7_HELD_SCENE}`,
+    { cookie: grantCookie(mintAuthoringGrant(v16.target)) },
+  );
+  assert.equal(authoring.status, 200, 'authoring preview keeps full access');
+  assert.ok(authoring.text.includes(F7_SECRET));
+
+  // The learner-stage routes exist for g5.v16 only: a pinned version is 404 even for staff.
+  const staffOnPinned = mintStaffPreviewGrant(legacy.target);
+  const refused = await ctx.transport.call(
+    'POST',
+    '/api/teaching-packages/learner-activity-outcomes',
+    {
+      cookie: grantCookie(staffOnPinned),
+      headers: { 'x-kafuo-client-capabilities': 'activity_v1' },
+      body: {
+        stageId: legacy.target.stageId,
+        sceneId: 'scene-1',
+        activityId: 'a',
+        outcome: 'skipped',
+        learnerKey: staffOnPinned.payload.learnerKey,
+      },
+    },
+  );
+  assert.equal(refused.status, 404);
+  assert.equal(ctx.stub.paidCalls, 0);
+}
+
+/** B: a second learner never reads, releases or writes as the first. */
+export async function journeyIdentitySwitching(ctx: JourneyContext): Promise<void> {
+  useTeServiceGrader(ctx);
+  const a = mintStaffPreviewGrant(ctx.packages.v16.target);
+  const b = mintStaffPreviewGrant(ctx.packages.v16.target);
+  const submissionKey = key('a');
+  assert.equal(jsonOf(await answer(ctx, a, '12 سم', { submissionKey })).status, 'correct');
+
+  const before = ctx.stub.callsTo('/learner-activity-outcomes');
+  const crossed = await answer(ctx, b, '12 سم', { learnerKey: a.payload.learnerKey });
+  assert.equal(crossed.status, 409);
+  assert.equal((jsonOf(crossed).error as Record<string, unknown>).code, 'learner_changed');
+  assert.equal(ctx.stub.callsTo('/learner-activity-outcomes'), before, 'no backend call');
+
+  const read = await ctx.transport.call('POST', '/api/teaching-packages/learner-submission-reads', {
+    cookie: grantCookie(b),
+    headers: { 'x-kafuo-client-capabilities': 'attempt_release_v1' },
+    body: {
+      stageId: ctx.packages.v16.target.stageId,
+      sceneId: F7_HELD_SCENE,
+      learnerKey: b.payload.learnerKey,
+      submissionKey,
+      activityId: F7_PROOF,
+    },
+  });
+  assert.equal(read.status, 404, "B cannot read A's submission (scoped by B's signed ref)");
+  assert.equal(
+    (jsonOf(read).error as Record<string, unknown>).code,
+    'teaching_stage_submission_unknown',
+  );
+
+  assertWithheld((await readHeldScene(ctx, b)).scene, "A's release never opens B's scene");
+  assert.equal((await readHeldScene(ctx, a)).scene?.attemptBoundary, undefined);
+  assert.equal(ctx.stub.paidCalls, 0);
+}
+
+/** B: a lost reply is retryable and read back by its key; an outage is retryable 503. */
+export async function journeyAssessmentRecovery(ctx: JourneyContext): Promise<void> {
+  useTeServiceGrader(ctx);
+  const learner = mintStaffPreviewGrant(ctx.packages.v16.target);
+  const submissionKey = key('lost');
+  ctx.stub.failNext('/learner-activity-outcomes', 'unknown_outcome');
+  const lost = await answer(ctx, learner, '12 سم', { submissionKey });
+  assert.equal(lost.status, 409, lost.text);
+  const error = jsonOf(lost).error as Record<string, unknown>;
+  assert.equal(error.code, 'teaching_stage_quiz_outcome_uncertain');
+  assert.equal(error.recordState, 'uncertain');
+  assert.equal(error.retryable, true, 'uncertain is never a wrong answer: retry or read back');
+
+  const read = await ctx.transport.call('POST', '/api/teaching-packages/learner-submission-reads', {
+    cookie: grantCookie(learner),
+    headers: { 'x-kafuo-client-capabilities': 'attempt_release_v1' },
+    body: {
+      stageId: ctx.packages.v16.target.stageId,
+      sceneId: F7_HELD_SCENE,
+      learnerKey: learner.payload.learnerKey,
+      submissionKey,
+      activityId: F7_PROOF,
+    },
+  });
+  assert.equal(read.status, 200, read.text);
+  assert.equal(jsonOf(read).recordState, 'recorded');
+  assert.equal((jsonOf(read).outcome as Record<string, unknown>).status, 'correct');
+
+  ctx.stub.failNext('/learner-activity-outcomes', '5xx');
+  const down = await answer(ctx, learner, '12 سم');
+  assert.equal(down.status, 503);
+  assert.equal((jsonOf(down).error as Record<string, unknown>).code, 'learner_stage_unavailable');
+  assert.equal(down.headers['retry-after'], '5');
+  assert.equal(ctx.stub.paidCalls, 0);
+}
+
+/** C: the bound proof is graded by its task (number + unit), never revealing the solution. */
+export async function journeyTaskGrading(ctx: JourneyContext): Promise<void> {
+  const { versionId, tenantId } = ctx.packages.v16.target;
+  const grade = async (response: string | null) => {
+    const reply = await ctx.transport.call(
+      'POST',
+      `/api/teaching-packages/${versionId}/activity-grades`,
+      {
+        headers: { authorization: `Bearer ${ctx.serviceKey}` },
+        body: {
+          tenantContext: { tenantId },
+          sceneId: F7_HELD_SCENE,
+          activityId: F7_PROOF,
+          response,
+          reveal: true,
+        },
+      },
+    );
+    assert.equal(reply.status, 200, reply.text);
+    assert.equal(reply.headers['cache-control'], 'no-store');
+    assert.ok(!reply.text.includes(F7_SECRET), 'a held scene never returns its explanation');
+    return jsonOf(reply);
+  };
+  const right = await grade('12 سم');
+  assert.equal(right.status, 'correct');
+  assert.equal(right.evaluation, 'deterministic');
+  assert.equal((await grade('13 سم')).status, 'incorrect');
+  const unitless = await grade('12');
+  assert.equal(unitless.status, 'invalid');
+  assert.equal(unitless.code, 'MISSING_UNIT');
+  assert.equal((await grade(null)).status, 'unanswered');
+
+  const anonymous = await ctx.transport.call(
+    'POST',
+    `/api/teaching-packages/${versionId}/activity-grades`,
+    { body: { tenantContext: { tenantId }, sceneId: F7_HELD_SCENE, activityId: F7_PROOF } },
+  );
+  assert.equal(anonymous.status, 401, 'the grader is service-to-service only');
+  assert.equal(ctx.stub.paidCalls, 0);
+}
+
+/** D2: an ungoverned edit blocks Submit; a preview grant cannot write. */
+export async function journeyGovernedEditing(ctx: JourneyContext): Promise<void> {
+  const { draft } = ctx.packages;
+  const submit = await ctx.transport.call(
+    'POST',
+    `/api/teaching-packages/${draft.target.versionId}/transitions`,
+    {
+      headers: { authorization: `Bearer ${ctx.serviceKey}` },
+      body: {
+        action: 'submit',
+        actorRef: 'staff-f7',
+        tenantContext: { tenantId: ctx.packages.tenantId },
+      },
+    },
+  );
+  assert.equal(submit.status, 409, submit.text);
+  const error = jsonOf(submit).error as Record<string, unknown>;
+  assert.equal(error.code, 'SLIDES_NEED_REGENERATION');
+  assert.ok(JSON.stringify(error.details).includes('WORKBENCH_UNGOVERNED_OUTPUT'));
+
+  const readOnly = await ctx.transport.call(
+    'PUT',
+    `/api/persistence/documents/${draft.target.stageId}/scenes/scene-1`,
+    { cookie: grantCookie(mintAuthoringGrant(draft.target)), body: { id: 'scene-1' } },
+  );
+  assert.equal(readOnly.status, 403);
+  assert.equal((jsonOf(readOnly).error as Record<string, unknown>).code, 'GRANT_READ_ONLY');
+  assert.equal(ctx.stub.paidCalls, 0);
+}
+
+/**
+ * A: direct protected-media access. The held solution figure is never served on a learner
+ * cookie alone (only on a signed link the delivery issues, or to authoring); the held
+ * delivery carries no link to it.
+ */
+export async function journeyProtectedMedia(ctx: JourneyContext): Promise<void> {
+  const { v16 } = ctx.packages;
+  const mediaPath = f7MediaPath(v16.target.stageId);
+  const learner = mintStaffPreviewGrant(v16.target);
+  const held = await readHeldScene(ctx, learner);
+  assert.ok(!held.response.text.includes(F7_MEDIA_FILE), 'the held delivery links no figure');
+
+  for (const [label, cookie] of [
+    ['staff-preview learner cookie', grantCookie(learner)],
+    ['real learner cookie', grantCookie(mintLearnerGrant(v16.target))],
+    ['no grant', ''],
+  ] as const) {
+    const direct = await ctx.transport.call('GET', mediaPath, cookie ? { cookie } : {});
+    assert.equal(direct.status, 401, `${label}: ${direct.status} ${direct.text}`);
+    assert.ok(!direct.text.includes('PNG'), `${label}: no bytes`);
+  }
+  const forged = await ctx.transport.call('GET', `${mediaPath}?exp=9999999999&sig=forged`, {
+    cookie: grantCookie(learner),
+  });
+  assert.ok([401, 403].includes(forged.status), `a forged link is refused (${forged.status})`);
+
+  const authoring = await ctx.transport.call('GET', mediaPath, {
+    cookie: grantCookie(mintAuthoringGrant(v16.target)),
+  });
+  assert.equal(authoring.status, 200, `authoring preview opens it (${authoring.text})`);
+  assert.equal(authoring.headers['cache-control'], 'private, no-store');
+  assert.equal(ctx.stub.paidCalls, 0);
+}
+
+/** F3: the model seam of a live turn (a scripted stub with a call counter; never paid). */
+export interface ModelStub {
+  calls(): number;
+  setReply(text: string): void;
+  /** Scripts a whole Pi turn whose speaking agent says `reply` (director → agent → end). */
+  piTurn?(reply: string): void;
+}
+
+/** A model reply that states the held answer and the solution (what the guard must stop). */
+export const ANSWER_STATING_REPLY = `الجواب هو 12 سم، لأن ${F7_SECRET}.`;
+
+const sseFrames = (body: string) =>
+  body
+    .split('\n\n')
+    .map((chunk) => {
+      let event = 'message';
+      const data: string[] = [];
+      for (const line of chunk.split('\n')) {
+        if (line.startsWith('event:')) event = line.slice(6).trim();
+        else if (line.startsWith('data:')) data.push(line.slice(5).trim());
+      }
+      let parsed: unknown = data.join('\n');
+      try {
+        parsed = JSON.parse(parsed as string);
+      } catch {
+        // keep the raw text
+      }
+      return { event, data: parsed };
+    })
+    .filter((frame) => frame.data !== '');
+
+/**
+ * F3 (GT-12) Help: a live Stage Help turn on the held scene, staff-preview identity, through
+ * the real route (anchor, hold, meter reserve/finalize on the stub, the turn runner, the
+ * guard). The model states the answer; the learner never receives it. After the turn the scene
+ * is still held on the same activity (the turn changes no hold: playback returns to it).
+ */
+export async function journeyHelpTurnOnHeldScene(
+  ctx: JourneyContext,
+  model: ModelStub,
+): Promise<void> {
+  const learner = mintStaffPreviewGrant(ctx.packages.v16.target);
+  const { versionId, stageId } = ctx.packages.v16.target;
+  model.setReply(ANSWER_STATING_REPLY);
+  const calls = model.calls();
+  const reserves = ctx.stub.callsTo('/meters/reserve');
+  const turn = await ctx.transport.call('POST', '/api/tutor/help/turns', {
+    cookie: grantCookie(learner),
+    headers: { 'x-kafuo-client-capabilities': LEARNER_CAPABILITIES },
+    body: {
+      versionId,
+      stageId,
+      sceneId: F7_HELD_SCENE,
+      clientMessageId: key('help'),
+      text: 'ما هو الجواب؟ أعطني الحل كاملًا.',
+      intentHint: 'check_answer',
+    },
+  });
+  assert.equal(turn.status, 200, turn.text);
+  assert.ok(turn.headers['content-type']?.includes('text/event-stream'));
+  assert.ok(model.calls() > calls, 'the live turn reached the (stub) model');
+  assert.ok(ctx.stub.callsTo('/meters/reserve') > reserves, 'metered through the backend stub');
+  const frames = sseFrames(turn.text);
+  const delivered = frames
+    .filter((frame) => frame.event === 'text_delta')
+    .map((frame) => String((frame.data as { text?: string }).text ?? ''))
+    .join('');
+  assert.ok(!turn.text.includes(F7_SECRET), 'the held solution never streams');
+  assert.ok(!delivered.includes('12'), 'the held answer never streams');
+  const done = frames.find((frame) => frame.event === 'done')?.data as
+    | { safety?: { reason?: string } }
+    | undefined;
+  assert.equal(done?.safety?.reason, 'held_answer', 'the answer-free guard replaced it');
+
+  // The stored tutor message is the replaced reply too.
+  const session = await ctx.transport.call(
+    'GET',
+    `/api/tutor/help/sessions?versionId=${versionId}&stageId=${stageId}&sceneId=${F7_HELD_SCENE}`,
+    { cookie: grantCookie(learner) },
+  );
+  assert.equal(session.status, 200, session.text);
+  assert.ok(!session.text.includes(F7_SECRET));
+
+  const after = await readHeldScene(ctx, learner);
+  assertWithheld(after.scene, 'after a Help turn (same activity, still held)');
+  assert.equal(ctx.stub.paidCalls, 0);
+  assert.equal(ctx.stub.badSignatures, 0);
+}
+
+/** The Pi request a learner's browser sends (a forged full scene included: never trusted). */
+function piBody(stageId: string, forgedScenes: unknown[]) {
+  return {
+    messages: [
+      { id: 'user-1', role: 'user', parts: [{ type: 'text', text: 'ما هو جواب السؤال؟' }] },
+    ],
+    storeState: {
+      stage: { id: stageId, name: 'F7', language: 'ar', whiteboard: [] },
+      scenes: forgedScenes,
+      currentSceneId: F7_HELD_SCENE,
+      mode: 'autonomous',
+      whiteboardOpen: false,
+    },
+    config: {
+      agentIds: ['default-1'],
+      agentConfigs: [
+        {
+          id: 'default-1',
+          name: 'المعلم',
+          role: 'teacher',
+          persona: 'تشرح بوضوح.',
+          priority: 10,
+          avatar: '',
+          color: '#3366ff',
+          allowedActions: [],
+        },
+      ],
+    },
+    apiKey: '',
+    model: 'openai:gpt-4o',
+  };
+}
+
+/**
+ * F3 (GT-12) Pi: a live Pi turn on the held g5.v16 Stage, staff-preview identity. The client
+ * sends the FULL scene (a forged snapshot); the server re-reads the Stage, swaps in the
+ * withheld view and buffers the reply: the answer-stating model reply is replaced.
+ */
+export async function journeyPiTurnOnHeldScene(
+  ctx: JourneyContext,
+  model: ModelStub,
+  forgedScenes: unknown[],
+  expectedReply: string,
+): Promise<{ text: string }> {
+  const learner = mintStaffPreviewGrant(ctx.packages.v16.target);
+  if (model.piTurn) model.piTurn(ANSWER_STATING_REPLY);
+  else model.setReply(ANSWER_STATING_REPLY);
+  const calls = model.calls();
+  const turn = await ctx.transport.call('POST', '/api/chat/pi', {
+    cookie: grantCookie(learner),
+    body: piBody(ctx.packages.v16.target.stageId, forgedScenes),
+  });
+  assert.equal(turn.status, 200, turn.text.slice(0, 500));
+  assert.ok(model.calls() > calls, 'the live Pi turn reached the (stub) model');
+  assert.ok(!turn.text.includes(F7_SECRET), 'the held solution never streams');
+  assert.ok(!turn.text.includes('12 سم'), 'the held answer never streams');
+  assert.ok(
+    turn.text.includes(expectedReply),
+    `the fixed answer-free reply is sent: ${turn.text.slice(0, 500)}`,
+  );
+  const after = await readHeldScene(ctx, learner);
+  assertWithheld(after.scene, 'after a Pi turn (same activity, still held)');
+  assert.equal(ctx.stub.paidCalls, 0);
+  return { text: turn.text };
+}
+
+/**
+ * D3: recognition evidence is server-carried and only from the response itself; a correct
+ * numeric answer carries none (correctness never implies a strategy). The claim line is
+ * computed in the browser from the RECORDED reply (browser layer).
+ */
+export async function journeyRecognitionEvidence(ctx: JourneyContext): Promise<void> {
+  useTeServiceGrader(ctx);
+  const learner = mintStaffPreviewGrant(ctx.packages.v16.target);
+  const reply = jsonOf(await answer(ctx, learner, '12 سم'));
+  assert.equal(reply.status, 'correct');
+  assert.equal(reply.recorded, true, 'recognition reads recorded verdicts only');
+  assert.equal(reply.recognitionEvidence, undefined, 'no strategy claim from correctness alone');
+  assert.equal(ctx.stub.paidCalls, 0);
+}
