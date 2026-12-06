@@ -675,6 +675,8 @@ export interface LearnerGradeRecord {
   provenance: string | null;
   /** GTP fix-plan V1.1 B4: on a lineage refusal (`already_superseded`), the newest key. */
   currentSubmissionKey?: string;
+  /** K1: a definitive refusal that can never be recorded here (neutral copy, no later save). */
+  refusal?: 'staff_preview_only';
 }
 
 /**

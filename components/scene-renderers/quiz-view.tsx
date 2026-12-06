@@ -349,6 +349,8 @@ const STAFF_PREVIEW_REFUSED_RECORD: LearnerGradeRecord = {
   recordState: 'failed',
   retryable: false,
   provenance: null,
+  // Lead (Phase B): a neutral copy that promises no later save.
+  refusal: 'staff_preview_only',
 };
 
 /** Challenge fix 2: no answer from the backend yet (offline, a 5xx, a timeout, 429). */
@@ -452,7 +454,9 @@ export function syncPendingQuizGrade(
     // Any other refusal (K1: 403 `teaching_stage_staff_preview_only` included) is definitive.
     removePendingQuizGrade(partition, entry);
     return {
-      record: { recorded: false, recordState: 'failed', retryable: false, provenance: null },
+      record: grade.staffPreviewOnly
+        ? { ...STAFF_PREVIEW_REFUSED_RECORD }
+        : { recorded: false, recordState: 'failed', retryable: false, provenance: null },
       results: null,
     };
   })().finally(() => quizGradeRetries.delete(entry.submissionKey));
@@ -1790,7 +1794,9 @@ function QuizViewBody({
                         ? `quiz.lineage.${lineageState}`
                         : answerAgain
                           ? 'quiz.notConfirmedAnswerAgain'
-                          : 'quiz.notSavedYet',
+                          : learnerRecord.refusal === 'staff_preview_only'
+                            ? 'quiz.cannotRecordHere'
+                            : 'quiz.notSavedYet',
                     )}
                   </p>
                   {(lineageState || answerAgain) && (

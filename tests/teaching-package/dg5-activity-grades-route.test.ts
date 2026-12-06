@@ -79,6 +79,8 @@ const scene = {
       inputType: 'numeric',
       evaluation: 'deterministic',
       key: { kind: 'numeric', value: '5' },
+      // GTP fix-plan V1.1 C2 (fixture, labelled): the gate's stored calculation binding.
+      authority: { source: 'calculation' },
     },
     {
       id: 'act-guide',
@@ -123,8 +125,11 @@ beforeEach(() => {
   mocks.guideSource = undefined;
 });
 
-describe('activity-grades route — round-3 fix 2: the slide plan is the grade-time evidence', () => {
-  it('a g5.v16 package grades with its stored outline plan, not every guide answer of the unit', async () => {
+// GTP fix-plan V1.1 C2 (supersedes round-3 fix 2, labelled): the grader reads the activity's
+// STORED binding against the retained run's guide items; it rebuilds no plan and never reads
+// the unit-wide answers.
+describe('activity-grades route — C2: the stored binding is the grade-time evidence', () => {
+  it('a g5.v16 package grades through its stored binding; unbound or without the guide it is not_gradable', async () => {
     mocks.readVersion.mockResolvedValue({
       id: 'tpv-1',
       status: 'approved',
@@ -144,10 +149,12 @@ describe('activity-grades route — round-3 fix 2: the slide plan is the grade-t
           id: 'act-try',
           type: 'activity',
           pattern: 'understanding_check',
-          prompt: 'ما الحد التالي؟',
+          // Restates the item's own question (the check-quiz statement rule).
+          prompt: 'الأعداد 3، 6، 9 … ما الحد التالي؟',
           inputType: 'numeric',
           evaluation: 'deterministic',
           key: { kind: 'numeric', value: '12' },
+          authority: { source: 'guide_item', unitId: '6234', number: 1, letter: 'A' },
         },
       ],
     };
@@ -231,23 +238,21 @@ describe('activity-grades route — round-3 fix 2: the slide plan is the grade-t
     };
     expect(await post('12')).toMatchObject({ status: 'correct', evaluation: 'deterministic' });
     expect(await post('13')).toMatchObject({ status: 'incorrect' });
+    // The same key with no stored binding (a package written before C2): fail closed.
+    const actTry = tryScene.actions[1] as Record<string, unknown>;
+    delete actTry.authority;
+    expect(await post('12')).toMatchObject({ status: 'not_gradable' });
   });
 });
 
-describe('activity-grades route — GT-05 challenge 2 (g): key authority at grade time', () => {
-  it('a guide-backed key grades with the guide answers the route loads; without them it is not_gradable', async () => {
+describe('activity-grades route — C2: the unit-wide answers never authorize (R3-02)', () => {
+  it('an unbound key matching a unit answer is not_gradable and reveals nothing', async () => {
     mocks.guideAnswers = { 'u-1': [{ type: 'number', value: 12, unit: 'سم' }] };
-    expect(await (await grade('act-guide', '12 سم')).json()).toMatchObject({
-      status: 'correct',
-      evaluation: 'deterministic',
-    });
-    expect(await (await grade('act-guide', '13 سم')).json()).toMatchObject({
-      status: 'incorrect',
-    });
-    mocks.guideAnswers = undefined;
-    const unproven = await (await grade('act-guide', '12 سم')).json();
-    expect(unproven).toMatchObject({ status: 'not_gradable', evaluation: 'deterministic' });
-    expect(unproven).not.toHaveProperty('explanation');
+    for (const response of ['12 سم', '13 سم']) {
+      const unproven = await (await grade('act-guide', response)).json();
+      expect(unproven).toMatchObject({ status: 'not_gradable', evaluation: 'deterministic' });
+      expect(unproven).not.toHaveProperty('explanation');
+    }
   });
 });
 

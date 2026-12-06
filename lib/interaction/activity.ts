@@ -493,7 +493,8 @@ export function assessActivityKey(
  */
 export function ungradedActivity<T extends ActivityAction>(activity: T): T {
   if (activity.evaluation === 'ack') return activity;
-  const { key: _key, ...rest } = activity;
+  // GTP fix-plan V1.1 C2: the authority binding leaves with the key.
+  const { key: _key, authority: _authority, ...rest } = activity;
   const out = { ...rest, evaluation: 'ack' } as T;
   if (activity.help) {
     const { explanation: _explanation, ...help } = activity.help;

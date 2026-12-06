@@ -1019,6 +1019,7 @@
     "feedbackShownAtSubmission": "الملاحظات انعرضت لك وقت ما أرسلت.",
     "explanationUnavailable": "الشرح مو متاح.",
     "notSavedYet": "نتيجتك ما انحفظت للحين، وما تنحسب إلا بعد ما تنحفظ.",
+    "cannotRecordHere": "هذي الإجابة ما تنحفظ هنا.",
     "notConfirmedAnswerAgain": "ما قدرنا نتأكد إن إجاباتك انحفظت. تقدر تجاوب مرة ثانية.",
     "answerAgain": "جاوب مرة ثانية",
     "lineage": {

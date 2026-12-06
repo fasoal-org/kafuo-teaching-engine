@@ -12,9 +12,11 @@
  * - the structure rules (`activityStructureProblems` / `pauseStructureProblems`), so a
  *   judged prediction or a key on an `ack` activity never reaches the write gate;
  * - `academicActivityFindings` (on MATH with the Skill the version pins: v6 on g5.v16),
- *   with the key's authority from trusted material only (GT-05, `activity-key-authority`:
- *   the scene's guide-plan answers or a supported calculation; a key never verifies
- *   itself). A key with no authority, and a `graded` activity, are never re-asked (no
+ *   with the key's authority from its BINDING only (GTP fix-plan V1.1 C2,
+ *   `verifyActivityBinding`: the guide item the author names, cited or restated by the
+ *   prompt, whose approved answer the key is; or the one calculation the prompt states; a
+ *   key never verifies itself, and value matching alone never binds). A verified binding is
+ *   written onto the activity in canonical form (`check`). A key with no authority, and a `graded` activity, are never re-asked (no
  *   extra call): kept acknowledged (key and generated explanation out) where that form
  *   passes, else removed — a MATH step completion or guided discovery always leaves;
  * - the guide-answer guard's narration check over `activityGuardTexts` (D-7 truth values
@@ -37,7 +39,11 @@ import {
   ungradedActivity,
   type AcademicActivityCode,
 } from '@/lib/interaction/activity';
-import { activityKeyAuthority } from '@/lib/server/teaching-package/activity-key-authority';
+import {
+  bindableGuideItem,
+  verifyActivityBinding,
+  type BindableGuideItem,
+} from '@/lib/server/teaching-package/activity-key-authority';
 import { isDevelopmentTeachingModel } from '@/lib/server/teaching-package/book-coverage';
 import type { GuideAnswerGuard } from '@/lib/server/teaching-package/guide-answer-guard';
 import { subjectTeachingSkillFor } from '@/lib/server/teaching-package/subject-teaching-skills';
@@ -131,14 +137,20 @@ export function activityGateFor(
   const slide = outline.type === 'slide';
   const plan = guard ? guard.planOf(outline.id) : undefined;
   const guarded = guard && plan ? guard : null;
-  // GT-05: the trusted material a key can be checked against (the scene's keyed items).
-  const guideItems = plan?.items ?? [];
+  // GTP fix-plan V1.1 C2: the items an activity of this slide may be bound to (its keyed
+  // items, the check items it asks before their try, its reference items), each with its
+  // own book question text. Value matching alone never binds (GT-05 residual).
+  const bindable: BindableGuideItem[] = plan
+    ? [...(plan.items ?? []), ...(plan.beforeTry ?? []), ...(plan.modelAnswers ?? [])]
+        .filter((item) => typeof item?.contentUnitId === 'string')
+        .map((item) => bindableGuideItem(item, guard?.itemQuestionText?.(item) ?? ''))
+    : [];
   /** The academic and guide-leak codes of one structurally valid activity. */
   const activityCodes = (activity: Extract<Action, { type: 'activity' }>): ActivityGateCode[] => {
     const codes: ActivityGateCode[] = academicActivityFindings(activity, {
       subject,
       ...(mathSkill ? { mathSkill } : {}),
-      keyAuthority: activityKeyAuthority(activity, { guideItems }),
+      keyAuthority: verifyActivityBinding(activity, bindable)?.authority ?? null,
     }).map((finding) => finding.code);
     if (guarded && guarded.checkNarration(outline, activityGuardTexts(activity)).length > 0) {
       codes.push('ACTIVITY_GUIDE_ANSWER_LEAK');
@@ -172,6 +184,16 @@ export function activityGateFor(
         if (activityStructureProblems(record).length > 0) {
           push('ACTIVITY_STRUCTURE_INVALID');
           return;
+        }
+        // C2: an activity whose binding verifies carries the canonical binding the grader
+        // reads, written here so EVERY exit keeps it (a caller keeps a narration with no
+        // finding as it is). In place and idempotent: the stored form verifies again.
+        const verified = verifyActivityBinding(
+          action as Extract<Action, { type: 'activity' }>,
+          bindable,
+        );
+        if (verified && JSON.stringify(record.authority) !== JSON.stringify(verified.binding)) {
+          record.authority = verified.binding;
         }
         for (const code of activityCodes(action as Extract<Action, { type: 'activity' }>)) {
           push(code);

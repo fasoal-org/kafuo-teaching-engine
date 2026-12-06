@@ -223,6 +223,21 @@ export interface ActivityHelp {
 }
 
 /**
+ * GTP fix-plan V1.1 C2: what a checked or graded activity is checked against (g5.v16
+ * only; pinned versions never carry an activity). Written by the generation gate after it
+ * verified the binding; the grader reads it directly. A grading secret's neighbour: the
+ * learner delivery allowlist never carries it.
+ * - `guide_item`: one teacher-guide item of the book (its content unit, its question number
+ *   and part letter);
+ * - `bank`: one approved question-bank item at one revision;
+ * - `calculation`: the one closed calculation the prompt states.
+ */
+export type ActivityAuthority =
+  | { source: 'guide_item'; unitId: string; number: number; letter?: string; part?: string }
+  | { source: 'bank'; questionId: number; rowVersion: number }
+  | { source: 'calculation' };
+
+/**
  * Activity — a response-expected formative task inside a slide (GTP DG5-WP4). The
  * lecture waits on it; its evidence is formative only (never mastery). Formal
  * assessment stays in quiz scenes.
@@ -236,6 +251,8 @@ export interface ActivityAction extends ActionBase {
   options?: ActivityOption[];
   evaluation: ActivityEvaluation;
   key?: ActivityKey;
+  /** GTP fix-plan V1.1 C2 (0.11.8): the verified binding a checked activity is graded by. */
+  authority?: ActivityAuthority;
   timer?: ActivityTimer;
   help?: ActivityHelp;
 }

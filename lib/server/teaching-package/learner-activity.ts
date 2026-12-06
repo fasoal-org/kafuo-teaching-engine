@@ -31,17 +31,16 @@ import {
   type BoundaryDetectorContext,
   type BoundarySceneInput,
 } from '@/lib/server/teaching-package/attempt-boundary';
-import { activityKeyAuthority } from '@/lib/server/teaching-package/activity-key-authority';
+import {
+  guideBindableItems,
+  verifyActivityBinding,
+  type BindableGuideItem,
+} from '@/lib/server/teaching-package/activity-key-authority';
 import {
   readStageReleaseContext,
   type StageReleaseContext,
 } from '@/lib/server/teaching-package/learner-attempt-hold';
-import {
-  guideAnswerContextOf,
-  guideAnswerGuardFor,
-} from '@/lib/server/teaching-package/guide-answer-context';
-import type { SceneOutline } from '@/lib/types/generation';
-import type { KafuoTeacherGuideAnswer } from '@/lib/types/teaching-package';
+import { guideAnswerContextOf } from '@/lib/server/teaching-package/guide-answer-context';
 import { LEARNER_HANDOFF_STATUSES } from '@/lib/server/teaching-package/editor-grant';
 import { TeachingPackageError } from '@/lib/server/teaching-package/errors';
 import { TEACHING_PACKAGE_STAGE_OWNER } from '@/lib/server/teaching-package/owner';
@@ -123,40 +122,21 @@ export function parseActivityResponse(value: unknown): string | null {
   return value;
 }
 
-/** The approved answers of the units a scene cites, as guide items (grade-time evidence). */
-function guideItemsOfScene(
-  scene: BoundarySceneInput,
-  guideAnswers: StageReleaseContext['guideAnswers'],
-): Array<{ answer: KafuoTeacherGuideAnswer }> {
-  const units = (scene as { sourceContentUnitIds?: unknown }).sourceContentUnitIds;
-  if (!guideAnswers || !Array.isArray(units)) return [];
-  return units.flatMap((unit) => (guideAnswers[String(unit)] ?? []).map((answer) => ({ answer })));
-}
-
 /**
- * GTP remediation round-3 fix 2: the guide plan items of the scene's own outline, rebuilt
- * from the stored outline and the retained run exactly as a single-scene regeneration
- * rebuilds them (`guideAnswerContextOf` → `guideAnswerGuardFor(...).planOf(outline)`): the
- * SAME evidence the generation gate checked the key against (`activityGateFor`). `[]`: the
- * outline holds no keyed item (no guide authority, as at generation). `undefined`: the plan
- * cannot be rebuilt (not a guide-answer Teaching Model, no stored outline or retained run,
- * the scene's outline not stored, a malformed snapshot); the caller then keeps the unit-wide
- * evidence. Pure; never throws. Exported for tests.
+ * GTP fix-plan V1.1 C2: the guide items an activity may be bound to, read from the retained
+ * run exactly as generation read them (`guideAnswerContextOf`: the resolved guide and the
+ * run's prompt unit texts). The grader reads the activity's own binding against them; it
+ * never rebuilds the slide's plan and never falls back to the units' answers (R3-02: the
+ * unit-wide fallback is gone). `undefined`: no guide context (not a guide-answer Teaching
+ * Model, no retained run, a malformed snapshot): only a calculation binding can grade.
+ * Pure; never throws. Exported for tests.
  */
-export function scenePlanGuideItems(input: {
-  scene: { id: string; outlineId?: unknown };
-  outlines: unknown;
+export function bindableGuideItemsOf(input: {
   teachingModel: { key?: string | null; version?: string | null } | null | undefined;
   guideSource: StageReleaseContext['guideSource'];
   language: string | null | undefined;
-}): Array<{ answer: KafuoTeacherGuideAnswer }> | undefined {
-  if (!input.guideSource || !Array.isArray(input.outlines)) return undefined;
-  const outlines = input.outlines as SceneOutline[];
-  const outlineId =
-    typeof input.scene.outlineId === 'string' && input.scene.outlineId
-      ? input.scene.outlineId
-      : input.scene.id;
-  if (!outlines.some((outline) => outline?.id === outlineId)) return undefined;
+}): BindableGuideItem[] | undefined {
+  if (!input.guideSource) return undefined;
   try {
     const context = guideAnswerContextOf({
       teachingModel: input.teachingModel,
@@ -165,8 +145,7 @@ export function scenePlanGuideItems(input: {
       language: input.language,
     });
     if (!context) return undefined;
-    const plan = guideAnswerGuardFor(context, outlines).planOf(outlineId);
-    return (plan?.items ?? []).map((item) => ({ answer: item.answer }));
+    return guideBindableItems(context.resolved, context.unitTexts);
   } catch {
     return undefined;
   }
@@ -185,17 +164,10 @@ export function gradeActivityInScenes(
   /** The same detector context the delivery hold reads (book map, units, guide answers). */
   detectorContext: BoundaryDetectorContext = {},
   /**
-   * GT-05 challenge 2 (g): the guide's approved answers per unit (`readStageReleaseContext`),
-   * the trusted evidence a deterministic key is re-checked against at grade time. Absent:
-   * only a closed calculation in the prompt can authorize the key.
+   * GTP fix-plan V1.1 C2: the guide items the activity's stored binding is read against
+   * ({@link bindableGuideItemsOf}). Absent: only a `calculation` binding can grade.
    */
-  authorityEvidence: Pick<StageReleaseContext, 'guideAnswers'> & {
-    /**
-     * Round-3 fix 2: the scene's own guide plan items ({@link scenePlanGuideItems}), the
-     * generation-time evidence. When present they replace the unit-wide answers.
-     */
-    planItems?: ReadonlyArray<{ answer: KafuoTeacherGuideAnswer }>;
-  } = {},
+  bindingEvidence: { guideItems?: readonly BindableGuideItem[] } = {},
 ): {
   result: ActivityEvaluationResult;
   activity: ActivityAction;
@@ -215,17 +187,17 @@ export function gradeActivityInScenes(
     throw new TeachingPackageError('ACTIVITY_NOT_FOUND', 'no such activity in this scene');
   }
   const evaluated = evaluateActivityResponse(activity, response);
-  // GT-05 challenge 2 (g): the stored key is re-checked against trusted material whatever
-  // wrote it (a Stage generated before the fix, a workbench `patch_stage`, a persistence
-  // write). Without authority a response is `not_gradable` — never right or wrong — and the
-  // generated explanation is not revealed (as `ungradedActivity` removes it at generation).
-  // Only g5.v16 carries activities (pinned versions drop them at the parse).
+  // GT-05 challenge 2 (g), GTP fix-plan V1.1 C2: the stored key is re-checked against its
+  // stored BINDING whatever wrote it (a Stage generated before C2, a workbench `patch_stage`,
+  // a forged binding), with the same verifier the generation gate used. No binding, or one
+  // that does not verify: `not_gradable` — never right or wrong — and the generated
+  // explanation is not revealed. Existing packages without a binding fail closed (a
+  // backfill is a data change for the owner). Only g5.v16 carries activities.
   const unauthoritative =
     activity.evaluation === 'deterministic' &&
     evaluated.status !== 'unanswered' &&
-    activityKeyAuthority(activity, {
-      guideItems:
-        authorityEvidence.planItems ?? guideItemsOfScene(scene, authorityEvidence.guideAnswers),
+    verifyActivityBinding(activity, bindingEvidence.guideItems ?? [], {
+      requireBinding: true,
     }) === null;
   const result: ActivityEvaluationResult = unauthoritative
     ? { status: 'not_gradable', code: 'KEY_INVALID', evidenceClass: 'formative' }
@@ -262,22 +234,15 @@ export async function gradeLearnerActivity(
   }
   // The hold's own context (one read per grade), so a scene the delivery holds is refused
   // here too — not only the scenes a context-free detection would catch.
-  // Round-3 fix 2: the same read also carries the retained run, for the slide's guide plan.
+  // C2: the same read also carries the retained run, for the guide items a binding names.
   const context = await readStageReleaseContext(pool, version.id, request.tenantId, {
     guideSource: true,
   });
-  const scene = (document.scenes as unknown as Array<{ id: string; outlineId?: unknown }>).find(
-    (entry) => entry?.id === request.sceneId,
-  );
-  const planItems = scene
-    ? scenePlanGuideItems({
-        scene,
-        outlines: (document.outline as { outlines?: unknown } | null | undefined)?.outlines,
-        teachingModel: version.teachingModel,
-        guideSource: context.guideSource,
-        language: (document.stage as { language?: string | null } | undefined)?.language,
-      })
-    : undefined;
+  const guideItems = bindableGuideItemsOf({
+    teachingModel: version.teachingModel,
+    guideSource: context.guideSource,
+    language: (document.stage as { language?: string | null } | undefined)?.language,
+  });
   const graded = gradeActivityInScenes(
     document.scenes as unknown as BoundarySceneInput[],
     request.sceneId,
@@ -285,7 +250,7 @@ export async function gradeLearnerActivity(
     request.response,
     request.reveal,
     context.detector,
-    { guideAnswers: context.guideAnswers, ...(planItems ? { planItems } : {}) },
+    guideItems ? { guideItems } : {},
   );
   return {
     versionId: version.id,

@@ -71,6 +71,7 @@ import {
   withGuideItems,
   type GuideOutlinePlan,
   type KeyedGuideItem,
+  type ResolvedGuideItem,
 } from '@/lib/server/teaching-package/guide-answers';
 import type { GuideWrittenAttempt } from '@/lib/server/teaching-package/guide-written-attempts';
 import type { SceneOutline } from '@/lib/types/generation';
@@ -145,6 +146,11 @@ export interface GuideAnswerGuard {
   restore(settlements: ReadonlyArray<Pick<GuideAnswerSettlement, 'outlineId' | 'items'>>): void;
   /** The plan of one outline (settled items out), or undefined when it holds no keyed item. */
   planOf(outlineId: string): GuideOutlinePlan | undefined;
+  /**
+   * GTP fix-plan V1.1 C2: an item's OWN book question text (the activity binding reads it,
+   * as the grader does). Optional: a guard without it binds nothing by restatement.
+   */
+  itemQuestionText?(item: ResolvedGuideItem): string;
   /** Every outline's plan, settled items out (what a resumed run injects). */
   effectivePlans(): Map<string, GuideOutlinePlan>;
   /** Per solution slide, the exercises a settlement removed (its «left out» note). */
@@ -1157,6 +1163,9 @@ export function createGuideAnswerGuard(options: {
       }
     },
     planOf: effective,
+    // GTP fix-plan V1.1 C2: the item's own question text (`bookText` reads only its unit,
+    // label, element, number and letter).
+    itemQuestionText: (item) => bookText(item as KeyedGuideItem),
     effectivePlans() {
       const result = new Map<string, GuideOutlinePlan>();
       for (const id of plans.keys()) {

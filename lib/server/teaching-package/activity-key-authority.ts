@@ -38,7 +38,7 @@
  *
  * Pure; never throws; logs nothing (keys and answers are grading secrets).
  */
-import type { ActivityAction } from '@openmaic/dsl';
+import type { ActivityAction, ActivityAuthority } from '@openmaic/dsl';
 
 import {
   activityKeyEvaluable,
@@ -54,10 +54,24 @@ import {
   parseMath,
   parseSingleNumber,
 } from '@/lib/math-evaluator';
-import { numberKeyIsApproved, statesApproved } from '@/lib/server/teaching-package/check-quiz-keys';
+import {
+  numberKeyIsApproved,
+  restatesBookItem,
+  statesApproved,
+} from '@/lib/server/teaching-package/check-quiz-keys';
 import { normalizeGuideUnit } from '@/lib/server/teaching-package/guide-answer-compare';
-import type { KeyedGuideItem } from '@/lib/server/teaching-package/guide-answers';
-import type { KafuoTeacherGuideAnswer } from '@/lib/types/teaching-package';
+import {
+  guideItemQuestionText,
+  parseGuideLabel,
+  type KeyedGuideItem,
+  type ModelAnswerGuideItem,
+  type ResolvedGuideItem,
+  type ResolvedTeacherGuide,
+} from '@/lib/server/teaching-package/guide-answers';
+import type {
+  KafuoTeacherGuideAnswer,
+  KafuoTeacherGuideModelAnswer,
+} from '@/lib/types/teaching-package';
 
 type KeyedActivity = Pick<
   ActivityAction,
@@ -417,6 +431,180 @@ export function activityKeyAuthority(
     statesCalculation(key, computed)
   ) {
     return 'deterministic_calculation';
+  }
+  return null;
+}
+
+// ── GTP fix-plan V1.1 C2: the activity's authority binding ─────────────────────────────
+
+/**
+ * C2: one teacher-guide item an activity may be bound to, with its own book question text
+ * (`guideItemQuestionText`; '' when the unit text is unknown). A keyed item carries its
+ * approved `answer`; a reference item its `modelAnswer` (C1, open text).
+ */
+export interface BindableGuideItem {
+  contentUnitId: string;
+  number: number | null;
+  letter: string | null;
+  display: string;
+  answer?: KafuoTeacherGuideAnswer;
+  modelAnswer?: KafuoTeacherGuideModelAnswer;
+  questionText: string;
+}
+
+/** C2: a resolved guide item as a bindable one (its question text given). */
+export function bindableGuideItem(
+  item: ResolvedGuideItem & { answer?: KafuoTeacherGuideAnswer; modelAnswer?: unknown },
+  questionText: string,
+): BindableGuideItem {
+  return {
+    contentUnitId: String(item.contentUnitId),
+    number: item.number,
+    letter: item.letter,
+    display: item.display,
+    ...(item.answer ? { answer: item.answer } : {}),
+    ...(item.modelAnswer ? { modelAnswer: item.modelAnswer as KafuoTeacherGuideModelAnswer } : {}),
+    questionText,
+  };
+}
+
+/**
+ * C2 (grade time): every item of a resolved guide an activity can be bound to — its keyed
+ * items and its reference items with a model answer — each with its own question text read
+ * from the run's prompt unit texts (the SAME texts the generation gate read).
+ */
+export function guideBindableItems(
+  resolved: Pick<ResolvedTeacherGuide, 'keyed' | 'modelAnswers'>,
+  unitTexts: ReadonlyMap<string, string>,
+): BindableGuideItem[] {
+  const textOf = (item: ResolvedGuideItem) =>
+    guideItemQuestionText(unitTexts.get(String(item.contentUnitId)) ?? '', item);
+  return [
+    ...resolved.keyed.map((item: KeyedGuideItem) => bindableGuideItem(item, textOf(item))),
+    ...resolved.modelAnswers.map((item: ModelAnswerGuideItem) =>
+      bindableGuideItem(item, textOf(item)),
+    ),
+  ];
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+const sameLetter = (a: string | null | undefined, b: string | null | undefined) =>
+  (a ?? null) === (b ?? null);
+
+/**
+ * C2: the ONE guide item an activity's `authority` names, or null (none, an unknown item,
+ * or more than one match). Two forms: the gate's stored binding (`unitId`, `number`,
+ * `letter`) and the author's reference (`item`: the label the slide names it by, «1A»,
+ * «س11b»), read with `parseGuideLabel`.
+ */
+export function resolveGuideBinding(
+  raw: unknown,
+  items: readonly BindableGuideItem[],
+): BindableGuideItem | null {
+  if (!isRecord(raw) || raw.source !== 'guide_item') return null;
+  let matches: BindableGuideItem[];
+  if (typeof raw.unitId === 'string' && Number.isInteger(raw.number)) {
+    const letter = typeof raw.letter === 'string' ? raw.letter : null;
+    matches = items.filter(
+      (item) =>
+        item.contentUnitId === raw.unitId &&
+        item.number === raw.number &&
+        sameLetter(item.letter, letter),
+    );
+  } else if (typeof raw.item === 'string') {
+    const label = parseGuideLabel(raw.item);
+    if (label.number === null) return null;
+    matches = items.filter(
+      (item) => item.number === label.number && sameLetter(item.letter, label.letter),
+    );
+  } else {
+    return null;
+  }
+  const distinct = new Map(
+    matches.map((item) => [`${item.contentUnitId}|${item.number}|${item.letter ?? ''}`, item]),
+  );
+  return distinct.size === 1 ? [...distinct.values()][0]! : null;
+}
+
+/** C2: the prompt names the item by its label as the slide names it («1A», «س11b»). */
+function citesItem(prompt: string, item: BindableGuideItem): boolean {
+  const label = normalizeDigits(item.display).replace(/\s+/gu, '');
+  if (label === '') return false;
+  const escaped = label.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+  return new RegExp(`(?<![\\p{L}\\p{N}])${escaped}(?![\\p{L}\\p{N}])`, 'u').test(
+    normalizeDigits(prompt),
+  );
+}
+
+/**
+ * C2: the prompt cites the item (its label) or restates it (the check-quiz statement rule:
+ * the item's own question text, no added or dropped negation).
+ */
+export function promptNamesItem(
+  prompt: string | null | undefined,
+  item: BindableGuideItem,
+): boolean {
+  const text = typeof prompt === 'string' ? prompt : '';
+  return (
+    citesItem(text, item) ||
+    restatesBookItem(text, item.questionText === '' ? null : item.questionText, item.number)
+  );
+}
+
+/** C2: a verified binding: its authority kind, the binding to store, and the bound item. */
+export interface VerifiedActivityBinding {
+  authority: ActivityKeyAuthority;
+  binding: ActivityAuthority;
+  item?: BindableGuideItem;
+}
+
+function canonicalGuideBinding(item: BindableGuideItem): ActivityAuthority | null {
+  if (item.number === null) return null;
+  return {
+    source: 'guide_item',
+    unitId: item.contentUnitId,
+    number: item.number,
+    ...(item.letter ? { letter: item.letter } : {}),
+  };
+}
+
+/**
+ * C2: the ONE function both the generation gate and the grader call. An activity's key is
+ * checked against its binding only:
+ * - `guide_item`: the named item is one of `items`, the prompt cites or restates it, and the
+ *   key IS that item's approved answer ({@link activityKeyAuthority} against that one item:
+ *   value matching alone is never the binding);
+ * - `calculation`: the one closed calculation the prompt states, the key its value. At
+ *   generation (`requireBinding` off) the gate binds a verified calculation itself; at grade
+ *   time (`requireBinding`) the stored binding must say so.
+ * Anything else — no binding, an unknown or ambiguous item, a `bank` binding (the TE cannot
+ * read the bank) — is `null`: never scored. Pure; never throws.
+ */
+export function verifyActivityBinding(
+  activity: KeyedActivity & { authority?: unknown },
+  items: readonly BindableGuideItem[],
+  options: { requireBinding?: boolean } = {},
+): VerifiedActivityBinding | null {
+  if (activity.evaluation !== 'deterministic') return null;
+  const raw = activity.authority;
+  if (isRecord(raw) && raw.source === 'guide_item') {
+    const item = resolveGuideBinding(raw, items);
+    const binding = item ? canonicalGuideBinding(item) : null;
+    if (
+      item &&
+      binding &&
+      item.answer &&
+      promptNamesItem(activity.prompt, item) &&
+      activityKeyAuthority(activity, { guideItems: [{ answer: item.answer }] }) === 'teacher_guide'
+    ) {
+      return { authority: 'teacher_guide', binding, item };
+    }
+  }
+  if (options.requireBinding && !(isRecord(raw) && raw.source === 'calculation')) return null;
+  if (activityKeyAuthority(activity, {}) === 'deterministic_calculation') {
+    return { authority: 'deterministic_calculation', binding: { source: 'calculation' } };
   }
   return null;
 }

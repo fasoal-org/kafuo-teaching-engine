@@ -1019,6 +1019,7 @@
     "feedbackShownAtSubmission": "The feedback was shown when you submitted.",
     "explanationUnavailable": "The explanation is not available.",
     "notSavedYet": "Your result is not saved yet. It does not count until it is saved.",
+    "cannotRecordHere": "This answer can't be recorded here.",
     "notConfirmedAnswerAgain": "We couldn't confirm your answers were saved. You can answer again.",
     "answerAgain": "Answer again",
     "lineage": {

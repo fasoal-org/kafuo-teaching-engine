@@ -820,11 +820,13 @@ describe('GTP fix-plan V1.1 K1: 403 teaching_stage_staff_preview_only is a refus
         { status: 403 },
       ),
     ) as unknown as typeof fetch & ReturnType<typeof vi.fn>;
+  // Lead (Phase B, labelled): the refusal record also names the refusal (neutral copy).
   const refusedRecord = {
     recorded: false,
     recordState: 'failed',
     retryable: false,
     provenance: null,
+    refusal: 'staff_preview_only',
   };
   const pendingOf = () =>
     pendingQuizGrades(openActivityPartition(), { stageId: 'stage-k1', sceneId: 'scene-quiz' });
@@ -1227,6 +1229,40 @@ describe('GTP fix-plan V1.1 B3: quiz review restore', () => {
     ).toBe('answered_elsewhere');
     expect(host.textContent).toContain('quiz.answerAgain');
     expect(quiet).not.toHaveBeenCalled();
+  });
+
+  // Lead (Phase B): the staff-preview refusal says neutrally that the answer cannot be
+  // recorded here (never "not saved yet", which promises a later save); any other
+  // definitive refusal keeps its copy.
+  it('K1 copy: a staff-preview refusal shows cannotRecordHere; another refusal keeps notSavedYet', async () => {
+    savePendingQuizGrade(openActivityPartition(), ENTRY_B3);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        Response.json(
+          { error: { code: 'teaching_stage_staff_preview_only', retryable: false } },
+          { status: 403 },
+        ),
+      ),
+    );
+    const refused = await mountB3();
+    expect(refused.textContent).toContain('quiz.cannotRecordHere');
+    expect(refused.textContent).not.toContain('quiz.notSavedYet');
+    unmountAll();
+    window.localStorage.clear();
+    savePendingQuizGrade(openActivityPartition(), ENTRY_B3);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        Response.json(
+          { error: { code: 'teaching_stage_quiz_rejected', retryable: false } },
+          { status: 422 },
+        ),
+      ),
+    );
+    const other = await mountB3();
+    expect(other.textContent).toContain('quiz.notSavedYet');
+    expect(other.textContent).not.toContain('quiz.cannotRecordHere');
   });
 
   // GTP fix-plan V1.1 B5 (K4): the review says the explanation is unavailable (a changed bank

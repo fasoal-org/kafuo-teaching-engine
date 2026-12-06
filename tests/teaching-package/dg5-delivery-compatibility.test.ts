@@ -275,7 +275,13 @@ describe('WP4-T3 server activity grader (pure part)', () => {
   // GT-05 challenge 2 (fixture correction): the grader re-checks key authority. The shared
   // fixture's key carries a unit («5 cm») a unitless calculation («٢ + ٣») cannot back, so
   // it has none; the graded fixture keys the calculation's own value («5»).
-  const GRADED = { ...ACTIVITY, key: { kind: 'numeric', value: '5' } };
+  // GTP fix-plan V1.1 C2 (fixture, labelled): plus the gate's stored calculation binding;
+  // the grader reads the binding and fails closed without it.
+  const GRADED = {
+    ...ACTIVITY,
+    key: { kind: 'numeric', value: '5' },
+    authority: { source: 'calculation' },
+  };
   const scenes = [slide([{ id: 's', type: 'speech', text: 'نجمع' }, GRADED])];
 
   it('grades against the stored key; reveal adds the explanation only after a response', () => {

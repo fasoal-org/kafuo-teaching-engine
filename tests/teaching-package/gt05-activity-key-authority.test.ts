@@ -14,8 +14,8 @@ import { screenNonDevelopmentActions } from '@openmaic/generation';
 import { assessActivityKey } from '@/lib/interaction/activity';
 import { verifyCheckQuizKeys } from '@/lib/server/teaching-package/check-quiz-keys';
 import {
+  bindableGuideItemsOf,
   gradeActivityInScenes,
-  scenePlanGuideItems,
 } from '@/lib/server/teaching-package/learner-activity';
 import {
   activityGateFor,
@@ -239,12 +239,37 @@ describe('GT-05 at the gate (g5.v16): unscored, never scored on self-agreement',
       checkNarration: () => [],
     }) as unknown as GuideAnswerGuard;
 
-  it('keeps a source-backed key as a scored activity', () => {
-    const gate = activityGateFor(V16, 'MATH', guardWith([num(12, 'سم')]), slide)!;
-    const backed = numeric('12', { unit: 'سم' });
+  // GTP fix-plan V1.1 C2 (changed expectation, labelled): a source-backed key is scored only
+  // through its binding — the author names the item («1A») and the prompt cites it; the
+  // same key with no binding (value matching alone) has no authority.
+  it('keeps a source-backed key as a scored activity (C2: only when bound)', () => {
+    const bound = {
+      contentUnitId: 'u-1',
+      label: '1A',
+      element: 'try_it',
+      number: 1,
+      letter: 'A',
+      display: '1A',
+      answer: num(12, 'سم'),
+    };
+    const guard = {
+      planOf: (id: string) => (id === 'o1' ? { role: 'try', items: [bound] } : undefined),
+      checkNarration: () => [],
+      itemQuestionText: () => '',
+    } as unknown as GuideAnswerGuard;
+    const gate = activityGateFor(V16, 'MATH', guard, slide)!;
+    const backed = {
+      ...numeric('12', { unit: 'سم' }),
+      prompt: 'ما طول الضلع في السؤال 1A؟',
+      authority: { source: 'guide_item', item: '1A' },
+    } as unknown as Action;
     expect(gate.check([backed])).toEqual([]);
     const step = { ...backed, pattern: 'step_completion' } as Action;
     expect(gate.check([step])).toEqual([]);
+    const unbound = { ...numeric('12', { unit: 'سم' }), prompt: 'ما طول الضلع في السؤال 1A؟' };
+    expect(gate.check([unbound as Action]).map((finding) => finding.code)).toContain(
+      'ACTIVITY_KEY_UNAUTHORITATIVE',
+    );
   });
 
   it('PHYSICS, CHEMISTRY, BIOLOGY: an unauthoritative key is kept acknowledged, key and explanation out, with no re-ask', async () => {
@@ -590,7 +615,14 @@ describe('GT-05 challenge 2: the key is the approved answer, never close to it',
 
 describe('GT-05 challenge 2 (g): the grader re-checks key authority at grade time', () => {
   const explanation = 'الطول 12 سم لأن';
-  const scene = (key: Record<string, unknown>, prompt = 'ما طول الضلع؟') => ({
+  // GTP fix-plan V1.1 C2 (changed fixtures, labelled): the grader reads the activity's
+  // stored binding against the guide items (no unit-wide answers, no plan rebuild).
+  const BINDING = { source: 'guide_item', unitId: 'u-1', number: 1, letter: 'A' };
+  const scene = (
+    key: Record<string, unknown>,
+    prompt = 'ما طول الضلع في السؤال 1A؟',
+    authority: unknown = BINDING,
+  ) => ({
     id: 'scene-1',
     type: 'slide',
     title: 'الطول',
@@ -606,13 +638,22 @@ describe('GT-05 challenge 2 (g): the grader re-checks key authority at grade tim
         inputType: 'numeric',
         evaluation: 'deterministic',
         key: { kind: 'numeric', ...key },
+        ...(authority ? { authority } : {}),
         help: { hint: 'قِس', explanation },
       },
     ],
   });
-  const guideAnswers = { 'u-1': [{ type: 'number' as const, value: 12, unit: 'سم' }] };
+  const bindable = (answer: KeyedGuideItem['answer'], number = 1, letter: string | null = 'A') => ({
+    contentUnitId: 'u-1',
+    number,
+    letter,
+    display: `${number}${letter ?? ''}`,
+    answer,
+    questionText: '',
+  });
+  const guideItems = [bindable({ type: 'number' as const, value: 12, unit: 'سم' })];
 
-  it('a key authorized at generation still grades with the guide answers the grader loads', () => {
+  it('a key authorized at generation still grades through its stored binding', () => {
     const scenes = [scene({ value: '12', unit: 'سم' })] as never;
     const right = gradeActivityInScenes(
       scenes,
@@ -622,7 +663,7 @@ describe('GT-05 challenge 2 (g): the grader re-checks key authority at grade tim
       true,
       {},
       {
-        guideAnswers,
+        guideItems,
       },
     );
     expect(right.result.status).toBe('correct');
@@ -635,7 +676,7 @@ describe('GT-05 challenge 2 (g): the grader re-checks key authority at grade tim
       false,
       {},
       {
-        guideAnswers,
+        guideItems,
       },
     );
     expect(wrong.result.status).toBe('incorrect');
@@ -653,7 +694,7 @@ describe('GT-05 challenge 2 (g): the grader re-checks key authority at grade tim
           true,
           {},
           {
-            guideAnswers,
+            guideItems,
           },
         );
         expect(graded.result.status).toBe('not_gradable');
@@ -661,88 +702,58 @@ describe('GT-05 challenge 2 (g): the grader re-checks key authority at grade tim
       }
       // A blank stays unanswered (the backend's existence check posts a null response).
       expect(
-        gradeActivityInScenes(scenes, 'scene-1', 'act-1', null, true, {}, { guideAnswers }).result
+        gradeActivityInScenes(scenes, 'scene-1', 'act-1', null, true, {}, { guideItems }).result
           .status,
       ).toBe('unanswered');
     }
-    // No guide answers loaded: only a closed calculation can authorize.
-    const calc = [scene({ value: '5' }, 'كم ناتج 15 ÷ 3؟')] as never;
+    // C2: a calculation grades only with its stored `calculation` binding.
+    const calc = [scene({ value: '5' }, 'كم ناتج 15 ÷ 3؟', { source: 'calculation' })] as never;
     expect(gradeActivityInScenes(calc, 'scene-1', 'act-1', '5', false).result.status).toBe(
       'correct',
     );
-    const wrongCalc = [scene({ value: '6' }, 'كم ناتج 15 ÷ 3؟')] as never;
+    const unboundCalc = [scene({ value: '5' }, 'كم ناتج 15 ÷ 3؟', null)] as never;
+    expect(gradeActivityInScenes(unboundCalc, 'scene-1', 'act-1', '5', false).result.status).toBe(
+      'not_gradable',
+    );
+    const wrongCalc = [
+      scene({ value: '6' }, 'كم ناتج 15 ÷ 3؟', { source: 'calculation' }),
+    ] as never;
     expect(gradeActivityInScenes(wrongCalc, 'scene-1', 'act-1', '6', false).result.status).toBe(
       'not_gradable',
     );
   });
 
-  // GTP remediation round-3 fix 2: the grader rebuilds the SAME evidence generation used
-  // (the slide's own guide plan items), so a key's authority is the same at both times.
-  it('round-3 fix 2: another unit item sharing the answer never turns a valid key not_gradable', () => {
+  // GTP fix-plan V1.1 C2 (supersedes round-3 fix 2, labelled): the binding names ONE item,
+  // so another item of the unit sharing the answer never matters, and the grader neither
+  // rebuilds the plan nor reads the unit-wide answers (R3-02).
+  it('C2: the binding names one item; another unit item sharing the answer never matters', () => {
     const twelve = { type: 'number' as const, value: 12 };
-    const probe = {
-      ...scene({ value: '12' }, 'ما ناتج السؤال الثالث؟'),
-      sourceContentUnitIds: ['u-ex'],
-    };
-    // The slide's plan holds item 3 (12); the unit also holds item 5 (12) / item 6 (12.1).
-    for (const unitAnswers of [
-      [twelve, { type: 'number' as const, value: 5 }, twelve],
-      [twelve, { type: 'number' as const, value: 12.1 }],
-    ]) {
-      const evidence = { guideAnswers: { 'u-ex': unitAnswers }, planItems: [{ answer: twelve }] };
-      const right = gradeActivityInScenes(
-        [probe] as never,
-        'scene-1',
-        'act-1',
-        '12',
-        true,
-        {},
-        evidence,
-      );
-      expect(right.result.status).toBe('correct');
-      const wrong = gradeActivityInScenes(
-        [probe] as never,
-        'scene-1',
-        'act-1',
-        '13',
-        false,
-        {},
-        evidence,
-      );
-      expect(wrong.result.status).toBe('incorrect');
-    }
-    // No plan item for the slide (generation had none): no guide authority, as at generation.
-    expect(
-      gradeActivityInScenes(
-        [probe] as never,
-        'scene-1',
-        'act-1',
-        '12',
-        false,
-        {},
-        {
-          guideAnswers: { 'u-ex': [twelve] },
-          planItems: [],
-        },
-      ).result.status,
-    ).toBe('not_gradable');
-    // A real mismatch with the plan still fails closed.
-    expect(
-      gradeActivityInScenes(
-        [probe] as never,
-        'scene-1',
-        'act-1',
-        '12',
-        false,
-        {},
-        {
-          planItems: [{ answer: { type: 'number' as const, value: 7 } }],
-        },
-      ).result.status,
-    ).toBe('not_gradable');
+    const items = [
+      bindable(twelve, 3, null),
+      bindable(twelve, 5, null),
+      bindable({ type: 'number' as const, value: 12.1 }, 6, null),
+    ];
+    const bound = (number: number) =>
+      [
+        scene({ value: '12' }, 'ما ناتج السؤال 3 ؟', {
+          source: 'guide_item',
+          unitId: 'u-1',
+          number,
+        }),
+      ] as never;
+    const grade = (scenes: never, response: string, evidence: { guideItems?: never[] }) =>
+      gradeActivityInScenes(scenes, 'scene-1', 'act-1', response, false, {}, evidence).result
+        .status;
+    expect(grade(bound(3), '12', { guideItems: items as never[] })).toBe('correct');
+    expect(grade(bound(3), '13', { guideItems: items as never[] })).toBe('incorrect');
+    // The binding names item 6 (12.1): the key 12 is not its approved answer.
+    expect(grade(bound(6), '12', { guideItems: items as never[] })).toBe('not_gradable');
+    // An unknown item, or no guide items loaded: fail closed.
+    expect(grade(bound(9), '12', { guideItems: items as never[] })).toBe('not_gradable');
+    expect(grade(bound(3), '12', {})).toBe('not_gradable');
   });
 
-  it('round-3 fix 2: the plan items are rebuilt from the stored outline like a regeneration', () => {
+  it('C2: the bindable guide items are read from the retained run like generation read them', () => {
     const snapshot = {
       bookStructure: {
         templateVersionId: '3',
@@ -783,41 +794,21 @@ describe('GT-05 challenge 2 (g): the grader re-checks key authority at grade tim
       },
     ];
     const units = [{ unitId: '6234', normalizedText: '1A) الأعداد 3، 6، 9 … ما الحد التالي؟' }];
-    const input = {
-      scene: { id: 'scene-1', outlineId: 'o-try' },
-      outlines,
-      teachingModel: V16,
-      guideSource: { snapshot, units },
-      language: 'ar',
-    };
-    expect(scenePlanGuideItems(input)?.map((item) => item.answer)).toEqual([
-      { type: 'number', value: 12 },
+    // C2 (labelled): the grader reads the guide's bindable items (no plan rebuild): the item,
+    // its label and its own question text, from the retained run as generation read them.
+    void outlines;
+    const input = { teachingModel: V16, guideSource: { snapshot, units }, language: 'ar' };
+    const items = bindableGuideItemsOf(input);
+    expect(items?.map((entry) => [entry.contentUnitId, entry.number, entry.letter])).toEqual([
+      ['6234', 1, 'A'],
     ]);
-    // A stored outline with no keyed item: no guide evidence (as generation had none).
-    const explain = {
-      ...outlines[0],
-      id: 'o-explain',
-      order: 0,
-      contentRole: 'explanation',
-      sourceContentUnitIds: [],
-    };
+    expect(items?.[0]?.answer).toEqual({ type: 'number', value: 12 });
+    expect(items?.[0]?.questionText).toContain('ما الحد التالي');
+    // No guide context (a pinned non-guide model, no retained run): undefined.
     expect(
-      scenePlanGuideItems({
-        ...input,
-        outlines: [explain, ...outlines],
-        scene: { id: 'scene-0', outlineId: 'o-explain' },
-      }),
-    ).toEqual([]);
-    // Cannot be rebuilt (the scene's outline is not stored, a pinned non-guide model, no
-    // stored outline, no retained run): undefined, so the grader keeps the unit-wide evidence.
-    expect(
-      scenePlanGuideItems({ ...input, scene: { id: 'scene-1', outlineId: 'o-x' } }),
+      bindableGuideItemsOf({ ...input, teachingModel: { key: 'g5', version: 'g5.v8' } }),
     ).toBeUndefined();
-    expect(
-      scenePlanGuideItems({ ...input, teachingModel: { key: 'g5', version: 'g5.v8' } }),
-    ).toBeUndefined();
-    expect(scenePlanGuideItems({ ...input, outlines: undefined })).toBeUndefined();
-    expect(scenePlanGuideItems({ ...input, guideSource: undefined })).toBeUndefined();
+    expect(bindableGuideItemsOf({ ...input, guideSource: undefined })).toBeUndefined();
   });
 
   it('pinned versions never carry an activity: the parse screen drops it', () => {

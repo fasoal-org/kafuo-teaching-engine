@@ -435,19 +435,32 @@ export function quizUnitsNotTestedOf(
  * statement, with no added or dropped negation (review H1).
  */
 function stemStatesBookStatement(question: QuizQuestion, reference: CheckQuizReference): boolean {
-  const stem = normalizeGuideText(question.question ?? '');
+  return restatesBookItem(question.question ?? '', reference.question, reference.item.number);
+}
+
+/**
+ * The check-quiz statement rule (review H1), shared with the in-slide activity binding
+ * (GTP fix-plan V1.1 C2): a stem restates a book item when it contains the item's own
+ * question text, with no added or dropped negation.
+ */
+export function restatesBookItem(
+  stemText: string,
+  itemQuestion: string | null,
+  itemNumber: number | null,
+): boolean {
+  const stem = normalizeGuideText(stemText);
   // The item's text; for a one-item check only (read whole: no item number), also its
   // statement — every line after the box title that is not an instruction ending in
   // «:», joined, so a statement wrapped over lines is matched whole (re-review N1;
   // follow-on review: never another item's line, never one line of a wrapped one).
-  const lines = (reference.question ?? '')
+  const lines = (itemQuestion ?? '')
     .split('\n')
     .map((line) => line.trim())
     .filter((line) => line !== '');
   const statementLines = lines.slice(1).filter((line) => !/[:：]$/.test(line));
   const statements = [
-    reference.question ?? '',
-    ...(reference.item.number === null ? [statementLines.join(' ')] : []),
+    itemQuestion ?? '',
+    ...(itemNumber === null ? [statementLines.join(' ')] : []),
   ]
     .map((text) => normalizeGuideText(text))
     .filter((text) => text.length >= 8);

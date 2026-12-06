@@ -33,6 +33,9 @@ const scenes = [
         inputType: 'numeric',
         evaluation: 'deterministic',
         key: { kind: 'numeric', value: '5' },
+        // GTP fix-plan V1.1 C2 (fixture, labelled): the gate's stored calculation binding;
+        // without it the grader fails closed.
+        authority: { source: 'calculation' },
         timer: { durationMs: 30_000 },
         help: { hint: 'اقسم', explanation: EXPLANATION },
       },
