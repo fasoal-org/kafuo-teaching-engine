@@ -528,10 +528,11 @@ export function numberKeyIsApproved(
  * dropped. Returns the failure reason, or `null` when verified.
  */
 function typedKeyFailure(question: QuizQuestion, reference: CheckQuizReference): string | null {
-  const problem = typedKeyProblem(question);
+  // C-review m10: reached only with `typedAnswers` (g5.v16): the key reads as g5.v16 grades.
+  const problem = typedKeyProblem(question, { gtp11: true });
   if (problem) return problem;
   const approved = reference.item.answer;
-  const keys = answerKeysOfQuestion(question);
+  const keys = answerKeysOfQuestion(question, { gtp11: true });
   if (question.type === 'numeric') {
     if (approved.type !== 'number') return 'a numeric key needs a numeric book answer';
     const key = keys[0];

@@ -385,7 +385,8 @@ export function ActivityPanel({
   const submittable =
     state.phase === 'answering' &&
     (action.inputType === 'numeric' || action.inputType === 'math_expression'
-      ? checkTypedInput(action.inputType, state.draft) === 'readable'
+      ? // C-review m10: an activity (g5.v16 only) reads as its `gtp11` key does.
+        checkTypedInput(action.inputType, state.draft, { gtp11: true }) === 'readable'
       : state.draft.trim() !== '');
 
   /** Today's local rule on a submitted state (a stripped key: grading unavailable). */
@@ -1026,6 +1027,7 @@ export function ActivityPanel({
                 (action as { expectedUnit?: string }).expectedUnit ??
                 (action.key?.kind === 'numeric' ? action.key.unit : undefined)
               }
+              gtp11
             />
           ) : (
             <textarea

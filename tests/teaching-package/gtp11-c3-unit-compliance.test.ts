@@ -75,10 +75,13 @@ describe('C3 unit compliance (learner vs task, at grade time)', () => {
     expect(grade(keyed, '90 كيلومتر')).toMatchObject({ status: 'correct' });
     expect(grade(keyed, '90 km')).toMatchObject({ status: 'correct' });
     expect(grade(keyed, '90 م')).toMatchObject({ status: 'incorrect', code: 'WRONG_UNIT' });
-    // The evaluator alone (no activity, no binding): the same alias reading.
-    expect(compareAnswer('5 كيلومتر', { type: 'numeric', value: '5', unit: 'كم' }).outcome).toBe(
-      'correct',
-    );
+    // The evaluator alone (no activity, no binding): the same alias reading for a g5.v16
+    // key. C-review m10 (changed fixture, labelled): `rules: 'gtp11'` added; a key without
+    // it (a pinned version) keeps the pre-C3 reading (gtp11-creview-minor-m10).
+    expect(
+      compareAnswer('5 كيلومتر', { type: 'numeric', value: '5', unit: 'كم', rules: 'gtp11' })
+        .outcome,
+    ).toBe('correct');
   });
 
   it('a unitless bound answer never requires a unit (no derivation from nothing)', () => {

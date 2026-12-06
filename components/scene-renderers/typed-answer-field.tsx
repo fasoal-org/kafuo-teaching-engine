@@ -28,6 +28,7 @@ export function TypedAnswerField({
   unit,
   trueLabel,
   falseLabel,
+  gtp11 = false,
 }: {
   type: TypedAnswerType;
   value?: string;
@@ -37,6 +38,8 @@ export function TypedAnswerField({
   unit?: string;
   trueLabel?: string;
   falseLabel?: string;
+  /** GTP fix-plan V1.1 C-review m10: a g5.v16 input (an activity) reads as its key will. */
+  gtp11?: boolean;
 }) {
   const { t } = useI18n();
 
@@ -73,7 +76,7 @@ export function TypedAnswerField({
     );
   }
 
-  const check = checkTypedInput(type, value ?? '');
+  const check = checkTypedInput(type, value ?? '', { gtp11 });
   const message =
     check === 'ambiguous'
       ? t('quiz.ambiguousNumber')

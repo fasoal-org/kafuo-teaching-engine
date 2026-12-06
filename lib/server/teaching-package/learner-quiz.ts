@@ -33,6 +33,7 @@ import type { Queryable } from '@openmaic/storage/document/pg';
 import { readRetainedVersionContext, readVersion } from '@/lib/persistence/teaching-package';
 import { resolveAnswerKeyToValue, toArray } from '@/lib/quiz/grading';
 import { getOwnerScopedDocumentStore } from '@/lib/server/agent-runtime/owner-scoped-documents';
+import { isDevelopmentTeachingModel } from '@/lib/server/teaching-package/book-coverage';
 import { LEARNER_HANDOFF_STATUSES } from '@/lib/server/teaching-package/editor-grant';
 import { TeachingPackageError } from '@/lib/server/teaching-package/errors';
 import {
@@ -175,6 +176,7 @@ function gradeQuestion(
   question: QuizQuestion,
   submitted: string[] | undefined,
   reveal: boolean,
+  options: { gtp11?: boolean },
 ): LearnerQuestionGrade {
   const possible = typeof question.points === 'number' ? question.points : 1;
   const key = toArray(question.answer);
@@ -200,7 +202,7 @@ function gradeQuestion(
     question.type === 'math_expression' ||
     question.type === 'true_false'
   ) {
-    const keys = answerKeysOfQuestion(question);
+    const keys = answerKeysOfQuestion(question, options);
     if (keys.length === 0) return { ...base, status: 'not_gradable', earned: 0, ...revealed() };
     if (!isAnswered(submitted)) return { ...base, status: 'unanswered', earned: 0, ...revealed() };
     const verdict = gradeTypedResponse(submitted[0]!, keys);
@@ -266,6 +268,11 @@ export function gradeQuizQuestions(
   questions: QuizQuestion[],
   answers: Record<string, string[]>,
   reveal: boolean,
+  /**
+   * GTP fix-plan V1.1 C-review m10: `gtp11` for a g5.v16 version (scientific notation and
+   * unit aliases in its typed keys). Absent: the pinned reading, byte-identical.
+   */
+  options: { gtp11?: boolean } = {},
 ): Pick<LearnerQuizGrade, 'results' | 'earned' | 'possible' | 'pendingPossible'> {
   const known = new Set(questions.map((question) => question.id));
   const unknown = Object.keys(answers).filter((id) => !known.has(id));
@@ -277,7 +284,7 @@ export function gradeQuizQuestions(
     );
   }
   const results = questions.map((question) =>
-    gradeQuestion(question, answers[question.id], reveal),
+    gradeQuestion(question, answers[question.id], reveal, options),
   );
   let earned = 0;
   let possible = 0;
@@ -329,7 +336,9 @@ export async function gradeLearnerQuiz(
   const questions = (content.questions as QuizQuestion[]).filter(
     (question) => isRecord(question) && typeof question.id === 'string',
   );
-  const graded = gradeQuizQuestions(questions, request.answers, request.reveal);
+  const graded = gradeQuizQuestions(questions, request.answers, request.reveal, {
+    gtp11: isDevelopmentTeachingModel(version.teachingModel),
+  });
   return {
     versionId: version.id,
     stageId: version.currentStageId,

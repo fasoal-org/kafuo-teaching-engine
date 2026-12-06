@@ -87,7 +87,9 @@ describe('C4 exact-lexeme reader and scientific notation (R3-07)', () => {
   });
 
   it('scientific notation in every written style, both directions', () => {
-    const key = { type: 'numeric' as const, value: '0.00012' };
+    // C-review m10 (changed fixture, labelled): the scientific reading is a g5.v16 (`gtp11`)
+    // key's only. Was: `{ type: 'numeric', value: '0.00012' }`.
+    const key = { type: 'numeric' as const, value: '0.00012', rules: 'gtp11' as const };
     for (const response of ['1.2e-4', '1.2E-4', '1.2 × 10^-4', '1.2x10^(-4)', '1.2*10^-4']) {
       expect(compareAnswer(response, key).outcome).toBe('correct');
     }
@@ -100,14 +102,21 @@ describe('C4 exact-lexeme reader and scientific notation (R3-07)', () => {
     expect(readExactNumber('1e-400')).toMatchObject({ form: 'scientific' });
     expect(readExactNumber('1e401')).toBeNull();
     expect(readExactNumber('1 × 10^-100000')).toBeNull();
-    expect(compareAnswer('1e401', { type: 'numeric', value: '1' })).toMatchObject({
+    // C-review m10 (changed fixture, labelled): a `gtp11` key. Was: no `rules`.
+    expect(compareAnswer('1e401', { type: 'numeric', value: '1', rules: 'gtp11' })).toMatchObject({
       outcome: 'invalid',
       code: 'NOT_A_NUMBER',
     });
   });
 
   it('a scientific form asked for: another form of the right value is FORM', () => {
-    const key = { type: 'numeric' as const, value: '0.00012', form: 'scientific' as const };
+    // C-review m10 (changed fixture, labelled): a `gtp11` key. Was: no `rules`.
+    const key = {
+      type: 'numeric' as const,
+      value: '0.00012',
+      form: 'scientific' as const,
+      rules: 'gtp11' as const,
+    };
     expect(compareAnswer('1.2 × 10^-4', key)).toMatchObject({ outcome: 'correct' });
     expect(compareAnswer('0.00012', key)).toMatchObject({ outcome: 'incorrect', code: 'FORM' });
   });

@@ -53,6 +53,12 @@ export type AnswerKey =
        * today's rule (within half a unit of the last place).
        */
       rounding?: 'required' | 'at_least';
+      /**
+       * GTP fix-plan V1.1 C-review m10: `gtp11` (g5.v16 keys only) reads scientific notation
+       * (key and response) and the runtime unit aliases (C3/C4). Absent: exactly the
+       * reading before C3, so a pinned version grades byte-identically.
+       */
+      rules?: 'gtp11';
     }
   | {
       type: 'math_expression';
@@ -191,16 +197,26 @@ const MAX_SCIENTIFIC_EXPONENT = 400;
 const NUMBER_PREFIX =
   /^([+-]?)(\d+(?:\.\d+)?|\.\d+)(?:\s*\/\s*(\d+(?:\.\d+)?)|[eE]([+-]?\d+)(?!\p{L})|\s*[×x*·]\s*10\s*\^\s*\(?\s*([+-]?\d+)\s*\)?)?\s*([\s\S]*)$/u;
 
-function readNumberPrefix(raw: string): (NumericReading & { rest: string }) | 'AMBIGUOUS' | null {
+/** C-review m10: the number reading before C4 (no scientific notation), for pinned keys. */
+const LEGACY_NUMBER_PREFIX =
+  /^([+-]?)(\d+(?:\.\d+)?|\.\d+)(?:\s*\/\s*(\d+(?:\.\d+)?))?\s*([\s\S]*)$/;
+
+function readNumberPrefix(
+  raw: string,
+  scientific = true,
+): (NumericReading & { rest: string }) | 'AMBIGUOUS' | null {
   const digits = raw
     .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660))
     .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0));
   if (/\d\s*,\s*\d/.test(digits)) return 'AMBIGUOUS';
-  const match = NUMBER_PREFIX.exec(normalizeDigits(raw).trim());
+  const match = (scientific ? NUMBER_PREFIX : LEGACY_NUMBER_PREFIX).exec(
+    normalizeDigits(raw).trim(),
+  );
   if (!match) return null;
   let value = fromDecimal(match[2]!);
   if (!value) return null;
-  const exponentText = match[4] ?? match[5];
+  const exponentText = scientific ? (match[4] ?? match[5]) : undefined;
+  const restText = scientific ? match[6]! : match[4]!;
   if (match[3] !== undefined) {
     const denominator = fromDecimal(match[3]);
     value = denominator ? div(value, denominator) : null;
@@ -225,16 +241,16 @@ function readNumberPrefix(raw: string): (NumericReading & { rest: string }) | 'A
   const decimals =
     form === 'decimal' ? match[2]!.split('.')[1]!.length : form === 'integer' ? 0 : null;
   const normalized = form === 'scientific' && /^[1-9](?:\.\d+)?$/.test(match[2]!);
-  return { value, decimals, form, normalized, unitText: '', rest: match[6]!.trim() };
+  return { value, decimals, form, normalized, unitText: '', rest: restText.trim() };
 }
 
 /**
  * A numeric answer: a number ({@link readNumberPrefix}), then an optional unit that
  * `parseUnits` reads. A Latin comma between digits is refused (AMBIGUOUS): «3,5» and «3,500»
- * read two ways.
+ * read two ways. C-review m10: scientific notation only for a `gtp11` key.
  */
-function readNumeric(raw: string): NumericReading | 'AMBIGUOUS' | null {
-  const reading = readNumberPrefix(raw);
+function readNumeric(raw: string, scientific: boolean): NumericReading | 'AMBIGUOUS' | null {
+  const reading = readNumberPrefix(raw, scientific);
   if (reading === null || reading === 'AMBIGUOUS') return reading;
   if (reading.rest !== '' && parseUnits(reading.rest) === null) return null;
   return {
@@ -288,11 +304,13 @@ function compareNumeric(
   response: string,
   key: Extract<AnswerKey, { type: 'numeric' }>,
 ): AnswerVerdict {
-  const keyReading = readNumeric(String(key.value));
+  // C-review m10: the C3/C4 readings only for a g5.v16 (`gtp11`) key.
+  const gtp11 = key.rules === 'gtp11';
+  const keyReading = readNumeric(String(key.value), gtp11);
   const keyUnits = key.unit ? parseUnits(key.unit) : null;
   if (keyReading === null || keyReading === 'AMBIGUOUS' || (key.unit && keyUnits === null))
     return verdict('unverifiable', 'KEY_INVALID');
-  const reading = readNumeric(response);
+  const reading = readNumeric(response, gtp11);
   if (reading === 'AMBIGUOUS') return verdict('invalid', 'AMBIGUOUS_NUMBER');
   if (reading === null) return verdict('invalid', 'NOT_A_NUMBER');
   const value = compareNumericValue(reading, keyReading, key);
@@ -328,7 +346,7 @@ function compareNumericValue(
       if (key.unitRequired) return verdict('incorrect', 'MISSING_UNIT');
     } else if (
       !sameUnits(parseUnits(reading.unitText)!, keyUnits) &&
-      !sameAliasedUnits(reading.unitText, key.unit!)
+      !(key.rules === 'gtp11' && sameAliasedUnits(reading.unitText, key.unit!))
     ) {
       return verdict('incorrect', 'WRONG_UNIT');
     }

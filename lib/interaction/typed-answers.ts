@@ -39,7 +39,14 @@ function keyBoolean(raw: unknown): boolean | null {
 }
 
 /** The evaluator keys of a typed quiz question, or `[]` when it has none usable. */
-export function answerKeysOfQuestion(question: QuizQuestion): AnswerKey[] {
+export function answerKeysOfQuestion(
+  question: QuizQuestion,
+  /**
+   * GTP fix-plan V1.1 C-review m10: `gtp11` for a g5.v16 version's quiz — its numeric key
+   * reads scientific notation and the unit aliases. Absent: today's pinned reading.
+   */
+  options: { gtp11?: boolean } = {},
+): AnswerKey[] {
   const answers = Array.isArray(question.answer)
     ? question.answer.filter((entry): entry is string => typeof entry === 'string')
     : [];
@@ -56,6 +63,7 @@ export function answerKeysOfQuestion(question: QuizQuestion): AnswerKey[] {
           ...(typeof rule.decimals === 'number' ? { decimals: rule.decimals } : {}),
           ...(typeof rule.unit === 'string' && rule.unit.trim() ? { unit: rule.unit } : {}),
           ...(rule.unitRequired ? { unitRequired: true } : {}),
+          ...(options.gtp11 ? { rules: 'gtp11' as const } : {}),
         },
       ];
     }
@@ -91,6 +99,8 @@ export function answerKeysOfActivity(key: ActivityKey | undefined): AnswerKey[] 
               // GTP fix-plan V1.1 C4: the task's written form and rounding (absent: today's rule).
               ...(key.form ? { form: key.form } : {}),
               ...(key.rounding ? { rounding: key.rounding } : {}),
+              // C-review m10: activities exist in g5.v16 only.
+              rules: 'gtp11' as const,
             },
           ]
         : [];
@@ -143,8 +153,17 @@ export type TypedInputCheck = 'blank' | 'readable' | 'unreadable' | 'ambiguous';
  * and `،` decimals accepted; a Latin comma between digits is ambiguous). A readable input
  * may still be wrong; this never grades.
  */
-export function checkTypedInput(type: TypedAnswerType, raw: string): TypedInputCheck {
-  const verdict = compareAnswer(raw, FORMAT_PROBES[type]);
+export function checkTypedInput(
+  type: TypedAnswerType,
+  raw: string,
+  /** C-review m10: a g5.v16 input (an activity) reads as its `gtp11` key will. */
+  options: { gtp11?: boolean } = {},
+): TypedInputCheck {
+  const probe = FORMAT_PROBES[type];
+  const verdict = compareAnswer(
+    raw,
+    options.gtp11 && probe.type === 'numeric' ? { ...probe, rules: 'gtp11' } : probe,
+  );
   if (verdict.outcome === 'blank') return 'blank';
   if (verdict.code === 'AMBIGUOUS_NUMBER') return 'ambiguous';
   if (verdict.outcome === 'invalid') return 'unreadable';
@@ -152,7 +171,11 @@ export function checkTypedInput(type: TypedAnswerType, raw: string): TypedInputC
 }
 
 /** Problems with a typed question's key, for key verification (`check-quiz-keys`). */
-export function typedKeyProblem(question: QuizQuestion): string | null {
+export function typedKeyProblem(
+  question: QuizQuestion,
+  /** C-review m10: the key reading (`gtp11` for a g5.v16 quiz). */
+  options: { gtp11?: boolean } = {},
+): string | null {
   if (
     question.type !== 'numeric' &&
     question.type !== 'math_expression' &&
@@ -160,7 +183,7 @@ export function typedKeyProblem(question: QuizQuestion): string | null {
   ) {
     return null;
   }
-  const keys = answerKeysOfQuestion(question);
+  const keys = answerKeysOfQuestion(question, options);
   if (keys.length === 0) return 'typed question has no usable answer key';
   // A key must accept its own canonical text: proves the evaluator can read it.
   for (const key of keys) {

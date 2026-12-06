@@ -58,7 +58,8 @@ describe('C-review m1: simplified', () => {
 });
 
 describe('C-review m1: scientific needs 1 ≤ |a| < 10', () => {
-  const key = { type: 'numeric', value: '12000', form: 'scientific' } as const;
+  // C-review m10 (changed fixture, labelled): a g5.v16 key carries `rules: 'gtp11'`.
+  const key = { type: 'numeric', value: '12000', form: 'scientific', rules: 'gtp11' } as const;
   it('a mantissa outside [1, 10) is FORM; a normalized one is correct', () => {
     expect(compareAnswer('1.2e4', key)).toMatchObject({ outcome: 'correct' });
     expect(compareAnswer('-1.2 × 10^4', { ...key, value: '-12000' })).toMatchObject({
