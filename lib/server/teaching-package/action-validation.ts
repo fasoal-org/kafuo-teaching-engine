@@ -261,6 +261,15 @@ const ANNOTATE_MARKS = new Set(['underline', 'circle', 'box', 'label']);
 const ANCHORED_TYPES = new Set(['spotlight', 'laser', 'annotate', 'reveal']);
 
 /**
+ * GTP fix-plan V1.1 E-review M1: the board verbs live play lands in a batch with their
+ * step's speech (`LECTURE_DRAWINGS` in `lib/playback/engine.ts`: every `wb_draw_*` and
+ * `wb_transform`); an `until` may not name one.
+ */
+function isBatchedBoardDrawing(type: string): boolean {
+  return type.startsWith('wb_draw_') || type === 'wb_transform';
+}
+
+/**
  * GTP DG4-WP3 T1/T4, WP4, WP6 T2: `target` (spotlight, laser, annotate), `annotate`,
  * `reveal` and `anchor`. A target that does not resolve inside its own element is a
  * finding (T4): it is never moved to another element or match, which is what a silently
@@ -396,12 +405,30 @@ function visualAdditionFindings(
       });
     } else {
       const at = actions.indexOf(action);
-      if (!actions.some((candidate, index) => index > at && candidate.id === until)) {
+      const target = actions.findIndex((candidate, index) => index > at && candidate.id === until);
+      if (target < 0) {
         out.push({
           ...identity,
           code: 'ACTION_REFERENCE_INVALID',
           path: '/until',
           message: `${where} has an until that names no later action of the scene`,
+        });
+      } else if (isBatchedBoardDrawing(actions[target]!.type)) {
+        // E-review M1: live play batches a step's drawings after its first (the cursor
+        // jumps past them), so a mark would never end there while a restore ends it.
+        out.push({
+          ...identity,
+          code: 'ACTION_REFERENCE_INVALID',
+          path: '/until',
+          message: `${where} has an until that names a board drawing, where live play cannot end it`,
+        });
+      } else if (!actions.slice(at + 1, target).some((candidate) => candidate.type === 'speech')) {
+        // E-review Minor 1: no speech between the mark and its target is a 0 ms mark.
+        out.push({
+          ...identity,
+          code: 'ACTION_REFERENCE_INVALID',
+          path: '/until',
+          message: `${where} has an until with no speech before it, so the mark would never show`,
         });
       }
     }

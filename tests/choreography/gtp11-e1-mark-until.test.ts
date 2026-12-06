@@ -102,14 +102,55 @@ describe('until at the write boundary (E1)', () => {
     }) as unknown as AppScene;
 
   it('accepts an until that names a later action of the scene', () => {
+    // EXPECTATION CHANGED (E-review Minor 1): a speech now stands between the mark and its
+    // `until` (an `until` on the very next speech would be a 0 ms mark, refused below).
     const findings = validateSceneActionStructure([
       sceneWith([
-        { id: 'an1', type: 'annotate', elementId: 'el-eq', mark: 'box', until: 's1' } as Action,
-        { id: 'rv1', type: 'reveal', elementIds: ['el-a'], until: 's1' } as Action,
+        { id: 'an1', type: 'annotate', elementId: 'el-eq', mark: 'box', until: 's2' } as Action,
+        { id: 'rv1', type: 'reveal', elementIds: ['el-a'], until: 's2' } as Action,
         speech('s1'),
+        speech('s2'),
       ]),
     ]);
     expect(findings).toEqual([]);
+  });
+
+  // GTP fix-plan V1.1 E-review M1: live play batches a step's drawings after its first
+  // (`drawWhileSpeaking` jumps the cursor past them), so a mark could never end at one
+  // there while a restore ends it: the write boundary refuses every board drawing target.
+  it('E-review M1: refuses an until that names a board drawing or transform', () => {
+    const findings = validateSceneActionStructure([
+      sceneWith([
+        { id: 'an1', type: 'annotate', elementId: 'el-eq', mark: 'box', until: 'd2' } as Action,
+        { id: 'rv1', type: 'reveal', elementIds: ['el-a'], until: 't1' } as Action,
+        speech('s1'),
+        { id: 'o1', type: 'wb_open' } as Action,
+        { id: 'd1', type: 'wb_draw_text', content: 'a', x: 1, y: 1 } as Action,
+        { id: 'd2', type: 'wb_draw_latex', latex: 'x', x: 1, y: 40 } as Action,
+        { id: 't1', type: 'wb_transform', elementId: 'd1', content: 'b' } as Action,
+        speech('s2'),
+      ]),
+    ]).filter((finding) => finding.path === '/until');
+    expect(findings.map((f) => [f.actionId, f.code])).toEqual([
+      ['an1', 'ACTION_REFERENCE_INVALID'],
+      ['rv1', 'ACTION_REFERENCE_INVALID'],
+    ]);
+  });
+
+  it('E-review Minor 1: refuses an until with no speech between the mark and its target', () => {
+    const findings = validateSceneActionStructure([
+      sceneWith([
+        speech('s0'),
+        { id: 'an1', type: 'annotate', elementId: 'el-eq', mark: 'box', until: 's1' } as Action,
+        { id: 'rv1', type: 'reveal', elementIds: ['el-a'], until: 'sp1' } as Action,
+        { id: 'sp1', type: 'spotlight', elementId: 'el-a' } as Action,
+        speech('s1'),
+      ]),
+    ]).filter((finding) => finding.path === '/until');
+    expect(findings.map((f) => [f.actionId, f.code])).toEqual([
+      ['an1', 'ACTION_REFERENCE_INVALID'],
+      ['rv1', 'ACTION_REFERENCE_INVALID'],
+    ]);
   });
 
   it('refuses a malformed until, and one that names no later action', () => {
