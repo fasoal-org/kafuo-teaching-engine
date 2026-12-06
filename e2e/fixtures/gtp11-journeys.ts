@@ -23,6 +23,10 @@
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 
+import {
+  TE_WEB_DOCUMENT_CAPABILITIES,
+  TE_WEB_LEARNER_CAPABILITIES,
+} from '../../lib/playback/attempt-hold';
 import type { KafuoStub } from './gtp11-kafuo-stub';
 import {
   F7_HELD_SCENE,
@@ -42,9 +46,16 @@ import {
   type MintedGrant,
 } from './signed-grants';
 
-/** The TE web learner's declared capabilities (`lib/playback/attempt-hold.ts`, read-only). */
-export const LEARNER_CAPABILITIES = 'attempt_release_v1,activity_v1,pause_v1,typed_answer_v1';
-export const DOCUMENT_CAPABILITIES = 'activity_v1,pause_v1,typed_answer_v1';
+/**
+ * The TE web player's REAL declared capabilities, imported (never hand-copied): what the
+ * player sends on its per-scene re-read and learner-stage requests, and on document reads.
+ * EXPECTATION CHANGED (F4 M1: real web player capability list): was a stale copy without
+ * `activity_conditional_v1`, `mark_until_v1`, `reveal_v1` and `annotate_v1`.
+ */
+export const LEARNER_CAPABILITIES = TE_WEB_LEARNER_CAPABILITIES;
+export const DOCUMENT_CAPABILITIES = TE_WEB_DOCUMENT_CAPABILITIES;
+/** A client that declares nothing (the mobile app today): today's delivery. */
+export const NO_CAPABILITIES = '';
 
 export interface TransportResponse {
   status: number;
@@ -100,11 +111,10 @@ export function useTeServiceGrader(ctx: JourneyContext): void {
 }
 
 /**
- * A client that also declares the DG4/E1 visual capabilities (the TE web learner list does
- * not yet: it gets today's delivery, the reveal removed; `mark_until_v1` is declared in a
- * slot-1 file after D1).
+ * The DG4/E1 visual capabilities: the real TE web learner list declares them (F7-followup),
+ * so this is that list. Kept as a name for the browser layer.
  */
-export const VISUAL_LEARNER_CAPABILITIES = `${LEARNER_CAPABILITIES},reveal_v1,mark_until_v1`;
+export const VISUAL_LEARNER_CAPABILITIES = LEARNER_CAPABILITIES;
 
 export async function readHeldScene(
   ctx: JourneyContext,
@@ -170,12 +180,13 @@ export async function journeyProtectedAttemptToRelease(ctx: JourneyContext): Pro
   const before = await readHeldScene(ctx, learner);
   assert.equal(before.response.status, 200, before.response.text);
   assert.equal(before.response.headers['cache-control'], 'private, no-store');
+  // The real web player list (reveal_v1 + mark_until_v1 declared): still withheld, and the
+  // timed reveal `rv-sol` is never delivered before release (`assertWithheld`).
   assertWithheld(before.scene, 'before any attempt');
-  // A capable client changes compatibility, never authorization: still withheld.
-  assertWithheld(
-    (await readHeldScene(ctx, learner, VISUAL_LEARNER_CAPABILITIES)).scene,
-    'before any attempt (visual client)',
-  );
+  // A client declaring nothing (mobile) is never given more: nothing held leaks.
+  const mobileBefore = await readHeldScene(ctx, learner, NO_CAPABILITIES);
+  assert.ok(!mobileBefore.response.text.includes(F7_SECRET), 'mobile: the held answer withheld');
+  assert.ok(!actionIds(mobileBefore.scene).includes('rv-sol'), 'mobile: no reveal before release');
 
   const document = await ctx.transport.call(
     'GET',
@@ -210,15 +221,19 @@ export async function journeyProtectedAttemptToRelease(ctx: JourneyContext): Pro
   assert.equal(after.scene?.attemptBoundary, undefined, 'released: no boundary');
   assert.ok(after.response.text.includes(F7_SECRET), 'released: the solution narration');
   assert.ok(after.response.text.includes(F7_SOLUTION_ELEMENT), 'released: the solution element');
-  // Today's TE web learner list: the reveal is projected away (today's delivery).
-  assert.ok(!actionIds(after.scene).includes('rv-sol'), 'web list: no reveal (not declared)');
-  // A+E: a visual client gets the timed reveal, with its E1 `until`, only after release.
-  const visual = await readHeldScene(ctx, learner, VISUAL_LEARNER_CAPABILITIES);
-  const reveal = ((visual.scene?.actions as Array<Record<string, unknown>>) ?? []).find(
+  // EXPECTATION CHANGED (F4 M1: real web player capability list): the TE web player declares
+  // reveal_v1 + mark_until_v1 (F7-followup), so on this g5.v16 staff preview it gets the
+  // timed reveal, with its E1 `until`, only after release. Was: "today's TE web learner
+  // list: no reveal" (a stale hand-copied list).
+  const reveal = ((after.scene?.actions as Array<Record<string, unknown>>) ?? []).find(
     (action) => action.id === 'rv-sol',
   );
-  assert.ok(reveal, 'released: the timed reveal plays for a visual client');
+  assert.ok(reveal, 'released: the timed reveal plays for the web player');
   assert.equal(reveal.until, 's-end', 'released: the reveal re-hides at its until');
+  // A client declaring nothing (mobile): today's delivery, the reveal projected away.
+  const mobile = await readHeldScene(ctx, learner, NO_CAPABILITIES);
+  assert.equal(mobile.response.status, 200, mobile.response.text);
+  assert.ok(!actionIds(mobile.scene).includes('rv-sol'), 'mobile: no reveal (not declared)');
   const proof = (after.scene!.actions as Array<Record<string, unknown>>).find(
     (a) => a.id === F7_PROOF,
   );
@@ -542,6 +557,11 @@ export async function journeyHelpTurnOnHeldScene(
   );
   assert.equal(session.status, 200, session.text);
   assert.ok(!session.text.includes(F7_SECRET));
+  // F4 m5: the check above passes on an empty list too; the stored tutor reply IS the replaced one.
+  const stored = (jsonOf(session).messages as Array<{ role: string; text: string }>) ?? [];
+  const tutorReplies = stored.filter((message) => message.role === 'tutor');
+  assert.ok(tutorReplies.length > 0, 'the Help session stores the tutor reply');
+  assert.equal(tutorReplies.at(-1)!.text, expectedReply, 'the stored reply is the replaced one');
 
   const after = await readHeldScene(ctx, learner);
   assertWithheld(after.scene, 'after a Help turn (same activity, still held)');
