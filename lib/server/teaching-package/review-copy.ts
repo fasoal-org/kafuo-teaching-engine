@@ -149,11 +149,11 @@ const COPY_OWNED_TABLES = [
 /**
  * Remove one review copy: only its own rows. Throws `NOT_FOUND`, or `INVALID_TRANSITION`
  * when the version is not a copy or an append-only review event, an attempt or a Help
- * session names it.
+ * session names it. F4-review: `PACKAGE_REVIEW_IN_PROGRESS` while a review job runs on it.
  */
 export async function removeReviewCopy(
   pool: ConnectableQueryable,
-  command: { versionId: string; tenantId: string },
+  command: { versionId: string; tenantId: string; now?: number },
 ): Promise<void> {
   assertTenant(command.tenantId);
   await nodePostgresTransaction(pool)(async (tx: Queryable) => {
@@ -170,6 +170,21 @@ export async function removeReviewCopy(
       throw new TeachingPackageError(
         'INVALID_TRANSITION',
         `version ${copy.id} is not a review copy; only a copy can be removed`,
+      );
+    }
+    // GTP fix-plan V1.1 F4-review (optional item): never under a review job that is running on
+    // the copy (a `running` row whose lease is live): its worker still writes to the copy's
+    // rows. A queued row or a lapsed lease is the copy's own and leaves with it.
+    const running = await tx.query<{ n: number }>(
+      `SELECT count(*)::int AS n FROM teaching_package_reviews
+        WHERE version_id = $1 AND status = 'running'
+          AND lease_until IS NOT NULL AND lease_until >= $2`,
+      [copy.id, command.now ?? Date.now()],
+    );
+    if ((running.rows[0]?.n ?? 0) > 0) {
+      throw new TeachingPackageError(
+        'PACKAGE_REVIEW_IN_PROGRESS',
+        'a review is running on this review copy; remove it after the review ends',
       );
     }
     // The tutor schema (`tutor_help_sessions`) may be absent: a missing table in a sub-select

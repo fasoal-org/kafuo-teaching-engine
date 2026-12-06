@@ -34,6 +34,7 @@ import { discardSuccessor, submitForReview } from '@/lib/server/teaching-package
 import { TEACHING_PACKAGE_STAGE_OWNER } from '@/lib/server/teaching-package/owner';
 import { runPackageReview } from '@/lib/server/teaching-package/package-review';
 import { queueSuccessorStageReview } from '@/lib/server/teaching-package/package-review-refix';
+import { claimReview } from '@/lib/server/teaching-package/package-review-store';
 import {
   createReviewCopy,
   isReviewCopyItem,
@@ -77,8 +78,8 @@ describe.skipIf(!contractUrl)('F9(a) isolated review copy on PostgreSQL', () => 
   }
 
   /** A draft g5.v16 version with its Stage and its producing attempt. */
-  async function seedDraft(status: 'draft' | 'approved' = 'draft') {
-    const tag = `${run}-${status}`;
+  async function seedDraft(status: 'draft' | 'approved' = 'draft', suffix = '') {
+    const tag = `${run}-${status}${suffix}`;
     const stageId = `stage-f9-${tag}`;
     const learningItem: LearningItemRef = { type: 'lesson', id: `li-f9-${tag}` };
     const scenes = [makeSlideScene('s1', stageId, 1), makeSlideScene('s2', stageId, 2)];
@@ -295,6 +296,40 @@ describe.skipIf(!contractUrl)('F9(a) isolated review copy on PostgreSQL', () => 
       expect(await rowsNaming(copy.id, copy.currentStageId)).toEqual([]);
       expect(await readVersion(qp(), copy.id, { tenantId: TENANT })).toBeNull();
       expect(await digestOf(source)).toBe(before);
+    },
+    TIMEOUT_MS,
+  );
+
+  // GTP fix-plan V1.1 F4-review (optional item): a copy is never removed under a running
+  // review job (a live lease); once the lease lapses the copy is removed as before.
+  it(
+    'F4-review: refuses to remove a copy while a review job runs on it (live lease)',
+    async () => {
+      const source = await seedDraft('draft', '-running');
+      const copy = await createReviewCopy(qp(), {
+        versionId: source.versionId,
+        tenantId: TENANT,
+        actorRef: 'staff-f9',
+      });
+      const queued = await queueSuccessorStageReview(qp(), {
+        tenantId: TENANT,
+        versionId: copy.id,
+      });
+      expect(queued).not.toBeNull();
+      const now = Date.now();
+      const claimed = await claimReview(qp(), queued!.id, {
+        workerId: 'w-f9-live',
+        now,
+        leaseMs: 60_000,
+      });
+      expect(claimed?.status).toBe('running');
+      await expect(
+        removeReviewCopy(qp(), { versionId: copy.id, tenantId: TENANT, now }),
+      ).rejects.toMatchObject({ code: 'PACKAGE_REVIEW_IN_PROGRESS' });
+      expect((await readVersion(qp(), copy.id, { tenantId: TENANT }))?.id).toBe(copy.id);
+      // The lease lapsed (a crashed worker): the copy and its review row leave together.
+      await removeReviewCopy(qp(), { versionId: copy.id, tenantId: TENANT, now: now + 120_000 });
+      expect(await rowsNaming(copy.id, copy.currentStageId)).toEqual([]);
     },
     TIMEOUT_MS,
   );
