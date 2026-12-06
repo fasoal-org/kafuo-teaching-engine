@@ -67,7 +67,10 @@ import {
   restatesBookItem,
   statesApproved,
 } from '@/lib/server/teaching-package/check-quiz-keys';
-import { normalizeGuideUnit } from '@/lib/server/teaching-package/guide-answer-compare';
+import {
+  normalizeGuideText,
+  normalizeGuideUnit,
+} from '@/lib/server/teaching-package/guide-answer-compare';
 import {
   statedExpressionForm,
   statedNumberForm,
@@ -801,6 +804,35 @@ function verifyOpenAnswerBinding(
     return null;
   }
   return { authority: 'teacher_guide', binding, item };
+}
+
+/** Distinct words of three letters or more (`normalizeGuideText`). */
+const wordsOf = (text: string): Set<string> =>
+  new Set(
+    normalizeGuideText(text)
+      .split(' ')
+      .filter((word) => word.length >= 3),
+  );
+
+/**
+ * GTP fix-plan V1.1 C-review m9: whether `text` (a hint or help delivered before the attempt)
+ * states the bound item's written model answer — the whole answer, or (an answer of four
+ * words or more beyond its question's) at least 60% of its own words. The question's words
+ * are never counted: restating the task is no leak. Deterministic; never a model call.
+ */
+export function statesGuideWrittenAnswer(
+  text: string | null | undefined,
+  item: Pick<BindableGuideItem, 'modelAnswer' | 'questionText'>,
+): boolean {
+  const written = guideWrittenAnswerOf(item);
+  if (!written || typeof text !== 'string' || text.trim() === '') return false;
+  const expected = normalizeGuideText(written.text).trim();
+  if (expected !== '' && ` ${normalizeGuideText(text)} `.includes(` ${expected} `)) return true;
+  const question = wordsOf(item.questionText);
+  const own = [...wordsOf(written.text)].filter((word) => !question.has(word));
+  if (own.length < 4) return false;
+  const said = wordsOf(text);
+  return own.filter((word) => said.has(word)).length / own.length >= 0.6;
 }
 
 /**

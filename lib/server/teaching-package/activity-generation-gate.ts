@@ -48,6 +48,7 @@ import {
 import {
   bindableGuideItem,
   dropUnstatedTaskSemantics,
+  statesGuideWrittenAnswer,
   verifyActivityBinding,
   type BindableGuideItem,
 } from '@/lib/server/teaching-package/activity-key-authority';
@@ -192,6 +193,16 @@ export function activityGateFor(
           }
         : activity;
     if (guarded && guarded.checkNarration(outline, activityGuardTexts(guardRead)).length > 0) {
+      codes.push('ACTIVITY_GUIDE_ANSWER_LEAK');
+    } else if (
+      // C-review m9: an open answer's hint and help (delivered before the attempt, a held
+      // scene's proof included) never state its bound guide model answer.
+      activity.evaluation === 'graded' &&
+      verified?.item &&
+      [activity.help?.hint, activity.help?.help].some((text) =>
+        statesGuideWrittenAnswer(text, verified.item!),
+      )
+    ) {
       codes.push('ACTIVITY_GUIDE_ANSWER_LEAK');
     }
     return codes;
