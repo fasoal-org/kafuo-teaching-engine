@@ -445,6 +445,35 @@ export function activityGateIssue(findings: readonly ActivityGateFinding[]): {
 }
 
 /**
+ * GTP fix-plan V1.1 D3-review-2: the narration-trim path's gate. A trimmed narration with a
+ * removal or a required activity left unscored is refused (`actions: null`: the original
+ * gated narration stays, nothing is recorded). A kept trim returns its stripped actions (the
+ * SAME array when nothing fails) and the run codes to record: ACTIVITY_UNGRADED_PRACTICE for
+ * an optional activity kept unscored, ACTIVITY_OPTION_TAG_DROPPED for a dropped misplaced
+ * tag. `null` gate → the SAME actions, no code.
+ */
+export function gateTrimmedNarration(
+  gate: ActivityGate | null,
+  actions: Action[],
+): { actions: Action[] | null; codes: string[] } {
+  if (!gate) return { actions, codes: [] };
+  const tagsDropped = hasMisplacedActivityTags(actions);
+  const findings = gate.check(actions);
+  if (
+    removalFindings(findings).length > 0 ||
+    authorityMissingFindings(actions, findings).length > 0
+  ) {
+    return { actions: null, codes: [] };
+  }
+  const codes: string[] = [];
+  if (ungradedPracticeFindings(actions, findings).length > 0) {
+    codes.push(ACTIVITY_UNGRADED_PRACTICE);
+  }
+  if (tagsDropped) codes.push(ACTIVITY_OPTION_TAG_DROPPED);
+  return { actions: findings.length > 0 ? gate.strip(actions, findings) : actions, codes };
+}
+
+/**
  * A narration with no re-ask (a follow-up narration of an already gated scene): the
  * failing pauses/activities leave at once. `null` gate → the SAME actions, no findings.
  */

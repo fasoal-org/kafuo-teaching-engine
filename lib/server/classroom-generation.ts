@@ -103,11 +103,10 @@ import {
   activityAuthorityMissingIssue,
   activityGateFor,
   activityGateIssue,
-  authorityMissingFindings,
+  gateTrimmedNarration,
   removalFindings,
   settleActivityGate,
   stripActivityGate,
-  ungradedPracticeFindings,
 } from '@/lib/server/teaching-package/activity-generation-gate';
 import {
   droppedIntentIds,
@@ -4789,30 +4788,22 @@ export async function generateClassroom(
               input.guideAnswerGuard,
               safeOutline,
             );
-            const trimFindings = trimGate ? trimGate.check(trimmed as never) : [];
             // GTP fix-plan V1.1 C1-refusal: a trim leaving a REQUIRED activity unscored is
-            // refused too (the original gated narration stays).
-            if (
-              removalFindings(trimFindings).length > 0 ||
-              authorityMissingFindings(trimmed as never, trimFindings).length > 0
-            ) {
+            // refused too (the original gated narration stays). GT-05: an activity whose key
+            // has no authority is kept unscored, as in the main narration (the trim is not
+            // refused for it). C1-refusal: labelled practice, its code recorded as on the main
+            // path; D3-review-2: a dropped misplaced tag records ACTIVITY_OPTION_TAG_DROPPED.
+            const trimGated = gateTrimmedNarration(trimGate, trimmed as never);
+            if (!trimGated.actions) {
               log.warn(
                 `Scene "${safeOutline.title}" narration trim failed the activity gate; keeping original narration`,
               );
               return null;
             }
-            // GT-05: an activity whose key has no authority is kept unscored, as in the
-            // main narration (the trim is not refused for it). C1-refusal: labelled practice,
-            // its code recorded as on the main path.
-            if (ungradedPracticeFindings(trimmed as never, trimFindings).length > 0) {
-              await recordSceneActionsIssues(
-                [ACTIVITY_UNGRADED_PRACTICE],
-                trimNarrationScope.actionsAttempt,
-              );
+            if (trimGated.codes.length > 0) {
+              await recordSceneActionsIssues(trimGated.codes, trimNarrationScope.actionsAttempt);
             }
-            return trimFindings.length > 0
-              ? (trimGate!.strip(trimmed as never, trimFindings) as typeof trimmed)
-              : trimmed;
+            return trimGated.actions as unknown as typeof trimmed;
           } catch (error) {
             log.warn(
               `Scene "${safeOutline.title}" narration trim rejected by validators; keeping original narration:`,
