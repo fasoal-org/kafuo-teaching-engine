@@ -173,6 +173,33 @@ describe('D1-review Minor 6: a recheck that gives its original’s answer away i
     ).toBe(true);
   });
 
+  it('a choice recheck with an option that IS the original’s short answer («42»)', () => {
+    const told = recheck({
+      inputType: 'choice',
+      options: [
+        { label: '56', value: 'A' },
+        { label: '42', value: 'B' },
+      ],
+      key: { kind: 'choice', values: ['A'] },
+    });
+    const original = calc('a1') as Extract<Action, { type: 'activity' }>;
+    expect(recheckRestatesOriginal(told as Extract<Action, { type: 'activity' }>, original)).toBe(
+      true,
+    );
+    // a label that only contains the digits inside another number is not it
+    const other = recheck({
+      inputType: 'choice',
+      options: [
+        { label: '56', value: 'A' },
+        { label: '142', value: 'B' },
+      ],
+      key: { kind: 'choice', values: ['A'] },
+    });
+    expect(recheckRestatesOriginal(other as Extract<Action, { type: 'activity' }>, original)).toBe(
+      false,
+    );
+  });
+
   it('a recheck with its own answer and no statement of the original’s is kept (unchanged)', () => {
     const actions = [speech(), calc('a1'), calc('a1-r', 'a1')];
     expect(gateOf().check(actions)).toEqual([]);

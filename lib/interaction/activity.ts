@@ -469,6 +469,9 @@ export function recheckRestatesOriginal(
   if (answers.length === 0) return false;
   const own = new Set(answerTextsOf(recheck).map(compact));
   if (answers.some((answer) => own.has(compact(answer)))) return true;
+  // An option that IS the original's answer («42»): a short answer needs no statement word.
+  const labels = new Set((recheck.options ?? []).map((option) => compact(option?.label ?? '')));
+  if (answers.some((answer) => labels.has(compact(answer)))) return true;
   const texts = [
     recheck.prompt ?? '',
     ...(recheck.options ?? []).map((option) => option?.label ?? ''),
