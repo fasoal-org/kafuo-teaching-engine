@@ -8,8 +8,9 @@
  * store, and rendered by the canvas's own hook (`useLectureMarksView`) and the real
  * `LectureMarksOverlay`. The probe filters elements exactly as `ScreenCanvas` does.
  *
- * `until` (mark_until_v1) is declared by the TE web player but has no runtime on this branch
- * (no `endLectureMarksAt`); nothing to play here.
+ * `until` (mark_until_v1, E1): after the final rebase the runtime is here (`endLectureMarksAt`),
+ * so a delivered `until` mark is drawn and then removed as its named action starts; the
+ * same scene without `until` keeps the mark (control).
  */
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -42,7 +43,7 @@ import type { AudioPlayer } from '@/lib/utils/audio-player';
 
 const ELEMENTS = ['el-eq', 'el-step'];
 
-function storedScene(): Scene {
+function storedScene(until?: string): Scene {
   return {
     id: 'scene-1',
     stageId: 'stage-f7',
@@ -52,20 +53,27 @@ function storedScene(): Scene {
     content: { type: 'slide', canvas: { elements: ELEMENTS.map((id) => ({ id })) } },
     actions: [
       { id: 's0', type: 'speech', text: 'نبدأ بالمعادلة.' },
-      { id: 'an1', type: 'annotate', elementId: 'el-eq', mark: 'circle' },
+      {
+        id: 'an1',
+        type: 'annotate',
+        elementId: 'el-eq',
+        mark: 'circle',
+        ...(until ? { until } : {}),
+      },
       { id: 'rv1', type: 'reveal', elementIds: ['el-step'] },
       { id: 's1', type: 'speech', text: 'وهذه الخطوة الثانية.' },
+      ...(until ? [{ id: 's2', type: 'speech', text: 'والآن ننتقل إلى الخطوة الأخيرة.' }] : []),
     ],
   } as unknown as Scene;
 }
 
 /** What the persistence route delivers to a learner of this Teaching Model version. */
-function deliveredScene(teachingModel: string | null): Scene {
+function deliveredScene(teachingModel: string | null, until?: string): Scene {
   const capabilities = learnerDeliveryCapabilities(
     parseClientCapabilities(TE_WEB_DOCUMENT_CAPABILITIES),
     teachingModel,
   );
-  const document = projectDeliveryFor({ scenes: [storedScene()] }, capabilities) as {
+  const document = projectDeliveryFor({ scenes: [storedScene(until)] }, capabilities) as {
     scenes: Scene[];
   };
   return document.scenes[0]!;
@@ -130,8 +138,8 @@ afterEach(() => {
   useStageStore.setState({ scenes: [], currentSceneId: null });
 });
 
-async function playLearnerScene(teachingModel: string | null) {
-  const scene = deliveredScene(teachingModel);
+async function playLearnerScene(teachingModel: string | null, until?: string) {
+  const scene = deliveredScene(teachingModel, until);
   useStageStore.setState({ scenes: [scene], currentSceneId: scene.id });
   const host = document.createElement('div');
   document.body.appendChild(host);
@@ -168,6 +176,32 @@ describe('learner mode: the TE web player plays a delivered reveal / annotate', 
       await vi.advanceTimersByTimeAsync(2000);
     });
     expect(shownElements(host)).toEqual(['el-eq', 'el-step']);
+    expect(host.querySelector('[data-lecture-mark="annotate-circle"]')).not.toBeNull();
+  });
+
+  it('g5.v16 until: the delivered mark is drawn, then removed as its named action starts', async () => {
+    const delivered = deliveredScene('g5.v16', 's2');
+    expect((delivered.actions ?? []).find((a) => a.id === 'an1')).toMatchObject({ until: 's2' });
+    const { host, engine } = await playLearnerScene('g5.v16', 's2');
+    await act(async () => {
+      engine.start();
+      await vi.advanceTimersByTimeAsync(2000);
+    });
+    expect(host.querySelector('[data-lecture-mark="annotate-circle"]')).not.toBeNull();
+    // s1 dwells, then s2 starts: the mark ends there.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(4000);
+    });
+    expect(host.querySelector('[data-lecture-mark]')).toBeNull();
+    expect(shownElements(host)).toEqual(['el-eq', 'el-step']);
+  });
+
+  it('control: the same play time without until keeps the mark', async () => {
+    const { host, engine } = await playLearnerScene('g5.v16');
+    await act(async () => {
+      engine.start();
+      await vi.advanceTimersByTimeAsync(6000);
+    });
     expect(host.querySelector('[data-lecture-mark="annotate-circle"]')).not.toBeNull();
   });
 
