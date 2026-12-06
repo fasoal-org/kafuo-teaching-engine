@@ -20,6 +20,7 @@ import {
 } from '@/lib/delivery/visual-action-compatibility';
 import { validateAppScene } from '@/lib/document-store/validators';
 import { validateSceneActionStructure } from '@/lib/server/teaching-package/action-validation';
+import { screenDevelopmentVisualActions } from '@/lib/server/teaching-package/development-visual-actions';
 import type { AppScene } from '@/lib/types/stage';
 import { makeSlideScene } from '../agent-runtime/_stage-fixtures';
 
@@ -143,6 +144,36 @@ describe('until at the scene write validator (E1)', () => {
       'an1',
       'rv1',
     ]);
+  });
+});
+
+describe('a model-written until in the generation screen (E1, lead ruling 6 Dec)', () => {
+  const V16 = { key: 'g5', version: 'g5.v16' };
+
+  it('g5.v16: until is removed from every mark, the marks and all else kept as written', () => {
+    const screened = screenDevelopmentVisualActions({ actions: ACTIONS }, V16).actions as Action[];
+    expect(screened.map((action) => action.id)).toEqual(ACTIONS.map((action) => action.id));
+    expect(screened.some((action) => 'until' in action)).toBe(false);
+    expect(screened[1]).toEqual({
+      id: 'an1',
+      type: 'annotate',
+      elementId: 'el-eq',
+      mark: 'circle',
+    });
+    expect(screened[3]).toBe(ACTIONS[3]);
+  });
+
+  it('g5.v16 without any until: the SAME scene (no copy)', () => {
+    const scene = { actions: [speech('s0'), ACTIONS[3]!, speech('s1')] };
+    expect(screenDevelopmentVisualActions(scene, V16)).toBe(scene);
+  });
+
+  it('a pinned version still drops the marks themselves (unchanged)', () => {
+    const screened = screenDevelopmentVisualActions(
+      { actions: ACTIONS },
+      { key: 'g5', version: 'g5.v15' },
+    ).actions as Action[];
+    expect(screened.map((action) => action.type)).toEqual(['speech', 'speech', 'speech', 'speech']);
   });
 });
 

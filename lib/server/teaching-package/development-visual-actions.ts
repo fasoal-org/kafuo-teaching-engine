@@ -17,6 +17,8 @@
  *   overturns lead decision Q7 for g5.v16): on that version the same screen places the
  *   model's capped mid-sentence anchors by splitting the narration before TTS
  *   (`placeAuthoredCues`); no g5.v16 scene leaves the screen with an `anchor`.
+ * - V1.1 E1: a model-written `until` on a g5.v16 mark is removed by the same screen
+ *   (runtime support only; no generation path writes it).
  */
 import { placeAuthoredCues } from '@/lib/choreography/authored-cues';
 import {
@@ -119,11 +121,36 @@ function sacredCutRefused(text: string): boolean {
   return sacred.unbalanced || sacred.spans.length > 0;
 }
 
-/** E3 (g5.v16): the scene with its authored cues placed; the SAME object when none. */
+const UNTIL_MARK_TYPES: ReadonlySet<string> = new Set(['annotate', 'reveal']);
+
+/**
+ * GTP fix-plan V1.1 E1 (lead ruling, 6 Dec): no prompt asks for `until`, so one the model
+ * writes on a mark is removed here, silently, before validation: the mark is kept and
+ * nothing is refused or marked (before E1 the field was ignored). The SAME array when no
+ * mark carries one. Hand-authored `until` (editor saves) never passes this screen.
+ */
+function withoutModelUntil(actions: readonly unknown[]): unknown[] {
+  let changed = false;
+  const out = actions.map((action) => {
+    if (typeof action !== 'object' || action === null || !('until' in action)) return action;
+    if (!UNTIL_MARK_TYPES.has((action as { type?: unknown }).type as string)) return action;
+    changed = true;
+    const { until: _until, ...rest } = action as Record<string, unknown>;
+    return rest;
+  });
+  return changed ? out : (actions as unknown[]);
+}
+
+/**
+ * g5.v16: the scene without model-written `until` (E1) and with its authored cues placed
+ * (E3); the SAME object when neither changes anything.
+ */
 function withAuthoredCuesPlaced<T extends { actions?: unknown }>(scene: T): T {
-  const actions = scene.actions as Parameters<typeof placeAuthoredCues>[0];
+  const actions = withoutModelUntil(scene.actions as unknown[]) as Parameters<
+    typeof placeAuthoredCues
+  >[0];
   const placed = placeAuthoredCues(actions, { refuseCut: sacredCutRefused });
-  return placed.actions === actions ? scene : ({ ...scene, actions: placed.actions } as T);
+  return placed.actions === scene.actions ? scene : ({ ...scene, actions: placed.actions } as T);
 }
 
 /**

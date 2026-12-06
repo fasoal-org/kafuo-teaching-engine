@@ -5,6 +5,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { repairInvalidActions } from '@/lib/server/classroom-generation';
+import { screenDevelopmentVisualActionsInPlace } from '@/lib/server/teaching-package/development-visual-actions';
 import type { Scene, Stage } from '@/lib/types/stage';
 
 vi.mock('@/lib/logger', () => ({
@@ -53,5 +54,22 @@ describe('repairInvalidActions', () => {
     const scene = slide([{ id: 'a1', type: 'speech', text: 'Hello' }]);
     expect(repairInvalidActions([scene], stage)).toBe(0);
     expect(scene.generationIssues).toBeUndefined();
+  });
+
+  // GTP fix-plan V1.1 E1 (lead ruling, 6 Dec): full generation screens before the repair;
+  // on g5.v16 a model-written `until` is removed there, so the mark is never removed and
+  // the scene is never marked for it (before E1 the field was ignored).
+  it('g5.v16: a model-written until is stripped by the screen; nothing is removed or marked', () => {
+    const scene = slide([
+      { id: 'a1', type: 'speech', text: 'Hello' },
+      { id: 'a2', type: 'annotate', elementId: 'el-1', mark: 'box', until: 'not-an-action' },
+      { id: 'a3', type: 'reveal', elementIds: ['el-1'], until: 'a1' },
+      { id: 'a4', type: 'speech', text: 'More' },
+    ]);
+    screenDevelopmentVisualActionsInPlace([scene], { key: 'g5', version: 'g5.v16' });
+    expect(repairInvalidActions([scene], stage)).toBe(0);
+    expect(scene.generationIssues).toBeUndefined();
+    expect(scene.actions!.map((action) => action.id)).toEqual(['a1', 'a2', 'a3', 'a4']);
+    expect(scene.actions!.some((action) => 'until' in action)).toBe(false);
   });
 });

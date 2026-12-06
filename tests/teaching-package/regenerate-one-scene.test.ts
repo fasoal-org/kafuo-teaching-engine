@@ -2270,3 +2270,45 @@ describe('regenerateOneScene — lecture board (W3)', () => {
     expect(types(result.scene)).toEqual(['speech', 'speech']);
   });
 });
+
+// GTP fix-plan V1.1 E1 (lead ruling, 6 Dec): a model-written `until` on a g5.v16 mark is
+// removed silently in the generation screen, before validation. It never refuses the
+// regeneration (before E1 the field was ignored); the mark itself is kept.
+describe('regenerateOneScene — a model-written until on g5.v16 (E1 strip)', () => {
+  const regenerate = async () => {
+    const generation = await import('@openmaic/generation');
+    const withModelUntil = (async (...args: Parameters<typeof generation.generateSceneActions>) => {
+      const actions = await generation.generateSceneActions(...args);
+      const slide = args[1] as { elements?: Array<{ id: string }> };
+      const elementId = slide.elements?.[0]?.id ?? 'missing';
+      return [
+        { id: 'an-model', type: 'annotate', elementId, mark: 'box', until: 'not-an-action' },
+        ...actions,
+      ];
+    }) as typeof generation.generateSceneActions;
+    const pre = preImage();
+    const stub = model(content([image(SRC_3)]));
+    return regenerateOneScene({
+      scene: pre,
+      scenes: [pre],
+      stage,
+      outlineSnapshot: snapshot(),
+      instruction: INSTRUCTION,
+      teachingModel: { key: 'g5', version: 'g5.v16' },
+      aiCallFor: stub.aiCallFor,
+      registerPolicy: policy,
+      refuseFallbackActions: true,
+      generateActions: withModelUntil,
+      now: () => 42,
+    });
+  };
+
+  it('keeps the mark without its until; the regeneration is not refused', async () => {
+    const result = await regenerate();
+    expect(result).toMatchObject({ ok: true });
+    if (!result.ok) return;
+    const mark = (result.scene.actions ?? []).find((action) => action.id === 'an-model');
+    expect(mark).toMatchObject({ type: 'annotate', mark: 'box' });
+    expect(mark && 'until' in mark).toBe(false);
+  });
+});
