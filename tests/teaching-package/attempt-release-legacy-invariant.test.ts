@@ -765,7 +765,9 @@ describe('counterparts: a capable client or new content still fails closed', () 
       { ...legacyRequest, turnId: 'op:m2' },
       { queryable: pool as never },
     );
-    expect(resolved).toEqual({ sceneTitle: '', sceneText: '', heldAnswers: [] });
+    // B-review Major 5 (changed expectation): the fault form also carries `unreadable`, so the
+    // turn answers answer-free with no model call.
+    expect(resolved).toEqual({ sceneTitle: '', sceneText: '', heldAnswers: [], unreadable: true });
   });
 
   it('media: on new content a held file needs a signed link; an unreadable set protects the file', async () => {
@@ -1008,6 +1010,33 @@ describe('GT-02: protected scene and media delivery fail closed on new content',
     const { input, deps } = routeHold(false);
     const document = documentOf(EXISTING);
     expect((await applyLearnerAttemptHold({ ...input, body: document }, deps)).body).toBe(document);
+  });
+
+  // GTP fix-plan V1.1 B-review Major 5 (lead ruling): a raw read fault (the version or the
+  // Stage document) on a slide whose Stage carries the durable new-content marker is the
+  // answer-free fault path (no slide text, empty held list, `unreadable`), never the
+  // unguarded card from the book units. A legacy Stage is never marked: unchanged (R-291).
+  it('B-review Major 5: a read fault on a marked new-content Stage → answer-free; legacy unchanged', async () => {
+    const request = { ...legacyRequest, turnId: 'op:b-review-m5' };
+    const deps = { queryable: pool as never };
+    const ANSWER_FREE = { sceneTitle: '', sceneText: '', heldAnswers: [], unreadable: true };
+    reset('none', GENERATED);
+    await readLegacyHelpSlide(legacyRequest, pool);
+    await markProtectedStage(STAGE);
+    state.fault = 'stage-load';
+    expect(await resolveLegacyHelpSlide(request, deps)).toEqual(ANSWER_FREE);
+    // The version read itself fails: the Stage this version was read with decides.
+    state.fault = 'none';
+    vi.mocked(readVersion).mockRejectedValueOnce(new Error('db down'));
+    expect(await resolveLegacyHelpSlide(request, deps)).toEqual(ANSWER_FREE);
+    // A legacy (never marked) Stage under the same faults: today's fallback (no slide).
+    await rm(CLASSROOMS_ROOT, { recursive: true, force: true });
+    await mkdir(stageDir, { recursive: true });
+    reset('stage-load', EXISTING);
+    expect(await resolveLegacyHelpSlide(request, deps)).toBeNull();
+    reset('none', EXISTING);
+    vi.mocked(readVersion).mockRejectedValueOnce(new Error('db down'));
+    expect(await resolveLegacyHelpSlide(request, deps)).toBeNull();
   });
 
   it('a legacy Stage is never marked by its reads', async () => {

@@ -644,6 +644,50 @@ describe('POST /api/teaching-model/help-turns', () => {
     });
   });
 
+  // GTP fix-plan V1.1 B-review Major 5 (lead ruling): on the fault path (a new-content slide
+  // that cannot be read) the reply is the answer-free one WITHOUT a model call: nothing is
+  // grounded on the book units, nothing is metered.
+  it('B-review Major 5: the fault path answers answer-free with no model call', async () => {
+    const { setLegacyHelpDepsForTests } = await import('@/app/api/teaching-model/help-turns/route');
+    const { TeachingPackageError } = await import('@/lib/server/teaching-package/errors');
+    setLegacyHelpDepsForTests({
+      queryable: pool as never,
+      now,
+      workerId: 'host:1:test',
+      executor: {
+        rateCard: BASE_RATE_CARD,
+        completionRetryDelaysMs: [0, 0, 0],
+        idFactory: () => `tma-${++ids}`,
+      },
+      loadSlide: vi.fn(async () => {
+        throw new TeachingPackageError('SCENE_RUNTIME_UNAVAILABLE', 'retry');
+      }),
+    });
+    mocks.callLLM.mockResolvedValue(ok('الجواب هو 12.'));
+    const response = await post(
+      body({
+        // The default body carries a book unit: the fault path must not ground on it.
+        turnId: 'op:b-review-m5',
+        helpScope: {
+          kind: 'help_card',
+          label: 'تحقق',
+          cardKey: 'scene-fault',
+          stepNumber: null,
+          intent: 'give_hint',
+          slide: { versionId: 'tpv-1', sceneId: 'scene-fault' },
+          intentHint: 'hint',
+        },
+      }),
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      text: HELD_ANSWER_REPLY_AR,
+      safety: { triggered: true, boundary: true, reason: 'held_answer' },
+      attemptIds: [],
+    });
+    expect(mocks.callLLM).not.toHaveBeenCalled();
+  });
+
   it('rejects a malformed slide anchor or an unknown intent hint', async () => {
     const bad = (helpScope: Record<string, unknown>) =>
       post(
