@@ -395,6 +395,8 @@ describe.skipIf(!contractUrl)(
         try {
           const learner = mintStaffPreviewGrant(fresh.v16.target);
           llm.reply = ANSWER_STATING_REPLY;
+          const callsBefore = llm.calls;
+          const reservesBefore = stub.callsTo('/meters/reserve');
           const help = await inProcess.call('POST', '/api/tutor/help/turns', {
             cookie: grantCookie(learner),
             headers: { 'x-kafuo-client-capabilities': 'attempt_release_v1' },
@@ -421,6 +423,15 @@ describe.skipIf(!contractUrl)(
           expect(delivered).toBe(HELD_ANSWER_REPLY_AR);
           expect(frames.find((frame) => frame.event === 'done')?.data).toMatchObject({
             safety: { reason: 'held_answer' },
+          });
+          // EXPECTATION CHANGED (A2-Q, F4-review item 3): the answer-free mode replaces every
+          // reply, so the fault turn asks no model and reserves no meter unit (was: one model
+          // call and one reserve, then the reply replaced). The normal held path above still
+          // asks the model: this tells the fault branch apart from it.
+          expect(llm.calls).toBe(callsBefore);
+          expect(stub.callsTo('/meters/reserve')).toBe(reservesBefore);
+          expect(frames.find((frame) => frame.event === 'done')?.data).toMatchObject({
+            servedBy: null,
           });
 
           model.piTurn!(ANSWER_STATING_REPLY);

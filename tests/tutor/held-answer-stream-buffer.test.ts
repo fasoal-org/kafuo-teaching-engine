@@ -38,6 +38,8 @@ const mocks = vi.hoisted(() => ({
   events: [] as string[],
   guard: {
     check: null as null | ((reply: string) => boolean),
+    /** F4-review: attach the real `answerFreeReplyGuard` (Help's empty guard set / A2-Q). */
+    answerFree: false,
     /** The SSE text the client had read so far, and a copy taken when the guard is asked. */
     seen: '',
     seenAtCheck: null as string | null,
@@ -69,6 +71,7 @@ vi.mock('@/lib/logger', () => ({
 
 vi.mock('@/lib/server/tutor/turn-runner', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/server/tutor/turn-runner')>();
+  const { answerFreeReplyGuard } = await import('@/lib/server/tutor/held-answer-guard');
   return {
     ...actual,
     runTutorTurn: (
@@ -80,6 +83,7 @@ vi.mock('@/lib/server/tutor/turn-runner', async (importOriginal) => {
           ...plan,
           prepare: async (ctx) => {
             const prepared = await plan.prepare(ctx);
+            if (mocks.guard.answerFree) return { ...prepared, replyGuard: answerFreeReplyGuard };
             const check = mocks.guard.check;
             if (!check) return prepared;
             return {
@@ -179,6 +183,7 @@ beforeEach(async () => {
   mocks.streamLLM.mockReset();
   mocks.events.length = 0;
   mocks.guard.check = null;
+  mocks.guard.answerFree = false;
   mocks.guard.seen = '';
   mocks.guard.seenAtCheck = null;
   resetLedgerRetryQueueForTests();
@@ -255,6 +260,49 @@ describe('fix 2: a guarded (held-anchor) turn streams nothing before the post-ch
     const { frames } = await readWhileGuarded(await send(id));
     expect(frames.map((frame) => frame.event)).not.toContain('restart');
     expect(JSON.stringify(frames)).not.toContain('المسار الأول');
+  });
+});
+
+/**
+ * GTP fix-plan V1.1 F4-review (owner ruling A2-Q): the answer-free mode (Help's empty guard
+ * set, or the A2-Q fault view) replaces EVERY model reply with the fixed "try first" reply, so
+ * the turn makes no model call and no meter reservation: the same reply, the same events
+ * (turn_start → grounding → text_delta → done), no ledger row, no finalize row.
+ */
+describe('F4-review: the answer-free mode answers without a model call', () => {
+  it('the fixed reply, byte-identical, with no model call, no reserve and no ledger row', async () => {
+    mocks.guard.answerFree = true;
+    mocks.streamLLM.mockImplementation(() => slowAnswer());
+    const id = await conversation();
+    mocks.events.length = 0;
+    const { frames } = await readWhileGuarded(await send(id));
+    expect(mocks.streamLLM).toHaveBeenCalledTimes(0);
+    expect(kafuo.reserve).toHaveBeenCalledTimes(0);
+    expect(kafuo.finalize).toHaveBeenCalledTimes(0);
+    expect(mocks.events).not.toContain('ledger:insert');
+    expect(mocks.events).not.toContain('outbox:insert');
+    expect(frames.map((frame) => frame.event)).toEqual([
+      'turn_start',
+      'grounding',
+      'text_delta',
+      'done',
+    ]);
+    expect(textDeltas(frames)).toEqual([{ delta: HELD_ANSWER_REPLY_AR }]);
+    expect(frames.find((frame) => frame.event === 'done')?.data).toMatchObject({
+      servedBy: null,
+      safety: { triggered: true, boundary: true, reason: 'held_answer' },
+      accountingComplete: true,
+    });
+  });
+
+  it('a held guard list that is not empty still asks the model (not widened)', async () => {
+    mocks.guard.check = (reply) => reply.includes('12');
+    mocks.streamLLM.mockImplementation(() => slowAnswer());
+    const id = await conversation();
+    const { frames } = await readWhileGuarded(await send(id));
+    expect(mocks.streamLLM).toHaveBeenCalledTimes(1);
+    expect(kafuo.reserve).toHaveBeenCalledTimes(1);
+    expect(textDeltas(frames)).toEqual([{ delta: HELD_ANSWER_REPLY_AR }]);
   });
 });
 
