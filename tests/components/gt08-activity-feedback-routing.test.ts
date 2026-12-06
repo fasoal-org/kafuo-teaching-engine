@@ -245,6 +245,18 @@ describe('GT-08 contrasting response paths for the same activity', () => {
     expect(secondCall!.submissionKey).toMatch(/^act:act-1:1:/);
   });
 
+  // GTP fix-plan V1.1 C3: a required unit left out is re-asked with its own copy.
+  it('invalid (missing unit): re-asked with the add-the-unit copy, never counted wrong', async () => {
+    const host = await render(
+      panel(vi.fn<GradeRemote>(async () => grade({ status: 'invalid', code: 'MISSING_UNIT' }))),
+    );
+    await answer(host, '5');
+    expect(phaseOf(host)).toBe('answering');
+    expect(host.textContent).toContain('activity.feedback.missingUnit');
+    expect(host.textContent).not.toContain('activity.feedback.invalid');
+    expect(host.textContent).not.toContain('activity.feedback.incorrect');
+  });
+
   it('pending review: not graded yet, never wrong, no remediation', async () => {
     const host = await render(panel(vi.fn(async () => grade({ status: 'pending_review' }))));
     await answer(host, '5');

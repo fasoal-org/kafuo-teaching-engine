@@ -1102,6 +1102,7 @@
       "acknowledged": "Your answer was received. Thank you.",
       "received": "Your answer was received.",
       "invalid": "Your answer could not be read. Try typing it again.",
+      "missingUnit": "Add the unit to your answer, then submit it again.",
       "unavailable": "This answer cannot be checked right now.",
       "timedOut": "Time ran out with no answer; it does not count against you.",
       "skipped": "You skipped the activity; it does not count against you."

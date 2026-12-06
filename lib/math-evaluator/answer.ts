@@ -11,6 +11,7 @@
  * or the key is unusable). `unverifiable` is never `correct`. Pure; never throws.
  */
 import { parseUnits, sameUnits } from '@/lib/server/teaching-package/agent-review-arithmetic';
+import { normalizeGuideUnit } from '@/lib/server/teaching-package/guide-answer-compare';
 
 import { compareParsedEquations, compareParsedExpressions, type Comparison } from './evaluate';
 import { div, equal, fromDecimal, negate, toNumber, type Num } from './numbers';
@@ -160,6 +161,25 @@ function readNumeric(raw: string): NumericReading | 'AMBIGUOUS' | null {
   return { value, decimals, unitText };
 }
 
+/**
+ * GTP fix-plan V1.1 C3: the runtime unit aliases are the guide's own (`normalizeGuideUnit`,
+ * UNIT_ALIASES: «كيلومتر» = «كم» = km), applied to each part of a compound unit («كم/س»).
+ */
+function aliasedUnits(unit: string) {
+  return parseUnits(
+    unit
+      .split('/')
+      .map((part) => normalizeGuideUnit(part))
+      .join('/'),
+  );
+}
+
+function sameAliasedUnits(written: string, keyed: string): boolean {
+  const a = aliasedUnits(written);
+  const b = aliasedUnits(keyed);
+  return a !== null && b !== null && sameUnits(a, b);
+}
+
 const roundTo = (value: number, decimals: number): number =>
   Math.round(value * 10 ** decimals) / 10 ** decimals;
 const within = (a: number, b: number, allowed: number): boolean =>
@@ -180,7 +200,10 @@ function compareNumeric(
   if (keyUnits) {
     if (reading.unitText === '') {
       if (key.unitRequired) return verdict('incorrect', 'MISSING_UNIT');
-    } else if (!sameUnits(parseUnits(reading.unitText)!, keyUnits)) {
+    } else if (
+      !sameUnits(parseUnits(reading.unitText)!, keyUnits) &&
+      !sameAliasedUnits(reading.unitText, key.unit!)
+    ) {
       return verdict('incorrect', 'WRONG_UNIT');
     }
   }

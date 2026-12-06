@@ -436,6 +436,29 @@ export function activityKeyAuthority(
   return null;
 }
 
+/**
+ * GTP fix-plan V1.1 C3: the activity as its TASK grades it. A numeric key bound to an item
+ * whose approved answer has a unit requires the unit, whatever the generated key said
+ * (`unitRequired: false` or absent). Unbound, or a unitless answer: the activity unchanged.
+ */
+export function taskKeyOf<T extends Pick<ActivityAction, 'key'>>(
+  activity: T,
+  item: Pick<BindableGuideItem, 'answer'> | undefined,
+): T {
+  const key = activity.key;
+  const approved = item?.answer;
+  if (
+    key?.kind === 'numeric' &&
+    key.unit &&
+    key.unitRequired !== true &&
+    approved?.type === 'number' &&
+    approved.unit
+  ) {
+    return { ...activity, key: { ...key, unitRequired: true } };
+  }
+  return activity;
+}
+
 // ── GTP fix-plan V1.1 C2: the activity's authority binding ─────────────────────────────
 
 /**

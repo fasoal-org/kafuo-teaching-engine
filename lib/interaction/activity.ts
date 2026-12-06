@@ -277,7 +277,10 @@ export function evaluateActivityResponse(
         case 'correct':
           return formative('correct', verdict.code);
         case 'incorrect':
-          return formative('incorrect', verdict.code);
+          // GTP fix-plan V1.1 C3: a required unit left out is asked again, never wrong.
+          return verdict.code === 'MISSING_UNIT'
+            ? formative('invalid', verdict.code)
+            : formative('incorrect', verdict.code);
         case 'blank':
           return formative('unanswered', verdict.code);
         case 'invalid':

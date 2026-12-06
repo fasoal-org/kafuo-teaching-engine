@@ -36,6 +36,7 @@ import {
 import {
   guideBindableItems,
   guideWrittenAnswerOf,
+  taskKeyOf,
   verifyActivityBinding,
   type BindableGuideItem,
   type GuideAnswerKind,
@@ -205,19 +206,22 @@ export function gradeActivityInScenes(
   if (held && heldDeliverableActivityId(scene, heldClassOf(detection)) !== activityId) {
     throw new TeachingPackageError('ACTIVITY_NOT_FOUND', 'no such activity in this scene');
   }
-  const evaluated = evaluateActivityResponse(activity, response);
   // GT-05 challenge 2 (g), GTP fix-plan V1.1 C2: the stored key is re-checked against its
   // stored BINDING whatever wrote it (a Stage generated before C2, a workbench `patch_stage`,
   // a forged binding), with the same verifier the generation gate used. No binding, or one
   // that does not verify: `not_gradable` — never right or wrong — and the generated
   // explanation is not revealed. Existing packages without a binding fail closed (a
   // backfill is a data change for the owner). Only g5.v16 carries activities.
+  const verified =
+    activity.evaluation === 'deterministic' || activity.evaluation === 'graded'
+      ? verifyActivityBinding(activity, bindingEvidence.guideItems ?? [], {
+          requireBinding: true,
+        })
+      : null;
+  // C3: the task's unit rule comes from the bound item (`taskKeyOf`), never the key alone.
+  const evaluated = evaluateActivityResponse(taskKeyOf(activity, verified?.item), response);
   const unauthoritative =
-    activity.evaluation === 'deterministic' &&
-    evaluated.status !== 'unanswered' &&
-    verifyActivityBinding(activity, bindingEvidence.guideItems ?? [], {
-      requireBinding: true,
-    }) === null;
+    activity.evaluation === 'deterministic' && evaluated.status !== 'unanswered' && !verified;
   const result: ActivityEvaluationResult = unauthoritative
     ? { status: 'not_gradable', code: 'KEY_INVALID', evidenceClass: 'formative' }
     : evaluated;
@@ -225,12 +229,7 @@ export function gradeActivityInScenes(
   // grader has no release state); the released scene brings the solution back.
   const explanation = unauthoritative || held ? undefined : activity.help?.explanation?.trim();
   // C1 (K7): an open written answer's context comes from its stored binding only.
-  const boundItem =
-    activity.evaluation === 'graded'
-      ? verifyActivityBinding(activity, bindingEvidence.guideItems ?? [], {
-          requireBinding: true,
-        })?.item
-      : undefined;
+  const boundItem = activity.evaluation === 'graded' ? verified?.item : undefined;
   const gradingContext = activityGradingContext(activity, result.status, boundItem);
   return {
     result,

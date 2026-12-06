@@ -155,8 +155,11 @@ export function ActivityPanel({
     /** GT-13 (D4), challenge fix 5: a replay whose feedback was shown at submission. */
     feedbackShownAtSubmission?: true;
   } | null>(null);
-  // GT-08: an unreadable answer was re-asked (never counted wrong).
-  const [reaskShown, setReasked] = useState(false);
+  // GT-08: an unreadable answer was re-asked (never counted wrong). GTP fix-plan V1.1 C3: a
+  // required unit left out is re-asked too, with its own copy.
+  const [reaskShown, setReasked] = useState<false | 'unreadable' | 'missing_unit'>(false);
+  const reaskOf = (code: string | null | undefined) =>
+    code === 'MISSING_UNIT' ? ('missing_unit' as const) : ('unreadable' as const);
   // GT-08: help rungs opened AFTER an incorrect answer (an offer; not assistance).
   const [helpAfter, setHelpAfter] = useState(0);
   const action = useMemo(
@@ -517,7 +520,7 @@ export function ActivityPanel({
       }
       if (verdict === 'invalid') {
         // GT-08 (D5): an unreadable answer is asked again (draft kept), never counted wrong.
-        setReasked(true);
+        setReasked(reaskOf(remote?.code));
         dispatch((current) => (current.phase === 'submitting' ? reasked(current) : current));
         return;
       }
@@ -724,7 +727,7 @@ export function ActivityPanel({
     if (local?.status === 'invalid') {
       // GT-08 (D5), challenge 2 item 5 (b): an unreadable answer is re-asked (draft kept,
       // timer running) BEFORE it counts: no attempt, no replay facts, no `invalid` verdict.
-      setReasked(true);
+      setReasked(reaskOf(local.code));
       return;
     }
     // GT-08: the replay facts of this attempt (WP6 recognition).
@@ -1010,7 +1013,11 @@ export function ActivityPanel({
               data-testid="dg5-activity-reask"
               role="status"
             >
-              {t('activity.feedback.invalid')}
+              {t(
+                reaskShown === 'missing_unit'
+                  ? 'activity.feedback.missingUnit'
+                  : 'activity.feedback.invalid',
+              )}
             </p>
           )}
 
