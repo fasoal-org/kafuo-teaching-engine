@@ -14,6 +14,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { PlaybackEngine } from '@/lib/playback/engine';
+import { useLectureMarksStore } from '@/lib/store/lecture-marks';
 import type { PlaybackSnapshot } from '@/lib/playback/types';
 import type { Action } from '@/lib/types/action';
 import type { Scene } from '@/lib/types/stage';
@@ -201,6 +202,38 @@ describe('D1-review M1: an armed or open recheck survives an interrupt, a rebuil
     second.engine.continuePlayback();
     await flush();
     expect(started(second.onActivityStart)).toEqual(['act-recheck']);
+  });
+
+  // GTP fix-plan V1.1 F4-review m2: on a replayed prefix the original is passed without asking
+  // it again, but only AFTER the cue and mark rules ran for it: a mark whose `until` names the
+  // original still ends there (it used to stay on screen through the recheck).
+  it('F4-review m2: the passed original still ends the marks whose until names it', async () => {
+    const actions = [
+      speech('sp-0'),
+      {
+        id: 'an-1',
+        type: 'annotate',
+        elementId: 'el-a',
+        mark: 'box',
+        until: 'act',
+      } as unknown as Action,
+      speech('sp-1'),
+      activity('act'),
+      activity('act-recheck', 'act'),
+      speech('sp-next'),
+    ];
+    const { engine, onActivityStart } = build(actions);
+    engine.restoreFromSnapshot({
+      sceneIndex: 0,
+      actionIndex: 2,
+      consumedDiscussions: [],
+      armedRecheck: 'act',
+    });
+    expect(useLectureMarksStore.getState().annotations.map((a) => a.id)).toEqual(['an-1']);
+    engine.continuePlayback();
+    await settle();
+    expect(started(onActivityStart)).toEqual(['act-recheck']);
+    expect(useLectureMarksStore.getState().annotations).toEqual([]);
   });
 
   it('a restored snapshot WITHOUT an armed id skips the recheck (unchanged)', async () => {

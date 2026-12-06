@@ -889,7 +889,9 @@ export class PlaybackEngine {
     }
     this.scenes = [scene];
     this.actionIndex = nextIndex;
-    restoreLectureMarksAt(scene.id, actions, nextIndex);
+    // F4-review m3: the action at `nextIndex` has not started (the lecture waits on the open
+    // activity), so a mark whose `until` names it stays; the next processNext ends it on time.
+    restoreLectureMarksAt(scene.id, actions, nextIndex, { untilPending: true });
     return true;
   }
 
@@ -1013,11 +1015,6 @@ export class PlaybackEngine {
         : (this.scenes[this.sceneIndex]?.actions ?? []).findIndex((a) => a.id === armedRecheck);
     const replayedPrefix = originalAt >= 0 && this.actionIndex <= originalAt;
     if (!replayedPrefix) this.armedRecheck = null;
-    if (replayedPrefix && action.id === armedRecheck) {
-      this.actionIndex++;
-      this.processNext(generation);
-      return;
-    }
 
     this.actionIndex++;
     this.closeLectureBoardAtCue(action);
@@ -1028,6 +1025,13 @@ export class PlaybackEngine {
       this.scenes[this.sceneIndex]?.actions ?? [],
       this.actionIndex - 1,
     );
+    // D1-review M1: the original, passed on a replayed prefix without asking it again.
+    // F4-review m2: only after the cue and mark rules above ran for it (a board cue still
+    // closes the board, a mark whose `until` names the original still ends there).
+    if (replayedPrefix && action.id === armedRecheck) {
+      this.processNext(generation);
+      return;
+    }
 
     switch (action.type) {
       case 'speech': {
