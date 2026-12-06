@@ -259,6 +259,29 @@ describe('GTP V1.1 D2-review B2: the intent word check ignores Arabic clitics (l
     const plan = [{ id: 'a1', description: 'Opens. [thread T1: بحر]' }];
     expect(droppedIntentIds(plan, 'a1', 'هذا بحر', 'هذا حر')).toEqual(['T1']);
   });
+
+  // D2-rereview M-A (reviewer probe): a label's own letters are never stripped as clitics,
+  // and a bare narration word loses a clitic only when four letters or more remain.
+  it.each([
+    ['الكرة', 'نرى الكرة', 'الفكرة هنا بسيطة'],
+    ['الكرة', 'نرى الكرة', 'نستخدم بكرة'],
+    ['فكرة', 'هذه فكرة', 'هذه كرة'],
+    ['كتلة', 'نقيس الكتلة', 'نصعد تلة'],
+    ['البحار', 'نرى البحار', 'الجو حار'],
+    ['وحدة', 'هذه وحدة', 'بحدة'],
+    ['الطاقة', 'نرى الطاقة', 'هذه بطاقة'],
+  ])('D2-rereview M-A: label «%s» said as «%s», then «%s» is a drop', (label, before, after) => {
+    const plan = [{ id: 'a1', description: `Opens. [thread T1: ${label}]` }];
+    expect(droppedIntentIds(plan, 'a1', before, after)).toEqual(['T1']);
+  });
+
+  it('D2-rereview M-A: a clitic before ال or لل is stripped freely; a long bare word loses one', () => {
+    const plan = [{ id: 'a1', description: 'Opens. [thread T1: مغناطيس]' }];
+    // «بمغناطيس»: a bare word, five letters remain after ب.
+    expect(droppedIntentIds(plan, 'a1', 'هذا مغناطيس', 'نجذبه بمغناطيس')).toEqual([]);
+    // A bare label is said by the definite form too.
+    expect(droppedIntentIds(plan, 'a1', 'هذا مغناطيس', 'نرى المغناطيس')).toEqual([]);
+  });
 });
 
 describe.each([

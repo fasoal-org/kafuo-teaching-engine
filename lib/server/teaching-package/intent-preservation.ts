@@ -63,37 +63,64 @@ function wordsOf(text: string): Set<string> {
 const naming = (form: string) => form.length >= 3 && !COMMON.has(form);
 
 /**
- * GTP Fix Plan V1.1 D2-review B2: a word with its Arabic clitics taken off, each way it can
- * be read -- an optional و / ف, then an optional ب / ك / ل (or لل, the ل of «للكرة» before a
- * dropped ا), then an optional ال -- so «بالكرة», «وللكرة» and «فالكرة» all name «الكرة».
- * Local to this check (`normalizeGuideText` is unchanged); a stem shorter than three letters
- * is never a form, so «كرة» and «برة» stay apart.
+ * GTP Fix Plan V1.1 D2-review B2, narrowed by the re-review (M-A): how a label word may be
+ * said. Local to this check (`normalizeGuideText` is unchanged). A form shorter than three
+ * letters, or a common word, never names an intent.
+ *
+ * - A LABEL word is never stripped of letters that may be its own: it is compared as
+ *   written and without its article ال only («فكرة» is not «كرة», «وحدة» is not «حدة»).
+ * - A NARRATION word loses its clitics:
+ *   - freely before the article: an optional و / ف, an optional ب / ك / ل, then ال (or لل,
+ *     the ل of «للكرة» before a dropped ا) -- «بالكرة», «وللكرة», «فالكرة» say «الكرة»;
+ *   - on a bare word (no article), one و / ف / ب / ك / ل at a time, only while four letters
+ *     or more remain (`bare` forms, «بمغناطيس» says «مغناطيس»), and a bare form says only
+ *     the label word as written, never its article-less form («بطاقة» does not say
+ *     «الطاقة»). «بكرة» says nothing of «الكرة» or «كرة»: three letters would remain, and
+ *     the word may be its own (an ambiguity the check leaves as a drop).
  */
-function cliticFreeForms(word: string): string[] {
-  const forms = new Set<string>([word]);
-  const conj = /^[وف]/u.test(word) ? [word, word.slice(1)] : [word];
-  for (const afterConj of conj) {
-    const preps = [afterConj];
-    if (afterConj.startsWith('لل')) preps.push(afterConj.slice(2));
-    if (/^[بكل]/u.test(afterConj)) preps.push(afterConj.slice(1));
-    for (const afterPrep of preps) {
-      forms.add(afterPrep);
-      if (afterPrep.startsWith('ال')) forms.add(afterPrep.slice(2));
+function labelForms(word: string): string[] {
+  const forms = [word];
+  if (word.startsWith('ال')) forms.push(word.slice(2));
+  return forms.filter(naming);
+}
+
+interface NarrationForms {
+  /** The words as said, and their forms through an article. */
+  free: Set<string>;
+  /** Forms of bare words that lost a clitic (four letters or more remain). */
+  bare: Set<string>;
+}
+
+function narrationFormsOf(words: ReadonlySet<string>): NarrationForms {
+  const free = new Set<string>();
+  const bare = new Set<string>();
+  for (const word of words) {
+    free.add(word);
+    const afterConj = /^[وف]/u.test(word) ? [word, word.slice(1)] : [word];
+    for (const conj of afterConj) {
+      if (conj.startsWith('لل')) free.add(conj.slice(2));
+      const afterPrep = /^[بكل]/u.test(conj) ? [conj, conj.slice(1)] : [conj];
+      for (const prep of afterPrep) {
+        if (!prep.startsWith('ال')) continue;
+        free.add(prep);
+        free.add(prep.slice(2));
+      }
+    }
+    let rest = word;
+    for (let step = 0; step < 2 && /^[وفبكل]/u.test(rest) && rest.length - 1 >= 4; step += 1) {
+      rest = rest.slice(1);
+      bare.add(rest);
     }
   }
-  return [...forms].filter(naming);
+  return {
+    free: new Set([...free].filter(naming)),
+    bare: new Set([...bare].filter(naming)),
+  };
 }
 
-/** Every clitic-free form of a text's words (`cliticFreeForms`). */
-function formsOf(words: ReadonlySet<string>): Set<string> {
-  const forms = new Set<string>();
-  for (const word of words) for (const form of cliticFreeForms(word)) forms.add(form);
-  return forms;
-}
-
-/** Whether a label word is said in a text (any clitic-free form in common). */
-function saysWord(word: string, forms: ReadonlySet<string>): boolean {
-  return cliticFreeForms(word).some((form) => forms.has(form));
+/** Whether a label word is said in a narration (`labelForms`, `narrationFormsOf`). */
+function saysWord(word: string, forms: NarrationForms): boolean {
+  return labelForms(word).some((form) => forms.free.has(form)) || forms.bare.has(word);
 }
 
 /** The ids of the slide's tagged questions and threads, with the labels that name them. */
@@ -122,8 +149,8 @@ export function droppedIntentIds(
   before: string,
   after: string,
 ): string[] {
-  const beforeForms = formsOf(wordsOf(before));
-  const afterForms = formsOf(wordsOf(after));
+  const beforeForms = narrationFormsOf(wordsOf(before));
+  const afterForms = narrationFormsOf(wordsOf(after));
   const dropped: string[] = [];
   for (const { id, label } of intentsOf(outlines, outlineId)) {
     const named = [...wordsOf(label)];
