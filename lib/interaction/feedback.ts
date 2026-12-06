@@ -230,7 +230,11 @@ export interface Recognition {
  * - a replay or retry never adds qualifying evidence (`qualifying: false`);
  * - mastery only from `backendMastery` (the formal result), never from an activity;
  * - "meaningful progress" (recorded outcomes on one objective) is never claimed: an activity
- *   carries no objective.
+ *   carries no objective. GTP fix-plan V1.1 D3-review m3 (lead ruling): it is not built and
+ *   claims nothing.
+ * - D3-review m3 (lead ruling): error recovery is claimed only from a recorded correct retry
+ *   of the SAME activity after its previous incorrect attempt (`previousIncorrect`). Error
+ *   recovery claimed from a separate D1 recheck activity waits for D1 and is not built here.
  */
 export function recognitionFor(facts: RecognitionFacts): Recognition {
   if (facts.backendMastery === true) {
