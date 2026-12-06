@@ -59,6 +59,7 @@
 import { isActionType, validateAction, type Action } from '@openmaic/dsl';
 
 import { isWellFormedAnchor } from '@/lib/choreography/speech-anchor';
+import { isConditionalActivity } from '@/lib/delivery/interactive-compatibility';
 import { targetProblem } from '@/lib/choreography/visual-targets';
 import {
   activityStructureProblems,
@@ -264,9 +265,13 @@ const ANCHORED_TYPES = new Set(['spotlight', 'laser', 'annotate', 'reveal']);
  * GTP fix-plan V1.1 E-review M1: the board verbs live play lands in a batch with their
  * step's speech (`LECTURE_DRAWINGS` in `lib/playback/engine.ts`: every `wb_draw_*` and
  * `wb_transform`); an `until` may not name one.
+ * F4-review m1: nor ANY `wb_*` action (a learner read removes every one,
+ * `lib/whiteboard/lecture-board-delivery.ts`, so the mark would never end there), nor an
+ * authored conditional recheck (skipped unless the decision asks for it, and removed for a
+ * client that does not declare `activity_conditional_v1`).
  */
-function isBatchedBoardDrawing(type: string): boolean {
-  return type.startsWith('wb_draw_') || type === 'wb_transform';
+function isUnendableUntilTarget(action: Action): boolean {
+  return action.type.startsWith('wb_') || isConditionalActivity(action);
 }
 
 /**
@@ -413,14 +418,15 @@ function visualAdditionFindings(
           path: '/until',
           message: `${where} has an until that names no later action of the scene`,
         });
-      } else if (isBatchedBoardDrawing(actions[target]!.type)) {
+      } else if (isUnendableUntilTarget(actions[target]!)) {
         // E-review M1: live play batches a step's drawings after its first (the cursor
         // jumps past them), so a mark would never end there while a restore ends it.
+        // F4-review m1: a learner read drops every board action, and a recheck may never play.
         out.push({
           ...identity,
           code: 'ACTION_REFERENCE_INVALID',
           path: '/until',
-          message: `${where} has an until that names a board drawing, where live play cannot end it`,
+          message: `${where} has an until that names a board action or a conditional recheck, where play may never reach it`,
         });
       } else if (!actions.slice(at + 1, target).some((candidate) => candidate.type === 'speech')) {
         // E-review Minor 1: no speech between the mark and its target is a 0 ms mark.

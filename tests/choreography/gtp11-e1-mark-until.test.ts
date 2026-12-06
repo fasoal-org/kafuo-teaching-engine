@@ -137,6 +137,57 @@ describe('until at the write boundary (E1)', () => {
     ]);
   });
 
+  // GTP fix-plan V1.1 F4-review m1: a learner read removes EVERY `wb_*` action
+  // (`withoutLectureBoard`), and an authored conditional recheck plays only when the decision
+  // asks (and is removed for a client without `activity_conditional_v1`): a mark could never
+  // end at either, so the write boundary refuses both as `until` targets.
+  it('F4-review m1: refuses an until that names any board action or a conditional recheck', () => {
+    const check = {
+      id: 'act-check',
+      type: 'activity',
+      title: 'Check',
+      pattern: 'open_response',
+      prompt: 'Solve',
+    } as unknown as Action;
+    const recheck = {
+      id: 'act-recheck',
+      type: 'activity',
+      title: 'Again',
+      pattern: 'open_response',
+      prompt: 'Solve again',
+      conditional: { after: 'act-check', when: 'incorrect' },
+    } as unknown as Action;
+    const findings = validateSceneActionStructure([
+      sceneWith([
+        { id: 'an1', type: 'annotate', elementId: 'el-eq', mark: 'box', until: 'o1' } as Action,
+        { id: 'an2', type: 'annotate', elementId: 'el-eq', mark: 'box', until: 'c1' } as Action,
+        { id: 'rv1', type: 'reveal', elementIds: ['el-a'], until: 'x1' } as Action,
+        { id: 'rv2', type: 'reveal', elementIds: ['el-a'], until: 'act-recheck' } as Action,
+        {
+          id: 'an3',
+          type: 'annotate',
+          elementId: 'el-eq',
+          mark: 'box',
+          until: 'act-check',
+        } as Action,
+        speech('s1'),
+        { id: 'o1', type: 'wb_open' } as Action,
+        { id: 'c1', type: 'wb_clear' } as Action,
+        { id: 'x1', type: 'wb_close' } as Action,
+        check,
+        recheck,
+        speech('s2'),
+      ]),
+    ]).filter((finding) => finding.path === '/until');
+    // The plain (unconditional) activity stays a valid target.
+    expect(findings.map((f) => [f.actionId, f.code])).toEqual([
+      ['an1', 'ACTION_REFERENCE_INVALID'],
+      ['an2', 'ACTION_REFERENCE_INVALID'],
+      ['rv1', 'ACTION_REFERENCE_INVALID'],
+      ['rv2', 'ACTION_REFERENCE_INVALID'],
+    ]);
+  });
+
   it('E-review Minor 1: refuses an until with no speech between the mark and its target', () => {
     const findings = validateSceneActionStructure([
       sceneWith([
