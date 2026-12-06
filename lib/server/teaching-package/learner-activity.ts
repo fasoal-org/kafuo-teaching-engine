@@ -44,6 +44,7 @@ import {
 import {
   heldClassOf,
   heldDeliverableActivityId,
+  heldDetectionOf,
 } from '@/lib/server/teaching-package/attempt-release';
 import {
   readStageReleaseContext,
@@ -198,7 +199,12 @@ export function gradeActivityInScenes(
   if (!scene || !activity) {
     throw new TeachingPackageError('ACTIVITY_NOT_FOUND', 'no such activity in this scene');
   }
-  const detection = detectSceneAttemptBoundary(scenes, index, detectorContext);
+  // The delivery's own choice (`heldDetectionOf`: book map, else structural), never the
+  // book-map run alone: a scene only the structural run holds is held here too.
+  const detection = heldDetectionOf(
+    detectSceneAttemptBoundary(scenes, index, {}),
+    detectSceneAttemptBoundary(scenes, index, detectorContext),
+  );
   // GTP fix-plan V1.1 C1, lead ruling 1 (a): a scene that may be held delivers ONE activity,
   // its bound proof (`heldDeliverableActivityId`, the same predicate as the delivery), and
   // only that one is graded; any other activity of it stays unknown.

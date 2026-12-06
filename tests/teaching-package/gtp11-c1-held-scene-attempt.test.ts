@@ -267,4 +267,35 @@ describe('C1 ruling 1 (a): a held independent attempt is answered before its rev
       ),
     ).toThrow(/no such activity/);
   });
+
+  // The grader reads "held" exactly as the delivery does (the union of the structural and the
+  // book-map runs, `resolveHeldSet`): a scene only the structural run holds (a worked example
+  // after an attempt quiz that cites no unit) is held for the learner, so its activities are
+  // never graded with their explanation. Was: the grader read the book-map run alone.
+  it('a scene held only by the structural run never reveals an explanation', () => {
+    const solution = {
+      id: 'scene-2',
+      type: 'slide',
+      title: 'الحل',
+      order: 2,
+      content: { type: 'slide', contentRole: 'worked_example', canvas: { elements: [] } },
+      actions: [
+        { id: 's-1', type: 'speech', text: 'نحسب معًا.' },
+        {
+          ...PROOF,
+          id: 'act-calc',
+          prompt: 'احسب 48 ÷ 4',
+          key: { kind: 'numeric', value: '12' },
+          authority: { source: 'calculation' },
+        },
+        { id: 's-2', type: 'speech', text: SECRET },
+      ],
+    };
+    const stage = [{ id: 'quiz-1', type: 'quiz', outlineId: 'o1-attempt', order: 1 }, solution];
+    const set = stageHeldSet(stage as never, context());
+    expect(set.held.map((activity) => activity.sceneId)).toEqual(['scene-2']);
+    expect(() =>
+      gradeActivityInScenes(stage as never, 'scene-2', 'act-calc', '12', true, context().detector),
+    ).toThrow(/no such activity/);
+  });
 });

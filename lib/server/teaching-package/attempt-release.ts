@@ -204,6 +204,20 @@ function showSolutionAfterPause(
 }
 
 /**
+ * Review M1: the detection that decides one scene (the book-map run when it names a
+ * candidate, else the structural run). GTP fix-plan V1.1 C1 ruling 1: the grader reads the
+ * same choice, so a scene the delivery holds is held for grading too.
+ */
+export function heldDetectionOf(
+  structural: SceneAttemptBoundary,
+  context: SceneAttemptBoundary | undefined,
+): SceneAttemptBoundary {
+  const counts = (detection: SceneAttemptBoundary | undefined) =>
+    !!detection && detection.candidate !== 'none' && detection.boundaryClass !== 'not-applicable';
+  return counts(context) ? context! : structural;
+}
+
+/**
  * Review M1 + M3: THE held set of a Stage, used by every path (learner document, gated
  * per-scene read, legacy logging and signing, media route, both Help paths).
  *
@@ -220,12 +234,9 @@ export function resolveHeldSet(
   },
   subjectCode: string | null | undefined,
 ): { held: HeldActivity[]; ungated: HeldActivity[] } {
-  const chosen = detections.structural.map((structural, index) => {
-    const context = detections.context[index];
-    const counts = (detection: SceneAttemptBoundary | undefined) =>
-      !!detection && detection.candidate !== 'none' && detection.boundaryClass !== 'not-applicable';
-    return counts(context) ? context! : structural;
-  });
+  const chosen = detections.structural.map((structural, index) =>
+    heldDetectionOf(structural, detections.context[index]),
+  );
   const held: HeldActivity[] = [];
   const ungated: HeldActivity[] = [];
   for (const activity of heldActivitiesOf(chosen)) {
