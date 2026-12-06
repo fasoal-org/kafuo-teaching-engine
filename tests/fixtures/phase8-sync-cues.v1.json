@@ -157,7 +157,7 @@
     },
     {
       "id": "F-split-cue-and-until",
-      "seekTo": ["f2"],
+      "seekTo": ["f2", "f2__cue1", "f3"],
       "actions": [
         { "t": "speech", "id": "f1", "clipMs": 3000 },
         { "t": "annotate", "id": "m1", "until": "f3" },

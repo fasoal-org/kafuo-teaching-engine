@@ -344,14 +344,21 @@ class Run {
 
 type Scored = { cue: Cue; onsetErr: number | null; endErr: number | null; extraOns: number };
 
-function score(run: Run, cues: Cue[]): Scored[] {
+/**
+ * `fromMs`: the seek target. EXPECTATION CHANGED (E-review minor): an effect restored by a
+ * seek is due at the target, not at its original onset before it (a cue at or after the
+ * target is scored as before). Needed once a seek lands mid-effect (lesson F, f2__cue1: the
+ * mark m1 began at 3,000 and is restored at 5,000); earlier restored cues began at their
+ * target, so their scores do not change.
+ */
+function score(run: Run, cues: Cue[], fromMs = 0): Scored[] {
   return cues.map((cue) => {
     const seen = run.events.get(cue.id);
     const onset = seen?.on[0];
     const end = onset === undefined ? undefined : seen!.off.find((t) => t >= onset);
     return {
       cue,
-      onsetErr: onset === undefined ? null : onset - cue.onsetMs,
+      onsetErr: onset === undefined ? null : onset - Math.max(cue.onsetMs, fromMs),
       endErr: cue.endMs === undefined || end === undefined ? null : end - cue.endMs,
       extraOns: cue.kind === 'drawing' ? 0 : Math.max(0, (seen?.on.length ?? 0) - 1),
     };
@@ -395,6 +402,30 @@ function expectBar(label: string, summary: Summary): void {
     expect(summary.endWithin / summary.ends, detail).toBeGreaterThanOrEqual(0.9);
   expect(summary.lost, detail).toBe(0);
   expect(summary.obsolete, detail).toBe(0);
+}
+
+/**
+ * E-review minor: the E1 `until` mark (m1) and the E3 split cue (c1) are each checked on
+ * their own, so the aggregate bar cannot hide a miss on either. Returns how many it checked.
+ */
+const PER_CUE_IDS: ReadonlySet<string> = new Set(['m1', 'c1']);
+
+function expectPerCue(label: string, scored: Scored[]): number {
+  let checked = 0;
+  for (const s of scored) {
+    if (!PER_CUE_IDS.has(s.cue.id)) continue;
+    checked += 1;
+    const detail = `${label} ${s.cue.id}: ${JSON.stringify(s)}`;
+    expect(s.onsetErr, detail).not.toBeNull();
+    expect(s.onsetErr!, detail).toBeGreaterThanOrEqual(-500);
+    expect(s.onsetErr!, detail).toBeLessThanOrEqual(300);
+    if (s.cue.endMs !== undefined) {
+      expect(s.endErr, detail).not.toBeNull();
+      expect(Math.abs(s.endErr!), detail).toBeLessThanOrEqual(300);
+    }
+    expect(s.extraOns, detail).toBe(0);
+  }
+  return checked;
 }
 
 function add(into: Summary, s: Summary): Summary {
@@ -470,20 +501,25 @@ describe('Phase 8 numeric bar (fixtures, no spend)', () => {
   for (const speed of SPEEDS) {
     it(`steady ${speed}×: onset, end, lost and obsolete within the bar`, async () => {
       let total = EMPTY;
+      let perCue = 0;
       for (const lesson of LESSONS) {
         const run = new Run(lesson, speed);
         run.engine.start();
         await run.playToEnd();
-        total = add(total, summarize(score(run, lesson.cues), run.stray.length));
+        const scored = score(run, lesson.cues);
+        perCue += expectPerCue(`steady ${speed}× ${lesson.id}`, scored);
+        total = add(total, summarize(scored, run.stray.length));
         run.dispose();
         endLectureBoard();
       }
       expect(total.cues).toBeGreaterThanOrEqual(30);
       expectBar(`steady ${speed}×`, total);
+      expect(perCue).toBe(2);
     });
 
     it(`dynamic ${speed}× → ${SWITCH_TO[speed]}× with a pause: within the bar`, async () => {
       let total = EMPTY;
+      let perCue = 0;
       for (const lesson of LESSONS) {
         const run = new Run(lesson, speed);
         run.engine.start();
@@ -494,16 +530,20 @@ describe('Phase 8 numeric bar (fixtures, no spend)', () => {
         await vi.advanceTimersByTimeAsync(2000);
         run.resume();
         await run.playToEnd();
-        total = add(total, summarize(score(run, lesson.cues), run.stray.length));
+        const scored = score(run, lesson.cues);
+        perCue += expectPerCue(`dynamic ${speed}× ${lesson.id}`, scored);
+        total = add(total, summarize(scored, run.stray.length));
         run.dispose();
         endLectureBoard();
       }
       expect(total.cues).toBeGreaterThanOrEqual(30);
       expectBar(`dynamic ${speed}×`, total);
+      expect(perCue).toBe(2);
     });
 
     it(`media ${speed}×: clips start 400 ms late and one stalls 1 s: within the bar`, async () => {
       let total = EMPTY;
+      let perCue = 0;
       for (const lesson of LESSONS) {
         const run = new Run(lesson, speed, 400);
         run.engine.start();
@@ -512,17 +552,26 @@ describe('Phase 8 numeric bar (fixtures, no spend)', () => {
         await vi.advanceTimersByTimeAsync(1000);
         run.audio.stall(false);
         await run.playToEnd();
-        total = add(total, summarize(score(run, lesson.cues), run.stray.length));
+        const scored = score(run, lesson.cues);
+        perCue += expectPerCue(`media ${speed}× ${lesson.id}`, scored);
+        total = add(total, summarize(scored, run.stray.length));
         run.dispose();
         endLectureBoard();
       }
       expect(total.cues).toBeGreaterThanOrEqual(30);
       expectBar(`media ${speed}×`, total);
+      expect(perCue).toBe(2);
     });
 
     it(`seek ${speed}×: restored and later cues within the bar, nothing obsolete`, async () => {
       let total = EMPTY;
       const partial: Scored[] = [];
+      // E-review minor: per-cue m1/c1 checks per seek target (f2, f2__cue1: both alive or
+      // later; f3: both finished, so neither may show).
+      const perCue: Record<string, number> = {};
+      const finishedShown: Record<string, string[]> = {};
+      // The only restored cue that began before its target (so the only score `fromMs` moves).
+      const restoredEarly: string[] = [];
       for (const lesson of LESSONS)
         for (const seekTo of lesson.seekTo) {
           const run = new Run(lesson, speed);
@@ -546,8 +595,17 @@ describe('Phase 8 numeric bar (fixtures, no spend)', () => {
           );
           await run.playToEnd();
           const shownFinished = finished.filter((cue) => run.events.has(cue.id)).length;
-          const scored = score(run, evaluated);
+          restoredEarly.push(
+            ...evaluated.filter((cue) => cue.onsetMs < target).map((cue) => `${seekTo}:${cue.id}`),
+          );
+          const scored = score(run, evaluated, target);
           if (seekTo === 'e3') partial.push(...scored.filter((s) => s.cue.id === 'lp'));
+          if (lesson.id === 'F-split-cue-and-until') {
+            perCue[seekTo] = expectPerCue(`seek ${speed}× ${seekTo}`, scored);
+            finishedShown[seekTo] = finished
+              .filter((cue) => PER_CUE_IDS.has(cue.id) && run.events.has(cue.id))
+              .map((cue) => cue.id);
+          }
           total = add(total, summarize(scored, run.stray.length + shownFinished));
           run.dispose();
           endLectureBoard();
@@ -558,6 +616,9 @@ describe('Phase 8 numeric bar (fixtures, no spend)', () => {
       // restored with what is left, exactly, not hidden by the aggregate bar.
       expect(partial).toHaveLength(1);
       expect(Math.abs(partial[0]!.endErr ?? Infinity)).toBeLessThanOrEqual(50);
+      expect(perCue).toEqual({ f2: 2, f2__cue1: 2, f3: 0 });
+      expect(restoredEarly).toEqual(['f2__cue1:m1']);
+      expect(finishedShown).toEqual({ f2: [], f2__cue1: [], f3: [] });
     });
   }
 });
