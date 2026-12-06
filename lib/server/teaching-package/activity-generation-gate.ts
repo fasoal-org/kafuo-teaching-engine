@@ -339,6 +339,9 @@ export function authorityMissingFindings(
   return unscoredFindings(actions, findings, true);
 }
 
+/** C1-refusal: the code of the blocking issue {@link activityAuthorityMissingIssue} writes. */
+export const ACTIVITY_AUTHORITY_MISSING_CODE = 'ACTIVITY_AUTHORITY_MISSING';
+
 /** C1-refusal: the reviewer's blocking scene issue for a required activity kept unscored. */
 export function activityAuthorityMissingIssue(findings: readonly ActivityGateFinding[]): {
   code: 'ACTIVITY_AUTHORITY_MISSING';

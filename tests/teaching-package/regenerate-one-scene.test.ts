@@ -1925,12 +1925,16 @@ describe('regenerateOneScene — DG5 T1 activity gate', () => {
     key: { kind: 'numeric', value: '5' },
   };
   const physics = { ...stage, subjectCode: 'PHYSICS' } as unknown as AppStage;
-  const regenerate = async (version: string, activity: Record<string, unknown> = leaking) => {
+  const regenerate = async (
+    version: string,
+    activity: Record<string, unknown> | null = leaking,
+    preIssues?: Array<{ code: string; message: string }>,
+  ) => {
     const generateActions = vi.fn(async () => [
       { id: 'sp', type: 'speech', text: SAUDI },
-      activity,
+      ...(activity ? [activity] : []),
     ]);
-    const pre = preImage();
+    const pre = preIssues ? { ...preImage(), generationIssues: preIssues } : preImage();
     const result = await regenerateOneScene({
       scene: pre,
       scenes: [pre],
@@ -1978,6 +1982,22 @@ describe('regenerateOneScene — DG5 T1 activity gate', () => {
     expect((result.scene.generationIssues ?? []).map((issue) => issue.code)).toContain(
       'ACTIVITY_AUTHORITY_MISSING',
     );
+  });
+
+  // GTP fix-plan V1.1 C-review M3: the pre-image's ACTIVITY_AUTHORITY_MISSING belongs to its
+  // old narration; a narration-only regeneration whose new narration has no unscored required
+  // activity clears it (only the new narration's own issue, if any, is carried).
+  it('g5.v16: a regenerated narration without the unscored activity clears the old block', async () => {
+    const stale = [
+      { code: 'ACTIVITY_AUTHORITY_MISSING', message: 'old narration' },
+      { code: 'KEEP_ME', message: 'unrelated' },
+    ];
+    const { result } = await regenerate('g5.v16', null, stale);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const codes = (result.scene.generationIssues ?? []).map((issue) => issue.code);
+    expect(codes).not.toContain('ACTIVITY_AUTHORITY_MISSING');
+    expect(codes).toContain('KEEP_ME');
   });
 
   it('g5.v15: no gate, one narration call', async () => {

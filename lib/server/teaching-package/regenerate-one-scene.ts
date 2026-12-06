@@ -53,6 +53,7 @@ import {
 } from '@/lib/server/speech/register-policy';
 import { validateSceneActionStructure } from '@/lib/server/teaching-package/action-validation';
 import {
+  ACTIVITY_AUTHORITY_MISSING_CODE,
   activityAuthorityMissingIssue,
   activityGateCodes,
   activityGateFor,
@@ -1408,8 +1409,12 @@ async function regenerateSlideNarration(
   // GTP DG4-L1: the pre-image's board verdict never carries over; the screen judges the
   // new narration's board afresh (a passing board then raises no stale warning).
   const { generationIssues: preIssues, visualValidation: _preVerdict, ...rest } = pre;
+  // GTP fix-plan V1.1 C-review M3: the old narration's ACTIVITY_AUTHORITY_MISSING leaves with
+  // it; only the new narration's own issue (`generated.authorityMissing`) is added below.
   const remaining = (preIssues ?? []).filter(
-    (issue) => issue.code !== NARRATION_DELETED_IMAGE_ISSUE_CODE,
+    (issue) =>
+      issue.code !== NARRATION_DELETED_IMAGE_ISSUE_CODE &&
+      issue.code !== ACTIVITY_AUTHORITY_MISSING_CODE,
   );
   const candidate = {
     ...rest,
