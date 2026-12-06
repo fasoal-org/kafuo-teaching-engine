@@ -36,6 +36,7 @@ import {
   WARNING_SOURCES,
 } from '@/lib/server/teaching-package/gate-warning-sources';
 import { resolveGateWarnings } from '@/lib/server/teaching-package/gate-warnings';
+import { sceneMaterialFingerprint } from '@/lib/server/teaching-package/alignment';
 import {
   TEACHING_INTENT_DROPPED,
   TEACHING_INTENT_FINDING_OPEN,
@@ -608,7 +609,7 @@ describe('A-34b: a verdict is stale only when what the reviewer reads changed', 
     expect(await teachingIntentWarnings(intentContext())).toEqual([]);
   });
 
-  it('GTP V1.1 D2 follow-up: with no finished review, an unvoiced intent, a broken order and an unavailable review’s AP1 are warnings', async () => {
+  it('GTP V1.1 D2-review M1/m1/m2: with no finished review, only an EDITED slide’s unvoiced intent and an order an edit broke are warnings; each clears', async () => {
     await pool.query(
       `INSERT INTO document_outlines (stage_id, data) VALUES ($1, $2::jsonb)
          ON CONFLICT (stage_id) DO UPDATE SET data = EXCLUDED.data`,
@@ -616,7 +617,12 @@ describe('A-34b: a verdict is stale only when what the reviewer reads changed', 
         STAGE,
         JSON.stringify({
           outlines: [
-            { id: 'p1', description: 'Open. [open Q1: why does the ball slow down?]' },
+            {
+              id: 'p1',
+              // Q9 is never resolved by the plan itself: a plan-inherent diagnostic.
+              description:
+                'Open. [open Q9: where does heat go?] [open Q1: why does the ball slow down?]',
+            },
             { id: 'p2', description: 'Answer. [resolve Q1]' },
           ],
         }),
@@ -631,38 +637,127 @@ describe('A-34b: a verdict is stale only when what the reviewer reads changed', 
           WHERE stage_id = $1 AND id = $4`,
         [STAGE, outlineId, text, sceneId],
       );
+    /** The generation baseline a governed run stamps (its material fingerprint, as is). */
+    const stampGenerated = async () => {
+      for (const scene of await readStageScenesOn(qp(), STAGE)) {
+        await pool.query(
+          `UPDATE document_scenes SET data = jsonb_set(data, '{alignmentBaseline}', $3::jsonb)
+            WHERE stage_id = $1 AND id = $2`,
+          [
+            STAGE,
+            scene.id,
+            JSON.stringify({
+              classification: 'instructional',
+              fingerprint: sceneMaterialFingerprint(scene),
+              establishedAt: 1,
+              origin: 'generation',
+            }),
+          ],
+        );
+      }
+    };
+    const v16 = { ...version, teachingModel: { key: 'g5', version: 'g5.v16' } } as never;
+    const codes = async () => (await teachingIntentWarnings(intentContext())).map((w) => w.code);
+    const acceptAll = async () =>
+      (await teachingIntentWarnings(intentContext())).map((warning, index) => ({
+        acceptanceId: `acc-${index}`,
+        code: warning.code,
+        accepterRole: warning.accepterRole,
+        scope: warning.scope,
+      }));
+    const passesOnceAccepted = async () => {
+      await expect(refuseUnacceptedGateWarnings(qp(), 'submit', v16)).rejects.toMatchObject({
+        code: 'WARNING_ACCEPTANCE_REQUIRED',
+      });
+      await expect(
+        refuseUnacceptedGateWarnings(qp(), 'submit', v16, await acceptAll()),
+      ).resolves.toBeUndefined();
+    };
     await narrate('scene-1', 'p1', 'Today we study friction.');
     await narrate('scene-2', 'p2', 'Now we know why the ball slows down.');
-    // No review at all: scene-1 no longer says its question.
-    expect(
-      (await teachingIntentWarnings(intentContext())).map((w) => [
-        w.code,
-        w.scope.sceneIds,
-        w.params?.intentIds,
-      ]),
-    ).toEqual([[TEACHING_INTENT_NOT_VOICED, ['scene-1'], 'Q1']]);
-    // Voiced again, and the resolve slide gone from the plan's place: unresolved.
-    await narrate('scene-1', 'p1', 'Why does the ball slow down?');
+    await stampGenerated();
+    // As generated (its run checked it), and the plan's own unresolved Q9: nothing raised.
+    expect(await codes()).toEqual([]);
+    // A person edits scene-1: it no longer says Q9 or Q1 -- one warning, ids sorted (m1).
+    await narrate('scene-1', 'p1', 'We study friction now.');
+    const [notVoiced] = await teachingIntentWarnings(intentContext());
+    expect(notVoiced).toMatchObject({
+      code: TEACHING_INTENT_NOT_VOICED,
+      scope: { sceneIds: ['scene-1'], key: 'scene-1:not-voiced:Q1,Q9' },
+      params: { intentIds: 'Q1,Q9' },
+    });
+    expect(await codes()).toEqual([TEACHING_INTENT_NOT_VOICED]);
+    await passesOnceAccepted();
+    // Voiced again by the edit: nothing raised.
+    await narrate('scene-1', 'p1', 'Why does the ball slow down, and where does heat go?');
+    expect(await codes()).toEqual([]);
+    // An edit takes the resolve slide out of the plan's place: Q1 is now unresolved.
     await narrate('scene-2', 'p-extra', 'Now we know why the ball slows down.');
-    expect(
-      (await teachingIntentWarnings(intentContext())).map((w) => [w.code, w.params?.diagnostic]),
-    ).toEqual([[TEACHING_INTENT_ORDER, 'INTENT_UNRESOLVED']]);
-    // A slide already marked INTENT_DROPPED is refused by its own mark, never warned twice.
-    await narrate('scene-1', 'p1', 'Today we study friction.');
+    const order = await teachingIntentWarnings(intentContext());
+    expect(order.map((w) => [w.code, w.params?.intentId, w.params?.diagnostic])).toEqual([
+      [TEACHING_INTENT_ORDER, 'Q1', 'INTENT_UNRESOLVED'],
+    ]);
+    expect(order[0]!.message).toContain('The planned question Q1');
+    await passesOnceAccepted();
+    // A review queued (or running) checks the slides itself: no NOT_VOICED, no ORDER --
+    // but the after-fix note a slide keeps is still raised (B2).
+    await narrate('scene-1', 'p1', 'We study friction now.');
+    await pool.query(
+      `UPDATE document_scenes SET data = jsonb_set(data, '{generationIssues}', $2::jsonb)
+        WHERE stage_id = $1 AND id = 'scene-2'`,
+      [STAGE, JSON.stringify([{ code: 'INTENT_DROPPED_AFTER_FIX', message: 'x' }])],
+    );
+    await insertQueuedReview(qp(), {
+      id: 'tpr-q1',
+      aggregate: { tenantId: TENANT, learningItem: ITEM },
+      versionId: VERSION,
+      attemptId: 'tpa-tpr-q1',
+      stageId: STAGE,
+      subjectCode: null,
+      now: 2,
+    });
+    expect(await codes()).toEqual([TEACHING_INTENT_DROPPED]);
+    // A slide already marked INTENT_DROPPED is refused by its own mark, never warned twice;
+    // an unavailable review's open AP1 (kept from its first answer) is a warning.
+    await pool.query(
+      `UPDATE document_scenes SET data = data - 'generationIssues' WHERE stage_id = $1`,
+      [STAGE],
+    );
     await pool.query(
       `UPDATE document_scenes SET data = jsonb_set(data, '{generationIssues}', $2::jsonb)
         WHERE stage_id = $1 AND id = 'scene-1'`,
       [STAGE, JSON.stringify([{ code: 'INTENT_DROPPED', message: 'Q1' }])],
     );
-    expect((await teachingIntentWarnings(intentContext())).map((w) => w.code)).toEqual([
-      TEACHING_INTENT_ORDER,
-    ]);
-    // An unavailable review's open AP1 (kept from its first answer) is a warning too.
     await finished('unavailable', 'now', 'tpr-unav', [intentFinding('f9', 'AP1', null)]);
-    expect((await teachingIntentWarnings(intentContext())).map((w) => w.code)).toEqual([
-      TEACHING_INTENT_FINDING_OPEN,
-      TEACHING_INTENT_ORDER,
-    ]);
+    expect(await codes()).toEqual([TEACHING_INTENT_FINDING_OPEN, TEACHING_INTENT_ORDER]);
+  });
+
+  it('GTP V1.1 D2-review m2: a thread an edit leaves unresolved is named a thread, not a question', async () => {
+    await pool.query(
+      `INSERT INTO document_outlines (stage_id, data) VALUES ($1, $2::jsonb)
+         ON CONFLICT (stage_id) DO UPDATE SET data = EXCLUDED.data`,
+      [
+        STAGE,
+        JSON.stringify({
+          outlines: [
+            { id: 'p1', description: 'Open. [thread T1: the rolling ball]' },
+            { id: 'p2', description: 'Close. [resolve T1]' },
+          ],
+        }),
+      ],
+    );
+    await pool.query(
+      `UPDATE document_scenes SET data = jsonb_set(data, '{outlineId}', to_jsonb($2::text))
+        WHERE stage_id = $1 AND id = 'scene-1'`,
+      [STAGE, 'p1'],
+    );
+    const order = (await teachingIntentWarnings(intentContext())).find(
+      (warning) => warning.code === TEACHING_INTENT_ORDER,
+    );
+    expect(order).toMatchObject({ params: { intentId: 'T1' } });
+    expect(order!.message).toContain('The planned thread T1');
+    expect(order!.message).toContain('never resolved');
+    expect(order!.message).not.toContain('question');
   });
 
   it('GTP V1.1 D2-review B2: the note a regeneration leaves is a warning keyed to the slide and its intent ids, in every review state, and clears when accepted', async () => {

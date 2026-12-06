@@ -10,15 +10,17 @@
  *   ...). The pressable ones refuse `PACKAGE_REVIEW_INTENT_OPEN` instead, and an
  *   audio-failed one raises nothing (`package-review-freshness.ts`). A stale
  *   verdict raises nothing here: it is refused as stale.
- * - **No finished verdict** (no review, one queued or running, an `unavailable` one), where
- *   the semantic review does not run:
+ * - **No finished verdict** (no review, an `unavailable` one), where the semantic review
+ *   does not run (a review still queued or running raises none of these, D2-review M1):
  *   - an `unavailable` review's open AP1/AP4 findings (kept from its first answer);
- *   - a slide whose live narration no longer voices a tagged question or thread of its own
- *     (the lexical detector, strict: the tag labels are the "before") -- a teacher's or an
- *     agent's narration edit gets no other check. A slide already marked `INTENT_DROPPED`
- *     is skipped: that mark refuses Submit by itself;
- *   - the plan's intent diagnostics over the LIVE slides in play order (a deleted resolve
- *     slide leaves its question unresolved, a reorder puts a resolve before its open).
+ *   - a slide EDITED since it was generated (`editedSinceGeneration`) whose live narration
+ *     no longer voices a tagged question or thread of its own (the lexical detector, strict:
+ *     the tag labels are the "before") -- a teacher's or an agent's narration edit gets no
+ *     other check. A slide already marked is skipped: its mark refuses Submit, or warns, by
+ *     itself;
+ *   - the plan's intent diagnostics over the LIVE slides in play order that an edit
+ *     introduced (absent from the stored plan's own diagnostics: a deleted resolve slide
+ *     leaves its question unresolved, a reorder puts a resolve before its open).
  * - **Every state** (D2-review B2): a slide carrying the `INTENT_DROPPED_AFTER_FIX` note
  *   (still not voicing its tagged intents after its one regeneration), keyed to the slide's
  *   content and the sorted ids its live narration still drops; none once it voices them.
@@ -32,6 +34,7 @@ import { intentDiagnostics, type SceneOutline } from '@openmaic/generation';
 import { readStageFreshnessManifest } from '@openmaic/storage';
 import type { Queryable } from '@openmaic/storage/document/pg';
 
+import { sceneMaterialFingerprint } from '@/lib/server/teaching-package/alignment';
 import { isDevelopmentTeachingModel } from '@/lib/server/teaching-package/book-coverage';
 import type { GateWarning, WarningGate } from '@/lib/server/teaching-package/gate-warnings';
 import { slideScopeDigest } from '@/lib/server/teaching-package/gate-warnings';
@@ -143,12 +146,8 @@ export async function teachingIntentWarnings(
       ];
     });
 
-  const plan = new Map(
-    (await readPlanOutlines(queryable, version.currentStageId)).map((outline) => [
-      outline.id,
-      outline,
-    ]),
-  );
+  const planOutlines = await readPlanOutlines(queryable, version.currentStageId);
+  const plan = new Map(planOutlines.map((outline) => [outline.id, outline]));
   const ordered = [...scenes]
     .sort((a, b) => (positions.get(a.id) ?? 0) - (positions.get(b.id) ?? 0))
     .filter((scene) => scene.outlineId !== undefined && plan.has(scene.outlineId));
@@ -216,9 +215,14 @@ export async function teachingIntentWarnings(
       : []),
     ...noteWarnings,
   ];
+  // D2-review M1: a review on its way checks the slides itself; nothing more is raised here.
+  if (review && (review.status === 'queued' || review.status === 'running')) return warnings;
   for (const scene of ordered) {
     // A marked slide has its own refusal (`INTENT_DROPPED`) or warning (the note).
     if (hasIntentDropMark(scene)) continue;
+    // D2-review M1: only a slide edited since it was generated; a generated one was checked
+    // by its run (and a regenerated one by its regeneration).
+    if (!editedSinceGeneration(scene)) continue;
     const ids = droppedIntentIds(
       live,
       scene.outlineId!,
@@ -226,38 +230,66 @@ export async function teachingIntentWarnings(
       spokenTextOf(scene.actions as never),
     );
     if (ids.length === 0) continue;
+    const sorted = [...ids].sort().join(',');
     const position = positions.get(scene.id) ?? 1;
     warnings.push(
       warning(
         TEACHING_INTENT_NOT_VOICED,
         scene,
-        `${scene.id}:not-voiced`,
+        `${scene.id}:not-voiced:${sorted}`,
         'teachingPackage.warnings.teachingIntentNotVoiced',
-        `Slide ${position} ("${scene.title ?? ''}") no longer says the planned question or thread ${ids.join(', ')}, and no AI review checked it. Fix the narration, or accept it with a reason.`,
-        { intentIds: ids.join(',') },
+        `Slide ${position} ("${scene.title ?? ''}") was edited and no longer says its planned question or thread ${sorted}, and no AI review checked it. Fix the narration, or accept it with a reason.`,
+        { intentIds: sorted },
       ),
     );
   }
+  // D2-review M1: only what an edit introduced -- a diagnostic of the live slides the stored
+  // plan does not have already (by code and id; a reorder moves pages).
+  const planned = new Set(
+    intentDiagnostics(planOutlines).map((diagnostic) => `${diagnostic.code}:${diagnostic.id}`),
+  );
   for (const diagnostic of intentDiagnostics(live)) {
+    if (planned.has(`${diagnostic.code}:${diagnostic.id}`)) continue;
     const scene = ordered[diagnostic.page - 1];
     if (!scene) continue;
     const position = positions.get(scene.id) ?? 1;
+    // m2: a `Tn` is a thread, never a planned question.
+    const thread = diagnostic.id.startsWith('T');
     const what =
       diagnostic.code === 'INTENT_UNRESOLVED'
-        ? 'is opened and never answered later in the lesson'
+        ? thread
+          ? 'is opened and never resolved later in the lesson'
+          : 'is opened and never answered later in the lesson'
         : diagnostic.code === 'INTENT_DUPLICATE_OPEN'
           ? 'is opened twice'
-          : 'is answered but never opened before';
+          : thread
+            ? 'is resolved but never opened before'
+            : 'is answered but never opened before';
     warnings.push(
       warning(
         TEACHING_INTENT_ORDER,
         scene,
         `${scene.id}:${diagnostic.code}:${diagnostic.id}`,
         'teachingPackage.warnings.teachingIntentOrder',
-        `The planned question ${diagnostic.id} on slide ${position} ("${scene.title ?? ''}") ${what}, and no AI review checked it. Fix the lesson, or accept it with a reason.`,
+        `The planned ${thread ? 'thread' : 'question'} ${diagnostic.id} on slide ${position} ("${scene.title ?? ''}") ${what} after an edit, and no AI review checked it. Fix the lesson, or accept it with a reason.`,
         { intentId: diagnostic.id, diagnostic: diagnostic.code },
       ),
     );
   }
   return warnings;
+}
+
+/**
+ * D2-review M1: whether a slide was changed since it was generated (or regenerated). Its
+ * generation baseline (`alignmentBaseline`, origin `generation`) records the material
+ * fingerprint it was generated with; a narration-audio pass carries it forward only when
+ * nothing else changed. No baseline, or one a person confirmed after a change
+ * (`reviewer-confirmation`), counts as edited: fail closed (the warning can be accepted).
+ * The generated narration itself is not stored, so the "said before" rule cannot run: the
+ * slide's tag labels stay the "before" (strict) on an edited slide.
+ */
+function editedSinceGeneration(scene: AppScene): boolean {
+  const baseline = scene.alignmentBaseline;
+  if (!baseline || baseline.origin !== 'generation') return true;
+  return baseline.fingerprint !== sceneMaterialFingerprint(scene);
 }
