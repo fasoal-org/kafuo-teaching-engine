@@ -52,6 +52,7 @@ import {
   equal,
   evaluate,
   evaluateExact,
+  hasExpressionForm,
   normalizeDigits,
   parseMath,
   parseSingleNumber,
@@ -549,10 +550,29 @@ export function taskKeyOf<T extends Pick<ActivityAction, 'key' | 'prompt'>>(
   }
   if (key.kind === 'math_expression') {
     const { form: _form, ...next } = key;
-    const form = statedExpressionForm(source);
+    const form = keepsExpressionForm(next.expression, next.syntax, statedExpressionForm(source));
     return { ...activity, key: { ...next, ...(form ? { form } : {}) } };
   }
   return activity;
+}
+
+/**
+ * GTP fix-plan V1.1 C-review M5: a stated expression form is the task's only when the
+ * approved key, as written, is itself in that form (`hasExpressionForm`) — else the key
+ * verbatim would grade FORM (a «بسّط» item whose answer is `2(x+3)`). Not satisfied, or the
+ * key unreadable or an equation: no form (any equivalent form). A numeric key is a value
+ * (a guide number cannot carry a written form), so a stated number form stays (C4).
+ */
+function keepsExpressionForm<F extends 'expanded' | 'factored' | 'simplified'>(
+  expression: string,
+  syntax: 'plain' | 'board_tex' | undefined,
+  form: F | null,
+): F | null {
+  if (!form) return null;
+  const parsed = parseMath(expression, syntax ?? 'plain');
+  return parsed.ok && parsed.kind === 'expression' && hasExpressionForm(parsed.ast, form)
+    ? form
+    : null;
 }
 
 /**
