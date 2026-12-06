@@ -14,6 +14,7 @@ import {
   insertVersion,
 } from '@/lib/persistence/teaching-package';
 import { deriveSceneAlignment } from '@/lib/server/teaching-package/alignment';
+import { editedSinceGeneration } from '@/lib/server/teaching-package/intent-preservation';
 import { teachingPackageStageGuardFence } from '@/lib/server/teaching-package/stage-guard';
 import { TEACHING_PACKAGE_STAGE_OWNER } from '@/lib/server/teaching-package/owner';
 import { buildDslCourseTools } from '@/lib/server/agent-runtime/dsl-tools';
@@ -392,6 +393,10 @@ describe('generation tools on a governed Stage (W4)', () => {
         'WORKBENCH_UNGOVERNED_OUTPUT',
       );
       expect(deriveSceneAlignment(scene)).not.toMatchObject({ state: 'current', aligned: true });
+      // GTP V1.1 D2-rereview M-C: no fresh generation baseline hides the write, so the
+      // teaching-intent check reads the slide as edited (NOT_VOICED, and a later governed
+      // regeneration compares against the tag labels); the mark itself refuses Submit.
+      expect(editedSinceGeneration(scene as never)).toBe(true);
     }
     const v15 = await run('g5.v15');
     for (const outcome of [v15.actionsOutcome, v15.sceneOutcome]) {

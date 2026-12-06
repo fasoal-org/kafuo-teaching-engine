@@ -93,6 +93,7 @@ import {
   INTENT_DROPPED,
   INTENT_DROPPED_AFTER_FIX,
   droppedIntentIds,
+  editedSinceGeneration,
   hasIntentDropMark,
   intentDroppedAfterFixIssue,
   intentDroppedIssue,
@@ -1123,9 +1124,12 @@ function withIntentCheck(
   const pre = input.scene;
   const outlines = (input.outlineSnapshot?.outlines ?? []) as SceneOutline[];
   const alreadyMarked = hasIntentDropMark(pre);
+  // D2-rereview M-C: a slide a person edited since it was generated compares against its tag
+  // labels too -- the edited narration is no evidence of what was said, and the fresh
+  // generation baseline this regeneration stamps would hide the edit's loss afterwards.
   const before = [
     spokenTextOf(pre.actions as never),
-    alreadyMarked ? intentLabelText(outlines, outlineId) : '',
+    alreadyMarked || editedSinceGeneration(pre) ? intentLabelText(outlines, outlineId) : '',
   ].join('\n');
   const dropped = droppedIntentIds(
     outlines,

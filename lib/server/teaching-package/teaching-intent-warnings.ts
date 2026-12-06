@@ -35,13 +35,13 @@ import { intentDiagnostics, type SceneOutline } from '@openmaic/generation';
 import { readStageFreshnessManifest } from '@openmaic/storage';
 import type { Queryable } from '@openmaic/storage/document/pg';
 
-import { sceneMaterialFingerprint } from '@/lib/server/teaching-package/alignment';
 import { isDevelopmentTeachingModel } from '@/lib/server/teaching-package/book-coverage';
 import type { GateWarning, WarningGate } from '@/lib/server/teaching-package/gate-warnings';
 import { slideScopeDigest } from '@/lib/server/teaching-package/gate-warnings';
 import {
   INTENT_DROPPED_AFTER_FIX,
   droppedIntentIds,
+  editedSinceGeneration,
   hasIntentDropMark,
   intentLabelText,
   spokenTextOf,
@@ -278,19 +278,4 @@ export async function teachingIntentWarnings(
     );
   }
   return warnings;
-}
-
-/**
- * D2-review M1: whether a slide was changed since it was generated (or regenerated). Its
- * generation baseline (`alignmentBaseline`, origin `generation`) records the material
- * fingerprint it was generated with; a narration-audio pass carries it forward only when
- * nothing else changed. No baseline, or one a person confirmed after a change
- * (`reviewer-confirmation`), counts as edited: fail closed (the warning can be accepted).
- * The generated narration itself is not stored, so the "said before" rule cannot run: the
- * slide's tag labels stay the "before" (strict) on an edited slide.
- */
-function editedSinceGeneration(scene: AppScene): boolean {
-  const baseline = scene.alignmentBaseline;
-  if (!baseline || baseline.origin !== 'generation') return true;
-  return baseline.fingerprint !== sceneMaterialFingerprint(scene);
 }

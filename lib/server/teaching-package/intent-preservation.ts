@@ -18,8 +18,10 @@ import {
   type SceneOutline,
 } from '@openmaic/generation';
 
+import { sceneMaterialFingerprint } from '@/lib/server/teaching-package/alignment';
 import type { PlanWarning } from '@/lib/server/teaching-package/book-coverage';
 import { normalizeGuideText } from '@/lib/server/teaching-package/guide-answer-compare';
+import type { AppScene } from '@/lib/types/stage';
 
 /** Words too common to name a question or a thread. */
 const COMMON = new Set(
@@ -176,6 +178,22 @@ export function intentLabelText(
   return intentsOf(outlines, outlineId)
     .map(({ label }) => label)
     .join('\n');
+}
+
+/**
+ * D2-review M1 (and D2-rereview M-C): whether a slide was changed since it was generated
+ * (or regenerated). Its generation baseline (`alignmentBaseline`, origin `generation`)
+ * records the material fingerprint it was generated with; a narration-audio pass carries it
+ * forward only when nothing else changed. No baseline, or one a person confirmed after a
+ * change (`reviewer-confirmation`), counts as edited: fail closed. The generated narration
+ * itself is not stored, so on an edited slide the "said before" rule cannot run: the slide's
+ * tag labels are the "before" (strict). (A staff workbench write on a g5.v16 Stage stamps
+ * no fresh baseline -- it is marked ungoverned -- so it reads as edited too.)
+ */
+export function editedSinceGeneration(scene: AppScene): boolean {
+  const baseline = scene.alignmentBaseline;
+  if (!baseline || baseline.origin !== 'generation') return true;
+  return baseline.fingerprint !== sceneMaterialFingerprint(scene);
 }
 
 /** The spoken text of a narration (its speech actions), for {@link droppedIntentIds}. */

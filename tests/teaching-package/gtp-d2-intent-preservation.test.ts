@@ -11,6 +11,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { SceneOutline } from '@openmaic/generation';
 
 import type { AppDocumentOutline, AppStage } from '@/lib/document-store/persistence-types';
+import { sceneMaterialFingerprint } from '@/lib/server/teaching-package/alignment';
 import { insertOneScene } from '@/lib/server/teaching-package/insert-one-scene';
 import {
   INTENT_DROPPED,
@@ -367,6 +368,54 @@ describe.each([
     });
   },
 );
+
+describe('GTP V1.1 D2-rereview M-C: a regeneration after an edit keeps the evidence (g5.v16)', () => {
+  /** The slide as generated, with the generation baseline its run stamped. */
+  const generated = (narration: string): AppScene[] => {
+    const all = scenes(narration);
+    const slide = all[1]!;
+    all[1] = {
+      ...slide,
+      alignmentBaseline: {
+        classification: 'instructional',
+        fingerprint: sceneMaterialFingerprint(slide),
+        establishedAt: 1,
+        origin: 'generation',
+      },
+    } as AppScene;
+    return all;
+  };
+  const regenerateFrom = async (all: AppScene[]) => {
+    const result = await regenerateOneScene({
+      scene: all[1]!,
+      scenes: all,
+      stage,
+      outlineSnapshot: snapshot,
+      instruction: 'Rewrite the narration',
+      teachingModel: { key: 'g5', version: 'g5.v16' },
+      governed: governed('g5.v16'),
+      aiCallFor: () => async () => '',
+      registerPolicy: null,
+      refuseFallbackActions: true,
+      narrationOnly: true,
+      generateActions: vi.fn(async () => [{ id: 'n1', type: 'speech', text: LOST }]) as never,
+      now: () => 42,
+    });
+    if (!result.ok) throw new Error(JSON.stringify(result));
+    return (result.scene.generationIssues ?? []).map((issue) => issue.code);
+  };
+
+  it('a person edited the thread out, then regenerated: the tag labels are the before, so it is marked', async () => {
+    const all = generated(KEPT);
+    // The teacher's edit: the stored baseline no longer matches.
+    all[1] = { ...all[1]!, actions: [{ id: 'e1', type: 'speech', text: LOST }] } as AppScene;
+    expect(await regenerateFrom(all)).toEqual([INTENT_DROPPED]);
+  });
+
+  it('a slide as generated keeps the said-before rule: a thread it never voiced is not reported', async () => {
+    expect(await regenerateFrom(generated(LOST))).toEqual([]);
+  });
+});
 
 describe('GTP V1.1 D2: a quiz regeneration keeps the question it resolves (g5.v16)', () => {
   /** The quiz p3 resolves Q1 ("why does the ball slow down?"). */
