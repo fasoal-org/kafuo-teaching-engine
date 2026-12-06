@@ -30,7 +30,6 @@ import {
 import { recognitionEvidenceOf, type RecognitionEvidence } from '@/lib/interaction/feedback';
 import { getOwnerScopedDocumentStore } from '@/lib/server/agent-runtime/owner-scoped-documents';
 import {
-  detectSceneAttemptBoundary,
   type BoundaryDetectorContext,
   type BoundarySceneInput,
 } from '@/lib/server/teaching-package/attempt-boundary';
@@ -43,12 +42,14 @@ import {
   type GuideAnswerKind,
 } from '@/lib/server/teaching-package/activity-key-authority';
 import {
-  heldClassOf,
   heldDeliverableActivityId,
-  heldDetectionOf,
+  type HeldActivity,
 } from '@/lib/server/teaching-package/attempt-release';
 import {
   readStageReleaseContext,
+  releasedFor,
+  stageHeldSet,
+  type LearnerAttemptHoldDeps,
   type StageReleaseContext,
 } from '@/lib/server/teaching-package/learner-attempt-hold';
 import { guideAnswerContextOf } from '@/lib/server/teaching-package/guide-answer-context';
@@ -66,6 +67,50 @@ export interface LearnerActivityGradeRequest {
   /** The learner's response; `null` only for an ack-free blank (graded as unanswered). */
   response: string | null;
   reveal: boolean;
+  /**
+   * GTP fix-plan V1.1 C-review m7 (additive): the learner the backend authorized, for the
+   * release read (the grader holds what the delivery holds for THIS learner). Absent:
+   * nothing released (fail closed: a held scene grades its proof only).
+   */
+  learner?: { learningItemId: string; studentRef: string };
+}
+
+/**
+ * C-review m7: the held activity ids the backend released for the request's learner — the
+ * delivery's own release read ({@link releasedFor}: a read failure is nothing released). No
+ * learner, no held activity, or no integration: nothing released.
+ */
+export async function releasedForGrade(
+  held: readonly HeldActivity[],
+  request: Pick<LearnerActivityGradeRequest, 'versionId' | 'tenantId' | 'learner'>,
+  deps: Pick<LearnerAttemptHoldDeps, 'releases'>,
+  subjectCode: string | null,
+): Promise<Set<string>> {
+  if (!request.learner || held.length === 0) return new Set();
+  return releasedFor(
+    held,
+    {
+      versionId: request.versionId,
+      scope: {
+        tenantId: request.tenantId,
+        learningItemId: request.learner.learningItemId,
+        studentRef: request.learner.studentRef,
+        learningItemType: null,
+      },
+    },
+    deps,
+    subjectCode,
+  );
+}
+
+async function defaultReleaseDeps(): Promise<Pick<LearnerAttemptHoldDeps, 'releases'>> {
+  const { getKafuoIntegrationClient, isKafuoIntegrationConfigured } =
+    await import('@/lib/server/tutor/kafuo-integration-client');
+  return {
+    releases: isKafuoIntegrationConfigured()
+      ? (body) => getKafuoIntegrationClient().activityReleases(body)
+      : null,
+  };
 }
 
 /** Longest text of a {@link ActivityGradingContext} value (characters). */
@@ -192,6 +237,12 @@ export function gradeActivityInScenes(
    * ({@link bindableGuideItemsOf}). Absent: only a `calculation` binding can grade.
    */
   bindingEvidence: { guideItems?: readonly BindableGuideItem[] } = {},
+  /**
+   * GTP fix-plan V1.1 C-review m7: the delivery's own hold inputs — the Stage subject (THE
+   * held set reads it) and the held activity ids the backend released for this learner
+   * ({@link releasedForGrade}). Absent: nothing released (fail closed).
+   */
+  release: { subjectCode?: string | null; released?: ReadonlySet<string> } = {},
 ): {
   result: ActivityEvaluationResult;
   activity: ActivityAction;
@@ -207,17 +258,25 @@ export function gradeActivityInScenes(
   if (!scene || !activity) {
     throw new TeachingPackageError('ACTIVITY_NOT_FOUND', 'no such activity in this scene');
   }
-  // The delivery's own choice (`heldDetectionOf`: book map, else structural), never the
-  // book-map run alone: a scene only the structural run holds is held here too.
-  const detection = heldDetectionOf(
-    detectSceneAttemptBoundary(scenes, index, {}),
-    detectSceneAttemptBoundary(scenes, index, detectorContext),
+  // C-review m7: THE held set the delivery uses (`stageHeldSet`: union detection, approved
+  // events, unknown-subject rule), minus what the backend released for this learner — a
+  // released scene is delivered whole, so it is graded whole.
+  const heldSet = stageHeldSet(
+    scenes as never,
+    {
+      detector: detectorContext,
+      subjectCode: release.subjectCode ?? null,
+      unitTexts: new Map(),
+      guideAnswers: {},
+    },
+    release.subjectCode ?? null,
   );
-  // GTP fix-plan V1.1 C1, lead ruling 1 (a): a scene that may be held delivers ONE activity,
+  const heldActivity = heldSet.held.find((entry) => entry.sceneId === sceneId);
+  // GTP fix-plan V1.1 C1, lead ruling 1 (a): a held (unreleased) scene delivers ONE activity,
   // its bound proof (`heldDeliverableActivityId`, the same predicate as the delivery), and
   // only that one is graded; any other activity of it stays unknown.
-  const held = detection.boundaryClass !== 'not-applicable';
-  if (held && heldDeliverableActivityId(scene, heldClassOf(detection)) !== activityId) {
+  const held = !!heldActivity && !(release.released?.has(heldActivity.activityId) ?? false);
+  if (held && heldDeliverableActivityId(scene, heldActivity!.activityClass) !== activityId) {
     throw new TeachingPackageError('ACTIVITY_NOT_FOUND', 'no such activity in this scene');
   }
   // GT-05 challenge 2 (g), GTP fix-plan V1.1 C2: the stored key is re-checked against its
@@ -267,6 +326,8 @@ export function gradeActivityInScenes(
 export async function gradeLearnerActivity(
   pool: Queryable,
   request: LearnerActivityGradeRequest,
+  /** C-review m7: the release read (test seam; default: the Kafuo integration client). */
+  releaseDeps?: Pick<LearnerAttemptHoldDeps, 'releases'>,
 ): Promise<LearnerActivityGrade> {
   const version = await readVersion(pool, request.versionId, { tenantId: request.tenantId });
   if (!version) {
@@ -294,14 +355,30 @@ export async function gradeLearnerActivity(
     guideSource: context.guideSource,
     language: (document.stage as { language?: string | null } | undefined)?.language,
   });
+  // C-review m7: the delivery's held set and this learner's released set.
+  const scenes = document.scenes as unknown as BoundarySceneInput[];
+  const stageSubject = (document.stage as { subjectCode?: unknown } | undefined)?.subjectCode;
+  const subjectCode =
+    context.subjectCode || (typeof stageSubject === 'string' ? stageSubject : null) || null;
+  const held = request.learner ? stageHeldSet(scenes as never, context, subjectCode).held : [];
+  const released =
+    held.length > 0
+      ? await releasedForGrade(
+          held,
+          request,
+          releaseDeps ?? (await defaultReleaseDeps()),
+          subjectCode,
+        )
+      : new Set<string>();
   const graded = gradeActivityInScenes(
-    document.scenes as unknown as BoundarySceneInput[],
+    scenes,
     request.sceneId,
     request.activityId,
     request.response,
     request.reveal,
     context.detector,
     guideItems ? { guideItems } : {},
+    { subjectCode, released },
   );
   return {
     versionId: version.id,

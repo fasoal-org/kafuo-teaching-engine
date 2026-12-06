@@ -8,7 +8,10 @@
  * process. Stateless and idempotent. Formative evidence only.
  *
  * Body: `{ tenantContext: { tenantId }, sceneId, activityId, response: string | null,
- *   reveal?: boolean }`
+ *   reveal?: boolean, learner?: { learningItemId, studentRef } }`
+ * GTP fix-plan V1.1 C-review m7 (additive): with `learner`, the grader reads that learner's
+ * releases and holds exactly what the delivery holds (a released scene grades whole and its
+ * proof's explanation comes back); without it nothing is released (fail closed).
  * `200 LearnerActivityGrade` · `404 NOT_FOUND | ACTIVITY_NOT_FOUND` ·
  * `409 TEACHING_PACKAGE_NOT_APPROVED` · `422 INVALID_REQUEST | STAGE_NOT_LIVE`.
  *
@@ -56,6 +59,19 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
         'sceneId and activityId must be non-empty strings',
       );
     }
+    const learner = body.learner as Record<string, unknown> | undefined;
+    if (
+      learner !== undefined &&
+      (!learner ||
+        typeof learner !== 'object' ||
+        !nonEmpty(learner.learningItemId) ||
+        !nonEmpty(learner.studentRef))
+    ) {
+      throw new TeachingPackageError(
+        'INVALID_REQUEST',
+        'learner must carry non-empty learningItemId and studentRef',
+      );
+    }
     const { pool } = await getServerPersistenceProvider(process.env.DATABASE_URL ?? '');
     const result = await gradeLearnerActivity(pool, {
       versionId: id,
@@ -64,6 +80,14 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       activityId: body.activityId,
       response: parseActivityResponse(body.response),
       reveal: body.reveal === true,
+      ...(learner
+        ? {
+            learner: {
+              learningItemId: learner.learningItemId as string,
+              studentRef: learner.studentRef as string,
+            },
+          }
+        : {}),
     });
     return NextResponse.json(result, { headers: { 'Cache-Control': 'no-store' } });
   } catch (error) {

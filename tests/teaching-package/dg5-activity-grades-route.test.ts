@@ -295,3 +295,38 @@ describe('activity-grades route — DG5 additive fields', () => {
     expect(blank).not.toHaveProperty('gradingContext');
   });
 });
+
+// GTP fix-plan V1.1 C-review m7: the additive `learner` field (the release read's scope).
+describe('activity-grades route — C-review m7 learner scope', () => {
+  async function gradeWith(learner: unknown) {
+    const { POST } = await import('@/app/api/teaching-packages/[id]/activity-grades/route');
+    return POST(
+      new NextRequest('http://localhost/api/teaching-packages/tpv-1/activity-grades', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${SERVICE_KEY}`, 'content-type': 'application/json' },
+        body: JSON.stringify({
+          tenantContext: { tenantId: TENANT },
+          sceneId: 'scene-1',
+          activityId: 'act-key',
+          response: '5',
+          learner,
+        }),
+      }),
+      { params: Promise.resolve({ id: 'tpv-1' }) },
+    );
+  }
+
+  it('a well-formed learner grades as before (no held scene: no release read)', async () => {
+    const response = await gradeWith({ learningItemId: 'li-1', studentRef: 'st-1' });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ status: 'correct' });
+  });
+
+  it('a malformed learner is INVALID_REQUEST', async () => {
+    for (const learner of [null, 'li-1', { learningItemId: 'li-1' }, { studentRef: ' ' }]) {
+      const response = await gradeWith(learner);
+      expect(response.status).toBe(400);
+      expect(await response.json()).toMatchObject({ error: { code: 'INVALID_REQUEST' } });
+    }
+  });
+});
