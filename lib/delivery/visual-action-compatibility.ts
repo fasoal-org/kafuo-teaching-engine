@@ -5,8 +5,10 @@
  * A client receives a new action type or field only when it declares the capability that
  * names it (`x-kafuo-client-capabilities`, comma separated). A declaration establishes
  * compatibility, never authorization: protected content stays behind the DG1-WP3 hold.
- * A client that declares nothing (every mobile build today, and the TE web player on a
- * learner read) gets today's delivery: the new actions removed, the new fields stripped.
+ * A client that declares nothing (every mobile build today) gets today's delivery: the new
+ * actions removed, the new fields stripped. GTP fix-plan V1.1 F7-followup: the TE web
+ * player declares `reveal_v1` and `annotate_v1`; on a learner read the persistence route
+ * honours them only under a g5.v16 grant (`learnerDeliveryCapabilities`).
  *
  * | Addition | Where | Capability |
  * |---|---|---|

@@ -185,8 +185,10 @@ describe('persistence client bootstrap', () => {
     // GTP fix-plan V1.1 D1-delivery (EXPECTATION CHANGED, labelled; was
     // 'activity_v1,pause_v1,typed_answer_v1'): the TE web player also declares
     // activity_conditional_v1 and mark_until_v1.
+    // GTP fix-plan V1.1 F7-followup (EXPECTATION CHANGED, labelled; was without
+    // ',reveal_v1,annotate_v1'): honoured by the server only under a g5.v16 grant.
     expect(granted.get('x-kafuo-client-capabilities')).toBe(
-      'activity_v1,pause_v1,typed_answer_v1,activity_conditional_v1,mark_until_v1',
+      'activity_v1,pause_v1,typed_answer_v1,activity_conditional_v1,mark_until_v1,reveal_v1,annotate_v1',
     );
     expect(granted.get('x-kafuo-client-capabilities')).not.toContain('attempt_release_v1');
     expect(granted.get('x-learner-key')).toBe('tp:grant-nonce-1');

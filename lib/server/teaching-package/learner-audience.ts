@@ -68,6 +68,32 @@ export function requireLearnerAudience(
   if (!learnerAudienceAdmits(grant, teachingModelVersion)) throw learnerAudienceRefusal();
 }
 
+/**
+ * GTP fix-plan V1.1 F7-followup (owner ruling: scope on the server): the delivery
+ * capabilities honoured on a LEARNER read. `reveal_v1` and `annotate_v1` are honoured only
+ * when the grant's Teaching Model is the development one (g5.v16); for any other version,
+ * or one that could not be resolved (fail closed), those two tokens are dropped before the
+ * projection, so a pinned g5.v1–g5.v15 learner read is byte-identical whatever a client
+ * declares or any path wrote. Every other token is unchanged. The SAME set when nothing drops.
+ */
+export const DEVELOPMENT_ONLY_LEARNER_CAPABILITIES: readonly string[] = [
+  'reveal_v1',
+  'annotate_v1',
+];
+
+export function learnerDeliveryCapabilities(
+  declared: ReadonlySet<string>,
+  teachingModelVersion: string | null | undefined,
+): ReadonlySet<string> {
+  if (allowsDevelopmentVisualActions({ version: teachingModelVersion ?? null })) return declared;
+  if (!DEVELOPMENT_ONLY_LEARNER_CAPABILITIES.some((token) => declared.has(token))) {
+    return declared;
+  }
+  return new Set(
+    [...declared].filter((token) => !DEVELOPMENT_ONLY_LEARNER_CAPABILITIES.includes(token)),
+  );
+}
+
 const CACHE_LIMIT = 1000;
 /** `<tenant>\0<version>` → Teaching Model version (approved / superseded rows only). */
 const modelCache = new Map<string, string>();

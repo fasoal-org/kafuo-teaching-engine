@@ -37,6 +37,7 @@ import {
 import {
   learnerAudienceAdmits,
   learnerAudienceRefusal,
+  learnerDeliveryCapabilities,
   learnerGrantTeachingModel,
 } from '@/lib/server/teaching-package/learner-audience';
 import {
@@ -462,6 +463,11 @@ type GrantEvaluation =
       runtimeLearnerKey?: string;
       /** The re-validated learner scope a learner read signs into its media links. */
       learnerScope?: LearnerAccessScope | null;
+      /**
+       * GTP fix-plan V1.1 F7-followup: the learner grant's resolved Teaching Model version
+       * (A1a), which scopes the development-only delivery capabilities. Absent → unresolved.
+       */
+      teachingModel?: string | null;
     };
 
 async function evaluateEditorGrant(
@@ -556,6 +562,7 @@ async function evaluateEditorGrant(
         mode: 'documents',
         grant,
         learnerScope: outcome.kind === 'allowed' ? outcome.scope : null,
+        teachingModel,
       };
     }
     return { covered: true, mode: 'documents', grant };
@@ -885,7 +892,14 @@ export async function handlePersistenceRequest(
                     },
                   )
                 : null,
-              parseClientCapabilities(request.headers.get(CLIENT_CAPABILITIES_HEADER)),
+              // GTP fix-plan V1.1 F7-followup (owner ruling): `reveal_v1` / `annotate_v1` are
+              // honoured only under a g5.v16 grant; any other or unresolved version drops them
+              // (fail closed), so pinned g5.v1–g5.v15 projection is unchanged. One rule for the
+              // document read and the per-scene read (both served here).
+              learnerDeliveryCapabilities(
+                parseClientCapabilities(request.headers.get(CLIENT_CAPABILITIES_HEADER)),
+                grantEvaluation.teachingModel ?? null,
+              ),
             )
           : response;
       for (const [name, value] of responseHeaders.entries()) overlaid.headers.append(name, value);
