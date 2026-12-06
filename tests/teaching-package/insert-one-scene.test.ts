@@ -586,6 +586,22 @@ describe('insertOneScene — DG5 T1 activity gate', () => {
     expect(slidesNeedingRegeneration([result.scene])).toEqual([]);
   });
 
+  // GTP fix-plan V1.1 F4-review m3: the insertion path records its gate codes, as the run
+  // and a regeneration do (before: only the blocking authority issue left the gate).
+  it('F4-review m3: the gate codes of both narrations reach onNarrationIssues', async () => {
+    const recorded: string[][] = [];
+    const generateActions = actionsWith();
+    const { input } = run({
+      teachingModel: { key: 'g5', version: 'g5.v16' },
+      generateActions: generateActions as never,
+      onNarrationIssues: (codes) => void recorded.push([...codes]),
+    });
+    const result = await insertOneScene(input);
+    expect(result.ok).toBe(true);
+    expect(generateActions).toHaveBeenCalledTimes(2);
+    expect(recorded.filter((codes) => codes.includes('ACTIVITY_ANSWER_LEAK'))).toHaveLength(2);
+  });
+
   it('g5.v15: no gate, one narration call (the version screen drops the activity as before)', async () => {
     const generateActions = actionsWith();
     const { input } = run({

@@ -36,6 +36,12 @@ export interface InsertionRoute {
   aiCallFor(stage: string): AICallFn;
   /** Re-raise a route failure the generators swallowed. */
   assertAvailable(): void;
+  /**
+   * GTP fix-plan V1.1 F4-review m3: the ledger row of a stage's last call (where the
+   * narration's gate codes are recorded), as the regeneration route gives it. `null` when
+   * none (an unrouted run).
+   */
+  lastAttemptIdFor?: (stage: string) => string | null;
   /** Diagnostic description stored on the insertion row. */
   description: Record<string, unknown>;
 }
@@ -102,6 +108,7 @@ export async function createInsertionRoute(input: InsertionRouteInput): Promise<
   const execute = input.execute ?? executeTeachingCall;
   let failure: TeachingPackageError | null = null;
   const generationAttemptId = input.generationAttemptId;
+  const lastAttemptIds = new Map<string, string>();
 
   const aiCallFor =
     (stage: string): AICallFn =>
@@ -141,6 +148,8 @@ export async function createInsertionRoute(input: InsertionRouteInput): Promise<
             ...(input.queryable ? { queryable: input.queryable } : {}),
           },
         );
+        const attemptId = result.attemptIds?.at(-1);
+        if (attemptId) lastAttemptIds.set(stage, attemptId);
         return result.text;
       } catch (error) {
         if (error instanceof TeachingModelUnavailableError) {
@@ -161,6 +170,7 @@ export async function createInsertionRoute(input: InsertionRouteInput): Promise<
 
   return {
     aiCallFor,
+    lastAttemptIdFor: (stage: string) => lastAttemptIds.get(stage) ?? null,
     assertAvailable: () => {
       if (failure) throw failure;
     },

@@ -47,6 +47,7 @@ import {
   readVersionById,
   type ContentUnitRow,
 } from '@/lib/persistence/teaching-package';
+import { recordNarrationRejectionCodes } from '@/lib/persistence/teaching-model-attempts';
 import {
   isBoardV16Model,
   isBookPartPlacementModel,
@@ -1171,6 +1172,21 @@ export async function insertGeneratedSlide(
       eligibleImages,
       aiCallFor: route.aiCallFor,
       assertRouteAvailable: route.assertAvailable,
+      // GTP fix-plan V1.1 F4-review m3: the narration's activity-gate codes land on its
+      // scene-actions ledger row, exactly as a regeneration records them.
+      onNarrationIssues: async (codes) => {
+        const attemptId = route.lastAttemptIdFor?.('scene-actions');
+        if (!attemptId || codes.length === 0) return;
+        try {
+          await recordNarrationRejectionCodes(pool, attemptId, codes);
+        } catch (err) {
+          log.warn(
+            `Failed to record narration rejection codes on insertion attempt ${attemptId}: ${
+              err instanceof Error ? err.message : String(err)
+            }`,
+          );
+        }
+      },
       registerPolicy,
       ...(governedContext ? { governed: governedContext } : {}),
       teachingModel: context.version.teachingModel,

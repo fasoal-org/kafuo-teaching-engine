@@ -48,6 +48,14 @@ const mocks = vi.hoisted(() => ({
   warn: vi.fn(),
   /** GT-10: what the inserted slide's voice is handed (the real voice still runs). */
   voiceDeps: [] as unknown[],
+  /** GTP fix-plan V1.1 F4-review m3: the ledger rows the narration's gate codes land on. */
+  recordCodes: vi.fn(),
+}));
+
+vi.mock('@/lib/persistence/teaching-model-attempts', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/persistence/teaching-model-attempts')>()),
+  recordNarrationRejectionCodes: async (_queryable: unknown, attemptId: string, codes: string[]) =>
+    void mocks.recordCodes(attemptId, [...codes]),
 }));
 
 vi.mock('@/lib/server/teaching-package/regenerated-scene-voice', async (importOriginal) => {
@@ -75,6 +83,7 @@ vi.mock('@/lib/server/teaching-package/routed-insertion-call', () => ({
         return mocks.plannerAnswer!(user);
       },
       assertAvailable: () => {},
+      lastAttemptIdFor: (stage: string) => (stage === 'scene-actions' ? 'tma-ins-actions' : null),
       description: { mode: 'test' },
     };
   }),
@@ -721,6 +730,20 @@ describe('reviewer-generated slide insertion routes', () => {
     expect((await post(seeded, body({ idempotencyKey: 'key-gt10-voice' }))).status).toBe(200);
     expect(mocks.voiceDeps).toHaveLength(1);
     expect(mocks.voiceDeps[0]).toMatchObject({ teachingModel: { key: 'g5', version: 'g5.v1' } });
+  });
+
+  // GTP fix-plan V1.1 F4-review m3: the inserted narration's activity-gate codes are recorded
+  // on its scene-actions ledger row, as a regeneration records them (none → no write).
+  it('F4-review m3: the inserted narration’s gate codes land on its scene-actions ledger row', async () => {
+    mocks.recordCodes.mockClear();
+    mocks.insert.mockImplementationOnce(async (input: InsertOneSceneInput) => {
+      await input.onNarrationIssues?.(['ACTIVITY_ANSWER_LEAK']);
+      await input.onNarrationIssues?.([]);
+      return { ok: true, scene: candidateFor(input) };
+    });
+    const seeded = await seed();
+    expect((await post(seeded, body({ idempotencyKey: 'key-m3-codes' }))).status).toBe(200);
+    expect(mocks.recordCodes.mock.calls).toEqual([['tma-ins-actions', ['ACTIVITY_ANSWER_LEAK']]]);
   });
 
   it('teaching-generation-model plan D-6: the producing attempt’s frozen route reaches the model route (absent → not passed)', async () => {

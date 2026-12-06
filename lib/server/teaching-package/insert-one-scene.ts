@@ -168,6 +168,11 @@ export interface InsertOneSceneInput {
    * every other version (their prompts unchanged).
    */
   sourceUnits?: readonly SourceUnitText[];
+  /**
+   * GTP fix-plan V1.1 F4-review m3: persist the narration's activity-gate codes on its
+   * scene-actions ledger row, as a regeneration does (`onNarrationIssues`).
+   */
+  onNarrationIssues?: (codes: readonly string[]) => void | Promise<void>;
   now?: () => number;
   /** Test seams. */
   generateContent?: typeof generateSceneContent;
@@ -485,6 +490,8 @@ export async function insertOneScene(input: InsertOneSceneInput): Promise<Insert
             async (correction) =>
               (await narrate([guideNote, correction].filter(Boolean).join('\n\n'))) as Action[],
             {
+              // F4-review m3: the gate's codes are recorded, as a regeneration records them.
+              onCodes: (codes) => input.onNarrationIssues?.(codes),
               // F4-review M1: a recheck-only removal is the run's advisory note here too (a
               // mixed removal keeps today's insertion behaviour: no scene issue).
               onStripped: (findings) => {
