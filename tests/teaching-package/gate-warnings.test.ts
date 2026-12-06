@@ -45,6 +45,7 @@ import { reviewInputDigest } from '@/lib/server/teaching-package/package-review-
 import {
   WARNING_SOURCES,
   resolveVersionWarnings,
+  teachingIntentWarningSource,
   type WarningSource,
 } from '@/lib/server/teaching-package/gate-warning-sources';
 import { stampGenerationAlignmentBaselines } from '@/lib/server/teaching-package/alignment';
@@ -52,9 +53,9 @@ import { approve, submitBlockers, submitForReview } from '@/lib/server/teaching-
 import { TEACHING_PACKAGE_STAGE_OWNER } from '@/lib/server/teaching-package/owner';
 import { teachingPackageStageGuardFence } from '@/lib/server/teaching-package/stage-guard';
 import type { AppScene } from '@/lib/types/stage';
-import type { AppStage } from '@/lib/document-store/persistence-types';
+import type { AppDocumentOutline, AppStage } from '@/lib/document-store/persistence-types';
 import type { TeachingFlowEntry } from '@/lib/types/teaching-package';
-import { makeDocument, makeSlideScene } from '../agent-runtime/_stage-fixtures';
+import { makeDocument, makeOutline, makeSlideScene } from '../agent-runtime/_stage-fixtures';
 
 const FEYNMAN = { skillId: 'feynman-learning', version: 'v1' };
 const LECTURE = { skillId: 'lecture-style', version: 'v1' };
@@ -652,6 +653,66 @@ describe('the gates with fake warnings', () => {
 
       const submitted = await submitForReview(txPool(), command(versionId, [accepted]));
 
+      expect(submitted.status).toBe('in_review');
+    });
+
+    it('GTP V1.1 D2-rereview minor 6: g5.v16 -- the intent note a regeneration left is a Submit warning; accepted, the package goes through', async () => {
+      const outline = {
+        ...makeOutline('Warnings'),
+        outlines: [
+          {
+            id: 'p1',
+            type: 'slide',
+            title: 'Scene 1',
+            description: 'Open.',
+            keyPoints: [],
+            teachingStage: { key: 'lesson_introduction', flowIndex: 0 },
+          },
+          {
+            id: 'p2',
+            type: 'slide',
+            title: 'Scene 2',
+            description: 'Explain. [thread T1: the rolling ball]',
+            keyPoints: [],
+            teachingStage: { key: 'outcome_teaching_cards', flowIndex: 1 },
+          },
+        ],
+      } as unknown as AppDocumentOutline;
+      const noted = (stageId: string) =>
+        stampGenerationAlignmentBaselines(
+          rawGovernedScenes(stageId).map((scene) =>
+            scene.id === 's2'
+              ? ({
+                  ...scene,
+                  outlineId: 'p2',
+                  actions: [{ id: 'a2', type: 'speech', text: 'Friction is a force.' }],
+                  generationIssues: [
+                    { code: 'INTENT_DROPPED_AFTER_FIX', message: 'T1', intentIds: ['T1'] },
+                  ],
+                } as AppScene)
+              : scene,
+          ),
+          1,
+        );
+      // The harness empties WARNING_SOURCES before each test; register the real
+      // production intent source (no fake) so this exercises the shipped B2 path.
+      WARNING_SOURCES.submit.push(teachingIntentWarningSource);
+      const { versionId, stageId } = await seed('g5.v16', noted);
+      await makeStore().saveDocument(makeDocument(stageId, 'Warnings', noted(stageId), outline));
+
+      const error = await refusalOf(submitForReview(txPool(), command(versionId)));
+
+      expect(error.code).toBe('WARNING_ACCEPTANCE_REQUIRED');
+      const { warnings } = detailsOf(error);
+      expect(warnings.find((warning) => warning.code === 'TEACHING_INTENT_DROPPED')).toMatchObject({
+        scope: { kind: 'slides', sceneIds: ['s2'], key: 's2:intent-dropped:T1' },
+        accepterRole: 'teacher',
+        reasonRequired: true,
+      });
+      const submitted = await submitForReview(
+        txPool(),
+        command(versionId, warnings.map(acceptanceOf)),
+      );
       expect(submitted.status).toBe('in_review');
     });
 
