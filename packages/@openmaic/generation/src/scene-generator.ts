@@ -2644,7 +2644,8 @@ export async function generateSceneActions(
       // activity gate judges every activity and pause this prompt invites).
       ...(developmentModel ? { v16Participation: true } : {}),
       // Challenge 2 (WB03–WB06, DG4 B.11 item 2; g5.v16): ask for the spotlight/laser
-      // `target`, `annotate` and `reveal` the runtime already plays (never an `anchor`).
+      // `target`, `annotate` and `reveal` the runtime already plays. GTP fix-plan V1.1 E3:
+      // a capped quoted-words `anchor` the Teaching Engine places by a split before TTS.
       ...(developmentModel ? { v16VisualActions: true } : {}),
       // C-DEC05 (owner d-8, rows D-1…D-F): this slide role's eligible imagined framing and
       // real-world context (g5.v16 only).

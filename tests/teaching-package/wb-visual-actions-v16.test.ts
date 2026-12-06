@@ -4,8 +4,9 @@
  * but no g5.v16 prompt asked for them. The g5.v16 slide-actions prompt now carries the
  * `slide-visual-actions-v16` block; pinned versions do not (byte-identical, inventory);
  * the actions it asks for parse and survive normalization on g5.v16, and the parse screen
- * and the G-9 screen strip them on a pinned version. No `anchor` is asked for (lead Q7:
- * speech ids are minted after generation). Real writer, stubbed model call only.
+ * and the G-9 screen strip them on a pinned version. No speech id is asked for (they are
+ * minted after generation); since GTP fix-plan V1.1 E3 a capped quoted-words `anchor` is
+ * (sentence-first stays the default). Real writer, stubbed model call only.
  */
 import { describe, expect, it, vi } from 'vitest';
 
@@ -89,10 +90,14 @@ describe('WB03–WB06: the g5.v16 slide-actions prompt asks for target, annotate
     for (const phrase of ['"target"', '"annotate"', '"reveal"', '"kind": "region"']) {
       expect(prompt, phrase).toContain(phrase);
     }
-    // No anchor is ever asked for (speech ids are minted after generation).
+    // EXPECTATION CHANGED (GTP fix-plan V1.1 E3, plan §5 E3 overturns Q7 for g5.v16): no
+    // speech id is ever asked for (they are minted after generation); a capped mid-sentence
+    // cue is written as quoted words, sentence-first stays the default.
     const block = prompt.slice(prompt.indexOf(HEADING), prompt.indexOf('## Design Requirements'));
-    expect(block).not.toContain('"anchor"');
-    expect(block).toContain('Never write an `anchor`');
+    expect(block).not.toContain('speechActionId');
+    expect(block).toContain('"anchor": { "text": ');
+    expect(block).toContain('Sentence first');
+    expect(block).toContain('at most twice on a slide');
     const types = actions.map((action) => action.type);
     expect(types).toEqual(
       expect.arrayContaining(['spotlight', 'laser', 'annotate', 'reveal', 'speech']),

@@ -266,6 +266,30 @@ describe('GT-10: the cue helpers have no live caller (Q7, R-230)', () => {
         const text = fs.readFileSync(path.join(ROOT, file), 'utf8');
         return DORMANT.some((pattern) => pattern.test(text));
       });
+    // EXPECTATION CHANGED (GTP fix-plan V1.1 E3, plan §5 E3 overturns Q7 for g5.v16): exactly
+    // one caller of the split helpers, the capped authored-cue step the g5.v16 generation
+    // screen runs before TTS. The proportional mapper stays dormant (next test).
+    expect(callers).toEqual(['lib/choreography/authored-cues.ts']);
+    const authoredCues = fs.readFileSync(
+      path.join(ROOT, 'lib/choreography/authored-cues.ts'),
+      'utf8',
+    );
+    expect(/\bsplitSpeechAtCues\b/.test(authoredCues)).toBe(true);
+  });
+
+  it('the proportional anchor mapper (R-230) still has no caller anywhere', () => {
+    const packages = fs
+      .readdirSync(path.join(ROOT, 'packages/@openmaic'))
+      .map((name) => `packages/@openmaic/${name}/src`)
+      .filter((dir) => fs.existsSync(path.join(ROOT, dir)));
+    const scanned = ['lib', 'app', 'components', ...packages].flatMap(sources);
+    const callers = scanned
+      .filter((file) => file !== 'lib/choreography/speech-anchor.ts')
+      .filter((file) =>
+        /\banchorOffsetMs\b|\bmeasuredDurationMsOf\b/.test(
+          fs.readFileSync(path.join(ROOT, file), 'utf8'),
+        ),
+      );
     expect(callers).toEqual([]);
   });
 });

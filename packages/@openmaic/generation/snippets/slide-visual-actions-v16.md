@@ -10,5 +10,7 @@
 - `reveal` shows elements that stay hidden until it plays: `{ "type": "action", "name": "reveal", "params": { "elementIds": ["text_step2", "text_step3"] } }`.
   - Use it to build the slide in teaching order: the next step appears after you have explained the one before it. Every id must be from the element list.
   - An element you reveal is hidden until then: speak about it only after its reveal, and never hide an element the slide's first sentences talk about.
-- Never write an `anchor` field. A mark or a reveal plays where it stands in the array: put it right before the sentence it belongs to.
+- Sentence first: a spotlight, laser, mark or reveal plays where it stands in the array. Put it right before the sentence it belongs to; this is the normal way.
+- Only when the visual must appear at a word in the middle of a sentence (for example the moment you name the second step), add `"anchor": { "text": "the second step" }` to its `params`: a few words copied exactly from the sentence right after the action. The visual then appears when you reach those words.
+  - Use it at most twice on a slide, and never when the start of the sentence works just as well.
 - These actions are optional. Use them where they make the explanation clearer, not on every slide.

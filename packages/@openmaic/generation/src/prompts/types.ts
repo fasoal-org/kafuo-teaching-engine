@@ -36,7 +36,11 @@ export type SnippetId =
   | 'slide-whiteboard-v16'
   /** GTP DG5 W1: in-slide participation (activity, pause) on the development version. */
   | 'slide-participation-v16'
-  /** Challenge 2 (WB03–WB06): spotlight/laser target, annotate, reveal (no anchor). */
+  /**
+   * Challenge 2 (WB03–WB06): spotlight/laser target, annotate, reveal. GTP fix-plan V1.1
+   * E3: sentence-first, with at most two quoted-words anchors per slide (the Teaching
+   * Engine splits the narration there before TTS).
+   */
   | 'slide-visual-actions-v16';
 
 /** Loaded prompt template. */

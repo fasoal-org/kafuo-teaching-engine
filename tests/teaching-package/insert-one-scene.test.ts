@@ -573,3 +573,64 @@ describe('insertOneScene — DG5 T1 activity gate', () => {
     expect(first).not.toHaveProperty('correctiveContext');
   });
 });
+
+// GTP fix-plan V1.1 E3 (WB12, g5.v16 only): a model-authored mid-sentence cue is placed by
+// splitting the narration before TTS; each part is its own clip, so the mark starts at a real
+// clip boundary. Pinned versions keep today's strip.
+describe('insertOneScene — E3 authored cues through the real generator', () => {
+  const answer = JSON.stringify([
+    { type: 'text', content: 'Look at the slide.' },
+    {
+      type: 'action',
+      name: 'annotate',
+      params: { elementId: 'text-1', mark: 'underline', anchor: { text: 'slows things' } },
+    },
+    { type: 'text', content: 'Friction slows things down.' },
+  ]);
+  const insertWith = async (version: string) => {
+    const teachingModel = { key: 'g5', version };
+    const { input } = run({
+      teachingModel,
+      // A governed g5.v16 insertion carries its Flow position (the generator keeps the
+      // development verbs for that version).
+      governed: {
+        flowContext: {
+          teachingModelKey: 'g5',
+          teachingModelVersion: version,
+          stageKey: 'explain',
+          flowIndex: 1,
+          instructions: 'Explain.',
+        },
+        resolvedSkills: [],
+        teachingModel,
+      },
+      generateActions: generateSceneActions,
+      aiCallFor: () => async () => answer,
+    });
+    return insertOneScene(input);
+  };
+
+  it('g5.v16: the following sentence is split at the quoted words; the saved scene has no anchor', async () => {
+    const result = await insertWith('g5.v16');
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const actions = result.scene.actions ?? [];
+    expect(actions.map((action) => action.type)).toEqual([
+      'speech',
+      'speech',
+      'annotate',
+      'speech',
+    ]);
+    expect(
+      actions.filter((action) => action.type === 'speech').map((action) => action.text),
+    ).toEqual(['Look at the slide.', 'Friction ', 'slows things down.']);
+    expect(actions.some((action) => 'anchor' in action)).toBe(false);
+  });
+
+  it('g5.v15: no split, the mark is not kept (pinned behaviour)', async () => {
+    const result = await insertWith('g5.v15');
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect((result.scene.actions ?? []).map((action) => action.type)).toEqual(['speech', 'speech']);
+  });
+});

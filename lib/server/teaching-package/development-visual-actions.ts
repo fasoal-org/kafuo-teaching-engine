@@ -13,14 +13,18 @@
  *   invented `target` / `anchor` field) again, exactly as before 0.11.7.
  * - `recordsMeasuredSpeechDuration` gates the new duration field: the TTS batch and (GT-10)
  *   the scene paths (regeneration, insertion, audio repair) through `synthesizeSceneNarration`.
- * - `splitAtCueSelectable` gates the split-at-cue option (code only, intentionally not wired:
- *   lead decision Q7).
+ * - `splitAtCueSelectable` gates split at cue. GTP fix-plan V1.1 E3 (plan §5 E3, which
+ *   overturns lead decision Q7 for g5.v16): on that version the same screen places the
+ *   model's capped mid-sentence anchors by splitting the narration before TTS
+ *   (`placeAuthoredCues`); no g5.v16 scene leaves the screen with an `anchor`.
  */
+import { placeAuthoredCues } from '@/lib/choreography/authored-cues';
 import {
   isDevelopmentVisualAction,
   projectActionsFor,
 } from '@/lib/delivery/visual-action-compatibility';
 import { LESSON_BUDGET_V16_TEACHING_MODEL } from '@/lib/server/teaching-package/book-coverage';
+import { findSacredSpans } from '@/lib/server/teaching-package/sacred-text';
 
 /** The development versions that generate the DG4 additions: g5.v16 only (e-22). */
 export const DEVELOPMENT_VISUAL_MODEL_VERSIONS: ReadonlySet<string> = new Set<string>([
@@ -107,6 +111,22 @@ function screenBoardAdditions(actions: readonly unknown[]): unknown[] {
 }
 
 /**
+ * E3: the sacred-text checks read one speech action at a time, so a speech that shows a
+ * verse or a hadith (or an unbalanced verse bracket) is never cut.
+ */
+function sacredCutRefused(text: string): boolean {
+  const sacred = findSacredSpans(text);
+  return sacred.unbalanced || sacred.spans.length > 0;
+}
+
+/** E3 (g5.v16): the scene with its authored cues placed; the SAME object when none. */
+function withAuthoredCuesPlaced<T extends { actions?: unknown }>(scene: T): T {
+  const actions = scene.actions as Parameters<typeof placeAuthoredCues>[0];
+  const placed = placeAuthoredCues(actions, { refuseCut: sacredCutRefused });
+  return placed.actions === actions ? scene : ({ ...scene, actions: placed.actions } as T);
+}
+
+/**
  * A generated scene as its version may keep it: for a version outside the set, every
  * DG4 addition is removed (the same projection a client without capabilities receives),
  * and so is every lecture board addition (G-9: `formation`, the connector fields, `region`
@@ -117,7 +137,10 @@ export function screenDevelopmentVisualActions<T extends { actions?: unknown }>(
   scene: T,
   model: ModelLike,
 ): T {
-  if (allowsDevelopmentVisualActions(model) || !Array.isArray(scene.actions)) return scene;
+  if (!Array.isArray(scene.actions)) return scene;
+  if (allowsDevelopmentVisualActions(model)) {
+    return splitAtCueSelectable(model) ? withAuthoredCuesPlaced(scene) : scene;
+  }
   const visual = scene.actions.some(isDevelopmentVisualAction)
     ? projectActionsFor(scene.actions as unknown[], NO_CAPABILITIES)
     : (scene.actions as unknown[]);
