@@ -14,6 +14,12 @@ import { describe, expect, it } from 'vitest';
 import type { Action } from '@openmaic/dsl';
 import { MAX_CUE_SPLITS_PER_SCENE, placeAuthoredCues } from '@/lib/choreography/authored-cues';
 import { screenDevelopmentVisualActions } from '@/lib/server/teaching-package/development-visual-actions';
+import {
+  SACRED_NARRATION_LINE,
+  sha256Hex,
+  stripSacredNarration,
+  type SacredQuote,
+} from '@/lib/server/teaching-package/sacred-text';
 
 const V16 = { key: 'g5', version: 'g5.v16' };
 const V15 = { key: 'g5', version: 'g5.v15' };
@@ -151,7 +157,13 @@ describe('the g5.v16 generation screen places authored cues; pinned versions kee
   });
 
   it('g5.v16: split before TTS, no anchor saved', () => {
-    const out = screenDevelopmentVisualActions(scene(), V16);
+    // EXPECTATION CHANGED (E-review B1): the screen cuts only with the lesson's quotes
+    // (`[]` for a package without pins); without them nothing is cut (fail closed).
+    expect(screenDevelopmentVisualActions(scene(), V16).actions.map((a) => a.id)).toEqual([
+      'm1',
+      's1',
+    ]);
+    const out = screenDevelopmentVisualActions(scene(), V16, { sacredQuotes: [] });
     expect(out.actions.map((action) => action.id)).toEqual(['s1', 'm1', 's1__cue1']);
     expect(hasAnchor(out.actions)).toBe(false);
   });
@@ -174,5 +186,105 @@ describe('the g5.v16 generation screen places authored cues; pinned versions kee
   it('g5.v16: a scene without anchors is returned as the same object', () => {
     const plain = { actions: [annotate('m1'), speech('s1', 'Speed is distance over time.')] };
     expect(screenDevelopmentVisualActions(plain, V16)).toBe(plain);
+  });
+});
+
+/**
+ * GTP fix-plan V1.1 E-review B1 (Blocker; owner rules: sacred text is never cut, and no
+ * audio of a quote is ever made). The narration strip after the split reads one speech
+ * at a time with more than the bracket/attribution spans: a spoken intro without marks,
+ * runs of a source quote's words, explanation sentences and intro carry-over. So a cut is
+ * refused in any speech the strip's own check would change as a WHOLE, and in the speech
+ * right after one that reads a quote (carry-over).
+ */
+describe('E-review B1: no cut in a speech that reads a quote', () => {
+  const HADITH = 'إنما الأعمال بالنيات وإنما لكل امرئ ما نوى';
+  const QUOTES: SacredQuote[] = [
+    {
+      kind: 'hadith',
+      text: HADITH,
+      reference: null,
+      sourceBlockId: null,
+      sha256: sha256Hex(HADITH),
+      canonicalStatus: 'unchecked',
+      contentUnitId: 'cu-1',
+      origin: 'export',
+    },
+  ];
+  const slide = (actions: Action[]) => ({
+    id: 'scene-1',
+    type: 'slide',
+    title: 'Slide',
+    content: { type: 'slide', canvas: { elements: [] } },
+    actions,
+  });
+  /** The screened scene, then the strip exactly as generation runs it before TTS. */
+  const screenThenStrip = (actions: Action[], quotes: SacredQuote[] = []) => {
+    const screened = screenDevelopmentVisualActions(slide(actions), V16, {
+      sacredQuotes: quotes,
+    });
+    const stripped = JSON.parse(JSON.stringify(screened)) as typeof screened;
+    stripSacredNarration([stripped as never], quotes);
+    return { screened, stripped };
+  };
+  const spokenLines = (scene: { actions: Action[] }) =>
+    scene.actions
+      .filter((action) => action.type === 'speech')
+      .map((action) => (action as { text: string }).text);
+
+  it('a spoken verse intro without brackets (reviewer probe 1)', () => {
+    const text = 'قال تعالى: إن مع العسر يسرا، فلا تيأس أبدا.';
+    const { screened, stripped } = screenThenStrip([
+      annotate('m1', 'العسر يسرا'),
+      speech('s1', text),
+    ]);
+    expect(screened.actions.map((action) => action.id)).toEqual(['m1', 's1']);
+    expect(hasAnchor(screened.actions)).toBe(false);
+    // The whole speech is the owner's line (the sentence end is kept): nothing spoken.
+    expect(spokenLines(stripped)).toEqual([`${SACRED_NARRATION_LINE.quran}.`]);
+  });
+
+  it('a spoken hadith intro without quote marks (reviewer probe 2)', () => {
+    const text = 'قال رسول الله ﷺ إنما الأعمال بالنيات وإنما لكل امرئ ما نوى.';
+    const { screened, stripped } = screenThenStrip([
+      annotate('m1', 'وإنما لكل'),
+      speech('s1', text),
+    ]);
+    expect(screened.actions.map((action) => action.id)).toEqual(['m1', 's1']);
+    expect(spokenLines(stripped)).toEqual([`${SACRED_NARRATION_LINE.hadith}.`]);
+  });
+
+  it('a bracketed verse (reviewer probe 3, control)', () => {
+    const text = 'قال تعالى ﴿إن مع العسر يسرا﴾ فلا تيأس.';
+    const { screened } = screenThenStrip([annotate('m1', 'فلا تيأس'), speech('s1', text)]);
+    expect(screened.actions.map((action) => action.id)).toEqual(['m1', 's1']);
+  });
+
+  it('a 5-word run of a real source quote that the cut would straddle', () => {
+    const text = 'تذكر دائما أن إنما الأعمال بالنيات وإنما لكل امرئ ما نوى، فاجتهد.';
+    const { screened, stripped } = screenThenStrip(
+      [annotate('m1', 'لكل امرئ'), speech('s1', text)],
+      QUOTES,
+    );
+    expect(screened.actions.map((action) => action.id)).toEqual(['m1', 's1']);
+    expect(spokenLines(stripped)).toEqual([`${SACRED_NARRATION_LINE.hadith}.`]);
+  });
+
+  it('the speech right after a spoken intro (carry-over) is never cut', () => {
+    const { screened } = screenThenStrip([
+      speech('s0', 'قال تعالى:'),
+      annotate('m1', 'فلا تيأس'),
+      speech('s1', 'إن مع العسر يسرا، فلا تيأس.'),
+    ]);
+    expect(screened.actions.map((action) => action.id)).toEqual(['s0', 'm1', 's1']);
+    expect(hasAnchor(screened.actions)).toBe(false);
+  });
+
+  it('a plain speech with source quotes in the lesson still splits (control)', () => {
+    const { screened } = screenThenStrip(
+      [annotate('m1', 'over time'), speech('s1', 'Speed is distance over time.')],
+      QUOTES,
+    );
+    expect(screened.actions.map((action) => action.id)).toEqual(['s1', 'm1', 's1__cue1']);
   });
 });

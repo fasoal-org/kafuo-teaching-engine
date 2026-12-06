@@ -60,7 +60,10 @@ import {
   settleActivityGate,
   stripActivityGate,
 } from '@/lib/server/teaching-package/activity-generation-gate';
-import { screenDevelopmentVisualActions } from '@/lib/server/teaching-package/development-visual-actions';
+import {
+  screenDevelopmentVisualActions,
+  type DevelopmentScreenOptions,
+} from '@/lib/server/teaching-package/development-visual-actions';
 import { buildSceneAlignmentBaseline } from '@/lib/server/teaching-package/alignment';
 import { citedContentUnitIds } from '@/lib/server/teaching-package/content-unit-coverage';
 import { namedFigures } from '@/lib/server/teaching-package/package-review-input';
@@ -350,6 +353,22 @@ function sacredScreenedBoard(
     changed = changed || copy.actions !== before || copy.visualValidation !== undefined;
   }
   return changed ? copy : candidate;
+}
+
+/**
+ * GTP fix-plan V1.1 E-review B1: the run's source quotes for the g5.v16 screen's cut
+ * refusal, exactly as `sacredScreenedBoard` reads them (`[]` for a package without pins).
+ */
+function developmentScreenOptionsOf(
+  input: RegenerateOneSceneInput,
+  candidate: AppScene,
+): DevelopmentScreenOptions {
+  const pins = readSacredQuotePins(input.outlineSnapshot?.sacredQuotes);
+  return {
+    sacredQuotes: pins
+      ? withCandidateQuotes(candidate, pins, pinnedQuotesIn(shownSceneTexts(input.scenes), pins))
+      : [],
+  };
 }
 
 /** Narration stripped of quotes, then the one-scene checks; a finding writes nothing. */
@@ -1040,7 +1059,11 @@ export async function regenerateOneScene(
   );
   // GTP DG4: screened before the baseline stamp, so the stamp covers the kept actions
   // (`validatedSlideCandidate` screens again: then a no-op returning the same scene).
-  candidate = screenDevelopmentVisualActions(candidate, input.teachingModel);
+  candidate = screenDevelopmentVisualActions(
+    candidate,
+    input.teachingModel,
+    developmentScreenOptionsOf(input, candidate),
+  );
   if (input.governed) {
     // A governed regeneration is a fresh generation-origin baseline (W4.4).
     const stamped = buildSceneAlignmentBaseline(candidate, { origin: 'generation', now: now() });
@@ -1159,7 +1182,11 @@ function validatedSlideCandidate(
 ): RegenerateOneSceneResult {
   const pre = input.scene;
   // GTP DG4: DG4 visual additions are kept only on a development version (none yet).
-  candidate = screenDevelopmentVisualActions(candidate, input.teachingModel);
+  candidate = screenDevelopmentVisualActions(
+    candidate,
+    input.teachingModel,
+    developmentScreenOptionsOf(input, candidate),
+  );
   const sacredRefusal = sacredTextRefusal(input, candidate);
   if (sacredRefusal) return sacredRefusal;
   const violations = regenerationInvariantViolations(pre, candidate, input.sourceContentUnitIds);

@@ -4827,7 +4827,10 @@ export async function generateClassroom(
     // GTP DG4: only a development Teaching Model version keeps the DG4 visual additions
     // (`annotate`, `reveal`, `target`, `anchor`); every other run drops them as the action
     // parser did before @openmaic/dsl 0.11.7. A no-op for every scene without them.
-    screenDevelopmentVisualActionsInPlace(scenes, input.governed?.teachingModel);
+    // E-review B1: the lesson's source quotes, as the narration strip below reads them.
+    screenDevelopmentVisualActionsInPlace(scenes, input.governed?.teachingModel, {
+      sacredQuotes: input.sacredText?.quotes ?? [],
+    });
     if (input.governed) {
       const repaired = repairInvalidActions(scenes, stage);
       if (repaired > 0) {

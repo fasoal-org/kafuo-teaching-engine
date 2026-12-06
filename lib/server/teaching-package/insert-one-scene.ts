@@ -520,7 +520,13 @@ export async function insertOneScene(input: InsertOneSceneInput): Promise<Insert
   }
   const assembled: AppScene = {
     // GTP DG4: DG4 visual additions are kept only on a development version (none yet).
-    ...screenDevelopmentVisualActions(built, input.teachingModel),
+    // E-review B1: with the run's source quotes, as the board screen below reads them.
+    ...screenDevelopmentVisualActions(built, input.teachingModel, {
+      sacredQuotes:
+        input.sacred && sacredQuotes
+          ? withCandidateQuotes(built, input.sacred.pins, sacredQuotes)
+          : (sacredQuotes ?? []),
+    }),
     id: input.newSceneId,
     outlineId: outline.id,
     order: outline.order,

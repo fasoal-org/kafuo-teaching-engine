@@ -26,7 +26,11 @@ import {
   projectActionsFor,
 } from '@/lib/delivery/visual-action-compatibility';
 import { LESSON_BUDGET_V16_TEACHING_MODEL } from '@/lib/server/teaching-package/book-coverage';
-import { findSacredSpans } from '@/lib/server/teaching-package/sacred-text';
+import {
+  sacredSpeechCutRefusal,
+  type SacredQuote,
+  type SacredSceneLike,
+} from '@/lib/server/teaching-package/sacred-text';
 
 /** The development versions that generate the DG4 additions: g5.v16 only (e-22). */
 export const DEVELOPMENT_VISUAL_MODEL_VERSIONS: ReadonlySet<string> = new Set<string>([
@@ -112,13 +116,13 @@ function screenBoardAdditions(actions: readonly unknown[]): unknown[] {
   return changed ? out : (actions as unknown[]);
 }
 
-/**
- * E3: the sacred-text checks read one speech action at a time, so a speech that shows a
- * verse or a hadith (or an unbalanced verse bracket) is never cut.
- */
-function sacredCutRefused(text: string): boolean {
-  const sacred = findSacredSpans(text);
-  return sacred.unbalanced || sacred.spans.length > 0;
+/** What the generation site knows about the lesson's sacred text (E-review B1). */
+export interface DevelopmentScreenOptions {
+  /**
+   * The lesson's source quotes, as the narration strip of the same site reads them (`[]`
+   * for a package without pins). Absent: no speech is cut at all (fail closed).
+   */
+  sacredQuotes?: readonly SacredQuote[];
 }
 
 const UNTIL_MARK_TYPES: ReadonlySet<string> = new Set(['annotate', 'reveal']);
@@ -143,13 +147,25 @@ function withoutModelUntil(actions: readonly unknown[]): unknown[] {
 
 /**
  * g5.v16: the scene without model-written `until` (E1) and with its authored cues placed
- * (E3); the SAME object when neither changes anything.
+ * (E3); the SAME object when neither changes anything. E-review B1 (owner rules: sacred
+ * text is never cut, no audio of a quote is ever made): a speech the narration strip's own
+ * check would change as a whole, or the speech right after one (carry-over), is never cut
+ * (`sacredSpeechCutRefusal`); without the lesson's quotes, nothing is cut.
  */
-function withAuthoredCuesPlaced<T extends { actions?: unknown }>(scene: T): T {
+function withAuthoredCuesPlaced<T extends { actions?: unknown }>(
+  scene: T,
+  options: DevelopmentScreenOptions,
+): T {
   const actions = withoutModelUntil(scene.actions as unknown[]) as Parameters<
     typeof placeAuthoredCues
   >[0];
-  const placed = placeAuthoredCues(actions, { refuseCut: sacredCutRefused });
+  const quotes = options.sacredQuotes;
+  const refused = quotes
+    ? sacredSpeechCutRefusal(scene as unknown as SacredSceneLike, quotes)
+    : () => true;
+  const placed = placeAuthoredCues(actions, {
+    refuseCut: (text, _offset, previous) => refused(text, previous),
+  });
   return placed.actions === scene.actions ? scene : ({ ...scene, actions: placed.actions } as T);
 }
 
@@ -163,10 +179,11 @@ function withAuthoredCuesPlaced<T extends { actions?: unknown }>(scene: T): T {
 export function screenDevelopmentVisualActions<T extends { actions?: unknown }>(
   scene: T,
   model: ModelLike,
+  options: DevelopmentScreenOptions = {},
 ): T {
   if (!Array.isArray(scene.actions)) return scene;
   if (allowsDevelopmentVisualActions(model)) {
-    return splitAtCueSelectable(model) ? withAuthoredCuesPlaced(scene) : scene;
+    return splitAtCueSelectable(model) ? withAuthoredCuesPlaced(scene, options) : scene;
   }
   const visual = scene.actions.some(isDevelopmentVisualAction)
     ? projectActionsFor(scene.actions as unknown[], NO_CAPABILITIES)
@@ -180,10 +197,11 @@ export function screenDevelopmentVisualActions<T extends { actions?: unknown }>(
 export function screenDevelopmentVisualActionsInPlace(
   scenes: Array<{ actions?: unknown }>,
   model: ModelLike,
+  options: DevelopmentScreenOptions = {},
 ): number {
   let changed = 0;
   for (const scene of scenes) {
-    const screened = screenDevelopmentVisualActions(scene, model);
+    const screened = screenDevelopmentVisualActions(scene, model, options);
     if (screened !== scene) {
       scene.actions = screened.actions;
       changed += 1;

@@ -1673,6 +1673,34 @@ export function stripSacredSpeech(
 }
 
 /**
+ * GTP fix-plan V1.1 E-review B1 (owner rules: sacred text is never cut, and no audio of
+ * a quote is ever made). The E3 split cuts a speech in two before TTS, and the narration
+ * strip then reads each part on its own; a cut could leave half a quote spoken. So a cut
+ * is refused in a speech the strip's own check changes as a WHOLE (a verse bracket, an
+ * attributed hadith, a spoken intro, a run of a source quote's words, an explanation of
+ * the shown quote, an unbalanced bracket), and in the speech right after one that reads
+ * a quote (an intro's carry-over into the next line). Returns `(text, previous) =>
+ * refused`, where `previous` is the speech action just before, or `null`.
+ */
+export function sacredSpeechCutRefusal(
+  scene: SacredSceneLike,
+  quotes: readonly SacredQuote[],
+): (text: string, previous: string | null) => boolean {
+  const runs = quoteRuns(quotes, true);
+  const shownKind = shownQuoteKind(sceneText(scene), sourceSets(quotes));
+  const readsQuote = (text: string): boolean => {
+    const found = findSacredSpans(text);
+    return (
+      found.unbalanced ||
+      found.spans.length > 0 ||
+      spokenQuoteKind(text, runs) !== null ||
+      stripSacredSpeech(text, quotes, shownKind) !== text
+    );
+  };
+  return (text, previous) => readsQuote(text) || (previous !== null && readsQuote(previous));
+}
+
+/**
  * Q-7 / Q-11: every speech line and discussion prompt of the Scenes, with each
  * quote replaced by the owner's line. Runs BEFORE TTS, so no audio of a quote
  * is ever made. Mutates the actions; returns how many lines changed.

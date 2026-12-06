@@ -44,8 +44,11 @@ export interface AuthoredCueResult {
 
 export interface AuthoredCueOptions {
   maxCuts?: number;
-  /** A cut the caller forbids at `offset` of `text` (e.g. inside a quoted verse). */
-  refuseCut?: (text: string, offset: number) => boolean;
+  /**
+   * A cut the caller forbids at `offset` of `text` (e.g. a speech that reads a verse).
+   * `previous`: the text of the speech action just before that speech, or `null`.
+   */
+  refuseCut?: (text: string, offset: number, previous: string | null) => boolean;
 }
 
 function withoutAnchor(action: Action): Action {
@@ -95,15 +98,24 @@ export function placeAuthoredCues(
     if (!ANCHORABLE_TYPES.has(action.type)) return drop(action, 'malformed');
     const cue = authoredCueOf((action as { anchor?: unknown }).anchor);
     if (!cue) return drop(action, 'malformed');
-    const speech = actions.slice(index + 1).find((candidate) => candidate.type === 'speech');
+    const speechIndex = actions.findIndex(
+      (candidate, at) => at > index && candidate.type === 'speech',
+    );
+    const speech = speechIndex >= 0 ? actions[speechIndex] : undefined;
     if (!speech || speech.type !== 'speech') return drop(action, 'no_following_speech');
+    const previous = actions
+      .slice(0, speechIndex)
+      .reverse()
+      .find((candidate) => candidate.type === 'speech');
     const offset = offsetOf(speech.text, cue.text, cue.occurrence);
     if (offset < 0) return drop(action, 'cue_text_not_found');
     // At the very start, the action already stands at its segment boundary.
     if (offset === 0) return drop(action, 'offset_at_edge');
     if (speech.audioId) return drop(action, 'speech_has_audio');
     if (placed >= maxCuts) return drop(action, 'over_cap');
-    if (options.refuseCut?.(speech.text, offset)) return drop(action, 'cut_refused');
+    const previousText =
+      previous?.type === 'speech' && typeof previous.text === 'string' ? previous.text : null;
+    if (options.refuseCut?.(speech.text, offset, previousText)) return drop(action, 'cut_refused');
     placed += 1;
     return { ...action, anchor: { speechActionId: speech.id, textOffset: offset } } as Action;
   });
