@@ -4,11 +4,16 @@
  *   because speech (or nothing) comes before it — is ACTIVITY_CONDITIONAL_INVALID: the
  *   recheck leaves, no re-ask. A non-conditional structure problem stays
  *   ACTIVITY_STRUCTURE_INVALID (unchanged).
+ * - Minor 3: no recheck in a scene the delivery may hold (a worked example, or a try cue
+ *   followed by speech): removed as ACTIVITY_CONDITIONAL_INVALID.
+ * - Minor 6: a recheck whose key is its original's answer, or whose prompt or options state
+ *   it (the leak rule's matcher), is removed as ACTIVITY_CONDITIONAL_INVALID.
  */
 import { describe, expect, it } from 'vitest';
 
 import type { Action } from '@openmaic/dsl';
 
+import { recheckRestatesOriginal } from '@/lib/interaction/activity';
 import {
   activityGateFor,
   removalFindings,
@@ -116,5 +121,66 @@ describe('D1-review Minor 3: no recheck in a scene the delivery may hold', () =>
   it('an ordinary slide keeps its recheck (unchanged)', () => {
     const actions = [speech(), calc('a1'), calc('a1-r', 'a1'), speech('s2', 'نكمل.')];
     expect(gateOf().check(actions)).toEqual([]);
+  });
+});
+
+describe('D1-review Minor 6: a recheck that gives its original’s answer away is removed', () => {
+  const recheck = (overrides: object) =>
+    ({ ...(calc('a1-r', 'a1') as object), ...overrides }) as unknown as Action;
+
+  it('the same key as its original', () => {
+    const same = recheck({ prompt: 'كم يساوي 7 × 6؟', key: { kind: 'numeric', value: '42' } });
+    const findings = gateOf().check([speech(), calc('a1'), same]);
+    expect(codesAt(findings, 2)).toContain('ACTIVITY_CONDITIONAL_INVALID');
+    expect(gateOf().reaskable(findings)).toBe(false);
+  });
+
+  it('its prompt states the original’s answer', () => {
+    const told = recheck({ prompt: 'عرفنا إن 6 × 7 = 42، فكم يساوي 8 × 7؟' });
+    const findings = gateOf().check([speech(), calc('a1'), told]);
+    expect(codesAt(findings, 2)).toContain('ACTIVITY_CONDITIONAL_INVALID');
+  });
+
+  it('an option states the original’s answer (choice)', () => {
+    const original = {
+      id: 'c1',
+      type: 'activity',
+      pattern: 'understanding_check',
+      prompt: 'ما الكمية التي لا تتغير بتغير المكان؟',
+      inputType: 'choice',
+      evaluation: 'deterministic',
+      options: [
+        { label: 'الكتلة', value: 'A' },
+        { label: 'الوزن', value: 'B' },
+      ],
+      key: { kind: 'choice', values: ['A'] },
+    } as unknown as Action;
+    const told = {
+      ...(original as object),
+      id: 'c1-r',
+      prompt: 'جسم نقلناه إلى القمر، أي كمية تبقى كما هي؟',
+      options: [
+        { label: 'الكتلة لأنها لا تتغير', value: 'A' },
+        { label: 'الوزن', value: 'B' },
+      ],
+      conditional: { after: 'c1', when: 'incorrect' },
+    } as unknown as Action;
+    expect(
+      recheckRestatesOriginal(
+        told as Extract<Action, { type: 'activity' }>,
+        original as Extract<Action, { type: 'activity' }>,
+      ),
+    ).toBe(true);
+  });
+
+  it('a recheck with its own answer and no statement of the original’s is kept (unchanged)', () => {
+    const actions = [speech(), calc('a1'), calc('a1-r', 'a1')];
+    expect(gateOf().check(actions)).toEqual([]);
+    expect(
+      recheckRestatesOriginal(
+        actions[2] as Extract<Action, { type: 'activity' }>,
+        actions[1] as Extract<Action, { type: 'activity' }>,
+      ),
+    ).toBe(false);
   });
 });

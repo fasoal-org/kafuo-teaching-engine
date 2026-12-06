@@ -1270,8 +1270,11 @@ export function ActivityPanel({
           )}
           {explanation && feedback.showExplanation && (
             <>
-              {/* D1: while a re-entry is offered the explanation waits behind its button. */}
-              {showExplanation || (status === 'incorrect' && decision.kind !== 'reenter') ? (
+              {/* D1: while a re-entry is offered the explanation waits behind its button.
+                  D1-review Minor 6: so it does while a recheck is armed (the recheck plays
+                  first; the learner may still ask for it). */}
+              {showExplanation ||
+              (status === 'incorrect' && decision.kind !== 'reenter' && !decision.target) ? (
                 <p className="rounded-lg bg-blue-50 px-3 py-2 text-xs text-blue-800 dark:bg-blue-900/30 dark:text-blue-200">
                   {explanation}
                 </p>

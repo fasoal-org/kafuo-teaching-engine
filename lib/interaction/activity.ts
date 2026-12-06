@@ -456,6 +456,27 @@ function states(haystack: string, answer: string): boolean {
 }
 
 /**
+ * GTP fix-plan V1.1 D1-review Minor 6: whether an authored recheck gives its original's
+ * answer away — its key is the original's answer, or its prompt or an option label states
+ * it (the same {@link states} matcher as the leak rule). Such a recheck checks nothing.
+ */
+export function recheckRestatesOriginal(
+  recheck: Pick<ActivityAction, 'key' | 'options' | 'prompt'>,
+  original: Pick<ActivityAction, 'key' | 'options'>,
+): boolean {
+  const compact = (text: string) => normalizeText(text).replace(/\s+/g, '');
+  const answers = answerTextsOf(original).filter((answer) => compact(answer) !== '');
+  if (answers.length === 0) return false;
+  const own = new Set(answerTextsOf(recheck).map(compact));
+  if (answers.some((answer) => own.has(compact(answer)))) return true;
+  const texts = [
+    recheck.prompt ?? '',
+    ...(recheck.options ?? []).map((option) => option?.label ?? ''),
+  ];
+  return answers.some((answer) => texts.some((text) => states(text, answer)));
+}
+
+/**
  * GT-05: where a key's academic truth comes from. Never the key itself: a generated
  * answer that accepts its own form proves only that the evaluator can read it.
  * - `teacher_guide`: the key states the approved answer of the one keyed book item of the

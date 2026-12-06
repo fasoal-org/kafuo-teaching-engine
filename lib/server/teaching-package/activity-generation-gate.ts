@@ -43,6 +43,7 @@ import {
   conditionalPlacementProblems,
   mathPauseFinding,
   pauseStructureProblems,
+  recheckRestatesOriginal,
   ungradedActivity,
   type AcademicActivityCode,
 } from '@/lib/interaction/activity';
@@ -287,7 +288,12 @@ export function activityGateFor(
           record.conditional !== undefined &&
           (conditionalPlacementProblems(actions, index).length > 0 ||
             out.some((entry) => entry.index === index - 1) ||
-            heldCandidate)
+            heldCandidate ||
+            // D1-review Minor 6: a recheck that gives its original's answer away.
+            recheckRestatesOriginal(
+              action as Extract<Action, { type: 'activity' }>,
+              actions[index - 1] as Extract<Action, { type: 'activity' }>,
+            ))
         ) {
           push('ACTIVITY_CONDITIONAL_INVALID');
         }
