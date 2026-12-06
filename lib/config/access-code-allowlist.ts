@@ -50,6 +50,9 @@ const LEARNER_DOCUMENT_PATH = new RegExp(`^/api/persistence/documents/${STAGE_ID
  * GTP DG1-WP3 T6: the release-gated per-scene read of that Stage (design note §2.1). The
  * same rule as the whole document: read-only, grant cookie present; the persistence route
  * verifies the grant and withholds a held scene until the backend records its release.
+ * GTP fix-plan V1.1 RN-07 (lead ruling, RN-47): GET only (the learner player never sends
+ * HEAD; HEAD keeps the editor table's 401). The GET answers exactly as the row-11 document
+ * GET does, closed mode and `PERSISTENCE_DEV_TOKEN` included: its data is a subset of it.
  */
 const LEARNER_SCENE_PATH = new RegExp(
   `^/api/persistence/documents/${STAGE_ID}/scenes/${STAGE_ID}$`,
@@ -84,7 +87,8 @@ export function isOpenApiRequest(
     return Boolean(search.get('exp') && search.get('sig'));
   }
   return (
-    (LEARNER_DOCUMENT_PATH.test(pathname) || LEARNER_SCENE_PATH.test(pathname)) &&
+    (LEARNER_DOCUMENT_PATH.test(pathname) ||
+      (method === 'GET' && LEARNER_SCENE_PATH.test(pathname))) &&
     Boolean(request.cookies.get(GRANT_COOKIE_NAME)?.value)
   );
 }

@@ -164,6 +164,17 @@ const NON_POST_ROWS = ROWS.filter(([method]) => method !== 'POST');
 const PERSISTENCE_ROWS = ROWS.filter(([, path]) => path.startsWith('/api/persistence/'));
 const NON_PERSISTENCE_ROWS = ROWS.filter(([, path]) => !path.startsWith('/api/persistence/'));
 
+/**
+ * GTP fix-plan V1.1 RN-07 (lead ruling, RN-47): row 14's GET is also the learner's
+ * release-gated per-scene read (DG1-WP3 T6), an open learner read with row 11's rule (GET
+ * only; HEAD keeps the 401). It answers as the row-11 document GET does, so in closed mode
+ * and with `PERSISTENCE_DEV_TOKEN` set it passes like row 11.
+ */
+const LEARNER_DOCUMENT_GET = `/api/persistence/documents/${S}`;
+const LEARNER_SCENE_GET = `/api/persistence/documents/${S}/scenes/${CHILD}`;
+const isLearnerSceneGet = (method: string, path: string) =>
+  method === 'GET' && path === LEARNER_SCENE_GET;
+
 /** Fetch-metadata headers that are not the TE's own origin. */
 const NOT_SAME_ORIGIN: ReadonlyArray<readonly [string, Readonly<Record<string, string>>]> = [
   ['same-site', { 'sec-fetch-site': 'same-site' }],
@@ -641,7 +652,11 @@ describe('editor-grant exemption (O1)', () => {
 
       it('answers 401 to rows 12-16 even with the grant cookie and Sec-Fetch-Site', async () => {
         for (const [method, path] of PERSISTENCE_ROWS) {
-          expect(await outcome(method, path, GRANT, SAME_ORIGIN), `${method} ${path}`).toBe(401);
+          // EXPECTATION CHANGED (RN-07, lead ruling RN-47, row-11 parity): row 14's GET is
+          // the learner per-scene read and passes as the row-11 document GET does.
+          expect(await outcome(method, path, GRANT, SAME_ORIGIN), `${method} ${path}`).toBe(
+            isLearnerSceneGet(method, path) ? 'passed' : 401,
+          );
           expect(
             isEditorGrantExemptRequest(request(method, path, GRANT, SAME_ORIGIN)),
             `${method} ${path} (predicate)`,
@@ -659,6 +674,15 @@ describe('editor-grant exemption (O1)', () => {
         expect(await outcome('GET', path, GRANT)).toBe('passed');
         expect(await outcome('HEAD', path, GRANT)).toBe('passed');
         expect(await outcome('GET', path)).toBe(401);
+      });
+
+      it('RN-07: the learner scene GET answers as the document GET; HEAD stays 401', async () => {
+        expect(await outcome('GET', LEARNER_SCENE_GET, GRANT)).toBe(
+          await outcome('GET', LEARNER_DOCUMENT_GET, GRANT),
+        );
+        expect(await outcome('GET', LEARNER_SCENE_GET, GRANT)).toBe('passed');
+        expect(await outcome('GET', LEARNER_SCENE_GET)).toBe(401);
+        expect(await outcome('HEAD', LEARNER_SCENE_GET, GRANT)).toBe(401);
       });
 
       it('keeps every non-persistence row, and the media reads, unchanged', async () => {
@@ -690,12 +714,24 @@ describe('editor-grant exemption (O1)', () => {
         'unsigned classroom media with a grant cookie',
       ).toBe(503);
       for (const [method, path] of ROWS) {
-        expect(await outcome(method, path, GRANT), `${method} ${path}`).toBe(503);
+        // EXPECTATION CHANGED (RN-07, lead ruling RN-47, row-11 parity): row 14's GET is the
+        // learner per-scene read and passes in closed mode as the row-11 document GET does.
+        const expected = isLearnerSceneGet(method, path) ? 'passed' : 503;
+        expect(await outcome(method, path, GRANT), `${method} ${path}`).toBe(expected);
         expect(
           await outcome(method, path, `${accessCookie()}; ${GRANT}`),
           `${method} ${path} with access cookie`,
-        ).toBe(503);
+        ).toBe(expected);
       }
+    });
+
+    it('RN-07: the learner scene GET answers as the document GET; HEAD and no cookie 503', async () => {
+      expect(await outcome('GET', LEARNER_SCENE_GET, GRANT)).toBe(
+        await outcome('GET', LEARNER_DOCUMENT_GET, GRANT),
+      );
+      expect(await outcome('GET', LEARNER_SCENE_GET, GRANT)).toBe('passed');
+      expect(await outcome('HEAD', LEARNER_SCENE_GET, GRANT)).toBe(503);
+      expect(await outcome('GET', LEARNER_SCENE_GET)).toBe(503);
     });
 
     it('still answers 503 on the POST rows whatever the fetch headers (D-O1-R8)', async () => {
