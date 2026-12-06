@@ -10,8 +10,9 @@
  *   ...). The pressable ones refuse `PACKAGE_REVIEW_INTENT_OPEN` instead, and an
  *   audio-failed one raises nothing (`package-review-freshness.ts`). A stale
  *   verdict raises nothing here: it is refused as stale.
- * - **No finished verdict** (no review, an `unavailable` one), where the semantic review
- *   does not run (a review still queued or running raises none of these, D2-review M1):
+ * - **No finished verdict** (no review, one queued or running, an `unavailable` one), where
+ *   the semantic review has not run on what is submitted (D2-rereview M-B: a review on its
+ *   way holds nothing, so these are raised meanwhile):
  *   - an `unavailable` review's open AP1/AP4 findings (kept from its first answer);
  *   - a slide EDITED since it was generated (`editedSinceGeneration`) whose live narration
  *     no longer voices a tagged question or thread of its own (the lexical detector, strict:
@@ -215,8 +216,8 @@ export async function teachingIntentWarnings(
       : []),
     ...noteWarnings,
   ];
-  // D2-review M1: a review on its way checks the slides itself; nothing more is raised here.
-  if (review && (review.status === 'queued' || review.status === 'running')) return warnings;
+  // D2-rereview M-B: a review still queued or running holds neither Submit nor Approve (a
+  // stuck queue would be a dead end), so an edit's loss is raised here meanwhile too.
   for (const scene of ordered) {
     // A marked slide has its own refusal (`INTENT_DROPPED`) or warning (the note).
     if (hasIntentDropMark(scene)) continue;

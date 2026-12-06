@@ -699,8 +699,9 @@ describe('A-34b: a verdict is stale only when what the reviewer reads changed', 
     ]);
     expect(order[0]!.message).toContain('The planned question Q1');
     await passesOnceAccepted();
-    // A review queued (or running) checks the slides itself: no NOT_VOICED, no ORDER --
-    // but the after-fix note a slide keeps is still raised (B2).
+    // EXPECTATION CHANGED by the D2-rereview M-B ruling (it reverses this part of M1): a
+    // review queued (or running) does not hold Submit or Approve, so the edited slide's
+    // NOT_VOICED and the edit-made ORDER stay raised, with the after-fix note (B2).
     await narrate('scene-1', 'p1', 'We study friction now.');
     await pool.query(
       `UPDATE document_scenes SET data = jsonb_set(data, '{generationIssues}', $2::jsonb)
@@ -716,7 +717,30 @@ describe('A-34b: a verdict is stale only when what the reviewer reads changed', 
       subjectCode: null,
       now: 2,
     });
-    expect(await codes()).toEqual([TEACHING_INTENT_DROPPED]);
+    expect(await codes()).toEqual([
+      TEACHING_INTENT_DROPPED,
+      TEACHING_INTENT_NOT_VOICED,
+      TEACHING_INTENT_ORDER,
+    ]);
+    // Submit and Approve both ask for these to be accepted; accepted, both pass, and nothing
+    // waits for the review (a stuck queue is never a dead end).
+    await expect(refuse()).resolves.toBeUndefined();
+    for (const gate of ['submit', 'approve'] as const) {
+      await expect(refuseUnacceptedGateWarnings(qp(), gate, v16)).rejects.toMatchObject({
+        code: 'WARNING_ACCEPTANCE_REQUIRED',
+      });
+      const accepted = (await teachingIntentWarnings(intentContext('g5.v16', gate))).map(
+        (warning, index) => ({
+          acceptanceId: `acc-${gate}-${index}`,
+          code: warning.code,
+          accepterRole: warning.accepterRole,
+          scope: warning.scope,
+        }),
+      );
+      await expect(
+        refuseUnacceptedGateWarnings(qp(), gate, v16, accepted),
+      ).resolves.toBeUndefined();
+    }
     // A slide already marked INTENT_DROPPED is refused by its own mark, never warned twice;
     // an unavailable review's open AP1 (kept from its first answer) is a warning.
     await pool.query(
