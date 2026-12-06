@@ -49,6 +49,7 @@ import { describeErrorSafely } from '@/lib/server/teaching-package/safe-error';
 import { TEACHING_PACKAGE_STAGE_OWNER } from '@/lib/server/teaching-package/owner';
 import { getOwnerScopedDocumentStore } from '@/lib/server/agent-runtime/owner-scoped-documents';
 import { cloneStageForSuccessor } from '@/lib/server/teaching-package/stage-clone';
+import { refuseReviewCopy } from '@/lib/server/teaching-package/review-copy-item';
 import { allowsDevelopmentVisualActions } from '@/lib/server/teaching-package/development-visual-actions';
 import {
   droppedCheckQuizPositions,
@@ -1158,6 +1159,8 @@ export async function submitForReview(
       pool,
       command,
       async (tx, locked, actorRef, now) => {
+        // GTP fix-plan V1.1 F9(a): an isolated review copy stays a draft forever.
+        refuseReviewCopy(locked, 'be submitted for review');
         if (locked.status !== 'draft' && locked.status !== 'rejected') {
           throw invalidTransition(locked.status, 'submit for review');
         }
@@ -1488,6 +1491,9 @@ export async function discardSuccessor(
   command: LifecycleCommandContext,
 ): Promise<TeachingPackageVersion> {
   return runLifecycleCommand(pool, command, async (tx, locked, actorRef, now) => {
+    // GTP fix-plan V1.1 F9(a): a review copy is removed (`removeReviewCopy`), never discarded
+    // (a discard writes an append-only event and would keep the copy forever).
+    refuseReviewCopy(locked, 'be discarded; remove it instead');
     if (locked.status === 'in_review') {
       throw new TeachingPackageError(
         'INVALID_TRANSITION',

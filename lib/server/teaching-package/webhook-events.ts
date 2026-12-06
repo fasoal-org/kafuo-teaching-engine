@@ -25,6 +25,7 @@ import {
   insertWebhookDelivery,
   readLatestWebhookSequence,
 } from '@/lib/persistence/teaching-package';
+import { isReviewCopyItem } from '@/lib/server/teaching-package/review-copy-item';
 import type { TeachingPackageAggregateKey } from '@/lib/types/teaching-package';
 
 /** Namespaced lock key so webhook sequence allocation cannot collide with the item lock. */
@@ -48,6 +49,8 @@ export async function enqueueWebhookEvent(
     | 'teaching_package.agent_review_completed',
   buildPayload: (sequence: number, eventId: string) => Record<string, unknown>,
 ): Promise<void> {
+  // GTP fix-plan V1.1 F9(a): an isolated review copy never notifies the Backend.
+  if (isReviewCopyItem(aggregate.learningItem)) return;
   await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [
     webhookLockKey(aggregate),
   ]);
