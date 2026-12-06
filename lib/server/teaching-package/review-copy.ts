@@ -172,13 +172,21 @@ export async function removeReviewCopy(
         `version ${copy.id} is not a review copy; only a copy can be removed`,
       );
     }
+    // The tutor schema (`tutor_help_sessions`) may be absent: a missing table in a sub-select
+    // fails the whole statement at parse time, so it is probed first and counted only if there.
+    const helpTable = await tx.query<{ present: boolean }>(
+      `SELECT to_regclass('tutor_help_sessions') IS NOT NULL AS present`,
+    );
+    const helpCount = helpTable.rows[0]?.present
+      ? '(SELECT count(*)::int FROM tutor_help_sessions WHERE version_id = $1)'
+      : '0';
     const blockers = await tx.query<{ events: number; attempts: number; help: number }>(
       `SELECT
          (SELECT count(*)::int FROM teaching_package_review_events
            WHERE version_id = $1 OR related_version_id = $1) AS events,
          (SELECT count(*)::int FROM teaching_package_generation_attempts
            WHERE version_id = $1) AS attempts,
-         (SELECT count(*)::int FROM tutor_help_sessions WHERE version_id = $1) AS help`,
+         ${helpCount} AS help`,
       [copy.id],
     );
     const blocked = blockers.rows[0] ?? { events: 0, attempts: 0, help: 0 };
