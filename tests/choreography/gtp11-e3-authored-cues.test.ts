@@ -224,7 +224,7 @@ describe('the g5.v16 generation screen places authored cues; pinned versions kee
 
 /**
  * E-review minor: what the E3 step did to a scene's anchors (how many were placed at a clip
- * boundary, how many dropped and why) is recorded on the scene as the advisory code
+ * boundary, how many dropped and why) is recorded, when an anchor was dropped, as the code
  * `AUTHORED_CUES_PLACED`: a note, never a block (it never refuses Submit/Approve and never
  * starts a regeneration). Counts and reasons only, no spoken text.
  */
@@ -266,6 +266,16 @@ describe('E-review minor: E3 split/dropped counts as an advisory scene code', ()
     const scenes = [anchored()];
     screenDevelopmentVisualActionsInPlace(scenes, V16, { sacredQuotes: [] });
     expect(issuesOf(scenes[0]!)).toHaveLength(1);
+  });
+
+  // Lead ruling (6 Dec): a clean split (every anchor placed) never flags the slide.
+  it('g5.v16: a scene whose anchors were all placed carries no code', () => {
+    const clean = {
+      actions: [annotate('m1', 'over time'), speech('s1', 'Speed is distance over time.')],
+    };
+    const out = screenDevelopmentVisualActions(clean, V16, { sacredQuotes: [] });
+    expect(out.actions.map((action) => action.id)).toEqual(['s1', 'm1', 's1__cue1']);
+    expect(issuesOf(out)).toEqual([]);
   });
 
   it('g5.v15 and a g5.v16 scene without anchors carry no code', () => {

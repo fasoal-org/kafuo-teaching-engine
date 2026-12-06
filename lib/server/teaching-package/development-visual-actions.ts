@@ -183,13 +183,14 @@ type SceneIssue = { code: string; message: string };
 /**
  * E-review minor: the advisory scene code recording what the E3 step did to a scene's
  * anchors (registered in `ADVISORY_SCENE_ISSUE_CODES`: a note, never a block or a
- * regeneration). Written only when the scene had anchors, so screening again is a no-op.
+ * regeneration). Written only when an anchor was dropped (lead ruling, 6 Dec: a clean split
+ * never flags a slide for review), so screening again (no anchors left) is a no-op.
  */
 export const AUTHORED_CUES_PLACED = 'AUTHORED_CUES_PLACED';
 
 /** The note for one scene's placement: counts and drop reasons only, never spoken text. */
 function authoredCuesIssue(placed: ReturnType<typeof placeAuthoredCues>): SceneIssue | null {
-  if (placed.split === 0 && placed.dropped.length === 0) return null;
+  if (placed.dropped.length === 0) return null;
   const reasons = new Map<string, number>();
   for (const { reason } of placed.dropped) reasons.set(reason, (reasons.get(reason) ?? 0) + 1);
   const why = [...reasons].map(([reason, count]) => `${reason}: ${count}`).join(', ');
