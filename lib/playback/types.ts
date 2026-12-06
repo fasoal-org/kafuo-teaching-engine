@@ -8,6 +8,11 @@ export interface PlaybackSnapshot {
   actionIndex: number;
   consumedDiscussions: string[];
   sceneId?: string;
+  /**
+   * GTP fix-plan V1.1 D1-review M1: the activity whose authored recheck is armed at this
+   * position (present only then), so a restore plays the recheck instead of skipping it.
+   */
+  armedRecheck?: string;
 }
 
 /** Visual effects (for onEffectFire callback) */

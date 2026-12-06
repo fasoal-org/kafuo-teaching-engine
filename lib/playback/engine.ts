@@ -186,10 +186,16 @@ export class PlaybackEngine {
   // GTP DG5-WP4: the in-slide activity the lecture waits on (completeActivity()).
   // GTP fix-plan V1.1 D1: `recheck` — the open activity is itself an authored recheck (it
   // can never arm another).
-  private currentActivity: { id: string; recheck?: true } | null = null;
+  // D1-review M1: `after` — the open recheck's original (kept by an interrupt's save).
+  private currentActivity: { id: string; recheck?: true; after?: string } | null = null;
   // GTP fix-plan V1.1 D1: the activity whose authored recheck may play as the VERY next
   // action (one-shot: consumed by the next action taken; dropped by a jump or stop).
+  // D1-review M1: a return (interrupt, board rebuild) or a restore re-arms it; while the
+  // cursor is still at or before the original (a replayed prefix) it stays armed, and the
+  // original itself is not asked again (its answer is recorded; its decision was the recheck).
   private armedRecheck: string | null = null;
+  // D1-review M1: the armed recheck saved with the interrupted lecture position.
+  private savedRecheck: string | null = null;
 
   constructor(
     scenes: Scene[],
@@ -295,6 +301,7 @@ export class PlaybackEngine {
       actionIndex: this.actionIndex,
       consumedDiscussions: [...this.consumedDiscussions],
       sceneId: this.sceneId,
+      ...(this.armedRecheck !== null ? { armedRecheck: this.armedRecheck } : {}),
     };
   }
 
@@ -303,6 +310,7 @@ export class PlaybackEngine {
     this.sceneIndex = snapshot.sceneIndex;
     this.actionIndex = snapshot.actionIndex;
     this.consumedDiscussions = new Set(snapshot.consumedDiscussions);
+    this.armedRecheck = snapshot.armedRecheck ?? null; // D1-review M1
     // GTP DG4-WP4 T3: a reload mid-scene rebuilds the scene's lecture marks from the
     // action prefix (a no-op for scenes without `annotate` / `reveal`).
     const scene = this.scenes[snapshot.sceneIndex];
@@ -334,7 +342,9 @@ export class PlaybackEngine {
       this.rebuildLectureBoardOnContinue = false;
       // §5.10 (R3-09): replay the prefix with a fresh owner, then play on from the line.
       if (this.canJumpToAction(this.actionIndex)) {
-        void this.jumpToAction(this.actionIndex, { autoplay: true });
+        // D1-review M1: the replayed prefix keeps a recheck the return re-armed.
+        const armedRecheck = this.armedRecheck ?? undefined;
+        void this.jumpToAction(this.actionIndex, { autoplay: true, armedRecheck });
         return;
       }
     }
@@ -352,7 +362,14 @@ export class PlaybackEngine {
     );
   }
 
-  async jumpToAction(actionIndex: number, options: { autoplay?: boolean } = {}): Promise<boolean> {
+  /**
+   * `armedRecheck` (D1-review M1, the board-rebuild return only): the recheck armed before
+   * the jump stays armed through the replayed prefix. Any other jump drops it (D1).
+   */
+  async jumpToAction(
+    actionIndex: number,
+    options: { autoplay?: boolean; armedRecheck?: string } = {},
+  ): Promise<boolean> {
     const actions = this.scenes[0]?.actions ?? [];
     if (!this.canJumpToAction(actionIndex)) return false;
 
@@ -360,10 +377,12 @@ export class PlaybackEngine {
     const generation = this.invalidatePlaybackGeneration();
     this.rebuildLectureBoardOnContinue = false; // a jump rebuilds the board itself
     this.cancelActivePlaybackWork();
+    this.armedRecheck = options.armedRecheck ?? null;
     this.sceneIndex = 0;
     this.actionIndex = 0;
     this.savedSceneIndex = null;
     this.savedActionIndex = null;
+    this.savedRecheck = null;
     this.currentTopicState = null;
     this.currentTrigger = null;
     this.actionEngine.resetPlaybackVisualState();
@@ -550,6 +569,7 @@ export class PlaybackEngine {
     this.actionIndex = 0;
     this.savedSceneIndex = null;
     this.savedActionIndex = null;
+    this.savedRecheck = null;
     this.currentTopicState = null;
     this.currentTrigger = null;
     this.rebuildLectureBoardOnContinue = false;
@@ -666,6 +686,9 @@ export class PlaybackEngine {
       if (this.savedSceneIndex === null) {
         this.savedSceneIndex = this.sceneIndex;
         this.savedActionIndex = Math.max(0, this.actionIndex - 1);
+        // D1-review M1: an open recheck, or one armed and not yet played (paused right
+        // after the decision), is re-armed by the return (read before the wait is cleared).
+        this.savedRecheck = this.currentActivity?.after ?? this.armedRecheck;
       }
 
       // Cancel pending trigger delay
@@ -898,9 +921,11 @@ export class PlaybackEngine {
     if (this.savedSceneIndex !== null && this.savedActionIndex !== null) {
       this.sceneIndex = this.savedSceneIndex;
       this.actionIndex = this.savedActionIndex;
+      this.armedRecheck = this.savedRecheck; // D1-review M1
     }
     this.savedSceneIndex = null;
     this.savedActionIndex = null;
+    this.savedRecheck = null;
     this.prepareLectureBoardResume();
   }
 
@@ -970,14 +995,28 @@ export class PlaybackEngine {
     }
 
     const { action } = current;
-    // GTP fix-plan V1.1 D1: an armed recheck is good for this one action only.
-    const armedRecheck = this.armedRecheck;
-    this.armedRecheck = null;
 
     // Notify progress BEFORE advancing the cursor so the snapshot points at
     // the current action.  On restore the same action will be replayed — this
     // is the desired behaviour for speech (user may have only heard half).
+    // D1-review M1: emitted before the armed recheck is consumed, so it carries it.
     this.callbacks.onProgress?.(this.getSnapshot());
+
+    // GTP fix-plan V1.1 D1: an armed recheck is good for this one action only.
+    // D1-review M1: except on a replayed prefix (a return or restore before its original):
+    // it stays armed up to the original, which is passed without asking it again.
+    const armedRecheck = this.armedRecheck;
+    const originalAt =
+      armedRecheck === null
+        ? -1
+        : (this.scenes[this.sceneIndex]?.actions ?? []).findIndex((a) => a.id === armedRecheck);
+    const replayedPrefix = originalAt >= 0 && this.actionIndex <= originalAt;
+    if (!replayedPrefix) this.armedRecheck = null;
+    if (replayedPrefix && action.id === armedRecheck) {
+      this.actionIndex++;
+      this.processNext(generation);
+      return;
+    }
 
     this.actionIndex++;
     this.closeLectureBoardAtCue(action);
@@ -1150,7 +1189,9 @@ export class PlaybackEngine {
           this.processNext(generation);
           return;
         }
-        this.currentActivity = recheck ? { id: activity.id, recheck: true } : { id: activity.id };
+        this.currentActivity = recheck
+          ? { id: activity.id, recheck: true, after: activity.conditional!.after }
+          : { id: activity.id };
         this.callbacks.onActivityStart({
           id: activity.id,
           sceneId: current.sceneId,
