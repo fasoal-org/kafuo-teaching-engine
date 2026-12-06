@@ -1339,6 +1339,41 @@ describe('GTP fix-plan V1.1 B3: quiz review restore', () => {
     }
   });
 
+  // GTP fix-plan V1.1 B-review minor 3: "superseded" names no newer key; answering again
+  // stores the lineage's current key read by key (K3), never the refused key.
+  it('B-review minor 3: superseded: answer again keeps the current key from the K3 read', async () => {
+    savePendingQuizGrade(openActivityPartition(), ENTRY_B3);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        Response.json(
+          { error: { code: 'teaching_stage_attempt_superseded', retryable: false } },
+          { status: 409 },
+        ),
+      ),
+    );
+    const host = await mountB3();
+    const read = vi.fn(async (_url: string, _init?: RequestInit) =>
+      Response.json({
+        recordState: 'recorded',
+        superseded: true,
+        currentSubmissionKey: 'attempt-1:retry:7',
+        grade: null,
+        outcome: null,
+      }),
+    );
+    vi.stubGlobal('fetch', read);
+    const again = [...host.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('quiz.answerAgain'),
+    );
+    await act(async () => again!.click());
+    await act(async () => {});
+    expect(JSON.parse(String((read.mock.calls[0]![1] as RequestInit).body))).toMatchObject({
+      submissionKey: 'attempt-1',
+    });
+    expect(JSON.stringify({ ...window.localStorage })).toContain('attempt-1:retry:7');
+  });
+
   // Lead (Phase B): the staff-preview refusal says neutrally that the answer cannot be
   // recorded here (never "not saved yet", which promises a later save); any other
   // definitive refusal keeps its copy.

@@ -544,7 +544,13 @@ export function activityOutcomeNeedsAnswerAgain(
   entry: PendingActivityOutcome,
   now: number = Date.now(),
 ): boolean {
-  return entry.sync === 'pending' && answerAgainDue(partition, outboxKey(partition, entry), now);
+  // GTP fix-plan V1.1 B-review minor 2: only an ANSWERED outcome has an answer to retake; a
+  // skipped or timed-out one stays "not saved yet" (still retried under its key).
+  return (
+    entry.sync === 'pending' &&
+    entry.outcome === 'answered' &&
+    answerAgainDue(partition, outboxKey(partition, entry), now)
+  );
 }
 
 export function savePendingOutcome(partition: string, entry: PendingActivityOutcome): void {

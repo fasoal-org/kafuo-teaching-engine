@@ -192,6 +192,38 @@ describe('B4 activity panel: a real "answer again"', () => {
     expect(gradeRemote.mock.calls[2]![0]).toEqual(retake);
   });
 
+  // GTP fix-plan V1.1 B-review minor 3: a "superseded" refusal names no newer key; answering
+  // again must supersede the lineage's CURRENT key, read by key (K3), never the refused key
+  // (which the backend would refuse again as already superseded: a double 409).
+  it('B-review minor 3: superseded: answer again supersedes the current key from the K3 read', async () => {
+    const gradeRemote = vi.fn<GradeRemote>(async () =>
+      lineageRefusal('teaching_stage_attempt_superseded'),
+    );
+    const host = await render(panel(gradeRemote));
+    await answer(host, '5');
+    const first = gradeRemote.mock.calls[0]![0];
+    expect(lineageOf(host)).toBe('superseded');
+    const read = vi.fn(async (_url: string, _init?: RequestInit) =>
+      Response.json({
+        recordState: 'recorded',
+        superseded: true,
+        currentSubmissionKey: 'act:act-1:7:newest',
+        grade: null,
+        outcome: null,
+      }),
+    );
+    vi.stubGlobal('fetch', read);
+    await act(async () => buttonByText(host, 'activity.answerAgain')!.click());
+    await act(async () => {});
+    expect(JSON.parse(String((read.mock.calls[0]![1] as RequestInit).body))).toMatchObject({
+      submissionKey: first.submissionKey,
+    });
+    gradeRemote.mockImplementation(async () => grade());
+    await answer(host, '5');
+    expect(gradeRemote.mock.calls[1]![0].supersedesSubmissionKey).toBe('act:act-1:7:newest');
+    vi.unstubAllGlobals();
+  });
+
   it('not confirmed (K6): the answer-again note has the action; the retake supersedes the unconfirmed key', async () => {
     const uncertain = grade({
       status: null,

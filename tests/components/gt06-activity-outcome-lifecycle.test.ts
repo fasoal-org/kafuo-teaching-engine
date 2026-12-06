@@ -489,6 +489,38 @@ describe('GT-06 activity outcome lifecycle', () => {
     ]);
   });
 
+  // GTP fix-plan V1.1 B-review minor 2: "answer again" is due only for an ANSWERED outcome; a
+  // skipped or timed-out one has no answer to retake (it stays "not saved yet", retried).
+  it('B-review minor 2: a skipped or timed-out outcome is never due for answering again', async () => {
+    const partition = activityStorage.openActivityPartition();
+    const uncertain = { recorded: false, retryable: true, recordState: 'uncertain' };
+    for (const outcome of ['skipped', 'timed_out'] as const) {
+      const entry = {
+        submissionKey: `act:act-1:1:${outcome}`,
+        stageId: 'stage-1',
+        sceneId: 'scene-1',
+        activityId: 'act-1',
+        outcome,
+        sync: 'pending' as const,
+      };
+      activityStorage.savePendingOutcome(partition, entry);
+      for (let reply = 0; reply < 3; reply += 1) {
+        await activityStorage.sendActivityOutcome(partition, entry, async () => uncertain);
+      }
+      expect(activityStorage.activityOutcomeNeedsAnswerAgain(partition, entry), outcome).toBe(
+        false,
+      );
+      expect(
+        activityStorage.activityOutcomeNeedsAnswerAgain(
+          partition,
+          entry,
+          Date.now() + activityStorage.ANSWER_AGAIN_AFTER_MS,
+        ),
+        outcome,
+      ).toBe(false);
+    }
+  });
+
   it('round-3 fix 6: the uncertain run resets on another reply; an entry older than 24 h needs answering again', async () => {
     const partition = activityStorage.openActivityPartition();
     const entry = {

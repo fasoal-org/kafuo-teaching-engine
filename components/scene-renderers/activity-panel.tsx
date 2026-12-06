@@ -790,8 +790,7 @@ export function ActivityPanel({
    * takes a new key carrying `supersedesSubmissionKey`. Nothing is sent until the learner
    * answers.
    */
-  const answerAgain = useCallback(() => {
-    const ledger = ledgerRef.current;
+  const answerAgain = useCallback(async () => {
     const entries = pendingActivityOutcomes(partition, { stageId, sceneId, activityId: action.id });
     const unconfirmed = conflict
       ? undefined
@@ -800,7 +799,23 @@ export function ActivityPanel({
         );
     const replaced = conflict ? conflict.submissionKey : unconfirmed?.submissionKey;
     if (!replaced) return;
-    const supersedes = conflict ? (conflict.currentSubmissionKey ?? replaced) : replaced;
+    let current = conflict?.currentSubmissionKey ?? null;
+    // GTP fix-plan V1.1 B-review minor 3: a "superseded" refusal names no newer key: the
+    // lineage's current key is read by key (K3), so the retake never supersedes the refused
+    // key (the backend would refuse it again as already superseded). No answer: as before.
+    if (conflict?.state === 'superseded' && !current) {
+      const read = await readLearnerSubmission({
+        stageId,
+        sceneId,
+        submissionKey: replaced,
+        activityId: action.id,
+        learnerKey: binding.learnerKey,
+      });
+      if (!mountedRef.current || !isLearnerBindingCurrent(binding)) return;
+      if (read.kind === 'read') current = read.read.currentSubmissionKey;
+    }
+    const ledger = ledgerRef.current;
+    const supersedes = conflict ? (current ?? replaced) : replaced;
     for (const entry of entries) {
       if (entry.submissionKey === replaced) retirePendingOutcome(partition, entry);
     }
@@ -821,7 +836,7 @@ export function ActivityPanel({
     setShowExplanation(false);
     dispatch(() => startActivity(action, Date.now()));
     setSyncTick((tick) => tick + 1);
-  }, [action, conflict, dispatch, partition, sceneId, stageId, updateLedger]);
+  }, [action, binding, conflict, dispatch, partition, sceneId, stageId, updateLedger]);
 
   const unsynced = useMemo(
     () =>
@@ -1201,7 +1216,7 @@ export function ActivityPanel({
             {hasRemote && (conflict || syncState === 'uncertain') && (
               <button
                 type="button"
-                onClick={answerAgain}
+                onClick={() => void answerAgain()}
                 className="rounded-lg border border-violet-300 px-3 py-1.5 text-xs font-medium text-violet-700 hover:bg-violet-50 dark:border-violet-700 dark:text-violet-300 dark:hover:bg-violet-900/30"
               >
                 {t('activity.answerAgain')}

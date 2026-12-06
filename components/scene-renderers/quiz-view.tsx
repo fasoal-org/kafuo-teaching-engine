@@ -1490,20 +1490,28 @@ function QuizViewBody({
    * `already_superseded`) and a new attempt starts; its grade posts the key as
    * `supersedesSubmissionKey`. Nothing is graded until the learner submits.
    */
-  const handleAnswerAgain = useCallback(() => {
+  const handleAnswerAgain = useCallback(async () => {
     if (!attemptId || !learnerRecord || learnerRecord.recorded) return;
-    const partition = openActivityPartition();
     const shownKey = shownSubmissionRef.current ?? attemptId;
+    let current = learnerRecord.currentSubmissionKey ?? null;
+    // GTP fix-plan V1.1 B-review minor 3: a "superseded" refusal names no newer key: the
+    // lineage's current key is read by key (K3), never the refused key (a double 409).
+    if (learnerRecord.recordState === 'superseded' && !current) {
+      const read = await readLearnerSubmission({
+        stageId,
+        sceneId,
+        submissionKey: shownKey,
+        learnerKey: boundLearnerKey,
+      });
+      if (read.kind === 'read') current = read.read.currentSubmissionKey;
+    }
+    const partition = openActivityPartition();
     for (const entry of pendingQuizGrades(partition, { stageId, sceneId })) {
       if (entry.submissionKey === shownKey) retirePendingQuizGrade(partition, entry);
     }
-    saveQuizRetakeLineage(
-      partition,
-      { stageId, sceneId },
-      learnerRecord.currentSubmissionKey ?? shownKey,
-    );
+    saveQuizRetakeLineage(partition, { stageId, sceneId }, current ?? shownKey);
     void handleRetry();
-  }, [attemptId, handleRetry, learnerRecord, sceneId, stageId]);
+  }, [attemptId, boundLearnerKey, handleRetry, learnerRecord, sceneId, stageId]);
 
   // GTP remediation I-1 (D2) + challenge fix 2: a learner grade the backend has not recorded
   // yet (pending, in progress, uncertain, unanswered) is retried with its same key and answers
@@ -1854,7 +1862,7 @@ function QuizViewBody({
                   {(lineageState || answerAgain) && (
                     <button
                       type="button"
-                      onClick={handleAnswerAgain}
+                      onClick={() => void handleAnswerAgain()}
                       disabled={retrying}
                       className="rounded-lg border border-violet-300 px-3 py-1.5 text-xs font-medium text-violet-700 hover:bg-violet-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-violet-700 dark:text-violet-300 dark:hover:bg-violet-900/30"
                     >
