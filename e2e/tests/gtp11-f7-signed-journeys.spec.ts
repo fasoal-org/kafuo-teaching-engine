@@ -53,7 +53,11 @@ import { TEACHING_PACKAGE_GRANT_COOKIE } from '../../lib/server/teaching-package
  *
  * Not here, by decision: the live Help and Pi turns (F3) need the model seam, which a
  * separately started server does not have (no OpenAI-compatible stub): they run headless.
- * D1 (adaptive teaching) journeys are pending stubs until slot 1 lands D1.
+ * D1 (adaptive teaching) is on staging; its SERVER halves now run headless
+ * (`gtp11-f7-journeys.pg.test.ts`: `journeyAdaptiveRecheck`, `journeyHelpReturnsToActivity`,
+ * `journeyRetakeAndLateSettlement`, F4-review M2). The browser halves below (the engine
+ * playing the armed recheck after the panel's decision, the panel returning to the activity
+ * after Help, the pending verdict in the panel) stay `fixme`: a pending browser gate.
  */
 
 const env = {
@@ -184,7 +188,8 @@ test.describe('GTP11 F7 signed journeys over HTTP (TE + Kafuo stub + private PG)
   });
 });
 
-test.describe('GTP11 F7 pending: D1 adaptive teaching (slot 1) and F3 over HTTP', () => {
+// F4-review M2: D1 is landed; these are the browser halves (server halves run headless).
+test.describe('GTP11 F7 pending: D1 adaptive teaching (browser half) and F3 over HTTP', () => {
   test.fixme('D1: a wrong choice with an authored rationale → remediation → recheck → continue', () => {});
   test.fixme('D1: a Help request returns playback to the same activity', () => {});
   test.fixme('D1: uncertain grading keeps the answer pending and is never treated as misunderstanding', () => {});

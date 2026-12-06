@@ -16,20 +16,29 @@
  * | governed authoring and editing             | D2    | journeyGovernedEditing            |
  * | recognition evidence travels (claim: UI)   | D3    | journeyRecognitionEvidence        |
  * | timed reveal on a held scene               | A+E   | (inside journeyProtectedAttemptToRelease) |
- * Pi and Help protection with a live turn (F3), direct protected media, explicit retake,
- * activity recovery, adaptive teaching and dynamic visual playback in the browser are in the
- * layer files (they need a model seam, files on disk, or a page).
+ * | adaptive teaching and recheck (server half)| D1    | journeyAdaptiveRecheck            |
+ * | Help returns to the same activity (server) | F3+D1 | journeyHelpReturnsToActivity      |
+ * | explicit retake and late settlement        | B4    | journeyRetakeAndLateSettlement    |
+ * Pi and Help protection with a live turn (F3) and direct protected media need a model seam
+ * or files on disk (driven from the layer files). The browser halves (the engine playing the
+ * armed recheck, the panel returning to the activity after Help, dynamic visual playback)
+ * need a page: browser layer.
  */
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 
+import { authoredRecheckIdOf } from '../../lib/interaction/activity';
+import { decideAfterActivity } from '../../lib/interaction/adaptation';
 import {
   TE_WEB_DOCUMENT_CAPABILITIES,
   TE_WEB_LEARNER_CAPABILITIES,
 } from '../../lib/playback/attempt-hold';
 import type { KafuoStub } from './gtp11-kafuo-stub';
 import {
+  F7_CHECK,
+  F7_CHECK_SCENE,
   F7_HELD_SCENE,
+  F7_RECHECK,
   F7_MEDIA_FILE,
   f7MediaPath,
   F7_PROOF,
@@ -134,7 +143,15 @@ export async function answer(
   ctx: JourneyContext,
   grant: MintedGrant,
   response: string,
-  options: { submissionKey?: string; learnerKey?: string } = {},
+  options: {
+    submissionKey?: string;
+    learnerKey?: string;
+    /** F4-review M2: another activity (default: the held proof). */
+    sceneId?: string;
+    activityId?: string;
+    /** F4-review M2 (c), K2: the retake's superseded key. */
+    supersedesSubmissionKey?: string;
+  } = {},
 ) {
   const { stageId, versionId } = ctx.packages.v16.target;
   return ctx.transport.call('POST', '/api/teaching-packages/learner-activity-outcomes', {
@@ -143,12 +160,15 @@ export async function answer(
     body: {
       stageId,
       versionId,
-      sceneId: F7_HELD_SCENE,
-      activityId: F7_PROOF,
+      sceneId: options.sceneId ?? F7_HELD_SCENE,
+      activityId: options.activityId ?? F7_PROOF,
       outcome: 'answered',
       response,
       submissionKey: options.submissionKey ?? key('sub'),
       learnerKey: options.learnerKey ?? grant.payload.learnerKey,
+      ...(options.supersedesSubmissionKey
+        ? { supersedesSubmissionKey: options.supersedesSubmissionKey }
+        : {}),
     },
   });
 }
@@ -647,5 +667,219 @@ export async function journeyRecognitionEvidence(ctx: JourneyContext): Promise<v
   assert.equal(reply.status, 'correct');
   assert.equal(reply.recorded, true, 'recognition reads recorded verdicts only');
   assert.equal(reply.recognitionEvidence, undefined, 'no strategy claim from correctness alone');
+  assert.equal(ctx.stub.paidCalls, 0);
+}
+
+// ── GTP fix-plan V1.1 F4-review M2: the remaining §10.2 journeys, server half ──────────────
+
+/** The TE web player's list before D1-delivery: no `activity_conditional_v1`. */
+const NON_CONDITIONAL_CAPABILITIES = 'attempt_release_v1,activity_v1,pause_v1,typed_answer_v1';
+
+/**
+ * §10.2 "adaptive teaching and recheck" (D1), server half. Needs a package seeded with
+ * `{ adaptive: true }`. A wrong answer to the check is graded and RECORDED; that recorded
+ * verdict, with the recheck as delivered, drives `decideAfterActivity`: the authored recheck
+ * is armed for a client declaring `activity_conditional_v1` (it is delivered to it) and absent
+ * for one that does not (the server removed it). The browser half (the engine playing the
+ * recheck after the panel's decision) stays in the browser layer.
+ */
+export async function journeyAdaptiveRecheck(ctx: JourneyContext): Promise<void> {
+  useTeServiceGrader(ctx);
+  const learner = mintStaffPreviewGrant(ctx.packages.v16.target);
+  const { stageId } = ctx.packages.v16.target;
+  const readCheck = async (capabilities: string) => {
+    const response = await ctx.transport.call(
+      'GET',
+      `/api/persistence/documents/${stageId}/scenes/${F7_CHECK_SCENE}`,
+      { cookie: grantCookie(learner), headers: { 'x-kafuo-client-capabilities': capabilities } },
+    );
+    assert.equal(response.status, 200, response.text);
+    return jsonOf(response);
+  };
+  const capable = await readCheck(LEARNER_CAPABILITIES);
+  assert.equal(capable.attemptBoundary, undefined, 'the check slide is not held');
+  assert.deepEqual(actionIds(capable), ['s-check', F7_CHECK, F7_RECHECK, 's-after']);
+  const plain = await readCheck(NON_CONDITIONAL_CAPABILITIES);
+  assert.deepEqual(
+    actionIds(plain),
+    ['s-check', F7_CHECK, 's-after'],
+    'the recheck is removed for a client without activity_conditional_v1',
+  );
+  for (const action of (capable.actions as Array<Record<string, unknown>>) ?? []) {
+    assert.equal(action.key, undefined, 'a learner never gets an activity key');
+    assert.equal(action.authority, undefined, 'a learner never gets an activity binding');
+  }
+
+  const wrong = await answer(ctx, learner, '13 سم', {
+    sceneId: F7_CHECK_SCENE,
+    activityId: F7_CHECK,
+  });
+  assert.equal(wrong.status, 200, wrong.text);
+  const verdict = jsonOf(wrong);
+  assert.equal(verdict.status, 'incorrect', wrong.text);
+  assert.equal(verdict.recorded, true, 'D1 decides from the recorded verdict');
+  const facts = (scene: Record<string, unknown>, recorded = verdict.recorded === true) => ({
+    outcome: 'answered' as const,
+    status: 'incorrect' as const,
+    recorded,
+    inputType: 'numeric' as const,
+    code: typeof verdict.code === 'string' ? verdict.code : null,
+    recheckId: authoredRecheckIdOf(scene.actions as unknown[], F7_CHECK),
+    helpAvailable: true,
+  });
+  const armed = decideAfterActivity(facts(capable));
+  assert.equal(armed.target, F7_RECHECK, `the recheck is armed: ${JSON.stringify(armed)}`);
+  assert.notEqual(armed.kind, 'continue');
+  const unarmed = decideAfterActivity(facts(plain));
+  assert.equal(unarmed.target, undefined, 'no recheck delivered, none armed');
+  assert.deepEqual(decideAfterActivity(facts(capable, false)), { kind: 'continue' });
+
+  // The recheck is graded and recorded too; a recheck never arms another step (bounded).
+  const recheck = await answer(ctx, learner, '12 سم', {
+    sceneId: F7_CHECK_SCENE,
+    activityId: F7_RECHECK,
+  });
+  assert.equal(jsonOf(recheck).status, 'correct', recheck.text);
+  assert.equal(jsonOf(recheck).recorded, true);
+  assert.equal(
+    decideAfterActivity({
+      outcome: 'answered',
+      status: 'incorrect',
+      recorded: true,
+      isRecheck: true,
+    }).kind,
+    'explain',
+  );
+  // A check elsewhere never releases the held scene (its proof is the held activity's own).
+  assertWithheld((await readHeldScene(ctx, learner)).scene, 'after the check and its recheck');
+  assert.equal(ctx.stub.paidCalls, 0);
+}
+
+/**
+ * §10.2 "Help returns to the same activity", server half: a wrong answer, then a Help turn on
+ * the open activity's scene. Afterwards the scene and its held activity are unchanged and
+ * still held, Help proved nothing, and answering the SAME activity again is what releases.
+ */
+export async function journeyHelpReturnsToActivity(
+  ctx: JourneyContext,
+  model: ModelStub,
+  expectedReply: string,
+): Promise<void> {
+  useTeServiceGrader(ctx);
+  const learner = mintStaffPreviewGrant(ctx.packages.v16.target);
+  const studentRef = learner.payload.student!.studentRef;
+  const { versionId, stageId } = ctx.packages.v16.target;
+  assert.equal(jsonOf(await answer(ctx, learner, '13 سم')).status, 'incorrect');
+  const before = await readHeldScene(ctx, learner);
+  assertWithheld(before.scene, 'the open activity before Help');
+
+  model.setReply(ANSWER_STATING_REPLY);
+  const turn = await ctx.transport.call('POST', '/api/tutor/help/turns', {
+    cookie: grantCookie(learner),
+    headers: { 'x-kafuo-client-capabilities': LEARNER_CAPABILITIES },
+    body: {
+      versionId,
+      stageId,
+      sceneId: F7_HELD_SCENE,
+      clientMessageId: key('help-return'),
+      text: 'ساعدني في هذا السؤال.',
+      intentHint: 'hint',
+    },
+  });
+  assert.equal(turn.status, 200, turn.text);
+  const delivered = sseFrames(turn.text)
+    .filter((frame) => frame.event === 'text_delta')
+    .map((frame) => String((frame.data as { delta?: string }).delta ?? ''))
+    .join('');
+  assert.equal(delivered, expectedReply, 'Help on the open activity answers without the answer');
+
+  const after = await readHeldScene(ctx, learner);
+  assertWithheld(after.scene, 'after Help (same activity, still held)');
+  assert.deepEqual(actionIds(after.scene), actionIds(before.scene), 'the same activity, unchanged');
+  assert.deepEqual(after.scene!.attemptBoundary, before.scene!.attemptBoundary);
+  assert.deepEqual(ctx.stub.proofsOf(studentRef), [], 'Help never proves an attempt');
+
+  // Back to the same activity: answered again, recorded, and only that releases.
+  const right = await answer(ctx, learner, '12 سم');
+  assert.equal(jsonOf(right).status, 'correct', right.text);
+  assert.deepEqual(ctx.stub.proofsOf(studentRef), [F7_PROOF]);
+  assert.equal((await readHeldScene(ctx, learner)).scene?.attemptBoundary, undefined);
+  assert.equal(ctx.stub.paidCalls, 0);
+}
+
+/**
+ * §10.2 "explicit retake and late settlement" (B4/K2; release matrix d-22/d-27). An attempt
+ * whose outcome is still unsettled is retaken (a new key superseding it); when the superseded
+ * attempt settles late (correct), it never releases. Reading it back says superseded, with the
+ * lineage's newest key; a stale device superseding it again is refused with that newest key;
+ * the lineage continues from the newest key, and only its own correct answer releases.
+ * The lineage and the "never release" decision are the backend's (the stub models them); the
+ * TE half under test: it forwards the lineage, relays the refusal's newest key and the read's
+ * `superseded`, and reads release only from the backend's proof.
+ */
+export async function journeyRetakeAndLateSettlement(ctx: JourneyContext): Promise<void> {
+  useTeServiceGrader(ctx);
+  const learner = mintStaffPreviewGrant(ctx.packages.v16.target);
+  const studentRef = learner.payload.student!.studentRef;
+  const first = key('first');
+  ctx.stub.failNext('/learner-activity-outcomes', 'late');
+  const unsettled = await answer(ctx, learner, '12 سم', { submissionKey: first });
+  assert.equal(unsettled.status, 409, unsettled.text);
+  assert.equal((jsonOf(unsettled).error as Record<string, unknown>).recordState, 'uncertain');
+
+  // The explicit retake: a new key that supersedes the unsettled one.
+  const retake = key('retake');
+  const second = await answer(ctx, learner, '13 سم', {
+    submissionKey: retake,
+    supersedesSubmissionKey: first,
+  });
+  assert.equal(second.status, 200, second.text);
+  assert.equal(jsonOf(second).status, 'incorrect');
+  const forwarded = ctx.stub.requests.filter(
+    (request) =>
+      request.path === '/learner-activity-outcomes' && request.body.submissionKey === retake,
+  );
+  assert.equal(forwarded[0]?.body.supersedesSubmissionKey, first, 'the TE forwards the lineage');
+
+  // The superseded attempt settles late, correct: it never releases.
+  await ctx.stub.settleLate();
+  assert.deepEqual(ctx.stub.proofsOf(studentRef), [], 'a superseded late result proves nothing');
+  assertWithheld((await readHeldScene(ctx, learner)).scene, 'after a superseded late result');
+
+  const read = await ctx.transport.call('POST', '/api/teaching-packages/learner-submission-reads', {
+    cookie: grantCookie(learner),
+    headers: { 'x-kafuo-client-capabilities': 'attempt_release_v1' },
+    body: {
+      stageId: ctx.packages.v16.target.stageId,
+      sceneId: F7_HELD_SCENE,
+      learnerKey: learner.payload.learnerKey,
+      submissionKey: first,
+      activityId: F7_PROOF,
+    },
+  });
+  assert.equal(read.status, 200, read.text);
+  assert.equal(jsonOf(read).superseded, true, 'read back: superseded');
+  assert.equal(jsonOf(read).currentSubmissionKey, retake, 'read back: the newest key');
+
+  // Answer-again lineage: a stale device superseding `first` again gets the newest key.
+  const stale = await answer(ctx, learner, '12 سم', {
+    submissionKey: key('stale'),
+    supersedesSubmissionKey: first,
+  });
+  assert.equal(stale.status, 409, stale.text);
+  const refusal = jsonOf(stale).error as Record<string, unknown>;
+  assert.equal(refusal.code, 'teaching_stage_attempt_already_superseded');
+  assert.equal(refusal.currentSubmissionKey, retake);
+  assertWithheld((await readHeldScene(ctx, learner)).scene, 'after a refused stale retake');
+
+  // The lineage continues from the newest key: its own correct answer releases.
+  const third = await answer(ctx, learner, '12 سم', {
+    submissionKey: key('third'),
+    supersedesSubmissionKey: retake,
+  });
+  assert.equal(jsonOf(third).status, 'correct', third.text);
+  assert.deepEqual(ctx.stub.proofsOf(studentRef), [F7_PROOF]);
+  assert.equal((await readHeldScene(ctx, learner)).scene?.attemptBoundary, undefined);
+  assert.equal(ctx.stub.badSignatures, 0);
   assert.equal(ctx.stub.paidCalls, 0);
 }

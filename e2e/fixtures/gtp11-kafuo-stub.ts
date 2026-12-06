@@ -48,7 +48,11 @@ export type StubGrader = (input: {
   response: string | null;
 }) => Promise<StubGrade>;
 
-export type StubFault = 'unknown_outcome' | '5xx';
+/**
+ * `late` (F4-review M2 (c)): the outcome is NOT settled now (409 uncertain); it settles later
+ * through {@link KafuoStub.settleLate}, as a slow backend worker would.
+ */
+export type StubFault = 'unknown_outcome' | '5xx' | 'late';
 
 export interface KafuoStub {
   /** `KAFUO_INTEGRATION_BASE_URL` for the TE. */
@@ -65,6 +69,12 @@ export interface KafuoStub {
   setGrader(grader: StubGrader): void;
   /** Activity ids holding a proof row for this student (K5). */
   proofsOf(studentRef: string): string[];
+  /**
+   * F4-review M2 (c): settles every `late` outcome now (grades and records it). As the backend
+   * does (K2, d-27), a settled attempt that was superseded meanwhile records its result but
+   * never becomes a proof: it never releases.
+   */
+  settleLate(): Promise<void>;
   reset(): void;
   close(): Promise<void>;
 }
@@ -97,9 +107,25 @@ export async function startKafuoStub(options: {
   const faults = new Map<string, StubFault>();
   const submissions = new Map<string, Record<string, unknown>>();
   const proofs = new Map<string, Set<string>>();
+  // F4-review M2 (c), K2 lineage: `studentRef|key` → the key of the retake that superseded it.
+  const supersededBy = new Map<string, string>();
+  // F4-review M2 (c): outcomes accepted but not yet settled (the `late` fault).
+  const pendingLate: Array<Record<string, unknown>> = [];
   let paidCalls = 0;
   let badSignatures = 0;
   let grader: StubGrader | null = null;
+
+  /** The newest key of `key`'s lineage (itself when never superseded). */
+  const newestOf = (studentRef: string, key: string): string => {
+    let current = key;
+    for (let next = supersededBy.get(`${studentRef}|${current}`); next; ) {
+      current = next;
+      next = supersededBy.get(`${studentRef}|${current}`);
+    }
+    return current;
+  };
+  const isSuperseded = (studentRef: string, key: unknown) =>
+    typeof key === 'string' && supersededBy.has(`${studentRef}|${key}`);
 
   const outcomeReply = async (body: Record<string, unknown>) => {
     const response = body.outcome === 'answered' ? ((body.response as string) ?? null) : null;
@@ -112,7 +138,8 @@ export async function startKafuoStub(options: {
           response,
         })
       : { status: 'not_gradable', code: 'STUB_NO_GRADER' };
-    if (grade.status === 'correct') {
+    // K2 (d-27): a superseded attempt's result is recorded but never proves anything.
+    if (grade.status === 'correct' && !isSuperseded(String(body.studentRef), body.submissionKey)) {
       const set = proofs.get(String(body.studentRef)) ?? new Set<string>();
       set.add(String(body.activityId));
       proofs.set(String(body.studentRef), set);
@@ -143,6 +170,26 @@ export async function startKafuoStub(options: {
       case '/learner-access/check':
         return send(res, 200, { allowed: true });
       case '/learner-activity-outcomes': {
+        // K2: a retake names the key it supersedes; an already superseded key is refused
+        // with the lineage's newest key (another device retook it first).
+        const supersedes = body.supersedesSubmissionKey;
+        if (typeof supersedes === 'string') {
+          if (isSuperseded(studentRef, supersedes)) {
+            return send(res, 409, {
+              error: {
+                code: 'teaching_stage_attempt_already_superseded',
+                currentSubmissionKey: newestOf(studentRef, supersedes),
+              },
+            });
+          }
+          supersededBy.set(`${studentRef}|${supersedes}`, String(body.submissionKey));
+        }
+        if (fault === 'late') {
+          pendingLate.push(body);
+          return send(res, 409, {
+            error: { code: 'teaching_stage_quiz_outcome_uncertain', recordState: 'uncertain' },
+          });
+        }
         const reply = await outcomeReply(body);
         if (typeof body.submissionKey === 'string') {
           submissions.set(`${studentRef}|${body.submissionKey}`, reply);
@@ -163,8 +210,8 @@ export async function startKafuoStub(options: {
         }
         return send(res, 200, {
           recordState: 'recorded',
-          superseded: false,
-          currentSubmissionKey: body.submissionKey,
+          superseded: isSuperseded(studentRef, body.submissionKey),
+          currentSubmissionKey: newestOf(studentRef, String(body.submissionKey)),
           grade: null,
           outcome,
         });
@@ -248,11 +295,21 @@ export async function startKafuoStub(options: {
       grader = next;
     },
     proofsOf: (studentRef) => [...(proofs.get(studentRef) ?? [])],
+    settleLate: async () => {
+      for (const body of pendingLate.splice(0)) {
+        const reply = await outcomeReply(body);
+        if (typeof body.submissionKey === 'string') {
+          submissions.set(`${String(body.studentRef ?? '')}|${body.submissionKey}`, reply);
+        }
+      }
+    },
     reset: () => {
       requests.length = 0;
       faults.clear();
       submissions.clear();
       proofs.clear();
+      supersededBy.clear();
+      pendingLate.length = 0;
       paidCalls = 0;
       badSignatures = 0;
     },

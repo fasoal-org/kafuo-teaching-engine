@@ -161,6 +161,48 @@ export function heldScene(stageId: string): AppScene {
   } as unknown as AppScene;
 }
 
+/** GTP fix-plan V1.1 F4-review M2 (D1 adaptive teaching): the check slide and its recheck. */
+export const F7_CHECK_SCENE = 'scene-check';
+export const F7_CHECK = 'act-check';
+export const F7_RECHECK = 'act-check-recheck';
+
+/**
+ * F4-review M2 (a): a plain (never held: no worked example, no try cue) slide with a bound
+ * understanding check and its authored conditional recheck placed right after it (D1). Seeded
+ * only into the D1 journey's own package (`seedF7Packages(..., { adaptive: true })`).
+ */
+export function adaptiveScene(stageId: string): AppScene {
+  const check = (id: string, extra: Record<string, unknown> = {}) => ({
+    id,
+    type: 'activity',
+    pattern: 'understanding_check',
+    prompt: 'حل السؤال 1A: ما طول ضلع المربع؟',
+    inputType: 'numeric',
+    evaluation: 'deterministic',
+    key: { kind: 'numeric', value: '12', unit: 'سم' },
+    authority: { source: 'guide_item', unitId: 'u-1', number: 1, letter: 'A' },
+    help: { hint: 'للمربع أربعة أضلاع متساوية', explanation: 'نقسم المحيط على أربعة.' },
+    ...extra,
+  });
+  return {
+    id: F7_CHECK_SCENE,
+    stageId,
+    order: 2,
+    title: 'محيط المربع',
+    type: 'slide',
+    sourceContentUnitIds: ['u-1'],
+    createdAt: NOW,
+    updatedAt: NOW,
+    content: canvas(F7_CHECK_SCENE, [text('el-check', 'محيط المربع أربعة أضعاف ضلعه.', 40)]),
+    actions: [
+      { id: 's-check', type: 'speech', text: 'محيط المربع أربعة أضعاف طول ضلعه.' },
+      check(F7_CHECK),
+      check(F7_RECHECK, { conditional: { after: F7_CHECK, when: 'incorrect' } }),
+      { id: 's-after', type: 'speech', text: 'نكمل الدرس.' },
+    ],
+  } as unknown as AppScene;
+}
+
 function plainScene(stageId: string, sceneId: string, extra: Record<string, unknown> = {}) {
   return {
     id: sceneId,
@@ -253,7 +295,8 @@ function snapshotOf(learningItem: { type: 'lesson'; id: string }) {
 export async function seedF7Packages(
   pool: ConnectableQueryable & { query: ConnectableQueryable['query'] },
   run: string,
-  options: { classroomsDir?: string } = {},
+  /** `adaptive` (F4-review M2): the v16 package also carries {@link adaptiveScene}. */
+  options: { classroomsDir?: string; adaptive?: boolean } = {},
 ): Promise<F7Packages> {
   const tenantId = `tenant-f7-${run}`;
   const store = createOwnerBoundDocumentStore<AppScene, AppStage>({
@@ -334,7 +377,9 @@ export async function seedF7Packages(
 
   return {
     tenantId,
-    v16: await seed('v16', (stageId) => [heldScene(stageId)]),
+    v16: await seed('v16', (stageId) =>
+      options.adaptive ? [heldScene(stageId), adaptiveScene(stageId)] : [heldScene(stageId)],
+    ),
     legacy: await seed('legacy', (stageId) => [plainScene(stageId, 'scene-1')]),
     draft: await seed('draft', (stageId) => [
       plainScene(stageId, 'scene-1', {

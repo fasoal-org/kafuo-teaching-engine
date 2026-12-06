@@ -34,9 +34,12 @@ import { startKafuoStub, type KafuoStub } from '../../e2e/fixtures/gtp11-kafuo-s
 import {
   ANSWER_STATING_REPLY,
   journeyAccessCompatibility,
+  journeyAdaptiveRecheck,
   journeyAssessmentRecovery,
   journeyGovernedEditing,
+  journeyHelpReturnsToActivity,
   journeyHelpTurnOnHeldScene,
+  journeyRetakeAndLateSettlement,
   journeyIdentitySwitching,
   journeyPiTurnOnHeldScene,
   journeyProtectedAttemptToRelease,
@@ -382,6 +385,37 @@ describe.skipIf(!contractUrl)(
       async () => {
         const { stageId } = packages.v16.target;
         await journeyPiTurnOnHeldScene(ctx(), model, [heldScene(stageId)], HELD_ANSWER_REPLY_AR);
+      },
+      TIMEOUT_MS,
+    );
+
+    // ── GTP fix-plan V1.1 F4-review M2: the remaining §10.2 journeys (server half) ──────────
+
+    it(
+      'D1 adaptive teaching: a recorded wrong answer arms the delivered recheck (capable client only)',
+      async () => {
+        const adaptive = await seedF7Packages(
+          pool as never,
+          `d1-${process.pid}-${Date.now().toString(36)}`,
+          { adaptive: true },
+        );
+        await journeyAdaptiveRecheck({ ...ctx(), packages: adaptive });
+      },
+      TIMEOUT_MS,
+    );
+
+    it(
+      'Help returns to the same activity: unchanged, still held, only its own answer releases',
+      async () => {
+        await journeyHelpReturnsToActivity(ctx(), model, HELD_ANSWER_REPLY_AR);
+      },
+      TIMEOUT_MS,
+    );
+
+    it(
+      'explicit retake and late settlement: a superseded late result never releases',
+      async () => {
+        await journeyRetakeAndLateSettlement(ctx());
       },
       TIMEOUT_MS,
     );
