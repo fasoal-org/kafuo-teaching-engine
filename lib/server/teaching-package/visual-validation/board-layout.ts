@@ -109,6 +109,32 @@ export function overlapPairs(phase: BoardPhase): [string, string][] {
   ]);
 }
 
+/**
+ * GTP Fix Plan V1.1 E5/E6 (WB10): the overlapping content boxes among the elements ON the
+ * board at one playback cursor (the lecture board after a jump's silent prefix replay), so
+ * a drawing erased before the cursor never counts and a moved one counts where it stands.
+ * A text element uses its effective height (the font size read from its paragraph, else
+ * the default); latex and tables keep their box; lines and shapes are not content (as V7).
+ */
+export function cursorOverlapPairs(
+  elements: readonly Record<string, unknown>[],
+): [string, string][] {
+  const boxes = elements.map((element) => {
+    if (element.type !== 'text') return element;
+    const content = typeof element.content === 'string' ? element.content : '';
+    const size = /font-size:\s*(\d+(?:\.\d+)?)px/.exec(content)?.[1];
+    const width = finite(element.width, TEXT_DEFAULT.width);
+    const height = effectiveTextHeight(
+      plainText(content),
+      width,
+      finite(element.height, TEXT_DEFAULT.height),
+      size ? Number(size) : TEXT_DEFAULT.fontSize,
+    );
+    return { ...element, width, height };
+  });
+  return findLayoutOverlaps(boxes, MIN_OVERLAP_AREA_PX).map((pair) => [pair.a, pair.b]);
+}
+
 const ARABIC = /[ء-ي]/;
 const LATIN_EQUATION = /[A-Za-z]\s*=|=\s*[A-Za-z]/;
 
