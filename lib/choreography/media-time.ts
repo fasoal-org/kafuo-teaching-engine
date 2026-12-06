@@ -9,13 +9,30 @@
  *   reading timer dwells.
  * - An automatic authored pause holds its interval, which is wall clock (DG5-WP1); at
  *   playback speed `s` that wall interval spans `interval · s` of media time.
- * - Everything else is treated as instant here (effects, marks, the drawings that land
- *   while the speech plays).
+ * - GTP V1.1 E-review M1: the lecture board's blocking waits between clips. A lecture
+ *   `wb_open` waits {@link LECTURE_WB_OPEN_MS} of media time; a delete, a close, a widget
+ *   step, a chart or code drawing, a code edit, a clear (its cascade, by the drawings on the board — counted from the prefix when
+ *   `context` is given) and a drawing that lands with no speech after it wait wall time,
+ *   so `wall · s` of media time. A drawing or transform landing while its speech plays
+ *   holds nothing.
+ * - Everything else is treated as instant here (effects, marks). The unbounded waits (a
+ *   discussion, a video, an activity, a learner pause) are the caller's rule
+ *   (`effectsAliveAt`).
  *
  * Pure (imports only `@openmaic/dsl` types and sibling modules).
  */
 import type { Action, PauseAction, SpeechAction } from '@openmaic/dsl';
-import { estimateSpeechDurationMs } from './timing';
+import {
+  estimateSpeechDurationMs,
+  LECTURE_WB_OPEN_MS,
+  WB_CLOSE_MS,
+  WB_DELETE_MS,
+  WB_DRAW_MS,
+  WB_EDIT_MS,
+  WIDGET_MS,
+  wbClearMs,
+  wbDrawCodeMs,
+} from './timing';
 import { authoredPauseMs } from './pause';
 
 /** The media ms of one speech's clip: measured where known, else the text estimate. */
@@ -25,12 +42,79 @@ export function speechClipMediaMs(speech: Pick<SpeechAction, 'text' | 'audioProv
   return estimateSpeechDurationMs(speech.text ?? '');
 }
 
-/** The media ms `action` holds the cursor (see the module comment). */
-export function actionMediaMs(action: Action, speed = 1): number {
-  if (action.type === 'speech') return speechClipMediaMs(action as SpeechAction);
-  if (action.type === 'pause') {
-    const s = speed > 0 && Number.isFinite(speed) ? speed : 1;
-    return authoredPauseMs(action as PauseAction) * s;
+/** The lecture operations that land with the speech after them (the playback engine's set). */
+const LANDING = new Set([
+  'wb_draw_text',
+  'wb_draw_shape',
+  'wb_draw_latex',
+  'wb_draw_table',
+  'wb_draw_line',
+  'wb_transform',
+]);
+
+/** Whether the run of landing operations at `index` lands while a speech plays. */
+function landsWithSpeech(actions: readonly Action[], index: number): boolean {
+  let end = index;
+  while (end < actions.length && LANDING.has(actions[end]!.type)) end++;
+  return actions[end]?.type === 'speech';
+}
+
+/** The drawings on the lecture board just before `index` (since the last clear). */
+function boardCountBefore(actions: readonly Action[], index: number): number {
+  let count = 0;
+  for (let i = 0; i < index && i < actions.length; i++) {
+    const action = actions[i]!;
+    if (action.type === 'wb_clear') count = 0;
+    else if (action.type === 'wb_delete') count = Math.max(0, count - 1);
+    else if (action.type.startsWith('wb_draw_')) {
+      count += 1;
+      // A connector's label is its own element.
+      const line = action as { from?: unknown; label?: unknown };
+      if (action.type === 'wb_draw_line' && line.from !== undefined && line.label) count += 1;
+    }
   }
-  return 0;
+  return count;
+}
+
+/** The media ms `action` holds the cursor (see the module comment). */
+export function actionMediaMs(
+  action: Action,
+  speed = 1,
+  context?: { actions: readonly Action[]; index: number },
+): number {
+  const s = speed > 0 && Number.isFinite(speed) ? speed : 1;
+  switch (action.type) {
+    case 'speech':
+      return speechClipMediaMs(action as SpeechAction);
+    case 'pause':
+      return authoredPauseMs(action as PauseAction) * s;
+    case 'wb_open':
+      return LECTURE_WB_OPEN_MS;
+    case 'wb_delete':
+      return WB_DELETE_MS * s;
+    case 'wb_close':
+      return WB_CLOSE_MS * s;
+    case 'wb_clear': {
+      if (!context) return 0;
+      const count = boardCountBefore(context.actions, context.index);
+      return count > 0 ? wbClearMs(count) * s : 0;
+    }
+    case 'wb_draw_chart':
+      return WB_DRAW_MS * s;
+    case 'wb_draw_code': {
+      const code = (action as { code?: unknown }).code;
+      return wbDrawCodeMs(typeof code === 'string' ? code.split('\n').length : 0) * s;
+    }
+    case 'wb_edit_code':
+      return WB_EDIT_MS * s;
+    case 'widget_highlight':
+    case 'widget_setState':
+    case 'widget_annotation':
+    case 'widget_reveal':
+      return WIDGET_MS * s;
+    default:
+      if (LANDING.has(action.type) && context && !landsWithSpeech(context.actions, context.index))
+        return WB_DRAW_MS * s;
+      return 0;
+  }
 }

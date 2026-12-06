@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "description": "GTP Fix Plan V1.1 Phase 8 numeric bar: synthetic lessons with known clip durations (media ms) and 31 labelled cues. A cue's onsetMs / endMs are lesson media times: the sum of the clip durations before the speech it belongs to, plus its position in that clip. Effects (spotlight, laser) have an end; drawings only an onset. No audio bytes, no TTS: clips are synthetic durations played by the test's fake clip player.",
+  "description": "GTP Fix Plan V1.1 Phase 8 numeric bar: synthetic lessons with known clip durations (media ms) and 36 labelled cues. A cue's onsetMs / endMs are lesson media times: the sum of the clip durations before the speech it belongs to, plus its position in that clip; the lesson clock holds between clips (a board wait, an activity, a learner pause), so an effect that clears inside such a wait ends at the clip end before it. Effects (spotlight, laser) have an end; drawings only an onset. seekTo lists the speeches each seek run jumps to. Lesson E (E-review M1): a cap-only laser before an activity, a held laser before a learner pause (the learner takes 4 s in the test), and a held laser whose cap is partly used by a board open (500 media ms). No audio bytes, no TTS: clips are synthetic durations played by the test's fake clip player.",
   "rules": {
     "laserCapMs": 2500,
     "drawStaggerMs": 900,
@@ -10,7 +10,7 @@
   "lessons": [
     {
       "id": "A-effects",
-      "seekTo": "a3",
+      "seekTo": ["a3", "a2"],
       "actions": [
         { "t": "spotlight", "id": "s1" },
         { "t": "speech", "id": "a1", "clipMs": 4000 },
@@ -38,7 +38,7 @@
     },
     {
       "id": "B-board-steps",
-      "seekTo": "b2",
+      "seekTo": ["b2"],
       "actions": [
         { "t": "spotlight", "id": "sb0" },
         { "t": "speech", "id": "b0", "clipMs": 2000 },
@@ -69,7 +69,7 @@
     },
     {
       "id": "C-missing-audio-and-fit",
-      "seekTo": "c2",
+      "seekTo": ["c2", "c1"],
       "actions": [
         { "t": "laser", "id": "lc0" },
         { "t": "speech", "id": "c0", "clipMs": 3000 },
@@ -95,7 +95,7 @@
     },
     {
       "id": "D-dense-effects",
-      "seekTo": "x4",
+      "seekTo": ["x4", "x2"],
       "actions": [
         { "t": "laser", "id": "d1" },
         { "t": "speech", "id": "x1", "clipMs": 1200 },
@@ -127,6 +127,32 @@
         { "id": "d8", "kind": "laser", "onsetMs": 13600, "endMs": 16100 },
         { "id": "d9", "kind": "spotlight", "onsetMs": 17100, "endMs": 19100 },
         { "id": "d10", "kind": "laser", "onsetMs": 19100, "endMs": 21600 }
+      ]
+    },
+    {
+      "id": "E-stops-and-partial-cap",
+      "seekTo": ["e1", "e2", "e3"],
+      "actions": [
+        { "t": "speech", "id": "e0", "clipMs": 2000 },
+        { "t": "laser", "id": "le1" },
+        { "t": "activity", "id": "act1" },
+        { "t": "speech", "id": "e1", "clipMs": 3000 },
+        { "t": "laser", "id": "le2" },
+        { "t": "learner_pause", "id": "p1" },
+        { "t": "speech", "id": "e2", "clipMs": 4000 },
+        { "t": "laser", "id": "lp" },
+        { "t": "wb_open", "id": "o1" },
+        { "t": "text", "id": "t1" },
+        { "t": "speech", "id": "e3", "clipMs": 4000 },
+        { "t": "spotlight", "id": "se3" },
+        { "t": "speech", "id": "e4", "clipMs": 2000 }
+      ],
+      "cues": [
+        { "id": "le1", "kind": "laser", "onsetMs": 2000, "endMs": 2000 },
+        { "id": "le2", "kind": "laser", "onsetMs": 5000, "endMs": 5000 },
+        { "id": "lp", "kind": "laser", "onsetMs": 9000, "endMs": 11000 },
+        { "id": "t1", "kind": "drawing", "onsetMs": 9000 },
+        { "id": "se3", "kind": "spotlight", "onsetMs": 13000, "endMs": 15000 }
       ]
     }
   ]

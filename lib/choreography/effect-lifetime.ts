@@ -50,6 +50,15 @@ function stopsHoldSearch(type: string): boolean {
   return type === 'discussion' || type === 'play_video' || type === 'activity';
 }
 
+/**
+ * GTP V1.1 E-review M1: a wait whose length a seek cannot know (the learner's or a
+ * video's time): a hold-search stop, or an authored pause the learner ends.
+ */
+function isUnboundedWait(action: Action): boolean {
+  if (stopsHoldSearch(action.type)) return true;
+  return action.type === 'pause' && (action as { resume?: unknown }).resume !== 'auto';
+}
+
 /** The following speech of the effect at `effectIndex`, or `null`. */
 function followingSpeechIndex(
   actions: readonly Action[],
@@ -90,11 +99,17 @@ export function planEffectLifetime(
  * cursor: a speech's clip, a pause's interval; 0 for the rest), the media time from the
  * effect to the target is known. A cap-only effect still inside its cap is restored, and
  * every restored cap carries only what is left of it (`capMs`), never a fresh full cap.
+ *
+ * GTP V1.1 E-review M1: a capped effect never outlives an unbounded wait between it and the
+ * target — a discussion, a video, an in-slide activity or a learner pause (learner or media
+ * time a seek cannot know). Linear play has cleared such an effect by the time it reaches
+ * the target, so a seek past the wait does not restore it. `mediaDurationOf` also gets the
+ * action's index, so a wait that depends on the prefix (a board clear) can be resolved.
  */
 export function effectsAliveAt(
   actions: readonly Action[],
   targetIndex: number,
-  mediaDurationOf?: (action: Action) => number,
+  mediaDurationOf?: (action: Action, index: number) => number,
 ): { index: number; lifetime: EffectLifetime }[] {
   const alive: { index: number; lifetime: EffectLifetime }[] = [];
   const seen = new Set<EffectKind>();
@@ -117,7 +132,11 @@ export function effectsAliveAt(
     }
     let elapsed = 0;
     for (let j = i + 1; j < targetIndex && j < actions.length; j++) {
-      const ms = mediaDurationOf(actions[j]);
+      if (isUnboundedWait(actions[j])) {
+        elapsed = Number.POSITIVE_INFINITY;
+        break;
+      }
+      const ms = mediaDurationOf(actions[j], j);
       if (Number.isFinite(ms) && ms > 0) elapsed += ms;
     }
     const capMs = lifetime.capMs - elapsed;

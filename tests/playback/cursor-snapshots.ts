@@ -118,7 +118,8 @@ function boardNow(): { open: boolean; elements: Record<string, unknown>[] } {
 }
 
 function effectsAt(actions: readonly Action[], cursor: number): CursorEffect[] {
-  return effectsAliveAt(actions, cursor, (action) => actionMediaMs(action, 1)).map((alive) => ({
+  const mediaOf = (action: Action, index: number) => actionMediaMs(action, 1, { actions, index });
+  return effectsAliveAt(actions, cursor, mediaOf).map((alive) => ({
     index: alive.index,
     id: String(actions[alive.index]?.id ?? ''),
     type: String(actions[alive.index]?.type ?? ''),

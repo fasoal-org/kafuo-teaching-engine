@@ -1,13 +1,18 @@
 /**
  * GTP Fix Plan V1.1 Phase 8 numeric bar (plan §5 Phase E, D-S thresholds), on fixtures:
  * `tests/fixtures/phase8-sync-cues.v1.json` holds synthetic lessons with known clip
- * durations and 31 labelled cues (spotlights, lasers, board drawings). Each lesson is played
+ * durations and 36 labelled cues (spotlights, lasers, board drawings). Each lesson is played
  * by the real `PlaybackEngine` + `ActionEngine` + lecture board store against a fake clip
  * player (media time = wall × rate, `ended` at the clip's duration; no bytes, no TTS) at
- * 0.75×, 1× and 1.5×, in three runs:
+ * 0.75×, 1× and 1.5×, in four runs:
  * - steady: the whole lesson at one speed;
  * - dynamic: a speed change and a 2 s pause/resume, both landing mid-cue;
- * - seek: a jump into the lesson, then play on.
+ * - media (E-review): every clip starts 150 ms late and a clip stalls for 1 s, so wall time
+ *   and media time differ;
+ * - seek: jumps into each lesson (≥ 30 evaluated cues per speed), then play on; lesson E
+ *   has a cap-only effect before an activity and a learner pause (not restored past them)
+ *   and a partly used cap (restored with what is left, checked on its own).
+ * An activity or a learner pause ends after 4 s of the learner's (wall) time.
  *
  * Observed cue times are read on the lesson's media clock (the clip position, or the reading
  * timer's media time for a speech without audio). Per speed and run:
@@ -54,7 +59,9 @@ type FixtureAction = {
   formed?: boolean;
 };
 type Cue = { id: string; kind: 'spotlight' | 'laser' | 'drawing'; onsetMs: number; endMs?: number };
-type Lesson = { id: string; seekTo: string; actions: FixtureAction[]; cues: Cue[] };
+type Lesson = { id: string; seekTo: string[]; actions: FixtureAction[]; cues: Cue[] };
+/** GTP V1.1 E-review M1: the learner's time on an activity or a learner pause (wall ms). */
+const LEARNER_MS = 4000;
 
 const LESSONS = fixture.lessons as Lesson[];
 const SPEEDS = [0.75, 1, 1.5] as const;
@@ -98,6 +105,10 @@ function toAction(a: FixtureAction): Action {
         y: 200,
         ...(a.formed ? { formation: { parts: ['y =', '3(0) + 8', '= 8'], partMs: 700 } } : {}),
       } as Action;
+    case 'activity':
+      return { id: a.id, type: 'activity' } as unknown as Action;
+    case 'learner_pause':
+      return { id: a.id, type: 'pause', purpose: 'think', resume: 'learner' } as unknown as Action;
     default:
       throw new Error(`unknown fixture action ${a.t}`);
   }
@@ -130,11 +141,17 @@ class Run {
   private acc = 0; // reading-timer media ms of the current segment
   private mark = 0;
   private running = true;
+  private learnerDone: (() => void) | null = null; // the learner finished while paused
   private unsubscribe: () => void;
 
+  /**
+   * `startDelayMs`: wall ms each clip takes to start (loading). The learner ends an
+   * activity or a learner pause after {@link LEARNER_MS} wall ms (on resume, if paused then).
+   */
   constructor(
     private readonly lesson: Lesson,
     speed: number,
+    startDelayMs = 0,
   ) {
     this.speed = speed;
     const times = speechTimes(lesson);
@@ -146,7 +163,7 @@ class Run {
     });
     const clips: Record<string, number> = {};
     for (const a of lesson.actions) if (a.clipMs) clips[a.id] = a.clipMs;
-    this.audio = new FakeMediaAudio(clips);
+    this.audio = new FakeMediaAudio(clips, startDelayMs);
     this.audio.setPlaybackRate(speed);
     const scene = {
       id: `scene-${lesson.id}`,
@@ -177,6 +194,10 @@ class Run {
       },
       onComplete: () => {
         this.completed = true;
+      },
+      onActivityStart: (activity) => this.learner(() => this.engine.completeActivity(activity.id)),
+      onAuthoredPauseStart: (pause) => {
+        if (pause.resume === 'learner') this.learner(() => this.engine.continueAfterPause());
       },
     });
     const cueIds = new Set(lesson.cues.map((cue) => cue.id));
@@ -217,12 +238,23 @@ class Run {
     return entry;
   }
 
-  /** The lesson's media clock: the clip position, or the reading timer's media time. */
+  /** The learner ends the wait after LEARNER_MS wall ms (on resume if playback is paused). */
+  private learner(done: () => void): void {
+    setTimeout(() => {
+      if (this.running) done();
+      else this.learnerDone = done;
+    }, LEARNER_MS);
+  }
+
+  /**
+   * The lesson's media clock: the clip position, or the reading timer's media time. A voiced
+   * segment whose clip has not started yet (loading) is at its start.
+   */
   clock(): number {
     const seg = this.segment;
     if (!seg) return this.lastEnd;
-    if (seg.voiced && this.audio.currentClip() === seg.id) {
-      return seg.start + this.audio.getCurrentTime();
+    if (seg.voiced) {
+      return seg.start + (this.audio.currentClip() === seg.id ? this.audio.getCurrentTime() : 0);
     }
     return seg.start + this.acc + (this.running ? (Date.now() - this.mark) * this.speed : 0);
   }
@@ -249,6 +281,9 @@ class Run {
     this.settle();
     this.running = true;
     this.engine.resume();
+    const done = this.learnerDone;
+    this.learnerDone = null;
+    done?.();
   }
 
   async seek(speechId: string): Promise<number> {
@@ -419,35 +454,62 @@ describe('Phase 8 numeric bar (fixtures, no spend)', () => {
       expectBar(`dynamic ${speed}×`, total);
     });
 
-    it(`seek ${speed}×: restored and later cues within the bar, nothing obsolete`, async () => {
+    it(`media ${speed}×: clips start 150 ms late and one stalls 1 s: within the bar`, async () => {
       let total = EMPTY;
       for (const lesson of LESSONS) {
-        const run = new Run(lesson, speed);
-        const index = await run.seek(lesson.seekTo);
-        const target = speechTimes(lesson).get(lesson.seekTo)!.start;
-        const position = (id: string) => lesson.actions.findIndex((a) => a.id === id);
-        // After the target: full evaluation. Before it: an effect still alive at the target is
-        // restored (onset and end checked); a finished one must not show; drawings before the
-        // target are rebuilt at once by design and are not cues of this run.
-        const evaluated = lesson.cues.filter((cue) =>
-          position(cue.id) > index
-            ? true
-            : cue.kind !== 'drawing' && cue.endMs !== undefined && cue.endMs > target,
-        );
-        const finished = lesson.cues.filter(
-          (cue) =>
-            position(cue.id) < index &&
-            cue.kind !== 'drawing' &&
-            cue.endMs !== undefined &&
-            cue.endMs <= target,
-        );
+        const run = new Run(lesson, speed, 150);
+        run.engine.start();
+        await vi.advanceTimersByTimeAsync(2600);
+        run.audio.stall(true); // buffering: wall time runs, media time does not
+        await vi.advanceTimersByTimeAsync(1000);
+        run.audio.stall(false);
         await run.playToEnd();
-        const shownFinished = finished.filter((cue) => run.events.has(cue.id)).length;
-        total = add(total, summarize(score(run, evaluated), run.stray.length + shownFinished));
+        total = add(total, summarize(score(run, lesson.cues), run.stray.length));
         run.dispose();
         endLectureBoard();
       }
+      expect(total.cues).toBeGreaterThanOrEqual(30);
+      expectBar(`media ${speed}×`, total);
+    });
+
+    it(`seek ${speed}×: restored and later cues within the bar, nothing obsolete`, async () => {
+      let total = EMPTY;
+      const partial: Scored[] = [];
+      for (const lesson of LESSONS)
+        for (const seekTo of lesson.seekTo) {
+          const run = new Run(lesson, speed);
+          const index = await run.seek(seekTo);
+          const target = speechTimes(lesson).get(seekTo)!.start;
+          const position = (id: string) => lesson.actions.findIndex((a) => a.id === id);
+          // After the target: full evaluation. Before it: an effect still alive at the target
+          // is restored (onset and end checked); a finished one must not show; drawings before
+          // the target are rebuilt at once by design and are not cues of this run.
+          const evaluated = lesson.cues.filter((cue) =>
+            position(cue.id) > index
+              ? true
+              : cue.kind !== 'drawing' && cue.endMs !== undefined && cue.endMs > target,
+          );
+          const finished = lesson.cues.filter(
+            (cue) =>
+              position(cue.id) < index &&
+              cue.kind !== 'drawing' &&
+              cue.endMs !== undefined &&
+              cue.endMs <= target,
+          );
+          await run.playToEnd();
+          const shownFinished = finished.filter((cue) => run.events.has(cue.id)).length;
+          const scored = score(run, evaluated);
+          if (seekTo === 'e3') partial.push(...scored.filter((s) => s.cue.id === 'lp'));
+          total = add(total, summarize(scored, run.stray.length + shownFinished));
+          run.dispose();
+          endLectureBoard();
+        }
+      expect(total.cues).toBeGreaterThanOrEqual(30);
       expectBar(`seek ${speed}×`, total);
+      // E-review M1: the partly used cap (a board open took 500 of its 2,500 media ms) is
+      // restored with what is left, exactly, not hidden by the aggregate bar.
+      expect(partial).toHaveLength(1);
+      expect(Math.abs(partial[0]!.endErr ?? Infinity)).toBeLessThanOrEqual(50);
     });
   }
 });

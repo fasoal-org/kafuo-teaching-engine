@@ -78,6 +78,15 @@ const pause = (id: string, durationMs: number): Action =>
   ({ id, type: 'pause', purpose: 'think', resume: 'auto', durationMs }) as unknown as Action;
 /** An in-slide activity ends a hold search (the canvas goes to the learner) and is seekable. */
 const activity = (id: string): Action => ({ id, type: 'activity' }) as Action;
+/** GTP V1.1 E-review M1: the other waits a seek cannot measure. */
+const learnerPause = (id: string): Action =>
+  ({ id, type: 'pause', purpose: 'think', resume: 'learner' }) as unknown as Action;
+const discussion = (id: string): Action =>
+  ({ id, type: 'discussion', topic: 't', prompt: 'p' }) as unknown as Action;
+const video = (id: string): Action =>
+  ({ id, type: 'play_video', elementId: 'el-v' }) as unknown as Action;
+const op = (id: string, type: string, extra: Record<string, unknown> = {}): Action =>
+  ({ id, type, ...extra }) as unknown as Action;
 /** A capped laser with no following speech (cap-only), then a seekable speech `b`. */
 const capOnly = (pauseMs: number): Action[] => [
   voiced('a', 1000),
@@ -104,8 +113,12 @@ function playback(actions: Action[], clips: Record<string, number>, speed = 1) {
   const settings = { speed };
   audio.setPlaybackRate(speed);
   const actionEngine = new ActionEngine(stageStore as unknown as StageStore);
+  // GTP V1.1 E-review M1: a runtime with activity and pause UI (the lecture waits on them;
+  // without the callbacks the engine skips an activity).
   const engine = new PlaybackEngine([scene(actions)], actionEngine, audio.asPlayer(), {
     getPlaybackSpeed: () => settings.speed,
+    onActivityStart: () => {},
+    onAuthoredPauseStart: () => {},
   });
   /** What PlaybackChromeRoot does on a speed change: the audio rate, then the engine. */
   const setSpeed = (next: number) => {
@@ -220,24 +233,91 @@ describe('seek restores capped effects with the cap they have left (WB03/WB04)',
     const actions = capOnly(1000);
     const at = (target: number) => effectsAliveAt(actions, target, (a) => actionMediaMs(a));
     expect(at(2)).toEqual([{ index: 1, lifetime: { holdSpeechIndex: null, capMs: 2500 } }]);
-    expect(at(4)).toEqual([{ index: 1, lifetime: { holdSpeechIndex: null, capMs: 1500 } }]);
+    expect(at(3)).toEqual([{ index: 1, lifetime: { holdSpeechIndex: null, capMs: 1500 } }]);
+    // M1: the activity between the laser and `b` is the learner's time; linear play has
+    // cleared the laser by `b`, so the seek does not restore it.
+    expect(at(4)).toEqual([]);
     // Without the resolver the rule is unchanged: cap-only effects are not restored.
-    expect(effectsAliveAt(actions, 4)).toEqual([]);
+    expect(effectsAliveAt(actions, 3)).toEqual([]);
     // Past the cap: nothing.
-    expect(effectsAliveAt(capOnly(3000), 4, (a) => actionMediaMs(a))).toEqual([]);
+    expect(effectsAliveAt(capOnly(3000), 3, (a) => actionMediaMs(a))).toEqual([]);
     // A held effect whose speech already ended is gone, whatever its cap.
     const ended = [laser('l'), voiced('a', 500), voiced('b', 500)];
     expect(effectsAliveAt(ended, 2, (a) => actionMediaMs(a))).toEqual([]);
   });
 
-  it('a cap-only laser inside its cap is restored with 1,500 ms left, then clears', async () => {
-    const { engine } = playback(capOnly(1000), { a: 1000, b: 6000 });
-    expect(await engine.jumpToAction(4, { autoplay: true })).toBe(true);
-    expect(canvas.laserElementId).toBe('el-l');
-    await vi.advanceTimersByTimeAsync(1490);
-    expect(canvas.laserElementId).toBe('el-l');
-    await vi.advanceTimersByTimeAsync(20);
+  it('M1: a discussion, a video, an activity or a learner pause ends a capped effect', () => {
+    const mediaOf = (actions: Action[]) => (a: Action, j: number) =>
+      actionMediaMs(a, 1, { actions, index: j });
+    for (const wait of [activity('w'), discussion('w'), video('w')]) {
+      // A cap-only spotlight before the wait, a seek target after it.
+      const actions = [voiced('a', 1000), spotlight('s'), wait, voiced('b', 6000)];
+      expect(effectsAliveAt(actions, 2, mediaOf(actions))).toEqual([
+        { index: 1, lifetime: { holdSpeechIndex: null, capMs: EFFECT_FALLBACK_MS } },
+      ]);
+      expect(effectsAliveAt(actions, 3, mediaOf(actions))).toEqual([]);
+    }
+    // A learner pause does not stop the hold search: a held spotlight (no cap) stays, a
+    // held laser's cap cannot be known past it.
+    const held = [spotlight('s'), laser('l'), learnerPause('p'), voiced('a', 6000)];
+    expect(effectsAliveAt(held, 3, mediaOf(held))).toEqual([
+      { index: 0, lifetime: { holdSpeechIndex: 3, capMs: null } },
+    ]);
+    // An automatic pause is a known interval: it counts, it does not end the cap.
+    const auto = [laser('l'), pause('p', 1000), voiced('a', 6000)];
+    expect(effectsAliveAt(auto, 2, mediaOf(auto))).toEqual([
+      { index: 0, lifetime: { holdSpeechIndex: 2, capMs: 1500 } },
+    ]);
+  });
+
+  it('M1: the lecture board waits use the cap (a partly used cap)', () => {
+    const mediaOf =
+      (actions: Action[], speed = 1) =>
+      (a: Action, j: number) =>
+        actionMediaMs(a, speed, { actions, index: j });
+    const left = (actions: Action[], target: number, speed = 1) =>
+      effectsAliveAt(actions, target, mediaOf(actions, speed)).map((e) => e.lifetime.capMs);
+    // wb_open 500 media; a drawing landing with its speech holds nothing.
+    const open = [laser('l'), op('o', 'wb_open'), op('d', 'wb_draw_text'), voiced('a', 6000)];
+    expect(left(open, 3)).toEqual([2000]);
+    // A drawing with no speech after it waits its 800 ms; a delete 300; a close 700.
+    const ops = [
+      laser('l'),
+      op('d', 'wb_draw_text'),
+      op('x', 'wb_delete'),
+      op('c', 'wb_close'),
+      voiced('a', 6000),
+    ];
+    expect(left(ops, 4)).toEqual([2500 - 800 - 300 - 700]);
+    // At 2× those wall waits span twice the media time; the open stays 500 media ms.
+    expect(left(open, 3, 2)).toEqual([2000]);
+    expect(left(ops, 4, 2)).toEqual([]);
+    // A clear's cascade counts the drawings on the board: 2 → 380 + 110 = 490.
+    const clear = [
+      op('d1', 'wb_draw_text'),
+      op('d2', 'wb_draw_text'),
+      op('o', 'wb_open'),
+      laser('l'),
+      op('k', 'wb_clear'),
+      voiced('a', 6000),
+    ];
+    expect(left(clear, 5)).toEqual([2010]);
+  });
+
+  it('M1: a seek past an activity does not restore the cap-only laser (linear parity)', async () => {
+    const seek = playback(capOnly(1000), { a: 1000, b: 6000 });
+    expect(await seek.engine.jumpToAction(4, { autoplay: true })).toBe(true);
     expect(canvas.laserElementId).toBe('');
+    seek.engine.stop();
+    // Linear play: the laser clears during the activity, so `b` starts without it.
+    const linear = playback(capOnly(1000), { a: 1000, b: 6000 });
+    linear.engine.start();
+    await vi.advanceTimersByTimeAsync(1100);
+    expect(canvas.laserElementId).toBe('el-l');
+    await vi.advanceTimersByTimeAsync(4000); // the learner works on the activity
+    expect(linear.engine.completeActivity('act')).toBe(true);
+    expect(canvas.laserElementId).toBe('');
+    linear.engine.stop();
   });
 
   it('a held laser restored at its speech keeps only the cap it has left', async () => {
@@ -252,8 +332,11 @@ describe('seek restores capped effects with the cap they have left (WB03/WB04)',
   });
 
   it('a restored cap rescales on a speed change made before playback resumes', async () => {
-    const { engine, setSpeed } = playback(capOnly(1000), { a: 1000, b: 6000 });
-    expect(await engine.jumpToAction(4, { autoplay: false })).toBe(true);
+    // A held laser (seek targets are speeches; a cap-only effect never outlives the stop
+    // before the next one, M1) with 1,500 media ms of its cap left at `b`.
+    const actions = [voiced('a', 1000), laser('l'), pause('p', 1000), voiced('b', 6000)];
+    const { engine, setSpeed } = playback(actions, { a: 1000, b: 6000 });
+    expect(await engine.jumpToAction(3, { autoplay: false })).toBe(true);
     setSpeed(2);
     await vi.advanceTimersByTimeAsync(5000); // not playing: the cap does not count
     expect(canvas.laserElementId).toBe('el-l');

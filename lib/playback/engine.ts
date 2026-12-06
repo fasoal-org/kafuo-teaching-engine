@@ -382,7 +382,10 @@ export class PlaybackEngine {
     // target is restored too, with only the media time left on its cap.
     const speed = this.currentSpeed();
     this.actionEngine.setEffectSpeed(speed);
-    for (const alive of effectsAliveAt(actions, actionIndex, (a) => actionMediaMs(a, speed))) {
+    // GTP V1.1 E-review M1: the lecture board's waits count, and an unbounded wait (an
+    // activity, a learner pause, a discussion, a video) ends a capped effect.
+    const mediaOf = (a: Action, index: number) => actionMediaMs(a, speed, { actions, index });
+    for (const alive of effectsAliveAt(actions, actionIndex, mediaOf)) {
       this.actionEngine.execute(actions[alive.index], {
         effectLifetime: this.effectLifetimeOptions(alive.lifetime),
       });

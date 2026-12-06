@@ -13,7 +13,7 @@ import { useCanvasStore, type LectureBoardState } from '@/lib/store/canvas';
  * board opens quickly, and a step's drawings land one by one while its speech plays
  * (`LECTURE_DRAW_STAGGER_MS`, kept in the store-free formation module since GTP DG4-L5).
  */
-export const LECTURE_WB_OPEN_MS = 500;
+export { LECTURE_WB_OPEN_MS } from '@/lib/choreography/timing';
 export { LECTURE_DRAW_STAGGER_MS } from './lecture-board-formation';
 
 let epoch = 0;
