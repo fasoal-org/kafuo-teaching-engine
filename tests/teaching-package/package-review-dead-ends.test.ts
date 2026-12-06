@@ -455,6 +455,53 @@ describe('dead end (b): a re-check that could not run is re-checked, without a r
     ).not.toHaveProperty('recheckFailed');
   });
 
+  it('D2-rereview minor 3: a press that regenerated and then could not re-check records recheckFailed, an audio hold too', async () => {
+    const regenerated = { ...SCENES[1]!, title: 'شريحة 2 مصححة' } as AppScene;
+    for (const audio of ['ok', 'failed'] as const) {
+      const { run, regenerate, regenerateAudio } = loop(() => {
+        throw new Error('both reviewer routes failed');
+      });
+      regenerate.mockResolvedValue({
+        status: 200,
+        body: {
+          regenerationId: 'tpsr-s2',
+          status: 'succeeded',
+          replayed: false,
+          sceneId: 's2',
+          scene: regenerated,
+          resultSceneRev: 2,
+          current: { rev: 2, scene: regenerated },
+        },
+      });
+      if (audio === 'ok') {
+        regenerateAudio.mockResolvedValue({
+          sceneId: 's2',
+          scene: regenerated,
+          rev: 3,
+          generated: 1,
+          missing: 0,
+        });
+      } else {
+        regenerateAudio.mockRejectedValue(new Error('tts down'));
+      }
+      const result = await run([finding('f1')]);
+      expect(regenerate).toHaveBeenCalledTimes(1);
+      expect(result.findings[0]).toMatchObject({
+        teacherReason: 'REREVIEW_UNAVAILABLE',
+        heldFor: audio === 'ok' ? 'recheck' : 'audio',
+        recheckFailed: true,
+      });
+    }
+  });
+
+  it('D2-rereview minor 3: a press whose regeneration was refused keeps recheckFailed (cleared only by a regeneration that landed)', async () => {
+    const { run, regenerate } = loop(() => []);
+    regenerate.mockRejectedValue(new Error('refused'));
+    const result = await run([finding('f1', { recheckFailed: true })]);
+    expect(regenerate).toHaveBeenCalledTimes(1);
+    expect(result.findings[0]).toMatchObject({ recheckFailed: true });
+  });
+
   it('a slide that also has a finding to fix is regenerated, with every note', async () => {
     const { run, regenerate } = loop(() => []);
     regenerate.mockRejectedValue(new Error('refused'));
