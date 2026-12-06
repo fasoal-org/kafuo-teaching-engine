@@ -389,12 +389,14 @@ function terminatingDenominator(d: bigint): boolean {
 /**
  * GTP fix-plan V1.1 C4 (R3-07): the ONE number a text holds, read EXACTLY from its written
  * lexeme (`parseSingleNumber`'s rule for "one number", never through a JS number, which
- * prints 0.0000001 as `1e-7`). Null: none, several, or unreadable.
+ * prints 0.0000001 as `1e-7`). Null: none, several, or unreadable. C-review m11: spaces
+ * between digits are kept («5 6» is two numbers, never 56); only a sign written apart from
+ * its digits («- 5») is joined. Exported for tests.
  */
-function singleExactNumber(text: string): Num | null {
+export function singleExactNumber(text: string): Num | null {
   const lexemes =
     normalizeDigits(text)
-      .replace(/ /g, '')
+      .replace(/-\s+(?=\d)/gu, '-')
       .match(/(?:(?<![\p{L}\p{N}_.])-)?\d+(?:\.\d+)?/gu) ?? [];
   return lexemes.length === 1 ? (readExactNumber(lexemes[0]!)?.value ?? null) : null;
 }

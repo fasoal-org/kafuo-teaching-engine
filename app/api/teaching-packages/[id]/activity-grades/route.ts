@@ -18,8 +18,12 @@
  * GTP DG5 (additive, service-only): the 200 body always carries `evaluation` (the
  * activity's `ack` | `deterministic` | `graded`; the backend counts `ack` as 0/0), and, for a
  * `graded` response kept `pending_review` with a model answer, `gradingContext
- * { kind: 'activity_open', questionText, modelAnswer }` (each at most 4000 characters) for
- * the backend's short-answer grader (T3, R-265). The backend never returns or stores it.
+ * { kind: 'activity_open', questionText, modelAnswer, guideAnswerKind }` (each text at most
+ * 4000 characters) for the backend's short-answer grader (T3, R-265). GTP fix-plan V1.1 C1
+ * (K7): only a graded activity bound to a teacher-guide item has one; `modelAnswer` is that
+ * item's guide answer and `guideAnswerKind` its kind (`proof` | `possible`). C-review m5: an
+ * unbound graded activity is `not_gradable`, with no context. The backend never returns or
+ * stores it.
  */
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
