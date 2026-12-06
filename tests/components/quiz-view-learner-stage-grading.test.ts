@@ -1286,6 +1286,59 @@ describe('GTP fix-plan V1.1 B3: quiz review restore', () => {
     expect(quiet).not.toHaveBeenCalled();
   });
 
+  // GTP fix-plan V1.1 B-review Major 4: like the activity panel, a quiz review refused as
+  // answered elsewhere / already superseded offers "see that attempt": read by key (the
+  // attempt's own key, or the lineage's newest key), shown only, never stored. Never for a
+  // plain "superseded" (the newer attempt is this learner's own).
+  it('B-review Major 4: answered elsewhere / already superseded offer "see that attempt" (read by key)', async () => {
+    const thatGrade = {
+      recordState: 'recorded',
+      superseded: false,
+      currentSubmissionKey: null,
+      grade: recordedGrade,
+      outcome: null,
+    };
+    for (const [code, current, readKey] of [
+      ['teaching_stage_answered_elsewhere', undefined, 'attempt-1'],
+      ['teaching_stage_attempt_already_superseded', 'k:3', 'k:3'],
+    ] as const) {
+      window.localStorage.clear();
+      savePendingQuizGrade(openActivityPartition(), ENTRY_B3);
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () =>
+          Response.json(
+            {
+              error: {
+                code,
+                retryable: false,
+                ...(current ? { currentSubmissionKey: current } : {}),
+              },
+            },
+            { status: 409 },
+          ),
+        ),
+      );
+      const host = await mountB3();
+      const see = [...host.querySelectorAll('button')].find((b) =>
+        b.textContent?.includes('quiz.seeThatAttempt'),
+      );
+      expect(see, code).toBeDefined();
+      const read = vi.fn(async (_url: string, _init?: RequestInit) => Response.json(thatGrade));
+      vi.stubGlobal('fetch', read);
+      await act(async () => see!.click());
+      await act(async () => {});
+      expect(read.mock.calls[0]![0]).toBe('/api/teaching-packages/learner-submission-reads');
+      expect(JSON.parse(String((read.mock.calls[0]![1] as RequestInit).body))).toMatchObject({
+        submissionKey: readKey,
+      });
+      expect(host.querySelector('[data-testid="quiz-that-attempt"]'), code).not.toBeNull();
+      // Shown only: nothing of that attempt is stored.
+      expect(JSON.stringify({ ...window.localStorage })).not.toContain('correct');
+      unmountAll();
+    }
+  });
+
   // Lead (Phase B): the staff-preview refusal says neutrally that the answer cannot be
   // recorded here (never "not saved yet", which promises a later save); any other
   // definitive refusal keeps its copy.

@@ -1021,6 +1021,8 @@
     "notSavedYet": "نتيجتك ما انحفظت للحين، وما تنحسب إلا بعد ما تنحفظ.",
     "cannotRecordHere": "هذي الإجابة ما تنحفظ هنا.",
     "notConfirmedAnswerAgain": "ما قدرنا نتأكد إن إجاباتك انحفظت. تقدر تجاوب مرة ثانية.",
+    "seeThatAttempt": "شوف هذيك المحاولة",
+    "thatAttemptUnavailable": "ما نقدر نعرض هذيك المحاولة الحين.",
     "answerAgain": "جاوب مرة ثانية",
     "lineage": {
       "answered_elsewhere": "جاوبت على هذا من جهاز ثاني.",

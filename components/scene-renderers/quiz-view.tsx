@@ -1564,6 +1564,37 @@ function QuizViewBody({
       ? learnerRecord.recordState
       : null;
 
+  /**
+   * GTP fix-plan V1.1 B-review Major 4: "see that attempt" after an answered-elsewhere or
+   * already-superseded refusal (as the activity panel): read by key (the shown attempt's own
+   * key, or the lineage's newest key), shown only, never stored.
+   */
+  const [thatAttempt, setThatAttempt] = useState<
+    null | 'loading' | 'unavailable' | QuestionResult[]
+  >(null);
+  const seeThatAttempt = useCallback(async () => {
+    if (!learnerRecord || !lineageState || lineageState === 'superseded') return;
+    const shownKey = shownSubmissionRef.current ?? attemptId;
+    const key =
+      lineageState === 'already_superseded'
+        ? (learnerRecord.currentSubmissionKey ?? shownKey)
+        : shownKey;
+    if (!key) return;
+    setThatAttempt('loading');
+    const result = await readLearnerSubmission({
+      stageId,
+      sceneId,
+      submissionKey: key,
+      learnerKey: boundLearnerKey,
+    });
+    const grade = result.kind === 'read' ? result.read.grade : null;
+    const shown = grade ? quizResultsFromLearnerGrade(questionsRef.current, grade) : null;
+    setThatAttempt(shown ?? 'unavailable');
+  }, [attemptId, boundLearnerKey, learnerRecord, lineageState, sceneId, stageId]);
+  useEffect(() => {
+    if (!lineageState) setThatAttempt(null);
+  }, [lineageState]);
+
   const scoreSummary = useMemo(
     () => summarizeQuizResults(questions, results),
     [questions, results],
@@ -1799,6 +1830,27 @@ function QuizViewBody({
                             : 'quiz.notSavedYet',
                     )}
                   </p>
+                  {lineageState && lineageState !== 'superseded' && thatAttempt === null && (
+                    <button
+                      type="button"
+                      onClick={() => void seeThatAttempt()}
+                      className="text-xs text-violet-700 underline dark:text-violet-300"
+                    >
+                      {t('quiz.seeThatAttempt')}
+                    </button>
+                  )}
+                  {thatAttempt !== null && thatAttempt !== 'loading' && (
+                    <div
+                      className="rounded-lg bg-gray-50 px-3 py-2 text-xs text-gray-700 dark:bg-gray-800/60 dark:text-gray-200"
+                      data-testid="quiz-that-attempt"
+                    >
+                      {thatAttempt === 'unavailable' ? (
+                        t('quiz.thatAttemptUnavailable')
+                      ) : (
+                        <ScoreBanner summary={summarizeQuizResults(questions, thatAttempt)} />
+                      )}
+                    </div>
+                  )}
                   {(lineageState || answerAgain) && (
                     <button
                       type="button"

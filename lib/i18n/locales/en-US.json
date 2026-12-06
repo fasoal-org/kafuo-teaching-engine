@@ -1021,6 +1021,8 @@
     "notSavedYet": "Your result is not saved yet. It does not count until it is saved.",
     "cannotRecordHere": "This answer can't be recorded here.",
     "notConfirmedAnswerAgain": "We couldn't confirm your answers were saved. You can answer again.",
+    "seeThatAttempt": "See that attempt",
+    "thatAttemptUnavailable": "That attempt cannot be shown right now.",
     "answerAgain": "Answer again",
     "lineage": {
       "answered_elsewhere": "You already answered this on another device.",
