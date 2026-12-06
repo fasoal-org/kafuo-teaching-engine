@@ -585,11 +585,18 @@ export function activityGateIssue(findings: readonly ActivityGateFinding[]): {
  */
 export const ACTIVITY_RECHECK_DROPPED = 'ACTIVITY_RECHECK_DROPPED';
 
-/** F4-review M1: whether every removed finding is a dropped recheck (no other removal). */
+/**
+ * F4-review M1: whether every removal is a dropped recheck (no other removal). An authority
+ * code beside it never removes anything (`removalFindings`), so it does not make the removal
+ * mixed: the recheck still leaves for ACTIVITY_CONDITIONAL_INVALID alone.
+ */
 export function isRecheckOnlyRemoval(removed: readonly ActivityGateFinding[]): boolean {
   return (
     removed.length > 0 &&
-    removed.every((finding) => finding.code === 'ACTIVITY_CONDITIONAL_INVALID')
+    removed.every(
+      (finding) =>
+        finding.code === 'ACTIVITY_CONDITIONAL_INVALID' || AUTHORITY_CODES.has(finding.code),
+    )
   );
 }
 

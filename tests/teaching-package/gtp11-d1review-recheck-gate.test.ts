@@ -16,6 +16,8 @@ import type { Action } from '@openmaic/dsl';
 import { recheckRestatesOriginal } from '@/lib/interaction/activity';
 import {
   activityGateFor,
+  activityRemovalIssue,
+  isRecheckOnlyRemoval,
   removalFindings,
 } from '@/lib/server/teaching-package/activity-generation-gate';
 import { LESSON_BUDGET_V16_TEACHING_MODEL } from '@/lib/server/teaching-package/book-coverage';
@@ -198,6 +200,30 @@ describe('D1-review Minor 6: a recheck that gives its original’s answer away i
     expect(recheckRestatesOriginal(other as Extract<Action, { type: 'activity' }>, original)).toBe(
       false,
     );
+  });
+
+  // GTP fix-plan V1.1 F4-review M1: a placed recheck that can never play, whose key also has
+  // no authority, leaves for ACTIVITY_CONDITIONAL_INVALID alone (an authority code never
+  // removes anything): a recheck-only removal, the advisory ACTIVITY_RECHECK_DROPPED.
+  it('F4-review M1: an unbound recheck after an unscored original is a recheck-only removal', () => {
+    const unbound = (id: string, after?: string) =>
+      ({
+        id,
+        type: 'activity',
+        pattern: 'understanding_check',
+        prompt: id === 'u1' ? 'ما طول الضلع؟' : 'ما عرض المستطيل؟',
+        inputType: 'numeric',
+        evaluation: 'deterministic',
+        key: { kind: 'numeric', value: id === 'u1' ? '12' : '7' },
+        ...(after ? { conditional: { after, when: 'incorrect' } } : {}),
+      }) as unknown as Action;
+    const actions = [speech(), unbound('u1'), unbound('u1-r', 'u1')];
+    const findings = gateOf().check(actions);
+    const removed = removalFindings(findings);
+    // The unscored original stays; only the recheck (index 2) is removed.
+    expect([...new Set(removed.map((f) => f.index))]).toEqual([2]);
+    expect(isRecheckOnlyRemoval(removed)).toBe(true);
+    expect(activityRemovalIssue(removed).code).toBe('ACTIVITY_RECHECK_DROPPED');
   });
 
   it('a recheck with its own answer and no statement of the original’s is kept (unchanged)', () => {
