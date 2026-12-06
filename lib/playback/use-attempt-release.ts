@@ -39,6 +39,12 @@ export interface AttemptReleaseState {
    * scene re-reads it once, so a release it caused appears at once (not only on entry).
    */
   afterOutcome: (sceneId: string, grade: RemoteActivityGrade | null) => Promise<void>;
+  /**
+   * GTP fix-plan V1.1 C-review m8: the held scene's in-slide attempt came back `not_gradable`:
+   * it stays held (no verified attempt, no re-read) and the held panel says the answer
+   * cannot be checked now. Reset on entering another scene.
+   */
+  proofUngradable: boolean;
 }
 
 /** Contract K5 (BE-review-2 m-B): the graded results that prove an attempt. */
@@ -90,6 +96,8 @@ export function useAttemptRelease(
   const heldActivityId = held?.activityId ?? null;
   const sceneId = scene?.id ?? null;
   const [pending, setPending] = useState(false);
+  // C-review m8: keyed by scene, so entering another scene clears it.
+  const [ungradableScene, setUngradableScene] = useState<string | null>(null);
 
   // Every entry into a held scene: one re-read (a release recorded since, e.g. the
   // exercise's attempt quiz answered meanwhile). Staying on the scene asks no more.
@@ -119,11 +127,21 @@ export function useAttemptRelease(
   const afterOutcome = useCallback(
     async (outcomeSceneId: string, grade: RemoteActivityGrade | null): Promise<void> => {
       if (!heldActivityId || !stageId || !sceneId || outcomeSceneId !== sceneId) return;
+      if (grade?.status === 'not_gradable') {
+        setUngradableScene(sceneId);
+        return;
+      }
       if (!isVerifiedAttemptGrade(grade)) return;
       await refreshReleasedScene(stageId, sceneId);
     },
     [heldActivityId, sceneId, stageId],
   );
 
-  return { held, showSolution, pending, afterOutcome };
+  return {
+    held,
+    showSolution,
+    pending,
+    afterOutcome,
+    proofUngradable: !!held && ungradableScene !== null && ungradableScene === sceneId,
+  };
 }

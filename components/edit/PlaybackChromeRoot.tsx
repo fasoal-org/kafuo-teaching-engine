@@ -1870,6 +1870,7 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
                 held={attemptRelease.held}
                 pending={attemptRelease.pending}
                 pauseEnded={currentScene ? pauseEndedScenes.has(currentScene.id) : false}
+                proofUngradable={attemptRelease.proofUngradable}
                 onShowSolution={attemptRelease.showSolution}
               />
             )}

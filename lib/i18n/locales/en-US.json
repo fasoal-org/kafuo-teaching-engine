@@ -1051,6 +1051,7 @@
       "showSolution": "Show the solution",
       "answerQuizFirst": "Answer the quiz first; the solution opens after your attempt.",
       "solutionLocked": "The solution for this part is not open yet.",
+      "attemptUngradable": "Your answer can't be checked right now, so the solution for this part stays closed.",
       "afterThinkingTime": "Take the thinking time first; then you can show the solution.",
       "requiresAttempt": "Answer the question first; then the solution opens.",
       "unavailable": "The solution cannot be opened right now. Try again shortly."

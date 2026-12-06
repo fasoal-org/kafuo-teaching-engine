@@ -22,12 +22,18 @@ export function HeldScenePanel({
   held,
   pending,
   pauseEnded = false,
+  proofUngradable = false,
   onShowSolution,
 }: {
   held: HeldMarker;
   pending: boolean;
   /** GTP fix-plan V1.1 A4: this scene's authored pause has ended (pause-and-try gate). */
   pauseEnded?: boolean;
+  /**
+   * GTP fix-plan V1.1 C-review m8: the in-slide attempt came back `not_gradable`, so no
+   * verified attempt can open the solution now: said plainly, never a silent wait.
+   */
+  proofUngradable?: boolean;
   onShowSolution: () => Promise<ShowSolutionOutcome>;
 }) {
   const { t } = useI18n();
@@ -81,8 +87,13 @@ export function HeldScenePanel({
         </p>
       ) : null}
       {locked ? (
-        <p className="mt-2 text-xs text-gray-600 dark:text-gray-300">
-          {t('activity.held.solutionLocked')}
+        <p
+          className="mt-2 text-xs text-gray-600 dark:text-gray-300"
+          {...(proofUngradable ? { role: 'status' } : {})}
+        >
+          {proofUngradable
+            ? t('activity.held.attemptUngradable')
+            : t('activity.held.solutionLocked')}
         </p>
       ) : null}
       {waitsForPause ? (
