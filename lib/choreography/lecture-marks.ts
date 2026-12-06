@@ -75,8 +75,16 @@ export function endsLectureMark(actions: readonly Action[], index: number): bool
  * again when it ends, unless another reveal still active names them; the revealed order is
  * the order of first appearance. A jump or reload to the `until` action never flashes the
  * ended mark.
+ *
+ * GTP fix-plan V1.1 F4-review m3: `untilPending` — the action at `index` has NOT started yet
+ * (a released scene adopted while its activity is open): a mark whose `until` names it is
+ * still on screen; the next step ends it as that action starts (`endLectureMarksAt`).
  */
-export function lectureMarksBefore(actions: readonly Action[], index: number): LectureMarksState {
+export function lectureMarksBefore(
+  actions: readonly Action[],
+  index: number,
+  options: { untilPending?: boolean } = {},
+): LectureMarksState {
   const end = Math.max(0, Math.min(index, actions.length));
   const active: number[] = [];
   for (let i = 0; i < end; i++) {
@@ -86,7 +94,7 @@ export function lectureMarksBefore(actions: readonly Action[], index: number): L
     actions,
     active.filter((i) => {
       const until = untilIndexOf(actions, i);
-      return until < 0 || until > index;
+      return until < 0 || until > index || (options.untilPending === true && until === index);
     }),
   );
 }

@@ -11,6 +11,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { PlaybackEngine } from '@/lib/playback/engine';
+import { useLectureMarksStore } from '@/lib/store/lecture-marks';
 import type { Action } from '@/lib/types/action';
 import type { Scene } from '@/lib/types/stage';
 import type { ActionEngine } from '@/lib/action/engine';
@@ -143,6 +144,41 @@ describe('D3-review-2: adoptScene takes the released scene in place', () => {
     expect(engine.completeActivity('act')).toBe(true);
     await flush();
     expect(onSpeechStart).toHaveBeenLastCalledWith('speech sp-solution');
+  });
+
+  // GTP fix-plan V1.1 F4-review m3: adopted while the activity is open, the action after it has
+  // not started, so a mark whose `until` names it stays on screen; the next step ends it.
+  it('F4-review m3: a mark whose until is the next action survives adoption, then ends on time', async () => {
+    const mark = {
+      id: 'an-1',
+      type: 'annotate',
+      elementId: 'el-a',
+      mark: 'box',
+      until: 'sp-solution',
+    } as unknown as Action;
+    const heldWithMark = sceneOf([speech('sp-0'), mark, speech('sp-1'), activity('act')]);
+    const releasedWithMark = sceneOf([
+      speech('sp-0'),
+      mark,
+      speech('sp-1'),
+      activity('act'),
+      speech('sp-solution'),
+      speech('sp-next'),
+    ]);
+    const onSpeechStart = vi.fn();
+    const engine = new PlaybackEngine([heldWithMark], createActionEngine(), createAudioPlayer(), {
+      onActivityStart: vi.fn(),
+      onSpeechStart,
+    });
+    await toActivity(engine);
+    expect(engine.getActiveActivityId()).toBe('act');
+    expect(useLectureMarksStore.getState().annotations.map((a) => a.id)).toEqual(['an-1']);
+    expect(engine.adoptScene(releasedWithMark)).toBe(true);
+    expect(useLectureMarksStore.getState().annotations.map((a) => a.id)).toEqual(['an-1']);
+    expect(engine.completeActivity('act')).toBe(true);
+    await flush();
+    expect(onSpeechStart).toHaveBeenLastCalledWith('speech sp-solution');
+    expect(useLectureMarksStore.getState().annotations).toEqual([]);
   });
 
   it('refuses, changing nothing: another scene, or the position is not in the released scene', async () => {

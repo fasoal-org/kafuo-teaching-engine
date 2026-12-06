@@ -53,13 +53,18 @@ export function applyLectureMark(sceneId: string, action: AnnotateAction | Revea
   });
 }
 
-/** The marks of scene `sceneId` when playback stands at `index` (jump, replay, reload). */
+/**
+ * The marks of scene `sceneId` when playback stands at `index` (jump, replay, reload).
+ * F4-review m3: `untilPending` keeps a mark whose `until` is the not-yet-started action at
+ * `index` (`lectureMarksBefore`).
+ */
 export function restoreLectureMarksAt(
   sceneId: string | null | undefined,
   actions: readonly Action[],
   index: number,
+  options: { untilPending?: boolean } = {},
 ): void {
-  const next = lectureMarksBefore(actions, index);
+  const next = lectureMarksBefore(actions, index, options);
   const current = useLectureMarksStore.getState();
   if (isEmpty(next) && isEmpty(current)) return;
   useLectureMarksStore.setState({ sceneId: sceneId ?? null, ...next });
