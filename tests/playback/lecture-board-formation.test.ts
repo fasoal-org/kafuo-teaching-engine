@@ -40,6 +40,9 @@ const speech = (id: string, text = `line ${id}`): Action =>
  * estimate, 240 ms a word). The step below forms for 4,600 ms, so its speech is long
  * enough (20 words, 4,800 ms) for the authored timing to stand, as the generation fit rule
  * (`fitFormationToSpeech`) guarantees for a generated step.
+ * EXPECTATION CHANGED (WB01 fit): `s1` was `line s1` (2 words) before E2; with the clip fit a
+ * 2-word step would shrink the formation, so the fixture's step speech was lengthened to
+ * keep the authored 700 ms parts these timing tests assert.
  */
 const STEP_SPEECH = Array.from({ length: 20 }, () => 'word').join(' ');
 const verb = (id: string, type: string): Action => ({ id, type }) as Action;
