@@ -849,6 +849,29 @@ function hasStandaloneToken(text: string, token: string): boolean {
 }
 
 /**
+ * GTP fix-plan V1.1 F7-followup (F4 letter rule): `text` names the option `token` — a
+ * one-letter token only in an option-reference form ("A)", "(A)", "option A", "answer A",
+ * «الخيار أ», «الإجابة (أ)», «أ)»), never as a bare word (the article in "A common
+ * mistake…"); a longer value (an option value word) as a standalone token, as before.
+ */
+function namesOption(text: string, token: string): boolean {
+  if (token.trim() === '') return false;
+  if ([...token].length > 1) return hasStandaloneToken(text, token);
+  const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const letter = token === 'أ' ? '[أاإآ]' : escaped;
+  const start = '(?:^|[^\\p{L}\\p{N}])';
+  const end = '(?![\\p{L}\\p{N}])';
+  // The letter keeps its case ("the answer a student gives" is no reference to A).
+  const words =
+    '(?:[Oo]ption|OPTION|[Aa]nswer|ANSWER|[Cc]hoice|CHOICE|الخيار|الاختيار|الإجابة|الاجابة|الإجابه|الاجابه|الجواب)';
+  return [
+    `${start}\\(\\s*${letter}\\s*\\)`,
+    `${start}${letter}\\s*\\)`,
+    `${start}${words}\\s*\\(?\\s*${letter}\\s*\\)?${end}`,
+  ].some((form) => new RegExp(form, 'u').test(text));
+}
+
+/**
  * GTP fix-plan V1.1 D1-review (backend F4 review Minor 4, the option-rationale trust
  * boundary): whether a WRONG option's authored rationale gives the answer away — it names a
  * correct option by its letter (its value, the key, or its position), by its label (the whole
@@ -873,7 +896,7 @@ export function rationaleRevealsAnswer(
       OPTION_LETTERS_LATIN[option.index],
       OPTION_LETTERS_ARABIC[option.index],
     ].filter((letter): letter is string => typeof letter === 'string' && letter !== '');
-    if (letters.some((letter) => hasStandaloneToken(rationale, letter))) return true;
+    if (letters.some((letter) => namesOption(rationale, letter))) return true;
     const label = normalizeGuideText(option.label).trim();
     if (label !== '' && spaced.includes(` ${label} `)) return true;
     const own = [...wordsOf(option.label)].filter((word) => !asked.has(word));

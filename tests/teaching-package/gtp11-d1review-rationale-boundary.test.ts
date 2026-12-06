@@ -72,8 +72,10 @@ const rationaleOf = (activity: ActivityAction, value: string) =>
 const KEEP = 'الجمع المتكرر صحيح لكنه طويل ولا يسهّل الضرب.';
 
 describe('D1-review (F4 Minor 4): a wrong option rationale never gives the answer away', () => {
+  // F7-followup (EXPECTATION CHANGED, labelled; was the bare 'هذا خطأ، الصحيح هو A.'): a
+  // letter names an option only in an option-reference form.
   it.each([
-    ['its letter (value / key)', 'هذا خطأ، الصحيح هو A.'],
+    ['its letter (value / key)', 'هذا خطأ، الصحيح هو (A).'],
     ['its Arabic position letter', 'الجواب الصحيح هو الخيار أ وليس هذا.'],
     ['its whole label', 'الجمع المتكرر طويل، والأسهل خاصية التوزيع.'],
     ['the bound guide model answer', `الأسهل أن ${MODEL}.`],
@@ -112,19 +114,43 @@ describe('D1-review (F4 Minor 4): a wrong option rationale never gives the answe
     expect(rationaleOf(activity, 'A')).toBe(own);
   });
 
+  it('a letter names an option only in an option-reference form (English and Arabic)', () => {
+    const first = [{ label: 'distributive property', value: 'A', index: 0 }];
+    const reveals = (text: string) => rationaleRevealsAnswer(text, first, 'Which method?');
+    for (const named of [
+      'The right one is A) because it splits the number.',
+      'Pick (A) instead.',
+      'Look at option A again.',
+      'The answer A is easier.',
+      'الخيار أ هو الأسهل.',
+      'الإجابة (أ) أسهل.',
+      'أ) هي الطريقة الأسهل.',
+    ]) {
+      expect(reveals(named), named).toBe(true);
+    }
+    for (const bare of [
+      'A common mistake is to add the numbers again and again.',
+      'This takes A lot of steps.',
+      'The answer a student gives first is often a sum.',
+      'حرف أ وحده لا يعني شيئًا هنا.',
+    ]) {
+      expect(reveals(bare), bare).toBe(false);
+    }
+  });
+
   it('the advisory code is recorded on every gate path; never a re-ask', async () => {
     const onCodes = vi.fn();
     const reask = vi.fn(async () => [] as Action[]);
-    const settled = await settleActivityGate(gate(), [choice('الصحيح هو A') as Action], reask, {
+    const settled = await settleActivityGate(gate(), [choice('الصحيح هو (A)') as Action], reask, {
       onCodes,
     });
     expect(reask).not.toHaveBeenCalled();
     expect(onCodes).toHaveBeenCalledWith([ACTIVITY_OPTION_RATIONALE_DROPPED]);
     expect(rationaleOf(settled[0] as ActivityAction, 'B')).toBeUndefined();
 
-    const trimmed = gateTrimmedNarration(gate(), [choice('الصحيح هو A') as Action]);
+    const trimmed = gateTrimmedNarration(gate(), [choice('الصحيح هو (A)') as Action]);
     expect(trimmed.codes).toContain(ACTIVITY_OPTION_RATIONALE_DROPPED);
-    const stripped = stripActivityGate(gate(), [choice('الصحيح هو A') as Action]);
+    const stripped = stripActivityGate(gate(), [choice('الصحيح هو (A)') as Action]);
     expect(stripped.rationalesDropped).toBe(true);
     expect(stripActivityGate(gate(), [choice(KEEP) as Action]).rationalesDropped).toBe(false);
   });
