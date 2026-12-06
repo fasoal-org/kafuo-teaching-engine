@@ -25,7 +25,10 @@
  * label drawn before its point → `WB_DIAGRAM_ORDER` (unverifiable: teaching order).
  * V11: one compare region without the other → `WB_COMPARE_UNPAIRED`; two inferred frames
  * whose scales differ by more than 5% → `WB_COMPARE_SCALE_MISMATCH` (both unverifiable;
- * the enforce screen blocks them on g5.v16, GTP Fix Plan V1.1 E5 WB09).
+ * the enforce screen blocks them on g5.v16, GTP Fix Plan V1.1 E5 WB09). GTP V1.1 E-review
+ * M2: with `compareBasis` (the g5.v16 screen) a scale difference keeps that code only when
+ * the same-basis check confirms both axes (same quantity and unit in both frames); else it
+ * is `WB_COMPARE_SCALE_UNCONFIRMED` (unverifiable, not blocking).
  *
  * GTP Fix Plan V1.1 E5:
  * - WB02 (V10): the joined line drawn before every one of its bound points is out of order
@@ -45,6 +48,7 @@
 import { evaluate, parseMath, type MathNode } from '@/lib/math-evaluator';
 import { normalizeArithmetic } from '@/lib/server/teaching-package/agent-review-arithmetic';
 
+import { normalizeUnit } from './board-notation';
 import {
   finding,
   isLatex,
@@ -435,31 +439,68 @@ function scienceAxisFindings(axes: Axes, labels: AxisLabels): BoardFinding[] {
   ];
 }
 
-/** GTP V1.1 E5 WB09: the two compare frames measure the same quantities in the same units. */
-function basisFindings(right: AxisLabels, left: AxisLabels): BoardFinding[] {
+/** How one axis of the two compare frames reads (GTP V1.1 E-review M2). */
+type AxisBasis = 'same' | 'unlabelled' | 'name-differs' | 'unit-differs' | 'unit-unverified';
+
+function axisBasis(a: BoardItem | null, b: BoardItem | null): AxisBasis {
+  if (!a || !b) return 'unlabelled';
+  const textA = labelTextOf(a);
+  const textB = labelTextOf(b);
+  if (quantityOf(textA) !== quantityOf(textB)) return 'name-differs';
+  const unitA = axisUnitOf(textA);
+  const unitB = axisUnitOf(textB);
+  if (unitA === null && unitB === null) return 'same';
+  if (unitA === null || unitB === null) return 'unit-unverified';
+  const canonicalA = normalizeUnit(unitA);
+  const canonicalB = normalizeUnit(unitB);
+  if (canonicalA !== null && canonicalB !== null)
+    return canonicalA === canonicalB ? 'same' : 'unit-differs';
+  return unitA === unitB ? 'same' : 'unit-unverified';
+}
+
+/**
+ * GTP V1.1 E5 WB09: the two compare frames measure the same quantities in the same units.
+ * GTP V1.1 E-review M2: units are compared after normalisation (`normalizeUnit`: Arabic and
+ * Latin symbols, TeX and text forms); only the same quantity in two known, different units
+ * fails (`t (s)` beside `t (min)`). Different quantity names (`x–t` beside `v–t`, `f` beside
+ * `f′`) are flagged for review only, whatever their units; a unit outside the vocabulary or
+ * on one side only is unverifiable. `confirmed`: both axes are labelled in both frames with
+ * the same quantity and unit — only then is a scale difference a known-incorrect comparison.
+ */
+function basisFindings(
+  right: AxisLabels,
+  left: AxisLabels,
+): { findings: BoardFinding[]; confirmed: boolean } {
   const units: string[] = [];
+  const unverified: string[] = [];
   const names: string[] = [];
+  let confirmed = true;
   for (const axis of ['x', 'y'] as const) {
     const a = right[axis];
     const b = left[axis];
+    const basis = axisBasis(a, b);
+    if (basis !== 'same') confirmed = false;
     if (!a || !b) continue;
-    const textA = labelTextOf(a);
-    const textB = labelTextOf(b);
-    const unitA = axisUnitOf(textA);
-    const unitB = axisUnitOf(textB);
-    if (unitA !== null && unitB !== null && unitA !== unitB) units.push(a.id, b.id);
-    else if (quantityOf(textA) !== quantityOf(textB)) names.push(a.id, b.id);
+    if (basis === 'unit-differs') units.push(a.id, b.id);
+    else if (basis === 'unit-unverified') unverified.push(a.id, b.id);
+    else if (basis === 'name-differs') names.push(a.id, b.id);
   }
-  return [
-    ...(units.length > 0 ? [finding('WB_COMPARE_BASIS_MISMATCH', 'fail', units)] : []),
-    ...(names.length > 0 ? [finding('WB_COMPARE_LABEL_MISMATCH', 'unverifiable', names)] : []),
-  ];
+  return {
+    confirmed,
+    findings: [
+      ...(units.length > 0 ? [finding('WB_COMPARE_BASIS_MISMATCH', 'fail', units)] : []),
+      ...(unverified.length > 0
+        ? [finding('WB_COMPARE_BASIS_MISMATCH', 'unverifiable', unverified)]
+        : []),
+      ...(names.length > 0 ? [finding('WB_COMPARE_LABEL_MISMATCH', 'unverifiable', names)] : []),
+    ],
+  };
 }
 
 /** V3 + V10 + V11 over one phase (+ the GTP V1.1 E5 checks, see the header). */
 export function graphFindings(
   phase: BoardPhase,
-  ctx?: { subjectCode?: string | null },
+  ctx?: { subjectCode?: string | null; compareBasis?: boolean },
 ): GraphValidation {
   const findings: BoardFinding[] = [];
   const frames: GraphFrame[] = [];
@@ -517,13 +558,23 @@ export function graphFindings(
   } else if (present.length === 2) {
     const right = analyses.get('compare_right')?.frame;
     const left = analyses.get('compare_left')?.frame;
+    const rightLabels = labelsByRegion.get('compare_right');
+    const leftLabels = labelsByRegion.get('compare_left');
+    const basis =
+      rightLabels && leftLabels
+        ? basisFindings(rightLabels, leftLabels)
+        : { findings: [], confirmed: false };
     if (right && left) {
       const differ = (a: number, b: number) =>
         Math.max(a, b) / Math.min(a, b) - 1 > SCALE_TOLERANCE;
       if (differ(right.sx, left.sx) || differ(right.sy, left.sy))
         findings.push(
           finding(
-            'WB_COMPARE_SCALE_MISMATCH',
+            // GTP V1.1 E-review M2: on the g5.v16 screen (`compareBasis`) only a comparison
+            // on a confirmed same basis keeps the blocking code; any other is for review.
+            ctx?.compareBasis && !basis.confirmed
+              ? 'WB_COMPARE_SCALE_UNCONFIRMED'
+              : 'WB_COMPARE_SCALE_MISMATCH',
             'unverifiable',
             phase.items
               .filter((item) => COMPARE.includes(item.region as Region))
@@ -531,9 +582,7 @@ export function graphFindings(
           ),
         );
     }
-    const rightLabels = labelsByRegion.get('compare_right');
-    const leftLabels = labelsByRegion.get('compare_left');
-    if (rightLabels && leftLabels) findings.push(...basisFindings(rightLabels, leftLabels));
+    findings.push(...basis.findings);
   }
   return { findings, frames };
 }

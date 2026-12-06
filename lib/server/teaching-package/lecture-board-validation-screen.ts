@@ -148,6 +148,8 @@ export function screenLectureBoardValidation(
       ...(ctx.subjectCode ? { subjectCode: ctx.subjectCode } : {}),
       // GTP V1.1 WB10: overlap on the board as it stands at each cursor (enforce only).
       cursorLayout: true,
+      // GTP V1.1 E-review M2: a compare scale difference blocks only on a confirmed basis.
+      compareBasis: true,
     });
     const codes = result.findings.map((finding) => finding.code);
     const verdict = codes.some((code) => V16_BLOCKING_CODES.has(code)) ? 'fail' : result.verdict;

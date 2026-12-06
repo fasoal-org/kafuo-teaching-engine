@@ -73,7 +73,10 @@ export function validateBoardActions(
       ...layoutFindings(phase, { cursor: ctx.cursorLayout === true }),
       ...reactionFindings(phase),
     );
-    const graph = graphFindings(phase, { subjectCode: ctx.subjectCode });
+    const graph = graphFindings(phase, {
+      subjectCode: ctx.subjectCode,
+      compareBasis: ctx.compareBasis === true,
+    });
     findings.push(...graph.findings);
     frames.push(...graph.frames);
   }

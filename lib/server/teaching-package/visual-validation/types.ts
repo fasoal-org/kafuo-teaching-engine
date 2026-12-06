@@ -30,6 +30,11 @@ export interface BoardValidationContext {
    * g5.v16 enforce screen). Absent: the whole-phase check (every pinned run).
    */
   cursorLayout?: boolean;
+  /**
+   * GTP V1.1 E-review M2: a compare scale difference blocks only on a confirmed same basis
+   * (the g5.v16 enforce screen). Absent: `WB_COMPARE_SCALE_MISMATCH` as before.
+   */
+  compareBasis?: boolean;
 }
 
 /**

@@ -9,6 +9,7 @@ import {
   axisUnitOf,
   graphFindings,
 } from '@/lib/server/teaching-package/visual-validation/board-graph';
+import { normalizeUnit } from '@/lib/server/teaching-package/visual-validation/board-notation';
 import {
   boardPhases,
   type BoardActionInput,
@@ -50,6 +51,49 @@ const compareWithLabels = (right: [string, string], left: [string, string]) => [
   text('ry', right[1], 570, 90, 'compare_right'),
   text('lx', left[0], 450, 490, 'compare_left'),
   text('ly', left[1], 110, 90, 'compare_left'),
+];
+
+/** GTP V1.1 E-review M2: the g5.v16 screen's reading (`compareBasis`). */
+const graphOfScreen = (actions: BoardActionInput[]) => {
+  const [phase] = boardPhases(actions);
+  return graphFindings(phase!, { compareBasis: true }).findings;
+};
+
+const latex = (
+  elementId: string,
+  tex: string,
+  x: number,
+  y: number,
+  region: string,
+): BoardActionInput =>
+  ({
+    type: 'wb_draw_latex',
+    elementId,
+    latex: tex,
+    x,
+    y,
+    width: 80,
+    height: 30,
+    region,
+  }) as unknown as BoardActionInput;
+
+/**
+ * F-REG-01 with the right point relabelled `(0.75، 8.25)`: both frames at scale 40 (no scale
+ * difference), with axis labels added per region (`null`: none on that axis).
+ */
+const sameScaleWithLabels = (
+  right: [string | null, string | null],
+  left: [string | null, string | null],
+) => [
+  ...boardInputOf(fixture('F-REG-01')).map((action) =>
+    (action as { content?: unknown }).content === '(1، 11)'
+      ? ({ ...action, content: '(0.75، 8.25)' } as BoardActionInput)
+      : action,
+  ),
+  ...(right[0] ? [text('rx', right[0], 930, 490, 'compare_right')] : []),
+  ...(right[1] ? [text('ry', right[1], 570, 90, 'compare_right')] : []),
+  ...(left[0] ? [text('lx', left[0], 450, 490, 'compare_left')] : []),
+  ...(left[1] ? [text('ly', left[1], 110, 90, 'compare_left')] : []),
 ];
 
 /**
@@ -111,6 +155,83 @@ describe('WB09 comparison on the same basis', () => {
   it('two functions of the same variable share a basis (f(x) and g(x))', () => {
     const findings = graphOf(compareWithLabels(['x', 'f(x)'], ['x', 'g(x)']));
     expect(findings.map((item) => item.code)).toEqual(['WB_COMPARE_SCALE_MISMATCH']);
+  });
+
+  it('M2: x–t beside v–t is a comparison of different quantities, never a basis failure', () => {
+    const labels = compareWithLabels(['t (s)', 'x (m)'], ['t (s)', 'v (m/s)']);
+    const findings = graphOf(labels);
+    expect(findings.filter((item) => item.verdict === 'fail')).toEqual([]);
+    expect(findings).toContainEqual({
+      code: 'WB_COMPARE_LABEL_MISMATCH',
+      verdict: 'unverifiable',
+      drawingIds: ['ry', 'ly'],
+    });
+    // The g5.v16 screen: the scale difference is not on a confirmed basis → for review only.
+    const screened = graphOfScreen(labels).map((item) => item.code);
+    expect(screened).toContain('WB_COMPARE_SCALE_UNCONFIRMED');
+    expect(screened).not.toContain('WB_COMPARE_SCALE_MISMATCH');
+  });
+
+  it('M2: f beside f′ (a function and its derivative) is flagged for review only', () => {
+    const labels = compareWithLabels(['x', 'f'], ['x', 'f′']);
+    expect(graphOf(labels)).toContainEqual({
+      code: 'WB_COMPARE_LABEL_MISMATCH',
+      verdict: 'unverifiable',
+      drawingIds: ['ry', 'ly'],
+    });
+    expect(graphOfScreen(labels).map((item) => item.code)).not.toContain(
+      'WB_COMPARE_SCALE_MISMATCH',
+    );
+  });
+
+  it('M2: م beside m and \\frac{m}{s} beside m/s are the same unit (equal scales: clean)', () => {
+    expect(graphOfScreen(sameScaleWithLabels(['t (ث)', 'x (م)'], ['t (s)', 'x (m)']))).toEqual([]);
+    expect(
+      graphOfScreen([
+        ...sameScaleWithLabels(['t (s)', null], ['t (s)', 'v (m/s)']),
+        latex('ry', 'v\\ (\\frac{m}{s})', 570, 90, 'compare_right'),
+      ]),
+    ).toEqual([]);
+    expect(
+      graphOfScreen(sameScaleWithLabels(['t (د)', 'v (م/ث²)'], ['t (min)', 'v (m/s^2)'])),
+    ).toEqual([]);
+  });
+
+  it('M2: a confirmed same basis with different scales still blocks on the g5.v16 screen', () => {
+    const codes = graphOfScreen(compareWithLabels(['t (ث)', 'x (م)'], ['t (s)', 'x (m)'])).map(
+      (item) => item.code,
+    );
+    expect(codes).toEqual(['WB_COMPARE_SCALE_MISMATCH']);
+    // Unlabelled frames (F-REG-01 as authored): the basis is not confirmed.
+    expect(graphOfScreen(boardInputOf(fixture('F-REG-01'))).map((item) => item.code)).toEqual([
+      'WB_COMPARE_SCALE_UNCONFIRMED',
+    ]);
+    // Pinned (no screen flag): the scale code is unchanged.
+    expect(graphOf(boardInputOf(fixture('F-REG-01'))).map((item) => item.code)).toEqual([
+      'WB_COMPARE_SCALE_MISMATCH',
+    ]);
+  });
+
+  it('M2: a unit outside the vocabulary that differs is unverifiable, not a failure', () => {
+    const findings = graphOf(compareWithLabels(['t (s)', 'p (foo)'], ['t (s)', 'p (bar)']));
+    expect(findings).toContainEqual({
+      code: 'WB_COMPARE_BASIS_MISMATCH',
+      verdict: 'unverifiable',
+      drawingIds: ['ry', 'ly'],
+    });
+    expect(findings.filter((item) => item.verdict === 'fail')).toEqual([]);
+  });
+
+  it('M2: normalizeUnit reads Arabic, Latin, TeX and text forms alike', () => {
+    expect(normalizeUnit('\\frac{m}{s}')).toBe('m/s');
+    expect(normalizeUnit('m/s')).toBe('m/s');
+    expect(normalizeUnit('م/ث')).toBe('m/s');
+    expect(normalizeUnit('\\mathrm{m}/\\mathrm{s}^{2}')).toBe('m/s^2');
+    expect(normalizeUnit('m/s²')).toBe('m/s^2');
+    expect(normalizeUnit('كم/س')).toBe('km/h');
+    expect(normalizeUnit('N\\cdot m')).toBe('N·m');
+    expect(normalizeUnit('foo')).toBeNull();
+    expect(normalizeUnit('m/s/s')).toBeNull();
   });
 
   it('reads a bracketed unit at the end of a label', () => {

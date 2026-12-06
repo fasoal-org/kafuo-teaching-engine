@@ -41,6 +41,79 @@ export const KNOWN_UNITS: ReadonlySet<string> = new Set(
   ),
 );
 
+/**
+ * GTP V1.1 E-review M2: the Arabic unit symbols (and spelled-out names) the textbooks
+ * write, read as the {@link KNOWN_UNITS} symbol they stand for. Only unambiguous forms.
+ */
+const ARABIC_UNITS: Readonly<Record<string, string>> = {
+  م: 'm',
+  متر: 'm',
+  سم: 'cm',
+  مم: 'mm',
+  كم: 'km',
+  ث: 's',
+  ثانية: 's',
+  د: 'min',
+  دقيقة: 'min',
+  س: 'h',
+  ساعة: 'h',
+  جم: 'g',
+  غ: 'g',
+  كجم: 'kg',
+  كغ: 'kg',
+  ملجم: 'mg',
+  ن: 'N',
+  نيوتن: 'N',
+  جول: 'J',
+  واط: 'W',
+  وات: 'W',
+  باسكال: 'Pa',
+  كلفن: 'K',
+  مول: 'mol',
+  لتر: 'L',
+  مل: 'mL',
+  أمبير: 'A',
+  فولت: 'V',
+  كولوم: 'C',
+  هرتز: 'Hz',
+};
+
+/** One unit factor (`m`, `s^2`, `ث²`) as its canonical symbol, or null when unknown. */
+function unitFactor(factor: string): string | null {
+  const match = /^(.+?)(\^-?\d+)?$/.exec(factor);
+  if (!match) return null;
+  const base = KNOWN_UNITS.has(match[1]!) ? match[1]! : ARABIC_UNITS[match[1]!];
+  return base ? `${base}${match[2] ?? ''}` : null;
+}
+
+/**
+ * GTP V1.1 E-review M2: a unit written in text or TeX, Latin or Arabic, in one canonical
+ * form (`\frac{m}{s}`, `m/s`, `م/ث` → `m/s`; `m/s²`, `m/s^{2}` → `m/s^2`), or null when a
+ * factor is not in the vocabulary (the caller cannot tell two such units apart).
+ */
+export function normalizeUnit(unit: string): string | null {
+  const text = unit
+    .replace(/\\(?:mathrm|text|textrm|operatorname)\s*\{([^{}]*)\}/g, '$1')
+    .replace(/\^\s*\{\s*(-?\d+)\s*\}/g, '^$1')
+    .replace(/\\[dt]?frac\s*\{([^{}]*)\}\s*\{([^{}]*)\}/g, '$1/$2')
+    .replace(/\\(?:cdot|times)(?![A-Za-z])/g, '·')
+    .replace(/\\[,;:! ]/g, '')
+    .replace(/[{}\s]/g, '')
+    .replace(/[⋅*]/g, '·')
+    .replace(/²/g, '^2')
+    .replace(/³/g, '^3');
+  if (text === '' || text.includes('\\')) return null;
+  const parts = text.split('/');
+  if (parts.length > 2) return null;
+  const canonical: string[] = [];
+  for (const part of parts) {
+    const factors = part.split('·').map(unitFactor);
+    if (factors.some((factor) => factor === null)) return null;
+    canonical.push(factors.join('·'));
+  }
+  return canonical.join('/');
+}
+
 /** Board TeX with `\mathrm{…}` and every command name removed. */
 function texSkeleton(tex: string): string {
   return tex.replace(/\\mathrm\s*\{[^{}]*\}/g, ' ').replace(/\\[A-Za-z]+/g, ' ');

@@ -289,10 +289,67 @@ describe('GTP DG4-L6: guarded WP5 boards through the screen', () => {
     expect(JSON.stringify(withoutLectureBoard(scene))).not.toContain('wb_transform');
   });
 
+  /**
+   * GTP V1.1 E-review M2: the guarded F-REG-01 (scales 30 and 40) with axis labels written
+   * in its board phase (before its `wb_clear`) at each axis's far end.
+   */
+  const labelledCompare = (right: [string, string], left: [string, string]) => {
+    const { scene, ctx } = guarded('F-REG-01');
+    const label = (elementId: string, content: string, x: number, y: number, region: string) => ({
+      type: 'wb_draw_text',
+      elementId,
+      region,
+      content,
+      x,
+      y,
+      width: 80,
+      height: 30,
+      fontSize: 20,
+    });
+    const clear = scene.actions.findIndex(
+      (action) => (action as { type: string }).type === 'wb_clear',
+    );
+    scene.actions.splice(
+      clear,
+      0,
+      label('rx', right[0], 930, 490, 'compare_right'),
+      label('ry', right[1], 570, 90, 'compare_right'),
+      label('lx', left[0], 450, 490, 'compare_left'),
+      label('ly', left[1], 110, 90, 'compare_left'),
+    );
+    return { scene, ctx };
+  };
+
+  it('M2: F-REG-01 on a confirmed same basis (t, x in s, m / ث, م): the scale mismatch blocks', () => {
+    const { scene, ctx } = labelledCompare(['t (ث)', 'x (م)'], ['t (s)', 'x (m)']);
+    expect(screenLectureBoardValidation(scene, { ...ctx, mode: 'enforce' })).toBe('stripped');
+    expect((scene.visualValidation as { board: { codes: string[] } }).board.codes).toContain(
+      'WB_COMPARE_SCALE_MISMATCH',
+    );
+  });
+
+  it('M2: F-REG-01 as authored (no axis labels): the scale difference is kept for review', () => {
+    const { scene, ctx } = guarded('F-REG-01');
+    const board = boardOf(scene.actions);
+    expect(screenLectureBoardValidation(scene, { ...ctx, mode: 'enforce' })).toBe('unverified');
+    expect(boardOf(scene.actions)).toEqual(board);
+    expect((scene.visualValidation as { board: { codes: string[] } }).board.codes).toContain(
+      'WB_COMPARE_SCALE_UNCONFIRMED',
+    );
+  });
+
   it.each([
-    ['F-REG-01', 'WB_COMPARE_SCALE_MISMATCH'],
-    ['F-REG-02', 'WB_COMPARE_UNPAIRED'],
-  ])(
+    ['x–t beside v–t', ['t (s)', 'x (m)'], ['t (s)', 'v (m/s)']],
+    ['f beside f′', ['x', 'f'], ['x', 'f′']],
+  ] as const)('M2: %s is never stripped', (_, right, left) => {
+    const { scene, ctx } = labelledCompare([...right], [...left]);
+    expect(screenLectureBoardValidation(scene, { ...ctx, mode: 'enforce' })).not.toBe('stripped');
+    expect((scene.visualValidation as { board: { codes: string[] } }).board.codes).toContain(
+      'WB_COMPARE_LABEL_MISMATCH',
+    );
+  });
+
+  it.each([['F-REG-02', 'WB_COMPARE_UNPAIRED']])(
     'T4 %s: V11 %s blocks on g5.v16 (GTP V1.1 E5 WB09): the board is stripped, the speech kept',
     (id, code) => {
       const { scene, ctx } = guarded(id);
