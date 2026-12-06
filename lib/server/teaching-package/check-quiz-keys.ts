@@ -449,22 +449,52 @@ export function restatesBookItem(
   itemNumber: number | null,
 ): boolean {
   const stem = normalizeGuideText(stemText);
-  // The item's text; for a one-item check only (read whole: no item number), also its
-  // statement — every line after the box title that is not an instruction ending in
-  // «:», joined, so a statement wrapped over lines is matched whole (re-review N1;
-  // follow-on review: never another item's line, never one line of a wrapped one).
+  return bookStatementsOf(itemQuestion, itemNumber).some(
+    (book) => stem.includes(book) && negations(stem) === negations(book),
+  );
+}
+
+/**
+ * The normalized book statements a stem may restate: the item's text; for a one-item check
+ * only (read whole: no item number), also its statement — every line after the box title
+ * that is not an instruction ending in «:», joined, so a statement wrapped over lines is
+ * matched whole (re-review N1; follow-on review: never another item's line, never one
+ * line of a wrapped one).
+ */
+function bookStatementsOf(itemQuestion: string | null, itemNumber: number | null): string[] {
   const lines = (itemQuestion ?? '')
     .split('\n')
     .map((line) => line.trim())
     .filter((line) => line !== '');
   const statementLines = lines.slice(1).filter((line) => !/[:：]$/.test(line));
-  const statements = [
-    itemQuestion ?? '',
-    ...(itemNumber === null ? [statementLines.join(' ')] : []),
-  ]
+  return [itemQuestion ?? '', ...(itemNumber === null ? [statementLines.join(' ')] : [])]
     .map((text) => normalizeGuideText(text))
     .filter((text) => text.length >= 8);
-  return statements.some((book) => stem.includes(book) && negations(stem) === negations(book));
+}
+
+/**
+ * GTP fix-plan V1.1 C1, lead ruling 5 (g5.v16 only; the in-slide activity gate is its one
+ * caller): a bound true/false prompt with the book's OWN statement taken out, for the
+ * guide-answer guard to read. The statement is the question («كل عدد صحيح …» states no
+ * truth value); every other word of the prompt — an added «العبارة صحيحة» — is still read.
+ * Per sentence (the guard's own split, its end punctuation kept so a question still asks):
+ * a sentence that holds a whole statement loses that statement; nothing else changes.
+ */
+export function withoutBookStatement(
+  stemText: string,
+  itemQuestion: string | null,
+  itemNumber: number | null,
+): string {
+  const statements = bookStatementsOf(itemQuestion, itemNumber);
+  if (statements.length === 0) return stemText;
+  const parts: string[] = [];
+  for (const match of stemText.matchAll(/([^.!؟?؛;\n]+)([.!؟?؛;\n]*)/gu)) {
+    const body = match[1]!;
+    const normalized = normalizeGuideText(body);
+    const book = statements.find((statement) => normalized.includes(statement));
+    parts.push(`${book ? normalized.split(book).join(' ').trim() : body}${match[2] ?? ''}`);
+  }
+  return parts.join(' ');
 }
 
 /**

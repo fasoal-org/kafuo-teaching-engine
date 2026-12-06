@@ -24,7 +24,8 @@
  *   `independent_application` — else removed (a MATH step completion or guided discovery
  *   always leaves);
  * - the guide-answer guard's narration check over `activityGuardTexts` (D-7 truth values
- *   included), only when the outline has a guide plan;
+ *   included), only when the outline has a guide plan; a verified true/false binding's
+ *   restated book statement is the question and is not read (C1 lead ruling 5);
  * - the MATH pause rule (`mathPauseFinding`, one per scene with v6);
  * - a pause or activity on a non-slide scene (D-10): removed, never re-asked.
  *
@@ -49,6 +50,7 @@ import {
   type BindableGuideItem,
 } from '@/lib/server/teaching-package/activity-key-authority';
 import { isDevelopmentTeachingModel } from '@/lib/server/teaching-package/book-coverage';
+import { withoutBookStatement } from '@/lib/server/teaching-package/check-quiz-keys';
 import type { GuideAnswerGuard } from '@/lib/server/teaching-package/guide-answer-guard';
 import { subjectTeachingSkillFor } from '@/lib/server/teaching-package/subject-teaching-skills';
 import type { SceneOutline } from '@/lib/types/generation';
@@ -162,12 +164,26 @@ export function activityGateFor(
     : [];
   /** The academic and guide-leak codes of one structurally valid activity. */
   const activityCodes = (activity: Extract<Action, { type: 'activity' }>): ActivityGateCode[] => {
+    const verified = verifyActivityBinding(activity, bindable);
     const codes: ActivityGateCode[] = academicActivityFindings(activity, {
       subject,
       ...(mathSkill ? { mathSkill } : {}),
-      keyAuthority: verifyActivityBinding(activity, bindable)?.authority ?? null,
+      keyAuthority: verified?.authority ?? null,
     }).map((finding) => finding.code);
-    if (guarded && guarded.checkNarration(outline, activityGuardTexts(activity)).length > 0) {
+    // C1 lead ruling 5: a VERIFIED true/false binding restates the book's own statement,
+    // which is the question, not a leak («كل عدد صحيح …»); the guard reads the rest.
+    const guardRead =
+      activity.inputType === 'true_false' && verified?.item
+        ? {
+            ...activity,
+            prompt: withoutBookStatement(
+              activity.prompt ?? '',
+              verified.item.questionText,
+              verified.item.number,
+            ),
+          }
+        : activity;
+    if (guarded && guarded.checkNarration(outline, activityGuardTexts(guardRead)).length > 0) {
       codes.push('ACTIVITY_GUIDE_ANSWER_LEAK');
     }
     return codes;
