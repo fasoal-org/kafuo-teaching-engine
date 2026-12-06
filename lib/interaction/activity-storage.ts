@@ -611,7 +611,9 @@ function readPending(raw: string | null): PendingActivityOutcome | null {
       (entry.sync !== 'pending' && entry.sync !== 'failed') ||
       (entry.recordState !== undefined && entry.recordState !== 'uncertain') ||
       (entry.supersedesSubmissionKey !== undefined &&
-        typeof entry.supersedesSubmissionKey !== 'string')
+        typeof entry.supersedesSubmissionKey !== 'string') ||
+      // GTP fix-plan V1.1 B-review minor 10: the bound learner key, when present, is a string.
+      (entry.learnerKey !== undefined && typeof entry.learnerKey !== 'string')
     ) {
       return null;
     }

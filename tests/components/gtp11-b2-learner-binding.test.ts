@@ -135,6 +135,25 @@ describe('B2: every learner post carries the bound key', () => {
     expect(send).toHaveBeenCalledWith(expect.objectContaining({ learnerKey: KEY_A }));
   });
 
+  // GTP fix-plan V1.1 B-review minor 10: an outbox entry whose learnerKey is not a string is
+  // rejected like any other malformed entry (it is never posted), as the quiz outbox does.
+  it('B-review minor 10: an activity outbox entry with a non-string learnerKey is not read', () => {
+    const entry = {
+      submissionKey: 'act:a:1:bad',
+      stageId: STAGE,
+      sceneId: 's',
+      activityId: 'a',
+      outcome: 'answered' as const,
+      response: '5',
+      sync: 'pending' as const,
+      learnerKey: 7 as unknown as string,
+    };
+    savePendingOutcome(KEY_A, entry);
+    expect(pendingActivityOutcomes(KEY_A, { stageId: STAGE })).toEqual([]);
+    savePendingOutcome(KEY_A, { ...entry, submissionKey: 'act:a:1:ok', learnerKey: KEY_A });
+    expect(pendingActivityOutcomes(KEY_A, { stageId: STAGE })).toHaveLength(1);
+  });
+
   it('a learner_changed refusal: nothing recorded, never retried, stage-meta re-asked', async () => {
     const refused = vi.fn(async () =>
       Response.json({ error: { code: 'learner_changed', retryable: false } }, { status: 409 }),
