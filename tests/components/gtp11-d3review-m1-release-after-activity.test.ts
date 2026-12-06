@@ -650,6 +650,75 @@ describe('D3-review M1: the released scene waits until the activity ends', () =>
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(mocks.log).toEqual([]);
   });
+
+  // ── GTP fix-plan V1.1 F4-review: a re-read slower than RELEASE_WAIT_MS (5 s) ─────────────
+
+  /** Grade a verified attempt, then Done with a re-read that outlasts the 5 s limit. */
+  async function doneWithSlowReread() {
+    await mountAtProof();
+    await act(async () => {
+      await gradeRemote()(answer);
+      await settle();
+    });
+    let release!: (response: Response) => void;
+    fetchMock.mockImplementation(() => new Promise<Response>((resolve) => (release = resolve)));
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      await act(async () => {
+        (mocks.panelProps!.onDone as (id: string) => void)(proof.id);
+        await vi.advanceTimersByTimeAsync(5001);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+    // Past the limit the lecture went on (the activity completed), nothing released yet.
+    expect(mocks.log).toEqual(['complete:act-proof']);
+    expect(storedScene().attemptBoundary).toBeDefined();
+    return (response: Response) => release(response);
+  }
+
+  it('a late re-read past the limit is still adopted in place, back to the solution', async () => {
+    const release = await doneWithSlowReread();
+    await act(async () => {
+      release(Response.json(releasedScene));
+      await settle();
+    });
+    expect(storedScene().attemptBoundary).toBeUndefined();
+    expect(mocks.engines).toHaveLength(1);
+    expect(mocks.log).toEqual([
+      'complete:act-proof',
+      'adopt:sp-1,act-proof,sp-solution,sp-next',
+      'jump:2:true',
+    ]);
+  });
+
+  it('a late re-read that comes back held releases nothing', async () => {
+    const release = await doneWithSlowReread();
+    await act(async () => {
+      release(Response.json(heldScene));
+      await settle();
+    });
+    expect(storedScene().attemptBoundary).toBeDefined();
+    expect(mocks.log).toEqual(['complete:act-proof']);
+  });
+
+  it('a late re-read after the learner left the scene is superseded: never written', async () => {
+    const release = await doneWithSlowReread();
+    const other = { ...heldScene, id: 'scene-other', attemptBoundary: undefined, order: 1 };
+    await act(async () => {
+      (useStageStore as unknown as { setState: (s: unknown) => void }).setState({
+        scenes: [heldScene, other],
+        currentSceneId: 'scene-other',
+      });
+      await settle();
+    });
+    await act(async () => {
+      release(Response.json(releasedScene));
+      await settle();
+    });
+    expect(storedScene().attemptBoundary).toBeDefined();
+    expect(mocks.log.filter((entry) => entry.startsWith('adopt:'))).toEqual([]);
+  });
 });
 
 /**

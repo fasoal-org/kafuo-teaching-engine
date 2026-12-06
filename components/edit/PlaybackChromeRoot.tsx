@@ -500,6 +500,10 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
               ? attemptReleaseRef.current.takeRelease(sceneId)
               : null;
           const released = reread ? await withinLimit(reread, RELEASE_WAIT_MS) : null;
+          // GTP fix-plan V1.1 F4-review: past the limit the lecture goes on, but the re-read is
+          // kept: a late release is still adopted in place (`handleReleasedScene`, the same
+          // refusal rules), unless the scene was left meanwhile.
+          if (reread && !released) attemptReleaseRef.current.releaseLate(reread);
           if (released && engineRef.current === engine) {
             if (!adoptReleasedScene(released)) {
               // The engine refused: rebuilt on the released scene (never a scene switch),

@@ -62,6 +62,14 @@ export interface AttemptReleaseState {
   takeRelease: (sceneId: string) => Promise<Scene | null> | null;
   /** D3-review-2: swap a released scene from {@link takeRelease} into the store. */
   commitRelease: (released: Scene) => void;
+  /**
+   * GTP fix-plan V1.1 F4-review: the caller stopped waiting for the re-read `read` (from
+   * {@link takeRelease}) past its limit. Its late result is still adopted, the way every other
+   * release of this hook is (`options.onReleased`, then the store swap), unless it is
+   * superseded meanwhile: the scene was left or re-entered, or is no longer held. A re-read
+   * that comes back held (null) or fails changes nothing.
+   */
+  releaseLate: (read: Promise<Scene | null>) => void;
 }
 
 /** Contract K5 (BE-review-2 m-B): the graded results that prove an attempt. */
@@ -146,6 +154,11 @@ interface DeferredRelease {
   anchorActionId: string | null;
 }
 
+/** F4-review: a re-read taken by {@link AttemptReleaseState.takeRelease}, still in flight. */
+interface TakenRelease extends DeferredRelease {
+  read: Promise<Scene | null>;
+}
+
 export function useAttemptRelease(
   stageId: string | null | undefined,
   scene: Scene | null | undefined,
@@ -179,6 +192,12 @@ export function useAttemptRelease(
     (anchor: string | null) => (released: Scene) => onReleasedRef.current?.(released, anchor),
     [],
   );
+  // F4-review: the scene and its held activity now, for a late re-read's supersede check.
+  const currentRef = useRef({ sceneId, heldActivityId });
+  useEffect(() => {
+    currentRef.current = { sceneId, heldActivityId };
+  });
+  const takenRef = useRef<TakenRelease | null>(null);
 
   // Every entry into a held scene: one re-read (a release recorded since, e.g. the
   // exercise's attempt quiz answered meanwhile). Staying on the scene asks no more.
@@ -211,12 +230,35 @@ export function useAttemptRelease(
       if (!taken || !stageId || !heldActivityId || takeSceneId !== sceneId) return null;
       if (taken.sceneId !== sceneId || taken.entry !== entryRef.current) return null;
       setDeferred(null);
-      return readReleasedScene(stageId, taken.sceneId);
+      const read = readReleasedScene(stageId, taken.sceneId);
+      takenRef.current = { ...taken, read };
+      return read;
     },
     [heldActivityId, sceneId, setDeferred, stageId],
   );
 
   const commitRelease = useCallback((released: Scene) => swapInReleasedScene(released), []);
+
+  const releaseLate = useCallback(
+    (read: Promise<Scene | null>) => {
+      const taken = takenRef.current;
+      if (!taken || taken.read !== read) return;
+      takenRef.current = null;
+      read.then(
+        (released) => {
+          if (!released) return;
+          const current = currentRef.current;
+          // Superseded: the scene was left or re-entered, or is no longer held. Never written.
+          if (taken.entry !== entryRef.current || taken.sceneId !== current.sceneId) return;
+          if (!current.heldActivityId) return;
+          beforeSwap(taken.anchorActionId)(released);
+          swapInReleasedScene(released);
+        },
+        () => {},
+      );
+    },
+    [beforeSwap],
+  );
 
   const showSolution = useCallback(async (): Promise<ShowSolutionOutcome> => {
     if (!held || !stageId || !sceneId) return { ok: false, reason: 'refused' };
@@ -263,5 +305,6 @@ export function useAttemptRelease(
     proofUngradable: !!held && ungradableScene !== null && ungradableScene === sceneId,
     takeRelease,
     commitRelease,
+    releaseLate,
   };
 }
