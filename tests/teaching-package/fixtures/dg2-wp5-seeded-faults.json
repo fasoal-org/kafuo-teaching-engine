@@ -7,7 +7,7 @@
       "subject": "MATH",
       "role": "orientation",
       "narration": "طيب يا شباب، لماذا يتغير الميل كلما زاد الارتفاع؟ هذا سؤالنا اليوم.",
-      "expected": { "check": "AP1", "severity": "medium", "routing": "TEACHING_NOTE" }
+      "expected": { "check": "AP1", "severity": "medium", "routing": "AUTO_FIX" }
     },
     {
       "id": "CF-02",

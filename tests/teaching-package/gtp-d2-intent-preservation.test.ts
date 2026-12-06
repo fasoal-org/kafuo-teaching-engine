@@ -19,7 +19,10 @@ import {
 } from '@/lib/server/teaching-package/intent-preservation';
 import { slidesNeedingRegeneration } from '@/lib/server/teaching-package/lifecycle';
 import { generationIssueFindings } from '@/lib/server/teaching-package/package-review';
+import { teacherOnlyReason } from '@/lib/server/teaching-package/package-review-fix-loop';
 import { reviewSlidesOf } from '@/lib/server/teaching-package/package-review-input';
+import { seedRefixFindings } from '@/lib/server/teaching-package/package-review-refix';
+import type { StoredFinding } from '@/lib/server/teaching-package/package-review-store';
 import { regenerateOneScene } from '@/lib/server/teaching-package/regenerate-one-scene';
 import type { AppScene } from '@/lib/types/stage';
 import { makeSlideScene } from '../agent-runtime/_stage-fixtures';
@@ -379,5 +382,35 @@ describe('GTP V1.1 D2: an inserted slide voices the intents its outline tags (g5
 
   it('g5.v15 (pinned): no intent check', async () => {
     expect(await insert('g5.v15', TAGGED, LOST)).toEqual([]);
+  });
+});
+
+describe('GTP V1.1 D2 follow-up: an open AP1 is a regenerable flagged slide', () => {
+  const ap1 = (teacherReason: StoredFinding['teacherReason']): StoredFinding => ({
+    id: 'f1',
+    targetId: 's2',
+    targetTitle: 'Friction',
+    targetOrder: 2,
+    check: 'AP1',
+    severity: 'medium',
+    bookEvidence: { quote: '', unitId: null },
+    whatIsWrong: 'w',
+    fixNote: 'answer the question',
+    status: 'open',
+    teacherReason,
+  });
+
+  it('the fix loop no longer routes AP1 to a teaching note', () => {
+    const all = scenes(KEPT);
+    expect(teacherOnlyReason(ap1(null), reviewSlidesOf(all))).toBeNull();
+  });
+
+  it('a press seeds it for one regeneration, a stored legacy teaching-note AP1 too', () => {
+    const slides = reviewSlidesOf(scenes(KEPT));
+    for (const reason of [null, 'TEACHING_NOTE'] as const) {
+      const seed = seedRefixFindings([ap1(reason)], slides);
+      expect(seed.sceneIds).toEqual(['s2']);
+      expect(seed.findings[0]!.teacherReason).toBeNull();
+    }
   });
 });

@@ -164,6 +164,9 @@ export function seedRefixFindings(
     return (
       finding.teacherReason === null ||
       RETRIED_REASONS.has(finding.teacherReason) ||
+      // GTP Fix Plan V1.1 D2: an AP1 stored as a teaching note (before AP1 was regenerable)
+      // gets its one regeneration on the next press, like any other open AP finding.
+      (finding.check === 'AP1' && finding.teacherReason === 'TEACHING_NOTE') ||
       held === 'recheck' ||
       held === 'audio' ||
       (held === 'person' && editedSlide)

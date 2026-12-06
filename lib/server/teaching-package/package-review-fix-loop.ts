@@ -142,7 +142,10 @@ const AUTO_FIX_CHECKS: ReadonlySet<string> = new Set([
   // GTP DG2-WP5 (g5.v16 only): authored-performance accuracy errors, each fixed by one
   // narration regeneration of its slide with the reviewer's fix note. Safe in the global
   // set: only the `package-review-v16` parser scope accepts AP codes, so no pinned review
-  // can ever produce one. AP1 is the teacher's (`teacherOnlyReason`).
+  // can ever produce one. GTP Fix Plan V1.1 D2 (owner rule: zero manual corrections): an
+  // unanswered question (AP1) is regenerated the same way, with its fix note, so
+  // "Regenerate flagged" settles it without a manual edit.
+  'AP1',
   'AP2',
   'AP3',
   'AP4',
@@ -318,8 +321,6 @@ export function teacherOnlyReason(
   if (finding.check === 'S5') return 'S5_TEACHER_ONLY';
   // Experiment (1 Dec 2026, audit RC7): a conceptual-teaching note is advisory.
   if (finding.check === CONCEPT_TEACHING_CHECK) return 'TEACHING_NOTE';
-  // GTP DG2-WP5 (g5.v16): an unresolved question is a teacher's note; no paid loop runs.
-  if (finding.check === 'AP1') return 'TEACHING_NOTE';
   const slide = slides.find((candidate) => candidate.id === finding.targetId);
   // g5.v12 (fact coverage): an S8 with no slide names a paragraph the lesson has no
   // slide for. Nothing is regenerated: the fix loop inserts one.
