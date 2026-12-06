@@ -206,6 +206,39 @@ export function hasIntentDropMark(scene: {
 }
 
 /**
+ * GTP Fix Plan V1.1 D2-review B2: the word check re-run on what is saved, so a person's own
+ * narration fix clears an intent mark (the editor re-sends a scene's cached marks). A scene
+ * whose live narration voices every tagged intent of its outline (each tag label's words
+ * as the "before", the rule of a slide already marked) is returned without either mark; any
+ * other scene is returned as it is. In memory only (the gate, the review, the count): the
+ * stored scene is never written here. Nothing to check against (no plan, an outline not in
+ * it, an outline with no tag) keeps the mark: fail closed. No model call.
+ */
+export function withLiveIntentMarks<
+  T extends {
+    outlineId?: string;
+    actions?: ReadonlyArray<{ type: string; text?: unknown }>;
+    generationIssues?: ReadonlyArray<{ code: string; message: string }>;
+  },
+>(scenes: readonly T[], outlines: readonly Pick<SceneOutline, 'id' | 'description'>[]): T[] {
+  return scenes.map((scene) => {
+    if (!hasIntentDropMark(scene) || scene.outlineId === undefined) return scene;
+    const labels = intentLabelText(outlines, scene.outlineId);
+    if (labels === '') return scene;
+    const dropped = droppedIntentIds(
+      outlines,
+      scene.outlineId,
+      labels,
+      spokenTextOf(scene.actions),
+    );
+    if (dropped.length > 0) return scene;
+    const kept = (scene.generationIssues ?? []).filter((issue) => !isIntentDropIssue(issue));
+    const { generationIssues: _marked, ...rest } = scene;
+    return (kept.length > 0 ? { ...rest, generationIssues: kept } : rest) as T;
+  });
+}
+
+/**
  * The plan's teaching-intent diagnostics (`intentDiagnostics`: an unknown resolve, a
  * duplicated open, an unresolved question or thread) as run plan warnings, each on the
  * outline it points at. Warnings only.

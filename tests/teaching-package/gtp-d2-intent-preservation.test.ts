@@ -192,6 +192,24 @@ describe('GTP V1.1 D2: a kept INTENT_DROPPED is a must-fix G1 for the fix loop',
     expect(findings.map((finding) => [finding.targetId, finding.check])).toEqual([['sq', 'G1']]);
   });
 
+  it('D2-review B2: a narration a person fixed clears the mark at the gate and in the review (live word check)', () => {
+    // The editor re-sends the cached mark; the narration now voices the thread.
+    const fixed = scenes(KEPT, true);
+    expect(fixed[1]!.generationIssues).toEqual([intentDroppedIssue(['T1'])]);
+    expect(slidesNeedingRegeneration(fixed, PLAN)).toEqual([]);
+    expect(generationIssueFindings(fixed, reviewSlidesOf(fixed), PLAN)).toEqual([]);
+    // Still not voiced: the mark stays, at the gate and as a G1.
+    const lost = scenes(LOST, true);
+    expect(slidesNeedingRegeneration(lost, PLAN)).toEqual([
+      { position: 2, title: 'Friction', codes: [INTENT_DROPPED] },
+    ]);
+    expect(generationIssueFindings(lost, reviewSlidesOf(lost), PLAN)).toHaveLength(1);
+    // Nothing to check against (no plan, an untagged outline): fail closed, the mark stays.
+    expect(slidesNeedingRegeneration(fixed)).toHaveLength(1);
+    const untagged = PLAN.map((outline) => ({ ...outline, description: 'No tags.' }));
+    expect(slidesNeedingRegeneration(fixed, untagged)).toHaveLength(1);
+  });
+
   it('D2-review B2: the note left after the one regeneration blocks nothing and is no G1', () => {
     const all = scenes(LOST);
     all[1] = { ...all[1]!, generationIssues: [intentDroppedAfterFixIssue(['T1'])] };

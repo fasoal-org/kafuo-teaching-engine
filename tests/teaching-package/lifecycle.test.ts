@@ -32,9 +32,9 @@ import {
   insertQueuedReview,
 } from '@/lib/server/teaching-package/package-review-store';
 import type { AppScene } from '@/lib/types/stage';
-import type { AppStage } from '@/lib/document-store/persistence-types';
+import type { AppDocumentOutline, AppStage } from '@/lib/document-store/persistence-types';
 import type { TeachingFlowEntry, TeachingPackageStatus } from '@/lib/types/teaching-package';
-import { makeDocument, makeSlideScene } from '../agent-runtime/_stage-fixtures';
+import { makeDocument, makeOutline, makeSlideScene } from '../agent-runtime/_stage-fixtures';
 import { insertAttempt } from '@/lib/persistence/teaching-package';
 
 class PGlitePool {
@@ -1098,6 +1098,65 @@ describe('teaching package lifecycle', () => {
       });
       expect(submitted.status).toBe('in_review');
       expect(approved.status).toBe('approved');
+    });
+
+    it('GTP V1.1 D2-review B2: a teacher’s own narration fix clears INTENT_DROPPED (the word check re-runs on what is saved)', async () => {
+      const stageId = unique('stage-intent');
+      const store = createOwnerBoundDocumentStore<AppScene, AppStage>({
+        pool,
+        ownerId: TEACHING_PACKAGE_STAGE_OWNER,
+        validateScene: validateAppScene,
+        validateStage: validateAppStage,
+        mutationFence: teachingPackageStageGuardFence(),
+      });
+      const outline = {
+        ...makeOutline('Intent'),
+        outlines: [
+          {
+            id: 'p1',
+            type: 'slide',
+            title: 'Friction',
+            description: 'Explain friction. [thread T1: the rolling ball]',
+            keyPoints: [],
+            order: 1,
+          },
+        ],
+      } as unknown as AppDocumentOutline;
+      const marked = (text: string) =>
+        ({
+          ...makeSlideScene('s1', stageId, 1, 'Friction'),
+          outlineId: 'p1',
+          actions: [{ id: 'a1', type: 'speech', text }],
+          generationIssues: [{ code: 'INTENT_DROPPED', message: 'T1' }],
+        }) as unknown as AppScene;
+      await store.saveDocument(
+        makeDocument(stageId, 'Intent', [marked('Friction is a force.')], outline),
+      );
+      const versionId = unique('tpv');
+      await insertVersion(qp(), {
+        id: versionId,
+        aggregate: { tenantId: 'tenant-test', learningItem: { type: 'lesson', id: unique('li') } },
+        version: 1,
+        status: 'draft',
+        currentStageId: stageId,
+        teachingModel: { key: 'g5', version: 'g5.v1' },
+        now: 1,
+      });
+      // Still not voiced: the mark refuses Submit.
+      await expect(
+        submitForReview(tx(), { tenantId: 'tenant-test', versionId, actorRef: 'teacher-1' }),
+      ).rejects.toMatchObject({ code: 'SLIDES_NEED_REGENERATION', status: 409 });
+      // The teacher's narration edit voices the thread (the client re-sends the cached
+      // mark): Submit passes, no regeneration and no AI call.
+      await store.saveDocument(
+        makeDocument(stageId, 'Intent', [marked('Watch the rolling ball slow down.')], outline),
+      );
+      const submitted = await submitForReview(tx(), {
+        tenantId: 'tenant-test',
+        versionId,
+        actorRef: 'teacher-1',
+      });
+      expect(submitted.status).toBe('in_review');
     });
   });
 

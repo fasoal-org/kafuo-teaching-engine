@@ -14,6 +14,7 @@
  *
  * Routes never contain transition logic; they parse and call one command.
  */
+import type { SceneOutline } from '@openmaic/generation';
 import { readStageFreshnessManifest } from '@openmaic/storage';
 import type { Queryable } from '@openmaic/storage/document/pg';
 import {
@@ -100,6 +101,7 @@ import type {
 } from '@/lib/types/teaching-package';
 import type { AppScene } from '@/lib/types/stage';
 import { isAdvisorySceneIssue } from '@/lib/server/teaching-package/definition-verbatim-guard';
+import { withLiveIntentMarks } from '@/lib/server/teaching-package/intent-preservation';
 
 const log = createLogger('TeachingPackageLifecycle');
 
@@ -438,8 +440,12 @@ async function assertEssentialSectionsCovered(
  * Reject and discard are never gated, and published versions are untouched.
  */
 export function slidesNeedingRegeneration(
-  scenes: readonly AppScene[],
+  stored: readonly AppScene[],
+  outlines: readonly SceneOutline[] = [],
 ): Array<{ position: number; title: string; codes: string[] }> {
+  // GTP V1.1 D2-review B2: the intent word check re-runs on what is saved (the Stage's
+  // plan), so a person's own narration fix clears `INTENT_DROPPED`.
+  const scenes = withLiveIntentMarks(stored, outlines);
   // The same play position the review findings name (`scenePlayPositions`).
   const positions = scenePlayPositions(scenes);
   // Owner decision (2 Dec 2026, experiment C5.11): a note-only issue
@@ -456,6 +462,12 @@ export function slidesNeedingRegeneration(
     .sort((a, b) => a.position - b.position);
 }
 
+/** A loaded Stage document's plan entries (none when it has no readable plan). */
+export function planOutlinesOf(document: { outline?: unknown }): SceneOutline[] {
+  const outlines = (document.outline as { outlines?: unknown } | null | undefined)?.outlines;
+  return Array.isArray(outlines) ? (outlines as SceneOutline[]) : [];
+}
+
 /**
  * The gate as a command-level check (21 Nov 2026): advisory — read outside any
  * transaction, never a second connection inside one. Safe against races because both
@@ -466,7 +478,7 @@ export function slidesNeedingRegeneration(
 async function refuseStageWithGenerationIssues(stageId: string): Promise<void> {
   const store = await getOwnerScopedDocumentStore(TEACHING_PACKAGE_STAGE_OWNER);
   const document = await store.loadDocument(stageId);
-  if (document) refuseSlidesNeedingRegeneration(document.scenes);
+  if (document) refuseSlidesNeedingRegeneration(document);
 }
 
 /**
@@ -517,8 +529,11 @@ export async function refuseUnverifiedScientificIssueReports(
 }
 
 /** Throws the 409 `SLIDES_NEED_REGENERATION` refusal when any scene still carries one. */
-function refuseSlidesNeedingRegeneration(scenes: readonly AppScene[]): void {
-  const slides = slidesNeedingRegeneration(scenes);
+function refuseSlidesNeedingRegeneration(document: {
+  scenes: readonly AppScene[];
+  outline?: unknown;
+}): void {
+  const slides = slidesNeedingRegeneration(document.scenes, planOutlinesOf(document));
   if (slides.length === 0) return;
   const named = slides
     .map((slide) => `الشريحة ${slide.position}: «${slide.title}» (${slide.codes.join(', ')})`)
@@ -844,7 +859,7 @@ export async function submitBlockers(
 
   const store = await getOwnerScopedDocumentStore(TEACHING_PACKAGE_STAGE_OWNER);
   const document = await store.loadDocument(version.currentStageId);
-  if (document) await collect(() => refuseSlidesNeedingRegeneration(document.scenes));
+  if (document) await collect(() => refuseSlidesNeedingRegeneration(document));
   const flow = await readFlowForVersion(pool, version.id);
   const governance = await readTeachingSkillsGovernanceForVersion(pool, version.id);
   const governed = !!governance?.contract;

@@ -162,6 +162,7 @@ import {
 import { describeErrorSafely } from '@/lib/server/teaching-package/safe-error';
 import { enqueueWebhookEvent } from '@/lib/server/teaching-package/webhook-events';
 import type { SceneOutline } from '@/lib/types/generation';
+import { withLiveIntentMarks } from '@/lib/server/teaching-package/intent-preservation';
 import type { AppScene } from '@/lib/types/stage';
 import { parseIntentTags } from '@openmaic/generation';
 import { isAdvisorySceneIssue } from '@/lib/server/teaching-package/definition-verbatim-guard';
@@ -746,9 +747,12 @@ export const WORKBENCH_UNGOVERNED_ISSUE_CODE = 'WORKBENCH_UNGOVERNED_OUTPUT';
  * issue codes; no book text. Ids `i<n>`, after the reviewer's `f<n>` and the leaks' `g<n>`.
  */
 export function generationIssueFindings(
-  scenes: readonly AppScene[],
+  stored: readonly AppScene[],
   slides: readonly ReviewSlide[],
+  outlines: readonly SceneOutline[] = [],
 ): StoredFinding[] {
+  // GTP V1.1 D2-review B2: a narration a person fixed is no G1 for `INTENT_DROPPED`.
+  const scenes = withLiveIntentMarks(stored, outlines);
   const byId = new Map(scenes.map((scene) => [scene.id, scene]));
   // The same play position the submit/approve gate names (review 21 Nov 2026).
   const positions = scenePlayPositions(scenes);
@@ -1098,10 +1102,13 @@ export async function runPackageReview(
     // GTP DG2-WP5 (g5.v16 only): the plan's questions and threads, after the slides block
     // of every call. A failed read states none -- never a new failure point.
     let plannedIntents = '';
+    // D2-review B2: the plan the intent word check re-runs against (`generationIssueFindings`).
+    let intentOutlines: SceneOutline[] = [];
     if (isDevelopmentTeachingModel(attempt?.teachingModel)) {
       const outlines = await (deps.loadOutlines ?? loadLiveOutlines)(pool, claimed.stageId).catch(
         () => [],
       );
+      intentOutlines = outlines;
       plannedIntents = plannedIntentsBlock(outlines, scenes ?? []);
     }
     // What a fresh first run may send (a hold within it is curable), and this run's share.
@@ -1325,7 +1332,7 @@ export async function runPackageReview(
       // Every kept generation issue is a finding on any Teaching Model (a placeholder
       // or a silent slide is broken whatever generated it), stated before the paid call
       // so the reviewer's answer and the fix loop see it with the first answer.
-      const issueFindings = generationIssueFindings(scenes, slides);
+      const issueFindings = generationIssueFindings(scenes, slides, intentOutlines);
       // D2: never on earlier Teaching Models (owner D-9 B).
       const labelFindings = isLearnerFirstModel(attempt?.teachingModel)
         ? labelScriptFindings(slides, book.units)

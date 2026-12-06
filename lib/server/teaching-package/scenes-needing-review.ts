@@ -10,7 +10,7 @@
  * cannot be read. Only the response changes — nothing is written back.
  */
 import { getOwnerScopedDocumentStore } from '@/lib/server/agent-runtime/owner-scoped-documents';
-import { slidesNeedingRegeneration } from '@/lib/server/teaching-package/lifecycle';
+import { planOutlinesOf, slidesNeedingRegeneration } from '@/lib/server/teaching-package/lifecycle';
 import { TEACHING_PACKAGE_STAGE_OWNER } from '@/lib/server/teaching-package/owner';
 import { describeErrorSafely } from '@/lib/server/teaching-package/safe-error';
 import type { GenerationAttempt, GenerationInputSnapshot } from '@/lib/types/teaching-package';
@@ -42,7 +42,9 @@ async function liveScenesNeedingReview(stageId: string): Promise<number | null> 
   try {
     const store = await getOwnerScopedDocumentStore(TEACHING_PACKAGE_STAGE_OWNER);
     const document = await store.loadDocument(stageId);
-    return document ? slidesNeedingRegeneration(document.scenes).length : null;
+    return document
+      ? slidesNeedingRegeneration(document.scenes, planOutlinesOf(document)).length
+      : null;
   } catch (error) {
     console.warn(
       'scenesNeedingReview: the live Stage could not be read; reporting the stored count',
