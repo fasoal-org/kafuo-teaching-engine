@@ -224,8 +224,8 @@ export function gradeActivityInScenes(
           requireBinding: true,
         })
       : null;
-  // C3: the task's unit rule comes from the bound item (`taskKeyOf`), never the key alone.
-  const evaluated = evaluateActivityResponse(taskKeyOf(activity, verified?.item), response);
+  // C3/C4: the task's unit, form and rounding come from the binding's source (`taskKeyOf`).
+  const evaluated = evaluateActivityResponse(taskKeyOf(activity, verified), response);
   const unauthoritative =
     activity.evaluation === 'deterministic' && evaluated.status !== 'unanswered' && !verified;
   const result: ActivityEvaluationResult = unauthoritative

@@ -49,11 +49,17 @@ import {
 } from '@/lib/interaction/activity';
 import { answerKeysOfActivity, gradeTypedResponse } from '@/lib/interaction/typed-answers';
 import {
+  equal,
   evaluate,
   evaluateExact,
   normalizeDigits,
   parseMath,
   parseSingleNumber,
+  readExactNumber,
+  roundExact,
+  sameWrittenStructure,
+  toNumber,
+  type Num,
 } from '@/lib/math-evaluator';
 import {
   numberKeyIsApproved,
@@ -61,6 +67,11 @@ import {
   statesApproved,
 } from '@/lib/server/teaching-package/check-quiz-keys';
 import { normalizeGuideUnit } from '@/lib/server/teaching-package/guide-answer-compare';
+import {
+  statedExpressionForm,
+  statedNumberForm,
+  statedRounding,
+} from '@/lib/server/teaching-package/task-semantics';
 import {
   guideItemQuestionText,
   parseGuideLabel,
@@ -109,6 +120,11 @@ function toleranceWidth(key: NumericKey, value: number): number {
  * around the rounded value), whichever is wider. 0: only the value itself.
  */
 function keyWidth(key: NumericKey, value: number): number {
+  // GTP fix-plan V1.1 C4: a key with a `rounding` (kept only when the bound item states it)
+  // is graded at that exact precision, not within half a unit around its own value.
+  if (key.rounding === 'required' || key.rounding === 'at_least') {
+    return toleranceWidth(key, value);
+  }
   const decimals = keyDecimals(key);
   const rounding =
     typeof decimals === 'number'
@@ -117,10 +133,14 @@ function keyWidth(key: NumericKey, value: number): number {
   return Math.max(toleranceWidth(key, value), rounding);
 }
 
-/** A text states the approved number itself (one number, the same value). */
+/**
+ * A text states the approved number itself (one number, the same value). C4 (R3-07): read
+ * exactly from both written forms, never within a width that grows with the value.
+ */
 function statesNumberExactly(text: string, approved: NumberAnswer): boolean {
-  const value = parseSingleNumber(text);
-  return value !== null && same(value, approved.value);
+  const value = singleExactNumber(text);
+  const target = approvedExact(approved);
+  return value !== null && target !== null && equal(value, target);
 }
 
 /** The guide's own approximate reading (`guide-answer-compare.ts` `tolerance`). */
@@ -252,7 +272,11 @@ function isApprovedAnswer(activity: KeyedActivity, item: Pick<KeyedGuideItem, 'a
       );
     }
     case 'math_expression':
-      return sameWrittenForm(key.expression, String(approved.value));
+      // C4: the same as written in any term OR factor order («(x+2)(x+1)» is «(x+1)(x+2)»).
+      return (
+        sameWrittenForm(key.expression, String(approved.value)) ||
+        sameWrittenStructure(key.expression, key.syntax ?? 'plain', String(approved.value), 'plain')
+      );
     case 'choice': {
       if (approved.type !== 'number') return true;
       const keyed = (activity.options ?? []).find((option) => option.value === key.values?.[0]);
@@ -272,6 +296,9 @@ function isApprovedAnswer(activity: KeyedActivity, item: Pick<KeyedGuideItem, 'a
 /** The supported calculation cues, at the start of the prompt only. */
 const CALCULATION_CUE =
   /^(?:كم\s+ناتج|ما\s+ناتج|كم\s+يساوي|ما\s+قيمة|احسب\s+ناتج|احسب\s+قيمة|احسب|أوجد\s+ناتج|أوجد\s+قيمة|اوجد\s+ناتج|اوجد\s+قيمة|what\s+is|compute|calculate|evaluate)(?=\s|:)\s*:?\s*/iu;
+/** C4: a trailing rounding clause after the expression (read only when one is stated). */
+const ROUNDING_TAIL =
+  /\s*[،,(]?\s*(?:مقر\p{M}*ب|قر\p{M}*ب|ل[أا]قرب|round|to\s+(?:the\s+)?nearest|to\s+\d+\s+decimal)[\s\S]*$/iu;
 /** Closing marks after the expression («؟», «?», «.», «=», «= ؟»). */
 const CLOSING = /[\s؟?.:=]+$/u;
 /**
@@ -302,7 +329,12 @@ function promptCalculation(prompt: string | null | undefined): PromptCalculation
   const text = prompt.normalize('NFKC').trim();
   const cue = CALCULATION_CUE.exec(text);
   if (!cue) return null;
-  const expression = text.slice(cue[0].length).replace(CLOSING, '').trim();
+  let expression = text.slice(cue[0].length).replace(CLOSING, '').trim();
+  // C4: a rounding the prompt states («… مقرّبًا لأقرب جزء من مئة», "… to 2 decimal
+  // places") closes the calculation; only a clause `statedRounding` reads is taken off.
+  if (statedRounding(text)) {
+    expression = expression.replace(ROUNDING_TAIL, '').replace(CLOSING, '').trim();
+  }
   if (expression === '' || /[=<>≤≥≠≈]/u.test(expression)) return null;
   if (AMBIGUOUS.some((pattern) => pattern.test(expression))) return null;
   const parsed = parseMath(expression, 'plain');
@@ -341,52 +373,91 @@ function terminatingDenominator(d: bigint): boolean {
   return rest === ONE;
 }
 
-/** Round-3 fix 7: a parsed key number as an exact decimal rational (null: an exponent form). */
-function exactDecimal(value: number): { n: bigint; d: bigint } | null {
-  const match = /^(-?)(\d+)(?:\.(\d+))?$/.exec(String(value));
-  if (!match) return null;
-  const places = match[3] ?? '';
-  const n = BigInt(`${match[2]}${places}`);
-  return { n: match[1] === '-' ? -n : n, d: BigInt(10) ** BigInt(places.length) };
+/**
+ * GTP fix-plan V1.1 C4 (R3-07): the ONE number a text holds, read EXACTLY from its written
+ * lexeme (`parseSingleNumber`'s rule for "one number", never through a JS number, which
+ * prints 0.0000001 as `1e-7`). Null: none, several, or unreadable.
+ */
+function singleExactNumber(text: string): Num | null {
+  const lexemes =
+    normalizeDigits(text)
+      .replace(/ /g, '')
+      .match(/(?:(?<![\p{L}\p{N}_.])-)?\d+(?:\.\d+)?/gu) ?? [];
+  return lexemes.length === 1 ? (readExactNumber(lexemes[0]!)?.value ?? null) : null;
+}
+
+/** An approved guide number as an exact rational (its shortest written form). */
+function approvedExact(approved: NumberAnswer): Num | null {
+  return readExactNumber(String(approved.value))?.value ?? null;
+}
+
+const computedNum = (computed: PromptCalculation): Num | null =>
+  computed.exact ? ({ exact: true, n: computed.exact.n, d: computed.exact.d } as Num) : null;
+
+/**
+ * Round-3 fix 7, C4 (R3-07): whether a written value IS the computed one: an exact rational
+ * is compared exactly (the value read from its own lexeme); a float result (π, a root)
+ * within float noise (an absolute 1e-9 for a whole number).
+ */
+function equalsComputed(value: Num, computed: PromptCalculation): boolean {
+  const exact = computedNum(computed);
+  if (exact) return value.exact && equal(value, exact);
+  const number = toNumber(value);
+  return Number.isInteger(number)
+    ? Math.abs(number - computed.value) <= 1e-9
+    : same(number, computed.value);
 }
 
 /**
- * Round-3 fix 7: whether a written value IS the computed one: an exact rational is compared
- * exactly; a float result (π, a root) within float noise (an absolute 1e-9 for a whole
- * number, never a relative width that grows with the value).
+ * C4 (R3-07): the computed value rounded at `places` equals the key — exactly for a rational
+ * result, and for a float result within a thousandth of the last place (a width set by the
+ * task's precision, never by the size of the value).
  */
-function equalsComputed(value: number, computed: PromptCalculation): boolean {
-  if (computed.exact) {
-    const keyed = exactDecimal(value);
-    return keyed !== null && keyed.n * computed.exact.d === computed.exact.n * keyed.d;
+function roundsTo(value: Num, computed: PromptCalculation, places: number): boolean {
+  const exact = computedNum(computed);
+  if (exact) {
+    const rounded = roundExact(exact, places);
+    return rounded !== null && value.exact && equal(value, rounded);
   }
-  return Number.isInteger(value)
-    ? Math.abs(value - computed.value) <= 1e-9
-    : same(value, computed.value);
+  return Math.abs(toNumber(value) - roundTo(computed.value, places)) <= 10 ** -places / 1000;
 }
 
-/** Whether a numeric key's value IS the computed value (its unit not read here). */
-function statesCalculation(key: NumericKey, computed: PromptCalculation): boolean {
-  const value = parseSingleNumber(key.value);
+/**
+ * Whether a numeric key's value IS the computed value (its unit not read here). C4: the key
+ * is read from its own text; a rounding is authorized only by the PROMPT's own instruction
+ * (`statedRounding`), never by the key's `decimals` alone.
+ */
+function statesCalculation(
+  key: NumericKey,
+  computed: PromptCalculation,
+  prompt: string | null | undefined,
+): boolean {
+  const keyed = readExactNumber(key.value);
   const decimals = keyDecimals(key);
-  if (value === null || decimals === null) return false;
-  const tolerance = toleranceWidth(key, value);
+  if (!keyed || decimals === null) return false;
+  const tolerance = toleranceWidth(key, toNumber(keyed.value));
+  const stated = statedRounding(prompt);
+  if (stated) {
+    // The task's precision: the key is the computed value rounded there, exactly.
+    return (
+      decimals === stated.decimals &&
+      tolerance === 0 &&
+      roundsTo(keyed.value, computed, stated.decimals)
+    );
+  }
   // Round-3 fix 7: an exact result terminates iff its denominator has only 2s and 5s (1 ÷ 1024
   // is a finite decimal past 9 places); a float result keeps the 9-place reading.
   const finite = computed.exact
     ? terminatingDenominator(computed.exact.d)
     : terminates(computed.value);
-  if (finite) {
-    // A finite decimal is keyed exactly: any rounding or tolerance would accept a
-    // different value (P4: «0.4 + 0.3» keyed 1 to 0 places accepts 1.4).
-    return equalsComputed(value, computed) && decimals === undefined && tolerance === 0;
+  // A finite decimal (or an exact fraction key) is keyed exactly: any rounding or tolerance
+  // would accept a different value (P4: «0.4 + 0.3» keyed 1 to 0 places accepts 1.4).
+  if (finite || (computed.exact && keyed.form === 'fraction')) {
+    return equalsComputed(keyed.value, computed) && decimals === undefined && tolerance === 0;
   }
-  // No finite decimal form (1 ÷ 3): the value rounded to the key's own places, never wider.
-  return (
-    decimals !== undefined &&
-    same(value, roundTo(computed.value, decimals)) &&
-    tolerance <= 0.5 * 10 ** -decimals + 1e-12
-  );
+  // C4: no finite decimal form (1 ÷ 3) and no rounding the prompt states: no authority (the
+  // key's own `decimals` would invent the task's precision).
+  return false;
 }
 
 /** Challenge 2 (P2): whether the key states the prompt's own calculation. */
@@ -395,10 +466,10 @@ function statesPromptCalculation(activity: KeyedActivity, computed: PromptCalcul
   if (!key) return false;
   switch (key.kind) {
     case 'numeric':
-      return statesCalculation(key, computed);
+      return statesCalculation(key, computed, activity.prompt);
     case 'choice': {
       const keyed = (activity.options ?? []).find((option) => option.value === key.values?.[0]);
-      const value = keyed ? parseSingleNumber(keyed.label) : null;
+      const value = keyed ? singleExactNumber(keyed.label) : null;
       return value !== null && equalsComputed(value, computed);
     }
     default:
@@ -429,7 +500,7 @@ export function activityKeyAuthority(
     computed !== null &&
     key?.kind === 'numeric' &&
     !key.unit &&
-    statesCalculation(key, computed)
+    statesCalculation(key, computed, activity.prompt)
   ) {
     return 'deterministic_calculation';
   }
@@ -437,26 +508,71 @@ export function activityKeyAuthority(
 }
 
 /**
- * GTP fix-plan V1.1 C3: the activity as its TASK grades it. A numeric key bound to an item
- * whose approved answer has a unit requires the unit, whatever the generated key said
- * (`unitRequired: false` or absent). Unbound, or a unitless answer: the activity unchanged.
+ * GTP fix-plan V1.1 C3 + C4: the activity as its TASK grades it, from its verified binding's
+ * SOURCE — the bound guide item's own question text, or for a calculation the prompt that
+ * states it — never from what the generated key claims:
+ * - C3: a numeric key bound to an item whose approved answer has a unit requires the unit
+ *   (whatever `unitRequired` said);
+ * - C4: the written `form` and the `rounding` (with its `decimals`) the source states
+ *   (`task-semantics.ts`); a stored form or rounding the source does not state is dropped
+ *   (the task takes any form at today's precision).
+ * No verified binding: the activity unchanged (it is not graded anyway).
  */
-export function taskKeyOf<T extends Pick<ActivityAction, 'key'>>(
+export function taskKeyOf<T extends Pick<ActivityAction, 'key' | 'prompt'>>(
   activity: T,
-  item: Pick<BindableGuideItem, 'answer'> | undefined,
+  verified: Pick<VerifiedActivityBinding, 'item' | 'binding'> | null | undefined,
 ): T {
   const key = activity.key;
-  const approved = item?.answer;
-  if (
-    key?.kind === 'numeric' &&
-    key.unit &&
-    key.unitRequired !== true &&
-    approved?.type === 'number' &&
-    approved.unit
-  ) {
-    return { ...activity, key: { ...key, unitRequired: true } };
+  if (!key || !verified) return activity;
+  const item = verified.item;
+  const source = item
+    ? item.questionText
+    : verified.binding?.source === 'calculation'
+      ? (activity.prompt ?? '')
+      : '';
+  if (key.kind === 'numeric') {
+    const { form: _form, rounding: _rounding, ...next } = key;
+    const approved = item?.answer;
+    if (next.unit && next.unitRequired !== true && approved?.type === 'number' && approved.unit) {
+      next.unitRequired = true;
+    }
+    const form = statedNumberForm(source);
+    const rounding = statedRounding(source);
+    return {
+      ...activity,
+      key: {
+        ...next,
+        ...(form ? { form } : {}),
+        ...(rounding ? { decimals: rounding.decimals, rounding: rounding.rounding } : {}),
+      },
+    };
+  }
+  if (key.kind === 'math_expression') {
+    const { form: _form, ...next } = key;
+    const form = statedExpressionForm(source);
+    return { ...activity, key: { ...next, ...(form ? { form } : {}) } };
   }
   return activity;
+}
+
+/**
+ * C4 (generation gate): the authored key with any `form` or `rounding` its binding's source
+ * does not state taken out (in place; idempotent). A stated one is kept as authored.
+ */
+export function dropUnstatedTaskSemantics(
+  activity: Pick<ActivityAction, 'key' | 'prompt'>,
+  verified: Pick<VerifiedActivityBinding, 'item' | 'binding'> | null | undefined,
+): void {
+  const key = activity.key as Record<string, unknown> | undefined;
+  if (!key || (key.kind !== 'numeric' && key.kind !== 'math_expression')) return;
+  const task = (taskKeyOf(activity, verified ?? null).key ?? {}) as Record<string, unknown>;
+  if (key.form !== undefined && (!verified || key.form !== task.form)) delete key.form;
+  if (
+    key.rounding !== undefined &&
+    (!verified || key.rounding !== task.rounding || key.decimals !== task.decimals)
+  ) {
+    delete key.rounding;
+  }
 }
 
 // ── GTP fix-plan V1.1 C2: the activity's authority binding ─────────────────────────────

@@ -88,12 +88,22 @@ export function answerKeysOfActivity(key: ActivityKey | undefined): AnswerKey[] 
               ...(typeof key.decimals === 'number' ? { decimals: key.decimals } : {}),
               ...(typeof key.unit === 'string' && key.unit.trim() ? { unit: key.unit } : {}),
               ...(key.unitRequired ? { unitRequired: true } : {}),
+              // GTP fix-plan V1.1 C4: the task's written form and rounding (absent: today's rule).
+              ...(key.form ? { form: key.form } : {}),
+              ...(key.rounding ? { rounding: key.rounding } : {}),
             },
           ]
         : [];
     case 'math_expression':
       return typeof key.expression === 'string' && key.expression.trim()
-        ? [{ type: 'math_expression', expression: key.expression, syntax: key.syntax ?? 'plain' }]
+        ? [
+            {
+              type: 'math_expression',
+              expression: key.expression,
+              syntax: key.syntax ?? 'plain',
+              ...(key.form ? { form: key.form } : {}),
+            },
+          ]
         : [];
     case 'true_false':
       return typeof key.value === 'boolean' ? [{ type: 'true_false', value: key.value }] : [];

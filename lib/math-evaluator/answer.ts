@@ -14,7 +14,18 @@ import { parseUnits, sameUnits } from '@/lib/server/teaching-package/agent-revie
 import { normalizeGuideUnit } from '@/lib/server/teaching-package/guide-answer-compare';
 
 import { compareParsedEquations, compareParsedExpressions, type Comparison } from './evaluate';
-import { div, equal, fromDecimal, negate, toNumber, type Num } from './numbers';
+import { hasExpressionForm } from './form';
+import {
+  div,
+  equal,
+  fromDecimal,
+  mul,
+  negate,
+  rational,
+  roundExact,
+  toNumber,
+  type Num,
+} from './numbers';
 import { parseMath, type Syntax } from './parse';
 
 export type AnswerKey =
@@ -30,8 +41,31 @@ export type AnswerKey =
       unit?: string;
       /** With `unit`: a response with no unit is `MISSING_UNIT` (else accepted). */
       unitRequired?: boolean;
+      /**
+       * GTP fix-plan V1.1 C4: how the answer must be WRITTEN (`fraction`: `a/b` or a whole
+       * number; `decimal`: no fraction or exponent; `scientific`: `a × 10^n`). Absent or
+       * `any`: any form (today's rule). A right value in another form is `FORM`.
+       */
+      form?: 'any' | 'fraction' | 'decimal' | 'scientific';
+      /**
+       * C4, with `decimals`: `required` — written to exactly `decimals` places, the key rounded
+       * there exactly; `at_least` — `decimals` places or more, rounding to the key. Absent:
+       * today's rule (within half a unit of the last place).
+       */
+      rounding?: 'required' | 'at_least';
     }
-  | { type: 'math_expression'; expression: string; syntax?: Syntax }
+  | {
+      type: 'math_expression';
+      expression: string;
+      syntax?: Syntax;
+      /**
+       * C4: how the answer must be written, read on the response's AST in any term or
+       * factor order (`expanded`: no product or power of a sum; `factored`: a product or
+       * power at the top; `simplified`: expanded with like terms combined). Absent or `any`:
+       * equivalence only (today's rule). An equivalent answer in another form is `FORM`.
+       */
+      form?: 'any' | 'expanded' | 'factored' | 'simplified';
+    }
   | { type: 'true_false'; value: boolean };
 
 export type AnswerOutcome = 'correct' | 'incorrect' | 'blank' | 'invalid' | 'unverifiable';
@@ -45,6 +79,8 @@ export type AnswerCode =
   | 'WRONG_UNIT'
   | 'MISSING_UNIT'
   | 'PRECISION'
+  /** GTP fix-plan V1.1 C4: the right value written in a form the task does not ask for. */
+  | 'FORM'
   | 'BLANK'
   | 'NOT_A_NUMBER'
   | 'AMBIGUOUS_NUMBER'
@@ -131,34 +167,93 @@ export function booleanFromWord(word: string): boolean | null {
 
 const verdict = (outcome: AnswerOutcome, code: AnswerCode): AnswerVerdict => ({ outcome, code });
 
-type NumericReading = { value: Num; decimals: number | null; unitText: string };
+/** How a number is written (GTP fix-plan V1.1 C4: the task's `form` reads it). */
+export type NumberForm = 'integer' | 'decimal' | 'fraction' | 'scientific';
+
+type NumericReading = {
+  value: Num;
+  /** Decimal places as written (an integer: 0); `null` for a fraction or scientific form. */
+  decimals: number | null;
+  form: NumberForm;
+  unitText: string;
+};
+
+/** Exponents beyond this are not read (keeps the exact rationals small). */
+const MAX_SCIENTIFIC_EXPONENT = 400;
 
 /**
- * A numeric answer: a sign, a decimal or `a/b`, then an optional unit that `parseUnits`
- * reads. A Latin comma between digits is refused (AMBIGUOUS): «3,5» and «3,500» read two ways.
+ * A number at the start of a text: a sign, a decimal or `a/b`, or (GTP fix-plan V1.1 C4)
+ * scientific notation — `1.2e-7`, `1.2E7`, `1.2 × 10^-7`, `1.2x10^(−7)`, `1.2*10^7` — read
+ * EXACTLY from the written lexeme; then the rest of the text.
  */
-function readNumeric(raw: string): NumericReading | 'AMBIGUOUS' | null {
+const NUMBER_PREFIX =
+  /^([+-]?)(\d+(?:\.\d+)?|\.\d+)(?:\s*\/\s*(\d+(?:\.\d+)?)|[eE]([+-]?\d+)(?!\p{L})|\s*[×x*·]\s*10\s*\^\s*\(?\s*([+-]?\d+)\s*\)?)?\s*([\s\S]*)$/u;
+
+function readNumberPrefix(raw: string): (NumericReading & { rest: string }) | 'AMBIGUOUS' | null {
   const digits = raw
     .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660))
     .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0));
   if (/\d\s*,\s*\d/.test(digits)) return 'AMBIGUOUS';
-  const match = /^([+-]?)(\d+(?:\.\d+)?|\.\d+)(?:\s*\/\s*(\d+(?:\.\d+)?))?\s*([\s\S]*)$/.exec(
-    normalizeDigits(raw).trim(),
-  );
+  const match = NUMBER_PREFIX.exec(normalizeDigits(raw).trim());
   if (!match) return null;
   let value = fromDecimal(match[2]!);
   if (!value) return null;
+  const exponentText = match[4] ?? match[5];
   if (match[3] !== undefined) {
     const denominator = fromDecimal(match[3]);
     value = denominator ? div(value, denominator) : null;
     if (!value) return null;
+  } else if (exponentText !== undefined) {
+    const exponent = Number(exponentText);
+    if (!Number.isInteger(exponent) || Math.abs(exponent) > MAX_SCIENTIFIC_EXPONENT) return null;
+    const power = BigInt(10) ** BigInt(Math.abs(exponent));
+    const scale = exponent >= 0 ? rational(power) : rational(BigInt(1), power);
+    value = scale ? mul(value, scale) : null;
+    if (!value) return null;
   }
   if (match[1] === '-') value = negate(value);
-  const unitText = match[4]!.trim();
-  if (unitText !== '' && parseUnits(unitText) === null) return null;
+  const form: NumberForm =
+    match[3] !== undefined
+      ? 'fraction'
+      : exponentText !== undefined
+        ? 'scientific'
+        : match[2]!.includes('.')
+          ? 'decimal'
+          : 'integer';
   const decimals =
-    match[3] !== undefined ? null : match[2]!.includes('.') ? match[2]!.split('.')[1]!.length : 0;
-  return { value, decimals, unitText };
+    form === 'decimal' ? match[2]!.split('.')[1]!.length : form === 'integer' ? 0 : null;
+  return { value, decimals, form, unitText: '', rest: match[6]!.trim() };
+}
+
+/**
+ * A numeric answer: a number ({@link readNumberPrefix}), then an optional unit that
+ * `parseUnits` reads. A Latin comma between digits is refused (AMBIGUOUS): «3,5» and «3,500»
+ * read two ways.
+ */
+function readNumeric(raw: string): NumericReading | 'AMBIGUOUS' | null {
+  const reading = readNumberPrefix(raw);
+  if (reading === null || reading === 'AMBIGUOUS') return reading;
+  if (reading.rest !== '' && parseUnits(reading.rest) === null) return null;
+  return {
+    value: reading.value,
+    decimals: reading.decimals,
+    form: reading.form,
+    unitText: reading.rest,
+  };
+}
+
+/**
+ * GTP fix-plan V1.1 C4 (R3-07): the ONE exact reading of a written number — the whole text
+ * is one number (sign, decimal, `a/b` or scientific notation), as an exact rational with how
+ * it is written. Key authority and the evaluator read keys with it, never through a JS
+ * number (which prints 0.0000001 as `1e-7`). Null: not one number.
+ */
+export function readExactNumber(
+  text: string,
+): { value: Num; form: NumberForm; decimals: number | null } | null {
+  const reading = readNumberPrefix(String(text));
+  if (reading === null || reading === 'AMBIGUOUS' || reading.rest !== '') return null;
+  return { value: reading.value, form: reading.form, decimals: reading.decimals };
 }
 
 /**
@@ -196,6 +291,31 @@ function compareNumeric(
   const reading = readNumeric(response);
   if (reading === 'AMBIGUOUS') return verdict('invalid', 'AMBIGUOUS_NUMBER');
   if (reading === null) return verdict('invalid', 'NOT_A_NUMBER');
+  const value = compareNumericValue(reading, keyReading, key);
+  if (value.outcome !== 'correct') return value;
+  // C4: the right value in the written form the task asks for.
+  return writtenInForm(reading.form, key.form) ? value : verdict('incorrect', 'FORM');
+}
+
+function writtenInForm(written: NumberForm, form: string | undefined): boolean {
+  switch (form) {
+    case 'fraction':
+      return written === 'fraction' || written === 'integer';
+    case 'decimal':
+      return written === 'decimal' || written === 'integer';
+    case 'scientific':
+      return written === 'scientific';
+    default:
+      return true;
+  }
+}
+
+function compareNumericValue(
+  reading: NumericReading,
+  keyReading: NumericReading,
+  key: Extract<AnswerKey, { type: 'numeric' }>,
+): AnswerVerdict {
+  const keyUnits = key.unit ? parseUnits(key.unit) : null;
 
   if (keyUnits) {
     if (reading.unitText === '') {
@@ -206,6 +326,28 @@ function compareNumeric(
     ) {
       return verdict('incorrect', 'WRONG_UNIT');
     }
+  }
+  const places =
+    key.decimals !== undefined && Number.isInteger(key.decimals) && key.decimals >= 0
+      ? key.decimals
+      : null;
+  if (places !== null && (key.rounding === 'required' || key.rounding === 'at_least')) {
+    // C4: the task's own precision, compared exactly (no width that grows with the value).
+    const target = roundExact(keyReading.value, places);
+    if (!target) return verdict('unverifiable', 'KEY_INVALID');
+    const written = reading.decimals;
+    if (written === null) return verdict('incorrect', 'PRECISION');
+    if (key.rounding === 'required') {
+      if (equal(reading.value, target)) {
+        return written === places ? verdict('correct', 'MATCH') : verdict('incorrect', 'PRECISION');
+      }
+      return verdict('incorrect', 'WRONG_VALUE');
+    }
+    const rounded = roundExact(reading.value, places);
+    if (rounded && equal(rounded, target)) {
+      return written >= places ? verdict('correct', 'MATCH') : verdict('incorrect', 'PRECISION');
+    }
+    return verdict('incorrect', 'WRONG_VALUE');
   }
   if (equal(reading.value, keyReading.value)) return verdict('correct', 'MATCH');
 
@@ -242,8 +384,13 @@ function compareMathExpression(
     parsed.kind === 'equation'
       ? compareParsedEquations(keyParsed, parsed)
       : compareParsedExpressions(keyParsed, parsed);
-  if (comparison.verdict === 'equivalent')
+  if (comparison.verdict === 'equivalent') {
+    // C4: an equivalent expression in the form the task asks for (any term or factor order).
+    if (parsed.kind === 'expression' && !hasExpressionForm(parsed.ast, key.form)) {
+      return { outcome: 'incorrect', code: 'FORM', comparison };
+    }
     return { outcome: 'correct', code: 'EQUIVALENT', comparison };
+  }
   if (comparison.verdict === 'not_equivalent')
     return { outcome: 'incorrect', code: 'NOT_EQUIVALENT', comparison };
   return { outcome: 'unverifiable', code: 'CANNOT_DECIDE', comparison };

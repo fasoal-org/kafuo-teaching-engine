@@ -46,6 +46,7 @@ import {
 } from '@/lib/interaction/activity';
 import {
   bindableGuideItem,
+  dropUnstatedTaskSemantics,
   verifyActivityBinding,
   type BindableGuideItem,
 } from '@/lib/server/teaching-package/activity-key-authority';
@@ -226,6 +227,8 @@ export function activityGateFor(
         if (verified && JSON.stringify(record.authority) !== JSON.stringify(verified.binding)) {
           record.authority = verified.binding;
         }
+        // C4: a form or rounding the binding's source does not state is never kept.
+        dropUnstatedTaskSemantics(action as Extract<Action, { type: 'activity' }>, verified);
         for (const code of activityCodes(action as Extract<Action, { type: 'activity' }>)) {
           push(code);
         }

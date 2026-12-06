@@ -109,6 +109,20 @@ export function sqrt(a: Num): Num | null {
   return value < 0 ? null : float(Math.sqrt(value));
 }
 
+/**
+ * GTP fix-plan V1.1 C4: an exact rational rounded to `places` decimals, half away from zero
+ * (school rounding), still exact. Null for a float (no exact rounding exists).
+ */
+export function roundExact(a: Num, places: number): Num | null {
+  if (!a.exact || !Number.isInteger(places) || places < 0) return null;
+  const scale = BigInt(10) ** BigInt(places);
+  const scaled = a.n * scale;
+  let whole = scaled / a.d;
+  const rest = abs(scaled % a.d);
+  if (rest * BigInt(2) >= a.d) whole += scaled < BigInt(0) ? BigInt(-1) : BigInt(1);
+  return rational(whole, scale);
+}
+
 /** Exact equality for two rationals, else relative {@link FLOAT_TOLERANCE}. */
 export function equal(a: Num, b: Num): boolean {
   if (a.exact && b.exact) return a.n === b.n && a.d === b.d;

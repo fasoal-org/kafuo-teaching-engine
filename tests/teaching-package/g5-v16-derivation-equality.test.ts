@@ -102,8 +102,20 @@ const C1_PARTICIPATION_CHANGES: ReadonlyArray<readonly [string, string]> = [
     'any other activity is `"evaluation": "ack"` with no `key`. For a book item, name it in `"authority": { "source": "guide_item", "item": "1A" }` (its label as the slide shows it) and cite that label in the prompt or restate the item\'s own text; a `true_false` statement restates the book\'s own statement. An open written answer to a book item whose teacher guide gives a proof or a possible answer is `"evaluation": "graded"` with that `authority` and no `key`; any other open written answer is `"evaluation": "ack"` with no `key`.',
   ],
 ];
-/** The participation section as DG5 W1 wrote it (the live snippet with C1 and GT-05 undone). */
+/**
+ * GTP fix-plan V1.1 C4: the task semantics the writer copies from the book item (a form or a
+ * rounding it states, never invented), and a non-terminating calculation's prompt-stated
+ * rounding, as [C1 text, C4 text].
+ */
+const C4_PARTICIPATION_CHANGES: ReadonlyArray<readonly [string, string]> = [
+  [
+    'any other open written answer is `"evaluation": "ack"` with no `key`.',
+    'any other open written answer is `"evaluation": "ack"` with no `key`. When the book item\'s own text asks for a written form or a rounding, copy it into the key: `"form"` (`math_expression`: `"expanded"`, `"factored"` or `"simplified"`; `numeric`: `"fraction"`, `"decimal"` or `"scientific"`) or `"decimals": 2, "rounding": "required"` (`"at_least"` when the item says at least); never add a form or a rounding the item does not state. A calculation with no finite decimal form states its rounding in the prompt (for example «كم ناتج 1 ÷ 3 مقربًا لأقرب جزء من مئة؟») and keys the rounded value with that `decimals`.',
+  ],
+];
+/** The participation section as DG5 W1 wrote it (the live snippet with C4, C1, GT-05 undone). */
 const PARTICIPATION_V16_SECTION_DG5 = [
+  ...C4_PARTICIPATION_CHANGES,
   ...C1_PARTICIPATION_CHANGES,
   ...GT05_PARTICIPATION_CHANGES,
 ].reduce(
@@ -441,6 +453,15 @@ export const LEDGER: LedgerEntry[] = [
     selects: (key) => isCell(key, { recipient: 'narration', part: 'system' }),
     apply: (text, key) =>
       C1_PARTICIPATION_CHANGES.reduce(
+        (current, [before, after]) => replaceOnce(current, before, after, key),
+        text,
+      ),
+  },
+  {
+    id: 'GTP fix-plan V1.1 C4 task semantics (form and rounding copied from the book item; prompt-stated calculation rounding)',
+    selects: (key) => isCell(key, { recipient: 'narration', part: 'system' }),
+    apply: (text, key) =>
+      C4_PARTICIPATION_CHANGES.reduce(
         (current, [before, after]) => replaceOnce(current, before, after, key),
         text,
       ),

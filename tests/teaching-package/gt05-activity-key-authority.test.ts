@@ -209,9 +209,13 @@ describe('GT-05 adversarial fixtures: deterministic calculation from the prompt'
 
   it('rounding only to the decimals the key states, never a wider tolerance', () => {
     expect(activityKeyAuthority(calc('كم ناتج 1 ÷ 3؟', '0.33'))).toBeNull();
-    expect(activityKeyAuthority(calc('كم ناتج 1 ÷ 3؟', '0.33', { decimals: 2 }))).toBe(
-      'deterministic_calculation',
-    );
+    // GTP fix-plan V1.1 C4 (R3-07, changed expectation, labelled): the precision of a
+    // non-terminating result is the TASK's — the rounding the prompt states — never the key's
+    // own `decimals`. Was: `decimals: 2` alone authorized 0.33.
+    expect(activityKeyAuthority(calc('كم ناتج 1 ÷ 3؟', '0.33', { decimals: 2 }))).toBeNull();
+    expect(
+      activityKeyAuthority(calc('كم ناتج 1 ÷ 3 مقربًا لأقرب جزء من مئة؟', '0.33', { decimals: 2 })),
+    ).toBe('deterministic_calculation');
     expect(activityKeyAuthority(calc('كم ناتج 7 ÷ 2؟', '4'))).toBeNull();
     expect(
       activityKeyAuthority(calc('كم ناتج 15 ÷ 3؟', '5', { tolerance: { absolute: 1 } })),
@@ -434,10 +438,16 @@ describe('GT-05 challenge 2: the key is the approved answer, never close to it',
     expect(activityKeyAuthority(probe('احسب 0.4 + 0.3', { value: '0.7' }))).toBe(
       'deterministic_calculation',
     );
-    // A result with no finite decimal form is keyed rounded to the key's own decimals.
-    expect(activityKeyAuthority(probe('كم ناتج 2 ÷ 3؟', { value: '0.67', decimals: 2 }))).toBe(
-      'deterministic_calculation',
-    );
+    // A result with no finite decimal form is keyed rounded to the places the PROMPT states.
+    // GTP fix-plan V1.1 C4 (changed expectation, labelled): was the key's own decimals.
+    expect(
+      activityKeyAuthority(probe('كم ناتج 2 ÷ 3؟', { value: '0.67', decimals: 2 })),
+    ).toBeNull();
+    expect(
+      activityKeyAuthority(
+        probe('كم ناتج 2 ÷ 3 مقربًا لأقرب جزء من مئة؟', { value: '0.67', decimals: 2 }),
+      ),
+    ).toBe('deterministic_calculation');
   });
 
   // GTP remediation round-3 fix 7: a closed calculation is compared as an exact rational: a
@@ -456,9 +466,11 @@ describe('GT-05 challenge 2: the key is the approved answer, never close to it',
     // 1 ÷ 1024 = 0.0009765625 (finite): never keyed rounded.
     expect(calc('احسب 1 ÷ 1024', { value: '0.001', decimals: 3 })).toBeNull();
     expect(calc('احسب 1 ÷ 1024', { value: '0.0009765625' })).toBe('deterministic_calculation');
-    // Unchanged: float noise, a non-terminating value rounded to the key's places.
+    // Unchanged: float noise. GTP fix-plan V1.1 C4 (changed expectation, labelled): a
+    // non-terminating value is keyed rounded to the places the PROMPT states (was: the key's).
     expect(calc('احسب 0.1 + 0.2', { value: '0.3' })).toBe('deterministic_calculation');
-    expect(calc('كم ناتج 1 ÷ 3؟', { value: '0.33', decimals: 2 })).toBe(
+    expect(calc('كم ناتج 1 ÷ 3؟', { value: '0.33', decimals: 2 })).toBeNull();
+    expect(calc('كم ناتج 1 ÷ 3 لأقرب جزء من مئة؟', { value: '0.33', decimals: 2 })).toBe(
       'deterministic_calculation',
     );
     expect(calc('كم ناتج 1 ÷ 3؟', { value: '0.33' })).toBeNull();

@@ -14,7 +14,9 @@ export {
   normalizeDigits,
   normalizeText,
   parseSingleNumber,
+  readExactNumber,
   type AnswerCode,
+  type NumberForm,
   type AnswerKey,
   type AnswerOutcome,
   type AnswerVerdict,
@@ -35,6 +37,13 @@ export {
   type ComparisonCode,
   type Verdict,
 } from './evaluate';
+export {
+  canonicalForm,
+  hasExpressionForm,
+  sameWrittenStructure,
+  type ExpressionForm,
+} from './form';
+export { equal, roundExact, toNumber, type Num } from './numbers';
 export {
   isBoardTex,
   MAX_TOKENS,

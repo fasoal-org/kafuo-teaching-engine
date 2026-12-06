@@ -196,8 +196,21 @@ export type ActivityKey =
       decimals?: number;
       unit?: string;
       unitRequired?: boolean;
+      /**
+       * GTP fix-plan V1.1 C4: the written form the book item asks for; absent = `any`.
+       * Kept only when the bound item's own text states it.
+       */
+      form?: 'any' | 'fraction' | 'decimal' | 'scientific';
+      /** C4, with `decimals`: the rounding the book item asks for (absent: today's rule). */
+      rounding?: 'required' | 'at_least';
     }
-  | { kind: 'math_expression'; expression: string; syntax?: 'plain' | 'board_tex' }
+  | {
+      kind: 'math_expression';
+      expression: string;
+      syntax?: 'plain' | 'board_tex';
+      /** C4: the written form the book item asks for (any term/factor order); absent = `any`. */
+      form?: 'any' | 'expanded' | 'factored' | 'simplified';
+    }
   | { kind: 'text'; accepted: string[] };
 
 /**

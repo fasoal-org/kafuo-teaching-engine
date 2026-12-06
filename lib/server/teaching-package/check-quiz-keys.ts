@@ -61,7 +61,7 @@ import {
   gradeTypedResponse,
   typedKeyProblem,
 } from '@/lib/interaction/typed-answers';
-import { parseSingleNumber, type AnswerKey } from '@/lib/math-evaluator';
+import { equal, readExactNumber, type AnswerKey } from '@/lib/math-evaluator';
 
 /** Why a single-scene regeneration of a check quiz with no verifiable key is refused. */
 export const CHECK_QUIZ_KEY_UNVERIFIED = 'CHECK_QUIZ_KEY_UNVERIFIED';
@@ -508,9 +508,12 @@ export function numberKeyIsApproved(
   approved: Extract<KafuoTeacherGuideAnswer, { type: 'number' }>,
   key: Extract<AnswerKey, { type: 'numeric' }>,
 ): boolean {
-  const value = parseSingleNumber(String(key.value));
-  if (value === null) return false;
-  const exact = Math.abs(value - approved.value) <= 1e-9 * Math.max(1, Math.abs(approved.value));
+  // GTP fix-plan V1.1 C4 (R3-07): both read EXACTLY from their written forms (never within
+  // a width that grows with the value: 1000000001.33 is not 1000000000.33).
+  const value = readExactNumber(String(key.value));
+  const target = readExactNumber(String(approved.value));
+  if (value === null || target === null) return false;
+  const exact = equal(value.value, target.value);
   // A key that asks for its unit is offered the approved value with that unit.
   const response =
     key.unitRequired && key.unit ? `${approved.value} ${key.unit}` : String(approved.value);
