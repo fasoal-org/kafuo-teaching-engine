@@ -98,6 +98,7 @@ import {
 } from '@/lib/server/teaching-package/placeholder-slide';
 import { validateSceneActionStructure } from '@/lib/server/teaching-package/action-validation';
 import {
+  ACTIVITY_OPTION_TAG_DROPPED,
   ACTIVITY_UNGRADED_PRACTICE,
   activityAuthorityMissingIssue,
   activityGateFor,
@@ -4620,6 +4621,10 @@ export async function generateClassroom(
       // C1-refusal (lead ruling 3): an optional activity kept as practice records its code.
       if (nativeGated.ungradedPractice.length > 0) {
         await recordSceneActionsIssues([ACTIVITY_UNGRADED_PRACTICE]);
+      }
+      // GTP fix-plan V1.1 D3-review m4: a dropped misplaced recognition tag (advisory).
+      if (nativeGated.tagsDropped) {
+        await recordSceneActionsIssues([ACTIVITY_OPTION_TAG_DROPPED]);
       }
       // GT-07 (g5.v16 only): the repair must keep the slide's tagged question or thread;
       // a drop is marked for the reviewer (the new elements need the new narration).

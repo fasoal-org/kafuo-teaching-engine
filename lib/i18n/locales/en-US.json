@@ -1110,7 +1110,6 @@
     },
     "recognition": {
       "independentSuccess": "Well done, you solved it on your own.",
-      "understood": "Well done, you clearly understand the idea.",
       "assistedSuccess": "You reached the answer with a hint; next time try it on your own.",
       "errorRecovered": "You corrected your mistake; that is learning.",
       "demonstratedStrategy": "You chose the right method to solve it.",

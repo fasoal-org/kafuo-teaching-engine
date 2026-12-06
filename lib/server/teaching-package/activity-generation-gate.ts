@@ -33,7 +33,7 @@
  * then {@link ActivityGate.strip} what still fails: the activity or pause leaves, every
  * speech stays. Pure; never throws; no model call of its own.
  */
-import type { Action } from '@openmaic/dsl';
+import { ACTIVITY_OPTION_TAGS, type Action } from '@openmaic/dsl';
 
 import {
   ACK_ONLY_PATTERNS,
@@ -235,6 +235,9 @@ export function activityGateFor(
           push('ACTIVITY_STRUCTURE_INVALID');
           return;
         }
+        // D3-review m4: a recognition tag only on a choice option, with a known value (in
+        // place, idempotent; the activity stays; the run records ACTIVITY_OPTION_TAG_DROPPED).
+        misplacedActivityTags(record, true);
         // C2: an activity whose binding verifies carries the canonical binding the grader
         // reads, written here so EVERY exit keeps it (a caller keeps a narration with no
         // finding as it is). In place and idempotent: the stored form verifies again.
@@ -385,6 +388,46 @@ export function activityAuthorityMissingIssue(findings: readonly ActivityGateFin
 /** C1-refusal: the code recorded for an optional activity kept as ungraded practice. */
 export const ACTIVITY_UNGRADED_PRACTICE = 'ACTIVITY_UNGRADED_PRACTICE';
 
+/**
+ * GTP fix-plan V1.1 D3-review m4: the advisory code recorded when the gate dropped a
+ * recognition `tag` D3 never reads (on a non-choice activity, on the activity itself rather
+ * than an option, or with an unknown value). A recorded code only: nothing is removed or
+ * re-asked.
+ */
+export const ACTIVITY_OPTION_TAG_DROPPED = 'ACTIVITY_OPTION_TAG_DROPPED';
+
+/**
+ * D3-review m4: whether an activity carries a misplaced tag; with `drop`, removes it in place.
+ * Kept: a known tag (`ACTIVITY_OPTION_TAGS`) on an option of a `choice` activity.
+ */
+function misplacedActivityTags(record: Record<string, unknown>, drop: boolean): boolean {
+  let found = false;
+  if ('tag' in record) {
+    found = true;
+    if (drop) delete record.tag;
+  }
+  if (Array.isArray(record.options)) {
+    const choice = record.inputType === 'choice';
+    for (const option of record.options as unknown[]) {
+      if (!option || typeof option !== 'object' || !('tag' in option)) continue;
+      const tag = (option as Record<string, unknown>).tag;
+      if (choice && (ACTIVITY_OPTION_TAGS as readonly unknown[]).includes(tag)) continue;
+      found = true;
+      if (drop) delete (option as Record<string, unknown>).tag;
+    }
+  }
+  return found;
+}
+
+/** D3-review m4: whether the gate's check will drop a tag from these actions. */
+export function hasMisplacedActivityTags(actions: readonly Action[]): boolean {
+  return actions.some(
+    (action) =>
+      action.type === 'activity' &&
+      misplacedActivityTags(action as unknown as Record<string, unknown>, false),
+  );
+}
+
 /** The distinct codes of a set of findings (what the issue hooks record). */
 export function activityGateCodes(findings: readonly ActivityGateFinding[]): string[] {
   return [...new Set(findings.map((finding) => finding.code))];
@@ -415,14 +458,26 @@ export function stripActivityGate(
   authorityMissing: ActivityGateFinding[];
   /** C1-refusal: the optional activities kept as labelled ungraded practice. */
   ungradedPractice: ActivityGateFinding[];
+  /** D3-review m4: a misplaced recognition tag was dropped (ACTIVITY_OPTION_TAG_DROPPED). */
+  tagsDropped: boolean;
 } {
-  if (!gate) return { actions, findings: [], authorityMissing: [], ungradedPractice: [] };
+  if (!gate) {
+    return {
+      actions,
+      findings: [],
+      authorityMissing: [],
+      ungradedPractice: [],
+      tagsDropped: false,
+    };
+  }
+  const tagsDropped = hasMisplacedActivityTags(actions);
   const findings = gate.check(actions);
   return {
     actions: gate.strip(actions, findings),
     findings,
     authorityMissing: unscoredFindings(actions, findings, true),
     ungradedPractice: unscoredFindings(actions, findings, false),
+    tagsDropped,
   };
 }
 
@@ -444,11 +499,16 @@ export async function settleActivityGate(
 ): Promise<Action[]> {
   if (!gate) return actions;
   let current = actions;
+  // D3-review m4: a dropped misplaced tag is an advisory code (no re-ask, nothing removed).
+  if (hasMisplacedActivityTags(current)) await hooks.onCodes?.([ACTIVITY_OPTION_TAG_DROPPED]);
   let findings = gate.check(current);
   if (findings.length === 0) return current;
   await hooks.onCodes?.(activityGateCodes(findings));
   if (gate.reaskable(findings)) {
     current = await reask(gate.correction(findings));
+    if (hasMisplacedActivityTags(current)) {
+      await hooks.onCodes?.([ACTIVITY_OPTION_TAG_DROPPED]);
+    }
     findings = gate.check(current);
     if (findings.length === 0) return current;
     await hooks.onCodes?.(activityGateCodes(findings));

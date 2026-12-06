@@ -1110,7 +1110,6 @@
     },
     "recognition": {
       "independentSuccess": "كفو! حلّيتها بنفسك.",
-      "understood": "كفو! واضح إنك فاهم الفكرة.",
       "assistedSuccess": "وصلت للإجابة بمساعدة التلميح، المرة الجاية جرّبها بنفسك.",
       "errorRecovered": "صحّحت خطأك، وهذا هو التعلّم.",
       "demonstratedStrategy": "اخترت الطريقة الصح للحل.",
