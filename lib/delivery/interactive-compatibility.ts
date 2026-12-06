@@ -141,6 +141,16 @@ export function learnerActivityAction(action: Record<string, unknown>): Record<s
   }
   // GTP fix-plan V1.1 C1-refusal: the ungraded-practice label (no answer content).
   if (action.practice === 'ungraded') out.practice = 'ungraded';
+  // GTP fix-plan V1.1 D1: an authored recheck is delivered marked (the learner engine skips
+  // it in the normal flow); only its trigger and the activity it names, no answer content.
+  // An option's `rationale` is never delivered (the grade reply carries the chosen one).
+  if (
+    isRecord(action.conditional) &&
+    typeof action.conditional.after === 'string' &&
+    action.conditional.when === 'incorrect'
+  ) {
+    out.conditional = { after: action.conditional.after, when: 'incorrect' };
+  }
   if (Array.isArray(action.options)) {
     out.options = action.options.filter(isRecord).map((option) => ({
       ...(typeof option.label === 'string' ? { label: option.label } : {}),

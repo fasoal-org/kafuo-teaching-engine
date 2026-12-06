@@ -60,7 +60,11 @@ import { isActionType, validateAction, type Action } from '@openmaic/dsl';
 
 import { isWellFormedAnchor } from '@/lib/choreography/speech-anchor';
 import { targetProblem } from '@/lib/choreography/visual-targets';
-import { activityStructureProblems, pauseStructureProblems } from '@/lib/interaction/activity';
+import {
+  activityStructureProblems,
+  conditionalPlacementProblems,
+  pauseStructureProblems,
+} from '@/lib/interaction/activity';
 import type { AppScene, Stage } from '@/lib/types/stage';
 
 /** The three refusal codes (plan §7.3 / §9.3). */
@@ -134,7 +138,7 @@ export function validateSceneActionStructure(
   for (const scene of scenes) {
     const ownElementIds = new Set(canvasElements(scene).map((element) => element.id));
     const actions = (scene.actions ?? []) as readonly Action[];
-    for (const action of actions) {
+    for (const [actionIndex, action] of actions.entries()) {
       const identity = {
         sceneId: scene.id,
         ...(typeof action.id === 'string' && action.id !== '' ? { actionId: action.id } : {}),
@@ -234,7 +238,11 @@ export function validateSceneActionStructure(
         action.type === 'pause'
           ? pauseStructureProblems(record)
           : action.type === 'activity'
-            ? activityStructureProblems(record)
+            ? [
+                ...activityStructureProblems(record),
+                // GTP fix-plan V1.1 D1: a recheck sits right after the activity it names.
+                ...conditionalPlacementProblems(actions, actionIndex),
+              ]
             : [];
       for (const problem of interactive) {
         findings.push({

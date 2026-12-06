@@ -191,6 +191,30 @@ export interface ActivityOption {
   value: string;
   /** GTP fix-plan V1.1 D3: optional; see {@link ACTIVITY_OPTION_TAGS}. */
   tag?: ActivityOptionTag;
+  /**
+   * GTP fix-plan V1.1 D1 (0.11.8, g5.v16 only): why choosing this option is wrong (or
+   * right), in the learner's language. A grading secret like the key: the learner delivery
+   * never carries it; the grader returns the CHOSEN option's rationale with a recorded
+   * incorrect verdict, and the panel remediates with it.
+   */
+  rationale?: string;
+}
+
+/**
+ * GTP fix-plan V1.1 D1: when an authored recheck plays. `incorrect`: after a recorded
+ * incorrect verdict of the activity it names. Nothing else triggers one.
+ */
+export const ACTIVITY_CONDITIONAL_WHEN = ['incorrect'] as const;
+export type ActivityConditionalWhen = (typeof ACTIVITY_CONDITIONAL_WHEN)[number];
+
+/**
+ * GTP fix-plan V1.1 D1 (0.11.8, g5.v16 only): an authored recheck. Skipped in the normal
+ * flow; it plays once, right after the activity it names (`after`, the action directly
+ * before it), when that activity's recorded verdict is `when`. It never triggers another.
+ */
+export interface ActivityConditional {
+  after: string;
+  when: ActivityConditionalWhen;
 }
 
 /**
@@ -290,6 +314,8 @@ export interface ActivityAction extends ActionBase {
    * (`not_gradable`), and blocks validation (ACTIVITY_AUTHORITY_MISSING). Not delivered.
    */
   unvalidated?: true;
+  /** GTP fix-plan V1.1 D1 (0.11.8): an authored recheck; see {@link ActivityConditional}. */
+  conditional?: ActivityConditional;
   timer?: ActivityTimer;
   help?: ActivityHelp;
 }

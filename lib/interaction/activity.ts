@@ -19,6 +19,7 @@
  * Pure and client-safe. Never throws.
  */
 import {
+  ACTIVITY_CONDITIONAL_WHEN,
   ACTIVITY_EVALUATIONS,
   ACTIVITY_INPUT_TYPES,
   ACTIVITY_PATTERNS,
@@ -193,7 +194,73 @@ export function activityStructureProblems(action: Record<string, unknown>): Inte
       out.push({ path: '/help', message: 'activity help tiers must be short texts' });
     }
   }
+  // GTP fix-plan V1.1 D1: an option rationale is a short text (checked only when present).
+  if (
+    Array.isArray(action.options) &&
+    action.options.some(
+      (option) => isRecord(option) && option.rationale !== undefined && !text(option.rationale),
+    )
+  ) {
+    out.push({ path: '/options', message: 'an option rationale must be a short text' });
+  }
+  // D1: an authored recheck names another activity, triggers on `incorrect` only, needs a
+  // verdict of its own (never `ack`) and is never the required independent application
+  // (a recheck may not play, so completion never depends on it).
+  if (action.conditional !== undefined) {
+    const conditional = action.conditional;
+    if (
+      !isRecord(conditional) ||
+      !isIn(ACTIVITY_CONDITIONAL_WHEN, conditional.when) ||
+      typeof conditional.after !== 'string' ||
+      conditional.after.trim() === '' ||
+      conditional.after === action.id
+    ) {
+      out.push({
+        path: '/conditional',
+        message: 'a recheck names another activity and triggers on incorrect only',
+      });
+    }
+    if (action.evaluation === 'ack' || action.pattern === 'independent_application') {
+      out.push({
+        path: '/conditional',
+        message: 'a recheck is checked (never ack) and never the required application',
+      });
+    }
+  }
   return out;
+}
+
+/**
+ * GTP fix-plan V1.1 D1: where an authored recheck may sit. A `conditional` activity comes
+ * DIRECTLY after the non-conditional activity it names (so it never chains, never loops,
+ * and the lecture's authored next point is simply the action after it). Any other action:
+ * no rule (empty).
+ */
+export function conditionalPlacementProblems(
+  actions: readonly unknown[],
+  index: number,
+): InteractiveProblem[] {
+  const action = actions[index];
+  if (!isRecord(action) || action.type !== 'activity' || action.conditional === undefined) {
+    return [];
+  }
+  const after = isRecord(action.conditional) ? action.conditional.after : undefined;
+  const before = index > 0 ? actions[index - 1] : undefined;
+  if (
+    !isRecord(before) ||
+    before.type !== 'activity' ||
+    before.conditional !== undefined ||
+    typeof after !== 'string' ||
+    before.id !== after
+  ) {
+    return [
+      {
+        path: '/conditional/after',
+        message: 'a recheck comes directly after the (non-recheck) activity it names',
+      },
+    ];
+  }
+  return [];
 }
 
 // ── evaluation (WP4-T3) ──────────────────────────────────────────────────────────────
