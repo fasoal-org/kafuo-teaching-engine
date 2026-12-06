@@ -14,7 +14,9 @@ import type { AppDocumentOutline, AppStage } from '@/lib/document-store/persiste
 import { insertOneScene } from '@/lib/server/teaching-package/insert-one-scene';
 import {
   INTENT_DROPPED,
+  INTENT_DROPPED_AFTER_FIX,
   droppedIntentIds,
+  intentDroppedAfterFixIssue,
   intentDroppedIssue,
   intentLabelText,
 } from '@/lib/server/teaching-package/intent-preservation';
@@ -116,6 +118,7 @@ async function regenerate(options: {
   after: string;
   flagged?: boolean;
   narrationOnly?: boolean;
+  intentAfterFix?: boolean;
 }) {
   const all = scenes(options.before, options.flagged);
   const result = await regenerateOneScene({
@@ -130,6 +133,7 @@ async function regenerate(options: {
     registerPolicy: null,
     refuseFallbackActions: true,
     ...(options.narrationOnly ? { narrationOnly: true } : {}),
+    ...(options.intentAfterFix ? { intentAfterFix: true } : {}),
     generateContent: vi.fn(async () => ({
       elements: [
         {
@@ -152,7 +156,9 @@ async function regenerate(options: {
     now: () => 42,
   });
   if (!result.ok) throw new Error(JSON.stringify(result));
-  return (result.scene.generationIssues ?? []).filter((issue) => issue.code === INTENT_DROPPED);
+  return (result.scene.generationIssues ?? []).filter(
+    (issue) => issue.code === INTENT_DROPPED || issue.code === INTENT_DROPPED_AFTER_FIX,
+  );
 }
 
 describe('GTP V1.1 D2: a kept INTENT_DROPPED is a must-fix G1 for the fix loop', () => {
@@ -184,6 +190,13 @@ describe('GTP V1.1 D2: a kept INTENT_DROPPED is a must-fix G1 for the fix loop',
     ]);
     const findings = generationIssueFindings(all, reviewSlidesOf(all));
     expect(findings.map((finding) => [finding.targetId, finding.check])).toEqual([['sq', 'G1']]);
+  });
+
+  it('D2-review B2: the note left after the one regeneration blocks nothing and is no G1', () => {
+    const all = scenes(LOST);
+    all[1] = { ...all[1]!, generationIssues: [intentDroppedAfterFixIssue(['T1'])] };
+    expect(slidesNeedingRegeneration(all)).toEqual([]);
+    expect(generationIssueFindings(all, reviewSlidesOf(all))).toEqual([]);
   });
 });
 
@@ -261,7 +274,7 @@ describe.each([
       ).toEqual([]);
     });
 
-    it('a slide already marked stays marked while the new narration still omits the thread', async () => {
+    it('D2-review B2: a slide already marked keeps a NOTE after its one regeneration, not a block', async () => {
       const issues = await regenerate({
         version: 'g5.v16',
         before: LOST,
@@ -269,7 +282,41 @@ describe.each([
         flagged: true,
         narrationOnly,
       });
-      expect(issues).toEqual([intentDroppedIssue(['T1'])]);
+      expect(issues).toEqual([intentDroppedAfterFixIssue(['T1'])]);
+    });
+
+    it('D2-review B2: a fix-loop regeneration that drops the thread writes the note at once', async () => {
+      expect(
+        await regenerate({
+          version: 'g5.v16',
+          before: KEPT,
+          after: LOST,
+          narrationOnly,
+          intentAfterFix: true,
+        }),
+      ).toEqual([intentDroppedAfterFixIssue(['T1'])]);
+    });
+
+    it('D2-review B2: a later regeneration that voices the thread clears the note too', async () => {
+      const all = scenes(LOST);
+      all[1] = { ...all[1]!, generationIssues: [intentDroppedAfterFixIssue(['T1'])] };
+      const result = await regenerateOneScene({
+        scene: all[1],
+        scenes: all,
+        stage,
+        outlineSnapshot: snapshot,
+        instruction: 'Rewrite the slide',
+        teachingModel: { key: 'g5', version: 'g5.v16' },
+        governed: governed('g5.v16'),
+        aiCallFor: () => async () => '',
+        registerPolicy: null,
+        refuseFallbackActions: true,
+        narrationOnly: true,
+        generateActions: vi.fn(async () => [{ id: 'n1', type: 'speech', text: KEPT }]) as never,
+        now: () => 42,
+      });
+      if (!result.ok) throw new Error(JSON.stringify(result));
+      expect(result.scene.generationIssues ?? []).toEqual([]);
     });
 
     it('g5.v15 (pinned): no intent check', async () => {

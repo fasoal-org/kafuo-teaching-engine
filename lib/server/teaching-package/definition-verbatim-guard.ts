@@ -395,6 +395,10 @@ const ADVISORY_SCENE_ISSUE_CODES: ReadonlySet<string> = new Set([
   // voices the slide's tagged question or thread, `intent-preservation.ts`) is no longer a
   // note: it blocks the validated state (Submit / Approve, a G1 for the fix loop). Only a
   // g5.v16 run ever writes it. The plan's intent diagnostics stay run warnings.
+  // D2-review B2 (lead ruling): the note a regeneration leaves once the slide had its one
+  // regeneration (`INTENT_DROPPED_AFTER_FIX`) blocks nothing; it is an accepted-warnings gate
+  // warning (`teaching-intent-warnings.ts`).
+  'INTENT_DROPPED_AFTER_FIX',
 ]);
 
 /** Whether a scene issue is a note only (it never blocks or triggers a regeneration). */

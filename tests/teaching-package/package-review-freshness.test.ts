@@ -37,6 +37,7 @@ import {
 } from '@/lib/server/teaching-package/gate-warning-sources';
 import { resolveGateWarnings } from '@/lib/server/teaching-package/gate-warnings';
 import {
+  TEACHING_INTENT_DROPPED,
   TEACHING_INTENT_FINDING_OPEN,
   TEACHING_INTENT_NOT_VOICED,
   TEACHING_INTENT_ORDER,
@@ -662,6 +663,83 @@ describe('A-34b: a verdict is stale only when what the reviewer reads changed', 
       TEACHING_INTENT_FINDING_OPEN,
       TEACHING_INTENT_ORDER,
     ]);
+  });
+
+  it('GTP V1.1 D2-review B2: the note a regeneration leaves is a warning keyed to the slide and its intent ids, in every review state, and clears when accepted', async () => {
+    await pool.query(
+      `INSERT INTO document_outlines (stage_id, data) VALUES ($1, $2::jsonb)
+         ON CONFLICT (stage_id) DO UPDATE SET data = EXCLUDED.data`,
+      [
+        STAGE,
+        JSON.stringify({
+          outlines: [
+            {
+              id: 'p1',
+              description:
+                'Open. [open Q2: why does the ball slow down?] [open Q1: where does heat go?]',
+            },
+            { id: 'p2', description: 'Answer. [resolve Q1] [resolve Q2]' },
+          ],
+        }),
+      ],
+    );
+    const narrate = (sceneId: string, outlineId: string, text: string) =>
+      pool.query(
+        `UPDATE document_scenes
+            SET data = jsonb_set(jsonb_set(data, '{outlineId}', to_jsonb($2::text)),
+                                 '{actions}', jsonb_build_array(jsonb_build_object(
+                                   'id', 'a-' || $3::text, 'type', 'speech', 'text', $3::text)))
+          WHERE stage_id = $1 AND id = $4`,
+        [STAGE, outlineId, text, sceneId],
+      );
+    await narrate('scene-1', 'p1', 'Today we study friction.');
+    await narrate('scene-2', 'p2', 'The ball slows down, and the heat goes into the floor.');
+    await pool.query(
+      `UPDATE document_scenes SET data = jsonb_set(data, '{generationIssues}', $2::jsonb)
+        WHERE stage_id = $1 AND id = 'scene-1'`,
+      [STAGE, JSON.stringify([{ code: 'INTENT_DROPPED_AFTER_FIX', message: 'Q2, Q1' }])],
+    );
+    const v16 = { ...version, teachingModel: { key: 'g5', version: 'g5.v16' } } as never;
+    const dropWarnings = async () =>
+      (await teachingIntentWarnings(intentContext())).filter(
+        (warning) => warning.code === TEACHING_INTENT_DROPPED,
+      );
+    const acceptAll = async () =>
+      (await teachingIntentWarnings(intentContext())).map((warning, index) => ({
+        acceptanceId: `acc-${index}`,
+        code: warning.code,
+        accepterRole: warning.accepterRole,
+        scope: warning.scope,
+      }));
+
+    // No review at all.
+    const [none] = await dropWarnings();
+    expect(none).toMatchObject({
+      scope: { kind: 'slides', sceneIds: ['scene-1'], key: 'scene-1:intent-dropped:Q1,Q2' },
+      params: { intentIds: 'Q1,Q2' },
+      accepterRole: 'teacher',
+      reasonRequired: true,
+      message: expect.stringContaining('Slide 1'),
+    });
+    await expect(refuseUnacceptedGateWarnings(qp(), 'submit', v16)).rejects.toMatchObject({
+      code: 'WARNING_ACCEPTANCE_REQUIRED',
+    });
+    await expect(
+      refuseUnacceptedGateWarnings(qp(), 'submit', v16, await acceptAll()),
+    ).resolves.toBeUndefined();
+
+    // A fresh finished verdict: the note is still a warning, never a refusal.
+    await finished('passed', 'now', 'tpr-b2');
+    await expect(refuse()).resolves.toBeUndefined();
+    expect((await dropWarnings()).map((warning) => warning.scope.key)).toEqual([
+      'scene-1:intent-dropped:Q1,Q2',
+    ]);
+    await expect(refuseUnacceptedGateWarnings(qp(), 'submit', v16)).rejects.toMatchObject({
+      code: 'WARNING_ACCEPTANCE_REQUIRED',
+    });
+    await expect(
+      refuseUnacceptedGateWarnings(qp(), 'submit', v16, await acceptAll()),
+    ).resolves.toBeUndefined();
   });
 
   it('LOW: renumbering the slides without moving one stays fresh', async () => {

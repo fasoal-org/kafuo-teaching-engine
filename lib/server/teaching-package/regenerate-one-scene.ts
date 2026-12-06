@@ -91,9 +91,13 @@ import {
 } from '@/lib/server/teaching-package/definition-verbatim-guard';
 import {
   INTENT_DROPPED,
+  INTENT_DROPPED_AFTER_FIX,
   droppedIntentIds,
+  hasIntentDropMark,
+  intentDroppedAfterFixIssue,
   intentDroppedIssue,
   intentLabelText,
+  isIntentDropIssue,
   spokenTextOf,
 } from '@/lib/server/teaching-package/intent-preservation';
 import {
@@ -258,6 +262,13 @@ export interface RegenerateOneSceneInput {
    * so it is never refused as a try beside an answer. Absent → read from `guideAnswers`.
    */
   oneSlideCheckUnitIds?: readonly string[];
+  /**
+   * GTP Fix Plan V1.1 D2-review B2 (g5.v16): this is the AI reviewer's fix-loop
+   * regeneration (origin `auto_fix`), the slide's one G1 regeneration -- a narration that
+   * still drops a tagged intent leaves the advisory `INTENT_DROPPED_AFTER_FIX` note, never
+   * the blocking mark. Absent → unchanged.
+   */
+  intentAfterFix?: boolean;
   aiCallFor: (stage: string) => AICallFn;
   /** Re-raise a route failure the generators swallowed (routed runs). */
   assertRouteAvailable?: () => void;
@@ -1097,6 +1108,11 @@ function logicNotationNormalized(input: RegenerateOneSceneInput, candidate: AppS
  * its tag labels, so a narration that still omits them stays marked; one that voices
  * them clears the mark. Idempotent (validation repeats inside the store write). Every
  * other version: unchanged.
+ *
+ * D2-review B2 (lead ruling): after the slide's one regeneration -- a slide already marked
+ * (either mark), or the fix loop's own regeneration (`intentAfterFix`) -- a narration that
+ * still drops an intent leaves the advisory `INTENT_DROPPED_AFTER_FIX` note (an
+ * accepted-warnings gate warning) instead of the blocking mark.
  */
 function withIntentCheck(
   input: RegenerateOneSceneInput,
@@ -1106,7 +1122,7 @@ function withIntentCheck(
   if (!isDevelopmentTeachingModel(input.teachingModel)) return candidate;
   const pre = input.scene;
   const outlines = (input.outlineSnapshot?.outlines ?? []) as SceneOutline[];
-  const alreadyMarked = (pre.generationIssues ?? []).some((issue) => issue.code === INTENT_DROPPED);
+  const alreadyMarked = hasIntentDropMark(pre);
   const before = [
     spokenTextOf(pre.actions as never),
     alreadyMarked ? intentLabelText(outlines, outlineId) : '',
@@ -1117,13 +1133,15 @@ function withIntentCheck(
     before,
     spokenTextOf(candidate.actions as never),
   );
-  const others = (candidate.generationIssues ?? []).filter(
-    (issue) => issue.code !== INTENT_DROPPED,
-  );
+  const others = (candidate.generationIssues ?? []).filter((issue) => !isIntentDropIssue(issue));
+  const afterFix = alreadyMarked || input.intentAfterFix === true;
   if (dropped.length > 0) {
-    log.warn(`Regenerated slide ${pre.id}: marked ${INTENT_DROPPED} (${dropped.join(', ')})`);
+    log.warn(
+      `Regenerated slide ${pre.id}: marked ${afterFix ? INTENT_DROPPED_AFTER_FIX : INTENT_DROPPED} (${dropped.join(', ')})`,
+    );
   }
-  const issues = dropped.length > 0 ? [...others, intentDroppedIssue(dropped)] : others;
+  const mark = afterFix ? intentDroppedAfterFixIssue(dropped) : intentDroppedIssue(dropped);
+  const issues = dropped.length > 0 ? [...others, mark] : others;
   const { generationIssues: _kept, ...rest } = candidate;
   return (issues.length > 0 ? { ...rest, generationIssues: issues } : rest) as AppScene;
 }

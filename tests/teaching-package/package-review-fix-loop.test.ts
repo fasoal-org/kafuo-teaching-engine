@@ -697,8 +697,9 @@ describe('package review fix loop (D-1)', () => {
       });
     });
 
-    it('GTP V1.1 D2 follow-up: an AP1 fix that drops the tagged question closes AP1 but the slide keeps INTENT_DROPPED', async () => {
-      const dropped = { code: 'INTENT_DROPPED', message: 'Q1' };
+    it('GTP V1.1 D2-review B2 (m3): an AP1 fix that drops the tagged question does not read fixed; it goes to the warning path', async () => {
+      // The fix loop's own regeneration writes the after-fix note (origin auto_fix).
+      const dropped = { code: 'INTENT_DROPPED_AFTER_FIX', message: 'Q1' };
       const next = slide('s2', 2, 'مصحح', { generationIssues: [dropped] });
       const regenerateAudio = vi.fn(async (_grant, sceneId: string) => ({
         sceneId,
@@ -729,10 +730,52 @@ describe('package review fix loop (D-1)', () => {
         rereview: () => [],
       });
       const result = await run();
-      // The AP1 closes on the re-review; the regenerated slide's own mark (a blocking
-      // generation issue) still refuses Submit through `slidesNeedingRegeneration`.
-      expect(result.findings[0]).toMatchObject({ check: 'AP1', status: 'fixed' });
+      // The re-review is silent, but the regenerated slide no longer voices the question:
+      // the AP1 stays open after its one regeneration, and the gate warns (never refuses).
+      expect(result.findings[0]).toMatchObject({
+        check: 'AP1',
+        status: 'open',
+        teacherReason: 'STILL_WRONG',
+      });
+      expect(result.fixes.map((fix) => fix.outcome)).toEqual(['still_wrong']);
       expect(regenerate).toHaveBeenCalledTimes(1);
+      expect(intentFindingGate(result.findings[0]!, result.fixes, reviewSlidesOf([next]))).toBe(
+        'warn',
+      );
+    });
+
+    it('GTP V1.1 D2-review B2 (m3): the blocking mark a regeneration writes keeps the AP1 open too', async () => {
+      const next = slide('s2', 2, 'مصحح', {
+        generationIssues: [{ code: 'INTENT_DROPPED', message: 'Q1' }],
+      });
+      const regenerate = vi.fn(async (_grant, sceneId: string) => ({
+        status: 200,
+        body: {
+          regenerationId: `tpsr-${sceneId}`,
+          status: 'succeeded',
+          replayed: false,
+          sceneId,
+          scene: next,
+          resultSceneRev: 2,
+          current: { rev: 2, scene: next },
+        },
+      }));
+      const regenerateAudio = vi.fn(async (_grant, sceneId: string) => ({
+        sceneId,
+        scene: next,
+        rev: 3,
+        generated: 1,
+        missing: 0,
+      }));
+      const { run } = setup({
+        scenes,
+        findings: [finding('f1', 's2', 'AP1')],
+        regenerate,
+        regenerateAudio,
+        rereview: () => [],
+      });
+      const result = await run();
+      expect(result.findings[0]).toMatchObject({ status: 'open', teacherReason: 'STILL_WRONG' });
     });
 
     it('GTP V1.1 D2: a G1 whose one regeneration still drops a tagged intent stays open, no second regeneration', async () => {

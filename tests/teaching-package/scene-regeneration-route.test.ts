@@ -447,6 +447,25 @@ describe('slide regeneration routes', () => {
     expect(audit.length).toBeGreaterThan(0);
   });
 
+  it('GTP V1.1 D2-review B2: only the fix loop’s regeneration (origin auto_fix) asks the after-fix intent note', async () => {
+    const { regenerateSlideScene } =
+      await import('@/lib/server/teaching-package/scene-regeneration');
+    const grant = {
+      tenantId: 'tenant-test',
+      versionId: `tpv-${STAGE}`,
+      stageId: STAGE,
+      learnerKey: 'system:package-reviewer',
+    };
+    await regenerateSlideScene(grant, 'scene-1', body('key-b2-fix'), {
+      pool: pool as never,
+      actor: { actorRef: 'system:package-reviewer', sessionRef: null },
+      originPath: 'auto_fix',
+    });
+    expect(mocks.regenerate.mock.calls.at(-1)![0]).toMatchObject({ intentAfterFix: true });
+    await regenerateSlideScene(grant, 'scene-2', body('key-b2-editor'), { pool: pool as never });
+    expect(mocks.regenerate.mock.calls.at(-1)![0]).not.toHaveProperty('intentAfterFix');
+  });
+
   it('GT-10: the voice of the regenerated slide gets the package version’s Teaching Model (measured durations on g5.v16)', async () => {
     const { regenerateSlideScene } =
       await import('@/lib/server/teaching-package/scene-regeneration');

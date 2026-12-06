@@ -957,6 +957,8 @@ export async function regenerateSlideScene(
         : {}),
       ...(replannedOutline ? { replannedOutline } : {}),
       ...(request.mode === 'narration' ? { narrationOnly: true } : {}),
+      // GTP V1.1 D2-review B2: the fix loop's regeneration is the slide's one G1 regeneration.
+      ...(deps.originPath === 'auto_fix' ? { intentAfterFix: true } : {}),
       teachingModel: version.teachingModel,
       aiCallFor: route.aiCallFor,
       assertRouteAvailable: route.assertAvailable,

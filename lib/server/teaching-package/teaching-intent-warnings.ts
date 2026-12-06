@@ -19,6 +19,9 @@
  *     is skipped: that mark refuses Submit by itself;
  *   - the plan's intent diagnostics over the LIVE slides in play order (a deleted resolve
  *     slide leaves its question unresolved, a reorder puts a resolve before its open).
+ * - **Every state** (D2-review B2): a slide carrying the `INTENT_DROPPED_AFTER_FIX` note
+ *   (still not voicing its tagged intents after its one regeneration), keyed to the slide's
+ *   content and the sorted ids its live narration still drops; none once it voices them.
  *
  * A pure read (`gate-warning-sources.ts` rule): slides through `context.scenes()`, the review
  * row and the stored plan on the caller's own queryable. Messages name slides by position and
@@ -33,8 +36,9 @@ import { isDevelopmentTeachingModel } from '@/lib/server/teaching-package/book-c
 import type { GateWarning, WarningGate } from '@/lib/server/teaching-package/gate-warnings';
 import { slideScopeDigest } from '@/lib/server/teaching-package/gate-warnings';
 import {
-  INTENT_DROPPED,
+  INTENT_DROPPED_AFTER_FIX,
   droppedIntentIds,
+  hasIntentDropMark,
   intentLabelText,
   spokenTextOf,
 } from '@/lib/server/teaching-package/intent-preservation';
@@ -60,6 +64,8 @@ export const TEACHING_INTENT_FINDING_OPEN = 'TEACHING_INTENT_FINDING_OPEN';
 export const TEACHING_INTENT_NOT_VOICED = 'TEACHING_INTENT_NOT_VOICED';
 /** The plan's intents over the live slides: unresolved, opened twice, or resolved unopened. */
 export const TEACHING_INTENT_ORDER = 'TEACHING_INTENT_ORDER';
+/** A slide still not voicing its tagged intents after its one regeneration (B2 note). */
+export const TEACHING_INTENT_DROPPED = 'TEACHING_INTENT_DROPPED';
 
 interface IntentWarningContext {
   gate: WarningGate;
@@ -137,33 +143,6 @@ export async function teachingIntentWarnings(
       ];
     });
 
-  const review = await readStageReview(queryable, {
-    tenantId: version.tenantId,
-    versionId: version.id,
-    stageId: version.currentStageId,
-  });
-  if (review && isFinishedVerdict(review.status)) {
-    const currentRev = (await readStageFreshnessManifest(version.currentStageId, queryable))?.rev;
-    if (await isReviewStaleOn(queryable, review, currentRev ?? 0, version)) return [];
-    const slides = reviewSlidesOf(scenes as AppScene[]);
-    return findingWarnings(
-      review.id,
-      openIntentFindings(review).filter(
-        (finding) => intentFindingGate(finding, review.fixes, slides) === 'warn',
-      ),
-    );
-  }
-
-  // No finished verdict: the semantic review did not run on what is submitted.
-  const warnings: GateWarning[] =
-    review && review.status === 'unavailable'
-      ? findingWarnings(
-          review.id,
-          openIntentFindings(review).filter(
-            (finding) => finding.teacherReason !== 'NARRATION_AUDIO_FAILED',
-          ),
-        )
-      : [];
   const plan = new Map(
     (await readPlanOutlines(queryable, version.currentStageId)).map((outline) => [
       outline.id,
@@ -174,8 +153,72 @@ export async function teachingIntentWarnings(
     .sort((a, b) => (positions.get(a.id) ?? 0) - (positions.get(b.id) ?? 0))
     .filter((scene) => scene.outlineId !== undefined && plan.has(scene.outlineId));
   const live = ordered.map((scene) => plan.get(scene.outlineId!)!);
+
+  // D2-review B2: the note a slide keeps after its one regeneration, in every review state.
+  const noteWarnings: GateWarning[] = [];
+  for (const scene of scenes) {
+    if (!(scene.generationIssues ?? []).some((i) => i.code === INTENT_DROPPED_AFTER_FIX)) {
+      continue;
+    }
+    const inPlan = scene.outlineId !== undefined && plan.has(scene.outlineId);
+    const ids = inPlan
+      ? droppedIntentIds(
+          live,
+          scene.outlineId!,
+          intentLabelText(live, scene.outlineId!),
+          spokenTextOf(scene.actions as never),
+        )
+      : null;
+    if (ids !== null && ids.length === 0) continue;
+    const sorted = [...(ids ?? [])].sort().join(',');
+    const position = positions.get(scene.id) ?? 1;
+    noteWarnings.push(
+      warning(
+        TEACHING_INTENT_DROPPED,
+        scene,
+        `${scene.id}:intent-dropped:${sorted}`,
+        'teachingPackage.warnings.teachingIntentDropped',
+        `Slide ${position} ("${scene.title ?? ''}") still does not say its planned question or thread${sorted ? ` ${sorted}` : ''} after its automatic regeneration. Fix the narration, or accept it with a reason.`,
+        { intentIds: sorted },
+      ),
+    );
+  }
+
+  const review = await readStageReview(queryable, {
+    tenantId: version.tenantId,
+    versionId: version.id,
+    stageId: version.currentStageId,
+  });
+  if (review && isFinishedVerdict(review.status)) {
+    const currentRev = (await readStageFreshnessManifest(version.currentStageId, queryable))?.rev;
+    if (await isReviewStaleOn(queryable, review, currentRev ?? 0, version)) return noteWarnings;
+    const slides = reviewSlidesOf(scenes as AppScene[]);
+    return [
+      ...findingWarnings(
+        review.id,
+        openIntentFindings(review).filter(
+          (finding) => intentFindingGate(finding, review.fixes, slides) === 'warn',
+        ),
+      ),
+      ...noteWarnings,
+    ];
+  }
+
+  // No finished verdict: the semantic review did not run on what is submitted.
+  const warnings: GateWarning[] = [
+    ...(review && review.status === 'unavailable'
+      ? findingWarnings(
+          review.id,
+          openIntentFindings(review).filter(
+            (finding) => finding.teacherReason !== 'NARRATION_AUDIO_FAILED',
+          ),
+        )
+      : []),
+    ...noteWarnings,
+  ];
   for (const scene of ordered) {
-    if ((scene.generationIssues ?? []).some((issue) => issue.code === INTENT_DROPPED)) continue;
+    // A marked slide has its own refusal (`INTENT_DROPPED`) or warning (the note).
+    if (hasIntentDropMark(scene)) continue;
     const ids = droppedIntentIds(
       live,
       scene.outlineId!,

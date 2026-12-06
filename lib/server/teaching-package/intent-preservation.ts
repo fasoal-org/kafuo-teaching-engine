@@ -173,6 +173,39 @@ export function intentDroppedIssue(ids: readonly string[]): { code: string; mess
 }
 
 /**
+ * GTP Fix Plan V1.1 D2-review B2 (lead ruling): the NOTE a regeneration leaves when the
+ * slide still does not voice its tagged intents after its one regeneration -- a slide
+ * already marked regenerated again, or the fix loop's own regeneration (origin `auto_fix`,
+ * which IS the mark's one G1 regeneration). Advisory (`isAdvisorySceneIssue`): it blocks
+ * nothing and is no G1; `teaching-intent-warnings.ts` raises it as an accepted-warnings
+ * gate warning instead, so no version is blocked forever without a manual edit.
+ */
+export const INTENT_DROPPED_AFTER_FIX = 'INTENT_DROPPED_AFTER_FIX';
+
+/** The after-fix note of a regenerated narration that still drops tagged intents (ids only). */
+export function intentDroppedAfterFixIssue(ids: readonly string[]): {
+  code: string;
+  message: string;
+} {
+  return {
+    code: INTENT_DROPPED_AFTER_FIX,
+    message: `after its regeneration the narration still does not carry the tagged question or thread ${ids.join(', ')} the plan places on this slide`,
+  };
+}
+
+/** Whether a scene issue is an intent-drop mark: the blocking one or the after-fix note. */
+export function isIntentDropIssue(issue: { code: string }): boolean {
+  return issue.code === INTENT_DROPPED || issue.code === INTENT_DROPPED_AFTER_FIX;
+}
+
+/** Whether a scene carries an intent-drop mark (`isIntentDropIssue`). */
+export function hasIntentDropMark(scene: {
+  generationIssues?: ReadonlyArray<{ code: string }>;
+}): boolean {
+  return (scene.generationIssues ?? []).some(isIntentDropIssue);
+}
+
+/**
  * The plan's teaching-intent diagnostics (`intentDiagnostics`: an unknown resolve, a
  * duplicated open, an unresolved question or thread) as run plan warnings, each on the
  * outline it points at. Warnings only.
