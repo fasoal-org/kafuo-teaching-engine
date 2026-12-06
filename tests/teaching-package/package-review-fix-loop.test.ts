@@ -744,6 +744,48 @@ describe('package review fix loop (D-1)', () => {
       );
     });
 
+    it('GTP V1.1 D2-review B2 (m3): on a slide marked BEFORE the fix, only the G1 stays open; a cleared S1 reads fixed', async () => {
+      const marked = slide('s2', 2, 'ب', {
+        generationIssues: [{ code: 'INTENT_DROPPED', message: 'T1' }],
+      });
+      const next = slide('s2', 2, 'مصحح', {
+        generationIssues: [{ code: 'INTENT_DROPPED_AFTER_FIX', message: 'T1' }],
+      });
+      const regenerate = vi.fn(async (_grant, sceneId: string) => ({
+        status: 200,
+        body: {
+          regenerationId: `tpsr-${sceneId}`,
+          status: 'succeeded',
+          replayed: false,
+          sceneId,
+          scene: next,
+          resultSceneRev: 2,
+          current: { rev: 2, scene: next },
+        },
+      }));
+      const regenerateAudio = vi.fn(async (_grant, sceneId: string) => ({
+        sceneId,
+        scene: next,
+        rev: 3,
+        generated: 1,
+        missing: 0,
+      }));
+      const { run } = setup({
+        scenes: [scenes[0]!, marked, scenes[2]!],
+        findings: [finding('i1', 's2', 'G1'), finding('f1', 's2', 'S1')],
+        regenerate,
+        regenerateAudio,
+        rereview: () => [],
+      });
+      const result = await run();
+      expect(regenerate).toHaveBeenCalledTimes(1);
+      expect(result.findings.map((f) => [f.id, f.check, f.status, f.teacherReason])).toEqual([
+        ['i1', 'G1', 'open', 'STILL_WRONG'],
+        ['f1', 'S1', 'fixed', null],
+      ]);
+      expect(result.fixes.map((fix) => fix.outcome)).toEqual(['still_wrong']);
+    });
+
     it('GTP V1.1 D2-review B2 (m3): the blocking mark a regeneration writes keeps the AP1 open too', async () => {
       const next = slide('s2', 2, 'مصحح', {
         generationIssues: [{ code: 'INTENT_DROPPED', message: 'Q1' }],

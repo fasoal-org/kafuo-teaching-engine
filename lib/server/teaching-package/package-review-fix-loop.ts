@@ -1678,10 +1678,12 @@ export function createPackageReviewFixLoop(deps: FixLoopDeps = {}): FixLoop {
       const retryForFigures: string[] = [];
       let heldOpen = false;
       let stillWrong = false;
-      // GTP V1.1 D2-review B2 (m3): a regeneration that left the slide not voicing its tagged
-      // question or thread (either intent mark) fixed nothing: its findings stay open after
-      // their one regeneration (the gate's warning path), never `fixed`.
-      const intentDropped = !recheckOnly && hasIntentDropMark(regenerated);
+      // GTP V1.1 D2-review B2 (m3): a regeneration that CREATED an intent mark (the slide no
+      // longer voices its tagged question or thread, and was not marked before this fix)
+      // fixed nothing: its findings stay open after their one regeneration (the gate's
+      // warning path), never `fixed`. A slide marked before keeps its G1 open (the live
+      // issue codes above); its other findings are decided as usual.
+      const intentDropped = hasIntentDropMark(regenerated) && !hasIntentDropMark(live.scene);
       for (const finding of sceneFindings) {
         if (finding.check === 'G1' && liveIssueCodes.length > 0) {
           finding.teacherReason = 'STILL_WRONG';
