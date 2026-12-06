@@ -431,6 +431,11 @@ export interface ActionExecutionOptions {
    * clip the drawing lands in and to the playback speed. Absent: the authored `partMs`.
    */
   formationPartMs?: number;
+  /**
+   * GTP V1.1 E2: the playback speed, set by `PlaybackEngine` on a lecture `wb_open`, whose
+   * open wait is media time (`LECTURE_WB_OPEN_MS ÷ speed`). Absent: 1.
+   */
+  speed?: number;
 }
 
 /** The wall ms per part a formed lecture element animates with (E2 WB01). */
@@ -998,7 +1003,13 @@ export class ActionEngine {
       options.origin === 'lecture'
         ? isLectureBoardOpen()
         : useCanvasStore.getState().whiteboardOpen;
-    if (!open) await this.executeWbOpen(options);
+    // GTP V1.1 E2 (lead ruling, 6 Dec): a lecture operation reopening a board a slide cue
+    // closed does not wait for the open animation (a reopening drawing never did): the
+    // board opens while it is written, so no wall-clock gap enters the lecture.
+    if (!open)
+      await this.executeWbOpen(
+        options.origin === 'lecture' ? { ...options, silent: true } : options,
+      );
   }
 
   private async executeWbOpen(options: ActionExecutionOptions = {}): Promise<void> {
@@ -1014,7 +1025,12 @@ export class ActionEngine {
     if (options.silent) return;
     // Wait for open animation to complete (slow spring: stiffness 120, damping 18, mass 1.2).
     // The lecture starts writing sooner, so the teacher is not silent while it opens.
-    await delay(options.origin === 'lecture' ? LECTURE_WB_OPEN_MS : WB_OPEN_MS);
+    // GTP V1.1 E2: the lecture's open wait is media time (÷ the playback speed).
+    const speed =
+      typeof options.speed === 'number' && Number.isFinite(options.speed) && options.speed > 0
+        ? options.speed
+        : 1;
+    await delay(options.origin === 'lecture' ? Math.round(LECTURE_WB_OPEN_MS / speed) : WB_OPEN_MS);
   }
 
   private async executeWbDrawText(

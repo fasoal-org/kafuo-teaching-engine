@@ -8,8 +8,14 @@
 import type { AudioPlayer } from '@/lib/utils/audio-player';
 
 export class FakeMediaAudio {
-  /** Media ms of each clip, by `audioId`. Missing ids are "no audio" (play → false). */
-  constructor(private readonly clips: Record<string, number>) {}
+  /**
+   * Media ms of each clip, by `audioId`. Missing ids are "no audio" (play → false).
+   * `startDelayMs`: wall ms `play()` takes to resolve and start the clip (loading).
+   */
+  constructor(
+    private readonly clips: Record<string, number>,
+    private readonly startDelayMs = 0,
+  ) {}
 
   private rate = 1;
   private clipId: string | null = null;
@@ -46,6 +52,11 @@ export class FakeMediaAudio {
       this.clipId = null;
       this.playing = false;
       return false;
+    }
+    if (this.startDelayMs > 0) {
+      this.clipId = null;
+      this.playing = false;
+      await new Promise((resolve) => setTimeout(resolve, this.startDelayMs));
     }
     this.plays.push(audioId);
     this.clipId = audioId;

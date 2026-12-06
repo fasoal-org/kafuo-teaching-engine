@@ -74,6 +74,36 @@ export function lectureStepFitFactor(
   return boardMs > clipMs ? clipMs / boardMs : 1;
 }
 
+/** GTP V1.1 E2: where a forming element stands, in parts, at wall time `at` (`partMs` per part). */
+export interface FormationClock {
+  at: number;
+  progress: number;
+  partMs: number;
+}
+
+/**
+ * GTP V1.1 E2 (lead ruling, 6 Dec): the frame schedule of a forming element when it starts
+ * (`previous` null) or when its part time changes (a speed change rescales `partMs`). The
+ * progress it had is kept: the frames still to come are scheduled from there at the new
+ * part time. Returns the new clock and `[frame, delayMs]` for every frame still to show
+ * (frames `1 … last`; frame `k` shows at `k` parts).
+ */
+export function formationScheduleFrom(
+  previous: FormationClock | null,
+  now: number,
+  partMs: number,
+  last: number,
+): { clock: FormationClock; timers: [number, number][] } {
+  const elapsed =
+    previous && previous.partMs > 0 ? previous.progress + (now - previous.at) / previous.partMs : 0;
+  const progress = Math.min(Math.max(0, elapsed), last);
+  const timers: [number, number][] = [];
+  for (let k = Math.floor(progress) + 1; k <= last; k++) {
+    timers.push([k, Math.round((k - progress) * partMs)]);
+  }
+  return { clock: { at: now, progress, partMs }, timers };
+}
+
 /**
  * The step's board time as the fit rule reads it: from the first drawing landing (with
  * its speech) until the last one has finished forming, `Σ(stagger + formationMs) − stagger`

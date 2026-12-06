@@ -120,6 +120,26 @@ export function emptyLectureBoard(): void {
 }
 
 /**
+ * GTP V1.1 E2 (lead ruling, 6 Dec): a speed change while a formed element is forming. Its
+ * part time is media time, so the wall part time is scaled by `ratio` (old speed ÷ new);
+ * the renderer keeps the progress it had (`useFormationFrame`). A finished formation is
+ * rescaled too, which changes nothing on screen.
+ */
+export function rescaleLectureFormation(ratio: number): void {
+  if (!(ratio > 0) || !Number.isFinite(ratio) || ratio === 1) return;
+  const elements = lectureBoardElements();
+  if (!elements) return;
+  let changed = false;
+  const next = elements.map((element) => {
+    const formation = (element as { formation?: { partMs?: unknown } }).formation;
+    if (!formation || typeof formation.partMs !== 'number') return element;
+    changed = true;
+    return { ...element, formation: { ...formation, partMs: formation.partMs * ratio } };
+  }) as PPTElement[];
+  if (changed) setElements(next);
+}
+
+/**
  * GTP DG4-L5: an element still forming part by part shows its final value now (a pause,
  * a fence or the board's end; prep §2.3).
  */

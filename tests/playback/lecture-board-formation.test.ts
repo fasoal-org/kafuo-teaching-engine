@@ -104,12 +104,15 @@ function harness(actions: Action[], speed = 1) {
   return { engine, endSpeech };
 }
 
-/** Start, end the intro speech and let the lecture open (500 ms): d1 lands, s1 plays. */
+/**
+ * Start, end the intro speech and let the lecture open (500 ms of media time, so 500 /
+ * speed of wall time since GTP V1.1 E2): d1 lands, s1 plays.
+ */
 async function toFirstDrawing(actions: Action[], speed = 1) {
   const run = harness(actions, speed);
   run.engine.start();
   await vi.advanceTimersByTimeAsync(0);
-  await run.endSpeech(500);
+  await run.endSpeech(Math.round(500 / speed));
   return run;
 }
 

@@ -50,6 +50,7 @@ import {
   isLectureBoardOpen,
   LECTURE_DRAW_STAGGER_MS,
   lectureBoardEpoch,
+  rescaleLectureFormation,
   settleLectureBoard,
 } from '@/lib/action/lecture-board';
 import {
@@ -104,6 +105,9 @@ const log = createLogger('PlaybackEngine');
  */
 const CJK_LANG_THRESHOLD = 0.3;
 
+/** GTP V1.1 E2: a landing drawing within this many media ms of its offset lands now. */
+const DRAW_MEDIA_TOLERANCE_MS = 20;
+
 export class PlaybackEngine {
   private scenes: Scene[] = [];
   private sceneIndex: number = 0;
@@ -157,7 +161,13 @@ export class PlaybackEngine {
     generation: number;
     /** GTP V1.1 E2: wall ms each waiting drawing had left when playback paused. */
     frozen: (number | null)[] | null;
+    /** GTP V1.1 E2: the media ms into the step's clip each waiting drawing lands at. */
+    mediaDue: number[];
+    /** The step speech's clip (`activeClip`) once its audio started; null before / none. */
+    clip: number | null;
   } | null = null;
+  /** GTP V1.1 E2: the speed the forming elements' part time was written at. */
+  private formationSpeed: number = 1;
   // GTP V1.1 E2: the speed the running reading timer counts at, and the active narration
   // clip (a counter; null while no clip plays) that effect caps count media time on.
   private speechTimerSpeed: number = 1;
@@ -231,6 +241,9 @@ export class PlaybackEngine {
       this.speechTimerSpeed = next;
     }
     this.reschedulePendingDrawings(next);
+    // A formula or line still forming keeps the media time its parts have left.
+    rescaleLectureFormation(this.formationSpeed / next);
+    this.formationSpeed = next;
   }
 
   /** The reading timer of a speech with no audio: `wallMs` until the speech ends. */
@@ -921,6 +934,7 @@ export class PlaybackEngine {
     switch (action.type) {
       case 'speech': {
         const speechAction = action as SpeechAction;
+        const speechIndex = this.actionIndex - 1;
         this.callbacks.onSpeechStart?.(speechAction.text);
 
         // onEnded → processNext; if paused, resume() will call processNext
@@ -962,6 +976,10 @@ export class PlaybackEngine {
               this.endActiveClip();
               this.activeClip = ++this.clipCounter;
               this.actionEngine.rebaseEffectClocks();
+              // The step landing in this speech now lands on this clip's media clock.
+              if (this.pendingDrawings?.speechIndex === speechIndex) {
+                this.pendingDrawings.clip = this.activeClip;
+              }
             }
             if (!audioStarted) {
               // No pre-generated audio — try browser-native TTS only when it is
@@ -1136,8 +1154,12 @@ export class PlaybackEngine {
       case 'widget_setState':
       case 'widget_annotation':
       case 'widget_reveal': {
-        // Synchronous actions — await completion, then continue
-        await this.actionEngine.execute(action, { origin: 'lecture' });
+        // Synchronous actions — await completion, then continue. GTP V1.1 E2: a lecture
+        // `wb_open` waits its open time in media time (the playback speed).
+        await this.actionEngine.execute(action, {
+          origin: 'lecture',
+          ...(action.type === 'wb_open' ? { speed: this.currentSpeed() } : {}),
+        });
         if (!this.isCurrentGeneration(generation)) return;
         if (this.mode === 'playing') {
           this.processNext(generation);
@@ -1172,6 +1194,7 @@ export class PlaybackEngine {
       // GTP V1.1 E2 (WB01): its parts form in media time, fitted to the clip it lands in.
       ...(formed && timing ? { formationPartMs: (formed.partMs * timing.fit) / timing.speed } : {}),
     });
+    if (formed && timing) this.formationSpeed = timing.speed;
   }
 
   /**
@@ -1236,6 +1259,18 @@ export class PlaybackEngine {
       if (!this.isCurrentGeneration(pending.generation) || pending.fence !== lectureBoardEpoch()) {
         return;
       }
+      // GTP V1.1 E2 (lead ruling, 6 Dec): the wall timer is an estimate; on the step's clip
+      // the media clock decides. A clip behind its offset (stalled, or started late) holds
+      // the drawing until the clip reaches it. No clip (reading timer, browser speech):
+      // the wall estimate stands.
+      const clock = pending.clip === null ? null : this.mediaClockNow();
+      if (clock && clock.clip === pending.clip) {
+        const left = (pending.mediaDue[i] ?? 0) - clock.ms;
+        if (left > DRAW_MEDIA_TOLERANCE_MS) {
+          this.armPendingDrawing(pending, i, left / pending.speed);
+          return;
+        }
+      }
       const drawing = pending.drawings.shift();
       if (drawing) this.drawLecture(drawing, true, pending);
     }, wallMs);
@@ -1288,6 +1323,8 @@ export class PlaybackEngine {
       fit,
       generation,
       frozen: null,
+      mediaDue: [],
+      clip: null,
     };
     this.actionIndex = end;
     this.pendingDrawings = pending;
@@ -1299,6 +1336,7 @@ export class PlaybackEngine {
     this.drawLecture(first, true, pending);
     pending.drawings.forEach((_, i) => {
       const mediaMs = offsets ? offsets[i]! : (i + 1) * LECTURE_DRAW_STAGGER_MS;
+      pending.mediaDue[i] = mediaMs * fit;
       this.armPendingDrawing(pending, i, (mediaMs * fit) / pending.speed);
     });
     queueMicrotask(() => {
