@@ -90,6 +90,13 @@ import {
   guardedDefinitionSentences,
 } from '@/lib/server/teaching-package/definition-verbatim-guard';
 import {
+  INTENT_DROPPED,
+  droppedIntentIds,
+  intentDroppedIssue,
+  intentLabelText,
+  spokenTextOf,
+} from '@/lib/server/teaching-package/intent-preservation';
+import {
   guardKeyConceptHeading,
   keyConceptHeadingOf,
 } from '@/lib/server/teaching-package/key-concept-titles';
@@ -1044,7 +1051,12 @@ export async function regenerateOneScene(
   }
 
   // 6. Validation (repeated inside the store write).
-  return validatedSlideCandidate(input, candidate, generatedActions.scientificIssueReports);
+  return validatedSlideCandidate(
+    input,
+    candidate,
+    settledOutline.id,
+    generatedActions.scientificIssueReports,
+  );
 }
 
 /**
@@ -1076,10 +1088,50 @@ function logicNotationNormalized(input: RegenerateOneSceneInput, candidate: AppS
   return normalizeSceneLogicNotation(copy as never, notation) > 0 ? copy : candidate;
 }
 
+/**
+ * GTP Fix Plan V1.1 D2 (g5.v16 only, audit GT-07): the regenerated narration keeps the
+ * slide's tagged question or thread, or the slide carries a blocking `INTENT_DROPPED`
+ * (the trim's and the native fallback's lexical check, on the same outlines the
+ * narration writer's live intents came from). A slide already marked compares against
+ * its tag labels, so a narration that still omits them stays marked; one that voices
+ * them clears the mark. Idempotent (validation repeats inside the store write). Every
+ * other version: unchanged.
+ */
+function withIntentCheck(
+  input: RegenerateOneSceneInput,
+  candidate: AppScene,
+  outlineId: string,
+): AppScene {
+  if (!isDevelopmentTeachingModel(input.teachingModel)) return candidate;
+  const pre = input.scene;
+  const outlines = (input.outlineSnapshot?.outlines ?? []) as SceneOutline[];
+  const alreadyMarked = (pre.generationIssues ?? []).some((issue) => issue.code === INTENT_DROPPED);
+  const before = [
+    spokenTextOf(pre.actions as never),
+    alreadyMarked ? intentLabelText(outlines, outlineId) : '',
+  ].join('\n');
+  const dropped = droppedIntentIds(
+    outlines,
+    outlineId,
+    before,
+    spokenTextOf(candidate.actions as never),
+  );
+  const others = (candidate.generationIssues ?? []).filter(
+    (issue) => issue.code !== INTENT_DROPPED,
+  );
+  if (dropped.length > 0) {
+    log.warn(`Regenerated slide ${pre.id}: marked ${INTENT_DROPPED} (${dropped.join(', ')})`);
+  }
+  const issues = dropped.length > 0 ? [...others, intentDroppedIssue(dropped)] : others;
+  const { generationIssues: _kept, ...rest } = candidate;
+  return (issues.length > 0 ? { ...rest, generationIssues: issues } : rest) as AppScene;
+}
+
 /** Step 6 of a slide regeneration: invariants, Actions, the write boundary. */
 function validatedSlideCandidate(
   input: RegenerateOneSceneInput,
   candidate: AppScene,
+  outlineId: string,
   scientificIssueReports?: ScientificIssueReportInput[],
 ): RegenerateOneSceneResult {
   const pre = input.scene;
@@ -1102,6 +1154,7 @@ function validatedSlideCandidate(
     const first = findings[0]!;
     return failure(first.code, first.message, { findings: findings.length });
   }
+  candidate = withIntentCheck(input, candidate, outlineId);
   const storable = omitUndefinedObjectMembers(withNarrationAudioMark(candidate, input.scenes));
   const validation = validateAppScene(storable);
   if (!validation.valid) {
@@ -1428,6 +1481,7 @@ async function regenerateSlideNarration(
       sacredScreenedBoard(input, candidate, generated.boardGuardFindings),
       generated.authorityMissing,
     ),
+    outline.id,
     generated.scientificIssueReports,
   );
 }

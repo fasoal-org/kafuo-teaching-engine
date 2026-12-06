@@ -1,0 +1,205 @@
+/**
+ * GTP Fix Plan V1.1 D2 (teaching-intent preservation, audit GT-07): the existing lexical
+ * check (`droppedIntentIds`) is the structural detector on every re-write path of the
+ * development Teaching Model (g5.v16). A regenerated slide or narration that no longer
+ * voices the slide's tagged question or thread carries a blocking `INTENT_DROPPED`; one
+ * that voices it again clears it. Pinned g5.v15 is untouched. Spies at the writer
+ * boundary, no model call.
+ */
+import { describe, expect, it, vi } from 'vitest';
+
+import type { SceneOutline } from '@openmaic/generation';
+
+import type { AppDocumentOutline, AppStage } from '@/lib/document-store/persistence-types';
+import {
+  INTENT_DROPPED,
+  intentDroppedIssue,
+  intentLabelText,
+} from '@/lib/server/teaching-package/intent-preservation';
+import { regenerateOneScene } from '@/lib/server/teaching-package/regenerate-one-scene';
+import type { AppScene } from '@/lib/types/stage';
+
+vi.mock('@/lib/logger', () => ({
+  createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
+}));
+
+const STAGE = 'stage-d2';
+const stage = {
+  id: STAGE,
+  name: 'Stage',
+  createdAt: 1,
+  updatedAt: 1,
+  language: 'ar',
+  subjectCode: 'PHYSICS',
+} as unknown as AppStage;
+
+const governed = (version: string) => ({
+  flowContext: {
+    teachingModelKey: 'g5',
+    teachingModelVersion: version,
+    stageKey: 'outcome_check_understanding',
+    flowIndex: 2,
+    instructions: 'Check the idea.',
+  } as never,
+  resolvedSkills: [],
+  teachingModel: { key: 'g5', version },
+});
+
+/** p1 opens Q1; p2 carries the thread T1 ("the rolling ball"). */
+const PLAN: SceneOutline[] = [
+  {
+    id: 'p1',
+    type: 'slide',
+    order: 1,
+    title: 'Opening',
+    description: 'Open. [open Q1: why does the ball slow down?]',
+    keyPoints: ['friction'],
+  },
+  {
+    id: 'p2',
+    type: 'slide',
+    order: 2,
+    title: 'Friction',
+    description: 'Explain friction. [thread T1: the rolling ball]',
+    keyPoints: ['friction opposes motion'],
+    slideType: 'content',
+    contentRole: 'explanation',
+    contentKind: 'concept',
+  },
+] as unknown as SceneOutline[];
+
+const snapshot = { outlines: PLAN, createdAt: 1, updatedAt: 1 } as unknown as AppDocumentOutline;
+
+const KEPT = 'Friction slows the rolling ball.';
+const LOST = 'Friction is a force between surfaces.';
+
+function scenes(secondNarration: string, flagged = false): AppScene[] {
+  return PLAN.map((outline, index) => ({
+    id: `s${index + 1}`,
+    stageId: STAGE,
+    outlineId: outline.id,
+    order: index + 1,
+    title: outline.title,
+    type: 'slide',
+    createdAt: 1,
+    updatedAt: 1,
+    content: {
+      type: 'slide',
+      ...(outline.contentRole
+        ? { contentRole: outline.contentRole, contentKind: outline.contentKind }
+        : {}),
+      canvas: { id: `c${index}`, type: 'content', elements: [], viewportSize: 1000 },
+    },
+    actions: [
+      {
+        id: `a${index}`,
+        type: 'speech',
+        text: index === 1 ? secondNarration : 'Look at the ball.',
+      },
+    ],
+    ...(index === 1 && flagged ? { generationIssues: [intentDroppedIssue(['T1'])] } : {}),
+  })) as unknown as AppScene[];
+}
+
+async function regenerate(options: {
+  version: string;
+  before: string;
+  after: string;
+  flagged?: boolean;
+  narrationOnly?: boolean;
+}) {
+  const all = scenes(options.before, options.flagged);
+  const result = await regenerateOneScene({
+    scene: all[1]!,
+    scenes: all,
+    stage,
+    outlineSnapshot: snapshot,
+    instruction: 'Rewrite the slide',
+    teachingModel: { key: 'g5', version: options.version },
+    governed: governed(options.version),
+    aiCallFor: () => async () => '',
+    registerPolicy: null,
+    refuseFallbackActions: true,
+    ...(options.narrationOnly ? { narrationOnly: true } : {}),
+    generateContent: vi.fn(async () => ({
+      elements: [
+        {
+          id: 'text-1',
+          type: 'text',
+          content: '<p>Friction</p>',
+          left: 10,
+          top: 10,
+          width: 300,
+          height: 50,
+          rotate: 0,
+          defaultFontName: 'Inter',
+          defaultColor: '#111111',
+        },
+      ],
+    })) as never,
+    generateActions: vi.fn(async () => [
+      { id: 'n1', type: 'speech', text: options.after },
+    ]) as never,
+    now: () => 42,
+  });
+  if (!result.ok) throw new Error(JSON.stringify(result));
+  return (result.scene.generationIssues ?? []).filter((issue) => issue.code === INTENT_DROPPED);
+}
+
+describe('GTP V1.1 D2: the slide tags are the before-text of a narration with none', () => {
+  it('lists the labels of the slide’s tagged questions and threads', () => {
+    expect(intentLabelText(PLAN, 'p2')).toBe('the rolling ball');
+    expect(intentLabelText(PLAN, 'p1')).toBe('why does the ball slow down?');
+    expect(intentLabelText(PLAN, 'unknown')).toBe('');
+  });
+});
+
+describe.each([
+  ['whole slide', false],
+  ['narration only', true],
+])(
+  'GTP V1.1 D2: %s regeneration keeps the slide’s teaching intent (g5.v16)',
+  (_, narrationOnly) => {
+    it('a regeneration that drops the thread is marked INTENT_DROPPED (blocking)', async () => {
+      const issues = await regenerate({
+        version: 'g5.v16',
+        before: KEPT,
+        after: LOST,
+        narrationOnly,
+      });
+      expect(issues).toEqual([intentDroppedIssue(['T1'])]);
+    });
+
+    it('a regeneration that keeps the thread carries no mark, and clears an earlier one', async () => {
+      expect(
+        await regenerate({ version: 'g5.v16', before: KEPT, after: KEPT, narrationOnly }),
+      ).toEqual([]);
+      expect(
+        await regenerate({
+          version: 'g5.v16',
+          before: LOST,
+          after: KEPT,
+          flagged: true,
+          narrationOnly,
+        }),
+      ).toEqual([]);
+    });
+
+    it('a slide already marked stays marked while the new narration still omits the thread', async () => {
+      const issues = await regenerate({
+        version: 'g5.v16',
+        before: LOST,
+        after: LOST,
+        flagged: true,
+        narrationOnly,
+      });
+      expect(issues).toEqual([intentDroppedIssue(['T1'])]);
+    });
+
+    it('g5.v15 (pinned): no intent check', async () => {
+      expect(
+        await regenerate({ version: 'g5.v15', before: KEPT, after: LOST, narrationOnly }),
+      ).toEqual([]);
+    });
+  },
+);

@@ -97,6 +97,22 @@ export function droppedIntentIds(
   return dropped;
 }
 
+/**
+ * GTP Fix Plan V1.1 D2: the labels of the slide's tagged questions and threads, one per
+ * line -- the "before" text of a narration that has none of its own to compare (an
+ * inserted slide, or a slide whose narration already carries `INTENT_DROPPED`), so every
+ * tagged intent the new narration does not voice counts as dropped. Empty when the slide
+ * has no tagged intent.
+ */
+export function intentLabelText(
+  outlines: readonly Pick<SceneOutline, 'id' | 'description'>[],
+  outlineId: string,
+): string {
+  return intentsOf(outlines, outlineId)
+    .map(({ label }) => label)
+    .join('\n');
+}
+
 /** The spoken text of a narration (its speech actions), for {@link droppedIntentIds}. */
 export function spokenTextOf(
   actions: ReadonlyArray<{ type: string; text?: unknown }> | undefined | null,
@@ -107,10 +123,13 @@ export function spokenTextOf(
     .join('\n');
 }
 
+/** The scene issue code of a re-written narration that dropped tagged intents. */
+export const INTENT_DROPPED = 'INTENT_DROPPED';
+
 /** The scene issue of a re-written narration that dropped tagged intents (ids only). */
 export function intentDroppedIssue(ids: readonly string[]): { code: string; message: string } {
   return {
-    code: 'INTENT_DROPPED',
+    code: INTENT_DROPPED,
     message: `the re-written narration no longer carries the tagged question or thread ${ids.join(', ')} the plan places on this slide`,
   };
 }
