@@ -255,8 +255,14 @@ export function activityGateFor(
         ) {
           conditional.after = before.id;
         }
-        if (activityStructureProblems(record).length > 0) {
-          push('ACTIVITY_STRUCTURE_INVALID');
+        const structure = activityStructureProblems(record);
+        if (structure.length > 0) {
+          // D1-review Minor 2: a recheck's own shape failing (unnamed because speech or
+          // nothing comes before it, `ack`, an unknown trigger) is conditional-invalid: the
+          // optional recheck leaves, no re-ask. Any other structure problem is unchanged.
+          const conditionalOnly = structure.filter((p) => p.path.startsWith('/conditional'));
+          if (conditionalOnly.length > 0) push('ACTIVITY_CONDITIONAL_INVALID');
+          if (conditionalOnly.length < structure.length) push('ACTIVITY_STRUCTURE_INVALID');
           return;
         }
         // GTP fix-plan V1.1 D1: an authored recheck sits directly after the activity it
