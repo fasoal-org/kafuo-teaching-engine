@@ -2039,6 +2039,99 @@ describe('regenerateOneScene — DG5 T1 activity gate', () => {
     );
   });
 
+  // GTP fix-plan V1.1 F4-review m1: the gate's in-place drops and labels are recorded (the
+  // mutating `check` probe used to hide them): a misplaced tag, an authored-ack practice
+  // label, a leaking wrong-option rationale. The tag and the rationale are still dropped.
+  const recording = async (activity: Record<string, unknown>, firstOnly = false) => {
+    const recorded: string[] = [];
+    let calls = 0;
+    const generateActions = vi.fn(async () => [
+      { id: 'sp', type: 'speech', text: SAUDI },
+      // `firstOnly`: the re-asked narration has no activity (only the first had the drop).
+      ...(firstOnly && calls++ > 0 ? [] : [structuredClone(activity)]),
+    ]);
+    const pre = preImage();
+    const result = await regenerateOneScene({
+      scene: pre,
+      scenes: [pre],
+      stage: physics,
+      outlineSnapshot: snapshot(),
+      instruction: INSTRUCTION,
+      teachingModel: { key: 'g5', version: 'g5.v16' },
+      narrationOnly: true,
+      aiCallFor: model(content([image(SRC_3)])).aiCallFor,
+      registerPolicy: resolveSpeechRegisterPolicy({ language: 'ar', subjectCode: 'PHYSICS' }),
+      refuseFallbackActions: true,
+      generateActions: generateActions as never,
+      onNarrationIssues: (codes) => void recorded.push(...codes),
+      now: () => 42,
+    });
+    return { result, recorded, calls: generateActions.mock.calls.length };
+  };
+  it('F4-review m1: a dropped misplaced tag on a clean narration is recorded, no re-ask, and the tag is gone', async () => {
+    const { result, recorded, calls } = await recording({
+      id: 'tg',
+      type: 'activity',
+      pattern: 'prediction',
+      prompt: 'ماذا تتوقع أن يحدث للماء عند تسخينه؟',
+      inputType: 'choice',
+      evaluation: 'ack',
+      options: [
+        { label: 'يغلي', value: 'o1', tag: 'guess' },
+        { label: 'يتجمد', value: 'o2' },
+      ],
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(calls).toBe(1);
+    expect(recorded).toEqual(['ACTIVITY_OPTION_TAG_DROPPED']);
+    expect(JSON.stringify(result.scene.actions)).not.toContain('guess');
+  });
+
+  it('F4-review m1: an optional assessment authored ack records ACTIVITY_UNGRADED_PRACTICE', async () => {
+    const { result, recorded, calls } = await recording({
+      id: 'ak',
+      type: 'activity',
+      pattern: 'understanding_check',
+      prompt: 'ما الذي يحدث للماء عند تسخينه؟',
+      inputType: 'free_text',
+      evaluation: 'ack',
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(calls).toBe(1);
+    expect(recorded).toEqual(['ACTIVITY_UNGRADED_PRACTICE']);
+    const kept = (result.scene.actions ?? []).find((action) => action.type === 'activity');
+    expect((kept as { practice?: string } | undefined)?.practice).toBe('ungraded');
+  });
+
+  it('F4-review m1: a wrong option rationale giving the answer away is recorded and dropped', async () => {
+    const leaky = {
+      id: 'lc',
+      type: 'activity',
+      pattern: 'understanding_check',
+      prompt: 'أي قوة تبطئ حركة الجسم على الأرض؟',
+      inputType: 'choice',
+      evaluation: 'deterministic',
+      options: [
+        { label: 'الاحتكاك', value: 'A' },
+        { label: 'الجاذبية', value: 'B', rationale: 'هذا خطأ، الصحيح هو (A).' },
+      ],
+      key: { kind: 'choice', values: ['A'] },
+    };
+    // The first narration's drop is recorded even when the re-asked one has no activity.
+    const first = await recording(leaky, true);
+    expect(first.result.ok).toBe(true);
+    expect(first.calls).toBe(2);
+    expect(first.recorded).toContain('ACTIVITY_OPTION_RATIONALE_DROPPED');
+    // Safety unchanged: a kept activity never carries the leaking rationale.
+    const { result, recorded } = await recording(leaky);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(recorded).toContain('ACTIVITY_OPTION_RATIONALE_DROPPED');
+    expect(JSON.stringify(result.scene.actions)).not.toContain('الصحيح هو (A)');
+  });
+
   it('g5.v15: no gate, one narration call', async () => {
     const { result, options } = await regenerate('g5.v15');
     expect(result.ok).toBe(true);

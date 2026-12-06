@@ -602,6 +602,46 @@ describe('insertOneScene — DG5 T1 activity gate', () => {
     expect(recorded.filter((codes) => codes.includes('ACTIVITY_ANSWER_LEAK'))).toHaveLength(2);
   });
 
+  // GTP fix-plan V1.1 F4-review m1: what the gate drops or labels in place on a clean
+  // narration (no finding, so no settle used to run) is recorded; the tag stays dropped.
+  it('F4-review m1: a dropped tag and an authored-ack practice label are recorded (no re-ask)', async () => {
+    const recorded: string[] = [];
+    const generateActions = vi.fn(async () => [
+      { id: 'a1', type: 'speech', text: 'Friction slows things.' },
+      {
+        id: 'tg',
+        type: 'activity',
+        pattern: 'prediction',
+        prompt: 'ماذا تتوقع أن يحدث للماء عند تسخينه؟',
+        inputType: 'choice',
+        evaluation: 'ack',
+        options: [
+          { label: 'يغلي', value: 'o1', tag: 'guess' },
+          { label: 'يتجمد', value: 'o2' },
+        ],
+      },
+      {
+        id: 'ak',
+        type: 'activity',
+        pattern: 'understanding_check',
+        prompt: 'ما الذي يحدث للماء عند تسخينه؟',
+        inputType: 'free_text',
+        evaluation: 'ack',
+      },
+    ]);
+    const { input } = run({
+      teachingModel: { key: 'g5', version: 'g5.v16' },
+      generateActions: generateActions as never,
+      onNarrationIssues: (codes) => void recorded.push(...codes),
+    });
+    const result = await insertOneScene(input);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(generateActions).toHaveBeenCalledTimes(1);
+    expect(recorded).toEqual(['ACTIVITY_OPTION_TAG_DROPPED', 'ACTIVITY_UNGRADED_PRACTICE']);
+    expect(JSON.stringify(result.scene.actions)).not.toContain('guess');
+  });
+
   it('g5.v15: no gate, one narration call (the version screen drops the activity as before)', async () => {
     const generateActions = actionsWith();
     const { input } = run({

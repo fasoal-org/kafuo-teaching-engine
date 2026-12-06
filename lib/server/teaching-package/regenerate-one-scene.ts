@@ -60,6 +60,7 @@ import {
   activityGateFor,
   activityRecheckDroppedIssue,
   isRecheckOnlyRemoval,
+  probeActivityGate,
   settleActivityGate,
   stripActivityGate,
 } from '@/lib/server/teaching-package/activity-generation-gate';
@@ -1409,7 +1410,10 @@ async function slideActions(
   ): Promise<Narration> | null => {
     authorityMissing = undefined;
     recheckDropped = undefined;
-    return !activityGate || activityGate.check(produced as Action[]).length === 0
+    // F4-review m1: the probe's round travels to the settle, so what `check` drops or
+    // labels in place (tag, rationale, authored practice) is recorded.
+    const first = probeActivityGate(activityGate, produced as Action[]);
+    return !first
       ? null
       : (settleActivityGate(
           activityGate,
@@ -1429,6 +1433,7 @@ async function slideActions(
               authorityMissing = activityAuthorityMissingIssue(findings);
             },
           },
+          { first },
         ) as Promise<Narration>);
   };
   let actions;

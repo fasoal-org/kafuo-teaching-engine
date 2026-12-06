@@ -385,6 +385,89 @@ describe('C5.6: the ledger of narrated slides on the subject route', () => {
     expect(result.scenes.flatMap((scene) => scene.generationIssues ?? [])).toEqual([]);
   });
 
+  // GTP fix-plan V1.1 F4-review m1: on g5.v16 what the activity gate drops or labels IN PLACE
+  // (a misplaced tag, an authored-ack practice label, a leaking wrong-option rationale) lands
+  // on the narration's own ledger row; the tag and the rationale stay dropped.
+  it('F4-review m1 (g5.v16): the gate’s in-place drops and labels land on the narration rows', async () => {
+    runs += 1;
+    const attribution = attributionFor(runs);
+    const TAGGED = {
+      pattern: 'prediction',
+      prompt: 'ماذا تتوقع أن يحدث للمستقيم إذا زاد الميل؟',
+      inputType: 'choice',
+      evaluation: 'ack',
+      options: [
+        { label: 'يصبح أشد انحدارا', value: 'o1', tag: 'guess' },
+        { label: 'يبقى كما هو', value: 'o2' },
+      ],
+    };
+    const AUTHORED_ACK = {
+      pattern: 'understanding_check',
+      prompt: 'ما الذي يحدث للمستقيم عندما يزيد الميل؟',
+      inputType: 'free_text',
+      evaluation: 'ack',
+    };
+    const LEAKY = {
+      pattern: 'understanding_check',
+      prompt: 'أي معادلة تمثل مستقيما يمر بنقطة الأصل؟',
+      inputType: 'choice',
+      evaluation: 'deterministic',
+      options: [
+        { label: 'ص = ٢س', value: 'A' },
+        { label: 'ص = ٢س + ١', value: 'B', rationale: 'هذا خطأ، الصحيح هو (A).' },
+      ],
+      key: { kind: 'choice', values: ['A'] },
+    };
+    const SPEECH = { type: 'text', content: 'الحين نشوف هذي النقطة كذا.' };
+    const activity = (params: Record<string, unknown>) => ({
+      type: 'action',
+      name: 'activity',
+      params,
+    });
+    // The first page: a clean narration (no finding: the settle never ran before m1). Every
+    // other page: the leaking rationale on the first narration only (its re-ask has no
+    // activity, so only the first narration's drop can record the code).
+    mocks.callLLM.mockImplementation(async (params, source: string) => {
+      if (source === 'agent-profiles') return ok(AGENTS_JSON);
+      if (source !== 'scene-actions') return ok(`generated for ${source}`);
+      const user = (params as { messages: Array<{ content: string }> }).messages[1]!.content;
+      if (/Position: This is the FIRST page/.test(user)) {
+        return ok(JSON.stringify([SPEECH, activity(TAGGED), activity(AUTHORED_ACK)]));
+      }
+      if (user.includes('CORRECTION (in-slide activities')) return ok(JSON.stringify([SPEECH]));
+      return ok(JSON.stringify([SPEECH, activity(LEAKY)]));
+    });
+    const { generateClassroom } = await import('@/lib/server/classroom-generation');
+    const teachingModel = { key: 'g5', version: 'g5.v16' };
+    const input = {
+      requirement: 'Teach the equation of a line',
+      modelPolicy: await policyFor('MATH'),
+      attribution,
+      agentMode: 'generate',
+      language: 'ar',
+      subjectCode: 'MATH',
+      teachingFlow: flow,
+      governed: { contract: 'kafuo.teaching-skills.v1', teachingModel, flow },
+    } as unknown as GenerateClassroomInput;
+    const result = (await generateClassroom(input, { baseUrl: '' })) as {
+      scenes: Array<{ actions?: unknown[] }>;
+    };
+    const rows = await ledgerRows(attribution.generationAttemptId);
+    const codes = rows
+      .filter((row) => row.stage === 'scene-actions')
+      .flatMap((row) => row.narration_rejection_codes ?? []);
+    expect(codes).toEqual(
+      expect.arrayContaining([
+        'ACTIVITY_OPTION_TAG_DROPPED',
+        'ACTIVITY_UNGRADED_PRACTICE',
+        'ACTIVITY_OPTION_RATIONALE_DROPPED',
+      ]),
+    );
+    const kept = JSON.stringify(result.scenes.map((scene) => scene.actions ?? []));
+    expect(kept).not.toContain('guess');
+    expect(kept).not.toContain('الصحيح هو (A)');
+  });
+
   it('the pooled ledger is the serial ledger (g5.v12 MATH narrates one at a time)', async () => {
     const pooled = await narrate(G5_V13);
     expect(narrationMaxInFlight).toBeGreaterThan(1);

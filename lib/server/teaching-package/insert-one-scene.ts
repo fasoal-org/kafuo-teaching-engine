@@ -54,6 +54,7 @@ import {
   activityGateFor,
   activityRecheckDroppedIssue,
   isRecheckOnlyRemoval,
+  probeActivityGate,
   settleActivityGate,
 } from '@/lib/server/teaching-package/activity-generation-gate';
 import { screenDevelopmentVisualActions } from '@/lib/server/teaching-package/development-visual-actions';
@@ -482,7 +483,10 @@ export async function insertOneScene(input: InsertOneSceneInput): Promise<Insert
       // GTP fix-plan V1.1 C1-refusal: the kept narration's own blocking issue only.
       authorityMissing = null;
       recheckDropped = null;
-      return !activityGate || activityGate.check(produced as Action[]).length === 0
+      // F4-review m1: the probe's round travels to the settle, so what `check` drops or
+      // labels in place (tag, rationale, authored practice) is recorded.
+      const first = probeActivityGate(activityGate, produced as Action[]);
+      return !first
         ? null
         : (settleActivityGate(
             activityGate,
@@ -501,6 +505,7 @@ export async function insertOneScene(input: InsertOneSceneInput): Promise<Insert
                 authorityMissing = activityAuthorityMissingIssue(findings);
               },
             },
+            { first },
           ) as Promise<Narration>);
     };
     actions = await narrate();

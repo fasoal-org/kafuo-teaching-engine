@@ -691,9 +691,68 @@ export function stripActivityGate(
 }
 
 /**
+ * GTP fix-plan V1.1 F4-review m1: one judged narration. `check` changes the narration IN
+ * PLACE (it drops a misplaced tag and a leaking wrong-option rationale, writes the canonical
+ * binding, labels an optional assessment authored `ack` as ungraded practice), so what it
+ * dropped or labelled is read around it here, once, and travels with its findings.
+ */
+export interface ActivityGateRound {
+  findings: ActivityGateFinding[];
+  /** The advisory codes of what `check` dropped (tag, rationale), in that order. */
+  advisories: string[];
+  /**
+   * An optional assessment authored `ack` that `check` labelled ungraded practice and `strip`
+   * keeps (C-review m6): ACTIVITY_UNGRADED_PRACTICE, like one `strip` converts.
+   */
+  authoredPractice: boolean;
+}
+
+function gateRound(gate: ActivityGate, actions: Action[]): ActivityGateRound {
+  const advisories: string[] = [];
+  // D3-review m4: a dropped misplaced tag is an advisory code (no re-ask, nothing removed).
+  if (hasMisplacedActivityTags(actions)) advisories.push(ACTIVITY_OPTION_TAG_DROPPED);
+  // D1-review (F4 Minor 4): so is a dropped leaking option rationale.
+  if (gate.rationaleLeaks(actions)) advisories.push(ACTIVITY_OPTION_RATIONALE_DROPPED);
+  const unlabelled = actions.flatMap((action, index) => {
+    const record = action as unknown as Record<string, unknown>;
+    return action.type === 'activity' &&
+      record.evaluation === 'ack' &&
+      record.practice === undefined
+      ? [index]
+      : [];
+  });
+  const findings = gate.check(actions);
+  const removed = new Set(removalFindings(findings).map((finding) => finding.index));
+  const authoredPractice = unlabelled.some(
+    (index) =>
+      !removed.has(index) &&
+      (actions[index] as unknown as Record<string, unknown>).practice === 'ungraded',
+  );
+  return { findings, advisories, authoredPractice };
+}
+
+/**
+ * F4-review m1: the call sites' synchronous probe. Judges the narration ONCE (in place, as
+ * `check` always did) and returns that round for {@link settleActivityGate}, or `null` when
+ * there is nothing to record or remove (the caller keeps its actions with no extra await,
+ * so the run's pooled narrations keep their interleaving). `null` gate → `null`.
+ */
+export function probeActivityGate(
+  gate: ActivityGate | null,
+  actions: Action[],
+): ActivityGateRound | null {
+  if (!gate) return null;
+  const round = gateRound(gate, actions);
+  return round.findings.length === 0 && round.advisories.length === 0 && !round.authoredPractice
+    ? null
+    : round;
+}
+
+/**
  * The gate's one round at a call site: check; when a re-ask can help, record the codes and
  * narrate ONCE more with the correction, then check again; strip whatever still fails.
- * `null` gate → the SAME actions, no call.
+ * `null` gate → the SAME actions, no call. F4-review m1: `options.first` is the round
+ * {@link probeActivityGate} already judged on these SAME `actions` (never judged twice).
  */
 export async function settleActivityGate(
   gate: ActivityGate | null,
@@ -705,34 +764,34 @@ export async function settleActivityGate(
     /** C1-refusal: required activities kept unscored (the caller's blocking scene issue). */
     onAuthorityMissing?: (findings: readonly ActivityGateFinding[]) => void;
   } = {},
+  options: { first?: ActivityGateRound } = {},
 ): Promise<Action[]> {
   if (!gate) return actions;
   let current = actions;
-  // D3-review m4: a dropped misplaced tag is an advisory code (no re-ask, nothing removed).
-  if (hasMisplacedActivityTags(current)) await hooks.onCodes?.([ACTIVITY_OPTION_TAG_DROPPED]);
-  // D1-review (F4 Minor 4): so is a dropped leaking option rationale.
-  if (gate.rationaleLeaks(current)) await hooks.onCodes?.([ACTIVITY_OPTION_RATIONALE_DROPPED]);
-  let findings = gate.check(current);
-  if (findings.length === 0) return current;
-  await hooks.onCodes?.(activityGateCodes(findings));
-  if (gate.reaskable(findings)) {
-    current = await reask(gate.correction(findings));
-    if (hasMisplacedActivityTags(current)) {
-      await hooks.onCodes?.([ACTIVITY_OPTION_TAG_DROPPED]);
-    }
-    if (gate.rationaleLeaks(current)) {
-      await hooks.onCodes?.([ACTIVITY_OPTION_RATIONALE_DROPPED]);
-    }
-    findings = gate.check(current);
-    if (findings.length === 0) return current;
-    await hooks.onCodes?.(activityGateCodes(findings));
+  let round = options.first ?? gateRound(gate, current);
+  for (const code of round.advisories) await hooks.onCodes?.([code]);
+  if (round.findings.length === 0) {
+    if (round.authoredPractice) await hooks.onCodes?.([ACTIVITY_UNGRADED_PRACTICE]);
+    return current;
   }
+  await hooks.onCodes?.(activityGateCodes(round.findings));
+  if (gate.reaskable(round.findings)) {
+    current = await reask(gate.correction(round.findings));
+    round = gateRound(gate, current);
+    for (const code of round.advisories) await hooks.onCodes?.([code]);
+    if (round.findings.length === 0) {
+      if (round.authoredPractice) await hooks.onCodes?.([ACTIVITY_UNGRADED_PRACTICE]);
+      return current;
+    }
+    await hooks.onCodes?.(activityGateCodes(round.findings));
+  }
+  const { findings } = round;
   // GT-05: what is removed is a scene issue. C1-refusal (C-R): an optional activity kept
   // unscored is labelled ungraded practice (a recorded code, not blocking); a required one
   // kept unscored is a blocking ACTIVITY_AUTHORITY_MISSING issue.
   const removed = removalFindings(findings);
   if (removed.length > 0) hooks.onStripped?.(removed);
-  if (unscoredFindings(current, findings, false).length > 0) {
+  if (unscoredFindings(current, findings, false).length > 0 || round.authoredPractice) {
     await hooks.onCodes?.([ACTIVITY_UNGRADED_PRACTICE]);
   }
   const missing = unscoredFindings(current, findings, true);

@@ -105,6 +105,7 @@ import {
   activityGateFor,
   activityRemovalIssue,
   gateTrimmedNarration,
+  probeActivityGate,
   removalFindings,
   settleActivityGate,
   stripActivityGate,
@@ -4073,8 +4074,12 @@ export async function generateClassroom(
         // judges gated actions. A null gate (every other run), or a narration with nothing
         // to judge: `null`, so the caller keeps its actions with no extra await (the run's
         // pooled narrations keep their exact interleaving).
-        const gateActivities = (produced: Action[]): Promise<Action[]> | null =>
-          !activityGate || activityGate.check(produced).length === 0
+        // GTP fix-plan V1.1 F4-review m1: the probe reads what `check` drops or labels in
+        // place (tag, rationale, authored practice) and hands its round to the settle, so
+        // those advisory codes are recorded (a mutating `check` probe hid them).
+        const gateActivities = (produced: Action[]): Promise<Action[]> | null => {
+          const first = probeActivityGate(activityGate, produced);
+          return !first
             ? null
             : settleActivityGate(
                 activityGate,
@@ -4097,7 +4102,9 @@ export async function generateClassroom(
                   onAuthorityMissing: (findings) =>
                     void sceneIssues.push(activityAuthorityMissingIssue(findings)),
                 },
+                { first },
               );
+        };
         const narrate = async () => {
           let actions = await produceActions();
           const gated = gateActivities(actions);
