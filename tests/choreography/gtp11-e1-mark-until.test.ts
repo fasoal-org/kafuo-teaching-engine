@@ -18,8 +18,10 @@ import {
   VISUAL_DELIVERY_COMPATIBILITY,
   projectActionsFor,
 } from '@/lib/delivery/visual-action-compatibility';
+import { validateAppScene } from '@/lib/document-store/validators';
 import { validateSceneActionStructure } from '@/lib/server/teaching-package/action-validation';
 import type { AppScene } from '@/lib/types/stage';
+import { makeSlideScene } from '../agent-runtime/_stage-fixtures';
 
 const speech = (id: string): Action => ({ id, type: 'speech', text: 'كلمة' }) as Action;
 
@@ -128,6 +130,18 @@ describe('until at the write boundary (E1)', () => {
       ['an1', 'ACTION_REFERENCE_INVALID', '/until'],
       ['an2', 'ACTION_STRUCTURE_INVALID', '/until'],
       ['rv1', 'ACTION_REFERENCE_INVALID', '/until'],
+    ]);
+  });
+});
+
+describe('until at the scene write validator (E1)', () => {
+  it('a scene whose marks carry until is a valid stored scene, until kept as written', () => {
+    const scene = { ...makeSlideScene('scene-1', 'stage-1', 1), actions: ACTIONS } as AppScene;
+    const stored = JSON.parse(JSON.stringify(scene)) as AppScene;
+    expect(validateAppScene(stored)).toMatchObject({ valid: true });
+    expect(stored.actions?.filter((action) => 'until' in action).map((a) => a.id)).toEqual([
+      'an1',
+      'rv1',
     ]);
   });
 });
