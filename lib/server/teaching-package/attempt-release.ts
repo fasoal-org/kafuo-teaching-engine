@@ -41,7 +41,44 @@ export interface HeldActivity {
   activityId: string;
   activityClass: HeldActivityClass;
   attemptQuizSceneId?: string;
+  /**
+   * GTP fix-plan V1.1 B-review Major 1 (contract K5): the in-slide activity whose verified
+   * attempt proves this held activity ({@link proofActivityIdOf}). In-slide classes only;
+   * absent: a verified attempt never releases it (the backend fails closed).
+   */
+  proofActivityId?: string;
   detection: SceneAttemptBoundary;
+}
+
+/** K5: the classes whose release-read entry may carry `proofActivityId` (never an exercise). */
+export const PROOF_LINKED_CLASSES: ReadonlySet<HeldActivityClass> = new Set([
+  'one_slide_check',
+  'slide_try',
+  'independent_attempt',
+]);
+
+const PROOF_SOURCES: ReadonlySet<string> = new Set(['guide_item', 'calculation']);
+
+/**
+ * GTP fix-plan V1.1 B-review Major 1 (K5, the TE lead's link): the proof of a held in-slide
+ * activity is the ONE `activity` of its own STORED scene that the TE grades by a C2 binding:
+ * evaluation `deterministic` or `graded`, a stored `guide_item` or `calculation` authority,
+ * an id of 1–200 chars. Zero or several such activities: no link (fail closed; show
+ * solution is unchanged). `ack`, unbound and `bank` bound activities never prove.
+ */
+export function proofActivityIdOf(scene: SceneLike): string | null {
+  const actions = Array.isArray(scene.actions) ? (scene.actions as Action[]) : [];
+  const ids: string[] = [];
+  for (const action of actions) {
+    if (!action || action.type !== 'activity') continue;
+    if (action.evaluation !== 'deterministic' && action.evaluation !== 'graded') continue;
+    const source = (action.authority as { source?: unknown } | null | undefined)?.source;
+    if (typeof source !== 'string' || !PROOF_SOURCES.has(source)) continue;
+    const id = action.id;
+    if (typeof id !== 'string' || id.length < 1 || id.length > 200) return null;
+    ids.push(id);
+  }
+  return ids.length === 1 ? ids[0]! : null;
 }
 
 export interface AttemptBoundaryMarker {

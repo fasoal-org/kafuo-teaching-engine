@@ -199,6 +199,11 @@ export interface ActivityReleaseQuery {
   activityId: string;
   activityClass: 'one_slide_check' | 'exercise_solution' | 'slide_try' | 'independent_attempt';
   attemptQuizSceneId?: string;
+  /**
+   * GTP fix-plan V1.1 B-review Major 1 (contract K5): the in-slide activity whose verified
+   * attempt proves this one (`one_slide_check`, `slide_try`, `independent_attempt` only).
+   */
+  proofActivityId?: string;
 }
 
 /** `POST /activity-releases`: `studentRef` is mandatory (no preview path). */

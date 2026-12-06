@@ -38,6 +38,8 @@ import {
 import {
   carriesGeneratedBoundaries,
   heldSceneMediaPaths,
+  PROOF_LINKED_CLASSES,
+  proofActivityIdOf,
   releasedActivityIds,
   resolveHeldSet,
   withholdStageScenes,
@@ -400,6 +402,15 @@ export function stageHeldSet(
   const ungated = unknownSubject
     ? resolved.ungated.filter((a) => a.activityClass !== 'one_slide_check')
     : resolved.ungated;
+  // GTP fix-plan V1.1 B-review Major 1 (K5): each in-slide held activity names its proof,
+  // read from the STORED scene (the withheld view keeps no activity).
+  const sceneById = new Map(scenes.map((scene) => [scene.id, scene] as const));
+  for (const activity of held) {
+    if (!PROOF_LINKED_CLASSES.has(activity.activityClass)) continue;
+    const scene = sceneById.get(activity.sceneId);
+    const proof = scene ? proofActivityIdOf(scene) : null;
+    if (proof) activity.proofActivityId = proof;
+  }
   return {
     held,
     ungated,
@@ -474,6 +485,10 @@ export async function readReleased(
       activityId: activity.activityId,
       activityClass: activity.activityClass,
       ...(activity.attemptQuizSceneId ? { attemptQuizSceneId: activity.attemptQuizSceneId } : {}),
+      // B-review Major 1 (K5): in-slide classes only; on an exercise the backend answers 422.
+      ...(activity.proofActivityId && PROOF_LINKED_CLASSES.has(activity.activityClass)
+        ? { proofActivityId: activity.proofActivityId }
+        : {}),
     })),
   });
   return releasedActivityIds(held, entries, subjectCode);

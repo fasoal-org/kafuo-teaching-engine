@@ -244,6 +244,27 @@ describe('DG5 activity panel', () => {
     expect(exercise.textContent).not.toContain('activity.held.showSolution');
   });
 
+  it('GTP fix-plan V1.1 B-review Major 1: an in-slide class never says "answer the quiz first"', () => {
+    const onShowSolution = vi.fn();
+    const independent = render(
+      createElement(HeldScenePanel, {
+        held: {
+          state: 'held',
+          activityId: 'independent_attempt:scene-3',
+          activityClass: 'independent_attempt',
+          itemsCard: 'ITEMS-CARD',
+          releaseEvents: ['verified_attempt'],
+        },
+        pending: false,
+        onShowSolution,
+      }),
+    );
+    expect(independent.textContent).not.toContain('activity.held.answerQuizFirst');
+    expect(independent.textContent).not.toContain('activity.held.showSolution');
+    // No promise of an attempt path: the solution is simply not open yet.
+    expect(independent.textContent).toContain('activity.held.solutionLocked');
+  });
+
   it('use-attempt-release: every entry into a held scene re-reads it; a released one is swapped in', async () => {
     const marker = {
       state: 'held',

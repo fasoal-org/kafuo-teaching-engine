@@ -5,7 +5,8 @@
  * question, deterministic text of the book unit) and, only where the scene's release events
  * allow it (`show_solution`: a MATH one-slide check, DEC-04 a), a "show solution" button.
  * An exercise solution (`verified_attempt`) says "answer the quiz first" instead: its
- * release is the recorded quiz attempt, never a button.
+ * release is the recorded quiz attempt, never a button. An in-slide class with no button
+ * says only that the solution is not open yet (GTP fix-plan V1.1 B-review Major 1).
  */
 import { useState } from 'react';
 import { Lightbulb } from 'lucide-react';
@@ -38,7 +39,14 @@ export function HeldScenePanel({
     !canShow &&
     held.releaseEvents.includes('show_solution') &&
     held.showSolutionAfterPause === true;
-  const needsQuiz = !canShow && !waitsForPause && held.releaseEvents.includes('verified_attempt');
+  // GTP fix-plan V1.1 B-review Major 1: only an exercise solution opens through a quiz. An
+  // in-slide class (check, try, independent application) never says "answer the quiz
+  // first"; with no "show solution" to offer it says plainly that the solution is not open
+  // yet, and promises no attempt path.
+  const isExercise = held.activityClass === 'exercise_solution';
+  const blocked = !canShow && !waitsForPause && held.releaseEvents.includes('verified_attempt');
+  const needsQuiz = blocked && isExercise;
+  const locked = blocked && !isExercise;
 
   const show = async () => {
     setNotice(null);
@@ -70,6 +78,11 @@ export function HeldScenePanel({
       {needsQuiz ? (
         <p className="mt-2 text-xs text-gray-600 dark:text-gray-300">
           {t('activity.held.answerQuizFirst')}
+        </p>
+      ) : null}
+      {locked ? (
+        <p className="mt-2 text-xs text-gray-600 dark:text-gray-300">
+          {t('activity.held.solutionLocked')}
         </p>
       ) : null}
       {waitsForPause ? (
