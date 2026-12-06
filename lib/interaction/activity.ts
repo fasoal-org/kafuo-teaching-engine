@@ -537,7 +537,9 @@ export function academicActivityFindings(
     out.push({ code: 'ACTIVITY_KEY_UNVERIFIED', where: 'key' });
   } else if (activity.evaluation === 'deterministic' && !verified) {
     out.push({ code: 'ACTIVITY_KEY_UNAUTHORITATIVE', where: 'key' });
-  } else if (activity.evaluation === 'graded') {
+  } else if (activity.evaluation === 'graded' && !context.keyAuthority) {
+    // GTP fix-plan V1.1 C1 (K7): an open written answer bound to a teacher-guide model answer
+    // (the server's verified binding) is graded against it; unbound, it has no authority.
     out.push({ code: 'ACTIVITY_GRADED_UNAUTHORITATIVE', where: 'key' });
   }
   const answers = answerTextsOf(activity);

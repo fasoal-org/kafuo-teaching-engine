@@ -570,6 +570,38 @@ function canonicalGuideBinding(item: BindableGuideItem): ActivityAuthority | nul
   };
 }
 
+/** C1 (K7): the guide model-answer kinds an open written answer is graded against. */
+export type GuideAnswerKind = 'proof' | 'possible';
+
+/** C1: the written guide answer of a bound item, or null (a figure, none, an empty text). */
+export function guideWrittenAnswerOf(
+  item: Pick<BindableGuideItem, 'modelAnswer'> | undefined,
+): { kind: GuideAnswerKind; text: string } | null {
+  const model = item?.modelAnswer;
+  if (!model || (model.kind !== 'proof' && model.kind !== 'possible')) return null;
+  const text = typeof model.text === 'string' ? model.text.trim() : '';
+  return text ? { kind: model.kind, text } : null;
+}
+
+/**
+ * GTP fix-plan V1.1 C1 (K7): an open written answer (`graded`) is bound only to ONE guide
+ * item with a written model answer (`proof` | `possible`, never a `figure`) that its prompt
+ * cites or restates. There is no key: the backend's grader reads that guide answer. Value
+ * matching never binds; no binding is `null`.
+ */
+function verifyOpenAnswerBinding(
+  activity: KeyedActivity & { authority?: unknown },
+  items: readonly BindableGuideItem[],
+): VerifiedActivityBinding | null {
+  const raw = activity.authority;
+  if (!isRecord(raw) || raw.source !== 'guide_item') return null;
+  const item = resolveGuideBinding(raw, items);
+  const binding = item ? canonicalGuideBinding(item) : null;
+  if (!item || !binding || !guideWrittenAnswerOf(item)) return null;
+  if (!promptNamesItem(activity.prompt, item)) return null;
+  return { authority: 'teacher_guide', binding, item };
+}
+
 /**
  * C2: the ONE function both the generation gate and the grader call. An activity's key is
  * checked against its binding only:
@@ -587,6 +619,7 @@ export function verifyActivityBinding(
   items: readonly BindableGuideItem[],
   options: { requireBinding?: boolean } = {},
 ): VerifiedActivityBinding | null {
+  if (activity.evaluation === 'graded') return verifyOpenAnswerBinding(activity, items);
   if (activity.evaluation !== 'deterministic') return null;
   const raw = activity.authority;
   if (isRecord(raw) && raw.source === 'guide_item') {

@@ -33,8 +33,10 @@ import {
 } from '@/lib/server/teaching-package/attempt-boundary';
 import {
   guideBindableItems,
+  guideWrittenAnswerOf,
   verifyActivityBinding,
   type BindableGuideItem,
+  type GuideAnswerKind,
 } from '@/lib/server/teaching-package/activity-key-authority';
 import {
   readStageReleaseContext,
@@ -70,6 +72,11 @@ export interface ActivityGradingContext {
   kind: 'activity_open';
   questionText: string;
   modelAnswer: string;
+  /**
+   * GTP fix-plan V1.1 C1 (K7): the bound guide item's model-answer kind; `modelAnswer` is
+   * then that item's guide answer. Always present: an unbound activity sends no context.
+   */
+  guideAnswerKind: GuideAnswerKind;
 }
 
 export interface LearnerActivityGrade extends ActivityEvaluationResult {
@@ -92,24 +99,26 @@ export interface LearnerActivityGrade extends ActivityEvaluationResult {
 const capped = (value: string): string => value.slice(0, MAX_GRADING_CONTEXT_CHARS);
 
 /**
- * GTP DG5 T3: the grading context of a `graded` activity whose response is kept
- * `pending_review`: its prompt and its model answer (the help explanation, else the first
- * accepted text of a key), each capped. `undefined` without a model answer, and for every
- * other evaluation or status.
+ * GTP DG5 T3, GTP fix-plan V1.1 C1 (K7): the grading context of a `graded` activity whose
+ * response is kept `pending_review`: its prompt and the guide answer of the ONE teacher-guide
+ * item its stored binding names (`proof` | `possible`), with that kind, each capped. Never the
+ * generated `help.explanation` or a generated key (C1 removed that fallback). `undefined`
+ * without a verified binding, and for every other evaluation or status.
  */
 export function activityGradingContext(
-  activity: Pick<ActivityAction, 'evaluation' | 'prompt' | 'help' | 'key'>,
+  activity: Pick<ActivityAction, 'evaluation' | 'prompt'>,
   status: ActivityEvaluationResult['status'],
+  boundItem?: BindableGuideItem,
 ): ActivityGradingContext | undefined {
   if (activity.evaluation !== 'graded' || status !== 'pending_review') return undefined;
-  const accepted = activity.key?.kind === 'text' ? activity.key.accepted?.[0] : undefined;
-  const modelAnswer = (activity.help?.explanation ?? accepted ?? '').trim();
+  const guide = guideWrittenAnswerOf(boundItem);
   const questionText = (activity.prompt ?? '').trim();
-  if (!modelAnswer || !questionText) return undefined;
+  if (!guide || !questionText) return undefined;
   return {
     kind: 'activity_open',
     questionText: capped(questionText),
-    modelAnswer: capped(modelAnswer),
+    modelAnswer: capped(guide.text),
+    guideAnswerKind: guide.kind,
   };
 }
 
@@ -203,7 +212,14 @@ export function gradeActivityInScenes(
     ? { status: 'not_gradable', code: 'KEY_INVALID', evidenceClass: 'formative' }
     : evaluated;
   const explanation = unauthoritative ? undefined : activity.help?.explanation?.trim();
-  const gradingContext = activityGradingContext(activity, result.status);
+  // C1 (K7): an open written answer's context comes from its stored binding only.
+  const boundItem =
+    activity.evaluation === 'graded'
+      ? verifyActivityBinding(activity, bindingEvidence.guideItems ?? [], {
+          requireBinding: true,
+        })?.item
+      : undefined;
+  const gradingContext = activityGradingContext(activity, result.status, boundItem);
   return {
     result,
     activity,

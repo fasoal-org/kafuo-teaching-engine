@@ -257,7 +257,11 @@ describe('activity-grades route — C2: the unit-wide answers never authorize (R
 });
 
 describe('activity-grades route — DG5 additive fields', () => {
-  it('a graded response: pending_review with evaluation and the grading context, no-store', async () => {
+  // GTP fix-plan V1.1 C1 (K7, changed expectation): an UNBOUND graded activity sends no
+  // grading context: its generated help explanation is never the model answer (the bound
+  // case, with the guide answer and guideAnswerKind, is gtp11-c1-guide-bound-grading).
+  // Was: the context carried `help.explanation` (MODEL_ANSWER) as the model answer.
+  it('an unbound graded response: pending_review with evaluation, no grading context, no-store', async () => {
     const response = await grade('act-open', 'حرارة');
     expect(response.status).toBe(200);
     expect(response.headers.get('cache-control')).toBe('no-store');
@@ -268,12 +272,9 @@ describe('activity-grades route — DG5 additive fields', () => {
       status: 'pending_review',
       evaluation: 'graded',
       evidenceClass: 'formative',
-      gradingContext: {
-        kind: 'activity_open',
-        questionText: 'لماذا يجف الماء في الشمس أسرع؟',
-        modelAnswer: MODEL_ANSWER,
-      },
     });
+    expect(body).not.toHaveProperty('gradingContext');
+    expect(JSON.stringify(body)).not.toContain(MODEL_ANSWER);
   });
 
   it('an ack and a deterministic activity carry evaluation, never a grading context or key', async () => {

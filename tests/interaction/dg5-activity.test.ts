@@ -298,15 +298,24 @@ describe('WP4-T6 — academic validation', () => {
       ).map((finding) => finding.code),
     ).toContain('ACTIVITY_MATH_STEP_KEY_UNVERIFIED');
     expect(academicActivityFindings(act({ pattern: 'guided_discovery' }), v6)).toEqual([]);
+    // GTP fix-plan V1.1 C1 (changed input): the unbound case now passes no authority
+    // (`v6Unproven`); with a verified binding (`v6`) an open answer is not unauthoritative,
+    // but MATH guided practice stays deferred either way (restriction unchanged).
     expect(
       academicActivityFindings(
         act({ pattern: 'guided_discovery', evaluation: 'graded', key: undefined }),
-        v6,
+        v6Unproven,
       ),
     ).toEqual([
       { code: 'ACTIVITY_GRADED_UNAUTHORITATIVE', where: 'key' },
       { code: 'ACTIVITY_MATH_GUIDED_PRACTICE_DEFERRED', where: 'pattern' },
     ]);
+    expect(
+      academicActivityFindings(
+        act({ pattern: 'guided_discovery', evaluation: 'graded', key: undefined }),
+        v6,
+      ),
+    ).toEqual([{ code: 'ACTIVITY_MATH_GUIDED_PRACTICE_DEFERRED', where: 'pattern' }]);
     for (const pattern of ['understanding_check', 'error_detection', 'decision_making'] as const) {
       expect(academicActivityFindings(act({ pattern }), v6)).toEqual([]);
     }
