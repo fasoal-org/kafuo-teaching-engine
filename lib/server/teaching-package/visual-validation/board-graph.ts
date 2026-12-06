@@ -24,7 +24,23 @@
  * V10: with crossing axes, a point marker or the joined line drawn before both axes, or a
  * label drawn before its point → `WB_DIAGRAM_ORDER` (unverifiable: teaching order).
  * V11: one compare region without the other → `WB_COMPARE_UNPAIRED`; two inferred frames
- * whose scales differ by more than 5% → `WB_COMPARE_SCALE_MISMATCH` (both unverifiable).
+ * whose scales differ by more than 5% → `WB_COMPARE_SCALE_MISMATCH` (both unverifiable;
+ * the enforce screen blocks them on g5.v16, GTP Fix Plan V1.1 E5 WB09).
+ *
+ * GTP Fix Plan V1.1 E5:
+ * - WB02 (V10): the joined line drawn before every one of its bound points is out of order
+ *   (axes → points → geometry), unverifiable like the rest of V10.
+ * - WB09 same basis: an axis label is a non-coordinate text or latex line within
+ *   {@link AXIS_LABEL_PX} of an axis's far end (x: right end, y: top end). With both compare
+ *   frames labelled on the same axis, two different bracketed units →
+ *   `WB_COMPARE_BASIS_MISMATCH` (fail: the scales cannot be compared); two different
+ *   quantity names (a function name of the same variable, `f(x)` / `g(x)`, reads the same)
+ *   → `WB_COMPARE_LABEL_MISMATCH` (unverifiable, flagged for review).
+ * - FR-E3-02 science (PHYSICS, CHEMISTRY, BIOLOGY): where axes and a graph (point markers
+ *   or a joined line) exist, an axis without a label → `WB_GRAPH_AXIS_LABEL_MISSING`, a
+ *   label without a bracketed unit → `WB_GRAPH_AXIS_UNIT_MISSING` (both unverifiable: an
+ *   incomplete graph, not a known-incorrect one). Units against the source vocabulary stay
+ *   with `unitFindings` (board-notation.ts).
  */
 import { evaluate, parseMath, type MathNode } from '@/lib/math-evaluator';
 import { normalizeArithmetic } from '@/lib/server/teaching-package/agent-review-arithmetic';
@@ -53,6 +69,10 @@ export const SLOPE_TOLERANCE = 0.05;
  * graph drawn with no axes (U-GRAPH-01) cross each other and read as a tiny frame.
  */
 export const MIN_AXIS_PX = 150;
+/** GTP V1.1 E5: an axis label's box lies within this distance of the axis's far end. */
+export const AXIS_LABEL_PX = 40;
+/** GTP V1.1 E5 FR-E3-02: the subjects whose graphs need labelled axes with units. */
+export const SCIENCE_SUBJECTS: readonly string[] = ['PHYSICS', 'CHEMISTRY', 'BIOLOGY'];
 
 export interface GraphFrame {
   region: Region | null;
@@ -116,6 +136,82 @@ const PAIR = /^\(\s*(-?\d+(?:\.\d+)?)\s*[،,]\s*(-?\d+(?:\.\d+)?)\s*\)$/;
 export function coordinateLabel(content: unknown): { a: number; b: number; bText: string } | null {
   const match = PAIR.exec(normalizeArithmetic(plainText(content)));
   return match ? { a: Number(match[1]), b: Number(match[2]), bText: match[2]! } : null;
+}
+
+const UNIT = /[([]\s*([^()[\]]+?)\s*[)\]]\s*$/;
+/** `f(x)`: a function of one variable, written without a space (not a unit). */
+const FUNCTION_OF = /^[a-zA-Z]\([a-zA-Z]\)$/;
+
+/** GTP V1.1 E5: the bracketed unit at the end of an axis label (`t (s)` → `s`), or null. */
+export function axisUnitOf(label: string): string | null {
+  const trimmed = label.trim();
+  if (FUNCTION_OF.test(trimmed)) return null;
+  const match = UNIT.exec(trimmed);
+  return match ? match[1]!.replace(/\s+/g, '') : null;
+}
+
+/** The visible text of a text or latex board line. */
+function labelTextOf(item: BoardItem): string {
+  if (isText(item)) return plainText(item.action.content);
+  if (isLatex(item))
+    return item.action.latex
+      .replace(/\\(?:mathrm|text|textrm)\s*\{([^{}]*)\}/g, '$1')
+      .replace(/\\[,;:! ]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  return '';
+}
+
+function distanceToBox(point: [number, number], item: BoardItem): number {
+  const box = item.action as { x?: unknown; y?: unknown; width?: unknown; height?: unknown };
+  const x = Number(box.x);
+  const y = Number(box.y);
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return Number.POSITIVE_INFINITY;
+  const width = Number.isFinite(Number(box.width)) ? Math.max(0, Number(box.width)) : 0;
+  const height = Number.isFinite(Number(box.height)) ? Math.max(0, Number(box.height)) : 0;
+  const dx = Math.max(x - point[0], 0, point[0] - (x + width));
+  const dy = Math.max(y - point[1], 0, point[1] - (y + height));
+  return Math.hypot(dx, dy);
+}
+
+interface AxisLabels {
+  x: BoardItem | null;
+  y: BoardItem | null;
+}
+
+/** The labels of a frame's axes: the nearest non-coordinate line to each far end. */
+function axisLabelsOf(items: readonly BoardItem[], axes: Axes): AxisLabels {
+  const xEnd: [number, number] = [
+    Math.max(axes.x.action.startX, axes.x.action.endX),
+    (axes.x.action.startY + axes.x.action.endY) / 2,
+  ];
+  const yEnd: [number, number] = [
+    (axes.y.action.startX + axes.y.action.endX) / 2,
+    Math.min(axes.y.action.startY, axes.y.action.endY),
+  ];
+  const candidates = items
+    .filter((item) => isText(item) || isLatex(item))
+    .map((item) => ({ item, text: labelTextOf(item) }))
+    .filter(({ item, text }) => text !== '' && !(isText(item) && coordinateLabel(text)))
+    .map(({ item }) => ({ item, dx: distanceToBox(xEnd, item), dy: distanceToBox(yEnd, item) }));
+  const nearest = (axis: 'dx' | 'dy', other: 'dx' | 'dy'): BoardItem | null => {
+    let best: { item: BoardItem; distance: number } | null = null;
+    for (const entry of candidates) {
+      // A line nearer the other axis's end labels that axis, not this one.
+      if (entry[axis] > AXIS_LABEL_PX || entry[other] < entry[axis]) continue;
+      if (best === null || entry[axis] < best.distance)
+        best = { item: entry.item, distance: entry[axis] };
+    }
+    return best?.item ?? null;
+  };
+  return { x: nearest('dx', 'dy'), y: nearest('dy', 'dx') };
+}
+
+/** A label's quantity name; a function of one variable reads as that variable's image. */
+function quantityOf(label: string): string {
+  const trimmed = label.trim();
+  if (FUNCTION_OF.test(trimmed)) return `f${trimmed.slice(1)}`;
+  return trimmed.replace(UNIT, '').replace(/\s+/g, '');
 }
 
 function circleCenter(item: BoardItem): [number, number] | null {
@@ -320,12 +416,57 @@ export interface GraphValidation {
   frames: GraphFrame[];
 }
 
-/** V3 + V10 + V11 over one phase. */
-export function graphFindings(phase: BoardPhase): GraphValidation {
+/** GTP V1.1 E5 FR-E3-02: a science graph's axes carry a label with a unit. */
+function scienceAxisFindings(axes: Axes, labels: AxisLabels): BoardFinding[] {
+  const unlabelled = [labels.x ? null : axes.x.id, labels.y ? null : axes.y.id].filter(
+    (id): id is string => id !== null,
+  );
+  const unitless = [labels.x, labels.y]
+    .filter((label): label is BoardItem => label !== null)
+    .filter((label) => axisUnitOf(labelTextOf(label)) === null)
+    .map((label) => label.id);
+  return [
+    ...(unlabelled.length > 0
+      ? [finding('WB_GRAPH_AXIS_LABEL_MISSING', 'unverifiable', unlabelled)]
+      : []),
+    ...(unitless.length > 0
+      ? [finding('WB_GRAPH_AXIS_UNIT_MISSING', 'unverifiable', unitless)]
+      : []),
+  ];
+}
+
+/** GTP V1.1 E5 WB09: the two compare frames measure the same quantities in the same units. */
+function basisFindings(right: AxisLabels, left: AxisLabels): BoardFinding[] {
+  const units: string[] = [];
+  const names: string[] = [];
+  for (const axis of ['x', 'y'] as const) {
+    const a = right[axis];
+    const b = left[axis];
+    if (!a || !b) continue;
+    const textA = labelTextOf(a);
+    const textB = labelTextOf(b);
+    const unitA = axisUnitOf(textA);
+    const unitB = axisUnitOf(textB);
+    if (unitA !== null && unitB !== null && unitA !== unitB) units.push(a.id, b.id);
+    else if (quantityOf(textA) !== quantityOf(textB)) names.push(a.id, b.id);
+  }
+  return [
+    ...(units.length > 0 ? [finding('WB_COMPARE_BASIS_MISMATCH', 'fail', units)] : []),
+    ...(names.length > 0 ? [finding('WB_COMPARE_LABEL_MISMATCH', 'unverifiable', names)] : []),
+  ];
+}
+
+/** V3 + V10 + V11 over one phase (+ the GTP V1.1 E5 checks, see the header). */
+export function graphFindings(
+  phase: BoardPhase,
+  ctx?: { subjectCode?: string | null },
+): GraphValidation {
   const findings: BoardFinding[] = [];
   const frames: GraphFrame[] = [];
   const order: string[] = [];
   const analyses = new Map<Region | null, GroupAnalysis>();
+  const labelsByRegion = new Map<Region | null, AxisLabels>();
+  const science = SCIENCE_SUBJECTS.includes(ctx?.subjectCode ?? '');
   for (const group of groupsOf(phase)) {
     const analysis = analyse(group.items, group.region);
     if (analysis) {
@@ -350,6 +491,14 @@ export function graphFindings(phase: BoardPhase): GraphValidation {
       if (joined && joined.index < axesDrawn) order.push(joined.id);
       for (const point of analysis?.points ?? [])
         if (point.label.index < point.circle.index) order.push(point.label.id);
+      // GTP V1.1 E5 WB02: geometry after its points (the joined line before every point).
+      const pointIndexes = (analysis?.points ?? []).map((point) => point.circle.index);
+      if (joined && pointIndexes.length > 0 && joined.index < Math.min(...pointIndexes))
+        order.push(joined.id);
+      const labels = axisLabelsOf(group.items, axes);
+      labelsByRegion.set(group.region, labels);
+      if (science && (analysis !== null || joined !== null))
+        findings.push(...scienceAxisFindings(axes, labels));
     }
   }
   if (order.length > 0)
@@ -382,6 +531,9 @@ export function graphFindings(phase: BoardPhase): GraphValidation {
           ),
         );
     }
+    const rightLabels = labelsByRegion.get('compare_right');
+    const leftLabels = labelsByRegion.get('compare_left');
+    if (rightLabels && leftLabels) findings.push(...basisFindings(rightLabels, leftLabels));
   }
   return { findings, frames };
 }

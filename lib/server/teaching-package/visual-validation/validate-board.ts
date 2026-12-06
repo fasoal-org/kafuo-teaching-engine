@@ -73,7 +73,7 @@ export function validateBoardActions(
       ...layoutFindings(phase),
       ...reactionFindings(phase),
     );
-    const graph = graphFindings(phase);
+    const graph = graphFindings(phase, { subjectCode: ctx.subjectCode });
     findings.push(...graph.findings);
     frames.push(...graph.frames);
   }

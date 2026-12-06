@@ -26,6 +26,17 @@ import { withoutLectureBoard } from '@/lib/whiteboard/lecture-board-delivery';
 
 const log = createLogger('LectureBoardValidationScreen');
 
+/**
+ * GTP Fix Plan V1.1 E5 (WB09): comparison findings the pure validators report as
+ * unverifiable that block on the checked board (g5.v16, enforce only). A comparison drawn
+ * on two different scales, or with one side missing, is a known-incorrect visual there:
+ * the board is stripped and the speech kept. Warn-only (every pinned version) is unchanged.
+ */
+export const V16_BLOCKING_CODES: ReadonlySet<string> = new Set([
+  'WB_COMPARE_SCALE_MISMATCH',
+  'WB_COMPARE_UNPAIRED',
+]);
+
 /** The validator identity recorded on a verdict. */
 export const BOARD_VALIDATOR_ID = 'dg4-wp1@1';
 
@@ -137,7 +148,8 @@ export function screenLectureBoardValidation(
       ...(ctx.subjectCode ? { subjectCode: ctx.subjectCode } : {}),
     });
     const codes = result.findings.map((finding) => finding.code);
-    if (result.verdict === 'fail') {
+    const verdict = codes.some((code) => V16_BLOCKING_CODES.has(code)) ? 'fail' : result.verdict;
+    if (verdict === 'fail') {
       const removed = actions.filter(isBoardAction);
       scene.actions = withoutLectureBoard(scene as { actions?: unknown }).actions;
       record.board = {
@@ -148,7 +160,7 @@ export function screenLectureBoardValidation(
       };
       log.warn(`LECTURE_BOARD_STRIPPED codes=${codes.join(',')}`);
       outcome = 'stripped';
-    } else if (result.verdict === 'unverifiable') {
+    } else if (verdict === 'unverifiable') {
       record.board = {
         outcome: 'unverified',
         codes: [...guardCodes, ...codes],

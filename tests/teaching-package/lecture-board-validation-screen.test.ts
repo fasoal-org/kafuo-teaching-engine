@@ -292,13 +292,32 @@ describe('GTP DG4-L6: guarded WP5 boards through the screen', () => {
   it.each([
     ['F-REG-01', 'WB_COMPARE_SCALE_MISMATCH'],
     ['F-REG-02', 'WB_COMPARE_UNPAIRED'],
-  ])('T4 %s: V11 keeps the guarded comparison and flags %s', (id, code) => {
+  ])(
+    'T4 %s: V11 %s blocks on g5.v16 (GTP V1.1 E5 WB09): the board is stripped, the speech kept',
+    (id, code) => {
+      const { scene, ctx } = guarded(id);
+      const board = boardOf(scene.actions);
+      const speech = speechOf(scene.actions);
+      expect(board.some((a) => 'region' in (a as object))).toBe(true);
+      expect(screenLectureBoardValidation(scene, { ...ctx, mode: 'enforce' })).toBe('stripped');
+      expect(boardOf(scene.actions)).toEqual([]);
+      expect(speechOf(scene.actions)).toEqual(speech);
+      expect((scene.visualValidation as { board: { codes: string[] } }).board.codes).toContain(
+        code,
+      );
+    },
+  );
+
+  it.each([
+    ['F-REG-01', 'WB_COMPARE_SCALE_MISMATCH'],
+    ['F-REG-02', 'WB_COMPARE_UNPAIRED'],
+  ])('T4 %s: warn-only (pinned versions) keeps the comparison and logs %s', (id, code) => {
     const { scene, ctx } = guarded(id);
-    const board = boardOf(scene.actions);
-    expect(board.some((a) => 'region' in (a as object))).toBe(true);
-    expect(screenLectureBoardValidation(scene, { ...ctx, mode: 'enforce' })).toBe('unverified');
-    expect(boardOf(scene.actions)).toEqual(board);
-    expect((scene.visualValidation as { board: { codes: string[] } }).board.codes).toContain(code);
+    const before = scene.actions;
+    expect(screenLectureBoardValidation(scene, { ...ctx, mode: 'warn-only' })).toBe('warned');
+    expect(scene.actions).toBe(before);
+    expect(scene.visualValidation).toBeUndefined();
+    expect(logs.warn.join('\n')).toContain(code);
   });
 
   it.each(['N-CONN-01', 'N-DEL-01', 'N-TR-01', 'N-REG-01', 'F-REG-03'])(
