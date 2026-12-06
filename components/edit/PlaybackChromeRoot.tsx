@@ -40,6 +40,7 @@ import { flushPendingActivityOutcomes } from '@/lib/interaction/activity-storage
 import { useAttemptRelease } from '@/lib/playback/use-attempt-release';
 import {
   canJumpWithinReconstructablePrefix,
+  getNextSafeSpeechActionIndex,
   isUnsafePlaybackNavigationAction,
 } from '@/lib/playback/action-navigation';
 import {
@@ -59,6 +60,7 @@ import { useDiscussionTTS } from '@/lib/hooks/use-discussion-tts';
 import { useWidgetIframeStore } from '@/lib/store/widget-iframe';
 import type { AudioIndicatorState } from '@/components/roundtable/audio-indicator';
 import type { Action, DiscussionAction, SpeechAction } from '@/lib/types/action';
+import type { Scene } from '@/lib/types/stage';
 import { cn } from '@/lib/utils';
 import { ChatArea, type ChatAreaRef } from '@/components/chat/chat-area';
 import type { SessionCleanupPayload } from '@/components/chat/use-chat-sessions';
@@ -238,11 +240,29 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
     // GTP fix-plan V1.1 B2 (M03): the Stage learner grant's own key (stage-meta). The learner
     // panels are keyed by it (a new learner re-mounts them) and bind it at mount.
     const stageLearnerKeyNow = useStageLearnerKey(learnerStageId);
+    // GTP fix-plan V1.1 D3-review M1: where the engine rebuilt for a released scene resumes:
+    // the next speech after the proof activity, by action id (the held projection keeps every
+    // action id). Set right before the swap; the engine effect takes it before any other
+    // resume source, so the old engine's last progress cannot move it.
+    const releaseResumeRef = useRef<{ sceneId: string; actionId: string } | null>(null);
+    const handleReleasedScene = useCallback((released: Scene, anchorActionId: string | null) => {
+      releaseResumeRef.current = null;
+      const actions = released.actions ?? [];
+      const anchor = anchorActionId ? actions.findIndex((a) => a.id === anchorActionId) : -1;
+      if (anchor < 0) return;
+      const target = getNextSafeSpeechActionIndex(actions, anchor);
+      if (target === null) return;
+      releaseResumeRef.current = { sceneId: released.id, actionId: actions[target]!.id };
+    }, []);
     const attemptRelease = useAttemptRelease(
       learnerStageId,
       currentScene,
       mode === 'playback' && learnerDelivery,
       learnerDelivery ? stageLearnerKeyNow : null,
+      {
+        activityOpen: !!activeActivity && activeActivity.sceneId === currentScene?.id,
+        onReleased: handleReleasedScene,
+      },
     );
     // GTP remediation GT-06 (D2): a learner delivery retries the Stage's unsaved activity
     // outcomes (same submission key, same payload) on load and on reconnect, also when the
@@ -782,8 +802,21 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
         // Stop any in-flight discussion TTS audio on scene switch
         discussionTTS.cleanup();
 
-        const sessionResumeCursor =
-          currentScene && typeof window !== 'undefined'
+        // D3-review M1: a scene just released after a verified attempt resumes at its mapped
+        // point (by action id), before the session or stored cursor.
+        const releaseResume = releaseResumeRef.current;
+        releaseResumeRef.current = null;
+        const releaseResumeIndex =
+          currentScene && releaseResume?.sceneId === currentScene.id
+            ? (currentScene.actions ?? []).findIndex((a) => a.id === releaseResume.actionId)
+            : -1;
+        const releasePosition =
+          currentScene && releaseResumeIndex > 0
+            ? createActionResumePosition(currentScene.actions ?? [], releaseResumeIndex)
+            : null;
+        const sessionResumeCursor = releasePosition
+          ? { actionIndex: releasePosition.actionIndex, position: releasePosition }
+          : currentScene && typeof window !== 'undefined'
             ? getActionResumeRestoreCursor(
                 readActionResumeState(window.sessionStorage, actionResumeStorageKey),
                 currentScene.id,
@@ -1850,8 +1883,13 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
                           ...input,
                         }).then((grade) => {
                           // C1 lead ruling (6 Dec): a recorded verified attempt in a held
-                          // scene re-reads it, so its released solution appears at once.
-                          void attemptRelease.afterOutcome(activeActivity.sceneId, grade);
+                          // scene re-reads it, so its released solution appears. D3-review
+                          // M1: once this activity ends, resuming after it (its action id).
+                          void attemptRelease.afterOutcome(
+                            activeActivity.sceneId,
+                            grade,
+                            activeActivity.id,
+                          );
                           return grade;
                         }),
                     }

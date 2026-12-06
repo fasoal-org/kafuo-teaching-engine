@@ -7,12 +7,13 @@
  * (`withReleasedScene`), in the store only — never written back, and with no change to
  * `PlaybackEngine`. "Show solution" posts through the TE's learner-stage route, then
  * re-reads. GTP fix-plan V1.1 C1 lead ruling (6 Dec): so does a recorded verified attempt on
- * an in-slide activity of the held scene (`afterOutcome`).
+ * an in-slide activity of the held scene (`afterOutcome`). D3-review M1: that re-read waits
+ * until the activity ends, so its panel (verdict, feedback, help) is never torn down.
  *
  * Enabled only for a learner delivery (the stage-meta sidecar's `learnerDelivery`); every
  * other viewer (owner, editor, preview, a local course) gets `held: null` and no request.
  */
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { migrateScene } from '@/lib/edit/slide-schema';
 
@@ -36,9 +37,16 @@ export interface AttemptReleaseState {
   /**
    * GTP fix-plan V1.1 C1 lead ruling (6 Dec): the reply to an in-slide activity outcome of
    * scene `sceneId`. A recorded verified attempt ({@link isVerifiedAttemptGrade}) in the held
-   * scene re-reads it once, so a release it caused appears at once (not only on entry).
+   * scene re-reads it once, so a release it caused appears without leaving the scene.
+   * D3-review M1: the re-read waits until no activity of the scene is open
+   * (`options.activityOpen`), so the swap never tears down the open activity panel;
+   * `anchorActionId` (the proof activity's action id) goes to `options.onReleased`.
    */
-  afterOutcome: (sceneId: string, grade: RemoteActivityGrade | null) => Promise<void>;
+  afterOutcome: (
+    sceneId: string,
+    grade: RemoteActivityGrade | null,
+    anchorActionId?: string,
+  ) => Promise<void>;
   /**
    * GTP fix-plan V1.1 C-review m8: the held scene's in-slide attempt came back `not_gradable`:
    * it stays held (no verified attempt, no re-read) and the held panel says the answer
@@ -68,11 +76,15 @@ function swapInReleasedScene(released: Scene): void {
   useStageStore.setState({ scenes: withReleasedScene(scenes, migrateScene(released)) });
 }
 
-/** One re-read; `true` when the scene came back released (and was swapped in). */
+/**
+ * One re-read; `true` when the scene came back released (and was swapped in).
+ * D3-review M1: `beforeSwap` sees the released scene right before the store swap.
+ */
 export async function refreshReleasedScene(
   stageId: string,
   sceneId: string,
   fetchImpl: typeof fetch = fetch,
+  beforeSwap?: (released: Scene) => void,
 ): Promise<boolean> {
   const released = await fetchReleasedScene(
     stageId,
@@ -81,8 +93,22 @@ export async function refreshReleasedScene(
     TE_WEB_LEARNER_CAPABILITIES,
   );
   if (!released) return false;
+  beforeSwap?.(released);
   swapInReleasedScene(released);
   return true;
+}
+
+export interface AttemptReleaseOptions {
+  /**
+   * GTP fix-plan V1.1 D3-review M1: an in-slide activity of the current scene is open. A
+   * verified attempt's re-read waits until it ends (the panel's Done or any other end).
+   */
+  activityOpen?: boolean;
+  /**
+   * D3-review M1: called with the released scene and the proof activity's action id right
+   * before a verified attempt's re-read swaps it in (the player maps its resume point).
+   */
+  onReleased?: (released: Scene, anchorActionId: string | null) => void;
 }
 
 export function useAttemptRelease(
@@ -91,20 +117,47 @@ export function useAttemptRelease(
   enabled: boolean,
   /** GTP fix-plan V1.1 B2: the Stage learner key the held panel is mounted under. */
   learnerKey: string | null = null,
+  options: AttemptReleaseOptions = {},
 ): AttemptReleaseState {
   const held = enabled && scene ? heldMarkerOf(scene) : null;
   const heldActivityId = held?.activityId ?? null;
   const sceneId = scene?.id ?? null;
+  const activityOpen = options.activityOpen === true;
+  const onReleasedRef = useRef(options.onReleased);
+  useEffect(() => {
+    onReleasedRef.current = options.onReleased;
+  });
   const [pending, setPending] = useState(false);
   // C-review m8: keyed by scene, so entering another scene clears it.
   const [ungradableScene, setUngradableScene] = useState<string | null>(null);
+  // D3-review M1: a verified attempt's re-read waiting for the open activity to end. Keyed
+  // by the scene entry it was recorded in, so leaving the scene drops it (re-entry re-reads).
+  const entryRef = useRef(0);
+  const [deferred, setDeferred] = useState<{
+    sceneId: string;
+    entry: number;
+    anchorActionId: string | null;
+  } | null>(null);
 
   // Every entry into a held scene: one re-read (a release recorded since, e.g. the
   // exercise's attempt quiz answered meanwhile). Staying on the scene asks no more.
   useEffect(() => {
+    entryRef.current += 1;
     if (!heldActivityId || !stageId || !sceneId) return;
     void refreshReleasedScene(stageId, sceneId);
   }, [heldActivityId, sceneId, stageId]);
+
+  // D3-review M1: the deferred re-read runs once no activity of the scene is open.
+  useEffect(() => {
+    if (!deferred || activityOpen) return;
+    setDeferred(null);
+    if (!stageId || !heldActivityId || deferred.sceneId !== sceneId) return;
+    if (deferred.entry !== entryRef.current) return;
+    const anchor = deferred.anchorActionId;
+    void refreshReleasedScene(stageId, deferred.sceneId, fetch, (released) =>
+      onReleasedRef.current?.(released, anchor),
+    );
+  }, [activityOpen, deferred, heldActivityId, sceneId, stageId]);
 
   const showSolution = useCallback(async (): Promise<ShowSolutionOutcome> => {
     if (!held || !stageId || !sceneId) return { ok: false, reason: 'refused' };
@@ -125,14 +178,20 @@ export function useAttemptRelease(
   }, [held, learnerKey, sceneId, stageId]);
 
   const afterOutcome = useCallback(
-    async (outcomeSceneId: string, grade: RemoteActivityGrade | null): Promise<void> => {
+    async (
+      outcomeSceneId: string,
+      grade: RemoteActivityGrade | null,
+      anchorActionId?: string,
+    ): Promise<void> => {
       if (!heldActivityId || !stageId || !sceneId || outcomeSceneId !== sceneId) return;
       if (grade?.status === 'not_gradable') {
         setUngradableScene(sceneId);
         return;
       }
       if (!isVerifiedAttemptGrade(grade)) return;
-      await refreshReleasedScene(stageId, sceneId);
+      // D3-review M1: never swap now (the swap rebuilds the engine, which ends the open
+      // activity); the deferred re-read runs when the activity ends.
+      setDeferred({ sceneId, entry: entryRef.current, anchorActionId: anchorActionId ?? null });
     },
     [heldActivityId, sceneId, stageId],
   );
