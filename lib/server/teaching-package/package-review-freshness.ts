@@ -34,6 +34,7 @@ import { reviewInputDigest } from '@/lib/server/teaching-package/package-review-
 import {
   readStageReview,
   type PackageReview,
+  type StoredFinding,
 } from '@/lib/server/teaching-package/package-review-store';
 import { hasPendingScientificIssueReportAfter } from '@/lib/server/teaching-package/scientific-issue-reports';
 import type { AppScene } from '@/lib/types/stage';
@@ -114,29 +115,69 @@ export async function isReviewStaleOn(
  * never answers) and AP4 (a joke or analogy that changes the meaning). Only the g5.v16
  * rubric reports them, so no other Teaching Model is affected.
  */
-const INTENT_LOSS_CHECKS: ReadonlySet<string> = new Set(['AP1', 'AP4']);
+export const INTENT_LOSS_CHECKS: ReadonlySet<string> = new Set(['AP1', 'AP4']);
+
+/** Whether a review status is a finished verdict (the stale and intent gates read only those). */
+export function isFinishedVerdict(status: PackageReview['status']): boolean {
+  return VERDICT_STATUSES.has(status);
+}
 
 /**
- * Refuse `PACKAGE_REVIEW_INTENT_OPEN` (409, ids only) when a FRESH finished verdict keeps an
- * open AP1 or AP4: where the review runs, the loss blocks Submit and Approve instead of only
- * being reported. A review still queued or running, an `unavailable` one and a version with
- * no review gate nothing here (the structural `INTENT_DROPPED` mark still does).
+ * GTP Fix Plan V1.1 D2 follow-up: whether "Regenerate flagged" can still act on an open
+ * AP1/AP4 finding -- not attempted yet (no reason, `NOT_ATTEMPTED`, or an AP1 stored as a
+ * teaching note before AP1 was regenerable), its audio failed, or its re-check waits for a
+ * retry. Such a finding refuses Submit and Approve (the press settles it). Every other open
+ * AP1/AP4 -- `STILL_WRONG` after its one regeneration, a hold for a person, a refused
+ * regeneration, anything else -- is a gate warning a person may accept with a reason
+ * (`teaching-intent-warnings.ts`), so no version is blocked forever. Every finding is in
+ * exactly one of the two.
+ */
+export function intentFindingIsPressable(
+  finding: Pick<StoredFinding, 'check' | 'teacherReason' | 'heldFor'>,
+): boolean {
+  const reason = finding.teacherReason;
+  if (reason === null || reason === 'NOT_ATTEMPTED' || reason === 'NARRATION_AUDIO_FAILED') {
+    return true;
+  }
+  if (reason === 'TEACHING_NOTE') return finding.check === 'AP1';
+  if (reason === 'REREVIEW_UNAVAILABLE') return finding.heldFor !== 'person';
+  return false;
+}
+
+/** The open AP1/AP4 findings of a review. */
+export function openIntentFindings(review: Pick<PackageReview, 'findings'>): StoredFinding[] {
+  return review.findings.filter(
+    (finding) => finding.status === 'open' && INTENT_LOSS_CHECKS.has(finding.check),
+  );
+}
+
+/** How a refusal or a warning names a finding's slide: its stored position and title. */
+export function intentFindingSlide(finding: StoredFinding): string {
+  return `slide ${finding.targetOrder ?? '?'} ("${finding.targetTitle}")`;
+}
+
+/**
+ * Refuse `PACKAGE_REVIEW_INTENT_OPEN` (409, ids only in `details`) when a FRESH finished
+ * verdict keeps an open AP1 or AP4 that "Regenerate flagged" can still fix: where the
+ * review runs, the loss blocks Submit and Approve instead of only being reported. A review
+ * still queued or running, an `unavailable` one and a version with no review gate nothing
+ * here (`teaching-intent-warnings.ts` raises their warnings; the structural
+ * `INTENT_DROPPED` mark still refuses).
  */
 function refuseOpenIntentFindings(
   review: Pick<PackageReview, 'status' | 'findings'>,
   version: { status: string },
 ): void {
   if (!VERDICT_STATUSES.has(review.status)) return;
-  const open = review.findings.filter(
-    (finding) => finding.status === 'open' && INTENT_LOSS_CHECKS.has(finding.check),
-  );
+  const open = openIntentFindings(review).filter(intentFindingIsPressable);
   if (open.length === 0) return;
   const inReview = version.status === 'in_review';
+  const slides = [...new Set(open.map(intentFindingSlide))].join(', ');
   throw new TeachingPackageError(
     'PACKAGE_REVIEW_INTENT_OPEN',
     inReview
-      ? 'the AI review found a question the lesson never answers or an analogy that changes the meaning; start an edit, fix the slide, press Regenerate flagged, then submit'
-      : 'the AI review found a question the lesson never answers or an analogy that changes the meaning; fix the slide, then press Regenerate flagged to review it again',
+      ? `The AI review found a question the lesson never answers, or an analogy that changes the meaning, on ${slides}. Start an edit, press Regenerate flagged to fix it, then submit.`
+      : `The AI review found a question the lesson never answers, or an analogy that changes the meaning, on ${slides}. Press Regenerate flagged to fix it, then submit.`,
     {
       findingIds: open.map((finding) => finding.id),
       checks: [...new Set(open.map((finding) => finding.check))],

@@ -1,0 +1,210 @@
+/**
+ * GTP Fix Plan V1.1 D2 follow-up (g5.v16 only): teaching-intent concerns no automatic fix
+ * settles become gate warnings on Submit and Approve, which a person fixes or accepts with a
+ * reason through the existing warning-acceptance path (`gate-warnings.ts`). No version is
+ * blocked forever, and no loss passes silently.
+ *
+ * - **A fresh finished `package-review-v16` verdict** (A-34: not stale): each open AP1/AP4
+ *   finding that "Regenerate flagged" can no longer fix (`intentFindingIsPressable` false:
+ *   `STILL_WRONG` after its one regeneration, a hold for a person, ...). The pressable ones
+ *   refuse `PACKAGE_REVIEW_INTENT_OPEN` instead (`package-review-freshness.ts`). A stale
+ *   verdict raises nothing here: it is refused as stale.
+ * - **No finished verdict** (no review, one queued or running, an `unavailable` one), where
+ *   the semantic review does not run:
+ *   - an `unavailable` review's open AP1/AP4 findings (kept from its first answer);
+ *   - a slide whose live narration no longer voices a tagged question or thread of its own
+ *     (the lexical detector, strict: the tag labels are the "before") -- a teacher's or an
+ *     agent's narration edit gets no other check. A slide already marked `INTENT_DROPPED`
+ *     is skipped: that mark refuses Submit by itself;
+ *   - the plan's intent diagnostics over the LIVE slides in play order (a deleted resolve
+ *     slide leaves its question unresolved, a reorder puts a resolve before its open).
+ *
+ * A pure read (`gate-warning-sources.ts` rule): slides through `context.scenes()`, the review
+ * row and the stored plan on the caller's own queryable. Messages name slides by position and
+ * title and intents by id; never lesson text. Each warning's scope is its slide's content
+ * (`slideScopeDigest`), so any later edit of that slide revokes an acceptance.
+ */
+import { intentDiagnostics, type SceneOutline } from '@openmaic/generation';
+import { readStageFreshnessManifest } from '@openmaic/storage';
+import type { Queryable } from '@openmaic/storage/document/pg';
+
+import { isDevelopmentTeachingModel } from '@/lib/server/teaching-package/book-coverage';
+import type { GateWarning, WarningGate } from '@/lib/server/teaching-package/gate-warnings';
+import { slideScopeDigest } from '@/lib/server/teaching-package/gate-warnings';
+import {
+  INTENT_DROPPED,
+  droppedIntentIds,
+  intentLabelText,
+  spokenTextOf,
+} from '@/lib/server/teaching-package/intent-preservation';
+import {
+  intentFindingIsPressable,
+  intentFindingSlide,
+  isFinishedVerdict,
+  isReviewStaleOn,
+  openIntentFindings,
+} from '@/lib/server/teaching-package/package-review-freshness';
+import {
+  readStageReview,
+  type StoredFinding,
+} from '@/lib/server/teaching-package/package-review-store';
+import { scenePlayPositions } from '@/lib/server/teaching-package/scene-position';
+import type { TeachingPackageVersion } from '@/lib/types/teaching-package';
+import type { AppScene } from '@/lib/types/stage';
+
+/** An open AP1/AP4 a person must fix or accept. */
+export const TEACHING_INTENT_FINDING_OPEN = 'TEACHING_INTENT_FINDING_OPEN';
+/** A slide's tagged question or thread its live narration no longer voices (no review ran). */
+export const TEACHING_INTENT_NOT_VOICED = 'TEACHING_INTENT_NOT_VOICED';
+/** The plan's intents over the live slides: unresolved, opened twice, or resolved unopened. */
+export const TEACHING_INTENT_ORDER = 'TEACHING_INTENT_ORDER';
+
+interface IntentWarningContext {
+  gate: WarningGate;
+  version: TeachingPackageVersion;
+  queryable: Queryable;
+  scenes(): Promise<readonly AppScene[]>;
+}
+
+async function readPlanOutlines(queryable: Queryable, stageId: string): Promise<SceneOutline[]> {
+  const result = await queryable.query<{ data: unknown }>(
+    'SELECT data FROM document_outlines WHERE stage_id = $1',
+    [stageId],
+  );
+  const raw = result.rows[0]?.data;
+  const data = (typeof raw === 'string' ? JSON.parse(raw) : raw) as
+    | { outlines?: unknown }
+    | null
+    | undefined;
+  return Array.isArray(data?.outlines) ? (data.outlines as SceneOutline[]) : [];
+}
+
+export async function teachingIntentWarnings(
+  context: IntentWarningContext,
+): Promise<GateWarning[]> {
+  if (!isDevelopmentTeachingModel(context.version.teachingModel)) return [];
+  const { version, queryable } = context;
+  const scenes = await context.scenes();
+  if (scenes.length === 0) return [];
+  const positions = scenePlayPositions(scenes);
+  const byId = new Map(scenes.map((scene) => [scene.id, scene]));
+  const warning = (
+    code: string,
+    scene: AppScene,
+    key: string,
+    messageKey: string,
+    message: string,
+    params: Record<string, unknown>,
+  ): GateWarning => {
+    const position = positions.get(scene.id) ?? 1;
+    return {
+      code,
+      gate: context.gate,
+      scope: {
+        kind: 'slides',
+        sceneIds: [scene.id],
+        unitIds: [],
+        digest: slideScopeDigest([scene]),
+        key,
+      },
+      messageKey,
+      message,
+      params: { position, title: scene.title ?? '', ...params },
+      scenes: [{ id: scene.id, position, title: scene.title ?? null }],
+      accepterRole: context.gate === 'approve' ? 'reviewer' : 'teacher',
+      reasonRequired: true,
+    };
+  };
+  const findingWarnings = (reviewId: string, findings: readonly StoredFinding[]) =>
+    findings.flatMap((finding) => {
+      const scene = byId.get(finding.targetId);
+      if (!scene) return [];
+      return [
+        warning(
+          TEACHING_INTENT_FINDING_OPEN,
+          scene,
+          `${reviewId}:${finding.id}`,
+          'teachingPackage.warnings.teachingIntentFindingOpen',
+          `The AI review still reports ${
+            finding.check === 'AP1'
+              ? 'a question the lesson never answers'
+              : 'an analogy or joke that changes the meaning'
+          } (${finding.check}) on ${intentFindingSlide(finding)} after its automatic fix. Fix the slide, or accept it with a reason.`,
+          { check: finding.check, findingId: finding.id },
+        ),
+      ];
+    });
+
+  const review = await readStageReview(queryable, {
+    tenantId: version.tenantId,
+    versionId: version.id,
+    stageId: version.currentStageId,
+  });
+  if (review && isFinishedVerdict(review.status)) {
+    const currentRev = (await readStageFreshnessManifest(version.currentStageId, queryable))?.rev;
+    if (await isReviewStaleOn(queryable, review, currentRev ?? 0, version)) return [];
+    return findingWarnings(
+      review.id,
+      openIntentFindings(review).filter((finding) => !intentFindingIsPressable(finding)),
+    );
+  }
+
+  // No finished verdict: the semantic review did not run on what is submitted.
+  const warnings: GateWarning[] =
+    review && review.status === 'unavailable'
+      ? findingWarnings(review.id, openIntentFindings(review))
+      : [];
+  const plan = new Map(
+    (await readPlanOutlines(queryable, version.currentStageId)).map((outline) => [
+      outline.id,
+      outline,
+    ]),
+  );
+  const ordered = [...scenes]
+    .sort((a, b) => (positions.get(a.id) ?? 0) - (positions.get(b.id) ?? 0))
+    .filter((scene) => scene.outlineId !== undefined && plan.has(scene.outlineId));
+  const live = ordered.map((scene) => plan.get(scene.outlineId!)!);
+  for (const scene of ordered) {
+    if ((scene.generationIssues ?? []).some((issue) => issue.code === INTENT_DROPPED)) continue;
+    const ids = droppedIntentIds(
+      live,
+      scene.outlineId!,
+      intentLabelText(live, scene.outlineId!),
+      spokenTextOf(scene.actions as never),
+    );
+    if (ids.length === 0) continue;
+    const position = positions.get(scene.id) ?? 1;
+    warnings.push(
+      warning(
+        TEACHING_INTENT_NOT_VOICED,
+        scene,
+        `${scene.id}:not-voiced`,
+        'teachingPackage.warnings.teachingIntentNotVoiced',
+        `Slide ${position} ("${scene.title ?? ''}") no longer says the planned question or thread ${ids.join(', ')}, and no AI review checked it. Fix the narration, or accept it with a reason.`,
+        { intentIds: ids.join(',') },
+      ),
+    );
+  }
+  for (const diagnostic of intentDiagnostics(live)) {
+    const scene = ordered[diagnostic.page - 1];
+    if (!scene) continue;
+    const position = positions.get(scene.id) ?? 1;
+    const what =
+      diagnostic.code === 'INTENT_UNRESOLVED'
+        ? 'is opened and never answered later in the lesson'
+        : diagnostic.code === 'INTENT_DUPLICATE_OPEN'
+          ? 'is opened twice'
+          : 'is answered but never opened before';
+    warnings.push(
+      warning(
+        TEACHING_INTENT_ORDER,
+        scene,
+        `${scene.id}:${diagnostic.code}:${diagnostic.id}`,
+        'teachingPackage.warnings.teachingIntentOrder',
+        `The planned question ${diagnostic.id} on slide ${position} ("${scene.title ?? ''}") ${what}, and no AI review checked it. Fix the lesson, or accept it with a reason.`,
+        { intentId: diagnostic.id, diagnostic: diagnostic.code },
+      ),
+    );
+  }
+  return warnings;
+}

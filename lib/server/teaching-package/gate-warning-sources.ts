@@ -52,6 +52,7 @@ import {
 import { readStageScenesOn } from '@/lib/server/teaching-package/package-review-freshness';
 import { scenePlayPositions } from '@/lib/server/teaching-package/scene-position';
 import { listInconclusiveScientificIssueReports } from '@/lib/server/teaching-package/scientific-issue-reports';
+import { teachingIntentWarnings } from '@/lib/server/teaching-package/teaching-intent-warnings';
 import type { TeachingPackageVersion } from '@/lib/types/teaching-package';
 import type { AppScene } from '@/lib/types/stage';
 
@@ -286,6 +287,13 @@ export const lectureBoardValidationSource: WarningSource = async (context) => {
 };
 
 /**
+ * GTP Fix Plan V1.1 D2 follow-up (g5.v16 only): teaching-intent concerns no automatic fix
+ * settles (`teaching-intent-warnings.ts`).
+ */
+export const teachingIntentWarningSource: WarningSource = (context) =>
+  teachingIntentWarnings(context);
+
+/**
  * Each gate's warning sources, in the order the gate reads them.
  * SCI-02 (29 Nov 2026): `inconclusiveScientificIssueReportsSource` is registered
  * on both `submit` and `approve` (g5.v12 only, gated by `resolveGate`).
@@ -297,11 +305,13 @@ export const WARNING_SOURCES: Record<WarningGate, WarningSource[]> = {
     inconclusiveScientificIssueReportsSource,
     lessonBudgetWarningSource,
     lectureBoardValidationSource,
+    teachingIntentWarningSource,
   ],
   approve: [
     inconclusiveScientificIssueReportsSource,
     lessonBudgetWarningSource,
     lectureBoardValidationSource,
+    teachingIntentWarningSource,
   ],
 };
 

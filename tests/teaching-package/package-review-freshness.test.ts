@@ -25,10 +25,22 @@ import {
 } from '@/lib/persistence/teaching-package';
 import { TEACHING_PACKAGE_STAGE_OWNER } from '@/lib/server/teaching-package/owner';
 import {
+  intentFindingIsPressable,
   readStageScenesOn,
   refuseStaleReview,
   reviewIsStale,
 } from '@/lib/server/teaching-package/package-review-freshness';
+import {
+  teachingIntentWarningSource,
+  WARNING_SOURCES,
+} from '@/lib/server/teaching-package/gate-warning-sources';
+import { resolveGateWarnings } from '@/lib/server/teaching-package/gate-warnings';
+import {
+  TEACHING_INTENT_FINDING_OPEN,
+  TEACHING_INTENT_NOT_VOICED,
+  TEACHING_INTENT_ORDER,
+  teachingIntentWarnings,
+} from '@/lib/server/teaching-package/teaching-intent-warnings';
 import {
   reviewBaselineOf,
   reviewInputDigest,
@@ -405,6 +417,161 @@ describe('A-34b: a verdict is stale only when what the reviewer reads changed', 
     await expect(refuse()).resolves.toBeUndefined();
     await finished('unavailable', 'now', 'tpr-unavailable', [open('AP1')]);
     await expect(refuse()).resolves.toBeUndefined();
+  });
+
+  const intentFinding = (
+    id: string,
+    check: StoredFinding['check'],
+    teacherReason: StoredFinding['teacherReason'],
+    heldFor?: StoredFinding['heldFor'],
+  ): StoredFinding => ({
+    id,
+    targetId: 'scene-1',
+    targetTitle: 'Opening',
+    targetOrder: 1,
+    check,
+    severity: 'high',
+    bookEvidence: { quote: '', unitId: null },
+    whatIsWrong: 'w',
+    fixNote: 'n',
+    status: 'open',
+    teacherReason,
+    ...(heldFor ? { heldFor } : {}),
+  });
+  const intentContext = (teachingModelVersion = 'g5.v16', gate: 'submit' | 'approve' = 'submit') =>
+    ({
+      gate,
+      version: {
+        ...version,
+        teachingModel: { key: 'g5', version: teachingModelVersion },
+      },
+      queryable: qp(),
+      scenes: () => readStageScenesOn(qp(), STAGE),
+    }) as never;
+
+  it('GTP V1.1 D2 follow-up: every open AP1/AP4 is either pressable (refused) or a warning, never stuck', () => {
+    const pressable: Array<[StoredFinding['teacherReason'], StoredFinding['heldFor']?]> = [
+      [null],
+      ['NOT_ATTEMPTED'],
+      ['NARRATION_AUDIO_FAILED'],
+      ['REREVIEW_UNAVAILABLE', 'recheck'],
+      ['REREVIEW_UNAVAILABLE', 'audio'],
+    ];
+    const warned: Array<[StoredFinding['teacherReason'], StoredFinding['heldFor']?]> = [
+      ['STILL_WRONG'],
+      ['REREVIEW_UNAVAILABLE', 'person'],
+      ['REGENERATION_REFUSED'],
+      ['BANK_QUIZ_NOT_REGENERABLE'],
+      ['S5_TEACHER_ONLY'],
+      ['VERSION_CHANGED'],
+    ];
+    for (const check of ['AP1', 'AP4'] as const) {
+      for (const [reason, held] of pressable) {
+        expect(intentFindingIsPressable(intentFinding('f', check, reason, held))).toBe(true);
+      }
+      for (const [reason, held] of warned) {
+        expect(intentFindingIsPressable(intentFinding('f', check, reason, held))).toBe(false);
+      }
+    }
+    // An AP1 stored as a teaching note before AP1 was regenerable gets its press first.
+    expect(intentFindingIsPressable(intentFinding('f', 'AP1', 'TEACHING_NOTE'))).toBe(true);
+    expect(intentFindingIsPressable(intentFinding('f', 'AP4', 'TEACHING_NOTE'))).toBe(false);
+  });
+
+  it('GTP V1.1 D2 follow-up: after its one regeneration an AP1/AP4 is an acceptable warning, not a refusal', async () => {
+    await finished('needs_teacher', 'now', 'tpr-still', [
+      intentFinding('f1', 'AP1', 'STILL_WRONG'),
+      intentFinding('f2', 'AP4', 'REREVIEW_UNAVAILABLE', 'person'),
+    ]);
+    await expect(refuse()).resolves.toBeUndefined();
+    const warnings = await teachingIntentWarnings(intentContext());
+    expect(warnings.map((warning) => [warning.code, warning.scope.key])).toEqual([
+      [TEACHING_INTENT_FINDING_OPEN, 'tpr-still:f1'],
+      [TEACHING_INTENT_FINDING_OPEN, 'tpr-still:f2'],
+    ]);
+    expect(warnings[0]).toMatchObject({
+      messageKey: 'teachingPackage.warnings.teachingIntentFindingOpen',
+      message: expect.stringContaining('slide 1 ("Opening")'),
+      accepterRole: 'teacher',
+      reasonRequired: true,
+      scope: { kind: 'slides', sceneIds: ['scene-1'] },
+    });
+    expect((await teachingIntentWarnings(intentContext('g5.v16', 'approve')))[0]).toMatchObject({
+      accepterRole: 'reviewer',
+    });
+    // An acceptance with a reason covers it until the slide changes.
+    const acceptances = warnings.map((warning, index) => ({
+      acceptanceId: `acc-${index}`,
+      code: warning.code,
+      accepterRole: warning.accepterRole,
+      scope: warning.scope,
+    }));
+    expect(resolveGateWarnings(warnings, acceptances).every((warning) => warning.accepted)).toBe(
+      true,
+    );
+    expect(await teachingIntentWarnings(intentContext('g5.v15'))).toEqual([]);
+    expect(WARNING_SOURCES.submit).toContain(teachingIntentWarningSource);
+    expect(WARNING_SOURCES.approve).toContain(teachingIntentWarningSource);
+    // A stale verdict raises no warning: it is refused as stale.
+    await editText();
+    expect(await teachingIntentWarnings(intentContext())).toEqual([]);
+  });
+
+  it('GTP V1.1 D2 follow-up: with no finished review, an unvoiced intent, a broken order and an unavailable review’s AP1 are warnings', async () => {
+    await pool.query(
+      `INSERT INTO document_outlines (stage_id, data) VALUES ($1, $2::jsonb)
+         ON CONFLICT (stage_id) DO UPDATE SET data = EXCLUDED.data`,
+      [
+        STAGE,
+        JSON.stringify({
+          outlines: [
+            { id: 'p1', description: 'Open. [open Q1: why does the ball slow down?]' },
+            { id: 'p2', description: 'Answer. [resolve Q1]' },
+          ],
+        }),
+      ],
+    );
+    const narrate = (sceneId: string, outlineId: string, text: string) =>
+      pool.query(
+        `UPDATE document_scenes
+            SET data = jsonb_set(jsonb_set(data, '{outlineId}', to_jsonb($2::text)),
+                                 '{actions}', jsonb_build_array(jsonb_build_object(
+                                   'id', 'a-' || $3::text, 'type', 'speech', 'text', $3::text)))
+          WHERE stage_id = $1 AND id = $4`,
+        [STAGE, outlineId, text, sceneId],
+      );
+    await narrate('scene-1', 'p1', 'Today we study friction.');
+    await narrate('scene-2', 'p2', 'Now we know why the ball slows down.');
+    // No review at all: scene-1 no longer says its question.
+    expect(
+      (await teachingIntentWarnings(intentContext())).map((w) => [
+        w.code,
+        w.scope.sceneIds,
+        w.params?.intentIds,
+      ]),
+    ).toEqual([[TEACHING_INTENT_NOT_VOICED, ['scene-1'], 'Q1']]);
+    // Voiced again, and the resolve slide gone from the plan's place: unresolved.
+    await narrate('scene-1', 'p1', 'Why does the ball slow down?');
+    await narrate('scene-2', 'p-extra', 'Now we know why the ball slows down.');
+    expect(
+      (await teachingIntentWarnings(intentContext())).map((w) => [w.code, w.params?.diagnostic]),
+    ).toEqual([[TEACHING_INTENT_ORDER, 'INTENT_UNRESOLVED']]);
+    // A slide already marked INTENT_DROPPED is refused by its own mark, never warned twice.
+    await narrate('scene-1', 'p1', 'Today we study friction.');
+    await pool.query(
+      `UPDATE document_scenes SET data = jsonb_set(data, '{generationIssues}', $2::jsonb)
+        WHERE stage_id = $1 AND id = 'scene-1'`,
+      [STAGE, JSON.stringify([{ code: 'INTENT_DROPPED', message: 'Q1' }])],
+    );
+    expect((await teachingIntentWarnings(intentContext())).map((w) => w.code)).toEqual([
+      TEACHING_INTENT_ORDER,
+    ]);
+    // An unavailable review's open AP1 (kept from its first answer) is a warning too.
+    await finished('unavailable', 'now', 'tpr-unav', [intentFinding('f9', 'AP1', null)]);
+    expect((await teachingIntentWarnings(intentContext())).map((w) => w.code)).toEqual([
+      TEACHING_INTENT_FINDING_OPEN,
+      TEACHING_INTENT_ORDER,
+    ]);
   });
 
   it('LOW: renumbering the slides without moving one stays fresh', async () => {
