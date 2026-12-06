@@ -17,6 +17,7 @@ import {
   intentDroppedIssue,
   intentLabelText,
 } from '@/lib/server/teaching-package/intent-preservation';
+import { slidesNeedingRegeneration } from '@/lib/server/teaching-package/lifecycle';
 import { generationIssueFindings } from '@/lib/server/teaching-package/package-review';
 import { reviewSlidesOf } from '@/lib/server/teaching-package/package-review-input';
 import { regenerateOneScene } from '@/lib/server/teaching-package/regenerate-one-scene';
@@ -157,6 +158,28 @@ describe('GTP V1.1 D2: a kept INTENT_DROPPED is a must-fix G1 for the fix loop',
     expect(findings.map((finding) => [finding.targetId, finding.check, finding.status])).toEqual([
       ['s2', 'G1', 'open'],
     ]);
+  });
+
+  it('a marked quiz blocks Submit and is a G1 too (no slide-only filter)', () => {
+    const quiz = {
+      id: 'sq',
+      stageId: STAGE,
+      outlineId: 'p3',
+      order: 3,
+      title: 'Check',
+      type: 'quiz',
+      createdAt: 1,
+      updatedAt: 1,
+      content: { type: 'quiz', questions: [{ id: 'q1', type: 'single', question: 'old' }] },
+      actions: [{ id: 'aq', type: 'speech', text: 'Answer.' }],
+      generationIssues: [intentDroppedIssue(['Q1'])],
+    } as unknown as AppScene;
+    const all = [...scenes(KEPT), quiz];
+    expect(slidesNeedingRegeneration(all)).toEqual([
+      { position: 3, title: 'Check', codes: [INTENT_DROPPED] },
+    ]);
+    const findings = generationIssueFindings(all, reviewSlidesOf(all));
+    expect(findings.map((finding) => [finding.targetId, finding.check])).toEqual([['sq', 'G1']]);
   });
 });
 
