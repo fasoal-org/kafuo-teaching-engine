@@ -182,7 +182,12 @@ describe('persistence client bootstrap', () => {
       return headers;
     };
     const granted = await documentHeaders('teaching_package_learner_key=tp%3Agrant-nonce-1');
-    expect(granted.get('x-kafuo-client-capabilities')).toBe('activity_v1,pause_v1,typed_answer_v1');
+    // GTP fix-plan V1.1 D1-delivery (EXPECTATION CHANGED, labelled; was
+    // 'activity_v1,pause_v1,typed_answer_v1'): the TE web player also declares
+    // activity_conditional_v1 and mark_until_v1.
+    expect(granted.get('x-kafuo-client-capabilities')).toBe(
+      'activity_v1,pause_v1,typed_answer_v1,activity_conditional_v1,mark_until_v1',
+    );
     expect(granted.get('x-kafuo-client-capabilities')).not.toContain('attempt_release_v1');
     expect(granted.get('x-learner-key')).toBe('tp:grant-nonce-1');
     const plain = await documentHeaders('');

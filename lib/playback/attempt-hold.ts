@@ -27,9 +27,12 @@ export const CLIENT_CAPABILITIES_HEADER = 'x-kafuo-client-capabilities';
 /**
  * GTP DG5 T5 (D-8): what the TE web learner declares on a grant session's document reads
  * and on its learner-stage requests. Mobile builds declare their own (none today).
+ * GTP fix-plan V1.1 D1-delivery: `activity_conditional_v1` (the engine skips an authored
+ * recheck unless the decision asks for it) and `mark_until_v1` (E1: the engine ends an
+ * `until` mark when its named action starts, `endLectureMarksAt`).
  */
 export const TE_WEB_LEARNER_CAPABILITIES =
-  'attempt_release_v1,activity_v1,pause_v1,typed_answer_v1';
+  'attempt_release_v1,activity_v1,pause_v1,typed_answer_v1,activity_conditional_v1,mark_until_v1';
 
 /**
  * GTP final review fix 1: what a grant session's DOCUMENT reads declare. No
@@ -39,8 +42,10 @@ export const TE_WEB_LEARNER_CAPABILITIES =
  * activity or typed question. On a new-content Stage the server enforces the hold anyway
  * and marks each held scene (`attemptBoundary`); only then does the player re-read that one
  * scene with {@link TE_WEB_LEARNER_CAPABILITIES} (`use-attempt-release.ts`).
+ * D1-delivery: plus `activity_conditional_v1` and `mark_until_v1` (as above).
  */
-export const TE_WEB_DOCUMENT_CAPABILITIES = 'activity_v1,pause_v1,typed_answer_v1';
+export const TE_WEB_DOCUMENT_CAPABILITIES =
+  'activity_v1,pause_v1,typed_answer_v1,activity_conditional_v1,mark_until_v1';
 
 export interface HeldMarker {
   state: 'held';

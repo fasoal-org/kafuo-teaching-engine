@@ -29,7 +29,9 @@
  * projection, condition 2) covers both.
  */
 import {
+  ACTIVITY_CONDITIONAL_CAPABILITY,
   INTERACTIVE_ACTION_COMPATIBILITY,
+  isConditionalActivity,
   projectQuizContentFor,
 } from './interactive-compatibility';
 
@@ -102,6 +104,10 @@ export function parseClientCapabilities(raw: string | null | undefined): Set<str
 /** One action as a client with `capabilities` may receive it; `null` = not delivered. */
 function projectAction(action: unknown, capabilities: ReadonlySet<string>): unknown {
   if (!isRecord(action) || typeof action.type !== 'string') return action;
+  // GTP fix-plan V1.1 D1-delivery: an authored recheck only for a client that skips it.
+  if (!capabilities.has(ACTIVITY_CONDITIONAL_CAPABILITY) && isConditionalActivity(action)) {
+    return null;
+  }
   let next: Record<string, unknown> = action;
   for (const entry of DELIVERY_ENTRIES) {
     if (capabilities.has(entry.capability)) continue;

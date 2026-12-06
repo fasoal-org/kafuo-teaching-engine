@@ -9,6 +9,7 @@
  * | `activity` action | scene actions | `activity_v1` | the action removed |
  * | `numeric` / `math_expression` question | quiz content | `typed_answer_v1` | a `short_answer` question |
  * | `true_false` question | quiz content | `typed_answer_v1` | a `single` question with «صح» / «خطأ» |
+ * | `activity` with `conditional` (GTP V1.1 D1) | scene actions | `activity_conditional_v1` | the recheck removed |
  *
  * The question downgrade keeps the question (so a legacy client can still answer it, and
  * the server grader, which reads the STORED type, never meets a question the client did not
@@ -26,6 +27,24 @@
 export const PAUSE_CAPABILITY = 'pause_v1';
 export const ACTIVITY_CAPABILITY = 'activity_v1';
 export const TYPED_ANSWER_CAPABILITY = 'typed_answer_v1';
+/**
+ * GTP fix-plan V1.1 D1-delivery: an authored recheck (an `activity` carrying `conditional`,
+ * DSL 0.11.8) is delivered only to a client that declares this (it skips the recheck in the
+ * normal flow and plays it only after the decision asks). Any other client gets the recheck
+ * action REMOVED (today's single-activity behaviour), never an activity it would play for
+ * every learner.
+ */
+export const ACTIVITY_CONDITIONAL_CAPABILITY = 'activity_conditional_v1';
+
+/** D1-delivery: an `activity` action that is an authored recheck (carries `conditional`). */
+export function isConditionalActivity(action: unknown): boolean {
+  return (
+    typeof action === 'object' &&
+    action !== null &&
+    (action as { type?: unknown }).type === 'activity' &&
+    (action as { conditional?: unknown }).conditional !== undefined
+  );
+}
 
 export type InteractiveDeliveryCapability =
   | typeof PAUSE_CAPABILITY

@@ -314,8 +314,10 @@ describe('client hold (D8)', () => {
       ok: true,
     });
     expect(calls[0]![0]).toBe('/api/teaching-packages/learner-activity-releases');
+    // GTP fix-plan V1.1 D1-delivery (EXPECTATION CHANGED, labelled; was without the last
+    // two): the TE web learner also declares activity_conditional_v1 and mark_until_v1.
     expect(new Headers(calls[0]![1].headers).get('x-kafuo-client-capabilities')).toBe(
-      'attempt_release_v1,activity_v1,pause_v1,typed_answer_v1',
+      'attempt_release_v1,activity_v1,pause_v1,typed_answer_v1,activity_conditional_v1,mark_until_v1',
     );
     expect(JSON.parse(String(calls[0]![1].body))).toEqual(input);
     expect(
