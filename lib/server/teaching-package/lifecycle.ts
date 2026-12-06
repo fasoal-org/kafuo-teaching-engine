@@ -101,7 +101,11 @@ import type {
 } from '@/lib/types/teaching-package';
 import type { AppScene } from '@/lib/types/stage';
 import { isAdvisorySceneIssue } from '@/lib/server/teaching-package/definition-verbatim-guard';
-import { withLiveIntentMarks } from '@/lib/server/teaching-package/intent-preservation';
+import {
+  INTENT_DROPPED,
+  intentMarkIds,
+  withLiveIntentMarks,
+} from '@/lib/server/teaching-package/intent-preservation';
 
 const log = createLogger('TeachingPackageLifecycle');
 
@@ -443,6 +447,16 @@ export function slidesNeedingRegeneration(
   stored: readonly AppScene[],
   outlines: readonly SceneOutline[] = [],
 ): Array<{ position: number; title: string; codes: string[] }> {
+  return slidesNeedingRegenerationNamed(stored, outlines).map(
+    ({ intentIds: _named, ...slide }) => slide,
+  );
+}
+
+/** {@link slidesNeedingRegeneration}, each with the intent ids its blocking mark still names. */
+function slidesNeedingRegenerationNamed(
+  stored: readonly AppScene[],
+  outlines: readonly SceneOutline[],
+): Array<{ position: number; title: string; codes: string[]; intentIds: string[] }> {
   // GTP V1.1 D2-review B2: the intent word check re-runs on what is saved (the Stage's
   // plan), so a person's own narration fix clears `INTENT_DROPPED`.
   const scenes = withLiveIntentMarks(stored, outlines);
@@ -458,6 +472,7 @@ export function slidesNeedingRegeneration(
       position: positions.get(scene.id)!,
       title: scene.title,
       codes: blocking(scene).map((issue) => issue.code),
+      intentIds: intentMarkIds(scene, INTENT_DROPPED),
     }))
     .sort((a, b) => a.position - b.position);
 }
@@ -533,14 +548,24 @@ function refuseSlidesNeedingRegeneration(document: {
   scenes: readonly AppScene[];
   outline?: unknown;
 }): void {
-  const slides = slidesNeedingRegeneration(document.scenes, planOutlinesOf(document));
-  if (slides.length === 0) return;
-  const named = slides
-    .map((slide) => `الشريحة ${slide.position}: «${slide.title}» (${slide.codes.join(', ')})`)
+  const named = slidesNeedingRegenerationNamed(document.scenes, planOutlinesOf(document));
+  if (named.length === 0) return;
+  // D2-rereview minor 1: an intent mark names the question/thread ids still missing.
+  const codesOf = (slide: (typeof named)[number]) =>
+    slide.codes
+      .map((code) =>
+        code === INTENT_DROPPED && slide.intentIds.length > 0
+          ? `${code}: ${slide.intentIds.join(', ')}`
+          : code,
+      )
+      .join(', ');
+  const listed = named
+    .map((slide) => `الشريحة ${slide.position}: «${slide.title}» (${codesOf(slide)})`)
     .join('؛ ');
+  const slides = named.map(({ intentIds: _named, ...slide }) => slide);
   throw new TeachingPackageError(
     'SLIDES_NEED_REGENERATION',
-    `لا يمكن إرسال الحزمة قبل إعادة توليد هذه الشرائح: ${named}`,
+    `لا يمكن إرسال الحزمة قبل إعادة توليد هذه الشرائح: ${listed}`,
     { slides },
   );
 }

@@ -831,6 +831,25 @@ describe('A-34b: a verdict is stale only when what the reviewer reads changed', 
         scope: warning.scope,
       }));
 
+    // D2-rereview minor 1: a note that names its ids is raised for those ids only.
+    await pool.query(
+      `UPDATE document_scenes SET data = jsonb_set(data, '{generationIssues}', $2::jsonb)
+        WHERE stage_id = $1 AND id = 'scene-1'`,
+      [
+        STAGE,
+        JSON.stringify([{ code: 'INTENT_DROPPED_AFTER_FIX', message: 'Q2', intentIds: ['Q2'] }]),
+      ],
+    );
+    expect((await dropWarnings()).map((warning) => warning.scope.key)).toEqual([
+      'scene-1:intent-dropped:Q2',
+    ]);
+    // A note that names none (an older one): every tag still missing counts (fail closed).
+    await pool.query(
+      `UPDATE document_scenes SET data = jsonb_set(data, '{generationIssues}', $2::jsonb)
+        WHERE stage_id = $1 AND id = 'scene-1'`,
+      [STAGE, JSON.stringify([{ code: 'INTENT_DROPPED_AFTER_FIX', message: 'Q2, Q1' }])],
+    );
+
     // No review at all.
     const [none] = await dropWarnings();
     expect(none).toMatchObject({

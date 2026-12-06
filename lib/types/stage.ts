@@ -248,6 +248,12 @@ export interface SceneGenerationIssue {
   code: string;
   /** The human-readable reason, shown to the reviewer. */
   message: string;
+  /**
+   * GTP Fix Plan V1.1 D2-rereview (minor 1): on a teaching-intent mark (`INTENT_DROPPED`,
+   * `INTENT_DROPPED_AFTER_FIX`) only, the tagged question/thread ids it names, written by
+   * the server. Absent (an older mark) → every tag of the slide counts.
+   */
+  intentIds?: string[];
 }
 
 /**

@@ -210,10 +210,15 @@ export function spokenTextOf(
 export const INTENT_DROPPED = 'INTENT_DROPPED';
 
 /** The scene issue of a re-written narration that dropped tagged intents (ids only). */
-export function intentDroppedIssue(ids: readonly string[]): { code: string; message: string } {
+export function intentDroppedIssue(ids: readonly string[]): {
+  code: string;
+  message: string;
+  intentIds: string[];
+} {
   return {
     code: INTENT_DROPPED,
     message: `the re-written narration no longer carries the tagged question or thread ${ids.join(', ')} the plan places on this slide`,
+    intentIds: [...ids],
   };
 }
 
@@ -231,11 +236,21 @@ export const INTENT_DROPPED_AFTER_FIX = 'INTENT_DROPPED_AFTER_FIX';
 export function intentDroppedAfterFixIssue(ids: readonly string[]): {
   code: string;
   message: string;
+  intentIds: string[];
 } {
   return {
     code: INTENT_DROPPED_AFTER_FIX,
     message: `after its regeneration the narration still does not carry the tagged question or thread ${ids.join(', ')} the plan places on this slide`,
+    intentIds: [...ids],
   };
+}
+
+/** The ids an intent mark names (D2-rereview minor 1); null when it names none (older). */
+function markIntentIds(issue: { intentIds?: unknown }): string[] | null {
+  const ids = issue.intentIds;
+  return Array.isArray(ids) && ids.length > 0 && ids.every((id) => typeof id === 'string')
+    ? (ids as string[])
+    : null;
 }
 
 /** Whether a scene issue is an intent-drop mark: the blocking one or the after-fix note. */
@@ -263,24 +278,45 @@ export function withLiveIntentMarks<
   T extends {
     outlineId?: string;
     actions?: ReadonlyArray<{ type: string; text?: unknown }>;
-    generationIssues?: ReadonlyArray<{ code: string; message: string }>;
+    generationIssues?: ReadonlyArray<{ code: string; message: string; intentIds?: string[] }>;
   },
 >(scenes: readonly T[], outlines: readonly Pick<SceneOutline, 'id' | 'description'>[]): T[] {
   return scenes.map((scene) => {
     if (!hasIntentDropMark(scene) || scene.outlineId === undefined) return scene;
-    const labels = intentLabelText(outlines, scene.outlineId);
-    if (labels === '') return scene;
+    const tagged = new Set(intentsOf(outlines, scene.outlineId).map(({ id }) => id));
+    if (tagged.size === 0) return scene;
     const dropped = droppedIntentIds(
       outlines,
       scene.outlineId,
-      labels,
+      intentLabelText(outlines, scene.outlineId),
       spokenTextOf(scene.actions),
     );
-    if (dropped.length > 0) return scene;
-    const kept = (scene.generationIssues ?? []).filter((issue) => !isIntentDropIssue(issue));
+    // D2-rereview minor 1: a mark clears when the ids IT names are voiced (all tags for a mark
+    // that names none); a kept mark carries the ids still missing (in memory). A mark naming
+    // an id the outline no longer tags is kept as it is: nothing to check it against.
+    const issues = (scene.generationIssues ?? []).flatMap((issue) => {
+      if (!isIntentDropIssue(issue)) return [issue];
+      const named = markIntentIds(issue);
+      if (named && named.some((id) => !tagged.has(id))) return [issue];
+      const missing = named ? dropped.filter((id) => named.includes(id)) : dropped;
+      return missing.length > 0 ? [{ ...issue, intentIds: missing }] : [];
+    });
     const { generationIssues: _marked, ...rest } = scene;
-    return (kept.length > 0 ? { ...rest, generationIssues: kept } : rest) as T;
+    return (issues.length > 0 ? { ...rest, generationIssues: issues } : rest) as T;
   });
+}
+
+/** The ids a scene's intent marks still name after `withLiveIntentMarks` (sorted, unique). */
+export function intentMarkIds(
+  scene: { generationIssues?: ReadonlyArray<{ code: string; intentIds?: string[] }> },
+  code?: string,
+): string[] {
+  const ids = new Set<string>();
+  for (const issue of scene.generationIssues ?? []) {
+    if (!isIntentDropIssue(issue) || (code !== undefined && issue.code !== code)) continue;
+    for (const id of markIntentIds(issue) ?? []) ids.add(id);
+  }
+  return [...ids].sort();
 }
 
 /**

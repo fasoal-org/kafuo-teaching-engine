@@ -211,6 +211,30 @@ describe('GTP V1.1 D2: a kept INTENT_DROPPED is a must-fix G1 for the fix loop',
     expect(slidesNeedingRegeneration(fixed, untagged)).toHaveLength(1);
   });
 
+  it('D2-rereview minor 1: a mark records the ids it names; the live clear looks at those ids only', () => {
+    expect(intentDroppedIssue(['T1'])).toMatchObject({ intentIds: ['T1'] });
+    expect(intentDroppedAfterFixIssue(['T1', 'Q5'])).toMatchObject({ intentIds: ['T1', 'Q5'] });
+    // p2 also carries Q5 now; the narration voices T1 but not Q5.
+    const plan = PLAN.map((outline) =>
+      outline.id === 'p2'
+        ? { ...outline, description: `${outline.description} [open Q5: where does heat go?]` }
+        : outline,
+    );
+    const named = scenes(KEPT, true);
+    expect(slidesNeedingRegeneration(named, plan)).toEqual([]);
+    // A mark that names no ids (an older one): every tag counts -- fail closed.
+    const unnamed = scenes(KEPT);
+    unnamed[1] = {
+      ...unnamed[1]!,
+      generationIssues: [{ code: INTENT_DROPPED, message: 'T1' }],
+    };
+    expect(slidesNeedingRegeneration(unnamed, plan)).toHaveLength(1);
+    // A mark naming an id the outline no longer tags: kept (nothing to check it against).
+    const stale = scenes(KEPT);
+    stale[1] = { ...stale[1]!, generationIssues: [intentDroppedIssue(['T9'])] };
+    expect(slidesNeedingRegeneration(stale, plan)).toHaveLength(1);
+  });
+
   it('D2-review B2: the note left after the one regeneration blocks nothing and is no G1', () => {
     const all = scenes(LOST);
     all[1] = { ...all[1]!, generationIssues: [intentDroppedAfterFixIssue(['T1'])] };

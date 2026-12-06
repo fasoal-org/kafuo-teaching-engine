@@ -1142,10 +1142,14 @@ describe('teaching package lifecycle', () => {
         teachingModel: { key: 'g5', version: 'g5.v1' },
         now: 1,
       });
-      // Still not voiced: the mark refuses Submit.
+      // Still not voiced: the mark refuses Submit, naming the missing id (D2-rereview minor 1).
       await expect(
         submitForReview(tx(), { tenantId: 'tenant-test', versionId, actorRef: 'teacher-1' }),
-      ).rejects.toMatchObject({ code: 'SLIDES_NEED_REGENERATION', status: 409 });
+      ).rejects.toMatchObject({
+        code: 'SLIDES_NEED_REGENERATION',
+        status: 409,
+        message: expect.stringContaining('INTENT_DROPPED: T1'),
+      });
       // The teacher's narration edit voices the thread (the client re-sends the cached
       // mark): Submit passes, no regeneration and no AI call.
       await store.saveDocument(

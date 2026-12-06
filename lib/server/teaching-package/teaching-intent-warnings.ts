@@ -44,7 +44,9 @@ import {
   editedSinceGeneration,
   hasIntentDropMark,
   intentLabelText,
+  intentMarkIds,
   spokenTextOf,
+  withLiveIntentMarks,
 } from '@/lib/server/teaching-package/intent-preservation';
 import {
   intentFindingGate,
@@ -156,21 +158,16 @@ export async function teachingIntentWarnings(
 
   // D2-review B2: the note a slide keeps after its one regeneration, in every review state.
   const noteWarnings: GateWarning[] = [];
+  const hasNote = (scene: AppScene) =>
+    (scene.generationIssues ?? []).some((i) => i.code === INTENT_DROPPED_AFTER_FIX);
   for (const scene of scenes) {
-    if (!(scene.generationIssues ?? []).some((i) => i.code === INTENT_DROPPED_AFTER_FIX)) {
-      continue;
-    }
+    if (!hasNote(scene)) continue;
+    // D2-rereview minor 1: the live word check on the ids the note names (every tag for a
+    // note that names none); a slide outside the plan keeps its note as stored.
     const inPlan = scene.outlineId !== undefined && plan.has(scene.outlineId);
-    const ids = inPlan
-      ? droppedIntentIds(
-          live,
-          scene.outlineId!,
-          intentLabelText(live, scene.outlineId!),
-          spokenTextOf(scene.actions as never),
-        )
-      : null;
-    if (ids !== null && ids.length === 0) continue;
-    const sorted = [...(ids ?? [])].sort().join(',');
+    const checked = inPlan ? withLiveIntentMarks([scene], live)[0]! : scene;
+    if (!hasNote(checked)) continue;
+    const sorted = intentMarkIds(checked, INTENT_DROPPED_AFTER_FIX).join(',');
     const position = positions.get(scene.id) ?? 1;
     noteWarnings.push(
       warning(
