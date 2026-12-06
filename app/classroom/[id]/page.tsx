@@ -19,7 +19,7 @@ import { MediaStageProvider } from '@/lib/contexts/media-stage-context';
 import { generateMediaForOutlines } from '@/lib/media/media-orchestrator';
 import { useAgentRegistry } from '@/lib/orchestration/registry/store';
 import { fetchStageMeta } from '@/lib/classroom/stage-meta-client';
-import { purgeOtherLearnerPartitions } from '@/lib/classroom/learner-binding';
+import { purgeOtherLearnerPartitions, watchLearnerSignOut } from '@/lib/classroom/learner-binding';
 import {
   classroomGenerationOwnership,
   mayStartOwnerGeneration,
@@ -136,6 +136,9 @@ export default function ClassroomDetailPage() {
             // serves local-only courses, so the upstream editable default
             // stays; the server's owner-scoped writes remain the authority.
             noteStageOwnership(classroomId, true, null);
+            // B-review minor 7: a signed-out browser opening a local course purges too (the
+            // `local` partition purges every learner's; an unknown learner only unregistered).
+            purgeOtherLearnerPartitions(null);
           }
           return ownership;
         } catch {
@@ -218,6 +221,10 @@ export default function ClassroomDetailPage() {
       stop();
     };
   }, [classroomId, loadClassroom, stop]);
+
+  // GTP fix-plan V1.1 B-review minor 7: an open classroom purges the learner partitions as
+  // soon as it sees the learner cookie gone (a sign-out), not only at the next load.
+  useEffect(() => watchLearnerSignOut(), []);
 
   // Narration written before this application stored media server-side is a
   // derived key that only this browser can resolve. The owner's browser still

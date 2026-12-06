@@ -88,6 +88,30 @@ export function purgeOtherLearnerPartitions(
   );
 }
 
+/**
+ * GTP fix-plan V1.1 B-review minor 7: purge at sign-out where the TE can observe it. The
+ * sign-out itself happens outside the TE (it clears the readable learner cookie, e.g. via
+ * the grant release route); an open page notices on focus / visibility that the browser
+ * left its learner partition for `local` and purges every learner partition then, not only
+ * at the next classroom load. Returns the stop function.
+ */
+export function watchLearnerSignOut(): () => void {
+  if (typeof window === 'undefined') return () => {};
+  let seen = activityPartition();
+  const check = () => {
+    const now = activityPartition();
+    if (now === seen) return;
+    seen = now;
+    if (now === 'local') purgeOtherLearnerPartitions(null);
+  };
+  window.addEventListener('focus', check);
+  document.addEventListener('visibilitychange', check);
+  return () => {
+    window.removeEventListener('focus', check);
+    document.removeEventListener('visibilitychange', check);
+  };
+}
+
 const refreshing = new Map<string, Promise<void>>();
 
 /**

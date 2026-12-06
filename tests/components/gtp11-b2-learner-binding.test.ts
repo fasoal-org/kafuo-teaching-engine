@@ -21,6 +21,7 @@ import {
   isLearnerPartitionCurrent,
   noteLearnerChanged,
   purgeOtherLearnerPartitions,
+  watchLearnerSignOut,
 } from '@/lib/classroom/learner-binding';
 import { fetchStageMeta } from '@/lib/classroom/stage-meta-client';
 import {
@@ -273,6 +274,22 @@ describe('B2: sign-out purge; legacy unscoped quiz state never adopted', () => {
     expect(localStorage.getItem(`quizRecovery.v2:${encodeURIComponent(KEY_A)}:draft:q`)).toBeNull();
     signIn(KEY_A);
     expect(pendingActivityOutcomes(KEY_A, { stageId: STAGE })).toEqual([]);
+  });
+
+  // GTP fix-plan V1.1 B-review minor 7: the TE purges when it can observe the sign-out: the
+  // readable learner cookie gone while the page is open (seen on focus / visibility), not
+  // only at the next classroom load.
+  it('B-review minor 7: an open page purges when it sees the learner cookie gone', () => {
+    localStorage.setItem(activityStorageKey(KEY_A, STAGE, 's', 'a'), '{}');
+    localStorage.setItem(`quizRecovery.v2:${encodeURIComponent(KEY_A)}:draft:q`, '{}');
+    const stop = watchLearnerSignOut();
+    window.dispatchEvent(new Event('focus'));
+    expect(localStorage.getItem(activityStorageKey(KEY_A, STAGE, 's', 'a'))).toBe('{}');
+    signIn(null);
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(localStorage.getItem(activityStorageKey(KEY_A, STAGE, 's', 'a'))).toBeNull();
+    expect(localStorage.getItem(`quizRecovery.v2:${encodeURIComponent(KEY_A)}:draft:q`)).toBeNull();
+    stop();
   });
 
   it('inside a grant session the unscoped answers and results are invalidated, not adopted', () => {
