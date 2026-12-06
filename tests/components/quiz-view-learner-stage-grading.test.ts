@@ -656,6 +656,61 @@ describe('I-1: an uncertain quiz grade is pending sync', () => {
       expect(note(host)).toBeNull();
     });
 
+    // GTP fix-plan V1.1 B-review Major 3: a reload between submit and review resumes the
+    // grade of THAT submission (same key, same answers); the learner never edits it again.
+    it('B-review Major 3: a persisted submission resumes grading with its key and answers', async () => {
+      const fetchImpl = vi.fn(async () =>
+        Response.json({
+          results: [{ questionId: 'q1', status: 'correct', earned: 1 }],
+          recorded: true,
+          recordState: 'recorded',
+          retryable: false,
+        }),
+      );
+      vi.stubGlobal('fetch', fetchImpl);
+      noteStageOwnership('stage-new', true, { isOwner: false, learnerDelivery: true });
+      useStageStore.setState({
+        stage: { id: 'stage-new' } as never,
+        scenes: [{ id: 's', type: 'slide', actions: [{ id: 'p', type: 'pause' }] }] as never,
+      });
+      runtime.queue = [
+        {
+          attemptId: 'attempt-1',
+          state: {
+            sessionId: 'attempt-1',
+            status: 'active',
+            phase: 'submitted',
+            answers: { q1: ['A'] },
+          },
+        },
+      ];
+      const host = document.createElement('div');
+      document.body.appendChild(host);
+      const root = createRoot(host);
+      roots.push(root);
+      await act(async () =>
+        root.render(
+          createElement(QuizView, {
+            questions: QUESTIONS,
+            sceneId: 'scene-quiz',
+            stageId: 'stage-new',
+          }),
+        ),
+      );
+      await act(async () => {});
+      await act(async () => {});
+      expect(fetchImpl).toHaveBeenCalled();
+      for (let call = 0; call < fetchImpl.mock.calls.length; call += 1) {
+        expect(postedBody(fetchImpl, call)).toMatchObject({
+          submissionKey: 'attempt-1',
+          answers: { q1: ['A'] },
+        });
+      }
+      // Not editable: no answer input and no submit button of a fresh attempt.
+      expect(host.querySelector('input')).toBeNull();
+      expect(host.textContent).not.toContain('quiz.submitAnswers');
+    });
+
     it('no pending entry: mounting a reviewed learner quiz makes no request', async () => {
       const fetchImpl = vi.fn(async () => uncertain());
       vi.stubGlobal('fetch', fetchImpl);

@@ -10,7 +10,8 @@ import {
 } from '@/lib/quiz/view-state';
 
 describe('quiz view runtime hydration', () => {
-  it('hydrates a draft or submission back into answering', () => {
+  // B-review Major 3 (renamed): only a draft hydrates into answering; a submission no longer.
+  it('hydrates a draft back into answering', () => {
     expect(
       quizViewStateFromAttempt({
         sessionId: 'attempt-1',
@@ -19,6 +20,20 @@ describe('quiz view runtime hydration', () => {
         answers: { q1: 'A' },
       }),
     ).toEqual({ phase: 'answering', answers: { q1: 'A' }, results: [] });
+  });
+
+  // GTP fix-plan V1.1 B-review Major 3: a persisted submission is never editable again (the
+  // same attemptId must never carry different answers): it resumes grading with the answers
+  // it was submitted with.
+  it('B-review Major 3: a persisted submission hydrates into grading with its answers', () => {
+    expect(
+      quizViewStateFromAttempt({
+        sessionId: 'attempt-1',
+        status: 'active',
+        phase: 'submitted',
+        answers: { q1: 'A' },
+      }),
+    ).toEqual({ phase: 'grading', answers: { q1: 'A' }, results: [] });
   });
 
   it('hydrates reviewed empty results into reviewing', () => {
