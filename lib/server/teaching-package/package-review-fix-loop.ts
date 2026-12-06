@@ -41,6 +41,7 @@
  */
 import type { ConnectableQueryable } from '@openmaic/storage/server/reference';
 
+import { isAdvisorySceneIssue } from '@/lib/server/teaching-package/definition-verbatim-guard';
 import { hasIntentDropMark } from '@/lib/server/teaching-package/intent-preservation';
 import { labelScriptChanged } from '@/lib/server/teaching-package/label-script-check';
 import {
@@ -1582,8 +1583,10 @@ export function createPackageReviewFixLoop(deps: FixLoopDeps = {}): FixLoop {
       // 21 Nov 2026: a G1 (kept generation issue) is decided from the live scene, not
       // the re-review — the reviewer's rubric never reports it. Still broken after the
       // one regeneration ⇒ stays open for a person; clean ⇒ fixed.
+      // D2-rereview minor 2: a note-only issue (`isAdvisorySceneIssue`) is no kept generation
+      // issue, so it never holds a G1 open for another paid press.
       const liveIssueCodes = (regenerated.generationIssues ?? [])
-        .filter((issue) => issue.code !== 'GUIDE_ANSWER_LEAK')
+        .filter((issue) => issue.code !== 'GUIDE_ANSWER_LEAK' && !isAdvisorySceneIssue(issue))
         .map((issue) => issue.code);
       // D2: a G2 (label script) is decided from the live scene too — the regenerated
       // canvas either kept the book's Latin labels or rewrote them again.

@@ -779,11 +779,16 @@ describe('package review fix loop (D-1)', () => {
       });
       const result = await run();
       expect(regenerate).toHaveBeenCalledTimes(1);
+      // EXPECTATION CHANGED by the D2-rereview minor 2 ruling: the regenerated slide's only
+      // issue is the advisory note, which is no kept generation issue (`isAdvisorySceneIssue`),
+      // so the G1 closes too -- no press pays again for it; the note's gate warning is the
+      // exit. (Before: G1 open STILL_WRONG, fix still_wrong.)
       expect(result.findings.map((f) => [f.id, f.check, f.status, f.teacherReason])).toEqual([
-        ['i1', 'G1', 'open', 'STILL_WRONG'],
+        ['i1', 'G1', 'fixed', null],
         ['f1', 'S1', 'fixed', null],
       ]);
-      expect(result.fixes.map((fix) => fix.outcome)).toEqual(['still_wrong']);
+      expect(result.fixes.map((fix) => fix.outcome)).toEqual(['fixed']);
+      // A blocking mark the regeneration keeps (any non-advisory code) still holds the G1.
     });
 
     it('GTP V1.1 D2-review B2 (m3): the blocking mark a regeneration writes keeps the AP1 open too', async () => {
