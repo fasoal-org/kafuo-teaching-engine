@@ -93,7 +93,8 @@ export interface AttemptBoundaryMarker {
   /**
    * GTP fix-plan V1.1 A4 (additive): a non-Math pause-and-try whose delivered scene keeps its
    * pause offers "show solution" only after that pause ends (the player enforces it; the
-   * backend has no pause clock).
+   * backend has no pause clock). B-review minor 5: also when no pause is kept (a try
+   * detected only from its speech cue): the player then waits for the scene's narration end.
    */
   showSolutionAfterPause?: true;
   capability: typeof ATTEMPT_RELEASE_CAPABILITY;
@@ -314,9 +315,9 @@ export function withholdScene<T extends SceneLike>(
     boundaryClass: detection.boundaryClass,
     itemsCard: options.itemsCard,
     releaseEvents: options.releaseEvents,
-    ...(pauseGated && keptActions.some((action) => (action as Action).type === 'pause')
-      ? { showSolutionAfterPause: true as const }
-      : {}),
+    // GTP fix-plan V1.1 B-review minor 5: also a try detected only from its speech cue (no
+    // pause kept): the player offers "show solution" after the cue's narration ends.
+    ...(pauseGated ? { showSolutionAfterPause: true as const } : {}),
     capability: ATTEMPT_RELEASE_CAPABILITY,
   };
   return {

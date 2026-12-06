@@ -20,7 +20,12 @@ import {
   withholdScene,
   type HeldActivity,
 } from '@/lib/server/teaching-package/attempt-release';
-import { canOfferShowSolution, type HeldMarker } from '@/lib/playback/attempt-hold';
+import {
+  canOfferShowSolution,
+  loadPauseEndedScenes,
+  rememberPauseEndedScene,
+  type HeldMarker,
+} from '@/lib/playback/attempt-hold';
 import { expiryRelease } from '@/lib/interaction/activity-runtime';
 
 describe('A4: release events per class and subject (K5)', () => {
@@ -139,7 +144,10 @@ describe('A4: non-Math pause-and-try offers "show solution" only after the pause
     expect(markerOf('MATH').showSolutionAfterPause).toBeUndefined();
   });
 
-  it('a try whose delivered scene keeps no pause is not gated (nothing to wait for)', () => {
+  // GTP fix-plan V1.1 B-review minor 5 (changed expectation): a try detected only from its
+  // speech cue (no pause kept) is gated too: "show solution" waits until the scene's kept
+  // narration (the cue) has ended (the player marks it at the scene's end). Was: not gated.
+  it('a try whose delivered scene keeps no pause is gated on its cue narration ending', () => {
     const noPause = { ...scene, actions: scene.actions.filter((a) => a.type !== 'pause') };
     const marker = (
       withholdScene(noPause, activity('slide_try'), {
@@ -148,7 +156,21 @@ describe('A4: non-Math pause-and-try offers "show solution" only after the pause
         subjectCode: 'PHYSICS',
       }) as unknown as { attemptBoundary: HeldMarker }
     ).attemptBoundary;
-    expect(marker.showSolutionAfterPause).toBeUndefined();
+    expect(marker.showSolutionAfterPause).toBe(true);
+  });
+
+  // B-review minor 5: the ended pause (or cue) of a scene survives a reload resume (the tab's
+  // session storage, per Stage), so a resumed lesson past the pause still offers the button.
+  it('B-review minor 5: the pause-ended scenes persist per Stage for the tab', () => {
+    const data = new Map<string, string>();
+    const store = {
+      getItem: (key: string) => data.get(key) ?? null,
+      setItem: (key: string, value: string) => void data.set(key, value),
+    } as unknown as Storage;
+    expect(loadPauseEndedScenes('stage-1', store).has('s1')).toBe(false);
+    rememberPauseEndedScene('stage-1', 's1', store);
+    expect(loadPauseEndedScenes('stage-1', store).has('s1')).toBe(true);
+    expect(loadPauseEndedScenes('stage-2', store).has('s1')).toBe(false);
   });
 
   it('the panel offers the button only where the marker allows it and the pause has ended', () => {

@@ -25,7 +25,12 @@ import { ActivityPanel } from '@/components/scene-renderers/activity-panel';
 import { AuthoredPausePanel } from '@/components/scene-renderers/authored-pause-panel';
 import { HeldScenePanel } from '@/components/scene-renderers/held-scene-panel';
 import { isLearnerDeliveryStage } from '@/lib/classroom/stage-ownership-signal';
-import { LEARNER_CHANGED_EVENT, recordActivityOutcome } from '@/lib/playback/attempt-hold';
+import {
+  LEARNER_CHANGED_EVENT,
+  loadPauseEndedScenes,
+  recordActivityOutcome,
+  rememberPauseEndedScene,
+} from '@/lib/playback/attempt-hold';
 import {
   noteLearnerChanged,
   stageLearnerKey,
@@ -217,6 +222,19 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
     // solution"; its activity outcomes go to the backend. Every other viewer: unchanged.
     const learnerStageId = stage?.id ?? currentScene?.stageId ?? '';
     const learnerDelivery = learnerStageId !== '' && isLearnerDeliveryStage(learnerStageId);
+    // GTP fix-plan V1.1 B-review minor 5: the ended pauses survive a reload resume (the tab's
+    // session storage, per Stage); a scene whose kept narration ended counts as ended too.
+    const pauseStageIdRef = useRef(learnerStageId);
+    pauseStageIdRef.current = learnerStageId;
+    useEffect(() => {
+      setPauseEndedScenes(loadPauseEndedScenes(learnerStageId));
+    }, [learnerStageId]);
+    const markPauseEnded = useCallback((sceneId: string) => {
+      rememberPauseEndedScene(pauseStageIdRef.current, sceneId);
+      setPauseEndedScenes((previous) =>
+        previous.has(sceneId) ? previous : new Set(previous).add(sceneId),
+      );
+    }, []);
     // GTP fix-plan V1.1 B2 (M03): the Stage learner grant's own key (stage-meta). The learner
     // panels are keyed by it (a new learner re-mounts them) and bind it at mount.
     const stageLearnerKeyNow = useStageLearnerKey(learnerStageId);
@@ -929,14 +947,12 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
             setAuthoredPause(pause);
           },
           onAuthoredPauseEnd: () => {
+            // GTP fix-plan V1.1 B-review minor 5: a stale engine's pause end changes nothing.
+            if (engineRef.current !== null && engineRef.current !== engine) return;
             const ended = authoredPauseRef.current;
             authoredPauseRef.current = null;
             setAuthoredPause(null);
-            if (ended) {
-              setPauseEndedScenes((previous) =>
-                previous.has(ended.sceneId) ? previous : new Set(previous).add(ended.sceneId),
-              );
-            }
+            if (ended) markPauseEnded(ended.sceneId);
           },
           onActivityStart: (activity) => {
             if (engineRef.current !== null && engineRef.current !== engine) return;
@@ -988,6 +1004,11 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
             updateCurrentPlaybackActionIndex(currentScene.actions?.length ?? 0);
             clearSceneResumePosition(currentScene.id);
             setPlaybackCompleted(true);
+            // GTP fix-plan V1.1 B-review minor 5: the scene's kept narration (a try's speech
+            // cue) has ended: its "show solution" may be offered now.
+            if (engineRef.current === null || engineRef.current === engine) {
+              markPauseEnded(currentScene.id);
+            }
 
             // End lecture session on playback complete
             if (lectureSessionIdRef.current) {

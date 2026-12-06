@@ -47,7 +47,10 @@ export interface HeldMarker {
   activityClass: string;
   itemsCard: string | null;
   releaseEvents: string[];
-  /** GTP fix-plan V1.1 A4: offer "show solution" only after the scene's pause ends. */
+  /**
+   * GTP fix-plan V1.1 A4: offer "show solution" only after the scene's pause ends
+   * (B-review minor 5: or, with no pause kept, after the scene's narration ends).
+   */
   showSolutionAfterPause?: boolean;
 }
 
@@ -59,6 +62,52 @@ export interface HeldMarker {
 export function canOfferShowSolution(held: HeldMarker, pauseEnded: boolean): boolean {
   if (!held.releaseEvents.includes('show_solution')) return false;
   return held.showSolutionAfterPause === true ? pauseEnded : true;
+}
+
+/**
+ * GTP fix-plan V1.1 B-review minor 5: the scenes of a Stage whose authored pause (or try cue
+ * narration) has ended, kept in the tab's session storage so a reload resume past the pause
+ * still offers "show solution". UX only: the backend decides every release.
+ */
+const PAUSE_ENDED_PREFIX = 'kafuo.pauseEnded.v1:';
+
+function sessionStore(): Storage | null {
+  try {
+    return typeof window !== 'undefined' && window.sessionStorage ? window.sessionStorage : null;
+  } catch {
+    return null;
+  }
+}
+
+export function loadPauseEndedScenes(
+  stageId: string,
+  store: Storage | null = sessionStore(),
+): Set<string> {
+  if (!store || !stageId) return new Set();
+  try {
+    const raw = JSON.parse(store.getItem(`${PAUSE_ENDED_PREFIX}${stageId}`) ?? '[]') as unknown;
+    return new Set(
+      Array.isArray(raw) ? raw.filter((id): id is string => typeof id === 'string') : [],
+    );
+  } catch {
+    return new Set();
+  }
+}
+
+export function rememberPauseEndedScene(
+  stageId: string,
+  sceneId: string,
+  store: Storage | null = sessionStore(),
+): void {
+  if (!store || !stageId) return;
+  try {
+    const scenes = loadPauseEndedScenes(stageId, store);
+    if (scenes.has(sceneId)) return;
+    scenes.add(sceneId);
+    store.setItem(`${PAUSE_ENDED_PREFIX}${stageId}`, JSON.stringify([...scenes].slice(-200)));
+  } catch {
+    // Blocked storage: the gate re-opens when the pause ends again.
+  }
 }
 
 export function heldMarkerOf(scene: unknown): HeldMarker | null {
