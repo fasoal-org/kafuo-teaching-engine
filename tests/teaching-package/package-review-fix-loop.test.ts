@@ -17,6 +17,8 @@ import {
   sceneRegenerationLeaseSeconds,
 } from '@/lib/server/teaching-package/scene-regeneration-store';
 import { reviewSlidesOf } from '@/lib/server/teaching-package/package-review-input';
+import { intentFindingGate } from '@/lib/server/teaching-package/package-review-freshness';
+import { seedRefixFindings } from '@/lib/server/teaching-package/package-review-refix';
 import {
   packageReviewWire,
   type PackageReview,
@@ -666,6 +668,18 @@ describe('package review fix loop (D-1)', () => {
       expect(result.findings.map((f) => [f.id, f.check, f.status, f.teacherReason])).toEqual([
         ['f1', 'AP1', 'fixed', null],
       ]);
+    });
+
+    it('GTP V1.1 D2-review B1: a refused AP4 (VERSION_CHANGED) is cleared by one press: seeded, regenerated, fixed', async () => {
+      const stored = { ...finding('f1', 's2', 'AP4'), teacherReason: 'VERSION_CHANGED' as const };
+      const slides = reviewSlidesOf(scenes);
+      expect(intentFindingGate(stored, [], slides)).toBe('refuse');
+      const seed = seedRefixFindings([stored], slides);
+      expect(seed.sceneIds).toEqual(['s2']);
+      const { run, regenerate } = setup({ scenes, findings: seed.findings, rereview: () => [] });
+      const result = await run();
+      expect(regenerate).toHaveBeenCalledTimes(1);
+      expect(result.findings[0]).toMatchObject({ id: 'f1', status: 'fixed' });
     });
 
     it('GTP V1.1 D2 follow-up: an AP1 the re-review reports again stays open as STILL_WRONG', async () => {

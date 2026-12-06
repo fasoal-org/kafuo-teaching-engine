@@ -447,6 +447,12 @@ describe('dead end (b): a re-check that could not run is re-checked, without a r
       teacherReason: 'REREVIEW_UNAVAILABLE',
     });
     expect(result.findings[0]).not.toHaveProperty('recheckOnly');
+    // GTP V1.1 D2-review M2: the failed re-check-only press is recorded on the finding
+    // (TE row only), so an AP1/AP4 held for a re-check moves to the warning path.
+    expect(result.findings[0]).toMatchObject({ recheckFailed: true });
+    expect(
+      packageReviewWire({ ...REVIEW, findings: result.findings } as never).findings[0],
+    ).not.toHaveProperty('recheckFailed');
   });
 
   it('a slide that also has a finding to fix is regenerated, with every note', async () => {

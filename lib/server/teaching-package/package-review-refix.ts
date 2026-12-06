@@ -34,10 +34,12 @@ import type { TeachingPackageVersion } from '@/lib/types/teaching-package';
 import { TeachingPackageError } from '@/lib/server/teaching-package/errors';
 import { loadLiveScenes } from '@/lib/server/teaching-package/package-review';
 import { isReviewStaleOn } from '@/lib/server/teaching-package/package-review-freshness';
+import { teacherOnlyReason } from '@/lib/server/teaching-package/package-review-fix-loop';
 import {
-  REREVIEW_FIGURES_HELD,
-  teacherOnlyReason,
-} from '@/lib/server/teaching-package/package-review-fix-loop';
+  fixesByFinding,
+  refixActsOn,
+  refixHeldFor,
+} from '@/lib/server/teaching-package/refix-press-rule';
 import { BOOK_FACT_CHECK } from '@/lib/server/teaching-package/package-review-prompt';
 import {
   reviewSlidesOf,
@@ -97,11 +99,8 @@ const PERMANENTLY_UNAVAILABLE: ReadonlySet<string> = new Set([
  * whose content was fixed but whose audio failed (it has its own "regenerate
  * audio" remedy) -- except a re-check that could not run (dead end (b), below).
  */
-const RETRIED_REASONS: ReadonlySet<string> = new Set([
-  'STILL_WRONG',
-  'NOT_ATTEMPTED',
-  'VERSION_CHANGED',
-]);
+// The retried reasons live in `refix-press-rule.ts` (`RETRIED_REASONS`), shared with the
+// teaching-intent gate (GTP Fix Plan V1.1 D2 review B1).
 
 /**
  * The review's findings as the next fix loop must see them:
@@ -127,51 +126,20 @@ export function seedRefixFindings(
     finding.sceneDigest !== undefined &&
     liveDigests.size > 0 &&
     liveDigests.get(finding.targetId) !== finding.sceneDigest;
-  // The newest fix entry of each finding (a later run's entry wins).
-  const fixOf = new Map<string, StoredFix>();
-  for (const fix of fixes) for (const id of fix.findingIds) fixOf.set(id, fix);
+  const fixOf = fixesByFinding(fixes);
   // Dead end (b), 27 Nov 2026: a `REREVIEW_UNAVAILABLE` finding sits on a slide that was
   // already regenerated, but whose re-check could not run (the call failed) or could not
   // see the book figures a fresh run sends (RV-1: the run's budget, a resumed run). Each
   // press now re-checks that live slide ONCE, without paying for a regeneration
-  // (`recheckOnly`). What it waits for is read from the finding (`heldFor`, kept across
-  // presses):
-  // - `recheck`: re-checked only;
-  // - `audio`: its narration audio failed too -- regenerated, so its audio is made again;
-  // - `person`: a figure hold no retry cures (an unread or refused figure) -- left as it
-  //   is, so no press pays for it again.
-  // A row from before 27 Nov has no `heldFor`. Its fix entry's code is the audio failure
-  // when there was one (any TeachingPackageError code), else `REREVIEW_UNAVAILABLE`; so
-  // only that exact code is a plain re-check. A figure hold (`REREVIEW_FIGURES_HELD`)
-  // kept no audio code: a curable one is regenerated (its audio may have failed), any
-  // other waits for a person. Another code, or no fix entry: regenerated, the safe remedy.
-  const heldFor = (finding: StoredFinding): NonNullable<StoredFinding['heldFor']> | null => {
-    if (finding.teacherReason !== 'REREVIEW_UNAVAILABLE') return null;
-    if (finding.heldFor) return finding.heldFor;
-    const fix = fixOf.get(finding.id);
-    if (fix?.code === REREVIEW_FIGURES_HELD) {
-      return (fix.retryForFigures ?? []).includes(finding.id) ? 'audio' : 'person';
-    }
-    return fix?.code === 'REREVIEW_UNAVAILABLE' ? 'recheck' : 'audio';
-  };
+  // (`recheckOnly`). What it waits for: `refixHeldFor` (`refix-press-rule.ts`).
+  const heldFor = (finding: StoredFinding) => refixHeldFor(finding, fixOf);
   // Review of 97cc78c3..4f6f8ddb (H-2): a slide a person edited since the review saw it is
   // re-checked once as the person made it (a re-check never regenerates), with EVERY open
-  // finding of it a press acts on -- retried, `VERSION_CHANGED` from an earlier press, or
-  // held (an audio or a `person` hold too) -- in that one re-check, so a teacher's own fix
-  // can close them. The re-check records the slide it saw, so it runs once per edit.
-  const acted = (finding: StoredFinding, editedSlide: boolean) => {
-    const held = heldFor(finding);
-    return (
-      finding.teacherReason === null ||
-      RETRIED_REASONS.has(finding.teacherReason) ||
-      // GTP Fix Plan V1.1 D2: an AP1 stored as a teaching note (before AP1 was regenerable)
-      // gets its one regeneration on the next press, like any other open AP finding.
-      (finding.check === 'AP1' && finding.teacherReason === 'TEACHING_NOTE') ||
-      held === 'recheck' ||
-      held === 'audio' ||
-      (held === 'person' && editedSlide)
-    );
-  };
+  // finding of it a press acts on (`refixActsOn`, the ONE rule the teaching-intent gate
+  // shares) in that one re-check, so a teacher's own fix can close them. The re-check
+  // records the slide it saw, so it runs once per edit.
+  const acted = (finding: StoredFinding, editedSlide: boolean) =>
+    refixActsOn(finding, fixOf, editedSlide);
   const reasoned = findings.map((finding): StoredFinding => {
     // A marker is worked out again on every press, never carried forward; `heldFor`
     // stays only on a finding that is left as it is.

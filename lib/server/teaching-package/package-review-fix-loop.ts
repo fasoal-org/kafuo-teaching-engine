@@ -1054,6 +1054,8 @@ export function createPackageReviewFixLoop(deps: FixLoopDeps = {}): FixLoop {
       for (const finding of sceneFindings) {
         delete finding.recheckOnly;
         delete finding.heldFor;
+        // GTP V1.1 D2 review M2: a regeneration starts the slide's re-check count afresh.
+        if (!recheckOnly) delete finding.recheckFailed;
       }
       /** What a finding left `REREVIEW_UNAVAILABLE` here waits for (`StoredFinding.heldFor`). */
       /**
@@ -1550,6 +1552,12 @@ export function createPackageReviewFixLoop(deps: FixLoopDeps = {}): FixLoop {
         mark(slide.id, 'REREVIEW_UNAVAILABLE');
         // The next press re-checks it, or regenerates it when its audio failed too.
         holdFor(audioCode !== null ? 'audio' : 'recheck');
+        // GTP V1.1 D2 review M2: a re-check-only press whose re-check failed again.
+        if (recheckOnly) {
+          for (const finding of sceneFindings) {
+            if (finding.teacherReason === 'REREVIEW_UNAVAILABLE') finding.recheckFailed = true;
+          }
+        }
         seenAs(regenerated);
         fixes.push({
           sceneId: slide.id,

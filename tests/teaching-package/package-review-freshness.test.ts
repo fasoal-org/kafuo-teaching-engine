@@ -25,12 +25,13 @@ import {
 } from '@/lib/persistence/teaching-package';
 import { TEACHING_PACKAGE_STAGE_OWNER } from '@/lib/server/teaching-package/owner';
 import {
-  intentFindingIsPressable,
+  intentFindingGate,
   readStageScenesOn,
   refuseStaleReview,
   reviewIsStale,
 } from '@/lib/server/teaching-package/package-review-freshness';
 import {
+  refuseUnacceptedGateWarnings,
   teachingIntentWarningSource,
   WARNING_SOURCES,
 } from '@/lib/server/teaching-package/gate-warning-sources';
@@ -48,7 +49,10 @@ import {
   sceneEditDigest,
 } from '@/lib/server/teaching-package/package-review-input';
 import { runPackageReview } from '@/lib/server/teaching-package/package-review';
-import { queueFlaggedSlideRefix } from '@/lib/server/teaching-package/package-review-refix';
+import {
+  queueFlaggedSlideRefix,
+  seedRefixFindings,
+} from '@/lib/server/teaching-package/package-review-refix';
 import {
   listScientificIssueReportsForVersion,
   persistScientificIssueReports,
@@ -63,6 +67,7 @@ import {
   saveReviewProgress,
   type PackageReview,
   type StoredFinding,
+  type StoredFix,
 } from '@/lib/server/teaching-package/package-review-store';
 import { teachingPackageStageGuardFence } from '@/lib/server/teaching-package/stage-guard';
 import type { AppScene } from '@/lib/types/stage';
@@ -449,33 +454,118 @@ describe('A-34b: a verdict is stale only when what the reviewer reads changed', 
       scenes: () => readStageScenesOn(qp(), STAGE),
     }) as never;
 
-  it('GTP V1.1 D2 follow-up: every open AP1/AP4 is either pressable (refused) or a warning, never stuck', () => {
-    const pressable: Array<[StoredFinding['teacherReason'], StoredFinding['heldFor']?]> = [
-      [null],
-      ['NOT_ATTEMPTED'],
-      ['NARRATION_AUDIO_FAILED'],
-      ['REREVIEW_UNAVAILABLE', 'recheck'],
-      ['REREVIEW_UNAVAILABLE', 'audio'],
+  it('GTP V1.1 D2-review B1: a refused AP1/AP4 is one the real press regenerates or re-checks; an audio failure is neither refused nor warned', async () => {
+    const slides = reviewSlidesOf(await readStageScenesOn(qp(), STAGE));
+    const reasons: StoredFinding['teacherReason'][] = [
+      null,
+      'NOT_ATTEMPTED',
+      'STILL_WRONG',
+      'VERSION_CHANGED',
+      'TEACHING_NOTE',
+      'NARRATION_AUDIO_FAILED',
+      'REGENERATION_REFUSED',
+      'BANK_QUIZ_NOT_REGENERABLE',
+      'S5_TEACHER_ONLY',
+      'REREVIEW_UNAVAILABLE',
     ];
-    const warned: Array<[StoredFinding['teacherReason'], StoredFinding['heldFor']?]> = [
-      ['STILL_WRONG'],
-      ['REREVIEW_UNAVAILABLE', 'person'],
-      ['REGENERATION_REFUSED'],
-      ['BANK_QUIZ_NOT_REGENERABLE'],
-      ['S5_TEACHER_ONLY'],
-      ['VERSION_CHANGED'],
+    const helds: Array<StoredFinding['heldFor'] | undefined> = [
+      undefined,
+      'recheck',
+      'audio',
+      'person',
     ];
+    const fixSets = (id: string): StoredFix[][] =>
+      [
+        [],
+        [
+          {
+            sceneId: 'scene-1',
+            findingIds: [id],
+            outcome: 'still_wrong',
+            code: 'REREVIEW_UNAVAILABLE',
+          },
+        ],
+        [
+          {
+            sceneId: 'scene-1',
+            findingIds: [id],
+            outcome: 'stopped',
+            code: 'REREVIEW_FIGURES_HELD',
+          },
+        ],
+        [
+          {
+            sceneId: 'scene-1',
+            findingIds: [id],
+            outcome: 'stopped',
+            code: 'REREVIEW_FIGURES_HELD',
+            retryForFigures: [id],
+          },
+        ],
+      ] as unknown as StoredFix[][];
+    let refused = 0;
     for (const check of ['AP1', 'AP4'] as const) {
-      for (const [reason, held] of pressable) {
-        expect(intentFindingIsPressable(intentFinding('f', check, reason, held))).toBe(true);
-      }
-      for (const [reason, held] of warned) {
-        expect(intentFindingIsPressable(intentFinding('f', check, reason, held))).toBe(false);
+      for (const reason of reasons) {
+        for (const held of helds) {
+          for (const failed of [false, true]) {
+            for (const fixes of fixSets('f')) {
+              const finding = {
+                ...intentFinding('f', check, reason, held),
+                ...(failed ? { recheckFailed: true as const } : {}),
+              };
+              const gate = intentFindingGate(finding, fixes, slides);
+              if (reason === 'NARRATION_AUDIO_FAILED') expect(gate).toBe('none');
+              if (gate === 'refuse') {
+                refused += 1;
+                expect(seedRefixFindings([finding], slides, new Map(), fixes).sceneIds).toEqual([
+                  'scene-1',
+                ]);
+              }
+            }
+          }
+        }
       }
     }
-    // An AP1 stored as a teaching note before AP1 was regenerable gets its press first.
-    expect(intentFindingIsPressable(intentFinding('f', 'AP1', 'TEACHING_NOTE'))).toBe(true);
-    expect(intentFindingIsPressable(intentFinding('f', 'AP4', 'TEACHING_NOTE'))).toBe(false);
+    expect(refused).toBeGreaterThan(0);
+    // Tried once already: never refused again (the warning path is the exit).
+    expect(intentFindingGate(intentFinding('f', 'AP4', 'STILL_WRONG'), [], slides)).toBe('warn');
+    // M2: a re-check-only press that failed once moves the finding to the warning path.
+    const recheck = intentFinding('f', 'AP4', 'REREVIEW_UNAVAILABLE', 'recheck');
+    expect(intentFindingGate(recheck, [], slides)).toBe('refuse');
+    expect(intentFindingGate({ ...recheck, recheckFailed: true }, [], slides)).toBe('warn');
+    // VERSION_CHANGED: the press retries it, so the gate refuses (they agree now).
+    expect(intentFindingGate(intentFinding('f', 'AP4', 'VERSION_CHANGED'), [], slides)).toBe(
+      'refuse',
+    );
+  });
+
+  it('GTP V1.1 D2-review B1: an AP4 whose content was fixed but whose audio failed neither refuses nor warns', async () => {
+    await finished('needs_teacher', 'now', 'tpr-audio', [
+      intentFinding('f1', 'AP4', 'NARRATION_AUDIO_FAILED'),
+    ]);
+    await expect(refuse()).resolves.toBeUndefined();
+    expect(await teachingIntentWarnings(intentContext())).toEqual([]);
+  });
+
+  it('GTP V1.1 D2-review B1: the warning path clears: Submit’s warning gate passes once each warning is accepted', async () => {
+    await finished('needs_teacher', 'now', 'tpr-accept', [
+      intentFinding('f1', 'AP1', 'STILL_WRONG'),
+    ]);
+    const v16 = { ...version, teachingModel: { key: 'g5', version: 'g5.v16' } } as never;
+    await expect(refuseUnacceptedGateWarnings(qp(), 'submit', v16)).rejects.toMatchObject({
+      code: 'WARNING_ACCEPTANCE_REQUIRED',
+    });
+    const warnings = await teachingIntentWarnings(intentContext());
+    const acceptances = warnings.map((warning, index) => ({
+      acceptanceId: `acc-${index}`,
+      code: warning.code,
+      accepterRole: warning.accepterRole,
+      scope: warning.scope,
+    }));
+    await expect(
+      refuseUnacceptedGateWarnings(qp(), 'submit', v16, acceptances),
+    ).resolves.toBeUndefined();
+    await expect(refuse()).resolves.toBeUndefined();
   });
 
   it('GTP V1.1 D2 follow-up: after its one regeneration an AP1/AP4 is an acceptable warning, not a refusal', async () => {

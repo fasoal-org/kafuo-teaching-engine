@@ -30,11 +30,18 @@
 import type { Queryable } from '@openmaic/storage/document/pg';
 
 import { TeachingPackageError } from '@/lib/server/teaching-package/errors';
-import { reviewInputDigest } from '@/lib/server/teaching-package/package-review-input';
+import { teacherOnlyReason } from '@/lib/server/teaching-package/package-review-fix-loop';
+import {
+  reviewInputDigest,
+  reviewSlidesOf,
+  type ReviewSlide,
+} from '@/lib/server/teaching-package/package-review-input';
+import { fixesByFinding, refixActsOn } from '@/lib/server/teaching-package/refix-press-rule';
 import {
   readStageReview,
   type PackageReview,
   type StoredFinding,
+  type StoredFix,
 } from '@/lib/server/teaching-package/package-review-store';
 import { hasPendingScientificIssueReportAfter } from '@/lib/server/teaching-package/scientific-issue-reports';
 import type { AppScene } from '@/lib/types/stage';
@@ -123,25 +130,32 @@ export function isFinishedVerdict(status: PackageReview['status']): boolean {
 }
 
 /**
- * GTP Fix Plan V1.1 D2 follow-up: whether "Regenerate flagged" can still act on an open
- * AP1/AP4 finding -- not attempted yet (no reason, `NOT_ATTEMPTED`, or an AP1 stored as a
- * teaching note before AP1 was regenerable), its audio failed, or its re-check waits for a
- * retry. Such a finding refuses Submit and Approve (the press settles it). Every other open
- * AP1/AP4 -- `STILL_WRONG` after its one regeneration, a hold for a person, a refused
- * regeneration, anything else -- is a gate warning a person may accept with a reason
- * (`teaching-intent-warnings.ts`), so no version is blocked forever. Every finding is in
- * exactly one of the two.
+ * GTP Fix Plan V1.1 D2 (follow-up and review B1/M2): what the gate does with one open
+ * AP1/AP4 finding.
+ *
+ * - `refuse` (`PACKAGE_REVIEW_INTENT_OPEN`): the next "Regenerate flagged" press acts on it
+ *   -- the ONE press rule (`refixActsOn`, `refix-press-rule.ts`) and not teacher-only
+ *   (`teacherOnlyReason`) -- and it was not tried once already;
+ * - `warn` (an accepted-warnings gate warning, `teaching-intent-warnings.ts`): it was tried
+ *   once (`STILL_WRONG` after its one regeneration, or a re-check-only press whose re-check
+ *   failed, `recheckFailed`), or no press acts on it at all -- so no version is blocked
+ *   forever;
+ * - `none`: its content was fixed but its narration audio failed
+ *   (`NARRATION_AUDIO_FAILED`): the slide's own audio mark refuses Submit, with its own
+ *   "regenerate audio" remedy.
  */
-export function intentFindingIsPressable(
-  finding: Pick<StoredFinding, 'check' | 'teacherReason' | 'heldFor'>,
-): boolean {
-  const reason = finding.teacherReason;
-  if (reason === null || reason === 'NOT_ATTEMPTED' || reason === 'NARRATION_AUDIO_FAILED') {
-    return true;
-  }
-  if (reason === 'TEACHING_NOTE') return finding.check === 'AP1';
-  if (reason === 'REREVIEW_UNAVAILABLE') return finding.heldFor !== 'person';
-  return false;
+export function intentFindingGate(
+  finding: StoredFinding,
+  fixes: readonly StoredFix[],
+  slides: readonly ReviewSlide[],
+): 'refuse' | 'warn' | 'none' {
+  if (finding.teacherReason === 'NARRATION_AUDIO_FAILED') return 'none';
+  const triedOnce = finding.teacherReason === 'STILL_WRONG' || finding.recheckFailed === true;
+  if (triedOnce) return 'warn';
+  const pressed =
+    refixActsOn(finding, fixesByFinding(fixes), false) &&
+    teacherOnlyReason({ ...finding, teacherReason: null }, slides) === null;
+  return pressed ? 'refuse' : 'warn';
 }
 
 /** The open AP1/AP4 findings of a review. */
@@ -164,20 +178,26 @@ export function intentFindingSlide(finding: StoredFinding): string {
  * here (`teaching-intent-warnings.ts` raises their warnings; the structural
  * `INTENT_DROPPED` mark still refuses).
  */
-function refuseOpenIntentFindings(
-  review: Pick<PackageReview, 'status' | 'findings'>,
-  version: { status: string },
-): void {
+async function refuseOpenIntentFindings(
+  tx: Queryable,
+  review: Pick<PackageReview, 'status' | 'findings' | 'fixes'>,
+  version: { status: string; currentStageId: string },
+): Promise<void> {
   if (!VERDICT_STATUSES.has(review.status)) return;
-  const open = openIntentFindings(review).filter(intentFindingIsPressable);
+  const candidates = openIntentFindings(review);
+  if (candidates.length === 0) return;
+  const slides = reviewSlidesOf(await readStageScenesOn(tx, version.currentStageId));
+  const open = candidates.filter(
+    (finding) => intentFindingGate(finding, review.fixes, slides) === 'refuse',
+  );
   if (open.length === 0) return;
   const inReview = version.status === 'in_review';
-  const slides = [...new Set(open.map(intentFindingSlide))].join(', ');
+  const named = [...new Set(open.map(intentFindingSlide))].join(', ');
   throw new TeachingPackageError(
     'PACKAGE_REVIEW_INTENT_OPEN',
     inReview
-      ? `The AI review found a question the lesson never answers, or an analogy that changes the meaning, on ${slides}. Start an edit, press Regenerate flagged to fix it, then submit.`
-      : `The AI review found a question the lesson never answers, or an analogy that changes the meaning, on ${slides}. Press Regenerate flagged to fix it, then submit.`,
+      ? `The AI review found a question the lesson never answers, or an analogy that changes the meaning, on ${named}. Start an edit, press Regenerate flagged to fix it, then submit.`
+      : `The AI review found a question the lesson never answers, or an analogy that changes the meaning, on ${named}. Press Regenerate flagged to fix it, then submit.`,
     {
       findingIds: open.map((finding) => finding.id),
       checks: [...new Set(open.map((finding) => finding.check))],
@@ -207,7 +227,7 @@ export async function refuseStaleReview(
   if (!review) return;
   const stale = await isReviewStaleOn(tx, review, currentRev, version);
   if (!stale) {
-    refuseOpenIntentFindings(review, version);
+    await refuseOpenIntentFindings(tx, review, version);
     return;
   }
   // Review MEDIUM-1: the refusal names the remedy that applies to this status -- a version

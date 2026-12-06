@@ -5,9 +5,10 @@
  * blocked forever, and no loss passes silently.
  *
  * - **A fresh finished `package-review-v16` verdict** (A-34: not stale): each open AP1/AP4
- *   finding that "Regenerate flagged" can no longer fix (`intentFindingIsPressable` false:
- *   `STILL_WRONG` after its one regeneration, a hold for a person, ...). The pressable ones
- *   refuse `PACKAGE_REVIEW_INTENT_OPEN` instead (`package-review-freshness.ts`). A stale
+ *   finding that "Regenerate flagged" can no longer fix (`intentFindingGate` is `warn`:
+ *   `STILL_WRONG` after its one regeneration, a failed re-check press, a hold for a person,
+ *   ...). The pressable ones refuse `PACKAGE_REVIEW_INTENT_OPEN` instead, and an
+ *   audio-failed one raises nothing (`package-review-freshness.ts`). A stale
  *   verdict raises nothing here: it is refused as stale.
  * - **No finished verdict** (no review, one queued or running, an `unavailable` one), where
  *   the semantic review does not run:
@@ -38,12 +39,13 @@ import {
   spokenTextOf,
 } from '@/lib/server/teaching-package/intent-preservation';
 import {
-  intentFindingIsPressable,
+  intentFindingGate,
   intentFindingSlide,
   isFinishedVerdict,
   isReviewStaleOn,
   openIntentFindings,
 } from '@/lib/server/teaching-package/package-review-freshness';
+import { reviewSlidesOf } from '@/lib/server/teaching-package/package-review-input';
 import {
   readStageReview,
   type StoredFinding,
@@ -143,16 +145,24 @@ export async function teachingIntentWarnings(
   if (review && isFinishedVerdict(review.status)) {
     const currentRev = (await readStageFreshnessManifest(version.currentStageId, queryable))?.rev;
     if (await isReviewStaleOn(queryable, review, currentRev ?? 0, version)) return [];
+    const slides = reviewSlidesOf(scenes as AppScene[]);
     return findingWarnings(
       review.id,
-      openIntentFindings(review).filter((finding) => !intentFindingIsPressable(finding)),
+      openIntentFindings(review).filter(
+        (finding) => intentFindingGate(finding, review.fixes, slides) === 'warn',
+      ),
     );
   }
 
   // No finished verdict: the semantic review did not run on what is submitted.
   const warnings: GateWarning[] =
     review && review.status === 'unavailable'
-      ? findingWarnings(review.id, openIntentFindings(review))
+      ? findingWarnings(
+          review.id,
+          openIntentFindings(review).filter(
+            (finding) => finding.teacherReason !== 'NARRATION_AUDIO_FAILED',
+          ),
+        )
       : [];
   const plan = new Map(
     (await readPlanOutlines(queryable, version.currentStageId)).map((outline) => [
