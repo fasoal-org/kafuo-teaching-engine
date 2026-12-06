@@ -18,6 +18,7 @@
  * `held-scene-panel.tsx`). The structural hold still needs no client code.
  */
 import { isTypedQuestionType } from '@/lib/delivery/interactive-compatibility';
+import { recognitionEvidenceValue, type RecognitionEvidence } from '@/lib/interaction/feedback';
 import type { Scene } from '@/lib/types/stage';
 
 export const ATTEMPT_RELEASE_CAPABILITY = 'attempt_release_v1';
@@ -382,6 +383,11 @@ export interface RemoteActivityGrade {
   feedbackState?: FeedbackState;
   /** GTP fix-plan V1.1 B4 (K2): the lineage's newest key, on `already_superseded` only. */
   currentSubmissionKey?: string;
+  /**
+   * GTP fix-plan V1.1 D3: what the recorded response itself shows (`strategy` |
+   * `connection`), from the TE grader through the backend; only when sent and known.
+   */
+  recognitionEvidence?: RecognitionEvidence;
 }
 
 /** GTP fix-plan V1.1 B5 (K4): what the learner was told about AI feedback. */
@@ -477,6 +483,7 @@ function remoteActivityGradeOf(raw: unknown): RemoteActivityGrade | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const body = raw as Record<string, unknown>;
   const text = (value: unknown) => (typeof value === 'string' ? value : null);
+  const evidence = recognitionEvidenceValue(body.recognitionEvidence ?? body.recognition_evidence);
   return {
     status: text(body.status),
     code: text(body.code),
@@ -492,6 +499,8 @@ function remoteActivityGradeOf(raw: unknown): RemoteActivityGrade | null {
     ...(typeof (body.feedbackState ?? body.feedback_state) === 'string'
       ? { feedbackState: feedbackStateOf(body, text(body.feedback)) }
       : {}),
+    // D3: a known tag only; absent stays absent.
+    ...(evidence ? { recognitionEvidence: evidence } : {}),
   };
 }
 

@@ -1112,6 +1112,8 @@
       "understood": "Well done, you clearly understand the idea.",
       "assistedSuccess": "You reached the answer with a hint; next time try it on your own.",
       "errorRecovered": "You corrected your mistake; that is learning.",
+      "demonstratedStrategy": "You chose the right method to solve it.",
+      "demonstratedConnection": "You linked the two ideas correctly.",
       "notYet": "Close. Let us go over it together.",
       "timedOut": "Take your time; let us continue together.",
       "noAnswer": "No problem; let us continue together.",

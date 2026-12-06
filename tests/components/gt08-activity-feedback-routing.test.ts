@@ -416,6 +416,56 @@ describe('GT-08 challenge 2, items 5 (a) and 5 (b)', () => {
     expect(phaseOf(host)).toBe('answering');
   });
 
+  // GTP fix-plan V1.1 D3: recognition reads RECORDED verdicts only; strategy / connection only
+  // from the evidence the recorded reply carries.
+  it('D3: a provisional verdict is shown, with no achievement claim', async () => {
+    const host = await render(
+      panel(
+        vi.fn(async () =>
+          grade({ status: 'correct', recorded: false, retryable: true, recordState: 'pending' }),
+        ),
+      ),
+    );
+    await answer(host, '5');
+    expect(host.textContent).toContain('activity.feedback.correct');
+    expect(host.textContent).not.toContain('activity.recognition.independentSuccess');
+    expect(host.textContent).not.toContain('activity.recognition.');
+  });
+
+  it('D3: a recorded reply with strategy evidence is a demonstrated strategy; help still wins', async () => {
+    const strategy = vi.fn(async () =>
+      grade({ status: 'correct', recognitionEvidence: 'strategy' }),
+    );
+    const host = await render(panel(strategy));
+    await answer(host, '5');
+    expect(host.textContent).toContain('activity.recognition.demonstratedStrategy');
+    expect(host.textContent).not.toContain('activity.recognition.independentSuccess');
+    unmountAll();
+    window.localStorage.clear();
+    const assisted = await render(panel(strategy));
+    await act(async () => buttonByText(assisted, 'activity.helpHint')!.click());
+    await answer(assisted, '5');
+    expect(assisted.textContent).toContain('activity.recognition.assistedSuccess');
+    expect(assisted.textContent).not.toContain('activity.recognition.demonstratedStrategy');
+  });
+
+  it('D3: an unrecorded incorrect never makes a later recorded correct an error recovery', async () => {
+    const gradeRemote = vi.fn<GradeRemote>(async () =>
+      grade({ status: 'incorrect', recorded: false, retryable: false, recordState: 'failed' }),
+    );
+    const onRecap = vi.fn();
+    const first = await render(panel(gradeRemote, onRecap));
+    await act(async () => buttonByText(first, 'activity.helpHint')!.click());
+    await answer(first, '4');
+    await act(async () => buttonByText(first, 'activity.replaySlide')!.click());
+    unmountAll();
+    gradeRemote.mockImplementation(async () => grade({ status: 'correct' }));
+    const again = await render(panel(gradeRemote, onRecap));
+    await answer(again, '5');
+    expect(again.textContent).not.toContain('activity.recognition.errorRecovered');
+    expect(again.textContent).toContain('activity.recognition.independentSuccess');
+  });
+
   it('5 (b) local: an invalid answer is re-asked before it counts as an attempt', async () => {
     const onRecap = vi.fn();
     const first = await render(localPanel(onRecap));
@@ -436,8 +486,15 @@ describe('GT-08 challenge 2, items 5 (a) and 5 (b)', () => {
 
     await answerText(again, '5');
     expect(phaseOf(again)).toBe('evaluated');
-    expect(ledgerNow()).toMatchObject({ attempts: 2, lastStatus: 'correct' });
-    expect(again.textContent).toContain('activity.recognition.errorRecovered');
+    expect(ledgerNow()).toMatchObject({
+      attempts: 2,
+      lastStatus: 'correct',
+      priorStatus: 'incorrect',
+    });
+    // GTP fix-plan V1.1 D3 (changed expectation, labelled): a LOCAL verdict is never recorded,
+    // so it makes no achievement claim (was: errorRecovered). The replay facts above still
+    // show the invalid answer never counted as an attempt.
+    expect(again.textContent).not.toContain('activity.recognition.errorRecovered');
     expect(again.textContent).not.toContain('activity.recognition.independentSuccess');
   });
 });

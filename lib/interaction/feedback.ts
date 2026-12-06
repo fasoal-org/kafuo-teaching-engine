@@ -4,13 +4,21 @@
  * `lib/i18n/locales/*` under `activity.*` (Arabic in the Saudi spoken register; the brand
  * is «كفو»). No points, no badges, no new gamification (FR-E10-01).
  *
- * The five progress states of FR-E10-02 stay distinct: lesson completion, demonstrated
- * understanding, assisted success, independent success and demonstrated mastery. An
- * activity is FORMATIVE evidence (FR-E8-05): it can reach "assisted" or "independent"
- * success on that activity, never mastery. Mastery is claimed only when the caller passes
- * the backend's authoritative formal result.
+ * The progress states stay distinct: lesson completion, assisted success, independent
+ * success and demonstrated mastery. An activity is FORMATIVE evidence (FR-E8-05): it can
+ * reach "assisted" or "independent" success on that activity, never mastery. Mastery is
+ * claimed only when the caller passes the backend's authoritative formal result.
+ *
+ * GTP fix-plan V1.1 D3 (M09, plan §5 D3): recognition reads RECORDED verdicts only (a
+ * provisional verdict is shown by its feedback line, with no achievement claim); a
+ * demonstrated strategy or connection only from the recorded evidence of a chosen, correct
+ * `choice` option tagged with it ({@link recognitionEvidenceOf}); correctness alone, an
+ * author's pattern and an open answer (RN-18: no rubric criteria are returned) never imply
+ * understanding, a strategy or a connection. Was: `understanding_check` + correct claimed
+ * "demonstrated understanding" (an author's declaration plus correctness).
  */
-import type { ActivityPattern } from '@openmaic/dsl';
+import type { ActivityAction, ActivityOptionTag, ActivityPattern } from '@openmaic/dsl';
+import { ACTIVITY_OPTION_TAGS } from '@openmaic/dsl';
 
 import type { ActivityResponseStatus } from '@/lib/interaction/activity';
 import type { ActivityOutcomeClass } from '@/lib/interaction/activity-runtime';
@@ -152,6 +160,40 @@ export interface RecognitionFacts {
   pattern?: ActivityPattern | string;
   /** ONLY the backend's authoritative formal mastery result; never an activity. */
   backendMastery?: boolean;
+  /**
+   * GTP fix-plan V1.1 D3: the verdict is the backend's RECORDED one. Absent or `false`: a
+   * provisional (or local) verdict, which makes no achievement claim.
+   */
+  recorded?: boolean;
+  /** D3: the recorded reply's evidence (the chosen option's tag, from the TE grader). */
+  evidence?: RecognitionEvidence | null;
+}
+
+/** GTP fix-plan V1.1 D3: what the response itself shows (the chosen option's tag). */
+export type RecognitionEvidence = ActivityOptionTag;
+
+/** D3: a value read from a reply, kept only when it is a known tag. */
+export function recognitionEvidenceValue(value: unknown): RecognitionEvidence | null {
+  return typeof value === 'string' && (ACTIVITY_OPTION_TAGS as readonly string[]).includes(value)
+    ? (value as RecognitionEvidence)
+    : null;
+}
+
+/**
+ * GTP fix-plan V1.1 D3 (the TE grader, from the STORED action): the evidence a response shows
+ * — only a `deterministic` `choice` graded `correct` whose CHOSEN option carries a tag. Any
+ * other evaluation, input type or verdict, or an untagged option: `null` (an open answer
+ * never yields one: the grader returns no rubric criteria, RN-18).
+ */
+export function recognitionEvidenceOf(
+  activity: Pick<ActivityAction, 'evaluation' | 'inputType' | 'options'>,
+  response: string | null | undefined,
+  status: ActivityResponseStatus | null | undefined,
+): RecognitionEvidence | null {
+  if (activity.evaluation !== 'deterministic' || activity.inputType !== 'choice') return null;
+  if (status !== 'correct' || typeof response !== 'string') return null;
+  const chosen = (activity.options ?? []).find((option) => option.value === response);
+  return recognitionEvidenceValue(chosen?.tag);
 }
 
 /** The claims recognition can make (FR-E10-02), strongest last. */
@@ -162,6 +204,8 @@ export type RecognitionClaim =
   | 'demonstrated_understanding'
   | 'assisted_success'
   | 'independent_success'
+  | 'demonstrated_strategy'
+  | 'demonstrated_connection'
   | 'error_recovery'
   | 'demonstrated_mastery';
 
@@ -177,10 +221,16 @@ export interface Recognition {
  * WP6-T1: the recognition for one fact set. Rules:
  * - no answer (timed out, skipped, unanswered) → encouragement, never praise for a response;
  * - a prediction or any acknowledged response → no achievement claim (planned discovery);
- * - correct with help → assisted success; correct without → independent success; after an
- *   earlier incorrect attempt → error recovery;
+ * - GTP fix-plan V1.1 D3: a verdict claims something only when RECORDED (`recorded`); a
+ *   provisional correct or incorrect verdict claims nothing (its feedback line shows it);
+ * - a recorded correct, by precedence: after an earlier recorded incorrect attempt → error
+ *   recovery; with help → assisted success; with the evidence of a tagged chosen option →
+ *   demonstrated strategy / connection; else → independent success (never "understood" from
+ *   the pattern: an author's declaration plus correctness is not evidence);
  * - a replay or retry never adds qualifying evidence (`qualifying: false`);
- * - mastery only from `backendMastery` (the formal result), never from an activity.
+ * - mastery only from `backendMastery` (the formal result), never from an activity;
+ * - "meaningful progress" (recorded outcomes on one objective) is never claimed: an activity
+ *   carries no objective.
  */
 export function recognitionFor(facts: RecognitionFacts): Recognition {
   if (facts.backendMastery === true) {
@@ -211,6 +261,10 @@ export function recognitionFor(facts: RecognitionFacts): Recognition {
         qualifying: false,
       };
     case 'correct':
+      // D3: a provisional verdict makes no achievement claim.
+      if (facts.recorded !== true) {
+        return { claim: 'none', key: 'activity.recognition.received', qualifying: false };
+      }
       if (replay && facts.previousIncorrect) {
         return {
           claim: 'error_recovery',
@@ -225,10 +279,17 @@ export function recognitionFor(facts: RecognitionFacts): Recognition {
           qualifying: !replay,
         };
       }
-      if (facts.pattern === 'understanding_check') {
+      if (facts.evidence === 'strategy') {
         return {
-          claim: 'demonstrated_understanding',
-          key: 'activity.recognition.understood',
+          claim: 'demonstrated_strategy',
+          key: 'activity.recognition.demonstratedStrategy',
+          qualifying: !replay,
+        };
+      }
+      if (facts.evidence === 'connection') {
+        return {
+          claim: 'demonstrated_connection',
+          key: 'activity.recognition.demonstratedConnection',
           qualifying: !replay,
         };
       }
@@ -238,6 +299,9 @@ export function recognitionFor(facts: RecognitionFacts): Recognition {
         qualifying: !replay,
       };
     case 'incorrect':
+      if (facts.recorded !== true) {
+        return { claim: 'none', key: 'activity.recognition.received', qualifying: false };
+      }
       return { claim: 'encouragement', key: 'activity.recognition.notYet', qualifying: false };
     default:
       // pending review, invalid, not gradable: nothing is claimed about the response.

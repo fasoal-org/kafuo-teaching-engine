@@ -88,7 +88,10 @@ describe('DG5 activity panel', () => {
     act(() => buttonByText(host, 'activity.submit').click());
     const feedback = host.querySelector('[data-testid="dg5-activity-feedback"]')!;
     expect(feedback.textContent).toContain('activity.feedback.correct');
-    expect(feedback.textContent).toContain('activity.recognition.understood');
+    // GTP fix-plan V1.1 D3 (changed expectation, labelled): a local verdict is not recorded,
+    // and an understanding check's pattern is no evidence: no recognition line (was:
+    // `activity.recognition.understood`).
+    expect(feedback.textContent).not.toContain('activity.recognition.');
     expect(feedback.textContent).toContain('activity.evidence.formative');
     act(() => buttonByText(host, 'activity.continue').click());
     expect(onDone).toHaveBeenCalledWith('act-1');

@@ -76,7 +76,7 @@ import {
   type PendingActivityOutcome,
 } from '@/lib/interaction/activity-storage';
 import { adaptAfterActivity } from '@/lib/interaction/adaptation';
-import { feedbackFor, recognitionFor } from '@/lib/interaction/feedback';
+import { feedbackFor, recognitionFor, type RecognitionEvidence } from '@/lib/interaction/feedback';
 import { checkTypedInput } from '@/lib/interaction/typed-answers';
 import { TypedAnswerField } from './typed-answer-field';
 
@@ -210,6 +210,13 @@ export function ActivityPanel({
     attemptNumber: Math.max(1, initialLedger.attempts),
     previousIncorrect: initialLedger.priorStatus === 'incorrect',
   }));
+  // GTP fix-plan V1.1 D3: whether the verdict on screen is the backend's RECORDED one, and the
+  // evidence its reply carried (a restored terminal record keeps no evidence: none claimed).
+  // A local evaluation (no backend) is never recorded: it makes no achievement claim.
+  const [recordedFacts, setRecordedFacts] = useState<{
+    recorded: boolean;
+    evidence: RecognitionEvidence | null;
+  }>(() => ({ recorded: initialTerminal?.recordState === 'recorded', evidence: null }));
   /**
    * The restored state, and (B3) the key to resolve through the read when nothing local
    * settles it. GT-06: a submission still in the outbox is waited for, not answered again.
@@ -498,8 +505,20 @@ export function ActivityPanel({
                 currentKey: null,
                 currentOutcome: null,
               }
-            : { ...ledgerRef.current, lastStatus: verdict },
+            : // GTP fix-plan V1.1 D3: on the remote path the ledger's verdict is the last
+              // RECORDED one (error recovery needs a recorded incorrect before a recorded
+              // correct); a provisional verdict leaves it as it was.
+              remote!.recorded === true
+              ? { ...ledgerRef.current, lastStatus: verdict }
+              : ledgerRef.current,
         );
+        // D3: recognition reads the recorded verdict and the evidence its reply carries.
+        if (verdict !== 'invalid') {
+          setRecordedFacts({
+            recorded: remote!.recorded === true,
+            evidence: remote!.recognitionEvidence ?? null,
+          });
+        }
         // GT-08 (D5): the server's authorized explanation and feedback, after evaluation.
         setRemoteText({
           explanation: remote!.explanation,
@@ -585,7 +604,13 @@ export function ActivityPanel({
             outcome: 'answered',
             sync: 'pending',
           },
-          { ...outcome, explanation: null, feedback: null },
+          {
+            ...outcome,
+            // D3: a submission read back by key is a stored one.
+            recorded: outcome.recorded || read!.recordState === 'recorded',
+            explanation: null,
+            feedback: null,
+          },
         );
         return;
       }
@@ -723,6 +748,8 @@ export function ActivityPanel({
     setRestoredVerdict(false);
     setExplanationRead('idle');
     setThatAttempt(null);
+    // D3: a new answer is provisional until its reply says it is recorded.
+    setRecordedFacts({ recorded: false, evidence: null });
     const local = hasRemote ? null : evaluateActivityResponse(action, draft);
     if (local?.status === 'invalid') {
       // GT-08 (D5), challenge 2 item 5 (b): an unreadable answer is re-asked (draft kept,
@@ -884,9 +911,12 @@ export function ActivityPanel({
             // activity is formative and the response carries no mastery result).
             attemptNumber: attemptFacts.attemptNumber,
             previousIncorrect: attemptFacts.previousIncorrect,
+            // GTP fix-plan V1.1 D3: recorded verdicts only; evidence only from the reply.
+            recorded: recordedFacts.recorded,
+            evidence: recordedFacts.evidence,
           })
         : null,
-    [action.pattern, attemptFacts, outcome, state, status],
+    [action.pattern, attemptFacts, outcome, recordedFacts, state, status],
   );
   const offer = outcome
     ? adaptAfterActivity({

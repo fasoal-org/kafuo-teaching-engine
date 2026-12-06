@@ -279,6 +279,11 @@ export interface ActivityOutcomeResult {
   feedbackAvailable?: boolean;
   /** GTP fix-plan V1.1 B5 (K4): `feedbackState`; only when sent. */
   feedbackState?: string;
+  /**
+   * GTP fix-plan V1.1 D3: the TE grader's `recognitionEvidence` (`strategy` | `connection`),
+   * forwarded by the backend on its reply; only when sent and known.
+   */
+  recognitionEvidence?: 'strategy' | 'connection';
 }
 
 /** `POST /learner-stage-quiz-grades` (C5, D-9): a stage quiz graded and recorded. */
@@ -630,7 +635,15 @@ function activityOutcomeOf(
     ...optionalBoolean('feedbackAvailable', body.feedbackAvailable ?? body.feedback_available),
     // GTP fix-plan V1.1 B5 (K4): additive; absent stays absent (the browser maps it).
     ...optionalText('feedbackState', body.feedbackState ?? body.feedback_state),
+    // GTP fix-plan V1.1 D3: additive; a known tag only, absent stays absent.
+    ...recognitionEvidenceField(body.recognitionEvidence ?? body.recognition_evidence),
   };
+}
+
+function recognitionEvidenceField(value: unknown): {
+  recognitionEvidence?: 'strategy' | 'connection';
+} {
+  return value === 'strategy' || value === 'connection' ? { recognitionEvidence: value } : {};
 }
 
 /**

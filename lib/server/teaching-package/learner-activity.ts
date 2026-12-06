@@ -27,6 +27,7 @@ import {
   evaluateActivityResponse,
   type ActivityEvaluationResult,
 } from '@/lib/interaction/activity';
+import { recognitionEvidenceOf, type RecognitionEvidence } from '@/lib/interaction/feedback';
 import { getOwnerScopedDocumentStore } from '@/lib/server/agent-runtime/owner-scoped-documents';
 import {
   detectSceneAttemptBoundary,
@@ -102,6 +103,12 @@ export interface LearnerActivityGrade extends ActivityEvaluationResult {
   explanation?: string;
   /** GTP DG5 T3: only for `graded` + `pending_review` with a model answer (service-only). */
   gradingContext?: ActivityGradingContext;
+  /**
+   * GTP fix-plan V1.1 D3 (additive): what the response itself shows — the tag of the chosen
+   * option of a `deterministic` `choice` graded `correct` ({@link recognitionEvidenceOf});
+   * absent otherwise. The backend forwards it on its recorded reply (never stores a claim).
+   */
+  recognitionEvidence?: RecognitionEvidence;
 }
 
 const capped = (value: string): string => value.slice(0, MAX_GRADING_CONTEXT_CHARS);
@@ -190,6 +197,7 @@ export function gradeActivityInScenes(
   activity: ActivityAction;
   explanation?: string;
   gradingContext?: ActivityGradingContext;
+  recognitionEvidence?: RecognitionEvidence;
 } {
   const index = scenes.findIndex((scene) => scene.id === sceneId);
   const scene = index >= 0 ? scenes[index] : undefined;
@@ -237,11 +245,14 @@ export function gradeActivityInScenes(
   // C1 (K7): an open written answer's context comes from its stored binding only.
   const boundItem = activity.evaluation === 'graded' ? verified?.item : undefined;
   const gradingContext = activityGradingContext(activity, result.status, boundItem);
+  // D3: only an authoritative `correct` (a verified binding) can show evidence.
+  const recognitionEvidence = recognitionEvidenceOf(activity, response, result.status);
   return {
     result,
     activity,
     ...(reveal && result.status !== 'unanswered' && explanation ? { explanation } : {}),
     ...(gradingContext ? { gradingContext } : {}),
+    ...(recognitionEvidence ? { recognitionEvidence } : {}),
   };
 }
 
@@ -295,5 +306,6 @@ export async function gradeLearnerActivity(
     ...graded.result,
     ...(graded.explanation ? { explanation: graded.explanation } : {}),
     ...(graded.gradingContext ? { gradingContext: graded.gradingContext } : {}),
+    ...(graded.recognitionEvidence ? { recognitionEvidence: graded.recognitionEvidence } : {}),
   };
 }

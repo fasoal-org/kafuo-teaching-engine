@@ -460,24 +460,39 @@ describe('WP5 — feedback carries the evidence class; route map', () => {
   });
 });
 
+// GTP fix-plan V1.1 D3 (changed expectations, labelled): every verdict fixture is RECORDED
+// (`recorded: true`; a provisional verdict claims nothing, gtp11-d3-recognition.test.ts), and an
+// understanding check answered correctly is independent success (was: demonstrated
+// understanding — the author's pattern plus correctness is no evidence).
 describe('WP6 — recognition fixtures (five states + timeout + replay)', () => {
   const cases: Array<[string, Parameters<typeof recognitionFor>[0], string, boolean]> = [
     ['lesson completion', { outcome: 'lesson_completed' }, 'lesson_completion', false],
     [
-      'demonstrated understanding',
-      { outcome: 'answered', status: 'correct', pattern: 'understanding_check' },
-      'demonstrated_understanding',
+      'an understanding check answered correctly (D3: no understanding claim)',
+      { outcome: 'answered', status: 'correct', pattern: 'understanding_check', recorded: true },
+      'independent_success',
       true,
     ],
     [
       'assisted success',
-      { outcome: 'answered', status: 'correct', assisted: true, pattern: 'step_completion' },
+      {
+        outcome: 'answered',
+        status: 'correct',
+        assisted: true,
+        pattern: 'step_completion',
+        recorded: true,
+      },
       'assisted_success',
       true,
     ],
     [
       'independent success',
-      { outcome: 'answered', status: 'correct', pattern: 'independent_application' },
+      {
+        outcome: 'answered',
+        status: 'correct',
+        pattern: 'independent_application',
+        recorded: true,
+      },
       'independent_success',
       true,
     ],
@@ -490,17 +505,28 @@ describe('WP6 — recognition fixtures (five states + timeout + replay)', () => 
     ['timeout', { outcome: 'timed_out' }, 'encouragement', false],
     [
       'replay of a correct answer',
-      { outcome: 'answered', status: 'correct', attemptNumber: 2 },
+      { outcome: 'answered', status: 'correct', attemptNumber: 2, recorded: true },
       'independent_success',
       false,
     ],
     [
       'error recovered on retry',
-      { outcome: 'answered', status: 'correct', attemptNumber: 2, previousIncorrect: true },
+      {
+        outcome: 'answered',
+        status: 'correct',
+        attemptNumber: 2,
+        previousIncorrect: true,
+        recorded: true,
+      },
       'error_recovery',
       false,
     ],
-    ['incorrect', { outcome: 'answered', status: 'incorrect' }, 'encouragement', false],
+    [
+      'incorrect',
+      { outcome: 'answered', status: 'incorrect', recorded: true },
+      'encouragement',
+      false,
+    ],
     [
       'prediction',
       { outcome: 'answered', status: 'acknowledged', pattern: 'prediction' },
@@ -518,12 +544,13 @@ describe('WP6 — recognition fixtures (five states + timeout + replay)', () => 
 
   it('an activity alone never claims mastery; assisted and independent stay distinct', () => {
     const many = Array.from({ length: 20 }, () =>
-      recognitionFor({ outcome: 'answered', status: 'correct' }),
+      recognitionFor({ outcome: 'answered', status: 'correct', recorded: true }),
     );
     expect(many.every((r) => r.claim !== 'demonstrated_mastery')).toBe(true);
-    expect(recognitionFor({ outcome: 'answered', status: 'correct', assisted: true }).key).not.toBe(
-      recognitionFor({ outcome: 'answered', status: 'correct' }).key,
-    );
+    expect(
+      recognitionFor({ outcome: 'answered', status: 'correct', assisted: true, recorded: true })
+        .key,
+    ).not.toBe(recognitionFor({ outcome: 'answered', status: 'correct', recorded: true }).key);
   });
 });
 

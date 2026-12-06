@@ -177,9 +177,20 @@ export type ActivityInputType = (typeof ACTIVITY_INPUT_TYPES)[number];
 export const ACTIVITY_EVALUATIONS = ['ack', 'deterministic', 'graded'] as const;
 export type ActivityEvaluation = (typeof ACTIVITY_EVALUATIONS)[number];
 
+/**
+ * GTP fix-plan V1.1 D3 (M09): what a `choice` option itself states, when it IS the method
+ * (`strategy`) or the link between ideas (`connection`) the learner picks. Recognition claims
+ * a demonstrated strategy / connection only from a chosen, recorded, correct option carrying
+ * it. A grading secret like the key: the learner delivery never carries it.
+ */
+export const ACTIVITY_OPTION_TAGS = ['strategy', 'connection'] as const;
+export type ActivityOptionTag = (typeof ACTIVITY_OPTION_TAGS)[number];
+
 export interface ActivityOption {
   label: string;
   value: string;
+  /** GTP fix-plan V1.1 D3: optional; see {@link ACTIVITY_OPTION_TAGS}. */
+  tag?: ActivityOptionTag;
 }
 
 /**

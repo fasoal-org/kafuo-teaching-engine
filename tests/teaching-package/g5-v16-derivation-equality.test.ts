@@ -113,8 +113,19 @@ const C4_PARTICIPATION_CHANGES: ReadonlyArray<readonly [string, string]> = [
     'any other open written answer is `"evaluation": "ack"` with no `key`. When the book item\'s own text asks for a written form or a rounding, copy it into the key: `"form"` (`math_expression`: `"expanded"`, `"factored"` or `"simplified"`; `numeric`: `"fraction"`, `"decimal"` or `"scientific"`) or `"decimals": 2, "rounding": "required"` (`"at_least"` when the item says at least); never add a form or a rounding the item does not state. A calculation with no finite decimal form states its rounding in the prompt (for example «كم ناتج 1 ÷ 3 مقربًا لأقرب جزء من مئة؟») and keys the rounded value with that `decimals`.',
   ],
 ];
-/** The participation section as DG5 W1 wrote it (the live snippet with C4, C1, GT-05 undone). */
+/**
+ * GTP fix-plan V1.1 D3 (M09): an option tag only where the option's own label states the
+ * method or the link (recognition evidence), as [before, D3 text].
+ */
+const D3_PARTICIPATION_CHANGES: ReadonlyArray<readonly [string, string]> = [
+  [
+    'A `choice` activity carries `"options": [{ "label": "…", "value": "A" }, …]`.',
+    'A `choice` activity carries `"options": [{ "label": "…", "value": "A" }, …]`. An option whose own label states a method of solving may carry `"tag": "strategy"`, and one whose own label states the link between two ideas `"tag": "connection"`; never tag an option whose label does not state it.',
+  ],
+];
+/** The participation section as DG5 W1 wrote it (the live snippet with D3, C4, C1, GT-05 undone). */
 const PARTICIPATION_V16_SECTION_DG5 = [
+  ...D3_PARTICIPATION_CHANGES,
   ...C4_PARTICIPATION_CHANGES,
   ...C1_PARTICIPATION_CHANGES,
   ...GT05_PARTICIPATION_CHANGES,
@@ -462,6 +473,15 @@ export const LEDGER: LedgerEntry[] = [
     selects: (key) => isCell(key, { recipient: 'narration', part: 'system' }),
     apply: (text, key) =>
       C4_PARTICIPATION_CHANGES.reduce(
+        (current, [before, after]) => replaceOnce(current, before, after, key),
+        text,
+      ),
+  },
+  {
+    id: 'GTP fix-plan V1.1 D3 recognition evidence (a choice option tagged strategy or connection only where its own label states it)',
+    selects: (key) => isCell(key, { recipient: 'narration', part: 'system' }),
+    apply: (text, key) =>
+      D3_PARTICIPATION_CHANGES.reduce(
         (current, [before, after]) => replaceOnce(current, before, after, key),
         text,
       ),
