@@ -91,8 +91,22 @@ const GT05_PARTICIPATION_CHANGES: ReadonlyArray<readonly [string, string]> = [
     'a `step_completion` or a `guided_discovery` needs a checked key (an approved answer, or the calculation the prompt states), otherwise leave it out;',
   ],
 ];
-/** The participation section as DG5 W1 wrote it (the live snippet with GT-05 undone). */
-const PARTICIPATION_V16_SECTION_DG5 = GT05_PARTICIPATION_CHANGES.reduce(
+/**
+ * GTP fix-plan V1.1 C1 (K7): the participation snippet's binding rule, as [GT-05 text, C1
+ * text]. The writer names the book item in `authority`; an open written answer to an item
+ * whose guide gives a proof or a possible answer is graded through it; any other stays ack.
+ */
+const C1_PARTICIPATION_CHANGES: ReadonlyArray<readonly [string, string]> = [
+  [
+    'any other activity is `"evaluation": "ack"` with no `key`. An open written answer is `"evaluation": "ack"` with no `key`.',
+    'any other activity is `"evaluation": "ack"` with no `key`. For a book item, name it in `"authority": { "source": "guide_item", "item": "1A" }` (its label as the slide shows it) and cite that label in the prompt or restate the item\'s own text; a `true_false` statement restates the book\'s own statement. An open written answer to a book item whose teacher guide gives a proof or a possible answer is `"evaluation": "graded"` with that `authority` and no `key`; any other open written answer is `"evaluation": "ack"` with no `key`.',
+  ],
+];
+/** The participation section as DG5 W1 wrote it (the live snippet with C1 and GT-05 undone). */
+const PARTICIPATION_V16_SECTION_DG5 = [
+  ...C1_PARTICIPATION_CHANGES,
+  ...GT05_PARTICIPATION_CHANGES,
+].reduce(
   (text, [before, after]) => replaceOnce(text, after, before, 'participation snippet'),
   PARTICIPATION_V16_SECTION,
 );
@@ -418,6 +432,15 @@ export const LEDGER: LedgerEntry[] = [
     selects: (key) => isCell(key, { recipient: 'narration', part: 'system' }),
     apply: (text, key) =>
       GT05_PARTICIPATION_CHANGES.reduce(
+        (current, [before, after]) => replaceOnce(current, before, after, key),
+        text,
+      ),
+  },
+  {
+    id: 'GTP fix-plan V1.1 C1 participation binding (authority names the book item; a guide-bound open answer is graded)',
+    selects: (key) => isCell(key, { recipient: 'narration', part: 'system' }),
+    apply: (text, key) =>
+      C1_PARTICIPATION_CHANGES.reduce(
         (current, [before, after]) => replaceOnce(current, before, after, key),
         text,
       ),
