@@ -24,6 +24,7 @@ import {
   intentPlanWarnings,
 } from '@/lib/server/teaching-package/intent-preservation';
 import { runLessonBudgetNarrationTrimPass } from '@/lib/server/teaching-package/lesson-budget';
+import { slidesNeedingRegeneration } from '@/lib/server/teaching-package/lifecycle';
 import { regenerateOneScene } from '@/lib/server/teaching-package/regenerate-one-scene';
 import type { AppScene } from '@/lib/types/stage';
 import { makeSlideScene } from '../agent-runtime/_stage-fixtures';
@@ -427,7 +428,17 @@ describe('GT-07 deterministic intent diagnostics and drop detection', () => {
     expect(droppedIntentIds(PLAN, 'unknown', 'ball', '')).toEqual([]);
   });
 
-  it('a dropped intent is a reviewer note, never a Submit blocker (warnings only)', () => {
-    expect(isAdvisorySceneIssue(intentDroppedIssue(['Q1']))).toBe(true);
+  it('GTP V1.1 D2: a dropped intent blocks the validated state (Submit/Approve, a G1)', () => {
+    // Was: "a reviewer note, never a Submit blocker". The issue is only ever written on a
+    // g5.v16 run (`developmentRun`, trim's `developmentModel`); pinned runs never carry it.
+    expect(isAdvisorySceneIssue(intentDroppedIssue(['Q1']))).toBe(false);
+    const kept = { ...scenes()[0]!, generationIssues: [intentDroppedIssue(['Q1'])] } as AppScene;
+    expect(slidesNeedingRegeneration([kept])).toEqual([
+      { position: 1, title: kept.title, codes: ['INTENT_DROPPED'] },
+    ]);
+    // Plan diagnostics stay warnings: they are never scene issues.
+    expect(intentPlanWarnings(PLAN).every((warning) => warning.code !== 'INTENT_DROPPED')).toBe(
+      true,
+    );
   });
 });
