@@ -184,7 +184,12 @@ export class PlaybackEngine {
   private authoredPauseRemaining: number = 0;
   private authoredPauseStart: number = 0;
   // GTP DG5-WP4: the in-slide activity the lecture waits on (completeActivity()).
-  private currentActivity: { id: string } | null = null;
+  // GTP fix-plan V1.1 D1: `recheck` — the open activity is itself an authored recheck (it
+  // can never arm another).
+  private currentActivity: { id: string; recheck?: true } | null = null;
+  // GTP fix-plan V1.1 D1: the activity whose authored recheck may play as the VERY next
+  // action (one-shot: consumed by the next action taken; dropped by a jump or stop).
+  private armedRecheck: string | null = null;
 
   constructor(
     scenes: Scene[],
@@ -772,6 +777,7 @@ export class PlaybackEngine {
 
   /** Clears the authored pause and the activity wait, telling the UI (no-op when none). */
   private clearInteractiveWait(): void {
+    this.armedRecheck = null; // D1: a jump or stop drops an armed recheck
     if (this.authoredPauseTimer) {
       clearTimeout(this.authoredPauseTimer);
       this.authoredPauseTimer = null;
@@ -867,9 +873,15 @@ export class PlaybackEngine {
    * GTP DG5-WP4: the activity `activityId` ended (answered, skipped, timed out or
    * acknowledged — its outcome is the runtime's record, never the engine's). The lecture
    * continues from the next action. Returns false for any other id.
+   *
+   * GTP fix-plan V1.1 D1: `recheck` (the panel's decision, from a recorded verdict) arms
+   * this activity's authored recheck, which plays only when it is the very next action (it
+   * is placed directly after the activity it names); the lecture then continues at the
+   * authored next point. Ignored when the ended activity is itself a recheck (bounded).
    */
-  completeActivity(activityId: string): boolean {
+  completeActivity(activityId: string, options?: { recheck?: boolean }): boolean {
     if (!this.currentActivity || this.currentActivity.id !== activityId) return false;
+    this.armedRecheck = options?.recheck && !this.currentActivity.recheck ? activityId : null;
     this.currentActivity = null;
     this.callbacks.onActivityEnd?.(activityId);
     if (this.mode === 'playing') this.processNext(this.playbackGeneration);
@@ -958,6 +970,9 @@ export class PlaybackEngine {
     }
 
     const { action } = current;
+    // GTP fix-plan V1.1 D1: an armed recheck is good for this one action only.
+    const armedRecheck = this.armedRecheck;
+    this.armedRecheck = null;
 
     // Notify progress BEFORE advancing the cursor so the snapshot points at
     // the current action.  On restore the same action will be replayed — this
@@ -1125,11 +1140,17 @@ export class PlaybackEngine {
         // GTP DG5-WP4: the lecture waits until the runtime calls completeActivity(). A
         // consumer with no activity UI skips it (today's behaviour for an unknown action).
         const activity = action as ActivityAction;
-        if (!this.callbacks.onActivityStart) {
+        // GTP fix-plan V1.1 D1: an authored recheck is skipped in the normal flow; it plays
+        // only right after the activity it names ended with a recheck decision.
+        const recheck = activity.conditional !== undefined;
+        if (
+          !this.callbacks.onActivityStart ||
+          (recheck && armedRecheck !== activity.conditional?.after)
+        ) {
           this.processNext(generation);
           return;
         }
-        this.currentActivity = { id: activity.id };
+        this.currentActivity = recheck ? { id: activity.id, recheck: true } : { id: activity.id };
         this.callbacks.onActivityStart({
           id: activity.id,
           sceneId: current.sceneId,
