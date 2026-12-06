@@ -482,6 +482,8 @@ export class ActionEngine {
   private liveEffects: Partial<Record<EffectKind, LiveEffect>> = {};
   private effectToken = 0;
   private effectsPaused = false;
+  /** GTP V1.1 E-review: the live effects' clip is loading (`holdEffectClocks`). */
+  private effectClocksHeld = false;
   /** GTP V1.1 E2: the playback speed live caps run at (set by `setEffectSpeed`). */
   private effectSpeed = 1;
   /** GTP V1.1 E2: the active clip's media clock, set by `PlaybackEngine` only. */
@@ -626,6 +628,7 @@ export class ActionEngine {
   clearEffects(): void {
     this.dropEffectLifetimes();
     this.effectsPaused = false;
+    this.effectClocksHeld = false;
     useCanvasStore.getState().clearAllEffects();
   }
 
@@ -715,10 +718,13 @@ export class ActionEngine {
     live.clipAt = this.mediaClock?.() ?? null;
   }
 
-  /** Playback paused: cap timers stop counting (DG1-WP2 D3). */
-  pauseEffects(): void {
-    if (this.effectsPaused) return;
-    this.effectsPaused = true;
+  /** Whether cap timers are stopped (playback paused, or the effects' clip is loading). */
+  private effectClocksStopped(): boolean {
+    return this.effectsPaused || this.effectClocksHeld;
+  }
+
+  /** Stops every running cap timer, keeping the media time it has left. */
+  private stopEffectClocks(): void {
     for (const live of Object.values(this.liveEffects)) {
       if (!live?.timer || live.remainingMs === null) continue;
       clearTimeout(live.timer);
@@ -727,16 +733,44 @@ export class ActionEngine {
     }
   }
 
-  /** Playback resumed: cap timers continue with the time they had left. */
-  resumeEffects(): void {
-    if (!this.effectsPaused) return;
-    this.effectsPaused = false;
+  /** Re-arms every stopped cap with the media time it has left. */
+  private startEffectClocks(): void {
     for (const kind of Object.keys(this.liveEffects) as EffectKind[]) {
       const live = this.liveEffects[kind];
       if (live && !live.timer && live.remainingMs !== null) {
         this.armEffectTimer(kind, live, live.remainingMs);
       }
     }
+  }
+
+  /** Playback paused: cap timers stop counting (DG1-WP2 D3). */
+  pauseEffects(): void {
+    if (this.effectsPaused) return;
+    const wasStopped = this.effectClocksStopped();
+    this.effectsPaused = true;
+    if (!wasStopped) this.stopEffectClocks();
+  }
+
+  /** Playback resumed: cap timers continue with the time they had left. */
+  resumeEffects(): void {
+    if (!this.effectsPaused) return;
+    this.effectsPaused = false;
+    if (!this.effectClocksStopped()) this.startEffectClocks();
+  }
+
+  /**
+   * GTP V1.1 E-review (load-time residual, lead ruling 6 Dec): the narration clip the live
+   * effects belong to is loading (`true`) or has started or failed (`false`). While it
+   * loads no cap runs: the effect's media time is 0 before its clip starts. A failed load
+   * releases the hold, so the missing-audio path counts as before.
+   */
+  holdEffectClocks(held: boolean): void {
+    if (this.effectClocksHeld === held) return;
+    const wasStopped = this.effectClocksStopped();
+    this.effectClocksHeld = held;
+    const stopped = this.effectClocksStopped();
+    if (stopped && !wasStopped) this.stopEffectClocks();
+    else if (!stopped && wasStopped) this.startEffectClocks();
   }
 
   private dropEffectLifetimes(): void {
@@ -770,7 +804,7 @@ export class ActionEngine {
     live.remainingMs = mediaMs;
     live.startedAt = Date.now();
     live.clipAt = this.mediaClock?.() ?? null;
-    if (this.effectsPaused) return;
+    if (this.effectClocksStopped()) return;
     live.timer = setTimeout(
       () => {
         if (this.liveEffects[kind]?.token !== live.token) return; // replaced or cleared

@@ -299,6 +299,7 @@ function playback(
     setMediaClock: vi.fn(),
     setEffectSpeed: vi.fn(),
     rebaseEffectClocks: vi.fn(),
+    holdEffectClocks: vi.fn(),
   };
   const audio = {
     play: vi.fn(async () => true),

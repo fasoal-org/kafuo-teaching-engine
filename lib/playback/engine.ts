@@ -174,6 +174,8 @@ export class PlaybackEngine {
   private speechTimerGeneration: number = 0;
   private activeClip: number | null = null;
   private clipCounter: number = 0;
+  /** GTP V1.1 E-review: the latest clip load (only it releases the effect-clock hold). */
+  private clipLoad = 0;
 
   // GTP DG5-WP1: the authored pause in progress (automatic: its wall-clock timer, which
   // pause()/resume() freeze and reschedule; learner: waiting for continueAfterPause()).
@@ -968,12 +970,23 @@ export class PlaybackEngine {
         // which would hang playback on that slide.
         const hasText = !!speechAction.text.trim();
 
+        // GTP V1.1 E-review (load-time residual): while this speech's clip loads no effect
+        // cap runs; its start (or a failed load, the missing-audio path) releases them.
+        const load = ++this.clipLoad;
+        this.actionEngine.holdEffectClocks(true);
+        const releaseLoad = () => {
+          if (this.clipLoad === load) this.actionEngine.holdEffectClocks(false);
+        };
+
         this.audioPlayer
           // The legacy URL of an unconverted pair rides along as the
           // fallback of last resort; converted documents carry no audioUrl.
           .play(speechAction.audioId || '', (speechAction as LegacySpeechAction).audioUrl)
           .then((audioStarted) => {
-            if (!this.isCurrentGeneration(generation)) return;
+            if (!this.isCurrentGeneration(generation)) {
+              releaseLoad();
+              return;
+            }
             if (audioStarted) {
               // GTP V1.1 E2: from here effect caps count on this clip's media clock.
               this.endActiveClip();
@@ -984,6 +997,7 @@ export class PlaybackEngine {
                 this.pendingDrawings.clip = this.activeClip;
               }
             }
+            releaseLoad();
             if (!audioStarted) {
               // No pre-generated audio — try browser-native TTS only when it is
               // the selected provider AND actually enabled (opt-in, #665).
@@ -1006,6 +1020,7 @@ export class PlaybackEngine {
             }
           })
           .catch((err) => {
+            releaseLoad();
             if (!this.isCurrentGeneration(generation)) return;
             log.error('TTS error:', err);
             scheduleReadingTimer();

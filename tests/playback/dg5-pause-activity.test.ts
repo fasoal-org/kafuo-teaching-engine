@@ -39,6 +39,7 @@ function createActionEngine(): ActionEngine {
     setMediaClock: vi.fn(),
     setEffectSpeed: vi.fn(),
     rebaseEffectClocks: vi.fn(),
+    holdEffectClocks: vi.fn(),
   } as unknown as ActionEngine;
 }
 

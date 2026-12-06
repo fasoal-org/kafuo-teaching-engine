@@ -108,8 +108,8 @@ function scene(actions: Action[]): Scene {
   } as unknown as Scene;
 }
 
-function playback(actions: Action[], clips: Record<string, number>, speed = 1) {
-  const audio = new FakeMediaAudio(clips);
+function playback(actions: Action[], clips: Record<string, number>, speed = 1, startDelayMs = 0) {
+  const audio = new FakeMediaAudio(clips, startDelayMs);
   const settings = { speed };
   audio.setPlaybackRate(speed);
   const actionEngine = new ActionEngine(stageStore as unknown as StageStore);
@@ -151,6 +151,39 @@ describe('media-time authority (the active clip, not the wall clock)', () => {
     expect(canvas.laserElementId).toBe('el-l');
     await vi.advanceTimersByTimeAsync(100); // media 2,500 = LASER_MAX_MS
     expect(canvas.laserElementId).toBe('');
+  });
+
+  it('E-review: a cap does not run while its clip loads (400 ms start delay)', async () => {
+    const { engine } = playback([laser('l'), voiced('a')], { a: 6000 }, 1, 400);
+    engine.start();
+    // The clip starts at wall 400; the cap's 2,500 media ms end at wall 2,900.
+    await vi.advanceTimersByTimeAsync(2890);
+    expect(canvas.laserElementId).toBe('el-l');
+    await vi.advanceTimersByTimeAsync(20);
+    expect(canvas.laserElementId).toBe('');
+  });
+
+  it('E-review: a clip that fails to load falls back to the missing-audio path', async () => {
+    // No clip `a`: the reading timer plays it; the cap counts wall × speed from the fire.
+    const { engine } = playback([laser('l'), unvoiced('a', 40)], {}, 1, 400);
+    engine.start();
+    await vi.advanceTimersByTimeAsync(2490);
+    expect(canvas.laserElementId).toBe('el-l');
+    await vi.advanceTimersByTimeAsync(20);
+    expect(canvas.laserElementId).toBe('');
+  });
+
+  it('E-review: a pause while the clip loads keeps the cap frozen until resume', async () => {
+    const { engine } = playback([laser('l'), voiced('a')], { a: 6000 }, 1, 400);
+    engine.start();
+    await vi.advanceTimersByTimeAsync(200);
+    engine.pause();
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(canvas.laserElementId).toBe('el-l');
+    engine.resume();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(canvas.laserElementId).toBe('el-l');
+    engine.stop();
   });
 
   it('a held spotlight still ends on the clip’s `ended`', async () => {

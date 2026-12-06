@@ -7,8 +7,8 @@
  * 0.75×, 1× and 1.5×, in four runs:
  * - steady: the whole lesson at one speed;
  * - dynamic: a speed change and a 2 s pause/resume, both landing mid-cue;
- * - media (E-review): every clip starts 150 ms late and a clip stalls for 1 s, so wall time
- *   and media time differ;
+ * - media (E-review): every clip starts 400 ms late (loading) and a clip stalls for 1 s, so
+ *   wall time and media time differ; an effect's cap does not run while its clip loads;
  * - seek: jumps into each lesson (≥ 30 evaluated cues per speed), then play on; lesson E
  *   has a cap-only effect before an activity and a learner pause (not restored past them)
  *   and a partly used cap (restored with what is left, checked on its own).
@@ -454,10 +454,10 @@ describe('Phase 8 numeric bar (fixtures, no spend)', () => {
       expectBar(`dynamic ${speed}×`, total);
     });
 
-    it(`media ${speed}×: clips start 150 ms late and one stalls 1 s: within the bar`, async () => {
+    it(`media ${speed}×: clips start 400 ms late and one stalls 1 s: within the bar`, async () => {
       let total = EMPTY;
       for (const lesson of LESSONS) {
-        const run = new Run(lesson, speed, 150);
+        const run = new Run(lesson, speed, 400);
         run.engine.start();
         await vi.advanceTimersByTimeAsync(2600);
         run.audio.stall(true); // buffering: wall time runs, media time does not
