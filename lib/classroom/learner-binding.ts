@@ -24,7 +24,12 @@ import {
   stageLearnerKey,
   subscribeStageOwnership,
 } from '@/lib/classroom/stage-ownership-signal';
-import { activityPartition, openActivityPartition } from '@/lib/interaction/activity-storage';
+import {
+  activityPartition,
+  noteLearnerPartition,
+  openActivityPartition,
+  partitionBelongsToAnotherLearner,
+} from '@/lib/interaction/activity-storage';
 import { purgeOtherQuizRecoveryPartitions } from '@/lib/quiz/persistence';
 
 export { stageLearnerKey };
@@ -41,12 +46,19 @@ export function bindLearner(stageId: string, learnerKey: string | null): Learner
   return { stageId, learnerKey, partition: activityPartition() };
 }
 
-/** Whether a reply for `binding` may still be shown and stored (same Stage key, partition). */
+/**
+ * Whether a reply for `binding` may still be SHOWN: the Stage's own key is unchanged.
+ * GTP fix-plan V1.1 B-review Major 2 (lead ruling): a partition-only change (the same
+ * learner's other lesson redeemed in another tab) keeps the reply; it is only not persisted
+ * (every storage write requires the current partition, {@link isLearnerPartitionCurrent}).
+ */
 export function isLearnerBindingCurrent(binding: LearnerBinding): boolean {
-  return (
-    stageLearnerKey(binding.stageId) === binding.learnerKey &&
-    activityPartition() === binding.partition
-  );
+  return stageLearnerKey(binding.stageId) === binding.learnerKey;
+}
+
+/** B-review Major 2: whether a reply for `binding` may still be STORED (same partition). */
+export function isLearnerPartitionCurrent(binding: LearnerBinding): boolean {
+  return activityPartition() === binding.partition;
 }
 
 /** The Stage's current learner key, re-rendering on a change (the panels' React `key`). */
@@ -59,13 +71,21 @@ export function useStageLearnerKey(stageId: string): string | null {
 }
 
 /**
- * Delete every learner partition but the current one: activity state, ledgers, both
- * outboxes (`openActivityPartition`) and the quiz draft journals. A sign-out leaves the
- * browser on the `local` partition, so every learner's entries go.
+ * Delete every OTHER LEARNER's partition: activity state, ledgers, both outboxes
+ * (`openActivityPartition`) and the quiz draft journals. A sign-out leaves the browser on the
+ * `local` partition, so every learner's entries go.
+ * GTP fix-plan V1.1 B-review Major 2 (lead ruling): `learner` (stage-meta's answer) records
+ * which learner the Stage grant's partition belongs to; the same learner's other lesson is
+ * never purged, and nothing is purged while the current learner is unknown.
  */
-export function purgeOtherLearnerPartitions(): void {
+export function purgeOtherLearnerPartitions(
+  learner: { learnerKey: string | null; learnerRef: string | null } | null = null,
+): void {
+  if (learner?.learnerKey) noteLearnerPartition(learner.learnerKey, learner.learnerRef);
   const partition = openActivityPartition();
-  purgeOtherQuizRecoveryPartitions(partition);
+  purgeOtherQuizRecoveryPartitions(partition, (other) =>
+    partitionBelongsToAnotherLearner(partition, other),
+  );
 }
 
 const refreshing = new Map<string, Promise<void>>();
@@ -93,7 +113,11 @@ export function noteLearnerChanged(
     } else if (result.outcome === 'absent') {
       noteStageOwnership(stageId, true, null);
     }
-    purgeOtherLearnerPartitions();
+    purgeOtherLearnerPartitions(
+      result.outcome === 'found'
+        ? { learnerKey: result.meta.learnerKey ?? null, learnerRef: result.meta.learnerRef ?? null }
+        : null,
+    );
   })().finally(() => refreshing.delete(stageId));
   refreshing.set(stageId, refresh);
   return refresh;

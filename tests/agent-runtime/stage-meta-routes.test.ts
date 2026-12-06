@@ -180,6 +180,51 @@ describe('GET /api/stage-meta/[stageId]', () => {
     vi.unstubAllEnvs();
   });
 
+  // GTP fix-plan V1.1 B-review Major 2 (lead ruling): an opaque learner reference, the same
+  // for one student across lessons (versions) and different between students, so the browser
+  // purges a partition only on a real learner change. Never the raw student ref.
+  it('B-review Major 2: returns an opaque learnerRef, stable per student across lessons', async () => {
+    vi.stubEnv('TEACHING_ENGINE_SERVICE_KEY', 'stage-meta-grant-key');
+    mocks.accessRow!.meta_owner_id = 'service:teaching-package';
+    const student = (studentRef: string) => ({
+      studentRef,
+      academic: { curriculumName: null, curriculumVersionLabel: null, gradeLabel: null },
+      subject: { code: 'MATH', nameAr: null, nameEn: null, academicLanguage: 'ar' },
+      entitlements: { help: true },
+    });
+    const metaFor = async (versionId: string, studentRef: string) => {
+      const { token } = buildEditorGrantPayload({
+        tenantId: 'tenant-grant',
+        versionId,
+        stageId: STAGE_ID,
+        capability: 'read',
+        purpose: 'learner',
+        learnerRef: `session-${versionId}`,
+        student: student(studentRef),
+      });
+      const response = await getStageMeta(
+        new NextRequest(`http://localhost/api/stage-meta/${STAGE_ID}`, {
+          headers: {
+            cookie: `teaching_package_grant=${encodeURIComponent(
+              grantCookieValueForRedeem(new Headers(), token, STAGE_ID),
+            )}`,
+          },
+        }),
+        stageMetaParams(STAGE_ID),
+      );
+      return (await response.json()) as { learnerKey?: string; learnerRef?: string };
+    };
+    const lessonOne = await metaFor('tpv-1', 'ref-abcdefghijklmnop');
+    const lessonTwo = await metaFor('tpv-2', 'ref-abcdefghijklmnop');
+    const other = await metaFor('tpv-1', 'ref-qrstuvwxyzabcdef');
+    expect(lessonOne.learnerRef).toMatch(/^lr:/);
+    expect(lessonOne.learnerKey).not.toBe(lessonTwo.learnerKey);
+    expect(lessonTwo.learnerRef).toBe(lessonOne.learnerRef);
+    expect(other.learnerRef).not.toBe(lessonOne.learnerRef);
+    expect(JSON.stringify(lessonOne)).not.toContain('ref-abcdefghijklmnop');
+    vi.unstubAllEnvs();
+  });
+
   it('answers 404 for an absent or tombstoned course', async () => {
     mocks.accessRow = {
       meta_owner_id: null,

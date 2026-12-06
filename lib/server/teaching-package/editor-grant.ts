@@ -332,6 +332,22 @@ export function stableLearnerKey(tenantId: string, versionId: string, learnerRef
 }
 
 /**
+ * GTP fix-plan V1.1 B-review Major 2: the browser's opaque learner reference, the same for one
+ * student of one tenant across every lesson (version), different between students, and never
+ * the raw student ref. The browser compares it only to decide whether a learner partition
+ * belongs to another learner (purge) or to the same learner's other lesson (keep). A
+ * partition hint, never a credential.
+ */
+export function browserLearnerRef(tenantId: string, studentRef: string): string {
+  const digest = createHmac('sha256', grantSecret())
+    .update(`browser-learner-ref|${tenantId}|${studentRef}`)
+    .digest()
+    .subarray(0, 16)
+    .toString('base64url');
+  return `lr:${digest}`;
+}
+
+/**
  * The audit session reference of a reviewer-driven slide regeneration
  * (single-slide-regeneration-plan §10.2): a keyed digest of the grant's
  * sandbox identity, built like {@link stableLearnerKey}. It links the

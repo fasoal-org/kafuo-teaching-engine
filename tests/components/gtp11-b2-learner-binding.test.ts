@@ -18,6 +18,7 @@ import { remoteLearnerQuizResults } from '@/components/scene-renderers/quiz-view
 import {
   bindLearner,
   isLearnerBindingCurrent,
+  isLearnerPartitionCurrent,
   noteLearnerChanged,
   purgeOtherLearnerPartitions,
 } from '@/lib/classroom/learner-binding';
@@ -220,11 +221,15 @@ describe('B2: stale replies are dropped; the quiz view binds at mount', () => {
     expect(pendingQuizGrades(KEY_A, { stageId: STAGE, sceneId: 'scene-quiz' })).toEqual([]);
   });
 
-  it('a binding is current only while the Stage key and the partition are unchanged', () => {
+  // GTP fix-plan V1.1 B-review Major 2 (changed expectation, lead ruling): a partition-only
+  // change (another tab's redeem) keeps the reply shown; only the Stage key change drops it.
+  // The partition still gates storage (`isLearnerPartitionCurrent`).
+  it('a binding is current while the Stage key is unchanged; the partition gates storage only', () => {
     const binding = bindLearner(STAGE, KEY_A);
     expect(isLearnerBindingCurrent(binding)).toBe(true);
     signIn(KEY_B);
-    expect(isLearnerBindingCurrent(binding)).toBe(false);
+    expect(isLearnerBindingCurrent(binding)).toBe(true);
+    expect(isLearnerPartitionCurrent(binding)).toBe(false);
     signIn(KEY_A);
     meta(KEY_B);
     expect(isLearnerBindingCurrent(binding)).toBe(false);

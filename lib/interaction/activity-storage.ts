@@ -61,23 +61,109 @@ function storage(): Storage | null {
 }
 
 /**
- * The current partition, after deleting every activity entry that does not belong to it
- * (another learner's, a released session's, and every unscoped legacy entry).
+ * GTP fix-plan V1.1 B-review Major 2 (lead ruling): which learner each partition belongs to,
+ * from stage-meta's opaque `learnerRef` (one per student across lessons). Two lessons of the
+ * same learner are two partitions of ONE learner: neither purges the other. A hint for the
+ * purge only, never an identity sent anywhere. Bounded.
+ */
+const LEARNER_REGISTRY_KEY = 'kafuo.learners.v1';
+const LEARNER_REGISTRY_MAX = 64;
+
+function readLearnerRegistry(store: Storage): Record<string, string> {
+  try {
+    const raw = JSON.parse(store.getItem(LEARNER_REGISTRY_KEY) ?? '{}') as unknown;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+    return Object.fromEntries(
+      Object.entries(raw as Record<string, unknown>).filter(
+        (entry): entry is [string, string] => typeof entry[1] === 'string',
+      ),
+    );
+  } catch {
+    return {};
+  }
+}
+
+/** B-review Major 2: record that `partition` (a Stage grant's learner key) is `learnerRef`'s. */
+export function noteLearnerPartition(partition: string, learnerRef: string | null): void {
+  const store = storage();
+  if (!store || !learnerRef || partition === LOCAL_PARTITION) return;
+  try {
+    const registry = readLearnerRegistry(store);
+    delete registry[partition];
+    registry[partition] = learnerRef;
+    const entries = Object.entries(registry);
+    store.setItem(
+      LEARNER_REGISTRY_KEY,
+      JSON.stringify(Object.fromEntries(entries.slice(-LEARNER_REGISTRY_MAX))),
+    );
+  } catch {
+    // Blocked storage: nothing recorded (an unknown learner purges nothing).
+  }
+}
+
+/**
+ * B-review Major 2: whether `other`'s entries may be purged while `current` holds the browser.
+ * - Signed out (`local`): every learner partition goes (unchanged).
+ * - The current learner known: another learner's partition goes (a different, or no,
+ *   recorded reference); the same learner's other lesson is kept.
+ * - The current learner unknown (its stage-meta has not landed): a partition recorded for a
+ *   learner is kept (no purge on a guess); an unrecorded one goes as before (GT-04).
+ */
+export function partitionBelongsToAnotherLearner(current: string, other: string): boolean {
+  if (other === current) return false;
+  if (current === LOCAL_PARTITION) return true;
+  const store = storage();
+  if (!store) return false;
+  const registry = readLearnerRegistry(store);
+  const mine = registry[current];
+  if (!mine) return registry[other] === undefined;
+  return registry[other] !== mine;
+}
+
+function partitionOfKey(key: string): string | null {
+  const rest = key.slice(PREFIX.length);
+  const end = rest.indexOf(':');
+  if (end < 0) return null;
+  try {
+    return decodeURIComponent(rest.slice(0, end));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The current partition, after deleting every activity entry of ANOTHER learner (B-review
+ * Major 2: never the same learner's other lesson), of a released session (sign-out), and
+ * every unscoped legacy entry.
  */
 export function openActivityPartition(): string {
   const partition = activityPartition();
   const store = storage();
   if (!store) return partition;
   try {
-    const keep = partitionPrefix(partition);
     const stale: string[] = [];
+    const purged = new Set<string>();
     for (let index = 0; index < store.length; index += 1) {
       const key = store.key(index);
       if (!key) continue;
-      if (key.startsWith(LEGACY_PREFIX)) stale.push(key);
-      else if (key.startsWith(PREFIX) && !key.startsWith(keep)) stale.push(key);
+      if (key.startsWith(LEGACY_PREFIX)) {
+        stale.push(key);
+        continue;
+      }
+      if (!key.startsWith(PREFIX)) continue;
+      const owner = partitionOfKey(key);
+      if (owner === partition) continue;
+      if (owner === null || partitionBelongsToAnotherLearner(partition, owner)) {
+        stale.push(key);
+        if (owner !== null) purged.add(owner);
+      }
     }
     for (const key of stale) store.removeItem(key);
+    if (purged.size > 0) {
+      const registry = readLearnerRegistry(store);
+      for (const owner of purged) delete registry[owner];
+      store.setItem(LEARNER_REGISTRY_KEY, JSON.stringify(registry));
+    }
   } catch {
     // Blocked storage: nothing to clear, nothing will be restored.
   }

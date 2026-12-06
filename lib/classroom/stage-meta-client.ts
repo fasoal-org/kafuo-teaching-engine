@@ -24,6 +24,11 @@ export interface StageMetaView {
   learnerDelivery?: boolean;
   /** GTP fix-plan V1.1 B2: the Stage learner grant's own learner key; `null` otherwise. */
   learnerKey?: string | null;
+  /**
+   * GTP fix-plan V1.1 B-review Major 2: the opaque learner reference (one per student across
+   * lessons); `null` otherwise. Decides only whether another partition is another learner's.
+   */
+  learnerRef?: string | null;
   /** Which layer answered. Diagnostic only — nothing may branch on it. */
   source?: string;
 }
@@ -64,6 +69,10 @@ export async function fetchStageMeta(
         learnerKey:
           body.learnerDelivery === true && typeof body.learnerKey === 'string'
             ? body.learnerKey
+            : null,
+        learnerRef:
+          body.learnerDelivery === true && typeof body.learnerRef === 'string'
+            ? body.learnerRef
             : null,
         ...(typeof body.source === 'string' ? { source: body.source } : {}),
       },

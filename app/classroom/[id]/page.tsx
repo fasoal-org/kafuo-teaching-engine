@@ -114,7 +114,11 @@ export default function ClassroomDetailPage() {
             });
             // B2: a sign-out or another learner's sign-in on this browser purges every other
             // learner partition (activity entries, quiz outbox, draft journals).
-            purgeOtherLearnerPartitions();
+            // B-review Major 2: never the same learner's other lesson (stage-meta's reference).
+            purgeOtherLearnerPartitions({
+              learnerKey: result.meta.learnerKey ?? null,
+              learnerRef: result.meta.learnerRef ?? null,
+            });
             useStageStore.getState().setViewerAccess({
               isOwner: result.meta.isOwner,
               // Named explicitly: this answer may land before the document has

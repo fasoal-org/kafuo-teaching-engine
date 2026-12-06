@@ -235,15 +235,29 @@ export function clearLegacyQuizStateSnapshot(
 /**
  * GTP fix-plan V1.1 B2: delete every draft journal of a learner partition other than
  * `partition` (a sign-out or another learner's sign-in on this browser).
+ * B-review Major 2: `purgeable` decides each other partition (another learner's only; never the
+ * same learner's other lesson). Absent: every other partition (unchanged).
  */
-export function purgeOtherQuizRecoveryPartitions(partition: string): void {
+export function purgeOtherQuizRecoveryPartitions(
+  partition: string,
+  purgeable: (other: string) => boolean = () => true,
+): void {
   if (typeof window === 'undefined') return;
   const keep = `${RECOVERY_PREFIX}${encodeURIComponent(partition)}:`;
   try {
     const stale: string[] = [];
     for (let index = 0; index < localStorage.length; index += 1) {
       const key = localStorage.key(index);
-      if (key?.startsWith(RECOVERY_PREFIX) && !key.startsWith(keep)) stale.push(key);
+      if (!key?.startsWith(RECOVERY_PREFIX) || key.startsWith(keep)) continue;
+      const rest = key.slice(RECOVERY_PREFIX.length);
+      const end = rest.indexOf(':');
+      let other: string | null = null;
+      try {
+        other = end < 0 ? null : decodeURIComponent(rest.slice(0, end));
+      } catch {
+        other = null;
+      }
+      if (other === null || purgeable(other)) stale.push(key);
     }
     for (const key of stale) safeRemove(key);
   } catch {

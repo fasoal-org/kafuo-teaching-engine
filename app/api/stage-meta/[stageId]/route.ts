@@ -27,7 +27,7 @@ import { NextResponse } from 'next/server';
 import { isServerPersistenceConfigured } from '@/lib/config/feature-flags';
 import { resolveStageAccess } from '@/lib/server/stage-access';
 import { withRequestOwnerId } from '@/lib/server/agent-runtime/with-owner';
-import { readEditorGrant } from '@/lib/server/teaching-package/editor-grant';
+import { browserLearnerRef, readEditorGrant } from '@/lib/server/teaching-package/editor-grant';
 import {
   hasValidAccessCookie,
   holdsTenantEditorGrant,
@@ -114,6 +114,13 @@ export async function GET(req: NextRequest, { params }: Params) {
           // mount and send it with every learner post; the server refuses a mismatch. A
           // partition name, never a credential. Only for a learner grant.
           ...(editorGrant?.purpose === 'learner' ? { learnerKey: editorGrant.learnerKey } : {}),
+          // GTP fix-plan V1.1 B-review Major 2: the opaque learner reference (one per student
+          // and tenant, across lessons); the browser purges a partition only when it differs.
+          ...(editorGrant?.purpose === 'learner' && editorGrant.student
+            ? {
+                learnerRef: browserLearnerRef(editorGrant.tenantId, editorGrant.student.studentRef),
+              }
+            : {}),
           // Which layer answered. Diagnostic only — the client must not branch
           // on it.
           source: access.source,
