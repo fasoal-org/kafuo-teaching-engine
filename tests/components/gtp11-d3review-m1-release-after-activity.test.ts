@@ -7,6 +7,14 @@
  * engine resumes at the next speech after the proof activity in the released scene, mapped
  * by action id (the held projection keeps every action id). Mounts the real
  * PlaybackChromeRoot and the real useAttemptRelease; the engine is a stub.
+ *
+ * GTP fix-plan V1.1 D3-review-2 (6 Dec 2026; changed expectation, labelled): the released
+ * scene is no longer swapped in by REBUILDING the engine (was: a second engine resuming at
+ * `{ index: 2, autoplay: false }`). Done holds the lecture on the activity, the re-read
+ * settles, the SAME engine adopts the released scene in place (`adoptScene`), then the
+ * activity completes and the lecture plays on into the solution in its own play state; no
+ * scene switch ends the live session. The real engine's adoption is covered by
+ * `tests/playback/gtp11-d3review2-adopt-scene.test.ts`.
  */
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -22,6 +30,11 @@ const mocks = vi.hoisted(() => ({
   engines: [] as EngineStub[],
   panelProps: null as Record<string, unknown> | null,
   record: null as unknown as (input: Record<string, unknown>) => Promise<unknown>,
+  /** The engine calls, in order (D3-review-2). */
+  log: [] as string[],
+  mode: 'playing' as 'playing' | 'paused' | 'live' | 'idle',
+  adoptRefuses: false,
+  endActiveSession: null as unknown as import('vitest').Mock<(...args: unknown[]) => unknown>,
 }));
 
 const marker = {
@@ -132,7 +145,7 @@ vi.mock('@/components/chat/chat-area', async () => {
     ChatArea: React.forwardRef(function MockChatArea(_props, ref) {
       React.useImperativeHandle(ref, () => ({
         sendMessage: vi.fn(),
-        endActiveSession: vi.fn().mockResolvedValue(undefined),
+        endActiveSession: (...args: unknown[]) => mocks.endActiveSession(...args),
         endSession: vi.fn().mockResolvedValue(undefined),
         startLecture: vi.fn().mockResolvedValue('lecture-1'),
         addLectureMessage: vi.fn(),
@@ -192,12 +205,18 @@ vi.mock('@/lib/playback', () => ({
     }
     completeActivity(id: string) {
       if (this.activity !== id) return false;
+      mocks.log.push(`complete:${id}`);
       this.activity = null;
       this.options.onActivityEnd?.(id);
       return true;
     }
+    adoptScene(scene: { id: string; actions?: Array<{ id: string }> }) {
+      if (mocks.adoptRefuses) return false;
+      mocks.log.push(`adopt:${(scene.actions ?? []).map((a) => a.id).join(',')}`);
+      return true;
+    }
     getMode() {
-      return 'playing';
+      return mocks.mode;
     }
     isExhausted() {
       return false;
@@ -206,6 +225,12 @@ vi.mock('@/lib/playback', () => ({
       return true;
     }
     jumpToAction(index: number, options: { autoplay?: boolean } = {}) {
+      mocks.log.push(`jump:${index}:${options.autoplay}`);
+      if (this.activity) {
+        const id = this.activity;
+        this.activity = null;
+        this.options.onActivityEnd?.(id);
+      }
       this.jumps.push({ index, autoplay: options.autoplay });
       return Promise.resolve(true);
     }
@@ -302,6 +327,10 @@ describe('D3-review M1: the released scene waits until the activity ends', () =>
     mocks.engines = [];
     mocks.panelProps = null;
     mocks.record = async () => verified;
+    mocks.log = [];
+    mocks.mode = 'playing';
+    mocks.adoptRefuses = false;
+    mocks.endActiveSession = vi.fn().mockResolvedValue(undefined);
     fetchMock = vi.fn(async () => Response.json(heldScene));
     vi.stubGlobal('fetch', fetchMock);
     (useStageStore as unknown as { setState: (s: unknown) => void }).setState({
@@ -373,9 +402,11 @@ describe('D3-review M1: the released scene waits until the activity ends', () =>
     expect((storedScene().actions as Array<{ id: string }>).map((a) => a.id)).toContain(
       'sp-solution',
     );
-    expect(mocks.engines).toHaveLength(2);
-    // The rebuilt engine resumes at the next speech after the proof (the solution), by id.
-    expect(mocks.engines[1]!.jumps).toEqual([{ index: 2, autoplay: false }]);
+    // D3-review-2 (changed expectation, labelled; was: a second engine, jumps
+    // [{ index: 2, autoplay: false }]): the same engine adopts the released scene, then the
+    // activity completes (the lecture plays on into the solution in its play state).
+    expect(mocks.engines).toHaveLength(1);
+    expect(mocks.log).toEqual(['adopt:sp-1,act-proof,sp-solution,sp-next', 'complete:act-proof']);
   });
 
   it('an unverified grade never swaps, even after Done', async () => {
@@ -403,5 +434,166 @@ describe('D3-review M1: the released scene waits until the activity ends', () =>
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(storedScene().attemptBoundary).toBeDefined();
     expect(mocks.engines).toHaveLength(1);
+  });
+
+  // ── GTP fix-plan V1.1 D3-review-2 ───────────────────────────────────────────────────
+
+  async function mountAtProof() {
+    await act(async () => {
+      root.render(createElement(PlaybackChromeRoot, {}));
+      await settle();
+    });
+    const engine = mocks.engines[0] as unknown as {
+      startActivity: (event: unknown) => void;
+      options: Record<string, (...args: unknown[]) => void>;
+    };
+    await act(async () => {
+      engine.startActivity({ id: proof.id, sceneId: heldScene.id, action: proof });
+      await settle();
+    });
+    return engine;
+  }
+  const gradeRemote = () =>
+    mocks.panelProps!.gradeRemote as (input: Record<string, unknown>) => Promise<unknown>;
+  const answer = { activityId: proof.id, outcome: 'answered', response: '42', submissionKey: 'k' };
+
+  it('Done holds the lecture until the re-read settles, and never ends the session', async () => {
+    await mountAtProof();
+    const sessionsEnded = mocks.endActiveSession.mock.calls.length;
+    let release!: (response: Response) => void;
+    fetchMock.mockImplementation(() => new Promise<Response>((resolve) => (release = resolve)));
+    await act(async () => {
+      await gradeRemote()(answer);
+      await settle();
+    });
+    await act(async () => {
+      (mocks.panelProps!.onDone as (id: string) => void)(proof.id);
+      await settle();
+    });
+    // The engine neither completed the activity nor started the held next action.
+    expect(mocks.log).toEqual([]);
+    expect(panel()).not.toBeNull();
+    await act(async () => {
+      release(Response.json(releasedScene));
+      await settle();
+    });
+    expect(mocks.log).toEqual(['adopt:sp-1,act-proof,sp-solution,sp-next', 'complete:act-proof']);
+    expect(storedScene().attemptBoundary).toBeUndefined();
+    expect(mocks.engines).toHaveLength(1);
+    expect(mocks.endActiveSession.mock.calls.length).toBe(sessionsEnded);
+  });
+
+  it('Done before the grade reply waits for it, then releases', async () => {
+    await mountAtProof();
+    let reply!: (grade: unknown) => void;
+    mocks.record = () => new Promise((resolve) => (reply = resolve));
+    fetchMock.mockImplementation(async () => Response.json(releasedScene));
+    let posted!: Promise<unknown>;
+    await act(async () => {
+      posted = gradeRemote()(answer);
+      await settle();
+    });
+    await act(async () => {
+      (mocks.panelProps!.onDone as (id: string) => void)(proof.id);
+      await settle();
+    });
+    expect(mocks.log).toEqual([]);
+    await act(async () => {
+      reply(verified);
+      await posted;
+      await settle();
+    });
+    expect(mocks.log).toEqual(['adopt:sp-1,act-proof,sp-solution,sp-next', 'complete:act-proof']);
+  });
+
+  it('a recap with a pending re-read replays the RELEASED scene from its start', async () => {
+    await mountAtProof();
+    fetchMock.mockImplementation(async () => Response.json(releasedScene));
+    await act(async () => {
+      await gradeRemote()(answer);
+      await settle();
+    });
+    await act(async () => {
+      (mocks.panelProps!.onRecap as () => void)();
+      await settle();
+    });
+    expect(mocks.log).toEqual(['adopt:sp-1,act-proof,sp-solution,sp-next', 'jump:0:true']);
+    expect(mocks.engines).toHaveLength(1);
+  });
+
+  it('a live session holds the re-read: Done completes at once, the release follows the session', async () => {
+    const engine = await mountAtProof();
+    fetchMock.mockImplementation(async () => Response.json(releasedScene));
+    await act(async () => {
+      await gradeRemote()(answer);
+      mocks.mode = 'live';
+      engine.options.onModeChange?.('live');
+      await settle();
+    });
+    await act(async () => {
+      (mocks.panelProps!.onDone as (id: string) => void)(proof.id);
+      await settle();
+    });
+    expect(mocks.log).toEqual(['complete:act-proof']);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      mocks.mode = 'playing';
+      engine.options.onModeChange?.('playing');
+      await settle();
+    });
+    // The late release: adopted, and the lecture goes back to the solution, still playing.
+    expect(mocks.log).toEqual([
+      'complete:act-proof',
+      'adopt:sp-1,act-proof,sp-solution,sp-next',
+      'jump:2:true',
+    ]);
+    expect(mocks.engines).toHaveLength(1);
+  });
+
+  it('an engine that refuses is rebuilt without a scene switch, playing on after the proof', async () => {
+    await mountAtProof();
+    mocks.adoptRefuses = true;
+    const sessionsEnded = mocks.endActiveSession.mock.calls.length;
+    fetchMock.mockImplementation(async () => Response.json(releasedScene));
+    await act(async () => {
+      await gradeRemote()(answer);
+      await settle();
+    });
+    await act(async () => {
+      (mocks.panelProps!.onDone as (id: string) => void)(proof.id);
+      await settle();
+    });
+    await act(async () => {
+      await settle();
+    });
+    expect(mocks.engines).toHaveLength(2);
+    expect(mocks.endActiveSession.mock.calls.length).toBe(sessionsEnded);
+    expect(mocks.engines[1]!.jumps).toEqual([{ index: 2, autoplay: true }]);
+  });
+
+  it('after adopting, the kept callbacks save the resume point against the released scene', async () => {
+    const engine = await mountAtProof();
+    fetchMock.mockImplementation(async () => Response.json(releasedScene));
+    await act(async () => {
+      await gradeRemote()(answer);
+      await settle();
+    });
+    await act(async () => {
+      (mocks.panelProps!.onDone as (id: string) => void)(proof.id);
+      await settle();
+    });
+    await act(async () => {
+      engine.options.onProgress?.({
+        sceneIndex: 0,
+        actionIndex: 2,
+        consumedDiscussions: [],
+        sceneId: heldScene.id,
+      });
+      await settle();
+    });
+    const stored = JSON.parse(
+      window.sessionStorage.getItem('openmaic:playback-action-resume:stage-1') ?? '{}',
+    ) as { scenes?: Record<string, { actionId: string }> };
+    expect(stored.scenes?.[heldScene.id]?.actionId).toBe('sp-solution');
   });
 });

@@ -100,6 +100,31 @@ type DraftElementReference = {
 type ElementReferenceSendSnapshot = Pick<DraftElementReference, 'reference' | 'selectionVersion'>;
 
 /**
+ * GTP fix-plan V1.1 D3-review-2: how long Done (or a recap) holds the lecture on a held
+ * scene's activity for its grade, then for the released re-read; past it the lecture goes on
+ * as today (a grade that arrives later still re-reads; a re-read that arrives later is
+ * dropped, and the next entry into the scene re-reads it).
+ */
+const RELEASE_WAIT_MS = 5000;
+
+/** `promise`, or null once `ms` passed first. */
+function withinLimit<T>(promise: Promise<T>, ms: number): Promise<T | null> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(null), ms);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      () => {
+        clearTimeout(timer);
+        resolve(null);
+      },
+    );
+  });
+}
+
+/**
  * Imperative handle exposed via `ref` so the parent (`Stage`) can tear
  * down playback state synchronously before flipping mode to `'edit'`.
  * Unmount cleanup would run anyway, but the toggle needs to `await`
@@ -240,30 +265,6 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
     // GTP fix-plan V1.1 B2 (M03): the Stage learner grant's own key (stage-meta). The learner
     // panels are keyed by it (a new learner re-mounts them) and bind it at mount.
     const stageLearnerKeyNow = useStageLearnerKey(learnerStageId);
-    // GTP fix-plan V1.1 D3-review M1: where the engine rebuilt for a released scene resumes:
-    // the next speech after the proof activity, by action id (the held projection keeps every
-    // action id). Set right before the swap; the engine effect takes it before any other
-    // resume source, so the old engine's last progress cannot move it.
-    const releaseResumeRef = useRef<{ sceneId: string; actionId: string } | null>(null);
-    const handleReleasedScene = useCallback((released: Scene, anchorActionId: string | null) => {
-      releaseResumeRef.current = null;
-      const actions = released.actions ?? [];
-      const anchor = anchorActionId ? actions.findIndex((a) => a.id === anchorActionId) : -1;
-      if (anchor < 0) return;
-      const target = getNextSafeSpeechActionIndex(actions, anchor);
-      if (target === null) return;
-      releaseResumeRef.current = { sceneId: released.id, actionId: actions[target]!.id };
-    }, []);
-    const attemptRelease = useAttemptRelease(
-      learnerStageId,
-      currentScene,
-      mode === 'playback' && learnerDelivery,
-      learnerDelivery ? stageLearnerKeyNow : null,
-      {
-        activityOpen: !!activeActivity && activeActivity.sceneId === currentScene?.id,
-        onReleased: handleReleasedScene,
-      },
-    );
     // GTP remediation GT-06 (D2): a learner delivery retries the Stage's unsaved activity
     // outcomes (same submission key, same payload) on load and on reconnect, also when the
     // activity's panel is no longer on screen. No timer, no loop.
@@ -396,6 +397,118 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
     const lectureActionCounterRef = useRef(0);
     const currentPlaybackActionIndexRef = useRef<number | null>(currentPlaybackActionIndex);
     const activeSceneIdRef = useRef<string | null>(currentSceneId);
+    // GTP fix-plan V1.1 D3-review-2: the latest scenes, for engine callbacks that outlive a
+    // render (a released scene adopted in place keeps the engine and its callbacks).
+    const scenesRef = useRef(scenes);
+    scenesRef.current = scenes;
+
+    // GTP fix-plan V1.1 D3-review M1 / D3-review-2: a released scene of the CURRENT scene is
+    // adopted by the running engine in place (`adoptScene`): no rebuild, no scene switch, the
+    // live lecture / Q&A session kept, play state kept. `inPlaceSceneRef` tells the engine
+    // effect the store swap is already in the engine. Only when the engine refuses is it
+    // rebuilt, still never as a scene switch (`sameSceneReleaseRef`), resuming at the next
+    // speech after the proof activity by action id (`releaseResumeRef`).
+    const inPlaceSceneRef = useRef<Scene | null>(null);
+    const sameSceneReleaseRef = useRef<{ sceneId: string; autoplay: boolean } | null>(null);
+    const releaseResumeRef = useRef<{ sceneId: string; actionId: string } | null>(null);
+    const adoptReleasedScene = useCallback((released: Scene): boolean => {
+      const engine = engineRef.current;
+      if (!engine || activeSceneIdRef.current !== released.id) return false;
+      if (!engine.adoptScene(released)) return false;
+      inPlaceSceneRef.current = released;
+      return true;
+    }, []);
+    const handleReleasedScene = useCallback(
+      (released: Scene, anchorActionId: string | null) => {
+        releaseResumeRef.current = null;
+        const actions = released.actions ?? [];
+        const anchor = anchorActionId ? actions.findIndex((a) => a.id === anchorActionId) : -1;
+        const target = anchor >= 0 ? getNextSafeSpeechActionIndex(actions, anchor) : null;
+        if (adoptReleasedScene(released)) {
+          // A verified attempt's re-read that ran after its activity had already ended (a
+          // late grade): the lecture goes back to the solution, in the same play state.
+          const engine = engineRef.current!;
+          if (target !== null && engine.canJumpToAction(target)) {
+            void engine.jumpToAction(target, { autoplay: engine.getMode() === 'playing' });
+          }
+          return;
+        }
+        if (activeSceneIdRef.current === released.id) {
+          sameSceneReleaseRef.current = {
+            sceneId: released.id,
+            autoplay: engineRef.current?.getMode() === 'playing',
+          };
+        }
+        if (target !== null) {
+          releaseResumeRef.current = { sceneId: released.id, actionId: actions[target]!.id };
+        }
+      },
+      [adoptReleasedScene],
+    );
+    const attemptRelease = useAttemptRelease(
+      learnerStageId,
+      currentScene,
+      mode === 'playback' && learnerDelivery,
+      learnerDelivery ? stageLearnerKeyNow : null,
+      {
+        activityOpen: !!activeActivity && activeActivity.sceneId === currentScene?.id,
+        live: engineMode === 'live',
+        onReleased: handleReleasedScene,
+      },
+    );
+    // D3-review-2: the in-flight grade of each open activity (Done waits for it), and the
+    // activity whose Done is being settled (a second Done is ignored).
+    const gradesInFlightRef = useRef(new Map<string, Promise<unknown>>());
+    const settlingDoneRef = useRef<string | null>(null);
+    /**
+     * D3-review-2: the panel's Done (or a recap) while a verified attempt's re-read may be
+     * pending: the engine stays on the activity (it never starts the held scene's next
+     * action) until the re-read settles, within {@link RELEASE_WAIT_MS}. Released: the
+     * engine adopts the scene in place, the store swaps, then `then` runs on the released
+     * scene. Not released, timed out or nothing pending: `then` runs as today.
+     */
+    const attemptReleaseRef = useRef(attemptRelease);
+    attemptReleaseRef.current = attemptRelease;
+    const settleActivityEnd = useCallback(
+      async (activityId: string, sceneId: string, then: () => void): Promise<void> => {
+        // Only a held scene can be released: everywhere else the activity ends at once.
+        if (!attemptReleaseRef.current.held || activeSceneIdRef.current !== sceneId) {
+          then();
+          return;
+        }
+        if (settlingDoneRef.current === activityId) return;
+        settlingDoneRef.current = activityId;
+        const engine = engineRef.current;
+        let rebuilt = false;
+        try {
+          const grading = gradesInFlightRef.current.get(activityId);
+          if (grading)
+            await withinLimit(
+              grading.catch(() => null),
+              RELEASE_WAIT_MS,
+            );
+          // A live session holds the release (it runs when the session ends).
+          const reread =
+            engine && engine.getMode() !== 'live'
+              ? attemptReleaseRef.current.takeRelease(sceneId)
+              : null;
+          const released = reread ? await withinLimit(reread, RELEASE_WAIT_MS) : null;
+          if (released && engineRef.current === engine) {
+            if (!adoptReleasedScene(released)) {
+              // The engine refused: rebuilt on the released scene (never a scene switch),
+              // resuming at the next speech after this activity.
+              handleReleasedScene(released, activityId);
+              rebuilt = true;
+            }
+            attemptReleaseRef.current.commitRelease(released);
+          }
+        } finally {
+          settlingDoneRef.current = null;
+        }
+        if (!rebuilt && engineRef.current === engine) then();
+      },
+      [adoptReleasedScene, handleReleasedScene],
+    );
     const discussionAbortRef = useRef<AbortController | null>(null);
     const presentationIdleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const cursorSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -467,7 +580,9 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
     const saveSceneResumePosition = useCallback(
       (sceneId: string | null | undefined, actionIndex: number | null | undefined) => {
         if (!sceneId || typeof window === 'undefined') return;
-        const scene = scenes.find((s) => s.id === sceneId);
+        // D3-review-2: the latest scenes (an engine that adopted a released scene in place
+        // keeps this callback from an earlier render).
+        const scene = scenesRef.current.find((s) => s.id === sceneId);
         const actions = scene?.actions ?? [];
         if (!scene || actions.length === 0) return;
 
@@ -495,7 +610,7 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
         }
         saveActionResumePosition(window.sessionStorage, actionResumeStorageKey, sceneId, position);
       },
-      [actionResumeStorageKey, scenes],
+      [actionResumeStorageKey],
     );
 
     const clearSceneResumePosition = useCallback(
@@ -777,6 +892,22 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
 
     // Initialize playback engine when scene changes
     useEffect(() => {
+      // GTP fix-plan V1.1 D3-review-2: a released scene the running engine already adopted
+      // in place: nothing to rebuild, no scene switch, the session and play state kept.
+      if (currentScene && inPlaceSceneRef.current === currentScene) {
+        inPlaceSceneRef.current = null;
+        return;
+      }
+      inPlaceSceneRef.current = null;
+      // D3-review-2: a released scene the engine refused is rebuilt, but it is the same
+      // scene: never a scene switch (the live lecture / Q&A session and its state stay).
+      const sameSceneRelease =
+        !!currentScene &&
+        sameSceneReleaseRef.current?.sceneId === currentScene.id &&
+        activeSceneIdRef.current === currentScene.id
+          ? sameSceneReleaseRef.current
+          : null;
+      sameSceneReleaseRef.current = null;
       let cancelled = false;
       const initializeScene = async () => {
         endLectureBoard(); // whiteboard plan §5.7: no lecture board rides into the next scene
@@ -790,7 +921,9 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
 
         // Wait for an in-flight presentation action before initializing the next
         // scene against shared whiteboard state.
-        await chatAreaRef.current?.endActiveSession({ source: 'scene_switch' });
+        if (!sameSceneRelease) {
+          await chatAreaRef.current?.endActiveSession({ source: 'scene_switch' });
+        }
         if (cancelled) return;
 
         // Also abort the engine-level discussion controller
@@ -847,11 +980,15 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
         // Reset all roundtable/live state so scenes are fully isolated. Use the
         // saved action cursor immediately so mount/refresh cannot persist the
         // default first-speech cursor before the async engine jump finishes.
-        resetSceneState({
-          actionIndex: savedResumeActionIndex,
-          lectureSpeech:
-            savedResumeAction?.type === 'speech' ? (savedResumeAction as SpeechAction).text : null,
-        });
+        if (!sameSceneRelease) {
+          resetSceneState({
+            actionIndex: savedResumeActionIndex,
+            lectureSpeech:
+              savedResumeAction?.type === 'speech'
+                ? (savedResumeAction as SpeechAction).text
+                : null,
+          });
+        }
 
         // A slide scene with no actions is still playable: the engine dwells on it
         // (see resolvePlaybackCursor) so a freshly inserted / emptied blank slide
@@ -1034,7 +1171,9 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
             // lectureSpeech intentionally NOT cleared — last sentence stays visible
             // until scene transition (auto-play) or user restarts. Scene change
             // effect handles the reset.
-            updateCurrentPlaybackActionIndex(currentScene.actions?.length ?? 0);
+            // D3-review-2: the scene's latest actions (a release may have been adopted).
+            const latest = scenesRef.current.find((s) => s.id === currentScene.id) ?? currentScene;
+            updateCurrentPlaybackActionIndex(latest.actions?.length ?? 0);
             clearSceneResumePosition(currentScene.id);
             setPlaybackCompleted(true);
             // GTP fix-plan V1.1 B-review minor 5: the scene's kept narration (a try's speech
@@ -1113,10 +1252,13 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
             engine.start();
           })();
         } else {
-          // Load saved playback state and restore position (but never auto-play).
+          // Load saved playback state and restore position (but never auto-play; D3-review-2:
+          // a same-scene release goes on playing when it was playing).
           if (savedResumeActionIndex > 0 && engine.canJumpToAction(savedResumeActionIndex)) {
             void engine
-              .jumpToAction(savedResumeActionIndex, { autoplay: false })
+              .jumpToAction(savedResumeActionIndex, {
+                autoplay: sameSceneRelease?.autoplay === true,
+              })
               .then((restored) => {
                 if (!restored || engineRef.current !== engine) return;
                 updateCurrentPlaybackActionIndex(savedResumeActionIndex);
@@ -1858,10 +2000,20 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
                 event={activeActivity}
                 stageId={stage?.id ?? currentScene?.stageId ?? ''}
                 lecturePaused={engineMode !== 'playing'}
-                onDone={(activityId) => engineRef.current?.completeActivity(activityId)}
+                onDone={(activityId) => {
+                  // D3-review-2: a pending verified re-read settles first (the lecture
+                  // never plays the held scene's next action), then the activity ends.
+                  const sceneId = activeActivity.sceneId;
+                  void settleActivityEnd(activityId, sceneId, () => {
+                    engineRef.current?.completeActivity(activityId);
+                  });
+                }}
                 onRecap={() => {
                   // WP7-T1: the learner's explicit choice; the slide replays from its start.
-                  void engineRef.current?.jumpToAction(0, { autoplay: true });
+                  // D3-review-2: from the start of the released scene when one is pending.
+                  void settleActivityEnd(activeActivity.id, activeActivity.sceneId, () => {
+                    void engineRef.current?.jumpToAction(0, { autoplay: true });
+                  });
                 }}
                 slideAssistance={
                   currentScene?.content.type === 'slide'
@@ -1879,8 +2031,8 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
                         submissionKey: string;
                         learnerKey?: string;
                         supersedesSubmissionKey?: string;
-                      }) =>
-                        recordActivityOutcome({
+                      }) => {
+                        const grading = recordActivityOutcome({
                           stageId: learnerStageId,
                           sceneId: activeActivity.sceneId,
                           ...input,
@@ -1894,7 +2046,19 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
                             activeActivity.id,
                           );
                           return grade;
-                        }),
+                        });
+                        // D3-review-2: Done waits for this grade before the lecture goes on.
+                        const inFlight = gradesInFlightRef.current;
+                        inFlight.set(activeActivity.id, grading);
+                        void grading
+                          .catch(() => null)
+                          .then(() => {
+                            if (inFlight.get(activeActivity.id) === grading) {
+                              inFlight.delete(activeActivity.id);
+                            }
+                          });
+                        return grading;
+                      },
                     }
                   : {})}
               />

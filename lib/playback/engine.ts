@@ -833,6 +833,37 @@ export class PlaybackEngine {
   }
 
   /**
+   * GTP fix-plan V1.1 D3-review-2: the SAME scene came back released (a held scene's attempt
+   * released its solution; the held projection keeps every action id). Its actions replace
+   * this engine's in place: the position is mapped by the id of the action last taken (the
+   * open activity while the lecture waits on it), and the mode, timers, audio and the open
+   * activity are untouched — so `completeActivity` then plays on into the released actions
+   * after it, and only when playing. The lecture marks are those of the released prefix.
+   * Returns false, changing nothing, for another scene, a multi-scene engine, a live or
+   * interrupted lecture, a step whose drawings are still landing, or a position whose
+   * action id is not in the released scene.
+   */
+  adoptScene(scene: Scene): boolean {
+    const current = this.scenes[0];
+    if (this.scenes.length !== 1 || !current || scene.id !== current.id) return false;
+    if (this.mode === 'live' || this.savedSceneIndex !== null || this.pendingDrawings) {
+      return false;
+    }
+    const actions = scene.actions ?? [];
+    let nextIndex = 0;
+    if (this.actionIndex > 0) {
+      const taken = (current.actions ?? [])[this.actionIndex - 1];
+      const at = taken ? actions.findIndex((action) => action.id === taken.id) : -1;
+      if (at < 0) return false;
+      nextIndex = at + 1;
+    }
+    this.scenes = [scene];
+    this.actionIndex = nextIndex;
+    restoreLectureMarksAt(scene.id, actions, nextIndex);
+    return true;
+  }
+
+  /**
    * GTP DG5-WP4: the activity `activityId` ended (answered, skipped, timed out or
    * acknowledged — its outcome is the runtime's record, never the engine's). The lecture
    * continues from the next action. Returns false for any other id.

@@ -53,6 +53,15 @@ export interface AttemptReleaseState {
    * cannot be checked now. Reset on entering another scene.
    */
   proofUngradable: boolean;
+  /**
+   * GTP fix-plan V1.1 D3-review-2: take the pending verified re-read of scene `sceneId` now
+   * (the panel's Done, or a recap, while its activity is still open): `null` when none is
+   * pending; else the re-read, resolving to the released scene (normalized, NOT swapped in:
+   * the player adopts it first, then calls {@link commitRelease}) or null. Taken once.
+   */
+  takeRelease: (sceneId: string) => Promise<Scene | null> | null;
+  /** D3-review-2: swap a released scene from {@link takeRelease} into the store. */
+  commitRelease: (released: Scene) => void;
 }
 
 /** Contract K5 (BE-review-2 m-B): the graded results that prove an attempt. */
@@ -68,17 +77,35 @@ export function isVerifiedAttemptGrade(grade: RemoteActivityGrade | null): boole
 }
 
 /**
- * Swap a released scene into the store without marking the document changed (normalized
- * at the store boundary, as `setScenes` does for every incoming scene).
+ * Swap a released scene (already normalized) into the store without marking the document
+ * changed.
  */
 function swapInReleasedScene(released: Scene): void {
   const { scenes } = useStageStore.getState();
-  useStageStore.setState({ scenes: withReleasedScene(scenes, migrateScene(released)) });
+  useStageStore.setState({ scenes: withReleasedScene(scenes, released) });
+}
+
+/**
+ * One re-read: the released scene normalized at the store boundary (as `setScenes` does for
+ * every incoming scene), or null while it is still held.
+ */
+export async function readReleasedScene(
+  stageId: string,
+  sceneId: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<Scene | null> {
+  const released = await fetchReleasedScene(
+    stageId,
+    sceneId,
+    fetchImpl,
+    TE_WEB_LEARNER_CAPABILITIES,
+  );
+  return released ? migrateScene(released) : null;
 }
 
 /**
  * One re-read; `true` when the scene came back released (and was swapped in).
- * D3-review M1: `beforeSwap` sees the released scene right before the store swap.
+ * D3-review M1: `beforeSwap` sees the released (normalized) scene right before the swap.
  */
 export async function refreshReleasedScene(
   stageId: string,
@@ -86,12 +113,7 @@ export async function refreshReleasedScene(
   fetchImpl: typeof fetch = fetch,
   beforeSwap?: (released: Scene) => void,
 ): Promise<boolean> {
-  const released = await fetchReleasedScene(
-    stageId,
-    sceneId,
-    fetchImpl,
-    TE_WEB_LEARNER_CAPABILITIES,
-  );
+  const released = await readReleasedScene(stageId, sceneId, fetchImpl);
   if (!released) return false;
   beforeSwap?.(released);
   swapInReleasedScene(released);
@@ -105,10 +127,23 @@ export interface AttemptReleaseOptions {
    */
   activityOpen?: boolean;
   /**
-   * D3-review M1: called with the released scene and the proof activity's action id right
-   * before a verified attempt's re-read swaps it in (the player maps its resume point).
+   * D3-review-2: a live discussion or Q&A is in progress: a verified attempt's re-read waits
+   * for it to end too (the swap never interrupts it).
+   */
+  live?: boolean;
+  /**
+   * Called with every released scene of this hook (entry, show solution, a verified
+   * attempt) right before it is swapped in; `anchorActionId` is the proof activity's action
+   * id for a verified attempt's deferred re-read, else null. D3-review-2: the player adopts
+   * it in place (a same-scene release is not a scene switch).
    */
   onReleased?: (released: Scene, anchorActionId: string | null) => void;
+}
+
+interface DeferredRelease {
+  sceneId: string;
+  entry: number;
+  anchorActionId: string | null;
 }
 
 export function useAttemptRelease(
@@ -122,7 +157,7 @@ export function useAttemptRelease(
   const held = enabled && scene ? heldMarkerOf(scene) : null;
   const heldActivityId = held?.activityId ?? null;
   const sceneId = scene?.id ?? null;
-  const activityOpen = options.activityOpen === true;
+  const hold = options.activityOpen === true || options.live === true;
   const onReleasedRef = useRef(options.onReleased);
   useEffect(() => {
     onReleasedRef.current = options.onReleased;
@@ -132,32 +167,56 @@ export function useAttemptRelease(
   const [ungradableScene, setUngradableScene] = useState<string | null>(null);
   // D3-review M1: a verified attempt's re-read waiting for the open activity to end. Keyed
   // by the scene entry it was recorded in, so leaving the scene drops it (re-entry re-reads).
+  // D3-review-2: mirrored in a ref, so Done or a recap takes it synchronously, once.
   const entryRef = useRef(0);
-  const [deferred, setDeferred] = useState<{
-    sceneId: string;
-    entry: number;
-    anchorActionId: string | null;
-  } | null>(null);
+  const deferredRef = useRef<DeferredRelease | null>(null);
+  const [deferred, setDeferredState] = useState<DeferredRelease | null>(null);
+  const setDeferred = useCallback((next: DeferredRelease | null) => {
+    deferredRef.current = next;
+    setDeferredState(next);
+  }, []);
+  const beforeSwap = useCallback(
+    (anchor: string | null) => (released: Scene) => onReleasedRef.current?.(released, anchor),
+    [],
+  );
 
   // Every entry into a held scene: one re-read (a release recorded since, e.g. the
   // exercise's attempt quiz answered meanwhile). Staying on the scene asks no more.
   useEffect(() => {
     entryRef.current += 1;
     if (!heldActivityId || !stageId || !sceneId) return;
-    void refreshReleasedScene(stageId, sceneId);
-  }, [heldActivityId, sceneId, stageId]);
+    void refreshReleasedScene(stageId, sceneId, fetch, beforeSwap(null));
+  }, [beforeSwap, heldActivityId, sceneId, stageId]);
 
-  // D3-review M1: the deferred re-read runs once no activity of the scene is open.
+  // D3-review M1: the deferred re-read runs once no activity of the scene is open (and,
+  // D3-review-2, no live session runs), unless Done or a recap took it.
   useEffect(() => {
-    if (!deferred || activityOpen) return;
+    if (!deferred || hold) return;
+    const taken = deferredRef.current;
     setDeferred(null);
+    if (taken !== deferred) return;
     if (!stageId || !heldActivityId || deferred.sceneId !== sceneId) return;
     if (deferred.entry !== entryRef.current) return;
-    const anchor = deferred.anchorActionId;
-    void refreshReleasedScene(stageId, deferred.sceneId, fetch, (released) =>
-      onReleasedRef.current?.(released, anchor),
+    void refreshReleasedScene(
+      stageId,
+      deferred.sceneId,
+      fetch,
+      beforeSwap(deferred.anchorActionId),
     );
-  }, [activityOpen, deferred, heldActivityId, sceneId, stageId]);
+  }, [beforeSwap, deferred, heldActivityId, hold, sceneId, setDeferred, stageId]);
+
+  const takeRelease = useCallback(
+    (takeSceneId: string): Promise<Scene | null> | null => {
+      const taken = deferredRef.current;
+      if (!taken || !stageId || !heldActivityId || takeSceneId !== sceneId) return null;
+      if (taken.sceneId !== sceneId || taken.entry !== entryRef.current) return null;
+      setDeferred(null);
+      return readReleasedScene(stageId, taken.sceneId);
+    },
+    [heldActivityId, sceneId, setDeferred, stageId],
+  );
+
+  const commitRelease = useCallback((released: Scene) => swapInReleasedScene(released), []);
 
   const showSolution = useCallback(async (): Promise<ShowSolutionOutcome> => {
     if (!held || !stageId || !sceneId) return { ok: false, reason: 'refused' };
@@ -170,12 +229,12 @@ export function useAttemptRelease(
         idempotencyKey: `show-solution:${held.activityId}`,
         learnerKey,
       });
-      if (outcome.ok) await refreshReleasedScene(stageId, sceneId);
+      if (outcome.ok) await refreshReleasedScene(stageId, sceneId, fetch, beforeSwap(null));
       return outcome;
     } finally {
       setPending(false);
     }
-  }, [held, learnerKey, sceneId, stageId]);
+  }, [beforeSwap, held, learnerKey, sceneId, stageId]);
 
   const afterOutcome = useCallback(
     async (
@@ -193,7 +252,7 @@ export function useAttemptRelease(
       // activity); the deferred re-read runs when the activity ends.
       setDeferred({ sceneId, entry: entryRef.current, anchorActionId: anchorActionId ?? null });
     },
-    [heldActivityId, sceneId, stageId],
+    [heldActivityId, sceneId, setDeferred, stageId],
   );
 
   return {
@@ -202,5 +261,7 @@ export function useAttemptRelease(
     pending,
     afterOutcome,
     proofUngradable: !!held && ungradableScene !== null && ungradableScene === sceneId,
+    takeRelease,
+    commitRelease,
   };
 }
