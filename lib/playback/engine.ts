@@ -155,6 +155,8 @@ export class PlaybackEngine {
     /** WB01: the factor the step's timing is fitted to its clip by (1 = as authored). */
     fit: number;
     generation: number;
+    /** GTP V1.1 E2: wall ms each waiting drawing had left when playback paused. */
+    frozen: (number | null)[] | null;
   } | null = null;
   // GTP V1.1 E2: the speed the running reading timer counts at, and the active narration
   // clip (a counter; null while no clip plays) that effect caps count media time on.
@@ -415,6 +417,7 @@ export class PlaybackEngine {
         this.authoredPauseTimer = null;
       }
       this.actionEngine.pauseEffects(); // DG1-WP2 D3: effect caps stop counting
+      this.freezePendingDrawings(); // GTP V1.1 E2: a paused step lands nothing
       settleLectureBoard(); // GTP DG4-L5: a line still forming shows its final value
       this.setMode('paused');
       // Freeze TTS — but skip if waiting on ProactiveCard (no active speech)
@@ -467,6 +470,9 @@ export class PlaybackEngine {
       // Resume lecture
       this.actionEngine.resumeEffects();
       this.setMode('playing');
+      // GTP V1.1 E2: drawings still waiting in the step land with the media time they had
+      // left (a speech that ended while paused flushes them in processNext instead).
+      this.resumePendingDrawings();
       if (this.browserTTSPausedChunks.length > 0) {
         // Browser TTS was paused via cancel — re-speak remaining chunks
         this.browserTTSActive = true;
@@ -1178,11 +1184,43 @@ export class PlaybackEngine {
     const now = Date.now();
     const previous = pending.speed;
     pending.speed = speed;
+    if (pending.frozen) {
+      // Paused: only the wall time each drawing will need on resume changes.
+      pending.frozen = pending.frozen.map((left) =>
+        left === null ? null : (left * previous) / speed,
+      );
+      return;
+    }
     pending.due.forEach((due, i) => {
       if (due === null) return;
       clearTimeout(pending.timers[i]);
       const wall = (Math.max(0, due - now) * previous) / speed;
       this.armPendingDrawing(pending, i, wall);
+    });
+  }
+
+  /** GTP V1.1 E2: playback paused; the step's waiting drawings keep the time they had left. */
+  private freezePendingDrawings(): void {
+    const pending = this.pendingDrawings;
+    if (!pending || pending.frozen) return;
+    const now = Date.now();
+    pending.frozen = pending.due.map((due, i) => {
+      if (due === null) return null;
+      clearTimeout(pending.timers[i]);
+      return Math.max(0, due - now);
+    });
+  }
+
+  /** GTP V1.1 E2: playback resumed; the frozen drawings land on with the time they had left. */
+  private resumePendingDrawings(): void {
+    const pending = this.pendingDrawings;
+    if (!pending?.frozen) return;
+    const frozen = pending.frozen;
+    pending.frozen = null;
+    if (pending.fence !== lectureBoardEpoch()) return;
+    pending.generation = this.playbackGeneration;
+    frozen.forEach((left, i) => {
+      if (left !== null) this.armPendingDrawing(pending, i, left);
     });
   }
 
@@ -1249,6 +1287,7 @@ export class PlaybackEngine {
       speed: this.currentSpeed(),
       fit,
       generation,
+      frozen: null,
     };
     this.actionIndex = end;
     this.pendingDrawings = pending;

@@ -1,0 +1,133 @@
+{
+  "version": 1,
+  "description": "GTP Fix Plan V1.1 Phase 8 numeric bar: synthetic lessons with known clip durations (media ms) and 31 labelled cues. A cue's onsetMs / endMs are lesson media times: the sum of the clip durations before the speech it belongs to, plus its position in that clip. Effects (spotlight, laser) have an end; drawings only an onset. No audio bytes, no TTS: clips are synthetic durations played by the test's fake clip player.",
+  "rules": {
+    "laserCapMs": 2500,
+    "drawStaggerMs": 900,
+    "formationPartMs": 700,
+    "readingMsPerWord": 240
+  },
+  "lessons": [
+    {
+      "id": "A-effects",
+      "seekTo": "a3",
+      "actions": [
+        { "t": "spotlight", "id": "s1" },
+        { "t": "speech", "id": "a1", "clipMs": 4000 },
+        { "t": "laser", "id": "l1" },
+        { "t": "speech", "id": "a2", "clipMs": 3000 },
+        { "t": "spotlight", "id": "s2" },
+        { "t": "laser", "id": "l2" },
+        { "t": "speech", "id": "a3", "clipMs": 5000 },
+        { "t": "laser", "id": "l3" },
+        { "t": "speech", "id": "a4", "clipMs": 2000 },
+        { "t": "spotlight", "id": "s3" },
+        { "t": "speech", "id": "a5", "clipMs": 6000 },
+        { "t": "laser", "id": "l4" },
+        { "t": "speech", "id": "a6", "clipMs": 1500 }
+      ],
+      "cues": [
+        { "id": "s1", "kind": "spotlight", "onsetMs": 0, "endMs": 4000 },
+        { "id": "l1", "kind": "laser", "onsetMs": 4000, "endMs": 6500 },
+        { "id": "s2", "kind": "spotlight", "onsetMs": 7000, "endMs": 12000 },
+        { "id": "l2", "kind": "laser", "onsetMs": 7000, "endMs": 9500 },
+        { "id": "l3", "kind": "laser", "onsetMs": 12000, "endMs": 14000 },
+        { "id": "s3", "kind": "spotlight", "onsetMs": 14000, "endMs": 20000 },
+        { "id": "l4", "kind": "laser", "onsetMs": 20000, "endMs": 21500 }
+      ]
+    },
+    {
+      "id": "B-board-steps",
+      "seekTo": "b2",
+      "actions": [
+        { "t": "spotlight", "id": "sb0" },
+        { "t": "speech", "id": "b0", "clipMs": 2000 },
+        { "t": "wb_open", "id": "o1" },
+        { "t": "text", "id": "t1" },
+        { "t": "text", "id": "t2" },
+        { "t": "text", "id": "t3" },
+        { "t": "speech", "id": "b1", "clipMs": 4000 },
+        { "t": "laser", "id": "lb1" },
+        { "t": "speech", "id": "b2", "clipMs": 3000 },
+        { "t": "wb_open", "id": "o2" },
+        { "t": "latex", "id": "t4", "formed": true },
+        { "t": "text", "id": "t5" },
+        { "t": "speech", "id": "b3", "clipMs": 6000 },
+        { "t": "spotlight", "id": "sb1" },
+        { "t": "speech", "id": "b4", "clipMs": 2500 }
+      ],
+      "cues": [
+        { "id": "sb0", "kind": "spotlight", "onsetMs": 0, "endMs": 2000 },
+        { "id": "t1", "kind": "drawing", "onsetMs": 2000 },
+        { "id": "t2", "kind": "drawing", "onsetMs": 2900 },
+        { "id": "t3", "kind": "drawing", "onsetMs": 3800 },
+        { "id": "lb1", "kind": "laser", "onsetMs": 6000, "endMs": 8500 },
+        { "id": "t4", "kind": "drawing", "onsetMs": 9000 },
+        { "id": "t5", "kind": "drawing", "onsetMs": 11300 },
+        { "id": "sb1", "kind": "spotlight", "onsetMs": 15000, "endMs": 17500 }
+      ]
+    },
+    {
+      "id": "C-missing-audio-and-fit",
+      "seekTo": "c2",
+      "actions": [
+        { "t": "laser", "id": "lc0" },
+        { "t": "speech", "id": "c0", "clipMs": 3000 },
+        { "t": "spotlight", "id": "sc1" },
+        { "t": "speech", "id": "c1", "words": 20 },
+        { "t": "laser", "id": "lc1" },
+        { "t": "speech", "id": "c2", "clipMs": 5000 },
+        { "t": "wb_open", "id": "oc" },
+        { "t": "latex", "id": "u1", "formed": true },
+        { "t": "latex", "id": "u2", "formed": true },
+        { "t": "speech", "id": "c3", "clipMs": 2300 },
+        { "t": "spotlight", "id": "sc2" },
+        { "t": "speech", "id": "c4", "clipMs": 3000 }
+      ],
+      "cues": [
+        { "id": "lc0", "kind": "laser", "onsetMs": 0, "endMs": 2500 },
+        { "id": "sc1", "kind": "spotlight", "onsetMs": 3000, "endMs": 7800 },
+        { "id": "lc1", "kind": "laser", "onsetMs": 7800, "endMs": 10300 },
+        { "id": "u1", "kind": "drawing", "onsetMs": 12800 },
+        { "id": "u2", "kind": "drawing", "onsetMs": 14230 },
+        { "id": "sc2", "kind": "spotlight", "onsetMs": 15100, "endMs": 18100 }
+      ]
+    },
+    {
+      "id": "D-dense-effects",
+      "seekTo": "x4",
+      "actions": [
+        { "t": "laser", "id": "d1" },
+        { "t": "speech", "id": "x1", "clipMs": 1200 },
+        { "t": "spotlight", "id": "d2" },
+        { "t": "laser", "id": "d3" },
+        { "t": "speech", "id": "x2", "clipMs": 5000 },
+        { "t": "spotlight", "id": "d4" },
+        { "t": "speech", "id": "x3", "clipMs": 800 },
+        { "t": "laser", "id": "d5" },
+        { "t": "speech", "id": "x4", "clipMs": 2600 },
+        { "t": "spotlight", "id": "d6" },
+        { "t": "laser", "id": "d7" },
+        { "t": "speech", "id": "x5", "clipMs": 4000 },
+        { "t": "laser", "id": "d8" },
+        { "t": "speech", "id": "x6", "clipMs": 3500 },
+        { "t": "spotlight", "id": "d9" },
+        { "t": "speech", "id": "x7", "clipMs": 2000 },
+        { "t": "laser", "id": "d10" },
+        { "t": "speech", "id": "x8", "clipMs": 9000 }
+      ],
+      "cues": [
+        { "id": "d1", "kind": "laser", "onsetMs": 0, "endMs": 1200 },
+        { "id": "d2", "kind": "spotlight", "onsetMs": 1200, "endMs": 6200 },
+        { "id": "d3", "kind": "laser", "onsetMs": 1200, "endMs": 3700 },
+        { "id": "d4", "kind": "spotlight", "onsetMs": 6200, "endMs": 7000 },
+        { "id": "d5", "kind": "laser", "onsetMs": 7000, "endMs": 9500 },
+        { "id": "d6", "kind": "spotlight", "onsetMs": 9600, "endMs": 13600 },
+        { "id": "d7", "kind": "laser", "onsetMs": 9600, "endMs": 12100 },
+        { "id": "d8", "kind": "laser", "onsetMs": 13600, "endMs": 16100 },
+        { "id": "d9", "kind": "spotlight", "onsetMs": 17100, "endMs": 19100 },
+        { "id": "d10", "kind": "laser", "onsetMs": 19100, "endMs": 21600 }
+      ]
+    }
+  ]
+}

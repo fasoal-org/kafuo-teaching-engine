@@ -108,6 +108,11 @@ export class FakeMediaAudio {
     return this.position;
   }
 
+  /** The id of the clip loaded now (playing, paused or ended), or null. */
+  currentClip(): string | null {
+    return this.clipId;
+  }
+
   getDuration(): number {
     return this.clipId === null ? 0 : this.clips[this.clipId]!;
   }
