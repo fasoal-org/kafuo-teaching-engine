@@ -268,6 +268,13 @@ export function activityGateFor(
         // (acknowledged, key and generated explanation out) when that form passes the
         // gate; a MATH step completion or guided discovery never does (X3 / d-9 (c)).
         if (action.type === 'activity' && codes.every((code) => AUTHORITY_CODES.has(code))) {
+          // C-review M2 (owner C-R ruling): a REQUIRED activity is never converted to ack:
+          // it keeps its evaluation and key, marked unvalidated (never graded, never
+          // delivered with its key), and its blocking ACTIVITY_AUTHORITY_MISSING issue stays.
+          if (REQUIRED_PATTERNS.has(String((action as { pattern?: unknown }).pattern))) {
+            out.push({ ...action, unvalidated: true } as Action);
+            return;
+          }
           const ungraded = ungradedActivity(action as Extract<Action, { type: 'activity' }>);
           if (
             activityStructureProblems(ungraded as unknown as Record<string, unknown>).length ===
@@ -276,10 +283,7 @@ export function activityGateFor(
           ) {
             // C1-refusal (lead ruling 3): an optional activity that became ungraded practice
             // carries the marker the learner panel labels («تدريب — غير محسوب»).
-            const required = REQUIRED_PATTERNS.has(
-              String((ungraded as { pattern?: unknown }).pattern),
-            );
-            out.push((required ? ungraded : { ...ungraded, practice: 'ungraded' }) as Action);
+            out.push({ ...ungraded, practice: 'ungraded' } as Action);
           }
         }
       });

@@ -22,6 +22,7 @@ import {
 import type { BindableGuideItem } from '@/lib/server/teaching-package/activity-key-authority';
 import { LESSON_BUDGET_V16_TEACHING_MODEL } from '@/lib/server/teaching-package/book-coverage';
 import type { GuideAnswerGuard } from '@/lib/server/teaching-package/guide-answer-guard';
+import { gradeActivityInScenes } from '@/lib/server/teaching-package/learner-activity';
 import type { SceneOutline } from '@/lib/types/generation';
 
 const V16 = { key: LESSON_BUDGET_V16_TEACHING_MODEL.key, version: 'g5.v16' };
@@ -110,11 +111,39 @@ describe('C1-refusal: still unauthoritative after the one re-ask', () => {
       onAuthorityMissing: (findings) => void missing.push(...findings),
     });
     expect(reask).toHaveBeenCalledTimes(1);
-    const kept = out[1] as ActivityAction;
-    expect(kept.evaluation).toBe('ack');
-    expect(kept.key).toBeUndefined();
+    // C-review M2 (owner C-R ruling; changed expectation, labelled): a required activity is
+    // never converted to ack. It keeps its evaluation and key, marked `unvalidated` (was:
+    // `ack`, key and binding deleted).
+    const kept = out[1] as ActivityAction & { unvalidated?: boolean };
+    expect(kept.evaluation).toBe('deterministic');
+    expect(kept.key).toEqual(required.key);
+    expect(kept.unvalidated).toBe(true);
     expect(missing).toEqual([{ code: 'ACTIVITY_KEY_UNAUTHORITATIVE', index: 1, type: 'activity' }]);
     expect(activityAuthorityMissingIssue(missing as never).code).toBe('ACTIVITY_AUTHORITY_MISSING');
+    // Delivery never sends the key or the marker's secrets; grading refuses it.
+    const learner = learnerActivityAction(kept as unknown as Record<string, unknown>);
+    expect(learner).not.toHaveProperty('key');
+    expect(learner).not.toHaveProperty('authority');
+    const scenes = [{ id: 'scene-1', type: 'slide', actions: [speech, kept] }];
+    const graded = gradeActivityInScenes(scenes as never, 'scene-1', 'a1', '5', true);
+    expect(graded.result.status).toBe('not_gradable');
+    expect(graded).not.toHaveProperty('explanation');
+  });
+
+  it('C-review M2: an unvalidated activity is never graded, even with a binding that verifies', () => {
+    const bound = {
+      ...(keyed({
+        pattern: 'independent_application',
+        authority: { source: 'calculation' },
+        prompt: 'احسب 10 ÷ 2',
+        key: { kind: 'numeric', value: '5' },
+      }) as object),
+      unvalidated: true,
+    };
+    const scenes = [{ id: 'scene-1', type: 'slide', actions: [speech, bound] }];
+    const graded = gradeActivityInScenes(scenes as never, 'scene-1', 'a1', '5', true);
+    expect(graded.result).toMatchObject({ status: 'not_gradable' });
+    expect(graded).not.toHaveProperty('explanation');
   });
 });
 

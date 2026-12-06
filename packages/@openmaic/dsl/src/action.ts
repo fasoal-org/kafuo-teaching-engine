@@ -283,6 +283,13 @@ export interface ActivityAction extends ActionBase {
    * it labelled as practice that is not counted.
    */
   practice?: 'ungraded';
+  /**
+   * GTP fix-plan V1.1 C-review M2 (g5.v16 only): set by the generation gate on a REQUIRED
+   * activity (`independent_application`) still without a trusted authority after the one
+   * re-ask. It keeps its evaluation and key (never converted to `ack`), is never graded
+   * (`not_gradable`), and blocks validation (ACTIVITY_AUTHORITY_MISSING). Not delivered.
+   */
+  unvalidated?: true;
   timer?: ActivityTimer;
   help?: ActivityHelp;
 }
