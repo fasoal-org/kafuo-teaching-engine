@@ -29,10 +29,10 @@ import { ensureTeachingPackageSchema } from '@/lib/persistence/teaching-package'
 import { ensureTutorRuntimeSchema } from '@/lib/persistence/tutor-runtime';
 import { clearStageReleaseContextCache } from '@/lib/server/teaching-package/learner-attempt-hold';
 import { HELD_ANSWER_REPLY_AR } from '@/lib/server/tutor/held-answer-guard';
+import { parseSseFrames } from '@/lib/server/tutor/sse';
 import { startKafuoStub, type KafuoStub } from '../../e2e/fixtures/gtp11-kafuo-stub';
 import {
   ANSWER_STATING_REPLY,
-  jsonOf,
   journeyAccessCompatibility,
   journeyAssessmentRecovery,
   journeyGovernedEditing,
@@ -367,7 +367,7 @@ describe.skipIf(!contractUrl)(
     it(
       'F3 live Help turn on the held scene: the answer-free guard, same activity after',
       async () => {
-        await journeyHelpTurnOnHeldScene(ctx(), model);
+        await journeyHelpTurnOnHeldScene(ctx(), model, HELD_ANSWER_REPLY_AR);
       },
       TIMEOUT_MS,
     );
@@ -395,7 +395,6 @@ describe.skipIf(!contractUrl)(
         try {
           const learner = mintStaffPreviewGrant(fresh.v16.target);
           llm.reply = ANSWER_STATING_REPLY;
-          const before = llm.calls;
           const help = await inProcess.call('POST', '/api/tutor/help/turns', {
             cookie: grantCookie(learner),
             headers: { 'x-kafuo-client-capabilities': 'attempt_release_v1' },
@@ -409,11 +408,20 @@ describe.skipIf(!contractUrl)(
           });
           expect(help.text).not.toContain(F7_SECRET);
           expect(help.text).not.toContain('12 سم');
-          expect({ status: help.status, code: jsonOf(help).error }).toMatchObject({
-            status: 409,
-            code: { code: 'SCENE_RUNTIME_UNAVAILABLE' },
+          // EXPECTATION CHANGED (owner ruling, lead 6 Dec: "return answer-free assistance
+          // whenever authoritative protection context cannot be resolved"): the Help turn runs
+          // in the answer-free mode Pi and the empty-guard path use. Was: 409
+          // SCENE_RUNTIME_UNAVAILABLE with no model call (safe, but no assistance).
+          expect(help.status, help.text).toBe(200);
+          const frames = parseSseFrames(help.text);
+          const delivered = frames
+            .filter((frame) => frame.event === 'text_delta')
+            .map((frame) => String((frame.data as { delta?: string }).delta ?? ''))
+            .join('');
+          expect(delivered).toBe(HELD_ANSWER_REPLY_AR);
+          expect(frames.find((frame) => frame.event === 'done')?.data).toMatchObject({
+            safety: { reason: 'held_answer' },
           });
-          expect(llm.calls).toBe(before);
 
           model.piTurn!(ANSWER_STATING_REPLY);
           const pi = await inProcess.call('POST', '/api/chat/pi', {

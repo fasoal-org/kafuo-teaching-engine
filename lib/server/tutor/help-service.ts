@@ -171,6 +171,25 @@ export function requireLearnerAnchor(
 }
 
 /**
+ * A2-Q: the scene with every content-bearing part removed (no actions, no canvas elements, no
+ * quiz questions, no assistance): its visible text is empty, so nothing held can ground Help.
+ */
+function answerFreeSceneView<S>(scene: S): S {
+  const source = scene as { content?: Record<string, unknown> };
+  const content = source.content ?? {};
+  const canvas = content.canvas as Record<string, unknown> | undefined;
+  return {
+    ...(scene as object),
+    actions: [],
+    content: {
+      type: content.type,
+      ...(canvas ? { canvas: { ...canvas, elements: [] } } : {}),
+      ...(Array.isArray(content.questions) ? { questions: [] } : {}),
+    },
+  } as S;
+}
+
+/**
  * Pinned version → Stage document → the Scene by id, through the
  * teaching-package surface (`readLearnerScene`): every miss is a 404.
  */
@@ -186,7 +205,7 @@ export async function resolveHelpAnchor(
   // no access check, context read or release read (R-291).
   // GTP DG5 T4 (R-286): a held anchor's guide answers, server-side only, for the reply guard.
   let heldAnswers: HeldAnswer[] | null = null;
-  const hold = helpSceneHold({
+  const enforcingHold = helpSceneHold({
     stageId,
     versionId,
     tenantId: grant.tenantId,
@@ -204,6 +223,22 @@ export async function resolveHelpAnchor(
     onHeldAnswers: (answers) => {
       heldAnswers = answers;
     },
+  }) as NonNullable<LearnerSceneDeps['hold']>;
+  // GTP fix-plan V1.1 A2-Q (owner ruling, 6 Dec: "return answer-free assistance whenever
+  // authoritative protection context cannot be resolved"): when the held set of a new-content
+  // scene cannot be computed, Help grounds on NO scene content (never the stored scene) and
+  // runs the answer-free mode (an empty held list: `answerFreeReplyGuard`), as Pi and the
+  // empty-guard path do. Was: 409 SCENE_RUNTIME_UNAVAILABLE (safe, but no assistance).
+  const hold = (async (scenes, scene, stageSubjectCode) => {
+    try {
+      return await enforcingHold(scenes, scene, stageSubjectCode);
+    } catch (error) {
+      if (!(error instanceof TeachingPackageError && error.code === 'SCENE_RUNTIME_UNAVAILABLE')) {
+        throw error;
+      }
+      heldAnswers = [];
+      return answerFreeSceneView(scene);
+    }
   }) as NonNullable<LearnerSceneDeps['hold']>;
   const anchor = await readLearnerScene(
     {

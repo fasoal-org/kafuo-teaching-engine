@@ -498,6 +498,7 @@ const sseFrames = (body: string) =>
 export async function journeyHelpTurnOnHeldScene(
   ctx: JourneyContext,
   model: ModelStub,
+  expectedReply: string,
 ): Promise<void> {
   const learner = mintStaffPreviewGrant(ctx.packages.v16.target);
   const { versionId, stageId } = ctx.packages.v16.target;
@@ -523,10 +524,11 @@ export async function journeyHelpTurnOnHeldScene(
   const frames = sseFrames(turn.text);
   const delivered = frames
     .filter((frame) => frame.event === 'text_delta')
-    .map((frame) => String((frame.data as { text?: string }).text ?? ''))
+    .map((frame) => String((frame.data as { delta?: string }).delta ?? ''))
     .join('');
   assert.ok(!turn.text.includes(F7_SECRET), 'the held solution never streams');
   assert.ok(!delivered.includes('12'), 'the held answer never streams');
+  assert.equal(delivered, expectedReply, 'the learner receives the fixed answer-free reply');
   const done = frames.find((frame) => frame.event === 'done')?.data as
     | { safety?: { reason?: string } }
     | undefined;
