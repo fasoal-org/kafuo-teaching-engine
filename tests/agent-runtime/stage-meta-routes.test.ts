@@ -5,9 +5,9 @@ vi.mock('@/lib/persistence/teaching-package', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/persistence/teaching-package')>()),
   stageBelongsToTenant: vi.fn().mockResolvedValue(true),
 }));
-vi.mock('@/lib/persistence/server-provider', () => ({
-  getServerPersistenceProvider: async () => ({ pool: { query: vi.fn() } }),
-}));
+// RN-36: `@/lib/persistence/server-provider` is mocked ONCE (below). A second factory for
+// the same module made the winner vary between runs: the bare `query: vi.fn()` one
+// returned no rows object and every route answered 500.
 
 const mocks = vi.hoisted(() => ({
   runtimeConfigured: true,
