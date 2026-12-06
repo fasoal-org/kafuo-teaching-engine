@@ -27,6 +27,7 @@ import {
   type ActivityRuntimeState,
 } from '@/lib/interaction/activity-runtime';
 import { readGrantLearnerKeyCookie } from '@/lib/persistence/grant-session';
+import { feedbackStateOf } from '@/lib/playback/attempt-hold';
 
 const LEGACY_PREFIX = 'kafuo.activity.v1:';
 const PREFIX = 'kafuo.activity.v2:';
@@ -304,10 +305,11 @@ export interface ActivityTerminalRecord {
   recordState: string | null;
   /** The verdict code (`correct`, `incorrect`, …), when the backend gave one. */
   status: string | null;
-  /** K4 `feedback_state`, when the reply carried it (B5). */
+  /**
+   * K4 `feedback_state` (B5), by the one parser (B-review minor 4: no derived `replay`; the
+   * restore reads `given_not_stored` as "shown at submission").
+   */
   feedbackState?: string;
-  /** A keyed replay (the feedback was given at submission and is not kept). */
-  replay?: true;
   /** B4: a lineage refusal (answered elsewhere / superseded / already superseded). */
   lineage?: { state: ActivityLineageConflict['state']; currentSubmissionKey: string | null };
 }
@@ -338,8 +340,17 @@ function saveActivityTerminal(
     ordinal: ordinalOf(entry.submissionKey),
     recordState: reply.recorded ? 'recorded' : (reply.recordState ?? 'failed'),
     status: typeof reply.status === 'string' ? reply.status : null,
-    ...(typeof reply.feedbackState === 'string' ? { feedbackState: reply.feedbackState } : {}),
-    ...(reply.feedbackAvailable === false ? { replay: true as const } : {}),
+    // B-review minor 4: the K4 feedback state by the one parser (a sent state wins; an old
+    // backend's `feedbackAvailable: false` is `given_not_stored`); no derived `replay`. The
+    // feedback text itself is never kept (the reply here carries none).
+    ...(typeof reply.feedbackState === 'string' || reply.feedbackAvailable === false
+      ? {
+          feedbackState: feedbackStateOf(
+            { feedbackState: reply.feedbackState, feedbackAvailable: reply.feedbackAvailable },
+            null,
+          ),
+        }
+      : {}),
     ...(lineageState
       ? {
           lineage: {
@@ -371,7 +382,10 @@ export function loadActivityTerminal(
   if (!store || activityPartition() !== partition) return null;
   try {
     const raw = store.getItem(terminalKey(partition, stageId, sceneId, activityId));
-    const parsed = raw ? (JSON.parse(raw) as Partial<ActivityTerminalRecord>) : null;
+    // `replay`: written by records before B-review minor 4 (read once as its K4 state).
+    const parsed = raw
+      ? (JSON.parse(raw) as Partial<ActivityTerminalRecord> & { replay?: unknown })
+      : null;
     if (
       !parsed ||
       typeof parsed.submissionKey !== 'string' ||
@@ -388,8 +402,13 @@ export function loadActivityTerminal(
       ordinal: typeof parsed.ordinal === 'number' ? parsed.ordinal : null,
       recordState: typeof parsed.recordState === 'string' ? parsed.recordState : null,
       status: typeof parsed.status === 'string' ? parsed.status : null,
-      ...(typeof parsed.feedbackState === 'string' ? { feedbackState: parsed.feedbackState } : {}),
-      ...(parsed.replay === true ? { replay: true as const } : {}),
+      // B-review minor 4: the K4 state only; a record written before it (a derived `replay`)
+      // reads as the state it stood for, never as a separate fact.
+      ...(typeof parsed.feedbackState === 'string'
+        ? { feedbackState: parsed.feedbackState }
+        : parsed.replay === true
+          ? { feedbackState: 'given_not_stored' }
+          : {}),
       ...(lineage
         ? {
             lineage: { state: lineage.state, currentSubmissionKey: lineage.currentSubmissionKey },

@@ -908,8 +908,14 @@ export function ActivityPanel({
       ? (remoteText?.explanation ?? null)
       : (action.help?.explanation ?? null);
   const remoteFeedback = acknowledged ? null : (remoteText?.feedback ?? null);
+  // GTP fix-plan V1.1 B-review minor 4: a verdict restored from its terminal record keeps the
+  // record's K4 state: `given_not_stored` says the feedback was shown at submission.
+  const restoredShownAtSubmission =
+    restoredVerdict && remoteText === null && initialTerminal?.feedbackState === 'given_not_stored';
   const feedbackShownAtSubmission =
-    !acknowledged && !remoteFeedback && remoteText?.feedbackShownAtSubmission === true;
+    !acknowledged &&
+    !remoteFeedback &&
+    (remoteText?.feedbackShownAtSubmission === true || restoredShownAtSubmission);
   // incorrect → the explanation, then the existing help rungs, one at a time.
   const helpOffer = status === 'incorrect' ? helpRungs : [];
   const timeLeft = state.timer ? remainingMs(state.timer, now) : null;

@@ -20,6 +20,7 @@ import { ActivityPanel } from '@/components/scene-renderers/activity-panel';
 import { reduceActivity, startActivity } from '@/lib/interaction/activity-runtime';
 import {
   flushPendingActivityOutcomes,
+  loadActivityTerminal,
   loadAttemptLedger,
   openActivityPartition,
   pendingActivityOutcomes,
@@ -255,6 +256,30 @@ describe('B3 activity: restore from the terminal record or the read', () => {
     expect(phaseOf(host)).toBe('evaluated');
     expect(host.textContent).toContain('activity.feedback.incorrect');
     expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  // GTP fix-plan V1.1 B-review minor 4: the terminal record keeps the K4 feedback state (one
+  // parser: a sent state wins; an old backend's `feedbackAvailable: false` maps to
+  // `given_not_stored`), never a derived `replay`, and the restore uses it: the verdict comes
+  // back with "the feedback was shown when you answered".
+  it('B-review minor 4: the record keeps feedbackState (no replay); the restore says shown at submission', async () => {
+    for (const reply of [
+      grade({ status: 'incorrect', feedbackState: 'given_not_stored' }),
+      grade({ status: 'incorrect', feedbackAvailable: false }),
+    ]) {
+      window.localStorage.clear();
+      const partition = openActivityPartition();
+      closedWhileSubmitting(partition);
+      await flushedWith(partition, reply);
+      const record = loadActivityTerminal(partition, 'stage-1', 'scene-1', 'act-1');
+      expect(record?.feedbackState).toBe('given_not_stored');
+      expect(record).not.toHaveProperty('replay');
+      vi.stubGlobal('fetch', readReply({}));
+      const host = await render(panel());
+      expect(phaseOf(host)).toBe('evaluated');
+      expect(host.textContent).toContain('quiz.feedbackShownAtSubmission');
+      for (const root of roots.splice(0)) act(() => root.unmount());
+    }
   });
 
   it('a persisted submitting state with no entry and no record restores pending and resolves through the read', async () => {
