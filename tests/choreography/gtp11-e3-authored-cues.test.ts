@@ -139,6 +139,34 @@ describe('placeAuthoredCues (E3)', () => {
     expect(hasAnchor(out.actions)).toBe(false);
   });
 
+  // E-review minor: an anchor is placed only when nothing but visual actions (mark, reveal,
+  // spotlight, laser) stands between its action and the speech it splits; moving the action
+  // past a board step, an activity or a pause would reorder the lesson.
+  it('places an anchor only across visual actions; any other action in between drops it', () => {
+    const text = 'Speed is distance over time.';
+    const draw = { id: 'd1', type: 'wb_draw_text', elementId: 'w1', content: 'v', x: 0, y: 0 };
+    const pause = { id: 'p1', type: 'pause', purpose: 'think', resume: 'learner' };
+    for (const between of [draw, pause]) {
+      const actions = [annotate('m1', 'over time'), between as Action, speech('s1', text)];
+      const out = placeAuthoredCues(actions);
+      expect(out.split, between.type).toBe(0);
+      expect(out.dropped, between.type).toEqual([{ actionId: 'm1', reason: 'not_next_to_speech' }]);
+      expect(out.actions.map((action) => action.id)).toEqual(['m1', between.id, 's1']);
+      expect(hasAnchor(out.actions)).toBe(false);
+    }
+
+    const visual = [
+      annotate('m1', 'over time'),
+      { id: 'l1', type: 'laser', elementId: 'text_1' } as Action,
+      reveal('r1'),
+      speech('s1', text),
+    ];
+    const placed = placeAuthoredCues(visual);
+    expect(placed.split).toBe(1);
+    expect(placed.dropped).toEqual([]);
+    expect(placed.actions.map((action) => action.id)).toEqual(['l1', 'r1', 's1', 'm1', 's1__cue1']);
+  });
+
   it('is the identity (the same list) for a scene without anchors, and idempotent after a split', () => {
     const plain = [annotate('m1'), speech('s1', 'Speed is distance over time.')];
     expect(placeAuthoredCues(plain).actions).toBe(plain);

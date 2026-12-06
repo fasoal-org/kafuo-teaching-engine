@@ -8,7 +8,8 @@
  * from the sentence right after the action. This step, run before TTS:
  *
  * 1. resolves each such anchor to the first speech after its action (`textOffset` = where
- *    the quoted words start there);
+ *    the quoted words start there), only when nothing but visual actions stands between
+ *    them (E-review minor: the move must not cross a board step, an activity or a pause);
  * 2. keeps at most {@link MAX_CUE_SPLITS_PER_SCENE} anchors per scene, in list order;
  * 3. splits those speeches at the cues (`splitSpeechAtCues`): each part becomes its own
  *    clip, so the effect starts at a real clip boundary, not a proportional offset;
@@ -30,6 +31,8 @@ const ANCHORABLE_TYPES: ReadonlySet<string> = new Set(['spotlight', 'laser', 'an
 export type AuthoredCueDropReason =
   | 'malformed'
   | 'no_following_speech'
+  /** A non-visual action (board step, activity, pause…) stands between it and its speech. */
+  | 'not_next_to_speech'
   | 'cue_text_not_found'
   | 'over_cap'
   | 'cut_refused'
@@ -103,6 +106,11 @@ export function placeAuthoredCues(
     );
     const speech = speechIndex >= 0 ? actions[speechIndex] : undefined;
     if (!speech || speech.type !== 'speech') return drop(action, 'no_following_speech');
+    // Placing moves the action past what stands before its speech: only visual actions may.
+    if (
+      actions.slice(index + 1, speechIndex).some((between) => !ANCHORABLE_TYPES.has(between.type))
+    )
+      return drop(action, 'not_next_to_speech');
     const previous = actions
       .slice(0, speechIndex)
       .reverse()
