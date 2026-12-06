@@ -335,7 +335,12 @@ describe('B-review minor 6: the bank quiz POST carries and checks learnerKey', (
     );
   };
 
-  it('a learner post with a missing or another key is 409 learner_changed; nothing graded', async () => {
+  it('a g5.v16 learner post with a missing or another key is 409 learner_changed; nothing graded', async () => {
+    versionModel.readVersion.mockResolvedValue(pinned('g5.v16'));
+    mocks.resolveRegenerationGrant.mockResolvedValue({
+      ok: true,
+      value: { grant: { ...learnerGrant(), audience: 'staff_preview' }, pool: {} },
+    });
     mocks.quizGrades.mockResolvedValue({ results: [], earned: 0, possible: 1, pendingPossible: 0 });
     for (const extra of [{}, { learnerKey: 'other' }, { learnerKey: 7 }]) {
       const response = await post(extra);
@@ -346,6 +351,15 @@ describe('B-review minor 6: the bank quiz POST carries and checks learnerKey', (
     }
     expect(mocks.quizGrades).not.toHaveBeenCalled();
     expect((await post({ learnerKey: 'lk' })).status).toBe(200);
+  });
+
+  // B-review minor 6 scoping: like the B2 routes, the check is g5.v16 only. A pinned version's
+  // learner (a page still on older JS, or a submit before stage-meta answered) grades as before.
+  it('a pinned-version learner post without a learnerKey still grades', async () => {
+    mocks.quizGrades.mockResolvedValue({ results: [], earned: 0, possible: 1, pendingPossible: 0 });
+    expect((await post({})).status).toBe(200);
+    expect((await post({ learnerKey: 'other' })).status).toBe(200);
+    expect(mocks.quizGrades).toHaveBeenCalledTimes(2);
   });
 
   it('an authoring grant needs no learnerKey', async () => {

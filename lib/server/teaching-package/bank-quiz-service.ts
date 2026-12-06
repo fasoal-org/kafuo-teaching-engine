@@ -14,6 +14,7 @@
 import { TeachingPackageError } from '@/lib/server/teaching-package/errors';
 import { isBankQuizScene } from '@/lib/server/teaching-package/bank-quiz-scene';
 import type { VerifiedEditorGrant } from '@/lib/server/teaching-package/editor-grant';
+import { allowsDevelopmentVisualActions } from '@/lib/server/teaching-package/development-visual-actions';
 import { requireLearnerAudience } from '@/lib/server/teaching-package/learner-audience';
 import {
   KafuoIntegrationError,
@@ -206,8 +207,14 @@ export async function gradeBankQuiz(
     throw new TeachingPackageError('INVALID_REQUEST', 'this quiz is not a question-bank quiz');
   }
   // B-review minor 6: checked after the access and audience refusals (they keep their own
-  // answers), before Kafuo grades. The key can only refuse; the scope is the grant's.
-  if (grant.purpose === 'learner' && options.learnerKey !== grant.learnerKey) {
+  // answers), before Kafuo grades. The key can only refuse; the scope is the grant's. Only on
+  // a new-content (g5.v16) version, like the other `learner_changed` routes (B2): pinned
+  // versions grade exactly as before (the model read is the audience check's, cached).
+  if (
+    grant.purpose === 'learner' &&
+    options.learnerKey !== grant.learnerKey &&
+    allowsDevelopmentVisualActions({ version: await deps.teachingModelOf(grant) })
+  ) {
     throw new BankQuizLearnerChangedError();
   }
   try {
