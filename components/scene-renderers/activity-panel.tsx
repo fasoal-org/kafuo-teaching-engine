@@ -718,6 +718,40 @@ export function ActivityPanel({
     }
   }, [action.id, binding, sceneId, stageId]);
 
+  /**
+   * GTP fix-plan V1.1 F7-followup (D1-review Minor 6 ruling): a finished recheck also offers
+   * the ORIGINAL activity's explanation, read by the original's own submission key (its
+   * ledger) only when the learner opens it — projected under the current release rules, as
+   * the B3 read, never shown by itself.
+   */
+  const [originalExplanation, setOriginalExplanation] = useState<
+    string | 'loading' | 'unavailable' | null
+  >(null);
+  const openOriginalExplanation = useCallback(async () => {
+    const originalId = event.action.conditional?.after;
+    const key = originalId
+      ? loadAttemptLedger(partition, stageId, sceneId, originalId).currentKey
+      : null;
+    if (!originalId || !key) {
+      setOriginalExplanation('unavailable');
+      return;
+    }
+    setOriginalExplanation('loading');
+    const result = await readLearnerSubmission({
+      stageId,
+      sceneId,
+      submissionKey: key,
+      activityId: originalId,
+      learnerKey: binding.learnerKey,
+    });
+    if (!mountedRef.current || !isLearnerBindingCurrent(binding)) return;
+    const text =
+      result.kind === 'read' && !result.read.superseded
+        ? (result.read.outcome?.explanation ?? null)
+        : null;
+    setOriginalExplanation(text ?? 'unavailable');
+  }, [binding, event.action.conditional, partition, sceneId, stageId]);
+
   /** B3: "see that attempt" after a lineage refusal (read by key, shown only). */
   const seeThatAttempt = useCallback(async () => {
     if (!conflict) return;
@@ -1405,6 +1439,34 @@ export function ActivityPanel({
               )}
             </div>
           )}
+          {/* F7-followup (Minor 6 ruling): a finished recheck offers the original's
+              explanation behind its button (correct or incorrect), never by itself. */}
+          {hasRemote &&
+            action.conditional &&
+            (status === 'correct' || status === 'incorrect') &&
+            (typeof originalExplanation === 'string' &&
+            originalExplanation !== 'loading' &&
+            originalExplanation !== 'unavailable' ? (
+              <p
+                className="rounded-lg bg-blue-50 px-3 py-2 text-xs text-blue-800 dark:bg-blue-900/30 dark:text-blue-200"
+                data-testid="d1-original-explanation"
+              >
+                {originalExplanation}
+              </p>
+            ) : originalExplanation === 'unavailable' ? (
+              <p className="text-xs text-gray-500 dark:text-gray-400">
+                {t('activity.explanationUnavailable')}
+              </p>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void openOriginalExplanation()}
+                disabled={originalExplanation === 'loading'}
+                className="text-xs text-violet-700 underline disabled:opacity-50"
+              >
+                {t('activity.showOriginalExplanation')}
+              </button>
+            ))}
           <div className="flex items-center gap-2 pt-1">
             {hasRemote && (conflict || syncState === 'uncertain') && (
               <button

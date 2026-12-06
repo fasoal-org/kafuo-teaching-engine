@@ -260,3 +260,78 @@ describe('D1-review Minor 5: a timed-out activity offers its explanation, never 
     expect(buttonByText(host, 'activity.showExplanation')).toBeNull();
   });
 });
+
+describe('F7-followup (Minor 6 ruling): a finished recheck offers the original’s explanation', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  const recheck = {
+    ...numeric,
+    id: 'act-1-recheck',
+    conditional: { after: 'act-1', when: 'incorrect' },
+  } as unknown as ActivityAction;
+
+  async function answerOriginalWrong() {
+    const original = await render(
+      panel(
+        numeric,
+        vi.fn(async () => grade({ code: 'WRONG_VALUE' })),
+        vi.fn(),
+      ),
+    );
+    await answer(original, numeric, '7');
+    for (const root of roots.splice(0)) act(() => root.unmount());
+    document.body.innerHTML = '';
+  }
+
+  it.each(['correct', 'incorrect'] as const)(
+    'recheck %s: the original’s explanation waits behind its button, read by its own key',
+    async (status) => {
+      await answerOriginalWrong();
+      const fetchImpl = vi.fn(async () =>
+        Response.json({
+          recordState: 'recorded',
+          superseded: false,
+          currentSubmissionKey: null,
+          grade: null,
+          outcome: {
+            activityId: 'act-1',
+            status: 'incorrect',
+            recorded: true,
+            explanation: 'ORIGINAL-WORKED',
+          },
+        }),
+      );
+      vi.stubGlobal('fetch', fetchImpl);
+      const host = await render(
+        panel(
+          recheck,
+          vi.fn(async () => grade({ status })),
+          vi.fn(),
+          null,
+        ),
+      );
+      await answer(host, recheck, '56');
+      expect(host.textContent).not.toContain('ORIGINAL-WORKED');
+      expect(fetchImpl).not.toHaveBeenCalled();
+      await act(async () => buttonByText(host, 'activity.showOriginalExplanation')!.click());
+      await act(async () => {});
+      expect(testId(host, 'd1-original-explanation')?.textContent).toBe('ORIGINAL-WORKED');
+      const calls = fetchImpl.mock.calls as unknown as Array<[string, RequestInit]>;
+      expect(calls[0]![0]).toBe('/api/teaching-packages/learner-submission-reads');
+      expect(JSON.parse(String(calls[0]![1].body))).toMatchObject({ activityId: 'act-1' });
+    },
+  );
+
+  it('an ordinary activity (not a recheck) offers no such button', async () => {
+    const host = await render(
+      panel(
+        numeric,
+        vi.fn(async () => grade({ status: 'correct' })),
+        vi.fn(),
+        null,
+      ),
+    );
+    await answer(host, numeric, '42');
+    expect(buttonByText(host, 'activity.showOriginalExplanation')).toBeNull();
+  });
+});

@@ -1043,6 +1043,7 @@
     "timeUp": "Time is up",
     "continue": "Continue",
     "showExplanation": "Show the explanation",
+    "showOriginalExplanation": "Show how the first question is solved",
     "replaySlide": "Replay this slide",
     "tryAgain": "Try again",
     "reenter": {
