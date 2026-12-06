@@ -123,8 +123,26 @@ const D3_PARTICIPATION_CHANGES: ReadonlyArray<readonly [string, string]> = [
     'A `choice` activity carries `"options": [{ "label": "…", "value": "A" }, …]`. An option whose own label states a method of solving may carry `"tag": "strategy"`, and one whose own label states the link between two ideas `"tag": "connection"`; never tag an option whose label does not state it.',
   ],
 ];
-/** The participation section as DG5 W1 wrote it (the live snippet with D3, C4, C1, GT-05 undone). */
+/**
+ * GTP fix-plan V1.1 C-review M1: a label that is only a number is cited with its word; an
+ * open written answer restates the item, as [before, C-review text].
+ */
+const CREVIEW_M1_PARTICIPATION_CHANGES: ReadonlyArray<readonly [string, string]> = [
+  [
+    "cite that label in the prompt or restate the item's own text;",
+    "cite that label in the prompt (a label that is only a number with its word: «السؤال 3», «تدرّب 3») or restate the item's own text;",
+  ],
+  [
+    'is `"evaluation": "graded"` with that `authority` and no `key`;',
+    'is `"evaluation": "graded"` with that `authority` and no `key`, and its prompt restates the item\'s own text;',
+  ],
+];
+/**
+ * The participation section as DG5 W1 wrote it (the live snippet with C-review M1, D3, C4, C1
+ * and GT-05 undone).
+ */
 const PARTICIPATION_V16_SECTION_DG5 = [
+  ...CREVIEW_M1_PARTICIPATION_CHANGES,
   ...D3_PARTICIPATION_CHANGES,
   ...C4_PARTICIPATION_CHANGES,
   ...C1_PARTICIPATION_CHANGES,
@@ -482,6 +500,15 @@ export const LEDGER: LedgerEntry[] = [
     selects: (key) => isCell(key, { recipient: 'narration', part: 'system' }),
     apply: (text, key) =>
       D3_PARTICIPATION_CHANGES.reduce(
+        (current, [before, after]) => replaceOnce(current, before, after, key),
+        text,
+      ),
+  },
+  {
+    id: 'GTP fix-plan V1.1 C-review M1 citation (a number label with its word; an open answer restates the item)',
+    selects: (key) => isCell(key, { recipient: 'narration', part: 'system' }),
+    apply: (text, key) =>
+      CREVIEW_M1_PARTICIPATION_CHANGES.reduce(
         (current, [before, after]) => replaceOnce(current, before, after, key),
         text,
       ),

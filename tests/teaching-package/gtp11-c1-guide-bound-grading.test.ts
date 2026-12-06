@@ -42,7 +42,9 @@ const openActivity = (over: Record<string, unknown> = {}): ActivityAction =>
     id: 'a1',
     type: 'activity',
     pattern: 'reasoning_challenge',
-    prompt: 'اكتب برهان السؤال 3 بخطواته.',
+    // C-review M1 (changed fixture, labelled): an open answer binds only by restating the
+    // item's own text. Was: 'اكتب برهان السؤال 3 بخطواته.' (a citation alone).
+    prompt: 'السؤال 3: برهن أن الزاويتين المتقابلتين بالرأس متطابقتان',
     inputType: 'free_text',
     evaluation: 'graded',
     help: { explanation: 'شرح مولَّد لا يُرسل للمصحح' },
@@ -65,7 +67,12 @@ const guardOf = (items: BindableGuideItem[]) =>
   }) as unknown as GuideAnswerGuard;
 
 describe('C1 verifyActivityBinding: an open written answer bound to a guide model answer', () => {
-  it('binds a proof or possible item the prompt cites or restates', () => {
+  it('binds a proof or possible item the prompt restates (C-review M1: a citation alone does not)', () => {
+    expect(
+      verifyActivityBinding(openActivity({ prompt: 'اكتب برهان السؤال 3 بخطواته.' }), [
+        proofItem(),
+      ]),
+    ).toBeNull();
     expect(verifyActivityBinding(openActivity(), [proofItem()])).toMatchObject({
       authority: 'teacher_guide',
       binding: { source: 'guide_item', unitId: 'u-1', number: 3 },
@@ -138,7 +145,8 @@ describe('C1 at grade time (K7): the bound guide answer, never help.explanation'
     expect(graded.result.status).toBe('pending_review');
     expect(graded.gradingContext).toEqual({
       kind: 'activity_open',
-      questionText: 'اكتب برهان السؤال 3 بخطواته.',
+      // C-review M1 (changed with the fixture prompt, labelled).
+      questionText: 'السؤال 3: برهن أن الزاويتين المتقابلتين بالرأس متطابقتان',
       modelAnswer: GUIDE_PROOF,
       guideAnswerKind: 'proof',
     });

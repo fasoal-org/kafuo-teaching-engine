@@ -668,14 +668,27 @@ export function resolveGuideBinding(
   return distinct.size === 1 ? [...distinct.values()][0]! : null;
 }
 
-/** C2: the prompt names the item by its label as the slide names it («1A», «س11b»). */
+/**
+ * GTP fix-plan V1.1 C-review M1: the phrase that makes a bare number a citation — «السؤال»,
+ * «تدرّب», «تمرين», «بند», «س», «Question», «Exercise», «Q», «#» (an optional و/ف/ب/ل and
+ * «ال» before an Arabic word, an optional «رقم» or `:`/`.`/`-` after it).
+ */
+const NUMBER_CITATION =
+  '(?:(?<![\\p{L}\\p{N}])[وفبل]?(?:ال)?(?:سؤال|تدريب|تدرب|تمرين|بند)|(?<![\\p{L}\\p{N}])[وفبل]?س|(?<![\\p{L}\\p{N}])(?:question|exercise|ex|item|q)|#)\\s*(?:رقم\\s*)?[:.\\-]?\\s*';
+const TASHKEEL = /[ً-ْٰـ]/gu;
+
+/**
+ * C2: the prompt names the item by its label as the slide names it («1A», «س11b»). C-review
+ * M1: a label that is only a number is cited only with a citation phrase («السؤال 3»,
+ * «تدرّب ٣», «س3»): a bare «3» in «اذكر 3 أسباب» is not a citation.
+ */
 function citesItem(prompt: string, item: BindableGuideItem): boolean {
   const label = normalizeDigits(item.display).replace(/\s+/gu, '');
   if (label === '') return false;
   const escaped = label.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
-  return new RegExp(`(?<![\\p{L}\\p{N}])${escaped}(?![\\p{L}\\p{N}])`, 'u').test(
-    normalizeDigits(prompt),
-  );
+  const text = normalizeDigits(prompt).replace(TASHKEEL, '');
+  const prefix = /^\d+$/u.test(label) ? NUMBER_CITATION : '(?<![\\p{L}\\p{N}])';
+  return new RegExp(`${prefix}${escaped}(?![\\p{L}\\p{N}])`, 'iu').test(text);
 }
 
 /**
@@ -738,7 +751,12 @@ function verifyOpenAnswerBinding(
   const item = resolveGuideBinding(raw, items);
   const binding = item ? canonicalGuideBinding(item) : null;
   if (!item || !binding || !guideWrittenAnswerOf(item)) return null;
-  if (!promptNamesItem(activity.prompt, item)) return null;
+  // C-review M1: an open answer has no key to cross-check, so a citation is not enough: the
+  // prompt restates the item's own question text.
+  const prompt = typeof activity.prompt === 'string' ? activity.prompt : '';
+  if (item.questionText === '' || !restatesBookItem(prompt, item.questionText, item.number)) {
+    return null;
+  }
   return { authority: 'teacher_guide', binding, item };
 }
 

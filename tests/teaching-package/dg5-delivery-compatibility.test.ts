@@ -359,7 +359,9 @@ describe('WP4-T3 server activity grader (pure part)', () => {
       letter: null,
       display: '3',
       modelAnswer: { kind: 'possible' as const, text },
-      questionText: '',
+      // C-review M1 (changed fixture, labelled): an open answer binds only by restating the
+      // item's own text, so the item carries it. Was: '' (bound by the «السؤال 3» citation).
+      questionText: 'لماذا يجف الماء في الشمس أسرع؟',
     });
     const evidence = (text = GUIDE) => ({ guideItems: [guideItem(text)] });
     const open = {
@@ -407,7 +409,10 @@ describe('WP4-T3 server activity grader (pure part)', () => {
       gradeActivityInScenes(bare as never, 'scene-1', 'act-open', 'x', false, {}, evidence()),
     ).not.toHaveProperty('gradingContext');
     // Capped at 4000 characters each.
-    const long = [slide([{ ...open, prompt: `السؤال 3 ${'س'.repeat(1000)}` }])];
+    // C-review M1 (labelled): the long prompt restates the item too.
+    const long = [
+      slide([{ ...open, prompt: `لماذا يجف الماء في الشمس أسرع؟ ${'س'.repeat(1000)}` }]),
+    ];
     const context = gradeActivityInScenes(
       long as never,
       'scene-1',
