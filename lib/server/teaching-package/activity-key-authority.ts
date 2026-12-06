@@ -17,8 +17,9 @@
  *   one: the guide's own approximate reading); a unit the guide states is stated by the key
  *   too; an expression key is the approved one as written (terms in any order); a choice or
  *   text key on a number item states that number exactly. A book CHOICE (its letter names
- *   the book's own options) and a true/false key (its stem cannot be compared with the book
- *   statement here) are never verified.
+ *   the book's own options, whose texts the guide answer does not carry) is never verified.
+ *   GTP fix-plan V1.1 C1: a true/false key is verified only through its binding to a guide
+ *   `bool` item whose statement the prompt restates (`verifyTrueFalseBinding`).
  * - `deterministic_calculation`: the prompt is one supported cue («كم ناتج», «احسب», …)
  *   followed by ONE closed, unambiguous calculation (no variable, no unit; no implicit
  *   multiplication after a division, no percent sign, no unary minus before a power) the
@@ -603,6 +604,32 @@ function verifyOpenAnswerBinding(
 }
 
 /**
+ * GTP fix-plan V1.1 C1: a true/false key is bound to ONE guide `bool` item only when the
+ * activity's statement RESTATES the book's own statement (the check-quiz statement rule: its
+ * question text, no added or dropped negation). Citing the label is not enough: an altered
+ * statement would flip the answer. The key is the guide's truth value. Otherwise `null`.
+ */
+function verifyTrueFalseBinding(
+  activity: KeyedActivity,
+  raw: unknown,
+  items: readonly BindableGuideItem[],
+): VerifiedActivityBinding | null {
+  const key = activity.key;
+  if (key?.kind !== 'true_false' || typeof key.value !== 'boolean') return null;
+  if (!isRecord(raw) || raw.source !== 'guide_item') return null;
+  const item = resolveGuideBinding(raw, items);
+  const binding = item ? canonicalGuideBinding(item) : null;
+  if (!item || !binding || item.answer?.type !== 'bool' || item.answer.value !== key.value) {
+    return null;
+  }
+  const prompt = typeof activity.prompt === 'string' ? activity.prompt : '';
+  if (item.questionText === '' || !restatesBookItem(prompt, item.questionText, item.number)) {
+    return null;
+  }
+  return { authority: 'teacher_guide', binding, item };
+}
+
+/**
  * C2: the ONE function both the generation gate and the grader call. An activity's key is
  * checked against its binding only:
  * - `guide_item`: the named item is one of `items`, the prompt cites or restates it, and the
@@ -622,6 +649,7 @@ export function verifyActivityBinding(
   if (activity.evaluation === 'graded') return verifyOpenAnswerBinding(activity, items);
   if (activity.evaluation !== 'deterministic') return null;
   const raw = activity.authority;
+  if (activity.key?.kind === 'true_false') return verifyTrueFalseBinding(activity, raw, items);
   if (isRecord(raw) && raw.source === 'guide_item') {
     const item = resolveGuideBinding(raw, items);
     const binding = item ? canonicalGuideBinding(item) : null;

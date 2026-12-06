@@ -151,3 +151,80 @@ describe('C1 at grade time (K7): the bound guide answer, never help.explanation'
     ).toBeUndefined();
   });
 });
+
+// GTP fix-plan V1.1 C1: a true/false activity is bound to a guide `bool` item only when its
+// statement RESTATES the book's own statement (no added or dropped negation): citing the
+// item's label is not enough (an altered statement would flip the answer).
+describe('C1 true/false: bound to a guide bool item that the statement restates', () => {
+  const STATEMENT = 'الزاويتان المتقابلتان بالرأس متطابقتان دائما';
+  const boolItem = (value: boolean): BindableGuideItem => ({
+    contentUnitId: 'u-1',
+    number: 2,
+    letter: null,
+    display: '2',
+    answer: { type: 'bool', value },
+    questionText: STATEMENT,
+  });
+  const tf = (over: Record<string, unknown> = {}): ActivityAction =>
+    ({
+      id: 'a1',
+      type: 'activity',
+      pattern: 'understanding_check',
+      prompt: `صح أم خطأ: ${STATEMENT}`,
+      inputType: 'true_false',
+      evaluation: 'deterministic',
+      key: { kind: 'true_false', value: true },
+      authority: { source: 'guide_item', item: '2' },
+      ...over,
+    }) as unknown as ActivityAction;
+
+  it('a restated statement whose key is the guide value is teacher_guide authority', () => {
+    expect(verifyActivityBinding(tf(), [boolItem(true)])).toMatchObject({
+      authority: 'teacher_guide',
+      binding: { source: 'guide_item', unitId: 'u-1', number: 2 },
+    });
+  });
+
+  it('cited but not restated, negation flipped, another value or no binding: none', () => {
+    expect(
+      verifyActivityBinding(tf({ prompt: 'السؤال 2: الزاويتان متكاملتان دائما' }), [
+        boolItem(true),
+      ]),
+    ).toBeNull();
+    expect(
+      verifyActivityBinding(tf({ prompt: `صح أم خطأ: ليس ${STATEMENT}` }), [boolItem(true)]),
+    ).toBeNull();
+    expect(verifyActivityBinding(tf(), [boolItem(false)])).toBeNull();
+    expect(verifyActivityBinding(tf({ authority: undefined }), [boolItem(true)])).toBeNull();
+  });
+
+  it('grades through the stored binding', () => {
+    const scenes = [
+      {
+        id: 'scene-1',
+        type: 'slide',
+        title: 'T',
+        sourceContentUnitIds: ['u-1'],
+        content: { type: 'slide', canvas: { elements: [{ id: 'el', type: 'text' }] } },
+        actions: [
+          { id: 's', type: 'speech', text: 'نص' },
+          tf({ authority: { source: 'guide_item', unitId: 'u-1', number: 2 } }),
+        ],
+      },
+    ] as never;
+    const status = (response: string) =>
+      gradeActivityInScenes(
+        scenes,
+        'scene-1',
+        'a1',
+        response,
+        false,
+        {},
+        {
+          guideItems: [boolItem(true)],
+        },
+      ).result.status;
+    expect(status('true')).toBe('correct');
+    expect(status('false')).toBe('incorrect');
+  });
+});
