@@ -1,0 +1,148 @@
+/**
+ * GTP fix-plan V1.1 E1 (WB05, WB11): selective removal of slide marks. An optional `until`
+ * (an action id of the same scene, later in the list) on `annotate` and `reveal`: the mark
+ * (or the reveal's elements: re-hide) goes away when the `until` action starts. As every
+ * lecture mark, the state is a pure function of the action prefix (`lectureMarksBefore`):
+ * the store removes the mark at the cursor of its `until` action (plan §5 E1: that action is
+ * starting there), so a jump to it never flashes the mark. A re-hidden element stays shown while another
+ * reveal that names it is still active. An `until` that names no later action is ignored
+ * at playback (the mark lives to the scene end, today's behaviour) and is a validation
+ * finding at the write boundary.
+ */
+import { describe, expect, it } from 'vitest';
+
+import type { Action } from '@openmaic/dsl';
+import { hiddenElementIdsFor, lectureMarksBefore } from '@/lib/choreography/lecture-marks';
+import {
+  MARK_UNTIL_CAPABILITY,
+  VISUAL_DELIVERY_COMPATIBILITY,
+  projectActionsFor,
+} from '@/lib/delivery/visual-action-compatibility';
+import { validateSceneActionStructure } from '@/lib/server/teaching-package/action-validation';
+import type { AppScene } from '@/lib/types/stage';
+
+const speech = (id: string): Action => ({ id, type: 'speech', text: 'كلمة' }) as Action;
+
+const ACTIONS: Action[] = [
+  speech('s0'),
+  { id: 'an1', type: 'annotate', elementId: 'el-eq', mark: 'circle', until: 's2' } as Action,
+  { id: 'rv1', type: 'reveal', elementIds: ['el-a', 'el-b'], until: 's2' } as Action,
+  { id: 'rv2', type: 'reveal', elementIds: ['el-b'] } as Action,
+  speech('s1'),
+  speech('s2'),
+  speech('s3'),
+];
+
+const marksAt = (index: number) => lectureMarksBefore(ACTIONS, index);
+
+describe('lectureMarksBefore with until (E1)', () => {
+  it('a mark shows up to the cursor before its until action and is gone at that cursor', () => {
+    expect(marksAt(1).annotations).toEqual([]);
+    expect(marksAt(2).annotations.map((a) => a.id)).toEqual(['an1']);
+    expect(marksAt(4).annotations.map((a) => a.id)).toEqual(['an1']);
+    expect(marksAt(5).annotations).toEqual([]);
+    expect(marksAt(7).annotations).toEqual([]);
+  });
+
+  it('re-hides a revealed element at its until, unless another active reveal still shows it', () => {
+    expect(marksAt(4).revealedElementIds).toEqual(['el-a', 'el-b']);
+    expect(marksAt(5).revealedElementIds).toEqual(['el-b']);
+    expect(hiddenElementIdsFor(ACTIONS, marksAt(5).revealedElementIds)).toEqual(['el-a']);
+  });
+
+  it('ignores an until that names no later action (the mark lives to the scene end)', () => {
+    const actions: Action[] = [
+      speech('s0'),
+      { id: 'an1', type: 'annotate', elementId: 'el-eq', mark: 'box', until: 's0' } as Action,
+      { id: 'an2', type: 'annotate', elementId: 'el-eq', mark: 'box', until: 'gone' } as Action,
+      speech('s1'),
+    ];
+    expect(lectureMarksBefore(actions, 4).annotations.map((a) => a.id)).toEqual(['an1', 'an2']);
+  });
+
+  it('is unchanged for marks without until (today)', () => {
+    const plain: Action[] = [
+      speech('s0'),
+      { id: 'an1', type: 'annotate', elementId: 'el-eq', mark: 'box' } as Action,
+      { id: 'rv1', type: 'reveal', elementIds: ['el-a'] } as Action,
+      speech('s1'),
+    ];
+    expect(lectureMarksBefore(plain, 4)).toEqual({
+      revealedElementIds: ['el-a'],
+      annotations: [plain[1]],
+    });
+  });
+});
+
+describe('until at the write boundary (E1)', () => {
+  const sceneWith = (actions: Action[]): AppScene =>
+    ({
+      id: 'scene-1',
+      stageId: 'stage-1',
+      type: 'slide',
+      title: 'Scene',
+      order: 1,
+      content: {
+        type: 'slide',
+        canvas: {
+          id: 'c',
+          viewportSize: 1000,
+          viewportRatio: 0.5625,
+          theme: {},
+          elements: [
+            { id: 'el-eq', type: 'text', content: '<p>y = mx</p>' },
+            { id: 'el-a', type: 'text', content: '<p>a</p>' },
+          ],
+        },
+      },
+      actions,
+    }) as unknown as AppScene;
+
+  it('accepts an until that names a later action of the scene', () => {
+    const findings = validateSceneActionStructure([
+      sceneWith([
+        { id: 'an1', type: 'annotate', elementId: 'el-eq', mark: 'box', until: 's1' } as Action,
+        { id: 'rv1', type: 'reveal', elementIds: ['el-a'], until: 's1' } as Action,
+        speech('s1'),
+      ]),
+    ]);
+    expect(findings).toEqual([]);
+  });
+
+  it('refuses a malformed until, and one that names no later action', () => {
+    const findings = validateSceneActionStructure([
+      sceneWith([
+        speech('s0'),
+        { id: 'an1', type: 'annotate', elementId: 'el-eq', mark: 'box', until: 's0' } as Action,
+        {
+          id: 'an2',
+          type: 'annotate',
+          elementId: 'el-eq',
+          mark: 'box',
+          until: 7,
+        } as unknown as Action,
+        { id: 'rv1', type: 'reveal', elementIds: ['el-a'], until: 'gone' } as Action,
+      ]),
+    ]);
+    expect(findings.map((f) => [f.actionId, f.code, f.path])).toEqual([
+      ['an1', 'ACTION_REFERENCE_INVALID', '/until'],
+      ['an2', 'ACTION_STRUCTURE_INVALID', '/until'],
+      ['rv1', 'ACTION_REFERENCE_INVALID', '/until'],
+    ]);
+  });
+});
+
+describe('until on the delivery list (E1)', () => {
+  it('joins the list under its own capability; a client without it gets today’s marks', () => {
+    expect(VISUAL_DELIVERY_COMPATIBILITY).toContainEqual({
+      kind: 'field',
+      actionTypes: ['annotate', 'reveal'],
+      field: 'until',
+      capability: MARK_UNTIL_CAPABILITY,
+    });
+    const both = new Set(['annotate_v1', 'reveal_v1']);
+    expect(projectActionsFor(ACTIONS, both).some((action) => 'until' in action)).toBe(false);
+    const all = new Set(['annotate_v1', 'reveal_v1', MARK_UNTIL_CAPABILITY]);
+    expect(projectActionsFor(ACTIONS, all)).toBe(ACTIONS);
+  });
+});

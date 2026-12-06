@@ -17,6 +17,7 @@
  * | `target` field | spotlight, laser | `action_target_v1` |
  * | `anchor` field | spotlight, laser, annotate, reveal | `speech_timing_v1` |
  * | `audioProvenance.measuredDurationMs` | speech | `speech_timing_v1` |
+ * | `until` field (GTP V1.1 E1) | annotate, reveal | `mark_until_v1` |
  *
  * The projection is the identity (the SAME object) for a payload with none of them, so
  * every existing package is delivered byte for byte as before.
@@ -41,12 +42,14 @@ export const ANNOTATE_CAPABILITY = 'annotate_v1';
 export const REVEAL_CAPABILITY = 'reveal_v1';
 export const ACTION_TARGET_CAPABILITY = 'action_target_v1';
 export const SPEECH_TIMING_CAPABILITY = 'speech_timing_v1';
+export const MARK_UNTIL_CAPABILITY = 'mark_until_v1';
 
 export type VisualDeliveryCapability =
   | typeof ANNOTATE_CAPABILITY
   | typeof REVEAL_CAPABILITY
   | typeof ACTION_TARGET_CAPABILITY
-  | typeof SPEECH_TIMING_CAPABILITY;
+  | typeof SPEECH_TIMING_CAPABILITY
+  | typeof MARK_UNTIL_CAPABILITY;
 
 export type DeliveryCompatibilityEntry =
   | { kind: 'action'; actionType: string; capability: VisualDeliveryCapability }
@@ -75,6 +78,14 @@ export const VISUAL_DELIVERY_COMPATIBILITY: readonly DeliveryCompatibilityEntry[
     capability: SPEECH_TIMING_CAPABILITY,
   },
   { kind: 'provenance', field: 'measuredDurationMs', capability: SPEECH_TIMING_CAPABILITY },
+  // GTP fix-plan V1.1 E1 (DSL 0.11.9): a client without it keeps today's marks (to the
+  // scene end, never re-hidden).
+  {
+    kind: 'field',
+    actionTypes: ['annotate', 'reveal'],
+    field: 'until',
+    capability: MARK_UNTIL_CAPABILITY,
+  },
 ];
 
 /** The DG4 list followed by the DG5 action entries: what the projection applies. */

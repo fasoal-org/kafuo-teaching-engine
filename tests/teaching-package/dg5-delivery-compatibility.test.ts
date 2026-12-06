@@ -77,8 +77,11 @@ const NONE = new Set<string>();
 const ALL = new Set([PAUSE_CAPABILITY, ACTIVITY_CAPABILITY, TYPED_ANSWER_CAPABILITY]);
 
 describe('the DG4 list is unchanged; DG5 entries are applied after it', () => {
-  it('VISUAL_DELIVERY_COMPATIBILITY still names exactly the five DG4 entries', () => {
-    expect(VISUAL_DELIVERY_COMPATIBILITY).toHaveLength(5);
+  it('VISUAL_DELIVERY_COMPATIBILITY names the five DG4 entries plus the E1 until field', () => {
+    // EXPECTATION CHANGED (GTP fix-plan V1.1 E1): the five DG4 entries plus the mark `until`
+    // field (DSL 0.11.9); still no DG5 entry in this list.
+    expect(VISUAL_DELIVERY_COMPATIBILITY).toHaveLength(6);
+    expect(VISUAL_DELIVERY_COMPATIBILITY[5]).toMatchObject({ field: 'until' });
     expect(VISUAL_DELIVERY_COMPATIBILITY.map((entry) => entry.capability)).not.toContain(
       PAUSE_CAPABILITY,
     );

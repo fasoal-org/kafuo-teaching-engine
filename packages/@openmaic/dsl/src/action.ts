@@ -79,7 +79,8 @@ export interface LaserAction extends ActionBase {
 /**
  * Annotate — a teaching mark bound to an existing slide element (GTP DG4-WP3,
  * FR-WB05). Drawn in a lecture-owned overlay: the slide element is never changed,
- * so removing the mark leaves the content intact. Lives until the scene ends.
+ * so removing the mark leaves the content intact. Lives until the scene ends, or until
+ * its `until` action starts.
  */
 export interface AnnotateAction extends ActionBase {
   type: 'annotate';
@@ -91,6 +92,11 @@ export interface AnnotateAction extends ActionBase {
   label?: string;
   color?: string; // default '#e8590c'
   anchor?: ActionAnchor;
+  /**
+   * The id of a later action of the same scene: the mark is removed when that action
+   * starts (GTP V1.1 E1, FR-WB05/WB11). Absent: the mark lives until the scene ends.
+   */
+  until?: string;
 }
 
 /**
@@ -103,6 +109,12 @@ export interface RevealAction extends ActionBase {
   type: 'reveal';
   elementIds: string[];
   anchor?: ActionAnchor;
+  /**
+   * The id of a later action of the same scene: the elements are hidden again when that
+   * action starts, unless another active reveal still shows them (GTP V1.1 E1, re-hide).
+   * Absent: they stay shown until the scene ends.
+   */
+  until?: string;
 }
 
 // ==================== Interactive teaching (additive, GTP DG5) ====================

@@ -12,7 +12,11 @@
  */
 import { create } from 'zustand';
 import type { Action, AnnotateAction, RevealAction } from '@openmaic/dsl';
-import { lectureMarksBefore, type LectureMarksState } from '@/lib/choreography/lecture-marks';
+import {
+  endsLectureMark,
+  lectureMarksBefore,
+  type LectureMarksState,
+} from '@/lib/choreography/lecture-marks';
 
 interface LectureMarksStore extends LectureMarksState {
   sceneId: string | null;
@@ -59,6 +63,21 @@ export function restoreLectureMarksAt(
   const current = useLectureMarksStore.getState();
   if (isEmpty(next) && isEmpty(current)) return;
   useLectureMarksStore.setState({ sceneId: sceneId ?? null, ...next });
+}
+
+/**
+ * GTP fix-plan V1.1 E1: the action at `index` of scene `sceneId` starts; the marks whose
+ * `until` names it end (a reveal's elements are hidden again unless another active reveal
+ * still shows them): the prefix state at that cursor; the action's own mark plays next. A
+ * no-op unless some mark of the scene names that action.
+ */
+export function endLectureMarksAt(
+  sceneId: string,
+  actions: readonly Action[],
+  index: number,
+): void {
+  if (!endsLectureMark(actions, index)) return;
+  useLectureMarksStore.setState({ sceneId, ...lectureMarksBefore(actions, index) });
 }
 
 /** Drop every mark (a scene starts from its beginning, or the playback is reset). */

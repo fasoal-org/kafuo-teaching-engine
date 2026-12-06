@@ -89,6 +89,7 @@ import {
 import { useCanvasStore } from '@/lib/store/canvas';
 import {
   applyLectureMark,
+  endLectureMarksAt,
   resetLectureMarks,
   restoreLectureMarksAt,
 } from '@/lib/store/lecture-marks';
@@ -1020,6 +1021,13 @@ export class PlaybackEngine {
 
     this.actionIndex++;
     this.closeLectureBoardAtCue(action);
+    // GTP V1.1 E1: the marks whose `until` names this action end as it starts (a no-op for
+    // every scene without `until`); its own mark, if any, plays next.
+    endLectureMarksAt(
+      current.sceneId,
+      this.scenes[this.sceneIndex]?.actions ?? [],
+      this.actionIndex - 1,
+    );
 
     switch (action.type) {
       case 'speech': {

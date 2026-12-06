@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "description": "GTP Fix Plan V1.1 Phase 8 numeric bar: synthetic lessons with known clip durations (media ms) and 36 labelled cues. A cue's onsetMs / endMs are lesson media times: the sum of the clip durations before the speech it belongs to, plus its position in that clip; the lesson clock holds between clips (a board wait, an activity, a learner pause), so an effect that clears inside such a wait ends at the clip end before it. Effects (spotlight, laser) have an end; drawings only an onset. seekTo lists the speeches each seek run jumps to. Lesson E (E-review M1): a cap-only laser before an activity, a held laser before a learner pause (the learner takes 4 s in the test), and a held laser whose cap is partly used by a board open (500 media ms). No audio bytes, no TTS: clips are synthetic durations played by the test's fake clip player.",
+  "description": "GTP Fix Plan V1.1 Phase 8 numeric bar: synthetic lessons with known clip durations (media ms) and 38 labelled cues. A cue's onsetMs / endMs are lesson media times: the sum of the clip durations before the speech it belongs to, plus its position in that clip; the lesson clock holds between clips (a board wait, an activity, a learner pause), so an effect that clears inside such a wait ends at the clip end before it. Effects (spotlight, laser) have an end; drawings only an onset. seekTo lists the speeches each seek run jumps to. Lesson E (E-review M1): a cap-only laser before an activity, a held laser before a learner pause (the learner takes 4 s in the test), and a held laser whose cap is partly used by a board open (500 media ms). Lesson F (V1.1 E3 + E1): the action list the E3 split produces for a spotlight anchored mid-sentence (f2 split into f2 + f2__cue1, each its own clip; the spotlight c1 starts at that clip boundary), and an annotate mark m1 that ends when its until action f3 starts (a mark has an onset and an end). No audio bytes, no TTS: clips are synthetic durations played by the test's fake clip player.",
   "rules": {
     "laserCapMs": 2500,
     "drawStaggerMs": 900,
@@ -153,6 +153,22 @@
         { "id": "lp", "kind": "laser", "onsetMs": 9000, "endMs": 11000 },
         { "id": "t1", "kind": "drawing", "onsetMs": 9000 },
         { "id": "se3", "kind": "spotlight", "onsetMs": 13000, "endMs": 15000 }
+      ]
+    },
+    {
+      "id": "F-split-cue-and-until",
+      "seekTo": ["f2"],
+      "actions": [
+        { "t": "speech", "id": "f1", "clipMs": 3000 },
+        { "t": "annotate", "id": "m1", "until": "f3" },
+        { "t": "speech", "id": "f2", "clipMs": 2000 },
+        { "t": "spotlight", "id": "c1" },
+        { "t": "speech", "id": "f2__cue1", "clipMs": 2500 },
+        { "t": "speech", "id": "f3", "clipMs": 2000 }
+      ],
+      "cues": [
+        { "id": "m1", "kind": "mark", "onsetMs": 3000, "endMs": 7500 },
+        { "id": "c1", "kind": "spotlight", "onsetMs": 5000, "endMs": 7500 }
       ]
     }
   ]

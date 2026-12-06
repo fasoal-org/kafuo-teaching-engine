@@ -112,6 +112,14 @@ describe('the compatibility list', () => {
         capability: 'speech_timing_v1',
       },
       { kind: 'provenance', field: 'measuredDurationMs', capability: 'speech_timing_v1' },
+      // EXPECTATION CHANGED (GTP fix-plan V1.1 E1, DSL 0.11.9): the mark `until` field joins
+      // the list in the change that adds it, under its own capability.
+      {
+        kind: 'field',
+        actionTypes: ['annotate', 'reveal'],
+        field: 'until',
+        capability: 'mark_until_v1',
+      },
     ]);
   });
 

@@ -186,6 +186,58 @@ describe('jump, replay and reload rebuild the prefix only (WP4 T3)', () => {
   });
 });
 
+// GTP fix-plan V1.1 E1 (WB05, WB11): `until` removes a mark (re-hides a reveal) when the
+// named action starts; the live store equals the prefix rule at every cursor.
+describe('E1: until removes a mark live, and a jump or reload restores the same', () => {
+  const UNTIL: Action[] = [
+    speech('s0'),
+    { id: 'an1', type: 'annotate', elementId: 'el-eq', mark: 'circle', until: 's2' } as Action,
+    { id: 'rv1', type: 'reveal', elementIds: ['el-a', 'el-b'], until: 's2' } as Action,
+    { id: 'rv2', type: 'reveal', elementIds: ['el-b'] } as Action,
+    speech('s1'),
+    speech('s2'),
+  ];
+
+  it('live: the mark and the reveal end when s2 starts; el-b stays shown by the other reveal', async () => {
+    const engine = playback([scene('scene-1', UNTIL)]);
+    engine.start();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(marksOf('scene-1').annotations.map((a) => a.id)).toEqual(['an1']);
+    expect(marksOf('scene-1').revealedElementIds).toEqual(['el-a', 'el-b']);
+    // s1 dwells 2 s, then s2 starts: an1 and rv1 end.
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(marksOf('scene-1').annotations).toEqual([]);
+    expect(marksOf('scene-1').revealedElementIds).toEqual(['el-b']);
+    expect(hiddenElementIdsFor(UNTIL, marksOf('scene-1').revealedElementIds)).toEqual(['el-a']);
+  });
+
+  it('jump and reload restore the prefix rule (shown before the until cursor, gone at it)', async () => {
+    const engine = playback([scene('scene-1', UNTIL)]);
+    expect(await engine.jumpToAction(4, { autoplay: false })).toBe(true);
+    expect(marksOf('scene-1').annotations.map((a) => a.id)).toEqual(['an1']);
+    engine.restoreFromSnapshot({
+      sceneIndex: 0,
+      actionIndex: 5,
+      consumedDiscussions: [],
+      sceneId: 'scene-1',
+    });
+    expect(marksOf('scene-1').annotations).toEqual([]);
+    expect(marksOf('scene-1').revealedElementIds).toEqual(['el-b']);
+  });
+
+  it('a jump to the until action never shows the ended mark (no flash)', async () => {
+    const writes: string[][] = [];
+    const engine = playback([scene('scene-1', UNTIL)]);
+    const unsubscribe = useLectureMarksStore.subscribe((state) =>
+      writes.push(state.annotations.map((a) => a.id)),
+    );
+    expect(await engine.jumpToAction(5, { autoplay: true })).toBe(true);
+    await vi.advanceTimersByTimeAsync(100);
+    unsubscribe();
+    expect(writes.flat()).not.toContain('an1');
+  });
+});
+
 describe("today's scenes never touch the marks store", () => {
   it('plays, jumps and reloads a scene without reveal / annotate with no marks write', async () => {
     const writes = vi.fn();

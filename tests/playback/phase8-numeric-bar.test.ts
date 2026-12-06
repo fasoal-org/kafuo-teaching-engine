@@ -1,7 +1,8 @@
 /**
  * GTP Fix Plan V1.1 Phase 8 numeric bar (plan §5 Phase E, D-S thresholds), on fixtures:
  * `tests/fixtures/phase8-sync-cues.v1.json` holds synthetic lessons with known clip
- * durations and 36 labelled cues (spotlights, lasers, board drawings). Each lesson is played
+ * durations and 38 labelled cues (spotlights, lasers, board drawings, and since V1.1 E1/E3 an
+ * `until` mark and a split-at-cue spotlight in lesson F). Each lesson is played
  * by the real `PlaybackEngine` + `ActionEngine` + lecture board store against a fake clip
  * player (media time = wall × rate, `ended` at the clip's duration; no bytes, no TTS) at
  * 0.75×, 1× and 1.5×, in four runs:
@@ -25,9 +26,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { StageStore } from '@/lib/api/stage-api';
 import { ActionEngine } from '@/lib/action/engine';
+import { placeAuthoredCues } from '@/lib/choreography/authored-cues';
 import { endLectureBoard } from '@/lib/action/lecture-board';
 import { PlaybackEngine } from '@/lib/playback/engine';
 import { useCanvasStore } from '@/lib/store/canvas';
+import { resetLectureMarks, useLectureMarksStore } from '@/lib/store/lecture-marks';
 import type { Action } from '@/lib/types/action';
 import type { Scene } from '@/lib/types/stage';
 import fixture from '../fixtures/phase8-sync-cues.v1.json';
@@ -57,8 +60,15 @@ type FixtureAction = {
   clipMs?: number;
   words?: number;
   formed?: boolean;
+  /** V1.1 E1: the action id that ends an annotate mark. */
+  until?: string;
 };
-type Cue = { id: string; kind: 'spotlight' | 'laser' | 'drawing'; onsetMs: number; endMs?: number };
+type Cue = {
+  id: string;
+  kind: 'spotlight' | 'laser' | 'drawing' | 'mark';
+  onsetMs: number;
+  endMs?: number;
+};
 type Lesson = { id: string; seekTo: string[]; actions: FixtureAction[]; cues: Cue[] };
 /** GTP V1.1 E-review M1: the learner's time on an activity or a learner pause (wall ms). */
 const LEARNER_MS = 4000;
@@ -84,6 +94,14 @@ function toAction(a: FixtureAction): Action {
     case 'spotlight':
     case 'laser':
       return { id: a.id, type: a.t, elementId: a.id } as Action;
+    case 'annotate':
+      return {
+        id: a.id,
+        type: 'annotate',
+        elementId: a.id,
+        mark: 'circle',
+        ...(a.until ? { until: a.until } : {}),
+      } as Action;
     case 'wb_open':
       return { id: a.id, type: 'wb_open' } as Action;
     case 'text':
@@ -218,6 +236,20 @@ class Run {
       }
       previous = next;
     });
+    // V1.1 E1: an annotate mark is on from the moment it is drawn until removed.
+    let marks: string[] = [];
+    const unsubscribeMarks = useLectureMarksStore.subscribe((state) => {
+      const next = state.annotations.map((a) => a.id);
+      const at = this.clock();
+      for (const id of next) if (!marks.includes(id)) this.observed(id).on.push(at);
+      for (const id of marks) if (!next.includes(id)) this.observed(id).off.push(at);
+      marks = next;
+    });
+    const unsubscribeCanvas = this.unsubscribe;
+    this.unsubscribe = () => {
+      unsubscribeCanvas();
+      unsubscribeMarks();
+    };
   }
 
   private snapshot() {
@@ -306,6 +338,7 @@ class Run {
   dispose(): void {
     this.unsubscribe();
     this.engine.stop();
+    resetLectureMarks();
   }
 }
 
@@ -392,11 +425,26 @@ describe('Phase 8 numeric bar (fixtures, no spend)', () => {
     endLectureBoard();
     useCanvasStore.getState().clearAllEffects();
     useCanvasStore.setState({ whiteboardOpen: false, whiteboardClearing: false });
+    resetLectureMarks();
   });
   afterEach(() => vi.useRealTimers());
 
   it('the fixture holds at least 30 labelled cues', () => {
     expect(LESSONS.reduce((n, lesson) => n + lesson.cues.length, 0)).toBeGreaterThanOrEqual(30);
+  });
+
+  it('V1.1 E3: lesson F is the list the authored-cue split produces (c1 at the clip boundary)', () => {
+    const authored = [
+      { id: 'f1', type: 'speech', text: 'first sentence.' },
+      { id: 'm1', type: 'annotate', elementId: 'm1', mark: 'circle', until: 'f3' },
+      { id: 'c1', type: 'spotlight', elementId: 'c1', anchor: { text: 'second half' } },
+      { id: 'f2', type: 'speech', text: 'first half then second half.' },
+      { id: 'f3', type: 'speech', text: 'last sentence.' },
+    ] as unknown as Parameters<typeof placeAuthoredCues>[0];
+    const placed = placeAuthoredCues(authored);
+    const lesson = LESSONS.find((item) => item.id === 'F-split-cue-and-until')!;
+    expect(placed.split).toBe(1);
+    expect(placed.actions.map((action) => action.id)).toEqual(lesson.actions.map((a) => a.id));
   });
 
   it('a pause inside a landing step: the waiting drawings land with the media time they had left', async () => {

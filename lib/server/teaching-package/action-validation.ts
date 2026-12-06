@@ -382,5 +382,29 @@ function visualAdditionFindings(
       }
     }
   }
+
+  // GTP fix-plan V1.1 E1: `until` names a later action of the same scene (the mark ends,
+  // or the reveal re-hides, when that action starts).
+  if (record.until !== undefined && (action.type === 'annotate' || action.type === 'reveal')) {
+    const until = record.until;
+    if (typeof until !== 'string' || until === '') {
+      out.push({
+        ...identity,
+        code: 'ACTION_STRUCTURE_INVALID',
+        path: '/until',
+        message: `${where} has a malformed until`,
+      });
+    } else {
+      const at = actions.indexOf(action);
+      if (!actions.some((candidate, index) => index > at && candidate.id === until)) {
+        out.push({
+          ...identity,
+          code: 'ACTION_REFERENCE_INVALID',
+          path: '/until',
+          message: `${where} has an until that names no later action of the scene`,
+        });
+      }
+    }
+  }
   return out;
 }
