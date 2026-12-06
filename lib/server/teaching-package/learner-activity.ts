@@ -10,8 +10,10 @@
  *   activities stay `pending_review` (no approved grader). Never a fabricated grade.
  * - Answer protection: an activity inside a scene the attempt-boundary detector treats as
  *   a candidate (it may be held, DG1-WP3) is refused as `ACTIVITY_NOT_FOUND`, whatever the
- *   caller asks: such a scene is never delivered with its activities (the held projection
- *   strips them), so a request for it cannot come from what the learner saw.
+ *   caller asks: the held projection strips its activities, so a request for it cannot come
+ *   from what the learner saw. GTP fix-plan V1.1 C1 lead ruling 1 (a): except the scene's
+ *   ONE bound proof activity, which the held scene delivers (keyless) and which is graded
+ *   here with its explanation never returned (attempt before reveal).
  * - `reveal` (the backend's product policy, as for quizzes) adds the help explanation once
  *   the response is in. Never the key itself.
  * - Evidence class: `formative`, always.
@@ -38,6 +40,10 @@ import {
   type BindableGuideItem,
   type GuideAnswerKind,
 } from '@/lib/server/teaching-package/activity-key-authority';
+import {
+  heldClassOf,
+  heldDeliverableActivityId,
+} from '@/lib/server/teaching-package/attempt-release';
 import {
   readStageReleaseContext,
   type StageReleaseContext,
@@ -192,7 +198,11 @@ export function gradeActivityInScenes(
     throw new TeachingPackageError('ACTIVITY_NOT_FOUND', 'no such activity in this scene');
   }
   const detection = detectSceneAttemptBoundary(scenes, index, detectorContext);
-  if (detection.boundaryClass !== 'not-applicable') {
+  // GTP fix-plan V1.1 C1, lead ruling 1 (a): a scene that may be held delivers ONE activity,
+  // its bound proof (`heldDeliverableActivityId`, the same predicate as the delivery), and
+  // only that one is graded; any other activity of it stays unknown.
+  const held = detection.boundaryClass !== 'not-applicable';
+  if (held && heldDeliverableActivityId(scene, heldClassOf(detection)) !== activityId) {
     throw new TeachingPackageError('ACTIVITY_NOT_FOUND', 'no such activity in this scene');
   }
   const evaluated = evaluateActivityResponse(activity, response);
@@ -211,7 +221,9 @@ export function gradeActivityInScenes(
   const result: ActivityEvaluationResult = unauthoritative
     ? { status: 'not_gradable', code: 'KEY_INVALID', evidenceClass: 'formative' }
     : evaluated;
-  const explanation = unauthoritative ? undefined : activity.help?.explanation?.trim();
+  // C1 ruling 1 (a): a held scene's explanation is its solution: never returned here (the
+  // grader has no release state); the released scene brings the solution back.
+  const explanation = unauthoritative || held ? undefined : activity.help?.explanation?.trim();
   // C1 (K7): an open written answer's context comes from its stored binding only.
   const boundItem =
     activity.evaluation === 'graded'

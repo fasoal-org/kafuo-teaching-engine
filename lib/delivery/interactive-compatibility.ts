@@ -168,6 +168,10 @@ export function learnerActivityAction(action: Record<string, unknown>): Record<s
     typeof action.key.unit === 'string'
   ) {
     out.expectedUnit = action.key.unit;
+  } else if (typeof action.expectedUnit === 'string') {
+    // GTP fix-plan V1.1 C1 ruling 1 (a): a held scene's delivered activity is already in this
+    // learner form (no key); a second pass keeps its expected unit.
+    out.expectedUnit = action.expectedUnit;
   }
   return out;
 }

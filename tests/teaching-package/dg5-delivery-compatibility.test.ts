@@ -312,9 +312,37 @@ describe('WP4-T3 server activity grader (pure part)', () => {
     expect(
       gradeActivityInScenes([checkScene] as never, 'scene-1', 'act-1', '5', false).result.status,
     ).toBe('correct');
-    // … with the hold's context it is, and the grader refuses it.
+    // … with the hold's context it is. GTP fix-plan V1.1 C1 lead ruling 1 (a) (changed
+    // expectation, labelled): its ONE bound activity (the K5 proof, here the calculation
+    // binding) is delivered and graded — attempt before reveal — with no explanation even
+    // when reveal is asked. Was: refused as ACTIVITY_NOT_FOUND.
+    const held = gradeActivityInScenes(
+      [checkScene] as never,
+      'scene-1',
+      'act-1',
+      '5',
+      true,
+      context as never,
+    );
+    expect(held.result.status).toBe('correct');
+    expect(held).not.toHaveProperty('explanation');
+    // An unbound activity of the same held scene is still refused (unchanged).
+    const unboundScene = {
+      ...checkScene,
+      actions: [
+        { id: 's-read', type: 'speech', text: 'نقرأ السؤال مع بعض.' },
+        { ...GRADED, authority: undefined },
+      ],
+    };
     expect(() =>
-      gradeActivityInScenes([checkScene] as never, 'scene-1', 'act-1', '5', true, context as never),
+      gradeActivityInScenes(
+        [unboundScene] as never,
+        'scene-1',
+        'act-1',
+        '5',
+        true,
+        context as never,
+      ),
     ).toThrow(/no such activity/);
   });
 

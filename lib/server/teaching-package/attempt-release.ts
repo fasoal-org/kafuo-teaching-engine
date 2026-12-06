@@ -18,7 +18,7 @@
  * - **Release events honoured.** GTP fix-plan V1.1 A4 (owner ruling d-22/d-27): the matrix of
  *   {@link releaseEventsFor}. A release with any other pairing is ignored (still held).
  */
-import { PAUSE_CAPABILITY } from '@/lib/delivery/interactive-compatibility';
+import { learnerActivityAction, PAUSE_CAPABILITY } from '@/lib/delivery/interactive-compatibility';
 import { projectActionsFor } from '@/lib/delivery/visual-action-compatibility';
 import type { SceneAttemptBoundary } from '@/lib/server/teaching-package/attempt-boundary';
 
@@ -81,6 +81,22 @@ export function proofActivityIdOf(scene: SceneLike): string | null {
   return ids.length === 1 ? ids[0]! : null;
 }
 
+/**
+ * GTP fix-plan V1.1 C1, lead ruling 1 (a) (attempt before reveal; g5.v16 content only — no
+ * pinned version stores a bound activity): the ONE activity a held scene still delivers, and
+ * the ONLY activity of a held scene the grader accepts — its K5 proof
+ * ({@link proofActivityIdOf}), for an in-slide class ({@link PROOF_LINKED_CLASSES}; an
+ * exercise solution releases through its attempt quiz). `null`: nothing is delivered or
+ * graded (every activity of the scene stays withheld, as before).
+ */
+export function heldDeliverableActivityId(
+  scene: SceneLike,
+  activityClass: HeldActivityClass | null,
+): string | null {
+  if (!activityClass || !PROOF_LINKED_CLASSES.has(activityClass)) return null;
+  return proofActivityIdOf(scene);
+}
+
 export interface AttemptBoundaryMarker {
   state: 'held';
   activityId: string;
@@ -106,6 +122,11 @@ export function declaresAttemptRelease(headers: { get(name: string): string | nu
     .split(',')
     .map((part) => part.trim().toLowerCase())
     .includes(ATTEMPT_RELEASE_CAPABILITY);
+}
+
+/** The held class a detection names (`null`: no candidate). */
+export function heldClassOf(detection: SceneAttemptBoundary): HeldActivityClass | null {
+  return classOf(detection);
 }
 
 function classOf(detection: SceneAttemptBoundary): HeldActivityClass | null {
@@ -294,10 +315,31 @@ export function withholdScene<T extends SceneLike>(
     'subjectCode' in options &&
     options.releaseEvents.includes('show_solution') &&
     showSolutionAfterPause(activity.activityClass, options.subjectCode);
-  const keptActions = projectActionsFor(
+  const projected = projectActionsFor(
     actions.filter((action, index) => keepActions.has(actionIdAt(action, index))),
     pauseGated ? PAUSE_ONLY_CAPABILITIES : NO_VISUAL_CAPABILITIES,
   );
+  // GTP fix-plan V1.1 C1, lead ruling 1 (a): the scene's bound proof activity is delivered
+  // (attempt before reveal) in its LEARNER form only — no key, binding or explanation (Help
+  // grounds on this view too) — at its stored place among the kept actions. Every other
+  // activity stays withheld; a scene without one is projected exactly as before.
+  const proofId = heldDeliverableActivityId(scene, activity.activityClass);
+  const proofIndex = proofId
+    ? actions.findIndex((action) => action?.type === 'activity' && action.id === proofId)
+    : -1;
+  let keptActions = projected;
+  if (proofIndex >= 0) {
+    const indexOf = new Map(actions.map((action, index) => [actionIdAt(action, index), index]));
+    const before = projected.filter((action) => {
+      const index = typeof action.id === 'string' ? indexOf.get(action.id) : undefined;
+      return (index ?? -1) < proofIndex;
+    }).length;
+    keptActions = [
+      ...projected.slice(0, before),
+      learnerActivityAction(actions[proofIndex]!) as Action,
+      ...projected.slice(before),
+    ];
+  }
   const storedContent = (scene.content ?? null) as Record<string, unknown> | null;
   // GTP DG1-WP3 (run log R-264 fix): slide `content.assistance` can carry the full
   // explanation (the solution). A held scene never carries it; it returns with the
