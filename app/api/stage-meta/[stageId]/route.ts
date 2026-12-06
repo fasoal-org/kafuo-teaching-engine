@@ -40,6 +40,13 @@ export const runtime = 'nodejs';
 
 type Params = { params: Promise<{ stageId: string }> };
 
+/** The owner headers (its Set-Cookie kept) plus `Cache-Control: no-store`. */
+function noStore(headers: Headers): Headers {
+  const out = new Headers(headers);
+  out.set('Cache-Control', 'no-store');
+  return out;
+}
+
 export async function GET(req: NextRequest, { params }: Params) {
   // Gated on server persistence, NOT on the agent runtime. Ownership is
   // recorded by the persistence route (every request resolves an owner, and
@@ -125,7 +132,9 @@ export async function GET(req: NextRequest, { params }: Params) {
           // on it.
           source: access.source,
         },
-        { status: 200, headers: responseHeaders },
+        // GTP fix-plan V1.1 B-review minor 8: per-viewer facts (learner key and reference
+        // included) are never cached, like the 404.
+        { status: 200, headers: noStore(responseHeaders) },
       );
     } catch (error) {
       console.error('Failed to resolve stage meta', {

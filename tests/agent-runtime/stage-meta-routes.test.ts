@@ -92,6 +92,17 @@ describe('GET /api/stage-meta/[stageId]', () => {
     });
   });
 
+  // GTP fix-plan V1.1 B-review minor 8: the per-viewer 200 (learner key and reference
+  // included) is never cached, like the 404.
+  it('B-review minor 8: the 200 answer sends Cache-Control: no-store', async () => {
+    const response = await getStageMeta(
+      new NextRequest(`http://localhost/api/stage-meta/${STAGE_ID}`),
+      stageMetaParams(STAGE_ID),
+    );
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Cache-Control')).toContain('no-store');
+  });
+
   it('reports a visitor as non-owner', async () => {
     mocks.accessRow!.meta_owner_id = 'someone-else';
     const response = await getStageMeta(
