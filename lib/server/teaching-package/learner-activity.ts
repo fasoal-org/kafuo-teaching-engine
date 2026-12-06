@@ -328,10 +328,17 @@ export function gradeActivityInScenes(
     reveal && !unauthoritative && !held
       ? optionRationaleOf(activity, response, result.status)
       : null;
+  // GTP fix-plan V1.1 D1-review Minor 5 (plan row "Blank, timeout: offer the explanation"):
+  // an unanswered (blank or timed-out) activity of a NON-held scene gets its explanation
+  // with `reveal` when it has its authority (a verified binding, as an answered one needs;
+  // an `ack` needs none). A held scene never does (above); the learner panel offers it.
+  const revealable =
+    result.status !== 'unanswered' ||
+    (!unvalidated && (activity.evaluation === 'ack' || verified !== null));
   return {
     result,
     activity,
-    ...(reveal && result.status !== 'unanswered' && explanation ? { explanation } : {}),
+    ...(reveal && revealable && explanation ? { explanation } : {}),
     ...(gradingContext ? { gradingContext } : {}),
     ...(recognitionEvidence ? { recognitionEvidence } : {}),
     ...(rationale ? { rationale } : {}),

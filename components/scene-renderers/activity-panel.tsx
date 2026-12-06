@@ -500,6 +500,19 @@ export function ActivityPanel({
       // B2: a reply for a learner who no longer holds this panel is dropped (never shown).
       if (!isLearnerBindingCurrent(binding)) return;
       setSyncTick((tick) => tick + 1);
+      // GTP fix-plan V1.1 D1-review Minor 5 (plan row "Blank, timeout: offer the
+      // explanation"): a timed-out reply brings only the server's explanation (a non-held
+      // scene with reveal), offered behind its button — never shown by itself; the phase and
+      // the ledger stay as they were.
+      if (
+        entry.outcome === 'timed_out' &&
+        entry.submissionKey === ledgerRef.current.currentKey &&
+        typeof remote?.explanation === 'string' &&
+        remote.explanation.trim() !== ''
+      ) {
+        setRemoteText({ explanation: remote.explanation, feedback: null, rationale: null });
+        return;
+      }
       if (entry.outcome !== 'answered' || entry.submissionKey !== ledgerRef.current.currentKey) {
         return;
       }

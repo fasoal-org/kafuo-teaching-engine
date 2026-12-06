@@ -5,6 +5,8 @@
  * test; the backend is a stub, no paid call):
  * - Minor 6: when the decision arms a recheck, the original's explanation does not show by
  *   itself before the recheck plays; it waits behind its button (shown when asked).
+ * - Minor 4: the one re-entry is kept in the attempt ledger across a reload.
+ * - Minor 5: a timed-out reply's explanation (non-held scene) is offered, never automatic.
  */
 import { act, createElement, type ReactElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -204,5 +206,57 @@ describe('D1-review Minor 4: the one re-entry survives a reload', () => {
     expect(testId(host, 'd1-activity-reentered')).toBeNull();
     await answer(host, numeric, '5 cm');
     expect(buttonByText(host, 'activity.tryAgain')).not.toBeNull();
+  });
+});
+
+describe('D1-review Minor 5: a timed-out activity offers its explanation, never shows it by itself', () => {
+  afterEach(() => vi.useRealTimers());
+
+  it('timed out on a non-held scene: the server explanation waits behind its button', async () => {
+    vi.useFakeTimers();
+    const timed = { ...numeric, timer: { durationMs: 1000 } } as unknown as ActivityAction;
+    const gradeRemote = vi.fn(async () =>
+      grade({ status: 'unanswered', explanation: 'WORKED-ANSWER' }),
+    );
+    const host = await render(
+      createElement(ActivityPanel, {
+        event: { id: timed.id, sceneId: 'scene-1', action: timed },
+        stageId: 'stage-1',
+        lecturePaused: false,
+        onDone: vi.fn() as never,
+        gradeRemote,
+        recheckId: 'act-1-recheck',
+      }),
+    );
+    await act(async () => {
+      vi.advanceTimersByTime(1500);
+    });
+    await act(async () => {});
+    expect(testId(host, 'dg5-activity-panel')?.getAttribute('data-phase')).toBe('timed_out');
+    expect(gradeRemote).toHaveBeenCalled();
+    expect(host.textContent).not.toContain('WORKED-ANSWER');
+    await act(async () => buttonByText(host, 'activity.showExplanation')!.click());
+    expect(host.textContent).toContain('WORKED-ANSWER');
+  });
+
+  it('a held scene (the server returns none): nothing to offer (owner matrix, unchanged)', async () => {
+    vi.useFakeTimers();
+    const timed = { ...numeric, timer: { durationMs: 1000 } } as unknown as ActivityAction;
+    const host = await render(
+      createElement(ActivityPanel, {
+        event: { id: timed.id, sceneId: 'scene-1', action: timed },
+        stageId: 'stage-1',
+        lecturePaused: false,
+        onDone: vi.fn() as never,
+        gradeRemote: vi.fn(async () => grade({ status: 'unanswered' })),
+        recheckId: null,
+      }),
+    );
+    await act(async () => {
+      vi.advanceTimersByTime(1500);
+    });
+    await act(async () => {});
+    expect(testId(host, 'dg5-activity-panel')?.getAttribute('data-phase')).toBe('timed_out');
+    expect(buttonByText(host, 'activity.showExplanation')).toBeNull();
   });
 });

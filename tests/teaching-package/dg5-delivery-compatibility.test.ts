@@ -290,7 +290,11 @@ describe('WP4-T3 server activity grader (pure part)', () => {
     expect(graded.explanation).toBe(SECRET_EXPLANATION);
     const blank = gradeActivityInScenes(scenes as never, 'scene-1', 'act-1', null, true);
     expect(blank.result.status).toBe('unanswered');
-    expect(blank).not.toHaveProperty('explanation');
+    // GTP fix-plan V1.1 D1-review Minor 5 (EXPECTATION CHANGED, labelled; was: no explanation
+    // for a blank): plan row "Blank, timeout: offer the explanation" — on a non-held scene a
+    // blank of an activity with its authority gets the explanation with reveal (the panel
+    // offers it). A held scene still never does.
+    expect(blank.explanation).toBe(SECRET_EXPLANATION);
     expect(
       gradeActivityInScenes(scenes as never, 'scene-1', 'act-1', '6', false),
     ).not.toHaveProperty('explanation');
