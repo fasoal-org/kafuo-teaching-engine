@@ -9,6 +9,9 @@ import {
   type ModelAnswerGuideItem,
 } from '@/lib/server/teaching-package/guide-answers';
 import { guideWrittenQuestionId } from '@/lib/server/teaching-package/guide-written-attempts';
+import { slidesNeedingRegeneration } from '@/lib/server/teaching-package/lifecycle';
+import { generationIssueFindings } from '@/lib/server/teaching-package/package-review';
+import { reviewSlidesOf } from '@/lib/server/teaching-package/package-review-input';
 import type { SceneOutline } from '@/lib/types/generation';
 
 /**
@@ -909,6 +912,78 @@ describe('generateClassroom — DG5 T1 activity gate', () => {
         (issue) => issue.code,
       ),
     ).toContain('ACTIVITY_GATE_STRIPPED');
+  });
+
+  // GTP fix-plan V1.1 F4-review M1: a removal that is ONLY a recheck that could never play
+  // (ACTIVITY_CONDITIONAL_INVALID alone) is the advisory ACTIVITY_RECHECK_DROPPED: no re-ask,
+  // no blocking issue, no G1 for the fix loop. A mixed removal keeps ACTIVITY_GATE_STRIPPED.
+  const RECHECK = {
+    type: 'action',
+    name: 'activity',
+    params: {
+      pattern: 'understanding_check',
+      prompt: 'كم يساوي 8 × 7؟',
+      inputType: 'numeric',
+      evaluation: 'deterministic',
+      key: { kind: 'numeric', value: '56' },
+      conditional: { when: 'incorrect' },
+    },
+  };
+  const routeNarration = (items: unknown[]) => {
+    const narrations: string[] = [];
+    mocks.callLLM.mockImplementation(
+      async (request: { messages: Array<{ role: string; content: string }> }) => {
+        const system = request.messages.find((m) => m.role === 'system')?.content ?? '';
+        const user = request.messages.find((m) => m.role === 'user')?.content ?? '';
+        if (/Action Generator/.test(system)) {
+          narrations.push(user);
+          return { text: JSON.stringify(items) };
+        }
+        if (/^# Quiz Content Generator/m.test(system)) return { text: quizContent('A') };
+        return { text: slideContent('Body') };
+      },
+    );
+    return narrations;
+  };
+  const slideCodesOf = (result: Awaited<ReturnType<typeof runFor>>, outlineId: string) =>
+    (
+      result.scenes.find((scene) => scene.outlineId === outlineId) as {
+        generationIssues?: Array<{ code: string }>;
+      }
+    ).generationIssues?.map((issue) => issue.code) ?? [];
+
+  it('F4-review M1: a recheck-only removal is the advisory ACTIVITY_RECHECK_DROPPED (no re-ask, no block)', async () => {
+    const narrations = routeNarration([{ type: 'text', content: 'Canonical narration.' }, RECHECK]);
+    const result = await runFor('g5.v16');
+    // One narration per scene: a dropped recheck costs no re-ask.
+    expect(narrations).toHaveLength(3);
+    for (const outlineId of ['open', 'sol']) {
+      expect(slideCodesOf(result, outlineId)).toContain('ACTIVITY_RECHECK_DROPPED');
+      expect(slideCodesOf(result, outlineId)).not.toContain('ACTIVITY_GATE_STRIPPED');
+    }
+    const slides = result.scenes.filter((scene) => scene.type === 'slide');
+    for (const scene of slides) {
+      expect((scene.actions ?? []).some((action) => action.type === 'activity')).toBe(false);
+    }
+    // A note only: no Submit block, no G1 the fix loop would regenerate.
+    expect(slidesNeedingRegeneration(slides as never)).toEqual([]);
+    expect(generationIssueFindings(slides as never, reviewSlidesOf(slides as never))).toEqual([]);
+  });
+
+  it('F4-review M1: a mixed removal (a failing activity beside the dropped recheck) still blocks', async () => {
+    const leaking = JSON.parse(ACTIVITY_ACTIONS)[1];
+    const narrations = routeNarration([
+      { type: 'text', content: 'Canonical narration.' },
+      leaking,
+      RECHECK,
+    ]);
+    const result = await runFor('g5.v16');
+    expect(narrations).toHaveLength(5);
+    expect(slideCodesOf(result, 'open')).toContain('ACTIVITY_GATE_STRIPPED');
+    expect(slideCodesOf(result, 'open')).not.toContain('ACTIVITY_RECHECK_DROPPED');
+    const open = result.scenes.filter((scene) => scene.outlineId === 'open');
+    expect(slidesNeedingRegeneration(open as never)).toHaveLength(1);
+    expect(generationIssueFindings(open as never, reviewSlidesOf(open as never))).toHaveLength(1);
   });
 
   it('g5.v15: no gate, every narration asked once', async () => {

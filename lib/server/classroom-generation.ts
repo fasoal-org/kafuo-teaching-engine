@@ -103,7 +103,7 @@ import {
   ACTIVITY_UNGRADED_PRACTICE,
   activityAuthorityMissingIssue,
   activityGateFor,
-  activityGateIssue,
+  activityRemovalIssue,
   gateTrimmedNarration,
   removalFindings,
   settleActivityGate,
@@ -4091,7 +4091,8 @@ export async function generateClassroom(
                 },
                 {
                   onCodes: (codes) => recordNarrationIssues(codes),
-                  onStripped: (findings) => void sceneIssues.push(activityGateIssue(findings)),
+                  // F4-review M1: a recheck-only removal is an advisory note, never a block.
+                  onStripped: (findings) => void sceneIssues.push(activityRemovalIssue(findings)),
                   // GTP fix-plan V1.1 C1-refusal: a required activity kept unscored blocks.
                   onAuthorityMissing: (findings) =>
                     void sceneIssues.push(activityAuthorityMissingIssue(findings)),
@@ -4612,7 +4613,8 @@ export async function generateClassroom(
       // GT-05: an activity kept unscored (no key authority) is no scene issue.
       const nativeRemoved = removalFindings(nativeGated.findings);
       if (nativeRemoved.length > 0) {
-        nativeRegisterIssues.push(activityGateIssue(nativeRemoved));
+        // F4-review M1: a recheck-only removal is an advisory note, never a block.
+        nativeRegisterIssues.push(activityRemovalIssue(nativeRemoved));
       }
       // GTP fix-plan V1.1 C1-refusal: a required activity kept unscored blocks validation.
       if (nativeGated.authorityMissing.length > 0) {

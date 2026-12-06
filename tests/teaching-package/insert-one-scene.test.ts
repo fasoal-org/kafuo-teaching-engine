@@ -15,6 +15,7 @@ import {
   insertOneScene,
   type InsertOneSceneInput,
 } from '@/lib/server/teaching-package/insert-one-scene';
+import { slidesNeedingRegeneration } from '@/lib/server/teaching-package/lifecycle';
 import type { AppScene } from '@/lib/types/stage';
 import { makeSlideScene } from '../agent-runtime/_stage-fixtures';
 
@@ -551,6 +552,38 @@ describe('insertOneScene — DG5 T1 activity gate', () => {
     expect((result.scene.generationIssues ?? []).map((issue) => issue.code)).toContain(
       'ACTIVITY_AUTHORITY_MISSING',
     );
+  });
+
+  // GTP fix-plan V1.1 F4-review M1: an inserted slide whose only removal is a recheck that
+  // could never play carries the advisory ACTIVITY_RECHECK_DROPPED (no re-ask, no block).
+  it('F4-review M1: a recheck-only removal marks the inserted slide with the advisory note only', async () => {
+    const recheck = {
+      id: 'rk',
+      type: 'activity',
+      pattern: 'understanding_check',
+      prompt: 'كم يساوي 8 × 7؟',
+      inputType: 'numeric',
+      evaluation: 'deterministic',
+      key: { kind: 'numeric', value: '56' },
+      conditional: { when: 'incorrect' },
+    };
+    const generateActions = vi.fn(async () => [
+      { id: 'a1', type: 'speech', text: 'Friction slows things.' },
+      recheck,
+    ]);
+    const { input } = run({
+      teachingModel: { key: 'g5', version: 'g5.v16' },
+      generateActions: generateActions as never,
+    });
+    const result = await insertOneScene(input);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(generateActions).toHaveBeenCalledTimes(1);
+    expect((result.scene.actions ?? []).map((action) => action.type)).toEqual(['speech']);
+    expect((result.scene.generationIssues ?? []).map((issue) => issue.code)).toEqual([
+      'ACTIVITY_RECHECK_DROPPED',
+    ]);
+    expect(slidesNeedingRegeneration([result.scene])).toEqual([]);
   });
 
   it('g5.v15: no gate, one narration call (the version screen drops the activity as before)', async () => {

@@ -402,6 +402,9 @@ const ADVISORY_SCENE_ISSUE_CODES: ReadonlySet<string> = new Set([
   // GTP Fix Plan V1.1 E-review minor: what the E3 step did to a g5.v16 scene's anchors
   // (placed / dropped counts, `development-visual-actions.ts`) is a note only.
   'AUTHORED_CUES_PLACED',
+  // GTP Fix Plan V1.1 F4-review M1: an optional recheck that could never play, removed alone
+  // (`ACTIVITY_RECHECK_DROPPED`, `activity-generation-gate.ts`), is a note only.
+  'ACTIVITY_RECHECK_DROPPED',
 ]);
 
 /** Whether a scene issue is a note only (it never blocks or triggers a regeneration). */

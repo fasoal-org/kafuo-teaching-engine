@@ -52,6 +52,8 @@ import { validateSceneActionStructure } from '@/lib/server/teaching-package/acti
 import {
   activityAuthorityMissingIssue,
   activityGateFor,
+  activityRecheckDroppedIssue,
+  isRecheckOnlyRemoval,
   settleActivityGate,
 } from '@/lib/server/teaching-package/activity-generation-gate';
 import { screenDevelopmentVisualActions } from '@/lib/server/teaching-package/development-visual-actions';
@@ -295,6 +297,8 @@ export async function insertOneScene(input: InsertOneSceneInput): Promise<Insert
   const leaks: GuideAnswerFinding[] = [];
   // GTP fix-plan V1.1 C1-refusal: a required activity kept unscored (blocks validation).
   let authorityMissing: { code: string; message: string } | null = null;
+  // F4-review M1: the kept narration's recheck-only removal (an advisory note).
+  let recheckDropped: { code: string; message: string } | null = null;
   const developmentInsert = isDevelopmentTeachingModel(input.teachingModel);
   const generateSlide = (correctiveNote?: string) =>
     generateContent(outline, input.aiCallFor(sceneContentStage('slide')), {
@@ -472,6 +476,7 @@ export async function insertOneScene(input: InsertOneSceneInput): Promise<Insert
     const gateActivities = (produced: Narration, guideNote?: string): Promise<Narration> | null => {
       // GTP fix-plan V1.1 C1-refusal: the kept narration's own blocking issue only.
       authorityMissing = null;
+      recheckDropped = null;
       return !activityGate || activityGate.check(produced as Action[]).length === 0
         ? null
         : (settleActivityGate(
@@ -480,6 +485,11 @@ export async function insertOneScene(input: InsertOneSceneInput): Promise<Insert
             async (correction) =>
               (await narrate([guideNote, correction].filter(Boolean).join('\n\n'))) as Action[],
             {
+              // F4-review M1: a recheck-only removal is the run's advisory note here too (a
+              // mixed removal keeps today's insertion behaviour: no scene issue).
+              onStripped: (findings) => {
+                if (isRecheckOnlyRemoval(findings)) recheckDropped = activityRecheckDroppedIssue();
+              },
               onAuthorityMissing: (findings) => {
                 authorityMissing = activityAuthorityMissingIssue(findings);
               },
@@ -613,18 +623,23 @@ export async function insertOneScene(input: InsertOneSceneInput): Promise<Insert
         }
       : assembled;
   // GTP fix-plan V1.1 C1-refusal: a required activity kept unscored blocks validation.
-  const missingIssue = authorityMissing as { code: string; message: string } | null;
-  const authorityMarked: AppScene = missingIssue
-    ? {
-        ...leakMarked,
-        generationIssues: [
-          ...(leakMarked.generationIssues ?? []).filter(
-            (issue) => issue.code !== missingIssue.code,
-          ),
-          missingIssue,
-        ],
-      }
-    : leakMarked;
+  // F4-review M1: and a recheck-only removal is an advisory note (the same rule).
+  type GateIssue = { code: string; message: string };
+  const gateIssues = [
+    authorityMissing as GateIssue | null,
+    recheckDropped as GateIssue | null,
+  ].filter((issue): issue is GateIssue => issue !== null);
+  const gateCodes = new Set(gateIssues.map((issue) => issue.code));
+  const authorityMarked: AppScene =
+    gateIssues.length > 0
+      ? {
+          ...leakMarked,
+          generationIssues: [
+            ...(leakMarked.generationIssues ?? []).filter((issue) => !gateCodes.has(issue.code)),
+            ...gateIssues,
+          ],
+        }
+      : leakMarked;
   // GTP Fix Plan V1.1 D2 (g5.v16 only, audit GT-07): an inserted slide has no earlier
   // narration, so its outline's tag labels are the "before": a tagged question or thread
   // the new narration never voices is a blocking `INTENT_DROPPED`. An untagged outline

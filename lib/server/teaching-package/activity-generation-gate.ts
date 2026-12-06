@@ -578,6 +578,46 @@ export function activityGateIssue(findings: readonly ActivityGateFinding[]): {
 }
 
 /**
+ * GTP fix-plan V1.1 F4-review M1: the ADVISORY scene issue of a narration whose only removal
+ * was an authored recheck that could never play (ACTIVITY_CONDITIONAL_INVALID alone: an
+ * optional recheck, misplaced, chained, on a held candidate or restating its original). A
+ * note for the reviewer (`isAdvisorySceneIssue`): never a block, never a fix-loop G1.
+ */
+export const ACTIVITY_RECHECK_DROPPED = 'ACTIVITY_RECHECK_DROPPED';
+
+/** F4-review M1: whether every removed finding is a dropped recheck (no other removal). */
+export function isRecheckOnlyRemoval(removed: readonly ActivityGateFinding[]): boolean {
+  return (
+    removed.length > 0 &&
+    removed.every((finding) => finding.code === 'ACTIVITY_CONDITIONAL_INVALID')
+  );
+}
+
+/** F4-review M1: the advisory note of a recheck-only removal. */
+export function activityRecheckDroppedIssue(): {
+  code: typeof ACTIVITY_RECHECK_DROPPED;
+  message: string;
+} {
+  return {
+    code: ACTIVITY_RECHECK_DROPPED,
+    message:
+      'an optional recheck could never play (ACTIVITY_CONDITIONAL_INVALID) and was removed; the speech and the other activities were kept',
+  };
+}
+
+/**
+ * F4-review M1: the scene issue of what `strip` removed: a recheck-only removal is the
+ * advisory {@link activityRecheckDroppedIssue}; any other (mixed) removal keeps the blocking
+ * {@link activityGateIssue}.
+ */
+export function activityRemovalIssue(removed: readonly ActivityGateFinding[]): {
+  code: 'ACTIVITY_GATE_STRIPPED' | typeof ACTIVITY_RECHECK_DROPPED;
+  message: string;
+} {
+  return isRecheckOnlyRemoval(removed) ? activityRecheckDroppedIssue() : activityGateIssue(removed);
+}
+
+/**
  * GTP fix-plan V1.1 D3-review-2: the narration-trim path's gate. A trimmed narration with a
  * removal or a required activity left unscored is refused (`actions: null`: the original
  * gated narration stays, nothing is recorded). A kept trim returns its stripped actions (the

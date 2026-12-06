@@ -54,9 +54,12 @@ import {
 import { validateSceneActionStructure } from '@/lib/server/teaching-package/action-validation';
 import {
   ACTIVITY_AUTHORITY_MISSING_CODE,
+  ACTIVITY_RECHECK_DROPPED,
   activityAuthorityMissingIssue,
   activityGateCodes,
   activityGateFor,
+  activityRecheckDroppedIssue,
+  isRecheckOnlyRemoval,
   settleActivityGate,
   stripActivityGate,
 } from '@/lib/server/teaching-package/activity-generation-gate';
@@ -1056,6 +1059,7 @@ export async function regenerateOneScene(
   candidate = withAuthorityMissing(
     sacredScreenedBoard(input, candidate, generatedActions.boardGuardFindings),
     generatedActions.authorityMissing,
+    generatedActions.recheckDropped,
   );
   // GTP DG4: screened before the baseline stamp, so the stamp covers the kept actions
   // (`validatedSlideCandidate` screens again: then a no-op returning the same scene).
@@ -1234,20 +1238,30 @@ type SlideActionsResult =
       boardGuardFindings?: { codes: string[] };
       /** GTP fix-plan V1.1 C1-refusal: a required activity kept unscored (blocking). */
       authorityMissing?: { code: string; message: string };
+      /** F4-review M1: the kept narration's recheck-only removal (an advisory note). */
+      recheckDropped?: { code: string; message: string };
     }
   | RegenerationFailure;
 
-/** C1-refusal: the scene carries the kept narration's ACTIVITY_AUTHORITY_MISSING issue. */
+/**
+ * C1-refusal: the scene carries the kept narration's ACTIVITY_AUTHORITY_MISSING issue.
+ * F4-review M1: and its ACTIVITY_RECHECK_DROPPED note (the same replace-by-code rule).
+ */
 function withAuthorityMissing(
   scene: AppScene,
   issue: { code: string; message: string } | undefined,
+  recheckDropped?: { code: string; message: string },
 ): AppScene {
-  if (!issue) return scene;
+  const issues = [issue, recheckDropped].filter(
+    (entry): entry is { code: string; message: string } => entry !== undefined,
+  );
+  if (issues.length === 0) return scene;
+  const codes = new Set(issues.map((entry) => entry.code));
   return {
     ...scene,
     generationIssues: [
-      ...(scene.generationIssues ?? []).filter((entry) => entry.code !== issue.code),
-      issue,
+      ...(scene.generationIssues ?? []).filter((entry) => !codes.has(entry.code)),
+      ...issues,
     ],
   } as AppScene;
 }
@@ -1281,6 +1295,8 @@ async function slideActions(
   let boardGuardFindings: { codes: string[] } | null = null;
   // GTP fix-plan V1.1 C1-refusal: the kept narration's blocking issue (reset per gating).
   let authorityMissing: { code: string; message: string } | undefined;
+  // F4-review M1: the kept narration's recheck-only removal note (reset per gating).
+  let recheckDropped: { code: string; message: string } | undefined;
   const agents = input.stage.generatedAgentConfigs;
   const languageDirective = input.registerPolicy?.directive ?? input.stage.languageDirective ?? '';
   const fallbackCode: TeachingPackageErrorCode = input.governed
@@ -1392,6 +1408,7 @@ async function slideActions(
     narrationDirective: string | undefined,
   ): Promise<Narration> | null => {
     authorityMissing = undefined;
+    recheckDropped = undefined;
     return !activityGate || activityGate.check(produced as Action[]).length === 0
       ? null
       : (settleActivityGate(
@@ -1403,6 +1420,11 @@ async function slideActions(
             )) as Action[],
           {
             onCodes: (codes) => input.onNarrationIssues?.(codes),
+            // F4-review M1: a recheck-only removal is the run's advisory note here too (a
+            // mixed removal keeps today's regeneration behaviour: no scene issue).
+            onStripped: (findings) => {
+              if (isRecheckOnlyRemoval(findings)) recheckDropped = activityRecheckDroppedIssue();
+            },
             onAuthorityMissing: (findings) => {
               authorityMissing = activityAuthorityMissingIssue(findings);
             },
@@ -1448,6 +1470,7 @@ async function slideActions(
     ...(latestReports.length > 0 ? { scientificIssueReports: latestReports } : {}),
     ...(boardGuardFindings ? { boardGuardFindings } : {}),
     ...(authorityMissing ? { authorityMissing } : {}),
+    ...(recheckDropped ? { recheckDropped } : {}),
   };
 }
 
@@ -1514,10 +1537,12 @@ async function regenerateSlideNarration(
   const { generationIssues: preIssues, visualValidation: _preVerdict, ...rest } = pre;
   // GTP fix-plan V1.1 C-review M3: the old narration's ACTIVITY_AUTHORITY_MISSING leaves with
   // it; only the new narration's own issue (`generated.authorityMissing`) is added below.
+  // F4-review M1: so does its ACTIVITY_RECHECK_DROPPED note.
   const remaining = (preIssues ?? []).filter(
     (issue) =>
       issue.code !== NARRATION_DELETED_IMAGE_ISSUE_CODE &&
-      issue.code !== ACTIVITY_AUTHORITY_MISSING_CODE,
+      issue.code !== ACTIVITY_AUTHORITY_MISSING_CODE &&
+      issue.code !== ACTIVITY_RECHECK_DROPPED,
   );
   const candidate = {
     ...rest,
@@ -1530,6 +1555,7 @@ async function regenerateSlideNarration(
     withAuthorityMissing(
       sacredScreenedBoard(input, candidate, generated.boardGuardFindings),
       generated.authorityMissing,
+      generated.recheckDropped,
     ),
     outline.id,
     generated.scientificIssueReports,

@@ -11,7 +11,11 @@ import {
   REVIEWER_REGENERATION_LEASE_MAX_SECONDS,
   worseningFindings,
 } from '@/lib/server/teaching-package/package-review-fix-loop';
-import { REVIEW_LEASE_MS, reviewStatusOf } from '@/lib/server/teaching-package/package-review';
+import {
+  generationIssueFindings,
+  REVIEW_LEASE_MS,
+  reviewStatusOf,
+} from '@/lib/server/teaching-package/package-review';
 import {
   DEFAULT_SCENE_REGENERATION_LEASE_SECONDS,
   sceneRegenerationLeaseSeconds,
@@ -639,6 +643,29 @@ describe('package review fix loop (D-1)', () => {
         ['f1', 'fixed'],
         ['r-2-1', 'open'],
       ]);
+    });
+
+    it('GTP V1.1 F4-review M1: a recheck-only removal (advisory) is no G1 and costs no regeneration; a mixed removal still does', async () => {
+      const marked = (code: string) => [
+        scenes[0]!,
+        slide('s2', 2, 'ب', { generationIssues: [{ code, message: 'm' }] }),
+        scenes[2]!,
+      ];
+      const noted = marked('ACTIVITY_RECHECK_DROPPED');
+      const quiet = setup({
+        scenes: noted,
+        findings: generationIssueFindings(noted, reviewSlidesOf(noted)),
+        rereview: () => [],
+      });
+      await quiet.run();
+      expect(quiet.regenerate).toHaveBeenCalledTimes(0);
+
+      const mixed = marked('ACTIVITY_GATE_STRIPPED');
+      const findings = generationIssueFindings(mixed, reviewSlidesOf(mixed));
+      expect(findings.map((f) => [f.check, f.targetId])).toEqual([['G1', 's2']]);
+      const loud = setup({ scenes: mixed, findings, rereview: () => [] });
+      await loud.run();
+      expect(loud.regenerate).toHaveBeenCalledTimes(1);
     });
 
     it('a G1 finding is decided by the live scene (its code re-check), not by other HIGH errors', async () => {

@@ -15,6 +15,7 @@ import {
 } from '@/lib/server/teaching-package/alignment';
 import { guideAnswerContextOf } from '@/lib/server/teaching-package/guide-answer-context';
 import { guideWrittenQuestionId } from '@/lib/server/teaching-package/guide-written-attempts';
+import { slidesNeedingRegeneration } from '@/lib/server/teaching-package/lifecycle';
 import type { CheckQuizReference } from '@/lib/server/teaching-package/check-quiz-keys';
 import { regenerateOneScene } from '@/lib/server/teaching-package/regenerate-one-scene';
 import { liftSlideImages } from '@/lib/server/teaching-package/scene-regeneration-images';
@@ -1998,6 +1999,44 @@ describe('regenerateOneScene — DG5 T1 activity gate', () => {
     const codes = (result.scene.generationIssues ?? []).map((issue) => issue.code);
     expect(codes).not.toContain('ACTIVITY_AUTHORITY_MISSING');
     expect(codes).toContain('KEEP_ME');
+  });
+
+  // GTP fix-plan V1.1 F4-review M1: a removal that is ONLY a recheck that could never play
+  // leaves the advisory ACTIVITY_RECHECK_DROPPED (never a block, no re-ask); the pre-image's
+  // note belongs to its old narration and leaves with it.
+  const recheck = {
+    id: 'rk',
+    type: 'activity',
+    pattern: 'understanding_check',
+    prompt: 'كم يساوي 8 × 7؟',
+    inputType: 'numeric',
+    evaluation: 'deterministic',
+    key: { kind: 'numeric', value: '56' },
+    conditional: { when: 'incorrect' },
+  };
+  it('F4-review M1: a recheck-only removal is the advisory note, with no re-ask and no block', async () => {
+    const stale = [{ code: 'ACTIVITY_RECHECK_DROPPED', message: 'old narration' }];
+    const { result, options } = await regenerate('g5.v16', recheck, stale);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(options).toHaveLength(1);
+    expect((result.scene.actions ?? []).map((action) => action.type)).toEqual(['speech']);
+    const notes = (result.scene.generationIssues ?? []).filter(
+      (issue) => issue.code === 'ACTIVITY_RECHECK_DROPPED',
+    );
+    expect(notes).toHaveLength(1);
+    expect(notes[0]!.message).not.toBe('old narration');
+    expect(slidesNeedingRegeneration([result.scene])).toEqual([]);
+  });
+
+  it('F4-review M1: a regenerated narration with no dropped recheck clears the old note', async () => {
+    const stale = [{ code: 'ACTIVITY_RECHECK_DROPPED', message: 'old narration' }];
+    const { result } = await regenerate('g5.v16', null, stale);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect((result.scene.generationIssues ?? []).map((issue) => issue.code)).not.toContain(
+      'ACTIVITY_RECHECK_DROPPED',
+    );
   });
 
   it('g5.v15: no gate, one narration call', async () => {
