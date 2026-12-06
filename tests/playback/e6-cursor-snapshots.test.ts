@@ -35,7 +35,8 @@ vi.mock('@/lib/i18n', () => ({ getClientTranslation: () => '' }));
 import { endLectureBoard } from '@/lib/action/lecture-board';
 import {
   cursorOverlapPairs,
-  overlapPairs,
+  cursorPhaseOverlapPairs,
+  layoutFindings,
 } from '@/lib/server/teaching-package/visual-validation/board-layout';
 import {
   boardPhases,
@@ -199,9 +200,12 @@ describe('GTP V1.1 E6: per-cursor lecture snapshots', () => {
       [['wb_1', 'wb_2']],
       [],
     ]);
+    // The server's per-cursor read finds the same pair from the actions alone.
+    const [phase] = boardPhases(DENSE as unknown as BoardActionInput[]);
+    expect(cursorPhaseOverlapPairs(phase!)).toEqual([['wb_1', 'wb_2']]);
   });
 
-  it('WB10: a spot freed by wb_delete is not dense at any cursor (the phase check flags it)', async () => {
+  it('WB10: a spot freed by wb_delete is not dense at any cursor, nor for the g5.v16 screen', async () => {
     const seek = await seekSnapshots(SCENE);
     for (const snapshot of seek) {
       expect({ cursor: snapshot.actionId, pairs: cursorOverlapPairs(snapshot.elements) }).toEqual({
@@ -209,9 +213,13 @@ describe('GTP V1.1 E6: per-cursor lecture snapshots', () => {
         pairs: [],
       });
     }
-    // The action-level V7 reads the whole phase: the erased wb_2 and wb_4 share a spot.
+    // The enforce screen's V7 reads the board per cursor too (lead ruling, 6 Dec): the
+    // erased wb_2 and its replacement wb_4 are never on the board together.
     const [phase] = boardPhases(SCENE as unknown as BoardActionInput[]);
-    expect(overlapPairs(phase!)).toContainEqual(['wb_2', 'wb_4']);
+    expect(cursorPhaseOverlapPairs(phase!)).toEqual([]);
+    expect(layoutFindings(phase!, { cursor: true }).map((item) => item.code)).not.toContain(
+      'WB_LAYOUT_OVERLAP',
+    );
   });
 
   it.runIf(Boolean(process.env.GTP_E6_SNAPSHOT_DIR))(

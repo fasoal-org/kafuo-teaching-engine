@@ -25,8 +25,10 @@ import {
   isShape,
   isTable,
   isText,
+  isTransform,
   plainText,
   type BoardFinding,
+  type BoardItem,
   type BoardPhase,
 } from './types';
 
@@ -135,10 +137,77 @@ export function cursorOverlapPairs(
   return findLayoutOverlaps(boxes, MIN_OVERLAP_AREA_PX).map((pair) => [pair.a, pair.b]);
 }
 
+/**
+ * GTP Fix Plan V1.1 WB10 (lead ruling, 6 Dec): the overlap pairs of a phase read on the
+ * board as it stands after every operation, as playback builds it: a drawing adds its box,
+ * `wb_delete` removes it, a `geometric` `wb_transform` moves it, a text transform rewrites
+ * it. Each state is checked with {@link cursorOverlapPairs}; a pair counts only when both
+ * drawings are on the board together (an erased line and its replacement never are).
+ * Every intermediate state is read, so an overlap seen at any cursor is still found.
+ */
+export function cursorPhaseOverlapPairs(phase: BoardPhase): [string, string][] {
+  const board = new Map<string, Record<string, unknown>>();
+  const found = new Map<string, [string, string]>();
+  const targetOf = (item: BoardItem): string | null => {
+    const id = (item.action as { elementId?: unknown }).elementId;
+    return typeof id === 'string' && id ? id : null;
+  };
+  for (const item of phase.items) {
+    if (item.action.type === 'wb_delete') {
+      const target = targetOf(item);
+      if (target) board.delete(target);
+      continue;
+    }
+    if (isTransform(item)) {
+      const target = targetOf(item);
+      const element = target ? board.get(target) : undefined;
+      if (!target || !element) continue;
+      const action = item.action;
+      if (action.kind === 'geometric') {
+        board.set(target, {
+          ...element,
+          left: finite(element.left, 0) + finite(action.dx, 0),
+          top: finite(element.top, 0) + finite(action.dy, 0),
+        });
+      } else if (element.type === 'text' && typeof action.content === 'string') {
+        const size = /font-size:\s*(\d+(?:\.\d+)?)px/.exec(String(element.content))?.[1];
+        board.set(target, {
+          ...element,
+          content: `<p style="font-size: ${size ?? TEXT_DEFAULT.fontSize}px;">${action.content}</p>`,
+        });
+      }
+    } else {
+      const box = layoutBoxes({ items: [item] })[0];
+      if (!box) continue;
+      const fontSize = isText(item) ? finite(item.action.fontSize, TEXT_DEFAULT.fontSize) : null;
+      board.set(item.id, {
+        ...box,
+        ...(isText(item)
+          ? {
+              height: finite(item.action.height, TEXT_DEFAULT.height),
+              content: `<p style="font-size: ${fontSize}px;">${String(item.action.content ?? '')}</p>`,
+            }
+          : {}),
+      });
+    }
+    for (const pair of cursorOverlapPairs([...board.values()]))
+      if (!found.has(pair.join('|'))) found.set(pair.join('|'), pair);
+  }
+  return [...found.values()];
+}
+
 const ARABIC = /[ء-ي]/;
 const LATIN_EQUATION = /[A-Za-z]\s*=|=\s*[A-Za-z]/;
 
-export function layoutFindings(phase: BoardPhase): BoardFinding[] {
+/**
+ * `options.cursor` (GTP V1.1 WB10, the g5.v16 enforce screen only): overlap on the board as
+ * it stands at each cursor ({@link cursorPhaseOverlapPairs}); otherwise the whole-phase
+ * check, unchanged for every pinned (warn-only) run.
+ */
+export function layoutFindings(
+  phase: BoardPhase,
+  options: { cursor?: boolean } = {},
+): BoardFinding[] {
   const small: string[] = [];
   const contrast: string[] = [];
   const direction: string[] = [];
@@ -170,7 +239,7 @@ export function layoutFindings(phase: BoardPhase): BoardFinding[] {
   }
 
   const findings: BoardFinding[] = [];
-  const pairs = overlapPairs(phase);
+  const pairs = options.cursor ? cursorPhaseOverlapPairs(phase) : overlapPairs(phase);
   if (pairs.length > 0)
     findings.push(finding('WB_LAYOUT_OVERLAP', 'fail', [...new Set(pairs.flat())]));
   if (small.length > 0) findings.push(finding('WB_LAYOUT_TOO_SMALL', 'fail', small));

@@ -25,6 +25,11 @@ export interface BoardValidationContext {
   /** The slide's visible canvas lines (`canvasLines`, guide-answer-guard.ts). */
   canvasLines?: readonly string[];
   subjectCode?: string;
+  /**
+   * GTP V1.1 WB10: read layout overlap on the board as it stands at each cursor (the
+   * g5.v16 enforce screen). Absent: the whole-phase check (every pinned run).
+   */
+  cursorLayout?: boolean;
 }
 
 /**

@@ -70,7 +70,7 @@ export function validateBoardActions(
       ...chainFindings(phase),
       ...equivalenceFindings(phase, ctx),
       ...transformFindings(phase),
-      ...layoutFindings(phase),
+      ...layoutFindings(phase, { cursor: ctx.cursorLayout === true }),
       ...reactionFindings(phase),
     );
     const graph = graphFindings(phase, { subjectCode: ctx.subjectCode });

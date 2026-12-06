@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   contrastRatio,
+  cursorPhaseOverlapPairs,
   effectiveTextHeight,
   layoutFindings,
   overlapPairs,
@@ -29,6 +30,18 @@ describe('V7 layout', () => {
 
   it('F-LAY-05: a table and a text line in the same place overlap (pair wb_1, wb_2)', () => {
     expect(overlapPairs(phaseOf('F-LAY-05'))).toEqual([['wb_1', 'wb_2']]);
+  });
+
+  it('GTP V1.1 WB10: the per-cursor read (g5.v16 enforce) finds the same seeded overlaps', () => {
+    expect(cursorPhaseOverlapPairs(phaseOf('F-LAY-01'))).toEqual([['wb_6', 'wb_7']]);
+    expect(cursorPhaseOverlapPairs(phaseOf('F-LAY-05'))).toEqual([['wb_1', 'wb_2']]);
+    expect(cursorPhaseOverlapPairs(phaseOf('N-LAY-02'))).toEqual([]);
+    expect(
+      layoutFindings(phaseOf('F-LAY-01'), { cursor: true }).map((item) => [
+        item.code,
+        item.drawingIds,
+      ]),
+    ).toEqual([['WB_LAYOUT_OVERLAP', ['wb_6', 'wb_7']]]);
   });
 
   it.each([

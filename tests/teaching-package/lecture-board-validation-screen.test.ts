@@ -332,6 +332,63 @@ describe('GTP DG4-L6: guarded WP5 boards through the screen', () => {
   );
 });
 
+describe('GTP V1.1 E5/E6 WB10: layout overlap on the board as it stands at each cursor', () => {
+  const line = (elementId: string, content: string, x: number, y: number) => ({
+    type: 'wb_draw_text',
+    elementId,
+    content,
+    x,
+    y,
+    width: 300,
+    height: 60,
+    fontSize: 24,
+  });
+  /** wb_1 is erased before wb_2 is written in its place: never both on the board. */
+  const reused = () => ({
+    id: 'scene-1',
+    content: { type: 'slide', elements: [] },
+    actions: [
+      { type: 'speech', text: 'نبدأ.' },
+      { type: 'wb_open' },
+      line('wb_1', 'السطر الأول', 60, 40),
+      { type: 'speech', text: 'هذا السطر الأول.' },
+      { type: 'wb_delete', elementId: 'wb_1' },
+      line('wb_2', 'السطر الثاني', 60, 40),
+      { type: 'speech', text: 'نكتب مكانه السطر الثاني.' },
+      { type: 'wb_close' },
+    ] as unknown[],
+    visualValidation: undefined as SceneVisualValidation | undefined,
+  });
+  const ctx = { sourceTexts: [], subjectCode: 'MATH' };
+
+  it('enforce: a line written where an erased one stood is not an overlap', () => {
+    const scene = reused();
+    const board = boardOf(scene.actions);
+    expect(screenLectureBoardValidation(scene, { ...ctx, mode: 'enforce' })).toBe('pass');
+    expect(boardOf(scene.actions)).toEqual(board);
+    expect(scene.visualValidation).toBeUndefined();
+  });
+
+  it('enforce: two lines on the board together in one place still fail', () => {
+    const scene = reused();
+    scene.actions = scene.actions.filter(
+      (action) => (action as { type: string }).type !== 'wb_delete',
+    );
+    expect(screenLectureBoardValidation(scene, { ...ctx, mode: 'enforce' })).toBe('stripped');
+    expect((scene.visualValidation as { board: { codes: string[] } }).board.codes).toContain(
+      'WB_LAYOUT_OVERLAP',
+    );
+  });
+
+  it('warn-only (pinned versions) keeps the whole-phase check: logged, nothing changed', () => {
+    const scene = reused();
+    const before = scene.actions;
+    expect(screenLectureBoardValidation(scene, { ...ctx, mode: 'warn-only' })).toBe('warned');
+    expect(scene.actions).toBe(before);
+    expect(logs.warn.join('\n')).toContain('WB_LAYOUT_OVERLAP');
+  });
+});
+
 describe('learner delivery and export drop the verdict (d-12)', () => {
   it('withoutLectureBoard removes wb_* and visualValidation; a plain scene is the same object', () => {
     const scene = {
