@@ -709,7 +709,11 @@ describe('counterparts: a capable client or new content still fails closed', () 
     ).rejects.toBeInstanceOf(AttemptHoldUnavailable);
   });
 
-  it('TE Help: capable → withheld view; capable + context failure → SCENE_RUNTIME_UNAVAILABLE', async () => {
+  // EXPECTATION CHANGED (A2-Q): owner ruling 6 Dec, "answer-free assistance whenever protection
+  // context cannot be resolved" (commit 1a4e76f5). A context fault on a new-content scene no
+  // longer rejects with SCENE_RUNTIME_UNAVAILABLE; Help grounds on no scene content and runs the
+  // answer-free guard (an empty held list). Never fails open: the held text stays out.
+  it('TE Help: capable → withheld view; capable + context failure → answer-free (A2-Q)', async () => {
     reset('none', GENERATED);
     const anchor = { versionId: VERSION, stageId: STAGE, sceneId: 'scene-check' };
     const shown = await resolveHelpAnchor(helpDeps(), grant, {
@@ -718,9 +722,12 @@ describe('counterparts: a capable client or new content still fails closed', () 
     });
     expect(shown.sceneText).not.toContain(SOLUTION_TEXT);
     reset('context', GENERATED);
-    await expect(
-      resolveHelpAnchor(helpDeps(), grant, { ...anchor, attemptReleaseCapable: true }),
-    ).rejects.toMatchObject({ code: 'SCENE_RUNTIME_UNAVAILABLE' });
+    const answerFree = await resolveHelpAnchor(helpDeps(), grant, {
+      ...anchor,
+      attemptReleaseCapable: true,
+    });
+    expect(heldAnswersOf(answerFree)).toEqual([]);
+    expect(answerFree.sceneText).not.toContain(SOLUTION_TEXT);
   });
 
   it('GTP DG5 T4: TE Help capable on a held scene → the anchor carries its guide answers (server-side)', async () => {
