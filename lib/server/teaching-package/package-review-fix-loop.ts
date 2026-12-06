@@ -1222,6 +1222,14 @@ export function createPackageReviewFixLoop(deps: FixLoopDeps = {}): FixLoop {
           (sceneFindings.length > 0 &&
             sceneFindings.every((f) => f.check === BOOK_FACT_CHECK) &&
             !needsFigures));
+      // D2-rereview minor 5: this regeneration is for the teaching intent's own finding --
+      // an AP1/AP4 (`INTENT_LOSS_CHECKS`), or the G1 of a slide carrying an intent mark.
+      const intentFix = sceneFindings.some(
+        (finding) =>
+          finding.check === 'AP1' ||
+          finding.check === 'AP4' ||
+          (finding.check === 'G1' && hasIntentDropMark(live.scene)),
+      );
       const regenerateWith = (idempotencyKey: string, avoid: readonly ReviewerFinding[] = []) =>
         regenerate(
           grant,
@@ -1247,6 +1255,7 @@ export function createPackageReviewFixLoop(deps: FixLoopDeps = {}): FixLoop {
             // SCI-02: tag automatic-correction narration reports so they match existing
             // findings first and never auto-trigger another independent correction cycle.
             originPath: 'auto_fix',
+            ...(intentFix ? { intentFix: true } : {}),
             existingFindings: findings,
             existingReviewId: review.id,
           },

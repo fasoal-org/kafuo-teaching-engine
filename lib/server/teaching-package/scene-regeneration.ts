@@ -481,6 +481,13 @@ export interface SceneRegenerationDeps {
    */
   originPath?: ScientificIssueOriginPath;
   /**
+   * GTP V1.1 D2-rereview minor 5: with `originPath: 'auto_fix'`, the fix loop regenerates
+   * this slide for the teaching intent's own finding (AP1/AP4, or the G1 of an intent mark):
+   * a narration that still drops an intent leaves the advisory after-fix note. Absent → a
+   * fix for anything else, which marks a drop as blocking (`regenerate-one-scene.ts`).
+   */
+  intentFix?: boolean;
+  /**
    * SCI-02: existing findings/review id during automatic correction so reports
    * matching an already-known finding link immediately and never loop.
    */
@@ -957,8 +964,11 @@ export async function regenerateSlideScene(
         : {}),
       ...(replannedOutline ? { replannedOutline } : {}),
       ...(request.mode === 'narration' ? { narrationOnly: true } : {}),
-      // GTP V1.1 D2-review B2: the fix loop's regeneration is the slide's one G1 regeneration.
-      ...(deps.originPath === 'auto_fix' ? { intentAfterFix: true } : {}),
+      // GTP V1.1 D2-review B2 (narrowed, D2-rereview minor 5): the fix loop's regeneration for
+      // the intent's own finding is the intent's one regeneration.
+      ...(deps.originPath === 'auto_fix' && deps.intentFix === true
+        ? { intentAfterFix: true }
+        : {}),
       teachingModel: version.teachingModel,
       aiCallFor: route.aiCallFor,
       assertRouteAvailable: route.assertAvailable,

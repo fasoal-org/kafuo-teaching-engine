@@ -670,6 +670,32 @@ describe('package review fix loop (D-1)', () => {
       ]);
     });
 
+    it('GTP V1.1 D2-rereview minor 5: only a regeneration for the intent’s own finding (AP1/AP4, or the G1 of an intent mark) is an intent fix', async () => {
+      const depsOf = async (findings: StoredFinding[], slides = scenes) => {
+        const { run, regenerate } = setup({ scenes: slides, findings, rereview: () => [] });
+        await run();
+        return (regenerate.mock.calls[0] as unknown[])[3] as Record<string, unknown>;
+      };
+      expect(await depsOf([finding('f1', 's2', 'AP1')])).toMatchObject({
+        originPath: 'auto_fix',
+        intentFix: true,
+      });
+      expect(await depsOf([finding('f1', 's2', 'AP4')])).toMatchObject({ intentFix: true });
+      expect(await depsOf([finding('f1', 's2', 'S1')])).not.toHaveProperty('intentFix');
+      const marked = slide('s2', 2, 'ب', {
+        generationIssues: [{ code: 'INTENT_DROPPED', message: 'T1' }],
+      });
+      const placeholder = slide('s2', 2, 'ب', {
+        generationIssues: [{ code: 'NARRATION_MISSING', message: 'm' }],
+      });
+      expect(
+        await depsOf([finding('i1', 's2', 'G1')], [scenes[0]!, marked, scenes[2]!]),
+      ).toMatchObject({ intentFix: true });
+      expect(
+        await depsOf([finding('i1', 's2', 'G1')], [scenes[0]!, placeholder, scenes[2]!]),
+      ).not.toHaveProperty('intentFix');
+    });
+
     it('GTP V1.1 D2-review B1: a refused AP4 (VERSION_CHANGED) is cleared by one press: seeded, regenerated, fixed', async () => {
       const stored = { ...finding('f1', 's2', 'AP4'), teacherReason: 'VERSION_CHANGED' as const };
       const slides = reviewSlidesOf(scenes);

@@ -447,7 +447,7 @@ describe('slide regeneration routes', () => {
     expect(audit.length).toBeGreaterThan(0);
   });
 
-  it('GTP V1.1 D2-review B2: only the fix loop’s regeneration (origin auto_fix) asks the after-fix intent note', async () => {
+  it('GTP V1.1 D2-review B2: only the fix loop’s regeneration for the intent’s own finding asks the after-fix intent note', async () => {
     const { regenerateSlideScene } =
       await import('@/lib/server/teaching-package/scene-regeneration');
     const grant = {
@@ -456,12 +456,22 @@ describe('slide regeneration routes', () => {
       stageId: STAGE,
       learnerKey: 'system:package-reviewer',
     };
+    const reviewer = { actorRef: 'system:package-reviewer', sessionRef: null };
     await regenerateSlideScene(grant, 'scene-1', body('key-b2-fix'), {
       pool: pool as never,
-      actor: { actorRef: 'system:package-reviewer', sessionRef: null },
+      actor: reviewer,
       originPath: 'auto_fix',
+      intentFix: true,
     });
     expect(mocks.regenerate.mock.calls.at(-1)![0]).toMatchObject({ intentAfterFix: true });
+    // EXPECTATION CHANGED by the D2-rereview minor 5 ruling: a fix-loop regeneration for
+    // an unrelated finding (an S1, say) is no regeneration of the intent: no note.
+    await regenerateSlideScene(grant, 'scene-2', body('key-b2-other'), {
+      pool: pool as never,
+      actor: reviewer,
+      originPath: 'auto_fix',
+    });
+    expect(mocks.regenerate.mock.calls.at(-1)![0]).not.toHaveProperty('intentAfterFix');
     await regenerateSlideScene(grant, 'scene-2', body('key-b2-editor'), { pool: pool as never });
     expect(mocks.regenerate.mock.calls.at(-1)![0]).not.toHaveProperty('intentAfterFix');
   });
