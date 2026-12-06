@@ -11,6 +11,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { SceneOutline } from '@openmaic/generation';
 
 import type { AppDocumentOutline, AppStage } from '@/lib/document-store/persistence-types';
+import { insertOneScene } from '@/lib/server/teaching-package/insert-one-scene';
 import {
   INTENT_DROPPED,
   intentDroppedIssue,
@@ -20,6 +21,7 @@ import { generationIssueFindings } from '@/lib/server/teaching-package/package-r
 import { reviewSlidesOf } from '@/lib/server/teaching-package/package-review-input';
 import { regenerateOneScene } from '@/lib/server/teaching-package/regenerate-one-scene';
 import type { AppScene } from '@/lib/types/stage';
+import { makeSlideScene } from '../agent-runtime/_stage-fixtures';
 
 vi.mock('@/lib/logger', () => ({
   createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
@@ -290,5 +292,69 @@ describe('GTP V1.1 D2: a quiz regeneration keeps the question it resolves (g5.v1
     ]);
     expect(await regenerateQuiz('g5.v16', asked, asked)).toEqual([]);
     expect(await regenerateQuiz('g5.v15', asked, 'Answer the question.')).toEqual([]);
+  });
+});
+
+describe('GTP V1.1 D2: an inserted slide voices the intents its outline tags (g5.v16)', () => {
+  async function insert(version: string, description: string, narration: string) {
+    const result = await insertOneScene({
+      outline: {
+        id: 'ins_new',
+        type: 'slide',
+        order: 2,
+        title: 'Friction again',
+        description,
+        keyPoints: ['a'],
+        slideType: 'content',
+        contentRole: 'explanation',
+        contentKind: 'concept',
+        teachingStage: { key: 'explain', flowIndex: 1 },
+        sourceContentUnitIds: ['u1'],
+      } as unknown as SceneOutline,
+      newSceneId: 'scene_new',
+      scenes: [makeSlideScene('s1', STAGE, 1), makeSlideScene('s2', STAGE, 2)],
+      stage,
+      eligibleImages: [],
+      aiCallFor: () => async () => '',
+      registerPolicy: null,
+      governed: governed(version),
+      teachingModel: { key: 'g5', version },
+      planOutlines: PLAN,
+      generateContent: vi.fn(async () => ({
+        elements: [
+          {
+            id: 'text-1',
+            type: 'text',
+            content: '<p>Friction</p>',
+            left: 10,
+            top: 10,
+            width: 300,
+            height: 50,
+            rotate: 0,
+            defaultFontName: 'Inter',
+            defaultColor: '#111111',
+          },
+        ],
+      })) as never,
+      generateActions: vi.fn(async () => [{ id: 'a1', type: 'speech', text: narration }]) as never,
+      now: () => 42,
+    });
+    if (!result.ok) throw new Error(JSON.stringify(result));
+    return (result.scene.generationIssues ?? []).filter((issue) => issue.code === INTENT_DROPPED);
+  }
+
+  const TAGGED = 'brief [thread T9: the sliding sledge]';
+
+  it('a tagged thread the new narration never voices is marked; voiced, it is not', async () => {
+    expect(await insert('g5.v16', TAGGED, LOST)).toEqual([intentDroppedIssue(['T9'])]);
+    expect(await insert('g5.v16', TAGGED, 'Watch the sliding sledge stop.')).toEqual([]);
+  });
+
+  it('an untagged inserted outline (the insertion planner writes no tags) has nothing to keep', async () => {
+    expect(await insert('g5.v16', 'brief', LOST)).toEqual([]);
+  });
+
+  it('g5.v15 (pinned): no intent check', async () => {
+    expect(await insert('g5.v15', TAGGED, LOST)).toEqual([]);
   });
 });

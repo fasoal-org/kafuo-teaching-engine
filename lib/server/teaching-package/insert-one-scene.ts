@@ -70,6 +70,13 @@ import {
   type GuideAnswerFinding,
 } from '@/lib/server/teaching-package/guide-answer-guard';
 import {
+  INTENT_DROPPED,
+  droppedIntentIds,
+  intentDroppedIssue,
+  intentLabelText,
+  spokenTextOf,
+} from '@/lib/server/teaching-package/intent-preservation';
+import {
   issuesAfterNarrationRepair,
   stageHasNarrationAudio,
 } from '@/lib/server/teaching-package/narration-audio-issue';
@@ -601,7 +608,7 @@ export async function insertOneScene(input: InsertOneSceneInput): Promise<Insert
       : assembled;
   // GTP fix-plan V1.1 C1-refusal: a required activity kept unscored blocks validation.
   const missingIssue = authorityMissing as { code: string; message: string } | null;
-  const marked: AppScene = missingIssue
+  const authorityMarked: AppScene = missingIssue
     ? {
         ...leakMarked,
         generationIssues: [
@@ -612,6 +619,33 @@ export async function insertOneScene(input: InsertOneSceneInput): Promise<Insert
         ],
       }
     : leakMarked;
+  // GTP Fix Plan V1.1 D2 (g5.v16 only, audit GT-07): an inserted slide has no earlier
+  // narration, so its outline's tag labels are the "before": a tagged question or thread
+  // the new narration never voices is a blocking `INTENT_DROPPED`. An untagged outline
+  // (the insertion planner writes no tags) has nothing to keep.
+  const planned = developmentInsert
+    ? planOutlinesWith(input.scenes, input.planOutlines ?? [], outline)
+    : [];
+  const dropped = developmentInsert
+    ? droppedIntentIds(
+        planned,
+        outline.id,
+        intentLabelText(planned, outline.id),
+        spokenTextOf(authorityMarked.actions as never),
+      )
+    : [];
+  const marked: AppScene =
+    dropped.length > 0
+      ? {
+          ...authorityMarked,
+          generationIssues: [
+            ...(authorityMarked.generationIssues ?? []).filter(
+              (issue) => issue.code !== INTENT_DROPPED,
+            ),
+            intentDroppedIssue(dropped),
+          ],
+        }
+      : authorityMarked;
   const storable = omitUndefinedObjectMembers(withNarrationAudioMark(marked, input.scenes));
   const validation = validateAppScene(storable);
   if (!validation.valid) {
