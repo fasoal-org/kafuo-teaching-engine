@@ -1510,16 +1510,22 @@ export class ActionEngine {
       } else {
         // GTP V1.1 E7 (WB11): a connector bound to the erased drawing is erased with it (and
         // its owned label), never left pointing at nothing. Linear play and a seek replay
-        // run this same path, so both reach the same board.
-        const bound = board.elements
-          .filter((element) => {
+        // run this same path, so both reach the same board. GTP V1.1 E-review: transitive —
+        // a connector bound to an erased connector goes too.
+        const erasedIds = [id];
+        for (let i = 0; i < erasedIds.length; i++) {
+          const target = erasedIds[i];
+          for (const element of board.elements) {
             const binding = connectorBindingOf(element);
-            return (
-              element.id !== id && binding !== null && (binding.from === id || binding.to === id)
-            );
-          })
-          .map((element) => element.id);
-        for (const erased of [id, ...bound]) {
+            if (
+              binding !== null &&
+              !erasedIds.includes(element.id) &&
+              (binding.from === target || binding.to === target)
+            )
+              erasedIds.push(element.id);
+          }
+        }
+        for (const erased of erasedIds) {
           board.remove(erased);
           // A guard-minted connector owns its label element.
           if (LECTURE_ELEMENT_ID.test(erased) && board.find(connectorLabelId(erased))) {

@@ -211,6 +211,40 @@ describe('server-backed narration storage', () => {
     expect(actions[0].audioId).toBeUndefined();
   });
 
+  // GTP V1.1 E-review (minor, the setAudioId rule): a measured duration describes one clip.
+  // A new clip stamped without a provenance keeps the old provenance, never its duration.
+  it('a new clip without provenance drops the old clip measured duration', async () => {
+    const { generateTTSForScene } = await import('@/lib/hooks/use-scene-generator');
+    mockFetch.mockResolvedValue(ttsResponse());
+
+    const scene = {
+      id: 'scene-1',
+      stageId: 'stage-1',
+      title: 'Scene',
+      order: 1,
+      type: 'slide',
+      content: { type: 'slide', canvas: { id: 'slide-1', elements: [] } },
+      actions: [
+        {
+          id: 'speech-1',
+          type: 'speech',
+          text: 'Hello class',
+          audioId: 'ast_audio_old',
+          audioProvenance: { textHash: 'h1', measuredDurationMs: 4200 },
+        },
+      ],
+    } as never;
+
+    await expect(generateTTSForScene(scene)).resolves.toMatchObject({ success: true });
+    const [action] = (
+      scene as unknown as {
+        actions: Array<{ audioId?: string; audioProvenance?: Record<string, unknown> }>;
+      }
+    ).actions;
+    expect(action!.audioId).toBe('ast_audio_allocated');
+    expect(action!.audioProvenance).toEqual({ textHash: 'h1' });
+  });
+
   // A browser may not delete from the shared asset partition — allowing it
   // would let any caller destroy another author's narration — so a rolled-back
   // clip drops its local copy and leaves an entry nothing references for

@@ -224,6 +224,22 @@ describe('lecture connectors and owned erase (DG4-L6)', () => {
     expect(mocks.warn).not.toHaveBeenCalled();
   });
 
+  it('GTP V1.1 E-review: the erase cascade is transitive (a connector bound to a connector)', async () => {
+    const run = engine();
+    await run.execute(latex('wb_1', 40), LECTURE);
+    await run.execute(latex('wb_2', 300), LECTURE);
+    await run.execute(connector({ label: 'r' }), LECTURE);
+    await run.execute(latex('wb_4', 420), LECTURE);
+    await run.execute(
+      connector({ id: 'a-c2', elementId: 'wb_5', from: 'wb_3', to: 'wb_4', label: 's' }),
+      LECTURE,
+    );
+    expect(elements().map((element) => element.id)).toContain('wb_5');
+    await run.execute({ id: 'd', type: 'wb_delete', elementId: 'wb_1' } as Action, LECTURE);
+    expect(elements().map((element) => element.id)).toEqual(['wb_2', 'wb_4']);
+    expect(mocks.warn).not.toHaveBeenCalled();
+  });
+
   it('GTP V1.1 E7 (WB07): a connector needs two different targets and a known relation', async () => {
     const run = engine();
     await run.execute(latex('wb_1', 40), LECTURE);

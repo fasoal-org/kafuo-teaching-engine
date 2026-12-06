@@ -122,6 +122,26 @@ describe('WB02 diagram order: the joined line comes after its points', () => {
     ]);
   });
 
+  it('E-review: the curve first, then its intercepts, is a legitimate teaching order', () => {
+    // N-GRAPH-01 with (1، 11) replaced by the x-intercept (-2.67، 0): both points are
+    // intercepts; the line is extended to pass through it.
+    const actions = boardInputOf(fixture('N-GRAPH-01')).map((action) => {
+      const id = idOf(action);
+      if (id === 'wb_6') return { ...action, x: 475, y: 475 } as BoardActionInput;
+      if (id === 'wb_7')
+        return { ...action, content: '(-2.67، 0)', x: 455, y: 488 } as BoardActionInput;
+      if (id === 'wb_10') return { ...action, startX: 470, startY: 510 } as BoardActionInput;
+      return action;
+    });
+    expect(graphOf(actions)).toEqual([]);
+    const line = actions.findIndex((action) => idOf(action) === 'wb_10');
+    const firstPoint = actions.findIndex((action) => idOf(action) === 'wb_4');
+    const moved = [...actions];
+    const [joined] = moved.splice(line, 1);
+    moved.splice(firstPoint, 0, joined!);
+    expect(graphOf(moved)).toEqual([]);
+  });
+
   it('the authored order (axes, points, then the line) is clean', () => {
     expect(graphOf(boardInputOf(fixture('N-GRAPH-01')))).toEqual([]);
   });
@@ -268,6 +288,19 @@ describe('FR-E3-02 science: axis label and unit where axes exist', () => {
     expect(
       graphOf(graphWith(text('lx', 't (s)', 940, 490), text('ly', 'v (m/s)', 570, 30)), 'PHYSICS'),
     ).toEqual([]);
+  });
+
+  it('E-review: a tick number or a title near an axis end is not its label', () => {
+    const findings = graphOf(
+      graphWith(
+        text('tick', '٢', 945, 485),
+        text('lx', 't (s)', 940, 492),
+        text('title', 'التمثيل البياني للسرعة مع الزمن', 540, 20),
+        text('ly', 'v (m/s)', 570, 0),
+      ),
+      'PHYSICS',
+    );
+    expect(findings).toEqual([]);
   });
 
   it('a math graph needs no axis labels (unchanged)', () => {

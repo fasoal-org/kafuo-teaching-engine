@@ -32,7 +32,9 @@
  *
  * GTP Fix Plan V1.1 E5:
  * - WB02 (V10): the joined line drawn before every one of its bound points is out of order
- *   (axes → points → geometry), unverifiable like the rest of V10.
+ *   (axes → points → geometry), unverifiable like the rest of V10. GTP V1.1 E-review: the
+ *   intercepts (a point with a zero coordinate) do not count: the curve first, then its
+ *   intercepts, is a legitimate teaching order.
  * - WB09 same basis: an axis label is a non-coordinate text or latex line within
  *   {@link AXIS_LABEL_PX} of an axis's far end (x: right end, y: top end). With both compare
  *   frames labelled on the same axis, two different bracketed units →
@@ -183,7 +185,25 @@ interface AxisLabels {
   y: BoardItem | null;
 }
 
-/** The labels of a frame's axes: the nearest non-coordinate line to each far end. */
+/** A tick value: a bare number (Arabic-Indic digits, a sign, a decimal or a fraction). */
+const TICK = /^[-−+]?\d+(?:[.,٫]\d+)?(?:\/\d+)?$/;
+/** The most words an axis label has outside its unit; a longer line is a title. */
+const AXIS_LABEL_MAX_WORDS = 3;
+
+/**
+ * GTP V1.1 E-review: whether a line can be an axis label — not a tick number, and not a
+ * title (more than {@link AXIS_LABEL_MAX_WORDS} words outside the bracketed unit).
+ */
+function isAxisLabelText(text: string): boolean {
+  if (TICK.test(normalizeArithmetic(text).replace(/\s+/g, ''))) return false;
+  const words = text.replace(UNIT, ' ').trim().split(/\s+/).filter(Boolean);
+  return words.length <= AXIS_LABEL_MAX_WORDS;
+}
+
+/**
+ * The labels of a frame's axes: the nearest non-coordinate line to each far end (GTP V1.1
+ * E-review: never a tick number or a title).
+ */
 function axisLabelsOf(items: readonly BoardItem[], axes: Axes): AxisLabels {
   const xEnd: [number, number] = [
     Math.max(axes.x.action.startX, axes.x.action.endX),
@@ -196,7 +216,10 @@ function axisLabelsOf(items: readonly BoardItem[], axes: Axes): AxisLabels {
   const candidates = items
     .filter((item) => isText(item) || isLatex(item))
     .map((item) => ({ item, text: labelTextOf(item) }))
-    .filter(({ item, text }) => text !== '' && !(isText(item) && coordinateLabel(text)))
+    .filter(
+      ({ item, text }) =>
+        text !== '' && !(isText(item) && coordinateLabel(text)) && isAxisLabelText(text),
+    )
     .map(({ item }) => ({ item, dx: distanceToBox(xEnd, item), dy: distanceToBox(yEnd, item) }));
   const nearest = (axis: 'dx' | 'dy', other: 'dx' | 'dy'): BoardItem | null => {
     let best: { item: BoardItem; distance: number } | null = null;
@@ -533,7 +556,11 @@ export function graphFindings(
       for (const point of analysis?.points ?? [])
         if (point.label.index < point.circle.index) order.push(point.label.id);
       // GTP V1.1 E5 WB02: geometry after its points (the joined line before every point).
-      const pointIndexes = (analysis?.points ?? []).map((point) => point.circle.index);
+      // GTP V1.1 E-review: an intercept (a point on an axis) may be marked after the curve
+      // (curve first, then its intercepts); only the points that define the line count.
+      const pointIndexes = (analysis?.points ?? [])
+        .filter((point) => point.a !== 0 && point.b !== 0)
+        .map((point) => point.circle.index);
       if (joined && pointIndexes.length > 0 && joined.index < Math.min(...pointIndexes))
         order.push(joined.id);
       const labels = axisLabelsOf(group.items, axes);
