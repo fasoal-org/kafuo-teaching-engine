@@ -71,6 +71,9 @@ export function proofActivityIdOf(scene: SceneLike): string | null {
   const ids: string[] = [];
   for (const action of actions) {
     if (!action || action.type !== 'activity') continue;
+    // GTP fix-plan V1.1 D1: an authored recheck plays only after an incorrect verdict, so it
+    // is never the proof every learner attempts.
+    if ((action as { conditional?: unknown }).conditional !== undefined) continue;
     if (action.evaluation !== 'deterministic' && action.evaluation !== 'graded') continue;
     const source = (action.authority as { source?: unknown } | null | undefined)?.source;
     if (typeof source !== 'string' || !PROOF_SOURCES.has(source)) continue;

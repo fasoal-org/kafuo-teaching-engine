@@ -138,10 +138,21 @@ const CREVIEW_M1_PARTICIPATION_CHANGES: ReadonlyArray<readonly [string, string]>
   ],
 ];
 /**
- * The participation section as DG5 W1 wrote it (the live snippet with C-review M1, D3, C4, C1
- * and GT-05 undone).
+ * GTP fix-plan V1.1 D1 (M08/M10): an optional rationale on a wrong option and an optional
+ * conditional recheck right after a checked activity (no quota), as [before, D1 text].
+ */
+const D1_PARTICIPATION_CHANGES: ReadonlyArray<readonly [string, string]> = [
+  [
+    'never tag an option whose label does not state it.',
+    'never tag an option whose label does not state it. A wrong option may carry `"rationale"`: one short sentence in the learner\'s language saying why that choice is wrong (the mistake it shows), never stating the right answer. Only where it truly helps, a checked activity may be followed DIRECTLY (no speech between) by one recheck: a second checked activity on the same idea with a new case, marked `"conditional": { "when": "incorrect" }`; it plays only after a wrong answer, so its prompt stands on its own, and it is never an `independent_application`, never `ack` and never followed by another recheck.',
+  ],
+];
+/**
+ * The participation section as DG5 W1 wrote it (the live snippet with D1, C-review M1, D3,
+ * C4, C1 and GT-05 undone).
  */
 const PARTICIPATION_V16_SECTION_DG5 = [
+  ...D1_PARTICIPATION_CHANGES,
   ...CREVIEW_M1_PARTICIPATION_CHANGES,
   ...D3_PARTICIPATION_CHANGES,
   ...C4_PARTICIPATION_CHANGES,
@@ -509,6 +520,15 @@ export const LEDGER: LedgerEntry[] = [
     selects: (key) => isCell(key, { recipient: 'narration', part: 'system' }),
     apply: (text, key) =>
       CREVIEW_M1_PARTICIPATION_CHANGES.reduce(
+        (current, [before, after]) => replaceOnce(current, before, after, key),
+        text,
+      ),
+  },
+  {
+    id: 'GTP fix-plan V1.1 D1 adaptive teaching (an optional wrong-option rationale; an optional conditional recheck right after a checked activity, no quota)',
+    selects: (key) => isCell(key, { recipient: 'narration', part: 'system' }),
+    apply: (text, key) =>
+      D1_PARTICIPATION_CHANGES.reduce(
         (current, [before, after]) => replaceOnce(current, before, after, key),
         text,
       ),

@@ -40,6 +40,7 @@ import {
   academicActivityFindings,
   activityGuardTexts,
   activityStructureProblems,
+  conditionalPlacementProblems,
   mathPauseFinding,
   pauseStructureProblems,
   ungradedActivity,
@@ -68,7 +69,13 @@ export type ActivityGateCode =
    * GTP fix-plan V1.1 C1-refusal (lead ruling 2): a required activity (`independent_application`)
    * authored as `ack`: a required assessment is never silently ungraded.
    */
-  | 'ACTIVITY_REQUIRED_UNSCORED';
+  | 'ACTIVITY_REQUIRED_UNSCORED'
+  /**
+   * GTP fix-plan V1.1 D1: an authored recheck (`conditional`) not directly after the clean,
+   * non-conditional activity it names (misplaced, chained, or its original fails the gate):
+   * it could never play, so it leaves.
+   */
+  | 'ACTIVITY_CONDITIONAL_INVALID';
 
 export interface ActivityGateFinding {
   code: ActivityGateCode;
@@ -114,6 +121,8 @@ const FIX_OF: Record<ActivityGateCode, string> = {
   ACTIVITY_NON_SLIDE_SCENE: 'a pause or an activity belongs on a slide only',
   ACTIVITY_REQUIRED_UNSCORED:
     'an independent application is checked: give it a key that is the approved answer of the book item it names in its authority, or a graded open answer bound to a teacher-guide proof or possible answer',
+  ACTIVITY_CONDITIONAL_INVALID:
+    'a recheck ("conditional") comes directly after the checked activity it names, which must itself pass; never a recheck of a recheck',
 };
 
 /**
@@ -231,9 +240,34 @@ export function activityGateFor(
           pausesBefore += 1;
           return;
         }
+        // GTP fix-plan V1.1 D1: the writer marks a recheck `conditional: { when }` without an
+        // id (ids are minted by the parser); it names the activity right before it (in
+        // place, idempotent; nothing before it: it stays unnamed and fails the structure).
+        const conditional = record.conditional as Record<string, unknown> | undefined;
+        const before =
+          index > 0 ? (actions[index - 1] as unknown as Record<string, unknown>) : null;
+        if (
+          conditional &&
+          typeof conditional === 'object' &&
+          conditional.after === undefined &&
+          before?.type === 'activity' &&
+          typeof before.id === 'string'
+        ) {
+          conditional.after = before.id;
+        }
         if (activityStructureProblems(record).length > 0) {
           push('ACTIVITY_STRUCTURE_INVALID');
           return;
+        }
+        // GTP fix-plan V1.1 D1: an authored recheck sits directly after the activity it
+        // names, and that activity passes the gate clean (one kept unscored is never graded
+        // incorrect, one removed is gone): otherwise the recheck could never play.
+        if (
+          record.conditional !== undefined &&
+          (conditionalPlacementProblems(actions, index).length > 0 ||
+            out.some((entry) => entry.index === index - 1))
+        ) {
+          push('ACTIVITY_CONDITIONAL_INVALID');
         }
         // D3-review m4: a recognition tag only on a choice option, with a known value (in
         // place, idempotent; the activity stays; the run records ACTIVITY_OPTION_TAG_DROPPED).
