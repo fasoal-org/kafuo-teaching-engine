@@ -73,6 +73,7 @@ import {
   type ActivityAttemptLedger,
   type ActivityLineageConflict,
   type ActivityOutcomeSend,
+  type ActivityReentryHint,
   type PendingActivityOutcome,
 } from '@/lib/interaction/activity-storage';
 import {
@@ -178,10 +179,6 @@ export function ActivityPanel({
     code === 'MISSING_UNIT' ? ('missing_unit' as const) : ('unreadable' as const);
   // GT-08: help rungs opened AFTER an incorrect answer (an offer; not assistance).
   const [helpAfter, setHelpAfter] = useState(0);
-  // GTP fix-plan V1.1 D1: the learner re-entered this activity once after a recorded
-  // incorrect (never a second time), and the hint it was re-entered with (shown while
-  // answering again). In memory only: a reload starts the decision afresh.
-  const [reentered, setReentered] = useState<false | 'unit' | 'precision' | 'form'>(false);
   const action = useMemo(
     () =>
       event.action.help || !slideAssistance
@@ -204,6 +201,13 @@ export function ActivityPanel({
     loadAttemptLedger(partition, stageId, sceneId, event.action.id),
   );
   const ledgerRef = useRef(initialLedger);
+  // GTP fix-plan V1.1 D1: the learner re-entered this activity once after a recorded
+  // incorrect (never a second time), and the hint it was re-entered with (shown while
+  // answering again). D1-review Minor 4: kept in the attempt ledger, so a reload never
+  // grants a second re-entry.
+  const [reentered, setReentered] = useState<false | ActivityReentryHint>(
+    () => initialLedger.reentered ?? false,
+  );
   // GT-08: the replay facts of the current attempt for recognition (WP6), from the ledger.
   // GTP fix-plan V1.1 B4: the current submission's lineage refusal (from the ledger, so it
   // survives a reload): its note offers "answer again".
@@ -990,8 +994,15 @@ export function ActivityPanel({
    */
   const tryAgain = () => {
     if (decision.kind !== 'reenter' || decision.hint === 'clarify') return;
-    setReentered(decision.hint ?? 'unit');
-    updateLedger({ ...ledgerRef.current, currentKey: null, currentOutcome: null });
+    const hint = decision.hint ?? 'unit';
+    setReentered(hint);
+    // D1-review Minor 4: the one re-entry is recorded with the ledger (survives a reload).
+    updateLedger({
+      ...ledgerRef.current,
+      currentKey: null,
+      currentOutcome: null,
+      reentered: hint,
+    });
     setRemoteText(null);
     setHelpAfter(0);
     setShowExplanation(false);

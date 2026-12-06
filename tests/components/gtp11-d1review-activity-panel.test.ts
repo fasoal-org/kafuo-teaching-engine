@@ -176,3 +176,33 @@ describe('D1-review Minor 6: an armed recheck plays before the original’s expl
     expect(host.textContent).toContain('WORKED-ANSWER');
   });
 });
+
+describe('D1-review Minor 4: the one re-entry survives a reload', () => {
+  it('re-entered, then reloaded: the next WRONG_UNIT gets help, never a second re-entry', async () => {
+    const gradeRemote = vi.fn(async () => grade({ code: 'WRONG_UNIT' }));
+    const host = await render(panel(numeric, gradeRemote, vi.fn()));
+    await answer(host, numeric, '5 cm');
+    await act(async () => buttonByText(host, 'activity.tryAgain')!.click());
+    expect(testId(host, 'd1-activity-reentered')).not.toBeNull();
+    // A reload: the panel mounts again from storage (localStorage kept).
+    for (const root of roots.splice(0)) act(() => root.unmount());
+    document.body.innerHTML = '';
+    const onDone = vi.fn();
+    const again = await render(panel(numeric, gradeRemote, onDone));
+    expect(testId(again, 'd1-activity-reentered')).not.toBeNull();
+    await answer(again, numeric, '5 mm');
+    expect(buttonByText(again, 'activity.tryAgain')).toBeNull();
+    expect(testId(again, 'd1-activity-reenter-hint')).toBeNull();
+    expect(testId(again, 'dg5-activity-help-offer')).not.toBeNull();
+    await clickContinue(again);
+    expect(onDone).toHaveBeenCalledWith('act-1', { recheck: true });
+  });
+
+  it('never re-entered: a reload keeps the first re-entry available (unchanged)', async () => {
+    const gradeRemote = vi.fn(async () => grade({ code: 'WRONG_UNIT' }));
+    const host = await render(panel(numeric, gradeRemote, vi.fn()));
+    expect(testId(host, 'd1-activity-reentered')).toBeNull();
+    await answer(host, numeric, '5 cm');
+    expect(buttonByText(host, 'activity.tryAgain')).not.toBeNull();
+  });
+});

@@ -1071,6 +1071,19 @@ export interface ActivityAttemptLedger {
    * "answer again" survive a reload. `currentSubmissionKey`: the lineage's newest key.
    */
   conflict?: ActivityLineageConflict | null;
+  /**
+   * GTP fix-plan V1.1 D1-review Minor 4: the learner re-entered this activity once after a
+   * recorded incorrect (the hint it was re-entered with), kept across a reload so a reload
+   * never grants a second re-entry.
+   */
+  reentered?: ActivityReentryHint | null;
+}
+
+/** D1-review Minor 4: the hint an activity was re-entered with (`decideAfterActivity`). */
+export type ActivityReentryHint = 'unit' | 'precision' | 'form';
+
+function readReentered(value: unknown): ActivityReentryHint | null {
+  return value === 'unit' || value === 'precision' || value === 'form' ? value : null;
 }
 
 export interface ActivityLineageConflict {
@@ -1137,6 +1150,7 @@ export function loadAttemptLedger(
       priorStatus: typeof parsed.priorStatus === 'string' ? parsed.priorStatus : null,
       ...(typeof parsed.supersedesKey === 'string' ? { supersedesKey: parsed.supersedesKey } : {}),
       ...(readConflict(parsed.conflict) ? { conflict: readConflict(parsed.conflict) } : {}),
+      ...(readReentered(parsed.reentered) ? { reentered: readReentered(parsed.reentered) } : {}),
     };
   } catch {
     return EMPTY_LEDGER;
