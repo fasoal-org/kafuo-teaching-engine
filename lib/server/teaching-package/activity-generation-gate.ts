@@ -50,6 +50,7 @@ import {
 import {
   bindableGuideItem,
   dropUnstatedTaskSemantics,
+  rationaleRevealsAnswer,
   statesGuideWrittenAnswer,
   verifyActivityBinding,
   type BindableGuideItem,
@@ -98,6 +99,12 @@ export interface ActivityGate {
   correction(findings: readonly ActivityGateFinding[]): string;
   /** The narration without the failing pauses/activities (the SAME array when none fail). */
   strip(actions: readonly Action[], findings: readonly ActivityGateFinding[]): Action[];
+  /**
+   * D1-review (backend F4 Minor 4): whether `check` will drop a wrong option's rationale
+   * that gives the answer away (read BEFORE `check`, which drops it in place; advisory
+   * ACTIVITY_OPTION_RATIONALE_DROPPED, never a re-ask or a removal).
+   */
+  rationaleLeaks(actions: readonly Action[]): boolean;
 }
 
 type ModelLike = { key?: string | null; version?: string | null } | null | undefined;
@@ -221,7 +228,55 @@ export function activityGateFor(
     }
     return codes;
   };
+  /**
+   * D1-review (backend F4 Minor 4): whether a choice activity's WRONG option carries a
+   * rationale that gives the answer away ({@link rationaleRevealsAnswer}); with `drop`,
+   * removes those rationales in place. The correct options come from the choice key.
+   */
+  const leakyRationales = (
+    record: Record<string, unknown>,
+    item: BindableGuideItem | null,
+    drop: boolean,
+  ): boolean => {
+    const key = record.key as { kind?: unknown; values?: unknown } | undefined;
+    if (!Array.isArray(record.options) || key?.kind !== 'choice' || !Array.isArray(key.values)) {
+      return false;
+    }
+    const values = key.values as unknown[];
+    const options = record.options as unknown[];
+    const correct = options.flatMap((option, index) => {
+      const o = option as { label?: unknown; value?: unknown } | null;
+      return o && values.includes(o.value)
+        ? [{ label: String(o.label ?? ''), value: String(o.value ?? ''), index }]
+        : [];
+    });
+    if (correct.length === 0) return false;
+    const prompt = typeof record.prompt === 'string' ? record.prompt : '';
+    let found = false;
+    for (const option of options) {
+      if (!option || typeof option !== 'object') continue;
+      const o = option as Record<string, unknown>;
+      if (values.includes(o.value) || typeof o.rationale !== 'string') continue;
+      if (!rationaleRevealsAnswer(o.rationale, correct, prompt, item)) continue;
+      found = true;
+      if (drop) delete o.rationale;
+    }
+    return found;
+  };
   return {
+    rationaleLeaks(actions) {
+      if (!slide) return false;
+      return actions.some((action) => {
+        if (action.type !== 'activity') return false;
+        const record = action as unknown as Record<string, unknown>;
+        if (activityStructureProblems(record).length > 0) return false;
+        const verified = verifyActivityBinding(
+          action as Extract<Action, { type: 'activity' }>,
+          bindable,
+        );
+        return leakyRationales(record, verified?.item ?? null, false);
+      });
+    },
     check(actions) {
       const out: ActivityGateFinding[] = [];
       let pausesBefore = 0;
@@ -312,6 +367,10 @@ export function activityGateFor(
         }
         // C4: a form or rounding the binding's source does not state is never kept.
         dropUnstatedTaskSemantics(action as Extract<Action, { type: 'activity' }>, verified);
+        // D1-review (backend F4 Minor 4): a wrong option's rationale that names the correct
+        // option or states the bound guide model answer is dropped (in place, idempotent;
+        // the activity stays; the run records ACTIVITY_OPTION_RATIONALE_DROPPED).
+        leakyRationales(record, verified?.item ?? null, true);
         for (const code of activityCodes(action as Extract<Action, { type: 'activity' }>)) {
           push(code);
         }
@@ -464,6 +523,13 @@ export const ACTIVITY_UNGRADED_PRACTICE = 'ACTIVITY_UNGRADED_PRACTICE';
 export const ACTIVITY_OPTION_TAG_DROPPED = 'ACTIVITY_OPTION_TAG_DROPPED';
 
 /**
+ * GTP fix-plan V1.1 D1-review (backend F4 review Minor 4): the advisory code recorded when the
+ * gate dropped a wrong option's rationale that named the correct option or stated the bound
+ * guide model answer. A recorded code only: the activity stays, nothing is re-asked.
+ */
+export const ACTIVITY_OPTION_RATIONALE_DROPPED = 'ACTIVITY_OPTION_RATIONALE_DROPPED';
+
+/**
  * D3-review m4: whether an activity carries a misplaced tag; with `drop`, removes it in place.
  * Kept: a known tag (`ACTIVITY_OPTION_TAGS`) on an option of a `choice` activity.
  */
@@ -525,6 +591,7 @@ export function gateTrimmedNarration(
 ): { actions: Action[] | null; codes: string[] } {
   if (!gate) return { actions, codes: [] };
   const tagsDropped = hasMisplacedActivityTags(actions);
+  const rationalesDropped = gate.rationaleLeaks(actions);
   const findings = gate.check(actions);
   if (
     removalFindings(findings).length > 0 ||
@@ -537,6 +604,7 @@ export function gateTrimmedNarration(
     codes.push(ACTIVITY_UNGRADED_PRACTICE);
   }
   if (tagsDropped) codes.push(ACTIVITY_OPTION_TAG_DROPPED);
+  if (rationalesDropped) codes.push(ACTIVITY_OPTION_RATIONALE_DROPPED);
   return { actions: findings.length > 0 ? gate.strip(actions, findings) : actions, codes };
 }
 
@@ -556,6 +624,8 @@ export function stripActivityGate(
   ungradedPractice: ActivityGateFinding[];
   /** D3-review m4: a misplaced recognition tag was dropped (ACTIVITY_OPTION_TAG_DROPPED). */
   tagsDropped: boolean;
+  /** D1-review (F4 Minor 4): a leaking rationale was dropped (ACTIVITY_OPTION_RATIONALE_DROPPED). */
+  rationalesDropped: boolean;
 } {
   if (!gate) {
     return {
@@ -564,9 +634,11 @@ export function stripActivityGate(
       authorityMissing: [],
       ungradedPractice: [],
       tagsDropped: false,
+      rationalesDropped: false,
     };
   }
   const tagsDropped = hasMisplacedActivityTags(actions);
+  const rationalesDropped = gate.rationaleLeaks(actions);
   const findings = gate.check(actions);
   return {
     actions: gate.strip(actions, findings),
@@ -574,6 +646,7 @@ export function stripActivityGate(
     authorityMissing: unscoredFindings(actions, findings, true),
     ungradedPractice: unscoredFindings(actions, findings, false),
     tagsDropped,
+    rationalesDropped,
   };
 }
 
@@ -597,6 +670,8 @@ export async function settleActivityGate(
   let current = actions;
   // D3-review m4: a dropped misplaced tag is an advisory code (no re-ask, nothing removed).
   if (hasMisplacedActivityTags(current)) await hooks.onCodes?.([ACTIVITY_OPTION_TAG_DROPPED]);
+  // D1-review (F4 Minor 4): so is a dropped leaking option rationale.
+  if (gate.rationaleLeaks(current)) await hooks.onCodes?.([ACTIVITY_OPTION_RATIONALE_DROPPED]);
   let findings = gate.check(current);
   if (findings.length === 0) return current;
   await hooks.onCodes?.(activityGateCodes(findings));
@@ -604,6 +679,9 @@ export async function settleActivityGate(
     current = await reask(gate.correction(findings));
     if (hasMisplacedActivityTags(current)) {
       await hooks.onCodes?.([ACTIVITY_OPTION_TAG_DROPPED]);
+    }
+    if (gate.rationaleLeaks(current)) {
+      await hooks.onCodes?.([ACTIVITY_OPTION_RATIONALE_DROPPED]);
     }
     findings = gate.check(current);
     if (findings.length === 0) return current;

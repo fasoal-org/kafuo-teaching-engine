@@ -98,6 +98,7 @@ import {
 } from '@/lib/server/teaching-package/placeholder-slide';
 import { validateSceneActionStructure } from '@/lib/server/teaching-package/action-validation';
 import {
+  ACTIVITY_OPTION_RATIONALE_DROPPED,
   ACTIVITY_OPTION_TAG_DROPPED,
   ACTIVITY_UNGRADED_PRACTICE,
   activityAuthorityMissingIssue,
@@ -4624,6 +4625,10 @@ export async function generateClassroom(
       // GTP fix-plan V1.1 D3-review m4: a dropped misplaced recognition tag (advisory).
       if (nativeGated.tagsDropped) {
         await recordSceneActionsIssues([ACTIVITY_OPTION_TAG_DROPPED]);
+      }
+      // GTP fix-plan V1.1 D1-review (F4 Minor 4): a dropped leaking option rationale (advisory).
+      if (nativeGated.rationalesDropped) {
+        await recordSceneActionsIssues([ACTIVITY_OPTION_RATIONALE_DROPPED]);
       }
       // GT-07 (g5.v16 only): the repair must keep the slide's tagged question or thread;
       // a drop is marked for the reviewer (the new elements need the new narration).

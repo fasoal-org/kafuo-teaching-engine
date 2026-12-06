@@ -837,6 +837,51 @@ export function statesGuideWrittenAnswer(
   return own.filter((word) => said.has(word)).length / own.length >= 0.6;
 }
 
+/** The positional letters an option may be shown or named by (Latin and Arabic). */
+const OPTION_LETTERS_LATIN = ['A', 'B', 'C', 'D', 'E', 'F'];
+const OPTION_LETTERS_ARABIC = ['أ', 'ب', 'ج', 'د'];
+
+/** `token` as a standalone token of `text` (no letter or digit on either side). */
+function hasStandaloneToken(text: string, token: string): boolean {
+  if (token.trim() === '') return false;
+  const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(?:^|[^\\p{L}\\p{N}])${escaped}(?:$|[^\\p{L}\\p{N}])`, 'u').test(text);
+}
+
+/**
+ * GTP fix-plan V1.1 D1-review (backend F4 review Minor 4, the option-rationale trust
+ * boundary): whether a WRONG option's authored rationale gives the answer away — it names a
+ * correct option by its letter (its value, the key, or its position), by its label (the whole
+ * label, or — a label of four words or more beyond the prompt's — at least 60% of its own
+ * words, the m9 rule), or it states the bound guide item's written model answer
+ * ({@link statesGuideWrittenAnswer}). Deterministic; never a model call.
+ */
+export function rationaleRevealsAnswer(
+  rationale: string,
+  correct: ReadonlyArray<{ label: string; value: string; index: number }>,
+  prompt: string,
+  item?: Pick<BindableGuideItem, 'modelAnswer' | 'questionText'> | null,
+): boolean {
+  if (rationale.trim() === '') return false;
+  if (item && statesGuideWrittenAnswer(rationale, item)) return true;
+  const spaced = ` ${normalizeGuideText(rationale)} `;
+  const said = wordsOf(rationale);
+  const asked = wordsOf(prompt);
+  return correct.some((option) => {
+    const letters = [
+      option.value,
+      OPTION_LETTERS_LATIN[option.index],
+      OPTION_LETTERS_ARABIC[option.index],
+    ].filter((letter): letter is string => typeof letter === 'string' && letter !== '');
+    if (letters.some((letter) => hasStandaloneToken(rationale, letter))) return true;
+    const label = normalizeGuideText(option.label).trim();
+    if (label !== '' && spaced.includes(` ${label} `)) return true;
+    const own = [...wordsOf(option.label)].filter((word) => !asked.has(word));
+    if (own.length < 4) return false;
+    return own.filter((word) => said.has(word)).length / own.length >= 0.6;
+  });
+}
+
 /**
  * GTP fix-plan V1.1 C1: a true/false key is bound to ONE guide `bool` item only when the
  * activity's statement RESTATES the book's own statement (the check-quiz statement rule: its
