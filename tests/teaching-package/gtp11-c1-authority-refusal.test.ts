@@ -13,6 +13,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import type { Action, ActivityAction } from '@openmaic/dsl';
 
+import { learnerActivityAction } from '@/lib/delivery/interactive-compatibility';
 import {
   activityAuthorityMissingIssue,
   activityGateFor,
@@ -114,5 +115,47 @@ describe('C1-refusal: still unauthoritative after the one re-ask', () => {
     expect(kept.key).toBeUndefined();
     expect(missing).toEqual([{ code: 'ACTIVITY_KEY_UNAUTHORITATIVE', index: 1, type: 'activity' }]);
     expect(activityAuthorityMissingIssue(missing as never).code).toBe('ACTIVITY_AUTHORITY_MISSING');
+  });
+});
+
+// Lead rulings 2–3 (6 Dec 2026): an `independent_application` authored as `ack` is a required
+// assessment silently ungraded: re-asked once, then a blocking ACTIVITY_AUTHORITY_MISSING. An
+// optional activity kept as practice carries the learner label marker, delivered to learners.
+describe('C1-refusal lead rulings: required ack, practice label', () => {
+  it('a required activity authored as ack is re-asked once, then blocks', async () => {
+    const ackRequired = keyed({
+      pattern: 'independent_application',
+      evaluation: 'ack',
+      key: undefined,
+      help: undefined,
+    });
+    const findings = gate().check([ackRequired as Action]);
+    expect(findings.map((finding) => finding.code)).toEqual(['ACTIVITY_REQUIRED_UNSCORED']);
+    const reask = vi.fn(async () => [speech, ackRequired as Action]);
+    const missing: unknown[] = [];
+    const out = await settleActivityGate(gate(), [speech, ackRequired as Action], reask, {
+      onAuthorityMissing: (found) => void missing.push(...found),
+    });
+    expect(reask).toHaveBeenCalledTimes(1);
+    expect((out[1] as ActivityAction).evaluation).toBe('ack');
+    expect(missing).toHaveLength(1);
+  });
+
+  it('an optional practice activity carries practice: ungraded; a learner sees the marker only', async () => {
+    const out = await settleActivityGate(gate(), [speech, keyed() as Action], async () => [
+      speech,
+      keyed() as Action,
+    ]);
+    const kept = out[1] as ActivityAction & { practice?: string };
+    expect(kept.practice).toBe('ungraded');
+    const learner = learnerActivityAction(kept as unknown as Record<string, unknown>);
+    expect(learner.practice).toBe('ungraded');
+    expect(learner).not.toHaveProperty('key');
+    const required = await settleActivityGate(
+      gate(),
+      [speech, keyed({ pattern: 'independent_application' }) as Action],
+      async () => [speech, keyed({ pattern: 'independent_application' }) as Action],
+    );
+    expect((required[1] as { practice?: string }).practice).toBeUndefined();
   });
 });

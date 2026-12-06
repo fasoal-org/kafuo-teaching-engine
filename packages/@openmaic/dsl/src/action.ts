@@ -253,6 +253,12 @@ export interface ActivityAction extends ActionBase {
   key?: ActivityKey;
   /** GTP fix-plan V1.1 C2 (0.11.8): the verified binding a checked activity is graded by. */
   authority?: ActivityAuthority;
+  /**
+   * GTP fix-plan V1.1 C1-refusal (0.11.8, g5.v16 only): set by the generation gate on an
+   * optional activity it kept as ungraded practice (no trusted authority); the learner sees
+   * it labelled as practice that is not counted.
+   */
+  practice?: 'ungraded';
   timer?: ActivityTimer;
   help?: ActivityHelp;
 }

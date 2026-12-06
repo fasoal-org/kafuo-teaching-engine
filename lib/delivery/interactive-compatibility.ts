@@ -139,6 +139,8 @@ export function learnerActivityAction(action: Record<string, unknown>): Record<s
   for (const field of ['id', 'title', 'pattern', 'prompt', 'inputType', 'evaluation'] as const) {
     if (typeof action[field] === 'string') out[field] = action[field];
   }
+  // GTP fix-plan V1.1 C1-refusal: the ungraded-practice label (no answer content).
+  if (action.practice === 'ungraded') out.practice = 'ungraded';
   if (Array.isArray(action.options)) {
     out.options = action.options.filter(isRecord).map((option) => ({
       ...(typeof option.label === 'string' ? { label: option.label } : {}),

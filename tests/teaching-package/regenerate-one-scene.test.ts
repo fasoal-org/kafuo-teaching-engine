@@ -1925,8 +1925,11 @@ describe('regenerateOneScene — DG5 T1 activity gate', () => {
     key: { kind: 'numeric', value: '5' },
   };
   const physics = { ...stage, subjectCode: 'PHYSICS' } as unknown as AppStage;
-  const regenerate = async (version: string) => {
-    const generateActions = vi.fn(async () => [{ id: 'sp', type: 'speech', text: SAUDI }, leaking]);
+  const regenerate = async (version: string, activity: Record<string, unknown> = leaking) => {
+    const generateActions = vi.fn(async () => [
+      { id: 'sp', type: 'speech', text: SAUDI },
+      activity,
+    ]);
     const pre = preImage();
     const result = await regenerateOneScene({
       scene: pre,
@@ -1956,6 +1959,25 @@ describe('regenerateOneScene — DG5 T1 activity gate', () => {
     expect(String(options[1]!.correctiveContext)).toContain('ACTIVITY_ANSWER_LEAK');
     expect(String(options[1]!.correctiveContext)).not.toContain('الجواب 5');
     expect((result.scene.actions ?? []).map((action) => action.type)).toEqual(['speech']);
+  });
+
+  // GTP fix-plan V1.1 C1-refusal (lead ruling 4): a required activity kept unscored on a
+  // regenerated narration carries the blocking ACTIVITY_AUTHORITY_MISSING issue.
+  it('g5.v16: a required activity still unscored after the re-ask marks the slide', async () => {
+    const { result, options } = await regenerate('g5.v16', {
+      id: 'req',
+      type: 'activity',
+      pattern: 'independent_application',
+      prompt: 'طبّق ما تعلمته على مثال جديد.',
+      inputType: 'free_text',
+      evaluation: 'ack',
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(options).toHaveLength(2);
+    expect((result.scene.generationIssues ?? []).map((issue) => issue.code)).toContain(
+      'ACTIVITY_AUTHORITY_MISSING',
+    );
   });
 
   it('g5.v15: no gate, one narration call', async () => {

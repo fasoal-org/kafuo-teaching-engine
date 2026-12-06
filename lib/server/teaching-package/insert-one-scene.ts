@@ -50,6 +50,7 @@ import {
 } from '@/lib/server/speech/register-policy';
 import { validateSceneActionStructure } from '@/lib/server/teaching-package/action-validation';
 import {
+  activityAuthorityMissingIssue,
   activityGateFor,
   settleActivityGate,
 } from '@/lib/server/teaching-package/activity-generation-gate';
@@ -285,6 +286,8 @@ export async function insertOneScene(input: InsertOneSceneInput): Promise<Insert
   // Re-review finding 5c: what the kept try-it slide may still state after its check
   // (canvas or narration); it is marked like the run's, so the reviewer sees it.
   const leaks: GuideAnswerFinding[] = [];
+  // GTP fix-plan V1.1 C1-refusal: a required activity kept unscored (blocks validation).
+  let authorityMissing: { code: string; message: string } | null = null;
   const developmentInsert = isDevelopmentTeachingModel(input.teachingModel);
   const generateSlide = (correctiveNote?: string) =>
     generateContent(outline, input.aiCallFor(sceneContentStage('slide')), {
@@ -459,15 +462,23 @@ export async function insertOneScene(input: InsertOneSceneInput): Promise<Insert
       outline,
     );
     type Narration = Awaited<ReturnType<typeof narrate>>;
-    const gateActivities = (produced: Narration, guideNote?: string): Promise<Narration> | null =>
-      !activityGate || activityGate.check(produced as Action[]).length === 0
+    const gateActivities = (produced: Narration, guideNote?: string): Promise<Narration> | null => {
+      // GTP fix-plan V1.1 C1-refusal: the kept narration's own blocking issue only.
+      authorityMissing = null;
+      return !activityGate || activityGate.check(produced as Action[]).length === 0
         ? null
         : (settleActivityGate(
             activityGate,
             produced as Action[],
             async (correction) =>
               (await narrate([guideNote, correction].filter(Boolean).join('\n\n'))) as Action[],
+            {
+              onAuthorityMissing: (findings) => {
+                authorityMissing = activityAuthorityMissingIssue(findings);
+              },
+            },
           ) as Promise<Narration>);
+    };
     actions = await narrate();
     const gated = gateActivities(actions);
     if (gated) actions = await gated;
@@ -576,7 +587,7 @@ export async function insertOneScene(input: InsertOneSceneInput): Promise<Insert
   // Re-review finding 5c: an inserted try-it slide kept while it may still state a
   // checked answer carries the run's GUIDE_ANSWER_LEAK issue (item names only), so the
   // package reviewer's fix loop sees it. Never set without the pinned guide (g5.v11).
-  const marked: AppScene =
+  const leakMarked: AppScene =
     leaks.length > 0
       ? {
           ...assembled,
@@ -588,6 +599,19 @@ export async function insertOneScene(input: InsertOneSceneInput): Promise<Insert
           ],
         }
       : assembled;
+  // GTP fix-plan V1.1 C1-refusal: a required activity kept unscored blocks validation.
+  const missingIssue = authorityMissing as { code: string; message: string } | null;
+  const marked: AppScene = missingIssue
+    ? {
+        ...leakMarked,
+        generationIssues: [
+          ...(leakMarked.generationIssues ?? []).filter(
+            (issue) => issue.code !== missingIssue.code,
+          ),
+          missingIssue,
+        ],
+      }
+    : leakMarked;
   const storable = omitUndefinedObjectMembers(withNarrationAudioMark(marked, input.scenes));
   const validation = validateAppScene(storable);
   if (!validation.valid) {

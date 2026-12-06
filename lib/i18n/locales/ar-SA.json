@@ -1034,6 +1034,7 @@
   },
   "activity": {
     "label": "نشاط",
+    "ungradedPractice": "تدريب — غير محسوب",
     "submit": "أرسل",
     "skip": "تخطَّ",
     "moreTime": "أبي وقت زيادة",

@@ -947,6 +947,15 @@ export function ActivityPanel({
         )}
       </div>
 
+      {/* GTP fix-plan V1.1 C1-refusal (lead ruling 3): practice kept without a trusted key. */}
+      {action.practice === 'ungraded' && (
+        <p
+          className="mb-2 inline-block rounded bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-800 dark:bg-amber-900/30 dark:text-amber-200"
+          data-testid="activity-ungraded-practice"
+        >
+          {t('activity.ungradedPractice')}
+        </p>
+      )}
       <p className="mb-3 text-sm font-medium leading-relaxed text-gray-800 dark:text-gray-100">
         {action.prompt}
       </p>

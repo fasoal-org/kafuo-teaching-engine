@@ -334,3 +334,22 @@ describe('DG5 activity panel', () => {
     expect(onContinue).toHaveBeenCalled();
   });
 });
+
+// GTP fix-plan V1.1 C1-refusal (lead ruling 3): an optional activity the gate kept as ungraded
+// practice is labelled for the learner; every other activity shows no label.
+describe('C1-refusal: the ungraded-practice label', () => {
+  it('shows «practice, not counted» only on a practice-marked activity', () => {
+    const marked = render(
+      panel(
+        numeric({
+          evaluation: 'ack',
+          key: undefined,
+          practice: 'ungraded',
+        } as Partial<ActivityAction>),
+      ),
+    );
+    expect(marked.querySelector('[data-testid="activity-ungraded-practice"]')).not.toBeNull();
+    const plain = render(panel(numeric()));
+    expect(plain.querySelector('[data-testid="activity-ungraded-practice"]')).toBeNull();
+  });
+});

@@ -53,6 +53,7 @@ import {
 } from '@/lib/server/speech/register-policy';
 import { validateSceneActionStructure } from '@/lib/server/teaching-package/action-validation';
 import {
+  activityAuthorityMissingIssue,
   activityGateCodes,
   activityGateFor,
   settleActivityGate,
@@ -1013,7 +1014,10 @@ export async function regenerateOneScene(
       } as AppScene;
     }
   }
-  candidate = sacredScreenedBoard(input, candidate, generatedActions.boardGuardFindings);
+  candidate = withAuthorityMissing(
+    sacredScreenedBoard(input, candidate, generatedActions.boardGuardFindings),
+    generatedActions.authorityMissing,
+  );
   // GTP DG4: screened before the baseline stamp, so the stamp covers the kept actions
   // (`validatedSlideCandidate` screens again: then a no-op returning the same scene).
   candidate = screenDevelopmentVisualActions(candidate, input.teachingModel);
@@ -1124,8 +1128,25 @@ type SlideActionsResult =
       scientificIssueReports?: ScientificIssueReportInput[];
       /** GTP DG4-L2: the g5.v16 guard's strip codes (the last narration call wins). */
       boardGuardFindings?: { codes: string[] };
+      /** GTP fix-plan V1.1 C1-refusal: a required activity kept unscored (blocking). */
+      authorityMissing?: { code: string; message: string };
     }
   | RegenerationFailure;
+
+/** C1-refusal: the scene carries the kept narration's ACTIVITY_AUTHORITY_MISSING issue. */
+function withAuthorityMissing(
+  scene: AppScene,
+  issue: { code: string; message: string } | undefined,
+): AppScene {
+  if (!issue) return scene;
+  return {
+    ...scene,
+    generationIssues: [
+      ...(scene.generationIssues ?? []).filter((entry) => entry.code !== issue.code),
+      issue,
+    ],
+  } as AppScene;
+}
 
 /**
  * Step 4 of a slide regeneration: the Actions under the register policy, with
@@ -1154,6 +1175,8 @@ async function slideActions(
   const generateActions = input.generateActions ?? generateSceneActions;
   // GTP DG4-L2: the g5.v16 guard's strip codes (the last narration call wins).
   let boardGuardFindings: { codes: string[] } | null = null;
+  // GTP fix-plan V1.1 C1-refusal: the kept narration's blocking issue (reset per gating).
+  let authorityMissing: { code: string; message: string } | undefined;
   const agents = input.stage.generatedAgentConfigs;
   const languageDirective = input.registerPolicy?.directive ?? input.stage.languageDirective ?? '';
   const fallbackCode: TeachingPackageErrorCode = input.governed
@@ -1263,8 +1286,9 @@ async function slideActions(
   const gateActivities = (
     produced: Narration,
     narrationDirective: string | undefined,
-  ): Promise<Narration> | null =>
-    !activityGate || activityGate.check(produced as Action[]).length === 0
+  ): Promise<Narration> | null => {
+    authorityMissing = undefined;
+    return !activityGate || activityGate.check(produced as Action[]).length === 0
       ? null
       : (settleActivityGate(
           activityGate,
@@ -1273,8 +1297,14 @@ async function slideActions(
             (await narrationOf(
               [narrationDirective, correction].filter(Boolean).join('\n\n'),
             )) as Action[],
-          { onCodes: (codes) => input.onNarrationIssues?.(codes) },
+          {
+            onCodes: (codes) => input.onNarrationIssues?.(codes),
+            onAuthorityMissing: (findings) => {
+              authorityMissing = activityAuthorityMissingIssue(findings);
+            },
+          },
         ) as Promise<Narration>);
+  };
   let actions;
   try {
     actions = await narrationOf(directive);
@@ -1313,6 +1343,7 @@ async function slideActions(
     actions,
     ...(latestReports.length > 0 ? { scientificIssueReports: latestReports } : {}),
     ...(boardGuardFindings ? { boardGuardFindings } : {}),
+    ...(authorityMissing ? { authorityMissing } : {}),
   };
 }
 
@@ -1388,7 +1419,10 @@ async function regenerateSlideNarration(
   } as AppScene;
   return validatedSlideCandidate(
     input,
-    sacredScreenedBoard(input, candidate, generated.boardGuardFindings),
+    withAuthorityMissing(
+      sacredScreenedBoard(input, candidate, generated.boardGuardFindings),
+      generated.authorityMissing,
+    ),
     generated.scientificIssueReports,
   );
 }

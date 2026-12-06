@@ -58,7 +58,12 @@ export type ActivityGateCode =
   /** A structure rule failed (an unknown pattern, a judged `ack` pattern, a bad key…). */
   | 'ACTIVITY_STRUCTURE_INVALID'
   /** D-10: a pause or an activity on a scene that is not a slide. */
-  | 'ACTIVITY_NON_SLIDE_SCENE';
+  | 'ACTIVITY_NON_SLIDE_SCENE'
+  /**
+   * GTP fix-plan V1.1 C1-refusal (lead ruling 2): a required activity (`independent_application`)
+   * authored as `ack`: a required assessment is never silently ungraded.
+   */
+  | 'ACTIVITY_REQUIRED_UNSCORED';
 
 export interface ActivityGateFinding {
   code: ActivityGateCode;
@@ -102,6 +107,8 @@ const FIX_OF: Record<ActivityGateCode, string> = {
   ACTIVITY_STRUCTURE_INVALID:
     'the action must follow its shape (a prediction, a self-explanation and a reflection are ack, never judged)',
   ACTIVITY_NON_SLIDE_SCENE: 'a pause or an activity belongs on a slide only',
+  ACTIVITY_REQUIRED_UNSCORED:
+    'an independent application is checked: give it a key that is the approved answer of the book item it names in its authority, or a graded open answer bound to a teacher-guide proof or possible answer',
 };
 
 /**
@@ -114,6 +121,7 @@ const FIX_OF: Record<ActivityGateCode, string> = {
 const AUTHORITY_CODES: ReadonlySet<ActivityGateCode> = new Set([
   'ACTIVITY_KEY_UNAUTHORITATIVE',
   'ACTIVITY_GRADED_UNAUTHORITATIVE',
+  'ACTIVITY_REQUIRED_UNSCORED',
 ]);
 /**
  * C1-refusal (C-R): a REQUIRED activity is the lesson's independent application (pattern
@@ -205,6 +213,10 @@ export function activityGateFor(
         for (const code of activityCodes(action as Extract<Action, { type: 'activity' }>)) {
           push(code);
         }
+        // C1-refusal (lead ruling 2): a required activity authored `ack` has no authority.
+        if (record.evaluation === 'ack' && REQUIRED_PATTERNS.has(String(record.pattern))) {
+          push('ACTIVITY_REQUIRED_UNSCORED');
+        }
       });
       return out;
     },
@@ -243,7 +255,12 @@ export function activityGateFor(
               0 &&
             activityCodes(ungraded).length === 0
           ) {
-            out.push(ungraded as Action);
+            // C1-refusal (lead ruling 3): an optional activity that became ungraded practice
+            // carries the marker the learner panel labels («تدريب — غير محسوب»).
+            const required = REQUIRED_PATTERNS.has(
+              String((ungraded as { pattern?: unknown }).pattern),
+            );
+            out.push((required ? ungraded : { ...ungraded, practice: 'ungraded' }) as Action);
           }
         }
       });
@@ -281,6 +298,14 @@ function unscoredFindings(
     if (action?.type !== 'activity') return false;
     return REQUIRED_PATTERNS.has(String(action.pattern)) === required;
   });
+}
+
+/** C1-refusal: the OPTIONAL activities `strip` keeps as labelled ungraded practice. */
+export function ungradedPracticeFindings(
+  actions: readonly Action[],
+  findings: readonly ActivityGateFinding[],
+): ActivityGateFinding[] {
+  return unscoredFindings(actions, findings, false);
 }
 
 /** C1-refusal: the REQUIRED activities `strip` would keep unscored (blocking). */
@@ -333,13 +358,16 @@ export function stripActivityGate(
   findings: ActivityGateFinding[];
   /** C1-refusal: the required activities kept unscored (a blocking scene issue). */
   authorityMissing: ActivityGateFinding[];
+  /** C1-refusal: the optional activities kept as labelled ungraded practice. */
+  ungradedPractice: ActivityGateFinding[];
 } {
-  if (!gate) return { actions, findings: [], authorityMissing: [] };
+  if (!gate) return { actions, findings: [], authorityMissing: [], ungradedPractice: [] };
   const findings = gate.check(actions);
   return {
     actions: gate.strip(actions, findings),
     findings,
     authorityMissing: unscoredFindings(actions, findings, true),
+    ungradedPractice: unscoredFindings(actions, findings, false),
   };
 }
 

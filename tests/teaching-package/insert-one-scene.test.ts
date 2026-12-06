@@ -525,6 +525,34 @@ describe('insertOneScene — DG5 T1 activity gate', () => {
     expect((result.scene.actions ?? []).map((action) => action.type)).toEqual(['speech']);
   });
 
+  // GTP fix-plan V1.1 C1-refusal (lead ruling 4): a required activity kept unscored on an
+  // inserted slide carries the blocking ACTIVITY_AUTHORITY_MISSING issue.
+  it('g5.v16: a required activity still unscored after the re-ask marks the inserted slide', async () => {
+    const required = {
+      id: 'req',
+      type: 'activity',
+      pattern: 'independent_application',
+      prompt: 'طبّق ما تعلمته على مثال جديد.',
+      inputType: 'free_text',
+      evaluation: 'ack',
+    };
+    const generateActions = vi.fn(async () => [
+      { id: 'a1', type: 'speech', text: 'Friction slows things.' },
+      required,
+    ]);
+    const { input } = run({
+      teachingModel: { key: 'g5', version: 'g5.v16' },
+      generateActions: generateActions as never,
+    });
+    const result = await insertOneScene(input);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(generateActions).toHaveBeenCalledTimes(2);
+    expect((result.scene.generationIssues ?? []).map((issue) => issue.code)).toContain(
+      'ACTIVITY_AUTHORITY_MISSING',
+    );
+  });
+
   it('g5.v15: no gate, one narration call (the version screen drops the activity as before)', async () => {
     const generateActions = actionsWith();
     const { input } = run({

@@ -1034,6 +1034,7 @@
   },
   "activity": {
     "label": "Activity",
+    "ungradedPractice": "Practice — not counted",
     "submit": "Submit",
     "skip": "Skip",
     "moreTime": "More time",

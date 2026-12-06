@@ -98,6 +98,7 @@ import {
 } from '@/lib/server/teaching-package/placeholder-slide';
 import { validateSceneActionStructure } from '@/lib/server/teaching-package/action-validation';
 import {
+  ACTIVITY_UNGRADED_PRACTICE,
   activityAuthorityMissingIssue,
   activityGateFor,
   activityGateIssue,
@@ -105,6 +106,7 @@ import {
   removalFindings,
   settleActivityGate,
   stripActivityGate,
+  ungradedPracticeFindings,
 } from '@/lib/server/teaching-package/activity-generation-gate';
 import {
   droppedIntentIds,
@@ -4615,6 +4617,10 @@ export async function generateClassroom(
       if (nativeGated.authorityMissing.length > 0) {
         nativeRegisterIssues.push(activityAuthorityMissingIssue(nativeGated.authorityMissing));
       }
+      // C1-refusal (lead ruling 3): an optional activity kept as practice records its code.
+      if (nativeGated.ungradedPractice.length > 0) {
+        await recordSceneActionsIssues([ACTIVITY_UNGRADED_PRACTICE]);
+      }
       // GT-07 (g5.v16 only): the repair must keep the slide's tagged question or thread;
       // a drop is marked for the reviewer (the new elements need the new narration).
       if (nativeGoverned) {
@@ -4791,7 +4797,14 @@ export async function generateClassroom(
               return null;
             }
             // GT-05: an activity whose key has no authority is kept unscored, as in the
-            // main narration (the trim is not refused for it).
+            // main narration (the trim is not refused for it). C1-refusal: labelled practice,
+            // its code recorded as on the main path.
+            if (ungradedPracticeFindings(trimmed as never, trimFindings).length > 0) {
+              await recordSceneActionsIssues(
+                [ACTIVITY_UNGRADED_PRACTICE],
+                trimNarrationScope.actionsAttempt,
+              );
+            }
             return trimFindings.length > 0
               ? (trimGate!.strip(trimmed as never, trimFindings) as typeof trimmed)
               : trimmed;
