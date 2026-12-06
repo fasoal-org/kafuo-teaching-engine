@@ -167,6 +167,12 @@ export interface RecognitionFacts {
   recorded?: boolean;
   /** D3: the recorded reply's evidence (the chosen option's tag, from the TE grader). */
   evidence?: RecognitionEvidence | null;
+  /**
+   * GTP fix-plan V1.1 D1: this activity is the authored recheck (`conditional.after`) of an
+   * activity whose last RECORDED verdict was incorrect — a recorded correct here is an error
+   * recovered, like a correct retry of the same activity.
+   */
+  recheckAfterIncorrect?: boolean;
 }
 
 /** GTP fix-plan V1.1 D3: what the response itself shows (the chosen option's tag). */
@@ -232,9 +238,11 @@ export interface Recognition {
  * - "meaningful progress" (recorded outcomes on one objective) is never claimed: an activity
  *   carries no objective. GTP fix-plan V1.1 D3-review m3 (lead ruling): it is not built and
  *   claims nothing.
- * - D3-review m3 (lead ruling): error recovery is claimed only from a recorded correct retry
- *   of the SAME activity after its previous incorrect attempt (`previousIncorrect`). Error
- *   recovery claimed from a separate D1 recheck activity waits for D1 and is not built here.
+ * - D3-review m3 (lead ruling): error recovery is claimed from a recorded correct retry of
+ *   the SAME activity after its previous incorrect attempt (`previousIncorrect`), and — GTP
+ *   fix-plan V1.1 D1, which creates the recheck — from a recorded correct on the authored
+ *   recheck of an activity whose last recorded verdict was incorrect
+ *   (`recheckAfterIncorrect`). Nothing else claims it.
  */
 export function recognitionFor(facts: RecognitionFacts): Recognition {
   if (facts.backendMastery === true) {
@@ -269,7 +277,7 @@ export function recognitionFor(facts: RecognitionFacts): Recognition {
       if (facts.recorded !== true) {
         return { claim: 'none', key: 'activity.recognition.received', qualifying: false };
       }
-      if (replay && facts.previousIncorrect) {
+      if ((replay && facts.previousIncorrect) || facts.recheckAfterIncorrect === true) {
         return {
           claim: 'error_recovery',
           key: 'activity.recognition.errorRecovered',

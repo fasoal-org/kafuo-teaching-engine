@@ -231,6 +231,26 @@ export function activityStructureProblems(action: Record<string, unknown>): Inte
 }
 
 /**
+ * GTP fix-plan V1.1 D1: the id of `activityId`'s authored recheck — the action right after
+ * it, when that is a conditional activity naming it — or null.
+ */
+export function authoredRecheckIdOf(
+  actions: readonly unknown[] | null | undefined,
+  activityId: string,
+): string | null {
+  const list = actions ?? [];
+  const index = list.findIndex((action) => isRecord(action) && action.id === activityId);
+  const next = index >= 0 ? list[index + 1] : undefined;
+  return isRecord(next) &&
+    next.type === 'activity' &&
+    typeof next.id === 'string' &&
+    isRecord(next.conditional) &&
+    next.conditional.after === activityId
+    ? next.id
+    : null;
+}
+
+/**
  * GTP fix-plan V1.1 D1: where an authored recheck may sit. A `conditional` activity comes
  * DIRECTLY after the non-conditional activity it names (so it never chains, never loops,
  * and the lecture's authored next point is simply the action after it). Any other action:

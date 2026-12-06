@@ -205,9 +205,10 @@ vi.mock('@/lib/playback', () => ({
       this.activity = event.id;
       this.options.onActivityStart?.(event);
     }
-    completeActivity(id: string) {
+    completeActivity(id: string, options?: { recheck?: boolean }) {
       if (this.activity !== id) return false;
-      mocks.log.push(`complete:${id}`);
+      // GTP fix-plan V1.1 D1 (additive): a recheck request is logged with its id.
+      mocks.log.push(`complete:${id}${options?.recheck ? ':recheck' : ''}`);
       this.activity = null;
       this.options.onActivityEnd?.(id);
       return true;
@@ -648,5 +649,91 @@ describe('D3-review M1: the released scene waits until the activity ends', () =>
     });
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(mocks.log).toEqual([]);
+  });
+});
+
+/**
+ * GTP fix-plan V1.1 D1 (additive): the container hands the panel the authored recheck placed
+ * right after the activity (`recheckId`), and passes the panel's `{ recheck: true }` on to
+ * `completeActivity` (the engine plays the recheck next). A scene with no recheck: null.
+ */
+describe('D1: the container wires the authored recheck', () => {
+  const check = { ...proof, id: 'act-check' };
+  const recheck = {
+    ...proof,
+    id: 'act-check-recheck',
+    conditional: { after: 'act-check', when: 'incorrect' },
+  };
+  const plainScene = {
+    id: 'scene-plain',
+    stageId: 'stage-1',
+    title: 'Plain',
+    order: 0,
+    type: 'slide',
+    actions: [
+      { id: 'sp-1', type: 'speech', text: 'Check.' },
+      check,
+      recheck,
+      { id: 'sp-next', type: 'speech', text: 'Next.' },
+      { ...proof, id: 'act-other' },
+    ],
+    content: { type: 'slide', canvas: { elements: [] } },
+  };
+  let container: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    window.sessionStorage.clear();
+    mocks.engines = [];
+    mocks.panelProps = null;
+    mocks.record = async () => verified;
+    mocks.log = [];
+    mocks.mode = 'playing';
+    mocks.adoptRefuses = false;
+    mocks.endActiveSession = vi.fn().mockResolvedValue(undefined);
+    mocks.flush = async () => undefined;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => Response.json(plainScene)),
+    );
+    (useStageStore as unknown as { setState: (s: unknown) => void }).setState({
+      scenes: [plainScene],
+      currentSceneId: 'scene-plain',
+    });
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    container.remove();
+    vi.unstubAllGlobals();
+  });
+
+  it('recheckId to the panel; { recheck: true } on to completeActivity', async () => {
+    await act(async () => {
+      root.render(createElement(PlaybackChromeRoot, {}));
+      await settle();
+    });
+    const engine = mocks.engines[0] as unknown as { startActivity: (event: unknown) => void };
+    await act(async () => {
+      engine.startActivity({ id: check.id, sceneId: plainScene.id, action: check });
+      await settle();
+    });
+    expect(mocks.panelProps!.recheckId).toBe('act-check-recheck');
+    const onDone = mocks.panelProps!.onDone as (id: string, options?: unknown) => void;
+    await act(async () => {
+      onDone(check.id, { recheck: true });
+      await settle();
+    });
+    expect(mocks.log).toEqual(['complete:act-check:recheck']);
+
+    await act(async () => {
+      engine.startActivity({ id: 'act-other', sceneId: plainScene.id, action: check });
+      await settle();
+    });
+    expect(mocks.panelProps!.recheckId).toBeNull();
   });
 });

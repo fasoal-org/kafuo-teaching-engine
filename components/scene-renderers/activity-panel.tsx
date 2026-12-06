@@ -75,7 +75,11 @@ import {
   type ActivityOutcomeSend,
   type PendingActivityOutcome,
 } from '@/lib/interaction/activity-storage';
-import { adaptAfterActivity } from '@/lib/interaction/adaptation';
+import {
+  adaptAfterActivity,
+  decideAfterActivity,
+  type TeachingDecision,
+} from '@/lib/interaction/adaptation';
 import { feedbackFor, recognitionFor, type RecognitionEvidence } from '@/lib/interaction/feedback';
 import { checkTypedInput } from '@/lib/interaction/typed-answers';
 import { TypedAnswerField } from './typed-answer-field';
@@ -106,6 +110,7 @@ export function ActivityPanel({
   lecturePaused,
   onDone,
   onRecap,
+  recheckId = null,
   slideAssistance,
   gradeRemote,
   learnerKey = null,
@@ -120,8 +125,17 @@ export function ActivityPanel({
   stageId: string;
   /** The lecture is paused (or live): the timer stops with it. */
   lecturePaused: boolean;
-  onDone: (activityId: string) => void;
+  /**
+   * GTP fix-plan V1.1 D1: `{ recheck: true }` (only when the decision targets this
+   * activity's authored recheck) asks the engine to play it next.
+   */
+  onDone: (activityId: string, options?: { recheck: true }) => void;
   onRecap?: () => void;
+  /**
+   * GTP fix-plan V1.1 D1: the id of this activity's authored recheck (the conditional action
+   * placed right after it in the scene), or null/absent when none is authored.
+   */
+  recheckId?: string | null;
   /**
    * WP5-T2: the slide's own `SlideAssistance`, used as the activity's help rungs when the
    * activity carries none (hint → help; the explanation only after the attempt ends).
@@ -154,6 +168,8 @@ export function ActivityPanel({
     feedback: string | null;
     /** GT-13 (D4), challenge fix 5: a replay whose feedback was shown at submission. */
     feedbackShownAtSubmission?: true;
+    /** GTP fix-plan V1.1 D1: the chosen option's authored rationale (the grade reply). */
+    rationale?: string | null;
   } | null>(null);
   // GT-08: an unreadable answer was re-asked (never counted wrong). GTP fix-plan V1.1 C3: a
   // required unit left out is re-asked too, with its own copy.
@@ -162,6 +178,10 @@ export function ActivityPanel({
     code === 'MISSING_UNIT' ? ('missing_unit' as const) : ('unreadable' as const);
   // GT-08: help rungs opened AFTER an incorrect answer (an offer; not assistance).
   const [helpAfter, setHelpAfter] = useState(0);
+  // GTP fix-plan V1.1 D1: the learner re-entered this activity once after a recorded
+  // incorrect (never a second time), and the hint it was re-entered with (shown while
+  // answering again). In memory only: a reload starts the decision afresh.
+  const [reentered, setReentered] = useState<false | 'unit' | 'precision' | 'form'>(false);
   const action = useMemo(
     () =>
       event.action.help || !slideAssistance
@@ -206,9 +226,19 @@ export function ActivityPanel({
           }
         : null),
   );
+  // GTP fix-plan V1.1 D1: an authored recheck reads the activity it rechecks (its last
+  // RECORDED verdict, from that activity's ledger) for error recovery.
+  const recheckAfterIncorrect = useCallback(
+    () =>
+      !!event.action.conditional &&
+      loadAttemptLedger(partition, stageId, sceneId, event.action.conditional.after).lastStatus ===
+        'incorrect',
+    [event.action.conditional, partition, sceneId, stageId],
+  );
   const [attemptFacts, setAttemptFacts] = useState(() => ({
     attemptNumber: Math.max(1, initialLedger.attempts),
     previousIncorrect: initialLedger.priorStatus === 'incorrect',
+    recheckAfterIncorrect: recheckAfterIncorrect(),
   }));
   // GTP fix-plan V1.1 D3: whether the verdict on screen is the backend's RECORDED one, and the
   // evidence its reply carried (a restored terminal record keeps no evidence: none claimed).
@@ -524,6 +554,8 @@ export function ActivityPanel({
         setRemoteText({
           explanation: remote!.explanation,
           feedback: remote!.feedback,
+          // D1: the chosen option's authored rationale (remediation; recorded only).
+          rationale: remote!.rationale ?? null,
           // B5 (K4): only for `given_not_stored` (the state wins; an old backend's boolean
           // is mapped by the one parser).
           ...(remote!.feedback === null &&
@@ -762,6 +794,7 @@ export function ActivityPanel({
     setAttemptFacts({
       attemptNumber: prior.attempts + 1,
       previousIncorrect: prior.lastStatus === 'incorrect',
+      recheckAfterIncorrect: recheckAfterIncorrect(),
     });
     dispatch({ type: 'submit', now: Date.now() });
     if (local) {
@@ -915,6 +948,8 @@ export function ActivityPanel({
             // GTP fix-plan V1.1 D3: recorded verdicts only; evidence only from the reply.
             recorded: recordedFacts.recorded,
             evidence: recordedFacts.evidence,
+            // D1: a recorded correct on the recheck of a recorded incorrect.
+            recheckAfterIncorrect: attemptFacts.recheckAfterIncorrect,
           })
         : null,
     [action.pattern, attemptFacts, outcome, recordedFacts, state, status],
@@ -929,6 +964,43 @@ export function ActivityPanel({
         interruptions: state.interruptions,
       }).offer
     : 'continue';
+  // GTP fix-plan V1.1 D1: the teaching decision, from the RECORDED verdict, its evaluator
+  // code and the chosen option's authored rationale (the grade reply). A local or
+  // provisional verdict is never recorded: it decides nothing (`continue`).
+  const decision: TeachingDecision = outcome
+    ? decideAfterActivity({
+        outcome,
+        status,
+        recorded: recordedFacts.recorded,
+        inputType: action.inputType,
+        code: state.evaluation?.code ?? null,
+        rationale: remoteText?.rationale ?? null,
+        recheckId,
+        isRecheck: !!action.conditional,
+        reentered: reentered !== false,
+        helpAvailable: helpRungs.length > 0,
+      })
+    : { kind: 'continue' as const };
+  /**
+   * D1 `reenter`: answer this activity again, once, with the hint (the draft stays). A NEW
+   * submission: the recorded incorrect stays recorded (never a B4 supersede); the ledger
+   * lets go of the key so the next answer takes a new one.
+   */
+  const tryAgain = () => {
+    if (decision.kind !== 'reenter' || decision.hint === 'clarify') return;
+    setReentered(decision.hint ?? 'unit');
+    updateLedger({ ...ledgerRef.current, currentKey: null, currentOutcome: null });
+    setRemoteText(null);
+    setHelpAfter(0);
+    setShowExplanation(false);
+    dispatch((current) => {
+      const timer =
+        current.timer && current.timer.remainingMs > 0 && !lecturePausedRef.current
+          ? { ...current.timer, since: Date.now() }
+          : current.timer;
+      return { ...current, phase: 'answering', response: null, evaluation: null, timer };
+    });
+  };
   // GT-08 (D5): status routing. A learner (remote grading) sees only the server's authorized
   // explanation, never the stripped local one; an editor or preview keeps its own.
   const acknowledged = status === 'acknowledged';
@@ -1039,6 +1111,15 @@ export function ActivityPanel({
             />
           )}
 
+          {/* GTP fix-plan V1.1 D1: answering again after a re-entry keeps its hint. */}
+          {reentered && (
+            <p
+              className="text-xs text-amber-700 dark:text-amber-300"
+              data-testid="d1-activity-reentered"
+            >
+              {t(`activity.reenter.${reentered}`)}
+            </p>
+          )}
           {reaskShown && (
             <p
               className="text-xs text-amber-700 dark:text-amber-300"
@@ -1156,6 +1237,34 @@ export function ActivityPanel({
             >
               {t('activity.notGradedYet')}
             </p>
+          )}
+          {/* GTP fix-plan V1.1 D1: remediation with the chosen option's authored rationale. */}
+          {decision.kind === 'remediate' && decision.rationale && (
+            <p
+              className="rounded-lg bg-rose-50 px-3 py-2 text-xs text-rose-800 dark:bg-rose-900/30 dark:text-rose-200"
+              data-testid="d1-activity-remediation"
+            >
+              {decision.rationale}
+            </p>
+          )}
+          {/* D1: re-enter once, with a targeted hint from the evaluator's own code. */}
+          {decision.kind === 'reenter' && decision.hint && decision.hint !== 'clarify' && (
+            <div className="space-y-1.5">
+              <p
+                className="text-xs text-amber-700 dark:text-amber-300"
+                data-testid="d1-activity-reenter-hint"
+                role="status"
+              >
+                {t(`activity.reenter.${decision.hint}`)}
+              </p>
+              <button
+                type="button"
+                onClick={tryAgain}
+                className="rounded-lg border border-violet-300 px-3 py-1.5 text-xs font-medium text-violet-700 hover:bg-violet-50 dark:border-violet-700 dark:text-violet-300 dark:hover:bg-violet-900/30"
+              >
+                {t('activity.tryAgain')}
+              </button>
+            </div>
           )}
           {explanation && feedback.showExplanation && (
             <>
@@ -1278,7 +1387,10 @@ export function ActivityPanel({
             )}
             <button
               type="button"
-              onClick={() => onDone(action.id)}
+              onClick={() =>
+                // D1: the authored recheck plays next only when the decision targets it.
+                decision.target ? onDone(action.id, { recheck: true }) : onDone(action.id)
+              }
               className="rounded-lg bg-violet-600 px-4 py-1.5 text-xs font-medium text-white hover:bg-violet-700"
             >
               {t('activity.continue')}

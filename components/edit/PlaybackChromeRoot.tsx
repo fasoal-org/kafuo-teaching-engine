@@ -22,6 +22,7 @@ import { PlaybackEngine, computePlaybackView, shouldAutoResumeLecture } from '@/
 import type { EngineMode, TriggerEvent, Effect } from '@/lib/playback';
 import type { ActivityEvent, AuthoredPauseEvent } from '@/lib/playback/types';
 import { ActivityPanel } from '@/components/scene-renderers/activity-panel';
+import { authoredRecheckIdOf } from '@/lib/interaction/activity';
 import { AuthoredPausePanel } from '@/components/scene-renderers/authored-pause-panel';
 import { HeldScenePanel } from '@/components/scene-renderers/held-scene-panel';
 import { isLearnerDeliveryStage } from '@/lib/classroom/stage-ownership-signal';
@@ -2006,12 +2007,18 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
                 event={activeActivity}
                 stageId={stage?.id ?? currentScene?.stageId ?? ''}
                 lecturePaused={engineMode !== 'playing'}
-                onDone={(activityId) => {
+                // GTP fix-plan V1.1 D1: the authored recheck placed right after this activity.
+                recheckId={authoredRecheckIdOf(
+                  scenes.find((scene) => scene.id === activeActivity.sceneId)?.actions,
+                  activeActivity.id,
+                )}
+                onDone={(activityId, options) => {
                   // D3-review-2: a pending verified re-read settles first (the lecture
                   // never plays the held scene's next action), then the activity ends.
+                  // D1: `{ recheck: true }` (the panel's decision) plays the recheck next.
                   const sceneId = activeActivity.sceneId;
                   void settleActivityEnd(activityId, sceneId, () => {
-                    engineRef.current?.completeActivity(activityId);
+                    engineRef.current?.completeActivity(activityId, options);
                   });
                 }}
                 onRecap={() => {
