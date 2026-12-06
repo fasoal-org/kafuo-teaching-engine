@@ -95,6 +95,17 @@ describe('C4 exact-lexeme reader and scientific notation (R3-07)', () => {
     expect(readExactNumber('1.2 × 10^-4')).toMatchObject({ form: 'scientific' });
   });
 
+  it('the exponent is capped at 400 either way (no unbounded BigInt power)', () => {
+    expect(readExactNumber('1e400')).toMatchObject({ form: 'scientific' });
+    expect(readExactNumber('1e-400')).toMatchObject({ form: 'scientific' });
+    expect(readExactNumber('1e401')).toBeNull();
+    expect(readExactNumber('1 × 10^-100000')).toBeNull();
+    expect(compareAnswer('1e401', { type: 'numeric', value: '1' })).toMatchObject({
+      outcome: 'invalid',
+      code: 'NOT_A_NUMBER',
+    });
+  });
+
   it('a scientific form asked for: another form of the right value is FORM', () => {
     const key = { type: 'numeric' as const, value: '0.00012', form: 'scientific' as const };
     expect(compareAnswer('1.2 × 10^-4', key)).toMatchObject({ outcome: 'correct' });
