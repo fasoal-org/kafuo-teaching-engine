@@ -15,6 +15,7 @@ import {
 } from '@/lib/persistence/teaching-package';
 import { deriveSceneAlignment } from '@/lib/server/teaching-package/alignment';
 import { editedSinceGeneration } from '@/lib/server/teaching-package/intent-preservation';
+import { slidesNeedingRegeneration } from '@/lib/server/teaching-package/lifecycle';
 import { teachingPackageStageGuardFence } from '@/lib/server/teaching-package/stage-guard';
 import { TEACHING_PACKAGE_STAGE_OWNER } from '@/lib/server/teaching-package/owner';
 import { buildDslCourseTools } from '@/lib/server/agent-runtime/dsl-tools';
@@ -397,6 +398,10 @@ describe('generation tools on a governed Stage (W4)', () => {
       // teaching-intent check reads the slide as edited (NOT_VOICED, and a later governed
       // regeneration compares against the tag labels); the mark itself refuses Submit.
       expect(editedSinceGeneration(scene as never)).toBe(true);
+      // ...and the mark is a Submit/Approve blocker (the lifecycle's own blocker list).
+      expect(slidesNeedingRegeneration([scene as never])[0]?.codes).toContain(
+        'WORKBENCH_UNGOVERNED_OUTPUT',
+      );
     }
     const v15 = await run('g5.v15');
     for (const outcome of [v15.actionsOutcome, v15.sceneOutcome]) {
