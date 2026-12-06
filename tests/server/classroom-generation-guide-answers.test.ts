@@ -986,6 +986,51 @@ describe('generateClassroom — DG5 T1 activity gate', () => {
     expect(generationIssueFindings(open as never, reviewSlidesOf(open as never))).toHaveLength(1);
   });
 
+  // GTP fix-plan V1.1 F4-review m2: the guide-leak re-narration settles its activity gate
+  // WITHOUT a second re-ask (the failing activity leaves at once, the speech stays). Before:
+  // a third narration for the scene.
+  it('F4-review m2: the guide-leak re-narration is gated without a re-ask', async () => {
+    const lesson = [slideOutline('open', 1, 'Opening'), slideOutline('try', 2, 'Leaky try')];
+    mocks.generateSceneOutlinesFromRequirements.mockResolvedValue({
+      success: true,
+      data: { languageDirective: 'Arabic.', outlines: lesson },
+    });
+    const leaking = JSON.parse(ACTIVITY_ACTIONS)[1];
+    // The try's narration states the answer until the guide-leak correction; the re-narration
+    // then carries a failing activity. A gate re-ask is a call with the gate's correction.
+    const asked = { guide: 0, gate: 0 };
+    mocks.callLLM.mockImplementation(
+      async (request: { messages: Array<{ role: string; content: string }> }) => {
+        const system = request.messages.find((m) => m.role === 'system')?.content ?? '';
+        const user = request.messages.find((m) => m.role === 'user')?.content ?? '';
+        if (/Action Generator/.test(system)) {
+          if (!user.includes('Leaky try')) return { text: ACTIONS };
+          if (user.includes('CORRECTION (in-slide activities')) asked.gate += 1;
+          const guided = user.includes("comes BEFORE the learner's try of item 1A");
+          if (guided) asked.guide += 1;
+          return {
+            text: JSON.stringify(
+              guided
+                ? [{ type: 'text', content: 'جرّب بنفسك.' }, leaking]
+                : [{ type: 'text', content: 'الحد التالي هو 12' }],
+            ),
+          };
+        }
+        return { text: slideContent('Body') };
+      },
+    );
+    const result = await run({
+      ...baseInput,
+      governed: { ...baseInput.governed, teachingModel: { key: 'g5', version: 'g5.v16' } },
+      guideAnswerGuard: guard({ try: { role: 'try', items: [ITEM] } }),
+    });
+    // One guide-leak re-ask; never a gate re-ask on top of it.
+    expect(asked).toEqual({ guide: 1, gate: 0 });
+    const tryScene = result.scenes.find((scene) => scene.outlineId === 'try')!;
+    expect((tryScene.actions ?? []).some((action) => action.type === 'activity')).toBe(false);
+    expect((tryScene.actions ?? []).some((action) => action.type === 'speech')).toBe(true);
+  });
+
   it('g5.v15: no gate, every narration asked once', async () => {
     const narrations = routeActivityModel();
     const result = await runFor('g5.v15');

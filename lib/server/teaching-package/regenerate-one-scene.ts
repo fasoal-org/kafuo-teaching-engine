@@ -1407,6 +1407,8 @@ async function slideActions(
   const gateActivities = (
     produced: Narration,
     narrationDirective: string | undefined,
+    // F4-review m2: `false` on the guide-leak re-narration (no second gate re-ask).
+    reask = true,
   ): Promise<Narration> | null => {
     authorityMissing = undefined;
     recheckDropped = undefined;
@@ -1433,7 +1435,7 @@ async function slideActions(
               authorityMissing = activityAuthorityMissingIssue(findings);
             },
           },
-          { first },
+          { first, reask },
         ) as Promise<Narration>);
   };
   let actions;
@@ -1448,7 +1450,7 @@ async function slideActions(
         .filter(Boolean)
         .join('\n\n');
       actions = await narrationOf(guideDirective);
-      const regated = gateActivities(actions, guideDirective);
+      const regated = gateActivities(actions, guideDirective, false);
       if (regated) actions = await regated;
       const left = guard.checkNarration(outline, actions);
       if (left.length > 0) {

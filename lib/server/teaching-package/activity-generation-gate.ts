@@ -764,7 +764,15 @@ export async function settleActivityGate(
     /** C1-refusal: required activities kept unscored (the caller's blocking scene issue). */
     onAuthorityMissing?: (findings: readonly ActivityGateFinding[]) => void;
   } = {},
-  options: { first?: ActivityGateRound } = {},
+  options: {
+    first?: ActivityGateRound;
+    /**
+     * F4-review m2: `false` on the guide-leak re-narration (the scene's re-ask is spent):
+     * no gate re-ask, what fails resolves at once (a required activity kept unvalidated, an
+     * optional one labelled practice, anything else removed).
+     */
+    reask?: boolean;
+  } = {},
 ): Promise<Action[]> {
   if (!gate) return actions;
   let current = actions;
@@ -775,7 +783,7 @@ export async function settleActivityGate(
     return current;
   }
   await hooks.onCodes?.(activityGateCodes(round.findings));
-  if (gate.reaskable(round.findings)) {
+  if (options.reask !== false && gate.reaskable(round.findings)) {
     current = await reask(gate.correction(round.findings));
     round = gateRound(gate, current);
     for (const code of round.advisories) await hooks.onCodes?.([code]);

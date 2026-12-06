@@ -479,7 +479,12 @@ export async function insertOneScene(input: InsertOneSceneInput): Promise<Insert
       outline,
     );
     type Narration = Awaited<ReturnType<typeof narrate>>;
-    const gateActivities = (produced: Narration, guideNote?: string): Promise<Narration> | null => {
+    // F4-review m2: `reask: false` on the guide-leak re-narration (no second gate re-ask).
+    const gateActivities = (
+      produced: Narration,
+      guideNote?: string,
+      reask = true,
+    ): Promise<Narration> | null => {
       // GTP fix-plan V1.1 C1-refusal: the kept narration's own blocking issue only.
       authorityMissing = null;
       recheckDropped = null;
@@ -505,7 +510,7 @@ export async function insertOneScene(input: InsertOneSceneInput): Promise<Insert
                 authorityMissing = activityAuthorityMissingIssue(findings);
               },
             },
-            { first },
+            { first, reask },
           ) as Promise<Narration>);
     };
     actions = await narrate();
@@ -517,7 +522,7 @@ export async function insertOneScene(input: InsertOneSceneInput): Promise<Insert
     if (leakGuard && spoken.length > 0) {
       const guideNote = leakGuard.correction(outline, spoken);
       actions = await narrate(guideNote);
-      const regated = gateActivities(actions, guideNote);
+      const regated = gateActivities(actions, guideNote, false);
       if (regated) actions = await regated;
       const left = leakGuard.checkNarration(outline, actions);
       if (left.length > 0 && leakGuard.settleNarration(outline, left) === 'keep') {

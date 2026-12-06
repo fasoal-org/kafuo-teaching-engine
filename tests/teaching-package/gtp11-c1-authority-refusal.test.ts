@@ -85,6 +85,46 @@ describe('C1-refusal: the authority codes join the single bounded re-ask', () =>
   });
 });
 
+// GTP fix-plan V1.1 F4-review m2: the guide-leak re-narration settles with `reask: false`:
+// no re-ask at all; an unbound optional activity becomes labelled practice, a required one is
+// kept unvalidated with its blocking issue, anything else leaves.
+describe('F4-review m2: a settle with no re-ask resolves at once', () => {
+  it('optional → labelled practice, required → unvalidated + blocking issue, no re-ask', async () => {
+    const reask = vi.fn(async () => [speech]);
+    const codes: string[] = [];
+    const optional = await settleActivityGate(
+      gate(),
+      [speech, keyed() as Action],
+      reask,
+      { onCodes: (recorded) => void codes.push(...recorded) },
+      { reask: false },
+    );
+    expect((optional[1] as ActivityAction & { practice?: string }).practice).toBe('ungraded');
+    expect(codes).toContain('ACTIVITY_UNGRADED_PRACTICE');
+    const missing: unknown[] = [];
+    const required = await settleActivityGate(
+      gate(),
+      [speech, keyed({ pattern: 'independent_application' }) as Action],
+      reask,
+      { onAuthorityMissing: (findings) => void missing.push(...findings) },
+      { reask: false },
+    );
+    expect((required[1] as { unvalidated?: boolean }).unvalidated).toBe(true);
+    expect(missing).toHaveLength(1);
+    const stripped = vi.fn();
+    const leaking = await settleActivityGate(
+      gate(),
+      [speech, keyed({ prompt: 'الجواب 12 سم، اكتبه' }) as Action],
+      reask,
+      { onStripped: stripped },
+      { reask: false },
+    );
+    expect(leaking.map((action) => action.type)).toEqual(['speech']);
+    expect(stripped).toHaveBeenCalledTimes(1);
+    expect(reask).not.toHaveBeenCalled();
+  });
+});
+
 describe('C1-refusal: still unauthoritative after the one re-ask', () => {
   it('optional: kept as labelled ungraded practice; no blocking issue; one re-ask only', async () => {
     const reask = vi.fn(async () => [speech, keyed() as Action]);

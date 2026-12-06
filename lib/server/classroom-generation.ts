@@ -4077,7 +4077,8 @@ export async function generateClassroom(
         // GTP fix-plan V1.1 F4-review m1: the probe reads what `check` drops or labels in
         // place (tag, rationale, authored practice) and hands its round to the settle, so
         // those advisory codes are recorded (a mutating `check` probe hid them).
-        const gateActivities = (produced: Action[]): Promise<Action[]> | null => {
+        // F4-review m2: `reask: false` on the guide-leak re-narration (no second gate re-ask).
+        const gateActivities = (produced: Action[], reask = true): Promise<Action[]> | null => {
           const first = probeActivityGate(activityGate, produced);
           return !first
             ? null
@@ -4102,7 +4103,7 @@ export async function generateClassroom(
                   onAuthorityMissing: (findings) =>
                     void sceneIssues.push(activityAuthorityMissingIssue(findings)),
                 },
-                { first },
+                { first, reask },
               );
         };
         const narrate = async () => {
@@ -4124,7 +4125,7 @@ export async function generateClassroom(
               // The first narration's open issues are not the kept narration's.
               sceneIssues.length = sceneIssuesBeforeActions;
               actions = await produceActions();
-              const regated = gateActivities(actions);
+              const regated = gateActivities(actions, false);
               if (regated) actions = await regated;
               const left = guideGuard.checkNarration(safeOutline, actions);
               if (left.length > 0) {

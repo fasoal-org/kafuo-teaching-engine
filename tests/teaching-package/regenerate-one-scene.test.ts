@@ -1696,6 +1696,53 @@ describe('regenerateOneScene — g5.v11 attempt', () => {
     expect(slides[1]!.user).toContain("BEFORE the learner's try of item 1A");
   });
 
+  // GTP fix-plan V1.1 F4-review m2 (g5.v16): the guide-leak re-narration settles its activity
+  // gate WITHOUT a second re-ask: the leaking activity leaves at once, the speech stays.
+  // Before: a third narration call.
+  it('F4-review m2: the guide-leak re-narration is gated without a re-ask', async () => {
+    const leakingActivity = {
+      id: 'act',
+      type: 'activity',
+      pattern: 'understanding_check',
+      prompt: 'الجواب 5 ، اكتبه',
+      inputType: 'numeric',
+      evaluation: 'deterministic',
+      key: { kind: 'numeric', value: '5' },
+    };
+    let calls = 0;
+    const generateActions = vi.fn(async () =>
+      ++calls === 1
+        ? [{ id: 'sp', type: 'speech', text: 'الحد التالي هو 12' }]
+        : [{ id: 'sp', type: 'speech', text: SAUDI }, structuredClone(leakingActivity)],
+    );
+    const aiCallFor = () => async () => content([textLine('ما الحد التالي؟')]);
+    const pre = tryPre(['6234']);
+    const result = await regenerateOneScene({
+      scene: pre,
+      scenes: [pre],
+      stage,
+      outlineSnapshot: snapshot({
+        contentRole: 'check_understanding',
+        sourceContentUnitIds: ['6234'],
+        suggestedImageIds: undefined,
+        visualPlan: undefined,
+      }),
+      instruction: INSTRUCTION,
+      teachingModel: { key: 'g5', version: 'g5.v16' },
+      guideAnswers,
+      aiCallFor,
+      registerPolicy: policy,
+      refuseFallbackActions: true,
+      generateActions: generateActions as never,
+      now: () => 42,
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    // The first narration, then the guide-leak re-ask; never a gate re-ask on top.
+    expect(generateActions).toHaveBeenCalledTimes(2);
+    expect((result.scene.actions ?? []).some((action) => action.type === 'activity')).toBe(false);
+  });
+
   it('is unchanged without the pinned guide (g5.v10): one content call', async () => {
     const prompts: string[] = [];
     const aiCallFor = (stageLabel: string) => async (system: string) => {

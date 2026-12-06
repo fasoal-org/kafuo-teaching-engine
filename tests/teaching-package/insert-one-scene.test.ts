@@ -373,6 +373,40 @@ describe('insertOneScene — g5.v11 try-it slide still stating the answer', () =
     ]);
   });
 
+  // GTP fix-plan V1.1 F4-review m2 (g5.v16): the guide-leak re-narration settles its activity
+  // gate WITHOUT a second re-ask: what fails resolves at once (here: the leaking activity
+  // leaves, the speech stays). Before: a third narration call.
+  it('F4-review m2: the guide-leak re-narration is gated without a re-ask', async () => {
+    const leakingActivity = {
+      id: 'act',
+      type: 'activity',
+      pattern: 'understanding_check',
+      prompt: 'الجواب 5 ، اكتبه',
+      inputType: 'numeric',
+      evaluation: 'deterministic',
+      key: { kind: 'numeric', value: '5' },
+    };
+    let calls = 0;
+    const generateActions = vi.fn(async () =>
+      ++calls === 1
+        ? [{ id: 'a1', type: 'speech', text: 'الحد التالي هو 12' }]
+        : [{ id: 'a1', type: 'speech', text: 'جرّب بنفسك.' }, structuredClone(leakingActivity)],
+    );
+    const { input } = run({
+      outline: tryOutline,
+      guideAnswers,
+      teachingModel: { key: 'g5', version: 'g5.v16' },
+      generateContent: vi.fn(async () => line('ما الحد التالي؟')) as never,
+      generateActions: generateActions as never,
+    });
+    const inserted = await insertOneScene(input);
+    expect(inserted.ok).toBe(true);
+    if (!inserted.ok) return;
+    // The first narration, then the guide-leak re-ask; never a gate re-ask on top.
+    expect(generateActions).toHaveBeenCalledTimes(2);
+    expect((inserted.scene.actions ?? []).map((action) => action.type)).toEqual(['speech']);
+  });
+
   it('a try-it slide that states no answer, and an insert without the guide, are unmarked', async () => {
     const clean = await insertTry('ما الحد التالي؟', 'جرّب بنفسك.').result;
     expect(clean.ok && clean.scene.generationIssues).toBeFalsy();
