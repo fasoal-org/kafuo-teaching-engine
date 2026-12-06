@@ -91,3 +91,85 @@ export function adaptAfterActivity(events: ExplicitActivityEvents): AdaptationDe
       return { ...base, offer: 'continue', reason: 'conflicting' };
   }
 }
+
+// ── GTP fix-plan V1.1 D1: the teaching decision ──────────────────────────────────────
+
+/**
+ * D1: what the lesson does after an activity, beside the WP7-T1 offer (which is unchanged).
+ * - `continue`: on to the authored next point.
+ * - `reenter`: answer the same activity again, once, with a targeted hint.
+ * - `explain`: the explanation (shown after the attempt), then continue.
+ * - `remediate`: the chosen option's AUTHORED rationale, then the recheck when authored.
+ * - `help`: the authored help ladder (and the explanation), then the recheck when authored.
+ * - `recheck`: straight to the authored recheck (nothing authored to show first).
+ * `target`: the authored recheck that plays next when the learner continues.
+ */
+export type TeachingDecisionKind =
+  | 'continue'
+  | 'reenter'
+  | 'explain'
+  | 'remediate'
+  | 'recheck'
+  | 'help';
+
+export interface TeachingDecision {
+  kind: TeachingDecisionKind;
+  /** The id of the authored recheck (placed right after this activity) that plays next. */
+  target?: string;
+  /** `remediate`: the chosen option's authored rationale (from the grade reply). */
+  rationale?: string;
+  /** `reenter`: what to fix (copy key), from the evaluator's own code. */
+  hint?: 'unit' | 'precision' | 'form' | 'clarify';
+}
+
+export interface TeachingDecisionFacts extends ExplicitActivityEvents {
+  /** The verdict is the RECORDED one (D1 decides from recorded verdicts only). */
+  recorded: boolean;
+  inputType?: 'choice' | 'true_false' | 'numeric' | 'math_expression' | 'free_text';
+  /** The evaluator's `AnswerCode` (or choice/text code) of the recorded verdict. */
+  code?: string | null;
+  /** The chosen option's authored rationale, as the grade reply returned it. */
+  rationale?: string | null;
+  /** The id of this activity's authored recheck, when one is placed right after it. */
+  recheckId?: string | null;
+  /** This activity IS an authored recheck (its failure never triggers another step). */
+  isRecheck?: boolean;
+  /** The learner already re-entered this activity once (never a second re-entry). */
+  reentered?: boolean;
+  /** The activity has authored help rungs to offer. */
+  helpAvailable?: boolean;
+}
+
+const REENTER_HINT: Record<string, TeachingDecision['hint']> = {
+  WRONG_UNIT: 'unit',
+  PRECISION: 'precision',
+  FORM: 'form',
+};
+
+/**
+ * D1: the decision for one ended activity. Pure. Reads only explicit events, the RECORDED
+ * verdict and its evaluator code, and the authored rationale (no misconception is inferred
+ * from anything else: the K8 signal is inert, RN-35b). Bounded: one re-entry, one recheck
+ * (an authored recheck's own failure explains and continues). Grading unavailable, an
+ * uncertain or provisional verdict, a blank, a skip: never read as misunderstanding.
+ */
+export function decideAfterActivity(facts: TeachingDecisionFacts): TeachingDecision {
+  if (facts.outcome === 'timed_out') return { kind: 'explain' };
+  if (facts.outcome === 'skipped') return { kind: 'continue' };
+  // An unreadable answer is asked again (never an attempt; the existing re-ask path).
+  if (facts.status === 'invalid') return { kind: 'reenter', hint: 'clarify' };
+  if (facts.status !== 'incorrect' || !facts.recorded) return { kind: 'continue' };
+  // A failed recheck: the explanation, then on (never a loop).
+  if (facts.isRecheck) return { kind: 'explain' };
+  const target = facts.recheckId ? { target: facts.recheckId } : {};
+  const typed = facts.inputType === 'numeric' || facts.inputType === 'math_expression';
+  const hint = typed && facts.code ? REENTER_HINT[facts.code] : undefined;
+  if (hint && !facts.reentered) return { kind: 'reenter', hint, ...target };
+  const choice = facts.inputType === 'choice' || facts.inputType === 'true_false';
+  if (choice && typeof facts.rationale === 'string' && facts.rationale.trim() !== '') {
+    return { kind: 'remediate', rationale: facts.rationale, ...target };
+  }
+  // Open answers (expression, free text) always get help and the explanation.
+  if (facts.helpAvailable || !choice) return { kind: 'help', ...target };
+  return facts.recheckId ? { kind: 'recheck', target: facts.recheckId } : { kind: 'explain' };
+}
