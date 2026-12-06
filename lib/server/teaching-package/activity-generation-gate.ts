@@ -53,6 +53,10 @@ import {
   verifyActivityBinding,
   type BindableGuideItem,
 } from '@/lib/server/teaching-package/activity-key-authority';
+import {
+  isHeldCandidateSlide,
+  type BoundaryActionInput,
+} from '@/lib/server/teaching-package/attempt-boundary';
 import { isDevelopmentTeachingModel } from '@/lib/server/teaching-package/book-coverage';
 import { withoutBookStatement } from '@/lib/server/teaching-package/check-quiz-keys';
 import type { GuideAnswerGuard } from '@/lib/server/teaching-package/guide-answer-guard';
@@ -220,6 +224,15 @@ export function activityGateFor(
     check(actions) {
       const out: ActivityGateFinding[] = [];
       let pausesBefore = 0;
+      const heldCandidate =
+        slide &&
+        isHeldCandidateSlide({
+          id: outline.id,
+          type: 'slide',
+          title: outline.title,
+          content: { type: 'slide', contentRole: outline.contentRole },
+          actions: actions as unknown as BoundaryActionInput[],
+        });
       actions.forEach((action, index) => {
         if (!INTERACTIVE.has(action.type)) return;
         const type = action.type as 'pause' | 'activity';
@@ -268,10 +281,13 @@ export function activityGateFor(
         // GTP fix-plan V1.1 D1: an authored recheck sits directly after the activity it
         // names, and that activity passes the gate clean (one kept unscored is never graded
         // incorrect, one removed is gone): otherwise the recheck could never play.
+        // D1-review Minor 3: never in a scene the delivery may hold (a held scene withholds
+        // its activities before the release, so the recheck could not follow its original).
         if (
           record.conditional !== undefined &&
           (conditionalPlacementProblems(actions, index).length > 0 ||
-            out.some((entry) => entry.index === index - 1))
+            out.some((entry) => entry.index === index - 1) ||
+            heldCandidate)
         ) {
           push('ACTIVITY_CONDITIONAL_INVALID');
         }

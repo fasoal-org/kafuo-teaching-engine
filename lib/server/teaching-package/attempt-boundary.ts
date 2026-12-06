@@ -588,6 +588,17 @@ function candidateOf(
   return { kind: 'none', checkUnitIds: [] };
 }
 
+/**
+ * GTP fix-plan V1.1 D1-review Minor 3: whether one slide can be a held candidate, judged
+ * from the slide alone (a superset of {@link candidateOf}: every worked example — the
+ * one-slide-check and exercise-solution cases need one — or a slide whose narration has a
+ * try cue followed by speech). The generation gate uses it to keep authored rechecks out of
+ * scenes the delivery may hold.
+ */
+export function isHeldCandidateSlide(scene: BoundarySceneInput): boolean {
+  return isSlide(scene) && (isWorkedExample(scene) || hasTryFollowedBySpeech(scene));
+}
+
 /** A strong pause/try cue in a speech action that has more speech after it. */
 function hasTryFollowedBySpeech(scene: BoundarySceneInput): boolean {
   const speech = (scene.actions ?? []).filter(

@@ -86,3 +86,35 @@ describe('D1-review Minor 2: any conditional structure failure removes the reche
     expect(gateOf().reaskable(findings)).toBe(true);
   });
 });
+
+describe('D1-review Minor 3: no recheck in a scene the delivery may hold', () => {
+  it('a worked-example slide: the recheck is removed, its original stays', () => {
+    const worked = { ...slide, contentRole: 'worked_example' } as unknown as SceneOutline;
+    const actions = [speech(), calc('a1'), calc('a1-r', 'a1')];
+    const findings = gateOf(worked).check(actions);
+    expect(codesAt(findings, 1)).toEqual([]);
+    expect(codesAt(findings, 2)).toEqual(['ACTIVITY_CONDITIONAL_INVALID']);
+    expect(gateOf(worked).reaskable(findings)).toBe(false);
+    expect(
+      gateOf(worked)
+        .strip(actions, findings)
+        .map((a) => a.id),
+    ).toEqual(['s', 'a1']);
+  });
+
+  it('a slide with a try cue followed by speech: the recheck is removed', () => {
+    const actions = [
+      speech('s1', 'حاول تحل المسألة بنفسك قبل ما نكمل.'),
+      calc('a1'),
+      calc('a1-r', 'a1'),
+      speech('s2', 'الحين نشوف الحل.'),
+    ];
+    const findings = gateOf().check(actions);
+    expect(codesAt(findings, 2)).toEqual(['ACTIVITY_CONDITIONAL_INVALID']);
+  });
+
+  it('an ordinary slide keeps its recheck (unchanged)', () => {
+    const actions = [speech(), calc('a1'), calc('a1-r', 'a1'), speech('s2', 'نكمل.')];
+    expect(gateOf().check(actions)).toEqual([]);
+  });
+});
