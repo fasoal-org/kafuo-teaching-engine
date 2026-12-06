@@ -40,7 +40,7 @@ import type {
   RevealAction,
 } from '@/lib/types/action';
 import type { CodeLine, PPTElement, PPTVideoElement } from '@openmaic/dsl';
-import { boardConnectorEndpoints, type BoardBox } from '@openmaic/dsl';
+import { BOARD_CONNECTOR_RELATIONS, boardConnectorEndpoints, type BoardBox } from '@openmaic/dsl';
 import { applyLectureMark, resetLectureMarks } from '@/lib/store/lecture-marks';
 import {
   resolveVideoMediaForElement,
@@ -1300,6 +1300,20 @@ export class ActionEngine {
     let action = given;
     const connector = lecture && (given.from !== undefined || given.to !== undefined);
     if (connector) {
+      // GTP V1.1 E7 (WB07): a connector joins two different drawings with a relation of
+      // the board vocabulary (absent = unstated); anything else is a no-op with its code.
+      if (String(given.from) === String(given.to)) {
+        log.warn('WB_CONNECTOR_SELF');
+        return;
+      }
+      const relation = (given as { relation?: unknown }).relation;
+      if (
+        relation !== undefined &&
+        !(BOARD_CONNECTOR_RELATIONS as readonly unknown[]).includes(relation)
+      ) {
+        log.warn('WB_CONNECTOR_RELATION_UNKNOWN');
+        return;
+      }
       // GTP DG4-L6 T1: an element-bound connector follows its targets as drawn now.
       const found = this.board(options);
       const from = elementBox(found?.find(String(given.from)));
@@ -1478,10 +1492,23 @@ export class ActionEngine {
       if (typeof id !== 'string' || !board.find(id)) {
         log.warn('WB_DELETE_INVALID');
       } else {
-        board.remove(id);
-        // A guard-minted connector owns its label element.
-        if (LECTURE_ELEMENT_ID.test(id) && board.find(connectorLabelId(id))) {
-          board.remove(connectorLabelId(id));
+        // GTP V1.1 E7 (WB11): a connector bound to the erased drawing is erased with it (and
+        // its owned label), never left pointing at nothing. Linear play and a seek replay
+        // run this same path, so both reach the same board.
+        const bound = board.elements
+          .filter((element) => {
+            const binding = connectorBindingOf(element);
+            return (
+              element.id !== id && binding !== null && (binding.from === id || binding.to === id)
+            );
+          })
+          .map((element) => element.id);
+        for (const erased of [id, ...bound]) {
+          board.remove(erased);
+          // A guard-minted connector owns its label element.
+          if (LECTURE_ELEMENT_ID.test(erased) && board.find(connectorLabelId(erased))) {
+            board.remove(connectorLabelId(erased));
+          }
         }
       }
     } else {

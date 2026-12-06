@@ -211,14 +211,49 @@ describe('lecture connectors and owned erase (DG4-L6)', () => {
     expect(moved.top).toBeGreaterThan(drawn.top as number);
   });
 
-  it('GT-10: a connector whose target was erased stays as drawn; moving the connector itself is a plain move', async () => {
+  it('GTP V1.1 E7 (WB11, was GT-10 "stays as drawn"): erasing a target erases its connector and label explicitly', async () => {
+    const run = engine();
+    await run.execute(latex('wb_1', 40), LECTURE);
+    await run.execute(latex('wb_2', 300), LECTURE);
+    await run.execute(connector({ label: 'r' }), LECTURE);
+    await run.execute({ id: 'd', type: 'wb_delete', elementId: 'wb_2' } as Action, LECTURE);
+    expect(elements().map((element) => element.id)).toEqual(['wb_1']);
+    // A later move of the other target has nothing left to re-route.
+    await run.execute(move('wb_1', 0, 50), LECTURE);
+    expect(elements().map((element) => element.id)).toEqual(['wb_1']);
+    expect(mocks.warn).not.toHaveBeenCalled();
+  });
+
+  it('GTP V1.1 E7 (WB07): a connector needs two different targets and a known relation', async () => {
+    const run = engine();
+    await run.execute(latex('wb_1', 40), LECTURE);
+    await run.execute(latex('wb_2', 300), LECTURE);
+    await run.execute(connector({ to: 'wb_1' }), LECTURE);
+    expect(mocks.warn).toHaveBeenLastCalledWith('WB_CONNECTOR_SELF');
+    await run.execute(connector({ relation: 'because-so' }), LECTURE);
+    expect(mocks.warn).toHaveBeenLastCalledWith('WB_CONNECTOR_RELATION_UNKNOWN');
+    expect(elements().map((element) => element.id)).toEqual(['wb_1', 'wb_2']);
+    await run.execute(connector({ relation: 'causal' }), LECTURE);
+    expect(elements().map((element) => element.id)).toEqual(['wb_1', 'wb_2', 'wb_3']);
+  });
+
+  it('GT-10: moving a connector whose target was erased by an older stage is a plain move', async () => {
+    // A connector whose binding names a drawing no longer on the board (no cascade then).
     const run = engine();
     await run.execute(latex('wb_1', 40), LECTURE);
     await run.execute(latex('wb_2', 300), LECTURE);
     await run.execute(connector({ label: 'r' }), LECTURE);
     const drawn = { ...byId('wb_3') };
     const label = { ...byId('wb_3_label') };
-    await run.execute({ id: 'd', type: 'wb_delete', elementId: 'wb_2' } as Action, LECTURE);
+    useCanvasStore.setState((state) => ({
+      lectureBoard: state.lectureBoard && {
+        ...state.lectureBoard,
+        whiteboard: {
+          ...state.lectureBoard.whiteboard,
+          elements: state.lectureBoard.whiteboard.elements.filter((el) => el.id !== 'wb_2'),
+        },
+      },
+    }));
     await run.execute(move('wb_1', 0, 50), LECTURE);
     expect(byId('wb_3')).toEqual(drawn);
     expect(byId('wb_3_label')).toEqual(label);
