@@ -300,6 +300,12 @@ const CALCULATION_CUE =
 /** C4: a trailing rounding clause after the expression (read only when one is stated). */
 const ROUNDING_TAIL =
   /\s*[،,(]?\s*(?:مقر\p{M}*ب|قر\p{M}*ب|ل[أا]قرب|round|to\s+(?:the\s+)?nearest|to\s+\d+\s+decimal)[\s\S]*$/iu;
+/**
+ * C-review m3: an operation after the rounding clause («ثم أضف 1», "then add 1", «+ 1»): the
+ * prompt is then not one closed calculation (the tail is never cut off with it).
+ */
+const OPERATION_AFTER_ROUNDING =
+  /(?:^|[\s،,])(?:ثم|و?[أا]ضف|و?[أا]طرح|و?[أا]ضرب|و?[أا]قسم|و?اجمع|then|add|subtract|multiply|divide|plus|minus|times)(?=[\s،,.؟?]|$)|[+\-−×*÷/^]/iu;
 /** Closing marks after the expression («؟», «?», «.», «=», «= ؟»). */
 const CLOSING = /[\s؟?.:=]+$/u;
 /**
@@ -334,6 +340,8 @@ function promptCalculation(prompt: string | null | undefined): PromptCalculation
   // C4: a rounding the prompt states («… مقرّبًا لأقرب جزء من مئة», "… to 2 decimal
   // places") closes the calculation; only a clause `statedRounding` reads is taken off.
   if (statedRounding(text)) {
+    const tail = ROUNDING_TAIL.exec(expression)?.[0] ?? '';
+    if (OPERATION_AFTER_ROUNDING.test(tail)) return null;
     expression = expression.replace(ROUNDING_TAIL, '').replace(CLOSING, '').trim();
   }
   if (expression === '' || /[=<>≤≥≠≈]/u.test(expression)) return null;
