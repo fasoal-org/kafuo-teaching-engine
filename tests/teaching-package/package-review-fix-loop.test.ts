@@ -655,6 +655,37 @@ describe('package review fix loop (D-1)', () => {
       ]);
     });
 
+    it('GTP V1.1 D2: a G1 whose one regeneration still drops a tagged intent stays open, no second regeneration', async () => {
+      const dropped = { code: 'INTENT_DROPPED', message: 'T1' };
+      const broken = slide('s2', 2, 'ب', { generationIssues: [dropped] });
+      const regenerate = vi.fn(async (_grant, sceneId: string) => {
+        const next = slide(sceneId, 2, 'مصحح', { generationIssues: [dropped] });
+        return {
+          status: 200,
+          body: {
+            regenerationId: `tpsr-${sceneId}`,
+            status: 'succeeded',
+            replayed: false,
+            sceneId,
+            scene: next,
+            resultSceneRev: 2,
+            current: { rev: 2, scene: next },
+          },
+        };
+      });
+      const { run } = setup({
+        scenes: [scenes[0]!, broken, scenes[2]!],
+        findings: [{ ...finding('i1', 's2', 'G1') }],
+        regenerate,
+        rereview: () => [],
+      });
+      const result = await run();
+      expect(regenerate).toHaveBeenCalledTimes(1);
+      expect(result.findings.map((f) => [f.id, f.check, f.status, f.teacherReason])).toEqual([
+        ['i1', 'G1', 'open', 'STILL_WRONG'],
+      ]);
+    });
+
     it('an error already open on the slide outside this fix never holds a fixed finding open', async () => {
       // s2's teacher-only S5 (HIGH) stays open; the re-check reports it again, and only it.
       const { run } = setup({

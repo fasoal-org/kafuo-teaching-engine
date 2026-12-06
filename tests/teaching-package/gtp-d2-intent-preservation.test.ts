@@ -16,6 +16,8 @@ import {
   intentDroppedIssue,
   intentLabelText,
 } from '@/lib/server/teaching-package/intent-preservation';
+import { generationIssueFindings } from '@/lib/server/teaching-package/package-review';
+import { reviewSlidesOf } from '@/lib/server/teaching-package/package-review-input';
 import { regenerateOneScene } from '@/lib/server/teaching-package/regenerate-one-scene';
 import type { AppScene } from '@/lib/types/stage';
 
@@ -145,6 +147,16 @@ async function regenerate(options: {
   if (!result.ok) throw new Error(JSON.stringify(result));
   return (result.scene.generationIssues ?? []).filter((issue) => issue.code === INTENT_DROPPED);
 }
+
+describe('GTP V1.1 D2: a kept INTENT_DROPPED is a must-fix G1 for the fix loop', () => {
+  it('the package review turns the mark into one G1 finding on its slide', () => {
+    const all = scenes(LOST, true);
+    const findings = generationIssueFindings(all, reviewSlidesOf(all));
+    expect(findings.map((finding) => [finding.targetId, finding.check, finding.status])).toEqual([
+      ['s2', 'G1', 'open'],
+    ]);
+  });
+});
 
 describe('GTP V1.1 D2: the slide tags are the before-text of a narration with none', () => {
   it('lists the labels of the slide’s tagged questions and threads', () => {
