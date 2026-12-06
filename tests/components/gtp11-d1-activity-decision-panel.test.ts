@@ -242,6 +242,28 @@ describe('D1: the panel acts on the teaching decision', () => {
     expect(buttonByText(host, 'activity.tryAgain')).not.toBeNull();
   });
 
+  it('re-entry never happens with the worked answer on screen: opening the explanation ends the offer', async () => {
+    const onDone = vi.fn();
+    const host = await render(
+      panel(
+        numeric,
+        vi.fn(async () => grade({ code: 'WRONG_UNIT', explanation: 'WORKED-ANSWER' })),
+        onDone,
+      ),
+    );
+    await answer(host, numeric, '5 cm');
+    // While re-entry is offered the explanation waits behind its button.
+    expect(host.textContent).not.toContain('WORKED-ANSWER');
+    expect(buttonByText(host, 'activity.tryAgain')).not.toBeNull();
+    await act(async () => buttonByText(host, 'activity.showExplanation')!.click());
+    expect(host.textContent).toContain('WORKED-ANSWER');
+    // No re-entry once it was seen: help, then the recheck.
+    expect(buttonByText(host, 'activity.tryAgain')).toBeNull();
+    expect(testId(host, 'd1-activity-reenter-hint')).toBeNull();
+    await clickContinue(host);
+    expect(onDone).toHaveBeenCalledWith('act-1', { recheck: true });
+  });
+
   it('free text (grader incorrect): help, then the recheck; no recheck authored → plain Continue', async () => {
     const onDone = vi.fn();
     const host = await render(

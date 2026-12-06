@@ -977,7 +977,9 @@ export function ActivityPanel({
         rationale: remoteText?.rationale ?? null,
         recheckId,
         isRecheck: !!action.conditional,
-        reentered: reentered !== false,
+        // An explanation already opened ends the re-entry offer (never re-enter with the
+        // worked answer on screen): the learner gets help instead.
+        reentered: reentered !== false || showExplanation,
         helpAvailable: helpRungs.length > 0,
       })
     : { kind: 'continue' as const };
@@ -1268,7 +1270,8 @@ export function ActivityPanel({
           )}
           {explanation && feedback.showExplanation && (
             <>
-              {showExplanation || status === 'incorrect' ? (
+              {/* D1: while a re-entry is offered the explanation waits behind its button. */}
+              {showExplanation || (status === 'incorrect' && decision.kind !== 'reenter') ? (
                 <p className="rounded-lg bg-blue-50 px-3 py-2 text-xs text-blue-800 dark:bg-blue-900/30 dark:text-blue-200">
                   {explanation}
                 </p>

@@ -1048,7 +1048,7 @@
     "reenter": {
       "unit": "Check the unit: write the answer in the unit asked for.",
       "precision": "Close! Check the rounding the question asks for.",
-      "form": "Your answer is right, but write it in the form the question asks for."
+      "form": "The value of your answer is right; write it in the form the question asks for."
     },
     "answerPlaceholder": "Type your answer here...",
     "held": {

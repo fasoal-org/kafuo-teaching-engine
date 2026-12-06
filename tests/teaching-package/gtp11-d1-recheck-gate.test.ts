@@ -74,6 +74,8 @@ describe('D1 gate: an authored recheck is kept only where it can play', () => {
     const findings = gate().check(actions);
     expect(codesAt(findings, 2)).toEqual(['ACTIVITY_CONDITIONAL_INVALID']);
     expect(removalFindings(findings).map((f) => f.index)).toEqual([2]);
+    // A misplaced optional recheck alone costs no re-ask (it simply leaves).
+    expect(gate().reaskable(findings)).toBe(false);
     const kept = gate()
       .strip(actions, findings)
       .map((a) => a.id);

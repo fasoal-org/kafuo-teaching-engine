@@ -306,7 +306,12 @@ export function activityGateFor(
     reaskable(findings) {
       // C1-refusal (C-R): the authority codes (and the MATH key rules failing beside them
       // for the same missing evidence) are re-asked too, in the same single re-ask.
-      return findings.some((finding) => finding.code !== 'ACTIVITY_NON_SLIDE_SCENE');
+      // GTP fix-plan V1.1 D1: a misplaced optional recheck alone costs no re-ask (it leaves).
+      return findings.some(
+        (finding) =>
+          finding.code !== 'ACTIVITY_NON_SLIDE_SCENE' &&
+          finding.code !== 'ACTIVITY_CONDITIONAL_INVALID',
+      );
     },
     correction(findings) {
       const codes = [...new Set(findings.map((finding) => finding.code))];
