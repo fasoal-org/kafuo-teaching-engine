@@ -166,7 +166,37 @@ function withAuthoredCuesPlaced<T extends { actions?: unknown }>(
   const placed = placeAuthoredCues(actions, {
     refuseCut: (text, _offset, previous) => refused(text, previous),
   });
-  return placed.actions === scene.actions ? scene : ({ ...scene, actions: placed.actions } as T);
+  const issue = authoredCuesIssue(placed);
+  if (placed.actions === scene.actions && !issue) return scene;
+  const next = { ...scene, actions: placed.actions } as T & { generationIssues?: SceneIssue[] };
+  if (issue) {
+    next.generationIssues = [
+      ...(next.generationIssues ?? []).filter((entry) => entry.code !== AUTHORED_CUES_PLACED),
+      issue,
+    ];
+  }
+  return next;
+}
+
+type SceneIssue = { code: string; message: string };
+
+/**
+ * E-review minor: the advisory scene code recording what the E3 step did to a scene's
+ * anchors (registered in `ADVISORY_SCENE_ISSUE_CODES`: a note, never a block or a
+ * regeneration). Written only when the scene had anchors, so screening again is a no-op.
+ */
+export const AUTHORED_CUES_PLACED = 'AUTHORED_CUES_PLACED';
+
+/** The note for one scene's placement: counts and drop reasons only, never spoken text. */
+function authoredCuesIssue(placed: ReturnType<typeof placeAuthoredCues>): SceneIssue | null {
+  if (placed.split === 0 && placed.dropped.length === 0) return null;
+  const reasons = new Map<string, number>();
+  for (const { reason } of placed.dropped) reasons.set(reason, (reasons.get(reason) ?? 0) + 1);
+  const why = [...reasons].map(([reason, count]) => `${reason}: ${count}`).join(', ');
+  return {
+    code: AUTHORED_CUES_PLACED,
+    message: `Authored cues (E3): ${placed.split} placed at a clip boundary, ${placed.dropped.length} dropped${why ? ` (${why})` : ''}. Advisory note, never a block.`,
+  };
 }
 
 /**
@@ -195,7 +225,7 @@ export function screenDevelopmentVisualActions<T extends { actions?: unknown }>(
 
 /** In place, for a scene list a generation step owns (returns how many scenes changed). */
 export function screenDevelopmentVisualActionsInPlace(
-  scenes: Array<{ actions?: unknown }>,
+  scenes: Array<{ actions?: unknown; generationIssues?: unknown }>,
   model: ModelLike,
   options: DevelopmentScreenOptions = {},
 ): number {
@@ -204,6 +234,10 @@ export function screenDevelopmentVisualActionsInPlace(
     const screened = screenDevelopmentVisualActions(scene, model, options);
     if (screened !== scene) {
       scene.actions = screened.actions;
+      // E-review minor: the AUTHORED_CUES_PLACED note travels with the actions.
+      if (screened.generationIssues !== scene.generationIssues) {
+        scene.generationIssues = screened.generationIssues;
+      }
       changed += 1;
     }
   }

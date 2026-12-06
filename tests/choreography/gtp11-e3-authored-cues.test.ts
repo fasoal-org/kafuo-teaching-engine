@@ -13,7 +13,12 @@ import { describe, expect, it } from 'vitest';
 
 import type { Action } from '@openmaic/dsl';
 import { MAX_CUE_SPLITS_PER_SCENE, placeAuthoredCues } from '@/lib/choreography/authored-cues';
-import { screenDevelopmentVisualActions } from '@/lib/server/teaching-package/development-visual-actions';
+import { isAdvisorySceneIssue } from '@/lib/server/teaching-package/definition-verbatim-guard';
+import {
+  AUTHORED_CUES_PLACED,
+  screenDevelopmentVisualActions,
+  screenDevelopmentVisualActionsInPlace,
+} from '@/lib/server/teaching-package/development-visual-actions';
 import {
   SACRED_NARRATION_LINE,
   sha256Hex,
@@ -214,6 +219,59 @@ describe('the g5.v16 generation screen places authored cues; pinned versions kee
   it('g5.v16: a scene without anchors is returned as the same object', () => {
     const plain = { actions: [annotate('m1'), speech('s1', 'Speed is distance over time.')] };
     expect(screenDevelopmentVisualActions(plain, V16)).toBe(plain);
+  });
+});
+
+/**
+ * E-review minor: what the E3 step did to a scene's anchors (how many were placed at a clip
+ * boundary, how many dropped and why) is recorded on the scene as the advisory code
+ * `AUTHORED_CUES_PLACED`: a note, never a block (it never refuses Submit/Approve and never
+ * starts a regeneration). Counts and reasons only, no spoken text.
+ */
+describe('E-review minor: E3 split/dropped counts as an advisory scene code', () => {
+  type Issue = { code: string; message: string };
+  const issuesOf = (scene: object) =>
+    ((scene as { generationIssues?: Issue[] }).generationIssues ?? []).filter(
+      (issue) => issue.code === AUTHORED_CUES_PLACED,
+    );
+  const anchored = () => ({
+    generationIssues: [{ code: 'OTHER', message: 'kept' }] as Issue[],
+    actions: [
+      annotate('m1', 'second'),
+      speech('s1', 'The first and second terms.'),
+      annotate('m2', 'not there'),
+      speech('s2', 'Then the third term.'),
+    ],
+  });
+
+  it('g5.v16: a scene with anchors carries the counts once, other issues kept', () => {
+    const out = screenDevelopmentVisualActions(anchored(), V16, { sacredQuotes: [] });
+    expect(issuesOf(out)).toEqual([
+      {
+        code: AUTHORED_CUES_PLACED,
+        message:
+          'Authored cues (E3): 1 placed at a clip boundary, 1 dropped (cue_text_not_found: 1). Advisory note, never a block.',
+      },
+    ]);
+    expect((out as { generationIssues: Issue[] }).generationIssues[0]).toEqual({
+      code: 'OTHER',
+      message: 'kept',
+    });
+    expect(isAdvisorySceneIssue({ code: AUTHORED_CUES_PLACED })).toBe(true);
+    // Screening again (regeneration screens twice) neither duplicates nor clears it.
+    expect(screenDevelopmentVisualActions(out, V16, { sacredQuotes: [] })).toBe(out);
+  });
+
+  it('the in-place screen of a full run keeps the code on the scene', () => {
+    const scenes = [anchored()];
+    screenDevelopmentVisualActionsInPlace(scenes, V16, { sacredQuotes: [] });
+    expect(issuesOf(scenes[0]!)).toHaveLength(1);
+  });
+
+  it('g5.v15 and a g5.v16 scene without anchors carry no code', () => {
+    expect(issuesOf(screenDevelopmentVisualActions(anchored(), V15))).toEqual([]);
+    const plain = { actions: [annotate('m1'), speech('s1', 'Speed is distance over time.')] };
+    expect(issuesOf(screenDevelopmentVisualActions(plain, V16))).toEqual([]);
   });
 });
 
