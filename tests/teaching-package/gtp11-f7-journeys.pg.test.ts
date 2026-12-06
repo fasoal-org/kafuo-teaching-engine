@@ -84,6 +84,8 @@ const llm = vi.hoisted(() => ({
   /** Scripted stream parts per call (a Pi turn: director tool call, child reply, director end). */
   script: [] as Array<Array<Record<string, unknown>>>,
   faultRetained: false,
+  /** F4 m4: how many reads the injected fault refused (the fault branch was really taken). */
+  faultHits: 0,
   usage: { inputTokens: 100, outputTokens: 20, inputTokenDetails: { cacheReadTokens: 0 } },
 }));
 
@@ -138,7 +140,10 @@ vi.mock('@/lib/persistence/teaching-package', async (importOriginal) => {
     readRetainedVersionContext: async (
       ...args: Parameters<typeof actual.readRetainedVersionContext>
     ) => {
-      if (llm.faultRetained) throw new Error('gtp11 f7: injected database fault');
+      if (llm.faultRetained) {
+        llm.faultHits += 1;
+        throw new Error('gtp11 f7: injected database fault');
+      }
       return actual.readRetainedVersionContext(...args);
     },
   };
@@ -397,6 +402,7 @@ describe.skipIf(!contractUrl)(
           llm.reply = ANSWER_STATING_REPLY;
           const callsBefore = llm.calls;
           const reservesBefore = stub.callsTo('/meters/reserve');
+          llm.faultHits = 0;
           const help = await inProcess.call('POST', '/api/tutor/help/turns', {
             cookie: grantCookie(learner),
             headers: { 'x-kafuo-client-capabilities': 'attempt_release_v1' },
@@ -430,6 +436,9 @@ describe.skipIf(!contractUrl)(
           // asks the model: this tells the fault branch apart from it.
           expect(llm.calls).toBe(callsBefore);
           expect(stub.callsTo('/meters/reserve')).toBe(reservesBefore);
+          // F4 m4: the injected fault was really hit (the normal held guard, which asks the
+          // model, cannot produce zero calls; the fault branch is the only way here).
+          expect(llm.faultHits).toBeGreaterThan(0);
           expect(frames.find((frame) => frame.event === 'done')?.data).toMatchObject({
             servedBy: null,
           });
