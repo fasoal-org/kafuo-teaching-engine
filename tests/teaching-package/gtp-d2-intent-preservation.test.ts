@@ -14,6 +14,7 @@ import type { AppDocumentOutline, AppStage } from '@/lib/document-store/persiste
 import { insertOneScene } from '@/lib/server/teaching-package/insert-one-scene';
 import {
   INTENT_DROPPED,
+  droppedIntentIds,
   intentDroppedIssue,
   intentLabelText,
 } from '@/lib/server/teaching-package/intent-preservation';
@@ -191,6 +192,41 @@ describe('GTP V1.1 D2: the slide tags are the before-text of a narration with no
     expect(intentLabelText(PLAN, 'p2')).toBe('the rolling ball');
     expect(intentLabelText(PLAN, 'p1')).toBe('why does the ball slow down?');
     expect(intentLabelText(PLAN, 'unknown')).toBe('');
+  });
+});
+
+describe('GTP V1.1 D2-review B2: the intent word check ignores Arabic clitics (local)', () => {
+  const ARABIC: Array<Pick<SceneOutline, 'id' | 'description'>> = [
+    { id: 'a1', description: 'Opens. [thread T1: الكرة]' },
+  ];
+  const BEFORE = 'نلاحظ الكرة الآن';
+
+  it.each([
+    ['بالكرة'],
+    ['وللكرة'],
+    ['فالكرة'],
+    ['والكرة'],
+    ['كالكرة'],
+    ['للكرة'],
+    ['وبالكرة'],
+    ['الكرة'],
+    ['كرة'],
+  ])('a narration that says «%s» keeps the thread «الكرة»', (word) => {
+    expect(droppedIntentIds(ARABIC, 'a1', BEFORE, `نرى ${word} تتحرك`)).toEqual([]);
+  });
+
+  it('a different word that only shares a prefix letter is still a drop (كرة vs برة)', () => {
+    const plan = [{ id: 'a1', description: 'Opens. [thread T1: كرة]' }];
+    expect(droppedIntentIds(plan, 'a1', 'هذه كرة', 'هذه برة')).toEqual(['T1']);
+  });
+
+  it('a clitic-led word said before counts as said (the before side is lenient too)', () => {
+    expect(droppedIntentIds(ARABIC, 'a1', 'نلاحظ بالكرة', 'نلاحظ شيئا آخر')).toEqual(['T1']);
+  });
+
+  it('a stem shorter than three letters is never matched (بحر is not حر)', () => {
+    const plan = [{ id: 'a1', description: 'Opens. [thread T1: بحر]' }];
+    expect(droppedIntentIds(plan, 'a1', 'هذا بحر', 'هذا حر')).toEqual(['T1']);
   });
 });
 

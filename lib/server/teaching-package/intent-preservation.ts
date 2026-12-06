@@ -8,7 +8,8 @@
  * question a `[resolve Qn]` answers) is named by its label's words. When the narration
  * before the re-write said at least one of those words and the narration after says none,
  * that intent was dropped. A label the earlier narration never voiced cannot be told and
- * is not reported.
+ * is not reported. A word counts as said with or without its Arabic clitics (و، ف، ب، ك، ل،
+ * ال and their combinations; GTP V1.1 D2-review B2).
  */
 import {
   intentDiagnostics,
@@ -58,6 +59,43 @@ function wordsOf(text: string): Set<string> {
   );
 }
 
+/** A form that may name an intent: three letters or more and not a common word. */
+const naming = (form: string) => form.length >= 3 && !COMMON.has(form);
+
+/**
+ * GTP Fix Plan V1.1 D2-review B2: a word with its Arabic clitics taken off, each way it can
+ * be read -- an optional و / ف, then an optional ب / ك / ل (or لل, the ل of «للكرة» before a
+ * dropped ا), then an optional ال -- so «بالكرة», «وللكرة» and «فالكرة» all name «الكرة».
+ * Local to this check (`normalizeGuideText` is unchanged); a stem shorter than three letters
+ * is never a form, so «كرة» and «برة» stay apart.
+ */
+function cliticFreeForms(word: string): string[] {
+  const forms = new Set<string>([word]);
+  const conj = /^[وف]/u.test(word) ? [word, word.slice(1)] : [word];
+  for (const afterConj of conj) {
+    const preps = [afterConj];
+    if (afterConj.startsWith('لل')) preps.push(afterConj.slice(2));
+    if (/^[بكل]/u.test(afterConj)) preps.push(afterConj.slice(1));
+    for (const afterPrep of preps) {
+      forms.add(afterPrep);
+      if (afterPrep.startsWith('ال')) forms.add(afterPrep.slice(2));
+    }
+  }
+  return [...forms].filter(naming);
+}
+
+/** Every clitic-free form of a text's words (`cliticFreeForms`). */
+function formsOf(words: ReadonlySet<string>): Set<string> {
+  const forms = new Set<string>();
+  for (const word of words) for (const form of cliticFreeForms(word)) forms.add(form);
+  return forms;
+}
+
+/** Whether a label word is said in a text (any clitic-free form in common). */
+function saysWord(word: string, forms: ReadonlySet<string>): boolean {
+  return cliticFreeForms(word).some((form) => forms.has(form));
+}
+
 /** The ids of the slide's tagged questions and threads, with the labels that name them. */
 function intentsOf(
   outlines: readonly Pick<SceneOutline, 'id' | 'description'>[],
@@ -84,14 +122,14 @@ export function droppedIntentIds(
   before: string,
   after: string,
 ): string[] {
-  const beforeWords = wordsOf(before);
-  const afterWords = wordsOf(after);
+  const beforeForms = formsOf(wordsOf(before));
+  const afterForms = formsOf(wordsOf(after));
   const dropped: string[] = [];
   for (const { id, label } of intentsOf(outlines, outlineId)) {
     const named = [...wordsOf(label)];
     if (named.length === 0) continue;
-    const said = named.some((word) => beforeWords.has(word));
-    const kept = named.some((word) => afterWords.has(word));
+    const said = named.some((word) => saysWord(word, beforeForms));
+    const kept = named.some((word) => saysWord(word, afterForms));
     if (said && !kept && !dropped.includes(id)) dropped.push(id);
   }
   return dropped;
