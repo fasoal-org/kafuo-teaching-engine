@@ -447,6 +447,29 @@ describe('slide regeneration routes', () => {
     expect(audit.length).toBeGreaterThan(0);
   });
 
+  it('L3 correction B3: the editor route asks for no authority repair; an authorized actor keeps the bounded one', async () => {
+    // The teacher's own "Regenerate slide": the editor write grant and nothing else.
+    expect((await post('scene-1', body())).status).toBe(200);
+    expect(mocks.regenerate.mock.calls.at(-1)![0]).toMatchObject({ authorityRepair: false });
+
+    // An authorized run (the package reviewer): the bounded C-R repair is kept.
+    const { regenerateSlideScene } =
+      await import('@/lib/server/teaching-package/scene-regeneration');
+    const authorized = await regenerateSlideScene(
+      {
+        tenantId: 'tenant-test',
+        versionId: `tpv-${STAGE}`,
+        stageId: STAGE,
+        learnerKey: 'system:package-reviewer',
+      },
+      'scene-1',
+      body(),
+      { pool: pool as never, actor: { actorRef: 'system:package-reviewer', sessionRef: null } },
+    );
+    expect(authorized.status).toBe(200);
+    expect(mocks.regenerate.mock.calls.at(-1)![0]).toMatchObject({ authorityRepair: true });
+  });
+
   it('GTP V1.1 D2-review B2: only the fix loop’s regeneration for the intent’s own finding asks the after-fix intent note', async () => {
     const { regenerateSlideScene } =
       await import('@/lib/server/teaching-package/scene-regeneration');

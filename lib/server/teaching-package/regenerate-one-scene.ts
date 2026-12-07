@@ -197,6 +197,15 @@ export interface ReviewEvidenceItem {
 }
 
 export interface RegenerateOneSceneInput {
+  /**
+   * L3 correction B3 (C-R / O-4): whether a narration whose in-slide assessment fails the
+   * academic-authority gate may be asked ONCE more with a correction (the bounded repair,
+   * one more model call). `false` for a request made under editor permissions alone: no
+   * repair call; what fails is kept as the gate keeps it (a required assessment stays
+   * unvalidated and the slide carries `ACTIVITY_AUTHORITY_MISSING`), for the teacher to
+   * correct by hand. Absent: the repair runs, as before.
+   */
+  authorityRepair?: boolean;
   /** The pre-image (a slide Scene). */
   scene: AppScene;
   /** Every Scene of the Stage, the pre-image included (page context + Action references). */
@@ -1457,7 +1466,8 @@ async function slideActions(
     produced: Narration,
     narrationDirective: string | undefined,
     // F4-review m2: `false` on the guide-leak re-narration (no second gate re-ask).
-    reask = true,
+    // L3 correction B3: and on every narration of a request with no repair authorization.
+    reask = input.authorityRepair !== false,
   ): Promise<Narration> | null => {
     authorityMissing = undefined;
     recheckDropped = undefined;

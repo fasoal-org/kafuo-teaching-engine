@@ -689,6 +689,9 @@ describe('reviewer-generated slide insertion routes', () => {
     expect(mocks.prompts[0]).not.toContain('UNIT-ONE-TEXT');
     expect(mocks.prompts[0]).toContain('<<<INSTRUCTION');
     expect(JSON.stringify(mocks.insert.mock.calls[0]![0])).not.toContain('REASON-MARK');
+    // L3 correction B3 (C-R / O-4): a request under the editor grant alone asks for no
+    // authority-repair model call.
+    expect((mocks.insert.mock.calls[0]![0] as InsertOneSceneInput).authorityRepair).toBe(false);
   });
 
   it('GT-07 challenge 2: on g5.v16 the source units are built by the runner’s rule (verse items out of an exercise unit, figure descriptions out); g5.v15 passes none', async () => {

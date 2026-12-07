@@ -1165,6 +1165,9 @@ export async function insertGeneratedSlide(
         : null;
     const generated = await (deps.insert ?? insertOneScene)({
       outline: planned.outline,
+      // L3 correction B3 (C-R / O-4): as a regeneration — no authority-repair model call
+      // for a request that carries the editor grant alone.
+      authorityRepair: deps.actor !== undefined,
       ...(guideAnswers ? { guideAnswers } : {}),
       newSceneId,
       scenes: stageDocument.scenes,

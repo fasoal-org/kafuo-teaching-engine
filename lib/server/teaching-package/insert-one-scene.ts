@@ -119,6 +119,12 @@ import type { AppScene, Scene } from '@/lib/types/stage';
 import type { TeachingModelLineage } from '@/lib/types/teaching-package';
 
 export interface InsertOneSceneInput {
+  /**
+   * L3 correction B3 (C-R / O-4): as `RegenerateOneSceneInput.authorityRepair` — `false`
+   * for a request made under editor permissions alone: no authority-repair call.
+   * Absent: the bounded repair runs, as before.
+   */
+  authorityRepair?: boolean;
   /** The normalized planned outline (id = the minted `ins_…`, order = its position). */
   outline: SceneOutline;
   newSceneId: string;
@@ -496,7 +502,8 @@ export async function insertOneScene(input: InsertOneSceneInput): Promise<Insert
     const gateActivities = (
       produced: Narration,
       guideNote?: string,
-      reask = true,
+      // L3 correction B3: `false` on every narration of a request with no repair authorization.
+      reask = input.authorityRepair !== false,
     ): Promise<Narration> | null => {
       // GTP fix-plan V1.1 C1-refusal: the kept narration's own blocking issue only.
       authorityMissing = null;

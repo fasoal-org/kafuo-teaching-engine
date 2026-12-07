@@ -939,6 +939,11 @@ export async function regenerateSlideScene(
       : null;
     const generated = await (deps.regenerate ?? regenerateOneScene)({
       scene: row.previousScene,
+      // L3 correction B3 (C-R / O-4): the bounded authority repair is one more paid model
+      // call. A request that carries the editor grant alone (no non-editor actor: the
+      // teacher's own "Regenerate slide") never makes it; an authorized run (the package
+      // reviewer, the Agent API) keeps it.
+      authorityRepair: deps.actor !== undefined,
       ...(sacredExerciseUnitIds ? { sacredExerciseUnitIds } : {}),
       ...(guideAnswers ? { guideAnswers } : {}),
       ...(checkQuizKeyReferences ? { checkQuizReferences: checkQuizKeyReferences } : {}),
