@@ -2032,20 +2032,43 @@ describe('regenerateOneScene — DG5 T1 activity gate', () => {
     );
   });
 
-  // GTP fix-plan V1.1 C-review M3: the pre-image's ACTIVITY_AUTHORITY_MISSING belongs to its
-  // old narration; a narration-only regeneration whose new narration has no unscored required
-  // activity clears it (only the new narration's own issue, if any, is carried).
-  it('g5.v16: a regenerated narration without the unscored activity clears the old block', async () => {
+  // GTP fix-plan V1.1 P4 Blocker 1 (supersedes C-review M3): an existing scene carrying
+  // ACTIVITY_AUTHORITY_MISSING with no surviving activity stays blocked if regeneration still
+  // omits a verified required task, and clears the block once a verified independent_application
+  // activity is restored (unrelated issues like KEEP_ME are preserved either way).
+  it('g5.v16: a pre-existing ACTIVITY_AUTHORITY_MISSING stays blocked without a verified required task and clears once restored', async () => {
     const stale = [
       { code: 'ACTIVITY_AUTHORITY_MISSING', message: 'old narration' },
       { code: 'KEEP_ME', message: 'unrelated' },
     ];
-    const { result } = await regenerate('g5.v16', null, stale);
-    expect(result.ok).toBe(true);
-    if (!result.ok) return;
-    const codes = (result.scene.generationIssues ?? []).map((issue) => issue.code);
-    expect(codes).not.toContain('ACTIVITY_AUTHORITY_MISSING');
-    expect(codes).toContain('KEEP_ME');
+    const stillMissing = await regenerate('g5.v16', null, stale);
+    expect(stillMissing.result.ok).toBe(true);
+    if (!stillMissing.result.ok) return;
+    const missingCodes = (stillMissing.result.scene.generationIssues ?? []).map(
+      (issue) => issue.code,
+    );
+    expect(missingCodes).toContain('ACTIVITY_AUTHORITY_MISSING');
+    expect(missingCodes).toContain('KEEP_ME');
+
+    const restored = await regenerate(
+      'g5.v16',
+      {
+        id: 'req-ok',
+        type: 'activity',
+        pattern: 'independent_application',
+        prompt: 'كم يساوي 15 ÷ 3؟',
+        inputType: 'numeric',
+        evaluation: 'deterministic',
+        key: { kind: 'numeric', value: '5' },
+        authority: { source: 'calculation' },
+      },
+      stale,
+    );
+    expect(restored.result.ok).toBe(true);
+    if (!restored.result.ok) return;
+    const restoredCodes = (restored.result.scene.generationIssues ?? []).map((issue) => issue.code);
+    expect(restoredCodes).not.toContain('ACTIVITY_AUTHORITY_MISSING');
+    expect(restoredCodes).toContain('KEEP_ME');
   });
 
   // GTP fix-plan V1.1 F4-review M1: a removal that is ONLY a recheck that could never play

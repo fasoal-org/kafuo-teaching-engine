@@ -18,6 +18,38 @@ import type { ActivityAction } from '@openmaic/dsl';
 import type { ActivityResponseStatus } from '@/lib/interaction/activity';
 import type { ActivityOutcomeClass } from '@/lib/interaction/activity-runtime';
 
+/** Approved K8 confidence band: Rule 6 single-selection low band only. */
+export type MisconceptionConfidence = 'low';
+
+/**
+ * GTP Fix Plan V1.1 K8 (P5): backend-emitted distractor misconception signal.
+ * Digest key + low-confidence band only — NEVER reviewer labels or free-text explanations.
+ */
+export interface MisconceptionSignal {
+  hypothesisKey: string;
+  confidence: MisconceptionConfidence;
+}
+
+const MISCONCEPTION_CONFIDENCES: ReadonlySet<string> = new Set(['low']);
+const HYPOTHESIS_KEY_RE = /^[a-zA-Z0-9:._-]{4,128}$/;
+
+/** Parse and sanitize a K8 misconception signal (digest key + low-confidence band only). */
+export function parseMisconceptionSignal(raw: unknown): MisconceptionSignal | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const record = raw as Record<string, unknown>;
+  const key = record.hypothesisKey ?? record.hypothesis_key;
+  const confidence = record.confidence;
+  if (
+    typeof key !== 'string' ||
+    !HYPOTHESIS_KEY_RE.test(key) ||
+    typeof confidence !== 'string' ||
+    !MISCONCEPTION_CONFIDENCES.has(confidence)
+  ) {
+    return null;
+  }
+  return { hypothesisKey: key, confidence: 'low' };
+}
+
 export interface ExplicitActivityEvents {
   outcome: ActivityOutcomeClass;
   status?: ActivityResponseStatus | null;
@@ -27,6 +59,10 @@ export interface ExplicitActivityEvents {
   extensionsUsed?: number;
   /** Questions to the teacher while the activity was open. */
   interruptions?: number;
+  /** Whether the verdict is durably recorded (provisional verdicts never act on K8). */
+  recorded?: boolean;
+  /** GTP Fix Plan V1.1 K8 (P5): backend distractor misconception signal (digest key only). */
+  misconceptionSignal?: MisconceptionSignal | null;
 }
 
 /** What to offer before continuing; the lecture always continues at the next action. */
@@ -73,12 +109,15 @@ export function adaptAfterActivity(events: ExplicitActivityEvents): AdaptationDe
     case 'acknowledged':
       return { ...base, offer: 'continue', reason: 'acknowledged' };
     case 'incorrect': {
-      // An explicit wrong answer: offer the explanation; a recap only when the learner
-      // also asked for help explicitly (two explicit events agreeing).
+      // An explicit wrong answer: offer the explanation; a recap when the learner
+      // also asked for help explicitly OR the backend emitted a K8 bank misconception signal.
+      // Still strictly optional (the learner chooses recap or continue; never auto-replays).
       const askedForHelp = (events.helpRungsOpened ?? 0) > 0 || (events.interruptions ?? 0) > 0;
+      const hasMisconception =
+        events.recorded !== false && parseMisconceptionSignal(events.misconceptionSignal) !== null;
       return {
         ...base,
-        offer: askedForHelp ? 'offer_recap' : 'offer_explanation',
+        offer: askedForHelp || hasMisconception ? 'offer_recap' : 'offer_explanation',
         reason: 'incorrect',
       };
     }
@@ -122,6 +161,8 @@ export interface TeachingDecision {
   rationale?: string;
   /** `reenter`: what to fix (copy key), from the evaluator's own code. */
   hint?: 'unit' | 'precision' | 'form' | 'clarify';
+  /** GTP Fix Plan V1.1 K8 (P5): true when a recorded wrong answer carried a K8 signal. */
+  misconceptionDetected?: true;
 }
 
 export interface TeachingDecisionFacts extends ExplicitActivityEvents {
@@ -184,11 +225,17 @@ export function decideAfterActivity(facts: TeachingDecisionFacts): TeachingDecis
   const typed = facts.inputType === 'numeric' || facts.inputType === 'math_expression';
   const hint = typed && facts.code ? REENTER_HINT[facts.code] : undefined;
   if (hint && !facts.reentered) return { kind: 'reenter', hint, ...target };
+  const misconception =
+    parseMisconceptionSignal(facts.misconceptionSignal) !== null
+      ? { misconceptionDetected: true as const }
+      : {};
   const choice = facts.inputType === 'choice' || facts.inputType === 'true_false';
   if (choice && typeof facts.rationale === 'string' && facts.rationale.trim() !== '') {
-    return { kind: 'remediate', rationale: facts.rationale, ...target };
+    return { kind: 'remediate', rationale: facts.rationale, ...target, ...misconception };
   }
   // Open answers (expression, free text) always get help and the explanation.
-  if (facts.helpAvailable || !choice) return { kind: 'help', ...target };
-  return facts.recheckId ? { kind: 'recheck', target: facts.recheckId } : { kind: 'explain' };
+  if (facts.helpAvailable || !choice) return { kind: 'help', ...target, ...misconception };
+  return facts.recheckId
+    ? { kind: 'recheck', target: facts.recheckId, ...misconception }
+    : { kind: 'explain', ...misconception };
 }

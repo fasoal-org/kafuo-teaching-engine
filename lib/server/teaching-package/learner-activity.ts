@@ -35,10 +35,12 @@ import {
   type BoundarySceneInput,
 } from '@/lib/server/teaching-package/attempt-boundary';
 import {
+  bindableGuideItemsForOutline,
   guideBindableItems,
   guideWrittenAnswerOf,
   taskKeyOf,
   verifyActivityBinding,
+  type BindableBankQuestion,
   type BindableGuideItem,
   type GuideAnswerKind,
 } from '@/lib/server/teaching-package/activity-key-authority';
@@ -53,7 +55,11 @@ import {
   type LearnerAttemptHoldDeps,
   type StageReleaseContext,
 } from '@/lib/server/teaching-package/learner-attempt-hold';
-import { guideAnswerContextOf } from '@/lib/server/teaching-package/guide-answer-context';
+import {
+  guideAnswerContextOf,
+  guideAnswerGuardFor,
+} from '@/lib/server/teaching-package/guide-answer-context';
+import type { SceneOutline } from '@/lib/types/generation';
 import { LEARNER_HANDOFF_STATUSES } from '@/lib/server/teaching-package/editor-grant';
 import { TeachingPackageError } from '@/lib/server/teaching-package/errors';
 import { TEACHING_PACKAGE_STAGE_OWNER } from '@/lib/server/teaching-package/owner';
@@ -104,14 +110,56 @@ export async function releasedForGrade(
   );
 }
 
-async function defaultReleaseDeps(): Promise<Pick<LearnerAttemptHoldDeps, 'releases'>> {
+export interface LearnerActivityGradeDeps extends Pick<LearnerAttemptHoldDeps, 'releases'> {
+  /**
+   * GTP Fix Plan V1.1 P5 (K8 / GT-05c): service-only trusted bank evidence read for a pinned
+   * `{ source: 'bank', questionId, rowVersion }` activity. Absent/null: fails closed.
+   */
+  bankEvidence?:
+    | ((request: {
+        tenantId: string;
+        questionId: number;
+        rowVersion: number;
+      }) => Promise<BindableBankQuestion | null>)
+    | null;
+}
+
+async function defaultReleaseDeps(): Promise<LearnerActivityGradeDeps> {
   const { getKafuoIntegrationClient, isKafuoIntegrationConfigured } =
     await import('@/lib/server/tutor/kafuo-integration-client');
   return {
     releases: isKafuoIntegrationConfigured()
       ? (body) => getKafuoIntegrationClient().activityReleases(body)
       : null,
+    bankEvidence: isKafuoIntegrationConfigured()
+      ? (body) => getKafuoIntegrationClient().bankActivityEvidence(body)
+      : null,
   };
+}
+
+function bankBindingOfActivity(
+  scene: BoundarySceneInput | undefined,
+  activityId: string,
+): { questionId: number; rowVersion: number } | null {
+  const activity = ((scene?.actions ?? []) as readonly unknown[]).find(
+    (action) => isActivityAction(action) && action.id === activityId,
+  ) as (ActivityAction & { authority?: unknown }) | undefined;
+  if (!activity || activity.evaluation !== 'deterministic') return null;
+  const auth = activity.authority as Record<string, unknown> | undefined;
+  if (!auth || typeof auth !== 'object' || auth.source !== 'bank') return null;
+  const questionId = auth.questionId;
+  const rowVersion = auth.rowVersion;
+  if (
+    typeof questionId !== 'number' ||
+    !Number.isInteger(questionId) ||
+    questionId <= 0 ||
+    typeof rowVersion !== 'number' ||
+    !Number.isInteger(rowVersion) ||
+    rowVersion < 0
+  ) {
+    return null;
+  }
+  return { questionId, rowVersion };
 }
 
 /** Longest text of a {@link ActivityGradingContext} value (characters). */
@@ -162,6 +210,12 @@ export interface LearnerActivityGrade extends ActivityEvaluationResult {
    * its reply for the learner's remediation; it is never stored as a claim.
    */
   rationale?: string;
+  /**
+   * GTP fix-plan V1.1 K8 (P5, additive): the verified pinned bank authority of the graded
+   * activity (`{ source: 'bank', questionId, rowVersion }`), emitted ONLY when bank binding
+   * verification succeeded. The backend reads it solely to look up K8 distractor hypotheses.
+   */
+  authority?: { source: 'bank'; questionId: number; rowVersion: number };
 }
 
 const capped = (value: string): string => value.slice(0, MAX_GRADING_CONTEXT_CHARS);
@@ -229,6 +283,63 @@ export function bindableGuideItemsOf(input: {
 }
 
 /**
+ * GT-05a: filter guide items to the scene's own `sourceContentUnitIds` when the scene
+ * carries them, so a forged or cross-scene binding can never borrow an item from another
+ * unit in the retained guide. When `sourceContentUnitIds` is an empty array, fails closed
+ * (`[]`).
+ */
+export function scopeGuideItemsForScene(
+  scene: Pick<BoundarySceneInput, 'sourceContentUnitIds'>,
+  guideItems: readonly BindableGuideItem[] | undefined,
+): BindableGuideItem[] {
+  if (!guideItems || guideItems.length === 0) return [];
+  if (scene.sourceContentUnitIds === undefined) return [...guideItems];
+  const allowed = new Set(scene.sourceContentUnitIds.map((unitId) => String(unitId)));
+  if (allowed.size === 0) return [];
+  return guideItems.filter((item) => allowed.has(String(item.contentUnitId)));
+}
+
+/**
+ * GT-05a: resolve the EXACT per-scene bindable guide items at grade time using the same
+ * `guideAnswerGuardFor` slide plan that generation (`activity-generation-gate.ts`) used.
+ * Never widens slide authority to the entire retained guide: if the scene has a plan in
+ * `outlines`, returns that plan's items; otherwise scopes strictly to the scene's own
+ * `sourceContentUnitIds` (or `[]` if none — fail closed).
+ */
+export function sceneBindableGuideItemsOf(input: {
+  teachingModel: { key?: string | null; version?: string | null } | null | undefined;
+  guideSource: StageReleaseContext['guideSource'];
+  language: string | null | undefined;
+  outlines?: readonly SceneOutline[] | null;
+  scene: Pick<BoundarySceneInput, 'id' | 'outlineId' | 'sourceContentUnitIds'>;
+}): BindableGuideItem[] | undefined {
+  if (!input.guideSource) return undefined;
+  try {
+    const context = guideAnswerContextOf({
+      teachingModel: input.teachingModel,
+      snapshot: input.guideSource.snapshot as never,
+      units: input.guideSource.units as never,
+      language: input.language,
+    });
+    if (!context) return undefined;
+    const outlines = input.outlines ?? [];
+    const outlineId = input.scene.outlineId ?? input.scene.id;
+    if (outlines.length > 0 && outlines.some((outline) => outline.id === outlineId)) {
+      const guard = guideAnswerGuardFor(context, outlines);
+      return bindableGuideItemsForOutline(guard, outlineId);
+    }
+    const unitIds = input.scene.sourceContentUnitIds;
+    if (!unitIds || unitIds.length === 0) return [];
+    const allowed = new Set(unitIds.map((unitId) => String(unitId)));
+    return guideBindableItems(context.resolved, context.unitTexts).filter((item) =>
+      allowed.has(String(item.contentUnitId)),
+    );
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * Pure: grade one response against the scenes of a stored Stage. Exported for tests.
  * Throws `ACTIVITY_NOT_FOUND` for an unknown id or a scene that may be held.
  */
@@ -241,10 +352,14 @@ export function gradeActivityInScenes(
   /** The same detector context the delivery hold reads (book map, units, guide answers). */
   detectorContext: BoundaryDetectorContext = {},
   /**
-   * GTP fix-plan V1.1 C2: the guide items the activity's stored binding is read against
-   * ({@link bindableGuideItemsOf}). Absent: only a `calculation` binding can grade.
+   * GTP fix-plan V1.1 C2 / GT-05a / GT-05c: the guide items (scoped to this scene) and
+   * optional pinned bank questions the activity's stored binding is read against. Absent:
+   * only a `calculation` binding can grade.
    */
-  bindingEvidence: { guideItems?: readonly BindableGuideItem[] } = {},
+  bindingEvidence: {
+    guideItems?: readonly BindableGuideItem[];
+    bankItems?: readonly BindableBankQuestion[];
+  } = {},
   /**
    * GTP fix-plan V1.1 C-review m7: the delivery's own hold inputs — the Stage subject (THE
    * held set reads it) and the held activity ids the backend released for this learner
@@ -258,6 +373,7 @@ export function gradeActivityInScenes(
   gradingContext?: ActivityGradingContext;
   recognitionEvidence?: RecognitionEvidence;
   rationale?: string;
+  authority?: { source: 'bank'; questionId: number; rowVersion: number };
 } {
   const index = scenes.findIndex((scene) => scene.id === sceneId);
   const scene = index >= 0 ? scenes[index] : undefined;
@@ -288,6 +404,9 @@ export function gradeActivityInScenes(
   if (held && heldDeliverableActivityId(scene, heldActivity!.activityClass) !== activityId) {
     throw new TeachingPackageError('ACTIVITY_NOT_FOUND', 'no such activity in this scene');
   }
+  // GT-05a: enforce the scene's own unit scope so grade time never widens authority to
+  // items from other scenes in the retained guide.
+  const scopedGuideItems = scopeGuideItemsForScene(scene, bindingEvidence.guideItems);
   // GT-05 challenge 2 (g), GTP fix-plan V1.1 C2: the stored key is re-checked against its
   // stored BINDING whatever wrote it (a Stage generated before C2, a workbench `patch_stage`,
   // a forged binding), with the same verifier the generation gate used. No binding, or one
@@ -296,8 +415,9 @@ export function gradeActivityInScenes(
   // backfill is a data change for the owner). Only g5.v16 carries activities.
   const verified =
     activity.evaluation === 'deterministic' || activity.evaluation === 'graded'
-      ? verifyActivityBinding(activity, bindingEvidence.guideItems ?? [], {
+      ? verifyActivityBinding(activity, scopedGuideItems, {
           requireBinding: true,
+          ...(bindingEvidence.bankItems ? { bankItems: bindingEvidence.bankItems } : {}),
         })
       : null;
   // C3/C4: the task's unit, form and rounding come from the binding's source (`taskKeyOf`).
@@ -335,6 +455,8 @@ export function gradeActivityInScenes(
   const revealable =
     result.status !== 'unanswered' ||
     (!unvalidated && (activity.evaluation === 'ack' || verified !== null));
+  const bankAuthority =
+    !unauthoritative && verified?.binding.source === 'bank' ? verified.binding : undefined;
   return {
     result,
     activity,
@@ -342,6 +464,7 @@ export function gradeActivityInScenes(
     ...(gradingContext ? { gradingContext } : {}),
     ...(recognitionEvidence ? { recognitionEvidence } : {}),
     ...(rationale ? { rationale } : {}),
+    ...(bankAuthority ? { authority: bankAuthority } : {}),
   };
 }
 
@@ -349,8 +472,8 @@ export function gradeActivityInScenes(
 export async function gradeLearnerActivity(
   pool: Queryable,
   request: LearnerActivityGradeRequest,
-  /** C-review m7: the release read (test seam; default: the Kafuo integration client). */
-  releaseDeps?: Pick<LearnerAttemptHoldDeps, 'releases'>,
+  /** C-review m7 / P5 K8: release and trusted bank evidence reads (test seam; default: Kafuo integration client). */
+  releaseDeps?: LearnerActivityGradeDeps,
 ): Promise<LearnerActivityGrade> {
   const version = await readVersion(pool, request.versionId, { tenantId: request.tenantId });
   if (!version) {
@@ -373,26 +496,55 @@ export async function gradeLearnerActivity(
   const context = await readStageReleaseContext(pool, version.id, request.tenantId, {
     guideSource: true,
   });
-  const guideItems = bindableGuideItemsOf({
-    teachingModel: version.teachingModel,
-    guideSource: context.guideSource,
-    language: (document.stage as { language?: string | null } | undefined)?.language,
-  });
   // C-review m7: the delivery's held set and this learner's released set.
   const scenes = document.scenes as unknown as BoundarySceneInput[];
+  const targetScene = scenes.find((scene) => scene.id === request.sceneId);
+  const outlines = ((document.outline as { outlines?: readonly SceneOutline[] } | undefined)
+    ?.outlines ?? []) as readonly SceneOutline[];
+  // GT-05a: resolve grade-time guide items using the EXACT same per-scene slide plan that
+  // generation used (never widening to the entire retained guide).
+  const guideItems = targetScene
+    ? sceneBindableGuideItemsOf({
+        teachingModel: version.teachingModel,
+        guideSource: context.guideSource,
+        language: (document.stage as { language?: string | null } | undefined)?.language,
+        outlines,
+        scene: targetScene,
+      })
+    : undefined;
   const stageSubject = (document.stage as { subjectCode?: unknown } | undefined)?.subjectCode;
   const subjectCode =
     context.subjectCode || (typeof stageSubject === 'string' ? stageSubject : null) || null;
   const held = request.learner ? stageHeldSet(scenes as never, context, subjectCode).held : [];
+  const bankBinding = bankBindingOfActivity(targetScene, request.activityId);
+  const resolvedDeps =
+    held.length > 0 || bankBinding ? (releaseDeps ?? (await defaultReleaseDeps())) : null;
   const released =
-    held.length > 0
-      ? await releasedForGrade(
-          held,
-          request,
-          releaseDeps ?? (await defaultReleaseDeps()),
-          subjectCode,
-        )
+    held.length > 0 && resolvedDeps
+      ? await releasedForGrade(held, request, resolvedDeps, subjectCode)
       : new Set<string>();
+  // GTP Fix Plan V1.1 P5 (K8 / GT-05c): load trusted pinned bank evidence for the exact
+  // tenant, questionId and rowVersion through the signed backend contract; missing, stale,
+  // mismatched, or unreachable evidence yields no bankItems so verifyActivityBinding fails closed.
+  let bankItems: BindableBankQuestion[] | undefined;
+  if (bankBinding && resolvedDeps?.bankEvidence) {
+    try {
+      const evidence = await resolvedDeps.bankEvidence({
+        tenantId: request.tenantId,
+        questionId: bankBinding.questionId,
+        rowVersion: bankBinding.rowVersion,
+      });
+      if (
+        evidence &&
+        evidence.questionId === bankBinding.questionId &&
+        evidence.rowVersion === bankBinding.rowVersion
+      ) {
+        bankItems = [evidence];
+      }
+    } catch {
+      bankItems = undefined;
+    }
+  }
   const graded = gradeActivityInScenes(
     scenes,
     request.sceneId,
@@ -400,7 +552,10 @@ export async function gradeLearnerActivity(
     request.response,
     request.reveal,
     context.detector,
-    guideItems ? { guideItems } : {},
+    {
+      ...(guideItems ? { guideItems } : {}),
+      ...(bankItems ? { bankItems } : {}),
+    },
     { subjectCode, released },
   );
   return {
@@ -415,5 +570,6 @@ export async function gradeLearnerActivity(
     ...(graded.gradingContext ? { gradingContext: graded.gradingContext } : {}),
     ...(graded.recognitionEvidence ? { recognitionEvidence: graded.recognitionEvidence } : {}),
     ...(graded.rationale ? { rationale: graded.rationale } : {}),
+    ...(graded.authority ? { authority: graded.authority } : {}),
   };
 }

@@ -298,6 +298,47 @@ function whileAnyCallerStays(signals: readonly (AbortSignal | undefined)[]): {
   };
 }
 
+/**
+ * GTP V1.1 P6 (RN-30): determine the actual clip duration in seconds for a cached audio
+ * record. Prefers the positive `row.duration` recorded at cache time; falls back to
+ * reading a RIFF/WAVE header directly from `row.blob` when present. Never guesses or
+ * fabricates a duration from text length.
+ */
+async function measuredCachedDurationSeconds(row: AudioFileRecord): Promise<number | undefined> {
+  if (typeof row.duration === 'number' && Number.isFinite(row.duration) && row.duration > 0) {
+    return row.duration;
+  }
+  try {
+    const buffer = await row.blob.arrayBuffer();
+    if (buffer.byteLength < 44) return undefined;
+    const view = new DataView(buffer);
+    // RIFF....WAVE
+    if (view.getUint32(0, false) !== 0x52494646 || view.getUint32(8, false) !== 0x57415645) {
+      return undefined;
+    }
+    let offset = 12;
+    let byteRate = 0;
+    let dataSize = 0;
+    while (offset + 8 <= buffer.byteLength) {
+      const chunkId = view.getUint32(offset, false);
+      const chunkSize = view.getUint32(offset + 4, true);
+      if (chunkId === 0x666d7420 && offset + 8 + 12 <= buffer.byteLength) {
+        // "fmt "
+        byteRate = view.getUint32(offset + 16, true);
+      } else if (chunkId === 0x64617461) {
+        // "data"
+        dataSize = Math.min(chunkSize, Math.max(0, buffer.byteLength - (offset + 8)));
+        break;
+      }
+      offset += 8 + chunkSize + (chunkSize % 2);
+    }
+    if (byteRate > 0 && dataSize > 0) return dataSize / byteRate;
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
 /** Run adoption now, and hold the course's slot for exactly as long as it runs. */
 async function startAdoptionRun(
   stageId: string,
@@ -407,6 +448,8 @@ async function adoptCachedNarrationRun(
     // Re-checked after the read and before anything is spent.
     if (abortSignal?.aborted || !onThisCourse()) break;
 
+    const measuredDuration = await measuredCachedDurationSeconds(row);
+
     let assetId: string;
     try {
       // Bytes first, exactly as the media path does it: a document may never
@@ -415,7 +458,7 @@ async function adoptCachedNarrationRun(
         row.blob,
         {
           contentType: row.blob.type || `audio/${row.format}`,
-          ...(row.duration === undefined ? {} : { durationSeconds: row.duration }),
+          ...(measuredDuration === undefined ? {} : { durationSeconds: measuredDuration }),
         },
         // A write that goes through retires this course's "no room" note, at
         // the seam rather than here. Together with generated narration this is
@@ -452,12 +495,15 @@ async function adoptCachedNarrationRun(
       break;
     }
 
-    const placed = await persistNarrationReference(stageId, action.derivedRef, assetId).catch(
-      (error: unknown) => {
-        log.warn(`Could not write back narration ${action.derivedRef}:`, error);
-        return false;
-      },
-    );
+    const placed = await persistNarrationReference(
+      stageId,
+      action.derivedRef,
+      assetId,
+      measuredDuration,
+    ).catch((error: unknown) => {
+      log.warn(`Could not write back narration ${action.derivedRef}:`, error);
+      return false;
+    });
     if (!placed) {
       unbacked += 1;
       continue;
@@ -467,7 +513,13 @@ async function adoptCachedNarrationRun(
     // another course's the way the derived row could be. The document already
     // points at the pool, so a failed cache write costs a re-download.
     await db.audioFiles
-      .put({ ...row, id: assetId, stageId, originAudioId: action.derivedRef })
+      .put({
+        ...row,
+        id: assetId,
+        stageId,
+        originAudioId: action.derivedRef,
+        ...(measuredDuration !== undefined ? { duration: measuredDuration } : {}),
+      })
       .catch((error: unknown) => {
         log.warn(`Local narration cache mirror failed for ${assetId}:`, error);
       });

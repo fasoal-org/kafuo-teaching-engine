@@ -172,10 +172,18 @@ export async function POST(req: NextRequest) {
       resolveTutorRuntimeDeps,
       stageModel,
     );
-    // GTP fix-plan V1.1 A1a: a learner grant that may not open this Stage (g5.v16 without the
-    // staff-preview audience) reads it like an absent one, before any model call.
+    // GTP fix-plan V1.1 A1a / P2 GT-09: a learner grant that may not open this Stage (g5.v16
+    // without active staff-preview authorization) reads it like an absent one, before any model
+    // call; an unavailable access check fails closed (503) before any model call.
     if (protection.refused) {
       return apiError('INVALID_REQUEST', 404, 'no learner anchor for this stage');
+    }
+    if (protection.unavailable) {
+      return apiError(
+        'UPSTREAM_ERROR',
+        503,
+        'the learner access check could not be completed; try again shortly',
+      );
     }
     if (protection.heldScenes) {
       body.storeState.scenes = withServerHeldScenes(body.storeState.scenes, protection.heldScenes);

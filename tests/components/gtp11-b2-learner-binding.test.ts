@@ -21,7 +21,7 @@ import {
   isLearnerPartitionCurrent,
   noteLearnerChanged,
   purgeOtherLearnerPartitions,
-  watchLearnerSignOut,
+  watchLearnerIdentity,
 } from '@/lib/classroom/learner-binding';
 import { fetchStageMeta } from '@/lib/classroom/stage-meta-client';
 import {
@@ -282,7 +282,7 @@ describe('B2: sign-out purge; legacy unscoped quiz state never adopted', () => {
   it('B-review minor 7: an open page purges when it sees the learner cookie gone', () => {
     localStorage.setItem(activityStorageKey(KEY_A, STAGE, 's', 'a'), '{}');
     localStorage.setItem(`quizRecovery.v2:${encodeURIComponent(KEY_A)}:draft:q`, '{}');
-    const stop = watchLearnerSignOut();
+    const stop = watchLearnerIdentity();
     window.dispatchEvent(new Event('focus'));
     expect(localStorage.getItem(activityStorageKey(KEY_A, STAGE, 's', 'a'))).toBe('{}');
     signIn(null);

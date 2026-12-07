@@ -53,6 +53,7 @@ function createActionEngine(): ActionEngine {
   return {
     execute: vi.fn(async () => {}),
     clearEffects: vi.fn(),
+    clearCappedEffects: vi.fn(),
     resetPlaybackVisualState: vi.fn(),
     pauseEffects: vi.fn(),
     resumeEffects: vi.fn(),

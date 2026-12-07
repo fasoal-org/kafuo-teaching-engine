@@ -48,6 +48,18 @@ export function stageLearnerKey(stageId: string): string | null {
     : null;
 }
 
+/**
+ * GTP V1.1 P3 (GT-04): the Stages the most recent load of this page reported as held through
+ * a LEARNER grant — the ones whose learner can change under a mounted panel.
+ */
+export function learnerDeliveryStages(): string[] {
+  const out: string[] = [];
+  for (const [stageId, recorded] of stageOwnership) {
+    if (recorded.access?.learnerDelivery === true) out.push(stageId);
+  }
+  return out;
+}
+
 const stageOwnership = new Map<string, { resolved: boolean; access: StageAccessSignal | null }>();
 const ownershipListeners = new Set<() => void>();
 

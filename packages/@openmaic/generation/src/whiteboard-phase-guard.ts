@@ -431,6 +431,28 @@ function projectTransform(p: Fields): { fields: Fields } | { strip: string } {
 }
 
 /**
+ * GTP V1.1 P6 (RN-55, g5.v16 profile only): preserve a model-authored quoted-words
+ * `anchor` (`{ text }`) on board operations so the Teaching Engine's E3 cue-placement
+ * screen (`placeAuthoredCues`) can split narration at the intended phrase before TTS.
+ */
+function checkedBoardAnchor(value: unknown): { text: string } | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
+  const text = (value as { text?: unknown }).text;
+  if (typeof text !== 'string') return undefined;
+  const trimmed = text.trim();
+  if (!trimmed || trimmed.length > 160) return undefined;
+  return { text: trimmed };
+}
+
+function withBoardAnchor(
+  result: { fields: Fields } | { strip: string },
+  anchor: { text: string } | undefined,
+): { fields: Fields } | { strip: string } {
+  if (!anchor || 'strip' in result) return result;
+  return { fields: { ...result.fields, anchor } };
+}
+
+/**
  * GTP DG4-L5/L6: the g5.v16 projection. The default projection (or a connector), then the
  * checked `formation` of a text or formula line (a formation code is logged only, never
  * reported as a strip). A failure names the strip code.
@@ -440,15 +462,19 @@ function projectDrawingV16(
   log: GenerationLogger,
 ): { fields: Fields } | { strip: string } {
   const p = action as unknown as Fields;
+  const anchor = checkedBoardAnchor(p.anchor);
   if (action.type === 'wb_draw_line' && (p.from !== undefined || p.to !== undefined)) {
-    return projectConnector(p);
+    return withBoardAnchor(projectConnector(p), anchor);
   }
-  if (action.type === 'wb_transform') return projectTransform(p);
+  if (action.type === 'wb_transform') return withBoardAnchor(projectTransform(p), anchor);
   if (action.type === 'wb_delete') {
     // T5 (prep §3.6): an owned erase; its name is resolved to an earlier kept drawing.
-    return typeof p.elementId === 'string' && p.elementId.trim()
-      ? { fields: { elementId: p.elementId.trim() } }
-      : { strip: 'WB_GUARD_PROJECTION' };
+    return withBoardAnchor(
+      typeof p.elementId === 'string' && p.elementId.trim()
+        ? { fields: { elementId: p.elementId.trim() } }
+        : { strip: 'WB_GUARD_PROJECTION' },
+      anchor,
+    );
   }
   const fields = projectDrawing(action);
   if (!fields) return { strip: 'WB_GUARD_PROJECTION' };
@@ -465,7 +491,7 @@ function projectDrawingV16(
       log.warn('[Lecture board] WB_REGION_UNKNOWN');
     }
   }
-  return { fields: formation ? { ...fields, formation } : fields };
+  return withBoardAnchor({ fields: formation ? { ...fields, formation } : fields }, anchor);
 }
 
 /** A projected drawing's box (a line's is its bounding box). */

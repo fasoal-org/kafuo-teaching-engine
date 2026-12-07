@@ -177,6 +177,20 @@ export function parseActionsAndReportsFromStructuredOutput(
   // Step 4: Convert items to Action[] and extract internal scientific_issue_report items
   const actions: Action[] = [];
   const scientificIssueReports: ScientificIssueReportInput[] = [];
+  // GTP V1.1 P6 (E1): local labels (`cue_id` / `action_id` on text or action items) let
+  // g5.v16 authoring bind `annotate`/`reveal` `until` to a later speech without sacrificing
+  // uniquely minted speech action ids (`action_${nanoid(8)}`).
+  const LOCAL_LABEL = /^[A-Za-z0-9_-]{1,64}$/;
+  const localLabels = new Map<string, string>();
+  const registerLocalLabel = (candidate: unknown, actionId: string): void => {
+    if (
+      typeof candidate === 'string' &&
+      LOCAL_LABEL.test(candidate) &&
+      !localLabels.has(candidate)
+    ) {
+      localLabels.set(candidate, actionId);
+    }
+  };
 
   for (const item of items) {
     if (!item || typeof item !== 'object' || !('type' in item)) continue;
@@ -192,8 +206,11 @@ export function parseActionsAndReportsFromStructuredOutput(
     if (typedItem.type === 'text') {
       const text = ((typedItem.content as string) || '').trim();
       if (text) {
+        const id = `action_${nanoid(8)}`;
+        registerLocalLabel(typedItem.cue_id, id);
+        registerLocalLabel(typedItem.action_id, id);
         actions.push({
-          id: `action_${nanoid(8)}`,
+          id,
           type: 'speech',
           text,
         });
@@ -230,6 +247,7 @@ export function parseActionsAndReportsFromStructuredOutput(
           id: (typedItem.action_id || typedItem.tool_id || `action_${nanoid(8)}`) as string,
           type: actionName,
         } as Action;
+        registerLocalLabel(typedItem.cue_id, action.id);
         // `widget_setState.state` is required by the type, but the LLM may omit it.
         // The former TeacherAction→Action converter always defaulted it to `{}`;
         // restore that guard so a missing `state` can't reach the iframe as
@@ -240,6 +258,24 @@ export function parseActionsAndReportsFromStructuredOutput(
         actions.push(action);
       } catch (_e) {
         log.warn('[Action parser] ACTION_ITEM_INVALID: skipped one action item');
+      }
+    }
+  }
+
+  // Resolve local labels used in `annotate` / `reveal` `until` fields to their minted ids.
+  if (localLabels.size > 0) {
+    for (let i = 0; i < actions.length; i++) {
+      const action = actions[i]!;
+      if (action.type !== 'annotate' && action.type !== 'reveal') continue;
+      const until = (action as { until?: unknown }).until;
+      if (typeof until !== 'string') continue;
+      const resolved = localLabels.get(until);
+      if (!resolved) continue;
+      const targetIndex = actions.findIndex(
+        (candidate, idx) => idx > i && candidate.id === resolved,
+      );
+      if (targetIndex > i) {
+        (action as { until?: string }).until = resolved;
       }
     }
   }

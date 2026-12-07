@@ -1016,8 +1016,9 @@
     "expressionPlaceholder": "اكتب التعبير (مثل 2x+4)",
     "ambiguousNumber": "الفاصلة هنا تُقرأ بطريقتين. استخدم ٫ أو نقطة للكسر العشري.",
     "correctAnswerLabel": "الإجابة الصحيحة:",
-    "feedbackShownAtSubmission": "الملاحظات انعرضت لك وقت ما أرسلت.",
+    "feedbackShownAtSubmission": "الملاحظات كانت مضمنة مع نتيجتك. ما تنحفظ، فما نقدر نعرضها مرة ثانية.",
     "explanationUnavailable": "الشرح مو متاح.",
+    "feedbackShownWithAnswer": "الملاحظات اللي انعرضت مع إجابتك ما تنحفظ، فما نقدر نعرضها مرة ثانية.",
     "notSavedYet": "نتيجتك ما انحفظت للحين، وما تنحسب إلا بعد ما تنحفظ.",
     "cannotRecordHere": "هذي الإجابة ما تنحفظ هنا.",
     "notConfirmedAnswerAgain": "ما قدرنا نتأكد إن إجاباتك انحفظت. تقدر تجاوب مرة ثانية.",
@@ -1027,7 +1028,8 @@
     "lineage": {
       "answered_elsewhere": "جاوبت على هذا من جهاز ثاني.",
       "superseded": "فيه محاولة أحدث بدل هذي المحاولة.",
-      "already_superseded": "جاوبت مرة ثانية من جهاز ثاني."
+      "already_superseded": "جاوبت مرة ثانية من جهاز ثاني.",
+      "attempt_resolved": "محاولتك الأولى انصححت قبل. نعرض نتيجتها بدل هذي."
     },
     "unreadableNumber": "ما قدرنا نقرأ هذا كرقم. تأكد من الكتابة.",
     "unreadableExpression": "ما قدرنا نقرأ هذا التعبير. تأكد من الكتابة."
@@ -1076,7 +1078,8 @@
     "lineage": {
       "answered_elsewhere": "جاوبت على هذا من جهاز ثاني.",
       "superseded": "فيه محاولة أحدث بدل هذي المحاولة.",
-      "already_superseded": "جاوبت مرة ثانية من جهاز ثاني."
+      "already_superseded": "جاوبت مرة ثانية من جهاز ثاني.",
+      "attempt_resolved": "محاولتك الأولى انصححت قبل. نعرض نتيجتها بدل هذي."
     },
     "seeThatAttempt": "شوف هذيك المحاولة",
     "thatAttemptUnavailable": "ما نقدر نعرض هذيك المحاولة الحين.",
@@ -1117,6 +1120,7 @@
     },
     "recognition": {
       "independentSuccess": "كفو! حلّيتها بنفسك.",
+      "meaningfulProgress": "تقدّم واضح في هذا الهدف، استمر!",
       "assistedSuccess": "وصلت للإجابة بمساعدة التلميح، المرة الجاية جرّبها بنفسك.",
       "errorRecovered": "صحّحت خطأك، وهذا هو التعلّم.",
       "demonstratedStrategy": "اخترت الطريقة الصح للحل.",

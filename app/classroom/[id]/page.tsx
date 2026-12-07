@@ -19,7 +19,7 @@ import { MediaStageProvider } from '@/lib/contexts/media-stage-context';
 import { generateMediaForOutlines } from '@/lib/media/media-orchestrator';
 import { useAgentRegistry } from '@/lib/orchestration/registry/store';
 import { fetchStageMeta } from '@/lib/classroom/stage-meta-client';
-import { purgeOtherLearnerPartitions, watchLearnerSignOut } from '@/lib/classroom/learner-binding';
+import { purgeOtherLearnerPartitions, watchLearnerIdentity } from '@/lib/classroom/learner-binding';
 import {
   classroomGenerationOwnership,
   mayStartOwnerGeneration,
@@ -224,7 +224,7 @@ export default function ClassroomDetailPage() {
 
   // GTP fix-plan V1.1 B-review minor 7: an open classroom purges the learner partitions as
   // soon as it sees the learner cookie gone (a sign-out), not only at the next load.
-  useEffect(() => watchLearnerSignOut(), []);
+  useEffect(() => watchLearnerIdentity(), []);
 
   // Narration written before this application stored media server-side is a
   // derived key that only this browser can resolve. The owner's browser still

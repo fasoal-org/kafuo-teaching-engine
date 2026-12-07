@@ -18,6 +18,7 @@
  * `held-scene-panel.tsx`). The structural hold still needs no client code.
  */
 import { isTypedQuestionType } from '@/lib/delivery/interactive-compatibility';
+import { parseMisconceptionSignal, type MisconceptionSignal } from '@/lib/interaction/adaptation';
 import { recognitionEvidenceValue, type RecognitionEvidence } from '@/lib/interaction/feedback';
 import type { Scene } from '@/lib/types/stage';
 
@@ -246,8 +247,18 @@ export function isStaffPreviewRefusal(status: number, body: unknown): boolean {
  * - `superseded`: this attempt was already retaken (history only);
  * - `already_superseded`: the old attempt this retake names was already retaken elsewhere;
  *   `currentSubmissionKey` is the lineage's newest key (answer again supersedes it).
+ * GTP V1.1 P3 (I-1, the P1 backend `175ac244`, RN-21 server-enforced):
+ * - `attempt_resolved`: a fresh "answer again" named an attempt that is already resolved
+ *   (recorded, or its grade stashed). Nothing was graded. The current attempt is the retake's
+ *   own predecessor; the backend sends no key for this code, so the caller names it
+ *   (`supersedesSubmissionKey`). A TERMINAL state: a resolved attempt is never superseded, so
+ *   it offers "see that attempt" and no "answer again".
  */
-export type LineageState = 'answered_elsewhere' | 'superseded' | 'already_superseded';
+export type LineageState =
+  | 'answered_elsewhere'
+  | 'superseded'
+  | 'already_superseded'
+  | 'attempt_resolved';
 
 export interface LineageRefusal {
   state: LineageState;
@@ -258,6 +269,7 @@ const LINEAGE_CODES: Readonly<Record<string, LineageState>> = {
   teaching_stage_answered_elsewhere: 'answered_elsewhere',
   teaching_stage_attempt_superseded: 'superseded',
   teaching_stage_attempt_already_superseded: 'already_superseded',
+  teaching_stage_attempt_resolved: 'attempt_resolved',
 };
 
 /** B4: the lineage state of a backend error code (`null`: not a lineage refusal). */
@@ -267,13 +279,36 @@ export function lineageStateOf(code: string | null | undefined): LineageState | 
     : null;
 }
 
-export function lineageRefusalOf(status: number, body: unknown): LineageRefusal | null {
+/**
+ * P3: a lineage state after which the attempt may NOT be taken again: the lineage's current
+ * attempt is resolved and stands (`attempt_resolved`). Every other lineage state offers
+ * "answer again".
+ */
+export function isTerminalLineage(state: LineageState): boolean {
+  return state === 'attempt_resolved';
+}
+
+/**
+ * B4 / P3: the lineage refusal in a 4xx body. `predecessor` is the key the request's own
+ * retake superseded: the current attempt of an `attempt_resolved` refusal.
+ */
+export function lineageRefusalOf(
+  status: number,
+  body: unknown,
+  predecessor?: string,
+): LineageRefusal | null {
   if (status !== 409) return null;
   const state = lineageStateOf(errorCodeOf(body));
   if (!state) return null;
-  const current = (body as { error?: { currentSubmissionKey?: unknown } } | null)?.error
+  const sent = (body as { error?: { currentSubmissionKey?: unknown } } | null)?.error
     ?.currentSubmissionKey;
-  return { state, currentSubmissionKey: typeof current === 'string' ? current : null };
+  const current =
+    typeof sent === 'string'
+      ? sent
+      : state === 'attempt_resolved' && predecessor
+        ? predecessor
+        : null;
+  return { state, currentSubmissionKey: current };
 }
 
 /** GTP remediation I-1: the backend's refusal for a grading outcome that is unknown. */
@@ -334,8 +369,34 @@ export const IN_PROGRESS_RECORD = {
 
 export type ShowSolutionOutcome =
   | { ok: true }
-  /** `requires_attempt`: the backend wants the attempt first (an exercise). */
-  | { ok: false; reason: 'requires_attempt' | 'refused' | 'unavailable' };
+  /** `requires_attempt`: the backend wants the attempt first (an exercise); `pause_not_ended`: server pause still active. */
+  | { ok: false; reason: 'requires_attempt' | 'pause_not_ended' | 'refused' | 'unavailable' };
+
+/**
+ * GTP V1.1 P2 (GT-01d): notify the TE server (which forwards signed to the backend) that
+ * the learner entered a pause-gated `slide_try` scene so the backend starts its authoritative
+ * pause window (`POST /learner-activity-pauses`). First write wins; best-effort client call
+ * (backend still enforces `409 teaching_activity_pause_not_ended` on `show_solution`).
+ */
+export async function startActivityPause(
+  input: {
+    stageId: string;
+    versionId?: string;
+    sceneId: string;
+    activityId: string;
+    learnerKey?: string | null;
+  },
+  fetchImpl: typeof fetch = fetch,
+): Promise<{ ok: boolean; startedAt?: string; endsAt?: string }> {
+  const result = await postLearnerStage('learner-activity-pauses', learnerBody(input), fetchImpl);
+  if (!result.ok || !result.body || typeof result.body !== 'object') return { ok: false };
+  const body = result.body as { startedAt?: unknown; endsAt?: unknown };
+  return {
+    ok: true,
+    ...(typeof body.startedAt === 'string' ? { startedAt: body.startedAt } : {}),
+    ...(typeof body.endsAt === 'string' ? { endsAt: body.endsAt } : {}),
+  };
+}
 
 /**
  * GTP DG5 T5 (DEC-04 a): the student's "show solution" for a held activity. The caller then
@@ -355,8 +416,12 @@ export async function requestShowSolution(
 ): Promise<ShowSolutionOutcome> {
   const result = await postLearnerStage('learner-activity-releases', learnerBody(input), fetchImpl);
   if (result.ok) return { ok: true };
-  if (errorCodeOf(result.body) === 'teaching_activity_requires_attempt') {
+  const code = errorCodeOf(result.body);
+  if (code === 'teaching_activity_requires_attempt') {
     return { ok: false, reason: 'requires_attempt' };
+  }
+  if (code === 'teaching_activity_pause_not_ended') {
+    return { ok: false, reason: 'pause_not_ended' };
   }
   // K1: the staff-preview refusal is a refusal (the scene stays held), never a fault.
   if (isStaffPreviewRefusal(result.status, result.body)) return { ok: false, reason: 'refused' };
@@ -404,6 +469,11 @@ export interface RemoteActivityGrade {
    * (the TE grader through the backend), for the remediation; only when sent as text.
    */
   rationale?: string;
+  /**
+   * GTP fix-plan V1.1 K8 (P5): backend-emitted distractor misconception signal (digest key +
+   * confidence only; never reviewer labels or free text).
+   */
+  misconceptionSignal?: MisconceptionSignal;
 }
 
 /** GTP fix-plan V1.1 B5 (K4): what the learner was told about AI feedback. */
@@ -479,7 +549,8 @@ export async function recordActivityOutcome(
     // K1: a staff-preview refusal (like every other definitive refusal) is unrecorded and
     // not retryable: the outbox settles it as `failed` and never posts it again.
     // B4: so is a lineage refusal; `already_superseded` names the lineage's newest key.
-    const lineage = lineageRefusalOf(result.status, result.body);
+    // P3: an `attempt_resolved` refusal names the retake's own predecessor.
+    const lineage = lineageRefusalOf(result.status, result.body, input.supersedesSubmissionKey);
     return {
       ...unrecorded,
       recorded: false,
@@ -500,6 +571,9 @@ function remoteActivityGradeOf(raw: unknown): RemoteActivityGrade | null {
   const body = raw as Record<string, unknown>;
   const text = (value: unknown) => (typeof value === 'string' ? value : null);
   const evidence = recognitionEvidenceValue(body.recognitionEvidence ?? body.recognition_evidence);
+  const misconception = parseMisconceptionSignal(
+    body.misconceptionSignal ?? body.misconception_signal,
+  );
   return {
     status: text(body.status),
     code: text(body.code),
@@ -521,6 +595,8 @@ function remoteActivityGradeOf(raw: unknown): RemoteActivityGrade | null {
     ...(typeof body.rationale === 'string' && body.rationale.trim() !== ''
       ? { rationale: body.rationale }
       : {}),
+    // K8 (P5): sanitized digest key + confidence only; absent stays absent.
+    ...(misconception ? { misconceptionSignal: misconception } : {}),
   };
 }
 
@@ -643,7 +719,9 @@ export async function gradeLearnerQuizResponse(
     inProgress: !result.ok && isInProgressRefusal(result.status, result.body),
     learnerChanged: !result.ok && isLearnerChangedRefusal(result.status, result.body),
     staffPreviewOnly: !result.ok && isStaffPreviewRefusal(result.status, result.body),
-    lineage: result.ok ? null : lineageRefusalOf(result.status, result.body),
+    lineage: result.ok
+      ? null
+      : lineageRefusalOf(result.status, result.body, input.supersedesSubmissionKey),
     body:
       result.body && typeof result.body === 'object' && !Array.isArray(result.body)
         ? (result.body as Record<string, unknown>)

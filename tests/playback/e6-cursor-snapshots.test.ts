@@ -165,7 +165,9 @@ describe('GTP V1.1 E6: per-cursor lecture snapshots', () => {
     // Slide marks before the board, an effect alive at the last cursor.
     expect(at(seek, 's1').marks.revealedElementIds).toEqual(['el-2']);
     expect(at(seek, 's1').marks.annotations.map((mark) => mark.elementId)).toEqual(['el-1']);
-    expect(at(seek, 's10').effects).toEqual([{ index: 22, id: 'spot', type: 'spotlight' }]);
+    expect(at(seek, 's10').effects).toEqual([
+      { index: 22, id: 'spot', type: 'spotlight', elementId: 'el-1' },
+    ]);
   });
 
   it('WB08: a jump to every speech rebuilds the board linear play had (minus formation)', async () => {
@@ -237,7 +239,7 @@ describe('GTP V1.1 E6: per-cursor lecture snapshots', () => {
           writeFileSync(
             join(out, file),
             JSON.stringify(
-              { ...snapshot, overlaps: cursorOverlapPairs(snapshot.elements) },
+              { ...snapshot, actions, overlaps: cursorOverlapPairs(snapshot.elements) },
               null,
               2,
             ),

@@ -37,11 +37,16 @@ import {
 } from '@/lib/interaction/activity';
 import {
   feedbackStateOf,
+  isTerminalLineage,
   lineageStateOf,
   readLearnerSubmission,
   type RemoteActivityGrade,
 } from '@/lib/playback/attempt-hold';
-import { isLearnerBindingCurrent, type LearnerBinding } from '@/lib/classroom/learner-binding';
+import {
+  bindLearner,
+  isLearnerBindingCurrent,
+  type LearnerBinding,
+} from '@/lib/classroom/learner-binding';
 import {
   availableHelpRungs,
   canExtend,
@@ -58,12 +63,17 @@ import {
 import {
   activityOutcomeNeedsAnswerAgain,
   clearActivityState,
+  getOrCreateLessonSessionId,
+  hasMeaningfulObjectiveProgress,
   loadActivityState,
   loadActivityTerminal,
   loadAttemptLedger,
+  markFeedbackDisplayed,
+  subscribeLearnerStorage,
   newSubmissionKey,
   openActivityPartition,
   pendingActivityOutcomes,
+  recordObjectiveProgress,
   removeUncertainActivityOutcomes,
   retirePendingOutcome,
   saveActivityState,
@@ -79,6 +89,8 @@ import {
 import {
   adaptAfterActivity,
   decideAfterActivity,
+  parseMisconceptionSignal,
+  type MisconceptionSignal,
   type TeachingDecision,
 } from '@/lib/interaction/adaptation';
 import { feedbackFor, recognitionFor, type RecognitionEvidence } from '@/lib/interaction/feedback';
@@ -105,17 +117,7 @@ function formatClock(ms: number): string {
   return `${minutes}:${String(seconds).padStart(2, '0')}`;
 }
 
-export function ActivityPanel({
-  event,
-  stageId,
-  lecturePaused,
-  onDone,
-  onRecap,
-  recheckId = null,
-  slideAssistance,
-  gradeRemote,
-  learnerKey = null,
-}: {
+interface ActivityPanelProps {
   /**
    * GTP fix-plan V1.1 B2 (M03): the Stage learner grant's own key (stage-meta), bound at
    * mount: every outcome of this panel carries it (the server refuses another learner's) and
@@ -137,6 +139,18 @@ export function ActivityPanel({
    * placed right after it in the scene), or null/absent when none is authored.
    */
   recheckId?: string | null;
+  /**
+   * GTP fix-plan V1.1 P5 (FR-E10-01 / FR-E10-02): single verified, unambiguous learning
+   * objective reference attributable to this activity (`null`/absent when missing or ambiguous,
+   * omitting `meaningful_progress`). Never populated from `sourceContentUnitIds`.
+   */
+  objectiveRef?: string | null;
+  /**
+   * GTP fix-plan V1.1 P5 (FR-E10-01 / FR-E10-02): explicit lesson-session identity scoping
+   * multi-activity objective progress to the current session (survives reload & Help/Pi within
+   * the same session; never inherited by a fresh session on the same browser).
+   */
+  lessonSessionId?: string | null;
   /**
    * WP5-T2: the slide's own `SlideAssistance`, used as the activity's help rungs when the
    * activity carries none (hint → help; the explanation only after the attempt ends).
@@ -160,6 +174,68 @@ export function ActivityPanel({
     /** GTP fix-plan V1.1 B4 (K2): a retake's superseded key ("answer again"). */
     supersedesSubmissionKey?: string;
   }) => Promise<RemoteActivityGrade | null>;
+}
+
+/**
+ * GTP V1.1 P3 (I-1, GT-06): the panel follows the other tabs of this browser. The attempt
+ * lineage is durable (the ledger, the terminal record, the outbox and its sync sidecar), so
+ * another tab's change of THIS activity (an "answer again", a settled or retired submission,
+ * the replies a pending answer got) re-mounts the panel from it: a replaced attempt's note,
+ * its "answer again" and its "not saved yet" never linger here, and an offer that became due
+ * there arrives here. A draft typed in another tab is not a lineage change (it stays per
+ * panel). Such a re-mount is not the learner leaving: it is never an interruption.
+ */
+export function ActivityPanel(props: ActivityPanelProps) {
+  const { event, stageId } = props;
+  const [lineageVersion, setLineageVersion] = useState(0);
+  /** True from the notice until the re-mount it causes is committed. */
+  const following = useRef(false);
+  useEffect(
+    () =>
+      subscribeLearnerStorage((change) => {
+        if (
+          change.partition !== openActivityPartition() ||
+          change.stageId !== stageId ||
+          change.sceneId !== event.sceneId ||
+          change.activityId !== event.action.id
+        ) {
+          return;
+        }
+        if (
+          change.kind === 'ledger' ||
+          change.kind === 'terminal' ||
+          change.kind === 'syncmeta' ||
+          (change.kind === 'outbox' && change.removed)
+        ) {
+          following.current = true;
+          setLineageVersion((version) => version + 1);
+        }
+      }),
+    [event.action.id, event.sceneId, stageId],
+  );
+  // The re-mount is committed: an unmount after it is the learner's own again.
+  useEffect(() => {
+    following.current = false;
+  }, [lineageVersion]);
+  return <ActivityPanelBody key={lineageVersion} {...props} following={following} />;
+}
+
+function ActivityPanelBody({
+  event,
+  stageId,
+  lecturePaused,
+  onDone,
+  onRecap,
+  recheckId = null,
+  objectiveRef = null,
+  lessonSessionId = null,
+  slideAssistance,
+  gradeRemote,
+  learnerKey = null,
+  following,
+}: ActivityPanelProps & {
+  /** GTP V1.1 P3 (GT-06): set while the panel is re-mounted because another tab changed it. */
+  following: { current: boolean };
 }) {
   const { t } = useI18n();
   // GT-08 (D5): the server's authorized, learner-safe text for the current answer. Held in
@@ -196,7 +272,9 @@ export function ActivityPanel({
   // (opening it clears every other learner's, session's or version's activity entries).
   const [partition] = useState(openActivityPartition);
   // GTP fix-plan V1.1 B2: the learner this panel belongs to (Stage key + partition), at mount.
-  const [binding] = useState<LearnerBinding>(() => ({ stageId, learnerKey, partition }));
+  // GTP V1.1 P3 (GT-04): bound through `bindLearner`, so it carries the identity epoch of the
+  // mount (a reply that lands after a sign-out or another learner's sign-in is dropped).
+  const [binding] = useState<LearnerBinding>(() => bindLearner(stageId, learnerKey));
   const [initialLedger] = useState<ActivityAttemptLedger>(() =>
     loadAttemptLedger(partition, stageId, sceneId, event.action.id),
   );
@@ -251,6 +329,16 @@ export function ActivityPanel({
     recorded: boolean;
     evidence: RecognitionEvidence | null;
   }>(() => ({ recorded: initialTerminal?.recordState === 'recorded', evidence: null }));
+  // GTP V1.1 K8 (P5): backend-emitted misconception signal (digest key + confidence only).
+  const [misconceptionSignal, setMisconceptionSignal] = useState<MisconceptionSignal | null>(
+    () => initialTerminal?.misconceptionSignal ?? null,
+  );
+  // GTP V1.1 P5: explicit lesson-session identity (survives reload & Help/Pi within the same
+  // session; fresh session on the same browser receives a new session id).
+  const [effectiveSessionId] = useState<string>(() => {
+    const provided = typeof lessonSessionId === 'string' ? lessonSessionId.trim() : '';
+    return provided || getOrCreateLessonSessionId(partition, stageId);
+  });
   /**
    * The restored state, and (B3) the key to resolve through the read when nothing local
    * settles it. GT-06: a submission still in the outbox is waited for, not answered again.
@@ -282,6 +370,29 @@ export function ActivityPanel({
       return { state: reduceActivity(restored, { type: 'submit', now: Date.now() }), ...none };
     }
     const answeredKey = current.currentOutcome === 'answered' ? current.currentKey : null;
+    // GTP V1.1 P5 (GT-08 / FR-E8 / FR-E11): when the panel already reached `evaluated` before
+    // a reload, Help/Pi interrupt, or slide switch, mark `restoredVerdict: true` so the keyed
+    // read restores rationale & recognitionEvidence and "show explanation" stays available.
+    if (
+      answeredKey &&
+      restored.phase === 'evaluated' &&
+      initialTerminal?.submissionKey === answeredKey &&
+      initialTerminal.status &&
+      initialTerminal.status !== 'invalid' &&
+      REMOTE_STATUSES.has(initialTerminal.status)
+    ) {
+      const evaluatedState =
+        restored.evaluation && !restored.evaluation.code && initialTerminal.code
+          ? {
+              ...restored,
+              evaluation: {
+                ...restored.evaluation,
+                code: initialTerminal.code as ActivityEvaluationResult['code'],
+              },
+            }
+          : restored;
+      return { state: evaluatedState, readKey: null, restoredVerdict: true };
+    }
     if (
       !answeredKey ||
       (restored.phase !== 'answering' && restored.phase !== 'grading_unavailable')
@@ -299,7 +410,16 @@ export function ActivityPanel({
         ? (initialTerminal.status as ActivityResponseStatus)
         : null;
     if (verdict) {
-      const result: ActivityEvaluationResult = { status: verdict, evidenceClass: 'formative' };
+      // GTP V1.1 P3 (GT-08): the evaluator's own code from the record, so the decision's
+      // targeted correction (a missing unit, the form, precision) survives the reload with
+      // the verdict. A code, never text (D4).
+      const result: ActivityEvaluationResult = {
+        status: verdict,
+        evidenceClass: 'formative',
+        ...(initialTerminal?.code
+          ? { code: initialTerminal.code as ActivityEvaluationResult['code'] }
+          : {}),
+      };
       return {
         state:
           submitted.phase === 'submitting'
@@ -330,6 +450,19 @@ export function ActivityPanel({
   // B3: the verdict on screen came from the record or the read (no live reply this mount):
   // the explanation is read by key only when the learner opens it.
   const [restoredVerdict, setRestoredVerdict] = useState(initial.restoredVerdict);
+  // GTP V1.1 P3 (GT-08, GT-13): the authorized diagnostics of a verdict restored from the
+  // record (the chosen option's rationale, a recognition tag), read back by key under the
+  // CURRENT release rules. Never stored (D4): the record only says they exist.
+  const [restoredDiagnostics, setRestoredDiagnostics] = useState<{
+    rationale: string | null;
+    evidence: RecognitionEvidence | null;
+  } | null>(null);
+  // GTP V1.1 P3 (GT-13): whether THIS device showed the feedback text of the answer on
+  // screen. The backend's `given_not_stored` says feedback was produced and is not kept; it
+  // cannot say it was seen. The record keeps the fact (a boolean, never the text).
+  const [feedbackDisplayed, setFeedbackDisplayed] = useState(
+    initialTerminal?.feedbackDisplayed === true,
+  );
   const [explanationRead, setExplanationRead] = useState<'idle' | 'loading' | 'unavailable'>(
     'idle',
   );
@@ -397,10 +530,16 @@ export function ActivityPanel({
 
   // Leaving while open (a question to the teacher, a jump): the draft and the frozen time
   // are kept for the return (WP5-T3).
+  // GTP V1.1 P3 (GT-06): a re-mount another tab caused is not the learner leaving — never an
+  // interruption (it would make the attempt read as assisted), and never a write over the
+  // state that tab just changed.
   useEffect(() => {
     return () => {
       const current = stateRef.current;
-      if (current.phase === 'answering') {
+      // Read at cleanup time ON PURPOSE: true only when this unmount is the re-mount another
+      // tab's change caused (the wrapper resets it once that re-mount is committed).
+      // eslint-disable-next-line react-hooks/exhaustive-deps -- deliberate ref read in cleanup
+      if (current.phase === 'answering' && !following.current) {
         saveActivityState(
           partition,
           stageId,
@@ -410,7 +549,7 @@ export function ActivityPanel({
         );
       }
     };
-  }, [event.sceneId, partition, stageId]);
+  }, [event.sceneId, following, partition, stageId]);
 
   const typed =
     action.inputType === 'numeric' ||
@@ -499,6 +638,15 @@ export function ActivityPanel({
       }
       // B2: a reply for a learner who no longer holds this panel is dropped (never shown).
       if (!isLearnerBindingCurrent(binding)) return;
+      // GTP V1.1 P3 (GT-06): another tab may have moved this activity on while the reply was
+      // in flight (its storage notice re-mounts the panel; a reply can land before it does).
+      // The DURABLE ledger decides until then: a verdict is shown, and a ledger written, for
+      // the key that is still the current one in the partition. Nothing readable (blocked
+      // storage, a partition that changed under the page) leaves the panel's own ledger.
+      const durable = loadAttemptLedger(partition, stageId, sceneId, action.id);
+      if (durable.currentKey !== ledgerRef.current.currentKey && durable.attempts > 0) {
+        ledgerRef.current = durable;
+      }
       setSyncTick((tick) => tick + 1);
       // GTP fix-plan V1.1 D1-review Minor 5 (plan row "Blank, timeout: offer the
       // explanation"): a timed-out reply brings only the server's explanation (a non-held
@@ -566,6 +714,28 @@ export function ActivityPanel({
             recorded: remote!.recorded === true,
             evidence: remote!.recognitionEvidence ?? null,
           });
+          setMisconceptionSignal(
+            remote!.recorded === true && verdict === 'incorrect'
+              ? parseMisconceptionSignal(remote!.misconceptionSignal)
+              : null,
+          );
+          // P5 (FR-E10-01 / FR-E10-02): record attributable multi-activity objective progress
+          // ONLY for backend-recorded graded outcomes (`correct` | `incorrect`) within this session.
+          if (remote!.recorded === true && (verdict === 'correct' || verdict === 'incorrect')) {
+            recordObjectiveProgress(
+              partition,
+              stageId,
+              effectiveSessionId,
+              objectiveRef,
+              action.id,
+            );
+          }
+        }
+        // GTP V1.1 P3 (GT-13): feedback text is about to be rendered for this answer: THIS
+        // device showed it. A fact the record may keep (never the text).
+        if (typeof remote!.feedback === 'string' && remote!.feedback.trim() !== '') {
+          setFeedbackDisplayed(true);
+          markFeedbackDisplayed(partition, stageId, sceneId, action.id);
         }
         // GT-08 (D5): the server's authorized explanation and feedback, after evaluation.
         setRemoteText({
@@ -616,7 +786,9 @@ export function ActivityPanel({
       action.id,
       binding,
       dispatch,
+      effectiveSessionId,
       evaluatedLocally,
+      objectiveRef,
       partition,
       reasked,
       sceneId,
@@ -691,6 +863,87 @@ export function ActivityPanel({
     updateLedger,
   ]);
 
+  // P3 (GT-08): a restored verdict whose record says diagnostics exist reads them by key (the
+  // server projects them under the current release rules; none for a superseded attempt).
+  useEffect(() => {
+    const record = initialTerminal;
+    if (!initial.restoredVerdict || !record?.diagnostics || !hasRemote) return;
+    let active = true;
+    void readLearnerSubmission({
+      stageId,
+      sceneId,
+      submissionKey: record.submissionKey,
+      activityId: action.id,
+      learnerKey: binding.learnerKey,
+    }).then((result) => {
+      if (!active || !mountedRef.current || !isLearnerBindingCurrent(binding)) return;
+      const read = result.kind === 'read' ? result.read : null;
+      const outcome = read && !read.superseded ? read.outcome : null;
+      if (!outcome) return;
+      setRestoredDiagnostics({
+        rationale:
+          typeof outcome.rationale === 'string' && outcome.rationale.trim() !== ''
+            ? outcome.rationale
+            : null,
+        evidence: outcome.recognitionEvidence ?? null,
+      });
+    });
+    return () => {
+      active = false;
+    };
+  }, [action.id, binding, hasRemote, initial.restoredVerdict, initialTerminal, sceneId, stageId]);
+
+  /**
+   * GTP V1.1 P3 (I-1, RN-21 server-enforced): an `attempt_resolved` refusal — the fresh
+   * "answer again" named an attempt that is already resolved. That attempt is the lineage's
+   * CURRENT one: it is read by key and shown in the retake's place (the learner's "see that
+   * attempt"), and nothing is answered again. No answer: the note and its button stay.
+   */
+  const resolvedReadRef = useRef(false);
+  useEffect(() => {
+    const key = conflict?.state === 'attempt_resolved' ? conflict.currentSubmissionKey : null;
+    if (!key || !hasRemote || resolvedReadRef.current) return;
+    let active = true;
+    resolvedReadRef.current = true;
+    void readLearnerSubmission({
+      stageId,
+      sceneId,
+      submissionKey: key,
+      activityId: action.id,
+      learnerKey: binding.learnerKey,
+    }).then((result) => {
+      if (!active || !mountedRef.current || !isLearnerBindingCurrent(binding)) return;
+      const read = result.kind === 'read' ? result.read : null;
+      const outcome =
+        read && !read.superseded && read.recordState === 'recorded' ? read.outcome : null;
+      if (!outcome) return;
+      updateLedger({
+        ...ledgerRef.current,
+        currentKey: key,
+        currentOutcome: 'answered',
+        conflict: null,
+      });
+      setConflict(null);
+      setThatAttempt(null);
+      setRestoredVerdict(true);
+      applyReply(
+        {
+          submissionKey: key,
+          stageId,
+          sceneId,
+          activityId: action.id,
+          outcome: 'answered',
+          sync: 'pending',
+        },
+        // The resolved attempt's facts; its explanation stays behind its button (B3).
+        { ...outcome, recorded: true, explanation: null, feedback: null },
+      );
+    });
+    return () => {
+      active = false;
+    };
+  }, [action.id, applyReply, binding, conflict, hasRemote, sceneId, stageId, updateLedger]);
+
   /** B3: the explanation of a restored verdict, read by key only when the learner opens it. */
   const openExplanation = useCallback(async () => {
     const key = ledgerRef.current.currentKey;
@@ -755,8 +1008,9 @@ export function ActivityPanel({
   /** B3: "see that attempt" after a lineage refusal (read by key, shown only). */
   const seeThatAttempt = useCallback(async () => {
     if (!conflict) return;
+    // P3: a resolved refusal, like an already-superseded one, is shown by the lineage's key.
     const key =
-      conflict.state === 'already_superseded'
+      conflict.state === 'already_superseded' || conflict.state === 'attempt_resolved'
         ? (conflict.currentSubmissionKey ?? conflict.submissionKey)
         : conflict.submissionKey;
     setThatAttempt('loading');
@@ -825,6 +1079,11 @@ export function ActivityPanel({
     const prior = ledgerRef.current;
     setReasked(false);
     setRemoteText(null);
+    // P3: a new answer is a new attempt: no restored diagnostic or displayed-feedback fact of
+    // the earlier one survives it.
+    setRestoredDiagnostics(null);
+    setMisconceptionSignal(null);
+    setFeedbackDisplayed(false);
     setHelpAfter(0);
     // B4: a new answer replaces any lineage note (the ledger drops it with the submission).
     setConflict(null);
@@ -906,6 +1165,8 @@ export function ActivityPanel({
    * answers.
    */
   const answerAgain = useCallback(async () => {
+    // P3 (RN-21): a resolved attempt stands; it is seen (`seeThatAttempt`), never superseded.
+    if (conflict && isTerminalLineage(conflict.state)) return;
     const entries = pendingActivityOutcomes(partition, { stageId, sceneId, activityId: action.id });
     const unconfirmed = conflict
       ? undefined
@@ -946,6 +1207,9 @@ export function ActivityPanel({
     setExplanationRead('idle');
     setThatAttempt(null);
     setRemoteText(null);
+    setRestoredDiagnostics(null);
+    setMisconceptionSignal(null);
+    setFeedbackDisplayed(false);
     setReasked(false);
     setHelpAfter(0);
     setShowExplanation(false);
@@ -982,6 +1246,10 @@ export function ActivityPanel({
     () => (outcome ? feedbackFor(outcome, status, action.pattern) : null),
     [action.pattern, outcome, status],
   );
+  const meaningfulProgress =
+    recordedFacts.recorded &&
+    status === 'correct' &&
+    hasMeaningfulObjectiveProgress(partition, stageId, effectiveSessionId, objectiveRef, action.id);
   const recognition = useMemo(
     () =>
       outcome
@@ -997,13 +1265,25 @@ export function ActivityPanel({
             attemptNumber: attemptFacts.attemptNumber,
             previousIncorrect: attemptFacts.previousIncorrect,
             // GTP fix-plan V1.1 D3: recorded verdicts only; evidence only from the reply.
+            // P3: a restored verdict's tag is the one read back by key.
             recorded: recordedFacts.recorded,
-            evidence: recordedFacts.evidence,
+            evidence: recordedFacts.evidence ?? restoredDiagnostics?.evidence ?? null,
             // D1: a recorded correct on the recheck of a recorded incorrect.
             recheckAfterIncorrect: attemptFacts.recheckAfterIncorrect,
+            // P5 (FR-E10-01 / FR-E10-02): attributable multi-activity objective progress.
+            meaningfulProgress,
           })
         : null,
-    [action.pattern, attemptFacts, outcome, recordedFacts, state, status],
+    [
+      action.pattern,
+      attemptFacts,
+      meaningfulProgress,
+      outcome,
+      recordedFacts,
+      restoredDiagnostics,
+      state,
+      status,
+    ],
   );
   const offer = outcome
     ? adaptAfterActivity({
@@ -1013,11 +1293,13 @@ export function ActivityPanel({
         helpRungsOpened: state.helpShown.length + helpAfter,
         extensionsUsed: state.timer?.extensionsUsed ?? 0,
         interruptions: state.interruptions,
+        recorded: recordedFacts.recorded,
+        misconceptionSignal,
       }).offer
     : 'continue';
   // GTP fix-plan V1.1 D1: the teaching decision, from the RECORDED verdict, its evaluator
-  // code and the chosen option's authored rationale (the grade reply). A local or
-  // provisional verdict is never recorded: it decides nothing (`continue`).
+  // code, the chosen option's authored rationale, and any backend K8 misconception signal.
+  // A local or provisional verdict is never recorded: it decides nothing (`continue`).
   const decision: TeachingDecision = outcome
     ? decideAfterActivity({
         outcome,
@@ -1025,13 +1307,15 @@ export function ActivityPanel({
         recorded: recordedFacts.recorded,
         inputType: action.inputType,
         code: state.evaluation?.code ?? null,
-        rationale: remoteText?.rationale ?? null,
+        // P3 (GT-08): after a reload the rationale is the one read back by key.
+        rationale: remoteText?.rationale ?? restoredDiagnostics?.rationale ?? null,
         recheckId,
         isRecheck: !!action.conditional,
         // An explanation already opened ends the re-entry offer (never re-enter with the
         // worked answer on screen): the learner gets help instead.
         reentered: reentered !== false || showExplanation,
         helpAvailable: helpRungs.length > 0,
+        misconceptionSignal,
       })
     : { kind: 'continue' as const };
   /**
@@ -1051,6 +1335,9 @@ export function ActivityPanel({
       reentered: hint,
     });
     setRemoteText(null);
+    setRestoredDiagnostics(null);
+    setMisconceptionSignal(null);
+    setFeedbackDisplayed(false);
     setHelpAfter(0);
     setShowExplanation(false);
     dispatch((current) => {
@@ -1078,10 +1365,17 @@ export function ActivityPanel({
   // record's K4 state: `given_not_stored` says the feedback was shown at submission.
   const restoredShownAtSubmission =
     restoredVerdict && remoteText === null && initialTerminal?.feedbackState === 'given_not_stored';
+  // The backend's fact: feedback was produced with the answer and is not kept.
   const feedbackShownAtSubmission =
     !acknowledged &&
     !remoteFeedback &&
     (remoteText?.feedbackShownAtSubmission === true || restoredShownAtSubmission);
+  // GTP V1.1 P3 (GT-13): what the note may CLAIM. The backend cannot know whether the feedback
+  // was seen (the reply that carried it may have been lost), so the copy never says it was;
+  // only this device showing the text (above) earns the "shown with your answer" wording.
+  const feedbackNoteKey = feedbackDisplayed
+    ? 'quiz.feedbackShownWithAnswer'
+    : 'quiz.feedbackShownAtSubmission';
   // incorrect → the explanation, then the existing help rungs, one at a time.
   const helpOffer = status === 'incorrect' ? helpRungs : [];
   const timeLeft = state.timer ? remainingMs(state.timer, now) : null;
@@ -1275,7 +1569,7 @@ export function ActivityPanel({
               className="text-xs text-gray-500 dark:text-gray-400"
               data-testid="dg5-activity-feedback-shown-at-submission"
             >
-              {t('quiz.feedbackShownAtSubmission')}
+              {t(feedbackNoteKey)}
             </p>
           )}
           <p className="text-[11px] text-gray-400 dark:text-gray-500">
@@ -1468,15 +1762,16 @@ export function ActivityPanel({
               </button>
             ))}
           <div className="flex items-center gap-2 pt-1">
-            {hasRemote && (conflict || syncState === 'uncertain') && (
-              <button
-                type="button"
-                onClick={() => void answerAgain()}
-                className="rounded-lg border border-violet-300 px-3 py-1.5 text-xs font-medium text-violet-700 hover:bg-violet-50 dark:border-violet-700 dark:text-violet-300 dark:hover:bg-violet-900/30"
-              >
-                {t('activity.answerAgain')}
-              </button>
-            )}
+            {hasRemote &&
+              ((conflict && !isTerminalLineage(conflict.state)) || syncState === 'uncertain') && (
+                <button
+                  type="button"
+                  onClick={() => void answerAgain()}
+                  className="rounded-lg border border-violet-300 px-3 py-1.5 text-xs font-medium text-violet-700 hover:bg-violet-50 dark:border-violet-700 dark:text-violet-300 dark:hover:bg-violet-900/30"
+                >
+                  {t('activity.answerAgain')}
+                </button>
+              )}
             <button
               type="button"
               onClick={() =>

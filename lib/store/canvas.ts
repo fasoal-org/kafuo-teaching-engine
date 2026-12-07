@@ -100,6 +100,8 @@ interface CanvasState {
   highlightOptions: HighlightOverlayOptions | null; // Highlight configuration
   laserElementId: string; // Element focused by laser pointer
   laserOptions: LaserOptions | null; // Laser pointer configuration
+  /** Playback rate (> 1 scales pointer/spotlight exit fades to preserve media-time retirement). */
+  effectPlaybackRate: number;
   zoomTarget: { elementId: string; scale: number } | null; // Zoom target
   // Timeline "pick element on canvas" mode: when set, the editor canvas lets the
   // user click an element to bind it to the given scene action (ActionsBar cue).
@@ -232,6 +234,7 @@ interface CanvasState {
   clearHighlight: () => void;
   setLaser: (elementId: string, options?: LaserOptions) => void;
   clearLaser: () => void;
+  setEffectPlaybackRate: (rate: number) => void;
   setPickTarget: (target: PickTarget | null) => void;
   setZoom: (elementId: string, scale: number) => void;
   clearZoom: () => void;
@@ -306,6 +309,7 @@ const initialState = {
   highlightOptions: null,
   laserElementId: '',
   laserOptions: null,
+  effectPlaybackRate: 1,
   zoomTarget: null,
   pickTarget: null,
 };
@@ -426,6 +430,8 @@ const useCanvasStoreBase = create<CanvasState>((set, get) => ({
       runtimeWhiteboardProjectionGeneration: state.runtimeWhiteboardProjectionGeneration + 1,
     })),
   setLectureBoard: (board) => set({ lectureBoard: board }),
+  setEffectPlaybackRate: (rate) =>
+    set({ effectPlaybackRate: rate > 0 && Number.isFinite(rate) ? rate : 1 }),
 
   // ===== Other Actions =====
 

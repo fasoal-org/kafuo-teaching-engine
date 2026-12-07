@@ -33,14 +33,19 @@ import type { Queryable } from '@openmaic/storage/document/pg';
 
 import { createLogger } from '@/lib/logger';
 import { readVersion } from '@/lib/persistence/teaching-package';
-import type { VerifiedEditorGrant } from '@/lib/server/teaching-package/editor-grant';
+import { allowsDevelopmentVisualActions } from '@/lib/server/teaching-package/development-visual-actions';
+import {
+  STAFF_PREVIEW_AUDIENCE,
+  type VerifiedEditorGrant,
+} from '@/lib/server/teaching-package/editor-grant';
 import { TeachingPackageError } from '@/lib/server/teaching-package/errors';
+import { learnerAudienceRefusal } from '@/lib/server/teaching-package/learner-audience';
 import { describeErrorSafely } from '@/lib/server/teaching-package/safe-error';
 import {
   getKafuoIntegrationClient,
   isKafuoIntegrationConfigured,
+  isKafuoIntegrationError,
   isKafuoUnreachableError,
-  KafuoIntegrationError,
   type LearnerAccessCheckRequest,
   type LearnerAccessCheckResult,
 } from '@/lib/server/tutor/kafuo-integration-client';
@@ -73,6 +78,8 @@ export interface LearnerAccessScope {
   studentRef: string;
   learningItemId: string;
   learningItemType: string | null;
+  /** GTP V1.1 P2 (GT-09): pinned Teaching Engine version for active staff-preview check. */
+  versionId?: string | null;
 }
 
 export type LearnerAccessOutcome =
@@ -93,6 +100,14 @@ export interface LearnerAccessDeps {
   configured?: boolean;
   /** Defaults to `NODE_ENV === 'production'`. */
   production?: boolean;
+  /**
+   * GTP V1.1 P2 (GT-09): bypass the process cache (always live-check Kafuo, never cache
+   * `allowed: true`). Forced on for `staff_preview` / `g5.v16` grants and v3 media links so
+   * revocation takes effect immediately with zero stale window.
+   */
+  bypassCache?: boolean;
+  /** Resolved Teaching Model version, when already read by the caller. */
+  teachingModelVersion?: string | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -106,7 +121,7 @@ interface CachedAnswer {
 
 interface CacheState {
   answers: Map<string, CachedAnswer>;
-  items: Map<string, { id: string; type: string | null }>;
+  items: Map<string, { id: string; type: string | null; teachingModelVersion: string | null }>;
   warnedUnconfigured: boolean;
   /** Versions whose context-less learner grants were already logged. */
   warnedNoContext: Map<string, true>;
@@ -149,6 +164,7 @@ function scopeKey(scope: LearnerAccessScope): string {
     scope.studentRef,
     scope.learningItemType ?? '',
     scope.learningItemId,
+    scope.versionId ?? '',
   ]);
 }
 
@@ -187,28 +203,35 @@ export async function checkLearnerAccessScope(
     return { kind: 'allowed', scope };
   }
   const now = (deps.now ?? Date.now)();
+  const bypassCache = deps.bypassCache === true;
   const key = scopeKey(scope);
   const { answers } = cache();
-  const cached = answers.get(key);
-  if (cached && cached.expiresAt > now) {
-    return cached.allowed
-      ? { kind: 'allowed', scope }
-      : { kind: 'denied', reason: cached.reason ?? 'academic_unavailable' };
+  if (!bypassCache) {
+    const cached = answers.get(key);
+    if (cached && cached.expiresAt > now) {
+      return cached.allowed
+        ? { kind: 'allowed', scope }
+        : { kind: 'denied', reason: cached.reason ?? 'academic_unavailable' };
+    }
+    if (cached) answers.delete(key);
   }
-  if (cached) answers.delete(key);
 
   let result: LearnerAccessCheckResult;
   try {
-    result = await (deps.client ?? getKafuoIntegrationClient()).checkLearnerAccess({
+    const request: LearnerAccessCheckRequest = {
       tenantId: scope.tenantId,
       studentRef: scope.studentRef,
       learningItemId: scope.learningItemId,
       learningItemType: scope.learningItemType,
-    });
+      ...(typeof scope.versionId === 'string' && scope.versionId !== ''
+        ? { versionId: scope.versionId }
+        : {}),
+    };
+    result = await (deps.client ?? getKafuoIntegrationClient()).checkLearnerAccess(request);
   } catch (error) {
     if (
       !isKafuoUnreachableError(error) &&
-      error instanceof KafuoIntegrationError &&
+      isKafuoIntegrationError(error) &&
       error.status === 404 &&
       error.code === STUDENT_REF_UNKNOWN
     ) {
@@ -218,7 +241,7 @@ export async function checkLearnerAccessScope(
         JSON.stringify({
           event: 'tutor.learner_access_unavailable',
           error: describeErrorSafely(error).name,
-          status: error instanceof KafuoIntegrationError ? error.status : null,
+          status: isKafuoIntegrationError(error) ? error.status : null,
         }),
       );
       return { kind: 'unavailable', reason: 'unreachable' };
@@ -228,12 +251,14 @@ export async function checkLearnerAccessScope(
     return { kind: 'unavailable', reason: 'temporarily_unavailable' };
   }
   const ttlMs = learnerAccessCacheSeconds() * 1000;
-  if (ttlMs > 0) {
+  if (ttlMs > 0 && !bypassCache) {
     boundedSet(answers, key, {
       allowed: result.allowed,
       reason: result.allowed ? null : result.reason,
       expiresAt: now + ttlMs,
     });
+  } else if (bypassCache) {
+    answers.delete(key);
   }
   if (result.allowed) return { kind: 'allowed', scope };
   log.info(
@@ -251,14 +276,18 @@ async function learningItemOf(
   pool: Queryable,
   tenantId: string,
   versionId: string,
-): Promise<{ id: string; type: string | null } | null> {
+): Promise<{ id: string; type: string | null; teachingModelVersion: string | null } | null> {
   const key = JSON.stringify([tenantId, versionId]);
   const { items } = cache();
   const known = items.get(key);
   if (known) return known;
   const version = await readVersion(pool, versionId, { tenantId });
   if (!version) return null;
-  const item = { id: version.learningItem.id, type: version.learningItem.type ?? null };
+  const item = {
+    id: version.learningItem.id,
+    type: version.learningItem.type ?? null,
+    teachingModelVersion: version.teachingModel?.version ?? null,
+  };
   boundedSet(items, key, item);
   return item;
 }
@@ -268,17 +297,37 @@ async function learningItemOf(
  *
  * Not a learner grant → allowed, no scope (edit / preview / write are never
  * checked). A learner grant → its version's learning item, then Kafuo's answer for
- * (tenant, studentRef, item). `scope` on an allowed outcome is what a media link
+ * (tenant, studentRef, item, versionId). `scope` on an allowed outcome is what a media link
  * signs, so the media route can repeat the check without a cookie.
  */
 export async function evaluateLearnerGrantAccess(
-  grant: Pick<VerifiedEditorGrant, 'tenantId' | 'versionId' | 'purpose' | 'student'>,
+  grant: Pick<VerifiedEditorGrant, 'tenantId' | 'versionId' | 'purpose' | 'student'> & {
+    audience?: VerifiedEditorGrant['audience'];
+    teachingModelVersion?: VerifiedEditorGrant['teachingModelVersion'];
+  },
   deps: LearnerAccessDeps,
 ): Promise<LearnerAccessOutcome> {
   if (grant.purpose !== 'learner') return { kind: 'allowed', scope: null };
   const enforced = isConfigured(deps) || isProduction(deps);
+  const declaredDevOrStaff =
+    grant.audience === STAFF_PREVIEW_AUDIENCE ||
+    allowsDevelopmentVisualActions({ version: deps.teachingModelVersion }) ||
+    allowsDevelopmentVisualActions({ version: grant.teachingModelVersion });
   if (!grant.student) {
-    // No studentRef to check with (every SECTION Stage today): served as before.
+    if (declaredDevOrStaff) {
+      return { kind: 'denied', reason: 'staff_preview_only' };
+    }
+    // No studentRef to check with (every SECTION Stage today): served as before for pinned
+    // versions. On a g5.v16 version, active staff-preview identity cannot be verified without
+    // a studentRef, so check the version row when available.
+    if (deps.pool) {
+      const item = await learningItemOf(deps.pool, grant.tenantId, grant.versionId).catch(
+        () => null,
+      );
+      if (allowsDevelopmentVisualActions({ version: item?.teachingModelVersion })) {
+        return { kind: 'denied', reason: 'staff_preview_only' };
+      }
+    }
     const { warnedNoContext } = cache();
     const versionKey = JSON.stringify([grant.tenantId, grant.versionId]);
     if (enforced && !warnedNoContext.has(versionKey)) {
@@ -307,13 +356,14 @@ export async function evaluateLearnerGrantAccess(
         studentRef: grant.student.studentRef,
         learningItemId: item.id,
         learningItemType: item.type,
+        versionId: grant.versionId,
       },
       deps,
     );
   }
   if (!isConfigured(deps)) return { kind: 'unavailable', reason: 'not_configured' };
   if (!deps.pool) throw new Error('evaluateLearnerGrantAccess needs a pool for a learner grant');
-  let item: { id: string; type: string | null } | null;
+  let item: { id: string; type: string | null; teachingModelVersion: string | null } | null;
   try {
     item = await learningItemOf(deps.pool, grant.tenantId, grant.versionId);
   } catch (error) {
@@ -327,14 +377,21 @@ export async function evaluateLearnerGrantAccess(
     return { kind: 'unavailable', reason: 'unreachable' };
   }
   if (!item) return { kind: 'denied', reason: 'learning_item_unresolved' };
+  // GTP V1.1 P2 (GT-09): active staff-preview authorization (g5.v16 or staff_preview grant)
+  // always runs live against Kafuo (bypassCache: true) so revocation takes effect immediately.
+  const liveStaffCheck =
+    deps.bypassCache === true ||
+    declaredDevOrStaff ||
+    allowsDevelopmentVisualActions({ version: item.teachingModelVersion });
   return checkLearnerAccessScope(
     {
       tenantId: grant.tenantId,
       studentRef: grant.student.studentRef,
       learningItemId: item.id,
       learningItemType: item.type,
+      versionId: grant.versionId,
     },
-    deps,
+    liveStaffCheck ? { ...deps, bypassCache: true } : deps,
   );
 }
 
@@ -362,6 +419,9 @@ export function learnerDeliveryError(outcome: LearnerAccessOutcome): TeachingPac
           { retryAfterS: LEARNER_ACCESS_RETRY_AFTER_S },
         );
   }
+  if (outcome.reason === 'staff_preview_only') {
+    return learnerAudienceRefusal();
+  }
   if (outcome.reason === 'account_inactive') {
     return new TeachingPackageError('ACCOUNT_INACTIVE', 'the student account is not active', {
       reason: outcome.reason,
@@ -378,7 +438,8 @@ export function learnerDeliveryError(outcome: LearnerAccessOutcome): TeachingPac
  * Help reads (the Help history): the Help turn's own refusal mapping
  * (`turn-runner.refusalCode`), so the app shows the same denial sheet it shows
  * for a refused turn — `ALLOWANCE_EXHAUSTED` (429) with `details.reason`,
- * `ACCOUNT_INACTIVE` (403), `METER_UNAVAILABLE` (503, retryable).
+ * `ACCOUNT_INACTIVE` (403), `METER_UNAVAILABLE` (503, retryable), and (GT-09)
+ * non-enumerating 404 `NOT_FOUND` for `staff_preview_only`.
  */
 export function learnerHelpError(outcome: LearnerAccessOutcome): TeachingPackageError | null {
   if (outcome.kind === 'allowed') return null;
@@ -388,6 +449,9 @@ export function learnerHelpError(outcome: LearnerAccessOutcome): TeachingPackage
       'the entitlement service could not confirm access; try again shortly',
       { retryAfterS: LEARNER_ACCESS_RETRY_AFTER_S },
     );
+  }
+  if (outcome.reason === 'staff_preview_only') {
+    return learnerAudienceRefusal();
   }
   if (outcome.reason === 'account_inactive') {
     return new TeachingPackageError('ACCOUNT_INACTIVE', 'the student account is not active', {

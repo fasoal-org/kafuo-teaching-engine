@@ -200,8 +200,8 @@ export function releaseEventsFor(
   return isMath(subjectCode) ? ['verified_attempt', 'show_solution'] : ['show_solution'];
 }
 
-/** A4: a non-Math (or unknown-subject) try offers "show solution" only after its pause. */
-function showSolutionAfterPause(
+/** A4 / P2 GT-01d: a non-Math (or unknown-subject / SECTION) try offers "show solution" only after its pause. */
+export function showSolutionAfterPause(
   activityClass: HeldActivityClass,
   subjectCode: string | null | undefined,
 ): boolean {
@@ -298,6 +298,33 @@ function actionIdAt(action: Action, index: number): string {
 }
 
 /**
+ * GTP V1.1 P2 (GT-01c): delivery-time check of `help.hint` and `help.help` on a held scene's
+ * deliverable proof activity. Strips any string that triggers `sanitizeHeldHelp` (leaking or
+ * unverifiable corpus), and drops `help` completely if neither field survives.
+ */
+function sanitizeDeliveredProofActivity(
+  action: Record<string, unknown>,
+  sanitizeHeldHelp?: (text: string, prompt: string) => boolean,
+): Record<string, unknown> {
+  if (!sanitizeHeldHelp) return action;
+  const help = action.help as { hint?: unknown; help?: unknown } | undefined;
+  if (!help || typeof help !== 'object') return action;
+  const prompt = typeof action.prompt === 'string' ? action.prompt : '';
+  const keptHelp: Record<string, string> = {};
+  if (typeof help.hint === 'string' && !sanitizeHeldHelp(help.hint, prompt)) {
+    keptHelp.hint = help.hint;
+  }
+  if (typeof help.help === 'string' && !sanitizeHeldHelp(help.help, prompt)) {
+    keptHelp.help = help.help;
+  }
+  if (Object.keys(keptHelp).length === 0) {
+    const { help: _dropped, ...rest } = action;
+    return rest;
+  }
+  return { ...action, help: keptHelp };
+}
+
+/**
  * A held scene as a learner may receive it (D3, D5). A copy; the stored scene is untouched.
  */
 export function withholdScene<T extends SceneLike>(
@@ -308,6 +335,11 @@ export function withholdScene<T extends SceneLike>(
     releaseEvents: ReleaseEvent[];
     /** A4: the Stage subject (decides the pause gate of a try); absent: no gate. */
     subjectCode?: string | null;
+    /**
+     * GTP V1.1 P2 (GT-01c): delivery-time predicate returning `true` when a held proof
+     * activity's `help.hint` or `help.help` must be stripped (leaking or unverifiable corpus).
+     */
+    sanitizeHeldHelp?: (text: string, prompt: string) => boolean;
   },
 ): T {
   const detection = activity.detection;
@@ -352,7 +384,10 @@ export function withholdScene<T extends SceneLike>(
     }).length;
     keptActions = [
       ...projected.slice(0, before),
-      learnerActivityAction(actions[proofIndex]!) as Action,
+      sanitizeDeliveredProofActivity(
+        learnerActivityAction(actions[proofIndex]!),
+        options.sanitizeHeldHelp,
+      ) as Action,
       ...projected.slice(before),
     ];
   }
@@ -517,6 +552,11 @@ export function withholdStageScenes<T extends SceneLike>(
     released: ReadonlySet<string>;
     subjectCode: string | null | undefined;
     unitTexts: ReadonlyMap<string, string>;
+    /**
+     * GTP V1.1 P2 (GT-01c): returns the delivery-time hint/help leak predicate for one held
+     * scene (evaluated against the STORED scene's held-answer corpus).
+     */
+    sanitizeHeldHelpForScene?: (scene: T) => (text: string, prompt: string) => boolean;
   },
 ): WithheldStage<T> {
   const bySceneId = new Map<string, HeldActivity>();
@@ -530,10 +570,12 @@ export function withholdStageScenes<T extends SceneLike>(
     if (!activity) return scene;
     heldSceneIds.push(activity.sceneId);
     for (const path of protectedMediaPaths(scene, activity)) protectedMedia.add(path);
+    const sanitizeHeldHelp = options.sanitizeHeldHelpForScene?.(scene);
     return withholdScene(scene, activity, {
       itemsCard: itemsCardOf(activity, options.unitTexts),
       releaseEvents: releaseEventsFor(activity.activityClass, options.subjectCode),
       subjectCode: options.subjectCode ?? null,
+      ...(sanitizeHeldHelp ? { sanitizeHeldHelp } : {}),
     });
   });
   return { scenes: out, heldSceneIds, protectedMedia };

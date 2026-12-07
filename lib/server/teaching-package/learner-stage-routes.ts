@@ -29,8 +29,9 @@ import { readJsonObject } from '@/lib/server/teaching-package/route-helpers';
 import type { LearnerGrantContext, VerifiedLearnerGrant } from '@/lib/server/tutor/guards';
 import {
   isKafuoIntegrationConfigured,
+  isKafuoIntegrationError,
   isKafuoUnreachableError,
-  KafuoIntegrationError,
+  type KafuoIntegrationError,
   type LearnerStageScope,
 } from '@/lib/server/tutor/kafuo-integration-client';
 import {
@@ -45,6 +46,102 @@ const NO_STORE = 'no-store';
 
 /** GTP fix-plan V1.1 B2: the refusal of a post bound to another learner than the cookie's. */
 export const LEARNER_CHANGED_CODE = 'learner_changed';
+
+/**
+ * GTP V1.1 P3 (V11-05): the learner-stage contract the boundary relays, by code. A refusal
+ * whose code is not here keeps its status and reads as {@link LEARNER_STAGE_REFUSED_CODE}: an
+ * internal rule code of the backend is never shown to a browser. Additive backend codes join
+ * this set when the TE learns to act on them (until then they are a definitive refusal, which
+ * is also how the browser treats a code it does not know).
+ */
+export const LEARNER_STAGE_CONTRACT_CODES: ReadonlySet<string> = new Set([
+  // The integration router's own refusals.
+  'invalid_body',
+  'student_ref_unknown',
+  'learner_access_denied',
+  'teaching_stage_scope_mismatch',
+  'teaching_session_not_found',
+  'teaching_stage_version_stale',
+  'teaching_engine_stage_not_pinned',
+  // The read by key (B3).
+  'teaching_stage_submission_unknown',
+  // The staff-preview registry (A1, GT-09).
+  'teaching_stage_staff_preview_only',
+  // Grading states (GT-03, GT-06).
+  'teaching_stage_quiz_in_progress',
+  'teaching_stage_quiz_outcome_uncertain',
+  'teaching_stage_quiz_rejected',
+  'teaching_stage_activity_rejected',
+  // Retake lineage (B4, I-1).
+  'teaching_stage_answered_elsewhere',
+  'teaching_stage_quiz_idempotency_conflict',
+  'teaching_stage_supersedes_unknown',
+  'teaching_stage_attempt_superseded',
+  'teaching_stage_attempt_already_superseded',
+  'teaching_stage_attempt_resolved',
+  // Release and pause (A4, d-22).
+  'teaching_activity_requires_attempt',
+  'teaching_activity_release_rejected',
+  'teaching_activity_release_key_conflict',
+  'teaching_activity_pause_not_ended',
+]);
+
+/** P3: a refusal outside the contract, under its own status. */
+export const LEARNER_STAGE_REFUSED_CODE = 'learner_stage_refused';
+
+/** The backend could not be asked (unreachable), or the signed call itself was refused. */
+const LEARNER_STAGE_UNAVAILABLE_CODE = 'learner_stage_unavailable';
+
+/** The lineage refusals that name the lineage's current key (B4). */
+const LINEAGE_KEY_CODES: ReadonlySet<string> = new Set([
+  'teaching_stage_attempt_superseded',
+  'teaching_stage_attempt_already_superseded',
+]);
+
+/** What the boundary answers for one backend refusal: status, code and the two facts the code defines. */
+export interface LearnerStageRefusal {
+  status: number;
+  code: string;
+  retryable: boolean;
+  recordState?: 'uncertain';
+  currentSubmissionKey?: string;
+}
+
+/**
+ * P3 (V11-05): normalize one refusal of the signed backend call into the learner-stage
+ * contract. Never the message (it is the backend's own), never a code outside the contract:
+ * - a contract code keeps its status, and carries `recordState` only for the uncertain
+ *   refusal and `currentSubmissionKey` only for the lineage refusals that define it;
+ * - any other 4xx keeps its status as the generic refusal;
+ * - a 401 / 403 without a contract code is the signed call itself refused (a service
+ *   signature): a fault to retry, never a 401 shown to the learner;
+ * - anything else (a 5xx the client did not classify, a redirect) is a 502.
+ */
+export function learnerStageRefusal(error: KafuoIntegrationError): LearnerStageRefusal {
+  const { status } = error;
+  if (!(status >= 400 && status < 500))
+    return { status: 502, code: LEARNER_STAGE_REFUSED_CODE, retryable: false };
+  const code =
+    error.code !== null && LEARNER_STAGE_CONTRACT_CODES.has(error.code) ? error.code : null;
+  if (code === null) {
+    return status === 401 || status === 403
+      ? { status: 503, code: LEARNER_STAGE_UNAVAILABLE_CODE, retryable: true }
+      : { status, code: LEARNER_STAGE_REFUSED_CODE, retryable: false };
+  }
+  const uncertain =
+    code === 'teaching_stage_quiz_outcome_uncertain' && error.recordState === 'uncertain';
+  const current =
+    LINEAGE_KEY_CODES.has(code) && typeof error.currentSubmissionKey === 'string'
+      ? error.currentSubmissionKey
+      : null;
+  return {
+    status,
+    code,
+    retryable: uncertain || code === 'teaching_stage_quiz_in_progress',
+    ...(uncertain ? { recordState: 'uncertain' as const } : {}),
+    ...(current !== null ? { currentSubmissionKey: current } : {}),
+  };
+}
 
 export interface LearnerStageContext {
   grant: VerifiedLearnerGrant;
@@ -100,7 +197,8 @@ export function withNoStore(response: Response): Response {
 }
 
 /**
- * The backend's refusal as this route's answer (status and code kept; never the body).
+ * The backend's refusal as this route's answer: its status and contract code, never its body
+ * or message ({@link learnerStageRefusal}).
  * GTP remediation I-1 (D2): its `recordState` is relayed when it carries one. Retryable with
  * the same key: 409 `teaching_stage_quiz_in_progress` (another request is grading the same
  * key) and, challenge fix 2 (the backend's meaning, `6424ab7f`), the uncertain refusal (409
@@ -109,30 +207,18 @@ export function withNoStore(response: Response): Response {
  * definitive.
  */
 function kafuoErrorResponse(error: unknown): Response | null {
-  if (error instanceof KafuoIntegrationError) {
-    const status = error.status >= 400 && error.status < 500 ? error.status : 502;
-    const recordState = typeof error.recordState === 'string' ? error.recordState : null;
-    // GTP fix-plan V1.1 B4 (K2): the lineage's newest key on 409 already_superseded.
-    const currentSubmissionKey =
-      typeof error.currentSubmissionKey === 'string' ? error.currentSubmissionKey : null;
+  if (isKafuoIntegrationError(error)) {
+    // P3 (V11-05): the cross-bundle guard above admits an error made by any bundled copy of
+    // the client; what it may tell the browser is decided here, by the contract alone.
+    const { status, ...refusal } = learnerStageRefusal(error);
     return NextResponse.json(
-      {
-        error: {
-          code: error.code ?? 'learner_stage_refused',
-          ...(recordState !== null ? { recordState } : {}),
-          ...(currentSubmissionKey !== null ? { currentSubmissionKey } : {}),
-          retryable:
-            error.code === 'teaching_stage_quiz_in_progress' ||
-            error.code === 'teaching_stage_quiz_outcome_uncertain' ||
-            recordState === 'uncertain',
-        },
-      },
-      { status },
+      { error: refusal },
+      status === 503 ? { status, headers: { 'Retry-After': '5' } } : { status },
     );
   }
   if (isKafuoUnreachableError(error)) {
     return NextResponse.json(
-      { error: { code: 'learner_stage_unavailable', retryable: true } },
+      { error: { code: LEARNER_STAGE_UNAVAILABLE_CODE, retryable: true } },
       { status: 503, headers: { 'Retry-After': '5' } },
     );
   }

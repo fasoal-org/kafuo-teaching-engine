@@ -23,7 +23,7 @@ import { holdsLessonEditorGrant } from '@/lib/server/teaching-package/editor-gra
 import {
   getKafuoIntegrationClient,
   isKafuoIntegrationConfigured,
-  KafuoIntegrationError,
+  isKafuoIntegrationError,
 } from '@/lib/server/tutor/kafuo-integration-client';
 import { checkLearnerAccessScope, learnerDeliveryError } from '@/lib/server/tutor/learner-access';
 import { getVerdictStore } from '@/lib/server/visual-compliance';
@@ -49,9 +49,21 @@ const CACHE_HEADERS = { 'Cache-Control': 'public, max-age=86400, immutable' } as
 /** Behind ACCESS_CODE: the device may cache, a shared cache may not. */
 const GATED_CACHE_HEADERS = { 'Cache-Control': 'private, max-age=86400, immutable' } as const;
 
-/** ET-16 (c): the refusal for a learner scope Kafuo no longer allows (fails closed), or null. */
-async function learnerScopeRefusal(scope: MediaAccessScope): Promise<NextResponse | null> {
-  const refusal = learnerDeliveryError(await checkLearnerAccessScope(scope));
+/** ET-16 (c) / P2 GT-09: the refusal for a learner scope Kafuo no longer allows (fails closed), or null. */
+async function learnerScopeRefusal(
+  scope: MediaAccessScope,
+  options: { versionId?: string; bypassCache?: boolean } = {},
+): Promise<NextResponse | null> {
+  const checkedScope =
+    typeof options.versionId === 'string' && options.versionId !== ''
+      ? { ...scope, versionId: options.versionId }
+      : scope;
+  const refusal = learnerDeliveryError(
+    await checkLearnerAccessScope(
+      checkedScope,
+      options.bypassCache ? { bypassCache: true } : undefined,
+    ),
+  );
   if (!refusal) return null;
   const retryAfter = (refusal.details as { retryAfterS?: unknown } | undefined)?.retryAfterS;
   return NextResponse.json(
@@ -109,8 +121,13 @@ async function heldMediaRefusal(input: {
   if (input.classificationFault) {
     return refuse(503, 'Media temporarily unavailable; retry', 5);
   }
-  // ET-16 (c) / GT-02: the learner the link was signed for must still be admitted.
-  const scopeRefusal = await learnerScopeRefusal(signed.scope);
+  // ET-16 (c) / GT-02 / P2 GT-09: the learner the link was signed for must still be actively
+  // admitted for this version (live check, zero stale cache on protected files / v3 links).
+  const scopeVersionId = signed.kind === 'v3' ? signed.versionId : input.stageHeld?.versionId;
+  const scopeRefusal = await learnerScopeRefusal(signed.scope, {
+    ...(scopeVersionId ? { versionId: scopeVersionId } : {}),
+    bypassCache: true,
+  });
   if (scopeRefusal) return scopeRefusal;
   // Rule 3: the release of the held activities that reference this file, read with the
   // SIGNING version for v3 (rule 4) or the Stage's own version, derived on the server, for v2.
@@ -138,7 +155,7 @@ async function heldMediaRefusal(input: {
     // A-review minor 3 + K1: a definitive backend refusal (a 4xx, e.g. 403
     // `teaching_stage_staff_preview_only`) is "not released", never retried; a fault (no
     // answer, a 5xx) is a retryable 503, never "not released".
-    if (error instanceof KafuoIntegrationError && error.status >= 400 && error.status < 500) {
+    if (isKafuoIntegrationError(error) && error.status >= 400 && error.status < 500) {
       return refuse(403, 'Media not released');
     }
     log.warn(
@@ -279,7 +296,10 @@ export async function GET(
     // scope; Kafuo re-validates it (cached ≤ 5 min) before any byte is served, so a
     // revoked learner stops receiving media before the grant expires. Fails closed.
     if (access.scope) {
-      const refused = await learnerScopeRefusal(access.scope);
+      const refused = await learnerScopeRefusal(
+        access.scope,
+        signed.kind === 'v3' ? { versionId: signed.versionId, bypassCache: true } : undefined,
+      );
       if (refused) return refused;
     }
   }

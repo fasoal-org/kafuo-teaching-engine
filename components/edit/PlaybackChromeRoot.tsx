@@ -37,7 +37,15 @@ import {
   stageLearnerKey,
   useStageLearnerKey,
 } from '@/lib/classroom/learner-binding';
-import { flushPendingActivityOutcomes } from '@/lib/interaction/activity-storage';
+import {
+  attributableObjectiveRefOf,
+  clearArmedRecheck,
+  flushPendingActivityOutcomes,
+  getOrCreateLessonSessionId,
+  loadArmedRecheck,
+  openActivityPartition,
+  saveArmedRecheck,
+} from '@/lib/interaction/activity-storage';
 import { useAttemptRelease } from '@/lib/playback/use-attempt-release';
 import {
   canJumpWithinReconstructablePrefix,
@@ -1057,7 +1065,34 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
             if (engineRef.current !== null && engineRef.current !== engine) return;
             updateCurrentPlaybackActionIndex(snapshot.actionIndex);
             saveSceneResumePosition(snapshot.sceneId, snapshot.actionIndex);
+            // GTP V1.1 P5 (D1 / FR-E11): persist armed recheck per learner partition so it
+            // survives Help/Pi interrupts, slide navigation, and full page reload; clear once
+            // playback advances past the recheck action.
             if (playbackStageId && snapshot.sceneId) {
+              const partition = openActivityPartition();
+              if (snapshot.armedRecheck) {
+                saveArmedRecheck(
+                  partition,
+                  playbackStageId,
+                  snapshot.sceneId,
+                  snapshot.armedRecheck,
+                );
+              } else {
+                const storedArmed = loadArmedRecheck(partition, playbackStageId, snapshot.sceneId);
+                if (storedArmed) {
+                  const latestScene =
+                    scenesRef.current.find((s) => s.id === snapshot.sceneId) ?? currentScene;
+                  const recheckIndex = (latestScene?.actions ?? []).findIndex(
+                    (a) =>
+                      a.type === 'activity' &&
+                      (a as { conditional?: { after?: string } }).conditional?.after ===
+                        storedArmed,
+                  );
+                  if (recheckIndex < 0 || snapshot.actionIndex > recheckIndex) {
+                    clearArmedRecheck(partition, playbackStageId, snapshot.sceneId);
+                  }
+                }
+              }
               scheduleCursorSave(playbackStageId, {
                 sceneId: snapshot.sceneId,
                 actionIndex: snapshot.actionIndex,
@@ -1186,6 +1221,9 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
             const latest = scenesRef.current.find((s) => s.id === currentScene.id) ?? currentScene;
             updateCurrentPlaybackActionIndex(latest.actions?.length ?? 0);
             clearSceneResumePosition(currentScene.id);
+            if (playbackStageId) {
+              clearArmedRecheck(openActivityPartition(), playbackStageId, currentScene.id);
+            }
             setPlaybackCompleted(true);
             // GTP fix-plan V1.1 B-review minor 5: the scene's kept narration (a try's speech
             // cue) has ended: its "show solution" may be offered now.
@@ -1265,10 +1303,26 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
         } else {
           // Load saved playback state and restore position (but never auto-play; D3-review-2:
           // a same-scene release goes on playing when it was playing).
+          // GTP V1.1 P5 (D1 / FR-E11): restore any durably armed recheck for this scene/learner
+          // so reload, Help/Pi return, and slide navigation never skip a pending recheck.
+          const rawArmed =
+            playbackStageId && currentScene
+              ? loadArmedRecheck(openActivityPartition(), playbackStageId, currentScene.id)
+              : null;
+          const savedArmedRecheck =
+            rawArmed &&
+            (currentScene.actions ?? []).some(
+              (a) =>
+                a.type === 'activity' &&
+                (a as { conditional?: { after?: string } }).conditional?.after === rawArmed,
+            )
+              ? rawArmed
+              : null;
           if (savedResumeActionIndex > 0 && engine.canJumpToAction(savedResumeActionIndex)) {
             void engine
               .jumpToAction(savedResumeActionIndex, {
                 autoplay: sameSceneRelease?.autoplay === true,
+                ...(savedArmedRecheck ? { armedRecheck: savedArmedRecheck } : {}),
               })
               .then((restored) => {
                 if (!restored || engineRef.current !== engine) return;
@@ -1278,6 +1332,14 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
                   setLectureSpeech(action.text);
                 }
               });
+          } else if (savedArmedRecheck) {
+            engine.restoreFromSnapshot({
+              sceneIndex: 0,
+              actionIndex: savedResumeActionIndex,
+              consumedDiscussions: [],
+              sceneId: currentScene.id,
+              armedRecheck: savedArmedRecheck,
+            });
           }
         }
       };
@@ -2016,11 +2078,30 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
                   scenes.find((scene) => scene.id === activeActivity.sceneId)?.actions,
                   activeActivity.id,
                 )}
+                // GTP V1.1 P5 (FR-E10-01 / FR-E10-02): single verified, unambiguous learning
+                // objective ref (never falls back to sourceContentUnitIds) + explicit session id.
+                objectiveRef={attributableObjectiveRefOf(
+                  scenes.find((s) => s.id === activeActivity.sceneId),
+                  activeActivity.action as { objectiveRef?: unknown },
+                )}
+                lessonSessionId={getOrCreateLessonSessionId(
+                  openActivityPartition(),
+                  stage?.id ?? currentScene?.stageId ?? '',
+                )}
                 onDone={(activityId, options) => {
                   // D3-review-2: a pending verified re-read settles first (the lecture
                   // never plays the held scene's next action), then the activity ends.
                   // D1: `{ recheck: true }` (the panel's decision) plays the recheck next.
                   const sceneId = activeActivity.sceneId;
+                  const activeStageId = stage?.id ?? currentScene?.stageId ?? '';
+                  if (activeStageId) {
+                    const partition = openActivityPartition();
+                    if (options?.recheck && !activeActivity.action.conditional) {
+                      saveArmedRecheck(partition, activeStageId, sceneId, activityId);
+                    } else if (activeActivity.action.conditional) {
+                      clearArmedRecheck(partition, activeStageId, sceneId);
+                    }
+                  }
                   void settleActivityEnd(activityId, sceneId, () => {
                     engineRef.current?.completeActivity(activityId, options);
                   });
@@ -2028,6 +2109,14 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
                 onRecap={() => {
                   // WP7-T1: the learner's explicit choice; the slide replays from its start.
                   // D3-review-2: from the start of the released scene when one is pending.
+                  const activeStageId = stage?.id ?? currentScene?.stageId ?? '';
+                  if (activeStageId) {
+                    clearArmedRecheck(
+                      openActivityPartition(),
+                      activeStageId,
+                      activeActivity.sceneId,
+                    );
+                  }
                   void settleActivityEnd(activeActivity.id, activeActivity.sceneId, () => {
                     void engineRef.current?.jumpToAction(0, { autoplay: true });
                   });

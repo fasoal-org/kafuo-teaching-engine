@@ -235,18 +235,79 @@ export function checkTransform(
     : null;
 }
 
-/** The transform rules over a phase: each transform's target is the latest earlier drawing with its id. */
+/**
+ * Apply one `wb_transform` onto its current target state so chained transformations in
+ * the same phase are validated against the composed state runtime builds (GTP V1.1 P6 /
+ * GT-10a, audit V1.1-V02).
+ */
+export function applyTransformState(target: BoardItem, transform: BoardTransformAction): BoardItem {
+  if (transform.kind === 'geometric') {
+    const dx = Number.isFinite(transform.dx) ? (transform.dx ?? 0) : 0;
+    const dy = Number.isFinite(transform.dy) ? (transform.dy ?? 0) : 0;
+    if (isLine(target)) {
+      return {
+        ...target,
+        action: {
+          ...target.action,
+          startX: target.action.startX + dx,
+          startY: target.action.startY + dy,
+          endX: target.action.endX + dx,
+          endY: target.action.endY + dy,
+        },
+      };
+    }
+    if (isShape(target)) {
+      return {
+        ...target,
+        action: {
+          ...target.action,
+          x: target.action.x + dx,
+          y: target.action.y + dy,
+        },
+      };
+    }
+    return target;
+  }
+  if (isLatex(target) && typeof transform.latex === 'string') {
+    return {
+      ...target,
+      action: { ...target.action, latex: transform.latex },
+    };
+  }
+  if (isText(target) && typeof transform.content === 'string') {
+    return {
+      ...target,
+      action: { ...target.action, content: transform.content },
+    };
+  }
+  return target;
+}
+
+/**
+ * The transform rules over a phase: each transform's target is the current accumulated
+ * state of its earlier drawing (including prior transforms and deletions), matching
+ * runtime composition (`ActionEngine.executeWbTransform`).
+ */
 export function transformFindings(phase: BoardPhase): BoardFinding[] {
   const findings: BoardFinding[] = [];
-  phase.items.forEach((item, position) => {
-    if (!isTransform(item)) return;
-    const target = phase.items
-      .slice(0, position)
-      .filter((earlier) => !isTransform(earlier) && earlier.action.type !== 'wb_delete')
-      .reverse()
-      .find((earlier) => earlier.id === item.action.elementId);
+  const live = new Map<string, BoardItem>();
+  for (const item of phase.items) {
+    if (item.action.type === 'wb_delete') {
+      const targetId = (item.action as { elementId?: unknown }).elementId;
+      if (typeof targetId === 'string' && targetId) live.delete(targetId);
+      continue;
+    }
+    if (!isTransform(item)) {
+      live.set(item.id, item);
+      continue;
+    }
+    const targetId = item.action.elementId;
+    const target = live.get(targetId);
     const result = checkTransform(target, item.action);
     if (result) findings.push(finding(result.code, result.verdict, [item.id]));
-  });
+    if (target) {
+      live.set(targetId, applyTransformState(target, item.action));
+    }
+  }
   return findings;
 }

@@ -45,6 +45,7 @@ import {
 } from '@/lib/classroom/learner-binding';
 import {
   gradeLearnerQuizResponse,
+  isTerminalLineage,
   learnerGradeRecordOf,
   learnerResultsForStorage,
   lineageRecordOf,
@@ -56,7 +57,9 @@ import {
   type LearnerGradeRecord,
 } from '@/lib/playback/attempt-hold';
 import {
-  isPendingQuizGradeRetired,
+  isLaterQuizAttempt,
+  isQuizGradeSettlementStale,
+  isQuizGradeSuperseded,
   loadQuizTerminal,
   openActivityPartition,
   notePendingQuizGradeReply,
@@ -68,6 +71,7 @@ import {
   savePendingQuizGrade,
   saveQuizRetakeLineage,
   saveQuizTerminal,
+  subscribeLearnerStorage,
   takeQuizRetakeLineage,
   type PendingQuizGrade,
 } from '@/lib/interaction/activity-storage';
@@ -191,6 +195,11 @@ export async function remoteLearnerQuizResults(
     /** GT-13 (D2): the grade's persistence facts, when the backend answered. */
     onRecord?: (record: LearnerGradeRecord) => void;
     /**
+     * GTP V1.1 P3 follow-up (GT-06): the attempt was replaced while its grade was in flight
+     * (another tab's retake, as the durable lineage says), so this reply settled nothing.
+     */
+    onReplaced?: () => void;
+    /**
      * GTP fix-plan V1.1 B2 (M03): the Stage learner key the view was mounted with. The post
      * carries it (the server refuses another learner's), and a reply whose binding is no
      * longer current is dropped: never shown, never stored.
@@ -199,7 +208,7 @@ export async function remoteLearnerQuizResults(
   },
   fetchImpl: typeof fetch = fetch,
 ): Promise<QuestionResult[] | null> {
-  const { stageId, sceneId, questions, answers, attemptId, onRecord } = input;
+  const { stageId, sceneId, questions, answers, attemptId, onRecord, onReplaced } = input;
   if (!isLearnerDeliveryStage(stageId)) return null;
   if (!usesLearnerStageGrading(stageId, learnerStageScenes(stageId))) return null;
   const unavailable = () => questions.map(unavailableResult);
@@ -229,9 +238,10 @@ export async function remoteLearnerQuizResults(
       : {}),
   };
   savePendingQuizGrade(partition, entry);
-  // B4: a reply for an entry retired meanwhile (a newer answer) writes nothing.
+  // B4: a reply for an entry retired meanwhile (a newer answer) writes nothing. P3 (GT-06):
+  // nor one the durable lineage says another answer replaced (in this tab or another).
   const keep = (recordState: string | null) => {
-    if (isPendingQuizGradeRetired(partition, entry)) return;
+    if (isQuizGradeSettlementStale(partition, entry)) return;
     savePendingQuizGrade(partition, { ...entry, ...(recordState !== null ? { recordState } : {}) });
   };
   let joined: PendingQuizGradeSync = { record: null, results: null };
@@ -262,8 +272,13 @@ export async function remoteLearnerQuizResults(
       fetchImpl,
     );
     // B4 (R3-06): a late reply for a retired key neither revives nor rewrites its entry and
-    // is not shown (the newer answer is the current one).
-    if (isPendingQuizGradeRetired(partition, entry)) return unavailable();
+    // is not shown (the newer answer is the current one). GTP V1.1 P3 (GT-06): the same for a
+    // key another tab's retake replaced, decided by the durable lineage.
+    if (isQuizGradeSettlementStale(partition, entry)) {
+      retirePendingQuizGrade(partition, entry);
+      onReplaced?.();
+      return unavailable();
+    }
     if (!grade.ok && grade.learnerChanged) {
       // B2: refused, nothing recorded; the view re-mounts under the new learner.
       removePendingQuizGrade(partition, entry);
@@ -339,8 +354,14 @@ function noteQuizTerminal(
 /** B4: whether a record state is a lineage refusal's (`lineageRecordOf`). */
 function isLineageRecordState(
   state: string | null,
-): state is 'answered_elsewhere' | 'superseded' | 'already_superseded' {
-  return state === 'answered_elsewhere' || state === 'superseded' || state === 'already_superseded';
+): state is 'answered_elsewhere' | 'superseded' | 'already_superseded' | 'attempt_resolved' {
+  return (
+    state === 'answered_elsewhere' ||
+    state === 'superseded' ||
+    state === 'already_superseded' ||
+    // GTP V1.1 P3 (I-1): a fresh retake of an already resolved attempt.
+    state === 'attempt_resolved'
+  );
 }
 
 /** K1: a definitive refusal's record (unrecorded, not retried), as a retry reports it. */
@@ -389,9 +410,17 @@ export function syncPendingQuizGrade(
 ): Promise<PendingQuizGradeSync> {
   const running = quizGradeRetries.get(entry.submissionKey);
   if (running) return running;
-  // B4: a reply for an entry retired meanwhile (a newer answer) writes nothing.
+  const stale = (): boolean => isQuizGradeSettlementStale(partition, entry);
+  // GTP V1.1 P3 (GT-06): a replaced attempt's entry is not retried at all (the backend answers
+  // "superseded" for it): it is retired here, as the page that replaced it would have done.
+  if (isQuizGradeSuperseded(partition, entry)) {
+    retirePendingQuizGrade(partition, entry);
+    return Promise.resolve({ record: null, results: null });
+  }
+  // B4: a reply for an entry retired meanwhile (a newer answer) writes nothing. P3 (GT-06):
+  // nor one the durable lineage says another answer replaced (in this tab or another).
   const keep = (recordState: string | null) => {
-    if (isPendingQuizGradeRetired(partition, entry)) return;
+    if (isQuizGradeSettlementStale(partition, entry)) return;
     savePendingQuizGrade(partition, {
       ...entry,
       ...(recordState !== null ? { recordState } : {}),
@@ -414,8 +443,13 @@ export function syncPendingQuizGrade(
       },
       fetchImpl,
     );
-    // B4 (R3-06): a late reply for a retired key settles and shows nothing.
-    if (isPendingQuizGradeRetired(partition, entry)) return { record: null, results: null };
+    // B4 (R3-06): a late reply for a retired key settles and shows nothing. GTP V1.1 P3
+    // (GT-06): the durable lineage decides it for another tab's retake too.
+    if (stale()) {
+      // …and a reply that still came back for it leaves nothing to retry.
+      retirePendingQuizGrade(partition, entry);
+      return { record: null, results: null };
+    }
     if (!grade.ok && grade.learnerChanged) {
       removePendingQuizGrade(partition, entry);
       return { record: null, results: null };
@@ -1195,6 +1229,9 @@ function QuizViewBody({
   const { t, locale } = useI18n();
   // B2: the learner this view belongs to, bound at mount (the key re-mounts on a change).
   const [boundLearnerKey] = useState(learnerKey);
+  // GTP V1.1 P3 follow-up (GT-04): the same learner as a binding (key, partition, identity
+  // epoch): a RETRIED grade is shown only under it, exactly like a first one.
+  const [binding] = useState(() => bindLearner(stageId, learnerKey));
 
   const [phase, setPhase] = useState<Phase>('not_started');
   const [answers, setAnswers] = useState<Record<string, string | string[]>>({});
@@ -1214,7 +1251,24 @@ function QuizViewBody({
   const shownSubmissionRef = useRef<string | null>(null);
   const [runtimeGate, setRuntimeGate] = useState<QuizRuntimeGate>({ status: 'loading' });
   const [hydrationVersion, setHydrationVersion] = useState(0);
+  /**
+   * GTP fix-plan V1.1 B-review Major 4: "see that attempt" after an answered-elsewhere or
+   * already-superseded refusal (as the activity panel): read by key (the shown attempt's own
+   * key, or the lineage's newest key), shown only, never stored.
+   */
+  const [thatAttempt, setThatAttempt] = useState<
+    null | 'loading' | 'unavailable' | QuestionResult[]
+  >(null);
   const [retrying, setRetrying] = useState(false);
+  /** P3 (RN-21): the resolved attempt's keyed read ran for the record on screen (once). */
+  const resolvedReadRef = useRef(false);
+  /**
+   * GTP V1.1 P3 follow-up (GT-06): another tab changed this quiz's lineage while this view's
+   * own submit or grade transition was running. The notice could not re-read then (a re-run of
+   * the grading effect would persist a second review record); it is kept here, and the re-read
+   * runs the moment that transition settles.
+   */
+  const reconcileAfterGradeRef = useRef(false);
   const viewLifetimeRef = useRef<QuizViewLifetime | null>(null);
   viewLifetimeRef.current ??= createQuizViewLifetime();
   const viewLifetime = viewLifetimeRef.current;
@@ -1243,6 +1297,13 @@ function QuizViewBody({
       .then(({ attemptId: nextAttemptId, state }) => {
         if (cancelled) return;
         const next = quizViewStateFromAttempt(state);
+        // GTP V1.1 P3 (GT-06): a re-hydration (another tab changed this quiz's lineage) shows
+        // the attempt it reads NOW; nothing of the attempt shown before is carried over.
+        setLearnerRecord(null);
+        setAnswerAgain(false);
+        setThatAttempt(null);
+        shownSubmissionRef.current = null;
+        resolvedReadRef.current = false;
         setPhase(next.phase);
         setAnswers(next.answers);
         // Under a learner grant a stored result is client-written and untrusted:
@@ -1255,8 +1316,50 @@ function QuizViewBody({
         // recorded grade is read back by key (the backend's results, shown and never stored),
         // also on every later reload. No record, or no answer: today's review.
         if (!learner || next.phase !== 'reviewing' || !nextAttemptId) return;
-        const terminal = loadQuizTerminal(openActivityPartition(), { stageId, sceneId });
-        if (!terminal || terminal.submissionKey !== nextAttemptId) return;
+        const partition = openActivityPartition();
+        const terminal = loadQuizTerminal(partition, { stageId, sceneId });
+        if (!terminal || terminal.submissionKey !== nextAttemptId) {
+          // GTP V1.1 P3 (I-1, GT-06): the scene keeps ONE terminal record, its latest settled
+          // key. When that is a LATER attempt than the review on screen, the shown attempt may
+          // have been replaced (a retake in another tab or on another device): it is asked of
+          // the backend by its own key. Superseded: the lineage's current attempt is shown;
+          // recorded: its grade is restored; unknown: today's review. B3's rule is kept
+          // otherwise: no record at all, or an older one, asks nothing.
+          if (!terminal || !isLaterQuizAttempt(terminal.submissionKey, nextAttemptId)) return;
+          // A live grade of this very attempt still waiting in the outbox is left to its own
+          // retry (a replaced one is retired by it, never retried).
+          if (
+            pendingQuizGrades(partition, { stageId, sceneId }).some(
+              (entry) =>
+                entry.submissionKey === nextAttemptId && !isQuizGradeSuperseded(partition, entry),
+            )
+          ) {
+            return;
+          }
+          const recover = async (key: string, follow: boolean): Promise<void> => {
+            const result = await readLearnerSubmission({
+              stageId,
+              sceneId,
+              submissionKey: key,
+              learnerKey: boundLearnerKey,
+            });
+            if (cancelled) return;
+            if (result.kind !== 'read' || result.read.superseded) {
+              const current = result.kind === 'read' ? result.read.currentSubmissionKey : null;
+              if (follow && current) await recover(current, false);
+              return;
+            }
+            const grade = result.read.grade;
+            if (result.read.recordState !== 'recorded' || !grade) return;
+            const restored = quizResultsFromLearnerGrade(questionsRef.current, grade);
+            if (!restored) return;
+            shownSubmissionRef.current = key;
+            setResults(restored);
+            setLearnerRecord(learnerGradeRecordOf(grade));
+          };
+          void recover(nextAttemptId, true);
+          return;
+        }
         shownSubmissionRef.current = terminal.submissionKey;
         if (terminal.lineage) {
           setLearnerRecord(lineageRecordOf(terminal.lineage));
@@ -1353,6 +1456,7 @@ function QuizViewBody({
       // GTP final review fix 1 (c): only on a new-content Stage (`remoteLearnerQuizResults`).
       if (learner) {
         let record: LearnerGradeRecord | null = null;
+        let replaced = false;
         const remote = await remoteLearnerQuizResults({
           stageId,
           sceneId,
@@ -1362,13 +1466,39 @@ function QuizViewBody({
           onRecord: (next) => {
             record = next;
           },
+          onReplaced: () => {
+            replaced = true;
+          },
           learnerKey: boundLearnerKey,
         });
         if (cancelled) return;
+        // GTP V1.1 P3 follow-up (GT-06): another tab's retake replaced this attempt while its
+        // grade was in flight. The reply settles nothing: no review is written for the replaced
+        // attempt (a late write can roll over onto the retake's own record), and the CURRENT
+        // attempt is read now, by its key — the reconciliation the notice would have run, so
+        // the learner needs neither a reload, nor a second notice, nor another grading post.
+        // The transition is declared over first (the loading gate, not a grading phase): a
+        // re-read under `grading` would run this effect again, with no attempt.
+        if (replaced) {
+          reconcileAfterGradeRef.current = true;
+          setRuntimeGate({ status: 'loading' });
+          setPhase('reviewing');
+          return;
+        }
         if (remote) {
           // Fix 6: the backend's results (or "grading unavailable"), never a second grade.
           if (!attemptId) {
             setRuntimeGate({ status: 'error' });
+            return;
+          }
+          // GTP V1.1 P3 follow-up (GT-04): no record means the reply was DROPPED — the browser
+          // no longer belongs to the learner this view was mounted under (a sign-out, another
+          // learner), as `remoteLearnerQuizResults` decides from the cookie. Nothing of it is
+          // shown or written: no review record, no "shown" attempt; its entry is left to be
+          // retried under its own key, and the identity watcher re-keys the view.
+          if (record === null) {
+            setResults(remote);
+            setPhase('reviewing');
             return;
           }
           // GT-13 (D2): an unrecorded grade is shown as "not saved yet", never as recorded.
@@ -1494,6 +1624,8 @@ function QuizViewBody({
    */
   const handleAnswerAgain = useCallback(async () => {
     if (!attemptId || !learnerRecord || learnerRecord.recorded) return;
+    // P3 (RN-21): a resolved attempt stands; it is seen (`seeThatAttempt`), never superseded.
+    if (learnerRecord.recordState === 'attempt_resolved') return;
     const shownKey = shownSubmissionRef.current ?? attemptId;
     let current = learnerRecord.currentSubmissionKey ?? null;
     // GTP fix-plan V1.1 B-review minor 3: a "superseded" refusal names no newer key: the
@@ -1530,6 +1662,11 @@ function QuizViewBody({
         // Challenge fix 4 (GT-04): only this learner's attempts of this quiz (the current
         // attempt's lineage: the attempt and its retakes); never another entry of the scene.
         if (rootAttemptId(entry.submissionKey) !== rootAttemptId(attemptId)) continue;
+        // GTP V1.1 P3 (GT-06): a replaced attempt's entry is retired, never noted or retried.
+        if (isQuizGradeSuperseded(partition, entry)) {
+          retirePendingQuizGrade(partition, entry);
+          continue;
+        }
         if (
           shownSubmissionRef.current === null &&
           entry.submissionKey === attemptId &&
@@ -1550,7 +1687,11 @@ function QuizViewBody({
           );
         }
         void syncPendingQuizGrade(partition, entry, questionsRef.current).then((synced) => {
-          if (!active || shownSubmissionRef.current !== entry.submissionKey) return;
+          // GTP V1.1 P3 follow-up (GT-04): a retried reply is shown only under the learner
+          // this view was mounted under, exactly like a first grade — decided from the cookie
+          // at reply time, before the identity watcher could notice a change.
+          if (!active || !isLearnerBindingCurrent(binding)) return;
+          if (shownSubmissionRef.current !== entry.submissionKey) return;
           if (phaseRef.current !== 'reviewing') return;
           setAnswerAgain(quizGradeNeedsAnswerAgain(partition, entry));
           if (synced.record) setLearnerRecord(synced.record);
@@ -1564,7 +1705,51 @@ function QuizViewBody({
       active = false;
       window.removeEventListener('online', retry);
     };
-  }, [attemptId, sceneId, stageId]);
+  }, [attemptId, binding, hydrationVersion, sceneId, stageId]);
+
+  // GTP V1.1 P3 (I-1, GT-06): another tab of this browser changed this quiz's lineage (its
+  // terminal record, its retake lineage, or settled/retired one of its pending grades): what
+  // is shared and durable is re-read (the runtime store, the terminal record), so a replaced
+  // attempt's grade and its "answer again" never linger here.
+  useEffect(
+    () =>
+      subscribeLearnerStorage((change) => {
+        if (
+          change.partition !== openActivityPartition() ||
+          change.stageId !== stageId ||
+          change.sceneId !== sceneId
+        ) {
+          return;
+        }
+        if (
+          change.kind !== 'quizterminal' &&
+          change.kind !== 'quizlineage' &&
+          change.kind !== 'syncmeta' &&
+          !(change.kind === 'quizgrade' && change.removed)
+        ) {
+          return;
+        }
+        // Mid-submit, this view's own transition settles it (a re-run of the grading effect
+        // would persist a second review record). GTP V1.1 P3 follow-up (GT-06): the notice is
+        // KEPT, not lost, and the re-read runs the moment that transition settles.
+        if (phaseRef.current === 'submitting' || phaseRef.current === 'grading') {
+          reconcileAfterGradeRef.current = true;
+          return;
+        }
+        setHydrationVersion((version) => version + 1);
+      }),
+    [sceneId, stageId],
+  );
+
+  // GTP V1.1 P3 follow-up (GT-06): the notice kept mid-submit or mid-grade runs once this
+  // view's own transition has settled. Until then the old reply could only be dropped, and
+  // "grading unavailable" stayed on screen until another notice happened to arrive.
+  useEffect(() => {
+    if (phase === 'submitting' || phase === 'grading') return;
+    if (!reconcileAfterGradeRef.current) return;
+    reconcileAfterGradeRef.current = false;
+    setHydrationVersion((version) => version + 1);
+  }, [phase]);
 
   // One scoring rule (shared with completion and tutor summaries): `unavailable`
   // leaves the denominator, `unanswered` counts with 0.
@@ -1574,19 +1759,12 @@ function QuizViewBody({
       ? learnerRecord.recordState
       : null;
 
-  /**
-   * GTP fix-plan V1.1 B-review Major 4: "see that attempt" after an answered-elsewhere or
-   * already-superseded refusal (as the activity panel): read by key (the shown attempt's own
-   * key, or the lineage's newest key), shown only, never stored.
-   */
-  const [thatAttempt, setThatAttempt] = useState<
-    null | 'loading' | 'unavailable' | QuestionResult[]
-  >(null);
   const seeThatAttempt = useCallback(async () => {
     if (!learnerRecord || !lineageState || lineageState === 'superseded') return;
     const shownKey = shownSubmissionRef.current ?? attemptId;
+    // P3: a resolved refusal, like an already-superseded one, is shown by the lineage's key.
     const key =
-      lineageState === 'already_superseded'
+      lineageState === 'already_superseded' || lineageState === 'attempt_resolved'
         ? (learnerRecord.currentSubmissionKey ?? shownKey)
         : shownKey;
     if (!key) return;
@@ -1604,6 +1782,37 @@ function QuizViewBody({
   useEffect(() => {
     if (!lineageState) setThatAttempt(null);
   }, [lineageState]);
+
+  /**
+   * GTP V1.1 P3 (I-1, RN-21 server-enforced): a retake refused as `attempt_resolved` named an
+   * attempt that is already resolved. That attempt is the lineage's CURRENT one: it is read by
+   * key and shown in the retake's place (the learner's "see that attempt"), and nothing is
+   * answered again. No answer: the note and its button stay.
+   */
+  useEffect(() => {
+    const key = lineageState === 'attempt_resolved' ? learnerRecord?.currentSubmissionKey : null;
+    if (!key || resolvedReadRef.current) return;
+    let active = true;
+    resolvedReadRef.current = true;
+    void readLearnerSubmission({
+      stageId,
+      sceneId,
+      submissionKey: key,
+      learnerKey: boundLearnerKey,
+    }).then((result) => {
+      if (!active) return;
+      const grade = result.kind === 'read' && !result.read.superseded ? result.read.grade : null;
+      const restored = grade ? quizResultsFromLearnerGrade(questionsRef.current, grade) : null;
+      if (!grade || !restored) return;
+      shownSubmissionRef.current = key;
+      setResults(restored);
+      setLearnerRecord(learnerGradeRecordOf(grade));
+      setThatAttempt(null);
+    });
+    return () => {
+      active = false;
+    };
+  }, [boundLearnerKey, learnerRecord, lineageState, sceneId, stageId]);
 
   const scoreSummary = useMemo(
     () => summarizeQuizResults(questions, results),
@@ -1861,7 +2070,7 @@ function QuizViewBody({
                       )}
                     </div>
                   )}
-                  {(lineageState || answerAgain) && (
+                  {(lineageState ? !isTerminalLineage(lineageState) : answerAgain) && (
                     <button
                       type="button"
                       onClick={() => void handleAnswerAgain()}

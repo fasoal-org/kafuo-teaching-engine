@@ -32,11 +32,12 @@ export const NON_DEVELOPMENT_DROPPED_ACTIONS: readonly string[] = [
 export const NON_DEVELOPMENT_STRIPPED_FIELDS: Readonly<Record<string, readonly string[]>> = {
   spotlight: ['target', 'anchor'],
   laser: ['target', 'anchor'],
-  wb_draw_text: ['formation', 'region'],
-  wb_draw_latex: ['formation', 'region'],
-  wb_draw_line: ['from', 'to', 'relation', 'label', 'region'],
-  wb_draw_shape: ['region'],
-  wb_draw_table: ['region'],
+  wb_draw_text: ['formation', 'region', 'anchor'],
+  wb_draw_latex: ['formation', 'region', 'anchor'],
+  wb_draw_line: ['from', 'to', 'relation', 'label', 'region', 'anchor'],
+  wb_draw_shape: ['region', 'anchor'],
+  wb_draw_table: ['region', 'anchor'],
+  wb_delete: ['anchor'],
 };
 
 /** The speech provenance field only a development version records (stripped elsewhere). */

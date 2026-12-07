@@ -643,6 +643,20 @@ export class ActionEngine {
   }
 
   /**
+   * GTP V1.1 P6 (V11-03): clear every live effect governed by a media-time cap (a laser,
+   * or a spotlight without a following speech) at an unbounded interactive wait boundary
+   * (activity, learner pause, discussion, play_video), so linear playback after short
+   * waits (~200 ms) matches `effectsAliveAt` seek semantics exactly while preserving
+   * uncapped speech-held spotlights across learner pauses.
+   */
+  clearCappedEffects(): void {
+    for (const kind of Object.keys(this.liveEffects) as EffectKind[]) {
+      const live = this.liveEffects[kind];
+      if (live && live.remainingMs !== null) this.clearEffect(kind);
+    }
+  }
+
+  /**
    * The following speech will not end normally (a learner interrupt): a held effect gets
    * the fixed fallback from now instead, as before the hold rule, so it never lingers.
    */
@@ -674,6 +688,7 @@ export class ActionEngine {
   setEffectSpeed(speed: number): void {
     const next = speed > 0 && Number.isFinite(speed) ? speed : 1;
     this.effectSpeed = next;
+    useCanvasStore.getState().setEffectPlaybackRate?.(next);
     for (const kind of Object.keys(this.liveEffects) as EffectKind[]) {
       const live = this.liveEffects[kind];
       if (!live) continue;
@@ -873,6 +888,10 @@ export class ActionEngine {
     this.effectToken += 1;
     const plan = lifetime ?? { holdUntilSpeechEnd: false, capMs: EFFECT_FALLBACK_MS };
     const speed = plan.speed && plan.speed > 0 ? plan.speed : this.effectSpeed;
+    // GTP V1.1 P6 blocker 1: the overlay's exit fade runs at the speed this effect lives
+    // at. Set here, not only on a speed change: a playback that STARTS above 1× never calls
+    // `setEffectSpeed`, so the fade stayed at wall-clock length and ended late in media time.
+    useCanvasStore.getState().setEffectPlaybackRate?.(speed);
     const live: LiveEffect = {
       token: this.effectToken,
       held: plan.holdUntilSpeechEnd,

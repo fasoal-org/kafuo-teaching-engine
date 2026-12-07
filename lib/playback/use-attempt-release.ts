@@ -21,6 +21,7 @@ import {
   fetchReleasedScene,
   heldMarkerOf,
   requestShowSolution,
+  startActivityPause,
   TE_WEB_LEARNER_CAPABILITIES,
   withReleasedScene,
   type HeldMarker,
@@ -200,12 +201,17 @@ export function useAttemptRelease(
   const takenRef = useRef<TakenRelease | null>(null);
 
   // Every entry into a held scene: one re-read (a release recorded since, e.g. the
-  // exercise's attempt quiz answered meanwhile). Staying on the scene asks no more.
+  // exercise's attempt quiz answered meanwhile), AND for a pause-gated `slide_try`
+  // (non-Math or unknown-subject / SECTION) start the server-observed pause window (GT-01d).
+  const pauseGated = held?.showSolutionAfterPause === true;
   useEffect(() => {
     entryRef.current += 1;
     if (!heldActivityId || !stageId || !sceneId) return;
+    if (pauseGated) {
+      void startActivityPause({ stageId, sceneId, activityId: heldActivityId, learnerKey });
+    }
     void refreshReleasedScene(stageId, sceneId, fetch, beforeSwap(null));
-  }, [beforeSwap, heldActivityId, sceneId, stageId]);
+  }, [beforeSwap, heldActivityId, learnerKey, pauseGated, sceneId, stageId]);
 
   // D3-review M1: the deferred re-read runs once no activity of the scene is open (and,
   // D3-review-2, no live session runs), unless Done or a recap took it.

@@ -48,13 +48,17 @@ import {
   type AcademicActivityCode,
 } from '@/lib/interaction/activity';
 import {
-  bindableGuideItem,
+  asksSameTaskAs,
+  bindableGuideItemsForOutline,
   dropUnstatedTaskSemantics,
+  promptNamesItem,
   rationaleRevealsAnswer,
+  resolveGuideBinding,
   statesGuideWrittenAnswer,
   verifyActivityBinding,
   type BindableGuideItem,
 } from '@/lib/server/teaching-package/activity-key-authority';
+import { normalizeGuideText } from '@/lib/server/teaching-package/guide-answer-compare';
 import {
   isHeldCandidateSlide,
   type BoundaryActionInput,
@@ -62,6 +66,7 @@ import {
 import { isDevelopmentTeachingModel } from '@/lib/server/teaching-package/book-coverage';
 import { withoutBookStatement } from '@/lib/server/teaching-package/check-quiz-keys';
 import type { GuideAnswerGuard } from '@/lib/server/teaching-package/guide-answer-guard';
+import { parseGuideLabel } from '@/lib/server/teaching-package/guide-answers';
 import { subjectTeachingSkillFor } from '@/lib/server/teaching-package/subject-teaching-skills';
 import type { SceneOutline } from '@/lib/types/generation';
 
@@ -77,6 +82,11 @@ export type ActivityGateCode =
    */
   | 'ACTIVITY_REQUIRED_UNSCORED'
   /**
+   * V11-02 (owner ruling C-R): a required assessment (`independent_application`) was dropped,
+   * retyped to an optional pattern, or stripped during repair/regeneration/insertion.
+   */
+  | 'ACTIVITY_REQUIRED_DROPPED'
+  /**
    * GTP fix-plan V1.1 D1: an authored recheck (`conditional`) not directly after the clean,
    * non-conditional activity it names (misplaced, chained, or its original fails the gate):
    * it could never play, so it leaves.
@@ -85,9 +95,26 @@ export type ActivityGateCode =
 
 export interface ActivityGateFinding {
   code: ActivityGateCode;
-  /** The action's index in the checked list (identity only). */
+  /** The action's index in the checked list (identity only; -1 when a required activity was omitted). */
   index: number;
   type: 'pause' | 'activity';
+}
+
+/**
+ * V11-02 / C-R: one required assessment obligation (`independent_application`) carried by a
+ * scene before repair, regeneration, insertion, or governed edits. Must survive with its
+ * required pattern, trusted authority, response form, and release class — never silently
+ * dropped or retyped to an optional activity.
+ */
+export interface RequiredAssessmentObligation {
+  pattern: 'independent_application';
+  inputType?: string;
+  /** Canonical task/source binding identity when known (e.g. `guide_item:u-1:1:A`, `calculation`). */
+  taskIdentity?: string;
+  sourceContentUnitIds?: string[];
+  learningObjectives?: string[];
+  /** Normalized substantive topic/objective words from the required task prompt/source. */
+  objectiveWords?: string[];
 }
 
 export interface ActivityGate {
@@ -96,7 +123,7 @@ export interface ActivityGate {
   /** True when a re-ask can help (anything but the non-slide removal). */
   reaskable(findings: readonly ActivityGateFinding[]): boolean;
   /** The one re-ask's correction: codes and fixed instructions only. */
-  correction(findings: readonly ActivityGateFinding[]): string;
+  correction(findings: readonly ActivityGateFinding[], actions?: readonly Action[]): string;
   /** The narration without the failing pauses/activities (the SAME array when none fail). */
   strip(actions: readonly Action[], findings: readonly ActivityGateFinding[]): Action[];
   /**
@@ -105,6 +132,8 @@ export interface ActivityGate {
    * ACTIVITY_OPTION_RATIONALE_DROPPED, never a re-ask or a removal).
    */
   rationaleLeaks(actions: readonly Action[]): boolean;
+  /** GT-05a / V11-02: the slide's own bindable guide items for objective/identity matching. */
+  readonly bindableItems?: readonly BindableGuideItem[];
 }
 
 type ModelLike = { key?: string | null; version?: string | null } | null | undefined;
@@ -133,6 +162,8 @@ const FIX_OF: Record<ActivityGateCode, string> = {
   ACTIVITY_NON_SLIDE_SCENE: 'a pause or an activity belongs on a slide only',
   ACTIVITY_REQUIRED_UNSCORED:
     'an independent application is checked: give it a key that is the approved answer of the book item it names in its authority, or a graded open answer bound to a teacher-guide proof or possible answer',
+  ACTIVITY_REQUIRED_DROPPED:
+    'keep every required independent_application assessment with a trusted authority binding for the same learning objective; never drop it or retype it to an optional pattern',
   ACTIVITY_CONDITIONAL_INVALID:
     'a recheck ("conditional") comes directly after the checked activity it names, which must itself pass; never a recheck of a recheck',
 };
@@ -163,6 +194,51 @@ function mathSkillOf(model: ModelLike, subject: string | null | undefined): 'v6'
     : undefined;
 }
 
+/** Whether an action is a REQUIRED assessment (`independent_application`), valid or not. */
+export function isRequiredAssessmentActivity(action: {
+  type?: unknown;
+  pattern?: unknown;
+}): boolean {
+  return action.type === 'activity' && REQUIRED_PATTERNS.has(String(action.pattern));
+}
+
+/** The MATH rules that say an activity may not stay without a verified key (never practice). */
+const KEY_REQUIRED_CODES: ReadonlySet<string> = new Set([
+  'ACTIVITY_MATH_STEP_KEY_UNVERIFIED',
+  'ACTIVITY_MATH_GUIDED_PRACTICE_DEFERRED',
+  'ACTIVITY_MATH_DEC12_PENDING',
+]);
+
+/**
+ * Owner ruling C-R, for a writer other than generation (the editor save path): the form an
+ * OPTIONAL activity without trusted answer authority is kept in. The SAME labelling as
+ * `strip` (acknowledged, key / binding / generated explanation out, `practice: 'ungraded'`;
+ * an ack-only pattern is acknowledged without the practice label). `null` when it may not
+ * stay in that form: a required activity (never converted), a shape that is still invalid,
+ * or a MATH pattern that needs a verified key. Only the rules about a missing key are read
+ * here (never the leak or pause rules: they are not authority rules). Pure.
+ */
+export function optionalPracticeFormOf(
+  model: ModelLike,
+  subject: string | null | undefined,
+  activity: Extract<Action, { type: 'activity' }>,
+): Extract<Action, { type: 'activity' }> | null {
+  if (REQUIRED_PATTERNS.has(String(activity.pattern))) return null;
+  const ungraded = ungradedActivity(activity);
+  if (activityStructureProblems(ungraded as unknown as Record<string, unknown>).length > 0) {
+    return null;
+  }
+  const mathSkill = mathSkillOf(model, subject);
+  const keyRequired = academicActivityFindings(ungraded, {
+    subject,
+    ...(mathSkill ? { mathSkill } : {}),
+    keyAuthority: null,
+  }).some((finding) => KEY_REQUIRED_CODES.has(finding.code));
+  if (keyRequired) return null;
+  if (ACK_ONLY_PATTERNS.has(String(activity.pattern))) return ungraded;
+  return { ...ungraded, practice: 'ungraded' } as Extract<Action, { type: 'activity' }>;
+}
+
 /**
  * The gate for one scene's narration, or `null` (nothing to judge) for every version other
  * than the development one.
@@ -178,20 +254,9 @@ export function activityGateFor(
   const slide = outline.type === 'slide';
   const plan = guard ? guard.planOf(outline.id) : undefined;
   const guarded = guard && plan ? guard : null;
-  // GTP fix-plan V1.1 C2: the items an activity of this slide may be bound to (its keyed
-  // items, the check items it asks before their try, its reference items), each with its
-  // own book question text. Value matching alone never binds (GT-05 residual).
-  const bindable: BindableGuideItem[] = plan
-    ? [...(plan.items ?? []), ...(plan.beforeTry ?? []), ...(plan.modelAnswers ?? [])]
-        .filter((item) => typeof item?.contentUnitId === 'string')
-        .map((item) =>
-          bindableGuideItem(
-            item,
-            guard?.itemQuestionText?.(item) ?? '',
-            guard?.itemQuestionIsOwn?.(item) ?? true,
-          ),
-        )
-    : [];
+  // GTP fix-plan V1.1 C2 / GT-05a: the items an activity of this slide may be bound to
+  // (shared builder with grade-time `learner-activity.ts` so scope matches 1:1).
+  const bindable: BindableGuideItem[] = bindableGuideItemsForOutline(guard, outline.id);
   /** The academic and guide-leak codes of one structurally valid activity. */
   const activityCodes = (activity: Extract<Action, { type: 'activity' }>): ActivityGateCode[] => {
     const verified = verifyActivityBinding(activity, bindable);
@@ -264,6 +329,7 @@ export function activityGateFor(
     return found;
   };
   return {
+    bindableItems: bindable,
     rationaleLeaks(actions) {
       if (!slide) return false;
       return actions.some((action) => {
@@ -400,12 +466,22 @@ export function activityGateFor(
           finding.code !== 'ACTIVITY_CONDITIONAL_INVALID',
       );
     },
-    correction(findings) {
+    correction(findings, actions) {
       const codes = [...new Set(findings.map((finding) => finding.code))];
-      return [
-        'CORRECTION (in-slide activities and pauses; fix or leave them out, keep the speech):',
-        ...codes.map((code) => `- ${code}: ${FIX_OF[code]}.`),
-      ].join('\n');
+      const touchesRequired =
+        codes.includes('ACTIVITY_REQUIRED_UNSCORED') ||
+        codes.includes('ACTIVITY_REQUIRED_DROPPED') ||
+        (actions !== undefined &&
+          findings.some((finding) => {
+            const action = actions[finding.index] as
+              | { type?: string; pattern?: unknown }
+              | undefined;
+            return action?.type === 'activity' && REQUIRED_PATTERNS.has(String(action.pattern));
+          }));
+      const header = touchesRequired
+        ? 'CORRECTION (in-slide activities and pauses; preserve every required independent_application assessment with a trusted authority binding for the same objective — never drop or retype it to an optional pattern; fix optional activities or leave optional ones out, keep the speech):'
+        : 'CORRECTION (in-slide activities and pauses; fix or leave them out, keep the speech):';
+      return [header, ...codes.map((code) => `- ${code}: ${FIX_OF[code]}.`)].join('\n');
     },
     strip(actions, findings) {
       if (findings.length === 0) return actions as Action[];
@@ -500,14 +576,21 @@ export function authorityMissingFindings(
 /** C1-refusal: the code of the blocking issue {@link activityAuthorityMissingIssue} writes. */
 export const ACTIVITY_AUTHORITY_MISSING_CODE = 'ACTIVITY_AUTHORITY_MISSING';
 
-/** C1-refusal: the reviewer's blocking scene issue for a required activity kept unscored. */
-export function activityAuthorityMissingIssue(findings: readonly ActivityGateFinding[]): {
+/** C1-refusal / V11-02: the reviewer's blocking scene issue for a required activity kept unscored or dropped. */
+export function activityAuthorityMissingIssue(
+  findings: readonly ActivityGateFinding[],
+  obligations?: readonly RequiredAssessmentObligation[],
+): {
   code: 'ACTIVITY_AUTHORITY_MISSING';
   message: string;
+  requiredObligations?: RequiredAssessmentObligation[];
 } {
   return {
     code: 'ACTIVITY_AUTHORITY_MISSING',
     message: `a required in-slide activity (independent application) has no trusted answer authority (${activityGateCodes(findings).join(', ')}); it is kept unscored and must be bound to a book item or replaced before the lesson is validated`,
+    ...(obligations && obligations.length > 0
+      ? { requiredObligations: obligations.map((item) => ({ ...item })) }
+      : {}),
   };
 }
 
@@ -635,14 +718,24 @@ export function activityRemovalIssue(removed: readonly ActivityGateFinding[]): {
 export function gateTrimmedNarration(
   gate: ActivityGate | null,
   actions: Action[],
+  options: { requiredObligations?: readonly RequiredAssessmentObligation[] } = {},
 ): { actions: Action[] | null; codes: string[] } {
   if (!gate) return { actions, codes: [] };
   const tagsDropped = hasMisplacedActivityTags(actions);
   const rationalesDropped = gate.rationaleLeaks(actions);
   const findings = gate.check(actions);
+  const stripped = findings.length > 0 ? gate.strip(actions, findings) : actions;
+  const missingAuthority = authorityMissingFindings(actions, findings);
+  const missingRequired = unsatisfiedRequiredObligationFindings(
+    options.requiredObligations ?? [],
+    stripped,
+    missingAuthority,
+    gate.bindableItems,
+  );
   if (
     removalFindings(findings).length > 0 ||
-    authorityMissingFindings(actions, findings).length > 0
+    missingAuthority.length > 0 ||
+    missingRequired.length > 0
   ) {
     return { actions: null, codes: [] };
   }
@@ -652,7 +745,579 @@ export function gateTrimmedNarration(
   }
   if (tagsDropped) codes.push(ACTIVITY_OPTION_TAG_DROPPED);
   if (rationalesDropped) codes.push(ACTIVITY_OPTION_RATIONALE_DROPPED);
-  return { actions: findings.length > 0 ? gate.strip(actions, findings) : actions, codes };
+  return { actions: stripped, codes };
+}
+
+const OBJECTIVE_STOPWORDS = new Set(
+  [
+    'the',
+    'and',
+    'for',
+    'with',
+    'from',
+    'that',
+    'this',
+    'what',
+    'find',
+    'solve',
+    'compute',
+    'calculate',
+    'evaluate',
+    'question',
+    'answer',
+    'value',
+    'result',
+    'احسب',
+    'أوجد',
+    'اوجد',
+    'ناتج',
+    'قيمة',
+    'السؤال',
+    'سؤال',
+    'تمرين',
+    'تدرّب',
+    'تدرب',
+    'الاجابة',
+    'الإجابة',
+    'الجواب',
+    'الذي',
+    'التي',
+    'هذا',
+    'هذه',
+    'على',
+    'الى',
+    'إلى',
+    'لماذا',
+    'كيف',
+    'ماذا',
+    'كم',
+  ].map((word) => normalizeGuideText(word)),
+);
+
+function objectiveWordsOf(text: string): string[] {
+  const words = normalizeGuideText(text)
+    .split(/\s+/u)
+    .map((word) => (word.startsWith('ال') && word.length >= 5 ? word.slice(2) : word))
+    .filter((word) => word.length >= 3 && !/^\d+$/u.test(word) && !OBJECTIVE_STOPWORDS.has(word));
+  return [...new Set(words)];
+}
+
+function actionObjectiveRefsOf(action: Action, matchedItem?: BindableGuideItem): Set<string> {
+  const refs = new Set<string>();
+  const record = action as unknown as Record<string, unknown>;
+  for (const key of ['objectiveRef', 'learningObjectiveRef'] as const) {
+    const val = record[key];
+    if (typeof val === 'string' && val.trim()) refs.add(val.trim());
+  }
+  if (Array.isArray(record.learningObjectives)) {
+    const normalized = normalizeLearningObjectives(
+      record.learningObjectives as readonly LearningObjectiveLike[],
+    );
+    for (const ref of normalized.refs) refs.add(ref);
+  }
+  if (matchedItem) {
+    const itemRecord = matchedItem as unknown as Record<string, unknown>;
+    for (const key of ['objectiveRef', 'learningObjectiveRef'] as const) {
+      const val = itemRecord[key];
+      if (typeof val === 'string' && val.trim()) refs.add(val.trim());
+    }
+  }
+  return refs;
+}
+
+function sameObjectiveEvidence(
+  obligation: RequiredAssessmentObligation,
+  candWords: ReadonlySet<string>,
+  candObjectiveRefs: ReadonlySet<string>,
+): boolean {
+  const obRefs = obligation.learningObjectives ?? [];
+  if (obRefs.length > 0 && candObjectiveRefs.size > 0) {
+    return obRefs.some((ref) => candObjectiveRefs.has(ref));
+  }
+  const obWords = obligation.objectiveWords ?? [];
+  if (obWords.length === 0) return false;
+  const overlap = obWords.filter((word) => candWords.has(word)).length;
+  return overlap >= Math.min(2, obWords.length);
+}
+
+/** Exported for the editor save / review path (`assessment-authority.ts`): the one format. */
+export function guideTaskIdentityOf(
+  item: Pick<BindableGuideItem, 'contentUnitId' | 'number' | 'letter'>,
+): string {
+  return `guide_item:${item.contentUnitId}:${item.number ?? ''}:${item.letter ?? ''}`;
+}
+
+/**
+ * L3 correction B1: a guide task identity's number and letter — the stored form
+ * (`guide_item:<unit>:<number>:<letter>`, unit known) or the label form
+ * (`guide_item_label:<LABEL>`, unit unknown). Null when it is neither or names no number.
+ */
+function guideIdentityLabel(
+  taskIdentity: string | undefined,
+): { unitId: string | null; number: number; letter: string } | null {
+  if (!taskIdentity) return null;
+  if (taskIdentity.startsWith('guide_item_label:')) {
+    const label = parseGuideLabel(taskIdentity.slice('guide_item_label:'.length));
+    return label.number === null
+      ? null
+      : { unitId: null, number: label.number, letter: (label.letter ?? '').toUpperCase() };
+  }
+  if (!taskIdentity.startsWith('guide_item:')) return null;
+  const body = taskIdentity.slice('guide_item:'.length);
+  const letterAt = body.lastIndexOf(':');
+  const numberAt = body.lastIndexOf(':', letterAt - 1);
+  if (letterAt < 0 || numberAt < 0) return null;
+  const number = Number(body.slice(numberAt + 1, letterAt));
+  if (body.slice(numberAt + 1, letterAt) === '' || !Number.isInteger(number)) return null;
+  return {
+    unitId: body.slice(0, numberAt),
+    number,
+    letter: body.slice(letterAt + 1).toUpperCase(),
+  };
+}
+
+/**
+ * L3 correction B1: the two identities name the SAME book item — the same unit when both
+ * know it, the same number and the same letter. Another item of the unit is never the same.
+ */
+function sameGuideItemLabel(a: string | undefined, b: string | undefined): boolean {
+  if (a !== undefined && a === b) return true;
+  const left = guideIdentityLabel(a);
+  const right = guideIdentityLabel(b);
+  if (!left || !right) return false;
+  if (left.unitId !== null && right.unitId !== null && left.unitId !== right.unitId) return false;
+  return left.number === right.number && left.letter === right.letter;
+}
+
+/** L3 correction B1: the ONE slide item a guide task identity names, or null. */
+function guideItemOfIdentity(
+  taskIdentity: string | undefined,
+  bindable: readonly BindableGuideItem[] | undefined,
+): BindableGuideItem | null {
+  const label = guideIdentityLabel(taskIdentity);
+  if (!label || !bindable) return null;
+  const matches = bindable.filter(
+    (item) =>
+      (label.unitId === null || String(item.contentUnitId) === label.unitId) &&
+      item.number === label.number &&
+      (item.letter ?? '').toUpperCase() === label.letter,
+  );
+  const distinct = new Set(matches.map((item) => guideTaskIdentityOf(item)));
+  return distinct.size === 1 ? matches[0]! : null;
+}
+
+function guideUnitIdFromIdentity(taskIdentity: string | undefined): string | null {
+  if (!taskIdentity || !taskIdentity.startsWith('guide_item:')) return null;
+  const parts = taskIdentity.split(':');
+  return parts[1] ? parts[1] : null;
+}
+
+/** Exported for `assessment-authority.ts` (a bank obligation's identity). Unchanged. */
+export function resolveActionTaskInfo(
+  action: Action,
+  bindable?: readonly BindableGuideItem[],
+): {
+  taskIdentity?: string;
+  unitId?: string;
+  matchedItem?: BindableGuideItem;
+} {
+  const record = action as unknown as Record<string, unknown>;
+  const raw = record.authority;
+  const prompt = typeof record.prompt === 'string' ? record.prompt : '';
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    const auth = raw as Record<string, unknown>;
+    if (auth.source === 'guide_item') {
+      const matched = bindable ? resolveGuideBinding(auth, bindable) : null;
+      if (matched) {
+        return {
+          taskIdentity: guideTaskIdentityOf(matched),
+          unitId: String(matched.contentUnitId),
+          matchedItem: matched,
+        };
+      }
+      if (typeof auth.unitId === 'string' && typeof auth.number === 'number') {
+        const letter = typeof auth.letter === 'string' ? auth.letter : '';
+        return {
+          taskIdentity: `guide_item:${auth.unitId}:${auth.number}:${letter}`,
+          unitId: auth.unitId,
+        };
+      }
+      if (typeof auth.item === 'string' && auth.item.trim()) {
+        return { taskIdentity: `guide_item_label:${auth.item.trim().toUpperCase()}` };
+      }
+    }
+    if (auth.source === 'bank' && typeof auth.questionId === 'number') {
+      return {
+        taskIdentity: `bank:${auth.questionId}:${typeof auth.rowVersion === 'number' ? auth.rowVersion : ''}`,
+      };
+    }
+    if (auth.source === 'calculation') {
+      return { taskIdentity: 'calculation' };
+    }
+  }
+  // Unbound initial activity: infer its intended book item when the prompt cites or restates
+  // one of this slide's bindable guide items so an unrelated calculation cannot replace it.
+  if (bindable && bindable.length > 0 && prompt) {
+    const named = bindable.filter((item) => promptNamesItem(prompt, item));
+    if (named.length === 1) {
+      const matched = named[0]!;
+      return {
+        taskIdentity: guideTaskIdentityOf(matched),
+        unitId: String(matched.contentUnitId),
+        matchedItem: matched,
+      };
+    }
+  }
+  return {};
+}
+
+type LearningObjectiveLike =
+  | string
+  | {
+      objectiveRef?: string;
+      snapshot?: { statement?: string; label?: string; context?: string };
+    };
+
+function normalizeLearningObjectives(entries: readonly LearningObjectiveLike[] | undefined): {
+  refs: string[];
+  statements: string[];
+} {
+  const refs: string[] = [];
+  const statements: string[] = [];
+  for (const entry of entries ?? []) {
+    if (typeof entry === 'string') {
+      if (entry.trim()) {
+        refs.push(entry.trim());
+        statements.push(entry.trim());
+      }
+      continue;
+    }
+    if (entry && typeof entry === 'object') {
+      if (typeof entry.objectiveRef === 'string' && entry.objectiveRef.trim()) {
+        refs.push(entry.objectiveRef.trim());
+      }
+      if (typeof entry.snapshot?.statement === 'string' && entry.snapshot.statement.trim()) {
+        statements.push(entry.snapshot.statement.trim());
+      }
+      if (typeof entry.snapshot?.label === 'string' && entry.snapshot.label.trim()) {
+        statements.push(entry.snapshot.label.trim());
+      }
+    }
+  }
+  return { refs: [...new Set(refs)], statements: [...new Set(statements)] };
+}
+
+/**
+ * V11-02 / C-R: extract every required assessment obligation (`independent_application`)
+ * carried by `actions`, capturing its pattern, response form, task/source identity, and
+ * objective lineage.
+ */
+export function requiredAssessmentObligationsOf(
+  actions: readonly Action[] | undefined | null,
+  outline?: {
+    sourceContentUnitIds?: readonly string[];
+    learningObjectives?: readonly LearningObjectiveLike[];
+  },
+  bindable?: readonly BindableGuideItem[],
+): RequiredAssessmentObligation[] {
+  if (!actions || actions.length === 0) return [];
+  const obligations: RequiredAssessmentObligation[] = [];
+  const { refs: objectives } = normalizeLearningObjectives(outline?.learningObjectives);
+  for (const action of actions) {
+    if (action.type !== 'activity') continue;
+    const record = action as unknown as Record<string, unknown>;
+    if (!REQUIRED_PATTERNS.has(String(record.pattern))) continue;
+    const task = resolveActionTaskInfo(action, bindable);
+    const units = [
+      ...new Set([
+        ...(outline?.sourceContentUnitIds ?? []).map(String),
+        ...(task.unitId ? [task.unitId] : []),
+      ]),
+    ];
+    const prompt = typeof record.prompt === 'string' ? record.prompt : '';
+    const actionRefs = actionObjectiveRefsOf(action, task.matchedItem);
+    const mergedObjectives = [...new Set([...objectives, ...actionRefs])];
+    const objectiveWords = objectiveWordsOf(
+      [prompt, task.matchedItem?.questionText ?? ''].join(' '),
+    );
+    obligations.push({
+      pattern: 'independent_application',
+      ...(typeof record.inputType === 'string' ? { inputType: record.inputType } : {}),
+      ...(task.taskIdentity ? { taskIdentity: task.taskIdentity } : {}),
+      ...(units.length > 0 ? { sourceContentUnitIds: units } : {}),
+      ...(mergedObjectives.length > 0 ? { learningObjectives: mergedObjectives } : {}),
+      ...(objectiveWords.length > 0 ? { objectiveWords } : {}),
+    });
+  }
+  return obligations;
+}
+
+/**
+ * V11-02 / C-R: restore unresolved required assessment obligations from a persisted scene
+ * (both surviving `independent_application` activities AND any persisted
+ * `ACTIVITY_AUTHORITY_MISSING` issue, including legacy scenes whose issue carries no
+ * `requiredObligations` metadata and no surviving activity).
+ */
+export function persistedRequiredObligationsOf(
+  scene: {
+    actions?: readonly Action[];
+    sourceContentUnitIds?: readonly string[];
+    learningObjectives?: readonly LearningObjectiveLike[];
+    generationIssues?: ReadonlyArray<{
+      code: string;
+      requiredObligations?: readonly RequiredAssessmentObligation[];
+    }>;
+  },
+  outline?: {
+    sourceContentUnitIds?: readonly string[];
+    learningObjectives?: readonly LearningObjectiveLike[];
+  },
+  bindable?: readonly BindableGuideItem[],
+): RequiredAssessmentObligation[] {
+  const effectiveOutline = {
+    sourceContentUnitIds: outline?.sourceContentUnitIds ?? scene.sourceContentUnitIds,
+    learningObjectives: outline?.learningObjectives ?? scene.learningObjectives,
+  };
+  const fromActions = requiredAssessmentObligationsOf(scene.actions, effectiveOutline, bindable);
+  const persisted: RequiredAssessmentObligation[] = [];
+  let hasLegacyMissingIssue = false;
+  for (const issue of scene.generationIssues ?? []) {
+    if (issue.code !== ACTIVITY_AUTHORITY_MISSING_CODE) continue;
+    if (Array.isArray(issue.requiredObligations) && issue.requiredObligations.length > 0) {
+      for (const entry of issue.requiredObligations) {
+        if (entry && entry.pattern === 'independent_application') {
+          persisted.push({ ...entry });
+        }
+      }
+    } else {
+      hasLegacyMissingIssue = true;
+    }
+  }
+  if (persisted.length > 0) {
+    return mergeRequiredObligations(persisted, fromActions);
+  }
+  if (hasLegacyMissingIssue && fromActions.length === 0) {
+    const units = (effectiveOutline.sourceContentUnitIds ?? []).map(String);
+    const { refs: objectives } = normalizeLearningObjectives(effectiveOutline.learningObjectives);
+    return [
+      {
+        pattern: 'independent_application',
+        ...(units.length > 0 ? { sourceContentUnitIds: units } : {}),
+        ...(objectives.length > 0 ? { learningObjectives: objectives } : {}),
+      },
+    ];
+  }
+  return fromActions;
+}
+
+/** Whether an action is a valid, scored, surviving required assessment (not unvalidated/ack). */
+function isValidSurvivingRequiredAssessment(action: Action): boolean {
+  if (action.type !== 'activity') return false;
+  const record = action as unknown as Record<string, unknown>;
+  return (
+    REQUIRED_PATTERNS.has(String(record.pattern)) &&
+    record.evaluation !== 'ack' &&
+    record.practice !== 'ungraded' &&
+    record.unvalidated !== true
+  );
+}
+
+/** Merge external (pre-image/prior-round) and current required assessment obligations. */
+function mergeRequiredObligations(
+  external: readonly RequiredAssessmentObligation[] | undefined,
+  current: readonly RequiredAssessmentObligation[],
+): RequiredAssessmentObligation[] {
+  const ext = external ?? [];
+  if (ext.length === 0) return [...current];
+  if (current.length === 0) return [...ext];
+  // Preserve external obligations first (they carry the authoritative pre-image / persisted
+  // objective identity), and append any additional current obligations beyond ext.length.
+  const merged = [...ext];
+  for (let i = ext.length; i < current.length; i += 1) {
+    merged.push(current[i]!);
+  }
+  return merged;
+}
+
+/**
+ * V11-02 / C-R: whether a candidate activity satisfies one required assessment obligation's
+ * learning objective and task/source identity (never matching unrelated tasks by count alone).
+ * Exported for the editor save path (`assessment-authority.ts`), which matches the same way.
+ */
+export function obligationSatisfiedBy(
+  obligation: RequiredAssessmentObligation,
+  candidate: Action,
+  bindable?: readonly BindableGuideItem[],
+  allowUnvalidated = false,
+): boolean {
+  if (candidate.type !== 'activity') return false;
+  const record = candidate as unknown as Record<string, unknown>;
+  if (!REQUIRED_PATTERNS.has(String(record.pattern))) return false;
+  if (!allowUnvalidated && !isValidSurvivingRequiredAssessment(candidate)) return false;
+
+  const candTask = resolveActionTaskInfo(candidate, bindable);
+  const candPrompt = typeof record.prompt === 'string' ? record.prompt : '';
+  const candWords = new Set(
+    objectiveWordsOf([candPrompt, candTask.matchedItem?.questionText ?? ''].join(' ')),
+  );
+  const candObjectiveRefs = actionObjectiveRefsOf(candidate, candTask.matchedItem);
+  const obligationUnits = new Set((obligation.sourceContentUnitIds ?? []).map(String));
+  const obUnitFromId = guideUnitIdFromIdentity(obligation.taskIdentity);
+  if (obUnitFromId) obligationUnits.add(obUnitFromId);
+
+  // Shared source unit is a scope check: a task bound to a different unit never satisfies.
+  if (candTask.unitId && obligationUnits.size > 0 && !obligationUnits.has(candTask.unitId)) {
+    return false;
+  }
+
+  const objectiveMatches = sameObjectiveEvidence(obligation, candWords, candObjectiveRefs);
+
+  if (obligation.taskIdentity) {
+    if (
+      obligation.taskIdentity !== 'calculation' &&
+      candTask.taskIdentity === obligation.taskIdentity
+    ) {
+      return true;
+    }
+    // L3 correction B1 (GT-05; independent L3 audit, agent C): a required assessment of a
+    // BOOK ITEM against ANOTHER book item. It is the same item (a label that never resolved
+    // to a unit is compared by its number and letter), or — owner C-R, the trusted
+    // alternative — an item that asks the same task: the objective evidence below AND the
+    // two book questions word for word the same apart from their values (`asksSameTaskAs`).
+    // Topic words shared by neighbours of one unit are never enough: they made «find the
+    // perimeter» count as «find the side length».
+    if (
+      obligation.taskIdentity.startsWith('guide_item') &&
+      candTask.taskIdentity?.startsWith('guide_item')
+    ) {
+      if (sameGuideItemLabel(obligation.taskIdentity, candTask.taskIdentity)) return true;
+      const intended = guideItemOfIdentity(obligation.taskIdentity, bindable);
+      return (
+        objectiveMatches &&
+        intended !== null &&
+        candTask.matchedItem !== undefined &&
+        asksSameTaskAs(intended, candTask.matchedItem)
+      );
+    }
+    // Guide/bank obligation: a different verified task (even on the same source unit) MUST
+    // prove learning-objective equivalence via explicit objective reference or task concept
+    // evidence — shared source unit alone is only a scope check, never equivalence.
+    if (
+      obligation.taskIdentity.startsWith('guide_item') ||
+      obligation.taskIdentity.startsWith('bank:')
+    ) {
+      if (candTask.unitId && obligationUnits.has(candTask.unitId)) return objectiveMatches;
+      if (candTask.taskIdentity?.startsWith('bank:')) return objectiveMatches;
+      if (candTask.taskIdentity === 'calculation') return objectiveMatches;
+      return false;
+    }
+    if (obligation.taskIdentity === 'calculation') {
+      if (candTask.unitId && obligationUnits.has(candTask.unitId)) return objectiveMatches;
+      if (candTask.taskIdentity === 'calculation') {
+        const obWords = obligation.objectiveWords ?? [];
+        if (obWords.length === 0) return true;
+        return objectiveMatches;
+      }
+      return false;
+    }
+  }
+
+  // Obligation without an explicit taskIdentity (e.g. legacy persisted ACTIVITY_AUTHORITY_MISSING):
+  if ((obligation.objectiveWords ?? []).length > 0) {
+    return objectiveMatches;
+  }
+  if (candTask.unitId && obligationUnits.size > 0) {
+    return obligationUnits.has(candTask.unitId);
+  }
+  // If the slide carries bindable guide items for the obligation's units, an unrelated
+  // calculation without matching objective evidence cannot substitute for a book-bound unit task.
+  if (
+    candTask.taskIdentity === 'calculation' &&
+    obligationUnits.size > 0 &&
+    bindable &&
+    bindable.some((item) => obligationUnits.has(String(item.contentUnitId)))
+  ) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * V11-02 / C-R: return every required assessment obligation not satisfied 1-to-1 by a valid
+ * surviving `independent_application` in `finalActions` (or an already-recorded unvalidated
+ * required activity in `existingMissing`).
+ */
+export function unsatisfiedRequiredObligations(
+  obligations: readonly RequiredAssessmentObligation[],
+  finalActions: readonly Action[],
+  existingMissing: readonly ActivityGateFinding[] = [],
+  bindable?: readonly BindableGuideItem[],
+): RequiredAssessmentObligation[] {
+  if (obligations.length === 0) return [];
+  const usedIndices = new Set<number>();
+  const unvalidatedSet = new Set(
+    existingMissing.filter((finding) => finding.index >= 0).map((finding) => finding.index),
+  );
+  const unsatisfied: RequiredAssessmentObligation[] = [];
+  for (const obligation of obligations) {
+    let matchedIndex = -1;
+    // Prefer a valid surviving required activity matching this obligation.
+    for (let i = 0; i < finalActions.length; i += 1) {
+      if (usedIndices.has(i)) continue;
+      if (obligationSatisfiedBy(obligation, finalActions[i]!, bindable, false)) {
+        matchedIndex = i;
+        break;
+      }
+    }
+    // Otherwise check if an unvalidated required activity already counted in `existingMissing`
+    // covers this obligation (so we don't emit a duplicate ACTIVITY_REQUIRED_DROPPED).
+    if (matchedIndex < 0 && unvalidatedSet.size > 0) {
+      for (let i = 0; i < finalActions.length; i += 1) {
+        if (usedIndices.has(i)) continue;
+        const record = finalActions[i] as unknown as Record<string, unknown>;
+        if (
+          record.type === 'activity' &&
+          record.unvalidated === true &&
+          obligationSatisfiedBy(obligation, finalActions[i]!, bindable, true)
+        ) {
+          matchedIndex = i;
+          break;
+        }
+      }
+    }
+    if (matchedIndex >= 0) {
+      usedIndices.add(matchedIndex);
+    } else {
+      unsatisfied.push(obligation);
+    }
+  }
+  return unsatisfied;
+}
+
+/**
+ * V11-02 / C-R: returns one `ACTIVITY_REQUIRED_DROPPED` finding for each required assessment
+ * obligation not satisfied by either a valid surviving `independent_application` in
+ * `finalActions` OR an already-recorded unvalidated required activity in `existingMissing`.
+ * Catches deletions, retyping to optional patterns, `ack` downgrades, unrelated replacements,
+ * and mixed-failure strips.
+ */
+export function unsatisfiedRequiredObligationFindings(
+  obligations: readonly RequiredAssessmentObligation[],
+  finalActions: readonly Action[],
+  existingMissing: readonly ActivityGateFinding[] = [],
+  bindable?: readonly BindableGuideItem[],
+): ActivityGateFinding[] {
+  const unsatisfied = unsatisfiedRequiredObligations(
+    obligations,
+    finalActions,
+    existingMissing,
+    bindable,
+  );
+  return unsatisfied.map(() => ({
+    code: 'ACTIVITY_REQUIRED_DROPPED' as const,
+    index: -1,
+    type: 'activity' as const,
+  }));
 }
 
 /**
@@ -662,10 +1327,11 @@ export function gateTrimmedNarration(
 export function stripActivityGate(
   gate: ActivityGate | null,
   actions: Action[],
+  options: { requiredObligations?: readonly RequiredAssessmentObligation[] } = {},
 ): {
   actions: Action[];
   findings: ActivityGateFinding[];
-  /** C1-refusal: the required activities kept unscored (a blocking scene issue). */
+  /** C1-refusal: the required activities kept unscored or dropped (a blocking scene issue). */
   authorityMissing: ActivityGateFinding[];
   /** C1-refusal: the optional activities kept as labelled ungraded practice. */
   ungradedPractice: ActivityGateFinding[];
@@ -684,13 +1350,25 @@ export function stripActivityGate(
       rationalesDropped: false,
     };
   }
+  const requiredObligations = mergeRequiredObligations(
+    options.requiredObligations,
+    requiredAssessmentObligationsOf(actions, undefined, gate.bindableItems),
+  );
   const tagsDropped = hasMisplacedActivityTags(actions);
   const rationalesDropped = gate.rationaleLeaks(actions);
   const findings = gate.check(actions);
+  const stripped = gate.strip(actions, findings);
+  const unscoredMissing = unscoredFindings(actions, findings, true);
+  const droppedMissing = unsatisfiedRequiredObligationFindings(
+    requiredObligations,
+    stripped,
+    unscoredMissing,
+    gate.bindableItems,
+  );
   return {
-    actions: gate.strip(actions, findings),
+    actions: stripped,
     findings,
-    authorityMissing: unscoredFindings(actions, findings, true),
+    authorityMissing: [...unscoredMissing, ...droppedMissing],
     ungradedPractice: unscoredFindings(actions, findings, false),
     tagsDropped,
     rationalesDropped,
@@ -747,10 +1425,20 @@ function gateRound(gate: ActivityGate, actions: Action[]): ActivityGateRound {
 export function probeActivityGate(
   gate: ActivityGate | null,
   actions: Action[],
+  options: { requiredObligations?: readonly RequiredAssessmentObligation[] } = {},
 ): ActivityGateRound | null {
   if (!gate) return null;
   const round = gateRound(gate, actions);
-  return round.findings.length === 0 && round.advisories.length === 0 && !round.authoredPractice
+  const missingRequired = unsatisfiedRequiredObligationFindings(
+    options.requiredObligations ?? [],
+    actions,
+    [],
+    gate.bindableItems,
+  );
+  return round.findings.length === 0 &&
+    round.advisories.length === 0 &&
+    !round.authoredPractice &&
+    missingRequired.length === 0
     ? null
     : round;
 }
@@ -760,6 +1448,12 @@ export function probeActivityGate(
  * narrate ONCE more with the correction, then check again; strip whatever still fails.
  * `null` gate → the SAME actions, no call. F4-review m1: `options.first` is the round
  * {@link probeActivityGate} already judged on these SAME `actions` (never judged twice).
+ * V11-02 / C-R: snapshots required assessment obligations (`independent_application`) by
+ * learning objective and task/source identity from both `options.requiredObligations` and
+ * the initial narration; if repair, retyping, unrelated replacement, or stripping fails to
+ * satisfy an obligation, `onAuthorityMissing` is invoked with the findings and unresolved
+ * obligations so the scene remains blocking (`ACTIVITY_AUTHORITY_MISSING`) across saves
+ * and repeated regenerations.
  */
 export async function settleActivityGate(
   gate: ActivityGate | null,
@@ -768,8 +1462,11 @@ export async function settleActivityGate(
   hooks: {
     onCodes?: (codes: readonly string[]) => void | Promise<void>;
     onStripped?: (findings: readonly ActivityGateFinding[]) => void;
-    /** C1-refusal: required activities kept unscored (the caller's blocking scene issue). */
-    onAuthorityMissing?: (findings: readonly ActivityGateFinding[]) => void;
+    /** C1-refusal / V11-02: required activities kept unscored or dropped (blocking issue). */
+    onAuthorityMissing?: (
+      findings: readonly ActivityGateFinding[],
+      unresolvedObligations?: readonly RequiredAssessmentObligation[],
+    ) => void;
   } = {},
   options: {
     first?: ActivityGateRound;
@@ -779,37 +1476,99 @@ export async function settleActivityGate(
      * optional one labelled practice, anything else removed).
      */
     reask?: boolean;
+    /**
+     * V11-02 / C-R: required assessment obligations from a pre-image scene (regeneration)
+     * or earlier narration (guide-leak re-narration) that must survive.
+     */
+    requiredObligations?: readonly RequiredAssessmentObligation[];
   } = {},
 ): Promise<Action[]> {
   if (!gate) return actions;
   let current = actions;
+  const requiredObligations = mergeRequiredObligations(
+    options.requiredObligations,
+    requiredAssessmentObligationsOf(current, undefined, gate.bindableItems),
+  );
   let round = options.first ?? gateRound(gate, current);
   for (const code of round.advisories) await hooks.onCodes?.([code]);
-  if (round.findings.length === 0) {
+
+  const initialUnsatisfied =
+    round.findings.length === 0
+      ? unsatisfiedRequiredObligations(requiredObligations, current, [], gate.bindableItems)
+      : [];
+  const initialDropped: ActivityGateFinding[] = initialUnsatisfied.map(() => ({
+    code: 'ACTIVITY_REQUIRED_DROPPED',
+    index: -1,
+    type: 'activity',
+  }));
+  const initialFindings = round.findings.length > 0 ? round.findings : initialDropped;
+
+  if (initialFindings.length === 0) {
     if (round.authoredPractice) await hooks.onCodes?.([ACTIVITY_UNGRADED_PRACTICE]);
     return current;
   }
-  await hooks.onCodes?.(activityGateCodes(round.findings));
-  if (options.reask !== false && gate.reaskable(round.findings)) {
-    current = await reask(gate.correction(round.findings));
+
+  await hooks.onCodes?.(activityGateCodes(initialFindings));
+  if (options.reask !== false && gate.reaskable(initialFindings)) {
+    current = await reask(gate.correction(initialFindings, current));
     round = gateRound(gate, current);
     for (const code of round.advisories) await hooks.onCodes?.([code]);
     if (round.findings.length === 0) {
       if (round.authoredPractice) await hooks.onCodes?.([ACTIVITY_UNGRADED_PRACTICE]);
+      const unsatisfiedAfterReask = unsatisfiedRequiredObligations(
+        requiredObligations,
+        current,
+        [],
+        gate.bindableItems,
+      );
+      if (unsatisfiedAfterReask.length > 0) {
+        const droppedAfterReask: ActivityGateFinding[] = unsatisfiedAfterReask.map(() => ({
+          code: 'ACTIVITY_REQUIRED_DROPPED',
+          index: -1,
+          type: 'activity',
+        }));
+        await hooks.onCodes?.(activityGateCodes(droppedAfterReask));
+        hooks.onAuthorityMissing?.(droppedAfterReask, unsatisfiedAfterReask);
+      }
       return current;
     }
     await hooks.onCodes?.(activityGateCodes(round.findings));
   }
   const { findings } = round;
-  // GT-05: what is removed is a scene issue. C1-refusal (C-R): an optional activity kept
-  // unscored is labelled ungraded practice (a recorded code, not blocking); a required one
-  // kept unscored is a blocking ACTIVITY_AUTHORITY_MISSING issue.
+  // GT-05: what is removed is a scene issue. C1-refusal (C-R) / V11-02: an optional activity
+  // kept unscored is labelled ungraded practice (recorded code, not blocking); a required one
+  // kept unscored, dropped, retyped, replaced with an unrelated task, or stripped on a mixed
+  // failure stays blocking (`ACTIVITY_AUTHORITY_MISSING`).
   const removed = removalFindings(findings);
   if (removed.length > 0) hooks.onStripped?.(removed);
   if (unscoredFindings(current, findings, false).length > 0 || round.authoredPractice) {
     await hooks.onCodes?.([ACTIVITY_UNGRADED_PRACTICE]);
   }
-  const missing = unscoredFindings(current, findings, true);
-  if (missing.length > 0) hooks.onAuthorityMissing?.(missing);
-  return gate.strip(current, findings);
+  const stripped = gate.strip(current, findings);
+  const missingUnscored = unscoredFindings(current, findings, true);
+  const unsatisfiedDropped = unsatisfiedRequiredObligations(
+    requiredObligations,
+    stripped,
+    missingUnscored,
+    gate.bindableItems,
+  );
+  const missingDropped: ActivityGateFinding[] = unsatisfiedDropped.map(() => ({
+    code: 'ACTIVITY_REQUIRED_DROPPED',
+    index: -1,
+    type: 'activity',
+  }));
+  const missing = [...missingUnscored, ...missingDropped];
+  if (missing.length > 0) {
+    const unresolvedAll = unsatisfiedRequiredObligations(
+      requiredObligations,
+      stripped,
+      [],
+      gate.bindableItems,
+    );
+    hooks.onAuthorityMissing?.(
+      missing,
+      unresolvedAll.length > 0 ? unresolvedAll : requiredObligations,
+    );
+  }
+  return stripped;
 }

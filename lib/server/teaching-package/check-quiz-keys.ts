@@ -669,6 +669,15 @@ function negations(text: string): number {
 }
 
 /**
+ * L3 correction B1 (GT-05): the statement rule's negation reading, for the in-slide
+ * activity task binding (`activity-key-authority.ts`): two texts carry the same number of
+ * negation words (after `normalizeGuideText`). Additive; the check-quiz rule is unchanged.
+ */
+export function sameNegationCount(a: string, b: string): boolean {
+  return negations(normalizeGuideText(a)) === negations(normalizeGuideText(b));
+}
+
+/**
  * Whether an option label states the approved answer AS A KEY: the shared comparator for
  * numbers (tolerance and unit) and truth values; for text, the same words after
  * normalization — never mere containment, and never with a negation the answer does not

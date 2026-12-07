@@ -134,10 +134,26 @@ function regenerationLockKey(stageId: string, sceneId: string): string {
  */
 export const FLOW_POSITION_REFUSAL_CODE = 'SCENE_DELETE_EMPTIES_FLOW_POSITION';
 
+/**
+ * GTP final closure (fix pass): the server refused a save that removed the slide a
+ * required assessment lives on (`assessment-authority-fence.ts`). Terminal like the
+ * flow-position refusal: the server's copy (with the slide) replaces the local one.
+ */
+export const REQUIRED_ASSESSMENT_REFUSAL_CODE = 'REQUIRED_ASSESSMENT_SCENE_REMOVED';
+
+/**
+ * GTP final closure (fix pass, round 2): the server refused a save that removed (or
+ * replaced under another id) a slide that still carries a blocking mark only regenerating
+ * or repairing it can clear. Terminal in the same way.
+ */
+export const BLOCKING_ISSUE_REFUSAL_CODE = 'BLOCKING_ISSUE_SCENE_REMOVED';
+
 type StageSaveConflictCode =
   | 'SCENE_REVISION_CONFLICT'
   | 'PRECONDITION_REQUIRED'
-  | typeof FLOW_POSITION_REFUSAL_CODE;
+  | typeof FLOW_POSITION_REFUSAL_CODE
+  | typeof REQUIRED_ASSESSMENT_REFUSAL_CODE
+  | typeof BLOCKING_ISSUE_REFUSAL_CODE;
 
 type RevisionConflictSave = {
   kind: 'revision-conflict';
@@ -186,6 +202,13 @@ function revisionConflictOf(error: unknown): RevisionConflictSave | null {
       // Never retried as-is: the same write would be refused forever, and every later
       // edit of this tab rides the same whole-document save.
       return { kind: 'revision-conflict', code: FLOW_POSITION_REFUSAL_CODE, sceneIds: [] };
+    }
+    if (candidate.status === 422 && candidate.code === REQUIRED_ASSESSMENT_REFUSAL_CODE) {
+      // The same: retrying the write as-is would be refused forever.
+      return { kind: 'revision-conflict', code: REQUIRED_ASSESSMENT_REFUSAL_CODE, sceneIds: [] };
+    }
+    if (candidate.status === 422 && candidate.code === BLOCKING_ISSUE_REFUSAL_CODE) {
+      return { kind: 'revision-conflict', code: BLOCKING_ISSUE_REFUSAL_CODE, sceneIds: [] };
     }
     current = candidate.cause;
   }

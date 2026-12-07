@@ -20,15 +20,18 @@ import { useSyncExternalStore } from 'react';
 import { fetchStageMeta } from '@/lib/classroom/stage-meta-client';
 import {
   getStageAccessSignal,
+  learnerDeliveryStages,
   noteStageOwnership,
   stageLearnerKey,
   subscribeStageOwnership,
 } from '@/lib/classroom/stage-ownership-signal';
 import {
   activityPartition,
+  LOCAL_PARTITION,
   noteLearnerPartition,
   openActivityPartition,
   partitionBelongsToAnotherLearner,
+  sameRecordedLearner,
 } from '@/lib/interaction/activity-storage';
 import { purgeOtherQuizRecoveryPartitions } from '@/lib/quiz/persistence';
 
@@ -39,26 +42,69 @@ export interface LearnerBinding {
   stageId: string;
   learnerKey: string | null;
   partition: string;
+  /** GTP V1.1 P3 (GT-04): the identity epoch of the mount. */
+  epoch: number;
+}
+
+let learnerEpoch = 0;
+
+/** P3 (GT-04): the identity epoch now; a mount under an earlier one has been retired. */
+export function learnerIdentityEpoch(): number {
+  return learnerEpoch;
 }
 
 /** Bind a panel to the learner it was mounted under. */
 export function bindLearner(stageId: string, learnerKey: string | null): LearnerBinding {
-  return { stageId, learnerKey, partition: activityPartition() };
+  return { stageId, learnerKey, partition: activityPartition(), epoch: learnerEpoch };
 }
 
 /**
- * Whether a reply for `binding` may still be SHOWN: the Stage's own key is unchanged.
+ * Whether a reply for `binding` may still be SHOWN: the identity it was mounted under is
+ * still the page's, and the Stage's own key is unchanged.
  * GTP fix-plan V1.1 B-review Major 2 (lead ruling): a partition-only change (the same
  * learner's other lesson redeemed in another tab) keeps the reply; it is only not persisted
  * (every storage write requires the current partition, {@link isLearnerPartitionCurrent}).
+ * GTP V1.1 P3 (GT-04): the epoch is retired by a sign-out or another learner's sign-in
+ * ({@link retireLearnerIdentity}), so a reply that lands AFTER it is dropped at once, before
+ * anything has re-keyed the panels.
+ * GTP V1.1 P3 follow-up (GT-04): the epoch is advanced by the WATCHER, on focus, visibility,
+ * another tab's notice or a 4 s poll — and the cookie changes before any of them. So the
+ * cookie is read here as well ({@link browserLeftLearner}): a reply landing in that window is
+ * dropped without waiting for the watcher.
  */
 export function isLearnerBindingCurrent(binding: LearnerBinding): boolean {
-  return stageLearnerKey(binding.stageId) === binding.learnerKey;
+  return (
+    binding.epoch === learnerEpoch &&
+    stageLearnerKey(binding.stageId) === binding.learnerKey &&
+    !browserLeftLearner(binding.partition)
+  );
 }
 
-/** B-review Major 2: whether a reply for `binding` may still be STORED (same partition). */
+/**
+ * GTP V1.1 P3 follow-up (GT-04): whether the browser's learner cookie has provably left the
+ * learner a view was mounted under `partition`, read now.
+ * - the same partition, or a view mounted outside a grant → no;
+ * - signed out → yes;
+ * - the same learner's other lesson (B-review Major 2) → no;
+ * - another recorded learner → yes;
+ * - a partition this browser has not recorded yet → no. Nothing is decided on a guess: the
+ *   ruling is that a reply is dropped only when the Stage's OWN key changes, which stage-meta
+ *   says (the watcher asks). Nothing is persisted into that partition either way, as ever.
+ */
+function browserLeftLearner(partition: string): boolean {
+  const now = activityPartition();
+  if (now === partition) return false;
+  if (partition === LOCAL_PARTITION) return false;
+  if (now === LOCAL_PARTITION) return true;
+  return sameRecordedLearner(now, partition) === false;
+}
+
+/**
+ * B-review Major 2: whether a reply for `binding` may still be STORED (same partition).
+ * P3: nor under a retired identity.
+ */
 export function isLearnerPartitionCurrent(binding: LearnerBinding): boolean {
-  return activityPartition() === binding.partition;
+  return binding.epoch === learnerEpoch && activityPartition() === binding.partition;
 }
 
 /** The Stage's current learner key, re-rendering on a change (the panels' React `key`). */
@@ -89,44 +135,125 @@ export function purgeOtherLearnerPartitions(
 }
 
 /**
- * GTP fix-plan V1.1 B-review minor 7: purge at sign-out where the TE can observe it. The
- * sign-out itself happens outside the TE (it clears the readable learner cookie, e.g. via
- * the grant release route); an open page notices on focus / visibility that the browser
- * left its learner partition for `local` and purges every learner partition then, not only
- * at the next classroom load. Returns the stop function.
+ * GTP V1.1 P3 (GT-04): retire the learner this page was mounted under.
+ *
+ * The audit's residual was that a sign-out purged storage but did not retire the MOUNTED
+ * view: a reply that landed afterwards still passed `isLearnerBindingCurrent`, which compared
+ * only the key stage-meta had reported at load. Now:
+ * - the identity epoch advances, so every mounted binding stops being current AT ONCE: a
+ *   late reply of the earlier learner is dropped before anything re-keys the panels;
+ * - every Stage this page holds as a learner delivery lets go of its learner key, so the
+ *   panels re-mount (their in-memory state goes with them);
+ * - every learner partition is purged (as the B-review minor 7 watcher already did);
+ * - the other tabs of this browser are told ({@link IDENTITY_SIGNAL_KEY}).
+ * What stage-meta now says for this browser is asked separately by the watcher.
  */
-export function watchLearnerSignOut(): () => void {
+export function retireLearnerIdentity(): void {
+  learnerEpoch += 1;
+  for (const stageId of learnerDeliveryStages()) {
+    const access = getStageAccessSignal(stageId);
+    if (access) noteStageOwnership(stageId, true, { ...access, learnerKey: null });
+  }
+  purgeOtherLearnerPartitions(null);
+  signalIdentityChange();
+}
+
+/**
+ * The storage key a tab writes when it notices its learner changed. A `storage` event reaches
+ * every OTHER tab of the origin, so each re-checks its own (shared) cookie at once instead of
+ * waiting to be focused.
+ */
+export const IDENTITY_SIGNAL_KEY = 'kafuo.learner.identity.v1';
+
+function signalIdentityChange(): void {
+  try {
+    window.localStorage.setItem(IDENTITY_SIGNAL_KEY, JSON.stringify(Date.now()));
+  } catch {
+    // Blocked storage: the other tabs still notice on focus / visibility / the slow check.
+  }
+}
+
+/** A slow check, for a cookie that changes while this tab stays visible and unfocused. */
+const IDENTITY_CHECK_MS = 4_000;
+
+/**
+ * GTP fix-plan V1.1 B-review minor 7, widened by GTP V1.1 P3 (GT-04): notice that the
+ * browser's learner changed while the page is open, and retire what was mounted under the
+ * earlier one. The change itself happens outside the TE (the readable learner cookie: a
+ * release, another handoff redeemed here or in another tab). Noticed on focus, on
+ * visibility, when another tab signals, and by a slow periodic check.
+ *
+ * - a sign-out (the cookie is gone) is certain: retired at once, then stage-meta is asked
+ *   what this browser now holds for each learner Stage;
+ * - another partition holds the browser: the learner registry decides at once when it knows
+ *   both learners (B-review Major 2), otherwise stage-meta's answer re-keys the panels to the
+ *   new learner or retires them. Nothing is retired on a guess, so the SAME learner's other
+ *   lesson (opened in another tab) still retires nothing (B-review Major 2, kept).
+ * Returns the stop function.
+ */
+export function watchLearnerIdentity(): () => void {
   if (typeof window === 'undefined') return () => {};
   let seen = activityPartition();
   const check = () => {
     const now = activityPartition();
     if (now === seen) return;
+    const before = seen;
     seen = now;
-    if (now === 'local') purgeOtherLearnerPartitions(null);
+    // A sign-in on a signed-out page: nothing of a learner was mounted under `local`.
+    if (before === 'local') return;
+    if (now === 'local') {
+      retireLearnerIdentity();
+    } else if (partitionBelongsToAnotherLearner(now, before)) {
+      retireLearnerIdentity();
+    }
+    // What this browser holds for each learner Stage now is the server's answer (it also
+    // records which learner the new partition belongs to).
+    for (const stageId of learnerDeliveryStages()) void noteLearnerChanged(stageId);
   };
+  const onStorage = (event: StorageEvent) => {
+    if (event.key === IDENTITY_SIGNAL_KEY || event.key === null) check();
+  };
+  window.addEventListener('storage', onStorage);
   window.addEventListener('focus', check);
   document.addEventListener('visibilitychange', check);
+  const timer = setInterval(check, IDENTITY_CHECK_MS);
   return () => {
+    window.removeEventListener('storage', onStorage);
     window.removeEventListener('focus', check);
     document.removeEventListener('visibilitychange', check);
+    clearInterval(timer);
   };
 }
 
-const refreshing = new Map<string, Promise<void>>();
+/**
+ * One stage-meta question per Stage, tagged with the browser's learner partition it was sent
+ * under (GTP V1.1 P3 follow-up, GT-04).
+ */
+const refreshing = new Map<string, { partition: string; promise: Promise<void> }>();
 
 /**
  * A learner post was refused with 409 `learner_changed`: the browser's learner for this Stage
- * changed. Ask stage-meta again (one request at a time per Stage); a new key re-mounts the
- * panels, and the other learners' partitions are purged.
+ * changed. Ask stage-meta again (one request at a time per Stage AND per learner); a new key
+ * re-mounts the panels, and the other learners' partitions are purged.
+ *
+ * GTP V1.1 P3 follow-up (GT-04): the answer is applied only while the browser still holds the
+ * learner the question was sent under. A cookie that changed while it was in flight leaves an
+ * answer that describes a learner who may have left: applied, it would re-key the Stage back to
+ * them — restoring a binding the watcher had just retired — and purge under their name. Such an
+ * answer is dropped. A question in flight for an earlier learner is never joined: the current
+ * one gets their own, so a dropped stale answer leaves the page an answer short of nothing.
  */
 export function noteLearnerChanged(
   stageId: string,
   fetchImpl: typeof globalThis.fetch = globalThis.fetch,
 ): Promise<void> {
+  const partition = activityPartition();
   const running = refreshing.get(stageId);
-  if (running) return running;
+  if (running && running.partition === partition) return running.promise;
   const refresh = (async () => {
     const result = await fetchStageMeta(stageId, fetchImpl);
+    // Stale: the browser's learner changed while the question was in flight.
+    if (activityPartition() !== partition) return;
     if (result.outcome === 'found') {
       noteStageOwnership(stageId, true, {
         ...(getStageAccessSignal(stageId) ?? {}),
@@ -142,7 +269,10 @@ export function noteLearnerChanged(
         ? { learnerKey: result.meta.learnerKey ?? null, learnerRef: result.meta.learnerRef ?? null }
         : null,
     );
-  })().finally(() => refreshing.delete(stageId));
-  refreshing.set(stageId, refresh);
+  })().finally(() => {
+    // Only its own entry: a later question for another learner may hold the slot by now.
+    if (refreshing.get(stageId)?.promise === refresh) refreshing.delete(stageId);
+  });
+  refreshing.set(stageId, { partition, promise: refresh });
   return refresh;
 }

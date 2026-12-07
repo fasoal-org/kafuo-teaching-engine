@@ -259,7 +259,19 @@ export function validateSceneActionStructure(
 }
 
 const ANNOTATE_MARKS = new Set(['underline', 'circle', 'box', 'label']);
-const ANCHORED_TYPES = new Set(['spotlight', 'laser', 'annotate', 'reveal']);
+const ANCHORED_TYPES = new Set([
+  'spotlight',
+  'laser',
+  'annotate',
+  'reveal',
+  'wb_draw_text',
+  'wb_draw_shape',
+  'wb_draw_latex',
+  'wb_draw_table',
+  'wb_draw_line',
+  'wb_transform',
+  'wb_delete',
+]);
 
 /**
  * GTP fix-plan V1.1 E-review M1: the board verbs live play lands in a batch with their

@@ -622,8 +622,14 @@ describe("invariant: legacy client + no new content = today's behaviour on every
         reset(fault, EXISTING);
         for (const file of ['tts-s-sol-abc.mp3', 'tts-e1-abc.mp3']) {
           const res = await media(file);
-          expect(res.status).toBe(200);
-          expect(res.headers.get('Cache-Control')).toBe('public, max-age=86400, immutable');
+          if (fault === 'stage-load') {
+            // GTP V1.1 P2 (GT-02a): a cold document-store fault on an unclassified Stage
+            // fails closed (401 unsigned / 503 signed), never serving openly.
+            expect(res.status).toBe(401);
+          } else {
+            expect(res.status).toBe(200);
+            expect(res.headers.get('Cache-Control')).toBe('public, max-age=86400, immutable');
+          }
         }
         expect(state.calls.context).toBe(0);
         expect(state.calls.query).toBe(0);
@@ -1247,23 +1253,26 @@ describe('GT-01/GT-02: the Pi guard decision is server-authoritative', () => {
       );
       expect(failed.guard?.check('أي رد')).toBe(true);
     }
-    // No such version (a true not-found): no guard.
+    // GTP V1.1 P2 (GT-01a): missing version / unknown authority and mismatched currentStageId
+    // fail closed to answer-free assistance (never unrestricted delivery).
     reset('none', GENERATED);
     state.piGrants = [staffGrant];
     expect(
-      await resolvePiProtection(new Headers(), clientState(), async () => helpDeps(), {
-        failed: false,
-      }),
-    ).toEqual({ guard: null });
-    // A version whose current Stage is another: not found, no guard.
+      (
+        await resolvePiProtection(new Headers(), clientState(), async () => helpDeps(), {
+          failed: false,
+        })
+      ).guard?.check('أي رد'),
+    ).toBe(true);
+    // A version whose current Stage is another: fails closed (answer-free), never unguarded.
     expect(
       (
         await resolvePiProtection(new Headers(), clientState(), async () => helpDeps(), {
           ...v16,
           version: { ...v16.version, currentStageId: 'stage-other' },
         })
-      ).guard,
-    ).toBeNull();
+      ).guard?.check('أي رد'),
+    ).toBe(true);
     // No grant: unchanged.
     state.piGrants = [];
     expect(

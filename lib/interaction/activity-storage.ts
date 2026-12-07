@@ -16,11 +16,16 @@
  *   released or expired), clear what the previous context left on this browser.
  * - Old unscoped entries (`kafuo.activity.v1:*`) are deleted, never adopted.
  * - A write is skipped when the browser's partition changed after the panel opened (another
- *   tab redeemed another learner): nothing is written into the wrong partition.
+ *   tab redeemed another learner): nothing is written into the wrong partition. GTP V1.1 P3
+ *   follow-up (GT-04): the same for a REMOVAL. A reply settling an outbox entry after the
+ *   cookie changed used to delete the earlier partition's entry, so a reply that is not shown
+ *   still changed what was stored; now it changes nothing there (the entry is left to its own
+ *   retry, under the same key).
  *
  * Every access is guarded: no storage (private mode, SSR, blocked) simply means nothing is
  * restored, and the activity starts fresh.
  */
+import { parseMisconceptionSignal, type MisconceptionSignal } from '@/lib/interaction/adaptation';
 import {
   persistableActivityState,
   restoreActivityState,
@@ -31,7 +36,8 @@ import { feedbackStateOf } from '@/lib/playback/attempt-hold';
 
 const LEGACY_PREFIX = 'kafuo.activity.v1:';
 const PREFIX = 'kafuo.activity.v2:';
-const LOCAL_PARTITION = 'local';
+/** The partition outside a grant session: also the one a sign-out leaves the browser on. */
+export const LOCAL_PARTITION = 'local';
 
 /** The learner runtime partition of this browser right now (`local` outside a grant). */
 export function activityPartition(): string {
@@ -56,6 +62,14 @@ export function activityStorageKey(
 function storage(): Storage | null {
   try {
     return typeof window !== 'undefined' && window.localStorage ? window.localStorage : null;
+  } catch {
+    return null;
+  }
+}
+
+function sessionStore(): Storage | null {
+  try {
+    return typeof window !== 'undefined' && window.sessionStorage ? window.sessionStorage : null;
   } catch {
     return null;
   }
@@ -121,6 +135,23 @@ export function partitionBelongsToAnotherLearner(current: string, other: string)
   return registry[other] !== mine;
 }
 
+/**
+ * GTP V1.1 P3 follow-up (GT-04): whether the registry can say that two partitions are the SAME
+ * learner's — `true` or `false` once it recorded both, `null` when it cannot tell (one was
+ * never recorded: that learner's stage-meta has not landed). Unlike
+ * {@link partitionBelongsToAnotherLearner}, which answers a purge question, this is a plain
+ * statement of what is known: a reply-time guard must not read a guess into it.
+ */
+export function sameRecordedLearner(left: string, right: string): boolean | null {
+  if (left === right) return true;
+  const store = storage();
+  if (!store) return null;
+  const registry = readLearnerRegistry(store);
+  const ofLeft = registry[left];
+  const ofRight = registry[right];
+  return ofLeft !== undefined && ofRight !== undefined ? ofLeft === ofRight : null;
+}
+
 function partitionOfKey(key: string): string | null {
   const rest = key.slice(PREFIX.length);
   const end = rest.indexOf(':');
@@ -160,6 +191,20 @@ export function openActivityPartition(): string {
       }
     }
     for (const key of stale) store.removeItem(key);
+    const sess = sessionStore();
+    if (sess) {
+      const staleSession: string[] = [];
+      for (let index = 0; index < sess.length; index += 1) {
+        const key = sess.key(index);
+        if (!key || !key.startsWith(PREFIX)) continue;
+        const owner = partitionOfKey(key);
+        if (owner === partition) continue;
+        if (owner === null || partitionBelongsToAnotherLearner(partition, owner)) {
+          staleSession.push(key);
+        }
+      }
+      for (const key of staleSession) sess.removeItem(key);
+    }
     if (purged.size > 0) {
       const registry = readLearnerRegistry(store);
       for (const owner of purged) delete registry[owner];
@@ -279,6 +324,18 @@ export interface ActivityOutcomeReply {
   currentSubmissionKey?: string;
   feedbackAvailable?: boolean;
   feedbackState?: string;
+  /**
+   * GTP V1.1 P3 (GT-08, GT-13): whether the reply carried authorized diagnostics for the key
+   * (the D1 rationale, a recognition tag). Only their EXISTENCE is kept in the terminal record
+   * (`diagnostics`); the text itself is read back by key under the current release rules (D4).
+   */
+  rationale?: string | null;
+  recognitionEvidence?: 'strategy' | 'connection' | null;
+  /**
+   * GTP V1.1 K8 (P5): backend distractor misconception signal (digest key + confidence only;
+   * never reviewer labels or free text). Kept on recorded incorrect terminal records only.
+   */
+  misconceptionSignal?: MisconceptionSignal | null;
 }
 
 // ── GTP fix-plan V1.1 B3 (M05): the sanitized terminal record ───────────────────────────
@@ -287,6 +344,8 @@ const LINEAGE_STATES: Readonly<Record<string, ActivityLineageConflict['state']>>
   teaching_stage_answered_elsewhere: 'answered_elsewhere',
   teaching_stage_attempt_superseded: 'superseded',
   teaching_stage_attempt_already_superseded: 'already_superseded',
+  // GTP V1.1 P3 (I-1): the P1 backend refuses a fresh retake of a resolved attempt.
+  teaching_stage_attempt_resolved: 'attempt_resolved',
 };
 
 /**
@@ -295,6 +354,8 @@ const LINEAGE_STATES: Readonly<Record<string, ActivityLineageConflict['state']>>
  * and keys only. Never the response text, an explanation, feedback or a correct answer; the
  * explanation is read back by key (`learner-submission-reads`) only when the learner opens
  * it. One per activity (its latest settled submission); the panel restores from it.
+ * GTP V1.1 P3 (GT-08 / GT-13): also the evaluator's own CODE of a graded answer (the targeted
+ * correction a reload restores needs it) and whether authorized diagnostics exist for the key.
  */
 export interface ActivityTerminalRecord {
   submissionKey: string;
@@ -306,12 +367,30 @@ export interface ActivityTerminalRecord {
   /** The verdict code (`correct`, `incorrect`, …), when the backend gave one. */
   status: string | null;
   /**
+   * P3 (GT-08): the evaluator's code of a GRADED answer (`WRONG_VALUE`, `MISSING_UNIT`, …): a
+   * code, never text. The re-entry hint and the typed correction are decided from it.
+   */
+  code?: string | null;
+  /**
+   * P3 (GT-08 / GT-13): the reply carried authorized diagnostics for this key (the chosen
+   * option's rationale, a recognition tag). They are not kept (D4): they are read back by key.
+   */
+  diagnostics?: true;
+  /**
+   * P3 (GT-13): this device RENDERED the feedback text of the answer (the backend's
+   * `given_not_stored` only says feedback was produced and is not kept). A boolean: the
+   * text itself is never kept (D4).
+   */
+  feedbackDisplayed?: true;
+  /**
    * K4 `feedback_state` (B5), by the one parser (B-review minor 4: no derived `replay`; the
    * restore reads `given_not_stored` as "shown at submission").
    */
   feedbackState?: string;
   /** B4: a lineage refusal (answered elsewhere / superseded / already superseded). */
   lineage?: { state: ActivityLineageConflict['state']; currentSubmissionKey: string | null };
+  /** GTP V1.1 K8 (P5): sanitized digest-key misconception signal on recorded incorrect only. */
+  misconceptionSignal?: MisconceptionSignal;
 }
 
 function terminalKey(partition: string, stageId: string, sceneId: string, activityId: string) {
@@ -326,20 +405,49 @@ function ordinalOf(submissionKey: string): number | null {
   return Number.isInteger(ordinal) && ordinal > 0 ? ordinal : null;
 }
 
-function saveActivityTerminal(
+export function saveActivityTerminal(
   partition: string,
   entry: PendingActivityOutcome,
   reply: ActivityOutcomeReply,
 ): void {
   const store = writable(partition);
   if (!store) return;
+  // P3 (GT-13): a rewrite for the SAME key (a replay, a retry) keeps the displayed fact.
+  const shownBefore = loadActivityTerminal(
+    partition,
+    entry.stageId,
+    entry.sceneId,
+    entry.activityId,
+  );
+  const feedbackDisplayed =
+    shownBefore?.submissionKey === entry.submissionKey && shownBefore.feedbackDisplayed === true
+      ? (true as const)
+      : undefined;
   const lineageState = typeof reply.code === 'string' ? LINEAGE_STATES[reply.code] : undefined;
+  // P3 (GT-08): the evaluator's code of a graded answer only (never a refusal's code).
+  const graded =
+    reply.recorded && typeof reply.status === 'string' && typeof reply.code === 'string'
+      ? reply.code
+      : null;
+  const diagnostics =
+    (typeof reply.rationale === 'string' && reply.rationale.trim() !== '') ||
+    reply.recognitionEvidence === 'strategy' ||
+    reply.recognitionEvidence === 'connection';
+  // P5 (K8): sanitized digest-key signal only on a recorded incorrect verdict.
+  const misconceptionSignal =
+    reply.recorded && reply.status === 'incorrect'
+      ? parseMisconceptionSignal(reply.misconceptionSignal)
+      : null;
   const record: ActivityTerminalRecord = {
     submissionKey: entry.submissionKey,
     outcome: entry.outcome,
     ordinal: ordinalOf(entry.submissionKey),
     recordState: reply.recorded ? 'recorded' : (reply.recordState ?? 'failed'),
     status: typeof reply.status === 'string' ? reply.status : null,
+    ...(graded !== null ? { code: graded } : {}),
+    ...(diagnostics ? { diagnostics: true as const } : {}),
+    ...(feedbackDisplayed ? { feedbackDisplayed } : {}),
+    ...(misconceptionSignal ? { misconceptionSignal } : {}),
     // B-review minor 4: the K4 feedback state by the one parser (a sent state wins; an old
     // backend's `feedbackAvailable: false` is `given_not_stored`); no derived `replay`. The
     // feedback text itself is never kept (the reply here carries none).
@@ -396,12 +504,23 @@ export function loadActivityTerminal(
     const lineage = readConflict(
       parsed.lineage ? { ...parsed.lineage, submissionKey: parsed.submissionKey } : null,
     );
+    const misconceptionSignal =
+      parsed.recordState === 'recorded' && parsed.status === 'incorrect'
+        ? parseMisconceptionSignal(parsed.misconceptionSignal)
+        : null;
     return {
       submissionKey: parsed.submissionKey,
       outcome: parsed.outcome as ActivityTerminalRecord['outcome'],
       ordinal: typeof parsed.ordinal === 'number' ? parsed.ordinal : null,
       recordState: typeof parsed.recordState === 'string' ? parsed.recordState : null,
       status: typeof parsed.status === 'string' ? parsed.status : null,
+      // P3: a code is a short identifier or it is not kept (never free text from a store).
+      ...(typeof parsed.code === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(parsed.code)
+        ? { code: parsed.code }
+        : {}),
+      ...(parsed.diagnostics === true ? { diagnostics: true as const } : {}),
+      ...(parsed.feedbackDisplayed === true ? { feedbackDisplayed: true as const } : {}),
+      ...(misconceptionSignal ? { misconceptionSignal } : {}),
       // B-review minor 4: the K4 state only; a record written before it (a derived `replay`)
       // reads as the state it stood for, never as a separate fact.
       ...(typeof parsed.feedbackState === 'string'
@@ -417,6 +536,30 @@ export function loadActivityTerminal(
     };
   } catch {
     return null;
+  }
+}
+
+/**
+ * P3 (GT-13): the panel rendered the feedback text of the activity's CURRENT settled answer.
+ * Records the fact on that answer's terminal record (nothing else is written: no record, or
+ * another key's record, stays as it is).
+ */
+export function markFeedbackDisplayed(
+  partition: string,
+  stageId: string,
+  sceneId: string,
+  activityId: string,
+): void {
+  const store = writable(partition);
+  const record = loadActivityTerminal(partition, stageId, sceneId, activityId);
+  if (!store || !record || record.feedbackDisplayed === true) return;
+  try {
+    store.setItem(
+      terminalKey(partition, stageId, sceneId, activityId),
+      JSON.stringify({ ...record, feedbackDisplayed: true as const }),
+    );
+  } catch {
+    // Blocked storage: the neutral wording is used after a reload.
   }
 }
 
@@ -586,8 +729,10 @@ export function savePendingOutcome(partition: string, entry: PendingActivityOutc
   ensureSyncMeta(partition, outboxKey(partition, entry));
 }
 
+// GTP V1.1 P3 follow-up (GT-04): a removal obeys the gate a write does. For a partition the
+// browser no longer holds, the entry (and with it its sync sidecar) is left as it is.
 function removePendingOutcome(partition: string, entry: PendingActivityOutcome): void {
-  const store = storage();
+  const store = writable(partition);
   if (!store) return;
   try {
     store.removeItem(outboxKey(partition, entry));
@@ -683,7 +828,9 @@ const inFlight = new Map<string, Promise<unknown>>();
  * recorded → removed; no answer, or unrecorded and retryable → kept `pending` (an `uncertain`
  * reply marks it so: challenge fix 2); unrecorded and not retryable → `failed`.
  * A post already in flight for the same key is joined, not repeated. B4: a reply for an entry
- * retired meanwhile settles nothing.
+ * retired meanwhile settles nothing. GTP V1.1 P3 (I-1, GT-06): that is decided by what the
+ * partition keeps durably ({@link isActivityOutcomeSettlementStale}), so it holds for a key
+ * another tab retired too, and for one another tab's newer attempt replaced.
  */
 export function sendActivityOutcome<R extends ActivityOutcomeReply>(
   partition: string,
@@ -692,6 +839,13 @@ export function sendActivityOutcome<R extends ActivityOutcomeReply>(
 ): Promise<R | null> {
   const running = inFlight.get(entry.submissionKey);
   if (running) return running as Promise<R | null>;
+  // GTP V1.1 P3 (GT-06): an entry the durable lineage says another answer replaced is not
+  // posted at all (the backend answers "superseded" for it): it is retired here, as the page
+  // that replaced it would have done.
+  if (isActivityOutcomeSuperseded(partition, entry)) {
+    retirePendingOutcome(partition, entry);
+    return Promise.resolve(null);
+  }
   const post = send({
     sceneId: entry.sceneId,
     activityId: entry.activityId,
@@ -705,7 +859,11 @@ export function sendActivityOutcome<R extends ActivityOutcomeReply>(
   })
     .catch(() => null)
     .then((reply) => {
-      if (retiredOutboxKeys.has(outboxKey(partition, entry))) return reply;
+      if (isActivityOutcomeSettlementStale(partition, entry)) {
+        // …and a reply that still came back for it leaves nothing to retry.
+        if (reply) retirePendingOutcome(partition, entry);
+        return reply;
+      }
       // B3: a settled submission (recorded, or refused for good) leaves its sanitized record.
       if (reply && (reply.recorded === true || reply.retryable !== true)) {
         saveActivityTerminal(partition, entry, reply);
@@ -828,8 +986,9 @@ export function savePendingQuizGrade(partition: string, entry: PendingQuizGrade)
   ensureSyncMeta(partition, quizOutboxKey(partition, entry));
 }
 
+// GTP V1.1 P3 follow-up (GT-04): a removal obeys the gate a write does (see the outbox's).
 export function removePendingQuizGrade(partition: string, entry: PendingQuizGrade): void {
-  const store = storage();
+  const store = writable(partition);
   if (!store) return;
   try {
     store.removeItem(quizOutboxKey(partition, entry));
@@ -920,7 +1079,14 @@ export function isPendingQuizGradeRetired(partition: string, entry: PendingQuizG
  * grade supersedes, per quiz scene in the learner's partition, so a reload before that answer
  * keeps it. The first grade post of the next attempt takes it onto its entry
  * ({@link takeQuizRetakeLineage}); it is never sent twice from here.
+ *
+ * GTP V1.1 P3 (I-1): a retake relation is never DROPPED silently. When the storage cannot keep
+ * it (blocked, full, or a partition that changed under the page), this page keeps it instead, so
+ * the retake's first grade post still names the key it supersedes (as an independent attempt it
+ * would be posted only if the page itself is lost, when nothing local survives anyway).
  */
+const pageRetakeLineage = new Map<string, string>();
+
 function quizLineageKey(partition: string, filter: { stageId: string; sceneId: string }) {
   return `${partitionPrefix(partition)}quizlineage:${[filter.stageId, filter.sceneId]
     .map(encodeURIComponent)
@@ -932,30 +1098,40 @@ export function saveQuizRetakeLineage(
   filter: { stageId: string; sceneId: string },
   supersedesSubmissionKey: string,
 ): void {
+  const key = quizLineageKey(partition, filter);
+  let kept = false;
   const store = writable(partition);
-  if (!store) return;
-  try {
-    store.setItem(quizLineageKey(partition, filter), JSON.stringify({ supersedesSubmissionKey }));
-  } catch {
-    // Quota or blocked storage: the retake is posted without its lineage (today's behaviour).
+  if (store) {
+    try {
+      store.setItem(key, JSON.stringify({ supersedesSubmissionKey }));
+      kept = true;
+    } catch {
+      // Quota or blocked storage: kept for this page instead (P3).
+    }
   }
+  if (kept) pageRetakeLineage.delete(key);
+  else pageRetakeLineage.set(key, supersedesSubmissionKey);
 }
 
 export function loadQuizRetakeLineage(
   partition: string,
   filter: { stageId: string; sceneId: string },
 ): string | null {
+  const key = quizLineageKey(partition, filter);
   const store = storage();
-  if (!store || activityPartition() !== partition) return null;
-  try {
-    const raw = store.getItem(quizLineageKey(partition, filter));
-    const parsed = raw ? (JSON.parse(raw) as { supersedesSubmissionKey?: unknown }) : null;
-    return typeof parsed?.supersedesSubmissionKey === 'string'
-      ? parsed.supersedesSubmissionKey
-      : null;
-  } catch {
-    return null;
+  if (store && activityPartition() === partition) {
+    try {
+      const raw = store.getItem(key);
+      const parsed = raw ? (JSON.parse(raw) as { supersedesSubmissionKey?: unknown }) : null;
+      if (typeof parsed?.supersedesSubmissionKey === 'string')
+        return parsed.supersedesSubmissionKey;
+      // A record the storage holds that names no lineage is no lineage (as before).
+      if (raw !== null) return null;
+    } catch {
+      // Unreadable: what this page kept stands in (P3).
+    }
   }
+  return pageRetakeLineage.get(key) ?? null;
 }
 
 /** B4: the stored retake lineage of a quiz scene, removed as it is taken. */
@@ -963,10 +1139,12 @@ export function takeQuizRetakeLineage(
   partition: string,
   filter: { stageId: string; sceneId: string },
 ): string | null {
+  const key = quizLineageKey(partition, filter);
   const lineage = loadQuizRetakeLineage(partition, filter);
+  pageRetakeLineage.delete(key);
   if (lineage !== null) {
     try {
-      storage()?.removeItem(quizLineageKey(partition, filter));
+      storage()?.removeItem(key);
     } catch {
       // ignore
     }
@@ -1087,7 +1265,7 @@ function readReentered(value: unknown): ActivityReentryHint | null {
 }
 
 export interface ActivityLineageConflict {
-  state: 'answered_elsewhere' | 'superseded' | 'already_superseded';
+  state: 'answered_elsewhere' | 'superseded' | 'already_superseded' | 'attempt_resolved';
   submissionKey: string;
   currentSubmissionKey: string | null;
 }
@@ -1098,7 +1276,8 @@ function readConflict(value: unknown): ActivityLineageConflict | null {
     !conflict ||
     (conflict.state !== 'answered_elsewhere' &&
       conflict.state !== 'superseded' &&
-      conflict.state !== 'already_superseded') ||
+      conflict.state !== 'already_superseded' &&
+      conflict.state !== 'attempt_resolved') ||
     typeof conflict.submissionKey !== 'string'
   ) {
     return null;
@@ -1171,4 +1350,450 @@ export function saveAttemptLedger(
   } catch {
     // ignore
   }
+}
+
+// ── GTP V1.1 P3 (I-1, GT-06): the durable lineage and the other tabs ─────────────────────
+
+/**
+ * P3 (I-1, GT-06): where a submission key stands in its own lineage: an activity key carries
+ * its attempt ordinal (`act:<id>:<ordinal>:<random>`), a quiz retake its `:retry:<n>` suffixes.
+ * Keys are only ever compared inside ONE partition, the device's own sequence.
+ */
+function lineageRank(submissionKey: string): number {
+  const ordinal = ordinalOf(submissionKey);
+  if (ordinal !== null) return ordinal;
+  const retries = submissionKey.match(/(?::retry:(\d+))+$/);
+  return retries
+    ? retries[0].split(':retry:').reduce((sum, part) => sum + (Number(part) || 0), 0)
+    : 0;
+}
+
+/**
+ * GTP V1.1 P3 (I-1, GT-06): whether a quiz scene's settled key is a LATER attempt than the
+ * attempt on screen (another key, further in the lineage).
+ */
+export function isLaterQuizAttempt(
+  submissionKey: string | null | undefined,
+  attemptId: string,
+): boolean {
+  return isLaterAttempt(submissionKey, { submissionKey: attemptId });
+}
+
+/** Whether `key` is a LATER attempt than `entry`'s (another key, further in the lineage). */
+function isLaterAttempt(key: string | null | undefined, entry: { submissionKey: string }): boolean {
+  return (
+    typeof key === 'string' &&
+    key !== entry.submissionKey &&
+    lineageRank(key) > lineageRank(entry.submissionKey)
+  );
+}
+
+/**
+ * GTP V1.1 P3 (I-1, GT-06): whether another answer replaced `entry`'s, by what the learner's
+ * partition keeps DURABLY (so every tab of the browser agrees): an "answer again" named its key
+ * as superseded, or a later attempt is the current one or the latest settled one. The ledger is
+ * written before the entry is retired, so it already says so when the reply lands, before any
+ * notice of the other tab does. The terminal record's key is always one this partition posted.
+ */
+export function isActivityOutcomeSuperseded(
+  partition: string,
+  entry: PendingActivityOutcome,
+): boolean {
+  const ledger = loadAttemptLedger(partition, entry.stageId, entry.sceneId, entry.activityId);
+  if (ledger.supersedesKey === entry.submissionKey) return true;
+  const terminal = loadActivityTerminal(partition, entry.stageId, entry.sceneId, entry.activityId);
+  return isLaterAttempt(ledger.currentKey, entry) || isLaterAttempt(terminal?.submissionKey, entry);
+}
+
+/**
+ * The quiz's: "answer again" stored its key as the one the retake supersedes, a retake of it
+ * was already posted (that entry names the key it supersedes), or a later attempt of the scene
+ * is the latest settled one.
+ */
+export function isQuizGradeSuperseded(partition: string, entry: PendingQuizGrade): boolean {
+  const filter = { stageId: entry.stageId, sceneId: entry.sceneId };
+  if (loadQuizRetakeLineage(partition, filter) === entry.submissionKey) return true;
+  if (
+    pendingQuizGrades(partition, filter).some(
+      (pending) =>
+        pending.submissionKey !== entry.submissionKey &&
+        pending.supersedesSubmissionKey === entry.submissionKey,
+    )
+  ) {
+    return true;
+  }
+  return isLaterAttempt(loadQuizTerminal(partition, filter)?.submissionKey, entry);
+}
+
+/**
+ * B4 + GTP V1.1 P3 (I-1, GT-06): whether a reply for this submission must settle NOTHING
+ * (no record, no entry, no note): its entry was retired in this page, another tab's notice
+ * retired it here, or the durable lineage says another answer replaced it.
+ */
+export function isActivityOutcomeSettlementStale(
+  partition: string,
+  entry: PendingActivityOutcome,
+): boolean {
+  return (
+    retiredOutboxKeys.has(outboxKey(partition, entry)) ||
+    isActivityOutcomeSuperseded(partition, entry)
+  );
+}
+
+export function isQuizGradeSettlementStale(partition: string, entry: PendingQuizGrade): boolean {
+  return isPendingQuizGradeRetired(partition, entry) || isQuizGradeSuperseded(partition, entry);
+}
+
+/**
+ * GTP V1.1 P3 (I-1, GT-06): a change in this origin's learner storage, as ANOTHER tab made it
+ * (`storage` events reach every tab but the writer). Only what a lineage depends on:
+ * an outbox entry and its sync sidecar (the replies its key got: the answer-again offer is
+ * read from it), an activity's ledger or terminal record, a quiz scene's terminal record or
+ * retake lineage.
+ */
+export interface LearnerStorageChange {
+  kind:
+    | 'outbox'
+    | 'quizgrade'
+    | 'ledger'
+    | 'terminal'
+    | 'quizterminal'
+    | 'quizlineage'
+    | 'syncmeta';
+  partition: string;
+  stageId: string;
+  sceneId: string;
+  /** The activity of an `outbox`, `ledger` or `terminal` key; `null` for a quiz scene's. */
+  activityId: string | null;
+  /** A sync sidecar (`syncmeta`): the kind of entry it belongs to. */
+  entry?: 'outbox' | 'quizgrade';
+  /**
+   * An outbox entry (`outbox`, `quizgrade`): `true` when its key was removed (recorded,
+   * retired, refused, purged), `false` when it was written.
+   */
+  removed: boolean;
+}
+
+const STORAGE_KINDS: Readonly<Record<string, LearnerStorageChange['kind']>> = {
+  outbox: 'outbox',
+  quizgrade: 'quizgrade',
+  ledger: 'ledger',
+  terminal: 'terminal',
+  quizterminal: 'quizterminal',
+  quizlineage: 'quizlineage',
+  syncmeta: 'syncmeta',
+};
+
+/** `kafuo.activity.v2:<partition>:<kind>:<ids…>` (every part percent-encoded). */
+function parseStorageKey(key: string): { partition: string; kind: string; ids: string[] } | null {
+  if (!key.startsWith(PREFIX)) return null;
+  const rest = key.slice(PREFIX.length);
+  const partitionEnd = rest.indexOf(':');
+  const kindStart = partitionEnd + 1;
+  const kindEnd = rest.indexOf(':', kindStart);
+  if (partitionEnd < 0) return null;
+  const decode = (value: string): string | null => {
+    try {
+      return decodeURIComponent(value);
+    } catch {
+      return null;
+    }
+  };
+  const partition = decode(rest.slice(0, partitionEnd));
+  if (partition === null) return null;
+  const ids = (kindEnd < 0 ? '' : rest.slice(kindEnd + 1))
+    .split(':')
+    .map((part) => decode(part) ?? '');
+  return {
+    partition,
+    kind: rest.slice(kindStart, kindEnd < 0 ? undefined : kindEnd),
+    ids,
+  };
+}
+
+function describeStorageKey(key: string, removed: boolean): LearnerStorageChange | null {
+  const parsed = parseStorageKey(key);
+  if (!parsed || !(parsed.kind in STORAGE_KINDS)) return null;
+  const kind = STORAGE_KINDS[parsed.kind];
+  if (kind === 'syncmeta') {
+    // `<entry kind>:<stage>:<scene>[:<activity>]:<key>`: the entry the sidecar belongs to.
+    const [entry, stageId, sceneId, activityId] = parsed.ids;
+    if ((entry !== 'outbox' && entry !== 'quizgrade') || !stageId || !sceneId) return null;
+    return {
+      kind,
+      partition: parsed.partition,
+      stageId,
+      sceneId,
+      activityId: entry === 'outbox' ? activityId : null,
+      entry,
+      removed,
+    };
+  }
+  const [stageId, sceneId, third] = parsed.ids;
+  if (!stageId || !sceneId) return null;
+  return {
+    kind,
+    partition: parsed.partition,
+    stageId,
+    sceneId,
+    activityId: kind === 'outbox' || kind === 'ledger' || kind === 'terminal' ? third : null,
+    removed,
+  };
+}
+
+const storageListeners = new Set<(change: LearnerStorageChange) => void>();
+let storageWatched = false;
+
+function onStorageEvent(event: StorageEvent): void {
+  // A cleared storage (`key` null) is handled where a partition is opened.
+  if (event.key === null) return;
+  const removed = event.newValue === null;
+  const kind = parseStorageKey(event.key)?.kind;
+  if (kind === 'outbox' || kind === 'quizgrade') {
+    // The entry is gone in the other tab (retired, recorded, refused, purged): a reply still in
+    // flight for it HERE settles nothing either. A later re-write by that tab's own late reply
+    // (the R3-06 case, there) does not make it live again.
+    if (removed) retiredOutboxKeys.add(event.key);
+  }
+  const change = describeStorageKey(event.key, removed);
+  if (change) for (const listener of storageListeners) listener(change);
+}
+
+/**
+ * GTP V1.1 P3 (I-1, GT-06): follow what the other tabs of this browser change in the learner
+ * storage. The listener gets every lineage-relevant change of every partition (it decides
+ * which is its own); the first subscription also starts this page's tombstones for the entries
+ * other tabs retire ({@link isPendingQuizGradeRetired}). Returns the stop function.
+ */
+export function subscribeLearnerStorage(
+  listener: (change: LearnerStorageChange) => void,
+): () => void {
+  storageListeners.add(listener);
+  if (!storageWatched && typeof window !== 'undefined') {
+    storageWatched = true;
+    window.addEventListener('storage', onStorageEvent);
+  }
+  return () => {
+    storageListeners.delete(listener);
+  };
+}
+
+// ── GTP V1.1 P5: durable armed recheck & attributable objective progress ───────────────
+
+function armedRecheckKey(partition: string, stageId: string, sceneId: string): string {
+  return `${partitionPrefix(partition)}recheck:${encodeURIComponent(stageId)}:${encodeURIComponent(sceneId)}`;
+}
+
+/**
+ * P5 (D1 / FR-E11): persist the activity id whose conditional recheck is armed for this
+ * scene, partitioned by learner. Survives Help/Pi interrupts, slide navigation, and reload;
+ * cleared when the recheck completes, on recap, or on partition switch.
+ */
+export function saveArmedRecheck(
+  partition: string,
+  stageId: string,
+  sceneId: string,
+  afterActivityId: string,
+): void {
+  const store = writable(partition);
+  if (!store || !stageId || !sceneId || !afterActivityId.trim()) return;
+  try {
+    store.setItem(armedRecheckKey(partition, stageId, sceneId), afterActivityId.trim());
+  } catch {
+    // Blocked or full storage: in-memory engine state still works for the current mount.
+  }
+}
+
+export function loadArmedRecheck(
+  partition: string,
+  stageId: string,
+  sceneId: string,
+): string | null {
+  const store = storage();
+  if (!store || activityPartition() !== partition || !stageId || !sceneId) return null;
+  try {
+    const raw = store.getItem(armedRecheckKey(partition, stageId, sceneId));
+    return typeof raw === 'string' && raw.trim() !== '' ? raw.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+export function clearArmedRecheck(partition: string, stageId: string, sceneId: string): void {
+  const store = writable(partition);
+  if (!store || !stageId || !sceneId) return;
+  try {
+    store.removeItem(armedRecheckKey(partition, stageId, sceneId));
+  } catch {
+    // ignore
+  }
+}
+
+function lessonSessionStorageKey(partition: string, stageId: string): string {
+  return `${partitionPrefix(partition)}lessonsession:${encodeURIComponent(stageId)}`;
+}
+
+/**
+ * GTP V1.1 P5 (FR-E10-01 / FR-E10-02): explicit lesson-session identity per `(partition, stageId)`.
+ * Persisted in `sessionStorage` so it survives reload, Help, Pi, and slide navigation within the
+ * SAME browser lesson session, while a fresh lesson session on the same browser starts with a new
+ * session id and never inherits progress from a previous session.
+ */
+export function getOrCreateLessonSessionId(partition: string, stageId: string): string {
+  if (!stageId) return '';
+  const sess = sessionStore();
+  if (!sess || activityPartition() !== partition) return '';
+  const key = lessonSessionStorageKey(partition, stageId);
+  try {
+    const existing = sess.getItem(key);
+    if (typeof existing === 'string' && existing.trim() !== '') return existing.trim();
+    const fresh = `ls:${randomPart()}`;
+    sess.setItem(key, fresh);
+    return fresh;
+  } catch {
+    return '';
+  }
+}
+
+/** Start a fresh lesson session id in `sessionStorage` for `(partition, stageId)`. */
+export function startNewLessonSession(partition: string, stageId: string): string {
+  if (!stageId) return '';
+  const sess = sessionStore();
+  if (!sess || activityPartition() !== partition) return '';
+  const fresh = `ls:${randomPart()}`;
+  try {
+    sess.setItem(lessonSessionStorageKey(partition, stageId), fresh);
+  } catch {
+    // ignore
+  }
+  return fresh;
+}
+
+/**
+ * GTP V1.1 P5 (FR-E10-01 / FR-E10-02): resolve the ONE verified, unambiguous learning objective
+ * reference attributable to an activity on a scene.
+ * - NEVER falls back to `sourceContentUnitIds` (different objectives may share a source unit).
+ * - If the activity names an explicit `objectiveRef`, it must match one of the scene's verified
+ *   `learningObjectives`.
+ * - Otherwise, returns the scene's objective ONLY when the scene carries EXACTLY ONE distinct
+ *   verified `learningObjectives[].objectiveRef`.
+ * - Missing (0 objectives) or ambiguous (>= 2 distinct objectives without activity attribution)
+ *   returns `null`, omitting `meaningful_progress` and keeping the ordinary recorded verdict.
+ */
+export function attributableObjectiveRefOf(
+  scene:
+    | {
+        learningObjectives?: ReadonlyArray<{ objectiveRef?: unknown } | null | undefined>;
+      }
+    | null
+    | undefined,
+  activity?: { objectiveRef?: unknown } | null,
+): string | null {
+  const seen = new Set<string>();
+  const sceneRefs: string[] = [];
+  for (const entry of scene?.learningObjectives ?? []) {
+    const ref = typeof entry?.objectiveRef === 'string' ? entry.objectiveRef.trim() : '';
+    if (ref && ref.length <= 200 && !seen.has(ref)) {
+      seen.add(ref);
+      sceneRefs.push(ref);
+    }
+  }
+  if (sceneRefs.length === 0) return null;
+  const activityRef =
+    typeof activity?.objectiveRef === 'string' ? activity.objectiveRef.trim() : '';
+  if (activityRef) {
+    return seen.has(activityRef) ? activityRef : null;
+  }
+  return sceneRefs.length === 1 ? sceneRefs[0]! : null;
+}
+
+function objectiveProgressKey(partition: string, stageId: string, sessionId: string): string {
+  return `${partitionPrefix(partition)}objprogress:${encodeURIComponent(stageId)}:${encodeURIComponent(sessionId)}`;
+}
+
+const MAX_TRACKED_OBJECTIVES = 64;
+const MAX_ACTIVITIES_PER_OBJECTIVE = 32;
+
+function normalizeObjectiveRef(ref: string | null | undefined): string | null {
+  const trimmed = typeof ref === 'string' ? ref.trim() : '';
+  return trimmed && trimmed.length <= 200 ? trimmed : null;
+}
+
+function readObjectiveProgressMap(
+  partition: string,
+  stageId: string,
+  sessionId: string,
+): Record<string, string[]> {
+  const store = storage();
+  if (!store || activityPartition() !== partition || !stageId || !sessionId.trim()) return {};
+  try {
+    const raw = store.getItem(objectiveProgressKey(partition, stageId, sessionId.trim()));
+    const parsed = raw ? (JSON.parse(raw) as unknown) : null;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const out: Record<string, string[]> = {};
+    for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+      if (!Array.isArray(value)) continue;
+      const ids = value.filter((id): id is string => typeof id === 'string' && id.trim() !== '');
+      if (ids.length > 0) out[key] = ids.slice(-MAX_ACTIVITIES_PER_OBJECTIVE);
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * P5 (FR-E10-01 / FR-E10-02): record one backend-recorded graded activity id under its single
+ * verified learning objective ref within the explicit `sessionId` (IDs only — never response/
+ * feedback text). Missing sessionId or missing/ambiguous objectiveRef is a no-op.
+ */
+export function recordObjectiveProgress(
+  partition: string,
+  stageId: string,
+  sessionId: string | null | undefined,
+  objectiveRef: string | null | undefined,
+  activityId: string,
+): void {
+  const store = writable(partition);
+  const trimmedSession = typeof sessionId === 'string' ? sessionId.trim() : '';
+  const key = normalizeObjectiveRef(objectiveRef);
+  if (!store || !stageId || !trimmedSession || !key || !activityId.trim()) return;
+  const map = readObjectiveProgressMap(partition, stageId, trimmedSession);
+  const existing = map[key] ?? [];
+  if (existing.includes(activityId)) return;
+  map[key] = [...existing, activityId].slice(-MAX_ACTIVITIES_PER_OBJECTIVE);
+  const entries = Object.entries(map).slice(-MAX_TRACKED_OBJECTIVES);
+  try {
+    store.setItem(
+      objectiveProgressKey(partition, stageId, trimmedSession),
+      JSON.stringify(Object.fromEntries(entries)),
+    );
+  } catch {
+    // Blocked or full storage: falls back cleanly to independent_success.
+  }
+}
+
+/**
+ * P5 (FR-E10-01 / FR-E10-02): true ONLY when at least one EARLIER DISTINCT backend-recorded
+ * activity precedes `currentActivityId` on the SAME verified `objectiveRef` within the SAME
+ * explicit `sessionId` and learner partition. Never true from a single activity, a replay of
+ * the same activity, a prior lesson session, an unattributed/ambiguous objective, a shared
+ * source content unit with a different objective, or another learner's partition.
+ */
+export function hasMeaningfulObjectiveProgress(
+  partition: string,
+  stageId: string,
+  sessionId: string | null | undefined,
+  objectiveRef: string | null | undefined,
+  currentActivityId: string,
+): boolean {
+  const trimmedSession = typeof sessionId === 'string' ? sessionId.trim() : '';
+  const key = normalizeObjectiveRef(objectiveRef);
+  if (!stageId || !trimmedSession || !key || !currentActivityId.trim()) return false;
+  const map = readObjectiveProgressMap(partition, stageId, trimmedSession);
+  const ids = map[key] ?? [];
+  const idx = ids.indexOf(currentActivityId);
+  // Ordered multi-activity progress: an EARLIER distinct recorded activity must precede
+  // `currentActivityId` (so the first activity on an objective never retroactively upgrades).
+  return idx > 0 || (idx === -1 && ids.length > 0);
 }

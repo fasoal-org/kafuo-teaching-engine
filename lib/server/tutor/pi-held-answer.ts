@@ -74,10 +74,16 @@ export interface PiProtection {
    */
   heldScenes?: ReadonlyMap<string, unknown>;
   /**
-   * GTP fix-plan V1.1 A1a: the learner grant for the Stage may not open it (a g5.v16 Stage
-   * without the staff-preview audience). The route answers 404 before any model call.
+   * GTP fix-plan V1.1 A1a / P2 GT-09: the learner grant for the Stage may not open it (a
+   * g5.v16 Stage without active staff-preview authorization). The route answers 404 before
+   * any model call.
    */
   refused?: boolean;
+  /**
+   * GTP V1.1 P2 (GT-09): active learner access / staff-preview verification is temporarily
+   * unavailable. The route answers 503 before any model call.
+   */
+  unavailable?: boolean;
 }
 
 type PiStoreState = { stage?: unknown; scenes?: unknown; currentSceneId?: string | null };
@@ -141,9 +147,12 @@ export async function resolvePiProtection(
     if (learnerGrants.length !== 1) {
       for (const entry of learnerGrants) {
         const model = await resolvePiStageModel(headers, { id: entry.stageId }, resolveDeps);
-        // GTP fix-plan V1.1 A2: on a read fault the model is the grant's signed claim (or a
-        // cached version); none at all fails closed, a pinned one keeps today's behaviour.
+        // GTP fix-plan V1.1 A2 / P2 GT-01a: on a read fault, missing authority, or g5.v16
+        // grant when the requested stageId matches none of the grants, fail closed to
+        // answer-free assistance; only when every grant is a positively confirmed pinned
+        // version does it stay unguarded.
         if (
+          model.missing ||
           !model.teachingModelVersion ||
           allowsDevelopmentVisualActions({ version: model.teachingModelVersion })
         ) {
@@ -161,12 +170,13 @@ export async function resolvePiProtection(
   // GTP fix-plan V1.1 A1a: a g5.v16 Stage is not served to a learner grant without the
   // staff-preview audience (the same decision as the document read, Help and the learner-stage
   // routes). A cached g5.v16 version decides it during a read fault too.
-  // GTP fix-plan V1.1 A2: when the version cannot be read, the grant's SIGNED claim decides
-  // (then a cached version); the client snapshot never does.
-  const faultModel = stageModel.failed
+  // GTP fix-plan V1.1 A2 / P2 GT-01a: when the version cannot be read or is missing, the
+  // grant's SIGNED claim decides audience; missing/unknown authority NEVER falls back to
+  // unrestricted delivery.
+  const effectiveModel = stageModel.failed
     ? (grant.teachingModelVersion ?? stageModel.teachingModelVersion)
-    : stageModel.teachingModelVersion;
-  if (!learnerAudienceAdmits(grant, faultModel)) {
+    : (stageModel.teachingModelVersion ?? grant.teachingModelVersion);
+  if (!learnerAudienceAdmits(grant, effectiveModel)) {
     return { guard: null, refused: true };
   }
   if (stageModel.failed) {
@@ -174,19 +184,35 @@ export async function resolvePiProtection(
     // before A2 with nothing cached), gets the answer-free reply. A pinned claim keeps today's
     // behaviour (no guard), so a pinned Stage is not answered with the fixed reply on every
     // turn during a database fault (DEC-04). The former snapshot residual is closed.
-    return !faultModel || allowsDevelopmentVisualActions({ version: faultModel })
+    return !effectiveModel || allowsDevelopmentVisualActions({ version: effectiveModel })
       ? { guard: FAIL_CLOSED(language) }
       : { guard: null };
   }
-  if (!stageModel.teachingModelVersion) return { guard: null };
+  // GTP V1.1 P2 (GT-01a): missing version row or missing teachingModel.version fails closed
+  // to answer-free assistance, never unrestricted delivery.
+  if (stageModel.missing || !stageModel.teachingModelVersion) {
+    return { guard: FAIL_CLOSED(language) };
+  }
   if (!allowsDevelopmentVisualActions({ version: stageModel.teachingModelVersion })) {
     return { guard: null };
   }
   try {
     const deps = await resolveDeps();
+    // GTP V1.1 P2 (GT-09): active staff-preview authorization check before reading or calling
+    // the model; a revoked staff-preview learner is refused (404), and an unavailable check
+    // fails closed (503) before any model call.
+    const kafuoClient =
+      deps.kafuo && typeof deps.kafuo.checkLearnerAccess === 'function' ? deps.kafuo : undefined;
+    const access = await evaluateLearnerGrantAccess(grant, {
+      pool: deps.pool,
+      ...(kafuoClient ? { client: kafuoClient } : {}),
+      ...(deps.now ? { now: deps.now } : {}),
+      teachingModelVersion: stageModel.teachingModelVersion,
+    });
+    if (access.kind === 'denied') return { guard: null, refused: true };
+    if (access.kind === 'unavailable') return { guard: null, unavailable: true };
     // The Stage the grant pins (version, tenant, learner statuses re-checked).
     const document = await readLearnerStageDocument(deps, grant, stageModel.version, stageId);
-    const access = await evaluateLearnerGrantAccess(grant, { pool: deps.pool });
     let context: StageReleaseContext | null = null;
     const stageSubjectCode = (document as { stage?: { subjectCode?: unknown } }).stage?.subjectCode;
     const projected = await applyLearnerAttemptHold(
@@ -195,8 +221,9 @@ export async function resolvePiProtection(
         stageId,
         versionId: grant.versionId,
         tenantId: grant.tenantId,
-        scope: access.kind === 'allowed' ? access.scope : null,
+        scope: access.scope,
         capable: true,
+        teachingModelVersion: stageModel.teachingModelVersion,
         ...(typeof stageSubjectCode === 'string' ? { stageSubjectCode } : {}),
       },
       {
@@ -242,8 +269,9 @@ export async function resolvePiProtection(
       guard: { check: (reply) => checks.some((check) => check(reply)), language },
       heldScenes,
     };
-  } catch (error) {
-    if (error instanceof TeachingPackageError && error.code === 'NOT_FOUND') return { guard: null };
+  } catch {
+    // GTP V1.1 P2 (GT-01a): missing Stage document, mismatched currentStageId, or any other
+    // authority failure on a g5.v16 grant fails closed (answer-free), never unrestricted.
     return { guard: FAIL_CLOSED(language) };
   }
 }
@@ -348,12 +376,9 @@ async function legacyPiReplyGuard(
         held.length === 0 ? answerFreeReplyGuard : heldAnswerReplyGuard(held, [anchor.sceneText]),
       language,
     };
-  } catch (error) {
-    // GTP final review fix 5: past the legacy return and with a verified learner grant for
-    // the Stage, this is the enforcing path; any failure fails closed (every reply of the
-    // turn is replaced, as for a held scene). Only a true not-found (no such anchor) leaves
-    // the request unguarded.
-    if (error instanceof TeachingPackageError && error.code === 'NOT_FOUND') return null;
+  } catch {
+    // GTP V1.1 P2 (GT-01a): past the legacy return and with a verified learner grant for
+    // the Stage, any failure (including NOT_FOUND) fails closed to answer-free assistance.
     return { check: () => true, language };
   }
 }

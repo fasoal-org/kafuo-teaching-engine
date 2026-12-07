@@ -229,9 +229,9 @@ export async function resolveHelpAnchor(
   // scene cannot be computed, Help grounds on NO scene content (never the stored scene) and
   // runs the answer-free mode (an empty held list: `answerFreeReplyGuard`), as Pi and the
   // empty-guard path do. Was: 409 SCENE_RUNTIME_UNAVAILABLE (safe, but no assistance).
-  const hold = (async (scenes, scene, stageSubjectCode) => {
+  const hold = (async (scenes, scene, stageSubjectCode, teachingModelVersion) => {
     try {
-      return await enforcingHold(scenes, scene, stageSubjectCode);
+      return await enforcingHold(scenes, scene, stageSubjectCode, teachingModelVersion);
     } catch (error) {
       if (!(error instanceof TeachingPackageError && error.code === 'SCENE_RUNTIME_UNAVAILABLE')) {
         throw error;
@@ -276,11 +276,20 @@ export async function getHelpSession(
 ): Promise<{ session: WireHelpSession | null; messages: WireMessage[]; hasMore: boolean }> {
   const { versionId, stageId } = requireLearnerAnchor(grant, input);
   const sceneId = requireId(input.sceneId, 'sceneId');
-  // GTP fix-plan V1.1 A-review minor 1 (A1a): the history of a g5.v16 anchor is staff preview
-  // only, the same 404 as the turn; a version-read fault is a retryable 503, never admission.
-  requireLearnerAudience(grant, await learnerGrantTeachingModel(deps.pool, grant));
+  // GTP fix-plan V1.1 A-review minor 1 (A1a) / P2 GT-09: the history of a g5.v16 anchor is
+  // staff preview only (live check, zero stale cache); a version-read fault is a retryable
+  // 503, never admission.
+  const teachingModelVersion = await learnerGrantTeachingModel(deps.pool, grant);
+  requireLearnerAudience(grant, teachingModelVersion);
+  const kafuoClient =
+    deps.kafuo && typeof deps.kafuo.checkLearnerAccess === 'function' ? deps.kafuo : undefined;
   const refusal = learnerHelpError(
-    await evaluateLearnerGrantAccess(grant, { pool: deps.pool, client: deps.kafuo, now: deps.now }),
+    await evaluateLearnerGrantAccess(grant, {
+      pool: deps.pool,
+      ...(kafuoClient ? { client: kafuoClient } : {}),
+      now: deps.now,
+      teachingModelVersion,
+    }),
   );
   if (refusal) throw refusal;
   const session = await readHelpSessionByAnchor(deps.pool, {
@@ -424,6 +433,21 @@ export async function runHelpTurn(deps: TutorRuntimeDeps, input: HelpTurnInput):
   // --- anchor: grant → pinned version → Stage → Scene ---------------------------
   const anchor = await resolveHelpAnchor(deps, grant, input);
   const { version, scene } = anchor;
+  // GTP V1.1 P2 (GT-09): active staff-preview / learner access re-validation before any
+  // grounding read or model call (revoked staff-preview learner gets non-enumerating 404).
+  const kafuoClient =
+    deps.kafuo && typeof deps.kafuo.checkLearnerAccess === 'function' ? deps.kafuo : undefined;
+  if (kafuoClient || isKafuoIntegrationConfigured()) {
+    const accessRefusal = learnerHelpError(
+      await evaluateLearnerGrantAccess(grant, {
+        pool: deps.pool,
+        ...(kafuoClient ? { client: kafuoClient } : {}),
+        now: deps.now,
+        teachingModelVersion: version.teachingModel?.version ?? null,
+      }),
+    );
+    if (accessRefusal) throw accessRefusal;
+  }
   const sceneId = scene.id;
 
   // --- subject: the version's own, from the grant's snapshot (ROUTE-01) -----------

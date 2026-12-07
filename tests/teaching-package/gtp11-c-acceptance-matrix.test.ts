@@ -96,7 +96,11 @@ describe('C matrix: units (C3, both directions)', () => {
   const SPEED = item(4, { type: 'number', value: 90, unit: 'كم' }, '4) أوجد سرعة السيارة.');
   const speed = (key: Record<string, unknown>) =>
     bound(4, {
-      prompt: 'حل السؤال 4: كم كيلومترًا تقطع السيارة في ساعة؟',
+      // L3 correction B1 (changed fixture, labelled): the prompt now asks the item's own task
+      // in the item's words. The earlier prompt («كم كيلومترًا تقطع السيارة في ساعة؟») shared too
+      // little wording with «أوجد سرعة السيارة» to establish the task and now has no authority
+      // (`gtp11-b1-task-binding.test.ts` pins that).
+      prompt: 'حل السؤال 4: ما سرعة السيارة؟',
       inputType: 'numeric',
       key: { kind: 'numeric', value: '90', unit: 'كم', ...key },
     });
@@ -272,7 +276,9 @@ describe('C matrix: true/false and book choice', () => {
     expect(grade(unbound, 'خطأ', [TRUTH]).result.status).toBe('not_gradable');
   });
 
-  // Lead ruling 6: book choice stays unauthorized (the guide choice answer is only a letter).
+  // P4 GT-05c (replaces prior residual lead ruling 6): book choice verifies ONLY when trusted
+  // option-text mapping exists (here, the item's own printed book options map «ب» → «4»);
+  // unmapped letters still fail closed (never letter-only grading).
   const CHOICE = item(11, { type: 'choice', value: 'ب' }, '11) أي الأعداد زوجي؟ أ) 3 ب) 4 ج) 5');
   const choice = (options: Array<{ label: string; value: string }>) =>
     bound(11, {
@@ -283,14 +289,15 @@ describe('C matrix: true/false and book choice', () => {
       key: { kind: 'choice', values: ['B'] },
     });
 
-  it('book choice whose option texts map one-to-one: no authority (residual, lead ruling 6)', () => {
+  it('book choice whose option texts map one-to-one verifies and grades via trusted option text (P4 GT-05c)', () => {
     const mapped = choice([
       { label: '3', value: 'A' },
       { label: '4', value: 'B' },
       { label: '5', value: 'C' },
     ]);
-    expect(verifyActivityBinding(mapped, [CHOICE])).toBeNull();
-    expect(grade(mapped, 'B', [CHOICE]).result.status).toBe('not_gradable');
+    expect(verifyActivityBinding(mapped, [CHOICE])?.authority).toBe('teacher_guide');
+    expect(grade(mapped, 'B', [CHOICE]).result.status).toBe('correct');
+    expect(grade(mapped, 'A', [CHOICE]).result.status).toBe('incorrect');
   });
 
   it('book choice with unmapped letters: no authority (C-R path)', () => {

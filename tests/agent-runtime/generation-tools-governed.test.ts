@@ -828,4 +828,62 @@ describe('generation tools on a governed Stage (W4)', () => {
       calls.length = 0;
     }
   });
+
+  it('GT-07b / V11-02: generate_actions on g5.v16 flags dropped teaching intents and lost required assessments', async () => {
+    const { stageId } = await seedGovernedStage({ version: 'g5.v16' });
+    const store = makeStore();
+    const doc = (await store.loadDocument(stageId))!;
+    const scene1 = doc.scenes[0]!;
+    // Tag the outline with an open question and seed scene 1 with both that intent and a
+    // required independent_application activity.
+    await store.saveDocument({
+      ...doc,
+      outline: {
+        ...doc.outline!,
+        outlines: doc.outline!.outlines.map((outline, index) =>
+          index === 0
+            ? {
+                ...outline,
+                description: 'Opening brief [open Q1: why does the rolling ball slow down?]',
+              }
+            : outline,
+        ),
+      },
+      scenes: doc.scenes.map((scene, index) =>
+        index === 0
+          ? ({
+              ...scene,
+              actions: [
+                { id: 's-open', type: 'speech', text: 'Why does the rolling ball slow down?' },
+                {
+                  id: 'act-req',
+                  type: 'activity',
+                  pattern: 'independent_application',
+                  prompt: 'احسب 10 ÷ 2',
+                  inputType: 'numeric',
+                  evaluation: 'deterministic',
+                  key: { kind: 'numeric', value: '5' },
+                  authority: { source: 'calculation' },
+                },
+              ],
+            } as unknown as AppScene)
+          : scene,
+      ),
+    });
+
+    const { generateActions } = tools();
+    const outcome = await generateActions.execute(
+      'call-gt07b',
+      { stageId, order: 1 } as never,
+      undefined,
+    );
+    expect((outcome.details as { error?: unknown }).error).toBeUndefined();
+
+    const after = (await makeStore().loadDocument(stageId))!.scenes[0]!;
+    const codes = (after.generationIssues ?? []).map((issue) => issue.code);
+    expect(codes).toContain('WORKBENCH_UNGOVERNED_OUTPUT');
+    expect(codes).toContain('INTENT_DROPPED');
+    expect(codes).toContain('ACTIVITY_AUTHORITY_MISSING');
+    expect(scene1.id).toBe(after.id);
+  });
 });

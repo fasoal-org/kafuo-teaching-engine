@@ -251,6 +251,7 @@ describe('evaluateLearnerGrantAccess', () => {
         studentRef: STUDENT_REF,
         learningItemId: 'li-901',
         learningItemType: 'section',
+        versionId: 'tpv-1',
       },
     });
     expect(fake.checkLearnerAccess).toHaveBeenCalledTimes(1);
@@ -407,6 +408,7 @@ describe('GET /api/tutor/help/sessions re-validates the learner grant', () => {
       studentRef: STUDENT_REF,
       learningItemId: 'li-help',
       learningItemType: 'lesson',
+      versionId: 'tpv-help',
     });
   });
 

@@ -45,6 +45,7 @@ import {
   hasIntentDropMark,
   intentLabelText,
   intentMarkIds,
+  persistedIntentObligationsOf,
   spokenTextOf,
   withLiveIntentMarks,
 } from '@/lib/server/teaching-package/intent-preservation';
@@ -165,7 +166,9 @@ export async function teachingIntentWarnings(
     // D2-rereview minor 1: the live word check on the ids the note names (every tag for a
     // note that names none); a slide outside the plan keeps its note as stored.
     const inPlan = scene.outlineId !== undefined && plan.has(scene.outlineId);
-    const checked = inPlan ? withLiveIntentMarks([scene], live)[0]! : scene;
+    const hasDerivedObligations = persistedIntentObligationsOf(scene as never).length > 0;
+    const checked =
+      inPlan || hasDerivedObligations ? withLiveIntentMarks([scene], live)[0]! : scene;
     if (!hasNote(checked)) continue;
     const sorted = intentMarkIds(checked, INTENT_DROPPED_AFTER_FIX).join(',');
     const position = positions.get(scene.id) ?? 1;
@@ -226,6 +229,8 @@ export async function teachingIntentWarnings(
       scene.outlineId!,
       intentLabelText(live, scene.outlineId!),
       spokenTextOf(scene.actions as never),
+      // The "before" is the plan's own labels: a `[resolve Qn]` needs its payoff voiced.
+      { planIsBefore: true },
     );
     if (ids.length === 0) continue;
     const sorted = [...ids].sort().join(',');

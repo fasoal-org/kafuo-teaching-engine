@@ -37,6 +37,7 @@ import {
   recordReuse,
   synthesizeNarration,
 } from '@/lib/server/speech/narration-synthesis';
+import { measureStoredNarrationDurationSeconds } from '@/lib/server/speech/narration-audio-store';
 import { prepareNarration } from '@/lib/server/speech/prepare';
 import { providerCapability } from '@/lib/server/speech/provider-capabilities';
 import {
@@ -569,8 +570,31 @@ export async function generateTTSForClassroom(
           const assessment = assessNarrationAudio(speechAction, plan, profile, speechConfig.mode);
           if (assessment.status === 'current' || assessment.status === 'legacy') {
             recordReuse('batch', speechAction, plan, assessment.status);
-            if (assessment.status === 'current') summary.reused += 1;
-            else summary.skipped += 1;
+            if (assessment.status === 'current') {
+              summary.reused += 1;
+              // GTP V1.1 P6 (RN-30): backfill measuredDurationMs on reused `current` clips
+              // (never legacy) from actual stored bytes without calling any TTS provider.
+              if (
+                options.recordMeasuredDuration &&
+                speechAction.audioProvenance &&
+                speechAction.audioProvenance.measuredDurationMs === undefined
+              ) {
+                const seconds = await measureStoredNarrationDurationSeconds({
+                  stageId: classroomId,
+                  audioUrl: speechAction.audioUrl,
+                  audioId: speechAction.audioId,
+                  format: speechAction.audioProvenance.responseFormat,
+                });
+                if (seconds !== null) {
+                  speechAction.audioProvenance = withMeasuredDuration(
+                    speechAction.audioProvenance,
+                    seconds,
+                  );
+                }
+              }
+            } else {
+              summary.skipped += 1;
+            }
             return;
           }
         }

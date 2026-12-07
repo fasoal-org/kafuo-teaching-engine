@@ -21,12 +21,36 @@
  * without anchors, and so idempotent. Pure (`@openmaic/dsl` types and the pure splitter).
  */
 import type { Action } from '@openmaic/dsl';
-import { splitSpeechAtCues, type SplitAtCueSkip } from './split-at-cue';
+import { splitSpeechAtCues, wordBoundariesOf, type SplitAtCueSkip } from './split-at-cue';
 
 /** At most this many anchors (so at most this many extra clips) per scene. */
 export const MAX_CUE_SPLITS_PER_SCENE = 2;
 
-const ANCHORABLE_TYPES: ReadonlySet<string> = new Set(['spotlight', 'laser', 'annotate', 'reveal']);
+const OVERLAY_ANCHORABLE_TYPES: ReadonlySet<string> = new Set([
+  'spotlight',
+  'laser',
+  'annotate',
+  'reveal',
+]);
+
+/**
+ * GTP V1.1 P6 (RN-55): lecture board step operations eligible for capped phrase-aligned
+ * progressive drawing stages on `g5.v16`.
+ */
+export const BOARD_ANCHORABLE_TYPES: ReadonlySet<string> = new Set([
+  'wb_draw_text',
+  'wb_draw_shape',
+  'wb_draw_latex',
+  'wb_draw_table',
+  'wb_draw_line',
+  'wb_transform',
+  'wb_delete',
+]);
+
+const ANCHORABLE_TYPES: ReadonlySet<string> = new Set([
+  ...OVERLAY_ANCHORABLE_TYPES,
+  ...BOARD_ANCHORABLE_TYPES,
+]);
 
 export type AuthoredCueDropReason =
   | 'malformed'
@@ -80,6 +104,14 @@ function offsetOf(text: string, words: string, occurrence: number): number {
   }
 }
 
+function nearestBoundary(boundaries: readonly number[], offset: number): number | null {
+  let best: number | null = null;
+  for (const boundary of boundaries) {
+    if (best === null || Math.abs(boundary - offset) < Math.abs(best - offset)) best = boundary;
+  }
+  return best;
+}
+
 /** Place the authored cues of one scene's action list (see the module comment). */
 export function placeAuthoredCues(
   actions: readonly Action[],
@@ -96,6 +128,7 @@ export function placeAuthoredCues(
   };
 
   let placed = 0;
+  const boardMeta = new Map<number, { speechIndex: number; boundary: number }>();
   const resolved = actions.map((action, index): Action => {
     if (!('anchor' in action)) return action;
     if (!ANCHORABLE_TYPES.has(action.type)) return drop(action, 'malformed');
@@ -106,10 +139,11 @@ export function placeAuthoredCues(
     );
     const speech = speechIndex >= 0 ? actions[speechIndex] : undefined;
     if (!speech || speech.type !== 'speech') return drop(action, 'no_following_speech');
-    // Placing moves the action past what stands before its speech: only visual actions may.
-    if (
-      actions.slice(index + 1, speechIndex).some((between) => !ANCHORABLE_TYPES.has(between.type))
-    )
+    // Overlay cues may only cross other overlay cues; board cues may cross overlay cues
+    // and later board cues ONLY when board drawing order is preserved (verified below).
+    const isBoard = BOARD_ANCHORABLE_TYPES.has(action.type);
+    const allowedBetween = isBoard ? ANCHORABLE_TYPES : OVERLAY_ANCHORABLE_TYPES;
+    if (actions.slice(index + 1, speechIndex).some((between) => !allowedBetween.has(between.type)))
       return drop(action, 'not_next_to_speech');
     const previous = actions
       .slice(0, speechIndex)
@@ -120,13 +154,37 @@ export function placeAuthoredCues(
     // At the very start, the action already stands at its segment boundary.
     if (offset === 0) return drop(action, 'offset_at_edge');
     if (speech.audioId) return drop(action, 'speech_has_audio');
+    const snapped = nearestBoundary(wordBoundariesOf(speech.text), offset);
+    if (snapped === null) return drop(action, 'no_word_boundary');
     if (placed >= maxCuts) return drop(action, 'over_cap');
     const previousText =
       previous?.type === 'speech' && typeof previous.text === 'string' ? previous.text : null;
     if (options.refuseCut?.(speech.text, offset, previousText)) return drop(action, 'cut_refused');
     placed += 1;
+    if (isBoard) boardMeta.set(index, { speechIndex, boundary: snapped });
     return { ...action, anchor: { speechActionId: speech.id, textOffset: offset } } as Action;
   });
+
+  // GTP V1.1 P6 (RN-55): never reorder an anchored board drawing past a later board
+  // operation before the same speech that remains at an earlier boundary (unanchored = 0,
+  // dropped/over_cap = 0, or snapped to an earlier boundary).
+  for (let index = resolved.length - 1; index >= 0; index--) {
+    const meta = boardMeta.get(index);
+    if (!meta) continue;
+    let invertsOrder = false;
+    for (let later = index + 1; later < meta.speechIndex; later++) {
+      if (!BOARD_ANCHORABLE_TYPES.has(actions[later]!.type)) continue;
+      const laterBoundary = boardMeta.get(later)?.boundary ?? 0;
+      if (meta.boundary > laterBoundary) {
+        invertsOrder = true;
+        break;
+      }
+    }
+    if (invertsOrder) {
+      boardMeta.delete(index);
+      resolved[index] = drop(actions[index]!, 'not_next_to_speech');
+    }
+  }
 
   const out = splitSpeechAtCues(resolved);
   for (const skip of out.skipped) dropped.push({ actionId: skip.actionId, reason: skip.reason });

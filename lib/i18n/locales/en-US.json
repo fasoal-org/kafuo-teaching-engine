@@ -1016,8 +1016,9 @@
     "expressionPlaceholder": "Type the expression (e.g. 2x+4)",
     "ambiguousNumber": "This comma reads two ways. Use a decimal point.",
     "correctAnswerLabel": "Correct answer:",
-    "feedbackShownAtSubmission": "The feedback was shown when you submitted.",
+    "feedbackShownAtSubmission": "Feedback was included with your result. It isn't saved, so it can't be shown again.",
     "explanationUnavailable": "The explanation is not available.",
+    "feedbackShownWithAnswer": "The feedback shown with your answer isn't saved, so it can't be shown again.",
     "notSavedYet": "Your result is not saved yet. It does not count until it is saved.",
     "cannotRecordHere": "This answer can't be recorded here.",
     "notConfirmedAnswerAgain": "We couldn't confirm your answers were saved. You can answer again.",
@@ -1027,7 +1028,8 @@
     "lineage": {
       "answered_elsewhere": "You already answered this on another device.",
       "superseded": "This attempt was replaced by a newer one.",
-      "already_superseded": "You already answered again on another device."
+      "already_superseded": "You already answered again on another device.",
+      "attempt_resolved": "Your earlier answer was already graded. Its result is shown instead."
     },
     "unreadableNumber": "This cannot be read as a number. Check what you typed.",
     "unreadableExpression": "This expression cannot be read. Check what you typed."
@@ -1076,7 +1078,8 @@
     "lineage": {
       "answered_elsewhere": "You already answered this on another device.",
       "superseded": "This attempt was replaced by a newer one.",
-      "already_superseded": "You already answered again on another device."
+      "already_superseded": "You already answered again on another device.",
+      "attempt_resolved": "Your earlier answer was already graded. Its result is shown instead."
     },
     "seeThatAttempt": "See that attempt",
     "thatAttemptUnavailable": "That attempt cannot be shown right now.",
@@ -1117,6 +1120,7 @@
     },
     "recognition": {
       "independentSuccess": "Well done, you solved it on your own.",
+      "meaningfulProgress": "Great progress across this objective.",
       "assistedSuccess": "You reached the answer with a hint; next time try it on your own.",
       "errorRecovered": "You corrected your mistake; that is learning.",
       "demonstratedStrategy": "You chose the right method to solve it.",

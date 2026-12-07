@@ -7,4 +7,5 @@
 - To turn one formula into the next form in place, use `{ "type": "action", "name": "wb_transform", "params": { "elementId": "eq1", "kind": "equivalence", "latex": "2x = 6" } }`. `kind` is `equivalence` (same solutions), `approximation` (≈), `representation` (the same value written another way) or `geometric` (moving a drawing).
 - To place drawings, you may add `"region"`: `reference` (a top band kept for the rule), `work`, `graph`, or for a comparison `compare_right` (first) and `compare_left` (second).
 - To remove a temporary mark, use `wb_delete` with the drawing's name. Never remove the last step's result.
+- Only when a board drawing, transform or delete must appear at specific words inside its sentence (never reordering earlier drawings), add `"anchor": { "text": "exact phrase" }` from the sentence right after it (shares the slide's cap of at most two anchors).
 - Every `text` still stands alone without the board.

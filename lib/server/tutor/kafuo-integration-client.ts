@@ -26,6 +26,8 @@
  * The `fetch` implementation is injectable so tests assert the exact bytes
  * signed and answer canned statuses without a network.
  */
+import { parseMisconceptionSignal, type MisconceptionSignal } from '@/lib/interaction/adaptation';
+import type { BindableBankQuestion } from '@/lib/server/teaching-package/activity-key-authority';
 import {
   signWebhookDelivery,
   WEBHOOK_EVENT_HEADERS,
@@ -188,6 +190,8 @@ export interface LearnerAccessCheckRequest {
   studentRef: string;
   learningItemId: string;
   learningItemType: string | null;
+  /** GTP V1.1 P1/P2 (GT-09): pinned Teaching Engine version for live staff-preview check. */
+  versionId?: string | null;
 }
 
 /** `reason` is Kafuo's lesson-gate code (the meter refusal vocabulary). */
@@ -248,6 +252,24 @@ export interface ShowSolutionResult {
   releasedAt: string;
 }
 
+/**
+ * GTP V1.1 P1/P2 (GT-01d, owner matrix d-22/d-27): `POST /learner-activity-pauses`, the
+ * server-observed start of a pause-and-try window (`slide_try:{sceneId}`, `pauseSeconds` 1..600).
+ */
+export interface ActivityPauseRequest extends LearnerStageScope {
+  /** `"slide_try:{sceneId}"`. */
+  activityId: string;
+  /** Integer 1..600, derived server-side from the stored Stage. */
+  pauseSeconds: number;
+}
+
+export interface ActivityPauseResult {
+  sceneId: string;
+  activityId: string;
+  startedAt: string;
+  endsAt: string;
+}
+
 /** `POST /learner-activity-outcomes` (C3): one in-slide activity outcome. */
 export interface ActivityOutcomeRequest extends LearnerStageScope {
   activityId: string;
@@ -289,6 +311,67 @@ export interface ActivityOutcomeResult {
    * rationale after an incorrect choice), forwarded by the backend; only when sent as text.
    */
   rationale?: string;
+  /**
+   * GTP fix-plan V1.1 K8 (P5): the backend's distractor misconception signal (digest key +
+   * confidence only; never a reviewer label or explanation).
+   */
+  misconceptionSignal?: MisconceptionSignal;
+}
+
+export interface BankActivityEvidenceRequest {
+  tenantId: string;
+  questionId: number;
+  rowVersion: number;
+}
+
+function parseBindableBankQuestion(
+  raw: unknown,
+  expected: BankActivityEvidenceRequest,
+): BindableBankQuestion | null {
+  if (!isRecord(raw)) return null;
+  if (raw.questionId !== expected.questionId || raw.rowVersion !== expected.rowVersion) {
+    return null;
+  }
+  const prompt = typeof raw.prompt === 'string' ? raw.prompt.trim() : '';
+  const kind = raw.kind;
+  const answer = raw.answer;
+  if (!prompt || !isRecord(answer) || typeof answer.type !== 'string') return null;
+  if (kind === 'true_false') {
+    if (answer.type !== 'bool' || typeof answer.value !== 'boolean') return null;
+    return {
+      questionId: expected.questionId,
+      rowVersion: expected.rowVersion,
+      prompt,
+      kind: 'true_false',
+      answer: { type: 'bool', value: answer.value },
+    };
+  }
+  if (kind === 'choice') {
+    if (answer.type !== 'choice' || typeof answer.value !== 'string' || !answer.value.trim()) {
+      return null;
+    }
+    if (!Array.isArray(raw.options) || raw.options.length < 2) return null;
+    const options: Array<{ letter?: string; label: string; isCorrect?: boolean }> = [];
+    for (const entry of raw.options) {
+      if (!isRecord(entry) || typeof entry.label !== 'string' || !entry.label.trim()) return null;
+      options.push({
+        ...(typeof entry.letter === 'string' && entry.letter.trim()
+          ? { letter: entry.letter.trim() }
+          : {}),
+        label: entry.label.trim(),
+        ...(typeof entry.isCorrect === 'boolean' ? { isCorrect: entry.isCorrect } : {}),
+      });
+    }
+    return {
+      questionId: expected.questionId,
+      rowVersion: expected.rowVersion,
+      prompt,
+      kind: 'choice',
+      answer: { type: 'choice', value: answer.value.trim() },
+      options,
+    };
+  }
+  return null;
 }
 
 /** `POST /learner-stage-quiz-grades` (C5, D-9): a stage quiz graded and recorded. */
@@ -560,6 +643,17 @@ export function isKafuoUnreachableError(error: unknown): error is KafuoUnreachab
   );
 }
 
+/**
+ * Cross-bundle safe type guard for `KafuoIntegrationError` (V11-05): Next.js route/bundle
+ * boundaries can load separate class instances, where `instanceof` returns false.
+ */
+export function isKafuoIntegrationError(error: unknown): error is KafuoIntegrationError {
+  if (error instanceof KafuoIntegrationError) return true;
+  if (typeof error !== 'object' || error === null) return false;
+  const candidate = error as { name?: unknown; status?: unknown };
+  return candidate.name === 'KafuoIntegrationError' && typeof candidate.status === 'number';
+}
+
 /** A client-side configuration gap (no base URL / secret): surfaced as unreachable. */
 function notConfigured(): KafuoUnreachableError {
   return new KafuoUnreachableError(
@@ -644,7 +738,16 @@ function activityOutcomeOf(
     ...recognitionEvidenceField(body.recognitionEvidence ?? body.recognition_evidence),
     // GTP fix-plan V1.1 D1: additive; text only, absent stays absent.
     ...optionalText('rationale', body.rationale),
+    // GTP fix-plan V1.1 K8 (P5): additive; sanitized digest key + confidence only.
+    ...misconceptionSignalField(body.misconceptionSignal ?? body.misconception_signal),
   };
+}
+
+function misconceptionSignalField(value: unknown): {
+  misconceptionSignal?: MisconceptionSignal;
+} {
+  const signal = parseMisconceptionSignal(value);
+  return signal ? { misconceptionSignal: signal } : {};
 }
 
 function recognitionEvidenceField(value: unknown): {
@@ -859,7 +962,22 @@ export class KafuoIntegrationClient {
    * `KafuoUnreachableError`.
    */
   async checkLearnerAccess(request: LearnerAccessCheckRequest): Promise<LearnerAccessCheckResult> {
-    const { status, body } = await this.post('/learner-access/check', request);
+    const payload =
+      typeof request.versionId === 'string' && request.versionId !== ''
+        ? {
+            tenantId: request.tenantId,
+            studentRef: request.studentRef,
+            learningItemId: request.learningItemId,
+            learningItemType: request.learningItemType,
+            versionId: request.versionId,
+          }
+        : {
+            tenantId: request.tenantId,
+            studentRef: request.studentRef,
+            learningItemId: request.learningItemId,
+            learningItemType: request.learningItemType,
+          };
+    const { status, body } = await this.post('/learner-access/check', payload);
     if (status === 200 && isRecord(body) && typeof body.allowed === 'boolean') {
       if (body.allowed) return { allowed: true };
       const reason = body.reason;
@@ -997,6 +1115,34 @@ export class KafuoIntegrationClient {
     );
   }
 
+  /**
+   * GTP V1.1 P1/P2 (GT-01d): `POST /learner-activity-pauses`, the server-observed start of a
+   * pause-and-try window. First write wins on the backend; any non-200 throws.
+   */
+  async recordActivityPause(request: ActivityPauseRequest): Promise<ActivityPauseResult> {
+    const { status, body } = await this.post('/learner-activity-pauses', request);
+    if (
+      status === 200 &&
+      isRecord(body) &&
+      typeof body.sceneId === 'string' &&
+      typeof body.activityId === 'string' &&
+      typeof body.startedAt === 'string' &&
+      typeof body.endsAt === 'string'
+    ) {
+      return {
+        sceneId: body.sceneId,
+        activityId: body.activityId,
+        startedAt: body.startedAt,
+        endsAt: body.endsAt,
+      };
+    }
+    throw new KafuoIntegrationError(
+      `Kafuo learner activity pause refused with HTTP ${status}`,
+      status,
+      errorCodeOf(body),
+    );
+  }
+
   /** GTP DG5 T5 (C3): `POST /learner-activity-outcomes`. Any non-200 throws. */
   async recordActivityOutcome(request: ActivityOutcomeRequest): Promise<ActivityOutcomeResult> {
     const { status, body } = await this.post('/learner-activity-outcomes', request);
@@ -1057,6 +1203,27 @@ export class KafuoIntegrationClient {
       errorCodeOf(body),
       errorRecordStateOf(body),
     );
+  }
+
+  /**
+   * GTP Fix Plan V1.1 P5 (K8 / GT-05c): `POST /bank-activity-evidence` — service-only read of
+   * trusted pinned bank evidence for `(tenantId, questionId, rowVersion)`. Fails closed (`null`)
+   * when absent, stale, unapproved, malformed, or unreachable.
+   */
+  async bankActivityEvidence(
+    request: BankActivityEvidenceRequest,
+  ): Promise<BindableBankQuestion | null> {
+    try {
+      const { status, body } = await this.post('/bank-activity-evidence', {
+        tenantId: request.tenantId,
+        questionId: request.questionId,
+        rowVersion: request.rowVersion,
+      });
+      if (status !== 200 || !isRecord(body)) return null;
+      return parseBindableBankQuestion(body.item, request);
+    } catch {
+      return null;
+    }
   }
 
   /** `POST /grounding/search` (contracts §2.1). */

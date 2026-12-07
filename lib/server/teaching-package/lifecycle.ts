@@ -103,6 +103,10 @@ import type {
 import type { AppScene } from '@/lib/types/stage';
 import { isAdvisorySceneIssue } from '@/lib/server/teaching-package/definition-verbatim-guard';
 import {
+  lockedStageWithDerivedAuthorityIssues,
+  withDerivedAuthorityIssues,
+} from '@/lib/server/teaching-package/assessment-authority-fence';
+import {
   INTENT_DROPPED,
   intentMarkIds,
   withLiveIntentMarks,
@@ -490,11 +494,24 @@ export function planOutlinesOf(document: { outline?: unknown }): SceneOutline[] 
  * commands re-prove the stage revision under their lock: any scene edit (a generation
  * issue included) bumps the revision, and approve refuses with STAGE_CHANGED_SINCE_
  * SUBMISSION before promoting anything the gate did not see.
+ *
+ * GTP final closure (fix pass): on a development-model (g5.v16) version the assessment
+ * authority marks are DERIVED from the persisted draft first (`withDerivedAuthorityIssues`:
+ * a required assessment that is missing, unscored or keyed without authority; a checked
+ * optional activity without authority), so a draft a writer left without its mark is still
+ * refused, and a mark whose obligation is met again no longer refuses. Every pinned
+ * version reads the stored issues exactly as before.
  */
-async function refuseStageWithGenerationIssues(stageId: string): Promise<void> {
+async function refuseStageWithGenerationIssues(
+  pool: ConnectableQueryable,
+  version: Pick<TeachingPackageVersion, 'id' | 'tenantId' | 'teachingModel' | 'currentStageId'>,
+): Promise<void> {
   const store = await getOwnerScopedDocumentStore(TEACHING_PACKAGE_STAGE_OWNER);
-  const document = await store.loadDocument(stageId);
-  if (document) refuseSlidesNeedingRegeneration(document);
+  const document = await store.loadDocument(version.currentStageId);
+  if (!document) return;
+  refuseSlidesNeedingRegeneration(
+    await withDerivedAuthorityIssues(pool as unknown as Queryable, version, document),
+  );
 }
 
 /**
@@ -614,7 +631,7 @@ async function prepareSubmitValidation(
   if (version.status !== 'draft' && version.status !== 'rejected') return null;
   // The generation-issue gate (21 Nov 2026), before any other: a slide kept with a
   // generation issue can no longer be submitted as is, whatever backs the version.
-  await refuseStageWithGenerationIssues(version.currentStageId);
+  await refuseStageWithGenerationIssues(pool, version);
   const flow = await readFlowForVersion(pool, version.id);
   const governance = await readTeachingSkillsGovernanceForVersion(pool, version.id);
   // Check 2 — the legacy/Module-2 discriminator (§M): the durable persisted
@@ -795,6 +812,12 @@ async function prepareSubmitValidation(
   };
 }
 
+/**
+ * Round 2 (review finding 8): the readiness blocker of a development-model draft whose
+ * retained guide could not be read (`submitBlockers` only; Submit itself fails on that read).
+ */
+export const ASSESSMENT_AUTHORITY_UNVERIFIED = 'ASSESSMENT_AUTHORITY_UNVERIFIED';
+
 /** One reason Submit would refuse, as the refusal's own code, message and details. */
 export interface SubmitBlocker {
   code: string;
@@ -885,7 +908,27 @@ export async function submitBlockers(
 
   const store = await getOwnerScopedDocumentStore(TEACHING_PACKAGE_STAGE_OWNER);
   const document = await store.loadDocument(version.currentStageId);
-  if (document) await collect(() => refuseSlidesNeedingRegeneration(document));
+  if (document) {
+    // Round 2 (review finding 8): this is a READ. When the retained guide cannot be read the
+    // assessments cannot be verified, which is a blocker to list (no detail of the fault in
+    // it), not a failed request. Submit and Approve still fail closed on the same read. The
+    // stored marks are listed either way.
+    let derived = document;
+    try {
+      derived = await withDerivedAuthorityIssues(pool as unknown as Queryable, version, document);
+    } catch (error) {
+      log.warn(
+        `version ${version.id}: the assessment authority of the draft could not be derived`,
+        JSON.stringify(describeErrorSafely(error)),
+      );
+      blockers.push({
+        code: ASSESSMENT_AUTHORITY_UNVERIFIED,
+        message:
+          'the in-slide assessments of this draft could not be verified against the teacher guide right now; try again',
+      });
+    }
+    await collect(() => refuseSlidesNeedingRegeneration(derived));
+  }
   const flow = await readFlowForVersion(pool, version.id);
   const governance = await readTeachingSkillsGovernanceForVersion(pool, version.id);
   const governed = !!governance?.contract;
@@ -1205,6 +1248,13 @@ export async function submitForReview(
             return { drifted: true };
           }
         }
+        // Round 2 (review finding 3): the issue gate above read the draft BEFORE the
+        // revision this submission pins, so a save landing in between could enter review
+        // with a blocking mark. On a development-model (g5.v16) version the gate runs again
+        // here, on `tx`, under the `stage_meta` lock: these are the scenes being submitted.
+        // Every pinned version is not re-read.
+        const lockedDraft = await lockedStageWithDerivedAuthorityIssues(tx, locked);
+        if (lockedDraft) refuseSlidesNeedingRegeneration(lockedDraft as never);
         // A-34: a finished AI review of another revision of this Stage (an edit after its
         // verdict, or a row from before A-34) is no verdict on what is submitted:
         // PACKAGE_REVIEW_STALE (409); Regenerate flagged asks a fresh review.
@@ -1356,26 +1406,31 @@ export async function approve(
   // these are the submitted scenes. Any other status keeps its own refusal.
   const approving = await readVersion(pool, command.versionId, { tenantId: command.tenantId });
   if (approving && approving.status === 'in_review') {
-    await refuseStageWithGenerationIssues(approving.currentStageId);
+    await refuseStageWithGenerationIssues(pool, approving);
   }
-  // GTP fix-plan V1.1 A3 rule 7: a new g5.v16 approval records its attempt-protection
-  // classification in the `approved` event (existing JSONB `data`, no migration), best effort
-  // and before the transaction; `null` (none recorded) never blocks the approval. Recorded
-  // only for the Stage the approval locks (checked below against the locked row).
+  // GTP fix-plan V1.1 A3 rule 7 / P2 GT-02c: a new g5.v16 approval durably persists its
+  // attempt-protection classification (including proofActivityId) in the `approved` event
+  // (existing JSONB `data`, no migration). Strict on g5.v16: if classification fails, refuse
+  // approval rather than publishing an unclassified protected package.
   const { attemptProtectionForApproval, invalidateProtectedMedia } =
     await import('@/lib/server/teaching-package/protected-media');
-  const attemptProtection =
-    approving &&
-    approving.status === 'in_review' &&
-    allowsDevelopmentVisualActions({ version: approving.teachingModel?.version })
-      ? await attemptProtectionForApproval(approving, {
-          context: async (versionId, tenantId) => {
-            const { cachedStageReleaseContext } =
-              await import('@/lib/server/teaching-package/learner-attempt-hold');
-            return cachedStageReleaseContext(pool, versionId, tenantId);
-          },
-        })
-      : null;
+  const { markProtectedStage } =
+    await import('@/lib/server/teaching-package/protected-stage-marker');
+  const isDevApproval =
+    Boolean(approving) &&
+    approving!.status === 'in_review' &&
+    allowsDevelopmentVisualActions({ version: approving!.teachingModel?.version });
+  const attemptProtection = isDevApproval
+    ? await attemptProtectionForApproval(approving!, {
+        strict: true,
+        forceClassify: true,
+        context: async (versionId, tenantId) => {
+          const { cachedStageReleaseContext } =
+            await import('@/lib/server/teaching-package/learner-attempt-hold');
+          return cachedStageReleaseContext(pool, versionId, tenantId);
+        },
+      })
+    : null;
   const approved = await runLifecycleCommand(pool, command, async (tx, locked, actorRef, now) => {
     if (locked.status !== 'in_review') {
       throw invalidTransition(locked.status, 'approve');
@@ -1476,7 +1531,17 @@ export async function approve(
       throw error;
     }
   });
-  // A3 rule 6: the media route classifies again after an approval (committed above).
+  // A3 rule 6 / P2 GT-02c: durably mark the approved g5.v16 Stage (and any referenced
+  // predecessor Stages) and drop cached classifications so cold faults fail closed immediately.
+  if (isDevApproval && approved.currentStageId) {
+    await markProtectedStage(approved.currentStageId);
+    for (const file of attemptProtection?.protectedMedia ?? []) {
+      const refStage = file.split('/')[0];
+      if (refStage && refStage !== approved.currentStageId) {
+        await markProtectedStage(refStage);
+      }
+    }
+  }
   invalidateProtectedMedia();
   return approved;
 }

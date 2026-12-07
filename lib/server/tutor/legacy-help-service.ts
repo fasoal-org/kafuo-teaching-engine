@@ -30,6 +30,8 @@ import {
   type LegacyHelpTurnRow,
 } from '@/lib/persistence/legacy-help-turns';
 import { readCalibration } from '@/lib/persistence/teaching-model-attempts';
+import { readVersion } from '@/lib/persistence/teaching-package';
+import { allowsDevelopmentVisualActions } from '@/lib/server/teaching-package/development-visual-actions';
 import { TeachingPackageError } from '@/lib/server/teaching-package/errors';
 import { describeErrorSafely } from '@/lib/server/teaching-package/safe-error';
 import {
@@ -406,17 +408,36 @@ function unreadableSlide(): LegacyHelpSlide {
  * durable new-content marker of THAT Stage decides (`protected-stage-marker.ts`). A version
  * never read in this process has no entry: its fault is answer-free (F4-review, A2-Q).
  */
-const SLIDE_STAGE_MEMO_MAX = 1024;
-const slideStageByVersion = new Map<string, string>();
+interface RememberedSlideVersion {
+  stageId: string | null;
+  teachingModelVersion: string | null;
+}
 
-function rememberSlideStage(versionId: string, stageId: string | null | undefined): void {
-  if (!stageId) return;
-  slideStageByVersion.delete(versionId);
-  slideStageByVersion.set(versionId, stageId);
-  if (slideStageByVersion.size > SLIDE_STAGE_MEMO_MAX) {
-    const oldest = slideStageByVersion.keys().next().value;
-    if (oldest !== undefined) slideStageByVersion.delete(oldest);
+const SLIDE_STAGE_MEMO_MAX = 1024;
+const slideVersionMemo = new Map<string, RememberedSlideVersion>();
+
+function rememberSlideVersion(
+  versionId: string,
+  stageId: string | null | undefined,
+  teachingModelVersion: string | null | undefined,
+): void {
+  slideVersionMemo.delete(versionId);
+  slideVersionMemo.set(versionId, {
+    stageId: stageId ?? null,
+    teachingModelVersion:
+      typeof teachingModelVersion === 'string' && teachingModelVersion
+        ? teachingModelVersion
+        : null,
+  });
+  if (slideVersionMemo.size > SLIDE_STAGE_MEMO_MAX) {
+    const oldest = slideVersionMemo.keys().next().value;
+    if (oldest !== undefined) slideVersionMemo.delete(oldest);
   }
+}
+
+/** Test seam: forget remembered Legacy Help version metadata. */
+export function clearLegacyHelpSlideMemoForTests(): void {
+  slideVersionMemo.clear();
 }
 
 /**
@@ -465,9 +486,14 @@ export async function readLegacyHelpSlide(
     {
       pool,
       hold,
-      // B-review Major 5: remember the Stage before its document is read (a fault-surviving
-      // signal for a later fault). No read is added; legacy grounding is unchanged (R-291).
-      admit: (version) => rememberSlideStage(version.id, version.currentStageId),
+      // B-review Major 5 + P2 GT-01b: remember Stage AND Teaching Model before loading the
+      // document (a fault-surviving signal for a later fault or miss).
+      admit: (version) =>
+        rememberSlideVersion(
+          version.id,
+          version.currentStageId,
+          version.teachingModel?.version ?? null,
+        ),
     },
     { tenantId: request.tenantId, versionId: slide.versionId, sceneId: slide.sceneId },
   );
@@ -487,6 +513,45 @@ export async function readLegacyHelpSlide(
  * except (A-review M2) a new-content slide whose held set cannot be computed, which gets the
  * answer-free reply. Exported for tests.
  */
+/**
+ * GTP V1.1 P2 (GT-01b): whether `versionId` is positively confirmed as a pinned legacy
+ * version (g5.v1–g5.v15) on an unmarked Stage. Only then may a slide miss or read fault
+ * fall back to the book-unit card (`null`); any unknown version, g5.v16 version, missing
+ * teachingModel, marked Stage, or fault returns `false` (fail closed → answer-free).
+ */
+async function isConfirmedPinnedLegacySlide(
+  tenantId: string,
+  versionId: string,
+  deps: Pick<LegacyHelpDeps, 'queryable' | 'knownNewContent'>,
+  allowVersionLookup: boolean,
+): Promise<boolean> {
+  let info = slideVersionMemo.get(versionId);
+  if (!info && allowVersionLookup && deps.queryable) {
+    try {
+      const version = await readVersion(
+        deps.queryable as unknown as LearnerSceneDeps['pool'],
+        versionId,
+        { tenantId },
+      );
+      if (version) {
+        rememberSlideVersion(
+          version.id,
+          version.currentStageId,
+          version.teachingModel?.version ?? null,
+        );
+        info = slideVersionMemo.get(versionId);
+      }
+    } catch {
+      return false;
+    }
+  }
+  if (!info || !info.stageId) return false;
+  if (allowsDevelopmentVisualActions({ version: info.teachingModelVersion })) return false;
+  const known = deps.knownNewContent ?? isMarkedProtectedStage;
+  if (await known(info.stageId).catch(() => true)) return false;
+  return true;
+}
+
 export async function resolveLegacyHelpSlide(
   request: Pick<
     LegacyHelpTurnRequest,
@@ -498,11 +563,15 @@ export async function resolveLegacyHelpSlide(
   if (!slide) return null;
   const input = { tenantId: request.tenantId, versionId: slide.versionId, sceneId: slide.sceneId };
   try {
-    if (deps.loadSlide) return await deps.loadSlide(input);
-    return await readLegacyHelpSlide(
-      request,
-      deps.queryable as unknown as LearnerSceneDeps['pool'],
-    );
+    const loaded = deps.loadSlide
+      ? await deps.loadSlide(input)
+      : await readLegacyHelpSlide(request, deps.queryable as unknown as LearnerSceneDeps['pool']);
+    if (loaded) return loaded;
+    // GTP V1.1 P2 (GT-01b): a null slide result never falls back unguarded unless the version
+    // is positively confirmed pinned legacy on an unmarked Stage.
+    return (await isConfirmedPinnedLegacySlide(request.tenantId, slide.versionId, deps, true))
+      ? null
+      : unreadableSlide();
   } catch (error) {
     log.warn(
       JSON.stringify({
@@ -513,26 +582,23 @@ export async function resolveLegacyHelpSlide(
       describeErrorSafely(error),
     );
     // GTP fix-plan V1.1 A-review M2 (A2-Q): the held set of a NEW-CONTENT slide could not be
-    // computed (only the enforcing path throws this). Never answered from the book units
-    // instead: no slide text, and an empty held list, so the reply is the answer-free one.
+    // computed (only the enforcing path throws this). Never answered from the book units.
     if (error instanceof TeachingPackageError && error.code === 'SCENE_RUNTIME_UNAVAILABLE') {
       return unreadableSlide();
     }
-    // GTP fix-plan V1.1 B-review Major 5 (lead ruling): a raw read FAULT (the version or the
-    // Stage document; a miss is a TeachingPackageError and keeps today's fallback) is
-    // answer-free when the Stage this version was read with carries the durable new-content
-    // marker. A legacy Stage is never marked, so its fallback is unchanged (R-291).
-    // GTP fix-plan V1.1 F4-review (owner ruling A2-Q, never fail open): a raw fault on a
-    // version this process never read (no remembered Stage) leaves the protection context
-    // unresolved, so it is answer-free too (was: the unguarded book-unit card with a model call).
-    // A remembered legacy (unmarked) Stage keeps today's fallback (R-291).
-    if (!(error instanceof TeachingPackageError)) {
-      const stageId = slideStageByVersion.get(slide.versionId);
-      if (!stageId) return unreadableSlide();
-      const known = deps.knownNewContent ?? isMarkedProtectedStage;
-      if (await known(stageId).catch(() => true)) return unreadableSlide();
-    }
-    return null;
+    // GTP V1.1 P2 (GT-01b, owner ruling A2-Q): missing authority, NOT_FOUND miss, or raw read
+    // fault falls back to the book-unit card (`null`) ONLY when the version is positively
+    // confirmed pinned legacy (g5.v1–g5.v15) on an unmarked Stage. Every unknown, g5.v16, or
+    // unreadable authority returns `unreadableSlide()` (answer-free, no model call).
+    const allowLookup = error instanceof TeachingPackageError;
+    return (await isConfirmedPinnedLegacySlide(
+      request.tenantId,
+      slide.versionId,
+      deps,
+      allowLookup,
+    ))
+      ? null
+      : unreadableSlide();
   }
 }
 
@@ -650,7 +716,7 @@ export async function runLegacyHelpTurn(
   };
   const sceneTitle = request.lesson?.title || request.helpScope.label || null;
   const slide = await resolveLegacyHelpSlide(request, deps);
-  if (slide?.unreadable) {
+  if (slide?.unreadable || (slide?.heldAnswers && slide.heldAnswers.length === 0)) {
     // GTP fix-plan V1.1 B-review Major 5 (lead ruling): the fault path of a new-content slide
     // is answered answer-free WITHOUT a model call (the guard would replace any reply; no
     // book-unit grounding, no metered call).

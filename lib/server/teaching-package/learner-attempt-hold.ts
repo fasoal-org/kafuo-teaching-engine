@@ -45,8 +45,13 @@ import {
   withholdStageScenes,
   type HeldActivity,
 } from '@/lib/server/teaching-package/attempt-release';
-import { promptCalculationValue } from '@/lib/server/teaching-package/activity-key-authority';
-import type { HeldAnswer } from '@/lib/server/tutor/held-answer-guard';
+import {
+  promptCalculationValue,
+  statesGuideWrittenAnswer,
+  type BindableGuideItem,
+} from '@/lib/server/teaching-package/activity-key-authority';
+import { allowsDevelopmentVisualActions } from '@/lib/server/teaching-package/development-visual-actions';
+import { heldAnswerReplyGuard, type HeldAnswer } from '@/lib/server/tutor/held-answer-guard';
 import type { LearnerAccessScope } from '@/lib/server/tutor/learner-access';
 import type { KafuoTeacherGuideAnswer } from '@/lib/types/teaching-package';
 import type {
@@ -68,11 +73,73 @@ export interface StageReleaseContext {
    */
   guideAnswers?: Readonly<Record<string, readonly KafuoTeacherGuideAnswer[]>>;
   /**
+   * GTP V1.1 P2 (GT-01c): the guide's approved/settled written model answers (proofs /
+   * possible answers) per content unit, for delivery-time held-hint checks. Server-side only.
+   */
+  guideModelAnswers?: Readonly<
+    Record<string, readonly Pick<BindableGuideItem, 'modelAnswer' | 'questionText'>[]>
+  >;
+  /**
    * GTP remediation round-3 fix 2: the retained run's input snapshot and content units, only
    * when the caller asks (the activity grader rebuilds the slide's guide plan from them, as a
    * regeneration does). Server-side only; never cached or delivered.
    */
   guideSource?: { snapshot: unknown; units: readonly unknown[] };
+}
+
+/** GTP V1.1 P2 (GT-01c): approved/settled written model answers per content unit. */
+export function guideModelAnswersByUnit(
+  guide:
+    | {
+        items?: ReadonlyArray<{
+          contentUnitId?: unknown;
+          status?: unknown;
+          modelAnswer?: unknown;
+        }>;
+      }
+    | null
+    | undefined,
+  unitTexts: ReadonlyMap<string, string>,
+): Record<string, Pick<BindableGuideItem, 'modelAnswer' | 'questionText'>[]> {
+  const out: Record<string, Pick<BindableGuideItem, 'modelAnswer' | 'questionText'>[]> = {};
+  for (const item of guide?.items ?? []) {
+    if (item.status !== 'approved' && item.status !== 'settled') continue;
+    const raw = item.modelAnswer as { kind?: unknown; text?: unknown } | null | undefined;
+    if (!raw || typeof raw !== 'object' || typeof raw.text !== 'string' || raw.text.trim() === '') {
+      continue;
+    }
+    const unitId = String(item.contentUnitId ?? '');
+    if (!unitId) continue;
+    (out[unitId] ??= []).push({
+      modelAnswer: {
+        kind: raw.kind === 'proof' ? 'proof' : 'possible',
+        text: raw.text,
+      },
+      questionText: unitTexts.get(unitId) ?? '',
+    });
+  }
+  return out;
+}
+
+/**
+ * GTP V1.1 P2 (GT-01c): delivery-time predicate for a held proof activity's `help.hint` and
+ * `help.help`. Returns `true` (strip) when the held-answer corpus is empty/unverifiable OR
+ * when `text` states any held answer or written model answer beyond the prompt's own givens.
+ */
+export function heldHelpLeakCheckForScene(
+  scene: { sourceContentUnitIds?: unknown; actions?: unknown },
+  context: Pick<StageReleaseContext, 'guideAnswers' | 'guideModelAnswers' | 'unitTexts'>,
+): (text: string, prompt: string) => boolean {
+  const answers = heldAnswersOfScene(scene, context);
+  const units = Array.isArray(scene.sourceContentUnitIds) ? scene.sourceContentUnitIds : [];
+  const writtenItems = units.flatMap((unit) => context.guideModelAnswers?.[String(unit)] ?? []);
+  if (answers.length === 0 && writtenItems.length === 0) {
+    return () => true;
+  }
+  return (text: string, prompt: string) => {
+    if (answers.length > 0 && heldAnswerReplyGuard(answers, [prompt])(text)) return true;
+    return writtenItems.some((item) => statesGuideWrittenAnswer(text, item));
+  };
 }
 
 /** GTP DG5 T4: the approved/settled answers of a guide, per unit (truth values included). */
@@ -233,6 +300,12 @@ export interface LearnerAttemptHoldInput {
   capable: boolean;
   /** The Stage's own subject (`stage.subjectCode`), when the retained run has none. */
   stageSubjectCode?: string | null;
+  /**
+   * GTP V1.1 P2 (GT-02b): the grant's server-resolved Teaching Model version (e.g. `g5.v16`
+   * vs pinned `g5.v15`, or `null` when unresolved on a learner read). Ensures marker-free
+   * `g5.v16` Stages and per-scene cold Stage-load faults fail closed.
+   */
+  teachingModelVersion?: string | null;
 }
 
 /**
@@ -315,6 +388,7 @@ export async function readStageReleaseContext(
     subjectCode: snapshot.subjectCode ?? null,
     unitTexts,
     guideAnswers: guideAnswersByUnit(snapshot.teacherGuide ?? null),
+    guideModelAnswers: guideModelAnswersByUnit(snapshot.teacherGuide ?? null, unitTexts),
     ...(options.guideSource && retained && units.lineageStatus !== 'unavailable'
       ? { guideSource: { snapshot: retained.inputSnapshot, units: units.units } }
       : {}),
@@ -523,11 +597,14 @@ export function helpSceneHold(options: {
   scenes: readonly S[],
   scene: S,
   stageSubjectCode?: string | null,
+  teachingModelVersion?: string | null,
 ) => Promise<S> {
-  return async (scenes, scene, stageSubjectCode) => {
-    // GTP remediation GT-09: a capable request on an existing package grounds as a legacy
-    // one (the capability is honoured on new content only).
-    if (!isNewContentStage(scenes)) return scene;
+  return async (scenes, scene, stageSubjectCode, teachingModelVersion) => {
+    // GTP remediation GT-09 / P2 GT-01b: enforce on new-content Stages AND whenever the
+    // version's Teaching Model is g5.v16; a loaded non-g5.v16 (pinned/legacy) version with
+    // no new content keeps today's early return (R-291).
+    const isDevModel = allowsDevelopmentVisualActions({ version: teachingModelVersion });
+    if (!isNewContentStage(scenes) && !isDevModel) return scene;
     const scope = await options.scope().catch(() => null);
     // The enforcing path's own context read, kept for the held answers (no second read).
     let read: StageReleaseContext | null = null;
@@ -551,6 +628,7 @@ export function helpSceneHold(options: {
           scope,
           capable: options.capable,
           ...(stageSubjectCode ? { stageSubjectCode } : {}),
+          ...(teachingModelVersion !== undefined ? { teachingModelVersion } : {}),
         },
         { ...deps, loadScenes: async () => scenes as unknown as SceneLike[] },
       );
@@ -615,14 +693,17 @@ export async function applyLearnerAttemptHold(
       scenes = null;
     }
   }
+  const isDevModel = allowsDevelopmentVisualActions({ version: input.teachingModelVersion });
+  const devOrUnknownModel = input.teachingModelVersion === null || isDevModel;
   if (!scenes || scenes.length === 0) {
-    // Review N4: a per-scene read whose Stage cannot be loaded. A legacy client gets the
-    // scene unchanged unless the scene itself is new content; a capable client fails closed.
-    // GT-02: or the Stage is durably known to carry new content (a check with no marker of
-    // its own, on a new-content Stage, is never delivered whole during the outage).
+    // Review N4 / GT-02 / P2 GT-02b: a per-scene read whose Stage cannot be loaded fails
+    // closed for capable clients, new-content scenes, durably marked Stages, AND g5.v16 or
+    // unresolved (`null`) Teaching Models. Only a positively confirmed pinned legacy read
+    // (or unmarked legacy test call) returns unchanged.
     if (
       single &&
       (input.capable ||
+        devOrUnknownModel ||
         isNewContentStage([single]) ||
         (deps.knownNewContent && (await deps.knownNewContent(input.stageId).catch(() => true))))
     ) {
@@ -631,13 +712,14 @@ export async function applyLearnerAttemptHold(
     return unchanged;
   }
   const newContent = isNewContentStage(scenes);
-  if (newContent && deps.markNewContent) {
+  const enforcing = newContent || isDevModel;
+  if (enforcing && deps.markNewContent) {
     await deps.markNewContent(input.stageId).catch(() => undefined);
   }
   // GTP remediation GT-09: the client capability is never authorization. It is honoured only
-  // on a Stage with new content; on an existing package a client declaring it gets exactly
-  // the legacy client's body (no hold, no release read, links unchanged).
-  if (!newContent) {
+  // on a new-content or g5.v16 Stage; on an existing pinned package a client declaring it
+  // gets exactly the legacy client's body (no hold, no release read, links unchanged).
+  if (!enforcing) {
     // Not awaited: the legacy read's latency and outcome stay today's.
     void logLegacyGap(scenes, { ...input, stageSubjectCode }, deps);
     return unchanged;
@@ -652,10 +734,10 @@ export async function applyLearnerAttemptHold(
   }
   const set = stageHeldSet(scenes, context, stageSubjectCode);
   logUngated(set, input);
-  // Review N2: the media route enforces exactly on new-content Stages (`protected-media.ts`,
+  // Review N2: the media route enforces on new-content / g5.v16 Stages (`protected-media.ts`,
   // which may protect a predecessor Stage's files too), so every learner link of such a
-  // Stage is signed; never on a Stage with no new content.
-  const signLinks = newContent;
+  // Stage is signed; never on a Stage with no new content and a pinned model.
+  const signLinks = enforcing;
   if (set.held.length === 0) return { ...unchanged, signLinks };
   const released = input.capable
     ? await releasedFor(set.held, input, deps, set.subjectCode)
@@ -664,6 +746,7 @@ export async function applyLearnerAttemptHold(
     released,
     subjectCode: set.subjectCode,
     unitTexts: set.unitTexts,
+    sanitizeHeldHelpForScene: (scene) => heldHelpLeakCheckForScene(scene, context),
   });
   if (documentScenes) {
     return {

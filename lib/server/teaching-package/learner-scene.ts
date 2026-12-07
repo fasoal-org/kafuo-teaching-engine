@@ -39,6 +39,7 @@ export interface LearnerSceneDeps {
     scenes: readonly AppScene[],
     scene: AppScene,
     stageSubjectCode?: string | null,
+    teachingModelVersion?: string | null,
   ) => Promise<AppScene>;
   /**
    * GTP fix-plan V1.1 A1a: the learner audience decision on the pinned version, run before
@@ -107,6 +108,7 @@ export async function readLearnerScene(
         document.scenes as AppScene[],
         scene,
         typeof stageSubjectCode === 'string' ? stageSubjectCode : null,
+        version.teachingModel?.version ?? null,
       )
     : scene;
   return {

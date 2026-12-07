@@ -76,6 +76,12 @@ export interface BoardItem {
 
 export interface BoardPhase {
   items: BoardItem[];
+  /**
+   * GTP V1.1 P6: item-count boundaries where a visible teaching beat (`speech`, `pause`,
+   * `activity`, `discussion`) presents the board to the learner before subsequent
+   * drawings or transforms occur. Used to validate graphs at intermediate teaching points.
+   */
+  teachingPoints?: number[];
 }
 
 export const isLatex = (item: BoardItem): item is BoardItem & { action: LatexDrawing } =>
@@ -102,6 +108,9 @@ function regionOf(action: BoardActionInput): Region | null {
 const isBoardOperation = (type: string): boolean =>
   type.startsWith('wb_draw_') || type === 'wb_transform' || type === 'wb_delete';
 
+const isTeachingBeat = (type: string): boolean =>
+  type === 'speech' || type === 'pause' || type === 'activity' || type === 'discussion';
+
 /**
  * The board phases of an action list: a phase ends at `wb_clear` or `wb_close`; a list
  * without `wb_open` (a model list before the guard) is read as one phase.
@@ -109,13 +118,26 @@ const isBoardOperation = (type: string): boolean =>
 export function boardPhases(actions: readonly BoardActionInput[]): BoardPhase[] {
   const phases: BoardPhase[] = [];
   let current: BoardItem[] = [];
+  let teachingPoints: number[] = [];
   const close = () => {
-    if (current.length > 0) phases.push({ items: current });
+    if (current.length > 0) {
+      phases.push({
+        items: current,
+        ...(teachingPoints.length > 0 ? { teachingPoints } : {}),
+      });
+    }
     current = [];
+    teachingPoints = [];
   };
   actions.forEach((action, position) => {
     if (action.type === 'wb_clear' || action.type === 'wb_close') {
       close();
+      return;
+    }
+    if (isTeachingBeat(action.type)) {
+      if (current.length > 0 && teachingPoints[teachingPoints.length - 1] !== current.length) {
+        teachingPoints.push(current.length);
+      }
       return;
     }
     if (!isBoardOperation(action.type)) return;

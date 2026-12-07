@@ -18,6 +18,7 @@ import {
   type NarrationEntry,
   type NarrationPersistTarget,
 } from '@/lib/server/speech/narration-synthesis';
+import { measureStoredNarrationDurationSeconds } from '@/lib/server/speech/narration-audio-store';
 import { prepareNarration } from '@/lib/server/speech/prepare';
 import { governedSubjectFromStore } from '@/lib/server/speech/speech-context';
 import { withMeasuredDuration } from '@/lib/server/teaching-package/development-visual-actions';
@@ -137,6 +138,7 @@ export async function synthesizeSceneNarration(input: SceneTtsInput): Promise<Sc
   }
   let generated = 0;
   let skipped = 0;
+  let backfilled = 0;
   const failed: string[] = [];
   const speechConfig = readSpeechConfig();
   for (const action of input.scene.actions ?? []) {
@@ -173,6 +175,26 @@ export async function synthesizeSceneNarration(input: SceneTtsInput): Promise<Sc
         const assessment = assessNarrationAudio(speech, plan, profile, speechConfig.mode);
         if (assessment.status === 'current' || assessment.status === 'legacy') {
           recordReuse('agent', speech, plan, assessment.status);
+          if (
+            assessment.status === 'current' &&
+            input.recordMeasuredDuration &&
+            speech.audioProvenance &&
+            speech.audioProvenance.measuredDurationMs === undefined
+          ) {
+            const seconds = await measureStoredNarrationDurationSeconds({
+              stageId: input.scene.stageId,
+              audioUrl: (speech as LegacySpeechAction).audioUrl,
+              audioId: speech.audioId,
+              format: speech.audioProvenance.responseFormat,
+              ...(input.persist?.kind === 'audio-dir' && input.persist.rootDir
+                ? { rootDir: input.persist.rootDir }
+                : {}),
+            });
+            if (seconds !== null) {
+              speech.audioProvenance = withMeasuredDuration(speech.audioProvenance, seconds);
+              backfilled += 1;
+            }
+          }
           skipped += 1;
           continue;
         }
@@ -224,7 +246,7 @@ export async function synthesizeSceneNarration(input: SceneTtsInput): Promise<Sc
   }
   return {
     available: true,
-    changed: generated > 0,
+    changed: generated > 0 || backfilled > 0,
     generated,
     skipped,
     failed,

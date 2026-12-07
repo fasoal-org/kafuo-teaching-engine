@@ -39,6 +39,7 @@ import {
   withheldMediaByActivity,
   type HeldActivity,
 } from '@/lib/server/teaching-package/attempt-release';
+import { TeachingPackageError } from '@/lib/server/teaching-package/errors';
 import {
   cachedStageReleaseContext,
   candidateAbleMediaPaths,
@@ -71,6 +72,12 @@ export interface ProtectedMediaDeps {
    * `known` decides a cold load failure, `mark` records a new-content classification.
    */
   marker?: { known(stageId: string): Promise<boolean>; mark(stageId: string): Promise<void> };
+  /**
+   * GTP V1.1 P2 (GT-02): checks whether any approved g5.v16 version's recorded
+   * `attemptProtection` protects files stored under `stageId/` (e.g., predecessor Stage
+   * assets referenced by a successor Stage).
+   */
+  readPredecessorProtection?: (stageId: string) => Promise<HeldMediaClassification | null>;
 }
 
 const DISK_MARKER = { known: isMarkedProtectedStage, mark: markProtectedStage };
@@ -191,22 +198,48 @@ async function classifyStage(
   const hit = cache.get(stageId);
   if (hit && hit.at > 0 && now - hit.at < TTL_MS) return { paths: hit.paths, held: hit.held };
   const knownNewContent = hit?.newContent === true;
+  const knownLegacy = hit?.newContent === false;
   const marker = deps.marker ?? DISK_MARKER;
   let source: ProtectedStageSource | null;
   try {
     source = await (deps.load ?? defaultLoad)(stageId);
   } catch (error) {
-    // Never cached. Unknown on a Stage known to carry new content (this process's cache, or
-    // GT-02: the durable marker, which survives a restart or an eviction, or a version that
-    // could not be resolved for new-content scenes); today's otherwise.
+    // Never cached. GTP V1.1 P2 (GT-02a): a cold load fault on an unclassified Stage fails
+    // closed (`ProtectedMediaUnknown`), never open (`new Set()`). Only a Stage this process
+    // already classified as confirmed legacy (`knownLegacy`) and unmarked keeps the legacy
+    // empty fallback.
     if (error instanceof NewContentVersionUnknown) {
       await marker.mark(stageId);
       throw new ProtectedMediaUnknown(error);
     }
-    if (knownNewContent || (await marker.known(stageId))) throw new ProtectedMediaUnknown(error);
+    if (!knownLegacy || knownNewContent || (await marker.known(stageId))) {
+      throw new ProtectedMediaUnknown(error);
+    }
     return new Set();
   }
   if (!source || source.scenes.length === 0 || !isNewContentStage(source.scenes)) {
+    // GTP V1.1 P2 (GT-02): a predecessor Stage referenced by an approved g5.v16 version is
+    // marked at approval/classification (same disk dir as the media files), so pure legacy
+    // Stages incur zero extra DB queries (R-292), while marked predecessor Stages load their
+    // recorded `attemptProtection` classification.
+    const readPred =
+      deps.readPredecessorProtection ??
+      (!deps.load && process.env.DATABASE_URL && (await marker.known(stageId))
+        ? defaultReadPredecessorProtection
+        : null);
+    if (readPred) {
+      let predHeld: HeldMediaClassification | null;
+      try {
+        predHeld = await readPred(stageId);
+      } catch (error) {
+        throw new ProtectedMediaUnknown(error);
+      }
+      if (predHeld && predHeld.paths.size > 0) {
+        await marker.mark(stageId);
+        remember(stageId, { at: now, newContent: true, paths: predHeld.paths, held: predHeld });
+        return { paths: predHeld.paths, held: predHeld };
+      }
+    }
     remember(stageId, { at: now, newContent: false, paths: new Set() });
     return new Set();
   }
@@ -228,6 +261,13 @@ async function classifyStage(
     } catch (error) {
       remember(stageId, { at: 0, newContent: true, paths: new Set() });
       throw new ProtectedMediaUnknown(error);
+    }
+  }
+  // Mark any predecessor StageIds referenced in `paths` too, so cold faults on them fail closed.
+  for (const file of paths) {
+    const referencedStage = file.split('/')[0];
+    if (referencedStage && referencedStage !== stageId) {
+      await marker.mark(referencedStage);
     }
   }
   // GTP fix-plan V1.1 A3 rule 6: an EMPTY set of a new-content Stage is never cached (a
@@ -306,14 +346,16 @@ export interface RecordedAttemptProtection {
     activityId: string;
     activityClass: HeldActivity['activityClass'];
     attemptQuizSceneId?: string;
+    /** GTP V1.1 P2 (GT-02c / K5): the in-slide proof activity id for release checks. */
+    proofActivityId?: string;
     files: string[];
   }>;
 }
 
 /**
- * Rule 7, at approval: the version's current-Stage classification, or `null` when the Stage
- * carries no new content or it cannot be computed (never blocks the approval: request-time
- * classification and rule 5 still apply).
+ * Rule 7, at approval: the version's current-Stage classification. With `strict: true` (used
+ * by g5.v16 approvals in `lifecycle.ts`), classification failures throw instead of silently
+ * returning `null`, ensuring protection metadata is durably persisted at publication/pin.
  */
 export async function attemptProtectionForApproval(
   version: { id: string; tenantId: string; currentStageId: string },
@@ -321,11 +363,34 @@ export async function attemptProtectionForApproval(
     loadStage?: (
       stageId: string,
     ) => Promise<{ scenes: unknown[]; stageSubjectCode: string | null } | null>;
+    strict?: boolean;
+    forceClassify?: boolean;
   } = {},
 ): Promise<RecordedAttemptProtection | null> {
   try {
     const stage = await (deps.loadStage ?? defaultLoadStageDocument)(version.currentStageId);
-    if (!stage || stage.scenes.length === 0 || !isNewContentStage(stage.scenes)) return null;
+    if (!stage) {
+      if (deps.strict) {
+        throw new TeachingPackageError(
+          'SCENE_RUNTIME_UNAVAILABLE',
+          'the stage document could not be loaded to persist attempt protection',
+        );
+      }
+      return null;
+    }
+    if (stage.scenes.length === 0) {
+      return deps.forceClassify
+        ? {
+            v: 1,
+            stageId: version.currentStageId,
+            subjectCode: stage.stageSubjectCode,
+            heldSceneIds: [],
+            protectedMedia: [],
+            activities: [],
+          }
+        : null;
+    }
+    if (!deps.forceClassify && !isNewContentStage(stage.scenes)) return null;
     const readContext =
       deps.context ??
       (async (id: string, tenant: string) => cachedStageReleaseContext(await pool(), id, tenant));
@@ -345,9 +410,10 @@ export async function attemptProtectionForApproval(
           ...(activity.attemptQuizSceneId
             ? { attemptQuizSceneId: activity.attemptQuizSceneId }
             : {}),
+          ...(activity.proofActivityId ? { proofActivityId: activity.proofActivityId } : {}),
           files: [],
         };
-        entry.files.push(file);
+        entry.files.push(canonicalMediaPath(file));
         byActivity.set(activity.activityId, entry);
       }
     }
@@ -359,7 +425,14 @@ export async function attemptProtectionForApproval(
       protectedMedia: [...held.paths].sort(),
       activities: [...byActivity.values()],
     };
-  } catch {
+  } catch (error) {
+    if (deps.strict) {
+      if (error instanceof TeachingPackageError) throw error;
+      throw new TeachingPackageError(
+        'SCENE_RUNTIME_UNAVAILABLE',
+        'attempt protection classification could not be computed for approval',
+      );
+    }
     return null;
   }
 }
@@ -370,14 +443,16 @@ function fromRecorded(
 ): HeldMediaClassification {
   const activitiesByPath = new Map<string, HeldActivity[]>();
   for (const entry of recorded.activities) {
-    // The release read and `releasedActivityIds` use only these fields.
+    // The release read and `releasedActivityIds` use these fields (including K5 proofActivityId).
     const activity = {
       sceneId: entry.sceneId,
       activityId: entry.activityId,
       activityClass: entry.activityClass,
       ...(entry.attemptQuizSceneId ? { attemptQuizSceneId: entry.attemptQuizSceneId } : {}),
+      ...(entry.proofActivityId ? { proofActivityId: entry.proofActivityId } : {}),
     } as HeldActivity;
-    for (const file of entry.files) {
+    for (const rawFile of entry.files) {
+      const file = canonicalMediaPath(rawFile);
       const list = activitiesByPath.get(file) ?? [];
       list.push(activity);
       activitiesByPath.set(file, list);
@@ -387,7 +462,7 @@ function fromRecorded(
     versionId: version.id,
     tenantId: version.tenantId,
     subjectCode: recorded.subjectCode,
-    paths: new Set(recorded.protectedMedia),
+    paths: new Set(recorded.protectedMedia.map(canonicalMediaPath)),
     activitiesByPath,
   };
 }
@@ -419,6 +494,54 @@ async function defaultReadRecorded(
   );
   const data = result.rows[0]?.data as { attemptProtection?: unknown } | null | undefined;
   return isRecordedAttemptProtection(data?.attemptProtection) ? data.attemptProtection : null;
+}
+
+/**
+ * GTP V1.1 P2 (GT-02): checks whether any currently approved version's recorded
+ * `attemptProtection` protects files under `<stageId>/` (covering predecessor Stage assets
+ * referenced by an approved g5.v16 successor Stage, even on unsigned / v1 / v2 / cookie reads).
+ */
+async function defaultReadPredecessorProtection(
+  stageId: string,
+): Promise<HeldMediaClassification | null> {
+  const prefix = `${stageId}/`;
+  const result = await (
+    await pool()
+  ).query<{ id: string; tenant_id: string; data: unknown }>(
+    `SELECT v.id, v.tenant_id, e.data
+       FROM teaching_package_review_events e
+       JOIN teaching_package_versions v ON v.id = e.version_id
+      WHERE v.status = 'approved'
+        AND e.event_type = 'approved'
+        AND e.data ? 'attemptProtection'
+        AND EXISTS (
+          SELECT 1
+            FROM jsonb_array_elements_text(e.data->'attemptProtection'->'protectedMedia') AS p(path)
+           WHERE p.path LIKE $1
+        )
+      ORDER BY e.created_at DESC
+      LIMIT 1`,
+    [`${prefix}%`],
+  );
+  const row = result.rows[0];
+  if (!row) return null;
+  const data = row.data as { attemptProtection?: unknown } | null | undefined;
+  if (!isRecordedAttemptProtection(data?.attemptProtection)) return null;
+  const restored = fromRecorded(data.attemptProtection, {
+    id: row.id,
+    tenantId: String(row.tenant_id),
+  });
+  const scopedPaths = new Set([...restored.paths].filter((p) => p.startsWith(prefix)));
+  if (scopedPaths.size === 0) return null;
+  const scopedActivities = new Map<string, HeldActivity[]>();
+  for (const [file, list] of restored.activitiesByPath) {
+    if (file.startsWith(prefix)) scopedActivities.set(file, list);
+  }
+  return {
+    ...restored,
+    paths: scopedPaths,
+    activitiesByPath: scopedActivities,
+  };
 }
 
 const versionCache = new Map<string, { at: number; value: HeldMediaClassification }>();

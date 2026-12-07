@@ -259,7 +259,9 @@ describe('GT-05 at the gate (g5.v16): unscored, never scored on self-agreement',
     const guard = {
       planOf: (id: string) => (id === 'o1' ? { role: 'try', items: [bound] } : undefined),
       checkNarration: () => [],
-      itemQuestionText: () => '',
+      // L3 correction B1 (changed fixture, labelled): the item's own book question. With an
+      // unknown question text a cited prompt that adds words of its own has no authority.
+      itemQuestionText: () => 'أوجد طول ضلع المربع.',
     } as unknown as GuideAnswerGuard;
     const gate = activityGateFor(V16, 'MATH', guard, slide)!;
     const backed = {
@@ -668,7 +670,9 @@ describe('GT-05 challenge 2 (g): the grader re-checks key authority at grade tim
     letter,
     display: `${number}${letter ?? ''}`,
     answer,
-    questionText: '',
+    // L3 correction B1 (changed fixture, labelled): the item's own book question (was '':
+    // a cited prompt with words of its own cannot be bound to an unknown question).
+    questionText: 'أوجد طول ضلع المربع.',
   });
   const guideItems = [bindable({ type: 'number' as const, value: 12, unit: 'سم' })];
 

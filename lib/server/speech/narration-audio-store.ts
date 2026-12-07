@@ -11,6 +11,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 
 import { CLASSROOMS_DIR } from '@/lib/server/classroom-storage';
+import { audioDurationSeconds } from './audio-concat';
 import { fingerprintPrefix } from './fingerprint';
 
 function safeSegment(value: string): string {
@@ -66,4 +67,38 @@ export async function writeNarrationAudio(input: NarrationAudioWrite): Promise<N
   await fs.writeFile(temp, input.bytes);
   await fs.rename(temp, target);
   return { ...ref, written: true };
+}
+
+/**
+ * GTP V1.1 P6 (RN-30): measure the actual duration (seconds) of an already-stored
+ * classroom narration audio file when reusing a `current` clip that carries valid
+ * provenance but lacks `measuredDurationMs`. Never calls a TTS provider and never
+ * fabricates duration when the file is missing or unreadable.
+ */
+export async function measureStoredNarrationDurationSeconds(input: {
+  stageId: string;
+  audioUrl?: string;
+  audioId?: string;
+  format?: string;
+  rootDir?: string;
+}): Promise<number | null> {
+  const ref = input.audioUrl || input.audioId;
+  if (!ref) return null;
+  const marker = `/api/classroom-media/${input.stageId}/`;
+  const idx = ref.indexOf(marker);
+  if (idx < 0) return null;
+  const subPath = ref.slice(idx + marker.length).split('?')[0] ?? '';
+  if (!subPath || subPath.includes('..')) return null;
+  const root = input.rootDir ?? CLASSROOMS_DIR;
+  const stageDir = path.resolve(root, safeSegment(input.stageId));
+  const candidate = path.resolve(stageDir, subPath);
+  if (!candidate.startsWith(`${stageDir}${path.sep}`)) return null;
+  try {
+    const bytes = await fs.readFile(candidate);
+    const ext = path.extname(candidate).slice(1).toLowerCase();
+    const format = input.format || ext || 'mp3';
+    return audioDurationSeconds(new Uint8Array(bytes), format);
+  } catch {
+    return null;
+  }
 }

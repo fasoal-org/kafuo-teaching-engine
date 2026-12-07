@@ -34,6 +34,21 @@ import type { Action } from '@/lib/types/action';
 import type { Scene } from '@/lib/types/stage';
 import { buildSceneAlignmentBaseline } from '@/lib/server/teaching-package/alignment';
 import {
+  ACTIVITY_AUTHORITY_MISSING_CODE,
+  activityAuthorityMissingIssue,
+  persistedRequiredObligationsOf,
+  unsatisfiedRequiredObligations,
+} from '@/lib/server/teaching-package/activity-generation-gate';
+import {
+  INTENT_DROPPED,
+  droppedIntentIds,
+  editedSinceGeneration,
+  hasIntentDropMark,
+  intentDroppedIssue,
+  intentLabelText,
+  spokenTextOf,
+} from '@/lib/server/teaching-package/intent-preservation';
+import {
   recordsMeasuredSpeechDuration,
   screenDevelopmentVisualActions,
 } from '@/lib/server/teaching-package/development-visual-actions';
@@ -973,13 +988,71 @@ export function buildGenerationTools(deps: GenerationToolDeps): AgentTool<never,
       // (governed runs only; buildSceneAlignmentBaseline returns null for an
       // unclassified Scene, which then derives validation-required).
       const ungoverned = isUngovernedWorkbenchStage(governed);
-      const next = (
+      let next = (
         ungoverned
           ? markedUngoverned({ ...scene, actions } as Scene)
           : governed
             ? stampGenerationBaseline({ ...scene, actions } as Scene)
             : { ...scene, actions }
       ) as Scene;
+      // GT-07b / V11-02 (g5.v16 only): run governed teaching-intent preservation and
+      // required-assessment continuity checks on agent `generate_actions` so dropped
+      // planned intents or dropped/weakened required assessments are flagged explicitly
+      // alongside `WORKBENCH_UNGOVERNED_OUTPUT`.
+      let droppedIntents: string[] = [];
+      let requiredAssessmentMissing = false;
+      if (ungoverned) {
+        const outlines = ((doc.outline as AppDocumentOutline | undefined)?.outlines ??
+          []) as SceneOutline[];
+        const outlineId = scene.outlineId ?? scene.id;
+        const planIsBefore =
+          hasIntentDropMark(scene as never) || editedSinceGeneration(scene as never);
+        const beforeText = [
+          spokenTextOf(scene.actions as never),
+          planIsBefore ? intentLabelText(outlines, outlineId) : '',
+        ].join('\n');
+        droppedIntents = droppedIntentIds(
+          outlines,
+          outlineId,
+          beforeText,
+          spokenTextOf(actions as never),
+          { planIsBefore },
+        );
+        const preRequired = persistedRequiredObligationsOf(scene as never, outline);
+        const unresolvedRequired = unsatisfiedRequiredObligations(preRequired, actions as never);
+        const missingRequired = unresolvedRequired.map(() => ({
+          code: 'ACTIVITY_REQUIRED_DROPPED' as const,
+          index: -1,
+          type: 'activity' as const,
+        }));
+        requiredAssessmentMissing = missingRequired.length > 0;
+        const extraIssues: Array<{
+          code: string;
+          message: string;
+          intentIds?: string[];
+          requiredObligations?: typeof unresolvedRequired;
+        }> = [];
+        if (droppedIntents.length > 0) extraIssues.push(intentDroppedIssue(droppedIntents));
+        if (missingRequired.length > 0) {
+          extraIssues.push(activityAuthorityMissingIssue(missingRequired, unresolvedRequired));
+        }
+        if (extraIssues.length > 0) {
+          const extraCodes = new Set(extraIssues.map((issue) => issue.code));
+          const existing = (
+            (next as { generationIssues?: Array<{ code: string; message: string }> })
+              .generationIssues ?? []
+          ).filter(
+            (issue) =>
+              !extraCodes.has(issue.code) &&
+              issue.code !== INTENT_DROPPED &&
+              issue.code !== ACTIVITY_AUTHORITY_MISSING_CODE,
+          );
+          next = {
+            ...next,
+            generationIssues: [...existing, ...extraIssues],
+          } as Scene;
+        }
+      }
       await runStageMutation(signal, () =>
         putSceneBringingCurrent(deps.store, params.stageId, next),
       );
@@ -1025,6 +1098,8 @@ export function buildGenerationTools(deps: GenerationToolDeps): AgentTool<never,
           sceneId: scene.id,
           actions,
           ...(ungoverned ? { governance: UNGOVERNED_WORKBENCH } : {}),
+          ...(droppedIntents.length > 0 ? { droppedIntents } : {}),
+          ...(requiredAssessmentMissing ? { requiredAssessmentMissing: true } : {}),
           ...(audio ? { audio } : {}),
         },
       );

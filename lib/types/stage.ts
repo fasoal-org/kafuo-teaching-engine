@@ -254,6 +254,30 @@ export interface SceneGenerationIssue {
    * the server. Absent (an older mark) → every tag of the slide counts.
    */
   intentIds?: string[];
+  /**
+   * GTP Fix Plan V1.1 P4 (GT-07a): derived insertion/payoff obligations persisted on
+   * `INTENT_DROPPED` / `INTENT_DROPPED_AFTER_FIX` so narration-only regeneration, full
+   * regeneration, and lifecycle rechecks evaluate the exact same obligation even when the
+   * inserted `ins_*` outline is absent from `outlineSnapshot`.
+   */
+  intentObligations?: Array<{
+    id: string;
+    label: string;
+    kind: 'open' | 'thread' | 'resolve' | 'payoff';
+  }>;
+  /**
+   * GTP Fix Plan V1.1 P4 (V11-02): unresolved required assessment obligations persisted on
+   * `ACTIVITY_AUTHORITY_MISSING` so repeated regenerations and saves keep the blocker until
+   * a verified required task satisfies the same learning objective / source identity.
+   */
+  requiredObligations?: Array<{
+    pattern: 'independent_application';
+    inputType?: string;
+    taskIdentity?: string;
+    sourceContentUnitIds?: string[];
+    learningObjectives?: string[];
+    objectiveWords?: string[];
+  }>;
 }
 
 /**

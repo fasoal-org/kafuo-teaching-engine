@@ -625,10 +625,35 @@ describe('review M1: one held set everywhere, fail closed', () => {
     });
   });
 
-  it('N2: a failed media-set load is today (empty) unless the Stage is known to carry new content', async () => {
+  it('N2 / P2 GT-02a: a cold media-set load fault fails closed; a known legacy Stage returns empty on later fault', async () => {
     const failingLoad = vi.fn(async () => Promise.reject(new Error('db down')));
-    expect((await protectedMediaOfStage('stage-fail', { load: failingLoad })).size).toBe(0);
+    // Cold load fault on an unclassified Stage must fail closed (ProtectedMediaUnknown).
+    await expect(protectedMediaOfStage('stage-fail', { load: failingLoad })).rejects.toBeInstanceOf(
+      ProtectedMediaUnknown,
+    );
     let now = 1_000;
+    // A Stage previously classified as legacy (no new content) still returns empty on a later fault.
+    expect(
+      (
+        await protectedMediaOfStage('stage-legacy-known', {
+          load: async () => ({
+            scenes: scenes as unknown[],
+            stageSubjectCode: 'MATH',
+            version: null,
+          }),
+          now: () => now,
+        })
+      ).size,
+    ).toBe(0);
+    now += 61_000;
+    expect(
+      (
+        await protectedMediaOfStage('stage-legacy-known', {
+          load: failingLoad,
+          now: () => now,
+        })
+      ).size,
+    ).toBe(0);
     const generated = {
       scenes: withBoundary(scenes, 'scene-ctx') as unknown[],
       stageSubjectCode: 'MATH',

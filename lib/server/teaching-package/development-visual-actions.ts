@@ -76,13 +76,14 @@ const NO_CAPABILITIES: ReadonlySet<string> = new Set();
  * Action already (d-12), so only generation screens them.
  */
 export const BOARD_ADDITION_FIELDS: Readonly<Record<string, readonly string[]>> = {
-  // DG4-L5 formation; DG4-L6 T4 regions on every drawing.
-  wb_draw_text: ['formation', 'region'],
-  wb_draw_latex: ['formation', 'region'],
+  // DG4-L5 formation; DG4-L6 T4 regions; P6 RN-55 board drawing anchors.
+  wb_draw_text: ['formation', 'region', 'anchor'],
+  wb_draw_latex: ['formation', 'region', 'anchor'],
   // DG4-L6 T1: element-bound connectors.
-  wb_draw_line: ['from', 'to', 'relation', 'label', 'region'],
-  wb_draw_shape: ['region'],
-  wb_draw_table: ['region'],
+  wb_draw_line: ['from', 'to', 'relation', 'label', 'region', 'anchor'],
+  wb_draw_shape: ['region', 'anchor'],
+  wb_draw_table: ['region', 'anchor'],
+  wb_delete: ['anchor'],
 };
 
 /**
@@ -133,42 +134,85 @@ const UNTIL_MARK_TYPES: ReadonlySet<string> = new Set(['annotate', 'reveal']);
  * nothing is refused or marked (before E1 the field was ignored). The SAME array when no
  * mark carries one. Hand-authored `until` (editor saves) never passes this screen.
  */
-function withoutModelUntil(actions: readonly unknown[]): unknown[] {
+function isUnendableUntilTarget(action: unknown): boolean {
+  if (typeof action !== 'object' || action === null) return true;
+  const record = action as { type?: unknown; conditional?: unknown };
+  if (typeof record.type !== 'string') return true;
+  if (record.type.startsWith('wb_')) return true;
+  return record.type === 'activity' && record.conditional !== undefined;
+}
+
+/**
+ * GTP V1.1 P6 (E1 authoring): validate model-authored `until` on `annotate` and `reveal`
+ * against the exact legality rules enforced by `action-validation.ts`:
+ * - non-empty string naming a strictly later action in the same scene;
+ * - target is not a board action (`wb_*`) or conditional recheck activity;
+ * - at least one `speech` action stands strictly between the mark and its target.
+ * Legal `until` targets are preserved so generated lessons author selective annotation
+ * removal and re-hide; illegal `until` targets are stripped safely without dropping the
+ * mark. The SAME array when nothing changes.
+ */
+function screenModelUntil(actions: readonly unknown[]): unknown[] {
   let changed = false;
-  const out = actions.map((action) => {
+  const out = actions.map((action, at) => {
     if (typeof action !== 'object' || action === null || !('until' in action)) return action;
-    if (!UNTIL_MARK_TYPES.has((action as { type?: unknown }).type as string)) return action;
+    const record = action as Record<string, unknown>;
+    if (!UNTIL_MARK_TYPES.has(record.type as string)) return action;
+    const until = record.until;
+    let legal = false;
+    if (typeof until === 'string' && until.trim() !== '') {
+      const targetIndex = actions.findIndex(
+        (candidate, index) =>
+          index > at &&
+          typeof candidate === 'object' &&
+          candidate !== null &&
+          (candidate as { id?: unknown }).id === until,
+      );
+      if (
+        targetIndex > at &&
+        !isUnendableUntilTarget(actions[targetIndex]) &&
+        actions
+          .slice(at + 1, targetIndex)
+          .some(
+            (candidate) =>
+              typeof candidate === 'object' &&
+              candidate !== null &&
+              (candidate as { type?: unknown }).type === 'speech',
+          )
+      ) {
+        legal = true;
+      }
+    }
+    if (legal) return action;
     changed = true;
-    const { until: _until, ...rest } = action as Record<string, unknown>;
+    const { until: _until, ...rest } = record;
     return rest;
   });
   return changed ? out : (actions as unknown[]);
 }
 
 /**
- * g5.v16: the scene without model-written `until` (E1) and with its authored cues placed
- * (E3); the SAME object when neither changes anything. E-review B1 (owner rules: sacred
- * text is never cut, no audio of a quote is ever made): a speech the narration strip's own
- * check would change as a whole, or the speech right after one (carry-over), is never cut
+ * g5.v16: places authored cues (E3 + RN-55) and validates model-written `until` (E1); the
+ * SAME object when neither changes anything. E-review B1 (owner rules: sacred text is
+ * never cut, no audio of a quote is ever made): a speech the narration strip's own check
+ * would change as a whole, or the speech right after one (carry-over), is never cut
  * (`sacredSpeechCutRefusal`); without the lesson's quotes, nothing is cut.
  */
 function withAuthoredCuesPlaced<T extends { actions?: unknown }>(
   scene: T,
   options: DevelopmentScreenOptions,
 ): T {
-  const actions = withoutModelUntil(scene.actions as unknown[]) as Parameters<
-    typeof placeAuthoredCues
-  >[0];
   const quotes = options.sacredQuotes;
   const refused = quotes
     ? sacredSpeechCutRefusal(scene as unknown as SacredSceneLike, quotes)
     : () => true;
-  const placed = placeAuthoredCues(actions, {
+  const placed = placeAuthoredCues(scene.actions as Parameters<typeof placeAuthoredCues>[0], {
     refuseCut: (text, _offset, previous) => refused(text, previous),
   });
+  const finalActions = screenModelUntil(placed.actions);
   const issue = authoredCuesIssue(placed);
-  if (placed.actions === scene.actions && !issue) return scene;
-  const next = { ...scene, actions: placed.actions } as T & { generationIssues?: SceneIssue[] };
+  if (finalActions === scene.actions && !issue) return scene;
+  const next = { ...scene, actions: finalActions } as T & { generationIssues?: SceneIssue[] };
   if (issue) {
     next.generationIssues = [
       ...(next.generationIssues ?? []).filter((entry) => entry.code !== AUTHORED_CUES_PLACED),

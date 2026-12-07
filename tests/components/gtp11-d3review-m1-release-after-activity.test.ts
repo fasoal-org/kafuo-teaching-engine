@@ -289,7 +289,8 @@ vi.mock('@/lib/classroom/learner-binding', () => ({
   stageLearnerKey: () => 'learner-1',
   useStageLearnerKey: () => 'learner-1',
 }));
-vi.mock('@/lib/interaction/activity-storage', () => ({
+vi.mock('@/lib/interaction/activity-storage', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/interaction/activity-storage')>()),
   flushPendingActivityOutcomes: (stageId: string, send: unknown) => mocks.flush(stageId, send),
 }));
 vi.mock('@/lib/playback/attempt-hold', async (importOriginal) => ({

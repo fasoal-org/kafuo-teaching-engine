@@ -27,6 +27,10 @@ import { readStageMeta } from '@/lib/persistence/stage-meta';
 import { APP_RUNTIME_PAYLOAD_VALIDATORS } from '@/lib/runtime/payload-validators';
 import { withRequestOwnerId } from '@/lib/server/agent-runtime/with-owner';
 import {
+  assessmentAuthorityFence,
+  type AssessmentAuthorityState,
+} from '@/lib/server/teaching-package/assessment-authority-fence';
+import {
   assertStageWritable,
   teachingPackageStageGuardFence,
 } from '@/lib/server/teaching-package/stage-guard';
@@ -191,6 +195,7 @@ async function createPersistenceHandler(
   poolFactory?: PersistencePoolFactory,
   grantRuntimeLearnerKey?: string,
   revisionFence?: DocumentMutationFence,
+  authorityFence?: DocumentMutationFence,
 ): Promise<RequestListener> {
   const { pool, runtimeStore, assetStore } = await getServerPersistenceProvider(
     connectionString,
@@ -206,12 +211,18 @@ async function createPersistenceHandler(
     // grant-delegated Scene write composes its revision precondition FIRST
     // (single-slide-regeneration-plan §11.4): it takes `stage_meta` before the
     // guard reads the versions.
-    mutationFence: revisionFence
-      ? async (queryable, operation, phase) => {
-          await revisionFence(queryable, operation, phase);
-          await stageGuard(queryable, operation, phase);
-        }
-      : stageGuard,
+    //
+    // GTP final closure (fix pass): the assessment-authority fence of a g5.v16 package
+    // stage (`assessment-authority-fence.ts`) reads the stored scenes LAST in `'before'`
+    // (a refused write is refused first, as before) and settles the written scenes FIRST
+    // in `'after'`, so the revisions reported and the `scene_changed` events are those of
+    // the bytes finally stored. It does nothing on every other stage.
+    mutationFence: async (queryable, operation, phase) => {
+      if (phase === 'after') await authorityFence?.(queryable, operation, phase);
+      await revisionFence?.(queryable, operation, phase);
+      await stageGuard(queryable, operation, phase);
+      if (phase === 'before') await authorityFence?.(queryable, operation, phase);
+    },
   });
   // The asset posture, precisely.
   //
@@ -537,7 +548,10 @@ async function evaluateEditorGrant(
           refusal: { status: refusal.status, code: refusal.code, message: refusal.message },
         };
       }
-      const outcome = await evaluateLearnerGrantAccess(grant, { pool });
+      const outcome = await evaluateLearnerGrantAccess(grant, {
+        pool,
+        teachingModelVersion: teachingModel,
+      });
       const error = learnerDeliveryError(outcome);
       if (error) {
         const retryAfter = (error.details as { retryAfterS?: unknown } | undefined)?.retryAfterS;
@@ -817,6 +831,14 @@ export async function handlePersistenceRequest(
         }
         revisionFence = revisionPreconditionFence(preconditionTarget, expected, preconditionState);
       }
+      // GTP final closure (fix pass): assessment authority on every document write that
+      // replaces or removes a scene (grant-delegated or not), inside the write transaction.
+      const authorityState: AssessmentAuthorityState = {};
+      const authorityFence: DocumentMutationFence | undefined =
+        access === 'allow' &&
+        (action.kind === 'create' || action.kind === 'write' || action.kind === 'delete')
+          ? assessmentAuthorityFence(authorityState)
+          : undefined;
 
       const response =
         access === 'not-found'
@@ -833,9 +855,29 @@ export async function handlePersistenceRequest(
                   ? grantEvaluation.runtimeLearnerKey
                   : undefined,
                 revisionFence,
+                authorityFence,
               ),
               request,
             );
+      if (authorityState.refusal) {
+        // As the precondition below: the fence recorded its refusal before throwing (the
+        // write was rolled back); the storage handler's generic answer is replaced.
+        const refusal = authorityState.refusal;
+        const refused = Response.json(
+          {
+            error: {
+              code: refusal.code,
+              message: refusal.message,
+              details: { scenes: refusal.scenes },
+            },
+          },
+          { status: refusal.status },
+        );
+        for (const [name, value] of responseHeaders.entries()) {
+          refused.headers.append(name, value);
+        }
+        return refused;
+      }
       if (preconditionState.refusal) {
         // The fence recorded its refusal before throwing; the storage handler
         // answered it as a generic failure. Replace that answer, whatever its
@@ -886,6 +928,9 @@ export async function handlePersistenceRequest(
                     request,
                     grantEvaluation.grant,
                     grantEvaluation.learnerScope ?? null,
+                    grantEvaluation.teachingModel ??
+                      grantEvaluation.grant.teachingModelVersion ??
+                      null,
                     {
                       connectionString,
                       deps,
@@ -948,6 +993,7 @@ function attemptHoldFor(
   request: Request,
   grant: VerifiedEditorGrant,
   scope: LearnerAccessScope | null,
+  teachingModelVersion: string | null,
   persistence: { connectionString: string; deps: PersistenceRequestDeps },
 ): AttemptHold {
   const pool = async () =>
@@ -960,6 +1006,7 @@ function attemptHoldFor(
       tenantId: grant.tenantId,
       scope,
       capable: declaresAttemptRelease(request.headers),
+      teachingModelVersion,
     },
     deps: {
       context: async (versionId, tenantId) =>

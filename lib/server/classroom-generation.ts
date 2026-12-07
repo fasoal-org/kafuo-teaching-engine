@@ -107,8 +107,10 @@ import {
   gateTrimmedNarration,
   probeActivityGate,
   removalFindings,
+  requiredAssessmentObligationsOf,
   settleActivityGate,
   stripActivityGate,
+  type RequiredAssessmentObligation,
 } from '@/lib/server/teaching-package/activity-generation-gate';
 import {
   droppedIntentIds,
@@ -4078,8 +4080,19 @@ export async function generateClassroom(
         // place (tag, rationale, authored practice) and hands its round to the settle, so
         // those advisory codes are recorded (a mutating `check` probe hid them).
         // F4-review m2: `reask: false` on the guide-leak re-narration (no second gate re-ask).
+        // V11-02 / C-R: preserve required assessment obligations across re-ask and guide-leak
+        // re-narration so a second narration cannot silently drop or retype them.
+        let requiredObligations: RequiredAssessmentObligation[] = [];
         const gateActivities = (produced: Action[], reask = true): Promise<Action[]> | null => {
-          const first = probeActivityGate(activityGate, produced);
+          const producedRequired = requiredAssessmentObligationsOf(
+            produced,
+            safeOutline,
+            activityGate?.bindableItems,
+          );
+          if (requiredObligations.length === 0 && producedRequired.length > 0) {
+            requiredObligations = producedRequired;
+          }
+          const first = probeActivityGate(activityGate, produced, { requiredObligations });
           return !first
             ? null
             : settleActivityGate(
@@ -4099,11 +4112,12 @@ export async function generateClassroom(
                   onCodes: (codes) => recordNarrationIssues(codes),
                   // F4-review M1: a recheck-only removal is an advisory note, never a block.
                   onStripped: (findings) => void sceneIssues.push(activityRemovalIssue(findings)),
-                  // GTP fix-plan V1.1 C1-refusal: a required activity kept unscored blocks.
-                  onAuthorityMissing: (findings) =>
-                    void sceneIssues.push(activityAuthorityMissingIssue(findings)),
+                  // GTP fix-plan V1.1 C1-refusal / V11-02: a required activity kept unscored
+                  // or dropped/retyped/stripped stays blocking with persisted obligations.
+                  onAuthorityMissing: (findings, unresolved) =>
+                    void sceneIssues.push(activityAuthorityMissingIssue(findings, unresolved)),
                 },
-                { first, reask },
+                { first, reask, requiredObligations },
               );
         };
         const narrate = async () => {
@@ -4617,6 +4631,9 @@ export async function generateClassroom(
       const nativeGated = stripActivityGate(
         activityGateFor(input.governed?.teachingModel, input.subjectCode, nativeGuard, planned),
         nativeActions as never,
+        {
+          requiredObligations: requiredAssessmentObligationsOf(scene.actions as Action[], planned),
+        },
       );
       // GT-05: an activity kept unscored (no key authority) is no scene issue.
       const nativeRemoved = removalFindings(nativeGated.findings);
@@ -4808,7 +4825,12 @@ export async function generateClassroom(
             // has no authority is kept unscored, as in the main narration (the trim is not
             // refused for it). C1-refusal: labelled practice, its code recorded as on the main
             // path; D3-review-2: a dropped misplaced tag records ACTIVITY_OPTION_TAG_DROPPED.
-            const trimGated = gateTrimmedNarration(trimGate, trimmed as never);
+            const trimGated = gateTrimmedNarration(trimGate, trimmed as never, {
+              requiredObligations: requiredAssessmentObligationsOf(
+                scene.actions as Action[],
+                safeOutline,
+              ),
+            });
             if (!trimGated.actions) {
               log.warn(
                 `Scene "${safeOutline.title}" narration trim failed the activity gate; keeping original narration`,

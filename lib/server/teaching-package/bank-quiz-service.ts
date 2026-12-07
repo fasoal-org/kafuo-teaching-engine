@@ -17,7 +17,7 @@ import type { VerifiedEditorGrant } from '@/lib/server/teaching-package/editor-g
 import { allowsDevelopmentVisualActions } from '@/lib/server/teaching-package/development-visual-actions';
 import { requireLearnerAudience } from '@/lib/server/teaching-package/learner-audience';
 import {
-  KafuoIntegrationError,
+  isKafuoIntegrationError,
   isKafuoUnreachableError,
   type BankQuizAnswer,
   type BankQuizGradesResult,
@@ -112,7 +112,7 @@ function kafuoFailure(error: unknown): TeachingPackageError {
       'the question bank could not be reached; try again shortly',
     );
   }
-  if (error instanceof KafuoIntegrationError) {
+  if (isKafuoIntegrationError(error)) {
     return new TeachingPackageError('BANK_QUIZ_REFUSED', 'the question bank refused the request', {
       status: error.status,
       ...(error.code ? { reason: error.code } : {}),
@@ -173,7 +173,7 @@ export async function readBankQuizQuestions(
     // against the current stage (21 Nov 2026, clear quiz messages in the preview).
     if (
       grant.purpose !== 'learner' &&
-      error instanceof KafuoIntegrationError &&
+      isKafuoIntegrationError(error) &&
       error.status === 404 &&
       error.code === 'teaching_stage_scope_mismatch'
     ) {

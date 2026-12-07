@@ -173,6 +173,13 @@ export interface RecognitionFacts {
    * recovered, like a correct retry of the same activity.
    */
   recheckAfterIncorrect?: boolean;
+  /**
+   * GTP fix-plan V1.1 P5 (FR-E10-01 / FR-E10-02): true ONLY when ordered recorded outcomes
+   * across >= 2 distinct activities on the SAME attributable learning objective support
+   * meaningful progress (never from a single answer, provisional verdict, or replay;
+   * strictly distinct from formal `demonstrated_mastery`).
+   */
+  meaningfulProgress?: boolean;
 }
 
 /** GTP fix-plan V1.1 D3: what the response itself shows (the chosen option's tag). */
@@ -210,6 +217,7 @@ export type RecognitionClaim =
   | 'demonstrated_understanding'
   | 'assisted_success'
   | 'independent_success'
+  | 'meaningful_progress'
   | 'demonstrated_strategy'
   | 'demonstrated_connection'
   | 'error_recovery'
@@ -303,6 +311,13 @@ export function recognitionFor(facts: RecognitionFacts): Recognition {
           claim: 'demonstrated_connection',
           key: 'activity.recognition.demonstratedConnection',
           qualifying: !replay,
+        };
+      }
+      if (facts.meaningfulProgress === true && !replay) {
+        return {
+          claim: 'meaningful_progress',
+          key: 'activity.recognition.meaningfulProgress',
+          qualifying: true,
         };
       }
       return {

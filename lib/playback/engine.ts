@@ -1175,6 +1175,12 @@ export class PlaybackEngine {
           this.processNext(generation);
           return;
         }
+        // GTP V1.1 P6 (V11-03): a learner-ended pause is an unbounded wait, matching
+        // `effectsAliveAt`'s `isUnboundedWait`. Clear capped effects (laser, cap-only
+        // spotlight) while keeping uncapped speech-held spotlights alive.
+        if (waitsForLearner) {
+          this.actionEngine.clearCappedEffects();
+        }
         this.authoredPause = { id: pause.id, resume: waitsForLearner ? 'learner' : 'auto' };
         this.callbacks.onAuthoredPauseStart?.({
           id: pause.id,
@@ -1201,6 +1207,9 @@ export class PlaybackEngine {
           this.processNext(generation);
           return;
         }
+        // GTP V1.1 P6 (V11-03): an in-slide activity is an unbounded interactive wait;
+        // clear capped effects explicitly so short (~200 ms) waits match seek semantics.
+        this.actionEngine.clearCappedEffects();
         this.currentActivity = recheck
           ? { id: activity.id, recheck: true, after: activity.conditional!.after }
           : { id: activity.id };

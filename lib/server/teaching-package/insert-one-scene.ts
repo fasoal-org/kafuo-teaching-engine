@@ -55,7 +55,9 @@ import {
   activityRecheckDroppedIssue,
   isRecheckOnlyRemoval,
   probeActivityGate,
+  requiredAssessmentObligationsOf,
   settleActivityGate,
+  type RequiredAssessmentObligation,
 } from '@/lib/server/teaching-package/activity-generation-gate';
 import { screenDevelopmentVisualActions } from '@/lib/server/teaching-package/development-visual-actions';
 import {
@@ -74,7 +76,9 @@ import {
 } from '@/lib/server/teaching-package/guide-answer-guard';
 import {
   INTENT_DROPPED,
-  droppedIntentIds,
+  derivedInsertionObligations,
+  droppedDerivedObligations,
+  insertionIntentPromptDirective,
   intentDroppedIssue,
   intentLabelText,
   spokenTextOf,
@@ -472,6 +476,12 @@ export async function insertOneScene(input: InsertOneSceneInput): Promise<Insert
     // (one re-ask with a codes-only note, then the failing pause/activity leaves and the
     // speech stays). A null gate (every other version), or nothing to judge: `null`, the
     // narration kept as it came.
+    const plannedForInsertion = developmentInsert
+      ? planOutlinesWith(input.scenes, input.planOutlines ?? [], outline)
+      : [];
+    const insertionIntentDirective = developmentInsert
+      ? insertionIntentPromptDirective(plannedForInsertion, outline, input.sourceUnits)
+      : undefined;
     const activityGate = activityGateFor(
       input.teachingModel,
       stage.subjectCode,
@@ -479,6 +489,9 @@ export async function insertOneScene(input: InsertOneSceneInput): Promise<Insert
       outline,
     );
     type Narration = Awaited<ReturnType<typeof narrate>>;
+    // V11-02 / C-R: carry required assessment obligations across re-ask and guide-leak
+    // re-narration so an inserted slide cannot drop or retype a required assessment cleanly.
+    let requiredObligations: RequiredAssessmentObligation[] = [];
     // F4-review m2: `reask: false` on the guide-leak re-narration (no second gate re-ask).
     const gateActivities = (
       produced: Narration,
@@ -488,32 +501,42 @@ export async function insertOneScene(input: InsertOneSceneInput): Promise<Insert
       // GTP fix-plan V1.1 C1-refusal: the kept narration's own blocking issue only.
       authorityMissing = null;
       recheckDropped = null;
+      const producedRequired = requiredAssessmentObligationsOf(
+        produced as Action[],
+        outline,
+        activityGate?.bindableItems,
+      );
+      if (requiredObligations.length === 0 && producedRequired.length > 0) {
+        requiredObligations = producedRequired;
+      }
       // F4-review m1: the probe's round travels to the settle, so what `check` drops or
       // labels in place (tag, rationale, authored practice) is recorded.
-      const first = probeActivityGate(activityGate, produced as Action[]);
+      const first = probeActivityGate(activityGate, produced as Action[], { requiredObligations });
       return !first
         ? null
         : (settleActivityGate(
             activityGate,
             produced as Action[],
             async (correction) =>
-              (await narrate([guideNote, correction].filter(Boolean).join('\n\n'))) as Action[],
+              (await narrate(
+                [insertionIntentDirective, guideNote, correction].filter(Boolean).join('\n\n'),
+              )) as Action[],
             {
               // F4-review m3: the gate's codes are recorded, as a regeneration records them.
               onCodes: (codes) => input.onNarrationIssues?.(codes),
               // F4-review M1: a recheck-only removal is the run's advisory note here too (a
-              // mixed removal keeps today's insertion behaviour: no scene issue).
+              // mixed removal of a required activity is reported through `onAuthorityMissing`).
               onStripped: (findings) => {
                 if (isRecheckOnlyRemoval(findings)) recheckDropped = activityRecheckDroppedIssue();
               },
-              onAuthorityMissing: (findings) => {
-                authorityMissing = activityAuthorityMissingIssue(findings);
+              onAuthorityMissing: (findings, unresolved) => {
+                authorityMissing = activityAuthorityMissingIssue(findings, unresolved);
               },
             },
-            { first, reask },
+            { first, reask, requiredObligations },
           ) as Promise<Narration>);
     };
-    actions = await narrate();
+    actions = await narrate(insertionIntentDirective);
     const gated = gateActivities(actions);
     if (gated) actions = await gated;
     // g5.v11: the inserted try-it slide's narration never states a checked answer:
@@ -521,7 +544,7 @@ export async function insertOneScene(input: InsertOneSceneInput): Promise<Insert
     const spoken = leakGuard ? leakGuard.checkNarration(outline, actions) : [];
     if (leakGuard && spoken.length > 0) {
       const guideNote = leakGuard.correction(outline, spoken);
-      actions = await narrate(guideNote);
+      actions = await narrate([insertionIntentDirective, guideNote].filter(Boolean).join('\n\n'));
       const regated = gateActivities(actions, guideNote, false);
       if (regated) actions = await regated;
       const left = leakGuard.checkNarration(outline, actions);
@@ -657,21 +680,22 @@ export async function insertOneScene(input: InsertOneSceneInput): Promise<Insert
           ],
         }
       : leakMarked;
-  // GTP Fix Plan V1.1 D2 (g5.v16 only, audit GT-07): an inserted slide has no earlier
-  // narration, so its outline's tag labels are the "before": a tagged question or thread
-  // the new narration never voices is a blocking `INTENT_DROPPED`. An untagged outline
-  // (the insertion planner writes no tags) has nothing to keep.
+  // GTP Fix Plan V1.1 D2 / GT-07a (g5.v16 only): derive required teaching-intent and
+  // planned-payoff obligations from explicit tags, surrounding active plan intents at the
+  // insertion point, and the inserted outline's own key points / source units. Persist
+  // derived obligations on the issue so subsequent regenerations and lifecycle rechecks
+  // evaluate the exact same obligation even when `ins_*` is absent from `outlineSnapshot`.
   const planned = developmentInsert
     ? planOutlinesWith(input.scenes, input.planOutlines ?? [], outline)
     : [];
-  const dropped = developmentInsert
-    ? droppedIntentIds(
-        planned,
-        outline.id,
-        intentLabelText(planned, outline.id),
-        spokenTextOf(authorityMarked.actions as never),
-      )
+  const hasExplicitTags = developmentInsert && intentLabelText(planned, outline.id).trim() !== '';
+  const derivedObligations = developmentInsert
+    ? derivedInsertionObligations(planned, outline, input.sourceUnits)
     : [];
+  const droppedObligations = developmentInsert
+    ? droppedDerivedObligations(derivedObligations, spokenTextOf(authorityMarked.actions as never))
+    : [];
+  const dropped = droppedObligations.map((entry) => entry.id);
   const marked: AppScene =
     dropped.length > 0
       ? {
@@ -680,7 +704,7 @@ export async function insertOneScene(input: InsertOneSceneInput): Promise<Insert
             ...(authorityMarked.generationIssues ?? []).filter(
               (issue) => issue.code !== INTENT_DROPPED,
             ),
-            intentDroppedIssue(dropped),
+            intentDroppedIssue(dropped, hasExplicitTags ? undefined : droppedObligations),
           ],
         }
       : authorityMarked;

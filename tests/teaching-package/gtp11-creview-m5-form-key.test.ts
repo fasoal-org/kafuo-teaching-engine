@@ -1,15 +1,16 @@
 /**
- * GTP fix-plan V1.1 C-review M5 (6 Dec 2026): a form the book item states is kept on the key
- * only when the key's OWN written expression satisfies it (at the gate and at grade time).
- * «بسّط» on an item whose approved answer is `(x+1)/(x-1)`, `2(x+3)` or `(x+1)^2` (none of
- * which the conservative `simplified` reading accepts): the form is dropped, and the key
- * written verbatim grades correct.
+ * GTP fix-plan V1.1 P4 (GT-05 / RN-44a, supersedes C-review M5 weakening per audit report 06
+ * row 6): an explicit expression form stated by the source («بسّط», «فكّ», «حلّل») is ALWAYS
+ * preserved on the task key — never dropped because a generated key conflicts. A key that
+ * does not itself satisfy the stated form fails authority verification (`not_gradable`)
+ * rather than silently loosening the task's form requirement.
  */
 import { describe, expect, it } from 'vitest';
 
 import {
   dropUnstatedTaskSemantics,
   taskKeyOf,
+  verifyActivityBinding,
 } from '@/lib/server/teaching-package/activity-key-authority';
 import type { BindableGuideItem } from '@/lib/server/teaching-package/activity-key-authority';
 import { gradeActivityInScenes } from '@/lib/server/teaching-package/learner-activity';
@@ -42,9 +43,9 @@ const taskFormOf = (activity: unknown, verified: unknown) =>
       | undefined
   )?.form;
 
-describe('C-review M5: a stated form the key itself does not satisfy is not imposed', () => {
+describe('P4 GT-05 / RN-44a: stated expression form is preserved and conflicting keys are rejected', () => {
   for (const expression of ['(x+1)/(x-1)', '2(x+3)', '(x+1)^2']) {
-    it(`«بسّط» with the key ${expression}: the key verbatim grades correct`, () => {
+    it(`«بسّط» with conflicting key ${expression}: form stays 'simplified' and key is rejected (not_gradable)`, () => {
       const item = itemFor(expression);
       const scenes = [{ id: 'scene-1', type: 'slide', actions: [activityFor(expression)] }];
       const graded = gradeActivityInScenes(
@@ -58,13 +59,14 @@ describe('C-review M5: a stated form the key itself does not satisfy is not impo
           guideItems: [item],
         },
       );
-      expect(graded.result.status).toBe('correct');
-      // Grade time: no form on the task key; the gate drops an authored one.
+      expect(graded.result.status).toBe('not_gradable');
+      expect(verifyActivityBinding(activityFor(expression) as never, [item])).toBeNull();
+      // Task key preserves the stated form; authored stated form is never stripped.
       const verified = { item, binding: { source: 'guide_item' } } as never;
-      expect(taskFormOf(activityFor(expression), verified)).toBeUndefined();
+      expect(taskFormOf(activityFor(expression), verified)).toBe('simplified');
       const authored = activityFor(expression, 'simplified');
       dropUnstatedTaskSemantics(authored as never, verified);
-      expect(authored.key).not.toHaveProperty('form');
+      expect(authored.key).toHaveProperty('form', 'simplified');
     });
   }
 

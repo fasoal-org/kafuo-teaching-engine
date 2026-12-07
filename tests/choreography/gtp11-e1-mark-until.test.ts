@@ -239,20 +239,30 @@ describe('until at the scene write validator (E1)', () => {
   });
 });
 
-describe('a model-written until in the generation screen (E1, lead ruling 6 Dec)', () => {
+describe('a model-written until in the generation screen (E1, updated in P6)', () => {
   const V16 = { key: 'g5', version: 'g5.v16' };
 
-  it('g5.v16: until is removed from every mark, the marks and all else kept as written', () => {
+  it('g5.v16: legal model-written until is preserved; illegal targets are stripped without dropping marks', () => {
     const screened = screenDevelopmentVisualActions({ actions: ACTIONS }, V16).actions as Action[];
     expect(screened.map((action) => action.id)).toEqual(ACTIONS.map((action) => action.id));
-    expect(screened.some((action) => 'until' in action)).toBe(false);
-    expect(screened[1]).toEqual({
-      id: 'an1',
+    // Legal until targets on an1 and rv1 survive screening (P6 E1 authoring producer).
+    expect(screened[1]).toEqual(ACTIONS[1]);
+    expect(screened[2]).toEqual(ACTIONS[2]);
+    expect(screened[3]).toBe(ACTIONS[3]);
+
+    // An illegal until (e.g. pointing to a non-existent id or backward) is stripped safely.
+    const illegal: Action[] = [
+      speech('s0'),
+      { id: 'an-bad', type: 'annotate', elementId: 'el-eq', mark: 'circle', until: 's0' } as Action,
+      speech('s1'),
+    ];
+    const cleaned = screenDevelopmentVisualActions({ actions: illegal }, V16).actions as Action[];
+    expect(cleaned[1]).toEqual({
+      id: 'an-bad',
       type: 'annotate',
       elementId: 'el-eq',
       mark: 'circle',
     });
-    expect(screened[3]).toBe(ACTIONS[3]);
   });
 
   it('g5.v16 without any until: the SAME scene (no copy)', () => {

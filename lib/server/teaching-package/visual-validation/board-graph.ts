@@ -50,6 +50,7 @@
 import { evaluate, parseMath, type MathNode } from '@/lib/math-evaluator';
 import { normalizeArithmetic } from '@/lib/server/teaching-package/agent-review-arithmetic';
 
+import { applyTransformState } from './board-math';
 import { normalizeUnit } from './board-notation';
 import {
   finding,
@@ -57,6 +58,7 @@ import {
   isLine,
   isShape,
   isText,
+  isTransform,
   plainText,
   type BoardFinding,
   type BoardItem,
@@ -272,8 +274,8 @@ function boundPoints(items: readonly BoardItem[]): Point[] {
 }
 
 const inconsistent = (values: readonly number[]): boolean => {
+  if (values.some((value) => !Number.isFinite(value) || value <= 0)) return true;
   if (values.length < 2) return false;
-  if (values.some((value) => value <= 0)) return true;
   return Math.max(...values) / Math.min(...values) - 1 > SCALE_TOLERANCE;
 };
 const mean = (values: readonly number[]): number =>
@@ -520,6 +522,116 @@ function basisFindings(
   };
 }
 
+/**
+ * GTP V1.1 P6 (GT-10a): compose cumulative `wb_transform` and `wb_delete` operations over
+ * a graph item prefix up to `upToCount` (in phase item-index space) so every visible
+ * teaching point — before and after transforms — is validated in its exact composed
+ * rendered geometry.
+ */
+function composePrefix(items: readonly BoardItem[], upToPhaseIndex: number): BoardItem[] {
+  const live = new Map<string, BoardItem>();
+  const order: string[] = [];
+  for (const item of items) {
+    if (item.index >= upToPhaseIndex) break;
+    if (item.action.type === 'wb_delete') {
+      const targetId = (item.action as { elementId?: unknown }).elementId;
+      if (typeof targetId === 'string' && live.delete(targetId))
+        order.splice(order.indexOf(targetId), 1);
+      continue;
+    }
+    if (isTransform(item)) {
+      // One composition rule with `transformFindings` (board-math.ts).
+      const target = live.get(item.action.elementId);
+      if (target) live.set(target.id, applyTransformState(target, item.action));
+      continue;
+    }
+    if (!live.has(item.id)) order.push(item.id);
+    live.set(item.id, item);
+  }
+  return order.flatMap((id) => {
+    const entry = live.get(id);
+    return entry ? [entry] : [];
+  });
+}
+
+const isMutation = (item: BoardItem): boolean =>
+  isTransform(item) || item.action.type === 'wb_delete';
+
+/** The joined line of a frame, as `analyse` picks it: the longest non-axis line, no arrow. */
+function joinedOf(items: readonly BoardItem[], axes: Axes): LineItem | null {
+  return longest(
+    items
+      .map(lineOf)
+      .filter((line): line is LineItem => line !== null && line !== axes.x && line !== axes.y)
+      .filter((line) => !hasArrow(line.action)),
+  );
+}
+
+/**
+ * GTP V1.1 P6 blocker 2: the points BEFORE the finished phase at which the learner sees a
+ * graph as taught, in phase item-index space (a prefix of that many items):
+ * - every teaching beat (`phase.teachingPoints`: the drawings before a speech, a pause, an
+ *   activity or a discussion have landed when it ends);
+ * - the state just before each run of transforms or deletes: the change itself is shown,
+ *   so what it changes was on screen as drawn, with or without a beat in between.
+ * The finished phase is checked as before, on its composed state.
+ */
+function taughtBoundaries(
+  items: readonly BoardItem[],
+  phaseItemCount: number,
+  teachingPoints: readonly number[] | undefined,
+): number[] {
+  const boundaries = new Set<number>(teachingPoints ?? []);
+  items.forEach((item, position) => {
+    const previous = items[position - 1];
+    if (isMutation(item) && previous && !isMutation(previous)) boundaries.add(item.index);
+  });
+  return [...boundaries]
+    .filter((point) => point > 0 && point < phaseItemCount)
+    .sort((a, b) => a - b);
+}
+
+/**
+ * GTP V1.1 P6 blocker 2: the known-incorrect (`fail`) findings of a graph at its taught
+ * intermediate points; a later correction never clears them. An in-progress drawing is
+ * left to finish:
+ * - only `fail` counts here: "incomplete" (`unverifiable`) is judged on the finished phase;
+ * - a point is judged only in the finished graph's own frame (the same two axes), so a
+ *   line that is the longest only until the real axis is drawn decides nothing;
+ * - a line that misses a point counts only for the finished graph's joined line, so a
+ *   helper segment drawn before the curve is not read as the curve.
+ */
+function taughtFailures(
+  items: readonly BoardItem[],
+  region: Region | null,
+  phaseItemCount: number,
+  teachingPoints: readonly number[] | undefined,
+): BoardFinding[] {
+  const boundaries = taughtBoundaries(items, phaseItemCount, teachingPoints);
+  if (boundaries.length === 0) return [];
+  const drawn = items.filter((item) => !isMutation(item));
+  const settledAxes = axesOf(drawn);
+  if (!settledAxes) return [];
+  const settledJoined = joinedOf(drawn, settledAxes);
+  const failures: BoardFinding[] = [];
+  for (const boundary of boundaries) {
+    const taught = analyse(composePrefix(items, boundary), region);
+    if (
+      !taught?.axes ||
+      taught.axes.x.id !== settledAxes.x.id ||
+      taught.axes.y.id !== settledAxes.y.id
+    )
+      continue;
+    for (const found of taught.findings) {
+      if (found.verdict !== 'fail') continue;
+      if (found.code === 'WB_GRAPH_LINE_MISSES_POINT' && taught.joined?.id !== settledJoined?.id)
+        continue;
+      failures.push(found);
+    }
+  }
+  return failures;
+}
+
 /** V3 + V10 + V11 over one phase (+ the GTP V1.1 E5 checks, see the header). */
 export function graphFindings(
   phase: BoardPhase,
@@ -531,11 +643,30 @@ export function graphFindings(
   const analyses = new Map<Region | null, GroupAnalysis>();
   const labelsByRegion = new Map<Region | null, AxisLabels>();
   const science = SCIENCE_SUBJECTS.includes(ctx?.subjectCode ?? '');
+  const phaseItemCount = phase.items.length;
   for (const group of groupsOf(phase)) {
-    const analysis = analyse(group.items, group.region);
+    const finalItems = group.items.some(isMutation)
+      ? composePrefix(group.items, phaseItemCount)
+      : group.items;
+    const analysis = analyse(finalItems, group.region);
+    const groupFindings = [...(analysis?.findings ?? [])];
+    // A failure taught at an earlier point joins the finished graph's finding of the same
+    // code (one finding per code and graph, as before), or stands on its own.
+    for (const taught of taughtFailures(
+      group.items,
+      group.region,
+      phaseItemCount,
+      phase.teachingPoints,
+    )) {
+      const same = groupFindings.find(
+        (item) => item.code === taught.code && item.verdict === 'fail',
+      );
+      if (same) same.drawingIds = [...new Set([...same.drawingIds, ...taught.drawingIds])];
+      else groupFindings.push(taught);
+    }
+    findings.push(...groupFindings);
     if (analysis) {
       analyses.set(group.region, analysis);
-      findings.push(...analysis.findings);
       if (analysis.frame) frames.push(analysis.frame);
     }
     // V10 diagram order (needs crossing axes; point markers optional).

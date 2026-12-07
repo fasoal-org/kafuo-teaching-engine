@@ -61,7 +61,9 @@ export function HeldScenePanel({
     setNotice(
       outcome.reason === 'requires_attempt'
         ? t('activity.held.requiresAttempt')
-        : t('activity.held.unavailable'),
+        : outcome.reason === 'pause_not_ended'
+          ? t('activity.held.afterThinkingTime')
+          : t('activity.held.unavailable'),
     );
   };
 

@@ -60,10 +60,19 @@ import {
   activityGateFor,
   activityRecheckDroppedIssue,
   isRecheckOnlyRemoval,
+  persistedRequiredObligationsOf,
   probeActivityGate,
+  requiredAssessmentObligationsOf,
   settleActivityGate,
   stripActivityGate,
+  type RequiredAssessmentObligation,
 } from '@/lib/server/teaching-package/activity-generation-gate';
+import {
+  anchoredRequiredObligations,
+  regeneratedAuthorityMark,
+  type AuthorityScene,
+  type SceneAuthorityInputs,
+} from '@/lib/server/teaching-package/assessment-authority';
 import {
   screenDevelopmentVisualActions,
   type DevelopmentScreenOptions,
@@ -99,13 +108,16 @@ import {
 import {
   INTENT_DROPPED,
   INTENT_DROPPED_AFTER_FIX,
+  droppedDerivedObligations,
   droppedIntentIds,
   editedSinceGeneration,
+  formatIntentObligationsDirective,
   hasIntentDropMark,
   intentDroppedAfterFixIssue,
   intentDroppedIssue,
   intentLabelText,
   isIntentDropIssue,
+  resolveSlideDerivedObligations,
   spokenTextOf,
 } from '@/lib/server/teaching-package/intent-preservation';
 import {
@@ -1155,16 +1167,19 @@ function withIntentCheck(
   // D2-rereview M-C: a slide a person edited since it was generated compares against its tag
   // labels too -- the edited narration is no evidence of what was said, and the fresh
   // generation baseline this regeneration stamps would hide the edit's loss afterwards.
+  const planIsBefore = alreadyMarked || editedSinceGeneration(pre);
   const before = [
     spokenTextOf(pre.actions as never),
-    alreadyMarked || editedSinceGeneration(pre) ? intentLabelText(outlines, outlineId) : '',
+    planIsBefore ? intentLabelText(outlines, outlineId) : '',
   ].join('\n');
-  const dropped = droppedIntentIds(
-    outlines,
-    outlineId,
-    before,
-    spokenTextOf(candidate.actions as never),
-  );
+  const spoken = spokenTextOf(candidate.actions as never);
+  const droppedExplicit = droppedIntentIds(outlines, outlineId, before, spoken, { planIsBefore });
+  // GT-07a: preserve and re-check derived insertion/payoff obligations across both
+  // narration-only and full regeneration (persisted on pre.generationIssues or derived
+  // from an untagged inserted outline in outlines).
+  const derivedObligations = resolveSlideDerivedObligations(outlines, outlineId, pre as never);
+  const droppedDerived = droppedDerivedObligations(derivedObligations, spoken);
+  const dropped = [...new Set([...droppedExplicit, ...droppedDerived.map((entry) => entry.id)])];
   const others = (candidate.generationIssues ?? []).filter((issue) => !isIntentDropIssue(issue));
   const afterFix = alreadyMarked || input.intentAfterFix === true;
   if (dropped.length > 0) {
@@ -1172,7 +1187,10 @@ function withIntentCheck(
       `Regenerated slide ${pre.id}: marked ${afterFix ? INTENT_DROPPED_AFTER_FIX : INTENT_DROPPED} (${dropped.join(', ')})`,
     );
   }
-  const mark = afterFix ? intentDroppedAfterFixIssue(dropped) : intentDroppedIssue(dropped);
+  const persistedDerived = droppedDerived.length > 0 ? droppedDerived : undefined;
+  const mark = afterFix
+    ? intentDroppedAfterFixIssue(dropped, persistedDerived)
+    : intentDroppedIssue(dropped, persistedDerived);
   const issues = dropped.length > 0 ? [...others, mark] : others;
   const { generationIssues: _kept, ...rest } = candidate;
   return (issues.length > 0 ? { ...rest, generationIssues: issues } : rest) as AppScene;
@@ -1304,6 +1322,17 @@ async function slideActions(
     ? 'GOVERNED_ACTION_GENERATION_FAILED'
     : 'SCENE_ACTION_GENERATION_FAILED';
   const { imageNotes, directive, guard } = options;
+  const derivedIntentNote = isDevelopmentTeachingModel(input.teachingModel)
+    ? formatIntentObligationsDirective(
+        resolveSlideDerivedObligations(
+          (input.outlineSnapshot?.outlines ?? []) as SceneOutline[],
+          outline.id,
+          pre as never,
+        ),
+      )
+    : undefined;
+  const effectiveDirective =
+    [directive, derivedIntentNote].filter(Boolean).join('\n\n') || undefined;
   const evidenceBlock = formatReviewEvidenceBlock(input.reviewEvidence);
   const sourceOutline = sourceOutlineOf(input, outline);
   const { relevantUnits, outlineForSource } = resolveRegenerationSourceUnits(
@@ -1404,6 +1433,26 @@ async function slideActions(
     outline,
   );
   type Narration = Awaited<ReturnType<typeof narrationOf>>;
+  // V11-02 / C-R: carry pre-image AND persisted unresolved required assessment obligations
+  // (`independent_application` + objective/source identity) across repeated regenerations,
+  // authority repair, and guide-leak re-narration so dropping, omitting, or replacing with an
+  // unrelated task always remains blocking (`ACTIVITY_AUTHORITY_MISSING`).
+  // Fix pass round 4 (third review, finding 1; g5.v16 only — the gate exists): the pre-image's
+  // obligations are read by WHAT EACH COVERS, as the editor path reads them, never "the
+  // persisted list, then the stored activities beyond its length" (an editor save that left
+  // 1A open beside 1B's assessment used to hand regeneration `[1A]` alone).
+  const authorityInputs: SceneAuthorityInputs | null =
+    activityGate && input.teachingModel
+      ? {
+          teachingModel: input.teachingModel,
+          subjectCode: input.stage.subjectCode ?? null,
+          bindable: () => activityGate.bindableItems ?? [],
+          outline,
+        }
+      : null;
+  let requiredObligations: RequiredAssessmentObligation[] = authorityInputs
+    ? anchoredRequiredObligations(pre as unknown as AuthorityScene, authorityInputs)
+    : persistedRequiredObligationsOf(pre as never, outline, activityGate?.bindableItems);
   const gateActivities = (
     produced: Narration,
     narrationDirective: string | undefined,
@@ -1412,9 +1461,17 @@ async function slideActions(
   ): Promise<Narration> | null => {
     authorityMissing = undefined;
     recheckDropped = undefined;
+    const producedRequired = requiredAssessmentObligationsOf(
+      produced as Action[],
+      outline,
+      activityGate?.bindableItems,
+    );
+    if (requiredObligations.length === 0 && producedRequired.length > 0) {
+      requiredObligations = producedRequired;
+    }
     // F4-review m1: the probe's round travels to the settle, so what `check` drops or
     // labels in place (tag, rationale, authored practice) is recorded.
-    const first = probeActivityGate(activityGate, produced as Action[]);
+    const first = probeActivityGate(activityGate, produced as Action[], { requiredObligations });
     return !first
       ? null
       : (settleActivityGate(
@@ -1427,26 +1484,26 @@ async function slideActions(
           {
             onCodes: (codes) => input.onNarrationIssues?.(codes),
             // F4-review M1: a recheck-only removal is the run's advisory note here too (a
-            // mixed removal keeps today's regeneration behaviour: no scene issue).
+            // mixed removal of a required activity is reported through `onAuthorityMissing`).
             onStripped: (findings) => {
               if (isRecheckOnlyRemoval(findings)) recheckDropped = activityRecheckDroppedIssue();
             },
-            onAuthorityMissing: (findings) => {
-              authorityMissing = activityAuthorityMissingIssue(findings);
+            onAuthorityMissing: (findings, unresolved) => {
+              authorityMissing = activityAuthorityMissingIssue(findings, unresolved);
             },
           },
-          { first, reask },
+          { first, reask, requiredObligations },
         ) as Promise<Narration>);
   };
   let actions;
   try {
-    actions = await narrationOf(directive);
-    const gated = gateActivities(actions, directive);
+    actions = await narrationOf(effectiveDirective);
+    const gated = gateActivities(actions, effectiveDirective);
     if (gated) actions = await gated;
     const leaks = guard ? guard.checkNarration(outline, actions) : [];
     if (guard && leaks.length > 0) {
       await input.onNarrationIssues?.(['GUIDE_ANSWER_LEAK']);
-      const guideDirective = [directive, guard.correction(outline, leaks)]
+      const guideDirective = [effectiveDirective, guard.correction(outline, leaks)]
         .filter(Boolean)
         .join('\n\n');
       actions = await narrationOf(guideDirective);
@@ -1471,6 +1528,17 @@ async function slideActions(
     throw error;
   }
   assertRoute();
+  // Round 4: the mark of the narration that is kept names the obligations still open by
+  // identity (the gate's first-fit could name the item that is still there, a mark Submit
+  // then reads as answered). The gate's own mark is never weakened here.
+  if (authorityInputs) {
+    authorityMissing = regeneratedAuthorityMark(
+      pre as unknown as AuthorityScene,
+      actions as Action[],
+      authorityInputs,
+      authorityMissing,
+    );
+  }
   return {
     ok: true,
     actions,

@@ -32,6 +32,11 @@ export interface PiStageModel {
   teachingModelVersion?: string;
   /** A grant for the Stage was found but its version could not be read. */
   failed: boolean;
+  /**
+   * GTP V1.1 P2 (GT-01a): the version read succeeded, but no version row or no
+   * `teachingModel.version` exists (missing authority — never treated as pinned legacy).
+   */
+  missing?: boolean;
   /** The version row this was read from (reused by the Pi protection: no second read). */
   version?: { id: string; currentStageId: string | null; status: string };
 }
@@ -118,7 +123,13 @@ export async function resolvePiStageModel(
         },
       };
     }
-    return { failed: false };
+    // GTP V1.1 P2 (GT-01a): missing version row or missing teachingModel.version is missing
+    // authority (never silent legacy). Keep the grant's signed claim only so audience refusal
+    // still applies on g5.v16.
+    const claim = learnerRead ? grant.teachingModelVersion : undefined;
+    return claim !== undefined
+      ? { teachingModelVersion: claim, failed: false, missing: true }
+      : { failed: false, missing: true };
   } catch {
     // GTP fix-plan V1.1 A2: a learner grant's SIGNED Teaching Model claim names the version
     // during the fault (then a cached one); the client's value is never used. With neither,

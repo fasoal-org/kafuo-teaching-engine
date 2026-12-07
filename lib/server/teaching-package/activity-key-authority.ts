@@ -32,10 +32,10 @@
  * A prompt that IS such a calculation bounds both sources: a key that does not state its
  * value has no authority at all (a guide item it matches is another item's answer).
  * Everything that is not one of these is `null`: the caller does not score the activity.
- * Residual (reported, not solvable here): a key that matches one guide item is not proof
- * that the prompt asks THAT item; the gate cannot read the item's own question text. An
- * expression key graded by equivalence still accepts an equivalent learner response of
- * another form (a «expand» task answered unexpanded).
+ * A key that matches one guide item is not proof that the prompt asks THAT item: since the
+ * L3 correction B1 the binding also reads the item's own question text
+ * (`promptAsksItemTask`). Residual: an expression key graded by equivalence still accepts
+ * an equivalent learner response of another form (a «expand» task answered unexpanded).
  *
  * Pure; never throws; logs nothing (keys and answers are grading secrets).
  */
@@ -55,7 +55,6 @@ import {
   hasExpressionForm,
   normalizeDigits,
   parseMath,
-  parseSingleNumber,
   readExactNumber,
   roundExact,
   sameWrittenStructure,
@@ -65,6 +64,7 @@ import {
 import {
   numberKeyIsApproved,
   restatesBookItem,
+  sameNegationCount,
   statesApproved,
 } from '@/lib/server/teaching-package/check-quiz-keys';
 import {
@@ -97,9 +97,33 @@ type KeyedActivity = Pick<
 type NumericKey = Extract<NonNullable<ActivityAction['key']>, { kind: 'numeric' }>;
 type NumberAnswer = Extract<KafuoTeacherGuideAnswer, { type: 'number' }>;
 
+export interface BindableChoiceOption {
+  letter?: string;
+  label: string;
+  isCorrect?: boolean;
+}
+
+/**
+ * GT-05c: a pinned bank question supplied by trusted caller evidence, carrying its exact
+ * option texts and approved answer. Never trusted without matching `questionId` and
+ * `rowVersion` and verified option-text mapping (never letter-only).
+ */
+export interface BindableBankQuestion {
+  questionId: number;
+  rowVersion: number;
+  prompt: string;
+  kind: 'choice' | 'numeric' | 'math_expression' | 'true_false' | 'text';
+  answer: KafuoTeacherGuideAnswer;
+  options?: readonly BindableChoiceOption[];
+}
+
 export interface ActivityKeyEvidence {
   /** The approved answers of the scene's keyed guide items (settled items already out). */
-  guideItems?: readonly Pick<KeyedGuideItem, 'answer'>[];
+  guideItems?: readonly (Pick<KeyedGuideItem, 'answer'> & {
+    questionText?: string;
+    ownQuestion?: false;
+    choiceOptions?: readonly BindableChoiceOption[];
+  })[];
 }
 
 const same = (a: number, b: number): boolean => Math.abs(a - b) <= 1e-9 * Math.max(1, Math.abs(b));
@@ -199,19 +223,216 @@ function sameWrittenForm(a: string, b: string): boolean {
   );
 }
 
+/** Canonical choice option letter (A–F), normalizing Arabic option letters أ/ب/ج/د. */
+const CHOICE_LETTER_MAP: Readonly<Record<string, string>> = {
+  A: 'A',
+  B: 'B',
+  C: 'C',
+  D: 'D',
+  E: 'E',
+  F: 'F',
+  أ: 'A',
+  ا: 'A',
+  إ: 'A',
+  آ: 'A',
+  ب: 'B',
+  ج: 'C',
+  د: 'D',
+};
+
+function canonicalChoiceLetter(raw: string | null | undefined): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim().replace(/^[(\[\s]+|[)\].:،\-\s]+$/gu, '');
+  if (!trimmed) return null;
+  return CHOICE_LETTER_MAP[trimmed] ?? CHOICE_LETTER_MAP[trimmed.toUpperCase()] ?? null;
+}
+
+/**
+ * GT-05c: extract printed book option texts (e.g. «أ) ... ب) ... ج) ... د) ...» or
+ * «A) ... B) ...») from an item's own question text. Requires at least two distinct
+ * canonical option letters so an incidental letter is never mistaken for option mappings.
+ */
+export function extractBookChoiceOptions(questionText: string): Map<string, string> {
+  const out = new Map<string, string>();
+  if (!questionText || !questionText.trim()) return out;
+  const marker =
+    /(?:^|[\s،,؛;\n])(?:\(\s*([A-Fa-f]|[أاإآبجد])\s*\)|([A-Fa-f]|[أاإآبجد])\s*[)\-.:])\s*/gu;
+  const matches: Array<{ letter: string; start: number; textStart: number }> = [];
+  let match: RegExpExecArray | null;
+  while ((match = marker.exec(questionText)) !== null) {
+    const rawLetter = match[1] ?? match[2];
+    const letter = canonicalChoiceLetter(rawLetter);
+    if (!letter) continue;
+    matches.push({
+      letter,
+      start: match.index,
+      textStart: match.index + match[0].length,
+    });
+  }
+  if (matches.length < 2) return out;
+  const seen = new Set<string>();
+  for (let i = 0; i < matches.length; i += 1) {
+    const current = matches[i]!;
+    if (seen.has(current.letter)) return new Map<string, string>();
+    seen.add(current.letter);
+    const end = i + 1 < matches.length ? matches[i + 1]!.start : questionText.length;
+    const text = questionText
+      .slice(current.textStart, end)
+      .trim()
+      .replace(/[،,؛;.]+$/u, '')
+      .trim();
+    if (!text) return new Map<string, string>();
+    out.set(current.letter, text);
+  }
+  return out.size >= 2 ? out : new Map<string, string>();
+}
+
+interface TrustedChoiceOptionSet {
+  optionTexts: string[];
+  correctIndex: number;
+}
+
+/**
+ * GT-05c: resolve the COMPLETE trusted option-text set and unique correct option index for a
+ * choice-typed approved answer from explicit `choiceOptions` or the item's own printed book
+ * options. Fails closed (`null`) when options are missing, fewer than two, ambiguous, or
+ * duplicate, or when the correct answer cannot be identified unambiguously.
+ */
+function trustedChoiceOptionsOf(
+  item: Pick<KeyedGuideItem, 'answer'> & {
+    questionText?: string;
+    ownQuestion?: false;
+    choiceOptions?: readonly BindableChoiceOption[];
+  },
+): TrustedChoiceOptionSet | null {
+  if (item.answer.type !== 'choice') return null;
+  const targetLetter = canonicalChoiceLetter(item.answer.value);
+  let optionTexts: string[] = [];
+  let correctIndex = -1;
+
+  if (item.choiceOptions && item.choiceOptions.length > 0) {
+    if (item.choiceOptions.length < 2) return null;
+    if (item.choiceOptions.some((opt) => !opt.label || !opt.label.trim())) return null;
+    optionTexts = item.choiceOptions.map((opt) => opt.label.trim());
+    const byFlag = item.choiceOptions
+      .map((opt, idx) => (opt.isCorrect === true ? idx : -1))
+      .filter((idx) => idx >= 0);
+    if (byFlag.length === 1) {
+      correctIndex = byFlag[0]!;
+    } else if (byFlag.length > 1) {
+      return null;
+    } else if (targetLetter) {
+      const byLetter = item.choiceOptions
+        .map((opt, idx) => (canonicalChoiceLetter(opt.letter) === targetLetter ? idx : -1))
+        .filter((idx) => idx >= 0);
+      if (byLetter.length !== 1) return null;
+      correctIndex = byLetter[0]!;
+    } else {
+      return null;
+    }
+  } else {
+    if (!targetLetter || item.ownQuestion === false || !item.questionText) return null;
+    const extracted = extractBookChoiceOptions(item.questionText);
+    if (extracted.size < 2 || !extracted.has(targetLetter)) return null;
+    const entries = [...extracted.entries()];
+    optionTexts = entries.map(([, text]) => text);
+    correctIndex = entries.findIndex(([letter]) => letter === targetLetter);
+  }
+
+  if (correctIndex < 0 || optionTexts.length < 2) return null;
+  // Reject ambiguous or duplicate trusted source options (every pair must be distinct).
+  for (let i = 0; i < optionTexts.length; i += 1) {
+    for (let j = i + 1; j < optionTexts.length; j += 1) {
+      if (
+        choiceLabelMatchesTrustedText(optionTexts[i]!, optionTexts[j]!) ||
+        choiceLabelMatchesTrustedText(optionTexts[j]!, optionTexts[i]!)
+      ) {
+        return null;
+      }
+    }
+  }
+  return { optionTexts, correctIndex };
+}
+
+/**
+ * GT-05c: enforce a complete one-to-one bijection between the activity's options and the
+ * trusted item's published option texts (reordering accepted; missing, extra, duplicate,
+ * invented, ambiguous, or wrong-key options rejected).
+ */
+function matchesCompleteBookChoiceOptions(
+  options: ReadonlyArray<{ value: string; label: string }>,
+  keyValues: readonly string[] | undefined,
+  trusted: TrustedChoiceOptionSet,
+): boolean {
+  if (!keyValues || keyValues.length !== 1) return false;
+  if (options.length !== trusted.optionTexts.length) return false;
+  if (new Set(options.map((opt) => opt.value)).size !== options.length) return false;
+  const matchedTrusted = new Set<number>();
+  let keyedTrustedIndex = -1;
+  for (const option of options) {
+    const matches: number[] = [];
+    for (let j = 0; j < trusted.optionTexts.length; j += 1) {
+      if (choiceLabelMatchesTrustedText(option.label, trusted.optionTexts[j]!)) {
+        matches.push(j);
+      }
+    }
+    if (matches.length !== 1) return false;
+    const targetIdx = matches[0]!;
+    if (matchedTrusted.has(targetIdx)) return false;
+    matchedTrusted.add(targetIdx);
+    if (option.value === keyValues[0]) keyedTrustedIndex = targetIdx;
+  }
+  return (
+    matchedTrusted.size === trusted.optionTexts.length && keyedTrustedIndex === trusted.correctIndex
+  );
+}
+
+function choiceLabelMatchesTrustedText(label: string, trustedText: string): boolean {
+  if (!label.trim() || !trustedText.trim()) return false;
+  if (statesApproved({ type: 'text', value: trustedText }, label).match) return true;
+  const normLabel = normalizeGuideText(label).trim();
+  const normTrusted = normalizeGuideText(trustedText).trim();
+  if (normLabel !== '' && normLabel === normTrusted) return true;
+  const numLabel = singleExactNumber(label);
+  const numTrusted = singleExactNumber(trustedText);
+  return numLabel !== null && numTrusted !== null && equal(numLabel, numTrusted);
+}
+
 /**
  * The guide reading (fail closed): whether the key states this item's approved answer as
  * `check-quiz-keys` reads a key. Used to COUNT candidate items (a rejection when not
  * exactly one); never authority on its own.
  */
-function readsAsItem(activity: KeyedActivity, item: Pick<KeyedGuideItem, 'answer'>): boolean {
+function readsAsItem(
+  activity: KeyedActivity,
+  item: Pick<KeyedGuideItem, 'answer'> & {
+    questionText?: string;
+    ownQuestion?: false;
+    choiceOptions?: readonly BindableChoiceOption[];
+  },
+): boolean {
   const key = activity.key;
   const approved = item.answer;
   if (!key) return false;
   switch (key.kind) {
     case 'numeric': {
       if (approved.type !== 'number') return false;
-      return statesApproved(approved, `${key.value}${key.unit ? ` ${key.unit}` : ''}`).match;
+      if (statesApproved(approved, `${key.value}${key.unit ? ` ${key.unit}` : ''}`).match) {
+        return true;
+      }
+      // GT-05a: share exact numeric lexeme reading (`readExactNumber`) so valid scientific
+      // notation (`1e-7`) and exact fractions (`1/4` for `0.25`) verify with matching units.
+      if (approved.unit) {
+        const keyUnit = (key.unit ?? '').trim();
+        if (!keyUnit || normalizeGuideUnit(keyUnit) !== normalizeGuideUnit(approved.unit)) {
+          return false;
+        }
+      } else if ((key.unit ?? '').trim() !== '') {
+        return false;
+      }
+      const keyed = readExactNumber(key.value);
+      const target = approvedExact(approved);
+      return keyed !== null && target !== null && equal(keyed.value, target);
     }
     case 'math_expression': {
       if (approved.type !== 'text' && approved.type !== 'number') return false;
@@ -220,10 +441,16 @@ function readsAsItem(activity: KeyedActivity, item: Pick<KeyedGuideItem, 'answer
       );
     }
     case 'choice': {
-      if (approved.type === 'choice' || approved.type === 'bool') return false;
+      if (approved.type === 'bool') return false;
       const options = activity.options ?? [];
+      if (approved.type === 'choice') {
+        const trusted = trustedChoiceOptionsOf(item);
+        if (!trusted) return false;
+        return matchesCompleteBookChoiceOptions(options, key.values, trusted);
+      }
       const keyed = options.find((option) => option.value === key.values?.[0]);
-      if (!keyed || !statesApproved(approved, keyed.label).match) return false;
+      if (!keyed) return false;
+      if (!statesApproved(approved, keyed.label).match) return false;
       return !options.some(
         (option) => option !== keyed && statesApproved(approved, option.label).match,
       );
@@ -244,7 +471,14 @@ function readsAsItem(activity: KeyedActivity, item: Pick<KeyedGuideItem, 'answer
 }
 
 /** Challenge 2: the one candidate item's approved answer IS the key (strict). */
-function isApprovedAnswer(activity: KeyedActivity, item: Pick<KeyedGuideItem, 'answer'>): boolean {
+function isApprovedAnswer(
+  activity: KeyedActivity,
+  item: Pick<KeyedGuideItem, 'answer'> & {
+    questionText?: string;
+    ownQuestion?: false;
+    choiceOptions?: readonly BindableChoiceOption[];
+  },
+): boolean {
   const key = activity.key;
   const approved = item.answer;
   if (!key || !readsAsItem(activity, item)) return false;
@@ -265,8 +499,10 @@ function isApprovedAnswer(activity: KeyedActivity, item: Pick<KeyedGuideItem, 'a
       const evaluatorKey = answerKeysOfActivity(key)[0];
       if (!evaluatorKey || evaluatorKey.type !== 'numeric') return false;
       if (!numberKeyIsApproved(approved, evaluatorKey)) return false;
-      const value = parseSingleNumber(key.value);
-      if (value === null) return false;
+      // GT-05a: read exact lexeme (supports scientific notation & fractions, not just parseSingleNumber).
+      const keyed = readExactNumber(key.value);
+      if (!keyed) return false;
+      const value = toNumber(keyed.value);
       const width = keyWidth(key, value);
       if (width === 0) return true;
       // An exact approved answer allows no width; an approximate one, its own reading.
@@ -567,29 +803,28 @@ export function taskKeyOf<T extends Pick<ActivityAction, 'key' | 'prompt'>>(
   }
   if (key.kind === 'math_expression') {
     const { form: _form, ...next } = key;
-    const form = keepsExpressionForm(next.expression, next.syntax, statedExpressionForm(source));
+    // GT-05 / RN-44a: preserve the source-requested mathematical form unconditionally.
+    // Never drop form requirements because a generated key conflicts; conflicting keys
+    // are rejected at authority verification (`keySatisfiesSourceForm`) instead.
+    const form = statedExpressionForm(source);
     return { ...activity, key: { ...next, ...(form ? { form } : {}) } };
   }
   return activity;
 }
 
 /**
- * GTP fix-plan V1.1 C-review M5: a stated expression form is the task's only when the
- * approved key, as written, is itself in that form (`hasExpressionForm`) — else the key
- * verbatim would grade FORM (a «بسّط» item whose answer is `2(x+3)`). Not satisfied, or the
- * key unreadable or an equation: no form (any equivalent form). A numeric key is a value
- * (a guide number cannot carry a written form), so a stated number form stays (C4).
+ * GT-05 / RN-44a: when the bound source explicitly requests an expression form (`expanded`,
+ * `factored`, `simplified`), the generated math-expression key MUST itself satisfy that form.
+ * A conflicting key has no grading authority (`verifyActivityBinding` returns `null`) rather
+ * than silently loosening the task's form requirement.
  */
-function keepsExpressionForm<F extends 'expanded' | 'factored' | 'simplified'>(
-  expression: string,
-  syntax: 'plain' | 'board_tex' | undefined,
-  form: F | null,
-): F | null {
-  if (!form) return null;
-  const parsed = parseMath(expression, syntax ?? 'plain');
-  return parsed.ok && parsed.kind === 'expression' && hasExpressionForm(parsed.ast, form)
-    ? form
-    : null;
+function keySatisfiesSourceForm(activity: KeyedActivity, source: string): boolean {
+  const key = activity.key;
+  if (!key || key.kind !== 'math_expression') return true;
+  const form = statedExpressionForm(source);
+  if (!form) return true;
+  const parsed = parseMath(key.expression, key.syntax ?? 'plain');
+  return parsed.ok && parsed.kind === 'expression' && hasExpressionForm(parsed.ast, form);
 }
 
 /**
@@ -632,6 +867,8 @@ export interface BindableGuideItem {
    * print this numbered item): no form or rounding is read from it.
    */
   ownQuestion?: false;
+  /** GT-05c: optional trusted option-text mapping for book-choice items (never letter-only). */
+  choiceOptions?: readonly BindableChoiceOption[];
 }
 
 /** C2: a resolved guide item as a bindable one (its question text given). */
@@ -650,6 +887,43 @@ export function bindableGuideItem(
     questionText,
     ...(ownQuestion ? {} : { ownQuestion: false as const }),
   };
+}
+
+/**
+ * GT-05a: build the exact per-scene bindable guide items for ONE outline from a
+ * `GuideAnswerGuard` (its keyed items, check items before their try, and model-answer
+ * reference items). Shared by both the generation gate (`activity-generation-gate.ts`) and
+ * grade-time authority verification (`learner-activity.ts`) so generation and grading use
+ * the exact same slide task scope.
+ */
+export function bindableGuideItemsForOutline(
+  guard:
+    | {
+        planOf(outlineId: string):
+          | {
+              items?: readonly KeyedGuideItem[];
+              beforeTry?: readonly KeyedGuideItem[];
+              modelAnswers?: readonly ModelAnswerGuideItem[];
+            }
+          | undefined;
+        itemQuestionText?(item: ResolvedGuideItem): string;
+        itemQuestionIsOwn?(item: ResolvedGuideItem): boolean;
+      }
+    | null
+    | undefined,
+  outlineId: string,
+): BindableGuideItem[] {
+  const plan = guard ? guard.planOf(outlineId) : undefined;
+  if (!plan) return [];
+  return [...(plan.items ?? []), ...(plan.beforeTry ?? []), ...(plan.modelAnswers ?? [])]
+    .filter((item) => typeof item?.contentUnitId === 'string')
+    .map((item) =>
+      bindableGuideItem(
+        item,
+        guard?.itemQuestionText?.(item) ?? '',
+        guard?.itemQuestionIsOwn?.(item) ?? true,
+      ),
+    );
 }
 
 /**
@@ -731,12 +1005,20 @@ const TASHKEEL = /[ً-ْٰـ]/gu;
  * «تدرّب ٣», «س3»): a bare «3» in «اذكر 3 أسباب» is not a citation.
  */
 function citesItem(prompt: string, item: BindableGuideItem): boolean {
+  const pattern = citationPattern(item, 'iu');
+  return pattern !== null && pattern.test(citationText(prompt));
+}
+
+/** The prompt as the citation is read in it: one digit form, no tashkeel. */
+const citationText = (prompt: string): string => normalizeDigits(prompt).replace(TASHKEEL, '');
+
+/** The item's label as a prompt cites it ({@link citesItem}), or null (an empty label). */
+function citationPattern(item: BindableGuideItem, flags: string): RegExp | null {
   const label = normalizeDigits(item.display).replace(/\s+/gu, '');
-  if (label === '') return false;
+  if (label === '') return null;
   const escaped = label.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
-  const text = normalizeDigits(prompt).replace(TASHKEEL, '');
   const prefix = /^\d+$/u.test(label) ? NUMBER_CITATION : '(?<![\\p{L}\\p{N}])';
-  return new RegExp(`${prefix}${escaped}(?![\\p{L}\\p{N}])`, 'iu').test(text);
+  return new RegExp(`${prefix}${escaped}(?![\\p{L}\\p{N}])`, flags);
 }
 
 /**
@@ -751,6 +1033,152 @@ export function promptNamesItem(
   return (
     citesItem(text, item) ||
     restatesBookItem(text, item.questionText === '' ? null : item.questionText, item.number)
+  );
+}
+
+// ── L3 correction B1 (GT-05): the prompt asks the bound item's OWN task ────────────────
+
+/**
+ * Words that give an instruction or point at the item and name no task of their own: a
+ * prompt made only of these (and the citation) is a plain reference. Read through
+ * {@link taskWordsIn}'s own normalization.
+ */
+const TASK_NEUTRAL_WORDS = [
+  // English
+  'the and for with from that this these those what which who whose when where how many much',
+  'find solve compute calculate evaluate determine work out show state give write type enter',
+  'choose select pick answer answers question questions exercise item value result results',
+  'your you are was were does did can will has have its into then now please try here below',
+  'above following correct option options box blank step steps unit units using use not never',
+  'book page slide',
+  // Arabic
+  'احسب أوجد اوجد جد حدد عين اكتب أكتب ادخل أدخل اختر اختار حل حلّ أجب اجب أكمل اكمل حاول جرب',
+  'نجد نحسب نوجد نكتب نحل ناتج الناتج قيمة القيمة السؤال سؤال الأسئلة تمرين التمرين تدرب تدريب',
+  'بند مسألة المسألة الإجابة إجابة إجابتك اجابتك الجواب جواب جوابك الحل حلك ناتجك الصحيح الصحيحة',
+  'المناسب المناسبة التالي التالية الآتي الآتية الفراغ بنفسك خطوة خطوات الكتاب كتاب صفحة الشريحة',
+  'هذا هذه ذلك تلك الذي التي الذين اللذين عند عندما إذا اذا كان كانت يكون تكون ثم الآن هنا هناك',
+  'على إلى الى عن من في ما ماذا لماذا كيف كم هل هو هي هم وفي وما ومن وعن وهو وهي فما أي أيّ اي',
+  'ليس ليست غير',
+].join(' ');
+
+/** A word without its article and joined prepositions («وال», «بال», «لل», «ال»). */
+const TASK_WORD_PREFIX = /^(?:وال|فال|بال|كال|لل|ال)(?=\p{L}{3,}$)/u;
+
+/** One joined Arabic particle («لسيارة», «بسرعة») before a word of four letters or more. */
+const TASK_WORD_PARTICLE = /^[وفبلك](?=[ء-ي]{4,}$)/u;
+
+/**
+ * The letter runs of `text`, normalized, as comparable words of three letters or more:
+ * the article and joined particles off, an English plural «s» off. Every text is read the
+ * same way, so a word always compares with itself.
+ */
+function rawTaskWords(text: string): string[] {
+  const out: string[] = [];
+  for (const run of normalizeGuideText(text).match(/\p{L}+/gu) ?? []) {
+    let word = run.replace(TASK_WORD_PREFIX, '');
+    if (word === run) word = word.replace(TASK_WORD_PARTICLE, '');
+    if (/^[a-z]{4,}s$/u.test(word)) word = word.slice(0, -1);
+    if (word.length >= 3) out.push(word);
+  }
+  return out;
+}
+
+/** The same word, or one continuing the other («ضلع» / «ضلعه», «تقطع» / «تقطعها»). */
+const sameTaskWord = (a: string, b: string): boolean =>
+  a === b || (a.length < b.length ? b.startsWith(a) : a.startsWith(b));
+
+/** How many of `words` the text behind `pool` also says. */
+const taskWordsShared = (words: readonly string[], pool: readonly string[]): number =>
+  words.filter((word) => pool.some((other) => sameTaskWord(word, other))).length;
+
+const TASK_NEUTRAL = new Set(rawTaskWords(TASK_NEUTRAL_WORDS));
+
+/** The distinct words of `text` that say what is asked (never an instruction word). */
+function taskWordsIn(text: string): string[] {
+  return [...new Set(rawTaskWords(text).filter((word) => !TASK_NEUTRAL.has(word)))];
+}
+
+/** The numbers `text` writes, each in one form («٤٨» is «48», «12.50» is «12.5»). */
+function taskNumbersIn(text: string): string[] {
+  return (normalizeGuideText(text).match(/\d+(?:\.\d+)?/gu) ?? []).map((n) => String(Number(n)));
+}
+
+const sameGuideItem = (a: BindableGuideItem, b: BindableGuideItem): boolean =>
+  a.contentUnitId === b.contentUnitId && a.number === b.number && sameLetter(a.letter, b.letter);
+
+/**
+ * L3 correction B1 (GT-05; independent L3 audit, agent C): whether `prompt` asks the bound
+ * item's OWN task — the judgment a key's authority rests on, at generation, at editor
+ * readiness and at grade time alike (all three call {@link verifyActivityBinding}).
+ *
+ * Citing a label names WHICH item; it does not make the prompt that item's question. A
+ * prompt has the item's authority when it
+ * - restates the item (the check-quiz statement rule: its own question text, the same
+ *   negation), or
+ * - cites the label and says nothing else of its own (a plain reference: «حل السؤال 3»),
+ *   or
+ * - cites the label and what it adds stays inside the item's own question text: every
+ *   number it writes is one the question (or the approved answer's unit) writes; it carries
+ *   the same negation; at least three in five of what it says (its own words and the
+ *   givens it repeats) are the question's; and no other item on the slide matches it
+ *   better.
+ *
+ * Everything else has no authority: changed values, another task under the same label, the
+ * neighbouring item's wording. So does a prompt with words of its own when the item's own
+ * question text is unknown (`''`, or the whole-unit fallback): its task cannot be
+ * established, and the caller applies the C-R policy. Deterministic; never a model call.
+ */
+export function promptAsksItemTask(
+  prompt: string | null | undefined,
+  item: BindableGuideItem,
+  items: readonly BindableGuideItem[] = [],
+): boolean {
+  const text = typeof prompt === 'string' ? prompt : '';
+  if (restatesBookItem(text, item.questionText === '' ? null : item.questionText, item.number)) {
+    return true;
+  }
+  if (!citesItem(text, item)) return false;
+  const strip = citationPattern(item, 'giu');
+  const rest = strip ? citationText(text).replace(strip, ' ') : text;
+  const words = taskWordsIn(rest);
+  const numbers = taskNumbersIn(rest);
+  if (words.length === 0 && numbers.length === 0) return true;
+  const own = item.ownQuestion === false ? '' : item.questionText;
+  if (own.trim() === '') return false;
+  const unit = item.answer?.type === 'number' ? (item.answer.unit ?? '') : '';
+  const written = new Set([...taskNumbersIn(own), ...taskNumbersIn(unit)]);
+  if (numbers.some((number) => !written.has(number))) return false;
+  if (!sameNegationCount(rest, own)) return false;
+  if (words.length === 0) return true;
+  // What the prompt says of its own, in words and in the givens it repeats (each number
+  // is already one of the question's): at least three in five are the question's.
+  const shared = taskWordsShared(words, rawTaskWords(own)) + numbers.length;
+  if (shared * 5 < (words.length + numbers.length) * 3) return false;
+  return !items.some((other) => {
+    if (sameGuideItem(other, item)) return false;
+    if (other.ownQuestion === false || other.questionText.trim() === '') return false;
+    const theirs = new Set(taskNumbersIn(other.questionText));
+    const score =
+      taskWordsShared(words, rawTaskWords(other.questionText)) +
+      numbers.filter((number) => theirs.has(number)).length;
+    return score > shared;
+  });
+}
+
+/**
+ * L3 correction B1: two DIFFERENT book items ask the same task — each prints its own
+ * question, and the two read word for word the same once their values are set aside
+ * («… الذي محيطه 48 سم» / «… الذي محيطه 60 سم»). The order counts: «the side of a square
+ * of perimeter …» is not «the perimeter of a square of side …». This is what lets one
+ * stand in for the other as a required assessment's trusted alternative (owner C-R);
+ * shared topic words never do. Deterministic.
+ */
+export function asksSameTaskAs(a: BindableGuideItem, b: BindableGuideItem): boolean {
+  if (a.ownQuestion === false || b.ownQuestion === false) return false;
+  const left = rawTaskWords(a.questionText);
+  const right = rawTaskWords(b.questionText);
+  return (
+    left.length > 0 && left.length === right.length && left.every((word, i) => word === right[i])
   );
 }
 
@@ -932,35 +1360,103 @@ function verifyTrueFalseBinding(
 }
 
 /**
- * C2: the ONE function both the generation gate and the grader call. An activity's key is
- * checked against its binding only:
- * - `guide_item`: the named item is one of `items`, the prompt cites or restates it, and the
- *   key IS that item's approved answer ({@link activityKeyAuthority} against that one item:
- *   value matching alone is never the binding);
+ * GT-05c: verify a pinned bank binding (`{ source: 'bank', questionId, rowVersion }`) ONLY
+ * against trusted pinned bank evidence supplied by the caller. Choice tasks require exact
+ * option-text verification (never letter-only). Returns `null` when evidence is absent,
+ * stale (`rowVersion` mismatch), or does not match the prompt/key.
+ */
+function verifyBankBinding(
+  activity: KeyedActivity,
+  raw: Record<string, unknown>,
+  bankItems: readonly BindableBankQuestion[] | undefined,
+): VerifiedActivityBinding | null {
+  if (!bankItems || bankItems.length === 0) return null;
+  const questionId = raw.questionId;
+  const rowVersion = raw.rowVersion;
+  if (typeof questionId !== 'number' || typeof rowVersion !== 'number') return null;
+  const matches = bankItems.filter(
+    (entry) => entry.questionId === questionId && entry.rowVersion === rowVersion,
+  );
+  if (matches.length !== 1) return null;
+  const bankItem = matches[0]!;
+  const prompt = typeof activity.prompt === 'string' ? activity.prompt : '';
+  const normPrompt = normalizeGuideText(prompt).trim();
+  const normBank = normalizeGuideText(bankItem.prompt).trim();
+  const promptMatches =
+    (normPrompt !== '' && normPrompt === normBank) ||
+    restatesBookItem(prompt, bankItem.prompt, null);
+  if (!promptMatches) return null;
+  if (activity.key?.kind === 'true_false') {
+    if (
+      bankItem.answer.type !== 'bool' ||
+      typeof activity.key.value !== 'boolean' ||
+      bankItem.answer.value !== activity.key.value
+    ) {
+      return null;
+    }
+    return {
+      authority: 'teacher_guide',
+      binding: { source: 'bank', questionId, rowVersion },
+    };
+  }
+  if (!keySatisfiesSourceForm(activity, bankItem.prompt)) return null;
+  const evidenceItem = {
+    answer: bankItem.answer,
+    questionText: bankItem.prompt,
+    ...(bankItem.options ? { choiceOptions: bankItem.options } : {}),
+  };
+  if (activityKeyAuthority(activity, { guideItems: [evidenceItem] }) !== 'teacher_guide') {
+    return null;
+  }
+  return {
+    authority: 'teacher_guide',
+    binding: { source: 'bank', questionId, rowVersion },
+  };
+}
+
+/**
+ * C2 / GT-05: the ONE function both the generation gate and the grader call. An activity's
+ * key is checked against its binding only:
+ * - `guide_item`: the named item is one of `items` (scoped to the scene's own plan/units),
+ *   the prompt asks that item's own task ({@link promptAsksItemTask}: it restates the item,
+ *   or cites it and adds nothing the item's question does not say — never another task,
+ *   changed values or a neighbouring item under the same label; L3 correction B1), the key
+ *   IS that item's approved answer (with exact
+ *   numeric reading and trusted option-text verification for book-choice items — never
+ *   letter-only), and any source-requested mathematical form is satisfied by the key itself;
+ * - `bank`: verified ONLY when trusted pinned bank evidence matching `(questionId, rowVersion)`
+ *   and option texts is provided; never trusted without evidence;
  * - `calculation`: the one closed calculation the prompt states, the key its value. At
  *   generation (`requireBinding` off) the gate binds a verified calculation itself; at grade
  *   time (`requireBinding`) the stored binding must say so.
- * Anything else — no binding, an unknown or ambiguous item, a `bank` binding (the TE cannot
- * read the bank) — is `null`: never scored. Pure; never throws.
+ * Anything else is `null`: never scored. Pure; never throws.
  */
 export function verifyActivityBinding(
   activity: KeyedActivity & { authority?: unknown },
   items: readonly BindableGuideItem[],
-  options: { requireBinding?: boolean } = {},
+  options: { requireBinding?: boolean; bankItems?: readonly BindableBankQuestion[] } = {},
 ): VerifiedActivityBinding | null {
   if (activity.evaluation === 'graded') return verifyOpenAnswerBinding(activity, items);
   if (activity.evaluation !== 'deterministic') return null;
   const raw = activity.authority;
+  if (isRecord(raw) && raw.source === 'bank') {
+    return verifyBankBinding(activity, raw, options.bankItems);
+  }
   if (activity.key?.kind === 'true_false') return verifyTrueFalseBinding(activity, raw, items);
   if (isRecord(raw) && raw.source === 'guide_item') {
     const item = resolveGuideBinding(raw, items);
     const binding = item ? canonicalGuideBinding(item) : null;
+    const source = item ? (item.ownQuestion === false ? '' : item.questionText) : '';
     if (
       item &&
       binding &&
       item.answer &&
-      promptNamesItem(activity.prompt, item) &&
-      activityKeyAuthority(activity, { guideItems: [{ answer: item.answer }] }) === 'teacher_guide'
+      // L3 correction B1: the label names the item; the prompt must also ask its task.
+      promptAsksItemTask(activity.prompt, item, items) &&
+      keySatisfiesSourceForm(activity, source) &&
+      activityKeyAuthority(activity, {
+        guideItems: [{ ...item, answer: item.answer }],
+      }) === 'teacher_guide'
     ) {
       return { authority: 'teacher_guide', binding, item };
     }

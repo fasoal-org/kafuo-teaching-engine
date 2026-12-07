@@ -35,6 +35,10 @@ export interface CursorEffect {
   index: number;
   id: string;
   type: string;
+  elementId?: string;
+  target?: unknown;
+  dimOpacity?: number;
+  color?: string;
 }
 
 export interface CursorSnapshot {
@@ -44,6 +48,7 @@ export interface CursorSnapshot {
   elements: Record<string, unknown>[];
   marks: LectureMarksState;
   effects: CursorEffect[];
+  slideElements?: Record<string, unknown>[];
 }
 
 /** Long enough for any step's landing drawings and formation to finish. */
@@ -119,11 +124,20 @@ function boardNow(): { open: boolean; elements: Record<string, unknown>[] } {
 
 function effectsAt(actions: readonly Action[], cursor: number): CursorEffect[] {
   const mediaOf = (action: Action, index: number) => actionMediaMs(action, 1, { actions, index });
-  return effectsAliveAt(actions, cursor, mediaOf).map((alive) => ({
-    index: alive.index,
-    id: String(actions[alive.index]?.id ?? ''),
-    type: String(actions[alive.index]?.type ?? ''),
-  }));
+  return effectsAliveAt(actions, cursor, mediaOf).map((alive) => {
+    const action = actions[alive.index] as
+      | (Action & { elementId?: string; target?: unknown; dimOpacity?: number; color?: string })
+      | undefined;
+    return {
+      index: alive.index,
+      id: String(action?.id ?? ''),
+      type: String(action?.type ?? ''),
+      ...(typeof action?.elementId === 'string' ? { elementId: action.elementId } : {}),
+      ...(action?.target !== undefined ? { target: action.target } : {}),
+      ...(typeof action?.dimOpacity === 'number' ? { dimOpacity: action.dimOpacity } : {}),
+      ...(typeof action?.color === 'string' ? { color: action.color } : {}),
+    };
+  });
 }
 
 /** The state a jump to each cursor builds (silent prefix replay). Needs fake timers. */

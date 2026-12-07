@@ -630,6 +630,9 @@ describe('POST /api/teaching-model/help-turns', () => {
         safety: { triggered: true, boundary: true, reason: 'held_answer' },
       });
     }
+    // GTP V1.1 P2 (GT-01b): a NOT_FOUND miss on an unknown version (not positively confirmed
+    // pinned legacy) fails closed to the answer-free reply without calling the model.
+    mocks.callLLM.mockClear();
     mocks.callLLM.mockResolvedValueOnce(ok('لاحظ أننا نضيف 3 كل مرة.'));
     const gone = await post(
       body({
@@ -639,9 +642,11 @@ describe('POST /api/teaching-model/help-turns', () => {
       }),
     );
     expect(await gone.json()).toMatchObject({
-      text: 'لاحظ أننا نضيف 3 كل مرة.',
-      safety: { boundary: false },
+      text: HELD_ANSWER_REPLY_AR,
+      safety: { triggered: true, boundary: true, reason: 'held_answer' },
+      attemptIds: [],
     });
+    expect(mocks.callLLM).not.toHaveBeenCalled();
   });
 
   // GTP fix-plan V1.1 B-review Major 5 (lead ruling): on the fault path (a new-content slide
