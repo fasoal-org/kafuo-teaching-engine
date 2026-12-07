@@ -28,7 +28,10 @@
  */
 import type { Queryable } from '@openmaic/storage/document/pg';
 
-import type { BindableGuideItem } from '@/lib/server/teaching-package/activity-key-authority';
+import type {
+  BindableBankQuestion,
+  BindableGuideItem,
+} from '@/lib/server/teaching-package/activity-key-authority';
 import {
   anchoredRequiredObligations,
   carriesOpenObligationMark,
@@ -36,9 +39,11 @@ import {
   createCoveragePool,
   enforceSceneAuthority,
   keepSceneAuthority,
+  namesBankQuestion,
   namesGuideItem,
   pinnedMarkCodesOf,
   pinnedMarksOf,
+  requiredBankBindingsOf,
   sameActivities,
   sameJson,
   sameSlideContent,
@@ -230,6 +235,46 @@ export function stageAuthorityReader(
   };
 }
 
+/**
+ * L3 correction B2 (GT-05c / V11-02): the trusted pinned bank rows behind the REQUIRED
+ * assessments of `scenes` — the read the grader makes for the same activities
+ * (`gradeLearnerActivity`: the signed `bank-activity-evidence` contract, which answers only
+ * for an approved, current row of the same tenant). A row that is missing, stale, revoked,
+ * mismatched or unreachable is simply not in the result: the caller fails closed on it.
+ * No bank-bound required assessment: no call at all.
+ */
+export async function readRequiredBankEvidence(
+  tenantId: string,
+  scenes: readonly (AuthorityScene | null | undefined)[],
+): Promise<BindableBankQuestion[]> {
+  const wanted = new Map<string, { questionId: number; rowVersion: number }>();
+  for (const scene of scenes) {
+    for (const binding of requiredBankBindingsOf(scene)) {
+      wanted.set(`${binding.questionId}:${binding.rowVersion}`, binding);
+    }
+  }
+  if (wanted.size === 0) return [];
+  const { getKafuoIntegrationClient, isKafuoIntegrationConfigured } =
+    await import('@/lib/server/tutor/kafuo-integration-client');
+  if (!isKafuoIntegrationConfigured()) return [];
+  const rows: BindableBankQuestion[] = [];
+  for (const binding of wanted.values()) {
+    try {
+      const row = await getKafuoIntegrationClient().bankActivityEvidence({
+        tenantId,
+        questionId: binding.questionId,
+        rowVersion: binding.rowVersion,
+      });
+      if (row && row.questionId === binding.questionId && row.rowVersion === binding.rowVersion) {
+        rows.push(row);
+      }
+    } catch {
+      // Unreachable evidence is no evidence.
+    }
+  }
+  return rows;
+}
+
 async function readScenes(
   queryable: Queryable,
   stageId: string,
@@ -398,6 +443,9 @@ export function assessmentAuthorityFence(
     }
     const settledScenes = new Map<string, Settled>();
     const uncovered: string[] = [];
+    // L3 correction B2: the bank evidence a slide of this write was judged with (kept for
+    // its second pass below).
+    const bankRead = new Map<string, BindableBankQuestion[]>();
     for (const [sceneId, raw] of written) {
       const stored = before.scenes.get(sceneId) ?? null;
       let scene = raw;
@@ -435,12 +483,28 @@ export function assessmentAuthorityFence(
         if (sceneCarriesAssessment(stored) || sceneCarriesAssessment(scene)) {
           await reader.ensureGuide();
         }
-        const enforced = enforceSceneAuthority(
+        let enforced = enforceSceneAuthority(
           stored,
           scene,
           reader.inputsFor(stored ?? scene),
           'save',
         );
+        if (enforced.unsatisfied.some(namesBankQuestion)) {
+          // L3 correction B2 (owner C-R): this save leaves a pinned bank question's
+          // assessment open. Only now is its evidence read: when the row is no longer
+          // approved and current, a trusted assessment of the same objective answers it.
+          const bankItems = await readRequiredBankEvidence(before.version.tenantId, [
+            stored,
+            scene,
+          ]);
+          bankRead.set(sceneId, bankItems);
+          enforced = enforceSceneAuthority(
+            stored,
+            scene,
+            { ...reader.inputsFor(stored ?? scene), bankItems },
+            'save',
+          );
+        }
         if (enforced.unsatisfied.some(namesGuideItem)) uncovered.push(sceneId);
         result = enforced;
       }
@@ -475,7 +539,10 @@ export function assessmentAuthorityFence(
       entry.result = enforceSceneAuthority(
         entry.stored,
         entry.scene,
-        reader.inputsFor(entry.stored ?? entry.scene),
+        {
+          ...reader.inputsFor(entry.stored ?? entry.scene),
+          ...(bankRead.has(sceneId) ? { bankItems: bankRead.get(sceneId) } : {}),
+        },
         'save',
         (obligation) => shared.claim(obligation, sceneId, true),
       );
@@ -678,6 +745,16 @@ export async function withDerivedAuthorityIssues<
     stageSubjectCode: typeof stage.subjectCode === 'string' ? stage.subjectCode : null,
     outlines: outlinesOf((document.outline ?? null) as Record<string, unknown> | null),
   });
+  // L3 correction B2: readiness reads the evidence the grader reads, so a required bank
+  // assessment counts only while that evidence verifies it.
+  const bankItems = await readRequiredBankEvidence(
+    version.tenantId,
+    document.scenes as readonly StoredScene[],
+  );
+  const inputsFor = (scene: StoredScene): SceneAuthorityInputs => ({
+    ...reader.inputsFor(scene),
+    bankItems,
+  });
   let changed = false;
   const scenes: unknown[] = [];
   const assessed: Array<{ at: number; scene: StoredScene }> = [];
@@ -689,7 +766,7 @@ export async function withDerivedAuthorityIssues<
       continue;
     }
     await reader.ensureGuide();
-    const result = enforceSceneAuthority(scene, scene, reader.inputsFor(scene), 'check');
+    const result = enforceSceneAuthority(scene, scene, inputsFor(scene), 'check');
     assessed.push({ at: scenes.length, scene });
     if (result.unsatisfied.some(namesGuideItem)) uncovered.push({ at: scenes.length, scene });
     if (result.changed) changed = true;
@@ -699,15 +776,11 @@ export async function withDerivedAuthorityIssues<
     // Review finding 4: a verified required activity for the same book item on another
     // slide answers the obligation (one activity, one other slide, per check).
     const pool = createCoveragePool(
-      assessed.map(({ scene }) => coverageSlideOf(scene.id, scene, reader.inputsFor(scene))),
+      assessed.map(({ scene }) => coverageSlideOf(scene.id, scene, inputsFor(scene))),
     );
     for (const { at, scene } of uncovered) {
-      const result = enforceSceneAuthority(
-        scene,
-        scene,
-        reader.inputsFor(scene),
-        'check',
-        (obligation) => pool.claim(obligation, scene.id, true),
+      const result = enforceSceneAuthority(scene, scene, inputsFor(scene), 'check', (obligation) =>
+        pool.claim(obligation, scene.id, true),
       );
       if (result.changed) changed = true;
       scenes[at] = result.changed ? result.scene : document.scenes[at];

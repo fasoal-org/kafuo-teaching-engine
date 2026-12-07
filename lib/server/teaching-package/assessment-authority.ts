@@ -70,6 +70,7 @@ import {
 import {
   resolveGuideBinding,
   verifyActivityBinding,
+  type BindableBankQuestion,
   type BindableGuideItem,
 } from '@/lib/server/teaching-package/activity-key-authority';
 import { isAdvisorySceneIssue } from '@/lib/server/teaching-package/definition-verbatim-guard';
@@ -131,6 +132,15 @@ export interface SceneAuthorityInputs {
     sourceContentUnitIds?: readonly string[];
     learningObjectives?: readonly LearningObjectiveLike[];
   };
+  /**
+   * L3 correction B2 (GT-05c / V11-02): the trusted pinned bank rows READ for this pass —
+   * the grader's own evidence (`bankActivityEvidence`: approved, current, same tenant).
+   * `undefined`: no evidence was read, and a stored bank binding is not judged (a save that
+   * left it alone, as before). Read (even when empty): a stored REQUIRED bank-bound activity
+   * is valid only while it verifies against its row, and a bank obligation whose row is not
+   * among them may be answered by a trusted alternative (owner C-R).
+   */
+  bankItems?: readonly BindableBankQuestion[];
 }
 
 export type AuthorityMode = 'save' | 'check';
@@ -396,8 +406,20 @@ export function judgeSceneActivities(
     if (isScored(action) && isStoredBankBinding(action, mode, storedActions)) {
       // Not judged here, and never rewritten. A flag the server stored on it still counts.
       if (flagged && !required) unauthoritativeOptional += 1;
+      // L3 correction B2: a REQUIRED one is a valid assessment only while the evidence that
+      // grades it verifies it (the same call as the grader), wherever that evidence was read.
+      // A reference to a bank question alone proves nothing: a missing, stale, revoked or
+      // mismatched row leaves its obligation open. It stays required, scored and stored as
+      // it is.
+      const unverified =
+        required &&
+        inputs.bankItems !== undefined &&
+        !verifyActivityBinding(action, bindable, {
+          requireBinding: true,
+          bankItems: inputs.bankItems,
+        });
       stored.push(action);
-      judged.push(action);
+      judged.push(unverified ? ({ ...action, unvalidated: true } as Action) : action);
       continue;
     }
     if (isScored(action)) {
@@ -483,6 +505,54 @@ const GUIDE_IDENTITY = 'guide_item:';
 const GUIDE_LABEL_IDENTITY = 'guide_item_label:';
 const BANK_IDENTITY = 'bank:';
 
+/** Whether the row a bank obligation pins (`bank:<questionId>:<rowVersion>`) was read. */
+function bankRowIsAmong(identity: string, bankItems: readonly BindableBankQuestion[]): boolean {
+  return bankItems.some(
+    (entry) => `${BANK_IDENTITY}${entry.questionId}:${entry.rowVersion}` === identity,
+  );
+}
+
+/**
+ * L3 correction B2: the pinned bank questions a scene's REQUIRED assessments rest on — its
+ * required scored bank-bound activities and the bank obligations the server persisted on
+ * `ACTIVITY_AUTHORITY_MISSING`. The caller reads the evidence of exactly these
+ * ({@link SceneAuthorityInputs.bankItems}).
+ */
+export function requiredBankBindingsOf(
+  scene: AuthorityScene | null | undefined,
+): Array<{ questionId: number; rowVersion: number }> {
+  const found = new Map<string, { questionId: number; rowVersion: number }>();
+  const add = (questionId: unknown, rowVersion: unknown) => {
+    if (!Number.isSafeInteger(questionId) || !Number.isSafeInteger(rowVersion)) return;
+    found.set(`${questionId}:${rowVersion}`, {
+      questionId: questionId as number,
+      rowVersion: rowVersion as number,
+    });
+  };
+  for (const action of scene?.actions ?? []) {
+    if (!isActivity(action) || !isScored(action) || !isBankBound(action)) continue;
+    if (!isRequiredAssessmentActivity(action as unknown as Record<string, unknown>)) continue;
+    const authority = (action as { authority?: Record<string, unknown> }).authority;
+    add(authority?.questionId, authority?.rowVersion);
+  }
+  for (const issue of scene?.generationIssues ?? []) {
+    if (issue.code !== ACTIVITY_AUTHORITY_MISSING_CODE) continue;
+    for (const obligation of issue.requiredObligations ?? []) {
+      const identity = obligation?.taskIdentity ?? '';
+      if (!identity.startsWith(BANK_IDENTITY)) continue;
+      const [questionId, rowVersion] = identity.slice(BANK_IDENTITY.length).split(':');
+      if (!/^\d+$/u.test(questionId ?? '') || !/^\d+$/u.test(rowVersion ?? '')) continue;
+      add(Number(questionId), Number(rowVersion));
+    }
+  }
+  return [...found.values()];
+}
+
+/** Whether an obligation is a pinned bank question's (see {@link requiredBankBindingsOf}). */
+export function namesBankQuestion(obligation: RequiredAssessmentObligation): boolean {
+  return (obligation.taskIdentity ?? '').startsWith(BANK_IDENTITY);
+}
+
 /**
  * Review finding 2: whether `candidate` answers `obligation` on the EDITING and REVIEW paths.
  *
@@ -503,6 +573,8 @@ function answersObligation(
   candidate: Action,
   bindable: readonly BindableGuideItem[],
   allowUnvalidated = false,
+  /** L3 correction B2: the bank rows read for this pass ({@link SceneAuthorityInputs.bankItems}). */
+  bankItems?: readonly BindableBankQuestion[],
 ): boolean {
   const identity = obligation.taskIdentity ?? '';
   const declared = withoutDeclaredObjectives(candidate);
@@ -519,10 +591,18 @@ function answersObligation(
           ) !== null;
     }
     if (identity.startsWith(BANK_IDENTITY)) {
-      return (
+      if (
         isValidRequired(candidate) &&
         resolveActionTaskInfo(candidate, bindable).taskIdentity === identity
-      );
+      ) {
+        return true;
+      }
+      // L3 correction B2 (owner C-R): while the pinned question has its approved, current
+      // row, only that question answers the obligation (as before). Once the evidence was
+      // read and the row is not there, the original can never be valid again, so a trusted
+      // assessment of the same learning objective may replace it — the generation gate's own
+      // rule below (a valid required activity, objective evidence, the slide's units).
+      if (bankItems === undefined || bankRowIsAmong(identity, bankItems)) return false;
     }
   }
   return obligationSatisfiedBy(obligation, declared, bindable, allowUnvalidated);
@@ -578,6 +658,7 @@ function assignHolders(
   candidates: readonly Action[],
   own: readonly (RequiredAssessmentObligation | undefined)[],
   bindable: readonly BindableGuideItem[],
+  bankItems?: readonly BindableBankQuestion[],
 ): number[] {
   const holder = obligations.map(() => -1);
   const heldBy = candidates.map(() => -1);
@@ -596,7 +677,10 @@ function assignHolders(
     fixed.has(index)
       ? []
       : candidates.flatMap((candidate, at) =>
-          !fixed.has(heldBy[at]!) && answersObligation(obligation, candidate, bindable) ? [at] : [],
+          !fixed.has(heldBy[at]!) &&
+          answersObligation(obligation, candidate, bindable, false, bankItems)
+            ? [at]
+            : [],
         ),
   );
   const assign = (index: number, seen: Set<number>): boolean => {
@@ -701,7 +785,9 @@ export function anchoredRequiredObligations(
   const open = persisted.filter(
     (obligation) =>
       !isKeyedObligation(obligation) ||
-      !holders.some((holder) => answersObligation(obligation, holder, bindable)),
+      !holders.some((holder) =>
+        answersObligation(obligation, holder, bindable, false, inputs.bankItems),
+      ),
   );
   return [...own, ...open.map((entry) => ({ ...entry }))];
 }
@@ -773,7 +859,7 @@ function settleObligations(
   const valid = required.filter(isValidRequired);
   const invalid = required.filter((action) => !isValidRequired(action));
   const own = valid.map(ownOf);
-  const holder = assignHolders(anchored, valid, own, bindable);
+  const holder = assignHolders(anchored, valid, own, bindable, inputs.bankItems);
   const open = anchored.flatMap((_obligation, index) => (holder[index]! < 0 ? [index] : []));
   const paired = new Set<number>();
   const unpaired: Action[] = [];
