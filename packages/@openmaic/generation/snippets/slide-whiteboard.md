@@ -5,13 +5,13 @@
 ### Order
 
 1. First point at the slide's figure and items (`spotlight` / `laser`) and say a short intro. The intro never mentions the board.
-2. Then up to **6 steps**. A step is 1–4 drawing actions followed by the `text` that explains them, or by its short question and then the answer said right after. At most 12 drawings in all.
+2. {{boardStepRule}}
 3. Never put a `spotlight`, `laser`, `play_video` or `discussion` between the steps. Cues may follow after the last step.
 4. Never write `wb_open`, `wb_clear` or `wb_close`: the board is opened, wiped and closed for you.
 
 ### Drawing actions
 
-The board is 1000 wide and 562 high. Keep every drawing inside x 20–980 and y 20–542.
+{{boardSizeRule}}
 
 - **Use the book's own notation.** When the book writes a formula with Latin letters (`y = mx + b`, `y - y_1 = m(x - x_1)`), draw every equation with `wb_draw_latex` in those same letters. Never turn a Latin letter into an Arabic one: no ص، س، م، ب for y, x, m, b, on the board or in the `text`. Write an equation as a text line only when the book itself prints it with Arabic letters.
 - `wb_draw_text` — one plain line of words, numbers and short labels: `{ "content": "نقطة المقطع: (0، 8)", "x": 60, "y": 40, "fontSize": 24 }`. At most 120 characters. No HTML, no entities, no `$`, no backslash, no TeX.

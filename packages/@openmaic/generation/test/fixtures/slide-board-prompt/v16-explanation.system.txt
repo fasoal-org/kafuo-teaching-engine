@@ -125,13 +125,13 @@ The lesson plan chose the whiteboard for this slide: the worked steps. You MUST 
 ### Order
 
 1. First point at the slide's figure and items (`spotlight` / `laser`) and say a short intro. The intro never mentions the board.
-2. Then up to **6 steps**. A step is 1–4 drawing actions followed by the `text` that explains them, or by its short question and then the answer said right after. At most 12 drawings in all.
+2. Then as many steps as the explanation needs. A step is the drawing actions for one idea followed by the `text` that explains them, or by its short question and then the answer said right after.
 3. Never put a `spotlight`, `laser`, `play_video` or `discussion` between the steps. Cues may follow after the last step.
 4. Never write `wb_open`, `wb_clear` or `wb_close`: the board is opened, wiped and closed for you.
 
 ### Drawing actions
 
-The board is 1000 wide and 562 high. Keep every drawing inside x 20–980 and y 20–542.
+The board is 1000 wide and starts 562 high. It grows downward as you write. Keep every drawing inside x 20–980, with y 20 or more. There is no bottom limit.
 
 - **Use the book's own notation.** When the book writes a formula with Latin letters (`y = mx + b`, `y - y_1 = m(x - x_1)`), draw every equation with `wb_draw_latex` in those same letters. Never turn a Latin letter into an Arabic one: no ص، س، م، ب for y, x, m, b, on the board or in the `text`. Write an equation as a text line only when the book itself prints it with Arabic letters.
 - `wb_draw_text` — one plain line of words, numbers and short labels: `{ "content": "نقطة المقطع: (0، 8)", "x": 60, "y": 40, "fontSize": 24 }`. At most 120 characters. No HTML, no entities, no `$`, no backslash, no TeX.
@@ -184,6 +184,9 @@ Every `text` must make full sense with the board removed. Never say "the board",
 - To join two drawings, draw `wb_draw_line` with `"from"` and `"to"` set to their names; you may add `"relation"` (`causal`, `logical`, `spatial`, `procedural`) and a short `"label"`.
 - To turn one formula into the next form in place, use `{ "type": "action", "name": "wb_transform", "params": { "elementId": "eq1", "kind": "equivalence", "latex": "2x = 6" } }`. `kind` is `equivalence` (same solutions), `approximation` (≈), `representation` (the same value written another way) or `geometric` (moving a drawing).
 - To place drawings, you may add `"region"`: `reference` (a top band kept for the rule), `work`, `graph`, or for a comparison `compare_right` (first) and `compare_left` (second). With a `region`, `x` and `y` are optional on a text, a formula or a table: leave them out and the drawing takes the next free place in its region.
+- When a column is full, continue below it. Do not squeeze lines together and do not shorten the explanation to fit.
+- When several drawings are parts of one thing, give each of them the same `groupId`, a short name you choose such as `graph1`. Examples: a graph with its axes, points and labels; the lines of one derivation; a diagram with its annotations; a table with its heading; the two sides of a comparison. Keep the same `groupId` when you add to that thing in a later step. Use a different `groupId` for a different thing. A drawing that stands alone needs none. `groupId` only says which drawings belong together. It places nothing, and you still write every position.
+- When a `text` turns to something that is already on the board, put a `wb_refer` action with that drawing's name where the explanation turns to it: right before the `text`, or between two drawings of the step. Use `elementIds` for drawings that belong together. Name only drawings made earlier on this slide, in an earlier step or earlier in this step. It draws nothing and never replaces a drawing. Every `text` still stands alone without the board.
 - To remove a temporary mark, use `wb_delete` with the drawing's name. Never remove the last step's result.
 - A formula is at most 160 characters. In this version it may also use `|x|`, `\\sin \\cos \\tan \\log \\ln`, `\\angle \\triangle \\parallel \\perp \\infty` and a prime (`f'(x)`). When a line needs any other symbol, write it in words with `wb_draw_text` or split it into shorter lines; never use a command that is not listed.
 - An Arabic label with a formula is two drawings: `wb_draw_text` for the words, then `wb_draw_latex` for the formula beside or under it.

@@ -2638,6 +2638,11 @@ export async function generateSceneActions(
             hasBoardTeaching: true,
             boardTeachingLead:
               boardPlanned !== null ? boardTeachingCommand(boardPlanned) : BOARD_TEACHING_OFFER,
+            // Vertical expandable whiteboard P3 (plan v1.4 §4.2): the checked board's guard
+            // applies no count cap and no bottom, so its two sentences say so. Every other
+            // board run keeps the sentences the snippet always carried.
+            boardStepRule: options.boardV16 ? BOARD_STEP_RULE_V16 : BOARD_STEP_RULE,
+            boardSizeRule: options.boardV16 ? BOARD_SIZE_RULE_V16 : BOARD_SIZE_RULE,
           }
         : {}),
       // GTP DG4-L5 (g5.v16 checked board): build order and progressive writing.
@@ -3200,6 +3205,26 @@ const BOARD_TEACHING_OFFER =
 function boardTeachingCommand(planned: string): string {
   return `The lesson plan chose the whiteboard for this slide: ${planned}. You MUST work it step by step on a whiteboard while you speak. This is required, not optional: an answer with no board steps is wrong.`;
 }
+
+/**
+ * The lecture whiteboard snippet's step sentence (`{{boardStepRule}}`) and size sentence
+ * (`{{boardSizeRule}}`). Every board run but the checked board keeps the sentences the
+ * snippet always carried, byte for byte.
+ */
+const BOARD_STEP_RULE =
+  'Then up to **6 steps**. A step is 1–4 drawing actions followed by the `text` that explains them, or by its short question and then the answer said right after. At most 12 drawings in all.';
+const BOARD_SIZE_RULE =
+  'The board is 1000 wide and 562 high. Keep every drawing inside x 20–980 and y 20–542.';
+
+/**
+ * Vertical expandable whiteboard P3 (plan v1.4 §4.2; the checked board, g5.v16): its guard
+ * applies no step or drawing count and no bottom, so the writer is told neither. The bounds
+ * that stay are the ones the guard and the Whiteboard Checker hold: x 20–980 and y 20 or more.
+ */
+const BOARD_STEP_RULE_V16 =
+  'Then as many steps as the explanation needs. A step is the drawing actions for one idea followed by the `text` that explains them, or by its short question and then the answer said right after.';
+const BOARD_SIZE_RULE_V16 =
+  'The board is 1000 wide and starts 562 high. It grows downward as you write. Keep every drawing inside x 20–980, with y 20 or more. There is no bottom limit.';
 
 /**
  * GTP final review fix 3: a parse result as its version may keep it, judged before the
