@@ -10,6 +10,10 @@ staff classroom player renders them. It is an evidence tool, not a test suite.
   validation records.
 - `capture-boards.spec.ts` opens the staff player and can answer the player's document read
   from such a dump (`BOARD_DOC_FILE`) or from the synthetic fixture (`BOARD_FIXTURE=1`).
+- `fixture-long-boards.ts` holds two long boards, of 60 and of 300 operations, served the
+  same way (`BOARD_FIXTURE=long`). They are in the expandable format, far higher than one
+  sheet: capture them only from a build whose player runs the expandable runtime. The same
+  file feeds the deterministic stress tests under `tests/`, so it is type-checked with them.
 
 In every case the data is the raw authoring document. No learner projection is applied: the
 `wb_*` board actions, the validation records and their evidence are all present. This is

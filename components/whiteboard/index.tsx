@@ -40,6 +40,8 @@ export function Whiteboard({ isOpen, onClose }: WhiteboardProps) {
   const lectureShown = shown.source === 'lecture';
   const { runtimeAuthoritative, whiteboard, clearing: isClearing } = shown;
   const elementCount = whiteboard?.elements?.length || 0;
+  // The canvas takes its runtime from the lecture's record; the tutor's board has none.
+  const lectureBoard = useCanvasStore.use.lectureBoard();
 
   useEffect(() => {
     const stageId = stage?.id;
@@ -210,6 +212,7 @@ export function Whiteboard({ isOpen, onClose }: WhiteboardProps) {
                 whiteboard={whiteboard}
                 clearing={isClearing}
                 onViewModifiedChange={setViewModified}
+                lectureBoard={lectureShown ? lectureBoard : null}
               />
             </div>
           </motion.div>

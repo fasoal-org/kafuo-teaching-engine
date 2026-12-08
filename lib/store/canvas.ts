@@ -4,6 +4,7 @@ import type { TextAttrs } from '@/lib/prosemirror/utils';
 import { defaultRichTextAttrs } from '@/lib/prosemirror/utils';
 import type { TextFormatPainter, ShapeFormatPainter, CreatingElement } from '@/lib/types/edit';
 import type { ActionTarget, PercentageGeometry } from '@/lib/types/action';
+import type { BoardBandIndex } from '@/lib/whiteboard/board-band-index';
 import type { Whiteboard } from '@openmaic/dsl';
 
 /**
@@ -55,6 +56,20 @@ export interface LectureBoardState {
    * forming part by part completes to its final value when it changes.
    */
   settle: number;
+  /**
+   * The runtime that opened the board: `expandable`, or absent for the legacy runtime. Only
+   * a record that says `expandable` holds the fields below and is drawn by the expandable
+   * branch of the canvas. Playback-local like the whole record: never persisted, never sent.
+   */
+  runtime?: 'expandable';
+  /** The board's height in logical units, from the state fold. Never less than the base sheet. */
+  extent?: number;
+  /** The teaching view: the top of the window, a logical `y`, from the state fold. */
+  view?: number;
+  /** The viewer may pan and zoom: true whenever the lecture is not playing. */
+  navigable?: boolean;
+  /** Which elements meet a vertical range, kept by the same write that changes an element. */
+  index?: BoardBandIndex;
 }
 
 /** Canvas selection intent shared by the narration timeline and edit dock. */

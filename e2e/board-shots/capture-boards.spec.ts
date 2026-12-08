@@ -28,6 +28,9 @@
  *   BOARD_STEPS      "0" = only the fully drawn board per scene (default: every step too)
  *   BOARD_FIXTURE    "1" = the synthetic Stage of `fixture-board-stage.ts`, served from
  *                    memory by route interception (nothing is stored anywhere)
+ *                    "long" = the 60- and 300-operation boards of `fixture-long-boards.ts`,
+ *                    served the same way. They are in the expandable format: capture them
+ *                    only from a build whose player runs the expandable runtime.
  *   BOARD_DOC_FILE   a JSON file holding the Stage's stored document (the document read's
  *                    body, e.g. a read-only psql dump). The browser's document read is
  *                    answered from it. For a Stage the API does not serve (no live
@@ -59,9 +62,11 @@ import { expect, test, type Locator, type Page } from '@playwright/test';
 
 import { createSettingsStorage } from '../fixtures/test-data/settings';
 import { FIXTURE_STAGE_ID, fixtureBoardDocument } from './fixture-board-stage';
+import { LONG_BOARD_STAGE_ID, fixtureLongBoardsDocument } from './fixture-long-boards';
 import { loopbackOrigin } from './loopback-origin';
 
-const FIXTURE = process.env.BOARD_FIXTURE === '1';
+const LONG_FIXTURE = process.env.BOARD_FIXTURE === 'long';
+const FIXTURE = process.env.BOARD_FIXTURE === '1' || LONG_FIXTURE;
 const DOC_FILE = process.env.BOARD_DOC_FILE ?? '';
 const OUT_DIR = path.resolve(
   process.cwd(),
@@ -204,13 +209,16 @@ test('capture every lecture whiteboard of the stage', async ({ page, baseURL }) 
   const started = Date.now();
   // A document served from memory (the synthetic fixture, or a stored document's dump).
   let served: { stage?: { id?: string }; scenes?: StoredScene[] } | null = null;
-  if (FIXTURE) served = fixtureBoardDocument() as typeof served;
+  if (LONG_FIXTURE) served = fixtureLongBoardsDocument() as typeof served;
+  else if (FIXTURE) served = fixtureBoardDocument() as typeof served;
   else if (DOC_FILE) {
     served = JSON.parse(await fs.readFile(path.resolve(process.cwd(), DOC_FILE), 'utf8'));
   }
-  const STAGE_ID = FIXTURE
-    ? FIXTURE_STAGE_ID
-    : (served?.stage?.id ?? process.env.BOARD_STAGE_ID ?? '');
+  const STAGE_ID = LONG_FIXTURE
+    ? LONG_BOARD_STAGE_ID
+    : FIXTURE
+      ? FIXTURE_STAGE_ID
+      : (served?.stage?.id ?? process.env.BOARD_STAGE_ID ?? '');
   expect(STAGE_ID, 'set BOARD_STAGE_ID (or BOARD_DOC_FILE, or BOARD_FIXTURE=1)').not.toBe('');
   // Loopback only, whichever config ran this spec: nothing below runs for another origin.
   const origin = loopbackOrigin(baseURL ?? 'http://localhost:3005');
@@ -369,7 +377,13 @@ test('capture every lecture whiteboard of the stage', async ({ page, baseURL }) 
   const summary = {
     stageId: STAGE_ID,
     baseURL: origin,
-    documentSource: FIXTURE ? 'synthetic fixture' : DOC_FILE ? `file ${DOC_FILE}` : 'api',
+    documentSource: LONG_FIXTURE
+      ? 'synthetic fixture (long boards)'
+      : FIXTURE
+        ? 'synthetic fixture'
+        : DOC_FILE
+          ? `file ${DOC_FILE}`
+          : 'api',
     capturedAt: new Date().toISOString(),
     scenes: scenes.length,
     scenesWithBoard: withBoard.length,

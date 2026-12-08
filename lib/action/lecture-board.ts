@@ -7,6 +7,14 @@
 import type { PPTElement, Whiteboard } from '@openmaic/dsl';
 import { generateId } from '@/lib/api/stage-api-defaults';
 import { useCanvasStore, type LectureBoardState } from '@/lib/store/canvas';
+import {
+  EMPTY_BOARD_BAND_INDEX,
+  addToBoardBandIndex,
+  buildBoardBandIndex,
+  removeFromBoardBandIndex,
+  replaceInBoardBandIndex,
+  type BoardBandIndex,
+} from '@/lib/whiteboard/board-band-index';
 
 /**
  * Owner, 22 Nov 2026 («the teacher voice is delayed than the board writing»): the lecture
@@ -36,9 +44,29 @@ function patch(change: Partial<LectureBoardState>): void {
   if (board) write({ ...board, ...change });
 }
 
-function setElements(elements: PPTElement[]): void {
+/**
+ * The board's elements become `elements`. `reindex` says what the change does to the band
+ * index of an expandable record: it runs in this same write, so the index never lags the
+ * elements, and it never runs for a legacy record, which has no index.
+ */
+function setElements(
+  elements: PPTElement[],
+  reindex?: (index: BoardBandIndex) => BoardBandIndex,
+): void {
   const board = current();
-  if (board) write({ ...board, whiteboard: { ...board.whiteboard, elements } });
+  if (!board) return;
+  const next = { ...board, whiteboard: { ...board.whiteboard, elements } };
+  write(
+    board.runtime === 'expandable' && reindex
+      ? { ...next, index: reindex(board.index ?? buildBoardBandIndex(board.whiteboard.elements)) }
+      : next,
+  );
+}
+
+/** The record when the expandable runtime opened it. A legacy record takes no write below. */
+function expandableBoard(): LectureBoardState | null {
+  const board = current();
+  return board?.runtime === 'expandable' ? board : null;
 }
 
 function emptyWhiteboard(): Whiteboard {
@@ -102,21 +130,58 @@ export function lectureBoardElements(): readonly PPTElement[] | null {
 export function addLectureBoardElement(element: PPTElement): void {
   const elements = lectureBoardElements();
   if (!elements) return;
-  setElements([...elements, { ...element, id: element.id || generateId(element.type) }]);
+  const added = { ...element, id: element.id || generateId(element.type) };
+  setElements([...elements, added], (index) => addToBoardBandIndex(index, added));
 }
 
 export function updateLectureBoardElement(element: PPTElement): void {
   const elements = lectureBoardElements();
-  if (elements) setElements(elements.map((el) => (el.id === element.id ? element : el)));
+  if (!elements) return;
+  setElements(
+    elements.map((el) => (el.id === element.id ? element : el)),
+    // A transform or a re-routed connector is registered again; an id the board does not
+    // hold changes nothing.
+    (index) =>
+      elements.some((el) => el.id === element.id) ? replaceInBoardBandIndex(index, element) : index,
+  );
 }
 
 export function deleteLectureBoardElement(elementId: string): void {
   const elements = lectureBoardElements();
-  if (elements) setElements(elements.filter((el) => el.id !== elementId));
+  if (!elements) return;
+  setElements(
+    elements.filter((el) => el.id !== elementId),
+    (index) => removeFromBoardBandIndex(index, elementId),
+  );
 }
 
+/** A clear: no drawing is left. The expandable board keeps the height it reached. */
 export function emptyLectureBoard(): void {
-  setElements([]);
+  setElements([], () => EMPTY_BOARD_BAND_INDEX);
+}
+
+/**
+ * The expandable board's height, from the state fold. A value that is not a finite number
+ * is not applied: the last valid height is kept.
+ */
+export function setLectureBoardExtent(extent: number): void {
+  const board = expandableBoard();
+  if (board && Number.isFinite(extent) && board.extent !== extent) patch({ extent });
+}
+
+/**
+ * The expandable board's teaching view, from the state fold. A value that is not a finite
+ * number is not applied: the last valid view is kept.
+ */
+export function setLectureBoardView(view: number): void {
+  const board = expandableBoard();
+  if (board && Number.isFinite(view) && board.view !== view) patch({ view });
+}
+
+/** Whether the viewer may pan and zoom the expandable board: whenever the lecture is not playing. */
+export function setLectureBoardNavigable(navigable: boolean): void {
+  const board = expandableBoard();
+  if (board && board.navigable !== navigable) patch({ navigable });
 }
 
 /**
