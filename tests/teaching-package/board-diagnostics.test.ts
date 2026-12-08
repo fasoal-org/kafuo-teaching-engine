@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   ensureBoardDiagnosticsSchema,
+  ensureBoardDiagnosticsSchemaSafely,
   listBoardDiagnostics,
   recordBoardDiagnostics,
   recordBoardDiagnosticsSafely,
@@ -17,9 +18,24 @@ import {
 
 import { assertJsonValue } from '../../packages/@openmaic/storage/src/runtime/json-value';
 
+const logs = vi.hoisted(() => ({ warn: [] as string[] }));
 vi.mock('@/lib/logger', () => ({
-  createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
+  createLogger: () => ({
+    info: vi.fn(),
+    warn: (message: string) => logs.warn.push(message),
+    error: vi.fn(),
+    debug: vi.fn(),
+  }),
 }));
+
+/** Stands for board text that a database error could echo back. */
+const MARKER = 'BOARD-TEXT y = 2x + 3';
+/** A database whose every statement fails with `error`. */
+const failing = (error: unknown) =>
+  ({ query: async () => Promise.reject(error) }) as unknown as Queryable;
+/** All a diagnostics log line may be: a fixed code, a bounded id, a code or a class name. */
+const SAFE_LINE =
+  /^BOARD_DIAGNOSTICS_(NOT_RECORDED scene=([A-Za-z0-9_.:-]{1,80}|\?)|SCHEMA_UNAVAILABLE) (code=[0-9A-Z]{5}|error=[A-Za-z0-9_]{1,40})$/;
 
 const input = (patch: Partial<BoardDiagnosticInput> = {}): BoardDiagnosticInput => ({
   tenantId: 'tenant-a',
@@ -54,6 +70,7 @@ describe('teaching_package_board_diagnostics', () => {
   let pool: Queryable;
 
   beforeEach(async () => {
+    logs.warn.length = 0;
     db = new PGlite();
     await db.waitReady;
     pool = db as unknown as Queryable;
@@ -191,5 +208,120 @@ describe('teaching_package_board_diagnostics', () => {
     ).resolves.toBe(0);
     const rows = await listBoardDiagnostics(pool, { tenantId: 'tenant-a', attemptId: 'attempt-1' });
     expect(rows.map((row) => row.sceneId).sort()).toEqual(['scene-3', 'scene-5']);
+  });
+
+  // Review of the 8 Dec 2026 baseline (B2): a database error message can echo the values of
+  // the failed statement, and the values of this table are stored authoring evidence.
+  it('an insert failure is skipped and its log line never carries the database message or a value', async () => {
+    const boardText = input({
+      sceneTitle: MARKER,
+      evidence: [{ source: 'validator', original: { latex: MARKER } }],
+    });
+    // A database error with its SQLSTATE: the code is logged, the message and detail are not.
+    await expect(
+      recordBoardDiagnosticsSafely(
+        () =>
+          failing(
+            Object.assign(new Error(`invalid input for column record: ${MARKER}`), {
+              code: '22P02',
+              detail: MARKER,
+            }),
+          ),
+        [boardText],
+      ),
+    ).resolves.toBe(0);
+    // A `code` that is no SQLSTATE is not trusted: the error's class is logged instead.
+    await expect(
+      recordBoardDiagnosticsSafely(
+        () => failing(Object.assign(new TypeError(MARKER), { code: MARKER })),
+        [boardText],
+      ),
+    ).resolves.toBe(0);
+    // Not an Error at all, and an error that cannot even be read.
+    await expect(recordBoardDiagnosticsSafely(() => failing(MARKER), [boardText])).resolves.toBe(0);
+    const unreadable = new Proxy(
+      {},
+      {
+        get: () => {
+          throw new Error(MARKER);
+        },
+      },
+    );
+    await expect(
+      recordBoardDiagnosticsSafely(() => failing(unreadable), [boardText]),
+    ).resolves.toBe(0);
+    // An id is logged as id characters only, bounded; without one, `?`.
+    await expect(
+      recordBoardDiagnosticsSafely(
+        () => failing(new Error(MARKER)),
+        [
+          input({ sceneId: `scene 5\n${'x'.repeat(300)}` }),
+          input({ sceneId: null, outlineId: 'o-9' }),
+          input({ sceneId: null, outlineId: null }),
+        ],
+      ),
+    ).resolves.toBe(0);
+    // The real database: a row it refuses (the operation check) with board text in it.
+    await expect(
+      recordBoardDiagnosticsSafely(
+        () => pool,
+        [input({ operation: MARKER as never, sceneTitle: MARKER })],
+      ),
+    ).resolves.toBe(0);
+
+    expect(logs.warn).toEqual([
+      'BOARD_DIAGNOSTICS_NOT_RECORDED scene=scene-3 code=22P02',
+      'BOARD_DIAGNOSTICS_NOT_RECORDED scene=scene-3 error=TypeError',
+      'BOARD_DIAGNOSTICS_NOT_RECORDED scene=scene-3 error=String',
+      'BOARD_DIAGNOSTICS_NOT_RECORDED scene=scene-3 error=unknown',
+      `BOARD_DIAGNOSTICS_NOT_RECORDED scene=scene5${'x'.repeat(74)} error=Error`,
+      'BOARD_DIAGNOSTICS_NOT_RECORDED scene=o-9 error=Error',
+      'BOARD_DIAGNOSTICS_NOT_RECORDED scene=? error=Error',
+      // PostgreSQL's own check_violation.
+      'BOARD_DIAGNOSTICS_NOT_RECORDED scene=scene-3 code=23514',
+    ]);
+    for (const line of logs.warn) {
+      expect(line).toMatch(SAFE_LINE);
+      expect(line).not.toContain(MARKER);
+    }
+    expect(
+      await listBoardDiagnostics(pool, { tenantId: 'tenant-a', attemptId: 'attempt-1' }),
+    ).toEqual([]);
+  });
+
+  it('the safe schema call never throws: a failure is logged as a code only and answered `false`', async () => {
+    await expect(ensureBoardDiagnosticsSchemaSafely(pool)).resolves.toBe(true);
+    expect(logs.warn).toEqual([]);
+
+    await expect(
+      ensureBoardDiagnosticsSchemaSafely(
+        failing(
+          Object.assign(new Error(`permission denied near ${MARKER}`), {
+            code: '42501',
+            detail: MARKER,
+          }),
+        ),
+      ),
+    ).resolves.toBe(false);
+    await expect(ensureBoardDiagnosticsSchemaSafely(failing(new RangeError(MARKER)))).resolves.toBe(
+      false,
+    );
+    await expect(
+      ensureBoardDiagnosticsSchemaSafely(
+        failing(Object.assign(new Error(MARKER), { code: MARKER })),
+      ),
+    ).resolves.toBe(false);
+    await expect(ensureBoardDiagnosticsSchemaSafely(failing(null))).resolves.toBe(false);
+
+    expect(logs.warn).toEqual([
+      'BOARD_DIAGNOSTICS_SCHEMA_UNAVAILABLE code=42501',
+      'BOARD_DIAGNOSTICS_SCHEMA_UNAVAILABLE error=RangeError',
+      'BOARD_DIAGNOSTICS_SCHEMA_UNAVAILABLE error=Error',
+      'BOARD_DIAGNOSTICS_SCHEMA_UNAVAILABLE error=unknown',
+    ]);
+    for (const line of logs.warn) {
+      expect(line).toMatch(SAFE_LINE);
+      expect(line).not.toContain(MARKER);
+    }
   });
 });

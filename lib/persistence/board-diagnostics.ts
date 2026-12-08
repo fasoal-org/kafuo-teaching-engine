@@ -7,7 +7,9 @@
  * Written right after the validation screen runs for the scene, on its own statement,
  * OUTSIDE the package save: a run that fails later keeps its rows. The write is
  * best-effort (`recordBoardDiagnosticsSafely` never throws), so losing evidence can never
- * fail a generation.
+ * fail a generation. The table is optional too: the server bootstrap creates it through
+ * `ensureBoardDiagnosticsSchemaSafely`, which never throws, so shared persistence starts
+ * (and its pool stays open) without it.
  *
  * Standalone table: no foreign key (an attempt row may be released while its diagnostics
  * are still read), tenant-scoped, append-only by use. Reviewer and engineer facing only:
@@ -56,6 +58,47 @@ export const BOARD_DIAGNOSTICS_SCHEMA = [
 
 export async function ensureBoardDiagnosticsSchema(queryable: Queryable): Promise<void> {
   for (const statement of BOARD_DIAGNOSTICS_SCHEMA) await queryable.query(statement);
+}
+
+/**
+ * All a log line may say about a failure here: the five-character SQLSTATE the database
+ * gave (`code=42501`), else the error's class (`error=TypeError`). Never the message: a
+ * database message can echo the statement's values, and the values of this table are
+ * stored authoring evidence. Bounded, and it never throws (it runs inside a `catch`).
+ */
+function failureLabel(error: unknown): string {
+  try {
+    const code = (error as { code?: unknown } | null | undefined)?.code;
+    if (typeof code === 'string' && /^[0-9A-Z]{5}$/.test(code)) return `code=${code}`;
+    const name = (error as { constructor?: { name?: unknown } } | null | undefined)?.constructor
+      ?.name;
+    const safe = typeof name === 'string' ? name.replace(/[^A-Za-z0-9_]/g, '').slice(0, 40) : '';
+    if (safe) return `error=${safe}`;
+  } catch {
+    // An error that cannot be read still gets a fixed label.
+  }
+  return 'error=unknown';
+}
+
+/** A scene or outline id as a log line may carry it: id characters only, bounded. */
+const logId = (value: unknown): string =>
+  (typeof value === 'string' ? value.replace(/[^A-Za-z0-9_.:-]/g, '').slice(0, 80) : '') || '?';
+
+/**
+ * {@link ensureBoardDiagnosticsSchema} that never throws. The diagnostics table is optional:
+ * when it cannot be created the failure is logged (a fixed code and {@link failureLabel}
+ * only) and the caller goes on, so it can never fail or close shared persistence. Returns
+ * whether the schema is in place; without it every later write is skipped the same way by
+ * {@link recordBoardDiagnosticsSafely}.
+ */
+export async function ensureBoardDiagnosticsSchemaSafely(queryable: Queryable): Promise<boolean> {
+  try {
+    await ensureBoardDiagnosticsSchema(queryable);
+    return true;
+  } catch (error) {
+    log.warn(`BOARD_DIAGNOSTICS_SCHEMA_UNAVAILABLE ${failureLabel(error)}`);
+    return false;
+  }
 }
 
 export interface BoardDiagnosticInput {
@@ -144,7 +187,8 @@ export async function recordBoardDiagnostics(
 
 /**
  * {@link recordBoardDiagnostics} that never throws: a failure to keep evidence is logged
- * (ids and the error only, never board text) and the caller goes on.
+ * (the scene or outline id and {@link failureLabel} only: never the error's message, never
+ * a value, never board text) and the caller goes on.
  */
 export async function recordBoardDiagnosticsSafely(
   queryable: () => Promise<Queryable> | Queryable,
@@ -156,11 +200,8 @@ export async function recordBoardDiagnosticsSafely(
       await recordBoardDiagnostics(await queryable(), input);
       written += 1;
     } catch (error) {
-      log.warn(
-        `BOARD_DIAGNOSTICS_NOT_RECORDED scene=${input.sceneId ?? input.outlineId ?? '?'}: ${
-          error instanceof Error ? error.message.slice(0, 200) : 'unknown error'
-        }`,
-      );
+      const scene = logId(input.sceneId ?? input.outlineId);
+      log.warn(`BOARD_DIAGNOSTICS_NOT_RECORDED scene=${scene} ${failureLabel(error)}`);
     }
   }
   return written;

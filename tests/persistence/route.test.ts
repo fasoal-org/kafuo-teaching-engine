@@ -32,7 +32,7 @@ describe('embedded persistence route', () => {
     }));
     // Lecture board diagnostics (7 Dec 2026), created by the same bootstrap.
     vi.doMock('@/lib/persistence/board-diagnostics', () => ({
-      ensureBoardDiagnosticsSchema: vi.fn().mockResolvedValue(undefined),
+      ensureBoardDiagnosticsSchemaSafely: vi.fn().mockResolvedValue(true),
     }));
     vi.doMock('@/lib/persistence/tutor-runtime', () => ({
       ensureTutorRuntimeSchema: vi.fn().mockResolvedValue(undefined),
