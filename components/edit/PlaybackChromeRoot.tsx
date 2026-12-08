@@ -19,13 +19,16 @@ import { Header } from '@/components/header';
 import { CanvasArea } from '@/components/canvas/canvas-area';
 import { Roundtable } from '@/components/roundtable';
 import { PlaybackEngine, computePlaybackView, shouldAutoResumeLecture } from '@/lib/playback';
-import type { EngineMode, TriggerEvent, Effect } from '@/lib/playback';
+import type { EngineMode, PlaybackEngineCallbacks, TriggerEvent, Effect } from '@/lib/playback';
 import type { ActivityEvent, AuthoredPauseEvent } from '@/lib/playback/types';
 import { ActivityPanel } from '@/components/scene-renderers/activity-panel';
 import { authoredRecheckIdOf } from '@/lib/interaction/activity';
 import { AuthoredPausePanel } from '@/components/scene-renderers/authored-pause-panel';
 import { HeldScenePanel } from '@/components/scene-renderers/held-scene-panel';
-import { isLearnerDeliveryStage } from '@/lib/classroom/stage-ownership-signal';
+import {
+  isLearnerDeliveryStage,
+  lectureBoardRuntimeFor,
+} from '@/lib/classroom/stage-ownership-signal';
 import {
   LEARNER_CHANGED_EVENT,
   loadPauseEndedScenes,
@@ -1045,16 +1048,26 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
         const widgetSendMessage = (type: string, payload: Record<string, unknown>) =>
           useWidgetIframeStore.getState().getSendMessage(sceneIdForWidget)?.(type, payload);
 
+        // Expandable whiteboard (plan §4.14, §4.9): the runtime provider of BOTH engines. It
+        // reads the session's selection for this Stage when an engine asks, which is once at
+        // the start of each board lifetime, so a stage-meta answer that arrives after the
+        // engines exist applies from the next lifetime and never inside one. No answer, or one
+        // that could not be fetched, is the legacy runtime. The canvas is given nothing: it
+        // reads the runtime from the board record the engines open.
+        const lectureBoardRuntime = () => lectureBoardRuntimeFor(playbackStageId ?? '');
+
         // Create ActionEngine for playback (with audioPlayer for TTS and widget messaging)
         const actionEngine = new ActionEngine(
           useStageStore,
           audioPlayerRef.current,
           widgetSendMessage,
           currentScene.id, // W2: its lecture board writes stop when another scene is current
+          lectureBoardRuntime,
         );
 
-        // Create new PlaybackEngine
-        const engine = new PlaybackEngine([currentScene], actionEngine, audioPlayerRef.current, {
+        // Create new PlaybackEngine. Its callbacks are named first so that the runtime
+        // provider can follow them without moving a line of them.
+        const playbackCallbacks: PlaybackEngineCallbacks = {
           onModeChange: (mode) => {
             setEngineMode(mode);
           },
@@ -1278,7 +1291,14 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
               }, 1500);
             }
           },
-        });
+        };
+        const engine = new PlaybackEngine(
+          [currentScene],
+          actionEngine,
+          audioPlayerRef.current,
+          playbackCallbacks,
+          lectureBoardRuntime,
+        );
 
         engineRef.current = engine;
         activeSceneIdRef.current = currentScene.id;

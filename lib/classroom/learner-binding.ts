@@ -260,6 +260,9 @@ export function noteLearnerChanged(
         isOwner: result.meta.isOwner,
         learnerDelivery: result.meta.learnerDelivery,
         learnerKey: result.meta.learnerKey ?? null,
+        // Expandable whiteboard (plan §4.14): this answer's own selection, stated every time,
+        // so an answer without it clears the one an earlier answer recorded.
+        lectureBoardRuntime: result.meta.lectureBoardRuntime,
       });
     } else if (result.outcome === 'absent') {
       noteStageOwnership(stageId, true, null);

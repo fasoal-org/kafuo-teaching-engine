@@ -27,7 +27,11 @@ import { NextResponse } from 'next/server';
 import { isServerPersistenceConfigured } from '@/lib/config/feature-flags';
 import { resolveStageAccess } from '@/lib/server/stage-access';
 import { withRequestOwnerId } from '@/lib/server/agent-runtime/with-owner';
-import { browserLearnerRef, readEditorGrant } from '@/lib/server/teaching-package/editor-grant';
+import {
+  browserLearnerRef,
+  readEditorGrant,
+  type VerifiedEditorGrant,
+} from '@/lib/server/teaching-package/editor-grant';
 import {
   hasValidAccessCookie,
   holdsTenantEditorGrant,
@@ -45,6 +49,56 @@ function noStore(headers: Headers): Headers {
   const out = new Headers(headers);
   out.set('Cache-Control', 'no-store');
   return out;
+}
+
+/**
+ * Vertical expandable whiteboard, plan §4.14 (WB-09): whether the grant this request holds
+ * for the Stage selects the expandable player runtime. True only when all three hold:
+ *
+ * - the grant is an `edit` or a `preview` grant. Decided from the signed purpose, never
+ *   from the capability: a learner grant (staff preview included, which is selected by its
+ *   document read), a grant minted before the purpose existed and a request without a
+ *   grant are `false`, and nothing is looked up for them;
+ * - the Stage belongs to the grant's tenant (`stageBelongsToTenant`, the check the document
+ *   route applies to every grant);
+ * - the grant's own version, read in the grant's own tenant, still names this Stage as its
+ *   current one, and its Teaching Model is the development version (g5.v16). A regeneration
+ *   can point a draft at another Stage under another model, so the row describes the Stage
+ *   only while it names it.
+ *
+ * Contained: a lookup that throws, no such version row, another Stage and another model are
+ * all `false`. Nothing here can change another field of the answer, or its status.
+ *
+ * The answer selects a player and authorizes nothing: board actions reach a client only in
+ * the document read, under that route's own checks. It is built per request and never stored.
+ */
+async function selectsExpandableBoardRuntime(
+  grant: VerifiedEditorGrant | null,
+  stageId: string,
+): Promise<boolean> {
+  if (!grant || (grant.purpose !== 'edit' && grant.purpose !== 'preview')) return false;
+  try {
+    const [
+      { readVersion, stageBelongsToTenant },
+      { getServerPersistenceProvider },
+      { allowsDevelopmentVisualActions },
+    ] = await Promise.all([
+      import('@/lib/persistence/teaching-package'),
+      import('@/lib/persistence/server-provider'),
+      import('@/lib/server/teaching-package/development-visual-actions'),
+    ]);
+    const { pool } = await getServerPersistenceProvider(process.env.DATABASE_URL ?? '');
+    if (!(await stageBelongsToTenant(pool, stageId, grant.tenantId))) return false;
+    const version = await readVersion(pool, grant.versionId, { tenantId: grant.tenantId });
+    return (
+      version !== null &&
+      version.tenantId === grant.tenantId &&
+      version.currentStageId === stageId &&
+      allowsDevelopmentVisualActions(version.teachingModel)
+    );
+  } catch {
+    return false;
+  }
 }
 
 export async function GET(req: NextRequest, { params }: Params) {
@@ -106,6 +160,9 @@ export async function GET(req: NextRequest, { params }: Params) {
         }
       }
       const isOwner = access.ownerId === ownerId || editorWriteCounts;
+      // Expandable whiteboard (plan §4.14): asked after every other fact is settled, and it
+      // cannot throw, so a failed lookup leaves the answer below exactly as it was.
+      const expandableBoardRuntime = await selectsExpandableBoardRuntime(editorGrant, stageId);
 
       return NextResponse.json(
         {
@@ -128,6 +185,9 @@ export async function GET(req: NextRequest, { params }: Params) {
                 learnerRef: browserLearnerRef(editorGrant.tenantId, editorGrant.student.studentRef),
               }
             : {}),
+          // Expandable whiteboard (plan §4.14): the player runtime of an authoring session on a
+          // g5.v16 package. Absent in every other case, and absent means the legacy runtime.
+          ...(expandableBoardRuntime ? { lectureBoardRuntime: 'expandable' as const } : {}),
           // Which layer answered. Diagnostic only — the client must not branch
           // on it.
           source: access.source,

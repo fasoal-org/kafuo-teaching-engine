@@ -29,6 +29,12 @@ export interface StageMetaView {
    * lessons); `null` otherwise. Decides only whether another partition is another learner's.
    */
   learnerRef?: string | null;
+  /**
+   * Vertical expandable whiteboard (plan §4.14): the server selected the expandable player
+   * runtime for this session. Present only when the answer holds that exact string; absent
+   * means the legacy runtime. It selects a player and authorizes nothing.
+   */
+  lectureBoardRuntime?: 'expandable';
   /** Which layer answered. Diagnostic only — nothing may branch on it. */
   source?: string;
 }
@@ -74,6 +80,9 @@ export async function fetchStageMeta(
           body.learnerDelivery === true && typeof body.learnerRef === 'string'
             ? body.learnerRef
             : null,
+        ...(body.lectureBoardRuntime === 'expandable'
+          ? { lectureBoardRuntime: 'expandable' as const }
+          : {}),
         ...(typeof body.source === 'string' ? { source: body.source } : {}),
       },
     };

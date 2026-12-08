@@ -15,6 +15,8 @@
  * visitor path, so a plain per-stage last-write record is sufficient.
  */
 
+import type { LectureBoardRuntime } from '@/lib/action/lecture-board';
+
 import type { StageMetaResult } from './stage-meta-client';
 
 export interface StageAccessSignal {
@@ -26,6 +28,35 @@ export interface StageAccessSignal {
    * binding every learner post carries. Absent outside a learner grant.
    */
   learnerKey?: string | null;
+  /**
+   * Vertical expandable whiteboard (plan §4.14): the stage-meta answer selected the
+   * expandable player runtime for this session (an authoring grant on a g5.v16 package).
+   * Absent = not selected. Every stage-meta answer states it again, so an answer without
+   * it clears an earlier one. Read only through {@link lectureBoardRuntimeFor}.
+   */
+  lectureBoardRuntime?: 'expandable';
+}
+
+/**
+ * Vertical expandable whiteboard (plan §4.14, §4.9): the player runtime the server selected
+ * for the session on `stageId`. The ONE reader of the session's selection: the engines'
+ * runtime provider calls it when a board lifetime starts, and nothing else decides a
+ * runtime. Nothing reads a value of that name from a document, a scene or a URL.
+ *
+ * `expandable` only when the most recent stage-meta answer for the Stage carried the
+ * selection. No answer yet, an answer that could not be fetched, a 404 and an answer without
+ * the field are all `legacy`. Read now, never remembered by a caller: an answer that arrives
+ * after a board lifetime started applies from the next lifetime.
+ *
+ * A Staff Preview session (a learner grant) gets no selection from stage-meta. Its selection
+ * is its document read's (plan §4.10), which joins this reader as a second source recorded
+ * on its own: the stage-meta record is replaced by every stage-meta answer, so a selection
+ * kept inside it would be lost to the next one.
+ */
+export function lectureBoardRuntimeFor(stageId: string): LectureBoardRuntime {
+  return getStageAccessSignal(stageId)?.lectureBoardRuntime === 'expandable'
+    ? 'expandable'
+    : 'legacy';
 }
 
 /**

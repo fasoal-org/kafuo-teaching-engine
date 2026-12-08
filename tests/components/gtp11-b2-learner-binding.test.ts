@@ -25,6 +25,8 @@ import {
 } from '@/lib/classroom/learner-binding';
 import { fetchStageMeta } from '@/lib/classroom/stage-meta-client';
 import {
+  getStageAccessSignal,
+  lectureBoardRuntimeFor,
   noteStageOwnership,
   resetStageOwnershipSignals,
   stageLearnerKey,
@@ -317,5 +319,70 @@ describe('B2: sign-out purge; legacy unscoped quiz state never adopted', () => {
     );
     await noteLearnerChanged(STAGE, answer as never);
     expect(stageLearnerKey(STAGE)).toBe(KEY_B);
+  });
+});
+
+/**
+ * Vertical expandable whiteboard, plan §4.14: the stage-meta answer read again after a
+ * learner change is the second writer of the session signal. It states the player runtime
+ * selection every time: an answer that carries it records it, an answer without it clears
+ * the one an earlier answer recorded, and the other facts are recorded as before.
+ */
+describe('expandable whiteboard: a re-asked stage-meta answer passes the runtime selection on', () => {
+  const answering = (extra: Record<string, unknown> = {}) =>
+    vi.fn(async () =>
+      Response.json({ isOwner: false, learnerDelivery: true, learnerKey: KEY_A, ...extra }),
+    ) as never;
+
+  it('an answer with the selection records it, beside the facts it always recorded', async () => {
+    expect(lectureBoardRuntimeFor(STAGE)).toBe('legacy');
+    await noteLearnerChanged(STAGE, answering({ lectureBoardRuntime: 'expandable' }));
+    expect(lectureBoardRuntimeFor(STAGE)).toBe('expandable');
+    expect(getStageAccessSignal(STAGE)).toEqual({
+      isOwner: false,
+      learnerDelivery: true,
+      learnerKey: KEY_A,
+      lectureBoardRuntime: 'expandable',
+    });
+  });
+
+  it('an answer without it clears the selection an earlier answer recorded', async () => {
+    noteStageOwnership(STAGE, true, {
+      isOwner: false,
+      learnerDelivery: true,
+      learnerKey: KEY_A,
+      lectureBoardRuntime: 'expandable',
+    });
+    expect(lectureBoardRuntimeFor(STAGE)).toBe('expandable');
+    await noteLearnerChanged(STAGE, answering());
+    expect(lectureBoardRuntimeFor(STAGE)).toBe('legacy');
+    // What the answer always recorded is recorded as before.
+    expect(getStageAccessSignal(STAGE)).toEqual({
+      isOwner: false,
+      learnerDelivery: true,
+      learnerKey: KEY_A,
+    });
+    expect(stageLearnerKey(STAGE)).toBe(KEY_A);
+  });
+
+  it('a value that is not the exact string records no selection', async () => {
+    for (const value of ['EXPANDABLE', 'expandable ', true, 1]) {
+      await noteLearnerChanged(STAGE, answering({ lectureBoardRuntime: value }));
+      expect(lectureBoardRuntimeFor(STAGE), String(value)).toBe('legacy');
+    }
+  });
+
+  it('an answer dropped as stale (the learner changed in flight) records no selection', async () => {
+    const answer = vi.fn(async () => {
+      signIn(KEY_B); // the browser's learner changes while the question is in flight
+      return Response.json({
+        isOwner: false,
+        learnerDelivery: true,
+        learnerKey: KEY_A,
+        lectureBoardRuntime: 'expandable',
+      });
+    });
+    await noteLearnerChanged(STAGE, answer as never);
+    expect(lectureBoardRuntimeFor(STAGE)).toBe('legacy');
   });
 });

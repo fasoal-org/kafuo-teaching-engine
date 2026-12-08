@@ -111,6 +111,11 @@ export default function ClassroomDetailPage() {
               learnerDelivery: result.meta.learnerDelivery,
               // GTP fix-plan V1.1 B2: the Stage grant's own learner key (the panels' binding).
               learnerKey: result.meta.learnerKey ?? null,
+              // Expandable whiteboard (plan §4.14): the session's player runtime, when the
+              // server selected one. The engines read it at the start of a board lifetime.
+              ...(result.meta.lectureBoardRuntime
+                ? { lectureBoardRuntime: result.meta.lectureBoardRuntime }
+                : {}),
             });
             // B2: a sign-out or another learner's sign-in on this browser purges every other
             // learner partition (activity entries, quiz outbox, draft journals).
