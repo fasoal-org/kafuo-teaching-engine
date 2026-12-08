@@ -624,14 +624,7 @@ export async function insertOneScene(input: InsertOneSceneInput): Promise<Insert
     screenLectureBoardValidation(assembled, {
       mode: checkedBoard ? 'enforce' : 'warn-only',
       sourceTexts: input.boardSourceTexts ?? [],
-      // Owner, 7 Dec 2026: `boardSourceTexts` are the inserted slide's own chosen units,
-      // so they are the formula rule's trusted texts as they stand.
-      ...(checkedBoard
-        ? {
-            trustedSourceTexts: input.boardSourceTexts ?? null,
-            ...(input.onBoardReport ? { onReport: input.onBoardReport } : {}),
-          }
-        : {}),
+      ...(checkedBoard && input.onBoardReport ? { onReport: input.onBoardReport } : {}),
       subjectCode: stage.subjectCode ?? null,
       guardFindings: boardGuardFindings,
     });

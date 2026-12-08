@@ -182,7 +182,6 @@ import {
 } from '@/lib/server/teaching-package/check-quiz-keys';
 import { screenLectureBoardSacredText } from '@/lib/server/teaching-package/lecture-board-sacred-screen';
 import {
-  ownSourceUnitTexts,
   screenLectureBoardValidation,
   type BoardGuardFindingsInput,
   type LectureBoardScreenReport,
@@ -384,20 +383,7 @@ function sacredScreenedBoard(
     screenLectureBoardValidation(copy, {
       mode: checkedBoard ? 'enforce' : 'warn-only',
       sourceTexts: (input.sourceUnits ?? []).map((unit) => unit.text),
-      // Owner, 7 Dec 2026: the formula rule trusts the slide's own units (all the given
-      // units when the slide names none).
-      ...(checkedBoard
-        ? {
-            trustedSourceTexts: ownSourceUnitTexts(
-              candidate.sourceContentUnitIds ??
-                input.outlineSnapshot?.outlines.find(
-                  (outline) => outline.id === candidate.outlineId,
-                )?.sourceContentUnitIds,
-              input.sourceUnits,
-            ),
-            ...(input.onBoardReport ? { onReport: input.onBoardReport } : {}),
-          }
-        : {}),
+      ...(checkedBoard && input.onBoardReport ? { onReport: input.onBoardReport } : {}),
       subjectCode: input.stage.subjectCode ?? null,
       guardFindings: guardFindings ?? null,
     });

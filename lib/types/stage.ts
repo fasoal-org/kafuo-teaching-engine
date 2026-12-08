@@ -236,7 +236,7 @@ export interface SceneBoardEvidence {
   /** `guard`: the g5.v16 board guard (before the screen); `validator`: the board validators. */
   source: 'guard' | 'validator';
   code: string;
-  /** The exact sub-rule, when the source names one (`latex.grammar`, `formula.single-trusted`, `dependent`, …). */
+  /** The exact sub-rule, when the source names one (`latex.grammar`, `dependent`, …). */
   rule?: string;
   /** One short English sentence: what was wrong. Never board text. */
   reason: string;

@@ -24,7 +24,6 @@ import { normalizeLectureBoard } from '@openmaic/generation';
 import {
   BOARD_VALIDATOR_ID,
   fitFormationToSpeech,
-  ownSourceUnitTexts,
   screenLectureBoardValidation,
   type LectureBoardScreenReport,
 } from '@/lib/server/teaching-package/lecture-board-validation-screen';
@@ -556,7 +555,6 @@ describe('owner, 8 Dec 2026: the screen changes and removes nothing on a board (
     screenLectureBoardValidation(scene, {
       mode: 'enforce',
       sourceTexts: BOOK,
-      trustedSourceTexts: BOOK,
       subjectCode: 'MATH',
       ...patch,
     });
@@ -644,9 +642,7 @@ describe('owner, 8 Dec 2026: the screen changes and removes nothing on a board (
     const scene = scene22();
     const before = scene.actions;
     const copy = clone(before);
-    expect(enforce(scene, { sourceTexts: [UNIT_6842], trustedSourceTexts: [UNIT_6842] })).toBe(
-      'pass',
-    );
+    expect(enforce(scene, { sourceTexts: [UNIT_6842] })).toBe('pass');
     expectUntouched(scene, before, copy);
     expect(scene.actions.find((a) => (a as { elementId?: string }).elementId === 'wb_7')).toEqual(
       formula('wb_7', ANSWER_22, 40, { x: 540 }),
@@ -670,9 +666,7 @@ describe('owner, 8 Dec 2026: the screen changes and removes nothing on a board (
     const scene = wrongBoard();
     const before = scene.actions;
     const copy = clone(before);
-    expect(
-      enforce(scene, { sourceTexts: ['2x + 4 = 10 و A'], trustedSourceTexts: ['2x + 4 = 10'] }),
-    ).toBe('pass');
+    expect(enforce(scene, { sourceTexts: ['2x + 4 = 10 و A'] })).toBe('pass');
     expectUntouched(scene, before, copy);
   });
 
@@ -682,7 +676,7 @@ describe('owner, 8 Dec 2026: the screen changes and removes nothing on a board (
       [wrongBoard(), ['2x = 14', 'x = 7', 'A = 5 + 3 = 9', 'H_2 + O_2 \\rightarrow H_2O']],
     ] as const) {
       const written = sceneToReviewSlide(clone(scene) as AppScene).board;
-      enforce(scene, { sourceTexts: [UNIT_6842], trustedSourceTexts: [UNIT_6842] });
+      enforce(scene, { sourceTexts: [UNIT_6842] });
       const slide = sceneToReviewSlide(scene as unknown as AppScene);
       // What the review reads after the screen is what the writer wrote, line for line.
       expect(slide.board).toEqual(written);
@@ -1055,17 +1049,6 @@ describe('owner, 8 Dec 2026: the screen changes and removes nothing on a board (
     expect([...(value.long as string)]).toHaveLength(500);
   });
 
-  it('the slide’s own units: by id, null when the slide names none or none is known', () => {
-    const units = [
-      { id: 'u1', text: 'A' },
-      { id: 2, text: 'B' },
-    ];
-    expect(ownSourceUnitTexts(['u1', '2'], units)).toEqual(['A', 'B']);
-    expect(ownSourceUnitTexts(['zz'], units)).toBeNull();
-    expect(ownSourceUnitTexts([], units)).toBeNull();
-    expect(ownSourceUnitTexts(undefined, units)).toBeNull();
-  });
-
   it('warn-only is untouched by the new inputs: same log, same scene, no report', () => {
     const { scene, ctx } = sceneOf('F-EQ-03');
     const snapshot = structuredClone(scene);
@@ -1074,7 +1057,6 @@ describe('owner, 8 Dec 2026: the screen changes and removes nothing on a board (
       screenLectureBoardValidation(scene, {
         ...ctx,
         mode: 'warn-only',
-        trustedSourceTexts: ['m = \\frac{y_2 - y_1}{x_2 - x_1}'],
         guardFindings: { codes: ['WB_GUARD_PROJECTION'], details: [] },
         onReport: (report) => reports.push(report),
       }),

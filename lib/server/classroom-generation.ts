@@ -240,7 +240,6 @@ import {
   type BoardDiagnosticInput,
 } from '@/lib/server/teaching-package/board-diagnostics-recorder';
 import {
-  ownSourceUnitTexts,
   screenLectureBoardValidation,
   type BoardGuardFindingsInput,
 } from '@/lib/server/teaching-package/lecture-board-validation-screen';
@@ -4922,24 +4921,13 @@ export async function generateClassroom(
     if (input.governed) {
       const checkedBoard = isBoardV16Model(input.governed.teachingModel, input.subjectCode);
       const sourceTexts = (input.sourceUnits ?? []).map((unit) => unit.text);
-      // Owner, 7 Dec 2026 (math 214): the formula rule trusts the slide's OWN source units
-      // (all units only when its outline names none), and what the guard and the
-      // validators did is kept per scene, outside the package save.
-      const outlineById = new Map(outlines.map((outline) => [outline.id, outline]));
+      // Owner, 7 Dec 2026 (math 214): what the guard and the validators did is kept per
+      // scene, outside the package save.
       const diagnostics: BoardDiagnosticInput[] = [];
       for (const scene of freshScenes) {
-        const outline = scene.outlineId ? outlineById.get(scene.outlineId) : undefined;
         screenLectureBoardValidation(scene, {
           mode: checkedBoard ? 'enforce' : 'warn-only',
           sourceTexts,
-          ...(checkedBoard
-            ? {
-                trustedSourceTexts: ownSourceUnitTexts(
-                  outline?.sourceContentUnitIds,
-                  input.sourceUnits,
-                ),
-              }
-            : {}),
           subjectCode: input.subjectCode ?? null,
           guardFindings: scene.outlineId ? boardGuardFindings.get(scene.outlineId) : null,
           ...(checkedBoard && input.attribution

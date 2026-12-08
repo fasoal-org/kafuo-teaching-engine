@@ -130,31 +130,11 @@ export interface LectureBoardValidationContext {
   mode: 'enforce' | 'warn-only';
   /** The source unit texts the generation call saw (the whole lesson's). */
   sourceTexts: readonly string[];
-  /**
-   * The texts of the slide's OWN source units. No longer read (owner, 8 Dec 2026): it fed
-   * the board-formula rule, which is the Academic Checker's now. Callers still pass it.
-   */
-  trustedSourceTexts?: readonly string[] | null;
   subjectCode?: string | null;
   /** The g5.v16 guard's findings for this scene. */
   guardFindings?: BoardGuardFindingsInput | null;
   /** Enforce only: called once when the screen has evidence (never throws into the screen). */
   onReport?: (report: LectureBoardScreenReport) => void;
-}
-
-/**
- * The texts of the source units ONE slide cites (`outline.sourceContentUnitIds`), the
- * trusted evidence of the formula rule. `null` when the slide names no unit or none of
- * its units is known: the caller then falls back to every unit of the lesson.
- */
-export function ownSourceUnitTexts(
-  unitIds: readonly unknown[] | null | undefined,
-  units: readonly { id: unknown; text: string }[] | null | undefined,
-): string[] | null {
-  if (!unitIds?.length || !units?.length) return null;
-  const wanted = new Set(unitIds.map(String));
-  const texts = units.filter((unit) => wanted.has(String(unit.id))).map((unit) => unit.text);
-  return texts.length > 0 ? texts : null;
 }
 
 export type LectureBoardValidationOutcome =

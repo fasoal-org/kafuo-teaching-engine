@@ -36,20 +36,6 @@ export interface BoardValidationContext {
    */
   compareBasis?: boolean;
   /**
-   * Owner, 7 Dec 2026 (math 214; the g5.v16 enforce screen only): the board-formula rule
-   * reads equation candidates out of the texts (`source-equations.ts`) and decides by the
-   * candidate table in `board-math.ts` (`formulaDecisions`). Absent: the rule as before,
-   * for every pinned run.
-   */
-  formulaCandidates?: boolean;
-  /**
-   * With {@link formulaCandidates}: the texts of the SLIDE'S OWN source units, the only
-   * trusted evidence of the formula rule (the slide's canvas lines are written by the same
-   * model as the board and prove nothing). Absent: `sourceTexts`. Every other rule keeps
-   * reading `sourceTexts` (the whole lesson's notation and units).
-   */
-  trustedSourceTexts?: readonly string[];
-  /**
    * Owner, 7 Dec 2026 (the g5.v16 enforce screen only): a layout overlap counts only when
    * it is visible ({@link layoutFindings} `material`). Absent: the 100 px² area rule.
    */
