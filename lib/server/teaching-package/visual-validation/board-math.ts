@@ -174,10 +174,17 @@ function rhsOf(parsed: Parsed): Parsed {
   };
 }
 
-/** A `wb_transform` result checked against its target, per kind (prep §3.4). */
+/**
+ * A `wb_transform` result checked against its target, per kind (prep §3.4).
+ *
+ * `options.unboundedBelow` (a phase that is not in the legacy format): the board has no
+ * bottom bound, so a move may end at any `y` at or below the top bound. The horizontal
+ * bounds and the top bound stay.
+ */
 export function checkTransform(
   target: BoardItem | undefined,
   transform: BoardTransformAction,
+  options: { unboundedBelow?: boolean } = {},
 ): { code: string; verdict: 'fail' | 'unverifiable' } | null {
   if (!target) return { code: 'WB_REF_UNKNOWN', verdict: 'fail' };
   const kind = transform.kind;
@@ -196,7 +203,7 @@ export function checkTransform(
       : [target.action.y + dy, target.action.y + target.action.height + dy];
     const inside =
       xs.every((x) => x >= SAFE.left && x <= SAFE.right) &&
-      ys.every((y) => y >= SAFE.top && y <= SAFE.bottom);
+      ys.every((y) => y >= SAFE.top && (options.unboundedBelow === true || y <= SAFE.bottom));
     return inside ? null : { code: 'WB_TRANSFORM_GEOMETRY', verdict: 'fail' };
   }
   if (kind !== 'equivalence' && kind !== 'approximation' && kind !== 'representation')
@@ -303,7 +310,9 @@ export function transformFindings(phase: BoardPhase): BoardFinding[] {
     }
     const targetId = item.action.elementId;
     const target = live.get(targetId);
-    const result = checkTransform(target, item.action);
+    const result = checkTransform(target, item.action, {
+      unboundedBelow: phase.format !== undefined,
+    });
     if (result) findings.push(finding(result.code, result.verdict, [item.id]));
     if (target) {
       live.set(targetId, applyTransformState(target, item.action));

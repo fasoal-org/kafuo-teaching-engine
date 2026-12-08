@@ -1,0 +1,1513 @@
+{
+  "seeded": [
+    {
+      "id": "F-TEX-04",
+      "format": "legacy",
+      "enforce": {
+        "outcome": "flagged",
+        "board": "flagged|WB_TEX_INCOMPLETE|1",
+        "slideLatex": null,
+        "record": "954ccec9791a9a0459666e953ba7a5b5",
+        "actions": "39f6127ba5821c8a070db18a749445dc",
+        "actionsChanged": false,
+        "logs": ["LECTURE_BOARD_FLAGGED codes=WB_TEX_INCOMPLETE"]
+      },
+      "warnOnly": {
+        "outcome": "warned",
+        "untouched": true,
+        "logs": ["WB_VALIDATION_WOULD_FAIL codes=WB_TEX_INCOMPLETE"]
+      },
+      "checker": ["WB_TEX_INCOMPLETE|fail|wb_1"],
+      "pinnedRun": ["WB_TEX_INCOMPLETE|fail|wb_1"]
+    },
+    {
+      "id": "F-TEX-05",
+      "format": "legacy",
+      "enforce": {
+        "outcome": "flagged",
+        "board": "flagged|WB_TEX_INCOMPLETE|1",
+        "slideLatex": null,
+        "record": "aee68f5460c00264dc1e9eec7f8d7c80",
+        "actions": "19b276e341d6a488d4534f51ce4f31b2",
+        "actionsChanged": false,
+        "logs": ["LECTURE_BOARD_FLAGGED codes=WB_TEX_INCOMPLETE"]
+      },
+      "warnOnly": {
+        "outcome": "warned",
+        "untouched": true,
+        "logs": ["WB_VALIDATION_WOULD_FAIL codes=WB_TEX_INCOMPLETE"]
+      },
+      "checker": ["WB_TEX_INCOMPLETE|fail|wb_1"],
+      "pinnedRun": ["WB_TEX_INCOMPLETE|fail|wb_1"]
+    },
+    {
+      "id": "F-NOT-01",
+      "format": "legacy",
+      "enforce": {
+        "outcome": "pass",
+        "board": null,
+        "slideLatex": null,
+        "record": "74234e98afe7498fb5daf1f36ac2d78a",
+        "actions": "331f67c1c7917dd9bad91e9a7220aae9",
+        "actionsChanged": false,
+        "logs": []
+      },
+      "warnOnly": {
+        "outcome": "warned",
+        "untouched": true,
+        "logs": ["WB_VALIDATION_WOULD_FAIL codes=WB_NOTATION_SYMBOL_NOT_IN_SOURCE"]
+      },
+      "checker": [],
+      "pinnedRun": ["WB_NOTATION_SYMBOL_NOT_IN_SOURCE|fail|wb_1"]
+    },
+    {
+      "id": "F-NOT-02",
+      "format": "legacy",
+      "enforce": {
+        "outcome": "pass",
+        "board": null,
+        "slideLatex": null,
+        "record": "74234e98afe7498fb5daf1f36ac2d78a",
+        "actions": "3e66df9851a36ee97bdb4834881d0976",
+        "actionsChanged": false,
+        "logs": []
+      },
+      "warnOnly": {
+        "outcome": "warned",
+        "untouched": true,
+        "logs": ["WB_VALIDATION_WOULD_FAIL codes=WB_NOTATION_ARABIC_VARIABLE"]
+      },
+      "checker": [],
+      "pinnedRun": ["WB_NOTATION_ARABIC_VARIABLE|fail|wb_1"]
+    },
+    {
+      "id": "N-NOT-01",
+      "format": "legacy",
+      "enforce": {
+        "outcome": "pass",
+        "board": null,
+        "slideLatex": null,
+        "record": "74234e98afe7498fb5daf1f36ac2d78a",
+        "actions": "5b87c98295c07d3e15169e8775166b42",
+        "actionsChanged": false,
+        "logs": []
+      },
+      "warnOnly": {
+        "outcome": "pass",
+        "untouched": true,
+        "logs": []
+      },
+      "checker": [],
+      "pinnedRun": []
+    },
+    {
+      "id": "N-NOT-02",
+      "format": "legacy",
+      "enforce": {
+        "outcome": "pass",
+        "board": null,
+        "slideLatex": null,
+        "record": "74234e98afe7498fb5daf1f36ac2d78a",
+        "actions": "3e66df9851a36ee97bdb4834881d0976",
+        "actionsChanged": false,
+        "logs": []
+      },
+      "warnOnly": {
+        "outcome": "pass",
+        "untouched": true,
+        "logs": []
+      },
+      "checker": [],
+      "pinnedRun": []
+    },
+    {
+      "id": "F-CHAIN-01",
+      "format": "legacy",
+      "enforce": {
+        "outcome": "pass",
+        "board": null,
+        "slideLatex": null,
+        "record": "74234e98afe7498fb5daf1f36ac2d78a",
+        "actions": "ae2c05260485565bfa2823c39d6e4bc9",
+        "actionsChanged": false,
+        "logs": []
+      },
+      "warnOnly": {
+        "outcome": "warned",
+        "untouched": true,
+        "logs": ["WB_VALIDATION_WOULD_FAIL codes=WB_CHAIN_VALUE"]
+      },
+      "checker": [],
+      "pinnedRun": ["WB_CHAIN_VALUE|fail|wb_2"]
+    },
+    {
+      "id": "N-CHAIN-01",
+      "format": "legacy",
+      "enforce": {
+        "outcome": "pass",
+        "board": null,
+        "slideLatex": null,
+        "record": "74234e98afe7498fb5daf1f36ac2d78a",
+        "actions": "c09fcb52d29626885b6676d62fad985b",
+        "actionsChanged": false,
+        "logs": []
+      },
+      "warnOnly": {
+        "outcome": "pass",
+        "untouched": true,
+        "logs": []
+      },
+      "checker": [],
+      "pinnedRun": []
+    },
+    {
+      "id": "F-UNIT-01",
+      "format": "legacy",
+      "enforce": {
+        "outcome": "pass",
+        "board": null,
+        "slideLatex": null,
+        "record": "74234e98afe7498fb5daf1f36ac2d78a",
+        "actions": "e50ad8112158661e29632d39c185c53f",
+        "actionsChanged": false,
+        "logs": []
+      },
+      "warnOnly": {
+        "outcome": "warned",
+        "untouched": true,
+        "logs": ["WB_VALIDATION_WOULD_FAIL codes=WB_UNIT_NOT_IN_SOURCE"]
+      },
+      "checker": [],
+      "pinnedRun": ["WB_UNIT_NOT_IN_SOURCE|fail|wb_1"]
+    },
+    {
+      "id": "F-UNIT-02",
+      "format": "legacy",
+      "enforce": {
+        "outcome": "pass",
+        "board": null,
+        "slideLatex": null,
+        "record": "74234e98afe7498fb5daf1f36ac2d78a",
+        "actions": "c83c0ebee1c6f0f1b1a79d101f412875",
+        "actionsChanged": false,
+        "logs": []
+      },
+      "warnOnly": {
+        "outcome": "warned",
+        "untouched": true,
+        "logs": ["WB_VALIDATION_WOULD_FAIL codes=WB_CHAIN_UNITS"]
+      },
+      "checker": [],
+      "pinnedRun": ["WB_CHAIN_UNITS|fail|wb_1"]
+    },
+    {
+      "id": "N-UNIT-01",
+      "format": "legacy",
+      "enforce": {
+        "outcome": "pass",
+        "board": null,
+        "slideLatex": null,
+        "record": "74234e98afe7498fb5daf1f36ac2d78a",
+        "actions": "55062191e2a4306c8a664d774e00ab75",
+        "actionsChanged": false,
+        "logs": []
+      },
+      "warnOnly": {
+        "outcome": "pass",
+        "untouched": true,
+        "logs": []
+      },
+      "checker": [],
+      "pinnedRun": []
+    },
+    {
+      "id": "F-CHEM-01",
+      "format": "legacy",
+      "enforce": {
+        "outcome": "pass",
+        "board": null,
+        "slideLatex": null,
+        "record": "74234e98afe7498fb5daf1f36ac2d78a",
+        "actions": "4f2ecb7a75c8ae658eaffcfe25426896",
+        "actionsChanged": false,
+        "logs": []
+      },
+      "warnOnly": {
+        "outcome": "warned",
+        "untouched": true,
+        "logs": ["WB_VALIDATION_WOULD_FAIL codes=WB_REACTION_UNBALANCED"]
+      },
+      "checker": [],
+      "pinnedRun": ["WB_REACTION_UNBALANCED|fail|wb_1"]
+    },
+    {
+      "id": "N-CHEM-01",
+      "format": "legacy",
+      "enforce": {
+        "outcome": "pass",
+        "board": null,
+        "slideLatex": null,
+        "record": "74234e98afe7498fb5daf1f36ac2d78a",
+        "actions": "31ea5c3c946cc30f52cb01298c82312f",
+        "actionsChanged": false,
+        "logs": []
+      },
+      "warnOnly": {
+        "outcome": "pass",
+        "untouched": true,
+        "logs": []
+      },
+      "checker": [],
+      "pinnedRun": []
+    },
+    {
+      "id": "F-EQ-01",
+      "format": "legacy",
+      "enforce": {
+        "outcome": "pass",
+        "board": null,
+        "slideLatex": null,
+        "record": "74234e98afe7498fb5daf1f36ac2d78a",
+        "actions": "abb9f8fd24c2f9da84692dbbebcf23fa",
+        "actionsChanged": false,
+        "logs": []
+      },
+      "warnOnly": {
+        "outcome": "warned",
+        "untouched": true,
+        "logs": ["WB_VALIDATION_WOULD_FAIL codes=WB_STEP_NOT_EQUIVALENT"]
+      },
+      "checker": [],
+      "pinnedRun": ["WB_STEP_NOT_EQUIVALENT|fail|wb_2"]
+    },
+    {
+      "id": "F-EQ-02",
+      "format": "legacy",
+      "enforce": {
+        "outcome": "pass",
+        "board": null,
+        "slideLatex": null,
+        "record": "74234e98afe7498fb5daf1f36ac2d78a",
+        "actions": "d6740e123d5e864b3ef509438290195f",
+        "actionsChanged": false,
+        "logs": []
+      },
+      "warnOnly": {
+        "outcome": "warned",
+        "untouched": true,
+        "logs": ["WB_VALIDATION_WOULD_FAIL codes=WB_STEP_NOT_EQUIVALENT"]
+      },
+      "checker": [],
+      "pinnedRun": ["WB_STEP_NOT_EQUIVALENT|fail|wb_3"]
+    },
+    {
+      "id": "N-EQ-01",
+      "format": "legacy",
+      "enforce": {
+        "outcome": "pass",
+        "board": null,
+        "slideLatex": null,
+        "record": "74234e98afe7498fb5daf1f36ac2d78a",
+        "actions": "f904d9ae0f08736d1acec1c9f52459e9",
+        "actionsChanged": false,
+        "logs": []
+      },
+      "warnOnly": {
+        "outcome": "pass",
+        "untouched": true,
+        "logs": []
+      },
+      "checker": [],
+      "pinnedRun": []
+    },
+    {
+      "id": "U-EQ-01",
+      "format": "legacy",
+      "enforce": {
+        "outcome": "pass",
+        "board": null,
+        "slideLatex": null,
+        "record": "74234e98afe7498fb5daf1f36ac2d78a",
+        "actions": "af8dd7c8faf52fc3a36a4549fb57c630",
+        "actionsChanged": false,
+        "logs": []
+      },
+      "warnOnly": {
+        "outcome": "warned",
+        "untouched": true,
+        "logs": ["WB_VALIDATION_WOULD_FAIL codes=WB_STEP_UNVERIFIED"]
+      },
+      "checker": [],
+      "pinnedRun": ["WB_STEP_UNVERIFIED|unverifiable|wb_2"]
+    },
+    {
+      "id": "F-EQ-03",
+      "format": "legacy",
+      "enforce": {
+        "outcome": "pass",
+        "board": null,
+        "slideLatex": null,
+        "record": "74234e98afe7498fb5daf1f36ac2d78a",
+        "actions": "db9c03b3349ed022662e4d3706dccb5b",
+        "actionsChanged": false,
+        "logs": []
+      },
+      "warnOnly": {
+        "outcome": "warned",
+        "untouched": true,
+        "logs": ["WB_VALIDATION_WOULD_FAIL codes=WB_FORMULA_NOT_SOURCE"]
+      },
+      "checker": [],
+      "pinnedRun": ["WB_FORMULA_NOT_SOURCE|fail|wb_1"]
+    },
+    {
+      "id": "N-EQ-02",
+      "format": "legacy",
+      "enforce": {
+        "outcome": "pass",
+        "board": null,
+        "slideLatex": null,
+        "record": "74234e98afe7498fb5daf1f36ac2d78a",
+        "actions": "7756393cfbe27fdb69a06704ab35e2d5",
+        "actionsChanged": false,
+        "logs": []
+      },
+      "warnOnly": {
+        "outcome": "pass",
+        "untouched": true,
+        "logs": []
+      },
+      "checker": [],
+      "pinnedRun": []
+    },
+    {
+      "id": "F-EQ-04",
+      "format": "legacy",
+      "enforce": {
+        "outcome": "pass",
+        "board": null,
+        "slideLatex": null,
+        "record": "74234e98afe7498fb5daf1f36ac2d78a",
+        "actions": "f772c2e574517694d4019e94fbe58597",
+        "actionsChanged": false,
+        "logs": []
+      },
+      "warnOnly": {
+        "outcome": "warned",
+        "untouched": true,
+        "logs": ["WB_VALIDATION_WOULD_FAIL codes=WB_APPROX_OUT_OF_TOLERANCE"]
+      },
+      "checker": [],
+      "pinnedRun": ["WB_APPROX_OUT_OF_TOLERANCE|fail|wb_1"]
+    },
+    {
+      "id": "N-EQ-03",
+      "format": "legacy",
+      "enforce": {
+        "outcome": "pass",
+        "board": null,
+        "slideLatex": null,
+        "record": "74234e98afe7498fb5daf1f36ac2d78a",
+        "actions": "0a0588636c5aec0bff474cdb942ea3fc",
+        "actionsChanged": false,
+        "logs": []
+      },
+      "warnOnly": {
+        "outcome": "pass",
+        "untouched": true,
+        "logs": []
+      },
+      "checker": [],
+      "pinnedRun": []
+    },
+    {
+      "id": "N-GRAPH-01",
+      "format": "legacy",
+      "enforce": {
+        "outcome": "pass",
+        "board": null,
+        "slideLatex": null,
+        "record": "74234e98afe7498fb5daf1f36ac2d78a",
+        "actions": "ac26f81c8190ef992d0bbd92d5323323",
+        "actionsChanged": false,
+        "logs": []
+      },
+      "warnOnly": {
+        "outcome": "pass",
+        "untouched": true,
+        "logs": []
+      },
+      "checker": [],
+      "pinnedRun": []
+    },
+    {
+      "id": "F-GRAPH-01",
+      "format": "legacy",
+      "enforce": {
+        "outcome": "flagged",
+        "board": "flagged|WB_GRAPH_SCALE_INCONSISTENT,WB_GRAPH_LINE_MISSES_POINT|4",
+        "slideLatex": null,
+        "record": "98723bc9c35f9c7dffae068676398928",
+        "actions": "7fc407efe08327c8d4beade7c1fd69e2",
+        "actionsChanged": false,
+        "logs": [
+          "LECTURE_BOARD_FLAGGED codes=WB_GRAPH_SCALE_INCONSISTENT,WB_GRAPH_LINE_MISSES_POINT"
+        ]
+      },
+      "warnOnly": {
+        "outcome": "warned",
+        "untouched": true,
+        "logs": [
+          "WB_VALIDATION_WOULD_FAIL codes=WB_GRAPH_SCALE_INCONSISTENT,WB_GRAPH_LINE_MISSES_POINT"
+        ]
+      },
+      "checker": [
+        "WB_GRAPH_SCALE_INCONSISTENT|fail|wb_4,wb_6",
+        "WB_GRAPH_LINE_MISSES_POINT|fail|wb_10,wb_6"
+      ],
+      "pinnedRun": [
+        "WB_GRAPH_SCALE_INCONSISTENT|fail|wb_4,wb_6",
+        "WB_GRAPH_LINE_MISSES_POINT|fail|wb_10,wb_6"
+      ]
+    },
+    {
+      "id": "F-GRAPH-02",
+      "format": "legacy",
+      "enforce": {
+        "outcome": "flagged",
+        "board": "flagged|WB_GRAPH_POINT_OFF_EQUATION,WB_GRAPH_SLOPE_ARROWS|3",
+        "slideLatex": null,
+        "record": "4048f8a035e55e7c52c76934f904828f",
+        "actions": "b495f50bac4af2d0c14a8a81f3036358",
+        "actionsChanged": false,
+        "logs": ["LECTURE_BOARD_FLAGGED codes=WB_GRAPH_POINT_OFF_EQUATION,WB_GRAPH_SLOPE_ARROWS"]
+      },
+      "warnOnly": {
+        "outcome": "warned",
+        "untouched": true,
+        "logs": ["WB_VALIDATION_WOULD_FAIL codes=WB_GRAPH_POINT_OFF_EQUATION,WB_GRAPH_SLOPE_ARROWS"]
+      },
+      "checker": ["WB_GRAPH_POINT_OFF_EQUATION|fail|wb_6", "WB_GRAPH_SLOPE_ARROWS|fail|wb_8,wb_9"],
+      "pinnedRun": ["WB_GRAPH_POINT_OFF_EQUATION|fail|wb_6", "WB_GRAPH_SLOPE_ARROWS|fail|wb_8,wb_9"]
+    },
+    {
+      "id": "F-GRAPH-03",
+      "format": "legacy",
+      "enforce": {
+        "outcome": "flagged",
+        "board": "flagged|WB_GRAPH_SLOPE_ARROWS|2",
+        "slideLatex": null,
+        "record": "4cfc3d90b0cd2a8e82b0255887d312f8",
+        "actions": "42bee65ecf4b49d8d6f58e81ed3b706e",
+        "actionsChanged": false,
+        "logs": ["LECTURE_BOARD_FLAGGED codes=WB_GRAPH_SLOPE_ARROWS"]
+      },
+      "warnOnly": {
+        "outcome": "warned",
+        "untouched": true,
+        "logs": ["WB_VALIDATION_WOULD_FAIL codes=WB_GRAPH_SLOPE_ARROWS"]
+      },
+      "checker": ["WB_GRAPH_SLOPE_ARROWS|fail|wb_8,wb_9"],
+      "pinnedRun": ["WB_GRAPH_SLOPE_ARROWS|fail|wb_8,wb_9"]
+    },
+    {
+      "id": "F-GRAPH-04",
+      "format": "legacy",
+      "enforce": {
+        "outcome": "flagged",
+        "board": "flagged|WB_GRAPH_LINE_MISSES_POINT|2",
+        "slideLatex": null,
+        "record": "604b9da0c0144eaae7a1a82398729593",
+        "actions": "ba507d6e5cc77e289ba9c12e1b2ed0f4",
+        "actionsChanged": false,
+        "logs": ["LECTURE_BOARD_FLAGGED codes=WB_GRAPH_LINE_MISSES_POINT"]
+      },
+      "warnOnly": {
+        "outcome": "warned",
+        "untouched": true,
+        "logs": ["WB_VALIDATION_WOULD_FAIL codes=WB_GRAPH_LINE_MISSES_POINT"]
+      },
+      "checker": ["WB_GRAPH_LINE_MISSES_POINT|fail|wb_10,wb_6"],
+      "pinnedRun": ["WB_GRAPH_LINE_MISSES_POINT|fail|wb_10,wb_6"]
+    },
+    {
+      "id": "U-GRAPH-01",
+      "format": "legacy",
+      "enforce": {
+        "outcome": "unverified",
+        "board": "unverified|WB_GRAPH_FRAME_UNKNOWN|2",
+        "slideLatex": null,
+        "record": "7126a69e0b2781d1c30e7d8eb023f5a4",
+        "actions": "a339549d7768ff3b7ece10e0237aeb3e",
+        "actionsChanged": false,
+        "logs": ["LECTURE_BOARD_UNVERIFIED codes=WB_GRAPH_FRAME_UNKNOWN"]
+      },
+      "warnOnly": {
+        "outcome": "warned",
+        "untouched": true,
+        "logs": ["WB_VALIDATION_WOULD_FAIL codes=WB_GRAPH_FRAME_UNKNOWN"]
+      },
+      "checker": ["WB_GRAPH_FRAME_UNKNOWN|unverifiable|wb_2,wb_4"],
+      "pinnedRun": ["WB_GRAPH_FRAME_UNKNOWN|unverifiable|wb_2,wb_4"]
+    },
+    {
+      "id": "N-GRAPH-02",
+      "format": "legacy",
+      "enforce": {
+        "outcome": "pass",
+        "board": null,
+        "slideLatex": null,
+        "record": "74234e98afe7498fb5daf1f36ac2d78a",
+        "actions": "af4c257b90b1df191ebc83a9414c390a",
+        "actionsChanged": false,
+        "logs": []
+      },
+      "warnOnly": {
+        "outcome": "pass",
+        "untouched": true,
+        "logs": []
+      },
+      "checker": [],
+      "pinnedRun": []
+    },
+    {
+      "id": "F-LAY-01",
+      "format": "legacy",
+      "enforce": {
+        "outcome": "flagged",
+        "board": "flagged|WB_LAYOUT_OVERLAP|2",
+        "slideLatex": null,
+        "record": "76dcdaa583aecf39355e3b9da9096d0c",
+        "actions": "3fa211cdbf690ae9be969e4a68bbc6a5",
+        "actionsChanged": false,
+        "logs": ["LECTURE_BOARD_FLAGGED codes=WB_LAYOUT_OVERLAP"]
+      },
+      "warnOnly": {
+        "outcome": "warned",
+        "untouched": true,
+        "logs": [
+          "WB_VALIDATION_WOULD_FAIL codes=WB_NOTATION_SYMBOL_NOT_IN_SOURCE,WB_LAYOUT_OVERLAP"
+        ]
+      },
+      "checker": ["WB_LAYOUT_OVERLAP|fail|wb_6,wb_7"],
+      "pinnedRun": [
+        "WB_NOTATION_SYMBOL_NOT_IN_SOURCE|fail|wb_5,wb_6,wb_7",
+        "WB_LAYOUT_OVERLAP|fail|wb_6,wb_7"
+      ]
+    },
+    {
+      "id": "F-LAY-02",
+      "format": "legacy",
+      "enforce": {
+        "outcome": "flagged",
+        "board": "flagged|WB_LAYOUT_CONTRAST|1",
+        "slideLatex": null,
+        "record": "320f4a1bf63bf67887d7c89fb0a38d76",
+        "actions": "3ca7f779b4d1866715c3bef35a0e15a9",
+        "actionsChanged": false,
+        "logs": ["LECTURE_BOARD_FLAGGED codes=WB_LAYOUT_CONTRAST"]
+      },
+      "warnOnly": {
+        "outcome": "warned",
+        "untouched": true,
+        "logs": ["WB_VALIDATION_WOULD_FAIL codes=WB_LAYOUT_CONTRAST"]
+      },
+      "checker": ["WB_LAYOUT_CONTRAST|fail|wb_1"],
+      "pinnedRun": ["WB_LAYOUT_CONTRAST|fail|wb_1"]
+    },
+    {
+      "id": "F-LAY-03",
+      "format": "legacy",
+      "enforce": {
+        "outcome": "flagged",
+        "board": "flagged|WB_TEXT_MIXED_DIRECTION|1",
+        "slideLatex": null,
+        "record": "285e6e175cb16fedcea04bdaef05a1c5",
+        "actions": "b8ab0bcb2ed56ca07e24f1c92dfc60a1",
+        "actionsChanged": false,
+        "logs": ["LECTURE_BOARD_FLAGGED codes=WB_TEXT_MIXED_DIRECTION"]
+      },
+      "warnOnly": {
+        "outcome": "warned",
+        "untouched": true,
+        "logs": ["WB_VALIDATION_WOULD_FAIL codes=WB_TEXT_MIXED_DIRECTION"]
+      },
+      "checker": ["WB_TEXT_MIXED_DIRECTION|fail|wb_1"],
+      "pinnedRun": ["WB_TEXT_MIXED_DIRECTION|fail|wb_1"]
+    },
+    {
+      "id": "F-LAY-04",
+      "format": "legacy",
+      "enforce": {
+        "outcome": "flagged",
+        "board": "flagged|WB_LAYOUT_TOO_SMALL|1",
+        "slideLatex": null,
+        "record": "e4760fc7d49a028d86010237ba5f1d9d",
+        "actions": "b84e97ac2bd0faf4d5e37ac2e1e6cf1e",
+        "actionsChanged": false,
+        "logs": ["LECTURE_BOARD_FLAGGED codes=WB_LAYOUT_TOO_SMALL"]
+      },
+      "warnOnly": {
+        "outcome": "warned",
+        "untouched": true,
+        "logs": ["WB_VALIDATION_WOULD_FAIL codes=WB_LAYOUT_TOO_SMALL"]
+      },
+      "checker": ["WB_LAYOUT_TOO_SMALL|fail|wb_1"],
+      "pinnedRun": ["WB_LAYOUT_TOO_SMALL|fail|wb_1"]
+    },
+    {
+      "id": "F-LAY-05",
+      "format": "legacy",
+      "enforce": {
+        "outcome": "flagged",
+        "board": "flagged|WB_LAYOUT_OVERLAP|2",
+        "slideLatex": null,
+        "record": "00113e78de8126fef7ad9ae7a1d6dc30",
+        "actions": "9f84a74c1a73fc28e5c1bd43eb630da5",
+        "actionsChanged": false,
+        "logs": ["LECTURE_BOARD_FLAGGED codes=WB_LAYOUT_OVERLAP"]
+      },
+      "warnOnly": {
+        "outcome": "warned",
+        "untouched": true,
+        "logs": ["WB_VALIDATION_WOULD_FAIL codes=WB_LAYOUT_OVERLAP"]
+      },
+      "checker": ["WB_LAYOUT_OVERLAP|fail|wb_1,wb_2"],
+      "pinnedRun": ["WB_LAYOUT_OVERLAP|fail|wb_1,wb_2"]
+    },
+    {
+      "id": "N-LAY-02",
+      "format": "legacy",
+      "enforce": {
+        "outcome": "pass",
+        "board": null,
+        "slideLatex": null,
+        "record": "74234e98afe7498fb5daf1f36ac2d78a",
+        "actions": "a97e3fc8adf1625756e2eea3f3a0fe5c",
+        "actionsChanged": false,
+        "logs": []
+      },
+      "warnOnly": {
+        "outcome": "pass",
+        "untouched": true,
+        "logs": []
+      },
+      "checker": [],
+      "pinnedRun": []
+    },
+    {
+      "id": "F-STRIP-01",
+      "format": "legacy",
+      "enforce": {
+        "outcome": "pass",
+        "board": null,
+        "slideLatex": null,
+        "record": "74234e98afe7498fb5daf1f36ac2d78a",
+        "actions": "5be60216261b385687970dcbbb81f3d5",
+        "actionsChanged": false,
+        "logs": []
+      },
+      "warnOnly": {
+        "outcome": "pass",
+        "untouched": true,
+        "logs": []
+      },
+      "checker": [],
+      "pinnedRun": []
+    },
+    {
+      "id": "R-PIN-01",
+      "format": "legacy",
+      "enforce": {
+        "outcome": "pass",
+        "board": null,
+        "slideLatex": null,
+        "record": "74234e98afe7498fb5daf1f36ac2d78a",
+        "actions": "ae2c05260485565bfa2823c39d6e4bc9",
+        "actionsChanged": false,
+        "logs": []
+      },
+      "warnOnly": {
+        "outcome": "warned",
+        "untouched": true,
+        "logs": ["WB_VALIDATION_WOULD_FAIL codes=WB_CHAIN_VALUE"]
+      },
+      "checker": [],
+      "pinnedRun": ["WB_CHAIN_VALUE|fail|wb_2"]
+    },
+    {
+      "id": "N-FORM-01",
+      "format": "legacy",
+      "enforce": {
+        "outcome": "pass",
+        "board": null,
+        "slideLatex": null,
+        "record": "74234e98afe7498fb5daf1f36ac2d78a",
+        "actions": "e438ee6c7411c41c64d6e3afd41990e2",
+        "actionsChanged": false,
+        "logs": []
+      },
+      "warnOnly": {
+        "outcome": "pass",
+        "untouched": true,
+        "logs": []
+      },
+      "checker": [],
+      "pinnedRun": []
+    },
+    {
+      "id": "N-FORM-02",
+      "format": "legacy",
+      "enforce": {
+        "outcome": "pass",
+        "board": null,
+        "slideLatex": null,
+        "record": "74234e98afe7498fb5daf1f36ac2d78a",
+        "actions": "cf27a5866315c80716a89318801bdb66",
+        "actionsChanged": false,
+        "logs": []
+      },
+      "warnOnly": {
+        "outcome": "pass",
+        "untouched": true,
+        "logs": []
+      },
+      "checker": [],
+      "pinnedRun": []
+    },
+    {
+      "id": "F-FORM-01",
+      "format": "legacy",
+      "enforce": {
+        "outcome": "pass",
+        "board": null,
+        "slideLatex": null,
+        "record": "74234e98afe7498fb5daf1f36ac2d78a",
+        "actions": "b2d0c797a3eac1067f8e7176201d7f62",
+        "actionsChanged": false,
+        "logs": []
+      },
+      "warnOnly": {
+        "outcome": "pass",
+        "untouched": true,
+        "logs": []
+      },
+      "checker": [],
+      "pinnedRun": []
+    },
+    {
+      "id": "F-FORM-02",
+      "format": "legacy",
+      "enforce": {
+        "outcome": "pass",
+        "board": null,
+        "slideLatex": null,
+        "record": "74234e98afe7498fb5daf1f36ac2d78a",
+        "actions": "0979546d19bf1572a6b364b368cb16b9",
+        "actionsChanged": false,
+        "logs": []
+      },
+      "warnOnly": {
+        "outcome": "pass",
+        "untouched": true,
+        "logs": []
+      },
+      "checker": [],
+      "pinnedRun": []
+    },
+    {
+      "id": "F-FORM-03",
+      "format": "legacy",
+      "enforce": {
+        "outcome": "pass",
+        "board": null,
+        "slideLatex": null,
+        "record": "74234e98afe7498fb5daf1f36ac2d78a",
+        "actions": "a23b7c6ad91ed5d2c3d724e65773b6b6",
+        "actionsChanged": false,
+        "logs": []
+      },
+      "warnOnly": {
+        "outcome": "pass",
+        "untouched": true,
+        "logs": []
+      },
+      "checker": [],
+      "pinnedRun": []
+    },
+    {
+      "id": "F-FORM-04",
+      "format": "legacy",
+      "enforce": {
+        "outcome": "pass",
+        "board": null,
+        "slideLatex": null,
+        "record": "74234e98afe7498fb5daf1f36ac2d78a",
+        "actions": "d1dc67b20f96dcee9f8a09d3fb825d6e",
+        "actionsChanged": false,
+        "logs": []
+      },
+      "warnOnly": {
+        "outcome": "pass",
+        "untouched": true,
+        "logs": []
+      },
+      "checker": [],
+      "pinnedRun": []
+    },
+    {
+      "id": "F-FORM-05",
+      "format": "legacy",
+      "enforce": {
+        "outcome": "pass",
+        "board": null,
+        "slideLatex": null,
+        "record": "74234e98afe7498fb5daf1f36ac2d78a",
+        "actions": "2886974308801af8fb617cbe943b13ce",
+        "actionsChanged": true,
+        "logs": ["WB_FORMATION_TOO_LONG drops=3"]
+      },
+      "warnOnly": {
+        "outcome": "pass",
+        "untouched": true,
+        "logs": []
+      },
+      "checker": [],
+      "pinnedRun": []
+    },
+    {
+      "id": "F-ORDER-01",
+      "format": "legacy",
+      "enforce": {
+        "outcome": "unverified",
+        "board": "unverified|WB_DIAGRAM_ORDER|1",
+        "slideLatex": null,
+        "record": "71ffd8dbc709d965a57baf114e6464ad",
+        "actions": "a34bf5056f13f48aef6181fd5f13417c",
+        "actionsChanged": false,
+        "logs": ["LECTURE_BOARD_UNVERIFIED codes=WB_DIAGRAM_ORDER"]
+      },
+      "warnOnly": {
+        "outcome": "warned",
+        "untouched": true,
+        "logs": ["WB_VALIDATION_WOULD_FAIL codes=WB_DIAGRAM_ORDER"]
+      },
+      "checker": ["WB_DIAGRAM_ORDER|unverifiable|a1"],
+      "pinnedRun": ["WB_DIAGRAM_ORDER|unverifiable|a1"]
+    },
+    {
+      "id": "N-CONN-01",
+      "format": "legacy",
+      "enforce": {
+        "outcome": "flagged",
+        "board": "flagged|WB_LAYOUT_OVERLAP|2",
+        "slideLatex": null,
+        "record": "90a3cd4dd165a19816889de3af24c62c",
+        "actions": "7d234865ea84e2d9db658bcb04480465",
+        "actionsChanged": false,
+        "logs": ["LECTURE_BOARD_FLAGGED codes=WB_LAYOUT_OVERLAP"]
+      },
+      "warnOnly": {
+        "outcome": "warned",
+        "untouched": true,
+        "logs": ["WB_VALIDATION_WOULD_FAIL codes=WB_LAYOUT_OVERLAP"]
+      },
+      "checker": ["WB_LAYOUT_OVERLAP|fail|e1,e2"],
+      "pinnedRun": ["WB_LAYOUT_OVERLAP|fail|e1,e2"]
+    },
+    {
+      "id": "F-REF-01",
+      "format": "legacy",
+      "enforce": {
+        "outcome": "pass",
+        "board": null,
+        "slideLatex": null,
+        "record": "74234e98afe7498fb5daf1f36ac2d78a",
+        "actions": "9dc59a6499bfc638d62f744c5f399e80",
+        "actionsChanged": false,
+        "logs": []
+      },
+      "warnOnly": {
+        "outcome": "pass",
+        "untouched": true,
+        "logs": []
+      },
+      "checker": [],
+      "pinnedRun": []
+    },
+    {
+      "id": "F-REF-02",
+      "format": "legacy",
+      "enforce": {
+        "outcome": "pass",
+        "board": null,
+        "slideLatex": null,
+        "record": "74234e98afe7498fb5daf1f36ac2d78a",
+        "actions": "cba74710f3dd604276973680d88674c8",
+        "actionsChanged": false,
+        "logs": []
+      },
+      "warnOnly": {
+        "outcome": "pass",
+        "untouched": true,
+        "logs": []
+      },
+      "checker": [],
+      "pinnedRun": []
+    },
+    {
+      "id": "F-REF-03",
+      "format": "legacy",
+      "enforce": {
+        "outcome": "pass",
+        "board": null,
+        "slideLatex": null,
+        "record": "74234e98afe7498fb5daf1f36ac2d78a",
+        "actions": "47a37e05072bbb0456ff2df2d044fd6d",
+        "actionsChanged": false,
+        "logs": []
+      },
+      "warnOnly": {
+        "outcome": "pass",
+        "untouched": true,
+        "logs": []
+      },
+      "checker": [],
+      "pinnedRun": []
+    },
+    {
+      "id": "F-REF-04",
+      "format": "legacy",
+      "enforce": {
+        "outcome": "pass",
+        "board": null,
+        "slideLatex": null,
+        "record": "74234e98afe7498fb5daf1f36ac2d78a",
+        "actions": "4b51dbf62907c9e6a7c3209286fbd9ee",
+        "actionsChanged": false,
+        "logs": []
+      },
+      "warnOnly": {
+        "outcome": "pass",
+        "untouched": true,
+        "logs": []
+      },
+      "checker": [],
+      "pinnedRun": []
+    },
+    {
+      "id": "F-CONN-01",
+      "format": "legacy",
+      "enforce": {
+        "outcome": "pass",
+        "board": null,
+        "slideLatex": null,
+        "record": "74234e98afe7498fb5daf1f36ac2d78a",
+        "actions": "edc9bc17a16b0d759b89eb24de3c39b0",
+        "actionsChanged": false,
+        "logs": []
+      },
+      "warnOnly": {
+        "outcome": "pass",
+        "untouched": true,
+        "logs": []
+      },
+      "checker": [],
+      "pinnedRun": []
+    },
+    {
+      "id": "N-TR-01",
+      "format": "legacy",
+      "enforce": {
+        "outcome": "pass",
+        "board": null,
+        "slideLatex": null,
+        "record": "74234e98afe7498fb5daf1f36ac2d78a",
+        "actions": "f04c0dc335448f61de66cf03ff83982a",
+        "actionsChanged": false,
+        "logs": []
+      },
+      "warnOnly": {
+        "outcome": "pass",
+        "untouched": true,
+        "logs": []
+      },
+      "checker": [],
+      "pinnedRun": []
+    },
+    {
+      "id": "F-TR-01",
+      "format": "legacy",
+      "enforce": {
+        "outcome": "pass",
+        "board": null,
+        "slideLatex": null,
+        "record": "74234e98afe7498fb5daf1f36ac2d78a",
+        "actions": "e725873b838b5e581a64d7e6cd3d6597",
+        "actionsChanged": false,
+        "logs": []
+      },
+      "warnOnly": {
+        "outcome": "warned",
+        "untouched": true,
+        "logs": ["WB_VALIDATION_WOULD_FAIL codes=WB_TRANSFORM_NOT_EQUIVALENT"]
+      },
+      "checker": [],
+      "pinnedRun": ["WB_TRANSFORM_NOT_EQUIVALENT|fail|a3"]
+    },
+    {
+      "id": "U-TR-01",
+      "format": "legacy",
+      "enforce": {
+        "outcome": "pass",
+        "board": null,
+        "slideLatex": null,
+        "record": "74234e98afe7498fb5daf1f36ac2d78a",
+        "actions": "f2a4fb1f1fd46f1d588a86f963d982af",
+        "actionsChanged": false,
+        "logs": []
+      },
+      "warnOnly": {
+        "outcome": "warned",
+        "untouched": true,
+        "logs": ["WB_VALIDATION_WOULD_FAIL codes=WB_TRANSFORM_UNVERIFIED"]
+      },
+      "checker": [],
+      "pinnedRun": ["WB_TRANSFORM_UNVERIFIED|unverifiable|a3"]
+    },
+    {
+      "id": "F-TR-02",
+      "format": "legacy",
+      "enforce": {
+        "outcome": "pass",
+        "board": null,
+        "slideLatex": null,
+        "record": "74234e98afe7498fb5daf1f36ac2d78a",
+        "actions": "3ff7eaf765dc56ad8c0eb8288bdac736",
+        "actionsChanged": false,
+        "logs": []
+      },
+      "warnOnly": {
+        "outcome": "warned",
+        "untouched": true,
+        "logs": ["WB_VALIDATION_WOULD_FAIL codes=WB_APPROX_OUT_OF_TOLERANCE"]
+      },
+      "checker": [],
+      "pinnedRun": ["WB_APPROX_OUT_OF_TOLERANCE|fail|a3"]
+    },
+    {
+      "id": "F-TR-03",
+      "format": "legacy",
+      "enforce": {
+        "outcome": "flagged",
+        "board": "flagged|WB_TRANSFORM_TARGET_KIND|1",
+        "slideLatex": null,
+        "record": "9cd6d18e3149918b0b6fa19e3aea1666",
+        "actions": "2754766d35d2bec0130be2e1470768c8",
+        "actionsChanged": false,
+        "logs": ["LECTURE_BOARD_FLAGGED codes=WB_TRANSFORM_TARGET_KIND"]
+      },
+      "warnOnly": {
+        "outcome": "warned",
+        "untouched": true,
+        "logs": ["WB_VALIDATION_WOULD_FAIL codes=WB_TRANSFORM_TARGET_KIND"]
+      },
+      "checker": ["WB_TRANSFORM_TARGET_KIND|fail|a3"],
+      "pinnedRun": ["WB_TRANSFORM_TARGET_KIND|fail|a3"]
+    },
+    {
+      "id": "F-TR-04",
+      "format": "legacy",
+      "enforce": {
+        "outcome": "pass",
+        "board": null,
+        "slideLatex": null,
+        "record": "74234e98afe7498fb5daf1f36ac2d78a",
+        "actions": "765447cedc286e9fbfe198f8ce51bc5f",
+        "actionsChanged": false,
+        "logs": []
+      },
+      "warnOnly": {
+        "outcome": "pass",
+        "untouched": true,
+        "logs": []
+      },
+      "checker": [],
+      "pinnedRun": []
+    },
+    {
+      "id": "F-TR-05",
+      "format": "legacy",
+      "enforce": {
+        "outcome": "pass",
+        "board": null,
+        "slideLatex": null,
+        "record": "74234e98afe7498fb5daf1f36ac2d78a",
+        "actions": "946dfd2688d98b72b678999ab1e659cb",
+        "actionsChanged": false,
+        "logs": []
+      },
+      "warnOnly": {
+        "outcome": "warned",
+        "untouched": true,
+        "logs": ["WB_VALIDATION_WOULD_FAIL codes=WB_TRANSFORM_UNVERIFIED"]
+      },
+      "checker": [],
+      "pinnedRun": ["WB_TRANSFORM_UNVERIFIED|unverifiable|a3"]
+    },
+    {
+      "id": "N-REG-01",
+      "format": "legacy",
+      "enforce": {
+        "outcome": "pass",
+        "board": null,
+        "slideLatex": null,
+        "record": "74234e98afe7498fb5daf1f36ac2d78a",
+        "actions": "d5cc8bde7c8f107f826d037ff7fb615b",
+        "actionsChanged": false,
+        "logs": []
+      },
+      "warnOnly": {
+        "outcome": "pass",
+        "untouched": true,
+        "logs": []
+      },
+      "checker": [],
+      "pinnedRun": []
+    },
+    {
+      "id": "F-REG-01",
+      "format": "legacy",
+      "enforce": {
+        "outcome": "unverified",
+        "board": "unverified|WB_COMPARE_SCALE_UNCONFIRMED|10",
+        "slideLatex": null,
+        "record": "fedc12f43a9ea9ce0f9e680c36fe03d3",
+        "actions": "b7789fc946a9a0b093de5ef2ec51f4d4",
+        "actionsChanged": false,
+        "logs": ["LECTURE_BOARD_UNVERIFIED codes=WB_COMPARE_SCALE_UNCONFIRMED"]
+      },
+      "warnOnly": {
+        "outcome": "warned",
+        "untouched": true,
+        "logs": ["WB_VALIDATION_WOULD_FAIL codes=WB_COMPARE_SCALE_MISMATCH"]
+      },
+      "checker": ["WB_COMPARE_SCALE_UNCONFIRMED|unverifiable|a1,a2,a3,a4,a6,a7,a8,a9,a11,a12"],
+      "pinnedRun": ["WB_COMPARE_SCALE_MISMATCH|unverifiable|a1,a2,a3,a4,a6,a7,a8,a9,a11,a12"]
+    },
+    {
+      "id": "F-REG-02",
+      "format": "legacy",
+      "enforce": {
+        "outcome": "flagged",
+        "board": "flagged|WB_COMPARE_UNPAIRED|1",
+        "slideLatex": null,
+        "record": "ffb5eccd219ff4b84afef079ad386bb4",
+        "actions": "11e4095215218ae4f88a0692c5ec95fe",
+        "actionsChanged": false,
+        "logs": ["LECTURE_BOARD_FLAGGED codes=WB_COMPARE_UNPAIRED"]
+      },
+      "warnOnly": {
+        "outcome": "warned",
+        "untouched": true,
+        "logs": ["WB_VALIDATION_WOULD_FAIL codes=WB_COMPARE_UNPAIRED"]
+      },
+      "checker": ["WB_COMPARE_UNPAIRED|unverifiable|a1"],
+      "pinnedRun": ["WB_COMPARE_UNPAIRED|unverifiable|a1"]
+    },
+    {
+      "id": "F-REG-03",
+      "format": "legacy",
+      "enforce": {
+        "outcome": "pass",
+        "board": null,
+        "slideLatex": null,
+        "record": "74234e98afe7498fb5daf1f36ac2d78a",
+        "actions": "ac90e821a4630ba3cc2cbd918de67c5d",
+        "actionsChanged": false,
+        "logs": []
+      },
+      "warnOnly": {
+        "outcome": "pass",
+        "untouched": true,
+        "logs": []
+      },
+      "checker": [],
+      "pinnedRun": []
+    },
+    {
+      "id": "N-DEL-01",
+      "format": "legacy",
+      "enforce": {
+        "outcome": "pass",
+        "board": null,
+        "slideLatex": null,
+        "record": "74234e98afe7498fb5daf1f36ac2d78a",
+        "actions": "55363163050d02544fdce1a7faca1eeb",
+        "actionsChanged": false,
+        "logs": []
+      },
+      "warnOnly": {
+        "outcome": "pass",
+        "untouched": true,
+        "logs": []
+      },
+      "checker": [],
+      "pinnedRun": []
+    },
+    {
+      "id": "F-DEL-01",
+      "format": "legacy",
+      "enforce": {
+        "outcome": "pass",
+        "board": null,
+        "slideLatex": null,
+        "record": "74234e98afe7498fb5daf1f36ac2d78a",
+        "actions": "971374a07e9d15697824cd4e47bdfcb8",
+        "actionsChanged": false,
+        "logs": []
+      },
+      "warnOnly": {
+        "outcome": "pass",
+        "untouched": true,
+        "logs": []
+      },
+      "checker": [],
+      "pinnedRun": []
+    },
+    {
+      "id": "F-DEL-02",
+      "format": "legacy",
+      "enforce": {
+        "outcome": "pass",
+        "board": null,
+        "slideLatex": null,
+        "record": "74234e98afe7498fb5daf1f36ac2d78a",
+        "actions": "a95c00c73acd7161084e3c581bbe6194",
+        "actionsChanged": false,
+        "logs": []
+      },
+      "warnOnly": {
+        "outcome": "pass",
+        "untouched": true,
+        "logs": []
+      },
+      "checker": [],
+      "pinnedRun": []
+    },
+    {
+      "id": "F-NAV-01",
+      "format": "legacy",
+      "enforce": {
+        "outcome": "pass",
+        "board": null,
+        "slideLatex": null,
+        "record": "74234e98afe7498fb5daf1f36ac2d78a",
+        "actions": "fe71c773fe0c6941cef5cd51fdab6316",
+        "actionsChanged": false,
+        "logs": []
+      },
+      "warnOnly": {
+        "outcome": "warned",
+        "untouched": true,
+        "logs": ["WB_VALIDATION_WOULD_FAIL codes=WB_NOTATION_UNVERIFIED"]
+      },
+      "checker": [],
+      "pinnedRun": ["WB_NOTATION_UNVERIFIED|unverifiable|wb_1,a4"]
+    }
+  ],
+  "lesson336": [
+    {
+      "id": "lesson-336-scene-8",
+      "format": "legacy",
+      "enforce": {
+        "outcome": "pass",
+        "board": null,
+        "slideLatex": null,
+        "record": "74234e98afe7498fb5daf1f36ac2d78a",
+        "actions": "743378758f5efdf3fc3bd647d6182a0f",
+        "actionsChanged": false,
+        "logs": []
+      },
+      "warnOnly": {
+        "outcome": "warned",
+        "untouched": true,
+        "logs": ["WB_VALIDATION_WOULD_FAIL codes=WB_NOTATION_UNVERIFIED,WB_STEP_UNVERIFIED"]
+      },
+      "checker": [],
+      "pinnedRun": [
+        "WB_NOTATION_UNVERIFIED|unverifiable|wb_1,wb_2",
+        "WB_STEP_UNVERIFIED|unverifiable|wb_2"
+      ],
+      "guard": "|2|c65d2cab25fd9fbb15688a3680661c18"
+    },
+    {
+      "id": "lesson-336-scene-12",
+      "format": "legacy",
+      "enforce": {
+        "outcome": "corrected",
+        "board": "corrected||5",
+        "slideLatex": null,
+        "record": "08507a2ceaecba36b9c26ccbd8a88349",
+        "actions": "e7e9351911c93df27c5aa8f27fadaf0d",
+        "actionsChanged": false,
+        "logs": ["LECTURE_BOARD_CORRECTED codes= source=guard"]
+      },
+      "warnOnly": {
+        "outcome": "warned",
+        "untouched": true,
+        "logs": ["WB_VALIDATION_WOULD_FAIL codes=WB_NOTATION_UNVERIFIED,WB_STEP_UNVERIFIED"]
+      },
+      "checker": [],
+      "pinnedRun": [
+        "WB_NOTATION_UNVERIFIED|unverifiable|wb_1,wb_2,wb_3,wb_4,wb_5,wb_6,wb_7,wb_8,wb_9,wb_10,wb_11",
+        "WB_STEP_UNVERIFIED|unverifiable|wb_6"
+      ],
+      "guard": "|5|2aa711d9849dd9906082363e6950069a"
+    },
+    {
+      "id": "lesson-336-scene-21",
+      "format": "legacy",
+      "enforce": {
+        "outcome": "pass",
+        "board": null,
+        "slideLatex": null,
+        "record": "74234e98afe7498fb5daf1f36ac2d78a",
+        "actions": "877023a34c4fa831b8aed3f7d6a273ff",
+        "actionsChanged": false,
+        "logs": []
+      },
+      "warnOnly": {
+        "outcome": "warned",
+        "untouched": true,
+        "logs": ["WB_VALIDATION_WOULD_FAIL codes=WB_NOTATION_UNVERIFIED,WB_STEP_UNVERIFIED"]
+      },
+      "checker": [],
+      "pinnedRun": [
+        "WB_NOTATION_UNVERIFIED|unverifiable|wb_2,wb_3,wb_4,wb_5,wb_6,wb_7,wb_8",
+        "WB_STEP_UNVERIFIED|unverifiable|wb_3"
+      ],
+      "guard": "|5|96150181ebf95291e861e0330b4c7192"
+    },
+    {
+      "id": "lesson-336-scene-22",
+      "format": "legacy",
+      "enforce": {
+        "outcome": "pass",
+        "board": null,
+        "slideLatex": null,
+        "record": "74234e98afe7498fb5daf1f36ac2d78a",
+        "actions": "cdb0e96265752d0429ba6aebac26d3dd",
+        "actionsChanged": false,
+        "logs": []
+      },
+      "warnOnly": {
+        "outcome": "warned",
+        "untouched": true,
+        "logs": ["WB_VALIDATION_WOULD_FAIL codes=WB_NOTATION_UNVERIFIED,WB_STEP_UNVERIFIED"]
+      },
+      "checker": [],
+      "pinnedRun": [
+        "WB_NOTATION_UNVERIFIED|unverifiable|wb_1,wb_2,wb_3,wb_4,wb_5,a14,wb_6,wb_7",
+        "WB_STEP_UNVERIFIED|unverifiable|wb_2,wb_3"
+      ],
+      "guard": "|1|5d345d0584f6262d1d670c210e57abbc"
+    },
+    {
+      "id": "lesson-336-scene-24",
+      "format": "legacy",
+      "enforce": {
+        "outcome": "pass",
+        "board": null,
+        "slideLatex": null,
+        "record": "74234e98afe7498fb5daf1f36ac2d78a",
+        "actions": "af7f225cf9071bee0259a1d602685b42",
+        "actionsChanged": false,
+        "logs": []
+      },
+      "warnOnly": {
+        "outcome": "warned",
+        "untouched": true,
+        "logs": ["WB_VALIDATION_WOULD_FAIL codes=WB_NOTATION_UNVERIFIED,WB_STEP_UNVERIFIED"]
+      },
+      "checker": [],
+      "pinnedRun": [
+        "WB_NOTATION_UNVERIFIED|unverifiable|wb_1,wb_3,wb_5",
+        "WB_STEP_UNVERIFIED|unverifiable|wb_3,wb_5"
+      ],
+      "guard": "|6|6c73bde7ea6084921e980f15a9fa39ad"
+    },
+    {
+      "id": "lesson-336-scene-25",
+      "format": "legacy",
+      "enforce": {
+        "outcome": "pass",
+        "board": null,
+        "slideLatex": null,
+        "record": "74234e98afe7498fb5daf1f36ac2d78a",
+        "actions": "0f04bdc9670914bc7f38421059598048",
+        "actionsChanged": false,
+        "logs": []
+      },
+      "warnOnly": {
+        "outcome": "warned",
+        "untouched": true,
+        "logs": ["WB_VALIDATION_WOULD_FAIL codes=WB_NOTATION_UNVERIFIED,WB_STEP_UNVERIFIED"]
+      },
+      "checker": [],
+      "pinnedRun": [
+        "WB_NOTATION_UNVERIFIED|unverifiable|wb_2,wb_4,wb_5,wb_6,wb_7",
+        "WB_STEP_UNVERIFIED|unverifiable|wb_4,wb_5"
+      ],
+      "guard": "|7|b4aea27dff3a2b993404ba4088d97994"
+    }
+  ],
+  "warnings": {
+    "submit": {
+      "list": [
+        "LECTURE_BOARD_UNVERIFIED|F-TEX-04:board|JvLEuId9-0FqL7okAtxvgs|teachingPackage.warnings.lectureBoardUnverified|teacher|Slide 1 (\"F-TEX-04\"): LECTURE_BOARD_UNVERIFIED (WB_TEX_INCOMPLETE).",
+        "LECTURE_BOARD_UNVERIFIED|F-TEX-05:board|MEB1sFsaoiQ8G4ipExyHK2|teachingPackage.warnings.lectureBoardUnverified|teacher|Slide 2 (\"F-TEX-05\"): LECTURE_BOARD_UNVERIFIED (WB_TEX_INCOMPLETE).",
+        "LECTURE_BOARD_UNVERIFIED|F-GRAPH-01:board|7o8lzHlQzm56bRwCTetHxN|teachingPackage.warnings.lectureBoardUnverified|teacher|Slide 23 (\"F-GRAPH-01\"): LECTURE_BOARD_UNVERIFIED (WB_GRAPH_SCALE_INCONSISTENT, WB_GRAPH_LINE_MISSES_POINT).",
+        "LECTURE_BOARD_UNVERIFIED|F-GRAPH-02:board|dO04vfDl8aGty-buAYqiWJ|teachingPackage.warnings.lectureBoardUnverified|teacher|Slide 24 (\"F-GRAPH-02\"): LECTURE_BOARD_UNVERIFIED (WB_GRAPH_POINT_OFF_EQUATION, WB_GRAPH_SLOPE_ARROWS).",
+        "LECTURE_BOARD_UNVERIFIED|F-GRAPH-03:board|wbF3vjSTlltAadtPN8knYK|teachingPackage.warnings.lectureBoardUnverified|teacher|Slide 25 (\"F-GRAPH-03\"): LECTURE_BOARD_UNVERIFIED (WB_GRAPH_SLOPE_ARROWS).",
+        "LECTURE_BOARD_UNVERIFIED|F-GRAPH-04:board|EXrjGsPVw3l1DZX93Z_diE|teachingPackage.warnings.lectureBoardUnverified|teacher|Slide 26 (\"F-GRAPH-04\"): LECTURE_BOARD_UNVERIFIED (WB_GRAPH_LINE_MISSES_POINT).",
+        "LECTURE_BOARD_UNVERIFIED|U-GRAPH-01:board|TwWSkpQF1O_w7Nvhp3ukvS|teachingPackage.warnings.lectureBoardUnverified|teacher|Slide 27 (\"U-GRAPH-01\"): LECTURE_BOARD_UNVERIFIED (WB_GRAPH_FRAME_UNKNOWN).",
+        "LECTURE_BOARD_UNVERIFIED|F-LAY-01:board|KuWEdjlC6Sxpq6Tvpq1SEO|teachingPackage.warnings.lectureBoardUnverified|teacher|Slide 29 (\"F-LAY-01\"): LECTURE_BOARD_UNVERIFIED (WB_LAYOUT_OVERLAP).",
+        "LECTURE_BOARD_UNVERIFIED|F-LAY-02:board|gQm_jBNo7BWv3RxTq20ha0|teachingPackage.warnings.lectureBoardUnverified|teacher|Slide 30 (\"F-LAY-02\"): LECTURE_BOARD_UNVERIFIED (WB_LAYOUT_CONTRAST).",
+        "LECTURE_BOARD_UNVERIFIED|F-LAY-03:board|IdNnlXE7AW4rK2Bxm3xRa6|teachingPackage.warnings.lectureBoardUnverified|teacher|Slide 31 (\"F-LAY-03\"): LECTURE_BOARD_UNVERIFIED (WB_TEXT_MIXED_DIRECTION).",
+        "LECTURE_BOARD_UNVERIFIED|F-LAY-04:board|thvEFAgxKCGlybGzfV6tNX|teachingPackage.warnings.lectureBoardUnverified|teacher|Slide 32 (\"F-LAY-04\"): LECTURE_BOARD_UNVERIFIED (WB_LAYOUT_TOO_SMALL).",
+        "LECTURE_BOARD_UNVERIFIED|F-LAY-05:board|bOR1lHgFQc1d3pLxDh-ZPM|teachingPackage.warnings.lectureBoardUnverified|teacher|Slide 33 (\"F-LAY-05\"): LECTURE_BOARD_UNVERIFIED (WB_LAYOUT_OVERLAP).",
+        "LECTURE_BOARD_UNVERIFIED|F-ORDER-01:board|P6kEKQlPoxdhX3f8vGs-XI|teachingPackage.warnings.lectureBoardUnverified|teacher|Slide 44 (\"F-ORDER-01\"): LECTURE_BOARD_UNVERIFIED (WB_DIAGRAM_ORDER).",
+        "LECTURE_BOARD_UNVERIFIED|N-CONN-01:board|qaYo9JE4LZt8W77j8TsaT_|teachingPackage.warnings.lectureBoardUnverified|teacher|Slide 45 (\"N-CONN-01\"): LECTURE_BOARD_UNVERIFIED (WB_LAYOUT_OVERLAP).",
+        "LECTURE_BOARD_UNVERIFIED|F-TR-03:board|gPyDVfeXsFdkdwMdfCoxw_|teachingPackage.warnings.lectureBoardUnverified|teacher|Slide 55 (\"F-TR-03\"): LECTURE_BOARD_UNVERIFIED (WB_TRANSFORM_TARGET_KIND).",
+        "LECTURE_BOARD_UNVERIFIED|F-REG-01:board|P4Rd3PBr4oRbHT963dWfvs|teachingPackage.warnings.lectureBoardUnverified|teacher|Slide 59 (\"F-REG-01\"): LECTURE_BOARD_UNVERIFIED (WB_COMPARE_SCALE_UNCONFIRMED).",
+        "LECTURE_BOARD_UNVERIFIED|F-REG-02:board|K9FdSCLKV8UId3vKlFUdlv|teachingPackage.warnings.lectureBoardUnverified|teacher|Slide 60 (\"F-REG-02\"): LECTURE_BOARD_UNVERIFIED (WB_COMPARE_UNPAIRED).",
+        "LECTURE_BOARD_UNVERIFIED|lesson-336-scene-12:board|5cduNFkbpLDW3FxrUy1KjJ|teachingPackage.warnings.lectureBoardUnverified|teacher|Slide 67 (\"lesson 336, scene 12\"): LECTURE_BOARD_UNVERIFIED ()."
+      ],
+      "all": "08b8d418f1b4dcde6104ffafe192367e"
+    },
+    "approve": {
+      "list": [
+        "LECTURE_BOARD_UNVERIFIED|F-TEX-04:board|JvLEuId9-0FqL7okAtxvgs|teachingPackage.warnings.lectureBoardUnverified|reviewer|Slide 1 (\"F-TEX-04\"): LECTURE_BOARD_UNVERIFIED (WB_TEX_INCOMPLETE).",
+        "LECTURE_BOARD_UNVERIFIED|F-TEX-05:board|MEB1sFsaoiQ8G4ipExyHK2|teachingPackage.warnings.lectureBoardUnverified|reviewer|Slide 2 (\"F-TEX-05\"): LECTURE_BOARD_UNVERIFIED (WB_TEX_INCOMPLETE).",
+        "LECTURE_BOARD_UNVERIFIED|F-GRAPH-01:board|7o8lzHlQzm56bRwCTetHxN|teachingPackage.warnings.lectureBoardUnverified|reviewer|Slide 23 (\"F-GRAPH-01\"): LECTURE_BOARD_UNVERIFIED (WB_GRAPH_SCALE_INCONSISTENT, WB_GRAPH_LINE_MISSES_POINT).",
+        "LECTURE_BOARD_UNVERIFIED|F-GRAPH-02:board|dO04vfDl8aGty-buAYqiWJ|teachingPackage.warnings.lectureBoardUnverified|reviewer|Slide 24 (\"F-GRAPH-02\"): LECTURE_BOARD_UNVERIFIED (WB_GRAPH_POINT_OFF_EQUATION, WB_GRAPH_SLOPE_ARROWS).",
+        "LECTURE_BOARD_UNVERIFIED|F-GRAPH-03:board|wbF3vjSTlltAadtPN8knYK|teachingPackage.warnings.lectureBoardUnverified|reviewer|Slide 25 (\"F-GRAPH-03\"): LECTURE_BOARD_UNVERIFIED (WB_GRAPH_SLOPE_ARROWS).",
+        "LECTURE_BOARD_UNVERIFIED|F-GRAPH-04:board|EXrjGsPVw3l1DZX93Z_diE|teachingPackage.warnings.lectureBoardUnverified|reviewer|Slide 26 (\"F-GRAPH-04\"): LECTURE_BOARD_UNVERIFIED (WB_GRAPH_LINE_MISSES_POINT).",
+        "LECTURE_BOARD_UNVERIFIED|U-GRAPH-01:board|TwWSkpQF1O_w7Nvhp3ukvS|teachingPackage.warnings.lectureBoardUnverified|reviewer|Slide 27 (\"U-GRAPH-01\"): LECTURE_BOARD_UNVERIFIED (WB_GRAPH_FRAME_UNKNOWN).",
+        "LECTURE_BOARD_UNVERIFIED|F-LAY-01:board|KuWEdjlC6Sxpq6Tvpq1SEO|teachingPackage.warnings.lectureBoardUnverified|reviewer|Slide 29 (\"F-LAY-01\"): LECTURE_BOARD_UNVERIFIED (WB_LAYOUT_OVERLAP).",
+        "LECTURE_BOARD_UNVERIFIED|F-LAY-02:board|gQm_jBNo7BWv3RxTq20ha0|teachingPackage.warnings.lectureBoardUnverified|reviewer|Slide 30 (\"F-LAY-02\"): LECTURE_BOARD_UNVERIFIED (WB_LAYOUT_CONTRAST).",
+        "LECTURE_BOARD_UNVERIFIED|F-LAY-03:board|IdNnlXE7AW4rK2Bxm3xRa6|teachingPackage.warnings.lectureBoardUnverified|reviewer|Slide 31 (\"F-LAY-03\"): LECTURE_BOARD_UNVERIFIED (WB_TEXT_MIXED_DIRECTION).",
+        "LECTURE_BOARD_UNVERIFIED|F-LAY-04:board|thvEFAgxKCGlybGzfV6tNX|teachingPackage.warnings.lectureBoardUnverified|reviewer|Slide 32 (\"F-LAY-04\"): LECTURE_BOARD_UNVERIFIED (WB_LAYOUT_TOO_SMALL).",
+        "LECTURE_BOARD_UNVERIFIED|F-LAY-05:board|bOR1lHgFQc1d3pLxDh-ZPM|teachingPackage.warnings.lectureBoardUnverified|reviewer|Slide 33 (\"F-LAY-05\"): LECTURE_BOARD_UNVERIFIED (WB_LAYOUT_OVERLAP).",
+        "LECTURE_BOARD_UNVERIFIED|F-ORDER-01:board|P6kEKQlPoxdhX3f8vGs-XI|teachingPackage.warnings.lectureBoardUnverified|reviewer|Slide 44 (\"F-ORDER-01\"): LECTURE_BOARD_UNVERIFIED (WB_DIAGRAM_ORDER).",
+        "LECTURE_BOARD_UNVERIFIED|N-CONN-01:board|qaYo9JE4LZt8W77j8TsaT_|teachingPackage.warnings.lectureBoardUnverified|reviewer|Slide 45 (\"N-CONN-01\"): LECTURE_BOARD_UNVERIFIED (WB_LAYOUT_OVERLAP).",
+        "LECTURE_BOARD_UNVERIFIED|F-TR-03:board|gPyDVfeXsFdkdwMdfCoxw_|teachingPackage.warnings.lectureBoardUnverified|reviewer|Slide 55 (\"F-TR-03\"): LECTURE_BOARD_UNVERIFIED (WB_TRANSFORM_TARGET_KIND).",
+        "LECTURE_BOARD_UNVERIFIED|F-REG-01:board|P4Rd3PBr4oRbHT963dWfvs|teachingPackage.warnings.lectureBoardUnverified|reviewer|Slide 59 (\"F-REG-01\"): LECTURE_BOARD_UNVERIFIED (WB_COMPARE_SCALE_UNCONFIRMED).",
+        "LECTURE_BOARD_UNVERIFIED|F-REG-02:board|K9FdSCLKV8UId3vKlFUdlv|teachingPackage.warnings.lectureBoardUnverified|reviewer|Slide 60 (\"F-REG-02\"): LECTURE_BOARD_UNVERIFIED (WB_COMPARE_UNPAIRED).",
+        "LECTURE_BOARD_UNVERIFIED|lesson-336-scene-12:board|5cduNFkbpLDW3FxrUy1KjJ|teachingPackage.warnings.lectureBoardUnverified|reviewer|Slide 67 (\"lesson 336, scene 12\"): LECTURE_BOARD_UNVERIFIED ()."
+      ],
+      "all": "85239a9ac1d26743ae4adb875eb7a2fb"
+    }
+  }
+}

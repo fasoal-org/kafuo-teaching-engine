@@ -100,3 +100,141 @@ describe('validateBoardActions with boardCheckerOnly (the g5.v16 enforce screen)
     );
   });
 });
+
+describe('the expandable format adds Whiteboard Checker codes only', () => {
+  it('occlusion, the reference rule and the group rule are the checker’s; none is academic', () => {
+    for (const code of ['WB_LAYOUT_OCCLUSION', 'WB_REFER_TARGET_INVALID', 'WB_GROUP_INVALID']) {
+      expect([code, BOARD_CHECKER_CODES.has(code), ACADEMIC_BOARD_CODES.has(code)]).toEqual([
+        code,
+        true,
+        false,
+      ]);
+    }
+    expect([...ACADEMIC_BOARD_CODES].sort()).toEqual([
+      'WB_APPROX_OUT_OF_TOLERANCE',
+      'WB_CHAIN_UNITS',
+      'WB_CHAIN_VALUE',
+      'WB_FORMULA_NOT_SOURCE',
+      'WB_NOTATION_ARABIC_VARIABLE',
+      'WB_NOTATION_SYMBOL_NOT_IN_SOURCE',
+      'WB_NOTATION_UNVERIFIED',
+      'WB_REACTION_UNBALANCED',
+      'WB_REACTION_UNREAD',
+      'WB_STEP_NOT_EQUIVALENT',
+      'WB_STEP_UNVERIFIED',
+      'WB_TRANSFORM_NOT_EQUIVALENT',
+      'WB_TRANSFORM_UNVERIFIED',
+      'WB_UNIT_NOT_IN_SOURCE',
+    ]);
+  });
+
+  it('no pre-flight code is a validator code: they are written outside this folder', () => {
+    const codes = emittedCodes();
+    expect(codes.filter((code) => code.startsWith('WB_PREFLIGHT_'))).toEqual([]);
+    expect(codes).not.toContain('WB_LATEX_RENDER_FAILED');
+    expect(codes.filter((code) => code.startsWith('WB_STANDALONE_'))).toEqual([]);
+  });
+});
+
+/** The module specifiers a source file imports or re-exports from. */
+function specifiersOf(source: string): string[] {
+  return [...source.matchAll(/(?:^|\n)\s*(?:import|export)\b[^;]*?\bfrom\s+'([^']+)'/g)].map(
+    (match) => match[1]!,
+  );
+}
+
+/** Every module a file reaches: itself, and each local file it imports, and theirs. */
+function importGraphOf(entry: string): { files: string[]; specifiers: string[] } {
+  const root = process.cwd();
+  const resolveLocal = (from: string, specifier: string): string | null => {
+    const base = specifier.startsWith('@/')
+      ? join(root, specifier.slice(2))
+      : specifier.startsWith('.')
+        ? join(from, '..', specifier)
+        : null;
+    if (!base) return null;
+    for (const candidate of [`${base}.ts`, `${base}.tsx`, join(base, 'index.ts')]) {
+      try {
+        readFileSync(candidate, 'utf8');
+        return candidate;
+      } catch {
+        // Not this candidate.
+      }
+    }
+    return null;
+  };
+  const queue = [entry];
+  const files = new Set<string>();
+  const specifiers = new Set<string>();
+  while (queue.length > 0) {
+    const file = queue.pop()!;
+    if (files.has(file)) continue;
+    files.add(file);
+    for (const specifier of specifiersOf(readFileSync(file, 'utf8'))) {
+      specifiers.add(specifier);
+      const local = resolveLocal(file, specifier);
+      if (local) queue.push(local);
+    }
+  }
+  return { files: [...files], specifiers: [...specifiers].sort() };
+}
+
+describe('the checker’s detector is its own: the import graph', () => {
+  const validators = readdirSync(VALIDATORS)
+    .filter((name) => name.endsWith('.ts'))
+    .map((name) => join(VALIDATORS, name));
+  const relative = (file: string) => file.slice(process.cwd().length + 1);
+
+  it('the occlusion detector reaches the shared predicates of the DSL and nothing of the board guard', () => {
+    // Everything the detector's module can reach, through every local import, is these
+    // three files and the DSL package. The guard and its layout code are in the generation
+    // package, which is not among them.
+    const graph = importGraphOf(join(VALIDATORS, 'board-layout.ts'));
+    expect(graph.files.map(relative).sort()).toEqual([
+      'lib/server/teaching-package/agent-read/layout.ts',
+      'lib/server/teaching-package/visual-validation/board-layout.ts',
+      'lib/server/teaching-package/visual-validation/types.ts',
+    ]);
+    expect(graph.specifiers).toEqual(['../agent-read/layout', './types', '@openmaic/dsl']);
+  });
+
+  it('no validator file imports the generation package, where the guard lives', () => {
+    for (const file of validators) {
+      expect([
+        relative(file),
+        specifiersOf(readFileSync(file, 'utf8')).filter((specifier) =>
+          /@openmaic\/generation|whiteboard-(phase-guard|layout|guard)/.test(specifier),
+        ),
+      ]).toEqual([relative(file), []]);
+    }
+  });
+
+  it('the DSL the detector shares with the guard imports nothing of the guard either', () => {
+    const dsl = join(process.cwd(), 'packages/@openmaic/dsl/src');
+    for (const name of ['board-geometry.ts', 'board-connector.ts', 'board-metrics.ts']) {
+      expect([
+        name,
+        specifiersOf(readFileSync(join(dsl, name), 'utf8')).filter(
+          (specifier) => !specifier.startsWith('./'),
+        ),
+      ]).toEqual([name, []]);
+    }
+  });
+
+  it('walks the timeline itself: no validator calls the shared state fold', () => {
+    for (const file of validators) {
+      expect([
+        relative(file),
+        /\b(boardStateAt|applyBoardEvent|emptyBoardState)\b/.test(readFileSync(file, 'utf8')),
+      ]).toEqual([relative(file), false]);
+    }
+  });
+
+  it('reads no verdict of the guard: no guard finding reaches a validator', () => {
+    for (const file of validators) {
+      expect([relative(file), /guardFindings|BoardGuard/.test(readFileSync(file, 'utf8'))]).toEqual(
+        [relative(file), false],
+      );
+    }
+  });
+});

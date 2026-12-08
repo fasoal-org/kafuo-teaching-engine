@@ -29,6 +29,7 @@ import {
 } from '@/lib/persistence/teaching-package';
 import { TeachingPackageError } from '@/lib/server/teaching-package/errors';
 import {
+  boardRenderScopeDigest,
   MAX_ACCEPTED_WARNINGS,
   parseAcceptedWarnings,
   resolveGateWarnings,
@@ -380,6 +381,80 @@ describe('the rule (gate-warnings.ts)', () => {
     it('a unit scope is the units, in any order', () => {
       expect(unitScopeDigest(['u1', 'u2'])).toBe(unitScopeDigest(['u2', 'u1']));
       expect(unitScopeDigest(['u1'])).not.toBe(unitScopeDigest(['u1', 'u2']));
+    });
+
+    it('a board render scope is the checked board input with the findings it names', () => {
+      const findings = [
+        { code: 'WB_LATEX_RENDER_FAILED', elementIds: ['wb_2', 'wb_1'] },
+        { code: 'WB_PREFLIGHT_TARGET_MISSING', elementIds: ['wb_9'] },
+      ];
+      const digest = boardRenderScopeDigest('input-A', findings);
+      // The form of every scope digest: 22 characters of base64url, inside the 64 the wire takes.
+      expect(digest).toMatch(/^[A-Za-z0-9_-]{22}$/);
+      // The ids of a finding and the list itself are read sorted.
+      expect(
+        boardRenderScopeDigest('input-A', [
+          { code: 'WB_PREFLIGHT_TARGET_MISSING', elementIds: ['wb_9'] },
+          { code: 'WB_LATEX_RENDER_FAILED', elementIds: ['wb_1', 'wb_2'] },
+        ]),
+      ).toBe(digest);
+      // Another board input, another finding, another id: another scope.
+      expect(boardRenderScopeDigest('input-B', findings)).not.toBe(digest);
+      expect(boardRenderScopeDigest('input-A', findings.slice(0, 1))).not.toBe(digest);
+      expect(
+        boardRenderScopeDigest('input-A', [
+          { code: 'WB_LATEX_RENDER_FAILED', elementIds: ['wb_1'] },
+          findings[1]!,
+        ]),
+      ).not.toBe(digest);
+      // A finding with no id is a finding of its own.
+      expect(
+        boardRenderScopeDigest('input-A', [{ code: 'WB_PREFLIGHT_REPLAY_FAILED', elementIds: [] }]),
+      ).not.toBe(boardRenderScopeDigest('input-A', []));
+    });
+
+    it('the board render warning is told apart from the board warning by its code and its key', () => {
+      const scope = (key: string, digest: string) => ({
+        kind: 'slides' as const,
+        sceneIds: ['s2'],
+        unitIds: [],
+        digest,
+        key,
+      });
+      const render: GateWarning = {
+        ...SUBMIT_WARNING,
+        code: 'LECTURE_BOARD_RENDER_DEFECT',
+        scope: scope('s2:board-render', 'digest-R'),
+      };
+      const accepted = (code: string, key: string, digest: string): WarningAcceptanceRef => ({
+        acceptanceId: 'acc-board',
+        code,
+        accepterRole: render.accepterRole,
+        scope: scope(key, digest),
+      });
+      // An accepted board warning never covers it: not with its own code, and not even if
+      // someone gave it the render warning's code or its digest.
+      for (const acceptance of [
+        accepted('LECTURE_BOARD_UNVERIFIED', 's2:board', 'digest-R'),
+        accepted('LECTURE_BOARD_STRIPPED', 's2:board', 'digest-R'),
+        accepted('LECTURE_BOARD_RENDER_DEFECT', 's2:board', 'digest-R'),
+        accepted('LECTURE_BOARD_UNVERIFIED', 's2:board-render', 'digest-R'),
+      ]) {
+        expect(resolveGateWarnings([render], [acceptance])[0]!.accepted).toBe(false);
+      }
+      // Its own acceptance covers it, until the digest moves.
+      expect(
+        resolveGateWarnings(
+          [render],
+          [accepted('LECTURE_BOARD_RENDER_DEFECT', 's2:board-render', 'digest-R')],
+        )[0]!.accepted,
+      ).toBe(true);
+      expect(
+        resolveGateWarnings(
+          [render],
+          [accepted('LECTURE_BOARD_RENDER_DEFECT', 's2:board-render', 'digest-Q')],
+        )[0]!.accepted,
+      ).toBe(false);
     });
   });
 

@@ -30,6 +30,7 @@ import {
   assessmentAuthorityFence,
   type AssessmentAuthorityState,
 } from '@/lib/server/teaching-package/assessment-authority-fence';
+import { lectureBoardValidationFence } from '@/lib/server/teaching-package/lecture-board-validation-fence';
 import {
   assertStageWritable,
   teachingPackageStageGuardFence,
@@ -196,6 +197,7 @@ async function createPersistenceHandler(
   grantRuntimeLearnerKey?: string,
   revisionFence?: DocumentMutationFence,
   authorityFence?: DocumentMutationFence,
+  boardFence?: DocumentMutationFence,
 ): Promise<RequestListener> {
   const { pool, runtimeStore, assetStore } = await getServerPersistenceProvider(
     connectionString,
@@ -217,11 +219,23 @@ async function createPersistenceHandler(
     // (a refused write is refused first, as before) and settles the written scenes FIRST
     // in `'after'`, so the revisions reported and the `scene_changed` events are those of
     // the bytes finally stored. It does nothing on every other stage.
+    //
+    // The board validation fence of such a stage (`lecture-board-validation-fence.ts`)
+    // follows the authority fence in both phases: it reads its preimage after every
+    // refusing fence, and it settles the board-derived record of a written scene after the
+    // assessment normalization and before the revisions and the scene events are read. It
+    // does nothing for a board in the legacy format.
     mutationFence: async (queryable, operation, phase) => {
-      if (phase === 'after') await authorityFence?.(queryable, operation, phase);
+      if (phase === 'after') {
+        await authorityFence?.(queryable, operation, phase);
+        await boardFence?.(queryable, operation, phase);
+      }
       await revisionFence?.(queryable, operation, phase);
       await stageGuard(queryable, operation, phase);
-      if (phase === 'before') await authorityFence?.(queryable, operation, phase);
+      if (phase === 'before') {
+        await authorityFence?.(queryable, operation, phase);
+        await boardFence?.(queryable, operation, phase);
+      }
     },
   });
   // The asset posture, precisely.
@@ -839,6 +853,12 @@ export async function handlePersistenceRequest(
         (action.kind === 'create' || action.kind === 'write' || action.kind === 'delete')
           ? assessmentAuthorityFence(authorityState)
           : undefined;
+      // The board validation of an authorized edit, on every document write that replaces
+      // a scene (whole document or one scene), inside the same write transaction.
+      const boardFence: DocumentMutationFence | undefined =
+        access === 'allow' && (action.kind === 'create' || action.kind === 'write')
+          ? lectureBoardValidationFence()
+          : undefined;
 
       const response =
         access === 'not-found'
@@ -856,6 +876,7 @@ export async function handlePersistenceRequest(
                   : undefined,
                 revisionFence,
                 authorityFence,
+                boardFence,
               ),
               request,
             );

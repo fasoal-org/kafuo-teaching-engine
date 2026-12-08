@@ -254,6 +254,34 @@ export interface SceneBoardEvidence {
   outcome: 'corrected' | 'removed' | 'kept-flagged' | 'board-removed';
   /** What the validators said about the board after this action: `not-run` when they did not run. */
   revalidation: 'pass' | 'fail' | 'unverifiable' | 'not-run';
+  /**
+   * A guard entry only: the minted id (`wb_N`) of its drawing, beside the authored name in
+   * `elementId`, so the entry joins the validators' entries, which use minted ids.
+   */
+  mintedId?: string;
+  /**
+   * `WB_LAYOUT_OCCLUSION` only: the other drawing of the pair, the predicate that found the
+   * pair and what it measured. Ids and numbers, never board text.
+   */
+  pair?: { with: string; predicate: string; measure: number };
+}
+
+/**
+ * One code of the board guard's evidence summary, counted before any cap: how many
+ * findings, the rules seen, the first minted ids concerned and the strongest outcome.
+ */
+export interface SceneBoardGuardSummaryEntry {
+  code: string;
+  count: number;
+  rules: string[];
+  elementIds: string[];
+  outcome: 'corrected' | 'dropped' | 'board-removed';
+}
+
+/** One finding of the render pre-flight: a code and the minted ids it names. */
+export interface SceneBoardPreflightFinding {
+  code: string;
+  elementIds: string[];
 }
 
 /**
@@ -269,6 +297,11 @@ export interface SceneBoardEvidence {
  * - `corrected`: an element was corrected deterministically, nothing was removed;
  * - `flagged`: the board is kept with a presentational fault (overlap, size, contrast,
  *   mixed direction).
+ *
+ * `boardStandalone` and `boardPreflight` are written for a scene whose board is in the
+ * expandable format only (a `groupId` or a `wb_refer` among its stored board actions). A
+ * legacy-format board never carries either. Both are results of validation, written by the
+ * server; they are read by the Submit and Approve warning and by nothing else.
  */
 export interface SceneVisualValidation {
   board?: {
@@ -278,9 +311,30 @@ export interface SceneVisualValidation {
     validator: string;
     /** What was corrected, removed or flagged, element by element (absent when empty). */
     evidence?: SceneBoardEvidence[];
+    /**
+     * The guard's evidence summary, when the guard gave one: exact counts for each code,
+     * whatever the evidence limit left out of `evidence`.
+     */
+    guardSummary?: SceneBoardGuardSummaryEntry[];
   };
   /** Slide LaTeX the strict check flags (never stripped, Q3). */
   slideLatex?: { codes: string[]; elementIds: string[] };
+  /**
+   * Whether the narration of the board's steps is complete without the board, decided by
+   * code: `complete`, `dependent` (the narration points at the board) or `unknown`
+   * (everything else, handled like `dependent`). `codes` say why. The state counts only for
+   * the input it was computed from: `inputDigest` is the digest of that input.
+   */
+  boardStandalone?: {
+    state: 'complete' | 'dependent' | 'unknown';
+    codes: string[];
+    inputDigest: string;
+  };
+  /**
+   * What the render pre-flight found: codes and minted ids only. These codes are stored
+   * here and nowhere else, and act only through their own warning.
+   */
+  boardPreflight?: { findings: SceneBoardPreflightFinding[] };
 }
 
 /** One problem package generation recorded on a scene it kept. */

@@ -207,3 +207,67 @@ describe('owner, 7 Dec 2026 (math 214, issue 3): a visible overlap, not box cont
     ]);
   });
 });
+
+describe('the format of a phase decides whether occlusion is read at all', () => {
+  // A line straight through a formula: 386 units of it lie inside the formula's ink region.
+  const board = (groups: [string, string] | null) =>
+    [
+      {
+        type: 'wb_draw_latex',
+        latex: 'y = 2x + 3',
+        x: 100,
+        y: 100,
+        width: 400,
+        height: 100,
+        elementId: 'wb_1',
+        ...(groups ? { groupId: groups[0] } : {}),
+      },
+      {
+        type: 'wb_draw_line',
+        startX: 50,
+        startY: 150,
+        endX: 600,
+        endY: 150,
+        elementId: 'wb_2',
+        ...(groups ? { groupId: groups[1] } : {}),
+      },
+    ] as unknown as BoardActionInput[];
+  const found = (actions: BoardActionInput[], options: { cursor?: boolean; material?: boolean }) =>
+    layoutFindings(boardPhases(actions)[0]!, options);
+
+  it('a legacy-format phase gives today’s findings: a line over a formula is not a layout finding', () => {
+    for (const options of [{}, { cursor: true }, { cursor: true, material: true }]) {
+      expect(found(board(null), options)).toEqual([]);
+    }
+  });
+
+  it('an expandable-format phase reports the pair, with both ids, the predicate and the measure', () => {
+    expect(found(board(['wbg_1', 'wbg_2']), { cursor: true, material: true })).toEqual([
+      {
+        code: 'WB_LAYOUT_OCCLUSION',
+        verdict: 'fail',
+        drawingIds: ['wb_2', 'wb_1'],
+        pairs: [{ a: 'wb_2', b: 'wb_1', predicate: 'stroke-box', measure: 386 }],
+      },
+    ]);
+  });
+
+  it('WB_LAYOUT_OVERLAP is the same rule in both formats: two stored boxes', () => {
+    const pile = (groupId?: string) =>
+      ['wb_6', 'wb_7'].map((elementId) => ({
+        type: 'wb_draw_latex',
+        latex: 'y = 2x + 3',
+        x: 60,
+        y: 440,
+        width: 400,
+        height: 80,
+        elementId,
+        ...(groupId ? { groupId } : {}),
+      })) as unknown as BoardActionInput[];
+    const options = { cursor: true, material: true };
+    expect(found(pile(), options)).toEqual([
+      { code: 'WB_LAYOUT_OVERLAP', verdict: 'fail', drawingIds: ['wb_6', 'wb_7'] },
+    ]);
+    expect(found(pile('wbg_1'), options)).toEqual(found(pile(), options));
+  });
+});

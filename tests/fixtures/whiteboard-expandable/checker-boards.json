@@ -1,0 +1,1163 @@
+{
+  "_comment": [
+    "Hand-written stored boards for the Whiteboard Checker, with hand-stated expectations.",
+    "Every expected value below was worked out by hand from the rule, never copied from the code's output.",
+    "Units are the board's logical units (the sheet is 1000 wide). A formula keeps its stored box.",
+    "`occlusions` are the material pairs WB_LAYOUT_OCCLUSION names: the covering drawing `a`, the covered",
+    "drawing `b`, the predicate, and its measure (a stroke: the length of its centre line inside the widened",
+    "ink region or hull; a disc: the distance from its centre to the ink region or hull; two boxes or two",
+    "hulls: their shared area). `reference` restates the two shapes of a pair, so the point-sampling reference",
+    "of the tests can measure the same pair without reading the board.",
+    "`formats` is the format of each phase, in order; a legacy-format phase is written `legacy`."
+  ],
+  "format": [
+    {
+      "name": "every drawing carries a valid group id: expandable, and nothing is found",
+      "actions": [
+        { "id": "a0", "type": "wb_open" },
+        {
+          "id": "a1",
+          "type": "wb_draw_latex",
+          "elementId": "wb_1",
+          "groupId": "wbg_1",
+          "latex": "y = 2x + 1",
+          "x": 60,
+          "y": 40,
+          "width": 400,
+          "height": 80
+        },
+        { "id": "a2", "type": "speech", "text": "نكتب المعادلة" },
+        {
+          "id": "a3",
+          "type": "wb_draw_latex",
+          "elementId": "wb_2",
+          "groupId": "wbg_1",
+          "latex": "y = 5",
+          "x": 60,
+          "y": 140,
+          "width": 400,
+          "height": 80
+        },
+        { "id": "a4", "type": "speech", "text": "ثم نعوض" },
+        { "id": "a5", "type": "wb_clear" },
+        { "id": "a6", "type": "wb_close" }
+      ],
+      "formats": ["expandable"],
+      "codes": {}
+    },
+    {
+      "name": "the same board with no group id: legacy, and nothing is found",
+      "actions": [
+        { "id": "a0", "type": "wb_open" },
+        {
+          "id": "a1",
+          "type": "wb_draw_latex",
+          "elementId": "wb_1",
+          "latex": "y = 2x + 1",
+          "x": 60,
+          "y": 40,
+          "width": 400,
+          "height": 80
+        },
+        { "id": "a2", "type": "speech", "text": "نكتب المعادلة" },
+        {
+          "id": "a3",
+          "type": "wb_draw_latex",
+          "elementId": "wb_2",
+          "latex": "y = 5",
+          "x": 60,
+          "y": 140,
+          "width": 400,
+          "height": 80
+        },
+        { "id": "a4", "type": "speech", "text": "ثم نعوض" },
+        { "id": "a5", "type": "wb_clear" },
+        { "id": "a6", "type": "wb_close" }
+      ],
+      "formats": ["legacy"],
+      "codes": {}
+    },
+    {
+      "name": "one drawing lacks its group id: an invalid mix, named by that drawing",
+      "actions": [
+        { "id": "a0", "type": "wb_open" },
+        {
+          "id": "a1",
+          "type": "wb_draw_latex",
+          "elementId": "wb_1",
+          "groupId": "wbg_1",
+          "latex": "y = 2x + 1",
+          "x": 60,
+          "y": 40,
+          "width": 400,
+          "height": 80
+        },
+        {
+          "id": "a2",
+          "type": "wb_draw_latex",
+          "elementId": "wb_2",
+          "latex": "y = 5",
+          "x": 60,
+          "y": 140,
+          "width": 400,
+          "height": 80
+        },
+        { "id": "a3", "type": "speech", "text": "شرح" },
+        { "id": "a4", "type": "wb_clear" },
+        { "id": "a5", "type": "wb_close" }
+      ],
+      "formats": ["mixed"],
+      "codes": { "WB_GROUP_INVALID": ["wb_2"] }
+    },
+    {
+      "name": "a group id that is not a minted one: an invalid mix, named by that drawing",
+      "actions": [
+        { "id": "a0", "type": "wb_open" },
+        {
+          "id": "a1",
+          "type": "wb_draw_latex",
+          "elementId": "wb_1",
+          "groupId": "graph",
+          "latex": "y = 2x + 1",
+          "x": 60,
+          "y": 40,
+          "width": 400,
+          "height": 80
+        },
+        {
+          "id": "a2",
+          "type": "wb_draw_latex",
+          "elementId": "wb_2",
+          "groupId": "wbg_2",
+          "latex": "y = 5",
+          "x": 60,
+          "y": 140,
+          "width": 400,
+          "height": 80
+        },
+        { "id": "a3", "type": "speech", "text": "شرح" },
+        { "id": "a4", "type": "wb_clear" },
+        { "id": "a5", "type": "wb_close" }
+      ],
+      "formats": ["mixed"],
+      "codes": { "WB_GROUP_INVALID": ["wb_1"] }
+    },
+    {
+      "name": "a group id on a transform: misplaced, named by the transform's own id",
+      "actions": [
+        { "id": "a0", "type": "wb_open" },
+        {
+          "id": "a1",
+          "type": "wb_draw_line",
+          "elementId": "wb_1",
+          "groupId": "wbg_1",
+          "startX": 100,
+          "startY": 300,
+          "endX": 300,
+          "endY": 300
+        },
+        { "id": "a2", "type": "speech", "text": "شرح" },
+        {
+          "id": "a3",
+          "type": "wb_transform",
+          "elementId": "wb_1",
+          "groupId": "wbg_1",
+          "kind": "geometric",
+          "dx": 0,
+          "dy": 40
+        },
+        { "id": "a4", "type": "speech", "text": "ننقل الخط" },
+        { "id": "a5", "type": "wb_clear" },
+        { "id": "a6", "type": "wb_close" }
+      ],
+      "formats": ["mixed"],
+      "codes": { "WB_GROUP_INVALID": ["a3"] }
+    },
+    {
+      "name": "a reference with no grouped drawing in its phase: an invalid mix, named by the reference, whose target is not on the board either",
+      "actions": [
+        { "id": "a0", "type": "wb_open" },
+        { "id": "a1", "type": "wb_refer", "elementIds": ["wb_1"] },
+        { "id": "a2", "type": "speech", "text": "نعود إلى المعادلة" },
+        { "id": "a3", "type": "wb_close" }
+      ],
+      "formats": ["mixed"],
+      "codes": { "WB_GROUP_INVALID": ["a1"], "WB_REFER_TARGET_INVALID": ["wb_1"] }
+    },
+    {
+      "name": "a reference among drawings that carry no group id: an invalid mix, named by the drawings; the reference itself is valid",
+      "actions": [
+        { "id": "a0", "type": "wb_open" },
+        {
+          "id": "a1",
+          "type": "wb_draw_latex",
+          "elementId": "wb_1",
+          "latex": "y = 2x + 1",
+          "x": 60,
+          "y": 40,
+          "width": 400,
+          "height": 80
+        },
+        { "id": "a2", "type": "speech", "text": "شرح" },
+        { "id": "a3", "type": "wb_refer", "elementIds": ["wb_1"] },
+        { "id": "a4", "type": "speech", "text": "نعود إليها" },
+        { "id": "a5", "type": "wb_clear" },
+        { "id": "a6", "type": "wb_close" }
+      ],
+      "formats": ["mixed"],
+      "codes": { "WB_GROUP_INVALID": ["wb_1"] }
+    },
+    {
+      "name": "two phases, read independently: a legacy phase keeps the bottom bound (a move to y 640 leaves the board), an expandable phase has none",
+      "actions": [
+        { "id": "a0", "type": "wb_open" },
+        {
+          "id": "a1",
+          "type": "wb_draw_line",
+          "elementId": "wb_1",
+          "startX": 100,
+          "startY": 300,
+          "endX": 300,
+          "endY": 300
+        },
+        { "id": "a2", "type": "speech", "text": "شرح" },
+        {
+          "id": "a3",
+          "type": "wb_transform",
+          "elementId": "wb_1",
+          "kind": "geometric",
+          "dx": 0,
+          "dy": 340
+        },
+        { "id": "a4", "type": "speech", "text": "ننقل الخط" },
+        { "id": "a5", "type": "wb_clear" },
+        {
+          "id": "a6",
+          "type": "wb_draw_line",
+          "elementId": "wb_2",
+          "groupId": "wbg_1",
+          "startX": 100,
+          "startY": 300,
+          "endX": 300,
+          "endY": 300
+        },
+        { "id": "a7", "type": "speech", "text": "شرح" },
+        {
+          "id": "a8",
+          "type": "wb_transform",
+          "elementId": "wb_2",
+          "kind": "geometric",
+          "dx": 0,
+          "dy": 340
+        },
+        { "id": "a9", "type": "speech", "text": "ننقل الخط" },
+        { "id": "a10", "type": "wb_clear" },
+        { "id": "a11", "type": "wb_close" }
+      ],
+      "formats": ["legacy", "expandable"],
+      "codes": { "WB_TRANSFORM_GEOMETRY": ["a3"] }
+    },
+    {
+      "name": "on an expandable board the top bound and the horizontal bounds stay: a move above y 20 and a move past x 980 leave the board",
+      "actions": [
+        { "id": "a0", "type": "wb_open" },
+        {
+          "id": "a1",
+          "type": "wb_draw_line",
+          "elementId": "wb_1",
+          "groupId": "wbg_1",
+          "startX": 100,
+          "startY": 300,
+          "endX": 300,
+          "endY": 300
+        },
+        {
+          "id": "a2",
+          "type": "wb_draw_line",
+          "elementId": "wb_2",
+          "groupId": "wbg_2",
+          "startX": 100,
+          "startY": 400,
+          "endX": 300,
+          "endY": 400
+        },
+        { "id": "a3", "type": "speech", "text": "شرح" },
+        {
+          "id": "a4",
+          "type": "wb_transform",
+          "elementId": "wb_1",
+          "kind": "geometric",
+          "dx": 0,
+          "dy": -290
+        },
+        {
+          "id": "a5",
+          "type": "wb_transform",
+          "elementId": "wb_2",
+          "kind": "geometric",
+          "dx": 700,
+          "dy": 5000
+        },
+        { "id": "a6", "type": "speech", "text": "ننقل الخطين" },
+        { "id": "a7", "type": "wb_clear" },
+        { "id": "a8", "type": "wb_close" }
+      ],
+      "formats": ["expandable"],
+      "codes": { "WB_TRANSFORM_GEOMETRY": ["a4", "a5"] }
+    }
+  ],
+  "references": [
+    {
+      "name": "a drawing of an earlier step and a drawing stored earlier in the same step are on the board",
+      "actions": [
+        { "id": "a0", "type": "wb_open" },
+        {
+          "id": "a1",
+          "type": "wb_draw_latex",
+          "elementId": "wb_1",
+          "groupId": "wbg_1",
+          "latex": "y = 2x + 1",
+          "x": 60,
+          "y": 40,
+          "width": 400,
+          "height": 80
+        },
+        { "id": "a2", "type": "speech", "text": "شرح" },
+        {
+          "id": "a3",
+          "type": "wb_draw_latex",
+          "elementId": "wb_2",
+          "groupId": "wbg_1",
+          "latex": "y = 5",
+          "x": 60,
+          "y": 140,
+          "width": 400,
+          "height": 80
+        },
+        { "id": "a4", "type": "wb_refer", "elementIds": ["wb_1", "wb_2"] },
+        { "id": "a5", "type": "speech", "text": "نقارن السطرين" },
+        { "id": "a6", "type": "wb_clear" },
+        { "id": "a7", "type": "wb_close" }
+      ],
+      "codes": {}
+    },
+    {
+      "name": "a deleted target is not on the board",
+      "actions": [
+        { "id": "a0", "type": "wb_open" },
+        {
+          "id": "a1",
+          "type": "wb_draw_latex",
+          "elementId": "wb_1",
+          "groupId": "wbg_1",
+          "latex": "y = 2x + 1",
+          "x": 60,
+          "y": 40,
+          "width": 400,
+          "height": 80
+        },
+        {
+          "id": "a2",
+          "type": "wb_draw_latex",
+          "elementId": "wb_2",
+          "groupId": "wbg_1",
+          "latex": "y = 5",
+          "x": 60,
+          "y": 140,
+          "width": 400,
+          "height": 80
+        },
+        { "id": "a3", "type": "speech", "text": "شرح" },
+        { "id": "a4", "type": "wb_delete", "elementId": "wb_1" },
+        { "id": "a5", "type": "wb_refer", "elementIds": ["wb_1", "wb_2"] },
+        { "id": "a6", "type": "speech", "text": "نعود" },
+        { "id": "a7", "type": "wb_clear" },
+        { "id": "a8", "type": "wb_close" }
+      ],
+      "codes": { "WB_REFER_TARGET_INVALID": ["wb_1"] }
+    },
+    {
+      "name": "a cascade: the connector erased with a deleted drawing, and the connector bound to that connector, are not on the board",
+      "actions": [
+        { "id": "a0", "type": "wb_open" },
+        {
+          "id": "a1",
+          "type": "wb_draw_latex",
+          "elementId": "wb_1",
+          "groupId": "wbg_1",
+          "latex": "a",
+          "x": 100,
+          "y": 100,
+          "width": 100,
+          "height": 60
+        },
+        {
+          "id": "a2",
+          "type": "wb_draw_latex",
+          "elementId": "wb_2",
+          "groupId": "wbg_1",
+          "latex": "b",
+          "x": 500,
+          "y": 100,
+          "width": 100,
+          "height": 60
+        },
+        {
+          "id": "a3",
+          "type": "wb_draw_latex",
+          "elementId": "wb_3",
+          "groupId": "wbg_1",
+          "latex": "c",
+          "x": 300,
+          "y": 400,
+          "width": 100,
+          "height": 60
+        },
+        {
+          "id": "a4",
+          "type": "wb_draw_line",
+          "elementId": "wb_4",
+          "groupId": "wbg_1",
+          "from": "wb_1",
+          "to": "wb_2",
+          "startX": 206,
+          "startY": 130,
+          "endX": 494,
+          "endY": 130
+        },
+        {
+          "id": "a5",
+          "type": "wb_draw_line",
+          "elementId": "wb_5",
+          "groupId": "wbg_1",
+          "from": "wb_4",
+          "to": "wb_3",
+          "startX": 350,
+          "startY": 137,
+          "endX": 350,
+          "endY": 394
+        },
+        { "id": "a6", "type": "speech", "text": "شرح" },
+        { "id": "a7", "type": "wb_delete", "elementId": "wb_1" },
+        { "id": "a8", "type": "wb_refer", "elementIds": ["wb_2", "wb_3", "wb_4", "wb_5"] },
+        { "id": "a9", "type": "speech", "text": "نعود" },
+        { "id": "a10", "type": "wb_clear" },
+        { "id": "a11", "type": "wb_close" }
+      ],
+      "codes": { "WB_REFER_TARGET_INVALID": ["wb_4", "wb_5"] }
+    },
+    {
+      "name": "a target stored later is not on the board yet",
+      "actions": [
+        { "id": "a0", "type": "wb_open" },
+        {
+          "id": "a1",
+          "type": "wb_draw_latex",
+          "elementId": "wb_1",
+          "groupId": "wbg_1",
+          "latex": "y = 2x + 1",
+          "x": 60,
+          "y": 40,
+          "width": 400,
+          "height": 80
+        },
+        { "id": "a2", "type": "wb_refer", "elementIds": ["wb_2"] },
+        { "id": "a3", "type": "speech", "text": "شرح" },
+        {
+          "id": "a4",
+          "type": "wb_draw_latex",
+          "elementId": "wb_2",
+          "groupId": "wbg_1",
+          "latex": "y = 5",
+          "x": 60,
+          "y": 140,
+          "width": 400,
+          "height": 80
+        },
+        { "id": "a5", "type": "speech", "text": "ثم" },
+        { "id": "a6", "type": "wb_clear" },
+        { "id": "a7", "type": "wb_close" }
+      ],
+      "codes": { "WB_REFER_TARGET_INVALID": ["wb_2"] }
+    },
+    {
+      "name": "malformed lists: an empty list and a list that is no list are named by the reference; a name that is no minted id and an id no drawing has are named themselves",
+      "actions": [
+        { "id": "a0", "type": "wb_open" },
+        {
+          "id": "a1",
+          "type": "wb_draw_latex",
+          "elementId": "wb_1",
+          "groupId": "wbg_1",
+          "latex": "y = 2x + 1",
+          "x": 60,
+          "y": 40,
+          "width": 400,
+          "height": 80
+        },
+        { "id": "a2", "type": "speech", "text": "شرح" },
+        { "id": "a3", "type": "wb_refer", "elementIds": [] },
+        { "id": "a4", "type": "wb_refer", "elementIds": "wb_1" },
+        { "id": "a5", "type": "wb_refer", "elementIds": ["wb_1", "graph", "wb_9", 7] },
+        { "id": "a6", "type": "speech", "text": "نعود" },
+        { "id": "a7", "type": "wb_clear" },
+        { "id": "a8", "type": "wb_close" }
+      ],
+      "codes": { "WB_REFER_TARGET_INVALID": ["a3", "a4", "graph", "wb_9", "a5"] }
+    }
+  ],
+  "occlusion": [
+    {
+      "name": "a connector through a formula that is not one of its ends (layout.connector-crossing); it meets its own two ends at their edges",
+      "notes": "Ends wb_1 (100-200 x 100-160) and wb_2 (500-600 x 100-160): the line is routed 206,130 to 494,130. wb_3 is 300-400 x 100-160, its ink region 308-392 x 108-152; a stroke 2 wide is inside the widened region from 307 to 393: 86.",
+      "actions": [
+        { "id": "a0", "type": "wb_open" },
+        {
+          "id": "a1",
+          "type": "wb_draw_latex",
+          "elementId": "wb_1",
+          "groupId": "wbg_1",
+          "latex": "a",
+          "x": 100,
+          "y": 100,
+          "width": 100,
+          "height": 60
+        },
+        {
+          "id": "a2",
+          "type": "wb_draw_latex",
+          "elementId": "wb_2",
+          "groupId": "wbg_1",
+          "latex": "b",
+          "x": 500,
+          "y": 100,
+          "width": 100,
+          "height": 60
+        },
+        {
+          "id": "a3",
+          "type": "wb_draw_latex",
+          "elementId": "wb_3",
+          "groupId": "wbg_2",
+          "latex": "c",
+          "x": 300,
+          "y": 100,
+          "width": 100,
+          "height": 60
+        },
+        {
+          "id": "a4",
+          "type": "wb_draw_line",
+          "elementId": "wb_4",
+          "groupId": "wbg_1",
+          "from": "wb_1",
+          "to": "wb_2",
+          "startX": 206,
+          "startY": 130,
+          "endX": 494,
+          "endY": 130,
+          "width": 2
+        },
+        { "id": "a5", "type": "speech", "text": "شرح" },
+        { "id": "a6", "type": "wb_clear" },
+        { "id": "a7", "type": "wb_close" }
+      ],
+      "occlusions": [
+        {
+          "a": "wb_4",
+          "b": "wb_3",
+          "predicate": "stroke-box",
+          "measure": 86,
+          "reference": {
+            "stroke": { "startX": 206, "startY": 130, "endX": 494, "endY": 130, "width": 2 },
+            "box": { "x": 300, "y": 100, "width": 100, "height": 60 }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a later drawing over a connector's label: the label keeps its place and the pair is found (layout.connector-label-covered)",
+      "notes": "The line is 206,130 to 494,130, 2 wide. The first place tried is above the midpoint: 160 x 36 at 270,85 (its bottom 27 above the line), clear of both ends. wb_4 is 300-400 x 90-130: it shares 100 x 31 with the label, 3100.",
+      "actions": [
+        { "id": "a0", "type": "wb_open" },
+        {
+          "id": "a1",
+          "type": "wb_draw_latex",
+          "elementId": "wb_1",
+          "groupId": "wbg_1",
+          "latex": "a",
+          "x": 100,
+          "y": 100,
+          "width": 100,
+          "height": 60
+        },
+        {
+          "id": "a2",
+          "type": "wb_draw_latex",
+          "elementId": "wb_2",
+          "groupId": "wbg_1",
+          "latex": "b",
+          "x": 500,
+          "y": 100,
+          "width": 100,
+          "height": 60
+        },
+        {
+          "id": "a3",
+          "type": "wb_draw_line",
+          "elementId": "wb_3",
+          "groupId": "wbg_1",
+          "from": "wb_1",
+          "to": "wb_2",
+          "label": "يساوي",
+          "points": ["", "arrow"],
+          "startX": 206,
+          "startY": 130,
+          "endX": 494,
+          "endY": 130,
+          "width": 2
+        },
+        { "id": "a4", "type": "speech", "text": "شرح" },
+        {
+          "id": "a5",
+          "type": "wb_draw_latex",
+          "elementId": "wb_4",
+          "groupId": "wbg_2",
+          "latex": "c",
+          "x": 300,
+          "y": 90,
+          "width": 100,
+          "height": 40
+        },
+        { "id": "a6", "type": "speech", "text": "ثم" },
+        { "id": "a7", "type": "wb_clear" },
+        { "id": "a8", "type": "wb_close" }
+      ],
+      "occlusions": [
+        {
+          "a": "wb_3_label",
+          "b": "wb_4",
+          "predicate": "box-box",
+          "measure": 3100,
+          "reference": {
+            "boxA": { "x": 270, "y": 85, "width": 160, "height": 36 },
+            "boxB": { "x": 300, "y": 90, "width": 100, "height": 40 }
+          }
+        }
+      ]
+    },
+    {
+      "name": "no clear place for a label: it takes the least covered one, on its own line, and every pair that is left is found",
+      "notes": "The line is 206,330 to 494,330, 2 wide, no arrowhead. Every place above it (y 285-321) is covered by wb_3 (210-490 x 240-320) and every place below it (y 339-375) by wb_4 (210-490 x 340-420): each covers 2800 or 2880 of the label's ink. The last candidate is the place beside the midpoint, 358,312: its ink (366-510 x 320-340) holds 129 units of its own line (258) and 10 x 20 of wb_2 (200), 458 in all, the least. There the label shares 18 x 36 with wb_2 (648) and 132 x 8 with wb_3 and with wb_4 (1056 each).",
+      "actions": [
+        { "id": "a0", "type": "wb_open" },
+        {
+          "id": "a1",
+          "type": "wb_draw_latex",
+          "elementId": "wb_1",
+          "groupId": "wbg_1",
+          "latex": "a",
+          "x": 100,
+          "y": 300,
+          "width": 100,
+          "height": 60
+        },
+        {
+          "id": "a2",
+          "type": "wb_draw_latex",
+          "elementId": "wb_2",
+          "groupId": "wbg_1",
+          "latex": "b",
+          "x": 500,
+          "y": 300,
+          "width": 100,
+          "height": 60
+        },
+        {
+          "id": "a3",
+          "type": "wb_draw_latex",
+          "elementId": "wb_3",
+          "groupId": "wbg_2",
+          "latex": "c",
+          "x": 210,
+          "y": 240,
+          "width": 280,
+          "height": 80
+        },
+        {
+          "id": "a4",
+          "type": "wb_draw_latex",
+          "elementId": "wb_4",
+          "groupId": "wbg_3",
+          "latex": "d",
+          "x": 210,
+          "y": 340,
+          "width": 280,
+          "height": 80
+        },
+        {
+          "id": "a5",
+          "type": "wb_draw_line",
+          "elementId": "wb_5",
+          "groupId": "wbg_1",
+          "from": "wb_1",
+          "to": "wb_2",
+          "label": "يساوي",
+          "startX": 206,
+          "startY": 330,
+          "endX": 494,
+          "endY": 330,
+          "width": 2
+        },
+        { "id": "a6", "type": "speech", "text": "شرح" },
+        { "id": "a7", "type": "wb_clear" },
+        { "id": "a8", "type": "wb_close" }
+      ],
+      "occlusions": [
+        { "a": "wb_5", "b": "wb_5_label", "predicate": "connector-label", "measure": 258 },
+        { "a": "wb_5_label", "b": "wb_2", "predicate": "box-box", "measure": 648 },
+        { "a": "wb_5_label", "b": "wb_3", "predicate": "box-box", "measure": 1056 },
+        { "a": "wb_5_label", "b": "wb_4", "predicate": "box-box", "measure": 1056 }
+      ]
+    },
+    {
+      "name": "two diagrams drawn over each other: the rigid hulls of two groups overlap",
+      "notes": "Group 1: axes 100,400-300,400 and 100,400-100,250, 2 wide: hull 99-301 x 249-401. Group 2: 350,300-450,300, drawn clear of that hull, then 350,300-250,200: hull 249-451 x 199-301. The hulls share 52 x 52 = 2704.",
+      "actions": [
+        { "id": "a0", "type": "wb_open" },
+        {
+          "id": "a1",
+          "type": "wb_draw_line",
+          "elementId": "wb_1",
+          "groupId": "wbg_1",
+          "startX": 100,
+          "startY": 400,
+          "endX": 300,
+          "endY": 400
+        },
+        {
+          "id": "a2",
+          "type": "wb_draw_line",
+          "elementId": "wb_2",
+          "groupId": "wbg_1",
+          "startX": 100,
+          "startY": 400,
+          "endX": 100,
+          "endY": 250
+        },
+        { "id": "a3", "type": "speech", "text": "شرح" },
+        {
+          "id": "a4",
+          "type": "wb_draw_line",
+          "elementId": "wb_3",
+          "groupId": "wbg_2",
+          "startX": 350,
+          "startY": 300,
+          "endX": 450,
+          "endY": 300
+        },
+        {
+          "id": "a5",
+          "type": "wb_draw_line",
+          "elementId": "wb_4",
+          "groupId": "wbg_2",
+          "startX": 350,
+          "startY": 300,
+          "endX": 250,
+          "endY": 200
+        },
+        { "id": "a6", "type": "speech", "text": "ثم" },
+        { "id": "a7", "type": "wb_clear" },
+        { "id": "a8", "type": "wb_close" }
+      ],
+      "occlusions": [{ "a": "wb_1", "b": "wb_3", "predicate": "hull-hull", "measure": 2704 }]
+    },
+    {
+      "name": "one line and one marker of other groups on a diagram: each is reported against the hull, and the two lone drawings have no rule between them",
+      "notes": "Hull of group 1: 99-301 x 249-401. wb_3 runs 150,300 to 250,350 inside it: its length, sqrt(100 x 100 + 50 x 50) = 111.803. wb_4 is a marker of size 20 centred on 200,300, inside the hull: distance 0.",
+      "actions": [
+        { "id": "a0", "type": "wb_open" },
+        {
+          "id": "a1",
+          "type": "wb_draw_line",
+          "elementId": "wb_1",
+          "groupId": "wbg_1",
+          "startX": 100,
+          "startY": 400,
+          "endX": 300,
+          "endY": 400
+        },
+        {
+          "id": "a2",
+          "type": "wb_draw_line",
+          "elementId": "wb_2",
+          "groupId": "wbg_1",
+          "startX": 100,
+          "startY": 400,
+          "endX": 100,
+          "endY": 250
+        },
+        { "id": "a3", "type": "speech", "text": "شرح" },
+        {
+          "id": "a4",
+          "type": "wb_draw_line",
+          "elementId": "wb_3",
+          "groupId": "wbg_2",
+          "startX": 150,
+          "startY": 300,
+          "endX": 250,
+          "endY": 350
+        },
+        {
+          "id": "a5",
+          "type": "wb_draw_shape",
+          "elementId": "wb_4",
+          "groupId": "wbg_3",
+          "shape": "circle",
+          "x": 190,
+          "y": 290,
+          "width": 20,
+          "height": 20
+        },
+        { "id": "a6", "type": "speech", "text": "ثم" },
+        { "id": "a7", "type": "wb_clear" },
+        { "id": "a8", "type": "wb_close" }
+      ],
+      "occlusions": [
+        { "a": "wb_3", "b": "wb_1", "predicate": "stroke-hull", "measure": 111.803 },
+        { "a": "wb_4", "b": "wb_1", "predicate": "disc-hull", "measure": 0 }
+      ]
+    },
+    {
+      "name": "inside one group nothing of a diagram is an overlap: axes that cross, a plotted line, a point on it, markers that touch; and two lone drawings of two groups have no rule between them",
+      "actions": [
+        { "id": "a0", "type": "wb_open" },
+        {
+          "id": "a1",
+          "type": "wb_draw_line",
+          "elementId": "wb_1",
+          "groupId": "wbg_1",
+          "startX": 100,
+          "startY": 400,
+          "endX": 300,
+          "endY": 400
+        },
+        {
+          "id": "a2",
+          "type": "wb_draw_line",
+          "elementId": "wb_2",
+          "groupId": "wbg_1",
+          "startX": 200,
+          "startY": 450,
+          "endX": 200,
+          "endY": 250
+        },
+        {
+          "id": "a3",
+          "type": "wb_draw_line",
+          "elementId": "wb_3",
+          "groupId": "wbg_1",
+          "startX": 120,
+          "startY": 420,
+          "endX": 280,
+          "endY": 260
+        },
+        {
+          "id": "a4",
+          "type": "wb_draw_shape",
+          "elementId": "wb_4",
+          "groupId": "wbg_1",
+          "shape": "circle",
+          "x": 195,
+          "y": 335,
+          "width": 10,
+          "height": 10
+        },
+        {
+          "id": "a5",
+          "type": "wb_draw_shape",
+          "elementId": "wb_5",
+          "groupId": "wbg_1",
+          "shape": "circle",
+          "x": 203,
+          "y": 335,
+          "width": 10,
+          "height": 10
+        },
+        { "id": "a6", "type": "speech", "text": "شرح" },
+        {
+          "id": "a7",
+          "type": "wb_draw_line",
+          "elementId": "wb_6",
+          "groupId": "wbg_2",
+          "startX": 600,
+          "startY": 300,
+          "endX": 800,
+          "endY": 300
+        },
+        {
+          "id": "a8",
+          "type": "wb_draw_shape",
+          "elementId": "wb_7",
+          "groupId": "wbg_3",
+          "shape": "circle",
+          "x": 695,
+          "y": 295,
+          "width": 10,
+          "height": 10
+        },
+        { "id": "a9", "type": "speech", "text": "ثم" },
+        { "id": "a10", "type": "wb_clear" },
+        { "id": "a11", "type": "wb_close" }
+      ],
+      "occlusions": []
+    },
+    {
+      "name": "a marker on its own label, in one group: always an overlap, whatever the group",
+      "notes": "The label is 100-500 x 100-200, its ink region 108-492 x 108-192. The marker of size 16 is centred on 300,150, inside it: distance 0.",
+      "actions": [
+        { "id": "a0", "type": "wb_open" },
+        {
+          "id": "a1",
+          "type": "wb_draw_shape",
+          "elementId": "wb_1",
+          "groupId": "wbg_1",
+          "shape": "circle",
+          "x": 292,
+          "y": 142,
+          "width": 16,
+          "height": 16
+        },
+        {
+          "id": "a2",
+          "type": "wb_draw_latex",
+          "elementId": "wb_2",
+          "groupId": "wbg_1",
+          "latex": "(2, 3)",
+          "x": 100,
+          "y": 100,
+          "width": 400,
+          "height": 100
+        },
+        { "id": "a3", "type": "speech", "text": "شرح" },
+        { "id": "a4", "type": "wb_clear" },
+        { "id": "a5", "type": "wb_close" }
+      ],
+      "occlusions": [
+        {
+          "a": "wb_1",
+          "b": "wb_2",
+          "predicate": "disc-box",
+          "measure": 0,
+          "reference": {
+            "disc": { "cx": 300, "cy": 150, "r": 8 },
+            "box": { "x": 100, "y": 100, "width": 400, "height": 100 }
+          }
+        }
+      ]
+    },
+    {
+      "name": "the timeline: a line drawn where an erased formula stood meets nothing",
+      "actions": [
+        { "id": "a0", "type": "wb_open" },
+        {
+          "id": "a1",
+          "type": "wb_draw_latex",
+          "elementId": "wb_1",
+          "groupId": "wbg_1",
+          "latex": "y = 5",
+          "x": 100,
+          "y": 100,
+          "width": 400,
+          "height": 100
+        },
+        { "id": "a2", "type": "speech", "text": "شرح" },
+        { "id": "a3", "type": "wb_delete", "elementId": "wb_1" },
+        {
+          "id": "a4",
+          "type": "wb_draw_line",
+          "elementId": "wb_2",
+          "groupId": "wbg_2",
+          "startX": 50,
+          "startY": 150,
+          "endX": 600,
+          "endY": 150
+        },
+        { "id": "a5", "type": "speech", "text": "ثم" },
+        { "id": "a6", "type": "wb_clear" },
+        { "id": "a7", "type": "wb_close" }
+      ],
+      "occlusions": []
+    },
+    {
+      "name": "the timeline: a line that a transform moves onto a formula covers it from then on",
+      "notes": "The line is drawn at y 300, clear of the formula (100-500 x 100-200, ink region 108-492 x 108-192), then moved up by 150 to y 150: a stroke 2 wide is inside the widened region from 107 to 493: 386.",
+      "actions": [
+        { "id": "a0", "type": "wb_open" },
+        {
+          "id": "a1",
+          "type": "wb_draw_latex",
+          "elementId": "wb_1",
+          "groupId": "wbg_1",
+          "latex": "y = 5",
+          "x": 100,
+          "y": 100,
+          "width": 400,
+          "height": 100
+        },
+        {
+          "id": "a2",
+          "type": "wb_draw_line",
+          "elementId": "wb_2",
+          "groupId": "wbg_2",
+          "startX": 50,
+          "startY": 300,
+          "endX": 600,
+          "endY": 300
+        },
+        { "id": "a3", "type": "speech", "text": "شرح" },
+        {
+          "id": "a4",
+          "type": "wb_transform",
+          "elementId": "wb_2",
+          "kind": "geometric",
+          "dx": 0,
+          "dy": -150
+        },
+        { "id": "a5", "type": "speech", "text": "ننقل الخط" },
+        { "id": "a6", "type": "wb_clear" },
+        { "id": "a7", "type": "wb_close" }
+      ],
+      "occlusions": [
+        {
+          "a": "wb_2",
+          "b": "wb_1",
+          "predicate": "stroke-box",
+          "measure": 386,
+          "reference": {
+            "stroke": { "startX": 50, "startY": 150, "endX": 600, "endY": 150, "width": 2 },
+            "box": { "x": 100, "y": 100, "width": 400, "height": 100 }
+          }
+        }
+      ]
+    },
+    {
+      "name": "the timeline: a connector is routed again when one of its ends moves, and is read where it then runs",
+      "notes": "The connector joins wb_1 (100-200 x 100-160) and the marker wb_2. First the marker is centred on 708,408 and the line runs far below wb_3 (500-600 x 100-160). The marker moves up by 278 to 700-716 x 122-138: the line is then 206,130 to 694,130 and is inside the widened ink region of wb_3 (507-593): 86.",
+      "actions": [
+        { "id": "a0", "type": "wb_open" },
+        {
+          "id": "a1",
+          "type": "wb_draw_latex",
+          "elementId": "wb_1",
+          "groupId": "wbg_1",
+          "latex": "a",
+          "x": 100,
+          "y": 100,
+          "width": 100,
+          "height": 60
+        },
+        {
+          "id": "a2",
+          "type": "wb_draw_shape",
+          "elementId": "wb_2",
+          "groupId": "wbg_1",
+          "shape": "circle",
+          "x": 700,
+          "y": 400,
+          "width": 16,
+          "height": 16
+        },
+        {
+          "id": "a3",
+          "type": "wb_draw_latex",
+          "elementId": "wb_3",
+          "groupId": "wbg_2",
+          "latex": "c",
+          "x": 500,
+          "y": 100,
+          "width": 100,
+          "height": 60
+        },
+        {
+          "id": "a4",
+          "type": "wb_draw_line",
+          "elementId": "wb_4",
+          "groupId": "wbg_1",
+          "from": "wb_1",
+          "to": "wb_2",
+          "startX": 205.4,
+          "startY": 157.6,
+          "endX": 694.6,
+          "endY": 401.3,
+          "width": 2
+        },
+        { "id": "a5", "type": "speech", "text": "شرح" },
+        {
+          "id": "a6",
+          "type": "wb_transform",
+          "elementId": "wb_2",
+          "kind": "geometric",
+          "dx": 0,
+          "dy": -278
+        },
+        { "id": "a7", "type": "speech", "text": "ننقل النقطة" },
+        { "id": "a8", "type": "wb_clear" },
+        { "id": "a9", "type": "wb_close" }
+      ],
+      "occlusions": [
+        {
+          "a": "wb_4",
+          "b": "wb_3",
+          "predicate": "stroke-box",
+          "measure": 86,
+          "reference": {
+            "stroke": { "startX": 206, "startY": 130, "endX": 694, "endY": 130, "width": 2 },
+            "box": { "x": 500, "y": 100, "width": 100, "height": 60 }
+          }
+        }
+      ]
+    },
+    {
+      "name": "the timeline: a text counts at each content a transform gives it",
+      "notes": "A text 200 wide at font 20 with one character is one line high: 20 x 1.4 + 8 = 36, ink region y 108-128; the line at y 160 is clear of it. The transform writes 60 characters: ceil(60 x 20 x 0.55 / 200) = 4 lines, 4 x 28 + 8 = 120, cut to the stored height 100: ink region 108-292 x 108-192, and the line is inside its widened region from 107 to 293: 186.",
+      "actions": [
+        { "id": "a0", "type": "wb_open" },
+        {
+          "id": "a1",
+          "type": "wb_draw_text",
+          "elementId": "wb_1",
+          "groupId": "wbg_1",
+          "content": "س",
+          "x": 100,
+          "y": 100,
+          "width": 200,
+          "height": 100,
+          "fontSize": 20
+        },
+        {
+          "id": "a2",
+          "type": "wb_draw_line",
+          "elementId": "wb_2",
+          "groupId": "wbg_2",
+          "startX": 50,
+          "startY": 160,
+          "endX": 400,
+          "endY": 160
+        },
+        { "id": "a3", "type": "speech", "text": "شرح" },
+        {
+          "id": "a4",
+          "type": "wb_transform",
+          "elementId": "wb_1",
+          "kind": "representation",
+          "content": "اااااااااااااااااااااااااااااااااااااااااااااااااااااااااااا"
+        },
+        { "id": "a5", "type": "speech", "text": "نكتب الجملة كاملة" },
+        { "id": "a6", "type": "wb_clear" },
+        { "id": "a7", "type": "wb_close" }
+      ],
+      "occlusions": [{ "a": "wb_2", "b": "wb_1", "predicate": "stroke-box", "measure": 186 }]
+    }
+  ]
+}

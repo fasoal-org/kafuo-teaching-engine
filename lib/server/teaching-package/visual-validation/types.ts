@@ -8,15 +8,42 @@
  *
  * A finding carries a code and drawing ids only — never board text (prep §1.3, §5.11).
  */
-import type { Action, WbTransformAction } from '@openmaic/dsl';
+import {
+  boardFormatOf,
+  type Action,
+  type BoardFormat,
+  type BoardOperation,
+  type WbTransformAction,
+} from '@openmaic/dsl';
 
 export type FindingVerdict = 'fail' | 'unverifiable';
 export type BoardVerdict = 'pass' | FindingVerdict;
+
+/**
+ * One material pair of `WB_LAYOUT_OCCLUSION`: the two drawings, the predicate that found
+ * them and what it measured (a length inside for a stroke, a shared area for two boxes or
+ * two hulls, the distance from the centre to the ink for a disc). Ids and numbers only.
+ */
+export interface BoardOcclusionPair {
+  a: string;
+  b: string;
+  predicate:
+    | 'stroke-box'
+    | 'disc-box'
+    | 'box-box'
+    | 'hull-hull'
+    | 'stroke-hull'
+    | 'disc-hull'
+    | 'connector-label';
+  measure: number;
+}
 
 export interface BoardFinding {
   code: string;
   verdict: FindingVerdict;
   drawingIds: string[];
+  /** `WB_LAYOUT_OCCLUSION` only: each pair with its predicate and its measure. */
+  pairs?: BoardOcclusionPair[];
 }
 
 export interface BoardValidationContext {
@@ -88,6 +115,12 @@ export interface BoardItem {
   region: Region | null;
 }
 
+/** One stored board action of a phase, at its position in the scene's action list. */
+export interface BoardStoredOperation {
+  position: number;
+  action: BoardActionInput;
+}
+
 export interface BoardPhase {
   items: BoardItem[];
   /**
@@ -96,7 +129,27 @@ export interface BoardPhase {
    * drawings or transforms occur. Used to validate graphs at intermediate teaching points.
    */
   teachingPoints?: number[];
+  /**
+   * The phase's format when it is not the legacy one (`boardFormatOf`, `@openmaic/dsl`):
+   * `expandable` (every drawing carries a valid group id) or `mixed` (new-format input with
+   * a missing, misplaced or invalid group field, or a reference with no grouped drawing).
+   * Absent on a legacy-format phase, which every rule reads exactly as it always has.
+   */
+  format?: Exclude<BoardFormat, 'legacy'>;
+  /**
+   * A phase that is not in the legacy format: every stored `wb_*` action of it, a
+   * reference and the control that ends it included, in stored order.
+   */
+  operations?: BoardStoredOperation[];
 }
+
+/** Whether the new rules of the expandable format apply to a phase (never to a legacy one). */
+export const isExpandablePhase = (
+  phase: BoardPhase,
+): phase is BoardPhase & {
+  format: Exclude<BoardFormat, 'legacy'>;
+  operations: BoardStoredOperation[];
+} => phase.format !== undefined;
 
 export const isLatex = (item: BoardItem): item is BoardItem & { action: LatexDrawing } =>
   item.action.type === 'wb_draw_latex';
@@ -133,17 +186,27 @@ export function boardPhases(actions: readonly BoardActionInput[]): BoardPhase[] 
   const phases: BoardPhase[] = [];
   let current: BoardItem[] = [];
   let teachingPoints: number[] = [];
+  let stored: BoardStoredOperation[] = [];
   const close = () => {
-    if (current.length > 0) {
+    // The format is read from the phase's own stored board actions. A legacy-format phase
+    // is recorded exactly as it always was. Any other phase carries its format and its
+    // stored operations, also when a reference is all it holds.
+    const format = boardFormatOf(stored.map((entry) => entry.action as unknown as BoardOperation));
+    if (current.length > 0 || format !== 'legacy') {
       phases.push({
         items: current,
         ...(teachingPoints.length > 0 ? { teachingPoints } : {}),
+        ...(format !== 'legacy' ? { format, operations: stored } : {}),
       });
     }
     current = [];
     teachingPoints = [];
+    stored = [];
   };
   actions.forEach((action, position) => {
+    if (typeof action.type === 'string' && action.type.startsWith('wb_')) {
+      stored.push({ position, action });
+    }
     if (action.type === 'wb_clear' || action.type === 'wb_close') {
       close();
       return;
@@ -169,6 +232,27 @@ export function boardPhases(actions: readonly BoardActionInput[]): BoardPhase[] 
   });
   close();
   return phases;
+}
+
+/**
+ * The ids that leave the board with an erased drawing, as the player erases them: the
+ * drawing itself, every connector bound to it, and every connector bound to one of those.
+ * `connectors` are the connectors on the board at that moment with their two ends.
+ */
+export function boardErasedWith(
+  targetId: string,
+  connectors: Iterable<{ id: string; from?: string; to?: string }>,
+): string[] {
+  const bound = [...connectors];
+  const erased = [targetId];
+  for (let at = 0; at < erased.length; at += 1) {
+    const gone = erased[at]!;
+    for (const connector of bound) {
+      if (erased.includes(connector.id)) continue;
+      if (connector.from === gone || connector.to === gone) erased.push(connector.id);
+    }
+  }
+  return erased;
 }
 
 export const finding = (

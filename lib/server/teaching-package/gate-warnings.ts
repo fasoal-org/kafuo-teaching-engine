@@ -144,6 +144,23 @@ export function slideScopeDigest(scenes: readonly AppScene[]): string {
 }
 
 /**
+ * A `slides` scope of the board render warning: the digest of the board input that was
+ * checked (`boardValidationInputDigest`, `lecture-board-validation-screen.ts`) combined
+ * with the findings the warning names, each by its code and its sorted ids, the list
+ * sorted. An acceptance therefore covers exactly the findings it named on exactly the board
+ * it was given for: a change of either asks again.
+ */
+export function boardRenderScopeDigest(
+  inputDigest: string,
+  findings: readonly { code: string; elementIds: readonly string[] }[],
+): string {
+  const named = findings
+    .map((finding) => canonicalJson([finding.code, [...finding.elementIds].sort()]))
+    .sort();
+  return digestOf({ input: inputDigest, findings: named });
+}
+
+/**
  * A `review` scope of several slides: the review input of exactly these slides, in slide
  * order. A reorder, an edit or a deletion among them changes it.
  */

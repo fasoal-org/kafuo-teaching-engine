@@ -31,6 +31,7 @@ import { synthesizeSceneNarration } from '@/lib/server/agent-runtime/scene-tts';
 import { recordsMeasuredSpeechDuration } from '@/lib/server/teaching-package/development-visual-actions';
 import { carryAlignmentBaselineForward } from '@/lib/server/teaching-package/narration-audio-alignment';
 import { TeachingPackageError } from '@/lib/server/teaching-package/errors';
+import { lectureBoardValidationFence } from '@/lib/server/teaching-package/lecture-board-validation-fence';
 import {
   NARRATION_MISSING_ISSUE_CODE,
   issuesAfterAudioRepair,
@@ -158,6 +159,11 @@ export async function writeSceneAtRev(
   );
   // This write sends its own `scene_changed: narration_audio_regenerated`.
   const guard = teachingPackageStageGuardFence(undefined, { sceneEvents: false });
+  // The board validation of the scene as it is finally stored (an expandable-format board
+  // of a g5.v16 package stage only). It reads its preimage after the refusing fences, and
+  // settles the stored scene before the revisions are read, so the revision this write
+  // reports, and the one `onCommitted` sees, is that of the bytes finally stored.
+  const board = lectureBoardValidationFence();
   let notified = false;
   const store = withPlainJsonDocumentWrites(
     createOwnerBoundDocumentStore<AppScene, AppStage>({
@@ -166,8 +172,10 @@ export async function writeSceneAtRev(
       validateScene: validateAppScene,
       validateStage: validateAppStage,
       mutationFence: async (queryable, operation, phase) => {
+        if (phase === 'after') await board(queryable, operation, phase);
         await precondition(queryable, operation, phase);
         await guard(queryable, operation, phase);
+        if (phase === 'before') await board(queryable, operation, phase);
         if (
           onCommitted &&
           !notified &&
