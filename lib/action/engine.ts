@@ -80,6 +80,7 @@ import {
   LECTURE_WB_OPEN_MS,
   lectureBoardElements,
   lectureBoardEpoch,
+  lectureBoardFailed,
   legacyLectureBoardRuntime,
   openLectureBoard,
   setLectureBoardClearing,
@@ -87,6 +88,8 @@ import {
   type LectureBoardDraft,
   type LectureBoardRuntime,
   type LectureBoardRuntimeProvider,
+  type LectureBoardScope,
+  type LectureBoardToken,
 } from './lecture-board';
 import { lectureFormationOf } from './lecture-board-formation';
 
@@ -480,6 +483,13 @@ export interface ExpandableBoardOperation {
    */
   draft?: LectureBoardDraft;
   /**
+   * The operation's token: where and when the playback engine started it. Every write of
+   * the operation to the lecture board carries it, its open and its close included, and a
+   * write whose token is no longer current for the board is dropped. So nothing an
+   * operation does after a wait lands on a board that replaced its own.
+   */
+  token?: LectureBoardToken;
+  /**
    * Where the state fold puts a connector's label once this operation has landed, by the
    * label's id. The fold places it against what is on the board when its connector appears
    * and again when the connector is routed again. Read for a board that is not in the
@@ -593,6 +603,28 @@ export class ActionEngine {
     return this.lectureSceneId !== null && this.lectureSceneId !== this.currentSceneId();
   }
 
+  /**
+   * Whether the scene this engine plays is still the one shown. `PlaybackEngine` asks it on
+   * the expandable runtime before it publishes or fails a board that is not in the store yet.
+   */
+  lectureSceneIsCurrent(): boolean {
+    return !this.isStaleLectureScene();
+  }
+
+  /**
+   * Where an operation of the expandable runtime writes and under which token: its draft
+   * in a reconstruction, else the store's board, which checks the token. Null for the
+   * legacy runtime, whose writes take no scope.
+   */
+  private lectureScope(options: ActionExecutionOptions): LectureBoardScope | null {
+    const expandable = this.expandableOperation(options);
+    if (!expandable) return null;
+    return {
+      ...(expandable.draft ? { draft: expandable.draft } : {}),
+      ...(expandable.token ? { token: expandable.token } : {}),
+    };
+  }
+
   /** Set callback for sending messages to widget iframe */
   setWidgetMessageCallback(callback: WidgetMessageCallback | null): void {
     this.widgetMessageCallback = callback;
@@ -626,6 +658,13 @@ export class ActionEngine {
     if (action.type === 'wb_refer') {
       this.executeWbRefer(action, options);
       return;
+    }
+
+    // Expandable runtime: a board that failed takes no lecture board action for the rest
+    // of its lifetime. Nothing opens it, and nothing waits for it.
+    if (action.type.startsWith('wb_')) {
+      const expandable = this.expandableOperation(options);
+      if (expandable && !expandable.draft && lectureBoardFailed()) return;
     }
 
     // Auto-open whiteboard if a draw/clear/delete action is attempted while it's closed
@@ -930,19 +969,20 @@ export class ActionEngine {
 
   private board(options: ActionExecutionOptions): BoardTarget | null {
     if (options.origin === 'lecture') {
-      // A reconstruction on the expandable runtime: the operation's board is its draft.
-      const draft = this.expandableOperation(options)?.draft;
-      if (draft) {
-        const drafted = this.isStaleLectureScene() ? null : lectureBoardElements(draft);
-        if (!drafted) return null;
+      // The expandable runtime: the operation's board is its draft in a reconstruction, and
+      // the store's board otherwise, where each write carries the operation's token.
+      const scope = this.lectureScope(options);
+      if (scope) {
+        const scoped = this.isStaleLectureScene() ? null : lectureBoardElements(scope);
+        if (!scoped) return null;
         return {
-          elements: drafted,
-          add: (element) => addLectureBoardElement(element, draft),
-          update: (element) => updateLectureBoardElement(element, draft),
-          remove: (elementId) => deleteLectureBoardElement(elementId, draft),
-          find: (elementId) => drafted.find((el) => el.id === elementId),
-          empty: () => emptyLectureBoard(draft),
-          setClearing: (clearing) => setLectureBoardClearing(clearing, draft),
+          elements: scoped,
+          add: (element) => addLectureBoardElement(element, scope),
+          update: (element) => updateLectureBoardElement(element, scope),
+          remove: (elementId) => deleteLectureBoardElement(elementId, scope),
+          find: (elementId) => scoped.find((el) => el.id === elementId),
+          empty: () => emptyLectureBoard(scope),
+          setClearing: (clearing) => setLectureBoardClearing(clearing, scope),
         };
       }
       const elements = this.isStaleLectureScene() ? null : lectureBoardElements();
@@ -1149,11 +1189,11 @@ export class ActionEngine {
 
   /** Auto-open the whiteboard if it's not already open */
   private async ensureWhiteboardOpen(options: ActionExecutionOptions = {}): Promise<void> {
-    const draft = this.expandableOperation(options)?.draft;
+    const scope = this.lectureScope(options);
     const open =
       options.origin === 'lecture'
-        ? draft
-          ? isLectureBoardOpen(draft)
+        ? scope
+          ? isLectureBoardOpen(scope)
           : isLectureBoardOpen()
         : useCanvasStore.getState().whiteboardOpen;
     // GTP V1.1 E2 (lead ruling, 6 Dec): a lecture operation reopening a board a slide cue
@@ -1170,14 +1210,11 @@ export class ActionEngine {
       // W2 (F-20): the lecture never creates or writes a Stage whiteboard.
       if (this.isStaleLectureScene()) return;
       // The lifetime's runtime is handed to the record here: a board the expandable runtime
-      // opens says so, in the store or in a reconstruction's draft.
-      const expandable = this.expandableOperation(options);
-      if (expandable) {
-        openLectureBoard(
-          this.lectureSceneId ?? this.currentSceneId(),
-          'expandable',
-          expandable.draft,
-        );
+      // opens says so, in the store or in a reconstruction's draft, and is owned by the
+      // token of the operation that opened it.
+      const scope = this.lectureScope(options);
+      if (scope) {
+        openLectureBoard(this.lectureSceneId ?? this.currentSceneId(), 'expandable', scope);
       } else openLectureBoard(this.lectureSceneId ?? this.currentSceneId());
     } else {
       // Ensure a whiteboard exists
@@ -1853,10 +1890,10 @@ export class ActionEngine {
 
   private async executeWbClose(options: ActionExecutionOptions = {}): Promise<void> {
     if (options.origin === 'lecture') {
-      const draft = this.expandableOperation(options)?.draft;
+      const scope = this.lectureScope(options);
       if (this.isStaleLectureScene()) {
         // A scene that is no longer current closes nothing.
-      } else if (draft) closeLectureBoard(draft);
+      } else if (scope) closeLectureBoard(scope);
       else closeLectureBoard();
     } else useCanvasStore.getState().setWhiteboardOpen(false);
     if (options.silent) return;

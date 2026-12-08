@@ -15,6 +15,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 
+import { lectureBoardRereadRefused } from '@/lib/action/lecture-board';
 import { migrateScene } from '@/lib/edit/slide-schema';
 
 import {
@@ -108,6 +109,9 @@ export async function readReleasedScene(
     sceneId,
     fetchImpl,
     TE_WEB_LEARNER_CAPABILITIES,
+    // A refused re-read (access has ended): no lecture board operation still in flight on
+    // the expandable runtime writes after it. On the legacy runtime this changes nothing.
+    lectureBoardRereadRefused,
   );
   return released ? migrateScene(released) : null;
 }

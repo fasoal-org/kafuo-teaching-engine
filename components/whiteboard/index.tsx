@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { Component, useEffect, useRef, useState, type ReactNode } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { Eraser, History, Minimize2, PencilLine, RotateCcw } from 'lucide-react';
 import { WhiteboardCanvas } from './whiteboard-canvas';
@@ -14,10 +14,49 @@ import { toast } from 'sonner';
 import { useI18n } from '@/lib/hooks/use-i18n';
 import { refreshWhiteboardRuntimeProjection } from '@/lib/whiteboard/runtime/browser-projection';
 import { useShownBoard } from '@/lib/whiteboard/shown-board';
+import { failLectureBoard, type LectureBoardToken } from '@/lib/action/lecture-board';
 
 interface WhiteboardProps {
   readonly isOpen: boolean;
   readonly onClose: () => void;
+}
+
+interface LectureBoardBoundaryProps {
+  /** The owner of the lecture board record the canvas inside draws, read at render. */
+  readonly owner: LectureBoardToken | undefined;
+  readonly children: ReactNode;
+}
+
+/**
+ * The error boundary of the expandable lecture board. Its only job is to catch a render
+ * error of the canvas inside it and to call the failure transition with the owner it was
+ * mounted with. It is keyed by that owner, so each board lifetime mounts a new boundary;
+ * the boundary of a lifetime that has ended holds a stale owner and fails nothing.
+ *
+ * It shows nothing and restores nothing itself: a failed board is not a shown board
+ * (`resolveShownBoard`), so the parent renders the slide. The legacy board and the tutor's
+ * board are never rendered inside it.
+ */
+class LectureBoardBoundary extends Component<LectureBoardBoundaryProps, { failed: boolean }> {
+  private readonly owner: LectureBoardToken | undefined;
+
+  constructor(props: LectureBoardBoundaryProps) {
+    super(props);
+    this.state = { failed: false };
+    this.owner = props.owner;
+  }
+
+  static getDerivedStateFromError(): { failed: boolean } {
+    return { failed: true };
+  }
+
+  componentDidCatch(): void {
+    failLectureBoard(this.owner, { code: 'WB_BOARD_RENDER_FAILED' });
+  }
+
+  render(): ReactNode {
+    return this.state.failed ? null : this.props.children;
+  }
 }
 
 /**
@@ -42,6 +81,11 @@ export function Whiteboard({ isOpen, onClose }: WhiteboardProps) {
   const elementCount = whiteboard?.elements?.length || 0;
   // The canvas takes its runtime from the lecture's record; the tutor's board has none.
   const lectureBoard = useCanvasStore.use.lectureBoard();
+  // The expandable branch: the shown board is a lecture board of that runtime. Only this
+  // branch is rendered inside the error boundary, with the owner of the record it draws.
+  const expandableBoard =
+    lectureShown && lectureBoard?.runtime === 'expandable' ? lectureBoard : null;
+  const boardOwner = expandableBoard?.owner;
 
   useEffect(() => {
     const stageId = stage?.id;
@@ -207,13 +251,32 @@ export function Whiteboard({ isOpen, onClose }: WhiteboardProps) {
 
             {/* Whiteboard Content Area */}
             <div className="flex-1 relative bg-[radial-gradient(#e5e7eb_1px,transparent_1px)] dark:bg-[radial-gradient(#374151_1px,transparent_1px)] [background-size:24px_24px] overflow-hidden">
-              <WhiteboardCanvas
-                ref={canvasRef}
-                whiteboard={whiteboard}
-                clearing={isClearing}
-                onViewModifiedChange={setViewModified}
-                lectureBoard={lectureShown ? lectureBoard : null}
-              />
+              {expandableBoard ? (
+                <LectureBoardBoundary
+                  key={
+                    boardOwner
+                      ? `${boardOwner.epoch}:${boardOwner.generation}:${boardOwner.sceneId ?? ''}`
+                      : 'unowned'
+                  }
+                  owner={boardOwner}
+                >
+                  <WhiteboardCanvas
+                    ref={canvasRef}
+                    whiteboard={whiteboard}
+                    clearing={isClearing}
+                    onViewModifiedChange={setViewModified}
+                    lectureBoard={expandableBoard}
+                  />
+                </LectureBoardBoundary>
+              ) : (
+                <WhiteboardCanvas
+                  ref={canvasRef}
+                  whiteboard={whiteboard}
+                  clearing={isClearing}
+                  onViewModifiedChange={setViewModified}
+                  lectureBoard={lectureShown ? lectureBoard : null}
+                />
+              )}
             </div>
           </motion.div>
         )}

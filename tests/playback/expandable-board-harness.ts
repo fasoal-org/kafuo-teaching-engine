@@ -14,11 +14,12 @@ import type { StageStore } from '@/lib/api/stage-api';
 import { ActionEngine, type ActionExecutionOptions } from '@/lib/action/engine';
 import { lectureBoardFramePresented, type LectureBoardRuntime } from '@/lib/action/lecture-board';
 import { PlaybackEngine } from '@/lib/playback/engine';
-import type { PlaybackSnapshot } from '@/lib/playback/types';
+import type { EngineMode, PlaybackSnapshot } from '@/lib/playback/types';
 import { useCanvasStore, type LectureBoardState } from '@/lib/store/canvas';
 import type { Action } from '@/lib/types/action';
 import type { Scene } from '@/lib/types/stage';
 import type { AudioPlayer } from '@/lib/utils/audio-player';
+import { resolveShownBoard } from '@/lib/whiteboard/shown-board';
 
 /** How `play()` answers: at once, after a load of so many ms, or not at all. */
 export type ClipStart = 'now' | 'refused' | 'rejected' | 'never' | number;
@@ -33,8 +34,18 @@ export interface FakeClip {
 
 /**
  * A narration player for timing tests: no bytes, no TTS. `play()` resolves true when the
- * clip starts. A stop during the load drops the clip, as the real player does. The engine
- * never pauses a clip that is still loading, so such a clip starts when its load ends.
+ * clip starts. Where a step's clock depends on it, it behaves like the real player
+ * (`lib/utils/audio-player.ts`):
+ *
+ * - The clip it holds stays, playing or ended, until the next clip's load is over. A clip
+ *   with no bytes (`refused`) and a load that never ends replace nothing.
+ * - A stop, a pause and another play supersede a load in progress: that clip never starts.
+ *   The engine pauses the player only while a clip plays, so a load that follows an ended
+ *   clip goes on through a pause of the lecture.
+ * - Resuming a clip that has ended plays it again from its start (`replays`).
+ *
+ * One simplification: a `rejected` start drops the clip, where the real player keeps an
+ * element that did not start.
  */
 export class ControlledAudio {
   constructor(private readonly clips: Record<string, FakeClip>) {}
@@ -44,11 +55,14 @@ export class ControlledAudio {
   private position = 0;
   private since = 0;
   private playing = false;
+  private finished = false;
   private stalled = false;
   private loads = 0;
   private endTimer: ReturnType<typeof setTimeout> | null = null;
   private ended: (() => void) | null = null;
   readonly plays: string[] = [];
+  /** Every clip that was resumed after it had ended, and so played again. */
+  readonly replays: string[] = [];
 
   private advance(): void {
     const now = Date.now();
@@ -64,29 +78,39 @@ export class ControlledAudio {
     this.endTimer = setTimeout(() => {
       this.advance();
       this.playing = false;
+      this.finished = true;
       this.position = this.clips[this.clipId!]!.mediaMs;
       this.ended?.();
     }, left / this.rate);
   }
 
-  async play(audioId: string): Promise<boolean> {
+  /** The clip the player holds is dropped: the next one takes its place, or a stop. */
+  private drop(): void {
     if (this.endTimer) clearTimeout(this.endTimer);
+    this.endTimer = null;
+    this.clipId = null;
+    this.playing = false;
+    this.finished = false;
+    this.position = 0;
+  }
+
+  async play(audioId: string): Promise<boolean> {
     const load = ++this.loads;
     const clip = this.clips[audioId];
     const start = clip?.start ?? 'now';
-    this.clipId = null;
-    this.playing = false;
+    // No bytes: the real player answers before it touches the clip it holds.
     if (!clip || start === 'refused') return false;
-    if (start === 'rejected') throw new Error('play refused');
     if (start === 'never') return new Promise<boolean>(() => {});
     if (typeof start === 'number' && start > 0) {
       await new Promise((resolve) => setTimeout(resolve, start));
     }
-    // A stop, or another play, during the load: this clip never starts.
+    // A stop, a pause or another play during the load: this clip never starts.
     if (load !== this.loads) return false;
+    // The load is over: the clip held until now gives way.
+    this.drop();
+    if (start === 'rejected') throw new Error('play refused');
     this.plays.push(audioId);
     this.clipId = audioId;
-    this.position = 0;
     this.since = Date.now();
     this.stalled = false;
     this.playing = true;
@@ -95,6 +119,7 @@ export class ControlledAudio {
   }
 
   pause(): void {
+    this.loads += 1;
     this.advance();
     this.playing = false;
     this.armEnd();
@@ -103,17 +128,19 @@ export class ControlledAudio {
   resume(): void {
     if (this.clipId === null || this.playing) return;
     this.advance();
+    if (this.finished) {
+      // An ended clip plays again from its start.
+      this.finished = false;
+      this.position = 0;
+      this.replays.push(this.clipId);
+    }
     this.playing = true;
     this.armEnd();
   }
 
   stop(): void {
-    if (this.endTimer) clearTimeout(this.endTimer);
-    this.endTimer = null;
     this.loads += 1;
-    this.clipId = null;
-    this.playing = false;
-    this.position = 0;
+    this.drop();
   }
 
   /** Freeze (true) or release (false) the media clock of the playing clip: buffering. */
@@ -218,6 +245,13 @@ export interface RunOptions {
   /** The provider of the action engine, when it differs from the playback engine's. */
   actionRuntime?: LectureBoardRuntime;
   speed?: { value: number };
+  /** The scene the engines play; `scene-1` when absent. */
+  sceneId?: string;
+  /**
+   * The scene the stage shows. Two runs that share one object stand for two engines of one
+   * session: a test changes `id` to change the slide. Absent: this run's own scene.
+   */
+  current?: { id: string };
 }
 
 export function runScene(
@@ -228,8 +262,10 @@ export function runScene(
   const speed = options.speed ?? { value: 1 };
   const audio = new ControlledAudio(clips);
   audio.setPlaybackRate(speed.value);
+  const sceneId = options.sceneId ?? 'scene-1';
+  const current = options.current ?? { id: sceneId };
   const scene = {
-    id: 'scene-1',
+    id: sceneId,
     stageId: 'stage-1',
     type: 'slide',
     title: 'Scene',
@@ -237,7 +273,7 @@ export function runScene(
     content: { type: 'slide', canvas: {} },
     actions,
   } as unknown as Scene;
-  const stage = { getState: () => ({ stage: null, scenes: [], currentSceneId: 'scene-1' }) };
+  const stage = { getState: () => ({ stage: null, scenes: [], currentSceneId: current.id }) };
   const runtime = options.runtime ?? 'expandable';
   const provider = vi.fn(() => runtime);
   const actionProvider = vi.fn(() => options.actionRuntime ?? runtime);
@@ -245,7 +281,7 @@ export function runScene(
     stage as unknown as StageStore,
     audio.asPlayer(),
     null,
-    'scene-1',
+    sceneId,
     actionProvider,
   );
 
@@ -278,6 +314,8 @@ export function runScene(
   /** Every speech that started, in order, with its time. */
   const spoken: { text: string; at: number }[] = [];
   const progress: PlaybackSnapshot[] = [];
+  /** Every mode the engine entered, in order. */
+  const modes: EngineMode[] = [];
   /**
    * The board's state when each position was reported for the first time: the moment its
    * action is about to be dispatched, with everything before it landed.
@@ -289,6 +327,9 @@ export function runScene(
     audio.asPlayer(),
     {
       getPlaybackSpeed: () => speed.value,
+      onModeChange: (mode) => {
+        modes.push(mode);
+      },
       onSpeechStart: (line) => {
         started.set(line.split(' ')[0]!, Date.now() - t0);
         spoken.push({ text: line, at: Date.now() - t0 });
@@ -347,6 +388,8 @@ export function runScene(
     started,
     spoken,
     progress,
+    modes,
+    current,
     boundary,
     landed,
     writes,
@@ -367,6 +410,21 @@ export function runScene(
         : executed.filter((entry) => !entry.replay)
       ).map((entry) => entry.id),
     elementIds: (): string[] => (record()?.whiteboard.elements ?? []).map((el) => el.id),
+    /**
+     * What every board reader resolves now (`resolveShownBoard`), with this scene as the
+     * current one. `visible` false means the parent renders the teaching slide.
+     */
+    shown: () => {
+      const canvas = useCanvasStore.getState();
+      return resolveShownBoard({
+        whiteboardOpen: canvas.whiteboardOpen,
+        whiteboardClearing: canvas.whiteboardClearing,
+        runtimeWhiteboardProjection: canvas.runtimeWhiteboardProjection,
+        lectureBoard: canvas.lectureBoard,
+        stage: null,
+        currentSceneId: current.id,
+      });
+    },
     state: () => engine.getLectureBoardState(),
     /**
      * The frame driver: the canvas reports that it painted a frame for the record's view.
@@ -389,6 +447,87 @@ export function runScene(
 }
 
 export type Run = ReturnType<typeof runScene>;
+
+// ==================== Board faults ====================
+
+/** The action engine's own executor of each board action type. */
+export const BOARD_EXECUTORS = {
+  wb_open: 'executeWbOpen',
+  wb_draw_text: 'executeWbDrawText',
+  wb_draw_shape: 'executeWbDrawShape',
+  wb_draw_chart: 'executeWbDrawChart',
+  wb_draw_latex: 'executeWbDrawLatex',
+  wb_draw_table: 'executeWbDrawTable',
+  wb_draw_line: 'executeWbDrawLine',
+  wb_draw_code: 'executeWbDrawCode',
+  wb_edit_code: 'executeWbEditCode',
+  wb_transform: 'executeWbTransform',
+  wb_delete: 'executeWbDelete',
+  wb_clear: 'executeWbClear',
+  wb_close: 'executeWbClose',
+} as const;
+export type BoardExecutorType = keyof typeof BOARD_EXECUTORS;
+
+/** What a fault carries, as board content would be. No log line may ever hold it. */
+export const FAULT_TEXT = 'س + ٣ = ٧ secret board text';
+
+/**
+ * What an executor does in place of its work:
+ * - `throw`: it throws at once;
+ * - `reject`: it answers a rejected promise;
+ * - `hang`: a wait that never ends;
+ * - `{ lateMs }`: it waits so long, then does its real work (a completion after its bound);
+ * - `{ rejectAfterMs }`: it rejects after so long.
+ */
+export type BoardFault =
+  | 'throw'
+  | 'reject'
+  | 'hang'
+  | { lateMs: number }
+  | { rejectAfterMs: number };
+
+/** Whether an executor call belongs to a reconstruction's silent replay into a draft. */
+export const isReplayCall = (...args: unknown[]): boolean =>
+  args.some(
+    (arg) =>
+      typeof arg === 'object' &&
+      arg !== null &&
+      (arg as ActionExecutionOptions).expandable?.draft !== undefined,
+  );
+
+/**
+ * Puts a fault into the action engine's real executor of `type`, for the calls `armed`
+ * accepts (every call when absent). Every other call does the executor's real work.
+ * `armed` is given what the executor was given: its action, when it takes one, and its
+ * options. Returns how often the fault was hit.
+ */
+export function injectFault(
+  r: Run,
+  type: BoardExecutorType,
+  fault: BoardFault,
+  armed: (...args: unknown[]) => boolean = () => true,
+): { hits: number } {
+  const target = r.actionEngine as unknown as Record<string, (...args: unknown[]) => Promise<void>>;
+  const name = BOARD_EXECUTORS[type];
+  const real = target[name]!.bind(r.actionEngine);
+  const seen = { hits: 0 };
+  vi.spyOn(target, name).mockImplementation((...args: unknown[]) => {
+    if (!armed(...args)) return real(...args);
+    seen.hits += 1;
+    if (fault === 'throw') throw new Error(FAULT_TEXT);
+    if (fault === 'reject') return Promise.reject(new Error(FAULT_TEXT));
+    if (fault === 'hang') return new Promise<void>(() => {});
+    if ('lateMs' in fault) {
+      return new Promise<void>((resolve) => setTimeout(resolve, fault.lateMs)).then(() =>
+        real(...args),
+      );
+    }
+    return new Promise<void>((_resolve, reject) =>
+      setTimeout(() => reject(new Error(FAULT_TEXT)), fault.rejectAfterMs),
+    );
+  });
+  return seen;
+}
 
 /** Lets every microtask that is already due run, without moving the clock. */
 export async function settle(): Promise<void> {

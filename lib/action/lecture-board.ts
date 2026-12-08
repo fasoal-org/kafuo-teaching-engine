@@ -6,7 +6,8 @@
  */
 import { BOARD_BASE, type PPTElement, type Whiteboard } from '@openmaic/dsl';
 import { generateId } from '@/lib/api/stage-api-defaults';
-import { useCanvasStore, type LectureBoardState } from '@/lib/store/canvas';
+import { createLogger } from '@/lib/logger';
+import { useCanvasStore, type LectureBoardState, type LectureBoardToken } from '@/lib/store/canvas';
 import {
   EMPTY_BOARD_BAND_INDEX,
   addToBoardBandIndex,
@@ -15,6 +16,10 @@ import {
   replaceInBoardBandIndex,
   type BoardBandIndex,
 } from '@/lib/whiteboard/board-band-index';
+
+export type { LectureBoardToken } from '@/lib/store/canvas';
+
+const log = createLogger('LectureBoard');
 
 /**
  * Owner, 22 Nov 2026 («the teacher voice is delayed than the board writing»): the lecture
@@ -59,6 +64,22 @@ export function createLectureBoardDraft(): LectureBoardDraft {
   return { board: null };
 }
 
+/**
+ * Where a board operation of the expandable runtime writes, and under which token.
+ *
+ * - `draft`: the write goes to a reconstruction's draft and never to the store.
+ * - `token`: the operation's token. A record of the store that has an owner takes a write
+ *   only from a token that is current for it; a stale write is dropped, silently, because
+ *   it belongs to a lifetime that has ended.
+ *
+ * A record with no owner takes every write, as before: a record of the legacy runtime
+ * never has one.
+ */
+export interface LectureBoardScope {
+  draft?: LectureBoardDraft;
+  token?: LectureBoardToken;
+}
+
 function current(draft?: LectureBoardDraft): LectureBoardState | null {
   return draft ? draft.board : useCanvasStore.getState().lectureBoard;
 }
@@ -74,18 +95,59 @@ function patch(change: Partial<LectureBoardState>, draft?: LectureBoardDraft): v
 }
 
 /**
- * The board's elements become `elements`. `reindex` says what the change does to the band
+ * Whether `token` is current for a record. All three must hold: its epoch is the owner's
+ * and the epoch now; its scene is the owner's; its generation is not lower than the
+ * owner's. After a raise that keeps the record (a board failure, an interrupt) the owner's
+ * epoch is no longer the epoch now, so no token is current and nothing writes to that
+ * record again. A pause advances only the generation: an operation in flight stays current.
+ */
+function isCurrentFor(board: LectureBoardState, token: LectureBoardToken | undefined): boolean {
+  const owner = board.owner;
+  if (board.runtime !== 'expandable' || !owner) return true;
+  return (
+    token !== undefined &&
+    token.epoch === epoch &&
+    token.epoch === owner.epoch &&
+    token.sceneId === owner.sceneId &&
+    token.generation >= owner.generation
+  );
+}
+
+/**
+ * Whether `token` is the owner of `board` itself: the token it was created, published or
+ * taken again under. Unlike {@link isCurrentFor} it does not look at the epoch now. A
+ * record with no owner has none to compare.
+ */
+function isOwnerOf(board: LectureBoardState, token: LectureBoardToken | undefined): boolean {
+  const owner = board.owner;
+  if (!owner) return true;
+  return (
+    token !== undefined &&
+    token.epoch === owner.epoch &&
+    token.sceneId === owner.sceneId &&
+    token.generation === owner.generation
+  );
+}
+
+/** The record a board operation may write to: its draft, or the store's when its token is current. */
+function writable(scope?: LectureBoardScope): LectureBoardState | null {
+  const board = current(scope?.draft);
+  if (!board || scope?.draft) return board;
+  return isCurrentFor(board, scope?.token) ? board : null;
+}
+
+/**
+ * `board`'s elements become `elements`. `reindex` says what the change does to the band
  * index of an expandable record: it runs in this same write, so the index never lags the
  * elements, and it never runs for a legacy record, which has no index. A draft keeps no
  * index: its publication builds one.
  */
 function setElements(
+  board: LectureBoardState,
   elements: PPTElement[],
   reindex?: (index: BoardBandIndex) => BoardBandIndex,
   draft?: LectureBoardDraft,
 ): void {
-  const board = current(draft);
-  if (!board) return;
   const next = { ...board, whiteboard: { ...board.whiteboard, elements } };
   write(
     board.runtime === 'expandable' && reindex && !draft
@@ -114,8 +176,8 @@ function emptyWhiteboard(): Whiteboard {
 }
 
 /** Whether a lecture phase holds the board now. */
-export function isLectureBoardOpen(draft?: LectureBoardDraft): boolean {
-  return current(draft)?.open === true;
+export function isLectureBoardOpen(scope?: LectureBoardScope): boolean {
+  return current(scope?.draft)?.open === true;
 }
 
 /**
@@ -124,22 +186,34 @@ export function isLectureBoardOpen(draft?: LectureBoardDraft): boolean {
  * when the phase closes (W2 acceptance 6). A reopen on the same scene keeps its drawings.
  *
  * `runtime` is the runtime of the board lifetime that opens it: a new record of the
- * expandable runtime says so and starts at the base height with the view at the top. A
- * reopen never changes the runtime of the record it finds. An open into a draft touches
- * nothing in the store.
+ * expandable runtime says so, starts at the base height with the view at the top, and is
+ * owned by the token that opened it. A reopen never changes the runtime of the record it
+ * finds. An open into a draft touches nothing in the store.
+ *
+ * On the expandable runtime the token decides whether the open happens at all. A new
+ * board needs a token of the epoch now: a late operation of an old lifetime creates
+ * nothing. A reopen needs a token that is current for the record, and a record that has
+ * not failed: otherwise the board stays closed.
  */
 export function openLectureBoard(
   sceneId: string | null,
   runtime?: 'expandable',
-  draft?: LectureBoardDraft,
+  scope?: LectureBoardScope,
 ): void {
+  const draft = scope?.draft;
+  const token = scope?.token;
+  const board = current(draft);
+  const reopen = board !== null && board.sceneId === sceneId;
   if (!draft) {
+    if (reopen && (board.failed === true || !isCurrentFor(board, token))) return;
+    if (!reopen && runtime === 'expandable' && token !== undefined && token.epoch !== epoch) {
+      return;
+    }
     const canvas = useCanvasStore.getState();
     if (canvas.whiteboardOpen) canvas.setWhiteboardOpen(false);
   }
-  const board = current(draft);
   write(
-    board && board.sceneId === sceneId
+    reopen
       ? { ...board, open: true, minimized: false }
       : {
           sceneId,
@@ -148,15 +222,23 @@ export function openLectureBoard(
           clearing: false,
           minimized: false,
           settle: 0,
-          ...(runtime === 'expandable' ? { runtime, extent: BOARD_BASE.height, view: 0 } : {}),
+          ...(runtime === 'expandable'
+            ? {
+                runtime,
+                extent: BOARD_BASE.height,
+                view: 0,
+                ...(token !== undefined && !draft ? { owner: token } : {}),
+              }
+            : {}),
         },
     draft,
   );
 }
 
 /** A lecture-origin close: the slide shows again; the drawings stay for a reopen. */
-export function closeLectureBoard(draft?: LectureBoardDraft): void {
-  patch({ open: false, clearing: false }, draft);
+export function closeLectureBoard(scope?: LectureBoardScope): void {
+  const board = writable(scope);
+  if (board) write({ ...board, open: false, clearing: false }, scope?.draft);
 }
 
 /** The learner hides or brings back the lecture board (never the tutor's). */
@@ -164,62 +246,81 @@ export function setLectureBoardMinimized(minimized: boolean): void {
   patch({ minimized });
 }
 
-export function setLectureBoardClearing(clearing: boolean, draft?: LectureBoardDraft): void {
-  patch({ clearing }, draft);
+export function setLectureBoardClearing(clearing: boolean, scope?: LectureBoardScope): void {
+  const board = writable(scope);
+  if (board) write({ ...board, clearing }, scope?.draft);
 }
 
-export function lectureBoardElements(draft?: LectureBoardDraft): readonly PPTElement[] | null {
-  return current(draft)?.whiteboard.elements ?? null;
+/**
+ * The drawings on the lecture board. A board operation asks with its scope, and gets the
+ * board it may write to: an operation whose token is stale has no board, so it draws
+ * nothing, changes nothing and logs nothing.
+ */
+export function lectureBoardElements(scope?: LectureBoardScope): readonly PPTElement[] | null {
+  return (scope ? writable(scope) : current())?.whiteboard.elements ?? null;
 }
 
-export function addLectureBoardElement(element: PPTElement, draft?: LectureBoardDraft): void {
-  const elements = lectureBoardElements(draft);
-  if (!elements) return;
+export function addLectureBoardElement(element: PPTElement, scope?: LectureBoardScope): void {
+  const board = writable(scope);
+  if (!board) return;
   const added = { ...element, id: element.id || generateId(element.type) };
-  setElements([...elements, added], (index) => addToBoardBandIndex(index, added), draft);
+  setElements(
+    board,
+    [...board.whiteboard.elements, added],
+    (index) => addToBoardBandIndex(index, added),
+    scope?.draft,
+  );
 }
 
-export function updateLectureBoardElement(element: PPTElement, draft?: LectureBoardDraft): void {
-  const elements = lectureBoardElements(draft);
-  if (!elements) return;
+export function updateLectureBoardElement(element: PPTElement, scope?: LectureBoardScope): void {
+  const board = writable(scope);
+  if (!board) return;
+  const elements = board.whiteboard.elements;
   setElements(
+    board,
     elements.map((el) => (el.id === element.id ? element : el)),
     // A transform or a re-routed connector is registered again; an id the board does not
     // hold changes nothing.
     (index) =>
       elements.some((el) => el.id === element.id) ? replaceInBoardBandIndex(index, element) : index,
-    draft,
+    scope?.draft,
   );
 }
 
-export function deleteLectureBoardElement(elementId: string, draft?: LectureBoardDraft): void {
-  const elements = lectureBoardElements(draft);
-  if (!elements) return;
+export function deleteLectureBoardElement(elementId: string, scope?: LectureBoardScope): void {
+  const board = writable(scope);
+  if (!board) return;
   setElements(
-    elements.filter((el) => el.id !== elementId),
+    board,
+    board.whiteboard.elements.filter((el) => el.id !== elementId),
     (index) => removeFromBoardBandIndex(index, elementId),
-    draft,
+    scope?.draft,
   );
 }
 
 /** A clear: no drawing is left. The expandable board keeps the height it reached. */
-export function emptyLectureBoard(draft?: LectureBoardDraft): void {
-  setElements([], () => EMPTY_BOARD_BAND_INDEX, draft);
+export function emptyLectureBoard(scope?: LectureBoardScope): void {
+  const board = writable(scope);
+  if (board) setElements(board, [], () => EMPTY_BOARD_BAND_INDEX, scope?.draft);
 }
 
 /**
  * The one store write that ends a reconstruction: the draft's record, with the height, the
- * view and the open state of the state fold, becomes the lecture board. Its band index is
- * built here, once. A draft that holds no record (no board operation stands before the
- * destination) publishes nothing: the store keeps no lecture board.
+ * view and the open state of the state fold, becomes the lecture board, owned by the
+ * reconstruction's token. Its band index is built here, once. A draft that holds no record
+ * (no board operation stands before the destination) publishes nothing: the store keeps no
+ * lecture board.
  *
- * The record keeps the whiteboard id the draft's first open minted, which no earlier board
- * had: the canvas reads another id as a published board and shows it in its final state.
+ * It writes directly: whether the reconstruction is still the current one is the caller's
+ * check, made right before. The record keeps the whiteboard id the draft's first open
+ * minted, which no earlier board had: the canvas reads another id as a published board and
+ * shows it in its final state.
  */
 export function publishLectureBoard(
   draft: LectureBoardDraft,
   state: { lifecycle: 'open' | 'closed'; extent: number; view: number },
   navigable: boolean,
+  owner?: LectureBoardToken,
 ): void {
   const board = draft.board;
   if (!board) return;
@@ -238,6 +339,7 @@ export function publishLectureBoard(
     view: Number.isFinite(state.view) ? state.view : 0,
     navigable,
     index: buildBoardBandIndex(board.whiteboard.elements),
+    ...(owner !== undefined ? { owner } : {}),
   });
 }
 
@@ -245,9 +347,10 @@ export function publishLectureBoard(
  * The expandable board's height, from the state fold. A value that is not a finite number
  * is not applied: the last valid height is kept.
  */
-export function setLectureBoardExtent(extent: number): void {
+export function setLectureBoardExtent(extent: number, token?: LectureBoardToken): void {
   const board = expandableBoard();
-  if (board && Number.isFinite(extent) && board.extent !== extent) patch({ extent });
+  if (!board || !isCurrentFor(board, token)) return;
+  if (Number.isFinite(extent) && board.extent !== extent) write({ ...board, extent });
 }
 
 /**
@@ -258,9 +361,14 @@ export function setLectureBoardExtent(extent: number): void {
  * next landing it knows of, so the destination is painted before that landing. Absent, the
  * canvas uses its own default. It is written with the view it belongs to and goes with it.
  */
-export function setLectureBoardView(view: number, moveMs?: number): void {
+export function setLectureBoardView(
+  view: number,
+  moveMs?: number,
+  token?: LectureBoardToken,
+): void {
   const board = expandableBoard();
-  if (!board || !Number.isFinite(view) || board.view === view) return;
+  if (!board || !isCurrentFor(board, token)) return;
+  if (!Number.isFinite(view) || board.view === view) return;
   const { viewMoveMs: _earlier, ...rest } = board;
   write({
     ...rest,
@@ -283,16 +391,16 @@ export function setLectureBoardNavigable(navigable: boolean): void {
  */
 export function rescaleLectureFormation(ratio: number): void {
   if (!(ratio > 0) || !Number.isFinite(ratio) || ratio === 1) return;
-  const elements = lectureBoardElements();
-  if (!elements) return;
+  const board = current();
+  if (!board) return;
   let changed = false;
-  const next = elements.map((element) => {
+  const next = board.whiteboard.elements.map((element) => {
     const formation = (element as { formation?: { partMs?: unknown } }).formation;
     if (!formation || typeof formation.partMs !== 'number') return element;
     changed = true;
     return { ...element, formation: { ...formation, partMs: formation.partMs * ratio } };
   }) as PPTElement[];
-  if (changed) setElements(next);
+  if (changed) setElements(board, next);
 }
 
 /**
@@ -307,7 +415,7 @@ export function settleLectureBoard(): void {
 /** Seek and interrupt: no earlier lecture write lands after this point. */
 export function fenceLectureBoard(): void {
   epoch += 1;
-  setLectureBoardClearing(false);
+  patch({ clearing: false });
   settleLectureBoard();
 }
 
@@ -316,6 +424,157 @@ export function endLectureBoard(): void {
   epoch += 1;
   settleLectureBoard();
   if (current()) write(null);
+}
+
+// ==================== Ownership and failure (expandable runtime) ====================
+//
+// Nothing below acts on a record of the legacy runtime: it has no owner and no failed
+// state, and its epoch changes exactly where it changed before.
+
+/** Whether the store's lecture board has failed: no board operation opens it or writes to it. */
+export function lectureBoardFailed(): boolean {
+  return current()?.failed === true;
+}
+
+/**
+ * Whether `token` is current for the store's lecture board: a board of the expandable
+ * runtime that the token's own lifetime owns. An engine that drives another board, or a
+ * lifetime that has ended, gets false.
+ */
+export function lectureBoardOwnedBy(token: LectureBoardToken): boolean {
+  const board = expandableBoard();
+  return board !== null && board.owner !== undefined && isCurrentFor(board, token);
+}
+
+/**
+ * Whether the store's lecture board is the one the lifetime of `token` created, published
+ * or took again: its owner has the token's epoch and scene. Unlike
+ * {@link lectureBoardOwnedBy} it does not look at the epoch now, so it stays true after a
+ * raise that keeps the record (an interrupt, a release the engine refused). An engine asks
+ * it before it writes the one flag that follows its own mode, so it never writes that flag
+ * into a board another engine drives.
+ */
+export function lectureBoardCreatedBy(token: LectureBoardToken): boolean {
+  const owner = expandableBoard()?.owner;
+  return owner !== undefined && owner.epoch === token.epoch && owner.sceneId === token.sceneId;
+}
+
+/**
+ * Every token read before this moment is stale from now. Used where a lifetime of the
+ * expandable runtime starts, and before a released scene is adopted or refused.
+ */
+export function raiseLectureBoardEpoch(): void {
+  epoch += 1;
+}
+
+/**
+ * The engine takes ownership of the board again under the epoch now: after a released
+ * scene was adopted in place, when the epoch was raised and the record kept. A failed
+ * board stays as it is.
+ */
+export function reownLectureBoard(token: LectureBoardToken): void {
+  const board = expandableBoard();
+  if (board && !board.failed) write({ ...board, owner: token });
+}
+
+/** Why a board failed: a log code, with the position and type of the action where one is known. */
+export interface LectureBoardFailure {
+  code:
+    | 'WB_PLAYBACK_ACTION_FAILED'
+    | 'WB_PLAYBACK_ACTION_TIMEOUT'
+    | 'WB_PLAYBACK_REPLAY_FAILED'
+    | 'WB_BOARD_RENDER_FAILED';
+  index?: number;
+  type?: string;
+}
+
+/**
+ * The failure transition: a board fault ends this board, and the lesson goes on.
+ *
+ * 1. A stale token changes nothing: a late rejection, a late timeout or an old error
+ *    boundary of a lifetime that has ended cannot fail the board that replaced it. A render
+ *    error is checked against the record's own owner, not the epoch now (see below).
+ * 2. The epoch is raised: every pending board operation of this lifetime is stale.
+ * 3. The record is marked failed. When no record exists (a reconstruction that fails), an
+ *    empty, closed, failed one is written, so nothing of that lifetime can open a board.
+ *    `sceneIsCurrent` is the caller's check that its scene is still the one shown.
+ * 4. A failed board is not a shown board (`resolveShownBoard`), so the slide is rendered.
+ * 5. While the mark stands no board operation opens it or writes to it.
+ * 6. One line is logged: the code, the scene, the action's position and type. Never content.
+ *
+ * It touches nothing else: not the narration, the audio or the cursor. Returns whether the
+ * board was failed by this call.
+ */
+export function failLectureBoard(
+  token: LectureBoardToken | undefined,
+  failure: LectureBoardFailure,
+  sceneIsCurrent = true,
+): boolean {
+  const board = current();
+  if (board) {
+    if (board.runtime !== 'expandable' || board.failed) return false;
+    // A render error is the fault of the record that was drawn. An interrupt and a release
+    // the engine refused raise the epoch and keep that record on screen, so no token is
+    // current for it, and a board that cannot be drawn must still not stay there. The
+    // boundary holds the owner of the record it drew: it fails that record and no other.
+    const mayFail =
+      failure.code === 'WB_BOARD_RENDER_FAILED'
+        ? isOwnerOf(board, token)
+        : isCurrentFor(board, token);
+    if (!mayFail) return false;
+  } else if (token === undefined || token.epoch !== epoch || !sceneIsCurrent) {
+    return false;
+  }
+  epoch += 1;
+  write(
+    board
+      ? { ...board, failed: true, clearing: false }
+      : {
+          sceneId: token!.sceneId,
+          whiteboard: emptyWhiteboard(),
+          open: false,
+          clearing: false,
+          minimized: false,
+          settle: 0,
+          runtime: 'expandable',
+          extent: BOARD_BASE.height,
+          view: 0,
+          owner: token!,
+          failed: true,
+        },
+  );
+  log.warn(failure.code, {
+    sceneId: token?.sceneId ?? board?.sceneId ?? null,
+    ...(failure.index !== undefined ? { index: failure.index } : {}),
+    ...(failure.type !== undefined ? { type: failure.type } : {}),
+  });
+  return true;
+}
+
+let expandableDrivers = 0;
+
+/**
+ * An engine says it drives a board lifetime of the expandable runtime. Returns the call
+ * that takes it back when that lifetime ends.
+ */
+export function registerExpandableLectureBoard(): () => void {
+  expandableDrivers += 1;
+  let registered = true;
+  return () => {
+    if (!registered) return;
+    registered = false;
+    expandableDrivers -= 1;
+  };
+}
+
+/**
+ * A re-read of a held scene was refused: access has ended. Nothing was delivered and the
+ * store is not swapped. When an engine drives a board lifetime of the expandable runtime,
+ * the epoch is raised at once, so no board operation still in flight writes after this.
+ * On the legacy runtime it changes nothing.
+ */
+export function lectureBoardRereadRefused(): void {
+  if (expandableDrivers > 0) epoch += 1;
 }
 
 // ==================== What the canvas presents (expandable runtime) ====================
@@ -339,7 +598,7 @@ export interface LectureBoardFrame {
 
 export interface LectureBoardPresentationListener {
   presented(frame: LectureBoardFrame): void;
-  /** The canvas no longer presents this board (closed, minimized, covered or unmounted). */
+  /** The canvas no longer presents this board (closed, minimized, covered, hidden or unmounted). */
   ended(boardId: string): void;
 }
 

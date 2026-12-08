@@ -39,6 +39,20 @@ export interface LaserOptions {
 }
 
 /**
+ * What a lecture board operation of the expandable runtime carries: where and when it
+ * started. A record keeps the token it was created under as its owner, and a write whose
+ * token is not current for that owner is dropped.
+ */
+export interface LectureBoardToken {
+  /** The playback generation of the engine when the operation started. */
+  generation: number;
+  /** The lecture board epoch then. */
+  epoch: number;
+  /** The scene the engine plays. */
+  sceneId: string | null;
+}
+
+/**
  * The lecture's own board (whiteboard plan rev 4 §5.7 W2). Playback-local: it is never
  * written to `stage.whiteboard`, so a seek, a minimize or a Stage save never touches the
  * tutor's board, and the tutor's board never covers it.
@@ -76,6 +90,16 @@ export interface LectureBoardState {
   navigable?: boolean;
   /** Which elements meet a vertical range, kept by the same write that changes an element. */
   index?: BoardBandIndex;
+  /**
+   * The token under which the record was created (an open, or a reconstruction's
+   * publication) or re-owned. Only an operation whose token is current for it writes.
+   */
+  owner?: LectureBoardToken;
+  /**
+   * A board fault ended this board: it is not shown for the rest of its lifetime, and no
+   * board operation opens it or writes to it. It goes with the record.
+   */
+  failed?: boolean;
 }
 
 /** Canvas selection intent shared by the narration timeline and edit dock. */

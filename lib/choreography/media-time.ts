@@ -50,6 +50,7 @@ const LANDING = new Set([
   'wb_draw_table',
   'wb_draw_line',
   'wb_transform',
+  'wb_refer',
 ]);
 
 /** Whether the run of landing operations at `index` lands while a speech plays. */

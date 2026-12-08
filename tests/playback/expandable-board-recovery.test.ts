@@ -389,22 +389,52 @@ describe('a draft that does not agree with the fold', () => {
     r.dropped.when = (action, options) => action.id === id && options.silent === true;
   }
 
-  it('is not published: the store holds no board, and the destination sentence plays', async () => {
+  /** What every board reader resolves: `visible` false means the slide is rendered. */
+  const shown = (r: Run) => r.shown();
+
+  // P8 (plan §4.11, "Reconstruction is atomic"): a draft that does not agree with the fold
+  // is dropped and is a board failure. The record is published empty, closed and failed,
+  // so no later action of that lifetime can open a board. It replaces the P6 stand-in,
+  // which published nothing and kept the failure in the engine.
+  it('is dropped: an empty, closed, failed board is published in one write, it is never shown, and the destination sentence plays', async () => {
     const r = run(scene());
     failingReplay(r, 'erase');
     expect(await r.engine.jumpToAction(6, { autoplay: true })).toBe(true);
     await settle();
-    expect(r.writes).toEqual([]);
-    expect(r.record()).toBeNull();
+    // One write creates the record. The only later write is its `navigable` flag, which
+    // follows the engine's mode and is written directly (plan §4.11, "What is not checked").
+    const boardOf = (write: (typeof r.writes)[number]) => ({
+      id: write?.whiteboard.id,
+      open: write?.open,
+      failed: write?.failed,
+      drawings: write?.whiteboard.elements.length,
+    });
+    const failedBoard = { id: r.writes[0]!.whiteboard.id, open: false, failed: true, drawings: 0 };
+    expect(r.writes.map(boardOf)).toEqual([failedBoard, failedBoard]);
+    expect(r.writes.map((write) => write?.navigable)).toEqual([undefined, false]);
+    expect(r.record()).toMatchObject({
+      sceneId: 'scene-1',
+      runtime: 'expandable',
+      open: false,
+      failed: true,
+    });
+    expect(r.elementIds()).toEqual([]);
+    expect(shown(r)).toMatchObject({ source: 'tutor', visible: false });
     // The sentence plays, and no board operation is dispatched for the rest of the lifetime.
     expect(r.spoken.map((entry) => entry.text.split(' ')[0])).toEqual(['s2']);
     await vi.advanceTimersByTimeAsync(5000);
     expect(r.spoken.map((entry) => entry.text.split(' ')[0])).toEqual(['s2', 's3']);
-    expect(r.record()).toBeNull();
+    expect(r.executed.filter((entry) => !entry.replay)).toEqual([]);
+    // The lecture ended (idle): the flag follows the mode once more, and nothing else changed.
+    expect(r.writes.map(boardOf)).toEqual([failedBoard, failedBoard, failedBoard]);
+    expect(r.writes.map((write) => write?.navigable)).toEqual([undefined, false, true]);
+    expect(r.record()).toMatchObject({ open: false, failed: true });
+    expect(r.elementIds()).toEqual([]);
+    expect(shown(r).visible).toBe(false);
     expect(r.engine.getMode()).toBe('idle');
   });
 
-  it('a board that was rebuilt with the wrong lifecycle is not published either', async () => {
+  it('a board that was rebuilt with the wrong lifecycle is dropped in the same way', async () => {
     const r = run([
       text(1, 40),
       speech('s0'),
@@ -414,18 +444,22 @@ describe('a draft that does not agree with the fold', () => {
     ]);
     failingReplay(r, 'close');
     expect(await r.engine.jumpToAction(4, { autoplay: false })).toBe(true);
-    expect(r.writes).toEqual([]);
-    expect(r.record()).toBeNull();
+    expect(r.writes).toHaveLength(1);
+    expect(r.record()).toMatchObject({ runtime: 'expandable', open: false, failed: true });
+    expect(r.elementIds()).toEqual([]);
+    expect(shown(r).visible).toBe(false);
   });
 
-  it('the next seek starts a new lifetime and publishes again', async () => {
+  it('the next seek starts a new lifetime and publishes a board that has not failed', async () => {
     const r = run(scene());
     failingReplay(r, 'erase');
     expect(await r.engine.jumpToAction(6, { autoplay: false })).toBe(true);
-    expect(r.record()).toBeNull();
+    expect(r.record()).toMatchObject({ failed: true });
     r.dropped.when = null;
     expect(await r.engine.jumpToAction(6, { autoplay: false })).toBe(true);
     expect(r.elementIds()).toEqual(['wb_2']);
+    expect(r.record()!.failed).toBeUndefined();
+    expect(shown(r)).toMatchObject({ source: 'lecture', visible: true });
   });
 });
 

@@ -51,14 +51,21 @@ import {
   closeLectureBoard,
   createLectureBoardDraft,
   endLectureBoard,
+  failLectureBoard,
   fenceLectureBoard,
   isLectureBoardOpen,
   LECTURE_DRAW_STAGGER_MS,
+  lectureBoardCreatedBy,
   lectureBoardElements,
   lectureBoardEpoch,
+  lectureBoardFailed,
+  lectureBoardOwnedBy,
   lectureBoardWindowHeight,
   legacyLectureBoardRuntime,
   publishLectureBoard,
+  raiseLectureBoardEpoch,
+  registerExpandableLectureBoard,
+  reownLectureBoard,
   rescaleLectureFormation,
   setLectureBoardExtent,
   setLectureBoardNavigable,
@@ -66,8 +73,10 @@ import {
   settleLectureBoard,
   watchLectureBoardPresentation,
   type LectureBoardDraft,
+  type LectureBoardFailure,
   type LectureBoardFrame,
   type LectureBoardRuntimeProvider,
+  type LectureBoardToken,
 } from '@/lib/action/lecture-board';
 import {
   lectureDrawOffsets,
@@ -110,6 +119,7 @@ import {
   planEffectLifetime,
   actionMediaMs,
   speechClipMediaMs,
+  wbClearMs,
   type EffectLifetime,
 } from '@/lib/choreography';
 import {
@@ -157,13 +167,18 @@ const STEP_STALL_RECHECK_MS = 50;
 const CAMERA_PAINT_RESERVE_MS = 34;
 /** How many board operations a reconstruction replays before it gives the event loop back. */
 const BOARD_REPLAY_SLICE = 50;
+/**
+ * How long past its own nominal duration an awaited board operation may take before it is
+ * a board failure. The lesson never waits longer for the board than this.
+ */
+const BOARD_OPERATION_MARGIN_MS = 2000;
 
 /** The clock a step's later entries land on: the one whose start signal arrived. */
 type StepClock =
   /**
    * The step's own narration clip. `clip` is the engine's clip id once `play()` resolved
-   * true, or null for a clip a resume attached to: the audio the player still holds for
-   * the speech that was loaded as `load`.
+   * true, or null for a clip the step took after a pause during its load: the audio the
+   * player holds for the speech that was loaded as `load`, whose `play()` has resolved true.
    */
   | { kind: 'clip'; clip: number | null; load: number }
   /**
@@ -193,6 +208,11 @@ interface ExpandableStep {
   speed: number;
   /** The speech's clip load (`clipLoad`), once the speech was dispatched. */
   load: number | null;
+  /**
+   * `play()` of that load resolved true while the lecture was paused: the audio the player
+   * holds is this speech's own clip, and the engine recorded no clip for it.
+   */
+  started: boolean;
   clock: StepClock | null;
   /** One timer for each waiting entry; null while it has none. */
   timers: (ReturnType<typeof setTimeout> | null)[];
@@ -209,6 +229,8 @@ interface CameraFocus {
   elementIds: readonly string[];
   /** A delete's focus is its target's place before the removal: it is never obsolete. */
   kept: boolean;
+  /** Its camera event's place in the state's events: a new window gives it a new view. */
+  event: number;
 }
 
 /** One lecture board lifetime of the expandable runtime. */
@@ -227,8 +249,8 @@ interface ExpandableBoardLifetime {
   camera: {
     /** The board (whiteboard id) a canvas presents; null: views are written through. */
     presenter: string | null;
-    /** The view written last that no painted frame has been reported for yet. */
-    pending: { boardId: string; view: number } | null;
+    /** The focus written last that no painted frame has been reported for yet. */
+    pending: { boardId: string; focus: CameraFocus } | null;
     queue: CameraFocus[];
   };
   /** The camera limitations already logged in this lifetime. */
@@ -239,14 +261,46 @@ interface ExpandableBoardLifetime {
    */
   parked: { cursor: number; line: number } | null;
   /**
-   * A reconstruction whose draft did not agree with the state fold: nothing was published
-   * and no board operation is dispatched in this lifetime.
+   * The lecture board epoch this lifetime runs under. A lifetime starts under an epoch of
+   * its own, and every token it mints carries it: once the epoch has moved on (a seek, a
+   * stop, an interrupt, a board failure, a release it did not adopt, another engine's
+   * lifetime) none of its operations is current for any board.
    */
-  lost: boolean;
+  epoch: number;
   unwatch: () => void;
+  /** Takes back the lifetime's registration with the lecture board module. */
+  unregister: () => void;
+}
+
+/**
+ * A reconstruction in progress. It is owned by its token, not by the playback generation.
+ * A seek, a stop, an interrupt, a slide change or a release makes the token stale, and
+ * the draft is then dropped. Nothing is dispatched beside it.
+ */
+interface BoardReconstruction {
+  token: LectureBoardToken;
+  /**
+   * The reconstruction of a seek: the engine's own work was cancelled when it started, so
+   * a pause, a resume or a play that comes while it runs only changes `play`.
+   */
+  seek: boolean;
+  /** Whether the lecture plays on from the destination when the reconstruction ends. */
+  play: boolean;
+  /** A dispatch was asked for while it ran, and held back. */
+  blocked: boolean;
 }
 
 const yieldToEventLoop = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
+
+/**
+ * The state of a board whose record was dropped and cannot be rebuilt here: the height,
+ * the view, the camera events and the deletes of the stored list up to that position, with
+ * no drawing on it and the board closed. A lifetime that starts past the first action
+ * without a replay starts from it, so its height and view are those of linear play.
+ */
+function droppedBoardState(fold: BoardState): BoardState {
+  return { ...fold, lifecycle: 'closed', live: new Map(), unnamed: [], bindings: new Map() };
+}
 
 /**
  * Whether a reconstruction's draft holds the board the state fold describes. The fold is
@@ -392,6 +446,8 @@ export class PlaybackEngine {
   private boardLifetimeBegun = false;
   /** The lifetime in progress when it runs the expandable runtime; null on the legacy runtime. */
   private expandable: ExpandableBoardLifetime | null = null;
+  /** The reconstruction in progress on the expandable runtime, or null. */
+  private reconstruction: BoardReconstruction | null = null;
 
   /**
    * `lectureBoardRuntime` says which runtime each lecture board lifetime runs. It is called
@@ -549,6 +605,13 @@ export class PlaybackEngine {
       log.warn('Cannot continue: not idle, current mode:', this.mode);
       return;
     }
+    // Expandable runtime: a seek is still rebuilding the board. Nothing is dispatched
+    // beside it; the lecture plays on from the seek's destination when it ends.
+    if (this.reconstruction?.seek) {
+      this.reconstruction.play = true;
+      this.setMode('playing');
+      return;
+    }
     if (this.rebuildLectureBoardOnContinue) {
       this.rebuildLectureBoardOnContinue = false;
       // §5.10 (R3-09): replay the prefix with a fresh owner, then play on from the line.
@@ -604,19 +667,28 @@ export class PlaybackEngine {
     const expandable = this.beginBoardLifetime();
     // The expandable runtime stops its silent replay where the destination's step starts;
     // the step then runs through the same code as linear play.
-    const cursor = expandable
-      ? lectureStepRun(actions as unknown as BoardOperation[], actionIndex).start
-      : actionIndex;
-
+    let cursor = actionIndex;
+    let rebuild = expandable !== null;
     if (expandable) {
-      const rebuilt = await this.reconstructLectureBoard(
-        expandable,
-        actions,
-        cursor,
-        generation,
-        autoplay,
-      );
-      if (!rebuilt) return false;
+      try {
+        cursor = lectureStepRun(actions as unknown as BoardOperation[], actionIndex).start;
+      } catch {
+        // The list cannot be scanned for the step: the board of this lifetime is failed,
+        // nothing is replayed, and the seek goes to its destination all the same.
+        rebuild = false;
+        this.failBoard(this.boardToken(expandable), 'WB_PLAYBACK_REPLAY_FAILED');
+      }
+    }
+
+    // Whether the lecture plays on from the destination. On the expandable runtime a pause,
+    // a resume or a play that came while the board was being rebuilt decides it.
+    let play = autoplay;
+    if (expandable) {
+      if (rebuild) {
+        const rebuilt = await this.reconstructLectureBoard(expandable, actions, cursor, autoplay);
+        if (rebuilt === null) return false;
+        play = rebuilt.play;
+      }
     } else {
       for (let i = 0; i < actionIndex; i++) {
         if (!this.isCurrentGeneration(generation)) return false;
@@ -648,14 +720,14 @@ export class PlaybackEngine {
         effectLifetime: this.effectLifetimeOptions(alive.lifetime),
       });
     }
-    if (!autoplay) this.actionEngine.pauseEffects(); // caps start counting on resume
+    if (!play) this.actionEngine.pauseEffects(); // caps start counting on resume
     this.sceneIndex = 0;
     this.actionIndex = cursor;
     // The reported and stored position stays the destination's speech line.
     if (expandable && cursor < actionIndex) expandable.parked = { cursor, line: actionIndex };
     this.callbacks.onProgress?.(this.getSnapshot());
 
-    if (autoplay) {
+    if (play) {
       this.setMode('playing');
       this.processNext(generation);
     } else if (this.mode === 'playing' || this.mode === 'live') {
@@ -667,6 +739,13 @@ export class PlaybackEngine {
 
   /** playing → paused | live → paused (abort SSE, truncate, topic pending) */
   pause(): void {
+    // Expandable runtime: a seek is still rebuilding the board. Nothing is running that a
+    // pause could stop; the lecture simply does not play on when the seek ends.
+    if (this.reconstruction?.seek) {
+      this.reconstruction.play = false;
+      if (this.mode === 'playing') this.setMode('paused');
+      return;
+    }
     if (this.mode === 'playing') {
       this.invalidatePlaybackGeneration();
       // Cancel pending timers
@@ -724,6 +803,13 @@ export class PlaybackEngine {
   resume(): void {
     if (this.mode !== 'paused') {
       log.warn('Cannot resume: not paused, mode is', this.mode);
+      return;
+    }
+    // Expandable runtime: a seek is still rebuilding the board. Nothing is dispatched
+    // beside it; the lecture plays on from the seek's destination when it ends.
+    if (this.reconstruction?.seek) {
+      this.reconstruction.play = true;
+      this.setMode('playing');
       return;
     }
 
@@ -916,6 +1002,9 @@ export class PlaybackEngine {
   /** User sends a message during playback → interrupt → live mode */
   handleUserInterrupt(text: string): void {
     this.invalidatePlaybackGeneration();
+    // Expandable runtime: an interrupt leaves `playing`, so the view goes to the viewer. It
+    // is written before the fence: after it nothing writes to this record again.
+    if (this.expandable) this.guardBoard(this.expandable, () => this.presentCamera(true));
     fenceLectureBoard();
     if (this.mode === 'playing' || this.mode === 'paused') {
       // Save lecture state BEFORE stopping audio — actionIndex was already
@@ -1110,15 +1199,26 @@ export class PlaybackEngine {
    * Returns false, changing nothing, for another scene, a multi-scene engine, a live or
    * interrupted lecture, a step whose drawings are still landing, or a position whose
    * action id is not in the released scene.
+   *
+   * On the expandable runtime a refusal of this engine's own scene changes one thing: the
+   * lecture epoch, which is raised before the scene is adopted or refused (see below).
    */
   adoptScene(scene: Scene): boolean {
     const current = this.scenes[0];
     if (this.scenes.length !== 1 || !current || scene.id !== current.id) return false;
+    // Expandable runtime: the first act for a scene of this engine is to raise the lecture
+    // epoch. Every board operation of the list the engine holds is stale from here, so
+    // none of them can write between the store's swap and what follows, whether the scene
+    // is adopted or refused. A seek that is still rebuilding the board is refused too: its
+    // draft is dropped, and the engine is rebuilt on the released scene.
+    const lifetime = this.expandable;
+    if (lifetime) raiseLectureBoardEpoch();
     if (
       this.mode === 'live' ||
       this.savedSceneIndex !== null ||
       this.pendingDrawings ||
-      this.expandable?.step
+      lifetime?.step ||
+      this.reconstruction
     ) {
       return false;
     }
@@ -1135,6 +1235,9 @@ export class PlaybackEngine {
     // F4-review m3: the action at `nextIndex` has not started (the lecture waits on the open
     // activity), so a mark whose `until` names it stays; the next processNext ends it on time.
     restoreLectureMarksAt(scene.id, actions, nextIndex, { untilPending: true });
+    if (lifetime) {
+      this.guardBoard(lifetime, () => this.adoptLectureBoard(lifetime, actions, nextIndex));
+    }
     return true;
   }
 
@@ -1163,9 +1266,12 @@ export class PlaybackEngine {
     // Expandable runtime: the viewer may pan and zoom whenever the lecture is not playing.
     // Leaving `playing` hands the view over: the record takes the teaching view at once.
     // Entering it clears the viewer's pan and zoom, and the canvas returns to that view.
-    if (this.expandable) {
-      setLectureBoardNavigable(mode !== 'playing');
-      if (mode !== 'playing') this.presentCamera();
+    const lifetime = this.expandable;
+    if (lifetime) {
+      this.guardBoard(lifetime, () => {
+        this.setBoardNavigable(lifetime);
+        if (mode !== 'playing') this.presentCamera();
+      });
     }
     this.callbacks.onModeChange?.(mode);
   }
@@ -1203,7 +1309,12 @@ export class PlaybackEngine {
 
   /** §5.4 step 4 (R3-08): a slide cue inside a board phase closes the lecture board. */
   private closeLectureBoardAtCue(action: Action): void {
-    if (isLectureBoardCue(action) && isLectureBoardOpen()) closeLectureBoard();
+    if (!isLectureBoardCue(action) || !isLectureBoardOpen()) return;
+    // Expandable runtime: the close is a board write, so it carries a token like any other.
+    const lifetime = this.expandable;
+    if (lifetime) {
+      this.guardBoard(lifetime, () => closeLectureBoard({ token: this.boardToken(lifetime) }));
+    } else closeLectureBoard();
   }
 
   /**
@@ -1225,6 +1336,12 @@ export class PlaybackEngine {
    */
   private async processNext(generation: number = this.playbackGeneration): Promise<void> {
     if (this.mode !== 'playing' || !this.isCurrentGeneration(generation)) return;
+    // Expandable runtime: nothing is dispatched beside a reconstruction. What was asked
+    // for here is done when the reconstruction ends.
+    if (this.reconstruction) {
+      this.reconstruction.blocked = true;
+      return;
+    }
     this.flushPendingDrawings();
     this.flushStep();
 
@@ -1232,11 +1349,12 @@ export class PlaybackEngine {
     if (this.actionIndex === 0 && this.sceneIndex < this.scenes.length) {
       const scene = this.scenes[this.sceneIndex];
       // Expandable runtime: a new slide has a new board, so its state starts again.
-      if (this.expandable) {
-        this.expandable.format = boardFormatOf(
-          (scene.actions ?? []) as unknown as BoardOperation[],
-        );
-        this.expandable.state = emptyBoardState(this.expandable.format);
+      const lifetime = this.expandable;
+      if (lifetime) {
+        this.guardBoard(lifetime, () => {
+          lifetime.format = boardFormatOf((scene.actions ?? []) as unknown as BoardOperation[]);
+          lifetime.state = emptyBoardState(lifetime.format);
+        });
       }
       this.actionEngine.clearEffects();
       resetLectureMarks(); // GTP DG4: a scene starts with no marks (no-op when none exist)
@@ -1278,11 +1396,14 @@ export class PlaybackEngine {
     this.closeLectureBoardAtCue(action);
     // Expandable runtime: every dispatched action lands in the board's state, in stored
     // order. An entry of a step lands with its step (below); a speech changes nothing.
-    if (this.expandable) {
-      this.expandable.parked = null;
-      if (!this.expandable.lost && !isLectureStepEntry(action as unknown as BoardOperation)) {
-        this.landBoardEvent(this.expandable, this.actionIndex - 1, action);
-      }
+    const landing = this.expandable;
+    if (landing) {
+      landing.parked = null;
+      this.guardBoard(landing, () => {
+        if (!lectureBoardFailed() && !isLectureStepEntry(action as unknown as BoardOperation)) {
+          this.landBoardEvent(landing, this.actionIndex - 1, action);
+        }
+      });
     }
     // GTP V1.1 E1: the marks whose `until` names this action end as it starts (a no-op for
     // every scene without `until`); its own mark, if any, plays next.
@@ -1298,9 +1419,9 @@ export class PlaybackEngine {
       this.processNext(generation);
       return;
     }
-    // Expandable runtime: a board that could not be rebuilt as the state fold describes it
-    // was not published, and no board operation is dispatched for the rest of its lifetime.
-    if (this.expandable?.lost && action.type.startsWith('wb_')) {
+    // Expandable runtime: a board that failed takes no board operation for the rest of its
+    // lifetime. The lesson goes on: the cursor passes each of them at once.
+    if (this.expandable && action.type.startsWith('wb_') && lectureBoardFailed()) {
       this.processNext(generation);
       return;
     }
@@ -1357,6 +1478,10 @@ export class PlaybackEngine {
           .then((audioStarted) => {
             if (!this.isCurrentGeneration(generation)) {
               releaseLoad();
+              // Expandable runtime: the clip started while the lecture was paused, so the
+              // engine records no clip for it. The step notes that the audio the player
+              // holds is its own speech's, and takes it as its clock once playback runs.
+              if (audioStarted) this.stepClipStartedUnrecorded(speechIndex, load);
               return;
             }
             if (audioStarted) {
@@ -1370,9 +1495,13 @@ export class PlaybackEngine {
               }
               // Expandable runtime: the clip has really started, which is the step's clock
               // start. Nothing after entry 0 was armed before this moment.
-              const started = this.expandable?.step;
-              if (started && started.speechIndex === speechIndex) {
-                this.startStepClock(started, { kind: 'clip', clip: this.activeClip, load });
+              const lifetime = this.expandable;
+              const started = lifetime?.step;
+              const clip = this.activeClip;
+              if (lifetime && started && started.speechIndex === speechIndex) {
+                this.guardBoard(lifetime, () =>
+                  this.startStepClock(started, { kind: 'clip', clip, load }),
+                );
               }
             }
             releaseLoad();
@@ -1548,13 +1677,13 @@ export class PlaybackEngine {
         if (this.expandable) {
           // Expandable runtime: a run a speech follows is a step; any other drawing lands
           // at its own dispatch, as one camera event.
-          if (this.stepWhileSpeaking(this.expandable, action, generation)) break;
-          this.landBoardEvent(this.expandable, this.actionIndex - 1, action);
+          if (this.dispatchStepEntry(this.expandable, action, generation)) break;
         } else if (this.drawWhileSpeaking(action, generation)) break;
-        await this.executeBoard(action, {
-          origin: 'lecture',
-          ...this.formationOption(action, true),
-        });
+        await this.executeBoard(
+          action,
+          { origin: 'lecture', ...this.formationOption(action, true) },
+          this.actionIndex - 1,
+        );
         if (!this.isCurrentGeneration(generation)) return;
         if (this.mode === 'playing') this.processNext(generation);
         break;
@@ -1564,11 +1693,7 @@ export class PlaybackEngine {
         // A reference is read on the expandable runtime only: as an entry of its step, or,
         // outside a step, resolved at its own dispatch. The engine continues at once. The
         // legacy runtime skips it, like a type it does not know, without opening the board.
-        if (this.expandable) {
-          if (this.stepWhileSpeaking(this.expandable, action, generation)) break;
-          this.landBoardEvent(this.expandable, this.actionIndex - 1, action);
-          this.writeBoardRecord(this.expandable);
-        }
+        if (this.expandable && this.dispatchStepEntry(this.expandable, action, generation)) break;
         this.processNext(generation);
         break;
       }
@@ -1587,10 +1712,14 @@ export class PlaybackEngine {
       case 'widget_reveal': {
         // Synchronous actions — await completion, then continue. GTP V1.1 E2: a lecture
         // `wb_open` waits its open time in media time (the playback speed).
-        await this.executeBoard(action, {
-          origin: 'lecture',
-          ...(action.type === 'wb_open' ? { speed: this.currentSpeed() } : {}),
-        });
+        await this.executeBoard(
+          action,
+          {
+            origin: 'lecture',
+            ...(action.type === 'wb_open' ? { speed: this.currentSpeed() } : {}),
+          },
+          this.actionIndex - 1,
+        );
         if (!this.isCurrentGeneration(generation)) return;
         if (this.mode === 'playing') {
           this.processNext(generation);
@@ -1785,14 +1914,26 @@ export class PlaybackEngine {
    * is kept until the next lifetime starts. Returns the lifetime when it runs the
    * expandable runtime, which needs this engine's provider and the action engine's own to
    * agree; null for the legacy runtime, which then takes none of the paths below.
+   *
+   * A lifetime of the expandable runtime runs under a lecture epoch of its own: the epoch
+   * is raised here, so no operation of an earlier lifetime, of this engine or of another,
+   * is current for a board of this one.
    */
   private beginBoardLifetime(): ExpandableBoardLifetime | null {
     this.endBoardLifetime();
     this.boardLifetimeBegun = true;
     if (this.lectureBoardRuntime() !== 'expandable') return null;
     if (this.actionEngine.beginLectureBoardLifetime() !== 'expandable') return null;
+    raiseLectureBoardEpoch();
     const actions = this.scenes[this.sceneIndex]?.actions ?? [];
-    const format = boardFormatOf(actions as unknown as BoardOperation[]);
+    // A list whose format cannot be read is in no known format. The lesson starts all the
+    // same: whatever of its board cannot be handled later is a board failure there.
+    let format: BoardFormat = 'mixed';
+    try {
+      format = boardFormatOf(actions as unknown as BoardOperation[]);
+    } catch {
+      format = 'mixed';
+    }
     const lifetime: ExpandableBoardLifetime = {
       format,
       window: { height: lectureBoardWindowHeight() },
@@ -1801,11 +1942,12 @@ export class PlaybackEngine {
       camera: { presenter: null, pending: null, queue: [] },
       logged: new Set(),
       parked: null,
-      lost: false,
+      epoch: lectureBoardEpoch(),
       unwatch: watchLectureBoardPresentation({
         presented: (frame) => this.boardFramePresented(lifetime, frame),
         ended: (boardId) => this.boardPresentationEnded(lifetime, boardId),
       }),
+      unregister: registerExpandableLectureBoard(),
     };
     this.expandable = lifetime;
     return lifetime;
@@ -1815,21 +1957,40 @@ export class PlaybackEngine {
    * A lifetime that starts without a seek's reset (a first play, a restart, a play after a
    * question). The expandable runtime starts on a record of its own, and no lifetime
    * writes to a record the other runtime left behind.
+   *
+   * When it starts past the first action (a play after a question that asked for no
+   * rebuild), nothing replays the board, so no drawing is on it; its height, its view, its
+   * camera events and its deletes are still those of the stored list up to that position,
+   * as in linear play and as a later seek would give them.
    */
   private startBoardLifetime(): void {
     const expandable = this.beginBoardLifetime();
     const record = useCanvasStore.getState().lectureBoard;
     if (record && (expandable !== null || record.runtime === 'expandable')) endLectureBoard();
+    if (!expandable) return;
+    expandable.epoch = lectureBoardEpoch();
+    if (this.actionIndex <= 0) return;
+    const actions = this.scenes[this.sceneIndex]?.actions ?? [];
+    try {
+      expandable.state = droppedBoardState(
+        boardStateAt(actions as unknown as BoardOperation[], this.actionIndex, expandable.window),
+      );
+    } catch {
+      // The stored list cannot be folded: the board starts from the base sheet.
+      this.logBoard('WB_VIEW_COMPUTE_FAILED', this.actionIndex);
+    }
   }
 
   /** The lifetime in progress is over: its step's timers and its camera queue go with it. */
   private endBoardLifetime(): void {
     this.boardLifetimeBegun = false;
+    this.reconstruction = null;
     const lifetime = this.expandable;
     if (!lifetime) return;
     this.expandable = null;
     if (lifetime.step) this.disarmStep(lifetime.step);
     lifetime.unwatch();
+    lifetime.unregister();
   }
 
   /** The board's state in the lifetime in progress on the expandable runtime, or null. */
@@ -1837,44 +1998,204 @@ export class PlaybackEngine {
     return this.expandable?.state ?? null;
   }
 
+  /**
+   * The token of a board operation that starts now: the playback generation, the epoch
+   * the lifetime runs under, and the scene. It is what the operation's writes carry and
+   * what the board it creates is owned by. An operation of a lifetime whose epoch has
+   * moved on is stale from its start.
+   */
+  private boardToken(lifetime: ExpandableBoardLifetime): LectureBoardToken {
+    return {
+      generation: this.playbackGeneration,
+      epoch: lifetime.epoch,
+      sceneId: this.scenes[this.sceneIndex]?.id ?? null,
+    };
+  }
+
   /** What a lecture board operation of this lifetime carries to the action engine. */
-  private expandableOperation(lifetime: ExpandableBoardLifetime): ExpandableBoardOperation {
+  private expandableOperation(
+    lifetime: ExpandableBoardLifetime,
+    token: LectureBoardToken,
+  ): ExpandableBoardOperation {
     // The state right after this operation's landing: later landings do not move a label
     // this operation places.
     const state = lifetime.state;
     return {
       format: lifetime.format,
+      token,
       labelBox: (labelId) => state.live.get(labelId)?.box ?? null,
     };
   }
 
   /**
-   * Runs one lecture board operation. On the expandable runtime the board it opened, if it
-   * opened one, exists as soon as `execute` returns, and its element is written later: the
-   * landing's height and view are therefore written before its element.
+   * One line for a board event of playback: its code, the scene, the action's position and
+   * type. Never board text, a formula, narration or anything of a student.
    */
-  private executeBoard(action: Action, options: ActionExecutionOptions): Promise<void> {
-    const lifetime = this.expandable;
-    if (!lifetime) return this.actionEngine.execute(action, options);
-    const run = this.actionEngine.execute(action, {
-      ...options,
-      expandable: this.expandableOperation(lifetime),
+  private logBoard(code: string, index?: number, type?: string, rule?: string): void {
+    log.warn(code, {
+      sceneId: this.scenes[this.sceneIndex]?.id ?? null,
+      ...(index !== undefined ? { index } : {}),
+      ...(type !== undefined ? { type } : {}),
+      ...(rule !== undefined ? { rule } : {}),
     });
-    this.writeBoardRecord(lifetime);
-    return run;
+  }
+
+  /**
+   * A board failure: the failure transition, with the token of the operation that failed.
+   * A stale token changes nothing and logs nothing. The lesson is not touched: narration,
+   * audio and cursor go on.
+   */
+  private failBoard(
+    token: LectureBoardToken,
+    code: LectureBoardFailure['code'],
+    index?: number,
+    type?: string,
+  ): void {
+    const failed = failLectureBoard(
+      token,
+      {
+        code,
+        ...(index !== undefined ? { index } : {}),
+        ...(type !== undefined ? { type } : {}),
+      },
+      this.actionEngine.lectureSceneIsCurrent(),
+    );
+    const camera = this.expandable?.camera;
+    if (failed && camera) {
+      camera.queue.length = 0;
+      camera.pending = null;
+    }
+  }
+
+  /**
+   * Runs board code that the lesson's own code calls: the start of a sentence's clip, the
+   * reading timer, a pause, a resume, a change of speed or of mode, a painted frame, a
+   * released scene. A throw in it is a board failure and never the lesson's: the caller
+   * goes on as if the board code had returned.
+   */
+  private guardBoard(lifetime: ExpandableBoardLifetime, run: () => void): void {
+    try {
+      run();
+    } catch {
+      try {
+        this.failBoard(this.boardToken(lifetime), 'WB_PLAYBACK_ACTION_FAILED');
+      } catch {
+        // Nothing is left to do for the board; the lesson goes on.
+      }
+    }
+  }
+
+  /**
+   * Runs one action through the action engine. A lecture board operation of the expandable
+   * runtime, given its position, is isolated: it carries a token, a throw or a rejection is
+   * a board failure and never the lesson's, and the wait for it is bounded. On the legacy
+   * runtime this is the action engine's own call, unchanged.
+   */
+  private executeBoard(
+    action: Action,
+    options: ActionExecutionOptions,
+    index?: number,
+  ): Promise<void> {
+    const lifetime = this.expandable;
+    if (!lifetime || index === undefined || !action.type.startsWith('wb_')) {
+      return this.actionEngine.execute(action, options);
+    }
+    return this.runBoardOperation(lifetime, action, options, index, true);
+  }
+
+  /**
+   * One lecture board operation of the expandable runtime.
+   *
+   * - The board it opened, if it opened one, exists as soon as `execute` returns, and its
+   *   element is written later: the landing's height and view are written before its element.
+   * - A throw or a rejection is a board failure (`failBoard`), with this operation's token:
+   *   when a seek has replaced the board meanwhile, the token is stale and nothing happens.
+   * - `awaited`: the lecture waits for it, and that wait is bounded by the operation's own
+   *   nominal duration plus a margin. Past the bound the operation is a board failure and
+   *   the lecture goes on; the transition raises the epoch, so a completion that arrives
+   *   later cannot write.
+   */
+  private runBoardOperation(
+    lifetime: ExpandableBoardLifetime,
+    action: Action,
+    options: ActionExecutionOptions,
+    index: number,
+    awaited: boolean,
+  ): Promise<void> {
+    const token = this.boardToken(lifetime);
+    let run: Promise<void>;
+    try {
+      run = Promise.resolve(
+        this.actionEngine.execute(action, {
+          ...options,
+          expandable: this.expandableOperation(lifetime, token),
+        }),
+      );
+      this.writeBoardRecord(lifetime, token);
+    } catch {
+      this.failBoard(token, 'WB_PLAYBACK_ACTION_FAILED', index, action.type);
+      return Promise.resolve();
+    }
+    const settled = run.catch(() => {
+      this.failBoard(token, 'WB_PLAYBACK_ACTION_FAILED', index, action.type);
+    });
+    if (!awaited) return settled;
+    return new Promise((resolve) => {
+      const timer = setTimeout(
+        () => {
+          this.failBoard(token, 'WB_PLAYBACK_ACTION_TIMEOUT', index, action.type);
+          resolve();
+        },
+        this.boardOperationBoundMs(action, index),
+      );
+      void settled.then(() => {
+        clearTimeout(timer);
+        resolve();
+      });
+    });
+  }
+
+  /**
+   * How long the lecture waits for an awaited board operation: the wall time its executor
+   * takes (its open, draw, edit, delete, close or clear wait), plus the margin.
+   */
+  private boardOperationBoundMs(action: Action, index: number): number {
+    const speed = this.currentSpeed();
+    const actions = this.scenes[this.sceneIndex]?.actions ?? [];
+    const nominal =
+      action.type === 'wb_clear'
+        ? wbClearMs(lectureBoardElements()?.length ?? 0)
+        : actionMediaMs(action, speed, { actions, index }) / speed;
+    return (Number.isFinite(nominal) ? nominal : 0) + BOARD_OPERATION_MARGIN_MS;
   }
 
   /** The record takes what the state says of it: its height, who may move it, its view. */
-  private writeBoardRecord(lifetime: ExpandableBoardLifetime): void {
-    setLectureBoardExtent(lifetime.state.extent);
-    setLectureBoardNavigable(this.mode !== 'playing');
+  private writeBoardRecord(lifetime: ExpandableBoardLifetime, token: LectureBoardToken): void {
+    setLectureBoardExtent(lifetime.state.extent, token);
+    this.setBoardNavigable(lifetime);
     this.presentCamera();
+  }
+
+  /**
+   * Who may move the board follows the engine's mode: the viewer, whenever the lecture is
+   * not playing. The flag is written directly, also after a raise that keeps the record
+   * (an interrupt), and only on a board this lifetime created: an engine never writes it
+   * into a board another engine drives.
+   */
+  private setBoardNavigable(lifetime: ExpandableBoardLifetime): void {
+    if (lectureBoardCreatedBy(this.boardToken(lifetime))) {
+      setLectureBoardNavigable(this.mode !== 'playing');
+    }
   }
 
   /**
    * One action lands in the board's state: `applyBoardEvent`, the one transition function a
    * seek folds too. A drawing, a transform, a delete and a reference are one camera event
    * each. `moveMs` bounds that event's eased move.
+   *
+   * A height or a view that cannot be computed (a throw inside the rule, a value that is
+   * not a finite number) keeps the last valid one, with one line logged. The board is
+   * unchanged and still shown.
    */
   private landBoardEvent(
     lifetime: ExpandableBoardLifetime,
@@ -1883,21 +2204,37 @@ export class PlaybackEngine {
     moveMs?: number,
   ): void {
     const before = lifetime.state;
-    lifetime.state = applyBoardEvent(before, {
-      type: 'land',
-      index,
-      action: action as unknown as BoardOperation,
-      window: lifetime.window,
-    });
-    if (lifetime.state.events === before.events) return;
-    const event = lifetime.state.events[lifetime.state.events.length - 1]!;
+    let next: BoardState;
+    try {
+      next = applyBoardEvent(before, {
+        type: 'land',
+        index,
+        action: action as unknown as BoardOperation,
+        window: lifetime.window,
+      });
+    } catch {
+      this.logBoard('WB_VIEW_COMPUTE_FAILED', index, action.type);
+      return;
+    }
+    if (!Number.isFinite(next.extent) || !Number.isFinite(next.view)) {
+      this.logBoard('WB_VIEW_COMPUTE_FAILED', index, action.type);
+      next = {
+        ...next,
+        extent: Number.isFinite(next.extent) ? next.extent : before.extent,
+        view: Number.isFinite(next.view) ? next.view : before.view,
+      };
+    }
+    lifetime.state = next;
+    if (next.events === before.events) return;
+    const event = next.events[next.events.length - 1]!;
     this.logReferMissing(action, event);
-    this.logCameraLimitation(lifetime, event);
+    this.logCameraLimitation(lifetime, event, action);
     lifetime.camera.queue.push({
-      view: event.view,
+      view: next.view,
       ...(moveMs !== undefined ? { moveMs } : {}),
       elementIds: event.target?.elementIds ?? [],
       kept: action.type === 'wb_delete',
+      event: next.events.length - 1,
     });
   }
 
@@ -1911,12 +2248,16 @@ export class PlaybackEngine {
     if (action.type !== 'wb_refer') return;
     const ids = (action as { elementIds?: unknown }).elementIds;
     if (!Array.isArray(ids) || ids.length === 0 || (event.missing?.length ?? 0) > 0) {
-      log.warn('WB_REFER_TARGET_MISSING');
+      this.logBoard('WB_REFER_TARGET_MISSING', event.index, action.type);
     }
   }
 
   /** A target the camera cannot follow part by part is logged once, by its code and rule. */
-  private logCameraLimitation(lifetime: ExpandableBoardLifetime, event: BoardCameraEvent): void {
+  private logCameraLimitation(
+    lifetime: ExpandableBoardLifetime,
+    event: BoardCameraEvent,
+    action: Action,
+  ): void {
     if (!event.limitation) return;
     const key =
       event.limitation === 'camera.unsequenced'
@@ -1924,7 +2265,7 @@ export class PlaybackEngine {
         : `${event.limitation}:${(event.target?.elementIds ?? []).join(',')}`;
     if (lifetime.logged.has(key)) return;
     lifetime.logged.add(key);
-    log.warn('WB_CAMERA_TARGET_OVERSIZED', event.limitation);
+    this.logBoard('WB_CAMERA_TARGET_OVERSIZED', event.index, action.type, event.limitation);
   }
 
   // ==================== The expandable runtime: camera presentation ====================
@@ -1937,30 +2278,37 @@ export class PlaybackEngine {
    * has been reported, so each focus is on screen before the camera goes on to the next.
    * Nothing waits for this: no landing, no speech and no cursor.
    *
+   * - Only the board this lifetime owns is written: a view is a write under a token, and a
+   *   board another lifetime or another engine owns takes none.
    * - A view the record already has is served at once: the painted window covers it.
    * - A focus none of whose drawings is on the board any more is passed over.
-   * - With no canvas presenting the board, or while the lecture is not playing (the viewer
-   *   holds the view), nothing is kept: the record takes the state's view at once.
+   * - With no canvas presenting the board (closed, minimized, covered, or in a hidden
+   *   document, which paints no frame), or while the lecture is not playing (the viewer
+   *   holds the view; `handOver` says so before the mode has changed), nothing is kept:
+   *   the record takes the state's view at once.
    */
-  private presentCamera(): void {
+  private presentCamera(handOver = false): void {
     const lifetime = this.expandable;
     if (!lifetime) return;
     const camera = lifetime.camera;
+    const token = this.boardToken(lifetime);
     const record = useCanvasStore.getState().lectureBoard;
-    if (!record || record.runtime !== 'expandable') {
+    if (!record || !lectureBoardOwnedBy(token)) {
       camera.queue.length = 0;
       camera.pending = null;
       return;
     }
     const boardId = record.whiteboard.id;
     if (camera.pending && camera.pending.boardId !== boardId) camera.pending = null;
-    if (camera.presenter !== boardId || this.mode !== 'playing') {
+    const playing = this.mode === 'playing' && !handOver;
+    const hidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
+    if (!playing || hidden || camera.presenter !== boardId) {
       // A view handed over to the viewer carries no bound: the return on resume is a move
       // of its own.
-      const last = this.mode === 'playing' ? camera.queue[camera.queue.length - 1] : undefined;
+      const last = playing ? camera.queue[camera.queue.length - 1] : undefined;
       camera.queue.length = 0;
       camera.pending = null;
-      setLectureBoardView(lifetime.state.view, last?.moveMs);
+      setLectureBoardView(lifetime.state.view, last?.moveMs, token);
       return;
     }
     while (camera.pending === null && camera.queue.length > 0) {
@@ -1972,63 +2320,120 @@ export class PlaybackEngine {
       // The last focus is always taken: the record ends at the state's view.
       if (!live && camera.queue.length > 0) continue;
       if (record.view === focus.view) continue;
-      setLectureBoardView(focus.view, focus.moveMs);
-      camera.pending = { boardId, view: focus.view };
+      setLectureBoardView(focus.view, focus.moveMs, token);
+      camera.pending = { boardId, focus };
     }
   }
 
-  /** The canvas painted a frame of a board for a teaching view. */
+  /**
+   * The canvas painted a frame of a board for a teaching view. Only a frame of the board
+   * this lifetime owns is this engine's: an engine whose lifetime is over listens no more,
+   * and one that drives no board in the store changes nothing.
+   */
   private boardFramePresented(lifetime: ExpandableBoardLifetime, frame: LectureBoardFrame): void {
-    if (this.expandable !== lifetime) return;
-    const record = useCanvasStore.getState().lectureBoard;
-    // A frame of an earlier board serves nothing.
-    if (!record || record.whiteboard.id !== frame.boardId) return;
-    const camera = lifetime.camera;
-    camera.presenter = frame.boardId;
-    const height = lectureBoardWindowHeight();
-    if (height !== lifetime.window.height) {
-      this.refoldWindow(lifetime, height);
+    if (this.expandable !== lifetime) {
+      lifetime.unwatch();
       return;
     }
-    if (camera.pending?.boardId === frame.boardId && camera.pending.view === frame.view) {
-      camera.pending = null;
-    }
-    this.presentCamera();
+    // The canvas calls this from its own frame: nothing thrown here may reach it.
+    this.guardBoard(lifetime, () => {
+      const record = useCanvasStore.getState().lectureBoard;
+      if (!record || record.whiteboard.id !== frame.boardId) return;
+      if (!lectureBoardOwnedBy(this.boardToken(lifetime))) return;
+      const camera = lifetime.camera;
+      camera.presenter = frame.boardId;
+      const height = lectureBoardWindowHeight();
+      if (height !== lifetime.window.height) {
+        this.refoldWindow(lifetime, height);
+        return;
+      }
+      if (camera.pending?.boardId === frame.boardId && camera.pending.focus.view === frame.view) {
+        camera.pending = null;
+      }
+      this.presentCamera();
+    });
   }
 
   /** The canvas stopped presenting a board: its views are written through from now. */
   private boardPresentationEnded(lifetime: ExpandableBoardLifetime, boardId: string): void {
-    if (this.expandable !== lifetime || lifetime.camera.presenter !== boardId) return;
+    if (this.expandable !== lifetime) {
+      lifetime.unwatch();
+      return;
+    }
+    if (lifetime.camera.presenter !== boardId) return;
     lifetime.camera.presenter = null;
-    this.presentCamera();
+    this.guardBoard(lifetime, () => this.presentCamera());
   }
 
   /**
    * The container was resized: the view is the fold of the same ordered camera events in
-   * the new window. No executor is replayed and nothing is animated.
+   * the new window. No executor is replayed and nothing is animated. A focus that was
+   * waiting for its frame is not dropped: it waits again, with its view in the new window.
    */
   private refoldWindow(lifetime: ExpandableBoardLifetime, height: number): void {
-    lifetime.window = { height };
+    const window = { height };
     let view = 0;
     let target: BoardBox | null = null;
-    const events = lifetime.state.events.map((event): BoardCameraEvent => {
-      const move = advanceTeachingView(view, event.target, lifetime.window, event.extent);
-      view = move.view;
-      target = move.box ?? target;
-      const { limitation: _earlier, ...kept } = event;
-      return {
-        ...kept,
-        view: move.view,
-        ...(move.limitation ? { limitation: move.limitation } : {}),
-      };
-    });
+    let events: BoardCameraEvent[];
+    try {
+      events = lifetime.state.events.map((event): BoardCameraEvent => {
+        const move = advanceTeachingView(view, event.target, window, event.extent);
+        view = move.view;
+        target = move.box ?? target;
+        const { limitation: _earlier, ...kept } = event;
+        return {
+          ...kept,
+          view: move.view,
+          ...(move.limitation ? { limitation: move.limitation } : {}),
+        };
+      });
+    } catch {
+      // The view rule threw: the views of the earlier window are kept.
+      this.logBoard('WB_VIEW_COMPUTE_FAILED');
+      return;
+    }
+    lifetime.window = window;
     lifetime.state = { ...lifetime.state, events, view, target };
-    lifetime.camera.queue.length = 0;
-    lifetime.camera.pending = null;
-    setLectureBoardView(view, 0);
+    const camera = lifetime.camera;
+    const waiting = [...(camera.pending ? [camera.pending.focus] : []), ...camera.queue];
+    camera.pending = null;
+    camera.queue = waiting.map((focus, at) => ({
+      ...focus,
+      view: events[focus.event]?.view ?? view,
+      // A resize is not animated: the first view written for the new window is set.
+      ...(at === 0 ? { moveMs: 0 } : {}),
+    }));
+    if (camera.queue.length === 0) {
+      setLectureBoardView(view, 0, this.boardToken(lifetime));
+      return;
+    }
+    this.presentCamera();
   }
 
   // ==================== The expandable runtime: the step and its clock ====================
+
+  /**
+   * The dispatch of a drawing, a transform or a reference on the expandable runtime.
+   * Returns true when a step started: the speech follows by itself. Otherwise the
+   * operation landed in the state at its own dispatch; a drawing or a transform is then
+   * handed to its executor by the caller, and a reference is complete.
+   */
+  private dispatchStepEntry(
+    lifetime: ExpandableBoardLifetime,
+    action: Action,
+    generation: number,
+  ): boolean {
+    if (this.stepWhileSpeaking(lifetime, action, generation)) return true;
+    const index = this.actionIndex - 1;
+    const token = this.boardToken(lifetime);
+    try {
+      this.landBoardEvent(lifetime, index, action);
+      if (action.type === 'wb_refer') this.writeBoardRecord(lifetime, token);
+    } catch {
+      this.failBoard(token, 'WB_PLAYBACK_ACTION_FAILED', index, action.type);
+    }
+    return false;
+  }
 
   /**
    * The cue of a step: `first` starts an unbroken run of drawings, transforms and
@@ -2036,6 +2441,10 @@ export class PlaybackEngine {
    * entry 0 lands now, and the speech starts at once. The later entries get their offsets
    * from the schedule and no timer: nothing is armed before the step's clock starts.
    * Returns false, and changes nothing, when no speech follows the run.
+   *
+   * A throw while the step is built or while entry 0 lands is a board failure. The cursor
+   * goes to the speech all the same, and the speech starts: the lesson never waits for
+   * the board.
    */
   private stepWhileSpeaking(
     lifetime: ExpandableBoardLifetime,
@@ -2044,48 +2453,74 @@ export class PlaybackEngine {
   ): boolean {
     const actions = this.scenes[this.sceneIndex]?.actions ?? [];
     const stored = actions as unknown as BoardOperation[];
-    let speechIndex = this.actionIndex; // the cursor is already past `first`
+    const cue = this.actionIndex - 1; // the cursor is already past `first`
+    let speechIndex = this.actionIndex;
     while (speechIndex < actions.length && isLectureStepEntry(stored[speechIndex])) speechIndex++;
     if (actions[speechIndex]?.type !== 'speech') return false;
 
-    const run = lectureStepRun(stored, speechIndex);
-    const start = Math.max(run.start, this.actionIndex - 1);
-    const entries = actions.slice(start, run.end);
-    const schedule = lectureStepSchedule(
-      entries,
-      speechClipMediaMs(actions[speechIndex] as SpeechAction),
-      lifetime.format,
-    );
-    const step: ExpandableStep = {
-      start,
-      speechIndex,
-      entries,
-      landed: 0,
-      offsets: schedule.offsets,
-      factor: schedule.factor,
-      fitted: schedule.fitted,
-      tolerance: lifetime.format === 'legacy' ? DRAW_MEDIA_TOLERANCE_MS : 0,
-      fence: lectureBoardEpoch(),
-      generation,
-      speed: this.currentSpeed(),
-      load: null,
-      clock: null,
-      timers: entries.map(() => null),
-      seen: entries.map(() => null),
-    };
     this.actionIndex = speechIndex;
-    lifetime.step = step;
-    lifetime.state = applyBoardEvent(lifetime.state, {
-      type: 'reserve',
-      entries: entries as unknown as BoardOperation[],
-    });
-    this.landStepEntry(lifetime, step, 0, true);
+    const token = this.boardToken(lifetime);
+    try {
+      const run = lectureStepRun(stored, speechIndex);
+      const start = Math.max(run.start, cue);
+      const entries = actions.slice(start, run.end);
+      const schedule = lectureStepSchedule(
+        entries,
+        speechClipMediaMs(actions[speechIndex] as SpeechAction),
+        lifetime.format,
+      );
+      const step: ExpandableStep = {
+        start,
+        speechIndex,
+        entries,
+        landed: 0,
+        offsets: schedule.offsets,
+        factor: schedule.factor,
+        fitted: schedule.fitted,
+        tolerance: lifetime.format === 'legacy' ? DRAW_MEDIA_TOLERANCE_MS : 0,
+        // The epoch its lifetime runs under: a step of a lifetime that is no longer the
+        // current one lands nothing after its cue and settles nothing at its end.
+        fence: lifetime.epoch,
+        generation,
+        speed: this.currentSpeed(),
+        load: null,
+        started: false,
+        clock: null,
+        timers: entries.map(() => null),
+        seen: entries.map(() => null),
+      };
+      lifetime.step = step;
+      this.reserveStep(lifetime, step);
+      this.landStepEntry(lifetime, step, 0, true);
+    } catch {
+      lifetime.step = null;
+      this.failBoard(token, 'WB_PLAYBACK_ACTION_FAILED', cue, first.type);
+    }
     queueMicrotask(() => {
       if (this.isCurrentGeneration(generation) && this.mode === 'playing') {
         this.processNext(generation);
       }
     });
     return true;
+  }
+
+  /**
+   * The step's height is reserved at the cue: the board is raised to hold every stored box
+   * of the step, and the new area is empty until each drawing lands. A height that cannot
+   * be computed keeps the one before.
+   */
+  private reserveStep(lifetime: ExpandableBoardLifetime, step: ExpandableStep): void {
+    const before = lifetime.state;
+    try {
+      const next = applyBoardEvent(before, {
+        type: 'reserve',
+        entries: step.entries as unknown as BoardOperation[],
+      });
+      if (Number.isFinite(next.extent)) lifetime.state = next;
+      else this.logBoard('WB_VIEW_COMPUTE_FAILED', step.start);
+    } catch {
+      this.logBoard('WB_VIEW_COMPUTE_FAILED', step.start);
+    }
   }
 
   /**
@@ -2116,17 +2551,23 @@ export class PlaybackEngine {
     if (action.type === 'wb_refer') {
       // A reference changes no element: it was resolved in the state, and only the view
       // it asks for goes to the record.
-      this.writeBoardRecord(lifetime);
+      this.writeBoardRecord(lifetime, this.boardToken(lifetime));
       return;
     }
     const formed = animate ? lectureFormationOf(action) : null;
-    void this.executeBoard(action, {
-      origin: 'lecture',
-      silent: true,
-      ...this.formationOption(action, animate),
-      // Its parts form in media time, fitted to the clip the step lands in.
-      ...(formed ? { formationPartMs: (formed.partMs * step.factor) / step.speed } : {}),
-    });
+    void this.runBoardOperation(
+      lifetime,
+      action,
+      {
+        origin: 'lecture',
+        silent: true,
+        ...this.formationOption(action, animate),
+        // Its parts form in media time, fitted to the clip the step lands in.
+        ...(formed ? { formationPartMs: (formed.partMs * step.factor) / step.speed } : {}),
+      },
+      step.start + k,
+      false,
+    );
     if (formed) this.formationSpeed = step.speed;
   }
 
@@ -2144,7 +2585,8 @@ export class PlaybackEngine {
       const now = this.mediaClockNow();
       return now && now.clip === clock.clip ? now.ms : null;
     }
-    // A clip a resume attached to: the audio the player still holds for the step's speech.
+    // The clip of this speech's own load, which the engine did not record: the audio the
+    // player holds is that clip for as long as no other speech has been loaded.
     if (this.clipLoad !== clock.load || !this.audioPlayer.hasActiveAudio()) return null;
     const read = (this.audioPlayer as Partial<AudioPlayer>).getCurrentTime;
     const ms = typeof read === 'function' ? read.call(this.audioPlayer) : Number.NaN;
@@ -2175,21 +2617,42 @@ export class PlaybackEngine {
   }
 
   /**
+   * `play()` of a speech's load resolved true after a pause had made its own handler
+   * stale: the clip plays, and the engine has recorded no clip for it. From now the audio
+   * the player holds is that speech's own. When the lecture already runs again (the resume
+   * came while the clip was still loading), this is the step's clock start; otherwise the
+   * resume will be.
+   */
+  private stepClipStartedUnrecorded(speechIndex: number, load: number): void {
+    const lifetime = this.expandable;
+    const step = lifetime?.step;
+    if (!lifetime || !step || step.speechIndex !== speechIndex || step.load !== load) return;
+    step.started = true;
+    if (this.mode !== 'playing' || step.clock || this.clipLoad !== load) return;
+    if (step.fence !== lectureBoardEpoch()) return;
+    this.guardBoard(lifetime, () => this.startStepClock(step, { kind: 'clip', clip: null, load }));
+  }
+
+  /**
    * Browser speech spoke, or the reading timer was started: the fallback clock is a
    * stopwatch of media time. Its first signal starts it at 0. A later one (the next chunk,
    * a chunk spoken again after a pause, the timer started again on resume) lets it run on
    * and never sets it back.
    */
   private runStepStopwatch(): void {
-    const step = this.expandable?.step;
-    if (!step || step.speechIndex !== this.actionIndex - 1) return;
-    if (!step.clock) {
-      this.startStepClock(step, { kind: 'stopwatch', media: 0, since: Date.now() });
-      return;
-    }
-    if (step.clock.kind !== 'stopwatch' || step.clock.since !== null) return;
-    step.clock.since = Date.now();
-    this.armStep(step);
+    const lifetime = this.expandable;
+    const step = lifetime?.step;
+    if (!lifetime || !step || step.speechIndex !== this.actionIndex - 1) return;
+    // Called where the sentence's own timer is started: nothing thrown here may reach it.
+    this.guardBoard(lifetime, () => {
+      if (!step.clock) {
+        this.startStepClock(step, { kind: 'stopwatch', media: 0, since: Date.now() });
+        return;
+      }
+      if (step.clock.kind !== 'stopwatch' || step.clock.since !== null) return;
+      step.clock.since = Date.now();
+      this.armStep(step);
+    });
   }
 
   /** Arms every waiting entry for the media time its offset is ahead of the clock. */
@@ -2224,60 +2687,78 @@ export class PlaybackEngine {
    *
    * When the entry is due, every earlier entry that has not landed lands first, in stored
    * order, then the entry itself. A timer never lands an entry that comes after its own.
+   * A wake-up of a lifetime that has ended does nothing; a throw in one is a board failure.
    */
   private wakeStepEntry(step: ExpandableStep, k: number): void {
     step.timers[k] = null;
     const lifetime = this.expandable;
     if (!lifetime || lifetime.step !== step || k < step.landed) return;
     if (!this.isCurrentGeneration(step.generation) || step.fence !== lectureBoardEpoch()) return;
-    const position = this.stepPosition(step);
-    if (position === null) return;
-    const left = step.offsets[k]! - position;
-    if (left > step.tolerance) {
-      const stalled = step.seen[k] === position;
-      step.seen[k] = position;
-      const wall = left / step.speed;
-      this.armStepEntry(step, k, stalled ? Math.max(STEP_STALL_RECHECK_MS, wall) : wall);
-      return;
-    }
-    for (let entry = step.landed; entry <= k; entry++) {
-      this.landStepEntry(lifetime, step, entry, true);
+    const token = this.boardToken(lifetime);
+    try {
+      const position = this.stepPosition(step);
+      if (position === null) return;
+      const left = step.offsets[k]! - position;
+      if (left > step.tolerance) {
+        const stalled = step.seen[k] === position;
+        step.seen[k] = position;
+        const wall = left / step.speed;
+        this.armStepEntry(step, k, stalled ? Math.max(STEP_STALL_RECHECK_MS, wall) : wall);
+        return;
+      }
+      for (let entry = step.landed; entry <= k; entry++) {
+        this.landStepEntry(lifetime, step, entry, true);
+      }
+    } catch {
+      this.failBoard(token, 'WB_PLAYBACK_ACTION_FAILED', step.start + k, step.entries[k]?.type);
     }
   }
 
   /** Playback paused: the timers are cleared and each waiting entry keeps its offset. */
   private pauseStep(): void {
-    const step = this.expandable?.step;
-    if (!step) return;
-    this.disarmStep(step);
-    const clock = step.clock;
-    if (clock?.kind === 'stopwatch' && clock.since !== null) {
-      clock.media += (Date.now() - clock.since) * step.speed;
-      clock.since = null;
-    }
+    const lifetime = this.expandable;
+    const step = lifetime?.step;
+    if (!lifetime || !step) return;
+    // Called inside the lecture's own pause: nothing thrown here may stop it half way.
+    this.guardBoard(lifetime, () => {
+      this.disarmStep(step);
+      const clock = step.clock;
+      if (clock?.kind === 'stopwatch' && clock.since !== null) {
+        clock.media += (Date.now() - clock.since) * step.speed;
+        clock.since = null;
+      }
+    });
   }
 
   /**
    * Playback resumed. A clip clock arms the waiting entries again from its position. A step
    * with no clock yet (a pause during the load of its clip) takes the audio the player
-   * still holds for its own speech as its clip clock: this resume is its clock start. A
-   * stopwatch runs on at its own next signal.
+   * holds as its clip clock only when that audio is its own speech's: `play()` of its load
+   * has resolved true and no other speech was loaded since. This resume is then its clock
+   * start. A clip that is still loading starts the clock when it starts; another speech's
+   * audio never does. A stopwatch runs on at its own next signal.
    */
   private resumeStep(): void {
-    const step = this.expandable?.step;
-    if (!step || step.fence !== lectureBoardEpoch()) return;
-    step.generation = this.playbackGeneration;
-    step.speed = this.currentSpeed();
-    if (step.clock?.kind === 'clip') {
-      this.armStep(step);
-    } else if (
-      !step.clock &&
-      step.load !== null &&
-      step.load === this.clipLoad &&
-      this.audioPlayer.hasActiveAudio()
-    ) {
-      this.startStepClock(step, { kind: 'clip', clip: null, load: step.load });
-    }
+    const lifetime = this.expandable;
+    const step = lifetime?.step;
+    if (!lifetime || !step || step.fence !== lectureBoardEpoch()) return;
+    // Called inside the lecture's own resume: nothing thrown here may stop it half way.
+    this.guardBoard(lifetime, () => {
+      step.generation = this.playbackGeneration;
+      step.speed = this.currentSpeed();
+      const load = step.load;
+      if (step.clock?.kind === 'clip') {
+        this.armStep(step);
+      } else if (
+        !step.clock &&
+        step.started &&
+        load !== null &&
+        load === this.clipLoad &&
+        this.audioPlayer.hasActiveAudio()
+      ) {
+        this.startStepClock(step, { kind: 'clip', clip: null, load });
+      }
+    });
   }
 
   /**
@@ -2286,35 +2767,45 @@ export class PlaybackEngine {
    * the clock's position at the new speed.
    */
   private respeedStep(speed: number): void {
-    const step = this.expandable?.step;
-    if (!step) return;
-    const clock = step.clock;
-    if (clock?.kind === 'stopwatch' && clock.since !== null) {
-      const now = Date.now();
-      clock.media += (now - clock.since) * step.speed;
-      clock.since = now;
-    }
-    step.speed = speed;
-    if (step.timers.some((timer) => timer !== null)) this.armStep(step);
+    const lifetime = this.expandable;
+    const step = lifetime?.step;
+    if (!lifetime || !step) return;
+    // Called inside the lecture's own speed change: nothing thrown here may stop it half way.
+    this.guardBoard(lifetime, () => {
+      const clock = step.clock;
+      if (clock?.kind === 'stopwatch' && clock.since !== null) {
+        const now = Date.now();
+        clock.media += (now - clock.since) * step.speed;
+        clock.since = now;
+      }
+      step.speed = speed;
+      if (step.timers.some((timer) => timer !== null)) this.armStep(step);
+    });
   }
 
   /**
    * The sentence ended: the next action is being dispatched. Entries still waiting land at
    * once, in stored order, each with its own camera event, in their final form. The board
    * is then settled, so an element still forming shows its final value at the sentence
-   * boundary. A seek, an interrupt, a slide change or a stop (a new fence) drops them.
+   * boundary. A seek, an interrupt, a slide change, a stop, a release or a board failure (a
+   * new fence) drops them. A throw here is a board failure.
    */
   private flushStep(): void {
     const lifetime = this.expandable;
     const step = lifetime?.step;
     if (!lifetime || !step || this.actionIndex <= step.speechIndex) return;
     lifetime.step = null;
-    this.disarmStep(step);
-    if (step.fence !== lectureBoardEpoch()) return;
-    for (let k = step.landed; k < step.entries.length; k++) {
-      this.landStepEntry(lifetime, step, k, false);
+    const token = this.boardToken(lifetime);
+    try {
+      this.disarmStep(step);
+      if (step.fence !== lectureBoardEpoch()) return;
+      for (let k = step.landed; k < step.entries.length; k++) {
+        this.landStepEntry(lifetime, step, k, false);
+      }
+      settleLectureBoard();
+    } catch {
+      this.failBoard(token, 'WB_PLAYBACK_ACTION_FAILED', step.speechIndex);
     }
-    settleLectureBoard();
   }
 
   // ==================== The expandable runtime: reconstruction ====================
@@ -2325,100 +2816,235 @@ export class PlaybackEngine {
    * so nothing of a board in the middle of its rebuild is in the store. The state there is
    * the fold of the stored list, which is the authority for the lifecycle, the drawings on
    * the board, the height and the view; the draft supplies the rendered elements. When the
-   * two agree, one store write publishes the board. When they do not, nothing is published.
+   * two agree, one store write publishes the board, owned by the reconstruction's token.
    *
-   * Returns false when a newer operation took over during the replay: the draft is dropped.
+   * The reconstruction is one operation with one token. A token that goes stale (another
+   * seek, a stop, an interrupt, a slide change, a release) drops the draft: nothing is
+   * published, nothing is logged, and null is returned. A replayed operation that throws,
+   * rejects or passes its bound, and a draft that does not agree with the fold, are a
+   * board failure: the draft is dropped and an empty, closed, failed board is published,
+   * so nothing of this lifetime can open one. The destination sentence plays all the same.
+   *
+   * While it runs nothing is dispatched beside it. Returns what came in meanwhile:
+   * whether the lecture plays on at its end, and whether a dispatch was held back.
    */
   private async reconstructLectureBoard(
     lifetime: ExpandableBoardLifetime,
     actions: readonly Action[],
     cursor: number,
-    generation: number,
-    autoplay: boolean,
-  ): Promise<boolean> {
+    play: boolean,
+    seek = true,
+  ): Promise<{ play: boolean; blocked: boolean } | null> {
     const stored = actions as unknown as BoardOperation[];
+    const token = this.boardToken(lifetime);
+    const reconstruction: BoardReconstruction = { token, seek, play, blocked: false };
+    this.reconstruction = reconstruction;
+    const stale = (): boolean =>
+      this.reconstruction !== reconstruction ||
+      this.expandable !== lifetime ||
+      token.epoch !== lectureBoardEpoch() ||
+      !this.actionEngine.lectureSceneIsCurrent();
     const draft = createLectureBoardDraft();
-    // A fold stepped beside the executors: where a connector's label goes at each landing,
-    // and which drawing each executor should have left on the board.
-    let beside = emptyBoardState(lifetime.format);
-    const storedIds = new Set<string>();
-    const skipped = new Set<string>();
-    const skippedUnnamed = new Set<object>();
-    let replayed = 0;
-    for (let i = 0; i < cursor; i++) {
-      // The check of a reconstruction's owner, before each slice and each operation.
-      if (!this.isCurrentGeneration(generation)) return false;
-      const action = actions[i]!;
-      const before = beside;
-      beside = applyBoardEvent(before, {
-        type: 'land',
-        index: i,
-        action: stored[i]!,
-        window: lifetime.window,
-      });
-      if (!isWhiteboardPlaybackAction(action)) {
-        // R3-08: a slide cue inside a board phase closes the board, here the draft.
-        if (isLectureBoardCue(action) && isLectureBoardOpen(draft)) closeLectureBoard(draft);
-        continue;
-      }
-      if (action.type === 'wb_refer') {
-        // A reference changes no element: it is resolved in the state, as in linear play.
-        const event = beside.events[beside.events.length - 1];
-        if (event && beside.events !== before.events) this.logReferMissing(action, event);
-        continue;
-      }
-      if (replayed > 0 && replayed % BOARD_REPLAY_SLICE === 0) {
-        await yieldToEventLoop();
-        if (!this.isCurrentGeneration(generation)) return false;
-      }
-      replayed += 1;
-      const state = beside;
-      const count = lectureBoardElements(draft)?.length ?? 0;
-      await this.actionEngine.execute(action, {
-        silent: true,
-        origin: 'lecture',
-        expandable: {
-          format: lifetime.format,
-          draft,
-          labelBox: (labelId) => state.live.get(labelId)?.box ?? null,
-        },
-      });
-      if (action.type.startsWith('wb_draw_')) {
-        // A drawing the executor refused as invalid is not in the draft. The state lists
-        // it all the same, as in linear play, so it is not required of the draft.
-        const id = (action as { elementId?: unknown }).elementId;
-        const named = typeof id === 'string' && id !== '' && !before.live.has(id);
-        const elements = lectureBoardElements(draft) ?? [];
-        if (named) {
-          const label = boardConnectorLabelId(id);
-          storedIds.add(id).add(label);
-          if (elements.some((element) => element.id === id)) {
-            skipped.delete(id);
-            skipped.delete(label);
-          } else {
-            skipped.add(id).add(label);
+    let failedAt: { index?: number; type?: string } | null = null;
+    try {
+      // A fold stepped beside the executors: where a connector's label goes at each
+      // landing, which drawing each executor should have left on the board, and what a
+      // reference resolves to.
+      let beside = emptyBoardState(lifetime.format);
+      const storedIds = new Set<string>();
+      const skipped = new Set<string>();
+      const skippedUnnamed = new Set<object>();
+      let replayed = 0;
+      for (let i = 0; i < cursor; i++) {
+        if (stale()) return null;
+        const action = actions[i]!;
+        failedAt = { index: i, type: action.type };
+        const before = beside;
+        beside = applyBoardEvent(before, {
+          type: 'land',
+          index: i,
+          action: stored[i]!,
+          window: lifetime.window,
+        });
+        if (!isWhiteboardPlaybackAction(action)) {
+          // R3-08: a slide cue inside a board phase closes the board, here the draft.
+          if (isLectureBoardCue(action) && isLectureBoardOpen({ draft })) {
+            closeLectureBoard({ draft });
           }
-        } else if (elements.length <= count) {
-          const refused = beside.unnamed[beside.unnamed.length - 1];
-          if (refused) skippedUnnamed.add(refused);
+          continue;
         }
+        if (action.type === 'wb_refer') {
+          // A reference changes no element: it is resolved in the state, as in linear play.
+          const event = beside.events[beside.events.length - 1];
+          if (event && beside.events !== before.events) this.logReferMissing(action, event);
+          continue;
+        }
+        if (replayed > 0 && replayed % BOARD_REPLAY_SLICE === 0) {
+          await yieldToEventLoop();
+          if (stale()) return null;
+        }
+        replayed += 1;
+        const state = beside;
+        const count = lectureBoardElements({ draft })?.length ?? 0;
+        const settled = await this.settledWithin(
+          Promise.resolve(
+            this.actionEngine.execute(action, {
+              silent: true,
+              origin: 'lecture',
+              expandable: {
+                format: lifetime.format,
+                draft,
+                token,
+                labelBox: (labelId) => state.live.get(labelId)?.box ?? null,
+              },
+            }),
+          ),
+          BOARD_OPERATION_MARGIN_MS,
+        );
+        if (stale()) return null;
+        // A replayed operation that does not end is a board failure, like one that throws.
+        if (!settled) throw new Error('a replayed board operation passed its bound');
+        if (action.type.startsWith('wb_draw_')) {
+          // A drawing the executor refused as invalid is not in the draft. The state lists
+          // it all the same, as in linear play, so it is not required of the draft.
+          const id = (action as { elementId?: unknown }).elementId;
+          const named = typeof id === 'string' && id !== '' && !before.live.has(id);
+          const elements = lectureBoardElements({ draft }) ?? [];
+          if (named) {
+            const label = boardConnectorLabelId(id);
+            storedIds.add(id).add(label);
+            if (elements.some((element) => element.id === id)) {
+              skipped.delete(id);
+              skipped.delete(label);
+            } else {
+              skipped.add(id).add(label);
+            }
+          } else if (elements.length <= count) {
+            const refused = beside.unnamed[beside.unnamed.length - 1];
+            if (refused) skippedUnnamed.add(refused);
+          }
+        }
+        // What a later delete or clear removed is no longer on the board in the state either.
+        for (const id of skipped) if (!beside.live.has(id)) skipped.delete(id);
       }
-      // What a later delete or clear removed is no longer on the board in the state either.
-      for (const id of skipped) if (!beside.live.has(id)) skipped.delete(id);
+      if (stale()) return null;
+      failedAt = {};
+      const fold = boardStateAt(stored, cursor, lifetime.window);
+      lifetime.state = fold;
+      const unnamedSkipped = beside.unnamed.filter((drawing) => skippedUnnamed.has(drawing)).length;
+      if (draftAgreesWithFold(draft, fold, storedIds, skipped, unnamedSkipped)) {
+        failedAt = null;
+        publishLectureBoard(draft, fold, !reconstruction.play, token);
+      }
+    } catch {
+      // The replay threw: a board failure, unless a newer operation owns the board by now.
+      if (stale()) return null;
+      failedAt ??= {};
+    } finally {
+      if (this.reconstruction === reconstruction) this.reconstruction = null;
     }
-    if (!this.isCurrentGeneration(generation)) return false;
+    if (failedAt) {
+      this.failBoard(token, 'WB_PLAYBACK_REPLAY_FAILED', failedAt.index, failedAt.type);
+    }
+    return { play: reconstruction.play, blocked: reconstruction.blocked };
+  }
 
-    const fold = boardStateAt(stored, cursor, lifetime.window);
-    lifetime.state = fold;
-    const unnamedSkipped = beside.unnamed.filter((drawing) => skippedUnnamed.has(drawing)).length;
-    if (draftAgreesWithFold(draft, fold, storedIds, skipped, unnamedSkipped)) {
-      publishLectureBoard(draft, fold, !autoplay);
-    } else {
-      // The board is not presented as recovered. The destination sentence plays, and no
-      // board operation is dispatched for the rest of this lifetime.
-      lifetime.lost = true;
+  /**
+   * Whether `run` settled within `ms`: true when it resolved, false when the bound passed
+   * first. A rejection is passed on.
+   */
+  private settledWithin(run: Promise<void>, ms: number): Promise<boolean> {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => resolve(false), ms);
+      run.then(
+        () => {
+          clearTimeout(timer);
+          resolve(true);
+        },
+        (error) => {
+          clearTimeout(timer);
+          reject(error);
+        },
+      );
+    });
+  }
+
+  /**
+   * The board after a released scene was adopted in place. The epoch was raised before the
+   * adoption, so the engine takes the board again under the epoch now, and its state is
+   * the fold of the released list at the position it was mapped to. Every focus that was
+   * waiting for a frame belonged to the list it replaced, and is dropped.
+   *
+   * A held list carries no board action, so there is normally nothing to rebuild: the fold
+   * shows no board, and the store holds none, or one that is closed and empty. In every
+   * other case (the fold shows a board, or the store holds drawings or an open board the
+   * fold does not describe) the board is rebuilt by the reconstruction procedure, with the
+   * engine's position and play state untouched.
+   */
+  private adoptLectureBoard(
+    lifetime: ExpandableBoardLifetime,
+    actions: readonly Action[],
+    position: number,
+  ): void {
+    const stored = actions as unknown as BoardOperation[];
+    lifetime.camera.queue.length = 0;
+    lifetime.camera.pending = null;
+    // The engine takes the board again first, under the epoch now. Whatever fails after
+    // this point fails a board the engine owns.
+    lifetime.epoch = lectureBoardEpoch();
+    const token = this.boardToken(lifetime);
+    reownLectureBoard(token);
+    let fold: BoardState;
+    try {
+      lifetime.format = boardFormatOf(stored);
+      fold = boardStateAt(stored, position, lifetime.window);
+    } catch {
+      this.logBoard('WB_VIEW_COMPUTE_FAILED', position);
+      return;
     }
-    return true;
+    const record = useCanvasStore.getState().lectureBoard;
+    // A board that failed stays failed: a release does not end its lifetime.
+    if (record?.failed) {
+      lifetime.state = fold;
+      return;
+    }
+    const noBoard =
+      fold.lifecycle === 'closed' && fold.live.size === 0 && fold.unnamed.length === 0;
+    const sameInStore = !record || (!record.open && record.whiteboard.elements.length === 0);
+    if (noBoard && sameInStore) {
+      lifetime.state = fold;
+      this.writeBoardRecord(lifetime, token);
+      return;
+    }
+    void this.rebuildAdoptedBoard(lifetime, actions, position);
+  }
+
+  private async rebuildAdoptedBoard(
+    lifetime: ExpandableBoardLifetime,
+    actions: readonly Action[],
+    position: number,
+  ): Promise<void> {
+    let blocked = false;
+    try {
+      // The store holds no lecture board from here to the publication, as in a seek.
+      if (useCanvasStore.getState().lectureBoard) endLectureBoard();
+      lifetime.epoch = lectureBoardEpoch();
+      const rebuilt = await this.reconstructLectureBoard(
+        lifetime,
+        actions,
+        position,
+        this.mode === 'playing',
+        false,
+      );
+      if (rebuilt === null) return;
+      blocked = rebuilt.blocked;
+      // The mode may have changed meanwhile: the flag that follows it is set again.
+      this.setBoardNavigable(lifetime);
+    } catch {
+      this.failBoard(this.boardToken(lifetime), 'WB_PLAYBACK_REPLAY_FAILED');
+    }
+    // What was asked for while the board was rebuilt is done now.
+    if (blocked && this.mode === 'playing') void this.processNext();
   }
 
   // ==================== Browser Native TTS ====================

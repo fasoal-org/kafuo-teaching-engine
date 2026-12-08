@@ -445,14 +445,16 @@ describe('references', () => {
       r.audio.end();
       await settle();
       expect(r.state()!.events[1]).toMatchObject({ index: 1, target: null, missing: ['wb_2'] });
-      expect(mocks.warn.mock.calls).toEqual([['WB_REFER_TARGET_MISSING']]);
+      // One line (plan §4.11 B): the code, the scene, the action's position and type.
+      const line = ['WB_REFER_TARGET_MISSING', { sceneId: 'scene-1', index: 1, type: 'wb_refer' }];
+      expect(mocks.warn.mock.calls).toEqual([line]);
       r.dispose();
       runs = [];
       endLectureBoard();
       mocks.warn.mockClear();
       const seek = run(forward());
       expect(await seek.engine.jumpToAction(4, { autoplay: false })).toBe(true);
-      expect(mocks.warn.mock.calls).toEqual([['WB_REFER_TARGET_MISSING']]);
+      expect(mocks.warn.mock.calls).toEqual([line]);
     });
   });
 
@@ -484,8 +486,13 @@ describe('one element taller than the window', () => {
       'camera.oversized-element',
       'camera.oversized-element',
     ]);
+    // One line (plan §4.11 B): the code, the scene, the action's position and type, and
+    // the rule. It names the first landing that met the limitation.
     expect(mocks.warn.mock.calls).toEqual([
-      ['WB_CAMERA_TARGET_OVERSIZED', 'camera.oversized-element'],
+      [
+        'WB_CAMERA_TARGET_OVERSIZED',
+        { sceneId: 'scene-1', index: 0, type: 'wb_draw_text', rule: 'camera.oversized-element' },
+      ],
     ]);
     // Fixed framing: the window's top on the element's top.
     expect(r.record()!.view).toBe(100);

@@ -604,6 +604,9 @@ describe('ranges: the mounted set in every state', () => {
     // At rest 2000 … 2562.5: bands 3 … 4, rendered 2 … 5.
     expect(transformOf(mounted)).toBe('translate(0px, -875px) scale(1)');
     expect(mountedIds(mounted.container)).toEqual(ids(6, 16));
+    // The move has just ended: its destination is painted at rest (two frames) before a
+    // jump may leave it.
+    await later(40);
 
     // Coming from above: set at 15000 − 562.5 = 14437.5. 14437.5 … 15562.5 is bands
     // 25 … 27, rendered 24 … 28 = 13500 … 16312.5.

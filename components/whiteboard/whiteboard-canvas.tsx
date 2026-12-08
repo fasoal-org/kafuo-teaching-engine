@@ -428,6 +428,8 @@ const InteractiveWhiteboardCanvas = forwardRef<
 
 /** The eased camera move, a technical default. Under `prefers-reduced-motion` it is instant. */
 const CAMERA_MOVE_MS = 450;
+/** One animation frame at 60 Hz. A camera move bounded below it is set, not eased. */
+const FRAME_MS = 17;
 /** How long a drawing that left the board takes to fade out. */
 const LEAVE_MS = 200;
 /** One element's clear animation, and the most the cascade waits between two elements. */
@@ -588,11 +590,18 @@ interface Camera {
   next: { target: Presentation; ms: number } | null;
   /** The record's teaching view the camera took last, as it was written. */
   view: number;
+  /**
+   * A move ended at `at`, and no frame has been painted with the camera at rest there yet.
+   * Absent everywhere else: a presentation that was set, and the one a board starts with,
+   * are at rest from their first frame.
+   */
+  unpainted?: true;
 }
 
 /**
- * The camera once the presentation it should show has become `target`. `ms` is how long
- * its move may be eased for; 0 sets it.
+ * The camera once the presentation it should show has become `target`. `bound` is how long
+ * its move may be eased for; 0 sets it, and so does a bound under one frame, since no
+ * frame of so short a move is sure to be painted.
  *
  * - `instant` (a manual pan or zoom, reduced motion), another board, or another container:
  *   the presentation is set. Nothing is animated and nothing is held back.
@@ -602,8 +611,9 @@ interface Camera {
  * - A move longer than two windows is set one window before its end, on the side it comes
  *   from, and only that last window is eased. Such a jump, and a presentation that is set
  *   with no move, show nothing of where they come from: when the earlier destination has
- *   not been painted at rest yet (a move in flight, or a presentation already held back),
- *   the camera rests there for one frame and takes this one on the next.
+ *   not been painted at rest yet (a move in flight, a presentation already held back, or
+ *   a move that ended since the last painted frame), the camera rests there for one frame
+ *   and takes this one on the next.
  */
 function cameraAfter(
   camera: Camera,
@@ -612,18 +622,19 @@ function cameraAfter(
   frame: string,
   windowHeight: number,
   instant: boolean,
-  ms: number,
+  bound: number,
   view: number,
 ): Camera {
   if (instant || camera.boardId !== boardId || camera.frame !== frame) {
     return { boardId, frame, at: target, move: null, next: null, view };
   }
+  const ms = bound < FRAME_MS ? 0 : bound;
   const from = camera.at;
   const distance =
     target.top - target.insetY / target.scale - (from.top - from.insetY / from.scale);
   const long = Math.abs(distance) > 2 * windowHeight;
   if (long || ms <= 0) {
-    if (camera.move !== null || camera.next !== null) {
+    if (camera.move !== null || camera.next !== null || camera.unpainted) {
       return { boardId, frame, at: from, move: null, next: { target, ms }, view };
     }
     if (ms <= 0) return { boardId, frame, at: target, move: null, next: null, view };
@@ -1066,14 +1077,31 @@ const ExpandableWhiteboardCanvas = forwardRef<
         : null;
     const timer = window.setTimeout(() => {
       // The move is over: the range becomes the end range, and the layer's place is
-      // computed again against the new origin in the same commit.
-      setCamera((current) => (current.move === move ? { ...current, move: null } : current));
+      // computed again against the new origin in the same commit. Its destination has not
+      // been painted at rest yet.
+      setCamera((current) =>
+        current.move === move ? { ...current, move: null, unpainted: true } : current,
+      );
     }, move.ms);
     return () => {
       window.clearTimeout(timer);
       animation?.cancel();
     };
   }, [move, moveStart, place]);
+
+  // A move has ended: once that commit is painted, its destination has been seen at rest,
+  // and a jump or a set may leave it at once.
+  const unpainted = shown.unpainted === true ? shown.at : null;
+  useEffect(() => {
+    if (!unpainted) return;
+    return afterPaint(() => {
+      setCamera((current) => {
+        if (current.at !== unpainted || !current.unpainted) return current;
+        const { unpainted: _painted, ...rested } = current;
+        return rested;
+      });
+    });
+  }, [unpainted]);
 
   // What the engine cannot see, reported once the commit is painted: the window the board
   // is shown in, and the teaching view this frame was drawn for. A presentation that is

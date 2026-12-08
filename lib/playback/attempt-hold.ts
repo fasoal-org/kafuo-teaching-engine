@@ -142,6 +142,11 @@ export async function fetchReleasedScene(
   fetchImpl: typeof fetch = fetch,
   /** GTP DG5 T5: the TE web learner passes its whole declaration (D-8). */
   capabilities: string = ATTEMPT_RELEASE_CAPABILITY,
+  /**
+   * The read was refused because access has ended: the server answered 401, 403 or 404.
+   * Told before `null` is returned; the result is the same as for any other failure.
+   */
+  onRefused?: () => void,
 ): Promise<Scene | null> {
   try {
     const response = await fetchImpl(
@@ -152,7 +157,12 @@ export async function fetchReleasedScene(
         credentials: 'include',
       },
     );
-    if (!response.ok) return null;
+    if (!response.ok) {
+      if (response.status === 401 || response.status === 403 || response.status === 404) {
+        onRefused?.();
+      }
+      return null;
+    }
     const scene = (await response.json()) as Scene;
     return heldMarkerOf(scene) ? null : scene;
   } catch {

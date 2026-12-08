@@ -39,7 +39,14 @@ export interface ShownBoardInputs {
 
 export function resolveShownBoard(input: ShownBoardInputs): ShownBoard {
   const lecture = input.lectureBoard;
-  if (!input.whiteboardOpen && lecture?.open && lecture.sceneId === input.currentSceneId) {
+  // A lecture board that failed is not a shown board: the slide is rendered in its place
+  // for the rest of that board's lifetime. Only a record of the expandable runtime can fail.
+  if (
+    !input.whiteboardOpen &&
+    lecture?.open &&
+    !lecture.failed &&
+    lecture.sceneId === input.currentSceneId
+  ) {
     return {
       source: 'lecture',
       whiteboard: lecture.whiteboard,

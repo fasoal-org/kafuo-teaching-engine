@@ -350,7 +350,9 @@ describe('what the canvas reports', () => {
     await later(FRAME);
     expect(viewsReported()).toEqual([9100, 9700]);
     // A view the board's range brings back to the bottom is reported as it was written.
+    // The move has ended and its destination is painted at rest before the jump leaves it.
     await later(450);
+    await later(2 * FRAME);
     await write(() => setLectureBoardView(25000));
     await later(2 * FRAME);
     expect(viewsReported()).toEqual([9100, 9700, 25000]);
