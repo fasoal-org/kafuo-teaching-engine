@@ -3,6 +3,8 @@ import path from 'node:path';
 
 import { defineConfig, devices } from '@playwright/test';
 
+import { loopbackOrigin } from './loopback-origin';
+
 /**
  * Lecture-whiteboard screenshot capture (evidence tool, not a test suite).
  *
@@ -10,9 +12,14 @@ import { defineConfig, devices } from '@playwright/test';
  * `pnpm dev` on port 3002. This one starts NO server; it drives the Teaching Engine that
  * is already running (`TE_BASE_URL`, default http://localhost:3005).
  *
+ * Privileged local authoring evidence (`README.md`): it runs only against this machine.
+ * Any `TE_BASE_URL` that is not a loopback origin fails here, before a browser starts.
+ *
  * Run (from the OpenMAIC repo root):
  *   BOARD_STAGE_ID=<stageId> pnpm exec playwright test e2e/board-shots/capture-boards.spec.ts -c e2e/board-shots/playwright.config.ts
  */
+const baseURL = loopbackOrigin(process.env.TE_BASE_URL ?? 'http://localhost:3005');
+
 export default defineConfig({
   testDir: '.',
   testMatch: 'capture-boards.spec.ts',
@@ -23,7 +30,7 @@ export default defineConfig({
   // Playwright's own artifacts stay out of the repo.
   outputDir: path.join(os.tmpdir(), 'te-board-shots-playwright'),
   use: {
-    baseURL: process.env.TE_BASE_URL ?? 'http://localhost:3005',
+    baseURL,
     trace: 'off',
     screenshot: 'off',
     video: 'off',

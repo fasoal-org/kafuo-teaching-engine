@@ -15,6 +15,11 @@
  * Not part of the test suite: it lives outside `e2e/tests`, so the repo's Playwright
  * config and CI never collect it.
  *
+ * Privileged local authoring evidence (`README.md`): the document it draws from is the raw
+ * authoring document, with no learner projection. It runs only against a Teaching Engine
+ * on this machine (`loopback-origin.ts` refuses any other origin), with authorized isolated
+ * fixtures or dumps, and it is never Staff Preview acceptance evidence.
+ *
  * Inputs (environment):
  *   BOARD_STAGE_ID   the Stage id (required unless BOARD_FIXTURE=1)
  *   BOARD_OUT_DIR    output directory; relative paths resolve from the directory the
@@ -30,7 +35,8 @@
  *   BOARD_DEBUG_NET  "1" = list every /api request the page made
  *   BOARD_UI_LOCALE  the player's interface language, e.g. "ar-SA" (default: the browser's,
  *                    English). The board's own content does not depend on it.
- *   TE_BASE_URL      the running Teaching Engine (default http://localhost:3005)
+ *   TE_BASE_URL      the running Teaching Engine (default http://localhost:3005); a
+ *                    loopback origin only
  *
  * Output: `scene-<order>-<sceneId>.png` (fully drawn board), `scene-<order>-<sceneId>-stepNN.png`
  * (board after each step), `manifest.json` (what each PNG is, plus warnings). A scene with
@@ -53,6 +59,7 @@ import { expect, test, type Locator, type Page } from '@playwright/test';
 
 import { createSettingsStorage } from '../fixtures/test-data/settings';
 import { FIXTURE_STAGE_ID, fixtureBoardDocument } from './fixture-board-stage';
+import { loopbackOrigin } from './loopback-origin';
 
 const FIXTURE = process.env.BOARD_FIXTURE === '1';
 const DOC_FILE = process.env.BOARD_DOC_FILE ?? '';
@@ -205,7 +212,8 @@ test('capture every lecture whiteboard of the stage', async ({ page, baseURL }) 
     ? FIXTURE_STAGE_ID
     : (served?.stage?.id ?? process.env.BOARD_STAGE_ID ?? '');
   expect(STAGE_ID, 'set BOARD_STAGE_ID (or BOARD_DOC_FILE, or BOARD_FIXTURE=1)').not.toBe('');
-  const origin = new URL(baseURL ?? 'http://localhost:3005').origin;
+  // Loopback only, whichever config ran this spec: nothing below runs for another origin.
+  const origin = loopbackOrigin(baseURL ?? 'http://localhost:3005');
   const documentPath = `/api/persistence/documents/${STAGE_ID}`;
   const blocked: string[] = [];
   const seen: string[] = [];

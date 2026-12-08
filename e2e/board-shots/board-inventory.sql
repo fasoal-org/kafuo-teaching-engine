@@ -1,4 +1,6 @@
 -- Lecture-board inventory of one Stage (read-only).
+-- Privileged local authoring evidence (README.md): a local development database only,
+-- never staging or production.
 -- Run: psql -d openmaic_te_dev -v stage=<stageId> -f e2e/board-shots/board-inventory.sql
 SELECT
   s.scene_order                                              AS "order",
