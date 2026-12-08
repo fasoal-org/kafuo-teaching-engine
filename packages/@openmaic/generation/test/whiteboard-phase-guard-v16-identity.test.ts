@@ -453,6 +453,125 @@ describe('P2b: a dropped reference is a correction, never a removal (plan §4.3,
       'wb_refer',
     ]);
   });
+
+  // Review of P2b, finding 1: a step of references alone, written before the first drawing,
+  // took the start of the phase, and the slide cue after it then removed the real board.
+  it('a reference before the first drawing never opens the phase: a slide cue after it removes nothing', () => {
+    const before = [speech('S0')];
+    const after = [
+      speech('S1'),
+      op('spotlight', { elementId: 'rule' }),
+      speech('S2'),
+      named('a', 'x = 1', 40),
+      speech('S3'),
+    ];
+    const withReference = guard([...before, refer({ elementId: 'a' }), ...after]);
+    expect(withReference.codes).toEqual([]);
+    // One finding: the reference names a drawing that is not on the board yet.
+    expect(withReference.rows).toEqual([[1, 'WB_REF_FORWARD', 'ref.forward', 'corrected']]);
+    expect(withReference.findings.removedBoard).toBeUndefined();
+    // The board opens at the drawing, after the cue, and the drawing is `wb_1`.
+    expect(types(withReference.out)).toEqual([
+      'speech',
+      'speech',
+      'spotlight',
+      'speech',
+      'wb_open',
+      'wb_draw_latex',
+      'speech',
+      'wb_clear',
+      'wb_close',
+    ]);
+    expect(withReference.operations).toEqual([
+      expect.objectContaining({ type: 'wb_draw_latex', elementId: 'wb_1', latex: 'x = 1' }),
+    ]);
+    expect(valid(withReference.out)).toEqual([]);
+    // The same reply without the reference gives the same list and no finding at all.
+    const without = guard([...before, ...after]);
+    expect(without.findings).toEqual({ codes: [] });
+    expect(withoutIds(withReference.out)).toEqual(withoutIds(without.out));
+
+    // Two such steps, each followed by a cue: still nothing but the two references goes.
+    const twice = guard([
+      speech('S0'),
+      refer({ elementId: 'a' }),
+      speech('S1'),
+      op('spotlight', { elementId: 'rule' }),
+      refer({ elementIds: ['a', 'b'] }),
+      speech('S2'),
+      op('laser', { elementId: 'rule' }),
+      named('a', 'x = 1', 40),
+      speech('S3'),
+    ]);
+    expect(twice.codes).toEqual([]);
+    expect(twice.details.map((d) => [d.actionIndex, d.outcome])).toEqual([
+      [1, 'corrected'],
+      [4, 'corrected'],
+      [4, 'corrected'],
+    ]);
+    expect(twice.operations.map((a) => a.elementId)).toEqual(['wb_1']);
+  });
+
+  it('a reference before the first drawing changes no step rule: a video before the board, and a step after the cue', () => {
+    // A video before the first drawing removes the board, exactly as without the reference:
+    // the same code, recorded on the drawing.
+    const video = [
+      speech('S1'),
+      op('play_video', { elementId: 'clip' }),
+      speech('S2'),
+      named('a', 'x = 1', 40),
+      speech('S3'),
+    ];
+    const withReference = guard([speech('S0'), refer({ elementId: 'a' }), ...video]);
+    expect(withReference.codes).toEqual(['WB_GUARD_VIDEO_BEFORE']);
+    expect(withReference.rows).toEqual([
+      [5, 'WB_GUARD_VIDEO_BEFORE', 'board.video-before', 'board-removed'],
+    ]);
+    expect(withReference.details[0]!.actionType).toBe('wb_draw_latex');
+    const without = guard([speech('S0'), ...video]);
+    expect(without.codes).toEqual(['WB_GUARD_VIDEO_BEFORE']);
+    expect(without.rows).toEqual([
+      [4, 'WB_GUARD_VIDEO_BEFORE', 'board.video-before', 'board-removed'],
+    ]);
+    expect(withoutIds(withReference.out)).toEqual(withoutIds(without.out));
+
+    // A reference that leads the first drawing's own step: the cue after that step still
+    // ends the phase, and the step after it goes as before.
+    const cue = [
+      named('a', 'x = 1', 40),
+      speech('S1'),
+      op('spotlight', { elementId: 'rule' }),
+      speech('S2'),
+      named('b', 'x = 2', 140),
+      speech('S3'),
+    ];
+    const leading = guard([speech('S0'), refer({ elementId: 'a' }), ...cue]);
+    expect(leading.codes).toEqual(['WB_GUARD_AFTER_CUE']);
+    expect(leading.rows).toEqual([
+      [6, 'WB_GUARD_AFTER_CUE', 'step.after-cue', 'dropped'],
+      [1, 'WB_REF_FORWARD', 'ref.forward', 'corrected'],
+    ]);
+    const alone = guard([speech('S0'), ...cue]);
+    expect(alone.codes).toEqual(['WB_GUARD_AFTER_CUE']);
+    expect(alone.rows).toEqual([[5, 'WB_GUARD_AFTER_CUE', 'step.after-cue', 'dropped']]);
+    expect(withoutIds(leading.out)).toEqual(withoutIds(alone.out));
+
+    // Nothing drawable left and a reference first: the removal is recorded on the drawing.
+    const empty = guard([
+      speech('S0'),
+      refer({ elementId: 'a' }),
+      speech('S1'),
+      named('a', '\\text{no}', 40),
+      speech('S2'),
+    ]);
+    expect(empty.codes).toEqual(['WB_GUARD_PROJECTION', 'WB_GUARD_EMPTY']);
+    const removal = empty.details.find((d) => d.code === 'WB_GUARD_EMPTY')!;
+    expect([removal.actionIndex, removal.actionType, removal.outcome]).toEqual([
+      3,
+      'wb_draw_latex',
+      'board-removed',
+    ]);
+  });
 });
 
 describe('P2b: every dependency is resolved against the shared fold, with deletes that cascade (plan §4.3, §4.7)', () => {

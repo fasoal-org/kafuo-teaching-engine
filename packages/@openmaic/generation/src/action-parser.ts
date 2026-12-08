@@ -270,7 +270,10 @@ export function parseActionsAndReportsFromStructuredOutput(
           id: (typedItem.action_id || typedItem.tool_id || `action_${nanoid(8)}`) as string,
           type: actionName,
         } as Action;
-        registerLocalLabel(typedItem.cue_id, action.id);
+        // A by-name type takes no local label: the board guard gives the stored reference
+        // another id, so an `until` bound to it would name no action. The label stays free
+        // for the text or the action that carries it next.
+        if (!ASKED_BY_NAME_ONLY.has(actionName)) registerLocalLabel(typedItem.cue_id, action.id);
         // `widget_setState.state` is required by the type, but the LLM may omit it.
         // The former TeacherAction→Action converter always defaulted it to `{}`;
         // restore that guard so a missing `state` can't reach the iframe as

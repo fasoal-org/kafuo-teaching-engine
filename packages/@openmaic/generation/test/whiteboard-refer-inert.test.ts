@@ -182,6 +182,53 @@ describe('the raw action parser', () => {
     ).toEqual(['widget_highlight']);
   });
 
+  // Review of P2b, finding 5: the guard gives a stored reference another id, so a local
+  // label that went to the reference would leave an `until` that names no action.
+  it('an admitted reference takes no local label: the label stays with the text that carries it', () => {
+    const reply = JSON.stringify([
+      act('annotate', { elementId: 'el_1', until: 'c1' }),
+      act('wb_draw_latex', { elementId: 'a', latex: 'x = 1', x: 60, y: 40 }),
+      text('نكتب المعادلة.'),
+      { ...act('wb_refer', { elementId: 'a' }), cue_id: 'c1' },
+      { ...text('ثم نعود إليها.'), cue_id: 'c1' },
+    ]);
+    const admitted = parseActionsFromStructuredOutput(reply, 'slide', undefined, undefined, [
+      'wb_refer',
+    ]);
+    expect(admitted.map((action) => action.type)).toEqual([
+      'annotate',
+      'wb_draw_latex',
+      'speech',
+      'wb_refer',
+      'speech',
+    ]);
+    // `until` is bound to the last speech, as it is for a call that does not ask for it.
+    const until = (admitted[0] as unknown as { until: string }).until;
+    expect(until).toBe(admitted[4]!.id);
+    expect(until).not.toBe(admitted[3]!.id);
+    const plain = parseActionsFromStructuredOutput(reply, 'slide');
+    expect(plain.map((action) => action.type)).toEqual([
+      'annotate',
+      'wb_draw_latex',
+      'speech',
+      'speech',
+    ]);
+    expect((plain[0] as unknown as { until: string }).until).toBe(plain[3]!.id);
+    // Any other action keeps its label, as before.
+    const other = parseActionsFromStructuredOutput(
+      JSON.stringify([
+        act('annotate', { elementId: 'el_1', until: 'c2' }),
+        { ...act('spotlight', { elementId: 'el_2' }), cue_id: 'c2' },
+        { ...text('نص.'), cue_id: 'c2' },
+      ]),
+      'slide',
+      undefined,
+      undefined,
+      ['wb_refer'],
+    );
+    expect((other[0] as unknown as { until: string }).until).toBe(other[1]!.id);
+  });
+
   it('a raw groupId survives the parse on any action, as any unknown parameter does', () => {
     const actions = parseActionsFromStructuredOutput(
       JSON.stringify([

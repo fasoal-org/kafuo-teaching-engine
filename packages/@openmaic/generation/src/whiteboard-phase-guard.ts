@@ -1399,10 +1399,12 @@ function runLectureBoardV16(
    */
   const removeBoard = (code: string, rule: string, reason: string): GuardRun => {
     const board = actions.flatMap((action, index) => (isBoard(action) ? [index] : []));
-    if (board.length > 0 && board.every(isReference)) {
+    const content = board.find((index) => !isReference(index));
+    if (content === undefined) {
       board.forEach((index) => detail(index, { code, rule, reason }, 'corrected'));
-    } else if (board.length > 0) {
-      boardRemoved(code, rule, reason, board[0]!);
+    } else {
+      // The removal is recorded on the first operation that is not a reference.
+      boardRemoved(code, rule, reason, content);
     }
     return finish(speechOnly());
   };
@@ -1451,7 +1453,11 @@ function runLectureBoardV16(
       );
     }
   }
-  const start = kept[0]?.drawings[0];
+  // The phase starts at the first operation that is not a reference. A reference draws
+  // nothing, so it never opens the phase: a step of references alone that stands before
+  // the first drawing stays in the list, names nothing that is on the board yet, and is
+  // left out by resolution as a correction (§4.3: a dropped reference removes nothing else).
+  const start = kept.flatMap((step) => step.drawings).find((index) => !isReference(index));
   if (start !== undefined) {
     if (actions.slice(0, start).some((action) => action.type === 'play_video')) {
       return removeBoard(
@@ -1710,7 +1716,7 @@ function runLectureBoardV16(
         'WB_GUARD_EMPTY',
         'board.empty',
         'No drawing passed the board checks, so the slide is taught without the board.',
-        actions.findIndex(isBoard),
+        actions.findIndex((action, index) => isBoard(action) && !isReference(index)),
       );
     }
     return finish(speechOnly());
