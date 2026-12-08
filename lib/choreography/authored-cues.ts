@@ -201,15 +201,21 @@ export function placeAuthoredCues(
   }
 
   // A reference takes the resolved cut of the nearest anchorable board operation stored
-  // before it (other references skipped) when that operation's anchor was placed; otherwise
-  // it stays at the start of the sentence. The splitter moves the actions of one boundary
-  // in list order, so the reference lands right after that operation. This runs after the
-  // order rule above, which may still take a placed anchor away.
+  // before it when that operation's anchor was placed; otherwise it stays at the start of
+  // the sentence. Other references and slide cues in between are skipped, since a board
+  // cue may cross both; anything else (a speech first of all) ends the search. The splitter
+  // moves the actions of one boundary in list order, so the reference lands right after
+  // that operation. This runs after the order rule above, which may still take a placed
+  // anchor away.
   const following = new Set<Action>();
   resolved.forEach((action, index) => {
     if (action.type !== REFERENCE_TYPE) return;
     let lead = index - 1;
-    while (lead >= 0 && actions[lead]!.type === REFERENCE_TYPE) lead -= 1;
+    while (
+      lead >= 0 &&
+      (actions[lead]!.type === REFERENCE_TYPE || OVERLAY_ANCHORABLE_TYPES.has(actions[lead]!.type))
+    )
+      lead -= 1;
     if (!boardMeta.has(lead)) return;
     const follower = {
       ...action,

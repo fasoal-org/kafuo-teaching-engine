@@ -160,7 +160,12 @@ export function boardConnectorLabelCandidates(
     }
   }
   const legacy = boardConnectorLabelBox(segment);
-  add(Math.max(legacy.x, 0), legacy.y);
+  // The legacy place adds the two ends before it halves them, and two finite ends can add
+  // up past the largest number. Their halves cannot, so this candidate is always finite.
+  const top = Number.isFinite(legacy.y)
+    ? legacy.y
+    : Math.max(startY / 2 + endY / 2 - height / 2, 0);
+  add(Math.max(legacy.x, 0), top);
   return candidates;
 }
 

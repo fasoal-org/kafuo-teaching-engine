@@ -369,14 +369,14 @@ describe('validateAction — the canonical stored form of the lecture board addi
       {
         field: 'groupId',
         path: '/groupId',
-        message: 'wb_draw_latex action field `groupId` must be a string matching ^wbg_\\d+$',
+        message: 'wb_draw_latex action field `groupId` must be a string matching ^wbg_[0-9]+$',
       },
     ]);
     expect(boardContractIssues(refer(['سرّي']))).toEqual([
       {
         field: 'elementIds',
         path: '/elementIds/0',
-        message: 'wb_refer action field `elementIds` items must be strings matching ^wb_\\d+$',
+        message: 'wb_refer action field `elementIds` items must be strings matching ^wb_[0-9]+$',
       },
     ]);
     // The list itself: missing, not a list, or empty.
@@ -389,6 +389,32 @@ describe('validateAction — the canonical stored form of the lecture board addi
     expect(
       boardContractIssues({ ...refer(['x']), groupId: 'wbg_1' }).map((issue) => issue.path),
     ).toEqual(['/elementIds/0', '/groupId']);
+  });
+
+  it('a hole in the list is refused: it would be stored as null', () => {
+    // A list of length 1 with nothing in it, and one with a hole between two ids.
+    const empty: unknown[] = new Array(1);
+    const gap: unknown[] = ['wb_1', 'wb_2', 'wb_3'];
+    delete gap[1];
+    expect(boardContractIssues(refer(empty)).map((issue) => issue.path)).toEqual(['/elementIds/0']);
+    expect(errors(validateAction(refer(empty)))).toEqual(['/elementIds/0']);
+    expect(errors(validateAction(refer(gap)))).toEqual(['/elementIds/1']);
+    // What JSON makes of them is refused at the same places.
+    expect(JSON.stringify(gap)).toBe('["wb_1",null,"wb_3"]');
+    expect(errors(validateAction(refer(JSON.parse(JSON.stringify(gap)))))).toEqual([
+      '/elementIds/1',
+    ]);
+  });
+
+  it('an id is written with the ASCII digits only', () => {
+    for (const id of ['wb_١٢', 'wb_１２', 'wb_1٢']) {
+      expect(errors(validateAction(refer([id]))), id).toEqual(['/elementIds/0']);
+    }
+    for (const groupId of ['wbg_١٢', 'wbg_１２']) {
+      expect(errors(validateAction({ ...DRAWINGS.wb_draw_text, groupId })), groupId).toEqual([
+        '/groupId',
+      ]);
+    }
   });
 });
 

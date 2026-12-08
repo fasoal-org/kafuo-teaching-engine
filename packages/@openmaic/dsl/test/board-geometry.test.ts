@@ -192,8 +192,8 @@ describe('the board constants', () => {
   it('names the base sheet, the bottom margin and the two id patterns once', () => {
     expect(BOARD_BASE).toEqual({ width: 1000, height: 562.5 });
     expect(BOARD_BOTTOM_MARGIN).toBe(20.5);
-    expect(BOARD_ELEMENT_ID.source).toBe('^wb_\\d+$');
-    expect(BOARD_GROUP_ID.source).toBe('^wbg_\\d+$');
+    expect(BOARD_ELEMENT_ID.source).toBe('^wb_[0-9]+$');
+    expect(BOARD_GROUP_ID.source).toBe('^wbg_[0-9]+$');
     expect(BOARD_MIN_OVERLAP_AREA_PX).toBe(100);
     expect(BOARD_CONNECTOR_LABEL_SIZE).toEqual({ width: 160, height: 36 });
     expect([...BOARD_GROUP_DRAWING_TYPES]).toEqual([
@@ -225,6 +225,11 @@ describe('the board constants', () => {
       'WB_1',
       'graph',
       'wb_1_label',
+      // Only the ASCII digits: Arabic-Indic and full-width digits are not an id.
+      'wb_١٢',
+      'wbg_١٢',
+      'wb_１２',
+      'wb_1\n',
     ]) {
       expect(BOARD_ELEMENT_ID.test(id), id).toBe(false);
       expect(BOARD_GROUP_ID.test(id), id).toBe(false);
@@ -322,6 +327,25 @@ describe('strokeBoxMaterial: the centre line inside the ink region widened by ha
     expect(strokeRegionMaterial(stroke, { x: 10, y: 40, width: 80, height: 0 })).toBe(false);
     expect(strokeRegionMaterial(stroke, { x: 10, y: 40, width: 0, height: 20 })).toBe(false);
   });
+
+  it('a stroke with an end that is not finite has no length inside, along an axis or not', () => {
+    const ink = inkRegionOf(expected.boxes.T!);
+    // Along x through the middle of the ink (y 150), running off to infinity.
+    for (const stroke of [
+      { startX: 0, startY: 150, endX: Infinity, endY: 150, width: 2 },
+      { startX: -Infinity, startY: 150, endX: 600, endY: 150, width: 2 },
+      { startX: 300, startY: -Infinity, endX: 300, endY: Infinity, width: 2 },
+      { startX: 0, startY: 150, endX: Number.NaN, endY: 150, width: 2 },
+      // Not along an axis.
+      { startX: 0, startY: 100, endX: Infinity, endY: 200, width: 2 },
+    ]) {
+      expect(strokeLengthInRegion(stroke, ink), JSON.stringify(stroke)).toBe(0);
+      expect(strokeBoxMaterial(stroke, expected.boxes.T!)).toBe(false);
+    }
+    // A region that is not finite holds no measurable length either.
+    const finite = { startX: 0, startY: 150, endX: 600, endY: 150, width: 2 };
+    expect(strokeLengthInRegion(finite, { x: 108, y: 108, width: Infinity, height: 84 })).toBe(0);
+  });
 });
 
 describe('discBoxMaterial: the centre closer than the radius, and the part inside spanning both axes', () => {
@@ -362,6 +386,32 @@ describe('geometryOf: the shape of one drawing', () => {
 
   it('a connector label is listed under its own id', () => {
     expect(boardConnectorLabelId('wb_7')).toBe('wb_7_label');
+  });
+
+  it('a text, a formula or a table whose place is not a finite number has no shape', () => {
+    // The size estimate alone would put such a drawing at 0: a box at the origin that the
+    // board never shows.
+    for (const type of ['wb_draw_text', 'wb_draw_latex', 'wb_draw_table']) {
+      const drawing = { type, content: 'x', latex: 'x', width: 300, height: 60, data: [['a']] };
+      for (const [x, y] of [
+        [Number.NaN, 100],
+        [100, Number.NaN],
+        [Infinity, 100],
+        [100, -Infinity],
+        ['60', 100],
+        [undefined, 100],
+      ]) {
+        expect(
+          geometryOf({ ...drawing, x, y }),
+          `${type} at ${String(x)}, ${String(y)}`,
+        ).toBeNull();
+      }
+      // The same drawing at a finite place has its box there.
+      expect(geometryOf({ ...drawing, x: 60, y: 100 })).toMatchObject({
+        shape: 'box',
+        box: { x: 60, y: 100, width: 300 },
+      });
+    }
   });
 });
 
@@ -419,6 +469,42 @@ describe('rigid hulls and the criterion between two groups', () => {
         groupPairVerdict(members[a]!, members[b]!),
       );
     }
+  });
+
+  const line = (id: string, startX: number, endX: number): BoardMember => ({
+    id,
+    kind: 'line',
+    groupId: 'wbg_9',
+    geometry: { shape: 'stroke', stroke: { startX, startY: 0, endX, endY: 0, width: 2 } },
+  });
+
+  it('a hull whose width is past the largest number cannot be formed: no test applies, nothing throws', () => {
+    // Each end is finite; the hull's width, 2e308 and the stroke, is not.
+    const endless = [line('h1', -1e308, 1e308), line('h2', -1e308, 1e308)];
+    expect(rigidHullOf(endless)).toBeNull();
+    const none = { test: 'none', material: false };
+    // Against a diagram, in either order.
+    expect(groupPairVerdict(endless, members.graphOnTop!)).toEqual(none);
+    expect(groupPairVerdict(members.graphOnTop!, endless)).toEqual(none);
+    expect(groupPairVerdict(endless, endless)).toEqual(none);
+    // One line of another group against it.
+    expect(groupPairVerdict(members.loneLine!, endless)).toEqual(none);
+    expect(groupPairVerdict(endless, members.lonePoint!)).toEqual(none);
+  });
+
+  it('a member with a number that is not a number leaves its group without a hull', () => {
+    const broken = [line('n1', Number.NaN, 300), line('n2', 100, 300)];
+    expect(rigidHullOf(broken)).toBeNull();
+    const none = { test: 'none', material: false };
+    expect(groupPairVerdict(broken, members.graph!)).toEqual(none);
+    expect(groupPairVerdict(members.graph!, broken)).toEqual(none);
+    expect(groupPairVerdict(members.lonePoint!, broken)).toEqual(none);
+    // The lone member is the broken one: the test applies, and nothing is material.
+    expect(groupPairVerdict([line('n3', Number.NaN, 300)], members.graph!)).toEqual({
+      test: 'member-hull',
+      material: false,
+      member: 'n3',
+    });
   });
 });
 
@@ -482,6 +568,35 @@ describe('a connector label on an expandable-format board', () => {
     expect(boardConnectorLabelCandidates(stroke, 2)).toEqual([]);
     expect(readableConnectorLabelBox({ stroke, live: [] })).toBeNull();
     expect(placeBoardConnectorLabel([], () => ({ clear: true, covered: 0 }))).toBeNull();
+  });
+
+  it('a stroke of finite numbers always has a place, also when its two ends add up past the largest number', () => {
+    // Both ends at y 1e308: their sum is not finite, their midpoint is 1e308. Every place
+    // beside the stroke rounds out of range, so the last candidate is the one left: 8
+    // right of the midpoint (508), and 18 above it, which 1e308 cannot tell from itself.
+    const point = { startX: 500, startY: 1e308, endX: 500, endY: 1e308, width: 2 };
+    const place = { x: 508, y: 1e308, width: 160, height: 36 };
+    expect(boardConnectorLabelCandidates(point, 2)).toEqual([place]);
+    expect(readableConnectorLabelBox({ stroke: point, live: [] })).toEqual({
+      box: place,
+      candidate: 0,
+      clear: true,
+    });
+    // The same for a long stroke between two such ends.
+    const long = { startX: 500, startY: 1e308, endX: 500, endY: 1.7e308, width: 2 };
+    const candidates = boardConnectorLabelCandidates(long, 2);
+    expect(candidates).toHaveLength(1);
+    expect(candidates[0]!.x).toBe(508);
+    expect(Number.isFinite(candidates[0]!.y)).toBe(true);
+    expect(candidates[0]!.y).toBeGreaterThan(1e308);
+    // An ordinary stroke keeps its legacy last candidate, to the last digit.
+    const ordinary = { startX: 300, startY: 200, endX: 300, endY: 300 };
+    expect(boardConnectorLabelCandidates(ordinary, 2).at(-1)).toEqual({
+      x: 308,
+      y: 232,
+      width: 160,
+      height: 36,
+    });
   });
 
   it.each(labels.obstructions)('obstruction: $name', ({ candidate, context, expect: stated }) => {

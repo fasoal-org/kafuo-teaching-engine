@@ -51,6 +51,15 @@ const drawLatex = (id: string, anchorText?: string): Action =>
   }) as unknown as Action;
 const refer = (id: string, extra: Record<string, unknown> = {}): Action =>
   ({ id, type: 'wb_refer', elementIds: ['wb_1'], ...extra }) as unknown as Action;
+/** A slide cue: an underline on a canvas element, with an anchor of its own or none. */
+const mark = (id: string, anchorText?: string): Action =>
+  ({
+    id,
+    type: 'annotate',
+    elementId: 'text_1',
+    mark: 'underline',
+    ...anchored(anchorText),
+  }) as unknown as Action;
 
 const ids = (actions: readonly Action[]) => actions.map((action) => action.id);
 const speechTexts = (actions: readonly Action[]) =>
@@ -131,6 +140,38 @@ const ROWS: Row[] = [
     stored: [refer('R0'), speech('s0', 'Look.'), drawText('A', LATE), refer('R'), speech('s1')],
     placed: ['R0', 's0', 's1', 'A', 'R', 's1__cue1'],
     parts: ['Look.', ...PARTS.late],
+    split: 1,
+    dropped: [],
+  },
+  {
+    name: 'A anchored at c, a slide cue with no anchor, reference, text: the reference follows A past the cue',
+    stored: [drawText('A', LATE), mark('M'), refer('R'), speech('s1')],
+    placed: ['M', 's1', 'A', 'R', 's1__cue1'],
+    parts: PARTS.late,
+    split: 1,
+    dropped: [],
+  },
+  {
+    name: 'A anchored at c, reference 1, a slide cue, reference 2, text: both references follow A',
+    stored: [drawText('A', LATE), refer('R1'), mark('M'), refer('R2'), speech('s1')],
+    placed: ['M', 's1', 'A', 'R1', 'R2', 's1__cue1'],
+    parts: PARTS.late,
+    split: 1,
+    dropped: [],
+  },
+  {
+    name: 'A anchored at c2, a slide cue anchored at the earlier cut c1, reference, text: the reference takes A’s cut, not the cue’s',
+    stored: [drawText('A', LATE), mark('M', EARLY), refer('R'), speech('s1')],
+    placed: ['s1', 'M', 's1__cue1', 'A', 'R', 's1__cue2'],
+    parts: PARTS.both,
+    split: 2,
+    dropped: [],
+  },
+  {
+    name: 'A anchored in its own sentence, then a reference before the next one: the search never passes a speech',
+    stored: [drawText('A', LATE), speech('s0'), refer('R'), speech('s1', 'Next.')],
+    placed: ['s0', 'A', 's0__cue1', 'R', 's1'],
+    parts: [...PARTS.late, 'Next.'],
     split: 1,
     dropped: [],
   },

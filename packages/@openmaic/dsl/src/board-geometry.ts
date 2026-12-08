@@ -29,10 +29,13 @@ export const BOARD_BASE = { width: 1000, height: 562.5 } as const;
 /** The clear band kept below the lowest drawing when the board's height is derived. */
 export const BOARD_BOTTOM_MARGIN = 20.5;
 
-/** A stored drawing id, as the board guard mints it. */
-export const BOARD_ELEMENT_ID = /^wb_\d+$/;
+/**
+ * A stored drawing id, as the board guard mints it. The digits are the ASCII ones, written
+ * out so that the generated schema states the same set to a validator of any language.
+ */
+export const BOARD_ELEMENT_ID = /^wb_[0-9]+$/;
 /** A stored group id, as the board guard mints it. The two patterns never match each other. */
-export const BOARD_GROUP_ID = /^wbg_\d+$/;
+export const BOARD_GROUP_ID = /^wbg_[0-9]+$/;
 
 /** The drawing types that may carry `groupId`. */
 export const BOARD_GROUP_DRAWING_TYPES: readonly string[] = [
@@ -157,7 +160,9 @@ function discOf(operation: BoardOperation): BoardDisc | null {
  * - `part: 'label'`: the box of a labelled connector's label at its legacy place (an
  *   expandable-format board places it with {@link readableConnectorLabelBox}).
  *
- * `null` for anything else, and for a line or a marker with a number that is not finite.
+ * `null` for anything else, and for a drawing whose place is not a finite number: the `x`
+ * or `y` of a text, a formula or a table (the size estimate alone would put it at 0), or
+ * any number of a line or a marker.
  */
 export function geometryOf(
   operation: BoardOperation,
@@ -171,6 +176,7 @@ export function geometryOf(
   }
   const content = boardContentBox(operation);
   if (content) {
+    if (!finite(operation.x) || !finite(operation.y)) return null;
     const { x, y, width, height } = content;
     return { shape: 'box', box: { x, y, width, height } };
   }
@@ -280,6 +286,8 @@ export function strokeLengthInRegion(stroke: BoardStroke, region: BoardBox): num
   const right = region.x + region.width;
   const bottom = region.y + region.height;
   if (!(right >= left) || !(bottom >= top)) return 0;
+  const ends = [stroke.startX, stroke.startY, stroke.endX, stroke.endY];
+  if (![...ends, left, top, right, bottom].every(Number.isFinite)) return 0;
   const dx = stroke.endX - stroke.startX;
   const dy = stroke.endY - stroke.startY;
 
@@ -401,7 +409,7 @@ export function rigidMembersOf(group: readonly BoardMember[]): BoardMember[] {
  * The rigid hull of a group at one moment: the bounding box of the lines and markers in
  * `group` (the members on the board at that moment, at the place they have then), stroke
  * width and radius included. Connectors and connector labels are not part of it. `null`
- * for a group with no rigid member.
+ * for a group with no rigid member, and for one whose bounds are not finite.
  */
 export function rigidHullOf(group: readonly BoardMember[]): BoardBox | null {
   let left = Infinity;
@@ -441,7 +449,8 @@ export type BoardGroupVerdict =
  * of their own, so two diagrams are compared by their rigid hulls; one lone line or marker
  * is compared with the other group's hull as the region, with no inset. The rule reads the
  * number of rigid members only, so it gives the same answer on a second pass. It is never
- * applied inside one group.
+ * applied inside one group. A hull that cannot be formed (a number that is not finite) is
+ * no diagram to compare: no test applies.
  */
 export function groupPairVerdict(
   a: readonly BoardMember[],
@@ -450,7 +459,10 @@ export function groupPairVerdict(
   const rigidA = rigidMembersOf(a);
   const rigidB = rigidMembersOf(b);
   if (rigidA.length >= 2 && rigidB.length >= 2) {
-    return { test: 'hull-hull', material: hullsOverlap(rigidHullOf(a)!, rigidHullOf(b)!) };
+    const hullA = rigidHullOf(a);
+    const hullB = rigidHullOf(b);
+    if (!hullA || !hullB) return { test: 'none', material: false };
+    return { test: 'hull-hull', material: hullsOverlap(hullA, hullB) };
   }
   const [lone, diagram] =
     rigidA.length === 1 && rigidB.length >= 2
@@ -459,7 +471,8 @@ export function groupPairVerdict(
         ? [rigidB[0]!, a]
         : [null, null];
   if (!lone || !diagram) return { test: 'none', material: false };
-  const hull = rigidHullOf(diagram)!;
+  const hull = rigidHullOf(diagram);
+  if (!hull) return { test: 'none', material: false };
   const geometry = lone.geometry!;
   const material =
     geometry.shape === 'stroke'

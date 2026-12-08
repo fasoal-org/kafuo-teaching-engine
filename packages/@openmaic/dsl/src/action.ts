@@ -420,16 +420,17 @@ export interface BoardFormation {
 }
 
 /**
- * The stored id of a lecture board drawing, minted by the board guard.
+ * The stored id of a lecture board drawing, minted by the board guard. The pattern names
+ * the ASCII digits, so a schema validator of any language reads the same set.
  *
- * @pattern ^wb_\d+$
+ * @pattern ^wb_[0-9]+$
  */
 export type BoardElementId = string;
 
 /**
  * The stored id of a lecture board group, minted by the board guard.
  *
- * @pattern ^wbg_\d+$
+ * @pattern ^wbg_[0-9]+$
  */
 export type BoardGroupId = string;
 

@@ -626,6 +626,8 @@ describe('applyBoardEvent', () => {
     const state = land(emptyBoardState(), text('wb_1', Number.NaN));
     expect([...state.live.keys()]).toEqual(['wb_1']);
     expect(state.live.get('wb_1')!.box).toBeNull();
+    // Its box and its shape agree: no place, so no shape (never a box at the origin).
+    expect(state.live.get('wb_1')!.geometry).toBeNull();
     expect(state.extent).toBe(562.5);
     expect(state.view).toBe(0);
     expect(state.events).toEqual([{ index: 0, target: null, extent: 562.5, view: 0 }]);

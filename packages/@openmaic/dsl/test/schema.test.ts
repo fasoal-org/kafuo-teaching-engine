@@ -147,8 +147,9 @@ describe('generated JSON Schema — the lecture board additions', () => {
   const text = { id: 'd', type: 'wb_draw_text', content: 'x', x: 40, y: 60 };
 
   it('states the two id patterns and the minimum length, the same as the validator', () => {
-    expect(definitions.BoardElementId).toMatchObject({ type: 'string', pattern: '^wb_\\d+$' });
-    expect(definitions.BoardGroupId).toMatchObject({ type: 'string', pattern: '^wbg_\\d+$' });
+    // The ASCII digits are written out: `\d` is a wider set in some schema validators.
+    expect(definitions.BoardElementId).toMatchObject({ type: 'string', pattern: '^wb_[0-9]+$' });
+    expect(definitions.BoardGroupId).toMatchObject({ type: 'string', pattern: '^wbg_[0-9]+$' });
     expect(definitions.BoardElementId).toMatchObject({ pattern: BOARD_ELEMENT_ID.source });
     expect(definitions.BoardGroupId).toMatchObject({ pattern: BOARD_GROUP_ID.source });
     expect(definitions.WbReferAction!.properties!.elementIds).toMatchObject({
@@ -200,6 +201,13 @@ describe('generated JSON Schema — the lecture board additions', () => {
       { id: 'r', type: 'wb_refer', elementIds: ['wb_1'], groupId: 'wbg_1' },
       false,
     ],
+    [
+      'wb_refer with Arabic-Indic digits',
+      { id: 'r', type: 'wb_refer', elementIds: ['wb_١٢'] },
+      false,
+    ],
+    ['a drawing with a full-width digit in its groupId', { ...text, groupId: 'wbg_１' }, false],
+    ['wb_refer with a null item', { id: 'r', type: 'wb_refer', elementIds: [null] }, false],
   ])('the schema and validateAction agree: %s', (_name, action, valid) => {
     expect(v(action)).toBe(valid);
     expect(validateAction(action).valid).toBe(valid);

@@ -189,9 +189,9 @@ const GROUP_DRAWING_TYPES: ReadonlySet<unknown> = new Set(BOARD_GROUP_DRAWING_TY
  * two cannot drift apart.
  *
  * - `wb_refer.elementIds`: an array with at least one item, every item a string that
- *   matches `^wb_\d+$`. Duplicates are valid.
+ *   matches `^wb_[0-9]+$`. Duplicates are valid; a hole in the list is not an item.
  * - `groupId` on one of the five drawing types that may carry it: absent, or a string that
- *   matches `^wbg_\d+$`.
+ *   matches `^wbg_[0-9]+$`.
  * - `groupId` on any other action: absent.
  *
  * A `groupId` is present when its key holds anything other than `undefined`, `null`
@@ -214,14 +214,16 @@ export function boardContractIssues(
         message: 'wb_refer action field `elementIds` must be an array with at least one id',
       });
     } else {
-      ids.forEach((id, index) => {
-        if (typeof id === 'string' && BOARD_ELEMENT_ID.test(id)) return;
+      // By index, so that a hole of a sparse list is read (as `undefined`) and refused.
+      for (let index = 0; index < ids.length; index += 1) {
+        const id: unknown = ids[index];
+        if (typeof id === 'string' && BOARD_ELEMENT_ID.test(id)) continue;
         issues.push({
           field: 'elementIds',
           path: `/elementIds/${index}`,
           message: `wb_refer action field \`elementIds\` items must be strings matching ${BOARD_ELEMENT_ID.source}`,
         });
-      });
+      }
     }
   }
   const groupId = action.groupId;
