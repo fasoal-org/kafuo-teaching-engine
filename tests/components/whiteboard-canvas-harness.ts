@@ -426,3 +426,23 @@ export const boardLine = (
     points: ['', ''],
     ...extra,
   }) as unknown as PPTElement;
+
+/** The paths the lecture's shape executor stores, in its 1000 × 1000 view box. */
+export const CIRCLE_PATH = 'M 500 0 A 500 500 0 1 1 499 0 Z';
+export const TRIANGLE_PATH = 'M 500 0 L 1000 1000 L 0 1000 Z';
+
+/** A filled shape 200 wide from `top` down `height` units, at x 300. */
+export const boardShape = (id: string, top: number, height: number, path: string): PPTElement =>
+  ({
+    id,
+    type: 'shape',
+    viewBox: [1000, 1000],
+    path,
+    left: 300,
+    top,
+    width: 200,
+    height,
+    rotate: 0,
+    fill: '#5b9bd5',
+    fixedRatio: false,
+  }) as unknown as PPTElement;

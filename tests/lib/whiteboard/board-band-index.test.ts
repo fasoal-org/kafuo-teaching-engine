@@ -8,7 +8,7 @@
  * stress cases are test inputs, not limits.
  */
 import { describe, expect, it } from 'vitest';
-import type { PPTElement, PPTLineElement, PPTTableElement } from '@openmaic/dsl';
+import type { PPTElement, PPTLineElement, PPTShapeElement, PPTTableElement } from '@openmaic/dsl';
 
 import {
   BOARD_BAND,
@@ -116,6 +116,7 @@ const line = (
 
 const RECTANGLE = 'M 0 0 L 1000 0 L 1000 1000 L 0 1000 Z';
 const CIRCLE = 'M 500 0 A 500 500 0 1 1 499 0 Z';
+const TRIANGLE = 'M 500 0 L 1000 1000 L 0 1000 Z';
 
 const shape = (id: string, top: number, height: number, path = RECTANGLE, width = 200) =>
   ({
@@ -279,6 +280,38 @@ describe('the span of an element', () => {
     expect(boardElementSpan(long)).toEqual({ top: 300, bottom: 505 });
     // Five rows of at least 36 in a box of 100.
     expect(boardElementSpan(table('c', 1000, 100, 5))).toEqual({ top: 1000, bottom: 1180 });
+  });
+
+  it('counts a line for every paragraph, list item, line break and div of a text', () => {
+    const spanOf = (content: string) => boardElementSpan(text('a', 0, 100, { content }));
+    // Forty paragraphs of two characters at 18 px in a box 100 high: forty lines, not the
+    // one line their eighty characters would make. 40 × 18 × 1.5 + 40 × 5 + 20 = 1300.
+    const many = '<p style="font-size: 18px;">اب</p>'.repeat(40);
+    expect(spanOf(many)).toEqual({ top: 0, bottom: 1300 });
+    // Its lines between 1126 and 1300 are on screen at 1126 … 1688.5 (bands 2 … 3,
+    // rendered 1 … 4): the text is registered in bands 0 … 2 and is found.
+    const range = boardRenderedRange(1126, 1688.5);
+    expect(range).toMatchObject({ first: 1, last: 4 });
+    const index = buildBoardBandIndex([text('many', 0, 100, { content: many })]);
+    expect(boardBandIndexDump(index).bands.map(([band]) => band)).toEqual([0, 1, 2]);
+    expect(found(index, range.first, range.last)).toEqual(['many']);
+    // Three lines in one paragraph: 3 × 18 × 1.5 + 5 + 20 = 106.
+    expect(spanOf('<p style="font-size: 18px;">a<br>b<br/>c</p>')).toEqual({ top: 0, bottom: 106 });
+    // Two list items, then two divs, at the 16 px default: 2 × 16 × 1.5 + 5 + 20 = 73.
+    expect(
+      boardElementSpan(text('b', 0, 10, { content: '<ul><li>x</li><li>y</li></ul>' })),
+    ).toEqual({ top: 0, bottom: 73 });
+    expect(boardElementSpan(text('c', 0, 10, { content: '<div>one</div><div>two</div>' }))).toEqual(
+      {
+        top: 0,
+        bottom: 73,
+      },
+    );
+    // A tag that only starts with the same letter is not a block: one line, 16 × 1.5 + 5 + 20.
+    expect(boardElementSpan(text('d', 0, 10, { content: '<pre>x</pre>' }))).toEqual({
+      top: 0,
+      bottom: 49,
+    });
   });
 
   it('is null when a number it is formed from is not finite', () => {
@@ -526,9 +559,11 @@ describe('the projection of one element', () => {
       latex('tallf', 562.5 - 6000 + shift, 14000),
       table('rows', -20000 + shift, 60000, 6),
       shape('band', -8000 + shift, 30000),
+      shape('disc', -8000 + shift, 30000, CIRCLE),
+      shape('tri', -8000 + shift, 30000, TRIANGLE),
     ];
     const reference = content(0).map((original) => projectBoardElement(original, window(0, 3), 0));
-    expect(reference.map((projection) => projection.kind)).toEqual(Array(7).fill('element'));
+    expect(reference.map((projection) => projection.kind)).toEqual(Array(9).fill('element'));
     for (const bands of [10, 1000, 1_000_000]) {
       const shift = bands * B;
       const shifted = content(shift).map((original) =>
@@ -666,6 +701,28 @@ describe('the projection of one element', () => {
       expect(projectBoardElement(tall, window(30, 33), 30 * B)).toEqual({ kind: 'outside' });
     });
 
+    it('keeps a formula’s scale while the formula as drawn is no higher than the bounded size', () => {
+      // The renderer's fit (`BaseLatexElement`): the smaller of width ÷ natural width and
+      // height ÷ natural height. The stored box is 400 × 20000, the fragment's 400 × 4500.
+      const stored = latex('tall', 1000, 20000);
+      const local = element(projectBoardElement(stored, window(17, 20), 17 * B)) as {
+        width: number;
+        height: number;
+      };
+      const fit = (box: { width: number; height: number }, natural: [number, number]) =>
+        Math.min(box.width / natural[0], box.height / natural[1]);
+      const whole = stored as unknown as { width: number; height: number };
+      // A wide formula, 800 × 120: fitted by its width, 0.5, in both boxes.
+      expect([fit(whole, [800, 120]), fit(local, [800, 120])]).toEqual([0.5, 0.5]);
+      // A narrow one, 100 × 1000: fitted by its width, 4, drawn 4000 high. The same.
+      expect([fit(whole, [100, 1000]), fit(local, [100, 1000])]).toEqual([4, 4]);
+      // The recorded limitation: a formula drawn higher than 4500 is fitted to the bounded
+      // box and drawn smaller. 100 × 1500 at 4 is 6000 high: the fragment gives 3.
+      expect([fit(whole, [100, 1500]), fit(local, [100, 1500])]).toEqual([4, 3]);
+      // 40 × 4000, fitted by the stored height at 5 (20000 high): the fragment gives 1.125.
+      expect([fit(whole, [40, 4000]), fit(local, [40, 4000])]).toEqual([5, 1.125]);
+    });
+
     it('draws the rows of a table that meet the window, at their computed boundaries', () => {
       // Four rows share 40000 units: 10000 each, boundaries at 10000, 20000, 30000.
       const tall = table('tall', 0, 40000, 4) as PPTTableElement;
@@ -701,18 +758,50 @@ describe('the projection of one element', () => {
       // 200 rows of 40 units: 8000 high.
       const long = table('long', 1000, 8000, 200) as PPTTableElement;
       const local = element(projectBoardElement(long, window(5, 8), 5 * B)) as PPTTableElement;
-      // Cut 2748.5 … 5126.5: rows 44 (2760 … 2800) to 102 (5080 … 5120) are whole; rows 43
-      // and 103 are cut outside their middle and drawn empty.
-      expect(local.data).toHaveLength(61);
-      expect(local.data[0]![0]).toMatchObject({ id: 'long-43-0', text: '' });
-      expect(local.data[1]![0]).toMatchObject({ id: 'long-44-0', text: 'r44' });
-      expect(local.data[59]![0]).toMatchObject({ id: 'long-102-0', text: 'r102' });
-      expect(local.data[60]![0]).toMatchObject({ id: 'long-103-0', text: '' });
-      expect(local.rowHeights!.slice(1, 60).every((height) => Math.abs(height - 40) < 1e-9)).toBe(
-        true,
-      );
-      expect(local.top + 5 * B).toBeCloseTo(2748.5, 9);
-      expect(local.height).toBeCloseTo(2378, 9);
+      // Cut 2748.5 … 5126.5: rows 44 (2760 … 2800) to 102 (5080 … 5120) are whole. The cut
+      // leaves 11.5 units of row 43 and 6.5 of row 103, less than the row minimum of 36:
+      // both are left out, and the fragment starts at the boundary under row 43, 2760.
+      expect(local.data).toHaveLength(59);
+      expect(local.data[0]![0]).toMatchObject({ id: 'long-44-0', text: 'r44' });
+      expect(local.data[58]![0]).toMatchObject({ id: 'long-102-0', text: 'r102' });
+      expect(local.rowHeights!.every((height) => Math.abs(height - 40) < 1e-9)).toBe(true);
+      expect(local.top + 5 * B).toBeCloseTo(2760, 9);
+      expect(local.height).toBeCloseTo(2360, 9);
+      // The fragment still covers the window, 2812.5 … 5062.5.
+      expect(local.top + 5 * B).toBeLessThanOrEqual(2812.5);
+      expect(local.top + local.height + 5 * B).toBeGreaterThanOrEqual(5062.5);
+    });
+
+    it('leaves out a cut row thinner than the row minimum, and keeps one that is not', () => {
+      // Rows of 1000 units from y 0. Bands 2 … 5: 1125 … 3375, cut 1061 … 3439.
+      const rows = table('rows', 0, 8000, 8) as PPTTableElement;
+      const kept = element(projectBoardElement(rows, window(2, 5), 2 * B)) as PPTTableElement;
+      // Row 1 (1000 … 2000) has its middle, 1500, in the window: it is whole, with its
+      // text. The cut leaves 439 units of row 3 (3000 … 4000), more than the row minimum of
+      // 36: it is drawn, without its text, which is at 3500.
+      expect(kept.data.map((row) => [row[0]!.id, row[0]!.text])).toEqual([
+        ['rows-1-0', 'r1'],
+        ['rows-2-0', 'r2'],
+        ['rows-3-0', ''],
+      ]);
+      expect(kept.rowHeights).toEqual([1000, 1000, 439]);
+      expect(kept.top + 2 * B).toBe(1000);
+      // The same table from y 430 (boundaries at 430, 1430, 2430, 3430): the cut leaves 369
+      // units of its first row, drawn empty, and 9 units of the row that starts at 3430,
+      // which is left out. The fragment ends at that boundary, below the window's 3375.
+      const lower = { ...rows, top: 430, height: 8000 } as PPTTableElement;
+      const thin = element(projectBoardElement(lower, window(2, 5), 2 * B)) as PPTTableElement;
+      expect(thin.data.map((row) => row[0]!.id)).toEqual(['rows-0-0', 'rows-1-0', 'rows-2-0']);
+      expect(thin.rowHeights).toEqual([369, 1000, 1000]);
+      expect(thin.top + thin.height + 2 * B).toBe(3430);
+      // And from y 80 (boundaries at 80, 1080, 2080, 3080): the cut leaves 19 units of the
+      // row that ends at 1080, which is left out. The fragment starts at that boundary,
+      // above the window's 1125, so no visible row is pushed down by a sliver.
+      const higher = { ...rows, top: 80, height: 8000 } as PPTTableElement;
+      const start = element(projectBoardElement(higher, window(2, 5), 2 * B)) as PPTTableElement;
+      expect(start.data.map((row) => row[0]!.id)).toEqual(['rows-1-0', 'rows-2-0', 'rows-3-0']);
+      expect(start.top + 2 * B).toBe(1080);
+      expect(start.rowHeights).toEqual([1000, 1000, 359]);
     });
 
     it('has no fragment for a table whose rows cannot be left out', () => {
@@ -743,7 +832,7 @@ describe('the projection of one element', () => {
       expect((element(upper) as PPTTableElement).data[0]![1]!.id).toBe('truth-0-1');
     });
 
-    it('cuts a filled rectangle to the window and has no fragment for another shape', () => {
+    it('cuts a filled rectangle to the window', () => {
       const band = shape('band', 1000, 20000);
       const local = element(projectBoardElement(band, window(10, 13), 10 * B));
       expect(local).toEqual({
@@ -753,9 +842,173 @@ describe('the projection of one element', () => {
       });
       const start = element(projectBoardElement(band, window(1, 4), B));
       expect(start).toEqual({ ...band, top: 437.5, height: 2250 + BOARD_FRAGMENT_PAD - 437.5 });
-      expect(
-        projectBoardElement(shape('disc', 1000, 20000, CIRCLE), window(10, 13), 10 * B),
-      ).toEqual({ kind: 'unrepresentable' });
+    });
+
+    /** Every number of a path, in order. */
+    const numbers = (path: string): number[] => (path.match(/-?[0-9.]+/g) ?? []).map(Number);
+    /** A path with its numbers taken out: the commands alone. */
+    const commands = (path: string): string => path.replace(/-?[0-9.]+/g, '#');
+    const close = (actual: number[], expected: number[]): void => {
+      expect(actual).toHaveLength(expected.length);
+      actual.forEach((value, at) => expect(value, `number ${at}`).toBeCloseTo(expected[at]!, 5));
+    };
+
+    it('draws a triangle as the polygon between the two cuts', () => {
+      // 200 wide and 20000 high from y 1000: the apex at (100, 0), the base from (0, 20000)
+      // to (200, 20000). At a height y below the apex its sides are at 100 ∓ y ÷ 200.
+      const tri = shape('tri', 1000, 20000, TRIANGLE) as PPTShapeElement;
+      Object.freeze(tri);
+      // Bands 10 … 13, cut at 5561 and 7939: 4561 and 6939 below the apex. The sides are
+      // at 100 ∓ 22.805 there, and at 100 ∓ 34.695.
+      const middle = element(projectBoardElement(tri, window(10, 13), 10 * B)) as PPTShapeElement;
+      expect(middle).toEqual({
+        ...tri,
+        top: -64,
+        height: 2378,
+        viewBox: [200, 2378],
+        path: middle.path,
+      });
+      expect(commands(middle.path)).toBe('M # # L # # L # # L # # Z');
+      close(numbers(middle.path), [122.805, 0, 134.695, 2378, 65.305, 2378, 77.195, 0]);
+
+      // The apex is in bands 1 … 4: the box starts at local 437.5 and is cut 1876.5 below
+      // it, where the sides are at 100 ∓ 9.3825. A smaller triangle with the same apex.
+      const apex = element(projectBoardElement(tri, window(1, 4), B)) as PPTShapeElement;
+      expect([apex.top, apex.height, apex.viewBox]).toEqual([437.5, 1876.5, [200, 1876.5]]);
+      expect(commands(apex.path)).toBe('M # # L # # L # # Z');
+      close(numbers(apex.path), [100, 0, 109.3825, 1876.5, 90.6175, 1876.5]);
+
+      // The base is in bands 35 … 38 (from 19687.5): the cut is 18623.5 below the apex,
+      // where the sides are at 100 ∓ 93.1175, and the base, at 20000, is the shape's own.
+      const base = element(projectBoardElement(tri, window(35, 38), 35 * B)) as PPTShapeElement;
+      expect([base.top, base.height, base.viewBox]).toEqual([-64, 1376.5, [200, 1376.5]]);
+      close(numbers(base.path), [193.1175, 0, 200, 1376.5, 0, 1376.5, 6.8825, 0]);
+
+      expect(projectBoardElement(tri, window(40, 43), 40 * B)).toEqual({ kind: 'outside' });
+    });
+
+    it('draws a flipped triangle from its own geometry, not by turning the fragment', () => {
+      // Turned upside down: the base from (0, 0) to (200, 0), the apex at (100, 20000). At
+      // the first cut, 1876.5 down, the sides are at 9.3825 and 190.6175.
+      const tri = { ...shape('tri', 1000, 20000, TRIANGLE), flipV: true } as PPTShapeElement;
+      const top = element(projectBoardElement(tri, window(1, 4), B)) as PPTShapeElement;
+      close(numbers(top.path), [190.6175, 1876.5, 200, 0, 0, 0, 9.3825, 1876.5]);
+      expect(top).not.toHaveProperty('flipV');
+      expect(top.fill).toBe(tri.fill);
+    });
+
+    /**
+     * The centre of an SVG arc `A rx ry 0 large sweep` from one point to another, and the
+     * angles it starts at and sweeps (SVG 1.1 implementation notes, F.6.5, no rotation).
+     */
+    function arcOf(x1: number, y1: number, arc: number[]) {
+      const [rx, ry, , large, sweep, x2, y2] = arc as [
+        number,
+        number,
+        number,
+        number,
+        number,
+        number,
+        number,
+      ];
+      const dx = (x1 - x2) / 2;
+      const dy = (y1 - y2) / 2;
+      const ratio =
+        (rx * rx * ry * ry - rx * rx * dy * dy - ry * ry * dx * dx) /
+        (rx * rx * dy * dy + ry * ry * dx * dx);
+      const k = (large !== sweep ? 1 : -1) * Math.sqrt(Math.max(0, ratio));
+      const cx = k * ((rx * dy) / ry) + (x1 + x2) / 2;
+      const cy = k * -((ry * dx) / rx) + (y1 + y2) / 2;
+      const angle = (x: number, y: number) => Math.atan2((y - cy) / ry, (x - cx) / rx);
+      let swept = angle(x2, y2) - angle(x1, y1);
+      if (sweep === 1 && swept < 0) swept += 2 * Math.PI;
+      if (sweep === 0 && swept > 0) swept -= 2 * Math.PI;
+      return { cx, cy, start: angle(x1, y1), swept };
+    }
+
+    it('draws a circle as the part of its ellipse between the two cuts: two arcs and two chords', () => {
+      // The stored path is an arc of radius 500 from (500, 0) round to (499, 0) in a
+      // 1000 × 1000 box: a circle about (499.5, 499.99975). Over a box 200 wide and 20000
+      // high it is an ellipse about (99.9, 9999.995) with the radii 100 and 10000.
+      const disc = shape('disc', 1000, 20000, CIRCLE) as PPTShapeElement;
+      Object.freeze(disc);
+      // Bands 10 … 13: the cuts are 4561 and 6939 below the top of the box.
+      //   (4561 − 9999.995) ÷ 10000 = −0.5438995, and 100 × √(1 − 0.5438995²) = 83.915036
+      //   (6939 − 9999.995) ÷ 10000 = −0.3060995, and 100 × √(1 − 0.3060995²) = 95.199953
+      // so the chords run 99.9 ∓ 83.915036 and 99.9 ∓ 95.199953.
+      const middle = element(projectBoardElement(disc, window(10, 13), 10 * B)) as PPTShapeElement;
+      expect(middle).toEqual({
+        ...disc,
+        top: -64,
+        height: 2378,
+        viewBox: [200, 2378],
+        path: middle.path,
+      });
+      expect(commands(middle.path)).toBe('M # # L # # A # # # # # # # L # # A # # # # # # # Z');
+      const drawn = numbers(middle.path);
+      close(
+        drawn,
+        [
+          15.984964, 0, 183.815036, 0, 100, 10000, 0, 0, 1, 195.099953, 2378, 4.700047, 2378, 100,
+          10000, 0, 0, 1, 15.984964, 0,
+        ],
+      );
+      // Each arc is an arc of the stored ellipse (its centre is 5438.995 below the first
+      // cut), the short way round and clockwise: down the right side, then up the left.
+      const right = arcOf(drawn[2]!, drawn[3]!, drawn.slice(4, 11));
+      const left = arcOf(drawn[11]!, drawn[12]!, drawn.slice(13, 20));
+      for (const arc of [right, left]) {
+        expect(arc.cx).toBeCloseTo(99.9, 5);
+        expect(arc.cy).toBeCloseTo(9999.995 - 4561, 5);
+        expect(arc.swept).toBeGreaterThan(0);
+        expect(arc.swept).toBeLessThan(Math.PI);
+      }
+      // Right of the centre the angle is within a quarter turn of 0; left of it, beyond.
+      expect(Math.abs(right.start)).toBeLessThan(Math.PI / 2);
+      expect(Math.abs(right.start + right.swept)).toBeLessThan(Math.PI / 2);
+      expect(Math.abs(left.start)).toBeGreaterThan(Math.PI / 2);
+      expect(Math.abs(left.start + left.swept)).toBeGreaterThan(Math.PI / 2);
+    });
+
+    it('starts a circle’s fragment at the two top points of the stored path', () => {
+      const disc = shape('disc', 1000, 20000, CIRCLE) as PPTShapeElement;
+      // Bands 1 … 4: the box starts at local 437.5, in the window, and is cut 1876.5 below.
+      // The stored path starts at (500, 0) and ends at (499, 0): 100 and 99.8 in this box.
+      //   (1876.5 − 9999.995) ÷ 10000 = −0.8123495, and 100 × √(1 − 0.8123495²) = 58.317089
+      const top = element(projectBoardElement(disc, window(1, 4), B)) as PPTShapeElement;
+      expect([top.top, top.height, top.viewBox]).toEqual([437.5, 1876.5, [200, 1876.5]]);
+      close(
+        numbers(top.path),
+        [
+          99.8, 0, 100, 0, 100, 10000, 0, 0, 1, 158.217089, 1876.5, 41.582911, 1876.5, 100, 10000,
+          0, 0, 1, 99.8, 0,
+        ],
+      );
+      expect(projectBoardElement(disc, window(40, 43), 40 * B)).toEqual({ kind: 'outside' });
+    });
+
+    it('has no fragment for a shape whose ink cannot be cut to a box', () => {
+      const unrepresentable = { kind: 'unrepresentable' };
+      const star = shape(
+        'star',
+        1000,
+        20000,
+        'M 500 0 L 650 350 L 1000 400 L 750 650 L 800 1000 L 500 800 L 200 1000 L 250 650 L 0 400 L 350 350 Z',
+      );
+      expect(projectBoardElement(star, window(10, 13), 10 * B)).toEqual(unrepresentable);
+      const disc = shape('disc', 1000, 20000, CIRCLE);
+      const written = { ...disc, text: { content: '<p>x</p>', align: 'middle' } } as PPTElement;
+      expect(projectBoardElement(written, window(10, 13), 10 * B)).toEqual(unrepresentable);
+      const shaded = { ...disc, gradient: { type: 'linear', colors: [], rotate: 0 } } as PPTElement;
+      expect(projectBoardElement(shaded, window(10, 13), 10 * B)).toEqual(unrepresentable);
+      const turned = { ...disc, rotate: 30 } as PPTElement;
+      expect(projectBoardElement(turned, window(10, 13), 10 * B)).toEqual(unrepresentable);
+      // The same shape at an ordinary size is drawn as stored.
+      const small = { ...star, height: 300 } as PPTElement;
+      expect(element(projectBoardElement(small, window(1, 4), B))).toEqual({
+        ...small,
+        top: 437.5,
+      });
     });
 
     it('never gives the renderer a height or an offset beyond the window and the bounded size', () => {

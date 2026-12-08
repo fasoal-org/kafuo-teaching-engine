@@ -91,8 +91,11 @@ import { useCanvasStore } from '@/lib/store/canvas';
 import { buildBoardBandIndex } from '@/lib/whiteboard/board-band-index';
 
 import {
+  CIRCLE_PATH,
+  TRIANGLE_PATH,
   boardLatex,
   boardLine,
+  boardShape,
   boardTable,
   boardText,
   doubleClick,
@@ -152,6 +155,12 @@ const ids = (from: number, to: number, prefix = 'e'): string[] =>
   Array.from({ length: to - from + 1 }, (_, k) => `${prefix}${from + k}`);
 
 const transformOf = (mounted: Mounted): string => layerOf(mounted.container)!.style.transform;
+
+/** The empty board's note, when it is drawn. */
+const noteOf = (mounted: Mounted): HTMLElement | undefined =>
+  [...mounted.container.querySelectorAll<HTMLElement>('[data-motion-initial]')].find((node) =>
+    node.textContent!.includes('whiteboard.ready'),
+  );
 
 /** A ladder board of 20,000 units seen at `view`, with the container 1000 × 562.5. */
 async function ladderAt(view: number, state: { navigable?: boolean } = {}): Promise<Mounted> {
@@ -364,6 +373,8 @@ describe('no growth with the extent', () => {
       boardText('box', shift - 9000, 40000, { fill: '#fef3c7', left: 880, width: 100 }),
       boardLatex('tallf', shift + B - 6000, 14000),
       boardTable('rows', shift - 20000, 60000, 6),
+      boardShape('disc', shift - 8000, 30000, CIRCLE_PATH),
+      boardShape('tri', shift - 8000, 30000, TRIANGLE_PATH),
       boardText('below', shift + 2900),
     ]) {
       addLectureBoardElement(element);
@@ -407,17 +418,78 @@ describe('no growth with the extent', () => {
       'box',
       'tallf',
       'rows',
+      'disc',
+      'tri',
     ]);
     const local = (id: string) =>
       JSON.parse(near.elements.find(([name]) => name === id)![2] as string) as {
         top: number;
         height?: number;
+        viewBox?: [number, number];
       };
     expect(local('t').top).toBe(687.5);
     expect(local('f').top).toBe(837.75);
+    // The circle and the triangle are 30,000 units high: each is drawn as its part between
+    // the two cuts, 64 units outside the four bands, in a view box of that size.
+    for (const id of ['disc', 'tri']) {
+      expect(local(id)).toMatchObject({ top: -64, height: 2378, viewBox: [200, 2378] });
+    }
+    // Every wrapper is scaled about the middle of the teaching window: 1200 + 281.25,
+    // which is 918.75 from the origin, less the sheet's border.
+    expect(new Set(near.elements.map(([, , , style]) => style))).toEqual(
+      new Set(['transform-origin: 499px 917.75px;']),
+    );
 
     expect(await capture(1000)).toEqual(near);
     expect(await capture(1_000_000)).toEqual(near);
+  });
+
+  /** The empty board's note, and the layer it is in, as the browser is given them. */
+  async function captureEmpty(bands: number) {
+    const shift = bands * B;
+    endLectureBoard();
+    openExpandableBoard(SCENE, { extent: shift + 3000, view: shift + 1200 });
+    const mounted = await mount();
+    const note = noteOf(mounted);
+    const result = {
+      layer: layerOf(mounted.container)!.style.cssText,
+      sheet: sheetOf(mounted.container)!.style.cssText,
+      note: note ? note.style.cssText : null,
+    };
+    await act(async () => mounted.root.unmount());
+    mounts.splice(mounts.indexOf(mounted), 1);
+    return result;
+  }
+
+  it('gives the empty board’s note the same place ten, a thousand and a million bands lower', async () => {
+    const near = await captureEmpty(10);
+    // The teaching window starts 637.5 below the origin, and is 562.5 high.
+    expect(near.note).toContain('top: 637.5px');
+    expect(near.note).toContain('height: 562.5px');
+    expect(await captureEmpty(1000)).toEqual(near);
+    expect(await captureEmpty(1_000_000)).toEqual(near);
+  });
+
+  it('does not draw the note where the viewer has panned away from the teaching view', async () => {
+    // An empty board that kept a height of a million bands, seen from its top, paused.
+    openExpandableBoard(SCENE, { extent: 1_000_000 * B, view: 1200, navigable: true });
+    const mounted = await mount();
+    expect(noteOf(mounted)!.style.top).toBe('637.5px');
+    // A pan to the far end: the note would be a million bands above the origin.
+    await drag(mounted.container, 0, -1e12);
+    expect(noteOf(mounted)).toBeUndefined();
+    const numbers = [
+      layerOf(mounted.container)!.style.cssText,
+      sheetOf(mounted.container)!.style.cssText,
+    ]
+      .join(' ')
+      .match(/-?[0-9]+(\.[0-9]+)?/g)!
+      .map(Number);
+    expect(Math.max(...numbers.map(Math.abs))).toBeLessThanOrEqual(2250);
+    // Back at the teaching view (a double-click), the note is drawn again, at its place.
+    await doubleClick(mounted.container);
+    await later(450);
+    expect(noteOf(mounted)!.style.top).toBe('637.5px');
   });
 
   it('gives the browser no number that grows with the board: a million bands down, all are small', async () => {
@@ -1148,29 +1220,167 @@ describe('the legacy branch and the tutor board', () => {
   });
 });
 
+describe('the point an element’s motion is scaled about', () => {
+  const pivotOf = (mounted: Mounted): string =>
+    probesOf(mounted.container)[0]!.wrapper.style.transformOrigin;
+  /** Where that point is on screen: the layer's place, the content's offset, the point. */
+  function pivotOnScreen(mounted: Mounted): { x: number; y: number } {
+    const at = placeOf(transformOf(mounted));
+    const [x, y] = pivotOf(mounted).split(' ').map(Number.parseFloat) as [number, number];
+    return { x: at.x + at.scale * (1 + x), y: at.y + at.scale * (1 + y) };
+  }
+
+  it('is the middle of the base sheet for a legacy-format board, as on the legacy branch', async () => {
+    // The legacy wrapper fills the sheet inside its border, 998 × 560.5, and is scaled
+    // about its own middle: (499, 280.25) from the border, (500, 281.25) on the sheet.
+    openLectureBoard(SCENE);
+    addLectureBoardElement(boardText('a', 40));
+    const legacy = await mount();
+    expect(probesOf(legacy.container)[0]!.wrapper.style.transformOrigin).toBe('');
+    expect(probesOf(legacy.container)[0]!.wrapper.className).toBe('absolute inset-0');
+    await act(async () => legacy.root.unmount());
+    mounts.splice(mounts.indexOf(legacy), 1);
+
+    // The same board on the expandable runtime: extent 562.5, view 0, origin −562.5. The
+    // sheet's middle, y 281.25, is 843.75 from the origin, less the border.
+    useCanvasStore.setState({ lectureBoard: { ...record(), runtime: 'expandable' } });
+    const mounted = await mount();
+    expect(pivotOf(mounted)).toBe('499px 842.75px');
+    expect(pivotOnScreen(mounted)).toEqual({ x: 500, y: 281.25 });
+
+    // In a container the sheet does not fill (500 × 900: scale 0.5, inset 309.375) the
+    // point is still the sheet's middle: (250, 309.375 + 140.625).
+    await resizeContainer(500, 900);
+    expect(pivotOf(mounted)).toBe('499px 1967.75px');
+    expect(pivotOnScreen(mounted)).toEqual({ x: 250, y: 450 });
+  });
+
+  it('is the middle of the teaching window at views 700 and 1126, whatever the bands are', async () => {
+    openExpandableBoard(SCENE, { extent: 3000, view: 700 });
+    addLectureBoardElement(boardText('a', 900));
+    const mounted = await mount();
+    // 700 … 1262.5: bands 1 … 2, rendered 0 … 3, origin 0. The window's middle is 981.25.
+    expect(pivotOf(mounted)).toBe('499px 980.25px');
+    expect(pivotOnScreen(mounted)).toEqual({ x: 500, y: 281.25 });
+
+    await write(() => setLectureBoardView(1126));
+    await later(450);
+    // 1126 … 1688.5: bands 2 … 3, rendered 1 … 4, origin 562.5. The middle is 1407.25,
+    // which is 844.75 from the origin: the range's own middle is 1125 from it.
+    expect(transformOf(mounted)).toBe('translate(0px, -563.5px) scale(1)');
+    expect(pivotOf(mounted)).toBe('499px 843.75px');
+    expect(pivotOnScreen(mounted)).toEqual({ x: 500, y: 281.25 });
+    expect(layerOf(mounted.container)!.style.height).toBe('2250px');
+  });
+
+  it('is a place on the board: a re-base does not move it, and a far pan keeps it near the origin', async () => {
+    openExpandableBoard(SCENE, { extent: 20000, view: 1126, navigable: true });
+    ladder(100);
+    const mounted = await mount();
+    expect(pivotOnScreen(mounted)).toEqual({ x: 500, y: 281.25 });
+    // A pan of 600: the top is 1726, bands 3 … 4, so the origin becomes 1125. The point
+    // went up the screen with the board, by 600 and nothing else.
+    await drag(mounted.container, 0, -600);
+    expect(transformOf(mounted)).toBe('translate(0px, -601px) scale(1)');
+    expect(pivotOf(mounted)).toBe('499px 281.25px');
+    expect(pivotOnScreen(mounted)).toEqual({ x: 500, y: -318.75 });
+    // A pan to the far end: the teaching window is 18,000 units above the range. The point
+    // stays at the range's edge, so no style value grows with the distance.
+    await drag(mounted.container, 0, -1_000_000);
+    expect(pivotOf(mounted)).toBe('499px -1px');
+  });
+
+  it('is the same point for the leaving and the clear as for the entrance', async () => {
+    const mounted = await ladderAt(9100);
+    // 9100 + 281.25 = 9381.25, which is 943.75 from the origin 8437.5, less the border.
+    await write(() => addLectureBoardElement(boardText('n', 9300)));
+    await write(() => deleteLectureBoardElement('e45'));
+    await write(() => setLectureBoardClearing(true));
+    const origins = new Set(
+      probesOf(mounted.container).map((probe) => probe.wrapper.style.transformOrigin),
+    );
+    expect(origins).toEqual(new Set(['499px 942.75px']));
+    expect(probesOf(mounted.container).length).toBeGreaterThan(12);
+  });
+});
+
+describe('a text of many short paragraphs', () => {
+  it('stays mounted while the lines below its stored box are on screen', async () => {
+    // Forty paragraphs of two characters at 18 px in a box stored 100 high: about 1300
+    // units of lines. At view 1126 the screen shows 1126 … 1688.5 and its last lines.
+    openExpandableBoard(SCENE, { extent: 3000, view: 1126 });
+    addLectureBoardElement(
+      boardText('many', 0, 100, {
+        width: 400,
+        content: '<p style="font-size: 18px;">اب</p>'.repeat(40),
+      }),
+    );
+    // One paragraph in the same box ends at 100: it is not in the rendered range.
+    addLectureBoardElement(boardText('one', 0, 100, { width: 400 }));
+    const mounted = await mount();
+    expect(mountedIds(mounted.container)).toEqual(['many']);
+    const [probe] = probesOf(mounted.container);
+    // As stored, 562.5 above the origin: the renderer lays its lines out from there.
+    expect(probe!.info).toMatchObject({ top: -562.5, height: 100, width: 400 });
+  });
+});
+
+describe('a shape higher than the bounded size', () => {
+  it('draws a circle and a triangle as the part of them in the range', async () => {
+    openExpandableBoard(SCENE, { extent: 30000, view: 9100 });
+    addLectureBoardElement(boardShape('disc', 1000, 20000, CIRCLE_PATH));
+    addLectureBoardElement(boardShape('tri', 1000, 20000, TRIANGLE_PATH));
+    const mounted = await mount();
+    expect(mountedIds(mounted.container)).toEqual(['disc', 'tri']);
+    expect(mocks.warn).not.toHaveBeenCalled();
+    // Rendered 8437.5 … 10687.5, cut 64 units outside: 2378 units from local −64.
+    for (const probe of probesOf(mounted.container)) {
+      expect(probe.info).toMatchObject({
+        type: 'shape',
+        left: 300,
+        width: 200,
+        top: -64,
+        height: 2378,
+        viewBox: [200, 2378],
+        fill: '#5b9bd5',
+      });
+    }
+    const [disc, tri] = probesOf(mounted.container).map(
+      (probe) => (probe.info as unknown as { path: string }).path,
+    );
+    expect(disc!.replace(/-?[0-9.]+/g, '#')).toBe(
+      'M # # L # # A # # # # # # # L # # A # # # # # # # Z',
+    );
+    // The triangle's sides are at 100 ∓ y ÷ 200: the cuts are 7373.5 and 9751.5 below its
+    // apex, so 100 ∓ 36.8675 and 100 ∓ 48.7575.
+    const corners = tri!.match(/-?[0-9.]+/g)!.map(Number);
+    [136.8675, 0, 148.7575, 2378, 51.2425, 2378, 63.1325, 0].forEach((expected, at) => {
+      expect(corners[at], `number ${at}`).toBeCloseTo(expected, 6);
+    });
+    expect(corners).toHaveLength(8);
+    // The state holds the shapes as they were drawn.
+    expect(
+      record().whiteboard.elements.map((element) => (element as { height: number }).height),
+    ).toEqual([20000, 20000]);
+  });
+});
+
 describe('an element with no bounded fragment', () => {
   it('is not drawn, is logged by its code only, and stays on the board as it is', async () => {
     openExpandableBoard(SCENE, { extent: 30000, view: 9100 });
-    // A circle 20,000 units high cannot be cut without changing its shape.
-    const disc = {
-      id: 'disc',
-      type: 'shape',
-      viewBox: [1000, 1000],
-      path: 'M 500 0 A 500 500 0 1 1 499 0 Z',
-      left: 300,
-      top: 1000,
-      width: 200,
-      height: 20000,
-      rotate: 0,
-      fill: '#5b9bd5',
-      fixedRatio: false,
-    } as unknown as PPTElement;
-    addLectureBoardElement(disc);
+    // A star 20,000 units high: its path would be redrawn to any box it is cut to.
+    const star = boardShape(
+      'star',
+      1000,
+      20000,
+      'M 500 0 L 650 350 L 1000 400 L 750 650 L 800 1000 L 500 800 L 200 1000 L 250 650 L 0 400 L 350 350 Z',
+    );
+    addLectureBoardElement(star);
     addLectureBoardElement(boardText('a', 9200));
     const mounted = await mount();
     expect(mountedIds(mounted.container)).toEqual(['a']);
     expect(mocks.warn.mock.calls).toEqual([['WB_DRAW_INVALID']]);
-    expect(record().whiteboard.elements[0]).toEqual(disc);
-    expect(record().index!.spans.has('disc')).toBe(true);
+    expect(record().whiteboard.elements[0]).toEqual(star);
+    expect(record().index!.spans.has('star')).toBe(true);
   });
 });

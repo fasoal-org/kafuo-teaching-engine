@@ -7,7 +7,7 @@
  * The drawings are made by the real `ActionEngine`, so the elements are the ones the player
  * renders. A record of the legacy runtime takes none of these paths.
  */
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { boardFormatOf, type PPTElement } from '@openmaic/dsl';
 
 import {
@@ -20,6 +20,7 @@ import { ActionEngine } from '@/lib/action/engine';
 import {
   addLectureBoardElement,
   closeLectureBoard,
+  deleteLectureBoardElement,
   emptyLectureBoard,
   endLectureBoard,
   openLectureBoard,
@@ -125,6 +126,68 @@ describe('a record of the legacy runtime', () => {
     setLectureBoardView(1200);
     setLectureBoardNavigable(true);
     expect(record()).toBe(before);
+  });
+
+  it('is written once for each element write, as the same record with other elements', () => {
+    openLectureBoard(SCENE);
+    const original = useCanvasStore.getState().setLectureBoard;
+    const setter = vi.spyOn(useCanvasStore.getState(), 'setLectureBoard');
+    const element = (id: string, top: number, extra: object = {}) =>
+      ({ id, type: 'text', top, height: 60, ...extra }) as unknown as PPTElement;
+    const writes: [string, () => void, string[]][] = [
+      ['add', () => addLectureBoardElement(element('d1', 40)), ['d1']],
+      [
+        'add',
+        () =>
+          addLectureBoardElement(
+            element('d2', 2000, { formation: { frames: ['a', 'b'], partMs: 700 } }),
+          ),
+        ['d1', 'd2'],
+      ],
+      ['update', () => updateLectureBoardElement(element('d2', 2900)), ['d1', 'd2']],
+      ['delete', () => deleteLectureBoardElement('d1'), ['d2']],
+      ['add', () => addLectureBoardElement(element('', 300)), ['d2', expect.any(String)]],
+      ['empty', () => emptyLectureBoard(), []],
+    ];
+    try {
+      for (const [name, change, ids] of writes) {
+        const before = record();
+        const calls = setter.mock.calls.length;
+        change();
+        // Exactly one store write, and what it wrote is what the store holds.
+        expect(setter.mock.calls.length, name).toBe(calls + 1);
+        const written = setter.mock.calls.at(-1)![0]!;
+        expect(record(), name).toBe(written);
+        // The record's keys and the whiteboard's keys are today's: nothing was added.
+        expect(Object.keys(written).sort(), name).toEqual(LEGACY_KEYS);
+        expect(Object.keys(written.whiteboard).sort(), name).toEqual([
+          'animations',
+          'background',
+          'elements',
+          'id',
+          'viewportRatio',
+          'viewportSize',
+        ]);
+        expect(
+          written.whiteboard.elements.map((el) => el.id),
+          name,
+        ).toEqual(ids);
+        // Nothing but the elements differs from the record before.
+        expect({ ...written, whiteboard: { ...written.whiteboard, elements: [] } }, name).toEqual({
+          ...before,
+          whiteboard: { ...before.whiteboard, elements: [] },
+        });
+      }
+      // A formation's timing is one write too, with the same keys.
+      addLectureBoardElement(element('d3', 40, { formation: { frames: ['a', 'b'], partMs: 700 } }));
+      const calls = setter.mock.calls.length;
+      rescaleLectureFormation(0.5);
+      expect(setter.mock.calls.length).toBe(calls + 1);
+      expect(Object.keys(record()).sort()).toEqual(LEGACY_KEYS);
+    } finally {
+      setter.mockRestore();
+      useCanvasStore.setState({ setLectureBoard: original });
+    }
   });
 });
 

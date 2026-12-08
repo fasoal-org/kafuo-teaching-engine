@@ -130,6 +130,10 @@ function linePoints(line: PPTLineElement): [number, number][] | null {
  * The height a text's content needs, by the board's own size estimate (0.55 of the font
  * size for each character), with the renderer's padding, line height and paragraph space.
  * It is what lets a text that runs past its stored box stay mounted while that part shows.
+ *
+ * The lines are counted block by block: every paragraph, list item, line break and `div`
+ * starts a line of its own, however short its text, so many short paragraphs are as high
+ * as their number and not as high as their characters put end to end.
  */
 function textInkHeight(text: PPTTextElement): number {
   if (text.vertical || typeof text.content !== 'string' || !finite(text.width)) return 0;
@@ -138,20 +142,28 @@ function textInkHeight(text: PPTTextElement): number {
     fontSize = Math.max(fontSize, Number(match[1]));
   }
   if (!(fontSize > 0)) fontSize = 16;
-  const chars = [...boardPlainText(text.content)].length;
-  const lines = Math.max(1, Math.ceil((chars * fontSize * 0.55) / Math.max(text.width - 20, 1)));
-  const paragraphs = Math.max(1, text.content.split('<p').length - 1);
+  const usable = Math.max(text.width - 20, 1);
+  let lines = 0;
+  text.content.split(/<(?=(?:p|li|br|div)\b)/i).forEach((block, at) => {
+    // Every part but the first starts inside the tag it was cut at.
+    const chars = [...boardPlainText(at === 0 ? block : `<${block}`)].length;
+    if (at > 0 || chars > 0) lines += Math.max(1, Math.ceil((chars * fontSize * 0.55) / usable));
+  });
+  const paragraphs = Math.max(1, text.content.split(/<p\b/i).length - 1);
   const lineHeight = finite(text.lineHeight) && text.lineHeight > 0 ? text.lineHeight : 1.5;
   const space = finite(text.paragraphSpace) ? Math.max(0, text.paragraphSpace) : 5;
-  return lines * fontSize * lineHeight + paragraphs * space + 20;
+  return Math.max(1, lines) * fontSize * lineHeight + paragraphs * space + 20;
 }
+
+/** The height a table gives a row that has none of its own (`StaticTable`). */
+const tableRowMinimum = (table: PPTTableElement): number =>
+  finite(table.cellMinHeight) && table.cellMinHeight >= 0 ? table.cellMinHeight : 40;
 
 /** The height each row of a table is given before the box is shared out (`StaticTable`). */
 function tableRowWeights(table: PPTTableElement): number[] {
   const rows = Array.isArray(table.data) ? table.data.length : 0;
   const heights = Array.isArray(table.rowHeights) ? table.rowHeights : [];
-  const minimum =
-    finite(table.cellMinHeight) && table.cellMinHeight >= 0 ? table.cellMinHeight : 40;
+  const minimum = tableRowMinimum(table);
   return Array.from({ length: rows }, (_, row) => {
     const height = heights[row];
     return finite(height) && height >= 0 ? height : minimum;
@@ -619,10 +631,16 @@ function projectText(text: PPTTextElement, window: BoardRenderWindow, top: numbe
 }
 
 /**
- * A formula box higher than the bounded size. The renderer fits the formula to the box and
- * centres it on the box's middle line, so the fragment is a box of the bounded height on
- * that same middle line: the formula keeps its place, and its scale whenever the stored
- * box fitted it by its width.
+ * A formula box higher than the bounded size. The renderer fits the formula to the box
+ * (the smaller of width ÷ natural width and height ÷ natural height) and centres it on the
+ * box's middle line, so the fragment is a box of the bounded height on that same middle
+ * line. The formula keeps its place. It keeps its scale whenever the formula as drawn is
+ * no higher than the bounded size: fitted by its width, or by a height up to that size.
+ *
+ * A formula drawn higher than the bounded size (a stored box that fits it by a height
+ * above that size) is fitted to the bounded box instead, so it is drawn smaller. Keeping
+ * its scale would need the renderer to show a cut of the formula: its natural size is
+ * known only once it is laid out, and no box of the bounded height can hold it.
  */
 function projectLatex(latex: PPTLatexElement, window: BoardRenderWindow, top: number) {
   if (bounded(latex.height)) return drawn({ ...latex, top });
@@ -648,7 +666,11 @@ function projectLatex(latex: PPTLatexElement, window: BoardRenderWindow, top: nu
  * - a row cut by the window keeps its text when the row's middle, where the text is drawn,
  *   is in the window: the fragment row is then the same distance above and below that
  *   middle, so the text does not move;
- * - otherwise the row is cut to the window and drawn without its text.
+ * - otherwise the row is cut to the window and drawn without its text;
+ * - a cut that leaves less of a row than the table's row minimum is left out. The browser
+ *   draws a row at least as high as its border and padding, so a sliver would push every
+ *   row after it down. The fragment then starts at the next row's boundary, which is
+ *   still outside the window: the minimum counts for no more than the pad.
  *
  * The cuts lie outside the window, so no cut edge shows as a border.
  */
@@ -671,6 +693,7 @@ function projectTable(table: PPTTableElement, window: BoardRenderWindow, top: nu
 
   const rows: TableCell[][] = [];
   const heights: number[] = [];
+  const sliver = Math.min(tableRowMinimum(table), BOARD_FRAGMENT_PAD);
   let firstRow = -1;
   let fragmentTop = 0;
   let before = 0;
@@ -695,6 +718,7 @@ function projectTable(table: PPTTableElement, window: BoardRenderWindow, top: nu
         from = middle - half;
         to = middle + half;
       } else {
+        if (to - from < sliver) continue;
         cells = cells.map((cell) => ({ ...cell, text: '' }));
       }
     }
@@ -720,22 +744,120 @@ function projectTable(table: PPTTableElement, window: BoardRenderWindow, top: nu
   });
 }
 
+const pathOf = (shape: PPTShapeElement): string => shape.path.replace(/\s+/g, ' ').trim();
+
 /** The path of a shape that fills its whole box. */
 const isFullRectangle = (shape: PPTShapeElement): boolean =>
   Array.isArray(shape.viewBox) &&
-  shape.path.replace(/\s+/g, ' ').trim() ===
+  pathOf(shape) ===
     `M 0 0 L ${shape.viewBox[0]} 0 L ${shape.viewBox[0]} ${shape.viewBox[1]} L 0 ${shape.viewBox[1]} Z`;
 
+/** The circle and the triangle the board draws, in their 1000 × 1000 view box. */
+const CIRCLE_PATH = 'M 500 0 A 500 500 0 1 1 499 0 Z';
+const TRIANGLE_PATH = 'M 500 0 L 1000 1000 L 0 1000 Z';
+
 /**
- * A shape higher than the bounded size. A plain filled rectangle is the same rectangle on
- * any part of its box, so it is cut to the window. Any other path would be redrawn to the
- * cut box and change shape.
+ * The circle's path is an arc of radius 500 from (500, 0) round to (499, 0): a circle
+ * about (499.5, √(500² − 0.5²)), not about the middle of the view box. Stretched over the
+ * box it is an ellipse with this centre, as a part of the box's width and height.
+ */
+const CIRCLE_CENTRE = { x: 0.4995, y: Math.sqrt(500 * 500 - 0.25) / 1000 };
+
+/**
+ * The part of a triangle between two horizontal lines: the corners of the polygon, in
+ * order. Each line cuts the edges that cross it (Sutherland–Hodgman, one line at a time).
+ */
+function cutPolygon(points: [number, number][], from: number, to: number): [number, number][] {
+  const keep = (inside: (y: number) => boolean, line: number, polygon: [number, number][]) => {
+    const kept: [number, number][] = [];
+    polygon.forEach((point, at) => {
+      const next = polygon[(at + 1) % polygon.length]!;
+      if (inside(point[1])) kept.push(point);
+      if (inside(point[1]) !== inside(next[1])) {
+        const t = (line - point[1]) / (next[1] - point[1]);
+        kept.push([point[0] + t * (next[0] - point[0]), line]);
+      }
+    });
+    return kept;
+  };
+  return keep(
+    (y) => y <= to,
+    to,
+    keep((y) => y >= from, from, points),
+  );
+}
+
+/**
+ * The path of a circle or a triangle between the two cut lines `from` and `to`, measured
+ * from the top of the shape's box, in logical units from the fragment's own top left
+ * corner. `null` for any other path; an empty path when the shape has no part there.
+ *
+ * - A triangle between two horizontal lines is a polygon: its own two sides, and the cuts.
+ * - An ellipse between two horizontal lines is two arcs of that ellipse and the two
+ *   chords: `A rx ry 0 0 1`, each arc the short way round, clockwise, down the right side
+ *   and up the left.
+ *
+ * A flip is drawn into the path, because the renderer would turn a fragment about its own
+ * middle and not about the shape's.
+ */
+function cutShapePath(shape: PPTShapeElement, from: number, to: number): string | null {
+  const { width, height } = shape;
+  if (!Array.isArray(shape.viewBox) || shape.viewBox[0] !== 1000 || shape.viewBox[1] !== 1000) {
+    return null;
+  }
+  const x = (part: number) => (shape.flipH ? 1 - part : part) * width;
+  const y = (part: number) => (shape.flipV ? 1 - part : part) * height;
+  if (pathOf(shape) === TRIANGLE_PATH) {
+    const corners = cutPolygon(
+      [
+        [x(0.5), y(0)],
+        [x(1), y(1)],
+        [x(0), y(1)],
+      ],
+      from,
+      to,
+    );
+    if (corners.length < 3) return '';
+    return `M ${corners.map((corner) => `${corner[0]} ${corner[1] - from}`).join(' L ')} Z`;
+  }
+  if (pathOf(shape) !== CIRCLE_PATH) return null;
+  const cx = x(CIRCLE_CENTRE.x);
+  const cy = y(CIRCLE_CENTRE.y);
+  const rx = width / 2;
+  const ry = height / 2;
+  const upper = Math.max(from, cy - ry);
+  const lower = Math.min(to, cy + ry);
+  if (!(lower > upper)) return '';
+  /** Half the ellipse's width at a height. */
+  const half = (at: number) => rx * Math.sqrt(Math.max(0, 1 - ((at - cy) / ry) ** 2));
+  const arc = `A ${rx} ${ry} 0 0 1`;
+  return (
+    `M ${cx - half(upper)} ${upper - from} L ${cx + half(upper)} ${upper - from} ` +
+    `${arc} ${cx + half(lower)} ${lower - from} L ${cx - half(lower)} ${lower - from} ` +
+    `${arc} ${cx - half(upper)} ${upper - from} Z`
+  );
+}
+
+/**
+ * A shape higher than the bounded size, with a plain fill.
+ *
+ * - A rectangle that fills its box is the same rectangle on any part of the box: it is cut
+ *   to the window.
+ * - A circle and a triangle are drawn as the part of them between the two cuts, as a shape
+ *   with a path and a view box of its own in logical units, so the renderer draws it at
+ *   scale 1 where the whole shape has it: the same place, scale, fill and outline.
+ *
+ * The cuts close the fragment's path 64 units outside the window, so an outline along a
+ * cut is never inside it; the shape's own edges are stroked as stored. A dashed outline
+ * starts its dashes at the fragment's first point: the renderer has no dash offset.
+ *
+ * Any other path, and a gradient, a pattern or a text in the box, would be redrawn to the
+ * cut box and change: no fragment.
  */
 function projectShape(shape: PPTShapeElement, window: BoardRenderWindow, top: number) {
   if (bounded(shape.height)) return drawn({ ...shape, top });
   if (
     shape.height < 0 ||
-    !isFullRectangle(shape) ||
     shape.gradient ||
     shape.pattern ||
     shape.text?.content ||
@@ -745,7 +867,24 @@ function projectShape(shape: PPTShapeElement, window: BoardRenderWindow, top: nu
   }
   const from = Math.max(top, window.top - BOARD_FRAGMENT_PAD);
   const to = Math.min(top + shape.height, window.bottom + BOARD_FRAGMENT_PAD);
-  return to >= from ? drawn({ ...shape, top: from, height: to - from }) : OUTSIDE;
+  if (isFullRectangle(shape)) {
+    return to >= from ? drawn({ ...shape, top: from, height: to - from }) : OUTSIDE;
+  }
+  // A shadow is cast in the direction the flip turns it to: a path that holds the flip
+  // would cast it the other way.
+  if (!(shape.width > 0) || (shape.shadow && (shape.flipH || shape.flipV))) return UNREPRESENTABLE;
+  if (!(to > from)) return OUTSIDE;
+  const path = cutShapePath(shape, from - top, to - top);
+  if (path === null) return UNREPRESENTABLE;
+  if (path === '') return OUTSIDE;
+  const { flipH: _flipH, flipV: _flipV, ...unturned } = shape;
+  return drawn({
+    ...unturned,
+    top: from,
+    height: to - from,
+    viewBox: [shape.width, to - from],
+    path,
+  });
 }
 
 /**

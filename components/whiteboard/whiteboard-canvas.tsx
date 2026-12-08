@@ -764,6 +764,8 @@ type ExpandableElementProps = {
   phase: 'present' | 'clearing' | 'leaving';
   clearDelay: number;
   clearRotate: number;
+  /** The point the entrance, the leaving and the clear are scaled about, in local units. */
+  pivot: string;
 };
 
 function ExpandableElementBase({
@@ -775,6 +777,7 @@ function ExpandableElementBase({
   phase,
   clearDelay,
   clearRotate,
+  pivot,
 }: ExpandableElementProps) {
   // An element the view reached, or one a reconstruction published, is shown in its final
   // state at once: no entrance, no stroke drawing, no formation.
@@ -813,7 +816,7 @@ function ExpandableElementBase({
             : PRESENT
       }
       className="absolute inset-0"
-      style={{ pointerEvents: phase === 'present' ? undefined : 'none' }}
+      style={{ transformOrigin: pivot, pointerEvents: phase === 'present' ? undefined : 'none' }}
     >
       <div style={{ pointerEvents: 'auto' }}>
         <ScreenElement elementInfo={projection.element} elementIndex={index} animate={landed} />
@@ -832,7 +835,8 @@ const ExpandableElement = memo(
     a.renderWindow === b.renderWindow &&
     a.phase === b.phase &&
     a.clearDelay === b.clearDelay &&
-    a.clearRotate === b.clearRotate,
+    a.clearRotate === b.clearRotate &&
+    a.pivot === b.pivot,
 );
 
 type ExpandableWhiteboardCanvasProps = {
@@ -1180,11 +1184,24 @@ const ExpandableWhiteboardCanvas = forwardRef<
   // extent; a cut lies a whole band outside what is on screen.
   const sheetTop = Math.max(0, rows.top);
   const sheetBottom = Math.min(extent, rows.bottom);
-  // The empty board's note sits in the middle of the sheet the teaching view shows.
-  const noteHeight = Math.min(
+  // The part of the sheet the teaching view shows: its window, or the whole board where
+  // the board is shorter than the window.
+  const viewedHeight = Math.min(
     extent - teaching.top,
     containerHeight > 0 ? containerHeight / containerScale : canvasHeight,
   );
+  // The empty board's note sits in the middle of it. It is drawn only while the rendered
+  // range meets that part, so its place is never further from the origin than the range.
+  const noteInRange = teaching.top < rows.bottom && teaching.top + viewedHeight > rows.top;
+  // An element's entrance, leaving and clear are scaled about the middle of that part of
+  // the sheet, as the base sheet scales them about its own middle. The point is a place on
+  // the board, so a re-base does not move it; it is kept inside the rendered range, so it
+  // stays near the origin when the viewer pans far from the teaching view.
+  const pivotY =
+    Math.min(Math.max(teaching.top + viewedHeight / 2, rows.top), rows.bottom) -
+    origin -
+    SHEET_BORDER;
+  const pivot = `${canvasWidth / 2 - SHEET_BORDER}px ${pivotY}px`;
 
   // The clear cascade runs over the mounted elements only, last drawn first, and its step
   // is shortened until the last element has left when the executor's wait ends.
@@ -1248,7 +1265,7 @@ const ExpandableWhiteboardCanvas = forwardRef<
 
         {/* Empty state placeholder */}
         <AnimatePresence>
-          {elements.length === 0 && !isClearing && (
+          {elements.length === 0 && !isClearing && noteInRange && (
             <motion.div
               key="placeholder"
               initial={{ opacity: 0 }}
@@ -1262,7 +1279,7 @@ const ExpandableWhiteboardCanvas = forwardRef<
                 left: 0,
                 top: teaching.top - origin,
                 width: canvasWidth,
-                height: noteHeight,
+                height: viewedHeight,
               }}
             >
               <div className="text-center text-gray-400">
@@ -1296,6 +1313,7 @@ const ExpandableWhiteboardCanvas = forwardRef<
               clearRotate={
                 isClearing && !gone ? (position % 2 === 0 ? 1 : -1) * (2 + position * 0.4) : 0
               }
+              pivot={pivot}
             />
           ))}
         </div>
