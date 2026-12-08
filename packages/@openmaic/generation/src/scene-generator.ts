@@ -2726,11 +2726,17 @@ export async function generateSceneActions(
         ? withActionsCorrection(prompts.user, options.correctiveContext)
         : prompts.user,
     );
+    // Expandable whiteboard (plan v1.4 §4.1, §4.3): a teaching-target reference is asked for
+    // by name only here, where the g5.v16 board guard reads the reply below. The list admits
+    // `wb_refer` and filters no other type, so this call keeps what it kept before. Every
+    // other call (a slide with no board, a pinned board, quiz, interactive, PBL) still loses
+    // a stray one at the parse.
     const parsed = parseActionsAndReportsFromStructuredOutput(
       response,
       outline.type,
       undefined,
       log,
+      boardTeaching && options.boardV16 ? ['wb_refer'] : undefined,
     );
     const { scientificIssueReports } = parsed;
     // GTP final review fix 3: a non-development version keeps only what DSL 0.11.6 parsed.

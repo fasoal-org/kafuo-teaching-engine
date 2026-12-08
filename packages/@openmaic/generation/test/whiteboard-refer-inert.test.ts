@@ -1,9 +1,14 @@
 /**
- * The teaching-target reference (`wb_refer`) is known to the DSL and asked for by no
- * generation call. A model that writes one unasked loses that item at the parse, with the
- * log line of an unknown type, exactly as it did while the DSL did not know the type: the
- * actions, the board guard's findings and the log are the ones of the same reply with a
- * type no DSL knows. A raw `groupId` survives the parse, as any unknown parameter does.
+ * The teaching-target reference (`wb_refer`) is known to the DSL and asked for by ONE
+ * generation call: the checked board call of g5.v16, whose reply the board guard reads
+ * (expandable whiteboard plan v1.4 §4.1, §4.3; admitted in P2b). There the guard resolves
+ * its names and stores it with minted ids.
+ *
+ * Everywhere else it stays inert. A model that writes one unasked loses that item at the
+ * parse, with the log line of an unknown type, exactly as it did while the DSL did not know
+ * the type: the actions, the board guard's findings and the log are the ones of the same
+ * reply with a type no DSL knows. A raw `groupId` survives the parse, as any unknown
+ * parameter does.
  */
 import { describe, expect, it } from 'vitest';
 
@@ -114,6 +119,69 @@ describe('the raw action parser', () => {
     expect(lines).toEqual([]);
   });
 
+  // P2b: the parser's own opt-in for a by-name type. The checked board call of g5.v16 uses
+  // it; its `allowedActions` stays undefined, so the type filter of that call stays off.
+  it('asked for by name, a call gets it and keeps every other item exactly as without it', () => {
+    // One item of every action type the DSL knows, a type no DSL knows, and two references.
+    const everyType = JSON.stringify([
+      text('نبدأ.'),
+      ...ACTION_TYPES.filter((type) => type !== 'wb_refer' && type !== 'discussion').map((type) =>
+        act(type, { elementId: 'x', groupId: 'g' }),
+      ),
+      act('wb_point_at', { elementId: 'x' }),
+      act('wb_refer', { elementId: 'eq1' }),
+      text('ثم نعود إليه.'),
+      act('wb_refer', { elementIds: ['eq1', 'eq2'], anchor: { text: 'نعود' } }),
+      // A discussion ends the list, so it stands last.
+      act('discussion', { topic: 'x' }),
+    ]);
+    const before = recorder();
+    const after = recorder();
+    const without = parseActionsFromStructuredOutput(everyType, 'slide', undefined, before.logger);
+    const withIt = parseActionsFromStructuredOutput(everyType, 'slide', undefined, after.logger, [
+      'wb_refer',
+    ]);
+    const known = ACTION_TYPES.filter((type) => type !== 'wb_refer');
+    // Before: every known type but the reference, each once, and the two texts as speech.
+    expect(without.map((action) => action.type).sort()).toEqual(
+      [...known, 'speech', 'speech'].sort(),
+    );
+    // After: the same items in the same order, and the two references at their places.
+    expect(withoutIds(withIt.filter((action) => action.type !== 'wb_refer'))).toEqual(
+      withoutIds(without),
+    );
+    const places = withIt.flatMap((action, at) => (action.type === 'wb_refer' ? [at] : []));
+    expect(places).toEqual([known.length, known.length + 2]);
+    expect(withIt[places[0]!]).toMatchObject({ type: 'wb_refer', elementId: 'eq1' });
+    expect(withIt[places[1]!]).toMatchObject({ type: 'wb_refer', elementIds: ['eq1', 'eq2'] });
+    // The log: the unknown type is dropped in both; the two references only without the
+    // opt-in. No line of the type filter, which stays off.
+    expect(before.lines).toEqual([UNKNOWN_LINE, UNKNOWN_LINE, UNKNOWN_LINE]);
+    expect(after.lines).toEqual([UNKNOWN_LINE]);
+  });
+
+  it('the opt-in admits a by-name type only: it never widens a call’s own list', () => {
+    const reply = JSON.stringify([
+      act('widget_highlight', { target: '#x' }),
+      act('spotlight', { elementId: 'el_1' }),
+      act('wb_refer', { elementId: 'a' }),
+    ]);
+    const interactive = ['widget_highlight', 'widget_setState', 'widget_annotation'];
+    // With a list of its own a call still gets the reference it asked for by name, and the
+    // list still strips what it does not hold.
+    expect(
+      parseActionsFromStructuredOutput(reply, 'slide', interactive, undefined, ['wb_refer']).map(
+        (action) => action.type,
+      ),
+    ).toEqual(['widget_highlight', 'wb_refer']);
+    // A type that is not a by-name type is not admitted by the opt-in.
+    expect(
+      parseActionsFromStructuredOutput(reply, 'slide', interactive, undefined, ['spotlight']).map(
+        (action) => action.type,
+      ),
+    ).toEqual(['widget_highlight']);
+  });
+
   it('a raw groupId survives the parse on any action, as any unknown parameter does', () => {
     const actions = parseActionsFromStructuredOutput(
       JSON.stringify([
@@ -191,12 +259,15 @@ describe('a stray wb_refer changes nothing a generation call returns', () => {
     return { actions: withoutIds(actions), findings: withoutIds(findings), fallbacks, lines };
   }
 
+  /** The one call that asks for the reference: the checked board of g5.v16 (P2b). */
+  const CHECKED_BOARD: SceneActionsOptions = {
+    boardTeaching: true,
+    boardV16: true,
+    flowContext: flow('g5.v16'),
+  };
+  // Every other call. The first three were here before P2b; the next three are the
+  // neighbours of the checked board call that must not get the type either.
   const CALLS: [string, SceneOutline, SceneActionsOptions][] = [
-    [
-      'the checked board of g5.v16',
-      boardOutline,
-      { boardTeaching: true, boardV16: true, flowContext: flow('g5.v16') },
-    ],
     ['g5.v16 with no board', boardOutline, { flowContext: flow('g5.v16') }],
     [
       'a pinned version with the default board profile',
@@ -206,6 +277,23 @@ describe('a stray wb_refer changes nothing a generation call returns', () => {
     ['a pinned version with no board', boardOutline, { flowContext: flow('g5.v11') }],
     ['a call with no Flow', boardOutline, {}],
     ['a quiz', quizOutline(), { flowContext: flow('g5.v16') }],
+    // No guard runs without `boardTeaching`, so the checked-board option alone admits nothing.
+    [
+      'g5.v16 with the checked-board option and no board',
+      boardOutline,
+      { boardV16: true, flowContext: flow('g5.v16') },
+    ],
+    // The parse admits it; the development list of a pinned version drops it again.
+    [
+      'the checked-board options on a pinned version',
+      boardOutline,
+      { boardTeaching: true, boardV16: true, flowContext: flow('g5.v11') },
+    ],
+    [
+      'the checked-board options with no Flow',
+      boardOutline,
+      { boardTeaching: true, boardV16: true },
+    ],
   ];
 
   it.each(CALLS)(
@@ -234,15 +322,82 @@ describe('a stray wb_refer changes nothing a generation call returns', () => {
       expect(stray.lines.filter((line) => line === UNKNOWN_LINE)).toHaveLength(3);
     },
   );
+
+  // P2b. Was: the checked board of g5.v16 was a row of the two tables above (the reference
+  // was dropped at the parse, three unknown-type log lines). It is the call that asks for
+  // the type now, and the guard stores each reference.
+  it('the checked board of g5.v16 keeps each reference, stored with the minted id of its drawing', async () => {
+    const withIt = await run(boardOutline, boardReply(STRAY), CHECKED_BOARD);
+    const clean = await run(boardOutline, boardReply([]), CHECKED_BOARD);
+    const actions = withIt.actions as { type: string; elementIds?: string[] }[];
+    // One reference before the second drawing, one after it, one alone in the last step:
+    // all three name `e1`, the first drawing, which is on the board at each of them.
+    expect(actions.map((action) => action.type)).toEqual([
+      'speech',
+      'wb_open',
+      'wb_draw_latex',
+      'speech',
+      'wb_refer',
+      'wb_draw_latex',
+      'wb_refer',
+      'speech',
+      'wb_refer',
+      'speech',
+      'wb_clear',
+      'wb_close',
+    ]);
+    expect(actions.filter((action) => action.type === 'wb_refer')).toEqual([
+      { id: '#', type: 'wb_refer', elementIds: ['wb_1'] },
+      { id: '#', type: 'wb_refer', elementIds: ['wb_1'] },
+      { id: '#', type: 'wb_refer', elementIds: ['wb_1'] },
+    ]);
+    // Nothing is found and nothing is dropped: no finding, no fallback, no unknown-type line.
+    expect(withIt.findings).toEqual([{ codes: [] }]);
+    expect(withIt.fallbacks).toEqual([]);
+    expect(withIt.lines).not.toContain(UNKNOWN_LINE);
+    // Everything else is the reply without the references: the same actions, findings and
+    // fallbacks.
+    expect(actions.filter((action) => action.type !== 'wb_refer')).toEqual(clean.actions);
+    expect(withIt.findings).toEqual(clean.findings);
+    expect(withIt.fallbacks).toEqual(clean.fallbacks);
+    // The log differs in the guard's own count only: the last sentence is a step of its
+    // own now, the one that holds the third reference.
+    const guardCount = (line: string) => line.startsWith('[Lecture board] v16 ');
+    expect(withIt.lines.filter(guardCount)).toEqual(['[Lecture board] v16 steps=3 drawings=2']);
+    expect(clean.lines.filter(guardCount)).toEqual(['[Lecture board] v16 steps=2 drawings=2']);
+    expect(withIt.lines.filter((line) => !guardCount(line))).toEqual(
+      clean.lines.filter((line) => !guardCount(line)),
+    );
+  });
+
+  it('the checked board call still drops a type no DSL knows, as before', async () => {
+    const unknown = await run(boardOutline, boardReply(UNKNOWN), CHECKED_BOARD);
+    const clean = await run(boardOutline, boardReply([]), CHECKED_BOARD);
+    expect(unknown.actions).toEqual(clean.actions);
+    expect(unknown.findings).toEqual(clean.findings);
+    expect(unknown.lines.filter((line) => line === UNKNOWN_LINE)).toHaveLength(3);
+  });
+
+  it('a slide the plan does not teach on the board: the guard runs and no board action is left, the reference included', async () => {
+    const notPlanned: SceneOutline = {
+      ...boardOutline,
+      description: 'Solve the equation step by step.',
+    };
+    const withIt = await run(notPlanned, boardReply(STRAY), CHECKED_BOARD);
+    expect(JSON.stringify(withIt.actions)).not.toContain('"wb_');
+    expect(withIt.findings).toEqual([expect.objectContaining({ codes: ['WB_GUARD_INELIGIBLE'] })]);
+  });
 });
 
-describe('the board guard treats a wb_refer that reaches it as a board action (the wb_ prefix)', () => {
-  const actions = [
-    { id: 's0', type: 'speech', text: 'نبدأ.' },
-    { id: 'd1', type: 'wb_draw_latex', elementId: 'e1', latex: '2x = 14', x: 60, y: 40 },
-    { id: 'r1', type: 'wb_refer', elementIds: ['wb_1'] },
-    { id: 's1', type: 'speech', text: 'هذه المعادلة.' },
-  ] as never;
+describe('the board guard and a wb_refer that reaches it', () => {
+  const board = (reference: Record<string, unknown>) =>
+    [
+      { id: 's0', type: 'speech', text: 'نبدأ.' },
+      { id: 'd1', type: 'wb_draw_latex', elementId: 'e1', latex: '2x = 14', x: 60, y: 40 },
+      { id: 'r1', type: 'wb_refer', ...reference },
+      { id: 's1', type: 'speech', text: 'هذه المعادلة.' },
+    ] as never;
+  const actions = board({ elementIds: ['wb_1'] });
 
   it('the default profile never keeps it', () => {
     for (const eligible of [true, false]) {
@@ -251,8 +406,11 @@ describe('the board guard treats a wb_refer that reaches it as a board action (t
     }
   });
 
-  it("today's g5.v16 profile refuses it as an unsupported board type", () => {
+  // P2b. Was: "today's g5.v16 profile refuses it as an unsupported board type" (rule
+  // `type.unsupported`, a removed code). The profile reads its names now.
+  it('the g5.v16 profile reads its names: one that no drawing has leaves the reference out, as a correction', () => {
     let findings: LectureBoardGuardFindings | undefined;
+    // The drawing is named `e1`; `wb_1` is the id it will be minted, not a name it has.
     const kept = normalizeLectureBoard(actions, {
       eligible: true,
       profile: 'g5.v16',
@@ -261,6 +419,24 @@ describe('the board guard treats a wb_refer that reaches it as a board action (t
       },
     });
     expect(kept.map((action) => action.type)).not.toContain('wb_refer');
-    expect(findings?.details?.map((detail) => detail.rule)).toContain('type.unsupported');
+    expect(findings?.codes).toEqual([]);
+    expect(findings?.details?.map((detail) => [detail.rule, detail.outcome])).toEqual([
+      ['ref.unknown', 'corrected'],
+    ]);
+  });
+
+  it('the g5.v16 profile stores a reference to a name the board has, with the minted id', () => {
+    let findings: LectureBoardGuardFindings | undefined;
+    const kept = normalizeLectureBoard(board({ elementId: 'e1' }), {
+      eligible: true,
+      profile: 'g5.v16',
+      onBoardFindings: (found) => {
+        findings = found;
+      },
+    });
+    expect(withoutIds(kept.filter((action) => action.type === 'wb_refer'))).toEqual([
+      { id: '#', type: 'wb_refer', elementIds: ['wb_1'] },
+    ]);
+    expect(findings).toEqual({ codes: [] });
   });
 });

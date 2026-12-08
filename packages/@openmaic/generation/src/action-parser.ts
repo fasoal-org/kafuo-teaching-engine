@@ -35,9 +35,11 @@ export type ScientificIssueCategory = (typeof SCIENTIFIC_ISSUE_CATEGORIES)[numbe
 const SCIENTIFIC_ISSUE_CATEGORY_SET: ReadonlySet<string> = new Set(SCIENTIFIC_ISSUE_CATEGORIES);
 
 /**
- * Action types a generation call gets only when its `allowedActions` names them. No call
- * names `wb_refer` yet, so a teaching-target reference a model writes unasked never
- * reaches the board guard or a stored scene.
+ * Action types a generation call gets only when it asks for them by name: in its
+ * `allowedActions`, or in its `admitByName` list, which admits them and filters no other
+ * type. One call asks for `wb_refer`: the checked board call of g5.v16, whose reply the
+ * board guard reads (expandable whiteboard plan v1.4 §4.1, §4.3). A teaching-target
+ * reference a model writes anywhere else never reaches a stored scene.
  */
 const ASKED_BY_NAME_ONLY: ReadonlySet<string> = new Set(['wb_refer']);
 
@@ -131,14 +133,21 @@ function stripCodeFences(text: string): string {
  * Scientific issue reports are extracted into a separate channel and NEVER
  * emitted into `Action[]`. Malformed report items are dropped safely without
  * affecting valid teaching actions.
+ *
+ * `admitByName` names the by-name types ({@link ASKED_BY_NAME_ONLY}) this call asks for. It
+ * only admits them: unlike a non-empty `allowedActions`, it never switches the type filter
+ * on, so the call keeps every other type it kept without it.
  */
 export function parseActionsAndReportsFromStructuredOutput(
   response: string,
   sceneType?: string,
   allowedActions?: string[],
   logger: GenerationLogger = noopGenerationLogger,
+  admitByName: readonly string[] = [],
 ): ParsedStructuredSceneActions {
   const log = logger;
+  const askedByName = (type: string): boolean =>
+    ASKED_BY_NAME_ONLY.has(type) && admitByName.includes(type);
   // Step 1: Strip markdown code fences if present
   const cleaned = stripCodeFences(response.trim());
 
@@ -245,7 +254,9 @@ export function parseActionsAndReportsFromStructuredOutput(
         // when the model writes it unasked, as it was while the DSL did not know it.
         if (
           !isActionType(actionName) ||
-          (ASKED_BY_NAME_ONLY.has(actionName) && !allowedActions?.includes(actionName))
+          (ASKED_BY_NAME_ONLY.has(actionName) &&
+            !allowedActions?.includes(actionName) &&
+            !askedByName(actionName))
         ) {
           log.warn('[Action parser] ACTION_TYPE_UNKNOWN: dropped one action item');
           continue;
@@ -313,7 +324,9 @@ export function parseActionsAndReportsFromStructuredOutput(
   // mimicking spotlight/laser after seeing widget actions in chat history.
   if (allowedActions && allowedActions.length > 0) {
     const before = result.length;
-    result = result.filter((a) => a.type === 'speech' || allowedActions.includes(a.type));
+    result = result.filter(
+      (a) => a.type === 'speech' || allowedActions.includes(a.type) || askedByName(a.type),
+    );
     if (result.length < before) {
       log.info(
         `Stripped ${before - result.length} disallowed action(s) by allowedActions whitelist`,
@@ -343,7 +356,13 @@ export function parseActionsFromStructuredOutput(
   sceneType?: string,
   allowedActions?: string[],
   logger: GenerationLogger = noopGenerationLogger,
+  admitByName: readonly string[] = [],
 ): Action[] {
-  return parseActionsAndReportsFromStructuredOutput(response, sceneType, allowedActions, logger)
-    .actions;
+  return parseActionsAndReportsFromStructuredOutput(
+    response,
+    sceneType,
+    allowedActions,
+    logger,
+    admitByName,
+  ).actions;
 }

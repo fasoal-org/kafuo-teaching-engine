@@ -353,6 +353,54 @@ describe('P2a: a default is not a move (plan §4.4.2, the normalisation table)',
       ['box.coordinates', 'dropped'],
     ]);
   });
+
+  // Review of P2a, finding 2: a drawing so far down that its bottom is not a finite number
+  // gave the next free row "Infinity", and the drawing that asked for a row was refused.
+  it('a drawing extremely far down gives no free row: the one with no position takes the row under the others', () => {
+    const { codes, details, board } = guard([
+      speech('a'),
+      latex('y = 1', 60, 100),
+      // Every field is finite; y + height is not.
+      latex('y = 2', 60, 1.7e308, { height: 1.7e308 }),
+      op('wb_draw_text', { content: 'النتيجة' }),
+      speech('b'),
+    ]);
+    expect(codes).toEqual([]);
+    expect(board[2]).toMatchObject({ latex: 'y = 2', x: 60, y: 1.7e308, height: 1.7e308 });
+    // The row under the first formula, which ends at y 180.
+    expect(board[3]).toMatchObject({ content: 'النتيجة', x: 60, y: 180, width: 400, height: 100 });
+    expect(details.map((d) => [d.actionIndex, d.rule, d.outcome])).toEqual([
+      [3, 'box.coordinates', 'corrected'],
+    ]);
+    expect(details[0]!.reason).toContain('box.next-free-row');
+  });
+
+  // Review of P2a, finding 3: a region named like an Object member had two verdicts, the
+  // default of a region ("box.region-default") and `WB_REGION_UNKNOWN`.
+  it('a region that is not one of the five gives no region default: one verdict in the evidence', () => {
+    const { codes, details, board } = guard([
+      speech('a'),
+      latex('y = 1', 60, 40),
+      op('wb_draw_latex', { latex: 'y = 2', region: 'constructor' }),
+      op('wb_draw_latex', { latex: 'y = 3', region: 'toString', x: 700 }),
+      speech('b'),
+    ]);
+    expect(codes).toEqual([]);
+    // No region: x 60 and the next free row of the left half; a written x is kept.
+    expect(board[2]).toMatchObject({ latex: 'y = 2', x: 60, y: 120 });
+    expect(board[2]).not.toHaveProperty('region');
+    expect(board[3]).toMatchObject({ latex: 'y = 3', x: 700, y: 40 });
+    expect(board[3]).not.toHaveProperty('region');
+    expect(details.map((d) => [d.actionIndex, d.rule])).toEqual([
+      [2, 'region.unknown'],
+      [2, 'box.coordinates'],
+      [3, 'region.unknown'],
+      [3, 'box.coordinates'],
+    ]);
+    expect(details[1]!.reason).toContain('box.next-free-row');
+    expect(details[1]!.reason).not.toContain('box.region-default');
+    expect(details[3]!.reason).not.toContain('box.region-default');
+  });
 });
 
 describe('P2a: an authored number that is not finite is handled as before (plan §4.2, §4.13)', () => {

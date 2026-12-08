@@ -17,7 +17,15 @@
  * profile's, which every pinned Teaching Model version keeps byte for byte.
  */
 import type { Action } from '@openmaic/dsl';
-import { BOARD_CONNECTOR_RELATIONS, boardConnectorEndpoints, type BoardBox } from '@openmaic/dsl';
+import {
+  applyBoardEvent,
+  BOARD_BASE,
+  BOARD_CONNECTOR_RELATIONS,
+  boardConnectorEndpoints,
+  emptyBoardState,
+  type BoardBox,
+  type BoardState,
+} from '@openmaic/dsl';
 import { nanoid } from 'nanoid';
 
 import { boardContentBox } from './board-metrics.js';
@@ -45,8 +53,17 @@ const DRAWINGS: ReadonlySet<string> = new Set([
   'wb_draw_shape',
 ]);
 const DEFAULT_DRAWINGS = DRAWINGS;
-/** GTP DG4-L6 (g5.v16 profile): the step operations, drawings plus the owned delete. */
-const V16_OPERATIONS: ReadonlySet<string> = new Set([...DRAWINGS, 'wb_delete', 'wb_transform']);
+/**
+ * GTP DG4-L6 (g5.v16 profile): the step operations, drawings plus the owned delete, the
+ * transform and the teaching-target reference (expandable whiteboard plan v1.4 §4.3). A
+ * reference is an operation of its step and not a drawing: it creates no element.
+ */
+const V16_OPERATIONS: ReadonlySet<string> = new Set([
+  ...DRAWINGS,
+  'wb_delete',
+  'wb_transform',
+  'wb_refer',
+]);
 /** GTP DG4-L6 §3.1: a phase-local board name a later connector, delete or transform uses. */
 const BOARD_NAME = /^[a-z][a-z0-9_]{0,15}$/;
 const HEX = /^#[0-9a-fA-F]{6}$/;
@@ -504,8 +521,11 @@ const REGION_BOXES: Readonly<Record<string, Bounds>> = {
   compare_right: { left: 510, top: 110, right: 960, bottom: 542 },
   compare_left: { left: 40, top: 110, right: 490, bottom: 542 },
 };
+/** A region's box, for one of the five regions only (an own key, never an Object member). */
 const regionOf = (fields: Fields | undefined): Bounds | undefined =>
-  typeof fields?.region === 'string' ? REGION_BOXES[fields.region] : undefined;
+  typeof fields?.region === 'string' && Object.hasOwn(REGION_BOXES, fields.region)
+    ? REGION_BOXES[fields.region]
+    : undefined;
 
 /**
  * V3's coordinate label (`(1، 11)`): a graph label. The comparison rows that read it left
@@ -581,7 +601,29 @@ function checkedBoardAnchor(value: unknown): { text: string } | undefined {
 const isConnector = (type: string, p: Fields): boolean =>
   type === 'wb_draw_line' && (p.from !== undefined || p.to !== undefined);
 const isStandardDrawing = (type: string, p: Fields): boolean =>
-  type !== 'wb_transform' && type !== 'wb_delete' && !isConnector(type, p);
+  type !== 'wb_transform' && type !== 'wb_delete' && type !== 'wb_refer' && !isConnector(type, p);
+
+/**
+ * The names a `wb_refer` was written with (expandable whiteboard plan v1.4 §4.3): its
+ * `elementIds`, then its single `elementId`, each once and in that order. A string is
+ * trimmed, as the name of a transform or a delete is, and a blank one is no entry. Any
+ * other value that is not a name stays in the list: it is refused where the names are
+ * resolved.
+ */
+function referNames(p: Fields): unknown[] {
+  const list = Array.isArray(p.elementIds)
+    ? p.elementIds
+    : p.elementIds === undefined
+      ? []
+      : [p.elementIds];
+  const names: unknown[] = [];
+  for (const written of [...list, ...(p.elementId === undefined ? [] : [p.elementId])]) {
+    const name: unknown = typeof written === 'string' ? written.trim() : written;
+    // A blank string names nothing: it is not an entry of the list.
+    if (name !== '' && !names.includes(name)) names.push(name);
+  }
+  return names;
+}
 
 /**
  * The g5.v16 projection of a position (expandable whiteboard plan v1.4 §4.2, §4.4.2 guard
@@ -655,11 +697,23 @@ function projectDrawingV16(type: string, p: Fields): Fields | null {
 
 /**
  * GTP DG4-L5/L6: the g5.v16 projection of one operation from its params: a connector, a
- * transform, an owned erase, a formula under the g5.v16 grammar (a superset of the default
- * one), or one of the other standard drawings. A position is kept as written
- * ({@link boxV16}). Pure; a refusal names its sub-rule.
+ * transform, an owned erase, a teaching-target reference, a formula under the g5.v16
+ * grammar (a superset of the default one), or one of the other standard drawings. A
+ * position is kept as written ({@link boxV16}). Pure; a refusal names its sub-rule.
  */
 function projectOperationV16(type: string, p: Fields): Projected {
+  if (type === 'wb_refer') {
+    // §4.3: `elementId` is normalised to `elementIds`, and no other field is rebuilt. The
+    // names are resolved later, against the board at the reference's own position.
+    const names = referNames(p);
+    return names.length > 0
+      ? { fields: { elementIds: names } }
+      : refuse(
+          'refer.missing',
+          'A reference needs the name of at least one drawing.',
+          'WB_REF_UNKNOWN',
+        );
+  }
   if (isConnector(type, p)) return projectConnector(p);
   if (type === 'wb_transform') return projectTransform(p);
   if (type === 'wb_delete') {
@@ -830,17 +884,42 @@ function boxOf(fields: Fields): BoardBox {
   };
 }
 
+/** The window the shared fold is given here. Only the camera view reads it. */
+const FOLD_WINDOW = { height: BOARD_BASE.height } as const;
+/**
+ * A drawing's id while names are resolved: its place in the action list, in the form of a
+ * stored id, so the shared fold reads it as the player reads a minted one (a connector with
+ * such an id owns its label). The stored ids are minted once the kept drawings are known.
+ */
+const provisionalId = (index: number): string => `wb_${index + 1}`;
+
+/** The names of one `wb_refer`, resolved: the drawings it keeps, and why each other name went. */
+interface ReferenceResolution {
+  kept: number[];
+  refused: Refusal[];
+}
+
 /**
  * GTP DG4-L6 §3.1: phase-local references. A kept drawing whose model `elementId` is a
  * board name registers it; a name used twice keeps its FIRST declaration (the second
- * drawing stays, unnamed: `duplicates`). A connector's `from`/`to` and a delete's or
- * transform's `elementId` must name a drawing EARLIER in the phase that is still on the
- * board. A delete may not remove a drawing of the last step (`WB_DELETE_FINAL`).
+ * drawing stays, unnamed: `duplicates`). A connector's `from`/`to`, a delete's or
+ * transform's `elementId` and each name of a `wb_refer` must name a drawing EARLIER in the
+ * list, in an earlier step or earlier in the same step, that is still on the board. A delete
+ * may not remove a drawing of the last step (`WB_DELETE_FINAL`).
+ *
+ * Expandable whiteboard (plan v1.4 §4.3, §4.7): "still on the board" is read from the one
+ * state fold the player uses (`applyBoardEvent`, `@openmaic/dsl`), walked over the kept
+ * operations in stored order. Each name is checked against the board at its operation's own
+ * position, before that operation lands. A delete therefore also takes the connectors bound
+ * to the erased drawing, transitively, and a later name of one of them is refused
+ * (`WB_REF_DELETED`). The name rules pick the drawing and the code; the fold decides only
+ * whether that drawing is on the board.
  *
  * Owner, 7 Dec 2026: a reference that does not resolve drops only the operation that made
  * it (`drops`), and so does a reference to a drawing that was itself dropped (`goneNames`,
- * rule `ref.dropped-target`). Pure: `targets` holds the resolved action indices and nothing
- * is rewritten here.
+ * rule `ref.dropped-target`). A `wb_refer` is not in `drops`: `references` holds what each
+ * one keeps, and the caller removes one that keeps nothing. Pure: `targets` and `kept` hold
+ * the resolved action indices and nothing is rewritten here.
  */
 function resolveBoardRefsV16(
   actions: readonly Action[],
@@ -848,7 +927,12 @@ function resolveBoardRefsV16(
   lastStep: ReadonlySet<number>,
   rebuilt: ReadonlyMap<number, Fields>,
   goneNames: ReadonlySet<string>,
-): { drops: [number, Refusal][]; targets: Map<number, number[]>; duplicates: number[] } {
+): {
+  drops: [number, Refusal][];
+  targets: Map<number, number[]>;
+  duplicates: number[];
+  references: Map<number, ReferenceResolution>;
+} {
   const nameOf = (index: number): string | null => {
     const name = (actions[index] as unknown as Fields).elementId;
     return actions[index]!.type.startsWith('wb_draw_') &&
@@ -866,7 +950,18 @@ function resolveBoardRefsV16(
     else declared.set(name, index);
   }
   const gone = new Set(goneNames);
-  const deleted = new Set<string>();
+  /** The board at the current position, as the player has it there. */
+  let board: BoardState = emptyBoardState();
+  const land = (index: number, operation: Fields): void => {
+    board = applyBoardEvent(board, {
+      type: 'land',
+      index,
+      action: operation,
+      window: FOLD_WINDOW,
+    });
+  };
+  /** The drawings an authored delete named; any other drawing that left went with one of them. */
+  const erased = new Set<number>();
   const resolve = (name: unknown, at: number): number | Refusal => {
     const shown = typeof name === 'string' ? name.slice(0, 32) : '';
     if (typeof name === 'string' && gone.has(name)) {
@@ -888,10 +983,12 @@ function resolveBoardRefsV16(
         'WB_REF_FORWARD',
       ).refusal;
     }
-    if (deleted.has(name)) {
+    if (!board.live.has(provisionalId(target))) {
       return refuse(
         'ref.deleted',
-        `The drawing named "${shown}" was already erased.`,
+        erased.has(target)
+          ? `The drawing named "${shown}" was already erased.`
+          : `The drawing named "${shown}" left the board with a drawing that was erased.`,
         'WB_REF_DELETED',
       ).refusal;
     }
@@ -899,6 +996,7 @@ function resolveBoardRefsV16(
   };
   const drops: [number, Refusal][] = [];
   const targets = new Map<number, number[]>();
+  const references = new Map<number, ReferenceResolution>();
   const fail = (index: number, refusal: Refusal) => {
     drops.push([index, refusal]);
     // A named connector that goes takes its name with it.
@@ -911,11 +1009,31 @@ function resolveBoardRefsV16(
   for (const index of order) {
     const fields = rebuilt.get(index)!;
     const type: string = actions[index]!.type;
-    if (type === 'wb_draw_line' && fields.from !== undefined) {
+    if (type === 'wb_refer') {
+      // Each name on its own; a reference changes nothing on the board, so nothing lands.
+      const reference: ReferenceResolution = { kept: [], refused: [] };
+      for (const name of fields.elementIds as unknown[]) {
+        const target = resolve(name, index);
+        if (typeof target !== 'number') reference.refused.push(target);
+        else if (!reference.kept.includes(target)) reference.kept.push(target);
+      }
+      references.set(index, reference);
+    } else if (type === 'wb_draw_line' && fields.from !== undefined) {
       const ends = [resolve(fields.from, index), resolve(fields.to, index)];
       const bad = ends.find((end): end is Refusal => typeof end !== 'number');
-      if (bad) fail(index, bad);
-      else targets.set(index, ends as number[]);
+      if (bad) {
+        fail(index, bad);
+        continue;
+      }
+      const [from, to] = ends as number[];
+      targets.set(index, [from!, to!]);
+      land(index, {
+        ...fields,
+        type,
+        elementId: provisionalId(index),
+        from: provisionalId(from!),
+        to: provisionalId(to!),
+      });
     } else if (type === 'wb_delete' || type === 'wb_transform') {
       const target = resolve(fields.elementId, index);
       if (typeof target !== 'number') {
@@ -930,12 +1048,15 @@ function resolveBoardRefsV16(
           ).refusal,
         );
       } else {
-        if (type === 'wb_delete') deleted.add(fields.elementId as string);
+        if (type === 'wb_delete') erased.add(target);
         targets.set(index, [target]);
+        land(index, { ...fields, type, elementId: provisionalId(target) });
       }
+    } else {
+      land(index, { ...fields, type, elementId: provisionalId(index) });
     }
   }
-  return { drops, targets, duplicates };
+  return { drops, targets, duplicates, references };
 }
 
 /**
@@ -1054,7 +1175,8 @@ export function checkLectureBoardPhase(
   options: { profile?: 'g5.v16' } = {},
 ): string[] {
   // GTP DG4-L6 (prep §3.1): on the g5.v16 profile a `wb_delete` / `wb_transform` is a
-  // step operation like a drawing; without the profile the rule is unchanged.
+  // step operation like a drawing, and so is a `wb_refer` (expandable whiteboard plan v1.4
+  // §4.3); without the profile the rule is unchanged and each of them is a foreign action.
   const DRAWINGS = options.profile === 'g5.v16' ? V16_OPERATIONS : DEFAULT_DRAWINGS;
   const hasCaps = options.profile !== 'g5.v16';
   const board = actions.flatMap((action, index) => (isBoard(action) ? [index] : []));
@@ -1164,14 +1286,17 @@ function boardEvidenceOf(action: Action): Record<string, unknown> {
   }
 }
 
-/** The `wb_*` Actions of a list as evidence, when `result` kept none of them. */
+/**
+ * The `wb_*` Actions of a list as evidence, when `result` kept none of them. A list whose
+ * only board Actions were references held no board, so it reports none removed.
+ */
 function removedBoardOf(
   actions: readonly Action[],
   result: readonly Action[],
 ): Record<string, unknown>[] | null {
   if (result.some(isBoard)) return null;
   const board = actions.filter(isBoard);
-  return board.length > 0 ? board.map(boardEvidenceOf) : null;
+  return board.some((action) => action.type !== 'wb_refer') ? board.map(boardEvidenceOf) : null;
 }
 
 export interface NormalizeLectureBoardOptions {
@@ -1266,10 +1391,19 @@ function runLectureBoardV16(
       original: { boardActions: actions.filter(isBoard).length },
     });
   };
-  /** A structural rule that is not about one drawing: every `wb_*` goes, speech stays. */
+  const isReference = (index: number): boolean => actions[index]!.type === 'wb_refer';
+  /**
+   * A structural rule that is not about one drawing: every `wb_*` goes, speech stays. A list
+   * whose only board Actions are references holds no board content, so nothing is removed
+   * from a board: each reference is recorded as a correction and no code is added (below).
+   */
   const removeBoard = (code: string, rule: string, reason: string): GuardRun => {
-    const firstBoard = actions.findIndex(isBoard);
-    if (firstBoard !== -1) boardRemoved(code, rule, reason, firstBoard);
+    const board = actions.flatMap((action, index) => (isBoard(action) ? [index] : []));
+    if (board.length > 0 && board.every(isReference)) {
+      board.forEach((index) => detail(index, { code, rule, reason }, 'corrected'));
+    } else if (board.length > 0) {
+      boardRemoved(code, rule, reason, board[0]!);
+    }
     return finish(speechOnly());
   };
 
@@ -1282,8 +1416,20 @@ function runLectureBoardV16(
   }
 
   const dropped = new Map<number, Refusal>();
+  /**
+   * The references that left the list (expandable whiteboard plan v1.4 §4.3). A reference
+   * draws nothing, so one that goes removes no content and is not a board failure: its
+   * finding is recorded as a correction and its code is never added to the removed codes,
+   * whatever rule took it.
+   */
+  const droppedReferences = new Set<number>();
   const drop = (index: number, refusal: Refusal) => {
-    if (dropped.has(index)) return;
+    if (dropped.has(index) || droppedReferences.has(index)) return;
+    if (isReference(index)) {
+      droppedReferences.add(index);
+      detail(index, refusal, 'corrected');
+      return;
+    }
     dropped.set(index, refusal);
     addCode(refusal.code);
     detail(index, refusal, 'dropped');
@@ -1327,18 +1473,38 @@ function runLectureBoardV16(
     }
     kept = kept.filter((step) => end === -1 || step.drawings[0]! < end);
   }
-  const aliveOf = (step: Step): number[] => step.drawings.filter((index) => !dropped.has(index));
+  const aliveOf = (step: Step): number[] =>
+    step.drawings.filter((index) => !dropped.has(index) && !droppedReferences.has(index));
 
   // 2. One drawing at a time: project, correct what has a safe repair, project again; a
   //    drawing that still fails goes alone. A position is kept as written.
   const rebuilt = new Map<number, Fields>();
+  /**
+   * The group name the Writer gave a drawing (expandable whiteboard plan v1.4 §4.4.1). It is
+   * the input of group resolution (guard stage 4) and is never stored: no `groupId` is
+   * written to the output here.
+   */
+  const authoredGroups = new Map<number, string>();
+  const correction = (
+    index: number,
+    code: string,
+    rule: string,
+    reason: string,
+    fields: Fields,
+  ) => {
+    warnings.push(`[Lecture board] ${code}`);
+    detail(index, { code, rule, reason }, 'corrected', fields);
+  };
   const freeRow = (x: number): number => {
     let y = 40;
     for (const [index, fields] of rebuilt) {
       const placed = boardContentBox({ ...fields, type: actions[index]!.type });
       const leftHalf = placed !== null && placed.x + placed.width / 2 < 500;
       if (placed && leftHalf === x < 500) {
-        y = Math.max(y, Math.round(placed.y + placed.height));
+        // A bottom that is not finite (a box of finite numbers whose sum is not) gives no
+        // row: height is never a reason to refuse the drawing that asks for one (§4.13).
+        const bottom = Math.round(placed.y + placed.height);
+        if (Number.isFinite(bottom)) y = Math.max(y, bottom);
       }
     }
     return y;
@@ -1393,8 +1559,47 @@ function runLectureBoardV16(
       }
       if (formation) fields = { ...fields, formation };
     }
-    const anchor = checkedBoardAnchor(p.anchor);
-    if (anchor) fields = { ...fields, anchor };
+    // The raw group name (plan §4.4.1, guard stage 3). Only a drawing carries one, a
+    // connector included, and its form is the board name grammar. A value that is not a
+    // name is dropped and the drawing is kept as it is; the field is never kept on a
+    // transform, a delete or a reference. Recorded as `WB_REGION_UNKNOWN` is.
+    if (p.groupId !== undefined) {
+      if (!type.startsWith('wb_draw_')) {
+        correction(
+          index,
+          'WB_GROUP_ID_INVALID',
+          'group.misplaced',
+          'Only a drawing carries a group name; the field was left out.',
+          fields,
+        );
+      } else if (typeof p.groupId === 'string' && BOARD_NAME.test(p.groupId)) {
+        authoredGroups.set(index, p.groupId);
+      } else {
+        correction(
+          index,
+          'WB_GROUP_ID_INVALID',
+          'group.invalid',
+          'The group name is not a board name; the drawing is kept and its group is found from the board.',
+          fields,
+        );
+      }
+    }
+    if (type === 'wb_refer') {
+      // §4.3: a reference never carries an anchor of its own: it would cut the speech once
+      // more. It lands with the drawing before it, or at the start of its sentence.
+      if (p.anchor !== undefined) {
+        correction(
+          index,
+          'WB_REFER_ANCHOR_DROPPED',
+          'refer.anchor',
+          'A reference carries no anchor of its own; the anchor was left out.',
+          fields,
+        );
+      }
+    } else {
+      const anchor = checkedBoardAnchor(p.anchor);
+      if (anchor) fields = { ...fields, anchor };
+    }
     rebuilt.set(index, fields);
     for (const fix of outcome.fixes) detail(index, fix, 'corrected', fields);
   }
@@ -1405,7 +1610,20 @@ function runLectureBoardV16(
   let live = kept.filter((step) => aliveOf(step).length > 0);
 
   // 3. References, one operation at a time, until nothing more goes (a dropped drawing
-  //    takes with it the connector, transform or delete that names it).
+  //    takes with it the connector, transform or delete that names it). Names are resolved
+  //    against the shared state fold, in stored order (`resolveBoardRefsV16`).
+  /**
+   * The last step for `WB_DELETE_FINAL`: the last one that holds an operation other than a
+   * reference. A reference is not a drawing, so a closing step of references only never
+   * makes the step before it erasable.
+   */
+  const lastStepOf = (steps: readonly Step[]): number[] => {
+    for (let k = steps.length - 1; k >= 0; k--) {
+      const operations = aliveOf(steps[k]!).filter((index) => !isReference(index));
+      if (operations.length > 0) return operations;
+    }
+    return [];
+  };
   const firstNamed = new Map<string, number>();
   actions.forEach((action, index) => {
     const name = paramsAt(index).elementId;
@@ -1420,6 +1638,7 @@ function runLectureBoardV16(
   });
   let targets = new Map<number, number[]>();
   let duplicates: number[] = [];
+  let references = new Map<number, ReferenceResolution>();
   for (let guard = 0; guard <= actions.length; guard++) {
     live = live.filter((step) => aliveOf(step).length > 0);
     const goneNames = new Set(
@@ -1428,17 +1647,30 @@ function runLectureBoardV16(
     const resolved = resolveBoardRefsV16(
       actions,
       live.flatMap(aliveOf),
-      new Set(live.length > 0 ? aliveOf(live[live.length - 1]!) : []),
+      new Set(lastStepOf(live)),
       rebuilt,
       goneNames,
     );
     targets = resolved.targets;
     duplicates = resolved.duplicates;
+    references = resolved.references;
     if (resolved.drops.length === 0) break;
     resolved.drops.forEach(([index, refusal]) => drop(index, refusal));
   }
+  // A reference that keeps no name leaves the list. It changes nothing on the board, so no
+  // other operation is resolved again for it.
+  for (const [index, reference] of references) {
+    if (reference.kept.length === 0) droppedReferences.add(index);
+  }
   live = live.filter((step) => aliveOf(step).length > 0);
   const order = live.flatMap(aliveOf);
+  // Ids: a drawing gets its minted `wb_N`, in the order of the kept drawings.
+  const mintedIds = new Map<number, string>();
+  for (const index of order) {
+    if (actions[index]!.type.startsWith('wb_draw_')) {
+      mintedIds.set(index, `wb_${mintedIds.size + 1}`);
+    }
+  }
   for (const index of duplicates) {
     detail(
       index,
@@ -1451,6 +1683,25 @@ function runLectureBoardV16(
       'corrected',
       { elementId: null },
     );
+  }
+  // §4.3: each name a reference lost, with the reference as it is stored (an empty list:
+  // no name was left and the reference itself went). A correction, never a removal code.
+  for (const [index, reference] of references) {
+    const stored = { elementIds: reference.kept.map((target) => mintedIds.get(target)!) };
+    reference.refused.forEach((refusal, k) => {
+      const last = k === reference.refused.length - 1 && reference.kept.length === 0;
+      detail(
+        index,
+        last
+          ? {
+              ...refusal,
+              reason: `${refusal.reason} No name of this reference is on the board, so the reference was left out.`,
+            }
+          : refusal,
+        'corrected',
+        stored,
+      );
+    });
   }
   if (order.length === 0) {
     // Nothing drawable is left: the board goes, as before.
@@ -1465,13 +1716,8 @@ function runLectureBoardV16(
     return finish(speechOnly());
   }
 
-  // 4. Ids: a drawing gets its minted `wb_N`; a delete or a transform names its target's.
-  const mintedIds = new Map<number, string>();
-  for (const index of order) {
-    if (actions[index]!.type.startsWith('wb_draw_')) {
-      mintedIds.set(index, `wb_${mintedIds.size + 1}`);
-    }
-  }
+  // 4. The minted ids replace the names: a connector's two ends, the target of a delete or
+  //    a transform, and the drawings a reference keeps.
   for (const [index, ends] of targets) {
     const fields = rebuilt.get(index)!;
     if (fields.from !== undefined) {
@@ -1480,6 +1726,10 @@ function runLectureBoardV16(
     } else {
       fields.elementId = mintedIds.get(ends[0]!);
     }
+  }
+  for (const [index, reference] of references) {
+    if (droppedReferences.has(index)) continue;
+    rebuilt.get(index)!.elementIds = reference.kept.map((target) => mintedIds.get(target)!);
   }
 
   // 5. No layout: nothing is placed, spaced, shifted or re-flowed here, so every drawing
@@ -1546,6 +1796,21 @@ function runLectureBoardV16(
  * a `region` is recorded and places nothing, and no drawing is spaced, shifted or re-flowed.
  * The output is the normalised authored geometry (defaults applied, a box at most 960 wide),
  * with each connector's ends derived from the two drawings it joins.
+ *
+ * Names, references and dependencies (plan v1.4 §4.3, §4.4.1, guard stage 3):
+ * - a `wb_refer` is an operation of its step. It is stored as `elementIds` alone, with the
+ *   minted ids of the drawings it names; an `anchor` on it is left out
+ *   (`WB_REFER_ANCHOR_DROPPED`), and so is every other field;
+ * - every name (a reference's, a connector's two ends, the target of a transform or a
+ *   delete) is resolved against the board at its own position in stored order, read from
+ *   the state fold the player uses, so a delete also takes the connectors bound to what it
+ *   erases. A name may point to a drawing earlier in the same step, never to a later one;
+ * - a name that does not resolve leaves its reference, and a reference with no name left
+ *   leaves the list. That removes no content: it is a `corrected` detail and adds no code,
+ *   so a board whose only finding is a dropped reference is not a stripped board;
+ * - a `groupId` that is a board name is kept in memory for the group resolution (stage 4);
+ *   any other, and one on a transform, a delete or a reference, is `WB_GROUP_ID_INVALID`.
+ *   No `groupId` is written to the output.
  */
 function normalizeLectureBoardV16(
   actions: readonly Action[],
