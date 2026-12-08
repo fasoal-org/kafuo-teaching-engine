@@ -21,7 +21,7 @@ import { TEACHING_PACKAGE_STAGE_OWNER } from '@/lib/server/teaching-package/owne
 import { buildDslCourseTools } from '@/lib/server/agent-runtime/dsl-tools';
 import { buildGenerationTools } from '@/lib/server/agent-runtime/generation-tools';
 import type { AppScene } from '@/lib/types/stage';
-import type { AppStage } from '@/lib/document-store/persistence-types';
+import type { AppDocumentOutline, AppStage } from '@/lib/document-store/persistence-types';
 import type { TeachingFlowEntry } from '@/lib/types/teaching-package';
 import { makeDocument, makeSlideScene } from '../teaching-package/../agent-runtime/_stage-fixtures';
 
@@ -834,13 +834,15 @@ describe('generation tools on a governed Stage (W4)', () => {
     const store = makeStore();
     const doc = (await store.loadDocument(stageId))!;
     const scene1 = doc.scenes[0]!;
+    // The stored document types `outline` as `unknown`; the seeded one is the app outline.
+    const storedOutline = doc.outline as AppDocumentOutline;
     // Tag the outline with an open question and seed scene 1 with both that intent and a
     // required independent_application activity.
     await store.saveDocument({
       ...doc,
       outline: {
-        ...doc.outline!,
-        outlines: doc.outline!.outlines.map((outline, index) =>
+        ...storedOutline,
+        outlines: storedOutline.outlines.map((outline, index) =>
           index === 0
             ? {
                 ...outline,

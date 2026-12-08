@@ -539,7 +539,7 @@ describe('Blocker 2: complete one-to-one source mapping for book-choice grading 
       type: 'slide',
       sourceContentUnitIds: ['u-1'],
       actions: [act],
-    } as Parameters<typeof gradeActivityInScenes>[0][number];
+    } as unknown as Parameters<typeof gradeActivityInScenes>[0][number];
     const graded = gradeActivityInScenes(
       [scene],
       scene.id,

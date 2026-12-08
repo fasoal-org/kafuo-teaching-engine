@@ -138,7 +138,7 @@ describe('V11-02 / C-R: required assessment continuity across repair, stripping,
   it('re-ask that drops a required independent_application assessment remains blocking', async () => {
     const gate = activityGateFor(V16, 'PHYSICS', guardForU1, slideOutline)!;
     const unboundRequired = makeActivity();
-    const reask = vi.fn(async () => [speech]);
+    const reask = vi.fn<(correction: string) => Promise<Action[]>>(async () => [speech]);
     const missing: unknown[] = [];
 
     await settleActivityGate(gate, [speech, unboundRequired as Action], reask, {
@@ -839,7 +839,7 @@ describe('P4 coverage: all 5 input modalities, trim continuity, and sceneBindabl
   it('sceneBindableGuideItemsOf fails closed (empty) when a scene has no matching outline plan and empty sourceContentUnitIds', () => {
     const empty = sceneBindableGuideItemsOf({
       teachingModel: V16,
-      guideSource: null,
+      guideSource: undefined,
       language: 'ar',
       outlines: [],
       scene: { id: 's-empty', sourceContentUnitIds: [] },

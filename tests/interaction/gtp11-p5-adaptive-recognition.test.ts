@@ -212,7 +212,6 @@ describe('P5 K8 misconception signal end-to-end TE pipeline', () => {
 
     const client = new KafuoIntegrationClient({
       baseUrl: 'https://backend.invalid',
-      keyId: 'k1',
       secret: 's1',
       timeoutMs: 2_000,
     });
@@ -260,7 +259,6 @@ describe('P5 K8 misconception signal end-to-end TE pipeline', () => {
 
     const client = new KafuoIntegrationClient({
       baseUrl: 'https://backend.invalid',
-      keyId: 'k1',
       secret: 's1',
       timeoutMs: 2_000,
     });
@@ -268,7 +266,7 @@ describe('P5 K8 misconception signal end-to-end TE pipeline', () => {
       tenantId: '7',
       learningItemId: 'item-1',
       studentRef: 'stu-1',
-      teachingPackageVersionId: 'tpv-1',
+      versionId: 'tpv-1',
       sceneId: 'scene-1',
       activityId: 'act-bank-1',
       outcome: 'answered',
@@ -439,11 +437,11 @@ describe('P5 K8 misconception signal end-to-end TE pipeline', () => {
       activityId: 'act-1',
       outcome: 'answered',
       response: 'A',
-      createdAt: Date.now(),
       sync: 'pending',
     };
     saveActivityTerminal(partition, entry, {
       recorded: true,
+      retryable: false,
       status: 'incorrect',
       code: 'CHOICE_MISMATCH',
       misconceptionSignal: { hypothesisKey: 'hyp:abc987', confidence: 'low' },
@@ -454,6 +452,7 @@ describe('P5 K8 misconception signal end-to-end TE pipeline', () => {
 
     saveActivityTerminal(partition, entry, {
       recorded: true,
+      retryable: false,
       status: 'correct',
       code: null,
       misconceptionSignal: { hypothesisKey: 'hyp:abc987', confidence: 'low' },
