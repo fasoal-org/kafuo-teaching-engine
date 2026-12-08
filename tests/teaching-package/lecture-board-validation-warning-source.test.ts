@@ -871,3 +871,71 @@ describe('the state, the pre-flight and the warning act on Submit and Approve on
     expect(JSON.stringify(delivered)).not.toMatch(/boardStandalone|boardPreflight|wb_/);
   });
 });
+
+describe('the digest of the checked input is exact: no part of a board action is left out of it', () => {
+  /** 520 characters; every test below changes the formula only after its 500th. */
+  const LONG = `x = 1111${' + 1'.repeat(128)}`;
+  const longBoard = (latex: string) => boardScene('s1', [formula('wb_1', latex, 40), say('s1')]);
+
+  it('an edit past the 500th character of a formula makes the stored record stale: the gate validates the board again', async () => {
+    expect([...LONG]).toHaveLength(520);
+    const clean = stored(longBoard(LONG));
+    expect(await warningsOf([clean])).toEqual([]);
+
+    // A command that does not render is appended; the record is still the old one.
+    const edited = {
+      ...longBoard(`${LONG} + \\notacommand{2}`),
+      visualValidation: clean.visualValidation,
+    } as AppScene;
+    expect(digestOf(edited)).not.toBe(clean.visualValidation!.boardStandalone!.inputDigest);
+    const warnings = await warningsOf([edited]);
+    expect(warnings.map((warning) => [warning.code, warning.params?.codes])).toEqual([
+      [LECTURE_BOARD_RENDER_DEFECT, 'WB_LATEX_RENDER_FAILED'],
+    ]);
+  });
+
+  it('an edit past the 500th character makes an earlier acceptance of the render warning stale', async () => {
+    // The same finding on the same drawing before and after: only the tail of the formula differs.
+    const defect = (tail: string) =>
+      stored(longBoard(`x = \\notacommand{2}${' + 1'.repeat(130)}${tail}`));
+    const [first] = await warningsOf([defect(' + 1')]);
+    const accepted = [
+      {
+        acceptanceId: 'acc-1',
+        code: first!.code,
+        accepterRole: first!.accepterRole,
+        scope: first!.scope,
+      },
+    ];
+    expect(resolveGateWarnings(await warningsOf([defect(' + 1')]), accepted)[0]!.accepted).toBe(
+      true,
+    );
+
+    const [second] = await warningsOf([defect(' + 2')]);
+    expect(second!.code).toBe(LECTURE_BOARD_RENDER_DEFECT);
+    expect(second!.params).toEqual(first!.params);
+    expect(second!.scope.digest).not.toBe(first!.scope.digest);
+    expect(resolveGateWarnings([second!], accepted)[0]!.accepted).toBe(false);
+  });
+
+  it('a `complete` made for a long text does not survive an edit past its 500th character', async () => {
+    const long = 'كلمة '.repeat(110).trim();
+    const textBoard = (content: string) =>
+      boardScene('s1', [
+        text('wb_1', content, 40),
+        say('s1', long),
+        // One an executor would skip: the pre-flight finding a `complete` keeps silent.
+        text('wb_2', 'خاتمة', 400, { width: 'wide' }),
+        say('s2', 'خاتمة'),
+      ]);
+    const complete = stored(textBoard(long));
+    expect(complete.visualValidation!.boardStandalone!.state).toBe('complete');
+    expect(await warningsOf([complete])).toEqual([]);
+
+    const edited = {
+      ...textBoard(`${long.slice(0, 540)}جديد`),
+      visualValidation: complete.visualValidation,
+    } as AppScene;
+    expect(renderOf(await warningsOf([edited]))).toHaveLength(1);
+  });
+});

@@ -316,6 +316,13 @@ export interface SceneVisualValidation {
      * whatever the evidence limit left out of `evidence`.
      */
     guardSummary?: SceneBoardGuardSummaryEntry[];
+    /**
+     * The codes of the validators' own findings on the board as it was checked (`[]` when
+     * they found nothing). Written for a board in the expandable format only. `codes`
+     * holds the guard's codes and the validators' together, and `evidence` is limited, so
+     * this list is what says whose a code is when its entries were left out.
+     */
+    validatorCodes?: string[];
   };
   /** Slide LaTeX the strict check flags (never stripped, Q3). */
   slideLatex?: { codes: string[]; elementIds: string[] };

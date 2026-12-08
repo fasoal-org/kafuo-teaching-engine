@@ -212,6 +212,8 @@ describe('the format decides the record', () => {
           revalidation: 'fail',
         },
       ],
+      // The validators' own codes, stored for a board in the expandable format.
+      validatorCodes: ['WB_GROUP_INVALID'],
     });
     expect(scene.visualValidation!.boardStandalone!.state).toBe('unknown');
     expect(logs.warn).toEqual(['LECTURE_BOARD_FLAGGED codes=WB_GROUP_INVALID']);
@@ -747,6 +749,74 @@ describe('the input digest', () => {
     };
     expect(digestOf(scene as TestScene)).toBe(digest);
   });
+
+  describe('is exact: every character and every entry of a board action counts', () => {
+    const digestWith = (action: Action) => digestOf(sceneWith([action, say('s1')]));
+
+    it('a formula 520 characters long, changed only after its 500th character', () => {
+      const long = `x = 1111${' + 1'.repeat(128)}`;
+      expect([...long]).toHaveLength(520);
+      const edited = `${long.slice(0, 516)} + 2`;
+      expect(edited.slice(0, 500)).toBe(long.slice(0, 500));
+      expect(digestWith(formula('wb_1', edited, 40))).not.toBe(
+        digestWith(formula('wb_1', long, 40)),
+      );
+    });
+
+    it('a text longer than 500 code points, changed only after the 500th', () => {
+      const long = 'كلمة '.repeat(110).trim();
+      expect([...long].length).toBeGreaterThan(500);
+      const edited = `${long.slice(0, 540)}جديد`;
+      expect(edited.slice(0, 500)).toBe(long.slice(0, 500));
+      expect(digestWith(text('wb_1', edited, 40))).not.toBe(digestWith(text('wb_1', long, 40)));
+    });
+
+    it('a table of 80 rows, changed in its 70th row', () => {
+      const table = (cell: string): Action => ({
+        id: 'a-wb_1',
+        type: 'wb_draw_table',
+        elementId: 'wb_1',
+        groupId: 'wbg_1',
+        data: Array.from({ length: 80 }, (_unused, row) => [
+          `س${row}`,
+          row === 69 ? cell : `ص${row}`,
+        ]),
+        x: 60,
+        y: 40,
+        width: 400,
+        height: 2880,
+      });
+      expect(digestWith(table('ص جديدة'))).not.toBe(digestWith(table('ص69')));
+    });
+
+    it('a reference to 80 drawings, changed in its 70th id', () => {
+      const reference = (seventieth: string): Action => ({
+        id: 'r',
+        type: 'wb_refer',
+        elementIds: Array.from({ length: 80 }, (_unused, at) =>
+          at === 69 ? seventieth : `wb_${at + 1}`,
+        ),
+      });
+      expect(digestWith(reference('wb_999'))).not.toBe(digestWith(reference('wb_70')));
+    });
+
+    it('a value nested deeper than the evidence copy keeps', () => {
+      const nested = (leaf: string): Action =>
+        formula('wb_1', 'y = 5', 40, {
+          extra: { a: { b: { c: { d: { e: { f: { g: leaf } } } } } } },
+        });
+      expect(digestWith(nested('one'))).not.toBe(digestWith(nested('two')));
+    });
+
+    it('a number that is not finite reads as the stored scene reads it', () => {
+      // JSON stores it as null, so the digest made at generation is the stored scene's.
+      const inMemory = digestWith(formula('wb_1', 'y = 5', 40, { width: Number.NaN }));
+      const asStored = digestWith(
+        JSON.parse(JSON.stringify(formula('wb_1', 'y = 5', 40, { width: Number.NaN }))) as Action,
+      );
+      expect(inMemory).toBe(asStored);
+    });
+  });
 });
 
 describe('the same validation without changing anything (an authorized edit, the gate)', () => {
@@ -956,5 +1026,130 @@ describe('the guard’s part of a stored record is carried when a board is valid
     });
     expect(again.board!.outcome).toBe('corrected');
     expect(again.board!.guardSummary).toEqual(scene.visualValidation!.board!.guardSummary);
+  });
+
+  describe('a validator code whose evidence entries the limit cut is still the validators’', () => {
+    /**
+     * A formula with 100 lines drawn through it: 100 occlusion pairs, one evidence entry
+     * each, which fill the 96 places of the list. The reference to a drawing that is not on
+     * the board is flagged after them, so its own entry is cut.
+     */
+    const crowded = (dangling: boolean): TestScene =>
+      sceneWith([
+        formula('wb_1', 'y = 5', 100, { x: 100, height: 100 }),
+        ...Array.from(
+          { length: 100 },
+          (_unused, n): Action => ({
+            id: `a-line-${n}`,
+            type: 'wb_draw_line',
+            elementId: `wb_${n + 2}`,
+            groupId: 'wbg_2',
+            startX: 50,
+            startY: 110 + n * 0.8,
+            endX: 600,
+            endY: 110 + n * 0.8,
+          }),
+        ),
+        ...(dangling ? [{ id: 'r', type: 'wb_refer', elementIds: ['wb_999'] }] : []),
+        say('s1'),
+      ]);
+
+    it('the record lists the code although no entry of it is left', () => {
+      const scene = crowded(true);
+      expect(enforce(scene)).toBe('flagged');
+      const record = scene.visualValidation!.board!;
+      expect(record.codes).toEqual(
+        expect.arrayContaining(['WB_LAYOUT_OCCLUSION', 'WB_REFER_TARGET_INVALID']),
+      );
+      expect(record.evidence).toHaveLength(96);
+      expect(record.evidence!.every((entry) => entry.code === 'WB_LAYOUT_OCCLUSION')).toBe(true);
+      // The validators' own codes are stored, so the limit cannot hide whose a code is.
+      expect(record.validatorCodes).toEqual(record.codes);
+    });
+
+    it('after a refresh the outcome is not escalated: nothing was removed, and nothing says so', () => {
+      const scene = crowded(true);
+      enforce(scene);
+      const again = boardDerivedValidation({
+        scene,
+        previous: scene.visualValidation,
+        teachingModel: V16,
+        subjectCode: 'MATH',
+      });
+      expect(again.board!.outcome).toBe('flagged');
+      expect(again.board).toEqual(scene.visualValidation!.board);
+      expect(boardGuardFindingsOfRecord(scene.visualValidation)).toBeNull();
+      // A second refresh, from the refreshed record, is the same again.
+      const twice = boardDerivedValidation({
+        scene,
+        previous: again,
+        teachingModel: V16,
+        subjectCode: 'MATH',
+      });
+      expect(twice.board).toEqual(again.board);
+    });
+
+    it('after an edit that removes the cause the code is gone', () => {
+      const scene = crowded(true);
+      enforce(scene);
+      const derived = boardDerivedValidation({
+        scene: crowded(false),
+        previous: scene.visualValidation,
+        teachingModel: V16,
+        subjectCode: 'MATH',
+      });
+      expect(derived.board!.outcome).toBe('flagged');
+      expect(derived.board!.codes).toContain('WB_LAYOUT_OCCLUSION');
+      expect(derived.board!.codes).not.toContain('WB_REFER_TARGET_INVALID');
+    });
+
+    it('a guard code keeps its place beside the stored list: a drop is still a drop', () => {
+      const scene = crowded(true);
+      enforce(scene, {
+        codes: ['WB_GUARD_PROJECTION'],
+        details: [notRoutine('WB_GUARD_PROJECTION', { outcome: 'dropped', elementId: 'wb_500' })],
+      });
+      expect(scene.visualValidation!.board!.outcome).toBe('partial');
+      expect(scene.visualValidation!.board!.validatorCodes).not.toContain('WB_GUARD_PROJECTION');
+      const again = boardDerivedValidation({
+        scene,
+        previous: scene.visualValidation,
+        teachingModel: V16,
+        subjectCode: 'MATH',
+      });
+      expect(again.board!.outcome).toBe('partial');
+      expect(boardGuardFindingsOfRecord(scene.visualValidation)!.codes).toEqual([
+        'WB_GUARD_PROJECTION',
+      ]);
+    });
+
+    it('a legacy-format record never carries the list', () => {
+      const legacy = withoutGroups(
+        sceneWith([formula('wb_1', 'y = 2x + 1', 40), formula('wb_2', 'y = 5', 60), say('s1')]),
+      );
+      expect(enforce(legacy)).toBe('flagged');
+      expect(legacy.visualValidation!.board).not.toHaveProperty('validatorCodes');
+    });
+  });
+
+  it('a previous record that cannot be read does not stop the validation: the board is recorded as not checked', () => {
+    const scene = cleanBoard();
+    const malformed = {
+      board: { outcome: 'flagged', codes: ['WB_X'], validator: 'v', evidence: [null] },
+    } as unknown as SceneVisualValidation;
+    let derived: ReturnType<typeof boardDerivedValidation> | null = null;
+    expect(() => {
+      derived = boardDerivedValidation({ scene, previous: malformed, teachingModel: V16 });
+    }).not.toThrow();
+    expect(derived!.board).toEqual({
+      outcome: 'unverified',
+      codes: ['WB_SCREEN_INTERNAL'],
+      validator: BOARD_VALIDATOR_ID,
+    });
+    expect(derived!.boardStandalone).toMatchObject({
+      state: 'unknown',
+      codes: [BOARD_STANDALONE_CODES.unchecked],
+      inputDigest: digestOf(scene),
+    });
   });
 });

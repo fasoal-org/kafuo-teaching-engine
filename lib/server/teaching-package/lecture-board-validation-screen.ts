@@ -272,6 +272,12 @@ const isReference = (action: BoardActionInput): boolean => (action.type as strin
  * or a slide cue that closes the board). Narration audio, derived validation fields, media
  * and slide content are not read by the checked board's rules and are not part of it.
  *
+ * The digest is exact: a board action is hashed as it is stored, every character of every
+ * string and every entry of every list, never through the shortened copy that evidence
+ * keeps (`jsonSafe`). Two boards that differ anywhere have different digests, so an edit
+ * can never leave a record, a `complete` state or an accepted warning standing for a board
+ * it was not made for. A number that is not finite is read as the stored scene reads it.
+ *
  * A standalone state counts only for the input with this digest, and the pre-flight warning
  * is bound to it. The same form as every scope digest: SHA-256, base64url, 22 characters.
  */
@@ -284,7 +290,7 @@ export function boardValidationInputDigest(input: {
     const record =
       typeof action === 'object' && action !== null ? (action as Record<string, unknown>) : {};
     const type = typeof record.type === 'string' ? record.type : '';
-    if (type.startsWith('wb_')) return jsonSafe(record);
+    if (type.startsWith('wb_')) return record;
     if (type === 'speech')
       return { type, text: typeof record.text === 'string' ? record.text : '' };
     return { type };
@@ -453,11 +459,16 @@ export function screenLectureBoardValidation(
  * validated again without the guard: the guard's evidence entries, its summary, and the
  * codes of what it removed.
  *
- * A stored code is the guard's unless the validators alone explain it: it has a validator
- * entry and neither a guard entry nor a summary entry says the guard removed something
- * under it. A code with no entry at all is kept as the guard's, so a guard flag is never
- * lost when a board is validated again. The code of a board that could not be checked is
- * the screen's own and is never carried.
+ * A stored code is the guard's unless the validators alone explain it: it is one of the
+ * validators' own codes and neither a guard entry nor a summary entry says the guard
+ * removed something under it. The validators' codes are those the record lists as theirs
+ * (`validatorCodes`, on a board in the expandable format) and those of its validator
+ * entries. The stored list matters when the evidence limit left a code without any entry:
+ * such a code is still the validators', so it is validated again with the board and goes
+ * when its cause goes, and it is never read as something the guard removed. A code that
+ * neither names is kept as the guard's, so a guard flag is never lost when a board is
+ * validated again. The code of a board that could not be checked is the screen's own and
+ * is never carried.
  */
 export function boardGuardFindingsOfRecord(
   record: SceneVisualValidation | null | undefined,
@@ -467,9 +478,10 @@ export function boardGuardFindingsOfRecord(
   const evidence = Array.isArray(board.evidence) ? board.evidence : [];
   const guard = evidence.filter((entry) => entry.source === 'guard');
   const summary = Array.isArray(board.guardSummary) ? board.guardSummary : [];
-  const validatorCodes = new Set(
-    evidence.filter((entry) => entry.source === 'validator').map((entry) => entry.code),
-  );
+  const validatorCodes = new Set([
+    ...(Array.isArray(board.validatorCodes) ? board.validatorCodes : []),
+    ...evidence.filter((entry) => entry.source === 'validator').map((entry) => entry.code),
+  ]);
   const removedByGuard = new Set([
     ...guard
       .filter((entry) => entry.outcome === 'removed' || entry.outcome === 'board-removed')
@@ -516,6 +528,9 @@ export function boardGuardFindingsOfRecord(
  * part of it is carried ({@link boardGuardFindingsOfRecord}), and the checker's results, the
  * standalone state and the pre-flight are computed again on the stored actions. A failed
  * check gives a board recorded as not checked and never a `complete` state.
+ *
+ * A previous record that cannot be read (nothing checks the shape of a stored record) is a
+ * failed check like any other, so it does not fail the write that asked for the validation.
  */
 export function boardDerivedValidation(input: {
   scene: { id?: unknown; actions?: unknown; content?: unknown };
@@ -532,12 +547,14 @@ export function boardDerivedValidation(input: {
     mode: 'enforce',
     sourceTexts: [],
     subjectCode: input.subjectCode ?? null,
-    guardFindings: boardGuardFindingsOfRecord(input.previous),
     teachingModel: input.teachingModel ?? null,
   };
   let record: SceneVisualValidation;
   try {
-    screenLectureBoard(working, ctx, { inPlace: false });
+    // The guard's part is read back here, inside the guarded run: every entry of the
+    // previous record is read, and a record with an entry that is no entry would throw.
+    const guardFindings = boardGuardFindingsOfRecord(input.previous);
+    screenLectureBoard(working, { ...ctx, guardFindings }, { inPlace: false });
     record = working.visualValidation ?? {};
   } catch {
     const hadBoard = Array.isArray(input.scene.actions) && input.scene.actions.some(isBoardAction);
@@ -807,6 +824,10 @@ function screenLectureBoard(
     };
     const findings = boardPreflightOf(screened);
     if (findings.length > 0) record.boardPreflight = { findings };
+    // The validators' own codes, beside the record's merged ones. The evidence list is
+    // limited, so a code can lose every entry; this list still says it is the validators',
+    // and the next validation of the board does not take it for something the guard removed.
+    if (record.board) record.board.validatorCodes = [...codes];
   }
 
   if (record.board || record.slideLatex || record.boardStandalone || record.boardPreflight) {

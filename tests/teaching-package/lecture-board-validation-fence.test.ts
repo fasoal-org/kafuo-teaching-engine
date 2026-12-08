@@ -476,6 +476,119 @@ describe('board validation on an authorized edit (g5.v16, expandable-format boar
     expect(await warnings(versionId)).toEqual([]);
   });
 
+  // -- the checked input is read whole -----------------------------------------------------
+
+  it('an edit past the 500th character of a long formula is validated when it is saved', async () => {
+    const long = `x = 1111${' + 1'.repeat(128)}`;
+    expect([...long]).toHaveLength(520);
+    const withFormula = (latex: string) => board([formula('wb_1', latex, 40), say('s1')]);
+    const { stageId, versionId } = await seedDraft(withFormula(long));
+    const before = (await stored(stageId))!;
+    expect(before.visualValidation).not.toHaveProperty('boardPreflight');
+    expect(await warnings(versionId)).toEqual([]);
+
+    // The first 520 characters are untouched; a command that does not render is appended.
+    await editScene(stageId, withFormula(`${long} + \\notacommand{2}`));
+    expect(lastStatus).toBeLessThan(300);
+    const after = (await stored(stageId))!;
+    expect(after.visualValidation!.boardPreflight).toEqual({
+      findings: [{ code: 'WB_LATEX_RENDER_FAILED', elementIds: ['wb_1'] }],
+    });
+    expect(after.visualValidation!.boardStandalone!.inputDigest).toBe(digestOf(after));
+    expect(after.visualValidation!.boardStandalone!.inputDigest).not.toBe(
+      before.visualValidation!.boardStandalone!.inputDigest,
+    );
+    expect(await warnings(versionId)).toEqual([
+      ['LECTURE_BOARD_RENDER_DEFECT', `${SCENE}:board-render`],
+    ]);
+  });
+
+  it('a long text that was spoken whole, changed after its 500th character, loses its `complete`', async () => {
+    const long = 'كلمة '.repeat(110).trim();
+    expect([...long].length).toBeGreaterThan(500);
+    const withText = (content: string) => board([text('wb_1', content, 40), say('s1', long)]);
+    const { stageId } = await seedDraft(withText(long));
+    expect((await stored(stageId))!.visualValidation!.boardStandalone!.state).toBe('complete');
+
+    await editScene(stageId, withText(`${long.slice(0, 540)}جديد`));
+    expect(lastStatus).toBeLessThan(300);
+    const after = (await stored(stageId))!;
+    expect(after.visualValidation!.boardStandalone).toEqual({
+      state: 'unknown',
+      codes: ['WB_STANDALONE_TEXT_NOT_SPOKEN'],
+      inputDigest: digestOf(after),
+    });
+  });
+
+  it('a table of 80 rows, changed in its 70th row, is validated when it is saved', async () => {
+    const withTable = (seventieth: string[]) =>
+      board([
+        {
+          id: 'a-wb_1',
+          type: 'wb_draw_table',
+          elementId: 'wb_1',
+          groupId: 'wbg_1',
+          data: Array.from({ length: 80 }, (_unused, row) =>
+            row === 69 ? seventieth : [`س${row}`, `ص${row}`],
+          ),
+          x: 60,
+          y: 40,
+          width: 400,
+          height: 2880,
+        },
+        say('s1'),
+      ]);
+    const { stageId, versionId } = await seedDraft(withTable(['س69', 'ص69']));
+    expect((await stored(stageId))!.visualValidation).not.toHaveProperty('boardPreflight');
+
+    // The 70th row loses a cell: the player does not draw a table whose rows differ.
+    await editScene(stageId, withTable(['س69']));
+    expect(lastStatus).toBeLessThan(300);
+    expect((await stored(stageId))!.visualValidation!.boardPreflight).toEqual({
+      findings: [{ code: 'WB_PREFLIGHT_DRAWING_INVALID', elementIds: ['wb_1'] }],
+    });
+    expect(await warnings(versionId)).toEqual([
+      ['LECTURE_BOARD_RENDER_DEFECT', `${SCENE}:board-render`],
+    ]);
+  });
+
+  it('a previous record that cannot be read never fails the save: the board is recorded as not checked', async () => {
+    // A legacy-format scene whose stored record holds an entry that is no entry. Nothing
+    // checks the record of a legacy board, so this can be stored today.
+    const malformed = {
+      board: { outcome: 'flagged', codes: ['WB_X'], validator: 'v', evidence: [null] },
+    } as unknown as SceneVisualValidation;
+    const { stageId, versionId } = await seedDraft(withoutGroups(CLEAN()), { record: malformed });
+
+    // The next save gives the board its group ids, so the fence validates it.
+    await editScene(stageId, CLEAN());
+    expect(lastStatus).toBeLessThan(300);
+    const after = (await stored(stageId))!;
+    expect(JSON.stringify(after.actions)).toContain('wbg_1');
+    expect(after.visualValidation!.board).toEqual({
+      outcome: 'unverified',
+      codes: ['WB_SCREEN_INTERNAL'],
+      validator: 'dg4-wp1@3',
+    });
+    expect(after.visualValidation!.boardStandalone).toEqual({
+      state: 'unknown',
+      codes: ['WB_STANDALONE_UNCHECKED'],
+      inputDigest: digestOf(after),
+    });
+    expect(await warnings(versionId)).toEqual([['LECTURE_BOARD_UNVERIFIED', `${SCENE}:board`]]);
+
+    // The record the server wrote is one it can read: the next edit is validated as usual.
+    await editScene(
+      stageId,
+      changed(CLEAN(), 'wb_2', (action) => ({ ...action, y: 60 })),
+    );
+    expect(lastStatus).toBeLessThan(300);
+    expect((await stored(stageId))!.visualValidation!.board).toMatchObject({
+      outcome: 'flagged',
+      codes: ['WB_LAYOUT_OVERLAP'],
+    });
+  });
+
   // -- what the client sends ------------------------------------------------------------
 
   it('the board-derived fields a client sends are discarded: a forged record is replaced by the server’s', async () => {

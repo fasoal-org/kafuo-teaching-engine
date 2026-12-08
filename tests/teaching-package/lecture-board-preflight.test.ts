@@ -4,6 +4,7 @@
  * has a board that raises it and a board that does not. The parity of the executor
  * conditions with the real executors is `tests/action/lecture-board-preflight-parity.test.ts`.
  */
+import katex from 'katex';
 import { describe, expect, it, vi } from 'vitest';
 
 import { boardStateAt, BOARD_BASE } from '@openmaic/dsl';
@@ -342,6 +343,83 @@ describe('boardPreflightOf', () => {
 
     it('Arabic in a formula renders for the player, so it is no finding', () => {
       expect(boardFormulaRenderFails('\\text{الميل} = 2')).toBe(false);
+    });
+
+    it('the test render writes nothing to the console: logs carry codes only, never board characters', () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      try {
+        // Arabic in text mode and in math mode, a formula that does not parse, and a
+        // command the player only colours: the same answers as before, in silence.
+        expect(boardFormulaRenderFails('\\text{الميل} = 2 \\text{سم}')).toBe(false);
+        expect(boardFormulaRenderFails('س = 2')).toBe(false);
+        expect(boardFormulaRenderFails('\\frac{1}{')).toBe(true);
+        expect(boardFormulaRenderFails('x = \\notacommand{2}')).toBe(true);
+        expect(
+          boardPreflightOf(
+            board(
+              formula('wb_1', '\\text{الميل} = 2'),
+              formula('wb_2', 'م = \\frac{ص}{س}', 140),
+              say('s1'),
+              {
+                id: 't',
+                type: 'wb_transform',
+                elementId: 'wb_1',
+                kind: 'equivalence',
+                latex: '\\text{الميل} = \\text{اثنان}',
+              },
+              say('s2'),
+            ),
+          ),
+        ).toEqual([]);
+        expect(warn).not.toHaveBeenCalled();
+        expect(error).not.toHaveBeenCalled();
+      } finally {
+        warn.mockRestore();
+        error.mockRestore();
+      }
+    });
+
+    it('the console is open again after a test render, also after one that throws', () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      try {
+        boardFormulaRenderFails('\\text{سم}');
+        boardFormulaRenderFails('\\frac{1}{');
+        console.warn('after');
+        expect(warn.mock.calls).toEqual([['after']]);
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
+    it('the silent render gives the player’s own markup, and throws where the player’s options throw', () => {
+      // The player's options (`lib/action/engine.ts`), and the same with nothing reported.
+      const player = { displayMode: true, output: 'html' } as const;
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      try {
+        for (const latex of [
+          'y = 2x + 1',
+          '\\text{الميل} = 2 \\text{سم}',
+          'س = 2',
+          'x = \\notacommand{2}',
+          '\\frac{1}{',
+        ]) {
+          expect(
+            katex.renderToString(latex, { ...player, strict: 'ignore', throwOnError: false }),
+          ).toBe(katex.renderToString(latex, { ...player, throwOnError: false }));
+          const throws = (options: object): boolean => {
+            try {
+              katex.renderToString(latex, { ...player, ...options, throwOnError: true });
+              return false;
+            } catch {
+              return true;
+            }
+          };
+          expect([latex, throws({ strict: 'ignore' })]).toEqual([latex, throws({})]);
+        }
+      } finally {
+        warn.mockRestore();
+      }
     });
 
     it('the result of a transform is rendered too, and named by its target', () => {

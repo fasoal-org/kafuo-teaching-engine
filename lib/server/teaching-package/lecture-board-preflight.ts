@@ -344,22 +344,51 @@ export function boardExecutorReplay(actions: readonly BoardOperation[]): {
 const PLAYER_RENDER = { displayMode: true, output: 'html' } as const;
 
 /**
+ * The test renders are silent: a server log carries codes only, never a character of the
+ * board. KaTeX writes to the console in two places for a character it does not know, and
+ * an Arabic letter is one.
+ *
+ * - Its default `strict: 'warn'` reports the character. `'ignore'` renders the same markup
+ *   and throws on the same input; only those console lines are gone.
+ * - Its HTML builder reports a character it has no metrics for, whatever the options say
+ *   ({@link withoutConsoleWarnings}).
+ */
+const SILENT = { strict: 'ignore' } as const;
+
+/**
+ * Runs one test render with the console's warning channel closed. The render is
+ * synchronous, so nothing else can write while the channel is closed, and it is opened
+ * again whatever the render does.
+ */
+function withoutConsoleWarnings<T>(render: () => T): T {
+  const warn = console.warn;
+  console.warn = () => undefined;
+  try {
+    return render();
+  } finally {
+    console.warn = warn;
+  }
+}
+
+/**
  * Whether a board formula fails to render: the strict render throws, or the render with
  * the player's own options holds KaTeX's error markup.
  */
 export function boardFormulaRenderFails(latex: string): boolean {
-  try {
-    katex.renderToString(latex, { ...PLAYER_RENDER, throwOnError: true });
-  } catch {
-    return true;
-  }
-  try {
-    return katex
-      .renderToString(latex, { ...PLAYER_RENDER, throwOnError: false })
-      .includes('katex-error');
-  } catch {
-    return true;
-  }
+  return withoutConsoleWarnings(() => {
+    try {
+      katex.renderToString(latex, { ...PLAYER_RENDER, ...SILENT, throwOnError: true });
+    } catch {
+      return true;
+    }
+    try {
+      return katex
+        .renderToString(latex, { ...PLAYER_RENDER, ...SILENT, throwOnError: false })
+        .includes('katex-error');
+    } catch {
+      return true;
+    }
+  });
 }
 
 const GEOMETRY_FIELDS = ['x', 'y', 'width', 'height', 'startX', 'startY', 'endX', 'endY'] as const;
