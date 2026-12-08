@@ -655,6 +655,66 @@ describe('P2c movement (i) and (ii): a label takes its own size, and is nudged u
     });
   });
 
+  // Review of P2c, finding 1. The other order: the nudge of a LATER label frees the place an
+  // earlier label was refused. The labels still covered are taken again until a round moves
+  // none, so the first pass already gives what a second pass would.
+  it('a later label’s nudge frees the place an earlier label was refused: both stand clear after one pass, and a second pass moves nothing', () => {
+    const board = lay([
+      [
+        axis,
+        // A second line at y 420: its top is 419.
+        line('up', 560, 420, 940, 420),
+        // Covered by the axis: its place is y 431–471, x 600–700.
+        label('l1', 600, 470),
+        // Covered by `up`: its place is 419 − 8 − 40 = 371, x 650–750. That place is free.
+        text('l2', '(0، 2)', 650, 400, { width: 100, height: 40, fontSize: 24 }),
+      ],
+    ]);
+    // In its turn `l1` is refused: at y 431–471 it would share 50 × 9 with `l2` as written
+    // (y 400–440). Then `l2` goes up to 371, and `l1` is taken again: its place is free now.
+    expect(
+      sampledShare(
+        { x: 600, y: 431, width: 100, height: 40 },
+        { x: 650, y: 400, width: 100, height: 40 },
+      ),
+    ).toMatchObject({
+      width: expect.closeTo(50, 1),
+      height: expect.closeTo(9, 1),
+    });
+    expect(board.box('l2')).toEqual([650, 371, 100, 40]);
+    expect(board.box('l1')).toEqual([600, 431, 100, 40]);
+    expect(board.ends('ax')).toEqual([560, 480, 940, 480]);
+    expect(board.ends('up')).toEqual([560, 420, 940, 420]);
+    // Each label moved once, in the order the moves were made; nothing is left to report.
+    expect(board.evidence).toEqual([
+      ['l2', REFLOW, 'layout.label-nudge'],
+      ['l1', REFLOW, 'layout.label-nudge'],
+    ]);
+    // The same board again: every field is the same, and no movement is recorded.
+    const again = guard(board.out);
+    expect(withoutIds(again.out)).toBe(withoutIds(board.out));
+    expect((again.findings.details ?? []).filter((d) => LAYOUT_EVIDENCE.test(d.code))).toEqual([]);
+  });
+
+  it('a label that no round can place stays covered and is reported once, however many labels move around it', () => {
+    const board = lay([
+      [
+        axis,
+        line('up', 560, 420, 940, 420),
+        // Its place above the axis (y 431–471) is crossed by a third line at y 450.
+        line('mid', 560, 450, 940, 450),
+        label('l1', 600, 470),
+        text('l2', '(0، 2)', 650, 400, { width: 100, height: 40, fontSize: 24 }),
+      ],
+    ]);
+    expect(board.box('l2')).toEqual([650, 371, 100, 40]);
+    expect(board.box('l1')).toEqual([600, 470, 100, 40]);
+    expect(board.evidence).toEqual([
+      ['l1', UNRESOLVED, 'layout.label-no-room', ['ax', 'l1']],
+      ['l2', REFLOW, 'layout.label-nudge'],
+    ]);
+  });
+
   it('a text label with no width takes its own size only when its default box covers something of its group', () => {
     // One label, alone beside its point: the 400-wide default box covers nothing, and stays.
     const alone = lay([[dot('p', 300, 300), text('t', 'أ', 320, 290, { fontSize: 20 })]]);
@@ -1187,6 +1247,50 @@ describe('P2c the criterion between the diagrams of two groups (plan §4.4.2, th
     expect(board.box('f')).toEqual([150, 150, 100, 40]);
     expect(board.evidence).toEqual([]);
   });
+
+  // Review of P2c, finding 4. A diagram is read where a line appears or moves, and also
+  // where one LEAVES: after a delete the diagram is another one.
+  it('a delete leaves one line of a diagram alone on another diagram: read at that moment, reported, and nothing moves', () => {
+    const steps = (withDelete: boolean): Action[][] => [
+      // Hull, stroke width included: x 99–201, y 299–501.
+      [
+        line('a1', 100, 300, 200, 300, { groupId: 'one' }),
+        line('a2', 100, 500, 200, 500, { groupId: 'one' }),
+      ],
+      [line('b1', 420, 305, 600, 305, { groupId: 'two' })],
+      [line('b2', 150, 305, 400, 305, { groupId: 'two' })],
+      withDelete ? [op('wb_delete', { elementId: 'b1' })] : [],
+      [formula('f', 60, 700)],
+    ];
+    // With both of its lines the hull of `two` is x 149–601, y 304–306: it shares 52 × 2
+    // with the first hull, which is not material. `b1` alone is 219 units from that hull.
+    const kept = lay(steps(false));
+    expect(kept.evidence).toEqual([]);
+    expect(
+      sampledShare(
+        { x: 149, y: 304, width: 452, height: 2 },
+        { x: 99, y: 299, width: 102, height: 202 },
+      ),
+    ).toMatchObject({ width: expect.closeTo(52, 1), height: expect.closeTo(2, 1) });
+    // After the delete `two` is the one line `b2`, and 52 units of it run inside the first
+    // hull (x 150–202).
+    expect(
+      sampledLength([150, 305, 400, 305], 1, { x: 99, y: 299, width: 102, height: 202 }),
+    ).toBeCloseTo(52, 1);
+    const board = lay(steps(true));
+    expect(board.evidence).toEqual([['b2', UNRESOLVED, 'layout.diagram-overlap', ['b2', 'a1']]]);
+    expect(board.ends('b2')).toEqual([150, 305, 400, 305]);
+    expect(board.ends('b1')).toEqual([420, 305, 600, 305]);
+    expect(board.ends('a1')).toEqual([100, 300, 200, 300]);
+    expect(board.box('f')).toEqual([60, 700, 400, 80]);
+    expect(board.findings.codes).toEqual([]);
+    // The same board again reports the same line, and moves nothing.
+    const again = guard(board.out);
+    expect(withoutIds(again.out)).toBe(withoutIds(board.out));
+    expect((again.findings.details ?? []).map((d) => [d.code, d.rule])).toEqual([
+      [UNRESOLVED, 'layout.diagram-overlap'],
+    ]);
+  });
 });
 
 describe('P2c one line or one point on another group’s diagram: reported, and neither group moves (plan §4.4.2, L-2)', () => {
@@ -1270,6 +1374,100 @@ describe('P2c one line or one point on another group’s diagram: reported, and 
       ['p2', MOVE, 'layout.group-fit', [-30, 0]],
     ]);
     expect(board.ends('ax')).toEqual([560, 480, 940, 480]);
+  });
+
+  // Review of P2c, finding 2. The case above is a line the FIT brings onto the diagram. A
+  // line that is on the diagram where it was written is part of that picture already: the
+  // fit would move it against the diagram's own lines, so no part of a move is applied.
+  it('a plotted line that runs past x 980 and is on its graph as written is not fitted: kept, and reported', () => {
+    const board = lay([graph, [line('plot', 700, 300, 1000, 300, { groupId: 'curve' })]]);
+    // 242 units of it run inside the hull (x 700–942). A fit by 980 − 1000 = −20 would put
+    // the plotted line 20 units off its axes.
+    expect(
+      sampledLength([700, 300, 1000, 300], 1, { x: 559, y: 99, width: 382, height: 402 }),
+    ).toBeCloseTo(242, 1);
+    expect(board.ends('plot')).toEqual([700, 300, 1000, 300]);
+    expect(board.ends('ax')).toEqual([560, 480, 940, 480]);
+    expect(board.ends('ay')).toEqual([600, 500, 600, 100]);
+    // The group itself, once, because it stays outside the board; then its line on the graph.
+    expect(board.evidence).toEqual([
+      ['plot', UNRESOLVED, 'layout.diagram-overlap'],
+      ['plot', UNRESOLVED, 'layout.diagram-overlap', ['plot', 'ax']],
+    ]);
+    expect(board.details[0]).toMatchObject({
+      outcome: 'corrected',
+      original: { startX: 700, startY: 300, endX: 1000, endY: 300 },
+      corrected: { startX: 700, startY: 300, endX: 1000, endY: 300, groupId: 'wbg_2' },
+    });
+    expect(board.findings.codes).toEqual([]);
+    // The same board again: stored the same, and reported the same.
+    const again = guard(board.out);
+    expect(withoutIds(again.out)).toBe(withoutIds(board.out));
+    expect((again.findings.details ?? []).map((d) => [d.code, d.rule])).toEqual([
+      [UNRESOLVED, 'layout.diagram-overlap'],
+      [UNRESOLVED, 'layout.diagram-overlap'],
+    ]);
+  });
+
+  it('the one line of a group that also holds a formula, on a graph as written and past x 980: the whole group is kept as written', () => {
+    const board = lay([
+      graph,
+      [
+        line('plot', 700, 300, 1000, 300, { groupId: 'curve' }),
+        // Its formula, clear of everything: x 60–460, y 600–680.
+        formula('note', 60, 600, { groupId: 'curve' }),
+      ],
+    ]);
+    expect(board.ends('plot')).toEqual([700, 300, 1000, 300]);
+    expect(board.box('note')).toEqual([60, 600, 400, 80]);
+    expect(board.evidence).toEqual([
+      ['plot', UNRESOLVED, 'layout.diagram-overlap'],
+      ['plot', UNRESOLVED, 'layout.diagram-overlap', ['plot', 'ax']],
+    ]);
+  });
+
+  it('a point alone beside a graph as written and past x 980: 40 units from the hull it is not fitted, 41 units from it it is fitted as any group', () => {
+    // The hull ends at x 941. A marker 10 across whose box starts at x 981 is 40 from it and
+    // ends at x 991.
+    const beside = lay([graph, [dot('p', 981, 300, 10, { groupId: 'pt' })]]);
+    expect(beside.box('p')).toEqual([981, 300, 10, 10]);
+    // It is not on the hull, so the only report is the group itself, outside the board.
+    expect(beside.evidence).toEqual([['p', UNRESOLVED, 'layout.diagram-overlap']]);
+    // One unit further it is no part of that picture: by 980 − 992 = −12.
+    const apart = lay([graph, [dot('p', 982, 300, 10, { groupId: 'pt' })]]);
+    expect(apart.box('p')).toEqual([970, 300, 10, 10]);
+    expect(apart.evidence).toEqual([['p', MOVE, 'layout.group-fit', [-12, 0]]]);
+  });
+
+  // The other way round is not that case. The lone line belongs to the PLACED group (the
+  // underline of a heading), and the group that stands outside the board is a whole graph
+  // drawn over it: the graph is fitted as any group, and the underline on it is reported.
+  it('a later graph past x 980 over a placed heading’s underline is fitted as before: the lone line is not its own', () => {
+    const board = lay([
+      [
+        // A heading, x 700–950, y 270–310, and its underline at y 330.
+        text('h', 'عنوان الدرس الجديد اليوم', 700, 270, {
+          width: 250,
+          height: 40,
+          groupId: 'head',
+        }),
+        line('u', 700, 330, 950, 330, { groupId: 'head' }),
+      ],
+      [
+        // Its hull as written is x 639–1001, y 249–421: the whole underline lies inside it.
+        line('g1', 640, 400, 1000, 400, { groupId: 'graph2' }),
+        line('g2', 660, 420, 660, 250, { groupId: 'graph2' }),
+      ],
+    ]);
+    // The bounds of the graph are x 640–1000: by 980 − 1000 = −20, both lines alike.
+    expect(board.ends('g1')).toEqual([620, 400, 980, 400]);
+    expect(board.ends('g2')).toEqual([640, 420, 640, 250]);
+    expect(board.box('h')).toEqual([700, 270, 250, 40]);
+    expect(board.ends('u')).toEqual([700, 330, 950, 330]);
+    expect(board.evidence).toEqual([
+      ['u', UNRESOLVED, 'layout.diagram-overlap', ['u', 'g1']],
+      ['g1', MOVE, 'layout.group-fit', [-20, 0]],
+    ]);
   });
 });
 
@@ -1852,6 +2050,29 @@ const inlineBoards = (): FixtureBoard[] => {
       ],
       [refer('a', 'b', 'ab'), op('wb_delete', { elementId: 'a' })],
       [formula('z', 60, 60), refer('z', 'b')],
+    ],
+    // The three boards of the P2c review (findings 1, 2 and 4).
+    'a later label frees the place an earlier label was refused': [
+      [
+        line('ax', 560, 480, 940, 480),
+        line('up', 560, 420, 940, 420),
+        label('l1', 600, 470),
+        label('l2', 650, 400),
+      ],
+    ],
+    'a plotted line past x 980, on its graph as written': [
+      graph,
+      [line('plot', 700, 300, 1000, 300, { groupId: 'curve' })],
+    ],
+    'a delete leaves one line of a diagram alone on another diagram': [
+      [
+        line('a1', 100, 300, 200, 300, { groupId: 'one' }),
+        line('a2', 100, 500, 200, 500, { groupId: 'one' }),
+      ],
+      [line('b1', 420, 305, 600, 305, { groupId: 'two' })],
+      [line('b2', 150, 305, 400, 305, { groupId: 'two' })],
+      [op('wb_delete', { elementId: 'b1' })],
+      [formula('f', 60, 700)],
     ],
   };
   return Object.entries(boards).map(([id, steps]) => {

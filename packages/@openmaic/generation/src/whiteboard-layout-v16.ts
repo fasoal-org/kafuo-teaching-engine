@@ -15,7 +15,8 @@
  * (i)   label fit: a label of a graph that was written with no size takes its own size at
  *       the written `x`, `y`;
  * (ii)  label nudge: a label that is still covered moves up, by at most 40, to the free
- *       place just above what covers it;
+ *       place just above what covers it. A label moves once; the labels still covered are
+ *       taken again while a round moves one, since a nudge can free another label's place;
  * (iii) row offsets: inside a group of lines, rows move down, in authored order, by one
  *       running offset;
  * (iv)  whole-group translation: one vector for every movable member of a group, to bring
@@ -32,8 +33,11 @@
  * (`layout.diagram-overlap`: moving either would take it off the picture it is drawn on).
  * The last one also holds a group that is one line or one marker and nothing else when it
  * crosses a placed group's rigid hull or lies within 40 units of it: the slope arrow that a
- * tie left out of its graph stays on its triangle (owner's ruling, 9 Dec 2026).
- * Two diagrams are read at each moment of the timeline, as the checker reads them.
+ * tie left out of its graph stays on its triangle (owner's ruling, 9 Dec 2026). Where such
+ * a line or point stands on the diagram as it was written, the fit into the board's bounds
+ * is not applied to it either: it is kept and reported, also outside x 20–980.
+ * Two diagrams are read at each moment of the timeline, as the checker reads them: where a
+ * line or a marker appears or takes a new place, and where one leaves the board.
  *
  * Stage 7, the final pass ({@link finalBoardFindingsV16}). One detection over the finished
  * board, the connectors and their labels included, so that no material unintended pair
@@ -239,6 +243,27 @@ function gapBetween(a: BoardBox, b: BoardBox): number {
   );
 }
 
+const unintendedPair = (a: BoardMember, b: BoardMember): boolean =>
+  pairVerdict(a, b, 'expandable').unintended;
+
+/**
+ * Whether two items form a material unintended pair: both on the board at the same time,
+ * one of them a content box. `one` is the item that stands earlier in its list.
+ */
+function materialTogether(
+  one: BoardSweepItem,
+  other: BoardSweepItem,
+  unintended: (a: BoardMember, b: BoardMember) => boolean,
+): boolean {
+  if (one.shape.id === other.shape.id) return false;
+  if (!(one.start < other.end && other.start < one.end)) return false;
+  const first = one.shape.geometry;
+  const second = other.shape.geometry;
+  if (!first || !second) return false;
+  if (first.shape !== 'box' && second.shape !== 'box') return false;
+  return unintended(one.shape, other.shape);
+}
+
 /**
  * The material unintended pairs among `items`, as index pairs `[earlier, later]` in the
  * order of the list. Two items are compared only where both are on the board at the same
@@ -252,21 +277,11 @@ function gapBetween(a: BoardBox, b: BoardBox): number {
 export function boardMaterialPairs(
   items: readonly BoardSweepItem[],
   indexed = true,
-  unintended: (a: BoardMember, b: BoardMember) => boolean = (a, b) =>
-    pairVerdict(a, b, 'expandable').unintended,
+  unintended: (a: BoardMember, b: BoardMember) => boolean = unintendedPair,
 ): [number, number][] {
   const bounds = items.map((item) => (item.shape.geometry ? inkBounds(item.shape.geometry) : null));
-  const together = (a: number, b: number): boolean => {
-    const one = items[a]!;
-    const other = items[b]!;
-    if (one.shape.id === other.shape.id) return false;
-    if (!(one.start < other.end && other.start < one.end)) return false;
-    const first = one.shape.geometry;
-    const second = other.shape.geometry;
-    if (!first || !second) return false;
-    if (first.shape !== 'box' && second.shape !== 'box') return false;
-    return unintended(one.shape, other.shape);
-  };
+  const together = (a: number, b: number): boolean =>
+    materialTogether(items[a]!, items[b]!, unintended);
   const pairs: [number, number][] = [];
   if (!indexed) {
     for (let a = 0; a < items.length; a += 1) {
@@ -776,14 +791,15 @@ export function layoutBoardV16(
         before,
       );
     }
-    for (const label of labels) {
+    /** The nudge (ii) of one covered label; whether it moved. */
+    const nudge = (label: Member): boolean => {
       const parts = partsOf(group);
       const hits = pairsAmong(parts)
         .filter((pair) => pair.includes(label))
         .map((pair) => (pair[0] === label ? pair[1] : pair[0]));
-      if (hits.length === 0) continue;
+      if (hits.length === 0) return false;
       const own = boxAt(label, label.segments[0]!);
-      if (!own) continue;
+      if (!own) return false;
       let top = Infinity;
       for (const hit of hits) {
         for (const segment of hit.segments) {
@@ -804,12 +820,13 @@ export function layoutBoardV16(
       const above = top - GAP - height;
       const rise = own.y - above;
       if (!(rise > 0 && rise <= LABEL_REACH) || !finite(...coordinatesOf(label, 0, -rise)))
-        continue;
+        return false;
       const before = snapshot(label);
+      const written = label.dy;
       label.dy -= rise;
       if (pairsAmong(parts).some((pair) => pair.includes(label))) {
-        label.dy += rise;
-        continue;
+        label.dy = written;
+        return false;
       }
       record(
         label,
@@ -818,6 +835,20 @@ export function layoutBoardV16(
         'The label was covered and moved to the free place just above, beside its point.',
         before,
       );
+      return true;
+    };
+    // The labels are taken in authored order. A label that moved is free, so it moves once.
+    // The nudge of a later label can free the place an earlier one was refused, so the
+    // labels that are still covered are taken again until a round moves none: the result
+    // then no longer depends on a second reading of the board.
+    const nudged = new Set<Member>();
+    for (let moved = true; moved; ) {
+      moved = false;
+      for (const label of labels) {
+        if (nudged.has(label) || !nudge(label)) continue;
+        nudged.add(label);
+        moved = true;
+      }
     }
   };
 
@@ -1006,11 +1037,20 @@ export function layoutBoardV16(
       const segment = member.segments.find((entry) => entry.start <= moment && moment < entry.end);
       return segment ? [shapeOf(member, segment)] : [];
     });
+  /**
+   * The moments the diagrams of two groups are read at: where a line or a marker of either
+   * appears or takes a new place, and where one leaves the board. A diagram that loses a line
+   * to a delete is another diagram from then on, as the Whiteboard Checker reads it.
+   */
   const momentsOf = (one: Group, other: Group): number[] => [
     ...new Set(
       [...partsOf(one), ...partsOf(other)]
         .filter((member) => member.kind === 'line' || member.kind === 'marker')
-        .flatMap((member) => member.segments.map((segment) => segment.start)),
+        .flatMap((member) =>
+          member.segments.flatMap((segment) =>
+            Number.isFinite(segment.end) ? [segment.start, segment.end] : [segment.start],
+          ),
+        ),
     ),
   ];
   interface Conflict {
@@ -1056,24 +1096,68 @@ export function layoutBoardV16(
       return hull !== null && gapBetween(own, hull) <= DIAGRAM_REACH;
     });
   };
-  /** What `candidate` covers of the groups already placed, where it stands now. */
-  const conflictsWith = (candidate: Group, placed: readonly Group[]): Conflict[] => {
+  /** One stretch of a drawing, with the vertical span of its ink (`null`: it has no shape). */
+  interface SpannedItem extends BoardSweepItem {
+    member: Member;
+    span: { top: number; bottom: number; ordered: boolean } | null;
+  }
+  const spannedItemsOf = (list: readonly Member[]): SpannedItem[] =>
+    itemsOf(list).map((item) => {
+      const box = item.shape.geometry ? inkBounds(item.shape.geometry) : null;
+      return {
+        ...item,
+        span: box && {
+          top: box.y,
+          bottom: box.y + box.height,
+          ordered: !Number.isNaN(box.y) && !Number.isNaN(box.height),
+        },
+      };
+    });
+  // What step 5 has placed. A placed group never moves again, so its stretches, the bottom
+  // of its bounds and whether it holds a line or a marker are read once, when it is placed.
+  const placed: Group[] = [];
+  const placedItems: SpannedItem[] = [];
+  const placedDiagrams: Group[] = [];
+  const placedBottom = new Map<Group, number>();
+  /**
+   * What `candidate` covers of the groups already placed, where it stands now. Only a
+   * drawing of the candidate against a drawing of a placed group is asked: two placed
+   * drawings were settled when the later of them was placed. The pairs, and their order,
+   * are those the sweep of `boardMaterialPairs` gives for the placed drawings followed by
+   * the candidate's: a pair is asked where the vertical spans of the two meet.
+   */
+  const conflictsWith = (candidate: Group): Conflict[] => {
     const conflicts: Conflict[] = [];
-    const own = partsOf(candidate);
-    const others = placed.flatMap(partsOf);
-    for (const [one, other] of pairsAmong([...others, ...own])) {
-      if (one.group === other.group) continue;
-      const [theirs, mine] = one.group === candidate ? [other, one] : [one, other];
-      if (mine.group !== candidate) continue;
-      conflicts.push({
-        group: theirs.group,
-        kind: 'pair',
-        key: `pair|${[one.id, other.id].sort().join('|')}`,
-        ids: [theirs.id, mine.id],
-        on: mine,
-      });
+    const own = spannedItemsOf(partsOf(candidate));
+    const asked = new Set<string>();
+    for (const theirs of placedItems) {
+      if (!theirs.span) continue;
+      for (const mine of own) {
+        if (!mine.span) continue;
+        if (theirs.span.ordered && mine.span.ordered) {
+          // The one whose top comes first (the placed one when the tops are equal) must
+          // reach down to the top of the other.
+          const meet =
+            theirs.span.top <= mine.span.top
+              ? theirs.span.bottom >= mine.span.top
+              : mine.span.bottom >= theirs.span.top;
+          if (!meet) continue;
+        }
+        if (!materialTogether(theirs, mine, unintendedPair)) continue;
+        const key = `pair|${[theirs.member.id, mine.member.id].sort().join('|')}`;
+        if (asked.has(key)) continue;
+        asked.add(key);
+        conflicts.push({
+          group: theirs.member.group,
+          kind: 'pair',
+          key,
+          ids: [theirs.member.id, mine.member.id],
+          on: mine.member,
+        });
+      }
     }
-    for (const group of placed) {
+    // The diagrams: only where both groups hold a line or a marker.
+    for (const group of rigidCount(candidate) > 0 ? placedDiagrams : []) {
       const seen = new Set<string>();
       for (const moment of momentsOf(candidate, group)) {
         const mine = rigidAt(candidate, moment);
@@ -1113,7 +1197,6 @@ export function layoutBoardV16(
 
   // Step 5: groups are placed in the order of their first drawing. A placed group never
   // moves again, and a group of connectors alone is never a candidate.
-  const placed: Group[] = [];
   const STOP_REASONS: Readonly<Record<string, string>> = {
     'layout.group-too-wide':
       'The group is wider than the board allows; it was kept as written, not moved and not clamped.',
@@ -1138,6 +1221,26 @@ export function layoutBoardV16(
     let dy = 0;
     let fitted = false;
     let lowered = false;
+    /**
+     * Whether the group is, where it stands now, the line or the point of a placed group's
+     * diagram: the one rigid member its group ever has lies materially on that diagram, or
+     * the group is one line or one marker alone on it or within 40 units of it.
+     */
+    const onDiagram = (found: readonly Conflict[]): boolean =>
+      found.some((conflict) => conflict.kind === 'member' && conflict.alone) ||
+      aloneOnDiagram(group, placed);
+    /**
+     * Whether the group's OWN line or point is that, where the group was written: the one
+     * rigid member it ever has lies on a placed diagram, or the group is one line or one
+     * marker alone on it or beside it. A placed group's lone line on this group's diagram
+     * (an underline under a later graph) is not this case: the later graph is fitted.
+     */
+    const ownOnDiagram = (found: readonly Conflict[]): boolean =>
+      found.some(
+        (conflict) => conflict.kind === 'member' && conflict.alone && conflict.on.group === group,
+      ) || aloneOnDiagram(group, placed);
+    /** It is that where it was written, and stands outside the bounds: it is not fitted. */
+    let heldOutside = false;
 
     // 5a: fit into the width and the top.
     const bounds = boundsOf(group);
@@ -1148,7 +1251,12 @@ export function layoutBoardV16(
       bounds.top < ctx.safe.top
     ) {
       if (bounds.right - bounds.left > MAX_GROUP_WIDTH) stop = stop ?? 'layout.group-too-wide';
-      else if (!stop) {
+      else if (!stop && ownOnDiagram(conflictsWith(group))) {
+        // A line or a point drawn on a diagram is part of that picture where it was written.
+        // The fit would move it against the diagram's own lines, so no part of a move is
+        // applied to it: it is kept as written and reported.
+        heldOutside = true;
+      } else if (!stop) {
         // The smallest vector that brings the bounds inside. A sum can miss its target by
         // the last digit, so the bounds are read again until they hold.
         for (let round = 0; round < 4; round += 1) {
@@ -1195,29 +1303,28 @@ export function layoutBoardV16(
     const fit = { dx, dy };
 
     // 5b: straight down, as one unit, under the placed groups it covers.
-    let conflicts = conflictsWith(group, placed);
+    let conflicts = conflictsWith(group);
     // One line or one point on a diagram is never a reason to move, and where it stands it
     // is a reason not to move down: that would take the line or the point away from the
-    // picture it is drawn on. The group is placed where it stands (after the fit of 5a,
-    // which is about the board's bounds only), and what else it covers is reported. This
-    // holds for a group whose one line or point it is, not for the first line of a second
-    // diagram, which is on the first one only until its own diagram is drawn. It holds too
-    // for a group that is one line or one marker alone and stands on a placed diagram or
-    // within 40 units of it (a slope arrow that a tie left out of its graph), also when the
-    // line is not materially on the hull itself.
+    // picture it is drawn on. The group is placed where it stands, and what else it covers
+    // is reported. This holds for a group whose one line or point it is, not for the first
+    // line of a second diagram, which is on the first one only until its own diagram is
+    // drawn. It holds too for a group that is one line or one marker alone and stands on a
+    // placed diagram or within 40 units of it (a slope arrow that a tie left out of its
+    // graph), also when the line is not materially on the hull itself.
+    //
+    // Where the group stood on the diagram as it was written, the fit of 5a was not applied
+    // either (`heldOutside`). Where it stands on the diagram only after that fit, the fit
+    // is about the board's bounds alone and stays.
     const covers = conflicts.some((conflict) => conflict.kind !== 'member');
-    const held =
-      !stop &&
-      covers &&
-      (conflicts.some((conflict) => conflict.kind === 'member' && conflict.alone) ||
-        aloneOnDiagram(group, placed));
+    const held = !stop && (heldOutside || (covers && onDiagram(conflicts)));
     if (!stop && !held) {
       for (let round = 0; round <= placed.length; round += 1) {
         const causes = conflicts.filter((conflict) => conflict.kind !== 'member');
         if (causes.length === 0) break;
         const top = boundsOf(group)?.top ?? NaN;
         const target =
-          Math.max(...causes.map((conflict) => boundsOf(conflict.group)?.bottom ?? NaN)) + GAP;
+          Math.max(...causes.map((conflict) => placedBottom.get(conflict.group) ?? NaN)) + GAP;
         const down = target - top;
         if (!finite(top, target, down)) {
           stop = 'layout.non-finite';
@@ -1232,7 +1339,7 @@ export function layoutBoardV16(
           break;
         }
         shift(group, 0, down);
-        const after = conflictsWith(group, placed);
+        const after = conflictsWith(group);
         if (after.some((conflict) => causes.some((cause) => cause.key === conflict.key))) {
           stop = 'layout.no-progress';
           break;
@@ -1254,7 +1361,7 @@ export function layoutBoardV16(
       dy = 0;
       fitted = false;
       lowered = false;
-      conflicts = conflictsWith(group, placed);
+      conflicts = conflictsWith(group);
     }
 
     if (stop) {
@@ -1306,8 +1413,18 @@ export function layoutBoardV16(
         );
       }
       if (held) {
-        // The pairs that stay because the group was not moved down.
         stops.set(group.id, 'layout.diagram-overlap');
+        // The group itself, once, when it stays outside the board.
+        if (heldOutside) {
+          record(
+            lead,
+            'WB_LAYOUT_UNRESOLVED',
+            'layout.diagram-overlap',
+            'One line or point stands on another group’s diagram and outside the board’s width or above its top; fitting it inside would move it against that diagram, so it was kept as written.',
+            before,
+          );
+        }
+        // The pairs that stay because the group was not moved down.
         for (const conflict of conflicts) {
           if (conflict.kind === 'member' || carried.has(conflict.key)) continue;
           carried.add(conflict.key);
@@ -1336,6 +1453,9 @@ export function layoutBoardV16(
       );
     }
     placed.push(group);
+    placedItems.push(...spannedItemsOf(parts));
+    if (rigidCount(group) > 0) placedDiagrams.push(group);
+    placedBottom.set(group, boundsOf(group)?.bottom ?? NaN);
   }
 
   // The result is written back: one offset for each member, and a label's own size.
@@ -1580,7 +1700,8 @@ export function finalBoardFindingsV16(
     }
   }
 
-  // The diagrams of every two groups, at each moment one of their lines or markers appears.
+  // The diagrams of every two groups, at each moment one of their lines or markers appears,
+  // takes a new place or leaves the board.
   const rigid = items.filter((item) => item.shape.kind === 'line' || item.shape.kind === 'marker');
   const byGroup = new Map<string, Standing[]>();
   for (const item of rigid) {
@@ -1592,7 +1713,13 @@ export function finalBoardFindingsV16(
   const diagrams = [...byGroup];
   for (const [at, [firstId, first]] of diagrams.entries()) {
     for (const [secondId, second] of diagrams.slice(at + 1)) {
-      const moments = [...new Set([...first, ...second].map((item) => item.start))];
+      const moments = [
+        ...new Set(
+          [...first, ...second].flatMap((item) =>
+            Number.isFinite(item.end) ? [item.start, item.end] : [item.start],
+          ),
+        ),
+      ];
       for (const moment of moments) {
         const one = first.filter((item) => item.start <= moment && moment < item.end);
         const other = second.filter((item) => item.start <= moment && moment < item.end);
