@@ -1,0 +1,1200 @@
+/**
+ * Vertical expandable whiteboard, plan §4.10 and §4.14 (Staff Preview delivery): which
+ * learner read carries the lecture board, and the runtime header that goes with it.
+ *
+ * The board (`wb_*` Actions) is kept for exactly one read: a grant-covered learner `GET`
+ * whose evaluation SUCCEEDED (condition 1), under a staff preview grant (2), of a package
+ * whose resolved Teaching Model is g5.v16 (3), from a client that declared
+ * `lecture_board_v1` (4). That same response, and no other, carries
+ * `x-kafuo-lecture-board-runtime: expandable`. Each condition is taken away in turn here,
+ * and every refusal of the evaluation is shown to deliver nothing.
+ *
+ * Also here, from the review of this phase: the production shape of the grant (the signed
+ * model claim decides condition 3), grants that do not cover the Stage, a held scene whose
+ * board starts before its boundary, a document read that declares `attempt_release_v1`, and
+ * the reviewer's verdict with the four fields of the validation phase in no learner read.
+ *
+ * Real persistence (PGlite), real grants (the Phase 0 fixture, disposable secret), the real
+ * route. The backend's access answer is a stub. No model, grader or TTS call.
+ *
+ * The capability strings are the web client's own (`lib/playback/attempt-hold.ts`), which
+ * declare the token in the same commit that makes the server keep the board for it. "Before"
+ * is what the same client sent before this phase, and what any client that cannot play a
+ * board still sends.
+ */
+import { randomUUID } from 'node:crypto';
+
+import { PGlite } from '@electric-sql/pglite';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { validateAppScene, validateAppStage } from '@/lib/document-store/validators';
+import type { AppDocument, AppStage } from '@/lib/document-store/persistence-types';
+import { createOwnerBoundDocumentStore } from '@/lib/persistence/owner-bound-document-store';
+import {
+  insertAttempt,
+  insertVersion,
+  upsertContentUnits,
+  upsertSourceContext,
+} from '@/lib/persistence/teaching-package';
+import {
+  TE_WEB_DOCUMENT_CAPABILITIES,
+  TE_WEB_LEARNER_CAPABILITIES,
+} from '@/lib/playback/attempt-hold';
+import { TEACHING_PACKAGE_STAGE_OWNER } from '@/lib/server/teaching-package/owner';
+import { teachingPackageStageGuardFence } from '@/lib/server/teaching-package/stage-guard';
+import type { AppScene } from '@/lib/types/stage';
+import { makeDocument, makeSlideScene } from '../agent-runtime/_stage-fixtures';
+import { F7_ITEM, F7_PROOF, F7_SECRET, heldScene } from '../../e2e/fixtures/gtp11-stack';
+import {
+  grantCookie,
+  mintAuthoringGrant,
+  mintLearnerGrant,
+  mintStaffPreviewGrant,
+  useDisposableGrantSecret,
+  type GrantTarget,
+} from '../../e2e/fixtures/signed-grants';
+
+const kafuo = vi.hoisted(() => ({
+  answer: { allowed: true } as { allowed: true } | { allowed: false; reason: string } | Error,
+  /** The backend has recorded a release of every held activity it is asked about. */
+  released: false,
+  releaseReads: 0,
+}));
+const faults = vi.hoisted(() => ({ versionRead: false, retainedRun: false }));
+
+vi.mock('@/lib/server/tutor/kafuo-integration-client', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('@/lib/server/tutor/kafuo-integration-client')>();
+  return {
+    ...actual,
+    getKafuoIntegrationClient: () => ({
+      async checkLearnerAccess() {
+        if (kafuo.answer instanceof Error) throw kafuo.answer;
+        return kafuo.answer;
+      },
+      async activityReleases(request: {
+        activities: Array<{ sceneId: string; activityId: string }>;
+      }) {
+        kafuo.releaseReads += 1;
+        return kafuo.released
+          ? request.activities.map(({ sceneId, activityId }) => ({
+              sceneId,
+              activityId,
+              reason: 'verified_attempt' as const,
+            }))
+          : [];
+      },
+    }),
+  };
+});
+vi.mock('@/lib/persistence/teaching-package', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/persistence/teaching-package')>();
+  return {
+    ...actual,
+    // The version row cannot be read (the Teaching Model is then unreadable).
+    readVersion: async (...args: Parameters<typeof actual.readVersion>) => {
+      if (faults.versionRead) throw new Error('injected: the version row cannot be read');
+      return actual.readVersion(...args);
+    },
+    // The retained run cannot be read (the attempt hold cannot be computed).
+    readRetainedVersionContext: async (
+      ...args: Parameters<typeof actual.readRetainedVersionContext>
+    ) => {
+      if (faults.retainedRun) throw new Error('injected: the retained run cannot be read');
+      return actual.readRetainedVersionContext(...args);
+    },
+  };
+});
+vi.mock('@/lib/logger', () => ({
+  createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
+}));
+
+const RUNTIME_HEADER = 'x-kafuo-lecture-board-runtime';
+const TENANT = 'tenant-wb';
+const V16: GrantTarget = { tenantId: TENANT, versionId: 'tpv-wb-v16', stageId: 'stage-wb-v16' };
+const PINNED: GrantTarget = { tenantId: TENANT, versionId: 'tpv-wb-v15', stageId: 'stage-wb-v15' };
+const UNRESOLVED: GrantTarget = {
+  tenantId: TENANT,
+  versionId: 'tpv-wb-unresolved',
+  stageId: 'stage-wb-unresolved',
+};
+
+/**
+ * What the web client declares: on its document read, and on the re-read of one scene. And
+ * what it declared before this phase (the same strings without the token).
+ */
+const DOCUMENT_WITH_BOARD = TE_WEB_DOCUMENT_CAPABILITIES;
+const SCENE_WITH_BOARD = TE_WEB_LEARNER_CAPABILITIES;
+const DOCUMENT_TODAY =
+  'activity_v1,pause_v1,typed_answer_v1,activity_conditional_v1,mark_until_v1,reveal_v1,annotate_v1';
+const SCENE_TODAY = `attempt_release_v1,${DOCUMENT_TODAY}`;
+
+/**
+ * A board in the expandable format: a group id on each drawing, a drawing below the base
+ * sheet, and a reference. Stored exactly like this.
+ */
+const BOARD_ACTIONS = [
+  { id: 'intro', type: 'speech', text: 'نبدأ الحل على السبورة.' },
+  { id: 'a-open', type: 'wb_open' },
+  {
+    id: 'a-wb_1',
+    type: 'wb_draw_text',
+    elementId: 'wb_1',
+    groupId: 'wbg_1',
+    content: 'المعطى: س = 2',
+    x: 60,
+    y: 40,
+    width: 400,
+    height: 60,
+  },
+  { id: 'step-1', type: 'speech', text: 'نكتب المعطى.' },
+  {
+    id: 'a-wb_2',
+    type: 'wb_draw_latex',
+    elementId: 'wb_2',
+    groupId: 'wbg_1',
+    latex: 'x^2 = 4',
+    x: 60,
+    y: 700,
+  },
+  { id: 'a-refer', type: 'wb_refer', elementIds: ['wb_1'] },
+  { id: 'step-2', type: 'speech', text: 'ثم نرجع إلى المعطى.' },
+  { id: 'a-close', type: 'wb_close' },
+  { id: 'after', type: 'speech', text: 'انتهينا.' },
+];
+const SPEECH_IDS = ['intro', 'step-1', 'step-2', 'after'];
+/**
+ * The reviewer's verdict on the board, in the shape `lib/types/stage.ts` gives it, with the
+ * four fields the validation phase added: `boardStandalone`, `boardPreflight`,
+ * `board.guardSummary` and `board.validatorCodes`. All of it is an author's to read and
+ * never a learner's.
+ */
+const VERDICT = {
+  board: {
+    outcome: 'corrected',
+    codes: ['WB_TEST_CODE'],
+    validator: 'test',
+    guardSummary: [
+      {
+        code: 'WB_TEST_GUARD_CODE',
+        count: 2,
+        rules: ['wb-test-guard-rule'],
+        elementIds: ['wb_1'],
+        outcome: 'corrected',
+      },
+    ],
+    validatorCodes: ['WB_TEST_VALIDATOR_CODE'],
+  },
+  boardStandalone: {
+    state: 'dependent',
+    codes: ['WB_TEST_STANDALONE_CODE'],
+    inputDigest: 'wb-test-input-digest',
+  },
+  boardPreflight: { findings: [{ code: 'WB_TEST_PREFLIGHT_CODE', elementIds: ['wb_2'] }] },
+};
+/** The verdict's key, its four fields by name, and every value only the verdict holds. */
+const VERDICT_NAMES = [
+  'visualValidation',
+  'boardStandalone',
+  'boardPreflight',
+  'guardSummary',
+  'validatorCodes',
+];
+const VERDICT_VALUES = [
+  'WB_TEST_CODE',
+  'WB_TEST_GUARD_CODE',
+  'wb-test-guard-rule',
+  'WB_TEST_VALIDATOR_CODE',
+  'WB_TEST_STANDALONE_CODE',
+  'wb-test-input-digest',
+  'WB_TEST_PREFLIGHT_CODE',
+];
+/** No learner read holds any of it. */
+function expectNoVerdict(text: string): void {
+  for (const word of [...VERDICT_NAMES, ...VERDICT_VALUES]) {
+    expect(text, word).not.toContain(word);
+  }
+}
+const QUIZ_KEY = 'the-secret-quiz-explanation';
+
+const boardScene = (stageId: string): AppScene =>
+  ({
+    ...makeSlideScene('scene-board', stageId, 2, 'Board'),
+    actions: BOARD_ACTIONS,
+    visualValidation: VERDICT,
+  }) as unknown as AppScene;
+
+const quizScene = (stageId: string): AppScene =>
+  ({
+    ...makeSlideScene('scene-quiz', stageId, 3, 'Quiz'),
+    type: 'quiz',
+    content: {
+      type: 'quiz',
+      questions: [
+        {
+          id: 'q-1',
+          type: 'single',
+          question: 'Pick one',
+          options: [
+            { label: 'Alpha', value: 'A' },
+            { label: 'Beta', value: 'B' },
+          ],
+          answer: ['B'],
+          analysis: QUIZ_KEY,
+          hasAnswer: true,
+          points: 1,
+        },
+      ],
+    },
+  }) as unknown as AppScene;
+
+/** The held independent attempt, with a board that starts after its boundary. */
+function heldBoardScene(stageId: string): AppScene {
+  const scene = heldScene(stageId) as unknown as { actions: Array<{ id: string }> };
+  const cue = scene.actions.findIndex((action) => action.id === 's-cue');
+  const actions = [
+    ...scene.actions.slice(0, cue + 1),
+    { id: 'h-open', type: 'wb_open' },
+    {
+      id: 'h-wb_1',
+      type: 'wb_draw_text',
+      elementId: 'wb_1',
+      groupId: 'wbg_1',
+      content: '48 ÷ 4 = 12',
+      x: 60,
+      y: 40,
+    },
+    ...scene.actions.slice(cue + 1),
+  ];
+  return { ...scene, actions, visualValidation: VERDICT } as unknown as AppScene;
+}
+
+/**
+ * A second held independent attempt of the same book unit, whose board starts BEFORE its
+ * boundary: right after the question is read, ahead of the attempt and its cue.
+ */
+const EARLY_SCENE = 'scene-held-early';
+const EARLY_BOARD_TEXT = 'نرسم المربع ونكتب محيطه';
+const EARLY_BOARD_ACTIONS = [
+  { id: 'e-open', type: 'wb_open' },
+  {
+    id: 'e-wb_1',
+    type: 'wb_draw_text',
+    elementId: 'wb_1',
+    groupId: 'wbg_1',
+    content: EARLY_BOARD_TEXT,
+    x: 60,
+    y: 40,
+  },
+];
+function heldEarlyBoardScene(stageId: string): AppScene {
+  const scene = heldScene(stageId) as unknown as { actions: Array<{ id: string }> };
+  const read = scene.actions.findIndex((action) => action.id === 's-read');
+  const actions = [
+    ...scene.actions.slice(0, read + 1),
+    ...EARLY_BOARD_ACTIONS,
+    ...scene.actions.slice(read + 1),
+  ];
+  return {
+    ...scene,
+    id: EARLY_SCENE,
+    order: 4,
+    title: 'تطبيق مستقل، السبورة أولا',
+    outlineId: 'o-held-early',
+    actions,
+    visualValidation: VERDICT,
+  } as unknown as AppScene;
+}
+
+class PGlitePool {
+  constructor(readonly db: PGlite) {}
+  query(text: string, params?: unknown[]) {
+    return this.db.query(text, params);
+  }
+  async connect() {
+    return {
+      query: (text: string, params?: unknown[]) => this.db.query(text, params),
+      release() {},
+    };
+  }
+  async end() {
+    await this.db.close();
+  }
+}
+
+let pool: PGlitePool;
+let restoreSecret: () => void;
+
+function configureIntegration() {
+  vi.stubEnv(
+    'KAFUO_INTEGRATION_BASE_URL',
+    'https://kafuo.test/api/v2/integrations/teaching-engine',
+  );
+  vi.stubEnv('TEACHING_ENGINE_WEBHOOK_SECRET', 'whsec-wb');
+}
+
+beforeEach(async () => {
+  vi.resetModules();
+  vi.unstubAllEnvs();
+  restoreSecret = useDisposableGrantSecret().restore;
+  kafuo.answer = { allowed: true };
+  kafuo.released = false;
+  kafuo.releaseReads = 0;
+  faults.versionRead = false;
+  faults.retainedRun = false;
+  vi.stubEnv('DATABASE_URL', `postgres://wb-delivery-${randomUUID()}`);
+  vi.stubEnv('ASSET_S3_BUCKET', '');
+  vi.stubEnv('TEACHING_ENGINE_SERVICE_KEY', 'wb-delivery-service-key');
+  const db = new PGlite();
+  await db.waitReady;
+  pool = new PGlitePool(db);
+  const { getServerPersistenceProvider } = await import('@/lib/persistence/server-provider');
+  await getServerPersistenceProvider(process.env.DATABASE_URL!, () => pool as never);
+  const store = createOwnerBoundDocumentStore<AppScene, AppStage>({
+    pool: pool as never,
+    ownerId: TEACHING_PACKAGE_STAGE_OWNER,
+    validateScene: validateAppScene,
+    validateStage: validateAppStage,
+    mutationFence: teachingPackageStageGuardFence(),
+  });
+
+  // The g5.v16 package: a held scene, a board scene with a verdict, a quiz. Its retained run
+  // names the held scene's book unit, so the hold is computed as in production.
+  const v16Document = makeDocument(V16.stageId, 'WB g5.v16', [
+    heldBoardScene(V16.stageId),
+    boardScene(V16.stageId),
+    quizScene(V16.stageId),
+    heldEarlyBoardScene(V16.stageId),
+  ]);
+  await store.saveDocument({
+    ...v16Document,
+    stage: { ...v16Document.stage, language: 'ar', subjectCode: 'MATH' },
+  } as unknown as AppDocument);
+  const learningItem = { type: 'lesson' as const, id: 'li-wb-v16' };
+  const v16 = { key: 'g5', version: 'g5.v16' };
+  await insertVersion(pool as never, {
+    id: V16.versionId,
+    aggregate: { tenantId: TENANT, learningItem },
+    version: 1,
+    status: 'approved',
+    currentStageId: V16.stageId,
+    teachingModel: v16,
+    now: 1,
+  });
+  await insertAttempt(pool as never, {
+    id: 'tpa-wb-v16',
+    aggregate: { tenantId: TENANT, learningItem },
+    kind: 'initial',
+    status: 'succeeded',
+    requestedByActorRef: 'actor-wb',
+    teachingModel: v16,
+    inputSnapshot: {
+      learningItem,
+      teachingModel: v16,
+      learningObjectives: [],
+      contentUnitRefs: [],
+      sourceRefs: [],
+      generationContext: {},
+      generationOptions: {},
+      requirementDigest: '0'.repeat(64),
+      requirementPreview: 'wb delivery',
+      pdfContentSummary: null,
+      requestedAt: 1,
+      subjectCode: 'MATH',
+      bookStructure: {
+        templateVersionId: '3',
+        rules: [],
+        units: [
+          {
+            contentUnitId: 'u-1',
+            kind: 'UNDERSTANDING_CHECK',
+            element: 'try_it',
+            required: true,
+            partIndex: 1,
+          },
+        ],
+      },
+      teacherGuide: {
+        guideId: 'tg-wb',
+        items: [
+          {
+            contentUnitId: 'u-1',
+            label: '1A',
+            status: 'approved',
+            answer: { type: 'number', value: 12, unit: 'سم' },
+          },
+        ],
+      },
+    } as never,
+    now: 1,
+  });
+  await pool.query('UPDATE teaching_package_versions SET current_attempt_id = $2 WHERE id = $1', [
+    V16.versionId,
+    'tpa-wb-v16',
+  ]);
+  await pool.query(
+    'UPDATE teaching_package_generation_attempts SET version_id = $2 WHERE id = $1',
+    ['tpa-wb-v16', V16.versionId],
+  );
+  await upsertSourceContext(pool as never, {
+    tenantId: TENANT,
+    attemptId: 'tpa-wb-v16',
+    contentResourceId: 'cr-wb',
+    measuredSha256: '0'.repeat(64),
+    text: F7_ITEM,
+    sourceKind: 'kafuo_normalized',
+    normalizedPackageId: 'np-wb',
+    normalizedSchemaVersion: '1',
+  });
+  await upsertContentUnits(pool as never, {
+    tenantId: TENANT,
+    attemptId: 'tpa-wb-v16',
+    units: [{ unitId: 'u-1', orderIndex: 0, role: 'explanation', normalizedText: F7_ITEM }],
+  });
+
+  // A pinned package and one whose Teaching Model cannot be resolved, each with the SAME
+  // stored board.
+  for (const [target, model] of [
+    [PINNED, 'g5.v15'],
+    [UNRESOLVED, 'g5.v15'],
+  ] as const) {
+    await store.saveDocument(
+      makeDocument(target.stageId, `WB ${target.versionId}`, [
+        boardScene(target.stageId),
+        quizScene(target.stageId),
+      ]),
+    );
+    await insertVersion(pool as never, {
+      id: target.versionId,
+      aggregate: {
+        tenantId: TENANT,
+        learningItem: { type: 'lesson', id: `li-${target.versionId}` },
+      },
+      version: 1,
+      status: 'approved',
+      currentStageId: target.stageId,
+      teachingModel: { key: 'g5', version: model },
+      now: 1,
+    });
+  }
+  await pool.query(
+    `UPDATE teaching_package_versions SET teaching_model_version = '' WHERE id = $1`,
+    [UNRESOLVED.versionId],
+  );
+});
+
+afterEach(async () => {
+  restoreSecret();
+  vi.unstubAllEnvs();
+  await pool.end();
+});
+
+async function read(path: string, cookie: string, capabilities?: string): Promise<Response> {
+  const { handlePersistenceRequest } = await import('@/app/api/persistence/[...path]/route');
+  return handlePersistenceRequest(
+    new Request(`http://localhost/api/persistence${path}`, {
+      headers: {
+        cookie,
+        ...(capabilities === undefined ? {} : { 'x-kafuo-client-capabilities': capabilities }),
+      },
+    }),
+    { poolFactory: () => pool as never },
+  );
+}
+const readDocument = (target: GrantTarget, cookie: string, capabilities?: string) =>
+  read(`/documents/${target.stageId}`, cookie, capabilities);
+const readScene = (target: GrantTarget, sceneId: string, cookie: string, capabilities?: string) =>
+  read(`/documents/${target.stageId}/scenes/${sceneId}`, cookie, capabilities);
+
+interface DeliveredScene {
+  id: string;
+  actions?: Array<Record<string, unknown> & { id: string; type: string }>;
+  attemptBoundary?: { state?: string };
+  visualValidation?: unknown;
+}
+interface DeliveredDocument {
+  scenes: DeliveredScene[];
+  outline?: unknown;
+}
+const sceneOf = (document: DeliveredDocument, id: string) =>
+  document.scenes.find((scene) => scene.id === id)!;
+const boardOf = (scene: DeliveredScene) =>
+  (scene.actions ?? []).filter((action) => action.type.startsWith('wb_'));
+const idsOf = (scene: DeliveredScene) => (scene.actions ?? []).map((action) => action.id);
+
+const staffPreview = (target: GrantTarget) => grantCookie(mintStaffPreviewGrant(target));
+const learner = (target: GrantTarget) => grantCookie(mintLearnerGrant(target));
+
+/** Today's read of the board scene: every `wb_*` Action removed, no verdict, no header. */
+function expectStrippedBoardScene(response: Response, scene: DeliveredScene): void {
+  expect(response.headers.get(RUNTIME_HEADER)).toBeNull();
+  expect(idsOf(scene)).toEqual(SPEECH_IDS);
+  expect(scene).not.toHaveProperty('visualValidation');
+}
+
+describe('all four conditions: the board is delivered, with the runtime header', () => {
+  it('the document read: the stored board field by field, the header on the same response', async () => {
+    const response = await readDocument(V16, staffPreview(V16), DOCUMENT_WITH_BOARD);
+    expect(response.status).toBe(200);
+    expect(response.headers.get(RUNTIME_HEADER)).toBe('expandable');
+    expect(response.headers.get('cache-control')).toBe('private, no-store');
+    const text = await response.text();
+    const document = JSON.parse(text) as DeliveredDocument;
+
+    // The board scene: every Action as stored, `groupId` and `wb_refer` included.
+    const board = sceneOf(document, 'scene-board');
+    expect(board.actions).toEqual(BOARD_ACTIONS);
+    expect(boardOf(board).map((action) => action.id)).toEqual([
+      'a-open',
+      'a-wb_1',
+      'a-wb_2',
+      'a-refer',
+      'a-close',
+    ]);
+
+    // What every learner read still lacks: the verdict, the planner outline, the quiz keys.
+    expect(text).not.toContain('visualValidation');
+    expect(text).not.toContain('WB_TEST_CODE');
+    expect(document).not.toHaveProperty('outline');
+    expect(text).not.toContain(QUIZ_KEY);
+    const question = (
+      sceneOf(document, 'scene-quiz') as unknown as {
+        content: { questions: Array<Record<string, unknown>> };
+      }
+    ).content.questions[0]!;
+    expect(question).not.toHaveProperty('answer');
+    expect(question).not.toHaveProperty('analysis');
+  });
+
+  it('the per-scene read: the same board and the same header', async () => {
+    const response = await readScene(V16, 'scene-board', staffPreview(V16), SCENE_WITH_BOARD);
+    expect(response.status).toBe(200);
+    expect(response.headers.get(RUNTIME_HEADER)).toBe('expandable');
+    const scene = (await response.json()) as DeliveredScene;
+    expect(scene.actions).toEqual(BOARD_ACTIONS);
+    expect(scene).not.toHaveProperty('visualValidation');
+  });
+
+  it('a held scene carries the header and no board action: the hold decides the body', async () => {
+    const response = await readDocument(V16, staffPreview(V16), DOCUMENT_WITH_BOARD);
+    expect(response.headers.get(RUNTIME_HEADER)).toBe('expandable');
+    const text = await response.text();
+    const held = sceneOf(JSON.parse(text) as DeliveredDocument, 'scene-held');
+    expect(held.attemptBoundary?.state).toBe('held');
+    // Nothing of its board, which starts after the boundary, and nothing of its solution.
+    expect(boardOf(held)).toEqual([]);
+    expect(idsOf(held)).not.toContain('h-wb_1');
+    expect(text).not.toContain('48 ÷ 4 = 12');
+    expect(text).not.toContain(F7_SECRET);
+
+    // The gated per-scene read of the same scene, before any release: still held, still no
+    // board action, and the header (the session's eligibility) is there.
+    const scene = await readScene(V16, 'scene-held', staffPreview(V16), SCENE_WITH_BOARD);
+    expect(scene.status).toBe(200);
+    expect(scene.headers.get(RUNTIME_HEADER)).toBe('expandable');
+    const sceneText = await scene.text();
+    const heldAgain = JSON.parse(sceneText) as DeliveredScene;
+    expect(heldAgain.attemptBoundary?.state).toBe('held');
+    expect(boardOf(heldAgain)).toEqual([]);
+    expect(sceneText).not.toContain('48 ÷ 4 = 12');
+    expect(sceneText).not.toContain(F7_SECRET);
+  });
+});
+
+/**
+ * The held scene after its release. The backend records the release (a verified attempt, or
+ * "show solution"); the player then reads that one scene again, with its learner string.
+ * That re-read is where a held scene's board reaches the player, under the same predicate
+ * and with the same header as the document read.
+ */
+describe('a held scene, before and after its release', () => {
+  const HELD_BOARD_IDS = ['h-open', 'h-wb_1'];
+
+  it('before the release the re-read still works and delivers no board; after it, the board and the header', async () => {
+    configureIntegration();
+    const cookie = staffPreview(V16);
+
+    // Not released yet: the re-read answers the held scene, and the backend was asked.
+    const before = await readScene(V16, 'scene-held', cookie, SCENE_WITH_BOARD);
+    expect(before.status).toBe(200);
+    const heldBefore = (await before.json()) as DeliveredScene;
+    expect(heldBefore.attemptBoundary?.state).toBe('held');
+    expect(boardOf(heldBefore)).toEqual([]);
+    expect(kafuo.releaseReads).toBe(1);
+
+    // The backend records the release. The same re-read now delivers the whole scene.
+    kafuo.released = true;
+    const after = await readScene(V16, 'scene-held', cookie, SCENE_WITH_BOARD);
+    expect(after.status).toBe(200);
+    expect(after.headers.get(RUNTIME_HEADER)).toBe('expandable');
+    const text = await after.text();
+    const released = JSON.parse(text) as DeliveredScene;
+    expect(released).not.toHaveProperty('attemptBoundary');
+    // Its board, as stored, where it stands in the list: after the cue.
+    expect(boardOf(released).map((action) => action.id)).toEqual(HELD_BOARD_IDS);
+    expect(boardOf(released)).toEqual([
+      { id: 'h-open', type: 'wb_open' },
+      {
+        id: 'h-wb_1',
+        type: 'wb_draw_text',
+        elementId: 'wb_1',
+        groupId: 'wbg_1',
+        content: '48 ÷ 4 = 12',
+        x: 60,
+        y: 40,
+      },
+    ]);
+    const ids = idsOf(released);
+    expect(ids.indexOf('h-open')).toBe(ids.indexOf('s-cue') + 1);
+    // The solution is released with it, and the reviewer's verdict never is.
+    expect(text).toContain(F7_SECRET);
+    expect(text).not.toContain('visualValidation');
+  });
+
+  it('the document read never releases: it still holds the scene, with no board action of it', async () => {
+    configureIntegration();
+    kafuo.released = true;
+    const response = await readDocument(V16, staffPreview(V16), DOCUMENT_WITH_BOARD);
+    expect(response.status).toBe(200);
+    expect(response.headers.get(RUNTIME_HEADER)).toBe('expandable');
+    const held = sceneOf((await response.json()) as DeliveredDocument, 'scene-held');
+    expect(held.attemptBoundary?.state).toBe('held');
+    expect(boardOf(held)).toEqual([]);
+  });
+
+  it('a released scene for a client that did not declare the token: the scene without its board, and no header', async () => {
+    configureIntegration();
+    kafuo.released = true;
+    const response = await readScene(V16, 'scene-held', staffPreview(V16), SCENE_TODAY);
+    expect(response.status).toBe(200);
+    expect(response.headers.get(RUNTIME_HEADER)).toBeNull();
+    const text = await response.text();
+    const released = JSON.parse(text) as DeliveredScene;
+    expect(released).not.toHaveProperty('attemptBoundary');
+    expect(boardOf(released)).toEqual([]);
+    expect(text).not.toContain('"wb_');
+    // The released solution is still delivered, as before this phase.
+    expect(text).toContain(F7_SECRET);
+  });
+
+  it('a release that is refused meanwhile delivers nothing', async () => {
+    configureIntegration();
+    kafuo.released = true;
+    kafuo.answer = { allowed: false, reason: 'paid_ended_lesson_locked' };
+    const response = await readScene(V16, 'scene-held', staffPreview(V16), SCENE_WITH_BOARD);
+    expect(response.status).toBe(403);
+    expect(response.headers.get(RUNTIME_HEADER)).toBeNull();
+    const text = await response.text();
+    expect(text).not.toContain('wb_');
+    expect(text).not.toContain(F7_SECRET);
+  });
+});
+
+describe('condition 4 missing: the client did not declare the token', () => {
+  it.each([
+    // Changed in pass 2, labelled: the web client's own strings declare the token now, so
+    // "not declared" is the strings it sent before this phase.
+    ['the strings the web client sent before this phase', DOCUMENT_TODAY],
+    ['no declaration at all', undefined],
+    ['a token of another name', `${DOCUMENT_TODAY},lecture_board,lecture_board_v2`],
+  ])('%s: today’s stripped read, and no header', async (_name, capabilities) => {
+    const response = await readDocument(V16, staffPreview(V16), capabilities);
+    expect(response.status).toBe(200);
+    const text = await response.text();
+    expectStrippedBoardScene(
+      response,
+      sceneOf(JSON.parse(text) as DeliveredDocument, 'scene-board'),
+    );
+    expect(text).not.toContain('"wb_');
+    expect(text).not.toContain('visualValidation');
+
+    const scene = await readScene(V16, 'scene-board', staffPreview(V16), capabilities);
+    expect(scene.status).toBe(200);
+    expectStrippedBoardScene(scene, (await scene.json()) as DeliveredScene);
+  });
+});
+
+describe('condition 3 missing: the model is not g5.v16', () => {
+  it('a pinned version never delivers a board, whatever the capability header says', async () => {
+    const cookie = staffPreview(PINNED);
+    const declared = await readDocument(PINNED, cookie, DOCUMENT_WITH_BOARD);
+    expect(declared.status).toBe(200);
+    const declaredText = await declared.text();
+    expectStrippedBoardScene(
+      declared,
+      sceneOf(JSON.parse(declaredText) as DeliveredDocument, 'scene-board'),
+    );
+    expect(declaredText).not.toContain('"wb_');
+    // Byte for byte the read of a client that declares nothing of the board.
+    const today = await readDocument(PINNED, cookie, DOCUMENT_TODAY);
+    expect(declaredText).toBe(await today.text());
+
+    const scene = await readScene(PINNED, 'scene-board', cookie, SCENE_WITH_BOARD);
+    const sceneToday = await readScene(PINNED, 'scene-board', cookie, SCENE_TODAY);
+    expect(scene.headers.get(RUNTIME_HEADER)).toBeNull();
+    const sceneText = await scene.text();
+    expect(sceneText).toBe(await sceneToday.text());
+    expect(sceneText).not.toContain('"wb_');
+  });
+
+  it('a Teaching Model that cannot be resolved: stripped, and no header (fail closed)', async () => {
+    const response = await readDocument(UNRESOLVED, staffPreview(UNRESOLVED), DOCUMENT_WITH_BOARD);
+    expect(response.status).toBe(200);
+    const text = await response.text();
+    expectStrippedBoardScene(
+      response,
+      sceneOf(JSON.parse(text) as DeliveredDocument, 'scene-board'),
+    );
+    expect(text).not.toContain('"wb_');
+  });
+});
+
+describe('condition 2 missing: the grant is not a staff preview grant', () => {
+  it('an ordinary learner on g5.v16 is refused with 404, as today: no body, no header', async () => {
+    const cookie = learner(V16);
+    for (const response of [
+      await readDocument(V16, cookie, DOCUMENT_WITH_BOARD),
+      await readScene(V16, 'scene-board', cookie, SCENE_WITH_BOARD),
+    ]) {
+      expect(response.status).toBe(404);
+      expect(response.headers.get(RUNTIME_HEADER)).toBeNull();
+      const text = await response.text();
+      expect(JSON.parse(text)).toEqual({
+        error: { code: 'NOT_FOUND', message: 'no learner anchor for this stage' },
+      });
+      expect(text).not.toContain('wb_');
+    }
+  });
+
+  it('an ordinary learner on a pinned version: today’s stripped read, no header', async () => {
+    const response = await readDocument(PINNED, learner(PINNED), DOCUMENT_WITH_BOARD);
+    expect(response.status).toBe(200);
+    const text = await response.text();
+    expectStrippedBoardScene(
+      response,
+      sceneOf(JSON.parse(text) as DeliveredDocument, 'scene-board'),
+    );
+    expect(text).not.toContain('"wb_');
+  });
+});
+
+describe('every refusal of the evaluation delivers nothing', () => {
+  async function expectRefusal(response: Response, status: number, code: string): Promise<void> {
+    expect(response.status).toBe(status);
+    expect(response.headers.get(RUNTIME_HEADER)).toBeNull();
+    const text = await response.text();
+    const body = JSON.parse(text) as { error?: { code?: string }; scenes?: unknown };
+    expect(body.error?.code).toBe(code);
+    expect(body).not.toHaveProperty('scenes');
+    expect(body).not.toHaveProperty('actions');
+    expect(text).not.toContain('wb_');
+  }
+  const both = async (cookie: string) => [
+    await readDocument(V16, cookie, DOCUMENT_WITH_BOARD),
+    await readScene(V16, 'scene-board', cookie, SCENE_WITH_BOARD),
+  ];
+
+  it('the model cannot be read: 503', async () => {
+    faults.versionRead = true;
+    for (const response of await both(staffPreview(V16))) {
+      await expectRefusal(response, 503, 'LEARNER_ACCESS_UNAVAILABLE');
+    }
+  });
+
+  it('access revoked: 403', async () => {
+    configureIntegration();
+    kafuo.answer = { allowed: false, reason: 'paid_ended_lesson_locked' };
+    for (const response of await both(staffPreview(V16))) {
+      await expectRefusal(response, 403, 'LEARNER_ACCESS_REVOKED');
+    }
+  });
+
+  it('account inactive: 403', async () => {
+    configureIntegration();
+    kafuo.answer = { allowed: false, reason: 'account_inactive' };
+    for (const response of await both(staffPreview(V16))) {
+      await expectRefusal(response, 403, 'ACCOUNT_INACTIVE');
+    }
+  });
+
+  it('the access check is unavailable: 503', async () => {
+    configureIntegration();
+    const { KafuoUnreachableError } = await import('@/lib/server/tutor/kafuo-integration-client');
+    kafuo.answer = new KafuoUnreachableError('down');
+    for (const response of await both(staffPreview(V16))) {
+      await expectRefusal(response, 503, 'LEARNER_ACCESS_UNAVAILABLE');
+    }
+  });
+
+  it('the same reads, once the backend allows them again, carry the board and the header', async () => {
+    configureIntegration();
+    kafuo.answer = { allowed: true };
+    const response = await readScene(V16, 'scene-board', staffPreview(V16), SCENE_WITH_BOARD);
+    expect(response.status).toBe(200);
+    expect(response.headers.get(RUNTIME_HEADER)).toBe('expandable');
+    expect(((await response.json()) as DeliveredScene).actions).toEqual(BOARD_ACTIONS);
+  });
+
+  it('a hold that cannot be computed: 503, no body and no header', async () => {
+    faults.retainedRun = true;
+    const response = await readDocument(V16, staffPreview(V16), DOCUMENT_WITH_BOARD);
+    await expectRefusal(response, 503, 'ATTEMPT_HOLD_UNAVAILABLE');
+  });
+
+  it('a scene that does not exist: 404 and no header', async () => {
+    const response = await readScene(V16, 'scene-none', staffPreview(V16), SCENE_WITH_BOARD);
+    expect(response.status).toBe(404);
+    expect(response.headers.get(RUNTIME_HEADER)).toBeNull();
+  });
+});
+
+/**
+ * Every redeemed learner grant carries the pinned version's Teaching Model as a signed claim,
+ * and the admission reads the model from that claim before the version row. The cases above
+ * use a grant without one; these two use the production shape, on the SAME g5.v16 package,
+ * so the claim is what decides.
+ */
+describe('the production shape: a Staff Preview grant that carries the signed model claim', () => {
+  it('claim g5.v16: the board and the header', async () => {
+    const grant = mintStaffPreviewGrant(V16, { teachingModelVersion: 'g5.v16' });
+    expect(grant.payload.teachingModelVersion).toBe('g5.v16');
+    const cookie = grantCookie(grant);
+
+    const response = await readDocument(V16, cookie, DOCUMENT_WITH_BOARD);
+    expect(response.status).toBe(200);
+    expect(response.headers.get(RUNTIME_HEADER)).toBe('expandable');
+    const text = await response.text();
+    expect(sceneOf(JSON.parse(text) as DeliveredDocument, 'scene-board').actions).toEqual(
+      BOARD_ACTIONS,
+    );
+    expectNoVerdict(text);
+    expect(text).not.toContain(QUIZ_KEY);
+
+    const scene = await readScene(V16, 'scene-board', cookie, SCENE_WITH_BOARD);
+    expect(scene.status).toBe(200);
+    expect(scene.headers.get(RUNTIME_HEADER)).toBe('expandable');
+    expect(((await scene.json()) as DeliveredScene).actions).toEqual(BOARD_ACTIONS);
+  });
+
+  it('claim g5.v15 with the token declared: the stripped body and no header, though the package is g5.v16', async () => {
+    const grant = mintStaffPreviewGrant(V16, { teachingModelVersion: 'g5.v15' });
+    expect(grant.payload.teachingModelVersion).toBe('g5.v15');
+    const cookie = grantCookie(grant);
+
+    const response = await readDocument(V16, cookie, DOCUMENT_WITH_BOARD);
+    expect(response.status).toBe(200);
+    const text = await response.text();
+    expectStrippedBoardScene(
+      response,
+      sceneOf(JSON.parse(text) as DeliveredDocument, 'scene-board'),
+    );
+    expect(text).not.toContain('"wb_');
+    expectNoVerdict(text);
+
+    const scene = await readScene(V16, 'scene-board', cookie, SCENE_WITH_BOARD);
+    expect(scene.status).toBe(200);
+    const sceneText = await scene.text();
+    expectStrippedBoardScene(scene, JSON.parse(sceneText) as DeliveredScene);
+    expect(sceneText).not.toContain('"wb_');
+  });
+
+  it('a grant without the claim is the case every other test here uses: the model is the version row’s', async () => {
+    expect(mintStaffPreviewGrant(V16).payload).not.toHaveProperty('teachingModelVersion');
+  });
+});
+
+describe('a grant that does not cover the Stage: no header, no board, nothing of the Stage', () => {
+  async function expectNothing(response: Response, what: string): Promise<void> {
+    expect(response.ok, what).toBe(false);
+    expect(response.headers.get(RUNTIME_HEADER), what).toBeNull();
+    const text = await response.text();
+    expect(text, what).not.toContain('wb_');
+    expect(text, what).not.toContain('scenes');
+    expect(text, what).not.toContain('actions');
+    expectNoVerdict(text);
+  }
+  const both = async (cookie: string) => [
+    await readDocument(V16, cookie, DOCUMENT_WITH_BOARD),
+    await readScene(V16, 'scene-board', cookie, SCENE_WITH_BOARD),
+  ];
+
+  it('a Staff Preview grant of another tenant, for this Stage and version', async () => {
+    const cookie = grantCookie(mintStaffPreviewGrant({ ...V16, tenantId: 'tenant-other' }));
+    for (const response of await both(cookie)) await expectNothing(response, 'another tenant');
+  });
+
+  it('a Staff Preview grant of another Stage', async () => {
+    for (const response of await both(staffPreview(PINNED))) {
+      await expectNothing(response, 'another Stage');
+    }
+  });
+
+  it('an expired Staff Preview grant', async () => {
+    const cookie = grantCookie(mintStaffPreviewGrant(V16, { now: 0 }));
+    for (const response of await both(cookie)) await expectNothing(response, 'expired');
+  });
+
+  it('a Staff Preview grant with an altered signature', async () => {
+    const [body, signature] = mintStaffPreviewGrant(V16).token.split('.') as [string, string];
+    const altered = `${signature.slice(0, -1)}${signature.endsWith('0') ? '1' : '0'}`;
+    for (const response of await both(grantCookie(`${body}.${altered}`))) {
+      await expectNothing(response, 'altered signature');
+    }
+  });
+
+  it('an ordinary learner grant rewritten to a Staff Preview grant, under its own signature', async () => {
+    const [body, signature] = mintLearnerGrant(V16).token.split('.') as [string, string];
+    const payload = JSON.parse(Buffer.from(body, 'base64url').toString('utf8')) as object;
+    const edited = Buffer.from(
+      JSON.stringify({ ...payload, audience: 'staff_preview', teachingModelVersion: 'g5.v16' }),
+    ).toString('base64url');
+    for (const response of await both(grantCookie(`${edited}.${signature}`))) {
+      await expectNothing(response, 'edited payload');
+    }
+  });
+
+  it('the list of documents, with a Staff Preview grant and the token', async () => {
+    const response = await read('/documents', staffPreview(V16), DOCUMENT_WITH_BOARD);
+    await expectNothing(response, 'the list');
+  });
+});
+
+describe('a held scene whose board starts BEFORE its boundary', () => {
+  const EARLY_BOARD_IDS = EARLY_BOARD_ACTIONS.map((action) => action.id);
+
+  it('before its release: held, and no board action of it on either read', async () => {
+    const cookie = staffPreview(V16);
+    const response = await readDocument(V16, cookie, DOCUMENT_WITH_BOARD);
+    expect(response.status).toBe(200);
+    expect(response.headers.get(RUNTIME_HEADER)).toBe('expandable');
+    const text = await response.text();
+    const held = sceneOf(JSON.parse(text) as DeliveredDocument, EARLY_SCENE);
+    // The hold itself calls a board before the boundary unsafe to split, and protects it.
+    expect(held.attemptBoundary).toMatchObject({ state: 'held', boundaryClass: 'unsafe-split' });
+    // What is delivered before the release goes around the board, which stands between the
+    // first two of these.
+    expect(idsOf(held)).toEqual(['s-read', F7_PROOF, 's-cue']);
+    expect(boardOf(held)).toEqual([]);
+    for (const id of EARLY_BOARD_IDS) expect(idsOf(held)).not.toContain(id);
+    expect(text).not.toContain(EARLY_BOARD_TEXT);
+    expect(text).not.toContain(F7_SECRET);
+
+    const scene = await readScene(V16, EARLY_SCENE, cookie, SCENE_WITH_BOARD);
+    expect(scene.status).toBe(200);
+    expect(scene.headers.get(RUNTIME_HEADER)).toBe('expandable');
+    const sceneText = await scene.text();
+    const heldAgain = JSON.parse(sceneText) as DeliveredScene;
+    expect(heldAgain.attemptBoundary?.state).toBe('held');
+    expect(boardOf(heldAgain)).toEqual([]);
+    expect(sceneText).not.toContain('"wb_');
+    expect(sceneText).not.toContain(EARLY_BOARD_TEXT);
+    expect(sceneText).not.toContain(F7_SECRET);
+  });
+
+  it('after its release: the re-read delivers the scene with its board where it stands, and the header', async () => {
+    configureIntegration();
+    kafuo.released = true;
+    const response = await readScene(V16, EARLY_SCENE, staffPreview(V16), SCENE_WITH_BOARD);
+    expect(response.status).toBe(200);
+    expect(response.headers.get(RUNTIME_HEADER)).toBe('expandable');
+    const text = await response.text();
+    const released = JSON.parse(text) as DeliveredScene;
+    expect(released).not.toHaveProperty('attemptBoundary');
+    expect(boardOf(released)).toEqual(EARLY_BOARD_ACTIONS);
+    const ids = idsOf(released);
+    expect(ids.indexOf('e-open')).toBe(ids.indexOf('s-read') + 1);
+    expect(text).toContain(F7_SECRET);
+    expectNoVerdict(text);
+  });
+
+  it('after its release, for a client that did not declare the token: the scene without its board, and no header', async () => {
+    configureIntegration();
+    kafuo.released = true;
+    const response = await readScene(V16, EARLY_SCENE, staffPreview(V16), SCENE_TODAY);
+    expect(response.status).toBe(200);
+    expect(response.headers.get(RUNTIME_HEADER)).toBeNull();
+    const text = await response.text();
+    expect(JSON.parse(text) as DeliveredScene).not.toHaveProperty('attemptBoundary');
+    expect(text).not.toContain('"wb_');
+    expect(text).not.toContain(EARLY_BOARD_TEXT);
+  });
+});
+
+/**
+ * The project's client does not declare `attempt_release_v1` on its document read. A client
+ * that does (the same string as the per-scene re-read) is answered by the same code: the hold
+ * decides which scenes are whole, and the board step only keeps or strips.
+ */
+describe('a document read that declares attempt_release_v1 together with the token', () => {
+  it('not released: both held scenes stay held, with no board action; the board scene has its board', async () => {
+    configureIntegration();
+    const response = await readDocument(V16, staffPreview(V16), SCENE_WITH_BOARD);
+    expect(response.status).toBe(200);
+    expect(response.headers.get(RUNTIME_HEADER)).toBe('expandable');
+    const text = await response.text();
+    const document = JSON.parse(text) as DeliveredDocument;
+    for (const id of ['scene-held', EARLY_SCENE]) {
+      const held = sceneOf(document, id);
+      expect(held.attemptBoundary?.state, id).toBe('held');
+      expect(boardOf(held), id).toEqual([]);
+    }
+    expect(sceneOf(document, 'scene-board').actions).toEqual(BOARD_ACTIONS);
+    expect(text).not.toContain('48 ÷ 4 = 12');
+    expect(text).not.toContain(EARLY_BOARD_TEXT);
+    expect(text).not.toContain(F7_SECRET);
+    expectNoVerdict(text);
+  });
+
+  it('released: both held scenes are delivered whole, each with its board; no verdict, no quiz key', async () => {
+    configureIntegration();
+    kafuo.released = true;
+    const response = await readDocument(V16, staffPreview(V16), SCENE_WITH_BOARD);
+    expect(response.status).toBe(200);
+    expect(response.headers.get(RUNTIME_HEADER)).toBe('expandable');
+    const text = await response.text();
+    const document = JSON.parse(text) as DeliveredDocument;
+    const held = sceneOf(document, 'scene-held');
+    expect(held).not.toHaveProperty('attemptBoundary');
+    expect(boardOf(held).map((action) => action.id)).toEqual(['h-open', 'h-wb_1']);
+    const early = sceneOf(document, EARLY_SCENE);
+    expect(early).not.toHaveProperty('attemptBoundary');
+    expect(boardOf(early)).toEqual(EARLY_BOARD_ACTIONS);
+    expect(sceneOf(document, 'scene-board').actions).toEqual(BOARD_ACTIONS);
+    expect(text).toContain(F7_SECRET);
+    expectNoVerdict(text);
+    expect(text).not.toContain(QUIZ_KEY);
+  });
+
+  it('released, without the token: no board action anywhere, and no header', async () => {
+    configureIntegration();
+    kafuo.released = true;
+    const response = await readDocument(V16, staffPreview(V16), SCENE_TODAY);
+    expect(response.status).toBe(200);
+    expect(response.headers.get(RUNTIME_HEADER)).toBeNull();
+    const text = await response.text();
+    expect(text).not.toContain('"wb_');
+    expect(sceneOf(JSON.parse(text) as DeliveredDocument, 'scene-held')).not.toHaveProperty(
+      'attemptBoundary',
+    );
+    expectNoVerdict(text);
+  });
+});
+
+describe('the reviewer’s verdict, with the four fields of the validation phase, reaches no learner read', () => {
+  it('the control: an author’s read holds every one of them, by name and by value', async () => {
+    const response = await readDocument(V16, grantCookie(mintAuthoringGrant(V16)));
+    const text = await response.text();
+    for (const word of [...VERDICT_NAMES, ...VERDICT_VALUES]) expect(text, word).toContain(word);
+    const board = sceneOf(JSON.parse(text) as DeliveredDocument, 'scene-board');
+    expect(board.visualValidation).toEqual(VERDICT);
+  });
+
+  it('no learner read holds any of them: every grant, every declaration, held and released', async () => {
+    configureIntegration();
+    const reads: Array<[string, () => Promise<Response>]> = [];
+    for (const released of [false, true]) {
+      for (const [name, capabilities] of [
+        ['the token', DOCUMENT_WITH_BOARD],
+        ['the token and attempt_release_v1', SCENE_WITH_BOARD],
+        ['no token', DOCUMENT_TODAY],
+        ['no declaration', undefined],
+      ] as const) {
+        const label = `g5.v16 staff preview, ${name}, ${released ? 'released' : 'not released'}`;
+        const release = async <T>(run: () => Promise<T>): Promise<T> => {
+          kafuo.released = released;
+          return run();
+        };
+        reads.push([
+          `${label}: the document`,
+          () => release(() => readDocument(V16, staffPreview(V16), capabilities)),
+        ]);
+        for (const sceneId of ['scene-board', 'scene-held', EARLY_SCENE]) {
+          reads.push([
+            `${label}: ${sceneId}`,
+            () => release(() => readScene(V16, sceneId, staffPreview(V16), capabilities)),
+          ]);
+        }
+      }
+    }
+    for (const [name, cookie] of [
+      ['a pinned version, staff preview', staffPreview(PINNED)],
+      ['a pinned version, an ordinary learner', learner(PINNED)],
+    ] as const) {
+      reads.push([
+        `${name}: the document`,
+        () => readDocument(PINNED, cookie, DOCUMENT_WITH_BOARD),
+      ]);
+      reads.push([
+        `${name}: the board scene`,
+        () => readScene(PINNED, 'scene-board', cookie, SCENE_WITH_BOARD),
+      ]);
+    }
+    reads.push([
+      'an unresolved model: the document',
+      () => readDocument(UNRESOLVED, staffPreview(UNRESOLVED), DOCUMENT_WITH_BOARD),
+    ]);
+    reads.push([
+      'the claim g5.v16: the document',
+      () =>
+        readDocument(
+          V16,
+          grantCookie(mintStaffPreviewGrant(V16, { teachingModelVersion: 'g5.v16' })),
+          DOCUMENT_WITH_BOARD,
+        ),
+    ]);
+
+    for (const [name, run] of reads) {
+      const response = await run();
+      expect(response.status, name).toBe(200);
+      const text = await response.text();
+      for (const word of [...VERDICT_NAMES, ...VERDICT_VALUES]) {
+        expect(text, `${name}: ${word}`).not.toContain(word);
+      }
+    }
+    expect(reads.length).toBe(38);
+  }, 60_000);
+});
+
+describe('a preview read and an edit read are what they were', () => {
+  it.each([
+    ['preview', 'g5.v16', V16],
+    ['edit', 'g5.v16', V16],
+    ['preview', 'pinned', PINNED],
+    ['edit', 'pinned', PINNED],
+  ] as const)(
+    'a %s grant on a %s package reads the stored Stage, with no header, whatever it declares',
+    async (purpose, _model, target) => {
+      const cookie = grantCookie(mintAuthoringGrant(target, { purpose }));
+      const plain = await readDocument(target, cookie);
+      expect(plain.status).toBe(200);
+      expect(plain.headers.get(RUNTIME_HEADER)).toBeNull();
+      const plainText = await plain.text();
+      const document = JSON.parse(plainText) as DeliveredDocument;
+
+      // The stored board scene: every Action and the reviewer's verdict.
+      const board = sceneOf(document, 'scene-board');
+      expect(board.actions).toEqual(BOARD_ACTIONS);
+      expect(board.visualValidation).toEqual(VERDICT);
+      // The planner outline and the quiz keys are an author's to read.
+      expect(document).toHaveProperty('outline');
+      expect(plainText).toContain(QUIZ_KEY);
+
+      // Declaring the token changes not one byte, and adds no header.
+      const declared = await readDocument(target, cookie, DOCUMENT_WITH_BOARD);
+      expect(declared.headers.get(RUNTIME_HEADER)).toBeNull();
+      expect(await declared.text()).toBe(plainText);
+
+      const scene = await readScene(target, 'scene-board', cookie, SCENE_WITH_BOARD);
+      expect(scene.headers.get(RUNTIME_HEADER)).toBeNull();
+      const stored = (await scene.json()) as DeliveredScene;
+      expect(stored.actions).toEqual(BOARD_ACTIONS);
+      expect(stored.visualValidation).toEqual(VERDICT);
+    },
+  );
+
+  it('a preview read and an edit read of the same Stage are the same bytes', async () => {
+    const preview = await readDocument(V16, grantCookie(mintAuthoringGrant(V16)));
+    const edit = await readDocument(V16, grantCookie(mintAuthoringGrant(V16, { purpose: 'edit' })));
+    expect(await preview.text()).toBe(await edit.text());
+  });
+});

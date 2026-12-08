@@ -318,8 +318,12 @@ describe('client hold (D8)', () => {
     // two): the TE web learner also declares activity_conditional_v1 and mark_until_v1.
     // GTP fix-plan V1.1 F7-followup (EXPECTATION CHANGED, labelled; was without
     // ',reveal_v1,annotate_v1'): honoured by the server only under a g5.v16 grant.
+    // Vertical expandable whiteboard, plan §4.10 (EXPECTATION CHANGED, labelled; was without
+    // ',lecture_board_v1'): the client says it can play a lecture board. The server keeps the
+    // board only for a staff preview grant on a g5.v16 package; the learner-stage routes only
+    // ask whether a token they know is present, so this post is answered as before.
     expect(new Headers(calls[0]![1].headers).get('x-kafuo-client-capabilities')).toBe(
-      'attempt_release_v1,activity_v1,pause_v1,typed_answer_v1,activity_conditional_v1,mark_until_v1,reveal_v1,annotate_v1',
+      'attempt_release_v1,activity_v1,pause_v1,typed_answer_v1,activity_conditional_v1,mark_until_v1,reveal_v1,annotate_v1,lecture_board_v1',
     );
     expect(JSON.parse(String(calls[0]![1].body))).toEqual(input);
     expect(

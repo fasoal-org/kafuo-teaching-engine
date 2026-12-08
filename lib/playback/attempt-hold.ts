@@ -35,9 +35,13 @@ export const CLIENT_CAPABILITIES_HEADER = 'x-kafuo-client-capabilities';
  * `annotate_v1` (the player renders both through the lecture-marks store). The persistence
  * route honours them only under a g5.v16 grant and drops them for any other or unresolved
  * Teaching Model (`learnerDeliveryCapabilities`), so pinned g5.v1–g5.v15 reads are unchanged.
+ * Vertical expandable whiteboard (plan §4.10): `lecture_board_v1`, the player can play a
+ * lecture board. It states what this client can do and authorizes nothing: the server keeps
+ * the board only for a staff preview grant on a g5.v16 package, and drops the token like the
+ * two above for every other version.
  */
 export const TE_WEB_LEARNER_CAPABILITIES =
-  'attempt_release_v1,activity_v1,pause_v1,typed_answer_v1,activity_conditional_v1,mark_until_v1,reveal_v1,annotate_v1';
+  'attempt_release_v1,activity_v1,pause_v1,typed_answer_v1,activity_conditional_v1,mark_until_v1,reveal_v1,annotate_v1,lecture_board_v1';
 
 /**
  * GTP final review fix 1: what a grant session's DOCUMENT reads declare. No
@@ -50,9 +54,10 @@ export const TE_WEB_LEARNER_CAPABILITIES =
  * D1-delivery: plus `activity_conditional_v1` and `mark_until_v1` (as above).
  * F7-followup: plus `reveal_v1` and `annotate_v1`, honoured by the server only under a
  * g5.v16 grant (as above).
+ * Expandable whiteboard: plus `lecture_board_v1` (as above).
  */
 export const TE_WEB_DOCUMENT_CAPABILITIES =
-  'activity_v1,pause_v1,typed_answer_v1,activity_conditional_v1,mark_until_v1,reveal_v1,annotate_v1';
+  'activity_v1,pause_v1,typed_answer_v1,activity_conditional_v1,mark_until_v1,reveal_v1,annotate_v1,lecture_board_v1';
 
 export interface HeldMarker {
   state: 'held';

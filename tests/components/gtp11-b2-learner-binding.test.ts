@@ -327,42 +327,35 @@ describe('B2: sign-out purge; legacy unscoped quiz state never adopted', () => {
  * learner change is the second writer of the session signal. It states the player runtime
  * selection every time: an answer that carries it records it, an answer without it clears
  * the one an earlier answer recorded, and the other facts are recorded as before.
+ *
+ * Changed with the Staff Preview delivery phase (P7b), labelled: the answers here are an
+ * AUTHORING session's (`learnerDelivery: false`), the only kind stage-meta selects for. They
+ * were a learner delivery's before, a combination the server never sends; the reader now
+ * takes no stage-meta selection for a learner delivery (the last case), so that shape could
+ * no longer show what this writer passes on.
  */
 describe('expandable whiteboard: a re-asked stage-meta answer passes the runtime selection on', () => {
   const answering = (extra: Record<string, unknown> = {}) =>
-    vi.fn(async () =>
-      Response.json({ isOwner: false, learnerDelivery: true, learnerKey: KEY_A, ...extra }),
-    ) as never;
+    vi.fn(async () => Response.json({ isOwner: false, learnerDelivery: false, ...extra })) as never;
+  const AUTHORING = { isOwner: false, learnerDelivery: false, learnerKey: null };
 
   it('an answer with the selection records it, beside the facts it always recorded', async () => {
     expect(lectureBoardRuntimeFor(STAGE)).toBe('legacy');
     await noteLearnerChanged(STAGE, answering({ lectureBoardRuntime: 'expandable' }));
     expect(lectureBoardRuntimeFor(STAGE)).toBe('expandable');
     expect(getStageAccessSignal(STAGE)).toEqual({
-      isOwner: false,
-      learnerDelivery: true,
-      learnerKey: KEY_A,
+      ...AUTHORING,
       lectureBoardRuntime: 'expandable',
     });
   });
 
   it('an answer without it clears the selection an earlier answer recorded', async () => {
-    noteStageOwnership(STAGE, true, {
-      isOwner: false,
-      learnerDelivery: true,
-      learnerKey: KEY_A,
-      lectureBoardRuntime: 'expandable',
-    });
+    noteStageOwnership(STAGE, true, { ...AUTHORING, lectureBoardRuntime: 'expandable' });
     expect(lectureBoardRuntimeFor(STAGE)).toBe('expandable');
     await noteLearnerChanged(STAGE, answering());
     expect(lectureBoardRuntimeFor(STAGE)).toBe('legacy');
     // What the answer always recorded is recorded as before.
-    expect(getStageAccessSignal(STAGE)).toEqual({
-      isOwner: false,
-      learnerDelivery: true,
-      learnerKey: KEY_A,
-    });
-    expect(stageLearnerKey(STAGE)).toBe(KEY_A);
+    expect(getStageAccessSignal(STAGE)).toEqual(AUTHORING);
   });
 
   it('a value that is not the exact string records no selection', async () => {
@@ -377,12 +370,21 @@ describe('expandable whiteboard: a re-asked stage-meta answer passes the runtime
       signIn(KEY_B); // the browser's learner changes while the question is in flight
       return Response.json({
         isOwner: false,
-        learnerDelivery: true,
-        learnerKey: KEY_A,
+        learnerDelivery: false,
         lectureBoardRuntime: 'expandable',
       });
     });
     await noteLearnerChanged(STAGE, answer as never);
+    expect(lectureBoardRuntimeFor(STAGE)).toBe('legacy');
+  });
+
+  it('a learner delivery is never selected by stage-meta, whatever its answer carries', async () => {
+    await noteLearnerChanged(
+      STAGE,
+      answering({ learnerDelivery: true, learnerKey: KEY_A, lectureBoardRuntime: 'expandable' }),
+    );
+    // The key is recorded as always; the selection is not taken for a learner session.
+    expect(stageLearnerKey(STAGE)).toBe(KEY_A);
     expect(lectureBoardRuntimeFor(STAGE)).toBe('legacy');
   });
 });

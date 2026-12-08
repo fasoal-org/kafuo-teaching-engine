@@ -23,6 +23,7 @@ import {
   type VerifiedEditorGrant,
 } from '@/lib/server/teaching-package/editor-grant';
 import { TeachingPackageError } from '@/lib/server/teaching-package/errors';
+import { LECTURE_BOARD_CAPABILITY } from '@/lib/whiteboard/lecture-board-delivery';
 
 type AudienceGrant = Pick<VerifiedEditorGrant, 'purpose' | 'audience'>;
 
@@ -75,10 +76,15 @@ export function requireLearnerAudience(
  * or one that could not be resolved (fail closed), those two tokens are dropped before the
  * projection, so a pinned g5.v1–g5.v15 learner read is byte-identical whatever a client
  * declares or any path wrote. Every other token is unchanged. The SAME set when nothing drops.
+ *
+ * Vertical expandable whiteboard (plan §4.10): `lecture_board_v1` joins the list, so it too
+ * is dropped for every other version and for a version that could not be resolved, before
+ * the delivery predicate below reads the set.
  */
 export const DEVELOPMENT_ONLY_LEARNER_CAPABILITIES: readonly string[] = [
   'reveal_v1',
   'annotate_v1',
+  LECTURE_BOARD_CAPABILITY,
 ];
 
 export function learnerDeliveryCapabilities(
@@ -91,6 +97,36 @@ export function learnerDeliveryCapabilities(
   }
   return new Set(
     [...declared].filter((token) => !DEVELOPMENT_ONLY_LEARNER_CAPABILITIES.includes(token)),
+  );
+}
+
+/**
+ * Vertical expandable whiteboard, plan §4.10 (Staff Preview delivery): whether ONE learner
+ * read may carry the lecture board (its `wb_*` Actions) and the runtime header.
+ *
+ * It states conditions 2, 3 and 4 of the plan. Condition 1 is where it is called: only for a
+ * grant-covered learner `GET` whose evaluation SUCCEEDED (the grant belongs to the Stage's
+ * tenant, the model was read, the audience was admitted and the learner's access was
+ * confirmed). It is never reached for a refused evaluation.
+ *
+ * - 2: the grant is a staff preview grant (purpose `learner` and the signed audience).
+ * - 3: `teachingModelVersion`, the value the admission itself resolved, is g5.v16. The
+ *   caller passes that value and never the grant's own claim as a fallback. `null` or absent
+ *   is false.
+ * - 4: `capabilities`, the set AFTER {@link learnerDeliveryCapabilities}, holds
+ *   `lecture_board_v1`: the client said it can play a board.
+ *
+ * Every unknown is false, and false is the read every learner had before: the board removed.
+ */
+export function lectureBoardDeliveryFor(read: {
+  grant: AudienceGrant;
+  teachingModelVersion: string | null | undefined;
+  capabilities: ReadonlySet<string>;
+}): boolean {
+  return (
+    isStaffPreviewGrant(read.grant) &&
+    allowsDevelopmentVisualActions({ version: read.teachingModelVersion ?? null }) &&
+    read.capabilities.has(LECTURE_BOARD_CAPABILITY)
   );
 }
 

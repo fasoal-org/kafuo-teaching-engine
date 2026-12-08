@@ -110,10 +110,19 @@ export function mintLearnerGrant(
 /**
  * A synthetic STAFF-PREVIEW learner grant (`purpose: 'learner'`, `audience: 'staff_preview'`):
  * the DEC-03 supervised preview identity. Every learner protection applies to it.
+ *
+ * `teachingModelVersion` (optional): the signed Teaching Model claim every REDEEMED learner
+ * grant carries (the redeem signs the pinned version's model onto it). Without the option
+ * the grant has no claim, as before, and the model is read from the version row.
  */
 export function mintStaffPreviewGrant(
   target: GrantTarget,
-  options: { student?: LearnerStudentContext; learnerRef?: string; now?: number } = {},
+  options: {
+    student?: LearnerStudentContext;
+    learnerRef?: string;
+    now?: number;
+    teachingModelVersion?: string;
+  } = {},
 ): MintedGrant {
   const { payload, token } = buildEditorGrantPayload({
     ...target,
@@ -123,6 +132,9 @@ export function mintStaffPreviewGrant(
     student: options.student ?? syntheticStudent({ studentRef: syntheticStudentRef('staff') }),
     audience: STAFF_PREVIEW_AUDIENCE,
     ...(options.now !== undefined ? { now: options.now } : {}),
+    ...(options.teachingModelVersion !== undefined
+      ? { teachingModelVersion: options.teachingModelVersion }
+      : {}),
   });
   return { token, payload };
 }

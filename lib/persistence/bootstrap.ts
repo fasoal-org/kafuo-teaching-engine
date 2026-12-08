@@ -24,6 +24,7 @@ import {
   CLIENT_CAPABILITIES_HEADER,
   TE_WEB_DOCUMENT_CAPABILITIES,
 } from '@/lib/playback/attempt-hold';
+import { lectureBoardRuntimeAwareFetch } from '@/lib/persistence/lecture-board-runtime-fetch';
 import {
   revisionAwareFetch,
   withExpectedSceneRevs,
@@ -95,7 +96,9 @@ if (isBrowserPersistenceEnabled()) {
       new HttpDocumentStore({
         baseUrl: '/api/persistence',
         headers: documentHeaders,
-        fetch: revisionAwareFetch(globalThis.fetch.bind(globalThis)),
+        // Expandable whiteboard (plan §4.14): the one place the browser reads the runtime
+        // header of a document read (the Staff Preview session's selection).
+        fetch: lectureBoardRuntimeAwareFetch(revisionAwareFetch(globalThis.fetch.bind(globalThis))),
         validateScene,
         validateStage,
       }),

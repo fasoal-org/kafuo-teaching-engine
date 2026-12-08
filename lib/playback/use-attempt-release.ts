@@ -16,7 +16,20 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { lectureBoardRereadRefused } from '@/lib/action/lecture-board';
+import {
+  adoptReleasedRuntimeRead,
+  clearDocumentRuntimeRead,
+  markReleasedRuntimeRead,
+  stageMetaRuntimeStages,
+  watchLectureBoardRuntimeRevoked,
+  type ReleasedRuntimeReadMark,
+} from '@/lib/classroom/stage-ownership-signal';
 import { migrateScene } from '@/lib/edit/slide-schema';
+import { readGrantLearnerKeyCookie } from '@/lib/persistence/grant-session';
+import {
+  isAccessRefusal,
+  lectureBoardRuntimeOf,
+} from '@/lib/persistence/lecture-board-runtime-fetch';
 
 import {
   fetchReleasedScene,
@@ -87,10 +100,101 @@ export function isVerifiedAttemptGrade(grade: RemoteActivityGrade | null): boole
 }
 
 /**
+ * Vertical expandable whiteboard, plan §4.10 and §4.14: the player runtime selection of a
+ * Staff Preview session travels with each released scene, as a PAIR. The server answers the
+ * re-read of a released scene with the runtime header exactly when that read may carry the
+ * lecture board; what the response selected is kept here with the scene it delivered, from
+ * the re-read to the moment the scene is swapped into the store, and it is recorded only
+ * then, and only with that scene.
+ *
+ * All of it is bookkeeping beside the release: it never changes what a re-read returns, when
+ * a scene is swapped, or the order of the release, and a failure in it is swallowed, so a
+ * release is never taken down by it.
+ */
+interface ReleasedRuntimeRead {
+  stageId: string;
+  /** The Stage's read generation and the grant session when the re-read started. */
+  since: ReleasedRuntimeReadMark;
+  runtime: 'expandable' | null;
+}
+const releasedRuntimeReads = new WeakMap<Scene, ReleasedRuntimeRead>();
+
+function quietly(bookkeeping: () => void): void {
+  try {
+    bookkeeping();
+  } catch {
+    // The selection is not recorded; the next document read states it again.
+  }
+}
+
+/** The Stage on screen, by the key the player's runtime provider reads the selection with. */
+function activeStageId(): string | null {
+  const { stage, scenes, currentSceneId } = useStageStore.getState();
+  return stage?.id ?? scenes.find((scene) => scene.id === currentSceneId)?.stageId ?? null;
+}
+
+/**
+ * The pair is adopted: the selection of the released scene's own read becomes the Stage's,
+ * only for the Stage on screen, the scene on screen, the grant session the read was answered
+ * in, and a read no newer read of the Stage has overtaken. A header on it records the
+ * selection; no header clears it.
+ */
+function adoptReleasedRuntime(released: Scene): void {
+  quietly(() => {
+    const read = releasedRuntimeReads.get(released);
+    if (!read) return;
+    releasedRuntimeReads.delete(released);
+    if (activeStageId() !== read.stageId) return;
+    if (useStageStore.getState().currentSceneId !== released.id) return;
+    adoptReleasedRuntimeRead(read.stageId, read.since, read.runtime);
+  });
+}
+
+/**
+ * The board that is shown takes no more writes: the refusal call of the release re-read, for
+ * the scene on screen. It acts only while an engine drives a board lifetime of the
+ * expandable runtime for that scene, and it revokes nothing that was delivered. With no
+ * scene on screen there is no board to stop.
+ */
+function invalidateShownBoard(): void {
+  const { currentSceneId } = useStageStore.getState();
+  if (currentSceneId) lectureBoardRereadRefused(currentSceneId);
+}
+
+/**
+ * Plan §4.14: "a current refusal or scope change invalidates the active board immediately".
+ * The engines ask for the selection only when a board lifetime starts, so a refused document
+ * read of the Stage on screen, and a scope change (the learner of the page changed, or
+ * stage-meta says the viewer holds the Stage no more), raise the lecture epoch here, at once.
+ * On the legacy runtime it changes nothing. One listener for the page.
+ *
+ * One exception. "Every Stage" (`null`) is announced when the browser's learner changes,
+ * which is also any other handoff redeemed in this browser. For a Stage this page holds as
+ * an AUTHORING session (its selection is stage-meta's answer), a cookie that changed to
+ * ANOTHER value is not yet a change of its scope: whether it changed is what stage-meta is
+ * asked again. So its shown board is left alone here, and is stopped when that answer drops
+ * the selection, which is announced for that Stage by name. A sign-out is certain (the
+ * readable cookie is gone), so it stops the shown board of every Stage, at once.
+ */
+quietly(() => {
+  watchLectureBoardRuntimeRevoked((stageId) => {
+    const onScreen = activeStageId();
+    if (stageId === null) {
+      const signedOut = readGrantLearnerKeyCookie() === undefined;
+      if (!signedOut && onScreen !== null && stageMetaRuntimeStages().includes(onScreen)) return;
+      invalidateShownBoard();
+    } else if (stageId === onScreen) {
+      invalidateShownBoard();
+    }
+  });
+});
+
+/**
  * Swap a released scene (already normalized) into the store without marking the document
  * changed.
  */
 function swapInReleasedScene(released: Scene): void {
+  adoptReleasedRuntime(released);
   const { scenes } = useStageStore.getState();
   useStageStore.setState({ scenes: withReleasedScene(scenes, released) });
 }
@@ -104,16 +208,41 @@ export async function readReleasedScene(
   sceneId: string,
   fetchImpl: typeof fetch = fetch,
 ): Promise<Scene | null> {
+  // Expandable whiteboard: what this re-read's own response selects, kept for the pair.
+  const own: { since: ReleasedRuntimeReadMark | null; runtime: 'expandable' | null } = {
+    since: null,
+    runtime: null,
+  };
+  quietly(() => {
+    own.since = markReleasedRuntimeRead(stageId);
+  });
+  const observed: typeof fetch = async (input, init) => {
+    const response = await fetchImpl(input, init);
+    quietly(() => {
+      own.runtime = lectureBoardRuntimeOf(response);
+      // A refused re-read (access has ended): the session keeps no selection, so the next
+      // board lifetime is on the legacy runtime. Not announced: the board that is shown is
+      // invalidated by the re-read's own refusal call, below.
+      if (isAccessRefusal(response)) clearDocumentRuntimeRead(stageId, false);
+    });
+    return response;
+  };
   const released = await fetchReleasedScene(
     stageId,
     sceneId,
-    fetchImpl,
+    observed,
     TE_WEB_LEARNER_CAPABILITIES,
     // A refused re-read (access has ended): no lecture board operation still in flight on
     // the expandable runtime writes after it. On the legacy runtime this changes nothing.
     () => lectureBoardRereadRefused(sceneId),
   );
-  return released ? migrateScene(released) : null;
+  if (!released) return null;
+  const scene = migrateScene(released);
+  quietly(() => {
+    if (!own.since) return;
+    releasedRuntimeReads.set(scene, { stageId, since: own.since, runtime: own.runtime });
+  });
+  return scene;
 }
 
 /**

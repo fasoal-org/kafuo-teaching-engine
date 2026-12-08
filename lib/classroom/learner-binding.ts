@@ -19,9 +19,12 @@ import { useSyncExternalStore } from 'react';
 
 import { fetchStageMeta } from '@/lib/classroom/stage-meta-client';
 import {
+  clearDocumentRuntimeRead,
   getStageAccessSignal,
   learnerDeliveryStages,
   noteStageOwnership,
+  restateStageMetaRuntime,
+  stageMetaRuntimeStages,
   stageLearnerKey,
   subscribeStageOwnership,
 } from '@/lib/classroom/stage-ownership-signal';
@@ -152,8 +155,18 @@ export function retireLearnerIdentity(): void {
   learnerEpoch += 1;
   for (const stageId of learnerDeliveryStages()) {
     const access = getStageAccessSignal(stageId);
-    if (access) noteStageOwnership(stageId, true, { ...access, learnerKey: null });
+    if (access) {
+      // Expandable whiteboard (plan §4.14): a record rewritten here is not a new stage-meta
+      // answer, so it carries no player runtime selection.
+      const { lectureBoardRuntime: _earlier, ...kept } = access;
+      noteStageOwnership(stageId, true, { ...kept, learnerKey: null });
+    }
   }
+  // Expandable whiteboard (plan §4.10, §4.14): the retired learner's Staff Preview selection
+  // goes with them, for EVERY Stage. A gated deployment gives a learner session no stage-meta
+  // answer, so such a Stage is not among the learner deliveries above. A document read still
+  // in flight for the earlier learner no longer counts when it ends.
+  clearDocumentRuntimeRead();
   purgeOtherLearnerPartitions(null);
   signalIdentityChange();
 }
@@ -209,6 +222,12 @@ export function watchLearnerIdentity(): () => void {
     // What this browser holds for each learner Stage now is the server's answer (it also
     // records which learner the new partition belongs to).
     for (const stageId of learnerDeliveryStages()) void noteLearnerChanged(stageId);
+    // Expandable whiteboard (plan §4.14): another handoff was redeemed in this browser, so a
+    // Stage this page holds as an AUTHORING session may be held differently now, and its next
+    // document read is no longer of the session its runtime selection was answered in. The
+    // selection is asked again: once per such Stage and per change, never for a Stage whose
+    // record holds none.
+    for (const stageId of stageMetaRuntimeStages()) void refreshRuntimeSelection(stageId);
   };
   const onStorage = (event: StorageEvent) => {
     if (event.key === IDENTITY_SIGNAL_KEY || event.key === null) check();
@@ -223,6 +242,51 @@ export function watchLearnerIdentity(): () => void {
     document.removeEventListener('visibilitychange', check);
     clearInterval(timer);
   };
+}
+
+/** One runtime-selection question per Stage, tagged with the session it was sent in. */
+const runtimeRefreshing = new Map<string, { session: string; promise: Promise<void> }>();
+
+/**
+ * Vertical expandable whiteboard (plan §4.14): ask stage-meta again for ONE fact, the player
+ * runtime selection of an authoring Stage, after another handoff was redeemed in this
+ * browser. Only that fact is written: `isOwner`, `learnerDelivery` and the learner key stay
+ * as recorded, and no partition is purged.
+ *
+ * - an answer that selects (an authoring grant on a g5.v16 package) states the selection
+ *   again, in the session of now, so the Stage's later document reads agree with it;
+ * - an answer for a learner delivery, an answer without the field and a 404 drop it: the
+ *   Stage is no longer held as that authoring session. That is the moment the change is
+ *   known, so it is announced for the Stage (`restateStageMetaRuntime`) and the board that is
+ *   shown is stopped. Until an answer the shown board of an authoring Stage is left alone:
+ *   another handoff redeemed in the browser is not by itself a change of this Stage's scope;
+ * - no answer (a 5xx, the network) leaves the record as it is. There is no retry: the next
+ *   change of the cookie asks again;
+ * - an answer for a session that is no longer the browser's is dropped, and a question in
+ *   flight for an earlier session is never joined.
+ */
+export function refreshRuntimeSelection(
+  stageId: string,
+  fetchImpl: typeof globalThis.fetch = globalThis.fetch,
+): Promise<void> {
+  const session = activityPartition();
+  const running = runtimeRefreshing.get(stageId);
+  if (running && running.session === session) return running.promise;
+  const refresh = (async () => {
+    const result = await fetchStageMeta(stageId, fetchImpl);
+    if (activityPartition() !== session) return;
+    if (result.outcome === 'unavailable') return;
+    restateStageMetaRuntime(
+      stageId,
+      result.outcome === 'found' &&
+        result.meta.lectureBoardRuntime === 'expandable' &&
+        result.meta.learnerDelivery !== true,
+    );
+  })().finally(() => {
+    if (runtimeRefreshing.get(stageId)?.promise === refresh) runtimeRefreshing.delete(stageId);
+  });
+  runtimeRefreshing.set(stageId, { session, promise: refresh });
+  return refresh;
 }
 
 /**
@@ -255,6 +319,8 @@ export function noteLearnerChanged(
     // Stale: the browser's learner changed while the question was in flight.
     if (activityPartition() !== partition) return;
     if (result.outcome === 'found') {
+      // Expandable whiteboard (plan §4.14): the Stage's learner as recorded BEFORE this answer.
+      const learnerBefore = stageLearnerKey(stageId);
       noteStageOwnership(stageId, true, {
         ...(getStageAccessSignal(stageId) ?? {}),
         isOwner: result.meta.isOwner,
@@ -264,8 +330,18 @@ export function noteLearnerChanged(
         // so an answer without it clears the one an earlier answer recorded.
         lectureBoardRuntime: result.meta.lectureBoardRuntime,
       });
+      // A learner WAS on record and the answer names another (learned here, with no sign-out
+      // in between): the Staff Preview selection of the earlier learner's document read goes.
+      // With none on record there is nothing of an earlier learner to drop: a retirement has
+      // already cleared every Stage, and what stands now is the new learner's own read.
+      if (learnerBefore !== null && (result.meta.learnerKey ?? null) !== learnerBefore) {
+        clearDocumentRuntimeRead(stageId);
+      }
     } else if (result.outcome === 'absent') {
       noteStageOwnership(stageId, true, null);
+      // Expandable whiteboard (plan §4.14): the viewer holds no such Stage any more, so the
+      // Staff Preview selection of its document read goes too.
+      clearDocumentRuntimeRead(stageId);
     }
     purgeOtherLearnerPartitions(
       result.outcome === 'found'

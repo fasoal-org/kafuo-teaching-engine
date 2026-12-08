@@ -44,6 +44,7 @@ import {
   learnerAudienceRefusal,
   learnerDeliveryCapabilities,
   learnerGrantTeachingModel,
+  lectureBoardDeliveryFor,
 } from '@/lib/server/teaching-package/learner-audience';
 import {
   deriveDocumentStageId,
@@ -58,7 +59,12 @@ import {
   learnerDeliveryError,
   type LearnerAccessScope,
 } from '@/lib/server/tutor/learner-access';
-import { withoutLectureBoardDelivery } from '@/lib/server/teaching-package/lecture-board-delivery';
+import {
+  EXPANDABLE_LECTURE_BOARD_RUNTIME,
+  LECTURE_BOARD_RUNTIME_HEADER,
+  withoutLectureBoardDelivery,
+  withoutVisualValidationDelivery,
+} from '@/lib/server/teaching-package/lecture-board-delivery';
 import { sanitizeLearnerDelivery } from '@/lib/server/teaching-package/learner-quiz-delivery';
 import {
   CLIENT_CAPABILITIES_HEADER,
@@ -966,6 +972,16 @@ export async function handlePersistenceRequest(
                 parseClientCapabilities(request.headers.get(CLIENT_CAPABILITIES_HEADER)),
                 grantEvaluation.teachingModel ?? null,
               ),
+              // Expandable whiteboard (plan §4.10): what the lecture board predicate reads of
+              // this read, given only here, inside the branch of a successful evaluation of a
+              // learner grant. The model is the one the admission resolved; the grant's own
+              // claim is never a fallback for it.
+              grantEvaluation.grant.purpose === 'learner'
+                ? {
+                    grant: grantEvaluation.grant,
+                    teachingModelVersion: grantEvaluation.teachingModel ?? null,
+                  }
+                : null,
             )
           : response;
       for (const [name, value] of responseHeaders.entries()) overlaid.headers.append(name, value);
@@ -1071,6 +1087,14 @@ async function withLearnerDelivery(
   scope: LearnerAccessScope | null = null,
   hold: AttemptHold | null = null,
   capabilities: ReadonlySet<string> = new Set(),
+  /**
+   * Expandable whiteboard (plan §4.10): the grant and the resolved Teaching Model of a
+   * LEARNER read whose evaluation succeeded; `null` for every other read.
+   */
+  lectureBoard: {
+    grant: VerifiedEditorGrant;
+    teachingModelVersion: string | null;
+  } | null = null,
 ): Promise<Response> {
   if (!response.ok || !response.headers.get('content-type')?.includes('application/json')) {
     return response;
@@ -1132,7 +1156,26 @@ async function withLearnerDelivery(
   if (learner) delivered = sanitizeLearnerDelivery(delivered) as typeof delivered;
   // (1c) Owner D-5 (lecture whiteboard plan §5.8): a LEARNER grant reads every scene
   // without its `wb_*` Actions; the speech stands alone. Editor grants read it unchanged.
-  if (learner) delivered = withoutLectureBoardDelivery(delivered) as typeof delivered;
+  // Expandable whiteboard (plan §4.10): the reviewer's verdict (`visualValidation`) is
+  // removed for EVERY learner, and the `wb_*` Actions are kept for exactly one read: a staff
+  // preview grant, the g5.v16 model the admission resolved, and a client that declared
+  // `lecture_board_v1` (the set after the version filter). The hold above has already decided
+  // which actions of a held scene are in the body; nothing is added back here.
+  const boardRead =
+    learner &&
+    lectureBoard !== null &&
+    lectureBoardDeliveryFor({
+      grant: lectureBoard.grant,
+      teachingModelVersion: lectureBoard.teachingModelVersion,
+      capabilities,
+    });
+  if (learner) {
+    delivered = (
+      boardRead
+        ? withoutVisualValidationDelivery(delivered)
+        : withoutLectureBoardDelivery(delivered)
+    ) as typeof delivered;
+  }
   let overlaid = await applyComplianceOverlay(delivered, await getVerdictStore());
   // D6 (c): a protected file needs a signed link even without ACCESS_CODE. Review N2
   // (R-292): the media route enforces only on a Stage with new content, so exactly those
@@ -1148,11 +1191,25 @@ async function withLearnerDelivery(
       signLinks && hold ? hold.input.versionId : null,
     );
   }
-  if (overlaid === body) return response;
+  // Expandable whiteboard (plan §4.10, §4.14): the decision that kept the board also names
+  // the session's player runtime, on this same response. Set only here, on a projected 2xx
+  // body: a refusal, a hold that could not be computed and every other read carry no such
+  // header. A held scene may carry it with no board action in its body.
+  if (overlaid === body) {
+    setLectureBoardRuntime(response.headers, boardRead);
+    return response;
+  }
   const headers = new Headers(response.headers);
   headers.delete('content-length');
   headers.delete('etag');
+  setLectureBoardRuntime(headers, boardRead);
   return new Response(JSON.stringify(overlaid), { status: response.status, headers });
+}
+
+/** The runtime header is on a projected read exactly when the lecture board predicate held. */
+function setLectureBoardRuntime(headers: Headers, boardRead: boolean): void {
+  if (boardRead) headers.set(LECTURE_BOARD_RUNTIME_HEADER, EXPANDABLE_LECTURE_BOARD_RUNTIME);
+  else headers.delete(LECTURE_BOARD_RUNTIME_HEADER);
 }
 
 export const GET = (request: Request) => handlePersistenceRequest(request);

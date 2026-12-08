@@ -16,8 +16,13 @@ import {
   grantCookieValueForRedeem,
 } from '@/lib/server/teaching-package/editor-grant';
 import {
+  EXPANDABLE_LECTURE_BOARD_RUNTIME,
+  LECTURE_BOARD_CAPABILITY,
+  LECTURE_BOARD_RUNTIME_HEADER,
   withoutLectureBoard,
   withoutLectureBoardDelivery,
+  withoutVisualValidation,
+  withoutVisualValidationDelivery,
 } from '@/lib/server/teaching-package/lecture-board-delivery';
 import { TEACHING_PACKAGE_STAGE_OWNER } from '@/lib/server/teaching-package/owner';
 import { teachingPackageStageGuardFence } from '@/lib/server/teaching-package/stage-guard';
@@ -63,6 +68,123 @@ describe('withoutLectureBoard', () => {
     const document = { stage: { id: STAGE }, scenes: [scene] };
     expect(withoutLectureBoardDelivery(document)).toBe(document);
     expect(withoutLectureBoardDelivery(null)).toBeNull();
+  });
+});
+
+/**
+ * Vertical expandable whiteboard, plan §4.10: the strip has two steps. Step one removes the
+ * reviewer's verdict (`visualValidation`) and is taken for every learner read; step two
+ * removes the `wb_*` Actions and is skipped for the one read the delivery predicate names.
+ * `withoutLectureBoard` still takes both at once, byte for byte.
+ */
+describe('the two steps of the strip', () => {
+  const VERDICT = { board: { outcome: 'corrected', codes: ['WB_X'], validator: 'v1' } };
+  const verdictScene = () =>
+    ({ ...boardScene(), visualValidation: VERDICT }) as unknown as AppScene & {
+      visualValidation?: unknown;
+    };
+
+  /** `withoutLectureBoard` as it was before the strip was split, kept here as the reference. */
+  function before<T extends { actions?: unknown }>(scene: T): T {
+    const isBoard = (action: unknown) =>
+      typeof action === 'object' &&
+      action !== null &&
+      typeof (action as { type?: unknown }).type === 'string' &&
+      ((action as { type: string }).type as string).startsWith('wb_');
+    const actions = scene.actions;
+    const hasBoard = Array.isArray(actions) && actions.some(isBoard);
+    const hasVerdict =
+      typeof scene === 'object' &&
+      scene !== null &&
+      !Array.isArray(scene) &&
+      'visualValidation' in scene;
+    if (!hasBoard && !hasVerdict) return scene;
+    const copy: Record<string, unknown> = { ...scene };
+    if (hasVerdict) delete copy.visualValidation;
+    if (hasBoard) copy.actions = (actions as unknown[]).filter((action) => !isBoard(action));
+    return copy as T;
+  }
+
+  it('names the capability and the response header', () => {
+    expect(LECTURE_BOARD_CAPABILITY).toBe('lecture_board_v1');
+    expect(LECTURE_BOARD_RUNTIME_HEADER).toBe('x-kafuo-lecture-board-runtime');
+    expect(EXPANDABLE_LECTURE_BOARD_RUNTIME).toBe('expandable');
+  });
+
+  it('step one alone removes the verdict and keeps every Action as stored', () => {
+    const scene = verdictScene();
+    const read = withoutVisualValidation(scene);
+    expect(read).not.toHaveProperty('visualValidation');
+    // The SAME action list: the board is not copied, filtered or reordered.
+    expect(read.actions).toBe(scene.actions);
+    expect(read.actions).toEqual(BOARD_ACTIONS);
+    // Every other field of the scene is as stored, and the stored scene is not changed.
+    const { visualValidation: _verdict, ...rest } = scene;
+    expect(read).toEqual(rest);
+    expect(scene.visualValidation).toBe(VERDICT);
+  });
+
+  it('step one returns the same object for a scene without a verdict', () => {
+    const board = boardScene();
+    expect(withoutVisualValidation(board)).toBe(board);
+    const plain = plainScene();
+    expect(withoutVisualValidation(plain)).toBe(plain);
+  });
+
+  it('step one on a documents GET body: a whole document, one scene, and anything else', () => {
+    const scenes = [verdictScene(), plainScene()];
+    const document = { stage: { id: STAGE, visualValidation: 'not a scene' }, scenes };
+    const read = withoutVisualValidationDelivery(document) as typeof document;
+    expect(read.scenes[0]).not.toHaveProperty('visualValidation');
+    expect(read.scenes[0]!.actions).toEqual(BOARD_ACTIONS);
+    expect(read.scenes[1]).toBe(scenes[1]);
+    expect(read.stage).toBe(document.stage);
+
+    const single = withoutVisualValidationDelivery(verdictScene()) as AppScene;
+    expect(single).not.toHaveProperty('visualValidation');
+    expect(single.actions).toEqual(BOARD_ACTIONS);
+
+    const clean = { stage: { id: STAGE }, scenes: [boardScene(), plainScene()] };
+    expect(withoutVisualValidationDelivery(clean)).toBe(clean);
+    expect(withoutVisualValidationDelivery(null)).toBeNull();
+    expect(withoutVisualValidationDelivery('text')).toBe('text');
+  });
+
+  it('`withoutLectureBoard` is byte for byte what it was: both steps, in one read', () => {
+    const scenes = [
+      verdictScene(),
+      boardScene(),
+      { ...plainScene(), visualValidation: VERDICT },
+      plainScene(),
+      { id: 'no-actions', visualValidation: VERDICT },
+      { id: 'odd', actions: 'not a list', visualValidation: VERDICT },
+    ];
+    for (const scene of scenes) {
+      const now = withoutLectureBoard(scene as { actions?: unknown });
+      const then = before(scene as { actions?: unknown });
+      // The same bytes, in the same key order.
+      expect(JSON.stringify(now)).toBe(JSON.stringify(then));
+      // And the same object when nothing is removed.
+      expect(now === scene).toBe(then === scene);
+    }
+    const document = { stage: { id: STAGE }, scenes };
+    expect(JSON.stringify(withoutLectureBoardDelivery(document))).toBe(
+      JSON.stringify({ ...document, scenes: scenes.map((scene) => before(scene)) }),
+    );
+  });
+
+  it('both steps together are the full strip: step one, then the board removed', () => {
+    const scene = verdictScene();
+    const full = withoutLectureBoard(scene);
+    const stepOne = withoutVisualValidation(scene);
+    expect(full).toEqual({
+      ...stepOne,
+      actions: (stepOne.actions as Array<{ type: string }>).filter(
+        (action) => !action.type.startsWith('wb_'),
+      ),
+    });
+    expect(JSON.stringify(full)).not.toContain('"wb_');
+    expect(full).not.toHaveProperty('visualValidation');
   });
 });
 
