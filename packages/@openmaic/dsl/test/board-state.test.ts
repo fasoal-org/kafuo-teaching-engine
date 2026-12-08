@@ -750,6 +750,140 @@ describe('applyBoardEvent', () => {
     expect([...handMade.live.keys()]).toEqual(['arrow_label']);
     expect([...handMade.deleted]).toEqual(['arrow']);
   });
+
+  // A labelled connector between `wb_1` and `wb_2`, and a board that holds those two: texts
+  // 60 … 460 wide at y 60 … 120 and y 300 … 360. The connector is routed down their shared
+  // centre line, x 260, from 6 under the first (126) to 6 above the second (294): its
+  // midpoint is (260, 210). Stored under an id that is already on the board, the player
+  // draws it as a second line under that id, which nothing addresses, and draws its label
+  // under `<id>_label`.
+  const labelled = (id: string, extra: Record<string, unknown> = {}): BoardOperation => ({
+    type: 'wb_draw_line',
+    elementId: id,
+    from: 'wb_1',
+    to: 'wb_2',
+    label: 'إذن',
+    startX: 10,
+    startY: 20,
+    endX: 10,
+    endY: 120,
+    ...extra,
+  });
+  const ends = (format: BoardFormat = 'legacy'): BoardState =>
+    land(
+      land(emptyBoardState(format), text('wb_1', 60, { fontSize: 20 })),
+      text('wb_2', 300, { fontSize: 20 }),
+      1,
+    );
+
+  it('a labelled connector under an id already on the board lists its label, and the label is addressable', () => {
+    const drawn = land(ends(), text('wb_3', 420), 2);
+    const state = land(drawn, labelled('wb_3', { groupId: 'wbg_2' }), 3);
+    // The first drawing keeps the id, the line is counted, and the label has its own id.
+    expect([...state.live.keys()]).toEqual(['wb_1', 'wb_2', 'wb_3', 'wb_3_label']);
+    expect(state.live.get('wb_3')).toBe(drawn.live.get('wb_3'));
+    expect(state.unnamed).toHaveLength(1);
+    expect(state.unnamed[0]).toMatchObject({ kind: 'connector', from: 'wb_1', to: 'wb_2' });
+    expect(state.unnamed[0]!.box).toEqual({ x: 260, y: 126, width: 0, height: 168 });
+    // The id names the first drawing, so the line is not bound under it.
+    expect(state.bindings.size).toBe(0);
+    // The label of any connector: its connector's group, and on a legacy-format board the
+    // legacy place, 8 right of the midpoint and 18 above it.
+    expect(state.live.get('wb_3_label')).toMatchObject({
+      kind: 'label',
+      connector: 'wb_3',
+      groupId: 'wbg_2',
+      geometry: { shape: 'box', box: { x: 268, y: 192, width: 160, height: 36 } },
+    });
+    expect(state.live.get('wb_3_label')!.box).toEqual({ x: 268, y: 192, width: 160, height: 36 });
+    expect(state.extent).toBe(562.5);
+    // It is the only drawing under its id: a delete that names it removes it alone.
+    const bare = land(state, { type: 'wb_delete', elementId: 'wb_3_label' }, 4);
+    expect([...bare.live.keys()]).toEqual(['wb_1', 'wb_2', 'wb_3']);
+    expect(bare.unnamed).toHaveLength(1);
+    expect([...bare.deleted]).toEqual(['wb_3_label']);
+  });
+
+  it('a delete of the first drawing under the id removes the second one, and its label under a minted id', () => {
+    let minted = land(ends(), text('wb_3', 420), 2);
+    minted = land(minted, labelled('wb_3'), 3);
+    minted = land(minted, { type: 'wb_delete', elementId: 'wb_3' }, 4);
+    expect([...minted.live.keys()]).toEqual(['wb_1', 'wb_2']);
+    expect(minted.unnamed).toHaveLength(0);
+    expect([...minted.deleted]).toEqual(['wb_3', 'wb_3_label']);
+    // An id the guard did not mint does not own a label: the player leaves it on the board.
+    let handMade = land(ends(), text('box', 420), 2);
+    handMade = land(handMade, labelled('box'), 3);
+    expect([...handMade.live.keys()]).toEqual(['wb_1', 'wb_2', 'box', 'box_label']);
+    handMade = land(handMade, { type: 'wb_delete', elementId: 'box' }, 4);
+    expect([...handMade.live.keys()]).toEqual(['wb_1', 'wb_2', 'box_label']);
+    expect(handMade.unnamed).toHaveLength(0);
+    expect([...handMade.deleted]).toEqual(['box']);
+  });
+
+  it('under an id already on the board, a connector with no label, a blank label, a plain line and a text list no label', () => {
+    const drawn = land(ends(), text('wb_3', 420), 2);
+    const seconds: BoardOperation[] = [
+      labelled('wb_3', { label: undefined }),
+      labelled('wb_3', { label: '   ' }),
+      // Without an end it is a line, not a connector: the player draws no label for it.
+      labelled('wb_3', { from: undefined, to: undefined }),
+      { ...text('wb_3', 200), label: 'x' },
+    ];
+    for (const [at, second] of seconds.entries()) {
+      const state = land(drawn, second, 3);
+      expect([...state.live.keys()], String(at)).toEqual(['wb_1', 'wb_2', 'wb_3']);
+      expect(state.live.get('wb_3'), String(at)).toBe(drawn.live.get('wb_3'));
+      expect(state.unnamed, String(at)).toHaveLength(1);
+      expect(state.deleted.size, String(at)).toBe(0);
+    }
+  });
+
+  it('a second label under a label id that is already on the board is not listed', () => {
+    const first = land(ends(), labelled('wb_3'), 2);
+    expect([...first.live.keys()]).toEqual(['wb_1', 'wb_2', 'wb_3', 'wb_3_label']);
+    expect(first.live.get('wb_3_label')!.box).toEqual({ x: 268, y: 192, width: 160, height: 36 });
+    // The same id again, with another text: the label on the board stays the first one.
+    const second = land(first, labelled('wb_3', { label: 'ثم' }), 3);
+    expect([...second.live.keys()]).toEqual(['wb_1', 'wb_2', 'wb_3', 'wb_3_label']);
+    expect(second.unnamed).toHaveLength(1);
+    expect(second.live.get('wb_3_label')).toBe(first.live.get('wb_3_label'));
+    expect(second.live.get('wb_3_label')!.operation.label).toBe('إذن');
+    // What decides is the label's id: once it is free, the next label is listed.
+    const freed = land(second, { type: 'wb_delete', elementId: 'wb_3_label' }, 4);
+    expect([...freed.live.keys()]).toEqual(['wb_1', 'wb_2', 'wb_3']);
+    const third = land(freed, labelled('wb_3', { label: 'ثم' }), 5);
+    expect([...third.live.keys()]).toEqual(['wb_1', 'wb_2', 'wb_3', 'wb_3_label']);
+    expect(third.unnamed).toHaveLength(2);
+    expect(third.live.get('wb_3_label')!.operation.label).toBe('ثم');
+    expect(third.live.get('wb_3_label')!.box).toEqual({ x: 268, y: 192, width: 160, height: 36 });
+  });
+
+  it('on an expandable-format board that label takes the readable place, against the first drawing under the id too', () => {
+    // The places tried first are beside the midpoint (260, 210), 8 clear of the edge of the
+    // 2-wide stroke and centred on the midpoint, so y = 210 − 18: to the right
+    // x = 260 + 1 + 8 = 269, then to the left x = 260 − 1 − 8 − 160 = 91. The two ends are
+    // one line of text at font 20, 36 high: 60 … 96 and 300 … 336, clear of both places.
+    // The first drawing under the id stands in the right-hand place: 300 … 700 by 180 … 216.
+    const taken = land(ends('expandable'), text('wb_3', 180, { x: 300, fontSize: 20 }), 2);
+    expect(taken.live.get('wb_3')!.geometry).toEqual({
+      shape: 'box',
+      box: { x: 300, y: 180, width: 400, height: 36 },
+    });
+    const beside = land(taken, labelled('wb_3'), 3);
+    expect([...beside.live.keys()]).toEqual(['wb_1', 'wb_2', 'wb_3', 'wb_3_label']);
+    expect(beside.unnamed).toHaveLength(1);
+    expect(beside.unnamed[0]!.box).toEqual({ x: 260, y: 126, width: 0, height: 168 });
+    expect(beside.live.get('wb_3_label')!.box).toEqual({ x: 91, y: 192, width: 160, height: 36 });
+    // With the first drawing lower down, 420 … 456, the right-hand place is free.
+    const free = land(ends('expandable'), text('wb_3', 420, { x: 300, fontSize: 20 }), 2);
+    expect(land(free, labelled('wb_3'), 3).live.get('wb_3_label')!.box).toEqual({
+      x: 269,
+      y: 192,
+      width: 160,
+      height: 36,
+    });
+  });
 });
 
 describe('long boards (sizes are test inputs, not limits)', () => {

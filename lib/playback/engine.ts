@@ -337,8 +337,11 @@ function draftAgreesWithFold(
     if (fold.live.has(element.id) && !skipped.has(element.id) && !named.has(element.id)) {
       named.add(element.id);
     } else if (repeatedLabels.has(element.id)) {
-      // The label an executor draws for a connector stored under an id already on the
-      // board. The fold lists no label for a drawing it cannot address, so it is not counted.
+      // A label an executor drew for a connector stored under an id already on the board.
+      // The fold lists such a label under the label's own id when that id is free, and
+      // the branch above matches it. This one is a label under a label id that was already
+      // on the board, or that is listed for a connector an executor refused: the fold holds
+      // one drawing for an id, so it lists no second label, and this one is not counted.
     } else if (repeated.has(element.id) || !stored.has(element.id)) {
       unnamed += 1;
     } else {
@@ -2922,6 +2925,14 @@ export class PlaybackEngine {
           } else if (elements.length <= count) {
             const refused = beside.unnamed[beside.unnamed.length - 1];
             if (refused) skippedUnnamed.add(refused);
+            // A labelled connector stored under an id that is already on the board: the
+            // state lists its label under the label's own id when this landing found that
+            // id free. The executor drew neither the line nor the label, so the label is
+            // not required of the draft either.
+            if (typeof id === 'string' && id !== '') {
+              const label = boardConnectorLabelId(id);
+              if (!before.live.has(label) && beside.live.has(label)) skipped.add(label);
+            }
           }
         }
         // What a later delete or clear removed is no longer on the board in the state either.

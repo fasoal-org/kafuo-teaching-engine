@@ -104,12 +104,15 @@ export interface BoardState {
   lifecycle: 'closed' | 'open';
   /**
    * The drawings on the board, by id, in the order they were drawn. A connector's label is
-   * listed under its own id, `<connector id>_label`.
+   * listed under its own id, `<connector id>_label`: also the label of a connector that is
+   * itself in `unnamed` because its stored id was already on the board, when the label's
+   * id is free.
    */
   live: ReadonlyMap<string, BoardLiveDrawing>;
   /**
    * The drawings on the board the player cannot address by a stored id: one stored without
-   * an id, or under an id that was already on the board. They are compared by count.
+   * an id, or under an id that was already on the board. They are compared by count. A
+   * label is never listed here.
    */
   unnamed: readonly BoardLiveDrawing[];
   /** Which connector is attached to which drawings. */
@@ -257,9 +260,14 @@ function shapesOf(state: BoardState, except: ReadonlySet<string>): BoardGeometry
 /**
  * A connector's label, where the player draws one: the connector has a label that is not
  * blank and a stored id. A legacy-format board keeps the legacy place; any other board
- * takes the readable place against what is on the board at that moment.
+ * takes the readable place against what is on the board at that moment, except the
+ * drawings listed under the ids of `own`: the connector itself and the label it replaces.
  */
-function labelOf(connector: BoardLiveDrawing, state: BoardState): BoardLiveDrawing | null {
+function labelOf(
+  connector: BoardLiveDrawing,
+  state: BoardState,
+  own: ReadonlySet<string> = new Set([connector.id, boardConnectorLabelId(connector.id)]),
+): BoardLiveDrawing | null {
   const { operation } = connector;
   const text = operation.label;
   if (connector.kind !== 'connector' || typeof text !== 'string' || text.trim() === '') return null;
@@ -274,7 +282,7 @@ function labelOf(connector: BoardLiveDrawing, state: BoardState): BoardLiveDrawi
         : (readableConnectorLabelBox({
             stroke,
             arrows: { start: points[0] === 'arrow', end: points[1] === 'arrow' },
-            live: shapesOf(state, new Set([connector.id, id])),
+            live: shapesOf(state, own),
           })?.box ?? null);
   }
   return {
@@ -418,10 +426,28 @@ function landed(state: BoardState, action: BoardOperation): BoardState {
     const operation = connector ? routed(action, open.live) : action;
     if (stored === null || open.live.has(stored)) {
       const drawing = drawingOf(operation, stored ?? '');
+      // The player cannot address this drawing: the stored id finds the drawing that was
+      // there first. It still draws the label of a labelled connector that has a stored
+      // id, under `<stored id>_label`, so the label is listed as it is drawn:
+      // - The label's id is free: the label is the only drawing under it. It is listed in
+      //   `live`, addressable like the label of any connector and with the same box, placed
+      //   against everything on the board, the first drawing under the stored id included
+      //   (it is another drawing, not this connector). A delete of the stored id removes it
+      //   by the rule of every label: a minted id owns its label. It stays where it lands:
+      //   a connector in `unnamed` is routed again without it.
+      // - The label's id is on the board (as when the first drawing is a connector that
+      //   still has its label): the player draws a second element under it that nothing
+      //   addresses. `live` holds one drawing for an id and `unnamed` is counted without
+      //   labels, so that second label is not listed.
+      const label =
+        stored !== null && !open.live.has(boardConnectorLabelId(stored))
+          ? labelOf(drawing, open, new Set())
+          : null;
       return {
         ...open,
+        ...(label ? { live: new Map(open.live).set(label.id, label) } : {}),
         unnamed: [...open.unnamed, drawing],
-        extent: raised(open.extent, [drawing]),
+        extent: raised(open.extent, [drawing, label]),
       };
     }
     const drawing = drawingOf(operation, stored);
