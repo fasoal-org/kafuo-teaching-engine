@@ -39,14 +39,16 @@ import type {
   AnnotateAction,
   RevealAction,
 } from '@/lib/types/action';
-import type { CodeLine, PPTElement, PPTVideoElement } from '@openmaic/dsl';
+import type { CodeLine, PPTElement, PPTVideoElement, WbReferAction } from '@openmaic/dsl';
 import {
   BOARD_CONNECTOR_LABEL_SIZE,
   BOARD_CONNECTOR_RELATIONS,
   BOARD_ELEMENT_ID,
   boardConnectorEndpoints,
   boardConnectorLabelBox,
+  boardConnectorLabelId,
   type BoardBox,
+  type BoardFormat,
 } from '@openmaic/dsl';
 import { applyLectureMark, resetLectureMarks } from '@/lib/store/lecture-marks';
 import {
@@ -78,9 +80,13 @@ import {
   LECTURE_WB_OPEN_MS,
   lectureBoardElements,
   lectureBoardEpoch,
+  legacyLectureBoardRuntime,
   openLectureBoard,
   setLectureBoardClearing,
   updateLectureBoardElement,
+  type LectureBoardDraft,
+  type LectureBoardRuntime,
+  type LectureBoardRuntimeProvider,
 } from './lecture-board';
 import { lectureFormationOf } from './lecture-board-formation';
 
@@ -178,8 +184,11 @@ function finiteGeometry(action: object, required: string[], optional: string[] =
   );
 }
 
-/** GTP DG4-L6 T1: the id of a connector's label element (owned by the connector). */
-const connectorLabelId = (elementId: string): string => `${elementId}_label`;
+/**
+ * GTP DG4-L6 T1: the id of a connector's label element (owned by the connector): the
+ * shared `boardConnectorLabelId` of `@openmaic/dsl`, which the state fold lists it under.
+ */
+const connectorLabelId = boardConnectorLabelId;
 
 /** GTP DG4-L6 T1: a drawn board element's box (a line's bounding box), or null. */
 function elementBox(element: PPTElement | undefined): BoardBox | null {
@@ -237,6 +246,9 @@ function connectorLabelPlace(segment: LineSegment): { left: number; top: number 
   return { left: box.x, top: box.y };
 }
 
+/** Where the label `labelId` of a connector drawn along `segment` is placed. */
+type LabelPlace = (labelId: string, segment: LineSegment) => { left: number; top: number };
+
 /** A drawn line element's segment in board coordinates, or null. */
 function lineSegmentOf(element: PPTElement | undefined): LineSegment | null {
   if (element?.type !== 'line') return null;
@@ -282,8 +294,15 @@ const sameJson = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON
  * - A connector that moved by itself keeps its new place; its owned label goes with it.
  * Pure: the same input gives the same result, so linear play, a seek replay and a resume
  * rebuild reach the same geometry.
+ *
+ * `labelPlace` is where a followed label goes: the legacy place beside the midpoint unless
+ * the caller gives another (the expandable runtime, for a board not in the legacy format).
  */
-function connectorsFollowing(elements: readonly PPTElement[], movedId: string): PPTElement[] {
+function connectorsFollowing(
+  elements: readonly PPTElement[],
+  movedId: string,
+  labelPlace: LabelPlace = (_labelId, segment) => connectorLabelPlace(segment),
+): PPTElement[] {
   const current = new Map(elements.map((element) => [element.id, element]));
   const changed = new Map<string, PPTElement>();
   const write = (element: PPTElement) => {
@@ -294,7 +313,7 @@ function connectorsFollowing(elements: readonly PPTElement[], movedId: string): 
     const label = current.get(connectorLabelId(line.id));
     const segment = lineSegmentOf(line);
     if (!label || !segment) return;
-    const place = connectorLabelPlace(segment);
+    const place = labelPlace(label.id, segment);
     const was = label as unknown as { left: number; top: number };
     if (was.left !== place.left || was.top !== place.top) {
       write({ ...label, ...place } as PPTElement);
@@ -441,6 +460,32 @@ export interface ActionExecutionOptions {
    * open wait is media time (`LECTURE_WB_OPEN_MS ÷ speed`). Absent: 1.
    */
   speed?: number;
+  /**
+   * Set only by `PlaybackEngine`, on every lecture board operation of a board lifetime of
+   * the expandable runtime. Absent: the legacy runtime, whose executors are unchanged.
+   */
+  expandable?: ExpandableBoardOperation;
+}
+
+/** What a lecture board operation of the expandable runtime carries. */
+export interface ExpandableBoardOperation {
+  /**
+   * The format of the board the operation belongs to. Only the derived placement of a
+   * connector's label reads it: a stored `groupId` changes no drawing's geometry.
+   */
+  format: BoardFormat;
+  /**
+   * A reconstruction's draft. The operation reads and writes that record and never the
+   * store: its board target, its open and close, and its read of the open state.
+   */
+  draft?: LectureBoardDraft;
+  /**
+   * Where the state fold puts a connector's label once this operation has landed, by the
+   * label's id. The fold places it against what is on the board when its connector appears
+   * and again when the connector is routed again. Read for a board that is not in the
+   * legacy format; a legacy-format board keeps the legacy place.
+   */
+  labelBox?: (labelId: string) => BoardBox | null;
 }
 
 /** The wall ms per part a formed lecture element animates with (E2 WB01). */
@@ -500,18 +545,43 @@ export class ActionEngine {
    * lecture writes never land once another scene is current. Null for the chat engine.
    */
   private lectureSceneId: string | null;
+  /** Says which runtime a lecture board lifetime runs; the default answers `legacy`. */
+  private lectureBoardRuntime: LectureBoardRuntimeProvider;
+  /** The runtime of the lecture board lifetime in progress. */
+  private lectureRuntime: LectureBoardRuntime = 'legacy';
 
   constructor(
     stageStore: StageStore,
     audioPlayer?: AudioPlayer | null,
     widgetMessageCallback?: WidgetMessageCallback | null,
     lectureSceneId?: string | null,
+    lectureBoardRuntime: LectureBoardRuntimeProvider = legacyLectureBoardRuntime,
   ) {
     this.stageStore = stageStore;
     this.stageAPI = createStageAPI(stageStore);
     this.audioPlayer = audioPlayer ?? null;
     this.widgetMessageCallback = widgetMessageCallback ?? null;
     this.lectureSceneId = lectureSceneId ?? null;
+    this.lectureBoardRuntime = lectureBoardRuntime;
+  }
+
+  /**
+   * A lecture board lifetime starts (a slide entry, a seek, a replay, a resume): the runtime
+   * provider is called once and its answer is kept until the next lifetime starts. Called by
+   * `PlaybackEngine`, which starts the lifetime, when its own provider answered `expandable`.
+   * A board operation is of the expandable runtime only when it says so and this answer is
+   * `expandable` too; in every other case the engine is the legacy runtime.
+   */
+  beginLectureBoardLifetime(): LectureBoardRuntime {
+    this.lectureRuntime = this.lectureBoardRuntime() === 'expandable' ? 'expandable' : 'legacy';
+    return this.lectureRuntime;
+  }
+
+  /** What `options` carries of the expandable runtime, when this operation runs on it. */
+  private expandableOperation(options: ActionExecutionOptions): ExpandableBoardOperation | null {
+    return options.origin === 'lecture' && this.lectureRuntime === 'expandable'
+      ? (options.expandable ?? null)
+      : null;
   }
 
   private currentSceneId(): string | null {
@@ -549,6 +619,13 @@ export class ActionEngine {
       if (action.type.startsWith('widget_')) {
         return;
       }
+    }
+
+    // A reference draws nothing, so it is handled before the auto-open: it never opens a
+    // board, on either runtime.
+    if (action.type === 'wb_refer') {
+      this.executeWbRefer(action, options);
+      return;
     }
 
     // Auto-open whiteboard if a draw/clear/delete action is attempted while it's closed
@@ -853,6 +930,21 @@ export class ActionEngine {
 
   private board(options: ActionExecutionOptions): BoardTarget | null {
     if (options.origin === 'lecture') {
+      // A reconstruction on the expandable runtime: the operation's board is its draft.
+      const draft = this.expandableOperation(options)?.draft;
+      if (draft) {
+        const drafted = this.isStaleLectureScene() ? null : lectureBoardElements(draft);
+        if (!drafted) return null;
+        return {
+          elements: drafted,
+          add: (element) => addLectureBoardElement(element, draft),
+          update: (element) => updateLectureBoardElement(element, draft),
+          remove: (elementId) => deleteLectureBoardElement(elementId, draft),
+          find: (elementId) => drafted.find((el) => el.id === elementId),
+          empty: () => emptyLectureBoard(draft),
+          setClearing: (clearing) => setLectureBoardClearing(clearing, draft),
+        };
+      }
       const elements = this.isStaleLectureScene() ? null : lectureBoardElements();
       if (!elements) return null;
       return {
@@ -1057,9 +1149,12 @@ export class ActionEngine {
 
   /** Auto-open the whiteboard if it's not already open */
   private async ensureWhiteboardOpen(options: ActionExecutionOptions = {}): Promise<void> {
+    const draft = this.expandableOperation(options)?.draft;
     const open =
       options.origin === 'lecture'
-        ? isLectureBoardOpen()
+        ? draft
+          ? isLectureBoardOpen(draft)
+          : isLectureBoardOpen()
         : useCanvasStore.getState().whiteboardOpen;
     // GTP V1.1 E2 (lead ruling, 6 Dec): a lecture operation reopening a board a slide cue
     // closed does not wait for the open animation (a reopening drawing never did): the
@@ -1074,7 +1169,16 @@ export class ActionEngine {
     if (options.origin === 'lecture') {
       // W2 (F-20): the lecture never creates or writes a Stage whiteboard.
       if (this.isStaleLectureScene()) return;
-      openLectureBoard(this.lectureSceneId ?? this.currentSceneId());
+      // The lifetime's runtime is handed to the record here: a board the expandable runtime
+      // opens says so, in the store or in a reconstruction's draft.
+      const expandable = this.expandableOperation(options);
+      if (expandable) {
+        openLectureBoard(
+          this.lectureSceneId ?? this.currentSceneId(),
+          'expandable',
+          expandable.draft,
+        );
+      } else openLectureBoard(this.lectureSceneId ?? this.currentSceneId());
     } else {
       // Ensure a whiteboard exists
       this.stageAPI.whiteboard.get();
@@ -1430,7 +1534,7 @@ export class ActionEngine {
         id: connectorLabelId(action.elementId),
         type: 'text',
         content: `<p style="font-size: 18px;">${escapeBoardText(action.label.trim())}</p>`,
-        ...connectorLabelPlace(action),
+        ...this.labelPlace(options)(connectorLabelId(action.elementId), action),
         width: BOARD_CONNECTOR_LABEL_SIZE.width,
         height: BOARD_CONNECTOR_LABEL_SIZE.height,
         rotate: 0,
@@ -1665,9 +1769,51 @@ export class ActionEngine {
     // replay and resume rebuild alike: every path replays this same transform).
     const moved = this.board(options);
     if (moved) {
-      for (const element of connectorsFollowing(moved.elements, next.id)) moved.update(element);
+      const followed = this.expandableOperation(options)
+        ? connectorsFollowing(moved.elements, next.id, this.labelPlace(options))
+        : connectorsFollowing(moved.elements, next.id);
+      for (const element of followed) moved.update(element);
     }
     if (!options.silent) await delay(WB_DRAW_MS);
+  }
+
+  /**
+   * Where a connector's label goes. The legacy runtime, and a legacy-format board on the
+   * expandable runtime, keep the legacy place beside the connector's midpoint. Any other
+   * board on the expandable runtime takes the place the state fold gives the label: the
+   * shared readable placement, against what is on the board when the connector appears
+   * and again when it is routed again.
+   */
+  private labelPlace(options: ActionExecutionOptions): LabelPlace {
+    const expandable = this.expandableOperation(options);
+    const readable = expandable && expandable.format !== 'legacy' ? expandable.labelBox : undefined;
+    return (labelId, segment) => {
+      const box = readable?.(labelId);
+      return box ? { left: box.x, top: box.y } : connectorLabelPlace(segment);
+    };
+  }
+
+  /**
+   * A reference names earlier drawings of this slide's own board. It draws nothing and
+   * changes no element. On the expandable runtime each named id is resolved against the
+   * drawings on the lecture board now: an id that is malformed or not on the board is
+   * ignored, and one line is logged for the reference. On the legacy runtime, and for the
+   * chat engine, a reference does nothing at all.
+   *
+   * `PlaybackEngine` does not hand its references here on the expandable runtime: a
+   * drawing's element is written a moment after its landing, so it resolves a reference in
+   * the board's state, where every earlier landing already stands, and logs there. This is
+   * the rule an engine applies when it is handed a reference directly, and the one the
+   * render pre-flight's predicate mirrors.
+   */
+  private executeWbRefer(action: WbReferAction, options: ActionExecutionOptions): void {
+    if (!this.expandableOperation(options) || this.isStaleLectureScene()) return;
+    const board = this.board(options);
+    const ids: readonly unknown[] = Array.isArray(action.elementIds) ? action.elementIds : [];
+    const live = ids.filter(
+      (id) => typeof id === 'string' && BOARD_ELEMENT_ID.test(id) && board?.find(id) !== undefined,
+    );
+    if (ids.length === 0 || live.length < ids.length) log.warn('WB_REFER_TARGET_MISSING');
   }
 
   private async executeWbClear(options: ActionExecutionOptions = {}): Promise<void> {
@@ -1707,7 +1853,11 @@ export class ActionEngine {
 
   private async executeWbClose(options: ActionExecutionOptions = {}): Promise<void> {
     if (options.origin === 'lecture') {
-      if (!this.isStaleLectureScene()) closeLectureBoard();
+      const draft = this.expandableOperation(options)?.draft;
+      if (this.isStaleLectureScene()) {
+        // A scene that is no longer current closes nothing.
+      } else if (draft) closeLectureBoard(draft);
+      else closeLectureBoard();
     } else useCanvasStore.getState().setWhiteboardOpen(false);
     if (options.silent) return;
     // Wait for close animation (500ms ease-out tween)

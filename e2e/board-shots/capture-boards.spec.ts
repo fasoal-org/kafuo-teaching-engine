@@ -8,9 +8,18 @@
  * (`components/whiteboard`), so the board on screen is the player's render, not a
  * re-drawing. The last narration line before `wb_clear` is the fully drawn board.
  *
+ * On the expandable runtime (`BOARD_RUNTIME=expandable`) the same click shows the board
+ * where the line's step starts, and the step itself plays through the linear code. A step
+ * is therefore captured after its line has played: by a seek to the next narration line
+ * when that line's step follows at once (the board there holds this step complete and
+ * nothing of the next), and otherwise (the last step before a clear, a close or a delete)
+ * by playing the line until the step's drawings are on the board and pausing, which also
+ * settles an element that is still forming.
+ *
  * Read-only by construction: every non-GET request to the Teaching Engine is aborted in
  * the browser (no document write, no generation, no TTS, no chat, no server action), TTS
- * and autoplay are off, and nothing is played: the seek needs no audio.
+ * and autoplay are off, and on the legacy runtime nothing is played: the seek needs no
+ * audio. On the expandable runtime a played line is a silent reading timer.
  *
  * Not part of the test suite: it lives outside `e2e/tests`, so the repo's Playwright
  * config and CI never collect it.
@@ -35,6 +44,13 @@
  *                    body, e.g. a read-only psql dump). The browser's document read is
  *                    answered from it. For a Stage the API does not serve (no live
  *                    `stage_meta` row). The Stage id is the file's `stage.id`.
+ *   BOARD_RUNTIME    "expandable" = capture on the expandable runtime of the player. The
+ *                    spec then answers the stage-meta request itself, in this browser
+ *                    only, with the runtime selection an authoring session gets from the
+ *                    server (the real answer plus that one field). It needs a build whose
+ *                    client reads that selection. No production code reads this option.
+ *                    On that runtime a seek shows the board where the line's step starts,
+ *                    so each step is captured after its line has played (below).
  *   BOARD_DEBUG_NET  "1" = list every /api request the page made
  *   BOARD_UI_LOCALE  the player's interface language, e.g. "ar-SA" (default: the browser's,
  *                    English). The board's own content does not depend on it.
@@ -75,6 +91,13 @@ const OUT_DIR = path.resolve(
 const WITH_STEPS = process.env.BOARD_STEPS !== '0';
 const DEBUG_NET = process.env.BOARD_DEBUG_NET === '1';
 const UI_LOCALE = process.env.BOARD_UI_LOCALE ?? '';
+const EXPANDABLE_RUNTIME = process.env.BOARD_RUNTIME === 'expandable';
+/**
+ * Expandable runtime, a step that is played to be captured: how long the spec waits for
+ * the step's drawings before it pauses anyway. The entries of a step land up to 900 ms
+ * apart, and what is still waiting when the line ends lands then.
+ */
+const PLAYED_STEP_TIMEOUT_MS = 12_000;
 
 interface StoredAction {
   id?: string;
@@ -99,7 +122,24 @@ interface BoardShot {
   speechOrdinal: number;
   /** Drawings expected on the board at that line. */
   drawings: number;
+  /**
+   * The Notes button of the next narration line, when nothing but that line's own step
+   * stands between the two lines; null otherwise. On the expandable runtime a seek to it
+   * shows this shot's step complete and nothing of the next one.
+   */
+  nextLine: number | null;
 }
+
+/** The operations a step is made of: a run of them right before a speech lands with it. */
+const STEP_ENTRIES = new Set([
+  'wb_draw_text',
+  'wb_draw_shape',
+  'wb_draw_latex',
+  'wb_draw_table',
+  'wb_draw_line',
+  'wb_transform',
+  'wb_refer',
+]);
 
 interface BoardPhase {
   shots: BoardShot[];
@@ -129,6 +169,8 @@ export function planBoardPhases(actions: readonly StoredAction[]): BoardPhase[] 
   let dirty = false;
   let speechOrdinal = -1;
   let unsafe: string | null = null;
+  // The shot of the last narration line, while only step entries have followed it.
+  let lastShot: BoardShot | null = null;
 
   const endPhase = (reason: string) => {
     if (phase && dirty && drawings > 0) {
@@ -142,18 +184,25 @@ export function planBoardPhases(actions: readonly StoredAction[]): BoardPhase[] 
     const type = action.type;
     if (type === 'speech') {
       speechOrdinal += 1;
+      // This line's step starts right after the earlier shot's line: a seek here shows
+      // that shot's step complete.
+      if (lastShot && !unsafe) lastShot.nextLine = speechOrdinal;
+      lastShot = null;
       if (phase && open && drawings > 0 && dirty) {
         if (unsafe) {
           phase.warnings.push(
             `line ${speechOrdinal + 1} skipped: the player cannot seek past an earlier ${unsafe}`,
           );
         } else {
-          phase.shots.push({ actionIndex, speechOrdinal, drawings });
+          lastShot = { actionIndex, speechOrdinal, drawings, nextLine: null };
+          phase.shots.push(lastShot);
         }
         dirty = false;
       }
       return;
     }
+    // Anything but an entry of the next line's step changes the board before that step.
+    if (!STEP_ENTRIES.has(type)) lastShot = null;
     if (UNSAFE_PREFIX.has(type)) unsafe = type;
     if (!type.startsWith('wb_')) {
       open = false; // a slide cue closes the lecture board (the drawings stay)
@@ -223,6 +272,7 @@ test('capture every lecture whiteboard of the stage', async ({ page, baseURL }) 
   // Loopback only, whichever config ran this spec: nothing below runs for another origin.
   const origin = loopbackOrigin(baseURL ?? 'http://localhost:3005');
   const documentPath = `/api/persistence/documents/${STAGE_ID}`;
+  const stageMetaPath = `/api/stage-meta/${encodeURIComponent(STAGE_ID)}`;
   const blocked: string[] = [];
   const seen: string[] = [];
 
@@ -240,6 +290,24 @@ test('capture every lecture whiteboard of the stage', async ({ page, baseURL }) 
       return route.abort('blockedbyclient');
     }
     if (served && url.pathname === documentPath) return route.fulfill({ json: served });
+    // The runtime selection of an authoring session, answered here for this browser only:
+    // the server's own stage-meta answer plus the one field. A Stage the server does not
+    // know (a document served from memory) gets a plain viewer's answer with it.
+    if (EXPANDABLE_RUNTIME && url.pathname === stageMetaPath) {
+      let meta: Record<string, unknown> = {
+        isOwner: false,
+        isPublic: false,
+        publishedAt: null,
+        generationComplete: true,
+      };
+      try {
+        const response = await route.fetch();
+        if (response.ok()) meta = (await response.json()) as Record<string, unknown>;
+      } catch {
+        // No answer from the server: the plain answer above.
+      }
+      return route.fulfill({ json: { ...meta, lectureBoardRuntime: 'expandable' } });
+    }
     return route.continue();
   });
 
@@ -335,13 +403,31 @@ test('capture every lecture whiteboard of the stage', async ({ page, baseURL }) 
         const isFinal = shotIndex === phase.shots.length - 1;
         if (!isFinal && !WITH_STEPS) continue;
         const shotStarted = Date.now();
-        const line = lines.nth(shot.speechOrdinal);
-        await expect(line, `narration line ${shot.speechOrdinal + 1} is seekable`).toBeEnabled({
+        // Legacy runtime: a seek to the step's line draws the step. Expandable runtime:
+        // a seek shows the board where the line's step starts, so the step is captured
+        // after its line has played. A seek to the next line shows exactly that when the
+        // next line's step follows at once; otherwise the line is played and paused.
+        const seekTo =
+          EXPANDABLE_RUNTIME && shot.nextLine !== null ? shot.nextLine : shot.speechOrdinal;
+        const line = lines.nth(seekTo);
+        await expect(line, `narration line ${seekTo + 1} is seekable`).toBeEnabled({
           timeout: 15_000,
         });
         await line.click();
-        await overlay.waitFor({ state: 'visible', timeout: 15_000 });
         const drawn = overlay.locator('[id^="screen-element-"]');
+        if (EXPANDABLE_RUNTIME && shot.nextLine === null) {
+          // The line is played until its step's drawings are on the board, then paused:
+          // a pause settles an element that is still forming.
+          await page.getByRole('button', { name: 'Play', exact: true }).click();
+          try {
+            await expect(drawn).toHaveCount(shot.drawings, { timeout: PLAYED_STEP_TIMEOUT_MS });
+          } catch {
+            // Not all of them came (or a tall board mounts only what is on screen): the
+            // count below records it as a warning.
+          }
+          await page.getByRole('button', { name: 'Pause', exact: true }).click();
+        }
+        await overlay.waitFor({ state: 'visible', timeout: 15_000 });
         try {
           await expect(drawn).toHaveCount(shot.drawings, { timeout: 8_000 });
         } catch {
@@ -364,6 +450,13 @@ test('capture every lecture whiteboard of the stage', async ({ page, baseURL }) 
           step: shotIndex + 1,
           actionIndex: shot.actionIndex,
           narrationLine: shot.speechOrdinal + 1,
+          // How the step came to be on the board (the expandable runtime only).
+          ...(EXPANDABLE_RUNTIME
+            ? {
+                captured:
+                  shot.nextLine !== null ? `seek to line ${shot.nextLine + 1}` : 'played, paused',
+              }
+            : {}),
           drawings: shot.drawings,
           drawingsOnScreen: await drawn.count(),
           files,
@@ -377,6 +470,7 @@ test('capture every lecture whiteboard of the stage', async ({ page, baseURL }) 
   const summary = {
     stageId: STAGE_ID,
     baseURL: origin,
+    runtime: EXPANDABLE_RUNTIME ? 'expandable' : 'legacy',
     documentSource: LONG_FIXTURE
       ? 'synthetic fixture (long boards)'
       : FIXTURE

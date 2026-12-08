@@ -37,6 +37,9 @@ const WHITEBOARD_ACTION_TYPES = new Set<Action['type']>([
   'wb_close',
   // GTP DG4-L6 T3 (G-7): a board operation, never a slide cue; a seek replays it silently.
   'wb_transform',
+  // A reference is a board operation too: it never closes the board as a slide cue would.
+  // It draws nothing, so a seek's silent replay of it changes no element.
+  'wb_refer',
 ]);
 
 export function isUnsafePlaybackNavigationAction(action: Action): boolean {

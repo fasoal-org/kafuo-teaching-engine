@@ -66,6 +66,12 @@ export interface LectureBoardState {
   extent?: number;
   /** The teaching view: the top of the window, a logical `y`, from the state fold. */
   view?: number;
+  /**
+   * The longest the eased move to `view` may take, in ms: the engine bounds it by the next
+   * landing it knows of, so the destination is painted before that landing. Absent: the
+   * canvas's own default.
+   */
+  viewMoveMs?: number;
   /** The viewer may pan and zoom: true whenever the lecture is not playing. */
   navigable?: boolean;
   /** Which elements meet a vertical range, kept by the same write that changes an element. */

@@ -15,6 +15,15 @@ staff classroom player renders them. It is an evidence tool, not a test suite.
   sheet: capture them only from a build whose player runs the expandable runtime. The same
   file feeds the deterministic stress tests under `tests/`, so it is type-checked with them.
 
+- `BOARD_RUNTIME=expandable` captures on the expandable runtime of the player. The spec
+  then answers the player's stage-meta request itself, in its own browser, with the
+  runtime selection an authoring session gets (the server's own answer plus that one
+  field). It needs a build whose client reads that selection; no production code reads
+  the option. On that runtime a click on a narration line shows the board where the line's
+  step starts, so a step is captured after its line has played: by a seek to the next line
+  where that shows it, and otherwise by playing the line until its drawings are on the
+  board and pausing.
+
 In every case the data is the raw authoring document. No learner projection is applied: the
 `wb_*` board actions, the validation records and their evidence are all present. This is
 privileged local authoring evidence. It does not show what a student receives.

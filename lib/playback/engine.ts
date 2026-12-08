@@ -42,22 +42,55 @@ import type {
 } from './types';
 import type { AudioPlayer } from '@/lib/utils/audio-player';
 import type { LegacySpeechAction } from '@/lib/types/action';
-import { ActionEngine } from '@/lib/action/engine';
+import {
+  ActionEngine,
+  type ActionExecutionOptions,
+  type ExpandableBoardOperation,
+} from '@/lib/action/engine';
 import {
   closeLectureBoard,
+  createLectureBoardDraft,
   endLectureBoard,
   fenceLectureBoard,
   isLectureBoardOpen,
   LECTURE_DRAW_STAGGER_MS,
+  lectureBoardElements,
   lectureBoardEpoch,
+  lectureBoardWindowHeight,
+  legacyLectureBoardRuntime,
+  publishLectureBoard,
   rescaleLectureFormation,
+  setLectureBoardExtent,
+  setLectureBoardNavigable,
+  setLectureBoardView,
   settleLectureBoard,
+  watchLectureBoardPresentation,
+  type LectureBoardDraft,
+  type LectureBoardFrame,
+  type LectureBoardRuntimeProvider,
 } from '@/lib/action/lecture-board';
 import {
   lectureDrawOffsets,
   lectureFormationOf,
   lectureStepFitFactor,
+  lectureStepSchedule,
 } from '@/lib/action/lecture-board-formation';
+import {
+  advanceTeachingView,
+  applyBoardEvent,
+  boardConnectorLabelId,
+  boardFormatOf,
+  boardStateAt,
+  emptyBoardState,
+  isLectureStepEntry,
+  lectureStepRun,
+  type BoardBox,
+  type BoardCameraEvent,
+  type BoardFormat,
+  type BoardOperation,
+  type BoardState,
+  type BoardWindow,
+} from '@openmaic/dsl';
 
 /** The drawing verbs a lecture board step is built from (whiteboard plan §5.1). */
 const LECTURE_DRAWINGS: ReadonlySet<string> = new Set([
@@ -108,6 +141,161 @@ const CJK_LANG_THRESHOLD = 0.3;
 
 /** GTP V1.1 E2: a landing drawing within this many media ms of its offset lands now. */
 const DRAW_MEDIA_TOLERANCE_MS = 20;
+
+// ==================== The expandable runtime (lecture board) ====================
+//
+// Everything below runs only for a board lifetime whose runtime provider answered
+// `expandable`. The legacy runtime keeps `drawWhileSpeaking`, its timers and its seek loop
+// as they are, and calls none of this.
+
+/**
+ * A waiting entry whose clock has not moved since its last wake-up (a stalled clip) is
+ * checked again no sooner than this, so a stall is never a tight loop.
+ */
+const STEP_STALL_RECHECK_MS = 50;
+/** The wall time kept free before the next landing to paint a camera move's destination. */
+const CAMERA_PAINT_RESERVE_MS = 34;
+/** How many board operations a reconstruction replays before it gives the event loop back. */
+const BOARD_REPLAY_SLICE = 50;
+
+/** The clock a step's later entries land on: the one whose start signal arrived. */
+type StepClock =
+  /**
+   * The step's own narration clip. `clip` is the engine's clip id once `play()` resolved
+   * true, or null for a clip a resume attached to: the audio the player still holds for
+   * the speech that was loaded as `load`.
+   */
+  | { kind: 'clip'; clip: number | null; load: number }
+  /**
+   * Browser speech or the reading timer: media time counted from the fallback's own start,
+   * wall time × speed while it runs (`since` is null while it is stopped).
+   */
+  | { kind: 'stopwatch'; media: number; since: number | null };
+
+/** The step whose speech is playing: its entries, and which of them have landed. */
+interface ExpandableStep {
+  /** The position of the step's first entry and of its speech in the stored list. */
+  start: number;
+  speechIndex: number;
+  entries: Action[];
+  /** `entries[0 … landed − 1]` have landed. Entries land in stored order, always. */
+  landed: number;
+  /** The media ms each entry lands at on the step's clock. */
+  offsets: number[];
+  /** The factor the step's formation part times are fitted by. */
+  factor: number;
+  /** A fitted step without formation: its clip length is replaced once, at clock start. */
+  fitted: boolean;
+  /** How close to its offset an entry is due: 0, or the legacy tolerance for a legacy-format step. */
+  tolerance: number;
+  fence: number;
+  generation: number;
+  speed: number;
+  /** The speech's clip load (`clipLoad`), once the speech was dispatched. */
+  load: number | null;
+  clock: StepClock | null;
+  /** One timer for each waiting entry; null while it has none. */
+  timers: (ReturnType<typeof setTimeout> | null)[];
+  /** The clock position each waiting entry saw at its last wake-up. */
+  seen: (number | null)[];
+}
+
+/** One due camera event waiting for its frame. */
+interface CameraFocus {
+  view: number;
+  /** The longest its eased move may take (the time before the next landing known then). */
+  moveMs?: number;
+  /** The drawings it shows. A focus none of whose drawings is on the board any more is obsolete. */
+  elementIds: readonly string[];
+  /** A delete's focus is its target's place before the removal: it is never obsolete. */
+  kept: boolean;
+}
+
+/** One lecture board lifetime of the expandable runtime. */
+interface ExpandableBoardLifetime {
+  /** The format of the scene's board, as the state fold reads it. */
+  format: BoardFormat;
+  /** The window the teaching view is folded for: the one the canvas reported. */
+  window: BoardWindow;
+  /** The board's state: advanced by `applyBoardEvent` at every landing. */
+  state: BoardState;
+  step: ExpandableStep | null;
+  /**
+   * The presentation of due camera events. The state holds the logical teaching view; the
+   * record is given one view at a time, each kept until a frame painted for it is reported.
+   */
+  camera: {
+    /** The board (whiteboard id) a canvas presents; null: views are written through. */
+    presenter: string | null;
+    /** The view written last that no painted frame has been reported for yet. */
+    pending: { boardId: string; view: number } | null;
+    queue: CameraFocus[];
+  };
+  /** The camera limitations already logged in this lifetime. */
+  logged: Set<string>;
+  /**
+   * After a seek: the cursor stands where the destination's step starts, and the reported
+   * and stored position is the destination's speech line.
+   */
+  parked: { cursor: number; line: number } | null;
+  /**
+   * A reconstruction whose draft did not agree with the state fold: nothing was published
+   * and no board operation is dispatched in this lifetime.
+   */
+  lost: boolean;
+  unwatch: () => void;
+}
+
+const yieldToEventLoop = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
+
+/**
+ * Whether a reconstruction's draft holds the board the state fold describes. The fold is
+ * the authority for what is on the board; the draft supplies the rendered elements.
+ *
+ * - The draft's lifecycle is the fold's.
+ * - Every element of the draft is on the board in the fold: a drawing the timeline has
+ *   removed is never published.
+ * - Every drawing of the fold is in the draft, except those an executor skipped as invalid
+ *   during this replay (`skipped`). Linear play has the same exception.
+ * - A drawing the fold cannot address by id (stored without one, or under an id already on
+ *   the board) is compared by count.
+ */
+function draftAgreesWithFold(
+  draft: LectureBoardDraft,
+  fold: BoardState,
+  stored: ReadonlySet<string>,
+  skipped: ReadonlySet<string>,
+  skippedUnnamed: number,
+): boolean {
+  const record = draft.board;
+  if ((record?.open === true ? 'open' : 'closed') !== fold.lifecycle) return false;
+  const repeated = new Set<string>();
+  const repeatedLabels = new Set<string>();
+  for (const drawing of fold.unnamed) {
+    const id = drawing.operation.elementId;
+    if (typeof id !== 'string' || id === '') continue;
+    repeated.add(id);
+    repeatedLabels.add(boardConnectorLabelId(id));
+  }
+  const named = new Set<string>();
+  let unnamed = 0;
+  for (const element of record?.whiteboard.elements ?? []) {
+    if (fold.live.has(element.id) && !skipped.has(element.id) && !named.has(element.id)) {
+      named.add(element.id);
+    } else if (repeatedLabels.has(element.id)) {
+      // The label an executor draws for a connector stored under an id already on the
+      // board. The fold lists no label for a drawing it cannot address, so it is not counted.
+    } else if (repeated.has(element.id) || !stored.has(element.id)) {
+      unnamed += 1;
+    } else {
+      return false;
+    }
+  }
+  for (const id of fold.live.keys()) {
+    if (!skipped.has(id) && !named.has(id)) return false;
+  }
+  return unnamed === fold.unnamed.length - skippedUnnamed;
+}
 
 export class PlaybackEngine {
   private scenes: Scene[] = [];
@@ -198,17 +386,32 @@ export class PlaybackEngine {
   // D1-review M1: the armed recheck saved with the interrupted lecture position.
   private savedRecheck: string | null = null;
 
+  /** Says which runtime a lecture board lifetime runs; the default answers `legacy`. */
+  private lectureBoardRuntime: LectureBoardRuntimeProvider;
+  /** A lecture board lifetime is in progress: the provider was asked for it. */
+  private boardLifetimeBegun = false;
+  /** The lifetime in progress when it runs the expandable runtime; null on the legacy runtime. */
+  private expandable: ExpandableBoardLifetime | null = null;
+
+  /**
+   * `lectureBoardRuntime` says which runtime each lecture board lifetime runs. It is called
+   * once when a lifetime starts (a slide entry, a seek, a replay, a resume) and the answer
+   * is kept for that lifetime. The default answers `legacy`. A lifetime runs the expandable
+   * runtime only when this provider and the action engine's own both answer `expandable`.
+   */
   constructor(
     scenes: Scene[],
     actionEngine: ActionEngine,
     audioPlayer: AudioPlayer,
     callbacks: PlaybackEngineCallbacks = {},
+    lectureBoardRuntime: LectureBoardRuntimeProvider = legacyLectureBoardRuntime,
   ) {
     this.scenes = scenes;
     this.sceneId = scenes[0]?.id;
     this.actionEngine = actionEngine;
     this.audioPlayer = audioPlayer;
     this.callbacks = callbacks;
+    this.lectureBoardRuntime = lectureBoardRuntime;
     // GTP V1.1 E2 (media-time authority): effect caps count on the active clip's media
     // clock (`AudioPlayer.getCurrentTime`) while one plays.
     actionEngine.setMediaClock(() => this.mediaClockNow());
@@ -255,6 +458,7 @@ export class PlaybackEngine {
       this.speechTimerSpeed = next;
     }
     this.reschedulePendingDrawings(next);
+    this.respeedStep(next);
     // A formula or line still forming keeps the media time its parts have left.
     rescaleLectureFormation(this.formationSpeed / next);
     this.formationSpeed = next;
@@ -262,6 +466,8 @@ export class PlaybackEngine {
 
   /** The reading timer of a speech with no audio: `wallMs` until the speech ends. */
   private startSpeechTimer(wallMs: number, generation: number): void {
+    // Expandable runtime: the reading timer is the step's clock, and its start is the signal.
+    if (this.expandable) this.runStepStopwatch();
     this.speechTimerGeneration = generation;
     this.speechTimerStart = Date.now();
     this.speechTimerRemaining = wallMs;
@@ -297,9 +503,12 @@ export class PlaybackEngine {
 
   /** Export a serializable playback snapshot */
   getSnapshot(): PlaybackSnapshot {
+    // Expandable runtime: after a seek the cursor stands where the destination's step
+    // starts, and the reported and stored position stays the destination's speech line.
+    const parked = this.expandable?.parked;
     return {
       sceneIndex: this.sceneIndex,
-      actionIndex: this.actionIndex,
+      actionIndex: parked && parked.cursor === this.actionIndex ? parked.line : this.actionIndex,
       consumedDiscussions: [...this.consumedDiscussions],
       sceneId: this.sceneId,
       ...(this.armedRecheck !== null ? { armedRecheck: this.armedRecheck } : {}),
@@ -329,6 +538,7 @@ export class PlaybackEngine {
     this.actionIndex = 0;
     this.rebuildLectureBoardOnContinue = false;
     this.invalidatePlaybackGeneration();
+    this.startBoardLifetime();
     this.setMode('playing');
     this.processNext();
   }
@@ -350,6 +560,9 @@ export class PlaybackEngine {
       }
     }
     this.invalidatePlaybackGeneration();
+    // A first play, or a play after a question dropped the board, starts a board lifetime.
+    // A play after a paused seek continues the lifetime the seek started.
+    if (!this.boardLifetimeBegun) this.startBoardLifetime();
     this.actionEngine.resumeEffects(); // effects restored by a paused jump count again
     this.setMode('playing');
     this.processNext();
@@ -387,14 +600,32 @@ export class PlaybackEngine {
     this.currentTopicState = null;
     this.currentTrigger = null;
     this.actionEngine.resetPlaybackVisualState();
+    // A seek, a replay and a resume start a board lifetime: the runtime is read here, once.
+    const expandable = this.beginBoardLifetime();
+    // The expandable runtime stops its silent replay where the destination's step starts;
+    // the step then runs through the same code as linear play.
+    const cursor = expandable
+      ? lectureStepRun(actions as unknown as BoardOperation[], actionIndex).start
+      : actionIndex;
 
-    for (let i = 0; i < actionIndex; i++) {
-      if (!this.isCurrentGeneration(generation)) return false;
-      const action = actions[i];
-      if (isWhiteboardPlaybackAction(action)) {
-        await this.actionEngine.execute(action, { silent: true, origin: 'lecture' });
-      } else {
-        this.closeLectureBoardAtCue(action); // R3-08: the same rule as linear play
+    if (expandable) {
+      const rebuilt = await this.reconstructLectureBoard(
+        expandable,
+        actions,
+        cursor,
+        generation,
+        autoplay,
+      );
+      if (!rebuilt) return false;
+    } else {
+      for (let i = 0; i < actionIndex; i++) {
+        if (!this.isCurrentGeneration(generation)) return false;
+        const action = actions[i];
+        if (isWhiteboardPlaybackAction(action)) {
+          await this.actionEngine.execute(action, { silent: true, origin: 'lecture' });
+        } else {
+          this.closeLectureBoardAtCue(action); // R3-08: the same rule as linear play
+        }
       }
     }
 
@@ -419,7 +650,9 @@ export class PlaybackEngine {
     }
     if (!autoplay) this.actionEngine.pauseEffects(); // caps start counting on resume
     this.sceneIndex = 0;
-    this.actionIndex = actionIndex;
+    this.actionIndex = cursor;
+    // The reported and stored position stays the destination's speech line.
+    if (expandable && cursor < actionIndex) expandable.parked = { cursor, line: actionIndex };
     this.callbacks.onProgress?.(this.getSnapshot());
 
     if (autoplay) {
@@ -461,6 +694,7 @@ export class PlaybackEngine {
       }
       this.actionEngine.pauseEffects(); // DG1-WP2 D3: effect caps stop counting
       this.freezePendingDrawings(); // GTP V1.1 E2: a paused step lands nothing
+      this.pauseStep(); // expandable runtime: the step's timers are cleared, its clock stops
       settleLectureBoard(); // GTP DG4-L5: a line still forming shows its final value
       this.setMode('paused');
       // Freeze TTS — but skip if waiting on ProactiveCard (no active speech)
@@ -516,6 +750,7 @@ export class PlaybackEngine {
       // GTP V1.1 E2: drawings still waiting in the step land with the media time they had
       // left (a speech that ended while paused flushes them in processNext instead).
       this.resumePendingDrawings();
+      this.resumeStep(); // expandable runtime: waiting entries are armed again from the clock
       if (this.browserTTSPausedChunks.length > 0) {
         // Browser TTS was paused via cancel — re-speak remaining chunks
         this.browserTTSActive = true;
@@ -549,6 +784,7 @@ export class PlaybackEngine {
     this.invalidatePlaybackGeneration();
     // Whiteboard plan §5.7 (W1): a stopped lecture never leaves its board open.
     endLectureBoard();
+    this.endBoardLifetime();
     // Set mode BEFORE stopping audio to prevent spurious processNext from
     // synchronous onend callbacks (see handleUserInterrupt for details).
     this.setMode('idle');
@@ -641,6 +877,7 @@ export class PlaybackEngine {
     // Close whiteboard if it was open during the discussion
     useCanvasStore.getState().setWhiteboardOpen(false);
     endLectureBoard(); // W2: the lecture board never outlives the question
+    this.endBoardLifetime();
 
     // Restore the interrupted lecture cursor before notifying consumers. The
     // callback may inspect isExhausted() to decide whether playback completed.
@@ -669,6 +906,7 @@ export class PlaybackEngine {
     this.actionEngine.clearEffects();
     useCanvasStore.getState().setWhiteboardOpen(false);
     endLectureBoard();
+    this.endBoardLifetime();
     this.currentTopicState = 'closed';
     this.currentTrigger = null;
     this.restoreSavedLectureState();
@@ -876,7 +1114,12 @@ export class PlaybackEngine {
   adoptScene(scene: Scene): boolean {
     const current = this.scenes[0];
     if (this.scenes.length !== 1 || !current || scene.id !== current.id) return false;
-    if (this.mode === 'live' || this.savedSceneIndex !== null || this.pendingDrawings) {
+    if (
+      this.mode === 'live' ||
+      this.savedSceneIndex !== null ||
+      this.pendingDrawings ||
+      this.expandable?.step
+    ) {
       return false;
     }
     const actions = scene.actions ?? [];
@@ -917,6 +1160,13 @@ export class PlaybackEngine {
   private setMode(mode: EngineMode): void {
     if (this.mode === mode) return;
     this.mode = mode;
+    // Expandable runtime: the viewer may pan and zoom whenever the lecture is not playing.
+    // Leaving `playing` hands the view over: the record takes the teaching view at once.
+    // Entering it clears the viewer's pan and zoom, and the canvas returns to that view.
+    if (this.expandable) {
+      setLectureBoardNavigable(mode !== 'playing');
+      if (mode !== 'playing') this.presentCamera();
+    }
     this.callbacks.onModeChange?.(mode);
   }
 
@@ -976,10 +1226,18 @@ export class PlaybackEngine {
   private async processNext(generation: number = this.playbackGeneration): Promise<void> {
     if (this.mode !== 'playing' || !this.isCurrentGeneration(generation)) return;
     this.flushPendingDrawings();
+    this.flushStep();
 
     // Check for scene boundary (fire scene change callback at start of each new scene)
     if (this.actionIndex === 0 && this.sceneIndex < this.scenes.length) {
       const scene = this.scenes[this.sceneIndex];
+      // Expandable runtime: a new slide has a new board, so its state starts again.
+      if (this.expandable) {
+        this.expandable.format = boardFormatOf(
+          (scene.actions ?? []) as unknown as BoardOperation[],
+        );
+        this.expandable.state = emptyBoardState(this.expandable.format);
+      }
       this.actionEngine.clearEffects();
       resetLectureMarks(); // GTP DG4: a scene starts with no marks (no-op when none exist)
       this.callbacks.onSceneChange?.(scene.id);
@@ -1018,6 +1276,14 @@ export class PlaybackEngine {
 
     this.actionIndex++;
     this.closeLectureBoardAtCue(action);
+    // Expandable runtime: every dispatched action lands in the board's state, in stored
+    // order. An entry of a step lands with its step (below); a speech changes nothing.
+    if (this.expandable) {
+      this.expandable.parked = null;
+      if (!this.expandable.lost && !isLectureStepEntry(action as unknown as BoardOperation)) {
+        this.landBoardEvent(this.expandable, this.actionIndex - 1, action);
+      }
+    }
     // GTP V1.1 E1: the marks whose `until` names this action end as it starts (a no-op for
     // every scene without `until`); its own mark, if any, plays next.
     endLectureMarksAt(
@@ -1029,6 +1295,12 @@ export class PlaybackEngine {
     // F4-review m2: only after the cue and mark rules above ran for it (a board cue still
     // closes the board, a mark whose `until` names the original still ends there).
     if (replayedPrefix && action.id === armedRecheck) {
+      this.processNext(generation);
+      return;
+    }
+    // Expandable runtime: a board that could not be rebuilt as the state fold describes it
+    // was not published, and no board operation is dispatched for the rest of its lifetime.
+    if (this.expandable?.lost && action.type.startsWith('wb_')) {
       this.processNext(generation);
       return;
     }
@@ -1074,6 +1346,9 @@ export class PlaybackEngine {
         const releaseLoad = () => {
           if (this.clipLoad === load) this.actionEngine.holdEffectClocks(false);
         };
+        // Expandable runtime: the step of this speech knows which load is its clip's.
+        const step = this.expandable?.step;
+        if (step && step.speechIndex === speechIndex) step.load = load;
 
         this.audioPlayer
           // The legacy URL of an unconverted pair rides along as the
@@ -1092,6 +1367,12 @@ export class PlaybackEngine {
               // The step landing in this speech now lands on this clip's media clock.
               if (this.pendingDrawings?.speechIndex === speechIndex) {
                 this.pendingDrawings.clip = this.activeClip;
+              }
+              // Expandable runtime: the clip has really started, which is the step's clock
+              // start. Nothing after entry 0 was armed before this moment.
+              const started = this.expandable?.step;
+              if (started && started.speechIndex === speechIndex) {
+                this.startStepClock(started, { kind: 'clip', clip: this.activeClip, load });
               }
             }
             releaseLoad();
@@ -1264,13 +1545,31 @@ export class PlaybackEngine {
       case 'wb_draw_table':
       case 'wb_draw_line':
       case 'wb_transform': {
-        if (this.drawWhileSpeaking(action, generation)) break;
-        await this.actionEngine.execute(action, {
+        if (this.expandable) {
+          // Expandable runtime: a run a speech follows is a step; any other drawing lands
+          // at its own dispatch, as one camera event.
+          if (this.stepWhileSpeaking(this.expandable, action, generation)) break;
+          this.landBoardEvent(this.expandable, this.actionIndex - 1, action);
+        } else if (this.drawWhileSpeaking(action, generation)) break;
+        await this.executeBoard(action, {
           origin: 'lecture',
           ...this.formationOption(action, true),
         });
         if (!this.isCurrentGeneration(generation)) return;
         if (this.mode === 'playing') this.processNext(generation);
+        break;
+      }
+
+      case 'wb_refer': {
+        // A reference is read on the expandable runtime only: as an entry of its step, or,
+        // outside a step, resolved at its own dispatch. The engine continues at once. The
+        // legacy runtime skips it, like a type it does not know, without opening the board.
+        if (this.expandable) {
+          if (this.stepWhileSpeaking(this.expandable, action, generation)) break;
+          this.landBoardEvent(this.expandable, this.actionIndex - 1, action);
+          this.writeBoardRecord(this.expandable);
+        }
+        this.processNext(generation);
         break;
       }
 
@@ -1288,7 +1587,7 @@ export class PlaybackEngine {
       case 'widget_reveal': {
         // Synchronous actions — await completion, then continue. GTP V1.1 E2: a lecture
         // `wb_open` waits its open time in media time (the playback speed).
-        await this.actionEngine.execute(action, {
+        await this.executeBoard(action, {
           origin: 'lecture',
           ...(action.type === 'wb_open' ? { speed: this.currentSpeed() } : {}),
         });
@@ -1479,6 +1778,649 @@ export class PlaybackEngine {
     return true;
   }
 
+  // ==================== The expandable runtime: board lifetime ====================
+
+  /**
+   * A lecture board lifetime starts: the runtime provider is called, once, and its answer
+   * is kept until the next lifetime starts. Returns the lifetime when it runs the
+   * expandable runtime, which needs this engine's provider and the action engine's own to
+   * agree; null for the legacy runtime, which then takes none of the paths below.
+   */
+  private beginBoardLifetime(): ExpandableBoardLifetime | null {
+    this.endBoardLifetime();
+    this.boardLifetimeBegun = true;
+    if (this.lectureBoardRuntime() !== 'expandable') return null;
+    if (this.actionEngine.beginLectureBoardLifetime() !== 'expandable') return null;
+    const actions = this.scenes[this.sceneIndex]?.actions ?? [];
+    const format = boardFormatOf(actions as unknown as BoardOperation[]);
+    const lifetime: ExpandableBoardLifetime = {
+      format,
+      window: { height: lectureBoardWindowHeight() },
+      state: emptyBoardState(format),
+      step: null,
+      camera: { presenter: null, pending: null, queue: [] },
+      logged: new Set(),
+      parked: null,
+      lost: false,
+      unwatch: watchLectureBoardPresentation({
+        presented: (frame) => this.boardFramePresented(lifetime, frame),
+        ended: (boardId) => this.boardPresentationEnded(lifetime, boardId),
+      }),
+    };
+    this.expandable = lifetime;
+    return lifetime;
+  }
+
+  /**
+   * A lifetime that starts without a seek's reset (a first play, a restart, a play after a
+   * question). The expandable runtime starts on a record of its own, and no lifetime
+   * writes to a record the other runtime left behind.
+   */
+  private startBoardLifetime(): void {
+    const expandable = this.beginBoardLifetime();
+    const record = useCanvasStore.getState().lectureBoard;
+    if (record && (expandable !== null || record.runtime === 'expandable')) endLectureBoard();
+  }
+
+  /** The lifetime in progress is over: its step's timers and its camera queue go with it. */
+  private endBoardLifetime(): void {
+    this.boardLifetimeBegun = false;
+    const lifetime = this.expandable;
+    if (!lifetime) return;
+    this.expandable = null;
+    if (lifetime.step) this.disarmStep(lifetime.step);
+    lifetime.unwatch();
+  }
+
+  /** The board's state in the lifetime in progress on the expandable runtime, or null. */
+  getLectureBoardState(): BoardState | null {
+    return this.expandable?.state ?? null;
+  }
+
+  /** What a lecture board operation of this lifetime carries to the action engine. */
+  private expandableOperation(lifetime: ExpandableBoardLifetime): ExpandableBoardOperation {
+    // The state right after this operation's landing: later landings do not move a label
+    // this operation places.
+    const state = lifetime.state;
+    return {
+      format: lifetime.format,
+      labelBox: (labelId) => state.live.get(labelId)?.box ?? null,
+    };
+  }
+
+  /**
+   * Runs one lecture board operation. On the expandable runtime the board it opened, if it
+   * opened one, exists as soon as `execute` returns, and its element is written later: the
+   * landing's height and view are therefore written before its element.
+   */
+  private executeBoard(action: Action, options: ActionExecutionOptions): Promise<void> {
+    const lifetime = this.expandable;
+    if (!lifetime) return this.actionEngine.execute(action, options);
+    const run = this.actionEngine.execute(action, {
+      ...options,
+      expandable: this.expandableOperation(lifetime),
+    });
+    this.writeBoardRecord(lifetime);
+    return run;
+  }
+
+  /** The record takes what the state says of it: its height, who may move it, its view. */
+  private writeBoardRecord(lifetime: ExpandableBoardLifetime): void {
+    setLectureBoardExtent(lifetime.state.extent);
+    setLectureBoardNavigable(this.mode !== 'playing');
+    this.presentCamera();
+  }
+
+  /**
+   * One action lands in the board's state: `applyBoardEvent`, the one transition function a
+   * seek folds too. A drawing, a transform, a delete and a reference are one camera event
+   * each. `moveMs` bounds that event's eased move.
+   */
+  private landBoardEvent(
+    lifetime: ExpandableBoardLifetime,
+    index: number,
+    action: Action,
+    moveMs?: number,
+  ): void {
+    const before = lifetime.state;
+    lifetime.state = applyBoardEvent(before, {
+      type: 'land',
+      index,
+      action: action as unknown as BoardOperation,
+      window: lifetime.window,
+    });
+    if (lifetime.state.events === before.events) return;
+    const event = lifetime.state.events[lifetime.state.events.length - 1]!;
+    this.logReferMissing(action, event);
+    this.logCameraLimitation(lifetime, event);
+    lifetime.camera.queue.push({
+      view: event.view,
+      ...(moveMs !== undefined ? { moveMs } : {}),
+      elementIds: event.target?.elementIds ?? [],
+      kept: action.type === 'wb_delete',
+    });
+  }
+
+  /**
+   * A reference is resolved against the board's state at its own landing: every earlier
+   * entry of its step has landed in the state by then, whatever their executors have
+   * written so far. An id that is malformed or not on the board is ignored, and one line
+   * is logged for the reference; so is a reference that names nothing.
+   */
+  private logReferMissing(action: Action, event: BoardCameraEvent): void {
+    if (action.type !== 'wb_refer') return;
+    const ids = (action as { elementIds?: unknown }).elementIds;
+    if (!Array.isArray(ids) || ids.length === 0 || (event.missing?.length ?? 0) > 0) {
+      log.warn('WB_REFER_TARGET_MISSING');
+    }
+  }
+
+  /** A target the camera cannot follow part by part is logged once, by its code and rule. */
+  private logCameraLimitation(lifetime: ExpandableBoardLifetime, event: BoardCameraEvent): void {
+    if (!event.limitation) return;
+    const key =
+      event.limitation === 'camera.unsequenced'
+        ? `${event.limitation}:${event.index}`
+        : `${event.limitation}:${(event.target?.elementIds ?? []).join(',')}`;
+    if (lifetime.logged.has(key)) return;
+    lifetime.logged.add(key);
+    log.warn('WB_CAMERA_TARGET_OVERSIZED', event.limitation);
+  }
+
+  // ==================== The expandable runtime: camera presentation ====================
+
+  /**
+   * Gives the record the next teaching view to present.
+   *
+   * The state holds the logical view, which every landing has already advanced. The record
+   * is given one view at a time: the next one only when a frame painted for the last one
+   * has been reported, so each focus is on screen before the camera goes on to the next.
+   * Nothing waits for this: no landing, no speech and no cursor.
+   *
+   * - A view the record already has is served at once: the painted window covers it.
+   * - A focus none of whose drawings is on the board any more is passed over.
+   * - With no canvas presenting the board, or while the lecture is not playing (the viewer
+   *   holds the view), nothing is kept: the record takes the state's view at once.
+   */
+  private presentCamera(): void {
+    const lifetime = this.expandable;
+    if (!lifetime) return;
+    const camera = lifetime.camera;
+    const record = useCanvasStore.getState().lectureBoard;
+    if (!record || record.runtime !== 'expandable') {
+      camera.queue.length = 0;
+      camera.pending = null;
+      return;
+    }
+    const boardId = record.whiteboard.id;
+    if (camera.pending && camera.pending.boardId !== boardId) camera.pending = null;
+    if (camera.presenter !== boardId || this.mode !== 'playing') {
+      // A view handed over to the viewer carries no bound: the return on resume is a move
+      // of its own.
+      const last = this.mode === 'playing' ? camera.queue[camera.queue.length - 1] : undefined;
+      camera.queue.length = 0;
+      camera.pending = null;
+      setLectureBoardView(lifetime.state.view, last?.moveMs);
+      return;
+    }
+    while (camera.pending === null && camera.queue.length > 0) {
+      const focus = camera.queue.shift()!;
+      const live =
+        focus.kept ||
+        focus.elementIds.length === 0 ||
+        focus.elementIds.some((id) => lifetime.state.live.has(id));
+      // The last focus is always taken: the record ends at the state's view.
+      if (!live && camera.queue.length > 0) continue;
+      if (record.view === focus.view) continue;
+      setLectureBoardView(focus.view, focus.moveMs);
+      camera.pending = { boardId, view: focus.view };
+    }
+  }
+
+  /** The canvas painted a frame of a board for a teaching view. */
+  private boardFramePresented(lifetime: ExpandableBoardLifetime, frame: LectureBoardFrame): void {
+    if (this.expandable !== lifetime) return;
+    const record = useCanvasStore.getState().lectureBoard;
+    // A frame of an earlier board serves nothing.
+    if (!record || record.whiteboard.id !== frame.boardId) return;
+    const camera = lifetime.camera;
+    camera.presenter = frame.boardId;
+    const height = lectureBoardWindowHeight();
+    if (height !== lifetime.window.height) {
+      this.refoldWindow(lifetime, height);
+      return;
+    }
+    if (camera.pending?.boardId === frame.boardId && camera.pending.view === frame.view) {
+      camera.pending = null;
+    }
+    this.presentCamera();
+  }
+
+  /** The canvas stopped presenting a board: its views are written through from now. */
+  private boardPresentationEnded(lifetime: ExpandableBoardLifetime, boardId: string): void {
+    if (this.expandable !== lifetime || lifetime.camera.presenter !== boardId) return;
+    lifetime.camera.presenter = null;
+    this.presentCamera();
+  }
+
+  /**
+   * The container was resized: the view is the fold of the same ordered camera events in
+   * the new window. No executor is replayed and nothing is animated.
+   */
+  private refoldWindow(lifetime: ExpandableBoardLifetime, height: number): void {
+    lifetime.window = { height };
+    let view = 0;
+    let target: BoardBox | null = null;
+    const events = lifetime.state.events.map((event): BoardCameraEvent => {
+      const move = advanceTeachingView(view, event.target, lifetime.window, event.extent);
+      view = move.view;
+      target = move.box ?? target;
+      const { limitation: _earlier, ...kept } = event;
+      return {
+        ...kept,
+        view: move.view,
+        ...(move.limitation ? { limitation: move.limitation } : {}),
+      };
+    });
+    lifetime.state = { ...lifetime.state, events, view, target };
+    lifetime.camera.queue.length = 0;
+    lifetime.camera.pending = null;
+    setLectureBoardView(view, 0);
+  }
+
+  // ==================== The expandable runtime: the step and its clock ====================
+
+  /**
+   * The cue of a step: `first` starts an unbroken run of drawings, transforms and
+   * references that a speech follows. The board's height is raised to hold the whole step,
+   * entry 0 lands now, and the speech starts at once. The later entries get their offsets
+   * from the schedule and no timer: nothing is armed before the step's clock starts.
+   * Returns false, and changes nothing, when no speech follows the run.
+   */
+  private stepWhileSpeaking(
+    lifetime: ExpandableBoardLifetime,
+    first: Action,
+    generation: number,
+  ): boolean {
+    const actions = this.scenes[this.sceneIndex]?.actions ?? [];
+    const stored = actions as unknown as BoardOperation[];
+    let speechIndex = this.actionIndex; // the cursor is already past `first`
+    while (speechIndex < actions.length && isLectureStepEntry(stored[speechIndex])) speechIndex++;
+    if (actions[speechIndex]?.type !== 'speech') return false;
+
+    const run = lectureStepRun(stored, speechIndex);
+    const start = Math.max(run.start, this.actionIndex - 1);
+    const entries = actions.slice(start, run.end);
+    const schedule = lectureStepSchedule(
+      entries,
+      speechClipMediaMs(actions[speechIndex] as SpeechAction),
+      lifetime.format,
+    );
+    const step: ExpandableStep = {
+      start,
+      speechIndex,
+      entries,
+      landed: 0,
+      offsets: schedule.offsets,
+      factor: schedule.factor,
+      fitted: schedule.fitted,
+      tolerance: lifetime.format === 'legacy' ? DRAW_MEDIA_TOLERANCE_MS : 0,
+      fence: lectureBoardEpoch(),
+      generation,
+      speed: this.currentSpeed(),
+      load: null,
+      clock: null,
+      timers: entries.map(() => null),
+      seen: entries.map(() => null),
+    };
+    this.actionIndex = speechIndex;
+    lifetime.step = step;
+    lifetime.state = applyBoardEvent(lifetime.state, {
+      type: 'reserve',
+      entries: entries as unknown as BoardOperation[],
+    });
+    this.landStepEntry(lifetime, step, 0, true);
+    queueMicrotask(() => {
+      if (this.isCurrentGeneration(generation) && this.mode === 'playing') {
+        this.processNext(generation);
+      }
+    });
+    return true;
+  }
+
+  /**
+   * One entry of the step lands: its change of the state, its camera event, and its
+   * executor. `animate`: it lands at its own moment in linear play, so a formed drawing
+   * forms part by part; an entry the sentence end flushes is written in its final form.
+   */
+  private landStepEntry(
+    lifetime: ExpandableBoardLifetime,
+    step: ExpandableStep,
+    k: number,
+    animate: boolean,
+  ): void {
+    const action = step.entries[k]!;
+    if (step.timers[k]) clearTimeout(step.timers[k]!);
+    step.timers[k] = null;
+    step.landed = k + 1;
+    // The eased move to this entry is over before the next one lands, where the time
+    // between them allows: the destination is then painted before the next focus is due.
+    let moveMs: number | undefined;
+    if (k + 1 < step.entries.length) {
+      const until = animate
+        ? (step.offsets[k + 1]! - (this.stepPosition(step) ?? 0)) / step.speed
+        : 0;
+      moveMs = Math.max(0, until - CAMERA_PAINT_RESERVE_MS);
+    }
+    this.landBoardEvent(lifetime, step.start + k, action, moveMs);
+    if (action.type === 'wb_refer') {
+      // A reference changes no element: it was resolved in the state, and only the view
+      // it asks for goes to the record.
+      this.writeBoardRecord(lifetime);
+      return;
+    }
+    const formed = animate ? lectureFormationOf(action) : null;
+    void this.executeBoard(action, {
+      origin: 'lecture',
+      silent: true,
+      ...this.formationOption(action, animate),
+      // Its parts form in media time, fitted to the clip the step lands in.
+      ...(formed ? { formationPartMs: (formed.partMs * step.factor) / step.speed } : {}),
+    });
+    if (formed) this.formationSpeed = step.speed;
+  }
+
+  /**
+   * Where the step's clock stands, in media ms, or null when it cannot be read: no clock
+   * yet, or a clip that is no longer the active one.
+   */
+  private stepPosition(step: ExpandableStep): number | null {
+    const clock = step.clock;
+    if (!clock) return null;
+    if (clock.kind === 'stopwatch') {
+      return clock.media + (clock.since === null ? 0 : (Date.now() - clock.since) * step.speed);
+    }
+    if (clock.clip !== null) {
+      const now = this.mediaClockNow();
+      return now && now.clip === clock.clip ? now.ms : null;
+    }
+    // A clip a resume attached to: the audio the player still holds for the step's speech.
+    if (this.clipLoad !== clock.load || !this.audioPlayer.hasActiveAudio()) return null;
+    const read = (this.audioPlayer as Partial<AudioPlayer>).getCurrentTime;
+    const ms = typeof read === 'function' ? read.call(this.audioPlayer) : Number.NaN;
+    return Number.isFinite(ms) ? ms : null;
+  }
+
+  /**
+   * The step's clock has really started: a clip that plays, browser speech that speaks, or
+   * the reading timer. A speech has one clock, the one whose signal arrives first. A fitted
+   * step without formation on the clip clock is computed again here, once, with the clip
+   * length the player reports when that is a finite number above 0. Then every waiting
+   * entry is armed from the clock's position.
+   */
+  private startStepClock(step: ExpandableStep, clock: StepClock): void {
+    if (step.clock) return;
+    step.clock = clock;
+    if (clock.kind === 'clip' && step.fitted && this.expandable) {
+      const read = (this.audioPlayer as Partial<AudioPlayer>).getDuration;
+      const reported = typeof read === 'function' ? read.call(this.audioPlayer) : Number.NaN;
+      if (Number.isFinite(reported) && reported > 0) {
+        const again = lectureStepSchedule(step.entries, reported, this.expandable.format);
+        step.offsets = again.offsets;
+        step.factor = again.factor;
+      }
+    }
+    step.fitted = false;
+    this.armStep(step);
+  }
+
+  /**
+   * Browser speech spoke, or the reading timer was started: the fallback clock is a
+   * stopwatch of media time. Its first signal starts it at 0. A later one (the next chunk,
+   * a chunk spoken again after a pause, the timer started again on resume) lets it run on
+   * and never sets it back.
+   */
+  private runStepStopwatch(): void {
+    const step = this.expandable?.step;
+    if (!step || step.speechIndex !== this.actionIndex - 1) return;
+    if (!step.clock) {
+      this.startStepClock(step, { kind: 'stopwatch', media: 0, since: Date.now() });
+      return;
+    }
+    if (step.clock.kind !== 'stopwatch' || step.clock.since !== null) return;
+    step.clock.since = Date.now();
+    this.armStep(step);
+  }
+
+  /** Arms every waiting entry for the media time its offset is ahead of the clock. */
+  private armStep(step: ExpandableStep): void {
+    this.disarmStep(step);
+    if (this.mode !== 'playing') return;
+    const position = this.stepPosition(step);
+    if (position === null) return;
+    for (let k = step.landed; k < step.entries.length; k++) {
+      this.armStepEntry(step, k, Math.max(0, (step.offsets[k]! - position) / step.speed));
+    }
+  }
+
+  private disarmStep(step: ExpandableStep): void {
+    step.timers.forEach((timer, k) => {
+      if (timer) clearTimeout(timer);
+      step.timers[k] = null;
+    });
+  }
+
+  private armStepEntry(step: ExpandableStep, k: number, wallMs: number): void {
+    step.timers[k] = setTimeout(() => this.wakeStepEntry(step, k), wallMs);
+  }
+
+  /**
+   * A wake-up is a check, not a landing. The entry is due only when the clock has reached
+   * its offset; otherwise it is armed again for what is left, and no sooner than
+   * `STEP_STALL_RECHECK_MS` later when the clock has not moved since its last wake-up. So a
+   * clip that starts cold or buffers in the middle holds its entries until it moves, and
+   * nothing catches up by the wall clock. A clock that cannot be read any more lands
+   * nothing here: the entry lands when the sentence ends.
+   *
+   * When the entry is due, every earlier entry that has not landed lands first, in stored
+   * order, then the entry itself. A timer never lands an entry that comes after its own.
+   */
+  private wakeStepEntry(step: ExpandableStep, k: number): void {
+    step.timers[k] = null;
+    const lifetime = this.expandable;
+    if (!lifetime || lifetime.step !== step || k < step.landed) return;
+    if (!this.isCurrentGeneration(step.generation) || step.fence !== lectureBoardEpoch()) return;
+    const position = this.stepPosition(step);
+    if (position === null) return;
+    const left = step.offsets[k]! - position;
+    if (left > step.tolerance) {
+      const stalled = step.seen[k] === position;
+      step.seen[k] = position;
+      const wall = left / step.speed;
+      this.armStepEntry(step, k, stalled ? Math.max(STEP_STALL_RECHECK_MS, wall) : wall);
+      return;
+    }
+    for (let entry = step.landed; entry <= k; entry++) {
+      this.landStepEntry(lifetime, step, entry, true);
+    }
+  }
+
+  /** Playback paused: the timers are cleared and each waiting entry keeps its offset. */
+  private pauseStep(): void {
+    const step = this.expandable?.step;
+    if (!step) return;
+    this.disarmStep(step);
+    const clock = step.clock;
+    if (clock?.kind === 'stopwatch' && clock.since !== null) {
+      clock.media += (Date.now() - clock.since) * step.speed;
+      clock.since = null;
+    }
+  }
+
+  /**
+   * Playback resumed. A clip clock arms the waiting entries again from its position. A step
+   * with no clock yet (a pause during the load of its clip) takes the audio the player
+   * still holds for its own speech as its clip clock: this resume is its clock start. A
+   * stopwatch runs on at its own next signal.
+   */
+  private resumeStep(): void {
+    const step = this.expandable?.step;
+    if (!step || step.fence !== lectureBoardEpoch()) return;
+    step.generation = this.playbackGeneration;
+    step.speed = this.currentSpeed();
+    if (step.clock?.kind === 'clip') {
+      this.armStep(step);
+    } else if (
+      !step.clock &&
+      step.load !== null &&
+      step.load === this.clipLoad &&
+      this.audioPlayer.hasActiveAudio()
+    ) {
+      this.startStepClock(step, { kind: 'clip', clip: null, load: step.load });
+    }
+  }
+
+  /**
+   * The playback speed changed. Offsets are media time, so none of them changes: the
+   * stopwatch counts at the new speed from now, and each waiting entry is armed again from
+   * the clock's position at the new speed.
+   */
+  private respeedStep(speed: number): void {
+    const step = this.expandable?.step;
+    if (!step) return;
+    const clock = step.clock;
+    if (clock?.kind === 'stopwatch' && clock.since !== null) {
+      const now = Date.now();
+      clock.media += (now - clock.since) * step.speed;
+      clock.since = now;
+    }
+    step.speed = speed;
+    if (step.timers.some((timer) => timer !== null)) this.armStep(step);
+  }
+
+  /**
+   * The sentence ended: the next action is being dispatched. Entries still waiting land at
+   * once, in stored order, each with its own camera event, in their final form. The board
+   * is then settled, so an element still forming shows its final value at the sentence
+   * boundary. A seek, an interrupt, a slide change or a stop (a new fence) drops them.
+   */
+  private flushStep(): void {
+    const lifetime = this.expandable;
+    const step = lifetime?.step;
+    if (!lifetime || !step || this.actionIndex <= step.speechIndex) return;
+    lifetime.step = null;
+    this.disarmStep(step);
+    if (step.fence !== lectureBoardEpoch()) return;
+    for (let k = step.landed; k < step.entries.length; k++) {
+      this.landStepEntry(lifetime, step, k, false);
+    }
+    settleLectureBoard();
+  }
+
+  // ==================== The expandable runtime: reconstruction ====================
+
+  /**
+   * Rebuilds the board for a seek, a replay or a resume. The board operations before
+   * `cursor` are replayed silently into a draft, in slices that give the event loop back,
+   * so nothing of a board in the middle of its rebuild is in the store. The state there is
+   * the fold of the stored list, which is the authority for the lifecycle, the drawings on
+   * the board, the height and the view; the draft supplies the rendered elements. When the
+   * two agree, one store write publishes the board. When they do not, nothing is published.
+   *
+   * Returns false when a newer operation took over during the replay: the draft is dropped.
+   */
+  private async reconstructLectureBoard(
+    lifetime: ExpandableBoardLifetime,
+    actions: readonly Action[],
+    cursor: number,
+    generation: number,
+    autoplay: boolean,
+  ): Promise<boolean> {
+    const stored = actions as unknown as BoardOperation[];
+    const draft = createLectureBoardDraft();
+    // A fold stepped beside the executors: where a connector's label goes at each landing,
+    // and which drawing each executor should have left on the board.
+    let beside = emptyBoardState(lifetime.format);
+    const storedIds = new Set<string>();
+    const skipped = new Set<string>();
+    const skippedUnnamed = new Set<object>();
+    let replayed = 0;
+    for (let i = 0; i < cursor; i++) {
+      // The check of a reconstruction's owner, before each slice and each operation.
+      if (!this.isCurrentGeneration(generation)) return false;
+      const action = actions[i]!;
+      const before = beside;
+      beside = applyBoardEvent(before, {
+        type: 'land',
+        index: i,
+        action: stored[i]!,
+        window: lifetime.window,
+      });
+      if (!isWhiteboardPlaybackAction(action)) {
+        // R3-08: a slide cue inside a board phase closes the board, here the draft.
+        if (isLectureBoardCue(action) && isLectureBoardOpen(draft)) closeLectureBoard(draft);
+        continue;
+      }
+      if (action.type === 'wb_refer') {
+        // A reference changes no element: it is resolved in the state, as in linear play.
+        const event = beside.events[beside.events.length - 1];
+        if (event && beside.events !== before.events) this.logReferMissing(action, event);
+        continue;
+      }
+      if (replayed > 0 && replayed % BOARD_REPLAY_SLICE === 0) {
+        await yieldToEventLoop();
+        if (!this.isCurrentGeneration(generation)) return false;
+      }
+      replayed += 1;
+      const state = beside;
+      const count = lectureBoardElements(draft)?.length ?? 0;
+      await this.actionEngine.execute(action, {
+        silent: true,
+        origin: 'lecture',
+        expandable: {
+          format: lifetime.format,
+          draft,
+          labelBox: (labelId) => state.live.get(labelId)?.box ?? null,
+        },
+      });
+      if (action.type.startsWith('wb_draw_')) {
+        // A drawing the executor refused as invalid is not in the draft. The state lists
+        // it all the same, as in linear play, so it is not required of the draft.
+        const id = (action as { elementId?: unknown }).elementId;
+        const named = typeof id === 'string' && id !== '' && !before.live.has(id);
+        const elements = lectureBoardElements(draft) ?? [];
+        if (named) {
+          const label = boardConnectorLabelId(id);
+          storedIds.add(id).add(label);
+          if (elements.some((element) => element.id === id)) {
+            skipped.delete(id);
+            skipped.delete(label);
+          } else {
+            skipped.add(id).add(label);
+          }
+        } else if (elements.length <= count) {
+          const refused = beside.unnamed[beside.unnamed.length - 1];
+          if (refused) skippedUnnamed.add(refused);
+        }
+      }
+      // What a later delete or clear removed is no longer on the board in the state either.
+      for (const id of skipped) if (!beside.live.has(id)) skipped.delete(id);
+    }
+    if (!this.isCurrentGeneration(generation)) return false;
+
+    const fold = boardStateAt(stored, cursor, lifetime.window);
+    lifetime.state = fold;
+    const unnamedSkipped = beside.unnamed.filter((drawing) => skippedUnnamed.has(drawing)).length;
+    if (draftAgreesWithFold(draft, fold, storedIds, skipped, unnamedSkipped)) {
+      publishLectureBoard(draft, fold, !autoplay);
+    } else {
+      // The board is not presented as recovered. The destination sentence plays, and no
+      // board operation is dispatched for the rest of this lifetime.
+      lifetime.lost = true;
+    }
+    return true;
+  }
+
   // ==================== Browser Native TTS ====================
 
   /**
@@ -1556,6 +2498,14 @@ export class PlaybackEngine {
           ? (chunkText.match(/[\u4e00-\u9fff\u3400-\u4dbf]/g) || []).length / chunkText.length
           : 0;
       utterance.lang = cjkRatio > CJK_LANG_THRESHOLD ? 'zh-CN' : 'en-US';
+    }
+
+    // Expandable runtime: the browser really speaks, which is the start signal of the
+    // step's fallback clock. The first chunk starts it; a later one lets it run on.
+    if (this.expandable) {
+      utterance.onstart = () => {
+        if (this.isCurrentGeneration(generation)) this.runStepStopwatch();
+      };
     }
 
     utterance.onend = () => {

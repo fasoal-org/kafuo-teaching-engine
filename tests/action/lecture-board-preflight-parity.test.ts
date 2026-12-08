@@ -8,7 +8,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
  * answer for every operation (drawn or skipped, applied or refused) and leave the same
  * drawings on the board.
  *
- * A `wb_refer` has no executor on the legacy runtime, so it is not part of the parity.
+ * A `wb_refer` is resolved by its executor on the expandable runtime only (on the legacy
+ * runtime it does nothing), so the reference cases run on an engine of that runtime.
  */
 const mocks = vi.hoisted(() => ({ warn: vi.fn() }));
 
@@ -42,6 +43,7 @@ import { endLectureBoard, openLectureBoard } from '@/lib/action/lecture-board';
 import {
   boardExecutorReplay,
   WB_PREFLIGHT_DRAWING_INVALID,
+  WB_PREFLIGHT_REFER_MISSING,
   WB_PREFLIGHT_TARGET_KIND,
   WB_PREFLIGHT_TARGET_MISSING,
 } from '@/lib/server/teaching-package/lecture-board-preflight';
@@ -52,6 +54,21 @@ type Stored = Record<string, unknown>;
 
 const stage = { getState: () => ({ stage: null, scenes: [], currentSceneId: null }) };
 const LECTURE = { origin: 'lecture' as const, silent: true };
+/** A lecture board operation of the expandable runtime, as the playback engine hands it over. */
+const EXPANDABLE = { ...LECTURE, expandable: { format: 'expandable' as const } };
+
+/** An action engine in a board lifetime of the expandable runtime. */
+function expandableEngine(): ActionEngine {
+  const engine = new ActionEngine(
+    stage as unknown as StageStore,
+    null,
+    null,
+    null,
+    () => 'expandable',
+  );
+  engine.beginLectureBoardLifetime();
+  return engine;
+}
 const drawnIds = (): string[] =>
   (useCanvasStore.getState().lectureBoard?.whiteboard.elements ?? []).map((element) => element.id);
 
@@ -65,18 +82,27 @@ const EXECUTOR_CODES: Readonly<Record<string, string>> = {
   WB_DELETE_INVALID: WB_PREFLIGHT_TARGET_MISSING,
   WB_TRANSFORM_TARGET_MISSING: WB_PREFLIGHT_TARGET_MISSING,
   WB_TRANSFORM_INVALID: WB_PREFLIGHT_TARGET_KIND,
+  WB_REFER_TARGET_MISSING: WB_PREFLIGHT_REFER_MISSING,
 };
 
-/** The executors' answer for each operation, and the drawings they leave on the board. */
+/**
+ * The executors' answer for each operation, and the drawings they leave on the board.
+ * `runtime`: the runtime of the engine the operations are handed to.
+ */
 async function executed(
   actions: readonly Stored[],
+  runtime: 'legacy' | 'expandable' = 'legacy',
 ): Promise<{ answers: (string | null)[]; elementIds: string[] }> {
-  const engine = new ActionEngine(stage as unknown as StageStore);
+  const engine =
+    runtime === 'expandable'
+      ? expandableEngine()
+      : new ActionEngine(stage as unknown as StageStore);
+  const options = runtime === 'expandable' ? EXPANDABLE : LECTURE;
   const answers: (string | null)[] = [];
   for (const action of actions) {
     mocks.warn.mockClear();
     const before = drawnIds().length;
-    await engine.execute(action as unknown as Action, LECTURE);
+    await engine.execute(action as unknown as Action, options);
     const logged = mocks.warn.mock.calls
       .map((call) => String(call[0]))
       .find((code) => code in EXECUTOR_CODES);
@@ -296,6 +322,69 @@ const CASES: [string, Stored[]][] = [
   ],
 ];
 
+const reference = (id: string, elementIds: unknown): Stored => ({
+  id,
+  type: 'wb_refer',
+  elementIds,
+});
+
+/** References, resolved by the executor of the expandable runtime. */
+const REFER_CASES: [string, Stored[]][] = [
+  [
+    'a reference to drawings on the board, one and several, and to the same drawing twice',
+    [
+      formula('wb_1', 40),
+      formula('wb_2', 140),
+      reference('r1', ['wb_1']),
+      reference('r2', ['wb_2', 'wb_1']),
+      reference('r3', ['wb_1', 'wb_1']),
+    ],
+  ],
+  [
+    'a reference with no name: an empty list, and no list at all',
+    [formula('wb_1', 40), reference('r1', []), reference('r2', undefined), reference('r3', 'wb_1')],
+  ],
+  [
+    'a name no drawing has, a name that is not a minted id, and a name that is no string',
+    [
+      formula('wb_1', 40),
+      reference('r1', ['wb_9']),
+      reference('r2', ['wb_1', 'wb_9']),
+      reference('r3', ['graph']),
+      reference('r4', [7]),
+      reference('r5', [null]),
+    ],
+  ],
+  [
+    'a connector’s label is on the board and cannot be named: its id is not a minted one',
+    [
+      formula('wb_1', 40),
+      formula('wb_2', 140),
+      line('wb_3', { from: 'wb_1', to: 'wb_2', label: 'ينتج' }),
+      reference('r1', ['wb_3']),
+      reference('r2', ['wb_3_label']),
+    ],
+  ],
+  [
+    'a drawing that was erased, a connector erased with it, and a drawing an executor skipped',
+    [
+      formula('wb_1', 40),
+      formula('wb_2', 140),
+      line('wb_3', { from: 'wb_1', to: 'wb_2' }),
+      text('wb_4', ''),
+      erase('wb_1'),
+      reference('r1', ['wb_1']),
+      reference('r2', ['wb_3']),
+      reference('r3', ['wb_4']),
+      reference('r4', ['wb_2']),
+    ],
+  ],
+  [
+    'a clear empties the board: nothing drawn before it can be named',
+    [formula('wb_1', 40), { id: 'c', type: 'wb_clear' }, reference('r1', ['wb_1'])],
+  ],
+];
+
 describe('the executor predicates of the pre-flight and the real lecture executors', () => {
   beforeEach(() => {
     endLectureBoard();
@@ -311,16 +400,54 @@ describe('the executor predicates of the pre-flight and the real lecture executo
     expect(model.elementIds).toEqual(real.elementIds);
   });
 
+  it.each(REFER_CASES)('%s', async (_name, actions) => {
+    const real = await executed(actions, 'expandable');
+    const model = predicted(actions);
+    expect(model.answers).toEqual(real.answers);
+    expect(model.elementIds).toEqual(real.elementIds);
+  });
+
+  it('a reference draws nothing and never opens a board, and on the legacy runtime it is not even resolved', async () => {
+    const actions = [formula('wb_1', 40), reference('r1', ['wb_9']), reference('r2', ['wb_1'])];
+    // Expandable runtime, the board closed: the reference is resolved against its
+    // drawings and the board stays closed.
+    endLectureBoard();
+    expect((await executed(actions.slice(1), 'expandable')).elementIds).toEqual([]);
+    expect(useCanvasStore.getState().lectureBoard).toBeNull();
+    // Legacy runtime: nothing is logged, nothing is opened, nothing changes.
+    mocks.warn.mockClear();
+    const engine = new ActionEngine(stage as unknown as StageStore);
+    await engine.execute(actions[1] as unknown as Action, LECTURE);
+    await engine.execute(actions[1] as unknown as Action, EXPANDABLE);
+    expect(mocks.warn).not.toHaveBeenCalled();
+    expect(useCanvasStore.getState().lectureBoard).toBeNull();
+    // The chat engine (no lecture origin) does nothing with it either.
+    await expandableEngine().execute(actions[1] as unknown as Action, { silent: true });
+    expect(mocks.warn).not.toHaveBeenCalled();
+    expect(useCanvasStore.getState().whiteboardOpen).toBe(false);
+  });
+
   it('the cases cover every refusal the executors make, and each kind of drawing', async () => {
     const seen = new Set<string>();
-    for (const [, actions] of CASES) {
-      endLectureBoard();
-      openLectureBoard('scene-1');
-      const engine = new ActionEngine(stage as unknown as StageStore);
-      for (const action of actions) {
-        mocks.warn.mockClear();
-        await engine.execute(action as unknown as Action, LECTURE);
-        for (const call of mocks.warn.mock.calls) seen.add(String(call[0]));
+    for (const [cases, runtime] of [
+      [CASES, 'legacy'],
+      [REFER_CASES, 'expandable'],
+    ] as const) {
+      for (const [, actions] of cases) {
+        endLectureBoard();
+        openLectureBoard('scene-1');
+        const engine =
+          runtime === 'expandable'
+            ? expandableEngine()
+            : new ActionEngine(stage as unknown as StageStore);
+        for (const action of actions) {
+          mocks.warn.mockClear();
+          await engine.execute(
+            action as unknown as Action,
+            runtime === 'expandable' ? EXPANDABLE : LECTURE,
+          );
+          for (const call of mocks.warn.mock.calls) seen.add(String(call[0]));
+        }
       }
     }
     expect([...seen].filter((code) => code in EXECUTOR_CODES).sort()).toEqual(

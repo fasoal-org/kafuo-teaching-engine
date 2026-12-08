@@ -8,6 +8,7 @@
  * drawing i lands at `Σ_{j<i}(stagger + formationMs_j)` (prep §2.2). Without formation
  * this is `i · stagger`, today's timing.
  */
+import type { BoardFormat } from '@openmaic/dsl';
 
 /**
  * Owner, 22 Nov 2026 («the teacher voice is delayed than the board writing»): a step's
@@ -72,6 +73,59 @@ export function lectureStepFitFactor(
   if (!Number.isFinite(clipMs) || clipMs <= 0) return 1;
   const boardMs = lectureStepBoardMs(drawings, staggerMs);
   return boardMs > clipMs ? clipMs / boardMs : 1;
+}
+
+/** The media time kept free at the end of a clip a step without formation is fitted to. */
+export const LECTURE_STEP_TAIL_MS = 900;
+
+/** The timing of one step's entries on the expandable runtime. */
+export interface LectureStepSchedule {
+  /** The media ms into the step's clock each entry lands at: the first 0, never decreasing. */
+  offsets: number[];
+  /** The factor the step's timing is fitted by: never negative, never above 1. */
+  factor: number;
+  /**
+   * The step is fitted to its clip with no formation in it. Only such a step is computed
+   * again, once, when its clock starts and the player reports the clip's real length.
+   */
+  fitted: boolean;
+}
+
+/**
+ * The schedule of a step: its drawings, transforms and references in stored order, each
+ * with the media time it lands at. A reference takes a slot like a drawing and has no
+ * formation. `clipMs` is the length of the clip the step lands in; `format` is the format
+ * of the board the step belongs to (`legacy`, or anything else).
+ *
+ * The base offsets are {@link lectureDrawOffsets}. The factor:
+ * - a step with a formation: {@link lectureStepFitFactor}, for every entry of the step;
+ * - no formation, one entry, or a legacy-format step of four entries or fewer: 1;
+ * - no formation, another format with two entries or more, or a legacy-format step of
+ *   five or more: `min(1, (clipMs − tail) ÷ last base offset)` with
+ *   `tail = min(LECTURE_STEP_TAIL_MS, clipMs ÷ 2)`, so the last entry lands no later than
+ *   `clipMs − tail`. A clip length that is not a finite number above 0 leaves the step
+ *   unfitted (factor 1).
+ *
+ * A step is never stretched. A factor that cannot be formed as a positive finite number
+ * is 0: every entry is then due at once, in stored order.
+ */
+export function lectureStepSchedule(
+  entries: readonly unknown[],
+  clipMs: number,
+  format: BoardFormat,
+): LectureStepSchedule {
+  const base = lectureDrawOffsets(entries);
+  const formed = entries.some((entry) => lectureFormationOf(entry) !== null);
+  const fitted = !formed && entries.length >= (format === 'legacy' ? 5 : 2);
+  let factor = 1;
+  if (formed) {
+    factor = lectureStepFitFactor(entries, clipMs);
+  } else if (fitted && Number.isFinite(clipMs) && clipMs > 0) {
+    const tail = Math.min(LECTURE_STEP_TAIL_MS, clipMs / 2);
+    factor = Math.min(1, (clipMs - tail) / base[base.length - 1]!);
+  }
+  if (!Number.isFinite(factor) || factor < 0) factor = 0;
+  return { offsets: base.map((offset) => offset * factor), factor, fitted };
 }
 
 /** GTP V1.1 E2: where a forming element stands, in parts, at wall time `at` (`partMs` per part). */

@@ -19,6 +19,10 @@ import type { PPTElement, Whiteboard } from '@openmaic/dsl';
 import { useI18n } from '@/lib/hooks/use-i18n';
 import { wbClearMs } from '@/lib/choreography/timing';
 import { createLogger } from '@/lib/logger';
+import {
+  lectureBoardFramePresented,
+  lectureBoardPresentationEnded,
+} from '@/lib/action/lecture-board';
 import type { LectureBoardState } from '@/lib/store/canvas';
 import {
   boardBandOf,
@@ -565,6 +569,8 @@ function zoomedAt(
 interface CameraMove {
   from: Presentation;
   to: Presentation;
+  /** How long it is eased for: the default, or less when the engine bounded it. */
+  ms: number;
 }
 
 interface Camera {
@@ -574,17 +580,30 @@ interface Camera {
   /** Where the presentation is, or where the move in flight ends. */
   at: Presentation;
   move: CameraMove | null;
+  /**
+   * A presentation that would leave the earlier one unseen, held back for one frame: the
+   * earlier move is finished at its destination and painted there first, and this one is
+   * taken on the next frame.
+   */
+  next: { target: Presentation; ms: number } | null;
+  /** The record's teaching view the camera took last, as it was written. */
+  view: number;
 }
 
 /**
- * The camera once the presentation it should show has become `target`.
+ * The camera once the presentation it should show has become `target`. `ms` is how long
+ * its move may be eased for; 0 sets it.
  *
  * - `instant` (a manual pan or zoom, reduced motion), another board, or another container:
- *   the presentation is set. Nothing is animated.
+ *   the presentation is set. Nothing is animated and nothing is held back.
  * - Otherwise it moves there. A target that arrives while a move is in flight finishes that
- *   move at its destination: the new move starts from there, the range last painted.
+ *   move at its destination: the new move starts from there, so its first frame paints
+ *   the earlier destination.
  * - A move longer than two windows is set one window before its end, on the side it comes
- *   from, and only that last window is eased.
+ *   from, and only that last window is eased. Such a jump, and a presentation that is set
+ *   with no move, show nothing of where they come from: when the earlier destination has
+ *   not been painted at rest yet (a move in flight, or a presentation already held back),
+ *   the camera rests there for one frame and takes this one on the next.
  */
 function cameraAfter(
   camera: Camera,
@@ -593,17 +612,44 @@ function cameraAfter(
   frame: string,
   windowHeight: number,
   instant: boolean,
+  ms: number,
+  view: number,
 ): Camera {
   if (instant || camera.boardId !== boardId || camera.frame !== frame) {
-    return { boardId, frame, at: target, move: null };
+    return { boardId, frame, at: target, move: null, next: null, view };
   }
-  let from = camera.at;
+  const from = camera.at;
   const distance =
     target.top - target.insetY / target.scale - (from.top - from.insetY / from.scale);
-  if (Math.abs(distance) > 2 * windowHeight) {
-    from = { ...target, top: target.top - Math.sign(distance) * windowHeight };
+  const long = Math.abs(distance) > 2 * windowHeight;
+  if (long || ms <= 0) {
+    if (camera.move !== null || camera.next !== null) {
+      return { boardId, frame, at: from, move: null, next: { target, ms }, view };
+    }
+    if (ms <= 0) return { boardId, frame, at: target, move: null, next: null, view };
+    const start = { ...target, top: target.top - Math.sign(distance) * windowHeight };
+    return { boardId, frame, at: target, move: { from: start, to: target, ms }, next: null, view };
   }
-  return { boardId, frame, at: target, move: { from, to: target } };
+  return { boardId, frame, at: target, move: { from, to: target, ms }, next: null, view };
+}
+
+/**
+ * Runs `callback` once the commit it is asked in has been painted: two animation frames
+ * on, since the first one fires before that paint. Returns the cancel.
+ */
+function afterPaint(callback: () => void): () => void {
+  if (typeof requestAnimationFrame !== 'function') {
+    const timer = setTimeout(callback, 0);
+    return () => clearTimeout(timer);
+  }
+  let second = 0;
+  const first = requestAnimationFrame(() => {
+    second = requestAnimationFrame(callback);
+  });
+  return () => {
+    cancelAnimationFrame(first);
+    cancelAnimationFrame(second);
+  };
 }
 
 /** One drawing of the board, under the key its element is mounted with. */
@@ -800,6 +846,8 @@ type ExpandableWhiteboardCanvasProps = {
   /** The board's height and teaching view, from the state. Never computed here. */
   extent: number | undefined;
   view: number | undefined;
+  /** The longest the eased move to `view` may take, when the engine bounded it. */
+  moveLimit: number | undefined;
   /** The band index kept with the record. Built from the elements when the record has none. */
   index: BoardBandIndex | undefined;
   isClearing: boolean;
@@ -824,6 +872,7 @@ const ExpandableWhiteboardCanvas = forwardRef<
     elements,
     extent: storedExtent,
     view: storedView,
+    moveLimit,
     index,
     isClearing,
     navigable,
@@ -874,13 +923,19 @@ const ExpandableWhiteboardCanvas = forwardRef<
     frame: frameKey,
     at: target,
     move: null,
+    next: null,
+    view,
   }));
   let shown = camera;
   if (
     camera.boardId !== boardId ||
     camera.frame !== frameKey ||
-    !samePresentation(camera.at, target)
+    !samePresentation(camera.next?.target ?? camera.at, target)
   ) {
+    // The engine's bound belongs to the view it was written with: it limits the move to a
+    // teaching view the camera has not taken yet, and no other move (a return on resume).
+    const bounded =
+      held === null && camera.view !== view && typeof moveLimit === 'number' && moveLimit >= 0;
     shown = cameraAfter(
       camera,
       target,
@@ -888,10 +943,40 @@ const ExpandableWhiteboardCanvas = forwardRef<
       frameKey,
       frame.height / target.scale,
       held !== null || reducedMotion,
+      bounded ? Math.min(CAMERA_MOVE_MS, moveLimit) : CAMERA_MOVE_MS,
+      held === null ? view : camera.view,
     );
+    setCamera(shown);
+  } else if (held === null && camera.view !== view) {
+    // A view the board's own range brings to the presentation already shown: taken, unmoved.
+    shown = { ...camera, view };
     setCamera(shown);
   }
   const move = shown.move;
+
+  // A presentation that was held back so the earlier destination is painted at rest first:
+  // that frame is on screen now, and the camera takes the presentation it held back.
+  const heldBack = shown.next;
+  const windowHeight = frame.height / target.scale;
+  useEffect(() => {
+    if (!heldBack) return;
+    return afterPaint(() => {
+      setCamera((current) =>
+        current.next === heldBack
+          ? cameraAfter(
+              { ...current, next: null },
+              heldBack.target,
+              current.boardId,
+              current.frame,
+              windowHeight,
+              false,
+              heldBack.ms,
+              current.view,
+            )
+          : current,
+      );
+    });
+  }, [heldBack, windowHeight]);
 
   // The rendered range: the bands that cover what is on screen, plus one above and one
   // below. A move mounts everything from its start to its end for as long as it runs, so
@@ -971,7 +1056,7 @@ const ExpandableWhiteboardCanvas = forwardRef<
     const animation =
       layer && typeof layer.animate === 'function'
         ? layer.animate([{ transform: moveStart }, { transform: place }], {
-            duration: CAMERA_MOVE_MS,
+            duration: move.ms,
             easing: 'ease-out',
           })
         : null;
@@ -979,12 +1064,28 @@ const ExpandableWhiteboardCanvas = forwardRef<
       // The move is over: the range becomes the end range, and the layer's place is
       // computed again against the new origin in the same commit.
       setCamera((current) => (current.move === move ? { ...current, move: null } : current));
-    }, CAMERA_MOVE_MS);
+    }, move.ms);
     return () => {
       window.clearTimeout(timer);
       animation?.cancel();
     };
   }, [move, moveStart, place]);
+
+  // What the engine cannot see, reported once the commit is painted: the window the board
+  // is shown in, and the teaching view this frame was drawn for. A presentation that is
+  // held back, or the viewer's own pan and zoom, is not a frame of that view.
+  const takesView = held === null && shown.next === null && samePresentation(shown.at, teaching);
+  const reportedWindow = containerHeight > 0 ? containerHeight / containerScale : 0;
+  useEffect(() => {
+    if (boardId === undefined || !takesView) return;
+    return afterPaint(() =>
+      lectureBoardFramePresented({ boardId, view, windowHeight: reportedWindow }),
+    );
+  }, [boardId, takesView, view, reportedWindow]);
+  useEffect(() => {
+    if (boardId === undefined) return;
+    return () => lectureBoardPresentationEnded(boardId);
+  }, [boardId]);
 
   const isViewModified = held !== null && !samePresentation(target, teaching);
   useEffect(() => {
@@ -1281,6 +1382,7 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
             elements={elements}
             extent={lectureBoard.extent}
             view={lectureBoard.view}
+            moveLimit={lectureBoard.viewMoveMs}
             index={lectureBoard.index}
             isClearing={isClearing}
             navigable={lectureBoard.navigable === true}
