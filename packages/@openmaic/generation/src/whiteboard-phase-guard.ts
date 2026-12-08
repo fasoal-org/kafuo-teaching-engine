@@ -9,6 +9,12 @@
  * `wb_*` Action and the speech still teaches each step (owner decision D-5).
  * Positions are list indices; a model `action_id` is never used for a board Action.
  * Diagnostics carry codes and counts only.
+ *
+ * The g5.v16 profile (`runLectureBoardV16`) is the checked board of the vertical expandable
+ * whiteboard (plan v1.4 §4.2, §4.4.2). It applies no count cap and no bottom, and it moves
+ * nothing: every valid drawing is stored where the Writer wrote it (the normalised authored
+ * geometry), and only a connector's two ends are derived. The limits above are the default
+ * profile's, which every pinned Teaching Model version keeps byte for byte.
  */
 import type { Action } from '@openmaic/dsl';
 import { BOARD_CONNECTOR_RELATIONS, boardConnectorEndpoints, type BoardBox } from '@openmaic/dsl';
@@ -24,7 +30,6 @@ import {
 import { findInternalLeaks } from './learner-facing.js';
 import { noopGenerationLogger, type GenerationLogger } from './logger.js';
 import { hasNonFiniteNumber, jsonSafeRecord } from './whiteboard-guard-evidence.js';
-import { reflowBoardV16 } from './whiteboard-layout-v16.js';
 
 const MAX_STEPS = 6;
 const MAX_DRAWINGS = 12;
@@ -372,7 +377,7 @@ function texRefusal(value: unknown): Refusal | null {
   return null;
 }
 
-/** Why {@link box} refuses its numbers; null when it accepts them. */
+/** Why {@link box} and {@link boxV16} refuse their numbers; null when they accept them. */
 function boxRefusal(
   p: Fields,
   keys: readonly string[] = ['x', 'y', 'width', 'height'],
@@ -393,7 +398,10 @@ function boxRefusal(
   return null;
 }
 
-/** The sub-rule a standard drawing breaks, replayed in {@link projectDrawing}'s own order. */
+/**
+ * The sub-rule a standard drawing breaks, replayed in the order of {@link projectDrawing},
+ * which {@link projectDrawingV16} keeps.
+ */
 function diagnoseDrawing(type: string, p: Fields): Refusal {
   const unknown = refuse(
     'projection.unknown',
@@ -483,7 +491,11 @@ function projectConnector(p: Fields): Projected {
   };
 }
 
-/** GTP DG4-L6 T4 (prep §3.5): the region boxes, inside the safe zone. */
+/**
+ * GTP DG4-L6 T4 (prep §3.5): the region boxes. A region places nothing (expandable
+ * whiteboard plan v1.4 §4.4.2): a known one is recorded on its drawing, and its top-left
+ * corner is the default position of a text, a formula or a table written without one.
+ */
 type Bounds = { left: number; top: number; right: number; bottom: number };
 const REGION_BOXES: Readonly<Record<string, Bounds>> = {
   reference: { left: 20, top: 20, right: 980, bottom: 100 },
@@ -495,65 +507,17 @@ const REGION_BOXES: Readonly<Record<string, Bounds>> = {
 const regionOf = (fields: Fields | undefined): Bounds | undefined =>
   typeof fields?.region === 'string' ? REGION_BOXES[fields.region] : undefined;
 
-/** A projected drawing kept inside its region box (a line: its endpoints). In place. */
-function placeInRegion(fields: Fields, bounds: Bounds): void {
-  if (fields.startX !== undefined) {
-    fields.startX = clamp(fields.startX as number, bounds.left, bounds.right);
-    fields.endX = clamp(fields.endX as number, bounds.left, bounds.right);
-    fields.startY = clamp(fields.startY as number, bounds.top, bounds.bottom);
-    fields.endY = clamp(fields.endY as number, bounds.top, bounds.bottom);
-    return;
-  }
-  const width = Math.min(fields.width as number, bounds.right - bounds.left);
-  const height = Math.min(fields.height as number, bounds.bottom - bounds.top);
-  fields.width = width;
-  fields.height = height;
-  fields.x = clamp(fields.x as number, bounds.left, bounds.right - width);
-  fields.y = clamp(fields.y as number, bounds.top, bounds.bottom - height);
-}
-
-/** V3's coordinate label (`(1، 11)`): a graph label, never moved by the comparison rows. */
+/**
+ * V3's coordinate label (`(1، 11)`): a graph label. The comparison rows that read it left
+ * the guard with the per-drawing placement; it stays for the label rule of the group layout
+ * (expandable whiteboard plan v1.4 §4.4.1), which is its next caller.
+ */
 const COORDINATE_LABEL = /^\(\s*-?\d+(?:\.\d+)?\s*[،,]\s*-?\d+(?:\.\d+)?\s*\)$/;
 const isCoordinateLabel = (content: unknown): boolean =>
   typeof content === 'string' &&
   COORDINATE_LABEL.test(
     content.replace(/[٠-٩]/g, (digit) => String(digit.charCodeAt(0) - 0x0660)).trim(),
   );
-
-/**
- * GTP DG4-L6 T4: lines one under another are spaced within their own region (a drawing
- * without a region keeps today's rule), then kept inside it; with both compare regions,
- * the k-th text or formula line on each side shares the lower of the two y values
- * (coordinate labels excluded).
- */
-function spaceByRegion(order: readonly number[], rebuilt: Map<number, Fields>): void {
-  const groups = new Map<string, number[]>();
-  for (const index of order) {
-    const key = (rebuilt.get(index)?.region as string | undefined) ?? '';
-    groups.set(key, [...(groups.get(key) ?? []), index]);
-  }
-  for (const [key, group] of groups) {
-    spaceStackedLines(group, (index) => rebuilt.get(index));
-    const bounds = REGION_BOXES[key];
-    if (bounds) group.forEach((index) => placeInRegion(rebuilt.get(index)!, bounds));
-  }
-  const rows = (region: string) =>
-    (groups.get(region) ?? [])
-      .map((index) => rebuilt.get(index)!)
-      .filter(
-        (fields) =>
-          fields.latex !== undefined ||
-          (fields.content !== undefined && !isCoordinateLabel(fields.content)),
-      );
-  const right = rows('compare_right');
-  const left = rows('compare_left');
-  for (let k = 0; k < Math.min(right.length, left.length); k++) {
-    const y = Math.max(right[k]!.y as number, left[k]!.y as number);
-    for (const fields of [right[k]!, left[k]!]) {
-      fields.y = Math.min(y, regionOf(fields)!.bottom - (fields.height as number));
-    }
-  }
-}
 
 const TRANSFORM_KINDS: readonly unknown[] = [
   'equivalence',
@@ -576,7 +540,9 @@ function projectTransform(p: Fields): Projected {
   if (p.kind === 'geometric') {
     const dx = p.dx === undefined ? 0 : p.dx;
     const dy = p.dy === undefined ? 0 : p.dy;
-    if (!finite(dx) || !finite(dy) || Math.abs(dx) > 960 || Math.abs(dy) > 522) {
+    // `|dx| ≤ 960` is a field limit. `dy` has none: the board has no bottom (expandable
+    // whiteboard plan v1.4 §4.2), and where the move ends belongs to its group's bounds.
+    if (!finite(dx) || !finite(dy) || Math.abs(dx) > 960) {
       return refuse('transform.geometry', 'The move is not a finite distance inside the board.');
     }
     return { fields: { elementId, kind: p.kind, dx, dy } };
@@ -618,9 +584,80 @@ const isStandardDrawing = (type: string, p: Fields): boolean =>
   type !== 'wb_transform' && type !== 'wb_delete' && !isConnector(type, p);
 
 /**
+ * The g5.v16 projection of a position (expandable whiteboard plan v1.4 §4.2, §4.4.2 guard
+ * stage 2): the defaults and the refusals of {@link box}, then the box exactly where the
+ * Writer wrote it. `x` and `y` are not clamped and the height has no limit; the width of
+ * one box stays at most 960, a field limit. Null on a bad number.
+ */
+function boxV16(
+  x: unknown,
+  y: unknown,
+  width: unknown,
+  height: unknown,
+  fallback: [number, number],
+) {
+  const w = width === undefined ? fallback[0] : width;
+  const h = height === undefined ? fallback[1] : height;
+  if (!finite(x) || !finite(y) || !finite(w) || !finite(h) || w <= 0 || h <= 0) return null;
+  return { x, y, width: Math.min(w, SAFE.right - SAFE.left), height: h };
+}
+
+/**
+ * One standard drawing of the g5.v16 profile (a text, a table, a straight line or a point
+ * marker; a formula is projected in {@link projectOperationV16}), rebuilt from the same
+ * allowlisted, checked fields as {@link projectDrawing} and in its order, with the position
+ * kept as written: a box through {@link boxV16}, a line's four ends with no clamp.
+ */
+function projectDrawingV16(type: string, p: Fields): Fields | null {
+  if (type === 'wb_draw_text') {
+    const content = boardString(p.content, 1, 120);
+    const at = boxV16(p.x, p.y, p.width, p.height, [400, 100]);
+    if (content === null || !at) return null;
+    const size = p.fontSize;
+    const fontSize = Number.isInteger(size) && (size as number) >= 16 && (size as number) <= 32;
+    return { content, ...at, fontSize: fontSize ? size : 24, ...colour('color', p.color) };
+  }
+  if (type === 'wb_draw_table') {
+    const data = tableData(p.data);
+    if (!data || (p.height !== undefined && !finite(p.height))) return null;
+    const height = Math.max(finite(p.height) ? p.height : 0, data.length * 36);
+    const at = boxV16(p.x, p.y, p.width, height, [400, height]);
+    return at ? { ...at, data } : null;
+  }
+  if (type === 'wb_draw_line') {
+    const ends = [p.startX, p.startY, p.endX, p.endY];
+    if (!ends.every(finite)) return null;
+    const [startX, startY, endX, endY] = ends as number[];
+    const given: unknown[] = Array.isArray(p.points) ? p.points : [];
+    const points = LINE_POINTS.find((pair) => pair[0] === given[0] && pair[1] === given[1]);
+    return {
+      startX,
+      startY,
+      endX,
+      endY,
+      width: finite(p.width) ? clamp(p.width, 1, 4) : 2,
+      style: p.style === 'dashed' ? 'dashed' : 'solid',
+      points: [...(points ?? LINE_POINTS[0])],
+      ...colour('color', p.color),
+    };
+  }
+  if (type === 'wb_draw_shape') {
+    // A point marker only: a circle 8–24 wide, width equal to height.
+    const size = p.width;
+    if (p.shape !== 'circle' || !finite(size) || size !== p.height || size < 8 || size > 24) {
+      return null;
+    }
+    const at = boxV16(p.x, p.y, size, size, [size, size]);
+    return at ? { shape: 'circle', ...at, ...colour('fillColor', p.fillColor) } : null;
+  }
+  return null;
+}
+
+/**
  * GTP DG4-L5/L6: the g5.v16 projection of one operation from its params: a connector, a
- * transform, an owned erase, or the default projection (a formula under the g5.v16
- * grammar, a superset of the default one). Pure; a refusal names its sub-rule.
+ * transform, an owned erase, a formula under the g5.v16 grammar (a superset of the default
+ * one), or one of the other standard drawings. A position is kept as written
+ * ({@link boxV16}). Pure; a refusal names its sub-rule.
  */
 function projectOperationV16(type: string, p: Fields): Projected {
   if (isConnector(type, p)) return projectConnector(p);
@@ -633,13 +670,13 @@ function projectOperationV16(type: string, p: Fields): Projected {
   }
   if (type === 'wb_draw_latex') {
     const latex = typeof p.latex === 'string' ? p.latex.trim() : '';
-    const at = box(p.x, p.y, p.width, p.height, [400, 80]);
+    const at = boxV16(p.x, p.y, p.width, p.height, [400, 80]);
     const eaten = typeof p.latex === 'string' && hasEatenTexCommand(p.latex);
     return !eaten && isBoardTexV16(latex) && findInternalLeaks([latex]).length === 0 && at
       ? { fields: { latex, ...at, ...colour('color', p.color) } }
       : { refusal: diagnoseDrawing(type, p) };
   }
-  const fields = projectDrawing({ ...p, type } as unknown as Action);
+  const fields = projectDrawingV16(type, p);
   return fields ? { fields } : { refusal: diagnoseDrawing(type, p) };
 }
 
@@ -901,7 +938,11 @@ function resolveBoardRefsV16(
   return { drops, targets, duplicates };
 }
 
-/** GTP DG4-L6 T1: each connector's endpoints from its two targets' final (moved) boxes. */
+/**
+ * GTP DG4-L6 T1: each connector's endpoints from the boxes of its two targets. Derived
+ * geometry: the ends are written as the shared route gives them, with no clamp (expandable
+ * whiteboard plan v1.4 §4.4.2).
+ */
 function placeConnectors(
   order: readonly number[],
   rebuilt: Map<number, Fields>,
@@ -913,10 +954,10 @@ function placeConnectors(
     const from = rebuilt.get(ids.get(fields.from as string)!)!;
     const to = rebuilt.get(ids.get(fields.to as string)!)!;
     const segment = boardConnectorEndpoints(boxOf(from), boxOf(to));
-    fields.startX = clamp(segment.startX, SAFE.left, SAFE.right);
-    fields.startY = clamp(segment.startY, SAFE.top, SAFE.bottom);
-    fields.endX = clamp(segment.endX, SAFE.left, SAFE.right);
-    fields.endY = clamp(segment.endY, SAFE.top, SAFE.bottom);
+    fields.startX = segment.startX;
+    fields.startY = segment.startY;
+    fields.endX = segment.endX;
+    fields.endY = segment.endY;
   }
 }
 
@@ -1004,6 +1045,9 @@ function shiftOverlappingLines(
  * §5.4 step 9: 0 or 1 phase; `open < (drawing | speech)… < clear < close` with nothing
  * else inside; every `wb_*` inside that interval; at most 6 steps and 12 drawings; no
  * phase after a `play_video`; board ids unique across the scene. Returns issue codes.
+ *
+ * The g5.v16 profile has no count cap (expandable whiteboard plan v1.4 §4.2): the check
+ * never returns `WB_PHASE_CAP` for it. Without the profile the caps stand.
  */
 export function checkLectureBoardPhase(
   actions: readonly Action[],
@@ -1012,6 +1056,7 @@ export function checkLectureBoardPhase(
   // GTP DG4-L6 (prep §3.1): on the g5.v16 profile a `wb_delete` / `wb_transform` is a
   // step operation like a drawing; without the profile the rule is unchanged.
   const DRAWINGS = options.profile === 'g5.v16' ? V16_OPERATIONS : DEFAULT_DRAWINGS;
+  const hasCaps = options.profile !== 'g5.v16';
   const board = actions.flatMap((action, index) => (isBoard(action) ? [index] : []));
   if (board.length === 0) return [];
   const open = board[0]!;
@@ -1031,7 +1076,7 @@ export function checkLectureBoardPhase(
       if (!DRAWINGS.has(actions[index - 1]!.type)) steps += 1;
     } else if (type !== 'speech') issues.push('WB_PHASE_FOREIGN_ACTION');
   }
-  if (steps > MAX_STEPS || drawings > MAX_DRAWINGS) issues.push('WB_PHASE_CAP');
+  if (hasCaps && (steps > MAX_STEPS || drawings > MAX_DRAWINGS)) issues.push('WB_PHASE_CAP');
   if (actions.slice(0, open).some((action) => action.type === 'play_video')) {
     issues.push('WB_PHASE_AFTER_VIDEO');
   }
@@ -1285,9 +1330,8 @@ function runLectureBoardV16(
   const aliveOf = (step: Step): number[] => step.drawings.filter((index) => !dropped.has(index));
 
   // 2. One drawing at a time: project, correct what has a safe repair, project again; a
-  //    drawing that still fails goes alone.
+  //    drawing that still fails goes alone. A position is kept as written.
   const rebuilt = new Map<number, Fields>();
-  const models = new Map<number, Fields>();
   const freeRow = (x: number): number => {
     let y = 40;
     for (const [index, fields] of rebuilt) {
@@ -1328,12 +1372,10 @@ function runLectureBoardV16(
           fields,
         );
       }
-      // T4 (prep §3.5): a known region places the drawing inside its box; an unknown value
-      // is dropped (repaired, logged only).
+      // T4 (prep §3.5): a known region is recorded on the drawing and places nothing; an
+      // unknown value is dropped (repaired, logged only).
       if (p.region !== undefined) {
-        const bounds = typeof p.region === 'string' ? REGION_BOXES[p.region] : undefined;
-        if (bounds) {
-          placeInRegion(fields, bounds);
+        if (typeof p.region === 'string' && Object.hasOwn(REGION_BOXES, p.region)) {
           fields.region = p.region;
         } else {
           warnings.push('[Lecture board] WB_REGION_UNKNOWN');
@@ -1354,43 +1396,15 @@ function runLectureBoardV16(
     const anchor = checkedBoardAnchor(p.anchor);
     if (anchor) fields = { ...fields, anchor };
     rebuilt.set(index, fields);
-    models.set(index, p);
     for (const fix of outcome.fixes) detail(index, fix, 'corrected', fields);
   }
 
-  // 3. A step keeps its first 4 drawings.
-  for (const step of kept) {
-    const alive = aliveOf(step);
-    alive.slice(MAX_STEP_DRAWINGS).forEach((index, extra) =>
-      drop(index, {
-        code: 'WB_GUARD_STEP_TOO_LONG',
-        rule: 'step.max-drawings',
-        reason: `A step holds at most ${MAX_STEP_DRAWINGS} drawings; this is drawing ${MAX_STEP_DRAWINGS + extra + 1} of ${alive.length}.`,
-      }),
-    );
-  }
-
-  // 4. The phase caps, over what is still drawn. A step with no drawing left keeps its
-  //    speech and is simply not a board step.
+  // No count cap (expandable whiteboard plan v1.4 §4.2): a step keeps every drawing that
+  // passed, and the board keeps every step. A step with no drawing left keeps its speech
+  // and is simply not a board step.
   let live = kept.filter((step) => aliveOf(step).length > 0);
-  let drawings = 0;
-  const capped = live.findIndex(
-    (step, n) => n >= MAX_STEPS || (drawings += aliveOf(step).length) > MAX_DRAWINGS,
-  );
-  if (capped !== -1) {
-    for (const step of live.slice(capped)) {
-      aliveOf(step).forEach((index) =>
-        drop(index, {
-          code: 'WB_GUARD_CAP',
-          rule: 'step.cap',
-          reason: `The board holds at most ${MAX_STEPS} steps and ${MAX_DRAWINGS} drawings.`,
-        }),
-      );
-    }
-    live = live.slice(0, capped);
-  }
 
-  // 5. References, one operation at a time, until nothing more goes (a dropped drawing
+  // 3. References, one operation at a time, until nothing more goes (a dropped drawing
   //    takes with it the connector, transform or delete that names it).
   const firstNamed = new Map<string, number>();
   actions.forEach((action, index) => {
@@ -1451,7 +1465,7 @@ function runLectureBoardV16(
     return finish(speechOnly());
   }
 
-  // 6. Ids: a drawing gets its minted `wb_N`; a delete or a transform names its target's.
+  // 4. Ids: a drawing gets its minted `wb_N`; a delete or a transform names its target's.
   const mintedIds = new Map<number, string>();
   for (const index of order) {
     if (actions[index]!.type.startsWith('wb_draw_')) {
@@ -1468,28 +1482,13 @@ function runLectureBoardV16(
     }
   }
 
-  // 7. Layout: the placement as before, then the re-flow, which only acts on a real overlap.
-  spaceByRegion(order, rebuilt);
-  shiftOverlappingLines(order, (index) => rebuilt.get(index));
-  const stepOf = new Map<number, number>();
-  live.forEach((step, n) => aliveOf(step).forEach((index) => stepOf.set(index, n)));
-  const layout = reflowBoardV16(
-    order.map((index) => ({
-      index,
-      step: stepOf.get(index)!,
-      type: actions[index]!.type,
-      fields: rebuilt.get(index)!,
-      model: models.get(index)!,
-      targets: targets.get(index) ?? [],
-    })),
-    { safe: SAFE, regions: REGION_BOXES, isCoordinateLabel },
-  );
-  for (const move of layout.moves) {
-    detail(move.index, move, 'corrected', move.corrected, move.original);
-  }
+  // 5. No layout: nothing is placed, spaced, shifted or re-flowed here, so every drawing
+  //    keeps the normalised authored geometry (expandable whiteboard plan v1.4 §4.4.2,
+  //    guard stages 1 and 2). Only a connector's two ends are derived, from the boxes of
+  //    the drawings it joins.
   placeConnectors(order, rebuilt, new Map([...mintedIds].map(([index, id]) => [id, index])));
 
-  // 8. The final sweep: no non-finite number leaves the guard. A drawing that holds one is
+  // 6. The final sweep: no non-finite number leaves the guard. A drawing that holds one is
   //    dropped (with its dependents) in another pass, never the whole board.
   const nonFinite = order.filter((index) => hasNonFiniteNumber(rebuilt.get(index)));
   if (nonFinite.length > 0) return finish(speechOnly(), null, nonFinite);
@@ -1533,14 +1532,20 @@ function runLectureBoardV16(
  * drop the one element:
  * - an ineligible slide, a video before the phase, or an invalid final sequence → every
  *   `wb_*` goes, speech kept (structural rules, not about one drawing);
- * - a drawing run with no speech after it, a step after the phase's cue, or a step past
- *   the caps → that step's drawings go, its speech stays;
+ * - a drawing run with no speech after it, or a step after the phase's cue → that step's
+ *   drawings go, its speech stays;
  * - a drawing that does not project is first corrected where a meaning-preserving repair
  *   exists; if it still fails, ONLY it goes, with the connector, transform or delete that
- *   names it. A step keeps its first 4 drawings. An unresolvable reference drops only the
- *   operation that made it. Everything valid stays, in its order;
- * - lines the placement laid on top of each other are re-flowed (`whiteboard-layout-v16.ts`);
+ *   names it. An unresolvable reference drops only the operation that made it. Everything
+ *   valid stays, in its order;
  * - every correction and removal is reported with its evidence (`onBoardFindings` details).
+ *
+ * Vertical expandable whiteboard (plan v1.4 §4.2, §4.4.2, guard stages 1 and 2). No count
+ * cap is applied: not on the drawings of a step, not on the steps or the drawings of the
+ * board. No bottom is applied, and nothing is moved: no position and no line end is clamped,
+ * a `region` is recorded and places nothing, and no drawing is spaced, shifted or re-flowed.
+ * The output is the normalised authored geometry (defaults applied, a box at most 960 wide),
+ * with each connector's ends derived from the two drawings it joins.
  */
 function normalizeLectureBoardV16(
   actions: readonly Action[],

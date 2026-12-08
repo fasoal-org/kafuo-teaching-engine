@@ -3,6 +3,11 @@
  * guard corrects before it removes, drops one element instead of the board, records the
  * evidence of every correction and removal, and re-flows lines it had laid on top of each
  * other. The default profile is untouched (`whiteboard-phase-guard.test.ts`).
+ *
+ * Vertical expandable whiteboard, P2a (plan v1.4 §4.2, §4.4.2): the guard applies no count
+ * cap and no bottom, clamps and moves nothing, and runs no layout until the group layout of
+ * P2c. Every expectation here that changed for it carries a comment that starts with
+ * "Expandable whiteboard P2a" and says what it was.
  */
 import { describe, expect, it } from 'vitest';
 
@@ -391,7 +396,11 @@ describe('C. tables, positions and text: safe repairs only', () => {
     expect(details[0]).toMatchObject({ rule: 'table.shape', outcome: 'dropped' });
   });
 
-  it('a region without coordinates takes the region’s top-left corner, then is spaced', () => {
+  // Expandable whiteboard P2a (plan v1.4 §4.4.2): a missing position takes its default, the
+  // region's top-left corner, and nothing is spaced afterwards. Was: the second `work` line
+  // was spaced to y 190 and no overlap was left. The group layout gives the two lines their
+  // rows again (P2c).
+  it('a region without coordinates takes the region’s top-left corner, and nothing is spaced', () => {
     const input = [
       speech('S0'),
       op('wb_draw_latex', { latex: 'y = mx + b', region: 'reference' }),
@@ -404,7 +413,7 @@ describe('C. tables, positions and text: safe repairs only', () => {
     expect(drawn('wb_draw_latex').map((f) => [f.region, f.x, f.y])).toEqual([
       ['reference', 20, 20],
       ['work', 40, 110],
-      ['work', 40, 190],
+      ['work', 40, 110],
     ]);
     expect(details.map((d) => [d.rule, d.outcome])).toEqual([
       ['box.coordinates', 'corrected'],
@@ -412,7 +421,7 @@ describe('C. tables, positions and text: safe repairs only', () => {
       ['box.coordinates', 'corrected'],
     ]);
     expect(details[0]!.reason).toContain('box.region-default');
-    expect(overlaps(out)).toEqual([]);
+    expect(overlaps(out)).toEqual([['wb_2', 'wb_3']]);
   });
 
   it('no region and no coordinates: the next free row of the left half', () => {
@@ -540,7 +549,10 @@ describe('C. one element goes, never the board', () => {
     expect(details.map((d) => d.rule)).toEqual(['ref.unknown', 'ref.dropped-target']);
   });
 
-  it('a step with 5 drawings keeps the first 4 that pass; the fifth is recorded', () => {
+  // Expandable whiteboard P2a (plan v1.4 §4.2): a step has no drawing cap. Was: the fifth
+  // drawing that passed (`x = 5`) went with `WB_GUARD_STEP_TOO_LONG`, rule
+  // `step.max-drawings`.
+  it('a step with 5 drawings that pass keeps every one; only the refused drawing is recorded', () => {
     const input = [
       speech('S0'),
       latex('x = 1', 40),
@@ -552,19 +564,20 @@ describe('C. one element goes, never the board', () => {
       speech('S1'),
     ];
     const { out, codes, details, drawn } = guard(input);
-    expect(codes).toEqual(['WB_GUARD_PROJECTION', 'WB_GUARD_STEP_TOO_LONG']);
+    expect(codes).toEqual(['WB_GUARD_PROJECTION']);
     expect(drawn('wb_draw_latex').map((f) => f.latex)).toEqual([
       'x = 1',
       'x = 2',
       'x = 3',
       'x = 4',
+      'x = 5',
     ]);
-    expect(details.at(-1)).toMatchObject({
-      code: 'WB_GUARD_STEP_TOO_LONG',
-      rule: 'step.max-drawings',
+    expect(details).toHaveLength(1);
+    expect(details[0]).toMatchObject({
+      code: 'WB_GUARD_PROJECTION',
+      rule: 'latex.grammar',
       outcome: 'dropped',
-      actionIndex: 6,
-      original: { latex: 'x = 5' },
+      actionIndex: 2,
     });
     expect(valid(out)).toEqual([]);
   });
@@ -646,7 +659,11 @@ describe('C. one element goes, never the board', () => {
   });
 });
 
-describe('D. layout: one size estimate, re-flow only on a real overlap', () => {
+// Expandable whiteboard P2a: the re-flow is disconnected and the guard lays nothing out until
+// the group layout of P2c. Each case below keeps its input; where it expected a move, a clamp
+// or a layout finding, it now expects the written geometry and no finding, and it states the
+// overlap the writer's own positions hold (P2c separates them again).
+describe('D. layout: one size estimate; the written geometry is kept (no layout until P2c)', () => {
   it('the shared estimate holds the layout screen’s numbers', () => {
     expect(TEXT_DEFAULT).toEqual({ width: 400, height: 100, fontSize: 18 });
     expect(LATEX_DEFAULT).toEqual({ width: 400, height: 80 });
@@ -667,7 +684,9 @@ describe('D. layout: one size estimate, re-flow only on a real overlap', () => {
     expect(boardContentBox({ type: 'wb_draw_line', x: 1, y: 2 })).toBeNull();
   });
 
-  it('a long text line and formulas of different heights no longer overlap', () => {
+  // Expandable whiteboard P2a. Was: the two formulas were re-flowed down to y 148 and 236
+  // (two `layout.stack-overlap` details) and no overlap was left.
+  it('a long text line and the formulas under it keep their written places', () => {
     const long = 'نعوّض قيمة س في المعادلة ثم نجمع الحدود المتشابهة ونبسّط الناتج خطوة بعد خطوة';
     const input = [
       speech('S0'),
@@ -680,21 +699,19 @@ describe('D. layout: one size estimate, re-flow only on a real overlap', () => {
     expect([...long].length).toBeGreaterThan(60);
     const { out, codes, details, drawn } = guard(input);
     expect(codes).toEqual([]);
-    expect(overlaps(out)).toEqual([]);
     expect(drawn('wb_draw_text')[0]).toMatchObject({ y: 40, height: 100 });
-    expect(drawn('wb_draw_latex').map((f) => f.y)).toEqual([148, 236]);
-    expect(details.map((d) => [d.code, d.rule, d.outcome])).toEqual([
-      ['WB_LAYOUT_REFLOW', 'layout.stack-overlap', 'corrected'],
-      ['WB_LAYOUT_REFLOW', 'layout.stack-overlap', 'corrected'],
-    ]);
-    expect(details[0]).toMatchObject({
-      original: { x: 60, y: 120, width: 400, height: 80 },
-      corrected: { x: 60, y: 148, width: 400, height: 80 },
-    });
+    expect(drawn('wb_draw_latex').map((f) => f.y)).toEqual([120, 200]);
+    expect(details).toEqual([]);
+    // More than 60 characters at 24 px fill three lines, so the text is its whole 100 px
+    // box, down to y 140: 20 px into the formula written at y 120.
+    expect(overlaps(out)).toEqual([['wb_1', 'wb_2']]);
     expect(valid(out)).toEqual([]);
   });
 
-  it('the 7th and 8th lines continue at the top of the right half instead of landing on the 6th', () => {
+  // Expandable whiteboard P2a. Was: y 520 and 600 were clamped to 462, on the 6th line, and
+  // the re-flow continued both at the top of the right half, (540, 40) and (540, 128), with
+  // two `layout.column-overflow` details.
+  it('the 7th and 8th lines stay under the 6th, below the old bottom: the board has no bottom', () => {
     const input: Action[] = [speech('S0')];
     for (let k = 0; k < 8; k += 2) {
       input.push(latex(`y = ${k}`, 40 + k * 80), latex(`y = ${k + 1}`, 120 + k * 80));
@@ -710,17 +727,17 @@ describe('D. layout: one size estimate, re-flow only on a real overlap', () => {
       [60, 280],
       [60, 360],
       [60, 440],
-      [540, 40],
-      [540, 128],
+      [60, 520],
+      [60, 600],
     ]);
-    expect(details.map((d) => d.rule)).toEqual([
-      'layout.column-overflow',
-      'layout.column-overflow',
-    ]);
+    expect(details).toEqual([]);
     expect(valid(out)).toEqual([]);
   });
 
-  it('a second line in the reference band moves to the work region, not back onto the first', () => {
+  // Expandable whiteboard P2a. Was: the second `reference` line was clamped into the band,
+  // onto the first, and the re-flow moved it to the `work` region at (80, 110) and the third
+  // line down to y 198 (`layout.column-overflow`, `layout.stack-overlap`).
+  it('a second line in the reference band keeps its region and its written place', () => {
     const input = [
       speech('S0'),
       latex('y = mx + b', 20, { region: 'reference' }),
@@ -731,16 +748,22 @@ describe('D. layout: one size estimate, re-flow only on a real overlap', () => {
     ];
     const { out, codes, details, drawn } = guard(input);
     expect(codes).toEqual([]);
-    expect(overlaps(out)).toEqual([]);
     expect(drawn('wb_draw_latex').map((f) => [f.region, f.x, f.y])).toEqual([
       ['reference', 60, 20],
-      ['work', 80, 110],
-      ['work', 60, 198],
+      ['reference', 60, 60],
+      ['work', 60, 120],
     ]);
-    expect(details.map((d) => d.rule)).toEqual(['layout.column-overflow', 'layout.stack-overlap']);
+    expect(details).toEqual([]);
+    // Formulas 80 high written 40 and 60 apart: each one reaches into the next.
+    expect(overlaps(out)).toEqual([
+      ['wb_1', 'wb_2'],
+      ['wb_2', 'wb_3'],
+    ]);
   });
 
-  it('a table takes part in the spacing', () => {
+  // Expandable whiteboard P2a. Was: the table was re-flowed from y 80 to 128, under the
+  // formula, and the last formula from y 200 to 256.
+  it('a table keeps its written place', () => {
     const input = [
       speech('S0'),
       latex('y = 3x + 8', 40),
@@ -759,14 +782,20 @@ describe('D. layout: one size estimate, re-flow only on a real overlap', () => {
       latex('y = 11', 200),
       speech('S2'),
     ];
-    const { out, codes, drawn } = guard(input);
+    const { out, codes, details, drawn } = guard(input);
     expect(codes).toEqual([]);
-    expect(overlaps(out)).toEqual([]);
-    expect(drawn('wb_draw_table')[0]).toMatchObject({ x: 60, y: 128, width: 300, height: 120 });
-    expect(drawn('wb_draw_latex')[1]).toMatchObject({ y: 256 });
+    expect(drawn('wb_draw_table')[0]).toMatchObject({ x: 60, y: 80, width: 300, height: 120 });
+    expect(drawn('wb_draw_latex')[1]).toMatchObject({ y: 200 });
+    expect(details).toEqual([]);
+    // The formula ends at y 120 and the table starts at y 80; the table ends at y 200,
+    // where the last formula starts.
+    expect(overlaps(out)).toEqual([['wb_1', 'wb_2']]);
   });
 
-  it('short graph labels near the bottom edge keep their own points instead of piling up', () => {
+  // Expandable whiteboard P2a. Was: each 400 × 100 default box was clamped to x ≤ 580 and
+  // y ≤ 442, then the re-flow gave each label a box of its own size, (x, 486, 100, 56), with
+  // three `layout.label-fit` details. Label fit returns with the group layout (P2c).
+  it('short graph labels written without a size keep their written x and y and the default box', () => {
     const input = [
       speech('S0'),
       op('wb_draw_line', { startX: 540, startY: 480, endX: 940, endY: 480 }),
@@ -777,22 +806,24 @@ describe('D. layout: one size estimate, re-flow only on a real overlap', () => {
     ];
     const { out, codes, details, drawn } = guard(input);
     expect(codes).toEqual([]);
-    expect(overlaps(out)).toEqual([]);
-    // Each label is beside its own point: the writer's x, a box of the label's own width.
     expect(drawn('wb_draw_text').map((f) => [f.x, f.y, f.width, f.height, f.fontSize])).toEqual([
-      [560, 486, 100, 56, 24],
-      [700, 486, 100, 56, 24],
-      [840, 486, 100, 56, 24],
+      [560, 490, 400, 100, 24],
+      [700, 490, 400, 100, 24],
+      [840, 490, 400, 100, 24],
     ]);
-    expect(details.map((d) => [d.code, d.rule])).toEqual([
-      ['WB_LAYOUT_REFLOW', 'layout.label-fit'],
-      ['WB_LAYOUT_REFLOW', 'layout.label-fit'],
-      ['WB_LAYOUT_REFLOW', 'layout.label-fit'],
+    expect(details).toEqual([]);
+    // Three 400-wide boxes written 140 apart share their one line of text, pair by pair.
+    expect(overlaps(out)).toEqual([
+      ['wb_2', 'wb_3'],
+      ['wb_2', 'wb_4'],
+      ['wb_3', 'wb_4'],
     ]);
-    expect(details[0]).toMatchObject({ original: { x: 560, y: 442, width: 400, height: 100 } });
   });
 
-  it('no column has room: nothing is erased to make room (owner, 8 Dec 2026), the line is kept and reported', () => {
+  // Expandable whiteboard P2a. Was: `y = 6`, written at y 520, was clamped to 462, onto the
+  // 6th line, and reported `WB_LAYOUT_UNRESOLVED` / `layout.no-room` with the overlap
+  // [wb_6, wb_9] left for the validation screen.
+  it('a line written under a full column keeps its place: the board has no bottom (nothing is erased, owner 8 Dec 2026)', () => {
     const input: Action[] = [speech('S0')];
     for (let k = 0; k < 6; k += 2) {
       input.push(latex(`y = ${k}`, 40 + k * 80), latex(`y = ${k + 1}`, 120 + k * 80));
@@ -806,8 +837,7 @@ describe('D. layout: one size estimate, re-flow only on a real overlap', () => {
     );
     const { out, codes, details, board, drawn } = guard(input);
     expect(codes).toEqual([]);
-    // The left half is full and a graph holds the right half: the line stays, overlapping,
-    // for the validation screen. No finished line is erased and no `wb_delete` is minted.
+    // No finished line is erased and no `wb_delete` is minted.
     expect(drawn('wb_delete')).toEqual([]);
     expect(drawn('wb_draw_latex').map((f) => f.latex)).toEqual([
       'y = 0',
@@ -818,18 +848,19 @@ describe('D. layout: one size estimate, re-flow only on a real overlap', () => {
       'y = 5',
       'y = 6',
     ]);
-    expect(drawn('wb_draw_latex').at(-1)).toMatchObject({ latex: 'y = 6', x: 60, y: 462 });
-    expect(details.map((d) => [d.code, d.rule, d.outcome, d.actionIndex])).toEqual([
-      ['WB_LAYOUT_UNRESOLVED', 'layout.no-room', 'corrected', 12],
-    ]);
-    expect(overlaps(out)).toEqual([['wb_6', 'wb_9']]);
+    // The 6th line ends at y 520, where this one starts.
+    expect(drawn('wb_draw_latex').at(-1)).toMatchObject({ latex: 'y = 6', x: 60, y: 520 });
+    expect(details).toEqual([]);
+    expect(overlaps(out)).toEqual([]);
     expect(
       board.filter((a) => !['wb_open', 'wb_clear', 'wb_close'].includes(a.type as string)),
     ).toHaveLength(9);
     expect(valid(out)).toEqual([]);
   });
 
-  it('no room and nothing erasable: the line is kept and reported unresolved, never dropped', () => {
+  // Expandable whiteboard P2a. Was: `a = 6`, written at y 520, was clamped to 462 and
+  // reported `WB_LAYOUT_UNRESOLVED` / `layout.no-room`, with one overlap left.
+  it('a line written under a full column joined by connectors keeps its place too', () => {
     // The left half is full, a graph fills the right half, every line is joined by a
     // connector (never erased) and the last step already holds four operations.
     const full = [
@@ -854,19 +885,16 @@ describe('D. layout: one size estimate, re-flow only on a real overlap', () => {
     expect(codes).toEqual([]);
     expect(drawn('wb_draw_latex')).toHaveLength(7);
     expect(drawn('wb_delete')).toEqual([]);
-    expect(details).toEqual([
-      expect.objectContaining({
-        code: 'WB_LAYOUT_UNRESOLVED',
-        rule: 'layout.no-room',
-        outcome: 'corrected',
-        actionIndex: 14,
-      }),
-    ]);
-    expect(overlaps(out)).toHaveLength(1);
+    expect(drawn('wb_draw_latex').at(-1)).toMatchObject({ latex: 'a = 6', x: 60, y: 520 });
+    expect(details).toEqual([]);
+    expect(overlaps(out)).toEqual([]);
     expect(valid(out)).toEqual([]);
   });
 
-  it('a coordinate label written as a formula beside a graph takes its own box, with no other change', () => {
+  // Expandable whiteboard P2a. Was: the label's 400 × 80 default box was clamped to x 580,
+  // then the re-flow gave it its own box, (712, 280, 78, 36), with one `layout.label-fit`
+  // detail. Label fit returns with the group layout (P2c).
+  it('a coordinate label written as a formula keeps its written position and the default box', () => {
     const input = [
       speech('S0'),
       latex('y = 3x + 8', 40),
@@ -884,17 +912,11 @@ describe('D. layout: one size estimate, re-flow only on a real overlap', () => {
     expect(overlaps(out)).toEqual([]);
     expect(drawn('wb_draw_latex').map((f) => [f.latex, f.x, f.y, f.width, f.height])).toEqual([
       ['y = 3x + 8', 60, 40, 400, 80],
-      // Before: a 400×80 box clamped to x 580, the label drawn in its middle at x 780.
-      ['(2, 9)', 712, 280, 78, 36],
+      // The written x, with no clamp: the default box reaches x 1112.
+      ['(2, 9)', 712, 280, 400, 80],
       ['(200,90)', 60, 200, 400, 80],
     ]);
-    expect(details.map((d) => [d.code, d.rule, d.outcome, d.actionIndex])).toEqual([
-      ['WB_LAYOUT_REFLOW', 'layout.label-fit', 'corrected', 5],
-    ]);
-    expect(details[0]).toMatchObject({
-      original: { x: 580, y: 280, width: 400, height: 80 },
-      corrected: { x: 712, y: 280, width: 78, height: 36 },
-    });
+    expect(details).toEqual([]);
     // A size the writer gave is kept.
     const sized = guard([
       speech('S0'),
@@ -911,7 +933,10 @@ describe('D. layout: one size estimate, re-flow only on a real overlap', () => {
     });
   });
 
-  it('a label beside a dot is never re-flowed away from it', () => {
+  // Expandable whiteboard P2a. Was: the label's default box was clamped to x 580, the
+  // re-flow gave it its own box, (712, 290, 108, 50), and reported it
+  // `WB_LAYOUT_UNRESOLVED` / `layout.no-room` because no free place was within 40 px.
+  it('a label beside a dot keeps its written position and the default box', () => {
     const input = [
       speech('S0'),
       op('wb_draw_latex', { latex: 'y = 2x', x: 560, y: 250, width: 300, height: 100 }),
@@ -920,36 +945,37 @@ describe('D. layout: one size estimate, re-flow only on a real overlap', () => {
       op('wb_draw_text', { content: 'النقطة أ', x: 712, y: 290, fontSize: 20 }),
       speech('S2'),
     ];
-    const { codes, details, drawn } = guard(input);
+    const { out, codes, details, drawn } = guard(input);
     expect(codes).toEqual([]);
-    // The only free places are more than 40 px from the dot: the label stays where it was
-    // written, in its own box, and is reported (before: it was moved down under the formula).
-    expect(drawn('wb_draw_text')[0]).toMatchObject({ x: 712, y: 290, width: 108, height: 50 });
-    expect(details.map((d) => [d.code, d.rule, d.outcome])).toEqual([
-      ['WB_LAYOUT_UNRESOLVED', 'layout.no-room', 'corrected'],
-    ]);
+    expect(drawn('wb_draw_text')[0]).toMatchObject({ x: 712, y: 290, width: 400, height: 100 });
+    expect(details).toEqual([]);
+    // The label was written on the formula's box (x 560–860, y 250–350).
+    expect(overlaps(out)).toEqual([['wb_1', 'wb_3']]);
   });
 
-  it('a heading and the formula it introduces continue in the next column together', () => {
+  // Expandable whiteboard P2a. Was: the formula's y 520 was clamped to 462, and the re-flow
+  // continued the heading and the formula in the right half, at (540, 40) and (540, 84),
+  // with two `layout.column-overflow` details.
+  it('a heading and the formula it introduces keep their written places under a full column', () => {
     const input: Action[] = [speech('S0')];
     for (let k = 0; k < 5; k++) input.push(latex(`y = ${k}`, 40 + k * 80), speech(`S${k}`));
-    // The heading still fits under the fifth line; its formula does not.
     input.push(text('التحقق من الحل', 440, { fontSize: 20 }), latex('3(2) + 8 = 14', 520));
     input.push(speech('S5'));
     const { out, codes, details, drawn } = guard(input);
     expect(codes).toEqual([]);
+    // The fifth line ends at y 440, where the heading starts; the heading's one line is
+    // 20 × 1.4 + 8 = 36 high, and its formula starts at y 520.
     expect(overlaps(out)).toEqual([]);
-    expect(drawn('wb_draw_text')[0]).toMatchObject({ x: 540, y: 40 });
-    // 20 px text: one line of 20 × 1.4 + 8 = 36, then the 8 px gap.
-    expect(drawn('wb_draw_latex').at(-1)).toMatchObject({ latex: '3(2) + 8 = 14', x: 540, y: 84 });
-    expect(details.map((d) => [d.rule, d.actionIndex])).toEqual([
-      ['layout.column-overflow', 11],
-      ['layout.column-overflow', 12],
-    ]);
+    expect(drawn('wb_draw_text')[0]).toMatchObject({ x: 60, y: 440 });
+    expect(drawn('wb_draw_latex').at(-1)).toMatchObject({ latex: '3(2) + 8 = 14', x: 60, y: 520 });
+    expect(details).toEqual([]);
     expect(valid(out)).toEqual([]);
   });
 
-  it('a clean board is exactly the default profile’s placement, with no detail', () => {
+  // Expandable whiteboard P2a. Was: the g5.v16 output equalled the default profile's, which
+  // spaces the second formula from y 100 to 120. The default profile is unchanged; the
+  // g5.v16 guard keeps the written 100.
+  it('a clean board keeps what the writer wrote, with no detail; the default profile still spaces the second formula', () => {
     const input = [
       speech('S0'),
       latex('y = 3x + 8', 40),
@@ -965,7 +991,12 @@ describe('D. layout: one size estimate, re-flow only on a real overlap', () => {
     const { out, codes, details } = guard(input);
     expect(codes).toEqual([]);
     expect(details).toEqual([]);
-    expect(strip(out)).toEqual(strip(normalizeLectureBoard(input, { eligible: true })));
+    const byDefault = strip(normalizeLectureBoard(input, { eligible: true }));
+    expect(byDefault.find((a) => a.latex === 'y = 3(0) + 8')).toMatchObject({ y: 120 });
+    // Apart from that one y the two profiles build the same Actions.
+    expect(strip(out)).toEqual(
+      byDefault.map((a) => (a.latex === 'y = 3(0) + 8' ? { ...a, y: 100 } : a)),
+    );
   });
 });
 

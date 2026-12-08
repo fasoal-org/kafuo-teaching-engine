@@ -86,16 +86,18 @@ describe('g5.v16 guard profile: speech always stands', () => {
     expect(checkLectureBoardPhase(out, { profile: 'g5.v16' })).toEqual([]);
   });
 
-  it('a step with more than 4 drawings keeps its first 4 (was: the whole board stripped, Q4)', () => {
+  // Expandable whiteboard P2a (plan v1.4 §4.2): a step has no drawing cap. Was: the step
+  // kept its first 4 and the fifth went with `WB_GUARD_STEP_TOO_LONG`.
+  it('a step with more than 4 drawings keeps every one (no step cap)', () => {
     const input = [speech('a'), ...['1', '2', '3', '4', '5'].map((d) => text(d)), speech('b')];
     const { out, codes } = v16(input);
-    expect(codes).toEqual(['WB_GUARD_STEP_TOO_LONG']);
+    expect(codes).toEqual([]);
     expect(speechOf(out)).toEqual(speechOf(input));
     expect(
       boardOf(out)
         .filter((a) => a.type === 'wb_draw_text')
         .map((a) => (a as unknown as { content: string }).content),
-    ).toEqual(['1', '2', '3', '4']);
+    ).toEqual(['1', '2', '3', '4', '5']);
     expect(checkLectureBoardPhase(out, { profile: 'g5.v16' })).toEqual([]);
   });
 
@@ -107,14 +109,19 @@ describe('g5.v16 guard profile: speech always stands', () => {
     expect(boardOf(out)).toEqual([]);
   });
 
-  it('steps past the cap lose their drawings only; their speech stays', () => {
+  // Expandable whiteboard P2a (plan v1.4 §4.2): the board has no step cap and no drawing
+  // cap, in the guard and in the phase check of this profile. Was: the steps after the
+  // sixth lost their drawings with `WB_GUARD_CAP`.
+  it('a board of 8 steps keeps every step (no phase cap); the check without the profile still caps', () => {
     const input: Action[] = [speech('intro')];
     for (let i = 0; i < 8; i += 1) input.push(latex(`y = ${i}`), speech(`step ${i}`));
     const { out, codes } = v16(input);
-    expect(codes).toEqual(['WB_GUARD_CAP']);
+    expect(codes).toEqual([]);
     expect(speechOf(out)).toEqual(speechOf(input));
-    expect(boardOf(out).filter((a) => a.type === 'wb_draw_latex')).toHaveLength(6);
-    expect(checkLectureBoardPhase(out)).toEqual([]);
+    expect(boardOf(out).filter((a) => a.type === 'wb_draw_latex')).toHaveLength(8);
+    expect(checkLectureBoardPhase(out, { profile: 'g5.v16' })).toEqual([]);
+    // The caps are the default profile's, and the check without a profile keeps them.
+    expect(checkLectureBoardPhase(out)).toEqual(['WB_PHASE_CAP']);
   });
 
   it('a drawing run with no speech after it loses its drawings only', () => {
@@ -271,7 +278,10 @@ describe('g5.v16 guard: references, connectors and owned erase (DG4-L6 T1/T5, pr
   const fieldsOf = (actions: readonly Action[], type: string) =>
     actions.filter((a) => a.type === type) as unknown as Record<string, unknown>[];
 
-  it('N-CONN-01: the connector joins the MOVED targets by a side route, ids minted', () => {
+  // Expandable whiteboard P2a (plan v1.4 §4.4.2): no drawing is spaced, so `e2` keeps the y
+  // 100 it was written at (was: moved to 120 under `e1`) and the connector's end follows it
+  // to the box's centre, 100 + 80 / 2 (was: 160).
+  it('N-CONN-01: the connector joins its two targets, where they were written, by a side route; ids minted', () => {
     const input = [
       speech('S0'),
       named('e1', '2x + 4 = 10', 40),
@@ -282,7 +292,7 @@ describe('g5.v16 guard: references, connectors and owned erase (DG4-L6 T1/T5, pr
     const { out, codes } = v16(input);
     expect(codes).toEqual([]);
     const [e1, e2] = fieldsOf(out, 'wb_draw_latex');
-    expect([e1!.elementId, e2!.elementId, e2!.y]).toEqual(['wb_1', 'wb_2', 120]);
+    expect([e1!.elementId, e2!.elementId, e2!.y]).toEqual(['wb_1', 'wb_2', 100]);
     expect(fieldsOf(out, 'wb_draw_line')[0]).toMatchObject({
       elementId: 'wb_3',
       from: 'wb_1',
@@ -292,7 +302,7 @@ describe('g5.v16 guard: references, connectors and owned erase (DG4-L6 T1/T5, pr
       startX: 472,
       startY: 80,
       endX: 472,
-      endY: 160,
+      endY: 140,
       points: ['', 'arrow'],
     });
     expect(checkLectureBoardPhase(out, { profile: 'g5.v16' })).toEqual([]);
@@ -562,7 +572,10 @@ describe('g5.v16 guard: regions (DG4-L6 T4, prep §3.5)', () => {
     };
   }
 
-  it('N-REG-01: the k-th compare rows share the lower y; the regions are kept', () => {
+  // Expandable whiteboard P2a (plan v1.4 §4.4.2): a region places nothing and the guard no
+  // longer levels the comparison rows, so the right formula keeps the y 200 it was written
+  // at (was: lowered to its row partner's 210). The group layout levels rows again (P2c).
+  it('N-REG-01: the regions are kept and place nothing; each compare row keeps its written y', () => {
     const { board, logs } = run([
       speech('S0'),
       placed('wb_draw_text', 'compare_right', {
@@ -581,7 +594,7 @@ describe('g5.v16 guard: regions (DG4-L6 T4, prep §3.5)', () => {
     expect(board.map((f) => [f.region, f.y])).toEqual([
       ['compare_right', 120],
       ['compare_left', 120],
-      ['compare_right', 210],
+      ['compare_right', 200],
       ['compare_left', 210],
     ]);
   });
@@ -608,7 +621,10 @@ describe('g5.v16 guard: regions (DG4-L6 T4, prep §3.5)', () => {
     expect(board.map((f) => f.y)).toEqual([135, 225]);
   });
 
-  it('a drawing is kept inside its region box; lines are spaced per region', () => {
+  // Expandable whiteboard P2a (plan v1.4 §4.2, §4.4.2): a region is recorded and places
+  // nothing, and no position or line end is clamped. Was: the formula in `reference` was
+  // clamped to y 20, the one in `work` to (80, 110), and the line's ends to x 520 and 960.
+  it('a region is recorded and places nothing: every drawing keeps its written position', () => {
     const { board } = run([
       speech('S0'),
       placed('wb_draw_latex', 'reference', { latex: 'y = mx + b', x: 60, y: 300 }),
@@ -616,9 +632,15 @@ describe('g5.v16 guard: regions (DG4-L6 T4, prep §3.5)', () => {
       placed('wb_draw_line', 'graph', { startX: 100, startY: 480, endX: 990, endY: 480 }),
       speech('S1'),
     ]);
-    expect(board[0]).toMatchObject({ region: 'reference', y: 20, height: 80 });
-    expect(board[1]).toMatchObject({ region: 'work', x: 80, y: 110 });
-    expect(board[2]).toMatchObject({ region: 'graph', startX: 520, endX: 960 });
+    expect(board[0]).toMatchObject({ region: 'reference', x: 60, y: 300, width: 400, height: 80 });
+    expect(board[1]).toMatchObject({ region: 'work', x: 700, y: 40, width: 400, height: 80 });
+    expect(board[2]).toMatchObject({
+      region: 'graph',
+      startX: 100,
+      startY: 480,
+      endX: 990,
+      endY: 480,
+    });
   });
 
   it('F-REG-03: an unknown region is dropped and logged only; the drawing stays', () => {
@@ -634,10 +656,18 @@ describe('g5.v16 guard: regions (DG4-L6 T4, prep §3.5)', () => {
     expect(checkLectureBoardPhase(out, { profile: 'g5.v16' })).toEqual([]);
   });
 
-  it('without regions the spacing is exactly the default profile’s', () => {
+  // Expandable whiteboard P2a (plan v1.4 §4.4.2): the g5.v16 guard no longer spaces stacked
+  // lines, so two formulas written at the same y 120 both stay there. The default profile
+  // is unchanged and still moves the second one to 200. Was: the two outputs were equal.
+  it('without regions nothing is spaced; the default profile still spaces the second line', () => {
     const input = [speech('S0'), latex('y = 1'), latex('y = 2'), speech('S1')];
     const strip = (actions: readonly Action[]) =>
       actions.map(({ id: _id, ...rest }) => rest as Record<string, unknown>);
-    expect(strip(run(input).out)).toEqual(strip(normalizeLectureBoard(input, { eligible: true })));
+    const byDefault = strip(normalizeLectureBoard(input, { eligible: true }));
+    expect(byDefault.find((a) => a.latex === 'y = 2')).toMatchObject({ y: 200 });
+    // Apart from that one y the two profiles build the same Actions.
+    expect(strip(run(input).out)).toEqual(
+      byDefault.map((a) => (a.latex === 'y = 2' ? { ...a, y: 120 } : a)),
+    );
   });
 });
