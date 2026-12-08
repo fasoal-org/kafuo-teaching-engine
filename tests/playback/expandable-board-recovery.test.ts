@@ -401,17 +401,11 @@ describe('a draft that does not agree with the fold', () => {
     failingReplay(r, 'erase');
     expect(await r.engine.jumpToAction(6, { autoplay: true })).toBe(true);
     await settle();
-    // One write creates the record. The only later write is its `navigable` flag, which
-    // follows the engine's mode and is written directly (plan §4.11, "What is not checked").
-    const boardOf = (write: (typeof r.writes)[number]) => ({
-      id: write?.whiteboard.id,
-      open: write?.open,
-      failed: write?.failed,
-      drawings: write?.whiteboard.elements.length,
-    });
-    const failedBoard = { id: r.writes[0]!.whiteboard.id, open: false, failed: true, drawings: 0 };
-    expect(r.writes.map(boardOf)).toEqual([failedBoard, failedBoard]);
-    expect(r.writes.map((write) => write?.navigable)).toEqual([undefined, false]);
+    // Exactly one store write for the board: the failed record. Nothing writes to it again,
+    // not even the flag that follows the engine's mode.
+    expect(r.writes).toHaveLength(1);
+    const failed = r.writes[0];
+    expect(r.record()).toBe(failed);
     expect(r.record()).toMatchObject({
       sceneId: 'scene-1',
       runtime: 'expandable',
@@ -425,9 +419,9 @@ describe('a draft that does not agree with the fold', () => {
     await vi.advanceTimersByTimeAsync(5000);
     expect(r.spoken.map((entry) => entry.text.split(' ')[0])).toEqual(['s2', 's3']);
     expect(r.executed.filter((entry) => !entry.replay)).toEqual([]);
-    // The lecture ended (idle): the flag follows the mode once more, and nothing else changed.
-    expect(r.writes.map(boardOf)).toEqual([failedBoard, failedBoard, failedBoard]);
-    expect(r.writes.map((write) => write?.navigable)).toEqual([undefined, false, true]);
+    // The lecture ended (idle), and the store still holds that one write.
+    expect(r.writes).toHaveLength(1);
+    expect(r.record()).toBe(failed);
     expect(r.record()).toMatchObject({ open: false, failed: true });
     expect(r.elementIds()).toEqual([]);
     expect(shown(r).visible).toBe(false);
@@ -454,6 +448,7 @@ describe('a draft that does not agree with the fold', () => {
     const r = run(scene());
     failingReplay(r, 'erase');
     expect(await r.engine.jumpToAction(6, { autoplay: false })).toBe(true);
+    expect(r.writes).toHaveLength(1);
     expect(r.record()).toMatchObject({ failed: true });
     r.dropped.when = null;
     expect(await r.engine.jumpToAction(6, { autoplay: false })).toBe(true);

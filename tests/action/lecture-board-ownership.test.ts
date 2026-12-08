@@ -30,6 +30,7 @@ import {
   lectureBoardFailed,
   lectureBoardOwnedBy,
   lectureBoardRereadRefused,
+  lectureBoardTakes,
   openLectureBoard,
   publishLectureBoard,
   raiseLectureBoardEpoch,
@@ -452,31 +453,126 @@ describe('taking a board again after an adoption in place', () => {
 });
 
 describe('a refused re-read', () => {
-  it('raises the epoch only while an engine drives a board lifetime of the expandable runtime', () => {
+  it('raises the epoch only while an engine drives a board lifetime of the expandable runtime for that scene', () => {
     const before = lectureBoardEpoch();
-    lectureBoardRereadRefused();
+    lectureBoardRereadRefused(SCENE);
     expect(lectureBoardEpoch()).toBe(before);
-    const first = registerExpandableLectureBoard();
-    const second = registerExpandableLectureBoard();
-    lectureBoardRereadRefused();
+    const first = registerExpandableLectureBoard(() => SCENE);
+    const second = registerExpandableLectureBoard(() => SCENE);
+    lectureBoardRereadRefused(SCENE);
+    // Once, however many engines drive that scene.
     expect(lectureBoardEpoch()).toBe(before + 1);
     first();
     first(); // taken back once only
-    lectureBoardRereadRefused();
+    lectureBoardRereadRefused(SCENE);
     expect(lectureBoardEpoch()).toBe(before + 2);
     second();
-    lectureBoardRereadRefused();
+    lectureBoardRereadRefused(SCENE);
     expect(lectureBoardEpoch()).toBe(before + 2);
   });
 
+  it('acts for its own scene only: a refusal for another scene changes nothing', () => {
+    const release = registerExpandableLectureBoard(() => 'scene-y');
+    const before = lectureBoardEpoch();
+    lectureBoardRereadRefused('scene-x');
+    lectureBoardRereadRefused(SCENE);
+    expect(lectureBoardEpoch()).toBe(before);
+    lectureBoardRereadRefused('scene-y');
+    expect(lectureBoardEpoch()).toBe(before + 1);
+    release();
+  });
+
+  it('asks the engine for its scene each time: an engine that went on to another scene is found there', () => {
+    let playing = 'scene-1';
+    const release = registerExpandableLectureBoard(() => playing);
+    const before = lectureBoardEpoch();
+    playing = 'scene-2';
+    lectureBoardRereadRefused('scene-1');
+    expect(lectureBoardEpoch()).toBe(before);
+    lectureBoardRereadRefused('scene-2');
+    expect(lectureBoardEpoch()).toBe(before + 1);
+    release();
+  });
+
+  it('a registration that was never taken back raises nothing for any scene but its own', () => {
+    // An engine of scene X was dropped without a stop. Scene Y plays, on either runtime.
+    const leaked = registerExpandableLectureBoard(() => 'scene-x');
+    const before = lectureBoardEpoch();
+    lectureBoardRereadRefused('scene-y');
+    expect(lectureBoardEpoch()).toBe(before);
+    leaked();
+  });
+
+  it('an engine that cannot say its scene is passed over', () => {
+    const broken = registerExpandableLectureBoard(() => {
+      throw new Error('no scene');
+    });
+    const nowhere = registerExpandableLectureBoard(() => null);
+    const before = lectureBoardEpoch();
+    expect(() => lectureBoardRereadRefused(SCENE)).not.toThrow();
+    expect(lectureBoardEpoch()).toBe(before);
+    broken();
+    nowhere();
+  });
+
   it('makes every token of the lifetime stale, and keeps the record', () => {
-    const release = registerExpandableLectureBoard();
+    const release = registerExpandableLectureBoard(() => SCENE);
     const owner = openOwned();
     const kept = record();
-    lectureBoardRereadRefused();
+    lectureBoardRereadRefused(SCENE);
     addLectureBoardElement(text('late'), { token: owner });
     setLectureBoardView(400, 0, owner);
     expect(record()).toBe(kept);
     release();
+  });
+});
+
+describe('whether an operation still has a lifetime to act for', () => {
+  it('its lifetime owns the store’s board, or no board exists yet under its epoch', () => {
+    const fresh = tokenNow();
+    // No board yet: an operation of the epoch now has one to open.
+    expect(lectureBoardTakes(fresh)).toBe(true);
+    const owner = openOwned(fresh);
+    expect(lectureBoardTakes(owner)).toBe(true);
+    expect(lectureBoardTakes({ ...owner, generation: owner.generation + 1 })).toBe(true);
+    // Another lifetime's token, with a board in the store or without one.
+    expect(lectureBoardTakes({ ...owner, epoch: owner.epoch - 1 })).toBe(false);
+    raiseLectureBoardEpoch(); // a refused release: the record stays
+    expect(lectureBoardTakes(owner)).toBe(false);
+    endLectureBoard();
+    expect(lectureBoardTakes(owner)).toBe(false);
+    expect(lectureBoardTakes(tokenNow())).toBe(true);
+  });
+
+  it('a board that failed, and a board of the legacy runtime, take nothing', () => {
+    const owner = openOwned();
+    failLectureBoard(owner, { code: 'WB_PLAYBACK_ACTION_FAILED' });
+    expect(lectureBoardTakes(owner)).toBe(false);
+    expect(lectureBoardTakes(tokenNow())).toBe(false);
+    endLectureBoard();
+    openLectureBoard(SCENE);
+    expect(lectureBoardTakes(tokenNow())).toBe(false);
+  });
+});
+
+describe('the failure transition when a subscriber of the store throws', () => {
+  it('the board is failed, the epoch is raised and the line is written all the same', () => {
+    const owner = openOwned();
+    const epoch = lectureBoardEpoch();
+    const unsubscribe = useCanvasStore.subscribe((state, before) => {
+      if (state.lectureBoard?.failed && !before.lectureBoard?.failed) {
+        throw new Error('a subscriber threw');
+      }
+    });
+    expect(() => failLectureBoard(owner, { code: 'WB_PLAYBACK_ACTION_FAILED', index: 2 })).toThrow(
+      'a subscriber threw',
+    );
+    unsubscribe();
+    // The store held the failed record before it told the subscriber.
+    expect(record()).toMatchObject({ failed: true });
+    expect(lectureBoardEpoch()).toBe(epoch + 1);
+    expect(mocks.warn.mock.calls).toEqual([
+      ['WB_PLAYBACK_ACTION_FAILED', { sceneId: SCENE, index: 2 }],
+    ]);
   });
 });

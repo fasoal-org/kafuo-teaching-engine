@@ -31,6 +31,7 @@ vi.mock('@/lib/action/lecture-board', async (importOriginal) => {
     lectureBoardFailed: spied('lectureBoardFailed', actual.lectureBoardFailed),
     lectureBoardOwnedBy: spied('lectureBoardOwnedBy', actual.lectureBoardOwnedBy),
     lectureBoardCreatedBy: spied('lectureBoardCreatedBy', actual.lectureBoardCreatedBy),
+    lectureBoardTakes: spied('lectureBoardTakes', actual.lectureBoardTakes),
     raiseLectureBoardEpoch: spied('raiseLectureBoardEpoch', actual.raiseLectureBoardEpoch),
     reownLectureBoard: spied('reownLectureBoard', actual.reownLectureBoard),
     registerExpandableLectureBoard: spied(
@@ -163,14 +164,14 @@ describe('the legacy runtime', () => {
     // A released scene the engine refuses: its step's drawings are still landing.
     expect(engine.adoptScene({ ...played, actions: [...actions, speech('s4')] })).toBe(false);
     mark('a release the engine refuses');
-    lectureBoardRereadRefused();
+    lectureBoardRereadRefused('scene-1');
     mark('a refused re-read');
     // To 9,000: the last sentence (8,490 … 9,490) is spoken, and no step is landing.
     await vi.advanceTimersByTimeAsync(7000);
     // A released scene the engine adopts in place.
     expect(engine.adoptScene({ ...played, actions: [...actions, speech('s4')] })).toBe(true);
     mark('a release the engine adopts');
-    lectureBoardRereadRefused();
+    lectureBoardRereadRefused('scene-1');
     mark('a refused re-read, again');
     await engine.jumpToAction(4, { autoplay: true });
     mark('a seek');
@@ -270,7 +271,7 @@ describe('the legacy runtime', () => {
     await vi.advanceTimersByTimeAsync(9000); // the last sentence: no step is landing
     const epoch = lectureBoardEpoch();
     const kept = r.record();
-    lectureBoardRereadRefused();
+    lectureBoardRereadRefused('scene-1');
     expect(r.engine.adoptScene({ ...r.scene, actions: [...scene(), speech('s4')] })).toBe(true);
     expect(lectureBoardEpoch()).toBe(epoch);
     expect(r.record()).toBe(kept);

@@ -342,6 +342,25 @@ describe('a re-read that delivers nothing', () => {
     },
   );
 
+  it.each([401, 403, 404])(
+    'a re-read of another scene refused with %s changes nothing for the scene that plays',
+    async (status) => {
+      // The entry re-read of a held scene X is not awaited. Its answer arrives after the
+      // learner has moved on: the engine that plays is another scene's.
+      net.replies = ['held'];
+      await mount();
+      const epoch = lectureBoardEpoch();
+      heldScene = { ...heldScene, id: 'scene-x' } as Scene;
+      net.replies = [status];
+      await enter({}, 'scene-x');
+      expect(net.reads).toBe(2);
+      expect(lectureBoardEpoch()).toBe(epoch);
+      expect(steps).toEqual([]);
+      // The scene that plays is not touched: its lecture goes on.
+      expect(r.engine.getMode()).toBe('playing');
+    },
+  );
+
   it.each([
     ['a server error', 500 as Reply],
     ['a gateway error', 503 as Reply],

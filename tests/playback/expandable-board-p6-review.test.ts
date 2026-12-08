@@ -238,15 +238,40 @@ describe('finding 1: nothing is dispatched beside a reconstruction in slices', (
     expect(r.spoken.map((entry) => entry.text)).toEqual([opening]);
   });
 
-  it('a released scene in the window is refused: the seek is dropped with its draft', async () => {
+  it('a released scene in the window is refused: the draft is dropped, and the engine is left at the seek’s destination', async () => {
+    // Playing, a seek, then the release. The engine refuses it (a rebuild is running), and
+    // its owner rebuilds the engine on the released scene right afterwards. Until then
+    // the engine is not left at action 0 in mode `playing` with nothing running.
     const r = run(long);
-    const jump = r.engine.jumpToAction(last, { autoplay: false });
+    r.engine.start();
+    await vi.advanceTimersByTimeAsync(100); // the opening line is spoken
+    r.writes.length = 0;
+    const jump = r.engine.jumpToAction(last);
     await vi.advanceTimersByTimeAsync(2);
     expect(r.engine.adoptScene({ ...r.scene, actions: [...long] } as Scene)).toBe(false);
     await vi.advanceTimersByTimeAsync(50);
-    expect(await jump).toBe(false);
+    // The seek was not taken over by anything: it completes, with no board.
+    expect(await jump).toBe(true);
     expect(r.writes).toEqual([]);
+    expect(r.record()).toBeNull();
     expect(lines()).toEqual([]);
+    // The position: the destination's line was reported, the cursor has passed its step
+    // and its sentence, and that sentence is being spoken.
+    expect(r.engine.getMode()).toBe('playing');
+    expect(r.progress.some((snapshot) => snapshot.actionIndex === last)).toBe(true);
+    expect(r.engine.getSnapshot().actionIndex).toBe(last + 1);
+    expect(r.spoken.map((entry) => entry.text)).toEqual([opening, line]);
+    // And the lecture goes on from there. The sentence is read for 2,000 ms; the clear
+    // finds no board; the close waits its own 700 ms; then the closing line.
+    await vi.advanceTimersByTimeAsync(2600);
+    expect(r.spoken.map((entry) => entry.text)).toEqual([opening, line]);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(r.spoken.map((entry) => entry.text)).toEqual([
+      opening,
+      line,
+      (long[sentences[sentences.length - 1]!] as unknown as { text: string }).text,
+    ]);
+    expect(r.writes).toEqual([]);
   });
 });
 

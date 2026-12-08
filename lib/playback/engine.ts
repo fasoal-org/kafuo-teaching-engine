@@ -60,6 +60,7 @@ import {
   lectureBoardEpoch,
   lectureBoardFailed,
   lectureBoardOwnedBy,
+  lectureBoardTakes,
   lectureBoardWindowHeight,
   legacyLectureBoardRuntime,
   publishLectureBoard,
@@ -274,11 +275,19 @@ interface ExpandableBoardLifetime {
 
 /**
  * A reconstruction in progress. It is owned by its token, not by the playback generation.
- * A seek, a stop, an interrupt, a slide change or a release makes the token stale, and
- * the draft is then dropped. Nothing is dispatched beside it.
+ * A seek, a stop, an interrupt, a slide change, a release or a refused re-read makes the
+ * token stale, and the draft is then dropped. Nothing is dispatched beside it.
  */
 interface BoardReconstruction {
   token: LectureBoardToken;
+  /**
+   * Where the lecture stands once the reconstruction is over: the cursor (where the
+   * destination's step starts) and the destination's line. The engine's own cursor is 0
+   * while a seek's reconstruction runs, so whatever takes the lecture over in that window
+   * reads the position here.
+   */
+  cursor: number;
+  line: number;
   /**
    * The reconstruction of a seek: the engine's own work was cancelled when it started, so
    * a pause, a resume or a play that comes while it runs only changes `play`.
@@ -688,8 +697,25 @@ export class PlaybackEngine {
     let play = autoplay;
     if (expandable) {
       if (rebuild) {
-        const rebuilt = await this.reconstructLectureBoard(expandable, actions, cursor, autoplay);
-        if (rebuilt === null) return false;
+        const rebuilt = await this.reconstructLectureBoard(
+          expandable,
+          actions,
+          cursor,
+          autoplay,
+          true,
+          actionIndex,
+        );
+        // Another seek, a stop, an interrupt or a slide change has taken the lecture over.
+        // Anything else that cancelled the rebuild (a release the engine refused, a refused
+        // re-read) has not: this seek still owns the cursor, and goes on at its
+        // destination. The board is then absent for the rest of this lifetime.
+        if (
+          !this.isCurrentGeneration(generation) ||
+          this.expandable !== expandable ||
+          !this.actionEngine.lectureSceneIsCurrent()
+        ) {
+          return false;
+        }
         play = rebuilt.play;
       }
     } else {
@@ -717,7 +743,11 @@ export class PlaybackEngine {
     this.actionEngine.setEffectSpeed(speed);
     // GTP V1.1 E-review M1: the lecture board's waits count, and an unbounded wait (an
     // activity, a learner pause, a discussion, a video) ends a capped effect.
-    const mediaOf = (a: Action, index: number) => actionMediaMs(a, speed, { actions, index });
+    // A reference is an entry of its step on the expandable runtime only: there a drawing
+    // before one lands while the step's speech plays; on the legacy runtime it is awaited.
+    const references = expandable !== null;
+    const mediaOf = (a: Action, index: number) =>
+      actionMediaMs(a, speed, { actions, index, references });
     for (const alive of effectsAliveAt(actions, actionIndex, mediaOf)) {
       this.actionEngine.execute(actions[alive.index], {
         effectLifetime: this.effectLifetimeOptions(alive.lifetime),
@@ -1008,6 +1038,11 @@ export class PlaybackEngine {
     // Expandable runtime: an interrupt leaves `playing`, so the view goes to the viewer. It
     // is written before the fence: after it nothing writes to this record again.
     if (this.expandable) this.guardBoard(this.expandable, () => this.presentCamera(true));
+    // Expandable runtime: a question takes the lecture over from a reconstruction that is
+    // still running. The cursor is 0 while a seek rebuilds the board, so the position the
+    // question returns to is the one the seek was going to.
+    const seeking = this.reconstruction?.seek ? this.reconstruction : null;
+    this.reconstruction = null;
     fenceLectureBoard();
     if (this.mode === 'playing' || this.mode === 'paused') {
       // Save lecture state BEFORE stopping audio — actionIndex was already
@@ -1016,7 +1051,7 @@ export class PlaybackEngine {
       // position (e.g. live → paused → new message).
       if (this.savedSceneIndex === null) {
         this.savedSceneIndex = this.sceneIndex;
-        this.savedActionIndex = Math.max(0, this.actionIndex - 1);
+        this.savedActionIndex = Math.max(0, (seeking ? seeking.cursor : this.actionIndex) - 1);
         // D1-review M1: an open recheck, or one armed and not yet played (paused right
         // after the decision), is re-armed by the return (read before the wait is cleared).
         this.savedRecheck = this.currentActivity?.after ?? this.armedRecheck;
@@ -1950,7 +1985,7 @@ export class PlaybackEngine {
         presented: (frame) => this.boardFramePresented(lifetime, frame),
         ended: (boardId) => this.boardPresentationEnded(lifetime, boardId),
       }),
-      unregister: registerExpandableLectureBoard(),
+      unregister: registerExpandableLectureBoard(() => this.scenes[this.sceneIndex]?.id ?? null),
     };
     this.expandable = lifetime;
     return lifetime;
@@ -2033,8 +2068,15 @@ export class PlaybackEngine {
   /**
    * One line for a board event of playback: its code, the scene, the action's position and
    * type. Never board text, a formula, narration or anything of a student.
+   *
+   * A lifetime that is no longer the current one logs nothing, though the engine may still
+   * be dispatching its list (a release the engine refused, a refused re-read, an engine
+   * that was dropped without a stop): the line is written only while the store's board is
+   * this lifetime's own, or no board exists yet under the epoch this lifetime runs under.
    */
   private logBoard(code: string, index?: number, type?: string, rule?: string): void {
+    const lifetime = this.expandable;
+    if (lifetime && !lectureBoardTakes(this.boardToken(lifetime))) return;
     log.warn(code, {
       sceneId: this.scenes[this.sceneIndex]?.id ?? null,
       ...(index !== undefined ? { index } : {}),
@@ -2047,6 +2089,11 @@ export class PlaybackEngine {
    * A board failure: the failure transition, with the token of the operation that failed.
    * A stale token changes nothing and logs nothing. The lesson is not touched: narration,
    * audio and cursor go on.
+   *
+   * It never throws. Every caller is on a path the lesson waits on or follows (the end of
+   * an awaited wait, the start of a step's speech, the end of a seek), so a transition that
+   * throws itself (the store write runs every subscriber of the store) ends here: nothing
+   * more can be done for the board, and the caller goes on.
    */
   private failBoard(
     token: LectureBoardToken,
@@ -2054,19 +2101,24 @@ export class PlaybackEngine {
     index?: number,
     type?: string,
   ): void {
-    const failed = failLectureBoard(
-      token,
-      {
-        code,
-        ...(index !== undefined ? { index } : {}),
-        ...(type !== undefined ? { type } : {}),
-      },
-      this.actionEngine.lectureSceneIsCurrent(),
-    );
-    const camera = this.expandable?.camera;
-    if (failed && camera) {
-      camera.queue.length = 0;
-      camera.pending = null;
+    try {
+      const failed = failLectureBoard(
+        token,
+        {
+          code,
+          ...(index !== undefined ? { index } : {}),
+          ...(type !== undefined ? { type } : {}),
+        },
+        this.actionEngine.lectureSceneIsCurrent(),
+      );
+      const camera = this.expandable?.camera;
+      if (failed && camera) {
+        camera.queue.length = 0;
+        camera.pending = null;
+      }
+    } catch {
+      // The transition threw after it raised the epoch: no operation of this lifetime
+      // writes any more, which is all the lesson needs of it.
     }
   }
 
@@ -2080,11 +2132,7 @@ export class PlaybackEngine {
     try {
       run();
     } catch {
-      try {
-        this.failBoard(this.boardToken(lifetime), 'WB_PLAYBACK_ACTION_FAILED');
-      } catch {
-        // Nothing is left to do for the board; the lesson goes on.
-      }
+      this.failBoard(this.boardToken(lifetime), 'WB_PLAYBACK_ACTION_FAILED');
     }
   }
 
@@ -2126,31 +2174,40 @@ export class PlaybackEngine {
     awaited: boolean,
   ): Promise<void> {
     const token = this.boardToken(lifetime);
-    let run: Promise<void>;
+    const fail = (code: LectureBoardFailure['code']): void =>
+      this.failBoard(token, code, index, action.type);
+    let settled: Promise<void>;
     try {
-      run = Promise.resolve(
+      // The rejection handler is attached in the same statement that starts the operation:
+      // whatever throws afterwards, a rejection that arrives later is never left unhandled.
+      settled = Promise.resolve(
         this.actionEngine.execute(action, {
           ...options,
           expandable: this.expandableOperation(lifetime, token),
         }),
-      );
+      ).catch(() => fail('WB_PLAYBACK_ACTION_FAILED'));
       this.writeBoardRecord(lifetime, token);
     } catch {
-      this.failBoard(token, 'WB_PLAYBACK_ACTION_FAILED', index, action.type);
+      fail('WB_PLAYBACK_ACTION_FAILED');
       return Promise.resolve();
     }
-    const settled = run.catch(() => {
-      this.failBoard(token, 'WB_PLAYBACK_ACTION_FAILED', index, action.type);
-    });
     if (!awaited) return settled;
+    // The bound is worked out before the wait starts, so nothing can throw inside it.
+    let boundMs = BOARD_OPERATION_MARGIN_MS;
+    try {
+      boundMs = this.boardOperationBoundMs(action, index);
+    } catch {
+      boundMs = BOARD_OPERATION_MARGIN_MS;
+    }
     return new Promise((resolve) => {
-      const timer = setTimeout(
-        () => {
-          this.failBoard(token, 'WB_PLAYBACK_ACTION_TIMEOUT', index, action.type);
+      const timer = setTimeout(() => {
+        // The lecture goes on at the bound whatever the transition does.
+        try {
+          fail('WB_PLAYBACK_ACTION_TIMEOUT');
+        } finally {
           resolve();
-        },
-        this.boardOperationBoundMs(action, index),
-      );
+        }
+      }, boundMs);
       void settled.then(() => {
         clearTimeout(timer);
         resolve();
@@ -2168,7 +2225,7 @@ export class PlaybackEngine {
     const nominal =
       action.type === 'wb_clear'
         ? wbClearMs(lectureBoardElements()?.length ?? 0)
-        : actionMediaMs(action, speed, { actions, index }) / speed;
+        : actionMediaMs(action, speed, { actions, index, references: true }) / speed;
     return (Number.isFinite(nominal) ? nominal : 0) + BOARD_OPERATION_MARGIN_MS;
   }
 
@@ -2186,6 +2243,8 @@ export class PlaybackEngine {
    * into a board another engine drives.
    */
   private setBoardNavigable(lifetime: ExpandableBoardLifetime): void {
+    // A failed board is never shown, so nothing is written to it again: not even this flag.
+    if (lectureBoardFailed()) return;
     if (lectureBoardCreatedBy(this.boardToken(lifetime))) {
       setLectureBoardNavigable(this.mode !== 'playing');
     }
@@ -2822,14 +2881,17 @@ export class PlaybackEngine {
    * two agree, one store write publishes the board, owned by the reconstruction's token.
    *
    * The reconstruction is one operation with one token. A token that goes stale (another
-   * seek, a stop, an interrupt, a slide change, a release) drops the draft: nothing is
-   * published, nothing is logged, and null is returned. A replayed operation that throws,
+   * seek, a stop, an interrupt, a slide change, a release, a refused re-read) drops the
+   * draft: nothing is published and nothing is logged. A replayed operation that throws,
    * rejects or passes its bound, and a draft that does not agree with the fold, are a
    * board failure: the draft is dropped and an empty, closed, failed board is published,
    * so nothing of this lifetime can open one. The destination sentence plays all the same.
    *
-   * While it runs nothing is dispatched beside it. Returns what came in meanwhile:
-   * whether the lecture plays on at its end, and whether a dispatch was held back.
+   * While it runs nothing is dispatched beside it. It always ends with an answer: whether
+   * the lecture plays on at its end, and whether a dispatch was held back. It does not
+   * decide who has the cursor afterwards. The caller does: a new seek, a stop, an interrupt
+   * and a slide change have taken the lecture over; anything else that made the token stale
+   * has not, and the caller then goes on at the destination with no board.
    */
   private async reconstructLectureBoard(
     lifetime: ExpandableBoardLifetime,
@@ -2837,16 +2899,26 @@ export class PlaybackEngine {
     cursor: number,
     play: boolean,
     seek = true,
-  ): Promise<{ play: boolean; blocked: boolean } | null> {
+    line = cursor,
+  ): Promise<{ play: boolean; blocked: boolean }> {
     const stored = actions as unknown as BoardOperation[];
     const token = this.boardToken(lifetime);
-    const reconstruction: BoardReconstruction = { token, seek, play, blocked: false };
+    const reconstruction: BoardReconstruction = {
+      token,
+      cursor,
+      line,
+      seek,
+      play,
+      blocked: false,
+    };
     this.reconstruction = reconstruction;
     const stale = (): boolean =>
       this.reconstruction !== reconstruction ||
       this.expandable !== lifetime ||
       token.epoch !== lectureBoardEpoch() ||
       !this.actionEngine.lectureSceneIsCurrent();
+    /** What came in while it ran. The draft, if any, is dropped with this frame. */
+    const ended = () => ({ play: reconstruction.play, blocked: reconstruction.blocked });
     const draft = createLectureBoardDraft();
     let failedAt: { index?: number; type?: string } | null = null;
     try {
@@ -2859,7 +2931,7 @@ export class PlaybackEngine {
       const skippedUnnamed = new Set<object>();
       let replayed = 0;
       for (let i = 0; i < cursor; i++) {
-        if (stale()) return null;
+        if (stale()) return ended();
         const action = actions[i]!;
         failedAt = { index: i, type: action.type };
         const before = beside;
@@ -2884,7 +2956,7 @@ export class PlaybackEngine {
         }
         if (replayed > 0 && replayed % BOARD_REPLAY_SLICE === 0) {
           await yieldToEventLoop();
-          if (stale()) return null;
+          if (stale()) return ended();
         }
         replayed += 1;
         const state = beside;
@@ -2904,7 +2976,7 @@ export class PlaybackEngine {
           ),
           BOARD_OPERATION_MARGIN_MS,
         );
-        if (stale()) return null;
+        if (stale()) return ended();
         // A replayed operation that does not end is a board failure, like one that throws.
         if (!settled) throw new Error('a replayed board operation passed its bound');
         if (action.type.startsWith('wb_draw_')) {
@@ -2938,7 +3010,7 @@ export class PlaybackEngine {
         // What a later delete or clear removed is no longer on the board in the state either.
         for (const id of skipped) if (!beside.live.has(id)) skipped.delete(id);
       }
-      if (stale()) return null;
+      if (stale()) return ended();
       failedAt = {};
       const fold = boardStateAt(stored, cursor, lifetime.window);
       lifetime.state = fold;
@@ -2949,7 +3021,7 @@ export class PlaybackEngine {
       }
     } catch {
       // The replay threw: a board failure, unless a newer operation owns the board by now.
-      if (stale()) return null;
+      if (stale()) return ended();
       failedAt ??= {};
     } finally {
       if (this.reconstruction === reconstruction) this.reconstruction = null;
@@ -3047,15 +3119,19 @@ export class PlaybackEngine {
         this.mode === 'playing',
         false,
       );
-      if (rebuilt === null) return;
       blocked = rebuilt.blocked;
       // The mode may have changed meanwhile: the flag that follows it is set again.
       this.setBoardNavigable(lifetime);
     } catch {
       this.failBoard(this.boardToken(lifetime), 'WB_PLAYBACK_REPLAY_FAILED');
     }
-    // What was asked for while the board was rebuilt is done now.
-    if (blocked && this.mode === 'playing') void this.processNext();
+    // What was asked for while the board was rebuilt is done now, whatever ended the
+    // rebuild: the lecture never waits for a dispatch that was held back. A stop has ended
+    // this lifetime, and a seek or a question has changed the mode or holds the dispatch
+    // itself.
+    if (blocked && this.expandable === lifetime && this.mode === 'playing') {
+      void this.processNext();
+    }
   }
 
   // ==================== Browser Native TTS ====================

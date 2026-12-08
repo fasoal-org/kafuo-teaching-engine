@@ -447,6 +447,17 @@ export function lectureBoardOwnedBy(token: LectureBoardToken): boolean {
 }
 
 /**
+ * Whether an operation under `token` still has a lifetime to act for: the store's board is
+ * the one its lifetime owns, or the store holds none and the token's epoch is the epoch
+ * now. An operation of a lifetime that is no longer the current one has neither (the
+ * lifetime ended, or a release or a refused re-read raised the epoch under it): it draws
+ * nothing and logs nothing.
+ */
+export function lectureBoardTakes(token: LectureBoardToken): boolean {
+  return current() === null ? token.epoch === epoch : lectureBoardOwnedBy(token);
+}
+
+/**
  * Whether the store's lecture board is the one the lifetime of `token` created, published
  * or took again: its owner has the token's epoch and scene. Unlike
  * {@link lectureBoardOwnedBy} it does not look at the epoch now, so it stays true after a
@@ -526,55 +537,76 @@ export function failLectureBoard(
     return false;
   }
   epoch += 1;
-  write(
-    board
-      ? { ...board, failed: true, clearing: false }
-      : {
-          sceneId: token!.sceneId,
-          whiteboard: emptyWhiteboard(),
-          open: false,
-          clearing: false,
-          minimized: false,
-          settle: 0,
-          runtime: 'expandable',
-          extent: BOARD_BASE.height,
-          view: 0,
-          owner: token!,
-          failed: true,
-        },
-  );
-  log.warn(failure.code, {
-    sceneId: token?.sceneId ?? board?.sceneId ?? null,
-    ...(failure.index !== undefined ? { index: failure.index } : {}),
-    ...(failure.type !== undefined ? { type: failure.type } : {}),
-  });
+  try {
+    write(
+      board
+        ? { ...board, failed: true, clearing: false }
+        : {
+            sceneId: token!.sceneId,
+            whiteboard: emptyWhiteboard(),
+            open: false,
+            clearing: false,
+            minimized: false,
+            settle: 0,
+            runtime: 'expandable',
+            extent: BOARD_BASE.height,
+            view: 0,
+            owner: token!,
+            failed: true,
+          },
+    );
+  } finally {
+    // The store holds the failed record before it tells its subscribers, so the line is
+    // written even when one of them throws on this write.
+    log.warn(failure.code, {
+      sceneId: token?.sceneId ?? board?.sceneId ?? null,
+      ...(failure.index !== undefined ? { index: failure.index } : {}),
+      ...(failure.type !== undefined ? { type: failure.type } : {}),
+    });
+  }
   return true;
 }
 
-let expandableDrivers = 0;
+/** The engines that drive a board lifetime of the expandable runtime: each says its scene. */
+const expandableDrivers = new Set<() => string | null>();
 
 /**
- * An engine says it drives a board lifetime of the expandable runtime. Returns the call
- * that takes it back when that lifetime ends.
+ * An engine says it drives a board lifetime of the expandable runtime. `sceneId` answers
+ * the scene the engine plays when it is asked, so an engine that goes on to another scene
+ * is found under that one. Returns the call that takes the registration back when the
+ * lifetime ends.
  */
-export function registerExpandableLectureBoard(): () => void {
-  expandableDrivers += 1;
-  let registered = true;
+export function registerExpandableLectureBoard(sceneId: () => string | null): () => void {
+  expandableDrivers.add(sceneId);
   return () => {
-    if (!registered) return;
-    registered = false;
-    expandableDrivers -= 1;
+    expandableDrivers.delete(sceneId);
   };
 }
 
 /**
- * A re-read of a held scene was refused: access has ended. Nothing was delivered and the
- * store is not swapped. When an engine drives a board lifetime of the expandable runtime,
- * the epoch is raised at once, so no board operation still in flight writes after this.
- * On the legacy runtime it changes nothing.
+ * The re-read of the held scene `sceneId` was refused: access has ended. Nothing was
+ * delivered and the store is not swapped. When an engine drives a board lifetime of the
+ * expandable runtime for that scene, the epoch is raised at once, so no board operation
+ * still in flight writes after this.
+ *
+ * It acts for that scene only. A refusal that arrives after the learner has moved on to
+ * another scene changes nothing there, and a registration that was never taken back (an
+ * engine dropped without a stop) raises nothing for any scene but its own. On the legacy
+ * runtime it changes nothing.
  */
-export function lectureBoardRereadRefused(): void {
-  if (expandableDrivers > 0) epoch += 1;
+export function lectureBoardRereadRefused(sceneId: string): void {
+  for (const driven of expandableDrivers) {
+    let scene: string | null = null;
+    try {
+      scene = driven();
+    } catch {
+      scene = null;
+    }
+    if (scene === sceneId) {
+      epoch += 1;
+      return;
+    }
+  }
 }
 
 // ==================== What the canvas presents (expandable runtime) ====================

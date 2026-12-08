@@ -657,9 +657,8 @@ describe('a reconstruction in slices', () => {
       },
     ],
     ['a question', (r: Run) => r.engine.handleUserInterrupt('why?')],
-    ['a refused re-read', () => lectureBoardRereadRefused()],
   ])(
-    '%s during a reconstruction: nothing is published, nothing fails, nothing is logged',
+    '%s during a reconstruction takes the lecture over: nothing is published, nothing fails, nothing is logged',
     async (_name, event) => {
       const r = run(long);
       const jump = r.engine.jumpToAction(last, { autoplay: false });
@@ -673,20 +672,61 @@ describe('a reconstruction in slices', () => {
     },
   );
 
-  it('a released scene that arrives during a reconstruction is refused, and its draft is dropped', async () => {
+  // What cancels the rebuild without taking the lecture over. The seek still owns the
+  // cursor, so it goes on at its destination; the board is absent for the rest of the
+  // lifetime. A refused release is followed by the chrome root rebuilding the engine on
+  // the released scene; until it does, the engine stands at a defined place.
+  it.each([
+    ['a refused re-read of the scene', () => lectureBoardRereadRefused('scene-1')],
+    [
+      'a released scene, which the engine refuses',
+      (r: Run) => {
+        const before = lectureBoardEpoch();
+        expect(r.engine.adoptScene({ ...r.scene, actions: [...long] } as Scene)).toBe(false);
+        // The epoch was raised before the refusal: the draft's token is stale.
+        expect(lectureBoardEpoch()).toBe(before + 1);
+      },
+    ],
+  ])(
+    '%s during a reconstruction drops the draft, and the seek goes on at its destination with no board',
+    async (_name, event) => {
+      const r = run(long);
+      const jump = r.engine.jumpToAction(last, { autoplay: false });
+      await vi.advanceTimersByTimeAsync(2);
+      event(r);
+      await vi.advanceTimersByTimeAsync(50);
+      expect(await jump).toBe(true);
+      // Nothing was published, failed or logged.
+      expect(r.writes).toEqual([]);
+      expect(r.record()).toBeNull();
+      expect(lines()).toEqual([]);
+      // The engine stands at the destination, as after any paused seek.
+      expect(r.engine.getMode()).toBe('idle');
+      expect(r.engine.getSnapshot().actionIndex).toBe(last);
+      expect(r.progress.map((snapshot) => snapshot.actionIndex)).toEqual([last]);
+      // Play: the destination's sentence is spoken, and its drawings find no board.
+      r.engine.continuePlayback();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(r.spoken.map((entry) => entry.text)).toEqual([
+        (long[last] as unknown as { text: string }).text,
+      ]);
+      expect(r.writes).toEqual([]);
+      expect(lines()).toEqual([]);
+    },
+  );
+
+  it('a refused re-read of another scene during a reconstruction changes nothing: the board is published', async () => {
     const r = run(long);
-    const epoch = lectureBoardEpoch();
     const jump = r.engine.jumpToAction(last, { autoplay: false });
     await vi.advanceTimersByTimeAsync(2);
-    const before = lectureBoardEpoch();
-    expect(before).toBeGreaterThan(epoch);
-    expect(r.engine.adoptScene({ ...r.scene, actions: [...long] } as Scene)).toBe(false);
-    // The epoch was raised before the refusal: the draft's token is stale.
-    expect(lectureBoardEpoch()).toBe(before + 1);
+    const epoch = lectureBoardEpoch();
+    lectureBoardRereadRefused('scene-x');
+    expect(lectureBoardEpoch()).toBe(epoch);
     await vi.advanceTimersByTimeAsync(50);
-    expect(await jump).toBe(false);
-    expect(r.writes).toEqual([]);
-    expect(lines()).toEqual([]);
+    expect(await jump).toBe(true);
+    expect(r.writes).toHaveLength(1);
+    expect(r.record()).toMatchObject({ runtime: 'expandable', open: true });
+    expect(r.record()!.failed).toBeUndefined();
   });
 
   it('the published board is the fold at the destination', async () => {

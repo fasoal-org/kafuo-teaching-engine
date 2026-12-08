@@ -397,6 +397,44 @@ describe('a render error of the expandable lecture board, under the real parent 
     expect(mocks.warn.mock.calls).toEqual([['WB_BOARD_RENDER_FAILED', { sceneId: 'scene-1' }]]);
   });
 
+  // The review of P8, finding 4: the transition runs every subscriber of the store. One
+  // that throws must not turn the boundary's own handler into a second, uncaught error.
+  it('a subscriber of the store throws on the failed record: the error still ends at the boundary', async () => {
+    const r = run(scene());
+    await mount(r);
+    await act(async () => r.engine.start());
+    await later(600);
+    let thrown = 0;
+    const unsubscribe = useCanvasStore.subscribe((state, before) => {
+      if (state.lectureBoard?.failed && !before.lectureBoard?.failed) {
+        thrown += 1;
+        throw new Error('a subscriber threw: secret board text');
+      }
+    });
+    try {
+      mocks.throws.add('wb_2');
+      await later(2000); // the drawing landed at 2,500
+      expect(thrown).toBe(1);
+      expect(r.record()).toMatchObject({ runtime: 'expandable', failed: true });
+      expect(container.querySelector('[data-uncaught]')).toBeNull();
+      expect(slideShown()).toBe(true);
+      expect(boardShown()).toBe(false);
+      expect(mocks.warn.mock.calls).toEqual([['WB_BOARD_RENDER_FAILED', { sceneId: 'scene-1' }]]);
+      await later(6500);
+      expect(slideShown()).toBe(true);
+      expect(said(r)).toEqual([
+        ['s0', 500],
+        ['s1', 2500],
+        ['s2', 4500],
+        ['s3', 6500],
+      ]);
+      expect(r.modes).toEqual(['playing', 'idle']);
+      expect(JSON.stringify(mocks.warn.mock.calls)).not.toContain('secret');
+    } finally {
+      unsubscribe();
+    }
+  });
+
   it('a board of the legacy runtime is not inside the boundary: nothing of P8 acts on it', async () => {
     const r = run(scene(), { runtime: 'legacy' });
     await mount(r);

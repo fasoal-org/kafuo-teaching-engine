@@ -51,7 +51,12 @@ class LectureBoardBoundary extends Component<LectureBoardBoundaryProps, { failed
   }
 
   componentDidCatch(): void {
-    failLectureBoard(this.owner, { code: 'WB_BOARD_RENDER_FAILED' });
+    try {
+      failLectureBoard(this.owner, { code: 'WB_BOARD_RENDER_FAILED' });
+    } catch {
+      // The transition threw after it marked the board (a subscriber of the store): the
+      // boundary has nothing more to do, and must not throw from here itself.
+    }
   }
 
   render(): ReactNode {

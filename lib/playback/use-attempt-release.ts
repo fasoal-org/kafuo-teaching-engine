@@ -111,7 +111,7 @@ export async function readReleasedScene(
     TE_WEB_LEARNER_CAPABILITIES,
     // A refused re-read (access has ended): no lecture board operation still in flight on
     // the expandable runtime writes after it. On the legacy runtime this changes nothing.
-    lectureBoardRereadRefused,
+    () => lectureBoardRereadRefused(sceneId),
   );
   return released ? migrateScene(released) : null;
 }

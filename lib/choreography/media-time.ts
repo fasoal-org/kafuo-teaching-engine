@@ -50,13 +50,23 @@ const LANDING = new Set([
   'wb_draw_table',
   'wb_draw_line',
   'wb_transform',
-  'wb_refer',
 ]);
 
-/** Whether the run of landing operations at `index` lands while a speech plays. */
-function landsWithSpeech(actions: readonly Action[], index: number): boolean {
+/**
+ * Whether the run of landing operations at `index` lands while a speech plays.
+ *
+ * `references`: the run passes over a `wb_refer`. That is the step of the expandable
+ * runtime, where a reference is an entry of its step. On the legacy runtime a reference
+ * ends the run, so a drawing that stands before one is awaited.
+ */
+function landsWithSpeech(actions: readonly Action[], index: number, references: boolean): boolean {
   let end = index;
-  while (end < actions.length && LANDING.has(actions[end]!.type)) end++;
+  while (
+    end < actions.length &&
+    (LANDING.has(actions[end]!.type) || (references && actions[end]!.type === 'wb_refer'))
+  ) {
+    end++;
+  }
   return actions[end]?.type === 'speech';
 }
 
@@ -77,11 +87,17 @@ function boardCountBefore(actions: readonly Action[], index: number): number {
   return count;
 }
 
-/** The media ms `action` holds the cursor (see the module comment). */
+/**
+ * The media ms `action` holds the cursor (see the module comment).
+ *
+ * `context.references` is true only for a list the expandable lecture board runtime plays:
+ * its step holds references, so a drawing that stands before one still lands while the
+ * step's speech plays. Absent, a reference ends the run, as on the legacy runtime.
+ */
 export function actionMediaMs(
   action: Action,
   speed = 1,
-  context?: { actions: readonly Action[]; index: number },
+  context?: { actions: readonly Action[]; index: number; references?: boolean },
 ): number {
   const s = speed > 0 && Number.isFinite(speed) ? speed : 1;
   switch (action.type) {
@@ -108,13 +124,21 @@ export function actionMediaMs(
     }
     case 'wb_edit_code':
       return WB_EDIT_MS * s;
+    // A reference draws nothing: on both runtimes, in a step or outside one, the cursor
+    // passes it at once.
+    case 'wb_refer':
+      return 0;
     case 'widget_highlight':
     case 'widget_setState':
     case 'widget_annotation':
     case 'widget_reveal':
       return WIDGET_MS * s;
     default:
-      if (LANDING.has(action.type) && context && !landsWithSpeech(context.actions, context.index))
+      if (
+        LANDING.has(action.type) &&
+        context &&
+        !landsWithSpeech(context.actions, context.index, context.references === true)
+      )
         return WB_DRAW_MS * s;
       return 0;
   }

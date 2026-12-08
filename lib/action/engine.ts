@@ -81,6 +81,7 @@ import {
   lectureBoardElements,
   lectureBoardEpoch,
   lectureBoardFailed,
+  lectureBoardTakes,
   legacyLectureBoardRuntime,
   openLectureBoard,
   setLectureBoardClearing,
@@ -623,6 +624,18 @@ export class ActionEngine {
       ...(expandable.draft ? { draft: expandable.draft } : {}),
       ...(expandable.token ? { token: expandable.token } : {}),
     };
+  }
+
+  /**
+   * One validity line of a board executor: a code, never content. An operation of the
+   * expandable runtime that carries a token logs only while its lifetime is the current
+   * one: an operation of a lifetime that has ended, or that a release or a refused re-read
+   * made stale, logs nothing. Every other operation logs as before.
+   */
+  private warnBoard(options: ActionExecutionOptions, code: string): void {
+    const token = this.expandableOperation(options)?.token;
+    if (token && !lectureBoardTakes(token)) return;
+    log.warn(code);
   }
 
   /** Set callback for sending messages to widget iframe */
@@ -1242,7 +1255,7 @@ export class ActionEngine {
       (typeof action.content !== 'string' ||
         !finiteGeometry(action, ['x', 'y'], ['width', 'height']))
     ) {
-      log.warn('WB_DRAW_INVALID');
+      this.warnBoard(options, 'WB_DRAW_INVALID');
       return;
     }
     let htmlContent = action.content ?? '';
@@ -1321,7 +1334,7 @@ export class ActionEngine {
   ): Promise<void> {
     const lecture = options.origin === 'lecture';
     if (lecture && !finiteGeometry(action, ['x', 'y', 'width', 'height'])) {
-      log.warn('WB_DRAW_INVALID');
+      this.warnBoard(options, 'WB_DRAW_INVALID');
       return;
     }
     const board = this.board(options);
@@ -1381,7 +1394,7 @@ export class ActionEngine {
       lecture &&
       (typeof action.latex !== 'string' || !finiteGeometry(action, ['x', 'y'], ['width', 'height']))
     ) {
-      log.warn('WB_DRAW_INVALID');
+      this.warnBoard(options, 'WB_DRAW_INVALID');
       return;
     }
     const board = this.board(options);
@@ -1432,7 +1445,7 @@ export class ActionEngine {
       } as any);
     } catch (err) {
       // §5.11: a lecture formula is never logged, only the code.
-      if (lecture) log.warn('WB_LATEX_RENDER_FAILED');
+      if (lecture) this.warnBoard(options, 'WB_LATEX_RENDER_FAILED');
       else log.warn(`Failed to render latex "${action.latex}":`, err);
       return;
     }
@@ -1449,7 +1462,7 @@ export class ActionEngine {
       lecture &&
       (!isStringTable(action.data) || !finiteGeometry(action, ['x', 'y', 'width', 'height']))
     ) {
-      log.warn('WB_TABLE_INVALID');
+      this.warnBoard(options, 'WB_TABLE_INVALID');
       return;
     }
     const board = this.board(options);
@@ -1518,7 +1531,7 @@ export class ActionEngine {
       // GTP V1.1 E7 (WB07): a connector joins two different drawings with a relation of
       // the board vocabulary (absent = unstated); anything else is a no-op with its code.
       if (String(given.from) === String(given.to)) {
-        log.warn('WB_CONNECTOR_SELF');
+        this.warnBoard(options, 'WB_CONNECTOR_SELF');
         return;
       }
       const relation = (given as { relation?: unknown }).relation;
@@ -1526,7 +1539,7 @@ export class ActionEngine {
         relation !== undefined &&
         !(BOARD_CONNECTOR_RELATIONS as readonly unknown[]).includes(relation)
       ) {
-        log.warn('WB_CONNECTOR_RELATION_UNKNOWN');
+        this.warnBoard(options, 'WB_CONNECTOR_RELATION_UNKNOWN');
         return;
       }
       // GTP DG4-L6 T1: an element-bound connector follows its targets as drawn now.
@@ -1534,13 +1547,13 @@ export class ActionEngine {
       const from = elementBox(found?.find(String(given.from)));
       const to = elementBox(found?.find(String(given.to)));
       if (!from || !to) {
-        log.warn('WB_CONNECTOR_TARGET_MISSING');
+        this.warnBoard(options, 'WB_CONNECTOR_TARGET_MISSING');
         return;
       }
       action = { ...given, ...boardConnectorEndpoints(from, to) };
     }
     if (lecture && !finiteGeometry(action, ['startX', 'startY', 'endX', 'endY'], ['width'])) {
-      log.warn('WB_DRAW_INVALID');
+      this.warnBoard(options, 'WB_DRAW_INVALID');
       return;
     }
     const board = this.board(options);
@@ -1705,7 +1718,7 @@ export class ActionEngine {
       // code. An older stage's own element ids keep working: only a missing one is refused.
       const id = action.elementId;
       if (typeof id !== 'string' || !board.find(id)) {
-        log.warn('WB_DELETE_INVALID');
+        this.warnBoard(options, 'WB_DELETE_INVALID');
       } else {
         // GTP V1.1 E7 (WB11): a connector bound to the erased drawing is erased with it (and
         // its owned label), never left pointing at nothing. Linear play and a seek replay
@@ -1753,7 +1766,7 @@ export class ActionEngine {
     if (!board) return;
     const target = board.find(String(action.elementId));
     if (!target) {
-      log.warn('WB_TRANSFORM_TARGET_MISSING');
+      this.warnBoard(options, 'WB_TRANSFORM_TARGET_MISSING');
       return;
     }
     const {
@@ -1786,7 +1799,7 @@ export class ActionEngine {
           ...(animate && base.html ? { transformFrom: base.html } : {}),
         } as PPTElement;
       } catch {
-        log.warn('WB_LATEX_RENDER_FAILED');
+        this.warnBoard(options, 'WB_LATEX_RENDER_FAILED');
         return;
       }
     } else if (base.type === 'text' && typeof action.content === 'string') {
@@ -1798,7 +1811,7 @@ export class ActionEngine {
       } as PPTElement;
     }
     if (!next) {
-      log.warn('WB_TRANSFORM_INVALID');
+      this.warnBoard(options, 'WB_TRANSFORM_INVALID');
       return;
     }
     board.update(next);
@@ -1850,7 +1863,9 @@ export class ActionEngine {
     const live = ids.filter(
       (id) => typeof id === 'string' && BOARD_ELEMENT_ID.test(id) && board?.find(id) !== undefined,
     );
-    if (ids.length === 0 || live.length < ids.length) log.warn('WB_REFER_TARGET_MISSING');
+    if (ids.length === 0 || live.length < ids.length) {
+      this.warnBoard(options, 'WB_REFER_TARGET_MISSING');
+    }
   }
 
   private async executeWbClear(options: ActionExecutionOptions = {}): Promise<void> {

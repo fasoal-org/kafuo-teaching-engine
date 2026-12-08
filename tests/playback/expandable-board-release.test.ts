@@ -292,7 +292,7 @@ describe('a refused re-read', () => {
     await vi.advanceTimersByTimeAsync(2600);
     const epoch = lectureBoardEpoch();
     const kept = r.record();
-    lectureBoardRereadRefused();
+    lectureBoardRereadRefused('scene-1');
     expect(lectureBoardEpoch()).toBe(epoch + 1);
     await vi.advanceTimersByTimeAsync(4000);
     expect(r.record()).toBe(kept);
@@ -307,13 +307,48 @@ describe('a refused re-read', () => {
     expect(lines()).toEqual([]);
   });
 
+  it('a refusal for another scene changes nothing for the scene that plays: its board, the epoch and its later drawings', async () => {
+    // The entry re-read of a held scene X is not awaited. The learner has moved on to this
+    // scene when the answer for X arrives: 401, 403 or 404.
+    const actions = [
+      act('open', 'wb_open'),
+      text(1, 40),
+      speech('s0'),
+      text(2, 140),
+      text(3, 240),
+      text(4, 340),
+      speech('s1', 'c1', 3000),
+      speech('s2'),
+    ];
+    const r = run(actions, { c1: { mediaMs: 3000 } });
+    r.engine.start();
+    await vi.advanceTimersByTimeAsync(2600);
+    const epoch = lectureBoardEpoch();
+    const kept = r.record();
+    lectureBoardRereadRefused('scene-x');
+    expect(lectureBoardEpoch()).toBe(epoch);
+    expect(r.record()).toBe(kept);
+    // The step goes on landing on its clip: wb_3 at 3,400 and wb_4 at 4,300.
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(r.elementIds()).toEqual(['wb_1', 'wb_2', 'wb_3', 'wb_4']);
+    expect(r.record()!.owner).toEqual(kept!.owner);
+    expect(r.record()!.failed).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(said(r)).toEqual([
+      ['s0', 500],
+      ['s1', 2500],
+      ['s2', 5500],
+    ]);
+    expect(lines()).toEqual([]);
+  });
+
   it('nothing the engine dispatches later opens or draws a board either, until its next lifetime', async () => {
     // Not a held list: board actions stand after the refusal. None of them has a board.
     const actions = [speech('s0'), act('open', 'wb_open'), text(1, 40), speech('s1'), speech('s2')];
     const r = run(actions);
     r.engine.start();
     await vi.advanceTimersByTimeAsync(100);
-    lectureBoardRereadRefused();
+    lectureBoardRereadRefused('scene-1');
     await vi.advanceTimersByTimeAsync(8000);
     expect(r.writes).toEqual([]);
     expect(r.record()).toBeNull();
@@ -333,16 +368,16 @@ describe('a refused re-read', () => {
   it('acts only while a lifetime of the expandable runtime is driven: not before a play, not after a stop', async () => {
     const r = run([act('open', 'wb_open'), text(1, 40), speech('s0')]);
     const idle = lectureBoardEpoch();
-    lectureBoardRereadRefused();
+    lectureBoardRereadRefused('scene-1');
     expect(lectureBoardEpoch()).toBe(idle);
     r.engine.start();
     await vi.advanceTimersByTimeAsync(600);
     const playing = lectureBoardEpoch();
-    lectureBoardRereadRefused();
+    lectureBoardRereadRefused('scene-1');
     expect(lectureBoardEpoch()).toBe(playing + 1);
     r.engine.stop();
     const stopped = lectureBoardEpoch();
-    lectureBoardRereadRefused();
+    lectureBoardRereadRefused('scene-1');
     expect(lectureBoardEpoch()).toBe(stopped);
   });
 });
