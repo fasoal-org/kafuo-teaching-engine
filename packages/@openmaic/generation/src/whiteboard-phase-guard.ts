@@ -601,7 +601,7 @@ function projectTransform(p: Fields): Projected {
 /**
  * GTP V1.1 P6 (RN-55, g5.v16 profile only): preserve a model-authored quoted-words
  * `anchor` (`{ text }`) on board operations so the Teaching Engine's E3 cue-placement
- * screen (`placeAuthoredCues`) can split narration at the intended phrase before TTS.
+ * screen can split narration at the intended phrase before TTS.
  */
 function checkedBoardAnchor(value: unknown): { text: string } | undefined {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
