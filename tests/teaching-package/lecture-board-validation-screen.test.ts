@@ -315,7 +315,18 @@ describe('GTP DG4-L6: guarded WP5 boards through the screen', () => {
       expect(screenLectureBoardValidation(scene, { ...ctx, mode: 'enforce' })).toBe('pass');
       expect(scene.actions).toBe(before);
       expect(scene.actions).toEqual(copy);
-      expect(scene.visualValidation).toBeUndefined();
+      // Vertical expandable whiteboard, P2c: the guard stores a group id on every drawing, so
+      // the guarded board is in the expandable format and the screen records its standalone
+      // state (was: nothing recorded at all). A formula and a transform: `unknown`. The board
+      // itself has no record: its outcome is still `pass`. The digest covers the action ids,
+      // which the guard mints at random, so only its form is stated.
+      expect(scene.visualValidation).toEqual({
+        boardStandalone: {
+          state: 'unknown',
+          codes: ['WB_STANDALONE_NOT_TEXT_ONLY', 'WB_STANDALONE_BOARD_CHANGES'],
+          inputDigest: expect.stringMatching(/^[\w-]{22}$/),
+        },
+      });
       // Delivery (d-12): a learner read and the export carry no wb_transform.
       expect(JSON.stringify(withoutLectureBoard(scene))).not.toContain('wb_transform');
     },
@@ -438,7 +449,7 @@ describe('GTP DG4-L6: guarded WP5 boards through the screen', () => {
     expect(logs.warn.join('\n')).toContain(code);
   });
 
-  it.each(['N-CONN-01', 'N-DEL-01', 'N-TR-01', 'N-REG-01', 'F-REG-03'])(
+  it.each(['N-CONN-01', 'N-TR-01', 'N-REG-01', 'F-REG-03'])(
     '%s: the guarded board passes and is kept',
     (id) => {
       const { scene, ctx } = guarded(id);
@@ -448,6 +459,54 @@ describe('GTP DG4-L6: guarded WP5 boards through the screen', () => {
       expect(boardOf(scene.actions)).toEqual(board);
     },
   );
+
+  // Vertical expandable whiteboard, P2c (was: "N-DEL-01: the guarded board passes and is
+  // kept"). The guarded board is in the expandable format now, so the checker's occlusion
+  // walk reads it. On this valid graph the two red lines of the slope triangle each run
+  // exactly 8 units inside the ink of the label `(0، 8)` (x 575–695, y 225–265; its ink
+  // starts at x 583 and y 233, and a line 2 wide counts from 1 outside it): the line y 240,
+  // x 560–590, from x 582 to x 590, and the line x 590, up from y 240, from y 232 to y 240.
+  // The shared predicate is inclusive at 8, so both pairs are material: the board is kept
+  // as written and flagged. The guard reports the same two pairs (`layout.label-no-room`).
+  // Recorded for the owner: the threshold, or the fixture's geometry.
+  it('N-DEL-01: the slope triangle runs exactly 8 units through its label; the guarded board is kept and flagged', () => {
+    const { scene, ctx } = guarded('N-DEL-01');
+    const board = boardOf(scene.actions);
+    expect(board.length).toBeGreaterThan(0);
+    expect(screenLectureBoardValidation(scene, { ...ctx, mode: 'enforce' })).toBe('flagged');
+    expect(boardOf(scene.actions)).toEqual(board);
+    expect(scene.visualValidation!.board).toMatchObject({
+      outcome: 'flagged',
+      codes: ['WB_LAYOUT_OCCLUSION'],
+    });
+    expect(
+      scene.visualValidation!.board!.evidence!.map((entry) => [
+        entry.source,
+        entry.code,
+        entry.rule,
+        entry.elementId,
+        entry.outcome,
+        entry.pair,
+      ]),
+    ).toEqual([
+      [
+        'validator',
+        'WB_LAYOUT_OCCLUSION',
+        'occlusion.stroke-box',
+        'wb_8',
+        'kept-flagged',
+        { with: 'wb_5', predicate: 'stroke-box', measure: 8 },
+      ],
+      [
+        'validator',
+        'WB_LAYOUT_OCCLUSION',
+        'occlusion.stroke-box',
+        'wb_9',
+        'kept-flagged',
+        { with: 'wb_5', predicate: 'stroke-box', measure: 8 },
+      ],
+    ]);
+  });
 });
 
 describe('GTP V1.1 E5/E6 WB10: layout overlap on the board as it stands at each cursor', () => {

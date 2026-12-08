@@ -7,6 +7,10 @@
  * removal; F-STRIP-01's `guardedV16` in the pinned file is that earlier list and now only
  * names the speech that must stay). The default profile still reproduces every recorded
  * `guarded` list (ids and minted fields aside).
+ *
+ * Vertical expandable whiteboard, P2c (plan v1.4 §4.4): the g5.v16 guard runs the group
+ * layout and stores the minted id of its group on every drawing. The layout's evidence is
+ * among the `corrected` details of the expectations file (N-CONN-01, N-REG-01, N-DEL-01).
  */
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -144,6 +148,14 @@ describe('DG4-L2 guard profiles over the seeded fixtures', () => {
       ).length;
       expect(inputBoard - outputBoard, id).toBe(dropped.length);
       if (want.board) expect(boardTypes(out), id).toEqual(want.board);
+      // P2c: every stored drawing carries the minted id of its group, and nothing else does.
+      for (const action of out as unknown as Record<string, unknown>[]) {
+        if (String(action.type).startsWith('wb_draw_')) {
+          expect(action.groupId, id).toMatch(/^wbg_[1-9][0-9]*$/);
+        } else {
+          expect(action, id).not.toHaveProperty('groupId');
+        }
+      }
       // What was corrected in place: a detail only, never a finding code.
       const corrected = details.filter((detail) => detail.outcome === 'corrected');
       expect(

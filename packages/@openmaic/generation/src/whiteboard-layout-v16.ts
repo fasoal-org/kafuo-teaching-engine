@@ -1,52 +1,71 @@
 /**
- * The g5.v16 lecture board re-flow (owner, 7 Dec 2026: math 214 lost six boards to lines
- * the guard itself had laid on top of each other; revised 8 Dec 2026 on the real boards of
- * lesson 336, see `test/fixtures/whiteboard-guard-v16/lesson-336-boards.json`).
+ * The g5.v16 lecture board: groups, the layout sequence and the final detection pass
+ * (vertical expandable whiteboard plan v1.4 §4.4; guard stages 4 to 7).
  *
- * The guard first places a board exactly as before. This module then measures the content
- * boxes (text, formula, table) with the shared estimate (`board-metrics.ts`, the numbers of
- * the Teaching Engine's layout screen) as playback builds the board: a drawing erased by
- * the writer's own `wb_delete` no longer counts. A board with no overlapping pair is
- * returned UNTOUCHED (one exception, rule L). Only on a real overlap:
+ * The guard hands over the kept operations with their normalised authored geometry: every
+ * default applied, every coordinate where the Writer wrote it. Nothing has moved yet.
  *
- * 0. a short text label beside a graph, written without a `width`, gets a box of its own
- *    width at the writer's own `x`/`y` (the 400-wide default box had been clamped away from
- *    its point);
- * a. a line is moved down under the lines it overlaps, by their real height, never back up
- *    onto an earlier one. A line that only reaches into the other half of the board, onto
- *    a line there, is moved sideways into its own half instead;
- * b. when its column is full the board continues in the next column (left half ↔ right
- *    half, `work` → right half, `reference` → `work`), never onto a graph or other content
- *    there. From then on every line that has no place continues under the last one, top
- *    down, in the order written. A heading and the formula it introduces (a text followed
- *    by a formula in the same step) move together, the heading first. A line of the first
- *    column whose box reaches into the second (a 400-wide formula written at x 180 ends at
- *    580, and the board draws it that wide) is moved sideways into its own half when that
- *    frees an earlier row, so the continuation leaves no gap;
- * c. otherwise the line stays where it is and is reported unresolved: the validation
- *    screen decides.
+ * Stage 4, groups. Drawings with the same authored group name are one group. Every other
+ * drawing is decided once, in declaration order, by one candidate rule: the first of six
+ * signals that yields a candidate group decides, the nearest candidate wins, and an exact
+ * tie leaves the drawing alone (`WB_GROUP_AMBIGUOUS`). Every drawing then stores a minted
+ * group id, `wbg_N`, numbered by the first drawing of its group.
  *
- * L. A coordinate label written as a formula (`(0,8)`) beside a graph, with no size from the
- *    writer, takes a box of its own size at the written position, conflict or not: every
- *    player draws a formula in the middle of its box, so the default 400×80 box put the
- *    label 200 px from its point (and the Teaching Engine's own board scales a formula up
- *    to fill its box).
+ * Stage 5, the layout sequence. Only four movements exist:
+ * (i)   label fit: a label of a graph that was written with no size takes its own size at
+ *       the written `x`, `y`;
+ * (ii)  label nudge: a label that is still covered moves up, by at most 40, to the free
+ *       place just above what covers it;
+ * (iii) row offsets: inside a group of lines, rows move down, in authored order, by one
+ *       running offset;
+ * (iv)  whole-group translation: one vector for every movable member of a group, to bring
+ *       it inside x 20–980 and y 20 or more, or straight down under the groups it covers.
+ * No drawing moves sideways alone, none is clamped, dropped, erased or shrunk, and a line
+ * or a marker never moves against another line or marker of its group. What these four
+ * cannot settle stays exactly as written and is reported (`WB_LAYOUT_UNRESOLVED`).
  *
- * A label beside a graph never leaves its point: it moves at most `LABEL_REACH`.
+ * Groups are placed in the order of their first drawing, and a placed group never moves
+ * again. A group that covers a placed group moves under it, with three exceptions that
+ * leave it where it stands: a move that would not clear what caused it or would not bring
+ * the group inside the board (`layout.no-progress`), a number that would not be finite
+ * (`layout.non-finite`), and a group whose one line or point lies on another group's diagram
+ * (`layout.diagram-overlap`: moving either would take it off the picture it is drawn on).
+ * The last one also holds a group that is one line or one marker and nothing else when it
+ * crosses a placed group's rigid hull or lies within 40 units of it: the slope arrow that a
+ * tie left out of its graph stays on its triangle (owner's ruling, 9 Dec 2026).
+ * Two diagrams are read at each moment of the timeline, as the checker reads them.
  *
- * Nothing is ever erased or removed to solve layout (owner, 8 Dec 2026: no loss of teaching
- * content; an earlier version erased finished lines and took a final answer and a heading
- * off two real boards). Fonts and written formula boxes are never shrunk. Pure: it only
- * moves `fields` in place and reports what it moved.
+ * Stage 7, the final pass ({@link finalBoardFindingsV16}). One detection over the finished
+ * board, the connectors and their labels included, so that no material unintended pair
+ * leaves the guard without a rule.
+ *
+ * Whether two drawings cover each other is never decided here: the shapes, the predicates
+ * with their thresholds, the rigid hull and the verdict are the shared functions of
+ * `@openmaic/dsl`, which the Whiteboard Checker and the player also call. This module only
+ * walks the board: over the shared state fold for what is on the board at each moment, and
+ * over its own sweep for which pairs to ask about.
+ *
+ * Pure. No number is bounded: a derived value that is not finite is not applied, and the
+ * content stays as written (`layout.non-finite`).
  */
 import {
-  boardBoxesOverlap,
-  boardContentBox,
-  boardOverlapArea,
-  boardPlainText,
-  boardTextLineWidth,
-  effectiveTextHeight,
-} from './board-metrics.js';
+  applyBoardEvent,
+  BOARD_BASE,
+  boardDrawingKindOf,
+  connectorLabelObstruction,
+  emptyBoardState,
+  geometryOf,
+  groupPairVerdict,
+  pairVerdict,
+  rigidHullOf,
+  type BoardBox,
+  type BoardGeometry,
+  type BoardLiveDrawing,
+  type BoardMember,
+  type BoardState,
+} from '@openmaic/dsl';
+
+import { boardPlainText, boardTextLineWidth } from './board-metrics.js';
 
 type Fields = Record<string, unknown>;
 
@@ -57,228 +76,401 @@ export interface BoardBounds {
   bottom: number;
 }
 
-export interface BoardRect {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-}
-
-/** One kept board operation, in action order. */
+/** One kept board operation, in stored order. */
 export interface BoardLayoutOp {
   /** Index in the model's action list. */
   index: number;
-  /** Ordinal of its kept step (0-based). */
+  /** Ordinal of its kept board step (0-based). */
   step: number;
   type: string;
-  /** The rebuilt fields; moved in place. */
+  /** The rebuilt fields, ids minted. Layout writes positions and label sizes in place. */
   fields: Fields;
-  /** The writer's own params (after the guard's normalization). */
-  model: Fields;
-  /** Action indices this operation names: a connector's two ends, a transform's or delete's target. */
-  targets: readonly number[];
-}
-
-export interface BoardLayoutMove {
-  index: number;
-  code: 'WB_LAYOUT_REFLOW' | 'WB_LAYOUT_UNRESOLVED';
-  rule: string;
-  reason: string;
-  original: Record<string, unknown>;
-  corrected: Record<string, unknown>;
-}
-
-export interface BoardLayoutResult {
-  moves: BoardLayoutMove[];
+  /** The minted id of a drawing; null for a transform, a delete and a reference. */
+  id: string | null;
+  /** The group name the Writer gave this drawing, when it is a valid board name. */
+  groupName: string | null;
+  /** Whether the Writer wrote a usable `width` and `height`. */
+  sized: { width: boolean; height: boolean };
 }
 
 export interface BoardLayoutContext {
+  /** The valid area: x `left`–`right`, y `top` or more. `bottom` is not read. */
   safe: BoardBounds;
-  regions: Readonly<Record<string, BoardBounds>>;
-  /** Whether a text is a graph coordinate label (never a comparison row). */
+  /** Whether a text is a coordinate pair, `(1، 11)`. */
   isCoordinateLabel: (content: unknown) => boolean;
 }
 
-/** Space left between a moved line and the line above it. */
+export type BoardLayoutCode =
+  | 'WB_LAYOUT_REFLOW'
+  | 'WB_LAYOUT_GROUP_MOVE'
+  | 'WB_LAYOUT_UNRESOLVED'
+  | 'WB_GROUP_AMBIGUOUS'
+  | 'WB_GROUP_FALLBACK';
+
+/** One thing layout did or could not do, as evidence. */
+export interface BoardLayoutFinding {
+  /** The action index of the drawing the finding is recorded on. */
+  index: number;
+  code: BoardLayoutCode;
+  rule: string;
+  reason: string;
+  /** The drawing's geometry before. */
+  original: Record<string, unknown>;
+  /** Its geometry after, with the group id and the other drawings concerned. */
+  corrected: Record<string, unknown>;
+}
+
+/** What stage 5 leaves for the guard and for the final pass. */
+export interface BoardLayout {
+  findings: BoardLayoutFinding[];
+  /** The minted group id of every drawing, by action index. */
+  groupIds: Map<number, string>;
+  /** The rule that stopped a group's move, by group id. */
+  stops: Map<string, string>;
+  /** The pairs a finding of stage 5 already names. */
+  carried: Set<string>;
+  /** The minted ids of the labels. */
+  labels: Set<string>;
+}
+
+/** Space left under what a moved row, label or group stands below. */
 const GAP = 8;
-/** A text of at most this many characters beside a graph is a label: it stays beside its point. */
+/** A text of at most this many characters is label-class. */
 const LABEL_CHARS = 16;
-/**
- * A label is "beside a graph" when a line or a point marker is at most this far from it,
- * and a label is never moved further than this from where it was written.
- */
+/** A label is "beside" a line or a marker within this distance, and is nudged at most this far. */
 const LABEL_REACH = 40;
-/** `BaseTextElement` pads a text box by 10 px on each side. */
+/** A line or a marker this near a diagram is part of it. */
+const DIAGRAM_REACH = 40;
+/** `BaseTextElement` pads a text box by 10 on each side. */
 const TEXT_PADDING = 20;
 /** A coordinate pair written as a formula: `(0,8)`, `A(2, 9)`. */
 const LATEX_COORDINATE = /^[A-Za-z]?\(-?\d+(?:\.\d+)?,-?\d+(?:\.\d+)?\)$/;
-/**
- * The box of a coordinate label written as a formula: 36 high and 14 per character. The
- * mobile player draws a formula at its 16 px base size and only ever shrinks it to fit
- * (`BoxFit.scaleDown`): at that size a digit is 8 px wide and the line under 24 px high, so
- * this box never shrinks it. The Teaching Engine's board scales a formula to fill its box:
- * here that is a 36 px line, the size of the board's own text.
- */
+/** The own-size box of a coordinate label written as a formula: 36 high, 14 a character. */
 const LATEX_LABEL_HEIGHT = 36;
 const LATEX_LABEL_CHAR = 14;
+/** The lane of a drawing: its centre left of this is the left half. */
 const HALF = 500;
-const num = (value: unknown): number => (typeof value === 'number' ? value : 0);
-const clamp = (value: number, low: number, high: number): number =>
-  Math.min(Math.max(value, low), Math.max(low, high));
-const bottomOf = (rect: BoardRect): number => rect.y + rect.height;
-const round = (value: number): number => Math.round(value * 10) / 10;
-const finiteOr = (value: unknown, fallback: number): number =>
-  typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+/** One group is translated whole when it is at most this wide. */
+const MAX_GROUP_WIDTH = 960;
+/** The window the shared fold is given here. Only the camera view reads it. */
+const WINDOW = { height: BOARD_BASE.height } as const;
 
-interface Column {
-  key: string;
-  bounds: BoardBounds;
+const num = (value: unknown): number => (typeof value === 'number' ? value : NaN);
+const finite = (...values: number[]): boolean => values.every(Number.isFinite);
+
+type Kind = 'text' | 'latex' | 'table' | 'line' | 'marker' | 'connector';
+type GroupKind = 'coordinate' | 'comparison' | 'stacked' | 'derived';
+
+/** A drawing as it stands during one stretch of the timeline. */
+interface Segment {
+  /** The stored position it starts at, and the one it ends before. */
+  start: number;
+  end: number;
+  /** The stored drawing as the fold has it then, before any layout offset. */
+  operation: Fields;
 }
 
-export function reflowBoardV16(
-  ops: readonly BoardLayoutOp[],
-  ctx: BoardLayoutContext,
-): BoardLayoutResult {
-  /** A text grows when a later `wb_transform` rewrites it: its box reserves the tallest. */
-  const rewrites = new Map<number, string[]>();
-  for (const op of ops) {
-    if (op.type !== 'wb_transform' || typeof op.fields.content !== 'string') continue;
-    const target = op.targets[0];
-    if (target !== undefined) {
-      rewrites.set(target, [...(rewrites.get(target) ?? []), op.fields.content]);
+interface Member {
+  op: BoardLayoutOp;
+  id: string;
+  kind: Kind;
+  /** Its place among the kept operations. */
+  position: number;
+  segments: Segment[];
+  /** The one offset layout gives it; every stretch of its timeline moves by it. */
+  dx: number;
+  dy: number;
+  /** The size a label fit gives it. */
+  width?: number;
+  height?: number;
+  group: Group;
+  label: boolean;
+}
+
+interface Group {
+  members: Member[];
+  name: string | null;
+  id: string;
+  kind: GroupKind;
+}
+
+/** One shape on the board during one stretch of the timeline, as the sweep reads it. */
+export interface BoardSweepItem {
+  shape: BoardMember;
+  start: number;
+  end: number;
+}
+
+const storedForm = (op: BoardLayoutOp): Fields => ({
+  ...op.fields,
+  type: op.type,
+  ...(op.id ? { elementId: op.id } : {}),
+});
+
+/** The bounding box of a shape, stroke width and radius included. */
+function inkBounds(geometry: BoardGeometry): BoardBox {
+  if (geometry.shape === 'box') return geometry.box;
+  // A lone line or marker is its own rigid hull: the shared function gives its ink bounds.
+  const hull = rigidHullOf([
+    { id: '', kind: geometry.shape === 'stroke' ? 'line' : 'marker', geometry, groupId: null },
+  ]);
+  if (hull) return hull;
+  if (geometry.shape === 'disc') {
+    const { cx, cy, r } = geometry.disc;
+    return { x: cx - r, y: cy - r, width: 2 * r, height: 2 * r };
+  }
+  const { startX, startY, endX, endY } = geometry.stroke;
+  return {
+    x: Math.min(startX, endX),
+    y: Math.min(startY, endY),
+    width: Math.abs(startX - endX),
+    height: Math.abs(startY - endY),
+  };
+}
+
+/** The gap between two boxes: 0 when they touch or overlap. */
+function gapBetween(a: BoardBox, b: BoardBox): number {
+  return Math.max(
+    0,
+    a.x - (b.x + b.width),
+    b.x - (a.x + a.width),
+    a.y - (b.y + b.height),
+    b.y - (a.y + a.height),
+  );
+}
+
+/**
+ * The material unintended pairs among `items`, as index pairs `[earlier, later]` in the
+ * order of the list. Two items are compared only where both are on the board at the same
+ * time, and only when one of them is a content box: a line with a line, a marker with a
+ * line and two markers are never material by themselves.
+ *
+ * `indexed` sweeps the items in the order of their top and keeps those whose bottom has not
+ * been passed, so a tall box stays a candidate for everything its span meets. Without it
+ * every pair is asked. The two give the same pairs.
+ */
+export function boardMaterialPairs(
+  items: readonly BoardSweepItem[],
+  indexed = true,
+  unintended: (a: BoardMember, b: BoardMember) => boolean = (a, b) =>
+    pairVerdict(a, b, 'expandable').unintended,
+): [number, number][] {
+  const bounds = items.map((item) => (item.shape.geometry ? inkBounds(item.shape.geometry) : null));
+  const together = (a: number, b: number): boolean => {
+    const one = items[a]!;
+    const other = items[b]!;
+    if (one.shape.id === other.shape.id) return false;
+    if (!(one.start < other.end && other.start < one.end)) return false;
+    const first = one.shape.geometry;
+    const second = other.shape.geometry;
+    if (!first || !second) return false;
+    if (first.shape !== 'box' && second.shape !== 'box') return false;
+    return unintended(one.shape, other.shape);
+  };
+  const pairs: [number, number][] = [];
+  if (!indexed) {
+    for (let a = 0; a < items.length; a += 1) {
+      for (let b = a + 1; b < items.length; b += 1) if (together(a, b)) pairs.push([a, b]);
+    }
+    return pairs;
+  }
+  // An item with no shape is never material; one whose top is not a number cannot be
+  // ordered, so it is asked against every other item.
+  const unordered: number[] = [];
+  const ordered: number[] = [];
+  bounds.forEach((box, at) => {
+    if (!box) return;
+    if (Number.isNaN(box.y) || Number.isNaN(box.height)) unordered.push(at);
+    else ordered.push(at);
+  });
+  ordered.sort((a, b) => bounds[a]!.y - bounds[b]!.y || a - b);
+  let open: number[] = [];
+  for (const at of ordered) {
+    const top = bounds[at]!.y;
+    open = open.filter((other) => bounds[other]!.y + bounds[other]!.height >= top);
+    for (const other of open) {
+      const [a, b] = other < at ? [other, at] : [at, other];
+      if (together(a, b)) pairs.push([a, b]);
+    }
+    open.push(at);
+  }
+  for (const at of unordered) {
+    for (let other = 0; other < items.length; other += 1) {
+      if (other === at || (unordered.includes(other) && other < at)) continue;
+      const [a, b] = other < at ? [other, at] : [at, other];
+      if (together(a, b)) pairs.push([a, b]);
     }
   }
-  const rectOf = (op: BoardLayoutOp): BoardRect | null => {
-    const box = boardContentBox({ ...op.fields, type: op.type });
-    if (!box) return null;
-    let height = box.height;
-    if (box.kind === 'text') {
-      for (const content of rewrites.get(op.index) ?? []) {
-        height = Math.max(
-          height,
-          effectiveTextHeight(
-            boardPlainText(content),
-            box.width,
-            num(op.fields.height),
-            num(op.fields.fontSize),
-          ),
-        );
+  return pairs.sort((one, other) => one[0] - other[0] || one[1] - other[1]);
+}
+
+/** The stages 4 and 5 of the guard: groups, then the layout sequence. */
+export function layoutBoardV16(
+  ops: readonly BoardLayoutOp[],
+  ctx: BoardLayoutContext,
+): BoardLayout {
+  const findings: BoardLayoutFinding[] = [];
+  const stops = new Map<string, string>();
+  const carried = new Set<string>();
+
+  // The drawings, and the timeline of each one from the shared fold: where it stands and
+  // what it holds after each transform, and when a delete takes it.
+  const members: Member[] = [];
+  const byId = new Map<string, Member>();
+  ops.forEach((op, position) => {
+    if (!op.id) return;
+    const kind = boardDrawingKindOf(storedForm(op));
+    if (kind === 'other' || kind === 'label') return;
+    const member: Member = {
+      op,
+      id: op.id,
+      kind,
+      position,
+      segments: [],
+      dx: 0,
+      dy: 0,
+      group: undefined as unknown as Group,
+      label: false,
+    };
+    members.push(member);
+    byId.set(member.id, member);
+  });
+  let board: BoardState = emptyBoardState();
+  ops.forEach((op, at) => {
+    const action = storedForm(op);
+    board = applyBoardEvent(board, { type: 'land', index: at, action, window: WINDOW });
+    if (op.id) {
+      byId.get(op.id)?.segments.push({ start: at, end: Infinity, operation: action });
+    } else if (op.type === 'wb_transform') {
+      const target = byId.get(String(op.fields.elementId));
+      const open = target?.segments.at(-1);
+      const now = target ? board.live.get(target.id)?.operation : undefined;
+      if (target && open && open.end === Infinity && now && now !== open.operation) {
+        open.end = at;
+        target.segments.push({ start: at, end: Infinity, operation: now as Fields });
+      }
+    } else if (op.type === 'wb_delete') {
+      for (const member of members) {
+        const open = member.segments.at(-1);
+        if (open && open.end === Infinity && !board.live.has(member.id)) open.end = at;
       }
     }
-    return { x: box.x, y: box.y, width: box.width, height };
-  };
+  });
 
-  /** The overlapping pairs `[later, earlier]`, read as playback builds the board. */
-  const conflicts = (): [BoardLayoutOp, BoardLayoutOp][] => {
-    const pairs: [BoardLayoutOp, BoardLayoutOp][] = [];
-    let live: BoardLayoutOp[] = [];
-    for (const op of ops) {
-      if (op.type === 'wb_delete') {
-        live = live.filter((other) => other.index !== op.targets[0]);
-        continue;
-      }
-      const rect = rectOf(op);
-      if (!rect) continue;
-      for (const other of live) {
-        if (boardBoxesOverlap(rect, rectOf(other)!)) pairs.push([op, other]);
-      }
-      live.push(op);
+  /** A stretch of a member's timeline where layout has put it. */
+  const placedOperation = (member: Member, segment: Segment): Fields => {
+    const o = segment.operation;
+    if (member.kind === 'line') {
+      if (member.dx === 0 && member.dy === 0) return o;
+      return {
+        ...o,
+        startX: num(o.startX) + member.dx,
+        startY: num(o.startY) + member.dy,
+        endX: num(o.endX) + member.dx,
+        endY: num(o.endY) + member.dy,
+      };
+    }
+    return {
+      ...o,
+      x: num(o.x) + member.dx,
+      y: num(o.y) + member.dy,
+      ...(member.width !== undefined ? { width: member.width } : {}),
+      ...(member.height !== undefined ? { height: member.height } : {}),
+    };
+  };
+  const shapeOf = (member: Member, segment: Segment): BoardMember => ({
+    id: member.id,
+    kind: member.kind,
+    geometry: geometryOf(placedOperation(member, segment)),
+    groupId: null,
+  });
+  const itemsOf = (list: readonly Member[]): (BoardSweepItem & { member: Member })[] =>
+    list.flatMap((member) =>
+      member.kind === 'connector'
+        ? []
+        : member.segments.map((segment) => ({
+            member,
+            shape: shapeOf(member, segment),
+            start: segment.start,
+            end: segment.end,
+          })),
+    );
+  /** The material unintended pairs among the members of `list`, as member pairs. */
+  const pairsAmong = (list: readonly Member[]): [Member, Member][] => {
+    const items = itemsOf(list);
+    const seen = new Set<string>();
+    const pairs: [Member, Member][] = [];
+    for (const [a, b] of boardMaterialPairs(items)) {
+      const [one, other] =
+        items[a]!.member.position < items[b]!.member.position
+          ? [items[a]!.member, items[b]!.member]
+          : [items[b]!.member, items[a]!.member];
+      const key = `${one.id}|${other.id}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      pairs.push([one, other]);
     }
     return pairs;
   };
 
-  const snapshot = (op: BoardLayoutOp): Record<string, unknown> => ({
-    x: num(op.fields.x),
-    y: num(op.fields.y),
-    width: num(op.fields.width),
-    height: num(op.fields.height),
-    ...(typeof op.fields.region === 'string' ? { region: op.fields.region } : {}),
-  });
-  const written = new Map<number, Record<string, unknown>>();
-  for (const op of ops) if (rectOf(op)) written.set(op.index, snapshot(op));
-  const moves = new Map<number, BoardLayoutMove>();
+  /** A member's geometry where it was written (its first stretch), with its ink bounds. */
+  const authored = (member: Member): BoardGeometry | null =>
+    member.segments[0] ? geometryOf(member.segments[0].operation) : null;
+  const authoredBounds = (member: Member): BoardBox | null => {
+    const geometry = authored(member);
+    return geometry ? inkBounds(geometry) : null;
+  };
+  const snapshot = (member: Member): Record<string, unknown> => {
+    const first = member.segments[0];
+    const o = first ? placedOperation(member, first) : member.op.fields;
+    return member.kind === 'line' || member.kind === 'connector'
+      ? { startX: o.startX, startY: o.startY, endX: o.endX, endY: o.endY }
+      : { x: o.x, y: o.y, width: o.width, height: o.height };
+  };
   const record = (
-    op: BoardLayoutOp,
+    member: Member,
+    code: BoardLayoutCode,
     rule: string,
     reason: string,
-    code: BoardLayoutMove['code'] = 'WB_LAYOUT_REFLOW',
-  ) => {
-    moves.set(op.index, {
-      index: op.index,
+    original: Record<string, unknown>,
+    extra: Record<string, unknown> = {},
+  ): void => {
+    findings.push({
+      index: member.op.index,
       code,
       rule,
       reason,
-      original: written.get(op.index)!,
-      corrected: snapshot(op),
+      original,
+      corrected: { ...snapshot(member), groupId: member.group?.id, ...extra },
     });
   };
-  /** A label that only took its own box, with no later move. */
-  const recordFits = (): void => {
-    for (const op of ops) {
-      const was = written.get(op.index);
-      if (!was || moves.has(op.index)) continue;
-      if (JSON.stringify(snapshot(op)) === JSON.stringify(was)) continue;
-      record(
-        op,
-        'layout.label-fit',
-        op.type === 'wb_draw_latex'
-          ? 'The coordinate label had no size; a formula is drawn in the middle of its box, so the default 400×80 box put it far from its point. It took a box of its own size at the written position.'
-          : 'The short label had no width; its 400-wide default box had been pushed away from its point, so it took a box of its own size at the written position.',
-      );
-    }
-  };
 
-  const regionBounds = (op: BoardLayoutOp): BoardBounds | undefined =>
-    typeof op.fields.region === 'string' ? ctx.regions[op.fields.region] : undefined;
-  const boundsOf = (op: BoardLayoutOp): BoardBounds => regionBounds(op) ?? ctx.safe;
-  const chars = (op: BoardLayoutOp): number => [...boardPlainText(op.fields.content)].length;
-
-  /** Lines and point markers: a graph a moved line must never cover. */
-  const graphRects: BoardRect[] = ops.flatMap((op) => {
-    const f = op.fields;
-    if (op.type === 'wb_draw_line' && typeof f.startX === 'number') {
-      const xs = [num(f.startX), num(f.endX)];
-      const ys = [num(f.startY), num(f.endY)];
-      const x = Math.min(...xs) - 6;
-      const y = Math.min(...ys) - 6;
-      return [{ x, y, width: Math.max(...xs) + 6 - x, height: Math.max(...ys) + 6 - y }];
-    }
-    if (op.type === 'wb_draw_shape') {
-      return [
-        { x: num(f.x) - 6, y: num(f.y) - 6, width: num(f.width) + 12, height: num(f.height) + 12 },
-      ];
-    }
-    return [];
-  });
-  const besideGraph = (rect: BoardRect): boolean =>
-    graphRects.some(
-      (graph) =>
-        Math.max(
-          graph.x - (rect.x + rect.width),
-          rect.x - (graph.x + graph.width),
-          graph.y - (rect.y + rect.height),
-          rect.y - (graph.y + graph.height),
-        ) <= LABEL_REACH,
-    );
-  const coordinateTex = (op: BoardLayoutOp): string | null => {
-    if (op.type !== 'wb_draw_latex' || typeof op.fields.latex !== 'string') return null;
-    const tex = op.fields.latex.replace(/\s+/g, '');
+  // ── Stage 4: groups ─────────────────────────────────────────────────────────────────
+  const drawings = members.filter((member) => member.kind !== 'connector');
+  const connectors = members.filter((member) => member.kind === 'connector');
+  const freeRigid = drawings.filter((member) => member.kind === 'line' || member.kind === 'marker');
+  const regionOf = (member: Member): string =>
+    typeof member.op.fields.region === 'string' ? member.op.fields.region : '';
+  const chars = (member: Member): number => [...boardPlainText(member.op.fields.content)].length;
+  const coordinateTex = (member: Member): string | null => {
+    if (member.kind !== 'latex' || typeof member.op.fields.latex !== 'string') return null;
+    const tex = member.op.fields.latex.replace(/\s+/g, '');
     return LATEX_COORDINATE.test(tex) ? tex : null;
   };
-  /** A label's own box at the writer's point (not yet kept inside the board). */
-  const labelBox = (op: BoardLayoutOp): BoardRect | null => {
-    const x = finiteOr(op.model.x, num(op.fields.x));
-    const y = finiteOr(op.model.y, num(op.fields.y));
-    if (op.type === 'wb_draw_text') {
-      const fontSize = num(op.fields.fontSize);
+  /** A label's own box at the written position. */
+  const ownBox = (member: Member): BoardBox | null => {
+    const x = num(member.op.fields.x);
+    const y = num(member.op.fields.y);
+    if (member.kind === 'text') {
+      const fontSize = num(member.op.fields.fontSize);
       return {
         x,
         y,
-        width: Math.max(48, Math.ceil(boardTextLineWidth(chars(op), fontSize)) + TEXT_PADDING),
+        width: Math.max(48, Math.ceil(boardTextLineWidth(chars(member), fontSize)) + TEXT_PADDING),
         height: Math.ceil(fontSize * 1.5) + TEXT_PADDING,
       };
     }
-    const tex = coordinateTex(op);
+    const tex = coordinateTex(member);
     if (tex === null) return null;
     return {
       x,
@@ -288,412 +480,1152 @@ export function reflowBoardV16(
     };
   };
   /**
-   * The point labels of a graph. Every other text is a line of the board (a heading, a
-   * sentence), and a coordinate pair with no graph beside it is a line too.
+   * Label-class content (§4.4.1): a text of at most 16 characters or a coordinate pair; a
+   * formula that is a coordinate pair and has no authored size, or the size of its own box.
+   * It reads the content only, never a distance.
    */
-  const labels = new Set<number>();
-  for (const op of ops) {
-    const box = labelBox(op);
-    if (!box || !besideGraph(box)) continue;
-    if (op.type === 'wb_draw_text') {
-      if (chars(op) <= LABEL_CHARS || ctx.isCoordinateLabel(op.fields.content)) {
-        labels.add(op.index);
-      }
-    } else if (op.model.width === undefined && op.model.height === undefined) {
-      labels.add(op.index);
+  const labelClass = (member: Member): boolean => {
+    if (member.kind === 'text') {
+      return chars(member) <= LABEL_CHARS || ctx.isCoordinateLabel(member.op.fields.content);
     }
-  }
-  const isLabel = (op: BoardLayoutOp): boolean => labels.has(op.index);
-
-  // Rule L: a coordinate label written as a formula takes its own box, conflict or not.
-  for (const op of ops) {
-    if (op.type !== 'wb_draw_latex' || !isLabel(op)) continue;
-    const box = labelBox(op)!;
-    if (box.width >= num(op.fields.width) && box.height >= num(op.fields.height)) continue;
-    const bounds = boundsOf(op);
-    op.fields.width = box.width;
-    op.fields.height = box.height;
-    op.fields.x = clamp(box.x, bounds.left, bounds.right - box.width);
-    op.fields.y = clamp(box.y, bounds.top, bounds.bottom - box.height);
-  }
-
-  const first = conflicts();
-  if (first.length === 0) {
-    recordFits();
-    return { moves: [...moves.values()] };
-  }
-
-  /** Rule 0: a short text label without a `width` takes a box of its own size at the writer's point. */
-  const fitLabel = (op: BoardLayoutOp): void => {
-    if (op.type !== 'wb_draw_text' || !isLabel(op) || op.model.width !== undefined) return;
-    const box = labelBox(op)!;
-    if (box.width >= num(op.fields.width)) return;
-    const bounds = boundsOf(op);
-    const modelHeight = typeof op.model.height === 'number' && Number.isFinite(op.model.height);
-    const height = modelHeight
-      ? num(op.fields.height)
-      : Math.min(num(op.fields.height), box.height);
-    op.fields.width = box.width;
-    op.fields.height = height;
-    op.fields.x = clamp(box.x, bounds.left, bounds.right - box.width);
-    op.fields.y = clamp(box.y, bounds.top, bounds.bottom - height);
+    if (member.kind !== 'latex') return false;
+    const own = ownBox(member);
+    if (!own) return false;
+    if (!member.op.sized.width && !member.op.sized.height) return true;
+    return member.op.fields.width === own.width && member.op.fields.height === own.height;
   };
-  for (const pair of first) pair.forEach(fitLabel);
-
-  const hasReference = ops.some((op) => op.fields.region === 'reference' && rectOf(op));
-  const halfTop = hasReference ? (ctx.regions.work?.top ?? 110) : 40;
-  const halves: Record<'left' | 'right', Column> = {
-    left: { key: 'left', bounds: { left: 40, top: halfTop, right: 480, bottom: ctx.safe.bottom } },
-    right: {
-      key: 'right',
-      bounds: { left: 520, top: halfTop, right: 960, bottom: ctx.safe.bottom },
-    },
-  };
-  const otherHalf = (column: Column): Column =>
-    column.key === 'right' ? halves.left : halves.right;
-  const columnOf = (op: BoardLayoutOp, rect: BoardRect): Column => {
-    const region = typeof op.fields.region === 'string' ? op.fields.region : '';
-    const bounds = ctx.regions[region];
-    if (bounds) return { key: region, bounds };
-    return rect.x + rect.width / 2 < HALF ? halves.left : halves.right;
-  };
-  /** Where a line starts in another column: the same indent as in its own, kept inside. */
-  const xIn = (target: Column, op: BoardLayoutOp, rect: BoardRect): number =>
-    clamp(
-      target.bounds.left + (rect.x - columnOf(op, rect).bounds.left),
-      target.bounds.left,
-      target.bounds.right - rect.width,
-    );
-  /** A heading and the formula it introduces: a text line, then a formula, in the same step. */
-  const isPair = (lead: BoardLayoutOp | undefined, formula: BoardLayoutOp | undefined): boolean =>
-    !!lead &&
-    !!formula &&
-    lead.step === formula.step &&
-    lead.type === 'wb_draw_text' &&
-    formula.type === 'wb_draw_latex' &&
-    !isLabel(lead) &&
-    !isLabel(formula);
-
-  /** The first free `y` for `rect` at `x` inside `bounds`, at or below `from`. */
-  const freeSlot = (
-    rect: BoardRect,
-    x: number,
-    bounds: BoardBounds,
-    from: number,
-    obstacles: readonly BoardRect[],
-  ): number | null => {
-    const candidates = [from, ...obstacles.map((other) => bottomOf(other) + GAP)]
-      .filter((y) => y >= from && y + rect.height <= bounds.bottom)
-      .sort((a, b) => a - b);
-    for (const y of candidates) {
-      const placed = { ...rect, x, y };
-      if (obstacles.every((other) => boardOverlapArea(placed, other) === 0)) return y;
-    }
-    return null;
-  };
-
-  /** A placed line's nominal box is kept inside its bounds (a text box is taller than its text). */
-  const settle = (op: BoardLayoutOp, x: number, y: number, bounds: BoardBounds): void => {
-    op.fields.x = round(x);
-    op.fields.y = round(y);
-    if (op.type === 'wb_draw_text' && num(op.fields.y) + num(op.fields.height) > bounds.bottom) {
-      op.fields.height = round(bounds.bottom - num(op.fields.y));
-    }
-  };
-
-  const place = (): void => {
-    let live: BoardLayoutOp[] = [];
-    /** The column the board continues in once a line had no place, and the next free `y` there. */
-    let flow: { column: Column; cursor: number } | null = null;
-    /** Lines that continued in another column in this pass. */
-    const continued = new Set<number>();
-    ops.forEach((op, position) => {
-      if (op.type === 'wb_delete') {
-        live = live.filter((other) => other.index !== op.targets[0]);
-        return;
-      }
-      const rect = rectOf(op);
-      if (!rect) return;
-      const blockers = (at: BoardRect, extra: readonly BoardRect[] = []) =>
-        [...live.map((other) => rectOf(other)!), ...extra].filter((other) =>
-          boardBoxesOverlap(at, other),
-        );
-      /** Rule a: the `y` under every line `at` overlaps, or null when the column ends first. */
-      const stackDown = (
-        at: BoardRect,
-        bounds: BoardBounds,
-        extra: readonly BoardRect[] = [],
-      ): number | null => {
-        let y = at.y;
-        for (let guard = 0; guard <= live.length + extra.length; guard++) {
-          const hit = blockers({ ...at, y }, extra);
-          if (hit.length === 0) return y + at.height <= bounds.bottom ? y : null;
-          y = Math.max(...hit.map(bottomOf)) + GAP;
-          if (y + at.height > bounds.bottom) return null;
-        }
-        return null;
-      };
-      const previous = ops[position - 1];
-      const next = ops[position + 1];
-      /** The heading this formula belongs to, and whether that heading already left the column. */
-      const lead = isPair(previous, op) ? previous! : null;
-      const follows = lead !== null && continued.has(lead.index);
-      if (!follows && blockers(rect).length === 0) {
-        live.push(op);
-        return;
-      }
-      const bounds = boundsOf(op);
-      const label = isLabel(op);
-      const column = columnOf(op, rect);
-      const half = column.key === 'left' || column.key === 'right';
-      if (!follows) {
-        // A line that only reaches into the other half is moved sideways into its own
-        // (not once the board continued in a column: then it continues under the last line).
-        if (!label && half && !flow) {
-          const x = clamp(rect.x, column.bounds.left, column.bounds.right - rect.width);
-          if (
-            x !== rect.x &&
-            rect.width <= column.bounds.right - column.bounds.left &&
-            blockers({ ...rect, x }).length === 0
-          ) {
-            settle(op, x, rect.y, bounds);
-            record(
-              op,
-              'layout.column-fit',
-              'The line reached into the other half of the board, onto a line there; it was moved sideways into its own half.',
-            );
-            live.push(op);
-            return;
-          }
-        }
-        // Rule a: down, under every line it overlaps. A heading stays only if the formula
-        // it introduces still has a place under it; a label stays beside its point.
-        const y = stackDown(rect, bounds);
-        const formula = !label && isPair(op, next) ? next! : null;
-        const stays =
-          y !== null &&
-          (!label || y - rect.y <= LABEL_REACH) &&
-          (formula === null ||
-            stackDown(rectOf(formula)!, boundsOf(formula), [{ ...rect, y }]) !== null);
-        if (y !== null && stays) {
-          settle(op, rect.x, y, bounds);
-          record(
-            op,
-            'layout.stack-overlap',
-            'The line overlapped the line above it and was moved down by that line’s real height.',
-          );
-          live.push(op);
-          return;
-        }
-      }
-      if (label) {
-        // A label never leaves its point's side: the free place just above, or unresolved.
-        const hit = blockers(rect);
-        const above = Math.min(...hit.map((other) => other.y)) - GAP - rect.height;
-        if (
-          above >= bounds.top &&
-          rect.y - above <= LABEL_REACH &&
-          blockers({ ...rect, y: above }).length === 0
-        ) {
-          settle(op, rect.x, above, bounds);
-          record(
-            op,
-            'layout.label-nudge',
-            'The label overlapped another line and was moved to the free place just above it, beside its point.',
-          );
-          live.push(op);
-          return;
-        }
-      } else {
-        // Rule b: the column the board continues in.
-        const toWork = column.key === 'reference' && ctx.regions.work !== undefined;
-        const target: Column | null = toWork
-          ? { key: 'work', bounds: ctx.regions.work! }
-          : half || column.key === 'work'
-            ? (flow?.column ?? otherHalf(column))
-            : null;
-        if (target && rect.width <= target.bounds.right - target.bounds.left) {
-          const span = target.bounds;
-          // Lines of the other half whose box reaches into this column: each may be moved
-          // sideways into its own half, when nothing is in its way there.
-          const pulls = new Map<BoardLayoutOp, number>();
-          const pulled = (other: BoardLayoutOp): BoardRect => {
-            const box = rectOf(other)!;
-            return pulls.has(other) ? { ...box, x: pulls.get(other)! } : box;
-          };
-          if (!toWork) {
-            const home = otherHalf(target).bounds;
-            for (const other of live) {
-              if (other === lead || isLabel(other) || typeof other.fields.region === 'string') {
-                continue;
-              }
-              const box = rectOf(other)!;
-              const reachesIn = box.x < span.right && box.x + box.width > span.left;
-              const reachesHome = box.x < home.right && box.x + box.width > home.left;
-              if (!reachesIn || !reachesHome || box.width > home.right - home.left) continue;
-              const at = { ...box, x: target.key === 'right' ? home.right - box.width : home.left };
-              const inTheWay =
-                live.some((third) => third !== other && boardBoxesOverlap(at, pulled(third))) ||
-                graphRects.some((graph) => boardOverlapArea(at, graph) > 0);
-              if (!inTheWay) pulls.set(other, at.x);
+  /** The lines and markers a label-class drawing stands beside, by the rule of the old re-flow. */
+  const besideLabel = (member: Member): Member[] => {
+    const own = labelClass(member) ? ownBox(member) : null;
+    if (!own) return [];
+    return freeRigid.filter((rigid) => {
+      const o = rigid.op.fields;
+      const rect: BoardBox =
+        rigid.kind === 'line'
+          ? {
+              x: Math.min(num(o.startX), num(o.endX)) - 6,
+              y: Math.min(num(o.startY), num(o.endY)) - 6,
+              width: Math.abs(num(o.startX) - num(o.endX)) + 12,
+              height: Math.abs(num(o.startY) - num(o.endY)) + 12,
             }
-          }
-          const laterLabels = toWork
-            ? []
-            : ops.slice(position + 1).flatMap((other) => {
-                const box = isLabel(other) ? rectOf(other) : null;
-                return box ? [box] : [];
-              });
-          const x = xIn(target, op, rect);
-          /** The heading comes along when it is still in the column its formula leaves. */
-          const leadRect = lead && !follows && live.includes(lead) ? rectOf(lead)! : null;
-          const comesAlong =
-            !toWork && leadRect !== null && columnOf(lead!, leadRect).key !== target.key;
-          const cursor = flow && flow.column.key === target.key ? flow.cursor : span.top;
-          /**
-           * One try. `ordered`: under every line already in the column, so the column reads
-           * top down in the order written; otherwise any free place under the last
-           * continued line. `withPulls`: with the reaching lines moved into their own half.
-           */
-          const attempt = (ordered: boolean, withLead: boolean, withPulls: boolean) => {
-            const others = live.filter((other) => !(withLead && other === lead));
-            const boxes = others.map((other) => (withPulls ? pulled(other) : rectOf(other)!));
-            const inColumn = boxes.filter((box) => {
-              const centre = box.x + box.width / 2;
-              return centre >= span.left && centre <= span.right;
-            });
-            const from = Math.max(
-              span.top,
-              cursor,
-              ...(ordered ? inColumn.map((box) => bottomOf(box) + GAP) : []),
-            );
-            const obstacles = [...boxes, ...laterLabels, ...graphRects];
-            let under = from;
-            let leadAt: { x: number; y: number } | null = null;
-            if (withLead) {
-              const leadX = xIn(target, lead!, leadRect!);
-              const leadY = freeSlot(leadRect!, leadX, span, from, obstacles);
-              if (leadY === null) return null;
-              leadAt = { x: leadX, y: leadY };
-              obstacles.push({ ...leadRect!, ...leadAt });
-              under = leadY + leadRect!.height + GAP;
-            }
-            const slot = freeSlot(rect, x, span, under, obstacles);
-            return slot === null ? null : { slot, leadAt, withPulls, ordered };
-          };
-          let found: ReturnType<typeof attempt> = null;
-          for (const withLead of comesAlong ? [true, false] : [false]) {
-            for (const ordered of [true, false]) {
-              const plain = attempt(ordered, withLead, false);
-              const freed = pulls.size > 0 ? attempt(ordered, withLead, true) : null;
-              found = freed && (!plain || freed.slot < plain.slot) ? freed : plain;
-              if (found) break;
-            }
-            if (found) break;
-          }
-          if (found) {
-            if (found.withPulls) {
-              for (const [other, at] of pulls) {
-                other.fields.x = round(at);
-                record(
-                  other,
-                  'layout.column-fit',
-                  'The line’s box reached into the next column, which the board now continues in; it was moved sideways into its own half.',
-                );
-              }
-            }
-            const unordered = found.ordered
-              ? ''
-              : ' No place was left under the lines already written there, so it took the free place above them.';
-            if (found.leadAt) {
-              delete lead!.fields.region;
-              settle(lead!, found.leadAt.x, found.leadAt.y, span);
-              record(
-                lead!,
-                'layout.column-overflow',
-                `The formula this heading introduces had no place in the column; the heading continues in the next column with it.${unordered}`,
-              );
-              continued.add(lead!.index);
-            }
-            if (toWork) op.fields.region = 'work';
-            else delete op.fields.region;
-            settle(op, x, found.slot, span);
-            record(
-              op,
-              'layout.column-overflow',
-              follows
-                ? `The heading of this formula continued in the next column; the formula follows under it.${unordered}`
-                : `The column was full; the line continues in the next column, under the lines already continued there.${unordered}`,
-            );
-            if (!toWork) {
-              flow = { column: target, cursor: found.slot + rect.height + GAP };
-              continued.add(op.index);
-            }
-            live.push(op);
-            return;
-          }
-        }
-      }
-      // Rule c: it stays where it is, nothing is erased; the validation screen decides.
-      settle(op, rect.x, rect.y, bounds);
-      record(
-        op,
-        'layout.no-room',
-        label
-          ? 'The label overlaps another line and has no free place beside its point; it was left where it was written.'
-          : 'No free place was found for this line in its column or in the next column; it was left overlapping (nothing is erased to make room).',
-        'WB_LAYOUT_UNRESOLVED',
-      );
-      live.push(op);
+          : {
+              x: num(o.x) - 6,
+              y: num(o.y) - 6,
+              width: num(o.width) + 12,
+              height: num(o.height) + 12,
+            };
+      return gapBetween(own, rect) <= LABEL_REACH;
     });
   };
+  /** The other half of a heading pair: a text and the formula or table right after it. */
+  const headingPartner = new Map<Member, Member>();
+  {
+    const stepDrawings = ops.flatMap((op) =>
+      op.type === 'wb_refer' ? [] : [op.id ? (byId.get(op.id) ?? null) : null],
+    );
+    stepDrawings.forEach((lead, at) => {
+      const next = stepDrawings[at + 1];
+      if (!lead || !next || lead.kind !== 'text') return;
+      if (next.kind !== 'latex' && next.kind !== 'table') return;
+      if (lead.op.step !== next.op.step) return;
+      if (besideLabel(lead).length > 0 || besideLabel(next).length > 0) return;
+      headingPartner.set(lead, next);
+      headingPartner.set(next, lead);
+    });
+  }
+  const laneOf = (member: Member): 'left' | 'right' | null => {
+    const bounds = authoredBounds(member);
+    if (!bounds) return null;
+    return bounds.x + bounds.width / 2 < HALF ? 'left' : 'right';
+  };
 
-  /** Today's comparison rule, kept after a move: the k-th rows of both sides share the lower y. */
-  const alignCompareRows = (): boolean => {
-    const rows = (region: string) =>
-      ops.filter(
-        (op) =>
-          op.fields.region === region &&
-          (op.type === 'wb_draw_latex' ||
-            (op.type === 'wb_draw_text' && !ctx.isCoordinateLabel(op.fields.content))),
+  const groups: Group[] = [];
+  const startGroup = (member: Member, name: string | null = null): Group => {
+    const group: Group = { members: [member], name, id: '', kind: 'stacked' };
+    member.group = group;
+    groups.push(group);
+    return group;
+  };
+  const join = (member: Member, group: Group): void => {
+    member.group = group;
+    group.members.push(member);
+  };
+  const grouped = (member: Member | undefined): Group | null => member?.group ?? null;
+
+  // 1. Explicit groups: the same authored name is one group, whole from the start.
+  const named = new Map<string, Group>();
+  for (const member of members) {
+    const name = member.op.groupName;
+    if (name === null) continue;
+    const group = named.get(name);
+    if (group) join(member, group);
+    else named.set(name, startGroup(member, name));
+  }
+
+  // 2. Every other drawing, one at a time, in declaration order.
+  const distanceTo = (member: Member, group: Group): number => {
+    const own = authoredBounds(member);
+    let nearest = Infinity;
+    if (!own) return nearest;
+    for (const other of group.members) {
+      if (other === member || other.kind === 'connector') continue;
+      const bounds = authoredBounds(other);
+      if (bounds) nearest = Math.min(nearest, gapBetween(own, bounds));
+    }
+    return nearest;
+  };
+  const unique = (list: (Group | null)[]): Group[] => [
+    ...new Set(list.filter((group): group is Group => group !== null)),
+  ];
+  const holding = (test: (other: Member) => boolean, except: Member): Group[] =>
+    groups.filter((group) =>
+      group.members.some((other) => other !== except && other.kind !== 'connector' && test(other)),
+    );
+  for (const member of drawings) {
+    if (grouped(member)) continue;
+    const region = regionOf(member);
+    const signals: (() => Group[])[] = [
+      // 1 Declared region.
+      () =>
+        region === 'graph'
+          ? holding((other) => regionOf(other) === 'graph', member)
+          : region === 'compare_left' || region === 'compare_right'
+            ? holding(
+                (other) => ['compare_left', 'compare_right'].includes(regionOf(other)),
+                member,
+              )
+            : [],
+      // 2 Authored connector: the groups of the other ends.
+      () =>
+        unique(
+          connectors.flatMap((connector) => {
+            const from = byId.get(String(connector.op.fields.from));
+            const to = byId.get(String(connector.op.fields.to));
+            if (from === member) return [grouped(to)];
+            if (to === member) return [grouped(from)];
+            return [];
+          }),
+        ),
+      // 3 Label of a point or a line.
+      () => unique(besideLabel(member).map((rigid) => grouped(rigid))),
+      // 4 Heading.
+      () => unique([grouped(headingPartner.get(member))]),
+      // 5 Geometry on a diagram: it crosses a group's rigid hull or lies within 40 of it.
+      () => {
+        if (member.kind !== 'line' && member.kind !== 'marker') return [];
+        const own = authoredBounds(member);
+        if (!own) return [];
+        return groups.filter((group) => {
+          const hull = rigidHullOf(
+            group.members
+              .filter((other) => other !== member)
+              .map((other) => ({
+                id: other.id,
+                kind: other.kind,
+                geometry: authored(other),
+                groupId: null,
+              })),
+          );
+          return hull !== null && gapBetween(own, hull) <= DIAGRAM_REACH;
+        });
+      },
+      // 6 Same board step, same lane.
+      () => {
+        const lane = laneOf(member);
+        return lane === null
+          ? []
+          : holding((other) => other.op.step === member.op.step && laneOf(other) === lane, member);
+      },
+    ];
+    let candidates: Group[] = [];
+    for (const signal of signals) {
+      candidates = signal();
+      if (candidates.length > 0) break;
+    }
+    if (candidates.length === 0) {
+      startGroup(member);
+      continue;
+    }
+    const distances = candidates.map((group) => distanceTo(member, group));
+    const nearest = Math.min(...distances);
+    const winners = candidates.filter((_, at) => distances[at] === nearest);
+    if (winners.length === 1) {
+      join(member, winners[0]!);
+      continue;
+    }
+    // An exact tie: the engine does not guess between two equal claims.
+    startGroup(member);
+    findings.push({
+      index: member.op.index,
+      code: 'WB_GROUP_AMBIGUOUS',
+      rule: 'group.tie',
+      reason: 'Two groups are equally near this drawing; it was left as a group of its own.',
+      original: snapshot(member),
+      corrected: snapshot(member),
+    });
+  }
+
+  // 3. Connectors: no geometry of their own, so no distance.
+  const spans: Member[] = [];
+  for (const connector of connectors) {
+    const from = grouped(byId.get(String(connector.op.fields.from)));
+    const to = grouped(byId.get(String(connector.op.fields.to)));
+    if (grouped(connector)) {
+      const group = connector.group;
+      const outside = from !== group || to !== group;
+      if (outside && group.members.some((other) => other.kind !== 'connector'))
+        spans.push(connector);
+      continue;
+    }
+    if (from && from === to) join(connector, from);
+    else startGroup(connector);
+  }
+
+  // Kinds, and the ids: numbered by the first drawing of each group.
+  for (const group of groups) {
+    const parts = group.members.filter((member) => member.kind !== 'connector');
+    const regions = new Set(parts.map(regionOf));
+    group.kind =
+      parts.length === 0
+        ? 'derived'
+        : parts.some((member) => member.kind === 'line' || member.kind === 'marker') ||
+            regions.has('graph')
+          ? 'coordinate'
+          : regions.has('compare_left') && regions.has('compare_right')
+            ? 'comparison'
+            : 'stacked';
+    group.members.sort((a, b) => a.position - b.position);
+  }
+  groups.sort((a, b) => a.members[0]!.position - b.members[0]!.position);
+  groups.forEach((group, at) => {
+    group.id = `wbg_${at + 1}`;
+  });
+  for (const connector of spans) {
+    record(
+      connector,
+      'WB_GROUP_FALLBACK',
+      'group.connector-span',
+      'The connector is in the group it names, and one of its ends is in another group.',
+      snapshot(connector),
+    );
+  }
+  for (const finding of findings) {
+    if (finding.code !== 'WB_GROUP_AMBIGUOUS') continue;
+    const member = members.find((entry) => entry.op.index === finding.index)!;
+    finding.corrected = { ...finding.corrected, groupId: member.group.id };
+  }
+  for (const group of groups) {
+    if (group.kind !== 'coordinate') continue;
+    for (const member of group.members) {
+      member.label = (member.kind === 'text' || member.kind === 'latex') && labelClass(member);
+    }
+  }
+
+  // ── Stage 5: the layout sequence ────────────────────────────────────────────────────
+  const partsOf = (group: Group): Member[] =>
+    group.members.filter((member) => member.kind !== 'connector');
+  /** A member's content box at one stretch, where layout has put it. */
+  const boxAt = (member: Member, segment: Segment): BoardBox | null => {
+    const geometry = geometryOf(placedOperation(member, segment));
+    return geometry?.shape === 'box' ? geometry.box : null;
+  };
+  /** Every coordinate a member holds, where layout has put it: must stay finite. */
+  const coordinatesOf = (member: Member, dx: number, dy: number): number[] =>
+    member.segments.flatMap((segment) => {
+      const o = placedOperation(member, segment);
+      return member.kind === 'line'
+        ? [num(o.startX) + dx, num(o.startY) + dy, num(o.endX) + dx, num(o.endY) + dy]
+        : [num(o.x) + dx, num(o.y) + dy];
+    });
+
+  // Step 3, a graph: its lines and markers are never touched. A label takes its own size
+  // (i), and one that is still covered is nudged up (ii).
+  const fitLabels = (group: Group): void => {
+    const labels = partsOf(group).filter((member) => member.label);
+    for (const label of labels) {
+      if (label.kind !== 'latex' || label.op.sized.width || label.op.sized.height) continue;
+      const own = ownBox(label)!;
+      if (label.op.fields.width === own.width && label.op.fields.height === own.height) continue;
+      const before = snapshot(label);
+      label.width = own.width;
+      label.height = own.height;
+      record(
+        label,
+        'WB_LAYOUT_REFLOW',
+        'layout.label-fit',
+        'The coordinate label had no size; a formula is drawn in the middle of its box, so it took a box of its own size at the written position.',
+        before,
       );
-    const right = rows('compare_right');
-    const left = rows('compare_left');
-    let changed = false;
-    for (let k = 0; k < Math.min(right.length, left.length); k++) {
-      const y = Math.max(num(right[k]!.fields.y), num(left[k]!.fields.y));
-      for (const op of [right[k]!, left[k]!]) {
-        const next = Math.min(y, boundsOf(op).bottom - num(op.fields.height));
-        if (next > num(op.fields.y)) {
-          op.fields.y = next;
-          changed = true;
-          if (!moves.has(op.index))
-            record(
-              op,
-              'layout.compare-row',
-              'The matching comparison row was moved down, so this row moved with it.',
-            );
-          else moves.get(op.index)!.corrected = snapshot(op);
+    }
+    const covered = new Set(pairsAmong(partsOf(group)).flat());
+    for (const label of labels) {
+      if (label.kind !== 'text' || label.op.sized.width || !covered.has(label)) continue;
+      const own = ownBox(label)!;
+      const width = num(label.op.fields.width);
+      if (!(own.width < width)) continue;
+      const before = snapshot(label);
+      label.width = own.width;
+      if (!label.op.sized.height) {
+        label.height = Math.min(num(label.op.fields.height), own.height);
+      }
+      record(
+        label,
+        'WB_LAYOUT_REFLOW',
+        'layout.label-fit',
+        'The short label had no width and its default box covered another drawing; it took a box of its own size at the written position.',
+        before,
+      );
+    }
+    for (const label of labels) {
+      const parts = partsOf(group);
+      const hits = pairsAmong(parts)
+        .filter((pair) => pair.includes(label))
+        .map((pair) => (pair[0] === label ? pair[1] : pair[0]));
+      if (hits.length === 0) continue;
+      const own = boxAt(label, label.segments[0]!);
+      if (!own) continue;
+      let top = Infinity;
+      for (const hit of hits) {
+        for (const segment of hit.segments) {
+          const geometry = geometryOf(placedOperation(hit, segment));
+          if (!geometry) continue;
+          if (geometry.shape === 'box') top = Math.min(top, geometry.box.y);
+          else if (geometry.shape === 'disc')
+            top = Math.min(top, geometry.disc.cy - geometry.disc.r);
+          else {
+            const { startY, endY, width } = geometry.stroke;
+            top = Math.min(top, Math.min(startY, endY) - width / 2);
+          }
+        }
+      }
+      let height = own.height;
+      for (const segment of label.segments)
+        height = Math.max(height, boxAt(label, segment)?.height ?? 0);
+      const above = top - GAP - height;
+      const rise = own.y - above;
+      if (!(rise > 0 && rise <= LABEL_REACH) || !finite(...coordinatesOf(label, 0, -rise)))
+        continue;
+      const before = snapshot(label);
+      label.dy -= rise;
+      if (pairsAmong(parts).some((pair) => pair.includes(label))) {
+        label.dy += rise;
+        continue;
+      }
+      record(
+        label,
+        'WB_LAYOUT_REFLOW',
+        'layout.label-nudge',
+        'The label was covered and moved to the free place just above, beside its point.',
+        before,
+      );
+    }
+  };
+
+  /** A member's row box: its content box where it was written, at its tallest. */
+  const rowBox = (member: Member): BoardBox | null => {
+    const first = member.segments[0];
+    const box = first ? boxAt(member, first) : null;
+    if (!box) return null;
+    let height = box.height;
+    for (const segment of member.segments) {
+      height = Math.max(height, boxAt(member, segment)?.height ?? 0);
+    }
+    return { ...box, height };
+  };
+  interface Row {
+    members: Member[];
+    boxes: BoardBox[];
+  }
+  /**
+   * Rows, in authored order. A member joins the first row it lies beside (their vertical
+   * spans overlap by more than half of the smaller height) without sharing horizontal
+   * space with any member of it; otherwise it starts a row.
+   */
+  const rowsOf = (list: readonly Member[]): Row[] => {
+    const rows: Row[] = [];
+    for (const member of list) {
+      const box = rowBox(member);
+      if (!box) continue;
+      const row = rows.find(
+        (entry) =>
+          entry.boxes.some((other) => {
+            const shared =
+              Math.min(box.y + box.height, other.y + other.height) - Math.max(box.y, other.y);
+            return shared > Math.min(box.height, other.height) / 2;
+          }) &&
+          entry.boxes.every(
+            (other) =>
+              !(Math.min(box.x + box.width, other.x + other.width) - Math.max(box.x, other.x) > 0),
+          ),
+      );
+      if (row) {
+        row.members.push(member);
+        row.boxes.push(box);
+      } else {
+        rows.push({ members: [member], boxes: [box] });
+      }
+    }
+    return rows;
+  };
+  const topOf = (row: Row): number => Math.min(...row.boxes.map((box) => box.y));
+  const bottomOf = (row: Row): number => Math.max(...row.boxes.map((box) => box.y + box.height));
+
+  /**
+   * Step 3, lines of text: rows move down, in authored order, by one running offset (iii).
+   * `units` are the rows in the order of their first member; a unit of two rows is one row
+   * pair of a comparison, placed level at the lower of its two places.
+   */
+  const flow = (group: Group, units: Row[][]): void => {
+    const moves = new Map<Member, { dy: number; rule: string }>();
+    let delta = 0;
+    let previousBottom = -Infinity;
+    let previousTop = -Infinity;
+    for (const unit of units) {
+      const top = Math.max(...unit.map(topOf));
+      let placed = top + delta;
+      let rule = 'layout.compare-row';
+      if (placed < previousBottom) {
+        rule = top < previousTop ? 'layout.flow-order' : 'layout.flow-spacing';
+        delta += previousBottom + GAP - placed;
+        placed = previousBottom + GAP;
+      } else if (delta !== 0) {
+        rule = 'layout.flow-spacing';
+      }
+      let bottom = -Infinity;
+      for (const row of unit) {
+        const dy = placed - topOf(row);
+        bottom = Math.max(bottom, bottomOf(row) + dy);
+        if (dy !== 0) for (const member of row.members) moves.set(member, { dy, rule });
+      }
+      previousBottom = bottom;
+      previousTop = top;
+    }
+    if (moves.size === 0) return;
+    const safe = [...moves].every(([member, move]) => finite(...coordinatesOf(member, 0, move.dy)));
+    if (!safe) {
+      stops.set(group.id, 'layout.non-finite');
+      record(
+        partsOf(group)[0]!,
+        'WB_LAYOUT_UNRESOLVED',
+        'layout.non-finite',
+        'Spacing the rows of this group would give a number that is not finite; every row was left as written.',
+        snapshot(partsOf(group)[0]!),
+      );
+      return;
+    }
+    for (const [member, move] of moves) {
+      const before = snapshot(member);
+      member.dy += move.dy;
+      record(
+        member,
+        'WB_LAYOUT_REFLOW',
+        move.rule,
+        move.rule === 'layout.compare-row'
+          ? 'The matching row of the comparison stands lower, so this row moved down to be level with it.'
+          : move.rule === 'layout.flow-order'
+            ? 'The row was written above an earlier row; it moved down, below it, so the rows read in the order written.'
+            : 'The row shared its place with the row before it and moved down, with the rows after it.',
+        before,
+      );
+    }
+  };
+  const firstPosition = (unit: Row[]): number =>
+    Math.min(...unit.flatMap((row) => row.members.map((member) => member.position)));
+
+  for (const group of groups) {
+    const parts = partsOf(group);
+    if (group.kind === 'coordinate') fitLabels(group);
+    else if (group.kind === 'stacked')
+      flow(
+        group,
+        rowsOf(parts).map((row) => [row]),
+      );
+    else if (group.kind === 'comparison') {
+      const left = rowsOf(parts.filter((member) => regionOf(member) === 'compare_left'));
+      const right = rowsOf(parts.filter((member) => regionOf(member) === 'compare_right'));
+      const units: Row[][] = [];
+      for (let k = 0; k < Math.max(left.length, right.length); k += 1) {
+        units.push([left[k], right[k]].filter((row): row is Row => row !== undefined));
+      }
+      for (const member of parts) {
+        if (['compare_left', 'compare_right'].includes(regionOf(member))) continue;
+        for (const row of rowsOf([member])) units.push([row]);
+      }
+      flow(
+        group,
+        units.sort((a, b) => firstPosition(a) - firstPosition(b)),
+      );
+    }
+  }
+
+  // Step 4: the bounds of a group, over every place its movable members take. A content
+  // box by its box, a line by its two ends, a marker by its box; no stroke width.
+  const boundsOf = (group: Group): BoardBounds | null => {
+    const bounds = { left: Infinity, top: Infinity, right: -Infinity, bottom: -Infinity };
+    const grow = (x: number, y: number): void => {
+      bounds.left = Math.min(bounds.left, x);
+      bounds.right = Math.max(bounds.right, x);
+      bounds.top = Math.min(bounds.top, y);
+      bounds.bottom = Math.max(bounds.bottom, y);
+    };
+    for (const member of partsOf(group)) {
+      for (const segment of member.segments) {
+        const o = placedOperation(member, segment);
+        if (member.kind === 'line') {
+          grow(num(o.startX), num(o.startY));
+          grow(num(o.endX), num(o.endY));
+          continue;
+        }
+        const box = member.kind === 'marker' ? null : boxAt(member, segment);
+        const width = box ? box.width : num(o.width);
+        const height = box ? box.height : num(o.height);
+        grow(num(o.x), num(o.y));
+        grow(num(o.x) + width, num(o.y) + height);
+      }
+    }
+    return finite(bounds.left, bounds.top, bounds.right, bounds.bottom) ? bounds : null;
+  };
+  const shift = (group: Group, dx: number, dy: number): void => {
+    for (const member of partsOf(group)) {
+      member.dx += dx;
+      member.dy += dy;
+    }
+  };
+  /** The offsets of a group's members, to put back exactly when a move is not applied. */
+  const offsetsOf = (group: Group): [number, number][] =>
+    partsOf(group).map((member) => [member.dx, member.dy]);
+  const restore = (group: Group, offsets: readonly [number, number][]): void => {
+    partsOf(group).forEach((member, at) => {
+      [member.dx, member.dy] = offsets[at]!;
+    });
+  };
+  /** The rigid members of a group that are on the board at one moment, as the verdict reads them. */
+  const rigidAt = (group: Group, moment: number): BoardMember[] =>
+    partsOf(group).flatMap((member) => {
+      if (member.kind !== 'line' && member.kind !== 'marker') return [];
+      const segment = member.segments.find((entry) => entry.start <= moment && moment < entry.end);
+      return segment ? [shapeOf(member, segment)] : [];
+    });
+  const momentsOf = (one: Group, other: Group): number[] => [
+    ...new Set(
+      [...partsOf(one), ...partsOf(other)]
+        .filter((member) => member.kind === 'line' || member.kind === 'marker')
+        .flatMap((member) => member.segments.map((segment) => segment.start)),
+    ),
+  ];
+  interface Conflict {
+    group: Group;
+    /** `pair`: two drawings; `hull`: two diagrams; `member`: one line or point on a diagram. */
+    kind: 'pair' | 'hull' | 'member';
+    key: string;
+    ids: string[];
+    on: Member;
+    /**
+     * `member` only: the line or point is the one rigid member its group ever has, not the
+     * first line of a diagram that is still being drawn.
+     */
+    alone?: boolean;
+  }
+  const rigidCount = (group: Group): number =>
+    partsOf(group).filter((member) => member.kind === 'line' || member.kind === 'marker').length;
+  /** A member's shape where layout has put it, as it first appears. */
+  const placedGeometry = (member: Member): BoardGeometry | null =>
+    member.segments[0] ? geometryOf(placedOperation(member, member.segments[0])) : null;
+  /**
+   * Whether a group is one line or one marker and nothing else, standing on a placed
+   * group's diagram by the relation of detection signal 5, read where both stand now: it
+   * crosses that group's rigid hull or lies within 40 units of it. Such a line or point is
+   * its own group only by a tie or by its name, and the picture it belongs to is there.
+   */
+  const aloneOnDiagram = (group: Group, placed: readonly Group[]): boolean => {
+    const parts = partsOf(group);
+    const lone = parts.length === 1 ? parts[0]! : null;
+    if (!lone || (lone.kind !== 'line' && lone.kind !== 'marker')) return false;
+    const geometry = placedGeometry(lone);
+    if (!geometry) return false;
+    const own = inkBounds(geometry);
+    return placed.some((other) => {
+      const hull = rigidHullOf(
+        partsOf(other).map((member) => ({
+          id: member.id,
+          kind: member.kind,
+          geometry: placedGeometry(member),
+          groupId: null,
+        })),
+      );
+      return hull !== null && gapBetween(own, hull) <= DIAGRAM_REACH;
+    });
+  };
+  /** What `candidate` covers of the groups already placed, where it stands now. */
+  const conflictsWith = (candidate: Group, placed: readonly Group[]): Conflict[] => {
+    const conflicts: Conflict[] = [];
+    const own = partsOf(candidate);
+    const others = placed.flatMap(partsOf);
+    for (const [one, other] of pairsAmong([...others, ...own])) {
+      if (one.group === other.group) continue;
+      const [theirs, mine] = one.group === candidate ? [other, one] : [one, other];
+      if (mine.group !== candidate) continue;
+      conflicts.push({
+        group: theirs.group,
+        kind: 'pair',
+        key: `pair|${[one.id, other.id].sort().join('|')}`,
+        ids: [theirs.id, mine.id],
+        on: mine,
+      });
+    }
+    for (const group of placed) {
+      const seen = new Set<string>();
+      for (const moment of momentsOf(candidate, group)) {
+        const mine = rigidAt(candidate, moment);
+        const theirs = rigidAt(group, moment);
+        if (mine.length === 0 || theirs.length === 0) continue;
+        const verdict = groupPairVerdict(mine, theirs);
+        if (!verdict.material) continue;
+        let conflict: Conflict;
+        if (verdict.test === 'hull-hull') {
+          conflict = {
+            group,
+            kind: 'hull',
+            key: `hull|${[candidate.id, group.id].sort().join('|')}`,
+            ids: [theirs[0]!.id, mine[0]!.id],
+            on: byId.get(mine[0]!.id)!,
+          };
+        } else if (verdict.test === 'member-hull') {
+          // The lone line or point may be of either group; the diagram is the other one.
+          const lone = verdict.member;
+          const ownLone = mine.some((entry) => entry.id === lone);
+          conflict = {
+            group,
+            kind: 'member',
+            key: `member|${lone}|${ownLone ? group.id : candidate.id}`,
+            ids: [lone, (ownLone ? theirs : mine)[0]!.id],
+            on: byId.get(lone)!,
+            alone: rigidCount(ownLone ? candidate : group) === 1,
+          };
+        } else continue;
+        if (seen.has(conflict.key)) continue;
+        seen.add(conflict.key);
+        conflicts.push(conflict);
+      }
+    }
+    return conflicts;
+  };
+
+  // Step 5: groups are placed in the order of their first drawing. A placed group never
+  // moves again, and a group of connectors alone is never a candidate.
+  const placed: Group[] = [];
+  const STOP_REASONS: Readonly<Record<string, string>> = {
+    'layout.group-too-wide':
+      'The group is wider than the board allows; it was kept as written, not moved and not clamped.',
+    'layout.no-progress':
+      'Moving the group down would not take it clear of what it covers; it was left as written.',
+    'layout.non-finite':
+      'Moving the group would give a number that is not finite; it was left as written.',
+    'layout.diagram-overlap':
+      'One line or point lies on another group’s diagram, so neither group was moved; what else they cover stays as written.',
+  };
+  for (const group of groups) {
+    if (group.kind === 'derived') continue;
+    const parts = partsOf(group);
+    const lead = parts[0]!;
+    const before = snapshot(lead);
+    /** Where step 3 left the members: a move that is not applied puts every one back here. */
+    const afterStep3 = offsetsOf(group);
+    let stop: string | null = stops.get(group.id) ?? null;
+    /** The sentence of a stop that is not the usual one of its rule. */
+    let stopReason: string | null = null;
+    let dx = 0;
+    let dy = 0;
+    let fitted = false;
+    let lowered = false;
+
+    // 5a: fit into the width and the top.
+    const bounds = boundsOf(group);
+    if (!bounds) stop = 'layout.non-finite';
+    else if (
+      bounds.left < ctx.safe.left ||
+      bounds.right > ctx.safe.right ||
+      bounds.top < ctx.safe.top
+    ) {
+      if (bounds.right - bounds.left > MAX_GROUP_WIDTH) stop = stop ?? 'layout.group-too-wide';
+      else if (!stop) {
+        // The smallest vector that brings the bounds inside. A sum can miss its target by
+        // the last digit, so the bounds are read again until they hold.
+        for (let round = 0; round < 4; round += 1) {
+          const now = boundsOf(group);
+          if (!now) break;
+          const stepX =
+            now.left < ctx.safe.left
+              ? ctx.safe.left - now.left
+              : now.right > ctx.safe.right
+                ? ctx.safe.right - now.right
+                : 0;
+          const stepY = now.top < ctx.safe.top ? ctx.safe.top - now.top : 0;
+          if (stepX === 0 && stepY === 0) break;
+          shift(group, stepX, stepY);
+          dx += stepX;
+          dy += stepY;
+        }
+        fitted = dx !== 0 || dy !== 0;
+        const after = boundsOf(group);
+        const inside =
+          after !== null &&
+          after.left >= ctx.safe.left &&
+          after.right <= ctx.safe.right &&
+          after.top >= ctx.safe.top;
+        if (!parts.every((member) => finite(...coordinatesOf(member, 0, 0))) || !after) {
+          stop = 'layout.non-finite';
+        } else if (!inside) {
+          // The one vector cannot bring the group inside: its numbers are so large that the
+          // sum no longer holds the last units. A fit that does not fit is not applied.
+          stop = 'layout.no-progress';
+          stopReason =
+            'The group stands outside the board, and its numbers are too large for one move to bring it inside; it was left as written.';
+        }
+        if (stop) {
+          restore(group, afterStep3);
+          dx = 0;
+          dy = 0;
+          fitted = false;
         }
       }
     }
-    return changed;
+
+    /** The part of the vector the fit of 5a gave. */
+    const fit = { dx, dy };
+
+    // 5b: straight down, as one unit, under the placed groups it covers.
+    let conflicts = conflictsWith(group, placed);
+    // One line or one point on a diagram is never a reason to move, and where it stands it
+    // is a reason not to move down: that would take the line or the point away from the
+    // picture it is drawn on. The group is placed where it stands (after the fit of 5a,
+    // which is about the board's bounds only), and what else it covers is reported. This
+    // holds for a group whose one line or point it is, not for the first line of a second
+    // diagram, which is on the first one only until its own diagram is drawn. It holds too
+    // for a group that is one line or one marker alone and stands on a placed diagram or
+    // within 40 units of it (a slope arrow that a tie left out of its graph), also when the
+    // line is not materially on the hull itself.
+    const covers = conflicts.some((conflict) => conflict.kind !== 'member');
+    const held =
+      !stop &&
+      covers &&
+      (conflicts.some((conflict) => conflict.kind === 'member' && conflict.alone) ||
+        aloneOnDiagram(group, placed));
+    if (!stop && !held) {
+      for (let round = 0; round <= placed.length; round += 1) {
+        const causes = conflicts.filter((conflict) => conflict.kind !== 'member');
+        if (causes.length === 0) break;
+        const top = boundsOf(group)?.top ?? NaN;
+        const target =
+          Math.max(...causes.map((conflict) => boundsOf(conflict.group)?.bottom ?? NaN)) + GAP;
+        const down = target - top;
+        if (!finite(top, target, down)) {
+          stop = 'layout.non-finite';
+          break;
+        }
+        if (!(down > 0 && top + down > top)) {
+          stop = 'layout.no-progress';
+          break;
+        }
+        if (!parts.every((member) => finite(...coordinatesOf(member, 0, down)))) {
+          stop = 'layout.non-finite';
+          break;
+        }
+        shift(group, 0, down);
+        const after = conflictsWith(group, placed);
+        if (after.some((conflict) => causes.some((cause) => cause.key === conflict.key))) {
+          stop = 'layout.no-progress';
+          break;
+        }
+        dy += down;
+        lowered = true;
+        conflicts = after;
+      }
+      // Each move puts the group under a placed group, so the rounds above settle it.
+      if (!stop && conflicts.some((conflict) => conflict.kind !== 'member')) {
+        stop = 'layout.no-progress';
+      }
+    }
+    if (stop) {
+      // A move that is not applied is not applied in any part, the fit included: every
+      // member is back where step 3 left it.
+      restore(group, afterStep3);
+      dx = 0;
+      dy = 0;
+      fitted = false;
+      lowered = false;
+      conflicts = conflictsWith(group, placed);
+    }
+
+    if (stop) {
+      stops.set(group.id, stop);
+      const remaining = conflicts.filter((conflict) => conflict.kind !== 'member');
+      // The group itself, once: always when it stays outside the board (too wide, or a fit
+      // that does not fit), and otherwise when no pair is left to carry the rule.
+      const alreadySaid = findings.some(
+        (entry) => entry.index === lead.op.index && entry.rule === stop,
+      );
+      const outside = stop === 'layout.group-too-wide' || stopReason !== null;
+      if (!alreadySaid && (outside || remaining.length === 0)) {
+        record(lead, 'WB_LAYOUT_UNRESOLVED', stop, stopReason ?? STOP_REASONS[stop]!, before);
+      }
+      // A pair with a placed group that stays because this group was not moved.
+      for (const conflict of remaining) {
+        if (carried.has(conflict.key)) continue;
+        carried.add(conflict.key);
+        record(
+          conflict.on,
+          'WB_LAYOUT_UNRESOLVED',
+          stop,
+          STOP_REASONS[stop]!,
+          snapshot(conflict.on),
+          { elementIds: conflict.ids },
+        );
+      }
+    } else {
+      // One vector moved every member. Its two parts are recorded apart, each under its own
+      // rule, so a sideways part is never read as a move down.
+      if (fitted) {
+        record(
+          lead,
+          'WB_LAYOUT_GROUP_MOVE',
+          'layout.group-fit',
+          'The group stood outside the board’s width or above its top and moved as one unit, inside.',
+          before,
+          { dx: fit.dx, dy: fit.dy },
+        );
+      }
+      if (lowered) {
+        record(
+          lead,
+          'WB_LAYOUT_GROUP_MOVE',
+          'layout.group-down',
+          'The group covered a group placed before it and moved down as one unit, under it.',
+          before,
+          { dx: 0, dy: dy - fit.dy },
+        );
+      }
+      if (held) {
+        // The pairs that stay because the group was not moved down.
+        stops.set(group.id, 'layout.diagram-overlap');
+        for (const conflict of conflicts) {
+          if (conflict.kind === 'member' || carried.has(conflict.key)) continue;
+          carried.add(conflict.key);
+          record(
+            conflict.on,
+            'WB_LAYOUT_UNRESOLVED',
+            'layout.diagram-overlap',
+            STOP_REASONS['layout.diagram-overlap']!,
+            snapshot(conflict.on),
+            { elementIds: conflict.ids },
+          );
+        }
+      }
+    }
+    // One line or one point on another group's diagram: reported, never a reason to move.
+    for (const conflict of conflicts) {
+      if (conflict.kind !== 'member' || carried.has(conflict.key)) continue;
+      carried.add(conflict.key);
+      record(
+        byId.get(conflict.ids[0]!) ?? conflict.on,
+        'WB_LAYOUT_UNRESOLVED',
+        'layout.diagram-overlap',
+        'One line or point of a group lies on another group’s diagram; moving it could break the picture, so it was kept.',
+        snapshot(byId.get(conflict.ids[0]!) ?? conflict.on),
+        { elementIds: conflict.ids },
+      );
+    }
+    placed.push(group);
+  }
+
+  // The result is written back: one offset for each member, and a label's own size.
+  for (const member of members) {
+    if (member.kind === 'connector') continue;
+    const fields = member.op.fields;
+    if (member.kind === 'line') {
+      if (member.dx !== 0 || member.dy !== 0) {
+        fields.startX = num(fields.startX) + member.dx;
+        fields.startY = num(fields.startY) + member.dy;
+        fields.endX = num(fields.endX) + member.dx;
+        fields.endY = num(fields.endY) + member.dy;
+      }
+      continue;
+    }
+    if (member.dx !== 0) fields.x = num(fields.x) + member.dx;
+    if (member.dy !== 0) fields.y = num(fields.y) + member.dy;
+    if (member.width !== undefined) fields.width = member.width;
+    if (member.height !== undefined) fields.height = member.height;
+  }
+  // A finding shows the drawing where it stands in the end.
+  for (const finding of findings) {
+    const member = members.find((entry) => entry.op.index === finding.index);
+    if (member) finding.corrected = { ...finding.corrected, ...snapshot(member) };
+  }
+
+  return {
+    findings,
+    groupIds: new Map(members.map((member) => [member.op.index, member.group.id])),
+    stops,
+    carried,
+    labels: new Set(members.filter((member) => member.label).map((member) => member.id)),
+  };
+}
+
+/** One drawing on the finished board during one stretch of its timeline. */
+interface Standing extends BoardSweepItem {
+  drawing: BoardLiveDrawing;
+  /** Whether this is the drawing as it first appeared (no transform, no re-route yet). */
+  initial: boolean;
+}
+
+/** The finished board's timeline, from the shared fold: every drawing, connector and label. */
+function standingOf(stored: readonly Fields[]): Standing[] {
+  let board: BoardState = emptyBoardState('expandable');
+  const open = new Map<string, Standing>();
+  const seen = new Set<string>();
+  const items: Standing[] = [];
+  stored.forEach((action, at) => {
+    board = applyBoardEvent(board, { type: 'land', index: at, action, window: WINDOW });
+    for (const [id, item] of open) {
+      if (board.live.get(id) === item.drawing) continue;
+      item.end = at;
+      open.delete(id);
+    }
+    for (const [id, drawing] of board.live) {
+      if (open.has(id)) continue;
+      const item: Standing = {
+        drawing,
+        shape: drawing,
+        start: at,
+        end: Infinity,
+        initial: !seen.has(id),
+      };
+      seen.add(id);
+      open.set(id, item);
+      items.push(item);
+    }
+  });
+  return items;
+}
+
+const ownLabel = (a: BoardMember, b: BoardMember): boolean =>
+  (a.kind === 'label' && a.connector === b.id) || (b.kind === 'label' && b.connector === a.id);
+
+/**
+ * The material unintended pairs of a stored board, as `earlier|later` id pairs: every
+ * drawing, connector and label, over the whole timeline. A connector with its own label is
+ * not a pair here (the label's place is read on its own). `indexed` chooses the sweep or
+ * the plain pair-by-pair comparison; the two give the same pairs.
+ */
+export function boardMaterialPairKeysV16(stored: readonly Fields[], indexed = true): string[] {
+  const items = standingOf(stored);
+  const keys = new Set<string>();
+  for (const [a, b] of boardMaterialPairs(
+    items,
+    indexed,
+    (one, other) => !ownLabel(one, other) && pairVerdict(one, other, 'expandable').unintended,
+  )) {
+    keys.add(`${items[a]!.shape.id}|${items[b]!.shape.id}`);
+  }
+  return [...keys].sort();
+}
+
+/**
+ * Guard stage 7: one detection over the finished board, derived geometry included. Every
+ * material unintended pair that stage 5 did not already name is recorded here with the
+ * rule of its row; nothing is moved.
+ *
+ * `ops` are the kept operations after the connectors were routed, with their group ids.
+ */
+export function finalBoardFindingsV16(
+  ops: readonly BoardLayoutOp[],
+  layout: BoardLayout,
+): BoardLayoutFinding[] {
+  const findings: BoardLayoutFinding[] = [];
+  const stored = ops.map(storedForm);
+  const items = standingOf(stored);
+  const indexOf = new Map<string, number>();
+  const opOf = new Map<string, BoardLayoutOp>();
+  ops.forEach((op) => {
+    if (!op.id) return;
+    indexOf.set(op.id, op.index);
+    opOf.set(op.id, op);
+  });
+  /** The stored drawing an id belongs to: a label (`<connector id>_label`) is its connector's. */
+  const ownerOfId = (id: string): string => (id.endsWith('_label') ? id.slice(0, -6) : id);
+  const order = (id: string): number => indexOf.get(id) ?? -1;
+  const groupOrder = (groupId: string | null): number =>
+    groupId ? Number(groupId.slice('wbg_'.length)) : Infinity;
+  const snapshot = (id: string): Record<string, unknown> => {
+    const fields = opOf.get(id)?.fields ?? {};
+    return fields.startX !== undefined
+      ? { startX: fields.startX, startY: fields.startY, endX: fields.endX, endY: fields.endY }
+      : { x: fields.x, y: fields.y, width: fields.width, height: fields.height };
+  };
+  const seen = new Set<string>();
+  const report = (key: string, on: string, rule: string, reason: string, ids: string[]): void => {
+    if (seen.has(key) || layout.carried.has(key)) return;
+    seen.add(key);
+    const owner = opOf.has(on) ? on : ids.map(ownerOfId).find((id) => opOf.has(id));
+    if (owner === undefined) return;
+    findings.push({
+      index: indexOf.get(owner)!,
+      code: 'WB_LAYOUT_UNRESOLVED',
+      rule,
+      reason,
+      original: snapshot(owner),
+      corrected: {
+        ...snapshot(owner),
+        groupId: opOf.get(owner)?.fields.groupId,
+        elementIds: ids,
+      },
+    });
+  };
+  const REASONS: Readonly<Record<string, string>> = {
+    'layout.rigid-overlap':
+      'Two drawings of one group cover each other and no movement may separate them; both were kept as written.',
+    'layout.label-no-room':
+      'The label is covered and has no free place within reach above; it was kept as written.',
+    'layout.line-over-content':
+      'A line or a marker covers a text, formula or table of its own group; both were kept as written.',
+    'layout.transform-collision':
+      'Two drawings of one group cover each other only after a written transform; both were kept as written.',
+    'layout.connector-crossing':
+      'The connector’s line crosses a text, formula or table; a connector follows its two ends and is never moved.',
+    'layout.connector-label-covered':
+      'The connector’s label has no clear place: its own line or another drawing still covers it.',
+    'layout.diagram-overlap':
+      'One line or point of a group lies on another group’s diagram; moving it could break the picture, so it was kept.',
+    'layout.group-too-wide':
+      'The group is wider than the board allows; it was kept as written, not moved and not clamped.',
+    'layout.no-progress':
+      'Moving the group down would not take it clear of what it covers; it was left as written.',
+    'layout.non-finite':
+      'Moving the group would give a number that is not finite; it was left as written.',
   };
 
-  for (let round = 0; round < 3; round++) {
-    place();
-    if (!alignCompareRows() || conflicts().length === 0) break;
+  // Pairs of two shapes, one of them a content box or a label.
+  const pairs = boardMaterialPairs(
+    items,
+    true,
+    (one, other) => !ownLabel(one, other) && pairVerdict(one, other, 'expandable').unintended,
+  );
+  /** Whether a pair is material while both drawings are still as they first appeared. */
+  const fromTheStart = new Set<string>();
+  const pairKey = (a: BoardMember, b: BoardMember): string =>
+    `pair|${[a.id, b.id].sort().join('|')}`;
+  for (const [a, b] of pairs) {
+    if (items[a]!.initial && items[b]!.initial) {
+      fromTheStart.add(pairKey(items[a]!.shape, items[b]!.shape));
+    }
   }
-  recordFits();
-  for (const [later] of conflicts()) {
-    if (moves.get(later.index)?.code !== 'WB_LAYOUT_UNRESOLVED') {
-      record(
-        later,
-        'layout.no-room',
-        'The line still overlaps another line after the re-flow.',
-        'WB_LAYOUT_UNRESOLVED',
+  for (const [a, b] of pairs) {
+    const one = items[a]!.shape;
+    const other = items[b]!.shape;
+    const key = pairKey(one, other);
+    const ids = [one.id, other.id].sort((x, y) => order(ownerOfId(x)) - order(ownerOfId(y)));
+    const later = ownerOfId(ids[1]!);
+    let rule: string;
+    if (one.kind === 'label' || other.kind === 'label') rule = 'layout.connector-label-covered';
+    else if (one.kind === 'connector' || other.kind === 'connector')
+      rule = 'layout.connector-crossing';
+    else if (one.groupId !== other.groupId) {
+      // Two groups: the pair is left because the later group was not moved.
+      const candidate =
+        groupOrder(one.groupId) > groupOrder(other.groupId) ? one.groupId : other.groupId;
+      rule =
+        layout.stops.get(candidate ?? '') ??
+        (one.geometry?.shape === 'box' && other.geometry?.shape === 'box'
+          ? 'layout.rigid-overlap'
+          : 'layout.line-over-content');
+    } else if (layout.stops.get(one.groupId ?? '') === 'layout.non-finite') {
+      // The rows of this group could not be spaced.
+      rule = 'layout.non-finite';
+    } else if (!fromTheStart.has(key)) rule = 'layout.transform-collision';
+    else if (layout.labels.has(one.id) || layout.labels.has(other.id))
+      rule = 'layout.label-no-room';
+    else if (one.geometry?.shape === 'box' && other.geometry?.shape === 'box') {
+      rule = 'layout.rigid-overlap';
+    } else rule = 'layout.line-over-content';
+    // A label with no room is recorded on the label, whichever of the two was drawn later.
+    const on = rule === 'layout.label-no-room' && !layout.labels.has(later) ? ids[0]! : later;
+    report(key, on, rule, REASONS[rule]!, ids);
+  }
+
+  // A connector's label against its own line and arrowheads.
+  for (const label of items) {
+    if (label.shape.kind !== 'label' || label.shape.geometry?.shape !== 'box') continue;
+    for (const connector of items) {
+      if (connector.shape.id !== label.shape.connector) continue;
+      if (!(connector.start < label.end && label.start < connector.end)) continue;
+      const stroke =
+        connector.shape.geometry?.shape === 'stroke' ? connector.shape.geometry.stroke : null;
+      if (!stroke) continue;
+      const points = Array.isArray(connector.drawing.operation.points)
+        ? connector.drawing.operation.points
+        : [];
+      const obstruction = connectorLabelObstruction(label.shape.geometry.box, {
+        stroke,
+        arrows: { start: points[0] === 'arrow', end: points[1] === 'arrow' },
+        live: [],
+      });
+      if (obstruction.clear) continue;
+      report(
+        `own-label|${connector.shape.id}`,
+        connector.shape.id,
+        'layout.connector-label-covered',
+        REASONS['layout.connector-label-covered']!,
+        [connector.shape.id, label.shape.id],
       );
     }
   }
-  return { moves: [...moves.values()] };
+
+  // The diagrams of every two groups, at each moment one of their lines or markers appears.
+  const rigid = items.filter((item) => item.shape.kind === 'line' || item.shape.kind === 'marker');
+  const byGroup = new Map<string, Standing[]>();
+  for (const item of rigid) {
+    const key = item.shape.groupId ?? `#${item.shape.id}`;
+    const list = byGroup.get(key);
+    if (list) list.push(item);
+    else byGroup.set(key, [item]);
+  }
+  const diagrams = [...byGroup];
+  for (const [at, [firstId, first]] of diagrams.entries()) {
+    for (const [secondId, second] of diagrams.slice(at + 1)) {
+      const moments = [...new Set([...first, ...second].map((item) => item.start))];
+      for (const moment of moments) {
+        const one = first.filter((item) => item.start <= moment && moment < item.end);
+        const other = second.filter((item) => item.start <= moment && moment < item.end);
+        if (one.length === 0 || other.length === 0) continue;
+        const verdict = groupPairVerdict(
+          one.map((item) => item.shape),
+          other.map((item) => item.shape),
+        );
+        if (!verdict.material) continue;
+        if (verdict.test === 'hull-hull') {
+          const candidate = groupOrder(firstId) > groupOrder(secondId) ? firstId : secondId;
+          const rule = layout.stops.get(candidate) ?? 'layout.no-progress';
+          const ids = [one[0]!.shape.id, other[0]!.shape.id].sort((x, y) => order(x) - order(y));
+          report(
+            `hull|${[firstId, secondId].sort().join('|')}`,
+            ids[1]!,
+            rule,
+            REASONS[rule]!,
+            ids,
+          );
+        } else if (verdict.test === 'member-hull') {
+          const lone = one.some((item) => item.shape.id === verdict.member);
+          const diagram = lone ? other : one;
+          report(
+            `member|${verdict.member}|${lone ? secondId : firstId}`,
+            verdict.member,
+            'layout.diagram-overlap',
+            REASONS['layout.diagram-overlap']!,
+            [verdict.member, diagram[0]!.shape.id],
+          );
+        }
+      }
+    }
+  }
+  return findings;
 }

@@ -11,6 +11,14 @@
  *
  * The default profile keeps its limits (`whiteboard-phase-guard.test.ts`); two cases here
  * pin that on the same input.
+ *
+ * P2c (plan §4.4.2, guard stage 5). The group layout now runs on that geometry. Normalising
+ * still moves nothing; what moves a drawing afterwards is one of the four movements of the
+ * layout, and only they. Where a case below holds a drawing outside x 20–980 or above y 20,
+ * its group is translated whole, inside (step 5a), or kept and reported when it is wider
+ * than 960; the case states both numbers, the normalised one and the stored one. The last
+ * block compares every fixture with the normalised authored geometry plus a hand-stated
+ * table of what the layout added.
  */
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -202,35 +210,81 @@ describe('P2a: a position is kept as written; no bottom, no clamp (plan §4.2, �
     ).toMatchObject({ y: 40, width: 400, height: 900 });
   });
 
-  it('a box 1,200 wide becomes 960 wide and keeps its x', () => {
-    expect(stored(latex('y = 2x', 300, 40, { width: 1200 }))).toMatchObject({
-      x: 300,
-      y: 40,
+  /** One drawing between two sentences: what is stored, and the rules of its layout evidence. */
+  const laidOut = (drawing: Action) => {
+    const { drawn, details, codes } = guard([speech('a'), drawing, speech('b')]);
+    return {
+      stored: drawn(drawing.type)[0]!,
+      codes,
+      layout: details
+        .filter((d) => d.code.startsWith('WB_LAYOUT_'))
+        .map((d) => [d.code, d.rule, d.corrected?.dx, d.corrected?.dy]),
+    };
+  };
+  const FIT = 'WB_LAYOUT_GROUP_MOVE';
+
+  // Stage 2 makes the box 960 wide and keeps its x. Written at x 300 it then reaches x 1260,
+  // so its group (the one drawing) is translated whole, inside x 20–980 (P2c, step 5a): by
+  // 980 − 1260 = −280. Between P2a and P2c it stayed at x 300.
+  it('a box 1,200 wide becomes 960 wide; the group it forms is then translated inside the width', () => {
+    const wide = laidOut(latex('y = 2x', 300, 40, { width: 1200 }));
+    expect(wide.stored).toMatchObject({ x: 20, y: 40, width: 960, height: 80 });
+    expect(wide.layout).toEqual([[FIT, 'layout.group-fit', -280, 0]]);
+    expect(laidOut(text('سطر', 300, 40, { width: 1200 })).stored).toMatchObject({
+      x: 20,
       width: 960,
-      height: 80,
     });
-    expect(stored(text('سطر', 300, 40, { width: 1200 }))).toMatchObject({ x: 300, width: 960 });
-    // 960 itself is inside the limit, and so is any width under it.
-    expect(stored(latex('y = 2x', 500, 40, { width: 960 }))).toMatchObject({ x: 500, width: 960 });
-    expect(stored(latex('y = 2x', 900, 40, { width: 300 }))).toMatchObject({ x: 900, width: 300 });
+    // 960 itself is inside the limit, and so is any width under it: x 500 + 960 = 1460, by
+    // −480; x 900 + 300 = 1200, by −220.
+    expect(laidOut(latex('y = 2x', 500, 40, { width: 960 })).stored).toMatchObject({
+      x: 20,
+      width: 960,
+    });
+    const narrow = laidOut(latex('y = 2x', 900, 40, { width: 300 }));
+    expect(narrow.stored).toMatchObject({ x: 680, width: 300 });
+    expect(narrow.layout).toEqual([[FIT, 'layout.group-fit', -220, 0]]);
+    // A box that is inside the width is not touched at all.
+    const inside = laidOut(latex('y = 2x', 20, 20, { width: 960 }));
+    expect(inside.stored).toMatchObject({ x: 20, y: 20, width: 960 });
+    expect(inside.layout).toEqual([]);
   });
 
-  it('a position outside x 20–980 or above y 20 is kept: the bounds are not clamps', () => {
-    expect(stored(latex('y = 2x', -30, 5))).toMatchObject({ x: -30, y: 5, width: 400, height: 80 });
-    expect(stored(latex('y = 2x', 1500, -200))).toMatchObject({ x: 1500, y: -200 });
-    expect(
-      stored(op('wb_draw_shape', { shape: 'circle', x: 990, y: 2000, width: 24, height: 24 })),
-    ).toMatchObject({ x: 990, y: 2000, width: 24, height: 24 });
+  // P2a kept these where they were written. P2c: a group outside x 20–980 or above y 20, and
+  // at most 960 wide, is translated whole by the smallest vector that brings it inside. That
+  // is a move of the group, never a clamp: no size changes, and y below the top is kept.
+  it('a drawing outside x 20–980 or above y 20: its group is translated inside by the smallest vector, and no size changes', () => {
+    // x −30 → 20 (by 50), y 5 → 20 (by 15).
+    const topLeft = laidOut(latex('y = 2x', -30, 5));
+    expect(topLeft.stored).toMatchObject({ x: 20, y: 20, width: 400, height: 80 });
+    expect(topLeft.layout).toEqual([[FIT, 'layout.group-fit', 50, 15]]);
+    // x 1500 + 400 = 1900 → 980 (by −920), y −200 → 20 (by 220).
+    const farRight = laidOut(latex('y = 2x', 1500, -200));
+    expect(farRight.stored).toMatchObject({ x: 580, y: 20, width: 400, height: 80 });
+    expect(farRight.layout).toEqual([[FIT, 'layout.group-fit', -920, 220]]);
+    // A marker at x 990, 24 wide: 1014 → 980 (by −34). y 2000 is far down, and stays.
+    const marker = laidOut(
+      op('wb_draw_shape', { shape: 'circle', x: 990, y: 2000, width: 24, height: 24 }),
+    );
+    expect(marker.stored).toMatchObject({ x: 956, y: 2000, width: 24, height: 24 });
+    expect(marker.layout).toEqual([[FIT, 'layout.group-fit', -34, 0]]);
   });
 
-  it('a line with one end outside the horizontal bounds keeps both ends as written', () => {
-    expect(
-      stored(op('wb_draw_line', { startX: 100, startY: 480, endX: 1100, endY: 480 })),
-    ).toMatchObject({ startX: 100, startY: 480, endX: 1100, endY: 480 });
-    // Left of the board, above it and far below the old bottom.
-    expect(
-      stored(op('wb_draw_line', { startX: -40, startY: 5, endX: 600, endY: 1300, width: 9 })),
-    ).toMatchObject({ startX: -40, startY: 5, endX: 600, endY: 1300, width: 4 });
+  it('a line outside the bounds: translated whole with its direction kept, or kept and reported when it is wider than 960', () => {
+    // 1000 wide, more than 960: no translation brings it inside. Kept as written, reported.
+    const wide = laidOut(op('wb_draw_line', { startX: 100, startY: 480, endX: 1100, endY: 480 }));
+    expect(wide.stored).toMatchObject({ startX: 100, startY: 480, endX: 1100, endY: 480 });
+    expect(wide.codes).toEqual([]);
+    expect(wide.layout).toEqual([
+      ['WB_LAYOUT_UNRESOLVED', 'layout.group-too-wide', undefined, undefined],
+    ]);
+    // Left of the board and above it, 640 wide: by (60, 15). Both ends move by the same
+    // vector, so the line keeps its length and its slope; y 1300 is far down, and no bottom
+    // pulls it up. A stroke width is a field limit, as before: 9 → 4.
+    const skew = laidOut(
+      op('wb_draw_line', { startX: -40, startY: 5, endX: 600, endY: 1300, width: 9 }),
+    );
+    expect(skew.stored).toMatchObject({ startX: 20, startY: 20, endX: 660, endY: 1315, width: 4 });
+    expect(skew.layout).toEqual([[FIT, 'layout.group-fit', 60, 15]]);
   });
 
   it('a transform with dy 800 is kept; |dx| ≤ 960 stays a field limit', () => {
@@ -267,33 +321,40 @@ describe('P2a: a position is kept as written; no bottom, no clamp (plan §4.2, �
     }
   });
 
+  // P2c changed this input (listed): the four drawings were in one step, two of them reached
+  // past x 980 and one was written above an earlier one, so the group layout moved them and
+  // the case no longer showed a region alone. Each drawing now has its own step and stands
+  // inside the board, outside the band of its region, where nothing covers it.
   it('a region is recorded and places nothing', () => {
     const input = [
       speech('a'),
-      latex('y = mx + b', 700, 900, { region: 'reference' }),
-      op('wb_draw_line', { region: 'graph', startX: 30, startY: 700, endX: 400, endY: 30 }),
-      text('ملاحظة', 600, 40, { region: 'compare_left', fontSize: 20 }),
-      latex('y = 1', 60, 40, { region: 'constructor' }),
+      latex('y = mx + b', 500, 300, { region: 'reference' }),
       speech('b'),
+      op('wb_draw_line', { region: 'graph', startX: 30, startY: 700, endX: 400, endY: 300 }),
+      speech('c'),
+      text('ملاحظة', 560, 420, { region: 'compare_left', fontSize: 20, width: 300 }),
+      speech('d'),
+      latex('y = 1', 60, 40, { region: 'constructor' }),
+      speech('e'),
     ];
     const { codes, details, board } = guard(input);
     expect(codes).toEqual([]);
     // `reference` is the band y 20–100, `graph` the right half and `compare_left` the left
-    // one: none of them moved its drawing.
-    expect(board[1]).toMatchObject({ region: 'reference', x: 700, y: 900 });
+    // one: none of them moved its drawing, and no group was translated into a band.
+    expect(board[1]).toMatchObject({ region: 'reference', x: 500, y: 300 });
     expect(board[2]).toMatchObject({
       region: 'graph',
       startX: 30,
       startY: 700,
       endX: 400,
-      endY: 30,
+      endY: 300,
     });
-    expect(board[3]).toMatchObject({ region: 'compare_left', x: 600, y: 40 });
+    expect(board[3]).toMatchObject({ region: 'compare_left', x: 560, y: 420 });
     // A value that is not one of the five regions is dropped, as before; the drawing stays.
     expect(board[4]).toMatchObject({ latex: 'y = 1', x: 60, y: 40 });
     expect(board[4]).not.toHaveProperty('region');
     expect(details.map((d) => [d.code, d.rule, d.outcome, d.actionIndex])).toEqual([
-      ['WB_REGION_UNKNOWN', 'region.unknown', 'corrected', 4],
+      ['WB_REGION_UNKNOWN', 'region.unknown', 'corrected', 7],
     ]);
   });
 });
@@ -327,15 +388,23 @@ describe('P2a: a default is not a move (plan §4.4.2, the normalisation table)',
   });
 
   it('a default is only for a value that was not written: one written coordinate is kept', () => {
-    // `y` alone is missing: x stays 700 and y is the next free row of the right half.
+    // `y` alone is missing: the written x 700 is kept and y is the next free row of the right
+    // half, under the formula that ends at y 380.
     const { board, details } = guard([
       speech('a'),
       latex('y = 1', 600, 300),
       op('wb_draw_latex', { latex: 'y = 2', x: 700 }),
       speech('b'),
     ]);
-    expect(board[2]).toMatchObject({ latex: 'y = 2', x: 700, y: 380 });
-    expect(details.map((d) => d.rule)).toEqual(['box.coordinates']);
+    expect(details.map((d) => [d.mintedId, d.rule, d.original.y])).toEqual([
+      ['wb_2', 'box.coordinates', undefined],
+      // P2c: the two formulas are one group (same step, right half). 400 wide at x 700, it
+      // reaches x 1100, so the group is translated whole by 980 − 1100 = −120 (step 5a).
+      ['wb_1', 'layout.group-fit', 300],
+    ]);
+    expect(details[0]!.corrected).toMatchObject({ x: 700, y: 380 });
+    expect(board[1]).toMatchObject({ latex: 'y = 1', x: 600 - 120, y: 300 });
+    expect(board[2]).toMatchObject({ latex: 'y = 2', x: 700 - 120, y: 380 });
   });
 
   it('a line or a marker with no position has no default: it is dropped alone, as before', () => {
@@ -366,11 +435,18 @@ describe('P2a: a default is not a move (plan §4.4.2, the normalisation table)',
       speech('b'),
     ]);
     expect(codes).toEqual([]);
+    expect(board[1]).toMatchObject({ latex: 'y = 1', x: 60, y: 100 });
     expect(board[2]).toMatchObject({ latex: 'y = 2', x: 60, y: 1.7e308, height: 1.7e308 });
     // The row under the first formula, which ends at y 180.
     expect(board[3]).toMatchObject({ content: 'النتيجة', x: 60, y: 180, width: 400, height: 100 });
-    expect(details.map((d) => [d.actionIndex, d.rule, d.outcome])).toEqual([
-      [3, 'box.coordinates', 'corrected'],
+    expect(details.map((d) => [d.actionIndex, d.code, d.rule, d.outcome])).toEqual([
+      [3, 'WB_GUARD_PROJECTION', 'box.coordinates', 'corrected'],
+      // P2c. The three lines are one group. In authored order the text is the row after the
+      // far one, whose bottom is not a finite number, so the row offset that would put it
+      // under that row is not finite: no row moves, and the group says so (§4.13).
+      [1, 'WB_LAYOUT_UNRESOLVED', 'layout.non-finite', 'corrected'],
+      // The far formula is taller than any window: the view cannot show it whole (routine).
+      [2, 'WB_CAMERA_TARGET_OVERSIZED', 'camera.oversized-element', 'corrected'],
     ]);
     expect(details[0]!.reason).toContain('box.next-free-row');
   });
@@ -389,13 +465,18 @@ describe('P2a: a default is not a move (plan §4.4.2, the normalisation table)',
     // No region: x 60 and the next free row of the left half; a written x is kept.
     expect(board[2]).toMatchObject({ latex: 'y = 2', x: 60, y: 120 });
     expect(board[2]).not.toHaveProperty('region');
-    expect(board[3]).toMatchObject({ latex: 'y = 3', x: 700, y: 40 });
+    // The default of the third formula is (700, 40): its written x, and the first free row
+    // of the right half. P2c: alone in the right half it is a group of its own, 400 wide at
+    // x 700, so it is translated inside the width by 980 − 1100 = −120.
+    expect(details[3]!.corrected).toMatchObject({ latex: 'y = 3', x: 700, y: 40 });
+    expect(board[3]).toMatchObject({ latex: 'y = 3', x: 580, y: 40 });
     expect(board[3]).not.toHaveProperty('region');
     expect(details.map((d) => [d.actionIndex, d.rule])).toEqual([
       [2, 'region.unknown'],
       [2, 'box.coordinates'],
       [3, 'region.unknown'],
       [3, 'box.coordinates'],
+      [3, 'layout.group-fit'],
     ]);
     expect(details[1]!.reason).toContain('box.next-free-row');
     expect(details[1]!.reason).not.toContain('box.region-default');
@@ -470,6 +551,13 @@ describe('P2a: an authored number that is not finite is handled as before (plan 
     expect(codes).toEqual(['WB_GUARD_NON_FINITE']);
     expect(details.map((d) => [d.actionIndex, d.code, d.rule, d.outcome])).toEqual([
       [3, 'WB_GUARD_NON_FINITE', 'numeric.non-finite', 'dropped'],
+      // P2c. Each formula stands outside the width, and each is a group at most 960 wide,
+      // so step 5a would translate it inside. At this size the sum loses its last units:
+      // −1.7e308 + (1.7e308 + 20) is 0, not 20. A fit that does not bring the group inside
+      // is not applied: both formulas stay exactly as written, and each says so (§4.13: a
+      // finite value of any size is valid, and nothing is dropped for it).
+      [1, 'WB_LAYOUT_UNRESOLVED', 'layout.no-progress', 'corrected'],
+      [2, 'WB_LAYOUT_UNRESOLVED', 'layout.no-progress', 'corrected'],
     ]);
     expect(JSON.parse(JSON.stringify(out))).toEqual(out);
     expect(valid(out)).toEqual([]);
@@ -498,11 +586,16 @@ describe('P2a: supported primitives only (plan §4.4.1, L-11)', () => {
       [5, 'shape.kind', 'dropped'],
       [6, 'type.unsupported', 'dropped'],
       [7, 'type.unsupported', 'dropped'],
+      // P2c: the formula and the marker are one group (same step, left half). The marker
+      // was written at x 10, left of x 20, so the group is translated whole by 10.
+      [1, 'layout.group-fit', 'corrected'],
     ]);
-    // The one supported shape, a circle 8–24 wide, is kept below the old bottom.
+    // The one supported shape, a circle 8–24 wide, is kept below the old bottom, and it
+    // keeps its place against the formula of its group: (10, 600) and (60, 40), both + 10.
     expect(drawn('wb_draw_shape')).toEqual([
-      expect.objectContaining({ shape: 'circle', x: 10, y: 600, width: 8, height: 8 }),
+      expect.objectContaining({ shape: 'circle', x: 20, y: 600, width: 8, height: 8 }),
     ]);
+    expect(drawn('wb_draw_latex')[0]).toMatchObject({ x: 70, y: 40 });
   });
 });
 
@@ -604,58 +697,163 @@ function routingBox(drawing: Fields): BoardBox {
   };
 }
 
-describe('P2a: on every fixture the output geometry is the normalised authored geometry', () => {
-  const compared = { boards: 0, authored: 0, connectors: 0 };
+/**
+ * Review of P2a, finding 6. The operations the guard refuses on these fixtures, stated by
+ * hand: board → the action indices that are not stored. Every other board keeps every
+ * operation. The reference below reads this table, never the guard's own evidence.
+ */
+const DROPPED: Record<string, number[]> = {
+  // `\text{slope} = 3`: a formula outside the grammar.
+  'F-STRIP-01': [3],
+  // A connector to `e9`, a name no drawing has.
+  'F-REF-01': [2],
+  // A connector to `e2`, which is drawn in a later step.
+  'F-REF-02': [2],
+  // A connector from `e1`, erased in the step before it.
+  'F-REF-03': [6],
+  // A connector from `e1` to `e1`.
+  'F-CONN-01': [2],
+  // A transform that would write a sacred text on the board.
+  'F-TR-05': [3],
+  // A delete of `text_rule`, an element of the slide and not a drawing of the board.
+  'F-DEL-01': [3],
+  // A delete, in the last step, of a drawing of that step.
+  'F-DEL-02': [4],
+};
 
-  it.each(FIXTURE_BOARDS.map((board) => [board.id, board] as const))('%s', (_id, board) => {
-    const { details, board: storedBoard } = guard(board.input);
-    // No layout runs: nothing is reported as moved, fitted or unresolved.
-    expect(details.filter((detail) => detail.code.startsWith('WB_LAYOUT_'))).toEqual([]);
-    expect(details.length).toBeLessThan(48);
-    const operations = storedBoard.filter((action) => OPERATION.test(String(action.type)));
-    if (operations.length === 0) return;
+/**
+ * P2c. What the group layout adds to the normalised authored geometry, stated by hand: board
+ * → drawing → `dy` (moved straight down by; a negative number is a label nudged up) or a
+ * label's own size. No entry moves a drawing sideways, and no fixture needs a fit into the
+ * width. Each number is derived, with its rule, in the test of its board
+ * (`…-v16-baseline.test.ts`, `…-v16-lesson-336.test.ts`). A connector follows from the final
+ * boxes of its two ends.
+ */
+const LAID_OUT: Record<string, Record<string, { dy?: number; width?: number; height?: number }>> = {
+  'N-CONN-01': { wb_2: { dy: 28 } },
+  'N-REG-01': { wb_3: { dy: 10 } },
+  // The label is nudged up. The slope arrow `wb_7`, a line alone on its diagram, stays.
+  'U-GRAPH-01': { wb_3: { dy: -34 } },
+  'F-LAY-05': { wb_2: { dy: 78 } },
+  'lesson-336 scene 8': { wb_6: { width: 78, height: 36 }, wb_8: { width: 78, height: 36 } },
+  'lesson-336 scene 12': {
+    wb_3: { dy: 88 },
+    wb_4: { dy: 16 },
+    wb_5: { dy: 16 },
+    wb_6: { dy: 24 },
+    wb_7: { dy: 24 },
+    wb_8: { dy: 32 },
+    wb_9: { dy: 98 },
+    wb_10: { dy: 186 },
+  },
+  // wb_9: one row down inside its group (88), then with its group (154).
+  'lesson-336 scene 21': { wb_7: { dy: 66 }, wb_8: { dy: 154 }, wb_9: { dy: 242 } },
+  'lesson-336 scene 22': { wb_7: { dy: 66 } },
+  // wb_10: one row down inside its group (22), then with its group (278).
+  'lesson-336 scene 24': {
+    wb_7: { dy: 168 },
+    wb_8: { dy: 168 },
+    wb_9: { dy: 278 },
+    wb_10: { dy: 300 },
+  },
+  'lesson-336 scene 25': {
+    wb_7: { dy: 66 },
+    wb_8: { dy: 154 },
+    wb_9: { dy: 242 },
+    wb_10: { dy: 350 },
+  },
+};
 
-    // The stored operations are the written ones the guard did not drop, in their order.
-    const dropped = new Set(
-      details.filter((detail) => detail.outcome === 'dropped').map((detail) => detail.actionIndex),
-    );
-    const written = (board.input as unknown as Fields[]).filter(
-      (action, index) => OPERATION.test(String(action.type)) && !dropped.has(index),
-    );
-    expect(operations.map((action) => action.type)).toEqual(written.map((action) => action.type));
-    compared.boards += 1;
+/**
+ * One fixture board against its reference: every stored operation is the written one (the
+ * hand-stated drops left out), its geometry is the normalised authored geometry plus what
+ * {@link LAID_OUT} states, and a connector's ends are the route between its two final boxes.
+ * Returns what it compared.
+ */
+function compareWithReference(board: FixtureBoard) {
+  const counted = { boards: 0, authored: 0, connectors: 0 };
+  const { details, board: storedBoard } = guard(board.input);
+  expect(details.length).toBeLessThan(48);
+  // A movement is recorded exactly on the boards the table names.
+  const moved = details.some(
+    (detail) => detail.code === 'WB_LAYOUT_REFLOW' || detail.code === 'WB_LAYOUT_GROUP_MOVE',
+  );
+  expect(moved).toBe(LAID_OUT[board.id] !== undefined);
+  const operations = storedBoard.filter((action) => OPERATION.test(String(action.type)));
+  if (operations.length === 0) return counted;
 
-    const byId = new Map(operations.map((action) => [String(action.elementId), action]));
-    operations.forEach((operation, k) => {
-      const authored = authoredGeometry(written[k]!);
-      if (authored) {
-        // The reference reads numbers the Writer wrote; a missing one would compare nothing.
-        for (const value of Object.values(authored)) expect(typeof value).toBe('number');
-        expect(
-          Object.fromEntries(Object.keys(authored).map((key) => [key, operation[key]])),
-        ).toEqual(authored);
-        compared.authored += 1;
-      } else if (operation.type === 'wb_draw_line') {
-        const ends = boardConnectorEndpoints(
-          routingBox(byId.get(String(operation.from))!),
-          routingBox(byId.get(String(operation.to))!),
-        );
-        expect({
-          startX: operation.startX,
-          startY: operation.startY,
-          endX: operation.endX,
-          endY: operation.endY,
-        }).toEqual(ends);
-        compared.connectors += 1;
+  // The stored operations are the written ones without the stated drops, in their order.
+  const dropped = DROPPED[board.id] ?? [];
+  const written = (board.input as unknown as Fields[]).filter(
+    (action, index) => OPERATION.test(String(action.type)) && !dropped.includes(index),
+  );
+  expect(operations.map((action) => action.type)).toEqual(written.map((action) => action.type));
+  counted.boards += 1;
+
+  const byId = new Map(
+    operations
+      .filter((action) => String(action.type).startsWith('wb_draw_'))
+      .map((action) => [String(action.elementId), action]),
+  );
+  operations.forEach((operation, k) => {
+    const authored = authoredGeometry(written[k]!);
+    if (authored) {
+      // The reference reads numbers the Writer wrote; a missing one would compare nothing.
+      for (const value of Object.values(authored)) expect(typeof value).toBe('number');
+      const added = String(operation.type).startsWith('wb_draw_')
+        ? (LAID_OUT[board.id]?.[String(operation.elementId)] ?? {})
+        : {};
+      const expected: Fields = { ...authored };
+      for (const key of ['y', 'startY', 'endY']) {
+        if (key in expected) expected[key] = (expected[key] as number) + (added.dy ?? 0);
       }
-    });
+      if (added.width !== undefined) expected.width = added.width;
+      if (added.height !== undefined) expected.height = added.height;
+      expect(Object.fromEntries(Object.keys(expected).map((key) => [key, operation[key]]))).toEqual(
+        expected,
+      );
+      counted.authored += 1;
+    } else if (operation.type === 'wb_draw_line') {
+      const ends = boardConnectorEndpoints(
+        routingBox(byId.get(String(operation.from))!),
+        routingBox(byId.get(String(operation.to))!),
+      );
+      expect({
+        startX: operation.startX,
+        startY: operation.startY,
+        endX: operation.endX,
+        endY: operation.endY,
+      }).toEqual(ends);
+      counted.connectors += 1;
+    }
+  });
+  return counted;
+}
+
+describe('on every fixture the output geometry is the normalised authored geometry, plus what the layout states', () => {
+  it.each(FIXTURE_BOARDS.map((board) => [board.id, board] as const))('%s', (_id, board) => {
+    compareWithReference(board);
   });
 
-  it('compared a meaningful corpus', () => {
+  it('the two tables name boards of the corpus', () => {
+    const ids = FIXTURE_BOARDS.map((board) => board.id);
+    expect(ids).toEqual(expect.arrayContaining(Object.keys(DROPPED)));
+    expect(ids).toEqual(expect.arrayContaining(Object.keys(LAID_OUT)));
+  });
+
+  // Counted here, in this test's own loop, so the totals hold whichever tests ran before.
+  it('the corpus is a meaningful one (counted here, whatever ran before)', () => {
     expect(FIXTURE_BOARDS).toHaveLength(78);
+    const total = { boards: 0, authored: 0, connectors: 0 };
+    for (const board of FIXTURE_BOARDS) {
+      const counted = compareWithReference(board);
+      total.boards += counted.boards;
+      total.authored += counted.authored;
+      total.connectors += counted.connectors;
+    }
     // The two fixtures write 263 texts, formulas, tables, free lines and markers, of which
     // the guard refuses one (a formula outside the grammar), and 5 connectors, of which it
     // refuses four (unknown, forward, erased and self references).
-    expect(compared).toEqual({ boards: 78, authored: 262, connectors: 1 });
+    expect(total).toEqual({ boards: 78, authored: 262, connectors: 1 });
   });
 });

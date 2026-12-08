@@ -84,6 +84,23 @@ const valid = (out: readonly Action[]) => checkLectureBoardPhase(out, { profile:
 const withoutIds = (value: unknown): unknown =>
   JSON.parse(JSON.stringify(value).replace(/"id":"[^"]*"/g, '"id":"#"'));
 const WINDOW = { height: 562.5 };
+/**
+ * P2c: the findings carry an evidence summary. A drawing the Writer left without a group
+ * name is counted there (`WB_GROUP_FALLBACK`, `group.missing`: routine) and is never a
+ * detail, so a board with nothing else to report has this one summary entry and no details.
+ */
+const nothingButUngrouped = (...ids: string[]) => ({
+  codes: [],
+  summary: [
+    {
+      code: 'WB_GROUP_FALLBACK',
+      count: ids.length,
+      rules: ['group.missing'],
+      elementIds: ids,
+      outcome: 'corrected',
+    },
+  ],
+});
 
 describe('P2b: a reference is a step operation, stored as minted ids only (plan §4.3)', () => {
   it('a step with a reference only: the reference is stored with the minted id, and the board stays open for it', () => {
@@ -96,7 +113,7 @@ describe('P2b: a reference is a step operation, stored as minted ids only (plan 
     ];
     const { out, findings, references, info } = guard(input);
     // No finding of any kind: not even a `details` key.
-    expect(findings).toEqual({ codes: [] });
+    expect(findings).toEqual(nothingButUngrouped('wb_1'));
     expect(types(out)).toEqual([
       'speech',
       'wb_open',
@@ -160,7 +177,7 @@ describe('P2b: a reference is a step operation, stored as minted ids only (plan 
       speech('S2'),
     ];
     const { findings, operations } = guard(input);
-    expect(findings).toEqual({ codes: [] });
+    expect(findings).toEqual(nothingButUngrouped('wb_1', 'wb_2', 'wb_3'));
     expect(operations.map((a) => [a.type, a.elementId ?? a.elementIds])).toEqual([
       ['wb_draw_latex', 'wb_1'],
       ['wb_draw_latex', 'wb_2'],
@@ -168,6 +185,10 @@ describe('P2b: a reference is a step operation, stored as minted ids only (plan 
       ['wb_refer', ['wb_1', 'wb_2']],
       ['wb_draw_latex', 'wb_3'],
     ]);
+    // A reference is no signal for a group (§4.3): `b` and `c` are one group because they
+    // are drawn in one step and one lane, and `a`, which the reference also names, is not
+    // in it. The reference itself stores no group id.
+    expect(operations.map((a) => a.groupId)).toEqual(['wbg_1', 'wbg_2', undefined, 'wbg_2']);
   });
 
   it('the names may come as one name, a list, a list written as one string, or both; each drawing is stored once', () => {
@@ -488,7 +509,7 @@ describe('P2b: a dropped reference is a correction, never a removal (plan §4.3,
     expect(valid(withReference.out)).toEqual([]);
     // The same reply without the reference gives the same list and no finding at all.
     const without = guard([...before, ...after]);
-    expect(without.findings).toEqual({ codes: [] });
+    expect(without.findings).toEqual(nothingButUngrouped('wb_1'));
     expect(withoutIds(withReference.out)).toEqual(withoutIds(without.out));
 
     // Two such steps, each followed by a cue: still nothing but the two references goes.
@@ -600,6 +621,10 @@ describe('P2b: every dependency is resolved against the shared fold, with delete
       [9, 'WB_REF_DELETED', 'ref.deleted', 'dropped'],
       [10, 'WB_REF_DELETED', 'ref.deleted', 'dropped'],
       [11, 'WB_REF_DELETED', 'ref.deleted', 'dropped'],
+      // P2c, guard stage 7. `link2` runs from the middle of `link` (x 260, between `a` and
+      // `b`) straight down to `c`, through the whole of `b` (y 200–280). A connector follows
+      // its two ends and is never moved, so the crossing is reported.
+      [5, 'WB_LAYOUT_UNRESOLVED', 'layout.connector-crossing', 'corrected'],
     ]);
     expect(codes).toEqual(['WB_REF_DELETED']);
     expect(operations.map((a) => [a.type, a.elementId])).toEqual([
@@ -672,12 +697,48 @@ describe('P2b: every dependency is resolved against the shared fold, with delete
       erase('a'),
       speech('S2'),
     ]);
-    expect(erasing.findings).toEqual({ codes: [] });
+    expect(erasing.findings).toEqual(nothingButUngrouped('wb_1', 'wb_2'));
     expect(erasing.operations.map((a) => a.type)).toEqual([
       'wb_draw_latex',
       'wb_draw_latex',
       'wb_delete',
     ]);
+  });
+
+  // Review of P2b, finding 6 (decided in P2c): no re-admission. `x` is drawn and erased in
+  // the second step, and the third step joins `x` to `a`.
+  // - Pass 1: at the connector `x` is erased, so the connector is refused (`WB_REF_DELETED`).
+  // - Pass 2: the third step is empty now, the second is the last one, and a delete of a
+  //   drawing of the last step is refused (`WB_DELETE_FINAL`). `x` stays on the board.
+  // A refused operation never comes back. That is what ends the loop, and here it is also
+  // the only stable result: with the connector back the second step would no longer be the
+  // last, the delete would be valid again, and it would refuse the connector again. The
+  // stored board is valid: no name points at a drawing that is not there.
+  it('a connector refused for a delete that is then refused itself stays refused: drops are final', () => {
+    const { out, codes, rows, operations } = guard([
+      speech('S0'),
+      named('a', 'x = 1', 40),
+      speech('S1'),
+      named('x', 'x = 2', 200),
+      erase('x'),
+      speech('S2'),
+      connector('x', 'a'),
+      speech('S3'),
+    ]);
+    expect(rows).toEqual([
+      [6, 'WB_REF_DELETED', 'ref.deleted', 'dropped'],
+      [4, 'WB_DELETE_FINAL', 'delete.final-step', 'dropped'],
+    ]);
+    expect(codes).toEqual(['WB_REF_DELETED', 'WB_DELETE_FINAL']);
+    expect(operations.map((a) => [a.type, a.elementId, a.groupId])).toEqual([
+      ['wb_draw_latex', 'wb_1', 'wbg_1'],
+      ['wb_draw_latex', 'wb_2', 'wbg_2'],
+    ]);
+    expect(valid(out)).toEqual([]);
+    // The same list again is a fixed point: nothing is refused and nothing changes.
+    const second = guard(out);
+    expect(second.findings).toEqual({ codes: [] });
+    expect(withoutIds(second.out)).toEqual(withoutIds(out));
   });
 
   it('minted ids resolve to themselves when the output is read again as names', () => {
@@ -695,7 +756,7 @@ describe('P2b: every dependency is resolved against the shared fold, with delete
       refer({ elementIds: ['a', 'c'] }),
       speech('S3'),
     ]);
-    expect(first.findings).toEqual({ codes: [] });
+    expect(first.findings).toEqual(nothingButUngrouped('wb_1', 'wb_2', 'wb_3', 'wb_4'));
     expect(first.operations.map((a) => [a.type, a.elementId ?? a.elementIds])).toEqual([
       ['wb_draw_latex', 'wb_1'],
       ['wb_draw_latex', 'wb_2'],
@@ -706,7 +767,13 @@ describe('P2b: every dependency is resolved against the shared fold, with delete
       ['wb_delete', 'wb_2'],
       ['wb_refer', ['wb_1', 'wb_4']],
     ]);
-    // The stored list, given to the guard again: its ids are its names now.
+    // `a`, `b` and the connector that joins them are one group; `c` is the next step's.
+    expect(
+      first.operations.filter((a) => String(a.type).startsWith('wb_draw_')).map((a) => a.groupId),
+    ).toEqual(['wbg_1', 'wbg_1', 'wbg_1', 'wbg_2']);
+    // The stored list, given to the guard again: its ids are its names now, drawing ids and
+    // group ids alike (invariant I5). Every drawing carries a group id on this pass, so not
+    // even the count of ungrouped drawings is reported.
     const second = guard(first.out);
     expect(second.findings).toEqual({ codes: [] });
     expect(withoutIds(second.out)).toEqual(withoutIds(first.out));
@@ -723,27 +790,58 @@ describe('P2b: the raw groupId (plan §4.4.1, guard stage 3)', () => {
     ...after,
   ];
 
-  it('a group name in the board name grammar is accepted on each drawing type, with no finding; it is never stored', () => {
-    for (const drawing of [
-      named('g', 'y = 2x', 360, { groupId: 'graph1' }),
-      op('wb_draw_text', { content: 'ملاحظة', x: 540, y: 40, groupId: 'notes' }),
-      op('wb_draw_line', { startX: 560, startY: 300, endX: 940, endY: 300, groupId: 'graph1' }),
-      op('wb_draw_shape', { shape: 'circle', x: 600, y: 200, width: 10, height: 10, groupId: 'g' }),
-      op('wb_draw_table', {
-        data: [
-          ['x', 'y'],
-          ['0', '8'],
-        ],
-        x: 540,
-        y: 360,
-        groupId: 'wbg_1',
-      }),
-      connector('a', 'b', { groupId: 'a_b' }),
-    ]) {
+  // P2c: the authored name is the input of the group resolution and is never stored. What
+  // is stored is the minted id of the group. `a` and `b` have no name and are drawn in the
+  // left half in the same step: they are one group. The named drawing is a group that
+  // exists from the start, so when it stands in the left half of that step too, `a` and `b`
+  // join it (signal 6); in the right half it stays alone and is numbered second.
+  const ALONE = ['wbg_1', 'wbg_1', 'wbg_2'];
+  it('a group name in the board name grammar is accepted on each drawing type, with no finding; the name itself is never stored', () => {
+    for (const [name, drawing, groups] of [
+      // A formula at x 60: the left half. `a` and `b` join its group.
+      ['graph1', named('g', 'y = 2x', 360, { groupId: 'graph1' }), ['wbg_1', 'wbg_1', 'wbg_1']],
+      ['notes', op('wb_draw_text', { content: 'ملاحظة', x: 540, y: 40, groupId: 'notes' }), ALONE],
+      [
+        'graph1',
+        op('wb_draw_line', { startX: 560, startY: 300, endX: 940, endY: 300, groupId: 'graph1' }),
+        ALONE,
+      ],
+      [
+        'g',
+        op('wb_draw_shape', {
+          shape: 'circle',
+          x: 600,
+          y: 200,
+          width: 10,
+          height: 10,
+          groupId: 'g',
+        }),
+        ALONE,
+      ],
+      [
+        // A name that looks like a minted id is a name like any other: it is not kept. The
+        // table's group is the second one, so the table stores `wbg_2`.
+        'wbg_1',
+        op('wb_draw_table', {
+          data: [
+            ['x', 'y'],
+            ['0', '8'],
+          ],
+          x: 540,
+          y: 360,
+          groupId: 'wbg_1',
+        }),
+        ALONE,
+      ],
+      // A connector alone under its name: no finding, though both its ends are outside it.
+      ['a_b', connector('a', 'b', { groupId: 'a_b' }), ALONE],
+    ] as const) {
       const { out, findings, operations } = guard(board(drawing));
-      expect(findings).toEqual({ codes: [] });
+      // The two drawings with no name are counted; the named one is not.
+      expect(findings, name).toEqual(nothingButUngrouped('wb_1', 'wb_2'));
       expect(operations).toHaveLength(3);
-      expect(JSON.stringify(out)).not.toContain('groupId');
+      expect(operations.map((a) => a.groupId)).toEqual(groups);
+      if (name !== 'wbg_1') expect(JSON.stringify(out)).not.toContain(`"groupId":"${name}"`);
     }
   });
 
@@ -765,8 +863,28 @@ describe('P2b: the raw groupId (plan §4.4.1, guard stage 3)', () => {
     expect(withGroup.rows).toEqual([[3, 'WB_GROUP_ID_INVALID', 'group.invalid', 'corrected']]);
     expect(withGroup.codes).toEqual([]);
     expect(withGroup.warnings).toEqual(['[Lecture board] WB_GROUP_ID_INVALID']);
+    // The drawing is stored exactly as the same drawing with no `groupId`: detection decides
+    // its group (the line, alone in the right half, is `wbg_2`), and the value is not kept.
     expect(withoutIds(withGroup.out)).toEqual(withoutIds(without.out));
-    expect(JSON.stringify(withGroup.out)).not.toContain('groupId');
+    expect(withGroup.operations.map((a) => a.groupId)).toEqual(['wbg_1', 'wbg_1', 'wbg_2']);
+    // The summary: the invalid name under its own code (not routine), and the two drawings
+    // that had no name at all under the routine one.
+    expect(withGroup.findings.summary).toEqual([
+      {
+        code: 'WB_GROUP_ID_INVALID',
+        count: 1,
+        rules: ['group.invalid'],
+        elementIds: ['wb_3'],
+        outcome: 'corrected',
+      },
+      {
+        code: 'WB_GROUP_FALLBACK',
+        count: 2,
+        rules: ['group.missing'],
+        elementIds: ['wb_1', 'wb_2'],
+        outcome: 'corrected',
+      },
+    ]);
   });
 
   it('an invalid group name on a connector: the connector is kept too', () => {
@@ -795,7 +913,7 @@ describe('P2b: the raw groupId (plan §4.4.1, guard stage 3)', () => {
       [7, 'WB_GROUP_ID_INVALID', 'group.misplaced', 'corrected'],
     ]);
     expect(withGroup.codes).toEqual([]);
-    expect(without.findings).toEqual({ codes: [] });
+    expect(without.findings).toEqual(nothingButUngrouped('wb_1', 'wb_2', 'wb_3', 'wb_4'));
     expect(withGroup.operations.map((a) => [a.type, a.elementId ?? a.elementIds])).toEqual([
       ['wb_draw_latex', 'wb_1'],
       ['wb_draw_latex', 'wb_2'],
@@ -806,7 +924,17 @@ describe('P2b: the raw groupId (plan §4.4.1, guard stage 3)', () => {
       ['wb_draw_latex', 'wb_4'],
     ]);
     expect(withoutIds(withGroup.out)).toEqual(withoutIds(without.out));
-    expect(JSON.stringify(withGroup.out)).not.toContain('groupId');
+    // Only a drawing stores a group id (the minted one); the name `graph1` is nowhere.
+    expect(withGroup.operations.map((a) => a.groupId)).toEqual([
+      'wbg_1',
+      'wbg_1',
+      'wbg_1',
+      undefined,
+      undefined,
+      undefined,
+      'wbg_2',
+    ]);
+    expect(JSON.stringify(withGroup.out)).not.toContain('graph1');
   });
 });
 
@@ -885,9 +1013,15 @@ function askingEverywhere(input: readonly Action[]): Action[] {
 function compareWithFold(board: FixtureBoard) {
   const { out } = guard(askingEverywhere(board.input));
   const stored = out as unknown as Fields[];
-  // What the write boundary reads: canonical references, and no group id anywhere.
+  // What the write boundary reads: canonical references and canonical group ids. P2c: every
+  // drawing stores the minted id of its group, no other action stores one, and the authored
+  // names (`g0`, `g1`, `g2`, `links`) are nowhere.
   expect(stored.flatMap((action) => boardContractIssues(action))).toEqual([]);
-  expect(JSON.stringify(stored)).not.toContain('groupId');
+  for (const action of stored) {
+    if (String(action.type).startsWith('wb_draw_'))
+      expect(action.groupId).toMatch(/^wbg_[1-9]\d*$/);
+    else expect(action).not.toHaveProperty('groupId');
+  }
   const counted = { references: 0, dependencies: 0, addedConnector: false };
   stored.forEach((action, position) => {
     const live = boardStateAt(stored, position, WINDOW).live;

@@ -19,7 +19,7 @@ vi.mock('@/lib/logger', () => ({
   }),
 }));
 
-import type { Action } from '@openmaic/dsl';
+import { boardFormatOf, type Action } from '@openmaic/dsl';
 import { normalizeLectureBoard, type LectureBoardGuardFindings } from '@openmaic/generation';
 
 import { screenLectureBoardValidation } from '@/lib/server/teaching-package/lecture-board-validation-screen';
@@ -152,5 +152,56 @@ describe('a reference the guard leaves out, through the real screen', () => {
     expect(outcome).toBe('pass');
     expect(scene.visualValidation?.board).toBeUndefined();
     expect(logs.warn.filter((line) => line.startsWith('LECTURE_BOARD_'))).toEqual([]);
+  });
+});
+
+// P2c (plan v1.4 §4.4.1). Between P2b and P2c a stored reference stood on a board whose
+// drawings had no group id, which the checker reads as a mixed format (`WB_GROUP_INVALID`).
+// The guard now writes the minted group id on every drawing, so that state ends.
+describe('a reference the guard keeps, through the real screen', () => {
+  it('the board is in the expandable format, and the checker has no format or group finding', () => {
+    const { findings, scene, guarded, outcome } = guardThenScreen([
+      say('s0'),
+      formula('a'),
+      say('s1'),
+      refer('a'),
+      say('s2'),
+    ]);
+    // The guard: nothing removed and nothing listed. The one drawing had no group name,
+    // which is counted (routine) and is no detail.
+    expect(findings).toEqual({
+      codes: [],
+      summary: [
+        {
+          code: 'WB_GROUP_FALLBACK',
+          count: 1,
+          rules: ['group.missing'],
+          elementIds: ['wb_1'],
+          outcome: 'corrected',
+        },
+      ],
+    });
+    // The stored board: the drawing with its two minted ids, and the reference by that id.
+    const board = (guarded as Record<string, unknown>[]).filter((action) =>
+      String(action.type).startsWith('wb_'),
+    );
+    expect(board.map((action) => action.type)).toEqual([
+      'wb_open',
+      'wb_draw_latex',
+      'wb_refer',
+      'wb_clear',
+      'wb_close',
+    ]);
+    expect(board[1]).toMatchObject({ elementId: 'wb_1', groupId: 'wbg_1' });
+    expect(board[2]).toMatchObject({ elementIds: ['wb_1'] });
+    expect(board[2]).not.toHaveProperty('groupId');
+    expect(boardFormatOf(guarded as never)).toBe('expandable');
+    // The screen: a routine count alone flags nothing, and the checker passes the board. No
+    // board record, no warning, and `WB_GROUP_INVALID` nowhere in what the screen stored.
+    expect(outcome).toBe('pass');
+    expect(scene.actions).toEqual(guarded);
+    expect(scene.visualValidation?.board).toBeUndefined();
+    expect(JSON.stringify(scene.visualValidation ?? {})).not.toContain('WB_GROUP_INVALID');
+    expect(logs.warn.join('\n')).not.toMatch(/WB_GROUP_INVALID|LECTURE_BOARD_/);
   });
 });

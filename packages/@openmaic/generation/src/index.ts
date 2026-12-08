@@ -58,8 +58,10 @@ export {
 export type {
   LectureBoardGuardDetail,
   LectureBoardGuardFindings,
+  LectureBoardGuardSummaryEntry,
   NormalizeLectureBoardOptions,
 } from './whiteboard-phase-guard.js';
+export { isRoutineBoardGuardCode } from './whiteboard-guard-evidence.js';
 export {
   BOARD_MIN_OVERLAP_AREA_PX,
   LATEX_DEFAULT,

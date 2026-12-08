@@ -1,18 +1,27 @@
 /**
- * Lecture whiteboard re-flow on the REAL boards of lesson 336 (owner, 8 Dec 2026). The
- * fixture `fixtures/whiteboard-guard-v16/lesson-336-boards.json` holds the writer's action
- * lists of six boards of the 7 Dec 2026 build, rebuilt from the stored scenes and the guard
- * evidence (its `source` says how, and what is not known). On that build the re-flow left
- * two headings on top of formulas with 300 px of the second column free (scene 24), split
- * headings from their formulas, skipped rows of the second column (scenes 21, 24, 25), moved
- * a point label away from its dot (scene 8) and erased teaching content (scenes 12, 25).
+ * The group layout on the REAL boards of lesson 336 (owner, 8 Dec 2026). The fixture
+ * `fixtures/whiteboard-guard-v16/lesson-336-boards.json` holds the action lists of six
+ * boards of the 7 Dec 2026 build, rebuilt from the stored scenes and the guard evidence (its
+ * `source` says how, and what is not known). On that build the old re-flow left two headings
+ * on top of formulas (scene 24), split headings from their formulas, skipped rows of the
+ * second column (scenes 21, 24, 25), moved a point label away from its dot (scene 8) and
+ * erased teaching content (scenes 12, 25).
  *
- * Vertical expandable whiteboard, P2a (plan v1.4 §4.2, §4.4.2): that re-flow is disconnected
- * and the guard lays nothing out until the group layout of P2c. Between the two the output
- * of these six boards is what the writer wrote: every drawing kept, at its written position,
- * with the default size of its kind, and no layout finding. Every expectation below that
- * changed for it says what it was; the overlaps the written positions hold are stated in
- * `AUTHORED_OVERLAPS`, and P2c closes that table.
+ * Vertical expandable whiteboard, P2c (plan v1.4 §4.4): groups, then the layout sequence.
+ * Every expectation below is stated by hand from the rules:
+ * - a group is the drawings of one board step in one lane (left or right half), a heading
+ *   with the formula right after it, or a graph with its points and labels;
+ * - inside a group of lines, a row that shares its place with the row before it moves down,
+ *   8 under it; inside a graph only a label changes: it takes its own size;
+ * - a group that covers a group placed before it moves straight down as one unit, 8 under
+ *   the bounds of what it covers. Nothing moves sideways, nothing is clamped, dropped,
+ *   erased or shrunk, and there is no bottom.
+ *
+ * About the fixture input (review of P2a, finding 4). A `y` of 462 or 442 in this fixture
+ * is NOT known to be what the Writer wrote: the old guard clamped a `y` below the board
+ * before the evidence was written, and the fixture holds the clamped value. These boards
+ * therefore say what the layout does with the fixture input; they are no evidence for how
+ * far down a Writer writes.
  */
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -26,6 +35,7 @@ import {
   checkLectureBoardPhase,
   normalizeLectureBoard,
   type LectureBoardGuardDetail,
+  type LectureBoardGuardFindings,
 } from '@openmaic/generation';
 
 type Fields = Record<string, unknown>;
@@ -50,16 +60,15 @@ const board = (scene: number): Board => fixture.boards.find((entry) => entry.sce
 
 function run(scene: number) {
   const { input, placed } = board(scene);
-  let codes: string[] = [];
-  let details: LectureBoardGuardDetail[] = [];
+  let findings: LectureBoardGuardFindings = { codes: [] };
   const out = normalizeLectureBoard(input, {
     eligible: true,
     profile: 'g5.v16',
-    onBoardFindings: (findings) => {
-      codes = findings.codes;
-      details = findings.details ?? [];
+    onBoardFindings: (found) => {
+      findings = found;
     },
   });
+  const details: LectureBoardGuardDetail[] = findings.details ?? [];
   const drawn = (out as unknown as Fields[]).filter((action) =>
     String(action.type).startsWith('wb_draw_'),
   );
@@ -69,7 +78,7 @@ function run(scene: number) {
     return [f.x, f.y, f.width, f.height] as Box;
   };
   const layout = details.filter((detail) => detail.code.startsWith('WB_LAYOUT_'));
-  return { input, placed, out, codes, details, layout, drawn, byName, boxOf };
+  return { input, placed, out, findings, codes: findings.codes, details, layout, drawn, boxOf };
 }
 
 /** Content pairs that overlap by the shared estimate, read as playback builds the board. */
@@ -96,173 +105,320 @@ function overlaps(actions: readonly Action[], visible = false): [string, string]
 const SCENES = [8, 12, 21, 22, 24, 25];
 
 /**
- * P2a. `placed` records each box of that build before its re-flow, which is AFTER the old
+ * `placed` records each box of that build before its re-flow, which is AFTER the old
  * per-drawing placement (stacked lines spaced 80 apart, then every box clamped above y 542).
- * The guard no longer applies that placement, so these three drawings keep the box the
- * writer wrote instead of the recorded one. Every other box of `placed` is still reproduced.
+ * The guard does not apply that placement (P2a), so the fixture input of these three
+ * drawings is another box than the recorded one.
  */
-const WRITTEN: Record<number, Record<string, Box>> = {
-  // `b=3, y=2x+3` was written beside `y=mx+b`, at y 120, and had been spaced down to y 200.
+const INPUT: Record<number, Record<string, Box>> = {
+  // `b=3, y=2x+3`: in the input beside `y=mx+b`, at y 120 (recorded: spaced down to 200).
   12: { wb_3: [400, 120, 400, 80] },
-  // The two headings were written at y 360 and 440, on the rows of the lines before them,
-  // and had been spaced down and clamped to y 442.
+  // The two headings: in the input at y 360 and 440, on the rows of the lines before them
+  // (recorded: spaced down and clamped to y 442).
   24: { wb_7: [50, 360, 400, 100], wb_9: [50, 440, 400, 100] },
 };
 
 /**
- * P2a. The overlapping content pairs the writer's own positions hold, `[earlier, later]`, by
- * the shared estimate (a formula: its 400 × 80 box; a text: its rendered lines). The old
- * re-flow resolved every one of them; nothing does between P2a and P2c, and no finding
- * reports them. The group layout of P2c closes this table.
+ * P2c. Every box the group layout changed, by hand. Every other box of every scene is the
+ * fixture input, with the default size of its kind. A formula is 400 × 80; the one line of
+ * a short text is `fontSize × 1.4 + 8` high inside its 400 × 100 box.
  */
-const AUTHORED_OVERLAPS: Record<number, [string, string][]> = {
-  // The two coordinate labels' default boxes, written at y 105 and 180: they share 5 px.
-  8: [['wb_6', 'wb_8']],
-  // `b=3, …` at x 400 reaches 40 px into `y=mx+b`; the last three lines were written at
-  // y 462, 22 px above the end of the line at y 440, and beside each other 360 and 80 apart.
+const LAID_OUT: Record<number, Record<string, Box>> = {
+  // Scene 8, the graph. The two coordinate labels were written as formulas with no size:
+  // each takes its own box at the written x and y. `(0,8)` and `(2,9)` are 5 characters:
+  // max(48, 14 × 5 + 8) = 78 wide, 36 high.
+  8: { wb_6: [580, 180, 78, 36], wb_8: [580, 105, 78, 36] },
+  // Scene 12. Every line is a group of one (each step writes one line in each half).
+  // - wb_3 (x 400–800, y 120) shares 40 × 80 with wb_2 (x 40–440, y 120–200): under it,
+  //   200 + 8 = 208, down to 288.
+  // - wb_4 and wb_5 (y 280) share 8 px of height with wb_3: under it, 288 + 8 = 296 → 376.
+  // - wb_6 and wb_7 (y 360) are covered by wb_4 and wb_5: 376 + 8 = 384 → 464.
+  // - wb_8 (y 440) is covered by wb_6: 464 + 8 = 472 → 552.
+  // - wb_9 (x 400–800, y 462) shares 2 px of height with wb_6 and wb_7 (not material) and
+  //   40 × 70 with wb_8: under wb_8, 552 + 8 = 560 → 640.
+  // - wb_10 (x 40–440, y 462) is covered by wb_8: 560; there it shares 40 × 80 with wb_9,
+  //   so it goes on under wb_9: 640 + 8 = 648.
+  // - wb_11 (x 480–880, y 462) shares 2 px of height with wb_7 and nothing else: it stays.
+  12: {
+    wb_3: [400, 208, 400, 80],
+    wb_4: [40, 296, 400, 80],
+    wb_5: [480, 296, 400, 80],
+    wb_6: [40, 384, 400, 80],
+    wb_7: [480, 384, 400, 80],
+    wb_8: [40, 472, 400, 80],
+    wb_9: [400, 560, 400, 80],
+    wb_10: [40, 648, 400, 80],
+  },
+  // Scene 21. wb_6 stands at y 440–520 and the input has the last three lines at (60, 462).
+  // - wb_7, a step of its own: under wb_6, 520 + 8 = 528 → 608.
+  // - wb_8 and wb_9, one step: two rows, the second 8 under the first (462, then 542 + 8 =
+  //   550). The group covers wb_6 and wb_7 and moves under the lower one: its top goes to
+  //   608 + 8 = 616, by 154: wb_8 at 616, wb_9 at 550 + 154 = 704.
+  21: { wb_7: [60, 528, 400, 80], wb_8: [60, 616, 400, 80], wb_9: [60, 704, 400, 80] },
+  // Scene 22. wb_7 at (60, 462) is covered by wb_6 (y 440–520): 520 + 8 = 528.
+  22: { wb_7: [60, 528, 400, 80] },
+  // Scene 24. Each heading and the formula after it are one group and move by one vector.
+  // - wb_7 (the heading, y 360, one line of 20 px: 36 high) lies on wb_5 (y 360–440), and
+  //   its formula wb_8 (y 462) on wb_6 (y 440–520). The group goes under the lower of the
+  //   two: its top, 360, to 520 + 8 = 528, by 168: wb_7 at 528, wb_8 at 462 + 168 = 630.
+  // - wb_9 (the heading, y 440–476) and wb_10 (y 462): 14 px shared is not "beside" (not
+  //   more than half of 36), so wb_10 is the next row, 476 + 8 = 484. The group lies on
+  //   wb_6 and, at 484–564, on the first heading at 528–564: it goes under that group,
+  //   whose bounds end at 630 + 80 = 710: its top, 440, to 718, by 278: wb_9 at 718, wb_10
+  //   at 484 + 278 = 762.
+  24: {
+    wb_7: [50, 528, 400, 100],
+    wb_8: [220, 630, 400, 80],
+    wb_9: [50, 718, 400, 100],
+    wb_10: [220, 762, 400, 80],
+  },
+  // Scene 25. wb_6 stands at y 440–520; the input has the next three lines at y 462 and
+  // the answer at y 442.
+  // - wb_7: under wb_6, 528 → 608.
+  // - wb_8 (x 40): covered by wb_6 and wb_7: under wb_7, 608 + 8 = 616 → 696.
+  // - wb_9 (x 300–700, the right half): covered by wb_6 and wb_7: 616; there it shares
+  //   140 × 80 with wb_8: under it, 696 + 8 = 704 → 784.
+  // - wb_10 (the answer, x 40): under wb_6, then under wb_7, wb_8 and wb_9 in turn:
+  //   784 + 8 = 792.
+  25: {
+    wb_7: [40, 528, 400, 80],
+    wb_8: [40, 616, 400, 80],
+    wb_9: [300, 704, 400, 80],
+    wb_10: [40, 792, 400, 100],
+  },
+};
+
+/** `[drawing, code, rule, dy of a group move]`, as the details list them (what is not routine first). */
+type Row = [string, string, string, number?];
+const MOVE = 'WB_LAYOUT_GROUP_MOVE';
+const REFLOW = 'WB_LAYOUT_REFLOW';
+const EVIDENCE: Record<number, Row[]> = {
+  // The y axis (wb_4, x 600, y 40–520) runs through both labels (x 580–658). The only free
+  // place above it would be above the axis' top, far more than 40 away: reported.
+  8: [
+    ['wb_6', 'WB_LAYOUT_UNRESOLVED', 'layout.label-no-room'],
+    ['wb_8', 'WB_LAYOUT_UNRESOLVED', 'layout.label-no-room'],
+    ['wb_6', REFLOW, 'layout.label-fit'],
+    ['wb_8', REFLOW, 'layout.label-fit'],
+  ],
   12: [
-    ['wb_2', 'wb_3'],
-    ['wb_8', 'wb_9'],
-    ['wb_8', 'wb_10'],
-    ['wb_9', 'wb_10'],
-    ['wb_9', 'wb_11'],
+    ['wb_3', MOVE, 'layout.group-down', 88],
+    ['wb_4', MOVE, 'layout.group-down', 16],
+    ['wb_5', MOVE, 'layout.group-down', 16],
+    ['wb_6', MOVE, 'layout.group-down', 24],
+    ['wb_7', MOVE, 'layout.group-down', 24],
+    ['wb_8', MOVE, 'layout.group-down', 32],
+    ['wb_9', MOVE, 'layout.group-down', 98],
+    ['wb_10', MOVE, 'layout.group-down', 186],
   ],
-  // The last three lines were all written at (60, 462), on the line at y 440.
   21: [
-    ['wb_6', 'wb_7'],
-    ['wb_6', 'wb_8'],
-    ['wb_7', 'wb_8'],
-    ['wb_6', 'wb_9'],
-    ['wb_7', 'wb_9'],
-    ['wb_8', 'wb_9'],
+    ['wb_9', REFLOW, 'layout.flow-spacing'],
+    ['wb_7', MOVE, 'layout.group-down', 66],
+    ['wb_8', MOVE, 'layout.group-down', 154],
   ],
-  22: [['wb_6', 'wb_7']],
-  // Each heading was written on the formula before it (wb_7 on wb_5, wb_9 on wb_6), and
-  // the two last formulas at (220, 462), on wb_6, on wb_9 and on each other.
+  22: [['wb_7', MOVE, 'layout.group-down', 66]],
   24: [
-    ['wb_5', 'wb_7'],
-    ['wb_6', 'wb_8'],
-    ['wb_6', 'wb_9'],
-    ['wb_8', 'wb_9'],
-    ['wb_6', 'wb_10'],
-    ['wb_8', 'wb_10'],
-    ['wb_9', 'wb_10'],
+    ['wb_10', REFLOW, 'layout.flow-spacing'],
+    ['wb_7', MOVE, 'layout.group-down', 168],
+    ['wb_9', MOVE, 'layout.group-down', 278],
   ],
-  // The last four lines were written at y 462 and 442, on the line at y 440 and on each
-  // other.
   25: [
-    ['wb_6', 'wb_7'],
-    ['wb_6', 'wb_8'],
-    ['wb_7', 'wb_8'],
-    ['wb_6', 'wb_9'],
-    ['wb_7', 'wb_9'],
-    ['wb_8', 'wb_9'],
-    ['wb_6', 'wb_10'],
-    ['wb_7', 'wb_10'],
-    ['wb_8', 'wb_10'],
-    ['wb_9', 'wb_10'],
+    ['wb_7', MOVE, 'layout.group-down', 66],
+    ['wb_8', MOVE, 'layout.group-down', 154],
+    ['wb_9', MOVE, 'layout.group-down', 242],
+    ['wb_10', MOVE, 'layout.group-down', 350],
   ],
 };
-/** Scene 8's pair shares 5 px of height: an overlap by area, below the 8 px a learner sees. */
-const VISIBLE_OVERLAPS: Record<number, [string, string][]> = { ...AUTHORED_OVERLAPS, 8: [] };
 
-describe('g5.v16 guard on the real boards of lesson 336: the written geometry is kept (no layout until P2c)', () => {
+/**
+ * Pairs that share less than 8 px of height: an overlap by area alone, which the shared
+ * predicate does not call material (plan §4.4.2: the guard now uses the checker's three
+ * conditions, where the old re-flow used the area). They stay as they are.
+ */
+const THIN_OVERLAPS: Record<number, [string, string][]> = {
+  // wb_7 at y 384–464 and wb_11 at y 462–542, both x 480–880: 400 × 2.
+  12: [['wb_7', 'wb_11']],
+};
+
+/** The groups, by hand: the drawings of each minted group id, in order. */
+const GROUPS: Record<number, string[][]> = {
+  // The derivation; the graph with its points, labels, slope triangle and plotted line; the
+  // check, written in the left half in the step that drew the plotted line.
+  8: [
+    ['wb_1', 'wb_2'],
+    ['wb_3', 'wb_4', 'wb_5', 'wb_6', 'wb_7', 'wb_8', 'wb_9', 'wb_10', 'wb_11'],
+    ['wb_12'],
+  ],
+  // One line in each half in every step: eleven groups of one.
+  12: [
+    ['wb_1'],
+    ['wb_2'],
+    ['wb_3'],
+    ['wb_4'],
+    ['wb_5'],
+    ['wb_6'],
+    ['wb_7'],
+    ['wb_8'],
+    ['wb_9'],
+    ['wb_10'],
+    ['wb_11'],
+  ],
+  // wb_2 (x 320–720) has its centre in the right half; wb_4 (x 230–630) in the left.
+  21: [['wb_1'], ['wb_2'], ['wb_3', 'wb_4'], ['wb_5'], ['wb_6'], ['wb_7'], ['wb_8', 'wb_9']],
+  22: [['wb_1', 'wb_2'], ['wb_3'], ['wb_4'], ['wb_5'], ['wb_6'], ['wb_7']],
+  // Each heading with the formula written right after it.
+  24: [['wb_1'], ['wb_2', 'wb_3'], ['wb_4', 'wb_5'], ['wb_6'], ['wb_7', 'wb_8'], ['wb_9', 'wb_10']],
+  // The first step holds two headings, each with its formula; wb_9 (x 300–700) has its
+  // centre at x 500, the right half, and wb_8 in the left.
+  25: [
+    ['wb_1', 'wb_2'],
+    ['wb_3', 'wb_4'],
+    ['wb_5'],
+    ['wb_6'],
+    ['wb_7'],
+    ['wb_8'],
+    ['wb_9'],
+    ['wb_10'],
+  ],
+};
+
+describe('g5.v16 guard on the real boards of lesson 336: groups and the layout sequence (P2c)', () => {
   it('reads the six boards', () => {
     expect(fixture.source).toContain('stage-kw71m1X3Y4xg');
     expect(fixture.boards.map((entry) => entry.scene)).toEqual(SCENES);
+    for (const table of [LAID_OUT, EVIDENCE, GROUPS]) {
+      expect(Object.keys(table).map(Number)).toEqual(SCENES);
+    }
   });
 
-  // Expandable whiteboard P2a. Was: every box equalled `placed`, read through the re-flow's
-  // `original` evidence. No layout detail exists now, and the three drawings of `WRITTEN`
-  // keep the written box instead of the spaced and clamped one.
   it.each(SCENES)(
-    'scene %i: every box is the one the writer wrote, which is the recorded one except where the old placement had moved it',
+    'scene %i: every box is the fixture input, except the ones the layout changed, stated by hand',
     (scene) => {
-      const { input, placed, layout, boxOf } = run(scene);
+      const { input, placed, boxOf } = run(scene);
       const names = input
         .filter((action) => action.type.startsWith('wb_draw_'))
         .map((action) => String((action as unknown as Fields).elementId));
-      expect(layout).toEqual([]);
+      expect(names).toEqual(expect.arrayContaining(Object.keys(placed)));
+      // The recorded boxes, the three whose input is another box, then what layout changed.
       expect(Object.fromEntries(Object.keys(placed).map((name) => [name, boxOf(name)]))).toEqual({
         ...placed,
-        ...WRITTEN[scene],
+        ...INPUT[scene],
+        ...LAID_OUT[scene],
       });
-      expect(names).toEqual(expect.arrayContaining(Object.keys(placed)));
-      // And each of them is the fixture input itself, with the default size of its kind.
+      // Authored against stored: a box that layout did not change is the input itself, with
+      // the default size of its kind, and no box changed its x (nothing moves sideways).
       for (const action of input as unknown as Fields[]) {
         if (action.type !== 'wb_draw_latex' && action.type !== 'wb_draw_text') continue;
-        expect(boxOf(String(action.elementId))).toEqual([
-          action.x,
-          action.y,
-          action.width ?? 400,
-          action.height ?? (action.type === 'wb_draw_text' ? 100 : 80),
-        ]);
+        const name = String(action.elementId);
+        const written: Box = [
+          action.x as number,
+          action.y as number,
+          (action.width as number | undefined) ?? 400,
+          (action.height as number | undefined) ?? (action.type === 'wb_draw_text' ? 100 : 80),
+        ];
+        expect(boxOf(name)[0]).toBe(written[0]);
+        if (!LAID_OUT[scene]![name]) expect(boxOf(name)).toEqual(written);
       }
     },
   );
 
-  // Expandable whiteboard P2a. Was: no overlap was left (by area and by the visible 8 px)
-  // and no `WB_LAYOUT_UNRESOLVED` was reported. Now: the overlaps of `AUTHORED_OVERLAPS`
-  // stay, and no layout finding of any kind is reported.
   it.each(SCENES)(
-    'scene %i: every drawing is kept, nothing is erased, speech and order stand, nothing is laid out',
+    'scene %i: the groups, the evidence of every movement, and nothing else changed',
     (scene) => {
       const { input, out, codes, details, layout, drawn } = run(scene);
       expect(codes).toEqual([]);
       expect(details.filter((detail) => detail.outcome !== 'corrected')).toEqual([]);
-      const board = (action: Action) => action.type.startsWith('wb_');
+      const isBoard = (action: Action) => action.type.startsWith('wb_');
       // Only board Actions change: everything else is the same objects in the same order.
-      expect(out.filter((action) => !board(action))).toEqual(
-        input.filter((action) => !board(action)),
+      expect(out.filter((action) => !isBoard(action))).toEqual(
+        input.filter((action) => !isBoard(action)),
       );
       const kinds = (actions: readonly Action[]) =>
         actions
-          .filter((action) => board(action) && !/^wb_(open|clear|close)$/.test(action.type))
+          .filter((action) => isBoard(action) && !/^wb_(open|clear|close)$/.test(action.type))
           .map((action) => action.type);
+      // Every drawing is kept, in its order, and nothing is erased.
       expect(kinds(out)).toEqual(kinds(input));
       expect(out.filter((action) => action.type === 'wb_delete')).toEqual([]);
-      expect(drawn.map((action) => action.latex ?? action.content ?? action.type)).toHaveLength(
-        input.filter((action) => action.type.startsWith('wb_draw_')).length,
-      );
       expect(checkLectureBoardPhase(out, { profile: 'g5.v16' })).toEqual([]);
-      expect(overlaps(out)).toEqual(AUTHORED_OVERLAPS[scene]);
-      expect(overlaps(out, true)).toEqual(VISIBLE_OVERLAPS[scene]);
-      expect(layout).toEqual([]);
+
+      // The groups: every drawing stores the minted id of its group.
+      const groups = new Map<string, string[]>();
+      for (const action of drawn) {
+        const id = String(action.groupId);
+        groups.set(id, [...(groups.get(id) ?? []), String(action.elementId)]);
+      }
+      expect([...groups.keys()]).toEqual(GROUPS[scene]!.map((_, at) => `wbg_${at + 1}`));
+      expect([...groups.values()]).toEqual(GROUPS[scene]);
+
+      // The evidence of the layout, and the one vector of each moved group.
+      expect(
+        layout.map((detail) => [
+          detail.mintedId,
+          detail.code,
+          detail.rule,
+          ...(detail.code === MOVE ? [detail.corrected!.dy] : []),
+        ]),
+      ).toEqual(EVIDENCE[scene]);
+      expect(layout.every((detail) => detail.outcome === 'corrected')).toBe(true);
+      for (const detail of layout.filter((entry) => entry.code === MOVE)) {
+        expect(detail.corrected!.dx).toBe(0);
+      }
+      // A line and a marker never move: each is the fixture input, number for number.
+      for (const action of input as unknown as Fields[]) {
+        if (action.type !== 'wb_draw_line' && action.type !== 'wb_draw_shape') continue;
+        const stored = drawn.find((entry) => entry.elementId === action.elementId)!;
+        for (const key of ['x', 'y', 'width', 'height', 'startX', 'startY', 'endX', 'endY']) {
+          if (action[key] !== undefined) expect(stored[key]).toBe(action[key]);
+        }
+      }
+      // No two content boxes are left on each other by the shared predicate (8 px wide, 8 px
+      // high and 100 px² at least). The old re-flow counted area alone; `THIN_OVERLAPS`
+      // names what that older test still sees.
+      expect(overlaps(out, true)).toEqual([]);
+      expect(overlaps(out)).toEqual(THIN_OVERLAPS[scene] ?? []);
       expect(JSON.parse(JSON.stringify(details))).toEqual(details);
     },
   );
 
-  // Expandable whiteboard P2a. Was (old re-flow): the two headings continued in the second
-  // column with their formulas (wb_7 → (530, 40), wb_8 → (560, 84), wb_9 → (530, 172),
-  // wb_10 → (560, 216)), wb_3 and wb_5 moved sideways from x 180 to 80, and six
-  // `WB_LAYOUT_REFLOW` details said so (`layout.column-fit` × 2, `layout.column-overflow` × 4).
-  // The assertions on that result are gone with it: each heading 8 px above its formula,
-  // both columns read top down, the second column's four lines.
-  it('scene 24: the two headings and their formulas stay where the writer wrote them', () => {
-    const { layout, drawn, boxOf } = run(24);
-    expect(Object.fromEntries(drawn.map((f) => [f.elementId, boxOf(String(f.elementId))]))).toEqual(
-      {
-        wb_1: [60, 40, 400, 80],
-        wb_2: [50, 120, 400, 100],
-        wb_3: [180, 200, 400, 80],
-        wb_4: [50, 280, 400, 100],
-        wb_5: [180, 360, 400, 80],
-        wb_6: [60, 440, 400, 80],
-        wb_7: [50, 360, 400, 100],
-        wb_8: [220, 462, 400, 80],
-        wb_9: [50, 440, 400, 100],
-        wb_10: [220, 462, 400, 80],
-      },
-    );
-    expect(layout).toEqual([]);
+  // Before P2a the old re-flow continued the two headings in the second column, split from
+  // the lines they head. P2c: each heading stays 8 or more above its own formula, with the
+  // vector between the two that the input has, and the four lines read top down.
+  it('scene 24: each heading moves with its formula, by one vector, under what it covered', () => {
+    const { boxOf } = run(24);
+    // Heading to formula, in the input and in the output alike: (170, 102).
+    expect([boxOf('wb_8')[0] - boxOf('wb_7')[0], boxOf('wb_8')[1] - boxOf('wb_7')[1]]).toEqual([
+      220 - 50,
+      462 - 360,
+    ]);
+    // The second heading's formula was written 22 under its heading's top, inside its one
+    // line (36 high): it is the next row, 36 + 8 = 44 under it.
+    expect([boxOf('wb_10')[0] - boxOf('wb_9')[0], boxOf('wb_10')[1] - boxOf('wb_9')[1]]).toEqual([
+      220 - 50,
+      44,
+    ]);
+    expect(['wb_7', 'wb_8', 'wb_9', 'wb_10'].map((name) => boxOf(name)[1])).toEqual([
+      528, 630, 718, 762,
+    ]);
+    // The lines of the first part did not move.
+    expect(['wb_1', 'wb_2', 'wb_3', 'wb_4', 'wb_5', 'wb_6'].map((name) => boxOf(name))).toEqual([
+      [60, 40, 400, 80],
+      [50, 120, 400, 100],
+      [180, 200, 400, 80],
+      [50, 280, 400, 100],
+      [180, 360, 400, 80],
+      [60, 440, 400, 80],
+    ]);
   });
 
-  // Expandable whiteboard P2a. Was (old re-flow): wb_2, wb_3 and wb_4 moved sideways to
-  // x 80 and the four last lines continued in the second column at (520, 40), (520, 128),
-  // (520, 216) and (520, 304). The assertions on that result are gone with it: the first
-  // column's six lines in order, both columns read top down, the second column's four lines.
-  it('scene 25: every line stays where the writer wrote it, and nothing is erased', () => {
-    const { drawn, boxOf, out, layout } = run(25);
+  // Before P2a the old re-flow erased wb_2 (`C=75+20n`) and wb_3 (the heading of offer Y) to
+  // make room. Nothing is erased: the board grows downward.
+  it('scene 25: nothing is erased; the lines after the sixth stand under each other, the last at y 792', () => {
+    const { drawn, boxOf, out } = run(25);
+    expect(out.some((action) => action.type === 'wb_delete')).toBe(false);
+    expect(drawn.map((f) => f.latex ?? f.content)).toEqual(
+      expect.arrayContaining(['C=75+20n', 'العرض Y']),
+    );
     expect(Object.fromEntries(drawn.map((f) => [f.elementId, boxOf(String(f.elementId))]))).toEqual(
       {
         wb_1: [40, 40, 400, 100],
@@ -271,72 +427,57 @@ describe('g5.v16 guard on the real boards of lesson 336: the written geometry is
         wb_4: [400, 280, 400, 80],
         wb_5: [40, 360, 400, 80],
         wb_6: [40, 440, 400, 80],
-        wb_7: [40, 462, 400, 80],
-        wb_8: [40, 462, 400, 80],
-        wb_9: [300, 462, 400, 80],
-        wb_10: [40, 442, 400, 100],
+        wb_7: [40, 528, 400, 80],
+        wb_8: [40, 616, 400, 80],
+        wb_9: [300, 704, 400, 80],
+        wb_10: [40, 792, 400, 100],
       },
-    );
-    expect(layout).toEqual([]);
-    expect(out.some((action) => action.type === 'wb_delete')).toBe(false);
-    expect(drawn.map((f) => f.latex ?? f.content)).toEqual(
-      expect.arrayContaining(['C=75+20n', 'العرض Y']),
     );
   });
 
-  // Expandable whiteboard P2a. Was (old re-flow), scene 21: the three last lines continued
-  // in the second column at (540, 40), (540, 128), (540, 216), and wb_2 and wb_4 moved
-  // sideways to x 80; scene 22: wb_7 continued at (540, 40) with one
-  // `layout.column-overflow` detail. The "both columns read top down" assertions are gone
-  // with that result.
-  it('scenes 21 and 22: the lines written at the bottom edge stay there, and no line moves sideways', () => {
+  it('scenes 21 and 22: the lines the input has on the sixth line stand under it, and no line moves sideways', () => {
     const first = run(21);
     expect(['wb_7', 'wb_8', 'wb_9'].map((name) => first.boxOf(name))).toEqual([
-      [60, 462, 400, 80],
-      [60, 462, 400, 80],
-      [60, 462, 400, 80],
+      [60, 528, 400, 80],
+      [60, 616, 400, 80],
+      [60, 704, 400, 80],
     ]);
+    // wb_2 and wb_4 were written to the right of the lines above them and stay there
+    // (before P2a the old re-flow moved both to x 80).
     expect([first.boxOf('wb_2'), first.boxOf('wb_4')]).toEqual([
       [320, 120, 400, 80],
       [230, 280, 400, 80],
     ]);
-    expect(first.layout).toEqual([]);
 
     const second = run(22);
-    expect(second.boxOf('wb_7')).toEqual([60, 462, 400, 80]);
+    expect(second.boxOf('wb_7')).toEqual([60, 528, 400, 80]);
     expect(second.boxOf('wb_2')).toEqual([280, 120, 400, 80]);
-    expect(second.layout).toEqual([]);
     expect(second.out.filter((action) => action.type === 'wb_transform')).toHaveLength(1);
   });
 
-  // Expandable whiteboard P2a. Was: `b=3, y=2x+3` had been spaced to y 200 and the re-flow
-  // moved it sideways to x 80; wb_9 moved to x 520, and wb_10 and wb_11 took the free rows
-  // above, (520, 40) and (520, 128), with a reason that said so. The assertions on that
-  // result are gone with it: the first column reads top down and the second does not.
-  it('scene 12: part (a)’s answer stays on the board, where the writer wrote it, and so do the last three lines', () => {
-    const { drawn, boxOf, out, layout } = run(12);
+  // Before P2a the old re-flow erased part (a)'s answer (wb_3) to make room.
+  it('scene 12: part (a)’s answer stays on the board, straight under the line it covered', () => {
+    const { drawn, boxOf, out } = run(12);
     expect(out.some((action) => action.type === 'wb_delete')).toBe(false);
     expect(drawn.find((f) => f.elementId === 'wb_3')).toMatchObject({
       latex: 'b=3, y=2x+3',
       x: 400,
-      y: 120,
+      y: 208,
     });
     expect(['wb_9', 'wb_10', 'wb_11'].map((name) => boxOf(name))).toEqual([
-      [400, 462, 400, 80],
-      [40, 462, 400, 80],
+      [400, 560, 400, 80],
+      [40, 648, 400, 80],
+      // Written beside wb_10 in the same step, in the right half, where nothing covers it:
+      // it is a group of its own and stays.
       [480, 462, 400, 80],
     ]);
-    expect(layout).toEqual([]);
   });
 
-  // Expandable whiteboard P2a. Was: each label took a box of its own size, 78 × 36, at its
-  // written position, with two `layout.label-fit` details. Label fit returns with the group
-  // layout (P2c); until then a label written without a size has the default 400 × 80 box.
-  it('scene 8: each point label keeps its written place beside its dot, in the default box', () => {
-    const { drawn, boxOf, layout } = run(8);
-    expect(boxOf('wb_6')).toEqual([580, 180, 400, 80]);
-    expect(boxOf('wb_8')).toEqual([580, 105, 400, 80]);
-    expect(layout).toEqual([]);
+  // Before P2a the old re-flow moved the label `(2,9)` away from its dot, down to y 268.
+  it('scene 8: each point label keeps its written place beside its dot, in a box of its own size; the graph does not move', () => {
+    const { drawn, boxOf, details } = run(8);
+    expect(boxOf('wb_6')).toEqual([580, 180, 78, 36]);
+    expect(boxOf('wb_8')).toEqual([580, 105, 78, 36]);
     const dots = drawn.filter((f) => f.type === 'wb_draw_shape') as { x: number; y: number }[];
     for (const [label, dot] of [
       ['wb_6', dots[0]!],
@@ -351,6 +492,20 @@ describe('g5.v16 guard on the real boards of lesson 336: the written geometry is
       );
       expect(apart).toBeLessThanOrEqual(40);
     }
+    // What the fit changed, and what stays covered: the y axis crosses both labels, and a
+    // label is nudged up by at most 40, so each one is kept and reported with the axis.
+    expect(details.filter((d) => d.rule === 'layout.label-fit').map((d) => d.original)).toEqual([
+      { x: 580, y: 180, width: 400, height: 80 },
+      { x: 580, y: 105, width: 400, height: 80 },
+    ]);
+    expect(
+      details
+        .filter((d) => d.rule === 'layout.label-no-room')
+        .map((d) => [d.mintedId, d.corrected!.groupId, d.corrected!.elementIds]),
+    ).toEqual([
+      ['wb_6', 'wbg_2', ['wb_4', 'wb_6']],
+      ['wb_8', 'wbg_2', ['wb_4', 'wb_8']],
+    ]);
     // The derivation in the first column is untouched.
     expect(['wb_1', 'wb_2', 'wb_12'].map((name) => boxOf(name))).toEqual([
       [60, 40, 400, 80],

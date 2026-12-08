@@ -6,7 +6,11 @@
 import { describe, expect, it } from 'vitest';
 
 import type { Action } from '@openmaic/dsl';
-import { checkLectureBoardPhase, normalizeLectureBoard } from '@openmaic/generation';
+import {
+  checkLectureBoardPhase,
+  normalizeLectureBoard,
+  type LectureBoardGuardFindings,
+} from '@openmaic/generation';
 
 let n = 0;
 const speech = (text: string): Action => ({ id: `s${++n}`, type: 'speech', text });
@@ -278,10 +282,11 @@ describe('g5.v16 guard: references, connectors and owned erase (DG4-L6 T1/T5, pr
   const fieldsOf = (actions: readonly Action[], type: string) =>
     actions.filter((a) => a.type === type) as unknown as Record<string, unknown>[];
 
-  // Expandable whiteboard P2a (plan v1.4 §4.4.2): no drawing is spaced, so `e2` keeps the y
-  // 100 it was written at (was: moved to 120 under `e1`) and the connector's end follows it
-  // to the box's centre, 100 + 80 / 2 (was: 160).
-  it('N-CONN-01: the connector joins its two targets, where they were written, by a side route; ids minted', () => {
+  // Expandable whiteboard P2c (plan v1.4 §4.4.2, step 3): `e1` ends at y 120 and `e2` was
+  // written at y 100, so the two share a place. They are one group (same step, same lane)
+  // and `e2` is the next row: 8 under `e1`, y 128 (P2a: kept at 100; before P2a: 120). The
+  // connector's end follows it to the box's centre, 128 + 80 / 2.
+  it('N-CONN-01: the connector joins its two targets by a side route, after the second row is spaced; ids minted', () => {
     const input = [
       speech('S0'),
       named('e1', '2x + 4 = 10', 40),
@@ -292,7 +297,7 @@ describe('g5.v16 guard: references, connectors and owned erase (DG4-L6 T1/T5, pr
     const { out, codes } = v16(input);
     expect(codes).toEqual([]);
     const [e1, e2] = fieldsOf(out, 'wb_draw_latex');
-    expect([e1!.elementId, e2!.elementId, e2!.y]).toEqual(['wb_1', 'wb_2', 100]);
+    expect([e1!.elementId, e2!.elementId, e1!.y, e2!.y]).toEqual(['wb_1', 'wb_2', 40, 128]);
     expect(fieldsOf(out, 'wb_draw_line')[0]).toMatchObject({
       elementId: 'wb_3',
       from: 'wb_1',
@@ -302,9 +307,13 @@ describe('g5.v16 guard: references, connectors and owned erase (DG4-L6 T1/T5, pr
       startX: 472,
       startY: 80,
       endX: 472,
-      endY: 140,
+      endY: 168,
       points: ['', 'arrow'],
     });
+    // The two formulas and the connector that joins them are one group.
+    expect(
+      [...fieldsOf(out, 'wb_draw_latex'), ...fieldsOf(out, 'wb_draw_line')].map((f) => f.groupId),
+    ).toEqual(['wbg_1', 'wbg_1', 'wbg_1']);
     expect(checkLectureBoardPhase(out, { profile: 'g5.v16' })).toEqual([]);
   });
 
@@ -557,14 +566,19 @@ describe('g5.v16 guard: regions (DG4-L6 T4, prep §3.5)', () => {
     ({ id: `m${++n}`, type, region, ...extra }) as unknown as Action;
   function run(input: Action[]) {
     const logs: string[] = [];
+    let findings: LectureBoardGuardFindings = { codes: [] };
     const out = normalizeLectureBoard(input, {
       eligible: true,
       profile: 'g5.v16',
       logger: { debug() {}, info() {}, error() {}, warn: (message) => logs.push(message) },
+      onBoardFindings: (found) => {
+        findings = found;
+      },
     });
     return {
       out,
       logs,
+      findings,
       board: out.filter((a) => a.type.startsWith('wb_draw_')) as unknown as Record<
         string,
         unknown
@@ -572,10 +586,11 @@ describe('g5.v16 guard: regions (DG4-L6 T4, prep §3.5)', () => {
     };
   }
 
-  // Expandable whiteboard P2a (plan v1.4 §4.4.2): a region places nothing and the guard no
-  // longer levels the comparison rows, so the right formula keeps the y 200 it was written
-  // at (was: lowered to its row partner's 210). The group layout levels rows again (P2c).
-  it('N-REG-01: the regions are kept and place nothing; each compare row keeps its written y', () => {
+  // Expandable whiteboard P2c (plan v1.4 §4.4.2, step 3, Comparison). The four drawings are
+  // one group (signal 1: both comparison regions) with two rows on each side. The second
+  // row pair was written at y 200 (right) and y 210 (left): the pair stands level at the
+  // lower of the two, 210 (P2a: the right formula kept 200; before P2a: 210).
+  it('N-REG-01: the regions are kept; the two sides of a comparison row stand level at the lower one', () => {
     const { board, logs } = run([
       speech('S0'),
       placed('wb_draw_text', 'compare_right', {
@@ -591,41 +606,64 @@ describe('g5.v16 guard: regions (DG4-L6 T4, prep §3.5)', () => {
       speech('S2'),
     ]);
     expect(logs.filter((line) => line.includes('WB_'))).toEqual([]);
-    expect(board.map((f) => [f.region, f.y])).toEqual([
-      ['compare_right', 120],
-      ['compare_left', 120],
-      ['compare_right', 200],
-      ['compare_left', 210],
+    expect(board.map((f) => [f.region, f.y, f.groupId])).toEqual([
+      ['compare_right', 120, 'wbg_1'],
+      ['compare_left', 120, 'wbg_1'],
+      ['compare_right', 210, 'wbg_1'],
+      ['compare_left', 210, 'wbg_1'],
     ]);
   });
 
-  it('a coordinate label is never moved by the comparison rows', () => {
-    const { board } = run([
+  // P2c gives this test its meaning again (review of P2a, finding 7): between P2a and P2c
+  // nothing was levelled at all, so it passed for another reason. The point labels of two
+  // graphs stand at different heights because their points do. With a graph on each side
+  // (here: one axis each) the group is a Coordinate group, where lines and markers never
+  // move and a label is only fitted or nudged, so the comparison rows never level the two.
+  const pointLabel = (region: string, content: string, x: number, y: number): Action =>
+    placed('wb_draw_text', region, { content, x, y, width: 120, height: 40 });
+  it('a coordinate label of a graph is never moved by the comparison rows', () => {
+    const { board, findings } = run([
       speech('S0'),
-      placed('wb_draw_text', 'compare_right', {
-        content: '(1، 11)',
-        x: 605,
-        y: 135,
-        width: 120,
-        height: 40,
-      }),
-      placed('wb_draw_text', 'compare_left', {
-        content: '(1، 6)',
-        x: 155,
-        y: 225,
-        width: 120,
-        height: 40,
-      }),
+      placed('wb_draw_line', 'compare_right', { startX: 560, startY: 480, endX: 940, endY: 480 }),
+      placed('wb_draw_line', 'compare_left', { startX: 60, startY: 480, endX: 440, endY: 480 }),
+      pointLabel('compare_right', '(1، 11)', 605, 135),
+      pointLabel('compare_left', '(1، 6)', 155, 225),
       speech('S1'),
     ]);
-    expect(board.map((f) => f.y)).toEqual([135, 225]);
+    expect(board.map((f) => [f.type, f.y ?? f.startY, f.groupId])).toEqual([
+      ['wb_draw_line', 480, 'wbg_1'],
+      ['wb_draw_line', 480, 'wbg_1'],
+      ['wb_draw_text', 135, 'wbg_1'],
+      ['wb_draw_text', 225, 'wbg_1'],
+    ]);
+    expect(findings.details).toBeUndefined();
+  });
+
+  // The same two labels with no line and no marker anywhere are not labels of anything:
+  // the group is a Comparison group (plan §4.4.2, group kinds), its two members are the
+  // first row of each side, and the pair stands level at the lower one.
+  it('the same two texts with no graph are one comparison row, and stand level', () => {
+    const { board, findings } = run([
+      speech('S0'),
+      pointLabel('compare_right', '(1، 11)', 605, 135),
+      pointLabel('compare_left', '(1، 6)', 155, 225),
+      speech('S1'),
+    ]);
+    expect(board.map((f) => f.y)).toEqual([225, 225]);
+    expect(findings.details!.map((d) => [d.mintedId, d.code, d.rule, d.outcome])).toEqual([
+      ['wb_1', 'WB_LAYOUT_REFLOW', 'layout.compare-row', 'corrected'],
+    ]);
+    expect(findings.details![0]).toMatchObject({
+      original: { x: 605, y: 135, width: 120, height: 40 },
+      corrected: { x: 605, y: 225, width: 120, height: 40, groupId: 'wbg_1' },
+    });
   });
 
   // Expandable whiteboard P2a (plan v1.4 §4.2, §4.4.2): a region is recorded and places
   // nothing, and no position or line end is clamped. Was: the formula in `reference` was
   // clamped to y 20, the one in `work` to (80, 110), and the line's ends to x 520 and 960.
   it('a region is recorded and places nothing: every drawing keeps its written position', () => {
-    const { board } = run([
+    const { board, findings } = run([
       speech('S0'),
       placed('wb_draw_latex', 'reference', { latex: 'y = mx + b', x: 60, y: 300 }),
       placed('wb_draw_latex', 'work', { latex: 'y = 3x + 8', x: 700, y: 40 }),
@@ -641,6 +679,14 @@ describe('g5.v16 guard: regions (DG4-L6 T4, prep §3.5)', () => {
       endX: 990,
       endY: 480,
     });
+    // P2c. The second formula and the line stand in the right half of one step: one group,
+    // from x 100 (the line) to x 1100 (the formula's 400-wide box). It reaches past x 980 and
+    // is 1000 wide, more than 960, so no translation brings it inside: it is kept as written
+    // and reported, and no member of it is clamped (limitation L-3).
+    expect(board.map((f) => f.groupId)).toEqual(['wbg_1', 'wbg_2', 'wbg_2']);
+    expect(findings.details!.map((d) => [d.mintedId, d.code, d.rule, d.outcome])).toEqual([
+      ['wb_2', 'WB_LAYOUT_UNRESOLVED', 'layout.group-too-wide', 'corrected'],
+    ]);
   });
 
   it('F-REG-03: an unknown region is dropped and logged only; the drawing stays', () => {
@@ -656,18 +702,26 @@ describe('g5.v16 guard: regions (DG4-L6 T4, prep §3.5)', () => {
     expect(checkLectureBoardPhase(out, { profile: 'g5.v16' })).toEqual([]);
   });
 
-  // Expandable whiteboard P2a (plan v1.4 §4.4.2): the g5.v16 guard no longer spaces stacked
-  // lines, so two formulas written at the same y 120 both stay there. The default profile
-  // is unchanged and still moves the second one to 200. Was: the two outputs were equal.
-  it('without regions nothing is spaced; the default profile still spaces the second line', () => {
+  // Expandable whiteboard P2c (plan v1.4 §4.4.2, step 3, Stacked): two formulas written at
+  // the same y 120 are two rows of one group, and the second stands 8 under the first:
+  // 120 + 80 + 8 = 208 (P2a: both stayed at 120). The default profile is unchanged and puts
+  // it at 200, touching the first.
+  it('without regions the second row is spaced 8 under the first; the default profile keeps its own spacing', () => {
     const input = [speech('S0'), latex('y = 1'), latex('y = 2'), speech('S1')];
     const strip = (actions: readonly Action[]) =>
       actions.map(({ id: _id, ...rest }) => rest as Record<string, unknown>);
     const byDefault = strip(normalizeLectureBoard(input, { eligible: true }));
     expect(byDefault.find((a) => a.latex === 'y = 2')).toMatchObject({ y: 200 });
-    // Apart from that one y the two profiles build the same Actions.
+    // Apart from that one y and the group id of each drawing the two profiles build the
+    // same Actions.
     expect(strip(run(input).out)).toEqual(
-      byDefault.map((a) => (a.latex === 'y = 2' ? { ...a, y: 120 } : a)),
+      byDefault.map((a) =>
+        a.latex === 'y = 2'
+          ? { ...a, y: 208, groupId: 'wbg_1' }
+          : a.latex === 'y = 1'
+            ? { ...a, groupId: 'wbg_1' }
+            : a,
+      ),
     );
   });
 });

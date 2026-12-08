@@ -11,10 +11,13 @@
  * Diagnostics carry codes and counts only.
  *
  * The g5.v16 profile (`runLectureBoardV16`) is the checked board of the vertical expandable
- * whiteboard (plan v1.4 §4.2, §4.4.2). It applies no count cap and no bottom, and it moves
- * nothing: every valid drawing is stored where the Writer wrote it (the normalised authored
- * geometry), and only a connector's two ends are derived. The limits above are the default
- * profile's, which every pinned Teaching Model version keeps byte for byte.
+ * whiteboard (plan v1.4 §4.2, §4.4). It applies no count cap and no bottom. Up to its fourth
+ * stage it moves nothing: every valid drawing has the normalised authored geometry, where
+ * the Writer wrote it. Then the groups are resolved and the layout sequence applies its four
+ * movements (`whiteboard-layout-v16.ts`); a connector's two ends are derived from the final
+ * boxes; one final pass reports what no movement could settle; and the findings carry an
+ * evidence summary. The limits above are the default profile's, which every pinned Teaching
+ * Model version keeps byte for byte.
  */
 import type { Action } from '@openmaic/dsl';
 import {
@@ -22,6 +25,7 @@ import {
   BOARD_BASE,
   BOARD_CONNECTOR_RELATIONS,
   boardConnectorEndpoints,
+  cameraLimitationsOf,
   emptyBoardState,
   type BoardBox,
   type BoardState,
@@ -37,7 +41,19 @@ import {
 } from './board-tex-v16.js';
 import { findInternalLeaks } from './learner-facing.js';
 import { noopGenerationLogger, type GenerationLogger } from './logger.js';
-import { hasNonFiniteNumber, jsonSafeRecord } from './whiteboard-guard-evidence.js';
+import {
+  hasNonFiniteNumber,
+  jsonSafeRecord,
+  listBoardGuardDetails,
+  summarizeBoardGuardEvidence,
+  type BoardGuardCount,
+  type BoardGuardSummaryEntry,
+} from './whiteboard-guard-evidence.js';
+import {
+  finalBoardFindingsV16,
+  layoutBoardV16,
+  type BoardLayoutOp,
+} from './whiteboard-layout-v16.js';
 
 const MAX_STEPS = 6;
 const MAX_DRAWINGS = 12;
@@ -528,9 +544,9 @@ const regionOf = (fields: Fields | undefined): Bounds | undefined =>
     : undefined;
 
 /**
- * V3's coordinate label (`(1، 11)`): a graph label. The comparison rows that read it left
- * the guard with the per-drawing placement; it stays for the label rule of the group layout
- * (expandable whiteboard plan v1.4 §4.4.1), which is its next caller.
+ * V3's coordinate label (`(1، 11)`): a graph label. The label rule of the group layout reads
+ * it (expandable whiteboard plan v1.4 §4.4.1): a coordinate pair is label-class content,
+ * whatever its length.
  */
 const COORDINATE_LABEL = /^\(\s*-?\d+(?:\.\d+)?\s*[،,]\s*-?\d+(?:\.\d+)?\s*\)$/;
 const isCoordinateLabel = (content: unknown): boolean =>
@@ -1259,7 +1275,15 @@ export interface LectureBoardGuardDetail {
   original: Record<string, unknown>;
   /** The rebuilt fields when `outcome` is `corrected`. */
   corrected?: Record<string, unknown>;
+  /**
+   * The minted id (`wb_N`) of the drawing, when the board keeps it. The validators name a
+   * drawing by this id, so a detail that carries it joins their findings.
+   */
+  mintedId?: string;
 }
+
+/** One code of the guard's evidence summary (see `summary` below). */
+export type LectureBoardGuardSummaryEntry = BoardGuardSummaryEntry;
 
 /**
  * The guard's findings (GTP DG4-L2, g5.v16 profile). `codes` is what the guard REMOVED
@@ -1275,6 +1299,14 @@ export interface LectureBoardGuardFindings {
    * the original board is kept as evidence. Absent whenever a board is left.
    */
   removedBoard?: Record<string, unknown>[];
+  /**
+   * The evidence summary (expandable whiteboard plan v1.4 §4.5): for each code an exact
+   * count, the rules seen, the first minted ids concerned and the strongest outcome. It is
+   * built before `details` is limited, and it counts what is never listed (a drawing the
+   * Writer left without a group). The status of a slide is read from it. Absent when the
+   * guard found nothing.
+   */
+  summary?: LectureBoardGuardSummaryEntry[];
 }
 
 /** One `wb_*` Action as evidence; an Action that cannot be read keeps its type only. */
@@ -1335,6 +1367,8 @@ interface GuardRun {
   info: string | null;
   /** Action indices whose rebuilt fields held a non-finite number (the final sweep). */
   nonFinite: number[];
+  /** Findings that are counted in the summary and never listed. */
+  counted: BoardGuardCount[];
 }
 
 /**
@@ -1373,11 +1407,12 @@ function runLectureBoardV16(
       ...(corrected ? { corrected: jsonSafeRecord(corrected) } : {}),
     });
   };
+  const counted: BoardGuardCount[] = [];
   const finish = (
     result: Action[],
     info: string | null = null,
     nonFinite: number[] = [],
-  ): GuardRun => ({ result, codes, details, warnings, info, nonFinite });
+  ): GuardRun => ({ result, codes, details, warnings, info, nonFinite, counted });
   const speechOnly = (): Action[] => actions.filter((action) => !isBoard(action));
   const boardRemoved = (code: string, rule: string, reason: string, at: number) => {
     addCode(code);
@@ -1487,10 +1522,14 @@ function runLectureBoardV16(
   const rebuilt = new Map<number, Fields>();
   /**
    * The group name the Writer gave a drawing (expandable whiteboard plan v1.4 §4.4.1). It is
-   * the input of group resolution (guard stage 4) and is never stored: no `groupId` is
-   * written to the output here.
+   * the input of group resolution (guard stage 4) and is never stored: the stored `groupId`
+   * is the minted one.
    */
   const authoredGroups = new Map<number, string>();
+  /** The drawings written with no `groupId` at all: detection decides their group. */
+  const ungrouped: number[] = [];
+  /** Whether the Writer wrote a usable size: a label with none takes its own (stage 5). */
+  const sizes = new Map<number, { width: boolean; height: boolean }>();
   const correction = (
     index: number,
     code: string,
@@ -1569,27 +1608,31 @@ function runLectureBoardV16(
     // connector included, and its form is the board name grammar. A value that is not a
     // name is dropped and the drawing is kept as it is; the field is never kept on a
     // transform, a delete or a reference. Recorded as `WB_REGION_UNKNOWN` is.
-    if (p.groupId !== undefined) {
-      if (!type.startsWith('wb_draw_')) {
-        correction(
-          index,
-          'WB_GROUP_ID_INVALID',
-          'group.misplaced',
-          'Only a drawing carries a group name; the field was left out.',
-          fields,
-        );
-      } else if (typeof p.groupId === 'string' && BOARD_NAME.test(p.groupId)) {
-        authoredGroups.set(index, p.groupId);
-      } else {
-        correction(
-          index,
-          'WB_GROUP_ID_INVALID',
-          'group.invalid',
-          'The group name is not a board name; the drawing is kept and its group is found from the board.',
-          fields,
-        );
-      }
+    if (p.groupId === undefined) {
+      if (type.startsWith('wb_draw_')) ungrouped.push(index);
+    } else if (!type.startsWith('wb_draw_')) {
+      correction(
+        index,
+        'WB_GROUP_ID_INVALID',
+        'group.misplaced',
+        'Only a drawing carries a group name; the field was left out.',
+        fields,
+      );
+    } else if (typeof p.groupId === 'string' && BOARD_NAME.test(p.groupId)) {
+      authoredGroups.set(index, p.groupId);
+    } else {
+      correction(
+        index,
+        'WB_GROUP_ID_INVALID',
+        'group.invalid',
+        'The group name is not a board name; the drawing is kept and its group is found from the board.',
+        fields,
+      );
     }
+    sizes.set(index, {
+      width: finite(p.width) && p.width > 0,
+      height: finite(p.height) && p.height > 0,
+    });
     if (type === 'wb_refer') {
       // §4.3: a reference never carries an anchor of its own: it would cut the speech once
       // more. It lands with the drawing before it, or at the start of its sentence.
@@ -1738,34 +1781,74 @@ function runLectureBoardV16(
     rebuilt.get(index)!.elementIds = reference.kept.map((target) => mintedIds.get(target)!);
   }
 
-  // 5. No layout: nothing is placed, spaced, shifted or re-flowed here, so every drawing
-  //    keeps the normalised authored geometry (expandable whiteboard plan v1.4 §4.4.2,
-  //    guard stages 1 and 2). Only a connector's two ends are derived, from the boxes of
-  //    the drawings it joins.
+  // 5. Groups and the layout sequence (expandable whiteboard plan v1.4 §4.4, guard stages
+  //    4 and 5). Up to here every drawing stands where the Writer wrote it. Layout resolves
+  //    the groups and applies its four movements, and nothing else moves a drawing.
+  const stepOf = new Map<number, number>();
+  live.forEach((step, n) => aliveOf(step).forEach((index) => stepOf.set(index, n)));
+  const layoutOps: BoardLayoutOp[] = order.map((index) => ({
+    index,
+    step: stepOf.get(index)!,
+    type: actions[index]!.type,
+    fields: rebuilt.get(index)!,
+    id: mintedIds.get(index) ?? null,
+    groupName: authoredGroups.get(index) ?? null,
+    sized: sizes.get(index) ?? { width: false, height: false },
+  }));
+  const layout = layoutBoardV16(layoutOps, { safe: SAFE, isCoordinateLabel });
+  // Every drawing stores the minted id of its group, a group of one included.
+  for (const [index, groupId] of layout.groupIds) rebuilt.get(index)!.groupId = groupId;
+  const keptSet = new Set(order);
+
+  // 6. Derived parts (guard stage 6): each connector's two ends from the final boxes of
+  //    the drawings it joins. Never moved by a rule and never clamped.
   placeConnectors(order, rebuilt, new Map([...mintedIds].map(([index, id]) => [id, index])));
 
-  // 6. The final sweep: no non-finite number leaves the guard. A drawing that holds one is
-  //    dropped (with its dependents) in another pass, never the whole board.
+  // The final sweep: no non-finite number leaves the guard. Layout never writes one; a
+  // connector whose ends cannot be derived as finite numbers has no stored form, so it is
+  // dropped alone (with its dependents) in another pass, never the whole board.
   const nonFinite = order.filter((index) => hasNonFiniteNumber(rebuilt.get(index)));
   if (nonFinite.length > 0) return finish(speechOnly(), null, nonFinite);
 
+  // 7. Final validation (guard stage 7): one detection over the finished board, the
+  //    connectors and their labels included. A material unintended pair that no rule of the
+  //    layout sequence already names is recorded here; nothing is moved.
+  for (const finding of [...layout.findings, ...finalBoardFindingsV16(layoutOps, layout)]) {
+    detail(
+      finding.index,
+      finding,
+      'corrected',
+      finding.corrected,
+      jsonSafeRecord(finding.original),
+    );
+  }
+
   // Only board Actions are ever removed: every model wb_* goes, the kept drawings come
   // back rebuilt. Open before the first drawing; clear, close after the last step's speech.
-  const keptSet = new Set(order);
   const first = order[0]!;
   const last = live[live.length - 1]!.speech.at(-1);
   const result: Action[] = [];
+  /** The action each stored one was rebuilt from; -1 for the open, the clear and the close. */
+  const sources: number[] = [];
+  const store = (action: Action, source: number): void => {
+    result.push(action);
+    sources.push(source);
+  };
   actions.forEach((action, index) => {
-    if (index === first) result.push(minted('wb_open'));
+    if (index === first) store(minted('wb_open'), -1);
     if (!isBoard(action)) {
-      result.push(action);
+      store(action, index);
     } else if (keptSet.has(index)) {
       const id = mintedIds.get(index);
-      result.push(
+      store(
         minted(action.type, { ...rebuilt.get(index)!, ...(id ? { elementId: id } : {}) }),
+        index,
       );
     }
-    if (index === last) result.push(minted('wb_clear'), minted('wb_close'));
+    if (index === last) {
+      store(minted('wb_clear'), -1);
+      store(minted('wb_close'), -1);
+    }
   });
 
   if (checkLectureBoardPhase(result, { profile: 'g5.v16' }).length > 0) {
@@ -1777,6 +1860,48 @@ function runLectureBoardV16(
     );
     return finish(result.filter((action) => !isBoard(action)));
   }
+
+  // The camera limitations of the stored board (plan §4.5, §4.6), as generation evidence:
+  // where the teaching view has no sub-target to follow, in the base window of 1000 × 562.5.
+  // Routine: recorded once for the element or the reference, and never a flag.
+  const limited = new Set<string>();
+  for (const limitation of cameraLimitationsOf(result as unknown as Fields[], FOLD_WINDOW)) {
+    const source = sources[limitation.index] ?? -1;
+    const key =
+      limitation.rule === 'camera.unsequenced'
+        ? `${limitation.rule}|${limitation.index}`
+        : `${limitation.rule}|${limitation.elementIds[0] ?? limitation.index}`;
+    if (source < 0 || limited.has(key)) continue;
+    limited.add(key);
+    detail(
+      source,
+      {
+        code: 'WB_CAMERA_TARGET_OVERSIZED',
+        rule: limitation.rule,
+        reason:
+          limitation.rule === 'camera.unsequenced'
+            ? 'One reference names several drawings that do not fit the window together; the view follows the first one.'
+            : 'The drawing is taller than the window; the view shows the part of it nearest to where it was.',
+      },
+      'corrected',
+      { elementIds: limitation.elementIds },
+    );
+  }
+
+  // A detail names its drawing by the minted id too, so it joins the validators' findings.
+  for (const entry of details) {
+    const id = mintedIds.get(entry.actionIndex);
+    if (id && keptSet.has(entry.actionIndex)) entry.mintedId = id;
+  }
+  // A drawing the Writer left without a group name is not a fault: it is counted, never
+  // listed (`WB_GROUP_FALLBACK`, rule `group.missing`). Detection decided its group.
+  const leftToDetection = ungrouped.filter((index) => keptSet.has(index));
+  counted.push({
+    code: 'WB_GROUP_FALLBACK',
+    rule: 'group.missing',
+    count: leftToDetection.length,
+    elementIds: leftToDetection.flatMap((index) => mintedIds.get(index) ?? []),
+  });
   return finish(result, `[Lecture board] v16 steps=${live.length} drawings=${mintedIds.size}`);
 }
 
@@ -1798,10 +1923,25 @@ function runLectureBoardV16(
  *
  * Vertical expandable whiteboard (plan v1.4 §4.2, §4.4.2, guard stages 1 and 2). No count
  * cap is applied: not on the drawings of a step, not on the steps or the drawings of the
- * board. No bottom is applied, and nothing is moved: no position and no line end is clamped,
- * a `region` is recorded and places nothing, and no drawing is spaced, shifted or re-flowed.
- * The output is the normalised authored geometry (defaults applied, a box at most 960 wide),
- * with each connector's ends derived from the two drawings it joins.
+ * board. No bottom is applied, and normalising moves nothing: no position and no line end is
+ * clamped, and a `region` is recorded and places nothing. Its result is the normalised
+ * authored geometry (defaults applied, a box at most 960 wide).
+ *
+ * Groups, layout and evidence (plan v1.4 §4.4, §4.5, guard stages 4 to 7):
+ * - every drawing is put in a group, by its authored group name or by detection, and stores
+ *   the minted id of that group, `wbg_N`. The authored name is never stored;
+ * - the layout sequence moves a drawing by its four movements only (a label's own size, a
+ *   label nudged up by at most 40, row offsets inside a group, one vector for a whole
+ *   group). Nothing is clamped, dropped, erased or shrunk for its place, and no number is
+ *   bounded;
+ * - each connector's two ends are derived from the final boxes of the two drawings it joins;
+ * - what no movement could settle stays as written and is recorded, `WB_LAYOUT_UNRESOLVED`
+ *   with its rule and the drawings concerned. A connector whose two ends cannot be derived
+ *   as finite numbers has no stored form, so it alone is dropped (`WB_GUARD_NON_FINITE`);
+ *   a drawing is never dropped for the size of its numbers;
+ * - the findings carry a summary that counts every finding before the detail list is
+ *   limited, the list shows what is not routine first, and a detail names its stored
+ *   drawing by its minted id.
  *
  * Names, references and dependencies (plan v1.4 §4.3, §4.4.1, guard stage 3):
  * - a `wb_refer` is an operation of its step. It is stored as `elementIds` alone, with the
@@ -1814,9 +1954,8 @@ function runLectureBoardV16(
  * - a name that does not resolve leaves its reference, and a reference with no name left
  *   leaves the list. That removes no content: it is a `corrected` detail and adds no code,
  *   so a board whose only finding is a dropped reference is not a stripped board;
- * - a `groupId` that is a board name is kept in memory for the group resolution (stage 4);
- *   any other, and one on a transform, a delete or a reference, is `WB_GROUP_ID_INVALID`.
- *   No `groupId` is written to the output.
+ * - a `groupId` that is a board name is the input of the group resolution (stage 4); any
+ *   other, and one on a transform, a delete or a reference, is `WB_GROUP_ID_INVALID`.
  */
 function normalizeLectureBoardV16(
   actions: readonly Action[],
@@ -1846,15 +1985,17 @@ function normalizeLectureBoardV16(
   // replaces an earlier attempt's findings (the screen reads empty codes as no guard
   // strip). Diagnostics carry codes only; the evidence text goes to the caller alone.
   if (run.codes.length > 0) log.warn(`[Lecture board] ${run.codes.join(',')}`);
-  const details =
-    run.details.length > MAX_DETAILS
-      ? [...run.details.slice(0, MAX_DETAILS - 1), run.details[run.details.length - 1]!]
-      : run.details;
+  // The evidence summary counts every finding, before the list is limited (plan §4.5): the
+  // status of the slide is read from it, so a finding the limit leaves out still counts.
+  // The list itself shows what is not routine first.
+  const summary = summarizeBoardGuardEvidence(run.details, run.counted);
+  const details = listBoardGuardDetails(run.details, MAX_DETAILS);
   const removedBoard = removedBoardOf(actions, run.result);
   options.onBoardFindings?.({
     codes: [...run.codes],
     ...(details.length > 0 ? { details } : {}),
     ...(removedBoard ? { removedBoard } : {}),
+    ...(summary.length > 0 ? { summary } : {}),
   });
   return run.result;
 }

@@ -398,8 +398,23 @@ describe('a stray wb_refer changes nothing a generation call returns', () => {
       { id: '#', type: 'wb_refer', elementIds: ['wb_1'] },
       { id: '#', type: 'wb_refer', elementIds: ['wb_1'] },
     ]);
-    // Nothing is found and nothing is dropped: no finding, no fallback, no unknown-type line.
-    expect(withIt.findings).toEqual([{ codes: [] }]);
+    // Nothing is found and nothing is dropped: no detail, no fallback, no unknown-type line.
+    // P2c: the summary counts the two drawings the reply left without a group name (routine,
+    // counted only); a reference is not a drawing and is not counted.
+    expect(withIt.findings).toEqual([
+      {
+        codes: [],
+        summary: [
+          {
+            code: 'WB_GROUP_FALLBACK',
+            count: 2,
+            rules: ['group.missing'],
+            elementIds: ['wb_1', 'wb_2'],
+            outcome: 'corrected',
+          },
+        ],
+      },
+    ]);
     expect(withIt.fallbacks).toEqual([]);
     expect(withIt.lines).not.toContain(UNKNOWN_LINE);
     // Everything else is the reply without the references: the same actions, findings and
@@ -484,6 +499,18 @@ describe('the board guard and a wb_refer that reaches it', () => {
     expect(withoutIds(kept.filter((action) => action.type === 'wb_refer'))).toEqual([
       { id: '#', type: 'wb_refer', elementIds: ['wb_1'] },
     ]);
-    expect(findings).toEqual({ codes: [] });
+    // No detail. P2c: the one drawing has no group name, which the summary counts.
+    expect(findings).toEqual({
+      codes: [],
+      summary: [
+        {
+          code: 'WB_GROUP_FALLBACK',
+          count: 1,
+          rules: ['group.missing'],
+          elementIds: ['wb_1'],
+          outcome: 'corrected',
+        },
+      ],
+    });
   });
 });
