@@ -16,9 +16,11 @@ const STAGE = 'stage-1';
 
 const mocks = vi.hoisted(() => ({
   setViewerAccess: null as unknown as import('vitest').Mock<(access: unknown) => void>,
+  /** The classroom the route shows: a client-side navigation changes it. */
+  classroomId: 'stage-1',
 }));
 
-vi.mock('next/navigation', () => ({ useParams: () => ({ id: 'stage-1' }) }));
+vi.mock('next/navigation', () => ({ useParams: () => ({ id: mocks.classroomId }) }));
 vi.mock('@/components/stage', () => ({ Stage: () => null }));
 vi.mock('@/lib/hooks/use-theme', () => ({
   ThemeProvider: ({ children }: { children: ReactNode }) => children,
@@ -128,6 +130,7 @@ describe('the classroom page records the stage-meta answer’s runtime selection
     resetStageOwnershipSignals();
     resetGenerationPermissionsForTests();
     mocks.setViewerAccess = vi.fn();
+    mocks.classroomId = STAGE;
     fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);
     container = document.createElement('div');
@@ -211,5 +214,86 @@ describe('the classroom page records the stage-meta answer’s runtime selection
     noteStageOwnership(STAGE, true, { isOwner: false, lectureBoardRuntime: 'expandable' });
     await open(PREVIEW);
     expect(lectureBoardRuntimeFor(STAGE)).toBe('legacy');
+  });
+
+  /**
+   * The record of a Stage outlives the visit that earned it (it is kept per Stage for the
+   * life of the page). A client-side navigation back to a Stage must not start a board
+   * lifetime on the answer of the earlier visit.
+   */
+  describe('entering a Stage again inside one page session', () => {
+    const OTHER = 'stage-2';
+    const AUTHORING = { ...PREVIEW, isOwner: true, lectureBoardRuntime: 'expandable' };
+
+    /** A client-side navigation: the same page component, another route id. */
+    async function navigate(to: string): Promise<void> {
+      mocks.classroomId = to;
+      await act(async () => {
+        root.render(createElement(ClassroomDetailPage));
+        await settle();
+      });
+    }
+
+    it('before stage-meta answers again the runtime is legacy; `isOwner` and `learnerDelivery` are not reset', async () => {
+      // A as an authoring session: the expandable runtime.
+      await open(AUTHORING);
+      expect(lectureBoardRuntimeFor(STAGE)).toBe('expandable');
+
+      // To B, a preview of a pinned package.
+      fetchMock.mockImplementation(async () => Response.json(PREVIEW));
+      await navigate(OTHER);
+      expect(lectureBoardRuntimeFor(OTHER)).toBe('legacy');
+
+      // Back to A, and stage-meta has not answered yet.
+      let answer!: (response: Response) => void;
+      fetchMock.mockImplementation(
+        () =>
+          new Promise<Response>((resolve) => {
+            answer = resolve;
+          }),
+      );
+      await navigate(STAGE);
+      expect(fetchMock.mock.calls.at(-1)![0]).toBe(`/api/stage-meta/${STAGE}`);
+      expect(lectureBoardRuntimeFor(STAGE)).toBe('legacy');
+      // Only the selection was dropped: what the earlier visit recorded of the viewer stays.
+      expect(getStageAccessSignal(STAGE)).toStrictEqual({
+        isOwner: true,
+        learnerDelivery: false,
+        learnerKey: null,
+      });
+
+      // The answer of THIS visit arrives: the next board lifetime is expandable again.
+      await act(async () => {
+        answer(Response.json(AUTHORING));
+        await settle();
+      });
+      expect(lectureBoardRuntimeFor(STAGE)).toBe('expandable');
+    });
+
+    it('the answer of the new visit decides: a Stage that is no longer selected stays legacy', async () => {
+      await open(AUTHORING);
+      fetchMock.mockImplementation(async () => Response.json(PREVIEW));
+      await navigate(OTHER);
+      // Back to A, which stage-meta now answers without the selection.
+      await navigate(STAGE);
+      expect(lectureBoardRuntimeFor(STAGE)).toBe('legacy');
+      expect(getStageAccessSignal(STAGE)).toStrictEqual({
+        isOwner: false,
+        learnerDelivery: false,
+        learnerKey: null,
+      });
+    });
+
+    it('a Stage with no recorded selection is entered exactly as before: its record is not rewritten', async () => {
+      const recorded = { isOwner: true, learnerDelivery: false, learnerKey: null };
+      noteStageOwnership(STAGE, true, recorded);
+      fetchMock.mockImplementation(() => new Promise<Response>(() => {}));
+      await act(async () => {
+        root.render(createElement(ClassroomDetailPage));
+        await settle();
+      });
+      // The same object: nothing was written on entry.
+      expect(getStageAccessSignal(STAGE)).toBe(recorded);
+    });
   });
 });

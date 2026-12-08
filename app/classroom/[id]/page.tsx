@@ -22,6 +22,7 @@ import { fetchStageMeta } from '@/lib/classroom/stage-meta-client';
 import { purgeOtherLearnerPartitions, watchLearnerIdentity } from '@/lib/classroom/learner-binding';
 import {
   classroomGenerationOwnership,
+  getStageAccessSignal,
   mayStartOwnerGeneration,
   noteStageOwnership,
   retryWhileOwnershipUnresolved,
@@ -201,6 +202,15 @@ export default function ClassroomDetailPage() {
     // before anything it holds may be generated.
     noteStageGenerationOwnership(classroomId, 'unresolved');
     generationStartedRef.current = false;
+    // Expandable whiteboard (plan §4.14): the player runtime an EARLIER visit to this Stage
+    // was answered is not this visit's answer, so a board lifetime that starts before
+    // stage-meta answers again is on the legacy runtime. Only that key is dropped: `isOwner`
+    // and `learnerDelivery` stay as recorded until the new answer, as they always did.
+    const recorded = getStageAccessSignal(classroomId);
+    if (recorded?.lectureBoardRuntime) {
+      const { lectureBoardRuntime: _earlier, ...kept } = recorded;
+      noteStageOwnership(classroomId, true, kept);
+    }
 
     // Clear previous classroom's media tasks to prevent cross-classroom contamination.
     // Placeholder IDs (gen_img_1, gen_vid_1) are NOT globally unique across stages,

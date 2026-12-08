@@ -76,6 +76,7 @@ import {
   browserLearnerRef,
   buildEditorGrantPayload,
   grantCookieValueForRedeem,
+  mintEditorHandoffToken,
 } from '@/lib/server/teaching-package/editor-grant';
 import { GET as getStatus } from '@/app/api/stages/[id]/status/route';
 import { POST as postGenerationComplete } from '@/app/api/stages/[id]/generation-complete/route';
@@ -572,6 +573,80 @@ describe('GET /api/stage-meta/[stageId]: the lecture board runtime of the sessio
       await expect(response.json()).resolves.toEqual(TODAY_PREVIEW);
       expect(scopeCheck).not.toHaveBeenCalled();
       expect(mocks.versionReads).toEqual([]);
+    });
+  });
+
+  /**
+   * A cookie entry that is not a valid grant is no grant at all, whatever it claims: an edit
+   * grant of this Stage's own tenant and g5.v16 version that has expired, one whose
+   * signature or payload was altered, and a signed token of another kind. Each is answered
+   * as a viewer with no grant is answered today, and nothing is looked up.
+   */
+  describe('absent: a cookie entry that is not a valid grant', () => {
+    const cookieOf = (token: string) =>
+      `teaching_package_grant=${encodeURIComponent(JSON.stringify([token]))}`;
+    const editToken = (now?: number) =>
+      buildEditorGrantPayload({
+        tenantId: TENANT,
+        versionId: VERSION,
+        stageId: STAGE_ID,
+        capability: 'write',
+        purpose: 'edit',
+        ...(now !== undefined ? { now } : {}),
+      }).token;
+
+    async function expectNoGrant(cookie: string, label: string): Promise<void> {
+      const response = await ask(cookie);
+      expect(response.status, label).toBe(200);
+      expect(response.headers.get('Cache-Control'), label).toBe('no-store');
+      expect(await response.json(), label).toEqual(TODAY_PREVIEW);
+      expect(scopeCheck, label).not.toHaveBeenCalled();
+      expect(mocks.versionReads, label).toEqual([]);
+    }
+
+    it('the same token, valid: the field (so the cases below are decided by the token alone)', async () => {
+      const response = await ask(cookieOf(editToken()));
+      await expect(response.json()).resolves.toEqual({
+        ...TODAY_EDIT,
+        lectureBoardRuntime: 'expandable',
+      });
+    });
+
+    it('an expired edit grant', async () => {
+      const NINE_HOURS_MS = 9 * 60 * 60 * 1000; // a grant lives eight hours
+      await expectNoGrant(cookieOf(editToken(Date.now() - NINE_HOURS_MS)), 'expired');
+    });
+
+    it('an edit grant with an altered signature, and one with an edited payload', async () => {
+      const [body, signature] = editToken().split('.') as [string, string];
+      const flipped = `${signature.slice(0, -1)}${signature.endsWith('0') ? '1' : '0'}`;
+      await expectNoGrant(cookieOf(`${body}.${flipped}`), 'altered signature');
+
+      // A preview grant's payload rewritten to an edit grant, under the preview's signature.
+      const preview = buildEditorGrantPayload({
+        tenantId: TENANT,
+        versionId: 'tpv-pinned',
+        stageId: STAGE_ID,
+        capability: 'read',
+        purpose: 'preview',
+      }).token;
+      const [previewBody, previewSignature] = preview.split('.') as [string, string];
+      const payload = JSON.parse(Buffer.from(previewBody, 'base64url').toString('utf8'));
+      const edited = Buffer.from(JSON.stringify({ ...payload, versionId: VERSION })).toString(
+        'base64url',
+      );
+      await expectNoGrant(cookieOf(`${edited}.${previewSignature}`), 'edited payload');
+    });
+
+    it('a signed token of another kind: an edit HANDOFF token is not a grant', async () => {
+      const { token } = mintEditorHandoffToken({
+        tenantId: TENANT,
+        versionId: VERSION,
+        stageId: STAGE_ID,
+        capability: 'write',
+        purpose: 'edit',
+      });
+      await expectNoGrant(cookieOf(token), 'handoff token');
     });
   });
 

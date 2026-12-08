@@ -20,7 +20,9 @@ import { createOwnerBoundDocumentStore } from '@/lib/persistence/owner-bound-doc
 import { ensureDocumentSchema, ensureStageMetaSchema } from '@/tests/teaching-package/helpers';
 import {
   ensureTeachingPackageSchema,
+  insertAttempt,
   insertVersion,
+  markAttemptSucceeded,
   relinkVersionStage,
 } from '@/lib/persistence/teaching-package';
 import { createAccessToken } from '@/lib/server/access-token';
@@ -36,6 +38,18 @@ const TENANT = 'tenant-test';
 const OTHER_TENANT = 'tenant-other';
 const V16 = 'g5.v16';
 const PINNED = 'g5.v15';
+
+/**
+ * What stage-meta answers about a Stage the Teaching Package service owns, to a viewer who
+ * is not its owner and holds no learner grant: every field but `isOwner` and the runtime.
+ */
+const SERVICE_STAGE_ANSWER = {
+  isPublic: false,
+  publishedAt: null,
+  generationComplete: false,
+  learnerDelivery: false,
+  source: 'document',
+};
 
 class PGlitePool {
   constructor(readonly db: PGlite) {}
@@ -149,18 +163,24 @@ describe('stage-meta: the scope of the lecture board runtime field (real databas
     const response = await stageMeta(stageId, grantCookie(stageId, versionId, edit));
     expect(response.status).toBe(200);
     expect(response.headers.get('cache-control')).toBe('no-store');
-    const body = await response.json();
-    expect(body).toMatchObject({ isOwner: true, learnerDelivery: false });
-    expect(body.lectureBoardRuntime).toBe('expandable');
+    // The whole answer: the field, and every other fact as a service-owned Stage has it.
+    await expect(response.json()).resolves.toEqual({
+      ...SERVICE_STAGE_ANSWER,
+      isOwner: true,
+      lectureBoardRuntime: 'expandable',
+    });
   });
 
   it('a preview grant on an approved g5.v16 version: the field, and still read-only', async () => {
     const { stageId, versionId } = await seedVersion({ status: 'approved' });
     const response = await stageMeta(stageId, grantCookie(stageId, versionId, preview));
     expect(response.status).toBe(200);
-    const body = await response.json();
-    expect(body).toMatchObject({ isOwner: false, learnerDelivery: false });
-    expect(body.lectureBoardRuntime).toBe('expandable');
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    await expect(response.json()).resolves.toEqual({
+      ...SERVICE_STAGE_ANSWER,
+      isOwner: false,
+      lectureBoardRuntime: 'expandable',
+    });
   });
 
   it('an authoring grant on a pinned version: no field', async () => {
@@ -274,5 +294,72 @@ describe('stage-meta: the scope of the lecture board runtime field (real databas
     const body = await current.json();
     expect(body).toMatchObject({ isOwner: true });
     expect(body.lectureBoardRuntime).toBe('expandable');
+  });
+
+  it('a Stage that only a generation attempt still holds, while its version names another Stage: an owner as today, no field', async () => {
+    // The first run of a draft produced its Stage under a pinned model, and the run keeps it.
+    const firstStage = await storeStage();
+    const versionId = nextId('tpv');
+    const attemptId = nextId('tpa');
+    const learningItem = { type: 'lesson' as const, id: nextId('li') };
+    const pinned = { key: 'g5', version: PINNED };
+    await insertVersion(qp(), {
+      id: versionId,
+      aggregate: { tenantId: TENANT, learningItem },
+      version: 1,
+      status: 'draft',
+      currentStageId: firstStage,
+      currentAttemptId: null,
+      teachingModel: pinned,
+      now: 1,
+    });
+    await insertAttempt(qp(), {
+      id: attemptId,
+      aggregate: { tenantId: TENANT, learningItem },
+      kind: 'initial',
+      status: 'running',
+      requestedByActorRef: 'actor-wbrt',
+      teachingModel: pinned,
+      inputSnapshot: {
+        learningItem,
+        teachingModel: pinned,
+        learningObjectives: [],
+        contentUnitRefs: [],
+        sourceRefs: [],
+        generationContext: {},
+        generationOptions: {},
+        requirementDigest: '0'.repeat(64),
+        requirementPreview: 'wb runtime',
+        pdfContentSummary: null,
+        requestedAt: 1,
+      } as never,
+      now: 1,
+    });
+    await markAttemptSucceeded(qp(), attemptId, { stageId: firstStage, versionId, now: 2 });
+
+    // A regeneration under g5.v16 points the version at a new Stage. The first Stage is not
+    // released: the first run's row still holds it.
+    const secondStage = await storeStage();
+    await relinkVersionStage(qp(), versionId, {
+      stageId: secondStage,
+      attemptId: null,
+      teachingModel: { key: 'g5', version: V16 },
+      now: 3,
+    });
+
+    // The grant minted for the first Stage: the Stage is still its tenant's (through the
+    // run), so the write grant counts as today and the gate lets it through. The version it
+    // names says g5.v16 now, for ANOTHER Stage: this Stage is not selected.
+    const response = await stageMeta(firstStage, grantCookie(firstStage, versionId, edit));
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ ...SERVICE_STAGE_ANSWER, isOwner: true });
+
+    // The Stage the version names is selected.
+    const current = await stageMeta(secondStage, grantCookie(secondStage, versionId, edit));
+    await expect(current.json()).resolves.toEqual({
+      ...SERVICE_STAGE_ANSWER,
+      isOwner: true,
+      lectureBoardRuntime: 'expandable',
+    });
   });
 });
