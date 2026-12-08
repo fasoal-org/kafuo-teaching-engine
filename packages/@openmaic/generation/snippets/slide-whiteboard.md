@@ -1,6 +1,6 @@
 ## Lecture Whiteboard (this slide)
 
-On this slide you may work the example step by step on a whiteboard while you speak. The board covers the slide while it is open, and some learners hear this lesson without the board.
+{{boardTeachingLead}} The board covers the slide while it is open, and some learners hear this lesson without the board.
 
 ### Order
 

@@ -114,7 +114,11 @@ import {
   type SacredQuotePin,
 } from '@/lib/server/teaching-package/sacred-text';
 import { screenLectureBoardSacredText } from '@/lib/server/teaching-package/lecture-board-sacred-screen';
-import { screenLectureBoardValidation } from '@/lib/server/teaching-package/lecture-board-validation-screen';
+import {
+  screenLectureBoardValidation,
+  type BoardGuardFindingsInput,
+  type LectureBoardScreenReport,
+} from '@/lib/server/teaching-package/lecture-board-validation-screen';
 import type { AppScene, Scene } from '@/lib/types/stage';
 import type { TeachingModelLineage } from '@/lib/types/teaching-package';
 
@@ -173,6 +177,12 @@ export interface InsertOneSceneInput {
    * → the validators see no source text (warn-only runs are unaffected).
    */
   boardSourceTexts?: readonly string[];
+  /**
+   * Owner, 7 Dec 2026 (checked board only): what the board guard and validators corrected,
+   * removed or flagged on the inserted slide, for the caller's diagnostics store. Never
+   * changes the result.
+   */
+  onBoardReport?: (report: LectureBoardScreenReport) => void;
   /**
    * GT-07 (g5.v16 only): the chosen units' book text, the inserted slide's source
    * boundary for its content and narration, as full generation gives them. Absent on
@@ -382,8 +392,8 @@ export async function insertOneScene(input: InsertOneSceneInput): Promise<Insert
     title: outline.title,
     actions: [],
   } as unknown as Scene;
-  // GTP DG4-L2: the g5.v16 board guard's strip codes (the last narration call wins).
-  let boardGuardFindings: { codes: string[] } | null = null;
+  // GTP DG4-L2: the g5.v16 board guard's findings (the last narration call wins).
+  let boardGuardFindings: BoardGuardFindingsInput | null = null;
   const sceneCtx = actionContext(
     [
       ...(input.scenes as Scene[]).map((scene) =>
@@ -446,7 +456,7 @@ export async function insertOneScene(input: InsertOneSceneInput): Promise<Insert
               ...(isBoardV16Model(input.teachingModel, stage.subjectCode)
                 ? {
                     boardV16: true,
-                    onBoardFindings: (findings: { codes: string[] }) => {
+                    onBoardFindings: (findings: BoardGuardFindingsInput) => {
                       boardGuardFindings = findings;
                     },
                   }
@@ -610,9 +620,18 @@ export async function insertOneScene(input: InsertOneSceneInput): Promise<Insert
   // GTP DG4-L1 (d-14, R-310 Q2): the board validators, after the sacred screen — enforced
   // on the checked board, warn-only on every other governed board scene.
   if (input.governed) {
+    const checkedBoard = isBoardV16Model(input.teachingModel, stage.subjectCode);
     screenLectureBoardValidation(assembled, {
-      mode: isBoardV16Model(input.teachingModel, stage.subjectCode) ? 'enforce' : 'warn-only',
+      mode: checkedBoard ? 'enforce' : 'warn-only',
       sourceTexts: input.boardSourceTexts ?? [],
+      // Owner, 7 Dec 2026: `boardSourceTexts` are the inserted slide's own chosen units,
+      // so they are the formula rule's trusted texts as they stand.
+      ...(checkedBoard
+        ? {
+            trustedSourceTexts: input.boardSourceTexts ?? null,
+            ...(input.onBoardReport ? { onReport: input.onBoardReport } : {}),
+          }
+        : {}),
       subjectCode: stage.subjectCode ?? null,
       guardFindings: boardGuardFindings,
     });

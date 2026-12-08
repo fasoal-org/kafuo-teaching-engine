@@ -1,0 +1,107 @@
+{
+  "schema": "dg4-board-v16-expectations.v2",
+  "about": "g5.v16 guard expectations for fixtures of dg4-board-seeded-faults.v1.json (that file is pinned and never edited). Supersedes dg4-board-v16-expectations.v1.json (owner, 7 Dec 2026, correction before removal): a faulty element is dropped alone with a detail entry, the rest of the board and every speech stay. guardLogs are the guard's formation / region log codes; findings are the codes of what the guard removed (onBoardFindings.codes); dropped lists the removed actions (details with outcome dropped); corrected lists the codes of details with outcome corrected (never in findings); board is the board action types the guard keeps, given where an element was dropped.",
+  "guardV16": {
+    "F-STRIP-01": {
+      "guardLogs": [],
+      "findings": ["WB_GUARD_PROJECTION"],
+      "dropped": [{ "code": "WB_GUARD_PROJECTION", "actionType": "wb_draw_latex" }],
+      "board": ["wb_open", "wb_draw_latex", "wb_draw_latex", "wb_clear", "wb_close"]
+    },
+    "N-FORM-01": { "formation": "kept", "parts": 3, "guardLogs": [], "findings": [] },
+    "N-FORM-02": { "formation": "kept", "parts": 2, "guardLogs": [], "findings": [] },
+    "F-FORM-01": {
+      "formation": "dropped",
+      "guardLogs": ["WB_FORMATION_MISMATCH"],
+      "findings": [],
+      "corrected": ["WB_FORMATION_MISMATCH"]
+    },
+    "F-FORM-02": {
+      "formation": "dropped",
+      "guardLogs": ["WB_FORMATION_PREFIX"],
+      "findings": [],
+      "corrected": ["WB_FORMATION_PREFIX"]
+    },
+    "F-FORM-03": {
+      "formation": "dropped",
+      "guardLogs": ["WB_FORMATION_CAP"],
+      "findings": [],
+      "corrected": ["WB_FORMATION_CAP"]
+    },
+    "F-FORM-04": {
+      "formation": "dropped",
+      "guardLogs": ["WB_FORMATION_TYPE"],
+      "findings": [],
+      "corrected": ["WB_FORMATION_TYPE"]
+    },
+    "F-FORM-05": { "formation": "kept", "parts": 4, "guardLogs": [], "findings": [] },
+    "N-CONN-01": {
+      "connector": {
+        "from": "wb_1",
+        "to": "wb_2",
+        "relation": "procedural",
+        "startX": 472,
+        "startY": 80,
+        "endX": 472,
+        "endY": 160
+      },
+      "guardLogs": [],
+      "findings": []
+    },
+    "F-REF-01": {
+      "guardLogs": [],
+      "findings": ["WB_REF_UNKNOWN"],
+      "dropped": [{ "code": "WB_REF_UNKNOWN", "actionType": "wb_draw_line" }],
+      "board": ["wb_open", "wb_draw_latex", "wb_clear", "wb_close"]
+    },
+    "F-REF-02": {
+      "guardLogs": [],
+      "findings": ["WB_REF_FORWARD"],
+      "dropped": [{ "code": "WB_REF_FORWARD", "actionType": "wb_draw_line" }],
+      "board": ["wb_open", "wb_draw_latex", "wb_draw_latex", "wb_clear", "wb_close"]
+    },
+    "F-REF-03": {
+      "guardLogs": [],
+      "findings": ["WB_REF_DELETED"],
+      "dropped": [{ "code": "WB_REF_DELETED", "actionType": "wb_draw_line" }],
+      "board": ["wb_open", "wb_draw_latex", "wb_draw_latex", "wb_delete", "wb_clear", "wb_close"]
+    },
+    "F-REF-04": {
+      "guardLogs": [],
+      "findings": [],
+      "corrected": ["WB_REF_DUPLICATE"]
+    },
+    "F-CONN-01": {
+      "guardLogs": [],
+      "findings": ["WB_CONNECTOR_SELF"],
+      "dropped": [{ "code": "WB_CONNECTOR_SELF", "actionType": "wb_draw_line" }],
+      "board": ["wb_open", "wb_draw_latex", "wb_clear", "wb_close"]
+    },
+    "N-DEL-01": { "guardLogs": [], "findings": [] },
+    "F-DEL-01": {
+      "guardLogs": [],
+      "findings": ["WB_REF_UNKNOWN"],
+      "dropped": [{ "code": "WB_REF_UNKNOWN", "actionType": "wb_delete" }],
+      "board": ["wb_open", "wb_draw_latex", "wb_clear", "wb_close"]
+    },
+    "F-DEL-02": {
+      "guardLogs": [],
+      "findings": ["WB_DELETE_FINAL"],
+      "dropped": [{ "code": "WB_DELETE_FINAL", "actionType": "wb_delete" }],
+      "board": ["wb_open", "wb_draw_latex", "wb_draw_latex", "wb_clear", "wb_close"]
+    },
+    "N-TR-01": { "guardLogs": [], "findings": [] },
+    "F-TR-01": { "guardLogs": [], "findings": [] },
+    "U-TR-01": { "guardLogs": [], "findings": [] },
+    "F-TR-02": { "guardLogs": [], "findings": [] },
+    "F-TR-03": { "guardLogs": [], "findings": [] },
+    "N-REG-01": { "guardLogs": [], "findings": [], "alignedY": [120, 120, 210, 210] },
+    "F-REG-01": { "guardLogs": [], "findings": [] },
+    "F-REG-02": { "guardLogs": [], "findings": [] },
+    "F-REG-03": {
+      "guardLogs": ["WB_REGION_UNKNOWN"],
+      "findings": [],
+      "corrected": ["WB_REGION_UNKNOWN"]
+    }
+  }
+}

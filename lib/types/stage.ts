@@ -227,16 +227,57 @@ export type Scene = AppScene;
 export type SceneQuestionSource = 'bank';
 
 /**
+ * One thing the checked board's guard or validators did to one board element, with its
+ * evidence (owner, 7 Dec 2026: correction before removal, nothing removed silently).
+ * Reviewer-facing; every value is a plain JSON value (a non-finite number is stored as
+ * its name, e.g. `"NaN"`).
+ */
+export interface SceneBoardEvidence {
+  /** `guard`: the g5.v16 board guard (before the screen); `validator`: the board validators. */
+  source: 'guard' | 'validator';
+  code: string;
+  /** The exact sub-rule, when the source names one (`latex.grammar`, `formula.single-trusted`, `dependent`, …). */
+  rule?: string;
+  /** One short English sentence: what was wrong. Never board text. */
+  reason: string;
+  actionType: string;
+  elementId?: string;
+  /** The action (or its params) as it was. */
+  original: Record<string, unknown>;
+  /** The changed fields, when `outcome` is `corrected`. */
+  corrected?: Record<string, unknown>;
+  /**
+   * `corrected`: changed and kept; `removed`: this element (or a dependent of a removed
+   * one) was taken off and the rest of the board kept; `kept-flagged`: left as written for
+   * a person to judge; `board-removed`: the whole board went.
+   */
+  outcome: 'corrected' | 'removed' | 'kept-flagged' | 'board-removed';
+  /** What the validators said about the board after this action: `not-run` when they did not run. */
+  revalidation: 'pass' | 'fail' | 'unverifiable' | 'not-run';
+}
+
+/**
  * GTP DG4-L1: the checked board's verdict on one scene. `codes` only, never board text in
- * logs. `removed` holds the drawings a VALIDATOR strip took off (after the sacred screen);
- * a guard strip stores codes only (lead R-310 Q1).
+ * logs. `removed` holds the drawings a VALIDATOR strip of the whole board took off (after
+ * the sacred screen).
+ *
+ * `outcome` (additive since 7 Dec 2026; a record written before then holds `stripped` or
+ * `unverified` and no `evidence`):
+ * - `stripped`: the whole board was removed (by the validators or the guard);
+ * - `unverified`: the board is kept, something on it could not be verified;
+ * - `partial`: some elements were removed, the rest of the board is kept;
+ * - `corrected`: an element was corrected deterministically, nothing was removed;
+ * - `flagged`: the board is kept with a presentational fault (overlap, size, contrast,
+ *   mixed direction).
  */
 export interface SceneVisualValidation {
   board?: {
-    outcome: 'stripped' | 'unverified';
+    outcome: 'stripped' | 'unverified' | 'partial' | 'corrected' | 'flagged';
     codes: string[];
     removed?: unknown[];
     validator: string;
+    /** What was corrected, removed or flagged, element by element (absent when empty). */
+    evidence?: SceneBoardEvidence[];
   };
   /** Slide LaTeX the strict check flags (never stripped, Q3). */
   slideLatex?: { codes: string[]; elementIds: string[] };

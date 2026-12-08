@@ -73,7 +73,7 @@ import {
   type ScientificIssueReportInput,
 } from './action-parser.js';
 import { screenNonDevelopmentActions } from './development-action-screen.js';
-import { normalizeLectureBoard } from './whiteboard-phase-guard.js';
+import { normalizeLectureBoard, type LectureBoardGuardFindings } from './whiteboard-phase-guard.js';
 import { parseJsonResponse } from './json-repair.js';
 import {
   buildCourseContext,
@@ -121,7 +121,7 @@ import type { PBLPlannerV2Input } from './pbl/types.js';
 import { sacredTextVars, type SacredTextPromptContext } from './sacred-text-policy.js';
 import { isDevelopmentModelVersion } from './development-model.js';
 import { kafuoTeacherIdentityFor, type KafuoTeacherIdentity } from './teacher-identity.js';
-import { hasIntentTags, stripIntentTags } from './teaching-intent.js';
+import { hasIntentTags, parseIntentTags, stripIntentTags } from './teaching-intent.js';
 import { contextBoundariesFor } from './context-boundaries.js';
 
 function isGeneratedMediaPlaceholder(value: string | undefined): value is string {
@@ -312,8 +312,11 @@ export interface SceneActionsOptions {
    * from the Flow context (the native re-narration has none). Absent → today's guard.
    */
   boardV16?: true;
-  /** GTP DG4-L2: receives the g5.v16 guard's strip codes (codes only). */
-  onBoardFindings?: (findings: { codes: string[] }) => void;
+  /**
+   * GTP DG4-L2: receives the g5.v16 guard's findings: the codes of what it removed and
+   * (owner, 7 Dec 2026) the evidence `details` of every correction and removal.
+   */
+  onBoardFindings?: (findings: LectureBoardGuardFindings) => void;
   /**
    * GTP final review fix 3: set by the caller whose Teaching Model keeps the development
    * verbs and fields (the Teaching Engine's `allowsDevelopmentVisualActions`, g5.v16), also
@@ -2617,15 +2620,26 @@ export async function generateSceneActions(
         ? outline.narrationPoints.map((p) => p.trim()).filter((p) => p.length > 0)
         : [];
     const boardTeaching = options.boardTeaching === true;
+    // Owner, 7 Dec 2026 (the checked board, g5.v16): the PLANNER decides. A slide is taught
+    // on the board only when its plan carries `[board: …]`, and then the writer is told to
+    // use it (a command, not an offer). Every other board run keeps the role rule alone.
+    const boardPlanned = options.boardV16 ? parseIntentTags(outline.description).board : null;
     const boardEligible =
       boardTeaching &&
-      (outline.contentRole === 'explanation' || outline.contentRole === 'worked_example');
+      (outline.contentRole === 'explanation' || outline.contentRole === 'worked_example') &&
+      (!options.boardV16 || boardPlanned !== null);
     // GTP DG2 (owner DEC-09): the development Teaching Model's narration edits. Every other
     // version, and a call without a Flow, renders today's bytes.
     const developmentModel = isDevelopmentModelVersion(options.flowContext?.teachingModelVersion);
     const teacherIdentity = kafuoTeacherIdentityFor(options.flowContext?.teachingModelVersion);
     const prompts = buildPrompt(PROMPT_IDS.SLIDE_ACTIONS, {
-      ...(boardEligible ? { hasBoardTeaching: true } : {}),
+      ...(boardEligible
+        ? {
+            hasBoardTeaching: true,
+            boardTeachingLead:
+              boardPlanned !== null ? boardTeachingCommand(boardPlanned) : BOARD_TEACHING_OFFER,
+          }
+        : {}),
       // GTP DG4-L5 (g5.v16 checked board): build order and progressive writing.
       ...(boardEligible && options.boardV16 ? { hasBoardTeachingV16: true } : {}),
       // DG2-WP2 T1 (g5.v16): the Kafuo teacher identity replaces the narrator's line.
@@ -3162,6 +3176,23 @@ function formatQuestionsForPrompt(questions: QuizQuestion[]): string {
       return `Q${i + 1} (${q.type}): ${q.question}\n${optionsText}`;
     })
     .join('\n\n');
+}
+
+/**
+ * The lecture whiteboard snippet's first sentence (`{{boardTeachingLead}}`). Without a
+ * planner decision (every board run but the checked board) it is the offer the snippet
+ * always carried, byte for byte.
+ */
+const BOARD_TEACHING_OFFER =
+  'On this slide you may work the example step by step on a whiteboard while you speak.';
+
+/**
+ * Owner, 7 Dec 2026 (the checked board, g5.v16): the lesson plan chose the whiteboard for
+ * this slide (`[board: …]`), so the writer is commanded to use it. `planned` is the plan's
+ * own words for what is worked on the board.
+ */
+function boardTeachingCommand(planned: string): string {
+  return `The lesson plan chose the whiteboard for this slide: ${planned}. You MUST work it step by step on a whiteboard while you speak. This is required, not optional: an answer with no board steps is wrong.`;
 }
 
 /**

@@ -66,6 +66,46 @@ describe('lectureBoardValidationSource (DG4-L1)', () => {
     expect(approve[0]?.accepterRole).toBe('reviewer');
   });
 
+  it('7 Dec 2026 outcomes: `partial` warns like a strip, `corrected` / `flagged` ask for a look; evidence text never leaves', async () => {
+    const evidence = [
+      {
+        source: 'validator',
+        code: 'WB_STEP_NOT_EQUIVALENT',
+        reason: 'r',
+        actionType: 'wb_draw_latex',
+        elementId: 'wb_2',
+        original: { latex: 'SECRET-BOARD-TEXT' },
+        outcome: 'removed',
+        revalidation: 'pass',
+      },
+    ];
+    const board = (outcome: string) => ({
+      board: { outcome, codes: ['WB_X'], validator: 'dg4-wp1@2', evidence },
+    });
+    const context = {
+      gate: 'submit',
+      version: { id: 'v1', tenantId: 't1', teachingModel: { key: 'g5', version: 'g5.v16' } },
+      queryable: {},
+      scenes: async () =>
+        ['partial', 'corrected', 'flagged', 'stripped', 'unverified'].map((outcome, index) => ({
+          id: `n${index}`,
+          order: index + 1,
+          title: outcome,
+          type: 'slide',
+          visualValidation: board(outcome),
+        })),
+    } as never;
+    const warnings = await lectureBoardValidationSource(context);
+    expect(warnings.map((warning) => warning.code)).toEqual([
+      LECTURE_BOARD_STRIPPED,
+      LECTURE_BOARD_UNVERIFIED,
+      LECTURE_BOARD_UNVERIFIED,
+      LECTURE_BOARD_STRIPPED,
+      LECTURE_BOARD_UNVERIFIED,
+    ]);
+    expect(JSON.stringify(warnings)).not.toContain('SECRET-BOARD-TEXT');
+  });
+
   it('every pinned version raises none', async () => {
     for (const version of ['g5.v15', 'g5.v14', 'g5.v12']) {
       expect(await lectureBoardValidationSource(contextFor(version))).toEqual([]);

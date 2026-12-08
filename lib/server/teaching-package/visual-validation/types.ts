@@ -35,6 +35,32 @@ export interface BoardValidationContext {
    * (the g5.v16 enforce screen). Absent: `WB_COMPARE_SCALE_MISMATCH` as before.
    */
   compareBasis?: boolean;
+  /**
+   * Owner, 7 Dec 2026 (math 214; the g5.v16 enforce screen only): the board-formula rule
+   * reads equation candidates out of the texts (`source-equations.ts`) and decides by the
+   * candidate table in `board-math.ts` (`formulaDecisions`). Absent: the rule as before,
+   * for every pinned run.
+   */
+  formulaCandidates?: boolean;
+  /**
+   * With {@link formulaCandidates}: the texts of the SLIDE'S OWN source units, the only
+   * trusted evidence of the formula rule (the slide's canvas lines are written by the same
+   * model as the board and prove nothing). Absent: `sourceTexts`. Every other rule keeps
+   * reading `sourceTexts` (the whole lesson's notation and units).
+   */
+  trustedSourceTexts?: readonly string[];
+  /**
+   * Owner, 7 Dec 2026 (the g5.v16 enforce screen only): a layout overlap counts only when
+   * it is visible ({@link layoutFindings} `material`). Absent: the 100 px² area rule.
+   */
+  materialOverlap?: boolean;
+  /**
+   * Owner, 8 Dec 2026 (the g5.v16 enforce screen only): the Whiteboard Checker judges how
+   * a board is drawn, laid out and rendered and the geometry of its graphs; what the board
+   * teaches is the Academic Checker's. With it the academic rules do not run
+   * (`ACADEMIC_BOARD_CODES`, `validate-board.ts`). Absent: every rule, for every pinned run.
+   */
+  boardCheckerOnly?: boolean;
 }
 
 /**
@@ -69,6 +95,8 @@ export interface BoardItem {
   id: string;
   /** Position in the phase (0-based, board operations only). */
   index: number;
+  /** Position in the action list the phases were read from (set by {@link boardPhases}). */
+  position?: number;
   action: BoardActionInput;
   /** A known region; an unknown value is ignored, as the g5.v16 guard drops it. */
   region: Region | null;
@@ -151,7 +179,7 @@ export function boardPhases(actions: readonly BoardActionInput[]): BoardPhase[] 
         : typeof action.id === 'string' && action.id
           ? action.id
           : `#${position}`;
-    current.push({ id, index: current.length, action, region: regionOf(action) });
+    current.push({ id, index: current.length, position, action, region: regionOf(action) });
   });
   close();
   return phases;

@@ -24,6 +24,10 @@ import {
   createOwnerBoundDocumentStore,
   type TransactionSource,
 } from '@/lib/persistence/owner-bound-document-store';
+import {
+  recordBoardDiagnosticsSafely,
+  type BoardDiagnosticInput,
+} from '@/lib/persistence/board-diagnostics';
 import { recordNarrationRejectionCodes } from '@/lib/persistence/teaching-model-attempts';
 import {
   readAllContentUnitsForVersion,
@@ -937,7 +941,27 @@ export async function regenerateSlideScene(
             : undefined,
         )
       : null;
+    // Owner, 7 Dec 2026: the checked board's evidence for this regeneration, written
+    // below on its own statements whether the regeneration succeeds or not.
+    const boardDiagnostics: BoardDiagnosticInput[] = [];
     const generated = await (deps.regenerate ?? regenerateOneScene)({
+      onBoardReport: (report) =>
+        boardDiagnostics.push({
+          tenantId: grant.tenantId,
+          operation: 'scene_regeneration',
+          attemptId: retained?.attemptId ?? version.currentAttemptId ?? null,
+          operationId: row.id,
+          learningItemType: version.learningItem.type,
+          learningItemId: version.learningItem.id,
+          stageId: grant.stageId,
+          outlineId: row.previousScene.outlineId ?? null,
+          sceneId: row.sceneId,
+          sceneOrder: row.previousScene.order,
+          sceneTitle: row.previousScene.title ?? null,
+          outcome: report.outcome,
+          codes: report.codes,
+          evidence: report.evidence,
+        }),
       scene: row.previousScene,
       // L3 correction B3 (C-R / O-4): the bounded authority repair is one more paid model
       // call. A request that carries the editor grant alone (no non-editor actor: the
@@ -995,6 +1019,7 @@ export async function regenerateSlideScene(
       refuseFallbackActions: true,
       now: clock,
     });
+    await recordBoardDiagnosticsSafely(() => pool, boardDiagnostics);
     if (!generated.ok) {
       await fail(generated.code);
       throw new TeachingPackageError(generated.code, generated.message, {

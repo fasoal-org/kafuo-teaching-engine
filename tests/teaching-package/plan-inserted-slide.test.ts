@@ -255,4 +255,35 @@ describe('planInsertedSlide', () => {
       calls: 2,
     });
   });
+
+  // Owner, 7 Dec 2026: on the checked lecture board the PLANNER decides the whiteboard.
+  it('asks for the whiteboard decision only on the checked board, and keeps the plan’s tag', async () => {
+    const plain = input([practice()]);
+    await planInsertedSlide(plain.value);
+    expect(plain.calls[0]!.system).not.toContain('LECTURE WHITEBOARD');
+
+    const tagged = practice({ description: 'work the friction example [board: the force steps]' });
+    const board = input([tagged], { boardPlan: true });
+    const result = await planInsertedSlide(board.value);
+    expect(board.calls[0]!.system).toContain(
+      'LECTURE WHITEBOARD: you decide whether this slide is taught on the whiteboard.',
+    );
+    // Owner, 7 Dec 2026: the invitation names only what the board can draw (the lesson
+    // planner's wording): no "diagram", and no tag for a curve, a shape or a picture.
+    expect(board.calls[0]!.system).toContain(
+      'The board can draw only formulas, short text lines, small tables, straight lines or arrows and small point circles: write no board tag for a slide whose build needs anything else (a curve, a shape, a picture).',
+    );
+    expect(board.calls[0]!.system).toContain('or a graph or a number line built in stages)');
+    expect(board.calls[0]!.system).not.toContain('a diagram');
+    // The rule is one added line: without it the prompt is the plain one, byte for byte.
+    expect(
+      board.calls[0]!.system.split('\n')
+        .filter((line) => !line.startsWith('LECTURE WHITEBOARD:'))
+        .join('\n'),
+    ).toBe(plain.calls[0]!.system);
+    expect(board.calls[0]!.user).toBe(plain.calls[0]!.user);
+    expect(result.ok && result.outline.description).toBe(
+      'work the friction example [board: the force steps]',
+    );
+  });
 });

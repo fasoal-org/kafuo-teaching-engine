@@ -1,0 +1,1066 @@
+{
+  "source": "Real lecture boards of lesson 336 / learning item 214, local build of 7 Dec 2026 (dev database, stage stage-kw71m1X3Y4xg, attempt tpa-ZOOYObD2eScH, scenes 8, 12, 21, 22, 24 and 25). `input` is the writer's action list rebuilt from the stored scene (`document_scenes.data.actions`: ids, order, speech text, drawings; audio fields left out) and the guard evidence of that build (`teaching_package_board_diagnostics`): the guard's own wb_open, wb_clear, wb_close and minted wb_delete are taken out, a size the guard filled in (400x80, 400x100) is left out, and every drawing the old re-flow moved is put back at the box the evidence records as `original`. `placed` is each drawing's box before the re-flow, as that build recorded it (stored box, or the evidence `original`): the test proves the rebuilt input reproduces it. Known gaps: a `y` below the board was clamped before the evidence was written, so the writer's own `y` of those lines is not known (the clamped value is used); the writer's own element names are not stored (the minted wb_N are used).",
+  "boards": [
+    {
+      "input": [
+        {
+          "id": "action_E2k60aYX",
+          "type": "spotlight",
+          "elementId": "text_9FC0bRX0"
+        },
+        {
+          "id": "action_0f317kiD",
+          "text": "الحين وقت التحقق بمثال نتدرّب فيه على كتابة معادلة مستقيم من ميله ومقطعه وتمثيلها بيانيًا. اكتب بصيغة الميل والمقطع معادلة المستقيم، ثم مثله بيانيًا. الميل واحد على اثنين، ومقطع المحور واي يساوي ثمانية. وقف الفيديو الحين وجرّب تحل بنفسك قبل ما نشوف الحل.",
+          "type": "speech"
+        },
+        {
+          "id": "action_1WjKUo4B",
+          "type": "pause",
+          "resume": "learner",
+          "purpose": "thinking"
+        },
+        {
+          "id": "action_Wk2yk-RY",
+          "type": "reveal",
+          "elementIds": [
+            "text_IYbYVDTD",
+            "latex_iHtNz8jn",
+            "text_6nGjnOZ8",
+            "latex_GHPjjVnX",
+            "text_YctFANQI",
+            "latex_HGCbY3hw",
+            "text_IcmOMNJH",
+            "latex_NXLZh9Ss",
+            "text_5gmr0c2s",
+            "text_vD2g9cw4",
+            "latex_HYhi8a-o"
+          ]
+        },
+        {
+          "x": 60,
+          "y": 40,
+          "id": "action_wXx0lzMo",
+          "type": "wb_draw_latex",
+          "latex": "y=mx+b",
+          "elementId": "wb_1"
+        },
+        {
+          "x": 60,
+          "y": 120,
+          "id": "action_Wzn8gBjo",
+          "type": "wb_draw_latex",
+          "latex": "y=\\frac{1}{2}x+8",
+          "elementId": "wb_2",
+          "formation": {
+            "parts": ["y=", "\\frac{1}{2}x", "+8"]
+          }
+        },
+        {
+          "id": "action_O6U4g9tR",
+          "text": "صيغة الميل والمقطع هي: واي يساوي إم إكس زائد بي. نعوّض عن إم بالميل واحد على اثنين، وعن بي بالمقطع ثمانية، فتطلع المعادلة: واي يساوي واحد على اثنين إكس زائد ثمانية.",
+          "type": "speech"
+        },
+        {
+          "id": "action_Jz0iwf28",
+          "endX": 950,
+          "endY": 490,
+          "type": "wb_draw_line",
+          "color": "#333333",
+          "style": "solid",
+          "width": 2,
+          "points": ["", "arrow"],
+          "startX": 540,
+          "startY": 490,
+          "elementId": "wb_3"
+        },
+        {
+          "id": "action_nUvF2Zl9",
+          "endX": 600,
+          "endY": 40,
+          "type": "wb_draw_line",
+          "color": "#333333",
+          "style": "solid",
+          "width": 2,
+          "points": ["", "arrow"],
+          "startX": 600,
+          "startY": 520,
+          "elementId": "wb_4"
+        },
+        {
+          "x": 595,
+          "y": 165,
+          "id": "action_1iL-rkeZ",
+          "type": "wb_draw_shape",
+          "shape": "circle",
+          "width": 10,
+          "height": 10,
+          "elementId": "wb_5",
+          "fillColor": "#1f6feb"
+        },
+        {
+          "x": 580,
+          "y": 180,
+          "id": "action_cYeo45zF",
+          "type": "wb_draw_latex",
+          "latex": "(0,8)",
+          "elementId": "wb_6"
+        },
+        {
+          "id": "action_aIGsSDtb",
+          "text": "للتمثيل البياني نبدأ بنقطة المقطع: صفر، ثمانية. إحداثي إكس فيها صفر، وإحداثي واي ثمانية، لذلك تقع على محور واي عند ثمانية.",
+          "type": "speech"
+        },
+        {
+          "x": 675,
+          "y": 125,
+          "id": "action_MCruEXA_",
+          "type": "wb_draw_shape",
+          "shape": "circle",
+          "width": 10,
+          "height": 10,
+          "elementId": "wb_7",
+          "fillColor": "#1f6feb"
+        },
+        {
+          "x": 580,
+          "y": 105,
+          "id": "action_6LEWFJuw",
+          "type": "wb_draw_latex",
+          "latex": "(2,9)",
+          "elementId": "wb_8"
+        },
+        {
+          "id": "action_T2qzJ2P8",
+          "endX": 687,
+          "endY": 166,
+          "type": "wb_draw_line",
+          "color": "#e5484d",
+          "style": "solid",
+          "width": 2,
+          "points": ["", "arrow"],
+          "startX": 607,
+          "startY": 166,
+          "elementId": "wb_9"
+        },
+        {
+          "id": "action_KFwovjM1",
+          "endX": 687,
+          "endY": 126,
+          "type": "wb_draw_line",
+          "color": "#e5484d",
+          "style": "solid",
+          "width": 2,
+          "points": ["", "arrow"],
+          "startX": 687,
+          "startY": 166,
+          "elementId": "wb_10"
+        },
+        {
+          "id": "action_pexoGlkY",
+          "text": "الميل واحد على اثنين يعني ارتفاع وحدة لكل جري وحدتين يمينًا. من صفر، ثمانية نتحرك وحدتين يمينًا ووحدة أعلى، فنصل للنقطة اثنين، تسعة.",
+          "type": "speech"
+        },
+        {
+          "id": "action_a2IOCnL4",
+          "endX": 850,
+          "endY": 45,
+          "type": "wb_draw_line",
+          "color": "#333333",
+          "style": "solid",
+          "width": 2,
+          "points": ["", ""],
+          "startX": 560,
+          "startY": 190,
+          "elementId": "wb_11"
+        },
+        {
+          "x": 60,
+          "y": 200,
+          "id": "action_OmLmI8Cj",
+          "type": "wb_draw_latex",
+          "latex": "\\frac{1}{2}(2)+8=9",
+          "elementId": "wb_12"
+        },
+        {
+          "id": "action_OqQamN96",
+          "text": "نرسم المستقيم المار بالنقطتين. وللتحقق من النقطة الثانية، نعوّض عن إكس باثنين: واحد على اثنين في اثنين زائد ثمانية يساوي تسعة، وهذا يطابق إحداثي واي للنقطة.",
+          "type": "speech"
+        },
+        {
+          "id": "action_noOC8Mb4",
+          "type": "reveal",
+          "elementIds": ["image_kWFABOAw"]
+        },
+        {
+          "id": "action_Izm7Bm_h",
+          "type": "spotlight",
+          "elementId": "image_kWFABOAw"
+        },
+        {
+          "id": "action_S3YRtn_D",
+          "text": "في التمثيل النهائي، يمر المستقيم بالمقطع صفر، ثمانية وبالنقطة اثنين، تسعة. الفرق بين النقطتين وحدة للأعلى ووحدتان لليمين، ونسبة الارتفاع إلى الجري هي واحد على اثنين، مثل الميل المعطى.",
+          "type": "speech"
+        }
+      ],
+      "scene": 8,
+      "note": "The old re-flow moved the label (2,9) from y 105, beside its dot at (675,125), down to y 268. Its x was clamped to 580 by the 400-wide default box; the writer's own x is not known.",
+      "placed": {
+        "wb_1": [60, 40, 400, 80],
+        "wb_2": [60, 120, 400, 80],
+        "wb_6": [580, 180, 400, 80],
+        "wb_8": [580, 105, 400, 80],
+        "wb_12": [60, 200, 400, 80]
+      }
+    },
+    {
+      "input": [
+        {
+          "id": "action_xjICKuZL",
+          "type": "spotlight",
+          "elementId": "text_G5dK38jG"
+        },
+        {
+          "id": "action_xgmBEqRh",
+          "text": "في هذا المثال بنكتب معادلة مستقيم من نقطتين بصيغة الميل والمقطع. نبدأ بالجزء ألف.",
+          "type": "speech"
+        },
+        {
+          "id": "action_OKM2ifek",
+          "type": "spotlight",
+          "elementId": "latex_bvrSTUeI"
+        },
+        {
+          "id": "action_obcOQg_c",
+          "text": "النقطتان في ألف هما صفر وثلاثة، وسالب اثنين وسالب واحد.",
+          "type": "speech"
+        },
+        {
+          "id": "action_Ccf53zPJ",
+          "type": "spotlight",
+          "elementId": "text_KWIUiMRS"
+        },
+        {
+          "id": "action_ZaObO2lw",
+          "text": "وفي الجزء باء نطبق المهارة نفسها على زوج آخر من النقاط.",
+          "type": "speech"
+        },
+        {
+          "id": "action_fx8c4VyZ",
+          "type": "spotlight",
+          "elementId": "latex_3bHsbr5Z"
+        },
+        {
+          "id": "action_8JYwhkp-",
+          "text": "النقطتان في باء هما سالب سبعة وأربعة، وتسعة وسالب أربعة.",
+          "type": "speech"
+        },
+        {
+          "id": "action_32sBUwOs",
+          "type": "spotlight",
+          "elementId": "text_S8B9WolH"
+        },
+        {
+          "id": "action_rwowSlrO",
+          "text": "خطتنا نحسب الميل أولًا، ثم نختار صيغة مناسبة ونكتب المعادلة بصيغة الميل والمقطع. فرق إحداثيي واي يمثل التغير الرأسي، وفرق إحداثيي إكس يمثل التغير الأفقي؛ ونحافظ على ترتيب النقطتين نفسه في الطرحين.",
+          "type": "speech"
+        },
+        {
+          "x": 40,
+          "y": 40,
+          "id": "action_g0C86K-f",
+          "type": "wb_draw_latex",
+          "latex": "m=\\frac{y_2-y_1}{x_2-x_1}=\\frac{-1-3}{-2-0}=\\frac{-4}{-2}=2",
+          "elementId": "wb_1"
+        },
+        {
+          "id": "action_R6vAJCac",
+          "text": "في ألف، نطرح إحداثيي واي بالترتيب: سالب واحد ناقص ثلاثة يساوي سالب أربعة. وبالترتيب نفسه لإحداثيي إكس، سالب اثنين ناقص صفر يساوي سالب اثنين. الميل إم يساوي سالب أربعة على سالب اثنين، يعني اثنين.",
+          "type": "speech"
+        },
+        {
+          "x": 40,
+          "y": 120,
+          "id": "action_28D9c_8O",
+          "type": "wb_draw_latex",
+          "latex": "y=mx+b",
+          "elementId": "wb_2"
+        },
+        {
+          "x": 400,
+          "y": 120,
+          "id": "action_8eBJ0wke",
+          "type": "wb_draw_latex",
+          "latex": "b=3,\\quad y=2x+3",
+          "elementId": "wb_3"
+        },
+        {
+          "id": "action_ekj2_8RR",
+          "text": "النقطة صفر وثلاثة تقع على محور واي لأن إحداثي إكس فيها صفر، فمقطع محور واي هو ثلاثة، يعني بي يساوي ثلاثة. نعوض بالميل والمقطع في واي يساوي إم إكس زائد بي، فتكون معادلة ألف: واي يساوي اثنين إكس زائد ثلاثة. وبالتعويض بسالب اثنين عن إكس يطلع واي سالب واحد، وهذا يوافق النقطة الثانية.",
+          "type": "speech"
+        },
+        {
+          "x": 40,
+          "y": 280,
+          "id": "action_o9XLqFSC",
+          "type": "wb_draw_latex",
+          "latex": "m=\\frac{-4-4}{9-(-7)}=\\frac{-8}{16}=-\\frac{1}{2}",
+          "elementId": "wb_4"
+        },
+        {
+          "x": 480,
+          "y": 280,
+          "id": "action_6BlDJMDj",
+          "type": "wb_draw_latex",
+          "latex": "y-y_1=m(x-x_1)",
+          "elementId": "wb_5"
+        },
+        {
+          "id": "action_a3jTE4rC",
+          "text": "الحين في باء، فرق إحداثيي واي هو سالب أربعة ناقص أربعة، ويساوي سالب ثمانية. وفرق إحداثيي إكس بالترتيب نفسه هو تسعة ناقص سالب سبعة، ويساوي ستة عشر. إذن الميل سالب ثمانية على ستة عشر، ويساوي سالب نصف. نستخدم صيغة الميل ونقطة: واي ناقص واي واحد يساوي إم في المقدار إكس ناقص إكس واحد.",
+          "type": "speech"
+        },
+        {
+          "x": 40,
+          "y": 360,
+          "id": "action_zh40T6fU",
+          "type": "wb_draw_latex",
+          "latex": "y-4=-\\frac{1}{2}[x-(-7)]",
+          "elementId": "wb_6"
+        },
+        {
+          "x": 480,
+          "y": 360,
+          "id": "action_oi2EcLhd",
+          "type": "wb_draw_latex",
+          "latex": "y-4=-\\frac{1}{2}(x+7)",
+          "elementId": "wb_7"
+        },
+        {
+          "id": "action_dwdQ8zNt",
+          "text": "نعوض بالميل سالب نصف وبالنقطة الأولى، إكس فيها سالب سبعة وواي فيها أربعة. يطلع واي ناقص أربعة يساوي سالب نصف في المقدار إكس ناقص سالب سبعة. وطرح السالب سبعة يكافئ إضافة سبعة، فتصير سالب نصف في المقدار إكس زائد سبعة.",
+          "type": "speech"
+        },
+        {
+          "x": 40,
+          "y": 440,
+          "id": "action_O1mFlRDf",
+          "type": "wb_draw_latex",
+          "latex": "y-4=-\\frac{1}{2}x-\\frac{7}{2}",
+          "elementId": "wb_8"
+        },
+        {
+          "x": 400,
+          "y": 462,
+          "id": "action_g8cwch-L",
+          "type": "wb_draw_latex",
+          "latex": "y=-\\frac{1}{2}x-\\frac{7}{2}+4=-\\frac{1}{2}x+\\frac{1}{2}",
+          "elementId": "wb_9"
+        },
+        {
+          "id": "action_s2_mI5BY",
+          "text": "نوزع سالب نصف على ما داخل القوس، فيطلع واي ناقص أربعة يساوي سالب نصف إكس ناقص سبعة على اثنين. بعدين نجمع أربعة للطرفين لعزل واي. وأربعة تساوي ثمانية على اثنين، فمجموع سالب سبعة على اثنين وأربعة يساوي نصف. إذن معادلة باء هي واي يساوي سالب نصف إكس زائد نصف.",
+          "type": "speech"
+        },
+        {
+          "x": 40,
+          "y": 462,
+          "id": "action_zYAtQ5o2",
+          "type": "wb_draw_latex",
+          "latex": "4=-\\frac{1}{2}(-7)+b=\\frac{7}{2}+b",
+          "elementId": "wb_10"
+        },
+        {
+          "x": 480,
+          "y": 462,
+          "id": "action__ePhcQwc",
+          "type": "wb_draw_latex",
+          "latex": "4-\\frac{7}{2}=b=\\frac{1}{2}",
+          "elementId": "wb_11"
+        },
+        {
+          "id": "action_FkHkj7dS",
+          "text": "وفيه طريقة بديلة للجزء باء: نعوض بالميل وإحداثيي النقطة الأولى مباشرة في صيغة الميل والمقطع لإيجاد بي. يطلع أربعة يساوي سالب نصف في سالب سبعة زائد بي، يعني سبعة على اثنين زائد بي. نطرح سبعة على اثنين من الطرفين، فنحصل على بي يساوي نصف، ونصل للمعادلة نفسها. وللتحقق، عند إكس يساوي سالب سبعة نجد واي يساوي أربعة، وعند إكس يساوي تسعة نجد واي يساوي سالب أربعة.",
+          "type": "speech"
+        }
+      ],
+      "scene": 12,
+      "note": "The old re-flow erased part (a)'s answer (wb_3) to make room. wb_3 is the writer's own line from the evidence: x 400, y 120, with \\quad.",
+      "placed": {
+        "wb_1": [40, 40, 400, 80],
+        "wb_2": [40, 120, 400, 80],
+        "wb_3": [400, 200, 400, 80],
+        "wb_4": [40, 280, 400, 80],
+        "wb_5": [480, 280, 400, 80],
+        "wb_6": [40, 360, 400, 80],
+        "wb_7": [480, 360, 400, 80],
+        "wb_8": [40, 440, 400, 80],
+        "wb_9": [400, 462, 400, 80],
+        "wb_10": [40, 462, 400, 80],
+        "wb_11": [480, 462, 400, 80]
+      }
+    },
+    {
+      "input": [
+        {
+          "id": "action_-Qe5i09i",
+          "type": "spotlight",
+          "elementId": "latex_M4zOk0fM"
+        },
+        {
+          "id": "action_mFk5Td-d",
+          "text": "يطلع معنا في هذا المثال كيف نكتب معادلة مستقيم عمودي بصيغة الميل والمقطع. المستقيم المعطى معادلته واي يساوي سالب ثلاثة إكس زائد اثنين، ونبي معادلة المستقيم العمودي عليه والمار بالنقطة أربعة، صفر.",
+          "type": "speech"
+        },
+        {
+          "id": "action_dZhgng0p",
+          "type": "spotlight",
+          "elementId": "text_G8NYzVRP"
+        },
+        {
+          "id": "action_F8ZBXFmu",
+          "text": "المستقيم المعطى ميله سالب ثلاثة، وهو معامل إكس في معادلته.",
+          "type": "speech"
+        },
+        {
+          "id": "action_J_6efzKT",
+          "type": "spotlight",
+          "elementId": "latex_QwzkEbOB"
+        },
+        {
+          "id": "action_QgCLUq9A",
+          "text": "أما المستقيم المطلوب فيمر بالنقطة أربعة، صفر، ويكون عموديًا على المستقيم المعطى. عشان نحقق التعامد، نحتاج ميلًا حاصل ضربه في سالب ثلاثة يساوي سالب واحد.",
+          "type": "speech"
+        },
+        {
+          "id": "action_S753XRiJ",
+          "type": "spotlight",
+          "elementId": "text_9g9Lym0L"
+        },
+        {
+          "id": "action_-v0atbjO",
+          "text": "خطتنا نوجد الميل العمودي أولًا، ثم نعوّض بالميل والنقطة لإيجاد المقطع، وبعدين نكتب المعادلة.",
+          "type": "speech"
+        },
+        {
+          "x": 60,
+          "y": 40,
+          "id": "action_tlJ9uqol",
+          "type": "wb_draw_latex",
+          "latex": "(-3)(\\frac{1}{3})=-1",
+          "elementId": "wb_1"
+        },
+        {
+          "x": 320,
+          "y": 120,
+          "id": "action_8v8BgcEd",
+          "type": "wb_draw_latex",
+          "latex": "m=\\frac{1}{3}",
+          "elementId": "wb_2"
+        },
+        {
+          "id": "action_cOA4DA2k",
+          "text": "ميل المستقيم المطلوب هو المقلوب السالب لميل المستقيم المعطى: نكتب سالب ثلاثة على صورة كسر، ونقلبه ونغيّر إشارته، فيطلع الميل موجب واحد على ثلاثة. ونتأكد لأن سالب ثلاثة في واحد على ثلاثة يساوي سالب واحد.",
+          "type": "speech"
+        },
+        {
+          "x": 60,
+          "y": 200,
+          "id": "action_g0NT1_sG",
+          "type": "wb_draw_latex",
+          "latex": "y=mx+b",
+          "elementId": "wb_3"
+        },
+        {
+          "x": 230,
+          "y": 280,
+          "id": "action_NlTJ43tL",
+          "type": "wb_draw_latex",
+          "latex": "m=\\frac{1}{3}, (x,y)=(4,0)",
+          "elementId": "wb_4"
+        },
+        {
+          "id": "action_ZED3rXMi",
+          "text": "نستخدم صيغة الميل والمقطع: واي يساوي إم إكس زائد بي. الحين نعرف أن إم يساوي واحد على ثلاثة، وإحداثيا النقطة يعطينا إكس يساوي أربعة وواي يساوي صفر. باقي نوجد بي، وهو المقطع من محور واي.",
+          "type": "speech"
+        },
+        {
+          "x": 60,
+          "y": 360,
+          "id": "action_HBOm2Ugf",
+          "type": "wb_draw_latex",
+          "latex": "0=\\frac{1}{3}(4)+b",
+          "elementId": "wb_5"
+        },
+        {
+          "id": "action_RnqNqCdo",
+          "text": "نعوّض بالميل وإحداثيي النقطة، فيطلع صفر يساوي واحد على ثلاثة في أربعة زائد بي.",
+          "type": "speech"
+        },
+        {
+          "x": 60,
+          "y": 440,
+          "id": "action_UOxBqKO3",
+          "type": "wb_draw_latex",
+          "latex": "0=\\frac{4}{3}+b",
+          "elementId": "wb_6"
+        },
+        {
+          "id": "action_vYy49IAW",
+          "text": "نبسّط حاصل الضرب: واحد على ثلاثة في أربعة يساوي أربعة على ثلاثة، فتصير المعادلة صفر يساوي أربعة على ثلاثة زائد بي.",
+          "type": "speech"
+        },
+        {
+          "x": 60,
+          "y": 462,
+          "id": "action_nel5gj6O",
+          "type": "wb_draw_latex",
+          "latex": "-\\frac{4}{3}=b",
+          "elementId": "wb_7"
+        },
+        {
+          "id": "action_zB-jXY9h",
+          "text": "عشان نعزل بي، نطرح أربعة على ثلاثة من الطرفين، فنحصل على سالب أربعة على ثلاثة يساوي بي.",
+          "type": "speech"
+        },
+        {
+          "x": 60,
+          "y": 462,
+          "id": "action_F7pBRwHL",
+          "type": "wb_draw_latex",
+          "latex": "y=\\frac{1}{3}x-\\frac{4}{3}=\\frac{1}{3}x-1\\frac{1}{3}",
+          "elementId": "wb_8"
+        },
+        {
+          "x": 60,
+          "y": 462,
+          "id": "action_v1cNrNkg",
+          "type": "wb_draw_latex",
+          "latex": "\\frac{1}{3}(4)-\\frac{4}{3}=0",
+          "elementId": "wb_9"
+        },
+        {
+          "id": "action_iLxcxKQF",
+          "text": "نعوّض بالميل والمقطع في الصيغة، فتكون المعادلة المطلوبة: واي يساوي واحد على ثلاثة إكس ناقص أربعة على ثلاثة، وهو نفسه واي يساوي واحد على ثلاثة إكس ناقص واحد وثلث. وللتحقق من النقطة، نعوّض بأربعة مكان إكس: واحد على ثلاثة في أربعة ناقص أربعة على ثلاثة يساوي صفر، وهذا يطابق إحداثي واي للنقطة.",
+          "type": "speech"
+        }
+      ],
+      "scene": 21,
+      "note": "The old re-flow continued in the right half at y 40, 368 and 448: the 400-wide boxes of wb_2 (x 320) and wb_4 (x 230) reach into it.",
+      "placed": {
+        "wb_1": [60, 40, 400, 80],
+        "wb_2": [320, 120, 400, 80],
+        "wb_3": [60, 200, 400, 80],
+        "wb_4": [230, 280, 400, 80],
+        "wb_5": [60, 360, 400, 80],
+        "wb_6": [60, 440, 400, 80],
+        "wb_7": [60, 462, 400, 80],
+        "wb_8": [60, 462, 400, 80],
+        "wb_9": [60, 462, 400, 80]
+      }
+    },
+    {
+      "input": [
+        {
+          "id": "action_cg4kQkb6",
+          "type": "spotlight",
+          "elementId": "text_GHFuEw83"
+        },
+        {
+          "id": "action_Sr5IktOF",
+          "type": "spotlight",
+          "elementId": "latex_V_cVpwwH"
+        },
+        {
+          "id": "action_8hgntDyd",
+          "text": "الحين دورك تتدرب على كتابة معادلة مستقيم موازٍ. في السؤال خمسة: اكتب بصيغة الميل والمقطع معادلة المستقيم الذي يوازي واي يساوي سالب ثلاثة على أربعة إكس زائد ثلاثة، ويمر بالنقطة سالب ثلاثة وستة. وقف الفيديو الحين وجرّب تحل بنفسك قبل ما نشوف الحل.",
+          "type": "speech"
+        },
+        {
+          "id": "action_0kCB3xtz",
+          "type": "pause",
+          "resume": "learner",
+          "purpose": "thinking"
+        },
+        {
+          "x": 60,
+          "y": 40,
+          "id": "action_h_52CdiJ",
+          "type": "wb_draw_latex",
+          "latex": "m=-\\frac{3}{4}",
+          "elementId": "wb_1"
+        },
+        {
+          "x": 280,
+          "y": 120,
+          "id": "action_gBqf_R6C",
+          "type": "wb_draw_latex",
+          "latex": "y=mx+b",
+          "elementId": "wb_2"
+        },
+        {
+          "id": "action_FpsuuKVv",
+          "text": "المستقيمان المتوازيان غير الرأسيين لهما الميل نفسه، فميل المستقيم المطلوب سالب ثلاثة على أربعة. نستخدم صيغة الميل والمقطع: واي يساوي إم إكس زائد بي، ونعوّض بالميل والنقطة عشان نجد المقطع بي.",
+          "type": "speech"
+        },
+        {
+          "x": 60,
+          "y": 200,
+          "id": "action_oD6Mxf7_",
+          "type": "wb_draw_latex",
+          "latex": "6=-\\frac{3}{4}(-3)+b",
+          "elementId": "wb_3"
+        },
+        {
+          "id": "action_wpan-7f-",
+          "text": "إحداثيا النقطة يعطوننا إكس يساوي سالب ثلاثة وواي يساوي ستة. بالتعويض يطلع ستة يساوي سالب ثلاثة على أربعة مضروبًا في سالب ثلاثة، زائد بي.",
+          "type": "speech"
+        },
+        {
+          "x": 60,
+          "y": 280,
+          "id": "action__bv1jNux",
+          "type": "wb_draw_latex",
+          "latex": "6=\\frac{9}{4}+b",
+          "elementId": "wb_4"
+        },
+        {
+          "id": "action_otOVN3MC",
+          "text": "حاصل ضرب السالبين موجب، فيصير عندنا ستة يساوي تسعة على أربعة زائد بي.",
+          "type": "speech"
+        },
+        {
+          "x": 60,
+          "y": 360,
+          "id": "action_74lHDsPT",
+          "type": "wb_draw_latex",
+          "latex": "6-\\frac{9}{4}=b",
+          "elementId": "wb_5"
+        },
+        {
+          "id": "action_H5PeML5j",
+          "text": "عشان نعزل بي، نطرح تسعة على أربعة من الطرفين. يطلع ستة ناقص تسعة على أربعة يساوي بي.",
+          "type": "speech"
+        },
+        {
+          "id": "action__yTbr8Mu",
+          "kind": "equivalence",
+          "type": "wb_transform",
+          "latex": "\\frac{24}{4}-\\frac{9}{4}=b",
+          "elementId": "wb_5"
+        },
+        {
+          "x": 60,
+          "y": 440,
+          "id": "action_QvGU8LLC",
+          "type": "wb_draw_latex",
+          "latex": "b=\\frac{15}{4}",
+          "elementId": "wb_6"
+        },
+        {
+          "id": "action_a-TLY08U",
+          "text": "نكتب ستة على صورة أربعة وعشرين على أربعة، عشان نوحّد المقامين. وبطرح تسعة من أربعة وعشرين، نجد إن بي يساوي خمسة عشر على أربعة.",
+          "type": "speech"
+        },
+        {
+          "x": 60,
+          "y": 462,
+          "id": "action_vdwyYchP",
+          "type": "wb_draw_latex",
+          "latex": "y=-\\frac{3}{4}x+\\frac{15}{4}",
+          "elementId": "wb_7"
+        },
+        {
+          "id": "action_F0PNhEIk",
+          "text": "نعوّض بالميل والمقطع في صيغة الميل والمقطع. إذن المعادلة المطلوبة هي: واي يساوي سالب ثلاثة على أربعة إكس زائد خمسة عشر على أربعة.",
+          "type": "speech"
+        },
+        {
+          "id": "action_d-0PQPMv",
+          "type": "spotlight",
+          "elementId": "latex_dT2_LZCP"
+        },
+        {
+          "id": "action_xxnxtAqY",
+          "text": "للتحقق من مرور المستقيم بالنقطة، نعوّض عن إكس بسالب ثلاثة. نحصل على تسعة على أربعة زائد خمسة عشر على أربعة، وهذا يساوي أربعة وعشرين على أربعة، أي ستة، وهو إحداثي واي للنقطة.",
+          "type": "speech"
+        },
+        {
+          "id": "action_13ObpH6D",
+          "type": "spotlight",
+          "elementId": "latex_Od7EI8_P"
+        },
+        {
+          "id": "action_a0cbnyb9",
+          "type": "spotlight",
+          "elementId": "latex_lHiFIvDv"
+        },
+        {
+          "id": "action_Rb4n3k5d",
+          "text": "في التمثيل، النقطة سالب ثلاثة وستة تقع على المستقيم الناتج. ميله يساوي ميل المستقيم المعطى، سالب ثلاثة على أربعة، لكن مقطعه مع محور واي هو خمسة عشر على أربعة بدلًا من ثلاثة؛ فالمستقيمان متوازيان ومختلفان.",
+          "type": "speech"
+        }
+      ],
+      "scene": 22,
+      "note": "wb_7 holds the writer's own answer (the validation screen replaced it in the stored scene; the evidence keeps the original).",
+      "placed": {
+        "wb_1": [60, 40, 400, 80],
+        "wb_2": [280, 120, 400, 80],
+        "wb_3": [60, 200, 400, 80],
+        "wb_4": [60, 280, 400, 80],
+        "wb_5": [60, 360, 400, 80],
+        "wb_6": [60, 440, 400, 80],
+        "wb_7": [60, 462, 400, 80]
+      }
+    },
+    {
+      "input": [
+        {
+          "id": "action_tCUthnCY",
+          "type": "spotlight",
+          "elementId": "image_xInpVs2j"
+        },
+        {
+          "id": "action_RrLwUl-d",
+          "text": "كذا في هذا المثال بنجاوب عن سؤالنا السابق: أي عرض اتصالات أفضل لعلي؟ وبنتعلم كيف نكتب معادلة لكل عرض، ونستخدم التمثيل البياني للمقارنة، ثم نتحقق من النتيجة.",
+          "type": "speech"
+        },
+        {
+          "id": "action_O3s1iXZi",
+          "type": "spotlight",
+          "elementId": "text_qpxp1n1T"
+        },
+        {
+          "id": "action_SicnqVYm",
+          "text": "العرض إكس رسومه عشرون ريالًا شهريًا، وزيادة صفر فاصلة ثلاثة خمسة ريال لكل دقيقة. والعرض واي رسومه ثلاثون ريالًا شهريًا، وزيادة صفر فاصلة ثلاثة صفر ريال لكل دقيقة. نبي نعرف متى يكون كل عرض أقل تكلفة.",
+          "type": "speech"
+        },
+        {
+          "x": 60,
+          "y": 40,
+          "id": "action_q9WjzSBL",
+          "type": "wb_draw_latex",
+          "latex": "C=mt+b",
+          "elementId": "wb_1"
+        },
+        {
+          "id": "action_70dRSYTU",
+          "text": "نستخدم صيغة الميل والمقطع: سي يساوي إم في تي زائد بي. المتغير سي يمثل التكلفة الشهرية، وتي عدد الدقائق، والميل إم هو سعر الدقيقة، أما بي فهو الرسم الشهري اللي ندفعه حتى لو كانت الدقائق صفر.",
+          "type": "speech"
+        },
+        {
+          "x": 50,
+          "y": 120,
+          "id": "action_Bkas8IJ8",
+          "type": "wb_draw_text",
+          "content": "العرض X",
+          "fontSize": 22,
+          "elementId": "wb_2"
+        },
+        {
+          "x": 180,
+          "y": 200,
+          "id": "action_RjELtUaG",
+          "type": "wb_draw_latex",
+          "latex": "C=0.35t+20",
+          "elementId": "wb_3"
+        },
+        {
+          "id": "action_ldrnjpjV",
+          "text": "في العرض إكس، نعوّض عن سعر الدقيقة بصفر فاصلة ثلاثة خمسة، وعن الرسم الشهري بعشرين. فتطلع المعادلة: سي يساوي صفر فاصلة ثلاثة خمسة في تي زائد عشرين. الحد الأول تكلفة الدقائق، ونضيف له الرسم الشهري.",
+          "type": "speech"
+        },
+        {
+          "x": 50,
+          "y": 280,
+          "id": "action_Ts00a0qA",
+          "type": "wb_draw_text",
+          "content": "العرض Y",
+          "fontSize": 22,
+          "elementId": "wb_4"
+        },
+        {
+          "x": 180,
+          "y": 360,
+          "id": "action_6fuu0MHq",
+          "type": "wb_draw_latex",
+          "latex": "C=0.30t+30",
+          "elementId": "wb_5"
+        },
+        {
+          "id": "action_RZQd13Ol",
+          "text": "وبالطريقة نفسها، العرض واي سعر دقيقته صفر فاصلة ثلاثة صفر، ورسمه الشهري ثلاثون. معادلته: سي يساوي صفر فاصلة ثلاثة صفر في تي زائد ثلاثين.",
+          "type": "speech"
+        },
+        {
+          "x": 60,
+          "y": 440,
+          "id": "action_-CmcQXex",
+          "type": "wb_draw_latex",
+          "latex": "(200,90)",
+          "elementId": "wb_6"
+        },
+        {
+          "id": "action_3AsCdho7",
+          "text": "في التمثيل البياني، نقرأ عدد الدقائق على المحور الأفقي والتكلفة بالريال على المحور الرأسي. المستقيم الأزرق يمثل العرض إكس، والأحمر يمثل العرض واي. يتقاطعان عند مئتي دقيقة وتسعين ريالًا؛ يعني التكلفتين متساويتين هناك. المستقيم الأسفل يمثل التكلفة الأقل: قبل مئتي دقيقة العرض إكس أقل تكلفة، وبعدها العرض واي أقل تكلفة.",
+          "type": "speech"
+        },
+        {
+          "x": 50,
+          "y": 360,
+          "id": "action_0heaXSex",
+          "type": "wb_draw_text",
+          "content": "التحقق: العرض X",
+          "fontSize": 20,
+          "elementId": "wb_7"
+        },
+        {
+          "x": 220,
+          "y": 462,
+          "id": "action_WyvUShb3",
+          "type": "wb_draw_latex",
+          "latex": "0.35(200)+20=70+20=90",
+          "elementId": "wb_8"
+        },
+        {
+          "id": "action_qWVmRJ2d",
+          "text": "نتحقق من نقطة التقاطع بالتعويض بمئتين دقيقة في معادلة العرض إكس. صفر فاصلة ثلاثة خمسة في مئتين زائد عشرين يساوي سبعين زائد عشرين، يعني تسعين ريالًا.",
+          "type": "speech"
+        },
+        {
+          "x": 50,
+          "y": 440,
+          "id": "action_xRaQ_tLP",
+          "type": "wb_draw_text",
+          "content": "التحقق: العرض Y",
+          "fontSize": 20,
+          "elementId": "wb_9"
+        },
+        {
+          "x": 220,
+          "y": 462,
+          "id": "action_lKe-whu2",
+          "type": "wb_draw_latex",
+          "latex": "0.30(200)+30=60+30=90",
+          "elementId": "wb_10"
+        },
+        {
+          "id": "action_tGDB9hoj",
+          "text": "وفي العرض واي، صفر فاصلة ثلاثة صفر في مئتين زائد ثلاثين يساوي ستين زائد ثلاثين، يعني تسعين ريالًا. كذا تحققنا إن العرضين يتساويان عند مئتي دقيقة، والتكلفة لكل واحد تسعون ريالًا.",
+          "type": "speech"
+        }
+      ],
+      "scene": 24,
+      "note": "The old re-flow left the two headings (wb_7, wb_9) on top of wb_5 and wb_6 as unresolved and moved their formulas to the right half at y 40 and 448. The headings' x 50 and y 360 / 440 are the writer's own (the old label rule put them back there).",
+      "placed": {
+        "wb_1": [60, 40, 400, 80],
+        "wb_2": [50, 120, 400, 100],
+        "wb_3": [180, 200, 400, 80],
+        "wb_4": [50, 280, 400, 100],
+        "wb_5": [180, 360, 400, 80],
+        "wb_6": [60, 440, 400, 80],
+        "wb_7": [50, 442, 400, 100],
+        "wb_8": [220, 462, 400, 80],
+        "wb_9": [50, 442, 400, 100],
+        "wb_10": [220, 462, 400, 80]
+      }
+    },
+    {
+      "input": [
+        {
+          "id": "action_6qnNxmUs",
+          "type": "spotlight",
+          "elementId": "text_8bggKgdN"
+        },
+        {
+          "id": "action_l_l4ZDRP",
+          "text": "بعدين عندنا تحقق نتدرّب فيه على مقارنة تكلفة عرضين بكتابة معادلتين. السؤال: وضع نادٍ عرضين مختلفين لروّاده. العرض إكس: رسوم اشتراك شهرية مقدارها خمسة وسبعون ريالًا زائد عشرين ريالًا عن كل زيارة للنادي. العرض واي: خمسة وثلاثون ريالًا عن كل زيارة للنادي من دون رسوم اشتراك. فأي العرضين أفضل؟ وقف الفيديو الحين وجرّب تحل بنفسك قبل ما نشوف الحل.",
+          "type": "speech"
+        },
+        {
+          "id": "action_z6Sbb40N",
+          "type": "pause",
+          "resume": "learner",
+          "purpose": "thinking"
+        },
+        {
+          "id": "action_4i0FxXw6",
+          "type": "reveal",
+          "elementIds": [
+            "text_ESJFPbLh",
+            "latex_NZAIVCO_",
+            "text_0mgisFqy",
+            "latex_hWF5UEkD",
+            "text_NXSyaT59",
+            "latex_XT651d6i",
+            "text_Fi8JtZIm",
+            "latex_BbuBe7fS",
+            "text_0-lQh5Z-",
+            "latex_4eYmE7Nd",
+            "latex_1YMpR_R2",
+            "line_ltAxDU6H",
+            "line_rwIx_J5e",
+            "line_CfAr1O1X",
+            "line_W8Hkl0Ml",
+            "line_K7aPTVJg",
+            "line_5qUwOG_z",
+            "shape_hwtpQBZn",
+            "text_MZWtXeF3",
+            "text_sZSWjHRs",
+            "text_gn692yiK",
+            "text_l4SVIzAp",
+            "text_4omAVE7A",
+            "text_p1mhFL-4",
+            "text__1e1Lk2L"
+          ]
+        },
+        {
+          "id": "action_YV7Tkgmh",
+          "type": "spotlight",
+          "elementId": "latex_NZAIVCO_"
+        },
+        {
+          "id": "action_f_WodAJs",
+          "text": "نكتب تكلفة كل عرض، وبعدين نوجد عدد الزيارات اللي تتساوى عنده التكلفتان ونقارن بينهما.",
+          "type": "speech"
+        },
+        {
+          "x": 40,
+          "y": 40,
+          "id": "action_hLr6aJvQ",
+          "type": "wb_draw_text",
+          "content": "العرض X",
+          "fontSize": 22,
+          "elementId": "wb_1"
+        },
+        {
+          "x": 150,
+          "y": 120,
+          "id": "action_i42KAJRZ",
+          "type": "wb_draw_latex",
+          "latex": "C=75+20n",
+          "elementId": "wb_2"
+        },
+        {
+          "x": 300,
+          "y": 200,
+          "id": "action_hUqu4v8g",
+          "type": "wb_draw_text",
+          "content": "العرض Y",
+          "fontSize": 22,
+          "elementId": "wb_3"
+        },
+        {
+          "x": 400,
+          "y": 280,
+          "id": "action__7R57iHJ",
+          "type": "wb_draw_latex",
+          "latex": "C=35n",
+          "elementId": "wb_4"
+        },
+        {
+          "id": "action_-mQlTMf-",
+          "text": "نرمز لعدد الزيارات بالمتغير إن، وهو عدد كلي غير سالب، وللتكلفة بالريال بالمتغير سي. في العرض إكس، سي تساوي خمسة وسبعين زائد عشرين إن؛ لأن فيه رسومًا ثابتة وتكلفة لكل زيارة. وفي العرض واي، سي تساوي خمسة وثلاثين إن، من دون رسوم ثابتة.",
+          "type": "speech"
+        },
+        {
+          "x": 40,
+          "y": 360,
+          "id": "action_8XmJPpne",
+          "type": "wb_draw_latex",
+          "latex": "75+20n=35n",
+          "elementId": "wb_5"
+        },
+        {
+          "id": "action_fZxhKm9Y",
+          "text": "عشان نوجد متى تتساوى التكلفتان، نساوي التعبيرين: خمسة وسبعون زائد عشرين إن يساوي خمسة وثلاثين إن.",
+          "type": "speech"
+        },
+        {
+          "x": 40,
+          "y": 440,
+          "id": "action_U0Wxng2I",
+          "type": "wb_draw_latex",
+          "latex": "75+20n-20n=35n-20n",
+          "elementId": "wb_6"
+        },
+        {
+          "id": "action_SJi4WfG9",
+          "text": "نطرح عشرين إن من الطرفين للمحافظة على المساواة، وبكذا نجمع حدود عدد الزيارات في طرف واحد.",
+          "type": "speech"
+        },
+        {
+          "x": 40,
+          "y": 462,
+          "id": "action_eWcm_yWh",
+          "type": "wb_draw_latex",
+          "latex": "75=15n, \\frac{75}{15}=\\frac{15n}{15}, n=5",
+          "elementId": "wb_7"
+        },
+        {
+          "id": "action_SR1VN1iT",
+          "text": "بعد التبسيط، خمسة وسبعون تساوي خمسة عشر إن. نقسم الطرفين على خمسة عشر، فيطلع عدد الزيارات إن يساوي خمسة.",
+          "type": "speech"
+        },
+        {
+          "x": 40,
+          "y": 462,
+          "id": "action_ZG08rtSl",
+          "type": "wb_draw_latex",
+          "latex": "75+20(5)=175",
+          "elementId": "wb_8"
+        },
+        {
+          "x": 300,
+          "y": 462,
+          "id": "action_iLx42ho4",
+          "type": "wb_draw_latex",
+          "latex": "35(5)=175",
+          "elementId": "wb_9"
+        },
+        {
+          "id": "action_H4137wq3",
+          "text": "نتحقق بالتعويض بخمس زيارات: تكلفة إكس خمسة وسبعون زائد عشرين في خمسة، وتساوي مئة وخمسة وسبعين ريالًا. وتكلفة واي خمسة وثلاثون في خمسة، وتساوي أيضًا مئة وخمسة وسبعين ريالًا.",
+          "type": "speech"
+        },
+        {
+          "x": 40,
+          "y": 442,
+          "id": "action_tVv4UeS7",
+          "type": "wb_draw_text",
+          "content": "الإجابة (6): يتساوى العرضان عند 5 زيارات؛ يكون Y أفضل لأقل من 5، وX أفضل لأكثر من 5",
+          "fontSize": 19,
+          "elementId": "wb_10"
+        },
+        {
+          "id": "action_5FJypLIl",
+          "text": "إذن عند خمس زيارات يتساوى العرضان. لأقل من خمس زيارات، عرض واي أقل تكلفة، ولأكثر من خمس زيارات عرض إكس أقل تكلفة. مع كل زيارة إضافية تزيد تكلفة واي بخمسة وثلاثين ريالًا، بينما تزيد تكلفة إكس بعشرين ريالًا.",
+          "type": "speech"
+        },
+        {
+          "id": "action_h-1_hN2j",
+          "type": "spotlight",
+          "elementId": "shape_hwtpQBZn"
+        },
+        {
+          "id": "action_LdzweIfj",
+          "text": "في التمثيل البياني، المحور إن لعدد الزيارات والمحور سي للتكلفة. نقطة تقاطع المستقيمين تقابل خمس زيارات ومئة وخمسة وسبعين ريالًا. قبلها يكون مستقيم واي عند تكلفة أقل، وبعدها يكون مستقيم إكس عند تكلفة أقل.",
+          "type": "speech"
+        }
+      ],
+      "scene": 25,
+      "note": "The old re-flow erased wb_2 (C=75+20n) and wb_3 (the heading of offer Y) to make room.",
+      "placed": {
+        "wb_1": [40, 40, 400, 100],
+        "wb_2": [150, 120, 400, 80],
+        "wb_3": [300, 200, 400, 100],
+        "wb_4": [400, 280, 400, 80],
+        "wb_5": [40, 360, 400, 80],
+        "wb_6": [40, 440, 400, 80],
+        "wb_7": [40, 462, 400, 80],
+        "wb_8": [40, 462, 400, 80],
+        "wb_9": [300, 462, 400, 80],
+        "wb_10": [40, 442, 400, 100]
+      }
+    }
+  ]
+}

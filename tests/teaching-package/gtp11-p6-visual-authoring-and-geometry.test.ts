@@ -289,10 +289,23 @@ describe('P6 GT-10a: cumulative transform geometry and scientific graph safeguar
     expect(result.verdict).toBe('fail');
     expect(result.findings.map((f) => f.code)).toContain('WB_TRANSFORM_GEOMETRY');
 
-    // Enforce screen strips the failing board and keeps standalone speech.
-    const scene = { actions: [...actions] as unknown[], content: { elements: [] } };
+    // Owner's ruling, 8 Dec 2026: the enforce screen removes nothing from a board. The move
+    // that leaves the board is kept as written and flagged for review (before, 7 Dec: the
+    // move was removed, `partial`). A learner never receives a board.
+    const scene: Parameters<typeof screenLectureBoardValidation>[0] = {
+      actions: [...actions] as unknown[],
+      content: { elements: [] },
+    };
     const outcome = screenLectureBoardValidation(scene, { mode: 'enforce', sourceTexts: [] });
-    expect(outcome).toBe('stripped');
+    expect(outcome).toBe('flagged');
+    expect(scene.actions).toEqual(actions);
+    expect(scene.visualValidation).toMatchObject({
+      board: {
+        outcome: 'flagged',
+        codes: ['WB_TRANSFORM_GEOMETRY'],
+        evidence: [{ source: 'validator', actionType: 'wb_transform', outcome: 'kept-flagged' }],
+      },
+    });
   });
 
   it('rejects a transform targeting an already-deleted board element', () => {
@@ -359,7 +372,7 @@ describe('P6 GT-10a: cumulative transform geometry and scientific graph safeguar
     expect(result.findings.map((f) => f.code)).toContain('WB_GRAPH_SCALE_INCONSISTENT');
   });
 
-  it('still fails WB_GRAPH_SCALE_INCONSISTENT and strips board (preserving narration) when a later transform fixes an earlier taught wrong-side point', () => {
+  it('still fails WB_GRAPH_SCALE_INCONSISTENT and flags the board (kept, narration kept) when a later transform fixes an earlier taught wrong-side point', () => {
     const actions: BoardActionInput[] = [
       { id: 'open', type: 'wb_open' },
       // Axes crossing at origin (400, 300)
@@ -405,16 +418,15 @@ describe('P6 GT-10a: cumulative transform geometry and scientific graph safeguar
     expect(result.verdict).toBe('fail');
     expect(result.findings.map((f) => f.code)).toContain('WB_GRAPH_SCALE_INCONSISTENT');
 
-    // Enforce screen strips the failing board and preserves every narration speech.
+    // Owner's ruling, 8 Dec 2026: the enforce screen never removes a board. The graph fault
+    // is flagged for review; the board and the narration stay as written (before: stripped).
     const scene = { actions: [...actions] as unknown[], content: { elements: [] } };
     const outcome = screenLectureBoardValidation(scene, { mode: 'enforce', sourceTexts: [] });
-    expect(outcome).toBe('stripped');
-    const keptSpeeches = (scene.actions as Action[]).filter((a) => a.type === 'speech');
-    expect(keptSpeeches.map((a) => a.id)).toEqual(['s1', 's2']);
-    expect((scene.actions as Action[]).some((a) => a.type.startsWith('wb_'))).toBe(false);
+    expect(outcome).toBe('flagged');
+    expect(scene.actions).toEqual(actions);
   });
 
-  it('fails when a later transform breaks a previously valid graph and preserves narration when stripped', () => {
+  it('fails when a later transform breaks a previously valid graph and keeps the board flagged', () => {
     const actions: BoardActionInput[] = [
       { id: 'open', type: 'wb_open' },
       {
@@ -460,11 +472,9 @@ describe('P6 GT-10a: cumulative transform geometry and scientific graph safeguar
 
     const scene = { actions: [...actions] as unknown[], content: { elements: [] } };
     expect(screenLectureBoardValidation(scene, { mode: 'enforce', sourceTexts: [] })).toBe(
-      'stripped',
+      'flagged',
     );
-    expect((scene.actions as Action[]).filter((a) => a.type === 'speech').map((a) => a.id)).toEqual(
-      ['s1', 's2'],
-    );
+    expect(scene.actions).toEqual(actions);
   });
 
   it('allows an in-progress progressive graph (axes -> intercept -> second point + line) to finish without intermediate false alarms', () => {
@@ -580,11 +590,9 @@ describe('P6 GT-10a: cumulative transform geometry and scientific graph safeguar
 
     const scene = { actions: [...actions] as unknown[], content: { elements: [] } };
     expect(screenLectureBoardValidation(scene, { mode: 'enforce', sourceTexts: [] })).toBe(
-      'stripped',
+      'flagged',
     );
-    expect((scene.actions as Action[]).filter((a) => a.type === 'speech').map((a) => a.id)).toEqual(
-      ['s1'],
-    );
+    expect(scene.actions).toEqual(actions);
   });
 
   it('reports a failure taught at two points once, and keeps the corrected final state out of it', () => {

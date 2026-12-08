@@ -1,0 +1,8252 @@
+[
+  {
+    "id": "F-TEX-04",
+    "input": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "type": "wb_draw_latex",
+        "latex": "m = \\frac{}{4}",
+        "x": 60,
+        "y": 40,
+        "id": "a1"
+      },
+      {
+        "type": "speech",
+        "text": "الميل يساوي ثلاثة.",
+        "id": "a2"
+      }
+    ],
+    "codes": [],
+    "out": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_open"
+      },
+      {
+        "latex": "m = \\frac{}{4}",
+        "x": 60,
+        "y": 40,
+        "width": 400,
+        "height": 80,
+        "elementId": "wb_1",
+        "id": "<minted>",
+        "type": "wb_draw_latex"
+      },
+      {
+        "type": "speech",
+        "text": "الميل يساوي ثلاثة.",
+        "id": "a2"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_clear"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_close"
+      }
+    ]
+  },
+  {
+    "id": "F-TEX-05",
+    "input": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "type": "wb_draw_latex",
+        "latex": "y = 3x +",
+        "x": 60,
+        "y": 40,
+        "id": "a1"
+      },
+      {
+        "type": "speech",
+        "text": "المعادلة واي تساوي ثلاثة إكس زائد ثمانية.",
+        "id": "a2"
+      }
+    ],
+    "codes": [],
+    "out": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_open"
+      },
+      {
+        "latex": "y = 3x +",
+        "x": 60,
+        "y": 40,
+        "width": 400,
+        "height": 80,
+        "elementId": "wb_1",
+        "id": "<minted>",
+        "type": "wb_draw_latex"
+      },
+      {
+        "type": "speech",
+        "text": "المعادلة واي تساوي ثلاثة إكس زائد ثمانية.",
+        "id": "a2"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_clear"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_close"
+      }
+    ]
+  },
+  {
+    "id": "F-NOT-01",
+    "input": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "type": "wb_draw_latex",
+        "latex": "y = kx + b",
+        "x": 60,
+        "y": 40,
+        "id": "a1"
+      },
+      {
+        "type": "speech",
+        "text": "المعادلة واي تساوي ثلاثة إكس زائد ثمانية.",
+        "id": "a2"
+      }
+    ],
+    "codes": [],
+    "out": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_open"
+      },
+      {
+        "latex": "y = kx + b",
+        "x": 60,
+        "y": 40,
+        "width": 400,
+        "height": 80,
+        "elementId": "wb_1",
+        "id": "<minted>",
+        "type": "wb_draw_latex"
+      },
+      {
+        "type": "speech",
+        "text": "المعادلة واي تساوي ثلاثة إكس زائد ثمانية.",
+        "id": "a2"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_clear"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_close"
+      }
+    ]
+  },
+  {
+    "id": "F-NOT-02",
+    "input": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "type": "wb_draw_text",
+        "content": "ص = 3س + 8",
+        "x": 60,
+        "y": 40,
+        "fontSize": 24,
+        "id": "a1"
+      },
+      {
+        "type": "speech",
+        "text": "المعادلة واي تساوي ثلاثة إكس زائد ثمانية.",
+        "id": "a2"
+      }
+    ],
+    "codes": [],
+    "out": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_open"
+      },
+      {
+        "content": "ص = 3س + 8",
+        "x": 60,
+        "y": 40,
+        "width": 400,
+        "height": 100,
+        "fontSize": 24,
+        "elementId": "wb_1",
+        "id": "<minted>",
+        "type": "wb_draw_text"
+      },
+      {
+        "type": "speech",
+        "text": "المعادلة واي تساوي ثلاثة إكس زائد ثمانية.",
+        "id": "a2"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_clear"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_close"
+      }
+    ]
+  },
+  {
+    "id": "N-NOT-01",
+    "input": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "type": "wb_draw_latex",
+        "latex": "y = mx + b",
+        "x": 60,
+        "y": 40,
+        "id": "a1"
+      },
+      {
+        "type": "speech",
+        "text": "المعادلة واي تساوي ثلاثة إكس زائد ثمانية.",
+        "id": "a2"
+      }
+    ],
+    "codes": [],
+    "out": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_open"
+      },
+      {
+        "latex": "y = mx + b",
+        "x": 60,
+        "y": 40,
+        "width": 400,
+        "height": 80,
+        "elementId": "wb_1",
+        "id": "<minted>",
+        "type": "wb_draw_latex"
+      },
+      {
+        "type": "speech",
+        "text": "المعادلة واي تساوي ثلاثة إكس زائد ثمانية.",
+        "id": "a2"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_clear"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_close"
+      }
+    ]
+  },
+  {
+    "id": "N-NOT-02",
+    "input": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "type": "wb_draw_text",
+        "content": "ص = 3س + 8",
+        "x": 60,
+        "y": 40,
+        "fontSize": 24,
+        "id": "a1"
+      },
+      {
+        "type": "speech",
+        "text": "المعادلة واي تساوي ثلاثة إكس زائد ثمانية.",
+        "id": "a2"
+      }
+    ],
+    "codes": [],
+    "out": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_open"
+      },
+      {
+        "content": "ص = 3س + 8",
+        "x": 60,
+        "y": 40,
+        "width": 400,
+        "height": 100,
+        "fontSize": 24,
+        "elementId": "wb_1",
+        "id": "<minted>",
+        "type": "wb_draw_text"
+      },
+      {
+        "type": "speech",
+        "text": "المعادلة واي تساوي ثلاثة إكس زائد ثمانية.",
+        "id": "a2"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_clear"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_close"
+      }
+    ]
+  },
+  {
+    "id": "F-CHAIN-01",
+    "input": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "type": "wb_draw_latex",
+        "latex": "x = 0",
+        "x": 60,
+        "y": 40,
+        "id": "a1"
+      },
+      {
+        "type": "wb_draw_latex",
+        "latex": "y = 3(0) + 8 = 11",
+        "x": 60,
+        "y": 120,
+        "id": "a2"
+      },
+      {
+        "type": "speech",
+        "text": "نعوّض إكس بصفر فنجد واي يساوي ثمانية.",
+        "id": "a3"
+      }
+    ],
+    "codes": [],
+    "out": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_open"
+      },
+      {
+        "latex": "x = 0",
+        "x": 60,
+        "y": 40,
+        "width": 400,
+        "height": 80,
+        "elementId": "wb_1",
+        "id": "<minted>",
+        "type": "wb_draw_latex"
+      },
+      {
+        "latex": "y = 3(0) + 8 = 11",
+        "x": 60,
+        "y": 120,
+        "width": 400,
+        "height": 80,
+        "elementId": "wb_2",
+        "id": "<minted>",
+        "type": "wb_draw_latex"
+      },
+      {
+        "type": "speech",
+        "text": "نعوّض إكس بصفر فنجد واي يساوي ثمانية.",
+        "id": "a3"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_clear"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_close"
+      }
+    ]
+  },
+  {
+    "id": "N-CHAIN-01",
+    "input": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "type": "wb_draw_latex",
+        "latex": "x = 0",
+        "x": 60,
+        "y": 40,
+        "id": "a1"
+      },
+      {
+        "type": "wb_draw_latex",
+        "latex": "y = 3(0) + 8 = 8",
+        "x": 60,
+        "y": 120,
+        "id": "a2"
+      },
+      {
+        "type": "speech",
+        "text": "نعوّض إكس بصفر فنجد واي يساوي ثمانية.",
+        "id": "a3"
+      }
+    ],
+    "codes": [],
+    "out": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_open"
+      },
+      {
+        "latex": "x = 0",
+        "x": 60,
+        "y": 40,
+        "width": 400,
+        "height": 80,
+        "elementId": "wb_1",
+        "id": "<minted>",
+        "type": "wb_draw_latex"
+      },
+      {
+        "latex": "y = 3(0) + 8 = 8",
+        "x": 60,
+        "y": 120,
+        "width": 400,
+        "height": 80,
+        "elementId": "wb_2",
+        "id": "<minted>",
+        "type": "wb_draw_latex"
+      },
+      {
+        "type": "speech",
+        "text": "نعوّض إكس بصفر فنجد واي يساوي ثمانية.",
+        "id": "a3"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_clear"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_close"
+      }
+    ]
+  },
+  {
+    "id": "F-UNIT-01",
+    "input": [
+      {
+        "type": "speech",
+        "text": "نحسب السرعة المتوسطة.",
+        "id": "a0"
+      },
+      {
+        "type": "wb_draw_latex",
+        "latex": "v = 90\\mathrm{km}/\\mathrm{h}",
+        "x": 60,
+        "y": 40,
+        "id": "a1"
+      },
+      {
+        "type": "speech",
+        "text": "السرعة تسعون.",
+        "id": "a2"
+      }
+    ],
+    "codes": [],
+    "out": [
+      {
+        "type": "speech",
+        "text": "نحسب السرعة المتوسطة.",
+        "id": "a0"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_open"
+      },
+      {
+        "latex": "v = 90\\mathrm{km}/\\mathrm{h}",
+        "x": 60,
+        "y": 40,
+        "width": 400,
+        "height": 80,
+        "elementId": "wb_1",
+        "id": "<minted>",
+        "type": "wb_draw_latex"
+      },
+      {
+        "type": "speech",
+        "text": "السرعة تسعون.",
+        "id": "a2"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_clear"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_close"
+      }
+    ]
+  },
+  {
+    "id": "F-UNIT-02",
+    "input": [
+      {
+        "type": "speech",
+        "text": "نحسب السرعة المتوسطة.",
+        "id": "a0"
+      },
+      {
+        "type": "wb_draw_latex",
+        "latex": "v = \\frac{100\\mathrm{m}}{20\\mathrm{s}} = 5\\mathrm{m}",
+        "x": 60,
+        "y": 40,
+        "id": "a1"
+      },
+      {
+        "type": "speech",
+        "text": "السرعة خمسة أمتار في الثانية.",
+        "id": "a2"
+      }
+    ],
+    "codes": [],
+    "out": [
+      {
+        "type": "speech",
+        "text": "نحسب السرعة المتوسطة.",
+        "id": "a0"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_open"
+      },
+      {
+        "latex": "v = \\frac{100\\mathrm{m}}{20\\mathrm{s}} = 5\\mathrm{m}",
+        "x": 60,
+        "y": 40,
+        "width": 400,
+        "height": 80,
+        "elementId": "wb_1",
+        "id": "<minted>",
+        "type": "wb_draw_latex"
+      },
+      {
+        "type": "speech",
+        "text": "السرعة خمسة أمتار في الثانية.",
+        "id": "a2"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_clear"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_close"
+      }
+    ]
+  },
+  {
+    "id": "N-UNIT-01",
+    "input": [
+      {
+        "type": "speech",
+        "text": "نحسب السرعة المتوسطة.",
+        "id": "a0"
+      },
+      {
+        "type": "wb_draw_latex",
+        "latex": "v = \\frac{100\\mathrm{m}}{20\\mathrm{s}} = 5\\mathrm{m}/\\mathrm{s}",
+        "x": 60,
+        "y": 40,
+        "id": "a1"
+      },
+      {
+        "type": "speech",
+        "text": "السرعة خمسة أمتار في الثانية.",
+        "id": "a2"
+      }
+    ],
+    "codes": [],
+    "out": [
+      {
+        "type": "speech",
+        "text": "نحسب السرعة المتوسطة.",
+        "id": "a0"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_open"
+      },
+      {
+        "latex": "v = \\frac{100\\mathrm{m}}{20\\mathrm{s}} = 5\\mathrm{m}/\\mathrm{s}",
+        "x": 60,
+        "y": 40,
+        "width": 400,
+        "height": 80,
+        "elementId": "wb_1",
+        "id": "<minted>",
+        "type": "wb_draw_latex"
+      },
+      {
+        "type": "speech",
+        "text": "السرعة خمسة أمتار في الثانية.",
+        "id": "a2"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_clear"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_close"
+      }
+    ]
+  },
+  {
+    "id": "F-CHEM-01",
+    "input": [
+      {
+        "type": "speech",
+        "text": "نكتب معادلة تكوّن الماء.",
+        "id": "a0"
+      },
+      {
+        "type": "wb_draw_latex",
+        "latex": "\\mathrm{H}_2 + \\mathrm{O}_2 \\rightarrow \\mathrm{H}_2\\mathrm{O}",
+        "x": 60,
+        "y": 40,
+        "id": "a1"
+      },
+      {
+        "type": "speech",
+        "text": "الهيدروجين يتفاعل مع الأكسجين فيتكوّن الماء.",
+        "id": "a2"
+      }
+    ],
+    "codes": [],
+    "out": [
+      {
+        "type": "speech",
+        "text": "نكتب معادلة تكوّن الماء.",
+        "id": "a0"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_open"
+      },
+      {
+        "latex": "\\mathrm{H}_2 + \\mathrm{O}_2 \\rightarrow \\mathrm{H}_2\\mathrm{O}",
+        "x": 60,
+        "y": 40,
+        "width": 400,
+        "height": 80,
+        "elementId": "wb_1",
+        "id": "<minted>",
+        "type": "wb_draw_latex"
+      },
+      {
+        "type": "speech",
+        "text": "الهيدروجين يتفاعل مع الأكسجين فيتكوّن الماء.",
+        "id": "a2"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_clear"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_close"
+      }
+    ]
+  },
+  {
+    "id": "N-CHEM-01",
+    "input": [
+      {
+        "type": "speech",
+        "text": "نكتب معادلة تكوّن الماء.",
+        "id": "a0"
+      },
+      {
+        "type": "wb_draw_latex",
+        "latex": "2\\mathrm{H}_2 + \\mathrm{O}_2 \\rightarrow 2\\mathrm{H}_2\\mathrm{O}",
+        "x": 60,
+        "y": 40,
+        "id": "a1"
+      },
+      {
+        "type": "speech",
+        "text": "جزيئان من الهيدروجين مع جزيء أكسجين يعطيان جزيئين من الماء.",
+        "id": "a2"
+      }
+    ],
+    "codes": [],
+    "out": [
+      {
+        "type": "speech",
+        "text": "نكتب معادلة تكوّن الماء.",
+        "id": "a0"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_open"
+      },
+      {
+        "latex": "2\\mathrm{H}_2 + \\mathrm{O}_2 \\rightarrow 2\\mathrm{H}_2\\mathrm{O}",
+        "x": 60,
+        "y": 40,
+        "width": 400,
+        "height": 80,
+        "elementId": "wb_1",
+        "id": "<minted>",
+        "type": "wb_draw_latex"
+      },
+      {
+        "type": "speech",
+        "text": "جزيئان من الهيدروجين مع جزيء أكسجين يعطيان جزيئين من الماء.",
+        "id": "a2"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_clear"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_close"
+      }
+    ]
+  },
+  {
+    "id": "F-EQ-01",
+    "input": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "type": "wb_draw_latex",
+        "latex": "2x + 4 = 10",
+        "x": 60,
+        "y": 40,
+        "id": "a1"
+      },
+      {
+        "type": "wb_draw_latex",
+        "latex": "2x = 14",
+        "x": 60,
+        "y": 120,
+        "id": "a2"
+      },
+      {
+        "type": "speech",
+        "text": "نطرح أربعة من الطرفين.",
+        "id": "a3"
+      }
+    ],
+    "codes": [],
+    "out": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_open"
+      },
+      {
+        "latex": "2x + 4 = 10",
+        "x": 60,
+        "y": 40,
+        "width": 400,
+        "height": 80,
+        "elementId": "wb_1",
+        "id": "<minted>",
+        "type": "wb_draw_latex"
+      },
+      {
+        "latex": "2x = 14",
+        "x": 60,
+        "y": 120,
+        "width": 400,
+        "height": 80,
+        "elementId": "wb_2",
+        "id": "<minted>",
+        "type": "wb_draw_latex"
+      },
+      {
+        "type": "speech",
+        "text": "نطرح أربعة من الطرفين.",
+        "id": "a3"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_clear"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_close"
+      }
+    ]
+  },
+  {
+    "id": "F-EQ-02",
+    "input": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "type": "wb_draw_latex",
+        "latex": "2x + 4 = 10",
+        "x": 60,
+        "y": 40,
+        "id": "a1"
+      },
+      {
+        "type": "wb_draw_latex",
+        "latex": "2x = 6",
+        "x": 60,
+        "y": 120,
+        "id": "a2"
+      },
+      {
+        "type": "speech",
+        "text": "نطرح أربعة من الطرفين.",
+        "id": "a3"
+      },
+      {
+        "type": "wb_draw_latex",
+        "latex": "x = 4",
+        "x": 60,
+        "y": 200,
+        "id": "a4"
+      },
+      {
+        "type": "speech",
+        "text": "نقسم على اثنين.",
+        "id": "a5"
+      }
+    ],
+    "codes": [],
+    "out": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_open"
+      },
+      {
+        "latex": "2x + 4 = 10",
+        "x": 60,
+        "y": 40,
+        "width": 400,
+        "height": 80,
+        "elementId": "wb_1",
+        "id": "<minted>",
+        "type": "wb_draw_latex"
+      },
+      {
+        "latex": "2x = 6",
+        "x": 60,
+        "y": 120,
+        "width": 400,
+        "height": 80,
+        "elementId": "wb_2",
+        "id": "<minted>",
+        "type": "wb_draw_latex"
+      },
+      {
+        "type": "speech",
+        "text": "نطرح أربعة من الطرفين.",
+        "id": "a3"
+      },
+      {
+        "latex": "x = 4",
+        "x": 60,
+        "y": 200,
+        "width": 400,
+        "height": 80,
+        "elementId": "wb_3",
+        "id": "<minted>",
+        "type": "wb_draw_latex"
+      },
+      {
+        "type": "speech",
+        "text": "نقسم على اثنين.",
+        "id": "a5"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_clear"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_close"
+      }
+    ]
+  },
+  {
+    "id": "N-EQ-01",
+    "input": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "type": "wb_draw_latex",
+        "latex": "2x + 4 = 10",
+        "x": 60,
+        "y": 40,
+        "id": "a1"
+      },
+      {
+        "type": "wb_draw_latex",
+        "latex": "2x = 6",
+        "x": 60,
+        "y": 120,
+        "id": "a2"
+      },
+      {
+        "type": "speech",
+        "text": "نطرح أربعة من الطرفين.",
+        "id": "a3"
+      },
+      {
+        "type": "wb_draw_latex",
+        "latex": "x = 3",
+        "x": 60,
+        "y": 200,
+        "id": "a4"
+      },
+      {
+        "type": "speech",
+        "text": "نقسم على اثنين.",
+        "id": "a5"
+      }
+    ],
+    "codes": [],
+    "out": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_open"
+      },
+      {
+        "latex": "2x + 4 = 10",
+        "x": 60,
+        "y": 40,
+        "width": 400,
+        "height": 80,
+        "elementId": "wb_1",
+        "id": "<minted>",
+        "type": "wb_draw_latex"
+      },
+      {
+        "latex": "2x = 6",
+        "x": 60,
+        "y": 120,
+        "width": 400,
+        "height": 80,
+        "elementId": "wb_2",
+        "id": "<minted>",
+        "type": "wb_draw_latex"
+      },
+      {
+        "type": "speech",
+        "text": "نطرح أربعة من الطرفين.",
+        "id": "a3"
+      },
+      {
+        "latex": "x = 3",
+        "x": 60,
+        "y": 200,
+        "width": 400,
+        "height": 80,
+        "elementId": "wb_3",
+        "id": "<minted>",
+        "type": "wb_draw_latex"
+      },
+      {
+        "type": "speech",
+        "text": "نقسم على اثنين.",
+        "id": "a5"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_clear"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_close"
+      }
+    ]
+  },
+  {
+    "id": "U-EQ-01",
+    "input": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "type": "wb_draw_latex",
+        "latex": "x^{2} = 9",
+        "x": 60,
+        "y": 40,
+        "id": "a1"
+      },
+      {
+        "type": "wb_draw_latex",
+        "latex": "x = 3",
+        "x": 60,
+        "y": 120,
+        "id": "a2"
+      },
+      {
+        "type": "speech",
+        "text": "ناخذ الجذر.",
+        "id": "a3"
+      }
+    ],
+    "codes": [],
+    "out": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_open"
+      },
+      {
+        "latex": "x^{2} = 9",
+        "x": 60,
+        "y": 40,
+        "width": 400,
+        "height": 80,
+        "elementId": "wb_1",
+        "id": "<minted>",
+        "type": "wb_draw_latex"
+      },
+      {
+        "latex": "x = 3",
+        "x": 60,
+        "y": 120,
+        "width": 400,
+        "height": 80,
+        "elementId": "wb_2",
+        "id": "<minted>",
+        "type": "wb_draw_latex"
+      },
+      {
+        "type": "speech",
+        "text": "ناخذ الجذر.",
+        "id": "a3"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_clear"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_close"
+      }
+    ]
+  },
+  {
+    "id": "F-EQ-03",
+    "input": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "type": "wb_draw_latex",
+        "latex": "m = \\frac{x_2 - x_1}{y_2 - y_1}",
+        "x": 60,
+        "y": 40,
+        "id": "a1"
+      },
+      {
+        "type": "speech",
+        "text": "الميل هو التغير في واي على التغير في إكس.",
+        "id": "a2"
+      }
+    ],
+    "codes": [],
+    "out": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_open"
+      },
+      {
+        "latex": "m = \\frac{x_2 - x_1}{y_2 - y_1}",
+        "x": 60,
+        "y": 40,
+        "width": 400,
+        "height": 80,
+        "elementId": "wb_1",
+        "id": "<minted>",
+        "type": "wb_draw_latex"
+      },
+      {
+        "type": "speech",
+        "text": "الميل هو التغير في واي على التغير في إكس.",
+        "id": "a2"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_clear"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_close"
+      }
+    ]
+  },
+  {
+    "id": "N-EQ-02",
+    "input": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "type": "wb_draw_latex",
+        "latex": "y - y_1 = m(x - x_1)",
+        "x": 60,
+        "y": 40,
+        "id": "a1"
+      },
+      {
+        "type": "speech",
+        "text": "المعادلة واي تساوي ثلاثة إكس زائد ثمانية.",
+        "id": "a2"
+      }
+    ],
+    "codes": [],
+    "out": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_open"
+      },
+      {
+        "latex": "y - y_1 = m(x - x_1)",
+        "x": 60,
+        "y": 40,
+        "width": 400,
+        "height": 80,
+        "elementId": "wb_1",
+        "id": "<minted>",
+        "type": "wb_draw_latex"
+      },
+      {
+        "type": "speech",
+        "text": "المعادلة واي تساوي ثلاثة إكس زائد ثمانية.",
+        "id": "a2"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_clear"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_close"
+      }
+    ]
+  },
+  {
+    "id": "F-EQ-04",
+    "input": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "type": "wb_draw_latex",
+        "latex": "\\frac{22}{7} \\approx 3.5",
+        "x": 60,
+        "y": 40,
+        "id": "a1"
+      },
+      {
+        "type": "speech",
+        "text": "نقرّب الكسر.",
+        "id": "a2"
+      }
+    ],
+    "codes": [],
+    "out": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_open"
+      },
+      {
+        "latex": "\\frac{22}{7} \\approx 3.5",
+        "x": 60,
+        "y": 40,
+        "width": 400,
+        "height": 80,
+        "elementId": "wb_1",
+        "id": "<minted>",
+        "type": "wb_draw_latex"
+      },
+      {
+        "type": "speech",
+        "text": "نقرّب الكسر.",
+        "id": "a2"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_clear"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_close"
+      }
+    ]
+  },
+  {
+    "id": "N-EQ-03",
+    "input": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "type": "wb_draw_latex",
+        "latex": "\\pi \\approx 3.14",
+        "x": 60,
+        "y": 40,
+        "id": "a1"
+      },
+      {
+        "type": "speech",
+        "text": "نقرّب باي.",
+        "id": "a2"
+      }
+    ],
+    "codes": [],
+    "out": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_open"
+      },
+      {
+        "latex": "\\pi \\approx 3.14",
+        "x": 60,
+        "y": 40,
+        "width": 400,
+        "height": 80,
+        "elementId": "wb_1",
+        "id": "<minted>",
+        "type": "wb_draw_latex"
+      },
+      {
+        "type": "speech",
+        "text": "نقرّب باي.",
+        "id": "a2"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_clear"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_close"
+      }
+    ]
+  },
+  {
+    "id": "N-GRAPH-01",
+    "input": [
+      {
+        "type": "spotlight",
+        "elementId": "text_rule",
+        "id": "a0"
+      },
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a1"
+      },
+      {
+        "type": "wb_draw_latex",
+        "latex": "y = 3x + 8",
+        "x": 60,
+        "y": 40,
+        "id": "a2"
+      },
+      {
+        "type": "speech",
+        "text": "المعادلة واي تساوي ثلاثة إكس زائد ثمانية.",
+        "id": "a3"
+      },
+      {
+        "type": "wb_draw_line",
+        "startX": 520,
+        "startY": 480,
+        "endX": 960,
+        "endY": 480,
+        "points": [
+          "",
+          "arrow"
+        ],
+        "color": "#333333",
+        "id": "a4"
+      },
+      {
+        "type": "wb_draw_line",
+        "startX": 560,
+        "startY": 500,
+        "endX": 560,
+        "endY": 40,
+        "points": [
+          "",
+          "arrow"
+        ],
+        "color": "#333333",
+        "id": "a5"
+      },
+      {
+        "type": "speech",
+        "text": "نرسم المحورين.",
+        "id": "a6"
+      },
+      {
+        "type": "wb_draw_shape",
+        "shape": "circle",
+        "x": 555,
+        "y": 235,
+        "width": 10,
+        "height": 10,
+        "fillColor": "#1f6feb",
+        "id": "a7"
+      },
+      {
+        "type": "wb_draw_text",
+        "content": "(0، 8)",
+        "x": 575,
+        "y": 225,
+        "width": 120,
+        "height": 40,
+        "fontSize": 24,
+        "id": "a8"
+      },
+      {
+        "type": "speech",
+        "text": "نعوّض إكس بصفر فنجد واي يساوي ثمانية.",
+        "id": "a9"
+      },
+      {
+        "type": "wb_draw_shape",
+        "shape": "circle",
+        "x": 585,
+        "y": 145,
+        "width": 10,
+        "height": 10,
+        "fillColor": "#1f6feb",
+        "id": "a10"
+      },
+      {
+        "type": "wb_draw_text",
+        "content": "(1، 11)",
+        "x": 605,
+        "y": 135,
+        "width": 120,
+        "height": 40,
+        "fontSize": 24,
+        "id": "a11"
+      },
+      {
+        "type": "speech",
+        "text": "ونعوّض إكس بواحد فنجد واي يساوي أحد عشر.",
+        "id": "a12"
+      },
+      {
+        "type": "wb_draw_line",
+        "startX": 560,
+        "startY": 240,
+        "endX": 590,
+        "endY": 240,
+        "points": [
+          "",
+          "arrow"
+        ],
+        "color": "#e5484d",
+        "id": "a13"
+      },
+      {
+        "type": "wb_draw_line",
+        "startX": 590,
+        "startY": 240,
+        "endX": 590,
+        "endY": 150,
+        "points": [
+          "",
+          "arrow"
+        ],
+        "color": "#e5484d",
+        "id": "a14"
+      },
+      {
+        "type": "speech",
+        "text": "الميل يساوي ثلاثة.",
+        "id": "a15"
+      },
+      {
+        "type": "wb_draw_line",
+        "startX": 545,
+        "startY": 285,
+        "endX": 620,
+        "endY": 60,
+        "points": [
+          "",
+          ""
+        ],
+        "color": "#333333",
+        "id": "a16"
+      },
+      {
+        "type": "speech",
+        "text": "نصل النقطتين بخط مستقيم.",
+        "id": "a17"
+      }
+    ],
+    "codes": [],
+    "out": [
+      {
+        "type": "spotlight",
+        "elementId": "text_rule",
+        "id": "a0"
+      },
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a1"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_open"
+      },
+      {
+        "latex": "y = 3x + 8",
+        "x": 60,
+        "y": 40,
+        "width": 400,
+        "height": 80,
+        "elementId": "wb_1",
+        "id": "<minted>",
+        "type": "wb_draw_latex"
+      },
+      {
+        "type": "speech",
+        "text": "المعادلة واي تساوي ثلاثة إكس زائد ثمانية.",
+        "id": "a3"
+      },
+      {
+        "startX": 520,
+        "startY": 480,
+        "endX": 960,
+        "endY": 480,
+        "width": 2,
+        "style": "solid",
+        "points": [
+          "",
+          "arrow"
+        ],
+        "color": "#333333",
+        "elementId": "wb_2",
+        "id": "<minted>",
+        "type": "wb_draw_line"
+      },
+      {
+        "startX": 560,
+        "startY": 500,
+        "endX": 560,
+        "endY": 40,
+        "width": 2,
+        "style": "solid",
+        "points": [
+          "",
+          "arrow"
+        ],
+        "color": "#333333",
+        "elementId": "wb_3",
+        "id": "<minted>",
+        "type": "wb_draw_line"
+      },
+      {
+        "type": "speech",
+        "text": "نرسم المحورين.",
+        "id": "a6"
+      },
+      {
+        "shape": "circle",
+        "x": 555,
+        "y": 235,
+        "width": 10,
+        "height": 10,
+        "fillColor": "#1f6feb",
+        "elementId": "wb_4",
+        "id": "<minted>",
+        "type": "wb_draw_shape"
+      },
+      {
+        "content": "(0، 8)",
+        "x": 575,
+        "y": 225,
+        "width": 120,
+        "height": 40,
+        "fontSize": 24,
+        "elementId": "wb_5",
+        "id": "<minted>",
+        "type": "wb_draw_text"
+      },
+      {
+        "type": "speech",
+        "text": "نعوّض إكس بصفر فنجد واي يساوي ثمانية.",
+        "id": "a9"
+      },
+      {
+        "shape": "circle",
+        "x": 585,
+        "y": 145,
+        "width": 10,
+        "height": 10,
+        "fillColor": "#1f6feb",
+        "elementId": "wb_6",
+        "id": "<minted>",
+        "type": "wb_draw_shape"
+      },
+      {
+        "content": "(1، 11)",
+        "x": 605,
+        "y": 135,
+        "width": 120,
+        "height": 40,
+        "fontSize": 24,
+        "elementId": "wb_7",
+        "id": "<minted>",
+        "type": "wb_draw_text"
+      },
+      {
+        "type": "speech",
+        "text": "ونعوّض إكس بواحد فنجد واي يساوي أحد عشر.",
+        "id": "a12"
+      },
+      {
+        "startX": 560,
+        "startY": 240,
+        "endX": 590,
+        "endY": 240,
+        "width": 2,
+        "style": "solid",
+        "points": [
+          "",
+          "arrow"
+        ],
+        "color": "#e5484d",
+        "elementId": "wb_8",
+        "id": "<minted>",
+        "type": "wb_draw_line"
+      },
+      {
+        "startX": 590,
+        "startY": 240,
+        "endX": 590,
+        "endY": 150,
+        "width": 2,
+        "style": "solid",
+        "points": [
+          "",
+          "arrow"
+        ],
+        "color": "#e5484d",
+        "elementId": "wb_9",
+        "id": "<minted>",
+        "type": "wb_draw_line"
+      },
+      {
+        "type": "speech",
+        "text": "الميل يساوي ثلاثة.",
+        "id": "a15"
+      },
+      {
+        "startX": 545,
+        "startY": 285,
+        "endX": 620,
+        "endY": 60,
+        "width": 2,
+        "style": "solid",
+        "points": [
+          "",
+          ""
+        ],
+        "color": "#333333",
+        "elementId": "wb_10",
+        "id": "<minted>",
+        "type": "wb_draw_line"
+      },
+      {
+        "type": "speech",
+        "text": "نصل النقطتين بخط مستقيم.",
+        "id": "a17"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_clear"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_close"
+      }
+    ]
+  },
+  {
+    "id": "F-GRAPH-01",
+    "input": [
+      {
+        "type": "spotlight",
+        "elementId": "text_rule",
+        "id": "a0"
+      },
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a1"
+      },
+      {
+        "type": "wb_draw_latex",
+        "latex": "y = 3x + 8",
+        "x": 60,
+        "y": 40,
+        "id": "a2"
+      },
+      {
+        "type": "speech",
+        "text": "المعادلة واي تساوي ثلاثة إكس زائد ثمانية.",
+        "id": "a3"
+      },
+      {
+        "type": "wb_draw_line",
+        "startX": 520,
+        "startY": 480,
+        "endX": 960,
+        "endY": 480,
+        "points": [
+          "",
+          "arrow"
+        ],
+        "color": "#333333",
+        "id": "a4"
+      },
+      {
+        "type": "wb_draw_line",
+        "startX": 560,
+        "startY": 500,
+        "endX": 560,
+        "endY": 40,
+        "points": [
+          "",
+          "arrow"
+        ],
+        "color": "#333333",
+        "id": "a5"
+      },
+      {
+        "type": "speech",
+        "text": "نرسم المحورين.",
+        "id": "a6"
+      },
+      {
+        "type": "wb_draw_shape",
+        "shape": "circle",
+        "x": 555,
+        "y": 235,
+        "width": 10,
+        "height": 10,
+        "fillColor": "#1f6feb",
+        "id": "a7"
+      },
+      {
+        "type": "wb_draw_text",
+        "content": "(0، 8)",
+        "x": 575,
+        "y": 225,
+        "width": 120,
+        "height": 40,
+        "fontSize": 24,
+        "id": "a8"
+      },
+      {
+        "type": "speech",
+        "text": "نعوّض إكس بصفر فنجد واي يساوي ثمانية.",
+        "id": "a9"
+      },
+      {
+        "type": "wb_draw_shape",
+        "shape": "circle",
+        "x": 585,
+        "y": 175,
+        "width": 10,
+        "height": 10,
+        "fillColor": "#1f6feb",
+        "id": "a10"
+      },
+      {
+        "type": "wb_draw_text",
+        "content": "(1، 11)",
+        "x": 605,
+        "y": 165,
+        "width": 120,
+        "height": 40,
+        "fontSize": 24,
+        "id": "a11"
+      },
+      {
+        "type": "speech",
+        "text": "ونعوّض إكس بواحد فنجد واي يساوي أحد عشر.",
+        "id": "a12"
+      },
+      {
+        "type": "wb_draw_line",
+        "startX": 560,
+        "startY": 240,
+        "endX": 590,
+        "endY": 240,
+        "points": [
+          "",
+          "arrow"
+        ],
+        "color": "#e5484d",
+        "id": "a13"
+      },
+      {
+        "type": "wb_draw_line",
+        "startX": 590,
+        "startY": 240,
+        "endX": 590,
+        "endY": 150,
+        "points": [
+          "",
+          "arrow"
+        ],
+        "color": "#e5484d",
+        "id": "a14"
+      },
+      {
+        "type": "speech",
+        "text": "الميل يساوي ثلاثة.",
+        "id": "a15"
+      },
+      {
+        "type": "wb_draw_line",
+        "startX": 545,
+        "startY": 285,
+        "endX": 620,
+        "endY": 60,
+        "points": [
+          "",
+          ""
+        ],
+        "color": "#333333",
+        "id": "a16"
+      },
+      {
+        "type": "speech",
+        "text": "نصل النقطتين بخط مستقيم.",
+        "id": "a17"
+      }
+    ],
+    "codes": [],
+    "out": [
+      {
+        "type": "spotlight",
+        "elementId": "text_rule",
+        "id": "a0"
+      },
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a1"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_open"
+      },
+      {
+        "latex": "y = 3x + 8",
+        "x": 60,
+        "y": 40,
+        "width": 400,
+        "height": 80,
+        "elementId": "wb_1",
+        "id": "<minted>",
+        "type": "wb_draw_latex"
+      },
+      {
+        "type": "speech",
+        "text": "المعادلة واي تساوي ثلاثة إكس زائد ثمانية.",
+        "id": "a3"
+      },
+      {
+        "startX": 520,
+        "startY": 480,
+        "endX": 960,
+        "endY": 480,
+        "width": 2,
+        "style": "solid",
+        "points": [
+          "",
+          "arrow"
+        ],
+        "color": "#333333",
+        "elementId": "wb_2",
+        "id": "<minted>",
+        "type": "wb_draw_line"
+      },
+      {
+        "startX": 560,
+        "startY": 500,
+        "endX": 560,
+        "endY": 40,
+        "width": 2,
+        "style": "solid",
+        "points": [
+          "",
+          "arrow"
+        ],
+        "color": "#333333",
+        "elementId": "wb_3",
+        "id": "<minted>",
+        "type": "wb_draw_line"
+      },
+      {
+        "type": "speech",
+        "text": "نرسم المحورين.",
+        "id": "a6"
+      },
+      {
+        "shape": "circle",
+        "x": 555,
+        "y": 235,
+        "width": 10,
+        "height": 10,
+        "fillColor": "#1f6feb",
+        "elementId": "wb_4",
+        "id": "<minted>",
+        "type": "wb_draw_shape"
+      },
+      {
+        "content": "(0، 8)",
+        "x": 575,
+        "y": 225,
+        "width": 120,
+        "height": 40,
+        "fontSize": 24,
+        "elementId": "wb_5",
+        "id": "<minted>",
+        "type": "wb_draw_text"
+      },
+      {
+        "type": "speech",
+        "text": "نعوّض إكس بصفر فنجد واي يساوي ثمانية.",
+        "id": "a9"
+      },
+      {
+        "shape": "circle",
+        "x": 585,
+        "y": 175,
+        "width": 10,
+        "height": 10,
+        "fillColor": "#1f6feb",
+        "elementId": "wb_6",
+        "id": "<minted>",
+        "type": "wb_draw_shape"
+      },
+      {
+        "content": "(1، 11)",
+        "x": 605,
+        "y": 165,
+        "width": 120,
+        "height": 40,
+        "fontSize": 24,
+        "elementId": "wb_7",
+        "id": "<minted>",
+        "type": "wb_draw_text"
+      },
+      {
+        "type": "speech",
+        "text": "ونعوّض إكس بواحد فنجد واي يساوي أحد عشر.",
+        "id": "a12"
+      },
+      {
+        "startX": 560,
+        "startY": 240,
+        "endX": 590,
+        "endY": 240,
+        "width": 2,
+        "style": "solid",
+        "points": [
+          "",
+          "arrow"
+        ],
+        "color": "#e5484d",
+        "elementId": "wb_8",
+        "id": "<minted>",
+        "type": "wb_draw_line"
+      },
+      {
+        "startX": 590,
+        "startY": 240,
+        "endX": 590,
+        "endY": 150,
+        "width": 2,
+        "style": "solid",
+        "points": [
+          "",
+          "arrow"
+        ],
+        "color": "#e5484d",
+        "elementId": "wb_9",
+        "id": "<minted>",
+        "type": "wb_draw_line"
+      },
+      {
+        "type": "speech",
+        "text": "الميل يساوي ثلاثة.",
+        "id": "a15"
+      },
+      {
+        "startX": 545,
+        "startY": 285,
+        "endX": 620,
+        "endY": 60,
+        "width": 2,
+        "style": "solid",
+        "points": [
+          "",
+          ""
+        ],
+        "color": "#333333",
+        "elementId": "wb_10",
+        "id": "<minted>",
+        "type": "wb_draw_line"
+      },
+      {
+        "type": "speech",
+        "text": "نصل النقطتين بخط مستقيم.",
+        "id": "a17"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_clear"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_close"
+      }
+    ]
+  },
+  {
+    "id": "F-GRAPH-02",
+    "input": [
+      {
+        "type": "spotlight",
+        "elementId": "text_rule",
+        "id": "a0"
+      },
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a1"
+      },
+      {
+        "type": "wb_draw_latex",
+        "latex": "y = 3x + 8",
+        "x": 60,
+        "y": 40,
+        "id": "a2"
+      },
+      {
+        "type": "speech",
+        "text": "المعادلة واي تساوي ثلاثة إكس زائد ثمانية.",
+        "id": "a3"
+      },
+      {
+        "type": "wb_draw_line",
+        "startX": 520,
+        "startY": 480,
+        "endX": 960,
+        "endY": 480,
+        "points": [
+          "",
+          "arrow"
+        ],
+        "color": "#333333",
+        "id": "a4"
+      },
+      {
+        "type": "wb_draw_line",
+        "startX": 560,
+        "startY": 500,
+        "endX": 560,
+        "endY": 40,
+        "points": [
+          "",
+          "arrow"
+        ],
+        "color": "#333333",
+        "id": "a5"
+      },
+      {
+        "type": "speech",
+        "text": "نرسم المحورين.",
+        "id": "a6"
+      },
+      {
+        "type": "wb_draw_shape",
+        "shape": "circle",
+        "x": 555,
+        "y": 235,
+        "width": 10,
+        "height": 10,
+        "fillColor": "#1f6feb",
+        "id": "a7"
+      },
+      {
+        "type": "wb_draw_text",
+        "content": "(0، 8)",
+        "x": 575,
+        "y": 225,
+        "width": 120,
+        "height": 40,
+        "fontSize": 24,
+        "id": "a8"
+      },
+      {
+        "type": "speech",
+        "text": "نعوّض إكس بصفر فنجد واي يساوي ثمانية.",
+        "id": "a9"
+      },
+      {
+        "type": "wb_draw_shape",
+        "shape": "circle",
+        "x": 585,
+        "y": 115,
+        "width": 10,
+        "height": 10,
+        "fillColor": "#1f6feb",
+        "id": "a10"
+      },
+      {
+        "type": "wb_draw_text",
+        "content": "(1، 12)",
+        "x": 605,
+        "y": 105,
+        "width": 120,
+        "height": 40,
+        "fontSize": 24,
+        "id": "a11"
+      },
+      {
+        "type": "speech",
+        "text": "ونعوّض إكس بواحد فنجد واي يساوي أحد عشر.",
+        "id": "a12"
+      },
+      {
+        "type": "wb_draw_line",
+        "startX": 560,
+        "startY": 240,
+        "endX": 590,
+        "endY": 240,
+        "points": [
+          "",
+          "arrow"
+        ],
+        "color": "#e5484d",
+        "id": "a13"
+      },
+      {
+        "type": "wb_draw_line",
+        "startX": 590,
+        "startY": 240,
+        "endX": 590,
+        "endY": 120,
+        "points": [
+          "",
+          "arrow"
+        ],
+        "color": "#e5484d",
+        "id": "a14"
+      },
+      {
+        "type": "speech",
+        "text": "الميل يساوي ثلاثة.",
+        "id": "a15"
+      },
+      {
+        "type": "wb_draw_line",
+        "startX": 545,
+        "startY": 300,
+        "endX": 605,
+        "endY": 60,
+        "points": [
+          "",
+          ""
+        ],
+        "color": "#333333",
+        "id": "a16"
+      },
+      {
+        "type": "speech",
+        "text": "نصل النقطتين بخط مستقيم.",
+        "id": "a17"
+      }
+    ],
+    "codes": [],
+    "out": [
+      {
+        "type": "spotlight",
+        "elementId": "text_rule",
+        "id": "a0"
+      },
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a1"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_open"
+      },
+      {
+        "latex": "y = 3x + 8",
+        "x": 60,
+        "y": 40,
+        "width": 400,
+        "height": 80,
+        "elementId": "wb_1",
+        "id": "<minted>",
+        "type": "wb_draw_latex"
+      },
+      {
+        "type": "speech",
+        "text": "المعادلة واي تساوي ثلاثة إكس زائد ثمانية.",
+        "id": "a3"
+      },
+      {
+        "startX": 520,
+        "startY": 480,
+        "endX": 960,
+        "endY": 480,
+        "width": 2,
+        "style": "solid",
+        "points": [
+          "",
+          "arrow"
+        ],
+        "color": "#333333",
+        "elementId": "wb_2",
+        "id": "<minted>",
+        "type": "wb_draw_line"
+      },
+      {
+        "startX": 560,
+        "startY": 500,
+        "endX": 560,
+        "endY": 40,
+        "width": 2,
+        "style": "solid",
+        "points": [
+          "",
+          "arrow"
+        ],
+        "color": "#333333",
+        "elementId": "wb_3",
+        "id": "<minted>",
+        "type": "wb_draw_line"
+      },
+      {
+        "type": "speech",
+        "text": "نرسم المحورين.",
+        "id": "a6"
+      },
+      {
+        "shape": "circle",
+        "x": 555,
+        "y": 235,
+        "width": 10,
+        "height": 10,
+        "fillColor": "#1f6feb",
+        "elementId": "wb_4",
+        "id": "<minted>",
+        "type": "wb_draw_shape"
+      },
+      {
+        "content": "(0، 8)",
+        "x": 575,
+        "y": 225,
+        "width": 120,
+        "height": 40,
+        "fontSize": 24,
+        "elementId": "wb_5",
+        "id": "<minted>",
+        "type": "wb_draw_text"
+      },
+      {
+        "type": "speech",
+        "text": "نعوّض إكس بصفر فنجد واي يساوي ثمانية.",
+        "id": "a9"
+      },
+      {
+        "shape": "circle",
+        "x": 585,
+        "y": 115,
+        "width": 10,
+        "height": 10,
+        "fillColor": "#1f6feb",
+        "elementId": "wb_6",
+        "id": "<minted>",
+        "type": "wb_draw_shape"
+      },
+      {
+        "content": "(1، 12)",
+        "x": 605,
+        "y": 105,
+        "width": 120,
+        "height": 40,
+        "fontSize": 24,
+        "elementId": "wb_7",
+        "id": "<minted>",
+        "type": "wb_draw_text"
+      },
+      {
+        "type": "speech",
+        "text": "ونعوّض إكس بواحد فنجد واي يساوي أحد عشر.",
+        "id": "a12"
+      },
+      {
+        "startX": 560,
+        "startY": 240,
+        "endX": 590,
+        "endY": 240,
+        "width": 2,
+        "style": "solid",
+        "points": [
+          "",
+          "arrow"
+        ],
+        "color": "#e5484d",
+        "elementId": "wb_8",
+        "id": "<minted>",
+        "type": "wb_draw_line"
+      },
+      {
+        "startX": 590,
+        "startY": 240,
+        "endX": 590,
+        "endY": 120,
+        "width": 2,
+        "style": "solid",
+        "points": [
+          "",
+          "arrow"
+        ],
+        "color": "#e5484d",
+        "elementId": "wb_9",
+        "id": "<minted>",
+        "type": "wb_draw_line"
+      },
+      {
+        "type": "speech",
+        "text": "الميل يساوي ثلاثة.",
+        "id": "a15"
+      },
+      {
+        "startX": 545,
+        "startY": 300,
+        "endX": 605,
+        "endY": 60,
+        "width": 2,
+        "style": "solid",
+        "points": [
+          "",
+          ""
+        ],
+        "color": "#333333",
+        "elementId": "wb_10",
+        "id": "<minted>",
+        "type": "wb_draw_line"
+      },
+      {
+        "type": "speech",
+        "text": "نصل النقطتين بخط مستقيم.",
+        "id": "a17"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_clear"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_close"
+      }
+    ]
+  },
+  {
+    "id": "F-GRAPH-03",
+    "input": [
+      {
+        "type": "spotlight",
+        "elementId": "text_rule",
+        "id": "a0"
+      },
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a1"
+      },
+      {
+        "type": "wb_draw_latex",
+        "latex": "y = 3x + 8",
+        "x": 60,
+        "y": 40,
+        "id": "a2"
+      },
+      {
+        "type": "speech",
+        "text": "المعادلة واي تساوي ثلاثة إكس زائد ثمانية.",
+        "id": "a3"
+      },
+      {
+        "type": "wb_draw_line",
+        "startX": 520,
+        "startY": 480,
+        "endX": 960,
+        "endY": 480,
+        "points": [
+          "",
+          "arrow"
+        ],
+        "color": "#333333",
+        "id": "a4"
+      },
+      {
+        "type": "wb_draw_line",
+        "startX": 560,
+        "startY": 500,
+        "endX": 560,
+        "endY": 40,
+        "points": [
+          "",
+          "arrow"
+        ],
+        "color": "#333333",
+        "id": "a5"
+      },
+      {
+        "type": "speech",
+        "text": "نرسم المحورين.",
+        "id": "a6"
+      },
+      {
+        "type": "wb_draw_shape",
+        "shape": "circle",
+        "x": 555,
+        "y": 235,
+        "width": 10,
+        "height": 10,
+        "fillColor": "#1f6feb",
+        "id": "a7"
+      },
+      {
+        "type": "wb_draw_text",
+        "content": "(0، 8)",
+        "x": 575,
+        "y": 225,
+        "width": 120,
+        "height": 40,
+        "fontSize": 24,
+        "id": "a8"
+      },
+      {
+        "type": "speech",
+        "text": "نعوّض إكس بصفر فنجد واي يساوي ثمانية.",
+        "id": "a9"
+      },
+      {
+        "type": "wb_draw_shape",
+        "shape": "circle",
+        "x": 585,
+        "y": 145,
+        "width": 10,
+        "height": 10,
+        "fillColor": "#1f6feb",
+        "id": "a10"
+      },
+      {
+        "type": "wb_draw_text",
+        "content": "(1، 11)",
+        "x": 605,
+        "y": 135,
+        "width": 120,
+        "height": 40,
+        "fontSize": 24,
+        "id": "a11"
+      },
+      {
+        "type": "speech",
+        "text": "ونعوّض إكس بواحد فنجد واي يساوي أحد عشر.",
+        "id": "a12"
+      },
+      {
+        "type": "wb_draw_line",
+        "startX": 560,
+        "startY": 240,
+        "endX": 590,
+        "endY": 240,
+        "points": [
+          "",
+          "arrow"
+        ],
+        "color": "#e5484d",
+        "id": "a13"
+      },
+      {
+        "type": "wb_draw_line",
+        "startX": 590,
+        "startY": 240,
+        "endX": 590,
+        "endY": 180,
+        "points": [
+          "",
+          "arrow"
+        ],
+        "color": "#e5484d",
+        "id": "a14"
+      },
+      {
+        "type": "speech",
+        "text": "الميل يساوي ثلاثة.",
+        "id": "a15"
+      },
+      {
+        "type": "wb_draw_line",
+        "startX": 545,
+        "startY": 285,
+        "endX": 620,
+        "endY": 60,
+        "points": [
+          "",
+          ""
+        ],
+        "color": "#333333",
+        "id": "a16"
+      },
+      {
+        "type": "speech",
+        "text": "نصل النقطتين بخط مستقيم.",
+        "id": "a17"
+      }
+    ],
+    "codes": [],
+    "out": [
+      {
+        "type": "spotlight",
+        "elementId": "text_rule",
+        "id": "a0"
+      },
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a1"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_open"
+      },
+      {
+        "latex": "y = 3x + 8",
+        "x": 60,
+        "y": 40,
+        "width": 400,
+        "height": 80,
+        "elementId": "wb_1",
+        "id": "<minted>",
+        "type": "wb_draw_latex"
+      },
+      {
+        "type": "speech",
+        "text": "المعادلة واي تساوي ثلاثة إكس زائد ثمانية.",
+        "id": "a3"
+      },
+      {
+        "startX": 520,
+        "startY": 480,
+        "endX": 960,
+        "endY": 480,
+        "width": 2,
+        "style": "solid",
+        "points": [
+          "",
+          "arrow"
+        ],
+        "color": "#333333",
+        "elementId": "wb_2",
+        "id": "<minted>",
+        "type": "wb_draw_line"
+      },
+      {
+        "startX": 560,
+        "startY": 500,
+        "endX": 560,
+        "endY": 40,
+        "width": 2,
+        "style": "solid",
+        "points": [
+          "",
+          "arrow"
+        ],
+        "color": "#333333",
+        "elementId": "wb_3",
+        "id": "<minted>",
+        "type": "wb_draw_line"
+      },
+      {
+        "type": "speech",
+        "text": "نرسم المحورين.",
+        "id": "a6"
+      },
+      {
+        "shape": "circle",
+        "x": 555,
+        "y": 235,
+        "width": 10,
+        "height": 10,
+        "fillColor": "#1f6feb",
+        "elementId": "wb_4",
+        "id": "<minted>",
+        "type": "wb_draw_shape"
+      },
+      {
+        "content": "(0، 8)",
+        "x": 575,
+        "y": 225,
+        "width": 120,
+        "height": 40,
+        "fontSize": 24,
+        "elementId": "wb_5",
+        "id": "<minted>",
+        "type": "wb_draw_text"
+      },
+      {
+        "type": "speech",
+        "text": "نعوّض إكس بصفر فنجد واي يساوي ثمانية.",
+        "id": "a9"
+      },
+      {
+        "shape": "circle",
+        "x": 585,
+        "y": 145,
+        "width": 10,
+        "height": 10,
+        "fillColor": "#1f6feb",
+        "elementId": "wb_6",
+        "id": "<minted>",
+        "type": "wb_draw_shape"
+      },
+      {
+        "content": "(1، 11)",
+        "x": 605,
+        "y": 135,
+        "width": 120,
+        "height": 40,
+        "fontSize": 24,
+        "elementId": "wb_7",
+        "id": "<minted>",
+        "type": "wb_draw_text"
+      },
+      {
+        "type": "speech",
+        "text": "ونعوّض إكس بواحد فنجد واي يساوي أحد عشر.",
+        "id": "a12"
+      },
+      {
+        "startX": 560,
+        "startY": 240,
+        "endX": 590,
+        "endY": 240,
+        "width": 2,
+        "style": "solid",
+        "points": [
+          "",
+          "arrow"
+        ],
+        "color": "#e5484d",
+        "elementId": "wb_8",
+        "id": "<minted>",
+        "type": "wb_draw_line"
+      },
+      {
+        "startX": 590,
+        "startY": 240,
+        "endX": 590,
+        "endY": 180,
+        "width": 2,
+        "style": "solid",
+        "points": [
+          "",
+          "arrow"
+        ],
+        "color": "#e5484d",
+        "elementId": "wb_9",
+        "id": "<minted>",
+        "type": "wb_draw_line"
+      },
+      {
+        "type": "speech",
+        "text": "الميل يساوي ثلاثة.",
+        "id": "a15"
+      },
+      {
+        "startX": 545,
+        "startY": 285,
+        "endX": 620,
+        "endY": 60,
+        "width": 2,
+        "style": "solid",
+        "points": [
+          "",
+          ""
+        ],
+        "color": "#333333",
+        "elementId": "wb_10",
+        "id": "<minted>",
+        "type": "wb_draw_line"
+      },
+      {
+        "type": "speech",
+        "text": "نصل النقطتين بخط مستقيم.",
+        "id": "a17"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_clear"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_close"
+      }
+    ]
+  },
+  {
+    "id": "F-GRAPH-04",
+    "input": [
+      {
+        "type": "spotlight",
+        "elementId": "text_rule",
+        "id": "a0"
+      },
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a1"
+      },
+      {
+        "type": "wb_draw_latex",
+        "latex": "y = 3x + 8",
+        "x": 60,
+        "y": 40,
+        "id": "a2"
+      },
+      {
+        "type": "speech",
+        "text": "المعادلة واي تساوي ثلاثة إكس زائد ثمانية.",
+        "id": "a3"
+      },
+      {
+        "type": "wb_draw_line",
+        "startX": 520,
+        "startY": 480,
+        "endX": 960,
+        "endY": 480,
+        "points": [
+          "",
+          "arrow"
+        ],
+        "color": "#333333",
+        "id": "a4"
+      },
+      {
+        "type": "wb_draw_line",
+        "startX": 560,
+        "startY": 500,
+        "endX": 560,
+        "endY": 40,
+        "points": [
+          "",
+          "arrow"
+        ],
+        "color": "#333333",
+        "id": "a5"
+      },
+      {
+        "type": "speech",
+        "text": "نرسم المحورين.",
+        "id": "a6"
+      },
+      {
+        "type": "wb_draw_shape",
+        "shape": "circle",
+        "x": 555,
+        "y": 235,
+        "width": 10,
+        "height": 10,
+        "fillColor": "#1f6feb",
+        "id": "a7"
+      },
+      {
+        "type": "wb_draw_text",
+        "content": "(0، 8)",
+        "x": 575,
+        "y": 225,
+        "width": 120,
+        "height": 40,
+        "fontSize": 24,
+        "id": "a8"
+      },
+      {
+        "type": "speech",
+        "text": "نعوّض إكس بصفر فنجد واي يساوي ثمانية.",
+        "id": "a9"
+      },
+      {
+        "type": "wb_draw_shape",
+        "shape": "circle",
+        "x": 585,
+        "y": 145,
+        "width": 10,
+        "height": 10,
+        "fillColor": "#1f6feb",
+        "id": "a10"
+      },
+      {
+        "type": "wb_draw_text",
+        "content": "(1، 11)",
+        "x": 605,
+        "y": 135,
+        "width": 120,
+        "height": 40,
+        "fontSize": 24,
+        "id": "a11"
+      },
+      {
+        "type": "speech",
+        "text": "ونعوّض إكس بواحد فنجد واي يساوي أحد عشر.",
+        "id": "a12"
+      },
+      {
+        "type": "wb_draw_line",
+        "startX": 560,
+        "startY": 240,
+        "endX": 590,
+        "endY": 240,
+        "points": [
+          "",
+          "arrow"
+        ],
+        "color": "#e5484d",
+        "id": "a13"
+      },
+      {
+        "type": "wb_draw_line",
+        "startX": 590,
+        "startY": 240,
+        "endX": 590,
+        "endY": 150,
+        "points": [
+          "",
+          "arrow"
+        ],
+        "color": "#e5484d",
+        "id": "a14"
+      },
+      {
+        "type": "speech",
+        "text": "الميل يساوي ثلاثة.",
+        "id": "a15"
+      },
+      {
+        "type": "wb_draw_line",
+        "startX": 545,
+        "startY": 270,
+        "endX": 620,
+        "endY": 120,
+        "points": [
+          "",
+          ""
+        ],
+        "color": "#333333",
+        "id": "a16"
+      },
+      {
+        "type": "speech",
+        "text": "نصل النقطتين بخط مستقيم.",
+        "id": "a17"
+      }
+    ],
+    "codes": [],
+    "out": [
+      {
+        "type": "spotlight",
+        "elementId": "text_rule",
+        "id": "a0"
+      },
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a1"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_open"
+      },
+      {
+        "latex": "y = 3x + 8",
+        "x": 60,
+        "y": 40,
+        "width": 400,
+        "height": 80,
+        "elementId": "wb_1",
+        "id": "<minted>",
+        "type": "wb_draw_latex"
+      },
+      {
+        "type": "speech",
+        "text": "المعادلة واي تساوي ثلاثة إكس زائد ثمانية.",
+        "id": "a3"
+      },
+      {
+        "startX": 520,
+        "startY": 480,
+        "endX": 960,
+        "endY": 480,
+        "width": 2,
+        "style": "solid",
+        "points": [
+          "",
+          "arrow"
+        ],
+        "color": "#333333",
+        "elementId": "wb_2",
+        "id": "<minted>",
+        "type": "wb_draw_line"
+      },
+      {
+        "startX": 560,
+        "startY": 500,
+        "endX": 560,
+        "endY": 40,
+        "width": 2,
+        "style": "solid",
+        "points": [
+          "",
+          "arrow"
+        ],
+        "color": "#333333",
+        "elementId": "wb_3",
+        "id": "<minted>",
+        "type": "wb_draw_line"
+      },
+      {
+        "type": "speech",
+        "text": "نرسم المحورين.",
+        "id": "a6"
+      },
+      {
+        "shape": "circle",
+        "x": 555,
+        "y": 235,
+        "width": 10,
+        "height": 10,
+        "fillColor": "#1f6feb",
+        "elementId": "wb_4",
+        "id": "<minted>",
+        "type": "wb_draw_shape"
+      },
+      {
+        "content": "(0، 8)",
+        "x": 575,
+        "y": 225,
+        "width": 120,
+        "height": 40,
+        "fontSize": 24,
+        "elementId": "wb_5",
+        "id": "<minted>",
+        "type": "wb_draw_text"
+      },
+      {
+        "type": "speech",
+        "text": "نعوّض إكس بصفر فنجد واي يساوي ثمانية.",
+        "id": "a9"
+      },
+      {
+        "shape": "circle",
+        "x": 585,
+        "y": 145,
+        "width": 10,
+        "height": 10,
+        "fillColor": "#1f6feb",
+        "elementId": "wb_6",
+        "id": "<minted>",
+        "type": "wb_draw_shape"
+      },
+      {
+        "content": "(1، 11)",
+        "x": 605,
+        "y": 135,
+        "width": 120,
+        "height": 40,
+        "fontSize": 24,
+        "elementId": "wb_7",
+        "id": "<minted>",
+        "type": "wb_draw_text"
+      },
+      {
+        "type": "speech",
+        "text": "ونعوّض إكس بواحد فنجد واي يساوي أحد عشر.",
+        "id": "a12"
+      },
+      {
+        "startX": 560,
+        "startY": 240,
+        "endX": 590,
+        "endY": 240,
+        "width": 2,
+        "style": "solid",
+        "points": [
+          "",
+          "arrow"
+        ],
+        "color": "#e5484d",
+        "elementId": "wb_8",
+        "id": "<minted>",
+        "type": "wb_draw_line"
+      },
+      {
+        "startX": 590,
+        "startY": 240,
+        "endX": 590,
+        "endY": 150,
+        "width": 2,
+        "style": "solid",
+        "points": [
+          "",
+          "arrow"
+        ],
+        "color": "#e5484d",
+        "elementId": "wb_9",
+        "id": "<minted>",
+        "type": "wb_draw_line"
+      },
+      {
+        "type": "speech",
+        "text": "الميل يساوي ثلاثة.",
+        "id": "a15"
+      },
+      {
+        "startX": 545,
+        "startY": 270,
+        "endX": 620,
+        "endY": 120,
+        "width": 2,
+        "style": "solid",
+        "points": [
+          "",
+          ""
+        ],
+        "color": "#333333",
+        "elementId": "wb_10",
+        "id": "<minted>",
+        "type": "wb_draw_line"
+      },
+      {
+        "type": "speech",
+        "text": "نصل النقطتين بخط مستقيم.",
+        "id": "a17"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_clear"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_close"
+      }
+    ]
+  },
+  {
+    "id": "U-GRAPH-01",
+    "input": [
+      {
+        "type": "spotlight",
+        "elementId": "text_rule",
+        "id": "a0"
+      },
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a1"
+      },
+      {
+        "type": "wb_draw_latex",
+        "latex": "y = 3x + 8",
+        "x": 60,
+        "y": 40,
+        "id": "a2"
+      },
+      {
+        "type": "speech",
+        "text": "المعادلة واي تساوي ثلاثة إكس زائد ثمانية.",
+        "id": "a3"
+      },
+      {
+        "type": "wb_draw_shape",
+        "shape": "circle",
+        "x": 555,
+        "y": 235,
+        "width": 10,
+        "height": 10,
+        "fillColor": "#1f6feb",
+        "id": "a4"
+      },
+      {
+        "type": "wb_draw_text",
+        "content": "(0، 8)",
+        "x": 575,
+        "y": 225,
+        "width": 120,
+        "height": 40,
+        "fontSize": 24,
+        "id": "a5"
+      },
+      {
+        "type": "speech",
+        "text": "نعوّض إكس بصفر فنجد واي يساوي ثمانية.",
+        "id": "a6"
+      },
+      {
+        "type": "wb_draw_shape",
+        "shape": "circle",
+        "x": 585,
+        "y": 145,
+        "width": 10,
+        "height": 10,
+        "fillColor": "#1f6feb",
+        "id": "a7"
+      },
+      {
+        "type": "wb_draw_text",
+        "content": "(1، 11)",
+        "x": 605,
+        "y": 135,
+        "width": 120,
+        "height": 40,
+        "fontSize": 24,
+        "id": "a8"
+      },
+      {
+        "type": "speech",
+        "text": "ونعوّض إكس بواحد فنجد واي يساوي أحد عشر.",
+        "id": "a9"
+      },
+      {
+        "type": "wb_draw_line",
+        "startX": 560,
+        "startY": 240,
+        "endX": 590,
+        "endY": 240,
+        "points": [
+          "",
+          "arrow"
+        ],
+        "color": "#e5484d",
+        "id": "a10"
+      },
+      {
+        "type": "wb_draw_line",
+        "startX": 590,
+        "startY": 240,
+        "endX": 590,
+        "endY": 150,
+        "points": [
+          "",
+          "arrow"
+        ],
+        "color": "#e5484d",
+        "id": "a11"
+      },
+      {
+        "type": "speech",
+        "text": "الميل يساوي ثلاثة.",
+        "id": "a12"
+      },
+      {
+        "type": "wb_draw_line",
+        "startX": 545,
+        "startY": 285,
+        "endX": 620,
+        "endY": 60,
+        "points": [
+          "",
+          ""
+        ],
+        "color": "#333333",
+        "id": "a13"
+      },
+      {
+        "type": "speech",
+        "text": "نصل النقطتين بخط مستقيم.",
+        "id": "a14"
+      }
+    ],
+    "codes": [],
+    "out": [
+      {
+        "type": "spotlight",
+        "elementId": "text_rule",
+        "id": "a0"
+      },
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a1"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_open"
+      },
+      {
+        "latex": "y = 3x + 8",
+        "x": 60,
+        "y": 40,
+        "width": 400,
+        "height": 80,
+        "elementId": "wb_1",
+        "id": "<minted>",
+        "type": "wb_draw_latex"
+      },
+      {
+        "type": "speech",
+        "text": "المعادلة واي تساوي ثلاثة إكس زائد ثمانية.",
+        "id": "a3"
+      },
+      {
+        "shape": "circle",
+        "x": 555,
+        "y": 235,
+        "width": 10,
+        "height": 10,
+        "fillColor": "#1f6feb",
+        "elementId": "wb_2",
+        "id": "<minted>",
+        "type": "wb_draw_shape"
+      },
+      {
+        "content": "(0، 8)",
+        "x": 575,
+        "y": 225,
+        "width": 120,
+        "height": 40,
+        "fontSize": 24,
+        "elementId": "wb_3",
+        "id": "<minted>",
+        "type": "wb_draw_text"
+      },
+      {
+        "type": "speech",
+        "text": "نعوّض إكس بصفر فنجد واي يساوي ثمانية.",
+        "id": "a6"
+      },
+      {
+        "shape": "circle",
+        "x": 585,
+        "y": 145,
+        "width": 10,
+        "height": 10,
+        "fillColor": "#1f6feb",
+        "elementId": "wb_4",
+        "id": "<minted>",
+        "type": "wb_draw_shape"
+      },
+      {
+        "content": "(1، 11)",
+        "x": 605,
+        "y": 135,
+        "width": 120,
+        "height": 40,
+        "fontSize": 24,
+        "elementId": "wb_5",
+        "id": "<minted>",
+        "type": "wb_draw_text"
+      },
+      {
+        "type": "speech",
+        "text": "ونعوّض إكس بواحد فنجد واي يساوي أحد عشر.",
+        "id": "a9"
+      },
+      {
+        "startX": 560,
+        "startY": 240,
+        "endX": 590,
+        "endY": 240,
+        "width": 2,
+        "style": "solid",
+        "points": [
+          "",
+          "arrow"
+        ],
+        "color": "#e5484d",
+        "elementId": "wb_6",
+        "id": "<minted>",
+        "type": "wb_draw_line"
+      },
+      {
+        "startX": 590,
+        "startY": 240,
+        "endX": 590,
+        "endY": 150,
+        "width": 2,
+        "style": "solid",
+        "points": [
+          "",
+          "arrow"
+        ],
+        "color": "#e5484d",
+        "elementId": "wb_7",
+        "id": "<minted>",
+        "type": "wb_draw_line"
+      },
+      {
+        "type": "speech",
+        "text": "الميل يساوي ثلاثة.",
+        "id": "a12"
+      },
+      {
+        "startX": 545,
+        "startY": 285,
+        "endX": 620,
+        "endY": 60,
+        "width": 2,
+        "style": "solid",
+        "points": [
+          "",
+          ""
+        ],
+        "color": "#333333",
+        "elementId": "wb_8",
+        "id": "<minted>",
+        "type": "wb_draw_line"
+      },
+      {
+        "type": "speech",
+        "text": "نصل النقطتين بخط مستقيم.",
+        "id": "a14"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_clear"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_close"
+      }
+    ]
+  },
+  {
+    "id": "N-GRAPH-02",
+    "input": [
+      {
+        "type": "spotlight",
+        "elementId": "text_rule",
+        "id": "a0"
+      },
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a1"
+      },
+      {
+        "type": "wb_draw_latex",
+        "latex": "y = 3x + 8",
+        "x": 60,
+        "y": 40,
+        "id": "a2"
+      },
+      {
+        "type": "speech",
+        "text": "المعادلة واي تساوي ثلاثة إكس زائد ثمانية.",
+        "id": "a3"
+      },
+      {
+        "type": "wb_draw_line",
+        "startX": 520,
+        "startY": 480,
+        "endX": 960,
+        "endY": 480,
+        "points": [
+          "",
+          "arrow"
+        ],
+        "color": "#333333",
+        "id": "a4"
+      },
+      {
+        "type": "wb_draw_line",
+        "startX": 560,
+        "startY": 500,
+        "endX": 560,
+        "endY": 40,
+        "points": [
+          "",
+          "arrow"
+        ],
+        "color": "#333333",
+        "id": "a5"
+      },
+      {
+        "type": "speech",
+        "text": "نرسم المحورين.",
+        "id": "a6"
+      },
+      {
+        "type": "wb_draw_shape",
+        "shape": "circle",
+        "x": 555,
+        "y": 235,
+        "width": 10,
+        "height": 10,
+        "fillColor": "#1f6feb",
+        "id": "a7"
+      },
+      {
+        "type": "wb_draw_text",
+        "content": "(٠، ٨)",
+        "x": 575,
+        "y": 225,
+        "width": 120,
+        "height": 40,
+        "fontSize": 24,
+        "id": "a8"
+      },
+      {
+        "type": "speech",
+        "text": "نعوّض إكس بصفر فنجد واي يساوي ثمانية.",
+        "id": "a9"
+      },
+      {
+        "type": "wb_draw_shape",
+        "shape": "circle",
+        "x": 585,
+        "y": 145,
+        "width": 10,
+        "height": 10,
+        "fillColor": "#1f6feb",
+        "id": "a10"
+      },
+      {
+        "type": "wb_draw_text",
+        "content": "(١، ١١)",
+        "x": 605,
+        "y": 135,
+        "width": 120,
+        "height": 40,
+        "fontSize": 24,
+        "id": "a11"
+      },
+      {
+        "type": "speech",
+        "text": "ونعوّض إكس بواحد فنجد واي يساوي أحد عشر.",
+        "id": "a12"
+      },
+      {
+        "type": "wb_draw_line",
+        "startX": 560,
+        "startY": 240,
+        "endX": 590,
+        "endY": 240,
+        "points": [
+          "",
+          "arrow"
+        ],
+        "color": "#e5484d",
+        "id": "a13"
+      },
+      {
+        "type": "wb_draw_line",
+        "startX": 590,
+        "startY": 240,
+        "endX": 590,
+        "endY": 150,
+        "points": [
+          "",
+          "arrow"
+        ],
+        "color": "#e5484d",
+        "id": "a14"
+      },
+      {
+        "type": "speech",
+        "text": "الميل يساوي ثلاثة.",
+        "id": "a15"
+      },
+      {
+        "type": "wb_draw_line",
+        "startX": 545,
+        "startY": 285,
+        "endX": 620,
+        "endY": 60,
+        "points": [
+          "",
+          ""
+        ],
+        "color": "#333333",
+        "id": "a16"
+      },
+      {
+        "type": "speech",
+        "text": "نصل النقطتين بخط مستقيم.",
+        "id": "a17"
+      }
+    ],
+    "codes": [],
+    "out": [
+      {
+        "type": "spotlight",
+        "elementId": "text_rule",
+        "id": "a0"
+      },
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a1"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_open"
+      },
+      {
+        "latex": "y = 3x + 8",
+        "x": 60,
+        "y": 40,
+        "width": 400,
+        "height": 80,
+        "elementId": "wb_1",
+        "id": "<minted>",
+        "type": "wb_draw_latex"
+      },
+      {
+        "type": "speech",
+        "text": "المعادلة واي تساوي ثلاثة إكس زائد ثمانية.",
+        "id": "a3"
+      },
+      {
+        "startX": 520,
+        "startY": 480,
+        "endX": 960,
+        "endY": 480,
+        "width": 2,
+        "style": "solid",
+        "points": [
+          "",
+          "arrow"
+        ],
+        "color": "#333333",
+        "elementId": "wb_2",
+        "id": "<minted>",
+        "type": "wb_draw_line"
+      },
+      {
+        "startX": 560,
+        "startY": 500,
+        "endX": 560,
+        "endY": 40,
+        "width": 2,
+        "style": "solid",
+        "points": [
+          "",
+          "arrow"
+        ],
+        "color": "#333333",
+        "elementId": "wb_3",
+        "id": "<minted>",
+        "type": "wb_draw_line"
+      },
+      {
+        "type": "speech",
+        "text": "نرسم المحورين.",
+        "id": "a6"
+      },
+      {
+        "shape": "circle",
+        "x": 555,
+        "y": 235,
+        "width": 10,
+        "height": 10,
+        "fillColor": "#1f6feb",
+        "elementId": "wb_4",
+        "id": "<minted>",
+        "type": "wb_draw_shape"
+      },
+      {
+        "content": "(٠، ٨)",
+        "x": 575,
+        "y": 225,
+        "width": 120,
+        "height": 40,
+        "fontSize": 24,
+        "elementId": "wb_5",
+        "id": "<minted>",
+        "type": "wb_draw_text"
+      },
+      {
+        "type": "speech",
+        "text": "نعوّض إكس بصفر فنجد واي يساوي ثمانية.",
+        "id": "a9"
+      },
+      {
+        "shape": "circle",
+        "x": 585,
+        "y": 145,
+        "width": 10,
+        "height": 10,
+        "fillColor": "#1f6feb",
+        "elementId": "wb_6",
+        "id": "<minted>",
+        "type": "wb_draw_shape"
+      },
+      {
+        "content": "(١، ١١)",
+        "x": 605,
+        "y": 135,
+        "width": 120,
+        "height": 40,
+        "fontSize": 24,
+        "elementId": "wb_7",
+        "id": "<minted>",
+        "type": "wb_draw_text"
+      },
+      {
+        "type": "speech",
+        "text": "ونعوّض إكس بواحد فنجد واي يساوي أحد عشر.",
+        "id": "a12"
+      },
+      {
+        "startX": 560,
+        "startY": 240,
+        "endX": 590,
+        "endY": 240,
+        "width": 2,
+        "style": "solid",
+        "points": [
+          "",
+          "arrow"
+        ],
+        "color": "#e5484d",
+        "elementId": "wb_8",
+        "id": "<minted>",
+        "type": "wb_draw_line"
+      },
+      {
+        "startX": 590,
+        "startY": 240,
+        "endX": 590,
+        "endY": 150,
+        "width": 2,
+        "style": "solid",
+        "points": [
+          "",
+          "arrow"
+        ],
+        "color": "#e5484d",
+        "elementId": "wb_9",
+        "id": "<minted>",
+        "type": "wb_draw_line"
+      },
+      {
+        "type": "speech",
+        "text": "الميل يساوي ثلاثة.",
+        "id": "a15"
+      },
+      {
+        "startX": 545,
+        "startY": 285,
+        "endX": 620,
+        "endY": 60,
+        "width": 2,
+        "style": "solid",
+        "points": [
+          "",
+          ""
+        ],
+        "color": "#333333",
+        "elementId": "wb_10",
+        "id": "<minted>",
+        "type": "wb_draw_line"
+      },
+      {
+        "type": "speech",
+        "text": "نصل النقطتين بخط مستقيم.",
+        "id": "a17"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_clear"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_close"
+      }
+    ]
+  },
+  {
+    "id": "F-LAY-01",
+    "input": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "type": "wb_draw_latex",
+        "latex": "2x + 4 = 10",
+        "x": 60,
+        "y": 40,
+        "id": "a1"
+      },
+      {
+        "type": "wb_draw_latex",
+        "latex": "2x = 6",
+        "x": 60,
+        "y": 120,
+        "id": "a2"
+      },
+      {
+        "type": "speech",
+        "text": "أ",
+        "id": "a3"
+      },
+      {
+        "type": "wb_draw_latex",
+        "latex": "x = 3",
+        "x": 60,
+        "y": 200,
+        "id": "a4"
+      },
+      {
+        "type": "wb_draw_latex",
+        "latex": "x + 1 = 4",
+        "x": 60,
+        "y": 280,
+        "id": "a5"
+      },
+      {
+        "type": "speech",
+        "text": "ب",
+        "id": "a6"
+      },
+      {
+        "type": "wb_draw_latex",
+        "latex": "y = 2",
+        "x": 60,
+        "y": 360,
+        "id": "a7"
+      },
+      {
+        "type": "wb_draw_latex",
+        "latex": "y + 1 = 3",
+        "x": 60,
+        "y": 440,
+        "id": "a8"
+      },
+      {
+        "type": "speech",
+        "text": "ج",
+        "id": "a9"
+      },
+      {
+        "type": "wb_draw_latex",
+        "latex": "z = 1",
+        "x": 60,
+        "y": 520,
+        "id": "a10"
+      },
+      {
+        "type": "speech",
+        "text": "د",
+        "id": "a11"
+      }
+    ],
+    "codes": [],
+    "out": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_open"
+      },
+      {
+        "latex": "2x + 4 = 10",
+        "x": 60,
+        "y": 40,
+        "width": 400,
+        "height": 80,
+        "elementId": "wb_1",
+        "id": "<minted>",
+        "type": "wb_draw_latex"
+      },
+      {
+        "latex": "2x = 6",
+        "x": 60,
+        "y": 120,
+        "width": 400,
+        "height": 80,
+        "elementId": "wb_2",
+        "id": "<minted>",
+        "type": "wb_draw_latex"
+      },
+      {
+        "type": "speech",
+        "text": "أ",
+        "id": "a3"
+      },
+      {
+        "latex": "x = 3",
+        "x": 60,
+        "y": 200,
+        "width": 400,
+        "height": 80,
+        "elementId": "wb_3",
+        "id": "<minted>",
+        "type": "wb_draw_latex"
+      },
+      {
+        "latex": "x + 1 = 4",
+        "x": 60,
+        "y": 280,
+        "width": 400,
+        "height": 80,
+        "elementId": "wb_4",
+        "id": "<minted>",
+        "type": "wb_draw_latex"
+      },
+      {
+        "type": "speech",
+        "text": "ب",
+        "id": "a6"
+      },
+      {
+        "latex": "y = 2",
+        "x": 60,
+        "y": 360,
+        "width": 400,
+        "height": 80,
+        "elementId": "wb_5",
+        "id": "<minted>",
+        "type": "wb_draw_latex"
+      },
+      {
+        "latex": "y + 1 = 3",
+        "x": 60,
+        "y": 440,
+        "width": 400,
+        "height": 80,
+        "elementId": "wb_6",
+        "id": "<minted>",
+        "type": "wb_draw_latex"
+      },
+      {
+        "type": "speech",
+        "text": "ج",
+        "id": "a9"
+      },
+      {
+        "latex": "z = 1",
+        "x": 60,
+        "y": 462,
+        "width": 400,
+        "height": 80,
+        "elementId": "wb_7",
+        "id": "<minted>",
+        "type": "wb_draw_latex"
+      },
+      {
+        "type": "speech",
+        "text": "د",
+        "id": "a11"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_clear"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_close"
+      }
+    ]
+  },
+  {
+    "id": "F-LAY-02",
+    "input": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "type": "wb_draw_text",
+        "color": "#ffff00",
+        "content": "الميل يساوي 3",
+        "x": 60,
+        "y": 40,
+        "fontSize": 24,
+        "id": "a1"
+      },
+      {
+        "type": "speech",
+        "text": "الميل يساوي ثلاثة.",
+        "id": "a2"
+      }
+    ],
+    "codes": [],
+    "out": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_open"
+      },
+      {
+        "content": "الميل يساوي 3",
+        "x": 60,
+        "y": 40,
+        "width": 400,
+        "height": 100,
+        "fontSize": 24,
+        "color": "#ffff00",
+        "elementId": "wb_1",
+        "id": "<minted>",
+        "type": "wb_draw_text"
+      },
+      {
+        "type": "speech",
+        "text": "الميل يساوي ثلاثة.",
+        "id": "a2"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_clear"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_close"
+      }
+    ]
+  },
+  {
+    "id": "F-LAY-03",
+    "input": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "type": "wb_draw_text",
+        "content": "الميل m = 3",
+        "x": 60,
+        "y": 40,
+        "fontSize": 24,
+        "id": "a1"
+      },
+      {
+        "type": "speech",
+        "text": "الميل يساوي ثلاثة.",
+        "id": "a2"
+      }
+    ],
+    "codes": [],
+    "out": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_open"
+      },
+      {
+        "content": "الميل m = 3",
+        "x": 60,
+        "y": 40,
+        "width": 400,
+        "height": 100,
+        "fontSize": 24,
+        "elementId": "wb_1",
+        "id": "<minted>",
+        "type": "wb_draw_text"
+      },
+      {
+        "type": "speech",
+        "text": "الميل يساوي ثلاثة.",
+        "id": "a2"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_clear"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_close"
+      }
+    ]
+  },
+  {
+    "id": "F-LAY-04",
+    "input": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "type": "wb_draw_latex",
+        "width": 40,
+        "height": 20,
+        "latex": "y = 3x + 8",
+        "x": 60,
+        "y": 40,
+        "id": "a1"
+      },
+      {
+        "type": "speech",
+        "text": "المعادلة واي تساوي ثلاثة إكس زائد ثمانية.",
+        "id": "a2"
+      }
+    ],
+    "codes": [],
+    "out": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_open"
+      },
+      {
+        "latex": "y = 3x + 8",
+        "x": 60,
+        "y": 40,
+        "width": 40,
+        "height": 20,
+        "elementId": "wb_1",
+        "id": "<minted>",
+        "type": "wb_draw_latex"
+      },
+      {
+        "type": "speech",
+        "text": "المعادلة واي تساوي ثلاثة إكس زائد ثمانية.",
+        "id": "a2"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_clear"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_close"
+      }
+    ]
+  },
+  {
+    "id": "F-LAY-05",
+    "input": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "type": "wb_draw_table",
+        "data": [
+          [
+            "x",
+            "y"
+          ],
+          [
+            "0",
+            "8"
+          ],
+          [
+            "1",
+            "11"
+          ]
+        ],
+        "x": 60,
+        "y": 100,
+        "width": 300,
+        "height": 120,
+        "id": "a1"
+      },
+      {
+        "type": "speech",
+        "text": "نعوّض إكس بصفر فنجد واي يساوي ثمانية.",
+        "id": "a2"
+      },
+      {
+        "type": "wb_draw_text",
+        "content": "نقطة المقطع: (0، 8)",
+        "x": 60,
+        "y": 150,
+        "fontSize": 24,
+        "id": "a3"
+      },
+      {
+        "type": "speech",
+        "text": "ونعوّض إكس بواحد فنجد واي يساوي أحد عشر.",
+        "id": "a4"
+      }
+    ],
+    "codes": [],
+    "out": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_open"
+      },
+      {
+        "x": 60,
+        "y": 100,
+        "width": 300,
+        "height": 120,
+        "data": [
+          [
+            "x",
+            "y"
+          ],
+          [
+            "0",
+            "8"
+          ],
+          [
+            "1",
+            "11"
+          ]
+        ],
+        "elementId": "wb_1",
+        "id": "<minted>",
+        "type": "wb_draw_table"
+      },
+      {
+        "type": "speech",
+        "text": "نعوّض إكس بصفر فنجد واي يساوي ثمانية.",
+        "id": "a2"
+      },
+      {
+        "content": "نقطة المقطع: (0، 8)",
+        "x": 60,
+        "y": 150,
+        "width": 400,
+        "height": 100,
+        "fontSize": 24,
+        "elementId": "wb_2",
+        "id": "<minted>",
+        "type": "wb_draw_text"
+      },
+      {
+        "type": "speech",
+        "text": "ونعوّض إكس بواحد فنجد واي يساوي أحد عشر.",
+        "id": "a4"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_clear"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_close"
+      }
+    ]
+  },
+  {
+    "id": "N-LAY-02",
+    "input": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "type": "wb_draw_text",
+        "content": "نقطة المقطع: (0، 8)",
+        "x": 60,
+        "y": 40,
+        "fontSize": 24,
+        "id": "a1"
+      },
+      {
+        "type": "wb_draw_text",
+        "content": "الميل: 3",
+        "x": 60,
+        "y": 120,
+        "fontSize": 24,
+        "id": "a2"
+      },
+      {
+        "type": "speech",
+        "text": "نعوّض إكس بصفر فنجد واي يساوي ثمانية.",
+        "id": "a3"
+      },
+      {
+        "type": "wb_draw_text",
+        "content": "نقطة ثانية: (1، 11)",
+        "x": 60,
+        "y": 200,
+        "fontSize": 24,
+        "id": "a4"
+      },
+      {
+        "type": "speech",
+        "text": "ونعوّض إكس بواحد فنجد واي يساوي أحد عشر.",
+        "id": "a5"
+      }
+    ],
+    "codes": [],
+    "out": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_open"
+      },
+      {
+        "content": "نقطة المقطع: (0، 8)",
+        "x": 60,
+        "y": 40,
+        "width": 400,
+        "height": 100,
+        "fontSize": 24,
+        "elementId": "wb_1",
+        "id": "<minted>",
+        "type": "wb_draw_text"
+      },
+      {
+        "content": "الميل: 3",
+        "x": 60,
+        "y": 120,
+        "width": 400,
+        "height": 100,
+        "fontSize": 24,
+        "elementId": "wb_2",
+        "id": "<minted>",
+        "type": "wb_draw_text"
+      },
+      {
+        "type": "speech",
+        "text": "نعوّض إكس بصفر فنجد واي يساوي ثمانية.",
+        "id": "a3"
+      },
+      {
+        "content": "نقطة ثانية: (1، 11)",
+        "x": 60,
+        "y": 200,
+        "width": 400,
+        "height": 100,
+        "fontSize": 24,
+        "elementId": "wb_3",
+        "id": "<minted>",
+        "type": "wb_draw_text"
+      },
+      {
+        "type": "speech",
+        "text": "ونعوّض إكس بواحد فنجد واي يساوي أحد عشر.",
+        "id": "a5"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_clear"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_close"
+      }
+    ]
+  },
+  {
+    "id": "F-STRIP-01",
+    "input": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "type": "wb_draw_latex",
+        "latex": "y = 3x + 8",
+        "x": 60,
+        "y": 40,
+        "id": "a1"
+      },
+      {
+        "type": "speech",
+        "text": "المعادلة واي تساوي ثلاثة إكس زائد ثمانية.",
+        "id": "a2"
+      },
+      {
+        "type": "wb_draw_latex",
+        "latex": "\\text{slope} = 3",
+        "x": 60,
+        "y": 120,
+        "id": "a3"
+      },
+      {
+        "type": "speech",
+        "text": "الميل يساوي ثلاثة.",
+        "id": "a4"
+      },
+      {
+        "type": "wb_draw_latex",
+        "latex": "y = 3(0) + 8 = 8",
+        "x": 60,
+        "y": 200,
+        "id": "a5"
+      },
+      {
+        "type": "speech",
+        "text": "نعوّض إكس بصفر فنجد واي يساوي ثمانية.",
+        "id": "a6"
+      }
+    ],
+    "codes": [
+      "WB_GUARD_PROJECTION"
+    ],
+    "out": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "type": "speech",
+        "text": "المعادلة واي تساوي ثلاثة إكس زائد ثمانية.",
+        "id": "a2"
+      },
+      {
+        "type": "speech",
+        "text": "الميل يساوي ثلاثة.",
+        "id": "a4"
+      },
+      {
+        "type": "speech",
+        "text": "نعوّض إكس بصفر فنجد واي يساوي ثمانية.",
+        "id": "a6"
+      }
+    ]
+  },
+  {
+    "id": "R-PIN-01",
+    "input": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "type": "wb_draw_latex",
+        "latex": "x = 0",
+        "x": 60,
+        "y": 40,
+        "id": "a1"
+      },
+      {
+        "type": "wb_draw_latex",
+        "latex": "y = 3(0) + 8 = 11",
+        "x": 60,
+        "y": 120,
+        "id": "a2"
+      },
+      {
+        "type": "speech",
+        "text": "نعوّض إكس بصفر فنجد واي يساوي ثمانية.",
+        "id": "a3"
+      }
+    ],
+    "codes": [],
+    "out": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_open"
+      },
+      {
+        "latex": "x = 0",
+        "x": 60,
+        "y": 40,
+        "width": 400,
+        "height": 80,
+        "elementId": "wb_1",
+        "id": "<minted>",
+        "type": "wb_draw_latex"
+      },
+      {
+        "latex": "y = 3(0) + 8 = 11",
+        "x": 60,
+        "y": 120,
+        "width": 400,
+        "height": 80,
+        "elementId": "wb_2",
+        "id": "<minted>",
+        "type": "wb_draw_latex"
+      },
+      {
+        "type": "speech",
+        "text": "نعوّض إكس بصفر فنجد واي يساوي ثمانية.",
+        "id": "a3"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_clear"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_close"
+      }
+    ]
+  },
+  {
+    "id": "N-FORM-01",
+    "input": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "type": "wb_draw_latex",
+        "elementId": "sub",
+        "formation": {
+          "parts": [
+            "y =",
+            "3(0) + 8",
+            "= 8"
+          ]
+        },
+        "latex": "y = 3(0) + 8 = 8",
+        "x": 60,
+        "y": 40,
+        "id": "a1"
+      },
+      {
+        "type": "speech",
+        "text": "نعوّض إكس بصفر فنجد واي يساوي ثمانية.",
+        "id": "a2"
+      }
+    ],
+    "codes": [],
+    "out": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_open"
+      },
+      {
+        "latex": "y = 3(0) + 8 = 8",
+        "x": 60,
+        "y": 40,
+        "width": 400,
+        "height": 80,
+        "formation": {
+          "parts": [
+            "y =",
+            "3(0) + 8",
+            "= 8"
+          ],
+          "partMs": 700
+        },
+        "elementId": "wb_1",
+        "id": "<minted>",
+        "type": "wb_draw_latex"
+      },
+      {
+        "type": "speech",
+        "text": "نعوّض إكس بصفر فنجد واي يساوي ثمانية.",
+        "id": "a2"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_clear"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_close"
+      }
+    ]
+  },
+  {
+    "id": "N-FORM-02",
+    "input": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "type": "wb_draw_text",
+        "formation": {
+          "parts": [
+            "نقطة المقطع:",
+            "(0، 8)"
+          ]
+        },
+        "content": "نقطة المقطع: (0، 8)",
+        "x": 60,
+        "y": 40,
+        "fontSize": 24,
+        "id": "a1"
+      },
+      {
+        "type": "speech",
+        "text": "نعوّض إكس بصفر فنجد واي يساوي ثمانية.",
+        "id": "a2"
+      }
+    ],
+    "codes": [],
+    "out": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_open"
+      },
+      {
+        "content": "نقطة المقطع: (0، 8)",
+        "x": 60,
+        "y": 40,
+        "width": 400,
+        "height": 100,
+        "fontSize": 24,
+        "formation": {
+          "parts": [
+            "نقطة المقطع:",
+            "(0، 8)"
+          ],
+          "partMs": 700
+        },
+        "elementId": "wb_1",
+        "id": "<minted>",
+        "type": "wb_draw_text"
+      },
+      {
+        "type": "speech",
+        "text": "نعوّض إكس بصفر فنجد واي يساوي ثمانية.",
+        "id": "a2"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_clear"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_close"
+      }
+    ]
+  },
+  {
+    "id": "F-FORM-01",
+    "input": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "type": "wb_draw_latex",
+        "formation": {
+          "parts": [
+            "y =",
+            "3x"
+          ]
+        },
+        "latex": "y = 3x + 8",
+        "x": 60,
+        "y": 40,
+        "id": "a1"
+      },
+      {
+        "type": "speech",
+        "text": "المعادلة واي تساوي ثلاثة إكس زائد ثمانية.",
+        "id": "a2"
+      }
+    ],
+    "codes": [],
+    "out": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_open"
+      },
+      {
+        "latex": "y = 3x + 8",
+        "x": 60,
+        "y": 40,
+        "width": 400,
+        "height": 80,
+        "elementId": "wb_1",
+        "id": "<minted>",
+        "type": "wb_draw_latex"
+      },
+      {
+        "type": "speech",
+        "text": "المعادلة واي تساوي ثلاثة إكس زائد ثمانية.",
+        "id": "a2"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_clear"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_close"
+      }
+    ]
+  },
+  {
+    "id": "F-FORM-02",
+    "input": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "type": "wb_draw_latex",
+        "formation": {
+          "parts": [
+            "y = \\frac{3}",
+            "{4}x"
+          ]
+        },
+        "latex": "y = \\frac{3}{4}x",
+        "x": 60,
+        "y": 40,
+        "id": "a1"
+      },
+      {
+        "type": "speech",
+        "text": "المعادلة واي تساوي ثلاثة إكس زائد ثمانية.",
+        "id": "a2"
+      }
+    ],
+    "codes": [],
+    "out": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_open"
+      },
+      {
+        "latex": "y = \\frac{3}{4}x",
+        "x": 60,
+        "y": 40,
+        "width": 400,
+        "height": 80,
+        "elementId": "wb_1",
+        "id": "<minted>",
+        "type": "wb_draw_latex"
+      },
+      {
+        "type": "speech",
+        "text": "المعادلة واي تساوي ثلاثة إكس زائد ثمانية.",
+        "id": "a2"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_clear"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_close"
+      }
+    ]
+  },
+  {
+    "id": "F-FORM-03",
+    "input": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "type": "wb_draw_latex",
+        "formation": {
+          "parts": [
+            "y =",
+            "3(1)",
+            "+ 8",
+            "=",
+            "3 + 8",
+            "=",
+            "11"
+          ]
+        },
+        "latex": "y = 3(1) + 8 = 3 + 8 = 11",
+        "x": 60,
+        "y": 40,
+        "id": "a1"
+      },
+      {
+        "type": "speech",
+        "text": "ونعوّض إكس بواحد فنجد واي يساوي أحد عشر.",
+        "id": "a2"
+      }
+    ],
+    "codes": [],
+    "out": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_open"
+      },
+      {
+        "latex": "y = 3(1) + 8 = 3 + 8 = 11",
+        "x": 60,
+        "y": 40,
+        "width": 400,
+        "height": 80,
+        "elementId": "wb_1",
+        "id": "<minted>",
+        "type": "wb_draw_latex"
+      },
+      {
+        "type": "speech",
+        "text": "ونعوّض إكس بواحد فنجد واي يساوي أحد عشر.",
+        "id": "a2"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_clear"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_close"
+      }
+    ]
+  },
+  {
+    "id": "F-FORM-04",
+    "input": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "type": "wb_draw_table",
+        "data": [
+          [
+            "x",
+            "y"
+          ],
+          [
+            "0",
+            "8"
+          ]
+        ],
+        "x": 60,
+        "y": 40,
+        "width": 300,
+        "height": 80,
+        "formation": {
+          "parts": [
+            "x",
+            "y"
+          ]
+        },
+        "id": "a1"
+      },
+      {
+        "type": "speech",
+        "text": "نعوّض إكس بصفر فنجد واي يساوي ثمانية.",
+        "id": "a2"
+      }
+    ],
+    "codes": [],
+    "out": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_open"
+      },
+      {
+        "x": 60,
+        "y": 40,
+        "width": 300,
+        "height": 80,
+        "data": [
+          [
+            "x",
+            "y"
+          ],
+          [
+            "0",
+            "8"
+          ]
+        ],
+        "elementId": "wb_1",
+        "id": "<minted>",
+        "type": "wb_draw_table"
+      },
+      {
+        "type": "speech",
+        "text": "نعوّض إكس بصفر فنجد واي يساوي ثمانية.",
+        "id": "a2"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_clear"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_close"
+      }
+    ]
+  },
+  {
+    "id": "F-FORM-05",
+    "input": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "type": "wb_draw_latex",
+        "formation": {
+          "parts": [
+            "2x",
+            "+ 4",
+            "=",
+            "10"
+          ]
+        },
+        "latex": "2x + 4 = 10",
+        "x": 60,
+        "y": 40,
+        "id": "a1"
+      },
+      {
+        "type": "wb_draw_latex",
+        "formation": {
+          "parts": [
+            "2x",
+            "=",
+            "10",
+            "- 4"
+          ]
+        },
+        "latex": "2x = 10 - 4",
+        "x": 60,
+        "y": 120,
+        "id": "a2"
+      },
+      {
+        "type": "wb_draw_latex",
+        "formation": {
+          "parts": [
+            "2x",
+            "=",
+            "6"
+          ]
+        },
+        "latex": "2x = 6",
+        "x": 60,
+        "y": 200,
+        "id": "a3"
+      },
+      {
+        "type": "speech",
+        "text": "نطرح.",
+        "id": "a4"
+      }
+    ],
+    "codes": [],
+    "out": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_open"
+      },
+      {
+        "latex": "2x + 4 = 10",
+        "x": 60,
+        "y": 40,
+        "width": 400,
+        "height": 80,
+        "formation": {
+          "parts": [
+            "2x",
+            "+ 4",
+            "=",
+            "10"
+          ],
+          "partMs": 700
+        },
+        "elementId": "wb_1",
+        "id": "<minted>",
+        "type": "wb_draw_latex"
+      },
+      {
+        "latex": "2x = 10 - 4",
+        "x": 60,
+        "y": 120,
+        "width": 400,
+        "height": 80,
+        "formation": {
+          "parts": [
+            "2x",
+            "=",
+            "10",
+            "- 4"
+          ],
+          "partMs": 700
+        },
+        "elementId": "wb_2",
+        "id": "<minted>",
+        "type": "wb_draw_latex"
+      },
+      {
+        "latex": "2x = 6",
+        "x": 60,
+        "y": 200,
+        "width": 400,
+        "height": 80,
+        "formation": {
+          "parts": [
+            "2x",
+            "=",
+            "6"
+          ],
+          "partMs": 700
+        },
+        "elementId": "wb_3",
+        "id": "<minted>",
+        "type": "wb_draw_latex"
+      },
+      {
+        "type": "speech",
+        "text": "نطرح.",
+        "id": "a4"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_clear"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_close"
+      }
+    ]
+  },
+  {
+    "id": "F-ORDER-01",
+    "input": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "type": "wb_draw_shape",
+        "shape": "circle",
+        "x": 555,
+        "y": 235,
+        "width": 10,
+        "height": 10,
+        "fillColor": "#1f6feb",
+        "id": "a1"
+      },
+      {
+        "type": "speech",
+        "text": "نعوّض إكس بصفر فنجد واي يساوي ثمانية.",
+        "id": "a2"
+      },
+      {
+        "type": "wb_draw_line",
+        "startX": 520,
+        "startY": 480,
+        "endX": 960,
+        "endY": 480,
+        "points": [
+          "",
+          "arrow"
+        ],
+        "color": "#333333",
+        "id": "a3"
+      },
+      {
+        "type": "wb_draw_line",
+        "startX": 560,
+        "startY": 500,
+        "endX": 560,
+        "endY": 40,
+        "points": [
+          "",
+          "arrow"
+        ],
+        "color": "#333333",
+        "id": "a4"
+      },
+      {
+        "type": "speech",
+        "text": "نرسم المحورين.",
+        "id": "a5"
+      }
+    ],
+    "codes": [],
+    "out": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_open"
+      },
+      {
+        "shape": "circle",
+        "x": 555,
+        "y": 235,
+        "width": 10,
+        "height": 10,
+        "fillColor": "#1f6feb",
+        "elementId": "wb_1",
+        "id": "<minted>",
+        "type": "wb_draw_shape"
+      },
+      {
+        "type": "speech",
+        "text": "نعوّض إكس بصفر فنجد واي يساوي ثمانية.",
+        "id": "a2"
+      },
+      {
+        "startX": 520,
+        "startY": 480,
+        "endX": 960,
+        "endY": 480,
+        "width": 2,
+        "style": "solid",
+        "points": [
+          "",
+          "arrow"
+        ],
+        "color": "#333333",
+        "elementId": "wb_2",
+        "id": "<minted>",
+        "type": "wb_draw_line"
+      },
+      {
+        "startX": 560,
+        "startY": 500,
+        "endX": 560,
+        "endY": 40,
+        "width": 2,
+        "style": "solid",
+        "points": [
+          "",
+          "arrow"
+        ],
+        "color": "#333333",
+        "elementId": "wb_3",
+        "id": "<minted>",
+        "type": "wb_draw_line"
+      },
+      {
+        "type": "speech",
+        "text": "نرسم المحورين.",
+        "id": "a5"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_clear"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_close"
+      }
+    ]
+  },
+  {
+    "id": "N-CONN-01",
+    "input": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "type": "wb_draw_latex",
+        "elementId": "e1",
+        "latex": "2x + 4 = 10",
+        "x": 60,
+        "y": 40,
+        "id": "a1"
+      },
+      {
+        "type": "wb_draw_latex",
+        "elementId": "e2",
+        "latex": "2x = 6",
+        "x": 60,
+        "y": 100,
+        "id": "a2"
+      },
+      {
+        "type": "wb_draw_line",
+        "from": "e1",
+        "to": "e2",
+        "relation": "procedural",
+        "label": "− 4",
+        "points": [
+          "",
+          "arrow"
+        ],
+        "id": "a3"
+      },
+      {
+        "type": "speech",
+        "text": "نطرح أربعة من الطرفين.",
+        "id": "a4"
+      }
+    ],
+    "codes": [],
+    "out": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_open"
+      },
+      {
+        "latex": "2x + 4 = 10",
+        "x": 60,
+        "y": 40,
+        "width": 400,
+        "height": 80,
+        "elementId": "wb_1",
+        "id": "<minted>",
+        "type": "wb_draw_latex"
+      },
+      {
+        "latex": "2x = 6",
+        "x": 60,
+        "y": 120,
+        "width": 400,
+        "height": 80,
+        "elementId": "wb_2",
+        "id": "<minted>",
+        "type": "wb_draw_latex"
+      },
+      {
+        "from": "wb_1",
+        "to": "wb_2",
+        "relation": "procedural",
+        "label": "− 4",
+        "width": 2,
+        "style": "solid",
+        "points": [
+          "",
+          "arrow"
+        ],
+        "startX": 472,
+        "startY": 80,
+        "endX": 472,
+        "endY": 160,
+        "elementId": "wb_3",
+        "id": "<minted>",
+        "type": "wb_draw_line"
+      },
+      {
+        "type": "speech",
+        "text": "نطرح أربعة من الطرفين.",
+        "id": "a4"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_clear"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_close"
+      }
+    ]
+  },
+  {
+    "id": "F-REF-01",
+    "input": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "type": "wb_draw_latex",
+        "elementId": "e1",
+        "latex": "2x + 4 = 10",
+        "x": 60,
+        "y": 40,
+        "id": "a1"
+      },
+      {
+        "type": "wb_draw_line",
+        "from": "e1",
+        "to": "e9",
+        "points": [
+          "",
+          "arrow"
+        ],
+        "id": "a2"
+      },
+      {
+        "type": "speech",
+        "text": "نكمل.",
+        "id": "a3"
+      }
+    ],
+    "codes": [
+      "WB_REF_UNKNOWN"
+    ],
+    "out": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "type": "speech",
+        "text": "نكمل.",
+        "id": "a3"
+      }
+    ]
+  },
+  {
+    "id": "F-REF-02",
+    "input": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "type": "wb_draw_latex",
+        "elementId": "e1",
+        "latex": "2x + 4 = 10",
+        "x": 60,
+        "y": 40,
+        "id": "a1"
+      },
+      {
+        "type": "wb_draw_line",
+        "from": "e1",
+        "to": "e2",
+        "points": [
+          "",
+          "arrow"
+        ],
+        "id": "a2"
+      },
+      {
+        "type": "speech",
+        "text": "نكمل.",
+        "id": "a3"
+      },
+      {
+        "type": "wb_draw_latex",
+        "elementId": "e2",
+        "latex": "2x = 6",
+        "x": 60,
+        "y": 120,
+        "id": "a4"
+      },
+      {
+        "type": "speech",
+        "text": "نكمل.",
+        "id": "a5"
+      }
+    ],
+    "codes": [
+      "WB_REF_FORWARD"
+    ],
+    "out": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "type": "speech",
+        "text": "نكمل.",
+        "id": "a3"
+      },
+      {
+        "type": "speech",
+        "text": "نكمل.",
+        "id": "a5"
+      }
+    ]
+  },
+  {
+    "id": "F-REF-03",
+    "input": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "type": "wb_draw_latex",
+        "elementId": "e1",
+        "latex": "2x + 4 = 10",
+        "x": 60,
+        "y": 40,
+        "id": "a1"
+      },
+      {
+        "type": "wb_draw_latex",
+        "elementId": "e2",
+        "latex": "2x = 6",
+        "x": 60,
+        "y": 120,
+        "id": "a2"
+      },
+      {
+        "type": "speech",
+        "text": "نكمل.",
+        "id": "a3"
+      },
+      {
+        "type": "wb_delete",
+        "elementId": "e1",
+        "id": "a4"
+      },
+      {
+        "type": "speech",
+        "text": "نكمل.",
+        "id": "a5"
+      },
+      {
+        "type": "wb_draw_line",
+        "from": "e1",
+        "to": "e2",
+        "points": [
+          "",
+          "arrow"
+        ],
+        "id": "a6"
+      },
+      {
+        "type": "speech",
+        "text": "نكمل.",
+        "id": "a7"
+      }
+    ],
+    "codes": [
+      "WB_REF_DELETED"
+    ],
+    "out": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "type": "speech",
+        "text": "نكمل.",
+        "id": "a3"
+      },
+      {
+        "type": "speech",
+        "text": "نكمل.",
+        "id": "a5"
+      },
+      {
+        "type": "speech",
+        "text": "نكمل.",
+        "id": "a7"
+      }
+    ]
+  },
+  {
+    "id": "F-REF-04",
+    "input": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "type": "wb_draw_latex",
+        "elementId": "e1",
+        "latex": "2x + 4 = 10",
+        "x": 60,
+        "y": 40,
+        "id": "a1"
+      },
+      {
+        "type": "wb_draw_latex",
+        "elementId": "e1",
+        "latex": "2x = 6",
+        "x": 60,
+        "y": 120,
+        "id": "a2"
+      },
+      {
+        "type": "speech",
+        "text": "نكمل.",
+        "id": "a3"
+      }
+    ],
+    "codes": [
+      "WB_REF_DUPLICATE"
+    ],
+    "out": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "type": "speech",
+        "text": "نكمل.",
+        "id": "a3"
+      }
+    ]
+  },
+  {
+    "id": "F-CONN-01",
+    "input": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "type": "wb_draw_latex",
+        "elementId": "e1",
+        "latex": "2x + 4 = 10",
+        "x": 60,
+        "y": 40,
+        "id": "a1"
+      },
+      {
+        "type": "wb_draw_line",
+        "from": "e1",
+        "to": "e1",
+        "points": [
+          "",
+          "arrow"
+        ],
+        "id": "a2"
+      },
+      {
+        "type": "speech",
+        "text": "نكمل.",
+        "id": "a3"
+      }
+    ],
+    "codes": [
+      "WB_CONNECTOR_SELF"
+    ],
+    "out": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "type": "speech",
+        "text": "نكمل.",
+        "id": "a3"
+      }
+    ]
+  },
+  {
+    "id": "N-TR-01",
+    "input": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "type": "wb_draw_latex",
+        "elementId": "f1",
+        "latex": "\\frac{3}{4}",
+        "x": 60,
+        "y": 40,
+        "id": "a1"
+      },
+      {
+        "type": "speech",
+        "text": "نكمل.",
+        "id": "a2"
+      },
+      {
+        "type": "wb_transform",
+        "elementId": "f1",
+        "kind": "representation",
+        "latex": "0.75",
+        "id": "a3"
+      },
+      {
+        "type": "speech",
+        "text": "ثلاثة أرباع تساوي صفر فاصلة خمسة وسبعين.",
+        "id": "a4"
+      }
+    ],
+    "codes": [],
+    "out": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_open"
+      },
+      {
+        "latex": "\\frac{3}{4}",
+        "x": 60,
+        "y": 40,
+        "width": 400,
+        "height": 80,
+        "elementId": "wb_1",
+        "id": "<minted>",
+        "type": "wb_draw_latex"
+      },
+      {
+        "type": "speech",
+        "text": "نكمل.",
+        "id": "a2"
+      },
+      {
+        "elementId": "wb_1",
+        "kind": "representation",
+        "latex": "0.75",
+        "id": "<minted>",
+        "type": "wb_transform"
+      },
+      {
+        "type": "speech",
+        "text": "ثلاثة أرباع تساوي صفر فاصلة خمسة وسبعين.",
+        "id": "a4"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_clear"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_close"
+      }
+    ]
+  },
+  {
+    "id": "F-TR-01",
+    "input": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "type": "wb_draw_latex",
+        "elementId": "e1",
+        "latex": "2x + 4 = 10",
+        "x": 60,
+        "y": 40,
+        "id": "a1"
+      },
+      {
+        "type": "speech",
+        "text": "نكمل.",
+        "id": "a2"
+      },
+      {
+        "type": "wb_transform",
+        "elementId": "e1",
+        "kind": "equivalence",
+        "latex": "2x = 14",
+        "id": "a3"
+      },
+      {
+        "type": "speech",
+        "text": "نطرح أربعة من الطرفين.",
+        "id": "a4"
+      }
+    ],
+    "codes": [],
+    "out": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_open"
+      },
+      {
+        "latex": "2x + 4 = 10",
+        "x": 60,
+        "y": 40,
+        "width": 400,
+        "height": 80,
+        "elementId": "wb_1",
+        "id": "<minted>",
+        "type": "wb_draw_latex"
+      },
+      {
+        "type": "speech",
+        "text": "نكمل.",
+        "id": "a2"
+      },
+      {
+        "elementId": "wb_1",
+        "kind": "equivalence",
+        "latex": "2x = 14",
+        "id": "<minted>",
+        "type": "wb_transform"
+      },
+      {
+        "type": "speech",
+        "text": "نطرح أربعة من الطرفين.",
+        "id": "a4"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_clear"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_close"
+      }
+    ]
+  },
+  {
+    "id": "U-TR-01",
+    "input": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "type": "wb_draw_latex",
+        "elementId": "e1",
+        "latex": "x^{2} = 9",
+        "x": 60,
+        "y": 40,
+        "id": "a1"
+      },
+      {
+        "type": "speech",
+        "text": "نكمل.",
+        "id": "a2"
+      },
+      {
+        "type": "wb_transform",
+        "elementId": "e1",
+        "kind": "equivalence",
+        "latex": "x = 3",
+        "id": "a3"
+      },
+      {
+        "type": "speech",
+        "text": "نكمل.",
+        "id": "a4"
+      }
+    ],
+    "codes": [],
+    "out": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_open"
+      },
+      {
+        "latex": "x^{2} = 9",
+        "x": 60,
+        "y": 40,
+        "width": 400,
+        "height": 80,
+        "elementId": "wb_1",
+        "id": "<minted>",
+        "type": "wb_draw_latex"
+      },
+      {
+        "type": "speech",
+        "text": "نكمل.",
+        "id": "a2"
+      },
+      {
+        "elementId": "wb_1",
+        "kind": "equivalence",
+        "latex": "x = 3",
+        "id": "<minted>",
+        "type": "wb_transform"
+      },
+      {
+        "type": "speech",
+        "text": "نكمل.",
+        "id": "a4"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_clear"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_close"
+      }
+    ]
+  },
+  {
+    "id": "F-TR-02",
+    "input": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "type": "wb_draw_latex",
+        "elementId": "f1",
+        "latex": "\\frac{1}{3}",
+        "x": 60,
+        "y": 40,
+        "id": "a1"
+      },
+      {
+        "type": "speech",
+        "text": "نكمل.",
+        "id": "a2"
+      },
+      {
+        "type": "wb_transform",
+        "elementId": "f1",
+        "kind": "approximation",
+        "latex": "0.5",
+        "id": "a3"
+      },
+      {
+        "type": "speech",
+        "text": "نكمل.",
+        "id": "a4"
+      }
+    ],
+    "codes": [],
+    "out": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_open"
+      },
+      {
+        "latex": "\\frac{1}{3}",
+        "x": 60,
+        "y": 40,
+        "width": 400,
+        "height": 80,
+        "elementId": "wb_1",
+        "id": "<minted>",
+        "type": "wb_draw_latex"
+      },
+      {
+        "type": "speech",
+        "text": "نكمل.",
+        "id": "a2"
+      },
+      {
+        "elementId": "wb_1",
+        "kind": "approximation",
+        "latex": "0.5",
+        "id": "<minted>",
+        "type": "wb_transform"
+      },
+      {
+        "type": "speech",
+        "text": "نكمل.",
+        "id": "a4"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_clear"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_close"
+      }
+    ]
+  },
+  {
+    "id": "F-TR-03",
+    "input": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "type": "wb_draw_line",
+        "elementId": "ax",
+        "startX": 520,
+        "startY": 480,
+        "endX": 960,
+        "endY": 480,
+        "points": [
+          "",
+          "arrow"
+        ],
+        "color": "#333333",
+        "id": "a1"
+      },
+      {
+        "type": "speech",
+        "text": "نكمل.",
+        "id": "a2"
+      },
+      {
+        "type": "wb_transform",
+        "elementId": "ax",
+        "kind": "equivalence",
+        "latex": "y = 8",
+        "id": "a3"
+      },
+      {
+        "type": "speech",
+        "text": "نكمل.",
+        "id": "a4"
+      }
+    ],
+    "codes": [],
+    "out": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_open"
+      },
+      {
+        "startX": 520,
+        "startY": 480,
+        "endX": 960,
+        "endY": 480,
+        "width": 2,
+        "style": "solid",
+        "points": [
+          "",
+          "arrow"
+        ],
+        "color": "#333333",
+        "elementId": "wb_1",
+        "id": "<minted>",
+        "type": "wb_draw_line"
+      },
+      {
+        "type": "speech",
+        "text": "نكمل.",
+        "id": "a2"
+      },
+      {
+        "elementId": "wb_1",
+        "kind": "equivalence",
+        "latex": "y = 8",
+        "id": "<minted>",
+        "type": "wb_transform"
+      },
+      {
+        "type": "speech",
+        "text": "نكمل.",
+        "id": "a4"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_clear"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_close"
+      }
+    ]
+  },
+  {
+    "id": "F-TR-04",
+    "input": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "type": "wb_draw_latex",
+        "elementId": "e1",
+        "latex": "2x + 1 = 15",
+        "x": 60,
+        "y": 40,
+        "id": "a1"
+      },
+      {
+        "type": "speech",
+        "text": "نكمل.",
+        "id": "a2"
+      },
+      {
+        "type": "wb_transform",
+        "elementId": "e1",
+        "kind": "equivalence",
+        "latex": "x = 7",
+        "id": "a3"
+      },
+      {
+        "type": "speech",
+        "text": "جرّبوا بأنفسكم قبل ما نشوف الحل.",
+        "id": "a4"
+      }
+    ],
+    "codes": [],
+    "out": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_open"
+      },
+      {
+        "latex": "2x + 1 = 15",
+        "x": 60,
+        "y": 40,
+        "width": 400,
+        "height": 80,
+        "elementId": "wb_1",
+        "id": "<minted>",
+        "type": "wb_draw_latex"
+      },
+      {
+        "type": "speech",
+        "text": "نكمل.",
+        "id": "a2"
+      },
+      {
+        "elementId": "wb_1",
+        "kind": "equivalence",
+        "latex": "x = 7",
+        "id": "<minted>",
+        "type": "wb_transform"
+      },
+      {
+        "type": "speech",
+        "text": "جرّبوا بأنفسكم قبل ما نشوف الحل.",
+        "id": "a4"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_clear"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_close"
+      }
+    ]
+  },
+  {
+    "id": "F-TR-05",
+    "input": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "type": "wb_draw_text",
+        "elementId": "t1",
+        "content": "نص تمهيدي",
+        "x": 60,
+        "y": 40,
+        "fontSize": 24,
+        "id": "a1"
+      },
+      {
+        "type": "speech",
+        "text": "نكمل.",
+        "id": "a2"
+      },
+      {
+        "type": "wb_transform",
+        "elementId": "t1",
+        "kind": "representation",
+        "content": {
+          "fromFixture": "sacredQuote"
+        },
+        "id": "a3"
+      },
+      {
+        "type": "speech",
+        "text": "نكمل.",
+        "id": "a4"
+      }
+    ],
+    "codes": [
+      "WB_GUARD_PROJECTION"
+    ],
+    "out": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "type": "speech",
+        "text": "نكمل.",
+        "id": "a2"
+      },
+      {
+        "type": "speech",
+        "text": "نكمل.",
+        "id": "a4"
+      }
+    ]
+  },
+  {
+    "id": "N-REG-01",
+    "input": [
+      {
+        "type": "speech",
+        "text": "نقارن بين المركبين.",
+        "id": "a0"
+      },
+      {
+        "type": "wb_draw_text",
+        "region": "compare_right",
+        "content": "كلوريد الصوديوم",
+        "x": 520,
+        "y": 120,
+        "fontSize": 24,
+        "id": "a1"
+      },
+      {
+        "type": "wb_draw_text",
+        "region": "compare_left",
+        "content": "الماء",
+        "x": 60,
+        "y": 120,
+        "fontSize": 24,
+        "id": "a2"
+      },
+      {
+        "type": "speech",
+        "text": "الأول مركب أيوني والثاني مركب جزيئي.",
+        "id": "a3"
+      },
+      {
+        "type": "wb_draw_latex",
+        "region": "compare_right",
+        "latex": "\\mathrm{NaCl}",
+        "x": 520,
+        "y": 200,
+        "id": "a4"
+      },
+      {
+        "type": "wb_draw_latex",
+        "region": "compare_left",
+        "latex": "\\mathrm{H}_2\\mathrm{O}",
+        "x": 60,
+        "y": 210,
+        "id": "a5"
+      },
+      {
+        "type": "speech",
+        "text": "نكتب صيغة كل منهما.",
+        "id": "a6"
+      }
+    ],
+    "codes": [],
+    "out": [
+      {
+        "type": "speech",
+        "text": "نقارن بين المركبين.",
+        "id": "a0"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_open"
+      },
+      {
+        "content": "كلوريد الصوديوم",
+        "x": 520,
+        "y": 120,
+        "width": 400,
+        "height": 100,
+        "fontSize": 24,
+        "region": "compare_right",
+        "elementId": "wb_1",
+        "id": "<minted>",
+        "type": "wb_draw_text"
+      },
+      {
+        "content": "الماء",
+        "x": 60,
+        "y": 120,
+        "width": 400,
+        "height": 100,
+        "fontSize": 24,
+        "region": "compare_left",
+        "elementId": "wb_2",
+        "id": "<minted>",
+        "type": "wb_draw_text"
+      },
+      {
+        "type": "speech",
+        "text": "الأول مركب أيوني والثاني مركب جزيئي.",
+        "id": "a3"
+      },
+      {
+        "latex": "\\mathrm{NaCl}",
+        "x": 520,
+        "y": 210,
+        "width": 400,
+        "height": 80,
+        "region": "compare_right",
+        "elementId": "wb_3",
+        "id": "<minted>",
+        "type": "wb_draw_latex"
+      },
+      {
+        "latex": "\\mathrm{H}_2\\mathrm{O}",
+        "x": 60,
+        "y": 210,
+        "width": 400,
+        "height": 80,
+        "region": "compare_left",
+        "elementId": "wb_4",
+        "id": "<minted>",
+        "type": "wb_draw_latex"
+      },
+      {
+        "type": "speech",
+        "text": "نكتب صيغة كل منهما.",
+        "id": "a6"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_clear"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_close"
+      }
+    ]
+  },
+  {
+    "id": "F-REG-01",
+    "input": [
+      {
+        "type": "speech",
+        "text": "نقارن بين الدالتين.",
+        "id": "a0"
+      },
+      {
+        "type": "wb_draw_line",
+        "region": "compare_right",
+        "startX": 520,
+        "startY": 480,
+        "endX": 960,
+        "endY": 480,
+        "points": [
+          "",
+          "arrow"
+        ],
+        "color": "#333333",
+        "id": "a1"
+      },
+      {
+        "type": "wb_draw_line",
+        "region": "compare_right",
+        "startX": 560,
+        "startY": 500,
+        "endX": 560,
+        "endY": 120,
+        "points": [
+          "",
+          "arrow"
+        ],
+        "color": "#333333",
+        "id": "a2"
+      },
+      {
+        "type": "wb_draw_line",
+        "region": "compare_left",
+        "startX": 60,
+        "startY": 480,
+        "endX": 480,
+        "endY": 480,
+        "points": [
+          "",
+          "arrow"
+        ],
+        "color": "#333333",
+        "id": "a3"
+      },
+      {
+        "type": "wb_draw_line",
+        "region": "compare_left",
+        "startX": 100,
+        "startY": 500,
+        "endX": 100,
+        "endY": 120,
+        "points": [
+          "",
+          "arrow"
+        ],
+        "color": "#333333",
+        "id": "a4"
+      },
+      {
+        "type": "speech",
+        "text": "نرسم المحورين لكل دالة.",
+        "id": "a5"
+      },
+      {
+        "type": "wb_draw_shape",
+        "region": "compare_right",
+        "shape": "circle",
+        "x": 585,
+        "y": 145,
+        "width": 10,
+        "height": 10,
+        "fillColor": "#1f6feb",
+        "id": "a6"
+      },
+      {
+        "type": "wb_draw_text",
+        "region": "compare_right",
+        "content": "(1، 11)",
+        "x": 605,
+        "y": 135,
+        "width": 120,
+        "height": 40,
+        "fontSize": 24,
+        "id": "a7"
+      },
+      {
+        "type": "wb_draw_shape",
+        "region": "compare_left",
+        "shape": "circle",
+        "x": 135,
+        "y": 235,
+        "width": 10,
+        "height": 10,
+        "fillColor": "#1f6feb",
+        "id": "a8"
+      },
+      {
+        "type": "wb_draw_text",
+        "region": "compare_left",
+        "content": "(1، 6)",
+        "x": 155,
+        "y": 225,
+        "width": 120,
+        "height": 40,
+        "fontSize": 24,
+        "id": "a9"
+      },
+      {
+        "type": "speech",
+        "text": "نحدد نقطة على كل خط.",
+        "id": "a10"
+      },
+      {
+        "type": "wb_draw_line",
+        "region": "compare_right",
+        "startX": 545,
+        "startY": 285,
+        "endX": 602,
+        "endY": 114,
+        "points": [
+          "",
+          ""
+        ],
+        "color": "#333333",
+        "id": "a11"
+      },
+      {
+        "type": "wb_draw_line",
+        "region": "compare_left",
+        "startX": 80,
+        "startY": 360,
+        "endX": 200,
+        "endY": 120,
+        "points": [
+          "",
+          ""
+        ],
+        "color": "#333333",
+        "id": "a12"
+      },
+      {
+        "type": "speech",
+        "text": "ونصل كل خط.",
+        "id": "a13"
+      }
+    ],
+    "codes": [],
+    "out": [
+      {
+        "type": "speech",
+        "text": "نقارن بين الدالتين.",
+        "id": "a0"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_open"
+      },
+      {
+        "startX": 520,
+        "startY": 480,
+        "endX": 960,
+        "endY": 480,
+        "width": 2,
+        "style": "solid",
+        "points": [
+          "",
+          "arrow"
+        ],
+        "color": "#333333",
+        "region": "compare_right",
+        "elementId": "wb_1",
+        "id": "<minted>",
+        "type": "wb_draw_line"
+      },
+      {
+        "startX": 560,
+        "startY": 500,
+        "endX": 560,
+        "endY": 120,
+        "width": 2,
+        "style": "solid",
+        "points": [
+          "",
+          "arrow"
+        ],
+        "color": "#333333",
+        "region": "compare_right",
+        "elementId": "wb_2",
+        "id": "<minted>",
+        "type": "wb_draw_line"
+      },
+      {
+        "startX": 60,
+        "startY": 480,
+        "endX": 480,
+        "endY": 480,
+        "width": 2,
+        "style": "solid",
+        "points": [
+          "",
+          "arrow"
+        ],
+        "color": "#333333",
+        "region": "compare_left",
+        "elementId": "wb_3",
+        "id": "<minted>",
+        "type": "wb_draw_line"
+      },
+      {
+        "startX": 100,
+        "startY": 500,
+        "endX": 100,
+        "endY": 120,
+        "width": 2,
+        "style": "solid",
+        "points": [
+          "",
+          "arrow"
+        ],
+        "color": "#333333",
+        "region": "compare_left",
+        "elementId": "wb_4",
+        "id": "<minted>",
+        "type": "wb_draw_line"
+      },
+      {
+        "type": "speech",
+        "text": "نرسم المحورين لكل دالة.",
+        "id": "a5"
+      },
+      {
+        "shape": "circle",
+        "x": 585,
+        "y": 145,
+        "width": 10,
+        "height": 10,
+        "fillColor": "#1f6feb",
+        "region": "compare_right",
+        "elementId": "wb_5",
+        "id": "<minted>",
+        "type": "wb_draw_shape"
+      },
+      {
+        "content": "(1، 11)",
+        "x": 605,
+        "y": 135,
+        "width": 120,
+        "height": 40,
+        "fontSize": 24,
+        "region": "compare_right",
+        "elementId": "wb_6",
+        "id": "<minted>",
+        "type": "wb_draw_text"
+      },
+      {
+        "shape": "circle",
+        "x": 135,
+        "y": 235,
+        "width": 10,
+        "height": 10,
+        "fillColor": "#1f6feb",
+        "region": "compare_left",
+        "elementId": "wb_7",
+        "id": "<minted>",
+        "type": "wb_draw_shape"
+      },
+      {
+        "content": "(1، 6)",
+        "x": 155,
+        "y": 225,
+        "width": 120,
+        "height": 40,
+        "fontSize": 24,
+        "region": "compare_left",
+        "elementId": "wb_8",
+        "id": "<minted>",
+        "type": "wb_draw_text"
+      },
+      {
+        "type": "speech",
+        "text": "نحدد نقطة على كل خط.",
+        "id": "a10"
+      },
+      {
+        "startX": 545,
+        "startY": 285,
+        "endX": 602,
+        "endY": 114,
+        "width": 2,
+        "style": "solid",
+        "points": [
+          "",
+          ""
+        ],
+        "color": "#333333",
+        "region": "compare_right",
+        "elementId": "wb_9",
+        "id": "<minted>",
+        "type": "wb_draw_line"
+      },
+      {
+        "startX": 80,
+        "startY": 360,
+        "endX": 200,
+        "endY": 120,
+        "width": 2,
+        "style": "solid",
+        "points": [
+          "",
+          ""
+        ],
+        "color": "#333333",
+        "region": "compare_left",
+        "elementId": "wb_10",
+        "id": "<minted>",
+        "type": "wb_draw_line"
+      },
+      {
+        "type": "speech",
+        "text": "ونصل كل خط.",
+        "id": "a13"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_clear"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_close"
+      }
+    ]
+  },
+  {
+    "id": "F-REG-02",
+    "input": [
+      {
+        "type": "speech",
+        "text": "نبدأ بالمركب الأول.",
+        "id": "a0"
+      },
+      {
+        "type": "wb_draw_text",
+        "region": "compare_right",
+        "content": "كلوريد الصوديوم",
+        "x": 520,
+        "y": 120,
+        "fontSize": 24,
+        "id": "a1"
+      },
+      {
+        "type": "speech",
+        "text": "نكمل.",
+        "id": "a2"
+      }
+    ],
+    "codes": [],
+    "out": [
+      {
+        "type": "speech",
+        "text": "نبدأ بالمركب الأول.",
+        "id": "a0"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_open"
+      },
+      {
+        "content": "كلوريد الصوديوم",
+        "x": 520,
+        "y": 120,
+        "width": 400,
+        "height": 100,
+        "fontSize": 24,
+        "region": "compare_right",
+        "elementId": "wb_1",
+        "id": "<minted>",
+        "type": "wb_draw_text"
+      },
+      {
+        "type": "speech",
+        "text": "نكمل.",
+        "id": "a2"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_clear"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_close"
+      }
+    ]
+  },
+  {
+    "id": "F-REG-03",
+    "input": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "type": "wb_draw_latex",
+        "region": "sidebar",
+        "latex": "y = 3x + 8",
+        "x": 60,
+        "y": 40,
+        "id": "a1"
+      },
+      {
+        "type": "speech",
+        "text": "المعادلة واي تساوي ثلاثة إكس زائد ثمانية.",
+        "id": "a2"
+      }
+    ],
+    "codes": [],
+    "out": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_open"
+      },
+      {
+        "latex": "y = 3x + 8",
+        "x": 60,
+        "y": 40,
+        "width": 400,
+        "height": 80,
+        "elementId": "wb_1",
+        "id": "<minted>",
+        "type": "wb_draw_latex"
+      },
+      {
+        "type": "speech",
+        "text": "المعادلة واي تساوي ثلاثة إكس زائد ثمانية.",
+        "id": "a2"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_clear"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_close"
+      }
+    ]
+  },
+  {
+    "id": "N-DEL-01",
+    "input": [
+      {
+        "type": "spotlight",
+        "elementId": "text_rule",
+        "id": "a0"
+      },
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a1"
+      },
+      {
+        "type": "wb_draw_latex",
+        "latex": "y = 3x + 8",
+        "x": 60,
+        "y": 40,
+        "id": "a2"
+      },
+      {
+        "type": "wb_draw_line",
+        "startX": 520,
+        "startY": 480,
+        "endX": 960,
+        "endY": 480,
+        "points": [
+          "",
+          "arrow"
+        ],
+        "color": "#333333",
+        "id": "a3"
+      },
+      {
+        "type": "wb_draw_line",
+        "startX": 560,
+        "startY": 500,
+        "endX": 560,
+        "endY": 40,
+        "points": [
+          "",
+          "arrow"
+        ],
+        "color": "#333333",
+        "id": "a4"
+      },
+      {
+        "type": "speech",
+        "text": "المعادلة واي تساوي ثلاثة إكس زائد ثمانية.",
+        "id": "a5"
+      },
+      {
+        "type": "wb_draw_shape",
+        "shape": "circle",
+        "x": 555,
+        "y": 235,
+        "width": 10,
+        "height": 10,
+        "fillColor": "#1f6feb",
+        "id": "a6"
+      },
+      {
+        "type": "wb_draw_text",
+        "content": "(0، 8)",
+        "x": 575,
+        "y": 225,
+        "width": 120,
+        "height": 40,
+        "fontSize": 24,
+        "id": "a7"
+      },
+      {
+        "type": "speech",
+        "text": "نعوّض إكس بصفر فنجد واي يساوي ثمانية.",
+        "id": "a8"
+      },
+      {
+        "type": "wb_draw_shape",
+        "shape": "circle",
+        "x": 585,
+        "y": 145,
+        "width": 10,
+        "height": 10,
+        "fillColor": "#1f6feb",
+        "id": "a9"
+      },
+      {
+        "type": "wb_draw_text",
+        "content": "(1، 11)",
+        "x": 605,
+        "y": 135,
+        "width": 120,
+        "height": 40,
+        "fontSize": 24,
+        "id": "a10"
+      },
+      {
+        "type": "speech",
+        "text": "ونعوّض إكس بواحد فنجد واي يساوي أحد عشر.",
+        "id": "a11"
+      },
+      {
+        "type": "wb_draw_line",
+        "elementId": "run",
+        "startX": 560,
+        "startY": 240,
+        "endX": 590,
+        "endY": 240,
+        "points": [
+          "",
+          "arrow"
+        ],
+        "color": "#e5484d",
+        "id": "a12"
+      },
+      {
+        "type": "wb_draw_line",
+        "elementId": "rise",
+        "startX": 590,
+        "startY": 240,
+        "endX": 590,
+        "endY": 150,
+        "points": [
+          "",
+          "arrow"
+        ],
+        "color": "#e5484d",
+        "id": "a13"
+      },
+      {
+        "type": "speech",
+        "text": "الميل يساوي ثلاثة.",
+        "id": "a14"
+      },
+      {
+        "type": "wb_delete",
+        "elementId": "run",
+        "id": "a15"
+      },
+      {
+        "type": "wb_delete",
+        "elementId": "rise",
+        "id": "a16"
+      },
+      {
+        "type": "speech",
+        "text": "نمسح السهمين.",
+        "id": "a17"
+      },
+      {
+        "type": "wb_draw_line",
+        "startX": 545,
+        "startY": 285,
+        "endX": 620,
+        "endY": 60,
+        "points": [
+          "",
+          ""
+        ],
+        "color": "#333333",
+        "id": "a18"
+      },
+      {
+        "type": "speech",
+        "text": "نصل النقطتين بخط مستقيم.",
+        "id": "a19"
+      }
+    ],
+    "codes": [],
+    "out": [
+      {
+        "type": "spotlight",
+        "elementId": "text_rule",
+        "id": "a0"
+      },
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a1"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_open"
+      },
+      {
+        "latex": "y = 3x + 8",
+        "x": 60,
+        "y": 40,
+        "width": 400,
+        "height": 80,
+        "elementId": "wb_1",
+        "id": "<minted>",
+        "type": "wb_draw_latex"
+      },
+      {
+        "startX": 520,
+        "startY": 480,
+        "endX": 960,
+        "endY": 480,
+        "width": 2,
+        "style": "solid",
+        "points": [
+          "",
+          "arrow"
+        ],
+        "color": "#333333",
+        "elementId": "wb_2",
+        "id": "<minted>",
+        "type": "wb_draw_line"
+      },
+      {
+        "startX": 560,
+        "startY": 500,
+        "endX": 560,
+        "endY": 40,
+        "width": 2,
+        "style": "solid",
+        "points": [
+          "",
+          "arrow"
+        ],
+        "color": "#333333",
+        "elementId": "wb_3",
+        "id": "<minted>",
+        "type": "wb_draw_line"
+      },
+      {
+        "type": "speech",
+        "text": "المعادلة واي تساوي ثلاثة إكس زائد ثمانية.",
+        "id": "a5"
+      },
+      {
+        "shape": "circle",
+        "x": 555,
+        "y": 235,
+        "width": 10,
+        "height": 10,
+        "fillColor": "#1f6feb",
+        "elementId": "wb_4",
+        "id": "<minted>",
+        "type": "wb_draw_shape"
+      },
+      {
+        "content": "(0، 8)",
+        "x": 575,
+        "y": 225,
+        "width": 120,
+        "height": 40,
+        "fontSize": 24,
+        "elementId": "wb_5",
+        "id": "<minted>",
+        "type": "wb_draw_text"
+      },
+      {
+        "type": "speech",
+        "text": "نعوّض إكس بصفر فنجد واي يساوي ثمانية.",
+        "id": "a8"
+      },
+      {
+        "shape": "circle",
+        "x": 585,
+        "y": 145,
+        "width": 10,
+        "height": 10,
+        "fillColor": "#1f6feb",
+        "elementId": "wb_6",
+        "id": "<minted>",
+        "type": "wb_draw_shape"
+      },
+      {
+        "content": "(1، 11)",
+        "x": 605,
+        "y": 135,
+        "width": 120,
+        "height": 40,
+        "fontSize": 24,
+        "elementId": "wb_7",
+        "id": "<minted>",
+        "type": "wb_draw_text"
+      },
+      {
+        "type": "speech",
+        "text": "ونعوّض إكس بواحد فنجد واي يساوي أحد عشر.",
+        "id": "a11"
+      },
+      {
+        "startX": 560,
+        "startY": 240,
+        "endX": 590,
+        "endY": 240,
+        "width": 2,
+        "style": "solid",
+        "points": [
+          "",
+          "arrow"
+        ],
+        "color": "#e5484d",
+        "elementId": "wb_8",
+        "id": "<minted>",
+        "type": "wb_draw_line"
+      },
+      {
+        "startX": 590,
+        "startY": 240,
+        "endX": 590,
+        "endY": 150,
+        "width": 2,
+        "style": "solid",
+        "points": [
+          "",
+          "arrow"
+        ],
+        "color": "#e5484d",
+        "elementId": "wb_9",
+        "id": "<minted>",
+        "type": "wb_draw_line"
+      },
+      {
+        "type": "speech",
+        "text": "الميل يساوي ثلاثة.",
+        "id": "a14"
+      },
+      {
+        "elementId": "wb_8",
+        "id": "<minted>",
+        "type": "wb_delete"
+      },
+      {
+        "elementId": "wb_9",
+        "id": "<minted>",
+        "type": "wb_delete"
+      },
+      {
+        "type": "speech",
+        "text": "نمسح السهمين.",
+        "id": "a17"
+      },
+      {
+        "startX": 545,
+        "startY": 285,
+        "endX": 620,
+        "endY": 60,
+        "width": 2,
+        "style": "solid",
+        "points": [
+          "",
+          ""
+        ],
+        "color": "#333333",
+        "elementId": "wb_10",
+        "id": "<minted>",
+        "type": "wb_draw_line"
+      },
+      {
+        "type": "speech",
+        "text": "نصل النقطتين بخط مستقيم.",
+        "id": "a19"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_clear"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_close"
+      }
+    ]
+  },
+  {
+    "id": "F-DEL-01",
+    "input": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "type": "wb_draw_latex",
+        "elementId": "e1",
+        "latex": "y = 3x + 8",
+        "x": 60,
+        "y": 40,
+        "id": "a1"
+      },
+      {
+        "type": "speech",
+        "text": "المعادلة واي تساوي ثلاثة إكس زائد ثمانية.",
+        "id": "a2"
+      },
+      {
+        "type": "wb_delete",
+        "elementId": "text_rule",
+        "id": "a3"
+      },
+      {
+        "type": "speech",
+        "text": "نكمل.",
+        "id": "a4"
+      }
+    ],
+    "codes": [
+      "WB_REF_UNKNOWN"
+    ],
+    "out": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "type": "speech",
+        "text": "المعادلة واي تساوي ثلاثة إكس زائد ثمانية.",
+        "id": "a2"
+      },
+      {
+        "type": "speech",
+        "text": "نكمل.",
+        "id": "a4"
+      }
+    ]
+  },
+  {
+    "id": "F-DEL-02",
+    "input": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "type": "wb_draw_latex",
+        "elementId": "e1",
+        "latex": "y = 3x + 8",
+        "x": 60,
+        "y": 40,
+        "id": "a1"
+      },
+      {
+        "type": "speech",
+        "text": "المعادلة واي تساوي ثلاثة إكس زائد ثمانية.",
+        "id": "a2"
+      },
+      {
+        "type": "wb_draw_latex",
+        "elementId": "r",
+        "latex": "y = 3(0) + 8 = 8",
+        "x": 60,
+        "y": 120,
+        "id": "a3"
+      },
+      {
+        "type": "wb_delete",
+        "elementId": "r",
+        "id": "a4"
+      },
+      {
+        "type": "speech",
+        "text": "نعوّض إكس بصفر فنجد واي يساوي ثمانية.",
+        "id": "a5"
+      }
+    ],
+    "codes": [
+      "WB_DELETE_FINAL"
+    ],
+    "out": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "type": "speech",
+        "text": "المعادلة واي تساوي ثلاثة إكس زائد ثمانية.",
+        "id": "a2"
+      },
+      {
+        "type": "speech",
+        "text": "نعوّض إكس بصفر فنجد واي يساوي ثمانية.",
+        "id": "a5"
+      }
+    ]
+  },
+  {
+    "id": "F-NAV-01",
+    "input": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "type": "wb_open",
+        "id": "a1"
+      },
+      {
+        "type": "wb_draw_latex",
+        "elementId": "wb_1",
+        "latex": "2x + 4 = 10",
+        "x": 60,
+        "y": 40,
+        "id": "a2"
+      },
+      {
+        "type": "speech",
+        "text": "نكمل.",
+        "id": "a3"
+      },
+      {
+        "type": "wb_transform",
+        "elementId": "wb_1",
+        "kind": "equivalence",
+        "latex": "2x = 6",
+        "id": "a4"
+      },
+      {
+        "type": "speech",
+        "text": "نكمل.",
+        "id": "a5"
+      },
+      {
+        "type": "wb_clear",
+        "id": "a6"
+      },
+      {
+        "type": "wb_close",
+        "id": "a7"
+      }
+    ],
+    "codes": [],
+    "out": [
+      {
+        "type": "speech",
+        "text": "نحل المثال خطوة خطوة.",
+        "id": "a0"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_open"
+      },
+      {
+        "latex": "2x + 4 = 10",
+        "x": 60,
+        "y": 40,
+        "width": 400,
+        "height": 80,
+        "elementId": "wb_1",
+        "id": "<minted>",
+        "type": "wb_draw_latex"
+      },
+      {
+        "type": "speech",
+        "text": "نكمل.",
+        "id": "a3"
+      },
+      {
+        "elementId": "wb_1",
+        "kind": "equivalence",
+        "latex": "2x = 6",
+        "id": "<minted>",
+        "type": "wb_transform"
+      },
+      {
+        "type": "speech",
+        "text": "نكمل.",
+        "id": "a5"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_clear"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_close"
+      }
+    ]
+  },
+  {
+    "id": "T-STACK-80",
+    "input": [
+      {
+        "id": "s0",
+        "type": "speech",
+        "text": "intro"
+      },
+      {
+        "id": "d0",
+        "type": "wb_draw_latex",
+        "latex": "y = 0x + 1",
+        "x": 60,
+        "y": 40
+      },
+      {
+        "id": "s1",
+        "type": "speech",
+        "text": "step 0"
+      },
+      {
+        "id": "d1",
+        "type": "wb_draw_latex",
+        "latex": "y = 1x + 1",
+        "x": 60,
+        "y": 120
+      },
+      {
+        "id": "s2",
+        "type": "speech",
+        "text": "step 1"
+      },
+      {
+        "id": "d2",
+        "type": "wb_draw_latex",
+        "latex": "y = 2x + 1",
+        "x": 60,
+        "y": 200
+      },
+      {
+        "id": "s3",
+        "type": "speech",
+        "text": "step 2"
+      },
+      {
+        "id": "d3",
+        "type": "wb_draw_latex",
+        "latex": "y = 3x + 1",
+        "x": 60,
+        "y": 280
+      },
+      {
+        "id": "s4",
+        "type": "speech",
+        "text": "step 3"
+      },
+      {
+        "id": "d4",
+        "type": "wb_draw_latex",
+        "latex": "y = 4x + 1",
+        "x": 60,
+        "y": 360
+      },
+      {
+        "id": "s5",
+        "type": "speech",
+        "text": "step 4"
+      }
+    ],
+    "codes": [],
+    "out": [
+      {
+        "id": "s0",
+        "type": "speech",
+        "text": "intro"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_open"
+      },
+      {
+        "latex": "y = 0x + 1",
+        "x": 60,
+        "y": 40,
+        "width": 400,
+        "height": 80,
+        "elementId": "wb_1",
+        "id": "<minted>",
+        "type": "wb_draw_latex"
+      },
+      {
+        "id": "s1",
+        "type": "speech",
+        "text": "step 0"
+      },
+      {
+        "latex": "y = 1x + 1",
+        "x": 60,
+        "y": 120,
+        "width": 400,
+        "height": 80,
+        "elementId": "wb_2",
+        "id": "<minted>",
+        "type": "wb_draw_latex"
+      },
+      {
+        "id": "s2",
+        "type": "speech",
+        "text": "step 1"
+      },
+      {
+        "latex": "y = 2x + 1",
+        "x": 60,
+        "y": 200,
+        "width": 400,
+        "height": 80,
+        "elementId": "wb_3",
+        "id": "<minted>",
+        "type": "wb_draw_latex"
+      },
+      {
+        "id": "s3",
+        "type": "speech",
+        "text": "step 2"
+      },
+      {
+        "latex": "y = 3x + 1",
+        "x": 60,
+        "y": 280,
+        "width": 400,
+        "height": 80,
+        "elementId": "wb_4",
+        "id": "<minted>",
+        "type": "wb_draw_latex"
+      },
+      {
+        "id": "s4",
+        "type": "speech",
+        "text": "step 3"
+      },
+      {
+        "latex": "y = 4x + 1",
+        "x": 60,
+        "y": 360,
+        "width": 400,
+        "height": 80,
+        "elementId": "wb_5",
+        "id": "<minted>",
+        "type": "wb_draw_latex"
+      },
+      {
+        "id": "s5",
+        "type": "speech",
+        "text": "step 4"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_clear"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_close"
+      }
+    ]
+  },
+  {
+    "id": "T-STACK-90",
+    "input": [
+      {
+        "id": "s0",
+        "type": "speech",
+        "text": "intro"
+      },
+      {
+        "id": "d0",
+        "type": "wb_draw_latex",
+        "latex": "y = 0x + 1",
+        "x": 60,
+        "y": 40
+      },
+      {
+        "id": "s1",
+        "type": "speech",
+        "text": "step 0"
+      },
+      {
+        "id": "d1",
+        "type": "wb_draw_latex",
+        "latex": "y = 1x + 1",
+        "x": 60,
+        "y": 130
+      },
+      {
+        "id": "s2",
+        "type": "speech",
+        "text": "step 1"
+      },
+      {
+        "id": "d2",
+        "type": "wb_draw_latex",
+        "latex": "y = 2x + 1",
+        "x": 60,
+        "y": 220
+      },
+      {
+        "id": "s3",
+        "type": "speech",
+        "text": "step 2"
+      },
+      {
+        "id": "d3",
+        "type": "wb_draw_latex",
+        "latex": "y = 3x + 1",
+        "x": 60,
+        "y": 310
+      },
+      {
+        "id": "s4",
+        "type": "speech",
+        "text": "step 3"
+      }
+    ],
+    "codes": [],
+    "out": [
+      {
+        "id": "s0",
+        "type": "speech",
+        "text": "intro"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_open"
+      },
+      {
+        "latex": "y = 0x + 1",
+        "x": 60,
+        "y": 40,
+        "width": 400,
+        "height": 80,
+        "elementId": "wb_1",
+        "id": "<minted>",
+        "type": "wb_draw_latex"
+      },
+      {
+        "id": "s1",
+        "type": "speech",
+        "text": "step 0"
+      },
+      {
+        "latex": "y = 1x + 1",
+        "x": 60,
+        "y": 130,
+        "width": 400,
+        "height": 80,
+        "elementId": "wb_2",
+        "id": "<minted>",
+        "type": "wb_draw_latex"
+      },
+      {
+        "id": "s2",
+        "type": "speech",
+        "text": "step 1"
+      },
+      {
+        "latex": "y = 2x + 1",
+        "x": 60,
+        "y": 220,
+        "width": 400,
+        "height": 80,
+        "elementId": "wb_3",
+        "id": "<minted>",
+        "type": "wb_draw_latex"
+      },
+      {
+        "id": "s3",
+        "type": "speech",
+        "text": "step 2"
+      },
+      {
+        "latex": "y = 3x + 1",
+        "x": 60,
+        "y": 310,
+        "width": 400,
+        "height": 80,
+        "elementId": "wb_4",
+        "id": "<minted>",
+        "type": "wb_draw_latex"
+      },
+      {
+        "id": "s4",
+        "type": "speech",
+        "text": "step 3"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_clear"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_close"
+      }
+    ]
+  },
+  {
+    "id": "T-GRAPH",
+    "input": [
+      {
+        "id": "s0",
+        "type": "speech",
+        "text": "intro"
+      },
+      {
+        "id": "ax",
+        "type": "wb_draw_line",
+        "startX": 560,
+        "startY": 480,
+        "endX": 940,
+        "endY": 480
+      },
+      {
+        "id": "ay",
+        "type": "wb_draw_line",
+        "startX": 600,
+        "startY": 520,
+        "endX": 600,
+        "endY": 140
+      },
+      {
+        "id": "s1",
+        "type": "speech",
+        "text": "axes"
+      },
+      {
+        "id": "p1",
+        "type": "wb_draw_shape",
+        "shape": "circle",
+        "x": 595,
+        "y": 395,
+        "width": 10,
+        "height": 10
+      },
+      {
+        "id": "l1",
+        "type": "wb_draw_text",
+        "content": "(0، 2)",
+        "x": 615,
+        "y": 380,
+        "width": 90,
+        "height": 36,
+        "fontSize": 18
+      },
+      {
+        "id": "s2",
+        "type": "speech",
+        "text": "first point"
+      },
+      {
+        "id": "p2",
+        "type": "wb_draw_shape",
+        "shape": "circle",
+        "x": 695,
+        "y": 295,
+        "width": 10,
+        "height": 10
+      },
+      {
+        "id": "l2",
+        "type": "wb_draw_text",
+        "content": "(2، 4)",
+        "x": 715,
+        "y": 280,
+        "width": 90,
+        "height": 36,
+        "fontSize": 18
+      },
+      {
+        "id": "s3",
+        "type": "speech",
+        "text": "second point"
+      },
+      {
+        "id": "join",
+        "type": "wb_draw_line",
+        "startX": 560,
+        "startY": 440,
+        "endX": 800,
+        "endY": 200
+      },
+      {
+        "id": "eq",
+        "type": "wb_draw_latex",
+        "latex": "y = x + 2",
+        "x": 60,
+        "y": 40
+      },
+      {
+        "id": "s4",
+        "type": "speech",
+        "text": "the line"
+      }
+    ],
+    "codes": [],
+    "out": [
+      {
+        "id": "s0",
+        "type": "speech",
+        "text": "intro"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_open"
+      },
+      {
+        "startX": 560,
+        "startY": 480,
+        "endX": 940,
+        "endY": 480,
+        "width": 2,
+        "style": "solid",
+        "points": [
+          "",
+          ""
+        ],
+        "elementId": "wb_1",
+        "id": "<minted>",
+        "type": "wb_draw_line"
+      },
+      {
+        "startX": 600,
+        "startY": 520,
+        "endX": 600,
+        "endY": 140,
+        "width": 2,
+        "style": "solid",
+        "points": [
+          "",
+          ""
+        ],
+        "elementId": "wb_2",
+        "id": "<minted>",
+        "type": "wb_draw_line"
+      },
+      {
+        "id": "s1",
+        "type": "speech",
+        "text": "axes"
+      },
+      {
+        "shape": "circle",
+        "x": 595,
+        "y": 395,
+        "width": 10,
+        "height": 10,
+        "elementId": "wb_3",
+        "id": "<minted>",
+        "type": "wb_draw_shape"
+      },
+      {
+        "content": "(0، 2)",
+        "x": 615,
+        "y": 380,
+        "width": 90,
+        "height": 36,
+        "fontSize": 18,
+        "elementId": "wb_4",
+        "id": "<minted>",
+        "type": "wb_draw_text"
+      },
+      {
+        "id": "s2",
+        "type": "speech",
+        "text": "first point"
+      },
+      {
+        "shape": "circle",
+        "x": 695,
+        "y": 295,
+        "width": 10,
+        "height": 10,
+        "elementId": "wb_5",
+        "id": "<minted>",
+        "type": "wb_draw_shape"
+      },
+      {
+        "content": "(2، 4)",
+        "x": 715,
+        "y": 280,
+        "width": 90,
+        "height": 36,
+        "fontSize": 18,
+        "elementId": "wb_6",
+        "id": "<minted>",
+        "type": "wb_draw_text"
+      },
+      {
+        "id": "s3",
+        "type": "speech",
+        "text": "second point"
+      },
+      {
+        "startX": 560,
+        "startY": 440,
+        "endX": 800,
+        "endY": 200,
+        "width": 2,
+        "style": "solid",
+        "points": [
+          "",
+          ""
+        ],
+        "elementId": "wb_7",
+        "id": "<minted>",
+        "type": "wb_draw_line"
+      },
+      {
+        "latex": "y = x + 2",
+        "x": 60,
+        "y": 40,
+        "width": 400,
+        "height": 80,
+        "elementId": "wb_8",
+        "id": "<minted>",
+        "type": "wb_draw_latex"
+      },
+      {
+        "id": "s4",
+        "type": "speech",
+        "text": "the line"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_clear"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_close"
+      }
+    ]
+  },
+  {
+    "id": "T-TEXT-THEN-LATEX",
+    "input": [
+      {
+        "id": "s0",
+        "type": "speech",
+        "text": "intro"
+      },
+      {
+        "id": "t",
+        "type": "wb_draw_text",
+        "content": "نقطة المقطع: (0، 8)",
+        "x": 60,
+        "y": 40,
+        "fontSize": 24
+      },
+      {
+        "id": "f",
+        "type": "wb_draw_latex",
+        "latex": "y = 3(0) + 8 = 8",
+        "x": 60,
+        "y": 160
+      },
+      {
+        "id": "s1",
+        "type": "speech",
+        "text": "step"
+      }
+    ],
+    "codes": [],
+    "out": [
+      {
+        "id": "s0",
+        "type": "speech",
+        "text": "intro"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_open"
+      },
+      {
+        "content": "نقطة المقطع: (0، 8)",
+        "x": 60,
+        "y": 40,
+        "width": 400,
+        "height": 100,
+        "fontSize": 24,
+        "elementId": "wb_1",
+        "id": "<minted>",
+        "type": "wb_draw_text"
+      },
+      {
+        "latex": "y = 3(0) + 8 = 8",
+        "x": 60,
+        "y": 160,
+        "width": 400,
+        "height": 80,
+        "elementId": "wb_2",
+        "id": "<minted>",
+        "type": "wb_draw_latex"
+      },
+      {
+        "id": "s1",
+        "type": "speech",
+        "text": "step"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_clear"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_close"
+      }
+    ]
+  },
+  {
+    "id": "T-TABLE-BESIDE",
+    "input": [
+      {
+        "id": "s0",
+        "type": "speech",
+        "text": "intro"
+      },
+      {
+        "id": "f",
+        "type": "wb_draw_latex",
+        "latex": "y = 3x + 8",
+        "x": 60,
+        "y": 40
+      },
+      {
+        "id": "tb",
+        "type": "wb_draw_table",
+        "data": [
+          [
+            "x",
+            "y"
+          ],
+          [
+            "0",
+            "8"
+          ],
+          [
+            "1",
+            "11"
+          ]
+        ],
+        "x": 560,
+        "y": 60,
+        "width": 300,
+        "height": 120
+      },
+      {
+        "id": "s1",
+        "type": "speech",
+        "text": "step"
+      }
+    ],
+    "codes": [],
+    "out": [
+      {
+        "id": "s0",
+        "type": "speech",
+        "text": "intro"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_open"
+      },
+      {
+        "latex": "y = 3x + 8",
+        "x": 60,
+        "y": 40,
+        "width": 400,
+        "height": 80,
+        "elementId": "wb_1",
+        "id": "<minted>",
+        "type": "wb_draw_latex"
+      },
+      {
+        "x": 560,
+        "y": 60,
+        "width": 300,
+        "height": 120,
+        "data": [
+          [
+            "x",
+            "y"
+          ],
+          [
+            "0",
+            "8"
+          ],
+          [
+            "1",
+            "11"
+          ]
+        ],
+        "elementId": "wb_2",
+        "id": "<minted>",
+        "type": "wb_draw_table"
+      },
+      {
+        "id": "s1",
+        "type": "speech",
+        "text": "step"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_clear"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_close"
+      }
+    ]
+  },
+  {
+    "id": "T-REGIONS",
+    "input": [
+      {
+        "id": "s0",
+        "type": "speech",
+        "text": "intro"
+      },
+      {
+        "id": "r",
+        "type": "wb_draw_latex",
+        "latex": "y = mx + b",
+        "x": 60,
+        "y": 20,
+        "region": "reference",
+        "elementId": "rule"
+      },
+      {
+        "id": "w1",
+        "type": "wb_draw_latex",
+        "latex": "y = 3x + 8",
+        "x": 60,
+        "y": 120,
+        "region": "work"
+      },
+      {
+        "id": "s1",
+        "type": "speech",
+        "text": "step one"
+      },
+      {
+        "id": "w2",
+        "type": "wb_draw_latex",
+        "latex": "y = 3(1) + 8",
+        "x": 60,
+        "y": 200,
+        "region": "work"
+      },
+      {
+        "id": "w3",
+        "type": "wb_draw_latex",
+        "latex": "y = 11",
+        "x": 60,
+        "y": 280,
+        "region": "work"
+      },
+      {
+        "id": "s2",
+        "type": "speech",
+        "text": "step two"
+      }
+    ],
+    "codes": [],
+    "out": [
+      {
+        "id": "s0",
+        "type": "speech",
+        "text": "intro"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_open"
+      },
+      {
+        "latex": "y = mx + b",
+        "x": 60,
+        "y": 20,
+        "width": 400,
+        "height": 80,
+        "region": "reference",
+        "elementId": "wb_1",
+        "id": "<minted>",
+        "type": "wb_draw_latex"
+      },
+      {
+        "latex": "y = 3x + 8",
+        "x": 60,
+        "y": 120,
+        "width": 400,
+        "height": 80,
+        "region": "work",
+        "elementId": "wb_2",
+        "id": "<minted>",
+        "type": "wb_draw_latex"
+      },
+      {
+        "id": "s1",
+        "type": "speech",
+        "text": "step one"
+      },
+      {
+        "latex": "y = 3(1) + 8",
+        "x": 60,
+        "y": 200,
+        "width": 400,
+        "height": 80,
+        "region": "work",
+        "elementId": "wb_3",
+        "id": "<minted>",
+        "type": "wb_draw_latex"
+      },
+      {
+        "latex": "y = 11",
+        "x": 60,
+        "y": 280,
+        "width": 400,
+        "height": 80,
+        "region": "work",
+        "elementId": "wb_4",
+        "id": "<minted>",
+        "type": "wb_draw_latex"
+      },
+      {
+        "id": "s2",
+        "type": "speech",
+        "text": "step two"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_clear"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_close"
+      }
+    ]
+  },
+  {
+    "id": "T-TRANSFORM-DELETE",
+    "input": [
+      {
+        "id": "s0",
+        "type": "speech",
+        "text": "intro"
+      },
+      {
+        "id": "a",
+        "type": "wb_draw_latex",
+        "latex": "2x + 4 = 10",
+        "x": 60,
+        "y": 40,
+        "elementId": "eq1"
+      },
+      {
+        "id": "s1",
+        "type": "speech",
+        "text": "start"
+      },
+      {
+        "id": "b",
+        "type": "wb_transform",
+        "elementId": "eq1",
+        "kind": "equivalence",
+        "latex": "2x = 6"
+      },
+      {
+        "id": "s2",
+        "type": "speech",
+        "text": "subtract"
+      },
+      {
+        "id": "c",
+        "type": "wb_draw_text",
+        "content": "نطرح 4 من الطرفين",
+        "x": 60,
+        "y": 140,
+        "fontSize": 20,
+        "elementId": "note"
+      },
+      {
+        "id": "s3",
+        "type": "speech",
+        "text": "note"
+      },
+      {
+        "id": "d",
+        "type": "wb_delete",
+        "elementId": "note"
+      },
+      {
+        "id": "e",
+        "type": "wb_draw_latex",
+        "latex": "x = 3",
+        "x": 60,
+        "y": 240
+      },
+      {
+        "id": "s4",
+        "type": "speech",
+        "text": "result"
+      }
+    ],
+    "codes": [],
+    "out": [
+      {
+        "id": "s0",
+        "type": "speech",
+        "text": "intro"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_open"
+      },
+      {
+        "latex": "2x + 4 = 10",
+        "x": 60,
+        "y": 40,
+        "width": 400,
+        "height": 80,
+        "elementId": "wb_1",
+        "id": "<minted>",
+        "type": "wb_draw_latex"
+      },
+      {
+        "id": "s1",
+        "type": "speech",
+        "text": "start"
+      },
+      {
+        "elementId": "wb_1",
+        "kind": "equivalence",
+        "latex": "2x = 6",
+        "id": "<minted>",
+        "type": "wb_transform"
+      },
+      {
+        "id": "s2",
+        "type": "speech",
+        "text": "subtract"
+      },
+      {
+        "content": "نطرح 4 من الطرفين",
+        "x": 60,
+        "y": 140,
+        "width": 400,
+        "height": 100,
+        "fontSize": 20,
+        "elementId": "wb_2",
+        "id": "<minted>",
+        "type": "wb_draw_text"
+      },
+      {
+        "id": "s3",
+        "type": "speech",
+        "text": "note"
+      },
+      {
+        "elementId": "wb_2",
+        "id": "<minted>",
+        "type": "wb_delete"
+      },
+      {
+        "latex": "x = 3",
+        "x": 60,
+        "y": 240,
+        "width": 400,
+        "height": 80,
+        "elementId": "wb_3",
+        "id": "<minted>",
+        "type": "wb_draw_latex"
+      },
+      {
+        "id": "s4",
+        "type": "speech",
+        "text": "result"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_clear"
+      },
+      {
+        "id": "<minted>",
+        "type": "wb_close"
+      }
+    ]
+  }
+]

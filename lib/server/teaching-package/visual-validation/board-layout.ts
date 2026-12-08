@@ -17,6 +17,8 @@
  *
  * Pure; codes and drawing ids only.
  */
+import { effectiveTextHeight, LATEX_DEFAULT, TEXT_DEFAULT } from '@openmaic/generation';
+
 import { findLayoutOverlaps, MIN_OVERLAP_AREA_PX } from '../agent-read/layout';
 import {
   finding,
@@ -32,23 +34,61 @@ import {
   type BoardPhase,
 } from './types';
 
-export const TEXT_DEFAULT = { width: 400, height: 100, fontSize: 18 } as const;
-export const LATEX_DEFAULT = { width: 400, height: 80 } as const;
+/**
+ * The board's ONE size estimate (owner, 7 Dec 2026): the g5.v16 guard places lines with
+ * these numbers and this screen measures with them (`@openmaic/generation`
+ * `board-metrics.ts`; the values are this file's of 7 Dec 2026, unchanged). Re-exported so
+ * every reader of this module keeps its import.
+ */
+export { effectiveTextHeight, LATEX_DEFAULT, TEXT_DEFAULT };
 export const BOARD_BACKGROUND = '#ffffff';
+
+/**
+ * A VISIBLE overlap on the checked board (owner, 7 Dec 2026; g5.v16 enforce only): two
+ * content boxes must share at least this much in BOTH axes, on top of the 100 px² area of
+ * the slide check. The area rule alone calls a quarter-pixel contact of two 400-wide lines
+ * an overlap. 8 px is the blank band a text box carries on every edge: its rendered height
+ * is `lines × fontSize × 1.4 + 8`, so above and below the ink there is
+ * `(0.4 × fontSize + 8) / 2` ≥ 7.2 px at the smallest allowed font (16 px), and the board
+ * pads a text box by 10 px on each side. Ink meets ink only past the two margins together
+ * (≥ 14.4 px), so a contact under 8 px is never visible and 8 px reports early, on the
+ * safe side. A formula keeps
+ * its declared box (no ink estimate exists for it), so for two formulas 8 px is a
+ * tolerance: a quarter of the smallest formula height the screen allows (32 px).
+ */
+export const MATERIAL_OVERLAP_PX = { x: 8, y: 8 } as const;
 
 const finite = (value: unknown, fallback: number): number =>
   typeof value === 'number' && Number.isFinite(value) ? value : fallback;
 
-/** The rendered height of a text box (G-5). */
-export function effectiveTextHeight(
-  content: string,
-  width: number,
-  height: number,
-  fontSize: number,
-): number {
-  const chars = [...content].length;
-  const lines = Math.max(1, Math.ceil((chars * fontSize * 0.55) / Math.max(width, 1)));
-  return Math.min(height, lines * fontSize * 1.4 + 8);
+/** The pairs of `boxes` the slide check reports, narrowed to the visible ones on request. */
+function overlappingPairs(
+  boxes: readonly Record<string, unknown>[],
+  material: boolean,
+): [string, string][] {
+  const pairs = findLayoutOverlaps(boxes, MIN_OVERLAP_AREA_PX).map((pair): [string, string] => [
+    pair.a,
+    pair.b,
+  ]);
+  if (!material) return pairs;
+  const byId = new Map(boxes.map((box) => [String(box.id ?? ''), box]));
+  return pairs.filter(([a, b]) => {
+    const first = byId.get(a);
+    const second = byId.get(b);
+    if (!first || !second) return true;
+    const left = (box: Record<string, unknown>) => finite(box.left, 0);
+    const top = (box: Record<string, unknown>) => finite(box.top, 0);
+    const shared = (from: number, to: number) => Math.max(0, to - from);
+    const dx = shared(
+      Math.max(left(first), left(second)),
+      Math.min(left(first) + finite(first.width, 0), left(second) + finite(second.width, 0)),
+    );
+    const dy = shared(
+      Math.max(top(first), top(second)),
+      Math.min(top(first) + finite(first.height, 0), top(second) + finite(second.height, 0)),
+    );
+    return dx >= MATERIAL_OVERLAP_PX.x && dy >= MATERIAL_OVERLAP_PX.y;
+  });
 }
 
 function channel(value: number): number {
@@ -105,10 +145,7 @@ function layoutBoxes(phase: BoardPhase): Record<string, unknown>[] {
 
 /** The overlapping pairs (prep F-LAY-01 / F-LAY-05 `pairs`). */
 export function overlapPairs(phase: BoardPhase): [string, string][] {
-  return findLayoutOverlaps(layoutBoxes(phase), MIN_OVERLAP_AREA_PX).map((pair) => [
-    pair.a,
-    pair.b,
-  ]);
+  return overlappingPairs(layoutBoxes(phase), false);
 }
 
 /**
@@ -120,6 +157,7 @@ export function overlapPairs(phase: BoardPhase): [string, string][] {
  */
 export function cursorOverlapPairs(
   elements: readonly Record<string, unknown>[],
+  options: { material?: boolean } = {},
 ): [string, string][] {
   const boxes = elements.map((element) => {
     if (element.type !== 'text') return element;
@@ -134,7 +172,7 @@ export function cursorOverlapPairs(
     );
     return { ...element, width, height };
   });
-  return findLayoutOverlaps(boxes, MIN_OVERLAP_AREA_PX).map((pair) => [pair.a, pair.b]);
+  return overlappingPairs(boxes, options.material === true);
 }
 
 /**
@@ -145,7 +183,10 @@ export function cursorOverlapPairs(
  * drawings are on the board together (an erased line and its replacement never are).
  * Every intermediate state is read, so an overlap seen at any cursor is still found.
  */
-export function cursorPhaseOverlapPairs(phase: BoardPhase): [string, string][] {
+export function cursorPhaseOverlapPairs(
+  phase: BoardPhase,
+  options: { material?: boolean } = {},
+): [string, string][] {
   const board = new Map<string, Record<string, unknown>>();
   const found = new Map<string, [string, string]>();
   const targetOf = (item: BoardItem): string | null => {
@@ -190,7 +231,7 @@ export function cursorPhaseOverlapPairs(phase: BoardPhase): [string, string][] {
           : {}),
       });
     }
-    for (const pair of cursorOverlapPairs([...board.values()]))
+    for (const pair of cursorOverlapPairs([...board.values()], options))
       if (!found.has(pair.join('|'))) found.set(pair.join('|'), pair);
   }
   return [...found.values()];
@@ -202,11 +243,13 @@ const LATIN_EQUATION = /[A-Za-z]\s*=|=\s*[A-Za-z]/;
 /**
  * `options.cursor` (GTP V1.1 WB10, the g5.v16 enforce screen only): overlap on the board as
  * it stands at each cursor ({@link cursorPhaseOverlapPairs}); otherwise the whole-phase
- * check, unchanged for every pinned (warn-only) run.
+ * check, unchanged for every pinned (warn-only) run. `options.material` (owner, 7 Dec 2026,
+ * the same screen only): an overlap counts only when it is visible
+ * ({@link MATERIAL_OVERLAP_PX}); absent, the 100 px² area rule as before.
  */
 export function layoutFindings(
   phase: BoardPhase,
-  options: { cursor?: boolean } = {},
+  options: { cursor?: boolean; material?: boolean } = {},
 ): BoardFinding[] {
   const small: string[] = [];
   const contrast: string[] = [];
@@ -239,7 +282,10 @@ export function layoutFindings(
   }
 
   const findings: BoardFinding[] = [];
-  const pairs = options.cursor ? cursorPhaseOverlapPairs(phase) : overlapPairs(phase);
+  const material = options.material === true;
+  const pairs = options.cursor
+    ? cursorPhaseOverlapPairs(phase, { material })
+    : overlappingPairs(layoutBoxes(phase), material);
   if (pairs.length > 0)
     findings.push(finding('WB_LAYOUT_OVERLAP', 'fail', [...new Set(pairs.flat())]));
   if (small.length > 0) findings.push(finding('WB_LAYOUT_TOO_SMALL', 'fail', small));

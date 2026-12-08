@@ -17,9 +17,12 @@ import { guideAnswerContextOf } from '@/lib/server/teaching-package/guide-answer
 import { guideWrittenQuestionId } from '@/lib/server/teaching-package/guide-written-attempts';
 import { slidesNeedingRegeneration } from '@/lib/server/teaching-package/lifecycle';
 import type { CheckQuizReference } from '@/lib/server/teaching-package/check-quiz-keys';
+import type { LectureBoardScreenReport } from '@/lib/server/teaching-package/lecture-board-validation-screen';
 import { regenerateOneScene } from '@/lib/server/teaching-package/regenerate-one-scene';
 import { liftSlideImages } from '@/lib/server/teaching-package/scene-regeneration-images';
 import type { AppScene } from '@/lib/types/stage';
+
+import { assertJsonValue } from '../../packages/@openmaic/storage/src/runtime/json-value';
 
 vi.mock('@/lib/logger', () => ({
   createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
@@ -2282,6 +2285,11 @@ describe('regenerateOneScene — g5.v12 bookPartOpener', () => {
 describe('regenerateOneScene — lecture board (W3)', () => {
   const BOARD_V = { key: 'g5', version: 'g5.v16' };
   const BOARD = '## Lecture Whiteboard';
+  // Owner, 7 Dec 2026: on the checked board the PLANNER decides (`[board: …]` in the plan).
+  const PLANNED_BOARD = {
+    contentRole: 'explanation',
+    description: 'Explain patterns from the figure. [board: the worked steps]',
+  };
   const boardAnswer = JSON.stringify([
     { type: 'text', content: SAUDI },
     { type: 'action', name: 'wb_draw_latex', params: { latex: 'y = 3x + 8', x: 60, y: 120 } },
@@ -2301,7 +2309,7 @@ describe('regenerateOneScene — lecture board (W3)', () => {
   };
   async function regenerate(
     teachingModel: { key: string; version: string },
-    options: { narrationOnly?: boolean; role?: string } = {},
+    options: { narrationOnly?: boolean; role?: string; planned?: boolean } = {},
   ) {
     const pre = explained();
     const systems: string[] = [];
@@ -2309,7 +2317,10 @@ describe('regenerateOneScene — lecture board (W3)', () => {
       scene: pre,
       scenes: [pre],
       stage,
-      outlineSnapshot: snapshot({ contentRole: options.role ?? 'explanation' }),
+      outlineSnapshot: snapshot({
+        ...(options.planned === false ? {} : PLANNED_BOARD),
+        contentRole: options.role ?? 'explanation',
+      }),
       instruction: INSTRUCTION,
       teachingModel,
       ...(options.narrationOnly ? { narrationOnly: true } : {}),
@@ -2351,7 +2362,7 @@ describe('regenerateOneScene — lecture board (W3)', () => {
       scene: pre,
       scenes: [pre],
       stage,
-      outlineSnapshot: snapshot({ contentRole: 'explanation' }),
+      outlineSnapshot: snapshot(PLANNED_BOARD),
       instruction: INSTRUCTION,
       teachingModel: BOARD_V,
       narrationOnly: true,
@@ -2373,6 +2384,21 @@ describe('regenerateOneScene — lecture board (W3)', () => {
     expect(types(result.scene)).toEqual(PHASE);
   });
 
+  it('the planner decides: the plan chose the board, so the writer is commanded to use it', async () => {
+    const { systems } = await regenerate(BOARD_V, { narrationOnly: true });
+    expect(systems[0]).toContain(
+      'The lesson plan chose the whiteboard for this slide: the worked steps. You MUST work it step by step on a whiteboard while you speak.',
+    );
+    expect(systems[0]).not.toContain('you may work the example');
+  });
+
+  it('the planner decides: an explanation slide whose plan chose no board is taught without it', async () => {
+    const plain = await regenerate(BOARD_V, { narrationOnly: true, planned: false });
+    expect(plain.systems[0]).not.toContain(BOARD);
+    // A board step the writer adds anyway is removed; its words stay (the g5.v16 profile).
+    expect(plain.result.ok && types(plain.result.scene)).toEqual(['speech', 'speech']);
+  });
+
   it('g5.v10–g5.v13 keep the board-free prompt; a v14 example slide loses any board step', async () => {
     for (const version of ['g5.v10', 'g5.v11', 'g5.v12', 'g5.v13']) {
       const older = await regenerate({ key: 'g5', version }, { narrationOnly: true });
@@ -2385,13 +2411,121 @@ describe('regenerateOneScene — lecture board (W3)', () => {
     expect(example.result.ok && types(example.result.scene)).toEqual(['speech', 'speech']);
   });
 
+  // Owner, 7 Dec 2026 (math 214, correction before removal), end to end with a stubbed
+  // writer: a board with a named connector, an erase, a transform and ONE invalid drawing.
+  // The invalid drawing alone leaves; the result is a plain JSON value (what the package
+  // save requires) and the evidence is on the scene and handed to the caller.
+  it('one invalid drawing among a transform, a connector and a delete: the rest stays, with evidence', async () => {
+    const action = (name: string, params: Record<string, unknown>) => ({
+      type: 'action',
+      name,
+      params,
+    });
+    const answer = JSON.stringify([
+      { type: 'text', content: SAUDI },
+      action('wb_draw_latex', { elementId: 'e1', latex: '2x + 6 = 20', x: 60, y: 40 }),
+      action('wb_draw_text', { elementId: 'note', content: 'نطرح 6 من الطرفين', x: 520, y: 40 }),
+      { type: 'text', content: SAUDI },
+      action('wb_draw_latex', { elementId: 'e2', latex: '2x = 14', x: 60, y: 140 }),
+      action('wb_draw_line', { from: 'e1', to: 'e2', points: ['', 'arrow'] }),
+      action('wb_draw_latex', { latex: '\\text{slope} = 3', x: 60, y: 240 }),
+      { type: 'text', content: SAUDI },
+      action('wb_delete', { elementId: 'note' }),
+      action('wb_transform', { elementId: 'e2', kind: 'equivalence', latex: 'x = 7' }),
+      { type: 'text', content: SAUDI },
+      action('wb_draw_latex', { elementId: 'e3', latex: 'x = 7', x: 60, y: 340 }),
+      { type: 'text', content: SAUDI },
+    ]);
+    const pre = explained();
+    const reports: LectureBoardScreenReport[] = [];
+    const result = await regenerateOneScene({
+      scene: pre,
+      scenes: [pre],
+      stage,
+      outlineSnapshot: snapshot(PLANNED_BOARD),
+      instruction: INSTRUCTION,
+      teachingModel: BOARD_V,
+      // The slide's own unit holds the worked equation, so the board's notation is the book's.
+      sourceUnits: [
+        { id: 'cu-1', text: 'حل المعادلة 2x + 6 = 20. نطرح 6 من الطرفين: 2x = 14، إذن x = 7' },
+      ],
+      // A governed regeneration, as every package regeneration is: the board is screened.
+      governed: {
+        flowContext: {
+          teachingModelKey: 'g5',
+          teachingModelVersion: 'g5.v16',
+          stageKey: 'lesson_introduction',
+          flowIndex: 0,
+          instructions: 'Explain the idea.',
+        },
+        resolvedSkills: [],
+        teachingModel: BOARD_V,
+      } as never,
+      narrationOnly: true,
+      aiCallFor: () => async (system: string) =>
+        ACTIONS_PROMPT.test(system) ? answer : content([image('src-3', 'x')]),
+      registerPolicy: policy,
+      refuseFallbackActions: true,
+      onBoardReport: (report) => reports.push(report),
+      now: () => 42,
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const actions = result.scene.actions ?? [];
+    // Nothing the storage refuses (a non-finite number, `undefined`, a lone surrogate).
+    expect(() => assertJsonValue(result.scene, 'scene')).not.toThrow();
+    expect(JSON.parse(JSON.stringify(result.scene))).toEqual(result.scene);
+    // The valid board stays, in order, as one valid g5.v16 phase; every speech stays.
+    expect(types(result.scene)).toEqual([
+      'speech',
+      'wb_open',
+      'wb_draw_latex',
+      'wb_draw_text',
+      'speech',
+      'wb_draw_latex',
+      'wb_draw_line',
+      'speech',
+      'wb_delete',
+      'wb_transform',
+      'speech',
+      'wb_draw_latex',
+      'speech',
+      'wb_clear',
+      'wb_close',
+    ]);
+    expect(checkLectureBoardPhase(actions, { profile: 'g5.v16' })).toEqual([]);
+    expect(JSON.stringify(actions)).not.toContain('slope');
+    const line = actions.find((item) => item.type === 'wb_draw_line') as unknown as {
+      from: string;
+      to: string;
+    };
+    expect([line.from, line.to]).toEqual(['wb_1', 'wb_3']);
+    // The evidence: the dropped drawing, its rule and its original text, on the scene …
+    const board = result.scene.visualValidation?.board;
+    expect(board).toMatchObject({ outcome: 'partial', codes: ['WB_GUARD_PROJECTION'] });
+    expect(board?.evidence).toEqual([
+      expect.objectContaining({
+        source: 'guard',
+        code: 'WB_GUARD_PROJECTION',
+        rule: 'latex.grammar',
+        actionType: 'wb_draw_latex',
+        outcome: 'removed',
+        original: expect.objectContaining({ latex: '\\text{slope} = 3' }),
+      }),
+    ]);
+    // … and handed to the caller for the diagnostics record, the same entries.
+    expect(reports).toHaveLength(1);
+    expect(reports[0]).toMatchObject({ outcome: 'partial', codes: ['WB_GUARD_PROJECTION'] });
+    expect(reports[0]!.evidence).toEqual(board?.evidence);
+  });
+
   it('removes a board that shows a verse before the stamp and checks, keeping the speech (W4)', async () => {
     const pre = explained();
     const result = await regenerateOneScene({
       scene: pre,
       scenes: [pre],
       stage,
-      outlineSnapshot: snapshot({ contentRole: 'explanation' }),
+      outlineSnapshot: snapshot(PLANNED_BOARD),
       instruction: INSTRUCTION,
       teachingModel: BOARD_V,
       narrationOnly: true,
@@ -2431,7 +2565,7 @@ describe('regenerateOneScene — lecture board (W3)', () => {
       },
     } as unknown as AppScene;
     const pins = {
-      ...snapshot({ contentRole: 'explanation' }),
+      ...snapshot(PLANNED_BOARD),
       sacredQuotes: [
         {
           kind: 'quran',

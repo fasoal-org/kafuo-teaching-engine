@@ -423,6 +423,11 @@ describe('insertOneScene — g5.v11 try-it slide still stating the answer', () =
 describe('insertOneScene — lecture board (W3)', () => {
   const BOARD_V = { key: 'g5', version: 'g5.v16' };
   const math = { ...stage, subjectCode: 'MATH' } as AppStage;
+  // Owner, 7 Dec 2026: on the checked board the PLANNER decides (`[board: …]` in the plan).
+  const PLANNED_BOARD: SceneOutline = {
+    ...outline,
+    description: `${outline.description} [board: the worked steps]`,
+  };
   const boardOptionOf = async (teachingModel: { key: string; version: string }, on = math) => {
     const { input, generateActions } = run({ teachingModel, stage: on });
     await insertOneScene(input);
@@ -473,6 +478,7 @@ describe('insertOneScene — lecture board (W3)', () => {
       { type: 'text', content: 'Iron is used to build bridges.' },
     ]);
     const { input } = run({
+      outline: PLANNED_BOARD,
       teachingModel: BOARD_V,
       stage: { ...stage, subjectCode: 'CHEMISTRY' } as AppStage,
       generateActions: generateSceneActions,
@@ -496,6 +502,7 @@ describe('insertOneScene — lecture board (W3)', () => {
       actions: [{ id: 'sp', type: 'speech', text: 'hello', audioId: 'aud-1' }],
     } as unknown as AppScene;
     const { input } = run({
+      outline: PLANNED_BOARD,
       teachingModel: BOARD_V,
       stage: math,
       scenes: [voiced],
@@ -509,6 +516,14 @@ describe('insertOneScene — lecture board (W3)', () => {
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(prompts.some((system) => system.includes('## Lecture Whiteboard'))).toBe(true);
+    // The plan chose the board, so the writer is commanded to use it, never offered.
+    expect(
+      prompts.some((system) =>
+        system.includes(
+          'The lesson plan chose the whiteboard for this slide: the worked steps. You MUST work it step by step on a whiteboard while you speak.',
+        ),
+      ),
+    ).toBe(true);
     const actions = result.scene.actions ?? [];
     expect(checkLectureBoardPhase(actions)).toEqual([]);
     expect(actions.map((action) => action.type)).toEqual([
@@ -520,6 +535,29 @@ describe('insertOneScene — lecture board (W3)', () => {
       'wb_close',
     ]);
     expect(result.scene.generationIssues?.[0]?.code).toBe('NARRATION_AUDIO_FAILED');
+  });
+
+  it('the planner decides: an inserted slide whose plan chose no board is taught without it', async () => {
+    const prompts: string[] = [];
+    const answer = JSON.stringify([
+      { type: 'text', content: 'Friction slows things.' },
+      { type: 'action', name: 'wb_draw_latex', params: { latex: 'F = ma', x: 60, y: 120 } },
+      { type: 'text', content: 'Force equals mass times acceleration.' },
+    ]);
+    const { input } = run({
+      teachingModel: BOARD_V,
+      stage: math,
+      generateActions: generateSceneActions,
+      aiCallFor: () => async (system: string) => {
+        prompts.push(system);
+        return answer;
+      },
+    });
+    const result = await insertOneScene(input);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(prompts.some((system) => system.includes('## Lecture Whiteboard'))).toBe(false);
+    expect((result.scene.actions ?? []).map((action) => action.type)).toEqual(['speech', 'speech']);
   });
 });
 

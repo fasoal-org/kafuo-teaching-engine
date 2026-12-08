@@ -157,6 +157,12 @@ export interface OutlinePromptContext {
    */
   developmentModel?: boolean;
   /**
+   * Owner, 7 Dec 2026: the run teaches on the checked lecture whiteboard (a development
+   * version on a board subject). With `developmentModel`, the planner decides per slide
+   * whether the board is used (`[board: …]`). Absent → every outline prompt is byte-identical.
+   */
+  boardPlan?: boolean;
+  /**
    * g5.v12 only (Wave 2, MI-3): the subject's Teaching Skill body (its SKILL.md), sent to
    * the planner ranked above the flow text, so each subject plans with its own Skill.
    * Absent → the prompt is byte-identical.
@@ -858,6 +864,9 @@ export function buildOutlinePrompt(
       context.bookPartPlacement === true && context.developmentModel === true,
     // GTP DG2-WP3 Option A (A2/A3, g5.v16 only): the planner writes teaching-intent tags.
     v16TeachingIntent: context.developmentModel === true,
+    // Owner, 7 Dec 2026 (g5.v16 board subjects only): the planner decides which slides
+    // are taught on the lecture whiteboard, as a `[board: …]` tag.
+    v16BoardPlan: context.developmentModel === true && context.boardPlan === true,
     hasSubjectSkill: Boolean(context.subjectSkillText?.trim()),
     subjectSkillText: context.subjectSkillText?.trim() ?? '',
     hasSkillPolicy,

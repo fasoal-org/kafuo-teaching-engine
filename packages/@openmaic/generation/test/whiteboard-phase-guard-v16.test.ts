@@ -52,7 +52,8 @@ describe('g5.v16 guard profile: speech always stands', () => {
     expect(out).toEqual(speechOf(input));
   });
 
-  it('one drawing that does not project strips the whole board, speech kept (F-STRIP-01 rule)', () => {
+  // Owner, 7 Dec 2026 (math 214): correction before removal. Was: the whole board stripped.
+  it('one drawing that does not project goes alone; the board and all speech stay (F-STRIP-01 input)', () => {
     const input = [
       speech('S0'),
       latex('y = 3x + 8'),
@@ -64,14 +65,38 @@ describe('g5.v16 guard profile: speech always stands', () => {
     ];
     const { out, codes } = v16(input);
     expect(codes).toEqual(['WB_GUARD_PROJECTION']);
-    expect(out).toEqual(speechOf(input));
+    expect(speechOf(out)).toEqual(speechOf(input));
+    expect(
+      boardOf(out)
+        .filter((a) => a.type === 'wb_draw_latex')
+        .map((a) => (a as unknown as { latex: string }).latex),
+    ).toEqual(['y = 3x + 8', 'y = 3(0) + 8 = 8']);
+    // The step that lost its only drawing keeps its speech inside the phase.
+    expect(out.map((a) => a.type)).toEqual([
+      'speech',
+      'wb_open',
+      'wb_draw_latex',
+      'speech',
+      'speech',
+      'wb_draw_latex',
+      'speech',
+      'wb_clear',
+      'wb_close',
+    ]);
+    expect(checkLectureBoardPhase(out, { profile: 'g5.v16' })).toEqual([]);
   });
 
-  it('a step with more than 4 drawings strips the whole board (Q4)', () => {
+  it('a step with more than 4 drawings keeps its first 4 (was: the whole board stripped, Q4)', () => {
     const input = [speech('a'), ...['1', '2', '3', '4', '5'].map((d) => text(d)), speech('b')];
     const { out, codes } = v16(input);
     expect(codes).toEqual(['WB_GUARD_STEP_TOO_LONG']);
-    expect(out).toEqual(speechOf(input));
+    expect(speechOf(out)).toEqual(speechOf(input));
+    expect(
+      boardOf(out)
+        .filter((a) => a.type === 'wb_draw_text')
+        .map((a) => (a as unknown as { content: string }).content),
+    ).toEqual(['1', '2', '3', '4']);
+    expect(checkLectureBoardPhase(out, { profile: 'g5.v16' })).toEqual([]);
   });
 
   it('a video before the phase strips the board, speech kept', () => {
@@ -113,7 +138,8 @@ describe('g5.v16 guard profile: speech always stands', () => {
       profile: 'g5.v16',
       onBoardFindings,
     });
-    expect(findings).toEqual([['WB_GUARD_PROJECTION'], []]);
+    // The only drawing was refused, so nothing drawable was left: the board went.
+    expect(findings).toEqual([['WB_GUARD_PROJECTION', 'WB_GUARD_EMPTY'], []]);
   });
 
   it('the default profile is unchanged: no profile, no callback', () => {
@@ -290,8 +316,16 @@ describe('g5.v16 guard: references, connectors and owned erase (DG4-L6 T1/T5, pr
     });
   });
 
+  // Owner, 7 Dec 2026 (math 214): a reference that does not resolve drops only the
+  // operation that made it. Was: the whole board stripped. `kept` = the surviving wb types.
   it.each([
-    ['F-REF-01', [named('e1', 'x = 1', 40), connector('e1', 'e9'), speech('T')], 'WB_REF_UNKNOWN'],
+    [
+      'F-REF-01',
+      [named('e1', 'x = 1', 40), connector('e1', 'e9'), speech('T')],
+      'WB_REF_UNKNOWN',
+      'ref.unknown',
+      ['wb_draw_latex'],
+    ],
     [
       'F-REF-02',
       [
@@ -302,6 +336,8 @@ describe('g5.v16 guard: references, connectors and owned erase (DG4-L6 T1/T5, pr
         speech('T2'),
       ],
       'WB_REF_FORWARD',
+      'ref.forward',
+      ['wb_draw_latex', 'wb_draw_latex'],
     ],
     [
       'F-REF-03',
@@ -315,26 +351,29 @@ describe('g5.v16 guard: references, connectors and owned erase (DG4-L6 T1/T5, pr
         speech('T3'),
       ],
       'WB_REF_DELETED',
-    ],
-    [
-      'F-REF-04',
-      [named('e1', 'x = 1', 40), named('e1', 'x = 2', 120), speech('T')],
-      'WB_REF_DUPLICATE',
+      'ref.deleted',
+      ['wb_draw_latex', 'wb_draw_latex', 'wb_delete'],
     ],
     [
       'F-CONN-01',
       [named('e1', 'x = 1', 40), connector('e1', 'e1'), speech('T')],
       'WB_CONNECTOR_SELF',
+      'connector.self',
+      ['wb_draw_latex'],
     ],
     [
       'F-DEL-01',
       [named('e1', 'x = 1', 40), speech('S1'), erase('text_rule'), speech('T')],
       'WB_REF_UNKNOWN',
+      'ref.unknown',
+      ['wb_draw_latex'],
     ],
     [
       'F-DEL-02',
       [named('e1', 'x = 1', 40), speech('S1'), named('r', 'x = 2', 120), erase('r'), speech('S2')],
       'WB_DELETE_FINAL',
+      'delete.final-step',
+      ['wb_draw_latex', 'wb_draw_latex'],
     ],
     [
       'a connector label that breaks the board text rules',
@@ -345,12 +384,63 @@ describe('g5.v16 guard: references, connectors and owned erase (DG4-L6 T1/T5, pr
         speech('T'),
       ],
       'WB_GUARD_PROJECTION',
+      'connector.label',
+      ['wb_draw_latex', 'wb_draw_latex'],
     ],
-  ])('%s: the board goes, every speech stays (%s)', (_id, steps, code) => {
-    const input = [speech('S0'), ...steps];
-    const { out, codes } = v16(input);
-    expect(codes).toEqual([code]);
-    expect(out).toEqual(speechOf(input));
+  ])(
+    '%s: only the offending operation goes, the rest and every speech stay',
+    (_id, steps, code, rule, kept) => {
+      const input = [speech('S0'), ...steps];
+      const details: { code: string; rule: string; outcome: string; actionIndex: number }[] = [];
+      const out = normalizeLectureBoard(input, {
+        eligible: true,
+        profile: 'g5.v16',
+        onBoardFindings: (f) => details.push(...(f.details ?? [])),
+      });
+      expect(v16(input).codes).toEqual([code]);
+      expect(speechOf(out)).toEqual(speechOf(input));
+      expect(
+        boardOf(out)
+          .map((a) => a.type)
+          .filter((type) => !['wb_open', 'wb_clear', 'wb_close'].includes(type)),
+      ).toEqual(kept);
+      expect(details).toHaveLength(1);
+      expect(details[0]).toMatchObject({ code, rule, outcome: 'dropped' });
+      expect(input[details[0]!.actionIndex]!.type).toMatch(/wb_draw_line|wb_delete/);
+      expect(checkLectureBoardPhase(out, { profile: 'g5.v16' })).toEqual([]);
+    },
+  );
+
+  it('F-REF-04: a name used twice keeps its first declaration; both drawings stay (was: board stripped)', () => {
+    const input = [
+      speech('S0'),
+      named('e1', 'x = 1', 40),
+      named('e1', 'x = 2', 120),
+      speech('T'),
+      connector('e1', 'e1x'),
+      { id: 'tr', type: 'wb_transform', elementId: 'e1', kind: 'equivalence', latex: 'x = 1' },
+      speech('T2'),
+    ] as Action[];
+    const details: { code: string; rule: string; outcome: string; actionIndex: number }[] = [];
+    const out = normalizeLectureBoard(input, {
+      eligible: true,
+      profile: 'g5.v16',
+      onBoardFindings: (f) => details.push(...(f.details ?? [])),
+    });
+    expect(fieldsOf(out, 'wb_draw_latex').map((f) => [f.latex, f.elementId])).toEqual([
+      ['x = 1', 'wb_1'],
+      ['x = 2', 'wb_2'],
+    ]);
+    // The later reference goes to the FIRST declaration.
+    expect(fieldsOf(out, 'wb_transform')[0]).toMatchObject({ elementId: 'wb_1' });
+    expect(details.find((d) => d.code === 'WB_REF_DUPLICATE')).toMatchObject({
+      rule: 'ref.duplicate-name',
+      outcome: 'corrected',
+      actionIndex: 2,
+    });
+    // A pure correction is not a code; the connector to an unknown name is.
+    expect(v16(input).codes).toEqual(['WB_REF_UNKNOWN']);
+    expect(checkLectureBoardPhase(out, { profile: 'g5.v16' })).toEqual([]);
   });
 
   it('N-DEL-01 shape: a named drawing deleted in a later step is the minted id; the phase is valid', () => {
@@ -395,6 +485,7 @@ describe('g5.v16 guard: references, connectors and owned erase (DG4-L6 T1/T5, pr
       speech('T2'),
     ]);
     expect(fieldsOf(geometric.out, 'wb_transform')[0]).toMatchObject({ dx: 10, dy: 0 });
+    // Owner, 7 Dec 2026: a refused transform goes alone; its target and every speech stay.
     for (const bad of [
       { elementId: 'f1', kind: 'rotate', latex: '0.75' },
       { elementId: 'f1', kind: 'equivalence', latex: '\\text{x}' },
@@ -404,15 +495,44 @@ describe('g5.v16 guard: references, connectors and owned erase (DG4-L6 T1/T5, pr
       const input = [...base, transform(bad), speech('T2')];
       const result = v16(input);
       expect(result.codes).toEqual(['WB_GUARD_PROJECTION']);
-      expect(result.out).toEqual(speechOf(input));
+      expect(speechOf(result.out)).toEqual(speechOf(input));
+      expect(fieldsOf(result.out, 'wb_transform')).toEqual([]);
+      expect(fieldsOf(result.out, 'wb_draw_latex')).toHaveLength(1);
+      expect(JSON.parse(JSON.stringify(result.out))).toEqual(result.out);
+      expect(checkLectureBoardPhase(result.out, { profile: 'g5.v16' })).toEqual([]);
     }
-    expect(
-      v16([
-        ...base,
-        transform({ elementId: 'f9', kind: 'representation', latex: '1' }),
-        speech('T2'),
-      ]).codes,
-    ).toEqual(['WB_REF_UNKNOWN']);
+    const unknown = v16([
+      ...base,
+      transform({ elementId: 'f9', kind: 'representation', latex: '1' }),
+      speech('T2'),
+    ]);
+    expect(unknown.codes).toEqual(['WB_REF_UNKNOWN']);
+    expect(fieldsOf(unknown.out, 'wb_draw_latex')).toHaveLength(1);
+  });
+
+  // Math 214, 7 Dec 2026: the line spacing gave a transform `y: NaN` (it has a result text
+  // but no box), and storage refused the whole lesson.
+  it('a transform with a result text gets no position, and the lines around it keep theirs', () => {
+    const transform = (params: Record<string, unknown>): Action =>
+      ({ id: `m${++n}`, type: 'wb_transform', ...params }) as unknown as Action;
+    const lines = [speech('S0'), named('f1', '\\frac{3}{4}', 40), speech('T')];
+    const after = [speech('T2'), named('f2', 'x = 2', 60), speech('T3')];
+    const plain = v16([...lines, ...after]);
+    for (const result of [{ latex: '0.75' }, { content: 'ثلاثة أرباع' }]) {
+      const { out, codes } = v16([
+        ...lines,
+        transform({ elementId: 'f1', kind: 'representation', ...result }),
+        ...after,
+      ]);
+      expect(codes).toEqual([]);
+      const moved = fieldsOf(out, 'wb_transform')[0]!;
+      expect(moved).not.toHaveProperty('y');
+      expect(moved).not.toHaveProperty('height');
+      expect(JSON.parse(JSON.stringify(out))).toEqual(out);
+      expect(fieldsOf(out, 'wb_draw_latex').map((line) => [line.x, line.y])).toEqual(
+        fieldsOf(plain.out, 'wb_draw_latex').map((line) => [line.x, line.y]),
+      );
+    }
   });
 
   it('the default profile still drops a delete step with its speech (unchanged)', () => {

@@ -22,9 +22,19 @@ import type { Action } from '@openmaic/dsl';
 import { normalizeLectureBoard } from '@openmaic/generation';
 
 import {
+  BOARD_VALIDATOR_ID,
   fitFormationToSpeech,
+  ownSourceUnitTexts,
   screenLectureBoardValidation,
+  type LectureBoardScreenReport,
 } from '@/lib/server/teaching-package/lecture-board-validation-screen';
+import { sceneToReviewSlide } from '@/lib/server/teaching-package/package-review-input';
+import { renderSlidesBlock } from '@/lib/server/teaching-package/package-review-prompt';
+import { jsonSafe } from '@/lib/server/teaching-package/visual-validation/json-safe';
+import type { AppScene } from '@/lib/types/stage';
+
+// The storage layer's own plain-JSON check (read-only): what refused lesson 214's save.
+import { assertJsonValue } from '../../packages/@openmaic/storage/src/runtime/json-value';
 import type { SceneVisualValidation } from '@/lib/types/stage';
 import { withoutLectureBoard } from '@/lib/whiteboard/lecture-board-delivery';
 
@@ -56,28 +66,45 @@ beforeEach(() => {
 });
 
 describe('enforce (g5.v16 checked board)', () => {
-  it('a failing board is stripped, its speech kept, and the verdict recorded', () => {
-    const { scene, ctx } = sceneOf('F-EQ-01');
-    const speech = speechOf(scene.actions);
-    const board = boardOf(scene.actions);
-    expect(board.length).toBeGreaterThan(0);
-    expect(screenLectureBoardValidation(scene, { ...ctx, mode: 'enforce' })).toBe('stripped');
-    expect(boardOf(scene.actions)).toEqual([]);
-    expect(speechOf(scene.actions)).toEqual(speech);
-    expect(scene.visualValidation).toMatchObject({
-      board: { outcome: 'stripped', validator: 'dg4-wp1@1', removed: board },
-    });
-    expect((scene.visualValidation as { board: { codes: string[] } }).board.codes).toContain(
-      'WB_STEP_NOT_EQUIVALENT',
-    );
+  // Owner, 8 Dec 2026 (responsibility separation). Before: F-EQ-01 lost its wrong step
+  // (`partial`), F-EQ-04 lost its whole board (`stripped`), U-EQ-01 was flagged `unverified`.
+  // A wrong step, a wrong rounding and an unreadable step are what the board TEACHES: the
+  // Academic Checker judges them, on the board exactly as it was written.
+  it.each([
+    ['F-EQ-01', 'a step that is not equivalent to the line before it'],
+    ['F-EQ-04', 'a rounded value out of tolerance'],
+    ['U-EQ-01', 'a step that cannot be verified'],
+  ])('%s (%s) is the Academic Checker’s: the board is left as written, unrecorded', (id) => {
+    const { scene, ctx } = sceneOf(id);
+    const before = scene.actions;
+    const copy = JSON.parse(JSON.stringify(before)) as unknown[];
+    expect(screenLectureBoardValidation(scene, { ...ctx, mode: 'enforce' })).toBe('pass');
+    expect(scene.actions).toBe(before);
+    expect(scene.actions).toEqual(copy);
+    expect(scene.visualValidation).toBeUndefined();
   });
 
-  it('an unverifiable board is kept and flagged', () => {
-    const { scene, ctx } = sceneOf('U-EQ-01');
+  it('an unexpected screen error never fails the lesson and never costs the board: kept, recorded as not checked', () => {
+    const { scene, ctx } = sceneOf('N-EQ-01');
     const before = scene.actions;
+    const board = boardOf(scene.actions);
+    const drawing = scene.actions.find(
+      (action) => (action as { type: string }).type === 'wb_draw_latex',
+    ) as object;
+    Object.defineProperty(drawing, 'latex', {
+      enumerable: true,
+      get() {
+        throw new Error('unexpected');
+      },
+    });
     expect(screenLectureBoardValidation(scene, { ...ctx, mode: 'enforce' })).toBe('unverified');
     expect(scene.actions).toBe(before);
-    expect(scene.visualValidation).toMatchObject({ board: { outcome: 'unverified' } });
+    expect(boardOf(scene.actions)).toEqual(board);
+    expect(scene.visualValidation?.board).toEqual({
+      outcome: 'unverified',
+      codes: ['WB_SCREEN_INTERNAL'],
+      validator: BOARD_VALIDATOR_ID,
+    });
   });
 
   it('a passing board is left untouched and unrecorded', () => {
@@ -102,7 +129,11 @@ describe('enforce (g5.v16 checked board)', () => {
       }),
     ).toBe('guard-stripped');
     expect(scene.visualValidation).toEqual({
-      board: { outcome: 'stripped', codes: ['WB_GUARD_STEP_TOO_LONG'], validator: 'dg4-wp1@1' },
+      board: {
+        outcome: 'stripped',
+        codes: ['WB_GUARD_STEP_TOO_LONG'],
+        validator: BOARD_VALIDATOR_ID,
+      },
     });
   });
 
@@ -271,22 +302,46 @@ describe('GTP DG4-L6: guarded WP5 boards through the screen', () => {
     return { scene, ctx };
   };
 
-  it.each([
-    ['F-TR-01', 'stripped', 'WB_TRANSFORM_NOT_EQUIVALENT'],
-    ['U-TR-01', 'unverified', 'WB_TRANSFORM_UNVERIFIED'],
-    ['F-TR-02', 'stripped', 'WB_APPROX_OUT_OF_TOLERANCE'],
-    ['F-TR-03', 'stripped', 'WB_TRANSFORM_TARGET_KIND'],
-  ])('T3 %s: the guarded transform is judged by its kind rule (%s)', (id, outcome, code) => {
-    const { scene, ctx } = guarded(id);
-    const speech = speechOf(scene.actions);
-    expect(
-      boardOf(scene.actions).some((a) => (a as { type: string }).type === 'wb_transform'),
-    ).toBe(true);
-    expect(screenLectureBoardValidation(scene, { ...ctx, mode: 'enforce' })).toBe(outcome);
-    expect((scene.visualValidation as { board: { codes: string[] } }).board.codes).toContain(code);
-    expect(speechOf(scene.actions)).toEqual(speech);
-    // Delivery (d-12): a learner read and the export carry no wb_transform.
-    expect(JSON.stringify(withoutLectureBoard(scene))).not.toContain('wb_transform');
+  // Owner, 8 Dec 2026 (responsibility separation). Whether the RESULT of a transform is
+  // right (equivalent, rounded well) is the Academic Checker's: no finding here, and the
+  // writer's transform stays. Before: F-TR-01 and F-TR-02 lost their transform (`partial`)
+  // and U-TR-01 was `unverified`.
+  it.each(['F-TR-01', 'U-TR-01', 'F-TR-02'])(
+    'T3 %s: the result of a transform is the Academic Checker’s; the transform stays',
+    (id) => {
+      const { scene, ctx } = guarded(id);
+      const before = scene.actions;
+      const copy = JSON.parse(JSON.stringify(before)) as unknown[];
+      expect(boardOf(before).map((a) => (a as { type: string }).type)).toContain('wb_transform');
+      expect(screenLectureBoardValidation(scene, { ...ctx, mode: 'enforce' })).toBe('pass');
+      expect(scene.actions).toBe(before);
+      expect(scene.actions).toEqual(copy);
+      expect(scene.visualValidation).toBeUndefined();
+      // Delivery (d-12): a learner read and the export carry no wb_transform.
+      expect(JSON.stringify(withoutLectureBoard(scene))).not.toContain('wb_transform');
+    },
+  );
+
+  // Whether the player can APPLY a transform is the Whiteboard Checker's. Owner's ruling,
+  // 8 Dec 2026: it removes nothing. The transform whose kind does not fit its target stays
+  // as written and the board is flagged (before: the transform was removed, `partial`).
+  it('T3 F-TR-03: a transform the player cannot apply stays on the board, flagged', () => {
+    const { scene, ctx } = guarded('F-TR-03');
+    const before = scene.actions;
+    const copy = JSON.parse(JSON.stringify(before)) as unknown[];
+    expect(screenLectureBoardValidation(scene, { ...ctx, mode: 'enforce' })).toBe('flagged');
+    expect(scene.actions).toBe(before);
+    expect(scene.actions).toEqual(copy);
+    expect(scene.visualValidation!.board!.codes).toEqual(['WB_TRANSFORM_TARGET_KIND']);
+    expect(scene.visualValidation!.board!.evidence).toMatchObject([
+      {
+        source: 'validator',
+        code: 'WB_TRANSFORM_TARGET_KIND',
+        actionType: 'wb_transform',
+        outcome: 'kept-flagged',
+        revalidation: 'fail',
+      },
+    ]);
   });
 
   /**
@@ -320,12 +375,16 @@ describe('GTP DG4-L6: guarded WP5 boards through the screen', () => {
     return { scene, ctx };
   };
 
-  it('M2: F-REG-01 on a confirmed same basis (t, x in s, m / ث, م): the scale mismatch blocks', () => {
+  // Owner's ruling, 8 Dec 2026: this screen removes nothing. Before (WB09/E5): stripped.
+  it('M2: F-REG-01 on a confirmed same basis (t, x in s, m / ث, م): the scale mismatch is a fault, flagged, the board kept', () => {
     const { scene, ctx } = labelledCompare(['t (ث)', 'x (م)'], ['t (s)', 'x (m)']);
-    expect(screenLectureBoardValidation(scene, { ...ctx, mode: 'enforce' })).toBe('stripped');
+    const before = scene.actions;
+    expect(screenLectureBoardValidation(scene, { ...ctx, mode: 'enforce' })).toBe('flagged');
+    expect(scene.actions).toBe(before);
     expect((scene.visualValidation as { board: { codes: string[] } }).board.codes).toContain(
       'WB_COMPARE_SCALE_MISMATCH',
     );
+    expect(scene.visualValidation!.board).not.toHaveProperty('removed');
   });
 
   it('M2: F-REG-01 as authored (no axis labels): the scale difference is kept for review', () => {
@@ -350,14 +409,17 @@ describe('GTP DG4-L6: guarded WP5 boards through the screen', () => {
   });
 
   it.each([['F-REG-02', 'WB_COMPARE_UNPAIRED']])(
-    'T4 %s: V11 %s blocks on g5.v16 (GTP V1.1 E5 WB09): the board is stripped, the speech kept',
+    // Owner's ruling, 8 Dec 2026: this screen removes nothing. Before (WB09/E5): stripped.
+    'T4 %s: V11 %s is a fault on g5.v16: the board is flagged and kept, the speech kept',
     (id, code) => {
       const { scene, ctx } = guarded(id);
+      const before = scene.actions;
       const board = boardOf(scene.actions);
       const speech = speechOf(scene.actions);
       expect(board.some((a) => 'region' in (a as object))).toBe(true);
-      expect(screenLectureBoardValidation(scene, { ...ctx, mode: 'enforce' })).toBe('stripped');
-      expect(boardOf(scene.actions)).toEqual([]);
+      expect(screenLectureBoardValidation(scene, { ...ctx, mode: 'enforce' })).toBe('flagged');
+      expect(scene.actions).toBe(before);
+      expect(boardOf(scene.actions)).toEqual(board);
       expect(speechOf(scene.actions)).toEqual(speech);
       expect((scene.visualValidation as { board: { codes: string[] } }).board.codes).toContain(
         code,
@@ -426,15 +488,24 @@ describe('GTP V1.1 E5/E6 WB10: layout overlap on the board as it stands at each 
     expect(scene.visualValidation).toBeUndefined();
   });
 
-  it('enforce: two lines on the board together in one place still fail', () => {
+  it('enforce: two lines on the board together in one place are still found; the board is kept and flagged', () => {
+    // Owner, 7 Dec 2026: an overlap is how the board looks, not what it teaches. It was a
+    // whole-board strip before; now the board stays and a person is asked to look.
     const scene = reused();
     scene.actions = scene.actions.filter(
       (action) => (action as { type: string }).type !== 'wb_delete',
     );
-    expect(screenLectureBoardValidation(scene, { ...ctx, mode: 'enforce' })).toBe('stripped');
-    expect((scene.visualValidation as { board: { codes: string[] } }).board.codes).toContain(
-      'WB_LAYOUT_OVERLAP',
-    );
+    const board = boardOf(scene.actions);
+    expect(screenLectureBoardValidation(scene, { ...ctx, mode: 'enforce' })).toBe('flagged');
+    expect(boardOf(scene.actions)).toEqual(board);
+    expect(scene.visualValidation!.board).toMatchObject({
+      outcome: 'flagged',
+      codes: ['WB_LAYOUT_OVERLAP'],
+      evidence: [
+        { code: 'WB_LAYOUT_OVERLAP', elementId: 'wb_1', outcome: 'kept-flagged' },
+        { code: 'WB_LAYOUT_OVERLAP', elementId: 'wb_2', outcome: 'kept-flagged' },
+      ],
+    });
   });
 
   it('warn-only (pinned versions) keeps the whole-phase check: logged, nothing changed', () => {
@@ -443,6 +514,574 @@ describe('GTP V1.1 E5/E6 WB10: layout overlap on the board as it stands at each 
     expect(screenLectureBoardValidation(scene, { ...ctx, mode: 'warn-only' })).toBe('warned');
     expect(scene.actions).toBe(before);
     expect(logs.warn.join('\n')).toContain('WB_LAYOUT_OVERLAP');
+  });
+});
+
+describe('owner, 8 Dec 2026: the screen changes and removes nothing on a board (enforce only)', () => {
+  type TestScene = {
+    id: string;
+    content: unknown;
+    actions: unknown[];
+    visualValidation?: SceneVisualValidation;
+  };
+  const say = (id: string, text = 'نشرح هذه الخطوة على السبورة.') => ({ id, type: 'speech', text });
+  const formula = (name: string, latex: string, y: number, extra: object = {}) => ({
+    id: `id_${name}`,
+    type: 'wb_draw_latex',
+    elementId: name,
+    latex,
+    x: 60,
+    y,
+    width: 400,
+    height: 80,
+    ...extra,
+  });
+  /** A guarded phase: speech, open, the given steps, clear, close. */
+  const sceneWith = (steps: unknown[], elements: unknown[] = []): TestScene => ({
+    id: 'scene-1',
+    content: { type: 'slide', elements },
+    actions: [
+      say('s0'),
+      { id: 'open', type: 'wb_open' },
+      ...steps,
+      { id: 'clear', type: 'wb_clear' },
+      { id: 'close', type: 'wb_close' },
+    ],
+  });
+  const BOOK = [
+    'الميل m = \\frac{y_2 - y_1}{x_2 - x_1} حيث النقطتان معلومتان',
+    'مثال: y = 2x + 3 ثم y = -\\frac{1}{2}x + \\frac{1}{2}',
+  ];
+  const enforce = (scene: TestScene, patch: object = {}) =>
+    screenLectureBoardValidation(scene, {
+      mode: 'enforce',
+      sourceTexts: BOOK,
+      trustedSourceTexts: BOOK,
+      subjectCode: 'MATH',
+      ...patch,
+    });
+
+  it('issue 2: a board line that copies either of two `y = …` equations of its unit passes untouched', () => {
+    for (const latex of ['y = 2x + 3', 'y = -\\frac{1}{2}x + \\frac{1}{2}', 'y = 3 + 2x']) {
+      const scene = sceneWith(
+        [formula('wb_1', latex, 40), say('s1')],
+        [
+          { id: 'e1', type: 'latex', latex: 'y = 2x + 3' },
+          { id: 'e2', type: 'latex', latex: 'y = -\\frac{1}{2}x + \\frac{1}{2}' },
+        ],
+      );
+      const before = scene.actions;
+      expect(enforce(scene), latex).toBe('pass');
+      expect(scene.actions).toBe(before);
+      expect(scene).not.toHaveProperty('visualValidation');
+    }
+  });
+
+  const clone = (value: unknown) => JSON.parse(JSON.stringify(value)) as unknown;
+  /** The screen left the scene exactly as it was: same list, same values, nothing recorded. */
+  const expectUntouched = (scene: TestScene, before: unknown[], copy: unknown) => {
+    expect(scene.actions).toBe(before);
+    expect(scene.actions).toEqual(copy);
+    expect(scene).not.toHaveProperty('visualValidation');
+  };
+
+  // Math 214, scene 22 (real build `tpa-ZOOYObD2eScH`, 8 Dec 2026): the screen wrote the
+  // question's line `y = -3/4 x + 3` over the writer's correct answer and recorded
+  // `corrected`, `revalidation: pass`. The real text of source unit 6842 and the board as
+  // the writer drew it.
+  const UNIT_6842 =
+    'تحقق من فهمك\n\n5) اكتب بصيغة الميل والمقطع معادلة المستقيم الذي يوازي y = -\\frac{3}{4}x + 3 ويمر بالنقطة (-3, 6).';
+  const ANSWER_22 = 'y=-\\frac{3}{4}x+\\frac{15}{4}';
+  const scene22 = () =>
+    sceneWith([
+      formula('wb_1', 'm=-\\frac{3}{4}', 40),
+      formula('wb_2', 'y=mx+b', 120, { x: 280 }),
+      say('s1'),
+      formula('wb_3', '6=-\\frac{3}{4}(-3)+b', 200),
+      say('s2'),
+      formula('wb_4', '6=\\frac{9}{4}+b', 280),
+      say('s3'),
+      formula('wb_5', '6-\\frac{9}{4}=b', 360),
+      {
+        id: 'tr',
+        type: 'wb_transform',
+        elementId: 'wb_5',
+        kind: 'equivalence',
+        latex: '\\frac{24}{4}-\\frac{9}{4}=b',
+      },
+      say('s4'),
+      formula('wb_6', 'b=\\frac{15}{4}', 440),
+      formula('wb_7', ANSWER_22, 40, { x: 540 }),
+      say('s5'),
+    ]);
+  /** A board with deliberately WRONG academic content (each line was removed before). */
+  const wrongBoard = () =>
+    sceneWith([
+      formula('wb_1', '2x + 4 = 10', 40),
+      formula('wb_2', '2x = 14', 130),
+      say('s1'),
+      formula('wb_3', 'x = 7', 220),
+      {
+        id: 'conn',
+        type: 'wb_draw_line',
+        elementId: 'wb_4',
+        from: 'wb_1',
+        to: 'wb_2',
+        startX: 80,
+        startY: 120,
+        endX: 80,
+        endY: 130,
+      },
+      say('s2'),
+      { id: 'tr', type: 'wb_transform', elementId: 'wb_2', kind: 'equivalence', latex: '2x = 15' },
+      { id: 'del', type: 'wb_delete', elementId: 'wb_3' },
+      formula('wb_5', 'A = 5 + 3 = 9', 310),
+      formula('wb_6', 'H_2 + O_2 \\rightarrow H_2O', 400),
+      say('s3'),
+    ]);
+
+  it('math 214 scene 22: the correct answer is never overwritten', () => {
+    const scene = scene22();
+    const before = scene.actions;
+    const copy = clone(before);
+    expect(enforce(scene, { sourceTexts: [UNIT_6842], trustedSourceTexts: [UNIT_6842] })).toBe(
+      'pass',
+    );
+    expectUntouched(scene, before, copy);
+    expect(scene.actions.find((a) => (a as { elementId?: string }).elementId === 'wb_7')).toEqual(
+      formula('wb_7', ANSWER_22, 40, { x: 540 }),
+    );
+  });
+
+  it('no textbook formula replaces a generated one (before: an inverted slope formula took the book’s)', () => {
+    const written = formula('wb_1', 'm = \\frac{x_2 - x_1}{y_2 - y_1}', 40);
+    const scene = sceneWith([written, say('s1'), formula('wb_2', 'y = 2x + 3', 130), say('s2')]);
+    const before = scene.actions;
+    const copy = clone(before);
+    expect(enforce(scene)).toBe('pass');
+    expectUntouched(scene, before, copy);
+    expect(scene.actions[2]).toEqual(written);
+  });
+
+  it('academic content is unchanged by Whiteboard validation: wrong lines, their connector, transform and delete all stay', () => {
+    // Before: `partial`, with `2x = 14`, `x = 7`, the connector, the transform and the
+    // delete removed. A wrong step, a wrong sum, a wrong transform result and an unbalanced
+    // reaction are the Academic Checker's to judge.
+    const scene = wrongBoard();
+    const before = scene.actions;
+    const copy = clone(before);
+    expect(
+      enforce(scene, { sourceTexts: ['2x + 4 = 10 و A'], trustedSourceTexts: ['2x + 4 = 10'] }),
+    ).toBe('pass');
+    expectUntouched(scene, before, copy);
+  });
+
+  it('the Academic Checker receives the original academic content in its LECTURE BOARD section', () => {
+    for (const [scene, lines] of [
+      [scene22(), ['m=-\\frac{3}{4}', '6=\\frac{9}{4}+b', 'b=\\frac{15}{4}', ANSWER_22]],
+      [wrongBoard(), ['2x = 14', 'x = 7', 'A = 5 + 3 = 9', 'H_2 + O_2 \\rightarrow H_2O']],
+    ] as const) {
+      const written = sceneToReviewSlide(clone(scene) as AppScene).board;
+      enforce(scene, { sourceTexts: [UNIT_6842], trustedSourceTexts: [UNIT_6842] });
+      const slide = sceneToReviewSlide(scene as unknown as AppScene);
+      // What the review reads after the screen is what the writer wrote, line for line.
+      expect(slide.board).toEqual(written);
+      for (const line of lines) expect(slide.board).toContain(`LaTeX: ${line}`);
+      const block = renderSlidesBlock([slide]);
+      expect(block).toContain('LECTURE BOARD');
+      for (const line of lines) expect(block).toContain(`LaTeX: ${line}`);
+    }
+  });
+
+  it('graph geometry stays operational: a line that misses its points is flagged with evidence, and the board is kept', () => {
+    // Before: the whole board was stripped.
+    const { scene, ctx } = sceneOf('F-GRAPH-01');
+    const before = scene.actions;
+    const copy = clone(before);
+    expect(screenLectureBoardValidation(scene, { ...ctx, mode: 'enforce' })).toBe('flagged');
+    expect(scene.actions).toBe(before);
+    expect(scene.actions).toEqual(copy);
+    const record = scene.visualValidation!.board!;
+    expect(record.outcome).toBe('flagged');
+    expect(record.codes.some((code) => code.startsWith('WB_GRAPH_'))).toBe(true);
+    expect(record).not.toHaveProperty('removed');
+    expect(record.evidence!.length).toBeGreaterThan(0);
+    expect(record.evidence!.every((entry) => entry.outcome === 'kept-flagged')).toBe(true);
+  });
+
+  // Owner's ruling, 8 Dec 2026: the screen removes nothing. Before: the incomplete formula,
+  // the unknown-target transform and the off-board move were removed (`partial`); the
+  // overlap was already flag-only ("layout correction does not delete educational content").
+  it.each([
+    ['an incomplete formula', [formula('wb_2', 'y = 2x +', 130)], 'WB_TEX_INCOMPLETE'],
+    [
+      'a transform of a drawing that is not on the board',
+      [{ id: 'tr', type: 'wb_transform', elementId: 'wb_9', kind: 'equivalence', latex: 'y = 3' }],
+      'WB_REF_UNKNOWN',
+    ],
+    [
+      'a transform that moves a line off the board',
+      [
+        {
+          id: 'ln',
+          type: 'wb_draw_line',
+          elementId: 'wb_2',
+          startX: 100,
+          startY: 300,
+          endX: 300,
+          endY: 300,
+        },
+        { id: 'tr', type: 'wb_transform', elementId: 'wb_2', kind: 'geometric', dx: 2000, dy: 0 },
+      ],
+      'WB_TRANSFORM_GEOMETRY',
+    ],
+    ['two lines written in one place', [formula('wb_2', 'y = 5x', 60)], 'WB_LAYOUT_OVERLAP'],
+  ])(
+    'technical and layout validation stay operational: %s is flagged, nothing is removed',
+    (_, step, code) => {
+      const scene = sceneWith([formula('wb_1', 'y = 2x + 3', 40), say('s1'), ...step, say('s2')]);
+      const before = scene.actions;
+      const copy = clone(before);
+      expect(enforce(scene)).toBe('flagged');
+      expect(scene.actions).toBe(before);
+      expect(scene.actions).toEqual(copy);
+      const record = scene.visualValidation!.board!;
+      expect(record.codes).toContain(code);
+      expect(record).not.toHaveProperty('removed');
+      expect(record.evidence!.every((entry) => entry.outcome === 'kept-flagged')).toBe(true);
+      expect(record.evidence!.some((entry) => entry.code === code)).toBe(true);
+    },
+  );
+
+  it('no AI call: the guard and the screen are synchronous code and reach no network', () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockRejectedValue(new Error('no network call is allowed here'));
+    try {
+      for (const scene of [scene22(), wrongBoard()]) {
+        const guarded = normalizeLectureBoard(scene.actions as Action[], {
+          eligible: true,
+          profile: 'g5.v16',
+        });
+        expect(Array.isArray(guarded)).toBe(true);
+        const outcome = enforce(scene, { sourceTexts: [UNIT_6842] });
+        expect(typeof outcome).toBe('string');
+      }
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('guard evidence: an element the guard dropped from a board that still stands is recorded and flagged', () => {
+    const scene = sceneWith([formula('wb_1', 'y = 2x + 3', 40), say('s1')]);
+    const before = scene.actions;
+    const reports: LectureBoardScreenReport[] = [];
+    const outcome = enforce(scene, {
+      guardFindings: {
+        codes: ['WB_GUARD_PROJECTION'],
+        details: [
+          {
+            code: 'WB_GUARD_PROJECTION',
+            rule: 'latex.grammar',
+            reason: 'The formula is outside the board grammar.',
+            actionIndex: 3,
+            actionType: 'wb_draw_latex',
+            elementId: 'wb_9',
+            outcome: 'dropped',
+            original: { latex: 'x \\gg 1', x: Number.NaN, y: 120 },
+          },
+          {
+            code: 'WB_LAYOUT_REFLOW',
+            rule: 'layout.next-line',
+            reason: 'The line was moved under the line it overlapped.',
+            actionIndex: 1,
+            actionType: 'wb_draw_latex',
+            elementId: 'wb_1',
+            outcome: 'corrected',
+            original: { x: 60, y: 30 },
+            corrected: { x: 60, y: 40 },
+          },
+        ],
+      },
+      onReport: (report: LectureBoardScreenReport) => reports.push(report),
+    });
+    expect(outcome).toBe('partial');
+    expect(scene.actions).toBe(before);
+    expect(scene.visualValidation!.board).toEqual({
+      outcome: 'partial',
+      codes: ['WB_GUARD_PROJECTION'],
+      validator: BOARD_VALIDATOR_ID,
+      evidence: [
+        {
+          source: 'guard',
+          code: 'WB_GUARD_PROJECTION',
+          rule: 'latex.grammar',
+          reason: 'The formula is outside the board grammar.',
+          actionType: 'wb_draw_latex',
+          elementId: 'wb_9',
+          original: { latex: 'x \\gg 1', x: 'NaN', y: 120 },
+          outcome: 'removed',
+          revalidation: 'pass',
+        },
+        {
+          source: 'guard',
+          code: 'WB_LAYOUT_REFLOW',
+          rule: 'layout.next-line',
+          reason: 'The line was moved under the line it overlapped.',
+          actionType: 'wb_draw_latex',
+          elementId: 'wb_1',
+          original: { x: 60, y: 30 },
+          corrected: { x: 60, y: 40 },
+          outcome: 'corrected',
+          revalidation: 'pass',
+        },
+      ],
+    });
+    expect(reports).toEqual([
+      {
+        outcome: 'partial',
+        codes: ['WB_GUARD_PROJECTION'],
+        evidence: scene.visualValidation!.board!.evidence,
+      },
+    ]);
+  });
+
+  it('guard evidence: a guard drop outranks a validator flag — the record says `partial`, never the weaker `unverified`', () => {
+    // F-ORDER-01: a point drawn before both axes (`WB_DIAGRAM_ORDER`, cannot be verified).
+    const { scene, ctx } = sceneOf('F-ORDER-01');
+    const before = scene.actions;
+    const plain = { ...scene, actions: before };
+    expect(screenLectureBoardValidation(plain, { ...ctx, mode: 'enforce' })).toBe('unverified');
+    const outcome = screenLectureBoardValidation(scene, {
+      ...ctx,
+      mode: 'enforce',
+      guardFindings: {
+        codes: ['WB_REF_UNKNOWN'],
+        details: [
+          {
+            code: 'WB_REF_UNKNOWN',
+            rule: 'ref.unknown',
+            reason: 'No drawing on the board is named "e9".',
+            actionIndex: 2,
+            actionType: 'wb_draw_line',
+            outcome: 'dropped',
+            original: { from: 'e1', to: 'e9' },
+          },
+        ],
+      },
+    });
+    expect(outcome).toBe('partial');
+    // The board that is left is untouched; both the drop and the flag are in the record.
+    expect(scene.actions).toBe(before);
+    const record = scene.visualValidation!.board!;
+    expect(record.outcome).toBe('partial');
+    expect(record.codes[0]).toBe('WB_REF_UNKNOWN');
+    expect(record.codes.length).toBeGreaterThan(1);
+    expect(record.evidence!.map((entry) => [entry.source, entry.outcome])).toEqual(
+      expect.arrayContaining([
+        ['guard', 'removed'],
+        ['validator', 'kept-flagged'],
+      ]),
+    );
+  });
+
+  it('guard evidence: a board the guard removed whole keeps its evidence (`guard-stripped`)', () => {
+    const scene: TestScene = { id: 's', content: { elements: [] }, actions: [say('s0')] };
+    const outcome = enforce(scene, {
+      guardFindings: {
+        codes: ['WB_GUARD_EMPTY'],
+        // Owner, 8 Dec 2026: the board the guard removed, kept as evidence.
+        removedBoard: [
+          { type: 'wb_open' },
+          { type: 'wb_draw_text', content: 'x', y: Number.NaN },
+          { type: 'wb_close' },
+        ],
+        details: [
+          {
+            code: 'WB_GUARD_EMPTY',
+            rule: 'board.empty',
+            reason: 'No drawing was left on the board.',
+            actionIndex: 1,
+            actionType: 'wb_draw_text',
+            outcome: 'board-removed',
+            original: { content: 'x', y: Number.POSITIVE_INFINITY },
+          },
+        ],
+      },
+    });
+    expect(outcome).toBe('guard-stripped');
+    expect(scene.visualValidation!.board).toMatchObject({
+      outcome: 'stripped',
+      codes: ['WB_GUARD_EMPTY'],
+      removed: [
+        { type: 'wb_open' },
+        { type: 'wb_draw_text', content: 'x', y: 'NaN' },
+        { type: 'wb_close' },
+      ],
+      evidence: [
+        {
+          source: 'guard',
+          outcome: 'board-removed',
+          revalidation: 'not-run',
+          original: { content: 'x', y: 'Infinity' },
+        },
+      ],
+    });
+    expect(() => assertJsonValue(scene, 'scene')).not.toThrow();
+  });
+
+  it('guard evidence: a routine re-flow alone never flags the slide, but still reaches the store', () => {
+    const scene = sceneWith([formula('wb_1', 'y = 2x + 3', 40), say('s1')]);
+    const reports: LectureBoardScreenReport[] = [];
+    const outcome = enforce(scene, {
+      guardFindings: {
+        codes: [],
+        details: [
+          {
+            code: 'WB_LAYOUT_REFLOW',
+            rule: 'layout.next-line',
+            reason: 'The line was moved under the line it overlapped.',
+            actionIndex: 1,
+            actionType: 'wb_draw_latex',
+            elementId: 'wb_1',
+            outcome: 'corrected',
+            original: { x: 60, y: 30 },
+            corrected: { x: 60, y: 40 },
+          },
+        ],
+      },
+      onReport: (report: LectureBoardScreenReport) => reports.push(report),
+    });
+    expect(outcome).toBe('pass');
+    expect(scene).not.toHaveProperty('visualValidation');
+    expect(reports).toHaveLength(1);
+    expect(reports[0]).toMatchObject({
+      outcome: 'pass',
+      codes: [],
+      evidence: [{ source: 'guard', code: 'WB_LAYOUT_REFLOW', outcome: 'corrected' }],
+    });
+    // A guard correction that is not routine (an unresolved layout) does flag it.
+    const flagged = sceneWith([formula('wb_1', 'y = 2x + 3', 40), say('s1')]);
+    expect(
+      enforce(flagged, {
+        guardFindings: {
+          codes: [],
+          details: [
+            {
+              code: 'WB_LAYOUT_UNRESOLVED',
+              rule: 'layout.no-room',
+              reason: 'No free place was found for the line.',
+              actionIndex: 1,
+              actionType: 'wb_draw_latex',
+              elementId: 'wb_1',
+              outcome: 'corrected',
+              original: { x: 60, y: 30 },
+            },
+          ],
+        },
+      }),
+    ).toBe('corrected');
+    expect(flagged.visualValidation!.board).toMatchObject({ outcome: 'corrected', codes: [] });
+  });
+
+  it('JSON-safety: what the record stores passes the real plain-JSON check, non-finite numbers included', () => {
+    // The 7 Dec failure: `/visualValidation/board/removed/4/y: non-finite number NaN`.
+    // A board the guard removed: its removed Actions are stored JSON-safe.
+    const whole: TestScene = { id: 's', content: { elements: [] }, actions: [say('s0')] };
+    expect(
+      enforce(whole, {
+        guardFindings: {
+          codes: ['WB_GUARD_NON_FINITE'],
+          removedBoard: [
+            { type: 'wb_open' },
+            { type: 'wb_draw_latex', elementId: 'wb_1', latex: 'y = 2x', width: Number.NaN },
+            { type: 'wb_transform', id: 'tr', y: Number.NaN, dx: Number.NEGATIVE_INFINITY },
+            { type: 'wb_close' },
+          ],
+        },
+      }),
+    ).toBe('guard-stripped');
+    expect(() => assertJsonValue(whole, 'scene')).not.toThrow();
+    expect(whole.visualValidation!.board!.removed).toMatchObject([
+      { type: 'wb_open' },
+      { elementId: 'wb_1', width: 'NaN' },
+      { id: 'tr', y: 'NaN', dx: '-Infinity' },
+      { type: 'wb_close' },
+    ]);
+
+    // A flagged element: its evidence copy is JSON-safe (the board itself is not touched).
+    const flagged = sceneWith([
+      formula('wb_1', 'y = 2x + 3', 40),
+      say('s1'),
+      formula('wb_2', 'y = 5x', 60, { note: 'a\u0000b\ud800' }),
+      say('s2'),
+    ]);
+    expect(enforce(flagged)).toBe('flagged');
+    expect(() => assertJsonValue(flagged.visualValidation, 'record')).not.toThrow();
+    expect(
+      flagged.visualValidation!.board!.evidence!.find((entry) => entry.elementId === 'wb_2')!
+        .original,
+    ).toMatchObject({ note: 'ab' });
+  });
+
+  it('jsonSafe: every value survives the storage check and a JSON round trip unchanged', () => {
+    const cyclic: Record<string, unknown> = { name: 'loop' };
+    cyclic.self = cyclic;
+    const value = jsonSafe({
+      nan: Number.NaN,
+      inf: [Number.POSITIVE_INFINITY, -Number.POSITIVE_INFINITY, -0, 1.5],
+      skip: undefined,
+      fn: () => 1,
+      big: BigInt(10),
+      when: new Date(0),
+      long: 'ش'.repeat(900),
+      lone: 'a\ud83db\u0000c😀',
+      holes: [undefined, () => 1, 2],
+      cyclic,
+    }) as Record<string, unknown>;
+    expect(() => assertJsonValue(value, 'value')).not.toThrow();
+    expect(JSON.parse(JSON.stringify(value))).toEqual(value);
+    expect(value).toMatchObject({
+      nan: 'NaN',
+      inf: ['Infinity', '-Infinity', 0, 1.5],
+      big: '10',
+      when: '1970-01-01T00:00:00.000Z',
+      lone: 'abc😀',
+      holes: [null, null, 2],
+    });
+    expect(value).not.toHaveProperty('skip');
+    expect(value).not.toHaveProperty('fn');
+    expect([...(value.long as string)]).toHaveLength(500);
+  });
+
+  it('the slide’s own units: by id, null when the slide names none or none is known', () => {
+    const units = [
+      { id: 'u1', text: 'A' },
+      { id: 2, text: 'B' },
+    ];
+    expect(ownSourceUnitTexts(['u1', '2'], units)).toEqual(['A', 'B']);
+    expect(ownSourceUnitTexts(['zz'], units)).toBeNull();
+    expect(ownSourceUnitTexts([], units)).toBeNull();
+    expect(ownSourceUnitTexts(undefined, units)).toBeNull();
+  });
+
+  it('warn-only is untouched by the new inputs: same log, same scene, no report', () => {
+    const { scene, ctx } = sceneOf('F-EQ-03');
+    const snapshot = structuredClone(scene);
+    const reports: unknown[] = [];
+    expect(
+      screenLectureBoardValidation(scene, {
+        ...ctx,
+        mode: 'warn-only',
+        trustedSourceTexts: ['m = \\frac{y_2 - y_1}{x_2 - x_1}'],
+        guardFindings: { codes: ['WB_GUARD_PROJECTION'], details: [] },
+        onReport: (report) => reports.push(report),
+      }),
+    ).toBe('warned');
+    expect(scene).toEqual(snapshot);
+    expect(reports).toEqual([]);
+    expect(logs.warn).toEqual(['WB_VALIDATION_WOULD_FAIL codes=WB_FORMULA_NOT_SOURCE']);
   });
 });
 

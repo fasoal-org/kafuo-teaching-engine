@@ -49,6 +49,10 @@ import {
 } from '@/lib/persistence/teaching-package';
 import { recordNarrationRejectionCodes } from '@/lib/persistence/teaching-model-attempts';
 import {
+  recordBoardDiagnosticsSafely,
+  type BoardDiagnosticInput,
+} from '@/lib/persistence/board-diagnostics';
+import {
   isBoardV16Model,
   isBookPartPlacementModel,
   isDevelopmentTeachingModel,
@@ -1105,6 +1109,10 @@ export async function insertGeneratedSlide(
       })),
       visionImages: await plannerVisionImages(eligible, deps),
       instruction: request.instruction,
+      // Owner, 7 Dec 2026: on the checked board the planner decides the whiteboard.
+      ...(isBoardV16Model(context.version.teachingModel, stage.subjectCode)
+        ? { boardPlan: true }
+        : {}),
       outlineId: newOutlineId,
       order: position.at,
       // S-9: full Quran and hadith block for a lesson with pinned or detected
@@ -1163,7 +1171,27 @@ export async function insertGeneratedSlide(
             language: stage.language,
           })
         : null;
+    // Owner, 7 Dec 2026: the checked board's evidence for this insertion, written below
+    // on its own statements whether the insertion succeeds or not.
+    const boardDiagnostics: BoardDiagnosticInput[] = [];
     const generated = await (deps.insert ?? insertOneScene)({
+      onBoardReport: (report) =>
+        boardDiagnostics.push({
+          tenantId: grant.tenantId,
+          operation: 'scene_insertion',
+          attemptId: retained?.attemptId ?? version.currentAttemptId ?? null,
+          operationId: row.id,
+          learningItemType: version.learningItem.type,
+          learningItemId: version.learningItem.id,
+          stageId: grant.stageId,
+          outlineId: planned.outline.id,
+          sceneId: row.newSceneId,
+          sceneOrder: planned.outline.order,
+          sceneTitle: planned.outline.title ?? null,
+          outcome: report.outcome,
+          codes: report.codes,
+          evidence: report.evidence,
+        }),
       outline: planned.outline,
       // L3 correction B3 (C-R / O-4): as a regeneration — no authority-repair model call
       // for a request that carries the editor grant alone.
@@ -1232,6 +1260,7 @@ export async function insertGeneratedSlide(
         : {}),
       now: clock,
     });
+    await recordBoardDiagnosticsSafely(() => pool, boardDiagnostics);
     if (!generated.ok) {
       throw new TeachingPackageError(generated.code, generated.message, generated.details);
     }

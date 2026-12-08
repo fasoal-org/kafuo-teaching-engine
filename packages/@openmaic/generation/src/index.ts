@@ -56,9 +56,24 @@ export {
   normalizeLectureBoard,
 } from './whiteboard-phase-guard.js';
 export type {
+  LectureBoardGuardDetail,
   LectureBoardGuardFindings,
   NormalizeLectureBoardOptions,
 } from './whiteboard-phase-guard.js';
+export {
+  BOARD_MIN_OVERLAP_AREA_PX,
+  LATEX_DEFAULT,
+  TEXT_DEFAULT,
+  boardBoxesOverlap,
+  boardContentBox,
+  boardOverlapArea,
+  boardPlainText,
+  boardTextLineWidth,
+  effectiveTextHeight,
+} from './board-metrics.js';
+export type { BoardContentBox, BoardContentKind } from './board-metrics.js';
+export { V16_ADDED_TEX_SYMBOLS, isBoardTexV16, normalizeBoardTexV16 } from './board-tex-v16.js';
+export type { BoardTexNormalization } from './board-tex-v16.js';
 export { postProcessInteractiveHtml } from './interactive-post-processor.js';
 export {
   KAFUO_DRAG_RUNTIME_MARKER,

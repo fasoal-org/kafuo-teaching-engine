@@ -9,6 +9,7 @@ import {
   cursorPhaseOverlapPairs,
   effectiveTextHeight,
   layoutFindings,
+  MATERIAL_OVERLAP_PX,
   overlapPairs,
 } from '@/lib/server/teaching-package/visual-validation/board-layout';
 import {
@@ -101,6 +102,108 @@ describe('V7 layout', () => {
     ] as unknown as BoardActionInput[];
     expect(layoutFindings(boardPhases(actions)[0]!)).toEqual([
       { code: 'WB_LAYOUT_CONTRAST', verdict: 'fail', drawingIds: ['wb_2', 'wb_3'] },
+    ]);
+  });
+});
+
+describe('owner, 7 Dec 2026 (math 214, issue 3): a visible overlap, not box contact', () => {
+  const latex = (elementId: string, y: number, height = 80, x = 60) => ({
+    type: 'wb_draw_latex',
+    latex: 'y = 2x + 3',
+    x,
+    y,
+    width: 400,
+    height,
+    elementId,
+  });
+  const text = (elementId: string, content: string, y: number, x = 60) => ({
+    type: 'wb_draw_text',
+    content,
+    x,
+    y,
+    width: 400,
+    height: 100,
+    fontSize: 18,
+    elementId,
+  });
+  const overlaps = (actions: unknown[], options: { cursor?: boolean; material?: boolean }) =>
+    layoutFindings(boardPhases(actions as BoardActionInput[])[0]!, options)
+      .filter((item) => item.code === 'WB_LAYOUT_OVERLAP')
+      .flatMap((item) => item.drawingIds);
+
+  it('the numbers: 8 px in both axes, on top of the 100 px² area', () => {
+    expect(MATERIAL_OVERLAP_PX).toEqual({ x: 8, y: 8 });
+  });
+
+  it('edge contact of two 400-wide lines (a quarter pixel) is not reported; the area rule reported it', () => {
+    const board = [latex('wb_1', 40), latex('wb_2', 119.7)];
+    expect(overlaps(board, {})).toEqual(['wb_1', 'wb_2']);
+    expect(overlaps(board, { material: true })).toEqual([]);
+    expect(overlaps(board, { cursor: true, material: true })).toEqual([]);
+    // 7.9 px of shared height is still inside the margins; 8 px is reported.
+    expect(overlaps([latex('wb_1', 40), latex('wb_2', 112.1)], { material: true })).toEqual([]);
+    expect(overlaps([latex('wb_1', 40), latex('wb_2', 112)], { material: true })).toEqual([
+      'wb_1',
+      'wb_2',
+    ]);
+  });
+
+  it('a narrow side contact is not reported; a real side overlap is', () => {
+    expect(overlaps([latex('wb_1', 40), latex('wb_2', 40, 80, 455)], { material: true })).toEqual(
+      [],
+    );
+    expect(overlaps([latex('wb_1', 40), latex('wb_2', 40, 80, 440)], { material: true })).toEqual([
+      'wb_1',
+      'wb_2',
+    ]);
+  });
+
+  it('a long text over a formula 80 px below it: measured by its rendered height', () => {
+    const short = 'نعوض في الصيغة';
+    const long = 'نعوض قيمة الميل وإحداثيات النقطة في الصيغة ثم نحل المعادلة الناتجة '.repeat(4);
+    // One rendered line (33.2 px): 80 px of spacing is free.
+    expect(overlaps([text('wb_1', short, 40), latex('wb_2', 120)], { material: true })).toEqual([]);
+    // Four lines and more fill the 100 px box: 20 px lie on the formula.
+    expect(overlaps([text('wb_1', long, 40), latex('wb_2', 120)], { material: true })).toEqual([
+      'wb_1',
+      'wb_2',
+    ]);
+  });
+
+  it('a real pile-up is still reported, at every cursor too', () => {
+    const pile = [latex('wb_6', 440), latex('wb_7', 440)];
+    expect(overlaps(pile, { material: true })).toEqual(['wb_6', 'wb_7']);
+    expect(overlaps(pile, { cursor: true, material: true })).toEqual(['wb_6', 'wb_7']);
+    expect(
+      layoutFindings(phaseOf('F-LAY-01'), { cursor: true, material: true }).map((item) => [
+        item.code,
+        item.drawingIds,
+      ]),
+    ).toEqual([['WB_LAYOUT_OVERLAP', ['wb_6', 'wb_7']]]);
+    expect(cursorPhaseOverlapPairs(phaseOf('F-LAY-05'), { material: true })).toEqual([
+      ['wb_1', 'wb_2'],
+    ]);
+  });
+
+  it('a material pair is always a pair of the area rule (never looser than the guard)', () => {
+    const boards = [
+      [latex('a', 40), latex('b', 110)],
+      [latex('a', 40), latex('b', 119.7)],
+      [text('a', 'نص', 40), latex('b', 60)],
+      [latex('a', 40), latex('b', 40, 80, 452)],
+    ];
+    for (const board of boards) {
+      const area = overlaps(board, {});
+      for (const id of overlaps(board, { material: true })) expect(area).toContain(id);
+    }
+  });
+
+  it('warn-only keeps the whole-phase area rule: without the option nothing changed', () => {
+    const board = [latex('wb_1', 40), latex('wb_2', 119.7)];
+    expect(overlaps(board, {})).toEqual(['wb_1', 'wb_2']);
+    expect(overlaps(board, { cursor: true })).toEqual(['wb_1', 'wb_2']);
+    expect(overlapPairs(boardPhases(board as unknown as BoardActionInput[])[0]!)).toEqual([
+      ['wb_1', 'wb_2'],
     ]);
   });
 });

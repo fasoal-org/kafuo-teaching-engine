@@ -14,8 +14,17 @@ import type { Action } from '@openmaic/dsl';
 import { BOARD_CONNECTOR_RELATIONS, boardConnectorEndpoints, type BoardBox } from '@openmaic/dsl';
 import { nanoid } from 'nanoid';
 
+import { boardContentBox } from './board-metrics.js';
+import {
+  describeBoardTexProblemV16,
+  hasEatenTexCommand,
+  isBoardTexV16,
+  normalizeBoardTexV16,
+} from './board-tex-v16.js';
 import { findInternalLeaks } from './learner-facing.js';
 import { noopGenerationLogger, type GenerationLogger } from './logger.js';
+import { hasNonFiniteNumber, jsonSafeRecord } from './whiteboard-guard-evidence.js';
+import { reflowBoardV16 } from './whiteboard-layout-v16.js';
 
 const MAX_STEPS = 6;
 const MAX_DRAWINGS = 12;
@@ -278,10 +287,11 @@ function checkedFormation(
   for (let k = 1; k <= parts.length; k++) {
     const prefix = parts.slice(0, k).join(' ');
     // A latex prefix passes the TeX grammar only: `y =` is unfinished on purpose (V1b is
-    // never applied to a prefix). A text prefix passes the board text rules.
+    // never applied to a prefix). A text prefix passes the board text rules. The grammar is
+    // the g5.v16 one (a superset): only that profile reads a formation.
     const ok =
       type === 'wb_draw_latex'
-        ? isBoardTex(prefix) && findInternalLeaks([prefix]).length === 0
+        ? isBoardTexV16(prefix) && findInternalLeaks([prefix]).length === 0
         : boardString(prefix, 1, 120) !== null;
     if (!ok) return { code: 'WB_FORMATION_PREFIX' };
   }
@@ -289,24 +299,174 @@ function checkedFormation(
 }
 
 /**
+ * Why the g5.v16 guard refused one board operation (owner, 7 Dec 2026): the strip `code`
+ * as before, plus the exact sub-rule and one short English sentence. Evidence only: the
+ * text goes to `onBoardFindings` details, never to a log line.
+ */
+interface Refusal {
+  code: string;
+  rule: string;
+  reason: string;
+}
+type Projected = { fields: Fields } | { refusal: Refusal };
+const refuse = (
+  rule: string,
+  reason: string,
+  code: string = 'WB_GUARD_PROJECTION',
+): { refusal: Refusal } => ({ refusal: { code, rule, reason } });
+
+/** What {@link FORBIDDEN_TEXT} found, in words. */
+function describeForbiddenText(text: string): string {
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(text)) {
+    return 'The text holds a control character (a tab, a line break or an eaten backslash).';
+  }
+  if (text.includes('\\')) return 'The text holds a backslash; TeX belongs in wb_draw_latex.';
+  if (text.includes('$')) return 'The text holds a `$`.';
+  if (text.includes('&')) return 'The text holds an `&`.';
+  if (/\^\{|_\{/.test(text)) return 'The text holds a TeX script (`^{` or `_{`).';
+  if (text.includes('://')) return 'The text holds a link.';
+  if (/[﴾﴿]/.test(text)) return 'The text holds a Quran verse bracket.';
+  return 'The text holds an HTML-like `<…>` span.';
+}
+
+/** Why {@link boardString} refuses a value; null when it accepts it. */
+function textRefusal(value: unknown, min: number, max: number): Refusal | null {
+  if (typeof value !== 'string') {
+    return refuse('text.missing', 'The text is missing or is not a string.').refusal;
+  }
+  const text = value.trim();
+  if (text.length < min) return refuse('text.empty', 'The text is empty.').refusal;
+  if (text.length > max) {
+    return refuse('text.length', `The text is ${text.length} characters; the limit is ${max}.`)
+      .refusal;
+  }
+  if (FORBIDDEN_TEXT.test(text))
+    return refuse('text.forbidden', describeForbiddenText(text)).refusal;
+  if (findInternalLeaks([text]).length > 0) {
+    return refuse('text.internal-leak', 'The text reads out an internal identifier.').refusal;
+  }
+  return null;
+}
+
+/** Why the g5.v16 grammar refuses a formula; null when it accepts it. */
+function texRefusal(value: unknown): Refusal | null {
+  if (typeof value !== 'string') {
+    return refuse('latex.missing', 'The formula is missing or is not a string.').refusal;
+  }
+  // A backslash eaten by JSON leaves a control character and the rest of the word: at an
+  // end the trim below would hide it and the rest would read as plain letters.
+  if (hasEatenTexCommand(value)) {
+    return refuse('latex.grammar', 'A backslash command lost its backslash (a JSON escape).')
+      .refusal;
+  }
+  const tex = value.trim();
+  if (tex.length === 0) return refuse('latex.empty', 'The formula is empty.').refusal;
+  if (tex.length > 160) {
+    return refuse('latex.length', `The formula is ${tex.length} characters; the limit is 160.`)
+      .refusal;
+  }
+  if (!isBoardTexV16(tex)) return refuse('latex.grammar', describeBoardTexProblemV16(tex)).refusal;
+  if (findInternalLeaks([tex]).length > 0) {
+    return refuse('latex.internal-leak', 'The formula reads out an internal identifier.').refusal;
+  }
+  return null;
+}
+
+/** Why {@link box} refuses its numbers; null when it accepts them. */
+function boxRefusal(
+  p: Fields,
+  keys: readonly string[] = ['x', 'y', 'width', 'height'],
+): Refusal | null {
+  for (const key of keys) {
+    const value = p[key];
+    const optional = key === 'width' || key === 'height';
+    if (optional && value === undefined) continue;
+    if (!finite(value) || (optional && value <= 0)) {
+      return refuse(
+        'box.coordinates',
+        value === undefined
+          ? `The drawing has no "${key}".`
+          : `The drawing's "${key}" is not a usable number.`,
+      ).refusal;
+    }
+  }
+  return null;
+}
+
+/** The sub-rule a standard drawing breaks, replayed in {@link projectDrawing}'s own order. */
+function diagnoseDrawing(type: string, p: Fields): Refusal {
+  const unknown = refuse(
+    'projection.unknown',
+    'The drawing did not pass the board checks.',
+  ).refusal;
+  if (type === 'wb_draw_text') return textRefusal(p.content, 1, 120) ?? boxRefusal(p) ?? unknown;
+  if (type === 'wb_draw_latex') return texRefusal(p.latex) ?? boxRefusal(p) ?? unknown;
+  if (type === 'wb_draw_table') {
+    const data = p.data;
+    if (!Array.isArray(data) || data.length < 2 || data.length > 6) {
+      return refuse('table.shape', 'A table needs 2–6 rows.').refusal;
+    }
+    const width = Array.isArray(data[0]) ? data[0].length : 0;
+    if (width < 1 || width > 4) return refuse('table.shape', 'A table needs 1–4 columns.').refusal;
+    for (const [r, row] of data.entries()) {
+      if (!Array.isArray(row) || row.length !== width) {
+        return refuse('table.shape', `Row ${r + 1} does not have ${width} cells.`).refusal;
+      }
+      const c = row.findIndex((cell) => boardString(cell, 0, 40) === null);
+      if (c !== -1) {
+        const why = textRefusal(row[c], 0, 40);
+        return refuse(
+          'table.cell',
+          `Cell ${r + 1}×${c + 1} is not a short plain string. ${why?.reason ?? ''}`.trim(),
+        ).refusal;
+      }
+    }
+    return boxRefusal(p) ?? unknown;
+  }
+  if (type === 'wb_draw_line') {
+    return refuse('line.endpoints', 'A line needs four finite numbers: startX, startY, endX, endY.')
+      .refusal;
+  }
+  if (type === 'wb_draw_shape') {
+    const size = p.width;
+    if (p.shape !== 'circle' || !finite(size) || size !== p.height || size < 8 || size > 24) {
+      return refuse(
+        'shape.kind',
+        'The only board shape is a point marker: a circle 8–24 wide with width equal to height.',
+      ).refusal;
+    }
+    return boxRefusal(p) ?? unknown;
+  }
+  return refuse('type.unsupported', `"${type.slice(0, 32)}" is not a lecture board drawing.`)
+    .refusal;
+}
+
+/**
  * GTP DG4-L6 T1 (prep §3.2): an element-bound connector. `from`/`to` are phase-local names
  * (resolved to minted ids later); the endpoints are computed from the final boxes, so the
  * model's coordinates are not read. A bad relation or label fails the projection.
  */
-function projectConnector(p: Fields): { fields: Fields } | { strip: string } {
+function projectConnector(p: Fields): Projected {
   const from = typeof p.from === 'string' ? p.from.trim() : '';
   const to = typeof p.to === 'string' ? p.to.trim() : '';
-  if (!from || !to) return { strip: 'WB_GUARD_PROJECTION' };
-  if (from === to) return { strip: 'WB_CONNECTOR_SELF' };
+  if (!from || !to) {
+    return refuse('connector.endpoints', 'A connector needs both a "from" and a "to" name.');
+  }
+  if (from === to) {
+    return refuse('connector.self', 'A connector joins a drawing to itself.', 'WB_CONNECTOR_SELF');
+  }
   const relation = p.relation;
   if (
     relation !== undefined &&
     !(BOARD_CONNECTOR_RELATIONS as readonly unknown[]).includes(relation)
   ) {
-    return { strip: 'WB_GUARD_PROJECTION' };
+    return refuse('connector.relation', 'The connector relation is not one of the four known.');
   }
   const label = p.label === undefined ? undefined : boardString(p.label, 1, 40);
-  if (label === null) return { strip: 'WB_GUARD_PROJECTION' };
+  if (label === null) {
+    const why = textRefusal(p.label, 1, 40);
+    return refuse('connector.label', `The connector label is refused. ${why?.reason ?? ''}`.trim());
+  }
   const given: unknown[] = Array.isArray(p.points) ? p.points : [];
   const points = LINE_POINTS.find((pair) => pair[0] === given[0] && pair[1] === given[1]);
   return {
@@ -407,26 +567,34 @@ const TRANSFORM_KINDS: readonly unknown[] = [
  * is resolved later; whether the result fits the target and the kind (equivalence,
  * tolerance, target kind) is the validation screen's (`board-math` `checkTransform`).
  */
-function projectTransform(p: Fields): { fields: Fields } | { strip: string } {
+function projectTransform(p: Fields): Projected {
   const elementId = typeof p.elementId === 'string' ? p.elementId.trim() : '';
-  if (!elementId || !TRANSFORM_KINDS.includes(p.kind)) return { strip: 'WB_GUARD_PROJECTION' };
+  if (!elementId) return refuse('transform.target', 'A transform needs the name of its drawing.');
+  if (!TRANSFORM_KINDS.includes(p.kind)) {
+    return refuse('transform.kind', 'The transform kind is not one of the four known.');
+  }
   if (p.kind === 'geometric') {
     const dx = p.dx === undefined ? 0 : p.dx;
     const dy = p.dy === undefined ? 0 : p.dy;
     if (!finite(dx) || !finite(dy) || Math.abs(dx) > 960 || Math.abs(dy) > 522) {
-      return { strip: 'WB_GUARD_PROJECTION' };
+      return refuse('transform.geometry', 'The move is not a finite distance inside the board.');
     }
     return { fields: { elementId, kind: p.kind, dx, dy } };
   }
   if (typeof p.latex === 'string' && p.content === undefined) {
-    const latex = p.latex.trim();
-    return isBoardTex(latex) && findInternalLeaks([latex]).length === 0
-      ? { fields: { elementId, kind: p.kind, latex } }
-      : { strip: 'WB_GUARD_PROJECTION' };
+    const why = texRefusal(p.latex);
+    return why ? { refusal: why } : { fields: { elementId, kind: p.kind, latex: p.latex.trim() } };
   }
-  const content = p.latex === undefined ? boardString(p.content, 1, 120) : null;
+  if (p.latex !== undefined) {
+    return refuse('transform.result', 'A transform result is one formula or one text, not both.');
+  }
+  const content = boardString(p.content, 1, 120);
   return content === null
-    ? { strip: 'WB_GUARD_PROJECTION' }
+    ? {
+        refusal:
+          textRefusal(p.content, 1, 120) ??
+          refuse('transform.result', 'The transform result is refused.').refusal,
+      }
     : { fields: { elementId, kind: p.kind, content } };
 }
 
@@ -444,54 +612,165 @@ function checkedBoardAnchor(value: unknown): { text: string } | undefined {
   return { text: trimmed };
 }
 
-function withBoardAnchor(
-  result: { fields: Fields } | { strip: string },
-  anchor: { text: string } | undefined,
-): { fields: Fields } | { strip: string } {
-  if (!anchor || 'strip' in result) return result;
-  return { fields: { ...result.fields, anchor } };
+const isConnector = (type: string, p: Fields): boolean =>
+  type === 'wb_draw_line' && (p.from !== undefined || p.to !== undefined);
+const isStandardDrawing = (type: string, p: Fields): boolean =>
+  type !== 'wb_transform' && type !== 'wb_delete' && !isConnector(type, p);
+
+/**
+ * GTP DG4-L5/L6: the g5.v16 projection of one operation from its params: a connector, a
+ * transform, an owned erase, or the default projection (a formula under the g5.v16
+ * grammar, a superset of the default one). Pure; a refusal names its sub-rule.
+ */
+function projectOperationV16(type: string, p: Fields): Projected {
+  if (isConnector(type, p)) return projectConnector(p);
+  if (type === 'wb_transform') return projectTransform(p);
+  if (type === 'wb_delete') {
+    // T5 (prep §3.6): an owned erase; its name is resolved to an earlier kept drawing.
+    return typeof p.elementId === 'string' && p.elementId.trim()
+      ? { fields: { elementId: p.elementId.trim() } }
+      : refuse('delete.target', 'A delete needs the name of its drawing.');
+  }
+  if (type === 'wb_draw_latex') {
+    const latex = typeof p.latex === 'string' ? p.latex.trim() : '';
+    const at = box(p.x, p.y, p.width, p.height, [400, 80]);
+    const eaten = typeof p.latex === 'string' && hasEatenTexCommand(p.latex);
+    return !eaten && isBoardTexV16(latex) && findInternalLeaks([latex]).length === 0 && at
+      ? { fields: { latex, ...at, ...colour('color', p.color) } }
+      : { refusal: diagnoseDrawing(type, p) };
+  }
+  const fields = projectDrawing({ ...p, type } as unknown as Action);
+  return fields ? { fields } : { refusal: diagnoseDrawing(type, p) };
 }
 
 /**
- * GTP DG4-L5/L6: the g5.v16 projection. The default projection (or a connector), then the
- * checked `formation` of a text or formula line (a formation code is logged only, never
- * reported as a strip). A failure names the strip code.
+ * A board text made safe without touching its words: tabs and line breaks become one
+ * space, and `$` math delimiters are dropped (a wrapping pair around something that reads
+ * as math, or one stray `$` at an end that is not beside a digit). Null when nothing safe
+ * changes it, or when it holds a backslash command eaten by JSON (that is TeX, not text).
  */
-function projectDrawingV16(
-  action: Action,
-  log: GenerationLogger,
-): { fields: Fields } | { strip: string } {
-  const p = action as unknown as Fields;
-  const anchor = checkedBoardAnchor(p.anchor);
-  if (action.type === 'wb_draw_line' && (p.from !== undefined || p.to !== undefined)) {
-    return withBoardAnchor(projectConnector(p), anchor);
+function tidyBoardText(value: unknown): string | null {
+  if (typeof value !== 'string' || hasEatenTexCommand(value)) return null;
+  let text = value.replace(/[\t\n\r]+/g, ' ');
+  const dollars = text.match(/\$/g)?.length ?? 0;
+  const pair = dollars === 2 ? /\$([^$]*)\$/.exec(text) : null;
+  if (pair && /[=A-Za-z]/.test(pair[1]!)) text = text.replace(/\$/g, '');
+  else if (dollars === 1 && /^\s*\$(?!\s*\d)|(?<!\d\s*)\$\s*$/.test(text)) {
+    text = text.replace('$', '');
   }
-  if (action.type === 'wb_transform') return withBoardAnchor(projectTransform(p), anchor);
-  if (action.type === 'wb_delete') {
-    // T5 (prep §3.6): an owned erase; its name is resolved to an earlier kept drawing.
-    return withBoardAnchor(
-      typeof p.elementId === 'string' && p.elementId.trim()
-        ? { fields: { elementId: p.elementId.trim() } }
-        : { strip: 'WB_GUARD_PROJECTION' },
-      anchor,
+  text = text.replace(/ {2,}/g, ' ').trim();
+  return text === value.trim() ? null : text;
+}
+
+const numberFromString = (value: unknown): unknown =>
+  typeof value === 'string' && value.trim() !== '' && Number.isFinite(Number(value))
+    ? Number(value)
+    : value;
+const PLACED_BY_DEFAULT: ReadonlySet<string> = new Set([
+  'wb_draw_text',
+  'wb_draw_latex',
+  'wb_draw_table',
+]);
+
+/**
+ * Owner, 7 Dec 2026 (correction before removal): the meaning-preserving repair of the
+ * params that broke `rule`, or null when there is none. Never academic content: a formula
+ * is only re-spelled into the grammar, a table number becomes its own digits as a string,
+ * a text keeps every word, and a missing position takes the region's top-left corner (or
+ * the next free row of its half) for the layout step to space.
+ */
+function correctOperationV16(
+  type: string,
+  p: Fields,
+  rule: string,
+  freeRow: (x: number) => number,
+): { params: Fields; rules: string[] } | null {
+  const next: Fields = { ...p };
+  const rules: string[] = [];
+  if (rule.startsWith('latex.')) {
+    if (typeof p.latex !== 'string') return null;
+    const normal = normalizeBoardTexV16(p.latex);
+    if (normal.rules.length === 0) return null;
+    next.latex = normal.tex;
+    rules.push(...normal.rules);
+    // The formation parts are re-spelled the same way, or they would no longer join to
+    // the corrected line.
+    const formation = p.formation as { parts?: unknown } | null | undefined;
+    if (formation && Array.isArray(formation.parts)) {
+      next.formation = {
+        ...formation,
+        parts: formation.parts.map((part) =>
+          typeof part === 'string' ? normalizeBoardTexV16(part).tex : part,
+        ),
+      };
+    }
+  } else if (rule.startsWith('text.') || rule === 'connector.label') {
+    const key = rule === 'connector.label' ? 'label' : 'content';
+    const tidy = tidyBoardText(p[key]);
+    if (tidy === null) return null;
+    next[key] = tidy;
+    rules.push('text.whitespace-and-delimiters');
+  } else if (rule === 'table.cell' && Array.isArray(p.data)) {
+    next.data = p.data.map((row: unknown) =>
+      Array.isArray(row)
+        ? row.map((cell: unknown) => {
+            if (typeof cell === 'number' && Number.isFinite(cell)) return String(cell);
+            if (cell === null) return '';
+            return (boardString(cell, 0, 40) === null ? tidyBoardText(cell) : null) ?? cell;
+          })
+        : row,
     );
-  }
-  const fields = projectDrawing(action);
-  if (!fields) return { strip: 'WB_GUARD_PROJECTION' };
-  const { formation, code } = checkedFormation(action.type, p.formation, fields);
-  if (code) log.warn(`[Lecture board] ${code}`);
-  // T4 (prep §3.5): a known region places the drawing inside its box; an unknown value
-  // is dropped (repaired, logged only).
-  if (p.region !== undefined) {
-    const bounds = typeof p.region === 'string' ? REGION_BOXES[p.region] : undefined;
-    if (bounds) {
-      placeInRegion(fields, bounds);
-      fields.region = p.region;
-    } else {
-      log.warn('[Lecture board] WB_REGION_UNKNOWN');
+    if (JSON.stringify(next.data) === JSON.stringify(p.data)) return null;
+    rules.push('table.cell-to-string');
+  } else if (rule === 'box.coordinates' || rule === 'line.endpoints') {
+    for (const key of ['x', 'y', 'width', 'height', 'startX', 'startY', 'endX', 'endY']) {
+      const value = numberFromString(next[key]);
+      if (value !== next[key]) {
+        next[key] = value;
+        if (!rules.includes('box.numeric-string')) rules.push('box.numeric-string');
+      }
+    }
+    if (PLACED_BY_DEFAULT.has(type)) {
+      for (const key of ['width', 'height']) {
+        const value = next[key];
+        if (value !== undefined && !(finite(value) && value > 0)) {
+          delete next[key];
+          if (!rules.includes('box.size-default')) rules.push('box.size-default');
+        }
+      }
+      if (!finite(next.x) || !finite(next.y)) {
+        const bounds = regionOf(next);
+        const x = finite(next.x) ? next.x : (bounds?.left ?? 60);
+        next.y = finite(next.y) ? next.y : (bounds?.top ?? freeRow(x));
+        next.x = x;
+        rules.push(bounds ? 'box.region-default' : 'box.next-free-row');
+      }
     }
   }
-  return withBoardAnchor({ fields: formation ? { ...fields, formation } : fields }, anchor);
+  return rules.length > 0 ? { params: next, rules } : null;
+}
+
+/**
+ * One operation projected, corrected where a repair exists, and projected again
+ * (detect → correct → revalidate). `fixes` holds each sub-rule that was broken and repaired.
+ */
+function projectCorrectedV16(
+  type: string,
+  model: Fields,
+  freeRow: (x: number) => number,
+): { fields: Fields; params: Fields; fixes: Refusal[] } | { refusal: Refusal } {
+  let params = model;
+  const fixes: Refusal[] = [];
+  for (let round = 0; round < 5; round++) {
+    const projected = projectOperationV16(type, params);
+    if ('fields' in projected) return { fields: projected.fields, params, fixes };
+    const { refusal } = projected;
+    const fix = round < 4 ? correctOperationV16(type, params, refusal.rule, freeRow) : null;
+    if (!fix) return { refusal };
+    fixes.push({ ...refusal, reason: `${refusal.reason} Corrected by: ${fix.rules.join(', ')}.` });
+    params = fix.params;
+  }
+  return refuse('projection.unknown', 'The drawing did not pass the board checks.');
 }
 
 /** A projected drawing's box (a line's is its bounding box). */
@@ -516,54 +795,110 @@ function boxOf(fields: Fields): BoardBox {
 
 /**
  * GTP DG4-L6 §3.1: phase-local references. A kept drawing whose model `elementId` is a
- * board name registers it (a name used twice → `WB_REF_DUPLICATE`). A connector's
- * `from`/`to` and a delete's or transform's `elementId` must name a drawing EARLIER in the
- * phase that is still on the board; they are rewritten to its minted id. A delete may not
- * remove a drawing of the last step (`WB_DELETE_FINAL`). Returns the failure code, or null.
+ * board name registers it; a name used twice keeps its FIRST declaration (the second
+ * drawing stays, unnamed: `duplicates`). A connector's `from`/`to` and a delete's or
+ * transform's `elementId` must name a drawing EARLIER in the phase that is still on the
+ * board. A delete may not remove a drawing of the last step (`WB_DELETE_FINAL`).
+ *
+ * Owner, 7 Dec 2026: a reference that does not resolve drops only the operation that made
+ * it (`drops`), and so does a reference to a drawing that was itself dropped (`goneNames`,
+ * rule `ref.dropped-target`). Pure: `targets` holds the resolved action indices and nothing
+ * is rewritten here.
  */
-function resolveBoardRefs(
+function resolveBoardRefsV16(
   actions: readonly Action[],
   order: readonly number[],
   lastStep: ReadonlySet<number>,
-  rebuilt: Map<number, Fields>,
-  mintedIds: ReadonlyMap<number, string>,
-): string | null {
-  const declared = new Map<string, number>();
-  for (const index of order) {
+  rebuilt: ReadonlyMap<number, Fields>,
+  goneNames: ReadonlySet<string>,
+): { drops: [number, Refusal][]; targets: Map<number, number[]>; duplicates: number[] } {
+  const nameOf = (index: number): string | null => {
     const name = (actions[index] as unknown as Fields).elementId;
-    if (!mintedIds.has(index) || typeof name !== 'string' || !BOARD_NAME.test(name)) continue;
-    if (declared.has(name)) return 'WB_REF_DUPLICATE';
-    declared.set(name, index);
+    return actions[index]!.type.startsWith('wb_draw_') &&
+      typeof name === 'string' &&
+      BOARD_NAME.test(name)
+      ? name
+      : null;
+  };
+  const declared = new Map<string, number>();
+  const duplicates: number[] = [];
+  for (const index of order) {
+    const name = nameOf(index);
+    if (name === null) continue;
+    if (declared.has(name)) duplicates.push(index);
+    else declared.set(name, index);
   }
+  const gone = new Set(goneNames);
   const deleted = new Set<string>();
-  const resolve = (name: unknown, at: number): number | string => {
-    if (typeof name !== 'string' || !declared.has(name)) return 'WB_REF_UNKNOWN';
+  const resolve = (name: unknown, at: number): number | Refusal => {
+    const shown = typeof name === 'string' ? name.slice(0, 32) : '';
+    if (typeof name === 'string' && gone.has(name)) {
+      return refuse(
+        'ref.dropped-target',
+        `The drawing named "${shown}" was dropped, so this action has nothing to act on.`,
+        'WB_REF_UNKNOWN',
+      ).refusal;
+    }
+    if (typeof name !== 'string' || !declared.has(name)) {
+      return refuse('ref.unknown', `No drawing on the board is named "${shown}".`, 'WB_REF_UNKNOWN')
+        .refusal;
+    }
     const target = declared.get(name)!;
-    if (target >= at) return 'WB_REF_FORWARD';
-    if (deleted.has(name)) return 'WB_REF_DELETED';
+    if (target >= at) {
+      return refuse(
+        'ref.forward',
+        `The drawing named "${shown}" is drawn later than this action.`,
+        'WB_REF_FORWARD',
+      ).refusal;
+    }
+    if (deleted.has(name)) {
+      return refuse(
+        'ref.deleted',
+        `The drawing named "${shown}" was already erased.`,
+        'WB_REF_DELETED',
+      ).refusal;
+    }
     return target;
+  };
+  const drops: [number, Refusal][] = [];
+  const targets = new Map<number, number[]>();
+  const fail = (index: number, refusal: Refusal) => {
+    drops.push([index, refusal]);
+    // A named connector that goes takes its name with it.
+    const own = nameOf(index);
+    if (own !== null && declared.get(own) === index) {
+      declared.delete(own);
+      gone.add(own);
+    }
   };
   for (const index of order) {
     const fields = rebuilt.get(index)!;
     const type: string = actions[index]!.type;
     if (type === 'wb_draw_line' && fields.from !== undefined) {
-      for (const key of ['from', 'to'] as const) {
-        const target = resolve(fields[key], index);
-        if (typeof target === 'string') return target;
-        fields[key] = mintedIds.get(target);
-      }
+      const ends = [resolve(fields.from, index), resolve(fields.to, index)];
+      const bad = ends.find((end): end is Refusal => typeof end !== 'number');
+      if (bad) fail(index, bad);
+      else targets.set(index, ends as number[]);
     } else if (type === 'wb_delete' || type === 'wb_transform') {
-      const name = fields.elementId;
-      const target = resolve(name, index);
-      if (typeof target === 'string') return target;
-      if (type === 'wb_delete') {
-        if (lastStep.has(target)) return 'WB_DELETE_FINAL';
-        deleted.add(name as string);
+      const target = resolve(fields.elementId, index);
+      if (typeof target !== 'number') {
+        fail(index, target);
+      } else if (type === 'wb_delete' && lastStep.has(target)) {
+        fail(
+          index,
+          refuse(
+            'delete.final-step',
+            'A drawing of the last step is the result on the board and is never erased.',
+            'WB_DELETE_FINAL',
+          ).refusal,
+        );
+      } else {
+        if (type === 'wb_delete') deleted.add(fields.elementId as string);
+        targets.set(index, [target]);
       }
-      fields.elementId = mintedIds.get(target);
     }
   }
-  return null;
+  return { drops, targets, duplicates };
 }
 
 /** GTP DG4-L6 T1: each connector's endpoints from its two targets' final (moved) boxes. */
@@ -599,6 +934,8 @@ function spaceStackedLines(
   for (const index of order) {
     const line = fieldsAt(index);
     if (!line || (line.content === undefined && line.latex === undefined)) continue;
+    // A `wb_transform` carries its result text but no box of its own: it is not a line.
+    if (!finite(line.y) || !finite(line.height)) continue;
     for (let moved = true, guard = 0; moved && guard < placed.length + 1; guard++) {
       moved = false;
       for (const above of placed) {
@@ -733,9 +1070,63 @@ function stepsOf(actions: readonly Action[]): Step[] {
 const minted = (type: string, fields: Fields = {}): Action =>
   ({ ...fields, id: `action_${nanoid(8)}`, type }) as unknown as Action;
 
-/** The guard's own strip codes (GTP DG4-L2, g5.v16 profile; codes only, never text). */
+/**
+ * One thing the g5.v16 guard corrected or removed, with its evidence (owner, 7 Dec 2026:
+ * correction before removal, and every correction or removal recorded). Carried to the
+ * caller through `onBoardFindings` only; a log line never holds this text.
+ */
+export interface LectureBoardGuardDetail {
+  /** The strip code as before, or a correction code (`WB_LAYOUT_REFLOW`, …). */
+  code: string;
+  /** The exact sub-rule, a stable id (`latex.grammar`, `box.coordinates`, `ref.unknown`, …). */
+  rule: string;
+  /** One short English sentence: what was wrong. */
+  reason: string;
+  /** Index in the action list given to the guard. */
+  actionIndex: number;
+  actionType: string;
+  /** The model's phase-local name, if it gave one. */
+  elementId?: string;
+  outcome: 'corrected' | 'dropped' | 'board-removed';
+  /** A JSON-safe copy of the model's action params (a layout move: the box before it). */
+  original: Record<string, unknown>;
+  /** The rebuilt fields when `outcome` is `corrected`. */
+  corrected?: Record<string, unknown>;
+}
+
+/**
+ * The guard's findings (GTP DG4-L2, g5.v16 profile). `codes` is what the guard REMOVED
+ * (a dropped drawing, a pruned step, the whole board), `[]` when nothing was removed. A
+ * pure correction adds a `details` entry and no code. `details` is absent when empty.
+ */
 export interface LectureBoardGuardFindings {
   codes: string[];
+  details?: LectureBoardGuardDetail[];
+  /**
+   * Owner, 8 Dec 2026 (a whole board is never removed silently): when the guard removed
+   * EVERY `wb_*` Action, the removed Actions themselves, JSON-safe and in their order, so
+   * the original board is kept as evidence. Absent whenever a board is left.
+   */
+  removedBoard?: Record<string, unknown>[];
+}
+
+/** One `wb_*` Action as evidence; an Action that cannot be read keeps its type only. */
+function boardEvidenceOf(action: Action): Record<string, unknown> {
+  try {
+    return jsonSafeRecord(action);
+  } catch {
+    return { type: action.type };
+  }
+}
+
+/** The `wb_*` Actions of a list as evidence, when `result` kept none of them. */
+function removedBoardOf(
+  actions: readonly Action[],
+  result: readonly Action[],
+): Record<string, unknown>[] | null {
+  if (result.some(isBoard)) return null;
+  const board = actions.filter(isBoard);
+  return board.length > 0 ? board.map(boardEvidenceOf) : null;
 }
 
 export interface NormalizeLectureBoardOptions {
@@ -746,121 +1137,450 @@ export interface NormalizeLectureBoardOptions {
    * speech. Absent → the default profile, byte for byte as before.
    */
   profile?: 'g5.v16';
-  /** g5.v16 profile: the codes of what the guard removed, on every call (`[]` when none). */
+  /**
+   * g5.v16 profile: what the guard removed (`codes`, `[]` when none) and the evidence of
+   * every correction and removal (`details`), on every call.
+   */
   onBoardFindings?: (findings: LectureBoardGuardFindings) => void;
 }
 
+const MAX_DETAILS = 48;
+const NON_FINITE: Refusal = {
+  code: 'WB_GUARD_NON_FINITE',
+  rule: 'numeric.non-finite',
+  reason: 'A rebuilt number of this drawing was not finite.',
+};
+const FORMATION_REASONS: Readonly<Record<string, string>> = {
+  WB_FORMATION_TYPE: 'Only a text or formula line can be written part by part.',
+  WB_FORMATION_CAP: 'A formation needs 2–6 non-empty parts.',
+  WB_FORMATION_MISMATCH: 'The formation parts do not join to the whole line.',
+  WB_FORMATION_PREFIX: 'A formation part ends where the line is not valid.',
+};
+
+interface GuardRun {
+  result: Action[];
+  codes: string[];
+  details: LectureBoardGuardDetail[];
+  warnings: string[];
+  info: string | null;
+  /** Action indices whose rebuilt fields held a non-finite number (the final sweep). */
+  nonFinite: number[];
+}
+
 /**
- * GTP DG4-L2: the g5.v16 guard profile. The same phase rules as the default profile, but
- * the narration always stands (D-5): whatever fails, only `wb_*` Actions are removed.
- * - ineligible slide, a video before the phase, or an invalid final sequence → every
- *   `wb_*` goes, speech kept;
- * - any drawing that does not project, or a step with more than 4 drawings → the whole
- *   board goes, speech kept (lead R-310 Q4);
- * - a drawing run with no speech after it, a step after the phase's cue, or a step past
- *   the caps → that step's drawings go, its speech stays.
+ * One pass of the g5.v16 guard. `banned` holds the operations an earlier pass's final
+ * sweep found with a non-finite number: they are dropped like any refused drawing.
  */
-function normalizeLectureBoardV16(
+function runLectureBoardV16(
   actions: readonly Action[],
-  options: NormalizeLectureBoardOptions,
-): Action[] {
-  const log = options.logger ?? noopGenerationLogger;
+  eligible: boolean,
+  banned: ReadonlyMap<number, Refusal>,
+): GuardRun {
   const codes: string[] = [];
-  const speechOnly = (code: string): Action[] => {
-    const hadBoard = actions.some(isBoard);
-    if (hadBoard) codes.push(code);
-    return actions.filter((action) => !isBoard(action));
+  const details: LectureBoardGuardDetail[] = [];
+  const warnings: string[] = [];
+  const addCode = (code: string) => {
+    if (!codes.includes(code)) codes.push(code);
   };
-  // Reported on EVERY call, empty codes included, so a clean corrective retry or trim
-  // replaces an earlier attempt's codes (the screen reads empty codes as no guard strip).
-  const report = (result: Action[]): Action[] => {
-    if (codes.length > 0) log.warn(`[Lecture board] ${codes.join(',')}`);
-    options.onBoardFindings?.({ codes: [...codes] });
-    return result;
+  const paramsAt = (index: number): Fields => actions[index] as unknown as Fields;
+  const detail = (
+    index: number,
+    refusal: Refusal,
+    outcome: LectureBoardGuardDetail['outcome'],
+    corrected?: Record<string, unknown>,
+    original?: Record<string, unknown>,
+  ) => {
+    const name = paramsAt(index).elementId;
+    details.push({
+      code: refusal.code,
+      rule: refusal.rule,
+      reason: refusal.reason,
+      actionIndex: index,
+      actionType: actions[index]!.type.slice(0, 64),
+      ...(typeof name === 'string' && name ? { elementId: name.slice(0, 64) } : {}),
+      outcome,
+      original: original ?? jsonSafeRecord(actions[index], ['id', 'type']),
+      ...(corrected ? { corrected: jsonSafeRecord(corrected) } : {}),
+    });
+  };
+  const finish = (
+    result: Action[],
+    info: string | null = null,
+    nonFinite: number[] = [],
+  ): GuardRun => ({ result, codes, details, warnings, info, nonFinite });
+  const speechOnly = (): Action[] => actions.filter((action) => !isBoard(action));
+  const boardRemoved = (code: string, rule: string, reason: string, at: number) => {
+    addCode(code);
+    details.push({
+      code,
+      rule,
+      reason,
+      actionIndex: at,
+      actionType: actions[at]!.type.slice(0, 64),
+      outcome: 'board-removed',
+      original: { boardActions: actions.filter(isBoard).length },
+    });
+  };
+  /** A structural rule that is not about one drawing: every `wb_*` goes, speech stays. */
+  const removeBoard = (code: string, rule: string, reason: string): GuardRun => {
+    const firstBoard = actions.findIndex(isBoard);
+    if (firstBoard !== -1) boardRemoved(code, rule, reason, firstBoard);
+    return finish(speechOnly());
   };
 
-  const steps = stepsOf(actions);
-  if (!options.eligible) return report(speechOnly('WB_GUARD_INELIGIBLE'));
-
-  const rebuilt = new Map<number, Fields>();
-  for (const step of steps) {
-    if (step.drawings.length > MAX_STEP_DRAWINGS) {
-      return report(speechOnly('WB_GUARD_STEP_TOO_LONG'));
-    }
-    for (const index of step.drawings) {
-      const projected = projectDrawingV16(actions[index]!, log);
-      if ('strip' in projected) return report(speechOnly(projected.strip));
-      rebuilt.set(index, projected.fields);
-    }
+  if (!eligible) {
+    return removeBoard(
+      'WB_GUARD_INELIGIBLE',
+      'board.ineligible',
+      'This slide is not taught on the whiteboard.',
+    );
   }
 
+  const dropped = new Map<number, Refusal>();
+  const drop = (index: number, refusal: Refusal) => {
+    if (dropped.has(index)) return;
+    dropped.set(index, refusal);
+    addCode(refusal.code);
+    detail(index, refusal, 'dropped');
+  };
+  const dropStep = (step: Step, code: string, rule: string, reason: string) =>
+    step.drawings.forEach((index) => drop(index, { code, rule, reason }));
+
+  // 1. Whole steps, by rules that do not look at a drawing: no speech after the run, a
+  //    video before the phase, a step after the phase's cue.
+  const steps = stepsOf(actions);
   let kept = steps.filter((step) => step.speech.length > 0);
-  if (kept.length < steps.length) codes.push('WB_GUARD_NO_SPEECH');
+  for (const step of steps) {
+    if (step.speech.length === 0) {
+      dropStep(
+        step,
+        'WB_GUARD_NO_SPEECH',
+        'step.no-speech',
+        'No narration follows these drawings, so they are not a board step.',
+      );
+    }
+  }
   const start = kept[0]?.drawings[0];
   if (start !== undefined) {
     if (actions.slice(0, start).some((action) => action.type === 'play_video')) {
-      return report(speechOnly('WB_GUARD_VIDEO_BEFORE'));
+      return removeBoard(
+        'WB_GUARD_VIDEO_BEFORE',
+        'board.video-before',
+        'A video plays before the board phase.',
+      );
     }
     const end = actions.findIndex((a, i) => i > start && a.type !== 'speech' && !isBoard(a));
-    const inPhase = kept.filter((step) => end === -1 || step.drawings[0]! < end);
-    if (inPhase.length < kept.length) codes.push('WB_GUARD_AFTER_CUE');
-    kept = inPhase;
-    let drawings = 0;
-    const capped = kept.findIndex(
-      (step, n) => n >= MAX_STEPS || (drawings += step.drawings.length) > MAX_DRAWINGS,
-    );
-    if (capped !== -1) {
-      codes.push('WB_GUARD_CAP');
-      kept = kept.slice(0, capped);
+    for (const step of kept) {
+      if (end !== -1 && step.drawings[0]! >= end) {
+        dropStep(
+          step,
+          'WB_GUARD_AFTER_CUE',
+          'step.after-cue',
+          'The step comes after a cue that ended the board phase.',
+        );
+      }
     }
+    kept = kept.filter((step) => end === -1 || step.drawings[0]! < end);
+  }
+  const aliveOf = (step: Step): number[] => step.drawings.filter((index) => !dropped.has(index));
+
+  // 2. One drawing at a time: project, correct what has a safe repair, project again; a
+  //    drawing that still fails goes alone.
+  const rebuilt = new Map<number, Fields>();
+  const models = new Map<number, Fields>();
+  const freeRow = (x: number): number => {
+    let y = 40;
+    for (const [index, fields] of rebuilt) {
+      const placed = boardContentBox({ ...fields, type: actions[index]!.type });
+      const leftHalf = placed !== null && placed.x + placed.width / 2 < 500;
+      if (placed && leftHalf === x < 500) {
+        y = Math.max(y, Math.round(placed.y + placed.height));
+      }
+    }
+    return y;
+  };
+  for (const index of kept.flatMap((step) => step.drawings)) {
+    const type = actions[index]!.type;
+    const banReason = banned.get(index);
+    if (banReason) {
+      drop(index, banReason);
+      continue;
+    }
+    const outcome = projectCorrectedV16(type, paramsAt(index), freeRow);
+    if ('refusal' in outcome) {
+      drop(index, outcome.refusal);
+      continue;
+    }
+    const p = outcome.params;
+    let fields = outcome.fields;
+    if (isStandardDrawing(type, p)) {
+      const { formation, code } = checkedFormation(type, p.formation, fields);
+      if (code) {
+        warnings.push(`[Lecture board] ${code}`);
+        detail(
+          index,
+          {
+            code,
+            rule: `formation.${code.slice('WB_FORMATION_'.length).toLowerCase()}`,
+            reason: FORMATION_REASONS[code] ?? 'The formation was refused.',
+          },
+          'corrected',
+          fields,
+        );
+      }
+      // T4 (prep §3.5): a known region places the drawing inside its box; an unknown value
+      // is dropped (repaired, logged only).
+      if (p.region !== undefined) {
+        const bounds = typeof p.region === 'string' ? REGION_BOXES[p.region] : undefined;
+        if (bounds) {
+          placeInRegion(fields, bounds);
+          fields.region = p.region;
+        } else {
+          warnings.push('[Lecture board] WB_REGION_UNKNOWN');
+          detail(
+            index,
+            {
+              code: 'WB_REGION_UNKNOWN',
+              rule: 'region.unknown',
+              reason: 'The region is not a known one; the drawing keeps its own position.',
+            },
+            'corrected',
+            fields,
+          );
+        }
+      }
+      if (formation) fields = { ...fields, formation };
+    }
+    const anchor = checkedBoardAnchor(p.anchor);
+    if (anchor) fields = { ...fields, anchor };
+    rebuilt.set(index, fields);
+    models.set(index, p);
+    for (const fix of outcome.fixes) detail(index, fix, 'corrected', fields);
   }
 
-  // Only board Actions are ever removed: every model wb_* goes, the kept steps' drawings
-  // come back rebuilt.
-  const removed = new Set<number>();
-  actions.forEach((action, index) => isBoard(action) && removed.add(index));
-  kept.forEach((step) => step.drawings.forEach((index) => removed.delete(index)));
-  const keptDrawings = kept.flatMap((step) => step.drawings);
-  // A drawing gets its minted `wb_N` id; a delete or a transform names its target's.
+  // 3. A step keeps its first 4 drawings.
+  for (const step of kept) {
+    const alive = aliveOf(step);
+    alive.slice(MAX_STEP_DRAWINGS).forEach((index, extra) =>
+      drop(index, {
+        code: 'WB_GUARD_STEP_TOO_LONG',
+        rule: 'step.max-drawings',
+        reason: `A step holds at most ${MAX_STEP_DRAWINGS} drawings; this is drawing ${MAX_STEP_DRAWINGS + extra + 1} of ${alive.length}.`,
+      }),
+    );
+  }
+
+  // 4. The phase caps, over what is still drawn. A step with no drawing left keeps its
+  //    speech and is simply not a board step.
+  let live = kept.filter((step) => aliveOf(step).length > 0);
+  let drawings = 0;
+  const capped = live.findIndex(
+    (step, n) => n >= MAX_STEPS || (drawings += aliveOf(step).length) > MAX_DRAWINGS,
+  );
+  if (capped !== -1) {
+    for (const step of live.slice(capped)) {
+      aliveOf(step).forEach((index) =>
+        drop(index, {
+          code: 'WB_GUARD_CAP',
+          rule: 'step.cap',
+          reason: `The board holds at most ${MAX_STEPS} steps and ${MAX_DRAWINGS} drawings.`,
+        }),
+      );
+    }
+    live = live.slice(0, capped);
+  }
+
+  // 5. References, one operation at a time, until nothing more goes (a dropped drawing
+  //    takes with it the connector, transform or delete that names it).
+  const firstNamed = new Map<string, number>();
+  actions.forEach((action, index) => {
+    const name = paramsAt(index).elementId;
+    if (
+      action.type.startsWith('wb_draw_') &&
+      typeof name === 'string' &&
+      BOARD_NAME.test(name) &&
+      !firstNamed.has(name)
+    ) {
+      firstNamed.set(name, index);
+    }
+  });
+  let targets = new Map<number, number[]>();
+  let duplicates: number[] = [];
+  for (let guard = 0; guard <= actions.length; guard++) {
+    live = live.filter((step) => aliveOf(step).length > 0);
+    const goneNames = new Set(
+      [...firstNamed].filter(([, index]) => dropped.has(index)).map(([name]) => name),
+    );
+    const resolved = resolveBoardRefsV16(
+      actions,
+      live.flatMap(aliveOf),
+      new Set(live.length > 0 ? aliveOf(live[live.length - 1]!) : []),
+      rebuilt,
+      goneNames,
+    );
+    targets = resolved.targets;
+    duplicates = resolved.duplicates;
+    if (resolved.drops.length === 0) break;
+    resolved.drops.forEach(([index, refusal]) => drop(index, refusal));
+  }
+  live = live.filter((step) => aliveOf(step).length > 0);
+  const order = live.flatMap(aliveOf);
+  for (const index of duplicates) {
+    detail(
+      index,
+      {
+        code: 'WB_REF_DUPLICATE',
+        rule: 'ref.duplicate-name',
+        reason:
+          'The name was already used by an earlier drawing; this drawing stays, unnamed, and later references go to the first one.',
+      },
+      'corrected',
+      { elementId: null },
+    );
+  }
+  if (order.length === 0) {
+    // Nothing drawable is left: the board goes, as before.
+    if (dropped.size > 0) {
+      boardRemoved(
+        'WB_GUARD_EMPTY',
+        'board.empty',
+        'No drawing passed the board checks, so the slide is taught without the board.',
+        actions.findIndex(isBoard),
+      );
+    }
+    return finish(speechOnly());
+  }
+
+  // 6. Ids: a drawing gets its minted `wb_N`; a delete or a transform names its target's.
   const mintedIds = new Map<number, string>();
-  for (const index of keptDrawings) {
+  for (const index of order) {
     if (actions[index]!.type.startsWith('wb_draw_')) {
       mintedIds.set(index, `wb_${mintedIds.size + 1}`);
     }
   }
-  const refCode = resolveBoardRefs(
-    actions,
-    keptDrawings,
-    new Set(kept.at(-1)?.drawings ?? []),
-    rebuilt,
-    mintedIds,
-  );
-  if (refCode) return report(speechOnly(refCode));
-  spaceByRegion(keptDrawings, rebuilt);
-  shiftOverlappingLines(keptDrawings, (index) => rebuilt.get(index));
-  placeConnectors(keptDrawings, rebuilt, new Map([...mintedIds].map(([index, id]) => [id, index])));
+  for (const [index, ends] of targets) {
+    const fields = rebuilt.get(index)!;
+    if (fields.from !== undefined) {
+      fields.from = mintedIds.get(ends[0]!);
+      fields.to = mintedIds.get(ends[1]!);
+    } else {
+      fields.elementId = mintedIds.get(ends[0]!);
+    }
+  }
 
-  const first = kept[0]?.drawings[0];
-  const last = kept.length > 0 ? kept[kept.length - 1]!.speech.at(-1) : undefined;
+  // 7. Layout: the placement as before, then the re-flow, which only acts on a real overlap.
+  spaceByRegion(order, rebuilt);
+  shiftOverlappingLines(order, (index) => rebuilt.get(index));
+  const stepOf = new Map<number, number>();
+  live.forEach((step, n) => aliveOf(step).forEach((index) => stepOf.set(index, n)));
+  const layout = reflowBoardV16(
+    order.map((index) => ({
+      index,
+      step: stepOf.get(index)!,
+      type: actions[index]!.type,
+      fields: rebuilt.get(index)!,
+      model: models.get(index)!,
+      targets: targets.get(index) ?? [],
+    })),
+    { safe: SAFE, regions: REGION_BOXES, isCoordinateLabel },
+  );
+  for (const move of layout.moves) {
+    detail(move.index, move, 'corrected', move.corrected, move.original);
+  }
+  placeConnectors(order, rebuilt, new Map([...mintedIds].map(([index, id]) => [id, index])));
+
+  // 8. The final sweep: no non-finite number leaves the guard. A drawing that holds one is
+  //    dropped (with its dependents) in another pass, never the whole board.
+  const nonFinite = order.filter((index) => hasNonFiniteNumber(rebuilt.get(index)));
+  if (nonFinite.length > 0) return finish(speechOnly(), null, nonFinite);
+
+  // Only board Actions are ever removed: every model wb_* goes, the kept drawings come
+  // back rebuilt. Open before the first drawing; clear, close after the last step's speech.
+  const keptSet = new Set(order);
+  const first = order[0]!;
+  const last = live[live.length - 1]!.speech.at(-1);
   const result: Action[] = [];
   actions.forEach((action, index) => {
     if (index === first) result.push(minted('wb_open'));
-    if (!removed.has(index)) {
-      const fields = rebuilt.get(index);
+    if (!isBoard(action)) {
+      result.push(action);
+    } else if (keptSet.has(index)) {
       const id = mintedIds.get(index);
       result.push(
-        fields ? minted(action.type, { ...fields, ...(id ? { elementId: id } : {}) }) : action,
+        minted(action.type, { ...rebuilt.get(index)!, ...(id ? { elementId: id } : {}) }),
       );
     }
     if (index === last) result.push(minted('wb_clear'), minted('wb_close'));
   });
 
   if (checkLectureBoardPhase(result, { profile: 'g5.v16' }).length > 0) {
-    codes.push('WB_GUARD_SEQUENCE_INVALID');
-    return report(result.filter((action) => !isBoard(action)));
+    boardRemoved(
+      'WB_GUARD_SEQUENCE_INVALID',
+      'board.sequence-invalid',
+      'The rebuilt board phase did not pass the phase check.',
+      first,
+    );
+    return finish(result.filter((action) => !isBoard(action)));
   }
-  log.info(`[Lecture board] v16 steps=${kept.length} drawings=${mintedIds.size}`);
-  return report(result);
+  return finish(result, `[Lecture board] v16 steps=${live.length} drawings=${mintedIds.size}`);
+}
+
+/**
+ * GTP DG4-L2: the g5.v16 guard profile. The same phase rules as the default profile, but
+ * the narration always stands (D-5): whatever fails, only `wb_*` Actions are removed.
+ *
+ * Owner, 7 Dec 2026 (math 214: correction before removal). Detect → correct → revalidate →
+ * drop the one element:
+ * - an ineligible slide, a video before the phase, or an invalid final sequence → every
+ *   `wb_*` goes, speech kept (structural rules, not about one drawing);
+ * - a drawing run with no speech after it, a step after the phase's cue, or a step past
+ *   the caps → that step's drawings go, its speech stays;
+ * - a drawing that does not project is first corrected where a meaning-preserving repair
+ *   exists; if it still fails, ONLY it goes, with the connector, transform or delete that
+ *   names it. A step keeps its first 4 drawings. An unresolvable reference drops only the
+ *   operation that made it. Everything valid stays, in its order;
+ * - lines the placement laid on top of each other are re-flowed (`whiteboard-layout-v16.ts`);
+ * - every correction and removal is reported with its evidence (`onBoardFindings` details).
+ */
+function normalizeLectureBoardV16(
+  actions: readonly Action[],
+  options: NormalizeLectureBoardOptions,
+): Action[] {
+  const log = options.logger ?? noopGenerationLogger;
+  const banned = new Map<number, Refusal>();
+  let run = runLectureBoardV16(actions, options.eligible, banned);
+  for (let pass = 0; run.nonFinite.length > 0 && pass < 3; pass++) {
+    run.nonFinite.forEach((index) => banned.set(index, NON_FINITE));
+    run = runLectureBoardV16(actions, options.eligible, banned);
+  }
+  if (run.nonFinite.length > 0) {
+    // Unreachable in practice: three passes each dropped a drawing and one still remains.
+    run.codes.push(NON_FINITE.code);
+    run.details.push({
+      ...NON_FINITE,
+      actionIndex: run.nonFinite[0]!,
+      actionType: actions[run.nonFinite[0]!]!.type.slice(0, 64),
+      outcome: 'board-removed',
+      original: { boardActions: actions.filter(isBoard).length },
+    });
+  }
+  run.warnings.forEach((line) => log.warn(line));
+  if (run.info) log.info(run.info);
+  // Reported on EVERY call, empty codes included, so a clean corrective retry or trim
+  // replaces an earlier attempt's findings (the screen reads empty codes as no guard
+  // strip). Diagnostics carry codes only; the evidence text goes to the caller alone.
+  if (run.codes.length > 0) log.warn(`[Lecture board] ${run.codes.join(',')}`);
+  const details =
+    run.details.length > MAX_DETAILS
+      ? [...run.details.slice(0, MAX_DETAILS - 1), run.details[run.details.length - 1]!]
+      : run.details;
+  const removedBoard = removedBoardOf(actions, run.result);
+  options.onBoardFindings?.({
+    codes: [...run.codes],
+    ...(details.length > 0 ? { details } : {}),
+    ...(removedBoard ? { removedBoard } : {}),
+  });
+  return run.result;
 }
 
 /** §5.4 steps 1–9 on a board-taught slide's parsed Actions. */
@@ -868,7 +1588,38 @@ export function normalizeLectureBoard(
   actions: readonly Action[],
   options: NormalizeLectureBoardOptions,
 ): Action[] {
-  if (options.profile === 'g5.v16') return normalizeLectureBoardV16(actions, options);
+  if (options.profile === 'g5.v16') {
+    try {
+      return normalizeLectureBoardV16(actions, options);
+    } catch {
+      // An unexpected guard error never fails the lesson: the board goes, every other
+      // Action stays, and the removal is reported with its code (never silent).
+      const firstBoard = actions.findIndex(isBoard);
+      if (firstBoard !== -1) {
+        (options.logger ?? noopGenerationLogger).warn('[Lecture board] WB_GUARD_INTERNAL');
+      }
+      options.onBoardFindings?.(
+        firstBoard === -1
+          ? { codes: [] }
+          : {
+              codes: ['WB_GUARD_INTERNAL'],
+              details: [
+                {
+                  code: 'WB_GUARD_INTERNAL',
+                  rule: 'guard.internal-error',
+                  reason: 'The board guard stopped on an unexpected error; the board was removed.',
+                  actionIndex: firstBoard,
+                  actionType: actions[firstBoard]!.type,
+                  outcome: 'board-removed',
+                  original: { type: actions[firstBoard]!.type },
+                },
+              ],
+              removedBoard: actions.filter(isBoard).map(boardEvidenceOf),
+            },
+      );
+      return actions.filter((action) => !isBoard(action));
+    }
+  }
   const log = options.logger ?? noopGenerationLogger;
   const steps = stepsOf(actions);
   const removed = new Set<number>();

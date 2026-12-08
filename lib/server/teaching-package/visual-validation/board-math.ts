@@ -21,6 +21,7 @@ import {
   type ParseResult,
 } from '@/lib/math-evaluator';
 
+import { equationCandidatesOf, type EquationCandidate } from './source-equations';
 import { isIncompleteBoardTex } from './tex-check';
 import {
   finding,
@@ -124,6 +125,20 @@ export function equivalenceFindings(
   if (unverified.length > 0)
     findings.push(finding('WB_STEP_UNVERIFIED', 'unverifiable', unverified));
 
+  if (ctx.formulaCandidates === true) {
+    // The checked board (owner, 7 Dec 2026): the candidate table of `formulaDecisions`.
+    const byCode = new Map<string, { verdict: 'fail' | 'unverifiable'; ids: string[] }>();
+    for (const decision of formulaDecisions(phase, ctx)) {
+      const verdict = FORMULA_VERDICTS[decision.decision];
+      if (!verdict) continue;
+      const known = byCode.get(verdict.code) ?? { verdict: verdict.verdict, ids: [] };
+      known.ids.push(decision.id);
+      byCode.set(verdict.code, known);
+    }
+    for (const [code, entry] of byCode) findings.push(finding(code, entry.verdict, entry.ids));
+    return findings;
+  }
+
   // A board formula `S = …` against a source formula with the same LHS symbol and the same
   // free variables on the right.
   const sources = [...ctx.sourceTexts, ...(ctx.canvasLines ?? [])]
@@ -152,6 +167,146 @@ export function equivalenceFindings(
   }
   if (offSource.length > 0) findings.push(finding('WB_FORMULA_NOT_SOURCE', 'fail', offSource));
   return findings;
+}
+
+/**
+ * The board-formula rule of the checked board (owner, 7 Dec 2026: math 214 lost five good
+ * boards to "formula differs from the book").
+ *
+ * A board equation with ONE symbol on the left and variables V on the right is compared
+ * only with candidates of the same symbol and the same V. TRUSTED candidates are the
+ * equations of the slide's own source units (`ctx.trustedSourceTexts`, else
+ * `ctx.sourceTexts`); the slide's canvas lines come from the same model as the board and
+ * are never proof.
+ *
+ * | Situation                                                         | Decision         |
+ * | ----------------------------------------------------------------- | ---------------- |
+ * | right side has no variable (`m = 2`): a computed instance         | `instance`       |
+ * | equivalent to ANY trusted candidate                               | `match`          |
+ * | ONE trusted GENERAL formula (2+ variables on the right), board is | `not-source`     |
+ * |   not that one                                                    |                  |
+ * | ONE trusted equation with one variable (an instance), board is    | `unmatched`      |
+ * |   not that one                                                    |                  |
+ * | trusted candidates are ONE formula, the comparison is undecidable | `unmatched`      |
+ * | trusted candidates are several different equations, none matches  | `unmatched`      |
+ * | no trusted candidate; equivalent to a canvas candidate            | `slide-match`    |
+ * | no trusted candidate; canvas candidates exist, none matches       | `slide-mismatch` |
+ * | nothing to compare with                                           | `none`           |
+ *
+ * `not-source` is the only failure (`WB_FORMULA_NOT_SOURCE`); it carries the book's own
+ * LaTeX (`trustedLatex`), the one unambiguous correction. `unmatched`
+ * (`WB_FORMULA_UNMATCHED`) and `slide-mismatch` (`WB_FORMULA_SLIDE_MISMATCH`) are
+ * unverifiable: the board is kept and flagged. An `instance` is never judged here: its
+ * arithmetic is the chain rule's and the step rule's, and a book prints a different value
+ * of the same symbol in every example, so a difference proves nothing.
+ */
+export type FormulaDecisionKind =
+  | 'instance'
+  | 'match'
+  | 'not-source'
+  | 'unmatched'
+  | 'slide-match'
+  | 'slide-mismatch'
+  | 'none';
+
+export interface FormulaDecision {
+  /** The board drawing (`BoardItem.id`). */
+  id: string;
+  decision: FormulaDecisionKind;
+  /** `not-source` only: the book's formula as board TeX. */
+  trustedLatex?: string;
+}
+
+const FORMULA_VERDICTS: Readonly<
+  Partial<Record<FormulaDecisionKind, { code: string; verdict: 'fail' | 'unverifiable' }>>
+> = {
+  'not-source': { code: 'WB_FORMULA_NOT_SOURCE', verdict: 'fail' },
+  unmatched: { code: 'WB_FORMULA_UNMATCHED', verdict: 'unverifiable' },
+  'slide-mismatch': { code: 'WB_FORMULA_SLIDE_MISMATCH', verdict: 'unverifiable' },
+};
+
+interface SignedCandidate {
+  latex: string;
+  rhs: Parsed;
+}
+
+const signatureOf = (symbol: string, rhs: Parsed): string =>
+  `${symbol}|${[...rhs.variables].sort().join(',')}`;
+
+/** Candidates with one symbol on the left and a variable on the right, by signature. */
+function signedCandidates(
+  candidates: readonly EquationCandidate[],
+): Map<string, SignedCandidate[]> {
+  const bySignature = new Map<string, SignedCandidate[]>();
+  for (const candidate of candidates) {
+    const symbol = singleSymbol((candidate.parsed.ast as Rel).members[0]!);
+    if (!symbol) continue;
+    const rhs = rhsOf(candidate.parsed);
+    if (rhs.variables.length === 0) continue;
+    const key = signatureOf(symbol, rhs);
+    bySignature.set(key, [...(bySignature.get(key) ?? []), { latex: candidate.latex, rhs }]);
+  }
+  return bySignature;
+}
+
+/** The decision of the board-formula rule for every latex drawing it applies to. */
+export function formulaDecisions(
+  phase: BoardPhase,
+  ctx: BoardValidationContext,
+): FormulaDecision[] {
+  const trusted = signedCandidates(equationCandidatesOf(ctx.trustedSourceTexts ?? ctx.sourceTexts));
+  const canvas = signedCandidates(equationCandidatesOf(ctx.canvasLines ?? []));
+  const decisions: FormulaDecision[] = [];
+  for (const item of phase.items.filter(isLatex)) {
+    const parsed = parsedLine(item.action.latex);
+    if (parsed?.kind !== 'equation') continue;
+    const symbol = singleSymbol((parsed.ast as Rel).members[0]!);
+    if (!symbol) continue;
+    const rhs = rhsOf(parsed);
+    if (rhs.variables.length === 0) {
+      decisions.push({ id: item.id, decision: 'instance' });
+      continue;
+    }
+    const key = signatureOf(symbol, rhs);
+    const verdictWith = (candidate: SignedCandidate) =>
+      compareParsedExpressions(rhs, candidate.rhs).verdict;
+    const books = trusted.get(key) ?? [];
+    if (books.length > 0) {
+      const verdicts = books.map(verdictWith);
+      if (verdicts.includes('equivalent')) {
+        decisions.push({ id: item.id, decision: 'match' });
+        continue;
+      }
+      const oneFormula = books.every(
+        (candidate) =>
+          candidate === books[0] ||
+          compareParsedExpressions(books[0]!.rhs, candidate.rhs).verdict === 'equivalent',
+      );
+      // Math 214 real build (8 Dec 2026, slide 22): the book gave ONE line `y = -3/4 x + 3`
+      // and the board's answer was the parallel line `y = -3/4 x + 15/4`, a different and
+      // correct equation. With one variable on the right, an equation is an instance (a
+      // given line, a cost rule), so a difference is never a contradiction. Only a general
+      // formula (two or more variables on the right: `m = (y_2 - y_1)/(x_2 - x_1)`,
+      // `y = mx + b`) names one relation that a different board formula contradicts.
+      const generalFormula = rhs.variables.length >= 2;
+      if (
+        generalFormula &&
+        oneFormula &&
+        verdicts.every((verdict) => verdict === 'not_equivalent')
+      ) {
+        decisions.push({ id: item.id, decision: 'not-source', trustedLatex: books[0]!.latex });
+      } else {
+        decisions.push({ id: item.id, decision: 'unmatched' });
+      }
+      continue;
+    }
+    const slides = canvas.get(key) ?? [];
+    if (slides.length === 0) decisions.push({ id: item.id, decision: 'none' });
+    else if (slides.some((candidate) => verdictWith(candidate) === 'equivalent'))
+      decisions.push({ id: item.id, decision: 'slide-match' });
+    else decisions.push({ id: item.id, decision: 'slide-mismatch' });
+  }
+  return decisions;
 }
 
 function rhsOf(parsed: Parsed): Parsed {

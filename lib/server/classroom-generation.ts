@@ -235,7 +235,15 @@ import {
   type SacredQuotePin,
 } from '@/lib/server/teaching-package/sacred-text';
 import { screenLectureBoardSacredText } from '@/lib/server/teaching-package/lecture-board-sacred-screen';
-import { screenLectureBoardValidation } from '@/lib/server/teaching-package/lecture-board-validation-screen';
+import {
+  recordBoardDiagnosticsBestEffort,
+  type BoardDiagnosticInput,
+} from '@/lib/server/teaching-package/board-diagnostics-recorder';
+import {
+  ownSourceUnitTexts,
+  screenLectureBoardValidation,
+  type BoardGuardFindingsInput,
+} from '@/lib/server/teaching-package/lecture-board-validation-screen';
 
 const log = createLogger('Classroom');
 
@@ -2206,6 +2214,9 @@ export async function generateClassroom(
           ...(input.governed && isDevelopmentTeachingModel(input.governed.teachingModel)
             ? { developmentModel: true }
             : {}),
+          // Owner, 7 Dec 2026: on the checked board (g5.v16 board subjects) the planner
+          // decides which slides are taught on the lecture whiteboard.
+          ...(input.boardTeaching && input.boardV16 ? { boardPlan: true } : {}),
           // g5.v13 book-part runs: the stage too, through the caller's hook.
           ...(input.assignPlanFields ? { assignPlanFields: input.assignPlanFields } : {}),
           ...(correctiveContext ? { correctiveContext } : {}),
@@ -2932,8 +2943,9 @@ export async function generateClassroom(
     log.info('Stage 2: Generating scene content and actions...');
     let generatedScenes = 0;
     const sceneScientificReports = new Map<string, ScientificIssueReportInput[]>();
-    // GTP DG4-L2: the g5.v16 board guard's strip codes per outline id (the last call wins).
-    const boardGuardFindings = new Map<string, { codes: string[] }>();
+    // GTP DG4-L2: the g5.v16 board guard's findings per outline id (the last call wins):
+    // what it removed (`codes`) and the evidence of every correction and removal (`details`).
+    const boardGuardFindings = new Map<string, BoardGuardFindingsInput>();
     let previousSpeeches: string[] = [];
     // Experiment (owner, 1 Dec 2026, conceptual-teaching audit RC3): the pages this run has
     // actually generated so far, for the narration of later pages (actions are serial).
@@ -3596,7 +3608,7 @@ export async function generateClassroom(
         ...(input.boardTeaching && input.boardV16
           ? {
               boardV16: true as const,
-              onBoardFindings: (findings: { codes: string[] }) =>
+              onBoardFindings: (findings: BoardGuardFindingsInput) =>
                 boardGuardFindings.set(params.safeOutline.id, findings),
             }
           : {}),
@@ -4577,7 +4589,7 @@ export async function generateClassroom(
                 ...(input.boardTeaching && input.boardV16
                   ? {
                       boardV16: true as const,
-                      onBoardFindings: (findings: { codes: string[] }) =>
+                      onBoardFindings: (findings: BoardGuardFindingsInput) =>
                         boardGuardFindings.set(planned.id, findings),
                     }
                   : {}),
@@ -4910,14 +4922,51 @@ export async function generateClassroom(
     if (input.governed) {
       const checkedBoard = isBoardV16Model(input.governed.teachingModel, input.subjectCode);
       const sourceTexts = (input.sourceUnits ?? []).map((unit) => unit.text);
+      // Owner, 7 Dec 2026 (math 214): the formula rule trusts the slide's OWN source units
+      // (all units only when its outline names none), and what the guard and the
+      // validators did is kept per scene, outside the package save.
+      const outlineById = new Map(outlines.map((outline) => [outline.id, outline]));
+      const diagnostics: BoardDiagnosticInput[] = [];
       for (const scene of freshScenes) {
+        const outline = scene.outlineId ? outlineById.get(scene.outlineId) : undefined;
         screenLectureBoardValidation(scene, {
           mode: checkedBoard ? 'enforce' : 'warn-only',
           sourceTexts,
+          ...(checkedBoard
+            ? {
+                trustedSourceTexts: ownSourceUnitTexts(
+                  outline?.sourceContentUnitIds,
+                  input.sourceUnits,
+                ),
+              }
+            : {}),
           subjectCode: input.subjectCode ?? null,
           guardFindings: scene.outlineId ? boardGuardFindings.get(scene.outlineId) : null,
+          ...(checkedBoard && input.attribution
+            ? {
+                onReport: (report) =>
+                  diagnostics.push({
+                    tenantId: input.attribution!.tenantId,
+                    operation: 'generation',
+                    attemptId: input.attribution!.generationAttemptId,
+                    learningItemType: input.attribution!.learningItemType,
+                    learningItemId: input.attribution!.learningItemId,
+                    stageId,
+                    outlineId: scene.outlineId ?? null,
+                    sceneId: scene.id,
+                    sceneOrder: scene.order,
+                    sceneTitle: scene.title ?? null,
+                    outcome: report.outcome,
+                    codes: report.codes,
+                    evidence: report.evidence,
+                  }),
+              }
+            : {}),
         });
       }
+      // Best-effort and on its own statements: a run that fails after this point (TTS,
+      // the package save) keeps its board evidence. Never throws.
+      await recordBoardDiagnosticsBestEffort(diagnostics);
     }
     if (input.sacredText?.exerciseUnitIds) {
       // 4 Nov 2026: a verse or hadith is never an exercise or check item.

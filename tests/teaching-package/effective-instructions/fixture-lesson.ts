@@ -12,6 +12,7 @@
  * - Real (Teaching Engine bytes): every prompt the inventory records is rendered by the
  *   Teaching Engine's own builders from these inputs.
  */
+import { isBoardV16Model } from '@/lib/server/teaching-package/book-coverage';
 import type { KafuoBookStructure, TeachingFlowEntry } from '@/lib/types/teaching-package';
 
 import matrixJson from '../../fixtures/version-subject-matrix.v1.json';
@@ -186,7 +187,25 @@ export function fixtureOutlines(version: string, subject: string): FixtureOutlin
       ...fields,
     },
   });
-  return [
+  // Owner, 7 Dec 2026: on the checked board (g5.v16 board subjects) the planner decides
+  // which slides are taught on the whiteboard. The fixture plan chooses it on the three
+  // board scenes (3, 4, 6); every other version × subject keeps the plan byte for byte.
+  const BOARD_PLANNED_ROLES = ['explanation-definition', 'worked-example', 'check-solution'];
+  const boardPlanned = (specs: FixtureOutlineSpec[]): FixtureOutlineSpec[] =>
+    isBoardV16Model({ key: 'g5', version }, subject)
+      ? specs.map((spec) =>
+          BOARD_PLANNED_ROLES.includes(spec.role)
+            ? {
+                ...spec,
+                outline: {
+                  ...spec.outline,
+                  description: `${String(spec.outline.description)} [board: خطوات المثال]`,
+                },
+              }
+            : spec,
+        )
+      : specs;
+  return boardPlanned([
     slide(1, 'orientation', OPENER, 'lesson_opener', { contentRole: 'orientation' }, UBD),
     slide(
       2,
@@ -272,7 +291,7 @@ export function fixtureOutlines(version: string, subject: string): FixtureOutlin
         quizConfig: { questionCount: 1, difficulty: 'medium', questionTypes: ['single'] },
       },
     },
-  ];
+  ]);
 }
 
 /** The plan of the ungoverned (non-Kafuo) generation path: no Flow, no Skills. */

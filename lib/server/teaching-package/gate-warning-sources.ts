@@ -244,8 +244,10 @@ export const lectureBoardValidationSource: WarningSource = async (context) => {
       ...(record.board
         ? [
             {
+              // 7 Dec 2026: `partial` (some elements removed) warns like a strip; a
+              // `corrected` or `flagged` board is one a person still has to look at.
               code:
-                record.board.outcome === 'stripped'
+                record.board.outcome === 'stripped' || record.board.outcome === 'partial'
                   ? LECTURE_BOARD_STRIPPED
                   : LECTURE_BOARD_UNVERIFIED,
               codes: record.board.codes,

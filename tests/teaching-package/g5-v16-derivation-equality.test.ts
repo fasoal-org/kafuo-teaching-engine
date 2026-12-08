@@ -15,6 +15,7 @@ import { join } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
+import { V16_ADDED_TEX_SYMBOLS } from '@/packages/@openmaic/generation/src/board-tex-v16';
 import { kafuoTeacherIdentityFor } from '@/packages/@openmaic/generation/src/teacher-identity';
 import { contextBoundariesFor } from '@/packages/@openmaic/generation/src/context-boundaries';
 import {
@@ -52,6 +53,21 @@ interface LedgerEntry {
 const BOARD_SUBJECTS = ['MATH', 'PHYSICS', 'CHEMISTRY', 'BIOLOGY'];
 const BOARD_ROLES = ['explanation-definition', 'worked-example', 'check-solution'];
 const BOARD_HEADING = '## Lecture Whiteboard (this slide)';
+/** The fixture plan's order of each board scene (`fixtureOutlines`). */
+const BOARD_SCENE_ORDER: Record<string, number> = {
+  'explanation-definition': 3,
+  'worked-example': 4,
+  'check-solution': 6,
+};
+/** Owner, 7 Dec 2026: the planner's whiteboard decision line, as the template carries it. */
+const OUTLINE_TEMPLATE = readFileSync(
+  join(process.cwd(), 'packages/@openmaic/generation/templates/requirements-to-outlines/system.md'),
+  'utf8',
+);
+const BOARD_PLAN_LINE = OUTLINE_TEMPLATE.slice(
+  OUTLINE_TEMPLATE.indexOf('{{#if v16BoardPlan}}') + '{{#if v16BoardPlan}}'.length,
+  OUTLINE_TEMPLATE.indexOf('{{/if}}5. `quiz` scenes must include'),
+);
 /** GTP DG4-L5: the g5.v16 board snippet's heading (it follows the C0 board section). */
 const BOARD_V16_HEADING = '### Board build order';
 /** The g5.v16 board snippet as the template includes it (trimmed, then the separator). */
@@ -564,6 +580,41 @@ export const LEDGER: LedgerEntry[] = [
       return PACKAGE_REVIEW_SYSTEM_V16;
     },
   },
+  {
+    id: 'Board plan (owner, 7 Dec 2026): the planner decides the whiteboard, as a `[board: …]` tag',
+    // Board subjects only: the planner's system prompt gains the decision line.
+    selects: (key) =>
+      BOARD_SUBJECTS.includes(key.split('/')[2] ?? '') &&
+      isCell(key, { recipient: 'planner', part: 'system' }),
+    apply: (text, key) =>
+      replaceOnce(
+        text,
+        '5. `quiz` scenes must include `quizConfig`.',
+        `${BOARD_PLAN_LINE}5. \`quiz\` scenes must include \`quizConfig\`.`,
+        key,
+      ),
+  },
+  {
+    id: 'Board plan (owner, 7 Dec 2026): the fixture plan chooses the board on its three board scenes',
+    // The narration reads the planner's note with its tags: the board scenes' own user
+    // prompt carries the plan's `[board: …]` (the C0 board section, read from the cell,
+    // carries the command the tag turns the offer into).
+    selects: (key) => {
+      const [, , subject, recipient, role, part] = key.split('/');
+      return (
+        BOARD_SUBJECTS.includes(subject ?? '') &&
+        recipient === 'narration' &&
+        BOARD_ROLES.includes(role ?? '') &&
+        part === 'user'
+      );
+    },
+    apply: (text, key) => {
+      const role = key.split('/')[4]!;
+      const planned = `خطة المشهد ${BOARD_SCENE_ORDER[role]} (${role}).`;
+      if (!text.includes(planned)) throw new Error(`${key}: the scene's plan note is missing`);
+      return text.split(planned).join(`${planned} [board: خطوات المثال]`);
+    },
+  },
 ];
 
 describe('g5.v16 derivation (C0) and diff ledger', () => {
@@ -669,7 +720,45 @@ describe('g5.v16 derivation (C0) and diff ledger', () => {
   it('the C0 board section is the whiteboard snippet only', () => {
     const section = boardSectionOf('gen/g5.v16/BIOLOGY/narration/explanation-definition/system');
     expect(section.startsWith(BOARD_HEADING)).toBe(true);
+    // Owner, 7 Dec 2026: the plan chose the board, so the writer is commanded, never offered.
+    expect(section).toContain(
+      'The lesson plan chose the whiteboard for this slide: خطوات المثال. You MUST work it step by step on a whiteboard while you speak.',
+    );
+    expect(section).not.toContain('you may work the example');
     expect(section.endsWith('\n\n---\n\n')).toBe(true);
     expect(section).not.toContain('## Design');
+  });
+
+  // Whiteboard corrections (owner, 7 Dec 2026): the planner and the writer are told the
+  // limits the g5.v16 guard enforces. Both texts reach the cells through the two board
+  // ledger entries above (the plan line and the g5.v16 board snippet are read from their
+  // files), so this pins the sentences themselves, in g5.v16 cells only.
+  it('whiteboard corrections: the plan line and the board snippet state what the board can draw', () => {
+    expect(BOARD_PLAN_LINE).toContain('or a graph or a number line built in stages.');
+    expect(BOARD_PLAN_LINE).toContain(
+      'The board can draw only formulas, short text lines, small tables, straight lines or arrows and small point circles: add no board tag to a slide whose build needs anything else (a curve, a shape, a picture).',
+    );
+    expect(BOARD_PLAN_LINE).not.toContain('diagram');
+    const writer = [
+      'With a `region`, `x` and `y` are optional on a text, a formula or a table: leave them out and the drawing takes the next free place in its region.',
+      'A formula is at most 160 characters.',
+      'When a line needs any other symbol, write it in words with `wb_draw_text` or split it into shorter lines; never use a command that is not listed.',
+      'An Arabic label with a formula is two drawings: `wb_draw_text` for the words, then `wb_draw_latex` for the formula beside or under it.',
+      'Every table cell is a short string of at most 40 characters (`"8"`, never the number `8`); a table has at most 4 columns and 2–6 rows.',
+    ];
+    for (const sentence of writer) expect(BOARD_V16_SECTION).toContain(sentence);
+    // Every symbol the g5.v16 grammar adds is offered by name, and nothing else is.
+    for (const symbol of V16_ADDED_TEX_SYMBOLS) {
+      expect(BOARD_V16_SECTION, symbol).toContain(`\\\\${symbol}`);
+    }
+    const planner = 'gen/g5.v16/MATH/planner/system';
+    const narration = 'gen/g5.v16/MATH/narration/worked-example/system';
+    expect(cellText(snapshot, planner)).toContain(BOARD_PLAN_LINE);
+    expect(cellText(snapshot, narration)).toContain(BOARD_V16_SECTION);
+    for (const key of [planner, narration]) {
+      const v15 = cellText(snapshot, asV15(key))!;
+      expect(v15, key).not.toContain('small point circles: add no board tag');
+      expect(v15, key).not.toContain('A formula is at most 160 characters.');
+    }
   });
 });

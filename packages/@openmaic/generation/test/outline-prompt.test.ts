@@ -79,4 +79,33 @@ describe('buildOutlinePrompt golden output', () => {
       ),
     ).toMatchSnapshot();
   });
+
+  // Owner, 7 Dec 2026: on the checked lecture board (g5.v16 board subjects) the PLANNER
+  // decides which slides are taught on the whiteboard, as a `[board: …]` tag.
+  test('the whiteboard decision line: only a development run on the checked board carries it', () => {
+    const requirements = { requirement: 'Teach displacement' };
+    const base = { researchContext: '', teacherContext: '' };
+    const development = buildOutlinePrompt(requirements, { ...base, developmentModel: true });
+    const planned = buildOutlinePrompt(requirements, {
+      ...base,
+      developmentModel: true,
+      boardPlan: true,
+    });
+    const LINE = '   - LECTURE WHITEBOARD (in `description`, never on the slide). You decide';
+    expect(planned.system).toContain(LINE);
+    expect(planned.system).toContain(
+      'add `[board: <what is worked on the board, in a few words>]`',
+    );
+    expect(planned.system).not.toContain('{{');
+    expect(development.system).not.toContain('LECTURE WHITEBOARD');
+    // The line is the only difference, right before rule 5.
+    const [before, after] = development.system.split('5. `quiz` scenes must include');
+    expect(planned.system.startsWith(before!)).toBe(true);
+    expect(planned.system.endsWith(`5. \`quiz\` scenes must include${after}`)).toBe(true);
+    expect(planned.user).toBe(development.user);
+    // Without the development model the switch does nothing: today's bytes.
+    expect(buildOutlinePrompt(requirements, { ...base, boardPlan: true })).toEqual(
+      buildOutlinePrompt(requirements, base),
+    );
+  });
 });

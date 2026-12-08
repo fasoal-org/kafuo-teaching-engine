@@ -164,7 +164,17 @@ describe('teaching-intent tags (A1)', () => {
       threads: [],
       beats: [],
       visual: null,
+      board: null,
     });
+  });
+
+  it("parses the planner's whiteboard decision and strips it like every other tag", () => {
+    // Owner, 7 Dec 2026: the planner decides which slides are taught on the whiteboard.
+    const planned = 'حل المثال خطوة خطوة. [resolve Q1] [board: حساب الإزاحة من الموقعين]';
+    expect(parseIntentTags(planned).board).toBe('حساب الإزاحة من الموقعين');
+    expect(parseIntentTags('حل المثال خطوة خطوة. [resolve Q1]').board).toBeNull();
+    expect(stripIntentTags(planned)).toBe('حل المثال خطوة خطوة.');
+    expect(intentTagsOf(planned)).toEqual(['[resolve Q1]', '[board: حساب الإزاحة من الموقعين]']);
   });
 
   it('strips every tag and leaves a tag-free description unchanged', () => {

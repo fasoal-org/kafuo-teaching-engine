@@ -1314,6 +1314,8 @@ export async function repairBookCoverageGaps(
           ...(visual.height !== undefined ? { height: visual.height } : {}),
         })),
         instruction: instructionFor(gap, context.book.teacherParity === true, oneSlideChecks),
+        // Owner, 7 Dec 2026: on the checked board the planner decides the whiteboard.
+        ...(context.book.boardPlan ? { boardPlan: true } : {}),
         outlineId,
         order: gap.anchorIndex! + 2,
         check,

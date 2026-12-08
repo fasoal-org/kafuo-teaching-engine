@@ -76,13 +76,24 @@ describe('slide-actions prompt with and without board teaching', () => {
     expect(board.prompts[0]!.user).toBe(plain.prompts[0]!.user);
   });
 
-  it('(d) boardV16 set, role explanation: the board prompt plus the v16 snippet before Design Requirements (GTP DG4-L5)', async () => {
+  // Owner, 7 Dec 2026: on the checked board the PLANNER decides (`[board: …]` in the plan),
+  // and the writer is then commanded to use the whiteboard, never merely offered it.
+  const OFFER =
+    'On this slide you may work the example step by step on a whiteboard while you speak.';
+  const COMMAND =
+    'The lesson plan chose the whiteboard for this slide: the worked steps. You MUST work it step by step on a whiteboard while you speak. This is required, not optional: an answer with no board steps is wrong.';
+  const planned = (contentRole: SceneOutline['contentRole']): SceneOutline => {
+    const base = outline(contentRole);
+    return { ...base, description: `${base.description} [board: the worked steps]` };
+  };
+
+  it('(d) boardV16 set, planned board, role explanation: the board prompt with the command plus the v16 snippet (GTP DG4-L5)', async () => {
     const board = capture();
     const v16 = capture();
-    await generateSceneActions(outline('explanation'), CONTENT, board.call, {
+    await generateSceneActions(planned('explanation'), CONTENT, board.call, {
       boardTeaching: true,
     });
-    await generateSceneActions(outline('explanation'), CONTENT, v16.call, {
+    await generateSceneActions(planned('explanation'), CONTENT, v16.call, {
       boardTeaching: true,
       boardV16: true,
     });
@@ -92,10 +103,34 @@ describe('slide-actions prompt with and without board teaching', () => {
       fileURLToPath(new URL('../snippets/slide-whiteboard-v16.md', import.meta.url)),
       'utf8',
     ).trim();
-    const [before, after] = board.prompts[0]!.system.split('## Design Requirements');
+    // Without the checked board the snippet keeps its offer, byte for byte.
+    expect(board.prompts[0]!.system).toContain(OFFER);
+    expect(system).toContain(COMMAND);
+    expect(system).not.toContain(OFFER);
+    const [before, after] = board.prompts[0]!.system.replace(OFFER, COMMAND).split(
+      '## Design Requirements',
+    );
     expect(system).toBe(`${before}${snippet}\n\n---\n\n## Design Requirements${after}`);
     expect(system).not.toContain('{{');
     expect(v16.prompts[0]!.user).toBe(board.prompts[0]!.user);
+  });
+
+  it('(f) boardV16 set, role explanation, no planned board: the pre-W1 bytes, and any board Action is removed', async () => {
+    const prompts: string[] = [];
+    const call: AICallFn = async (system) => {
+      prompts.push(system);
+      return JSON.stringify([
+        { type: 'text', content: 'A short line.' },
+        { type: 'action', name: 'wb_draw_latex', params: { latex: 'x = 0', x: 60, y: 40 } },
+        { type: 'text', content: 'Another line.' },
+      ]);
+    };
+    const actions = await generateSceneActions(outline('explanation'), CONTENT, call, {
+      boardTeaching: true,
+      boardV16: true,
+    });
+    await expect(prompts[0]!).toMatchFileSnapshot(`${FIXTURES}/absent-explanation.system.txt`);
+    expect(actions.map((action) => action.type)).toEqual(['speech', 'speech']);
   });
 
   it('(e) boardV16 set, role practice: the pre-W1 bytes (no board, no v16 snippet)', async () => {

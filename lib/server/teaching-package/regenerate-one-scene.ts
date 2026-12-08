@@ -181,7 +181,12 @@ import {
   type CheckQuizReference,
 } from '@/lib/server/teaching-package/check-quiz-keys';
 import { screenLectureBoardSacredText } from '@/lib/server/teaching-package/lecture-board-sacred-screen';
-import { screenLectureBoardValidation } from '@/lib/server/teaching-package/lecture-board-validation-screen';
+import {
+  ownSourceUnitTexts,
+  screenLectureBoardValidation,
+  type BoardGuardFindingsInput,
+  type LectureBoardScreenReport,
+} from '@/lib/server/teaching-package/lecture-board-validation-screen';
 import type { SceneOutline } from '@/lib/types/generation';
 import type { TeachingModelLineage } from '@/lib/types/teaching-package';
 import type { AppScene, QuizQuestion, Scene } from '@/lib/types/stage';
@@ -226,6 +231,12 @@ export interface RegenerateOneSceneInput {
    * revisions or unrelated units. Absent or empty → prompts stay unchanged.
    */
   sourceUnits?: readonly SourceUnitText[];
+  /**
+   * Owner, 7 Dec 2026 (checked board only): what the board guard and validators corrected,
+   * removed or flagged on the candidate, for the caller's diagnostics store. Called at
+   * most once per screened candidate; never changes the result.
+   */
+  onBoardReport?: (report: LectureBoardScreenReport) => void;
   /**
    * Variant C: when true (automatic scientific correction), `summary` slides also receive
    * their relevant original Content Units under the standard source heading, matching the
@@ -354,8 +365,8 @@ function sacredPromptOf(input: RegenerateOneSceneInput) {
 function sacredScreenedBoard(
   input: RegenerateOneSceneInput,
   candidate: AppScene,
-  /** GTP DG4-L2: the g5.v16 guard's strip codes for this candidate. */
-  guardFindings?: { codes: string[] } | null,
+  /** GTP DG4-L2: the g5.v16 guard's findings for this candidate (codes and evidence). */
+  guardFindings?: BoardGuardFindingsInput | null,
 ): AppScene {
   // The run's source quotes: every pinned quote the package shows on any slide, not only
   // this one's, plus the candidate's own (W4 review).
@@ -369,9 +380,24 @@ function sacredScreenedBoard(
   // on the checked board, warn-only on every other governed board scene.
   if (input.governed) {
     const before = copy.actions;
+    const checkedBoard = isBoardV16Model(input.teachingModel, input.stage.subjectCode);
     screenLectureBoardValidation(copy, {
-      mode: isBoardV16Model(input.teachingModel, input.stage.subjectCode) ? 'enforce' : 'warn-only',
+      mode: checkedBoard ? 'enforce' : 'warn-only',
       sourceTexts: (input.sourceUnits ?? []).map((unit) => unit.text),
+      // Owner, 7 Dec 2026: the formula rule trusts the slide's own units (all the given
+      // units when the slide names none).
+      ...(checkedBoard
+        ? {
+            trustedSourceTexts: ownSourceUnitTexts(
+              candidate.sourceContentUnitIds ??
+                input.outlineSnapshot?.outlines.find(
+                  (outline) => outline.id === candidate.outlineId,
+                )?.sourceContentUnitIds,
+              input.sourceUnits,
+            ),
+            ...(input.onBoardReport ? { onReport: input.onBoardReport } : {}),
+          }
+        : {}),
       subjectCode: input.stage.subjectCode ?? null,
       guardFindings: guardFindings ?? null,
     });
@@ -1262,8 +1288,8 @@ type SlideActionsResult =
       ok: true;
       actions: ReturnType<typeof filterKnownActions>;
       scientificIssueReports?: ScientificIssueReportInput[];
-      /** GTP DG4-L2: the g5.v16 guard's strip codes (the last narration call wins). */
-      boardGuardFindings?: { codes: string[] };
+      /** GTP DG4-L2: the g5.v16 guard's findings (the last narration call wins). */
+      boardGuardFindings?: BoardGuardFindingsInput;
       /** GTP fix-plan V1.1 C1-refusal: a required activity kept unscored (blocking). */
       authorityMissing?: { code: string; message: string };
       /** F4-review M1: the kept narration's recheck-only removal (an advisory note). */
@@ -1319,8 +1345,8 @@ async function slideActions(
   const pre = input.scene;
   const assertRoute = input.assertRouteAvailable ?? (() => {});
   const generateActions = input.generateActions ?? generateSceneActions;
-  // GTP DG4-L2: the g5.v16 guard's strip codes (the last narration call wins).
-  let boardGuardFindings: { codes: string[] } | null = null;
+  // GTP DG4-L2: the g5.v16 guard's findings (the last narration call wins).
+  let boardGuardFindings: BoardGuardFindingsInput | null = null;
   // GTP fix-plan V1.1 C1-refusal: the kept narration's blocking issue (reset per gating).
   let authorityMissing: { code: string; message: string } | undefined;
   // F4-review M1: the kept narration's recheck-only removal note (reset per gating).
@@ -1397,7 +1423,7 @@ async function slideActions(
             ...(isBoardV16Model(input.teachingModel, input.stage.subjectCode)
               ? {
                   boardV16: true,
-                  onBoardFindings: (findings: { codes: string[] }) => {
+                  onBoardFindings: (findings: BoardGuardFindingsInput) => {
                     boardGuardFindings = findings;
                   },
                 }

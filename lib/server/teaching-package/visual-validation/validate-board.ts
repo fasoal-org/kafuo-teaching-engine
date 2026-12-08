@@ -35,6 +35,53 @@ export interface BoardValidation {
   frames: GraphFrame[];
 }
 
+/**
+ * Owner, 8 Dec 2026 (responsibility separation, g5.v16): what a board TEACHES — whether a
+ * formula, a calculation, a derivation step, a final answer, a unit, a symbol or a reaction
+ * is right or matches the book — belongs to the Academic Checker (the package review reads
+ * the board in its `LECTURE BOARD` section). These are the validator codes of that kind;
+ * with `ctx.boardCheckerOnly` their rules do not run.
+ */
+export const ACADEMIC_BOARD_CODES: ReadonlySet<string> = new Set([
+  'WB_NOTATION_SYMBOL_NOT_IN_SOURCE',
+  'WB_NOTATION_UNVERIFIED',
+  'WB_NOTATION_ARABIC_VARIABLE',
+  'WB_UNIT_NOT_IN_SOURCE',
+  'WB_CHAIN_VALUE',
+  'WB_CHAIN_UNITS',
+  'WB_APPROX_OUT_OF_TOLERANCE',
+  'WB_STEP_NOT_EQUIVALENT',
+  'WB_STEP_UNVERIFIED',
+  'WB_FORMULA_NOT_SOURCE',
+  'WB_FORMULA_UNMATCHED',
+  'WB_FORMULA_SLIDE_MISMATCH',
+  'WB_TRANSFORM_UNVERIFIED',
+  'WB_TRANSFORM_NOT_EQUIVALENT',
+  'WB_REACTION_UNBALANCED',
+  'WB_REACTION_UNREAD',
+]);
+
+/**
+ * What the Whiteboard Checker keeps: whether a drawing can be drawn and read (a complete
+ * formula, a transform the player can apply), where it sits (overlap, size, contrast,
+ * direction), and the geometry of a graph or a comparison (frame, axes, scale, points).
+ */
+export const BOARD_CHECKER_CODES: ReadonlySet<string> = new Set([
+  'WB_TEX_INCOMPLETE',
+  'WB_REF_UNKNOWN',
+  'WB_TRANSFORM_TARGET_KIND',
+  'WB_TRANSFORM_GEOMETRY',
+  'WB_LAYOUT_OVERLAP',
+  'WB_LAYOUT_TOO_SMALL',
+  'WB_LAYOUT_CONTRAST',
+  'WB_TEXT_MIXED_DIRECTION',
+]);
+const BOARD_CHECKER_PREFIXES = ['WB_GRAPH_', 'WB_COMPARE_', 'WB_DIAGRAM_'] as const;
+
+/** Whether a validator code is the Whiteboard Checker's (never an academic one). */
+export const isBoardCheckerCode = (code: string): boolean =>
+  BOARD_CHECKER_CODES.has(code) || BOARD_CHECKER_PREFIXES.some((prefix) => code.startsWith(prefix));
+
 /** V1b over the whole latex lines of a phase (never a formation prefix, D4-9). */
 function completenessFindings(phase: BoardPhase): BoardFinding[] {
   const incomplete = phase.items
@@ -62,16 +109,26 @@ export function validateBoardActions(
 ): BoardValidation {
   const findings: BoardFinding[] = [];
   const frames: GraphFrame[] = [];
+  // The checked board (g5.v16): the academic rules do not run, and a transform is judged
+  // only on whether the player can apply it. Every pinned run keeps every rule.
+  const academic = ctx.boardCheckerOnly !== true;
   for (const phase of boardPhases(actions)) {
     findings.push(
       ...completenessFindings(phase),
-      ...notationFindings(phase, ctx),
-      ...unitFindings(phase, ctx),
-      ...chainFindings(phase),
-      ...equivalenceFindings(phase, ctx),
-      ...transformFindings(phase),
-      ...layoutFindings(phase, { cursor: ctx.cursorLayout === true }),
-      ...reactionFindings(phase),
+      ...(academic
+        ? [
+            ...notationFindings(phase, ctx),
+            ...unitFindings(phase, ctx),
+            ...chainFindings(phase),
+            ...equivalenceFindings(phase, ctx),
+          ]
+        : []),
+      ...transformFindings(phase).filter((item) => academic || isBoardCheckerCode(item.code)),
+      ...layoutFindings(phase, {
+        cursor: ctx.cursorLayout === true,
+        material: ctx.materialOverlap === true,
+      }),
+      ...(academic ? reactionFindings(phase) : []),
     );
     const graph = graphFindings(phase, {
       subjectCode: ctx.subjectCode,

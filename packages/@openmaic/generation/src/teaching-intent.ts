@@ -9,7 +9,9 @@
  * - `[thread T<n>: <label ≤ 80>]` — the slide carries one running example or scenario;
  * - `[resolve T<n>]` — the thread concludes here;
  * - `[beat: reset|participation|humor|breathing|reveal]` — what the moment is for;
- * - `[visual: <≤ 80>]` — what the learner should notice in the visual.
+ * - `[visual: <≤ 80>]` — what the learner should notice in the visual;
+ * - `[board: <≤ 80>]` — the planner chose the lecture whiteboard for this slide, and what is
+ *   worked on it (g5.v16 board subjects only; owner, 7 Dec 2026: the planner decides).
  *
  * Tags are plan text: they never reach the slide canvas (`stripIntentTags` before the
  * content prompt), are never read aloud, and carry no answer. Their diagnostics are
@@ -32,6 +34,8 @@ export interface ParsedIntentTags {
   threads: Array<{ id: string; label: string }>;
   beats: TeachingIntentBeat[];
   visual: string | null;
+  /** What the planner chose to work on the lecture whiteboard; `null` → no board. */
+  board: string | null;
 }
 
 export interface LiveIntents {
@@ -58,9 +62,10 @@ const RESOLVE_RE = /\[resolve ([QT]\d+)\]/g;
 const THREAD_RE = /\[thread (T\d+):\s*([^\]]{1,200})\]/g;
 const BEAT_RE = /\[beat:\s*([a-z]+)\]/g;
 const VISUAL_RE = /\[visual:\s*([^\]]{1,200})\]/g;
+const BOARD_RE = /\[board:\s*([^\]]{1,200})\]/g;
 /** Every tag of the grammar, for stripping. */
 const ANY_TAG_RE =
-  /\s*\[(?:open Q\d+:[^\]]*|resolve [QT]\d+|thread T\d+:[^\]]*|beat:\s*[a-z]+|visual:[^\]]*)\]/g;
+  /\s*\[(?:open Q\d+:[^\]]*|resolve [QT]\d+|thread T\d+:[^\]]*|beat:\s*[a-z]+|visual:[^\]]*|board:[^\]]*)\]/g;
 
 function label(text: string): string {
   const trimmed = text.trim();
@@ -81,7 +86,8 @@ export function parseIntentTags(description: string | null | undefined): ParsedI
       (TEACHING_INTENT_BEATS as readonly string[]).includes(beat),
     );
   const visual = [...text.matchAll(VISUAL_RE)].map((m) => label(m[1]!))[0] ?? null;
-  return { opens, resolves, threads, beats, visual };
+  const board = [...text.matchAll(BOARD_RE)].map((m) => label(m[1]!))[0] ?? null;
+  return { opens, resolves, threads, beats, visual, board };
 }
 
 /** The description without any tag (what the canvas writer and learner-facing maps see). */

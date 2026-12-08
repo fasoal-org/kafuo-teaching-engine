@@ -419,6 +419,11 @@ export interface CoverageBookStructure extends KafuoBookStructure {
    * coverage checks read the description without them (review m2).
    */
   developmentModel?: true;
+  /**
+   * Owner, 7 Dec 2026: the lesson teaches on the checked lecture board (`isBoardV16Model`),
+   * so a slide the repair plans decides its own whiteboard use (`[board: …]`).
+   */
+  boardPlan?: true;
 }
 
 /** The units whose text the g5.v8 gates read: checks and exercises. */
@@ -600,6 +605,7 @@ export function teacherParityBook(
     ...(isOneSlideCheckLesson(teachingModel, subjectCode) ? { oneSlideChecks: true as const } : {}),
     ...(isMathV5Path(teachingModel, subjectCode) ? { mathV5Depth: true as const } : {}),
     ...(isDevelopmentTeachingModel(teachingModel) ? { developmentModel: true as const } : {}),
+    ...(isBoardV16Model(teachingModel, subjectCode) ? { boardPlan: true as const } : {}),
   };
 }
 
