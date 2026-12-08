@@ -5,11 +5,13 @@
  *
  * 1. A legacy-format board in the expandable branch (extent 562.5, view 0) has the static
  *    geometry of the legacy branch: each element at the same position and size on screen,
- *    and the sheet at the same place. The boards are those of lesson 336 (learning item
- *    214): the repository holds the Writer's lists of that one lesson for both names, and
- *    today's g5.v16 guard gives them the stored shape, as in
- *    `tests/teaching-package/lecture-board-legacy-format-baseline.test.ts`. The real
- *    `ActionEngine` draws them, so the elements are the ones the player renders.
+ *    and the sheet at the same place. The boards are the stored boards of lesson 336
+ *    (learning item 214), read from the frozen
+ *    `tests/fixtures/whiteboard-expandable/lesson-336-stored-legacy-boards.json` (the lists
+ *    the trunk g5.v16 guard gave at commit a4c139d3, captured once), as in
+ *    `tests/teaching-package/lecture-board-legacy-format-baseline.test.ts`. This file never
+ *    runs the guard. The real `ActionEngine` draws them, so the elements are the ones the
+ *    player renders.
  * 2. One line, one formula and one table that each span many windows, a million bands down
  *    the board, are drawn as bounded fragments across a pan, both zoom ends and a camera
  *    move, with their dashes, ends, rows and anchors where the whole drawing has them.
@@ -17,9 +19,6 @@
  * jsdom lays nothing out: a position on screen is computed from the style values the
  * canvas wrote (`whiteboard-canvas-harness.ts`).
  */
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
-
 import { act, createElement, forwardRef, Fragment, type ReactNode } from 'react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -78,7 +77,6 @@ import {
   type PPTLineElement,
   type PPTTableElement,
 } from '@openmaic/dsl';
-import { normalizeLectureBoard } from '@openmaic/generation';
 
 import {
   LONG_BOARD_300,
@@ -99,6 +97,10 @@ import { useCanvasStore } from '@/lib/store/canvas';
 import { useStageStore } from '@/lib/store/stage';
 import { boardBandOf, boardElementSpan } from '@/lib/whiteboard/board-band-index';
 
+import {
+  lesson336StoredLegacyBoards,
+  type StoredLegacyBoard,
+} from '../fixtures/whiteboard-expandable/lesson-336-stored-legacy-boards';
 import {
   boardLatex,
   boardLine,
@@ -150,20 +152,13 @@ afterEach(async () => {
 });
 
 describe('the boards of lesson 336 (learning item 214) in the expandable branch', () => {
-  const lesson = JSON.parse(
-    readFileSync(
-      join(
-        process.cwd(),
-        'packages/@openmaic/generation/test/fixtures/whiteboard-guard-v16/lesson-336-boards.json',
-      ),
-      'utf8',
-    ),
-  ) as { boards: { scene: number; input: Action[] }[] };
+  const lesson = { boards: lesson336StoredLegacyBoards() };
 
   /** The stored board of one scene, drawn in full on a lecture record of the legacy runtime. */
-  async function draw(board: { scene: number; input: Action[] }): Promise<void> {
+  async function draw(board: StoredLegacyBoard): Promise<void> {
     const sceneId = `lesson-336-scene-${board.scene}`;
-    const stored = normalizeLectureBoard(board.input, { eligible: true, profile: 'g5.v16' });
+    // Every call draws from a copy of its own, as a stored scene is read anew each time.
+    const stored = JSON.parse(JSON.stringify(board.actions)) as Action[];
     expect(boardFormatOf(stored as never)).toBe('legacy');
     endLectureBoard();
     useStageStore.setState({ currentSceneId: sceneId });

@@ -16,8 +16,8 @@ import { join } from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
-import { ACTION_TYPES, boardFormatOf, type Action } from '@openmaic/dsl';
-import { normalizeLectureBoard, parseActionsFromStructuredOutput } from '@openmaic/generation';
+import { ACTION_TYPES, boardFormatOf } from '@openmaic/dsl';
+import { parseActionsFromStructuredOutput } from '@openmaic/generation';
 
 import type { AppStage } from '@/lib/document-store/persistence-types';
 import { validateAppScene, validateAppStage } from '@/lib/document-store/validators';
@@ -27,6 +27,7 @@ import { teachingPackageStageGuardFence } from '@/lib/server/teaching-package/st
 import type { AppScene } from '@/lib/types/stage';
 
 import { makeDocument, makeSlideScene } from '../agent-runtime/_stage-fixtures';
+import { lesson336StoredLegacyBoards } from '../fixtures/whiteboard-expandable/lesson-336-stored-legacy-boards';
 
 interface BoundaryCase {
   name: string;
@@ -37,9 +38,6 @@ const readJson = <T>(path: string): T =>
   JSON.parse(readFileSync(join(process.cwd(), path), 'utf8')) as T;
 const cases = readJson<{ rejected: Required<BoundaryCase>[]; accepted: BoundaryCase[] }>(
   'tests/fixtures/whiteboard-expandable/write-boundary-cases.json',
-);
-const lesson336 = readJson<{ boards: { scene: number; input: Action[] }[] }>(
-  'packages/@openmaic/generation/test/fixtures/whiteboard-guard-v16/lesson-336-boards.json',
 );
 
 class PGlitePool {
@@ -245,15 +243,13 @@ describe('the document write boundary: canonical wb_refer and groupId', () => {
     });
 
     it('the boards of lesson 336 (learning item 214) are accepted and read back identical', async () => {
-      // The repository holds the Writer's lists of that lesson's boards, not its stored
-      // scenes; today's g5.v16 guard gives them the stored shape. A substitute for the
-      // stored document, which no test may read from a database.
-      const scenes = lesson336.boards.map((board, index) =>
-        withActions(
-          `board-${board.scene}`,
-          index + 1,
-          normalizeLectureBoard(board.input, { eligible: true, profile: 'g5.v16' }),
-        ),
+      // The stored lists are read from the frozen
+      // `tests/fixtures/whiteboard-expandable/lesson-336-stored-legacy-boards.json`: what
+      // the trunk g5.v16 guard gave for the Writer's lists of that lesson at commit
+      // a4c139d3, captured once. The guard is not run here. A substitute for the stored
+      // document, which no test may read from a database.
+      const scenes = lesson336StoredLegacyBoards().map((board, index) =>
+        withActions(`board-${board.scene}`, index + 1, board.actions),
       );
       expect(scenes).toHaveLength(6);
       for (const scene of scenes) {

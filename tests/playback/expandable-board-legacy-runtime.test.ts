@@ -5,13 +5,14 @@
  *   draft, the publication or the record's new writes, whatever is played.
  * - Its one new rule: a `wb_refer` is skipped without opening or closing the board.
  * - The stored boards of lesson 336 (learning item 214), which are in the legacy format,
- *   play on the expandable runtime with the same drawings at the same media times.
+ *   play on the expandable runtime with the same drawings at the same media times. They are
+ *   read from the frozen
+ *   `tests/fixtures/whiteboard-expandable/lesson-336-stored-legacy-boards.json` (the lists
+ *   the trunk g5.v16 guard gave at commit a4c139d3, captured once); this file never runs
+ *   the guard.
  * - Every other difference between the runtimes on a legacy-format board is a row of the
  *   plan's table (§4.12), and each row the engines own is asserted here on both runtimes.
  */
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
-
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const spies = vi.hoisted(() => ({ calls: [] as string[] }));
@@ -82,7 +83,6 @@ vi.mock('@/lib/store/media-generation', () => ({
 vi.mock('@/lib/i18n', () => ({ getClientTranslation: () => '' }));
 
 import { boardFormatOf, type BoardOperation, type PPTElement } from '@openmaic/dsl';
-import { normalizeLectureBoard } from '@openmaic/generation';
 
 import type { StageStore } from '@/lib/api/stage-api';
 import { ActionEngine } from '@/lib/action/engine';
@@ -93,6 +93,10 @@ import { useSettingsStore } from '@/lib/store/settings';
 import type { Action } from '@/lib/types/action';
 import type { Scene } from '@/lib/types/stage';
 
+import {
+  lesson336StoredLegacyBoards,
+  type StoredLegacyBoard,
+} from '../fixtures/whiteboard-expandable/lesson-336-stored-legacy-boards';
 import {
   act,
   ControlledAudio,
@@ -328,22 +332,12 @@ describe('the legacy runtime', () => {
 });
 
 describe('the boards of lesson 336 (learning item 214) on both runtimes', () => {
-  const lesson = JSON.parse(
-    readFileSync(
-      join(
-        process.cwd(),
-        'packages/@openmaic/generation/test/fixtures/whiteboard-guard-v16/lesson-336-boards.json',
-      ),
-      'utf8',
-    ),
-  ) as { boards: { scene: number; input: Action[] }[] };
+  const lesson = { boards: lesson336StoredLegacyBoards() };
 
   /** The stored list of one scene, each speech with a clip of 3,000 ms that starts at once. */
-  function storedScene(board: { input: Action[] }) {
-    const actions = normalizeLectureBoard(board.input as never, {
-      eligible: true,
-      profile: 'g5.v16',
-    }) as unknown as Action[];
+  function storedScene(board: StoredLegacyBoard) {
+    // Every call gives a copy of its own, as a stored scene is read anew each time.
+    const actions = JSON.parse(JSON.stringify(board.actions)) as Action[];
     const clips: Record<string, FakeClip> = {};
     const withClips = actions.map((action) => {
       if (action.type !== 'speech') return action;

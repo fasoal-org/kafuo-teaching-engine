@@ -10,8 +10,12 @@
  * (`tests/fixtures/whiteboard-expandable/legacy-format-baseline.json`, written from commit
  * 9884186e and never rewritten by a test).
  *
- * The repository holds the Writer's lists of lesson 336's boards, not its stored scenes;
- * today's g5.v16 guard gives them the stored shape. No test reads a database.
+ * The stored boards of lesson 336 are read from the frozen
+ * `tests/fixtures/whiteboard-expandable/lesson-336-stored-legacy-boards.json`: the lists the
+ * trunk g5.v16 guard gave for the Writer's lists of that lesson at commit a4c139d3, with
+ * what the guard reported for each, captured once. This file never runs the guard: a later
+ * guard gives another format, and a board stored before it stays as it was stored. No test
+ * reads a database.
  */
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -29,8 +33,7 @@ vi.mock('@/lib/logger', () => ({
   }),
 }));
 
-import { boardFormatOf, type Action } from '@openmaic/dsl';
-import { normalizeLectureBoard } from '@openmaic/generation';
+import { boardFormatOf } from '@openmaic/dsl';
 
 import { lectureBoardValidationSource } from '@/lib/server/teaching-package/gate-warning-sources';
 import {
@@ -42,6 +45,7 @@ import type { BoardActionInput } from '@/lib/server/teaching-package/visual-vali
 import { validateBoardActions } from '@/lib/server/teaching-package/visual-validation/validate-board';
 import type { AppScene, SceneVisualValidation } from '@/lib/types/stage';
 
+import { lesson336StoredLegacyBoards } from '../fixtures/whiteboard-expandable/lesson-336-stored-legacy-boards';
 import { boardInputOf, FIXTURES } from './visual-validation/fixture-loader';
 
 const readJson = <T>(path: string): T =>
@@ -139,22 +143,13 @@ function seededScenes(): {
   }));
 }
 
-const lesson336 = readJson<{ boards: { scene: number; input: Action[] }[] }>(
-  'packages/@openmaic/generation/test/fixtures/whiteboard-guard-v16/lesson-336-boards.json',
-);
-
 function lessonScenes(): { scene: ScreenedScene; guard: BoardGuardFindingsInput | null }[] {
-  return lesson336.boards.map((board, index) => {
-    let guard: BoardGuardFindingsInput | null = null;
-    // The guard gives each action it adds a random id; the position names it here, so the
-    // same board gives the same record on every run.
-    const actions = normalizeLectureBoard(board.input, {
-      eligible: true,
-      profile: 'g5.v16',
-      onBoardFindings: (findings) => {
-        guard = findings as unknown as BoardGuardFindingsInput;
-      },
-    }).map((action, at) => ({ ...action, id: `a${at}` }));
+  return lesson336StoredLegacyBoards().map((board, index) => {
+    const guard = board.guardFindings as unknown as BoardGuardFindingsInput | null;
+    // The stored results were written with each action named by its position in the list
+    // (the guard's own ids of board actions were random then); the same names are given
+    // here, so the frozen lists give the stored records.
+    const actions = board.actions.map((action, at) => ({ ...action, id: `a${at}` }));
     return {
       scene: {
         id: `lesson-336-scene-${board.scene}`,
