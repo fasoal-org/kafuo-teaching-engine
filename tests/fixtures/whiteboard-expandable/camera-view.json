@@ -1,0 +1,239 @@
+{
+  "_comment": [
+    "Hand-stated expectations for the teaching view (@openmaic/dsl board-state.ts, advanceTeachingView).",
+    "The view is the top of the window, a logical y. A target is framed by its vertical span only.",
+    "Unless a case says otherwise the window is the base window, 562.5 high.",
+    "margin = min(24, (window height - target height) / 2); range = 0 ... max(0, extent - window height)."
+  ],
+  "cases": [
+    {
+      "name": "hold: a target fully inside the window leaves the view where it is",
+      "view": 100,
+      "window": { "height": 562.5 },
+      "extent": 1200,
+      "target": {
+        "elementIds": ["wb_1"],
+        "box": { "x": 60, "y": 200, "width": 400, "height": 80 }
+      },
+      "expect": { "view": 100, "box": { "x": 60, "y": 200, "width": 400, "height": 80 } }
+    },
+    {
+      "name": "hold: a target that ends exactly at the bottom of the window is inside",
+      "view": 0,
+      "window": { "height": 562.5 },
+      "extent": 1200,
+      "target": {
+        "elementIds": ["wb_1"],
+        "box": { "x": 60, "y": 482.5, "width": 400, "height": 80 }
+      },
+      "expect": { "view": 0, "box": { "x": 60, "y": 482.5, "width": 400, "height": 80 } }
+    },
+    {
+      "name": "smallest move down: bottom 780 + margin 24 - 562.5 = 241.5",
+      "view": 0,
+      "window": { "height": 562.5 },
+      "extent": 2000,
+      "target": {
+        "elementIds": ["wb_1"],
+        "box": { "x": 60, "y": 700, "width": 400, "height": 80 }
+      },
+      "expect": { "view": 241.5, "box": { "x": 60, "y": 700, "width": 400, "height": 80 } }
+    },
+    {
+      "name": "the same move on a board 800.5 high stops at the range's end, 800.5 - 562.5 = 238",
+      "view": 0,
+      "window": { "height": 562.5 },
+      "extent": 800.5,
+      "target": {
+        "elementIds": ["wb_1"],
+        "box": { "x": 60, "y": 700, "width": 400, "height": 80 }
+      },
+      "expect": { "view": 238, "box": { "x": 60, "y": 700, "width": 400, "height": 80 } }
+    },
+    {
+      "name": "smallest move up: top 300 - margin 24 = 276",
+      "view": 600,
+      "window": { "height": 562.5 },
+      "extent": 2000,
+      "target": {
+        "elementIds": ["wb_1"],
+        "box": { "x": 60, "y": 300, "width": 400, "height": 80 }
+      },
+      "expect": { "view": 276, "box": { "x": 60, "y": 300, "width": 400, "height": 80 } }
+    },
+    {
+      "name": "a move up past the top stops at 0",
+      "view": 600,
+      "window": { "height": 562.5 },
+      "extent": 2000,
+      "target": { "elementIds": ["wb_1"], "box": { "x": 60, "y": 10, "width": 400, "height": 60 } },
+      "expect": { "view": 0, "box": { "x": 60, "y": 10, "width": 400, "height": 60 } }
+    },
+    {
+      "name": "a target that fits only without the margin: 552.5 high, margin (562.5 - 552.5) / 2 = 5, view 1552.5 + 5 - 562.5 = 995",
+      "view": 0,
+      "window": { "height": 562.5 },
+      "extent": 3000,
+      "target": {
+        "elementIds": ["wb_1"],
+        "box": { "x": 60, "y": 1000, "width": 400, "height": 552.5 }
+      },
+      "expect": { "view": 995, "box": { "x": 60, "y": 1000, "width": 400, "height": 552.5 } }
+    },
+    {
+      "name": "a target exactly as high as the window fits, with no margin: view 1000",
+      "view": 0,
+      "window": { "height": 562.5 },
+      "extent": 3000,
+      "target": {
+        "elementIds": ["wb_1"],
+        "box": { "x": 60, "y": 1000, "width": 400, "height": 562.5 }
+      },
+      "expect": { "view": 1000, "box": { "x": 60, "y": 1000, "width": 400, "height": 562.5 } }
+    },
+    {
+      "name": "one target higher than the window, the window already inside its span: hold, with the logged limitation",
+      "view": 200,
+      "window": { "height": 562.5 },
+      "extent": 3000,
+      "target": {
+        "elementIds": ["wb_1"],
+        "box": { "x": 60, "y": 100, "width": 600, "height": 900 }
+      },
+      "expect": {
+        "view": 200,
+        "box": { "x": 60, "y": 100, "width": 600, "height": 900 },
+        "limitation": "camera.oversized-element"
+      }
+    },
+    {
+      "name": "one target higher than the window, the window above it: the smallest move puts the window's top on the target's top",
+      "view": 0,
+      "window": { "height": 562.5 },
+      "extent": 3000,
+      "target": {
+        "elementIds": ["wb_1"],
+        "box": { "x": 60, "y": 100, "width": 600, "height": 900 }
+      },
+      "expect": {
+        "view": 100,
+        "box": { "x": 60, "y": 100, "width": 600, "height": 900 },
+        "limitation": "camera.oversized-element"
+      }
+    },
+    {
+      "name": "one target higher than the window, the window below it: the window's bottom on the target's bottom, 1000 - 562.5 = 437.5",
+      "view": 900,
+      "window": { "height": 562.5 },
+      "extent": 3000,
+      "target": {
+        "elementIds": ["wb_1"],
+        "box": { "x": 60, "y": 100, "width": 600, "height": 900 }
+      },
+      "expect": {
+        "view": 437.5,
+        "box": { "x": 60, "y": 100, "width": 600, "height": 900 },
+        "limitation": "camera.oversized-element"
+      }
+    },
+    {
+      "name": "the same target in a window 1000 high fits: top 100 - margin min(24, 50) = 76, no limitation",
+      "view": 300,
+      "window": { "height": 1000 },
+      "extent": 3000,
+      "target": {
+        "elementIds": ["wb_1"],
+        "box": { "x": 60, "y": 100, "width": 600, "height": 900 }
+      },
+      "expect": { "view": 76, "box": { "x": 60, "y": 100, "width": 600, "height": 900 } }
+    },
+    {
+      "name": "a window higher than the board: the range is 0 ... 0, so the view is 0",
+      "view": 0,
+      "window": { "height": 800 },
+      "extent": 562.5,
+      "target": {
+        "elementIds": ["wb_1"],
+        "box": { "x": 60, "y": 500, "width": 400, "height": 50 }
+      },
+      "expect": { "view": 0, "box": { "x": 60, "y": 500, "width": 400, "height": 50 } }
+    },
+    {
+      "name": "no target: the view holds",
+      "view": 321,
+      "window": { "height": 562.5 },
+      "extent": 2000,
+      "target": null,
+      "expect": { "view": 321, "box": null }
+    },
+    {
+      "name": "a reference whose group as drawn so far fits: the group is framed, top 40 - 24 = 16",
+      "view": 718,
+      "window": { "height": 562.5 },
+      "extent": 1280.5,
+      "target": {
+        "elementIds": ["wb_2"],
+        "group": { "x": 60, "y": 40, "width": 400, "height": 320 },
+        "box": { "x": 60, "y": 300, "width": 400, "height": 60 }
+      },
+      "expect": { "view": 16, "box": { "x": 60, "y": 40, "width": 400, "height": 320 } }
+    },
+    {
+      "name": "a reference whose group is higher than the window: the named drawing is framed",
+      "view": 221.5,
+      "window": { "height": 562.5 },
+      "extent": 1280.5,
+      "target": {
+        "elementIds": ["wb_1"],
+        "group": { "x": 60, "y": 40, "width": 400, "height": 720 },
+        "box": { "x": 60, "y": 40, "width": 400, "height": 60 }
+      },
+      "expect": { "view": 16, "box": { "x": 60, "y": 40, "width": 400, "height": 60 } }
+    },
+    {
+      "name": "a reference to several drawings that fit together: their union is framed",
+      "view": 718,
+      "window": { "height": 562.5 },
+      "extent": 1280.5,
+      "target": {
+        "elementIds": ["wb_1", "wb_2"],
+        "group": { "x": 60, "y": 40, "width": 400, "height": 720 },
+        "box": { "x": 60, "y": 40, "width": 400, "height": 320 },
+        "first": { "x": 60, "y": 40, "width": 400, "height": 60 }
+      },
+      "expect": { "view": 16, "box": { "x": 60, "y": 40, "width": 400, "height": 320 } }
+    },
+    {
+      "name": "one reference naming several distant drawings: unsequenced, the first named one is framed",
+      "view": 16,
+      "window": { "height": 562.5 },
+      "extent": 1280.5,
+      "target": {
+        "elementIds": ["wb_4", "wb_1"],
+        "box": { "x": 60, "y": 40, "width": 400, "height": 1220 },
+        "first": { "x": 60, "y": 1200, "width": 400, "height": 60 }
+      },
+      "expect": {
+        "view": 718,
+        "box": { "x": 60, "y": 1200, "width": 400, "height": 60 },
+        "limitation": "camera.unsequenced"
+      }
+    },
+    {
+      "name": "an unsequenced reference whose first drawing is itself higher than the window: framed by the oversized rule, still reported as unsequenced",
+      "view": 0,
+      "window": { "height": 562.5 },
+      "extent": 3000,
+      "target": {
+        "elementIds": ["wb_1", "wb_9"],
+        "box": { "x": 60, "y": 100, "width": 600, "height": 2400 },
+        "first": { "x": 60, "y": 100, "width": 600, "height": 900 }
+      },
+      "expect": {
+        "view": 100,
+        "box": { "x": 60, "y": 100, "width": 600, "height": 900 },
+        "limitation": "camera.unsequenced"
+      }
+    }
+  ]
+}

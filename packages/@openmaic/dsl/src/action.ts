@@ -419,6 +419,20 @@ export interface BoardFormation {
   partMs?: number;
 }
 
+/**
+ * The stored id of a lecture board drawing, minted by the board guard.
+ *
+ * @pattern ^wb_\d+$
+ */
+export type BoardElementId = string;
+
+/**
+ * The stored id of a lecture board group, minted by the board guard.
+ *
+ * @pattern ^wbg_\d+$
+ */
+export type BoardGroupId = string;
+
 /** Draw text on whiteboard (wait for render) */
 export interface WbDrawTextAction extends ActionBase {
   type: 'wb_draw_text';
@@ -434,6 +448,11 @@ export interface WbDrawTextAction extends ActionBase {
   formation?: BoardFormation;
   /** GTP DG4-WP5 T4: the board region it is placed in (g5.v16 lecture board only). */
   region?: BoardRegion;
+  /**
+   * Educational group of this drawing on its own slide's board. Membership only: no
+   * position, no camera. Stored as a minted id (`wbg_N`).
+   */
+  groupId?: BoardGroupId;
 }
 
 /** Draw shape on whiteboard (wait for render) */
@@ -448,6 +467,11 @@ export interface WbDrawShapeAction extends ActionBase {
   fillColor?: string; // default '#5b9bd5'
   /** GTP DG4-WP5 T4: the board region it is placed in (g5.v16 lecture board only). */
   region?: BoardRegion;
+  /**
+   * Educational group of this drawing on its own slide's board. Membership only: no
+   * position, no camera. Stored as a minted id (`wbg_N`).
+   */
+  groupId?: BoardGroupId;
 }
 
 /** Draw chart on whiteboard (wait for render) */
@@ -481,6 +505,11 @@ export interface WbDrawLatexAction extends ActionBase {
   formation?: BoardFormation;
   /** GTP DG4-WP5 T4: the board region it is placed in (g5.v16 lecture board only). */
   region?: BoardRegion;
+  /**
+   * Educational group of this drawing on its own slide's board. Membership only: no
+   * position, no camera. Stored as a minted id (`wbg_N`).
+   */
+  groupId?: BoardGroupId;
 }
 
 /** Draw table on whiteboard (wait for render) */
@@ -496,6 +525,11 @@ export interface WbDrawTableAction extends ActionBase {
   theme?: { color: string };
   /** GTP DG4-WP5 T4: the board region it is placed in (g5.v16 lecture board only). */
   region?: BoardRegion;
+  /**
+   * Educational group of this drawing on its own slide's board. Membership only: no
+   * position, no camera. Stored as a minted id (`wbg_N`).
+   */
+  groupId?: BoardGroupId;
 }
 
 /** Draw line/arrow on whiteboard (wait for render) */
@@ -523,6 +557,11 @@ export interface WbDrawLineAction extends ActionBase {
   label?: string;
   /** GTP DG4-WP5 T4: the board region it is placed in (g5.v16 lecture board only). */
   region?: BoardRegion;
+  /**
+   * Educational group of this drawing on its own slide's board. Membership only: no
+   * position, no camera. Stored as a minted id (`wbg_N`).
+   */
+  groupId?: BoardGroupId;
 }
 
 /** GTP DG4-WP5 T1: what a board connector says about its two drawings. */
@@ -561,6 +600,21 @@ export interface WbTransformAction extends ActionBase {
   /** `geometric`: a translation only (first cut). */
   dx?: number;
   dy?: number;
+}
+
+/**
+ * A teaching-target reference: the explanation turns to drawings already on this slide's
+ * board. It names them and nothing else (no coordinate, zoom, duration or direction); it
+ * draws nothing and changes no element.
+ */
+export interface WbReferAction extends ActionBase {
+  type: 'wb_refer';
+  /**
+   * Minted ids (`wb_N`) of earlier drawings on this slide's own board. Never empty.
+   *
+   * @minItems 1
+   */
+  elementIds: BoardElementId[];
 }
 
 /** Close whiteboard (wait for animation) */
@@ -663,7 +717,8 @@ export type Action =
   | RevealAction
   | PauseAction
   | ActivityAction
-  | WbTransformAction;
+  | WbTransformAction
+  | WbReferAction;
 
 export type ActionType = Action['type'];
 
@@ -673,7 +728,12 @@ export const FIRE_AND_FORGET_ACTIONS: ActionType[] = ['spotlight', 'laser', 'ann
 /** Action types that only work on slide scenes (require slide canvas elements) */
 export const SLIDE_ONLY_ACTIONS: ActionType[] = ['spotlight', 'laser', 'annotate', 'reveal'];
 
-/** Action types that must complete before the next action runs */
+/**
+ * Action types that must complete before the next action runs.
+ *
+ * `wb_refer` is in none of the three lists: it is a board action, not a slide effect, and
+ * it never makes playback wait.
+ */
 export const SYNC_ACTIONS: ActionType[] = [
   'speech',
   'play_video',
@@ -729,6 +789,7 @@ export const ACTION_TYPES = [
   'pause',
   'activity',
   'wb_transform',
+  'wb_refer',
 ] as const satisfies readonly ActionType[];
 
 // Compile-time exhaustiveness: every ActionType must appear in ACTION_TYPES.

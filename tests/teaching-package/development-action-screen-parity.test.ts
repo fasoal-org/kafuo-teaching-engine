@@ -88,6 +88,146 @@ describe('fix 3: the package parse screen equals G-9', () => {
     }
   });
 
+  it('the expandable board additions are in both copies of the lists', () => {
+    expect(NON_DEVELOPMENT_DROPPED_ACTIONS).toContain('wb_refer');
+    expect(BOARD_ADDITION_ACTIONS.has('wb_refer')).toBe(true);
+    for (const type of [
+      'wb_draw_text',
+      'wb_draw_shape',
+      'wb_draw_latex',
+      'wb_draw_table',
+      'wb_draw_line',
+    ]) {
+      expect(NON_DEVELOPMENT_STRIPPED_FIELDS[type], type).toContain('groupId');
+      expect(BOARD_ADDITION_FIELDS[type], type).toContain('groupId');
+    }
+  });
+
+  it('a pinned-version scene loses wb_refer and groupId in both copies', () => {
+    const actions = [
+      { id: 's1', type: 'speech', text: 'قبل' },
+      { id: 'o', type: 'wb_open' },
+      {
+        id: 't',
+        type: 'wb_draw_text',
+        elementId: 'wb_1',
+        groupId: 'wbg_1',
+        content: 'x',
+        x: 1,
+        y: 1,
+      },
+      {
+        id: 'c',
+        type: 'wb_draw_shape',
+        elementId: 'wb_2',
+        groupId: 'wbg_1',
+        shape: 'circle',
+        x: 1,
+        y: 1,
+        width: 12,
+        height: 12,
+      },
+      {
+        id: 'f',
+        type: 'wb_draw_latex',
+        elementId: 'wb_3',
+        groupId: 'wbg_2',
+        latex: 'x',
+        x: 1,
+        y: 1,
+      },
+      {
+        id: 'b',
+        type: 'wb_draw_table',
+        elementId: 'wb_4',
+        groupId: 'wbg_3',
+        x: 1,
+        y: 1,
+        width: 9,
+        height: 9,
+        data: [['a']],
+      },
+      {
+        id: 'l',
+        type: 'wb_draw_line',
+        elementId: 'wb_5',
+        groupId: 'wbg_1',
+        startX: 0,
+        startY: 0,
+        endX: 1,
+        endY: 1,
+      },
+      { id: 'r', type: 'wb_refer', elementIds: ['wb_1'] },
+      { id: 's2', type: 'speech', text: 'بعد' },
+      { id: 'x', type: 'wb_close' },
+    ];
+    const kept = [
+      { id: 's1', type: 'speech', text: 'قبل' },
+      { id: 'o', type: 'wb_open' },
+      { id: 't', type: 'wb_draw_text', elementId: 'wb_1', content: 'x', x: 1, y: 1 },
+      {
+        id: 'c',
+        type: 'wb_draw_shape',
+        elementId: 'wb_2',
+        shape: 'circle',
+        x: 1,
+        y: 1,
+        width: 12,
+        height: 12,
+      },
+      { id: 'f', type: 'wb_draw_latex', elementId: 'wb_3', latex: 'x', x: 1, y: 1 },
+      {
+        id: 'b',
+        type: 'wb_draw_table',
+        elementId: 'wb_4',
+        x: 1,
+        y: 1,
+        width: 9,
+        height: 9,
+        data: [['a']],
+      },
+      { id: 'l', type: 'wb_draw_line', elementId: 'wb_5', startX: 0, startY: 0, endX: 1, endY: 1 },
+      { id: 's2', type: 'speech', text: 'بعد' },
+      { id: 'x', type: 'wb_close' },
+    ];
+    expect(screenNonDevelopmentActions(actions)).toEqual(kept);
+    expect(g9(actions)).toEqual(kept);
+    for (const version of ['g5.v1', 'g5.v11', 'g5.v15']) {
+      expect(
+        screenDevelopmentVisualActions({ actions }, { key: 'g5', version }).actions,
+        version,
+      ).toEqual(kept);
+    }
+  });
+
+  it('a groupId on any other action is removed by both (G-9: its contract screen)', () => {
+    const cases: unknown[][] = [
+      [{ id: 's', type: 'speech', text: 'x', groupId: 'graph1' }],
+      [{ id: 'p', type: 'spotlight', elementId: 'el', groupId: 7 }],
+      [{ id: 'd', type: 'wb_delete', elementId: 'wb_1', groupId: null }],
+      [{ id: 'o', type: 'wb_open', groupId: 'wbg_1' }],
+      [
+        {
+          id: 'c',
+          type: 'wb_draw_chart',
+          chartType: 'bar',
+          x: 1,
+          y: 1,
+          width: 9,
+          height: 9,
+          data: {},
+          groupId: 'wbg_1',
+        },
+      ],
+    ];
+    for (const actions of cases) {
+      const [action] = actions as Record<string, unknown>[];
+      const { groupId: _groupId, ...kept } = action!;
+      expect(screenNonDevelopmentActions(actions)).toEqual([kept]);
+      expect(g9(actions)).toEqual([kept]);
+    }
+  });
+
   it('a list with none of them: the SAME array from both', () => {
     const actions = [
       { id: 's1', type: 'speech', text: 'نص', audioProvenance: { provider: 'p' } },

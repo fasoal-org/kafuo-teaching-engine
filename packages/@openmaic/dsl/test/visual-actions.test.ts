@@ -22,9 +22,9 @@ const validateActionSchema = ajv.compile(generateSchema('Action'));
 
 describe('DG4 action vocabulary (additive)', () => {
   it('appends annotate and reveal, fire-and-forget and slide-only', () => {
-    // GTP DG5 appended `pause` and `activity` after them, then GTP DG4-L6 `wb_transform`
-    // (never reordered).
-    expect(ACTION_TYPES.slice(-5, -3)).toEqual(['annotate', 'reveal']);
+    // GTP DG5 appended `pause` and `activity` after them, then GTP DG4-L6 `wb_transform`,
+    // then the expandable board `wb_refer` (never reordered).
+    expect(ACTION_TYPES.slice(-6, -4)).toEqual(['annotate', 'reveal']);
     expect(isActionType('annotate')).toBe(true);
     expect(isActionType('reveal')).toBe(true);
     expect(FIRE_AND_FORGET_ACTIONS).toEqual(['spotlight', 'laser', 'annotate', 'reveal']);
@@ -33,8 +33,9 @@ describe('DG4 action vocabulary (additive)', () => {
     expect(SYNC_ACTIONS).not.toContain('reveal');
   });
 
-  it('GTP DG4-L6 T3: wb_transform is appended last, sync, and requires {elementId, kind}', () => {
-    expect(ACTION_TYPES.at(-1)).toBe('wb_transform');
+  it('GTP DG4-L6 T3: wb_transform is appended, sync, and requires {elementId, kind}', () => {
+    // The expandable board appended `wb_refer` after it.
+    expect(ACTION_TYPES.at(-2)).toBe('wb_transform');
     expect(SYNC_ACTIONS.at(-1)).toBe('wb_transform');
     expect(FIRE_AND_FORGET_ACTIONS).not.toContain('wb_transform');
     const transform = {
@@ -48,6 +49,21 @@ describe('DG4 action vocabulary (additive)', () => {
     expect(validateActionSchema(transform)).toBe(true);
     expect(validateAction({ id: 't', type: 'wb_transform', elementId: 'wb_1' }).valid).toBe(false);
     expect(validateActionSchema({ ...transform, kind: 'rotate' })).toBe(false);
+  });
+
+  it('the expandable board: wb_refer is appended last, in none of the three behaviour lists', () => {
+    expect(ACTION_TYPES.at(-1)).toBe('wb_refer');
+    expect(ACTION_TYPES).toHaveLength(27);
+    expect(isActionType('wb_refer')).toBe(true);
+    // A board action, not a slide effect, and it never makes playback wait.
+    expect(SYNC_ACTIONS).not.toContain('wb_refer');
+    expect(FIRE_AND_FORGET_ACTIONS).not.toContain('wb_refer');
+    expect(SLIDE_ONLY_ACTIONS).not.toContain('wb_refer');
+    const refer = { id: 'r', type: 'wb_refer', elementIds: ['wb_3'] };
+    expect(validateAction(refer)).toEqual({ valid: true });
+    expect(validateActionSchema(refer)).toBe(true);
+    expect(validateAction({ id: 'r', type: 'wb_refer' }).valid).toBe(false);
+    expect(validateActionSchema({ id: 'r', type: 'wb_refer' })).toBe(false);
   });
 
   it('validateAction and the schema require annotate {elementId, mark} and reveal {elementIds}', () => {

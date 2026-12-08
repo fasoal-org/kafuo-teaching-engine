@@ -1,0 +1,1066 @@
+{
+  "_comment": [
+    "Hand-stated expectations for the lecture board's state (@openmaic/dsl board-state.ts).",
+    "Each scenario is one scene's stored action list. `states[].position` is a position of that list:",
+    "the state there is the board just before actions[position] is dispatched, with every earlier action landed.",
+    "`events` are the ordered camera events of the whole list: the landed action's index, the board's height",
+    "at the landing and the teaching view after it. Every number was worked out by hand from the rules:",
+    "extent = max(562.5, extent so far, lowest bottom + 20.5); view by the hold, smallest-move, margin and range rules.",
+    "A state lists only the fields the scenario is about; a field that is not listed is not asserted."
+  ],
+  "scenarios": [
+    {
+      "name": "a long derivation: the view follows each line and holds while the current one is visible",
+      "format": "expandable",
+      "window": { "height": 562.5 },
+      "actions": [
+        { "id": "a0", "type": "speech", "text": "نبدأ الحل." },
+        { "id": "a1", "type": "wb_open" },
+        {
+          "id": "a2",
+          "type": "wb_draw_text",
+          "elementId": "wb_1",
+          "groupId": "wbg_1",
+          "content": "المعطيات",
+          "x": 60,
+          "y": 40,
+          "width": 400,
+          "height": 60
+        },
+        { "id": "a3", "type": "speech", "text": "هذه المعطيات." },
+        {
+          "id": "a4",
+          "type": "wb_draw_latex",
+          "elementId": "wb_2",
+          "groupId": "wbg_1",
+          "latex": "2x + 3 = 11",
+          "x": 60,
+          "y": 120,
+          "width": 400,
+          "height": 80
+        },
+        { "id": "a5", "type": "speech", "text": "هذه المعادلة." },
+        {
+          "id": "a6",
+          "type": "wb_draw_latex",
+          "elementId": "wb_3",
+          "groupId": "wbg_1",
+          "latex": "2x = 8",
+          "x": 60,
+          "y": 480,
+          "width": 400,
+          "height": 80
+        },
+        { "id": "a7", "type": "speech", "text": "نطرح ثلاثة." },
+        {
+          "id": "a8",
+          "type": "wb_draw_latex",
+          "elementId": "wb_4",
+          "groupId": "wbg_1",
+          "latex": "x = 4",
+          "x": 60,
+          "y": 700,
+          "width": 400,
+          "height": 80
+        },
+        { "id": "a9", "type": "speech", "text": "نقسم على اثنين." },
+        {
+          "id": "a10",
+          "type": "wb_draw_latex",
+          "elementId": "wb_5",
+          "groupId": "wbg_2",
+          "latex": "2(4) + 3 = 11",
+          "x": 60,
+          "y": 1000,
+          "width": 400,
+          "height": 80
+        },
+        { "id": "a11", "type": "speech", "text": "نتحقق." },
+        { "id": "a12", "type": "wb_refer", "elementIds": ["wb_1"] },
+        { "id": "a13", "type": "speech", "text": "نعود إلى المعطيات." },
+        { "id": "a14", "type": "wb_clear" },
+        { "id": "a15", "type": "wb_close" }
+      ],
+      "states": [
+        {
+          "position": 0,
+          "lifecycle": "closed",
+          "live": [],
+          "extent": 562.5,
+          "view": 0,
+          "target": null,
+          "eventCount": 0
+        },
+        {
+          "position": 2,
+          "lifecycle": "open",
+          "live": [],
+          "extent": 562.5,
+          "view": 0,
+          "target": null,
+          "eventCount": 0
+        },
+        {
+          "position": 3,
+          "lifecycle": "open",
+          "live": ["wb_1"],
+          "extent": 562.5,
+          "view": 0,
+          "target": { "x": 60, "y": 40, "width": 400, "height": 60 },
+          "eventCount": 1
+        },
+        {
+          "position": 7,
+          "live": ["wb_1", "wb_2", "wb_3"],
+          "extent": 580.5,
+          "view": 0,
+          "target": { "x": 60, "y": 480, "width": 400, "height": 80 }
+        },
+        {
+          "position": 9,
+          "live": ["wb_1", "wb_2", "wb_3", "wb_4"],
+          "extent": 800.5,
+          "view": 238,
+          "target": { "x": 60, "y": 700, "width": 400, "height": 80 }
+        },
+        {
+          "position": 11,
+          "extent": 1100.5,
+          "view": 538,
+          "target": { "x": 60, "y": 1000, "width": 400, "height": 80 }
+        },
+        {
+          "position": 13,
+          "live": ["wb_1", "wb_2", "wb_3", "wb_4", "wb_5"],
+          "extent": 1100.5,
+          "view": 16,
+          "target": { "x": 60, "y": 40, "width": 400, "height": 60 }
+        },
+        { "position": 15, "lifecycle": "open", "live": [], "extent": 1100.5, "view": 16 },
+        {
+          "position": 16,
+          "lifecycle": "closed",
+          "live": [],
+          "extent": 1100.5,
+          "view": 16,
+          "eventCount": 6
+        }
+      ],
+      "events": [
+        { "index": 2, "extent": 562.5, "view": 0 },
+        { "index": 4, "extent": 562.5, "view": 0 },
+        { "index": 6, "extent": 580.5, "view": 0 },
+        { "index": 8, "extent": 800.5, "view": 238 },
+        { "index": 10, "extent": 1100.5, "view": 538 },
+        { "index": 12, "extent": 1100.5, "view": 16 }
+      ],
+      "limitations": []
+    },
+    {
+      "name": "a step with exactly two distant targets and nothing after them: a reference to work at the top and one new drawing far below",
+      "format": "expandable",
+      "window": { "height": 562.5 },
+      "actions": [
+        { "id": "b0", "type": "wb_open" },
+        {
+          "id": "b1",
+          "type": "wb_draw_text",
+          "elementId": "wb_1",
+          "groupId": "wbg_1",
+          "content": "القاعدة",
+          "x": 60,
+          "y": 40,
+          "width": 400,
+          "height": 60
+        },
+        { "id": "b2", "type": "speech", "text": "هذه القاعدة." },
+        {
+          "id": "b3",
+          "type": "wb_draw_latex",
+          "elementId": "wb_2",
+          "groupId": "wbg_2",
+          "latex": "a^2 + b^2 = c^2",
+          "x": 60,
+          "y": 900,
+          "width": 400,
+          "height": 80
+        },
+        { "id": "b4", "type": "speech", "text": "ونكتبها هكذا." },
+        { "id": "b5", "type": "wb_refer", "elementIds": ["wb_1"] },
+        {
+          "id": "b6",
+          "type": "wb_draw_latex",
+          "elementId": "wb_3",
+          "groupId": "wbg_3",
+          "latex": "c = 5",
+          "x": 60,
+          "y": 1300,
+          "width": 400,
+          "height": 80
+        },
+        { "id": "b7", "type": "speech", "text": "من القاعدة نصل إلى الناتج." }
+      ],
+      "lastStep": { "speechIndex": 7, "start": 5, "end": 7 },
+      "states": [
+        { "position": 2, "live": ["wb_1"], "extent": 562.5, "view": 0 },
+        {
+          "position": 5,
+          "live": ["wb_1", "wb_2"],
+          "extent": 1000.5,
+          "view": 438,
+          "target": { "x": 60, "y": 900, "width": 400, "height": 80 },
+          "eventCount": 2
+        },
+        {
+          "position": 6,
+          "live": ["wb_1", "wb_2"],
+          "extent": 1400.5,
+          "view": 16,
+          "target": { "x": 60, "y": 40, "width": 400, "height": 60 },
+          "eventCount": 3
+        },
+        {
+          "position": 7,
+          "live": ["wb_1", "wb_2", "wb_3"],
+          "extent": 1400.5,
+          "view": 838,
+          "target": { "x": 60, "y": 1300, "width": 400, "height": 80 },
+          "eventCount": 4
+        },
+        {
+          "position": 8,
+          "live": ["wb_1", "wb_2", "wb_3"],
+          "extent": 1400.5,
+          "view": 838,
+          "eventCount": 4
+        }
+      ],
+      "events": [
+        { "index": 1, "extent": 562.5, "view": 0 },
+        { "index": 3, "extent": 1000.5, "view": 438 },
+        { "index": 5, "extent": 1400.5, "view": 16 },
+        { "index": 6, "extent": 1400.5, "view": 838 }
+      ],
+      "limitations": []
+    },
+    {
+      "name": "the height is a high-water mark: a delete just before a run, a drawing below 562.5 that is deleted, a transform upward, a clear and a reopen",
+      "format": "expandable",
+      "window": { "height": 562.5 },
+      "actions": [
+        { "id": "c0", "type": "wb_open" },
+        {
+          "id": "c1",
+          "type": "wb_draw_text",
+          "elementId": "wb_1",
+          "groupId": "wbg_1",
+          "content": "أولًا",
+          "x": 60,
+          "y": 40,
+          "width": 400,
+          "height": 60
+        },
+        {
+          "id": "c2",
+          "type": "wb_draw_text",
+          "elementId": "wb_2",
+          "groupId": "wbg_1",
+          "content": "ثانيًا",
+          "x": 60,
+          "y": 120,
+          "width": 400,
+          "height": 60
+        },
+        { "id": "c3", "type": "speech", "text": "خطوتان." },
+        {
+          "id": "c4",
+          "type": "wb_draw_latex",
+          "elementId": "wb_3",
+          "groupId": "wbg_2",
+          "latex": "y = 2x",
+          "x": 520,
+          "y": 600,
+          "width": 400,
+          "height": 80
+        },
+        { "id": "c5", "type": "speech", "text": "هذه الدالة." },
+        { "id": "c6", "type": "wb_delete", "elementId": "wb_3" },
+        {
+          "id": "c7",
+          "type": "wb_draw_line",
+          "elementId": "wb_4",
+          "groupId": "wbg_3",
+          "startX": 560,
+          "startY": 900,
+          "endX": 940,
+          "endY": 900
+        },
+        {
+          "id": "c8",
+          "type": "wb_draw_shape",
+          "elementId": "wb_5",
+          "groupId": "wbg_3",
+          "shape": "circle",
+          "x": 700,
+          "y": 880,
+          "width": 12,
+          "height": 12
+        },
+        { "id": "c9", "type": "speech", "text": "نرسم المحور ونقطة." },
+        {
+          "id": "c10",
+          "type": "wb_transform",
+          "elementId": "wb_4",
+          "kind": "geometric",
+          "dx": 0,
+          "dy": -400
+        },
+        { "id": "c11", "type": "speech", "text": "نرفع المحور." },
+        { "id": "c12", "type": "wb_clear" },
+        { "id": "c13", "type": "wb_close" },
+        { "id": "c14", "type": "speech", "text": "ننتقل." },
+        {
+          "id": "c15",
+          "type": "wb_draw_text",
+          "elementId": "wb_6",
+          "groupId": "wbg_4",
+          "content": "ثالثًا",
+          "x": 60,
+          "y": 40,
+          "width": 400,
+          "height": 60
+        },
+        { "id": "c16", "type": "speech", "text": "خطوة أخيرة." }
+      ],
+      "runBeforeSpeech9": { "speechIndex": 9, "start": 7, "end": 9 },
+      "states": [
+        {
+          "position": 3,
+          "lifecycle": "open",
+          "live": ["wb_1", "wb_2"],
+          "deleted": [],
+          "extent": 562.5,
+          "view": 0
+        },
+        { "position": 5, "live": ["wb_1", "wb_2", "wb_3"], "extent": 700.5, "view": 138 },
+        {
+          "position": 7,
+          "live": ["wb_1", "wb_2"],
+          "deleted": ["wb_3"],
+          "extent": 700.5,
+          "view": 138,
+          "target": { "x": 520, "y": 600, "width": 400, "height": 80 }
+        },
+        {
+          "position": 8,
+          "live": ["wb_1", "wb_2", "wb_4"],
+          "extent": 920.5,
+          "view": 358,
+          "target": { "x": 560, "y": 900, "width": 380, "height": 0 }
+        },
+        {
+          "position": 9,
+          "live": ["wb_1", "wb_2", "wb_4", "wb_5"],
+          "extent": 920.5,
+          "view": 358,
+          "target": { "x": 700, "y": 880, "width": 12, "height": 12 }
+        },
+        {
+          "position": 11,
+          "live": ["wb_1", "wb_2", "wb_4", "wb_5"],
+          "extent": 920.5,
+          "view": 358,
+          "target": { "x": 560, "y": 500, "width": 380, "height": 0 },
+          "boxes": { "wb_4": { "x": 560, "y": 500, "width": 380, "height": 0 } },
+          "geometry": {
+            "wb_4": {
+              "shape": "stroke",
+              "stroke": { "startX": 560, "startY": 500, "endX": 940, "endY": 500, "width": 2 }
+            }
+          }
+        },
+        {
+          "position": 13,
+          "lifecycle": "open",
+          "live": [],
+          "deleted": ["wb_3"],
+          "extent": 920.5,
+          "view": 358
+        },
+        { "position": 14, "lifecycle": "closed", "live": [], "extent": 920.5, "view": 358 },
+        {
+          "position": 16,
+          "lifecycle": "open",
+          "live": ["wb_6"],
+          "deleted": ["wb_3"],
+          "extent": 920.5,
+          "view": 16,
+          "target": { "x": 60, "y": 40, "width": 400, "height": 60 }
+        }
+      ],
+      "events": [
+        { "index": 1, "extent": 562.5, "view": 0 },
+        { "index": 2, "extent": 562.5, "view": 0 },
+        { "index": 4, "extent": 700.5, "view": 138 },
+        { "index": 6, "extent": 700.5, "view": 138 },
+        { "index": 7, "extent": 920.5, "view": 358 },
+        { "index": 8, "extent": 920.5, "view": 358 },
+        { "index": 10, "extent": 920.5, "view": 358 },
+        { "index": 15, "extent": 920.5, "view": 16 }
+      ],
+      "limitations": []
+    },
+    {
+      "name": "legacy format: connectors with labels, a transform that re-routes them, and a delete that removes them by cascade",
+      "format": "legacy",
+      "window": { "height": 562.5 },
+      "actions": [
+        { "id": "d0", "type": "wb_open" },
+        {
+          "id": "d1",
+          "type": "wb_draw_latex",
+          "elementId": "wb_1",
+          "latex": "x + 2 = 5",
+          "x": 100,
+          "y": 60,
+          "width": 300,
+          "height": 60
+        },
+        {
+          "id": "d2",
+          "type": "wb_draw_latex",
+          "elementId": "wb_2",
+          "latex": "x = 3",
+          "x": 100,
+          "y": 300,
+          "width": 300,
+          "height": 60
+        },
+        {
+          "id": "d3",
+          "type": "wb_draw_latex",
+          "elementId": "wb_5",
+          "latex": "3 + 2 = 5",
+          "x": 600,
+          "y": 180,
+          "width": 300,
+          "height": 60
+        },
+        {
+          "id": "d4",
+          "type": "wb_draw_line",
+          "elementId": "wb_3",
+          "from": "wb_1",
+          "to": "wb_2",
+          "relation": "logical",
+          "label": "إذن",
+          "startX": 250,
+          "startY": 126,
+          "endX": 250,
+          "endY": 294,
+          "points": ["", "arrow"]
+        },
+        {
+          "id": "d5",
+          "type": "wb_draw_line",
+          "elementId": "wb_4",
+          "from": "wb_3",
+          "to": "wb_5",
+          "relation": "procedural",
+          "label": "ثم",
+          "startX": 257,
+          "startY": 210,
+          "endX": 594,
+          "endY": 210,
+          "points": ["", "arrow"]
+        },
+        { "id": "d6", "type": "speech", "text": "نربط الخطوات." },
+        {
+          "id": "d7",
+          "type": "wb_transform",
+          "elementId": "wb_2",
+          "kind": "geometric",
+          "dx": 0,
+          "dy": 100
+        },
+        { "id": "d8", "type": "speech", "text": "ننزل الناتج." },
+        { "id": "d9", "type": "wb_delete", "elementId": "wb_1" },
+        { "id": "d10", "type": "speech", "text": "نمحو المعادلة الأولى." }
+      ],
+      "states": [
+        {
+          "position": 6,
+          "live": ["wb_1", "wb_2", "wb_5", "wb_3", "wb_3_label", "wb_4", "wb_4_label"],
+          "bindings": {
+            "wb_3": { "from": "wb_1", "to": "wb_2" },
+            "wb_4": { "from": "wb_3", "to": "wb_5" }
+          },
+          "deleted": [],
+          "extent": 562.5,
+          "view": 0,
+          "boxes": {
+            "wb_3": { "x": 250, "y": 126, "width": 0, "height": 168 },
+            "wb_3_label": { "x": 258, "y": 192, "width": 160, "height": 36 },
+            "wb_4": { "x": 257, "y": 210, "width": 337, "height": 0 },
+            "wb_4_label": { "x": 433.5, "y": 192, "width": 160, "height": 36 }
+          },
+          "kinds": {
+            "wb_1": "latex",
+            "wb_3": "connector",
+            "wb_3_label": "label",
+            "wb_4": "connector"
+          }
+        },
+        {
+          "position": 8,
+          "live": ["wb_1", "wb_2", "wb_5", "wb_3", "wb_3_label", "wb_4", "wb_4_label"],
+          "extent": 562.5,
+          "view": 0,
+          "boxes": {
+            "wb_2": { "x": 100, "y": 400, "width": 300, "height": 60 },
+            "wb_3": { "x": 250, "y": 126, "width": 0, "height": 268 },
+            "wb_3_label": { "x": 258, "y": 242, "width": 160, "height": 36 },
+            "wb_4": { "x": 257, "y": 225.6, "width": 337, "height": 33.8 },
+            "wb_4_label": { "x": 433.5, "y": 224.5, "width": 160, "height": 36 }
+          },
+          "geometry": {
+            "wb_3": {
+              "shape": "stroke",
+              "stroke": { "startX": 250, "startY": 126, "endX": 250, "endY": 394, "width": 2 }
+            },
+            "wb_4": {
+              "shape": "stroke",
+              "stroke": { "startX": 257, "startY": 259.4, "endX": 594, "endY": 225.6, "width": 2 }
+            }
+          }
+        },
+        {
+          "position": 10,
+          "live": ["wb_2", "wb_5"],
+          "bindings": {},
+          "deleted": ["wb_1", "wb_3", "wb_3_label", "wb_4", "wb_4_label"],
+          "extent": 562.5,
+          "view": 0,
+          "target": { "x": 100, "y": 60, "width": 300, "height": 60 }
+        }
+      ],
+      "events": [
+        { "index": 1, "extent": 562.5, "view": 0 },
+        { "index": 2, "extent": 562.5, "view": 0 },
+        { "index": 3, "extent": 562.5, "view": 0 },
+        { "index": 4, "extent": 562.5, "view": 0 },
+        { "index": 5, "extent": 562.5, "view": 0 },
+        { "index": 7, "extent": 562.5, "view": 0 },
+        { "index": 9, "extent": 562.5, "view": 0 }
+      ],
+      "limitations": []
+    },
+    {
+      "name": "expandable format: a connector's label at its readable place, a delete that removes the connector by cascade, and a reference that names it afterwards",
+      "format": "expandable",
+      "window": { "height": 562.5 },
+      "notStorableAt": [8],
+      "actions": [
+        { "id": "e0", "type": "wb_open" },
+        {
+          "id": "e1",
+          "type": "wb_draw_latex",
+          "elementId": "wb_1",
+          "groupId": "wbg_1",
+          "latex": "x + 2 = 5",
+          "x": 100,
+          "y": 60,
+          "width": 300,
+          "height": 60
+        },
+        {
+          "id": "e2",
+          "type": "wb_draw_latex",
+          "elementId": "wb_2",
+          "groupId": "wbg_1",
+          "latex": "x = 3",
+          "x": 100,
+          "y": 300,
+          "width": 300,
+          "height": 60
+        },
+        {
+          "id": "e3",
+          "type": "wb_draw_line",
+          "elementId": "wb_3",
+          "groupId": "wbg_1",
+          "from": "wb_1",
+          "to": "wb_2",
+          "relation": "logical",
+          "label": "إذن",
+          "startX": 250,
+          "startY": 126,
+          "endX": 250,
+          "endY": 294,
+          "points": ["", "arrow"]
+        },
+        { "id": "e4", "type": "speech", "text": "من الأولى نصل إلى الثانية." },
+        {
+          "id": "e5",
+          "type": "wb_transform",
+          "elementId": "wb_2",
+          "kind": "geometric",
+          "dx": 0,
+          "dy": 100
+        },
+        { "id": "e6", "type": "speech", "text": "ننزل الناتج." },
+        { "id": "e7", "type": "wb_delete", "elementId": "wb_1" },
+        { "id": "e8", "type": "wb_refer", "elementIds": ["wb_3", "wb_2", "graph", "wb_2"] },
+        { "id": "e9", "type": "speech", "text": "يبقى الناتج." }
+      ],
+      "states": [
+        {
+          "position": 4,
+          "live": ["wb_1", "wb_2", "wb_3", "wb_3_label"],
+          "bindings": { "wb_3": { "from": "wb_1", "to": "wb_2" } },
+          "boxes": { "wb_3_label": { "x": 259, "y": 192, "width": 160, "height": 36 } },
+          "groups": { "wb_3": "wbg_1", "wb_3_label": "wbg_1" },
+          "extent": 562.5,
+          "view": 0
+        },
+        {
+          "position": 6,
+          "boxes": {
+            "wb_2": { "x": 100, "y": 400, "width": 300, "height": 60 },
+            "wb_3": { "x": 250, "y": 126, "width": 0, "height": 268 },
+            "wb_3_label": { "x": 259, "y": 242, "width": 160, "height": 36 }
+          }
+        },
+        {
+          "position": 8,
+          "live": ["wb_2"],
+          "bindings": {},
+          "deleted": ["wb_1", "wb_3", "wb_3_label"],
+          "view": 0
+        },
+        {
+          "position": 9,
+          "live": ["wb_2"],
+          "deleted": ["wb_1", "wb_3", "wb_3_label"],
+          "view": 0,
+          "target": { "x": 100, "y": 400, "width": 300, "height": 60 },
+          "eventCount": 6
+        }
+      ],
+      "events": [
+        { "index": 1, "extent": 562.5, "view": 0 },
+        { "index": 2, "extent": 562.5, "view": 0 },
+        { "index": 3, "extent": 562.5, "view": 0 },
+        { "index": 5, "extent": 562.5, "view": 0 },
+        { "index": 7, "extent": 562.5, "view": 0 },
+        {
+          "index": 8,
+          "extent": 562.5,
+          "view": 0,
+          "missing": ["wb_3", "graph"],
+          "elementIds": ["wb_2"]
+        }
+      ],
+      "limitations": []
+    },
+    {
+      "name": "a reference: the group while it fits, then the union, then the first named drawing of an unsequenced list; a reference to nothing holds",
+      "format": "expandable",
+      "window": { "height": 562.5 },
+      "actions": [
+        { "id": "f0", "type": "wb_open" },
+        {
+          "id": "f1",
+          "type": "wb_draw_text",
+          "elementId": "wb_1",
+          "groupId": "wbg_1",
+          "content": "التعريف",
+          "x": 60,
+          "y": 40,
+          "width": 400,
+          "height": 60
+        },
+        {
+          "id": "f2",
+          "type": "wb_draw_text",
+          "elementId": "wb_2",
+          "groupId": "wbg_1",
+          "content": "المثال",
+          "x": 60,
+          "y": 300,
+          "width": 400,
+          "height": 60
+        },
+        { "id": "f3", "type": "speech", "text": "التعريف والمثال." },
+        {
+          "id": "f4",
+          "type": "wb_draw_text",
+          "elementId": "wb_4",
+          "groupId": "wbg_2",
+          "content": "تمرين",
+          "x": 60,
+          "y": 1200,
+          "width": 400,
+          "height": 60
+        },
+        { "id": "f5", "type": "speech", "text": "وهذا تمرين." },
+        { "id": "f6", "type": "wb_refer", "elementIds": ["wb_2"] },
+        { "id": "f7", "type": "speech", "text": "نعود إلى المثال." },
+        {
+          "id": "f8",
+          "type": "wb_draw_text",
+          "elementId": "wb_3",
+          "groupId": "wbg_1",
+          "content": "ملاحظة",
+          "x": 60,
+          "y": 700,
+          "width": 400,
+          "height": 60
+        },
+        { "id": "f9", "type": "speech", "text": "ونضيف ملاحظة." },
+        { "id": "f10", "type": "wb_refer", "elementIds": ["wb_1"] },
+        { "id": "f11", "type": "speech", "text": "تذكّر التعريف." },
+        { "id": "f12", "type": "wb_refer", "elementIds": ["wb_1", "wb_3"] },
+        { "id": "f13", "type": "speech", "text": "التعريف والملاحظة." },
+        { "id": "f14", "type": "wb_refer", "elementIds": ["wb_4", "wb_1"] },
+        { "id": "f15", "type": "speech", "text": "التمرين والتعريف." },
+        { "id": "f16", "type": "wb_refer", "elementIds": ["wb_1", "wb_2"] },
+        { "id": "f17", "type": "speech", "text": "التعريف والمثال معًا." },
+        { "id": "f18", "type": "wb_refer", "elementIds": ["wb_9"] },
+        { "id": "f19", "type": "speech", "text": "وأخيرًا." }
+      ],
+      "states": [
+        {
+          "position": 6,
+          "live": ["wb_1", "wb_2", "wb_4"],
+          "extent": 1280.5,
+          "view": 718,
+          "target": { "x": 60, "y": 1200, "width": 400, "height": 60 },
+          "eventCount": 3
+        },
+        {
+          "position": 7,
+          "live": ["wb_1", "wb_2", "wb_4"],
+          "extent": 1280.5,
+          "view": 16,
+          "target": { "x": 60, "y": 40, "width": 400, "height": 320 },
+          "eventCount": 4
+        },
+        {
+          "position": 9,
+          "view": 221.5,
+          "target": { "x": 60, "y": 700, "width": 400, "height": 60 }
+        },
+        { "position": 11, "view": 16, "target": { "x": 60, "y": 40, "width": 400, "height": 60 } },
+        { "position": 13, "view": 16, "target": { "x": 60, "y": 40, "width": 400, "height": 60 } },
+        {
+          "position": 15,
+          "view": 718,
+          "target": { "x": 60, "y": 1200, "width": 400, "height": 60 }
+        },
+        { "position": 17, "view": 16, "target": { "x": 60, "y": 40, "width": 400, "height": 320 } },
+        {
+          "position": 19,
+          "live": ["wb_1", "wb_2", "wb_4", "wb_3"],
+          "extent": 1280.5,
+          "view": 16,
+          "target": { "x": 60, "y": 40, "width": 400, "height": 320 },
+          "eventCount": 10
+        }
+      ],
+      "events": [
+        { "index": 1, "extent": 562.5, "view": 0 },
+        { "index": 2, "extent": 562.5, "view": 0 },
+        { "index": 4, "extent": 1280.5, "view": 718 },
+        { "index": 6, "extent": 1280.5, "view": 16 },
+        { "index": 8, "extent": 1280.5, "view": 221.5 },
+        { "index": 10, "extent": 1280.5, "view": 16 },
+        { "index": 12, "extent": 1280.5, "view": 16, "limitation": "camera.unsequenced" },
+        { "index": 14, "extent": 1280.5, "view": 718, "limitation": "camera.unsequenced" },
+        { "index": 16, "extent": 1280.5, "view": 16 },
+        { "index": 18, "extent": 1280.5, "view": 16, "missing": ["wb_9"], "elementIds": null }
+      ],
+      "limitations": [
+        { "index": 12, "rule": "camera.unsequenced", "elementIds": ["wb_1", "wb_3"] },
+        { "index": 14, "rule": "camera.unsequenced", "elementIds": ["wb_4", "wb_1"] }
+      ],
+      "otherWindows": [
+        {
+          "window": { "height": 800 },
+          "views": [0, 0, 480.5, 16, 16, 16, 16, 480.5, 16, 16],
+          "limitations": [
+            { "index": 14, "rule": "camera.unsequenced", "elementIds": ["wb_4", "wb_1"] }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "one element higher than the window: fixed framing and the logged limitation",
+      "format": "expandable",
+      "window": { "height": 562.5 },
+      "actions": [
+        { "id": "g0", "type": "wb_open" },
+        {
+          "id": "g1",
+          "type": "wb_draw_table",
+          "elementId": "wb_1",
+          "groupId": "wbg_1",
+          "x": 60,
+          "y": 100,
+          "width": 600,
+          "height": 900,
+          "data": [
+            ["س", "ص"],
+            ["1", "2"]
+          ]
+        },
+        { "id": "g2", "type": "speech", "text": "جدول طويل." },
+        {
+          "id": "g3",
+          "type": "wb_draw_text",
+          "elementId": "wb_2",
+          "groupId": "wbg_2",
+          "content": "الخلاصة",
+          "x": 60,
+          "y": 1100,
+          "width": 400,
+          "height": 60
+        },
+        { "id": "g4", "type": "speech", "text": "الخلاصة." },
+        { "id": "g5", "type": "wb_refer", "elementIds": ["wb_1"] },
+        { "id": "g6", "type": "speech", "text": "نعود إلى الجدول." }
+      ],
+      "states": [
+        {
+          "position": 2,
+          "extent": 1020.5,
+          "view": 100,
+          "target": { "x": 60, "y": 100, "width": 600, "height": 900 }
+        },
+        { "position": 4, "extent": 1180.5, "view": 618 },
+        {
+          "position": 6,
+          "extent": 1180.5,
+          "view": 437.5,
+          "target": { "x": 60, "y": 100, "width": 600, "height": 900 }
+        }
+      ],
+      "events": [
+        { "index": 1, "extent": 1020.5, "view": 100, "limitation": "camera.oversized-element" },
+        { "index": 3, "extent": 1180.5, "view": 618 },
+        { "index": 5, "extent": 1180.5, "view": 437.5, "limitation": "camera.oversized-element" }
+      ],
+      "limitations": [
+        { "index": 1, "rule": "camera.oversized-element", "elementIds": ["wb_1"] },
+        { "index": 5, "rule": "camera.oversized-element", "elementIds": ["wb_1"] }
+      ],
+      "otherWindows": [{ "window": { "height": 1000 }, "views": [0, 180.5, 76], "limitations": [] }]
+    },
+    {
+      "name": "a tall step with a reference between two drawings: three landing moves before the next sentence, and the height reserved at the cue",
+      "format": "expandable",
+      "window": { "height": 562.5 },
+      "actions": [
+        { "id": "i0", "type": "wb_open" },
+        {
+          "id": "i1",
+          "type": "wb_draw_text",
+          "elementId": "wb_1",
+          "groupId": "wbg_1",
+          "content": "القانون",
+          "x": 60,
+          "y": 40,
+          "width": 400,
+          "height": 60
+        },
+        { "id": "i2", "type": "speech", "text": "هذا القانون." },
+        {
+          "id": "i3",
+          "type": "wb_draw_latex",
+          "elementId": "wb_2",
+          "groupId": "wbg_2",
+          "latex": "F = m a",
+          "x": 60,
+          "y": 900,
+          "width": 400,
+          "height": 80
+        },
+        { "id": "i4", "type": "wb_refer", "elementIds": ["wb_1"] },
+        {
+          "id": "i5",
+          "type": "wb_draw_latex",
+          "elementId": "wb_3",
+          "groupId": "wbg_2",
+          "latex": "F = 10",
+          "x": 60,
+          "y": 1000,
+          "width": 400,
+          "height": 80
+        },
+        { "id": "i6", "type": "speech", "text": "نكتبه، ونعود إلى القانون، ثم نعوّض." },
+        {
+          "id": "i7",
+          "type": "wb_draw_latex",
+          "elementId": "wb_4",
+          "groupId": "wbg_2",
+          "latex": "a = 2",
+          "x": 60,
+          "y": 1100,
+          "width": 400,
+          "height": 80
+        },
+        { "id": "i8", "type": "speech", "text": "والتسارع اثنان." }
+      ],
+      "lastStep": { "speechIndex": 8, "start": 7, "end": 8 },
+      "states": [
+        { "position": 3, "live": ["wb_1"], "extent": 562.5, "view": 0, "eventCount": 1 },
+        {
+          "position": 4,
+          "live": ["wb_1", "wb_2"],
+          "extent": 1100.5,
+          "view": 441.5,
+          "target": { "x": 60, "y": 900, "width": 400, "height": 80 },
+          "eventCount": 2
+        },
+        {
+          "position": 5,
+          "live": ["wb_1", "wb_2"],
+          "extent": 1100.5,
+          "view": 16,
+          "target": { "x": 60, "y": 40, "width": 400, "height": 60 },
+          "eventCount": 3
+        },
+        {
+          "position": 6,
+          "live": ["wb_1", "wb_2", "wb_3"],
+          "extent": 1100.5,
+          "view": 538,
+          "target": { "x": 60, "y": 1000, "width": 400, "height": 80 },
+          "eventCount": 4
+        },
+        {
+          "position": 7,
+          "live": ["wb_1", "wb_2", "wb_3"],
+          "extent": 1100.5,
+          "view": 538,
+          "eventCount": 4
+        },
+        {
+          "position": 9,
+          "live": ["wb_1", "wb_2", "wb_3", "wb_4"],
+          "extent": 1200.5,
+          "view": 638,
+          "eventCount": 5
+        }
+      ],
+      "events": [
+        { "index": 1, "extent": 562.5, "view": 0 },
+        { "index": 3, "extent": 1100.5, "view": 441.5 },
+        { "index": 4, "extent": 1100.5, "view": 16 },
+        { "index": 5, "extent": 1100.5, "view": 538 },
+        { "index": 7, "extent": 1200.5, "view": 638 }
+      ],
+      "limitations": []
+    },
+    {
+      "name": "a board stored before the group field: lifecycle, a slide cue that closes it, a drawing without an id, a chart, an invalid delete, a run with no speech",
+      "format": "legacy",
+      "window": { "height": 562.5 },
+      "actions": [
+        { "id": "h0", "type": "speech", "text": "مثال." },
+        { "id": "h1", "type": "wb_open" },
+        { "id": "h2", "type": "wb_draw_text", "content": "مثال", "x": 100, "y": 100 },
+        {
+          "id": "h3",
+          "type": "wb_draw_chart",
+          "elementId": "chart1",
+          "chartType": "bar",
+          "x": 500,
+          "y": 100,
+          "width": 300,
+          "height": 200,
+          "data": { "labels": ["أ"], "legends": ["ب"], "series": [[1]] }
+        },
+        { "id": "h4", "type": "speech", "text": "هذا رسم بياني." },
+        { "id": "h5", "type": "spotlight", "elementId": "el_1" },
+        { "id": "h6", "type": "speech", "text": "ننظر إلى الشريحة." },
+        {
+          "id": "h7",
+          "type": "wb_draw_text",
+          "elementId": "t2",
+          "content": "تابع",
+          "x": 100,
+          "y": 300
+        },
+        { "id": "h8", "type": "speech", "text": "نكمل." },
+        { "id": "h9", "type": "wb_delete", "elementId": "nope" },
+        { "id": "h10", "type": "wb_close" },
+        {
+          "id": "h11",
+          "type": "wb_draw_shape",
+          "elementId": "r1",
+          "shape": "rectangle",
+          "x": 10,
+          "y": 10,
+          "width": 50,
+          "height": 50
+        },
+        { "id": "h12", "type": "wb_clear" }
+      ],
+      "states": [
+        { "position": 1, "lifecycle": "closed", "live": [], "unnamed": 0 },
+        { "position": 2, "lifecycle": "open", "live": [], "unnamed": 0 },
+        {
+          "position": 5,
+          "lifecycle": "open",
+          "live": ["chart1"],
+          "unnamed": 1,
+          "extent": 562.5,
+          "boxes": { "chart1": { "x": 500, "y": 100, "width": 300, "height": 200 } },
+          "kinds": { "chart1": "other" },
+          "geometry": { "chart1": null }
+        },
+        { "position": 6, "lifecycle": "closed", "live": ["chart1"], "unnamed": 1 },
+        {
+          "position": 8,
+          "lifecycle": "open",
+          "live": ["chart1", "t2"],
+          "unnamed": 1,
+          "boxes": { "t2": { "x": 100, "y": 300, "width": 400, "height": 100 } }
+        },
+        {
+          "position": 10,
+          "lifecycle": "open",
+          "live": ["chart1", "t2"],
+          "deleted": [],
+          "unnamed": 1
+        },
+        { "position": 11, "lifecycle": "closed", "live": ["chart1", "t2"] },
+        {
+          "position": 12,
+          "lifecycle": "open",
+          "live": ["chart1", "t2", "r1"],
+          "unnamed": 1,
+          "boxes": { "r1": { "x": 10, "y": 10, "width": 50, "height": 50 } },
+          "kinds": { "r1": "other" }
+        },
+        {
+          "position": 13,
+          "lifecycle": "open",
+          "live": [],
+          "unnamed": 0,
+          "extent": 562.5,
+          "view": 0
+        }
+      ],
+      "events": [
+        { "index": 2, "extent": 562.5, "view": 0, "elementIds": [] },
+        { "index": 3, "extent": 562.5, "view": 0, "elementIds": ["chart1"] },
+        { "index": 7, "extent": 562.5, "view": 0, "elementIds": ["t2"] },
+        { "index": 9, "extent": 562.5, "view": 0, "elementIds": null },
+        { "index": 11, "extent": 562.5, "view": 0, "elementIds": ["r1"] }
+      ],
+      "limitations": []
+    }
+  ]
+}

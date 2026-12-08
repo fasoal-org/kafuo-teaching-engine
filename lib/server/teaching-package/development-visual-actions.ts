@@ -19,18 +19,25 @@
  *   (`placeAuthoredCues`); no g5.v16 scene leaves the screen with an `anchor`.
  * - V1.1 E1: a model-written `until` on a g5.v16 mark is removed by the same screen
  *   (runtime support only; no generation path writes it).
+ * - The last step, for every version: a `wb_refer` or a `groupId` the write boundary would
+ *   refuse is removed (`screenBoardContract`), so a model's slip never fails a scene.
  */
+import { boardContractIssues, isActionType } from '@openmaic/dsl';
+
 import { placeAuthoredCues } from '@/lib/choreography/authored-cues';
 import {
   isDevelopmentVisualAction,
   projectActionsFor,
 } from '@/lib/delivery/visual-action-compatibility';
+import { createLogger } from '@/lib/logger';
 import { LESSON_BUDGET_V16_TEACHING_MODEL } from '@/lib/server/teaching-package/book-coverage';
 import {
   sacredSpeechCutRefusal,
   type SacredQuote,
   type SacredSceneLike,
 } from '@/lib/server/teaching-package/sacred-text';
+
+const log = createLogger('DevelopmentVisualActions');
 
 /** The development versions that generate the DG4 additions: g5.v16 only (e-22). */
 export const DEVELOPMENT_VISUAL_MODEL_VERSIONS: ReadonlySet<string> = new Set<string>([
@@ -76,22 +83,24 @@ const NO_CAPABILITIES: ReadonlySet<string> = new Set();
  * Action already (d-12), so only generation screens them.
  */
 export const BOARD_ADDITION_FIELDS: Readonly<Record<string, readonly string[]>> = {
-  // DG4-L5 formation; DG4-L6 T4 regions; P6 RN-55 board drawing anchors.
-  wb_draw_text: ['formation', 'region', 'anchor'],
-  wb_draw_latex: ['formation', 'region', 'anchor'],
+  // DG4-L5 formation; DG4-L6 T4 regions; P6 RN-55 board drawing anchors. The expandable
+  // board: `groupId` on the five drawing types that may carry it.
+  wb_draw_text: ['formation', 'region', 'anchor', 'groupId'],
+  wb_draw_latex: ['formation', 'region', 'anchor', 'groupId'],
   // DG4-L6 T1: element-bound connectors.
-  wb_draw_line: ['from', 'to', 'relation', 'label', 'region', 'anchor'],
-  wb_draw_shape: ['region', 'anchor'],
-  wb_draw_table: ['region', 'anchor'],
+  wb_draw_line: ['from', 'to', 'relation', 'label', 'region', 'anchor', 'groupId'],
+  wb_draw_shape: ['region', 'anchor', 'groupId'],
+  wb_draw_table: ['region', 'anchor', 'groupId'],
   wb_delete: ['anchor'],
 };
 
 /**
  * DG4-L6 T3: the board verbs only the development version generates (dropped elsewhere).
+ * The expandable board adds the teaching-target reference, `wb_refer`.
  * GTP final review fix 3: both board lists are mirrored in `@openmaic/generation`
  * (`screenNonDevelopmentActions`, applied at the parse); a parity test keeps them equal.
  */
-export const BOARD_ADDITION_ACTIONS: ReadonlySet<string> = new Set(['wb_transform']);
+export const BOARD_ADDITION_ACTIONS: ReadonlySet<string> = new Set(['wb_transform', 'wb_refer']);
 
 /** One action without the board additions (`null`: not kept); the SAME object when none. */
 function withoutBoardAdditions(action: unknown): unknown {
@@ -244,11 +253,61 @@ function authoredCuesIssue(placed: ReturnType<typeof placeAuthoredCues>): SceneI
   };
 }
 
+/** The one code the contract screen logs, with the action's type and never its content. */
+export const BOARD_CONTRACT_SCREENED = 'BOARD_CONTRACT_SCREENED';
+
+/**
+ * Generation never stores what the write boundary refuses. The parser keeps a parameter it
+ * does not know, and the generation gate calls the same validator as the store, so one
+ * stray `groupId` a model writes on a speech would fail its whole scene. With the DSL's own
+ * statement of the two rules (`boardContractIssues`, which `validateAction` rejects with):
+ * a `wb_refer` that fails the rule is dropped; a `groupId` that fails it is deleted and its
+ * action is kept. Nothing else is touched, and the SAME array is returned when nothing
+ * fails.
+ */
+function screenBoardContract(actions: readonly unknown[]): unknown[] {
+  let changed = false;
+  const out: unknown[] = [];
+  for (const action of actions) {
+    const record = typeof action === 'object' && action !== null ? action : null;
+    const issues = record ? boardContractIssues(record as Record<string, unknown>) : [];
+    if (!record || issues.length === 0) {
+      out.push(action);
+      continue;
+    }
+    changed = true;
+    const type = (record as { type?: unknown }).type;
+    log.warn(`${BOARD_CONTRACT_SCREENED} type=${isActionType(type) ? type : 'unknown'}`);
+    if (issues.some((issue) => issue.field === 'elementIds')) continue;
+    const { groupId: _groupId, ...kept } = record as Record<string, unknown>;
+    out.push(kept);
+  }
+  return changed ? out : (actions as unknown[]);
+}
+
+/** What a scene's Teaching Model version may keep (the steps before the contract screen). */
+function screenedForVersion<T extends { actions: unknown[] }>(
+  scene: T,
+  model: ModelLike,
+  options: DevelopmentScreenOptions,
+): T {
+  if (allowsDevelopmentVisualActions(model)) {
+    return splitAtCueSelectable(model) ? withAuthoredCuesPlaced(scene, options) : scene;
+  }
+  const visual = scene.actions.some(isDevelopmentVisualAction)
+    ? projectActionsFor(scene.actions, NO_CAPABILITIES)
+    : scene.actions;
+  const actions = screenBoardAdditions(visual);
+  if (actions === scene.actions) return scene;
+  return { ...scene, actions } as T;
+}
+
 /**
  * A generated scene as its version may keep it: for a version outside the set, every
  * DG4 addition is removed (the same projection a client without capabilities receives),
- * and so is every lecture board addition (G-9: `formation`, the connector fields, `region`
- * and the `wb_transform` verb). The SAME object when nothing
+ * and so is every lecture board addition (G-9: `formation`, the connector fields, `region`,
+ * `groupId`, and the `wb_transform` and `wb_refer` verbs). The last step, for every
+ * version, is the contract screen (`screenBoardContract`). The SAME object when nothing
  * is removed, so today's scenes pass through untouched.
  */
 export function screenDevelopmentVisualActions<T extends { actions?: unknown }>(
@@ -257,13 +316,19 @@ export function screenDevelopmentVisualActions<T extends { actions?: unknown }>(
   options: DevelopmentScreenOptions = {},
 ): T {
   if (!Array.isArray(scene.actions)) return scene;
-  if (allowsDevelopmentVisualActions(model)) {
-    return splitAtCueSelectable(model) ? withAuthoredCuesPlaced(scene, options) : scene;
-  }
-  const visual = scene.actions.some(isDevelopmentVisualAction)
-    ? projectActionsFor(scene.actions as unknown[], NO_CAPABILITIES)
-    : (scene.actions as unknown[]);
-  const actions = screenBoardAdditions(visual);
+  return screenBoardContractOf(
+    screenedForVersion(scene as T & { actions: unknown[] }, model, options),
+  );
+}
+
+/**
+ * The contract screen alone (`screenBoardContract`), for a generation site whose scene
+ * takes no other step of {@link screenDevelopmentVisualActions}: a regenerated quiz. The
+ * SAME object when nothing fails.
+ */
+export function screenBoardContractOf<T extends { actions?: unknown }>(scene: T): T {
+  if (!Array.isArray(scene.actions)) return scene;
+  const actions = screenBoardContract(scene.actions);
   if (actions === scene.actions) return scene;
   return { ...scene, actions } as T;
 }

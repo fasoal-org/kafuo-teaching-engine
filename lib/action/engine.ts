@@ -40,7 +40,14 @@ import type {
   RevealAction,
 } from '@/lib/types/action';
 import type { CodeLine, PPTElement, PPTVideoElement } from '@openmaic/dsl';
-import { BOARD_CONNECTOR_RELATIONS, boardConnectorEndpoints, type BoardBox } from '@openmaic/dsl';
+import {
+  BOARD_CONNECTOR_LABEL_SIZE,
+  BOARD_CONNECTOR_RELATIONS,
+  BOARD_ELEMENT_ID,
+  boardConnectorEndpoints,
+  boardConnectorLabelBox,
+  type BoardBox,
+} from '@openmaic/dsl';
 import { applyLectureMark, resetLectureMarks } from '@/lib/store/lecture-marks';
 import {
   resolveVideoMediaForElement,
@@ -171,9 +178,6 @@ function finiteGeometry(action: object, required: string[], optional: string[] =
   );
 }
 
-/** GTP DG4-L6 T5: a lecture board element the guard minted (`wb_N`). */
-const LECTURE_ELEMENT_ID = /^wb_\d+$/;
-const CONNECTOR_LABEL_WIDTH = 160;
 /** GTP DG4-L6 T1: the id of a connector's label element (owned by the connector). */
 const connectorLabelId = (elementId: string): string => `${elementId}_label`;
 
@@ -224,12 +228,13 @@ function linePlacement(segment: LineSegment): {
   };
 }
 
-/** GTP DG4-L6 T1: a connector label's place, beside the connector's midpoint. */
+/**
+ * GTP DG4-L6 T1: a connector label's place, beside the connector's midpoint (the shared
+ * placement of `@openmaic/dsl`, `boardConnectorLabelBox`).
+ */
 function connectorLabelPlace(segment: LineSegment): { left: number; top: number } {
-  return {
-    left: Math.min((segment.startX + segment.endX) / 2 + 8, 1000 - CONNECTOR_LABEL_WIDTH),
-    top: Math.max((segment.startY + segment.endY) / 2 - 18, 0),
-  };
+  const box = boardConnectorLabelBox(segment);
+  return { left: box.x, top: box.y };
 }
 
 /** A drawn line element's segment in board coordinates, or null. */
@@ -1426,8 +1431,8 @@ export class ActionEngine {
         type: 'text',
         content: `<p style="font-size: 18px;">${escapeBoardText(action.label.trim())}</p>`,
         ...connectorLabelPlace(action),
-        width: CONNECTOR_LABEL_WIDTH,
-        height: 36,
+        width: BOARD_CONNECTOR_LABEL_SIZE.width,
+        height: BOARD_CONNECTOR_LABEL_SIZE.height,
         rotate: 0,
         defaultFontName: 'Microsoft YaHei',
         defaultColor: colourOr(action.color, '#333333'),
@@ -1581,7 +1586,7 @@ export class ActionEngine {
         for (const erased of erasedIds) {
           board.remove(erased);
           // A guard-minted connector owns its label element.
-          if (LECTURE_ELEMENT_ID.test(erased) && board.find(connectorLabelId(erased))) {
+          if (BOARD_ELEMENT_ID.test(erased) && board.find(connectorLabelId(erased))) {
             board.remove(connectorLabelId(erased));
           }
         }

@@ -52,6 +52,15 @@ const ANCHORABLE_TYPES: ReadonlySet<string> = new Set([
   ...BOARD_ANCHORABLE_TYPES,
 ]);
 
+/**
+ * The teaching-target reference. It is not anchorable and never carries an anchor of its
+ * own: an anchor at a new boundary would split the speech into one more part, and so one
+ * more clip. It is transparent to the placement of the other anchors, and it follows the
+ * anchored board operation stored before it to that operation's cut (see
+ * {@link placeAuthoredCues}), so stored order is kept and no speech part is added.
+ */
+const REFERENCE_TYPE = 'wb_refer';
+
 export type AuthoredCueDropReason =
   | 'malformed'
   | 'no_following_speech'
@@ -143,7 +152,12 @@ export function placeAuthoredCues(
     // and later board cues ONLY when board drawing order is preserved (verified below).
     const isBoard = BOARD_ANCHORABLE_TYPES.has(action.type);
     const allowedBetween = isBoard ? ANCHORABLE_TYPES : OVERLAY_ANCHORABLE_TYPES;
-    if (actions.slice(index + 1, speechIndex).some((between) => !allowedBetween.has(between.type)))
+    // A reference between the action and its speech does not count.
+    if (
+      actions
+        .slice(index + 1, speechIndex)
+        .some((between) => between.type !== REFERENCE_TYPE && !allowedBetween.has(between.type))
+    )
       return drop(action, 'not_next_to_speech');
     const previous = actions
       .slice(0, speechIndex)
@@ -186,11 +200,36 @@ export function placeAuthoredCues(
     }
   }
 
+  // A reference takes the resolved cut of the nearest anchorable board operation stored
+  // before it (other references skipped) when that operation's anchor was placed; otherwise
+  // it stays at the start of the sentence. The splitter moves the actions of one boundary
+  // in list order, so the reference lands right after that operation. This runs after the
+  // order rule above, which may still take a placed anchor away.
+  const following = new Set<Action>();
+  resolved.forEach((action, index) => {
+    if (action.type !== REFERENCE_TYPE) return;
+    let lead = index - 1;
+    while (lead >= 0 && actions[lead]!.type === REFERENCE_TYPE) lead -= 1;
+    if (!boardMeta.has(lead)) return;
+    const follower = {
+      ...action,
+      anchor: (resolved[lead] as { anchor?: unknown }).anchor,
+    } as Action;
+    resolved[index] = follower;
+    following.add(follower);
+  });
+
   const out = splitSpeechAtCues(resolved);
-  for (const skip of out.skipped) dropped.push({ actionId: skip.actionId, reason: skip.reason });
+  // A reference is not an authored cue: it is neither counted as placed nor reported.
+  const referenceIds = new Set([...following].map((action) => action.id));
+  let unmovedReferences = 0;
+  for (const skip of out.skipped) {
+    if (referenceIds.has(skip.actionId)) unmovedReferences += 1;
+    else dropped.push({ actionId: skip.actionId, reason: skip.reason });
+  }
   return {
     actions: out.actions.map((action) => ('anchor' in action ? withoutAnchor(action) : action)),
-    split: out.movedCues,
+    split: out.movedCues - (following.size - unmovedReferences),
     dropped,
   };
 }

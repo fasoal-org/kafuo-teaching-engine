@@ -26,17 +26,20 @@ export const NON_DEVELOPMENT_DROPPED_ACTIONS: readonly string[] = [
   'pause',
   'activity',
   'wb_transform',
+  // The expandable board: a teaching-target reference.
+  'wb_refer',
 ];
 
 /** The fields only a development version generates, per action type (stripped elsewhere). */
 export const NON_DEVELOPMENT_STRIPPED_FIELDS: Readonly<Record<string, readonly string[]>> = {
   spotlight: ['target', 'anchor'],
   laser: ['target', 'anchor'],
-  wb_draw_text: ['formation', 'region', 'anchor'],
-  wb_draw_latex: ['formation', 'region', 'anchor'],
-  wb_draw_line: ['from', 'to', 'relation', 'label', 'region', 'anchor'],
-  wb_draw_shape: ['region', 'anchor'],
-  wb_draw_table: ['region', 'anchor'],
+  // The expandable board: `groupId` on the five drawing types that may carry it.
+  wb_draw_text: ['formation', 'region', 'anchor', 'groupId'],
+  wb_draw_latex: ['formation', 'region', 'anchor', 'groupId'],
+  wb_draw_line: ['from', 'to', 'relation', 'label', 'region', 'anchor', 'groupId'],
+  wb_draw_shape: ['region', 'anchor', 'groupId'],
+  wb_draw_table: ['region', 'anchor', 'groupId'],
   wb_delete: ['anchor'],
 };
 
@@ -58,6 +61,12 @@ function screenAction(action: unknown): unknown {
   if (fields && fields.some((field) => field in next)) {
     next = { ...next };
     for (const field of fields) delete next[field];
+  }
+  // G-9's last step removes a `groupId` the document write boundary refuses. The five
+  // drawing types lose the field above, so that is any `groupId` still on an action.
+  if (next.groupId !== undefined) {
+    next = { ...next };
+    delete next.groupId;
   }
   if (action.type === 'speech' && isRecord(next.audioProvenance)) {
     const provenance = next.audioProvenance;

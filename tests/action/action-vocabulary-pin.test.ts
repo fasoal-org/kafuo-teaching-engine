@@ -64,12 +64,21 @@ const CANONICAL_ACTION_TYPES = [
   // GTP DG4-L6 T3 (W5-8): appended, never reordered; a lecture board verb only g5.v16
   // generates (G-9 drops it elsewhere; learner reads and the export drop every wb_*).
   'wb_transform',
+  // The expandable board's teaching-target reference: appended, never reordered; no
+  // generation call asks for it yet, G-9 drops it elsewhere, and it is a wb_* like the rest.
+  'wb_refer',
 ] as const;
 
+/**
+ * The members that are in neither behavior set, each one a stated decision. `wb_refer` is a
+ * board action, not a slide effect, and it never makes playback wait.
+ */
+const NEITHER_FIRE_AND_FORGET_NOR_SYNC = ['wb_refer'] as const;
+
 describe('W6.1 — the canonical Action vocabulary is pinned at the source', () => {
-  it('ACTION_TYPES holds exactly the 26 members, in order', () => {
+  it('ACTION_TYPES holds exactly the 27 members, in order', () => {
     expect([...ACTION_TYPES]).toEqual([...CANONICAL_ACTION_TYPES]);
-    expect(ACTION_TYPES).toHaveLength(26);
+    expect(ACTION_TYPES).toHaveLength(27);
   });
 
   it('the three behavior sets hold their exact members (no silent reclassification)', () => {
@@ -101,13 +110,18 @@ describe('W6.1 — the canonical Action vocabulary is pinned at the source', () 
       // GTP DG4-L6 T3: lands like a drawing.
       'wb_transform',
     ]);
-    // Fire-and-forget and sync partition the vocabulary exactly — a new member
-    // that lands in neither (or both) is a classification change, not an
-    // addition.
-    expect([...FIRE_AND_FORGET_ACTIONS, ...SYNC_ACTIONS].sort()).toEqual(
-      [...CANONICAL_ACTION_TYPES].slice().sort(),
-    );
+    // Fire-and-forget, sync and the stated exceptions partition the vocabulary
+    // exactly — a new member that lands in none of them (or in two) is a
+    // classification change, not an addition.
+    expect(
+      [...FIRE_AND_FORGET_ACTIONS, ...SYNC_ACTIONS, ...NEITHER_FIRE_AND_FORGET_NOR_SYNC].sort(),
+    ).toEqual([...CANONICAL_ACTION_TYPES].slice().sort());
     expect(FIRE_AND_FORGET_ACTIONS.every((type) => !SYNC_ACTIONS.includes(type))).toBe(true);
+    expect(
+      NEITHER_FIRE_AND_FORGET_NOR_SYNC.every(
+        (type) => !SYNC_ACTIONS.includes(type) && !FIRE_AND_FORGET_ACTIONS.includes(type),
+      ),
+    ).toBe(true);
     // Slide-only is a subset restriction, never an expansion.
     expect(SLIDE_ONLY_ACTIONS.every((type) => FIRE_AND_FORGET_ACTIONS.includes(type))).toBe(true);
   });

@@ -74,6 +74,7 @@ import {
   type SceneAuthorityInputs,
 } from '@/lib/server/teaching-package/assessment-authority';
 import {
+  screenBoardContractOf,
   screenDevelopmentVisualActions,
   type DevelopmentScreenOptions,
 } from '@/lib/server/teaching-package/development-visual-actions';
@@ -1954,6 +1955,10 @@ async function regenerateQuizScene(
       : {}),
   } as AppScene;
   candidate = learnerFirstNormalized(input, candidate);
+  // A quiz takes no other step of the development screen. What the write boundary would
+  // refuse of a model's own writing is removed before the Action gate below, and before
+  // the baseline stamp, so the stamp covers the kept actions.
+  candidate = screenBoardContractOf(candidate);
   if (input.governed) {
     const stamped = buildSceneAlignmentBaseline(candidate, { origin: 'generation', now: now() });
     if (stamped) candidate = { ...candidate, alignmentBaseline: stamped };

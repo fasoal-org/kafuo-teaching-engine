@@ -20,8 +20,9 @@ import {
 
 describe('DG5 interactive actions in the DSL', () => {
   it('appends pause and activity to the vocabulary as blocking (sync) actions', () => {
-    // GTP DG4-L6 appended `wb_transform` after them (never reordered).
-    expect(ACTION_TYPES.slice(-3, -1)).toEqual(['pause', 'activity']);
+    // GTP DG4-L6 appended `wb_transform` after them, then the expandable board `wb_refer`
+    // (never reordered).
+    expect(ACTION_TYPES.slice(-4, -2)).toEqual(['pause', 'activity']);
     expect(isActionType('pause')).toBe(true);
     expect(isActionType('activity')).toBe(true);
     expect(SYNC_ACTIONS.slice(-3, -1)).toEqual(['pause', 'activity']);

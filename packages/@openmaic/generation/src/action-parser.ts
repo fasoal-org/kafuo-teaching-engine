@@ -34,6 +34,13 @@ export type ScientificIssueCategory = (typeof SCIENTIFIC_ISSUE_CATEGORIES)[numbe
 
 const SCIENTIFIC_ISSUE_CATEGORY_SET: ReadonlySet<string> = new Set(SCIENTIFIC_ISSUE_CATEGORIES);
 
+/**
+ * Action types a generation call gets only when its `allowedActions` names them. No call
+ * names `wb_refer` yet, so a teaching-target reference a model writes unasked never
+ * reaches the board guard or a stored scene.
+ */
+const ASKED_BY_NAME_ONLY: ReadonlySet<string> = new Set(['wb_refer']);
+
 const REPORT_TEXT_MAX = 2_000;
 const REPORT_EVIDENCE_MAX = 1_200;
 const REPORT_ID_MAX = 200;
@@ -234,7 +241,12 @@ export function parseActionsAndReportsFromStructuredOutput(
         // so it is dropped here, at the boundary where model output first becomes
         // an `Action`. A stable code only in the log — never the model's type name or the
         // action's content (lecture whiteboard plan rev 4 §5.11).
-        if (!isActionType(actionName)) {
+        // A type a call gets only by name (`ASKED_BY_NAME_ONLY`) is dropped the same way
+        // when the model writes it unasked, as it was while the DSL did not know it.
+        if (
+          !isActionType(actionName) ||
+          (ASKED_BY_NAME_ONLY.has(actionName) && !allowedActions?.includes(actionName))
+        ) {
           log.warn('[Action parser] ACTION_TYPE_UNKNOWN: dropped one action item');
           continue;
         }

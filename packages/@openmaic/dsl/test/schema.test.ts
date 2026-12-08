@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import Ajv from 'ajv';
-import { validateAction } from '@openmaic/dsl';
+import { BOARD_ELEMENT_ID, BOARD_GROUP_ID, validateAction } from '@openmaic/dsl';
 // JS codegen helper (the build-only generator); vitest/esbuild resolves it at
 // runtime and tsc infers its exports via allowJs.
 import { generateSchema } from '../scripts/gen-schema.mjs';
@@ -136,6 +136,73 @@ describe('generated JSON Schema — Action', () => {
   });
   it('rejects an action missing its required discriminated fields', () => {
     expect(v({ id: 'a', type: 'spotlight' /* missing elementId */ })).toBe(false);
+  });
+});
+
+describe('generated JSON Schema — the lecture board additions', () => {
+  // The generator carries `@pattern` and `@minItems` from the annotations on the types, so
+  // the schema states the canonical form validateAction enforces (`boardContractIssues`).
+  const v = validator('Action');
+  const definitions = (schemas.Action as GeneratedSchema).definitions;
+  const text = { id: 'd', type: 'wb_draw_text', content: 'x', x: 40, y: 60 };
+
+  it('states the two id patterns and the minimum length, the same as the validator', () => {
+    expect(definitions.BoardElementId).toMatchObject({ type: 'string', pattern: '^wb_\\d+$' });
+    expect(definitions.BoardGroupId).toMatchObject({ type: 'string', pattern: '^wbg_\\d+$' });
+    expect(definitions.BoardElementId).toMatchObject({ pattern: BOARD_ELEMENT_ID.source });
+    expect(definitions.BoardGroupId).toMatchObject({ pattern: BOARD_GROUP_ID.source });
+    expect(definitions.WbReferAction!.properties!.elementIds).toMatchObject({
+      type: 'array',
+      minItems: 1,
+      items: { $ref: '#/definitions/BoardElementId' },
+    });
+    for (const name of [
+      'WbDrawTextAction',
+      'WbDrawShapeAction',
+      'WbDrawLatexAction',
+      'WbDrawTableAction',
+      'WbDrawLineAction',
+    ]) {
+      expect(definitions[name]!.properties!.groupId, name).toMatchObject({
+        $ref: '#/definitions/BoardGroupId',
+      });
+    }
+    // No other action declares the field, and no action accepts an undeclared one.
+    for (const name of ['SpeechAction', 'WbTransformAction', 'WbDeleteAction', 'WbReferAction']) {
+      expect(definitions[name]!.properties!.groupId, name).toBeUndefined();
+      expect(definitions[name]!.additionalProperties, name).toBe(false);
+    }
+    expect(definitions.WbDrawChartAction!.properties!.groupId).toBeUndefined();
+  });
+
+  it.each([
+    ['wb_refer with ["wb_3"]', { id: 'r', type: 'wb_refer', elementIds: ['wb_3'] }, true],
+    ['wb_refer with two ids', { id: 'r', type: 'wb_refer', elementIds: ['wb_1', 'wb_2'] }, true],
+    ['wb_refer with no elementIds', { id: 'r', type: 'wb_refer' }, false],
+    ['wb_refer with a string', { id: 'r', type: 'wb_refer', elementIds: 'wb_1' }, false],
+    ['wb_refer with []', { id: 'r', type: 'wb_refer', elementIds: [] }, false],
+    ['wb_refer with [""]', { id: 'r', type: 'wb_refer', elementIds: [''] }, false],
+    ['wb_refer with ["graph"]', { id: 'r', type: 'wb_refer', elementIds: ['graph'] }, false],
+    ['wb_refer with a number', { id: 'r', type: 'wb_refer', elementIds: ['wb_1', 7] }, false],
+    ['wb_refer with a group id', { id: 'r', type: 'wb_refer', elementIds: ['wbg_1'] }, false],
+    ['a drawing with groupId "wbg_1"', { ...text, groupId: 'wbg_1' }, true],
+    ['a drawing with no groupId', text, true],
+    ['a drawing with groupId ""', { ...text, groupId: '' }, false],
+    ['a drawing with groupId "graph"', { ...text, groupId: 'graph' }, false],
+    ['a drawing with groupId "wbg_"', { ...text, groupId: 'wbg_' }, false],
+    ['a drawing with groupId "wbg_1a"', { ...text, groupId: 'wbg_1a' }, false],
+    ['a drawing with groupId 7', { ...text, groupId: 7 }, false],
+    ['a drawing with groupId null', { ...text, groupId: null }, false],
+    ['a speech with groupId', { id: 's', type: 'speech', text: 'x', groupId: 'wbg_1' }, false],
+    ['a wb_open with groupId', { id: 'o', type: 'wb_open', groupId: 'wbg_1' }, false],
+    [
+      'a wb_refer with groupId',
+      { id: 'r', type: 'wb_refer', elementIds: ['wb_1'], groupId: 'wbg_1' },
+      false,
+    ],
+  ])('the schema and validateAction agree: %s', (_name, action, valid) => {
+    expect(v(action)).toBe(valid);
+    expect(validateAction(action).valid).toBe(valid);
   });
 });
 
@@ -404,6 +471,11 @@ describe('validateAction variant fields stay in lockstep with the Action schema'
     object: 's',
     array: {},
   };
+  // A required field whose canonical form validateAction checks beyond its kind: the
+  // kind table tests the container only, and the schema states the rest (below).
+  const CANONICAL: Record<string, Record<string, unknown>> = {
+    wb_refer: { elementIds: ['wb_1'] },
+  };
   const paths = (doc: unknown) => {
     const r = validateAction(doc);
     return r.valid ? [] : r.errors.map((e) => e.path);
@@ -418,7 +490,9 @@ describe('validateAction variant fields stay in lockstep with the Action schema'
     const kinds = Object.fromEntries(required.map((f) => [f, def.properties?.[f]?.type]));
 
     it(`validateAction accepts a fully-typed ${type} (no over-listing)`, () => {
-      const good = Object.fromEntries(required.map((f) => [f, GOOD[kinds[f] ?? 'string']]));
+      const good = Object.fromEntries(
+        required.map((f) => [f, CANONICAL[type]?.[f] ?? GOOD[kinds[f] ?? 'string']]),
+      );
       expect(validateAction({ id: 'a', type, ...good })).toEqual({ valid: true });
     });
 
