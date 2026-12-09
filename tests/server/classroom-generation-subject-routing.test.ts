@@ -1088,11 +1088,9 @@ describe('generateClassroom on the subject route (Kafuo R1 P4)', () => {
       expect(persistedStage()).not.toHaveProperty('ttsRoute');
     });
 
-    it('stamps the teaching mode the lesson is made in (WB-C01); without one the Stage has none', async () => {
-      for (const teachingMode of ['whiteboard', 'slide'] as const) {
-        await generate({ subjectCode: 'MATH', language: 'en', teachingMode });
-        expect(persistedStage()).toMatchObject({ subjectCode: 'MATH', teachingMode });
-      }
+    it('stamps Slide-Based mode; without a mode the Stage has none (WB-C01)', async () => {
+      await generate({ subjectCode: 'MATH', language: 'en', teachingMode: 'slide' });
+      expect(persistedStage()).toMatchObject({ subjectCode: 'MATH', teachingMode: 'slide' });
       await generate({ subjectCode: 'MATH', language: 'en' });
       expect(persistedStage()).not.toHaveProperty('teachingMode');
     });

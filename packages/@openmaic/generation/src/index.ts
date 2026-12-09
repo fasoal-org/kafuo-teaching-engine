@@ -4,6 +4,7 @@ export type {
   GeneratedSlideData,
   GenerationResult,
   SceneGenerationContext,
+  WhiteboardWriterBoardObject,
   TaughtPageNote,
 } from './pipeline-types.js';
 
@@ -182,6 +183,7 @@ export {
 } from './slide-layout.js';
 export {
   OUTLINE_SLIDE_SEMANTICS_ERROR,
+  OUTLINE_EPISODE_SEMANTICS_ERROR,
   OUTLINE_SLIDE_TYPES,
   formatOutlineSemanticsIssues,
   slideSemanticsFromOutline,

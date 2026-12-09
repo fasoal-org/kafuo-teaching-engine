@@ -1,18 +1,16 @@
 /**
- * The approved textbook text a teaching slide is grounded in, for its content
- * and narration prompts.
+ * The approved textbook text a teaching scene cites, for its content and narration prompts.
  *
  * The outline already names the Content Units each slide teaches
  * (`sourceContentUnitIds`); without this, Scene generation saw only the
  * outline's title, key points and planner note, so definitions, reasoning and
  * worked-example steps could be lost between the textbook and the slide.
  *
- * - Only the units THIS slide cites, in the order it cites them — never the
- *   whole lesson, never a unit another slide cites.
- * - Only teaching slides: a check or practice slide keeps its answer boundary
- *   (its source would hand the model the solution it must not reveal), and an
+ * - Cited units, in the order this scene names them.
+ * - A check or practice scene keeps its answer boundary
+ *   (its source could hand the model a solution to withhold), and an
  *   introduction or recap does not need the full text.
- * - Bounded: at most {@link MAX_SCENE_SOURCE_CHARS} characters per slide. A
+ * - Bounded: at most {@link MAX_SCENE_SOURCE_CHARS} characters per scene. A
  *   cut is stated in the prompt and reported to the caller — never silent.
  * - Unit titles only by default. SCI-02 can attach internal citations to
  *   the source sections whose text the model actually receives.
@@ -30,10 +28,10 @@ export interface SourceUnitText {
   contentRevisionId?: string | null;
 }
 
-/** Per-slide budget for source text (characters), shared by content and narration. */
+/** Per-scene budget for source text (characters), shared by content and narration. */
 export const MAX_SCENE_SOURCE_CHARS = 12_000;
 
-/** Slide roles that teach their cited units; a slide with no role yet also qualifies. */
+/** Roles that teach their cited units; an outline with no role yet also qualifies. */
 const SOURCE_CONTEXT_ROLES: ReadonlySet<string> = new Set([
   'explanation',
   'example',
@@ -57,12 +55,14 @@ const NONE: SceneSourceContext = {
 };
 
 export function buildSceneSourceContext(
-  outline: Pick<SceneOutline, 'type' | 'contentRole' | 'sourceContentUnitIds'>,
+  outline: Pick<SceneOutline, 'type' | 'contentRole' | 'teachingRole' | 'sourceContentUnitIds'>,
   sourceUnits: readonly SourceUnitText[] | undefined,
   options: { allowSummary?: boolean; includeCitations?: boolean } = {},
 ): SceneSourceContext {
-  if (!sourceUnits?.length || outline.type !== 'slide') return NONE;
-  const role = outline.contentRole;
+  if (!sourceUnits?.length || (outline.type !== 'slide' && outline.type !== 'whiteboard-episode')) {
+    return NONE;
+  }
+  const role = outline.type === 'whiteboard-episode' ? outline.teachingRole : outline.contentRole;
   if (role && !SOURCE_CONTEXT_ROLES.has(role) && !(options.allowSummary && role === 'summary')) {
     return NONE;
   }

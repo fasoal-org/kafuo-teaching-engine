@@ -507,6 +507,13 @@ async function runKafuoAttempt(
   onProgress: (progress: ClassroomGenerationProgress) => Promise<void>,
   resume: GenerationCheckpoint | null = null,
 ): Promise<void> {
+  const teachingMode = resolvedTeachingModeOf(kafuo.teachingMode);
+  if (teachingMode === 'whiteboard' && !isDevelopmentTeachingModel(kafuo.teachingModel)) {
+    throw new TeachingPackageError(
+      'SCENE_RUNTIME_UNAVAILABLE',
+      'Whiteboard-Only generation requires the development Teaching Model',
+    );
+  }
   // Kafuo Release 1 defers generated games. The generate and resume routes
   // refuse a game-bearing flow first; re-asserted here so no path reaches
   // generation with one. A refusal fails the attempt with its own code.
@@ -978,6 +985,7 @@ async function runKafuoAttempt(
     sourceUnitPromptText(unit, { sacredExerciseUnitIds, learnerFirst, language: kafuo.language });
   /** The book-coverage repair's context (g5.v7 gaps; lesson 2-5's missing examples). */
   const coverageRepairContext = (): BookCoverageRepairContext => ({
+    ...(teachingMode === 'whiteboard' ? { teachingMode } : {}),
     book: coverageBook!,
     flow: kafuo.teachingFlow,
     units: retainableContentUnits({
@@ -1170,7 +1178,6 @@ async function runKafuoAttempt(
   }
   // Whiteboard Teaching Mode plan v1.2 S1 (WB-C01): the mode used, when admission knows it.
   // No mode, or an `automatic` not yet resolved (PPD-08), gives none.
-  const teachingMode = resolvedTeachingModeOf(kafuo.teachingMode);
   const execution: GenerationExecutionInput = {
     requirement: kafuo.normalizedContentResource
       ? `${requirement}${lessonParts}${exerciseBlock}\n\nFor every outline, return a non-empty machine-readable sourceContentUnitIds array copied exactly from the [[CONTENT_UNIT]] identifiers in the authoritative normalized source.${withheldVisualsNote}`

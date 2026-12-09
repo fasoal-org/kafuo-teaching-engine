@@ -595,7 +595,12 @@ describe('teaching package generation runner — Kafuo Layer B', () => {
 
   describe('teachingMode (Whiteboard Teaching Mode plan v1.2 S1, WB-C01)', () => {
     /** A Kafuo wire for one learning item, parsed and built exactly as the generate route does. */
-    async function modeRequest(itemId: string, requestId: string, teachingMode?: unknown) {
+    async function modeRequest(
+      itemId: string,
+      requestId: string,
+      teachingMode?: unknown,
+      version = 'g5.v1',
+    ) {
       const { buildKafuoStartRequest, parseKafuoGenerationRequest } =
         await import('@/lib/server/teaching-package/kafuo-request');
       const { request, aggregate } = parseKafuoGenerationRequest({
@@ -613,7 +618,7 @@ describe('teaching package generation runner — Kafuo Layer B', () => {
           language: 'ar',
         },
         learningObjectives: [{ objectiveRef: 'o1', snapshot: { statement: 's' } }],
-        teachingModel: { key: 'g5', version: 'g5.v1', flow: FLOW },
+        teachingModel: { key: 'g5', version, flow: FLOW },
         contentResource: {
           id: 'cs-1',
           url: 'https://r2.example.test/lesson.pdf?sig=abc',
@@ -625,9 +630,14 @@ describe('teaching package generation runner — Kafuo Layer B', () => {
       return buildKafuoStartRequest(request, aggregate);
     }
 
-    async function admit(itemId: string, requestId: string, teachingMode?: unknown) {
+    async function admit(
+      itemId: string,
+      requestId: string,
+      teachingMode?: unknown,
+      version?: string,
+    ) {
       const { startGenerationAttempt } = await import('@/lib/server/teaching-package/generation');
-      const { start, kafuo } = await modeRequest(itemId, requestId, teachingMode);
+      const { start, kafuo } = await modeRequest(itemId, requestId, teachingMode, version);
       return { ...(await startGenerationAttempt(txPool(), start)), kafuo };
     }
 
@@ -700,14 +710,17 @@ describe('teaching package generation runner — Kafuo Layer B', () => {
         ['automatic', null],
         [undefined, null],
       ] as const) {
-        const started = await admit(`li-mode-${randomUUID()}`, `kafuo-mode-${randomUUID()}`, mode);
+        const started = await admit(
+          `li-mode-${randomUUID()}`, `kafuo-mode-${randomUUID()}`, mode,
+          mode === 'whiteboard' ? 'g5.v16' : undefined,
+        );
         await runner.runGenerationAttempt(started.attempt.id, started.execution, started.kafuo);
         const bound = (await readAttemptById(qp(), started.attempt.id))!;
         expect(bound.status).toBe('succeeded');
         expect(await versionModeOf(bound.versionId!)).toBe(marked);
-        // Every version read stays byte-identical: the mark is not a version field.
         const version = (await readVersion(qp(), bound.versionId!, { tenantId: 'tenant-k' }))!;
-        expect(version).not.toHaveProperty('teachingMode');
+        if (marked === null) expect(version).not.toHaveProperty('teachingMode');
+        else expect(version.teachingMode).toBe(marked);
       }
     });
 
@@ -719,7 +732,10 @@ describe('teaching package generation runner — Kafuo Layer B', () => {
         ['automatic', undefined],
         [undefined, undefined],
       ] as const) {
-        const started = await admit(`li-mode-${randomUUID()}`, `kafuo-mode-${randomUUID()}`, mode);
+        const started = await admit(
+          `li-mode-${randomUUID()}`, `kafuo-mode-${randomUUID()}`, mode,
+          mode === 'whiteboard' ? 'g5.v16' : undefined,
+        );
         mocks.generateClassroom.mockClear();
         await runner.runGenerationAttempt(started.attempt.id, started.execution, started.kafuo);
         const input = mocks.generateClassroom.mock.calls[0]![0] as Record<string, unknown>;
@@ -728,12 +744,24 @@ describe('teaching package generation runner — Kafuo Layer B', () => {
       }
     });
 
+    it('fails an older model’s Whiteboard-Only attempt before acquiring the content resource', async () => {
+      const { readAttemptById } = await import('@/lib/persistence/teaching-package');
+      const runner = await freshModules();
+      const started = await admit(`li-mode-${randomUUID()}`, `kafuo-mode-${randomUUID()}`, 'whiteboard');
+      await runner.runGenerationAttempt(started.attempt.id, started.execution, started.kafuo);
+      expect(await readAttemptById(qp(), started.attempt.id)).toMatchObject({
+        status: 'failed', errorCode: 'SCENE_RUNTIME_UNAVAILABLE',
+      });
+      expect(mocks.acquireContentResource).not.toHaveBeenCalled();
+      expect(mocks.generateClassroom).not.toHaveBeenCalled();
+    });
+
     it('a regeneration rewrites the mark: its own used mode, or NULL when it has none', async () => {
       const { readAttemptById } = await import('@/lib/persistence/teaching-package');
       const { startGenerationAttempt } = await import('@/lib/server/teaching-package/generation');
       const runner = await freshModules();
       const itemId = `li-mode-${randomUUID()}`;
-      const initial = await admit(itemId, `kafuo-mode-${randomUUID()}`, 'whiteboard');
+      const initial = await admit(itemId, `kafuo-mode-${randomUUID()}`, 'whiteboard', 'g5.v16');
       await runner.runGenerationAttempt(initial.attempt.id, initial.execution, initial.kafuo);
       const versionId = (await readAttemptById(qp(), initial.attempt.id))!.versionId!;
       expect(await versionModeOf(versionId)).toBe('whiteboard');
@@ -745,7 +773,7 @@ describe('teaching package generation runner — Kafuo Layer B', () => {
         const regeneration = await startGenerationAttempt(txPool(), {
           tenantId: 'tenant-k',
           learningItem: { type: 'lesson', id: itemId },
-          teachingModel: { key: 'g5', version: 'g5.v1' },
+          teachingModel: context.teachingModel,
           generation: { requirement: 'again', teachingFlow: FLOW },
           versionId,
           actorRef: 'actor-2',

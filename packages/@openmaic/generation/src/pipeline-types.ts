@@ -2,6 +2,8 @@
  * Type definitions for the generation pipeline.
  */
 
+import type { WhiteboardOp } from '@openmaic/dsl';
+
 // ==================== Agent Info ====================
 
 /** Lightweight agent info passed to the generation pipeline */
@@ -41,6 +43,17 @@ export interface SceneGenerationContext {
     resolvesHere: string[];
     threadsHere: Array<{ id: string; label: string }>;
   };
+}
+
+/** The disclosed authored state sent to the native Writer before its own episode. */
+export interface WhiteboardWriterBoardObject {
+  id: string;
+  episodeId: string;
+  drawing: Extract<WhiteboardOp, { id: string }>;
+  offset?: { x: number; y: number };
+  replacement?: { text: string } | { latex: string };
+  /** A prior region erase needs live measurement before this object can be referenced. */
+  needsMeasurement?: true;
 }
 
 /** One earlier generated page, as {@link SceneGenerationContext.taughtSoFar} lists it. */

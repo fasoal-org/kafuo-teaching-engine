@@ -1,6 +1,7 @@
 import { learnerFirstNarrationVars } from './learner-first.js';
 import { noopGenerationLogger } from './logger.js';
 import type { SceneOutline } from './outline-types.js';
+import type { WhiteboardWriterBoardObject } from './pipeline-types.js';
 import { buildCourseContext } from './prompt-formatters.js';
 import { buildPrompt, PROMPT_IDS } from './prompts/index.js';
 import { withActionsCorrection, type SceneActionsOptions } from './scene-generator.js';
@@ -40,7 +41,7 @@ export interface WhiteboardWriterOptions
   readonly learnerFirst?: boolean;
   /** The scoped source context that the caller has admitted for this episode. */
   readonly sourceContext?: SceneSourceContext;
-  readonly predecessorBoard?: readonly { id: string }[];
+  readonly predecessorBoard?: readonly (Partial<WhiteboardWriterBoardObject> & { id: string })[];
   readonly approvedSourceAssets?: readonly { ref: string; alt?: string }[];
   readonly correctiveContext?: string;
 }
@@ -82,7 +83,12 @@ export async function writeWhiteboardEpisode(
   }
   const source = options.sourceContext ?? NO_SOURCE;
   const teachingOutline = { ...outline, contentRole: outline.teachingRole };
-  const roleGuidance = episodeGuidance(outline);
+  const roleGuidance = [
+    episodeGuidance(outline),
+    options.predecessorBoard?.some((object) => object.needsMeasurement)
+      ? 'A region erase may have removed objects marked needsMeasurement. Do not refer to or transform those objects.'
+      : '',
+  ].filter(Boolean).join('\n\n');
   const narrationPoints = [...(outline.narrationBeats ?? []), ...(outline.narrationPoints ?? [])];
   const learnerFirst = learnerFirstNarrationVars(options.learnerFirst, outline.teachingRole);
   if (typeof learnerFirst.learnerFirstNarrationRules === 'string') {

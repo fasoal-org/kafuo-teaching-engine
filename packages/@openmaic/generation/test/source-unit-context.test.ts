@@ -96,6 +96,18 @@ describe('buildSceneSourceContext', () => {
     ).toBe(true);
   });
 
+  it('gives a native explanation its cited units and withholds them from native practice', () => {
+    const explanation = teaching({
+      type: 'whiteboard-episode', teachingRole: 'explanation', sourceContentUnitIds: ['10'],
+    });
+    const context = buildSceneSourceContext(explanation, UNITS);
+    expect(context.sourceContextText).toContain(DEFINITION);
+    expect(context.sourceContextText).not.toContain(WORKED);
+    expect(
+      buildSceneSourceContext({ ...explanation, teachingRole: 'practice' }, UNITS).hasSourceContext,
+    ).toBe(false);
+  });
+
   it('is empty for non-slides, uncited slides and callers without units', () => {
     expect(buildSceneSourceContext(teaching({ type: 'quiz' }), UNITS).hasSourceContext).toBe(false);
     expect(
