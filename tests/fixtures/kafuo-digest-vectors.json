@@ -1388,6 +1388,148 @@
         "teachingSkills": "kafuo.teaching-skills.v1"
       },
       "digest": "ffd3b8b329ca6108be3679140b2c717ac35de5eaf5b28dfbf578e89904cc0cdf"
+    },
+    {
+      "request": {
+        "requestId": "kafuo-req-15",
+        "tenantContext": {
+          "tenantId": "tenant-1"
+        },
+        "learningItem": {
+          "type": "lesson",
+          "id": "901",
+          "title": "Photosynthesis",
+          "unit": {
+            "id": "12",
+            "title": "Unit 3"
+          },
+          "curriculum": {
+            "id": "5",
+            "name": "Science 5"
+          },
+          "curriculumVersion": {
+            "id": "8",
+            "versionLabel": "2026-A"
+          },
+          "subjectOffering": {
+            "id": "10",
+            "name": "Science",
+            "code": "BIOLOGY",
+            "nameAr": "العلوم",
+            "nameEn": "Science",
+            "academicLanguage": "ar"
+          },
+          "language": "ar"
+        },
+        "learningObjectives": [
+          {
+            "objectiveRef": "7001",
+            "snapshot": {
+              "statement": "Explain photosynthesis."
+            }
+          }
+        ],
+        "teachingModel": {
+          "key": "g5",
+          "version": "g5.v1",
+          "flow": [
+            {
+              "stage": "lesson_introduction",
+              "instructions": "Introduce the item once."
+            },
+            {
+              "stage": "outcome_teaching_cards",
+              "instructions": "Cards for O1."
+            },
+            {
+              "stage": "outcome_worked_examples",
+              "instructions": "Examples for O1."
+            }
+          ]
+        },
+        "contentResource": {
+          "id": "cs-77",
+          "mimeType": "application/pdf",
+          "url": "https://r2.example.test/lesson.pdf?X-Amz-Signature=abc"
+        },
+        "generation": {
+          "enableTTS": true
+        },
+        "teachingMode": "whiteboard",
+        "actorRef": "42"
+      },
+      "digest": "04429acd44557903c0f3c5d788df446cebedcf18d61f9a7142f8813fb23d19dd"
+    },
+    {
+      "request": {
+        "requestId": "kafuo-req-16",
+        "tenantContext": {
+          "tenantId": "tenant-1"
+        },
+        "learningItem": {
+          "type": "lesson",
+          "id": "901",
+          "title": "Photosynthesis",
+          "unit": {
+            "id": "12",
+            "title": "Unit 3"
+          },
+          "curriculum": {
+            "id": "5",
+            "name": "Science 5"
+          },
+          "curriculumVersion": {
+            "id": "8",
+            "versionLabel": "2026-A"
+          },
+          "subjectOffering": {
+            "id": "10",
+            "name": "Science",
+            "code": "BIOLOGY",
+            "nameAr": "العلوم",
+            "nameEn": "Science",
+            "academicLanguage": "ar"
+          },
+          "language": "ar"
+        },
+        "learningObjectives": [
+          {
+            "objectiveRef": "7001",
+            "snapshot": {
+              "statement": "Explain photosynthesis."
+            }
+          }
+        ],
+        "teachingModel": {
+          "key": "g5",
+          "version": "g5.v1",
+          "flow": [
+            {
+              "stage": "lesson_introduction",
+              "instructions": "Introduce the item once."
+            },
+            {
+              "stage": "outcome_teaching_cards",
+              "instructions": "Cards for O1."
+            },
+            {
+              "stage": "outcome_worked_examples",
+              "instructions": "Examples for O1."
+            }
+          ]
+        },
+        "contentResource": {
+          "id": "cs-77",
+          "mimeType": "application/pdf",
+          "url": "https://r2.example.test/lesson.pdf?X-Amz-Signature=abc"
+        },
+        "generation": {
+          "enableTTS": true
+        },
+        "teachingMode": "automatic",
+        "actorRef": "42"
+      },
+      "digest": "85abfc6c60e601e14e79148a87d31ee74f57fc3896693668d5a146f90e7eb874"
     }
   ]
 }

@@ -593,6 +593,162 @@ describe('teaching package generation runner — Kafuo Layer B', () => {
     ).toBeNull();
   });
 
+  describe('teachingMode (Whiteboard Teaching Mode plan v1.2 S1, WB-C01)', () => {
+    /** A Kafuo wire for one learning item, parsed and built exactly as the generate route does. */
+    async function modeRequest(itemId: string, requestId: string, teachingMode?: unknown) {
+      const { buildKafuoStartRequest, parseKafuoGenerationRequest } =
+        await import('@/lib/server/teaching-package/kafuo-request');
+      const { request, aggregate } = parseKafuoGenerationRequest({
+        requestId,
+        tenantContext: { tenantId: 'tenant-k' },
+        actorRef: 'actor-1',
+        learningItem: {
+          type: 'lesson',
+          id: itemId,
+          title: 'Lesson',
+          unit: { id: 'u-1', title: 'Unit' },
+          curriculum: { id: 'c-1', name: 'Curriculum' },
+          curriculumVersion: { id: 'cv-1', versionLabel: '2026-A' },
+          subjectOffering: kafuoContext().subjectOffering,
+          language: 'ar',
+        },
+        learningObjectives: [{ objectiveRef: 'o1', snapshot: { statement: 's' } }],
+        teachingModel: { key: 'g5', version: 'g5.v1', flow: FLOW },
+        contentResource: {
+          id: 'cs-1',
+          url: 'https://r2.example.test/lesson.pdf?sig=abc',
+          mimeType: 'application/pdf',
+        },
+        generation: {},
+        ...(teachingMode === undefined ? {} : { teachingMode }),
+      });
+      return buildKafuoStartRequest(request, aggregate);
+    }
+
+    async function admit(itemId: string, requestId: string, teachingMode?: unknown) {
+      const { startGenerationAttempt } = await import('@/lib/server/teaching-package/generation');
+      const { start, kafuo } = await modeRequest(itemId, requestId, teachingMode);
+      return { ...(await startGenerationAttempt(txPool(), start)), kafuo };
+    }
+
+    async function versionModeOf(versionId: string): Promise<unknown> {
+      const raw = await pool.query<{ teaching_mode: unknown }>(
+        `SELECT teaching_mode FROM teaching_package_versions WHERE id = $1`,
+        [versionId],
+      );
+      return raw.rows[0]!.teaching_mode;
+    }
+
+    it('admission keeps the requested and the used mode on the snapshot; the 202 and its replay echo the requested one', async () => {
+      const { readAttemptByRequestId } = await import('@/lib/persistence/teaching-package');
+      const { teachingModeEchoOf } = await import('@/lib/server/teaching-package/kafuo-request');
+      for (const [mode, used] of [
+        ['slide', 'slide'],
+        ['whiteboard', 'whiteboard'],
+        ['automatic', undefined],
+      ] as const) {
+        const itemId = `li-mode-${randomUUID()}`;
+        const requestId = `kafuo-mode-${randomUUID()}`;
+        const started = await admit(itemId, requestId, mode);
+        expect(started.created).toBe(true);
+        const snapshot = started.attempt.inputSnapshot as unknown as Record<string, unknown>;
+        expect(snapshot.teachingMode).toBe(mode);
+        expect(snapshot.resolvedTeachingMode).toBe(used);
+        // `automatic` is echoed as requested, never as a resolved mode.
+        expect(teachingModeEchoOf(started.attempt)).toBe(mode);
+        const replayed = await readAttemptByRequestId(
+          txPool(),
+          { tenantId: 'tenant-k', learningItem: { type: 'lesson', id: itemId } },
+          requestId,
+        );
+        expect(teachingModeEchoOf(replayed)).toBe(mode);
+      }
+      // No mode: neither key is written, so the snapshot is today's and nothing is echoed.
+      const plain = await admit(`li-mode-${randomUUID()}`, `kafuo-mode-${randomUUID()}`);
+      expect(plain.attempt.inputSnapshot).not.toHaveProperty('teachingMode');
+      expect(plain.attempt.inputSnapshot).not.toHaveProperty('resolvedTeachingMode');
+      expect(teachingModeEchoOf(plain.attempt)).toBeNull();
+    });
+
+    it('the same requestId with another mode is IDEMPOTENCY_CONFLICT; the same mode replays', async () => {
+      const itemId = `li-mode-${randomUUID()}`;
+      const requestId = `kafuo-mode-${randomUUID()}`;
+      const first = await admit(itemId, requestId, 'whiteboard');
+      for (const other of ['slide', 'automatic', undefined]) {
+        await expect(admit(itemId, requestId, other)).rejects.toMatchObject({
+          code: 'IDEMPOTENCY_CONFLICT',
+        });
+      }
+      const again = await admit(itemId, requestId, 'whiteboard');
+      expect(again.created).toBe(false);
+      expect(again.attempt.id).toBe(first.attempt.id);
+      // And the other way round: an attempt admitted without a mode refuses a mode.
+      const plainItem = `li-mode-${randomUUID()}`;
+      const plainId = `kafuo-mode-${randomUUID()}`;
+      await admit(plainItem, plainId);
+      await expect(admit(plainItem, plainId, 'slide')).rejects.toMatchObject({
+        code: 'IDEMPOTENCY_CONFLICT',
+      });
+    });
+
+    it('the binding marks the version row with the used mode; automatic and no mode leave it NULL', async () => {
+      const { readAttemptById, readVersion } = await import('@/lib/persistence/teaching-package');
+      const runner = await freshModules();
+      for (const [mode, marked] of [
+        ['slide', 'slide'],
+        ['whiteboard', 'whiteboard'],
+        ['automatic', null],
+        [undefined, null],
+      ] as const) {
+        const started = await admit(`li-mode-${randomUUID()}`, `kafuo-mode-${randomUUID()}`, mode);
+        await runner.runGenerationAttempt(started.attempt.id, started.execution, started.kafuo);
+        const bound = (await readAttemptById(qp(), started.attempt.id))!;
+        expect(bound.status).toBe('succeeded');
+        expect(await versionModeOf(bound.versionId!)).toBe(marked);
+        // Every version read stays byte-identical: the mark is not a version field.
+        const version = (await readVersion(qp(), bound.versionId!, { tenantId: 'tenant-k' }))!;
+        expect(version).not.toHaveProperty('teachingMode');
+      }
+    });
+
+    it('a regeneration rewrites the mark: its own used mode, or NULL when it has none', async () => {
+      const { readAttemptById } = await import('@/lib/persistence/teaching-package');
+      const { startGenerationAttempt } = await import('@/lib/server/teaching-package/generation');
+      const runner = await freshModules();
+      const itemId = `li-mode-${randomUUID()}`;
+      const initial = await admit(itemId, `kafuo-mode-${randomUUID()}`, 'whiteboard');
+      await runner.runGenerationAttempt(initial.attempt.id, initial.execution, initial.kafuo);
+      const versionId = (await readAttemptById(qp(), initial.attempt.id))!.versionId!;
+      expect(await versionModeOf(versionId)).toBe('whiteboard');
+      const { teachingMode: _initialMode, ...context } = initial.kafuo;
+      for (const [mode, marked] of [
+        [undefined, null],
+        ['slide', 'slide'],
+      ] as const) {
+        const regeneration = await startGenerationAttempt(txPool(), {
+          tenantId: 'tenant-k',
+          learningItem: { type: 'lesson', id: itemId },
+          teachingModel: { key: 'g5', version: 'g5.v1' },
+          generation: { requirement: 'again', teachingFlow: FLOW },
+          versionId,
+          actorRef: 'actor-2',
+          requestId: `kafuo-regen-${randomUUID()}`,
+          requestDigest: 'c'.repeat(64),
+          teachingFlow: FLOW,
+          contentResource: { id: 'cs-1', mimeType: 'application/pdf' },
+          ...(mode ? { teachingMode: mode, resolvedTeachingMode: mode } : {}),
+        });
+        await runner.runGenerationAttempt(regeneration.attempt.id, regeneration.execution, {
+          ...context,
+          ...(mode ? { teachingMode: mode } : {}),
+          versionId,
+        });
+        expect((await readAttemptById(qp(), regeneration.attempt.id))!.status).toBe('succeeded');
+        expect(await versionModeOf(versionId)).toBe(marked);
+      }
+    });
+  });
+
   it('records the engine build that ran the attempt (S5.5 / G4), NULL when the image carries none', async () => {
     vi.stubEnv('KAFUO_BUILD_SHA', 'FCE7B150AABBCCDDEEFF00112233445566778899');
     const attemptId = await startKafuo();

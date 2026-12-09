@@ -901,6 +901,76 @@ describe('POST /api/teaching-packages/generate', () => {
     });
   });
 
+  describe('teachingMode echo (Whiteboard Teaching Mode plan v1.2 S1, WB-C01)', () => {
+    /** The real admission keeps the start's mode fields on the snapshot; the fake does too. */
+    function admitKeepingMode(created = true) {
+      mocks.startGenerationAttempt.mockImplementation(async (_pool, start) => {
+        const made = attempt();
+        return {
+          attempt: {
+            ...made,
+            inputSnapshot: {
+              ...made.inputSnapshot,
+              ...(start.teachingMode ? { teachingMode: start.teachingMode } : {}),
+              ...(start.resolvedTeachingMode
+                ? { resolvedTeachingMode: start.resolvedTeachingMode }
+                : {}),
+            },
+          },
+          execution: fullBody.generation,
+          created,
+        };
+      });
+    }
+
+    it.each(['slide', 'whiteboard', 'automatic'])(
+      'echoes "%s" as sent at the top level of the 202, and hands it to admission and the runner',
+      async (mode) => {
+        admitKeepingMode();
+        const response = await post(kafuoShapedBody({ teachingMode: mode }));
+        expect(response.status).toBe(202);
+        const body = await response.json();
+        // `automatic` is echoed as `automatic`, never as a resolved mode.
+        expect(body.teachingMode).toBe(mode);
+        const start = mocks.startGenerationAttempt.mock.calls[0]![1];
+        expect(start.teachingMode).toBe(mode);
+        expect(start.resolvedTeachingMode).toBe(mode === 'automatic' ? undefined : mode);
+        mocks.afterCallbacks[0]!();
+        expect(mocks.runGenerationAttempt.mock.calls[0]![2]).toMatchObject({ teachingMode: mode });
+      },
+    );
+
+    it('a replayed attempt echoes the mode it was admitted with, and runs nothing', async () => {
+      admitKeepingMode(false);
+      const response = await post(kafuoShapedBody({ teachingMode: 'automatic' }));
+      expect(response.status).toBe(202);
+      await expect(response.json()).resolves.toMatchObject({ teachingMode: 'automatic' });
+      expect(mocks.afterCallbacks).toHaveLength(0);
+    });
+
+    it('no mode: the 202 carries the attempt alone, and admission and the runner see no mode', async () => {
+      admitKeepingMode();
+      const response = await post(kafuoShapedBody());
+      expect(response.status).toBe(202);
+      expect(Object.keys(await response.json())).toEqual(['attempt']);
+      expect(mocks.startGenerationAttempt.mock.calls[0]![1]).not.toHaveProperty('teachingMode');
+      mocks.afterCallbacks[0]!();
+      expect(mocks.runGenerationAttempt.mock.calls[0]![2]).not.toHaveProperty('teachingMode');
+    });
+
+    it('an unknown mode is refused with 400 INVALID_REQUEST before any attempt', async () => {
+      for (const teachingMode of ['board', 'AUTOMATIC', null]) {
+        const response = await post(kafuoShapedBody({ teachingMode }));
+        expect(response.status).toBe(400);
+        await expect(response.json()).resolves.toMatchObject({
+          error: { code: 'INVALID_REQUEST' },
+        });
+      }
+      expect(mocks.startGenerationAttempt).not.toHaveBeenCalled();
+      expect(mocks.afterCallbacks).toHaveLength(0);
+    });
+  });
+
   it('rejects a learningItem that tries to carry tenantId', async () => {
     const response = await post({
       ...fullBody,

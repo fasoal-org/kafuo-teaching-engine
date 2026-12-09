@@ -32,6 +32,7 @@ import {
   readVersion,
   readVersionForUpdate,
   reclaimStaleAttempts,
+  recordVersionTeachingMode,
   updateAttempt,
 } from '@/lib/persistence/teaching-package';
 import { tombstoneStageMeta } from '@/lib/persistence/stage-meta';
@@ -49,6 +50,10 @@ import {
   itemLockKey,
   replaceStageAfterRegeneration,
 } from '@/lib/server/teaching-package/lifecycle';
+import type {
+  KafuoTeachingMode,
+  ResolvedTeachingMode,
+} from '@/lib/server/teaching-package/kafuo-request';
 import { TEACHING_PACKAGE_STAGE_OWNER } from '@/lib/server/teaching-package/owner';
 import { storedScenesNeedingReview } from '@/lib/server/teaching-package/scenes-needing-review';
 import type {
@@ -118,6 +123,13 @@ export interface StartGenerationAttemptRequest {
   normalizedContentResource?: GenerationInputSnapshot['normalizedContentResource'];
   /** "Regenerate as the original" (plan D-18): the attempt whose route was pinned. */
   routePin?: GenerationInputSnapshot['routePin'];
+  /**
+   * Whiteboard Teaching Mode plan v1.2 S1 (WB-C01): the request's `teachingMode` as sent
+   * (`automatic` included), kept on the snapshot and echoed in the 202. Absent ⇒ today.
+   */
+  teachingMode?: KafuoTeachingMode;
+  /** The mode the package is made in, when admission knows it; never `automatic`. */
+  resolvedTeachingMode?: ResolvedTeachingMode;
 }
 
 /** The request's canonical aggregate scope (plan §4.1.2). */
@@ -185,6 +197,9 @@ export function toGenerationInputSnapshot(
       : {}),
     ...(request.skillPolicyDigest ? { skillPolicyDigest: request.skillPolicyDigest } : {}),
     ...(request.routePin ? { routePin: request.routePin } : {}),
+    // WB-C01: absent on every request without a mode, so its snapshot is today's.
+    ...(request.teachingMode ? { teachingMode: request.teachingMode } : {}),
+    ...(request.resolvedTeachingMode ? { resolvedTeachingMode: request.resolvedTeachingMode } : {}),
   };
 }
 
@@ -726,6 +741,16 @@ export async function recordEngineBuild(
 }
 
 /**
+ * The mode an attempt's Stage was made in, as its snapshot records it (Whiteboard
+ * Teaching Mode plan v1.2 S1, WB-C01): an explicit slide or whiteboard from admission.
+ * Null when none is recorded — no mode requested, or `automatic` not yet resolved (PPD-08).
+ */
+function resolvedTeachingModeOfAttempt(attempt: GenerationAttempt): ResolvedTeachingMode | null {
+  const mode = (attempt.inputSnapshot as unknown as Record<string, unknown>).resolvedTeachingMode;
+  return mode === 'slide' || mode === 'whiteboard' ? mode : null;
+}
+
+/**
  * The completion transaction (§8.3 step 3), run after the Stage save committed
  * in its own owner-bound transaction. Links version history and marks the
  * attempt succeeded; on a version-side failure the Stage is tombstoned and the
@@ -768,8 +793,12 @@ export async function completeGenerationAttempt(
       await lockLiveServiceStage(tx, stageId);
       const now = Date.now();
 
+      // WB-C01: the version row is marked with the mode its new Stage was made in.
+      const usedMode = resolvedTeachingModeOfAttempt(locked);
       if (locked.kind === 'initial') {
         const created = await createInitialVersion(tx, { attempt: locked, stageId, now });
+        // A new row is NULL already: an attempt without a used mode writes nothing.
+        if (usedMode) await recordVersionTeachingMode(tx, created.id, usedMode);
         const succeeded = await markAttemptSucceeded(tx, locked.id, {
           stageId,
           versionId: created.id,
@@ -797,6 +826,9 @@ export async function completeGenerationAttempt(
         now,
       });
       retiredStageId = replacement.retiredStageId;
+      // Always written on a regeneration (NULL when this attempt has no used mode), so a
+      // version never keeps the mark of the Stage it just retired.
+      await recordVersionTeachingMode(tx, version.id, usedMode);
       // The version as the relink left it (new Stage, attempt, status `draft`): the
       // webhook's `version` must name the Stage the version is now on, never the one it
       // just retired (Kafuo's projection keeps `currentStageId` as the slot's stage).

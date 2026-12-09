@@ -722,13 +722,78 @@ function parseRoutePin(
 }
 
 /**
+ * The values of the optional top-level `teachingMode` (Whiteboard Teaching Mode plan v1.2
+ * S1, WB-C01), mirrored from the Backend's `TEACHING_MODES`. `automatic` is the reserved
+ * value that asks for automatic selection (FRD D09). The mode is not a `generation`
+ * switch and not a Teaching Model version (plan K-03, K-04).
+ */
+export const KAFUO_TEACHING_MODES = ['slide', 'whiteboard', 'automatic'] as const;
+export type KafuoTeachingMode = (typeof KAFUO_TEACHING_MODES)[number];
+/** The mode a package is actually made in: `automatic` is a request, never a result. */
+export type ResolvedTeachingMode = Exclude<KafuoTeachingMode, 'automatic'>;
+/**
+ * The parsed request with its optional `teachingMode`. Typed here, beside its parser,
+ * and assignable to `KafuoGenerationRequest` wherever that is expected.
+ */
+export type KafuoModeRequest = KafuoGenerationRequest & { teachingMode?: KafuoTeachingMode };
+
+function isKafuoTeachingMode(value: unknown): value is KafuoTeachingMode {
+  return typeof value === 'string' && (KAFUO_TEACHING_MODES as readonly string[]).includes(value);
+}
+
+/**
+ * The optional top-level `teachingMode` (plan v1.2 S1, WB-C01), following the `routePin`
+ * precedent. Absent stays absent: the request, its digest, its attempt snapshot and its
+ * 202 are exactly today's. Present, it is one of {@link KAFUO_TEACHING_MODES}; any other
+ * value, `null` included, is refused with INVALID_REQUEST — never silently dropped.
+ */
+function parseTeachingMode(body: Record<string, unknown>): KafuoTeachingMode | undefined {
+  const raw = body.teachingMode;
+  if (raw === undefined) return undefined;
+  if (!isKafuoTeachingMode(raw)) {
+    throw new TeachingPackageError(
+      'INVALID_REQUEST',
+      `teachingMode must be one of ${KAFUO_TEACHING_MODES.map((mode) => JSON.stringify(mode)).join(', ')} when present`,
+    );
+  }
+  return raw;
+}
+
+/**
+ * The mode a request is made in, as far as admission knows it: an explicit `slide` or
+ * `whiteboard` is used as requested. `automatic` resolves to nothing here — where the
+ * selection is made is Pending Product Decision PPD-08 (plan §5.16) — so its attempt,
+ * Stage and version row carry no used mode until that decision's task records one.
+ */
+export function resolvedTeachingModeOf(
+  mode: KafuoTeachingMode | undefined,
+): ResolvedTeachingMode | undefined {
+  return mode === 'slide' || mode === 'whiteboard' ? mode : undefined;
+}
+
+/**
+ * The 202 echo of a request's `teachingMode` (plan v1.2 S1, K-02): the requested value
+ * itself — `"automatic"` is echoed as `"automatic"`, never as a resolved mode — read from
+ * the attempt's own snapshot, so an idempotent replay echoes it too. Null for an attempt
+ * admitted without a mode, whose 202 stays byte-identical. The Backend refuses to record
+ * a command whose 202 lacks the echo.
+ */
+export function teachingModeEchoOf(
+  attempt: { inputSnapshot?: object | null } | null | undefined,
+): KafuoTeachingMode | null {
+  const snapshot = attempt?.inputSnapshot as Record<string, unknown> | null | undefined;
+  const mode = snapshot?.teachingMode;
+  return isKafuoTeachingMode(mode) ? mode : null;
+}
+
+/**
  * Parse and validate the structured Kafuo generation request (FRD §9.2).
  * Duplicate stage keys are allowed — identity is `(flowIndex, stage)`.
  * `generation` accepts capability switches ONLY; provider ids, model ids, and
  * credentials are refused (TE owns routing).
  */
 export function parseKafuoGenerationRequest(body: Record<string, unknown>): {
-  request: KafuoGenerationRequest;
+  request: KafuoModeRequest;
   aggregate: TeachingPackageAggregateKey;
 } {
   const requestId = requireNonEmptyString(body.requestId, 'requestId');
@@ -975,6 +1040,7 @@ export function parseKafuoGenerationRequest(body: Record<string, unknown>): {
       ? undefined
       : parseGenerationModelRoute(body.planRoute, 'planRoute');
   const routePin = parseRoutePin(body, { modelRoute, planRoute });
+  const teachingMode = parseTeachingMode(body);
   const bookStructure = parseBookStructure(body.bookStructure);
   // g5.v11 only (D-20, 16 Nov 2026): parsed, digested and kept on a g5.v11 request
   // alone. Every other Teaching Model ignores the block entirely, so a malformed one
@@ -983,7 +1049,7 @@ export function parseKafuoGenerationRequest(body: Record<string, unknown>): {
     ? parseTeacherGuide(body.teacherGuide)
     : undefined;
 
-  const request: KafuoGenerationRequest = {
+  const request: KafuoModeRequest = {
     requestId,
     learningItem: item,
     learningObjectives,
@@ -1003,6 +1069,7 @@ export function parseKafuoGenerationRequest(body: Record<string, unknown>): {
     ...(routePin ? { routePin } : {}),
     ...(bookStructure ? { bookStructure } : {}),
     ...(teacherGuide ? { teacherGuide } : {}),
+    ...(teachingMode ? { teachingMode } : {}),
   };
   // Subject Teaching Skills V1: a policy that names a subject Teaching Skill must name
   // this lesson's own. A policy naming none, as on every g5.v1–g5.v8 request, passes
@@ -1031,7 +1098,7 @@ export function parseKafuoGenerationRequest(body: Record<string, unknown>): {
 }
 
 /** The semantic payload covered by the digest (never `contentResource.url`). */
-export function canonicalRequestPayload(request: KafuoGenerationRequest): Record<string, unknown> {
+export function canonicalRequestPayload(request: KafuoModeRequest): Record<string, unknown> {
   const payload: Record<string, unknown> = {
     tenantContext: request.tenantContext,
     learningItem: request.learningItem,
@@ -1124,6 +1191,13 @@ export function canonicalRequestPayload(request: KafuoGenerationRequest): Record
   // covered (as `contentResource.url`): a re-minted URL is the same semantic request.
   if (request.teacherGuide !== undefined) {
     payload.teacherGuide = teacherGuideSnapshotFacts(request.teacherGuide);
+  }
+  // Whiteboard Teaching Mode plan v1.2 S1 (WB-C01): the mode decides what the package is
+  // made of, so it is covered when present — mirrored by the Backend's `semantic_payload`
+  // (shared vectors 15 and 16 = vector 1 + teachingMode). An explicit "slide" is its own
+  // request. Absent stays absent: every request without it keeps its digest.
+  if (request.teachingMode !== undefined) {
+    payload.teachingMode = request.teachingMode;
   }
   return payload;
 }
@@ -1538,7 +1612,7 @@ function parseExercisePolicy(
  * Specification (mirrored in the backend's `canonical_request_digest`):
  * sorted keys at every level, no whitespace, `ensure_ascii=false`, UTF-8.
  */
-export function canonicalRequestDigest(request: KafuoGenerationRequest): string {
+export function canonicalRequestDigest(request: KafuoModeRequest): string {
   const encoded = JSON.stringify(canonicalRequestPayload(request), null, 0);
   // Re-serialize with sorted keys at every level (JSON.stringify only sorts
   // top-level keys via a replacer array; walk manually for full determinism).
@@ -1654,6 +1728,12 @@ export interface KafuoGenerationContext {
    * runner reads them, so the runner itself never reads the pin.
    */
   routePin?: 'original';
+  /**
+   * The request's `teachingMode` as sent (Whiteboard Teaching Mode plan v1.2 S1,
+   * WB-C01), `automatic` included. Absent ⇒ today's run. The mode it is made in is
+   * {@link resolvedTeachingModeOf} of it.
+   */
+  teachingMode?: KafuoTeachingMode;
   /** g5.v7: the book map the coverage gate and the source markers read. */
   bookStructure?: KafuoBookStructure;
   /**
@@ -1666,7 +1746,7 @@ export interface KafuoGenerationContext {
 
 /** Assemble the StartGenerationAttemptRequest for a parsed Kafuo request. */
 export function buildKafuoStartRequest(
-  request: KafuoGenerationRequest,
+  request: KafuoModeRequest,
   aggregate: TeachingPackageAggregateKey,
 ): { start: StartGenerationAttemptRequestAlias; kafuo: KafuoGenerationContext } {
   // g5.v7 adds the book-structured planning rules; empty for every earlier version.
@@ -1700,6 +1780,7 @@ export function buildKafuoStartRequest(
     teachingFlow: request.teachingModel.flow,
     language: request.learningItem.language,
   };
+  const resolvedTeachingMode = resolvedTeachingModeOf(request.teachingMode);
   return {
     start: {
       tenantId: aggregate.tenantId,
@@ -1728,6 +1809,10 @@ export function buildKafuoStartRequest(
             ),
           }
         : {}),
+      // WB-C01: the requested mode as sent, and the mode used when admission knows it (an
+      // explicit slide or whiteboard; `automatic` waits for PPD-08). Absent ⇒ neither key.
+      ...(request.teachingMode ? { teachingMode: request.teachingMode } : {}),
+      ...(resolvedTeachingMode ? { resolvedTeachingMode } : {}),
     },
     kafuo: {
       aggregate,
@@ -1752,6 +1837,7 @@ export function buildKafuoStartRequest(
       ...(request.modelRoute ? { modelRoute: request.modelRoute } : {}),
       ...(request.planRoute ? { planRoute: request.planRoute } : {}),
       ...(request.routePin ? { routePin: request.routePin } : {}),
+      ...(request.teachingMode ? { teachingMode: request.teachingMode } : {}),
       ...(request.bookStructure ? { bookStructure: request.bookStructure } : {}),
       ...(teacherGuide ? { teacherGuide } : {}),
     },

@@ -22,6 +22,7 @@ import {
   assertConfiguredTtsRouteAvailable,
   buildKafuoStartRequest,
   parseKafuoGenerationRequest,
+  teachingModeEchoOf,
 } from '@/lib/server/teaching-package/kafuo-request';
 import { assertKafuoFlowWithoutGames } from '@/lib/server/teaching-package/kafuo-game-deferral';
 import { readAttemptByRequestId } from '@/lib/persistence/teaching-package';
@@ -160,8 +161,16 @@ export async function POST(req: NextRequest) {
       // D-18: an honoured pin is echoed from the attempt's own snapshot (a replay too), so
       // a Backend that sent one can tell this Teaching Engine from one that ignored it.
       const routePinEcho = routePinEchoOf(attempt);
+      // Whiteboard Teaching Mode plan v1.2 S1 (WB-C01, K-02): the requested `teachingMode`
+      // is echoed as sent, from the attempt's own snapshot (a replay too). The Backend
+      // records no command whose 202 lacks it. No mode ⇒ no key: today's 202.
+      const teachingModeEcho = teachingModeEchoOf(attempt);
       return NextResponse.json(
-        { attempt, ...(routePinEcho ? { routePin: routePinEcho } : {}) },
+        {
+          attempt,
+          ...(routePinEcho ? { routePin: routePinEcho } : {}),
+          ...(teachingModeEcho ? { teachingMode: teachingModeEcho } : {}),
+        },
         { status: 202 },
       );
     }

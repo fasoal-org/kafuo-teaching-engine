@@ -10,6 +10,7 @@ import {
   insertAttempt,
   insertVersion,
   readAttempt,
+  recordVersionTeachingMode,
 } from '@/lib/persistence/teaching-package';
 import type { GenerationInputSnapshot } from '@/lib/types/teaching-package';
 
@@ -164,6 +165,47 @@ describe('teaching package schema', () => {
       { table_name: 'teaching_package_reviews', column_name: 'reviewed_stage_rev' },
       { table_name: 'teaching_question_reviews', column_name: 'reviewed_at' },
     ]);
+  });
+
+  it('evolves an existing version table: the teaching_mode mark is added in place (WB-C01, idempotent)', async () => {
+    // A database whose version table predates the mode (K-06: no migration file).
+    await pool.query(`ALTER TABLE teaching_package_versions DROP COLUMN teaching_mode`);
+    await ensureTeachingPackageSchema(qp());
+    await ensureTeachingPackageSchema(qp());
+    const columns = await pool.query<{ data_type: string; is_nullable: string }>(
+      `SELECT data_type, is_nullable FROM information_schema.columns
+        WHERE table_name = 'teaching_package_versions' AND column_name = 'teaching_mode'`,
+    );
+    expect(columns.rows).toEqual([{ data_type: 'text', is_nullable: 'YES' }]);
+    await seedStageRow(pool, 'stage-mode');
+    const created = await insertVersion(qp(), {
+      id: 'tpv-mode-1',
+      aggregate: { tenantId: 'tenant-a', learningItem: { type: 'lesson', id: 'li-mode' } },
+      version: 1,
+      status: 'draft',
+      currentStageId: 'stage-mode',
+      teachingModel: { key: 'g5', version: 'g5.v1' },
+      now: 1,
+    });
+    // The mark is never part of a version read.
+    expect(created).not.toHaveProperty('teachingMode');
+    const markOf = async () =>
+      (
+        await pool.query<{ teaching_mode: string | null }>(
+          `SELECT teaching_mode FROM teaching_package_versions WHERE id = 'tpv-mode-1'`,
+        )
+      ).rows[0]!.teaching_mode;
+    expect(await markOf()).toBeNull();
+    await recordVersionTeachingMode(qp(), 'tpv-mode-1', 'whiteboard');
+    expect(await markOf()).toBe('whiteboard');
+    await recordVersionTeachingMode(qp(), 'tpv-mode-1', null);
+    expect(await markOf()).toBeNull();
+    // `automatic` is a request, never a stored result.
+    await expect(
+      pool.query(
+        `UPDATE teaching_package_versions SET teaching_mode = 'automatic' WHERE id = 'tpv-mode-1'`,
+      ),
+    ).rejects.toMatchObject(expectPgErrorCode('23514'));
   });
 
   it('creates only tenant-scoped unique indexes on a fresh database', async () => {

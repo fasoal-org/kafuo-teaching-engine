@@ -372,6 +372,12 @@ BEGIN
   END IF;
 END;
 $$;
+-- Whiteboard Teaching Mode plan v1.2 S1 (WB-C01, K-06): the mode the version's current
+-- Stage was made in, written by the generation binding. Additive, nullable, idempotent,
+-- no backfill: NULL is every version made before the mode existed and every version
+-- whose attempt recorded no used mode. "automatic" is a request, never a stored result.
+ALTER TABLE teaching_package_versions ADD COLUMN IF NOT EXISTS teaching_mode TEXT
+  CHECK (teaching_mode IN ('slide', 'whiteboard'));
 
 ALTER TABLE teaching_package_generation_attempts ADD COLUMN IF NOT EXISTS tenant_id TEXT;
 UPDATE teaching_package_generation_attempts SET tenant_id = '${LEGACY_TENANT_ID}' WHERE tenant_id IS NULL;
@@ -1290,6 +1296,24 @@ export async function relinkVersionStage(
   );
   const row = result.rows[0];
   return row ? rowToVersion(row) : null;
+}
+
+/**
+ * Mark a version row with the mode its current Stage was made in (Whiteboard Teaching
+ * Mode plan v1.2 S1, WB-C01): `slide` or `whiteboard`, or NULL when the producing
+ * attempt recorded none. Written by the generation binding, inside its transaction.
+ * The column is deliberately outside `VERSION_COLUMNS`, so every version read and every
+ * version payload stays byte-identical.
+ */
+export async function recordVersionTeachingMode(
+  queryable: Queryable,
+  versionId: string,
+  mode: 'slide' | 'whiteboard' | null,
+): Promise<void> {
+  await queryable.query(`UPDATE teaching_package_versions SET teaching_mode = $2 WHERE id = $1`, [
+    versionId,
+    mode,
+  ]);
 }
 
 interface RawReviewEventRow extends Record<string, unknown> {
