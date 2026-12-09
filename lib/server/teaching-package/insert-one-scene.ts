@@ -604,7 +604,8 @@ export async function insertOneScene(input: InsertOneSceneInput): Promise<Insert
     updatedAt: now(),
   } as AppScene;
   try {
-    assertGeneratedSlideScene(assembled);
+    // WB-C04: `assembled` is the slide built above; only its type widened (whiteboard episode).
+    assertGeneratedSlideScene(assembled as Parameters<typeof assertGeneratedSlideScene>[0]);
   } catch (error) {
     return failure('SCENE_CONTENT_GENERATION_FAILED', (error as Error).message);
   }

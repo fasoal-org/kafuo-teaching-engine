@@ -1047,7 +1047,8 @@ export async function regenerateOneScene(
   }
   if (!legacyInPlace) {
     try {
-      assertGeneratedSlideScene(built);
+      // WB-C04: the slide guard above narrows `built.content`; the assertion reads only these.
+      assertGeneratedSlideScene({ title: built.title, content: built.content });
     } catch (error) {
       return failure('SCENE_CONTENT_GENERATION_FAILED', (error as Error).message);
     }
