@@ -12,6 +12,7 @@
  * its identity and place and nothing it teaches ({@link WHITEBOARD_EPISODE_LEARNER_REFUSAL}).
  */
 import { isActivityAction, learnerActivityAction } from '@/lib/delivery/interactive-compatibility';
+import type { WhiteboardBridgeProgram } from '@/packages/@openmaic/whiteboard-runtime/src/host-protocol';
 
 // --------------------------------------------------------------------------
 // Delivery: the learner-safe projection
@@ -73,14 +74,19 @@ function isWhiteboardEpisode(value: Record<string, unknown>): boolean {
   );
 }
 
-function refusedWhiteboardEpisode(value: Record<string, unknown>): Record<string, unknown> {
+function learnerWhiteboardScene(
+  value: Record<string, unknown>,
+  program?: WhiteboardBridgeProgram,
+): Record<string, unknown> {
   // Content alone (no scene around it): the refusal is the whole answer.
   if (!('content' in value)) return { ...WHITEBOARD_EPISODE_LEARNER_REFUSAL };
   const scene: Record<string, unknown> = {};
   for (const field of REFUSED_EPISODE_SCENE_FIELDS) {
     if (field in value) scene[field] = value[field];
   }
-  scene.content = { ...WHITEBOARD_EPISODE_LEARNER_REFUSAL };
+  scene.content = program
+    ? { type: 'whiteboard-episode', formatVersion: 1, program }
+    : { ...WHITEBOARD_EPISODE_LEARNER_REFUSAL };
   return scene;
 }
 
@@ -90,11 +96,26 @@ function refusedWhiteboardEpisode(value: Record<string, unknown>): Record<string
  * refusal. Works on any documents GET shape — a whole document, a single scene, or
  * anything nesting them.
  */
-export function sanitizeLearnerDelivery(payload: unknown): unknown {
-  if (Array.isArray(payload)) return payload.map(sanitizeLearnerDelivery);
+export function sanitizeLearnerDelivery(
+  payload: unknown,
+  completedWhiteboardPrograms?: ReadonlyMap<string, WhiteboardBridgeProgram>,
+): unknown {
+  return sanitizeLearnerNode(payload, completedWhiteboardPrograms, true);
+}
+
+function sanitizeLearnerNode(
+  payload: unknown,
+  completedWhiteboardPrograms?: ReadonlyMap<string, WhiteboardBridgeProgram>,
+  documentRoot = false,
+): unknown {
+  if (Array.isArray(payload)) return payload.map((entry) => sanitizeLearnerNode(entry));
   if (!isRecord(payload)) return payload;
-  // WB-C04: before anything else, so nothing of the episode is copied.
-  if (isWhiteboardEpisode(payload)) return refusedWhiteboardEpisode(payload);
+  // WB-C04/DL01: the server may provide a new allowlisted program for this read.
+  // The stored episode's fields are never copied.
+  if (isWhiteboardEpisode(payload)) {
+    const program = typeof payload.id === 'string' && completedWhiteboardPrograms?.get(payload.id);
+    return learnerWhiteboardScene(payload, program || undefined);
+  }
   // GTP DG5-WP4: an in-slide activity's key and full explanation never reach a learner,
   // whatever the client declares (allowlist, like quiz content).
   if (isActivityAction(payload)) return learnerActivityAction(payload);
@@ -107,7 +128,13 @@ export function sanitizeLearnerDelivery(payload: unknown): unknown {
     };
   }
   const copy: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(payload)) copy[key] = sanitizeLearnerDelivery(value);
+  for (const [key, value] of Object.entries(payload)) {
+    // Document and per-scene GET are the only payload shapes for a projected program.
+    copy[key] =
+      documentRoot && key === 'scenes' && Array.isArray(value) && completedWhiteboardPrograms
+        ? value.map((scene) => sanitizeLearnerNode(scene, completedWhiteboardPrograms))
+        : sanitizeLearnerNode(value);
+  }
   return withoutActivityFallbackExplanation(copy);
 }
 

@@ -5,8 +5,14 @@ import {
   WHITEBOARD_EPISODE_CAPABILITY,
   whiteboardRuntimeCapability,
 } from '@/lib/delivery/whiteboard-episode-capability';
-import { WHITEBOARD_EPISODE_LEARNER_REFUSAL } from '@/lib/server/teaching-package/learner-quiz-delivery';
-import { projectWhiteboardEpisodeForLearner } from '@/lib/server/teaching-package/whiteboard-episode/learner-projection';
+import {
+  sanitizeLearnerDelivery,
+  WHITEBOARD_EPISODE_LEARNER_REFUSAL,
+} from '@/lib/server/teaching-package/learner-quiz-delivery';
+import {
+  completedWhiteboardSceneProjections,
+  projectWhiteboardEpisodeForLearner,
+} from '@/lib/server/teaching-package/whiteboard-episode/learner-projection';
 
 const runtimeDigest = 'a'.repeat(64);
 const allowed = '/api/classroom-media/lesson/media/student.png';
@@ -193,5 +199,173 @@ describe('native learner projection', () => {
     expect(JSON.stringify(result)).not.toMatch(
       /WIDGET_|INTERNAL_|PRIVATE_|teacher-guide|private-widget/,
     );
+  });
+});
+
+describe('completed native scenes at a Staff Preview checkpoint', () => {
+  const stageId = 'approved-stage';
+  const versionId = 'approved-version';
+
+  function setup() {
+    function scene(id: string, order: number, narration: string) {
+      const content = episode([
+        {
+          op: 'write',
+          id: 'known-drawing',
+          x: 1,
+          y: 2,
+          text: narration,
+          cue: { sentenceId: 'start', text: narration.split(' ')[0]! },
+        },
+        { op: 'image', id: 'asset-drawing', x: 1, y: 2, w: 8, h: 8, src: 'PRIVATE_IMAGE' },
+        { op: 'connector', id: 'asset-link', from: 'known-drawing', to: 'asset-drawing' },
+      ]);
+      content.program.episodeId = id;
+      content.program.steps = [
+        {
+          ...content.program.steps[0]!,
+          say: narration,
+          sentences: [{ id: 'start', text: narration }],
+        },
+      ];
+      return {
+        id,
+        stageId,
+        type: 'whiteboard-episode',
+        title: id,
+        order,
+        content,
+        actions: [{ type: 'speech', id: 'speech', text: narration, audioId: 'PRIVATE_AUDIO' }],
+        visualValidation: 'PRIVATE_REVIEW',
+      };
+    }
+    const first = scene('previous', 1, 'Completed teaching.');
+    const second = scene('other-previous', 2, 'Earlier teaching completed.');
+    const current = scene('current', 3, 'CURRENT_PRIVATE_NARRATION');
+    const future = scene('future', 4, 'FUTURE_PRIVATE_NARRATION');
+    const scenes = [first, second, current, future];
+    const checkpoint = {
+      kind: 'scene-v1' as const,
+      stageId,
+      versionId,
+      currentSceneId: current.id,
+      previousSceneIds: [first.id, second.id],
+    };
+    return {
+      first,
+      second,
+      current,
+      future,
+      body: { scenes },
+      options: {
+        stageId,
+        versionId,
+        checkpoint,
+        scenes,
+        capabilities,
+        heldSceneIds: [],
+        runtimeDigestFor: () => runtimeDigest,
+      },
+    };
+  }
+
+  it('projects the exact acknowledged earlier scenes at both response shapes and withholds excess fields', () => {
+    const { body, options, first, current } = setup();
+    const projections = completedWhiteboardSceneProjections(body, options);
+    expect([...projections.keys()]).toEqual(['previous', 'other-previous']);
+    const full = sanitizeLearnerDelivery(body, projections);
+    expect(full).toMatchObject({
+      scenes: [
+        {
+          content: {
+            type: 'whiteboard-episode',
+            formatVersion: 1,
+            program: {
+              steps: [{ ops: [{ op: 'write', id: 'known-drawing', text: 'Completed teaching.' }] }],
+            },
+          },
+        },
+        { content: { program: { episodeId: 'other-previous' } } },
+        { content: WHITEBOARD_EPISODE_LEARNER_REFUSAL },
+        { content: WHITEBOARD_EPISODE_LEARNER_REFUSAL },
+      ],
+    });
+    expect(JSON.stringify(full)).not.toMatch(/PRIVATE_|asset-link|\"cue\"|\"actions\"/);
+    expect(
+      sanitizeLearnerDelivery(first, completedWhiteboardSceneProjections(first, options)),
+    ).toMatchObject({ content: { program: { episodeId: first.id } } });
+    expect(
+      sanitizeLearnerDelivery(current, completedWhiteboardSceneProjections(current, options)),
+    ).toMatchObject({ content: WHITEBOARD_EPISODE_LEARNER_REFUSAL });
+  });
+
+  it('refuses duplicate, out-of-order, unknown or foreign checkpoint positions', () => {
+    const { body, options } = setup();
+    const { checkpoint } = options;
+    for (const invalid of [
+      { ...checkpoint, stageId: 'foreign' },
+      { ...checkpoint, versionId: 'foreign' },
+      { ...checkpoint, currentSceneId: 'unknown' },
+      { ...checkpoint, previousSceneIds: ['future'] },
+      { ...checkpoint, previousSceneIds: ['missing'] },
+      { ...checkpoint, previousSceneIds: ['previous', 'previous'] },
+      { ...checkpoint, previousSceneIds: ['other-previous', 'previous'] },
+    ]) {
+      expect(
+        completedWhiteboardSceneProjections(body, { ...options, checkpoint: invalid }).size,
+      ).toBe(0);
+    }
+  });
+
+  it('stops before any unverified participation or preceding quiz even if the cursor advanced', () => {
+    const base = setup();
+    expect([
+      ...completedWhiteboardSceneProjections(base.body, {
+        ...base.options,
+        heldSceneIds: ['other-previous'],
+      }).keys(),
+    ]).toEqual(['previous']);
+
+    for (const boundary of [
+      { ...base.first, actions: [...base.first.actions, { id: 'hold', type: 'pause' }] },
+      { ...base.first, actions: undefined },
+      { ...base.first, type: 'quiz', content: { type: 'quiz' } },
+      { ...base.first, attemptBoundary: { state: 'unknown' } },
+      { ...base.first, actions: [{ id: 'speech', type: 'speech', text: 'قبل ما نشوف الحل' }] },
+    ]) {
+      const scenes = [boundary, ...base.options.scenes.slice(1)];
+      expect(
+        completedWhiteboardSceneProjections({ scenes }, { ...base.options, scenes }).size,
+      ).toBe(0);
+    }
+  });
+
+  it('withholds stale response scenes and requires a compatible current reviewed artifact', () => {
+    const { body, options, first } = setup();
+    const changed = {
+      ...first,
+      content: { ...first.content, program: { ...first.content.program, title: 'Changed' } },
+    };
+    expect(completedWhiteboardSceneProjections(changed, options).size).toBe(0);
+    expect(
+      completedWhiteboardSceneProjections(body, { ...options, runtimeDigestFor: () => null }).size,
+    ).toBe(0);
+    expect(
+      completedWhiteboardSceneProjections(body, {
+        ...options,
+        runtimeDigestFor: () => 'd'.repeat(64),
+      }).size,
+    ).toBe(0);
+  });
+
+  it('keeps WB-C04 on nested lookalikes and reads without approved programs', () => {
+    const { body, options, first } = setup();
+    const programs = completedWhiteboardSceneProjections(body, options);
+    expect(sanitizeLearnerDelivery({ alias: first }, programs)).toMatchObject({
+      alias: { content: WHITEBOARD_EPISODE_LEARNER_REFUSAL },
+    });
+    expect(sanitizeLearnerDelivery(first)).toMatchObject({
+      content: WHITEBOARD_EPISODE_LEARNER_REFUSAL,
+    });
   });
 });

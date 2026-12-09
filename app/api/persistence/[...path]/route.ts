@@ -7,6 +7,8 @@ import {
   type AssetIndirectByteEgress,
 } from '@openmaic/storage/server';
 
+import { readStageFreshnessManifest } from '@openmaic/storage';
+import { WHITEBOARD_EPISODE_CAPABILITY } from '@/lib/delivery/whiteboard-episode-capability';
 import { validateAppScene, validateAppStage } from '@/lib/document-store/validators';
 import { resolveAssetCollectionGraceMs } from '@/lib/persistence/asset-collection-grace';
 import {
@@ -24,7 +26,10 @@ import {
   type PersistencePoolFactory,
 } from '@/lib/persistence/server-provider';
 import { readStageMeta } from '@/lib/persistence/stage-meta';
-import { stageIsArchivedComparisonCandidate } from '@/lib/persistence/teaching-package';
+import {
+  readVersion,
+  stageIsArchivedComparisonCandidate,
+} from '@/lib/persistence/teaching-package';
 import { APP_RUNTIME_PAYLOAD_VALIDATORS } from '@/lib/runtime/payload-validators';
 import { withRequestOwnerId } from '@/lib/server/agent-runtime/with-owner';
 import {
@@ -32,6 +37,7 @@ import {
   type AssessmentAuthorityState,
 } from '@/lib/server/teaching-package/assessment-authority-fence';
 import { lectureBoardValidationFence } from '@/lib/server/teaching-package/lecture-board-validation-fence';
+import { allowsDevelopmentVisualActions } from '@/lib/server/teaching-package/development-visual-actions';
 import {
   assertStageWritable,
   teachingPackageStageGuardFence,
@@ -41,6 +47,7 @@ import {
   TeachingPackageError,
 } from '@/lib/server/teaching-package/errors';
 import {
+  isStaffPreviewGrant,
   learnerAudienceAdmits,
   learnerAudienceRefusal,
   learnerDeliveryCapabilities,
@@ -50,6 +57,7 @@ import {
 import {
   deriveDocumentStageId,
   deriveRuntimeScope,
+  LEARNER_HANDOFF_STATUSES,
   readEditorGrants,
   type VerifiedEditorGrant,
 } from '@/lib/server/teaching-package/editor-grant';
@@ -59,6 +67,7 @@ import { hasAccessCookieOrNoGate } from '@/lib/server/teaching-package/editor-gr
 import {
   evaluateLearnerGrantAccess,
   learnerDeliveryError,
+  readLearnerSceneCheckpoint,
   type LearnerAccessScope,
 } from '@/lib/server/tutor/learner-access';
 import {
@@ -67,7 +76,11 @@ import {
   withoutLectureBoardDelivery,
   withoutVisualValidationDelivery,
 } from '@/lib/server/teaching-package/lecture-board-delivery';
-import { sanitizeLearnerDelivery } from '@/lib/server/teaching-package/learner-quiz-delivery';
+import {
+  isRecord,
+  sanitizeLearnerDelivery,
+} from '@/lib/server/teaching-package/learner-quiz-delivery';
+import { readStageScenesOn } from '@/lib/server/teaching-package/package-review-freshness';
 import {
   CLIENT_CAPABILITIES_HEADER,
   declaresAttemptRelease,
@@ -107,9 +120,12 @@ import {
 } from '@/lib/server/teaching-package/revision-precondition-fence';
 import { teachingPackageErrorResponse } from '@/lib/server/teaching-package/route-helpers';
 import {
+  currentWhiteboardRenderedEvidence,
   readWhiteboardEvidenceCapture,
   saveWhiteboardRenderedEvidence,
+  whiteboardEvidenceRuntimeHash,
 } from '@/lib/server/teaching-package/whiteboard-episode/rendered-evidence';
+import { completedWhiteboardSceneProjections } from '@/lib/server/teaching-package/whiteboard-episode/learner-projection';
 import { whiteboardEvidenceAuthoringFence } from '@/lib/server/teaching-package/whiteboard-episode/authoring-evidence-fence';
 import {
   whiteboardDraftEditFence,
@@ -1091,6 +1107,10 @@ export async function handlePersistenceRequest(
                     teachingModelVersion: grantEvaluation.teachingModel ?? null,
                   }
                 : null,
+              () =>
+                getServerPersistenceProvider(connectionString, deps.poolFactory).then(
+                  ({ pool }) => pool,
+                ),
             )
           : response;
       for (const [name, value] of responseHeaders.entries()) overlaid.headers.append(name, value);
@@ -1189,21 +1209,90 @@ interface AttemptHold {
   deps: LearnerAttemptHoldDeps;
 }
 
+interface AuthorizedLearnerRead {
+  grant: VerifiedEditorGrant;
+  teachingModelVersion: string | null;
+}
+
+async function staffPreviewWhiteboardPrograms(
+  body: unknown,
+  authorization: AuthorizedLearnerRead | null,
+  scope: LearnerAccessScope | null,
+  heldSceneIds: readonly string[],
+  capabilities: ReadonlySet<string>,
+  getPool: () => Promise<Queryable>,
+) {
+  // B12/Wave 2 G2. Leave off until the signed Stage and player pass release qualification.
+  if (
+    process.env.TEACHING_ENGINE_WHITEBOARD_STAFF_PREVIEW_QUALIFIED !== 'true' ||
+    !authorization ||
+    !scope ||
+    !isStaffPreviewGrant(authorization.grant) ||
+    !allowsDevelopmentVisualActions({ version: authorization.teachingModelVersion }) ||
+    !capabilities.has(WHITEBOARD_EPISODE_CAPABILITY) ||
+    !isRecord(body)
+  )
+    return undefined;
+  const responseScenes: unknown[] = Array.isArray(body.scenes) ? body.scenes : [body];
+  if (!responseScenes.some((scene) => isRecord(scene) && scene.type === 'whiteboard-episode')) {
+    return undefined;
+  }
+  const { grant } = authorization;
+  try {
+    const pool = await getPool();
+    const version = await readVersion(pool, grant.versionId, { tenantId: grant.tenantId });
+    if (
+      !version ||
+      version.currentStageId !== grant.stageId ||
+      version.teachingMode !== 'whiteboard' ||
+      !LEARNER_HANDOFF_STATUSES.some((status) => status === version.status) ||
+      version.teachingModel.version !== authorization.teachingModelVersion ||
+      version.submittedStageRev === null
+    )
+      return undefined;
+
+    const checkpoint = await readLearnerSceneCheckpoint(grant, scope);
+    if (!checkpoint?.previousSceneIds.length) return undefined;
+    const freshness = await readStageFreshnessManifest(grant.stageId, pool);
+    if (freshness.rev !== version.submittedStageRev) return undefined;
+    const [scenes, runtime] = await Promise.all([
+      readStageScenesOn(pool, grant.stageId),
+      whiteboardEvidenceRuntimeHash(),
+    ]);
+    const byId = new Map(scenes.map((scene) => [scene.id, scene] as const));
+    return completedWhiteboardSceneProjections(body, {
+      stageId: grant.stageId,
+      versionId: version.id,
+      checkpoint,
+      scenes,
+      heldSceneIds,
+      capabilities,
+      runtimeDigestFor: (sceneId) => {
+        const scene = byId.get(sceneId);
+        return scene && currentWhiteboardRenderedEvidence(grant.stageId, scene, scenes, runtime)
+          ? runtime
+          : null;
+      },
+    });
+  } catch {
+    // An unavailable checkpoint, revision, or pinned runtime leaves WB-C04 in force.
+    return undefined;
+  }
+}
+
 async function withLearnerDelivery(
   response: Response,
   learner: boolean,
   grantExpMs: number,
-  scope: LearnerAccessScope | null = null,
-  hold: AttemptHold | null = null,
-  capabilities: ReadonlySet<string> = new Set(),
+  scope: LearnerAccessScope | null,
+  hold: AttemptHold | null,
+  capabilities: ReadonlySet<string>,
   /**
    * Expandable whiteboard (plan §4.10): the grant and the resolved Teaching Model of a
    * LEARNER read whose evaluation succeeded; `null` for every other read.
    */
-  lectureBoard: {
-    grant: VerifiedEditorGrant;
-    teachingModelVersion: string | null;
-  } | null = null,
+  learnerRead: AuthorizedLearnerRead | null,
+  getPool: () => Promise<Queryable>,
 ): Promise<Response> {
   if (!response.ok || !response.headers.get('content-type')?.includes('application/json')) {
     return response;
@@ -1221,6 +1310,7 @@ async function withLearnerDelivery(
   // (1a) GTP DG1-WP3 T6: held activities withheld (before any link is signed), then the
   // quiz keys stripped from whatever is delivered.
   let signLinks = false;
+  let heldSceneIds: readonly string[] = [];
   if (learner && hold) {
     try {
       const stageSubjectCode = (delivered as { stage?: { subjectCode?: unknown } } | null)?.stage
@@ -1235,6 +1325,7 @@ async function withLearnerDelivery(
       );
       delivered = held.body as typeof delivered;
       signLinks = held.signLinks;
+      heldSceneIds = held.heldSceneIds;
     } catch (error) {
       // Review M1: the held set could not be computed; never deliver what it might hold.
       if (error instanceof AttemptHoldUnavailable) {
@@ -1252,6 +1343,17 @@ async function withLearnerDelivery(
       throw error;
     }
   }
+  const completedWhiteboardPrograms =
+    learner && hold
+      ? await staffPreviewWhiteboardPrograms(
+          delivered,
+          learnerRead,
+          scope,
+          heldSceneIds,
+          capabilities,
+          getPool,
+        )
+      : undefined;
   // (1a') GTP DG4 delivery compatibility (AD-6): the DG4 visual additions (`annotate`,
   // `reveal`, `target`, `anchor`, measured durations) reach a LEARNER only when the client
   // declares their capability; everyone else gets today's delivery. The identity for a
@@ -1262,7 +1364,8 @@ async function withLearnerDelivery(
   // (always a new object, so the identity check below cannot short-circuit to
   // the unsanitized bytes); grading happens server-side via
   // `POST /api/teaching-packages/{versionId}/quiz-grades`.
-  if (learner) delivered = sanitizeLearnerDelivery(delivered) as typeof delivered;
+  if (learner)
+    delivered = sanitizeLearnerDelivery(delivered, completedWhiteboardPrograms) as typeof delivered;
   // (1c) Owner D-5 (lecture whiteboard plan §5.8): a LEARNER grant reads every scene
   // without its `wb_*` Actions; the speech stands alone. Editor grants read it unchanged.
   // Expandable whiteboard (plan §4.10): the reviewer's verdict (`visualValidation`) is
@@ -1272,10 +1375,10 @@ async function withLearnerDelivery(
   // which actions of a held scene are in the body; nothing is added back here.
   const boardRead =
     learner &&
-    lectureBoard !== null &&
+    learnerRead !== null &&
     lectureBoardDeliveryFor({
-      grant: lectureBoard.grant,
-      teachingModelVersion: lectureBoard.teachingModelVersion,
+      grant: learnerRead.grant,
+      teachingModelVersion: learnerRead.teachingModelVersion,
       capabilities,
     });
   if (learner) {

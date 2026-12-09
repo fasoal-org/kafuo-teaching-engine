@@ -1,12 +1,19 @@
 import { isWhiteboardEpisodeContent, type WhiteboardOp } from '@openmaic/dsl';
 
 import { whiteboardEpisodeCompatibility } from '@/lib/delivery/whiteboard-episode-capability';
-import { WHITEBOARD_EPISODE_LEARNER_REFUSAL } from '@/lib/server/teaching-package/learner-quiz-delivery';
+import { isStrongAttemptCue } from '@/lib/server/teaching-package/attempt-boundary';
+import {
+  isRecord,
+  WHITEBOARD_EPISODE_LEARNER_REFUSAL,
+} from '@/lib/server/teaching-package/learner-quiz-delivery';
+import { canonicalJson } from '@/lib/server/teaching-package/package-review-input';
 import { widgetParameterError } from '@/lib/server/teaching-package/whiteboard-episode/checker';
+import type { LearnerSceneCheckpoint } from '@/lib/server/tutor/kafuo-integration-client';
 import {
   parseWhiteboardHostMessage,
   whiteboardHostMessage,
   type WhiteboardBridgeEpisode,
+  type WhiteboardBridgeProgram,
 } from '@/packages/@openmaic/whiteboard-runtime/src/host-protocol';
 
 /** The caller supplies a verified episode position and the first step behind an active hold. */
@@ -106,4 +113,153 @@ export function projectWhiteboardEpisodeForLearner(
   );
   if (delivery?.kind !== 'load' || !delivery.episodes[0]) return unavailable;
   return { episode: delivery.episodes[0], runtimeDigest: runtime.runtimeDigest };
+}
+
+interface CompletedSceneProjectionOptions {
+  readonly stageId: string;
+  readonly versionId: string;
+  readonly checkpoint: LearnerSceneCheckpoint;
+  /** Full, authoritative Stage scenes from the pinned immutable version. */
+  readonly scenes: readonly unknown[];
+  readonly heldSceneIds: readonly string[];
+  readonly capabilities: ReadonlySet<string>;
+  readonly runtimeDigestFor: (sceneId: string) => string | null;
+}
+
+function orderedScenes(stageId: string, values: readonly unknown[]) {
+  const byId = new Map<string, { order: number; scene: Record<string, unknown> }>();
+  const orders = new Set<number>();
+  for (const scene of values) {
+    if (!isRecord(scene) || scene.stageId !== stageId) return null;
+    const { id, order } = scene;
+    if (
+      typeof id !== 'string' ||
+      !id ||
+      byId.has(id) ||
+      typeof order !== 'number' ||
+      !Number.isSafeInteger(order) ||
+      order < 0 ||
+      orders.has(order)
+    )
+      return null;
+    byId.set(id, { order, scene });
+    orders.add(order);
+  }
+  return byId;
+}
+
+function isWhiteboardScene(scene: Record<string, unknown>): boolean {
+  return (
+    scene.type === 'whiteboard-episode' ||
+    (isRecord(scene.content) && scene.content.type === 'whiteboard-episode')
+  );
+}
+
+function hasUnverifiedBoundary(scene: Record<string, unknown>): boolean {
+  // A preceding quiz can control a native solution even though the legacy hold reader
+  // classifies only slides. Scene-v1 carries no quiz-attempt proof for that relation.
+  if (scene.type === 'quiz' || scene.attemptBoundary !== undefined) return true;
+  if (!isWhiteboardScene(scene)) return false;
+  return (
+    !isWhiteboardEpisodeContent(scene.content) ||
+    scene.content.program.steps.some(({ say }) => isStrongAttemptCue(say)) ||
+    !Array.isArray(scene.actions) ||
+    scene.actions.some(
+      (action: unknown) =>
+        !isRecord(action) ||
+        action.type !== 'speech' ||
+        action.conditional !== undefined ||
+        typeof action.text !== 'string' ||
+        isStrongAttemptCue(action.text),
+    )
+  );
+}
+
+/** A scene checkpoint certifies a previous Scene's position only. Native step/hold proof
+ * is absent in scene-v1, so a current scene or one at or beyond an unverified boundary
+ * cannot contribute a program. Only exact root scenes in this read can be projected.
+ */
+export function completedWhiteboardSceneProjections(
+  body: unknown,
+  options: CompletedSceneProjectionOptions,
+): ReadonlyMap<string, WhiteboardBridgeProgram> {
+  const projections = new Map<string, WhiteboardBridgeProgram>();
+  const { checkpoint, stageId, versionId } = options;
+  if (
+    checkpoint.kind !== 'scene-v1' ||
+    checkpoint.stageId !== stageId ||
+    checkpoint.versionId !== versionId ||
+    checkpoint.previousSceneIds.length > 512 ||
+    !isRecord(body)
+  )
+    return projections;
+
+  const scenes = orderedScenes(stageId, options.scenes);
+  const current = scenes?.get(checkpoint.currentSceneId);
+  if (!scenes || !current) return projections;
+  let previousOrder = -1;
+  for (const id of checkpoint.previousSceneIds) {
+    const previous = scenes.get(id);
+    if (!previous || previous.order <= previousOrder || previous.order >= current.order) {
+      return projections;
+    }
+    previousOrder = previous.order;
+  }
+
+  const heldIds = new Set(options.heldSceneIds);
+  let firstUnverifiedOrder = current.order;
+  for (const [id, { order, scene }] of scenes) {
+    if (heldIds.has(id) || hasUnverifiedBoundary(scene)) {
+      firstUnverifiedOrder = Math.min(firstUnverifiedOrder, order);
+    }
+  }
+
+  const previousIds = new Set(checkpoint.previousSceneIds);
+  const responseScenes: unknown[] = Array.isArray(body.scenes) ? body.scenes : [body];
+  for (const delivered of responseScenes) {
+    if (
+      !isRecord(delivered) ||
+      typeof delivered.id !== 'string' ||
+      !previousIds.has(delivered.id)
+    ) {
+      continue;
+    }
+    const candidate = scenes.get(delivered.id);
+    if (
+      !candidate ||
+      candidate.order >= firstUnverifiedOrder ||
+      candidate.scene.type !== 'whiteboard-episode' ||
+      delivered.type !== 'whiteboard-episode' ||
+      !isWhiteboardEpisodeContent(candidate.scene.content) ||
+      canonicalJson(delivered) !== canonicalJson(candidate.scene)
+    )
+      continue;
+
+    const { content } = candidate.scene;
+    const lastStep = content.program.steps.at(-1);
+    const runtimeDigest = options.runtimeDigestFor(delivered.id);
+    if (!lastStep || !runtimeDigest) continue;
+    const projected = projectWhiteboardEpisodeForLearner(content, {
+      position: {
+        episodeId: content.program.episodeId,
+        lastVisibleStepId: lastStep.id,
+        firstHeldStepId: null,
+      },
+      capabilities: options.capabilities,
+      acceptedRuntimeDigests: [runtimeDigest],
+      // The authorized native raster source mapping is separate from scene-v1.
+      allowedImageRefs: new Set(),
+    });
+    if ('episode' in projected) {
+      const { program } = projected.episode;
+      projections.set(delivered.id, {
+        ...program,
+        steps: program.steps.map((step) => ({
+          ...step,
+          ops: step.ops.map(({ cue: _cue, ...drawing }) => drawing),
+        })),
+      });
+    }
+  }
+  return projections;
 }

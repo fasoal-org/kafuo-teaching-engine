@@ -25,8 +25,13 @@
 import { randomUUID } from 'node:crypto';
 
 import { PGlite } from '@electric-sql/pglite';
+import { readStageFreshnessManifest } from '@openmaic/storage';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import {
+  WHITEBOARD_EPISODE_CAPABILITY,
+  whiteboardRuntimeCapability,
+} from '@/lib/delivery/whiteboard-episode-capability';
 import { validateAppScene, validateAppStage } from '@/lib/document-store/validators';
 import type { AppDocument, AppStage } from '@/lib/document-store/persistence-types';
 import { createOwnerBoundDocumentStore } from '@/lib/persistence/owner-bound-document-store';
@@ -42,6 +47,8 @@ import {
 } from '@/lib/playback/attempt-hold';
 import { TEACHING_PACKAGE_STAGE_OWNER } from '@/lib/server/teaching-package/owner';
 import { teachingPackageStageGuardFence } from '@/lib/server/teaching-package/stage-guard';
+import { WHITEBOARD_EPISODE_LEARNER_REFUSAL } from '@/lib/server/teaching-package/learner-quiz-delivery';
+import type { LearnerSceneCheckpoint } from '@/lib/server/tutor/kafuo-integration-client';
 import type { AppScene } from '@/lib/types/stage';
 import { makeDocument, makeSlideScene } from '../agent-runtime/_stage-fixtures';
 import { F7_ITEM, F7_PROOF, F7_SECRET, heldScene } from '../../e2e/fixtures/gtp11-stack';
@@ -59,6 +66,8 @@ const kafuo = vi.hoisted(() => ({
   /** The backend has recorded a release of every held activity it is asked about. */
   released: false,
   releaseReads: 0,
+  checkpoint: null as LearnerSceneCheckpoint | null,
+  checkpointReads: [] as Array<{ kind: 'scene-v1'; stageId: string; learnerRef: string }>,
 }));
 const faults = vi.hoisted(() => ({ versionRead: false, retainedRun: false }));
 
@@ -68,8 +77,14 @@ vi.mock('@/lib/server/tutor/kafuo-integration-client', async (importOriginal) =>
   return {
     ...actual,
     getKafuoIntegrationClient: () => ({
-      async checkLearnerAccess() {
+      async checkLearnerAccess(request: { checkpoint?: (typeof kafuo.checkpointReads)[number] }) {
         if (kafuo.answer instanceof Error) throw kafuo.answer;
+        if (request.checkpoint) {
+          kafuo.checkpointReads.push(request.checkpoint);
+          if (kafuo.answer.allowed && kafuo.checkpoint) {
+            return { allowed: true, checkpoint: kafuo.checkpoint };
+          }
+        }
         return kafuo.answer;
       },
       async activityReleases(request: {
@@ -340,6 +355,8 @@ beforeEach(async () => {
   kafuo.answer = { allowed: true };
   kafuo.released = false;
   kafuo.releaseReads = 0;
+  kafuo.checkpoint = null;
+  kafuo.checkpointReads.length = 0;
   faults.versionRead = false;
   faults.retainedRun = false;
   vi.stubEnv('DATABASE_URL', `postgres://wb-delivery-${randomUUID()}`);
@@ -531,6 +548,190 @@ function expectStrippedBoardScene(response: Response, scene: DeliveredScene): vo
   expect(idsOf(scene)).toEqual(SPEECH_IDS);
   expect(scene).not.toHaveProperty('visualValidation');
 }
+
+describe('WB-DL01 signed Staff Preview scene checkpoint projection', () => {
+  const target: GrantTarget = {
+    tenantId: TENANT,
+    versionId: 'tpv-dl01-native',
+    stageId: 'stage-dl01-native',
+  };
+  const gate = 'TEACHING_ENGINE_WHITEBOARD_STAFF_PREVIEW_QUALIFIED';
+
+  async function nativeFixture(includesEarlierQuiz = false) {
+    const { whiteboardEvidenceInput, whiteboardEvidenceRuntimeHash } =
+      await import('@/lib/server/teaching-package/whiteboard-episode/rendered-evidence');
+    const runtimeSha256 = await whiteboardEvidenceRuntimeHash();
+    const nativeScene = (id: string, order: number, text: string): AppScene => ({
+      ...makeSlideScene(id, target.stageId, order, `Board ${order}`),
+      outlineId: id,
+      type: 'whiteboard-episode',
+      actions: [{ id: `speech-${id}`, type: 'speech', text, audioId: 'DL01_PRIVATE_AUDIO' }],
+      content: {
+        type: 'whiteboard-episode',
+        formatVersion: 1,
+        program: {
+          episodeId: id,
+          title: `Program ${order}`,
+          lang: 'en',
+          steps: [
+            {
+              id: `step-${id}`,
+              title: `Step ${order}`,
+              say: text,
+              sentences: [
+                { id: `sentence-${id}`, text, delivery: { private: 'DL01_PRIVATE_VOICE' } },
+              ],
+              ops: [
+                { op: 'write', id: `ink-${id}`, text, x: 20, y: 40 },
+                {
+                  op: 'image',
+                  id: `image-${id}`,
+                  x: 20,
+                  y: 70,
+                  w: 100,
+                  h: 40,
+                  src: 'DL01_PRIVATE_ASSET',
+                },
+              ],
+            },
+          ],
+        },
+      },
+    });
+    const previous = nativeScene('previous', 1, 'Completed board evidence.');
+    const current = nativeScene('current', 2, 'DL01_PRIVATE_CURRENT');
+    const future = nativeScene('future', 3, 'DL01_PRIVATE_FUTURE');
+    const scenes = [
+      ...(includesEarlierQuiz ? [{ ...quizScene(target.stageId), order: 0 }] : []),
+      previous,
+      current,
+      future,
+    ];
+    const input = whiteboardEvidenceInput(target.stageId, previous.id, scenes, runtimeSha256)!;
+    previous.visualValidation = {
+      whiteboardEpisode: {
+        inputDigest: input.inputDigest,
+        runtimeSha256,
+        captureStageRev: 1,
+        captureSceneRev: 1,
+        boxes: [],
+        lint: { hard: [], soft: [] },
+        snapshots: [],
+      },
+    };
+    const store = createOwnerBoundDocumentStore<AppScene, AppStage>({
+      pool: pool as never,
+      ownerId: TEACHING_PACKAGE_STAGE_OWNER,
+      validateScene: validateAppScene,
+      validateStage: validateAppStage,
+      mutationFence: teachingPackageStageGuardFence(),
+    });
+    const doc = makeDocument(target.stageId, 'Native Staff Preview', scenes);
+    await store.saveDocument({ ...doc, stage: { ...doc.stage, teachingMode: 'whiteboard' } });
+    await insertVersion(pool as never, {
+      id: target.versionId,
+      aggregate: { tenantId: target.tenantId, learningItem: { type: 'lesson', id: 'dl01' } },
+      version: 1,
+      status: 'approved',
+      currentStageId: target.stageId,
+      teachingMode: 'whiteboard',
+      teachingModel: { key: 'g5', version: 'g5.v16' },
+      now: 1,
+    });
+    const { rev } = await readStageFreshnessManifest(target.stageId, pool as never);
+    await pool.query(
+      'UPDATE teaching_package_versions SET submitted_stage_rev = $2 WHERE id = $1',
+      [target.versionId, rev],
+    );
+    configureIntegration();
+    const learnerRef = 'signed-staff-learning-session';
+    const cookie = grantCookie(mintStaffPreviewGrant(target, { learnerRef }));
+    kafuo.checkpoint = {
+      kind: 'scene-v1',
+      stageId: target.stageId,
+      versionId: target.versionId,
+      currentSceneId: current.id,
+      previousSceneIds: [previous.id],
+    };
+    return {
+      cookie,
+      learnerRef,
+      caps: `${WHITEBOARD_EPISODE_CAPABILITY},${whiteboardRuntimeCapability(runtimeSha256)}`,
+    };
+  }
+
+  it('discloses only completed scene program data on both protected GET shapes', async () => {
+    const { cookie, caps, learnerRef } = await nativeFixture();
+    vi.stubEnv(gate, 'true');
+    const full = await readDocument(target, cookie, caps);
+    expect(full.status).toBe(200);
+    expect(full.headers.get('Cache-Control')).toBe('private, no-store');
+    const text = await full.text();
+    expect(text).not.toMatch(/DL01_PRIVATE_|visualValidation|audioId|outline|actions|timeline/);
+    const { scenes } = JSON.parse(text);
+    expect(scenes).toMatchObject([
+      {
+        id: 'previous',
+        content: {
+          formatVersion: 1,
+          program: { steps: [{ ops: [{ op: 'write', text: 'Completed board evidence.' }] }] },
+        },
+      },
+      { id: 'current', content: WHITEBOARD_EPISODE_LEARNER_REFUSAL },
+      { id: 'future', content: WHITEBOARD_EPISODE_LEARNER_REFUSAL },
+    ]);
+    const previous = await readScene(target, 'previous', cookie, caps);
+    expect(previous.status).toBe(200);
+    expect(await previous.json()).toEqual(scenes[0]);
+    const future = await readScene(target, '%66uture?currentSceneId=future', cookie, caps);
+    expect(future.status).toBe(200);
+    expect(await future.json()).toEqual(scenes[2]);
+    expect(
+      kafuo.checkpointReads.every(
+        (read) => read.learnerRef === learnerRef && read.stageId === target.stageId,
+      ),
+    ).toBe(true);
+    expect(kafuo.checkpointReads).toHaveLength(3);
+  });
+
+  it('defaults closed and withholds incompatible, unavailable or stale reads', async () => {
+    const { cookie, caps } = await nativeFixture();
+    vi.stubEnv(gate, '');
+    const assertRefusal = async (capabilities: string) => {
+      const response = await readScene(target, 'previous', cookie, capabilities);
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ content: WHITEBOARD_EPISODE_LEARNER_REFUSAL });
+    };
+    await assertRefusal(caps);
+    expect(kafuo.checkpointReads).toHaveLength(0);
+    vi.stubEnv(gate, 'true');
+    await assertRefusal(WHITEBOARD_EPISODE_CAPABILITY);
+    const checkpoint = kafuo.checkpoint;
+    kafuo.checkpoint = null;
+    await assertRefusal(caps);
+    kafuo.checkpoint = checkpoint;
+    await pool.query(
+      'UPDATE teaching_package_versions SET submitted_stage_rev = submitted_stage_rev + 1 WHERE id = $1',
+      [target.versionId],
+    );
+    await assertRefusal(caps);
+    expect((await readDocument(target, learner(target), caps)).status).toBe(404);
+  });
+
+  it('withholds scenes beyond a quiz without release proof, preserving the author read', async () => {
+    const { cookie, caps } = await nativeFixture(true);
+    vi.stubEnv(gate, 'true');
+    const preview = await readScene(target, 'previous', cookie, caps);
+    expect(await preview.json()).toMatchObject({ content: WHITEBOARD_EPISODE_LEARNER_REFUSAL });
+    const authors = await readScene(
+      target,
+      'previous',
+      grantCookie(mintAuthoringGrant(target)),
+      caps,
+    );
+    expect(await authors.text()).toContain('DL01_PRIVATE_VOICE');
+  });
+});
 
 describe('all four conditions: the board is delivered, with the runtime header', () => {
   it('the document read: the stored board field by field, the header on the same response', async () => {
