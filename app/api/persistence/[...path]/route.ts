@@ -131,6 +131,10 @@ import {
   type WhiteboardLearnerPosition,
 } from '@/lib/server/teaching-package/whiteboard-episode/learner-projection';
 import { deriveNativeEpisodeProgressMetadata } from '@/lib/server/teaching-package/whiteboard-episode/progress-metadata';
+import {
+  signNativeStepAudio,
+  stepNarrationFor,
+} from '@/lib/server/teaching-package/whiteboard-episode/step-narration';
 import { whiteboardEvidenceAuthoringFence } from '@/lib/server/teaching-package/whiteboard-episode/authoring-evidence-fence';
 import {
   whiteboardDraftEditFence,
@@ -1235,14 +1239,32 @@ interface AuthorizedLearnerRead {
   teachingModelVersion: string | null;
 }
 
-async function staffPreviewWhiteboardPrograms(
+interface AuthorizedWhiteboardNarration {
+  stageId: string;
+  sceneId: string;
+  episodeId: string;
+  value: Pick<
+    NonNullable<ReturnType<typeof stepNarrationFor>>,
+    'stepId' | 'durationMs' | 'sentences'
+  > & {
+    audioUrl: string;
+  };
+}
+
+async function staffPreviewWhiteboardDelivery(
   body: unknown,
   authorization: AuthorizedLearnerRead | null,
   scope: LearnerAccessScope | null,
   heldSceneIds: readonly string[],
   capabilities: ReadonlySet<string>,
   getPool: () => Promise<Queryable>,
-) {
+): Promise<
+  | {
+      programs: ReturnType<typeof authorizedWhiteboardSceneProjections>;
+      narration?: AuthorizedWhiteboardNarration;
+    }
+  | undefined
+> {
   // B12/Wave 2 G2. Leave off until the signed Stage and player pass release qualification.
   if (
     process.env.TEACHING_ENGINE_WHITEBOARD_STAFF_PREVIEW_QUALIFIED !== 'true' ||
@@ -1281,7 +1303,7 @@ async function staffPreviewWhiteboardPrograms(
       whiteboardEvidenceRuntimeHash(),
     ]);
     const byId = new Map(scenes.map((scene) => [scene.id, scene] as const));
-    let currentPosition: WhiteboardLearnerPosition | undefined;
+    let currentProof: { position: WhiteboardLearnerPosition; programDigest: string } | undefined;
     const currentScene = byId.get(checkpoint.currentSceneId);
     if (
       currentScene?.type === 'whiteboard-episode' &&
@@ -1296,7 +1318,8 @@ async function staffPreviewWhiteboardPrograms(
         const proof = await readLearnerNativeStepCheckpoint(grant, scope);
         const position = proof?.nativeEpisode;
         if (
-          proof?.currentSceneId === currentScene.id &&
+          proof &&
+          proof.currentSceneId === currentScene.id &&
           proof.previousSceneIds.length === checkpoint.previousSceneIds.length &&
           proof.previousSceneIds.every((id, index) => id === checkpoint.previousSceneIds[index]) &&
           position?.episodeId === metadata.episodeId &&
@@ -1305,21 +1328,24 @@ async function staffPreviewWhiteboardPrograms(
           position.lastVisibleStepId !== null &&
           metadata.stepIds.includes(position.lastVisibleStepId)
         ) {
-          currentPosition = {
-            episodeId: position.episodeId,
-            lastVisibleStepId: position.lastVisibleStepId,
-            firstHeldStepId: metadata.firstUnverifiedStepId,
+          currentProof = {
+            position: {
+              episodeId: position.episodeId,
+              lastVisibleStepId: position.lastVisibleStepId,
+              firstHeldStepId: metadata.firstUnverifiedStepId,
+            },
+            programDigest: metadata.programDigest,
           };
         }
       }
     }
-    return authorizedWhiteboardSceneProjections(body, {
+    const programs = authorizedWhiteboardSceneProjections(body, {
       stageId: grant.stageId,
       versionId: version.id,
       checkpoint,
       scenes,
       heldSceneIds,
-      currentPosition,
+      currentPosition: currentProof?.position,
       capabilities,
       runtimeDigestFor: (sceneId) => {
         const scene = byId.get(sceneId);
@@ -1328,10 +1354,74 @@ async function staffPreviewWhiteboardPrograms(
           : null;
       },
     });
+    if (!currentScene || !currentProof) return { programs };
+    const program = programs.get(currentScene.id);
+    const stepId = currentProof.position.lastVisibleStepId;
+    if (program?.steps.at(-1)?.id !== stepId) return { programs };
+
+    try {
+      const measured = stepNarrationFor(currentScene, stepId);
+      if (!measured || measured.stepId !== stepId) return { programs };
+      const audioUrl = signNativeStepAudio(
+        grant,
+        {
+          sceneId: currentScene.id,
+          stepId,
+          stageRevision: freshness.rev,
+          programDigest: currentProof.programDigest,
+        },
+        measured.fileName,
+      );
+      if (!audioUrl) return { programs };
+      return {
+        programs,
+        narration: {
+          stageId: grant.stageId,
+          sceneId: currentScene.id,
+          episodeId: currentProof.position.episodeId,
+          value: {
+            stepId,
+            audioUrl,
+            durationMs: measured.durationMs,
+            sentences: measured.sentences,
+          },
+        },
+      };
+    } catch {
+      // The approved board remains available when its audio cannot be issued.
+      return { programs };
+    }
   } catch {
     // An unavailable checkpoint, revision, or pinned runtime leaves WB-C04 in force.
     return undefined;
   }
+}
+
+/** Attach only to the same projected scene in the two persistence GET shapes. */
+function withWhiteboardStepNarration(
+  body: unknown,
+  narration: AuthorizedWhiteboardNarration,
+): unknown {
+  if (!isRecord(body)) return body;
+  function attach(scene: unknown): unknown {
+    if (
+      !isRecord(scene) ||
+      scene.id !== narration.sceneId ||
+      scene.stageId !== narration.stageId ||
+      scene.type !== 'whiteboard-episode' ||
+      !isRecord(scene.content) ||
+      scene.content.type !== 'whiteboard-episode' ||
+      scene.content.formatVersion !== 1 ||
+      !isRecord(scene.content.program) ||
+      scene.content.program.episodeId !== narration.episodeId ||
+      !Array.isArray(scene.content.program.steps)
+    )
+      return scene;
+    const lastStep: unknown = scene.content.program.steps.at(-1);
+    if (!isRecord(lastStep) || lastStep.id !== narration.value.stepId) return scene;
+    return { ...scene, content: { ...scene.content, narration: narration.value } };
+  }
+  return Array.isArray(body.scenes) ? { ...body, scenes: body.scenes.map(attach) } : attach(body);
 }
 
 async function withLearnerDelivery(
@@ -1397,9 +1487,9 @@ async function withLearnerDelivery(
       throw error;
     }
   }
-  const completedWhiteboardPrograms =
+  const whiteboardDelivery =
     learner && hold
-      ? await staffPreviewWhiteboardPrograms(
+      ? await staffPreviewWhiteboardDelivery(
           delivered,
           learnerRead,
           scope,
@@ -1419,7 +1509,10 @@ async function withLearnerDelivery(
   // the unsanitized bytes); grading happens server-side via
   // `POST /api/teaching-packages/{versionId}/quiz-grades`.
   if (learner)
-    delivered = sanitizeLearnerDelivery(delivered, completedWhiteboardPrograms) as typeof delivered;
+    delivered = sanitizeLearnerDelivery(
+      delivered,
+      whiteboardDelivery?.programs,
+    ) as typeof delivered;
   // (1c) Owner D-5 (lecture whiteboard plan §5.8): a LEARNER grant reads every scene
   // without its `wb_*` Actions; the speech stands alone. Editor grants read it unchanged.
   // Expandable whiteboard (plan §4.10): the reviewer's verdict (`visualValidation`) is
@@ -1442,7 +1535,7 @@ async function withLearnerDelivery(
         : withoutLectureBoardDelivery(delivered)
     ) as typeof delivered;
   }
-  let overlaid = await applyComplianceOverlay(delivered, await getVerdictStore());
+  let overlaid: unknown = await applyComplianceOverlay(delivered, await getVerdictStore());
   // D6 (c): a protected file needs a signed link even without ACCESS_CODE. Review N2
   // (R-292): the media route enforces only on a Stage with new content, so exactly those
   // reads sign every link (`signLinks`); a Stage with no new content keeps today's links.
@@ -1456,6 +1549,10 @@ async function withLearnerDelivery(
       scope,
       signLinks && hold ? hold.input.versionId : null,
     );
+  }
+  // Native step links use their own proof and signature envelope.
+  if (whiteboardDelivery?.narration) {
+    overlaid = withWhiteboardStepNarration(overlaid, whiteboardDelivery.narration);
   }
   // Expandable whiteboard (plan §4.10, §4.14): the decision that kept the board also names
   // the session's player runtime, on this same response. Set only here, on a projected 2xx

@@ -23,9 +23,13 @@
  * board still sends.
  */
 import { randomUUID } from 'node:crypto';
+import { mkdtemp, realpath, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 import { PGlite } from '@electric-sql/pglite';
 import { readStageFreshnessManifest } from '@openmaic/storage';
+import { NextRequest } from 'next/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -45,6 +49,8 @@ import {
   TE_WEB_DOCUMENT_CAPABILITIES,
   TE_WEB_LEARNER_CAPABILITIES,
 } from '@/lib/playback/attempt-hold';
+import { sha256Hex } from '@/lib/server/speech/delivery-instructions';
+import { narrationAudioFileName } from '@/lib/server/speech/narration-audio-store';
 import { TEACHING_PACKAGE_STAGE_OWNER } from '@/lib/server/teaching-package/owner';
 import { teachingPackageStageGuardFence } from '@/lib/server/teaching-package/stage-guard';
 import { WHITEBOARD_EPISODE_LEARNER_REFUSAL } from '@/lib/server/teaching-package/learner-quiz-delivery';
@@ -54,6 +60,7 @@ import type {
   LearnerSceneCheckpoint,
 } from '@/lib/server/tutor/kafuo-integration-client';
 import type { AppScene } from '@/lib/types/stage';
+import type { LegacySpeechAction } from '@/lib/types/action';
 import { makeDocument, makeSlideScene } from '../agent-runtime/_stage-fixtures';
 import { F7_ITEM, F7_PROOF, F7_SECRET, heldScene } from '../../e2e/fixtures/gtp11-stack';
 import {
@@ -572,6 +579,7 @@ describe('WB-DL01 signed Staff Preview scene checkpoint projection', () => {
   async function nativeFixture(
     quizPlacement?: 'before-first' | 'between-episodes',
     withStepProgress = false,
+    configureCurrent?: (scene: Extract<AppScene, { type: 'whiteboard-episode' }>) => void,
   ) {
     const { whiteboardEvidenceInput, whiteboardEvidenceRuntimeHash } =
       await import('@/lib/server/teaching-package/whiteboard-episode/rendered-evidence');
@@ -634,6 +642,7 @@ describe('WB-DL01 signed Staff Preview scene checkpoint projection', () => {
         },
       ];
     }
+    if (current.type === 'whiteboard-episode') configureCurrent?.(current);
     const future = nativeScene('future', betweenEpisodes ? 4 : 3, 'DL01_PRIVATE_FUTURE');
     const quiz = {
       ...quizScene(target.stageId),
@@ -705,6 +714,103 @@ describe('WB-DL01 signed Staff Preview scene checkpoint projection', () => {
       current,
       caps: `${WHITEBOARD_EPISODE_CAPABILITY},${whiteboardRuntimeCapability(runtimeSha256)}`,
     };
+  }
+
+  const firstSentence = { id: 'sentence-current', text: 'DL01_PRIVATE_CURRENT' };
+  const laterSentence = { id: 'sentence-current-next', text: 'DL01_UNAUTHORIZED_NEXT_NARRATION' };
+  const sentenceDurationMs = 120;
+
+  function measuredStepRun(id: string, ...sentences: { id: string; text: string }[]) {
+    const text = sentences.map(({ text }) => text).join(' ');
+    const digest = sha256Hex(text);
+    const fingerprint = 'fp1:' + Buffer.from(sha256Hex(id), 'hex').toString('base64url');
+    const durationMs = sentenceDurationMs * sentences.length;
+    const fileName = narrationAudioFileName(id, fingerprint, 'wav');
+    const audioUrl = `/api/classroom-media/${target.stageId}/audio/${fileName}`;
+    const action: LegacySpeechAction = {
+      id,
+      type: 'speech',
+      text,
+      audioId: `PRIVATE_RUN_${id}`,
+      audioUrl,
+      audioProvenance: {
+        fingerprint,
+        policyVersion: null,
+        originalDigest: digest,
+        preparedDigest: digest,
+        providerId: 'fixture',
+        modelId: 'recorded',
+        voice: 'local',
+        speed: 1,
+        responseFormat: 'wav',
+        segments: sentences.length,
+        preparedChars: text.length,
+        originalChars: text.length,
+        warningCount: 0,
+        generatedAt: '2026-12-09T00:00:00Z',
+        reason: 'initial',
+        measuredDurationMs: durationMs,
+        episodeSegmentMap: {
+          durationMs,
+          segments: sentences.map(({ id: sentenceId }, index) => ({
+            startMs: index * sentenceDurationMs,
+            endMs: (index + 1) * sentenceDurationMs,
+            sentenceIds: [sentenceId],
+          })),
+        },
+      },
+    };
+    return { action, fileName, audioUrl, fingerprint, durationMs };
+  }
+
+  function fixtureWav(durationMs: number, sample: number): Buffer {
+    const size = durationMs * 48;
+    const bytes = Buffer.alloc(44 + size);
+    bytes.write('RIFF', 0);
+    bytes.writeUInt32LE(bytes.length - 8, 4);
+    bytes.write('WAVEfmt ', 8);
+    bytes.writeUInt32LE(16, 16);
+    bytes.writeUInt16LE(1, 20);
+    bytes.writeUInt16LE(1, 22);
+    bytes.writeUInt32LE(24_000, 24);
+    bytes.writeUInt32LE(48_000, 28);
+    bytes.writeUInt16LE(2, 32);
+    bytes.writeUInt16LE(16, 34);
+    bytes.write('data', 36);
+    bytes.writeUInt32LE(size, 40);
+    for (let offset = 44; offset < bytes.length; offset += 2) bytes.writeInt16LE(sample, offset);
+    return bytes;
+  }
+
+  async function acceptNarrationStep(scene: AppScene, stageRevision: number, stepId: string) {
+    const { deriveNativeEpisodeProgressMetadata } =
+      await import('@/lib/server/teaching-package/whiteboard-episode/progress-metadata');
+    const metadata = deriveNativeEpisodeProgressMetadata(scene, {
+      stageId: target.stageId,
+      stageRevision,
+      submittedStageRevision: stageRevision,
+    })!;
+    const proof: LearnerNativeStepCheckpoint = {
+      ...kafuo.checkpoint!,
+      kind: 'native-step-v1',
+      nativeEpisode: {
+        episodeId: metadata.episodeId,
+        stageRevision,
+        programDigest: metadata.programDigest,
+        lastVisibleStepId: stepId,
+      },
+    };
+    kafuo.nativeStepCheckpoint = proof;
+    return proof;
+  }
+
+  async function fetchNarration(url: string, cookie: string) {
+    const { GET } = await import('@/app/api/classroom-media/[classroomId]/[...path]/route');
+    const request = new NextRequest(new URL(url, 'http://localhost'), {
+      headers: { cookie, range: 'bytes=44-49' },
+    });
+    const [, , , classroomId, ...path] = request.nextUrl.pathname.split('/');
+    return GET(request, { params: Promise.resolve({ classroomId: classroomId!, path }) });
   }
 
   it('discloses only completed scene program data on both protected GET shapes', async () => {
@@ -806,6 +912,134 @@ describe('WB-DL01 signed Staff Preview scene checkpoint projection', () => {
       const withheld = await readScene(target, 'current', cookie, caps);
       expect(await withheld.json()).toMatchObject({ content: WHITEBOARD_EPISODE_LEARNER_REFUSAL });
     }
+  });
+
+  it('WB-DL02 issues and redeems only the single authorized current-step narration run', async () => {
+    const mediaRoot = await realpath(await mkdtemp(join(tmpdir(), 'dl02-native-step-media-')));
+    try {
+      vi.stubEnv('OPENMAIC_CLASSROOMS_DIR', mediaRoot);
+      vi.stubEnv('ACCESS_CODE', '');
+      vi.stubEnv(gate, 'true');
+      const lead = measuredStepRun('allowed-run', firstSentence);
+      const later = measuredStepRun('held-run', laterSentence);
+      const { cookie, caps, stageRevision, current } = await nativeFixture(
+        undefined,
+        true,
+        (scene) => {
+          scene.actions = [
+            lead.action,
+            {
+              id: 'observe',
+              type: 'pause',
+              purpose: 'observation',
+              resume: 'auto',
+              durationMs: 1000,
+            },
+            later.action,
+          ];
+        },
+      );
+      const { writeNarrationAudio } = await import('@/lib/server/speech/narration-audio-store');
+      const leadBytes = fixtureWav(lead.durationMs, 1000);
+      for (const [run, bytes] of [
+        [lead, leadBytes],
+        [later, fixtureWav(later.durationMs, 5000)],
+      ] as const) {
+        const saved = await writeNarrationAudio({
+          rootDir: mediaRoot,
+          stageId: target.stageId,
+          actionId: run.action.id,
+          fingerprint: run.fingerprint,
+          format: 'wav',
+          bytes,
+        });
+        expect(saved.relativeUrl).toBe(run.audioUrl);
+      }
+      const proof = await acceptNarrationStep(current, stageRevision, 'step-current');
+      const response = await readScene(target, 'current?stepId=step-current-next', cookie, caps);
+      expect(response.status).toBe(200);
+      const text = await response.text();
+      expect(text).not.toMatch(
+        /DL01_UNAUTHORIZED_NEXT|PRIVATE_RUN_|audioProvenance|episodeSegmentMap|held-run/,
+      );
+      const projected = JSON.parse(text);
+      const { audioUrl } = projected.content.narration;
+      const issued = new URL(audioUrl, 'http://localhost');
+      expect(issued.origin).toBe('http://localhost');
+      expect(issued.pathname).toBe(lead.audioUrl);
+      expect([...issued.searchParams.keys()]).toEqual(['wbAudio']);
+      expect(issued.searchParams.get('wbAudio')).toBeTruthy();
+      expect(projected.content.narration).toEqual({
+        stepId: 'step-current',
+        audioUrl,
+        durationMs: sentenceDurationMs,
+        sentences: [
+          {
+            sentenceId: firstSentence.id,
+            startMs: 0,
+            endMs: sentenceDurationMs,
+            source: 'segment',
+          },
+        ],
+      });
+      const full = await readDocument(target, cookie, caps);
+      expect(full.status).toBe(200);
+      const { scenes } = await full.json();
+      expect(scenes[0].content).not.toHaveProperty('narration');
+      expect(scenes[1]).toEqual(projected);
+      expect(scenes[2].content).toEqual(WHITEBOARD_EPISODE_LEARNER_REFUSAL);
+
+      await acceptNarrationStep(current, stageRevision, 'step-current-next');
+      const clipped = await (await readScene(target, 'current', cookie, caps)).json();
+      expect(clipped.content.program.steps.map(({ id }: { id: string }) => id)).toEqual([
+        'step-current',
+      ]);
+      expect(clipped.content).not.toHaveProperty('narration');
+      kafuo.nativeStepCheckpoint = proof;
+
+      const playback = await fetchNarration(audioUrl, cookie);
+      expect(playback.status).toBe(206);
+      expect(playback.headers.get('cache-control')).toBe('private, no-store');
+      expect(playback.headers.get('content-range')).toBe(`bytes 44-49/${leadBytes.length}`);
+      expect(Buffer.from(await playback.arrayBuffer())).toEqual(leadBytes.subarray(44, 50));
+
+      const assertNoMedia = async (url: string, credentials: string) => {
+        const refused = await fetchNarration(url, credentials);
+        expect(refused.status).toBeGreaterThanOrEqual(400);
+        expect(refused.status).toBeLessThan(500);
+        expect(refused.headers.get('cache-control')).toBe('no-store');
+        expect(refused.headers.get('content-range')).toBeNull();
+        expect(refused.headers.get('content-type') ?? '').not.toMatch(/^audio\//);
+      };
+      await assertNoMedia(later.audioUrl, cookie);
+      await assertNoMedia(`${later.audioUrl}${issued.search}`, cookie);
+      await assertNoMedia(audioUrl, staffPreview(target));
+
+      kafuo.answer = { allowed: false, reason: 'paid_ended_lesson_locked' };
+      await assertNoMedia(audioUrl, cookie);
+    } finally {
+      await rm(mediaRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('WB-DL02 withholds narration from a measured run that includes a later step', async () => {
+    const mixed = measuredStepRun('mixed-run', firstSentence, laterSentence);
+    const { cookie, caps, stageRevision, current } = await nativeFixture(
+      undefined,
+      true,
+      (scene) => {
+        scene.actions = [mixed.action];
+      },
+    );
+    vi.stubEnv(gate, 'true');
+    await acceptNarrationStep(current, stageRevision, 'step-current');
+    const response = await readScene(target, 'current', cookie, caps);
+    expect(response.status).toBe(200);
+    const text = await response.text();
+    const { content } = JSON.parse(text);
+    expect(content.program.steps.map(({ id }: { id: string }) => id)).toEqual(['step-current']);
+    expect(content).not.toHaveProperty('narration');
+    expect(text).not.toMatch(/wbAudio|mixed-run|DL01_UNAUTHORIZED_NEXT/);
   });
 
   it('defaults closed and withholds incompatible, unavailable or stale reads', async () => {
