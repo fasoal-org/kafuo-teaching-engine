@@ -1,0 +1,216 @@
+'use client';
+
+import type { FormEvent } from 'react';
+import { WHITEBOARD_COLORS, WHITEBOARD_TEXT_ANCHORS } from '@openmaic/dsl';
+import { useI18n } from '@/lib/hooks/use-i18n';
+import {
+  findWhiteboardEditObject,
+  isEditableWhiteboardOperation,
+  whiteboardObjectProperties,
+  whiteboardPropertyKind,
+  whiteboardPropertyValue,
+  type EditableWhiteboardOperation,
+  type WhiteboardEditProperty,
+  type WhiteboardPropertiesEdit,
+} from './whiteboard-edit-properties';
+import { useWhiteboardEditSession } from './whiteboard-edit-session';
+import { useWhiteboardDraftLifecycle } from './use-whiteboard-surface';
+
+const controlClass = 'block w-full rounded-md border border-input bg-background px-2 py-1.5';
+const actionClass = 'rounded-md border border-input px-3 py-1.5 disabled:opacity-50';
+
+const toggleValues = ['true', 'false'] as const;
+const arrowValues = [...toggleValues, 'both'] as const;
+
+function propertyInputValue(property: WhiteboardEditProperty, text: string) {
+  if (whiteboardPropertyKind(property) === 'text') return text;
+  if (text === '') return undefined;
+  switch (whiteboardPropertyKind(property)) {
+    case 'number':
+      return Number(text);
+    case 'toggle':
+    case 'arrow':
+      return text === 'both' ? text : text === 'true';
+    default:
+      return text;
+  }
+}
+
+function PropertyInput({
+  operation,
+  property,
+}: {
+  readonly operation: EditableWhiteboardOperation;
+  readonly property: WhiteboardEditProperty;
+}) {
+  const { t } = useI18n();
+  const value = whiteboardPropertyValue(operation, property);
+  const kind = whiteboardPropertyKind(property);
+  const options =
+    kind === 'color'
+      ? WHITEBOARD_COLORS
+      : kind === 'anchor'
+        ? WHITEBOARD_TEXT_ANCHORS
+        : kind === 'toggle'
+          ? toggleValues
+          : kind === 'arrow'
+            ? arrowValues
+            : null;
+  const common = {
+    name: property,
+    defaultValue: value === undefined ? '' : String(value),
+    className: controlClass,
+  };
+  return (
+    <label className="min-w-0 space-y-1 text-sm">
+      <span>{t('edit.whiteboard.property.' + property)}</span>
+      {options ? (
+        <select {...common}>
+          <option value="">{t('edit.whiteboard.value.default')}</option>
+          {options.map((option) => (
+            <option key={option} value={option}>
+              {t('edit.whiteboard.value.' + option)}
+            </option>
+          ))}
+        </select>
+      ) : kind === 'text' ? (
+        <textarea {...common} rows={2} required dir={property === 'latex' ? 'ltr' : 'auto'} />
+      ) : (
+        <input {...common} type="number" step="any" dir="ltr" />
+      )}
+    </label>
+  );
+}
+
+function PropertyPanel({
+  operation,
+  disabled,
+}: {
+  readonly operation: EditableWhiteboardOperation;
+  readonly disabled: boolean;
+}) {
+  const { t } = useI18n();
+  const apply = useWhiteboardEditSession((state) => state.apply);
+  const properties = whiteboardObjectProperties(operation);
+  const handleApply = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (disabled) return;
+    const fields = new FormData(event.currentTarget);
+    const changes = Object.fromEntries(
+      properties.map((property) => [
+        property,
+        propertyInputValue(property, String(fields.get(property) ?? '')),
+      ]),
+    ) as WhiteboardPropertiesEdit;
+    apply(changes);
+  };
+  return (
+    <form onSubmit={handleApply} className="min-w-0 flex-1">
+      <fieldset disabled={disabled} className="space-y-4">
+        <legend className="mb-3 text-sm font-medium">{t('edit.whiteboard.properties')}</legend>
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          {properties.map((property) => (
+            <PropertyInput key={property} operation={operation} property={property} />
+          ))}
+        </div>
+        <button type="submit" className={actionClass}>
+          {t('edit.whiteboard.apply')}
+        </button>
+      </fieldset>
+    </form>
+  );
+}
+
+export function WhiteboardEpisodeEditor() {
+  const { t } = useI18n();
+  const { scene, locked } = useWhiteboardDraftLifecycle();
+  const { source, history, selection, failure, select, undo, redo } = useWhiteboardEditSession();
+  if (!scene) {
+    return <p className="m-6 text-sm text-muted-foreground">{t('edit.whiteboard.unavailable')}</p>;
+  }
+  const content = source === scene ? (history?.present ?? scene.content) : scene.content;
+  const operation =
+    selection && source === scene ? findWhiteboardEditObject(content, selection) : undefined;
+  const items = content.program.steps.flatMap((step) =>
+    step.ops.flatMap((op, opIndex) =>
+      isEditableWhiteboardOperation(op) ? [{ step, op, opIndex }] : [],
+    ),
+  );
+  const disabled = locked || source !== scene;
+
+  return (
+    <section aria-label={t('edit.whiteboard.objects')} className="h-full w-full overflow-auto p-5">
+      <div className="mx-auto max-w-4xl space-y-4">
+        <p className="text-sm text-muted-foreground" role="status">
+          {t('edit.whiteboard.localDraft')}
+        </p>
+        <div className="flex gap-2">
+          <button
+            className={actionClass}
+            type="button"
+            onClick={undo}
+            disabled={disabled || !history?.past.length}
+          >
+            {t('edit.undo')}
+          </button>
+          <button
+            className={actionClass}
+            type="button"
+            onClick={redo}
+            disabled={disabled || !history?.future.length}
+          >
+            {t('edit.redo')}
+          </button>
+        </div>
+        {locked && (
+          <p role="status" className="text-sm">
+            {t('edit.whiteboard.locked')}
+          </p>
+        )}
+        {items.length === 0 ? (
+          <p className="text-sm">{t('edit.whiteboard.empty')}</p>
+        ) : (
+          <div className="flex flex-col gap-5 lg:flex-row">
+            <div className="flex max-h-72 flex-col gap-2 overflow-auto lg:w-52">
+              {items.map(({ step, op, opIndex }) => {
+                const selected =
+                  selection?.stepId === step.id &&
+                  selection.objectId === op.id &&
+                  selection.opIndex === opIndex;
+                return (
+                  <button
+                    key={step.id + ':' + opIndex}
+                    className="rounded-md border border-input px-2 py-1.5 text-start text-sm aria-pressed:bg-accent disabled:opacity-50"
+                    type="button"
+                    aria-pressed={selected}
+                    disabled={disabled}
+                    onClick={() => select({ stepId: step.id, objectId: op.id, opIndex })}
+                  >
+                    <span className="block truncate">{step.title}</span>
+                    <span className="block truncate text-muted-foreground">
+                      {t('edit.whiteboard.operation.' + op.op)} · {op.id}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+            {operation ? (
+              <PropertyPanel
+                key={JSON.stringify([selection, operation])}
+                operation={operation}
+                disabled={disabled}
+              />
+            ) : (
+              <p className="text-sm text-muted-foreground">{t('edit.whiteboard.selectObject')}</p>
+            )}
+          </div>
+        )}
+        {failure && (
+          <p role="alert" className="text-sm text-destructive">
+            {t('edit.whiteboard.invalid')}
+          </p>
+        )}
+      </div>
+    </section>
+  );
+}

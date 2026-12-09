@@ -10,6 +10,10 @@ describe('supportsNarrationTimeline', () => {
     expect(supportsNarrationTimeline('interactive', false)).toBe(true);
     expect(supportsNarrationTimeline('pbl', false)).toBe(true);
   });
+  test('a registered native board keeps the shared narration editor out of the workspace', () => {
+    expect(supportsNarrationTimeline('whiteboard-episode', true)).toBe(false);
+    expect(supportsNarrationTimeline('whiteboard-episode', false)).toBe(false);
+  });
   test('an unknown/unsupported type with no surface gets no timeline', () => {
     expect(supportsNarrationTimeline('unknown' as never, false)).toBe(false);
   });
