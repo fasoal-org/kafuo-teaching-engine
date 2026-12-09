@@ -1,4 +1,10 @@
 import { createRoot, type Root } from 'react-dom/client';
+import { useState } from 'react';
+import {
+  createSignedStepAudio,
+  useSignedWhiteboardRuntime,
+  useSignedWhiteboardStep,
+} from '@/lib/playback/signed-whiteboard-step';
 import '@/lib/i18n/config';
 import { I18nProvider } from '@/lib/hooks/use-i18n';
 import {
@@ -14,7 +20,7 @@ import type {
 import type { WhiteboardOp, WhiteboardProgram } from '@openmaic/dsl';
 import type { WhiteboardBridgeEpisode } from '@/packages/@openmaic/whiteboard-runtime/src/host-protocol';
 
-function wavFixture(durationMs: number): string {
+function wavFixture(durationMs: number, frequency = 440): string {
   const rate = 8000;
   const samples = Math.round((durationMs * rate) / 1000);
   const bytes = new Uint8Array(44 + samples * 2);
@@ -33,7 +39,7 @@ function wavFixture(durationMs: number): string {
   word(36, 'data');
   data.setUint32(40, samples * 2, true);
   for (let sample = 0; sample < samples; sample++) {
-    const amplitude = Math.sin((sample / rate) * 440 * Math.PI * 2) * 1000;
+    const amplitude = Math.sin((sample / rate) * frequency * Math.PI * 2) * 1000;
     data.setInt16(44 + sample * 2, amplitude, true);
   }
   let binary = '';
@@ -288,7 +294,39 @@ const cameraRun = {
   },
 };
 
+function SignedWhiteboardFixture() {
+  const artifact = useSignedWhiteboardRuntime('preview', 'tp:fixture-learner');
+  const delivery = useSignedWhiteboardStep(artifact, 'preview', 'scene', 'tp:fixture-learner');
+  const [signedAudio] = useState(createSignedStepAudio);
+  if (!delivery) return null;
+  return (
+    <I18nProvider>
+      <WhiteboardEpisodePlaybackContext.Provider
+        value={{
+          artifact,
+          run: delivery.run,
+          teachingMode: 'whiteboard',
+          audio: signedAudio,
+          rate: 1,
+          register: () => {},
+          onPlayback: (mode) => {
+            document.body.dataset.mode = mode;
+          },
+          onSpeech: () => {},
+        }}
+      >
+        <WhiteboardEpisodeRenderer scene={delivery.scene} />
+      </WhiteboardEpisodePlaybackContext.Provider>
+    </I18nProvider>
+  );
+}
+
 Object.assign(window, {
+  mountSignedWhiteboardFixture() {
+    createRoot(document.getElementById('fixture')!).render(<SignedWhiteboardFixture />);
+  },
+  signedWhiteboardFixtureScene: scene,
+  signedWhiteboardFixtureWav: wavFixture,
   fixtureMedia: media,
   fixturePlayedAudio: playedAudioIds,
   mountWhiteboardCameraFixture(artifact: WhiteboardWebRuntimeArtifact) {

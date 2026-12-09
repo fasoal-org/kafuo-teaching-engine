@@ -92,6 +92,144 @@ async function openFixture(
 
 test.use({ locale: 'en-US', contextOptions: { reducedMotion: 'reduce' } });
 
+test('plays just the signed current step and replays the board after authorized step refresh', async ({
+  page,
+}) => {
+  const { html, sha256, script } = fixtureBundle();
+  const scenePath = '/api/persistence/documents/preview/scenes/scene';
+  const audioUrl = (step: number) =>
+    `/api/classroom-media/preview/audio/tts-step-${step}.wav?wbAudio=clip${step}.${'a'.repeat(64)}`;
+  const requestedAudio: string[] = [];
+  let authorizedStep = 1;
+  let scene: Record<string, unknown> | undefined;
+  let clips: Buffer[];
+  await page.context().addCookies([
+    {
+      name: 'teaching_package_grant',
+      value: 'signed-fixture-grant',
+      domain: new URL(origin).hostname,
+      path: '/api',
+      httpOnly: true,
+    },
+  ]);
+  await page.route('**/*', async (route) => {
+    const url = new URL(route.request().url());
+    if (url.href === origin + '/') {
+      return route.fulfill({
+        contentType: 'text/html',
+        body: '<!DOCTYPE html><html><body><main id="fixture"></main><script src="/fixture.js"></script></body></html>',
+      });
+    }
+    if (url.href === origin + '/fixture.js') {
+      return route.fulfill({ contentType: 'text/javascript', body: script });
+    }
+    if (url.href === origin + '/api/teaching-packages/whiteboard-runtime/preview') {
+      expect(route.request().headers()['x-learner-key']).toBe('tp:fixture-learner');
+      return route.fulfill({
+        contentType: 'text/plain',
+        headers: { 'x-kafuo-whiteboard-runtime-sha256': sha256 },
+        body: html,
+      });
+    }
+    if (url.origin === origin && url.pathname === scenePath && scene) {
+      expect(route.request().headers()['x-learner-key']).toBe('tp:fixture-learner');
+      expect(route.request().headers()['x-kafuo-client-capabilities']).toContain(
+        `whiteboard_runtime_sha256:${sha256}`,
+      );
+      const first = authorizedStep === 1 ? 'first' : 'second';
+      const stepId = `step-${first}`;
+      const content = scene.content as { program: { steps: object[] } };
+      return route.fulfill({
+        json: {
+          ...scene,
+          content: {
+            ...content,
+            program: { ...content.program, steps: content.program.steps.slice(0, authorizedStep) },
+            narration: {
+              stepId,
+              audioUrl: audioUrl(authorizedStep),
+              durationMs: 1100,
+              sentences: [{ sentenceId: first, startMs: 0, endMs: 1100, source: 'segment' }],
+              timeline: {
+                formatVersion: 1,
+                episodeId: 'episode',
+                entries: [
+                  { kind: 'op', stepId, opIndex: 0, sentenceId: first, startMs: 350, endMs: 900 },
+                ],
+              },
+            },
+          },
+        },
+      });
+    }
+    if (url.origin === origin && url.pathname.startsWith('/api/classroom-media/')) {
+      const path = url.pathname + url.search;
+      requestedAudio.push(path);
+      expect((await route.request().allHeaders()).cookie).toContain(
+        'teaching_package_grant=signed-fixture-grant',
+      );
+      if (path === audioUrl(authorizedStep)) {
+        const bytes = clips[authorizedStep - 1]!;
+        return route.fulfill({
+          status: 206,
+          contentType: 'audio/wav',
+          body: bytes,
+          headers: { 'content-range': `bytes 0-${bytes.length - 1}/${bytes.length}` },
+        });
+      }
+      return route.fulfill({ status: 404 });
+    }
+    return route.abort();
+  });
+  await page.goto(origin + '/');
+  const fixture = await page.evaluate(() => {
+    localStorage.setItem('locale', 'en-US');
+    document.cookie = 'teaching_package_learner_key=tp:fixture-learner; Path=/';
+    const hooks = window as unknown as {
+      signedWhiteboardFixtureScene: Record<string, unknown>;
+      signedWhiteboardFixtureWav: (durationMs: number, frequency: number) => string;
+    };
+    return {
+      scene: hooks.signedWhiteboardFixtureScene,
+      clips: [440, 660].map(
+        (frequency) => hooks.signedWhiteboardFixtureWav(1100, frequency).split(',')[1]!,
+      ),
+    };
+  });
+  scene = fixture.scene;
+  clips = fixture.clips.map((base64) => Buffer.from(base64, 'base64'));
+  await page.evaluate(() => {
+    const hooks = window as unknown as { mountSignedWhiteboardFixture: () => void };
+    hooks.mountSignedWhiteboardFixture();
+  });
+
+  const host = page.locator('[data-whiteboard-host]');
+  const board = page.frameLocator('iframe');
+  const first = board.locator('[data-id="first"] path');
+  const second = board.locator('[data-id="second"] path');
+  const play = page.getByRole('button', { name: 'Play', exact: true });
+  await expect(host).toHaveAttribute('data-whiteboard-host', 'ready');
+  expect(requestedAudio).toEqual([]);
+  await play.click();
+  await expect(first).toBeAttached();
+  await expect(second).toHaveCount(0);
+  await expect(page.locator('body')).toHaveAttribute('data-mode', 'finished');
+  expect(requestedAudio).toEqual([audioUrl(1)]);
+
+  authorizedStep = 2;
+  const refreshed = page.waitForResponse(origin + scenePath);
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await refreshed;
+  await expect(first).toBeAttached();
+  await expect(second).toHaveCount(0);
+  expect(requestedAudio).toEqual([audioUrl(1)]);
+  await play.click();
+  await expect(first).toBeAttached();
+  await expect(second).toBeAttached();
+  await expect(page.locator('body')).toHaveAttribute('data-mode', 'finished');
+  expect(requestedAudio).toEqual([audioUrl(1), audioUrl(2)]);
+});
+
 test('drives native markup with decoded local audio through the sandbox and Kafuo controls', async ({
   page,
 }) => {

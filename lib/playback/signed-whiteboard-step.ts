@@ -1,0 +1,323 @@
+'use client';
+
+import { useEffect, useState } from 'react';
+import {
+  isWhiteboardRuntimeDigest,
+  WHITEBOARD_EPISODE_CAPABILITY,
+  whiteboardRuntimeCapability,
+} from '@/lib/delivery/whiteboard-episode-capability';
+import { readGrantLearnerKeyCookie } from '@/lib/persistence/grant-session';
+import type { Scene } from '@/lib/types/stage';
+import {
+  parseWhiteboardHostMessage,
+  WHITEBOARD_BRIDGE_CHANNEL,
+  WHITEBOARD_BRIDGE_VERSION,
+} from '@/packages/@openmaic/whiteboard-runtime/src/host-protocol';
+import { CLIENT_CAPABILITIES_HEADER, TE_WEB_DOCUMENT_CAPABILITIES } from './attempt-hold';
+import {
+  validateWhiteboardWebRun,
+  type WhiteboardWebAudio,
+  type WhiteboardWebNarrationRun,
+  type WhiteboardWebRuntimeArtifact,
+} from './whiteboard-episode-bridge';
+
+type WhiteboardScene = Extract<Scene, { type: 'whiteboard-episode' }>;
+
+interface SignedWhiteboardStep {
+  scene: WhiteboardScene;
+  run: WhiteboardWebNarrationRun;
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+const SIGNED_AUDIO_PATH =
+  /^\/api\/classroom-media\/([a-zA-Z0-9_-]+)\/audio\/tts-[a-zA-Z0-9_-]+\.(?:wav|mp3)\?wbAudio=[a-zA-Z0-9_-]+\.[a-f0-9]{64}$/;
+
+function signedAudioStage(url: unknown): string | undefined {
+  return typeof url === 'string' && url.length <= 4600
+    ? SIGNED_AUDIO_PATH.exec(url)?.[1]
+    : undefined;
+}
+
+function parseSignedWhiteboardStep(
+  input: unknown,
+  stageId: string,
+  sceneId: string,
+): SignedWhiteboardStep | null {
+  if (
+    !isObject(input) ||
+    input.id !== sceneId ||
+    input.stageId !== stageId ||
+    input.type !== 'whiteboard-episode' ||
+    typeof input.title !== 'string' ||
+    typeof input.order !== 'number' ||
+    !isObject(input.content)
+  )
+    return null;
+
+  const { content } = input;
+  const { program, narration } = content;
+  if (
+    content.type !== 'whiteboard-episode' ||
+    content.formatVersion !== 1 ||
+    content.unavailable !== undefined ||
+    !isObject(program) ||
+    !isObject(narration) ||
+    typeof narration.audioUrl !== 'string' ||
+    signedAudioStage(narration.audioUrl) !== stageId ||
+    typeof narration.stepId !== 'string' ||
+    !Array.isArray(narration.sentences) ||
+    !isObject(narration.timeline) ||
+    narration.timeline.formatVersion !== 1 ||
+    narration.timeline.episodeId !== program.episodeId
+  )
+    return null;
+
+  const loaded = parseWhiteboardHostMessage({
+    channel: WHITEBOARD_BRIDGE_CHANNEL,
+    v: WHITEBOARD_BRIDGE_VERSION,
+    kind: 'load',
+    episodes: [{ episodeId: program.episodeId, program, timeline: narration.timeline }],
+  });
+  const episode = loaded?.kind === 'load' ? loaded.episodes[0] : undefined;
+  const timeline = episode?.timeline;
+  const step = episode?.program.steps.at(-1);
+  if (
+    !episode ||
+    !timeline ||
+    step?.id !== narration.stepId ||
+    narration.sentences.length !== step.sentences.length
+  )
+    return null;
+
+  const windows: WhiteboardWebNarrationRun['windows'][number][] = [];
+  for (const window of narration.sentences as unknown[]) {
+    if (
+      !isObject(window) ||
+      typeof window.sentenceId !== 'string' ||
+      typeof window.startMs !== 'number' ||
+      typeof window.endMs !== 'number'
+    )
+      return null;
+    const { sentenceId, startMs, endMs } = window;
+    windows.push({ sentenceId, startMs, endMs });
+  }
+  if (windows.at(-1)?.endMs !== narration.durationMs) return null;
+
+  const run = { audioId: narration.audioUrl, stepId: step.id, timeline, windows, canFinish: false };
+  if (!validateWhiteboardWebRun(episode, run)) return null;
+
+  // Keep the authorized program local to playback. Never persist it or route it through
+  // ordinary Speech playback, which uses the authored media pool and legacy fallback.
+  const scene: WhiteboardScene = {
+    id: sceneId,
+    stageId,
+    type: 'whiteboard-episode',
+    title: input.title,
+    order: input.order,
+    content: {
+      type: 'whiteboard-episode',
+      formatVersion: 1,
+      program: episode.program as WhiteboardScene['content']['program'],
+    },
+    actions: [],
+  };
+  return { scene, run };
+}
+
+const RUNTIME_DIGEST_HEADER = 'x-kafuo-whiteboard-runtime-sha256';
+
+/** Load the same canonical, content-free artifact used by the server for compatibility. */
+export function useSignedWhiteboardRuntime(stageId: string, learnerKey: string | null) {
+  const partition = learnerKey && JSON.stringify([stageId, learnerKey]);
+  const [loaded, setLoaded] = useState<{
+    partition: string;
+    artifact: WhiteboardWebRuntimeArtifact;
+  } | null>(null);
+  useEffect(() => {
+    const cookie = readGrantLearnerKeyCookie();
+    if (!partition || cookie !== learnerKey) return;
+    const request = new AbortController();
+    void (async () => {
+      try {
+        const response = await fetch(
+          `/api/teaching-packages/whiteboard-runtime/${encodeURIComponent(stageId)}`,
+          {
+            headers: { 'x-learner-key': cookie },
+            credentials: 'same-origin',
+            cache: 'no-store',
+            redirect: 'error',
+            signal: request.signal,
+          },
+        );
+        const sha256 = response.headers.get(RUNTIME_DIGEST_HEADER);
+        if (!response.ok || !isWhiteboardRuntimeDigest(sha256)) return;
+        const html = await response.text();
+        if (!request.signal.aborted && cookie === readGrantLearnerKeyCookie()) {
+          setLoaded({ partition, artifact: { html, sha256 } });
+        }
+      } catch {
+        // The existing unavailable state covers refused or interrupted reads.
+      }
+    })();
+    return () => request.abort();
+  }, [learnerKey, partition, stageId]);
+  return loaded?.partition === partition ? loaded.artifact : undefined;
+}
+
+/** Refresh only via the signed per-scene read. A departed or superseded request cannot attach. */
+export function useSignedWhiteboardStep(
+  artifact: WhiteboardWebRuntimeArtifact | undefined,
+  stageId: string,
+  sceneId: string,
+  learnerKey: string | null,
+) {
+  const partition =
+    artifact &&
+    learnerKey &&
+    sceneId &&
+    JSON.stringify([stageId, sceneId, learnerKey, artifact.sha256]);
+  const digest = artifact?.sha256;
+  const [loaded, setLoaded] = useState<{
+    partition: string;
+    body: string;
+    delivery: SignedWhiteboardStep | null;
+  } | null>(null);
+  const [selection, setSelection] = useState(partition);
+  if (selection !== partition) {
+    setSelection(partition);
+    // Returning to a previously selected scene still requires a new signed read.
+    setLoaded(null);
+  }
+  useEffect(() => {
+    if (!partition || !digest) return;
+    const cookie = readGrantLearnerKeyCookie();
+    if (!cookie || cookie !== learnerKey) return;
+    let active: AbortController | undefined;
+    const load = () => {
+      active?.abort();
+      if (cookie !== readGrantLearnerKeyCookie()) {
+        setLoaded(null);
+        return;
+      }
+      const request = new AbortController();
+      active = request;
+      const route = `/api/persistence/documents/${encodeURIComponent(stageId)}/scenes/${encodeURIComponent(sceneId)}`;
+      void (async () => {
+        let body = '';
+        let delivery: SignedWhiteboardStep | null = null;
+        try {
+          const response = await fetch(route, {
+            headers: {
+              'x-learner-key': cookie,
+              [CLIENT_CAPABILITIES_HEADER]: [
+                TE_WEB_DOCUMENT_CAPABILITIES,
+                WHITEBOARD_EPISODE_CAPABILITY,
+                whiteboardRuntimeCapability(digest),
+              ].join(','),
+            },
+            credentials: 'same-origin',
+            cache: 'no-store',
+            redirect: 'error',
+            signal: request.signal,
+          });
+          if (response.ok) {
+            body = await response.text();
+            delivery = parseSignedWhiteboardStep(JSON.parse(body), stageId, sceneId);
+          }
+        } catch {
+          // A missing or malformed signed read cannot produce playable media.
+        }
+        if (!request.signal.aborted && cookie === readGrantLearnerKeyCookie()) {
+          setLoaded((previous) =>
+            previous?.partition === partition && previous.body === body
+              ? previous
+              : { partition, body, delivery },
+          );
+        }
+      })();
+    };
+    load();
+    window.addEventListener('focus', load);
+    return () => {
+      window.removeEventListener('focus', load);
+      active?.abort();
+    };
+  }, [partition, digest, learnerKey, sceneId, stageId]);
+  return loaded && loaded.partition === partition ? loaded.delivery : null;
+}
+
+/** Keep signed media out of the shared asset pool and its legacy URL fallback. */
+export function createSignedStepAudio() {
+  let media: HTMLAudioElement | undefined;
+  let ended: (() => void) | undefined;
+  let rate = 1;
+  let volume = 1;
+  let muted = false;
+  const audio = {
+    async play(url: string) {
+      audio.stop();
+      if (!signedAudioStage(url)) return false;
+      const next = new Audio();
+      media = next;
+      const onEnded = ended;
+      next.onended = () => {
+        if (media === next) onEnded?.();
+      };
+      next.src = url;
+      next.playbackRate = rate;
+      next.volume = volume;
+      next.muted = muted;
+      try {
+        await next.play();
+        return media === next;
+      } catch {
+        if (media === next) audio.stop();
+        return false;
+      }
+    },
+    onEnded(callback: () => void) {
+      ended = callback;
+    },
+    seek(timeMs: number) {
+      if (!media) return false;
+      media.currentTime = timeMs / 1000;
+      return true;
+    },
+    setPlaybackRate(next: number) {
+      rate = next;
+      if (media) media.playbackRate = next;
+    },
+    getPlaybackRate: () => rate,
+    setMuted(next: boolean) {
+      muted = next;
+      if (media) media.muted = next;
+    },
+    setVolume(next: number) {
+      volume = next;
+      if (media) media.volume = next;
+    },
+    pause() {
+      media?.pause();
+    },
+    resume() {
+      void media?.play().catch(() => {});
+    },
+    stop() {
+      if (!media) return;
+      media.onended = null;
+      media.pause();
+      media.removeAttribute('src');
+      media.load();
+      media = undefined;
+    },
+    getCurrentTime: () => (media?.currentTime ?? 0) * 1000,
+    isPlaying: () => media !== undefined && !media.paused && !media.ended,
+  } satisfies WhiteboardWebAudio & {
+    setMuted(value: boolean): void;
+    setVolume(value: number): void;
+  };
+  return audio;
+}

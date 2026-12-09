@@ -231,6 +231,7 @@ function EpisodePlayer({
   const [view, setView] = useState<WhiteboardEpisodeViewState>({ top: 0, maxTop: 0 });
   const [mode, setMode] = useState<WhiteboardWebPlaybackMode>('idle');
   const [audioFailed, setAudioFailed] = useState(false);
+  const [attached, setAttached] = useState(false);
   const [auto, setAuto] = useState(true);
   const [selectedRate, setSelectedRate] = useState<WhiteboardEpisodePlaybackRate>();
   const rate = whiteboardEpisodePlaybackRate(profile, selectedRate ?? context.rate);
@@ -267,7 +268,7 @@ function EpisodePlayer({
       onAudioFailure: () => setAudioFailed(true),
     });
     player.current = controller;
-    latest.current.register(controller);
+    if (run.stepId === undefined) latest.current.register(controller);
     return () => {
       controller.destroy();
       latest.current.register(null);
@@ -307,6 +308,10 @@ function EpisodePlayer({
           }
           onTransport={(send) => {
             transport.current = send;
+            if (!send && run?.stepId !== undefined) {
+              setAttached(false);
+              latest.current.register(null);
+            }
             if (!send && camera.current) {
               camera.current.dispose();
               camera.current = null;
@@ -332,6 +337,10 @@ function EpisodePlayer({
               }
             }
             player.current?.reattachBoard();
+            if (run?.stepId !== undefined) {
+              setAttached(true);
+              latest.current.register(player.current);
+            }
           }}
           onCameraMessage={(message) => {
             if (message.kind === 'size') camera.current?.size(message.height);
@@ -347,37 +356,53 @@ function EpisodePlayer({
       )}
       {audioFailed && <div role="status">{t('whiteboard.episodeAudioUnavailable')}</div>}
       <div className="flex flex-wrap items-center gap-2 p-2">
-        <Button type="button" variant="secondary" size="sm" onClick={playPause}>
+        <Button
+          type="button"
+          variant="secondary"
+          size="sm"
+          onClick={playPause}
+          disabled={run?.stepId !== undefined && !attached}
+        >
           {t(mode === 'playing' ? 'whiteboard.episodePause' : 'whiteboard.episodePlay')}
         </Button>
+        {run?.stepId === undefined && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={() => player.current?.next()}
+            disabled={mode === 'finished'}
+          >
+            {t('whiteboard.episodeNext')}
+          </Button>
+        )}
         <Button
           type="button"
           variant="ghost"
           size="sm"
-          onClick={() => player.current?.next()}
-          disabled={mode === 'finished'}
+          onClick={() => player.current?.restart()}
+          disabled={run?.stepId !== undefined && !attached}
         >
-          {t('whiteboard.episodeNext')}
-        </Button>
-        <Button type="button" variant="ghost" size="sm" onClick={() => player.current?.restart()}>
           {t('whiteboard.episodeRestart')}
         </Button>
-        {run?.canFinish && (
+        {run?.canFinish && run.stepId === undefined && (
           <Button type="button" variant="ghost" size="sm" onClick={() => player.current?.finish()}>
             {t('whiteboard.episodeFinish')}
           </Button>
         )}
-        <label className="flex items-center gap-1 text-sm">
-          <input
-            type="checkbox"
-            checked={auto}
-            onChange={(event) => {
-              setAuto(event.target.checked);
-              player.current?.setAuto(event.target.checked);
-            }}
-          />
-          {t('whiteboard.episodeAuto')}
-        </label>
+        {run?.stepId === undefined && (
+          <label className="flex items-center gap-1 text-sm">
+            <input
+              type="checkbox"
+              checked={auto}
+              onChange={(event) => {
+                setAuto(event.target.checked);
+                player.current?.setAuto(event.target.checked);
+              }}
+            />
+            {t('whiteboard.episodeAuto')}
+          </label>
+        )}
         <label className="flex items-center gap-1 text-sm">
           {t('whiteboard.episodeControlLanguage')}
           <select

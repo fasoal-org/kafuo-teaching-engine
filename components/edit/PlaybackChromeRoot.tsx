@@ -26,6 +26,11 @@ import { authoredRecheckIdOf } from '@/lib/interaction/activity';
 import { AuthoredPausePanel } from '@/components/scene-renderers/authored-pause-panel';
 import { HeldScenePanel } from '@/components/scene-renderers/held-scene-panel';
 import { WhiteboardEpisodePlaybackContext } from '@/components/scene-renderers/whiteboard-episode-renderer';
+import {
+  createSignedStepAudio,
+  useSignedWhiteboardRuntime,
+  useSignedWhiteboardStep,
+} from '@/lib/playback/signed-whiteboard-step';
 import type {
   WhiteboardWebNarrationRun,
   WhiteboardWebPlayer,
@@ -282,12 +287,27 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
     // solution"; its activity outcomes go to the backend. Every other viewer: unchanged.
     const learnerStageId = stage?.id ?? currentScene?.stageId ?? '';
     const learnerDelivery = learnerStageId !== '' && isLearnerDeliveryStage(learnerStageId);
+    const stageLearnerKeyNow = useStageLearnerKey(learnerStageId);
+    const signedSceneId =
+      learnerDelivery && currentScene?.type === 'whiteboard-episode' ? currentScene.id : '';
+    const signedArtifact = useSignedWhiteboardRuntime(
+      learnerStageId,
+      signedSceneId ? stageLearnerKeyNow : null,
+    );
+    const signedStep = useSignedWhiteboardStep(
+      signedArtifact,
+      learnerStageId,
+      signedSceneId,
+      stageLearnerKeyNow,
+    );
     const nativeRun =
-      currentScene?.type === 'whiteboard-episode' && !learnerDelivery
+      signedStep?.run ??
+      (currentScene?.type === 'whiteboard-episode' && !learnerDelivery
         ? whiteboardPreview?.runForScene(currentScene.id)
-        : undefined;
+        : undefined);
     const nativePlayerRef = useRef<WhiteboardWebPlayer | null>(null);
     const [nativeAudio] = useState(createAudioPlayer);
+    const [signedAudio] = useState(createSignedStepAudio);
     // GTP fix-plan V1.1 B-review minor 5: the ended pauses survive a reload resume (the tab's
     // session storage, per Stage); a scene whose kept narration ended counts as ended too.
     const pauseStageIdRef = useRef(learnerStageId);
@@ -303,7 +323,6 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
     }, []);
     // GTP fix-plan V1.1 B2 (M03): the Stage learner grant's own key (stage-meta). The learner
     // panels are keyed by it (a new learner re-mounts them) and bind it at mount.
-    const stageLearnerKeyNow = useStageLearnerKey(learnerStageId);
     // GTP remediation GT-06 (D2): a learner delivery retries the Stage's unsaved activity
     // outcomes (same submission key, same payload) on load and on reconnect, also when the
     // activity's panel is no longer on screen. No timer, no loop.
@@ -1049,6 +1068,7 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
         // waits for the next generated scene to materialize.
         const hasPlayableActions =
           !nativeRun &&
+          !signedSceneId &&
           !!currentScene?.actions &&
           (currentScene.actions.length > 0 || currentScene.type === 'slide');
         if (!currentScene || !hasPlayableActions) {
@@ -1402,7 +1422,7 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
         cancelled = true;
       };
       // eslint-disable-next-line react-hooks/exhaustive-deps -- Only re-run when scene changes, functions are stable refs
-    }, [currentScene, nativeRun]);
+    }, [currentScene, nativeRun, signedSceneId]);
 
     // Cleanup on unmount
     useEffect(() => {
@@ -1420,6 +1440,7 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
         }
         audioPlayer.destroy();
         nativeAudio.destroy();
+        signedAudio.stop();
         if (discussionAbortRef.current) {
           discussionAbortRef.current.abort();
         }
@@ -1434,7 +1455,8 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
     useEffect(() => {
       audioPlayerRef.current.setMuted(ttsMuted);
       nativeAudio.setMuted(ttsMuted);
-    }, [nativeAudio, ttsMuted]);
+      signedAudio.setMuted(ttsMuted);
+    }, [nativeAudio, signedAudio, ttsMuted]);
 
     // Sync volume from settings store to audioPlayer
     const ttsVolume = useSettingsStore((s) => s.ttsVolume);
@@ -1442,8 +1464,9 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
       if (!ttsMuted) {
         audioPlayerRef.current.setVolume(ttsVolume);
         nativeAudio.setVolume(ttsVolume);
+        signedAudio.setVolume(ttsVolume);
       }
-    }, [nativeAudio, ttsVolume, ttsMuted]);
+    }, [nativeAudio, signedAudio, ttsVolume, ttsMuted]);
 
     // Sync playback speed to audio player (for live-updating current audio)
     const playbackSpeed = useSettingsStore((s) => s.playbackSpeed);
@@ -2075,7 +2098,7 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
             suppressHydrationWarning
           >
             <CanvasArea
-              currentScene={currentScene}
+              currentScene={signedStep?.scene ?? currentScene}
               currentSceneIndex={currentSceneIndex}
               scenesCount={totalScenesCount}
               mode={mode}
@@ -2554,18 +2577,20 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
     return (
       <WhiteboardEpisodePlaybackContext.Provider
         value={{
-          artifact: whiteboardPreview?.artifact,
+          artifact: signedStep ? signedArtifact : whiteboardPreview?.artifact,
           teachingMode: stage?.teachingMode ?? 'whiteboard',
           teachingModel: whiteboardPreview?.teachingModel,
-          followCamera: whiteboardPreview?.followCamera,
-          evidenceScope: currentScene
-            ? whiteboardPreview?.evidenceScopeForScene?.(currentScene.id)
-            : undefined,
+          followCamera: signedStep ? false : whiteboardPreview?.followCamera,
+          evidenceScope:
+            !signedStep && currentScene
+              ? whiteboardPreview?.evidenceScopeForScene?.(currentScene.id)
+              : undefined,
           run: nativeRun,
-          predecessors: currentScene
-            ? whiteboardPreview?.predecessorsForScene?.(currentScene.id)
-            : undefined,
-          audio: nativeAudio,
+          predecessors:
+            !signedStep && currentScene
+              ? whiteboardPreview?.predecessorsForScene?.(currentScene.id)
+              : undefined,
+          audio: signedStep ? signedAudio : nativeAudio,
           rate: playbackSpeed || 1,
           register: (player) => {
             nativePlayerRef.current = player;
