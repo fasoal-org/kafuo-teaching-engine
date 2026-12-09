@@ -1,0 +1,567 @@
+import { createHash } from 'node:crypto';
+
+import { PGlite } from '@electric-sql/pglite';
+import { type SpeechAction, type WhiteboardEpisodeContent, type WhiteboardOp } from '@openmaic/dsl';
+import type { ConnectableQueryable } from '@openmaic/storage/server/reference';
+import { describe, expect, it, vi } from 'vitest';
+
+import type { AppDocumentOutline, AppStage } from '@/lib/document-store/persistence-types';
+import { validateAppScene, validateAppStage } from '@/lib/document-store/validators';
+import { createOwnerBoundDocumentStore } from '@/lib/persistence/owner-bound-document-store';
+import {
+  ensureTeachingPackageSchema,
+  insertAttempt,
+  insertVersion,
+  upsertContentUnits,
+} from '@/lib/persistence/teaching-package';
+import { LESSON_BUDGET_V16_TEACHING_MODEL } from '@/lib/server/teaching-package/book-coverage';
+import { TEACHING_PACKAGE_STAGE_OWNER } from '@/lib/server/teaching-package/owner';
+import {
+  reviewBaselineOf,
+  reviewInputDigest,
+  reviewSlidesOf,
+  sceneEditDigest,
+  sceneToReviewSlide,
+  slideInputDigest,
+} from '@/lib/server/teaching-package/package-review-input';
+import { renderSlidesBlock } from '@/lib/server/teaching-package/package-review-prompt';
+import { insertQueuedReview } from '@/lib/server/teaching-package/package-review-store';
+import {
+  loadWhiteboardAcademicReviewSnapshot,
+  runPackageReview,
+} from '@/lib/server/teaching-package/package-review';
+import {
+  listScientificIssueReportsForVersion,
+  persistScientificIssueReports,
+} from '@/lib/server/teaching-package/scientific-issue-reports';
+import { whiteboardEvidenceInput } from '@/lib/server/teaching-package/whiteboard-episode/rendered-evidence';
+import type { WhiteboardAcademicReviewContext } from '@/lib/server/teaching-package/whiteboard-episode/review-projection';
+import { makeScene, type AppScene } from '@/lib/types/stage';
+import type { SceneOutline } from '@/lib/types/generation';
+import { makeDocument, makeOutline, makeSlideScene } from '../agent-runtime/_stage-fixtures';
+import { ensureDocumentSchema, ensureStageMetaSchema } from './helpers';
+
+const stageId = 'whiteboard-review';
+const runtimeSha256 = 'a'.repeat(64);
+const narration = 'Read the slope of the line.';
+const approvedRef = '/api/classroom-media/whiteboard-review/media/source.png';
+const foreignRef = '/api/classroom-media/other-stage/media/private.png';
+
+function episode(
+  id: string,
+  order: number,
+  ops: WhiteboardOp[],
+  actions: AppScene['actions'] = [],
+): AppScene {
+  const content: WhiteboardEpisodeContent = {
+    type: 'whiteboard-episode',
+    formatVersion: 1,
+    program: {
+      episodeId: id,
+      title: id,
+      lang: 'en',
+      steps: [
+        {
+          id: id + '-step',
+          title: 'Observe',
+          say: narration,
+          sentences: [{ id: id + '-sentence', text: narration }],
+          ops,
+        },
+      ],
+    },
+  };
+  return makeScene(
+    {
+      id,
+      stageId,
+      outlineId: id,
+      title: id,
+      order,
+      actions,
+      sourceContentUnitIds: ['u-approved'],
+      createdAt: 1,
+      updatedAt: 1,
+    },
+    content,
+  );
+}
+
+function planned(scene: AppScene, figures: string[] = []): SceneOutline {
+  return {
+    id: scene.id,
+    order: scene.order,
+    type: 'whiteboard-episode',
+    title: scene.title,
+    description: 'Explain slope from the source.',
+    keyPoints: ['slope'],
+    teachingRole: 'explanation',
+    narrationBeats: ['Read the slope'],
+    cameraNeeds: [],
+    boardNeeds: [],
+    sourceContentUnitIds: ['u-approved'],
+    sourceFigureIds: figures,
+    predecessorEpisodeIds: [],
+  };
+}
+
+function action(episodeId: string): SpeechAction {
+  return {
+    id: 'native-narration',
+    type: 'speech',
+    text: narration,
+    audioId: 'voiced-1',
+    audioProvenance: {
+      fingerprint: 'fp1:real-run-fingerprint',
+      originalDigest: createHash('sha256').update(narration).digest('hex'),
+      policyVersion: null,
+      responseFormat: 'wav',
+      providerId: 'fixture',
+      modelId: 'pinned',
+      voice: 'fixture-voice',
+      speed: 1,
+      preparedDigest: 'prepared',
+      segments: 1,
+      preparedChars: narration.length,
+      originalChars: narration.length,
+      warningCount: 0,
+      generatedAt: '2026-11-01T00:00:00Z',
+      reason: 'initial',
+      measuredDurationMs: 650,
+      episodeSegmentMap: {
+        durationMs: 650,
+        segments: [{ startMs: 0, endMs: 650, sentenceIds: [episodeId + '-sentence'] }],
+      },
+    },
+  };
+}
+
+function quiz(order = 3): AppScene {
+  return makeScene(
+    {
+      id: 'quiz',
+      stageId,
+      outlineId: 'quiz-outline',
+      title: 'Check',
+      order,
+      actions: [],
+      createdAt: 1,
+      updatedAt: 1,
+      sourceContentUnitIds: ['u-approved'],
+    },
+    {
+      type: 'quiz',
+      questions: [
+        {
+          id: 'slope-check',
+          type: 'single',
+          question: 'Which intercept is printed?',
+          options: [
+            { value: 'A', label: '3' },
+            { value: 'B', label: '1' },
+          ],
+          answer: ['A'],
+          analysis: 'The printed equation ends in +3.',
+        },
+      ],
+    },
+  );
+}
+
+const lead = episode('lead', 1, [
+  { op: 'line', id: 'shared-axis', x1: 10, y1: 20, x2: 50, y2: 100 },
+]);
+const target = episode(
+  'target',
+  2,
+  [
+    { op: 'refer', ids: ['shared-axis'] },
+    {
+      op: 'equation',
+      id: 'formula',
+      latex: 'y=2x+1',
+      x: 30,
+      y: 55,
+      cue: { sentenceId: 'target-sentence', text: 'slope' },
+    },
+    {
+      op: 'widget',
+      id: 'market',
+      kind: 'supply-demand',
+      params: { demandShift: 2 },
+      expect: { price: 'up', quantity: 'up' },
+    },
+    {
+      op: 'image',
+      id: 'source-picture',
+      src: approvedRef,
+      alt: 'Textbook figure',
+      x: 40,
+      y: 70,
+      w: 100,
+      h: 110,
+    },
+    { op: 'image', id: 'unapproved-picture', src: foreignRef, x: 140, y: 70, w: 100, h: 110 },
+  ],
+  [action('target')],
+);
+const independent = episode('independent', 4, [
+  { op: 'rect', id: 'own', x: 100, y: 100, w: 200, h: 220 },
+]);
+
+function reviewContext(scopes = [lead, target, independent]): WhiteboardAcademicReviewContext {
+  return {
+    stageId,
+    runtimeSha256,
+    outline: {
+      ...makeOutline('native lesson'),
+      outlines: scopes.map((scene) =>
+        planned(scene, scene.id === target.id ? ['src-approved'] : []),
+      ),
+      sourceVisuals: [
+        {
+          id: 'src-approved',
+          contentResourceId: 'pdf-1',
+          pageNumber: 1,
+          mimeType: 'image/png',
+          sha256: 'b'.repeat(64),
+          servingPath: approvedRef,
+          sourceContentUnitIds: ['u-approved'],
+        },
+        {
+          id: 'src-unapproved',
+          contentResourceId: 'foreign',
+          pageNumber: 1,
+          mimeType: 'image/png',
+          sha256: 'c'.repeat(64),
+          servingPath: foreignRef,
+          sourceContentUnitIds: ['foreign-unit'],
+        },
+      ],
+    },
+  };
+}
+
+function changeOp(scene: AppScene, index: number, edit: (op: WhiteboardOp) => void): AppScene {
+  const copy = structuredClone(scene);
+  const content = copy.content as WhiteboardEpisodeContent;
+  edit(content.program.steps[0]!.ops[index]!);
+  return copy;
+}
+
+function captured(scopes: AppScene[]): AppScene {
+  const input = whiteboardEvidenceInput(stageId, target.id, scopes, runtimeSha256)!;
+  const evidence = {
+    inputDigest: input.inputDigest,
+    runtimeSha256,
+    captureStageRev: 1,
+    captureSceneRev: 1,
+    boxes: [{ id: 'formula', x: 30, y: 55, w: 150, h: 40 }],
+    lint: { hard: [], soft: [] },
+    snapshots: [
+      {
+        stepId: 'target-step',
+        objects: [
+          {
+            id: 'formula',
+            bbox: [30, 55, 150, 40] as [number, number, number, number],
+            type: 'equation',
+          },
+        ],
+        widgets: [{ kind: 'supply-demand', id: 'market', params: { demandShift: 2 } }],
+      },
+    ],
+  };
+  return { ...target, visualValidation: { whiteboardEpisode: evidence } };
+}
+
+describe('native academic review projection', () => {
+  it('presents native steps, actual board reads, rendered states, widget definitions and only approved source figures using the existing prompt', () => {
+    const scenes = [lead, captured([lead, target]), quiz(), independent];
+    const projected = reviewSlidesOf(scenes, reviewContext());
+    const native = projected[1]!;
+    const prompt = renderSlidesBlock(projected, undefined, { learnerFirst: true });
+    expect(native.notYetSupported).toBeUndefined();
+    expect(native.contentRole).toBe('explanation');
+    expect(native.whiteboardEpisode).toMatchObject({
+      runtimeSha256,
+      rendered: { state: 'current', artifact: { snapshots: [{ stepId: 'target-step' }] } },
+      widgets: [
+        {
+          kind: 'supply-demand',
+          runtimeSha256,
+          definition: expect.stringContaining('intersection'),
+        },
+      ],
+      sourceFigures: [{ id: 'src-approved', unitIds: ['u-approved'] }],
+      narration: {
+        measuredSentences: {
+          runs: [{ sentences: [{ sentenceId: 'target-sentence', source: 'segment', endMs: 650 }] }],
+        },
+        wordTiming: 'unqualified',
+        operationTiming: 'unqualified',
+      },
+    });
+    expect(prompt).toContain('LaTeX: y=2x+1');
+    expect(prompt).toContain('"stepId":"target-step"');
+    expect(prompt).toContain('"id":"shared-axis"');
+    expect(prompt).toContain('src-approved');
+    expect(prompt).toContain('type=quiz');
+    expect(prompt).toContain('MARKED ANSWER: A');
+    expect(prompt).not.toContain(foreignRef);
+    expect(prompt).not.toContain(approvedRef);
+    expect(prompt).not.toContain('src-unapproved');
+    expect(prompt).not.toContain('voiced-1');
+  });
+
+  it('updates the native academic scopes for geometry, a cue, measured audio, and only relevant predecessor reads', () => {
+    const context = reviewContext();
+    const original = [lead, target, independent];
+    const baseline = reviewBaselineOf(original, context);
+    const move = changeOp(target, 1, (op) => {
+      if (op.op === 'equation') op.x += 10;
+    });
+    const cue = changeOp(target, 1, (op) => {
+      op.cue = { sentenceId: 'target-sentence', text: 'line' };
+    });
+    const nextAudio = { ...action('target'), audioId: 'voiced-2' };
+    const audio = { ...target, actions: [nextAudio] };
+    const longer = action('target');
+    longer.audioProvenance!.measuredDurationMs = 750;
+    longer.audioProvenance!.episodeSegmentMap!.durationMs = 750;
+    longer.audioProvenance!.episodeSegmentMap!.segments[0]!.endMs = 750;
+    const timing = { ...target, actions: [longer] };
+    const shiftedLead = changeOp(lead, 0, (op) => {
+      if (op.op === 'line') op.x1 += 10;
+    });
+    for (const modified of [
+      [lead, move, independent],
+      [lead, cue, independent],
+      [lead, audio, independent],
+      [lead, timing, independent],
+      [shiftedLead, target, independent],
+    ]) {
+      const revised = reviewBaselineOf(modified, context);
+      expect(revised.digest).not.toBe(baseline.digest);
+      expect(revised.slides.target).not.toBe(baseline.slides.target);
+      expect(revised.slides.independent).toBe(baseline.slides.independent);
+    }
+    expect(sceneEditDigest(audio)).toBe(sceneEditDigest(target));
+    expect(sceneEditDigest(timing)).toBe(sceneEditDigest(target));
+    expect(sceneEditDigest(move)).not.toBe(sceneEditDigest(target));
+    expect(sceneEditDigest(cue)).not.toBe(sceneEditDigest(target));
+  });
+
+  it('marks stale or missing evidence and unverified voice windows unqualified', () => {
+    const evidence = captured([lead, target]);
+    const moved = changeOp(lead, 0, (op) => {
+      if (op.op === 'line') op.y1 += 15;
+    });
+    const badAudio = {
+      ...evidence,
+      actions: [
+        {
+          ...action('target'),
+          audioProvenance: {
+            ...action('target').audioProvenance!,
+            originalDigest: 'different-text',
+          },
+        },
+      ],
+    };
+    const context = reviewContext();
+    const review = sceneToReviewSlide(badAudio, context, [moved, badAudio]);
+    expect(review.whiteboardEpisode).toMatchObject({
+      rendered: { state: 'unqualified' },
+      narration: { measuredSentences: null, wordTiming: 'unqualified' },
+    });
+    expect(review.board!.join(' ')).not.toContain('"bbox":[30,55');
+    const edited = structuredClone(target);
+    const program = (edited.content as WhiteboardEpisodeContent).program;
+    program.steps[0]!.sentences[0]!.text = 'Read the intercept of the line.';
+    program.steps[0]!.say = program.steps[0]!.sentences[0]!.text;
+    program.steps[0]!.ops[1]!.cue!.text = 'intercept';
+    const editedReview = sceneToReviewSlide(edited);
+    expect(editedReview.whiteboardEpisode?.narration.measuredSentences).toBeNull();
+    expect(editedReview.board).toContain('Stored speech actions: "Read the slope of the line."');
+    expect(
+      slideInputDigest(evidence, { ...context, runtimeSha256: 'e'.repeat(64) }, [lead, evidence]),
+    ).not.toBe(slideInputDigest(evidence, context, [lead, evidence]));
+  });
+
+  it('marks over-budget board material partial while keeping its artifact identity', () => {
+    const ops: WhiteboardOp[] = Array.from({ length: 13 }, (_, index) => ({
+      op: 'write',
+      id: 'long-' + index,
+      text: 'source explanation '.repeat(56),
+      x: 40,
+      y: 40 + index * 50,
+    }));
+    const long = episode('long', 1, ops);
+    const input = sceneToReviewSlide(long);
+    expect(input.whiteboardInputPartial).toBe(true);
+    expect(input.board).toContain(
+      'Review input is partial because additional rows exceeded its limit.',
+    );
+    expect(input.whiteboardEpisode?.steps[0]?.ops).toHaveLength(13);
+    const changed = changeOp(long, 12, (op) => {
+      if (op.op === 'write') op.text += 'amended';
+    });
+    expect(slideInputDigest(long)).not.toBe(slideInputDigest(changed));
+  });
+
+  it('preserves the legacy slide and quiz projection and digests even when native context is present', () => {
+    const slide = makeSlideScene('slide', stageId, 1);
+    const legacy = [slide, quiz()];
+    const contextual = reviewSlidesOf(legacy, reviewContext());
+    expect(contextual).toEqual(reviewSlidesOf(legacy));
+    expect(contextual.every((scene) => !Object.hasOwn(scene, 'whiteboardEpisode'))).toBe(true);
+    expect(reviewInputDigest(legacy, reviewContext())).toBe(reviewInputDigest(legacy));
+    expect(sceneToReviewSlide(legacy[1]!, reviewContext()).questions).toMatchObject([
+      { question: 'Which intercept is printed?', answer: ['A'] },
+    ]);
+  });
+});
+
+it('reviews a mixed saved package and sends native SCI-02 candidates to the existing reviewer without attempting legacy repairs', async () => {
+  const db = new PGlite();
+  await db.waitReady;
+  const query = db.query.bind(db);
+  const pool = {
+    query,
+    connect: async () => ({ query, release() {} }),
+  } as unknown as ConnectableQueryable;
+  try {
+    await ensureDocumentSchema(pool);
+    await ensureStageMetaSchema(pool);
+    await ensureTeachingPackageSchema(pool);
+    const store = createOwnerBoundDocumentStore<AppScene, AppStage>({
+      pool: pool as never,
+      ownerId: TEACHING_PACKAGE_STAGE_OWNER,
+      validateScene: validateAppScene,
+      validateStage: validateAppStage,
+    });
+    const outline = reviewContext().outline as AppDocumentOutline;
+    const doc = makeDocument(stageId, 'Native review', [lead, target, quiz()], outline);
+    await store.saveDocument({
+      ...doc,
+      stage: { ...doc.stage, teachingMode: 'whiteboard', language: 'en', subjectCode: 'MATH' },
+    });
+    const versionId = 'v-review';
+    const attemptId = 'attempt-native-review';
+    const reviewId = 'queued-native-review';
+    const tenantId = 'review-tenant';
+    const aggregate = { tenantId, learningItem: { type: 'lesson' as const, id: 'native' } };
+    const teachingModel = LESSON_BUDGET_V16_TEACHING_MODEL;
+    await insertVersion(pool, {
+      id: versionId,
+      aggregate,
+      version: 1,
+      status: 'draft',
+      currentStageId: stageId,
+      currentAttemptId: attemptId,
+      teachingModel,
+      now: 1,
+    });
+    await insertAttempt(pool, {
+      id: attemptId,
+      aggregate,
+      versionId,
+      kind: 'initial',
+      status: 'succeeded',
+      requestedByActorRef: 'fixture',
+      teachingModel,
+      inputSnapshot: { lessonTitle: 'Slope' } as never,
+      now: 1,
+    });
+    await upsertContentUnits(pool, {
+      tenantId,
+      attemptId,
+      units: [
+        {
+          unitId: 'u-approved',
+          orderIndex: 1,
+          role: 'concept',
+          title: 'Slope',
+          normalizedText: 'The book equation is y=2x+3.',
+        },
+      ],
+    });
+    await insertQueuedReview(pool, {
+      id: reviewId,
+      aggregate,
+      versionId,
+      attemptId,
+      stageId,
+      subjectCode: 'MATH',
+      now: 1,
+    });
+    await persistScientificIssueReports(
+      pool,
+      {
+        tenantId,
+        versionId,
+        attemptId,
+        stageId,
+        sceneId: target.id,
+        sceneDigest: sceneEditDigest(target),
+        originPath: 'initial_generation',
+      },
+      [
+        {
+          category: 'formula_or_calculation_error',
+          suspectedContent: 'y=2x+1',
+          proposedCorrection: 'y=2x+3',
+          explanation: 'Use the printed intercept.',
+          sourceUnitIds: ['u-approved'],
+        },
+      ],
+    );
+    const fixLoop = vi.fn();
+    const result = await runPackageReview(reviewId, {
+      pool,
+      workerId: 'fixture',
+      fixLoop,
+      loadFigures: async () => ({ figures: [], unreadable: [] }),
+      callReviewer: async ({ slides, candidateReports }) => {
+        expect(slides.map(({ sceneType }) => sceneType)).toEqual([
+          'whiteboard-episode',
+          'whiteboard-episode',
+          'quiz',
+        ]);
+        expect(candidateReports).toMatchObject([
+          { sceneId: target.id, sourceUnitIds: ['u-approved'] },
+        ]);
+        expect(renderSlidesBlock(slides)).toContain('LaTeX: y=2x+1');
+        expect(renderSlidesBlock(slides)).toContain('MARKED ANSWER: A');
+        return {
+          answer: {
+            summary: 'The native equation uses the wrong intercept.',
+            findings: [
+              {
+                targetId: target.id,
+                check: 'S1',
+                severity: 'high',
+                bookEvidence: { quote: 'y=2x+3', unitId: 'u-approved' },
+                whatIsWrong: 'The episode shows y=2x+1 rather than y=2x+3.',
+                fixNote: 'Write y=2x+3 in the formula.',
+              },
+            ],
+          },
+          call: { provider: 'openai', modelString: 'fixture', usage: null },
+        };
+      },
+    });
+    expect(fixLoop).not.toHaveBeenCalled();
+    expect(result).toMatchObject({
+      status: 'needs_teacher',
+      findings: [{ targetId: target.id, sceneDigest: sceneEditDigest(target) }],
+    });
+    const snapshot = (await loadWhiteboardAcademicReviewSnapshot(pool, stageId))!;
+    expect(result!.reviewedStageDigest).toBe(reviewInputDigest(snapshot.scenes, snapshot.context));
+    const reports = await listScientificIssueReportsForVersion(pool, { tenantId, versionId });
+    expect(reports).toMatchObject([{ status: 'confirmed', originPath: 'initial_generation' }]);
+  } finally {
+    await db.close();
+  }
+});

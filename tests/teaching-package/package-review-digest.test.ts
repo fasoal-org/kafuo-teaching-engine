@@ -12,7 +12,6 @@ import { PGlite } from '@electric-sql/pglite';
 import { describe, expect, it } from 'vitest';
 
 import {
-  REVIEW_WHITEBOARD_EPISODE_NOT_YET_SUPPORTED,
   canonicalJson,
   sceneEditDigest,
   sceneToReviewSlide,
@@ -112,7 +111,7 @@ describe('a slide digest is blind to key order', () => {
   });
 });
 
-describe('WB-C04: the review reports a whiteboard episode as not yet supported', () => {
+describe('WB-CK03: the native episode is represented in the review', () => {
   const slide = {
     id: 's1',
     order: 1,
@@ -121,18 +120,17 @@ describe('WB-C04: the review reports a whiteboard episode as not yet supported',
     actions: [{ id: 'a', type: 'speech', text: 'شرح' }],
   } as unknown as AppScene;
 
-  it('keeps the episode in the review input, marked unread, with its narration', () => {
-    expect(sceneToReviewSlide(whiteboardEpisodeScene('ep', 'st', 2))).toEqual({
+  it('keeps the episode with its authored board and distinguishes absent rendered evidence', () => {
+    expect(sceneToReviewSlide(whiteboardEpisodeScene('ep', 'st', 2))).toMatchObject({
       id: 'ep',
       order: 2,
       title: 'Episode 1',
       sceneType: 'whiteboard-episode',
       contentRole: null,
       citedUnitIds: [],
-      visibleText: '',
       narration: 'نكتب المعادلة الأولى.',
       bankQuiz: false,
-      notYetSupported: REVIEW_WHITEBOARD_EPISODE_NOT_YET_SUPPORTED,
+      whiteboardEpisode: { rendered: { state: 'unqualified' } },
     });
   });
 
@@ -150,11 +148,14 @@ describe('WB-C04: the review reports a whiteboard episode as not yet supported',
     });
   });
 
-  it('counts the episode in the stage digest, marker included', () => {
+  it('counts the episode artifact in the stage and scene digests', () => {
     const episode = whiteboardEpisodeScene('ep', 'st', 2);
     expect(reviewInputDigest([slide, episode])).not.toBe(reviewInputDigest([slide]));
-    // The marker is part of the episode's review input, so it is part of its digest.
-    const { notYetSupported: _marker, order: _order, ...unmarked } = sceneToReviewSlide(episode);
+    const {
+      whiteboardEpisode: _artifact,
+      order: _order,
+      ...unmarked
+    } = sceneToReviewSlide(episode);
     const unmarkedDigest = createHash('sha256')
       .update(canonicalJson(unmarked))
       .digest('base64url')

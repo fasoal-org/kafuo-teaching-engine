@@ -73,6 +73,8 @@ import {
 } from '@/lib/server/teaching-model/reviewer-policy';
 import { currentWorkerId } from '@/lib/server/teaching-model/worker-id';
 import { TEACHING_PACKAGE_STAGE_OWNER } from '@/lib/server/teaching-package/owner';
+import { whiteboardEvidenceRuntimeHash } from '@/lib/server/teaching-package/whiteboard-episode/rendered-evidence';
+import type { WhiteboardAcademicReviewContext } from '@/lib/server/teaching-package/whiteboard-episode/review-projection';
 import { scenePlayPositions } from '@/lib/server/teaching-package/scene-position';
 import {
   judgedUnitIds,
@@ -321,6 +323,8 @@ export interface PackageReviewDeps {
   /** Phase 3: regenerate and re-review. Absent → every finding goes to the teacher. */
   fixLoop?: FixLoop;
   loadScenes?: (pool: ConnectableQueryable, stageId: string) => Promise<AppScene[] | null>;
+  /** Native review reads the owner-bound document and plan under one verified revision. */
+  loadNativeReviewSnapshot?: typeof loadWhiteboardAcademicReviewSnapshot;
   /** g5.v12 fact coverage test seam: the Stage's plan (production: `loadLiveOutlines`). */
   loadOutlines?: (pool: ConnectableQueryable, stageId: string) => Promise<SceneOutline[]>;
   /** A-34 test seam: the Stage's revision now (production: `readStageFreshnessManifest`). */
@@ -352,6 +356,41 @@ export async function loadLiveScenes(
 ): Promise<AppScene[] | null> {
   const document = (await documentStore(pool).loadDocument(stageId)) as AppDocument | null;
   return document ? (document.scenes as AppScene[]) : null;
+}
+
+export interface WhiteboardAcademicReviewSnapshot {
+  rev: number;
+  scenes: readonly AppScene[];
+  context: WhiteboardAcademicReviewContext;
+}
+
+/** Authoritative input for a native review. Keep both scope and scenes from the same revision. */
+export async function loadWhiteboardAcademicReviewSnapshot(
+  pool: ConnectableQueryable,
+  stageId: string,
+): Promise<WhiteboardAcademicReviewSnapshot | null> {
+  const store = documentStore(pool);
+  const before = await readStageRevision(pool, stageId);
+  const document = (await store.loadDocument(stageId)) as AppDocument | null;
+  const after = await readStageRevision(pool, stageId);
+  if (
+    !document ||
+    before !== after ||
+    document.stage.teachingMode !== 'whiteboard' ||
+    !document.scenes.some((scene) => scene.type === 'whiteboard-episode')
+  )
+    return null;
+  return {
+    rev: after,
+    scenes: document.scenes,
+    context: {
+      stageId,
+      runtimeSha256: await whiteboardEvidenceRuntimeHash().catch(() => null),
+      outline: Array.isArray((document.outline as AppDocumentOutline | undefined)?.outlines)
+        ? (document.outline as AppDocumentOutline)
+        : null,
+    },
+  };
 }
 
 /**
@@ -976,10 +1015,19 @@ export async function runPackageReview(
    * own fixes included: `reviewInputDigest`). Then that revision and that digest;
    * otherwise -- or on any failed read -- none (stale: fail closed).
    */
+  const loadNativeReview = deps.loadNativeReviewSnapshot ?? loadWhiteboardAcademicReviewSnapshot;
   const revisionReviewed = async (
     seen: readonly AppScene[],
+    context?: WhiteboardAcademicReviewContext,
   ): Promise<{ rev: number; digest: string } | null> => {
     try {
+      if (context) {
+        const live = await loadNativeReview(pool, claimed.stageId);
+        const digest = reviewInputDigest(seen, context);
+        return live && reviewInputDigest(live.scenes, live.context) === digest
+          ? { rev: live.rev, digest }
+          : null;
+      }
       const rev = await (deps.readStageRev ?? readStageRevision)(pool, claimed.stageId);
       const live = await (deps.loadScenes ?? loadLiveScenes)(pool, claimed.stageId);
       const digest = reviewInputDigest(seen);
@@ -1056,9 +1104,17 @@ export async function runPackageReview(
       attemptId: sourceAttemptId,
     });
     if (book.units.length === 0) return await unavailable('NO_BOOK_SOURCE');
-    const scenes = await (deps.loadScenes ?? loadLiveScenes)(pool, claimed.stageId);
-    if (!scenes) return await unavailable('STAGE_NOT_LIVE');
-    const slides = reviewSlidesOf(scenes);
+    const liveScenes = await (deps.loadScenes ?? loadLiveScenes)(pool, claimed.stageId);
+    if (!liveScenes) return await unavailable('STAGE_NOT_LIVE');
+    const native = liveScenes.some((scene) => scene.type === 'whiteboard-episode');
+    if (native && !isDevelopmentTeachingModel(version.teachingModel)) {
+      return await unavailable('SCENE_RUNTIME_UNAVAILABLE');
+    }
+    const nativeReview = native ? await loadNativeReview(pool, claimed.stageId) : null;
+    if (native && !nativeReview) return await unavailable('STAGE_NOT_LIVE');
+    const scenes = nativeReview?.scenes ?? liveScenes;
+    const nativeContext = nativeReview?.context;
+    const slides = reviewSlidesOf(scenes, nativeContext);
 
     // RV-1 (owner §2, 27 Nov 2026), g5.v12 only: the book figures of the units the slides
     // cite, read once per run through the existing crop reader. They are SENT only in a
@@ -1088,9 +1144,9 @@ export async function runPackageReview(
       try {
         // The plan tells a cover or a transition from a teaching slide; without it (an
         // unreadable Stage) every written slide counts as teaching.
-        const outlines = await (deps.loadOutlines ?? loadLiveOutlines)(pool, claimed.stageId).catch(
-          () => [],
-        );
+        const outlines = nativeContext
+          ? (nativeContext.outline?.outlines ?? [])
+          : await (deps.loadOutlines ?? loadLiveOutlines)(pool, claimed.stageId).catch(() => []);
         factCheck = await loadFactCheck(pool, claimed, attempt, sourceAttemptId, scenes, outlines);
       } catch (error) {
         log.warn(
@@ -1105,9 +1161,9 @@ export async function runPackageReview(
     // D2-review B2: the plan the intent word check re-runs against (`generationIssueFindings`).
     let intentOutlines: SceneOutline[] = [];
     if (isDevelopmentTeachingModel(attempt?.teachingModel)) {
-      const outlines = await (deps.loadOutlines ?? loadLiveOutlines)(pool, claimed.stageId).catch(
-        () => [],
-      );
+      const outlines = nativeContext
+        ? (nativeContext.outline?.outlines ?? [])
+        : await (deps.loadOutlines ?? loadLiveOutlines)(pool, claimed.stageId).catch(() => []);
       intentOutlines = outlines;
       plannedIntents = plannedIntentsBlock(outlines, scenes ?? []);
     }
@@ -1431,7 +1487,7 @@ export async function runPackageReview(
         reviewedAt: now(),
         bookTruncated,
         // Review MEDIUM-2: what this first answer read, for a run that resumes it.
-        reviewBaseline: reviewBaselineOf(scenes),
+        reviewBaseline: reviewBaselineOf(scenes, nativeContext),
       });
       review = {
         ...claimed,
@@ -1467,12 +1523,15 @@ export async function runPackageReview(
         ]),
     );
     const startsFromReviewed =
-      claimed.reviewedAt === null || startsFromBaseline(claimed.reviewBaseline, scenes, rewritten);
+      claimed.reviewedAt === null ||
+      startsFromBaseline(claimed.reviewBaseline, scenes, rewritten, nativeContext);
 
     let fixes: StoredFix[] = claimed.fixes;
     /** A-34: the slides as this run last saw them (the fix loop's writes included). */
     let seenScenes: readonly AppScene[] = scenes;
-    if (deps.fixLoop && findings.length > 0) {
+    // Native findings use the existing reviewer and reports. The legacy fix
+    // loop cannot safely re-check a changed native program or insert its lesson parts yet.
+    if (!native && deps.fixLoop && findings.length > 0) {
       // g5.v10 quality plan W2: the fix loop rolls back a fix that made a slide worse.
       // A failed read (the run's one read, above) keeps the v1 flow (review LOW: never a
       // new failure point).
@@ -1617,7 +1676,7 @@ export async function runPackageReview(
     // slides, so a write in between, or one after, leaves it behind the Stage: the gate
     // then compares the review input, never takes a teacher's edit as reviewed. Any doubt
     // (a changed or unreadable Stage, or a run that started on an unreviewed edit): none.
-    const reviewed = startsFromReviewed ? await revisionReviewed(seenScenes) : null;
+    const reviewed = startsFromReviewed ? await revisionReviewed(seenScenes, nativeContext) : null;
     return await end({
       status: reviewStatusOf(findings),
       findings,
@@ -1625,7 +1684,7 @@ export async function runPackageReview(
       reviewedStageRev: reviewed?.rev ?? null,
       reviewedStageDigest: reviewed?.digest ?? null,
       // What this verdict read: the next flagged-slide run must start from it.
-      reviewBaseline: reviewed ? reviewBaselineOf(seenScenes) : null,
+      reviewBaseline: reviewed ? reviewBaselineOf(seenScenes, nativeContext) : null,
     });
   } catch (error) {
     // L-1: an evicted run's aborted call is not the review's failure; the

@@ -17,9 +17,11 @@
  */
 import { createHash } from 'node:crypto';
 
+import { isWhiteboardEpisodeContent, type WhiteboardOp } from '@openmaic/dsl';
 import type { Queryable } from '@openmaic/storage/document/pg';
 
 import { readContentUnitsForAttempt } from '@/lib/persistence/teaching-package';
+import { citedContentUnitIds } from '@/lib/server/teaching-package/content-unit-coverage';
 import { isBankQuizScene } from '@/lib/server/teaching-package/bank-quiz-scene';
 import {
   formatGuideAnswer,
@@ -31,6 +33,13 @@ import { annotationLabels, lectureBoardLines } from '@/lib/whiteboard/lecture-bo
 import { readSourceVisualDataUrl } from '@/lib/server/teaching-package/source-visual-bytes';
 import type { ReviewBaseline } from '@/lib/server/teaching-package/package-review-store';
 import type { SourceVisualManifestEntry } from '@/lib/types/teaching-package';
+import {
+  whiteboardAcademicBoardLines,
+  whiteboardAcademicProjection,
+  WHITEBOARD_REVIEW_INPUT_PARTIAL,
+  type WhiteboardAcademicProjection,
+  type WhiteboardAcademicReviewContext,
+} from '@/lib/server/teaching-package/whiteboard-episode/review-projection';
 import type { AppScene } from '@/lib/types/stage';
 
 /** Bounds that keep one review inside one call (plan §7: ~8k book, ~30k slide text). */
@@ -82,18 +91,20 @@ export interface ReviewSlide {
    * `LaTeX: …`, table rows). Absent on a board-free slide, so its digest is unchanged.
    */
   board?: string[];
+  /** Exact native artifact inputs. The existing board block presents this evidence. */
+  whiteboardEpisode?: WhiteboardAcademicProjection;
+  whiteboardInputPartial?: true;
   /** A bank quiz cannot be regenerated (`BANK_QUIZ_NOT_REGENERABLE`). */
   bankQuiz: boolean;
   /**
-   * WB-C04: set when the scene's content is a format this review does not read yet (a
-   * whiteboard episode, until its review input exists). The scene is reported, not
+   * Set when the scene's stored format cannot be read. The scene is reported, not
    * dropped: its empty visible text means "unread", not "shows nothing". Absent on every
    * other scene, so their review input and digests are unchanged.
    */
   notYetSupported?: string;
 }
 
-/** WB-C04: why a whiteboard episode's content is absent from its review slide. */
+/** Why an invalid stored episode is absent from its review slide. */
 export const REVIEW_WHITEBOARD_EPISODE_NOT_YET_SUPPORTED =
   'whiteboard episode content is not yet supported by the package review: its board program is not read';
 
@@ -143,7 +154,9 @@ export function withGuideAnswers(
   );
   if (keyed.length === 0 && modelAnswers.length === 0) return [...slides];
   return slides.map((slide) => {
-    const solution = slide.sceneType === 'slide' && slide.contentRole === 'worked_example';
+    const solution =
+      (slide.sceneType === 'slide' || slide.sceneType === 'whiteboard-episode') &&
+      slide.contentRole === 'worked_example';
     if (!solution && slide.sceneType !== 'quiz') return slide;
     const cited = (item: { contentUnitId: string }) =>
       slide.citedUnitIds.includes(item.contentUnitId);
@@ -295,8 +308,66 @@ export function slideVisuals(elements: readonly CanvasElement[]): string[] {
   return visuals;
 }
 
+function whiteboardVisibleText(op: WhiteboardOp): string[] {
+  switch (op.op) {
+    case 'write':
+      return [op.text];
+    case 'equation':
+      return ['LaTeX: ' + op.latex];
+    case 'table':
+      return op.rows.map((row) => row.join(' | '));
+    case 'image':
+      return op.alt ? [op.alt] : [];
+    case 'connector':
+      return op.label ? [op.label] : [];
+    case 'transform':
+      return op.text !== undefined
+        ? [op.text]
+        : op.latex !== undefined
+          ? ['LaTeX: ' + op.latex]
+          : [];
+    default:
+      return [];
+  }
+}
+
 /** One Scene as the reviewer reads it. */
-export function sceneToReviewSlide(scene: AppScene): ReviewSlide {
+export function sceneToReviewSlide(
+  scene: AppScene,
+  context?: WhiteboardAcademicReviewContext,
+  scenes: readonly AppScene[] = [scene],
+): ReviewSlide {
+  if (scene.type === 'whiteboard-episode' && isWhiteboardEpisodeContent(scene.content)) {
+    const { program } = scene.content;
+    const episode = whiteboardAcademicProjection(scene, scene.content, scenes, context);
+    const board = whiteboardAcademicBoardLines(episode);
+    const outline = context?.stageId === scene.stageId ? context.outline : null;
+    const planned = outline?.outlines.find(
+      (entry) => entry.id === scene.outlineId && entry.type === 'whiteboard-episode',
+    );
+    return {
+      id: scene.id,
+      order: scene.order,
+      title: scene.title ?? program.title,
+      sceneType: 'whiteboard-episode',
+      contentRole: planned?.teachingRole ?? null,
+      citedUnitIds: citedContentUnitIds(scene, outline),
+      visibleText: clip(
+        program.steps.flatMap(({ ops }) => ops.flatMap(whiteboardVisibleText)).join('\n'),
+        REVIEW_SLIDE_TEXT_MAX_CHARS,
+      ),
+      narration: clip(
+        program.steps.flatMap(({ sentences }) => sentences.map(({ text }) => text)).join('\n'),
+        REVIEW_SLIDE_TEXT_MAX_CHARS,
+      ),
+      board,
+      whiteboardEpisode: episode,
+      ...(board.includes(WHITEBOARD_REVIEW_INPUT_PARTIAL) && {
+        whiteboardInputPartial: true as const,
+      }),
+      bankQuiz: false,
+    };
+  }
   const content = (scene as { content?: Record<string, unknown> }).content;
   const visible: string[] = [];
   let questions: ReviewQuizQuestion[] | undefined;
@@ -324,7 +395,7 @@ export function sceneToReviewSlide(scene: AppScene): ReviewSlide {
       }),
     );
   } else if (content?.type === 'whiteboard-episode') {
-    // WB-C04: reported as unread until the episode's own review input exists.
+    // Older invalid native records remain visible to the caller as unread.
     notYetSupported = REVIEW_WHITEBOARD_EPISODE_NOT_YET_SUPPORTED;
   }
   const narration = (scene.actions ?? [])
@@ -942,10 +1013,13 @@ export function figureRoomFor(
 }
 
 /** Scenes in display order. */
-export function reviewSlidesOf(scenes: readonly AppScene[]): ReviewSlide[] {
+export function reviewSlidesOf(
+  scenes: readonly AppScene[],
+  context?: WhiteboardAcademicReviewContext,
+): ReviewSlide[] {
   return [...scenes]
     .sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
-    .map((scene) => sceneToReviewSlide(scene));
+    .map((scene) => sceneToReviewSlide(scene, context, scenes));
 }
 
 /**
@@ -1039,31 +1113,43 @@ export function canonicalJson(value: unknown): string {
  * baselines, and every other field of the Scene. (A tag added INSIDE a word -- a coloured
  * letter -- reads as a space, so it counts as a change: one extra review, failing safe.)
  */
-export function reviewInputDigest(scenes: readonly AppScene[]): string {
+export function reviewInputDigest(
+  scenes: readonly AppScene[],
+  context?: WhiteboardAcademicReviewContext,
+): string {
   // Ties in `order` are broken by id, so every reader of the Stage gives one sequence.
   const ordered = [...scenes].sort(
     (a, b) => (a.order ?? 0) - (b.order ?? 0) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
   );
   // The sequence is the array; the order numbers are dropped (review LOW).
-  const slides = reviewSlidesOf(ordered).map(({ order: _order, ...slide }) => slide);
+  const slides = reviewSlidesOf(ordered, context).map(({ order: _order, ...slide }) => slide);
   return createHash('sha256').update(canonicalJson(slides)).digest('base64url').slice(0, 32);
 }
 
 /** Review MEDIUM-2: one slide's review input (`reviewInputDigest`'s material, one slide). */
-export function slideInputDigest(scene: AppScene): string {
-  const { order: _order, ...slide } = sceneToReviewSlide(scene);
+export function slideInputDigest(
+  scene: AppScene,
+  context?: WhiteboardAcademicReviewContext,
+  scenes: readonly AppScene[] = [scene],
+): string {
+  const { order: _order, ...slide } = sceneToReviewSlide(scene, context, scenes);
   return createHash('sha256').update(canonicalJson(slide)).digest('base64url').slice(0, 22);
 }
 
 /** Review MEDIUM-2: the baseline a first answer or a verdict records of the slides it read. */
-export function reviewBaselineOf(scenes: readonly AppScene[]): ReviewBaseline {
+export function reviewBaselineOf(
+  scenes: readonly AppScene[],
+  context?: WhiteboardAcademicReviewContext,
+): ReviewBaseline {
   const ordered = [...scenes].sort(
     (a, b) => (a.order ?? 0) - (b.order ?? 0) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
   );
   return {
-    digest: reviewInputDigest(ordered),
+    digest: reviewInputDigest(ordered, context),
     sequence: ordered.map((scene) => scene.id),
-    slides: Object.fromEntries(ordered.map((scene) => [scene.id, slideInputDigest(scene)])),
+    slides: Object.fromEntries(
+      ordered.map((scene) => [scene.id, slideInputDigest(scene, context, ordered)]),
+    ),
   };
 }
 
@@ -1080,9 +1166,10 @@ export function startsFromBaseline(
   baseline: ReviewBaseline | null,
   scenes: readonly AppScene[],
   rewritten: ReadonlyMap<string, string | undefined>,
+  context?: WhiteboardAcademicReviewContext,
 ): boolean {
   if (!baseline) return false;
-  const now = reviewBaselineOf(scenes);
+  const now = reviewBaselineOf(scenes, context);
   if (now.sequence.length !== baseline.sequence.length) return false;
   if (now.sequence.some((id, index) => baseline.sequence[index] !== id)) return false;
   if (rewritten.size === 0) return now.digest === baseline.digest;
