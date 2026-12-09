@@ -312,7 +312,11 @@ export interface SceneOutline {
   cameraNeeds?: string[];
   /** Approved source figure IDs selected for this episode's board work. */
   sourceFigureIds?: string[];
-  /** Earlier episode outline IDs whose board state is needed. */
+  /**
+   * IDs of earlier whiteboard episode outlines whose board state this episode
+   * needs. These are also the predecessor programs' C1 episodeIds. Native
+   * plans supply an empty list when there are no predecessors.
+   */
   predecessorEpisodeIds?: string[];
   /** Optional educational bridge to the next episode. */
   transition?: string;
