@@ -14,7 +14,8 @@
  *   learner handoff opens, `LEARNER_HANDOFF_STATUSES`). Draft, in-review, rejected and
  *   discarded versions never answer.
  * - **Structure, not content.** Ids, order, type, flow position, content role, title
- *   and whether narration exists. The learner renders the scene itself from the Stage
+ *   and whether narration exists. Qualified native episodes may also carry the immutable
+ *   step IDs and authored hold ceiling. The learner renders the scene itself from the Stage
  *   document it receives through the learner handoff, where quiz answer keys are
  *   already stripped; nothing here could leak an answer.
  * - **Kafuo maps scenes to outcomes.** A scene's `teachingStage.flowIndex` indexes the
@@ -23,13 +24,20 @@
  *   keys are returned so the caller can expand its own flow and prove it reproduces
  *   this package's before trusting any mapping.
  */
+import { readStageFreshnessManifest } from '@openmaic/storage';
 import type { Queryable } from '@openmaic/storage/document/pg';
 
 import { readRetainedVersionContext, readVersion } from '@/lib/persistence/teaching-package';
 import { getOwnerScopedDocumentStore } from '@/lib/server/agent-runtime/owner-scoped-documents';
+import { isDevelopmentTeachingModel } from '@/lib/server/teaching-package/book-coverage';
 import { LEARNER_HANDOFF_STATUSES } from '@/lib/server/teaching-package/editor-grant';
 import { TeachingPackageError } from '@/lib/server/teaching-package/errors';
 import { TEACHING_PACKAGE_STAGE_OWNER } from '@/lib/server/teaching-package/owner';
+import {
+  deriveNativeEpisodeProgressMetadata,
+  type NativeEpisodeProgressMetadata,
+  type NativeEpisodeRevisionPin,
+} from '@/lib/server/teaching-package/whiteboard-episode/progress-metadata';
 import type { AppScene } from '@/lib/types/stage';
 import type { LearningItemRef, TeachingModelLineage } from '@/lib/types/teaching-package';
 
@@ -45,6 +53,8 @@ export interface OutlineScene {
   /** Slide `contentRole`; null for non-slide scenes or an unannotated slide. */
   contentRole: string | null;
   hasNarration: boolean;
+  /** B12 qualified native structure. Does not carry learner progress or a release. */
+  nativeEpisode?: NativeEpisodeProgressMetadata;
 }
 
 export interface ApprovedOutlineResult {
@@ -70,12 +80,16 @@ function hasSpeech(scene: AppScene): boolean {
 }
 
 /** Pure projection; exported for tests. Scenes come back sorted by `order`. */
-export function projectOutlineScenes(scenes: AppScene[]): OutlineScene[] {
+export function projectOutlineScenes(
+  scenes: AppScene[],
+  nativePin?: NativeEpisodeRevisionPin,
+): OutlineScene[] {
   return [...scenes]
     .sort((a, b) => a.order - b.order)
     .map((scene) => {
       const content = (scene as { content?: { type?: string; contentRole?: unknown } }).content;
       const stage = scene.teachingStage;
+      const nativeEpisode = nativePin && deriveNativeEpisodeProgressMetadata(scene, nativePin);
       return {
         sceneId: scene.id,
         order: scene.order,
@@ -88,6 +102,7 @@ export function projectOutlineScenes(scenes: AppScene[]): OutlineScene[] {
             ? content.contentRole
             : null,
         hasNarration: hasSpeech(scene),
+        ...(nativeEpisode ? { nativeEpisode } : {}),
       };
     });
 }
@@ -215,6 +230,29 @@ export async function readApprovedOutline(
   const context = await readRetainedVersionContext(pool, version.id, {
     tenantId: request.tenantId,
   });
+  const scenes = document.scenes as AppScene[];
+  let nativePin: NativeEpisodeRevisionPin | undefined;
+  if (
+    process.env.TEACHING_ENGINE_WHITEBOARD_STAFF_PREVIEW_QUALIFIED === 'true' &&
+    isDevelopmentTeachingModel(version.teachingModel) &&
+    version.teachingMode === 'whiteboard' &&
+    document.stage?.teachingMode === 'whiteboard' &&
+    document.stage.id === version.currentStageId &&
+    version.submittedStageRev !== null &&
+    scenes.some(({ type }) => type === 'whiteboard-episode')
+  ) {
+    // Approved and superseded Stages are immutable; the submitted revision pins this read.
+    const manifest = await readStageFreshnessManifest(version.currentStageId, pool).catch(
+      () => null,
+    );
+    if (manifest?.rev === version.submittedStageRev) {
+      nativePin = {
+        stageId: version.currentStageId,
+        stageRevision: manifest.rev,
+        submittedStageRevision: version.submittedStageRev,
+      };
+    }
+  }
   return {
     versionId: version.id,
     stageId: version.currentStageId,
@@ -223,6 +261,6 @@ export async function readApprovedOutline(
       (entry) => entry.objectiveRef,
     ),
     flowStages: (context?.inputSnapshot.teachingFlow ?? []).map((entry) => entry.stage),
-    scenes: projectOutlineScenes(document.scenes as AppScene[]),
+    scenes: projectOutlineScenes(scenes, nativePin),
   };
 }

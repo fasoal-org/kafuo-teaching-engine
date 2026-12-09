@@ -3,8 +3,9 @@
  * — the scene outline of one APPROVED version, for Kafuo's guided teaching runner.
  *
  * Service-to-service only (Kafuo Backend). Read-only and approved-only. Structure
- * only (ids, order, type, flow position, content role, title, narration flag); the
- * learner reads scene content through the learner handoff. See
+ * only (ids, order, type, flow position, content role, title, narration flag,
+ * and optional B12-qualified native step metadata). The learner reads scene
+ * content through the learner handoff. See
  * `lib/server/teaching-package/approved-outline.ts`.
  *
  * `200 { versionId, stageId, teachingModel, objectiveRefs, flowStages, scenes }`
