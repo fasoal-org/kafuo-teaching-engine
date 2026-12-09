@@ -91,7 +91,11 @@ import {
 } from '@/lib/server/classroom-media-generation';
 import { buildVideoManifestFromOutlines } from '@/lib/media/video-manifest';
 import type { Action, SpeechAction } from '@/lib/types/action';
-import { isWhiteboardEpisodeContent, type WhiteboardProgram } from '@openmaic/dsl';
+import {
+  isWhiteboardEpisodeContent,
+  type WhiteboardEpisodeContent,
+  type WhiteboardProgram,
+} from '@openmaic/dsl';
 import type { SceneOutline, UserRequirements } from '@/lib/types/generation';
 import {
   makeScene,
@@ -211,6 +215,7 @@ import {
   normalizeSceneDigits,
   type LessonDigitStyle,
 } from '@/lib/server/teaching-package/learner-first-source';
+import { checkWhiteboardEpisode } from '@/lib/server/teaching-package/whiteboard-episode/checker';
 import { buildEpisodeDependencyGraph } from '@/lib/server/teaching-package/whiteboard-episode/dependencies';
 import { findDeliveryCueLeaks } from '@/lib/server/speech/delivery-cue-leak';
 import {
@@ -3235,6 +3240,7 @@ export async function generateClassroom(
     // Even episodes on the same PL03 level can erase or transform shared ink.
     // Keep the native Writer and its commits in authored order.
     const whiteboardWriterBoard = new Map<string, WhiteboardWriterBoardObject>();
+    const whiteboardPriorContents: WhiteboardEpisodeContent[] = [];
     // GTP DG4-L2: the g5.v16 board guard's findings per outline id (the last call wins):
     // what it removed (`codes`) and the evidence of every correction and removal (`details`).
     const boardGuardFindings = new Map<string, BoardGuardFindingsInput>();
@@ -4000,6 +4006,7 @@ export async function generateClassroom(
             generatedScenes += 1;
             previousSpeeches = spokenTexts(retained.actions ?? []);
             if (whiteboardOnly && retained.content.type === 'whiteboard-episode') {
+              whiteboardPriorContents.push(retained.content);
               foldWhiteboardWriterBoard(whiteboardWriterBoard, retained.content.program);
             }
           });
@@ -4084,6 +4091,29 @@ export async function generateClassroom(
               },
             }),
           );
+          const technical = checkWhiteboardEpisode(result.content, {
+            predecessors: whiteboardPriorContents,
+          });
+          await recordSceneActionsIssues(
+            [...new Set(technical.findings.map(({ code }) => code))],
+            holder.actionsAttempt,
+          );
+          if (technical.verdict === 'fail') {
+            throw new TeachingPackageError(
+              'SCENE_RUNTIME_UNAVAILABLE',
+              'The whiteboard episode failed its technical screen',
+              {
+                outlineId: safeOutline.id,
+                findings: technical.findings.map(({ code, path, episodeId }) => ({
+                  code,
+                  path,
+                  episodeId,
+                })),
+              },
+            );
+          }
+          sceneIssues.push(...technical.findings.map(({ code, message }) => ({ code, message })));
+
           const program = result.content.program;
           const actions = episodeSpeechActions(sceneId, program);
           if (input.sacredText && actions.some(({ text }) => stripSacredSpeech(text, input.sacredText!.quotes) !== text)) {
@@ -4110,6 +4140,7 @@ export async function generateClassroom(
           }, result.content);
           store.setState({ scenes: [...store.getState().scenes, scene] });
           if (result.scientificIssueReports.length) sceneScientificReports.set(sceneId, result.scientificIssueReports);
+          whiteboardPriorContents.push(result.content);
           foldWhiteboardWriterBoard(whiteboardWriterBoard, program);
           taughtSoFar.push({ page: index + 1, title: safeOutline.title, terms: [] });
           previousSpeeches = spokenTexts(actions);
