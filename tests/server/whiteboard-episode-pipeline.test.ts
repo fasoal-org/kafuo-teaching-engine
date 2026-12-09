@@ -112,6 +112,24 @@ function plan(): SceneOutline[] {
   ];
 }
 
+const independentEpisodeIds = ['grid-left', 'grid-right'];
+
+function independentPlan(): SceneOutline[] {
+  const original = plan();
+  return [
+    ...original.slice(0, 2),
+    ...independentEpisodeIds.map((id, index) => ({
+      ...original[2]!,
+      id,
+      title: id,
+      order: index + 3,
+      boardNeeds: ['Draw a separate example.'],
+      predecessorEpisodeIds: [],
+    })),
+    { ...original[2]!, order: 5, predecessorEpisodeIds: ['axis', 'grid-right'] },
+  ];
+}
+
 const firstSpeech = 'Find the origin on this line.';
 const secondSpeech = 'Positive numbers sit to the right.';
 function writerContent(id: string) {
@@ -330,6 +348,128 @@ describe('governed Whiteboard-Only episode pipeline', () => {
     expect(scenes[0]?.actions).toEqual(axis.actions);
     expect(scenes[2]?.actions).toMatchObject([{ type: 'speech', text: secondSpeech }]);
     expect(providerStages).toEqual(['scene-actions']);
+  });
+
+  it('overlaps independent Writer calls with identical prompts and commits in plan order', async () => {
+    const regularReply = callLLM.getMockImplementation()!;
+    const outlines = independentPlan();
+    const observations = [];
+    for (const concurrency of ['1', '4']) {
+      vi.stubEnv('TE_SCENE_CONTENT_CONCURRENCY', concurrency);
+      const secondStarted = Promise.withResolvers<void>();
+      const prompts = new Map<string, string>();
+      const finished: string[] = [];
+      let active = 0;
+      let peak = 0;
+      callLLM.mockImplementation(
+        async (params: { messages: { content: string }[] }, stage: string) => {
+          const base = await regularReply(params, stage);
+          const user = params.messages[1]?.content ?? '';
+          const id = independentEpisodeIds.find((episode) =>
+            user.includes(`Episode ID: ${episode}`),
+          );
+          if (stage !== 'scene-actions' || !id) return base;
+          prompts.set(id, user);
+          active += 1;
+          peak = Math.max(peak, active);
+          if (id === 'grid-right') secondStarted.resolve();
+          if (id === 'grid-left' && concurrency === '4') await secondStarted.promise;
+          const result = writerContent(id);
+          result.program.steps[0]!.ops = [
+            { op: 'line', id: `${id}-line`, x1: 0, y1: 80, x2: 120, y2: 80 },
+          ];
+          active -= 1;
+          finished.push(id);
+          return { ...base, text: JSON.stringify(result) };
+        },
+      );
+
+      const { scenes } = await run(
+        {},
+        {
+          resumeOutlines: {
+            outlines,
+            courseTitle: 'Coordinate axes',
+            languageDirective: 'Use English.',
+          },
+        },
+      );
+      expect(peak).toBe(concurrency === '1' ? 1 : 2);
+      expect(finished[0]).toBe(concurrency === '1' ? 'grid-left' : 'grid-right');
+      expect(scenes.map(({ outlineId }) => outlineId)).toEqual(outlines.map(({ id }) => id));
+      expect(prompts.get('grid-right')).not.toContain('grid-left-line');
+      const rows = await ledger();
+      for (const scene of scenes.filter(({ outlineId }) =>
+        independentEpisodeIds.includes(outlineId ?? ''),
+      )) {
+        expect(
+          rows.filter(({ scene_id }) => scene_id === scene.id).map(({ stage }) => stage),
+        ).toEqual(['scene-actions']);
+      }
+      observations.push({
+        prompts: independentEpisodeIds.map((id) => prompts.get(id)),
+        scenes: scenes.map(({ content }) => content),
+      });
+    }
+    expect(observations[0]).toEqual(observations[1]);
+    expect((await ledger()).some((row) => row.stage === 'scene-content:slide')).toBe(false);
+  });
+
+  it.each([
+    [
+      'erases shared ink',
+      { op: 'erase', all: true },
+      'An independent whiteboard episode tried to modify shared board objects',
+    ],
+    [
+      'reuses a sibling drawing ID',
+      { op: 'line', id: 'grid-left-line', x1: 0, y1: 80, x2: 120, y2: 80 },
+      'The whiteboard episode failed its technical screen',
+    ],
+  ])('refuses an independent program that %s', async (_description, badOp, message) => {
+    vi.stubEnv('TE_SCENE_CONTENT_CONCURRENCY', '4');
+    const regularReply = callLLM.getMockImplementation()!;
+    callLLM.mockImplementation(
+      async (params: { messages: { content: string }[] }, stage: string) => {
+        const base = await regularReply(params, stage);
+        const user = params.messages[1]?.content ?? '';
+        const id = independentEpisodeIds.find((episode) => user.includes(`Episode ID: ${episode}`));
+        if (stage !== 'scene-actions' || !id) return base;
+        const result = writerContent(id);
+        const content = {
+          ...result,
+          program: {
+            ...result.program,
+            steps: [
+              {
+                ...result.program.steps[0]!,
+                ops: [
+                  id === 'grid-right'
+                    ? badOp
+                    : { op: 'line', id: 'grid-left-line', x1: 0, y1: 80, x2: 120, y2: 80 },
+                ],
+              },
+            ],
+          },
+        };
+        return { ...base, text: JSON.stringify(content) };
+      },
+    );
+
+    await expect(
+      run(
+        {},
+        {
+          resumeOutlines: {
+            outlines: independentPlan(),
+            courseTitle: 'Coordinate axes',
+            languageDirective: 'Use English.',
+          },
+        },
+      ),
+    ).rejects.toMatchObject({ code: 'SCENE_RUNTIME_UNAVAILABLE', message });
+    expect(persist).not.toHaveBeenCalled();
+    expect(providerStages).not.toContain('scene-content:slide');
   });
 
   it('refuses a malformed resumed dependency before the Writer, quiz, reservation or persistence', async () => {

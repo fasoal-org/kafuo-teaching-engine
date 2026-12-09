@@ -572,6 +572,28 @@ export interface ClassroomWhiteboardWriterOptions extends WhiteboardWriterOption
   readonly onAttemptIssues?: (codes: string[]) => void | Promise<void>;
 }
 
+/** A pooled episode can read the shared board and writes only its own ink. */
+function preservesWhiteboardPrefix(
+  program: WhiteboardProgram,
+  prefix: readonly WhiteboardWriterBoardObject[],
+): boolean {
+  const sharedIds = new Set(prefix.map(({ id }) => id));
+  const ownIds = new Set<string>();
+  for (const { ops } of program.steps) {
+    for (const op of ops) {
+      if (op.op === 'erase') {
+        if (!('ids' in op) || op.ids.some((id) => !ownIds.has(id))) return false;
+      } else if (op.op === 'transform') {
+        if (!ownIds.has(op.target)) return false;
+      } else if ('id' in op) {
+        if (sharedIds.has(op.id)) return false;
+        ownIds.add(op.id);
+      }
+    }
+  }
+  return true;
+}
+
 /** The Writer sees authored ink. Exact measured geometry remains the runtime's authority. */
 function foldWhiteboardWriterBoard(
   board: Map<string, WhiteboardWriterBoardObject>,
@@ -3237,8 +3259,7 @@ export async function generateClassroom(
     log.info('Stage 2: Generating scene content and actions...');
     let generatedScenes = 0;
     const sceneScientificReports = new Map<string, ScientificIssueReportInput[]>();
-    // Even episodes on the same PL03 level can erase or transform shared ink.
-    // Keep the native Writer and its commits in authored order.
+    // Resolve the persistent board only as each episode commits in authored order.
     const whiteboardWriterBoard = new Map<string, WhiteboardWriterBoardObject>();
     const whiteboardPriorContents: WhiteboardEpisodeContent[] = [];
     // GTP DG4-L2: the g5.v16 board guard's findings per outline id (the last call wins):
@@ -3983,6 +4004,123 @@ export async function generateClassroom(
         keyPoints: (visible.keyPoints ?? []).filter((point) => typeof point === 'string'),
       };
     };
+    const produceWhiteboardCandidate = async (
+      index: number,
+      prefix: {
+        board: WhiteboardWriterBoardObject[];
+        previousSpeeches: string[];
+        taughtSoFar: TaughtPageNote[];
+      },
+      independent: boolean,
+    ) => {
+      const { safeOutline } = prepared[index]!;
+      const sceneId = plannedSceneIdOf(index);
+      const sceneCtx = {
+        pageIndex: index + 1,
+        totalPages: outlines.length,
+        allTitles: outlines.map((planned) => planned.title),
+        previousSpeeches: prefix.previousSpeeches,
+        taughtSoFar: prefix.taughtSoFar,
+        liveIntents: liveIntentsFor(outlines, index + 1),
+      };
+      const scientificIssueReporting = Boolean(input.governed);
+      const selectedFigures = new Set(safeOutline.sourceFigureIds ?? []);
+      const allowedFigures = sourceManifest.filter(
+        (figure) =>
+          selectedFigures.has(figure.id) &&
+          sourceServingMapping[figure.id] === figure.servingPath,
+      );
+      const sceneIssues: SceneGenerationIssue[] = [];
+      const actionsCall = await getSceneActionsAiCall();
+      const holder = { sceneId, scope: null, actionsAttempt: { id: null as string | null } };
+      const result = await contentRefusalScopes.run(holder, () =>
+        generateClassroomWhiteboardEpisode(safeOutline, (_route, system, user) => actionsCall(system, user), {
+          episodeId: safeOutline.id,
+          language: input.language!.trim(),
+          languageDirective,
+          ctx: sceneCtx,
+          flowContext: prepared[index]!.flowContext,
+          resolvedSkills,
+          sacredText: sacredPrompt,
+          spokenLanguagePolicy: registerPolicy?.directive,
+          spokenScript,
+          registerPolicy,
+          learnerFirst: input.learnerFirst,
+          signposting: { outline: safeOutline, ctx: sceneCtx },
+          scientificIssueReporting,
+          sourceContext: buildSceneSourceContext(safeOutline, input.sourceUnits, {
+            allowSummary: isLessonBudgetRun,
+            includeCitations: scientificIssueReporting,
+          }),
+          predecessorBoard: prefix.board,
+          ...(independent
+            ? {
+                correctiveContext:
+                  'This episode is planned independently. Use drawing IDs unique to this episode. Read prior ink if useful and leave it intact. Erase and transform only objects created within this episode.',
+              }
+            : {}),
+          approvedSourceAssets: allowedFigures.map((figure) => ({
+            ref: figure.servingPath,
+            alt: figure.caption ?? figure.description,
+          })),
+          digitStyle: detectLessonDigitStyle(
+            (input.sourceUnits ?? []).map((unit) => unit.text), input.language,
+          ),
+          logger: log,
+          onAttemptIssues: (codes) => recordSceneActionsIssues(codes, holder.actionsAttempt),
+          onLearnerFirstUnresolved: (issues) => {
+            sceneIssues.push(...issues.map((issue) => ({
+              code: issue.code,
+              message: 'learner-first narration check: ' + issue.evidence,
+            })));
+          },
+        }),
+      );
+      if (independent && !preservesWhiteboardPrefix(result.content.program, prefix.board)) {
+        throw new TeachingPackageError(
+          'SCENE_RUNTIME_UNAVAILABLE',
+          'An independent whiteboard episode tried to modify shared board objects',
+          { outlineId: safeOutline.id },
+        );
+      }
+      return { result, sceneIssues, holder };
+    };
+    const whiteboardCandidates = new Map<
+      number,
+      Promise<Awaited<ReturnType<typeof produceWhiteboardCandidate>> | undefined>
+    >();
+    const queueWhiteboardCandidates = (first: number) => {
+      const indices = [first];
+      // A declared dependency or a kept/quiz scene needs the real preceding
+      // result. Consecutive fresh roots can share one immutable teaching prefix.
+      if (outlines[first]?.predecessorEpisodeIds?.length === 0) {
+        for (let index = first + 1; index < outlines.length; index += 1) {
+          const next = prepared[index]?.safeOutline;
+          if (
+            next?.type !== 'whiteboard-episode' ||
+            next.predecessorEpisodeIds?.length !== 0 ||
+            retainedByOutline.has(next.id)
+          ) break;
+          indices.push(index);
+        }
+      }
+      const prefix = {
+        board: [...whiteboardWriterBoard.values()],
+        previousSpeeches,
+        taughtSoFar: [...taughtSoFar],
+      };
+      // A pool size of one uses the same batch and the exact same Writer inputs.
+      const writes = lazyBoundedMap(
+        indices,
+        sceneContentConcurrency(),
+        (index) => produceWhiteboardCandidate(index, prefix, indices.length > 1),
+        { shouldContinue: () => routeFailure === null && !contentStopped && !narrationStopped },
+      );
+      for (const [offset, pending] of writes.entries()) {
+        whiteboardCandidates.set(indices[offset]!, pending);
+        pending.catch(() => { contentStopped = true; });
+      }
+    };
     try {
       for (const [index, outline] of outlines.entries()) {
         loopSceneId = null;
@@ -4036,61 +4174,20 @@ export async function generateClassroom(
           await commitStartedNarrations(0);
           assertRouteAvailable();
           const sceneId = loopSceneId;
-          const sceneCtx = {
-            pageIndex: index + 1,
-            totalPages: outlines.length,
-            allTitles: outlines.map((planned) => planned.title),
-            previousSpeeches,
-            taughtSoFar: [...taughtSoFar],
-            liveIntents: liveIntentsFor(outlines, index + 1),
-          };
-          const scientificIssueReporting = Boolean(input.governed);
-          const selectedFigures = new Set(safeOutline.sourceFigureIds ?? []);
-          const allowedFigures = sourceManifest.filter(
-            (figure) =>
-              selectedFigures.has(figure.id) &&
-              sourceServingMapping[figure.id] === figure.servingPath,
-          );
-          const sceneIssues: SceneGenerationIssue[] = [];
-          const actionsCall = await getSceneActionsAiCall();
-          const holder = { sceneId, scope: null, actionsAttempt: { id: null as string | null } };
-          const result = await contentRefusalScopes.run(holder, () =>
-            generateClassroomWhiteboardEpisode(safeOutline, (_route, system, user) => actionsCall(system, user), {
-              episodeId: safeOutline.id,
-              language: input.language!.trim(),
-              languageDirective,
-              ctx: sceneCtx,
-              flowContext: prepared[index]!.flowContext,
-              resolvedSkills,
-              sacredText: sacredPrompt,
-              spokenLanguagePolicy: registerPolicy?.directive,
-              spokenScript,
-              registerPolicy,
-              learnerFirst: input.learnerFirst,
-              signposting: { outline: safeOutline, ctx: sceneCtx },
-              scientificIssueReporting,
-              sourceContext: buildSceneSourceContext(safeOutline, input.sourceUnits, {
-                allowSummary: isLessonBudgetRun,
-                includeCitations: scientificIssueReporting,
-              }),
-              predecessorBoard: [...whiteboardWriterBoard.values()],
-              approvedSourceAssets: allowedFigures.map((figure) => ({
-                ref: figure.servingPath,
-                alt: figure.caption ?? figure.description,
-              })),
-              digitStyle: detectLessonDigitStyle(
-                (input.sourceUnits ?? []).map((unit) => unit.text), input.language,
-              ),
-              logger: log,
-              onAttemptIssues: (codes) => recordSceneActionsIssues(codes, holder.actionsAttempt),
-              onLearnerFirstUnresolved: (issues) => {
-                sceneIssues.push(...issues.map((issue) => ({
-                  code: issue.code,
-                  message: 'learner-first narration check: ' + issue.evidence,
-                })));
-              },
-            }),
-          );
+          if (!whiteboardCandidates.has(index)) {
+            queueWhiteboardCandidates(index);
+          }
+          const candidate = await whiteboardCandidates.get(index);
+          if (!candidate) {
+            assertRouteAvailable();
+            throw new TeachingPackageError(
+              'SCENE_RUNTIME_UNAVAILABLE',
+              'The whiteboard Writer stopped before producing this episode',
+              { outlineId: safeOutline.id },
+            );
+          }
+          whiteboardCandidates.delete(index);
+          const { result, sceneIssues, holder } = candidate;
           const technical = checkWhiteboardEpisode(result.content, {
             predecessors: whiteboardPriorContents,
           });
@@ -4724,6 +4821,9 @@ export async function generateClassroom(
       contentStopped = true;
       narrationStopped = true;
       loopSceneId = null;
+      if (whiteboardCandidates.size) {
+        await Promise.allSettled(whiteboardCandidates.values());
+      }
     }
 
     sceneRefusalScope = null;
