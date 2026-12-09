@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { PGlite } from '@electric-sql/pglite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { readStageFreshnessManifest } from '@openmaic/storage';
 import type { ConnectableQueryable } from '@openmaic/storage/server/reference';
 
 import type { AppStage } from '@/lib/document-store/persistence-types';
@@ -78,13 +79,14 @@ function slideSceneWithMedia(stageId: string, order = 1): AppScene {
 }
 
 /** The default mock: reserve → persist through the real sink, like the pipeline. */
-function mockSuccessfulGeneration(): void {
-  mocks.generateClassroom.mockImplementation(async (execution, options) => {
+function mockSuccessfulGeneration(teachingMode?: 'whiteboard'): void {
+  mocks.generateClassroom.mockImplementation(async (_execution, options) => {
     const reserved = await options.persistence.reserve((id: string) => ({
       id,
       name: 'Generated course',
       createdAt: 1,
       updatedAt: 1,
+      ...(teachingMode ? { teachingMode } : {}),
     }));
     const scenes = [slideSceneWithMedia(reserved.id)];
     const persisted = await options.persistence.persist(
@@ -244,6 +246,7 @@ describe('teaching package generation', () => {
         teachingMode: 'automatic',
         resolvedTeachingMode: 'whiteboard',
       });
+      mockSuccessfulGeneration('whiteboard');
       const { attempt } = await startAndRun(request);
       const completed = await readAttempt(qp(), attempt.id, { tenantId: TENANT });
       const versionId = completed!.versionId!;
@@ -272,6 +275,7 @@ describe('teaching package generation', () => {
         versionId,
         actorRef: 'actor-2',
       };
+      mockSuccessfulGeneration();
       await startAndRun({ ...rebuild, teachingMode: 'slide', resolvedTeachingMode: 'slide' });
       expect(await readVersion(qp(), versionId, { tenantId: TENANT })).toMatchObject({
         teachingMode: 'slide',
@@ -555,6 +559,114 @@ describe('teaching package generation', () => {
       const started = await startAndRun(request);
       return { request, first: started.attempt };
     }
+
+    it('keeps the exact other-mode Stage and media, and changes only the successfully regenerated mode', async () => {
+      const { request, first } = await seedInitialDraft();
+      const { readAttempt, readVersion, readComparisonCandidates } =
+        await import('@/lib/persistence/teaching-package');
+      const stageA = (await readAttempt(qp(), first.id, { tenantId: TENANT }))!.stageId!;
+      const versionId = (await readAttempt(qp(), first.id, { tenantId: TENANT }))!.versionId!;
+      const scope = { tenantId: TENANT, learningItem: request.learningItem };
+      expect(await readComparisonCandidates(qp(), scope)).toEqual([]);
+      const store = await teachingPackageStoreAsync();
+      await store.putScene(stageA, makeSlideScene('scene-2', stageA, 2));
+      const revisionA = (await readStageFreshnessManifest(stageA, qp())).rev;
+      await seedStageMediaDir(stageA);
+
+      const rebuild = {
+        ...request,
+        versionId,
+        teachingMode: 'whiteboard' as const,
+        resolvedTeachingMode: 'whiteboard' as const,
+      };
+      mockSuccessfulGeneration('whiteboard');
+      const { attempt: second } = await startAndRun(rebuild);
+      const stageB = (await readAttempt(qp(), second.id, { tenantId: TENANT }))!.stageId!;
+      const revisionB = (await readStageFreshnessManifest(stageB, qp())).rev;
+      const slide = {
+        teachingMode: 'slide',
+        versionId,
+        versionNumber: 1,
+        stageId: stageA,
+        revision: revisionA,
+      };
+      const whiteboard = {
+        teachingMode: 'whiteboard',
+        versionId,
+        versionNumber: 1,
+        stageId: stageB,
+        revision: revisionB,
+      };
+      const eventData = async () => {
+        const result = await pool.query(
+          `SELECT payload FROM teaching_package_webhook_deliveries
+           WHERE event_type = 'teaching_package.generation_succeeded' ORDER BY sequence`,
+        );
+        return result.rows.map((row) => (row as { payload: Record<string, unknown> }).payload);
+      };
+      expect((await eventData())[0]).not.toHaveProperty('comparisonCandidates');
+      expect((await eventData()).at(-1)?.comparisonCandidates).toEqual([slide, whiteboard]);
+      await expect(liveStageIds()).resolves.toEqual([stageA, stageB].sort());
+      await expect(mediaDirExists(stageA)).resolves.toBe(true);
+      await expect(store.loadDocument(stageA)).resolves.not.toBeNull();
+      await expect(store.deleteDocument(stageA)).rejects.toMatchObject({ reason: 'package-owned' });
+
+      mocks.generateClassroom.mockRejectedValueOnce(new Error('generation failed'));
+      await startAndRun(rebuild);
+      expect(await readComparisonCandidates(qp(), scope)).toEqual([slide, whiteboard]);
+      expect((await readVersion(qp(), versionId, { tenantId: TENANT }))?.currentStageId).toBe(
+        stageB,
+      );
+
+      mockSuccessfulGeneration();
+      const { attempt: third } = await startAndRun({
+        ...rebuild,
+        teachingMode: 'slide',
+        resolvedTeachingMode: 'slide',
+      });
+      const stageC = (await readAttempt(qp(), third.id, { tenantId: TENANT }))!.stageId!;
+      const revisionC = (await readStageFreshnessManifest(stageC, qp())).rev;
+      expect((await eventData()).at(-1)?.comparisonCandidates).toEqual([
+        { ...slide, stageId: stageC, revision: revisionC },
+        whiteboard,
+      ]);
+      await expect(liveStageIds()).resolves.toEqual([stageB, stageC].sort());
+      await expect(mediaDirExists(stageA)).resolves.toBe(false);
+    });
+
+    it('refuses comparison when an unmarked outgoing version has conflicting native Stage evidence', async () => {
+      const { request, first } = await seedInitialDraft();
+      const { readAttempt, readComparisonCandidates, readVersion } =
+        await import('@/lib/persistence/teaching-package');
+      const initial = (await readAttempt(qp(), first.id, { tenantId: TENANT }))!;
+      const stageId = initial.stageId!;
+      await seedStageMediaDir(stageId);
+      await pool.query(
+        `UPDATE document_stages SET data = data || '{"teachingMode":"whiteboard"}'::jsonb WHERE id = $1`,
+        [stageId],
+      );
+      mockSuccessfulGeneration('whiteboard');
+      const { attempt: replacement } = await startAndRun({
+        ...request,
+        versionId: initial.versionId!,
+        teachingMode: 'whiteboard',
+        resolvedTeachingMode: 'whiteboard',
+      });
+      expect((await readAttempt(qp(), replacement.id, { tenantId: TENANT }))?.status).toBe(
+        'failed',
+      );
+      expect(
+        (await readVersion(qp(), initial.versionId!, { tenantId: TENANT }))?.currentStageId,
+      ).toBe(stageId);
+      await expect(liveStageIds()).resolves.toEqual([stageId]);
+      await expect(mediaDirExists(stageId)).resolves.toBe(true);
+      expect(
+        await readComparisonCandidates(qp(), {
+          tenantId: TENANT,
+          learningItem: request.learningItem,
+        }),
+      ).toEqual([]);
+    });
 
     it('replaces the current stage in place and retires the old one, leaving exactly one live stage', async () => {
       const { request, first } = await seedInitialDraft();

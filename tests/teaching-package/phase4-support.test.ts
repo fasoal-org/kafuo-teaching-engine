@@ -1,9 +1,8 @@
 import { randomUUID } from 'node:crypto';
 
 import { PGlite } from '@electric-sql/pglite';
+import { NextRequest } from 'next/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-
-import type { ConnectableQueryable } from '@openmaic/storage/server/reference';
 
 import { ensureDocumentSchema, ensureStageMetaSchema } from './helpers';
 
@@ -26,7 +25,6 @@ class PGlitePool {
 describe('aggregate reconciliation read (plan §4.4.4)', () => {
   let pool: PGlitePool;
   const qp = () => pool as never;
-  const txPool = () => pool as unknown as ConnectableQueryable;
 
   beforeEach(async () => {
     vi.unstubAllEnvs();
@@ -45,7 +43,7 @@ describe('aggregate reconciliation read (plan §4.4.4)', () => {
   });
 
   it('returns approved + working versions, latest attempt, and the sequence watermark', async () => {
-    const { insertVersion, insertAttempt, insertWebhookDelivery } =
+    const { insertVersion, insertAttempt, insertWebhookDelivery, recordComparisonCandidate } =
       await import('@/lib/persistence/teaching-package');
     const agg = { tenantId: 'tenant-agg', learningItem: { type: 'lesson' as const, id: 'li-agg' } };
     for (const stageId of ['stage-none-1', 'stage-none-2']) {
@@ -55,7 +53,7 @@ describe('aggregate reconciliation read (plan §4.4.4)', () => {
         [stageId],
       );
     }
-    await insertVersion(qp(), {
+    const approved = await insertVersion(qp(), {
       id: 'tpv-agg-1',
       aggregate: agg,
       version: 1,
@@ -64,7 +62,7 @@ describe('aggregate reconciliation read (plan §4.4.4)', () => {
       teachingModel: { key: 'g5', version: 'g5.v1' },
       now: 1,
     });
-    await insertVersion(qp(), {
+    const working = await insertVersion(qp(), {
       id: 'tpv-agg-2',
       aggregate: agg,
       version: 2,
@@ -115,27 +113,52 @@ describe('aggregate reconciliation read (plan §4.4.4)', () => {
       now: 5,
     });
 
-    const { nodePostgresTransaction } = await import('@openmaic/storage/server/reference');
-    const withTransaction = nodePostgresTransaction(txPool());
-    const { readApprovedVersion, readActiveVersion, readLatestWebhookSequence, readAttemptById } =
-      await import('@/lib/persistence/teaching-package');
-    const result = await withTransaction(async (tx) => {
-      const [approved, working, sequence] = await Promise.all([
-        readApprovedVersion(tx, agg),
-        readActiveVersion(tx, agg),
-        readLatestWebhookSequence(tx, agg),
-      ]);
-      return {
-        approvedVersion: approved,
-        workingVersion: working,
-        latestAttempt: await readAttemptById(tx, 'tpa-agg-1'),
-        latestAggregateSequence: sequence,
-      };
+    vi.stubEnv('DATABASE_URL', `postgres://tp-aggregate-${randomUUID()}`);
+    vi.stubEnv('TEACHING_ENGINE_SERVICE_KEY', 'aggregate-test-key');
+    vi.stubEnv('OPENMAIC_AGENT_RUNTIME_ENABLED', 'true');
+    const { getServerPersistenceProvider } = await import('@/lib/persistence/server-provider');
+    await getServerPersistenceProvider(process.env.DATABASE_URL!, () => pool as never);
+    const { GET } = await import('@/app/api/teaching-packages/aggregate/route');
+    const request = new NextRequest(
+      'https://example.test/api/teaching-packages/aggregate?tenantId=tenant-agg&learningItemType=lesson&learningItemId=li-agg',
+      { headers: { authorization: 'Bearer aggregate-test-key' } },
+    );
+    const legacy = await GET(request);
+    expect(legacy.status).toBe(200);
+    expect(await legacy.json()).not.toHaveProperty('comparisonCandidates');
+    await recordComparisonCandidate(qp(), approved, {
+      teachingMode: 'slide',
+      stageId: 'stage-none-1',
+      revision: 7,
     });
+    await recordComparisonCandidate(qp(), working, {
+      teachingMode: 'whiteboard',
+      stageId: 'stage-none-2',
+      revision: 9,
+    });
+    const response = await GET(request);
+    expect(response.status).toBe(200);
+    const result = await response.json();
     expect(result.approvedVersion?.id).toBe('tpv-agg-1');
     expect(result.workingVersion?.id).toBe('tpv-agg-2');
     expect(result.latestAttempt?.id).toBe('tpa-agg-1');
     expect(result.latestAggregateSequence).toBe(2);
+    expect(result.comparisonCandidates).toEqual([
+      {
+        teachingMode: 'slide',
+        versionId: 'tpv-agg-1',
+        versionNumber: 1,
+        stageId: 'stage-none-1',
+        revision: 7,
+      },
+      {
+        teachingMode: 'whiteboard',
+        versionId: 'tpv-agg-2',
+        versionNumber: 2,
+        stageId: 'stage-none-2',
+        revision: 9,
+      },
+    ]);
     // No Stage/Scene/history document rides along.
     expect(JSON.stringify(result)).not.toContain('scenes');
   });

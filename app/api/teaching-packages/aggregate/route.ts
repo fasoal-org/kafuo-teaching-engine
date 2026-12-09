@@ -19,6 +19,7 @@ import {
   readActiveVersion,
   readApprovedVersion,
   readAttemptById,
+  readComparisonCandidates,
   readLatestWebhookSequence,
 } from '@/lib/persistence/teaching-package';
 import { getServerPersistenceProvider } from '@/lib/persistence/server-provider';
@@ -52,19 +53,21 @@ export async function GET(req: NextRequest) {
       await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [
         `teaching-package-webhook:${aggregate.tenantId}:${aggregate.learningItem.type}:${aggregate.learningItem.id}`,
       ]);
-      const [approved, working, sequence, latestAttemptRow] = await Promise.all([
-        readApprovedVersion(tx, aggregate),
-        readActiveVersion(tx, aggregate),
-        readLatestWebhookSequence(tx, aggregate),
-        tx.query<{ id: string }>(
-          `SELECT id
+      const [approved, working, sequence, comparisonCandidates, latestAttemptRow] =
+        await Promise.all([
+          readApprovedVersion(tx, aggregate),
+          readActiveVersion(tx, aggregate),
+          readLatestWebhookSequence(tx, aggregate),
+          readComparisonCandidates(tx, aggregate),
+          tx.query<{ id: string }>(
+            `SELECT id
              FROM teaching_package_generation_attempts
             WHERE tenant_id = $1 AND learning_item_type = $2 AND learning_item_id = $3
             ORDER BY created_at DESC, id DESC
             LIMIT 1`,
-          [aggregate.tenantId, aggregate.learningItem.type, aggregate.learningItem.id],
-        ),
-      ]);
+            [aggregate.tenantId, aggregate.learningItem.type, aggregate.learningItem.id],
+          ),
+        ]);
       const latestAttemptId = latestAttemptRow.rows[0]?.id ?? null;
       const latestAttempt = latestAttemptId ? await readAttemptById(tx, latestAttemptId) : null;
       return {
@@ -72,6 +75,7 @@ export async function GET(req: NextRequest) {
         workingVersion: working,
         latestAttempt,
         latestAggregateSequence: sequence,
+        ...(comparisonCandidates.length > 0 ? { comparisonCandidates } : {}),
       };
     });
     // Outside the transaction: the Stage read takes its own connection, never a

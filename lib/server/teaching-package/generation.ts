@@ -29,9 +29,11 @@ import {
   readAttemptById,
   readAttemptByRequestId,
   readAttemptForUpdate,
+  readComparisonCandidates,
   readVersion,
   readVersionForUpdate,
   reclaimStaleAttempts,
+  recordComparisonCandidate,
   recordVersionTeachingMode,
   updateAttempt,
 } from '@/lib/persistence/teaching-package';
@@ -46,10 +48,12 @@ import {
 import { isPgUniqueViolation, TeachingPackageError } from '@/lib/server/teaching-package/errors';
 import {
   assertActorRef,
+  comparisonStageRevision,
   createInitialVersion,
   itemLockKey,
   replaceStageAfterRegeneration,
 } from '@/lib/server/teaching-package/lifecycle';
+import { isReviewCopyItem } from '@/lib/server/teaching-package/review-copy-item';
 import type {
   KafuoTeachingMode,
   ResolvedTeachingMode,
@@ -510,6 +514,7 @@ async function emitGenerationSucceeded(
     tenantId: attempt.tenantId,
     learningItem: attempt.learningItem,
   };
+  const comparisonCandidates = await readComparisonCandidates(tx, aggregate);
   await enqueueWebhookEvent(tx, aggregate, 'teaching_package.generation_succeeded', () => ({
     requestId: attempt.requestId ?? '',
     attempt: {
@@ -542,6 +547,7 @@ async function emitGenerationSucceeded(
     },
     // Additive (contract §3.1): only a reviewed (Kafuo) binding carries it.
     ...(review ? { review } : {}),
+    ...(comparisonCandidates.length > 0 ? { comparisonCandidates } : {}),
   }));
   // Agent API wave B: one `narration_audio_failed` per scene the build kept with the
   // mark, after the version it belongs to, in the same binding transaction.
@@ -782,7 +788,7 @@ export async function completeGenerationAttempt(
   // Stage's media directory is irreversible filesystem work, and doing it
   // inside a transaction that then rolls back would destroy the media of a
   // Stage that is still the version's live one.
-  let retiredStageId: string | null = null;
+  const retiredStageIds: string[] = [];
   let committed: GenerationAttempt | null;
   try {
     committed = await withTransaction(async (tx) => {
@@ -792,15 +798,25 @@ export async function completeGenerationAttempt(
       const locked = await readAttemptForUpdate(tx, attemptId, { tenantId: attempt.tenantId });
       // Reclaimed or already finished elsewhere: nothing to do.
       if (!locked || locked.status !== 'running') return locked;
-      await lockLiveServiceStage(tx, stageId);
       const now = Date.now();
 
       // WB-C01: the version row is marked with the mode its new Stage was made in.
       const usedMode = resolvedTeachingModeOfAttempt(locked);
       if (locked.kind === 'initial') {
+        await lockLiveServiceStage(tx, stageId);
         const created = await createInitialVersion(tx, { attempt: locked, stageId, now });
         // A new row is NULL already: an attempt without a used mode writes nothing.
-        if (usedMode) await recordVersionTeachingMode(tx, created.id, usedMode);
+        if (usedMode) {
+          await recordVersionTeachingMode(tx, created.id, usedMode);
+          if (!isReviewCopyItem(aggregate.learningItem)) {
+            const revision = await comparisonStageRevision(tx, stageId, usedMode);
+            await recordComparisonCandidate(tx, created, {
+              teachingMode: usedMode,
+              stageId,
+              revision,
+            });
+          }
+        }
         const succeeded = await markAttemptSucceeded(tx, locked.id, {
           stageId,
           versionId: created.id,
@@ -813,21 +829,39 @@ export async function completeGenerationAttempt(
         return succeeded;
       }
 
+      // The aggregate lock protects the observed pointer. Follow the lifecycle's
+      // Stage-before-version order, including the archived candidate being replaced.
+      const observed = await readVersion(tx, locked.versionId!, { tenantId: locked.tenantId });
+      if (!observed) throw new TeachingPackageError('NOT_FOUND', 'the version disappeared');
+      const existing = await readComparisonCandidates(tx, aggregate);
+      const comparisonMode = usedMode ?? (existing.length > 0 ? 'slide' : null);
+      const comparison =
+        comparisonMode && !isReviewCopyItem(aggregate.learningItem)
+          ? { teachingMode: comparisonMode, existing }
+          : undefined;
+      const replacedCandidate = comparison?.existing.find(
+        (candidate) => candidate.teachingMode === comparison.teachingMode,
+      );
+      const stageIds = new Set([stageId, observed.currentStageId]);
+      if (replacedCandidate) stageIds.add(replacedCandidate.stageId);
+      for (const id of [...stageIds].sort()) await lockLiveServiceStage(tx, id);
       const version = await readVersionForUpdate(tx, locked.versionId!, {
         tenantId: locked.tenantId,
       });
-      if (!version) throw new TeachingPackageError('NOT_FOUND', 'the version disappeared');
-      const previousStageId = version.currentStageId;
-      if (previousStageId !== stageId) {
-        await lockLiveServiceStage(tx, previousStageId);
+      if (!version || version.currentStageId !== observed.currentStageId) {
+        throw new TeachingPackageError('STALE_STATE', 'the version Stage changed during binding');
       }
       const replacement = await replaceStageAfterRegeneration(tx, {
         attempt: locked,
         version,
         stageId,
         now,
+        comparison,
       });
-      retiredStageId = replacement.retiredStageId;
+      if (replacement.retiredStageId) retiredStageIds.push(replacement.retiredStageId);
+      if (replacement.retiredComparisonStageId) {
+        retiredStageIds.push(replacement.retiredComparisonStageId);
+      }
       // Always written on a regeneration (NULL when this attempt has no used mode), so a
       // version never keeps the mark of the Stage it just retired.
       await recordVersionTeachingMode(tx, version.id, usedMode);
@@ -862,13 +896,13 @@ export async function completeGenerationAttempt(
     );
     return readAttemptById(pool, attemptId);
   }
-  // Committed: the version is on the new Stage and the old one is tombstoned,
-  // so its media can go. Failure here is logged, never fatal — the lifecycle is
+  // Committed: only the tombstoned Stages' media can go.
+  // Failure here is logged, never fatal — the lifecycle is
   // already correct and an orphaned directory is a benign leak, whereas failing
   // the attempt now would report a completed regeneration as failed.
   // GTP fix-plan V1.1 A3 rule 6: the version's Stage changed; drop cached media sets.
   (await import('@/lib/server/teaching-package/protected-media')).invalidateProtectedMedia();
-  if (retiredStageId) {
+  for (const retiredStageId of retiredStageIds) {
     await removeStageMediaDir(retiredStageId).catch((error: unknown) => {
       console.warn(
         `Failed to remove media for replaced stage ${retiredStageId}`,
