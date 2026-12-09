@@ -1,0 +1,173 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { WhiteboardEpisodeContent, WhiteboardSegmentMap } from '@openmaic/dsl';
+import { describe, expect, it, vi } from 'vitest';
+import { readSpeechConfig } from '@/lib/server/speech/config';
+import {
+  episodeSentenceTimeMap,
+  probeEpisodeAudioRun,
+} from '@/lib/server/speech/episode-alignment';
+import { prepareEpisodeNarration } from '@/lib/server/speech/episode-narration';
+import type { SynthesisRequest } from '@/lib/server/speech/narration-synthesis';
+
+const episode: WhiteboardEpisodeContent = {
+  type: 'whiteboard-episode',
+  formatVersion: 1,
+  program: {
+    episodeId: 'episode-1',
+    title: 'خطوة وحل',
+    lang: 'ar-SA',
+    steps: [
+      {
+        id: 'step-1',
+        title: 'مسألة',
+        say: 'نقارن بين النقطتين. الناتج هو أربعة.',
+        sentences: [
+          { id: 'question', text: 'نقارن بين النقطتين.' },
+          { id: 'answer', text: 'الناتج هو أربعة.' },
+        ],
+        ops: [],
+      },
+    ],
+  },
+};
+
+const beforeHold: WhiteboardSegmentMap = {
+  durationMs: 7,
+  segments: [
+    { startMs: 0, endMs: 3, sentenceIds: ['question'] },
+    { startMs: 3, endMs: 7, sentenceIds: ['question'] },
+  ],
+};
+const afterHold: WhiteboardSegmentMap = {
+  durationMs: 9,
+  segments: [{ startMs: 0, endMs: 9, sentenceIds: ['answer'] }],
+};
+
+/** Synthetic one-channel PCM with an exact duration, without any spoken words. */
+function wav(durationMs: number): Uint8Array {
+  const bytes = Buffer.alloc(44 + durationMs * 48);
+  bytes.write('RIFF', 0);
+  bytes.writeUInt32LE(bytes.length - 8, 4);
+  bytes.write('WAVEfmt ', 8);
+  bytes.writeUInt32LE(16, 16);
+  bytes.writeUInt16LE(1, 20);
+  bytes.writeUInt16LE(1, 22);
+  bytes.writeUInt32LE(24_000, 24);
+  bytes.writeUInt32LE(48_000, 28);
+  bytes.writeUInt16LE(2, 32);
+  bytes.writeUInt16LE(16, 34);
+  bytes.write('data', 36);
+  bytes.writeUInt32LE(bytes.length - 44, 40);
+  return bytes;
+}
+
+describe('measured episode sentence timing', () => {
+  it('joins consecutive parts of one sentence and labels the result as segment timing', () => {
+    const run = probeEpisodeAudioRun({
+      bytes: wav(7),
+      format: 'wav',
+      segmentMap: beforeHold,
+    });
+    expect(run).toEqual({
+      ...beforeHold,
+      sentences: [{ sentenceId: 'question', startMs: 0, endMs: 7, source: 'segment' }],
+    });
+  });
+
+  it('verifies complete authored coverage without joining audio runs across a hold', () => {
+    const map = episodeSentenceTimeMap(episode, [beforeHold, afterHold]);
+    expect(map).toEqual({
+      formatVersion: 1,
+      episodeId: 'episode-1',
+      runs: [
+        {
+          ...beforeHold,
+          sentences: [{ sentenceId: 'question', startMs: 0, endMs: 7, source: 'segment' }],
+        },
+        {
+          ...afterHold,
+          sentences: [{ sentenceId: 'answer', startMs: 0, endMs: 9, source: 'segment' }],
+        },
+      ],
+    });
+    expect(episodeSentenceTimeMap(episode, [afterHold, beforeHold])).toBeNull();
+    expect(episodeSentenceTimeMap(episode, [beforeHold])).toBeNull();
+    expect(episodeSentenceTimeMap(episode, [beforeHold, beforeHold])).toBeNull();
+  });
+
+  it('refuses shared segments or audio whose measurable duration disagrees', () => {
+    const shared = {
+      durationMs: 7,
+      segments: [{ startMs: 0, endMs: 7, sentenceIds: ['question', 'answer'] }],
+    };
+    expect(probeEpisodeAudioRun({ bytes: wav(7), format: 'wav', segmentMap: shared })).toBeNull();
+    expect(
+      probeEpisodeAudioRun({ bytes: wav(8), format: 'wav', segmentMap: beforeHold }),
+    ).toBeNull();
+    expect(
+      probeEpisodeAudioRun({
+        bytes: new Uint8Array([1, 2, 3]),
+        format: 'wav',
+        segmentMap: beforeHold,
+      }),
+    ).toBeNull();
+  });
+
+  it('returns measured sentence timing from the single episode synthesis path', async () => {
+    const temporaryRoot = await mkdtemp(join(tmpdir(), 'episode-time-map-'));
+    vi.stubEnv('OPENMAIC_CLASSROOMS_DIR', temporaryRoot);
+    vi.resetModules();
+    try {
+      const { synthesizeEpisodeNarrationRun } =
+        await import('@/lib/server/speech/narration-synthesis');
+      const config = readSpeechConfig({ SCIENTIFIC_TTS_MODE: 'off' });
+      const sentences = await prepareEpisodeNarration(episode.program, {
+        stage: null,
+        config,
+        fallback: {
+          providerId: 'qwen-tts',
+          modelId: 'qwen3-tts-flash',
+          voice: 'fixture-voice',
+          speed: 1,
+        },
+        route: null,
+      });
+      const synthesizeSentence = vi.fn(async (request: SynthesisRequest) => ({
+        outcome: 'generated' as const,
+        reason: request.reason,
+        path: request.plan.path,
+        audio: {
+          bytes: wav(9),
+          format: 'wav',
+          durationSeconds: 0.009,
+          segmentDurationsSeconds: [0.009],
+        },
+        warnings: [],
+        usage: { segments: 1, preparedChars: request.action.text.length },
+      }));
+      const { timeMapRun, provenance } = await synthesizeEpisodeNarrationRun({
+        action: { id: 'separate-answer', type: 'speech', text: sentences[1]!.context.originalText },
+        stageId: 'stage-1',
+        sentences: sentences.slice(1),
+        config,
+        synthesizeSentence,
+      });
+      expect(synthesizeSentence).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          measureSegments: true,
+          persist: { kind: 'none' },
+        }),
+      );
+      expect(provenance.episodeSegmentMap).toEqual(afterHold);
+      expect(timeMapRun).toEqual({
+        ...afterHold,
+        sentences: [{ sentenceId: 'answer', startMs: 0, endMs: 9, source: 'segment' }],
+      });
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(temporaryRoot, { recursive: true, force: true });
+    }
+  });
+});

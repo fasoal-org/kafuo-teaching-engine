@@ -16,6 +16,7 @@ import { randomUUID } from 'node:crypto';
 import { startGenerationUsage, finishGenerationUsage } from '@/lib/persistence/generation-usage';
 import { createHash } from 'node:crypto';
 
+import type { WhiteboardAudioRun } from '@openmaic/dsl';
 import { getEncoding, type Tiktoken } from 'js-tiktoken';
 
 import {
@@ -42,6 +43,7 @@ import { recordGenerationUsage } from '@/lib/server/usage-storage';
 import { joinAudio, audioDurationSeconds, AudioConcatError } from './audio-concat';
 import type { SpeechConfig } from './config';
 import { deliveryDigest, sha256Hex } from './delivery-instructions';
+import { probeEpisodeAudioRun } from './episode-alignment';
 import type { PreparedEpisodeSentence } from './episode-narration';
 import { computeFingerprint, episodeRunFingerprint, fingerprintPrefix } from './fingerprint';
 import {
@@ -753,6 +755,7 @@ export async function synthesizeEpisodeNarrationRun(input: {
   format: string;
   provenance: SpeechAudioProvenance;
   reused: boolean;
+  timeMapRun: WhiteboardAudioRun;
 }> {
   const first = input.sentences[0];
   if (!first) throw new AudioConcatError('empty episode narration run');
@@ -824,6 +827,13 @@ export async function synthesizeEpisodeNarrationRun(input: {
     if (endMs <= startMs) throw new AudioConcatError('episode narration segment offsets disagree');
     return { startMs, endMs, sentenceIds };
   });
+  const episodeSegmentMap = { durationMs, segments };
+  const timeMapRun = probeEpisodeAudioRun({
+    bytes: joined.bytes,
+    format,
+    segmentMap: episodeSegmentMap,
+  });
+  if (!timeMapRun) throw new AudioConcatError('episode sentence windows do not match the audio');
   const plans = input.sentences.map(({ plan }) => plan);
   const preparedText = plans.map((plan) => plan.sentText).join(' ');
   const provenance = narrationProvenance(
@@ -854,9 +864,10 @@ export async function synthesizeEpisodeNarrationRun(input: {
       segments: segments.length,
       warningCount: plans.reduce((sum, plan) => sum + plan.warnings.length, 0),
       measuredDurationMs: durationMs,
-      episodeSegmentMap: { durationMs, segments },
+      episodeSegmentMap,
     },
     reused,
+    timeMapRun,
   };
 }
 
