@@ -55,7 +55,6 @@ export const INLINED_RESOURCES = [
 
 /** Optional bridge script placeholder inserted by patch 010 and replaced in place by the compiled bridge. */
 export const BRIDGE_TAG = '<script src="kafuo-bridge.js"></script>';
-const CLOCK_TAG = '<script src="kafuo-clock.js"></script>';
 
 const PACKAGE_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const VENDOR_DIRECTORY = join(PACKAGE_ROOT, 'vendor', 'upstream');
@@ -346,24 +345,6 @@ function buildBridgeScript() {
   return bundled;
 }
 
-/** @returns {string} */
-function buildClockScript() {
-  const source = readFileSync(join(SRC_DIRECTORY, 'clock.ts'), 'utf8');
-  const clockJs = stripTypeScriptTypes(source, { mode: 'strip' }).replace(
-    /^export (?=function\b)/gm,
-    '',
-  );
-  const script = [
-    '(function () {',
-    "'use strict';",
-    clockJs.trimEnd(),
-    'window.__wb.setClockDriver(createWhiteboardClock(), computeOpWindowScale, estimateOpUpstreamMs);',
-    '})();',
-  ].join('\n');
-  new Function(script);
-  return script;
-}
-
 /**
  * Builds the runtime document.
  * @param {{ patches?: Patch[] }} [options] `patches` replaces the contents of `patches/`
@@ -392,20 +373,6 @@ export function buildDocument(options = {}) {
   });
 
   const hasBridge = page.includes(BRIDGE_TAG);
-  const hasClock = page.includes(CLOCK_TAG);
-  if (hasClock) {
-    const at = page.indexOf(CLOCK_TAG);
-    if (page.indexOf(CLOCK_TAG, at + 1) >= 0) {
-      throw new Error(`${PAGE_PATH} must contain ${CLOCK_TAG} at most once`);
-    }
-    located.push({
-      tag: CLOCK_TAG,
-      path: 'src/clock.ts',
-      element: 'script',
-      at,
-      content: buildClockScript(),
-    });
-  }
   if (hasBridge) {
     const at = page.indexOf(BRIDGE_TAG);
     if (page.indexOf(BRIDGE_TAG, at + 1) >= 0) {
@@ -443,7 +410,6 @@ export function buildDocument(options = {}) {
   const patchNames = patches.map((patch) => patch.name);
   const html = DOCTYPE + notice(license, patchNames) + body.slice(DOCTYPE.length);
   const inlined = INLINED_RESOURCES.map((resource) => resource.path);
-  if (hasClock) inlined.push('src/clock.ts');
   if (hasBridge) inlined.push('src/host-protocol.ts', 'src/bridge.ts');
   return {
     html,

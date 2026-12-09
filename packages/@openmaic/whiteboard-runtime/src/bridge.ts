@@ -17,7 +17,6 @@ import {
   whiteboardRuntimeMessage,
   type WhiteboardBoardState,
   type WhiteboardBridgeEpisode,
-  type WhiteboardHostMessage,
   type WhiteboardLintResult,
   type WhiteboardMeasuredBox,
   type WhiteboardRuntimeMessage,
@@ -43,8 +42,6 @@ export interface WhiteboardRuntimeAdapter {
   getState(): Record<string, unknown>;
   setPaused(paused: boolean): void;
   setSpeed(rate: number): void;
-  syncClock?(episodeId: string, episodeTimeMs: number): void;
-  cancelPlayback?(): void;
   setReducedMotion(reduced: boolean): void;
   setView(top: number, height: number): void;
   getBoardHeight(): number;
@@ -120,15 +117,8 @@ export function createWhiteboardBridge(
   let reducedMotion = false;
   let activeEpisodeId: string | null = null;
   let loadedEpisodeIds: string[] = [];
-  let deliveredEpisodeIds = new Set<string>();
   let lastClock: { episodeId: string; episodeTimeMs: number } | null = null;
-  let playbackGeneration = 0;
   let queue: Promise<void> = Promise.resolve();
-
-  const syncClock = (episodeId: string, episodeTimeMs: number): void => {
-    lastClock = { episodeId, episodeTimeMs };
-    runtime.syncClock?.(episodeId, episodeTimeMs);
-  };
 
   const emit = (message: WhiteboardRuntimeMessage): void => {
     if (disposed) return;
@@ -188,8 +178,10 @@ export function createWhiteboardBridge(
     if (checked) transport.send(checked);
   });
 
-  const handleParsed = async (msg: WhiteboardHostMessage, generation: number): Promise<void> => {
+  const handleParsed = async (raw: unknown): Promise<void> => {
     if (disposed) return;
+    const msg = parseWhiteboardHostMessage(raw);
+    if (!msg) return;
 
     switch (msg.kind) {
       case 'load': {
@@ -214,7 +206,6 @@ export function createWhiteboardBridge(
         try {
           const result = await runtime.seekTo(msg.episodeId, msg.sentenceId);
           activeEpisodeId = msg.episodeId;
-          lastClock = null;
           emit(
             whiteboardRuntimeMessage('painted', {
               episodeId: msg.episodeId,
@@ -229,16 +220,14 @@ export function createWhiteboardBridge(
       }
 
       case 'sentence': {
-        if (generation !== playbackGeneration) return;
         if (!loadedEpisodeIds.includes(msg.episodeId)) {
           emitError('unknown_episode', `Episode ${msg.episodeId} is not loaded`);
           return;
         }
         try {
-          activeEpisodeId = msg.episodeId;
-          syncClock(msg.episodeId, msg.episodeTimeMs);
+          lastClock = { episodeId: msg.episodeId, episodeTimeMs: msg.episodeTimeMs };
           const result = await runtime.playSentence(msg.episodeId, msg.sentenceId, reducedMotion);
-          if (generation !== playbackGeneration) return;
+          activeEpisodeId = msg.episodeId;
           emit(
             whiteboardRuntimeMessage('painted', {
               episodeId: msg.episodeId,
@@ -247,14 +236,14 @@ export function createWhiteboardBridge(
           );
           emitSize(result.height);
         } catch (err) {
-          if (generation === playbackGeneration) emitError('sentence_failed', errorMessageOf(err));
+          emitError('sentence_failed', errorMessageOf(err));
         }
         break;
       }
 
       case 'clock': {
-        if (msg.episodeId === activeEpisodeId) {
-          syncClock(msg.episodeId, msg.episodeTimeMs);
+        if (loadedEpisodeIds.includes(msg.episodeId)) {
+          lastClock = { episodeId: msg.episodeId, episodeTimeMs: msg.episodeTimeMs };
         }
         break;
       }
@@ -355,33 +344,12 @@ export function createWhiteboardBridge(
     },
     receive(raw: unknown): Promise<void> {
       if (disposed) return Promise.resolve();
-      const msg = parseWhiteboardHostMessage(raw);
-      if (!msg) return Promise.resolve();
-      // Controls unblock an in-flight sentence. Board mutations stay serialized.
-      if (
-        msg.kind === 'clock' ||
-        msg.kind === 'pause' ||
-        msg.kind === 'resume' ||
-        msg.kind === 'rate'
-      ) {
-        return handleParsed(msg, playbackGeneration);
-      }
-      if (msg.kind === 'load') {
-        deliveredEpisodeIds = new Set(msg.episodes.map(({ episodeId }) => episodeId));
-      }
-      if (msg.kind === 'load' || (msg.kind === 'seek' && deliveredEpisodeIds.has(msg.episodeId))) {
-        playbackGeneration += 1;
-        runtime.cancelPlayback?.();
-      }
-      const generation = playbackGeneration;
-      const next = queue.then(() => handleParsed(msg, generation));
+      const next = queue.then(() => handleParsed(raw));
       queue = next.catch(() => {});
       return next;
     },
     dispose() {
       disposed = true;
-      playbackGeneration += 1;
-      runtime.cancelPlayback?.();
     },
     getLastClock() {
       return lastClock ? { ...lastClock } : null;
