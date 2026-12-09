@@ -101,6 +101,7 @@ import {
   type ReviewFigureSet,
   type ReviewSlide,
 } from '@/lib/server/teaching-package/package-review-input';
+import { createNativePackageReviewFixLoop } from '@/lib/server/teaching-package/whiteboard-episode/review-repair';
 import {
   createPackageReviewFixLoop,
   teacherOnlyReason,
@@ -292,6 +293,8 @@ export interface FixLoopContext {
    * An inserted slide never goes after one. Absent on every other package.
    */
   structuralSceneIds?: ReadonlySet<string>;
+  /** Exact native inputs and actor lease of the claimed review. */
+  native?: { stageRev: number; input: WhiteboardAcademicReviewContext; workerId: string };
 }
 
 /**
@@ -310,6 +313,8 @@ export interface FixLoopResult {
    * scenes the run started from.
    */
   seenScenes?: readonly AppScene[];
+  /** A native draft repair needs new browser evidence and a review of that evidence. */
+  requiresFreshReview?: true;
 }
 
 export type FixLoop = (context: FixLoopContext) => Promise<FixLoopResult>;
@@ -324,6 +329,7 @@ export interface PackageReviewDeps {
   ) => Promise<ReviewCallAnswer>;
   /** Phase 3: regenerate and re-review. Absent → every finding goes to the teacher. */
   fixLoop?: FixLoop;
+  nativeFixLoop?: FixLoop;
   loadScenes?: (pool: ConnectableQueryable, stageId: string) => Promise<AppScene[] | null>;
   /** Native review reads the owner-bound document and plan under one verified revision. */
   loadNativeReviewSnapshot?: typeof loadWhiteboardAcademicReviewSnapshot;
@@ -1525,9 +1531,14 @@ export async function runPackageReview(
     let fixes: StoredFix[] = claimed.fixes;
     /** A-34: the slides as this run last saw them (the fix loop's writes included). */
     let seenScenes: readonly AppScene[] = scenes;
-    // Native findings use the existing reviewer and reports. The legacy fix
-    // loop cannot safely re-check a changed native program or insert its lesson parts yet.
-    if (!native && deps.fixLoop && findings.length > 0) {
+    let requiresFreshReview =
+      native && claimed.fixes.some((fix) => fix.outcome === 'fixed' && Boolean(fix.regenerationId));
+    const fixLoop = native
+      ? startsFromReviewed && !requiresFreshReview && !isPressedFirstReview(claimed)
+        ? deps.nativeFixLoop
+        : undefined
+      : deps.fixLoop;
+    if (fixLoop && findings.length > 0) {
       // g5.v10 quality plan W2: the fix loop rolls back a fix that made a slide worse.
       // A failed read (the run's one read, above) keeps the v1 flow (review LOW: never a
       // new failure point).
@@ -1536,13 +1547,16 @@ export async function runPackageReview(
       const fixLoopSentReportIds = new Set<string>();
       const runStartCandidateIds = new Set(pendingCandidateReports.map((report) => report.id));
       const fixLoopFindings: StoredFinding[] = [];
-      const result = await deps.fixLoop({
+      const result = await fixLoop({
         pool,
         review,
         units: book.units,
         slides,
         scenes,
         findings,
+        ...(nativeReview
+          ? { native: { stageRev: nativeReview.rev, input: nativeReview.context, workerId } }
+          : {}),
         ...(learnerFirst ? { learnerFirst: true } : {}),
         ...(figureSet ? { figureRoom } : {}),
         ...(factCheck
@@ -1555,6 +1569,12 @@ export async function runPackageReview(
           : {}),
         heartbeat,
         callReviewer: async (request) => {
+          if (native) {
+            // A candidate is not the live episode. It cannot reconcile live SCI-02 reports.
+            const answered = await callReviewer(request);
+            await recordUsage(answered.call, {});
+            return answered;
+          }
           const focusIds = request.focusIds;
           let focusedCandidates: CandidateScientificIssueReport[] = [];
           if (focusIds && focusIds.size > 0) {
@@ -1610,6 +1630,7 @@ export async function runPackageReview(
       findings = result.findings;
       fixes = result.fixes;
       seenScenes = result.seenScenes ?? scenes;
+      requiresFreshReview ||= result.requiresFreshReview === true;
       // SCI-02 (29 Nov 2026): reconcile ONLY reports actually sent to the reviewer
       // in this run, plus run-start candidates on slides this run reviewed. Any
       // report emitted by auto-fix that no later focused check saw stays
@@ -1672,7 +1693,10 @@ export async function runPackageReview(
     // slides, so a write in between, or one after, leaves it behind the Stage: the gate
     // then compares the review input, never takes a teacher's edit as reviewed. Any doubt
     // (a changed or unreadable Stage, or a run that started on an unreviewed edit): none.
-    const reviewed = startsFromReviewed ? await revisionReviewed(seenScenes, nativeContext) : null;
+    const reviewed =
+      startsFromReviewed && !requiresFreshReview
+        ? await revisionReviewed(seenScenes, nativeContext)
+        : null;
     return await end({
       status: reviewStatusOf(findings),
       findings,
@@ -1821,5 +1845,8 @@ export { packageReviewWire };
 /** Production wiring (Phase 3 adds the fix loop here). */
 export function defaultReviewDeps(): PackageReviewDeps {
   // D-1: the reviewer fixes what it can by itself, once per slide.
-  return { fixLoop: createPackageReviewFixLoop() };
+  return {
+    fixLoop: createPackageReviewFixLoop(),
+    nativeFixLoop: createNativePackageReviewFixLoop(),
+  };
 }

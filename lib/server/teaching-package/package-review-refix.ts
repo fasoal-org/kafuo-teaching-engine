@@ -33,7 +33,11 @@ import { readProducingAttemptId } from '@/lib/server/teaching-package/successor-
 import type { TeachingPackageVersion } from '@/lib/types/teaching-package';
 import { TeachingPackageError } from '@/lib/server/teaching-package/errors';
 import { loadLiveScenes } from '@/lib/server/teaching-package/package-review';
-import { isReviewStaleOn } from '@/lib/server/teaching-package/package-review-freshness';
+import {
+  isReviewStaleOn,
+  readStageScenesOn,
+} from '@/lib/server/teaching-package/package-review-freshness';
+import { TEACHING_PACKAGE_STAGE_OWNER } from '@/lib/server/teaching-package/owner';
 import { teacherOnlyReason } from '@/lib/server/teaching-package/package-review-fix-loop';
 import {
   fixesByFinding,
@@ -307,6 +311,19 @@ async function queueStageReview(
   return readPackageReview(tx, storedId, { tenantId: version.tenantId });
 }
 
+/** Native refix already holds version and review locks. Read without taking a Stage lock. */
+async function requireLiveNativeRefixStage(tx: Queryable, stageId: string): Promise<void> {
+  const { rows } = await tx.query(
+    `SELECT stage.id FROM document_stages stage
+       JOIN stage_meta meta ON meta.stage_id = stage.id
+      WHERE stage.id = $1 AND meta.owner_id = $2 AND meta.deleted_at IS NULL`,
+    [stageId, TEACHING_PACKAGE_STAGE_OWNER],
+  );
+  if (rows.length !== 1) {
+    throw new TeachingPackageError('STAGE_NOT_LIVE', 'the package stage is not live');
+  }
+}
+
 /**
  * Dead end (a) at submit: the first review of an edit successor's current Stage, when it
  * has none yet. For `submitForReview` to call after its commit (best effort; it never
@@ -383,6 +400,8 @@ export async function queueFlaggedSlideRefix(
         replayed: true,
       };
     }
+    const nativeRead = version.teachingMode === 'whiteboard' && !deps.loadScenes;
+    if (nativeRead) await requireLiveNativeRefixStage(tx, version.currentStageId);
     // A-34/A-34b: a verdict on what the reviewer no longer sees (a person changed the
     // slides it read since, or a row from before A-34) is asked again from the start: ONE
     // whole review that only reviews (`isPressedFirstReview`: its `tpr-rf-` id), never a
@@ -512,7 +531,9 @@ export async function queueFlaggedSlideRefix(
         'the AI review of this package is still running',
       );
     }
-    const scenes = await loadScenes(pool, version.currentStageId);
+    const scenes = nativeRead
+      ? await readStageScenesOn(tx, version.currentStageId)
+      : await loadScenes(pool, version.currentStageId);
     if (!scenes) {
       throw new TeachingPackageError('STAGE_NOT_LIVE', 'the package stage is not live');
     }
