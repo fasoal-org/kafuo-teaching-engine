@@ -215,7 +215,6 @@ const UPSTREAM_REJECTIONS: [string, unknown, string][] = [
   ['a string size', { ...W, size: '40' }, 'size must be positive'],
   ['width 0', { ...L, width: 0 }, 'width must be positive'],
   ['a null width', { ...R, width: null }, 'width must be positive'],
-  ['anchor end', { ...W, anchor: 'end' }, 'anchor must be start or middle'],
   ['anchor left', { ...W, anchor: 'left' }, 'anchor must be start or middle'],
   ['arrow "start"', { ...L, arrow: 'start' }, ARROW],
   ['arrow 1', { ...P, arrow: 1 }, ARROW],
@@ -241,7 +240,7 @@ const UPSTREAM_REJECTIONS: [string, unknown, string][] = [
   ['the width before the anchor', { ...L, width: 0, anchor: 'end' }, 'width must be positive'],
   [
     'the anchor before the arrow',
-    { ...L, anchor: 'end', arrow: 'x' },
+    { ...L, anchor: 'left', arrow: 'x' },
     'anchor must be start or middle',
   ],
   ['the widget id before its kind', { op: 'widget', kind: 'pie', params: [] }, 'missing id'],
@@ -316,7 +315,8 @@ const INHERITED_NAMES: [string, unknown, string][] = [
 describe('whiteboardOpError — the pinned upstream rules', () => {
   it.each(UPSTREAM_REJECTIONS)('rejects %s, with the upstream message', (_name, op, message) => {
     expect(upstreamValidateOp(op)).toBe(message);
-    expect(whiteboardOpError(op)).toBe(message);
+    const nativeMessage = message === 'anchor must be start or middle' ? message + ' or end' : message;
+    expect(whiteboardOpError(op)).toBe(nativeMessage);
   });
 
   it.each(UPSTREAM_ACCEPTED)('accepts %s, as upstream does', (_name, op) => {
@@ -334,7 +334,16 @@ describe('whiteboardOpError — the pinned upstream rules', () => {
 
   it('gives the upstream verdict on every op without Kafuo fields', () => {
     const corpus = [...UPSTREAM_REJECTIONS, ...UPSTREAM_ACCEPTED].map(([, op]) => op);
-    for (const op of corpus) expect(whiteboardOpError(op)).toBe(upstreamValidateOp(op));
+    for (const op of corpus) {
+      const message = upstreamValidateOp(op);
+      expect(whiteboardOpError(op)).toBe(
+        message === 'anchor must be start or middle' ? message + ' or end' : message,
+      );
+    }
+  });
+
+  it('accepts the Kafuo end anchor for writing', () => {
+    expect(whiteboardOpError({ ...W, anchor: 'end' })).toBeNull();
   });
 
   it('never throws, even on values JSON cannot carry', () => {
@@ -379,6 +388,7 @@ const RF = { op: 'refer', ids: ['eq', 'tb'] };
 
 const EXTENSION_ACCEPTED: [string, unknown][] = [
   ['an equation', EQ],
+  ['an equation anchored at its end', { ...EQ, anchor: 'end' }],
   ['an equation with every field', { ...EQ, size: 44, color: 'blue', anchor: 'middle' }],
   ['a table', TB],
   [
@@ -425,7 +435,6 @@ const EXTENSION_REJECTIONS: [string, unknown, string][] = [
   ['an equation with no latex', without(EQ, 'latex'), 'missing latex'],
   ['an equation with a blank latex', { ...EQ, latex: '  ' }, 'missing latex'],
   ['an equation with an unknown colour', { ...EQ, color: 'pink' }, `color pink ${COLOUR}`],
-  ['an equation anchored at its end', { ...EQ, anchor: 'end' }, 'anchor must be start or middle'],
   ['a table with no id', without(TB, 'id'), 'missing id'],
   ['a table with a string y', { ...TB, y: '1' }, 'field y must be a number'],
   [

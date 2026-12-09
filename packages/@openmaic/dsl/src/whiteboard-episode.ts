@@ -103,13 +103,14 @@ type _ColorsExhaustive = [WhiteboardColor] extends [(typeof WHITEBOARD_COLORS)[n
 const _colorsExhaustive: _ColorsExhaustive = true;
 void _colorsExhaustive;
 
-/** Where the `x` of a text sits: its start (the default) or its middle. */
-export type WhiteboardTextAnchor = 'start' | 'middle';
+/** Where the `x` of a text sits: its start (the default), middle or end. */
+export type WhiteboardTextAnchor = 'start' | 'middle' | 'end';
 
 /** Every {@link WhiteboardTextAnchor}. */
 export const WHITEBOARD_TEXT_ANCHORS = [
   'start',
   'middle',
+  'end',
 ] as const satisfies readonly WhiteboardTextAnchor[];
 
 type _AnchorsExhaustive = [WhiteboardTextAnchor] extends [(typeof WHITEBOARD_TEXT_ANCHORS)[number]]
@@ -572,7 +573,7 @@ function styleError(op: Fields): string | null {
     op.anchor !== undefined &&
     !(WHITEBOARD_TEXT_ANCHORS as readonly unknown[]).includes(op.anchor)
   ) {
-    return 'anchor must be start or middle';
+    return 'anchor must be start or middle or end';
   }
   if (op.arrow !== undefined && ![true, false, 'both'].includes(op.arrow as never)) {
     return 'arrow must be true, false or "both"';
