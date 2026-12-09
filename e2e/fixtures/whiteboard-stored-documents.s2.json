@@ -1,0 +1,1396 @@
+{
+  "header": {
+    "what": "The stored rows of three Stages, written at code state S2 of plan §9.2: the new-format documents of the Writer fixtures W1, W3 and W6 (a draft and an approved g5.v16 package), stored by generation and then saved back through the whole-document and the per-scene write endpoints, and a pinned g5.v15 package with a legacy board.",
+    "writer": "tests/teaching-package/whiteboard-integration.test.ts, WB_PI_WRITE_FIXTURES=1, at S2. Every run at S2 and S3 builds the same rows again and compares them with this file.",
+    "load": "Loaded as rows (no store, no validator) in every state: the way a rollback finds data written before it."
+  },
+  "rows": {
+    "document_stages": [
+      {
+        "id": "stage-wbpi-approved",
+        "data": {
+          "id": "stage-wbpi-approved",
+          "name": "WB stage-wbpi-approved",
+          "language": "ar",
+          "createdAt": 1785900000000,
+          "updatedAt": 1785900000000,
+          "dslVersion": "0.3.0",
+          "subjectCode": "MATH"
+        },
+        "name": "WB stage-wbpi-approved",
+        "owner_id": "service:teaching-package",
+        "folder_id": null,
+        "created_at": 1785900000000,
+        "updated_at": 1785900000000,
+        "description": null,
+        "interactive_mode": null,
+        "task_engine_mode": null
+      },
+      {
+        "id": "stage-wbpi-draft",
+        "data": {
+          "id": "stage-wbpi-draft",
+          "name": "WB stage-wbpi-draft",
+          "language": "ar",
+          "createdAt": 1785900000000,
+          "updatedAt": 1785900000000,
+          "dslVersion": "0.3.0",
+          "subjectCode": "MATH"
+        },
+        "name": "WB stage-wbpi-draft",
+        "owner_id": "service:teaching-package",
+        "folder_id": null,
+        "created_at": 1785900000000,
+        "updated_at": 1785900000000,
+        "description": null,
+        "interactive_mode": null,
+        "task_engine_mode": null
+      },
+      {
+        "id": "stage-wbpi-pinned",
+        "data": {
+          "id": "stage-wbpi-pinned",
+          "name": "WB pinned",
+          "language": "ar",
+          "createdAt": 1785900000000,
+          "updatedAt": 1785900000000,
+          "dslVersion": "0.3.0",
+          "subjectCode": "MATH"
+        },
+        "name": "WB pinned",
+        "owner_id": "service:teaching-package",
+        "folder_id": null,
+        "created_at": 1785900000000,
+        "updated_at": 1785900000000,
+        "description": null,
+        "interactive_mode": null,
+        "task_engine_mode": null
+      }
+    ],
+    "document_scenes": [
+      {
+        "id": "scene-w1",
+        "data": {
+          "id": "scene-w1",
+          "type": "slide",
+          "order": 1,
+          "title": "حل معادلة خطية",
+          "actions": [
+            {
+              "id": "w1-a00",
+              "text": "نحل اليوم معادلة من الدرجة الأولى خطوة بعد خطوة.",
+              "type": "speech"
+            },
+            {
+              "id": "w1-a01",
+              "type": "wb_open"
+            },
+            {
+              "x": 60,
+              "y": 40,
+              "id": "w1-a02",
+              "type": "wb_draw_text",
+              "width": 400,
+              "height": 60,
+              "content": "حل المعادلة",
+              "groupId": "wbg_1",
+              "fontSize": 24,
+              "elementId": "wb_1"
+            },
+            {
+              "id": "w1-a03",
+              "text": "نكتب عنوان المسألة أولا.",
+              "type": "speech"
+            },
+            {
+              "x": 60,
+              "y": 120,
+              "id": "w1-a04",
+              "type": "wb_draw_latex",
+              "latex": "2x + 6 = 20",
+              "width": 400,
+              "height": 80,
+              "groupId": "wbg_1",
+              "elementId": "wb_2"
+            },
+            {
+              "id": "w1-a05",
+              "text": "هذه هي المعادلة المطلوب حلها.",
+              "type": "speech"
+            },
+            {
+              "x": 60,
+              "y": 220,
+              "id": "w1-a06",
+              "type": "wb_draw_latex",
+              "latex": "2x = 14",
+              "width": 400,
+              "height": 80,
+              "groupId": "wbg_1",
+              "elementId": "wb_3"
+            },
+            {
+              "id": "w1-a07",
+              "text": "نطرح ستة من الطرفين.",
+              "type": "speech"
+            },
+            {
+              "x": 60,
+              "y": 320,
+              "id": "w1-a08",
+              "type": "wb_draw_latex",
+              "latex": "x = 7",
+              "width": 400,
+              "height": 80,
+              "groupId": "wbg_1",
+              "elementId": "wb_4"
+            },
+            {
+              "id": "w1-a09",
+              "text": "ثم نقسم الطرفين على اثنين.",
+              "type": "speech"
+            },
+            {
+              "x": 60,
+              "y": 420,
+              "id": "w1-a10",
+              "type": "wb_draw_text",
+              "width": 400,
+              "height": 60,
+              "content": "التحقق من الناتج",
+              "groupId": "wbg_1",
+              "fontSize": 24,
+              "elementId": "wb_5"
+            },
+            {
+              "id": "w1-a11",
+              "text": "نتأكد الآن من صحة الناتج.",
+              "type": "speech"
+            },
+            {
+              "x": 60,
+              "y": 600,
+              "id": "w1-a12",
+              "type": "wb_draw_latex",
+              "latex": "2(7) + 6 = 20",
+              "width": 400,
+              "height": 80,
+              "groupId": "wbg_1",
+              "elementId": "wb_6"
+            },
+            {
+              "id": "w1-a13",
+              "text": "نعوض بسبعة مكان المجهول.",
+              "type": "speech"
+            },
+            {
+              "x": 60,
+              "y": 800,
+              "id": "w1-a14",
+              "type": "wb_draw_latex",
+              "latex": "14 + 6 = 20",
+              "width": 400,
+              "height": 80,
+              "groupId": "wbg_1",
+              "elementId": "wb_7"
+            },
+            {
+              "id": "w1-a15",
+              "type": "wb_refer",
+              "elementIds": ["wb_2"]
+            },
+            {
+              "x": 60,
+              "y": 900,
+              "id": "w1-a16",
+              "type": "wb_draw_text",
+              "width": 400,
+              "height": 60,
+              "content": "الطرفان متساويان",
+              "groupId": "wbg_1",
+              "fontSize": 24,
+              "elementId": "wb_8"
+            },
+            {
+              "id": "w1-a17",
+              "text": "الناتج عشرون كما في المعادلة الأولى.",
+              "type": "speech"
+            },
+            {
+              "id": "w1-a18",
+              "type": "wb_refer",
+              "elementIds": ["wb_4"]
+            },
+            {
+              "id": "w1-a19",
+              "text": "إذن قيمة المجهول سبعة.",
+              "type": "speech"
+            },
+            {
+              "id": "w1-a20",
+              "type": "wb_clear"
+            },
+            {
+              "id": "w1-a21",
+              "type": "wb_close"
+            }
+          ],
+          "content": {
+            "type": "slide",
+            "canvas": {
+              "id": "canvas-scene-w1",
+              "theme": {
+                "fontName": "Microsoft Yahei",
+                "fontColor": "#333333",
+                "themeColors": ["#5b9bd5"],
+                "backgroundColor": "#ffffff"
+              },
+              "elements": [
+                {
+                  "id": "el-title",
+                  "top": 40,
+                  "left": 50,
+                  "type": "text",
+                  "width": 900,
+                  "height": 80,
+                  "rotate": 0,
+                  "content": "<p>حل معادلة خطية</p>",
+                  "defaultColor": "#333333",
+                  "defaultFontName": "Microsoft Yahei"
+                }
+              ],
+              "viewportSize": 1000,
+              "viewportRatio": 0.5625
+            }
+          },
+          "stageId": "stage-wbpi-approved",
+          "createdAt": 1785900000000,
+          "updatedAt": 1785900000000,
+          "visualValidation": {
+            "boardStandalone": {
+              "codes": [
+                "WB_STANDALONE_NOT_TEXT_ONLY",
+                "WB_STANDALONE_BOARD_CHANGES",
+                "WB_STANDALONE_TEXT_NOT_SPOKEN"
+              ],
+              "state": "unknown",
+              "inputDigest": "mB-pjGcvp7G18oHeBEvBrd"
+            }
+          }
+        },
+        "stage_id": "stage-wbpi-approved",
+        "scene_order": 1
+      },
+      {
+        "id": "scene-w3",
+        "data": {
+          "id": "scene-w3",
+          "type": "slide",
+          "order": 2,
+          "title": "نظرية فيثاغورس",
+          "actions": [
+            {
+              "id": "w3-a00",
+              "text": "نراجع القاعدة ثم نطبقها على مثال.",
+              "type": "speech"
+            },
+            {
+              "id": "w3-a01",
+              "type": "wb_open"
+            },
+            {
+              "x": 60,
+              "y": 40,
+              "id": "w3-a02",
+              "type": "wb_draw_latex",
+              "latex": "a^2 + b^2 = c^2",
+              "width": 400,
+              "height": 80,
+              "groupId": "wbg_1",
+              "elementId": "wb_1"
+            },
+            {
+              "id": "w3-a03",
+              "text": "هذه هي القاعدة التي نعتمد عليها.",
+              "type": "speech"
+            },
+            {
+              "x": 60,
+              "y": 140,
+              "id": "w3-a04",
+              "type": "wb_draw_latex",
+              "latex": "3^2 + 4^2 = c^2",
+              "width": 400,
+              "height": 80,
+              "groupId": "wbg_1",
+              "elementId": "wb_2"
+            },
+            {
+              "id": "w3-a05",
+              "type": "wb_refer",
+              "elementIds": ["wb_1"]
+            },
+            {
+              "id": "w3-a06",
+              "text": "نعوض بطولي الضلعين في القاعدة نفسها.",
+              "type": "speech"
+            },
+            {
+              "x": 60,
+              "y": 240,
+              "id": "w3-a07",
+              "type": "wb_draw_latex",
+              "latex": "c = 5",
+              "width": 400,
+              "height": 80,
+              "groupId": "wbg_1",
+              "elementId": "wb_3"
+            },
+            {
+              "id": "w3-a08",
+              "text": "فيكون طول الوتر خمسة.",
+              "type": "speech"
+            },
+            {
+              "id": "w3-a09",
+              "type": "wb_refer",
+              "elementIds": ["wb_1", "wb_2"]
+            },
+            {
+              "id": "w3-a10",
+              "text": "وهكذا طبقنا القاعدة على المثال.",
+              "type": "speech"
+            },
+            {
+              "id": "w3-a11",
+              "type": "wb_clear"
+            },
+            {
+              "id": "w3-a12",
+              "type": "wb_close"
+            }
+          ],
+          "content": {
+            "type": "slide",
+            "canvas": {
+              "id": "canvas-scene-w3",
+              "theme": {
+                "fontName": "Microsoft Yahei",
+                "fontColor": "#333333",
+                "themeColors": ["#5b9bd5"],
+                "backgroundColor": "#ffffff"
+              },
+              "elements": [
+                {
+                  "id": "el-title",
+                  "top": 40,
+                  "left": 50,
+                  "type": "text",
+                  "width": 900,
+                  "height": 80,
+                  "rotate": 0,
+                  "content": "<p>نظرية فيثاغورس</p>",
+                  "defaultColor": "#333333",
+                  "defaultFontName": "Microsoft Yahei"
+                }
+              ],
+              "viewportSize": 1000,
+              "viewportRatio": 0.5625
+            }
+          },
+          "stageId": "stage-wbpi-approved",
+          "createdAt": 1785900000000,
+          "updatedAt": 1785900000000,
+          "visualValidation": {
+            "board": {
+              "codes": [],
+              "outcome": "corrected",
+              "evidence": [
+                {
+                  "code": "WB_REF_UNKNOWN",
+                  "rule": "ref.unknown",
+                  "reason": "No drawing on the board is named \"ghost\". No name of this reference is on the board, so the reference was left out.",
+                  "source": "guard",
+                  "outcome": "corrected",
+                  "original": {
+                    "elementId": "ghost"
+                  },
+                  "corrected": {
+                    "elementIds": []
+                  },
+                  "elementId": "ghost",
+                  "actionType": "wb_refer",
+                  "revalidation": "pass"
+                },
+                {
+                  "code": "WB_REF_FORWARD",
+                  "rule": "ref.forward",
+                  "reason": "The drawing named \"later\" is drawn later than this action. No name of this reference is on the board, so the reference was left out.",
+                  "source": "guard",
+                  "outcome": "corrected",
+                  "original": {
+                    "elementId": "later"
+                  },
+                  "corrected": {
+                    "elementIds": []
+                  },
+                  "elementId": "later",
+                  "actionType": "wb_refer",
+                  "revalidation": "pass"
+                },
+                {
+                  "code": "WB_REFER_ANCHOR_DROPPED",
+                  "rule": "refer.anchor",
+                  "reason": "A reference carries no anchor of its own; the anchor was left out.",
+                  "source": "guard",
+                  "outcome": "corrected",
+                  "original": {
+                    "anchor": {
+                      "text": "القاعدة"
+                    },
+                    "elementIds": ["rule", "use"]
+                  },
+                  "corrected": {
+                    "elementIds": ["rule", "use"]
+                  },
+                  "actionType": "wb_refer",
+                  "revalidation": "pass"
+                }
+              ],
+              "validator": "dg4-wp1@3",
+              "guardSummary": [
+                {
+                  "code": "WB_REFER_ANCHOR_DROPPED",
+                  "count": 1,
+                  "rules": ["refer.anchor"],
+                  "outcome": "corrected",
+                  "elementIds": []
+                },
+                {
+                  "code": "WB_REF_UNKNOWN",
+                  "count": 1,
+                  "rules": ["ref.unknown"],
+                  "outcome": "corrected",
+                  "elementIds": []
+                },
+                {
+                  "code": "WB_REF_FORWARD",
+                  "count": 1,
+                  "rules": ["ref.forward"],
+                  "outcome": "corrected",
+                  "elementIds": []
+                }
+              ],
+              "validatorCodes": []
+            },
+            "boardStandalone": {
+              "codes": ["WB_STANDALONE_NOT_TEXT_ONLY", "WB_STANDALONE_BOARD_CHANGES"],
+              "state": "unknown",
+              "inputDigest": "UGwaLVKt2t6HHoqs_W2KJ4"
+            }
+          }
+        },
+        "stage_id": "stage-wbpi-approved",
+        "scene_order": 2
+      },
+      {
+        "id": "scene-w6",
+        "data": {
+          "id": "scene-w6",
+          "type": "slide",
+          "order": 3,
+          "title": "تبسيط ثم حل",
+          "actions": [
+            {
+              "id": "w6-a00",
+              "text": "نبسط المعادلة ثم نحلها.",
+              "type": "speech"
+            },
+            {
+              "id": "w6-a01",
+              "type": "wb_open"
+            },
+            {
+              "x": 60,
+              "y": 40,
+              "id": "w6-a02",
+              "type": "wb_draw_latex",
+              "latex": "2x + 6 = 20",
+              "width": 400,
+              "height": 80,
+              "groupId": "wbg_1",
+              "elementId": "wb_1"
+            },
+            {
+              "id": "w6-a03",
+              "text": "نبدأ بالمعادلة كما هي.",
+              "type": "speech"
+            },
+            {
+              "x": 60,
+              "y": 500,
+              "id": "w6-a04",
+              "type": "wb_draw_latex",
+              "latex": "2x = 14",
+              "width": 400,
+              "height": 80,
+              "groupId": "wbg_1",
+              "elementId": "wb_2"
+            },
+            {
+              "id": "w6-a05",
+              "text": "نطرح ستة من الطرفين.",
+              "type": "speech"
+            },
+            {
+              "x": 560,
+              "y": 700,
+              "id": "w6-a06",
+              "type": "wb_draw_text",
+              "width": 380,
+              "height": 60,
+              "content": "ملاحظة مؤقتة",
+              "groupId": "wbg_2",
+              "fontSize": 24,
+              "elementId": "wb_3"
+            },
+            {
+              "id": "w6-a07",
+              "text": "نكتب ملاحظة جانبية صغيرة.",
+              "type": "speech"
+            },
+            {
+              "id": "w6-a08",
+              "kind": "equivalence",
+              "type": "wb_transform",
+              "latex": "x + 3 = 10",
+              "elementId": "wb_1"
+            },
+            {
+              "id": "w6-a09",
+              "text": "يمكن أن نقسم المعادلة الأولى على اثنين.",
+              "type": "speech"
+            },
+            {
+              "id": "w6-a10",
+              "type": "wb_delete",
+              "elementId": "wb_3"
+            },
+            {
+              "id": "w6-a11",
+              "text": "لم نعد نحتاج الملاحظة.",
+              "type": "speech"
+            },
+            {
+              "x": 60,
+              "y": 620,
+              "id": "w6-a12",
+              "type": "wb_draw_latex",
+              "latex": "x = 7",
+              "width": 400,
+              "height": 80,
+              "groupId": "wbg_1",
+              "elementId": "wb_4"
+            },
+            {
+              "id": "w6-a13",
+              "text": "فيكون الناتج سبعة.",
+              "type": "speech"
+            },
+            {
+              "id": "w6-a14",
+              "type": "wb_clear"
+            },
+            {
+              "id": "w6-a15",
+              "type": "wb_close"
+            }
+          ],
+          "content": {
+            "type": "slide",
+            "canvas": {
+              "id": "canvas-scene-w6",
+              "theme": {
+                "fontName": "Microsoft Yahei",
+                "fontColor": "#333333",
+                "themeColors": ["#5b9bd5"],
+                "backgroundColor": "#ffffff"
+              },
+              "elements": [
+                {
+                  "id": "el-title",
+                  "top": 40,
+                  "left": 50,
+                  "type": "text",
+                  "width": 900,
+                  "height": 80,
+                  "rotate": 0,
+                  "content": "<p>تبسيط ثم حل</p>",
+                  "defaultColor": "#333333",
+                  "defaultFontName": "Microsoft Yahei"
+                }
+              ],
+              "viewportSize": 1000,
+              "viewportRatio": 0.5625
+            }
+          },
+          "stageId": "stage-wbpi-approved",
+          "createdAt": 1785900000000,
+          "updatedAt": 1785900000000,
+          "visualValidation": {
+            "boardStandalone": {
+              "codes": [
+                "WB_STANDALONE_NOT_TEXT_ONLY",
+                "WB_STANDALONE_BOARD_CHANGES",
+                "WB_STANDALONE_TEXT_NOT_SPOKEN"
+              ],
+              "state": "unknown",
+              "inputDigest": "XmrYSJBH_5iiFW1ygVUVh4"
+            }
+          }
+        },
+        "stage_id": "stage-wbpi-approved",
+        "scene_order": 3
+      },
+      {
+        "id": "scene-w1",
+        "data": {
+          "id": "scene-w1",
+          "type": "slide",
+          "order": 1,
+          "title": "حل معادلة خطية",
+          "actions": [
+            {
+              "id": "w1-a00",
+              "text": "نحل اليوم معادلة من الدرجة الأولى خطوة بعد خطوة.",
+              "type": "speech"
+            },
+            {
+              "id": "w1-a01",
+              "type": "wb_open"
+            },
+            {
+              "x": 60,
+              "y": 40,
+              "id": "w1-a02",
+              "type": "wb_draw_text",
+              "width": 400,
+              "height": 60,
+              "content": "حل المعادلة",
+              "groupId": "wbg_1",
+              "fontSize": 24,
+              "elementId": "wb_1"
+            },
+            {
+              "id": "w1-a03",
+              "text": "نكتب عنوان المسألة أولا.",
+              "type": "speech"
+            },
+            {
+              "x": 60,
+              "y": 120,
+              "id": "w1-a04",
+              "type": "wb_draw_latex",
+              "latex": "2x + 6 = 20",
+              "width": 400,
+              "height": 80,
+              "groupId": "wbg_1",
+              "elementId": "wb_2"
+            },
+            {
+              "id": "w1-a05",
+              "text": "هذه هي المعادلة المطلوب حلها.",
+              "type": "speech"
+            },
+            {
+              "x": 60,
+              "y": 220,
+              "id": "w1-a06",
+              "type": "wb_draw_latex",
+              "latex": "2x = 14",
+              "width": 400,
+              "height": 80,
+              "groupId": "wbg_1",
+              "elementId": "wb_3"
+            },
+            {
+              "id": "w1-a07",
+              "text": "نطرح ستة من الطرفين.",
+              "type": "speech"
+            },
+            {
+              "x": 60,
+              "y": 320,
+              "id": "w1-a08",
+              "type": "wb_draw_latex",
+              "latex": "x = 7",
+              "width": 400,
+              "height": 80,
+              "groupId": "wbg_1",
+              "elementId": "wb_4"
+            },
+            {
+              "id": "w1-a09",
+              "text": "ثم نقسم الطرفين على اثنين.",
+              "type": "speech"
+            },
+            {
+              "x": 60,
+              "y": 420,
+              "id": "w1-a10",
+              "type": "wb_draw_text",
+              "width": 400,
+              "height": 60,
+              "content": "التحقق من الناتج",
+              "groupId": "wbg_1",
+              "fontSize": 24,
+              "elementId": "wb_5"
+            },
+            {
+              "id": "w1-a11",
+              "text": "نتأكد الآن من صحة الناتج.",
+              "type": "speech"
+            },
+            {
+              "x": 60,
+              "y": 600,
+              "id": "w1-a12",
+              "type": "wb_draw_latex",
+              "latex": "2(7) + 6 = 20",
+              "width": 400,
+              "height": 80,
+              "groupId": "wbg_1",
+              "elementId": "wb_6"
+            },
+            {
+              "id": "w1-a13",
+              "text": "نعوض بسبعة مكان المجهول.",
+              "type": "speech"
+            },
+            {
+              "x": 60,
+              "y": 800,
+              "id": "w1-a14",
+              "type": "wb_draw_latex",
+              "latex": "14 + 6 = 20",
+              "width": 400,
+              "height": 80,
+              "groupId": "wbg_1",
+              "elementId": "wb_7"
+            },
+            {
+              "id": "w1-a15",
+              "type": "wb_refer",
+              "elementIds": ["wb_2"]
+            },
+            {
+              "x": 60,
+              "y": 900,
+              "id": "w1-a16",
+              "type": "wb_draw_text",
+              "width": 400,
+              "height": 60,
+              "content": "الطرفان متساويان",
+              "groupId": "wbg_1",
+              "fontSize": 24,
+              "elementId": "wb_8"
+            },
+            {
+              "id": "w1-a17",
+              "text": "الناتج عشرون كما في المعادلة الأولى.",
+              "type": "speech"
+            },
+            {
+              "id": "w1-a18",
+              "type": "wb_refer",
+              "elementIds": ["wb_4"]
+            },
+            {
+              "id": "w1-a19",
+              "text": "إذن قيمة المجهول سبعة.",
+              "type": "speech"
+            },
+            {
+              "id": "w1-a20",
+              "type": "wb_clear"
+            },
+            {
+              "id": "w1-a21",
+              "type": "wb_close"
+            }
+          ],
+          "content": {
+            "type": "slide",
+            "canvas": {
+              "id": "canvas-scene-w1",
+              "theme": {
+                "fontName": "Microsoft Yahei",
+                "fontColor": "#333333",
+                "themeColors": ["#5b9bd5"],
+                "backgroundColor": "#ffffff"
+              },
+              "elements": [
+                {
+                  "id": "el-title",
+                  "top": 40,
+                  "left": 50,
+                  "type": "text",
+                  "width": 900,
+                  "height": 80,
+                  "rotate": 0,
+                  "content": "<p>حل معادلة خطية</p>",
+                  "defaultColor": "#333333",
+                  "defaultFontName": "Microsoft Yahei"
+                }
+              ],
+              "viewportSize": 1000,
+              "viewportRatio": 0.5625
+            }
+          },
+          "stageId": "stage-wbpi-draft",
+          "createdAt": 1785900000000,
+          "updatedAt": 1785900000000,
+          "visualValidation": {
+            "boardStandalone": {
+              "codes": [
+                "WB_STANDALONE_NOT_TEXT_ONLY",
+                "WB_STANDALONE_BOARD_CHANGES",
+                "WB_STANDALONE_TEXT_NOT_SPOKEN"
+              ],
+              "state": "unknown",
+              "inputDigest": "mB-pjGcvp7G18oHeBEvBrd"
+            }
+          }
+        },
+        "stage_id": "stage-wbpi-draft",
+        "scene_order": 1
+      },
+      {
+        "id": "scene-w3",
+        "data": {
+          "id": "scene-w3",
+          "type": "slide",
+          "order": 2,
+          "title": "نظرية فيثاغورس",
+          "actions": [
+            {
+              "id": "w3-a00",
+              "text": "نراجع القاعدة ثم نطبقها على مثال.",
+              "type": "speech"
+            },
+            {
+              "id": "w3-a01",
+              "type": "wb_open"
+            },
+            {
+              "x": 60,
+              "y": 40,
+              "id": "w3-a02",
+              "type": "wb_draw_latex",
+              "latex": "a^2 + b^2 = c^2",
+              "width": 400,
+              "height": 80,
+              "groupId": "wbg_1",
+              "elementId": "wb_1"
+            },
+            {
+              "id": "w3-a03",
+              "text": "هذه هي القاعدة التي نعتمد عليها.",
+              "type": "speech"
+            },
+            {
+              "x": 60,
+              "y": 140,
+              "id": "w3-a04",
+              "type": "wb_draw_latex",
+              "latex": "3^2 + 4^2 = c^2",
+              "width": 400,
+              "height": 80,
+              "groupId": "wbg_1",
+              "elementId": "wb_2"
+            },
+            {
+              "id": "w3-a05",
+              "type": "wb_refer",
+              "elementIds": ["wb_1"]
+            },
+            {
+              "id": "w3-a06",
+              "text": "نعوض بطولي الضلعين في القاعدة نفسها.",
+              "type": "speech"
+            },
+            {
+              "x": 60,
+              "y": 240,
+              "id": "w3-a07",
+              "type": "wb_draw_latex",
+              "latex": "c = 5",
+              "width": 400,
+              "height": 80,
+              "groupId": "wbg_1",
+              "elementId": "wb_3"
+            },
+            {
+              "id": "w3-a08",
+              "text": "فيكون طول الوتر خمسة.",
+              "type": "speech"
+            },
+            {
+              "id": "w3-a09",
+              "type": "wb_refer",
+              "elementIds": ["wb_1", "wb_2"]
+            },
+            {
+              "id": "w3-a10",
+              "text": "وهكذا طبقنا القاعدة على المثال.",
+              "type": "speech"
+            },
+            {
+              "id": "w3-a11",
+              "type": "wb_clear"
+            },
+            {
+              "id": "w3-a12",
+              "type": "wb_close"
+            }
+          ],
+          "content": {
+            "type": "slide",
+            "canvas": {
+              "id": "canvas-scene-w3",
+              "theme": {
+                "fontName": "Microsoft Yahei",
+                "fontColor": "#333333",
+                "themeColors": ["#5b9bd5"],
+                "backgroundColor": "#ffffff"
+              },
+              "elements": [
+                {
+                  "id": "el-title",
+                  "top": 40,
+                  "left": 50,
+                  "type": "text",
+                  "width": 900,
+                  "height": 80,
+                  "rotate": 0,
+                  "content": "<p>نظرية فيثاغورس</p>",
+                  "defaultColor": "#333333",
+                  "defaultFontName": "Microsoft Yahei"
+                }
+              ],
+              "viewportSize": 1000,
+              "viewportRatio": 0.5625
+            }
+          },
+          "stageId": "stage-wbpi-draft",
+          "createdAt": 1785900000000,
+          "updatedAt": 1785900000000,
+          "visualValidation": {
+            "board": {
+              "codes": [],
+              "outcome": "corrected",
+              "evidence": [
+                {
+                  "code": "WB_REF_UNKNOWN",
+                  "rule": "ref.unknown",
+                  "reason": "No drawing on the board is named \"ghost\". No name of this reference is on the board, so the reference was left out.",
+                  "source": "guard",
+                  "outcome": "corrected",
+                  "original": {
+                    "elementId": "ghost"
+                  },
+                  "corrected": {
+                    "elementIds": []
+                  },
+                  "elementId": "ghost",
+                  "actionType": "wb_refer",
+                  "revalidation": "pass"
+                },
+                {
+                  "code": "WB_REF_FORWARD",
+                  "rule": "ref.forward",
+                  "reason": "The drawing named \"later\" is drawn later than this action. No name of this reference is on the board, so the reference was left out.",
+                  "source": "guard",
+                  "outcome": "corrected",
+                  "original": {
+                    "elementId": "later"
+                  },
+                  "corrected": {
+                    "elementIds": []
+                  },
+                  "elementId": "later",
+                  "actionType": "wb_refer",
+                  "revalidation": "pass"
+                },
+                {
+                  "code": "WB_REFER_ANCHOR_DROPPED",
+                  "rule": "refer.anchor",
+                  "reason": "A reference carries no anchor of its own; the anchor was left out.",
+                  "source": "guard",
+                  "outcome": "corrected",
+                  "original": {
+                    "anchor": {
+                      "text": "القاعدة"
+                    },
+                    "elementIds": ["rule", "use"]
+                  },
+                  "corrected": {
+                    "elementIds": ["rule", "use"]
+                  },
+                  "actionType": "wb_refer",
+                  "revalidation": "pass"
+                }
+              ],
+              "validator": "dg4-wp1@3",
+              "guardSummary": [
+                {
+                  "code": "WB_REFER_ANCHOR_DROPPED",
+                  "count": 1,
+                  "rules": ["refer.anchor"],
+                  "outcome": "corrected",
+                  "elementIds": []
+                },
+                {
+                  "code": "WB_REF_UNKNOWN",
+                  "count": 1,
+                  "rules": ["ref.unknown"],
+                  "outcome": "corrected",
+                  "elementIds": []
+                },
+                {
+                  "code": "WB_REF_FORWARD",
+                  "count": 1,
+                  "rules": ["ref.forward"],
+                  "outcome": "corrected",
+                  "elementIds": []
+                }
+              ],
+              "validatorCodes": []
+            },
+            "boardStandalone": {
+              "codes": ["WB_STANDALONE_NOT_TEXT_ONLY", "WB_STANDALONE_BOARD_CHANGES"],
+              "state": "unknown",
+              "inputDigest": "UGwaLVKt2t6HHoqs_W2KJ4"
+            }
+          }
+        },
+        "stage_id": "stage-wbpi-draft",
+        "scene_order": 2
+      },
+      {
+        "id": "scene-w6",
+        "data": {
+          "id": "scene-w6",
+          "type": "slide",
+          "order": 3,
+          "title": "تبسيط ثم حل",
+          "actions": [
+            {
+              "id": "w6-a00",
+              "text": "نبسط المعادلة ثم نحلها.",
+              "type": "speech"
+            },
+            {
+              "id": "w6-a01",
+              "type": "wb_open"
+            },
+            {
+              "x": 60,
+              "y": 40,
+              "id": "w6-a02",
+              "type": "wb_draw_latex",
+              "latex": "2x + 6 = 20",
+              "width": 400,
+              "height": 80,
+              "groupId": "wbg_1",
+              "elementId": "wb_1"
+            },
+            {
+              "id": "w6-a03",
+              "text": "نبدأ بالمعادلة كما هي.",
+              "type": "speech"
+            },
+            {
+              "x": 60,
+              "y": 500,
+              "id": "w6-a04",
+              "type": "wb_draw_latex",
+              "latex": "2x = 14",
+              "width": 400,
+              "height": 80,
+              "groupId": "wbg_1",
+              "elementId": "wb_2"
+            },
+            {
+              "id": "w6-a05",
+              "text": "نطرح ستة من الطرفين.",
+              "type": "speech"
+            },
+            {
+              "x": 560,
+              "y": 700,
+              "id": "w6-a06",
+              "type": "wb_draw_text",
+              "width": 380,
+              "height": 60,
+              "content": "ملاحظة مؤقتة",
+              "groupId": "wbg_2",
+              "fontSize": 24,
+              "elementId": "wb_3"
+            },
+            {
+              "id": "w6-a07",
+              "text": "نكتب ملاحظة جانبية صغيرة.",
+              "type": "speech"
+            },
+            {
+              "id": "w6-a08",
+              "kind": "equivalence",
+              "type": "wb_transform",
+              "latex": "x + 3 = 10",
+              "elementId": "wb_1"
+            },
+            {
+              "id": "w6-a09",
+              "text": "يمكن أن نقسم المعادلة الأولى على اثنين.",
+              "type": "speech"
+            },
+            {
+              "id": "w6-a10",
+              "type": "wb_delete",
+              "elementId": "wb_3"
+            },
+            {
+              "id": "w6-a11",
+              "text": "لم نعد نحتاج الملاحظة.",
+              "type": "speech"
+            },
+            {
+              "x": 60,
+              "y": 620,
+              "id": "w6-a12",
+              "type": "wb_draw_latex",
+              "latex": "x = 7",
+              "width": 400,
+              "height": 80,
+              "groupId": "wbg_1",
+              "elementId": "wb_4"
+            },
+            {
+              "id": "w6-a13",
+              "text": "فيكون الناتج سبعة.",
+              "type": "speech"
+            },
+            {
+              "id": "w6-a14",
+              "type": "wb_clear"
+            },
+            {
+              "id": "w6-a15",
+              "type": "wb_close"
+            }
+          ],
+          "content": {
+            "type": "slide",
+            "canvas": {
+              "id": "canvas-scene-w6",
+              "theme": {
+                "fontName": "Microsoft Yahei",
+                "fontColor": "#333333",
+                "themeColors": ["#5b9bd5"],
+                "backgroundColor": "#ffffff"
+              },
+              "elements": [
+                {
+                  "id": "el-title",
+                  "top": 40,
+                  "left": 50,
+                  "type": "text",
+                  "width": 900,
+                  "height": 80,
+                  "rotate": 0,
+                  "content": "<p>تبسيط ثم حل</p>",
+                  "defaultColor": "#333333",
+                  "defaultFontName": "Microsoft Yahei"
+                }
+              ],
+              "viewportSize": 1000,
+              "viewportRatio": 0.5625
+            }
+          },
+          "stageId": "stage-wbpi-draft",
+          "createdAt": 1785900000000,
+          "updatedAt": 1785900000000,
+          "visualValidation": {
+            "boardStandalone": {
+              "codes": [
+                "WB_STANDALONE_NOT_TEXT_ONLY",
+                "WB_STANDALONE_BOARD_CHANGES",
+                "WB_STANDALONE_TEXT_NOT_SPOKEN"
+              ],
+              "state": "unknown",
+              "inputDigest": "XmrYSJBH_5iiFW1ygVUVh4"
+            }
+          }
+        },
+        "stage_id": "stage-wbpi-draft",
+        "scene_order": 3
+      },
+      {
+        "id": "scene-pinned",
+        "data": {
+          "id": "scene-pinned",
+          "type": "slide",
+          "order": 1,
+          "title": "قاعدة المستقيم",
+          "actions": [
+            {
+              "id": "p-s0",
+              "text": "نبدأ بالقاعدة.",
+              "type": "speech"
+            },
+            {
+              "id": "p-open",
+              "type": "wb_open"
+            },
+            {
+              "x": 60,
+              "y": 40,
+              "id": "p-wb_1",
+              "type": "wb_draw_latex",
+              "latex": "y = 2x + 3",
+              "width": 400,
+              "height": 80,
+              "elementId": "wb_1"
+            },
+            {
+              "id": "p-s1",
+              "text": "هذه معادلة مستقيم ميله اثنان.",
+              "type": "speech"
+            },
+            {
+              "x": 60,
+              "y": 160,
+              "id": "p-wb_2",
+              "type": "wb_draw_text",
+              "width": 400,
+              "height": 100,
+              "content": "الميل اثنان",
+              "fontSize": 24,
+              "elementId": "wb_2"
+            },
+            {
+              "id": "p-s2",
+              "text": "والمقطع ثلاثة.",
+              "type": "speech"
+            },
+            {
+              "id": "p-clear",
+              "type": "wb_clear"
+            },
+            {
+              "id": "p-close",
+              "type": "wb_close"
+            },
+            {
+              "id": "p-s3",
+              "text": "انتهينا من القاعدة.",
+              "type": "speech"
+            }
+          ],
+          "content": {
+            "type": "slide",
+            "canvas": {
+              "id": "canvas-scene-pinned",
+              "theme": {
+                "fontName": "Microsoft Yahei",
+                "fontColor": "#333333",
+                "themeColors": ["#5b9bd5"],
+                "backgroundColor": "#ffffff"
+              },
+              "elements": [
+                {
+                  "id": "el-title",
+                  "top": 40,
+                  "left": 50,
+                  "type": "text",
+                  "width": 900,
+                  "height": 80,
+                  "rotate": 0,
+                  "content": "<p>قاعدة المستقيم</p>",
+                  "defaultColor": "#333333",
+                  "defaultFontName": "Microsoft Yahei"
+                }
+              ],
+              "viewportSize": 1000,
+              "viewportRatio": 0.5625
+            }
+          },
+          "stageId": "stage-wbpi-pinned",
+          "createdAt": 1785900000000,
+          "updatedAt": 1785900000000
+        },
+        "stage_id": "stage-wbpi-pinned",
+        "scene_order": 1
+      }
+    ],
+    "document_outlines": [
+      {
+        "data": {
+          "outlines": [],
+          "createdAt": 1785900000000,
+          "updatedAt": 1785900000000,
+          "requirement": "WB stage-wbpi-approved",
+          "generationComplete": true
+        },
+        "stage_id": "stage-wbpi-approved"
+      },
+      {
+        "data": {
+          "outlines": [],
+          "createdAt": 1785900000000,
+          "updatedAt": 1785900000000,
+          "requirement": "WB stage-wbpi-draft",
+          "generationComplete": true
+        },
+        "stage_id": "stage-wbpi-draft"
+      },
+      {
+        "data": {
+          "outlines": [],
+          "createdAt": 1785900000000,
+          "updatedAt": 1785900000000,
+          "requirement": "WB pinned",
+          "generationComplete": true
+        },
+        "stage_id": "stage-wbpi-pinned"
+      }
+    ],
+    "stage_meta": [
+      {
+        "owner_id": "service:teaching-package",
+        "stage_id": "stage-wbpi-approved",
+        "is_public": false,
+        "deleted_at": null,
+        "published_at": null,
+        "generation_complete": false
+      },
+      {
+        "owner_id": "service:teaching-package",
+        "stage_id": "stage-wbpi-draft",
+        "is_public": false,
+        "deleted_at": null,
+        "published_at": null,
+        "generation_complete": false
+      },
+      {
+        "owner_id": "service:teaching-package",
+        "stage_id": "stage-wbpi-pinned",
+        "is_public": false,
+        "deleted_at": null,
+        "published_at": null,
+        "generation_complete": false
+      }
+    ]
+  }
+}
