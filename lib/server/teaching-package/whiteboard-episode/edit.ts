@@ -167,7 +167,7 @@ function operationEvidence(op: WhiteboardOp, board: WriterBoard, updated: Writer
 }
 
 /** Replay existing ops in order, recording material they read from the live board. */
-function boardEvidence(content: WhiteboardEpisodeContent, board: WriterBoard): string {
+export function boardEvidence(content: WhiteboardEpisodeContent, board: WriterBoard): string {
   const { program } = content;
   const evidence: unknown[] = [];
   for (const step of program.steps) {
