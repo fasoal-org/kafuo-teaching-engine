@@ -258,16 +258,19 @@ describe('the built document with the empty patch set', () => {
   });
 });
 
-describe('the default built document with patch 010 (WB-RT01)', () => {
-  const built = buildDocument();
+const HOST_PATCH = '010-host-steps.patch';
+const CLOCK_PATCH = '020-clock.patch';
+const patch = (name: string) => ({
+  name,
+  text: readFileSync(join(PACKAGE_ROOT, 'patches', name), 'utf8'),
+});
+
+describe('the built document with patch 010 (WB-RT01)', () => {
+  const built = buildDocument({ patches: [patch(HOST_PATCH)] });
   const page = vendoredText('player/index.html');
 
   it('applies 010-host-steps.patch and inlines the bridge alongside the upstream assets', () => {
-    expect(readdirSync(join(PACKAGE_ROOT, 'patches')).sort()).toEqual([
-      '010-host-steps.patch',
-      'README.md',
-    ]);
-    expect(built.patches).toEqual(['010-host-steps.patch']);
+    expect(built.patches).toEqual([HOST_PATCH]);
     expect(built.inlined).toEqual([
       'player/player.css',
       'player/widgets/runtime.js',
@@ -348,8 +351,30 @@ describe('the default built document with patch 010 (WB-RT01)', () => {
       extractBlock(upstreamPlayer, 'function boardSVG(cap){', 'async function svgToPNG(svg,w,h){'),
     );
   });
+});
 
-  it('is reproducible and matches RUNTIME_DOCUMENT_SHA256', () => {
+describe('the clock patch', () => {
+  it('inlines the clock before the bridge and keeps the original CAP and untimed anim branches', () => {
+    const built = buildDocument({ patches: [patch(HOST_PATCH), patch(CLOCK_PATCH)] });
+    expect(built.patches).toEqual([HOST_PATCH, CLOCK_PATCH]);
+    expect(built.inlined).toContain('src/clock.ts');
+    expect(built.html).not.toMatch(/<script\b[^>]*\bsrc\s*=/i);
+    const scripts = elementContents(built.html, 'script');
+    expect(scripts[4]).toContain('setClockDriver(createWhiteboardClock()');
+    expect(scripts[5]).toContain('attachWhiteboardBridge(window, window.__wb)');
+
+    const upstream = elementContents(vendoredText('player/index.html'), 'script')[3]!;
+    const animationBody = (script: string) =>
+      script.slice(
+        script.indexOf('  if(INSTANT){fn(1);return;}'),
+        script.indexOf('const wait=(ms,tok)'),
+      );
+    const adapted = animationBody(scripts[3]!).replace(/^  if\(timing\)return .*\n/m, '');
+    expect(adapted).toBe(animationBody(upstream));
+  });
+
+  it('builds the default document reproducibly and matches RUNTIME_DOCUMENT_SHA256', () => {
+    const built = buildDocument();
     expect(RUNTIME_DOCUMENT_SHA256).toBe(built.sha256);
     expect(getRuntimeDocument().html).toBe(built.html);
     expect(buildDocument().sha256).toBe(built.sha256);
