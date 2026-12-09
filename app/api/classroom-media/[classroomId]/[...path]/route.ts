@@ -37,7 +37,7 @@ import { isMarkedNativeNarrationStage } from '@/lib/server/teaching-package/prot
 import { deriveNativeEpisodeProgressMetadata } from '@/lib/server/teaching-package/whiteboard-episode/progress-metadata';
 import {
   readNativeStepAudioLink,
-  stepNarrationFor,
+  stepNarrationPlanFor,
 } from '@/lib/server/teaching-package/whiteboard-episode/step-narration';
 import {
   getKafuoIntegrationClient,
@@ -339,7 +339,7 @@ async function nativeStepAudio(
         ? metadata.stepIds.length
         : metadata.stepIds.indexOf(metadata.firstUnverifiedStepId);
     if (stepIndex < 0 || stepIndex >= holdIndex) return missing();
-    if (stepNarrationFor(current, link.stepId)?.fileName !== fileName) return missing();
+    if (stepNarrationPlanFor(current, link.stepId)?.fileName !== fileName) return missing();
 
     // Trust the configured root's canonical path, but reject aliases in the Stage path.
     const storageRoot = await fs.realpath(CLASSROOMS_DIR);

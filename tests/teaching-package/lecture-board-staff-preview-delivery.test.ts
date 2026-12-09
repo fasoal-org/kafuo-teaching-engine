@@ -804,10 +804,10 @@ describe('WB-DL01 signed Staff Preview scene checkpoint projection', () => {
     return proof;
   }
 
-  async function fetchNarration(url: string, cookie: string) {
+  async function fetchNarration(url: string, cookie: string, range: string | null = 'bytes=44-49') {
     const { GET } = await import('@/app/api/classroom-media/[classroomId]/[...path]/route');
     const request = new NextRequest(new URL(url, 'http://localhost'), {
-      headers: { cookie, range: 'bytes=44-49' },
+      headers: { cookie, ...(range ? { range } : {}) },
     });
     const [, , , classroomId, ...path] = request.nextUrl.pathname.split('/');
     return GET(request, { params: Promise.resolve({ classroomId: classroomId!, path }) });
@@ -1022,24 +1022,105 @@ describe('WB-DL01 signed Staff Preview scene checkpoint projection', () => {
     }
   });
 
-  it('WB-DL02 withholds narration from a measured run that includes a later step', async () => {
-    const mixed = measuredStepRun('mixed-run', firstSentence, laterSentence);
-    const { cookie, caps, stageRevision, current } = await nativeFixture(
-      undefined,
-      true,
-      (scene) => {
-        scene.actions = [mixed.action];
-      },
-    );
-    vi.stubEnv(gate, 'true');
-    await acceptNarrationStep(current, stageRevision, 'step-current');
-    const response = await readScene(target, 'current', cookie, caps);
-    expect(response.status).toBe(200);
-    const text = await response.text();
-    const { content } = JSON.parse(text);
-    expect(content.program.steps.map(({ id }: { id: string }) => id)).toEqual(['step-current']);
-    expect(content).not.toHaveProperty('narration');
-    expect(text).not.toMatch(/wbAudio|mixed-run|DL01_UNAUTHORIZED_NEXT/);
+  it('WB-DL02 serves the exact measured step bytes from an existing mixed run', async () => {
+    const mediaRoot = await realpath(await mkdtemp(join(tmpdir(), 'dl02-measured-steps-')));
+    try {
+      vi.stubEnv('OPENMAIC_CLASSROOMS_DIR', mediaRoot);
+      vi.stubEnv('ACCESS_CODE', '');
+      vi.stubEnv(gate, 'true');
+      const mixed = measuredStepRun('mixed-run', firstSentence, laterSentence);
+      const { cookie, caps, stageRevision, current } = await nativeFixture(
+        undefined,
+        true,
+        (scene) => {
+          scene.actions = [mixed.action];
+        },
+      );
+      const firstBytes = fixtureWav(sentenceDurationMs, 1000);
+      const laterBytes = fixtureWav(sentenceDurationMs, 5000);
+      const combined = fixtureWav(mixed.durationMs, 1000);
+      laterBytes.copy(combined, firstBytes.length, 44);
+      const { writeNarrationAudio } = await import('@/lib/server/speech/narration-audio-store');
+      const saved = await writeNarrationAudio({
+        rootDir: mediaRoot,
+        stageId: target.stageId,
+        actionId: mixed.action.id,
+        fingerprint: mixed.fingerprint,
+        format: 'wav',
+        bytes: combined,
+      });
+      expect(saved.relativeUrl).toBe(mixed.audioUrl);
+
+      const assertDenied = async (url: string) => {
+        const refused = await fetchNarration(url, cookie);
+        expect(refused.status).toBe(404);
+        expect(refused.headers.get('cache-control')).toBe('no-store');
+        expect(refused.headers.get('content-range')).toBeNull();
+      };
+      const assertClip = async (url: string, bytes: Buffer) => {
+        const response = await fetchNarration(url, cookie, null);
+        expect(response.status).toBe(200);
+        expect(response.headers.get('cache-control')).toBe('private, no-store');
+        expect(Buffer.from(await response.arrayBuffer())).toEqual(bytes);
+      };
+
+      await acceptNarrationStep(current, stageRevision, 'step-current');
+      const response = await readScene(target, 'current', cookie, caps);
+      expect(response.status).toBe(200);
+      const text = await response.text();
+      expect(text).not.toMatch(/mixed-run|PRIVATE_RUN_|DL01_UNAUTHORIZED_NEXT|sourceFileName/);
+      const { content } = JSON.parse(text);
+      expect(content.program.steps.map(({ id }: { id: string }) => id)).toEqual(['step-current']);
+      const firstUrl = content.narration.audioUrl as string;
+      expect(content.narration).toEqual({
+        stepId: 'step-current',
+        audioUrl: firstUrl,
+        durationMs: sentenceDurationMs,
+        sentences: [
+          {
+            sentenceId: firstSentence.id,
+            startMs: 0,
+            endMs: sentenceDurationMs,
+            source: 'segment',
+          },
+        ],
+      });
+      const firstLink = new URL(firstUrl, 'http://localhost');
+      expect(firstLink.pathname).not.toBe(mixed.audioUrl);
+      await assertClip(firstUrl, firstBytes);
+      await assertDenied(mixed.audioUrl);
+      await assertDenied(`${mixed.audioUrl}${firstLink.search}`);
+
+      await acceptNarrationStep(current, stageRevision, 'step-current-next');
+      await assertDenied(firstUrl);
+      const laterResponse = await readScene(target, 'current', cookie, caps);
+      expect(laterResponse.status).toBe(200);
+      const { content: later } = await laterResponse.json();
+      const laterUrl = later.narration.audioUrl as string;
+      const laterLink = new URL(laterUrl, 'http://localhost');
+      expect(laterLink.pathname).not.toBe(firstLink.pathname);
+      expect(laterLink.pathname).not.toBe(mixed.audioUrl);
+      expect(later.narration).toEqual({
+        stepId: 'step-current-next',
+        audioUrl: laterUrl,
+        durationMs: sentenceDurationMs,
+        sentences: [
+          {
+            sentenceId: laterSentence.id,
+            startMs: 0,
+            endMs: sentenceDurationMs,
+            source: 'segment',
+          },
+        ],
+      });
+      await assertClip(laterUrl, laterBytes);
+      await assertDenied(mixed.audioUrl);
+
+      kafuo.answer = { allowed: false, reason: 'paid_ended_lesson_locked' };
+      await assertDenied(laterUrl);
+    } finally {
+      await rm(mediaRoot, { recursive: true, force: true });
+    }
   });
 
   it('defaults closed and withholds incompatible, unavailable or stale reads', async () => {

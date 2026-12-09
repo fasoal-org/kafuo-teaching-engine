@@ -133,8 +133,9 @@ import {
 import { deriveNativeEpisodeProgressMetadata } from '@/lib/server/teaching-package/whiteboard-episode/progress-metadata';
 import {
   signNativeStepAudio,
-  stepNarrationFor,
+  stepNarrationPlanFor,
 } from '@/lib/server/teaching-package/whiteboard-episode/step-narration';
+import { prepareStepNarration } from '@/lib/server/speech/step-audio-file';
 import { whiteboardEvidenceAuthoringFence } from '@/lib/server/teaching-package/whiteboard-episode/authoring-evidence-fence';
 import {
   whiteboardDraftEditFence,
@@ -1244,7 +1245,7 @@ interface AuthorizedWhiteboardNarration {
   sceneId: string;
   episodeId: string;
   value: Pick<
-    NonNullable<ReturnType<typeof stepNarrationFor>>,
+    NonNullable<ReturnType<typeof stepNarrationPlanFor>>,
     'stepId' | 'durationMs' | 'sentences'
   > & {
     audioUrl: string;
@@ -1360,8 +1361,10 @@ async function staffPreviewWhiteboardDelivery(
     if (program?.steps.at(-1)?.id !== stepId) return { programs };
 
     try {
-      const measured = stepNarrationFor(currentScene, stepId);
-      if (!measured || measured.stepId !== stepId) return { programs };
+      const plan = stepNarrationPlanFor(currentScene, stepId);
+      if (!plan || plan.stepId !== stepId || !(await prepareStepNarration(grant.stageId, plan))) {
+        return { programs };
+      }
       const audioUrl = signNativeStepAudio(
         grant,
         {
@@ -1370,7 +1373,7 @@ async function staffPreviewWhiteboardDelivery(
           stageRevision: freshness.rev,
           programDigest: currentProof.programDigest,
         },
-        measured.fileName,
+        plan.fileName,
       );
       if (!audioUrl) return { programs };
       return {
@@ -1382,8 +1385,8 @@ async function staffPreviewWhiteboardDelivery(
           value: {
             stepId,
             audioUrl,
-            durationMs: measured.durationMs,
-            sentences: measured.sentences,
+            durationMs: plan.durationMs,
+            sentences: plan.sentences,
           },
         },
       };
