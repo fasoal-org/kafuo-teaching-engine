@@ -1,5 +1,6 @@
 import { nanoid } from 'nanoid';
-import type { Scene, QuizContent } from '@/lib/types/stage';
+import { WHITEBOARD_EPISODE_FORMAT_VERSION } from '@openmaic/dsl';
+import type { Scene, QuizContent, WhiteboardEpisodeContent } from '@/lib/types/stage';
 import type { TeachingStageRef } from '@/lib/types/teaching-package';
 import { createBlankSlideScene } from '@/lib/edit/slide-defaults';
 
@@ -13,6 +14,43 @@ export function createBlankQuizScene(stageId: string, title: string, order: numb
     id: nanoid(),
     stageId,
     type: 'quiz',
+    title,
+    order,
+    content,
+    actions: [],
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  };
+}
+
+/**
+ * WB-C04: the valid blank content of a whiteboard episode when it first enters authoring:
+ * one step titled like the scene, with no narration and no ops, in the lesson's language.
+ * A board program needs a non-empty title and a language tag (`@openmaic/dsl`
+ * `whiteboard-episode.ts`), so both are the caller's. No picker offers it yet
+ * (`EditableSceneType` is unchanged).
+ */
+export function createBlankWhiteboardEpisodeScene(
+  stageId: string,
+  title: string,
+  order: number,
+  lang: string,
+): Scene {
+  const content: WhiteboardEpisodeContent = {
+    type: 'whiteboard-episode',
+    formatVersion: WHITEBOARD_EPISODE_FORMAT_VERSION,
+    program: {
+      episodeId: nanoid(),
+      title,
+      lang,
+      steps: [{ id: nanoid(), title, say: '', sentences: [], ops: [] }],
+    },
+  };
+
+  return {
+    id: nanoid(),
+    stageId,
+    type: 'whiteboard-episode',
     title,
     order,
     content,
