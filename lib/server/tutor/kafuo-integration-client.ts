@@ -192,7 +192,7 @@ export interface LearnerAccessCheckRequest {
   learningItemType: string | null;
   /** GTP V1.1 P1/P2 (GT-09): pinned Teaching Engine version for live staff-preview check. */
   versionId?: string | null;
-  checkpoint?: { kind: 'scene-v1'; stageId: string; learnerRef: string };
+  checkpoint?: { kind: LearnerCheckpoint['kind']; stageId: string; learnerRef: string };
 }
 
 /** Only the ordered scene prefix is owned by Kafuo. This is not a native step cursor. */
@@ -204,9 +204,21 @@ export interface LearnerSceneCheckpoint {
   readonly previousSceneIds: readonly string[];
 }
 
+export interface LearnerNativeStepCheckpoint extends Omit<LearnerSceneCheckpoint, 'kind'> {
+  readonly kind: 'native-step-v1';
+  readonly nativeEpisode: {
+    readonly episodeId: string;
+    readonly stageRevision: number;
+    readonly programDigest: string;
+    readonly lastVisibleStepId: string | null;
+  };
+}
+
+export type LearnerCheckpoint = LearnerSceneCheckpoint | LearnerNativeStepCheckpoint;
+
 /** `reason` is Kafuo's lesson-gate code (the meter refusal vocabulary). */
 export type LearnerAccessCheckResult =
-  | { allowed: true; checkpoint?: LearnerSceneCheckpoint }
+  | { allowed: true; checkpoint?: LearnerCheckpoint }
   | { allowed: false; reason: string };
 
 /** GTP DG1-WP3 T6: one held activity the TE asks the backend about. */
@@ -699,14 +711,25 @@ function isCheckpointSceneId(value: unknown): value is string {
   return typeof value === 'string' && value.length <= 200 && /^[^\s\p{Cc}]+$/u.test(value);
 }
 
-export function learnerSceneCheckpointOf(
+function isCheckpointStepId(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value !== '' &&
+    value === value.trim() &&
+    Array.from(value).length <= 200 &&
+    !/[\p{Cc}\uFEFF]/u.test(value)
+  );
+}
+
+export function learnerCheckpointOf(
   value: unknown,
   stageId: string,
   versionId: string,
-): LearnerSceneCheckpoint | null {
+  kind: LearnerCheckpoint['kind'],
+): LearnerCheckpoint | null {
   if (
     !isRecord(value) ||
-    value.kind !== 'scene-v1' ||
+    value.kind !== kind ||
     value.stageId !== stageId ||
     value.versionId !== versionId ||
     !isCheckpointSceneId(value.currentSceneId) ||
@@ -722,12 +745,34 @@ export function learnerSceneCheckpointOf(
     seen.add(sceneId);
     previousSceneIds.push(sceneId);
   }
-  return {
-    kind: 'scene-v1',
+  const scene = {
     stageId,
     versionId,
     currentSceneId: value.currentSceneId,
     previousSceneIds,
+  };
+  if (kind === 'scene-v1') return { kind, ...scene };
+  const native = value.nativeEpisode;
+  if (
+    !isRecord(native) ||
+    !isCheckpointStepId(native.episodeId) ||
+    typeof native.stageRevision !== 'number' ||
+    !Number.isSafeInteger(native.stageRevision) ||
+    native.stageRevision < 0 ||
+    typeof native.programDigest !== 'string' ||
+    !/^[0-9a-f]{64}$/.test(native.programDigest) ||
+    (native.lastVisibleStepId !== null && !isCheckpointStepId(native.lastVisibleStepId))
+  )
+    return null;
+  return {
+    kind,
+    ...scene,
+    nativeEpisode: {
+      episodeId: native.episodeId,
+      stageRevision: native.stageRevision,
+      programDigest: native.programDigest,
+      lastVisibleStepId: native.lastVisibleStepId,
+    },
   };
 }
 
@@ -1033,7 +1078,7 @@ export class KafuoIntegrationClient {
       if (body.allowed) {
         const verified =
           versionId && checkpoint
-            ? learnerSceneCheckpointOf(body.checkpoint, checkpoint.stageId, versionId)
+            ? learnerCheckpointOf(body.checkpoint, checkpoint.stageId, versionId, checkpoint.kind)
             : null;
         return verified ? { allowed: true, checkpoint: verified } : { allowed: true };
       }

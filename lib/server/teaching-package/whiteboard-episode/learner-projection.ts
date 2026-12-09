@@ -115,13 +115,15 @@ export function projectWhiteboardEpisodeForLearner(
   return { episode: delivery.episodes[0], runtimeDigest: runtime.runtimeDigest };
 }
 
-interface CompletedSceneProjectionOptions {
+interface ScopedSceneProjectionOptions {
   readonly stageId: string;
   readonly versionId: string;
   readonly checkpoint: LearnerSceneCheckpoint;
   /** Full, authoritative Stage scenes from the pinned immutable version. */
   readonly scenes: readonly unknown[];
   readonly heldSceneIds: readonly string[];
+  /** Exact current-scene proof, verified against the same approved program by the caller. */
+  readonly currentPosition?: WhiteboardLearnerPosition;
   readonly capabilities: ReadonlySet<string>;
   readonly runtimeDigestFor: (sceneId: string) => string | null;
 }
@@ -175,13 +177,12 @@ function hasUnverifiedBoundary(scene: Record<string, unknown>): boolean {
   );
 }
 
-/** A scene checkpoint certifies a previous Scene's position only. Native step/hold proof
- * is absent in scene-v1, so a current scene or one at or beyond an unverified boundary
- * cannot contribute a program. Only exact root scenes in this read can be projected.
+/** A scene checkpoint bounds earlier scenes. The current scene also needs signed step
+ * authority bound to its pinned program. Only exact root scenes in this read are projected.
  */
-export function completedWhiteboardSceneProjections(
+export function authorizedWhiteboardSceneProjections(
   body: unknown,
-  options: CompletedSceneProjectionOptions,
+  options: ScopedSceneProjectionOptions,
 ): ReadonlyMap<string, WhiteboardBridgeProgram> {
   const projections = new Map<string, WhiteboardBridgeProgram>();
   const { checkpoint, stageId, versionId } = options;
@@ -207,6 +208,10 @@ export function completedWhiteboardSceneProjections(
   }
 
   const heldIds = new Set(options.heldSceneIds);
+  const currentHasLegacyHold = options.heldSceneIds.some((id) => {
+    const scene = scenes.get(id);
+    return !scene || scene.order <= current.order;
+  });
   let firstUnverifiedOrder = current.order;
   for (const [id, { order, scene }] of scenes) {
     if (heldIds.has(id) || hasUnverifiedBoundary(scene)) {
@@ -217,17 +222,10 @@ export function completedWhiteboardSceneProjections(
   const previousIds = new Set(checkpoint.previousSceneIds);
   const responseScenes: unknown[] = Array.isArray(body.scenes) ? body.scenes : [body];
   for (const delivered of responseScenes) {
-    if (
-      !isRecord(delivered) ||
-      typeof delivered.id !== 'string' ||
-      !previousIds.has(delivered.id)
-    ) {
-      continue;
-    }
+    if (!isRecord(delivered) || typeof delivered.id !== 'string') continue;
     const candidate = scenes.get(delivered.id);
     if (
       !candidate ||
-      candidate.order >= firstUnverifiedOrder ||
       candidate.scene.type !== 'whiteboard-episode' ||
       delivered.type !== 'whiteboard-episode' ||
       !isWhiteboardEpisodeContent(candidate.scene.content) ||
@@ -236,15 +234,24 @@ export function completedWhiteboardSceneProjections(
       continue;
 
     const { content } = candidate.scene;
-    const lastStep = content.program.steps.at(-1);
+    let position: WhiteboardLearnerPosition | undefined;
+    if (delivered.id === checkpoint.currentSceneId && !currentHasLegacyHold) {
+      position = options.currentPosition;
+    } else if (previousIds.has(delivered.id) && candidate.order < firstUnverifiedOrder) {
+      const lastStep = content.program.steps.at(-1);
+      if (lastStep) {
+        position = {
+          episodeId: content.program.episodeId,
+          lastVisibleStepId: lastStep.id,
+          firstHeldStepId: null,
+        };
+      }
+    }
+    if (!position) continue;
     const runtimeDigest = options.runtimeDigestFor(delivered.id);
-    if (!lastStep || !runtimeDigest) continue;
+    if (!runtimeDigest) continue;
     const projected = projectWhiteboardEpisodeForLearner(content, {
-      position: {
-        episodeId: content.program.episodeId,
-        lastVisibleStepId: lastStep.id,
-        firstHeldStepId: null,
-      },
+      position,
       capabilities: options.capabilities,
       acceptedRuntimeDigests: [runtimeDigest],
       // The authorized native raster source mapping is separate from scene-v1.

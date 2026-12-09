@@ -379,6 +379,40 @@ describe('learner-access scene checkpoint', () => {
     const api = stub(() => json(200, { allowed: true, reason: null, checkpoint: answer }));
     expect(await client(api.fetchImpl).checkLearnerAccess(request)).toEqual({ allowed: true });
   });
+
+  it('accepts only an exact, well-formed native step opt-in', async () => {
+    const stepRequest = {
+      ...scope,
+      checkpoint: { ...request.checkpoint, kind: 'native-step-v1' as const },
+    };
+    const nativeEpisode = {
+      episodeId: 'episode-7',
+      stageRevision: 3,
+      programDigest: 'a'.repeat(64),
+      lastVisibleStepId: 'step 1',
+    };
+    const nativeCheckpoint = { ...checkpoint, kind: 'native-step-v1', nativeEpisode };
+    const api = stub(() => json(200, { allowed: true, checkpoint: nativeCheckpoint }));
+    expect(await client(api.fetchImpl).checkLearnerAccess(stepRequest)).toEqual({
+      allowed: true,
+      checkpoint: nativeCheckpoint,
+    });
+    expect(JSON.parse(String(api.captured[0]!.init.body))).toEqual(stepRequest);
+    expect(await client(api.fetchImpl).checkLearnerAccess(request)).toEqual({ allowed: true });
+    for (const invalid of [
+      { ...nativeEpisode, stageRevision: -1 },
+      { ...nativeEpisode, programDigest: 'unverified' },
+      { ...nativeEpisode, lastVisibleStepId: ' ' },
+      undefined,
+    ]) {
+      const malformed = stub(() =>
+        json(200, { allowed: true, checkpoint: { ...nativeCheckpoint, nativeEpisode: invalid } }),
+      );
+      expect(await client(malformed.fetchImpl).checkLearnerAccess(stepRequest)).toEqual({
+        allowed: true,
+      });
+    }
+  });
 });
 
 describe('learner-stage calls (C3–C5)', () => {

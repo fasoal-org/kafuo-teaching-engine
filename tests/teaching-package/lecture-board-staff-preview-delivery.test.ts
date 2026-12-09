@@ -48,7 +48,11 @@ import {
 import { TEACHING_PACKAGE_STAGE_OWNER } from '@/lib/server/teaching-package/owner';
 import { teachingPackageStageGuardFence } from '@/lib/server/teaching-package/stage-guard';
 import { WHITEBOARD_EPISODE_LEARNER_REFUSAL } from '@/lib/server/teaching-package/learner-quiz-delivery';
-import type { LearnerSceneCheckpoint } from '@/lib/server/tutor/kafuo-integration-client';
+import type {
+  LearnerCheckpoint,
+  LearnerNativeStepCheckpoint,
+  LearnerSceneCheckpoint,
+} from '@/lib/server/tutor/kafuo-integration-client';
 import type { AppScene } from '@/lib/types/stage';
 import { makeDocument, makeSlideScene } from '../agent-runtime/_stage-fixtures';
 import { F7_ITEM, F7_PROOF, F7_SECRET, heldScene } from '../../e2e/fixtures/gtp11-stack';
@@ -67,7 +71,12 @@ const kafuo = vi.hoisted(() => ({
   released: false,
   releaseReads: 0,
   checkpoint: null as LearnerSceneCheckpoint | null,
-  checkpointReads: [] as Array<{ kind: 'scene-v1'; stageId: string; learnerRef: string }>,
+  nativeStepCheckpoint: null as LearnerNativeStepCheckpoint | null,
+  checkpointReads: [] as Array<{
+    kind: LearnerCheckpoint['kind'];
+    stageId: string;
+    learnerRef: string;
+  }>,
 }));
 const faults = vi.hoisted(() => ({ versionRead: false, retainedRun: false }));
 
@@ -81,8 +90,10 @@ vi.mock('@/lib/server/tutor/kafuo-integration-client', async (importOriginal) =>
         if (kafuo.answer instanceof Error) throw kafuo.answer;
         if (request.checkpoint) {
           kafuo.checkpointReads.push(request.checkpoint);
-          if (kafuo.answer.allowed && kafuo.checkpoint) {
-            return { allowed: true, checkpoint: kafuo.checkpoint };
+          const checkpoint =
+            request.checkpoint.kind === 'scene-v1' ? kafuo.checkpoint : kafuo.nativeStepCheckpoint;
+          if (kafuo.answer.allowed && checkpoint) {
+            return { allowed: true, checkpoint };
           }
         }
         return kafuo.answer;
@@ -356,6 +367,7 @@ beforeEach(async () => {
   kafuo.released = false;
   kafuo.releaseReads = 0;
   kafuo.checkpoint = null;
+  kafuo.nativeStepCheckpoint = null;
   kafuo.checkpointReads.length = 0;
   faults.versionRead = false;
   faults.retainedRun = false;
@@ -557,7 +569,10 @@ describe('WB-DL01 signed Staff Preview scene checkpoint projection', () => {
   };
   const gate = 'TEACHING_ENGINE_WHITEBOARD_STAFF_PREVIEW_QUALIFIED';
 
-  async function nativeFixture(quizPlacement?: 'before-first' | 'between-episodes') {
+  async function nativeFixture(
+    quizPlacement?: 'before-first' | 'between-episodes',
+    withStepProgress = false,
+  ) {
     const { whiteboardEvidenceInput, whiteboardEvidenceRuntimeHash } =
       await import('@/lib/server/teaching-package/whiteboard-episode/rendered-evidence');
     const runtimeSha256 = await whiteboardEvidenceRuntimeHash();
@@ -601,6 +616,24 @@ describe('WB-DL01 signed Staff Preview scene checkpoint projection', () => {
     const betweenEpisodes = quizPlacement === 'between-episodes';
     const previous = nativeScene('previous', 1, 'Completed board evidence.');
     const current = nativeScene('current', betweenEpisodes ? 3 : 2, 'DL01_PRIVATE_CURRENT');
+    if (withStepProgress && current.content.type === 'whiteboard-episode') {
+      current.content.program.steps.push({
+        id: 'step-current-next',
+        title: 'DL01_UNAUTHORIZED_NEXT_TITLE',
+        say: 'DL01_UNAUTHORIZED_NEXT_NARRATION',
+        sentences: [{ id: 'sentence-current-next', text: 'DL01_UNAUTHORIZED_NEXT_NARRATION' }],
+        ops: [
+          { op: 'write', id: 'ink-current-next', text: 'DL01_UNAUTHORIZED_NEXT_INK', x: 20, y: 40 },
+        ],
+      });
+      current.actions = [
+        {
+          id: 'speech-current',
+          type: 'speech',
+          text: 'DL01_PRIVATE_CURRENT DL01_UNAUTHORIZED_NEXT_NARRATION',
+        },
+      ];
+    }
     const future = nativeScene('future', betweenEpisodes ? 4 : 3, 'DL01_PRIVATE_FUTURE');
     const quiz = {
       ...quizScene(target.stageId),
@@ -617,7 +650,7 @@ describe('WB-DL01 signed Staff Preview scene checkpoint projection', () => {
       future,
     ];
     // Qualify both episodes so the protected one cannot be refused because of missing evidence.
-    for (const scene of betweenEpisodes ? [previous, current] : [previous]) {
+    for (const scene of betweenEpisodes || withStepProgress ? [previous, current] : [previous]) {
       const input = whiteboardEvidenceInput(target.stageId, scene.id, scenes, runtimeSha256)!;
       scene.visualValidation = {
         whiteboardEpisode: {
@@ -668,6 +701,8 @@ describe('WB-DL01 signed Staff Preview scene checkpoint projection', () => {
     return {
       cookie,
       learnerRef,
+      stageRevision: rev,
+      current,
       caps: `${WHITEBOARD_EPISODE_CAPABILITY},${whiteboardRuntimeCapability(runtimeSha256)}`,
     };
   }
@@ -703,7 +738,61 @@ describe('WB-DL01 signed Staff Preview scene checkpoint projection', () => {
         (read) => read.learnerRef === learnerRef && read.stageId === target.stageId,
       ),
     ).toBe(true);
-    expect(kafuo.checkpointReads).toHaveLength(3);
+    expect(kafuo.checkpointReads.filter(({ kind }) => kind === 'scene-v1')).toHaveLength(3);
+  });
+
+  it('projects only the last signed current step and rejects stale or absent proof', async () => {
+    const { cookie, caps, stageRevision, current, learnerRef } = await nativeFixture(
+      undefined,
+      true,
+    );
+    vi.stubEnv(gate, 'true');
+    const { deriveNativeEpisodeProgressMetadata } =
+      await import('@/lib/server/teaching-package/whiteboard-episode/progress-metadata');
+    const metadata = deriveNativeEpisodeProgressMetadata(current, {
+      stageId: target.stageId,
+      stageRevision,
+      submittedStageRevision: stageRevision,
+    })!;
+    expect(metadata.stepIds).toEqual(['step-current', 'step-current-next']);
+    expect(metadata.firstUnverifiedStepId).toBeNull();
+    const proof = {
+      ...kafuo.checkpoint!,
+      kind: 'native-step-v1',
+      nativeEpisode: {
+        episodeId: metadata.episodeId,
+        stageRevision,
+        programDigest: metadata.programDigest,
+        lastVisibleStepId: 'step-current',
+      },
+    } as const;
+    kafuo.nativeStepCheckpoint = proof;
+    const scene = await readScene(target, 'current?stepId=step-current-next', cookie, caps);
+    expect(scene.status).toBe(200);
+    const text = await scene.text();
+    expect(text).toContain('DL01_PRIVATE_CURRENT');
+    expect(text).not.toMatch(/DL01_UNAUTHORIZED_NEXT|DL01_PRIVATE_(AUDIO|ASSET|VOICE)/);
+    expect(JSON.parse(text).content.program.steps.map(({ id }: { id: string }) => id)).toEqual([
+      'step-current',
+    ]);
+    expect(kafuo.checkpointReads).toContainEqual({
+      kind: 'native-step-v1',
+      stageId: target.stageId,
+      learnerRef,
+    });
+    const full = await readDocument(target, cookie, caps);
+    expect(await full.text()).not.toContain('DL01_UNAUTHORIZED_NEXT');
+    for (const invalid of [
+      { ...proof, nativeEpisode: { ...proof.nativeEpisode, lastVisibleStepId: null } },
+      { ...proof, nativeEpisode: { ...proof.nativeEpisode, stageRevision: stageRevision + 1 } },
+      { ...proof, nativeEpisode: { ...proof.nativeEpisode, programDigest: 'f'.repeat(64) } },
+      { ...proof, currentSceneId: 'future' },
+      null,
+    ]) {
+      kafuo.nativeStepCheckpoint = invalid;
+      const withheld = await readScene(target, 'current', cookie, caps);
+      expect(await withheld.json()).toMatchObject({ content: WHITEBOARD_EPISODE_LEARNER_REFUSAL });
+    }
   });
 
   it('defaults closed and withholds incompatible, unavailable or stale reads', async () => {
@@ -781,7 +870,7 @@ describe('WB-DL01 signed Staff Preview scene checkpoint projection', () => {
       expect(single.status).toBe(200);
       expect(await single.json()).toEqual(expected);
     }
-    expect(kafuo.checkpointReads).toHaveLength(3);
+    expect(kafuo.checkpointReads.filter(({ kind }) => kind === 'scene-v1')).toHaveLength(3);
   });
 });
 

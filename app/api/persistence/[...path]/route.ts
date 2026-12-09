@@ -67,6 +67,7 @@ import { hasAccessCookieOrNoGate } from '@/lib/server/teaching-package/editor-gr
 import {
   evaluateLearnerGrantAccess,
   learnerDeliveryError,
+  readLearnerNativeStepCheckpoint,
   readLearnerSceneCheckpoint,
   type LearnerAccessScope,
 } from '@/lib/server/tutor/learner-access';
@@ -125,7 +126,11 @@ import {
   saveWhiteboardRenderedEvidence,
   whiteboardEvidenceRuntimeHash,
 } from '@/lib/server/teaching-package/whiteboard-episode/rendered-evidence';
-import { completedWhiteboardSceneProjections } from '@/lib/server/teaching-package/whiteboard-episode/learner-projection';
+import {
+  authorizedWhiteboardSceneProjections,
+  type WhiteboardLearnerPosition,
+} from '@/lib/server/teaching-package/whiteboard-episode/learner-projection';
+import { deriveNativeEpisodeProgressMetadata } from '@/lib/server/teaching-package/whiteboard-episode/progress-metadata';
 import { whiteboardEvidenceAuthoringFence } from '@/lib/server/teaching-package/whiteboard-episode/authoring-evidence-fence';
 import {
   whiteboardDraftEditFence,
@@ -771,8 +776,12 @@ export async function handlePersistenceRequest(
       const mediaType = request.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase();
       if (mediaType === WHITEBOARD_EVIDENCE_CONTENT_TYPE) {
         const target = revisionPreconditionTarget(request.method, path);
-        if (target?.kind !== 'scene' || target.method !== 'PUT' ||
-            !grantEvaluation.covered || grantEvaluation.mode !== 'documents') {
+        if (
+          target?.kind !== 'scene' ||
+          target.method !== 'PUT' ||
+          !grantEvaluation.covered ||
+          grantEvaluation.mode !== 'documents'
+        ) {
           return new Response('Not found', { status: 404 });
         }
         let response: Response;
@@ -784,12 +793,24 @@ export async function handlePersistenceRequest(
         } else {
           try {
             const { grant } = grantEvaluation;
-            if (grant.capability !== 'write' || grant.purpose === 'preview' || grant.purpose === 'learner') {
-              throw new TeachingPackageError('READ_ONLY_GRANT', 'An authoring write grant is required');
+            if (
+              grant.capability !== 'write' ||
+              grant.purpose === 'preview' ||
+              grant.purpose === 'learner'
+            ) {
+              throw new TeachingPackageError(
+                'READ_ONLY_GRANT',
+                'An authoring write grant is required',
+              );
             }
             const { pool } = await getServerPersistenceProvider(connectionString, deps.poolFactory);
             const evidence = await readWhiteboardEvidenceCapture(request);
-            const result = await saveWhiteboardRenderedEvidence(pool, grant, target.sceneId, evidence);
+            const result = await saveWhiteboardRenderedEvidence(
+              pool,
+              grant,
+              target.sceneId,
+              evidence,
+            );
             response = Response.json(result, {
               headers: {
                 'Cache-Control': 'private, no-store',
@@ -1252,7 +1273,7 @@ async function staffPreviewWhiteboardPrograms(
       return undefined;
 
     const checkpoint = await readLearnerSceneCheckpoint(grant, scope);
-    if (!checkpoint?.previousSceneIds.length) return undefined;
+    if (!checkpoint) return undefined;
     const freshness = await readStageFreshnessManifest(grant.stageId, pool);
     if (freshness.rev !== version.submittedStageRev) return undefined;
     const [scenes, runtime] = await Promise.all([
@@ -1260,12 +1281,45 @@ async function staffPreviewWhiteboardPrograms(
       whiteboardEvidenceRuntimeHash(),
     ]);
     const byId = new Map(scenes.map((scene) => [scene.id, scene] as const));
-    return completedWhiteboardSceneProjections(body, {
+    let currentPosition: WhiteboardLearnerPosition | undefined;
+    const currentScene = byId.get(checkpoint.currentSceneId);
+    if (
+      currentScene?.type === 'whiteboard-episode' &&
+      responseScenes.some((scene) => isRecord(scene) && scene.id === currentScene.id)
+    ) {
+      const metadata = deriveNativeEpisodeProgressMetadata(currentScene, {
+        stageId: grant.stageId,
+        stageRevision: freshness.rev,
+        submittedStageRevision: version.submittedStageRev,
+      });
+      if (metadata) {
+        const proof = await readLearnerNativeStepCheckpoint(grant, scope);
+        const position = proof?.nativeEpisode;
+        if (
+          proof?.currentSceneId === currentScene.id &&
+          proof.previousSceneIds.length === checkpoint.previousSceneIds.length &&
+          proof.previousSceneIds.every((id, index) => id === checkpoint.previousSceneIds[index]) &&
+          position?.episodeId === metadata.episodeId &&
+          position.stageRevision === metadata.stageRevision &&
+          position.programDigest === metadata.programDigest &&
+          position.lastVisibleStepId !== null &&
+          metadata.stepIds.includes(position.lastVisibleStepId)
+        ) {
+          currentPosition = {
+            episodeId: position.episodeId,
+            lastVisibleStepId: position.lastVisibleStepId,
+            firstHeldStepId: metadata.firstUnverifiedStepId,
+          };
+        }
+      }
+    }
+    return authorizedWhiteboardSceneProjections(body, {
       stageId: grant.stageId,
       versionId: version.id,
       checkpoint,
       scenes,
       heldSceneIds,
+      currentPosition,
       capabilities,
       runtimeDigestFor: (sceneId) => {
         const scene = byId.get(sceneId);

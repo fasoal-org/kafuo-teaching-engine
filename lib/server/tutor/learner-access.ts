@@ -47,9 +47,11 @@ import {
   isKafuoIntegrationConfigured,
   isKafuoIntegrationError,
   isKafuoUnreachableError,
-  learnerSceneCheckpointOf,
+  learnerCheckpointOf,
   type LearnerAccessCheckRequest,
   type LearnerAccessCheckResult,
+  type LearnerCheckpoint,
+  type LearnerNativeStepCheckpoint,
   type LearnerSceneCheckpoint,
 } from '@/lib/server/tutor/kafuo-integration-client';
 
@@ -281,6 +283,26 @@ export async function readLearnerSceneCheckpoint(
   scope: LearnerAccessScope | null,
   deps: Pick<LearnerAccessDeps, 'client' | 'configured'> = {},
 ): Promise<LearnerSceneCheckpoint | null> {
+  const checkpoint = await readLearnerCheckpoint(grant, scope, 'scene-v1', deps);
+  return checkpoint?.kind === 'scene-v1' ? checkpoint : null;
+}
+
+/** Live proof of the last step the server has authorized in the current native scene. */
+export async function readLearnerNativeStepCheckpoint(
+  grant: VerifiedEditorGrant,
+  scope: LearnerAccessScope | null,
+  deps: Pick<LearnerAccessDeps, 'client' | 'configured'> = {},
+): Promise<LearnerNativeStepCheckpoint | null> {
+  const checkpoint = await readLearnerCheckpoint(grant, scope, 'native-step-v1', deps);
+  return checkpoint?.kind === 'native-step-v1' ? checkpoint : null;
+}
+
+async function readLearnerCheckpoint(
+  grant: VerifiedEditorGrant,
+  scope: LearnerAccessScope | null,
+  kind: LearnerCheckpoint['kind'],
+  deps: Pick<LearnerAccessDeps, 'client' | 'configured'>,
+): Promise<LearnerCheckpoint | null> {
   if (
     grant.purpose !== 'learner' ||
     grant.audience !== STAFF_PREVIEW_AUDIENCE ||
@@ -304,10 +326,10 @@ export async function readLearnerSceneCheckpoint(
       learningItemId: scope.learningItemId,
       learningItemType: scope.learningItemType,
       versionId: grant.versionId,
-      checkpoint: { kind: 'scene-v1', stageId: grant.stageId, learnerRef: grant.learnerRef },
+      checkpoint: { kind, stageId: grant.stageId, learnerRef: grant.learnerRef },
     });
     return result.allowed
-      ? learnerSceneCheckpointOf(result.checkpoint, grant.stageId, grant.versionId)
+      ? learnerCheckpointOf(result.checkpoint, grant.stageId, grant.versionId, kind)
       : null;
   } catch (error) {
     log.warn(

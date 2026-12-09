@@ -10,7 +10,7 @@ import {
   WHITEBOARD_EPISODE_LEARNER_REFUSAL,
 } from '@/lib/server/teaching-package/learner-quiz-delivery';
 import {
-  completedWhiteboardSceneProjections,
+  authorizedWhiteboardSceneProjections,
   projectWhiteboardEpisodeForLearner,
 } from '@/lib/server/teaching-package/whiteboard-episode/learner-projection';
 
@@ -271,7 +271,7 @@ describe('completed native scenes at a Staff Preview checkpoint', () => {
 
   it('projects the exact acknowledged earlier scenes at both response shapes and withholds excess fields', () => {
     const { body, options, first, current } = setup();
-    const projections = completedWhiteboardSceneProjections(body, options);
+    const projections = authorizedWhiteboardSceneProjections(body, options);
     expect([...projections.keys()]).toEqual(['previous', 'other-previous']);
     const full = sanitizeLearnerDelivery(body, projections);
     expect(full).toMatchObject({
@@ -292,10 +292,10 @@ describe('completed native scenes at a Staff Preview checkpoint', () => {
     });
     expect(JSON.stringify(full)).not.toMatch(/PRIVATE_|asset-link|\"cue\"|\"actions\"/);
     expect(
-      sanitizeLearnerDelivery(first, completedWhiteboardSceneProjections(first, options)),
+      sanitizeLearnerDelivery(first, authorizedWhiteboardSceneProjections(first, options)),
     ).toMatchObject({ content: { program: { episodeId: first.id } } });
     expect(
-      sanitizeLearnerDelivery(current, completedWhiteboardSceneProjections(current, options)),
+      sanitizeLearnerDelivery(current, authorizedWhiteboardSceneProjections(current, options)),
     ).toMatchObject({ content: WHITEBOARD_EPISODE_LEARNER_REFUSAL });
   });
 
@@ -312,7 +312,7 @@ describe('completed native scenes at a Staff Preview checkpoint', () => {
       { ...checkpoint, previousSceneIds: ['other-previous', 'previous'] },
     ]) {
       expect(
-        completedWhiteboardSceneProjections(body, { ...options, checkpoint: invalid }).size,
+        authorizedWhiteboardSceneProjections(body, { ...options, checkpoint: invalid }).size,
       ).toBe(0);
     }
   });
@@ -320,7 +320,7 @@ describe('completed native scenes at a Staff Preview checkpoint', () => {
   it('stops before any unverified participation or preceding quiz even if the cursor advanced', () => {
     const base = setup();
     expect([
-      ...completedWhiteboardSceneProjections(base.body, {
+      ...authorizedWhiteboardSceneProjections(base.body, {
         ...base.options,
         heldSceneIds: ['other-previous'],
       }).keys(),
@@ -335,7 +335,7 @@ describe('completed native scenes at a Staff Preview checkpoint', () => {
     ]) {
       const scenes = [boundary, ...base.options.scenes.slice(1)];
       expect(
-        completedWhiteboardSceneProjections({ scenes }, { ...base.options, scenes }).size,
+        authorizedWhiteboardSceneProjections({ scenes }, { ...base.options, scenes }).size,
       ).toBe(0);
     }
   });
@@ -346,12 +346,12 @@ describe('completed native scenes at a Staff Preview checkpoint', () => {
       ...first,
       content: { ...first.content, program: { ...first.content.program, title: 'Changed' } },
     };
-    expect(completedWhiteboardSceneProjections(changed, options).size).toBe(0);
+    expect(authorizedWhiteboardSceneProjections(changed, options).size).toBe(0);
     expect(
-      completedWhiteboardSceneProjections(body, { ...options, runtimeDigestFor: () => null }).size,
+      authorizedWhiteboardSceneProjections(body, { ...options, runtimeDigestFor: () => null }).size,
     ).toBe(0);
     expect(
-      completedWhiteboardSceneProjections(body, {
+      authorizedWhiteboardSceneProjections(body, {
         ...options,
         runtimeDigestFor: () => 'd'.repeat(64),
       }).size,
@@ -360,7 +360,7 @@ describe('completed native scenes at a Staff Preview checkpoint', () => {
 
   it('keeps WB-C04 on nested lookalikes and reads without approved programs', () => {
     const { body, options, first } = setup();
-    const programs = completedWhiteboardSceneProjections(body, options);
+    const programs = authorizedWhiteboardSceneProjections(body, options);
     expect(sanitizeLearnerDelivery({ alias: first }, programs)).toMatchObject({
       alias: { content: WHITEBOARD_EPISODE_LEARNER_REFUSAL },
     });
