@@ -111,6 +111,10 @@ import {
   saveWhiteboardRenderedEvidence,
 } from '@/lib/server/teaching-package/whiteboard-episode/rendered-evidence';
 import { whiteboardEvidenceAuthoringFence } from '@/lib/server/teaching-package/whiteboard-episode/authoring-evidence-fence';
+import {
+  whiteboardDraftEditFence,
+  type WhiteboardEditState,
+} from '@/lib/server/teaching-package/whiteboard-episode/edit-guards';
 import { WHITEBOARD_EVIDENCE_CONTENT_TYPE } from '@/lib/whiteboard/whiteboard-evidence-capture';
 import type { Queryable } from '@openmaic/storage/document/pg';
 
@@ -213,6 +217,7 @@ async function createPersistenceHandler(
   revisionFence?: DocumentMutationFence,
   authorityFence?: DocumentMutationFence,
   boardFence?: DocumentMutationFence,
+  whiteboardEditFence?: DocumentMutationFence,
 ): Promise<RequestListener> {
   const { pool, runtimeStore, assetStore } = await getServerPersistenceProvider(
     connectionString,
@@ -246,10 +251,12 @@ async function createPersistenceHandler(
         await authorityFence?.(queryable, operation, phase);
         await boardFence?.(queryable, operation, phase);
         await evidenceFence?.(queryable, operation, phase);
+        await whiteboardEditFence?.(queryable, operation, phase);
       }
       await revisionFence?.(queryable, operation, phase);
       await stageGuard(queryable, operation, phase);
       if (phase === 'before') {
+        await whiteboardEditFence?.(queryable, operation, phase);
         await authorityFence?.(queryable, operation, phase);
         await boardFence?.(queryable, operation, phase);
         await evidenceFence?.(queryable, operation, phase);
@@ -923,6 +930,19 @@ export async function handlePersistenceRequest(
         access === 'allow' && (action.kind === 'create' || action.kind === 'write')
           ? lectureBoardValidationFence()
           : undefined;
+      const whiteboardEditState: WhiteboardEditState = {};
+      const whiteboardEditFence =
+        access === 'allow' &&
+        delegated &&
+        grantEvaluation.covered &&
+        grantEvaluation.mode === 'documents' &&
+        (action.kind === 'create' || action.kind === 'write')
+          ? whiteboardDraftEditFence(
+              grantEvaluation.grant,
+              Boolean(revisionFence),
+              whiteboardEditState,
+            )
+          : undefined;
 
       let response =
         access === 'not-found'
@@ -941,6 +961,7 @@ export async function handlePersistenceRequest(
                 revisionFence,
                 authorityFence,
                 boardFence,
+                whiteboardEditFence,
               ),
               request,
             );
@@ -962,6 +983,17 @@ export async function handlePersistenceRequest(
         if (!allowed) {
           response = jsonError(404, 'DOCUMENT_NOT_FOUND', '@openmaic/storage: document not found');
         }
+      }
+      if (whiteboardEditState.refusal) {
+        const { status, code, message, sceneId } = whiteboardEditState.refusal;
+        const refused = Response.json(
+          { error: { code, message, ...(sceneId && { details: { sceneId } }) } },
+          { status },
+        );
+        for (const [name, value] of responseHeaders.entries()) {
+          refused.headers.append(name, value);
+        }
+        return refused;
       }
       if (authorityState.refusal) {
         // As the precondition below: the fence recorded its refusal before throwing (the

@@ -2,7 +2,6 @@ import {
   WHITEBOARD_COLORS,
   WHITEBOARD_TEXT_ANCHORS,
   type WhiteboardEpisodeContent,
-  type WhiteboardOp,
 } from '@openmaic/dsl';
 import { validateAppScene } from '@/lib/document-store/validators';
 import { checkWhiteboardEpisode } from '@/lib/server/teaching-package/whiteboard-episode/checker';
@@ -10,11 +9,21 @@ import {
   isIncompleteBoardTex,
   strictTexError,
 } from '@/lib/server/teaching-package/visual-validation/tex-check';
+import {
+  isEditableWhiteboardOperation,
+  whiteboardObjectProperties,
+  type EditableWhiteboardOperation,
+  type WhiteboardEditProperty,
+} from '@/lib/edit/whiteboard-episode-properties';
 import type { Scene } from '@/lib/types/stage';
+
 import {
   parseWhiteboardHostMessage,
   whiteboardHostMessage,
 } from '@/packages/@openmaic/whiteboard-runtime/src/host-protocol';
+
+export { isEditableWhiteboardOperation, whiteboardObjectProperties };
+export type { EditableWhiteboardOperation, WhiteboardEditProperty };
 
 export type WhiteboardEditScene = Extract<Scene, { type: 'whiteboard-episode' }>;
 export interface WhiteboardObjectSelection {
@@ -22,25 +31,6 @@ export interface WhiteboardObjectSelection {
   readonly objectId: string;
   readonly opIndex: number;
 }
-
-const lineStyle = ['color', 'width', 'arrow', 'dash'] as const;
-const fillStyle = ['color', 'width', 'fill'] as const;
-const textStyle = ['x', 'y', 'size', 'color', 'anchor'] as const;
-
-const properties = {
-  write: ['text', ...textStyle, 'underline'],
-  equation: ['latex', ...textStyle],
-  line: ['x1', 'y1', 'x2', 'y2', ...lineStyle],
-  rect: ['x', 'y', 'w', 'h', ...fillStyle],
-  ellipse: ['cx', 'cy', 'rx', 'ry', 'rotate', ...fillStyle],
-  path: [...lineStyle, 'fill'],
-  table: ['x', 'y', 'size', 'color'],
-  connector: lineStyle,
-} as const;
-
-type EditableKind = keyof typeof properties;
-export type WhiteboardEditProperty = (typeof properties)[EditableKind][number];
-export type EditableWhiteboardOperation = Extract<WhiteboardOp, { op: EditableKind }>;
 
 type FieldValue = string | number | boolean | undefined;
 type NumericField = Exclude<
@@ -100,21 +90,11 @@ function acceptedValue(property: WhiteboardEditProperty, value: FieldValue): boo
   }
 }
 
-export function whiteboardObjectProperties(
-  operation: EditableWhiteboardOperation,
-): readonly WhiteboardEditProperty[] {
-  return properties[operation.op];
-}
-
 export function whiteboardPropertyValue(
   operation: EditableWhiteboardOperation,
   property: WhiteboardEditProperty,
 ): FieldValue {
   return (operation as unknown as Record<string, FieldValue>)[property];
-}
-
-export function isEditableWhiteboardOperation(op: WhiteboardOp): op is EditableWhiteboardOperation {
-  return Object.hasOwn(properties, op.op);
 }
 
 export function findWhiteboardEditObject(

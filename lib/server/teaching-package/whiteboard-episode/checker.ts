@@ -487,6 +487,61 @@ function applyOp(
   if (footprint || op.op === 'connector') live.set(op.id, drawing);
 }
 
+function coverage(live: ReadonlyMap<string, LiveObject>, id: string, anchorId: string): number {
+  const drawing = live.get(id);
+  const anchor = live.get(anchorId);
+  if (!drawing?.footprint || !anchor?.footprint) return 0;
+  const { op } = drawing;
+  if ((op.op !== 'rect' && op.op !== 'ellipse' && op.op !== 'path') || !op.fill) return 0;
+  const a = drawing.footprint.box;
+  const b = anchor.footprint.box;
+  const width = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x);
+  const height = Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y);
+  if (width < MATERIAL_OVERLAP_PX.x || height < MATERIAL_OVERLAP_PX.y) return 0;
+  // Existing SVG groups keep their drawing order across transforms.
+  for (const drawn of live.keys()) {
+    if (drawn === id) return 0;
+    if (drawn === anchorId) return width * height;
+  }
+  return 0;
+}
+
+/** Detect new declared coverage of protected ink using the live board, including transforms. */
+export function expandsProtectedAnchorCoverage(
+  before: readonly WhiteboardEpisodeContent[],
+  after: readonly WhiteboardEpisodeContent[],
+  editedIds: ReadonlySet<string>,
+  protectedIds: ReadonlySet<string>,
+): boolean {
+  if (protectedIds.size === 0 || editedIds.size === 0) return false;
+  const oldLive = new Map<string, LiveObject>();
+  const newLive = new Map<string, LiveObject>();
+  const oldWidgets = new Map<string, WhiteboardWidgetOp>();
+  const newWidgets = new Map<string, WhiteboardWidgetOp>();
+  const ignoreFindings: Report = () => {};
+
+  for (const [index, candidate] of after.entries()) {
+    for (const [stepIndex, { ops }] of candidate.program.steps.entries()) {
+      for (const [opIndex, op] of ops.entries()) {
+        applyOp(
+          before[index]!.program.steps[stepIndex]!.ops[opIndex]!,
+          oldLive,
+          oldWidgets,
+          ignoreFindings,
+        );
+        applyOp(op, newLive, newWidgets, ignoreFindings);
+        for (const id of editedIds) {
+          for (const anchorId of protectedIds) {
+            const next = coverage(newLive, id, anchorId);
+            if (next >= MIN_OVERLAP_AREA_PX && next > coverage(oldLive, id, anchorId)) return true;
+          }
+        }
+      }
+    }
+  }
+  return false;
+}
+
 function episodeIdOf(content: unknown): string | null {
   const id = (content as { program?: { episodeId?: unknown } } | null)?.program?.episodeId;
   return typeof id === 'string' ? id : null;

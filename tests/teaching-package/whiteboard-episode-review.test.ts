@@ -25,6 +25,14 @@ import type {
 } from '@/lib/server/teaching-package/gate-warnings';
 import { approve, submitForReview } from '@/lib/server/teaching-package/lifecycle';
 import { LESSON_BUDGET_V16_TEACHING_MODEL } from '@/lib/server/teaching-package/book-coverage';
+import {
+  buildEditorGrantPayload,
+  grantCookieValueForRedeem,
+} from '@/lib/server/teaching-package/editor-grant';
+import {
+  encodeSceneRevs,
+  EXPECTED_SCENE_REVS_HEADER,
+} from '@/lib/server/teaching-package/revision-precondition-fence';
 import { TEACHING_PACKAGE_STAGE_OWNER } from '@/lib/server/teaching-package/owner';
 import {
   reviewBaselineOf,
@@ -783,6 +791,59 @@ describe('native review lifecycle', () => {
         expect(
           (await listReviewEvents(pool, command.versionId)).map(({ eventType }) => eventType),
         ).toEqual(['submitted_for_review']);
+      },
+    );
+  });
+
+  it('refuses an old verdict on the revision committed by a signed visual edit', async () => {
+    await withSavedPackage(
+      async ({ pool, store, command, version, beginReview, finish, capture, manifest }) => {
+        await capture();
+        await finish(await beginReview());
+        const before = (await manifest())!;
+        const candidate = await store.getScene(stageId, lead.id);
+        if (candidate?.type !== 'whiteboard-episode') throw new Error('Missing native fixture');
+        Object.assign(candidate.content.program.steps[0]!.ops[0]!, { y1: 110, y2: 110 });
+        vi.stubEnv('TEACHING_ENGINE_SERVICE_KEY', 'native-review-edit-fixture');
+        const { token } = buildEditorGrantPayload({
+          tenantId: command.tenantId,
+          versionId: command.versionId,
+          stageId,
+          capability: 'write',
+        });
+        const { handlePersistenceRequest } = await import('@/app/api/persistence/[...path]/route');
+        const response = await handlePersistenceRequest(
+          new Request(`http://localhost/api/persistence/documents/${stageId}/scenes/${lead.id}`, {
+            method: 'PUT',
+            headers: {
+              cookie: `teaching_package_grant=${encodeURIComponent(grantCookieValueForRedeem(new Headers(), token, stageId))}`,
+              'content-type': 'application/json',
+              [EXPECTED_SCENE_REVS_HEADER]: encodeSceneRevs({
+                [lead.id]: before.scenes.find(({ id }) => id === lead.id)!.rev,
+              }),
+            },
+            body: JSON.stringify(candidate),
+          }),
+          { poolFactory: () => pool as never },
+        );
+        expect(response.status).toBe(204);
+        const after = (await manifest())!;
+        expect(after.rev).toBeGreaterThan(before.rev);
+        await expect(submitForReview(pool, command)).rejects.toMatchObject({
+          code: 'PACKAGE_REVIEW_STALE',
+          details: { reviewedStageRev: before.rev, currentRev: after.rev },
+        });
+
+        // Isolate the Approve gate from its separate submission-revision fence.
+        await pool.query(
+          "UPDATE teaching_package_versions SET status = 'in_review', submitted_stage_rev = $2 WHERE id = $1",
+          [command.versionId, after.rev],
+        );
+        await expect(approve(pool, command)).rejects.toMatchObject({
+          code: 'PACKAGE_REVIEW_STALE',
+          details: { reviewedStageRev: before.rev, currentRev: after.rev },
+        });
+        expect((await version()).status).toBe('in_review');
       },
     );
   });
