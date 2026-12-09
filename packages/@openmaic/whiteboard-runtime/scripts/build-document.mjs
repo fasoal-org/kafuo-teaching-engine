@@ -14,7 +14,8 @@
  * Node built-ins only. No network, no timestamp: the same inputs give the same bytes.
  */
 import { createHash } from 'node:crypto';
-import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { stripTypeScriptTypes } from 'node:module';
 import { dirname, join, posix, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -52,9 +53,13 @@ export const INLINED_RESOURCES = [
   },
 ];
 
+/** Optional bridge script placeholder inserted by patch 010 and replaced in place by the compiled bridge. */
+export const BRIDGE_TAG = '<script src="kafuo-bridge.js"></script>';
+
 const PACKAGE_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const VENDOR_DIRECTORY = join(PACKAGE_ROOT, 'vendor', 'upstream');
 const PATCH_DIRECTORY = join(PACKAGE_ROOT, 'patches');
+const SRC_DIRECTORY = join(PACKAGE_ROOT, 'src');
 const DOCTYPE = '<!DOCTYPE html>\n';
 const PATCH_NAME = /^(\d{3})-[a-z0-9]+(?:[.-][a-z0-9]+)*\.patch$/;
 const MANIFEST_ROW = /^\| `([^`]+)` \| (\d+) \| `([0-9a-f]{64})` \| `([0-9a-f]{40})` \|$/;
@@ -306,6 +311,41 @@ function inlineElement(element, path, content) {
 }
 
 /**
+ * Compiles `src/host-protocol.ts` and `src/bridge.ts` into one classic IIFE script using only
+ * Node's built-in type stripper, so the self-contained runtime document has zero external imports
+ * and shares the exact R1-09 host-protocol validators.
+ * @returns {string}
+ */
+function buildBridgeScript() {
+  const protocolTs = readFileSync(join(SRC_DIRECTORY, 'host-protocol.ts'), 'utf8');
+  const bridgeTs = readFileSync(join(SRC_DIRECTORY, 'bridge.ts'), 'utf8');
+
+  const protocolJs = stripTypeScriptTypes(protocolTs, { mode: 'strip' }).replace(
+    /^export (?=(?:const|let|var|function|async function)\b)/gm,
+    '',
+  );
+  const bridgeJs = stripTypeScriptTypes(bridgeTs, { mode: 'strip' })
+    .replace(/^import\s+[\s\S]*?from\s+['"]\.\/host-protocol['"];\s*$/gm, '')
+    .replace(/^export (?=(?:const|let|var|function|async function)\b)/gm, '');
+
+  const bundled = [
+    '(function () {',
+    "'use strict';",
+    protocolJs.trimEnd(),
+    bridgeJs.trimEnd(),
+    "if (typeof window !== 'undefined' && window.__wb) {",
+    '  attachWhiteboardBridge(window, window.__wb);',
+    '}',
+    '})();',
+    '',
+  ].join('\n');
+
+  // Verify the stripped classic script parses cleanly before inlining it into HTML.
+  new Function(bundled);
+  return bundled;
+}
+
+/**
  * Builds the runtime document.
  * @param {{ patches?: Patch[] }} [options] `patches` replaces the contents of `patches/`
  *   (used by the tests to exercise ordering and refusal without writing patch files).
@@ -323,15 +363,33 @@ export function buildDocument(options = {}) {
   }
 
   // Locate every tag first, on the page itself, so no inlined content is searched.
+  /** @type {Array<{ tag: string, path: string, element: string, at: number, content?: string }>} */
   const located = INLINED_RESOURCES.map((resource) => {
     const at = page.indexOf(resource.tag);
     if (at < 0 || page.indexOf(resource.tag, at + 1) >= 0) {
       throw new Error(`${PAGE_PATH} must contain ${resource.tag} exactly once`);
     }
     return { ...resource, at };
-  }).sort((a, b) => a.at - b.at);
+  });
+
+  const hasBridge = page.includes(BRIDGE_TAG);
+  if (hasBridge) {
+    const at = page.indexOf(BRIDGE_TAG);
+    if (page.indexOf(BRIDGE_TAG, at + 1) >= 0) {
+      throw new Error(`${PAGE_PATH} must contain ${BRIDGE_TAG} at most once`);
+    }
+    located.push({
+      tag: BRIDGE_TAG,
+      path: 'src/bridge.ts',
+      element: 'script',
+      at,
+      content: buildBridgeScript(),
+    });
+  }
+  located.sort((a, b) => a.at - b.at);
+
   let markup = page;
-  for (const resource of INLINED_RESOURCES) markup = markup.split(resource.tag).join('');
+  for (const resource of located) markup = markup.split(resource.tag).join('');
   if (/<script\b[^>]*\bsrc\s*=/i.test(markup) || /<link\b[^>]*\bstylesheet\b/i.test(markup)) {
     throw new Error(`${PAGE_PATH} references a script or stylesheet this build does not inline`);
   }
@@ -339,7 +397,7 @@ export function buildDocument(options = {}) {
   let body = '';
   let cursor = 0;
   for (const resource of located) {
-    const content = files.get(resource.path);
+    const content = resource.content ?? files.get(resource.path);
     if (content === undefined) throw new Error(`${resource.path} is not a vendored file`);
     body +=
       page.slice(cursor, resource.at) + inlineElement(resource.element, resource.path, content);
@@ -351,16 +409,38 @@ export function buildDocument(options = {}) {
   if (license === undefined) throw new Error('the upstream LICENSE is not vendored');
   const patchNames = patches.map((patch) => patch.name);
   const html = DOCTYPE + notice(license, patchNames) + body.slice(DOCTYPE.length);
+  const inlined = INLINED_RESOURCES.map((resource) => resource.path);
+  if (hasBridge) inlined.push('src/host-protocol.ts', 'src/bridge.ts');
   return {
     html,
     sha256: sha256(html),
     patches: patchNames,
-    inlined: INLINED_RESOURCES.map((resource) => resource.path),
+    inlined,
   };
 }
 
+/** @type {BuiltDocument | null} */
+let cachedRuntimeDocument = null;
+
+/**
+ * Returns the cached default runtime document built from `patches/`.
+ * @returns {BuiltDocument}
+ */
+export function getRuntimeDocument() {
+  if (!cachedRuntimeDocument) cachedRuntimeDocument = buildDocument();
+  return cachedRuntimeDocument;
+}
+
+/** Lowercase hex SHA-256 of the default built runtime document (used by delivery capability tokens). */
+export const RUNTIME_DOCUMENT_SHA256 = getRuntimeDocument().sha256;
+
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const { html } = buildDocument();
-  if (process.argv[2]) writeFileSync(process.argv[2], html);
-  else process.stdout.write(html);
+  if (process.argv[2]) {
+    const outPath = resolve(process.argv[2]);
+    mkdirSync(dirname(outPath), { recursive: true });
+    writeFileSync(outPath, html);
+  } else {
+    process.stdout.write(html);
+  }
 }

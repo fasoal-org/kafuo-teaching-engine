@@ -16,7 +16,13 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { UPSTREAM_COMMIT, UPSTREAM_REPOSITORY, buildDocument } from '../scripts/build-document.mjs';
+import {
+  RUNTIME_DOCUMENT_SHA256,
+  UPSTREAM_COMMIT,
+  UPSTREAM_REPOSITORY,
+  buildDocument,
+  getRuntimeDocument,
+} from '../scripts/build-document.mjs';
 
 const PACKAGE_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const VENDOR = join(PACKAGE_ROOT, 'vendor', 'upstream');
@@ -185,11 +191,10 @@ describe('vendored upstream files', () => {
 });
 
 describe('the built document with the empty patch set', () => {
-  const built = buildDocument();
+  const built = buildDocument({ patches: [] });
   const page = vendoredText('player/index.html');
 
-  it('applies no patch, because patches/ holds none', () => {
-    expect(readdirSync(join(PACKAGE_ROOT, 'patches'))).toEqual(['README.md']);
+  it('applies no patch when given an empty patch list', () => {
     expect(built.patches).toEqual([]);
   });
 
@@ -246,10 +251,108 @@ describe('the built document with the empty patch set', () => {
   });
 
   it('is reproducible: the same inputs give the same bytes and digest', () => {
-    const again = buildDocument();
+    const again = buildDocument({ patches: [] });
     expect(again.html).toBe(built.html);
     expect(built.sha256).toBe(createHash('sha256').update(built.html).digest('hex'));
     expect(again.sha256).toBe(built.sha256);
+  });
+});
+
+describe('the default built document with patch 010 (WB-RT01)', () => {
+  const built = buildDocument();
+  const page = vendoredText('player/index.html');
+
+  it('applies 010-host-steps.patch and inlines the bridge alongside the upstream assets', () => {
+    expect(readdirSync(join(PACKAGE_ROOT, 'patches')).sort()).toEqual([
+      '010-host-steps.patch',
+      'README.md',
+    ]);
+    expect(built.patches).toEqual(['010-host-steps.patch']);
+    expect(built.inlined).toEqual([
+      'player/player.css',
+      'player/widgets/runtime.js',
+      'player/widgets/supply-demand.js',
+      'player/widgets/seasons.js',
+      'src/host-protocol.ts',
+      'src/bridge.ts',
+    ]);
+    const notice = noticeOf(built.html);
+    expect(notice).toContain(vendoredText('LICENSE').trimEnd());
+    expect(notice).toContain(REPOSITORY);
+    expect(notice).toContain(PINNED_COMMIT);
+    expect(notice).toContain('Patches applied in order: 010-host-steps.patch.');
+  });
+
+  it('has zero external resource tags and zero fetch, location or clipboard calls', () => {
+    expect(built.html).not.toMatch(/<script\b[^>]*\bsrc\s*=/i);
+    expect(built.html).not.toMatch(/<link\b[^>]*\bstylesheet\b/i);
+    const scripts = elementContents(built.html, 'script');
+    expect(scripts).toHaveLength(5);
+    const playerScript = scripts[3]!;
+    const bridgeScript = scripts[4]!;
+    expect(playerScript).not.toMatch(/\bfetch\s*\(/);
+    expect(playerScript).not.toMatch(/\blocation\./);
+    expect(playerScript).not.toContain('navigator.clipboard');
+    expect(bridgeScript).not.toMatch(/\bfetch\s*\(/);
+    expect(bridgeScript).not.toMatch(/\blocation\./);
+    expect(bridgeScript).not.toContain('navigator.clipboard');
+    // Bridge script must parse as valid classic JS.
+    expect(() => new Function(bridgeScript)).not.toThrow();
+  });
+
+  it('keeps core upstream drawing, erase, state and lint functions byte-identical (plan §3.1)', () => {
+    const upstreamPlayer = elementContents(page, 'script')[3]!;
+    const patchedPlayer = elementContents(built.html, 'script')[3]!;
+    const extractBlock = (src: string, startMarker: string, endMarker: string) => {
+      const start = src.indexOf(startMarker);
+      const end = src.indexOf(endMarker, start);
+      expect(start).toBeGreaterThanOrEqual(0);
+      expect(end).toBeGreaterThan(start);
+      return src.slice(start, end);
+    };
+    // validateOp through getState
+    expect(
+      extractBlock(
+        patchedPlayer,
+        'function validateOp(op){',
+        '/* ───────── loading scripts ───────── */',
+      ),
+    ).toBe(
+      extractBlock(
+        upstreamPlayer,
+        'function validateOp(op){',
+        '/* ───────── loading scripts ───────── */',
+      ),
+    );
+    // prepareBoard
+    expect(
+      extractBlock(
+        patchedPlayer,
+        'async function prepareBoard(){',
+        'async function loadEntry(id){',
+      ),
+    ).toBe(
+      extractBlock(
+        upstreamPlayer,
+        'async function prepareBoard(){',
+        'async function loadEntry(id){',
+      ),
+    );
+    // lintSim and boardSVG
+    expect(extractBlock(patchedPlayer, 'function lintSim(steps){', 'function issueHTML(r){')).toBe(
+      extractBlock(upstreamPlayer, 'function lintSim(steps){', 'function issueHTML(r){'),
+    );
+    expect(
+      extractBlock(patchedPlayer, 'function boardSVG(cap){', 'async function svgToPNG(svg,w,h){'),
+    ).toBe(
+      extractBlock(upstreamPlayer, 'function boardSVG(cap){', 'async function svgToPNG(svg,w,h){'),
+    );
+  });
+
+  it('is reproducible and matches RUNTIME_DOCUMENT_SHA256', () => {
+    expect(RUNTIME_DOCUMENT_SHA256).toBe(built.sha256);
+    expect(getRuntimeDocument().html).toBe(built.html);
+    expect(buildDocument().sha256).toBe(built.sha256);
   });
 });
 

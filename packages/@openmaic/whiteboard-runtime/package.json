@@ -3,6 +3,12 @@
   "version": "0.1.2",
   "description": "The Whiteboard Teaching Mode runtime: the Whiteboard AI Tutor player (MIT) vendored byte-for-byte at a pinned commit with a checksum manifest, an ordered patch set, and a build that inlines one self-contained HTML document.",
   "type": "module",
+  "exports": {
+    ".": "./src/host-protocol.ts",
+    "./host-protocol": "./src/host-protocol.ts",
+    "./bridge": "./src/bridge.ts",
+    "./build-document": "./scripts/build-document.mjs"
+  },
   "files": [
     "src",
     "vendor",
