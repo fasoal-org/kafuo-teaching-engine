@@ -12,13 +12,8 @@
  * - Positions are anchors (`afterSceneId` / `beforeSceneId`), not numbers.
  *   A stage is identified by `(key, flowIndex)`, never the key alone.
  */
-import { isSlideContentRole } from '@openmaic/dsl';
-import {
-  scenePolicyFor,
-  type OutlineDiagnostic,
-  type SceneOutline,
-  type TeachingSceneType,
-} from '@openmaic/generation';
+import { isSlideContentRole, type StageTeachingMode } from '@openmaic/dsl';
+import { scenePolicyFor, type OutlineDiagnostic, type SceneOutline } from '@openmaic/generation';
 
 import type { AppDocumentOutline } from '@/lib/document-store/persistence-types';
 import type { ContentUnitRow } from '@/lib/persistence/teaching-package';
@@ -246,6 +241,7 @@ export function allowedStagesAt(
   scenes: readonly AppScene[],
   flow: readonly TeachingFlowEntry[],
   position: Extract<ResolvedPosition, { ok: true }>,
+  teachingMode?: StageTeachingMode,
 ): TeachingStageRef[] {
   const left = stageOf(position.after);
   const right = stageOf(position.before);
@@ -259,7 +255,16 @@ export function allowedStagesAt(
     const entry = flow[candidate.flowIndex];
     if (!entry || entry.stage !== candidate.key) return false;
     const policy = scenePolicyFor(entry);
-    if (policy && !policy.sceneTypes.includes('slide' as TeachingSceneType)) return false;
+    const wantedType = teachingMode === 'whiteboard' ? 'whiteboard-episode' : 'slide';
+    if (
+      policy &&
+      !policy.sceneTypes.some(
+        (type) =>
+          (type === 'slide' && teachingMode === 'whiteboard' ? 'whiteboard-episode' : type) ===
+          wantedType,
+      )
+    )
+      return false;
     if (policy?.cardinality === 'exactly_one') {
       const occupied = scenes.some((scene) => {
         const stage = stageOf(scene);
@@ -307,6 +312,7 @@ export function stagesOwnedByPart(
 export function insertionPositionOptions(
   scenes: readonly AppScene[],
   flow: readonly TeachingFlowEntry[],
+  teachingMode?: StageTeachingMode,
 ): PositionOption[] {
   const ordered = orderedScenes(scenes);
   const options: PositionOption[] = [];
@@ -318,7 +324,7 @@ export function insertionPositionOptions(
     const resolved = resolveInsertionPosition(ordered, anchors);
     options.push({
       ...anchors,
-      allowedStages: resolved.ok ? allowedStagesAt(ordered, flow, resolved) : [],
+      allowedStages: resolved.ok ? allowedStagesAt(ordered, flow, resolved, teachingMode) : [],
     });
   }
   return options;
@@ -374,13 +380,14 @@ export function placeholderProjection(
   scenes: readonly AppScene[],
   at: number,
   placeholder: { id: string; outlineId: string; teachingStage: TeachingStageRef; stageId: string },
+  teachingMode?: StageTeachingMode,
 ): AppScene[] {
   return [
     ...shiftScenesForInsertion(scenes, at),
     {
       id: placeholder.id,
       stageId: placeholder.stageId,
-      type: 'slide',
+      type: teachingMode === 'whiteboard' ? 'whiteboard-episode' : 'slide',
       title: '',
       order: at,
       outlineId: placeholder.outlineId,
