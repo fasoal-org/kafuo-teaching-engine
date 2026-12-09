@@ -372,3 +372,15 @@ export type {
 } from './outline-types.js';
 
 export * from './prompts/index.js';
+export {
+  writeWhiteboardEpisode,
+  type WhiteboardWriterModelCall,
+  type WhiteboardWriterOptions,
+} from './whiteboard-writer.js';
+export {
+  parseWhiteboardEpisodeResponse,
+  WhiteboardWriterError,
+  type ParsedWhiteboardEpisode,
+  type WhiteboardEpisodeParseOptions,
+  type WhiteboardWriterFailureCode,
+} from './whiteboard-episode-parser.js';

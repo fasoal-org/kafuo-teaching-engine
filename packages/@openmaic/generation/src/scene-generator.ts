@@ -449,8 +449,12 @@ function questionSourceVars(
 }
 
 /** Append a validation rejection to an Action prompt's user message. */
-export function withActionsCorrection(userPrompt: string, correctiveContext: string): string {
-  return `${userPrompt}\n\n---\n\n## Correction Required\n\nYour previous answer was REJECTED by validation:\n\n${correctiveContext}\n\nAnswer again with the complete JSON array, fixing every issue above.`;
+export function withActionsCorrection(
+  userPrompt: string,
+  correctiveContext: string,
+  responseShape: 'JSON array' | 'JSON object' = 'JSON array',
+): string {
+  return `${userPrompt}\n\n---\n\n## Correction Required\n\nYour previous answer was REJECTED by validation:\n\n${correctiveContext}\n\nAnswer again with the complete ${responseShape}, fixing every issue above.`;
 }
 
 /**

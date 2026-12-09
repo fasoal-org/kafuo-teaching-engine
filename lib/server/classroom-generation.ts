@@ -17,6 +17,8 @@ import {
   generateSceneOutlinesFromRequirements,
   generateSceneActions,
   generateSceneContent,
+  writeWhiteboardEpisode,
+  WhiteboardWriterError,
   NATIVE_VISUAL_DIRECTIVE,
   OUTLINE_TEACHING_FLOW_ERROR,
   OrientationVisualMissingError,
@@ -41,6 +43,9 @@ import {
   type SourceUnitText,
   type TeachingFlowEntry,
   type WidgetType,
+  type ParsedWhiteboardEpisode,
+  type WhiteboardWriterModelCall,
+  type WhiteboardWriterOptions,
 } from '@openmaic/generation';
 import { createSceneWithActions } from '@/lib/server/scene-generation';
 import {
@@ -196,9 +201,13 @@ import {
 } from '@/lib/server/speech/learner-first-narration';
 import {
   detectLessonDigitStyle,
+  normalizeDigits,
+  normalizeDigitsInLatex,
   normalizeQuizPoints,
   normalizeSceneDigits,
+  type LessonDigitStyle,
 } from '@/lib/server/teaching-package/learner-first-source';
+import { findDeliveryCueLeaks } from '@/lib/server/speech/delivery-cue-leak';
 import {
   detectBookLogicNotation,
   isMathSubject,
@@ -356,8 +365,9 @@ export async function generateRegisterCompliantActions<T extends { type: string;
   onAttemptIssues?: (codes: string[]) => void | Promise<void>,
   /** I4 (g5.v13 only): catch Arabic «أو» written as chemical symbol O when canvas has O/O₂/O₃. */
   v13ChemicalSymbolCheck?: { canvasText: string },
+  recoverAnswerFailure?: (error: unknown) => { code: string; correction: string } | undefined,
 ): Promise<T[]> {
-  if (!policy && !learnerFirst) return generate();
+  if (!policy && !learnerFirst && !recoverAnswerFailure) return generate();
   let correctiveContext: string | undefined;
   let issues: SpeechRegisterIssue[] = [];
   let structure: NarrationSignpostingIssue[] = [];
@@ -388,7 +398,17 @@ export async function generateRegisterCompliantActions<T extends { type: string;
     };
   };
   for (let attempt = 1; attempt <= SPEECH_REGISTER_MAX_ATTEMPTS; attempt += 1) {
-    const actions = await generate(correctiveContext);
+    let actions: T[];
+    try {
+      actions = await generate(correctiveContext);
+    } catch (error) {
+      const recovery = recoverAnswerFailure?.(error);
+      if (!recovery) throw error;
+      await onAttemptIssues?.([recovery.code]);
+      if (attempt === SPEECH_REGISTER_MAX_ATTEMPTS) throw error;
+      correctiveContext = recovery.correction;
+      continue;
+    }
     last = actions;
     const checked = checkAnswer(actions);
     issues = checked.registerIssues;
@@ -493,6 +513,128 @@ export async function generateRegisterCompliantActions<T extends { type: string;
   if (!onNoncompliant) throw error;
   onNoncompliant(error);
   return last;
+}
+
+type WhiteboardNarrationAction = { type: 'speech' | 'laser'; text?: string; elementId?: string };
+
+function projectWhiteboardNarration(result: ParsedWhiteboardEpisode): {
+  actions: WhiteboardNarrationAction[];
+  canvas: NarrationCanvasElement[];
+} {
+  const actions: WhiteboardNarrationAction[] = [];
+  const canvas: NarrationCanvasElement[] = [];
+  for (const step of result.content.program.steps) {
+    for (const sentence of step.sentences) actions.push({ type: 'speech', text: sentence.text });
+    for (const op of step.ops) {
+      if (op.op === 'refer') {
+        for (const id of op.ids) actions.push({ type: 'laser', elementId: id });
+      }
+      if (!('id' in op)) continue;
+      if (op.cue) actions.push({ type: 'laser', elementId: op.id });
+      switch (op.op) {
+        case 'write':
+          canvas.push({ id: op.id, type: 'text', text: op.text });
+          break;
+        case 'equation':
+          canvas.push({ id: op.id, type: 'latex', text: op.latex });
+          break;
+        case 'table':
+          canvas.push({ id: op.id, type: 'table', text: op.rows.flat().join('\n') });
+          break;
+        case 'image':
+          canvas.push({ id: op.id, type: 'image', text: op.alt ?? '' });
+          break;
+        case 'connector':
+          canvas.push({ id: op.id, type: 'line', text: op.label ?? '' });
+          break;
+      }
+    }
+  }
+  return { actions, canvas };
+}
+
+export interface ClassroomWhiteboardWriterOptions extends WhiteboardWriterOptions {
+  readonly registerPolicy: SpeechRegisterPolicy | null;
+  readonly digitStyle: LessonDigitStyle;
+  readonly signposting?: NarrationSceneContext;
+  readonly onLearnerFirstUnresolved?: (issues: readonly LearnerFirstNarrationIssue[]) => void;
+  readonly onAttemptIssues?: (codes: string[]) => void | Promise<void>;
+}
+
+/** The WR04 pipeline uses this entry point with its existing scene-actions route. */
+export async function generateClassroomWhiteboardEpisode(
+  outline: SceneOutline,
+  call: WhiteboardWriterModelCall,
+  options: ClassroomWhiteboardWriterOptions,
+): Promise<ParsedWhiteboardEpisode> {
+  const accepted = new WeakMap<
+    WhiteboardNarrationAction[],
+    { result: ParsedWhiteboardEpisode; canvas: NarrationCanvasElement[] }
+  >();
+  let correctionCanvas: NarrationCanvasElement[] = [];
+  const learnerFirst: LearnerFirstNarrationCheck<WhiteboardNarrationAction> | undefined =
+    options.learnerFirst
+      ? {
+          check: (actions) => {
+            correctionCanvas = accepted.get(actions)!.canvas;
+            return validateLearnerFirstNarration(actions, correctionCanvas);
+          },
+          correction: (issues) =>
+            formatLearnerFirstNarrationCorrection(issues, correctionCanvas, outline.teachingRole),
+          onUnresolved: options.onLearnerFirstUnresolved,
+        }
+      : undefined;
+
+  const chosen = await generateRegisterCompliantActions(
+    async (correctiveContext) => {
+      const result = await writeWhiteboardEpisode(outline, call, {
+        ...options,
+        correctiveContext: [options.correctiveContext, correctiveContext]
+          .filter(Boolean)
+          .join('\n\n'),
+        normalizeText: (text) => normalizeDigits(text, options.digitStyle),
+        normalizeLatex: (latex) => normalizeDigitsInLatex(latex, options.digitStyle),
+        hasDeliveryLeak: (text) => findDeliveryCueLeaks(text).length > 0,
+      });
+      // Keep the chosen program and its SCI-02 evidence together through the shared loop.
+      // The projected speech checks never edit the program or its cue anchor text.
+      const { actions, canvas } = projectWhiteboardNarration(result);
+      accepted.set(actions, { result, canvas });
+      return actions;
+    },
+    options.registerPolicy,
+    { title: outline.title, outlineId: outline.id },
+    options.signposting && {
+      ...options.signposting,
+      outline: {
+        ...options.signposting.outline,
+        contentRole: options.signposting.outline.contentRole ?? outline.teachingRole,
+      },
+    },
+    undefined,
+    learnerFirst,
+    options.onAttemptIssues,
+    undefined,
+    (error) => {
+      if (
+        !(error instanceof WhiteboardWriterError) ||
+        error.code === 'WHITEBOARD_WRITER_PROMPT_UNAVAILABLE'
+      ) {
+        return undefined;
+      }
+      return {
+        code: error.code,
+        correction:
+          'Rewrite the entire whiteboard episode as one complete JSON object, ' +
+          'following the supplied episode ID, language, source scope and native contract. ' +
+          'Fix the indicated Writer check: ' +
+          error.code +
+          ' at ' +
+          (error.path || '/'),
+      };
+    },
+  );
+  return accepted.get(chosen)!.result;
 }
 
 /**

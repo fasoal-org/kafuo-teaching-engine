@@ -1,0 +1,266 @@
+import { describe, expect, it, vi } from 'vitest';
+import { whiteboardEpisodeIssues } from '@openmaic/dsl';
+import type { SceneOutline } from '../src/outline-types.js';
+import { withActionsCorrection } from '../src/scene-generator.js';
+import {
+  parseWhiteboardEpisodeResponse,
+  type WhiteboardEpisodeParseOptions,
+} from '../src/whiteboard-episode-parser.js';
+import { writeWhiteboardEpisode } from '../src/whiteboard-writer.js';
+
+const options: WhiteboardEpisodeParseOptions = {
+  episodeId: 'episode',
+  language: 'ar-SA',
+  approvedSourceRefs: new Set(['figure']),
+};
+
+const write = { op: 'write', x: 30, y: 40, text: '12.5 H2O [Na]' };
+
+function response(ops: unknown[] = [write]) {
+  return {
+    type: 'whiteboard-episode',
+    formatVersion: 1,
+    program: {
+      episodeId: 'episode',
+      lang: 'ar-SA',
+      title: 'ميزان المعادلة',
+      steps: [
+        {
+          title: 'طرفا المعادلة',
+          say: 'ونربط، فنربط الطرفين.',
+          sentences: [{ id: 'teacher', text: 'ونربط، فنربط الطرفين.' }],
+          ops,
+        },
+      ],
+    },
+  };
+}
+
+const shape = { op: 'rect', id: 'shape', x: 1, y: 1, w: 5, h: 5 };
+const formula = { op: 'equation', id: 'equation', x: 15, y: 30, latex: '\\frac{x^2}{3}' };
+const teachingCue = { sentenceId: 'teacher', text: 'نربط', occurrence: 2 };
+const report = {
+  type: 'scientific_issue_report',
+  category: 'formula_or_calculation_error',
+  suspectedContent: 'x + 1 = 1',
+  proposedCorrection: 'x = 0',
+  explanation: 'Subtract one on both sides.',
+  sourceUnitIds: ['unit-1'],
+};
+
+const outline: SceneOutline = {
+  id: 'outline',
+  type: 'whiteboard-episode',
+  title: 'ميزان المعادلة',
+  description: 'اربط طرفي المعادلة',
+  keyPoints: ['التساوي'],
+  order: 0,
+  teachingRole: 'worked_example',
+  narrationBeats: ['يشرح المساواة'],
+  boardNeeds: ['شكل ميزان'],
+  cameraNeeds: ['الكفتان'],
+};
+
+describe('native episode response', () => {
+  it('parses every documented operation and erase selector through C1 without losing authored order', () => {
+    const ops = [
+      write,
+      { op: 'line', id: 'line', x1: 15, y1: 20, x2: 35, y2: 24, arrow: 'both' },
+      shape,
+      { op: 'ellipse', id: 'ellipse', cx: 80, cy: 65, rx: 28, ry: 25, rotate: 12 },
+      { op: 'path', id: 'path', d: 'M 0 0 L 40 40' },
+      {
+        op: 'widget',
+        id: 'widget',
+        kind: 'supply-demand',
+        params: { labels: ['S', 'D'] },
+        expect: {},
+      },
+      { ...formula, anchor: 'end', cue: teachingCue },
+      {
+        op: 'table',
+        id: 'table',
+        x: 12,
+        y: 13,
+        rows: [
+          ['x', 'y'],
+          ['1', '2'],
+        ],
+      },
+      { op: 'connector', id: 'connector', from: 'shape', to: 'equation', relation: 'logical' },
+      { op: 'transform', kind: 'geometric', target: 'shape', dx: 50 },
+      { op: 'transform', kind: 'equivalence', target: 'equation', latex: 'y^2' },
+      { op: 'image', id: 'image', x: 50, y: 60, w: 180, h: 80, src: 'figure', alt: 'ميزان' },
+      { op: 'refer', ids: ['shape', 'equation'], cue: teachingCue },
+      { op: 'erase', ids: ['line'] },
+      { op: 'erase', region: { x: 1, y: 1, w: 5, h: 5 } },
+      { op: 'erase', all: true },
+    ];
+    const answer = '```json\n' + JSON.stringify(response(ops)) + '\n```';
+    const result = parseWhiteboardEpisodeResponse(answer, options);
+    expect(whiteboardEpisodeIssues(result.content)).toEqual([]);
+    const returned = result.content.program.steps[0]!.ops;
+    expect(returned.map(({ op }) => op)).toEqual(ops.map(({ op }) => op));
+    expect(returned.slice(1)).toEqual(ops.slice(1));
+  });
+
+  it('fills only absent IDs deterministically without stealing authored or predecessor IDs', () => {
+    const input = response([write, { ...shape, id: 'episode-step-1-object-1' }]);
+    delete (input.program as Partial<typeof input.program>).episodeId;
+    const step = input.program.steps[0]!;
+    step.sentences.push({ text: 'الميزان متساوٍ.' } as (typeof step.sentences)[number]);
+    step.say = step.sentences.map((sentence) => sentence.text).join(' ');
+    const parserOptions = { ...options, predecessorObjectIds: ['episode-step-1-object-1-2'] };
+    const output = parseWhiteboardEpisodeResponse(JSON.stringify(input), parserOptions);
+    expect(parseWhiteboardEpisodeResponse(JSON.stringify(input), parserOptions)).toEqual(output);
+    expect(output.content.program.steps[0]).toMatchObject({
+      id: 'episode-step-1',
+      sentences: [{ id: 'teacher' }, { id: 'episode-step-1-sentence-2' }],
+      ops: [{ id: 'episode-step-1-object-1-3' }, { id: 'episode-step-1-object-1' }],
+    });
+  });
+
+  it.each<[string, unknown[], string]>([
+    [
+      'invalid image box',
+      [{ op: 'image', x: 1, y: 2, w: 0, h: 3, src: 'figure' }],
+      'WHITEBOARD_WRITER_INVALID_PROGRAM',
+    ],
+    [
+      'unsupported operation',
+      [{ op: 'wb_spotlight', id: 'lost' }],
+      'WHITEBOARD_WRITER_INVALID_PROGRAM',
+    ],
+    [
+      'malformed table',
+      [{ op: 'table', x: 0, y: 0, rows: [['x', 'y'], ['z']] }],
+      'WHITEBOARD_WRITER_INVALID_PROGRAM',
+    ],
+    ['clock field', [{ ...formula, startMs: 15 }], 'WHITEBOARD_WRITER_INVALID_PROGRAM'],
+    ['nonboolean style', [{ ...write, underline: 'true' }], 'WHITEBOARD_WRITER_INVALID_PROGRAM'],
+    [
+      'wrong erase selector',
+      [{ op: 'erase', all: true, region: null }],
+      'WHITEBOARD_WRITER_INVALID_PROGRAM',
+    ],
+    [
+      'bad occurrence',
+      [{ ...formula, cue: { ...teachingCue, occurrence: 3 } }],
+      'WHITEBOARD_WRITER_INVALID_PROGRAM',
+    ],
+    [
+      'unapproved asset',
+      [{ op: 'image', x: 4, y: 4, w: 10, h: 10, src: 'held' }],
+      'WHITEBOARD_WRITER_UNAPPROVED_IMAGE',
+    ],
+    [
+      'source marker on board',
+      [{ ...write, text: '[[CONTENT_UNIT given]]' }],
+      'WHITEBOARD_WRITER_INTERNAL_LEAK',
+    ],
+    [
+      'missing anchored whole word',
+      [{ ...formula, cue: { ...teachingCue, text: 'نربطها' } }],
+      'WHITEBOARD_WRITER_INVALID_PROGRAM',
+    ],
+  ])('refuses the full output for %s', (_name, ops, code) => {
+    expect(() =>
+      parseWhiteboardEpisodeResponse(JSON.stringify(response([write, ...ops])), options),
+    ).toThrow(expect.objectContaining({ code }));
+  });
+
+  it.each([
+    JSON.stringify(response()).slice(0, -1),
+    JSON.stringify(response()) + ' not part of the response',
+    JSON.stringify(response()) + JSON.stringify(response()),
+  ])('refuses partial or surplus JSON instead of repairing into a smaller program', (raw) => {
+    expect(() => parseWhiteboardEpisodeResponse(raw, options)).toThrow(
+      expect.objectContaining({ code: 'WHITEBOARD_WRITER_INVALID_JSON' }),
+    );
+  });
+
+  it('preserves cue text and speech while applying the caller’s visible numeral normalization', () => {
+    const parsed = parseWhiteboardEpisodeResponse(
+      JSON.stringify(
+        response([
+          write,
+          {
+            ...formula,
+            cue: teachingCue,
+          },
+        ]),
+      ),
+      {
+        ...options,
+        normalizeText: (text) => text.replace('12.5', '١٢٫٥'),
+      },
+    );
+    const step = parsed.content.program.steps[0]!;
+    expect(step.say).toBe(response().program.steps[0]!.say);
+    expect(step.ops).toMatchObject([
+      { text: '١٢٫٥ H2O [Na]' },
+      { latex: formula.latex, cue: teachingCue },
+    ]);
+  });
+
+  it('returns permitted SCI-02 only on its private channel, with source references from this prompt', () => {
+    const raw = JSON.stringify({ ...response(), scientificIssueReports: [report] });
+    const parsed = parseWhiteboardEpisodeResponse(raw, {
+      ...options,
+      scientificIssueReporting: true,
+      allowedReportUnitIds: new Set(['unit-1']),
+    });
+    expect(parsed.scientificIssueReports).toEqual([
+      expect.objectContaining({ sourceUnitIds: ['unit-1'] }),
+    ]);
+    expect(parsed.content).not.toHaveProperty('scientificIssueReports');
+    expect(() => parseWhiteboardEpisodeResponse(raw, options)).toThrow(
+      expect.objectContaining({ code: 'WHITEBOARD_WRITER_INVALID_REPORT' }),
+    );
+    expect(() =>
+      parseWhiteboardEpisodeResponse(raw, { ...options, scientificIssueReporting: true }),
+    ).toThrow(expect.objectContaining({ code: 'WHITEBOARD_WRITER_INVALID_REPORT' }));
+  });
+});
+
+describe('one native Writer attempt', () => {
+  it('keeps the legacy correction message byte-identical', () => {
+    expect(withActionsCorrection('Original', 'Fix')).toBe(
+      'Original\n\n---\n\n## Correction Required\n\nYour previous answer was REJECTED by validation:\n\nFix\n\nAnswer again with the complete JSON array, fixing every issue above.',
+    );
+  });
+  it('uses the actual native prompt with the scene-actions route and no fallback model call', async () => {
+    const call = vi.fn().mockResolvedValue(JSON.stringify(response()));
+    await expect(
+      writeWhiteboardEpisode(outline, call, {
+        ...options,
+        predecessorBoard: [{ id: 'prior' }],
+        approvedSourceAssets: [{ ref: 'figure' }],
+        correctiveContext: 'Use the second occurrence.',
+      }),
+    ).resolves.toMatchObject({ content: { type: 'whiteboard-episode' } });
+    expect(call).toHaveBeenCalledOnce();
+    const [stage, system, user] = call.mock.calls[0]!;
+    expect(stage).toBe('scene-actions');
+    expect(system).toContain('Return a single JSON object');
+    for (const text of [
+      'prior',
+      'شكل ميزان',
+      'يشرح المساواة',
+      'Use the second occurrence.',
+      'complete JSON object',
+    ]) {
+      expect(user).toContain(text);
+    }
+  });
+
+  it('does not call the model for a slide outline', async () => {
+    const call = vi.fn();
+    await expect(
+      writeWhiteboardEpisode({ ...outline, type: 'slide' }, call, options),
+    ).rejects.toMatchObject({
+      code: 'WHITEBOARD_WRITER_WRONG_EPISODE',
+    });
+    expect(call).not.toHaveBeenCalled();
+  });
+});

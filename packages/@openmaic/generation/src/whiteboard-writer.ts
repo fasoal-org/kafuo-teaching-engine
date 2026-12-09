@@ -1,0 +1,139 @@
+import { learnerFirstNarrationVars } from './learner-first.js';
+import { noopGenerationLogger } from './logger.js';
+import type { SceneOutline } from './outline-types.js';
+import { buildCourseContext } from './prompt-formatters.js';
+import { buildPrompt, PROMPT_IDS } from './prompts/index.js';
+import { withActionsCorrection, type SceneActionsOptions } from './scene-generator.js';
+import type { SceneSourceContext } from './source-unit-context.js';
+import { buildTeachingRuleVariables } from './teaching-rules.js';
+import {
+  parseWhiteboardEpisodeResponse,
+  WhiteboardWriterError,
+  type ParsedWhiteboardEpisode,
+  type WhiteboardEpisodeParseOptions,
+} from './whiteboard-episode-parser.js';
+
+export type WhiteboardWriterModelCall = (
+  stage: 'scene-actions',
+  system: string,
+  user: string,
+) => Promise<string>;
+
+export interface WhiteboardWriterOptions
+  extends
+    Pick<
+      SceneActionsOptions,
+      | 'ctx'
+      | 'flowContext'
+      | 'resolvedSkills'
+      | 'sacredText'
+      | 'spokenLanguagePolicy'
+      | 'spokenScript'
+      | 'logger'
+      | 'scientificIssueReporting'
+    >,
+    Pick<
+      WhiteboardEpisodeParseOptions,
+      'episodeId' | 'language' | 'normalizeText' | 'normalizeLatex' | 'hasDeliveryLeak'
+    > {
+  readonly languageDirective?: string;
+  readonly learnerFirst?: boolean;
+  /** The scoped source context that the caller has admitted for this episode. */
+  readonly sourceContext?: SceneSourceContext;
+  readonly predecessorBoard?: readonly { id: string }[];
+  readonly approvedSourceAssets?: readonly { ref: string; alt?: string }[];
+  readonly correctiveContext?: string;
+}
+
+const NO_SOURCE = {
+  hasSourceContext: false,
+  sourceContextText: '',
+  clippedUnitIds: [],
+  shownUnitIds: [],
+};
+
+const numbered = (values: readonly string[]) =>
+  values.map((value, index) => index + 1 + '. ' + value).join('\n');
+
+function episodeGuidance(outline: SceneOutline): string {
+  return [
+    outline.teachingRole && 'Teaching purpose: ' + outline.teachingRole,
+    outline.teachingObjective && 'Teaching objective: ' + outline.teachingObjective,
+    outline.boardNeeds?.length && 'Board needs:\n' + numbered(outline.boardNeeds),
+    outline.cameraNeeds?.length && 'Camera targets:\n' + numbered(outline.cameraNeeds),
+    outline.transition && 'Transition: ' + outline.transition,
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+}
+
+/** Build the already-approved prompt and invoke the routed model once for this attempt. */
+export async function writeWhiteboardEpisode(
+  outline: SceneOutline,
+  call: WhiteboardWriterModelCall,
+  options: WhiteboardWriterOptions,
+): Promise<ParsedWhiteboardEpisode> {
+  if (outline.type !== 'whiteboard-episode') {
+    throw new WhiteboardWriterError(
+      'WHITEBOARD_WRITER_WRONG_EPISODE',
+      '',
+      'Writer requires a whiteboard episode outline',
+    );
+  }
+  const source = options.sourceContext ?? NO_SOURCE;
+  const teachingOutline = { ...outline, contentRole: outline.teachingRole };
+  const roleGuidance = episodeGuidance(outline);
+  const narrationPoints = [...(outline.narrationBeats ?? []), ...(outline.narrationPoints ?? [])];
+  const learnerFirst = learnerFirstNarrationVars(options.learnerFirst, outline.teachingRole);
+  if (typeof learnerFirst.learnerFirstNarrationRules === 'string') {
+    learnerFirst.learnerFirstNarrationRules = learnerFirst.learnerFirstNarrationRules
+      .replaceAll('spotlighting its element id', 'using a `refer` operation at its narration cue')
+      .replaceAll('spotlight it', 'reference its live object ID with `refer` at its narration cue')
+      .replace(/\bslide\b/g, 'episode');
+  }
+  const prompt = buildPrompt(PROMPT_IDS.WHITEBOARD_EPISODE, {
+    ...buildTeachingRuleVariables(
+      teachingOutline,
+      options,
+      source,
+      options.logger ?? noopGenerationLogger,
+    ),
+    ...learnerFirst,
+    episodeId: options.episodeId,
+    title: outline.title,
+    episodeLanguage: options.language,
+    keyPoints: numbered(outline.keyPoints),
+    description: outline.description,
+    languageDirective: options.languageDirective ?? '',
+    courseContext: buildCourseContext(options.ctx),
+    hasRoleGuidance: Boolean(roleGuidance),
+    roleGuidance,
+    hasNarrationPoints: narrationPoints.length > 0,
+    narrationPointsText: numbered(narrationPoints),
+    hasPredecessorBoard: Boolean(options.predecessorBoard?.length),
+    predecessorBoard: options.predecessorBoard,
+    hasApprovedSourceAssets: Boolean(options.approvedSourceAssets?.length),
+    approvedSourceAssets: options.approvedSourceAssets,
+    hasScientificIssueReporting: options.scientificIssueReporting === true,
+  });
+  if (!prompt) {
+    throw new WhiteboardWriterError(
+      'WHITEBOARD_WRITER_PROMPT_UNAVAILABLE',
+      '',
+      'Could not load the native Writer prompt',
+    );
+  }
+  const response = await call(
+    'scene-actions',
+    prompt.system,
+    options.correctiveContext
+      ? withActionsCorrection(prompt.user, options.correctiveContext, 'JSON object')
+      : prompt.user,
+  );
+  return parseWhiteboardEpisodeResponse(response, {
+    ...options,
+    predecessorObjectIds: options.predecessorBoard?.map(({ id }) => id),
+    approvedSourceRefs: new Set(options.approvedSourceAssets?.map(({ ref }) => ref)),
+    allowedReportUnitIds: new Set(source.shownUnitIds),
+  });
+}
