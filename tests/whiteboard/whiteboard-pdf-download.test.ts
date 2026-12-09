@@ -67,7 +67,8 @@ describe('Whiteboard PDF pages', () => {
       const resources = page.node.Resources();
       const images = resources!.lookup(PDFName.of('XObject'), PDFDict);
       expect(images.entries()).toHaveLength(1);
-      const image = pdf.context.lookup(images.values()[0]!, PDFRawStream);
+      const image = pdf.context.lookup(images.values()[0]!);
+      if (!(image instanceof PDFRawStream)) throw new Error('Expected an embedded PDF image');
       return image.dict.lookup(PDFName.of('Height'), PDFNumber).asNumber();
     });
     expect(embeddedHeights).toEqual([1, 2, 3]);
