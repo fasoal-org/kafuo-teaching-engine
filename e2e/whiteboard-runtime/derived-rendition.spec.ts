@@ -267,7 +267,7 @@ test('qualifies isolated step snapshots and raster fidelity on the exact authori
   expect(requests).toEqual([]);
 });
 
-test('captures two authorized PDF steps with Arabic, a fraction and a tall board', async ({
+test('downloads two authorized PDF steps with Arabic, a fraction and a tall board', async ({
   page,
   context,
 }, testInfo) => {
@@ -286,8 +286,8 @@ test('captures two authorized PDF steps with Arabic, a fraction and a tall board
           "const vite = createRequire(createRequire(root.resolve('vitest/package.json')).resolve('vite/package.json'));",
           "const esbuild = vite('esbuild');",
           'const result = await esbuild.build({',
-          "entryPoints: ['lib/whiteboard/whiteboard-pdf-capture.ts'], bundle: true, write: false, jsx: 'automatic',",
-          "format: 'iife', globalName: 'WhiteboardPdfCapture', minify: true, target: 'es2022',",
+          "stdin: { contents: \"export { captureWhiteboardPdf } from './lib/whiteboard/whiteboard-pdf-capture'; export { downloadWhiteboardPdf } from './lib/whiteboard/whiteboard-pdf-download';\", resolveDir: process.cwd() },",
+          "bundle: true, write: false, jsx: 'automatic', format: 'iife', globalName: 'WhiteboardPdfFixture', minify: true, target: 'es2022',",
           "define: { 'process.env.NODE_ENV': '\"production\"' },",
           '});',
           'process.stdout.write(JSON.stringify({ ...getRuntimeDocument(), script: result.outputFiles[0].text }));',
@@ -296,20 +296,6 @@ test('captures two authorized PDF steps with Arabic, a fraction and a tall board
       { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 },
     ),
   ) as { html: string; sha256: string; script: string };
-  const denied: string[] = [];
-  await context.route('**/*', (route) => {
-    const url = route.request().url();
-    if (url === origin + '/')
-      return route.fulfill({
-        contentType: 'text/html',
-        body: '<!doctype html><script src="/fixture.js"></script>',
-      });
-    if (url === origin + '/fixture.js')
-      return route.fulfill({ contentType: 'text/javascript', body: bundle.script });
-    denied.push(url);
-    return route.abort();
-  });
-  await page.goto(origin + '/');
   const source = {
     formatVersion: 1,
     stageId: 'stage',
@@ -320,16 +306,39 @@ test('captures two authorized PDF steps with Arabic, a fraction and a tall board
     stepIds: delivered.program.steps.map(({ id }) => id),
     episodes: [predecessor, delivered],
   } as const;
-  const captured = await page.evaluate(
-    async ({ artifact, source }) => {
+  const learnerKey = 'local-pdf-preview';
+  const pdfReads: string[] = [];
+  const denied: string[] = [];
+  await context.route('**/*', (route) => {
+    const url = route.request().url();
+    if (url === origin + '/')
+      return route.fulfill({
+        contentType: 'text/html',
+        body: '<!doctype html><script src="/fixture.js"></script>',
+      });
+    if (url === origin + '/fixture.js')
+      return route.fulfill({ contentType: 'text/javascript', body: bundle.script });
+    if (url === origin + '/api/persistence/documents/stage/scenes/scene?whiteboardPdf=1') {
+      const headers = route.request().headers();
+      pdfReads.push(headers['x-kafuo-client-capabilities'] ?? '');
+      if (headers['x-learner-key'] !== learnerKey) return route.fulfill({ status: 404 });
+      return route.fulfill({ json: source, headers: { 'cache-control': 'private, no-store' } });
+    }
+    denied.push(url);
+    return route.abort();
+  });
+  await page.goto(origin + '/');
+  const { captured, pdf } = await page.evaluate(
+    async ({ artifact, episodeId, learnerKey }) => {
       const host = window as unknown as {
-        WhiteboardPdfCapture: typeof import('../../lib/whiteboard/whiteboard-pdf-capture');
+        WhiteboardPdfFixture: typeof import('../../lib/whiteboard/whiteboard-pdf-capture') &
+          typeof import('../../lib/whiteboard/whiteboard-pdf-download');
       };
-      const task = host.WhiteboardPdfCapture.captureWhiteboardPdf(
-        artifact,
-        source,
-        new AbortController().signal,
-      );
+      const { captureWhiteboardPdf, downloadWhiteboardPdf } = host.WhiteboardPdfFixture;
+      const result: {
+        captured?: Awaited<ReturnType<typeof captureWhiteboardPdf>>;
+        pdf?: number[];
+      } = {};
       const frames = new MutationObserver(() => {
         for (const frame of document.querySelectorAll('iframe')) {
           document.body.dataset.pdfSandbox = frame.getAttribute('sandbox') ?? '';
@@ -337,13 +346,38 @@ test('captures two authorized PDF steps with Arabic, a fraction and a tall board
       });
       frames.observe(document.body, { childList: true });
       try {
-        return await task;
+        const saved = await downloadWhiteboardPdf(
+          { stageId: 'stage', sceneId: 'scene', episodeId, learnerKey, artifact },
+          async (...args) => {
+            result.captured = await captureWhiteboardPdf(...args);
+            return result.captured;
+          },
+          new AbortController().signal,
+          {
+            readLearnerKey: () => learnerKey,
+            save: (bytes) => {
+              result.pdf = Array.from(bytes);
+            },
+          },
+        );
+        if (!saved || !result.captured || !result.pdf)
+          throw new Error('The signed PDF did not download');
+        return { captured: result.captured, pdf: result.pdf };
       } finally {
         frames.disconnect();
       }
     },
-    { artifact: { html: bundle.html, sha256: bundle.sha256 }, source },
+    {
+      artifact: { html: bundle.html, sha256: bundle.sha256 },
+      episodeId: source.episodeId,
+      learnerKey,
+    },
   );
+  expect(pdfReads).toHaveLength(2);
+  for (const capabilities of pdfReads) expect(capabilities).toContain(bundle.sha256);
+  const pdfPath = testInfo.outputPath('whiteboard.pdf');
+  writeFileSync(pdfPath, Buffer.from(pdf));
+  await testInfo.attach('signed PDF', { path: pdfPath, contentType: 'application/pdf' });
   expect(await page.locator('body').getAttribute('data-pdf-sandbox')).toBe('allow-scripts');
   expect(await page.locator('iframe').count()).toBe(0);
   expect(captured.map(({ stepId }) => stepId)).toEqual(source.stepIds);

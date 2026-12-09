@@ -66,10 +66,9 @@ export function authorizedWhiteboardPdfExport({
 
   const stepIds = program.steps.map(({ id }) => id);
   if (stepIds.some((id, index) => id !== evidence.snapshots[index]?.stepId)) return null;
-  const formatVersion = 1;
   const { episodeId } = program;
-  const projection = {
-    formatVersion,
+  const projection: Omit<WhiteboardPdfExport, 'exportDigest'> = {
+    formatVersion: 1,
     stageId,
     sceneId,
     episodeId,

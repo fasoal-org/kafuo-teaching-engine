@@ -54,9 +54,9 @@ import {
 } from '@/lib/whiteboard/whiteboard-episode-failure';
 import { WhiteboardRuntimeHost } from './WhiteboardRuntimeHost';
 import { Button } from '@/components/ui/button';
+import { captureWhiteboardPdf } from '@/lib/whiteboard/whiteboard-pdf-capture';
 import {
   downloadWhiteboardPdf,
-  type WhiteboardPdfCapture,
   type WhiteboardPdfSession,
 } from '@/lib/whiteboard/whiteboard-pdf-download';
 import {
@@ -74,7 +74,7 @@ export interface WhiteboardEpisodePlaybackContextValue {
   readonly predecessors?: readonly WhiteboardBridgeEpisode[];
   readonly followCamera?: boolean;
   readonly evidenceScope?: WhiteboardEvidenceScope;
-  readonly pdfExport?: { readonly learnerKey: string; readonly capture: WhiteboardPdfCapture };
+  readonly pdfExport?: { readonly learnerKey: string };
   readonly audio: WhiteboardWebAudio;
   readonly rate: number;
   readonly register: (player: WhiteboardWebPlayer | null) => void;
@@ -198,7 +198,6 @@ export function WhiteboardEpisodeRenderer({ scene }: { readonly scene: Whiteboar
         artifact: context.artifact,
         learnerKey: context.pdfExport.learnerKey,
       }}
-      capture={context.pdfExport.capture}
       t={controls.t}
     />
   );
@@ -236,11 +235,9 @@ export function WhiteboardEpisodeRenderer({ scene }: { readonly scene: Whiteboar
 
 function WhiteboardPdfButton({
   session,
-  capture,
   t,
 }: {
   readonly session: WhiteboardPdfSession;
-  readonly capture: WhiteboardPdfCapture;
   readonly t: ReturnType<typeof useWhiteboardPlayerControls>['t'];
 }) {
   const active = useRef<AbortController | null>(null);
@@ -252,7 +249,7 @@ function WhiteboardPdfButton({
     const request = new AbortController();
     active.current = request;
     setStatus('working');
-    const saved = await downloadWhiteboardPdf(session, capture, request.signal);
+    const saved = await downloadWhiteboardPdf(session, captureWhiteboardPdf, request.signal);
     if (request.signal.aborted) return;
     active.current = null;
     setStatus(saved ? 'idle' : 'failed');

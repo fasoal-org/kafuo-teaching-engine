@@ -37,7 +37,6 @@ import type {
   WhiteboardWebRuntimeArtifact,
 } from '@/lib/playback/whiteboard-episode-bridge';
 import type { WhiteboardEvidenceScope } from '@/lib/whiteboard/post-whiteboard-evidence';
-import type { WhiteboardPdfCapture } from '@/lib/whiteboard/whiteboard-pdf-download';
 import type { WhiteboardBridgeEpisode } from '@/packages/@openmaic/whiteboard-runtime/src/host-protocol';
 import {
   isLearnerDeliveryStage,
@@ -179,7 +178,6 @@ interface PlaybackChromeRootProps {
   readonly hideHeaderGlobalControls?: boolean;
   readonly hideHeaderCourseActions?: boolean;
   readonly onInteractivePickerChange?: (state: PlaybackInteractivePickerState | null) => void;
-  readonly pdfCapture?: WhiteboardPdfCapture;
   /** Supplied only by the trusted preview/bootstrap owner, outside the stored Scene. */
   readonly whiteboardPreview?: {
     readonly artifact?: WhiteboardWebRuntimeArtifact;
@@ -214,7 +212,6 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
       hideHeaderGlobalControls,
       hideHeaderCourseActions,
       onInteractivePickerChange,
-      pdfCapture,
       whiteboardPreview,
     },
     ref,
@@ -2577,8 +2574,8 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
       </div>
     );
     const pdfExport =
-      signedSceneId && signedArtifact && stageLearnerKeyNow && pdfCapture
-        ? { learnerKey: stageLearnerKeyNow, capture: pdfCapture }
+      signedSceneId && signedArtifact && stageLearnerKeyNow
+        ? { learnerKey: stageLearnerKeyNow }
         : undefined;
     if (!nativeRun && !pdfExport) return playbackChrome;
     return (
