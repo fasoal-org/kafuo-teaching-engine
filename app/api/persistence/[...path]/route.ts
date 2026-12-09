@@ -103,6 +103,13 @@ import {
   SCENE_REVS_RESULT_HEADER,
   type RevisionPreconditionState,
 } from '@/lib/server/teaching-package/revision-precondition-fence';
+import { teachingPackageErrorResponse } from '@/lib/server/teaching-package/route-helpers';
+import {
+  readWhiteboardEvidenceCapture,
+  saveWhiteboardRenderedEvidence,
+} from '@/lib/server/teaching-package/whiteboard-episode/rendered-evidence';
+import { whiteboardEvidenceAuthoringFence } from '@/lib/server/teaching-package/whiteboard-episode/authoring-evidence-fence';
+import { WHITEBOARD_EVIDENCE_CONTENT_TYPE } from '@/lib/whiteboard/whiteboard-evidence-capture';
 import type { Queryable } from '@openmaic/storage/document/pg';
 
 export const runtime = 'nodejs';
@@ -210,6 +217,7 @@ async function createPersistenceHandler(
     poolFactory,
   );
   const stageGuard = teachingPackageStageGuardFence();
+  const evidenceFence = access === 'allow' ? whiteboardEvidenceAuthoringFence() : undefined;
   const documentStore = createOwnerBoundDocumentStore({
     pool,
     ownerId,
@@ -235,12 +243,14 @@ async function createPersistenceHandler(
       if (phase === 'after') {
         await authorityFence?.(queryable, operation, phase);
         await boardFence?.(queryable, operation, phase);
+        await evidenceFence?.(queryable, operation, phase);
       }
       await revisionFence?.(queryable, operation, phase);
       await stageGuard(queryable, operation, phase);
       if (phase === 'before') {
         await authorityFence?.(queryable, operation, phase);
         await boardFence?.(queryable, operation, phase);
+        await evidenceFence?.(queryable, operation, phase);
       }
     },
   });
@@ -724,6 +734,43 @@ export async function handlePersistenceRequest(
 
   return withRequestOwnerId(request, async (ownerId, responseHeaders) => {
     try {
+      const mediaType = request.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase();
+      if (mediaType === WHITEBOARD_EVIDENCE_CONTENT_TYPE) {
+        const target = revisionPreconditionTarget(request.method, path);
+        if (target?.kind !== 'scene' || target.method !== 'PUT' ||
+            !grantEvaluation.covered || grantEvaluation.mode !== 'documents') {
+          return new Response('Not found', { status: 404 });
+        }
+        let response: Response;
+        if (grantEvaluation.grant.stageId !== target.stageId) {
+          return new Response('Not found', { status: 404 });
+        }
+        if (grantEvaluation.refusal) {
+          response = refusalResponse(grantEvaluation.refusal);
+        } else {
+          try {
+            const { grant } = grantEvaluation;
+            if (grant.capability !== 'write' || grant.purpose === 'preview' || grant.purpose === 'learner') {
+              throw new TeachingPackageError('READ_ONLY_GRANT', 'An authoring write grant is required');
+            }
+            const { pool } = await getServerPersistenceProvider(connectionString, deps.poolFactory);
+            const evidence = await readWhiteboardEvidenceCapture(request);
+            const result = await saveWhiteboardRenderedEvidence(pool, grant, target.sceneId, evidence);
+            response = Response.json(result, {
+              headers: {
+                'Cache-Control': 'private, no-store',
+                [SCENE_REVS_RESULT_HEADER]: encodeSceneRevs({ [target.sceneId]: result.sceneRev }),
+              },
+            });
+          } catch (error) {
+            const refusal = teachingPackageErrorResponse(error);
+            if (!refusal) throw error;
+            response = refusal;
+          }
+        }
+        for (const [name, value] of responseHeaders.entries()) response.headers.append(name, value);
+        return response;
+      }
       const action = parseDocumentAction(request.method, path);
       // Delegation to the service owner exists only inside this request, and
       // only when a grant covered it; the service owner is never persisted in

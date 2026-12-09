@@ -1,8 +1,9 @@
+import { randomUUID } from 'node:crypto';
 import { PGlite } from '@electric-sql/pglite';
 import type { WhiteboardEpisodeContent, WhiteboardProgram } from '@openmaic/dsl';
 import { readStageFreshnessManifest } from '@openmaic/storage';
 import type { ConnectableQueryable } from '@openmaic/storage/server/reference';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { AppStage } from '@/lib/document-store/persistence-types';
 import { validateAppScene, validateAppStage } from '@/lib/document-store/validators';
@@ -36,6 +37,13 @@ import {
   whiteboardEvidenceDeliveryDigest,
 } from '@/lib/whiteboard/whiteboard-evidence-capture';
 import { whiteboardRuntimeMessage } from '@/packages/@openmaic/whiteboard-runtime/src/host-protocol';
+import {
+  buildEditorGrantPayload,
+  grantCookieValueForRedeem,
+  TEACHING_PACKAGE_GRANT_COOKIE,
+} from '@/lib/server/teaching-package/editor-grant';
+import { WHITEBOARD_EVIDENCE_CONTENT_TYPE } from '@/lib/whiteboard/whiteboard-evidence-capture';
+import { useDisposableGrantSecret } from '../../e2e/fixtures/signed-grants';
 import { ensureDocumentSchema, ensureStageMetaSchema } from './helpers';
 import { makeDocument, makeSlideScene } from '../agent-runtime/_stage-fixtures';
 
@@ -457,5 +465,45 @@ describe('native authoring rendered evidence and freshness', () => {
         scenes: async () => legacy,
       }),
     ).toEqual([]);
+  });
+  it('routes capture through the exact authoring PUT with the signed write grant and refuses learner or preview grants', async () => {
+    const secret = useDisposableGrantSecret();
+    vi.stubEnv('DATABASE_URL', 'postgres://whiteboard-evidence-' + randomUUID());
+    vi.stubEnv('ASSET_S3_BUCKET', '');
+    try {
+      const { handlePersistenceRequest } = await import('@/app/api/persistence/[...path]/route');
+      const proof = await capture();
+      const request = (purpose: 'edit' | 'preview' | 'learner') => {
+        const { token } = buildEditorGrantPayload({
+          ...grant,
+          purpose,
+          capability: purpose === 'edit' ? 'write' : 'read',
+        });
+        const cookie = grantCookieValueForRedeem(new Headers(), token, stageId);
+        return handlePersistenceRequest(
+          new Request(`http://localhost/api/persistence/documents/${stageId}/scenes/${target.id}`, {
+            method: 'PUT',
+            body: JSON.stringify(proof),
+            headers: {
+              'Content-Type': WHITEBOARD_EVIDENCE_CONTENT_TYPE,
+              cookie: TEACHING_PACKAGE_GRANT_COOKIE + '=' + encodeURIComponent(cookie),
+            },
+          }),
+          { poolFactory: () => pool as never },
+        );
+      };
+      for (const purpose of ['learner', 'preview'] as const) {
+        expect((await request(purpose)).status).toBe(403);
+        expect(await fresh()).toBeNull();
+      }
+      const saved = await request('edit');
+      expect(saved.status).toBe(200);
+      expect(saved.headers.get('x-tp-scene-revs-result')).toBeTruthy();
+      expect(await fresh()).toBeTruthy();
+      expect((await request('edit')).status).toBe(409);
+    } finally {
+      vi.unstubAllEnvs();
+      secret.restore();
+    }
   });
 });
