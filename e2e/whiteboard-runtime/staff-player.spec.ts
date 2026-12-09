@@ -140,6 +140,124 @@ function playedAudio(page: Page) {
   );
 }
 
+const playerLanguageKey = 'whiteboard-player-ui-locale';
+
+test('switches only native controls and remembers the language across stage changes and reload', async ({
+  page,
+}) => {
+  await page.addInitScript((key) => {
+    if (window !== window.top) return;
+    if (!localStorage.getItem(key)) localStorage.setItem(key, 'not-a-player-language');
+  }, playerLanguageKey);
+  const denied = await openFixture(page, undefined, 0);
+  const host = previewHost(page);
+  const ink = previewInk(page);
+  const frameDocument = page.frameLocator('iframe').locator('html');
+  const english = page.getByRole('combobox', { name: 'Controls language' });
+  await expect(english).toHaveValue('en-US');
+  await expect(english.locator('option')).toHaveText(['简体中文', 'English', 'العربية']);
+  await expect(host).toHaveAttribute('data-whiteboard-host', 'ready');
+  await frameDocument.evaluate((element) => {
+    element.dataset.languageCheck = 'same-document';
+  });
+
+  await page.getByRole('button', { name: 'Play', exact: true }).click();
+  await expect(ink.locator('[data-id="axis"]')).toHaveCount(1);
+  await page.getByRole('button', { name: 'Pause', exact: true }).click();
+  const audioTime = () =>
+    page.evaluate(
+      () => (window as unknown as { fixtureMedia: HTMLAudioElement }).fixtureMedia.currentTime,
+    );
+  const pausedAt = await audioTime();
+  const pausedInk = await ink.innerHTML();
+  expect(pausedAt).toBeGreaterThan(0);
+
+  await english.selectOption('ar-SA');
+  const arabic = page.getByRole('combobox', { name: 'لغة أدوات التحكم' });
+  await expect(arabic).toHaveValue('ar-SA');
+  await expect(page.locator('[lang="ar-SA"]').filter({ has: arabic })).toHaveAttribute(
+    'dir',
+    'rtl',
+  );
+  await expect(page.locator('iframe')).toHaveAttribute('title', 'سبورة الشرح');
+  await expect(page.locator('html')).toHaveAttribute('lang', 'en-US');
+  await expect(frameDocument).toHaveAttribute('lang', 'en');
+  await expect(frameDocument).toHaveAttribute('data-language-check', 'same-document');
+  await expect(page.locator('body')).toHaveAttribute(
+    'data-speech',
+    'Draw the axis and its temporary mark.',
+  );
+  expect(await audioTime()).toBe(pausedAt);
+  expect(await ink.innerHTML()).toBe(pausedInk);
+  expect(await playedAudio(page)).toEqual(['local-episode-1']);
+
+  await arabic.selectOption('zh-CN');
+  const chinese = page.getByRole('combobox', { name: '控件语言' });
+  await expect(chinese).toHaveValue('zh-CN');
+  await expect(page.locator('iframe')).toHaveAttribute('title', '教学白板');
+  await selectPreview(page, 1, 'language-test-stage');
+  await expect(chinese).toHaveValue('zh-CN');
+  await expect(host).toHaveAttribute('data-whiteboard-host', 'ready');
+  await expect(page.getByRole('button', { name: '播放', exact: true })).toBeVisible();
+  expect(await playedAudio(page)).toEqual(['local-episode-1']);
+
+  await page.reload();
+  const { html, sha256 } = fixtureBundle();
+  await page.evaluate(
+    (artifact) => {
+      const fixture = window as unknown as {
+        mountContinuousWhiteboardFixture(
+          artifact: { html: string; sha256: string },
+          index: number,
+        ): void;
+      };
+      fixture.mountContinuousWhiteboardFixture(artifact, 1);
+    },
+    { html, sha256 },
+  );
+  await expect(chinese).toHaveValue('zh-CN');
+  await expect(host).toHaveAttribute('data-whiteboard-host', 'ready');
+  await expect(page.locator('html')).toHaveAttribute('lang', 'en-US');
+  expect(
+    await page.evaluate(
+      ({ key }) => ({
+        app: localStorage.getItem('locale'),
+        player: localStorage.getItem(key),
+      }),
+      { key: playerLanguageKey },
+    ),
+  ).toEqual({ app: 'en-US', player: 'zh-CN' });
+  expect(await playedAudio(page)).toEqual([]);
+  expect(denied).toEqual([]);
+});
+
+test('uses the inherited controls language when preference storage is unavailable', async ({
+  page,
+}) => {
+  await page.addInitScript((key) => {
+    if (window !== window.top) return;
+    const { getItem, setItem } = Storage.prototype;
+    Storage.prototype.getItem = function (name) {
+      if (name === key) throw new Error('Blocked player preference');
+      return getItem.call(this, name);
+    };
+    Storage.prototype.setItem = function (name, value) {
+      if (name === key) throw new Error('Blocked player preference');
+      setItem.call(this, name, value);
+    };
+  }, playerLanguageKey);
+
+  const denied = await openFixture(page, 'digest');
+  const fallback = page.getByRole('combobox', { name: 'Controls language' });
+  await expect(fallback).toHaveValue('en-US');
+  await expect(page.getByRole('status')).toHaveText('The whiteboard is unavailable.');
+  await fallback.selectOption('ar-SA');
+  await expect(page.getByRole('combobox', { name: 'لغة أدوات التحكم' })).toHaveValue('ar-SA');
+  await expect(page.getByRole('status')).toHaveText('السبورة غير متاحة.');
+  expect(await playedAudio(page)).toEqual([]);
+  expect(denied).toEqual([]);
+});
+
 test('preserves one board across three native previews and rebuilds the same episode-three prefix on reload', async ({
   page,
 }) => {

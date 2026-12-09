@@ -10,6 +10,7 @@ import {
   useState,
 } from 'react';
 import { useReducedMotion } from 'motion/react';
+import { useTranslation } from 'react-i18next';
 import { isWhiteboardEpisodeContent, WHITEBOARD_EPISODE_FORMAT_VERSION } from '@openmaic/dsl';
 import type { Scene } from '@/lib/types/stage';
 import {
@@ -28,7 +29,13 @@ import {
   type WhiteboardHostMessage,
 } from '@/packages/@openmaic/whiteboard-runtime/src/host-protocol';
 import { useI18n } from '@/lib/hooks/use-i18n';
-import { localeDirection } from '@/lib/i18n/locales';
+import { localeDirection, supportedLocales } from '@/lib/i18n';
+import {
+  isWhiteboardPlayerLanguage,
+  resolveWhiteboardPlayerLanguage,
+  WHITEBOARD_PLAYER_LANGUAGE_KEY,
+  type WhiteboardPlayerLanguage,
+} from '@/packages/@openmaic/whiteboard-runtime/src/ui-language';
 import {
   postWhiteboardEvidence,
   type WhiteboardEvidenceScope,
@@ -84,8 +91,42 @@ export function whiteboardEpisodeForWeb(
   return load?.kind === 'load' ? (load.episodes[0] ?? null) : null;
 }
 
+const playerLanguageOptions = supportedLocales.filter(({ code }) =>
+  isWhiteboardPlayerLanguage(code),
+);
+
+function useWhiteboardPlayerControls() {
+  const { t: appText, locale: appLocale } = useI18n();
+  const [preference, setPreference] = useState<WhiteboardPlayerLanguage | null>(null);
+  useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem(WHITEBOARD_PLAYER_LANGUAGE_KEY);
+      if (isWhiteboardPlayerLanguage(saved)) setPreference(saved);
+    } catch {
+      // The selector can still be used for this player when storage is unavailable.
+    }
+  }, []);
+
+  const language = resolveWhiteboardPlayerLanguage(preference, appLocale);
+  const { t, ready } = useTranslation(undefined, { lng: language, useSuspense: false });
+  return {
+    language,
+    displayLocale: ready ? language : appLocale,
+    t: ready ? t : appText,
+    select(value: string) {
+      if (!isWhiteboardPlayerLanguage(value)) return;
+      setPreference(value);
+      try {
+        window.localStorage.setItem(WHITEBOARD_PLAYER_LANGUAGE_KEY, value);
+      } catch {
+        // Keep the in-memory selection.
+      }
+    },
+  };
+}
+
 export function WhiteboardEpisodeRenderer({ scene }: { readonly scene: WhiteboardEpisodeScene }) {
-  const { t, locale } = useI18n();
+  const controls = useWhiteboardPlayerControls();
   const context = useContext(WhiteboardEpisodePlaybackContext);
   const episode = useMemo(
     () => whiteboardEpisodeForWeb(scene, context?.run),
@@ -116,8 +157,12 @@ export function WhiteboardEpisodeRenderer({ scene }: { readonly scene: Whiteboar
       episode &&
       episode.program.steps.every(({ ops, sentences }) => !ops.length && !sentences.length);
     return (
-      <div role="status">
-        {t(empty ? 'whiteboard.episodeEmpty' : 'whiteboard.episodeUnavailable')}
+      <div
+        role="status"
+        lang={controls.displayLocale}
+        dir={localeDirection(controls.displayLocale)}
+      >
+        {controls.t(empty ? 'whiteboard.episodeEmpty' : 'whiteboard.episodeUnavailable')}
       </div>
     );
   }
@@ -133,7 +178,7 @@ export function WhiteboardEpisodeRenderer({ scene }: { readonly scene: Whiteboar
           ? context.evidenceScope
           : undefined
       }
-      rtl={localeDirection(locale) === 'rtl'}
+      controls={controls}
     />
   );
 }
@@ -143,15 +188,15 @@ function EpisodePlayer({
   episode,
   failureScope,
   evidenceScope,
-  rtl,
+  controls,
 }: {
   readonly context: WhiteboardEpisodePlaybackContextValue;
   readonly episode: WhiteboardBridgeEpisode;
   readonly failureScope: WhiteboardEpisodeFailureScope;
   readonly evidenceScope?: WhiteboardEvidenceScope;
-  readonly rtl: boolean;
+  readonly controls: ReturnType<typeof useWhiteboardPlayerControls>;
 }) {
-  const { t } = useI18n();
+  const { t, displayLocale } = controls;
   const transport = useRef<((message: WhiteboardHostMessage) => void) | null>(null);
   const latest = useRef(context);
   useLayoutEffect(() => {
@@ -205,11 +250,12 @@ function EpisodePlayer({
     player.current?.playPause();
   };
   return (
-    <div className="flex h-full flex-col" dir={rtl ? 'rtl' : 'ltr'}>
+    <div className="flex h-full flex-col" lang={displayLocale} dir={localeDirection(displayLocale)}>
       {context.artifact ? (
         <WhiteboardRuntimeHost
           key={context.artifact.sha256}
           artifact={context.artifact}
+          t={t}
           episode={episode}
           predecessors={context.predecessors}
           failureScope={failureScope}
@@ -299,6 +345,20 @@ function EpisodePlayer({
             }}
           />
           {t('whiteboard.episodeAuto')}
+        </label>
+        <label className="flex items-center gap-1 text-sm">
+          {t('whiteboard.episodeControlLanguage')}
+          <select
+            className="rounded border bg-background px-2 py-1"
+            value={controls.language}
+            onChange={(event) => controls.select(event.currentTarget.value)}
+          >
+            {playerLanguageOptions.map(({ code, label }) => (
+              <option key={code} value={code} lang={code}>
+                {label}
+              </option>
+            ))}
+          </select>
         </label>
         {context.followCamera && mode === 'paused' && view.maxTop > 0 && (
           <label className="flex items-center gap-2 text-sm">

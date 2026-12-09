@@ -965,6 +965,7 @@
     "episodeRestart": "Restart",
     "episodeFinish": "Finished board",
     "episodeAuto": "Auto-advance",
+    "episodeControlLanguage": "Controls language",
     "episodeExplore": "Explore the board",
     "title": "Interactive Whiteboard",
     "open": "Open Whiteboard",

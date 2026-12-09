@@ -11,7 +11,6 @@ import {
 } from '@/packages/@openmaic/whiteboard-runtime/src/host-protocol';
 import type { WhiteboardWebRuntimeArtifact } from '@/lib/playback/whiteboard-episode-bridge';
 import type { WhiteboardEvidenceReply } from '@/lib/whiteboard/whiteboard-evidence-capture';
-import { useI18n } from '@/lib/hooks/use-i18n';
 import {
   reportWhiteboardEpisodeFailure,
   whiteboardRuntimeFailure,
@@ -74,6 +73,7 @@ export interface WhiteboardRuntimeEvidenceCapture {
 
 interface WhiteboardRuntimeHostProps {
   readonly artifact: WhiteboardWebRuntimeArtifact;
+  readonly t: (key: string) => string;
   readonly episode: WhiteboardBridgeEpisode;
   readonly predecessors?: readonly WhiteboardBridgeEpisode[];
   readonly failureScope: WhiteboardEpisodeFailureScope;
@@ -117,8 +117,7 @@ interface PreviewDelivery {
 }
 
 export function WhiteboardRuntimeHost(props: WhiteboardRuntimeHostProps) {
-  const { artifact, episode, predecessors } = props;
-  const { t } = useI18n();
+  const { artifact, episode, predecessors, t } = props;
   const { html: artifactHtml, sha256 } = artifact;
   const [verified, setVerified] = useState<{
     html: string;
