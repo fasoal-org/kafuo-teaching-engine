@@ -1,0 +1,223 @@
+--- a/player/index.html
++++ b/player/index.html
+@@ -262,9 +262,11 @@
+ const CANCEL={cancel:true};
+ let CAP=null;   // frame-capture mode: used to render the README animations deterministically
+ const frame=()=>new Promise(r=>requestAnimationFrame(r));
+-async function anim(ms,fn,tok){
++let HOST_CLOCK=null;
++async function anim(ms,fn,tok,timing){
+   if(INSTANT){fn(1);return;}
+   if(CAP){const n=Math.max(1,Math.round(ms/CAP.dt));for(let i=1;i<=n;i++){fn(i/n);await CAP.frame();if(tok!==TOKEN)throw CANCEL;}return;}
++  if(timing)return HOST_CLOCK.clock.runAnim({ms,window:timing,fn,isCancelled:()=>tok!==TOKEN,cancelError:CANCEL,nextFrame:frame});
+   let el=0,last=performance.now();
+   fn(0);
+   while(el<ms){
+@@ -280,28 +282,29 @@
+ function pen(x,y,col){const p=$('#pen');p.style.display='';p.setAttribute('transform',`translate(${x},${y})`);p.querySelectorAll('rect,circle').forEach(e=>e.setAttribute('fill',col));}
+ const hidePen=()=>{$('#pen').style.display='none';};
+
+-async function reveal(o,tok){
++async function reveal(o,tok,timing){
+   if(INSTANT)return;
+   const col=COLORS[o.spec.color||'ink'];
+   for(const t of o.texts){
+     const b=t._bb,cjk=/[㐀-鿿]/.test(t.textContent);
+     const ms=Math.max(280,t.textContent.length*(cjk?110:62));
+-    await anim(ms,k=>{t._clipRect.setAttribute('width',(b.width+8)*k);pen(b.x+b.width*k,b.y+b.height*0.72,col);},tok);
++    await anim(ms,k=>{if(timing&&!o.g.isConnected)return;t._clipRect.setAttribute('width',(b.width+8)*k);pen(b.x+b.width*k,b.y+b.height*0.72,col);},tok,timing);
+     t.removeAttribute('clip-path');t._clipEl.remove();
+   }
+   for(const s of o.strokes){
+     if(s.len<=0)continue;
+     if(s.dash){
+-      await anim(450,k=>{s.el.style.opacity=k;const q=s.el.getPointAtLength(s.len*k);pen(q.x,q.y,s.col);},tok);
++      await anim(450,k=>{if(timing&&!o.g.isConnected)return;s.el.style.opacity=k;const q=s.el.getPointAtLength(s.len*k);pen(q.x,q.y,s.col);},tok,timing);
+     }else{
+       await anim(Math.min(2200,Math.max(260,s.len*1.7)),k=>{
++        if(timing&&!o.g.isConnected)return;
+         s.el.setAttribute('stroke-dashoffset',(s.len+2)*(1-k));
+         const q=s.el.getPointAtLength(s.len*k);pen(q.x,q.y,s.col);
+-      },tok);
++      },tok,timing);
+       s.el.removeAttribute('stroke-dasharray');s.el.removeAttribute('stroke-dashoffset');
+     }
+     s.heads.forEach(h=>h.setAttribute('opacity',1));
+-    if(s.fillEl)await anim(300,k=>s.fillEl.setAttribute('fill-opacity',0.2*k),tok);
++    if(s.fillEl)await anim(300,k=>s.fillEl.setAttribute('fill-opacity',0.2*k),tok,timing);
+   }
+   hidePen();
+ }
+@@ -310,25 +313,28 @@
+ const objs=new Map();
+ function resetBoard(){
+   TOKEN++;runningFlag=false;inStep=false;finished=false;stepOnce=false;
++  HOST_CLOCK?.clock.notify();
+   layer.innerHTML='';defs.innerHTML='';objs.clear();hidePen();resetWidgets();
+ }
+-async function doErase(op,tok){
++async function doErase(op,tok,timing){
+   const tg=eraseTargets(op,objs);
+   let flash=null;
+   if(op.region&&!INSTANT)flash=mk('rect',{x:op.region.x,y:op.region.y,width:op.region.w,height:op.region.h,fill:'#7aa7ff','fill-opacity':.15,stroke:'#7aa7ff','stroke-dasharray':'8 6','stroke-width':3},layer);
+-  await anim(500,k=>tg.forEach(o=>{o.g.style.opacity=1-k;}),tok);
++  await anim(500,k=>tg.forEach(o=>{o.g.style.opacity=1-k;}),tok,timing);
++  if(timing&&tok!==TOKEN)throw CANCEL;
+   tg.forEach(o=>{o.g.remove();objs.delete(o.id);});
+   if(flash)flash.remove();
+ }
+-async function doOp(op,step,tok){
++async function doOp(op,step,tok,timing){
++  if(tok!==TOKEN)throw CANCEL;
+   const err=validateOp(op);
+   if(err){console.warn('skipping invalid op:',err,op);return;}
+-  if(op.op==='erase'){await doErase(op,tok);return;}
+-  if(op.op==='widget'){await doWidget(op,step,tok);return;}
++  if(op.op==='erase'){await doErase(op,tok,timing);return;}
++  if(op.op==='widget'){await doWidget(op,step,tok,timing);return;}
+   if(objs.has(op.id)){console.warn('duplicate id, skipped:',op.id);return;}
+   const o=build(op,layer,step,!INSTANT);
+   objs.set(op.id,o);
+-  await reveal(o,tok);
++  await reveal(o,tok,timing);
+ }
+ function getState(){
+   return {
+@@ -703,6 +709,8 @@
+ }
+ async function loadEpisodes(episodes){
+   HOST_EPISODES=episodes.slice();
++  HOST_CLOCK?.clock.setTimelines(HOST_EPISODES);
++  HOST_CLOCK?.clock.reset();
+   HOST_SCRIPTS.clear();
+   INDEX=[];
+   DRAWN_STEP=-1;
+@@ -727,6 +735,7 @@
+ async function seekTo(episodeId,sentenceId){
+   if(!S)throw new Error('No episodes loaded');
+   const loc=locateSentence(episodeId,sentenceId);
++  HOST_CLOCK?.clock.reset(episodeId);
+   resetBoard();
+   cursor=0;
+   DRAWN_STEP=-1;
+@@ -754,17 +763,35 @@
+   const loc=locateSentence(episodeId,sentenceId);
+   const st=S.steps[loc.stepIdx],sents=st.sentences||[],ops=st.ops||[];
+   if(DRAWN_STEP!==loc.stepIdx){DRAWN_STEP=loc.stepIdx;DRAWN_OPS.clear();}
+-  const tok=TOKEN,prevInstant=INSTANT;
++  const tok=TOKEN,prevInstant=INSTANT,pending=[];
+   inStep=true;
+   if(reducedMotion||REDUCED_MOTION)INSTANT=true;
+   try{
+     for(let oi=0;oi<ops.length;oi++){
+       if(DRAWN_OPS.has(oi))continue;
+       if(opSentenceId(st,oi,loc.ep.timeline)===sentenceId){
++        const window=!CAP&&HOST_CLOCK?.clock.getOpWindow(episodeId,st.id,oi);
++        if(window&&window.sentenceId===sentenceId){
++          const op=ops[oi];
++          await HOST_CLOCK.clock.waitUntil(window.startMs,()=>tok!==TOKEN,CANCEL,frame);
++          DRAWN_OPS.add(oi);
++          if(INSTANT){
++            await doOp(op,loc.stepIdx+1,tok);
++          }else{
++            const timing=HOST_CLOCK.scale(window,HOST_CLOCK.estimate(op),speed);
++            const drawing=doOp(op,loc.stepIdx+1,tok,timing);
++            // Attach a handler now while the loop waits for other start times.
++            void drawing.catch(()=>{});
++            pending.push(drawing);
++          }
++          continue;
++        }
+         DRAWN_OPS.add(oi);
+         await doOp(ops[oi],loc.stepIdx+1,tok);
+       }
+     }
++    if(pending.length)await Promise.all(pending);
++    if(tok!==TOKEN)throw CANCEL;
+     if(loc.sentIdx===sents.length-1){
+       cursor=Math.max(cursor,loc.stepIdx+1);
+       DRAWN_OPS.clear();DRAWN_STEP=-1;
+@@ -867,8 +894,11 @@
+ setLoading(false);
+ window.__ready=true;
+ window.__wb={loadEntry,lintAll,getState,loadSteps,boardSVG,prepareBoard,lintSim,loadEpisodes,seekTo,playSentence,stepTo,collectEvidence,
+-  setPaused:(flag)=>{paused=!!flag;syncBtn();},
+-  setSpeed:(rate)=>{speed=rate;},
++  setClockDriver:(clock,scale,estimate)=>{HOST_CLOCK={clock,scale,estimate};},
++  syncClock:(episodeId,episodeTimeMs)=>{HOST_CLOCK?.clock.sync(episodeId,episodeTimeMs);},
++  cancelPlayback:()=>{TOKEN++;HOST_CLOCK?.clock.reset();},
++  setPaused:(flag)=>{paused=!!flag;HOST_CLOCK?.clock.setPaused(paused);syncBtn();},
++  setSpeed:(rate)=>{speed=rate;HOST_CLOCK?.clock.setRate(rate);},
+   setReducedMotion:(flag)=>{REDUCED_MOTION=!!flag;},
+   setView:(top,height)=>{VIEW_BAND={top,height};},
+   getBoardHeight:()=>BOARD_HEIGHT,
+@@ -878,6 +908,7 @@
+   get view(){return {...VIEW_BAND};},get reducedMotion(){return REDUCED_MOTION;},
+   get error(){return LOAD_ERROR;},get playback(){return {cursor,paused,running:runningFlag,speed};},get ready(){return !!window.__ready;}};
+ </script>
++<script src="kafuo-clock.js"></script>
+ <script src="kafuo-bridge.js"></script>
+ </body>
+ </html>
+--- a/player/widgets/runtime.js
++++ b/player/widgets/runtime.js
+@@ -38,21 +38,26 @@
+   if(a&&b&&typeof a.x==='number'&&typeof b.x==='number')return {x:a.x+(b.x-a.x)*k,y:a.y+(b.y-a.y)*k};
+   return k>=1?b:a;
+ }
+-async function syncWidget(w,p,step,opts,tok){
++async function syncWidget(w,p,step,opts,tok,timing){
+   const def=WIDGETS[w.kind],r=def.expand(p),seen=new Set();
+   for(const raw of r.ops){
++    if(timing&&tok!==TOKEN)throw CANCEL;
+     const op={...raw,id:w.id+'.'+raw.id};seen.add(op.id);
+     const err=validateOp(op);
+     if(err){console.warn('widget op skipped:',err,op);continue;}
+     const cur=objs.get(op.id);
+     if(!cur){
+       const o=build(op,layer,step,!!opts.reveal&&!INSTANT);o.widget=w.id;objs.set(op.id,o);w.ids.add(op.id);
+-      if(opts.reveal&&!INSTANT){await reveal(o,tok);await wait(160,tok);}
++      if(opts.reveal&&!INSTANT){
++        await reveal(o,tok,timing);
++        if(timing)await anim(160,()=>{},tok,timing);else await wait(160,tok);
++      }
+     }else if(JSON.stringify(cur.spec)!==JSON.stringify(op)){
+       const o=build(op,layer,cur.step,false);o.widget=w.id;
+       layer.insertBefore(o.g,cur.g);cur.g.remove();objs.set(op.id,o);
+     }
+   }
++  if(timing&&tok!==TOKEN)throw CANCEL;
+   for(const id of [...w.ids])if(!seen.has(id)){const o=objs.get(id);if(o)o.g.remove();objs.delete(id);w.ids.delete(id);}
+   w.params=p;w.handles=r.handles||[];
+ }
+@@ -61,14 +66,14 @@
+   const t0=performance.now();fn(0);
+   for(;;){await frame();if(tok!==TOKEN)throw CANCEL;const k=Math.min(1,(performance.now()-t0)/ms);fn(k);if(k>=1)return;}
+ }
+-async function morph(w,to,step,tok,ms,free){
++async function morph(w,to,step,tok,ms,free,timing){
+   const def=WIDGETS[w.kind],from=w.params,run=free?tween:anim;
+   const keys=(def.animate||[]).filter(k=>JSON.stringify(from[k])!==JSON.stringify(to[k])&&from[k]!==undefined&&to[k]!==undefined);
+   if(keys.length&&w.ids.size&&!INSTANT){
+-    await run(ms||700,k=>{const p={...to};keys.forEach(key=>{p[key]=lerpParam(def,key,from[key],to[key],k);});syncWidget(w,p,step,{reveal:false},tok);},tok);
++    await run(ms||700,k=>{const p={...to};keys.forEach(key=>{p[key]=lerpParam(def,key,from[key],to[key],k);});syncWidget(w,p,step,{reveal:false},tok,timing);},tok,timing);
+   }
+ }
+-async function doWidget(op,step,tok){
++async function doWidget(op,step,tok,timing){
+   const def=WIDGETS[op.kind];
+   let w=widgets.get(op.id);
+   if(!w){w={id:op.id,kind:op.kind,params:{...def.defaults},ids:new Set(),handles:[],step};widgets.set(op.id,w);}
+@@ -76,8 +81,10 @@
+   const fb=document.getElementById('fb');if(fb){fb.textContent='';fb.className='';}
+   let to={...w.params,...(op.params||{})};
+   if(def.normalize)to=def.normalize(to,op.params||{});   // e.g. named positions → numbers, a new question resets the old answer
+-  await morph(w,to,step,tok);
+-  await syncWidget(w,to,step,{reveal:true},tok);
++  await morph(w,to,step,tok,undefined,undefined,timing);
++  if(timing&&tok!==TOKEN)throw CANCEL;
++  await syncWidget(w,to,step,{reveal:true},tok,timing);
++  if(timing&&tok!==TOKEN)throw CANCEL;
+   renderHandles();
+   // a question waits for the student: reuse the "pause after this step" mechanism; the student resumes after reading the feedback
+   if(to.ask&&!to.answered&&runningFlag&&!INSTANT)stepOnce=true;

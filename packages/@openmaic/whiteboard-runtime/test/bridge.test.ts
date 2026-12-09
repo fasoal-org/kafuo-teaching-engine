@@ -297,6 +297,98 @@ describe('createWhiteboardBridge', () => {
     await bridge.receive(whiteboardHostMessage('request-state', { requestId: 'after-dispose' }));
     expect(sent).toHaveLength(countBefore);
   });
+
+  it('delivers the matching clock and playback controls while a sentence is still drawing', async () => {
+    const { adapter } = makeFakeRuntime();
+    adapter.syncClock = vi.fn();
+    let finish!: () => void;
+    adapter.playSentence = vi.fn(
+      () =>
+        new Promise<{ height: number }>((resolve) => {
+          finish = () => resolve({ height: 900 });
+        }),
+    );
+    const bridge = createWhiteboardBridge(adapter, { send: () => {} });
+    await bridge.receive(whiteboardHostMessage('load', { episodes: [EPISODE] }));
+
+    const drawing = bridge.receive(
+      whiteboardHostMessage('sentence', {
+        episodeId: 'ep-1',
+        sentenceId: 's-1',
+        episodeTimeMs: 100,
+      }),
+    );
+    await Promise.resolve();
+    await bridge.receive(
+      whiteboardHostMessage('clock', { episodeId: 'foreign', episodeTimeMs: 300 }),
+    );
+    await bridge.receive(whiteboardHostMessage('clock', { episodeId: 'ep-1', episodeTimeMs: 250 }));
+    await bridge.receive(whiteboardHostMessage('pause', {}));
+    await bridge.receive(whiteboardHostMessage('rate', { rate: 0.75 }));
+    await bridge.receive(whiteboardHostMessage('resume', {}));
+
+    expect(vi.mocked(adapter.syncClock).mock.calls).toEqual([
+      ['ep-1', 100],
+      ['ep-1', 250],
+    ]);
+    expect(vi.mocked(adapter.setPaused).mock.calls).toEqual([[true], [false]]);
+    expect(adapter.setSpeed).toHaveBeenCalledWith(0.75);
+    finish();
+    await drawing;
+  });
+
+  it('cancels an active sentence on seek, drops queued stale sentences and acknowledges only the seek', async () => {
+    const { adapter } = makeFakeRuntime();
+    const sent: WhiteboardRuntimeMessage[] = [];
+    let interrupt!: () => void;
+    adapter.playSentence = vi.fn(
+      () =>
+        new Promise<{ height: number }>((_, reject) => {
+          interrupt = () => reject(new Error('cancelled'));
+        }),
+    );
+    const bridge = createWhiteboardBridge(adapter, { send: (message) => sent.push(message) });
+    await bridge.receive(whiteboardHostMessage('load', { episodes: [EPISODE] }));
+    adapter.cancelPlayback = vi.fn(() => interrupt());
+    const sentence = whiteboardHostMessage('sentence', {
+      episodeId: 'ep-1',
+      sentenceId: 's-1',
+      episodeTimeMs: 100,
+    });
+    const drawing = bridge.receive(sentence);
+    const stale = bridge.receive(sentence);
+    await Promise.resolve();
+    await bridge.receive(whiteboardHostMessage('seek', { episodeId: 'ep-1', sentenceId: null }));
+    await Promise.all([drawing, stale]);
+
+    expect(adapter.cancelPlayback).toHaveBeenCalledOnce();
+    expect(adapter.playSentence).toHaveBeenCalledOnce();
+    expect(sent.filter(({ kind }) => kind === 'painted' || kind === 'error')).toEqual([
+      { channel: 'kafuo-whiteboard', v: 1, kind: 'painted', episodeId: 'ep-1', sentenceId: null },
+    ]);
+  });
+
+  it('drops a pre-seek sentence queued behind a load that has yet to finish', async () => {
+    const { adapter } = makeFakeRuntime();
+    const bridge = createWhiteboardBridge(adapter, { send: () => {} });
+    const loading = bridge.receive(whiteboardHostMessage('load', { episodes: [EPISODE] }));
+    const stale = bridge.receive(
+      whiteboardHostMessage('sentence', {
+        episodeId: 'ep-1',
+        sentenceId: 's-1',
+        episodeTimeMs: 100,
+      }),
+    );
+    const seeking = bridge.receive(
+      whiteboardHostMessage('seek', {
+        episodeId: 'ep-1',
+        sentenceId: null,
+      }),
+    );
+    await Promise.all([loading, stale, seeking]);
+    expect(adapter.playSentence).not.toHaveBeenCalled();
+    expect(adapter.seekTo).toHaveBeenCalledWith('ep-1', null);
+  });
 });
 
 describe('attachWhiteboardBridge transports', () => {
