@@ -8,6 +8,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type ReactNode,
 } from 'react';
 import { useReducedMotion } from 'motion/react';
 import { useTranslation } from 'react-i18next';
@@ -54,6 +55,11 @@ import {
 import { WhiteboardRuntimeHost } from './WhiteboardRuntimeHost';
 import { Button } from '@/components/ui/button';
 import {
+  downloadWhiteboardPdf,
+  type WhiteboardPdfCapture,
+  type WhiteboardPdfSession,
+} from '@/lib/whiteboard/whiteboard-pdf-download';
+import {
   createWhiteboardEpisodeCamera,
   type WhiteboardEpisodeViewState,
 } from '@/lib/whiteboard/whiteboard-episode-camera';
@@ -68,6 +74,7 @@ export interface WhiteboardEpisodePlaybackContextValue {
   readonly predecessors?: readonly WhiteboardBridgeEpisode[];
   readonly followCamera?: boolean;
   readonly evidenceScope?: WhiteboardEvidenceScope;
+  readonly pdfExport?: { readonly learnerKey: string; readonly capture: WhiteboardPdfCapture };
   readonly audio: WhiteboardWebAudio;
   readonly rate: number;
   readonly register: (player: WhiteboardWebPlayer | null) => void;
@@ -173,17 +180,38 @@ export function WhiteboardEpisodeRenderer({ scene }: { readonly scene: Whiteboar
       });
     }
   }, [inputFailure, scene.stageId, scene.id, episodeId]);
+  const pdfButton = context?.pdfExport && context.artifact && (
+    <WhiteboardPdfButton
+      key={JSON.stringify([
+        scene.stageId,
+        scene.id,
+        episodeId ?? null,
+        context.run?.stepId ?? null,
+        context.artifact.sha256,
+        context.pdfExport.learnerKey,
+      ])}
+      session={{
+        stageId: scene.stageId,
+        sceneId: scene.id,
+        episodeId,
+        stepId: context.run?.stepId,
+        artifact: context.artifact,
+        learnerKey: context.pdfExport.learnerKey,
+      }}
+      capture={context.pdfExport.capture}
+      t={controls.t}
+    />
+  );
   if (!context || !episode || !validRun || !profile) {
     const empty =
       episode &&
       episode.program.steps.every(({ ops, sentences }) => !ops.length && !sentences.length);
     return (
-      <div
-        role="status"
-        lang={controls.displayLocale}
-        dir={localeDirection(controls.displayLocale)}
-      >
-        {controls.t(empty ? 'whiteboard.episodeEmpty' : 'whiteboard.episodeUnavailable')}
+      <div lang={controls.displayLocale} dir={localeDirection(controls.displayLocale)}>
+        <div role="status">
+          {controls.t(empty ? 'whiteboard.episodeEmpty' : 'whiteboard.episodeUnavailable')}
+        </div>
+        {pdfButton}
       </div>
     );
   }
@@ -201,7 +229,51 @@ export function WhiteboardEpisodeRenderer({ scene }: { readonly scene: Whiteboar
           : undefined
       }
       controls={controls}
+      pdfButton={pdfButton}
     />
+  );
+}
+
+function WhiteboardPdfButton({
+  session,
+  capture,
+  t,
+}: {
+  readonly session: WhiteboardPdfSession;
+  readonly capture: WhiteboardPdfCapture;
+  readonly t: ReturnType<typeof useWhiteboardPlayerControls>['t'];
+}) {
+  const active = useRef<AbortController | null>(null);
+  const [status, setStatus] = useState<'idle' | 'working' | 'failed'>('idle');
+  useLayoutEffect(() => () => active.current?.abort(), []);
+
+  const download = async () => {
+    if (active.current) return;
+    const request = new AbortController();
+    active.current = request;
+    setStatus('working');
+    const saved = await downloadWhiteboardPdf(session, capture, request.signal);
+    if (request.signal.aborted) return;
+    active.current = null;
+    setStatus(saved ? 'idle' : 'failed');
+  };
+
+  return (
+    <>
+      <Button
+        type="button"
+        variant="ghost"
+        size="sm"
+        onClick={download}
+        disabled={status === 'working'}
+        aria-busy={status === 'working'}
+      >
+        {t(
+          status === 'working' ? 'whiteboard.episodePdfPreparing' : 'whiteboard.episodePdfDownload',
+        )}
+      </Button>
+      {status === 'failed' && <span role="status">{t('whiteboard.episodePdfUnavailable')}</span>}
+    </>
   );
 }
 
@@ -212,6 +284,7 @@ function EpisodePlayer({
   failureScope,
   evidenceScope,
   controls,
+  pdfButton,
 }: {
   readonly context: WhiteboardEpisodePlaybackContextValue;
   readonly episode: WhiteboardBridgeEpisode;
@@ -219,6 +292,7 @@ function EpisodePlayer({
   readonly failureScope: WhiteboardEpisodeFailureScope;
   readonly evidenceScope?: WhiteboardEvidenceScope;
   readonly controls: ReturnType<typeof useWhiteboardPlayerControls>;
+  readonly pdfButton?: ReactNode;
 }) {
   const { t, displayLocale } = controls;
   const transport = useRef<((message: WhiteboardHostMessage) => void) | null>(null);
@@ -390,6 +464,7 @@ function EpisodePlayer({
             {t('whiteboard.episodeFinish')}
           </Button>
         )}
+        {pdfButton}
         {run?.stepId === undefined && (
           <label className="flex items-center gap-1 text-sm">
             <input

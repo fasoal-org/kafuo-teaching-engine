@@ -37,6 +37,7 @@ import type {
   WhiteboardWebRuntimeArtifact,
 } from '@/lib/playback/whiteboard-episode-bridge';
 import type { WhiteboardEvidenceScope } from '@/lib/whiteboard/post-whiteboard-evidence';
+import type { WhiteboardPdfCapture } from '@/lib/whiteboard/whiteboard-pdf-download';
 import type { WhiteboardBridgeEpisode } from '@/packages/@openmaic/whiteboard-runtime/src/host-protocol';
 import {
   isLearnerDeliveryStage,
@@ -178,6 +179,7 @@ interface PlaybackChromeRootProps {
   readonly hideHeaderGlobalControls?: boolean;
   readonly hideHeaderCourseActions?: boolean;
   readonly onInteractivePickerChange?: (state: PlaybackInteractivePickerState | null) => void;
+  readonly pdfCapture?: WhiteboardPdfCapture;
   /** Supplied only by the trusted preview/bootstrap owner, outside the stored Scene. */
   readonly whiteboardPreview?: {
     readonly artifact?: WhiteboardWebRuntimeArtifact;
@@ -212,6 +214,7 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
       hideHeaderGlobalControls,
       hideHeaderCourseActions,
       onInteractivePickerChange,
+      pdfCapture,
       whiteboardPreview,
     },
     ref,
@@ -2573,11 +2576,15 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
         </AlertDialog>
       </div>
     );
-    if (!nativeRun) return playbackChrome;
+    const pdfExport =
+      signedSceneId && signedArtifact && stageLearnerKeyNow && pdfCapture
+        ? { learnerKey: stageLearnerKeyNow, capture: pdfCapture }
+        : undefined;
+    if (!nativeRun && !pdfExport) return playbackChrome;
     return (
       <WhiteboardEpisodePlaybackContext.Provider
         value={{
-          artifact: signedStep ? signedArtifact : whiteboardPreview?.artifact,
+          artifact: signedStep || pdfExport ? signedArtifact : whiteboardPreview?.artifact,
           teachingMode: stage?.teachingMode ?? 'whiteboard',
           teachingModel: whiteboardPreview?.teachingModel,
           followCamera: signedStep ? false : whiteboardPreview?.followCamera,
@@ -2591,6 +2598,7 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
               ? whiteboardPreview?.predecessorsForScene?.(currentScene.id)
               : undefined,
           audio: signedStep ? signedAudio : nativeAudio,
+          pdfExport,
           rate: playbackSpeed || 1,
           register: (player) => {
             nativePlayerRef.current = player;
