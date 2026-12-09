@@ -99,12 +99,19 @@ function useWhiteboardPlayerControls() {
   const { t: appText, locale: appLocale } = useI18n();
   const [preference, setPreference] = useState<WhiteboardPlayerLanguage | null>(null);
   useEffect(() => {
-    try {
-      const saved = window.localStorage.getItem(WHITEBOARD_PLAYER_LANGUAGE_KEY);
-      if (isWhiteboardPlayerLanguage(saved)) setPreference(saved);
-    } catch {
-      // The selector can still be used for this player when storage is unavailable.
-    }
+    let mounted = true;
+    queueMicrotask(() => {
+      if (!mounted) return;
+      try {
+        const saved = window.localStorage.getItem(WHITEBOARD_PLAYER_LANGUAGE_KEY);
+        if (isWhiteboardPlayerLanguage(saved)) setPreference(saved);
+      } catch {
+        // The selector can still be used for this player when storage is unavailable.
+      }
+    });
+    return () => {
+      mounted = false;
+    };
   }, []);
 
   const language = resolveWhiteboardPlayerLanguage(preference, appLocale);
