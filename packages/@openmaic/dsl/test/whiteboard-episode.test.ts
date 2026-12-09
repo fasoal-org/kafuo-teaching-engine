@@ -337,7 +337,11 @@ describe('whiteboardOpError — the pinned upstream rules', () => {
   });
 
   it('never throws, even on values JSON cannot carry', () => {
-    for (const op of [{ op: Symbol('x') }, { op: Object.create(null) }, { ...W, fill: 1n }]) {
+    for (const op of [
+      { op: Symbol('x') },
+      { op: Object.create(null) },
+      { ...W, fill: BigInt(1) },
+    ]) {
       expect(() => whiteboardOpError(op)).not.toThrow();
       expect(whiteboardOpError(op)).not.toBeNull();
     }
