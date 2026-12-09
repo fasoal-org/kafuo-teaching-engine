@@ -38,6 +38,7 @@ async function openFixture(
   page: Page,
   fault?: 'digest' | 'raster',
   continuousIndex?: number | 'camera',
+  requestedRate?: number,
 ) {
   const { html, sha256, script } = fixtureBundle();
   const denied: string[] = [];
@@ -57,24 +58,34 @@ async function openFixture(
   });
   await page.goto(origin + '/');
   await page.evaluate(
-    ({ html, sha256, fault, continuousIndex }) => {
+    ({ html, sha256, fault, continuousIndex, requestedRate }) => {
       localStorage.setItem('locale', 'en-US');
       const fixture = window as unknown as {
         mountWhiteboardFixture: (
           artifact: { html: string; sha256: string },
           fault?: 'digest' | 'raster',
+          requestedRate?: number,
         ) => void;
         mountContinuousWhiteboardFixture: (
           artifact: { html: string; sha256: string },
           index: number,
+          requestedRate?: number,
         ) => void;
         mountWhiteboardCameraFixture(artifact: { html: string; sha256: string }): void;
       };
-      if (continuousIndex === undefined) fixture.mountWhiteboardFixture({ html, sha256 }, fault);
+      if (continuousIndex === undefined)
+        fixture.mountWhiteboardFixture({ html, sha256 }, fault, requestedRate);
       else if (continuousIndex === 'camera') fixture.mountWhiteboardCameraFixture({ html, sha256 });
-      else fixture.mountContinuousWhiteboardFixture({ html, sha256 }, continuousIndex);
+      else
+        fixture.mountContinuousWhiteboardFixture({ html, sha256 }, continuousIndex, requestedRate);
     },
-    { html, sha256: fault === 'digest' ? '0'.repeat(64) : sha256, fault, continuousIndex },
+    {
+      html,
+      sha256: fault === 'digest' ? '0'.repeat(64) : sha256,
+      fault,
+      continuousIndex,
+      requestedRate,
+    },
   );
   return denied;
 }
@@ -140,6 +151,61 @@ function playedAudio(page: Page) {
   );
 }
 
+async function playbackRates(page: Page) {
+  const audio = await page.evaluate(
+    () => (window as unknown as { fixtureMedia: HTMLAudioElement }).fixtureMedia.playbackRate,
+  );
+  const board = await page
+    .frameLocator('iframe')
+    .locator('html')
+    .evaluate(
+      () => (window as unknown as { __wb: { playback: { speed: number } } }).__wb.playback.speed,
+    );
+  return { audio, board };
+}
+
+test('uses only the approved native rates for decoded audio and board playback', async ({
+  page,
+}) => {
+  const denied = await openFixture(page, undefined, undefined, 2);
+  const speeds = page.getByRole('combobox', { name: 'Playback speed' });
+  await expect(speeds.locator('option')).toHaveText(['0.75×', '1×', '1.5×']);
+  await expect(speeds).toHaveValue('1');
+  await expect(previewHost(page)).toHaveAttribute('data-whiteboard-host', 'ready');
+  await expect.poll(() => playbackRates(page)).toEqual({ audio: 1, board: 1 });
+
+  await speeds.selectOption('0.75');
+  await expect.poll(() => playbackRates(page)).toEqual({ audio: 0.75, board: 0.75 });
+  await page.getByRole('button', { name: 'Play', exact: true }).click();
+  await expect(previewInk(page).locator('[data-id="first"]')).toHaveCount(1);
+  await expect(page.locator('body')).toHaveAttribute('data-mode', 'playing');
+  await page.getByRole('button', { name: 'Pause', exact: true }).click();
+  await expect(page.locator('body')).toHaveAttribute('data-mode', 'paused');
+  await expect(previewInk(page).locator('[data-id="second"]')).toHaveCount(0);
+  const time = () =>
+    page.evaluate(
+      () => (window as unknown as { fixtureMedia: HTMLAudioElement }).fixtureMedia.currentTime,
+    );
+  const pausedAt = await time();
+  expect(pausedAt).toBeGreaterThan(0);
+
+  await speeds.selectOption('1.5');
+  await expect.poll(() => playbackRates(page)).toEqual({ audio: 1.5, board: 1.5 });
+  expect(await time()).toBe(pausedAt);
+  await page.getByRole('button', { name: 'Play', exact: true }).click();
+  await expect(previewInk(page).locator('[data-id="second"]')).toHaveCount(1);
+  await expect(page.locator('body')).toHaveAttribute('data-mode', 'finished');
+  expect(await playedAudio(page)).toEqual(['local-narration']);
+
+  await speeds.selectOption('1');
+  await page.getByRole('button', { name: 'Restart' }).click();
+  await expect.poll(() => playbackRates(page)).toEqual({ audio: 1, board: 1 });
+  await expect(previewInk(page).locator('[data-id="second"]')).toHaveCount(0);
+  await expect(page.locator('body')).toHaveAttribute('data-speech', 'first');
+  expect(await playedAudio(page)).toEqual(['local-narration', 'local-narration']);
+  expect(denied).toEqual([]);
+});
+
 const playerLanguageKey = 'whiteboard-player-ui-locale';
 
 test('switches only native controls and remembers the language across stage changes and reload', async ({
@@ -175,6 +241,7 @@ test('switches only native controls and remembers the language across stage chan
   await english.selectOption('ar-SA');
   const arabic = page.getByRole('combobox', { name: 'لغة أدوات التحكم' });
   await expect(arabic).toHaveValue('ar-SA');
+  await expect(page.getByRole('combobox', { name: 'سرعة التشغيل' })).toHaveValue('1');
   await expect(page.locator('[lang="ar-SA"]').filter({ has: arabic })).toHaveAttribute(
     'dir',
     'rtl',
@@ -194,6 +261,7 @@ test('switches only native controls and remembers the language across stage chan
   await arabic.selectOption('zh-CN');
   const chinese = page.getByRole('combobox', { name: '控件语言' });
   await expect(chinese).toHaveValue('zh-CN');
+  await expect(page.getByRole('combobox', { name: '播放速度' })).toHaveValue('1');
   await expect(page.locator('iframe')).toHaveAttribute('title', '教学白板');
   await selectPreview(page, 1, 'language-test-stage');
   await expect(chinese).toHaveValue('zh-CN');
@@ -382,9 +450,12 @@ test('serializes pending scopes and ignores a stale opaque iframe acknowledgment
       },
     });
   });
-  const denied = await openFixture(page, undefined, 0);
+  const denied = await openFixture(page, undefined, 0, 2);
   const host = previewHost(page);
+  const speed = page.getByRole('combobox', { name: 'Playback speed' });
   await expect(host).toHaveAttribute('data-whiteboard-host', 'ready');
+  await expect.poll(() => playbackRates(page)).toEqual({ audio: 1, board: 1 });
+  await speed.selectOption('1.5');
   await page.evaluate('window.rememberWhiteboardFrame()');
 
   await selectPreview(page, 1);
@@ -398,6 +469,9 @@ test('serializes pending scopes and ignores a stale opaque iframe acknowledgment
   await page.evaluate('window.releaseWhiteboardLoad("episode-3")');
   await expect(host).toHaveAttribute('data-whiteboard-host', 'ready');
 
+  await expect(speed).toHaveValue('1.5');
+  await expect.poll(() => playbackRates(page)).toEqual({ audio: 1.5, board: 1.5 });
+
   expect(await page.evaluate('window.retireWhiteboardFrame()')).toBe(true);
   await selectPreview(page, 2, 'replacement-stage');
   await expect.poll(() => page.evaluate('window.pendingWhiteboardLoads()')).toEqual(['episode-3']);
@@ -406,6 +480,8 @@ test('serializes pending scopes and ignores a stale opaque iframe acknowledgment
   await expect(host).toHaveAttribute('data-whiteboard-host', 'loading');
   await page.evaluate('window.releaseWhiteboardLoad("episode-3")');
   await expect(host).toHaveAttribute('data-whiteboard-host', 'ready');
+  await expect(speed).toHaveValue('1');
+  await expect.poll(() => playbackRates(page)).toEqual({ audio: 1, board: 1 });
   expect(await playedAudio(page)).toEqual([]);
   expect(denied).toEqual([]);
 });
@@ -675,6 +751,9 @@ test('Camera follows the authored sub-target order, lets the paused viewer explo
   const explore = page.getByRole('slider', { name: 'Explore the board' });
   await explore.focus();
   await explore.press('Home');
+  await expect(board).toHaveAttribute('viewBox', '0 0 1600 900');
+  await page.getByRole('combobox', { name: 'Playback speed' }).selectOption('0.75');
+  await expect.poll(() => playbackRates(page)).toEqual({ audio: 0.75, board: 0.75 });
   await expect(board).toHaveAttribute('viewBox', '0 0 1600 900');
   await page.getByRole('button', { name: 'Play', exact: true }).click();
   await expect(board).toHaveAttribute('viewBox', taught!);

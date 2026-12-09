@@ -123,6 +123,9 @@ const audio: WhiteboardWebAudio = {
   getCurrentTime: () => media.currentTime * 1000,
   isPlaying: () => !media.paused && !media.ended,
   getPlaybackRate: () => media.playbackRate,
+  setPlaybackRate(value) {
+    media.playbackRate = value;
+  },
 };
 
 function preview(
@@ -132,6 +135,7 @@ function preview(
   narration: WhiteboardWebNarrationRun,
   predecessors?: readonly WhiteboardBridgeEpisode[],
   followCamera = false,
+  requestedRate = 1,
 ) {
   document.body.dataset.previewEpisode = source.content.program.episodeId;
   root.render(
@@ -140,10 +144,12 @@ function preview(
         value={{
           artifact,
           run: narration,
+          teachingMode: 'whiteboard',
+          teachingModel: { key: 'g5', version: 'g5.v16' },
           predecessors,
           followCamera,
           audio,
-          rate: 1,
+          rate: requestedRate,
           register: () => {},
           onPlayback: (mode) => {
             document.body.dataset.mode = mode;
@@ -290,7 +296,11 @@ Object.assign(window, {
     const root = createRoot(document.getElementById('fixture')!);
     preview(root, artifact, framed.source, cameraRun, undefined, true);
   },
-  mountContinuousWhiteboardFixture(artifact: WhiteboardWebRuntimeArtifact, index: number) {
+  mountContinuousWhiteboardFixture(
+    artifact: WhiteboardWebRuntimeArtifact,
+    index: number,
+    requestedRate = 1,
+  ) {
     const root = createRoot(document.getElementById('fixture')!);
     function select(next: number, stageId?: string) {
       const { source, narration } = continuous[next]!;
@@ -300,12 +310,18 @@ Object.assign(window, {
         stageId ? { ...source, stageId } : source,
         narration,
         continuous.slice(0, next).map((item) => item.predecessor),
+        false,
+        requestedRate,
       );
     }
     Object.assign(window, { selectWhiteboardFixture: select });
     select(index);
   },
-  mountWhiteboardFixture(artifact: WhiteboardWebRuntimeArtifact, fault?: 'digest' | 'raster') {
+  mountWhiteboardFixture(
+    artifact: WhiteboardWebRuntimeArtifact,
+    fault?: 'digest' | 'raster',
+    requestedRate = 1,
+  ) {
     const root = createRoot(document.getElementById('fixture')!);
     const source = structuredClone(scene);
     if (fault === 'raster') {
@@ -322,6 +338,14 @@ Object.assign(window, {
     Object.assign(window, {
       recoverWhiteboardFixture: () => preview(root, artifact, scene, run),
     });
-    preview(root, artifact, source, { ...run, canFinish: fault === undefined });
+    preview(
+      root,
+      artifact,
+      source,
+      { ...run, canFinish: fault === undefined },
+      undefined,
+      false,
+      requestedRate,
+    );
   },
 });

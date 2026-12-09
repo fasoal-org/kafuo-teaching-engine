@@ -176,6 +176,7 @@ interface PlaybackChromeRootProps {
   /** Supplied only by the trusted preview/bootstrap owner, outside the stored Scene. */
   readonly whiteboardPreview?: {
     readonly artifact?: WhiteboardWebRuntimeArtifact;
+    readonly teachingModel?: import('@/lib/types/teaching-package').TeachingModelLineage;
     readonly followCamera?: boolean;
     /** Present only for an authorized saved preview with a matching manifest. */
     readonly evidenceScopeForScene?: (sceneId: string) => WhiteboardEvidenceScope | undefined;
@@ -1448,11 +1449,10 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
     const playbackSpeed = useSettingsStore((s) => s.playbackSpeed);
     useEffect(() => {
       audioPlayerRef.current.setPlaybackRate(playbackSpeed);
-      nativeAudio.setPlaybackRate(playbackSpeed);
       // GTP V1.1 E2: running effect caps, reading timers and landing drawings follow the
       // new speed in media time (also while paused).
       engineRef.current?.setPlaybackSpeed(playbackSpeed || 1);
-    }, [nativeAudio, playbackSpeed]);
+    }, [playbackSpeed]);
 
     /**
      * Handle discussion SSE — POST /api/chat and push events to engine
@@ -2258,6 +2258,7 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
             >
               <Roundtable
                 mode={mode}
+                hidePlaybackSpeed={Boolean(nativeRun)}
                 initialParticipants={participants}
                 playbackView={playbackView}
                 currentSpeech={liveSpeech}
@@ -2554,6 +2555,8 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
       <WhiteboardEpisodePlaybackContext.Provider
         value={{
           artifact: whiteboardPreview?.artifact,
+          teachingMode: stage?.teachingMode ?? 'whiteboard',
+          teachingModel: whiteboardPreview?.teachingModel,
           followCamera: whiteboardPreview?.followCamera,
           evidenceScope: currentScene
             ? whiteboardPreview?.evidenceScopeForScene?.(currentScene.id)

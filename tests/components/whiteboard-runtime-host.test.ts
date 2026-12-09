@@ -12,6 +12,7 @@ import {
   reportWhiteboardEpisodeFailure,
   whiteboardRuntimeFailure,
 } from '@/lib/whiteboard/whiteboard-episode-failure';
+import { whiteboardEpisodePlaybackProfile } from '@/lib/playback/whiteboard-episode-rates';
 import {
   createWhiteboardWebPlayer,
   validateWhiteboardWebRun,
@@ -59,8 +60,9 @@ const run: WhiteboardWebNarrationRun = {
   canFinish: true,
 };
 
-function harness(canFinish = true) {
+function harness(canFinish = true, initialRate?: number) {
   let media = 0;
+  let rate = 2;
   let playing = false;
   const sent: WhiteboardHostMessage[] = [];
   const onAudioFailure = vi.fn();
@@ -86,11 +88,17 @@ function harness(canFinish = true) {
     }),
     isPlaying: () => playing,
     getCurrentTime: () => media,
+    getPlaybackRate: () => rate,
+    setPlaybackRate: vi.fn((value: number) => {
+      rate = value;
+    }),
   };
   const player = createWhiteboardWebPlayer({
     audio,
     episode,
     run: { ...run, canFinish },
+    profile: whiteboardEpisodePlaybackProfile('whiteboard', 1)!,
+    initialRate,
     send: (message) => sent.push(message),
     onPlayback: vi.fn(),
     onAudioFailure,
@@ -240,6 +248,38 @@ describe('authorized episode playback', () => {
     player.restart();
     await Promise.resolve();
     expect(sent.at(-1)).toMatchObject({ kind: 'sentence', sentenceId: 'a' });
+    player.destroy();
+  });
+
+  it('keeps the approved rate on the audio and bridge through restart and reattachment', async () => {
+    vi.useFakeTimers();
+    const { player, sent, audio } = harness(true, 2);
+    const rates = () => sent.flatMap((message) => (message.kind === 'rate' ? [message.rate] : []));
+    expect(audio.getPlaybackRate?.()).toBe(1);
+    player.reattachBoard();
+    expect(rates().at(-1)).toBe(1);
+
+    player.setRate(0.75);
+    player.playPause();
+    await Promise.resolve();
+    expect(audio.getPlaybackRate?.()).toBe(0.75);
+    expect(rates().at(-1)).toBe(0.75);
+    player.playPause();
+    player.setRate(1.5);
+    player.reattachBoard();
+    expect(player.mode).toBe('paused');
+    expect(audio.getPlaybackRate?.()).toBe(1.5);
+    expect(rates().at(-1)).toBe(1.5);
+
+    player.restart();
+    await Promise.resolve();
+    expect(audio.getPlaybackRate?.()).toBe(1.5);
+    expect(rates().at(-1)).toBe(1.5);
+    player.setRate(4);
+    expect(audio.getPlaybackRate?.()).toBe(1);
+    expect(rates().at(-1)).toBe(1);
+    expect(rates()).not.toContain(2);
+    expect(rates()).not.toContain(4);
     player.destroy();
   });
 

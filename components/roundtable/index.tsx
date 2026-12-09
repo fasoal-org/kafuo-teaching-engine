@@ -77,6 +77,7 @@ interface RoundtableProps {
 
   readonly onResumeTopic?: () => void;
   readonly onPlayPause?: () => void;
+  readonly hidePlaybackSpeed?: boolean;
   readonly isDiscussionPaused?: boolean;
   readonly onDiscussionPause?: () => void;
   readonly onDiscussionResume?: () => void;
@@ -182,6 +183,7 @@ export function Roundtable({
 
   onResumeTopic,
   onPlayPause,
+  hidePlaybackSpeed,
   isDiscussionPaused,
   onDiscussionPause,
   onDiscussionResume,
@@ -702,7 +704,7 @@ export function Roundtable({
       autoPlayLecture={autoPlayLecture}
       onToggleAutoPlay={() => setAutoPlayLecture(!autoPlayLecture)}
       playbackSpeed={playbackSpeed}
-      onCycleSpeed={handleCycleSpeed}
+      onCycleSpeed={hidePlaybackSpeed ? undefined : handleCycleSpeed}
       showElementReference={showElementReference}
       canPickSlideElement={canPickSlideElement}
       elementPickActive={elementPickActive}

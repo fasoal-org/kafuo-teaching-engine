@@ -12,7 +12,8 @@ import {
 import { useReducedMotion } from 'motion/react';
 import { useTranslation } from 'react-i18next';
 import { isWhiteboardEpisodeContent, WHITEBOARD_EPISODE_FORMAT_VERSION } from '@openmaic/dsl';
-import type { Scene } from '@/lib/types/stage';
+import type { Scene, Stage } from '@/lib/types/stage';
+import type { TeachingModelLineage } from '@/lib/types/teaching-package';
 import {
   createWhiteboardWebPlayer,
   validateWhiteboardWebRun,
@@ -29,6 +30,12 @@ import {
   type WhiteboardHostMessage,
 } from '@/packages/@openmaic/whiteboard-runtime/src/host-protocol';
 import { useI18n } from '@/lib/hooks/use-i18n';
+import {
+  whiteboardEpisodePlaybackProfile,
+  whiteboardEpisodePlaybackRate,
+  type WhiteboardEpisodePlaybackProfile,
+  type WhiteboardEpisodePlaybackRate,
+} from '@/lib/playback/whiteboard-episode-rates';
 import { localeDirection, supportedLocales } from '@/lib/i18n';
 import {
   isWhiteboardPlayerLanguage,
@@ -56,6 +63,8 @@ export type WhiteboardEpisodeScene = Extract<Scene, { type: 'whiteboard-episode'
 export interface WhiteboardEpisodePlaybackContextValue {
   readonly artifact?: WhiteboardWebRuntimeArtifact;
   readonly run: WhiteboardWebNarrationRun | undefined;
+  readonly teachingMode: Stage['teachingMode'];
+  readonly teachingModel?: TeachingModelLineage;
   readonly predecessors?: readonly WhiteboardBridgeEpisode[];
   readonly followCamera?: boolean;
   readonly evidenceScope?: WhiteboardEvidenceScope;
@@ -139,6 +148,11 @@ export function WhiteboardEpisodeRenderer({ scene }: { readonly scene: Whiteboar
     () => whiteboardEpisodeForWeb(scene, context?.run),
     [scene, context?.run],
   );
+  const profile = whiteboardEpisodePlaybackProfile(
+    context?.teachingMode,
+    scene.content?.formatVersion,
+    context?.teachingModel,
+  );
   const validRun = context?.run && episode && validateWhiteboardWebRun(episode, context.run);
   const inputFailure = !context
     ? null
@@ -159,7 +173,7 @@ export function WhiteboardEpisodeRenderer({ scene }: { readonly scene: Whiteboar
       });
     }
   }, [inputFailure, scene.stageId, scene.id, episodeId]);
-  if (!context || !episode || !validRun) {
+  if (!context || !episode || !validRun || !profile) {
     const empty =
       episode &&
       episode.program.steps.every(({ ops, sentences }) => !ops.length && !sentences.length);
@@ -178,6 +192,7 @@ export function WhiteboardEpisodeRenderer({ scene }: { readonly scene: Whiteboar
       key={scene.stageId}
       episode={episode}
       context={context}
+      profile={profile}
       failureScope={{ stageId: scene.stageId, sceneId: scene.id, episodeId: episode.episodeId }}
       evidenceScope={
         context.evidenceScope?.sceneId === scene.id &&
@@ -193,12 +208,14 @@ export function WhiteboardEpisodeRenderer({ scene }: { readonly scene: Whiteboar
 function EpisodePlayer({
   context,
   episode,
+  profile,
   failureScope,
   evidenceScope,
   controls,
 }: {
   readonly context: WhiteboardEpisodePlaybackContextValue;
   readonly episode: WhiteboardBridgeEpisode;
+  readonly profile: WhiteboardEpisodePlaybackProfile;
   readonly failureScope: WhiteboardEpisodeFailureScope;
   readonly evidenceScope?: WhiteboardEvidenceScope;
   readonly controls: ReturnType<typeof useWhiteboardPlayerControls>;
@@ -215,6 +232,13 @@ function EpisodePlayer({
   const [mode, setMode] = useState<WhiteboardWebPlaybackMode>('idle');
   const [audioFailed, setAudioFailed] = useState(false);
   const [auto, setAuto] = useState(true);
+  const [selectedRate, setSelectedRate] = useState<WhiteboardEpisodePlaybackRate>();
+  const rate = whiteboardEpisodePlaybackRate(profile, selectedRate ?? context.rate);
+  const latestRate = useRef(rate);
+  useLayoutEffect(() => {
+    latestRate.current = rate;
+    player.current?.setRate(rate);
+  }, [rate]);
   const reduced = useReducedMotion() === true;
   const { run, audio } = context;
 
@@ -227,6 +251,8 @@ function EpisodePlayer({
       episode,
       run,
       audio,
+      profile,
+      initialRate: latestRate.current,
       send: (message) => {
         transport.current?.(message);
         if (message.kind === 'seek') camera.current?.start();
@@ -247,10 +273,9 @@ function EpisodePlayer({
       latest.current.register(null);
       player.current = null;
     };
-  }, [audio, episode, run]);
+  }, [audio, episode, profile, run]);
 
   useEffect(() => player.current?.setReducedMotion(reduced), [reduced, episode]);
-  useEffect(() => player.current?.setRate(context.rate), [context.rate, episode]);
 
   const playPause = () => {
     setAudioFailed(false);
@@ -367,19 +392,40 @@ function EpisodePlayer({
             ))}
           </select>
         </label>
-        {context.followCamera && mode === 'paused' && view.maxTop > 0 && (
-          <label className="flex items-center gap-2 text-sm">
-            {t('whiteboard.episodeExplore')}
-            <input
-              type="range"
-              min={0}
-              max={view.maxTop}
-              step={1}
-              value={Math.min(view.maxTop, view.top)}
-              onInput={(event) => camera.current?.explore(event.currentTarget.valueAsNumber)}
-            />
-          </label>
-        )}
+        <label className="flex items-center gap-1 text-sm">
+          {t('whiteboard.episodePlaybackSpeed')}
+          <select
+            className="rounded border bg-background px-2 py-1"
+            value={rate}
+            onChange={(event) =>
+              setSelectedRate(
+                whiteboardEpisodePlaybackRate(profile, Number(event.currentTarget.value)),
+              )
+            }
+          >
+            {profile.rates.map((option) => (
+              <option key={option} value={option}>
+                {option}×
+              </option>
+            ))}
+          </select>
+        </label>
+        {profile.pausedExploration === 'return-to-taught-view' &&
+          context.followCamera &&
+          mode === 'paused' &&
+          view.maxTop > 0 && (
+            <label className="flex items-center gap-2 text-sm">
+              {t('whiteboard.episodeExplore')}
+              <input
+                type="range"
+                min={0}
+                max={view.maxTop}
+                step={1}
+                value={Math.min(view.maxTop, view.top)}
+                onInput={(event) => camera.current?.explore(event.currentTarget.valueAsNumber)}
+              />
+            </label>
+          )}
       </div>
     </div>
   );

@@ -14,8 +14,8 @@
  * - TC-04: `runOffsetMs` supports both single-run episodes (offset 0) and multi-run
  *   episodes split at hold boundaries.
  * - PPD-04: reads media time only; never assumes a timestamp source.
- * - PPD-07: forwards finite positive rates as validated by the host protocol; which rates
- *   a host offers stays with the host and `AudioPlayer`.
+ * - PPD-07: the clock transport accepts positive rates. The native player applies
+ *   its preview profile to the audio player and then sends the same rate to the board.
  */
 
 import {
@@ -24,6 +24,11 @@ import {
   type WhiteboardBridgeEpisode,
   type WhiteboardHostMessage,
 } from '@/packages/@openmaic/whiteboard-runtime/src/host-protocol';
+
+import {
+  whiteboardEpisodePlaybackRate,
+  type WhiteboardEpisodePlaybackProfile,
+} from '@/lib/playback/whiteboard-episode-rates';
 
 /** Default periodic clock emission interval (20 Hz, well inside cue tolerances). */
 export const WHITEBOARD_CLOCK_DEFAULT_INTERVAL_MS = 50;
@@ -560,6 +565,8 @@ export interface WhiteboardWebNarrationRun {
 export interface WhiteboardWebPlayerOptions {
   readonly episode: WhiteboardBridgeEpisode;
   readonly run: WhiteboardWebNarrationRun;
+  readonly profile: WhiteboardEpisodePlaybackProfile;
+  readonly initialRate?: number;
   readonly audio: WhiteboardWebAudio;
   readonly send: (message: WhiteboardHostMessage) => void;
   readonly onPlayback: (mode: WhiteboardWebPlaybackMode) => void;
@@ -572,6 +579,7 @@ export interface WhiteboardWebAudio extends WhiteboardClockSource {
   play(audioId: string): Promise<boolean>;
   onEnded(callback: () => void): void;
   seek(timeMs: number): boolean;
+  setPlaybackRate(rate: number): void;
   pause(): void;
   resume(): void;
   stop(): void;
@@ -619,7 +627,9 @@ export function validateWhiteboardWebRun(
 
 /** Playback is audio-led. Visual acknowledgments and failures never block narration. */
 export function createWhiteboardWebPlayer(options: WhiteboardWebPlayerOptions) {
-  const { audio, episode, run, send, onPlayback, onSentence, onAudioFailure } = options;
+  const { audio, episode, run, profile, send, onPlayback, onSentence, onAudioFailure } = options;
+  let rate = whiteboardEpisodePlaybackRate(profile, options.initialRate);
+  audio.setPlaybackRate(rate);
   const clock = createWhiteboardClockBridge({
     clock: audio,
     episodeId: episode.episodeId,
@@ -712,12 +722,13 @@ export function createWhiteboardWebPlayer(options: WhiteboardWebPlayerOptions) {
       if (mode === 'playing') setMode('finished');
     });
     try {
+      audio.setPlaybackRate(rate);
       const began = await audio.play(run.audioId);
       if (disposed || generation !== token || mode !== 'playing') return;
       if (!began || !audio.seek(window.startMs)) throw new Error('Audio unavailable');
       active = true;
+      clock.emitRate(rate);
       clock.emitResume();
-      clock.emitRate(audio.getPlaybackRate?.() ?? 1);
       tick();
       interval = setInterval(tick, WHITEBOARD_CLOCK_DEFAULT_INTERVAL_MS);
     } catch {
@@ -773,7 +784,10 @@ export function createWhiteboardWebPlayer(options: WhiteboardWebPlayerOptions) {
       reduced = value;
       if (!finishing) send(whiteboardHostMessage('motion', { reduced }));
     },
-    setRate(rate: number) {
+    setRate(requested: number) {
+      if (disposed) return;
+      rate = whiteboardEpisodePlaybackRate(profile, requested);
+      audio.setPlaybackRate(rate);
       clock.emitRate(rate);
     },
     finish() {
@@ -801,7 +815,7 @@ export function createWhiteboardWebPlayer(options: WhiteboardWebPlayerOptions) {
         return;
       }
       send(whiteboardHostMessage('motion', { reduced }));
-      clock.emitRate(audio.getPlaybackRate?.() ?? 1);
+      clock.emitRate(rate);
       const last = run.windows[lastPlayed];
       if (last) {
         clock.emitSeek(last.sentenceId);

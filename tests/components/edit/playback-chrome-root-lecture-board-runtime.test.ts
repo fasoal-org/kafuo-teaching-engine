@@ -23,6 +23,7 @@ const mocks = vi.hoisted(() => ({
   playbackEngines: [] as unknown[][],
   /** The props the chrome gave the canvas area at its last render. */
   canvasProps: null as Record<string, unknown> | null,
+  hidePlaybackSpeed: undefined as boolean | undefined,
 }));
 
 const scene = {
@@ -106,7 +107,12 @@ vi.mock('@/components/canvas/canvas-area', () => ({
     return null;
   },
 }));
-vi.mock('@/components/roundtable', () => ({ Roundtable: () => null }));
+vi.mock('@/components/roundtable', () => ({
+  Roundtable: ({ hidePlaybackSpeed }: { hidePlaybackSpeed?: boolean }) => {
+    mocks.hidePlaybackSpeed = hidePlaybackSpeed;
+    return null;
+  },
+}));
 vi.mock('@/components/chat/chat-area', async () => {
   const React = await import('react');
   return {
@@ -242,6 +248,7 @@ describe('PlaybackChromeRoot hands the session’s runtime selection to its engi
     mocks.actionEngines = [];
     mocks.playbackEngines = [];
     mocks.canvasProps = null;
+    mocks.hidePlaybackSpeed = undefined;
     store.setState({
       stage: { id: 'stage-1', whiteboard: [] },
       scenes: [scene],
@@ -327,6 +334,37 @@ describe('PlaybackChromeRoot hands the session’s runtime selection to its engi
     noteStageOwnership('stage-9', true, { isOwner: false, lectureBoardRuntime: 'expandable' });
     const provider = await mountedProvider();
     expect(provider()).toBe('expandable');
+  });
+
+  it('hides the shared playback speed only for a trusted native whiteboard run', async () => {
+    await mountedProvider();
+    expect(mocks.hidePlaybackSpeed).toBe(false);
+
+    await act(async () => {
+      store.setState({
+        stage: { id: 'stage-1', whiteboard: [], teachingMode: 'whiteboard' },
+        scenes: [{ ...scene, type: 'whiteboard-episode', content: { type: 'whiteboard-episode' } }],
+      });
+      await settle();
+    });
+    expect(mocks.hidePlaybackSpeed).toBe(false);
+
+    await act(async () => {
+      root.render(
+        createElement(PlaybackChromeRoot, {
+          whiteboardPreview: {
+            runForScene: () => ({
+              audioId: 'native-audio',
+              timeline: { entries: [] },
+              windows: [{ sentenceId: 'sentence', startMs: 0, endMs: 1000 }],
+              canFinish: true,
+            }),
+          },
+        }),
+      );
+      await settle();
+    });
+    expect(mocks.hidePlaybackSpeed).toBe(true);
   });
 
   it('gives the canvas no runtime: the canvas reads it from the board record', async () => {
