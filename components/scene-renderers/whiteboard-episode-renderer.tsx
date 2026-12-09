@@ -29,6 +29,10 @@ import {
 } from '@/packages/@openmaic/whiteboard-runtime/src/host-protocol';
 import { useI18n } from '@/lib/hooks/use-i18n';
 import { localeDirection } from '@/lib/i18n/locales';
+import {
+  postWhiteboardEvidence,
+  type WhiteboardEvidenceScope,
+} from '@/lib/whiteboard/post-whiteboard-evidence';
 import { WhiteboardRuntimeHost } from './WhiteboardRuntimeHost';
 import { Button } from '@/components/ui/button';
 import {
@@ -43,6 +47,7 @@ export interface WhiteboardEpisodePlaybackContextValue {
   readonly run: WhiteboardWebNarrationRun | undefined;
   readonly predecessors?: readonly WhiteboardBridgeEpisode[];
   readonly followCamera?: boolean;
+  readonly evidenceScope?: WhiteboardEvidenceScope;
   readonly audio: WhiteboardWebAudio;
   readonly rate: number;
   readonly register: (player: WhiteboardWebPlayer | null) => void;
@@ -98,6 +103,12 @@ export function WhiteboardEpisodeRenderer({ scene }: { readonly scene: Whiteboar
       key={scene.stageId}
       episode={episode}
       context={context}
+      evidenceScope={
+        context.evidenceScope?.sceneId === scene.id &&
+        context.evidenceScope.stageId === scene.stageId
+          ? context.evidenceScope
+          : undefined
+      }
       rtl={localeDirection(locale) === 'rtl'}
     />
   );
@@ -106,10 +117,12 @@ export function WhiteboardEpisodeRenderer({ scene }: { readonly scene: Whiteboar
 function EpisodePlayer({
   context,
   episode,
+  evidenceScope,
   rtl,
 }: {
   readonly context: WhiteboardEpisodePlaybackContextValue;
   readonly episode: WhiteboardBridgeEpisode;
+  readonly evidenceScope?: WhiteboardEvidenceScope;
   readonly rtl: boolean;
 }) {
   const { t } = useI18n();
@@ -173,6 +186,20 @@ function EpisodePlayer({
           artifact={context.artifact}
           episode={episode}
           predecessors={context.predecessors}
+          evidenceCapture={
+            evidenceScope
+              ? {
+                  key: JSON.stringify(evidenceScope),
+                  post: (episodes, evidence) =>
+                    postWhiteboardEvidence(
+                      evidenceScope,
+                      context.artifact!.sha256,
+                      episodes,
+                      evidence,
+                    ),
+                }
+              : undefined
+          }
           onTransport={(send) => {
             transport.current = send;
             if (!send) {

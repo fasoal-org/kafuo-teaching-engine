@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   verifyWhiteboardRuntimeArtifact,
+  whiteboardEvidenceAcknowledged,
   whiteboardLoadAcknowledged,
   whiteboardPreviewLoad,
   whiteboardRuntimeReply,
@@ -123,6 +124,21 @@ describe('whiteboard Web transport', () => {
     expect(
       whiteboardPreviewLoad(episode, [{ ...episode, episodeId: 'not-the-program-id' }]),
     ).toBeNull();
+  });
+
+  it('accepts evidence only for its pending request and selected episode', () => {
+    const request = { requestId: 'current', episodeId: 'ep' };
+    const reply = whiteboardRuntimeMessage('evidence', {
+      ...request,
+      boxes: [],
+      lint: { hard: [], soft: [] },
+      snapshots: [],
+    });
+    expect(whiteboardEvidenceAcknowledged(request, reply)).toBe(true);
+    expect(whiteboardEvidenceAcknowledged(request, { ...reply, requestId: 'previous' })).toBe(
+      false,
+    );
+    expect(whiteboardEvidenceAcknowledged(request, { ...reply, episodeId: 'later' })).toBe(false);
   });
 
   it('verifies canonical bytes before adding its no-network iframe policy', async () => {

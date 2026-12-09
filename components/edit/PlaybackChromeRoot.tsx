@@ -31,6 +31,7 @@ import type {
   WhiteboardWebPlayer,
   WhiteboardWebRuntimeArtifact,
 } from '@/lib/playback/whiteboard-episode-bridge';
+import type { WhiteboardEvidenceScope } from '@/lib/whiteboard/post-whiteboard-evidence';
 import type { WhiteboardBridgeEpisode } from '@/packages/@openmaic/whiteboard-runtime/src/host-protocol';
 import {
   isLearnerDeliveryStage,
@@ -176,6 +177,8 @@ interface PlaybackChromeRootProps {
   readonly whiteboardPreview?: {
     readonly artifact?: WhiteboardWebRuntimeArtifact;
     readonly followCamera?: boolean;
+    /** Present only for an authorized saved preview with a matching manifest. */
+    readonly evidenceScopeForScene?: (sceneId: string) => WhiteboardEvidenceScope | undefined;
     readonly runForScene: (sceneId: string) => WhiteboardWebNarrationRun | undefined;
     readonly predecessorsForScene?: (
       sceneId: string,
@@ -2552,6 +2555,9 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
         value={{
           artifact: whiteboardPreview?.artifact,
           followCamera: whiteboardPreview?.followCamera,
+          evidenceScope: currentScene
+            ? whiteboardPreview?.evidenceScopeForScene?.(currentScene.id)
+            : undefined,
           run: nativeRun,
           predecessors: currentScene
             ? whiteboardPreview?.predecessorsForScene?.(currentScene.id)

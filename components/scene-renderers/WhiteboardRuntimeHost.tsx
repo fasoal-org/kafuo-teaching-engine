@@ -10,6 +10,7 @@ import {
   type WhiteboardRuntimeMessage,
 } from '@/packages/@openmaic/whiteboard-runtime/src/host-protocol';
 import type { WhiteboardWebRuntimeArtifact } from '@/lib/playback/whiteboard-episode-bridge';
+import type { WhiteboardEvidenceReply } from '@/lib/whiteboard/whiteboard-evidence-capture';
 import { useI18n } from '@/lib/hooks/use-i18n';
 
 export const WHITEBOARD_IFRAME_SANDBOX = 'allow-scripts';
@@ -57,6 +58,14 @@ export function whiteboardRuntimeReply(
   return parseWhiteboardRuntimeMessage(event.data);
 }
 
+export interface WhiteboardRuntimeEvidenceCapture {
+  readonly key: string;
+  readonly post: (
+    episodes: readonly WhiteboardBridgeEpisode[],
+    evidence: WhiteboardEvidenceReply,
+  ) => Promise<void>;
+}
+
 interface WhiteboardRuntimeHostProps {
   readonly artifact: WhiteboardWebRuntimeArtifact;
   readonly episode: WhiteboardBridgeEpisode;
@@ -65,6 +74,7 @@ interface WhiteboardRuntimeHostProps {
   readonly onLoaded: () => void;
   readonly onPainted: (sentenceId: string | null) => void;
   readonly onCameraMessage?: (message: WhiteboardRuntimeCameraMessage) => void;
+  readonly evidenceCapture?: WhiteboardRuntimeEvidenceCapture;
 }
 
 type LoadMessage = Extract<WhiteboardHostMessage, { kind: 'load' }>;
@@ -85,6 +95,13 @@ export function whiteboardLoadAcknowledged(load: LoadMessage, episodeIds: readon
     episodeIds.length === load.episodes.length &&
     load.episodes.every(({ episodeId }, index) => episodeIds[index] === episodeId)
   );
+}
+
+export function whiteboardEvidenceAcknowledged(
+  expected: { requestId: string; episodeId: string },
+  reply: WhiteboardEvidenceReply,
+): boolean {
+  return reply.requestId === expected.requestId && reply.episodeId === expected.episodeId;
 }
 
 interface PreviewDelivery {
@@ -141,6 +158,13 @@ export function WhiteboardRuntimeHost(props: WhiteboardRuntimeHostProps) {
     let state: 'booting' | 'idle' | 'failed' = 'booting';
     let inFlight: PreviewDelivery | null = null;
     let attached: PreviewDelivery | null = null;
+    let captureAttemptKey: string | null = null;
+    let pendingCapture: {
+      requestId: string;
+      episodeId: string;
+      deliveryKey: string;
+      capture: WhiteboardRuntimeEvidenceCapture;
+    } | null = null;
     let timeout: ReturnType<typeof setTimeout>;
     const send = (message: WhiteboardHostMessage) => {
       frame.current?.contentWindow?.postMessage(message, '*');
@@ -160,8 +184,24 @@ export function WhiteboardRuntimeHost(props: WhiteboardRuntimeHostProps) {
       timeout = setTimeout(fail, DOCUMENT_TIMEOUT_MS);
       send(current.load);
     };
+    const requestEvidence = () => {
+      const capture = latest.current.evidenceCapture;
+      if (!capture || !attached || inFlight || attached.key !== desired.current?.key) return;
+      const key = capture.key + ':' + attached.key;
+      if (captureAttemptKey === key) return;
+      captureAttemptKey = key;
+      const requestId = crypto.randomUUID();
+      const episodeId = latest.current.episode.episodeId;
+      pendingCapture = { requestId, episodeId, capture, deliveryKey: attached.key };
+      send(whiteboardHostMessage('request-evidence', { requestId, episodeId }));
+    };
     const update = (next: PreviewDelivery) => {
-      if (state === 'failed' || (!inFlight && next.key === attached?.key)) return;
+      if (state === 'failed') return;
+      if (!inFlight && next.key === attached?.key) {
+        requestEvidence();
+        return;
+      }
+      pendingCapture = null;
       latest.current.onTransport(null);
       setPhase('loading');
       publish();
@@ -195,6 +235,21 @@ export function WhiteboardRuntimeHost(props: WhiteboardRuntimeHostProps) {
         });
         latest.current.onLoaded();
         setPhase('ready');
+        requestEvidence();
+      } else if (message.kind === 'evidence') {
+        if (
+          pendingCapture &&
+          attached &&
+          !inFlight &&
+          pendingCapture.deliveryKey === attached.key &&
+          attached.key === desired.current?.key &&
+          pendingCapture.capture.key === latest.current.evidenceCapture?.key &&
+          whiteboardEvidenceAcknowledged(pendingCapture, message)
+        ) {
+          const { capture } = pendingCapture;
+          pendingCapture = null;
+          void capture.post(attached.load.episodes, message).catch(() => {});
+        }
       } else if (
         message.kind === 'painted' &&
         attached &&
@@ -213,6 +268,10 @@ export function WhiteboardRuntimeHost(props: WhiteboardRuntimeHostProps) {
       ) {
         latest.current.onCameraMessage?.(message);
       } else if (message.kind === 'error') {
+        if (message.code === 'evidence_failed' || message.code === 'evidence_invalid') {
+          pendingCapture = null;
+          return;
+        }
         if (message.code === 'load_failed' && inFlight && inFlight.key !== desired.current?.key) {
           inFlight = null;
           attached = null;
