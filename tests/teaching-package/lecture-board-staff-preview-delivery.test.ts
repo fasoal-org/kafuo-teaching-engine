@@ -741,12 +741,24 @@ describe('WB-DL01 signed Staff Preview scene checkpoint projection', () => {
     expect(kafuo.checkpointReads.filter(({ kind }) => kind === 'scene-v1')).toHaveLength(3);
   });
 
-  it('projects only the last signed current step and rejects stale or absent proof', async () => {
+  it.each([
+    { scenario: 'without a preceding quiz', quizPlacement: undefined },
+    { scenario: 'after a linked quiz', quizPlacement: 'between-episodes' as const },
+  ])('projects only the last signed current step $scenario', async ({ quizPlacement }) => {
     const { cookie, caps, stageRevision, current, learnerRef } = await nativeFixture(
-      undefined,
+      quizPlacement,
       true,
     );
     vi.stubEnv(gate, 'true');
+    if (quizPlacement) {
+      kafuo.checkpoint = {
+        ...kafuo.checkpoint!,
+        currentSceneId: current.id,
+        previousSceneIds: ['previous'],
+      };
+    }
+    const unopened = await readScene(target, 'current?stepId=step-current-next', cookie, caps);
+    expect(await unopened.json()).toMatchObject({ content: WHITEBOARD_EPISODE_LEARNER_REFUSAL });
     const { deriveNativeEpisodeProgressMetadata } =
       await import('@/lib/server/teaching-package/whiteboard-episode/progress-metadata');
     const metadata = deriveNativeEpisodeProgressMetadata(current, {
@@ -787,6 +799,7 @@ describe('WB-DL01 signed Staff Preview scene checkpoint projection', () => {
       { ...proof, nativeEpisode: { ...proof.nativeEpisode, stageRevision: stageRevision + 1 } },
       { ...proof, nativeEpisode: { ...proof.nativeEpisode, programDigest: 'f'.repeat(64) } },
       { ...proof, currentSceneId: 'future' },
+      { ...proof, previousSceneIds: [] },
       null,
     ]) {
       kafuo.nativeStepCheckpoint = invalid;
