@@ -34,10 +34,18 @@ import { readSpeechConfig } from '@/lib/server/speech/config';
 import {
   assessNarrationAudio,
   loggableErrorMessage,
+  planEpisodeSentenceSegments,
   recordReuse,
+  synthesizeEpisodeNarrationRun,
   synthesizeNarration,
+  type SynthesisRequest,
 } from '@/lib/server/speech/narration-synthesis';
-import { measureStoredNarrationDurationSeconds } from '@/lib/server/speech/narration-audio-store';
+import {
+  measureStoredNarrationDurationSeconds,
+  writeNarrationAudio,
+} from '@/lib/server/speech/narration-audio-store';
+import { prepareEpisodeNarration } from '@/lib/server/speech/episode-narration';
+import { sha256Hex } from '@/lib/server/speech/delivery-instructions';
 import { prepareNarration } from '@/lib/server/speech/prepare';
 import { providerCapability } from '@/lib/server/speech/provider-capabilities';
 import {
@@ -48,6 +56,7 @@ import {
 } from '@/lib/server/speech/teaching-route';
 import type { SceneOutline } from '@/lib/types/generation';
 import type { Scene, Stage } from '@/lib/types/stage';
+import { whiteboardEpisodeIssues, type WhiteboardProgram } from '@openmaic/dsl';
 import type { SpeechAction } from '@/lib/types/action';
 import type { ImageProviderId } from '@/lib/media/types';
 import type { VideoProviderId } from '@/lib/media/types';
@@ -391,6 +400,120 @@ function processProviderLimiter(providerId: string, cap: number | undefined) {
   return limiter;
 }
 
+type EpisodeSentence = {
+  step: WhiteboardProgram['steps'][number];
+  sentence: WhiteboardProgram['steps'][number]['sentences'][number];
+};
+
+/** A run replaces its contiguous speech actions, leaving the intervening holds in place. */
+interface EpisodeNarrationRun {
+  action: ServerTransportSpeechAction;
+  startIndex: number;
+  actionCount: number;
+  sentences: EpisodeSentence[];
+}
+
+function bindEpisodeRuns(scene: Scene, program: WhiteboardProgram): EpisodeNarrationRun[] {
+  const authored = program.steps.flatMap((step) =>
+    step.sentences.map((sentence) => ({ step, sentence })),
+  );
+  const actions = scene.actions ?? [];
+  if (authored.length === 0 && !actions.some(({ type }) => type === 'speech')) return [];
+  if (!actions.some(({ type }) => type === 'speech' || type === 'activity' || type === 'pause')) {
+    return [
+      {
+        action: {
+          id: `wb-speech-${sha256Hex(JSON.stringify([scene.id, program.episodeId])).slice(0, 20)}`,
+          type: 'speech',
+          text: authored.map(({ sentence }) => sentence.text).join(' '),
+        },
+        startIndex: actions.length,
+        actionCount: 0,
+        sentences: authored,
+      },
+    ];
+  }
+  if (new Set(actions.map(({ id }) => id)).size !== actions.length) {
+    throw new Error('episode narration requires unique action ids');
+  }
+
+  const runs: EpisodeNarrationRun[] = [];
+  let cursor = 0;
+  let run: EpisodeNarrationRun | undefined;
+  for (const [index, action] of actions.entries()) {
+    if (action.type === 'activity' || action.type === 'pause') {
+      run = undefined;
+      continue;
+    }
+    if (action.type !== 'speech') continue;
+    const first = cursor;
+    for (let offset = 0; ; offset += 1) {
+      const sentence = authored[cursor]?.sentence;
+      if (!sentence?.text || !action.text.startsWith(sentence.text, offset)) {
+        throw new Error('episode speech must bind to whole authored sentences in order');
+      }
+      cursor += 1;
+      offset += sentence.text.length;
+      if (offset === action.text.length) break;
+      if (action.text[offset] !== ' ') {
+        throw new Error('episode speech must bind to whole authored sentences in order');
+      }
+    }
+    const sentences = authored.slice(first, cursor);
+    if (!run) {
+      run = { action: { ...action }, startIndex: index, actionCount: 1, sentences };
+      runs.push(run);
+      continue;
+    }
+    if (
+      index !== run.startIndex + run.actionCount ||
+      (action.speed ?? 1) !== (run.action.speed ?? 1) ||
+      action.voice !== run.action.voice
+    ) {
+      throw new Error(
+        'episode narration cannot move intervening actions or change voice within a run',
+      );
+    }
+    run.action.text += ` ${action.text}`;
+    run.actionCount += 1;
+    run.sentences.push(...sentences);
+  }
+  if (cursor !== authored.length) {
+    throw new Error('episode narration has no speech binding for some authored sentences');
+  }
+  return runs;
+}
+
+function episodeRunProgram(
+  program: WhiteboardProgram,
+  run: EpisodeNarrationRun,
+): WhiteboardProgram {
+  const steps: WhiteboardProgram['steps'] = [];
+  for (const { step, sentence } of run.sentences) {
+    const last = steps.at(-1);
+    if (last?.id === step.id) {
+      last.sentences.push(sentence);
+      last.say += ` ${sentence.text}`;
+    } else {
+      steps.push({ ...step, say: sentence.text, sentences: [sentence] });
+    }
+  }
+  return { ...program, steps };
+}
+
+/** Old audio cannot be kept when a revised episode no longer has a wholly bound run. */
+function invalidateEpisodeAudio(scene: Scene): void {
+  for (const action of scene.actions ?? []) {
+    if (action.type !== 'speech') continue;
+    if (action.audioId || (action as ServerTransportSpeechAction).audioUrl) {
+      action.audioInvalidated = true;
+    }
+    delete action.audioId;
+    delete (action as ServerTransportSpeechAction).audioUrl;
+    delete action.audioProvenance;
+  }
+}
+
 export async function generateTTSForClassroom(
   scenes: Scene[],
   classroomId: string,
@@ -493,12 +616,19 @@ export async function generateTTSForClassroom(
 
   // Every scene is split first, so the pool below sees every speech Action of
   // the package at once; a per-scene pool would still wait at each scene.
-  const jobs: Array<{
-    sceneId: string;
-    speechAction: ServerTransportSpeechAction;
-    audioId: string;
-  }> = [];
+  const jobs: Array<
+    | {
+        sceneId: string;
+        speechAction: ServerTransportSpeechAction;
+        audioId: string;
+      }
+    | { episode: Scene; program: WhiteboardProgram }
+  > = [];
   for (const scene of scenes) {
+    if (scene.content?.type === 'whiteboard-episode') {
+      jobs.push({ episode: scene, program: scene.content.program });
+      continue;
+    }
     if (!scene.actions) continue;
 
     // Split long speech actions into multiple shorter ones before TTS generation,
@@ -544,10 +674,99 @@ export async function generateTTSForClassroom(
   // every build in this process (D-8).
   const providerLimiter = (id: string) =>
     processProviderLimiter(id, speechConfig.providerBatchConcurrency[id]);
+  const synthesizeWithProviderSlot = (request: SynthesisRequest) => {
+    const id = request.profile.providerId;
+    const synthesize = async () => {
+      await providerSpacer(id).wait();
+      return synthesizeNarration({
+        ...request,
+        onRateLimit: () => rateLimitsByProvider.set(id, (rateLimitsByProvider.get(id) ?? 0) + 1),
+      });
+    };
+    const limiter = providerLimiter(id);
+    return limiter ? limiter.run(synthesize) : synthesize();
+  };
+  const fallback = { providerId, modelId, apiKey, baseUrl: ttsBaseUrl, voice };
   await mapWithConcurrency(
     jobs,
     speechConfig.arConcurrency,
-    async ({ sceneId, speechAction, audioId }) => {
+    async function generateNarrationForJob(job) {
+      if ('episode' in job) {
+        const { episode, program } = job;
+        try {
+          if (whiteboardEpisodeIssues(episode.content).length > 0) {
+            throw new Error('invalid whiteboard episode for narration synthesis');
+          }
+          const runs = bindEpisodeRuns(episode, program);
+          if (runs.length === 0) return;
+          const prepared = [];
+          // Bind and validate every sentence before any provider call.
+          for (const run of runs) {
+            const sentences = (
+              await prepareEpisodeNarration(episodeRunProgram(program, run), {
+                stage: options.stage ?? null,
+                stageId: classroomId,
+                config: speechConfig,
+                fallback: {
+                  ...fallback,
+                  speed: run.action.speed ?? 1,
+                  requestSpeed: run.action.speed,
+                },
+                actionSpeed: run.action.speed,
+              })
+            ).map(planEpisodeSentenceSegments);
+            const blocked = sentences.find((sentence) => sentence.plan.blocking)?.plan.blocking;
+            if (blocked) throw new Error(blocked.code);
+            prepared.push({ run, sentences });
+          }
+          const completed = [];
+          for (const { run, sentences } of prepared) {
+            const audio = await synthesizeEpisodeNarrationRun({
+              stageId: classroomId,
+              action: run.action,
+              sentences,
+              config: speechConfig,
+              usageScope: options.usageScope,
+              synthesizeSentence: synthesizeWithProviderSlot,
+            });
+            completed.push({ run, audio });
+          }
+          const nextActions = [...(episode.actions ?? [])];
+          for (const { run, audio } of completed.toReversed()) {
+            const ref = await writeNarrationAudio({
+              stageId: classroomId,
+              actionId: run.action.id,
+              bytes: audio.bytes,
+              format: audio.format,
+              fingerprint: audio.provenance.fingerprint,
+            });
+            const speechAction: ServerTransportSpeechAction = {
+              ...run.action,
+              audioId: `tts_s${episode.order}_${run.action.id}`,
+              audioUrl: mediaServingUrl(baseUrl, classroomId, ref.subPath),
+              audioProvenance: audio.provenance,
+            };
+            delete speechAction.audioInvalidated;
+            nextActions.splice(run.startIndex, run.actionCount, speechAction);
+          }
+          episode.actions = nextActions;
+          for (const { audio } of completed) {
+            summary[audio.reused ? 'reused' : 'generated'] += 1;
+            const subjectKey = audio.provenance.subjectCode ?? 'general';
+            summary.bySubject[subjectKey] = (summary.bySubject[subjectKey] ?? 0) + 1;
+            summary.sceneDurationsSeconds![episode.id] =
+              (summary.sceneDurationsSeconds![episode.id] ?? 0) +
+              (audio.provenance.measuredDurationMs ?? 0) / 1000;
+          }
+        } catch (error) {
+          invalidateEpisodeAudio(episode);
+          summary.failed += 1;
+          const message = error instanceof Error ? loggableErrorMessage(error.message) : 'unknown';
+          log.warn(`TTS generation failed for whiteboard episode ${episode.id}: ${message}`);
+        }
+        return;
+      }
+      const { sceneId, speechAction, audioId } = job;
       try {
         const { plan, profile } = await prepareNarration({
           text: speechAction.text,
@@ -598,36 +817,23 @@ export async function generateTTSForClassroom(
             return;
           }
         }
-        // Only real syntheses take a start slot; reused audio never waits. The start
-        // gap is taken inside the provider cap, right before the request goes out.
-        const spacer = providerSpacer(profile.providerId);
-        const synthesize = async () => {
-          await spacer.wait();
-          return synthesizeNarration({
-            action: speechAction,
-            stageId: classroomId,
-            plan,
-            profile,
-            config: speechConfig,
-            reason: speechAction.audioId ? 'stale' : 'initial',
-            entry: 'batch',
-            persist: { kind: 'audio-dir' },
-            // B-3 (approved): the batch path records usage.
-            recordUsage: true,
-            usageScope: options.usageScope,
-            // B-2 (approved): bounded retry for 429/5xx/timeout.
-            transientAttempts: 2,
-            routeId: route?.routeId,
-            onRateLimit: () => {
-              rateLimitsByProvider.set(
-                profile.providerId,
-                (rateLimitsByProvider.get(profile.providerId) ?? 0) + 1,
-              );
-            },
-          });
-        };
-        const limiter = providerLimiter(profile.providerId);
-        const outcome = await (limiter ? limiter.run(synthesize) : synthesize());
+        // Only real syntheses take a start slot; reused audio never waits.
+        const outcome = await synthesizeWithProviderSlot({
+          action: speechAction,
+          stageId: classroomId,
+          plan,
+          profile,
+          config: speechConfig,
+          reason: speechAction.audioId ? 'stale' : 'initial',
+          entry: 'batch',
+          persist: { kind: 'audio-dir' },
+          // B-3 (approved): the batch path records usage.
+          recordUsage: true,
+          usageScope: options.usageScope,
+          // B-2 (approved): bounded retry for 429/5xx/timeout.
+          transientAttempts: 2,
+          routeId: route?.routeId,
+        });
         for (const warning of outcome.warnings) {
           summary.warningCodes[warning.code] = (summary.warningCodes[warning.code] ?? 0) + 1;
         }

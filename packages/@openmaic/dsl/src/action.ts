@@ -16,6 +16,7 @@
  */
 
 import type { AssetRef } from './storage.js';
+import type { WhiteboardSegmentMap } from './whiteboard-timeline.js';
 
 // ==================== Base ====================
 
@@ -382,6 +383,8 @@ export interface SpeechAudioProvenance {
    * its provenance are removed. Absent on audio measured before it existed.
    */
   measuredDurationMs?: number;
+  /** Native whiteboard only. Contiguous provider segments of this hold-bounded audio asset. */
+  episodeSegmentMap?: WhiteboardSegmentMap;
 }
 
 /** Speech — teacher narration (wait for TTS to finish) */

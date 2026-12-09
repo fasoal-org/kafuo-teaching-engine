@@ -1,8 +1,33 @@
-import type { WhiteboardProgram, WhiteboardProgramSentence } from '@openmaic/dsl';
-import { describe, expect, it } from 'vitest';
+import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { basename, join } from 'node:path';
+import { NextRequest } from 'next/server';
+import {
+  whiteboardSegmentMapIssues,
+  type WhiteboardProgram,
+  type WhiteboardProgramSentence,
+} from '@openmaic/dsl';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readSpeechConfig } from '@/lib/server/speech/config';
 import { prepareEpisodeNarration } from '@/lib/server/speech/episode-narration';
 import { prepareNarration } from '@/lib/server/speech/prepare';
+import { planEpisodeSentenceSegments } from '@/lib/server/speech/narration-synthesis';
+import type { Scene } from '@/lib/types/stage';
+import type { LegacySpeechAction } from '@/lib/types/action';
+
+const generateTTS = vi.hoisted(() => vi.fn());
+vi.mock('@/lib/audio/tts-providers', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/audio/tts-providers')>()),
+  generateTTS,
+}));
+vi.mock('@/lib/server/usage-storage', () => ({ recordGenerationUsage: vi.fn() }));
+vi.mock('@/lib/server/provider-config', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/server/provider-config')>()),
+  getServerTTSProviders: () => ({ 'openai-tts': { disabled: false } }),
+  resolveTTSApiKey: () => 'test-key',
+  resolveTTSBaseUrl: () => undefined,
+  resolveTTSModel: () => 'gpt-4o-mini-tts',
+}));
 
 const input: Omit<Parameters<typeof prepareNarration>[0], 'text'> = {
   stage: { subjectCode: 'MATH', language: 'ar-SA' },
@@ -86,5 +111,170 @@ describe('prepareEpisodeNarration', () => {
 
   it('returns no speech for a silent program', async () => {
     expect(await prepareEpisodeNarration(program([], []), input)).toEqual([]);
+  });
+
+  it('splits an oversized sentence to existing provider limits with normalization off', async () => {
+    const sentence = { id: 'long', text: 'word '.repeat(160).trimEnd() };
+    const [prepared] = await prepareEpisodeNarration(program([sentence], []), {
+      ...input,
+      config: readSpeechConfig({ SCIENTIFIC_TTS_MODE: 'off' }),
+    });
+    const { plan } = planEpisodeSentenceSegments(prepared!);
+    expect(plan.segments.length).toBeGreaterThan(1);
+    expect(plan.segments.every(({ text }) => text.length <= 600)).toBe(true);
+    expect(plan.segments.map(({ text }) => text).join(' ')).toBe(sentence.text);
+  });
+});
+
+/** Synthetic 24 kHz mono WAV. One millisecond encodes this sentence's marker. */
+function sentenceWav(marker: number): Uint8Array {
+  const bytes = Buffer.alloc(44 + 48);
+  bytes.write('RIFF', 0);
+  bytes.writeUInt32LE(bytes.length - 8, 4);
+  bytes.write('WAVEfmt ', 8);
+  bytes.writeUInt32LE(16, 16);
+  bytes.writeUInt16LE(1, 20);
+  bytes.writeUInt16LE(1, 22);
+  bytes.writeUInt32LE(24_000, 24);
+  bytes.writeUInt32LE(48_000, 28);
+  bytes.writeUInt16LE(2, 32);
+  bytes.writeUInt16LE(16, 34);
+  bytes.write('data', 36);
+  bytes.writeUInt32LE(48, 40);
+  for (let offset = 44; offset < bytes.length; offset += 2) bytes.writeInt16LE(marker, offset);
+  return bytes;
+}
+
+function heldEpisode(first = 'Look at the line.'): Scene {
+  const before = [first, 'Try this now.'];
+  const after = 'The answer is four.';
+  return {
+    id: 'whiteboard-scene',
+    stageId: 'lesson-1',
+    title: 'Example',
+    order: 1,
+    type: 'whiteboard-episode',
+    content: {
+      type: 'whiteboard-episode',
+      formatVersion: 1,
+      program: program(
+        before.map((text, index) => ({ id: `prompt-${index}`, text })),
+        [{ id: 'solution', text: after }],
+      ),
+    },
+    actions: [
+      ...before.map((text, index) => ({ id: `intro-${index}`, type: 'speech' as const, text })),
+      {
+        id: 'attempt',
+        type: 'activity',
+        pattern: 'independent_application',
+        prompt: 'Solve the problem.',
+        inputType: 'free_text',
+        evaluation: 'ack',
+      },
+      { id: 'answer', type: 'speech', text: after },
+    ],
+  };
+}
+
+function speechOf(scene: Scene): LegacySpeechAction[] {
+  return (scene.actions ?? []).filter((action) => action.type === 'speech');
+}
+
+describe('TC-04 episode narration assets', () => {
+  let root: string;
+
+  beforeEach(async () => {
+    vi.resetModules();
+    root = await mkdtemp(join(tmpdir(), 'whiteboard-audio-'));
+    vi.stubEnv('OPENMAIC_CLASSROOMS_DIR', root);
+    vi.stubEnv('SCIENTIFIC_TTS_MODE', 'off');
+    vi.stubEnv('TTS_BATCH_START_GAP_MS', '0');
+    generateTTS.mockReset().mockImplementation(async (_config: unknown, text: string) => ({
+      audio: sentenceWav(text.startsWith('The answer') ? 5_000 : text.charCodeAt(0)),
+      format: 'wav',
+    }));
+  });
+
+  afterEach(async () => {
+    vi.unstubAllEnvs();
+    await rm(root, { recursive: true, force: true });
+  });
+
+  it('joins each run and never includes the held answer bytes in the pre-hold asset', async () => {
+    const { generateTTSForClassroom } = await import('@/lib/server/classroom-media-generation');
+    const scene = heldEpisode();
+    const result = await generateTTSForClassroom([scene], 'lesson-1', 'http://test');
+    expect(result).toMatchObject({ generated: 2, failed: 0 });
+    expect(generateTTS.mock.calls.map(([, text]) => text)).toEqual([
+      'Look at the line.',
+      'Try this now.',
+      'The answer is four.',
+    ]);
+    expect(scene.actions?.map(({ type }) => type)).toEqual(['speech', 'activity', 'speech']);
+    const [before, after] = speechOf(scene);
+    const audioDir = join(root, 'lesson-1', 'audio');
+    expect(await readdir(audioDir)).toHaveLength(2);
+    const beforeBytes = await readFile(join(audioDir, basename(before!.audioUrl!)));
+    const afterBytes = await readFile(join(audioDir, basename(after!.audioUrl!)));
+    expect(beforeBytes.length).toBe(44 + 96);
+    expect(beforeBytes.readInt16LE(44)).toBe('L'.charCodeAt(0));
+    expect(beforeBytes.readInt16LE(44 + 48)).toBe('T'.charCodeAt(0));
+    expect(afterBytes.length).toBe(44 + 48);
+    expect(afterBytes.readInt16LE(44)).toBe(5_000);
+    const beforeMap = before!.audioProvenance?.episodeSegmentMap;
+    expect(whiteboardSegmentMapIssues(beforeMap)).toEqual([]);
+    expect(beforeMap).toEqual({
+      durationMs: 2,
+      segments: [
+        { startMs: 0, endMs: 1, sentenceIds: ['prompt-0'] },
+        { startMs: 1, endMs: 2, sentenceIds: ['prompt-1'] },
+      ],
+    });
+    expect(after!.audioProvenance?.episodeSegmentMap).toEqual({
+      durationMs: 1,
+      segments: [{ startMs: 0, endMs: 1, sentenceIds: ['solution'] }],
+    });
+    const cacheDir = 'episode-sentence-audio';
+    const cached = await readdir(join(root, 'lesson-1', cacheDir));
+    expect(cached).toHaveLength(3);
+    const { GET } = await import('@/app/api/classroom-media/[classroomId]/[...path]/route');
+    const request = new NextRequest(
+      `http://test/api/classroom-media/lesson-1/${cacheDir}/${cached[0]}`,
+    );
+    expect(
+      (
+        await GET(request, {
+          params: Promise.resolve({ classroomId: 'lesson-1', path: [cacheDir, cached[0]!] }),
+        })
+      ).status,
+    ).toBe(404);
+  });
+
+  it('only synthesizes the edited sentence and keeps the release-bounded neighbor asset', async () => {
+    const { generateTTSForClassroom } = await import('@/lib/server/classroom-media-generation');
+    const previous = heldEpisode();
+    await generateTTSForClassroom([previous], 'lesson-1', 'http://test');
+    generateTTS.mockClear();
+
+    const edited = heldEpisode('Inspect the line.');
+    const result = await generateTTSForClassroom([edited], 'lesson-1', 'http://test');
+    expect(generateTTS.mock.calls.map(([, text]) => text)).toEqual(['Inspect the line.']);
+    expect(result).toMatchObject({ generated: 1, reused: 1, failed: 0 });
+    expect(speechOf(edited)[0]!.audioUrl).not.toBe(speechOf(previous)[0]!.audioUrl);
+    expect(speechOf(edited)[1]!.audioUrl).toBe(speechOf(previous)[1]!.audioUrl);
+  });
+
+  it('refuses a hold that splits an authored sentence before calling the provider', async () => {
+    const { generateTTSForClassroom } = await import('@/lib/server/classroom-media-generation');
+    const scene = heldEpisode();
+    const first = speechOf(scene)[0]!;
+    first.text = 'Look at';
+    first.audioId = 'stale-audio';
+    const result = await generateTTSForClassroom([scene], 'lesson-1', 'http://test');
+    expect(result).toMatchObject({ generated: 0, failed: 1 });
+    expect(generateTTS).not.toHaveBeenCalled();
+    expect(first.audioId).toBeUndefined();
+    expect(first.audioInvalidated).toBe(true);
   });
 });

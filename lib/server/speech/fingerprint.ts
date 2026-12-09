@@ -62,3 +62,11 @@ export function computeFingerprint(inputs: FingerprintInputs): string {
 export function fingerprintPrefix(fingerprint: string): string {
   return fingerprint.replace(/^fp1:/, '').slice(0, 12);
 }
+
+/** The order and identity of the sentence audio inside one whiteboard run. */
+export function episodeRunFingerprint(
+  sentences: readonly { sentenceId: string; fingerprint: string; audioDigest: string }[],
+): string {
+  const canonical = canonicalJson({ v: 'whiteboard-episode-run-1', sentences });
+  return `fp1:${createHash('sha256').update(canonical, 'utf8').digest('base64url')}`;
+}

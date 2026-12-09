@@ -69,6 +69,78 @@ export async function writeNarrationAudio(input: NarrationAudioWrite): Promise<N
   return { ...ref, written: true };
 }
 
+export interface EpisodeSentenceAudio {
+  format: 'mp3' | 'wav';
+  bytes: Uint8Array;
+  segmentDurationsSeconds: number[];
+}
+
+function episodeSentenceCachePath(stageId: string, fingerprint: string): string {
+  // The classroom media route serves only the stage's media/ and audio/ subdirectories.
+  return path.join(
+    CLASSROOMS_DIR,
+    safeSegment(stageId),
+    'episode-sentence-audio',
+    `${safeSegment(fingerprint)}.json`,
+  );
+}
+
+export async function readEpisodeSentenceAudio(
+  stageId: string,
+  fingerprint: string,
+): Promise<EpisodeSentenceAudio | null> {
+  try {
+    const entry = JSON.parse(
+      await fs.readFile(episodeSentenceCachePath(stageId, fingerprint), 'utf8'),
+    );
+    if (!entry || (entry.format !== 'mp3' && entry.format !== 'wav')) return null;
+    if (typeof entry.bytes !== 'string' || !Array.isArray(entry.segmentDurationsSeconds))
+      return null;
+    const durations: unknown[] = entry.segmentDurationsSeconds;
+    if (
+      durations.length === 0 ||
+      !durations.every(
+        (value): value is number =>
+          typeof value === 'number' && Number.isFinite(value) && value > 0,
+      )
+    )
+      return null;
+    const bytes = Buffer.from(entry.bytes, 'base64');
+    const measured = audioDurationSeconds(bytes, entry.format);
+    if (
+      measured === null ||
+      Math.abs(measured - durations.reduce((sum, value) => sum + value, 0)) > 1e-6
+    ) {
+      return null;
+    }
+    return { format: entry.format, bytes, segmentDurationsSeconds: durations };
+  } catch {
+    return null;
+  }
+}
+
+export async function writeEpisodeSentenceAudio(
+  stageId: string,
+  fingerprint: string,
+  audio: EpisodeSentenceAudio,
+): Promise<void> {
+  const target = episodeSentenceCachePath(stageId, fingerprint);
+  await fs.mkdir(path.dirname(target), { recursive: true });
+  const temp = `${target}.${randomUUID()}.tmp`;
+  try {
+    await fs.writeFile(
+      temp,
+      JSON.stringify({
+        ...audio,
+        bytes: Buffer.from(audio.bytes).toString('base64'),
+      }),
+    );
+    await fs.rename(temp, target);
+  } finally {
+    await fs.rm(temp, { force: true });
+  }
+}
+
 /**
  * GTP V1.1 P6 (RN-30): measure the actual duration (seconds) of an already-stored
  * classroom narration audio file when reusing a `current` clip that carries valid
