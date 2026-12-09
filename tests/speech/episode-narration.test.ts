@@ -117,6 +117,16 @@ describe('prepareEpisodeNarration', () => {
     expect(after[1]).toEqual(before[1]);
   });
 
+  it('refuses a delivery cue split across authored sentences', async () => {
+    const episode = program(
+      [{ id: 'part-1', text: 'Start here. [soft' }],
+      [{ id: 'part-2', text: 'voice] Continue with the calculation.' }],
+    );
+    await expect(prepareEpisodeNarration(episode, input)).rejects.toThrow(
+      'Remove delivery directions from the whiteboard episode narration before synthesis.',
+    );
+  });
+
   it('returns no speech for a silent program', async () => {
     expect(await prepareEpisodeNarration(program([], []), input)).toEqual([]);
   });
@@ -153,9 +163,8 @@ function sentenceWav(marker: number): Uint8Array {
   return bytes;
 }
 
-function heldEpisode(first = 'Look at the line.'): Scene {
+function heldEpisode(first = 'Look at the line.', after = 'The answer is four.'): Scene {
   const before = [first, 'Try this now.'];
-  const after = 'The answer is four.';
   return {
     id: 'whiteboard-scene',
     stageId: 'lesson-1',
@@ -289,6 +298,54 @@ describe('TC-04 episode narration assets', () => {
     expect(speechOf(edited)[0]!.audioUrl).not.toBe(speechOf(previous)[0]!.audioUrl);
     expect(speechOf(edited)[1]!.audioUrl).toBe(speechOf(previous)[1]!.audioUrl);
   });
+
+  it.each([
+    ['first run', '[whispers] Look at the line.', 'The answer is four.'],
+    ['later run', 'Look at the line.', '(بهدوء) الناتج يساوي أربعة.'],
+  ])(
+    'refuses a delivery cue in the %s before any synthesis or reuse',
+    async (_position, first, after) => {
+      vi.stubEnv('LOG_LEVEL', 'warn');
+      const { generateTTSForClassroom } = await import('@/lib/server/classroom-media-generation');
+      const scene = heldEpisode(first, after);
+      const content = structuredClone(scene.content);
+      const speech = speechOf(scene);
+      const spokenText = speech.map(({ text }) => text);
+      for (const action of speech) {
+        action.audioId = `stale-${action.id}`;
+        action.audioUrl = `http://test/audio/${action.audioId}.wav`;
+      }
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        const result = await generateTTSForClassroom([scene], 'lesson-1', 'http://test');
+        expect(result).toMatchObject({ generated: 0, reused: 0, failed: 1 });
+        expect(generateTTS).not.toHaveBeenCalled();
+        expect(startUsage).not.toHaveBeenCalled();
+        expect(finishUsage).not.toHaveBeenCalled();
+        expect(await readdir(join(root, 'lesson-1', 'audio'))).toEqual([]);
+        expect(scene.content).toEqual(content);
+        expect(scene.actions?.map(({ type }) => type)).toEqual([
+          'speech',
+          'speech',
+          'activity',
+          'speech',
+        ]);
+        expect(speech.map(({ text }) => text)).toEqual(spokenText);
+        for (const action of speech) {
+          expect(action.audioId).toBeUndefined();
+          expect(action.audioUrl).toBeUndefined();
+          expect(action.audioInvalidated).toBe(true);
+        }
+        const warning = warn.mock.calls.flat().join(' ');
+        expect(warning).toContain(
+          'Remove delivery directions from the whiteboard episode narration before synthesis.',
+        );
+        for (const text of spokenText) expect(warning).not.toContain(text);
+      } finally {
+        warn.mockRestore();
+      }
+    },
+  );
 
   it('refuses a hold that splits an authored sentence before calling the provider', async () => {
     const { generateTTSForClassroom } = await import('@/lib/server/classroom-media-generation');
