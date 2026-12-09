@@ -124,19 +124,31 @@ export function withExpectedSceneRevs(
   return expected === undefined ? base : { ...base, [EXPECTED_SCENE_REVS_HEADER]: expected };
 }
 
+function parseSceneRevsResult(header: string | null): Record<string, unknown> | null {
+  if (!header) return null;
+  try {
+    const parsed: unknown = JSON.parse(decodeURIComponent(header));
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Read the exact successful write revision without rebinding the browser registry. */
+export function readSceneRevResult(header: string | null, sceneId: string): number | undefined {
+  const result = parseSceneRevsResult(header);
+  const rev = result && Object.hasOwn(result, sceneId) ? result[sceneId] : null;
+  return typeof rev === 'number' && Number.isSafeInteger(rev) && rev >= 0 ? rev : undefined;
+}
+
 /** Learn the revisions a successful covered write produced. */
 export function applySceneRevsResult(method: string, path: string, header: string | null): void {
-  if (!header) return;
   const write = coveredDocumentWrite(method, path);
   if (!write || !registry.has(write.stageId)) return;
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(decodeURIComponent(header));
-  } catch {
-    return;
-  }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
-  const result = parsed as Record<string, unknown>;
+  const result = parseSceneRevsResult(header);
+  if (!result) return;
   if (write.kind === 'document') {
     // A whole-document save returns every live Scene: the new binding.
     const next = new Map<string, number>();

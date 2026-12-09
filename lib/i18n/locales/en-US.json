@@ -494,7 +494,7 @@
     },
     "whiteboard": {
       "objects": "Board objects",
-      "localDraft": "Local draft. Changes are cleared when you leave this scene.",
+      "localDraft": "Unsaved changes are cleared when you leave this scene.",
       "unavailable": "Whiteboard editing is available in the draft workspace.",
       "locked": "Editing is paused while the Stage is being changed.",
       "empty": "This scene has no editable objects.",
@@ -502,6 +502,20 @@
       "properties": "Object properties",
       "apply": "Apply to draft",
       "invalid": "The board rejected these properties. Check the values and try again.",
+      "saveVisual": {
+        "action": "Save changes",
+        "reload": "Discard draft and reload",
+        "saving": "Saving the board…",
+        "reloading": "Reloading the saved board…",
+        "saved": "Changes saved.",
+        "reloaded": "The saved board was reloaded.",
+        "stale": "This board has changed since you opened the draft. Your draft is still here.",
+        "refused": "The server refused this change. Your draft is still here.",
+        "not-durable": "Other lesson changes are still saving. Wait for them to finish and retry.",
+        "unsupported": "This draft contains sequence changes and can only be kept locally.",
+        "unconfirmed": "The save could not be confirmed. Your draft is still here.",
+        "reload-failed": "The saved board could not be reloaded. Your draft is still here."
+      },
       "property": {
         "text": "Text",
         "latex": "Equation (TeX)",

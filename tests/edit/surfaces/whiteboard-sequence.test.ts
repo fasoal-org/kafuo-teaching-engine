@@ -49,6 +49,7 @@ vi.mock('@/lib/store/stage', () => {
       { getState: state },
     ),
     stageDocumentWriteAccess: () => 'writable',
+    peekStageSceneLoadToken: () => 1,
     isStageEditingLocked: () => app.locked,
     useStageEditingLocked: () => app.locked,
   };

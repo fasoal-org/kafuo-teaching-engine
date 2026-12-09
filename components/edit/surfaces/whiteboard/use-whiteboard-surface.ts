@@ -3,7 +3,12 @@
 import { useEffect } from 'react';
 import { isWhiteboardEpisodeContent, type WhiteboardEpisodeContent } from '@openmaic/dsl';
 import type { SurfaceState } from '@/lib/edit/scene-editor-surface';
-import { stageDocumentWriteAccess, useStageEditingLocked, useStageStore } from '@/lib/store/stage';
+import {
+  peekStageSceneLoadToken,
+  stageDocumentWriteAccess,
+  useStageEditingLocked,
+  useStageStore,
+} from '@/lib/store/stage';
 import { useWorkbenchPanelState } from '@/lib/workbench/panel-context';
 import { useWhiteboardEditSession } from './whiteboard-edit-session';
 import type { WhiteboardObjectSelection } from './whiteboard-edit-properties';
@@ -29,11 +34,13 @@ export function useWhiteboardWorkspace() {
 
 export function useWhiteboardDraftLifecycle() {
   const { scene, locked } = useWhiteboardWorkspace();
+  const stageId = scene?.stageId;
+  const sceneId = scene?.id;
+  const loadToken = peekStageSceneLoadToken();
+  useEffect(() => () => useWhiteboardEditSession.getState().end(), [stageId, sceneId, loadToken]);
   useEffect(() => {
-    if (!scene) return;
-    useWhiteboardEditSession.getState().seed(scene);
-    return () => useWhiteboardEditSession.getState().end();
-  }, [scene]);
+    if (scene) useWhiteboardEditSession.getState().seed(scene);
+  }, [scene, loadToken]);
   return { scene, locked };
 }
 

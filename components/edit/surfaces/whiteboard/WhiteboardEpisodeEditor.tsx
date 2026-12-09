@@ -2,6 +2,7 @@
 
 import type { FormEvent } from 'react';
 import { WHITEBOARD_COLORS, WHITEBOARD_TEXT_ANCHORS } from '@openmaic/dsl';
+import { isSameWhiteboardSaveTarget } from '@/lib/edit/whiteboard-visual-save';
 import { useI18n } from '@/lib/hooks/use-i18n';
 import {
   findWhiteboardEditObject,
@@ -16,6 +17,7 @@ import {
 import { useWhiteboardEditSession } from './whiteboard-edit-session';
 import { useWhiteboardDraftLifecycle } from './use-whiteboard-surface';
 import { WhiteboardSequencePanel } from './timeline/WhiteboardSequencePanel';
+import { WhiteboardVisualSaveControls } from './WhiteboardVisualSaveControls';
 
 const controlClass = 'block w-full rounded-md border border-input bg-background px-2 py-1.5';
 const actionClass = 'rounded-md border border-input px-3 py-1.5 disabled:opacity-50';
@@ -125,13 +127,15 @@ function PropertyPanel({
 export function WhiteboardEpisodeEditor() {
   const { t } = useI18n();
   const { scene, locked } = useWhiteboardDraftLifecycle();
-  const { source, history, selection, failure, select, undo, redo } = useWhiteboardEditSession();
+  const { source, history, selection, failure, saveAnchor, select, undo, redo } =
+    useWhiteboardEditSession();
   if (!scene) {
     return <p className="m-6 text-sm text-muted-foreground">{t('edit.whiteboard.unavailable')}</p>;
   }
-  const content = source === scene ? (history?.present ?? scene.content) : scene.content;
+  const currentTarget = isSameWhiteboardSaveTarget(saveAnchor, scene);
+  const content = currentTarget ? (history?.present ?? scene.content) : scene.content;
   const operation =
-    selection && source === scene ? findWhiteboardEditObject(content, selection) : undefined;
+    selection && currentTarget ? findWhiteboardEditObject(content, selection) : undefined;
   const items = content.program.steps.flatMap((step) =>
     step.ops.flatMap((op, opIndex) =>
       isEditableWhiteboardOperation(op) ? [{ step, op, opIndex }] : [],
@@ -163,6 +167,7 @@ export function WhiteboardEpisodeEditor() {
             {t('edit.redo')}
           </button>
         </div>
+        <WhiteboardVisualSaveControls scene={scene} locked={locked} />
         {locked && (
           <p role="status" className="text-sm">
             {t('edit.whiteboard.locked')}

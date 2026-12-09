@@ -7,6 +7,11 @@ import {
   undoWhiteboardEpisode,
   type WhiteboardEpisodeHistory,
 } from '@/lib/edit/whiteboard-episode-history';
+import {
+  captureWhiteboardSaveAnchor,
+  isSameWhiteboardSaveTarget,
+  type WhiteboardSaveAnchor,
+} from '@/lib/edit/whiteboard-visual-save';
 import { isStageEditingLocked, stageDocumentWriteAccess, useStageStore } from '@/lib/store/stage';
 import {
   applyWhiteboardProperties,
@@ -31,7 +36,8 @@ interface WhiteboardEditSession {
   readonly history: WhiteboardEpisodeHistory | null;
   readonly selection: WhiteboardObjectSelection | null;
   readonly failure: EditFailure | null;
-  seed: (scene: WhiteboardEditScene) => void;
+  readonly saveAnchor: WhiteboardSaveAnchor | null;
+  seed: (scene: WhiteboardEditScene, replaceDraft?: boolean) => void;
   select: (selection: WhiteboardObjectSelection) => void;
   apply: (changes: WhiteboardPropertiesEdit) => void;
   applySequence: (
@@ -75,7 +81,7 @@ function currentPredecessors(scene: WhiteboardEditScene): WhiteboardEpisodeConte
 
 /** The workspace owns this local session. A different live source ends its draft. */
 export const useWhiteboardEditSession = create<WhiteboardEditSession>((set, get) => {
-  const empty = { source: null, history: null, selection: null, failure: null };
+  const empty = { source: null, history: null, selection: null, failure: null, saveAnchor: null };
   const isCurrent = () => {
     const { source } = get();
     return (
@@ -90,9 +96,22 @@ export const useWhiteboardEditSession = create<WhiteboardEditSession>((set, get)
 
   return {
     ...empty,
-    seed: (source) => {
-      if (source === get().source || source !== currentWhiteboardDraftScene()) return;
-      set({ ...empty, source, history: createWhiteboardEpisodeHistory(source.content) });
+    seed: (source, replaceDraft = false) => {
+      const active = get();
+      if (source !== currentWhiteboardDraftScene()) return;
+      if (
+        !replaceDraft &&
+        isSameWhiteboardSaveTarget(active.saveAnchor, source) &&
+        (source === active.source || active.history?.present !== active.source?.content)
+      ) {
+        return;
+      }
+      set({
+        ...empty,
+        source,
+        history: createWhiteboardEpisodeHistory(source.content),
+        saveAnchor: captureWhiteboardSaveAnchor(source),
+      });
     },
     select: (selection) => {
       const { history } = get();

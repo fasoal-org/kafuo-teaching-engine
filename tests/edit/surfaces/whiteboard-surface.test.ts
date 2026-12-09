@@ -8,6 +8,14 @@ import en from '@/lib/i18n/locales/en-US.json';
 import { validateAppScene } from '@/lib/document-store/validators';
 import { sceneEditorRegistry } from '@/lib/edit/scene-editor-registry';
 import { preloadEditor } from '@/lib/edit/preload-editor';
+import {
+  bindStageSceneRevs,
+  clearStageSceneRevs,
+  EXPECTED_SCENE_REVS_HEADER,
+  sceneRev,
+  SCENE_REVS_RESULT_HEADER,
+  setSceneRev,
+} from '@/lib/persistence/scene-revision-registry';
 import { useStageStore } from '@/lib/store/stage';
 import { WorkbenchPanelProvider } from '@/lib/workbench/panel-context';
 import {
@@ -20,9 +28,18 @@ import { EditShell } from '@/components/edit/EditShell';
 
 const fixture = vi.hoisted(() => ({
   access: 'writable',
+  persisted: false,
+  loadToken: 1,
+  durable: true,
+  drain: vi.fn(),
+  replaceScene: vi.fn(),
   updateScene: vi.fn(),
 }));
 
+vi.mock('@/lib/persistence/bootstrap', () => ({
+  isBrowserPersistenceEnabled: () => fixture.persisted,
+  getPersistenceRequestHeaders: async () => ({ 'x-learner-key': 'tp:visual-save-fixture' }),
+}));
 vi.mock('@/app/editor-fonts', () => ({}));
 vi.mock('@/components/edit/surfaces/slide', () => ({}));
 vi.mock('@/lib/hooks/use-i18n', () => ({
@@ -41,6 +58,7 @@ vi.mock('@/lib/hooks/use-i18n', () => ({
 }));
 vi.mock('@/lib/store/stage', async () => {
   const { create } = await import('zustand');
+  const { setSceneRev } = await import('@/lib/persistence/scene-revision-registry');
   const useStageStore = create<{
     stage: { id: string; teachingMode: string } | null;
     scenes: Scene[];
@@ -65,6 +83,32 @@ vi.mock('@/lib/store/stage', async () => {
     isStageEditingLocked: () => useStageStore.getState().locked,
     useStageEditingLocked: () => useStageStore(({ locked }) => locked),
     stageDocumentWriteAccess: () => fixture.access,
+    peekStageSceneLoadToken: () => fixture.loadToken,
+    isStageAutosaveHeld: () => false,
+    isSceneRegenerationLocked: () => false,
+    isStageWritesHeld: () => false,
+    drainStageDocumentWrites: (stageId: string) => fixture.drain(stageId),
+    isStageDocumentDurable: () => fixture.durable,
+    beginStageInsertion: (stageId: string) => {
+      const token = fixture.loadToken;
+      return {
+        lock: () => useStageStore.setState({ locked: true }),
+        holdWrites: () => {},
+        isCurrent: () =>
+          fixture.loadToken === token && useStageStore.getState().stage?.id === stageId,
+        release: () => {
+          if (fixture.loadToken === token) useStageStore.setState({ locked: false });
+        },
+      };
+    },
+    replaceSceneFromServer: (stageId: string, scene: Scene, rev: number) => {
+      fixture.replaceScene(stageId, scene, rev);
+      setSceneRev(stageId, scene.id, rev);
+      useStageStore.setState(({ scenes }) => ({
+        scenes: scenes.map((candidate) => (candidate.id === scene.id ? scene : candidate)),
+      }));
+      return scene;
+    },
   };
 });
 
@@ -373,5 +417,272 @@ describe('Whiteboard-Only draft surface', () => {
       await act(async () => root.unmount());
       container.remove();
     }
+  });
+});
+
+describe('registered whiteboard visual Save', () => {
+  const revision = 8;
+  const draftText = 'An explicitly saved visual change';
+  let serverRev = revision;
+  let serverScene: WhiteboardEditScene;
+  let serverPut: (input: WhiteboardEditScene) => Response | Promise<Response>;
+  const url = '/api/persistence/documents/stage/scenes/native';
+  const encoded = (value: Record<string, number>) => encodeURIComponent(JSON.stringify(value));
+  const committed = (value: number) =>
+    new Response(null, {
+      status: 204,
+      headers: { [SCENE_REVS_RESULT_HEADER]: encoded({ native: value }) },
+    });
+  const refusal = (status: number, code: string) => Response.json({ error: { code } }, { status });
+
+  beforeAll(async () => {
+    await preloadEditor();
+  });
+
+  beforeEach(() => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    edit().end();
+    resetSource();
+    fixture.persisted = true;
+    fixture.loadToken = 1;
+    fixture.durable = true;
+    fixture.drain.mockReset();
+    fixture.replaceScene.mockClear();
+    fixture.updateScene.mockClear();
+    document.cookie = 'teaching_package_learner_key=tp%3Avisual-save-fixture; Path=/';
+    bindStageSceneRevs('stage', { native: revision });
+    serverScene = structuredClone(native);
+    serverRev = revision;
+    serverPut = (candidate) => {
+      serverScene = { ...candidate, updatedAt: 4000 };
+      serverRev += 1;
+      return committed(serverRev);
+    };
+    fetchSpy.mockReset().mockImplementation(async (path: string, init?: RequestInit) => {
+      if (path === url && init?.method === 'PUT') {
+        const headers = new Headers(init.headers);
+        expect(headers.get(EXPECTED_SCENE_REVS_HEADER)).toBe(encoded({ native: revision }));
+        expect(headers.get('x-learner-key')).toBe('tp:visual-save-fixture');
+        expect(init.credentials).toBe('same-origin');
+        expect(useStageStore.getState()).toMatchObject({ locked: true });
+        return serverPut(JSON.parse(init.body as string));
+      }
+      if (path === url && init?.method === 'GET') return Response.json(serverScene);
+      if (path === '/api/stages/stage/scene-revisions') {
+        return Response.json({
+          rev: serverRev,
+          scenes: [{ id: native.id, order: 1, rev: serverRev }],
+        });
+      }
+      throw new Error('Unexpected request: ' + path);
+    });
+    vi.stubGlobal('fetch', fetchSpy);
+  });
+
+  afterEach(() => {
+    fixture.persisted = false;
+    clearStageSceneRevs();
+    document.cookie = 'teaching_package_learner_key=; Max-Age=0; Path=/';
+    vi.unstubAllGlobals();
+    expect(fixture.updateScene).not.toHaveBeenCalled();
+  });
+
+  async function withDraft(
+    run: (ui: {
+      container: HTMLDivElement;
+      button: (text: string) => HTMLButtonElement;
+      save: () => Promise<void>;
+    }) => Promise<void>,
+  ) {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const button = (text: string) =>
+      [...container.querySelectorAll('button')].find(
+        ({ textContent }) => textContent?.trim() === text,
+      )!;
+    try {
+      await act(async () => root.render(mounted()));
+      expect(button(en.edit.whiteboard.saveVisual.action).disabled).toBe(true);
+      await act(async () => {
+        edit().select(first);
+        edit().apply({ text: draftText });
+      });
+      await run({
+        container,
+        button,
+        save: () => act(async () => button(en.edit.whiteboard.saveVisual.action).click()),
+      });
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  }
+
+  it('sends one exact CAS and confirms the saved bytes and revision through a reload', async () => {
+    await withDraft(async ({ container, button, save }) => {
+      expect(sceneRev('stage', native.id)).toBe(revision);
+      expect(useStageStore.getState().getCurrentScene()).toBe(native);
+      await save();
+      expect(fetchSpy.mock.calls.map(([path]) => path)).toEqual([
+        url,
+        '/api/stages/stage/scene-revisions',
+        url,
+        '/api/stages/stage/scene-revisions',
+      ]);
+      expect(fixture.drain).toHaveBeenCalledWith('stage');
+      expect(fixture.replaceScene).toHaveBeenCalledWith('stage', serverScene, revision + 1);
+      expect(useStageStore.getState().getCurrentScene()?.updatedAt).toBe(4000);
+      expect(sceneRev('stage', native.id)).toBe(revision + 1);
+      expect(edit().history?.present.program.steps[0]?.ops[0]).toMatchObject({ text: draftText });
+      expect(edit().history?.past).toEqual([]);
+      expect(button(en.edit.whiteboard.saveVisual.action).disabled).toBe(true);
+      expect(container.textContent).toContain(en.edit.whiteboard.saveVisual.saved);
+    });
+  });
+
+  it('retains the draft on a server refusal without an optimistic write or reread', async () => {
+    serverPut = () => refusal(422, 'WHITEBOARD_EDIT_REFUSED');
+    await withDraft(async ({ container, save }) => {
+      const local = edit().history;
+      await save();
+      expect(edit().history).toBe(local);
+      expect(useStageStore.getState().getCurrentScene()).toBe(native);
+      expect(sceneRev('stage', native.id)).toBe(revision);
+      expect(fixture.replaceScene).not.toHaveBeenCalled();
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      expect(container.textContent).toContain(en.edit.whiteboard.saveVisual.refused);
+    });
+  });
+
+  it('keeps the rejected stale draft until an explicit reload reads and applies fresh bytes', async () => {
+    serverPut = () => refusal(409, 'SCENE_REVISION_CONFLICT');
+    await withDraft(async ({ container, button, save }) => {
+      const local = edit().history;
+      serverRev = revision + 2;
+      serverScene = { ...native, title: 'Edited elsewhere' };
+      await save();
+      expect(container.textContent).toContain(en.edit.whiteboard.saveVisual.stale);
+      expect(edit().history).toBe(local);
+      expect(sceneRev('stage', native.id)).toBe(revision);
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      expect(button(en.edit.whiteboard.saveVisual.action).disabled).toBe(true);
+
+      await act(async () => button(en.edit.whiteboard.saveVisual.reload).click());
+      expect(container.textContent).toContain(en.edit.whiteboard.saveVisual.reloaded);
+      expect(useStageStore.getState().getCurrentScene()?.title).toBe('Edited elsewhere');
+      expect(sceneRev('stage', native.id)).toBe(revision + 2);
+      expect(edit().history?.present.program.steps[0]?.ops[0]).toMatchObject({ text: 'The board' });
+      expect(fetchSpy.mock.calls.filter(([, init]) => init?.method === 'PUT')).toHaveLength(1);
+    });
+  });
+
+  it('does not send a draft with an unseen replacement revision', async () => {
+    await withDraft(async ({ container, save }) => {
+      setSceneRev('stage', native.id, revision + 1);
+      const local = edit().history;
+      await save();
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(edit().history).toBe(local);
+      expect(container.textContent).toContain(en.edit.whiteboard.saveVisual.stale);
+    });
+  });
+
+  it('ignores an accepted write after switching the scene load, even on the same Stage', async () => {
+    let accepted!: (response: Response) => void;
+    let dispatched!: () => void;
+    const sent = new Promise<void>((resolve) => {
+      dispatched = resolve;
+    });
+    serverPut = () => {
+      dispatched();
+      return new Promise((resolve) => {
+        accepted = resolve;
+      });
+    };
+    await withDraft(async ({ container, button }) => {
+      await act(async () => {
+        button(en.edit.whiteboard.saveVisual.action).click();
+        await sent;
+      });
+      const replacement = { ...native, title: 'Later loaded scene' };
+      await act(async () => {
+        fixture.loadToken += 1;
+        bindStageSceneRevs('stage', { native: revision + 3 });
+        resetSource(replacement);
+      });
+      await act(async () => accepted(committed(revision + 1)));
+      expect(fixture.replaceScene).not.toHaveBeenCalled();
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      expect(sceneRev('stage', native.id)).toBe(revision + 3);
+      expect(useStageStore.getState().getCurrentScene()).toBe(replacement);
+      expect(container.textContent).not.toContain(en.edit.whiteboard.saveVisual.saved);
+    });
+  });
+
+  it.each(['missing write revision', 'replaced read revision'] as const)(
+    'keeps the draft when there is a %s',
+    async (reason) => {
+      await withDraft(async ({ container, save }) => {
+        const local = edit().history;
+        serverPut = () => {
+          serverRev = revision + 2;
+          return reason === 'missing write revision'
+            ? new Response(null, { status: 204 })
+            : committed(revision + 1);
+        };
+        await save();
+        expect(container.textContent).toContain(en.edit.whiteboard.saveVisual.unconfirmed);
+        expect(fixture.replaceScene).not.toHaveBeenCalled();
+        expect(edit().history).toBe(local);
+        expect(sceneRev('stage', native.id)).toBe(revision);
+      });
+    },
+  );
+
+  it('keeps a dirty draft when another path replaces its same-scene source', async () => {
+    await withDraft(async ({ container, button }) => {
+      const local = edit().history;
+      await act(async () => {
+        const replaced = { ...native, title: 'New canonical scene' };
+        setSceneRev('stage', native.id, revision + 1);
+        resetSource(replaced);
+      });
+      expect(edit().history).toBe(local);
+      expect(button(en.edit.whiteboard.saveVisual.action).disabled).toBe(true);
+      expect(button(en.edit.whiteboard.saveVisual.reload)).toBeDefined();
+      expect(container.textContent).toContain(en.edit.whiteboard.saveVisual.stale);
+      expect(fetchSpy).not.toHaveBeenCalled();
+    });
+  });
+
+  it('never sends a visual draft while earlier document changes remain undurable', async () => {
+    fixture.durable = false;
+    await withDraft(async ({ container, save }) => {
+      await save();
+      expect(fixture.drain).toHaveBeenCalledWith('stage');
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(container.textContent).toContain(en.edit.whiteboard.saveVisual['not-durable']);
+    });
+  });
+
+  it('keeps mixed visual and sequence changes local', async () => {
+    await withDraft(async ({ container, button }) => {
+      const step = edit().history!.present.program.steps[0]!;
+      await act(async () => {
+        expect(
+          edit().applySequence(
+            { stepId: step.id, opIndex: 1, operation: step.ops[1]! },
+            { kind: 'move', direction: 1 },
+            null,
+          ),
+        ).toBe(true);
+      });
+      expect(edit().history?.present.program.steps[0]?.ops[0]).toMatchObject({ text: draftText });
+      expect(edit().history?.present.program.steps[0]?.ops[1]).toMatchObject({ id: 'box' });
+      expect(button(en.edit.whiteboard.saveVisual.action).disabled).toBe(true);
+      expect(container.textContent).toContain(en.edit.whiteboard.saveVisual.unsupported);
+      expect(fetchSpy).not.toHaveBeenCalled();
+    });
   });
 });

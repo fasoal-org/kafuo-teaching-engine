@@ -2,10 +2,7 @@ import type { Queryable } from '@openmaic/storage/document/pg';
 import type { WhiteboardEpisodeContent, WhiteboardOp } from '@openmaic/dsl';
 
 import type { AppDocumentOutline, AppStage } from '@/lib/document-store/persistence-types';
-import {
-  isEditableWhiteboardOperation,
-  whiteboardObjectProperties,
-} from '@/lib/edit/whiteboard-episode-properties';
+import { whiteboardVisualDelta } from '@/lib/edit/whiteboard-episode-properties';
 import type { AppScene } from '@/lib/types/stage';
 import { isDevelopmentTeachingModel } from '../book-coverage';
 import type { VerifiedEditorGrant } from '../editor-grant';
@@ -148,10 +145,6 @@ function sceneAuthority(scene: AppScene) {
   return { ...authority, visualValidation: otherValidation };
 }
 
-function immutableOpFields(op: WhiteboardOp, editable: readonly string[]) {
-  return Object.fromEntries(Object.entries(op).filter(([key]) => !editable.includes(key)));
-}
-
 function isProtectedQuote(op: WhiteboardOp, pins: ReturnType<typeof readSacredQuotePins>) {
   if (op.op !== 'write') return false;
   const text = [op.text];
@@ -165,51 +158,30 @@ function assertVisualChanges(
   sceneId: string,
   editedDrawings: Set<string>,
 ): void {
-  const { program: oldProgram, ...oldContent } = before;
-  const { program: newProgram, ...newContent } = after;
-  const { steps: oldSteps, ...oldSequence } = oldProgram;
-  const { steps: newSteps, ...newSequence } = newProgram;
-  if (
-    !same(oldContent, newContent) ||
-    !same(oldSequence, newSequence) ||
-    oldSteps.length !== newSteps.length
-  ) {
+  const delta = whiteboardVisualDelta(before, after);
+  if (delta.kind === 'episode') {
     invalid('This edit changes the whiteboard episode or its step sequence.', sceneId);
   }
+  if (delta.kind === 'step') {
+    invalid('This edit changes a whiteboard step, sentence or operation sequence.', sceneId);
+  }
+  if (delta.kind !== 'visual') {
+    invalid('This edit changes a protected drawing, cue or board reference.', sceneId);
+  }
 
-  for (const [stepIndex, { ops: oldOps, ...oldStep }] of oldSteps.entries()) {
-    const { ops: newOps, ...newStep } = newSteps[stepIndex]!;
-    if (!same(oldStep, newStep) || oldOps.length !== newOps.length) {
-      invalid('This edit changes a whiteboard step, sentence or operation sequence.', sceneId);
+  for (const { before: oldOp, after: newOp } of delta.changes) {
+    if (isProtectedQuote(oldOp, pins)) {
+      invalid('This edit changes a whiteboard drawing that carries a protected quote.', sceneId);
     }
-    for (const [opIndex, oldOp] of oldOps.entries()) {
-      const newOp = newOps[opIndex]!;
-      if (same(oldOp, newOp)) continue;
-      const editable = isEditableWhiteboardOperation(oldOp)
-        ? whiteboardObjectProperties(oldOp)
-        : [];
-      if (!same(immutableOpFields(oldOp, editable), immutableOpFields(newOp, editable))) {
-        invalid('This edit changes a protected drawing, cue or board reference.', sceneId);
-      }
-      if (oldOp.op === 'write') {
-        const oldText = [oldOp.text];
-        if (shownQuotesIn(oldText).length || (pins && pinnedQuotesIn(oldText, pins).length)) {
-          invalid(
-            'This edit changes a whiteboard drawing that carries a protected quote.',
-            sceneId,
-          );
-        }
-      }
-      if (
-        oldOp.op === 'equation' &&
-        newOp.op === 'equation' &&
-        oldOp.latex !== newOp.latex &&
-        (isIncompleteBoardTex(newOp.latex) || strictTexError(newOp.latex))
-      ) {
-        invalid('This edit contains an invalid whiteboard equation.', sceneId);
-      }
-      if ('id' in oldOp) editedDrawings.add(oldOp.id);
+    if (
+      oldOp.op === 'equation' &&
+      newOp.op === 'equation' &&
+      oldOp.latex !== newOp.latex &&
+      (isIncompleteBoardTex(newOp.latex) || strictTexError(newOp.latex))
+    ) {
+      invalid('This edit contains an invalid whiteboard equation.', sceneId);
     }
+    if ('id' in oldOp) editedDrawings.add(oldOp.id);
   }
 }
 
