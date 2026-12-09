@@ -379,6 +379,19 @@ $$;
 ALTER TABLE teaching_package_versions ADD COLUMN IF NOT EXISTS teaching_mode TEXT
   CHECK (teaching_mode IN ('slide', 'whiteboard'));
 
+-- WB-BE05 (TC-02 A): one latest candidate of each mode for an aggregate. A
+-- candidate keeps its Stage live after a relink without occupying a version slot.
+CREATE TABLE IF NOT EXISTS teaching_package_comparison_candidates (
+  ${TENANT_CHECK},
+  learning_item_type TEXT NOT NULL CHECK (learning_item_type IN ('lesson', 'section')),
+  learning_item_id TEXT NOT NULL,
+  teaching_mode TEXT NOT NULL CHECK (teaching_mode IN ('slide', 'whiteboard')),
+  version_id TEXT NOT NULL REFERENCES teaching_package_versions(id) ON DELETE RESTRICT,
+  stage_id TEXT NOT NULL UNIQUE REFERENCES document_stages(id) ON DELETE RESTRICT,
+  revision BIGINT NOT NULL CHECK (revision >= 0),
+  PRIMARY KEY (tenant_id, learning_item_type, learning_item_id, teaching_mode)
+);
+
 ALTER TABLE teaching_package_generation_attempts ADD COLUMN IF NOT EXISTS tenant_id TEXT;
 UPDATE teaching_package_generation_attempts SET tenant_id = '${LEGACY_TENANT_ID}' WHERE tenant_id IS NULL;
 ALTER TABLE teaching_package_generation_attempts ALTER COLUMN tenant_id SET NOT NULL;
@@ -2045,6 +2058,85 @@ export interface StageReferences {
   versions: Array<{ id: string; status: TeachingPackageStatus }>;
   /** True iff an attempt row retains this Stage (`stage_id` set, not released). */
   retainedDisplaced: boolean;
+}
+
+export interface ComparisonCandidate {
+  teachingMode: NonNullable<TeachingPackageVersion['teachingMode']>;
+  versionId: string;
+  versionNumber: number;
+  stageId: string;
+  revision: number;
+}
+
+/** Snapshot rows verified against their exact version and aggregate. */
+export async function readComparisonCandidates(
+  queryable: Queryable,
+  { tenantId, learningItem }: TeachingPackageAggregateKey,
+): Promise<ComparisonCandidate[]> {
+  const { rows } = await queryable.query<{
+    teaching_mode: ComparisonCandidate['teachingMode'];
+    version_id: string;
+    version_number: number;
+    stage_id: string;
+    revision: number | string;
+  }>(
+    `SELECT c.teaching_mode, c.version_id, v.version AS version_number, c.stage_id, c.revision
+       FROM teaching_package_comparison_candidates c
+       JOIN teaching_package_versions v
+         ON v.id = c.version_id AND v.tenant_id = c.tenant_id
+        AND v.learning_item_type = c.learning_item_type AND v.learning_item_id = c.learning_item_id
+      WHERE c.tenant_id = $1 AND c.learning_item_type = $2 AND c.learning_item_id = $3
+      ORDER BY c.teaching_mode`,
+    [tenantId, learningItem.type, learningItem.id],
+  );
+  return rows.map((row) => ({
+    teachingMode: row.teaching_mode,
+    versionId: row.version_id,
+    versionNumber: row.version_number,
+    stageId: row.stage_id,
+    revision: Number(row.revision),
+  }));
+}
+
+/** Called with the aggregate and candidate Stage locked by generation completion. */
+export async function recordComparisonCandidate(
+  queryable: Queryable,
+  version: TeachingPackageVersion,
+  candidate: Pick<ComparisonCandidate, 'teachingMode' | 'stageId' | 'revision'>,
+): Promise<void> {
+  await queryable.query(
+    `INSERT INTO teaching_package_comparison_candidates
+       (tenant_id, learning_item_type, learning_item_id, teaching_mode, version_id, stage_id, revision)
+     VALUES ($1, $2, $3, $4, $5, $6, $7)
+     ON CONFLICT (tenant_id, learning_item_type, learning_item_id, teaching_mode)
+     DO UPDATE SET version_id = EXCLUDED.version_id, stage_id = EXCLUDED.stage_id,
+                   revision = EXCLUDED.revision`,
+    [
+      version.tenantId,
+      version.learningItem.type,
+      version.learningItem.id,
+      candidate.teachingMode,
+      version.id,
+      candidate.stageId,
+      candidate.revision,
+    ],
+  );
+}
+
+export async function stageIsArchivedComparisonCandidate(
+  queryable: Queryable,
+  stageId: string,
+): Promise<boolean> {
+  const { rows } = await queryable.query<{ archived: boolean }>(
+    `SELECT EXISTS(
+       SELECT 1
+         FROM teaching_package_comparison_candidates c
+         JOIN teaching_package_versions v ON v.id = c.version_id
+        WHERE c.stage_id = $1 AND v.current_stage_id <> c.stage_id
+     ) AS archived`,
+    [stageId],
+  );
+  return rows[0]?.archived === true;
 }
 
 /**

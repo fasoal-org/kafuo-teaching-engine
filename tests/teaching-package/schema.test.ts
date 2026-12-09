@@ -10,7 +10,10 @@ import {
   insertAttempt,
   insertVersion,
   readAttempt,
+  readComparisonCandidates,
+  recordComparisonCandidate,
   recordVersionTeachingMode,
+  stageIsArchivedComparisonCandidate,
 } from '@/lib/persistence/teaching-package';
 import type { GenerationInputSnapshot } from '@/lib/types/teaching-package';
 
@@ -138,6 +141,58 @@ describe('teaching package schema', () => {
     await ensureDocumentSchema(qp());
     await ensureStageMetaSchema(qp());
     await expect(ensureTeachingPackageSchema(qp())).resolves.toBeUndefined();
+  });
+
+  it('keeps comparison Stage identities under the exact aggregate without a second version', async () => {
+    const aggregate = { tenantId: 'tenant-a', learningItem: { type: 'lesson' as const, id: 'li' } };
+    await seedStageRow(pool, 'stage-current');
+    await seedStageRow(pool, 'stage-archived');
+    const version = await insertVersion(qp(), {
+      id: 'tpv-compare',
+      aggregate,
+      version: 3,
+      status: 'draft',
+      currentStageId: 'stage-current',
+      teachingModel: { key: 'g5', version: 'g5.v1' },
+      now: 1,
+    });
+    expect(await readComparisonCandidates(qp(), aggregate)).toEqual([]);
+    await recordComparisonCandidate(qp(), version, {
+      teachingMode: 'whiteboard',
+      stageId: 'stage-current',
+      revision: 5,
+    });
+    await recordComparisonCandidate(qp(), version, {
+      teachingMode: 'slide',
+      stageId: 'stage-archived',
+      revision: 8,
+    });
+    await ensureTeachingPackageSchema(qp());
+
+    expect(await readComparisonCandidates(qp(), aggregate)).toEqual([
+      {
+        teachingMode: 'slide',
+        versionId: version.id,
+        versionNumber: 3,
+        stageId: 'stage-archived',
+        revision: 8,
+      },
+      {
+        teachingMode: 'whiteboard',
+        versionId: version.id,
+        versionNumber: 3,
+        stageId: 'stage-current',
+        revision: 5,
+      },
+    ]);
+    expect(await readComparisonCandidates(qp(), { ...aggregate, tenantId: 'tenant-b' })).toEqual(
+      [],
+    );
+    expect(await stageIsArchivedComparisonCandidate(qp(), 'stage-current')).toBe(false);
+    expect(await stageIsArchivedComparisonCandidate(qp(), 'stage-archived')).toBe(true);
+    await expect(
+      pool.query("DELETE FROM document_stages WHERE id = 'stage-archived'"),
+    ).rejects.toMatchObject(expectPgErrorCode('23503'));
   });
 
   it('evolves an existing reviewer table: the review-fix columns are added in place (idempotent)', async () => {
