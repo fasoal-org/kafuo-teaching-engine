@@ -28,6 +28,25 @@ async function resolveBytes(audioId: string): Promise<Blob | null> {
 }
 
 /**
+ * Read-only snapshot of the audio player's current media clock position.
+ * Times are on the active clip's decoded media clock at 1x.
+ */
+export interface AudioPlayerPosition {
+  /** Active clip position in milliseconds (0 when idle). */
+  readonly currentTimeMs: number;
+  /** Active clip position in seconds (0 when idle). */
+  readonly currentTimeSeconds: number;
+  /** Known clip duration in milliseconds (0 when idle or unknown). */
+  readonly durationMs: number;
+  /** Whether the clip is actively playing (not paused and not idle). */
+  readonly playing: boolean;
+  /** Whether an audio element is currently loaded (playing or paused). */
+  readonly active: boolean;
+  /** Current playback rate (clamped to 0.5–2). */
+  readonly playbackRate: number;
+}
+
+/**
  * Audio player implementation
  */
 export class AudioPlayer {
@@ -235,6 +254,32 @@ export class AudioPlayer {
   }
 
   /**
+   * Seek within the active audio clip to `timeMs` (milliseconds).
+   *
+   * Returns `false` when no clip is loaded or when `timeMs` is non-finite or
+   * negative, leaving the current position unchanged. Otherwise clamps to
+   * `[0, duration]` when a finite clip duration is known and requests an
+   * exact seek by assigning the media element's `currentTime`.
+   */
+  public seek(timeMs: number): boolean {
+    if (!this.audio || !Number.isFinite(timeMs) || timeMs < 0) {
+      return false;
+    }
+    const duration = this.audio.duration;
+    const targetMs =
+      Number.isFinite(duration) && duration >= 0 ? Math.min(timeMs, duration * 1000) : timeMs;
+    this.audio.currentTime = targetMs / 1000;
+    return true;
+  }
+
+  /**
+   * Seek within the active audio clip to `timeSeconds` (seconds).
+   */
+  public seekSeconds(timeSeconds: number): boolean {
+    return this.seek(timeSeconds * 1000);
+  }
+
+  /**
    * Get current playback time (milliseconds)
    */
   public getCurrentTime(): number {
@@ -242,10 +287,41 @@ export class AudioPlayer {
   }
 
   /**
+   * Get current playback time (seconds)
+   */
+  public getCurrentTimeSeconds(): number {
+    return this.getCurrentTime() / 1000;
+  }
+
+  /**
    * Get audio duration (milliseconds)
    */
   public getDuration(): number {
     return this.audio && !isNaN(this.audio.duration) ? this.audio.duration * 1000 : 0;
+  }
+
+  /**
+   * Get current playback speed (0.5–2)
+   */
+  public getPlaybackRate(): number {
+    return this.playbackRate;
+  }
+
+  /**
+   * Read a snapshot of the player's current media clock position and state.
+   */
+  public getPosition(): AudioPlayerPosition {
+    const currentTime = this.getCurrentTime();
+    const currentTimeMs = Number.isFinite(currentTime) && currentTime >= 0 ? currentTime : 0;
+    const duration = this.getDuration();
+    return {
+      currentTimeMs,
+      currentTimeSeconds: currentTimeMs / 1000,
+      durationMs: Number.isFinite(duration) && duration >= 0 ? duration : 0,
+      playing: this.isPlaying(),
+      active: this.hasActiveAudio(),
+      playbackRate: this.playbackRate,
+    };
   }
 
   /**
