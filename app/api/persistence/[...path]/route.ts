@@ -131,6 +131,7 @@ import {
   type WhiteboardLearnerPosition,
 } from '@/lib/server/teaching-package/whiteboard-episode/learner-projection';
 import { deriveNativeEpisodeProgressMetadata } from '@/lib/server/teaching-package/whiteboard-episode/progress-metadata';
+import { authorizedWhiteboardStateExport } from '@/lib/server/teaching-package/whiteboard-episode/export';
 import {
   signNativeStepAudio,
   stepNarrationPlaybackFor,
@@ -760,13 +761,33 @@ export async function handlePersistenceRequest(
   request: Request,
   deps: PersistenceRequestDeps = {},
 ): Promise<Response> {
+  const path = routeRelativePath(request);
+  const stateExport = new URL(request.url).searchParams.getAll('whiteboardState');
+  const exportWhiteboardState = stateExport.length > 0;
   const connectionString = process.env.DATABASE_URL;
+  if (
+    exportWhiteboardState &&
+    (stateExport.length !== 1 ||
+      stateExport[0] !== '1' ||
+      request.method !== 'GET' ||
+      !/^\/documents\/[^/]+\/scenes\/[^/]+$/.test(path) ||
+      process.env.TEACHING_ENGINE_WHITEBOARD_STAFF_PREVIEW_QUALIFIED !== 'true' ||
+      !connectionString)
+  )
+    return whiteboardStateRefusal();
   if (!connectionString) {
     return jsonError(404, 'PERSISTENCE_NOT_CONFIGURED', 'server persistence not configured');
   }
 
-  const path = routeRelativePath(request);
   const grantEvaluation = await evaluateEditorGrant(request, path, deps, connectionString);
+  if (
+    exportWhiteboardState &&
+    (!grantEvaluation.covered ||
+      grantEvaluation.refusal ||
+      grantEvaluation.mode !== 'documents' ||
+      !isStaffPreviewGrant(grantEvaluation.grant))
+  )
+    return whiteboardStateRefusal();
 
   if (!process.env.PERSISTENCE_DEV_TOKEN && !grantEvaluation.covered) {
     return jsonError(
@@ -1137,6 +1158,7 @@ export async function handlePersistenceRequest(
                 getServerPersistenceProvider(connectionString, deps.poolFactory).then(
                   ({ pool }) => pool,
                 ),
+              exportWhiteboardState,
             )
           : response;
       for (const [name, value] of responseHeaders.entries()) overlaid.headers.append(name, value);
@@ -1253,6 +1275,13 @@ interface AuthorizedWhiteboardNarration {
   };
 }
 
+function whiteboardStateRefusal(): Response {
+  return Response.json(
+    { error: { code: 'WHITEBOARD_STATE_NOT_AVAILABLE', message: 'Board state unavailable' } },
+    { status: 404, headers: { 'Cache-Control': 'private, no-store' } },
+  );
+}
+
 async function staffPreviewWhiteboardDelivery(
   body: unknown,
   authorization: AuthorizedLearnerRead | null,
@@ -1260,10 +1289,12 @@ async function staffPreviewWhiteboardDelivery(
   heldSceneIds: readonly string[],
   capabilities: ReadonlySet<string>,
   getPool: () => Promise<Queryable>,
+  exportWhiteboardState: boolean,
 ): Promise<
   | {
       programs: ReturnType<typeof authorizedWhiteboardSceneProjections>;
       narration?: AuthorizedWhiteboardNarration;
+      state?: ReturnType<typeof authorizedWhiteboardStateExport>;
     }
   | undefined
 > {
@@ -1342,8 +1373,11 @@ async function staffPreviewWhiteboardDelivery(
       }
     }
     let sourceStepOpIndices: readonly number[] | undefined;
+    const projectionBody = exportWhiteboardState
+      ? { scenes: scenes.map((scene) => (scene.id === body.id ? body : scene)) }
+      : body;
     const programs = authorizedWhiteboardSceneProjections(
-      body,
+      projectionBody,
       {
         stageId: grant.stageId,
         versionId: version.id,
@@ -1365,6 +1399,20 @@ async function staffPreviewWhiteboardDelivery(
     );
     if (!currentScene || !currentProof) return { programs };
     const program = programs.get(currentScene.id);
+
+    if (exportWhiteboardState) {
+      return {
+        programs,
+        state: authorizedWhiteboardStateExport({
+          stageId: grant.stageId,
+          sceneId: currentScene.id,
+          scenes,
+          runtimeSha256: runtime,
+          programs,
+        }),
+      };
+    }
+
     const stepId = currentProof.position.lastVisibleStepId;
     if (program?.steps.at(-1)?.id !== stepId || !sourceStepOpIndices) return { programs };
 
@@ -1450,15 +1498,16 @@ async function withLearnerDelivery(
    */
   learnerRead: AuthorizedLearnerRead | null,
   getPool: () => Promise<Queryable>,
+  exportWhiteboardState: boolean,
 ): Promise<Response> {
   if (!response.ok || !response.headers.get('content-type')?.includes('application/json')) {
-    return response;
+    return exportWhiteboardState ? whiteboardStateRefusal() : response;
   }
   const body: unknown = await response
     .clone()
     .json()
     .catch(() => undefined);
-  if (body === undefined) return response;
+  if (body === undefined) return exportWhiteboardState ? whiteboardStateRefusal() : response;
   let delivered = body;
   if (learner && typeof body === 'object' && body !== null && 'outline' in body) {
     const { outline: _planner, ...learnerDocument } = body as Record<string, unknown>;
@@ -1486,6 +1535,7 @@ async function withLearnerDelivery(
     } catch (error) {
       // Review M1: the held set could not be computed; never deliver what it might hold.
       if (error instanceof AttemptHoldUnavailable) {
+        if (exportWhiteboardState) return whiteboardStateRefusal();
         return Response.json(
           {
             success: false,
@@ -1509,8 +1559,18 @@ async function withLearnerDelivery(
           heldSceneIds,
           capabilities,
           getPool,
+          exportWhiteboardState,
         )
       : undefined;
+  if (exportWhiteboardState) {
+    if (!whiteboardDelivery?.state) return whiteboardStateRefusal();
+    return Response.json(whiteboardDelivery.state, {
+      headers: {
+        'Cache-Control': 'private, no-store',
+        'Content-Disposition': 'attachment; filename="whiteboard-state.json"',
+      },
+    });
+  }
   // (1a') GTP DG4 delivery compatibility (AD-6): the DG4 visual additions (`annotate`,
   // `reveal`, `target`, `anchor`, measured durations) reach a LEARNER only when the client
   // declares their capability; everyone else gets today's delivery. The identity for a

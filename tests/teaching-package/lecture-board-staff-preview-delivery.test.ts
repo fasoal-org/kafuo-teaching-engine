@@ -580,6 +580,7 @@ describe('WB-DL01 signed Staff Preview scene checkpoint projection', () => {
     quizPlacement?: 'before-first' | 'between-episodes',
     withStepProgress = false,
     configureCurrent?: (scene: Extract<AppScene, { type: 'whiteboard-episode' }>) => void,
+    withStateSnapshots = false,
   ) {
     const { whiteboardEvidenceInput, whiteboardEvidenceRuntimeHash } =
       await import('@/lib/server/teaching-package/whiteboard-episode/rendered-evidence');
@@ -669,7 +670,29 @@ describe('WB-DL01 signed Staff Preview scene checkpoint projection', () => {
           captureSceneRev: 1,
           boxes: [],
           lint: { hard: [], soft: [] },
-          snapshots: [],
+          snapshots:
+            withStateSnapshots && scene.id === 'current'
+              ? [
+                  {
+                    stepId: 'step-current',
+                    objects: [
+                      { id: 'ink-previous', type: 'write', step: 1, bbox: [0, 0, 100, 30] },
+                      { id: 'ink-current', type: 'write', step: 2, bbox: [0, 40, 100, 70] },
+                      { id: 'image-current', type: 'image', step: 2, bbox: [0, 70, 100, 100] },
+                    ],
+                    widgets: [],
+                  },
+                  {
+                    stepId: 'step-current-next',
+                    objects: [
+                      { id: 'ink-previous', type: 'write', step: 1, bbox: [0, 0, 100, 30] },
+                      { id: 'ink-current', type: 'write', step: 2, bbox: [0, 40, 100, 70] },
+                      { id: 'ink-current-next', type: 'write', step: 3, bbox: [0, 80, 100, 110] },
+                    ],
+                    widgets: [],
+                  },
+                ]
+              : [],
         },
       };
     }
@@ -1140,6 +1163,73 @@ describe('WB-DL01 signed Staff Preview scene checkpoint projection', () => {
     } finally {
       await rm(mediaRoot, { recursive: true, force: true });
     }
+  });
+
+  it('WB-DL03 exports only the freshly authorized current step state as a private attachment', async () => {
+    const { cookie, caps, stageRevision, current } = await nativeFixture(
+      undefined,
+      true,
+      undefined,
+      true,
+    );
+    const exportPath = `/documents/${target.stageId}/scenes/current?whiteboardState=1`;
+    const requestState = () => read(exportPath, cookie, caps);
+    const expectRefused = async (response: Promise<Response>) => {
+      const rejected = await response;
+      expect(rejected.status).toBe(404);
+      expect(rejected.headers.get('cache-control')).toBe('private, no-store');
+      expect(rejected.headers.get('content-disposition')).toBeNull();
+    };
+    await acceptNarrationStep(current, stageRevision, 'step-current');
+    vi.stubEnv(gate, 'false');
+    await expectRefused(requestState());
+    vi.stubEnv(gate, 'true');
+    await expectRefused(read(exportPath, '', caps));
+    await expectRefused(read(`/documents/${target.stageId}?whiteboardState=1`, cookie, caps));
+    await expectRefused(read(exportPath.replace('/current?', '/future?'), cookie, caps));
+    await expectRefused(read(exportPath, cookie));
+
+    const first = await requestState();
+    expect(first.status).toBe(200);
+    expect(first.headers.get('content-disposition')).toBe(
+      'attachment; filename="whiteboard-state.json"',
+    );
+    expect(first.headers.get('cache-control')).toBe('private, no-store');
+    expect(await first.json()).toEqual({
+      formatVersion: 1,
+      episodeId: 'current',
+      stepId: 'step-current',
+      atStep: 2,
+      midStep: false,
+      objects: [
+        {
+          id: 'ink-previous',
+          type: 'write',
+          step: 1,
+          bbox: [0, 0, 100, 30],
+          color: 'ink',
+          text: 'Completed board evidence.',
+        },
+        {
+          id: 'ink-current',
+          type: 'write',
+          step: 2,
+          bbox: [0, 40, 100, 70],
+          color: 'ink',
+          text: firstSentence.text,
+        },
+      ],
+    });
+
+    await acceptNarrationStep(current, stageRevision, 'step-current-next');
+    const later = await requestState();
+    expect(later.status).toBe(200);
+    expect(await later.json()).toMatchObject({
+      stepId: 'step-current-next',
+      objects: [{ id: 'ink-previous' }, { id: 'ink-current' }, { id: 'ink-current-next' }],
+    });
+    kafuo.answer = { allowed: false, reason: 'paid_ended_lesson_locked' };
+    await expectRefused(requestState());
   });
 
   it('defaults closed and withholds incompatible, unavailable or stale reads', async () => {
