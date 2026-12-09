@@ -32,6 +32,7 @@ import {
   readApprovedVersion,
   readVersion,
   readVersionForUpdate,
+  recordVersionTeachingMode,
   relinkVersionStage,
   updateVersionStatus,
 } from '@/lib/persistence/teaching-package';
@@ -1598,6 +1599,22 @@ export async function discardSuccessor(
 }
 
 /**
+ * Read a version's `teaching_mode` mark on an existing transaction (WB-C01 / R1-04).
+ * Returns `null` for legacy versions with no mark.
+ */
+async function readVersionTeachingModeOn(
+  tx: Queryable,
+  versionId: string,
+): Promise<'slide' | 'whiteboard' | null> {
+  const result = await tx.query<{ teaching_mode: string | null }>(
+    `SELECT teaching_mode FROM teaching_package_versions WHERE id = $1`,
+    [versionId],
+  );
+  const mode = result.rows[0]?.teaching_mode;
+  return mode === 'slide' || mode === 'whiteboard' ? mode : null;
+}
+
+/**
  * Create a draft successor from an approved version (§5/§7): clone the
  * approved Stage server-side first, then insert the new version row in one
  * lifecycle transaction. The clone commits atomically on its own; if the
@@ -1680,6 +1697,12 @@ export async function createSuccessor(
           predecessorVersionId: lockedSource.id,
           now,
         });
+        // R1-04 (D-5): inherit teaching_mode from the original version when set;
+        // a legacy version with no mark leaves the new row NULL untouched.
+        const sourceTeachingMode = await readVersionTeachingModeOn(tx, lockedSource.id);
+        if (sourceTeachingMode) {
+          await recordVersionTeachingMode(tx, created.id, sourceTeachingMode);
+        }
         await appendEvent(tx, {
           versionId: created.id,
           eventType: 'successor_created',

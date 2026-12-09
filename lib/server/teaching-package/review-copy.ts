@@ -34,6 +34,7 @@ import {
   insertVersion,
   readVersion,
   readVersionForUpdate,
+  recordVersionTeachingMode,
 } from '@/lib/persistence/teaching-package';
 import { getOwnerScopedDocumentStore } from '@/lib/server/agent-runtime/owner-scoped-documents';
 import { TeachingPackageError } from '@/lib/server/teaching-package/errors';
@@ -69,6 +70,22 @@ async function deleteStageRows(queryable: Queryable, stageId: string): Promise<v
   await queryable.query('DELETE FROM document_scene_revision WHERE stage_id = $1', [stageId]);
   await queryable.query('DELETE FROM document_stage_revision WHERE stage_id = $1', [stageId]);
   await queryable.query('DELETE FROM runtime_sessions WHERE stage_id = $1', [stageId]);
+}
+
+/**
+ * Read a version's `teaching_mode` mark on an existing transaction (WB-C01 / R1-04).
+ * Returns `null` for legacy versions with no mark.
+ */
+async function readVersionTeachingModeOn(
+  tx: Queryable,
+  versionId: string,
+): Promise<'slide' | 'whiteboard' | null> {
+  const result = await tx.query<{ teaching_mode: string | null }>(
+    `SELECT teaching_mode FROM teaching_package_versions WHERE id = $1`,
+    [versionId],
+  );
+  const mode = result.rows[0]?.teaching_mode;
+  return mode === 'slide' || mode === 'whiteboard' ? mode : null;
 }
 
 /**
@@ -111,7 +128,7 @@ export async function createReviewCopy(
       if (!locked || locked.status !== 'draft') {
         throw new TeachingPackageError('INVALID_TRANSITION', 'the source is no longer a draft');
       }
-      return insertVersion(tx, {
+      const created = await insertVersion(tx, {
         id: `tpv-${randomBytes(9).toString('base64url')}`,
         aggregate: {
           tenantId: locked.tenantId,
@@ -128,6 +145,13 @@ export async function createReviewCopy(
         predecessorVersionId: locked.id,
         now,
       });
+      // R1-04 (D-5): inherit teaching_mode from the original version when set;
+      // a legacy version with no mark leaves the copy NULL untouched.
+      const sourceTeachingMode = await readVersionTeachingModeOn(tx, locked.id);
+      if (sourceTeachingMode) {
+        await recordVersionTeachingMode(tx, created.id, sourceTeachingMode);
+      }
+      return created;
     });
   } catch (error) {
     // The clone is unreferenced: removed whole, so a failed copy leaves nothing.
