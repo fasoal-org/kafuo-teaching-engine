@@ -3,6 +3,7 @@ import {
   whiteboardCueSpans,
   whiteboardTimeMapIssues,
   whiteboardTimelineIssues,
+  type Action,
   type WhiteboardCue,
   type WhiteboardEpisodeContent,
   type WhiteboardOpTimelineEntry,
@@ -14,6 +15,7 @@ import {
   type WhiteboardTimelineIssue,
   type WhiteboardTimingSource,
 } from '@openmaic/dsl';
+import { projectWhiteboardEpisodeParticipation } from './participation';
 
 export const WHITEBOARD_TIMELINE_BUILD_INVALID = 'WHITEBOARD_TIMELINE_BUILD_INVALID';
 
@@ -176,9 +178,14 @@ function placeSentenceOps(
 export function buildWhiteboardEpisodeTimeline(
   content: WhiteboardEpisodeContent,
   timeMap: WhiteboardTimeMap,
+  options: { actions?: readonly Action[] } = {},
 ): WhiteboardEpisodeTimelineBuild {
   const inputIssues = whiteboardTimeMapIssues(timeMap, content);
   if (inputIssues.length) throw new WhiteboardTimelineBuildError('time-map', inputIssues);
+
+  const participation = options.actions?.some(({ type }) => type === 'pause' || type === 'activity')
+    ? projectWhiteboardEpisodeParticipation(content, timeMap, options.actions).participation
+    : undefined;
 
   const timings = new Map<string, WhiteboardSentenceTiming>();
   for (const run of timeMap.runs) {
@@ -213,6 +220,7 @@ export function buildWhiteboardEpisodeTimeline(
     formatVersion: WHITEBOARD_TIMELINE_FORMAT_VERSION,
     episodeId: content.program.episodeId,
     entries,
+    ...(participation ? { participation } : {}),
   };
   const timelineIssues = whiteboardTimelineIssues(timeline, content, timeMap);
   if (timelineIssues.length) throw new WhiteboardTimelineBuildError('timeline', timelineIssues);

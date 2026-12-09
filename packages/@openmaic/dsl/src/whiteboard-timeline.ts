@@ -210,6 +210,16 @@ type _EntryKindsExhaustive = [WhiteboardTimelineEntryKind] extends [
 const _entryKindsExhaustive: _EntryKindsExhaustive = true;
 void _entryKindsExhaustive;
 
+/** An authored hold between measured narration runs. The Action owns its policy. */
+export interface WhiteboardParticipationEntry {
+  kind: 'pause' | 'activity';
+  actionId: string;
+  /** Count of completed runs. Zero is before the first run. */
+  runBoundary: number;
+  /** End of the preceding run on its own media clock, or zero at the initial boundary. */
+  atMs: number;
+}
+
 /**
  * The timeline of one episode. At most one entry per op, in any array order. Taken in
  * authored op order (steps, then `ops`), entries never start before, and never end before,
@@ -221,6 +231,8 @@ export interface WhiteboardTimeline {
   /** The program's `episodeId`. */
   episodeId: string;
   entries: WhiteboardTimelineEntry[];
+  /** Host-only Action placement, in authored order, outside the C3 op timeline. */
+  participation?: WhiteboardParticipationEntry[];
 }
 
 // ---------------------------------------------------------------------------
@@ -844,6 +856,64 @@ function checkOpEntry(
   };
 }
 
+function checkParticipationEntries(
+  value: unknown,
+  timeMap: WhiteboardTimeMap,
+  issues: WhiteboardTimelineIssue[],
+): void {
+  if (value === undefined) return;
+  if (!Array.isArray(value)) {
+    issues.push({ path: '/participation', message: 'expected array `participation`' });
+    return;
+  }
+  const seen = new Set<string>();
+  let previousBoundary = 0;
+  for (const [index, entry] of value.entries()) {
+    const path = `/participation/${index}`;
+    if (!isPlainObject(entry)) {
+      issues.push({ path, message: 'participation entry must be an object' });
+      continue;
+    }
+    const { kind, actionId, runBoundary, atMs } = entry;
+    if (kind !== 'pause' && kind !== 'activity') {
+      issues.push({ path: `${path}/kind`, message: 'expected an authored pause or activity' });
+    }
+    if (!isId(actionId) || seen.has(actionId)) {
+      issues.push({ path: `${path}/actionId`, message: 'expected a unique Action id' });
+    } else {
+      seen.add(actionId);
+    }
+    if (
+      Object.keys(entry).some((key) => !['kind', 'actionId', 'runBoundary', 'atMs'].includes(key))
+    ) {
+      issues.push({ path, message: 'participation carries only Action identity and placement' });
+    }
+    if (
+      typeof runBoundary !== 'number' ||
+      !Number.isSafeInteger(runBoundary) ||
+      runBoundary < 0 ||
+      runBoundary > timeMap.runs.length
+    ) {
+      issues.push({
+        path: `${path}/runBoundary`,
+        message: 'expected a measured narration run boundary',
+      });
+      continue;
+    }
+    if (runBoundary < previousBoundary) {
+      issues.push({
+        path: `${path}/runBoundary`,
+        message: 'participation follows narration run order',
+      });
+    }
+    previousBoundary = runBoundary;
+    const expected = runBoundary === 0 ? 0 : timeMap.runs[runBoundary - 1]!.durationMs;
+    if (atMs !== expected) {
+      issues.push({ path: `${path}/atMs`, message: 'expected the exact measured run end' });
+    }
+  }
+}
+
 /**
  * Every problem of a timeline against its episode content and that content's time map: the
  * envelope; each entry's kind, its step, op and sentence ids (a step id, an op index or a
@@ -873,6 +943,7 @@ export function whiteboardTimelineIssues(
   const issues: WhiteboardTimelineIssue[] = [];
   checkFormatVersion(timeline, WHITEBOARD_TIMELINE_FORMAT_VERSION, 'timeline', issues);
   checkEpisodeId(timeline, episode.program.episodeId, issues);
+  checkParticipationEntries(timeline.participation, timeMap as WhiteboardTimeMap, issues);
   const entries = timeline.entries;
   if (!Array.isArray(entries)) {
     issues.push({ path: '/entries', message: 'expected array `entries`' });

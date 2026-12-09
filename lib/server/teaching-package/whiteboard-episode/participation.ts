@@ -3,6 +3,7 @@ import {
   isWhiteboardTimeMap,
   type Action,
   type WhiteboardEpisodeContent,
+  type WhiteboardParticipationEntry,
   type WhiteboardTimeMap,
 } from '@openmaic/dsl';
 import {
@@ -24,16 +25,6 @@ export class WhiteboardParticipationError extends Error {
     super(reason);
     this.name = 'WhiteboardParticipationError';
   }
-}
-
-/** Identity and placement only. The existing Action owns duration, feedback and authority. */
-export interface WhiteboardParticipationEntry {
-  kind: 'pause' | 'activity';
-  actionId: string;
-  /** Count of narration runs already played, including zero before the first. */
-  runBoundary: number;
-  /** End of the preceding measured run on its own clock, or zero before the first. */
-  atMs: number;
 }
 
 /** Authorized host metadata. Audio identities are never part of the board bridge. */

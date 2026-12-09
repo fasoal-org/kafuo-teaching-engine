@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { whiteboardTimelineIssues } from '@openmaic/dsl';
 import type {
   Action,
   ActivityAction,
@@ -24,6 +25,7 @@ import {
   projectWhiteboardEpisodeParticipation,
   WHITEBOARD_PARTICIPATION_INVALID,
 } from '@/lib/server/teaching-package/whiteboard-episode/participation';
+import { buildWhiteboardEpisodeTimeline } from '@/lib/server/teaching-package/whiteboard-episode/timeline';
 
 const content: WhiteboardEpisodeContent = {
   type: 'whiteboard-episode',
@@ -127,6 +129,43 @@ function project(...actions: Action[]) {
 }
 
 describe('Whiteboard-Only participation projection', () => {
+  it('adds optional C2 participation from the Actions without changing op-only construction', () => {
+    const unchanged = buildWhiteboardEpisodeTimeline(content, timeMap);
+    const actions = [first, pause, activity, second];
+    const enriched = buildWhiteboardEpisodeTimeline(content, timeMap, { actions });
+    expect(unchanged.timeline).not.toHaveProperty('participation');
+    expect(enriched.timeline).toEqual({
+      ...unchanged.timeline,
+      participation: project(...actions).participation,
+    });
+    expect(whiteboardTimelineIssues(enriched.timeline, content, timeMap)).toEqual([]);
+    expect(() =>
+      buildWhiteboardEpisodeTimeline(content, timeMap, {
+        actions: [first, pause, { ...second, text: 'Unexpected narration.' }],
+      }),
+    ).toThrow(expect.objectContaining({ code: WHITEBOARD_PARTICIPATION_INVALID }));
+  });
+
+  it('refuses unmeasured, duplicate, out-of-order and payload-bearing C2 entries', () => {
+    const { timeline } = buildWhiteboardEpisodeTimeline(content, timeMap);
+    const valid = { kind: 'pause', actionId: 'observe', runBoundary: 1, atMs: 1100 };
+    for (const participation of [
+      [{ ...valid, atMs: 950 }],
+      [{ ...valid, runBoundary: 3 }],
+      [valid, valid],
+      [valid, { ...valid, actionId: 'earlier', runBoundary: 0, atMs: 0 }],
+      [{ ...valid, key: 'should-not-cross-the-boundary' }],
+    ]) {
+      expect(whiteboardTimelineIssues({ ...timeline, participation }, content, timeMap)).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            path: expect.stringMatching(/^\/participation\//),
+          }),
+        ]),
+      );
+    }
+  });
+
   it('preserves leading, adjacent, and final holds at exact measured asset boundaries', () => {
     const projection = project(
       { ...pause, id: 'before', resume: 'learner' },
