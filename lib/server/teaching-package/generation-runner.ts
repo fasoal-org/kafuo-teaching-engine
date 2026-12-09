@@ -70,6 +70,7 @@ import {
 } from '@/lib/server/teaching-package/key-concept-titles';
 import { TeachingPackageError } from '@/lib/server/teaching-package/errors';
 import {
+  resolvedTeachingModeOf,
   teacherGuideSnapshotFacts,
   type KafuoGenerationContext,
 } from '@/lib/server/teaching-package/kafuo-request';
@@ -1167,6 +1168,9 @@ async function runKafuoAttempt(
       `Teaching package attempt ${attemptId}: the requirement's teachingStage rule was not found once; it is sent unchanged`,
     );
   }
+  // Whiteboard Teaching Mode plan v1.2 S1 (WB-C01): the mode used, when admission knows it.
+  // No mode, or an `automatic` not yet resolved (PPD-08), gives none.
+  const teachingMode = resolvedTeachingModeOf(kafuo.teachingMode);
   const execution: GenerationExecutionInput = {
     requirement: kafuo.normalizedContentResource
       ? `${requirement}${lessonParts}${exerciseBlock}\n\nFor every outline, return a non-empty machine-readable sourceContentUnitIds array copied exactly from the [[CONTENT_UNIT]] identifiers in the authoritative normalized source.${withheldVisualsNote}`
@@ -1210,6 +1214,8 @@ async function runKafuoAttempt(
     // The superadmin-configured narration route (validated at acceptance):
     // generation freezes it on the Stage so the lesson keeps one voice.
     ...(kafuo.ttsRoute ? { ttsRoute: kafuo.ttsRoute } : {}),
+    // The mode used (WB-C01): generation stamps it on the Stage, as it does the route above.
+    ...(teachingMode ? { teachingMode } : {}),
     // The prompt contract itself, not just prose on the requirement: this is
     // what makes the outline templates render `sourceContentUnitIds` into the
     // scene schema, the field table, and the closing reminders.

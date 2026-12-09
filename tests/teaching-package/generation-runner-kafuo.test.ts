@@ -711,6 +711,23 @@ describe('teaching package generation runner — Kafuo Layer B', () => {
       }
     });
 
+    it('hands generation the used mode to stamp on the Stage; automatic and no mode hand it no key', async () => {
+      const runner = await freshModules();
+      for (const [mode, used] of [
+        ['slide', 'slide'],
+        ['whiteboard', 'whiteboard'],
+        ['automatic', undefined],
+        [undefined, undefined],
+      ] as const) {
+        const started = await admit(`li-mode-${randomUUID()}`, `kafuo-mode-${randomUUID()}`, mode);
+        mocks.generateClassroom.mockClear();
+        await runner.runGenerationAttempt(started.attempt.id, started.execution, started.kafuo);
+        const input = mocks.generateClassroom.mock.calls[0]![0] as Record<string, unknown>;
+        expect('teachingMode' in input).toBe(used !== undefined);
+        expect(input.teachingMode).toBe(used);
+      }
+    });
+
     it('a regeneration rewrites the mark: its own used mode, or NULL when it has none', async () => {
       const { readAttemptById } = await import('@/lib/persistence/teaching-package');
       const { startGenerationAttempt } = await import('@/lib/server/teaching-package/generation');

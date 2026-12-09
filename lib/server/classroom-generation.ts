@@ -953,6 +953,12 @@ export interface GenerateClassroomInput {
    */
   ttsRoute?: StageTtsRoute | null;
   /**
+   * The teaching mode the lesson is made in (Whiteboard Teaching Mode plan v1.2 S1,
+   * WB-C01), when the caller knows it. Stamped on the Stage as `teachingMode`; it changes
+   * nothing else in generation. Absent → no stamp, today's Stage.
+   */
+  teachingMode?: Stage['teachingMode'];
+  /**
    * g5.v13 book-part runs (experiment C5.5, owner 1 Dec 2026): the planner no longer writes
    * `teachingStage`. The caller, who alone holds the lesson's book-part map, hands the rule
    * that assigns it; it runs on each parsed plan BEFORE the one outline check (so the flow
@@ -2842,6 +2848,7 @@ export async function generateClassroom(
         ...(textDirection !== undefined ? { textDirection } : {}),
         ...(isSubjectCode(input.subjectCode) ? { subjectCode: input.subjectCode } : {}),
         ...(input.ttsRoute ? { ttsRoute: input.ttsRoute } : {}),
+        ...(input.teachingMode ? { teachingMode: input.teachingMode } : {}),
         ...(registerPolicy
           ? {
               speechRegister: {
