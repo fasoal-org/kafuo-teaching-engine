@@ -266,3 +266,143 @@ test('qualifies isolated step snapshots and raster fidelity on the exact authori
   });
   expect(requests).toEqual([]);
 });
+
+test('captures two authorized PDF steps with Arabic, a fraction and a tall board', async ({
+  page,
+  context,
+}, testInfo) => {
+  const origin = 'http://127.0.0.1:39128';
+  const bundle = JSON.parse(
+    execFileSync(
+      process.execPath,
+      [
+        '--no-warnings',
+        '--input-type=module',
+        '-e',
+        [
+          "import { createRequire } from 'node:module';",
+          "import { getRuntimeDocument } from './packages/@openmaic/whiteboard-runtime/scripts/build-document.mjs';",
+          'const root = createRequire(import.meta.url);',
+          "const vite = createRequire(createRequire(root.resolve('vitest/package.json')).resolve('vite/package.json'));",
+          "const esbuild = vite('esbuild');",
+          'const result = await esbuild.build({',
+          "entryPoints: ['lib/whiteboard/whiteboard-pdf-capture.ts'], bundle: true, write: false, jsx: 'automatic',",
+          "format: 'iife', globalName: 'WhiteboardPdfCapture', minify: true, target: 'es2022',",
+          "define: { 'process.env.NODE_ENV': '\"production\"' },",
+          '});',
+          'process.stdout.write(JSON.stringify({ ...getRuntimeDocument(), script: result.outputFiles[0].text }));',
+        ].join('\n'),
+      ],
+      { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 },
+    ),
+  ) as { html: string; sha256: string; script: string };
+  const denied: string[] = [];
+  await context.route('**/*', (route) => {
+    const url = route.request().url();
+    if (url === origin + '/')
+      return route.fulfill({
+        contentType: 'text/html',
+        body: '<!doctype html><script src="/fixture.js"></script>',
+      });
+    if (url === origin + '/fixture.js')
+      return route.fulfill({ contentType: 'text/javascript', body: bundle.script });
+    denied.push(url);
+    return route.abort();
+  });
+  await page.goto(origin + '/');
+  const source = {
+    formatVersion: 1,
+    stageId: 'stage',
+    sceneId: 'scene',
+    episodeId: delivered.episodeId,
+    runtimeSha256: bundle.sha256,
+    exportDigest: 'a'.repeat(64),
+    stepIds: delivered.program.steps.map(({ id }) => id),
+    episodes: [predecessor, delivered],
+  } as const;
+  const captured = await page.evaluate(
+    async ({ artifact, source }) => {
+      const host = window as unknown as {
+        WhiteboardPdfCapture: typeof import('../../lib/whiteboard/whiteboard-pdf-capture');
+      };
+      const task = host.WhiteboardPdfCapture.captureWhiteboardPdf(
+        artifact,
+        source,
+        new AbortController().signal,
+      );
+      const frames = new MutationObserver(() => {
+        for (const frame of document.querySelectorAll('iframe')) {
+          document.body.dataset.pdfSandbox = frame.getAttribute('sandbox') ?? '';
+        }
+      });
+      frames.observe(document.body, { childList: true });
+      try {
+        return await task;
+      } finally {
+        frames.disconnect();
+      }
+    },
+    { artifact: { html: bundle.html, sha256: bundle.sha256 }, source },
+  );
+  expect(await page.locator('body').getAttribute('data-pdf-sandbox')).toBe('allow-scripts');
+  expect(await page.locator('iframe').count()).toBe(0);
+  expect(captured.map(({ stepId }) => stepId)).toEqual(source.stepIds);
+  expect(captured[0]!.bands).toHaveLength(1);
+  expect(captured[1]!.bands.map(({ top }) => top)).toEqual([0, 900, 1800]);
+  expect(captured[1]!.boardHeight).toBeGreaterThan(2265);
+
+  const preview = await context.newPage();
+  expect(await render(preview, bundle.html)).toContainEqual(
+    expect.objectContaining({
+      kind: 'loaded',
+      episodeIds: ['prior', 'lesson'],
+    }),
+  );
+  await preview.evaluate(async () => {
+    const player = (window as unknown as { __wb: { stepTo(step: number): Promise<void> } }).__wb;
+    await player.stepTo(2);
+  });
+  const live = await preview.locator('#board').screenshot();
+  const referenceInk = await regionInk(page, live.toString('base64'));
+  const capturedInk = await regionInk(page, captured[0]!.bands[0]!.pngBase64);
+  for (const shape of ['firstLine', 'mixed', 'equation'] as const) {
+    expect(capturedInk?.[shape]?.dark).toBeGreaterThan(referenceInk![shape]!.dark * 0.9);
+    expect(capturedInk?.[shape]?.dark).toBeLessThan(referenceInk![shape]!.dark * 1.15);
+  }
+
+  const colorCounts = await page.evaluate(async (steps) => {
+    const count = async (png: string) => {
+      const image = new Image();
+      image.src = 'data:image/png;base64,' + png;
+      await image.decode();
+      const canvas = document.createElement('canvas');
+      canvas.width = image.naturalWidth;
+      canvas.height = image.naturalHeight;
+      const context = canvas.getContext('2d')!;
+      context.drawImage(image, 0, 0);
+      const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
+      let red = 0;
+      let blue = 0;
+      for (let index = 0; index < pixels.length; index += 4) {
+        const [r, g, b] = pixels.subarray(index, index + 3);
+        if (r! > 150 && g! < 120 && b! < 120) red++;
+        if (r! < 120 && g! < 150 && b! > 160) blue++;
+      }
+      return { red, blue };
+    };
+    return Promise.all(
+      steps.map(({ bands }) => Promise.all(bands.map(({ pngBase64 }) => count(pngBase64)))),
+    );
+  }, captured);
+  expect(colorCounts.flat().every(({ red }) => red === 0)).toBe(true);
+  expect(colorCounts[0]![0]!.blue).toBe(0);
+  expect(colorCounts[1]!.at(-1)!.blue).toBeGreaterThan(8000);
+  expect(denied).toEqual([]);
+
+  const proof = testInfo.outputPath('pdf-capture-proof.json');
+  writeFileSync(
+    proof,
+    JSON.stringify({ source, captures: captured, colorCounts, liveInk: referenceInk, capturedInk }),
+  );
+  await testInfo.attach('bounded capture proof', { path: proof, contentType: 'application/json' });
+});
