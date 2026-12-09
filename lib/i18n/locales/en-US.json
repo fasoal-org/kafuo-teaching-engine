@@ -542,6 +542,30 @@
         "false": "Off",
         "both": "Both ends"
       },
+      "timeline": {
+        "title": "Board sequence and timing",
+        "step": "Step",
+        "operation": "Operation",
+        "earlier": "Move earlier",
+        "later": "Move later",
+        "cue": "Narration cue",
+        "sentence": "Spoken sentence",
+        "phrase": "Anchor phrase",
+        "occurrence": "Phrase occurrence",
+        "applyCue": "Apply cue to draft",
+        "mediaWindow": "Calculated media window: {{start}}–{{end}} ms",
+        "wordTimingPending": "Word-level timing is pending for this audio.",
+        "measurementPending": "Measured narration is required to edit this cue.",
+        "sequence": "This change would break the authored board or cue order.",
+        "timing": "This change needs measured timing within the same narration run.",
+        "operationKind": {
+          "erase": "Erase",
+          "widget": "Widget",
+          "transform": "Transform",
+          "image": "Source image",
+          "refer": "Camera reference"
+        }
+      },
       "operation": {
         "write": "Text",
         "equation": "Equation",

@@ -16,7 +16,15 @@ import {
   type WhiteboardPropertiesEdit,
 } from './whiteboard-edit-properties';
 
-type EditFailure = 'unavailable' | 'selection' | 'invalid';
+import type { WhiteboardDraftTiming } from './timeline/draft-timing';
+import {
+  applyWhiteboardSequenceChange,
+  type WhiteboardSequenceChange,
+  type WhiteboardSequenceFailure,
+  type WhiteboardSequenceLocation,
+} from './timeline/sequence-edits';
+
+type EditFailure = 'unavailable' | 'selection' | 'invalid' | WhiteboardSequenceFailure;
 
 interface WhiteboardEditSession {
   readonly source: WhiteboardEditScene | null;
@@ -26,6 +34,11 @@ interface WhiteboardEditSession {
   seed: (scene: WhiteboardEditScene) => void;
   select: (selection: WhiteboardObjectSelection) => void;
   apply: (changes: WhiteboardPropertiesEdit) => void;
+  applySequence: (
+    location: WhiteboardSequenceLocation,
+    change: WhiteboardSequenceChange,
+    timing: WhiteboardDraftTiming | null,
+  ) => boolean;
   undo: () => void;
   redo: () => void;
   end: () => void;
@@ -109,6 +122,36 @@ export const useWhiteboardEditSession = create<WhiteboardEditSession>((set, get)
         return;
       }
       set({ history: commitWhiteboardEpisode(history, result.content), failure: null });
+    },
+    applySequence: (location, change, timing) => {
+      const { source, history } = get();
+      if (!source || !history || !isCurrent()) {
+        set({ failure: 'unavailable' });
+        return false;
+      }
+      const predecessors = currentPredecessors(source);
+      if (!predecessors) {
+        set({ failure: 'unavailable' });
+        return false;
+      }
+      const result = applyWhiteboardSequenceChange(
+        source,
+        history.present,
+        location,
+        change,
+        predecessors,
+        timing,
+      );
+      if (!result.ok) {
+        set({ failure: result.reason });
+        return false;
+      }
+      set({
+        history: commitWhiteboardEpisode(history, result.content),
+        ...(change.kind === 'move' ? { selection: null } : {}),
+        failure: null,
+      });
+      return true;
     },
     undo: () => move(undoWhiteboardEpisode),
     redo: () => move(redoWhiteboardEpisode),

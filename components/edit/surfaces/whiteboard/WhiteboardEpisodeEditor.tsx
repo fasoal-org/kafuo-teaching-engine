@@ -15,6 +15,7 @@ import {
 } from './whiteboard-edit-properties';
 import { useWhiteboardEditSession } from './whiteboard-edit-session';
 import { useWhiteboardDraftLifecycle } from './use-whiteboard-surface';
+import { WhiteboardSequencePanel } from './timeline/WhiteboardSequencePanel';
 
 const controlClass = 'block w-full rounded-md border border-input bg-background px-2 py-1.5';
 const actionClass = 'rounded-md border border-input px-3 py-1.5 disabled:opacity-50';
@@ -205,9 +206,19 @@ export function WhiteboardEpisodeEditor() {
             )}
           </div>
         )}
+        <WhiteboardSequencePanel
+          key={scene.stageId + ':' + scene.id}
+          source={scene}
+          content={content}
+          disabled={disabled}
+        />
         {failure && (
           <p role="alert" className="text-sm text-destructive">
-            {t('edit.whiteboard.invalid')}
+            {t(
+              failure === 'sequence' || failure === 'timing'
+                ? 'edit.whiteboard.timeline.' + failure
+                : 'edit.whiteboard.invalid',
+            )}
           </p>
         )}
       </div>

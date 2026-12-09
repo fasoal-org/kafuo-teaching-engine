@@ -542,6 +542,30 @@
         "false": "关闭",
         "both": "两端"
       },
+      "timeline": {
+        "title": "白板顺序和时序",
+        "step": "步骤",
+        "operation": "操作",
+        "earlier": "提前",
+        "later": "延后",
+        "cue": "旁白提示",
+        "sentence": "朗读句子",
+        "phrase": "锚定短语",
+        "occurrence": "短语出现次数",
+        "applyCue": "将提示应用到草稿",
+        "mediaWindow": "计算的媒体时间窗：{{start}}–{{end}} 毫秒",
+        "wordTimingPending": "此音频的词级时序仍待确认。",
+        "measurementPending": "编辑此提示需要已测量的旁白时序。",
+        "sequence": "此更改会破坏白板内容或提示的编排顺序。",
+        "timing": "此更改需要使用同一旁白片段内已测量的时序。",
+        "operationKind": {
+          "erase": "擦除",
+          "widget": "互动组件",
+          "transform": "变换",
+          "image": "源图像",
+          "refer": "镜头参考"
+        }
+      },
       "operation": {
         "write": "文本",
         "equation": "公式",

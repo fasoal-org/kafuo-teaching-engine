@@ -110,6 +110,23 @@ type EditResult =
   | { ok: true; content: WhiteboardEpisodeContent }
   | { ok: false; reason: 'selection' | 'invalid' };
 
+/** The bound draft uses the same scene, delivery envelope and live-reference checks for all edits. */
+export function isValidWhiteboardDraft(
+  scene: WhiteboardEditScene,
+  content: WhiteboardEpisodeContent,
+  predecessors: readonly WhiteboardEpisodeContent[],
+): boolean {
+  const { program } = content;
+  const command = whiteboardHostMessage('load', {
+    episodes: [{ episodeId: program.episodeId, program }],
+  });
+  return (
+    validateAppScene({ ...scene, content }).valid &&
+    parseWhiteboardHostMessage(command) !== null &&
+    checkWhiteboardEpisode(content, { predecessors }).verdict === 'pass'
+  );
+}
+
 export function applyWhiteboardProperties(
   scene: WhiteboardEditScene,
   content: WhiteboardEpisodeContent,
@@ -146,13 +163,8 @@ export function applyWhiteboardProperties(
     ),
   };
   const next = { ...content, program };
-  const command = whiteboardHostMessage('load', {
-    episodes: [{ episodeId: program.episodeId, program }],
-  });
   if (
-    !validateAppScene({ ...scene, content: next }).valid ||
-    !parseWhiteboardHostMessage(command) ||
-    checkWhiteboardEpisode(next, { predecessors }).verdict === 'fail' ||
+    !isValidWhiteboardDraft(scene, next, predecessors) ||
     (candidate.op === 'equation' &&
       operation.op === 'equation' &&
       candidate.latex !== operation.latex &&
