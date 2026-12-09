@@ -133,7 +133,7 @@ import {
 import { deriveNativeEpisodeProgressMetadata } from '@/lib/server/teaching-package/whiteboard-episode/progress-metadata';
 import {
   signNativeStepAudio,
-  stepNarrationPlanFor,
+  stepNarrationPlaybackFor,
 } from '@/lib/server/teaching-package/whiteboard-episode/step-narration';
 import { prepareStepNarration } from '@/lib/server/speech/step-audio-file';
 import { whiteboardEvidenceAuthoringFence } from '@/lib/server/teaching-package/whiteboard-episode/authoring-evidence-fence';
@@ -1245,10 +1245,11 @@ interface AuthorizedWhiteboardNarration {
   sceneId: string;
   episodeId: string;
   value: Pick<
-    NonNullable<ReturnType<typeof stepNarrationPlanFor>>,
+    NonNullable<ReturnType<typeof stepNarrationPlaybackFor>>['plan'],
     'stepId' | 'durationMs' | 'sentences'
   > & {
     audioUrl: string;
+    timeline: NonNullable<ReturnType<typeof stepNarrationPlaybackFor>>['timeline'];
   };
 }
 
@@ -1340,31 +1341,39 @@ async function staffPreviewWhiteboardDelivery(
         }
       }
     }
-    const programs = authorizedWhiteboardSceneProjections(body, {
-      stageId: grant.stageId,
-      versionId: version.id,
-      checkpoint,
-      scenes,
-      heldSceneIds,
-      currentPosition: currentProof?.position,
-      capabilities,
-      runtimeDigestFor: (sceneId) => {
-        const scene = byId.get(sceneId);
-        return scene && currentWhiteboardRenderedEvidence(grant.stageId, scene, scenes, runtime)
-          ? runtime
-          : null;
+    let sourceStepOpIndices: readonly number[] | undefined;
+    const programs = authorizedWhiteboardSceneProjections(
+      body,
+      {
+        stageId: grant.stageId,
+        versionId: version.id,
+        checkpoint,
+        scenes,
+        heldSceneIds,
+        currentPosition: currentProof?.position,
+        capabilities,
+        runtimeDigestFor: (sceneId) => {
+          const scene = byId.get(sceneId);
+          return scene && currentWhiteboardRenderedEvidence(grant.stageId, scene, scenes, runtime)
+            ? runtime
+            : null;
+        },
       },
-    });
+      (indices) => {
+        sourceStepOpIndices = indices;
+      },
+    );
     if (!currentScene || !currentProof) return { programs };
     const program = programs.get(currentScene.id);
     const stepId = currentProof.position.lastVisibleStepId;
-    if (program?.steps.at(-1)?.id !== stepId) return { programs };
+    if (program?.steps.at(-1)?.id !== stepId || !sourceStepOpIndices) return { programs };
 
     try {
-      const plan = stepNarrationPlanFor(currentScene, stepId);
-      if (!plan || plan.stepId !== stepId || !(await prepareStepNarration(grant.stageId, plan))) {
+      const playback = stepNarrationPlaybackFor(currentScene, stepId, sourceStepOpIndices);
+      if (!playback || !(await prepareStepNarration(grant.stageId, playback.plan))) {
         return { programs };
       }
+      const { plan, timeline } = playback;
       const audioUrl = signNativeStepAudio(
         grant,
         {
@@ -1387,6 +1396,7 @@ async function staffPreviewWhiteboardDelivery(
             audioUrl,
             durationMs: plan.durationMs,
             sentences: plan.sentences,
+            timeline,
           },
         },
       };

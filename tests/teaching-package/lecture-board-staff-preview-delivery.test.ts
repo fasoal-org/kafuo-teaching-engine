@@ -720,6 +720,14 @@ describe('WB-DL01 signed Staff Preview scene checkpoint projection', () => {
   const laterSentence = { id: 'sentence-current-next', text: 'DL01_UNAUTHORIZED_NEXT_NARRATION' };
   const sentenceDurationMs = 120;
 
+  function stepTimeline(stepId: string, sentenceId: string, startMs: number, endMs: number) {
+    return {
+      formatVersion: 1,
+      episodeId: 'current',
+      entries: [{ kind: 'op', stepId, opIndex: 0, sentenceId, startMs, endMs }],
+    };
+  }
+
   function measuredStepRun(id: string, ...sentences: { id: string; text: string }[]) {
     const text = sentences.map(({ text }) => text).join(' ');
     const digest = sha256Hex(text);
@@ -973,6 +981,7 @@ describe('WB-DL01 signed Staff Preview scene checkpoint projection', () => {
         stepId: 'step-current',
         audioUrl,
         durationMs: sentenceDurationMs,
+        timeline: stepTimeline('step-current', firstSentence.id, 0, sentenceDurationMs / 2),
         sentences: [
           {
             sentenceId: firstSentence.id,
@@ -1034,6 +1043,9 @@ describe('WB-DL01 signed Staff Preview scene checkpoint projection', () => {
         true,
         (scene) => {
           scene.actions = [mixed.action];
+          // Drop the first source op, then address the remaining op by its delivered index.
+          if (scene.content.type === 'whiteboard-episode')
+            scene.content.program.steps[0]?.ops.reverse();
         },
       );
       const firstBytes = fixtureWav(sentenceDurationMs, 1000);
@@ -1076,6 +1088,12 @@ describe('WB-DL01 signed Staff Preview scene checkpoint projection', () => {
         stepId: 'step-current',
         audioUrl: firstUrl,
         durationMs: sentenceDurationMs,
+        timeline: stepTimeline(
+          'step-current',
+          firstSentence.id,
+          sentenceDurationMs / 2,
+          sentenceDurationMs,
+        ),
         sentences: [
           {
             sentenceId: firstSentence.id,
@@ -1104,6 +1122,7 @@ describe('WB-DL01 signed Staff Preview scene checkpoint projection', () => {
         stepId: 'step-current-next',
         audioUrl: laterUrl,
         durationMs: sentenceDurationMs,
+        timeline: stepTimeline('step-current-next', laterSentence.id, 0, sentenceDurationMs),
         sentences: [
           {
             sentenceId: laterSentence.id,

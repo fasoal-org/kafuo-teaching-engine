@@ -34,7 +34,11 @@ interface WhiteboardLearnerProjectionOptions {
 }
 
 type WhiteboardLearnerProjection =
-  | { episode: WhiteboardBridgeEpisode; runtimeDigest: string }
+  | {
+      episode: WhiteboardBridgeEpisode;
+      runtimeDigest: string;
+      sourceStepOpIndices: readonly number[];
+    }
   | typeof WHITEBOARD_EPISODE_LEARNER_REFUSAL;
 
 function learnerOp(
@@ -99,12 +103,18 @@ export function projectWhiteboardEpisodeForLearner(
   if (count <= 0) return unavailable;
 
   const disclosed = new Set(options.predecessorObjectIds);
-  const steps = program.steps.slice(0, count).map((step) => ({
+  const sourceStepOpIndices: number[] = [];
+  const steps = program.steps.slice(0, count).map((step, index) => ({
     id: step.id,
     title: step.title,
     say: step.say,
     sentences: step.sentences.map(({ id, text }) => ({ id, text })),
-    ops: step.ops.flatMap((op) => learnerOp(op, disclosed, options.allowedImageRefs) ?? []),
+    ops: step.ops.flatMap((op, sourceIndex) => {
+      const projected = learnerOp(op, disclosed, options.allowedImageRefs);
+      if (!projected) return [];
+      if (index === count - 1) sourceStepOpIndices.push(sourceIndex);
+      return projected;
+    }),
   }));
   const delivery = parseWhiteboardHostMessage(
     whiteboardHostMessage('load', {
@@ -112,7 +122,11 @@ export function projectWhiteboardEpisodeForLearner(
     }),
   );
   if (delivery?.kind !== 'load' || !delivery.episodes[0]) return unavailable;
-  return { episode: delivery.episodes[0], runtimeDigest: runtime.runtimeDigest };
+  return {
+    episode: delivery.episodes[0],
+    runtimeDigest: runtime.runtimeDigest,
+    sourceStepOpIndices,
+  };
 }
 
 interface ScopedSceneProjectionOptions {
@@ -183,6 +197,7 @@ function hasUnverifiedBoundary(scene: Record<string, unknown>): boolean {
 export function authorizedWhiteboardSceneProjections(
   body: unknown,
   options: ScopedSceneProjectionOptions,
+  onCurrentProjection?: (sourceStepOpIndices: readonly number[]) => void,
 ): ReadonlyMap<string, WhiteboardBridgeProgram> {
   const projections = new Map<string, WhiteboardBridgeProgram>();
   const { checkpoint, stageId, versionId } = options;
@@ -259,6 +274,9 @@ export function authorizedWhiteboardSceneProjections(
     });
     if ('episode' in projected) {
       const { program } = projected.episode;
+      if (delivered.id === checkpoint.currentSceneId) {
+        onCurrentProjection?.(projected.sourceStepOpIndices);
+      }
       projections.set(delivered.id, {
         ...program,
         steps: program.steps.map((step) => ({

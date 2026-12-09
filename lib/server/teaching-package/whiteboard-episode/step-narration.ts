@@ -13,6 +13,7 @@ import { isStaffPreviewGrant } from '../learner-audience';
 import { decodeSigned, encodeSigned, grantSecret, sign } from '../signed-token';
 import type { AppScene } from '@/lib/types/stage';
 import { projectWhiteboardEpisodeParticipation } from './participation';
+import { buildWhiteboardEpisodeWindows } from './timeline-windows';
 
 export interface ExistingStepNarration {
   fileName: string;
@@ -31,6 +32,10 @@ export interface StepNarrationPlan extends ExistingStepNarration {
 
 /** Locate one contiguous authored step inside a measured, pre-hold run. */
 export function stepNarrationPlanFor(scene: AppScene, stepId: string): StepNarrationPlan | null {
+  return measuredStepFor(scene, stepId)?.plan ?? null;
+}
+
+function measuredStepFor(scene: AppScene, stepId: string) {
   if (scene.type !== 'whiteboard-episode' || !isWhiteboardEpisodeContent(scene.content))
     return null;
   const { content } = scene;
@@ -120,7 +125,7 @@ export function stepNarrationPlanFor(scene: AppScene, stepId: string): StepNarra
           endMs,
         ]),
       );
-  return {
+  const plan: StepNarrationPlan = {
     fileName: clipId ? `tts-step-${clipId}.${format}` : sourceFileName,
     sourceFileName,
     format,
@@ -135,6 +140,35 @@ export function stepNarrationPlanFor(scene: AppScene, stepId: string): StepNarra
       endMs: window.endMs - startMs,
       source: window.source,
     })),
+  };
+  return { plan, content, map };
+}
+
+/** Project the original AU04 op windows onto the allowed step and its clip clock. */
+export function stepNarrationPlaybackFor(
+  scene: AppScene,
+  stepId: string,
+  sourceStepOpIndices: readonly number[],
+) {
+  const measured = measuredStepFor(scene, stepId);
+  if (!measured) return null;
+  const { plan, content, map } = measured;
+  const { timeline } = buildWhiteboardEpisodeWindows(content, map);
+  const deliveredIndices = new Map(sourceStepOpIndices.map((source, index) => [source, index]));
+  const entries = timeline.entries.flatMap((entry) => {
+    const opIndex = deliveredIndices.get(entry.opIndex);
+    if (entry.stepId !== stepId || opIndex === undefined) return [];
+    return {
+      ...entry,
+      opIndex,
+      startMs: entry.startMs - plan.startMs,
+      endMs: entry.endMs - plan.startMs,
+    };
+  });
+  if (entries.length !== sourceStepOpIndices.length) return null;
+  return {
+    plan,
+    timeline: { formatVersion: timeline.formatVersion, episodeId: timeline.episodeId, entries },
   };
 }
 
