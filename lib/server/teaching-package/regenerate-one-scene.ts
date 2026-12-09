@@ -187,6 +187,8 @@ import {
   type BoardGuardFindingsInput,
   type LectureBoardScreenReport,
 } from '@/lib/server/teaching-package/lecture-board-validation-screen';
+import { writeEditedWhiteboardEpisode } from '@/lib/server/teaching-package/whiteboard-episode/edit';
+import type { SourceVisualManifestEntry } from '@/lib/types/teaching-package';
 import type { SceneOutline } from '@/lib/types/generation';
 import type { TeachingModelLineage } from '@/lib/types/teaching-package';
 import type { AppScene, QuizQuestion, Scene } from '@/lib/types/stage';
@@ -217,6 +219,8 @@ export interface RegenerateOneSceneInput {
   scenes: readonly AppScene[];
   stage: AppStage;
   outlineSnapshot?: AppDocumentOutline;
+  /** Approved figures from the saved outline's linked pinned source. */
+  approvedWhiteboardVisuals?: readonly SourceVisualManifestEntry[];
   /** The reviewer's requirements for the AI — the edit directive. */
   instruction: string;
   /**
@@ -325,7 +329,12 @@ export interface RegenerateOneSceneInput {
 }
 
 export type RegenerateOneSceneResult =
-  | { ok: true; scene: AppScene; scientificIssueReports?: ScientificIssueReportInput[] }
+  | {
+      ok: true;
+      scene: AppScene;
+      unchanged?: boolean;
+      scientificIssueReports?: ScientificIssueReportInput[];
+    }
   | { ok: false; code: TeachingPackageErrorCode; message: string; details?: unknown };
 
 function failure(
@@ -758,6 +767,40 @@ export async function regenerateOneScene(
   input: RegenerateOneSceneInput,
 ): Promise<RegenerateOneSceneResult> {
   const pre = input.scene;
+  if (input.stage.teachingMode === 'whiteboard' && pre.type !== 'quiz') {
+    if (
+      pre.type !== 'whiteboard-episode' ||
+      input.narrationOnly ||
+      input.replannedOutline ||
+      input.sourceContentUnitIds
+    ) {
+      return failure(
+        'SCENE_TYPE_NOT_REGENERABLE',
+        'Only a whole native episode can be regenerated in Whiteboard-Only mode',
+      );
+    }
+    const outline = input.outlineSnapshot?.outlines.find(({ id }) => id === pre.outlineId);
+    if (outline?.type !== 'whiteboard-episode' || !input.outlineSnapshot) {
+      return failure('SCENE_RUNTIME_UNAVAILABLE', 'The episode has no saved native plan');
+    }
+    const pinned = citedContentUnitIds(pre, input.outlineSnapshot);
+    try {
+      const result = await writeEditedWhiteboardEpisode({
+        ...input,
+        outline: { ...outline, order: pre.order, sourceContentUnitIds: pinned },
+        outlines: input.outlineSnapshot.outlines,
+        outlineRecord: input.outlineSnapshot,
+        sceneId: pre.id,
+        previous: pre,
+        approvedVisuals: input.approvedWhiteboardVisuals,
+      });
+      return { ok: true, ...result };
+    } catch (error) {
+      if (error instanceof TeachingPackageError)
+        return failure(error.code, error.message, error.details);
+      throw error;
+    }
+  }
   if (
     input.sourceContentUnitIds &&
     (input.narrationOnly || pre.type !== 'slide' || pre.content.type !== 'slide')

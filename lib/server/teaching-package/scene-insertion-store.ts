@@ -371,6 +371,7 @@ export interface StartSceneInsertionInput {
    * the live data, run under T1's locks (§11.3 step 5). `null` = pass.
    */
   recheck: (live: LiveStageData) => SceneInsertionRefusal | null;
+  nativeStageRev?: number;
   /**
    * Server time after which this request may not start a run (§5.1 step 8).
    * Checked under the Stage lock, after the replay lookup, against the clock
@@ -500,6 +501,16 @@ async function startOnce(
       );
     }
     // 5. Re-check on the live data (cheap reads, authoritative).
+    if (
+      input.nativeStageRev !== undefined &&
+      (await readStageFreshnessManifest(input.stageId, tx)).rev !== input.nativeStageRev
+    ) {
+      return refused(
+        'INSERTION_POSITION_CHANGED',
+        'The whiteboard stage changed while preparing the insertion',
+        true,
+      );
+    }
     const recheck = input.recheck(await readLiveStageData(tx, input.stageId));
     if (recheck) return { kind: 'refused', refusal: recheck };
     // 6. Running checks (after the reclaim, every running row holds a lease).
@@ -658,6 +669,7 @@ export interface InsertionCommitContext {
   versionId: string;
   stageId: string;
   newSceneId: string;
+  nativeStageRev?: number;
   actorRef: string;
   reason: string;
   now?: () => number;
@@ -887,6 +899,12 @@ export async function commitSceneInsertion(
       throw new TeachingPackageError('STAGE_NOT_LIVE', 'the package stage is not live');
     }
     if (m1.rev !== m2.rev) continue;
+    if (context.nativeStageRev !== undefined && m2.rev !== context.nativeStageRev) {
+      throw new TeachingPackageError(
+        'INSERTION_POSITION_CHANGED',
+        'The whiteboard stage changed while writing the episode',
+      );
+    }
     // 2–3. Re-check and build on exactly that state (no model call).
     const finalDoc = await build(doc);
     state.expectedRev = m2.rev;

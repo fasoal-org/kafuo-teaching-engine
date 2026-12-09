@@ -31,7 +31,7 @@ import {
   type SourceUnitText,
 } from '@openmaic/generation';
 
-import type { AppStage } from '@/lib/document-store/persistence-types';
+import type { AppDocumentOutline, AppStage } from '@/lib/document-store/persistence-types';
 import { validateAppScene } from '@/lib/document-store/validators';
 import { omitUndefinedObjectMembers } from '@/lib/persistence/plain-json';
 import {
@@ -119,8 +119,9 @@ import {
   type BoardGuardFindingsInput,
   type LectureBoardScreenReport,
 } from '@/lib/server/teaching-package/lecture-board-validation-screen';
+import { writeEditedWhiteboardEpisode } from '@/lib/server/teaching-package/whiteboard-episode/edit';
 import type { AppScene, Scene } from '@/lib/types/stage';
-import type { TeachingModelLineage } from '@/lib/types/teaching-package';
+import type { SourceVisualManifestEntry, TeachingModelLineage } from '@/lib/types/teaching-package';
 
 export interface InsertOneSceneInput {
   /**
@@ -137,6 +138,11 @@ export interface InsertOneSceneInput {
   stage: AppStage;
   /** Only the eligible approved visuals linked to the chosen units (§10.4). */
   eligibleImages: readonly PdfImage[];
+  native?: {
+    outlineRecord: AppDocumentOutline;
+    approvedVisuals: readonly SourceVisualManifestEntry[];
+    instruction: string;
+  };
   aiCallFor: (stage: string) => AICallFn;
   assertRouteAvailable?: () => void;
   registerPolicy: SpeechRegisterPolicy | null;
@@ -269,7 +275,7 @@ function withNarrationAudioMark(candidate: AppScene, scenes: readonly AppScene[]
 
 export async function insertOneScene(input: InsertOneSceneInput): Promise<InsertOneSceneResult> {
   const { outline, stage } = input;
-  if (outline.type !== 'slide') {
+  if (stage.teachingMode !== 'whiteboard' && outline.type !== 'slide') {
     return failure('SCENE_CONTENT_GENERATION_FAILED', 'only a slide can be inserted');
   }
   const budgetCheck = canInsertSceneWithinBudget(
@@ -281,6 +287,35 @@ export async function insertOneScene(input: InsertOneSceneInput): Promise<Insert
   // warning on Submit and Approve; a needed slide is never refused because of it.
   if (!budgetCheck.allowed && !isMathV5Path(input.teachingModel, stage.subjectCode)) {
     return failure('SCENE_CONTENT_GENERATION_FAILED', budgetCheck.message);
+  }
+  if (stage.teachingMode === 'whiteboard') {
+    if (!input.native || outline.type !== 'whiteboard-episode') {
+      return failure(
+        'SCENE_CONTENT_GENERATION_FAILED',
+        'Only a native episode can be inserted in Whiteboard-Only mode',
+      );
+    }
+    try {
+      const { scene, scientificIssueReports } = await writeEditedWhiteboardEpisode({
+        ...input,
+        sceneId: input.newSceneId,
+        outlines: input.native.outlineRecord.outlines,
+        outlineRecord: input.native.outlineRecord,
+        approvedVisuals: input.native.approvedVisuals,
+        instruction: input.native.instruction,
+      });
+      if (scientificIssueReports.length > 0) {
+        return failure(
+          'INSERTION_NOT_SUPPORTED',
+          'This episode raises a scientific issue that the current insertion workflow cannot record. Review the source before inserting.',
+        );
+      }
+      return { ok: true, scene };
+    } catch (error) {
+      if (error instanceof TeachingPackageError)
+        return failure(error.code, error.message, error.details);
+      throw error;
+    }
   }
   const assertRoute = input.assertRouteAvailable ?? (() => {});
   const generateContent = input.generateContent ?? generateSceneContent;

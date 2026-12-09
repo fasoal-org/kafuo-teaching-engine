@@ -573,7 +573,7 @@ export interface ClassroomWhiteboardWriterOptions extends WhiteboardWriterOption
 }
 
 /** A pooled episode can read the shared board and writes only its own ink. */
-function preservesWhiteboardPrefix(
+export function preservesWhiteboardPrefix(
   program: WhiteboardProgram,
   prefix: readonly WhiteboardWriterBoardObject[],
 ): boolean {
@@ -595,7 +595,7 @@ function preservesWhiteboardPrefix(
 }
 
 /** The Writer sees authored ink. Exact measured geometry remains the runtime's authority. */
-function foldWhiteboardWriterBoard(
+export function foldWhiteboardWriterBoard(
   board: Map<string, WhiteboardWriterBoardObject>,
   program: WhiteboardProgram,
 ): void {
@@ -671,7 +671,7 @@ function foldWhiteboardWriterBoard(
   }
 }
 
-function episodeSpeechActions(sceneId: string, program: WhiteboardProgram): SpeechAction[] {
+export function episodeSpeechActions(sceneId: string, program: WhiteboardProgram): SpeechAction[] {
   const text = program.steps.flatMap(({ sentences }) => sentences.map((sentence) => sentence.text)).join(' ');
   return text ? [{ id: 'wb-speech-' + sceneId, type: 'speech', text }] : [];
 }

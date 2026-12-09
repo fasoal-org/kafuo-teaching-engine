@@ -378,6 +378,7 @@ export function guardDefinitions<E extends GuardedElement>(
 
 /** The scene issue of a definition the code could not write in (the existing issue path). */
 export const DEFINITION_NOT_VERBATIM = 'DEFINITION_NOT_VERBATIM';
+export const WHITEBOARD_PREDECESSOR_CHANGED = 'WHITEBOARD_PREDECESSOR_CHANGED';
 
 /**
  * Owner decision (2 Dec 2026): a definition the code could not write in is a NOTE for the
@@ -405,6 +406,9 @@ const ADVISORY_SCENE_ISSUE_CODES: ReadonlySet<string> = new Set([
   // GTP Fix Plan V1.1 F4-review M1: an optional recheck that could never play, removed alone
   // (`ACTIVITY_RECHECK_DROPPED`, `activity-generation-gate.ts`), is a note only.
   'ACTIVITY_RECHECK_DROPPED',
+  // WR05: the affected native episode passed its technical screen. The
+  // review needs the updated board context, rather than a new Writer run.
+  WHITEBOARD_PREDECESSOR_CHANGED,
 ]);
 
 /** Whether a scene issue is a note only (it never blocks or triggers a regeneration). */

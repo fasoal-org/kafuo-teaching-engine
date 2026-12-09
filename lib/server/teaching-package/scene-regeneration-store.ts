@@ -30,7 +30,7 @@
 import { randomBytes } from 'node:crypto';
 
 import { DSL_VERSION, dslVersionOf } from '@openmaic/dsl';
-import { DocumentVersionError } from '@openmaic/storage';
+import { DocumentVersionError, readStageFreshnessManifest } from '@openmaic/storage';
 import type { Queryable } from '@openmaic/storage/document/pg';
 import {
   nodePostgresTransaction,
@@ -51,6 +51,7 @@ import {
   TeachingPackageStageLockedError,
   type TeachingPackageErrorCode,
 } from '@/lib/server/teaching-package/errors';
+import { WHITEBOARD_PREDECESSOR_CHANGED } from '@/lib/server/teaching-package/definition-verbatim-guard';
 import { TEACHING_PACKAGE_STAGE_OWNER } from '@/lib/server/teaching-package/owner';
 import {
   reclaimExpiredSceneInsertions,
@@ -66,6 +67,20 @@ import type { ReviewEventType, TeachingPackageStatus } from '@/lib/types/teachin
 import type { AppScene } from '@/lib/types/stage';
 
 /** Editable version statuses (the stage guard's own list). */
+export function markWhiteboardPredecessorChanged(scene: AppScene): AppScene {
+  const issues = scene.generationIssues ?? [];
+  if (issues.some(({ code }) => code === WHITEBOARD_PREDECESSOR_CHANGED)) return scene;
+  return {
+    ...scene,
+    generationIssues: [
+      ...issues,
+      {
+        code: WHITEBOARD_PREDECESSOR_CHANGED,
+        message: 'An earlier whiteboard episode changed. Review this episode on the updated board.',
+      },
+    ],
+  };
+}
 const EDITABLE: readonly TeachingPackageStatus[] = ['draft', 'rejected'];
 
 export const DEFAULT_SCENE_REGENERATION_LEASE_SECONDS = 900;
@@ -381,6 +396,8 @@ export interface StartSceneRegenerationInput {
   actorRef: string;
   sessionRef: string | null;
   registerPolicy?: Record<string, unknown> | null;
+  /** The proven document snapshot used for a native edit. */
+  nativeStageRev?: number;
   now?: number;
   leaseSeconds?: number;
 }
@@ -517,10 +534,28 @@ async function startOnce(
     if (!live) {
       throw new TeachingPackageError('SCENE_NOT_FOUND', 'the slide is not part of this stage');
     }
-    if (live.scene.type !== 'slide' && live.scene.type !== 'quiz') {
+    const stageData = json<AppStage>(stage.rows[0]?.data);
+    const native =
+      stageData?.teachingMode === 'whiteboard' && live.scene.type === 'whiteboard-episode';
+    if (
+      (stageData?.teachingMode === 'whiteboard' && live.scene.type === 'slide') ||
+      (!native && live.scene.type !== 'slide' && live.scene.type !== 'quiz')
+    ) {
       return refused(
         'SCENE_TYPE_NOT_REGENERABLE',
         `only slides and quizzes can be regenerated; this scene is a ${live.scene.type}`,
+        true,
+        versionStatus,
+      );
+    }
+    if (
+      native &&
+      (input.nativeStageRev === undefined ||
+        (await readStageFreshnessManifest(input.stageId, tx)).rev !== input.nativeStageRev)
+    ) {
+      return refused(
+        'SCENE_CHANGED_DURING_REGENERATION',
+        'The whiteboard stage changed while preparing the edit',
         true,
         versionStatus,
       );
@@ -670,6 +705,11 @@ export interface RegenerationCommitContext {
   stageId: string;
   sceneId: string;
   baseSceneRev: number;
+  native?: {
+    stageRev: number;
+    unchanged: boolean;
+    dependentSceneIds: readonly string[];
+  };
   actorRef: string;
   reason: string;
   now?: () => number;
@@ -740,6 +780,16 @@ export function regenerationCommitFence(
           'this regeneration’s lease expired or was reclaimed; nothing was written',
         );
       }
+      if (
+        context.native &&
+        (await readStageFreshnessManifest(context.stageId, queryable)).rev !==
+          context.native.stageRev
+      ) {
+        throw new TeachingPackageError(
+          'SCENE_CHANGED_DURING_REGENERATION',
+          'The whiteboard stage changed while the episode was being regenerated',
+        );
+      }
       const rev = await readSceneRev(queryable, context.stageId, context.sceneId);
       if (rev !== context.baseSceneRev) {
         throw new TeachingPackageError(
@@ -752,7 +802,27 @@ export function regenerationCommitFence(
     }
     // 'after': only the transaction that advanced the revision completes.
     const rev = await readSceneRev(queryable, context.stageId, context.sceneId);
-    if (rev === null || rev <= context.baseSceneRev) return;
+    if (rev === null || (rev <= context.baseSceneRev && !context.native?.unchanged)) return;
+    // Stage revision and lease were held across the replacement and these review
+    // marks. Touch only the affected scene metadata, retaining authored content,
+    // timing and audio byte-for-byte.
+    for (const sceneId of context.native?.dependentSceneIds ?? []) {
+      const live = await readLiveScene(queryable, context.stageId, sceneId);
+      if (!live || live.scene.type !== 'whiteboard-episode') {
+        throw new TeachingPackageError(
+          'SCENE_CHANGED_DURING_REGENERATION',
+          'A dependent episode is no longer live',
+        );
+      }
+      const marked = markWhiteboardPredecessorChanged(live.scene);
+      if (marked === live.scene) continue;
+      await queryable.query(
+        `UPDATE document_scenes
+          SET data = jsonb_set(data, '{generationIssues}', $3::jsonb)
+          WHERE stage_id = $1 AND id = $2`,
+        [context.stageId, sceneId, JSON.stringify(marked.generationIssues)],
+      );
+    }
     const written = await readLiveScene(queryable, context.stageId, context.sceneId);
     const completedAt = clock();
     const updated = await queryable.query<{ id: string }>(
@@ -792,19 +862,21 @@ export function regenerationCommitFence(
       },
       completedAt,
     );
-    // Agent API wave B: the backend learns of the change in the same commit.
-    await enqueueSceneChanged(queryable, {
-      versionId: context.versionId,
-      stageId: context.stageId,
-      sceneId: context.sceneId,
-      change: 'regenerated',
-      actorRef: context.actorRef,
-    });
-    await enqueueNarrationAudioFailedIfMarked(queryable, {
-      versionId: context.versionId,
-      stageId: context.stageId,
-      scene: written!.scene,
-    });
+    // A no-op completes the request without an edit, revision bump or scene event.
+    if (!context.native?.unchanged) {
+      await enqueueSceneChanged(queryable, {
+        versionId: context.versionId,
+        stageId: context.stageId,
+        sceneId: context.sceneId,
+        change: 'regenerated',
+        actorRef: context.actorRef,
+      });
+      await enqueueNarrationAudioFailedIfMarked(queryable, {
+        versionId: context.versionId,
+        stageId: context.stageId,
+        scene: written!.scene,
+      });
+    }
     state.completions += 1;
     state.completed = { resultSceneRev: rev, resultScene: written!.scene, completedAt };
   };
@@ -849,7 +921,16 @@ export async function commitSceneRegeneration(
   const maxRetries = options.maxRetries ?? 2;
   for (let attempt = 0; ; attempt += 1) {
     try {
-      await store.putScene(context.stageId, replacement);
+      if (context.native?.unchanged) {
+        const operation = { stageId: context.stageId, mode: 'mutate', scope: 'content' } as const;
+        await nodePostgresTransaction(pool)(async (queryable) => {
+          await commitFence(queryable, operation, 'before');
+          await guard(queryable, operation, 'before');
+          await commitFence(queryable, operation, 'after');
+        });
+      } else {
+        await store.putScene(context.stageId, replacement);
+      }
       break;
     } catch (error) {
       if (error instanceof DocumentVersionError && error.kind === 'not-current') {
@@ -993,6 +1074,12 @@ export async function restoreSceneRegeneration(
   const initial = await readSceneRegeneration(pool, input.regenerationId);
   if (!initial || initial.tenantId !== input.tenantId) {
     throw new TeachingPackageError('REGENERATION_NOT_FOUND', 'regeneration not found');
+  }
+  if (initial.previousScene.type === 'whiteboard-episode') {
+    throw new TeachingPackageError(
+      'REGENERATION_NOT_RESTORABLE',
+      'Restoring an earlier whiteboard episode requires revalidating the current dependent episodes',
+    );
   }
   const fence = async (
     queryable: Queryable,
