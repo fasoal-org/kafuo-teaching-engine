@@ -65,7 +65,10 @@ import { readStageScenesOn } from '@/lib/server/teaching-package/package-review-
 import { scenePlayPositions } from '@/lib/server/teaching-package/scene-position';
 import { listInconclusiveScientificIssueReports } from '@/lib/server/teaching-package/scientific-issue-reports';
 import { whiteboardRenderedEvidenceWarnings } from '@/lib/server/teaching-package/whiteboard-episode/warning-source';
-import { teachingIntentWarnings } from '@/lib/server/teaching-package/teaching-intent-warnings';
+import {
+  readPlanOutlines,
+  teachingIntentWarnings,
+} from '@/lib/server/teaching-package/teaching-intent-warnings';
 import type { TeachingPackageVersion } from '@/lib/types/teaching-package';
 import type {
   AppScene,
@@ -162,39 +165,64 @@ export const lessonBudgetWarningSource: WarningSource = async (context) => {
   if (!isLessonBudgetModel(context.version.teachingModel)) return [];
   const scenes = await context.scenes();
   if (scenes.length === 0) return [];
-  const meterInput = scenes.map((scene, idx) => ({
-    id: scene.id,
-    outlineId: scene.outlineId,
-    order: typeof scene.order === 'number' ? scene.order : idx + 1,
-    type: scene.type,
-    title: scene.title,
-    contentRole: (scene.content as { contentRole?: string } | undefined)?.contentRole,
-    sourceContentUnitIds: scene.sourceContentUnitIds,
-    actions: (scene.actions ?? []).map((a) => ({
-      type: a.type,
-      text: (a as { text?: string }).text,
-    })),
-  }));
-  const { metrics: estimatedMetrics } = evaluateLessonNarrationBudget(meterInput);
-
   // F4 (g5.v13): prefer stored measured TTS minutes from the attempt snapshot when present.
   let storedMeasured: LessonBudgetSnapshotMetrics | undefined;
   // Experiment (owner, 1 Dec 2026): MATH maximum 30 / 30 from the attempt's subject.
   let storedSubjectCode: string | null = null;
+  let nativeOutlines: Awaited<ReturnType<typeof readPlanOutlines>> = [];
+  const unitRoles = new Map<string, string>();
   if (typeof (context.queryable as { query?: unknown })?.query === 'function') {
     try {
       const retained = await readRetainedVersionContext(context.queryable, context.version.id, {
         tenantId: context.version.tenantId,
       });
       const snapshot = retained?.inputSnapshot as
-        | { lessonBudgetMeasured?: LessonBudgetSnapshotMetrics; subjectCode?: unknown }
+        | (NonNullable<typeof retained>['inputSnapshot'] & {
+            lessonBudgetMeasured?: LessonBudgetSnapshotMetrics;
+          })
         | undefined;
       storedMeasured = snapshot?.lessonBudgetMeasured;
       storedSubjectCode = typeof snapshot?.subjectCode === 'string' ? snapshot.subjectCode : null;
+      if (scenes.some((scene) => scene.type === 'whiteboard-episode')) {
+        for (const unit of snapshot?.bookStructure?.units ?? []) {
+          unitRoles.set(String(unit.contentUnitId), unit.element ?? unit.kind ?? '');
+        }
+        nativeOutlines = await readPlanOutlines(context.queryable, context.version.currentStageId);
+      }
     } catch {
-      // Fall back to estimated duration if snapshot cannot be read.
+      // Fall back to information available on the live scenes.
     }
   }
+  const nativeOutlinesById = new Map(
+    nativeOutlines
+      .filter((outline) => outline.type === 'whiteboard-episode')
+      .map((outline) => [outline.id, outline]),
+  );
+  const meterInput = scenes.map((scene, idx) => {
+    const nativeOutline =
+      scene.type === 'whiteboard-episode' && scene.outlineId
+        ? nativeOutlinesById.get(scene.outlineId)
+        : undefined;
+    const unitIds = scene.sourceContentUnitIds ?? nativeOutline?.sourceContentUnitIds;
+    return {
+      id: scene.id,
+      outlineId: scene.outlineId,
+      order: typeof scene.order === 'number' ? scene.order : idx + 1,
+      type: scene.type,
+      title: scene.title,
+      contentRole: (scene.content as { contentRole?: string } | undefined)?.contentRole,
+      teachingRole: nativeOutline?.teachingRole,
+      sourceContentUnitIds: unitIds,
+      sourceContentUnitRoles: nativeOutline
+        ? unitIds?.map((id) => unitRoles.get(String(id)) ?? '')
+        : undefined,
+      actions: (scene.actions ?? []).map((a) => ({
+        type: a.type,
+        text: (a as { text?: string }).text,
+      })),
+    };
+  });
+  const { metrics: estimatedMetrics } = evaluateLessonNarrationBudget(meterInput);
 
   const measuredExplanation = storedMeasured?.measuredExplanationMinutes ?? null;
   const measuredSolution = storedMeasured?.measuredSolutionMinutes ?? null;
