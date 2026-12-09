@@ -7,7 +7,8 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { body, setupHarness, textSlide, type Harness } from './_pg';
+import { body, setupHarness, STAGE, textSlide, type Harness } from './_pg';
+import { whiteboardEpisodeScene } from '../../fixtures/whiteboard-episode/episode-scene';
 
 const tts = vi.hoisted(() => ({ fail: false, calls: [] as string[][] }));
 
@@ -43,6 +44,32 @@ describe('agent-ops narration-line', () => {
   afterEach(async () => {
     await harness.pool.end();
     vi.unstubAllEnvs();
+  });
+
+  it('refuses the Action-only edit for a native episode before any dry or live write', async () => {
+    const native = whiteboardEpisodeScene('native', STAGE, 1);
+    harness = await setupHarness({
+      scenes: [native],
+      teachingModel: { key: 'g5', version: 'g5.v16' },
+    });
+    const before = await harness.scene(native.id);
+    const rev = await harness.revision();
+    for (const dryRun of [true, false]) {
+      const response = await harness.post('narration-line', {
+        expectedRevision: rev,
+        sceneId: native.id,
+        actionId: dryRun ? 'missing-action' : `${native.id}-speech`,
+        text: 'طيب الحين نكمل الفكرة',
+        idempotencyKey: 'agt_3_native_line_guard',
+        dryRun,
+      });
+      expect(response.status).toBe(422);
+      expect(await body(response)).toMatchObject({ error: { code: 'SCENE_TYPE_NOT_EDITABLE' } });
+    }
+    expect(tts.calls).toEqual([]);
+    expect(await harness.scene(native.id)).toEqual(before);
+    expect(await harness.revision()).toBe(rev);
+    expect(await harness.count('SELECT count(*) AS n FROM teaching_package_agent_ops')).toBe(0);
   });
 
   it('sets the line by action id, clears its audio and voices only that line', async () => {
