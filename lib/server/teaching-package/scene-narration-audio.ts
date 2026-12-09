@@ -14,12 +14,16 @@
  * The mark is removed only when every spoken line has audio; a partial result
  * is saved and the mark keeps the new count. Nothing voiced → nothing written.
  */
-import { DocumentVersionError } from '@openmaic/storage';
+import { DocumentVersionError, readStageFreshnessManifest } from '@openmaic/storage';
 import type { Queryable } from '@openmaic/storage/document/pg';
 import type { ConnectableQueryable } from '@openmaic/storage/server/reference';
 
 import { withPlainJsonDocumentWrites } from '@/lib/document-store/plain-json-store';
-import type { AppDocument, AppStage } from '@/lib/document-store/persistence-types';
+import type {
+  AppDocument,
+  AppDocumentOutline,
+  AppStage,
+} from '@/lib/document-store/persistence-types';
 import { validateAppScene, validateAppStage } from '@/lib/document-store/validators';
 import {
   createOwnerBoundDocumentStore,
@@ -52,10 +56,19 @@ import {
   enqueueSceneChanged,
 } from '@/lib/server/teaching-package/scene-webhook-events';
 import {
+  pinnedQuotesIn,
+  readSacredQuotePins,
+  shownSceneTexts,
+} from '@/lib/server/teaching-package/sacred-text';
+import {
   listRunningSceneRegenerations,
   readLiveScene,
 } from '@/lib/server/teaching-package/scene-regeneration-store';
 import { teachingPackageStageGuardFence } from '@/lib/server/teaching-package/stage-guard';
+import {
+  rebuildCachedWhiteboardNarration,
+  type CachedNarrationRepair,
+} from '@/lib/server/teaching-package/whiteboard-episode/cached-narration-repair';
 import type { SpeechAction } from '@/lib/types/action';
 import type { AppScene, Scene } from '@/lib/types/stage';
 import type { TeachingPackageStatus } from '@/lib/types/teaching-package';
@@ -147,7 +160,12 @@ async function loadStageFromStore(
  */
 export async function writeSceneAtRev(
   pool: ConnectableQueryable,
-  target: { stageId: string; sceneId: string; baseRev: number },
+  target: {
+    stageId: string;
+    sceneId: string;
+    baseRev: number;
+    nativeRepair?: { stageRevision: number; grant: RegenerationGrant };
+  },
   scene: AppScene,
   onCommitted?: (tx: Queryable) => Promise<void>,
 ): Promise<number> {
@@ -175,6 +193,11 @@ export async function writeSceneAtRev(
         if (phase === 'after') await board(queryable, operation, phase);
         await precondition(queryable, operation, phase);
         await guard(queryable, operation, phase);
+        if (target.nativeRepair && phase === 'before' && operation.mode !== 'read') {
+          const { grant, stageRevision } = target.nativeRepair;
+          await assertEditableWhiteboardGrant(queryable, grant);
+          await assertNarrationStageRevision(queryable, grant.stageId, stageRevision);
+        }
         if (phase === 'before') await board(queryable, operation, phase);
         if (
           onCommitted &&
@@ -230,6 +253,105 @@ export function assertNarrationAudioTarget(scene: Pick<AppScene, 'type'>): void 
       'Targeted narration audio repair is unavailable for whiteboard episodes',
     );
   }
+}
+
+async function assertEditableWhiteboardGrant(queryable: Queryable, grant: RegenerationGrant) {
+  const version = await readVersionById(queryable, grant.versionId);
+  if (!version || version.tenantId !== grant.tenantId || version.currentStageId !== grant.stageId)
+    throw new TeachingPackageError('NOT_FOUND', 'teaching package not found');
+  if (!EDITABLE.includes(version.status))
+    throw new TeachingPackageError('STAGE_LOCKED', 'the teaching package is not editable');
+  if (
+    version.teachingMode !== 'whiteboard' ||
+    !recordsMeasuredSpeechDuration(version.teachingModel)
+  )
+    throw new TeachingPackageError(
+      'SCENE_TYPE_NOT_EDITABLE',
+      'A current whiteboard draft is required.',
+    );
+}
+
+async function assertNarrationStageRevision(
+  queryable: Queryable,
+  stageId: string,
+  revision: number,
+) {
+  if ((await readStageFreshnessManifest(stageId, queryable)).rev !== revision)
+    throw new TeachingPackageError('SCENE_REVISION_CONFLICT', 'The whiteboard draft changed.');
+}
+
+/** Save one cached native sentence repair through the signed Editor revision transaction. */
+export async function repairWhiteboardSentenceAudio(
+  grant: RegenerationGrant,
+  sceneId: string,
+  edit: CachedNarrationRepair,
+  pool: ConnectableQueryable,
+): Promise<NarrationAudioRegenerationResult> {
+  await assertEditableWhiteboardGrant(pool, grant);
+  await assertNarrationStageRevision(pool, grant.stageId, edit.stageRevision);
+  const running = await listRunningSceneRegenerations(pool, grant.stageId, Date.now());
+  if (running.some((entry) => entry.sceneId === sceneId))
+    throw new TeachingPackageError(
+      'SCENE_REGENERATION_IN_PROGRESS',
+      'This scene is being regenerated.',
+    );
+
+  const live = await readLiveScene(pool, grant.stageId, sceneId);
+  const doc = (await ownerBoundStore(pool).loadDocument(grant.stageId)) as AppDocument | null;
+  if (!live || !doc) throw new TeachingPackageError('SCENE_NOT_FOUND', 'The scene was not found.');
+  if (live.rev !== edit.sceneRevision)
+    throw new TeachingPackageError('SCENE_REVISION_CONFLICT', 'The whiteboard scene changed.');
+  if (live.scene.type !== 'whiteboard-episode' || doc.stage.teachingMode !== 'whiteboard')
+    throw new TeachingPackageError(
+      'SCENE_TYPE_NOT_EDITABLE',
+      'A current whiteboard episode is required.',
+    );
+  await assertNarrationStageRevision(pool, grant.stageId, edit.stageRevision);
+
+  const pins = readSacredQuotePins((doc.outline as AppDocumentOutline | undefined)?.sacredQuotes);
+  const sourceQuotes = pins ? pinnedQuotesIn(shownSceneTexts(doc.scenes), pins) : [];
+  const verifiedPins = new Set(sourceQuotes.map(({ sha256 }) => sha256));
+  if (pins?.some(({ sha256 }) => !verifiedPins.has(sha256)))
+    throw new TeachingPackageError(
+      'INVALID_REQUEST',
+      'The protected source material could not be verified.',
+    );
+
+  const repaired = await rebuildCachedWhiteboardNarration(
+    live.scene,
+    doc.stage,
+    edit,
+    sourceQuotes,
+  );
+  if (repaired === live.scene)
+    return { sceneId, scene: live.scene, rev: live.rev, generated: 0, missing: 0 };
+
+  const { whiteboardEpisode: _staleCapture, ...review } = repaired.visualValidation ?? {};
+  const { visualValidation: _oldValidation, ...scene } = repaired;
+  const next: AppScene = {
+    ...scene,
+    ...(Object.keys(review).length ? { visualValidation: review } : {}),
+    updatedAt: Date.now(),
+  };
+  const rev = await writeSceneAtRev(
+    pool,
+    {
+      stageId: grant.stageId,
+      sceneId,
+      baseRev: live.rev,
+      nativeRepair: { stageRevision: edit.stageRevision, grant },
+    },
+    next,
+    (tx) =>
+      enqueueSceneChanged(tx, {
+        versionId: grant.versionId,
+        stageId: grant.stageId,
+        sceneId,
+        change: 'narration_audio_regenerated',
+        actorRef: sceneRegenerationActorRef(grant.stageId),
+      }),
+  );
+  return { sceneId, scene: next, rev, generated: 1, missing: 0 };
 }
 
 /**

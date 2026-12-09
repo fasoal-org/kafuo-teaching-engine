@@ -1,6 +1,9 @@
-import { lstat, mkdir, mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { lstat, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
+import { PGlite } from '@electric-sql/pglite';
+import { readStageFreshnessManifest } from '@openmaic/storage';
 import { NextRequest } from 'next/server';
 import {
   whiteboardSegmentMapIssues,
@@ -17,13 +20,15 @@ import { rewriteSavedWhiteboardSentence } from '@/lib/server/teaching-package/wh
 import { buildWhiteboardEpisodeTimeline } from '@/lib/server/teaching-package/whiteboard-episode/timeline';
 import type { Scene } from '@/lib/types/stage';
 import type { LegacySpeechAction } from '@/lib/types/action';
+import { makeDocument } from '../agent-runtime/_stage-fixtures';
 
 const { generateTTS, startUsage, finishUsage } = vi.hoisted(() => ({
   generateTTS: vi.fn(),
   startUsage: vi.fn(async () => ({ id: 'observed-provider-call' })),
   finishUsage: vi.fn(async () => {}),
 }));
-vi.mock('@/lib/persistence/generation-usage', () => ({
+vi.mock('@/lib/persistence/generation-usage', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/persistence/generation-usage')>()),
   startGenerationUsage: startUsage,
   finishGenerationUsage: finishUsage,
 }));
@@ -263,6 +268,154 @@ describe('TC-04 episode narration assets', () => {
   afterEach(async () => {
     vi.unstubAllEnvs();
     await rm(root, { recursive: true, force: true });
+  });
+
+  it('WB-ED03 repairs the exact signed draft from same-run cache and refuses held speech and stale revisions', async () => {
+    vi.stubEnv('DATABASE_URL', `postgres://cached-repair-${randomUUID()}`);
+    vi.stubEnv('TEACHING_ENGINE_SERVICE_KEY', 'whiteboard-repair-fixture-key');
+    const [
+      { generateTTSForClassroom },
+      { getServerPersistenceProvider },
+      { createOwnerBoundDocumentStore },
+      { validateAppScene, validateAppStage },
+      { insertVersion },
+      { TEACHING_PACKAGE_STAGE_OWNER },
+      { buildEditorGrantPayload, grantCookieValueForRedeem },
+      { POST },
+    ] = await Promise.all([
+      import('@/lib/server/classroom-media-generation'),
+      import('@/lib/persistence/server-provider'),
+      import('@/lib/persistence/owner-bound-document-store'),
+      import('@/lib/document-store/validators'),
+      import('@/lib/persistence/teaching-package'),
+      import('@/lib/server/teaching-package/owner'),
+      import('@/lib/server/teaching-package/editor-grant'),
+      import('@/app/api/stages/[id]/scenes/[sceneId]/narration-audio/route'),
+    ]);
+    const db = new PGlite();
+    try {
+      await db.waitReady;
+      const query = db.query.bind(db);
+      const pool = {
+        query,
+        connect: async () => ({ query, release() {} }),
+        end: async () => {},
+      } as never;
+      await getServerPersistenceProvider(process.env.DATABASE_URL!, () => pool);
+      const store = createOwnerBoundDocumentStore({
+        pool,
+        ownerId: TEACHING_PACKAGE_STAGE_OWNER,
+        validateScene: validateAppScene,
+        validateStage: validateAppStage,
+      });
+      const original = heldEpisode();
+      const draft = makeDocument(original.stageId, 'Cached repair', [original]);
+      draft.stage = {
+        ...draft.stage,
+        teachingMode: 'whiteboard',
+        language: 'en',
+        ttsRoute: {
+          routeId: 'configured',
+          providerId: 'openai-tts',
+          voiceId: 'alloy',
+          modelId: 'gpt-4o-mini-tts',
+          language: 'en',
+          settingKey: 'teaching_tts.route.MATH',
+        },
+      };
+      generateTTS.mockImplementation(async (_config: unknown, text: string) => ({
+        audio: sentenceWav(text.charCodeAt(0), text === 'Try this now.' ? 2 : 1),
+        format: 'wav',
+      }));
+      await generateTTSForClassroom([original], original.stageId, 'http://test', {
+        stage: draft.stage,
+      });
+      const [before, held] = speechOf(original);
+      await store.saveDocument(draft);
+      await insertVersion(pool, {
+        id: 'cached-repair-version',
+        aggregate: {
+          tenantId: 'teacher-tenant',
+          learningItem: { type: 'lesson', id: 'cache-test' },
+        },
+        version: 1,
+        status: 'draft',
+        currentStageId: original.stageId,
+        teachingMode: 'whiteboard',
+        teachingModel: { key: 'g5', version: 'g5.v16' },
+        now: 1,
+      });
+      const manifest = await readStageFreshnessManifest(original.stageId, pool);
+      const edit = {
+        stageRevision: manifest.rev,
+        sceneRevision: manifest.scenes[0]!.rev,
+        stepId: 'step-1',
+        sentenceId: 'prompt-0',
+        previousText: 'Look at the line.',
+        text: 'Try this now.',
+      };
+      const token = buildEditorGrantPayload({
+        tenantId: 'teacher-tenant',
+        versionId: 'cached-repair-version',
+        stageId: original.stageId,
+        capability: 'write',
+      }).token;
+      const cookie = grantCookieValueForRedeem(new Headers(), token, original.stageId);
+      const post = (text = edit.text) =>
+        POST(
+          new NextRequest(
+            `http://test/api/stages/${original.stageId}/scenes/${original.id}/narration-audio`,
+            {
+              method: 'POST',
+              headers: { cookie: `teaching_package_grant=${encodeURIComponent(cookie)}` },
+              body: JSON.stringify({ ...edit, text }),
+            },
+          ),
+          { params: Promise.resolve({ id: original.stageId, sceneId: original.id }) },
+        );
+
+      generateTTS.mockClear();
+      expect((await post('The answer is four.')).status).toBe(503);
+      expect((await post('Inspect the line carefully.')).status).toBe(503);
+      const originalPath = join(root, original.stageId, 'audio', basename(before!.audioUrl!));
+      const originalBytes = await readFile(originalPath);
+      const altered = Buffer.from(originalBytes);
+      altered.writeInt16LE(7_000, 44);
+      await writeFile(originalPath, altered);
+      expect((await post()).status).toBe(503);
+      await writeFile(originalPath, originalBytes);
+      expect(await readStageFreshnessManifest(original.stageId, pool)).toEqual(manifest);
+      expect(generateTTS).not.toHaveBeenCalled();
+
+      const cached = heldEpisode(edit.text);
+      await generateTTSForClassroom([cached], original.stageId, 'http://test', {
+        stage: draft.stage,
+      });
+      const newFile = basename(speechOf(cached)[0]!.audioUrl!);
+      const audioPath = join(root, original.stageId, 'audio', newFile);
+      const expectedBytes = await readFile(audioPath);
+      await rm(audioPath);
+      generateTTS.mockClear();
+
+      const response = await post();
+      const result = await response.json();
+      expect(response.status, JSON.stringify(result)).toBe(200);
+      expect(result.rev).toBeGreaterThan(edit.sceneRevision);
+      const [revised, sameHeld] = speechOf(result.scene);
+      expect(revised?.audioUrl).not.toEqual(before?.audioUrl);
+      expect(revised?.text).toBe('Try this now. Try this now.');
+      expect(revised?.audioProvenance?.episodeSegmentMap?.segments).toEqual([
+        { startMs: 0, endMs: 2, sentenceIds: ['prompt-0'] },
+        { startMs: 2, endMs: 4, sentenceIds: ['prompt-1'] },
+      ]);
+      expect(sameHeld).toEqual(held);
+      expect(await readFile(audioPath)).toEqual(expectedBytes);
+      expect((await store.loadDocument(original.stageId))?.scenes[0]).toEqual(result.scene);
+      expect((await post()).status).toBe(409);
+      expect(generateTTS).not.toHaveBeenCalled();
+    } finally {
+      await db.close();
+    }
   });
 
   it('joins each run and never includes the held answer bytes in the pre-hold asset', async () => {

@@ -79,6 +79,35 @@ async function publishStepAudio(audioRoot: string, target: string, bytes: Uint8A
   }
 }
 
+/** Compare a previously published run, or publish a cache-rebuilt run under the same protection. */
+export async function matchNativeNarrationFile(
+  stageId: string,
+  fileName: string,
+  bytes: Uint8Array,
+  publish: boolean,
+): Promise<boolean> {
+  if (
+    !isValidClassroomId(stageId) ||
+    !SOURCE_AUDIO_NAME.test(fileName) ||
+    STEP_AUDIO_NAME.test(fileName) ||
+    bytes.length === 0 ||
+    bytes.length > MAX_AUDIO_BYTES
+  ) {
+    return false;
+  }
+  try {
+    const root = await fs.realpath(CLASSROOMS_DIR);
+    const audioRoot = path.join(root, stageId, 'audio');
+    if ((await fs.realpath(audioRoot)) !== audioRoot) return false;
+    const target = path.join(audioRoot, fileName);
+    if (!publish) return (await readAudioFile(target))?.equals(bytes) ?? false;
+    await markNativeNarrationStage(stageId);
+    return await publishStepAudio(audioRoot, target, bytes);
+  } catch {
+    return false;
+  }
+}
+
 /** Prepare only a derived asset; the existing whole run remains owned by its producer. */
 export async function prepareStepNarration(
   stageId: string,
