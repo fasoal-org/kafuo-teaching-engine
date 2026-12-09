@@ -337,6 +337,86 @@ describe('createWhiteboardBridge', () => {
     await drawing;
   });
 
+  it('keeps live Camera cues scoped and presents views while drawing is in flight', async () => {
+    const { adapter } = makeFakeRuntime();
+    type CameraListener = NonNullable<
+      Parameters<NonNullable<WhiteboardRuntimeAdapter['setCameraCueListener']>>[0]
+    >;
+    let cameraListener: CameraListener | null = null;
+    adapter.setCameraCueListener = (listener) => {
+      cameraListener = listener;
+    };
+    let resolveDrawing!: () => void;
+    adapter.playSentence = vi.fn(
+      () =>
+        new Promise<{ height: number }>((resolve) => {
+          resolveDrawing = () => resolve({ height: 900 });
+        }),
+    );
+    const sent: WhiteboardRuntimeMessage[] = [];
+    const frames: (() => void)[] = [];
+    const bridge = createWhiteboardBridge(adapter, {
+      send: (msg) => sent.push(msg),
+      scheduleFrame: (presented) => frames.push(presented),
+    });
+    const episode = structuredClone(EPISODE);
+    episode.program.steps[0]!.ops[0]!.cue = { sentenceId: 's-1', text: 'Earth' };
+    await bridge.receive(whiteboardHostMessage('load', { episodes: [episode] }));
+    await bridge.receive(
+      whiteboardHostMessage('view', { top: 10, height: 900, requestId: 'unarmed' }),
+    );
+    expect(adapter.setView).not.toHaveBeenCalled();
+    await bridge.receive(
+      whiteboardHostMessage('camera-follow', { episodeId: 'foreign', requestId: 'wrong' }),
+    );
+    expect(cameraListener).toBeNull();
+    await bridge.receive(
+      whiteboardHostMessage('camera-follow', { episodeId: 'ep-1', requestId: 'scope-1' }),
+    );
+    const capture = cameraListener as CameraListener | null;
+    expect(capture).toBeTypeOf('function');
+
+    const drawing = bridge.receive(
+      whiteboardHostMessage('sentence', {
+        episodeId: 'ep-1',
+        sentenceId: 's-1',
+        episodeTimeMs: 1,
+      }),
+    );
+    await Promise.resolve();
+    const cue = {
+      episodeId: 'ep-1',
+      stepId: 'step-1',
+      opIndex: 0,
+      height: 1200,
+      boxes: [{ id: 't1', x: 40.5, y: 1000.25, w: 20, h: 40 }],
+    };
+    capture?.({ ...cue, opIndex: 1 });
+    capture?.({ ...cue, episodeId: 'foreign' });
+    capture?.(cue);
+    expect(sent.filter(({ kind }) => kind === 'camera-cue')).toEqual([
+      { kind: 'camera-cue', channel: 'kafuo-whiteboard', v: 1, requestId: 'scope-1', ...cue },
+    ]);
+    await bridge.receive(
+      whiteboardHostMessage('view', { top: 250, height: 900, requestId: 'view-1' }),
+    );
+    expect(adapter.setView).toHaveBeenCalledWith(250, 900);
+    frames.shift()?.();
+    expect(sent.at(-1)).toMatchObject({ kind: 'view-painted', requestId: 'view-1', top: 250 });
+    await bridge.receive(
+      whiteboardHostMessage('view', { top: 300, height: 900, requestId: 'replaced' }),
+    );
+    const seeking = bridge.receive(
+      whiteboardHostMessage('seek', { episodeId: 'ep-1', sentenceId: null }),
+    );
+    capture?.(cue);
+    frames.shift()?.();
+    expect(sent.filter(({ kind }) => kind === 'camera-cue')).toHaveLength(1);
+    expect(sent.filter(({ kind }) => kind === 'view-painted')).toHaveLength(1);
+    resolveDrawing();
+    await Promise.all([drawing, seeking]);
+  });
+
   it('cancels an active sentence on seek, drops queued stale sentences and acknowledges only the seek', async () => {
     const { adapter } = makeFakeRuntime();
     const sent: WhiteboardRuntimeMessage[] = [];

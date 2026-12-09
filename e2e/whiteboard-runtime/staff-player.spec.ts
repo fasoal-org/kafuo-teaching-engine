@@ -21,6 +21,7 @@ function fixtureBundle() {
           "const esbuild = vite('esbuild');",
           'const result = await esbuild.build({',
           "entryPoints: ['e2e/whiteboard-runtime/staff-player.fixture.tsx'], bundle: true, write: false, jsx: 'automatic',",
+          "alias: { '@openmaic/dsl': './packages/@openmaic/dsl/src/index.ts' },",
           "define: { 'process.env.NODE_ENV': '\"production\"' },",
           '});',
           'process.stdout.write(JSON.stringify({ ...getRuntimeDocument(), script: result.outputFiles[0].text }));',
@@ -31,7 +32,11 @@ function fixtureBundle() {
   ));
 }
 
-async function openFixture(page: Page, fault?: 'digest' | 'raster', continuousIndex?: number) {
+async function openFixture(
+  page: Page,
+  fault?: 'digest' | 'raster',
+  continuousIndex?: number | 'camera',
+) {
   const { html, sha256, script } = fixtureBundle();
   const denied: string[] = [];
   await page.route('**/*', (route) => {
@@ -61,8 +66,10 @@ async function openFixture(page: Page, fault?: 'digest' | 'raster', continuousIn
           artifact: { html: string; sha256: string },
           index: number,
         ) => void;
+        mountWhiteboardCameraFixture(artifact: { html: string; sha256: string }): void;
       };
       if (continuousIndex === undefined) fixture.mountWhiteboardFixture({ html, sha256 }, fault);
+      else if (continuousIndex === 'camera') fixture.mountWhiteboardCameraFixture({ html, sha256 });
       else fixture.mountContinuousWhiteboardFixture({ html, sha256 }, continuousIndex);
     },
     { html, sha256: fault === 'digest' ? '0'.repeat(64) : sha256, fault, continuousIndex },
@@ -312,5 +319,111 @@ test('removes the board on a renderer error, keeps narration and recovers on a n
   await expect(previewHost(page)).toHaveAttribute('data-whiteboard-host', 'ready');
   await expect(previewInk(page).locator(':scope > g')).toHaveCount(0);
   expect(await playedAudio(page)).toEqual(['local-narration']);
+  expect(denied).toEqual([]);
+});
+
+interface CameraProbe {
+  kind: string;
+  top?: number;
+  opIndex?: number;
+  stepId?: string;
+  atMs: number;
+  boxes?: { id: string; y: number; h: number }[];
+}
+
+function cameraProbes(page: Page) {
+  return page.evaluate(() => (window as unknown as { cameraProbes: CameraProbe[] }).cameraProbes);
+}
+
+async function installCameraProbe(page: Page, discardPresentation: boolean) {
+  await page.addInitScript(
+    ({ discardPresentation }) => {
+      const cameraProbes: CameraProbe[] = [];
+      Object.assign(window, { cameraProbes });
+      window.addEventListener(
+        'message',
+        (event) => {
+          const reply = event.data;
+          if (
+            reply?.channel !== 'kafuo-whiteboard' ||
+            (reply.kind !== 'camera-cue' && (reply.kind !== 'view-painted' || !reply.requestId))
+          )
+            return;
+          const media = (window as unknown as { fixtureMedia?: HTMLAudioElement }).fixtureMedia;
+          cameraProbes.push({ ...reply, atMs: (media?.currentTime ?? 0) * 1000 });
+          if (discardPresentation && reply.kind === 'view-painted')
+            event.stopImmediatePropagation();
+        },
+        true,
+      );
+    },
+    { discardPresentation },
+  );
+}
+
+test('Camera follows the authored sub-target order, lets the paused viewer explore, and restores the taught view', async ({
+  page,
+}) => {
+  await installCameraProbe(page, false);
+  const denied = await openFixture(page, undefined, 'camera');
+  const board = page.frameLocator('[data-whiteboard-host] iframe').locator('#board');
+  await expect(previewHost(page)).toHaveAttribute('data-whiteboard-host', 'ready');
+  await page.getByRole('button', { name: 'Play', exact: true }).click();
+  const painted = async () =>
+    (await cameraProbes(page)).filter(({ kind }) => kind === 'view-painted');
+  await expect.poll(async () => (await painted()).length).toBe(3);
+  await page.getByRole('button', { name: 'Pause', exact: true }).click();
+  await expect(page.locator('body')).toHaveAttribute('data-mode', 'paused');
+  const cues = (await cameraProbes(page)).filter(({ kind }) => kind === 'camera-cue');
+  expect(cues).toHaveLength(1);
+  expect(cues[0]).toMatchObject({ stepId: 'camera-episode-step-1', opIndex: 0 });
+  expect(cues[0]!.atMs).toBeGreaterThanOrEqual(800);
+  expect(cues[0]!.atMs).toBeLessThan(1050);
+  const views = await painted();
+  for (const [index, id] of ['end', 'start', 'middle'].entries()) {
+    const measured = cues[0]!.boxes!.find((box) => box.id === id)!;
+    const top = views[index]!.top!;
+    expect(top).toBeLessThanOrEqual(measured.y);
+    expect(top + 900).toBeGreaterThanOrEqual(measured.y + measured.h);
+  }
+  const taught = await board.getAttribute('viewBox');
+  expect(taught).toBe('0 ' + views[2]!.top + ' 1600 900');
+  const explore = page.getByRole('slider', { name: 'Explore the board' });
+  await explore.focus();
+  await explore.press('Home');
+  await expect(board).toHaveAttribute('viewBox', '0 0 1600 900');
+  await page.getByRole('button', { name: 'Play', exact: true }).click();
+  await expect(board).toHaveAttribute('viewBox', taught!);
+  await expect(page.locator('body')).toHaveAttribute('data-mode', 'finished');
+  expect(await playedAudio(page)).toEqual(['local-camera-episode']);
+  expect(denied).toEqual([]);
+});
+
+test('Camera presents a smooth move and cannot stall narration when every paint acknowledgment is dropped', async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await installCameraProbe(page, true);
+  const denied = await openFixture(page, undefined, 'camera');
+  await expect(previewHost(page)).toHaveAttribute('data-whiteboard-host', 'ready');
+  const board = page.frameLocator('[data-whiteboard-host] iframe').locator('#board');
+  await board.evaluate((element) => {
+    const history: number[] = [];
+    new MutationObserver(() => {
+      const top = Number(element.getAttribute('viewBox')?.split(' ')[1]);
+      if (top !== history.at(-1)) history.push(top);
+      element.setAttribute('data-view-history', JSON.stringify(history));
+    }).observe(element, { attributeFilter: ['viewBox'] });
+  });
+  await page.getByRole('button', { name: 'Play', exact: true }).click();
+  await expect(page.locator('body')).toHaveAttribute(
+    'data-speech',
+    'The narration carries on after the camera movement.',
+  );
+  await expect(page.locator('body')).toHaveAttribute('data-mode', 'finished');
+  const history = JSON.parse((await board.getAttribute('data-view-history'))!) as number[];
+  const target = (await cameraProbes(page)).find(({ kind }) => kind === 'view-painted')!.top!;
+  expect(history.filter((top) => top > 0 && top < target).length).toBeGreaterThan(2);
+  expect(await playedAudio(page)).toEqual(['local-camera-episode']);
   expect(denied).toEqual([]);
 });

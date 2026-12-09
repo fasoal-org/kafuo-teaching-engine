@@ -175,6 +175,7 @@ interface PlaybackChromeRootProps {
   /** Supplied only by the trusted preview/bootstrap owner, outside the stored Scene. */
   readonly whiteboardPreview?: {
     readonly artifact?: WhiteboardWebRuntimeArtifact;
+    readonly followCamera?: boolean;
     readonly runForScene: (sceneId: string) => WhiteboardWebNarrationRun | undefined;
     readonly predecessorsForScene?: (
       sceneId: string,
@@ -2550,6 +2551,7 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
       <WhiteboardEpisodePlaybackContext.Provider
         value={{
           artifact: whiteboardPreview?.artifact,
+          followCamera: whiteboardPreview?.followCamera,
           run: nativeRun,
           predecessors: currentScene
             ? whiteboardPreview?.predecessorsForScene?.(currentScene.id)

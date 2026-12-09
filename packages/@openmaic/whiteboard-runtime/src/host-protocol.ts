@@ -383,7 +383,9 @@ export type WhiteboardHostMessage =
   /** The playback rate: any finite positive number (the approved set is the host's). */
   | (Envelope<'rate'> & { rate: number })
   /** The visible band of the board, in board units, driven by the host (the Camera). */
-  | (Envelope<'view'> & { top: number; height: number })
+  | (Envelope<'view'> & { top: number; height: number; requestId?: string })
+  /** Opt in to live cue geometry for the active, delivered episode. */
+  | (Envelope<'camera-follow'> & { episodeId: string; requestId: string })
   /** Reduced motion: final states without animation, with the same holds. */
   | (Envelope<'motion'> & { reduced: boolean })
   /** Ask for the board state (bounded to what was delivered). */
@@ -403,7 +405,16 @@ export type WhiteboardRuntimeMessage =
    * A frame for this view has been painted (the acknowledgment the Camera waits for, as the
    * lecture board's `LectureBoardFrame` reports its teaching view and window height).
    */
-  | (Envelope<'view-painted'> & { top: number; height: number })
+  | (Envelope<'view-painted'> & { top: number; height: number; requestId?: string })
+  /** Measured geometry at one authored operation's cue on the active board. */
+  | (Envelope<'camera-cue'> & {
+      requestId: string;
+      episodeId: string;
+      stepId: string;
+      opIndex: number;
+      height: number;
+      boxes: WhiteboardMeasuredBox[];
+    })
   /** The height of the board's content, in board units (vertical growth). */
   | (Envelope<'size'> & { height: number })
   /** The answer to `request-state`. */
@@ -434,6 +445,7 @@ export const WHITEBOARD_HOST_MESSAGE_KINDS = [
   'resume',
   'rate',
   'view',
+  'camera-follow',
   'motion',
   'request-state',
   'request-evidence',
@@ -445,6 +457,7 @@ export const WHITEBOARD_RUNTIME_MESSAGE_KINDS = [
   'loaded',
   'painted',
   'view-painted',
+  'camera-cue',
   'size',
   'state',
   'evidence',
@@ -1438,6 +1451,19 @@ function widgetEvent(value: unknown): WhiteboardWidgetEvent | null {
 /** The checked fields of one kind, or `null`. */
 type FieldReader = (message: Fields) => Fields | null;
 
+function viewport(m: Fields): Fields | null {
+  const { top, height, requestId } = m;
+  if (
+    !isTime(top) ||
+    !isFiniteNumber(height) ||
+    height <= 0 ||
+    (requestId !== undefined && !isId(requestId))
+  ) {
+    return null;
+  }
+  return { top, height, ...(requestId !== undefined ? { requestId } : {}) };
+}
+
 const HOST_FIELDS: Record<WhiteboardHostMessageKind, FieldReader> = {
   load: (m) => {
     if (
@@ -1472,9 +1498,10 @@ const HOST_FIELDS: Record<WhiteboardHostMessageKind, FieldReader> = {
   pause: () => ({}),
   resume: () => ({}),
   rate: (m) => (isFiniteNumber(m.rate) && m.rate > 0 ? { rate: m.rate } : null),
-  view: (m) =>
-    isTime(m.top) && isFiniteNumber(m.height) && m.height > 0
-      ? { top: m.top, height: m.height }
+  view: viewport,
+  'camera-follow': (m) =>
+    isId(m.episodeId) && isId(m.requestId)
+      ? { episodeId: m.episodeId, requestId: m.requestId }
       : null,
   motion: (m) => (typeof m.reduced === 'boolean' ? { reduced: m.reduced } : null),
   'request-state': (m) => (isId(m.requestId) ? { requestId: m.requestId } : null),
@@ -1496,10 +1523,38 @@ const RUNTIME_FIELDS: Record<WhiteboardRuntimeMessageKind, FieldReader> = {
     isId(m.episodeId) && (m.sentenceId === null || isId(m.sentenceId))
       ? { episodeId: m.episodeId, sentenceId: m.sentenceId }
       : null,
-  'view-painted': (m) =>
-    isTime(m.top) && isFiniteNumber(m.height) && m.height > 0
-      ? { top: m.top, height: m.height }
-      : null,
+  'view-painted': viewport,
+  'camera-cue': (m) => {
+    const { requestId, episodeId, stepId, opIndex, height } = m;
+    if (
+      !isId(requestId) ||
+      !isId(episodeId) ||
+      !isId(stepId) ||
+      !isNonNegInt(opIndex, WHITEBOARD_BRIDGE_MAX_OPS - 1) ||
+      !isFiniteNumber(height) ||
+      height <= 0 ||
+      !Array.isArray(m.boxes) ||
+      !m.boxes.length ||
+      m.boxes.length > WHITEBOARD_BRIDGE_MAX_BOXES
+    ) {
+      return null;
+    }
+    const boxes: WhiteboardMeasuredBox[] = [];
+    const seen = new Set<string>();
+    for (const raw of m.boxes) {
+      const measured = box(raw);
+      if (
+        !measured ||
+        seen.has(measured.id) ||
+        !Number.isFinite(measured.x + measured.w) ||
+        !Number.isFinite(measured.y + measured.h)
+      )
+        return null;
+      seen.add(measured.id);
+      boxes.push(measured);
+    }
+    return { requestId, episodeId, stepId, opIndex, height, boxes };
+  },
   size: (m) => (isFiniteNumber(m.height) && m.height > 0 ? { height: m.height } : null),
   state: (m) => {
     if (!isId(m.requestId)) return null;

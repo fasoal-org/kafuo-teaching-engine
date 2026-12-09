@@ -10,6 +10,7 @@ import {
   useState,
 } from 'react';
 import { useReducedMotion } from 'motion/react';
+import { isWhiteboardEpisodeContent, WHITEBOARD_EPISODE_FORMAT_VERSION } from '@openmaic/dsl';
 import type { Scene } from '@/lib/types/stage';
 import {
   createWhiteboardWebPlayer,
@@ -30,6 +31,10 @@ import { useI18n } from '@/lib/hooks/use-i18n';
 import { localeDirection } from '@/lib/i18n/locales';
 import { WhiteboardRuntimeHost } from './WhiteboardRuntimeHost';
 import { Button } from '@/components/ui/button';
+import {
+  createWhiteboardEpisodeCamera,
+  type WhiteboardEpisodeViewState,
+} from '@/lib/whiteboard/whiteboard-episode-camera';
 
 export type WhiteboardEpisodeScene = Extract<Scene, { type: 'whiteboard-episode' }>;
 
@@ -37,6 +42,7 @@ export interface WhiteboardEpisodePlaybackContextValue {
   readonly artifact?: WhiteboardWebRuntimeArtifact;
   readonly run: WhiteboardWebNarrationRun | undefined;
   readonly predecessors?: readonly WhiteboardBridgeEpisode[];
+  readonly followCamera?: boolean;
   readonly audio: WhiteboardWebAudio;
   readonly rate: number;
   readonly register: (player: WhiteboardWebPlayer | null) => void;
@@ -113,6 +119,8 @@ function EpisodePlayer({
     latest.current = context;
   }, [context]);
   const player = useRef<WhiteboardWebPlayer | null>(null);
+  const camera = useRef<ReturnType<typeof createWhiteboardEpisodeCamera> | null>(null);
+  const [view, setView] = useState<WhiteboardEpisodeViewState>({ top: 0, maxTop: 0 });
   const [mode, setMode] = useState<WhiteboardWebPlaybackMode>('idle');
   const [audioFailed, setAudioFailed] = useState(false);
   const [auto, setAuto] = useState(true);
@@ -128,12 +136,17 @@ function EpisodePlayer({
       episode,
       run,
       audio,
-      send: (message) => transport.current?.(message),
+      send: (message) => {
+        transport.current?.(message);
+        if (message.kind === 'seek') camera.current?.start();
+      },
       onPlayback: (next) => {
+        camera.current?.setPaused(next === 'paused');
         setMode(next);
         latest.current.onPlayback(next);
       },
       onSentence: (_id, text) => latest.current.onSpeech(text),
+      onClockReading: ({ episodeTimeMs }) => camera.current?.tick(episodeTimeMs),
       onAudioFailure: () => setAudioFailed(true),
     });
     player.current = controller;
@@ -162,8 +175,36 @@ function EpisodePlayer({
           predecessors={context.predecessors}
           onTransport={(send) => {
             transport.current = send;
+            if (!send) {
+              camera.current?.dispose();
+              camera.current = null;
+            }
           }}
-          onLoaded={() => player.current?.reattachBoard()}
+          onLoaded={() => {
+            const send = transport.current;
+            if (send && context.followCamera) {
+              const contents = [...(context.predecessors ?? []), episode].map(({ program }) => ({
+                type: 'whiteboard-episode',
+                formatVersion: WHITEBOARD_EPISODE_FORMAT_VERSION,
+                program,
+              }));
+              if (contents.every(isWhiteboardEpisodeContent)) {
+                camera.current = createWhiteboardEpisodeCamera({
+                  episode,
+                  programs: contents.map(({ program }) => program),
+                  send,
+                  onView: setView,
+                });
+                camera.current.start();
+              }
+            }
+            player.current?.reattachBoard();
+          }}
+          onCameraMessage={(message) => {
+            if (message.kind === 'size') camera.current?.size(message.height);
+            else if (message.kind === 'view-painted') camera.current?.painted(message);
+            else camera.current?.cue(message);
+          }}
           onPainted={(sentenceId) => player.current?.painted(sentenceId)}
         />
       ) : (
@@ -204,6 +245,19 @@ function EpisodePlayer({
           />
           {t('whiteboard.episodeAuto')}
         </label>
+        {context.followCamera && mode === 'paused' && view.maxTop > 0 && (
+          <label className="flex items-center gap-2 text-sm">
+            {t('whiteboard.episodeExplore')}
+            <input
+              type="range"
+              min={0}
+              max={view.maxTop}
+              step={1}
+              value={Math.min(view.maxTop, view.top)}
+              onInput={(event) => camera.current?.explore(event.currentTarget.valueAsNumber)}
+            />
+          </label>
+        )}
       </div>
     </div>
   );

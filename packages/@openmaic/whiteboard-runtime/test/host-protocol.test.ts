@@ -75,6 +75,7 @@ const HOST: Record<WhiteboardHostMessage['kind'], Loose> = {
   resume: { kind: 'resume' },
   rate: { kind: 'rate', rate: 1 },
   view: { kind: 'view', top: 0, height: 900 },
+  'camera-follow': { kind: 'camera-follow', episodeId: 'ep-1', requestId: 'scope-1' },
   motion: { kind: 'motion', reduced: true },
   'request-state': { kind: 'request-state', requestId: 'r-1' },
   'request-evidence': { kind: 'request-evidence', requestId: 'r-2', episodeId: 'ep-1' },
@@ -85,6 +86,15 @@ const RUNTIME: Record<WhiteboardRuntimeMessage['kind'], Loose> = {
   loaded: { kind: 'loaded', episodeIds: ['ep-0', 'ep-1'] },
   painted: { kind: 'painted', episodeId: 'ep-1', sentenceId: null },
   'view-painted': { kind: 'view-painted', top: 450, height: 900 },
+  'camera-cue': {
+    kind: 'camera-cue',
+    requestId: 'scope-1',
+    episodeId: 'ep-1',
+    stepId: 'step-1',
+    opIndex: 1,
+    height: 1200,
+    boxes: [{ id: 'eq', x: 10.25, y: 980.5, w: 120.5, h: 60 }],
+  },
   size: { kind: 'size', height: 2400 },
   state: { kind: 'state', requestId: 'r-1', state: { atStep: 1, objects: [] } },
   evidence: {
@@ -278,6 +288,28 @@ describe('host → runtime fields', () => {
 });
 
 describe('runtime → host fields', () => {
+  it('requires finite bounded live measurements and keeps optional Camera view correlation', () => {
+    const view = host('view', { top: 15.5, height: 900, requestId: 'view-1' });
+    expect(parseWhiteboardHostMessage(view)).toEqual(view);
+    const ack = runtime('view-painted', { top: 15.5, height: 900, requestId: 'view-1' });
+    expect(parseWhiteboardRuntimeMessage(ack)).toEqual(ack);
+    const valid = RUNTIME['camera-cue'];
+    const box = { id: 'duplicate', x: 10, y: -4, w: 120, h: 50 };
+    for (const fields of [
+      { opIndex: -1 },
+      { opIndex: WHITEBOARD_BRIDGE_MAX_OPS },
+      { requestId: '' },
+      { boxes: [] },
+      { boxes: [box, box] },
+      { boxes: [{ ...box, w: -1 }] },
+      { boxes: [{ ...box, x: Number.MAX_VALUE, w: Number.MAX_VALUE }] },
+    ]) {
+      expect(
+        parseWhiteboardRuntimeMessage(runtime('camera-cue', { ...valid, ...fields })),
+      ).toBeNull();
+    }
+  });
+
   it.each(['state', 'evidence'] as const)(
     'round-trips rendered program text up to the write limit in %s',
     (kind) => {

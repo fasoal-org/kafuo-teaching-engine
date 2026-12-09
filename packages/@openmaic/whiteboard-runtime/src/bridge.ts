@@ -5,12 +5,13 @@
  * host via `__kafuoWhiteboardReceive`), validates every message through `parseWhiteboardHostMessage`
  * (including all R1-09 nested bounds), drives the patched upstream whiteboard player, and emits
  * allowlisted runtime messages (`ready`, `loaded`, `painted`, `view-painted`, `size`, `state`,
- * `evidence`, `widget-event`, `error`).
+ * `evidence`, `widget-event`, `camera-cue`, `error`).
  *
  * Pure and dependency-free beyond `./host-protocol`. Compiled and inlined into the self-contained
  * runtime HTML document by `scripts/build-document.mjs`.
  */
 import {
+  WHITEBOARD_BRIDGE_MAX_BOXES,
   WHITEBOARD_BRIDGE_TEXT_MAX,
   parseWhiteboardHostMessage,
   parseWhiteboardRuntimeMessage,
@@ -23,6 +24,11 @@ import {
   type WhiteboardRuntimeMessage,
   type WhiteboardStepSnapshot,
 } from './host-protocol';
+
+type CameraCue = Omit<
+  Extract<WhiteboardRuntimeMessage, { kind: 'camera-cue' }>,
+  'channel' | 'v' | 'kind' | 'requestId'
+>;
 
 /** Minimal surface the patched upstream player exposes to the bridge. */
 export interface WhiteboardRuntimeAdapter {
@@ -47,8 +53,10 @@ export interface WhiteboardRuntimeAdapter {
   cancelPlayback?(): void;
   setReducedMotion(reduced: boolean): void;
   setView(top: number, height: number): void;
+  setCameraView?(top: number, height: number, reducedMotion: boolean, painted: () => void): void;
   getBoardHeight(): number;
   onWidgetEvent(listener: (rawEvent: Record<string, unknown>) => void): void;
+  setCameraCueListener?(listener: ((cue: CameraCue) => void) | null, maxBoxes: number): void;
 }
 
 export interface WhiteboardBridgeTransport {
@@ -120,11 +128,12 @@ export function createWhiteboardBridge(
   let reducedMotion = false;
   let activeEpisodeId: string | null = null;
   let loadedEpisodeIds: string[] = [];
-  let deliveredEpisodeIds = new Set<string>();
+  let deliveredEpisodes = new Map<string, WhiteboardBridgeEpisode>();
   let lastClock: { episodeId: string; episodeTimeMs: number } | null = null;
   let playbackGeneration = 0;
   let deliveryGeneration = 0;
   let loading = false;
+  let cameraScope: { episodeId: string; requestId: string } | null = null;
   let queue: Promise<void> = Promise.resolve();
 
   const syncClock = (episodeId: string, episodeTimeMs: number): void => {
@@ -152,6 +161,11 @@ export function createWhiteboardBridge(
     if (typeof height === 'number' && Number.isFinite(height) && height > 0) {
       emit(whiteboardRuntimeMessage('size', { height }));
     }
+  };
+
+  const clearCamera = () => {
+    cameraScope = null;
+    runtime.setCameraCueListener?.(null, WHITEBOARD_BRIDGE_MAX_BOXES);
   };
 
   const scheduleFrame = (cb: () => void): void => {
@@ -288,10 +302,46 @@ export function createWhiteboardBridge(
       }
 
       case 'view': {
-        runtime.setView(msg.top, msg.height);
-        scheduleFrame(() => {
-          emit(whiteboardRuntimeMessage('view-painted', { top: msg.top, height: msg.height }));
-        });
+        const scope = cameraScope;
+        if (msg.requestId && !scope) break;
+        const presented = () =>
+          scheduleFrame(() => {
+            if (msg.requestId && (generation !== playbackGeneration || scope !== cameraScope))
+              return;
+            emit(
+              whiteboardRuntimeMessage('view-painted', {
+                top: msg.top,
+                height: msg.height,
+                ...(msg.requestId ? { requestId: msg.requestId } : {}),
+              }),
+            );
+          });
+        if (msg.requestId && runtime.setCameraView) {
+          runtime.setCameraView(msg.top, msg.height, reducedMotion, presented);
+        } else {
+          runtime.setView(msg.top, msg.height);
+          presented();
+        }
+        break;
+      }
+
+      case 'camera-follow': {
+        if (msg.episodeId !== activeEpisodeId || loading || !runtime.setCameraCueListener) break;
+        const episode = deliveredEpisodes.get(msg.episodeId);
+        if (!episode) break;
+        const steps = new Map(episode.program.steps.map((step) => [step.id, step]));
+        const scope = { episodeId: msg.episodeId, requestId: msg.requestId };
+        cameraScope = scope;
+        runtime.setCameraCueListener((cue) => {
+          if (
+            scope !== cameraScope ||
+            cue.episodeId !== scope.episodeId ||
+            activeEpisodeId !== scope.episodeId ||
+            !steps.get(cue.stepId)?.ops[cue.opIndex]?.cue
+          )
+            return;
+          emit(whiteboardRuntimeMessage('camera-cue', { ...cue, requestId: scope.requestId }));
+        }, WHITEBOARD_BRIDGE_MAX_BOXES);
         break;
       }
 
@@ -377,19 +427,23 @@ export function createWhiteboardBridge(
         msg.kind === 'clock' ||
         msg.kind === 'pause' ||
         msg.kind === 'resume' ||
-        msg.kind === 'rate'
+        msg.kind === 'rate' ||
+        msg.kind === 'camera-follow' ||
+        (msg.kind === 'view' && msg.requestId !== undefined)
       ) {
         return handleParsed(msg, playbackGeneration, deliveryGeneration);
       }
       if (msg.kind === 'load') {
-        deliveredEpisodeIds = new Set(msg.episodes.map(({ episodeId }) => episodeId));
+        clearCamera();
+        deliveredEpisodes = new Map(msg.episodes.map((episode) => [episode.episodeId, episode]));
         loadedEpisodeIds = [];
         activeEpisodeId = null;
         lastClock = null;
         deliveryGeneration += 1;
         playbackGeneration += 1;
         runtime.cancelPlayback?.();
-      } else if (msg.kind === 'seek' && deliveredEpisodeIds.has(msg.episodeId)) {
+      } else if (msg.kind === 'seek' && deliveredEpisodes.has(msg.episodeId)) {
+        clearCamera();
         playbackGeneration += 1;
         // The requested seek needs the load's delivered prefix to finish first.
         if (!loading) runtime.cancelPlayback?.();
@@ -402,6 +456,7 @@ export function createWhiteboardBridge(
     },
     dispose() {
       disposed = true;
+      clearCamera();
       playbackGeneration += 1;
       deliveryGeneration += 1;
       runtime.cancelPlayback?.();

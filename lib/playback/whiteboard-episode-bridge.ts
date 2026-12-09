@@ -564,6 +564,7 @@ export interface WhiteboardWebPlayerOptions {
   readonly send: (message: WhiteboardHostMessage) => void;
   readonly onPlayback: (mode: WhiteboardWebPlaybackMode) => void;
   readonly onSentence?: (sentenceId: string, text: string) => void;
+  readonly onClockReading?: (reading: WhiteboardClockReading) => void;
   readonly onAudioFailure: () => void;
 }
 
@@ -619,7 +620,12 @@ export function validateWhiteboardWebRun(
 /** Playback is audio-led. Visual acknowledgments and failures never block narration. */
 export function createWhiteboardWebPlayer(options: WhiteboardWebPlayerOptions) {
   const { audio, episode, run, send, onPlayback, onSentence, onAudioFailure } = options;
-  const clock = createWhiteboardClockBridge({ clock: audio, episodeId: episode.episodeId, send });
+  const clock = createWhiteboardClockBridge({
+    clock: audio,
+    episodeId: episode.episodeId,
+    send,
+    onClockReading: options.onClockReading,
+  });
   const sentences = new Map(
     episode.program.steps.flatMap(({ sentences }) => sentences.map(({ id, text }) => [id, text])),
   );

@@ -131,6 +131,7 @@ function preview(
   source: WhiteboardEpisodeScene,
   narration: WhiteboardWebNarrationRun,
   predecessors?: readonly WhiteboardBridgeEpisode[],
+  followCamera = false,
 ) {
   document.body.dataset.previewEpisode = source.content.program.episodeId;
   root.render(
@@ -140,6 +141,7 @@ function preview(
           artifact,
           run: narration,
           predecessors,
+          followCamera,
           audio,
           rate: 1,
           register: () => {},
@@ -243,9 +245,51 @@ const continuous = [
   ]),
 ];
 
+const framed = nativeEpisode('camera-episode', [
+  {
+    text: 'Draw three parts of one long diagram.',
+    ops: [
+      { op: 'rect', id: 'start', groupId: 'wbg_1', x: 60, y: 100, w: 140, h: 100 },
+      { op: 'rect', id: 'middle', groupId: 'wbg_1', x: 60, y: 1250, w: 140, h: 100 },
+      { op: 'rect', id: 'end', groupId: 'wbg_1', x: 60, y: 2400, w: 140, h: 100 },
+    ],
+  },
+  {
+    text: 'Now follow the diagram from its end back to its start and then its middle.',
+    ops: [
+      {
+        op: 'refer',
+        ids: ['end', 'start', 'middle'],
+        cue: { sentenceId: 'camera-episode-sentence-1', text: 'diagram' },
+      },
+    ],
+  },
+  {
+    text: 'The narration carries on after the camera movement.',
+    ops: [],
+  },
+]);
+
+const cameraRun = {
+  ...framed.narration,
+  timeline: {
+    ...framed.narration.timeline,
+    entries: framed.narration.timeline.entries.map((entry) =>
+      entry.sentenceId === 'camera-episode-sentence-1'
+        ? { ...entry, startMs: 800, endMs: 1400 }
+        : entry,
+    ),
+  },
+};
+
 Object.assign(window, {
   fixtureMedia: media,
   fixturePlayedAudio: playedAudioIds,
+  mountWhiteboardCameraFixture(artifact: WhiteboardWebRuntimeArtifact) {
+    media.src = wavFixture(2250);
+    const root = createRoot(document.getElementById('fixture')!);
+    preview(root, artifact, framed.source, cameraRun, undefined, true);
+  },
   mountContinuousWhiteboardFixture(artifact: WhiteboardWebRuntimeArtifact, index: number) {
     const root = createRoot(document.getElementById('fixture')!);
     function select(next: number, stageId?: string) {

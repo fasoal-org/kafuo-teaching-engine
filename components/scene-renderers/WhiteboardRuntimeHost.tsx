@@ -13,6 +13,10 @@ import type { WhiteboardWebRuntimeArtifact } from '@/lib/playback/whiteboard-epi
 import { useI18n } from '@/lib/hooks/use-i18n';
 
 export const WHITEBOARD_IFRAME_SANDBOX = 'allow-scripts';
+export type WhiteboardRuntimeCameraMessage = Extract<
+  WhiteboardRuntimeMessage,
+  { kind: 'camera-cue' | 'view-painted' | 'size' }
+>;
 const DOCUMENT_TIMEOUT_MS = 8000;
 const RUNTIME_POLICY = [
   "default-src 'none'",
@@ -60,6 +64,7 @@ interface WhiteboardRuntimeHostProps {
   readonly onTransport: (transport: ((message: WhiteboardHostMessage) => void) | null) => void;
   readonly onLoaded: () => void;
   readonly onPainted: (sentenceId: string | null) => void;
+  readonly onCameraMessage?: (message: WhiteboardRuntimeCameraMessage) => void;
 }
 
 type LoadMessage = Extract<WhiteboardHostMessage, { kind: 'load' }>;
@@ -198,6 +203,15 @@ export function WhiteboardRuntimeHost(props: WhiteboardRuntimeHostProps) {
         message.episodeId === latest.current.episode.episodeId
       ) {
         latest.current.onPainted(message.sentenceId);
+      } else if (
+        attached &&
+        attached.key === desired.current?.key &&
+        !inFlight &&
+        (message.kind === 'camera-cue' ||
+          message.kind === 'view-painted' ||
+          message.kind === 'size')
+      ) {
+        latest.current.onCameraMessage?.(message);
       } else if (message.kind === 'error') {
         if (message.code === 'load_failed' && inFlight && inFlight.key !== desired.current?.key) {
           inFlight = null;
