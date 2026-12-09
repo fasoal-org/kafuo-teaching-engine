@@ -1,0 +1,958 @@
+/**
+ * The board program contract (C1): the native content of a `whiteboard-episode`
+ * scene, the Whiteboard-Only teaching format (FRD D05, FR04; carrier TC-01 route A,
+ * a scene type of its own).
+ *
+ * One episode is one entry of the package's scene list. Its content carries one board
+ * program in the upstream Whiteboard AI Tutor protocol (frozen v1 and the v1.1 widget
+ * draft, pinned at `cfc65a86`): a title, a language and ordered steps, each with its
+ * narration (`say`) and its operations (`ops`): `write`, `line`, `rect`, `ellipse`,
+ * `path`, `erase` and `widget`. Kafuo adds, as compatible extensions:
+ *
+ * - the ops `equation`, `table`, `connector`, `transform`, `image` (a protected source
+ *   image) and `refer` (a camera target reference);
+ * - on every op, a word-anchored {@link WhiteboardCue}; on an op that draws an object, a
+ *   `groupId`;
+ * - stable ids: the program's `episodeId`, each step's `id`, and the `sentences` of a
+ *   step, each with an `id` and an optional voice-delivery field.
+ *
+ * Compatibility rules:
+ *
+ * - An op of the upstream protocol, without Kafuo fields, gets exactly the verdict and
+ *   the message the pinned player's `validateOp` gives it (player/index.html:180–204,
+ *   with `widgetCheck` of player/widgets/runtime.js:20–25): {@link whiteboardOpError}.
+ *   The Kafuo fields are optional and upstream ignores keys it does not know, so such
+ *   an op reads the same in both. One deliberate difference: a colour or a widget kind
+ *   is looked up among its own names only, so an inherited name (`constructor`,
+ *   `toString` …), which upstream finds on the object prototype, is refused.
+ * - The upstream benchmark limits (5–8 steps, 12 ops a step, `lang` `en` or `zh`, the
+ *   1600 × 900 board) are not Kafuo limits (FRD U01, plan U-F15). None is encoded here.
+ * - Object references (erase ids, connector ends, transform targets, camera targets)
+ *   may name objects of an earlier episode of the continuous board, and upstream
+ *   re-uses object ids on purpose (a widget op updates its widget by id; an erased id
+ *   may be drawn again). Resolving references and object-id uniqueness therefore needs
+ *   the lesson's board timeline, and belongs to the Technical Checker (WB-CK01), not to
+ *   this contract. Episode, step and sentence ids are never erased: they are unique
+ *   within the program, and checked here.
+ *
+ * Pure, dependency-free.
+ */
+import type { BoardConnectorRelation, BoardGroupId, WbTransformAction } from './action.js';
+import { BOARD_CONNECTOR_RELATIONS } from './board-connector.js';
+import { BOARD_GROUP_ID } from './board-geometry.js';
+import { resolveTextDirection } from './language.js';
+import type { AssetRef } from './storage.js';
+
+/**
+ * The version of the board program format inside {@link WhiteboardEpisodeContent}.
+ * Any other value is refused: a newer format is never read by older code.
+ */
+export const WHITEBOARD_EPISODE_FORMAT_VERSION = 1;
+
+// ---------------------------------------------------------------------------
+// Vocabularies
+// ---------------------------------------------------------------------------
+
+/**
+ * The colour names. The protocol offers `ink` (the default), `blue`, `red`, `green` and
+ * `gray`; the pinned player adds `sun` for its widgets (player/index.html:114) and its
+ * `validateOp` accepts it like the other five.
+ */
+export type WhiteboardColor = 'ink' | 'blue' | 'red' | 'green' | 'gray' | 'sun';
+
+/** Every {@link WhiteboardColor}. */
+export const WHITEBOARD_COLORS = [
+  'ink',
+  'blue',
+  'red',
+  'green',
+  'gray',
+  'sun',
+] as const satisfies readonly WhiteboardColor[];
+
+type _ColorsExhaustive = [WhiteboardColor] extends [(typeof WHITEBOARD_COLORS)[number]]
+  ? true
+  : never;
+const _colorsExhaustive: _ColorsExhaustive = true;
+void _colorsExhaustive;
+
+/** Where the `x` of a text sits: its start (the default) or its middle. */
+export type WhiteboardTextAnchor = 'start' | 'middle';
+
+/** Every {@link WhiteboardTextAnchor}. */
+export const WHITEBOARD_TEXT_ANCHORS = [
+  'start',
+  'middle',
+] as const satisfies readonly WhiteboardTextAnchor[];
+
+type _AnchorsExhaustive = [WhiteboardTextAnchor] extends [(typeof WHITEBOARD_TEXT_ANCHORS)[number]]
+  ? true
+  : never;
+const _anchorsExhaustive: _AnchorsExhaustive = true;
+void _anchorsExhaustive;
+
+/** Arrow heads of a stroke: none (`false`, the default), at its end (`true`), or both ends. */
+export type WhiteboardArrow = boolean | 'both';
+
+/** The ops of the upstream protocol (v1, and `widget` of the v1.1 draft). */
+export type WhiteboardUpstreamOpKind =
+  | 'write'
+  | 'line'
+  | 'rect'
+  | 'ellipse'
+  | 'path'
+  | 'erase'
+  | 'widget';
+
+/** Every {@link WhiteboardUpstreamOpKind}. */
+export const WHITEBOARD_UPSTREAM_OP_KINDS = [
+  'write',
+  'line',
+  'rect',
+  'ellipse',
+  'path',
+  'erase',
+  'widget',
+] as const satisfies readonly WhiteboardUpstreamOpKind[];
+
+type _UpstreamOpKindsExhaustive = [WhiteboardUpstreamOpKind] extends [
+  (typeof WHITEBOARD_UPSTREAM_OP_KINDS)[number],
+]
+  ? true
+  : never;
+const _upstreamOpKindsExhaustive: _UpstreamOpKindsExhaustive = true;
+void _upstreamOpKindsExhaustive;
+
+/** The ops Kafuo adds to the protocol. */
+export type WhiteboardExtensionOpKind =
+  | 'equation'
+  | 'table'
+  | 'connector'
+  | 'transform'
+  | 'image'
+  | 'refer';
+
+/** Every {@link WhiteboardExtensionOpKind}. */
+export const WHITEBOARD_EXTENSION_OP_KINDS = [
+  'equation',
+  'table',
+  'connector',
+  'transform',
+  'image',
+  'refer',
+] as const satisfies readonly WhiteboardExtensionOpKind[];
+
+type _ExtensionOpKindsExhaustive = [WhiteboardExtensionOpKind] extends [
+  (typeof WHITEBOARD_EXTENSION_OP_KINDS)[number],
+]
+  ? true
+  : never;
+const _extensionOpKindsExhaustive: _ExtensionOpKindsExhaustive = true;
+void _extensionOpKindsExhaustive;
+
+/** Every op a board program may carry. */
+export type WhiteboardOpKind = WhiteboardUpstreamOpKind | WhiteboardExtensionOpKind;
+
+/**
+ * The widget kinds the runtime registers. Upstream registers two
+ * (player/widgets/supply-demand.js:60, seasons.js:50); a kind is added here when its
+ * widget is added to the runtime.
+ */
+export type WhiteboardWidgetKind = 'supply-demand' | 'seasons';
+
+/** Every {@link WhiteboardWidgetKind}. */
+export const WHITEBOARD_WIDGET_KINDS = [
+  'supply-demand',
+  'seasons',
+] as const satisfies readonly WhiteboardWidgetKind[];
+
+type _WidgetKindsExhaustive = [WhiteboardWidgetKind] extends [
+  (typeof WHITEBOARD_WIDGET_KINDS)[number],
+]
+  ? true
+  : never;
+const _widgetKindsExhaustive: _WidgetKindsExhaustive = true;
+void _widgetKindsExhaustive;
+
+/** What a `transform` turns its target into: the lecture board's four kinds (`wb_transform`). */
+export type WhiteboardTransformKind = WbTransformAction['kind'];
+
+/** Every {@link WhiteboardTransformKind}. */
+export const WHITEBOARD_TRANSFORM_KINDS = [
+  'equivalence',
+  'approximation',
+  'representation',
+  'geometric',
+] as const satisfies readonly WhiteboardTransformKind[];
+
+type _TransformKindsExhaustive = [WhiteboardTransformKind] extends [
+  (typeof WHITEBOARD_TRANSFORM_KINDS)[number],
+]
+  ? true
+  : never;
+const _transformKindsExhaustive: _TransformKindsExhaustive = true;
+void _transformKindsExhaustive;
+
+// ---------------------------------------------------------------------------
+// The content format
+// ---------------------------------------------------------------------------
+
+/**
+ * The content of a `whiteboard-episode` scene. The scene `type` and this `type` are bound
+ * as for every content kind (`Scene`).
+ */
+export interface WhiteboardEpisodeContent {
+  type: 'whiteboard-episode';
+  /** The board program format, {@link WHITEBOARD_EPISODE_FORMAT_VERSION}. */
+  formatVersion: typeof WHITEBOARD_EPISODE_FORMAT_VERSION;
+  program: WhiteboardProgram;
+}
+
+/**
+ * One episode's board program: the upstream lesson object (`title`, `lang`, `steps`) with
+ * the Kafuo ids. It is the object the runtime plays, byte for byte.
+ */
+export interface WhiteboardProgram {
+  /** The episode's stable id. */
+  episodeId: string;
+  title: string;
+  /**
+   * The language of the narration and the board text, as a BCP-47 tag (`ar`, `en` …).
+   * Upstream lists `en` and `zh` only; that list is not a Kafuo limit.
+   */
+  lang: string;
+  /** The ordered steps. At least one; no upper limit. */
+  steps: WhiteboardProgramStep[];
+}
+
+/** One step: one idea, its narration and its ops, in order. */
+export interface WhiteboardProgramStep {
+  /** The step's stable id, unique within the program. */
+  id: string;
+  title: string;
+  /**
+   * The step's narration, as upstream shows it: exactly the texts of {@link sentences}
+   * joined by single spaces.
+   */
+  say: string;
+  /** The narration as sentences with stable ids, in spoken order. May be empty (a silent step). */
+  sentences: WhiteboardProgramSentence[];
+  /** The ops, in authored order. May be empty; no upper limit. */
+  ops: WhiteboardOp[];
+}
+
+/** One sentence of a step's narration. */
+export interface WhiteboardProgramSentence {
+  /** The sentence's stable id, unique within the program. The time map is keyed by it. */
+  id: string;
+  /** The spoken text. A delivery direction never changes it. */
+  text: string;
+  /** How the sentence is voiced. */
+  delivery?: WhiteboardVoiceDelivery;
+}
+
+/**
+ * Voice-delivery directions for one sentence. Which directions exist is Product decision
+ * PPD-03, so the contract carries them as named values (a string, a finite number or a
+ * boolean) without closing their vocabulary. They never change the sentence text.
+ */
+export type WhiteboardVoiceDelivery = Record<string, string | number | boolean>;
+
+/**
+ * A word-anchored cue (any op): the op starts when the narration reaches the
+ * `occurrence`-th appearance (1-based, default 1) of `text` in the sentence `sentenceId`
+ * of the same step. An op with no cue is placed by the timeline within its step.
+ */
+export interface WhiteboardCue {
+  sentenceId: string;
+  /** The anchor words, as written in the sentence. */
+  text: string;
+  occurrence?: number;
+}
+
+/** An erase region: objects whose centre lies inside it are erased. */
+export interface WhiteboardRegion {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+interface WhiteboardOpBase {
+  /** Kafuo extension: the word the op starts at. */
+  cue?: WhiteboardCue;
+}
+
+interface WhiteboardObjectOpBase extends WhiteboardOpBase {
+  /**
+   * The object's id: erasing, referring and editing name it. Any non-empty string, as
+   * upstream. Its uniqueness on the board is the Checker's (see the module note).
+   */
+  id: string;
+  /**
+   * Kafuo extension: the educational group the object belongs to, in the lecture board's
+   * group id form (`wbg_N`). Membership only: no position, no camera.
+   */
+  groupId?: BoardGroupId;
+}
+
+/** `write`: text; `x`, `y` is the top-left of the box (with `anchor: 'middle'`, `x` is its centre). */
+export interface WhiteboardWriteOp extends WhiteboardObjectOpBase {
+  op: 'write';
+  x: number;
+  y: number;
+  /** `\n` breaks a line; a line is `size × 1.3` high. */
+  text: string;
+  /** Default 40. */
+  size?: number;
+  color?: WhiteboardColor;
+  anchor?: WhiteboardTextAnchor;
+  underline?: boolean;
+}
+
+/** `line`: a straight line or arrow. */
+export interface WhiteboardLineOp extends WhiteboardObjectOpBase {
+  op: 'line';
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  color?: WhiteboardColor;
+  /** Default 5. */
+  width?: number;
+  arrow?: WhiteboardArrow;
+  dash?: boolean;
+}
+
+/** `rect`: a rectangle. */
+export interface WhiteboardRectOp extends WhiteboardObjectOpBase {
+  op: 'rect';
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  color?: WhiteboardColor;
+  width?: number;
+  /** Drawn as a light tint. */
+  fill?: WhiteboardColor;
+}
+
+/** `ellipse`: an ellipse or a circle. */
+export interface WhiteboardEllipseOp extends WhiteboardObjectOpBase {
+  op: 'ellipse';
+  cx: number;
+  cy: number;
+  rx: number;
+  ry: number;
+  /** Degrees. */
+  rotate?: number;
+  color?: WhiteboardColor;
+  width?: number;
+  fill?: WhiteboardColor;
+}
+
+/** `path`: an SVG path in absolute commands (M L H V C Q A Z). */
+export interface WhiteboardPathOp extends WhiteboardObjectOpBase {
+  op: 'path';
+  d: string;
+  color?: WhiteboardColor;
+  width?: number;
+  fill?: WhiteboardColor;
+  arrow?: WhiteboardArrow;
+  dash?: boolean;
+}
+
+/** `erase`: fade out by ids, by a region (objects whose centre is inside), or all. Exactly one. */
+export type WhiteboardEraseOp = WhiteboardOpBase & { op: 'erase' } & (
+    | { ids: string[] }
+    | { region: WhiteboardRegion }
+    | { all: true }
+  );
+
+/**
+ * `widget` (v1.1 draft): a ready-made interactive figure. Using the same `id` again updates
+ * that widget: only the `params` given change.
+ */
+export interface WhiteboardWidgetOp extends WhiteboardObjectOpBase {
+  op: 'widget';
+  kind: WhiteboardWidgetKind;
+  params?: Record<string, unknown>;
+  /** What the widget shows after this op, so that it can be checked. */
+  expect?: Record<string, unknown>;
+}
+
+/** Kafuo `equation`: a formula, written progressively like `write`. */
+export interface WhiteboardEquationOp extends WhiteboardObjectOpBase {
+  op: 'equation';
+  x: number;
+  y: number;
+  /** The formula as TeX. */
+  latex: string;
+  size?: number;
+  color?: WhiteboardColor;
+  anchor?: WhiteboardTextAnchor;
+}
+
+/** Kafuo `table`: a grid of text cells with its top-left at `x`, `y`. */
+export interface WhiteboardTableOp extends WhiteboardObjectOpBase {
+  op: 'table';
+  x: number;
+  y: number;
+  /** The cells, row by row; the first row is the header. Every row has the same length. */
+  rows: string[][];
+  size?: number;
+  color?: WhiteboardColor;
+}
+
+/** Kafuo `connector`: a stroke bound to two objects; the runtime derives its endpoints. */
+export interface WhiteboardConnectorOp extends WhiteboardObjectOpBase {
+  op: 'connector';
+  /** The object it starts at. */
+  from: string;
+  /** The object it ends at (the arrow head, when there is one). */
+  to: string;
+  relation?: BoardConnectorRelation;
+  /** A short visible label beside it. */
+  label?: string;
+  color?: WhiteboardColor;
+  width?: number;
+  arrow?: WhiteboardArrow;
+  dash?: boolean;
+}
+
+/**
+ * Kafuo `transform`: turn an object on the board into its next form, in place. A
+ * `geometric` transform moves it by `dx`, `dy`; any other kind gives the result as one
+ * `text` or one `latex`.
+ */
+export interface WhiteboardTransformOp extends WhiteboardOpBase {
+  op: 'transform';
+  /** The object it transforms. */
+  target: string;
+  kind: WhiteboardTransformKind;
+  text?: string;
+  latex?: string;
+  dx?: number;
+  dy?: number;
+}
+
+/**
+ * Kafuo `image`: a source image placed in a box. `src` is an asset reference resolved only
+ * through the protected media route, never a URL.
+ */
+export interface WhiteboardImageOp extends WhiteboardObjectOpBase {
+  op: 'image';
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  src: AssetRef;
+  /** A text alternative. */
+  alt?: string;
+}
+
+/**
+ * Kafuo `refer`: a camera target reference. The explanation turns to objects already on
+ * the board. It names them and nothing else (no coordinate, zoom or duration); it draws
+ * nothing and changes no object.
+ */
+export interface WhiteboardReferOp extends WhiteboardOpBase {
+  op: 'refer';
+  /** The objects it refers to. Never empty. */
+  ids: string[];
+}
+
+/** Every op of a board program. */
+export type WhiteboardOp =
+  | WhiteboardWriteOp
+  | WhiteboardLineOp
+  | WhiteboardRectOp
+  | WhiteboardEllipseOp
+  | WhiteboardPathOp
+  | WhiteboardEraseOp
+  | WhiteboardWidgetOp
+  | WhiteboardEquationOp
+  | WhiteboardTableOp
+  | WhiteboardConnectorOp
+  | WhiteboardTransformOp
+  | WhiteboardImageOp
+  | WhiteboardReferOp;
+
+type _OpUnionExhaustive = [WhiteboardOp['op']] extends [WhiteboardOpKind]
+  ? [WhiteboardOpKind] extends [WhiteboardOp['op']]
+    ? true
+    : never
+  : never;
+const _opUnionExhaustive: _OpUnionExhaustive = true;
+void _opUnionExhaustive;
+
+// ---------------------------------------------------------------------------
+// Op validation
+// ---------------------------------------------------------------------------
+
+type Fields = Record<string, unknown>;
+
+function isPlainObject(value: unknown): value is Fields {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** Upstream `isNum`: a finite number. */
+function isNum(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
+/** A value as a template literal writes it; never throws. */
+function textOf(value: unknown): string {
+  try {
+    return String(value);
+  } catch {
+    return Object.prototype.toString.call(value);
+  }
+}
+
+/** A value as `JSON.stringify` inside a template literal writes it; never throws. */
+function jsonOf(value: unknown): string {
+  try {
+    return String(JSON.stringify(value));
+  } catch {
+    return textOf(value);
+  }
+}
+
+/**
+ * Upstream reads a colour or a widget kind as a property key of a plain object, so a
+ * value is first converted to a key (`['ink']` reads as `'ink'`). Only own names count.
+ */
+function hasName(names: readonly string[], value: unknown): boolean {
+  if (typeof value === 'symbol') return false;
+  return names.includes(textOf(value));
+}
+
+/** Upstream: the checks of the optional style fields, in upstream order. */
+function styleError(op: Fields): string | null {
+  if (op.color !== undefined && !hasName(WHITEBOARD_COLORS, op.color)) {
+    return `color ${textOf(op.color)} is not one of ink/blue/red/green/gray`;
+  }
+  if (op.fill !== undefined && !hasName(WHITEBOARD_COLORS, op.fill)) {
+    return `invalid fill ${jsonOf(op.fill)}`;
+  }
+  if (op.size !== undefined && !(isNum(op.size) && op.size > 0)) return 'size must be positive';
+  if (op.width !== undefined && !(isNum(op.width) && op.width > 0)) {
+    return 'width must be positive';
+  }
+  if (
+    op.anchor !== undefined &&
+    !(WHITEBOARD_TEXT_ANCHORS as readonly unknown[]).includes(op.anchor)
+  ) {
+    return 'anchor must be start or middle';
+  }
+  if (op.arrow !== undefined && ![true, false, 'both'].includes(op.arrow as never)) {
+    return 'arrow must be true, false or "both"';
+  }
+  return null;
+}
+
+/** Upstream `widgetCheck` (player/widgets/runtime.js:20–25). */
+function widgetError(op: Fields): string | null {
+  if (typeof op.id !== 'string' || !op.id) return 'missing id';
+  if (!hasName(WHITEBOARD_WIDGET_KINDS, op.kind)) {
+    return `unknown widget kind ${jsonOf(op.kind)}`;
+  }
+  if (op.params !== undefined && !isPlainObject(op.params)) return 'params must be an object';
+  return null;
+}
+
+const UPSTREAM_REQUIRED_NUMBERS: Readonly<Record<string, readonly string[]>> = {
+  write: ['x', 'y'],
+  line: ['x1', 'y1', 'x2', 'y2'],
+  rect: ['x', 'y', 'w', 'h'],
+  ellipse: ['cx', 'cy', 'rx', 'ry'],
+  path: [],
+};
+
+/** Upstream `validateOp` (player/index.html:180–204), after its object check. */
+function upstreamOpError(op: Fields): string | null {
+  const kind = op.op;
+  if (kind === 'widget') return widgetError(op);
+  if (!['write', 'line', 'rect', 'ellipse', 'path', 'erase'].includes(kind as never)) {
+    return `unknown op ${textOf(kind)}`;
+  }
+  if (kind === 'erase') {
+    const given = (op.ids ? 1 : 0) + (op.region ? 1 : 0) + (op.all ? 1 : 0);
+    if (given !== 1) return 'erase needs exactly one of ids / region / all';
+    if (op.ids && !(Array.isArray(op.ids) && op.ids.every((id) => typeof id === 'string'))) {
+      return 'ids must be an array of strings';
+    }
+    if (op.region) {
+      const region = op.region as Fields;
+      if (!['x', 'y', 'w', 'h'].every((field) => isNum(region[field]))) {
+        return 'region needs numeric x, y, w, h';
+      }
+    }
+    return null;
+  }
+  if (typeof op.id !== 'string' || !op.id) return 'missing id';
+  for (const field of UPSTREAM_REQUIRED_NUMBERS[kind as string] ?? []) {
+    if (!isNum(op[field])) return `field ${field} must be a number`;
+  }
+  if (kind === 'write' && (typeof op.text !== 'string' || !op.text)) return 'missing text';
+  if (kind === 'path' && (typeof op.d !== 'string' || !op.d)) return 'missing d';
+  return styleError(op);
+}
+
+/** A URL scheme (`https:`, `data:` …) or a protocol-relative `//`. */
+const URL_LIKE = /^(?:[A-Za-z][A-Za-z0-9+.-]*:|\/\/)/;
+
+function nonEmptyText(value: unknown): value is string {
+  return typeof value === 'string' && value.trim() !== '';
+}
+
+function transformError(op: Fields): string | null {
+  if (typeof op.target !== 'string' || !op.target) return 'missing target';
+  if (!(WHITEBOARD_TRANSFORM_KINDS as readonly unknown[]).includes(op.kind)) {
+    return `transform kind must be one of ${WHITEBOARD_TRANSFORM_KINDS.join('/')}`;
+  }
+  for (const field of ['text', 'latex']) {
+    if (op[field] !== undefined && !nonEmptyText(op[field])) {
+      return `${field} must be a non-empty string`;
+    }
+  }
+  for (const field of ['dx', 'dy']) {
+    if (op[field] !== undefined && !isNum(op[field])) return `field ${field} must be a number`;
+  }
+  const hasText = op.text !== undefined;
+  const hasLatex = op.latex !== undefined;
+  const moves = op.dx !== undefined || op.dy !== undefined;
+  if (op.kind === 'geometric') {
+    if (hasText || hasLatex) return 'a geometric transform carries dx or dy, not text or latex';
+    if (!moves) return 'a geometric transform needs dx or dy';
+    return null;
+  }
+  if (moves) return 'only a geometric transform carries dx or dy';
+  if (hasText === hasLatex) return 'a transform result is one text or one latex';
+  return null;
+}
+
+function referError(op: Fields): string | null {
+  const ids = op.ids;
+  if (!Array.isArray(ids) || ids.length === 0) return 'refer needs a non-empty array of object ids';
+  // By index, so that a hole of a sparse list is read (as `undefined`) and refused.
+  for (let index = 0; index < ids.length; index += 1) {
+    const id: unknown = ids[index];
+    if (typeof id !== 'string' || !id) return 'refer needs a non-empty array of object ids';
+  }
+  return null;
+}
+
+function tableRowsError(rows: unknown): string | null {
+  const shape = 'rows must be a non-empty array of non-empty arrays of strings';
+  if (!Array.isArray(rows) || rows.length === 0) return shape;
+  let width: number | undefined;
+  for (let r = 0; r < rows.length; r += 1) {
+    const row: unknown = rows[r];
+    if (!Array.isArray(row) || row.length === 0) return shape;
+    for (let c = 0; c < row.length; c += 1) {
+      if (typeof row[c] !== 'string') return shape;
+    }
+    if (width !== undefined && row.length !== width) {
+      return 'table rows must all have the same number of cells';
+    }
+    width = row.length;
+  }
+  return null;
+}
+
+/** The Kafuo extension ops. Messages follow the upstream wording. */
+function extensionOpError(op: Fields, kind: WhiteboardExtensionOpKind): string | null {
+  if (kind === 'transform') return transformError(op);
+  if (kind === 'refer') return referError(op);
+  if (typeof op.id !== 'string' || !op.id) return 'missing id';
+  if (kind === 'equation') {
+    for (const field of ['x', 'y']) {
+      if (!isNum(op[field])) return `field ${field} must be a number`;
+    }
+    if (!nonEmptyText(op.latex)) return 'missing latex';
+  } else if (kind === 'table') {
+    for (const field of ['x', 'y']) {
+      if (!isNum(op[field])) return `field ${field} must be a number`;
+    }
+    const rows = tableRowsError(op.rows);
+    if (rows) return rows;
+  } else if (kind === 'connector') {
+    if (typeof op.from !== 'string' || !op.from || typeof op.to !== 'string' || !op.to) {
+      return 'connector needs from and to object ids';
+    }
+    if (op.from === op.to) return 'connector from and to must differ';
+    if (op.relation !== undefined && !BOARD_CONNECTOR_RELATIONS.includes(op.relation as never)) {
+      return `relation must be one of ${BOARD_CONNECTOR_RELATIONS.join('/')}`;
+    }
+    if (op.label !== undefined && !nonEmptyText(op.label)) {
+      return 'label must be a non-empty string';
+    }
+  } else {
+    for (const field of ['x', 'y', 'w', 'h']) {
+      if (!isNum(op[field])) return `field ${field} must be a number`;
+    }
+    if ((op.w as number) <= 0 || (op.h as number) <= 0) return 'w and h must be positive';
+    if (typeof op.src !== 'string' || !op.src) return 'missing src';
+    if (URL_LIKE.test(op.src)) return 'src must be a protected asset reference, not a URL';
+    if (op.alt !== undefined && typeof op.alt !== 'string') return 'alt must be a string';
+  }
+  return styleError(op);
+}
+
+/** The ops that draw an object, and so may carry a `groupId`. */
+const OBJECT_OP_KINDS: ReadonlySet<unknown> = new Set<WhiteboardOpKind>([
+  'write',
+  'line',
+  'rect',
+  'ellipse',
+  'path',
+  'widget',
+  'equation',
+  'table',
+  'connector',
+  'image',
+]);
+
+/** The Kafuo fields any op may carry: `cue`, and `groupId` on an op that draws an object. */
+function kafuoFieldError(op: Fields): string | null {
+  const cue = op.cue;
+  if (cue !== undefined) {
+    if (!isPlainObject(cue)) return 'cue must be an object';
+    if (typeof cue.sentenceId !== 'string' || !cue.sentenceId) return 'cue needs a sentenceId';
+    if (!nonEmptyText(cue.text)) return 'cue needs its anchor text';
+    if (
+      cue.occurrence !== undefined &&
+      !(Number.isInteger(cue.occurrence) && (cue.occurrence as number) >= 1)
+    ) {
+      return 'cue occurrence must be a positive integer';
+    }
+  }
+  if (op.groupId !== undefined) {
+    if (!OBJECT_OP_KINDS.has(op.op)) return `${textOf(op.op)} op must not carry groupId`;
+    if (typeof op.groupId !== 'string' || !BOARD_GROUP_ID.test(op.groupId)) {
+      return `groupId must be a string matching ${BOARD_GROUP_ID.source}`;
+    }
+  }
+  return null;
+}
+
+/**
+ * The validity of one board program op, as one pure function: `null` when it is valid,
+ * otherwise the first problem found.
+ *
+ * - An upstream op (`write`, `line`, `rect`, `ellipse`, `path`, `erase`, `widget`) is
+ *   checked by the pinned upstream rules, with upstream's message (see the module note
+ *   for the one deliberate difference), then its Kafuo fields.
+ * - An extension op (`equation`, `table`, `connector`, `transform`, `image`, `refer`) is
+ *   checked by its own rules, worded as upstream words its own.
+ *
+ * Only the op itself is read: whether the objects it names exist, and whether its id is
+ * free on the board, need the board's timeline (the Checker's).
+ */
+export function whiteboardOpError(op: unknown): string | null {
+  if (!op || typeof op !== 'object') return 'not an object';
+  const fields = op as Fields;
+  const kind = fields.op;
+  const error = (WHITEBOARD_EXTENSION_OP_KINDS as readonly unknown[]).includes(kind)
+    ? extensionOpError(fields, kind as WhiteboardExtensionOpKind)
+    : upstreamOpError(fields);
+  return error ?? kafuoFieldError(fields);
+}
+
+// ---------------------------------------------------------------------------
+// Content validation
+// ---------------------------------------------------------------------------
+
+/** One problem of a whiteboard episode content, at a path below the content. */
+export interface WhiteboardEpisodeIssue {
+  /** JSON-pointer-ish path below the content (`''` is the content itself). */
+  path: string;
+  message: string;
+}
+
+/** Reports `key` unless it is a non-empty string; returns whether it is one. */
+function requireText(
+  doc: Fields,
+  key: string,
+  path: string,
+  issues: WhiteboardEpisodeIssue[],
+): boolean {
+  if (nonEmptyText(doc[key])) return true;
+  issues.push({ path: `${path}/${key}`, message: `expected non-empty string \`${key}\`` });
+  return false;
+}
+
+/** How many times `part` occurs in `text`, without overlaps. */
+function occurrencesOf(text: string, part: string): number {
+  return text.split(part).length - 1;
+}
+
+function checkDelivery(value: unknown, path: string, issues: WhiteboardEpisodeIssue[]): void {
+  if (!isPlainObject(value)) {
+    issues.push({ path, message: '`delivery` must be an object when present' });
+    return;
+  }
+  for (const [key, direction] of Object.entries(value)) {
+    if (typeof direction === 'string' || typeof direction === 'boolean' || isNum(direction)) {
+      continue;
+    }
+    issues.push({
+      path: `${path}/${key}`,
+      message: 'a delivery direction must be a string, a finite number or a boolean',
+    });
+  }
+}
+
+/** Checks one sentence; returns its text when it is a usable string. */
+function checkSentence(
+  sentence: unknown,
+  path: string,
+  sentenceIds: Set<string>,
+  issues: WhiteboardEpisodeIssue[],
+): string | undefined {
+  if (!isPlainObject(sentence)) {
+    issues.push({ path, message: 'sentence must be an object' });
+    return undefined;
+  }
+  if (requireText(sentence, 'id', path, issues)) {
+    const id = sentence.id as string;
+    if (sentenceIds.has(id)) {
+      issues.push({ path: `${path}/id`, message: `duplicate sentence id ${JSON.stringify(id)}` });
+    }
+    sentenceIds.add(id);
+  }
+  if (sentence.delivery !== undefined) checkDelivery(sentence.delivery, `${path}/delivery`, issues);
+  return requireText(sentence, 'text', path, issues) ? (sentence.text as string) : undefined;
+}
+
+function checkStep(
+  step: unknown,
+  path: string,
+  stepIds: Set<string>,
+  sentenceIds: Set<string>,
+  issues: WhiteboardEpisodeIssue[],
+): void {
+  if (!isPlainObject(step)) {
+    issues.push({ path, message: 'step must be an object' });
+    return;
+  }
+  if (requireText(step, 'id', path, issues)) {
+    const id = step.id as string;
+    if (stepIds.has(id)) {
+      issues.push({ path: `${path}/id`, message: `duplicate step id ${JSON.stringify(id)}` });
+    }
+    stepIds.add(id);
+  }
+  requireText(step, 'title', path, issues);
+  if (typeof step.say !== 'string') {
+    issues.push({ path: `${path}/say`, message: 'expected string `say`' });
+  }
+
+  // The sentences of this step, by id: a cue resolves within its own step only.
+  const sentences = new Map<string, string>();
+  if (!Array.isArray(step.sentences)) {
+    issues.push({ path: `${path}/sentences`, message: 'expected array `sentences`' });
+  } else {
+    const texts: string[] = [];
+    let complete = true;
+    step.sentences.forEach((sentence: unknown, index: number) => {
+      const text = checkSentence(sentence, `${path}/sentences/${index}`, sentenceIds, issues);
+      if (text === undefined) {
+        complete = false;
+        return;
+      }
+      texts.push(text);
+      const id = (sentence as Fields).id;
+      if (typeof id === 'string' && id && !sentences.has(id)) sentences.set(id, text);
+    });
+    if (complete && typeof step.say === 'string' && step.say !== texts.join(' ')) {
+      issues.push({
+        path: `${path}/say`,
+        message: '`say` must be the texts of `sentences` joined by single spaces',
+      });
+    }
+  }
+
+  if (!Array.isArray(step.ops)) {
+    issues.push({ path: `${path}/ops`, message: 'expected array `ops`' });
+    return;
+  }
+  step.ops.forEach((op: unknown, index: number) => {
+    const opPath = `${path}/ops/${index}`;
+    const error = whiteboardOpError(op);
+    if (error !== null) {
+      issues.push({ path: opPath, message: error });
+      return;
+    }
+    const cue = (op as Fields).cue as WhiteboardCue | undefined;
+    if (cue === undefined) return;
+    const text = sentences.get(cue.sentenceId);
+    if (text === undefined) {
+      issues.push({
+        path: `${opPath}/cue/sentenceId`,
+        message: 'a cue names a sentence of its own step',
+      });
+    } else if (occurrencesOf(text, cue.text) < (cue.occurrence ?? 1)) {
+      issues.push({
+        path: `${opPath}/cue/text`,
+        message: 'the cue text does not occur in its sentence as often as `occurrence` asks',
+      });
+    }
+  });
+}
+
+/**
+ * Every problem of a whiteboard episode content: the envelope, the program, its steps and
+ * sentences with their ids, each op ({@link whiteboardOpError}), and each cue against the
+ * sentences of its step. Reports only; never repairs. Unknown fields are ignored, as by
+ * every structural validator of this package and by upstream.
+ */
+export function whiteboardEpisodeIssues(content: unknown): WhiteboardEpisodeIssue[] {
+  if (!isPlainObject(content)) {
+    return [{ path: '', message: 'whiteboard episode content must be an object' }];
+  }
+  const issues: WhiteboardEpisodeIssue[] = [];
+  if (content.type !== 'whiteboard-episode') {
+    issues.push({ path: '/type', message: 'expected `whiteboard-episode` content type' });
+  }
+  if (content.formatVersion !== WHITEBOARD_EPISODE_FORMAT_VERSION) {
+    issues.push({
+      path: '/formatVersion',
+      message: `unsupported board program format: expected \`formatVersion\` ${WHITEBOARD_EPISODE_FORMAT_VERSION}`,
+    });
+  }
+  const program = content.program;
+  if (!isPlainObject(program)) {
+    issues.push({
+      path: '/program',
+      message: 'whiteboard episode content requires an object `program`',
+    });
+    return issues;
+  }
+  requireText(program, 'episodeId', '/program', issues);
+  requireText(program, 'title', '/program', issues);
+  if (resolveTextDirection(program.lang) === undefined) {
+    issues.push({ path: '/program/lang', message: '`lang` must be a BCP-47 language tag' });
+  }
+  const steps = program.steps;
+  if (!Array.isArray(steps) || steps.length === 0) {
+    issues.push({
+      path: '/program/steps',
+      message: 'a board program requires a non-empty `steps` array',
+    });
+    return issues;
+  }
+  const stepIds = new Set<string>();
+  const sentenceIds = new Set<string>();
+  steps.forEach((step: unknown, index: number) =>
+    checkStep(step, `/program/steps/${index}`, stepIds, sentenceIds, issues),
+  );
+  return issues;
+}
+
+/** Structural guard for {@link WhiteboardEpisodeContent}: the content has no problem. */
+export function isWhiteboardEpisodeContent(value: unknown): value is WhiteboardEpisodeContent {
+  return whiteboardEpisodeIssues(value).length === 0;
+}

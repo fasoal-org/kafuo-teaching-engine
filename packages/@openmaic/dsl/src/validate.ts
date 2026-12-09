@@ -39,6 +39,7 @@ import {
 import { isTextDirection } from './language.js';
 import { isIsoTimestamp, isRuntimeSessionStatus } from './runtime.js';
 import { isWellFormedDslVersion } from './version.js';
+import { whiteboardEpisodeIssues } from './whiteboard-episode.js';
 
 export interface ValidationIssue {
   /** JSON-pointer-ish path to the offending value, e.g. `/actions/0/elementId`. */
@@ -391,6 +392,20 @@ function checkSlideContentSemantics(
   }
 }
 
+/**
+ * Check a whiteboard episode content (`./whiteboard-episode.ts`): every problem
+ * `whiteboardEpisodeIssues` reports, at its path below `path`.
+ */
+function checkWhiteboardEpisodeContent(
+  doc: unknown,
+  path: string,
+  errors: ValidationIssue[],
+): void {
+  for (const issue of whiteboardEpisodeIssues(doc)) {
+    errors.push({ path: `${path}${issue.path}` || '/', message: issue.message });
+  }
+}
+
 function checkScene(doc: unknown, path: string, errors: ValidationIssue[]): void {
   if (!isObject(doc)) {
     errors.push({ path: path || '/', message: 'scene must be an object' });
@@ -401,7 +416,7 @@ function checkScene(doc: unknown, path: string, errors: ValidationIssue[]): void
   reqString(doc, 'title', path, errors);
   reqNumber(doc, 'order', path, errors);
 
-  // The scene `type` is bound to its `content` (see `Scene`) for all four
+  // The scene `type` is bound to its `content` (see `Scene`) for all five
   // persisted kinds owned by the contract.
   const t = doc.type;
   if (!isSceneType(t)) {
@@ -449,6 +464,8 @@ function checkScene(doc: unknown, path: string, errors: ValidationIssue[]): void
       checkInteractiveContent(content, `${path}/content`, errors);
     } else if (t === 'pbl') {
       checkPBLContent(content, `${path}/content`, errors);
+    } else if (t === 'whiteboard-episode') {
+      checkWhiteboardEpisodeContent(content, `${path}/content`, errors);
     }
   }
 
@@ -668,6 +685,13 @@ export function validateInteractiveContent(doc: unknown): ValidationResult {
 export function validatePBLContent(doc: unknown): ValidationResult {
   const errors: ValidationIssue[] = [];
   checkPBLContent(doc, '', errors);
+  return done(errors);
+}
+
+/** Validate a standalone whiteboard episode content payload (a board program). */
+export function validateWhiteboardEpisodeContent(doc: unknown): ValidationResult {
+  const errors: ValidationIssue[] = [];
+  checkWhiteboardEpisodeContent(doc, '', errors);
   return done(errors);
 }
 

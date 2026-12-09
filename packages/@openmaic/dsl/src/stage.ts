@@ -3,9 +3,9 @@
  *
  * This module owns the *structural* part of a lesson: the top-level `Stage`
  * container and a per-page `Scene` whose `content` is a discriminated union of
- * the universal content kinds (`SlideContent`, `QuizContent`). Interactive and
- * PBL content contracts are exported alongside them and compose through
- * `Scene`'s generic content parameter. `Scene`'s
+ * the universal content kinds (`SlideContent`, `QuizContent`). Interactive, PBL
+ * and whiteboard episode content contracts are exported alongside them and
+ * compose through `Scene`'s generic content parameter. `Scene`'s
  * playback `actions` default to the contract's standard {@link Action} union
  * (defined in `./action.ts`); apps can still extend widget payloads and action
  * sets through `Scene`'s generic parameters.
@@ -60,8 +60,12 @@ export function isSpeechReadingMode(value: unknown): value is SpeechReadingMode 
   return typeof value === 'string' && (SPEECH_READING_MODES as readonly string[]).includes(value);
 }
 
-/** All scene kinds owned by the contract. */
-export type SceneType = 'slide' | 'quiz' | 'interactive' | 'pbl';
+/**
+ * All scene kinds owned by the contract. `whiteboard-episode` is one episode of
+ * Whiteboard-Only teaching, whose content is a board program
+ * (`WhiteboardEpisodeContent`, `./whiteboard-episode.ts`).
+ */
+export type SceneType = 'slide' | 'quiz' | 'interactive' | 'pbl' | 'whiteboard-episode';
 
 /** Frozen set of every valid {@link SceneType}, for cheap membership checks. */
 export const SCENE_TYPES = [
@@ -69,6 +73,7 @@ export const SCENE_TYPES = [
   'quiz',
   'interactive',
   'pbl',
+  'whiteboard-episode',
 ] as const satisfies readonly SceneType[];
 
 // Compile-time exhaustiveness: every SceneType must appear in SCENE_TYPES.
@@ -343,8 +348,9 @@ export interface QuizContent {
 
 /**
  * The universal scene-content subset used by {@link Scene}'s compatibility
- * default. Interactive and PBL content are also contract-owned and are composed
- * into concrete scene unions through the generic content parameter.
+ * default. Interactive, PBL and whiteboard episode content are also
+ * contract-owned and are composed into concrete scene unions through the
+ * generic content parameter.
  */
 export type SceneContent = SlideContent | QuizContent;
 
@@ -398,8 +404,8 @@ export interface SceneCore<TAction = Action> {
  * per member of the content union, so the default `Scene<Action, SlideContent |
  * QuizContent>` is `({ type: 'slide'; content: SlideContent } | { type: 'quiz';
  * content: QuizContent }) & SceneCore`; consumers compose the exported
- * interactive and PBL types into `TContent`, and every member ties its own
- * `type` to its shape.
+ * interactive, PBL and whiteboard episode types into `TContent`, and every
+ * member ties its own `type` to its shape.
  *
  * ```ts
  * // app side — widen content; widen actions only if the app adds its own
