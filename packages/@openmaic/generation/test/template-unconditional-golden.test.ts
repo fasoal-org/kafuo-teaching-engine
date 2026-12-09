@@ -54,6 +54,9 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
+import { interpolateVariables, loadSnippet, SLIDE_TEACHING_WORDING } from '../src/prompts/loader';
+import type { SnippetId } from '../src/prompts/types';
+
 const PKG_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const GOLDEN_DIR = join(PKG_ROOT, 'test', 'template-unconditional-golden');
 const CLOSING = '{{/if}}';
@@ -107,7 +110,13 @@ const POLICY_BLOCK =
 const LEGACY_RULE = /\{\{#if legacy\w+\}\}([\s\S]*?)\{\{\/if\}\}/g;
 
 function stripConditionalFamily(template: (typeof TEMPLATES)[number]): string {
-  const text = readFileSync(join(PKG_ROOT, 'templates', template, 'system.md'), 'utf-8')
+  const source = readFileSync(join(PKG_ROOT, 'templates', template, 'system.md'), 'utf-8');
+  // Materialize the newly extracted teaching prose before making the same comparison.
+  // The existing golden stores all other snippets with their original markers.
+  const expanded = source.replace(/\{\{snippet:(teaching-[\w-]+)\}\}/g, (_, name: SnippetId) =>
+    loadSnippet(name, PKG_ROOT),
+  );
+  const text = interpolateVariables(expanded, SLIDE_TEACHING_WORDING)
     .replace(POLICY_BLOCK, '')
     .replace(LEGACY_RULE, '$1');
 

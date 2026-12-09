@@ -34,6 +34,14 @@ export type SnippetId =
   | 'sacred-text-short-line'
   | 'slide-whiteboard'
   | 'slide-whiteboard-v16'
+  | 'teaching-mission'
+  | 'teaching-single-voice'
+  | 'teaching-speech-accuracy'
+  | 'teaching-quality'
+  | 'teaching-saudi-register'
+  | 'teaching-continuity'
+  | 'teaching-pacing'
+  | 'teaching-self-review'
   /** GTP DG5 W1: in-slide participation (activity, pause) on the development version. */
   | 'slide-participation-v16'
   /**

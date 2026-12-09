@@ -1,0 +1,1 @@
+it is accurate, explains meaning and reasoning, teaches clearly, continues from the earlier {{teachingContinuityUnit}}s, goes deeper where the content is hard, says notation correctly, {{teachingFocusCheck}}, does not repeat itself, and never gives away an answer the learner must find

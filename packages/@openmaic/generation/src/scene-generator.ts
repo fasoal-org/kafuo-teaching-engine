@@ -13,7 +13,6 @@ import type {
   PPTElement,
   QuizQuestion,
   SlideBackground,
-  SlideContentRole,
   TextDirection,
   WidgetType,
 } from '@openmaic/dsl';
@@ -26,7 +25,6 @@ import {
   type VisibleSlideInput,
 } from './slide-generation-inputs.js';
 import { buildSlideNarrationRoleContext, buildSlideRoleContext } from './slide-role-guidance.js';
-import { flowInstructionsForRole } from './flow-role-instructions.js';
 import { generateSlideAssistance, visibleCanvasText } from './slide-assistance.js';
 import {
   canvasKeyPoints,
@@ -82,11 +80,7 @@ import {
 } from './prompt-formatters.js';
 import type { PromptId } from './prompts/types.js';
 import { buildPrompt, PROMPT_IDS } from './prompts/index.js';
-import {
-  buildSpokenScriptContext,
-  classifySceneTransition,
-  type SpokenScriptOptions,
-} from './narration-script.js';
+import type { SpokenScriptOptions } from './narration-script.js';
 import type {
   GeneratedInteractiveContent,
   GeneratedPBLContent,
@@ -118,11 +112,29 @@ import {
 } from './slide-layout.js';
 import { PlannerV2Error } from './pbl/planner-core.js';
 import type { PBLPlannerV2Input } from './pbl/types.js';
-import { sacredTextVars, type SacredTextPromptContext } from './sacred-text-policy.js';
+import type { SacredTextPromptContext } from './sacred-text-policy.js';
 import { isDevelopmentModelVersion } from './development-model.js';
 import { kafuoTeacherIdentityFor, type KafuoTeacherIdentity } from './teacher-identity.js';
 import { hasIntentTags, parseIntentTags, stripIntentTags } from './teaching-intent.js';
-import { contextBoundariesFor } from './context-boundaries.js';
+import {
+  buildSceneFlowContext,
+  buildSceneSkillContext,
+  buildTeachingRuleVariables,
+  sceneSacredVars,
+  sceneSourceVars,
+  spokenLanguagePolicyVars,
+  spokenScriptVars,
+  type ResolvedSkillDefinition,
+  type SceneFlowContext,
+} from './teaching-rules.js';
+
+export { buildSceneFlowContext, buildSceneSkillContext } from './teaching-rules.js';
+export type {
+  ResolvedSkillDefinition,
+  SceneFlowContext,
+  SceneFlowPromptContext,
+  SceneSkillPromptContext,
+} from './teaching-rules.js';
 
 function isGeneratedMediaPlaceholder(value: string | undefined): value is string {
   return !!value && /^gen_(img|vid)_[\w-]+$/i.test(value);
@@ -406,29 +418,6 @@ export interface SceneActionsOptions {
   logger?: GenerationLogger;
 }
 
-/** The sacred-text variables of one scene: the quotes of the units it cites. */
-function sceneSacredVars(
-  outline: SceneOutline,
-  sacredText: SacredTextPromptContext | undefined,
-): Record<string, unknown> {
-  return sacredTextVars(sacredText, outline.sourceContentUnitIds ?? []);
-}
-
-/** Template variables for a slide's approved source text; empty when there is none. */
-function sceneSourceVars(
-  outline: SceneOutline,
-  context: ReturnType<typeof buildSceneSourceContext>,
-  log: GenerationLogger,
-): Record<string, unknown> {
-  if (!context.hasSourceContext) return {};
-  if (context.clippedUnitIds.length > 0) {
-    log.warn(
-      `Source text for "${outline.title}" exceeds ${MAX_SCENE_SOURCE_CHARS} characters; ${context.clippedUnitIds.length} cited unit(s) shown in part or not at all`,
-    );
-  }
-  return { hasSourceContext: true, sourceContextText: context.sourceContextText };
-}
-
 /**
  * g5.v12 (QZ-1, QZ-6): template variables for the book text a quiz's questions, or a
  * try-it slide's question, are written from; empty when there is none (every other
@@ -459,79 +448,10 @@ function questionSourceVars(
     : { hasQuestionSourceContext: true, questionSourceText: context.sourceContextText };
 }
 
-/** Template variables for the spoken-language policy; empty when there is none. */
-function spokenLanguagePolicyVars(policy: string | undefined): Record<string, unknown> {
-  if (!policy) return {};
-  return {
-    hasSpokenLanguagePolicy: true,
-    spokenLanguagePolicy: policy,
-    // The in-template register rule is replaced by the policy, never combined.
-    legacyArabicRegisterRule: false,
-  };
-}
-
-/** Template variables for the spoken-script policy; empty when there is none. */
-function spokenScriptVars(
-  options: SceneActionsOptions,
-  outline: SceneOutline,
-): Record<string, unknown> {
-  if (!options.spokenScript) return {};
-  const ctx = options.ctx;
-  return {
-    ...buildSpokenScriptContext(
-      options.spokenScript,
-      classifySceneTransition(outline, ctx),
-      ctx?.previousSpeeches[0],
-      // GTP DG2 C-DEC05 (R-6, R-7): the development Teaching Model's transition wording.
-      isDevelopmentModelVersion(options.flowContext?.teachingModelVersion),
-    ),
-    // The shared policy replaces the slide template's own Arabic wording and
-    // formula rules, never combined with them.
-    legacyArabicRegisterRule: false,
-    legacySpokenScriptRule: false,
-  };
-}
-
 /** Append a validation rejection to an Action prompt's user message. */
 export function withActionsCorrection(userPrompt: string, correctiveContext: string): string {
   return `${userPrompt}\n\n---\n\n## Correction Required\n\nYour previous answer was REJECTED by validation:\n\n${correctiveContext}\n\nAnswer again with the complete JSON array, fixing every issue above.`;
 }
-
-/**
- * ONE resolved Teaching Model Flow position (Module 3/4 W1 — plan §7.1.2). No
- * array, no index lookup: orchestration resolved WHICH entry this Scene
- * teaches at; the generator only renders it. The structural twin of the app's
- * flow-context shape — the package cannot import from `lib/`, exactly as
- * `TeachingStageRef` / `SceneSkillRef` / `TeachingSkillPolicy` are twinned in
- * `outline-types.ts`.
- */
-export interface SceneFlowContext {
-  teachingModelKey: string;
-  teachingModelVersion: string;
-  stageKey: string;
-  flowIndex: number;
-  instructions: string;
-}
-
-/**
- * One exact canonical Teaching Skill definition, pre-resolved server-side
- * (Module 2 W11). The ROLE (primary/supporting) is derived from the outline's
- * `teachingSkills` carrier at pairing time — definitions themselves are
- * role-free (plan §B.10: identity rides the outline, text rides this option).
- */
-export interface ResolvedSkillDefinition {
-  skillId: string;
-  version: string;
-  /** The resolved SKILL.md body for this exact immutable version. */
-  definition: string;
-}
-
-export interface SceneSkillPromptContext {
-  hasSkillContext: boolean;
-  skillContextText: string;
-}
-
-const NO_SKILL_CONTEXT: SceneSkillPromptContext = { hasSkillContext: false, skillContextText: '' };
 
 /**
  * g5.v13, g5.v14 (owner, 2 Dec 2026: g5.v13 under a new identity) and g5.v15 (owner,
@@ -542,89 +462,6 @@ function isLessonBudgetVersion(version: string | undefined): boolean {
   return (
     version === 'g5.v13' || version === 'g5.v14' || version === 'g5.v15' || version === 'g5.v16'
   );
-}
-
-export interface SceneFlowPromptContext {
-  hasFlowContext: boolean;
-  flowContextText: string;
-}
-
-const NO_FLOW_CONTEXT: SceneFlowPromptContext = { hasFlowContext: false, flowContextText: '' };
-
-/**
- * Render the ONE resolved Teaching Model Flow position (Module 3/4 W1,
- * TAE-RQ-009/005/012 — plan §7.1.2). Pure: takes the already-resolved context
- * and NOTHING else — no `SceneOutline`, no `teachingStage` read, no Flow array,
- * no index lookup. The generator consumes WHEN; it never resolves WHEN, and
- * this signature makes that architectural invariant structural. Absent
- * `flowContext` → `NO_FLOW_CONTEXT`, which is what keeps every non-governed
- * call site byte-identical.
- */
-export function buildSceneFlowContext(
-  flowContext: SceneFlowContext | undefined,
-  options?: { role?: SlideContentRole },
-): SceneFlowPromptContext {
-  if (!flowContext) return NO_FLOW_CONTEXT;
-  const instructions = options?.role
-    ? flowInstructionsForRole(flowContext.instructions, options.role)
-    : flowContext.instructions;
-  return {
-    hasFlowContext: true,
-    flowContextText: [
-      '## Teaching Model Flow Authority — WHEN this scene teaches (MANDATORY)',
-      `Teaching Model: ${flowContext.teachingModelKey}@${flowContext.teachingModelVersion}`,
-      `Flow position:  ${flowContext.stageKey} (position ${flowContext.flowIndex + 1})`,
-      'Authoritative Flow Instructions for this position:',
-      instructions,
-      [
-        'These instructions decide what this position teaches and when; they outrank',
-        'every pedagogical default in this prompt, and within them the Teaching Skills',
-        'below decide how it is taught. Generate Actions ONLY for this flow position. Do not',
-        "teach another position's material, do not choose a different position, do not",
-        'add or reorder positions, and do not emit Actions that navigate, advance,',
-        'skip, re-enter, or select a flow position — the system owns ordering, not the',
-        'Actions. Safety, source grounding, factual integrity, the language directive,',
-        'valid element references, and the JSON output schema remain binding.',
-      ].join('\n'),
-    ].join('\n'),
-  };
-}
-
-/**
- * Pair the outline's Teaching Skills carrier (identity) with the run's
- * pre-resolved definitions (text). Every prompt-assembly change downstream is
- * gated on the result being non-empty, which is what keeps the three non-Kafuo
- * call sites byte-identical: without `resolvedSkills` no block renders even
- * when a carrier is present.
- */
-export function buildSceneSkillContext(
-  outline: Pick<SceneOutline, 'teachingSkills'>,
-  resolvedSkills: ResolvedSkillDefinition[] | undefined,
-): SceneSkillPromptContext {
-  const carrier = outline.teachingSkills;
-  if (!resolvedSkills || resolvedSkills.length === 0) return NO_SKILL_CONTEXT;
-  if (!carrier || (!carrier.primary && !(carrier.supporting && carrier.supporting.length > 0))) {
-    return NO_SKILL_CONTEXT;
-  }
-
-  const find = (ref: { skillId: string; version: string }) =>
-    resolvedSkills.find((skill) => skill.skillId === ref.skillId && skill.version === ref.version);
-
-  const sections: string[] = [];
-  if (carrier.primary) {
-    const definition = find(carrier.primary);
-    sections.push(
-      `PRIMARY SKILL: ${carrier.primary.skillId}@${carrier.primary.version}\n\n${definition?.definition ?? '(definition was not supplied for this exact version)'}`,
-    );
-  }
-  for (const ref of carrier.supporting ?? []) {
-    const definition = find(ref);
-    sections.push(
-      `SUPPORTING SKILL: ${ref.skillId}@${ref.version} — a technique that supplements the primary strategy without replacing it. Use only the parts that fit this scene: it adds no scenes, projects, assessments or activities, never simulates learner answers or assumes understanding, and uses interaction methods (such as a teach-back cycle) only where this scene really has interaction.\n\n${definition?.definition ?? '(definition was not supplied for this exact version)'}`,
-    );
-  }
-  if (sections.length === 0) return NO_SKILL_CONTEXT;
-  return { hasSkillContext: true, skillContextText: sections.join('\n\n---\n\n') };
 }
 
 // ==================== Backward Compatibility Helpers ====================
@@ -2631,7 +2468,6 @@ export async function generateSceneActions(
     // GTP DG2 (owner DEC-09): the development Teaching Model's narration edits. Every other
     // version, and a call without a Flow, renders today's bytes.
     const developmentModel = isDevelopmentModelVersion(options.flowContext?.teachingModelVersion);
-    const teacherIdentity = kafuoTeacherIdentityFor(options.flowContext?.teachingModelVersion);
     const prompts = buildPrompt(PROMPT_IDS.SLIDE_ACTIONS, {
       ...(boardEligible
         ? {
@@ -2647,18 +2483,6 @@ export async function generateSceneActions(
         : {}),
       // GTP DG4-L5 (g5.v16 checked board): build order and progressive writing.
       ...(boardEligible && options.boardV16 ? { hasBoardTeachingV16: true } : {}),
-      // DG2-WP2 T1 (g5.v16): the Kafuo teacher identity replaces the narrator's line.
-      ...(teacherIdentity
-        ? {
-            legacyNarratorIdentity: false,
-            v16KafuoTeacherIdentity: true,
-            kafuoTeacherIdentityText: teacherIdentity.core,
-          }
-        : {}),
-      // C8 (g5.v16): the positive definition of teaching vs filler.
-      ...(developmentModel ? { v16TeachingNotFiller: true } : {}),
-      // DG2-WP3 Option A (A4, g5.v16): how to realise the planner's tags.
-      ...(developmentModel ? { v16TeachingIntent: true } : {}),
       // GTP DG5 W1 (g5.v16): in-slide participation, the WP4 pattern table (the TE's
       // activity gate judges every activity and pause this prompt invites).
       ...(developmentModel ? { v16Participation: true } : {}),
@@ -2666,16 +2490,7 @@ export async function generateSceneActions(
       // `target`, `annotate` and `reveal` the runtime already plays. GTP fix-plan V1.1 E3:
       // a capped quoted-words `anchor` the Teaching Engine places by a split before TTS.
       ...(developmentModel ? { v16VisualActions: true } : {}),
-      // C-DEC05 (owner d-8, rows D-1…D-F): this slide role's eligible imagined framing and
-      // real-world context (g5.v16 only).
-      ...(developmentModel
-        ? {
-            v16ContextBoundaries: true,
-            v16ContextBoundariesText: contextBoundariesFor(outline.contentRole),
-          }
-        : {}),
-      ...spokenLanguagePolicyVars(options.spokenLanguagePolicy),
-      ...spokenScriptVars(options, outline),
+      ...buildTeachingRuleVariables(outline, options, sourceContext, log),
       ...learnerFirstNarrationVars(learnerFirst, outline.contentRole),
       title: visible.title,
       keyPoints: keyPoints.map((p, i) => `${i + 1}. ${p}`).join('\n'),
@@ -2707,16 +2522,12 @@ export async function generateSceneActions(
       agents: agentsText,
       userProfile: userProfile || '',
       languageDirective: languageDirective || '',
-      ...buildSceneFlowContext(options.flowContext, { role: outline.contentRole }),
-      ...buildSceneSkillContext(guidance, options.resolvedSkills),
       // C1a (g5.v16): the opener rule defers its length to the Flow.
       ...buildSlideNarrationRoleContext(guidance, {
         ...(learnerFirst ? { learnerFirst } : {}),
         ...(options.bookPartOpener ? { bookPartOpener: true } : {}),
         ...(developmentModel ? { developmentModel: true } : {}),
       }),
-      ...sceneSourceVars(outline, sourceContext, log),
-      ...sceneSacredVars(outline, options.sacredText),
       ...(options.scientificIssueReporting ? { hasScientificIssueReporting: true } : {}),
     });
 

@@ -53,6 +53,14 @@ export const OUTLINE_PLAN_FIELD_TODAY = {
     '\n### Teaching Skill Selection\n\nEvery outline you return MUST carry \`teachingSkills\`: \`"classification"\` set to \`"instructional"\` or \`"non-instructional"\` by the outline\'s actual pedagogical purpose (never by scene type, never by Skill absence), and when instructional, exactly one \`primary: { "skillId": "<id>", "version": "<version>" }\` plus any intentional \`supporting\` refs — every ref copied exactly from that flow position\'s permitted Skills in the system prompt\'s policy table.\n\nExample outline field: \`"teachingSkills": { "classification": "instructional", "primary": { "skillId": "feynman-learning", "version": "v1" } }\`\n',
 } as const;
 
+/** Presentation words for shared teaching-rule snippets used by the slide Writer. */
+export const SLIDE_TEACHING_WORDING = {
+  teachingSurface: 'slide',
+  teachingUnit: 'slide',
+  teachingContinuityUnit: 'page',
+  teachingFocusCheck: 'points at the element it is speaking about',
+} as const;
+
 const PROMPT_VARIABLE_DEFAULTS = {
   // The in-template Arabic register rule renders unless a server spoken-language
   // policy replaces it (`spokenLanguagePolicyVars`).
@@ -61,6 +69,7 @@ const PROMPT_VARIABLE_DEFAULTS = {
   // GTP DG2-WP2: the narrator's identity line renders unless a version with its own Kafuo
   // teacher identity (g5.v16) replaces it.
   'slide-actions': {
+    ...SLIDE_TEACHING_WORDING,
     legacyArabicRegisterRule: true,
     legacySpokenScriptRule: true,
     legacyNarratorIdentity: true,
