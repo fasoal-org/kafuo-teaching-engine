@@ -1,6 +1,10 @@
 import type { Queryable } from '@openmaic/storage/document/pg';
 import type { WhiteboardEpisodeContent, WhiteboardOp } from '@openmaic/dsl';
 
+import {
+  verifyWhiteboardCueRetime,
+  whiteboardCueRetimeDelta,
+} from '@/components/edit/surfaces/whiteboard/timeline/durable-cue-retime';
 import type { AppDocumentOutline, AppStage } from '@/lib/document-store/persistence-types';
 import { whiteboardVisualDelta } from '@/lib/edit/whiteboard-episode-properties';
 import type { AppScene } from '@/lib/types/stage';
@@ -19,6 +23,10 @@ import {
 import type { GuardedPendingOperation } from '../stage-guard';
 import { isIncompleteBoardTex, strictTexError } from '../visual-validation/tex-check';
 import { expandsProtectedAnchorCoverage } from './checker';
+import {
+  projectWhiteboardEpisodeParticipation,
+  WhiteboardParticipationError,
+} from './participation';
 
 type AuthoringGrant = Pick<
   VerifiedEditorGrant,
@@ -250,7 +258,46 @@ export function whiteboardDraftEditFence(
           );
         }
         if (retainsContent) continue;
-        assertVisualChanges(previous.content, next.content, pins, previous.id, editedDrawings);
+        const retime =
+          operation.sceneId === previous.id
+            ? whiteboardCueRetimeDelta(previous.content, next.content)
+            : null;
+        if (retime) {
+          if (!hasRevisionPrecondition || isProtectedQuote(retime.location.operation, pins)) {
+            invalid(
+              'This cue belongs to protected content or lacks a current revision.',
+              previous.id,
+            );
+          }
+          const predecessors = before.scenes
+            .slice(0, index)
+            .flatMap(({ content }) => (content.type === 'whiteboard-episode' ? [content] : []));
+          const timing = await verifyWhiteboardCueRetime(
+            previous,
+            next.content,
+            retime,
+            predecessors,
+          );
+          if (!timing) {
+            invalid(
+              'This cue does not preserve the measured run and its other board windows.',
+              previous.id,
+            );
+          }
+          try {
+            // The projection derives holds only from the saved Actions and unchanged measured runs.
+            projectWhiteboardEpisodeParticipation(
+              next.content,
+              timing.timeMap,
+              previous.actions ?? [],
+            );
+          } catch (error) {
+            if (!(error instanceof WhiteboardParticipationError)) throw error;
+            invalid('This cue does not preserve the saved participation boundaries.', previous.id);
+          }
+        } else {
+          assertVisualChanges(previous.content, next.content, pins, previous.id, editedDrawings);
+        }
         edited.push(next);
       }
       // Whole-document and quiz-only saves commonly carry identical native episodes.

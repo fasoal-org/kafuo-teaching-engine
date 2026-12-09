@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { Blob } from 'node:buffer';
+import { webcrypto } from 'node:crypto';
 import { act, createElement, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -25,6 +27,7 @@ import {
 } from '@/components/edit/surfaces/whiteboard/whiteboard-edit-properties';
 import { useWhiteboardEditSession } from '@/components/edit/surfaces/whiteboard/whiteboard-edit-session';
 import { EditShell } from '@/components/edit/EditShell';
+import { cueRetimeScene } from '../../fixtures/whiteboard-episode/cue-retime';
 
 const fixture = vi.hoisted(() => ({
   access: 'writable',
@@ -493,6 +496,7 @@ describe('registered whiteboard visual Save', () => {
       button: (text: string) => HTMLButtonElement;
       save: () => Promise<void>;
     }) => Promise<void>,
+    applyVisual = true,
   ) {
     const container = document.createElement('div');
     document.body.append(container);
@@ -504,10 +508,12 @@ describe('registered whiteboard visual Save', () => {
     try {
       await act(async () => root.render(mounted()));
       expect(button(en.edit.whiteboard.saveVisual.action).disabled).toBe(true);
-      await act(async () => {
-        edit().select(first);
-        edit().apply({ text: draftText });
-      });
+      if (applyVisual) {
+        await act(async () => {
+          edit().select(first);
+          edit().apply({ text: draftText });
+        });
+      }
       await run({
         container,
         button,
@@ -539,6 +545,39 @@ describe('registered whiteboard visual Save', () => {
       expect(button(en.edit.whiteboard.saveVisual.action).disabled).toBe(true);
       expect(container.textContent).toContain(en.edit.whiteboard.saveVisual.saved);
     });
+  });
+
+  it('saves an eligible timeline cue through the registered timing control and reloads the measured run', async () => {
+    vi.stubGlobal('Blob', Blob);
+    vi.stubGlobal('crypto', webcrypto);
+    const cued = cueRetimeScene(native);
+    resetSource(cued);
+    serverScene = cued;
+    await withDraft(async ({ container, button }) => {
+      await vi.waitFor(() =>
+        expect(container.querySelector('select[name="sentence"]')).not.toBeNull(),
+      );
+      const select = container.querySelector<HTMLSelectElement>('select[name="sentence"]')!;
+      expect([...select.options].map(({ value }) => value)).toEqual(['first', 'second']);
+      select.value = 'second';
+      await act(async () => button(en.edit.whiteboard.timeline.applyCue).click());
+      expect(button(en.edit.whiteboard.saveVisual.action)).toBeUndefined();
+      await act(async () => {
+        button(en.edit.whiteboard.saveVisual.timingAction).click();
+        await vi.waitFor(() => expect(fixture.replaceScene).toHaveBeenCalledTimes(1));
+      });
+      expect(container.textContent).toContain(en.edit.whiteboard.saveVisual.saved);
+      expect(serverScene.actions).toEqual(cued.actions);
+      expect(serverScene.content.program.steps[0]?.ops[0]?.cue).toMatchObject({
+        sentenceId: 'second',
+      });
+      expect(serverScene.content.program.steps[0]?.ops[1]).toEqual(
+        cued.content.program.steps[0]?.ops[1],
+      );
+      expect(edit().history?.present).toEqual(serverScene.content);
+      expect(sceneRev('stage', native.id)).toBe(revision + 1);
+      expect(fetchSpy.mock.calls.filter(([, init]) => init?.method === 'PUT')).toHaveLength(1);
+    }, false);
   });
 
   it('retains the draft on a server refusal without an optimistic write or reread', async () => {

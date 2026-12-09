@@ -7,6 +7,7 @@ import { HttpDocumentStore, HttpDocumentStoreError } from '@openmaic/storage';
 
 import { type WhiteboardOp } from '@openmaic/dsl';
 
+import { readWhiteboardDraftTiming } from '@/components/edit/surfaces/whiteboard/timeline/draft-timing';
 import { validateAppScene, validateAppStage } from '@/lib/document-store/validators';
 import { createOwnerBoundDocumentStore } from '@/lib/persistence/owner-bound-document-store';
 import {
@@ -26,10 +27,12 @@ import {
   grantCookieValueForRedeem,
 } from '@/lib/server/teaching-package/editor-grant';
 import { TEACHING_PACKAGE_STAGE_OWNER } from '@/lib/server/teaching-package/owner';
+import { buildWhiteboardEpisodeTimeline } from '@/lib/server/teaching-package/whiteboard-episode/timeline';
 import { teachingPackageStageGuardFence } from '@/lib/server/teaching-package/stage-guard';
 import type { AppScene } from '@/lib/types/stage';
 import type { AppDocumentOutline, AppStage } from '@/lib/document-store/persistence-types';
 import { makeDocument, makeOutline, makeSlideScene } from '../agent-runtime/_stage-fixtures';
+import { cueRetimeScene, moveFixtureCue } from '../fixtures/whiteboard-episode/cue-retime';
 import { whiteboardEpisodeScene } from '../fixtures/whiteboard-episode/episode-scene';
 
 /**
@@ -290,8 +293,17 @@ describe('revision preconditions across the HTTP boundary', () => {
     expect((await store.getScene(STAGE, 'scene-1'))?.title).not.toBe('unbound');
   });
 
-  async function loadWhiteboard(includeQuiz = false) {
-    const { doc, lead, tail } = nativeFixture();
+  async function loadWhiteboard(includeQuiz = false, retime?: { neighbor?: boolean }) {
+    const { doc, lead: original, tail } = nativeFixture();
+    const lead = retime
+      ? cueRetimeScene(original, 'target', {
+          ...retime,
+          retainedFigures: original.content.program.steps[0]!.ops.filter(
+            ({ op }) => op === 'image',
+          ),
+        })
+      : original;
+    doc.scenes[0] = lead;
     if (includeQuiz) {
       doc.scenes.push({
         id: 'scene-quiz',
@@ -342,6 +354,75 @@ describe('revision preconditions across the HTTP boundary', () => {
       code: 'SCENE_REVISION_CONFLICT',
     });
     expect(await persistedState()).toEqual(accepted);
+  });
+
+  it('saves a measured same-run cue, reloads its window and leaves the hold and audio unchanged', async () => {
+    const { lead, tail } = await loadWhiteboard(false, {});
+    const stale = stageSceneRevs(STAGE)!;
+    const oldTiming = (await readWhiteboardDraftTiming(lead))!;
+    const old = buildWhiteboardEpisodeTimeline(lead.content, oldTiming.timeMap, {
+      actions: lead.actions,
+    });
+    const edited = moveFixtureCue(lead);
+    await store.putScene(STAGE, edited);
+
+    const saved = await store.getScene(STAGE, lead.id);
+    if (saved?.type !== 'whiteboard-episode') throw new Error('Expected the committed episode');
+    expect(saved).toEqual(edited);
+    expect(saved.actions).toEqual(lead.actions);
+    expect(await store.getScene(STAGE, tail.id)).toEqual(tail);
+    const timing = (await readWhiteboardDraftTiming(saved))!;
+    expect(timing.timeMap).toEqual(oldTiming.timeMap);
+    const { timeline, unresolvedWordCues } = buildWhiteboardEpisodeTimeline(
+      saved.content,
+      timing.timeMap,
+      { actions: saved.actions },
+    );
+    expect(timeline.entries[0]).toMatchObject({ sentenceId: 'second', startMs: 420, endMs: 1100 });
+    expect(timeline.entries[1]).toEqual(old.timeline.entries[1]);
+    expect(timeline.participation).toEqual(old.timeline.participation);
+    expect(timeline.participation).toMatchObject([
+      { actionId: 'hold', runBoundary: 1, atMs: 1100 },
+    ]);
+    expect(unresolvedWordCues).toContainEqual(
+      expect.objectContaining({
+        sentenceId: 'second',
+        reason: 'word_timing_unavailable',
+      }),
+    );
+    const accepted = await persistedState();
+    bindStageSceneRevs(STAGE, stale);
+    await expect(store.putScene(STAGE, lead)).rejects.toMatchObject({
+      status: 409,
+      code: 'SCENE_REVISION_CONFLICT',
+    });
+    expect(await persistedState()).toEqual(accepted);
+  });
+
+  it.each([
+    'across the hold',
+    'with a shifted neighbor',
+    'mixed with a visual edit',
+    'with different anchor words',
+    'as an operation reorder',
+  ] as const)('rolls back a cue save %s', async (variant) => {
+    const { lead } = await loadWhiteboard(false, {
+      neighbor: variant === 'with a shifted neighbor' || variant === 'as an operation reorder',
+    });
+    const before = await persistedState();
+    const edited =
+      variant === 'as an operation reorder'
+        ? structuredClone(lead)
+        : moveFixtureCue(lead, variant === 'across the hold' ? 'held' : 'second');
+    const ops = edited.content.program.steps[0]!.ops;
+    if (variant === 'mixed with a visual edit') Object.assign(ops[0]!, { x: 160 });
+    if (variant === 'with different anchor words') ops[0]!.cue!.text = 'line';
+    if (variant === 'as an operation reorder') [ops[0], ops[1]] = [ops[1]!, ops[0]!];
+    await expect(store.putScene(STAGE, edited)).rejects.toMatchObject({
+      status: 422,
+      code: 'WHITEBOARD_EDIT_REFUSED',
+    });
+    expect(await persistedState()).toEqual(before);
   });
 
   it('keeps unchanged native episodes and their source outline in a whole-document save', async () => {

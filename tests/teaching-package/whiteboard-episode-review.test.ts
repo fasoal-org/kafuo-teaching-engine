@@ -56,7 +56,10 @@ import {
   listScientificIssueReportsForVersion,
   persistScientificIssueReports,
 } from '@/lib/server/teaching-package/scientific-issue-reports';
-import { whiteboardEvidenceInput } from '@/lib/server/teaching-package/whiteboard-episode/rendered-evidence';
+import {
+  currentWhiteboardRenderedEvidence,
+  whiteboardEvidenceInput,
+} from '@/lib/server/teaching-package/whiteboard-episode/rendered-evidence';
 import {
   WHITEBOARD_RENDER_DEFECT,
   WHITEBOARD_RENDER_EVIDENCE_MISSING,
@@ -65,6 +68,7 @@ import type { WhiteboardAcademicReviewContext } from '@/lib/server/teaching-pack
 import { makeScene, type AppScene } from '@/lib/types/stage';
 import type { SceneOutline } from '@/lib/types/generation';
 import { makeDocument, makeOutline, makeSlideScene } from '../agent-runtime/_stage-fixtures';
+import { cueRetimeScene, moveFixtureCue } from '../fixtures/whiteboard-episode/cue-retime';
 import { ensureDocumentSchema, ensureStageMetaSchema } from './helpers';
 
 const stageId = 'whiteboard-review';
@@ -597,18 +601,19 @@ describe('native review lifecycle', () => {
 
   async function withSavedPackage(
     run: (fixture: Awaited<ReturnType<typeof seed>>) => Promise<void>,
+    cueTiming = false,
   ) {
     const db = new PGlite();
     await db.waitReady;
     try {
-      await run(await seed(db));
+      await run(await seed(db, cueTiming));
     } finally {
       vi.unstubAllEnvs();
       await db.close();
     }
   }
 
-  async function seed(db: PGlite) {
+  async function seed(db: PGlite, cueTiming: boolean) {
     const query = db.query.bind(db);
     const pool = {
       query,
@@ -635,11 +640,13 @@ describe('native review lifecycle', () => {
       validateScene: validateAppScene,
       validateStage: validateAppStage,
     });
+    const firstScene =
+      cueTiming && lead.type === 'whiteboard-episode' ? cueRetimeScene(lead, 'shared-axis') : lead;
     const doc = makeDocument(
       stageId,
       'Native lifecycle',
-      [lead, marked, quiz()],
-      reviewContext([lead, native]).outline ?? undefined,
+      [firstScene, marked, quiz()],
+      reviewContext([firstScene, native]).outline ?? undefined,
     );
     await store.saveDocument({
       ...doc,
@@ -795,58 +802,82 @@ describe('native review lifecycle', () => {
     );
   });
 
-  it('refuses an old verdict on the revision committed by a signed visual edit', async () => {
-    await withSavedPackage(
-      async ({ pool, store, command, version, beginReview, finish, capture, manifest }) => {
-        await capture();
-        await finish(await beginReview());
-        const before = (await manifest())!;
-        const candidate = await store.getScene(stageId, lead.id);
-        if (candidate?.type !== 'whiteboard-episode') throw new Error('Missing native fixture');
-        Object.assign(candidate.content.program.steps[0]!.ops[0]!, { y1: 110, y2: 110 });
-        vi.stubEnv('TEACHING_ENGINE_SERVICE_KEY', 'native-review-edit-fixture');
-        const { token } = buildEditorGrantPayload({
-          tenantId: command.tenantId,
-          versionId: command.versionId,
-          stageId,
-          capability: 'write',
-        });
-        const { handlePersistenceRequest } = await import('@/app/api/persistence/[...path]/route');
-        const response = await handlePersistenceRequest(
-          new Request(`http://localhost/api/persistence/documents/${stageId}/scenes/${lead.id}`, {
-            method: 'PUT',
-            headers: {
-              cookie: `teaching_package_grant=${encodeURIComponent(grantCookieValueForRedeem(new Headers(), token, stageId))}`,
-              'content-type': 'application/json',
-              [EXPECTED_SCENE_REVS_HEADER]: encodeSceneRevs({
-                [lead.id]: before.scenes.find(({ id }) => id === lead.id)!.rev,
-              }),
-            },
-            body: JSON.stringify(candidate),
-          }),
-          { poolFactory: () => pool as never },
-        );
-        expect(response.status).toBe(204);
-        const after = (await manifest())!;
-        expect(after.rev).toBeGreaterThan(before.rev);
-        await expect(submitForReview(pool, command)).rejects.toMatchObject({
-          code: 'PACKAGE_REVIEW_STALE',
-          details: { reviewedStageRev: before.rev, currentRev: after.rev },
-        });
+  it.each(['visual', 'cue timing'] as const)(
+    'refuses an old verdict and render capture after a signed %s edit',
+    async (kind) => {
+      await withSavedPackage(
+        async ({ pool, store, command, version, beginReview, finish, capture, manifest }) => {
+          await capture();
+          await finish(await beginReview());
+          const before = (await manifest())!;
+          const old = (await loadWhiteboardAcademicReviewSnapshot(pool, stageId))!;
+          const oldTarget = old.scenes.find(({ id }) => id === 'target')!;
+          const runtime = old.context.runtimeSha256!;
+          const historicalCapture = currentWhiteboardRenderedEvidence(
+            stageId,
+            oldTarget,
+            old.scenes,
+            runtime,
+          );
+          expect(historicalCapture).not.toBeNull();
+          const saved = await store.getScene(stageId, lead.id);
+          if (saved?.type !== 'whiteboard-episode') throw new Error('Missing native fixture');
+          const candidate = kind === 'cue timing' ? moveFixtureCue(saved) : saved;
+          if (kind === 'visual') {
+            Object.assign(candidate.content.program.steps[0]!.ops[0]!, { y1: 110, y2: 110 });
+          }
+          vi.stubEnv('TEACHING_ENGINE_SERVICE_KEY', 'native-review-edit-fixture');
+          const { token } = buildEditorGrantPayload({
+            tenantId: command.tenantId,
+            versionId: command.versionId,
+            stageId,
+            capability: 'write',
+          });
+          const { handlePersistenceRequest } =
+            await import('@/app/api/persistence/[...path]/route');
+          const response = await handlePersistenceRequest(
+            new Request(`http://localhost/api/persistence/documents/${stageId}/scenes/${lead.id}`, {
+              method: 'PUT',
+              headers: {
+                cookie: `teaching_package_grant=${encodeURIComponent(grantCookieValueForRedeem(new Headers(), token, stageId))}`,
+                'content-type': 'application/json',
+                [EXPECTED_SCENE_REVS_HEADER]: encodeSceneRevs({
+                  [lead.id]: before.scenes.find(({ id }) => id === lead.id)!.rev,
+                }),
+              },
+              body: JSON.stringify(candidate),
+            }),
+            { poolFactory: () => pool as never },
+          );
+          expect(response.status).toBe(204);
+          const after = (await manifest())!;
+          expect(after.rev).toBeGreaterThan(before.rev);
+          const current = (await loadWhiteboardAcademicReviewSnapshot(pool, stageId))!;
+          const currentTarget = current.scenes.find(({ id }) => id === 'target')!;
+          expect(currentTarget.visualValidation?.whiteboardEpisode).toEqual(historicalCapture);
+          expect(
+            currentWhiteboardRenderedEvidence(stageId, currentTarget, current.scenes, runtime),
+          ).toBeNull();
+          await expect(submitForReview(pool, command)).rejects.toMatchObject({
+            code: 'PACKAGE_REVIEW_STALE',
+            details: { reviewedStageRev: before.rev, currentRev: after.rev },
+          });
 
-        // Isolate the Approve gate from its separate submission-revision fence.
-        await pool.query(
-          "UPDATE teaching_package_versions SET status = 'in_review', submitted_stage_rev = $2 WHERE id = $1",
-          [command.versionId, after.rev],
-        );
-        await expect(approve(pool, command)).rejects.toMatchObject({
-          code: 'PACKAGE_REVIEW_STALE',
-          details: { reviewedStageRev: before.rev, currentRev: after.rev },
-        });
-        expect((await version()).status).toBe('in_review');
-      },
-    );
-  });
+          // Isolate the Approve gate from its separate submission-revision fence.
+          await pool.query(
+            "UPDATE teaching_package_versions SET status = 'in_review', submitted_stage_rev = $2 WHERE id = $1",
+            [command.versionId, after.rev],
+          );
+          await expect(approve(pool, command)).rejects.toMatchObject({
+            code: 'PACKAGE_REVIEW_STALE',
+            details: { reviewedStageRev: before.rev, currentRev: after.rev },
+          });
+          expect((await version()).status).toBe('in_review');
+        },
+        kind === 'cue timing',
+      );
+    },
+  );
 
   it('settles a predecessor warning only when a finished review matches its particular episode', async () => {
     await withSavedPackage(

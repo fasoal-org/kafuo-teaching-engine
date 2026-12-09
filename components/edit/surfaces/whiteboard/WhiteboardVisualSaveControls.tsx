@@ -3,12 +3,13 @@
 import { useState } from 'react';
 import { whiteboardVisualDelta } from '@/lib/edit/whiteboard-episode-properties';
 import {
-  commitWhiteboardVisualDraft,
+  commitWhiteboardDraft,
   isSameWhiteboardSaveTarget,
   whiteboardSaveIsAvailable,
   type WhiteboardSaveOutcome,
 } from '@/lib/edit/whiteboard-visual-save';
 import { useI18n } from '@/lib/hooks/use-i18n';
+import { whiteboardCueRetimeDelta } from './timeline/durable-cue-retime';
 import type { WhiteboardEditScene } from './whiteboard-edit-properties';
 import { useWhiteboardEditSession } from './whiteboard-edit-session';
 
@@ -37,7 +38,9 @@ export function WhiteboardVisualSaveControls({
 
   const delta = whiteboardVisualDelta(source.content, history.present);
   const draft = history.present;
-  const changed = delta.kind === 'visual' && delta.changes.length > 0;
+  const retime = delta.kind !== 'visual' && whiteboardCueRetimeDelta(source.content, draft);
+  const changed = delta.kind === 'visual' ? delta.changes.length > 0 : Boolean(retime);
+
   const status = result?.source === source ? result.status : undefined;
   const busy = status === 'saving' || status === 'reloading';
   const needsReload =
@@ -51,24 +54,24 @@ export function WhiteboardVisualSaveControls({
       ? status
       : needsReload
         ? 'stale'
-        : delta.kind !== 'visual'
+        : delta.kind !== 'visual' && !retime
           ? 'unsupported'
           : status === 'saved' && changed
             ? undefined
             : status;
 
-  async function run(kind: 'save' | 'reload') {
-    if (busy || locked || (kind === 'save' && (needsReload || !changed))) return;
+  async function run(kind: 'save' | 'save-timing' | 'reload') {
+    if (busy || locked || (kind !== 'reload' && (needsReload || !changed))) return;
     // The handle works only on this draft, and never on a newly mounted or changed draft.
     const active = () => {
       const session = useWhiteboardEditSession.getState();
       return session.saveAnchor === saveAnchor && session.history?.present === draft;
     };
-    setResult({ source: source!, status: kind === 'save' ? 'saving' : 'reloading' });
-    const outcome = await commitWhiteboardVisualDraft(
+    setResult({ source: source!, status: kind === 'reload' ? 'reloading' : 'saving' });
+    const outcome = await commitWhiteboardDraft(
       source!,
       saveAnchor!,
-      kind === 'save' ? { kind, draft } : { kind },
+      kind === 'reload' ? { kind } : { kind, draft },
       active,
     );
     if (!active()) return;
@@ -91,9 +94,13 @@ export function WhiteboardVisualSaveControls({
           type="button"
           className={actionClass}
           disabled={locked || busy || needsReload || !changed}
-          onClick={() => void run('save')}
+          onClick={() => void run(retime ? 'save-timing' : 'save')}
         >
-          {t('edit.whiteboard.saveVisual.action')}
+          {t(
+            retime
+              ? 'edit.whiteboard.saveVisual.timingAction'
+              : 'edit.whiteboard.saveVisual.action',
+          )}
         </button>
         {needsReload && (
           <button

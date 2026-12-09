@@ -504,6 +504,7 @@
       "invalid": "The board rejected these properties. Check the values and try again.",
       "saveVisual": {
         "action": "Save changes",
+        "timingAction": "Save cue timing",
         "reload": "Discard draft and reload",
         "saving": "Saving the board…",
         "reloading": "Reloading the saved board…",
@@ -512,7 +513,7 @@
         "stale": "This board has changed since you opened the draft. Your draft is still here.",
         "refused": "The server refused this change. Your draft is still here.",
         "not-durable": "Other lesson changes are still saving. Wait for them to finish and retry.",
-        "unsupported": "This draft contains sequence changes and can only be kept locally.",
+        "unsupported": "This timeline change can only be kept in the draft.",
         "unconfirmed": "The save could not be confirmed. Your draft is still here.",
         "reload-failed": "The saved board could not be reloaded. Your draft is still here."
       },

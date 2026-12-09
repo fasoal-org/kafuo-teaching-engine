@@ -2,6 +2,10 @@ import type { WhiteboardEpisodeContent } from '@openmaic/dsl';
 import { HttpDocumentStore, HttpDocumentStoreError } from '@openmaic/storage';
 import { isEqual } from 'lodash';
 
+import {
+  verifyWhiteboardCueRetime,
+  whiteboardCueRetimeDelta,
+} from '@/components/edit/surfaces/whiteboard/timeline/durable-cue-retime';
 import type { AppStage } from '@/lib/document-store/persistence-types';
 import { getDocumentStore } from '@/lib/document-store/store';
 import { validateAppScene, validateAppStage } from '@/lib/document-store/validators';
@@ -90,10 +94,10 @@ function exactSceneRevision(
     : undefined;
 }
 
-export async function commitWhiteboardVisualDraft(
+export async function commitWhiteboardDraft(
   source: NativeScene,
   anchor: WhiteboardSaveAnchor,
-  mode: { kind: 'save'; draft: WhiteboardEpisodeContent } | { kind: 'reload' },
+  mode: { kind: 'save' | 'save-timing'; draft: WhiteboardEpisodeContent } | { kind: 'reload' },
   isDraftCurrent: () => boolean,
 ): Promise<WhiteboardSaveOutcome> {
   const { stageId, sceneId, loadToken, revision } = anchor;
@@ -120,6 +124,9 @@ export async function commitWhiteboardVisualDraft(
     const delta = whiteboardVisualDelta(source.content, mode.draft);
     if (delta.kind !== 'visual' || !delta.changes.length) return { kind: 'unsupported' };
   }
+  const retime =
+    mode.kind === 'save-timing' ? whiteboardCueRetimeDelta(source.content, mode.draft) : null;
+  if (mode.kind === 'save-timing' && !retime) return { kind: 'unsupported' };
   if (
     isStageEditingLocked(stageId) ||
     isStageWritesHeld(stageId) ||
@@ -143,7 +150,20 @@ export async function commitWhiteboardVisualDraft(
       useStageStore.getState().getCurrentScene() === source &&
       revision !== undefined &&
       sceneRev(stageId, sceneId) === revision;
-    if (mode.kind === 'save' && !originalIsCurrent()) return { kind: 'stale' };
+    if (mode.kind !== 'reload' && !originalIsCurrent()) return { kind: 'stale' };
+    if (mode.kind === 'save-timing' && retime) {
+      const scenes = [...useStageStore.getState().scenes].sort(
+        (left, right) => left.order - right.order,
+      );
+      const at = scenes.indexOf(source);
+      const predecessors = scenes
+        .slice(0, at)
+        .flatMap(({ content }) => (content.type === 'whiteboard-episode' ? [content] : []));
+      const timing =
+        at >= 0 && (await verifyWhiteboardCueRetime(source, mode.draft, retime, predecessors));
+      if (!live()) return { kind: 'inactive' };
+      if (!timing) return { kind: 'unsupported' };
+    }
 
     let acceptedRevision: number | undefined;
     const documents = getDocumentStore({
@@ -182,7 +202,7 @@ export async function commitWhiteboardVisualDraft(
       }),
     });
 
-    if (mode.kind === 'save') {
+    if (mode.kind !== 'reload') {
       await documents.putScene(stageId, { ...source, content: mode.draft, updatedAt: Date.now() });
       if (!live()) return { kind: 'inactive' };
       if (
@@ -194,7 +214,7 @@ export async function commitWhiteboardVisualDraft(
       }
     }
 
-    const failed = mode.kind === 'save' ? 'unconfirmed' : 'reload-failed';
+    const failed = mode.kind === 'reload' ? 'reload-failed' : 'unconfirmed';
     const before = exactSceneRevision(await fetchSceneRevisions(stageId), sceneId);
     if (!live()) return { kind: 'inactive' };
     if (before === undefined || (acceptedRevision !== undefined && before !== acceptedRevision)) {
@@ -207,19 +227,19 @@ export async function commitWhiteboardVisualDraft(
     if (
       after !== before ||
       !isStageDocumentDurable(stageId) ||
-      (mode.kind === 'save' && !originalIsCurrent()) ||
+      (mode.kind !== 'reload' && !originalIsCurrent()) ||
       scene?.type !== 'whiteboard-episode' ||
       scene.stageId !== stageId ||
       scene.id !== sceneId ||
       !validateAppScene(scene).valid ||
-      (mode.kind === 'save' && !isEqual(scene.content, mode.draft))
+      (mode.kind !== 'reload' && !isEqual(scene.content, mode.draft))
     ) {
       return { kind: failed };
     }
 
     const applied = replaceSceneFromServer(stageId, scene, after);
     if (applied?.type !== 'whiteboard-episode') return { kind: failed };
-    return { kind: mode.kind === 'save' ? 'saved' : 'reloaded', scene: applied };
+    return { kind: mode.kind === 'reload' ? 'reloaded' : 'saved', scene: applied };
   } catch (error) {
     if (!handle.isCurrent() || !current()) return { kind: 'inactive' };
     if (mode.kind === 'reload') return { kind: 'reload-failed' };
