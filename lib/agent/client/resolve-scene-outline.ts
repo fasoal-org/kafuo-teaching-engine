@@ -20,7 +20,9 @@ export function resolveSceneOutline(scene: Scene, outlines: SceneOutline[]): Sce
   return (
     matched ?? {
       id: scene.id,
-      type: scene.type,
+      // WB-C04: passed through as stored. `SceneOutline` has no `whiteboard-episode` type
+      // until the planner gains episodes (WB-PL01); a native scene keeps its own type here.
+      type: scene.type as SceneOutline['type'],
       title: scene.title,
       description: '',
       keyPoints: [],

@@ -84,7 +84,18 @@ export interface ReviewSlide {
   board?: string[];
   /** A bank quiz cannot be regenerated (`BANK_QUIZ_NOT_REGENERABLE`). */
   bankQuiz: boolean;
+  /**
+   * WB-C04: set when the scene's content is a format this review does not read yet (a
+   * whiteboard episode, until its review input exists). The scene is reported, not
+   * dropped: its empty visible text means "unread", not "shows nothing". Absent on every
+   * other scene, so their review input and digests are unchanged.
+   */
+  notYetSupported?: string;
 }
+
+/** WB-C04: why a whiteboard episode's content is absent from its review slide. */
+export const REVIEW_WHITEBOARD_EPISODE_NOT_YET_SUPPORTED =
+  'whiteboard episode content is not yet supported by the package review: its board program is not read';
 
 /** The reviewer's prefix of a guide answer line. */
 export const REVIEW_GUIDE_ANSWER_PREFIX = 'إجابة دليل المعلم';
@@ -290,6 +301,7 @@ export function sceneToReviewSlide(scene: AppScene): ReviewSlide {
   const visible: string[] = [];
   let questions: ReviewQuizQuestion[] | undefined;
   let visuals: string[] = [];
+  let notYetSupported: string | undefined;
   if (content?.type === 'slide') {
     const canvas = content.canvas as { elements?: CanvasElement[] } | undefined;
     for (const element of canvas?.elements ?? []) {
@@ -311,6 +323,9 @@ export function sceneToReviewSlide(scene: AppScene): ReviewSlide {
         explanation: typeof question.analysis === 'string' ? stripTags(question.analysis) : null,
       }),
     );
+  } else if (content?.type === 'whiteboard-episode') {
+    // WB-C04: reported as unread until the episode's own review input exists.
+    notYetSupported = REVIEW_WHITEBOARD_EPISODE_NOT_YET_SUPPORTED;
   }
   const narration = (scene.actions ?? [])
     .map((action) => action as { type?: unknown; text?: unknown })
@@ -347,6 +362,7 @@ export function sceneToReviewSlide(scene: AppScene): ReviewSlide {
     ...(visuals.length > 0 ? { visuals } : {}),
     ...(boardText ? { board: boardText.split('\n') } : {}),
     bankQuiz: isBankQuizScene(scene as never),
+    ...(notYetSupported ? { notYetSupported } : {}),
   };
 }
 

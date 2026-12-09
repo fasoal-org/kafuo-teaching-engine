@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import { createDefaultContent } from '@/lib/api/stage-api-defaults';
 import { createSceneAPI } from '@/lib/api/stage-api-scene';
 import type { StageStore } from '@/lib/api/stage-api-types';
 import type { Scene, Stage, StageMode } from '@/lib/types/stage';
@@ -86,5 +87,27 @@ describe('stage api scene.create — Content Unit binding reaches the store', ()
     const r = api.create({ type: 'slide', title: 'T' });
     expect(r.success).toBe(true);
     expect('sourceContentUnitIds' in scenes()[0]!).toBe(false);
+  });
+});
+
+describe('stage api default content — whiteboard episode (WB-C04)', () => {
+  it('has no default board program: refused explicitly, never invented', () => {
+    expect(() => createDefaultContent('whiteboard-episode')).toThrow(
+      'Scene type "whiteboard-episode" has no default content: not yet supported',
+    );
+    const { api, scenes } = mockStore();
+    const r = api.create({ type: 'whiteboard-episode', title: 'T' });
+    expect(r).toEqual({
+      success: false,
+      error: 'Error: Scene type "whiteboard-episode" has no default content: not yet supported',
+    });
+    expect(scenes()).toHaveLength(0);
+  });
+
+  it('keeps the four existing defaults', () => {
+    expect(createDefaultContent('quiz')).toEqual({ type: 'quiz', questions: [] });
+    expect(createDefaultContent('interactive')).toEqual({ type: 'interactive', url: '' });
+    expect(createDefaultContent('pbl')).toEqual({ type: 'pbl' });
+    expect(createDefaultContent('slide').type).toBe('slide');
   });
 });

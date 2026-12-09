@@ -3,17 +3,18 @@
 // The universal lesson skeleton (Stage / Scene / SceneContent / Whiteboard /
 // VideoManifest / SlideContent / QuizContent / …) now lives in `@openmaic/dsl` and
 // is re-exported below. `Scene` is generic there: the contract owns the
-// structure and all four persisted content kinds, while richer interactive
+// structure and all five persisted content kinds, while richer interactive
 // widget payloads and PBL learner/runtime state are composed in here.
 //
 // `Scene` is re-exported as an alias of the app's fully-instantiated
 // `Scene<Action, AppSceneContent>`, so existing `import { Scene }` callers keep
-// the same semantics (actions are `Action[]`, content spans all four kinds).
+// the same semantics (actions are `Action[]`, content spans all five kinds).
 import type {
   InteractiveContent as DslInteractiveContent,
   PBLContent as DslPBLContent,
   Scene as DslScene,
   SceneContent as DslSceneContent,
+  WhiteboardEpisodeContent as DslWhiteboardEpisodeContent,
 } from '@openmaic/dsl';
 import type { Action } from '@/lib/types/action';
 import type { WidgetConfig } from '@/lib/types/widgets';
@@ -104,7 +105,8 @@ export type QuizQuestionType = import('@openmaic/dsl').QuizQuestion['type'];
 
 // The contract's compatibility-default `SceneContent` is slide | quiz. Reach it
 // under a distinct name; the contract-owned interactive and PBL shapes are
-// widened below before composing the app's full four-way union.
+// widened below, and the whiteboard episode added, before composing the app's
+// full five-way union.
 export type { SceneContent as SceneContentBase } from '@openmaic/dsl';
 
 // The raw, generic contract Scene is reachable under a distinct name for
@@ -132,16 +134,28 @@ export type PBLContent = DslPBLContent & {
 };
 
 /**
- * The app's full scene-content union: the contract's universal kinds plus the
- * app-widened feature kinds. This is what `@/lib/types/stage` callers have
- * always known as `SceneContent` (all four cases).
+ * Whiteboard episode content (WB-C02 / WB-C04, TC-01 route A): one episode of
+ * Whiteboard-Only teaching, carrying a board program. Contract-owned, composed
+ * here unchanged. A learner read refuses it until the per-episode projection
+ * exists (`learner-quiz-delivery.ts`).
  */
-export type AppSceneContent = DslSceneContent | InteractiveContent | PBLContent;
+export type WhiteboardEpisodeContent = DslWhiteboardEpisodeContent;
 
 /**
- * The app's `SceneContent` — the full four-way union. Overrides the contract's
+ * The app's full scene-content union: the contract's universal kinds plus the
+ * app-widened feature kinds and the whiteboard episode. This is what
+ * `@/lib/types/stage` callers know as `SceneContent` (all five cases).
+ */
+export type AppSceneContent =
+  | DslSceneContent
+  | InteractiveContent
+  | PBLContent
+  | WhiteboardEpisodeContent;
+
+/**
+ * The app's `SceneContent` — the full five-way union. Overrides the contract's
  * narrower `SceneContentBase` (slide | quiz) so call sites that switch on all
- * four `content.type` cases keep compiling.
+ * five `content.type` cases keep compiling.
  */
 export type SceneContent = AppSceneContent;
 
@@ -151,7 +165,7 @@ export type SceneContent = AppSceneContent;
  *
  * Aliased as `Scene` so existing `import { Scene } from '@/lib/types/stage'`
  * callers keep their original semantics (actions are `Action[]`, content spans
- * all four kinds).
+ * all five kinds).
  */
 export type AppScene = DslScene<Action, SceneContent> & {
   /**
@@ -389,7 +403,7 @@ export interface SceneGenerationIssue {
  * `Partial<AppScene>` is unusable here: `AppScene` is a discriminated union, and
  * `Partial<>` *distributes* over it into a union of per-kind partials
  * (`Partial<SlideScene> | Partial<QuizScene> | …`). A generic patch such as
- * `{ content }`, where `content: SceneContent` spans all four kinds, then matches
+ * `{ content }`, where `content: SceneContent` spans all five kinds, then matches
  * none of those members. `ScenePatch` is a single (non-distributive) object type
  * that keeps `type` and `content` as independently-optional wide unions, which is
  * exactly what a shallow-merge patch needs.

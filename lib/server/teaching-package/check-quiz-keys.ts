@@ -54,7 +54,7 @@ import {
 } from '@/lib/server/teaching-package/book-fact-coverage';
 import type { SceneOutline } from '@/lib/types/generation';
 import type { KafuoBookStructure, KafuoTeacherGuideAnswer } from '@/lib/types/teaching-package';
-import type { QuizQuestion } from '@/lib/types/stage';
+import type { QuizQuestion, SceneType } from '@/lib/types/stage';
 import { isTypedQuestionType } from '@/lib/delivery/interactive-compatibility';
 import {
   answerKeysOfQuestion,
@@ -230,14 +230,18 @@ export function keyedQuestionCount(
   return Math.min(planned, references.length);
 }
 
-/** A check quiz the question bank imports: a quiz at the check stage, never an attempt. */
+/**
+ * A check quiz the question bank imports: a quiz at the check stage, never an attempt.
+ * WB-C04: also called with a stored Scene, whose type may be `whiteboard-episode` (never a
+ * check quiz); the answer for every other type is unchanged.
+ */
 export function isBankedCheckQuiz(
-  outline: Pick<SceneOutline, 'id' | 'type' | 'teachingStage'>,
+  outline: Pick<SceneOutline, 'id' | 'teachingStage'> & { type: SceneOutline['type'] | SceneType },
 ): boolean {
   return (
     outline.type === 'quiz' &&
     outline.teachingStage?.key === CHECK_QUIZ_STAGE &&
-    !isAttemptOutline(outline)
+    !isAttemptOutline({ id: outline.id, type: outline.type })
   );
 }
 

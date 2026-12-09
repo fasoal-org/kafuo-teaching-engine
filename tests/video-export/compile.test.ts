@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { MAX_VIDEO_WAIT_MS } from '@/lib/choreography';
-import { compileVideoTimeline, emitManifest, VideoTimelineCompileError } from '@/lib/video-export';
+import {
+  compileVideoTimeline,
+  emitManifest,
+  VideoTimelineCompileError,
+  VideoTimelineSchema,
+  type CompilerScene,
+} from '@/lib/video-export';
+import { WHITEBOARD_EPISODE_EXPORT_NOT_YET_SUPPORTED } from '@/lib/video-export/compile';
+import { whiteboardEpisodeContent } from '../fixtures/whiteboard-episode/episode-scene';
 import {
   NO_ASSETS,
   NO_PROBE,
@@ -145,6 +153,46 @@ describe('compileVideoTimeline — degradation & edges', () => {
         { timing: NO_PROBE, assets: NO_ASSETS },
       ),
     ).toThrow(VideoTimelineCompileError);
+  });
+
+  it('WB-C04: reports a whiteboard episode as not yet supported, never drops it', () => {
+    const episode = {
+      id: 'ep',
+      stageId: 'stage',
+      title: 'Episode',
+      order: 1,
+      type: 'whiteboard-episode',
+      content: whiteboardEpisodeContent('stage'),
+      actions: [speech('n', 'نكتب المعادلة الأولى.')],
+    } as unknown as CompilerScene;
+    const ir = compileVideoTimeline(
+      { stage: { id: 'stg', name: 'x' }, scenes: [slide('s', [speech('a', 'hi')]), episode] },
+      { timing: stubProbe({ a: 1000, n: 1500 }), assets: NO_ASSETS },
+    );
+    expect(VideoTimelineSchema.safeParse(ir).success).toBe(true);
+    expect(ir.scenes.map((scene) => [scene.id, scene.type, scene.supported])).toEqual([
+      ['s', 'slide', true],
+      ['ep', 'whiteboard-episode', false],
+    ]);
+    const exported = ir.scenes[1]!;
+    expect(exported.base).toEqual({
+      kind: 'placeholder',
+      reason: WHITEBOARD_EPISODE_EXPORT_NOT_YET_SUPPORTED,
+    });
+    expect(exported.markers[0]).toMatchObject({
+      kind: 'unsupported-scene',
+      note: WHITEBOARD_EPISODE_EXPORT_NOT_YET_SUPPORTED,
+    });
+    expect(ir.diagnostics).toContainEqual({
+      severity: 'warn',
+      code: 'unsupported-scene',
+      sceneId: 'ep',
+      message: `Scene "Episode" (whiteboard-episode) is not rendered: ${WHITEBOARD_EPISODE_EXPORT_NOT_YET_SUPPORTED}`,
+    });
+    // The slide beside it is exported as before.
+    expect(
+      ir.diagnostics.filter((d) => d.sceneId === 's' && d.code === 'unsupported-scene'),
+    ).toEqual([]);
   });
 });
 

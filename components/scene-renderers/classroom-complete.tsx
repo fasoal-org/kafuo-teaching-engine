@@ -23,6 +23,8 @@ const SCENE_TYPE_ICONS: Record<SceneType, typeof FileText> = {
   quiz: HelpCircle,
   interactive: Gamepad2,
   pbl: Puzzle,
+  // WB-C04: the slide icon, reused. Not in TYPE_ORDER: the trail has no label for it yet.
+  'whiteboard-episode': FileText,
 };
 
 const TYPE_ORDER: SceneType[] = ['slide', 'quiz', 'interactive', 'pbl'];

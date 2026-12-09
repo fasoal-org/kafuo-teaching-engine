@@ -28,6 +28,10 @@ import type { AppScene } from '@/lib/types/stage';
 
 import { makeDocument, makeSlideScene } from '../agent-runtime/_stage-fixtures';
 import { lesson336StoredLegacyBoards } from '../fixtures/whiteboard-expandable/lesson-336-stored-legacy-boards';
+import {
+  whiteboardEpisodeContent,
+  whiteboardEpisodeScene,
+} from '../fixtures/whiteboard-episode/episode-scene';
 
 interface BoundaryCase {
   name: string;
@@ -409,6 +413,53 @@ describe('the document write boundary: canonical wb_refer and groupId', () => {
         expect(JSON.stringify(stored)).not.toMatch(/groupId|wb_refer/);
       }
       vi.restoreAllMocks();
+    });
+
+    // WB-C04 (TC-01 route A): the write boundary reads a whiteboard episode with the DSL's
+    // board program contract, as it reads a slide or a quiz.
+    it('a whiteboard episode scene is accepted and read back identical (WB-C04)', async () => {
+      await resetToBaseline();
+      const episode = whiteboardEpisodeScene('episode-1', STAGE, 2);
+      expect(validateAppScene(episode)).toEqual({ valid: true });
+      expect(await write([episode])).toEqual([{ ok: true, where: '' }]);
+      const { stored, served } = await readBack(['episode-1']);
+      expect(stored).toEqual([episode]);
+      expect(served).toEqual([episode]);
+      expect(canonicalJson(stored)).toBe(canonicalJson([episode]));
+    });
+
+    it('a whiteboard episode that breaks the contract is refused at its op (WB-C04)', async () => {
+      await resetToBaseline();
+      const episode = whiteboardEpisodeScene('episode-1', STAGE, 2);
+      const broken = {
+        ...episode,
+        content: {
+          ...whiteboardEpisodeContent(STAGE),
+          program: {
+            ...whiteboardEpisodeContent(STAGE).program,
+            steps: [
+              {
+                ...whiteboardEpisodeContent(STAGE).program.steps[0]!,
+                ops: [{ op: 'write', id: 't', x: 0, y: 0, text: 'x', color: 'purple' }],
+              },
+            ],
+          },
+        },
+      } as unknown as AppScene;
+      const place = '/content/program/steps/0/ops/0';
+      expect(validateAppScene(broken)).toEqual({
+        valid: false,
+        errors: [{ path: place, message: 'color purple is not one of ink/blue/red/green/gray' }],
+      });
+      const [outcome] = await write([broken]);
+      expect(outcome!.ok).toBe(false);
+      if (overHttp) {
+        expect(outcome).toMatchObject({ status: 400, code: 'VALIDATION_FAILED' });
+        expect(outcome!.where.split(' ')).toEqual([place]);
+      } else {
+        expect(outcome!.where).toContain(`${place}: `);
+      }
+      expect((await readBack([SCENE])).stored).toEqual([BASELINE()]);
     });
   });
 });

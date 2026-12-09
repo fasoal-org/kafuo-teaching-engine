@@ -28,6 +28,14 @@ interface SceneLike {
 
 const MEDIA_PATH = /\/api\/classroom-media\/([^/?#]+)\/(media\/[^?#]+)/;
 
+/**
+ * WB-C04: the reason a whiteboard episode is reported, not skipped. The gate does not
+ * read a board program's images yet, so the scene is `unresolved` (fail closed) until it
+ * does.
+ */
+export const WHITEBOARD_EPISODE_NOT_YET_SUPPORTED =
+  'whiteboard episode content is not yet supported by the visual compliance screen: its images are not read';
+
 /** The bytes behind an image `src`, when this server can read them. */
 export async function bytesOfSource(
   src: string,
@@ -55,6 +63,15 @@ export async function collectStageVisualFindings(
   const screen = options.screen ?? screenVisualWithDefaults;
   const findings: StageVisualFinding[] = [];
   for (const scene of scenes) {
+    if (scene.type === 'whiteboard-episode') {
+      findings.push({
+        sceneId: scene.id,
+        elementId: '',
+        verdict: 'unresolved',
+        reason: WHITEBOARD_EPISODE_NOT_YET_SUPPORTED,
+      });
+      continue;
+    }
     if (scene.type !== 'slide') continue;
     const elements =
       (scene.content as { canvas?: { elements?: Array<Record<string, unknown>> } })?.canvas

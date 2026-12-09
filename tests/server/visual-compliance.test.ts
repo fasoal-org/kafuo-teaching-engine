@@ -20,8 +20,12 @@ import {
   applyImagePromptPolicy,
   resolveImageTextPolicy,
 } from '@/lib/server/visual-compliance/prompt-policy';
-import { collectStageVisualFindings } from '@/lib/server/visual-compliance/stage-gate';
+import {
+  WHITEBOARD_EPISODE_NOT_YET_SUPPORTED,
+  collectStageVisualFindings,
+} from '@/lib/server/visual-compliance/stage-gate';
 import { dropUnmappedMediaPlaceholders } from '@/lib/server/classroom-media-generation';
+import { whiteboardEpisodeScene } from '../fixtures/whiteboard-episode/episode-scene';
 
 const BYTES = Buffer.from('not-really-a-png');
 const vision = (
@@ -200,6 +204,35 @@ describe('delivery boundary and gates (T-09, T-15)', () => {
     expect(
       await collectStageVisualFindings([scene('https://cdn.example/x.png')], { screen: approve }),
     ).toEqual([expect.objectContaining({ verdict: 'unresolved' })]);
+  });
+
+  it('WB-C04: the gate reports a whiteboard episode as not yet supported (fail closed), never skips it', async () => {
+    const approve = vi.fn(async () => ({ verdict: 'approved' }) as never);
+    const episode = whiteboardEpisodeScene('ep', 'st', 2);
+    expect(
+      await collectStageVisualFindings([scene(fine), episode, { ...scene(fine), id: 's2' }], {
+        screen: approve,
+      }),
+    ).toEqual([
+      {
+        sceneId: 'ep',
+        elementId: '',
+        verdict: 'unresolved',
+        reason: WHITEBOARD_EPISODE_NOT_YET_SUPPORTED,
+      },
+    ]);
+    // Its images are not read, so none is screened; the two slides are screened as before.
+    expect(approve).toHaveBeenCalledTimes(2);
+    // Interactive and PBL scenes carry no screened image and stay skipped, as before.
+    expect(
+      await collectStageVisualFindings(
+        [
+          { id: 'i', type: 'interactive', content: { type: 'interactive', html: '<p/>' } },
+          { id: 'p', type: 'pbl', content: { type: 'pbl' } },
+        ],
+        { screen: approve },
+      ),
+    ).toEqual([]);
   });
 
   it('drops an unmapped generated-media placeholder instead of leaving a skeleton', () => {

@@ -6,15 +6,21 @@
  * review input (`reviewInputDigest`, A-34b). Since the review of 7d7dddc6 the slide digest
  * is the edit rule: any change but geometry and narration audio.
  */
+import { createHash } from 'node:crypto';
+
 import { PGlite } from '@electric-sql/pglite';
 import { describe, expect, it } from 'vitest';
 
 import {
+  REVIEW_WHITEBOARD_EPISODE_NOT_YET_SUPPORTED,
   canonicalJson,
   sceneEditDigest,
+  sceneToReviewSlide,
   reviewInputDigest,
+  slideInputDigest,
 } from '@/lib/server/teaching-package/package-review-input';
 import type { AppScene } from '@/lib/types/stage';
+import { whiteboardEpisodeScene } from '../fixtures/whiteboard-episode/episode-scene';
 
 describe('a slide digest is blind to key order', () => {
   it('written, read back from JSONB, and voiced in memory: one digest', async () => {
@@ -103,5 +109,56 @@ describe('a slide digest is blind to key order', () => {
       '{"a":{"d":[2,{"y":0,"z":1}]},"b":1}',
     );
     expect(canonicalJson([3, 1, 2])).toBe('[3,1,2]');
+  });
+});
+
+describe('WB-C04: the review reports a whiteboard episode as not yet supported', () => {
+  const slide = {
+    id: 's1',
+    order: 1,
+    title: 'شريحة',
+    content: { type: 'slide', canvas: { elements: [] } },
+    actions: [{ id: 'a', type: 'speech', text: 'شرح' }],
+  } as unknown as AppScene;
+
+  it('keeps the episode in the review input, marked unread, with its narration', () => {
+    expect(sceneToReviewSlide(whiteboardEpisodeScene('ep', 'st', 2))).toEqual({
+      id: 'ep',
+      order: 2,
+      title: 'Episode 1',
+      sceneType: 'whiteboard-episode',
+      contentRole: null,
+      citedUnitIds: [],
+      visibleText: '',
+      narration: 'نكتب المعادلة الأولى.',
+      bankQuiz: false,
+      notYetSupported: REVIEW_WHITEBOARD_EPISODE_NOT_YET_SUPPORTED,
+    });
+  });
+
+  it('leaves every other scene’s review slide without the field', () => {
+    expect(sceneToReviewSlide(slide)).toEqual({
+      id: 's1',
+      order: 1,
+      title: 'شريحة',
+      sceneType: 'slide',
+      contentRole: null,
+      citedUnitIds: [],
+      visibleText: '',
+      narration: 'شرح',
+      bankQuiz: false,
+    });
+  });
+
+  it('counts the episode in the stage digest, marker included', () => {
+    const episode = whiteboardEpisodeScene('ep', 'st', 2);
+    expect(reviewInputDigest([slide, episode])).not.toBe(reviewInputDigest([slide]));
+    // The marker is part of the episode's review input, so it is part of its digest.
+    const { notYetSupported: _marker, order: _order, ...unmarked } = sceneToReviewSlide(episode);
+    const unmarkedDigest = createHash('sha256')
+      .update(canonicalJson(unmarked))
+      .digest('base64url')
+      .slice(0, 22);
+    expect(slideInputDigest(episode)).not.toBe(unmarkedDigest);
   });
 });

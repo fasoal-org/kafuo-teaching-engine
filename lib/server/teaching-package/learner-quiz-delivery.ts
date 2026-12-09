@@ -6,6 +6,10 @@
  * `{ type, questions: [{ id, type, question, options: [{ label, value }],
  * points }] }`. Answer keys (`answer`), explanations (`analysis`), rubrics
  * (`commentPrompt`), `hasAnswer` and any field added later are withheld.
+ *
+ * WB-C04: a whiteboard episode is refused on a LEARNER read until its per-episode
+ * projection exists (WB-DL01): the scene is rebuilt through an allowlist that keeps
+ * its identity and place and nothing it teaches ({@link WHITEBOARD_EPISODE_LEARNER_REFUSAL}).
  */
 import { isActivityAction, learnerActivityAction } from '@/lib/delivery/interactive-compatibility';
 
@@ -44,14 +48,53 @@ export function isQuizContent(value: unknown): value is Record<string, unknown> 
   return isRecord(value) && value.type === 'quiz' && Array.isArray(value.questions);
 }
 
+// --------------------------------------------------------------------------
+// WB-C04: the whiteboard episode is refused on a learner read
+// --------------------------------------------------------------------------
+
+/**
+ * What a LEARNER grant reads as the content of a whiteboard episode until the
+ * per-episode learner projection exists (WB-DL01, which replaces this refusal): no
+ * board program, no episode, step, sentence or object id, no narration, no media.
+ */
+export const WHITEBOARD_EPISODE_LEARNER_REFUSAL = Object.freeze({
+  type: 'whiteboard-episode',
+  unavailable: 'not_yet_supported',
+} as const);
+
+/** What a refused episode scene keeps: its identity and its place, nothing it teaches. */
+const REFUSED_EPISODE_SCENE_FIELDS = ['id', 'stageId', 'type', 'title', 'order'] as const;
+
+/** A whiteboard episode scene, or its content, anywhere in a delivered payload. */
+function isWhiteboardEpisode(value: Record<string, unknown>): boolean {
+  return (
+    value.type === 'whiteboard-episode' ||
+    (isRecord(value.content) && value.content.type === 'whiteboard-episode')
+  );
+}
+
+function refusedWhiteboardEpisode(value: Record<string, unknown>): Record<string, unknown> {
+  // Content alone (no scene around it): the refusal is the whole answer.
+  if (!('content' in value)) return { ...WHITEBOARD_EPISODE_LEARNER_REFUSAL };
+  const scene: Record<string, unknown> = {};
+  for (const field of REFUSED_EPISODE_SCENE_FIELDS) {
+    if (field in value) scene[field] = value[field];
+  }
+  scene.content = { ...WHITEBOARD_EPISODE_LEARNER_REFUSAL };
+  return scene;
+}
+
 /**
  * Deep-copies [payload], replacing every quiz content object (`{ type: 'quiz',
- * questions }`) with its learner projection. Works on any documents GET shape —
- * a whole document, a single scene, or anything nesting them.
+ * questions }`) with its learner projection and every whiteboard episode with its
+ * refusal. Works on any documents GET shape — a whole document, a single scene, or
+ * anything nesting them.
  */
 export function sanitizeLearnerDelivery(payload: unknown): unknown {
   if (Array.isArray(payload)) return payload.map(sanitizeLearnerDelivery);
   if (!isRecord(payload)) return payload;
+  // WB-C04: before anything else, so nothing of the episode is copied.
+  if (isWhiteboardEpisode(payload)) return refusedWhiteboardEpisode(payload);
   // GTP DG5-WP4: an in-slide activity's key and full explanation never reach a learner,
   // whatever the client declares (allowlist, like quiz content).
   if (isActivityAction(payload)) return learnerActivityAction(payload);
