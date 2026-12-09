@@ -1,0 +1,400 @@
+import { createHash } from 'node:crypto';
+
+import { isWhiteboardEpisodeContent } from '@openmaic/dsl';
+import { readStageFreshnessManifest } from '@openmaic/storage';
+import {
+  nodePostgresTransaction,
+  type ConnectableQueryable,
+} from '@openmaic/storage/server/reference';
+import {
+  parseWhiteboardHostMessage,
+  parseWhiteboardRuntimeMessage,
+  whiteboardHostMessage,
+  type WhiteboardBridgeEpisode,
+} from '@/packages/@openmaic/whiteboard-runtime/src/host-protocol';
+
+import { isDevelopmentTeachingModel } from '@/lib/server/teaching-package/book-coverage';
+import type { VerifiedEditorGrant } from '@/lib/server/teaching-package/editor-grant';
+import { TeachingPackageError } from '@/lib/server/teaching-package/errors';
+import { TEACHING_PACKAGE_STAGE_OWNER } from '@/lib/server/teaching-package/owner';
+import { readStageScenesOn } from '@/lib/server/teaching-package/package-review-freshness';
+import { canonicalJson } from '@/lib/server/teaching-package/package-review-input';
+import { assertStageWritable } from '@/lib/server/teaching-package/stage-guard';
+import type { AppScene, SceneWhiteboardRenderedEvidence } from '@/lib/types/stage';
+import {
+  MAX_WHITEBOARD_EVIDENCE_BYTES,
+  whiteboardEvidenceDeliveryDigest,
+  type WhiteboardEvidenceCaptureBody,
+  type WhiteboardEvidenceReply,
+} from '@/lib/whiteboard/whiteboard-evidence-capture';
+
+const RUNTIME_HASH = /^[0-9a-f]{64}$/;
+const DELIVERY_DIGEST = /^sha256:[0-9a-f]{64}$/;
+
+function revision(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
+function invalid(message: string): TeachingPackageError {
+  return new TeachingPackageError('INVALID_REQUEST', message);
+}
+
+function stale(): TeachingPackageError {
+  return new TeachingPackageError(
+    'STALE_STATE',
+    'The rendered whiteboard input changed. Reload its authoring preview.',
+  );
+}
+
+/** The production pin is from the same built artifact embedded in the preview. */
+export async function whiteboardEvidenceRuntimeHash(): Promise<string> {
+  const { RUNTIME_DOCUMENT_SHA256 } =
+    await import('@/packages/@openmaic/whiteboard-runtime/scripts/build-document.mjs');
+  return RUNTIME_DOCUMENT_SHA256;
+}
+
+/** Apply the wire-byte bound while reading, including requests without Content-Length. */
+export async function readWhiteboardEvidenceCapture(
+  request: Request,
+): Promise<WhiteboardEvidenceCaptureBody> {
+  const stream = request.body?.getReader();
+  if (!stream) throw invalid('Rendered evidence is required');
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  let bytes = 0;
+  let body = '';
+  try {
+    for (;;) {
+      const chunk = await stream.read();
+      if (chunk.done) break;
+      bytes += chunk.value.byteLength;
+      if (bytes > MAX_WHITEBOARD_EVIDENCE_BYTES) {
+        await stream.cancel().catch(() => {});
+        throw invalid('The rendered evidence is too large');
+      }
+      body += decoder.decode(chunk.value, { stream: true });
+    }
+    body += decoder.decode();
+  } catch (error) {
+    if (error instanceof TeachingPackageError) throw error;
+    throw invalid('The rendered evidence could not be read');
+  } finally {
+    stream.releaseLock();
+  }
+  let raw: unknown;
+  try {
+    raw = JSON.parse(body);
+  } catch {
+    throw invalid('The rendered evidence is not JSON');
+  }
+  return parseWhiteboardEvidenceCapture(raw);
+}
+
+export function parseWhiteboardEvidenceCapture(raw: unknown): WhiteboardEvidenceCaptureBody {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw))
+    throw invalid('The evidence must be an object');
+  const fields = Object.keys(raw);
+  if (
+    fields.length !== 5 ||
+    fields.some(
+      (field) =>
+        !['stageRev', 'sceneRev', 'runtimeSha256', 'deliveryDigest', 'evidence'].includes(field),
+    )
+  ) {
+    throw invalid('The evidence capture has unexpected fields');
+  }
+  const { stageRev, sceneRev, runtimeSha256, deliveryDigest, evidence } = raw as Record<
+    string,
+    unknown
+  >;
+  if (
+    !revision(stageRev) ||
+    !revision(sceneRev) ||
+    typeof runtimeSha256 !== 'string' ||
+    !RUNTIME_HASH.test(runtimeSha256) ||
+    typeof deliveryDigest !== 'string' ||
+    !DELIVERY_DIGEST.test(deliveryDigest)
+  ) {
+    throw invalid('The evidence must include the rendered input, runtime and revisions');
+  }
+  const parsed = parseWhiteboardRuntimeMessage(evidence);
+  if (parsed?.kind !== 'evidence') throw invalid('The runtime evidence is invalid');
+  return { stageRev, sceneRev, runtimeSha256, deliveryDigest, evidence: parsed };
+}
+
+interface EvidenceInput {
+  /** Exact C1 prefix in authored order, including the target. */
+  readonly prefix: readonly {
+    id: string;
+    content: Extract<AppScene['content'], { type: 'whiteboard-episode' }>;
+  }[];
+  readonly inputDigest: string;
+  /** The same normalized load the actual runtime receives. */
+  readonly delivery: readonly WhiteboardBridgeEpisode[];
+}
+
+export function whiteboardEvidenceInput(
+  stageId: string,
+  sceneId: string,
+  scenes: readonly AppScene[],
+  runtimeSha256: string,
+): EvidenceInput | null {
+  const ordered = [...scenes].sort(
+    (left, right) =>
+      left.order - right.order || (left.id < right.id ? -1 : left.id > right.id ? 1 : 0),
+  );
+  const at = ordered.findIndex(({ id }) => id === sceneId);
+  if (at < 0 || ordered[at]?.type !== 'whiteboard-episode') return null;
+  const prefix = [];
+  for (const scene of ordered.slice(0, at + 1)) {
+    if (scene.stageId !== stageId) return null;
+    if (scene.type === 'quiz' && scene.content.type === 'quiz') continue;
+    if (
+      scene.type !== 'whiteboard-episode' ||
+      !isWhiteboardEpisodeContent(scene.content) ||
+      scene.content.program.episodeId !== scene.outlineId
+    )
+      return null;
+    prefix.push({ id: scene.id, content: scene.content });
+  }
+  const load = parseWhiteboardHostMessage(
+    whiteboardHostMessage('load', {
+      episodes: prefix.map(({ content }) => ({
+        episodeId: content.program.episodeId,
+        program: content.program,
+      })),
+    }),
+  );
+  if (load?.kind !== 'load') return null;
+  const inputDigest = createHash('sha256')
+    .update(
+      canonicalJson({
+        kind: 'whiteboard-rendered-evidence-v1',
+        stageId,
+        sceneId,
+        runtimeSha256,
+        prefix,
+      }),
+    )
+    .digest('hex');
+  return { prefix, inputDigest, delivery: load.episodes };
+}
+
+export function currentWhiteboardRenderedEvidence(
+  stageId: string,
+  scene: AppScene,
+  scenes: readonly AppScene[],
+  runtimeSha256: string,
+): SceneWhiteboardRenderedEvidence | null {
+  const record = scene.visualValidation?.whiteboardEpisode;
+  if (!record || record.runtimeSha256 !== runtimeSha256) return null;
+  const input = whiteboardEvidenceInput(stageId, scene.id, scenes, runtimeSha256);
+  return input?.inputDigest === record.inputDigest ? record : null;
+}
+
+function assertUniqueIds(rows: readonly { id: string }[]): void {
+  if (new Set(rows.map(({ id }) => id)).size !== rows.length) {
+    throw invalid('The rendered state has duplicate object IDs');
+  }
+}
+
+/** Match compiled evidence to the target and every authored step it could have replayed. */
+function checkedEvidence(input: EvidenceInput, evidence: WhiteboardEvidenceReply) {
+  const { prefix } = input;
+  const target = prefix.at(-1)!.content.program;
+  if (
+    evidence.episodeId !== target.episodeId ||
+    evidence.snapshots.length !== target.steps.length
+  ) {
+    throw invalid('The rendered snapshots do not match this episode');
+  }
+
+  const objects = new Set<string>();
+  const groups = new Map<string, Set<string>>();
+  const referenceIds = new Set<string>();
+  const widgets = new Map<string, string>();
+  let absoluteStep = 0;
+  const canShow = (id: string) =>
+    objects.has(id) ||
+    [...widgets.keys()].some(
+      (widget) => id.startsWith(widget + '.') && id.length > widget.length + 1,
+    );
+  const snapshots: SceneWhiteboardRenderedEvidence['snapshots'] = [];
+  for (const { content } of prefix) {
+    const targetEpisode = content.program.episodeId === target.episodeId;
+    for (const [index, step] of content.program.steps.entries()) {
+      absoluteStep += 1;
+      for (const op of step.ops) {
+        if ('id' in op) {
+          if (op.op === 'widget') widgets.set(op.id, op.kind);
+          else objects.add(op.id);
+          if (op.groupId) {
+            const known = groups.get(op.id) ?? new Set<string>();
+            known.add(op.groupId);
+            groups.set(op.id, known);
+          }
+        }
+        if (op.op === 'refer' || (op.op === 'erase' && 'ids' in op))
+          op.ids.forEach((id) => referenceIds.add(id));
+        if (op.op === 'connector') {
+          referenceIds.add(op.from);
+          referenceIds.add(op.to);
+        }
+        if (op.op === 'transform') referenceIds.add(op.target);
+      }
+      if (!targetEpisode) continue;
+      const snapshot = evidence.snapshots[index]!;
+      const { state } = snapshot;
+      if (
+        snapshot.stepId !== step.id ||
+        state.stepId !== step.id ||
+        state.episodeId !== target.episodeId ||
+        state.atStep !== absoluteStep ||
+        (state.script != null && state.script !== target.episodeId) ||
+        state.sentenceId != null ||
+        state.midStep === true ||
+        state.student_events?.length
+      ) {
+        throw invalid('The rendered step cursor does not match the authored step');
+      }
+      assertUniqueIds(state.objects);
+      assertUniqueIds(state.widgets ?? []);
+      if (
+        state.objects.some(
+          ({ id, step, groupId, bbox }) =>
+            !canShow(id) ||
+            (step !== undefined && step > absoluteStep) ||
+            (groupId !== undefined && !groups.get(id)?.has(groupId)) ||
+            (bbox !== undefined &&
+              (!Number.isFinite(bbox[0] + bbox[2]) || !Number.isFinite(bbox[1] + bbox[3]))),
+        ) ||
+        state.widgets?.some(({ id, kind }) => widgets.get(id) !== kind)
+      ) {
+        throw invalid('The rendered step contains a foreign or future object');
+      }
+      // Text is already in the authored ops. Omit echoed text, arbitrary lint copy,
+      // and all learner state; preserve measured geometry and static widget state.
+      snapshots.push({
+        stepId: snapshot.stepId,
+        objects: state.objects.map(({ text: _echo, ...object }) => object),
+        widgets: state.widgets ?? [],
+      });
+    }
+  }
+  assertUniqueIds(evidence.boxes);
+  if (
+    evidence.boxes.some(
+      ({ id, x, y, w, h }) => !canShow(id) || !Number.isFinite(x + w) || !Number.isFinite(y + h),
+    )
+  ) {
+    throw invalid('The rendered evidence contains a foreign or invalid measurement');
+  }
+  const cleanLint = (entries: WhiteboardEvidenceReply['lint']['hard']) =>
+    entries.map(({ code, step, ids }) => {
+      if (step > absoluteStep || ids.some((id) => !canShow(id) && !referenceIds.has(id))) {
+        throw invalid('The runtime lint contains a foreign or undelivered step');
+      }
+      return { code, step, ids };
+    });
+  return {
+    boxes: evidence.boxes,
+    lint: { hard: cleanLint(evidence.lint.hard), soft: cleanLint(evidence.lint.soft) },
+    snapshots,
+  };
+}
+
+/** Store only evidence, in the same lock order as all owner-bound authoring writes. */
+export async function saveWhiteboardRenderedEvidence(
+  pool: ConnectableQueryable,
+  grant: Pick<VerifiedEditorGrant, 'tenantId' | 'versionId' | 'stageId' | 'capability' | 'purpose'>,
+  sceneId: string,
+  capture: WhiteboardEvidenceCaptureBody,
+): Promise<{ inputDigest: string; sceneRev: number; stageRev: number }> {
+  if (grant.capability !== 'write' || grant.purpose === 'preview' || grant.purpose === 'learner') {
+    throw new TeachingPackageError('READ_ONLY_GRANT', 'An authoring write grant is required');
+  }
+  const runtimeSha256 = await whiteboardEvidenceRuntimeHash();
+  if (capture.runtimeSha256 !== runtimeSha256) throw stale();
+  return nodePostgresTransaction(pool)(async (queryable) => {
+    const stageId = grant.stageId;
+    const metadata = await queryable.query<{ owner_id: string; deleted_at: unknown }>(
+      'SELECT owner_id, deleted_at FROM stage_meta WHERE stage_id = $1 FOR UPDATE',
+      [stageId],
+    );
+    const stageMeta = metadata.rows[0];
+    if (stageMeta?.owner_id !== TEACHING_PACKAGE_STAGE_OWNER || stageMeta.deleted_at !== null) {
+      throw new TeachingPackageError('STAGE_NOT_LIVE', 'The teaching package stage is not live');
+    }
+    const version = await queryable.query<{
+      teaching_model_key: string;
+      teaching_model_version: string;
+    }>(
+      `SELECT teaching_model_key, teaching_model_version FROM teaching_package_versions
+       WHERE id = $1 AND tenant_id = $2 AND current_stage_id = $3 FOR SHARE`,
+      [grant.versionId, grant.tenantId, stageId],
+    );
+    const model = version.rows[0];
+    if (!model) throw new TeachingPackageError('NOT_FOUND', 'Teaching package not found');
+    if (
+      !isDevelopmentTeachingModel({
+        key: model.teaching_model_key,
+        version: model.teaching_model_version,
+      })
+    ) {
+      throw new TeachingPackageError(
+        'SCENE_RUNTIME_UNAVAILABLE',
+        'Whiteboard-Only requires the g5.v16 Teaching Model',
+      );
+    }
+    await assertStageWritable(queryable, { stageId, mode: 'mutate', scope: 'content' });
+    const stage = await queryable.query<{ teaching_mode: unknown }>(
+      `SELECT data->>'teachingMode' AS teaching_mode FROM document_stages WHERE id = $1`,
+      [stageId],
+    );
+    if (stage.rows[0]?.teaching_mode !== 'whiteboard') {
+      throw invalid('The selected stage does not have a native whiteboard episode');
+    }
+    const freshness = await readStageFreshnessManifest(stageId, queryable);
+    const existing = freshness.scenes.find(({ id }) => id === sceneId);
+    if (freshness.rev !== capture.stageRev || existing?.rev !== capture.sceneRev) throw stale();
+    const scenes = await readStageScenesOn(queryable, stageId);
+    const input = whiteboardEvidenceInput(stageId, sceneId, scenes, runtimeSha256);
+    if (
+      !input ||
+      (await whiteboardEvidenceDeliveryDigest(input.delivery)) !== capture.deliveryDigest
+    )
+      throw stale();
+    const scene = scenes.find(({ id }) => id === sceneId)!;
+    const measured = checkedEvidence(input, capture.evidence);
+    const previous = scene.visualValidation?.whiteboardEpisode;
+    if (
+      previous?.inputDigest === input.inputDigest &&
+      canonicalJson([previous.boxes, previous.lint, previous.snapshots]) ===
+        canonicalJson([measured.boxes, measured.lint, measured.snapshots])
+    ) {
+      return { inputDigest: input.inputDigest, sceneRev: existing.rev, stageRev: freshness.rev };
+    }
+    const record: SceneWhiteboardRenderedEvidence = {
+      inputDigest: input.inputDigest,
+      runtimeSha256,
+      captureStageRev: capture.stageRev,
+      captureSceneRev: capture.sceneRev,
+      ...measured,
+    };
+    const stored = JSON.stringify(record);
+    if (Buffer.byteLength(stored) > MAX_WHITEBOARD_EVIDENCE_BYTES)
+      throw invalid('The rendered evidence is too large');
+    await queryable.query(
+      `UPDATE document_scenes SET data = jsonb_set(
+         data, '{visualValidation}', (CASE WHEN jsonb_typeof(data->'visualValidation') = 'object' THEN data->'visualValidation' ELSE '{}'::jsonb END) ||
+           jsonb_build_object('whiteboardEpisode', $3::jsonb)
+       ) WHERE stage_id = $1 AND id = $2`,
+      [stageId, sceneId, stored],
+    );
+    const after = await readStageFreshnessManifest(stageId, queryable);
+    return {
+      inputDigest: input.inputDigest,
+      sceneRev: after.scenes.find(({ id }) => id === sceneId)!.rev,
+      stageRev: after.rev,
+    };
+  });
+}

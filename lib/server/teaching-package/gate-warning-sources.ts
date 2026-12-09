@@ -64,6 +64,7 @@ import {
 import { readStageScenesOn } from '@/lib/server/teaching-package/package-review-freshness';
 import { scenePlayPositions } from '@/lib/server/teaching-package/scene-position';
 import { listInconclusiveScientificIssueReports } from '@/lib/server/teaching-package/scientific-issue-reports';
+import { whiteboardRenderedEvidenceWarnings } from '@/lib/server/teaching-package/whiteboard-episode/warning-source';
 import { teachingIntentWarnings } from '@/lib/server/teaching-package/teaching-intent-warnings';
 import type { TeachingPackageVersion } from '@/lib/types/teaching-package';
 import type {
@@ -487,12 +488,14 @@ export const WARNING_SOURCES: Record<WarningGate, WarningSource[]> = {
     lessonBudgetWarningSource,
     lectureBoardValidationSource,
     teachingIntentWarningSource,
+    whiteboardRenderedEvidenceWarnings,
   ],
   approve: [
     inconclusiveScientificIssueReportsSource,
     lessonBudgetWarningSource,
     lectureBoardValidationSource,
     teachingIntentWarningSource,
+    whiteboardRenderedEvidenceWarnings,
   ],
 };
 

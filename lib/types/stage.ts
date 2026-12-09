@@ -298,6 +298,36 @@ export interface SceneBoardPreflightFinding {
   elementIds: string[];
 }
 
+/** Bounded, server-owned evidence measured by the native authoring preview. */
+export interface SceneWhiteboardRenderedEvidence {
+  /** Stage, scene, ordered authored program prefix and runtime used to measure. */
+  inputDigest: string;
+  runtimeSha256: string;
+  /** Revisions of the stored input before the evidence write advanced them. */
+  captureStageRev: number;
+  captureSceneRev: number;
+  boxes: import('@/packages/@openmaic/whiteboard-runtime/src/host-protocol').WhiteboardMeasuredBox[];
+  lint: Record<
+    'hard' | 'soft',
+    Array<
+      Omit<
+        import('@/packages/@openmaic/whiteboard-runtime/src/host-protocol').WhiteboardLintEntry,
+        'msg'
+      >
+    >
+  >;
+  snapshots: Array<{
+    stepId: string;
+    objects: Array<
+      Pick<
+        import('@/packages/@openmaic/whiteboard-runtime/src/host-protocol').WhiteboardBoardStateObject,
+        'id' | 'type' | 'bbox' | 'color' | 'step' | 'groupId'
+      >
+    >;
+    widgets: import('@/packages/@openmaic/whiteboard-runtime/src/host-protocol').WhiteboardBoardWidgetState[];
+  }>;
+}
+
 /**
  * GTP DG4-L1: the checked board's verdict on one scene. `codes` only, never board text in
  * logs. `removed` holds the drawings a VALIDATOR strip of the whole board took off (after
@@ -356,6 +386,8 @@ export interface SceneVisualValidation {
    * here and nowhere else, and act only through their own warning.
    */
   boardPreflight?: { findings: SceneBoardPreflightFinding[] };
+  /** Rendered evidence from the registered native authoring capture. */
+  whiteboardEpisode?: SceneWhiteboardRenderedEvidence;
 }
 
 /** One problem package generation recorded on a scene it kept. */
