@@ -49,6 +49,13 @@ export interface StageTtsRoute {
   settingKey: string;
 }
 
+/**
+ * The teaching mode a Stage was made in (Whiteboard Teaching Mode plan v1.2 S1, WB-C01):
+ * `slide` (Slide-Based) or `whiteboard` (Whiteboard-Only). The request's reserved
+ * `automatic` value is a request, never a Stage's mode.
+ */
+export type StageTeachingMode = 'slide' | 'whiteboard';
+
 /** Frozen set of every valid {@link SpeechReadingMode}. */
 export const SPEECH_READING_MODES = [
   'natural',
@@ -232,6 +239,12 @@ export interface Stage {
    * legacy Stages and on subjects left on the default routing table.
    */
   ttsRoute?: StageTtsRoute;
+  /**
+   * The teaching mode the Stage was made in, stamped at generation when the mode used is
+   * known (an explicit request mode). Absent on legacy Stages, on Stages generated
+   * without a mode, and while an automatic selection is unresolved (PPD-08).
+   */
+  teachingMode?: StageTeachingMode;
   style?: string;
   // Whiteboard data
   whiteboard?: Whiteboard[];
