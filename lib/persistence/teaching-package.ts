@@ -1005,6 +1005,7 @@ interface RawTeachingPackageVersionRow extends Record<string, unknown> {
   current_attempt_id: string | null;
   teaching_model_key: string;
   teaching_model_version: string;
+  teaching_mode: string | null;
   predecessor_version_id: string | null;
   superseded_by_version_id: string | null;
   submitted_stage_rev: number | string | null;
@@ -1026,6 +1027,7 @@ const VERSION_COLUMNS = `id,
   current_attempt_id,
   teaching_model_key,
   teaching_model_version,
+  teaching_mode,
   predecessor_version_id,
   superseded_by_version_id,
   submitted_stage_rev,
@@ -1052,6 +1054,9 @@ function rowToVersion(row: RawTeachingPackageVersionRow): TeachingPackageVersion
       key: row.teaching_model_key,
       version: row.teaching_model_version,
     },
+    ...(row.teaching_mode === 'slide' || row.teaching_mode === 'whiteboard'
+      ? { teachingMode: row.teaching_mode }
+      : {}),
     predecessorVersionId: row.predecessor_version_id,
     supersededByVersionId: row.superseded_by_version_id,
     submittedStageRev: row.submitted_stage_rev === null ? null : Number(row.submitted_stage_rev),
@@ -1081,6 +1086,7 @@ export interface InsertTeachingPackageVersionInput {
   currentStageId: string;
   currentAttemptId?: string | null;
   teachingModel: TeachingModelLineage;
+  teachingMode?: TeachingPackageVersion['teachingMode'];
   predecessorVersionId?: string | null;
   now: number;
 }
@@ -1093,8 +1099,8 @@ export async function insertVersion(
     `INSERT INTO teaching_package_versions
        (id, tenant_id, learning_item_type, learning_item_id, version, status,
         current_stage_id, current_attempt_id, teaching_model_key, teaching_model_version,
-        predecessor_version_id, created_at, updated_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $12)
+        predecessor_version_id, created_at, updated_at, teaching_mode)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $12, $13)
      RETURNING ${VERSION_COLUMNS}`,
     [
       input.id,
@@ -1109,6 +1115,7 @@ export async function insertVersion(
       input.teachingModel.version,
       input.predecessorVersionId ?? null,
       input.now,
+      input.teachingMode ?? null,
     ],
   );
   return rowToVersion(inserted.rows[0]);
@@ -1302,8 +1309,7 @@ export async function relinkVersionStage(
  * Mark a version row with the mode its current Stage was made in (Whiteboard Teaching
  * Mode plan v1.2 S1, WB-C01): `slide` or `whiteboard`, or NULL when the producing
  * attempt recorded none. Written by the generation binding, inside its transaction.
- * The column is deliberately outside `VERSION_COLUMNS`, so every version read and every
- * version payload stays byte-identical.
+ * Version reads omit the field when the stored mark is NULL.
  */
 export async function recordVersionTeachingMode(
   queryable: Queryable,

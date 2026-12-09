@@ -238,6 +238,58 @@ describe('teaching package generation', () => {
   }
 
   describe('initial generation', () => {
+    it('writes the concrete mode to the version read and generation webhook for each Stage binding', async () => {
+      const { readAttempt, readVersion } = await import('@/lib/persistence/teaching-package');
+      const request = baseRequest({
+        teachingMode: 'automatic',
+        resolvedTeachingMode: 'whiteboard',
+      });
+      const { attempt } = await startAndRun(request);
+      const completed = await readAttempt(qp(), attempt.id, { tenantId: TENANT });
+      const versionId = completed!.versionId!;
+
+      const readEventVersions = async () => {
+        const { rows } = await pool.query(
+          `SELECT payload FROM teaching_package_webhook_deliveries
+            WHERE event_type = 'teaching_package.generation_succeeded' ORDER BY sequence`,
+        );
+        return rows.map((row) => (row as { payload: { version: unknown } }).payload.version);
+      };
+
+      expect(await readVersion(qp(), versionId, { tenantId: TENANT })).toMatchObject({
+        teachingMode: 'whiteboard',
+      });
+      expect((await readEventVersions()).at(-1)).toMatchObject({
+        id: versionId,
+        teachingMode: 'whiteboard',
+      });
+
+      const rebuild = {
+        tenantId: TENANT,
+        learningItem: request.learningItem,
+        teachingModel: request.teachingModel,
+        generation: { requirement: 'Rebuild the same version' },
+        versionId,
+        actorRef: 'actor-2',
+      };
+      await startAndRun({ ...rebuild, teachingMode: 'slide', resolvedTeachingMode: 'slide' });
+      expect(await readVersion(qp(), versionId, { tenantId: TENANT })).toMatchObject({
+        teachingMode: 'slide',
+      });
+      expect((await readEventVersions()).at(-1)).toMatchObject({
+        id: versionId,
+        teachingMode: 'slide',
+      });
+
+      await startAndRun(rebuild);
+      expect(await readVersion(qp(), versionId, { tenantId: TENANT })).not.toHaveProperty(
+        'teachingMode',
+      );
+      const legacyVersion = (await readEventVersions()).at(-1);
+      expect(legacyVersion).toMatchObject({ id: versionId });
+      expect(legacyVersion).not.toHaveProperty('teachingMode');
+    });
+
     it('creates v1 draft linked to the persisted stage, with the created event', async () => {
       const request = baseRequest();
       const { attempt } = await startAndRun(request);

@@ -503,6 +503,7 @@ async function emitGenerationSucceeded(
   attempt: GenerationAttempt,
   version: TeachingPackageVersion,
   now: number,
+  teachingMode: ResolvedTeachingMode | null,
   review: { id: string; status: 'queued' } | null = null,
 ): Promise<void> {
   const aggregate: TeachingPackageAggregateKey = {
@@ -536,6 +537,7 @@ async function emitGenerationSucceeded(
       currentStageId: version.currentStageId,
       currentAttemptId: version.currentAttemptId,
       teachingModel: version.teachingModel,
+      ...(teachingMode ? { teachingMode } : {}),
       updatedAt: version.updatedAt,
     },
     // Additive (contract §3.1): only a reviewed (Kafuo) binding carries it.
@@ -807,7 +809,7 @@ export async function completeGenerationAttempt(
         const review = options.review
           ? await queuePackageReview(tx, succeeded!, created, stageId, options.review, now)
           : null;
-        await emitGenerationSucceeded(tx, succeeded!, created, now, review);
+        await emitGenerationSucceeded(tx, succeeded!, created, now, usedMode, review);
         return succeeded;
       }
 
@@ -842,7 +844,7 @@ export async function completeGenerationAttempt(
       const review = options.review
         ? await queuePackageReview(tx, succeeded!, relinked, stageId, options.review, now)
         : null;
-      await emitGenerationSucceeded(tx, succeeded!, relinked, now, review);
+      await emitGenerationSucceeded(tx, succeeded!, relinked, now, usedMode, review);
       return succeeded;
     });
   } catch (error) {
