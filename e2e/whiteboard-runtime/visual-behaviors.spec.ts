@@ -1,5 +1,8 @@
 import { expect, test, type BrowserContext, type Page } from '@playwright/test';
-import type { WhiteboardBridgeOp } from '../../packages/@openmaic/whiteboard-runtime/src/host-protocol';
+import type {
+  WhiteboardBridgeEpisode,
+  WhiteboardBridgeOp,
+} from '../../packages/@openmaic/whiteboard-runtime/src/host-protocol';
 import { openRuntime, send, serveDocuments } from './pinned-player-fixture';
 
 interface AuthoredStep {
@@ -49,6 +52,85 @@ async function openBoard(
 }
 
 const ink = (page: Page, id: string) => page.locator(`#layer > [data-id="${id}"]`);
+
+test('selectively reveals Arabic work at each sentence boundary of one step', async ({
+  page,
+  context,
+}) => {
+  const episodeId = 'selective-reveal';
+  const stepId = 'solve';
+  const given = 'نقرأ المعطى أولًا';
+  const result = 'نكشف الناتج بعد شرح المعطى';
+  const ops: WhiteboardBridgeOp[] = [
+    { op: 'rect', id: 'frame', x: 160, y: 120, w: 580, h: 260, color: 'blue' },
+    { op: 'write', id: 'given', x: 680, y: 180, text: given },
+    { op: 'equation', id: 'result', x: 615, y: 310, latex: 'x=12' },
+  ];
+  const board = await openBoard(page, context, episodeId, [{ title: given, ops: [] }]);
+  const delivered: WhiteboardBridgeEpisode = {
+    episodeId,
+    program: {
+      episodeId,
+      title: given,
+      lang: 'ar',
+      steps: [
+        {
+          id: stepId,
+          title: given,
+          say: `${given} ${result}`,
+          ops,
+          sentences: [
+            { id: 'given', text: given },
+            { id: 'result', text: result },
+          ],
+        },
+      ],
+    },
+    timeline: {
+      formatVersion: 1,
+      episodeId,
+      entries: [
+        { kind: 'op', stepId, opIndex: 0, sentenceId: 'given', startMs: 0, endMs: 200 },
+        { kind: 'op', stepId, opIndex: 1, sentenceId: 'given', startMs: 200, endMs: 400 },
+        { kind: 'op', stepId, opIndex: 2, sentenceId: 'result', startMs: 800, endMs: 1200 },
+      ],
+    },
+  };
+  expect(await send(page, 'load', { episodes: [delivered] })).toContainEqual(
+    expect.objectContaining({ kind: 'loaded', episodeIds: [episodeId] }),
+  );
+
+  async function paint(kind: 'seek' | 'sentence', sentenceId: string, episodeTimeMs?: number) {
+    const replies = await send(page, kind, {
+      episodeId,
+      sentenceId,
+      ...(episodeTimeMs === undefined ? {} : { episodeTimeMs }),
+    });
+    expect(replies).toContainEqual(
+      expect.objectContaining({ kind: 'painted', episodeId, sentenceId }),
+    );
+    expect(replies.some((reply) => reply.kind === 'error')).toBe(false);
+  }
+
+  await paint('sentence', 'given', 400);
+  await expect(ink(page, 'given')).toHaveText(given);
+  await expect(ink(page, 'result')).toHaveCount(0);
+  const frame = await ink(page, 'frame').innerHTML();
+  const givenMarkup = await ink(page, 'given').innerHTML();
+  await send(page, 'clock', { episodeId, episodeTimeMs: 900 });
+  await expect(ink(page, 'result')).toHaveCount(0);
+
+  await paint('sentence', 'result', 1200);
+  await expect(ink(page, 'result').locator('math')).toHaveCount(1);
+  expect(await ink(page, 'frame').innerHTML()).toEqual(frame);
+  expect(await ink(page, 'given').innerHTML()).toEqual(givenMarkup);
+
+  await paint('seek', 'result');
+  await expect(ink(page, 'result')).toHaveCount(0);
+  expect(await ink(page, 'frame').innerHTML()).toEqual(frame);
+  expect(await ink(page, 'given').innerHTML()).toEqual(givenMarkup);
+  board.assertLocalRequests();
+});
 
 test('replays independent arrow and Arabic text annotations while retaining the original drawing', async ({
   page,
