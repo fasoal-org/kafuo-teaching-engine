@@ -1,0 +1,573 @@
+import {
+  whiteboardCueSpans,
+  whiteboardEpisodeIssues,
+  type BoardBox,
+  type WhiteboardEpisodeContent,
+  type WhiteboardOp,
+  type WhiteboardRegion,
+  type WhiteboardWidgetOp,
+} from '@openmaic/dsl';
+
+import { getSvgPathRange, parseSvgPath } from '@/lib/export/svg-path-parser';
+import { MIN_OVERLAP_AREA_PX } from '@/lib/server/teaching-package/agent-read/layout';
+import { MATERIAL_OVERLAP_PX } from '@/lib/server/teaching-package/visual-validation/board-layout';
+import { strictTexError } from '@/lib/server/teaching-package/visual-validation/tex-check';
+import { WHITEBOARD_CHECKER_CODES as CODE, type WhiteboardCheckerCode } from './checker-codes';
+
+const BOARD_WIDTH = 1600;
+const PATH_COMMANDS = new Set(['M', 'L', 'H', 'V', 'C', 'Q', 'A', 'Z']);
+
+export interface WhiteboardCheckerFinding {
+  code: WhiteboardCheckerCode;
+  severity: 'error' | 'warning';
+  episodeId: string | null;
+  path: string;
+  message: string;
+  objectIds?: readonly string[];
+}
+
+export interface WhiteboardCheckerResult {
+  verdict: 'pass' | 'fail';
+  findings: WhiteboardCheckerFinding[];
+}
+
+type Report = (
+  code: WhiteboardCheckerCode,
+  message: string,
+  objectIds?: readonly string[],
+  severity?: WhiteboardCheckerFinding['severity'],
+) => void;
+
+type Drawing = Extract<WhiteboardOp, { id: string }>;
+type TextDrawing = Extract<Drawing, { op: 'write' | 'equation' | 'table' }>;
+
+interface Footprint {
+  box: BoardBox;
+  /** Text/table estimates may flag layout but never prove regional erasure. */
+  estimated: boolean;
+}
+
+interface LiveObject {
+  op: Drawing;
+  footprint?: Footprint;
+  uncertain?: boolean;
+  dx?: number;
+  dy?: number;
+}
+
+const WIDGET_SCHEMA = {
+  'supply-demand': {
+    show: ['axes', 'demand', 'supply', 'equilibrium', 'readout'],
+    interactive: ['curves', 'none'],
+    ask: ['equilibrium', null],
+    expect: { price: ['up', 'down', 'same'], quantity: ['up', 'down', 'same'] },
+  },
+  seasons: {
+    show: ['orbit', 'labels', 'zoom', 'readout', 'note'],
+    interactive: ['earth', 'none'],
+    ask: ['north-summer', 'south-summer', null],
+    expect: {
+      north: ['summer', 'winter', 'spring', 'autumn'],
+      sun_overhead: ['north', 'south', 'equator'],
+    },
+  },
+} as const;
+
+function widgetParameterError(op: WhiteboardWidgetOp): string | undefined {
+  const schema = WIDGET_SCHEMA[op.kind];
+  const accepts = (values: readonly unknown[], value: unknown) => values.includes(value);
+  for (const [name, value] of Object.entries(op.params ?? {})) {
+    switch (name) {
+      case 'show':
+        if (Array.isArray(value) && value.every((item) => accepts(schema.show, item))) continue;
+        break;
+      case 'interactive':
+        if (accepts(schema.interactive, value)) continue;
+        break;
+      case 'ask':
+        if (accepts(schema.ask, value)) continue;
+        break;
+      case 'demandShift':
+      case 'supplyShift':
+        if (
+          op.kind === 'supply-demand' &&
+          typeof value === 'number' &&
+          Number.isFinite(value) &&
+          value >= -3 &&
+          value <= 3
+        )
+          continue;
+        break;
+      case 'position':
+        if (
+          op.kind === 'seasons' &&
+          accepts(['winter-solstice', 'spring-equinox', 'summer-solstice', 'autumn-equinox'], value)
+        )
+          continue;
+        break;
+    }
+    return `invalid ${op.kind} parameter ${JSON.stringify(name)}`;
+  }
+  if (op.expect !== undefined) {
+    const expected = Object.entries(schema.expect);
+    if (
+      op.expect === null ||
+      typeof op.expect !== 'object' ||
+      Array.isArray(op.expect) ||
+      Object.keys(op.expect).length !== expected.length ||
+      expected.some(
+        ([name, values]) => !Object.hasOwn(op.expect!, name) || !accepts(values, op.expect![name]),
+      )
+    )
+      return `invalid ${op.kind} expectation fields`;
+  }
+  return undefined;
+}
+
+function textWidth(text: string, size: number): number {
+  return Array.from(text).reduce(
+    (width, char) => width + size * (/[\u3400-\u9fff]/u.test(char) ? 1 : 0.5),
+    0,
+  );
+}
+
+function textFootprint(op: TextDrawing): BoardBox {
+  const size = op.size ?? (op.op === 'table' ? 32 : 40);
+  if (op.op === 'table') {
+    const widths = op.rows[0]!.map((_value, column) =>
+      op.rows.reduce(
+        (width, row) => Math.max(width, textWidth(row[column]!, size) + size),
+        size * 2,
+      ),
+    );
+    return {
+      x: op.x,
+      y: op.y,
+      width: widths.reduce((sum, width) => sum + width, 0),
+      height: size * 1.65 * op.rows.length,
+    };
+  }
+  const lines = (op.op === 'write' ? op.text : op.latex).split('\n');
+  const width = lines.reduce((max, line) => Math.max(max, textWidth(line, size)), 0);
+  const anchorOffset = op.anchor === 'end' ? width : op.anchor === 'middle' ? width / 2 : 0;
+  const height = size * 1.3 * lines.length;
+  return { x: op.x - anchorOffset, y: op.y, width, height };
+}
+
+function pathFootprint(d: string): BoardBox | undefined {
+  try {
+    const commands = parseSvgPath(d);
+    if (
+      commands[0]?.type !== 'M' ||
+      d.includes('z') ||
+      commands.some(
+        (command) =>
+          !PATH_COMMANDS.has(command.type) || ('relative' in command && command.relative),
+      ) ||
+      !commands.some(({ type }) => type !== 'M' && type !== 'Z')
+    )
+      return undefined;
+
+    const { minX, minY, maxX, maxY } = getSvgPathRange(d);
+    if (!(maxX > minX || maxY > minY)) return undefined;
+    return { x: minX, y: minY, width: maxX - minX, height: maxY - minY };
+  } catch {
+    return undefined;
+  }
+}
+
+function isTextDrawing(op: Drawing): op is TextDrawing {
+  return op.op === 'write' || op.op === 'equation' || op.op === 'table';
+}
+
+function declaredFootprint(op: Drawing, report: Report): Footprint | undefined {
+  let box: BoardBox;
+  switch (op.op) {
+    case 'write':
+    case 'equation':
+    case 'table':
+      return { box: textFootprint(op), estimated: true };
+    case 'line':
+      if (op.x1 === op.x2 && op.y1 === op.y2) {
+        report(CODE.GEOMETRY_INVALID, 'line endpoints must differ', [op.id]);
+        return undefined;
+      }
+      box = {
+        x: Math.min(op.x1, op.x2),
+        y: Math.min(op.y1, op.y2),
+        width: Math.abs(op.x2 - op.x1),
+        height: Math.abs(op.y2 - op.y1),
+      };
+      break;
+    case 'rect':
+    case 'image':
+      if (op.w <= 0 || op.h <= 0) {
+        report(CODE.GEOMETRY_INVALID, 'width and height must be positive', [op.id]);
+        return undefined;
+      }
+      box = { x: op.x, y: op.y, width: op.w, height: op.h };
+      break;
+    case 'ellipse': {
+      if (op.rx <= 0 || op.ry <= 0 || (op.rotate !== undefined && !Number.isFinite(op.rotate))) {
+        report(CODE.GEOMETRY_INVALID, 'ellipse needs positive radii and finite rotation', [op.id]);
+        return undefined;
+      }
+      const angle = (((op.rotate ?? 0) % 360) * Math.PI) / 180;
+      const dx = Math.hypot(op.rx * Math.cos(angle), op.ry * Math.sin(angle));
+      const dy = Math.hypot(op.rx * Math.sin(angle), op.ry * Math.cos(angle));
+      box = { x: op.cx - dx, y: op.cy - dy, width: 2 * dx, height: 2 * dy };
+      break;
+    }
+    case 'path': {
+      const parsed = pathFootprint(op.d);
+      if (!parsed) {
+        report(CODE.PATH_INVALID, 'path must draw with the supported absolute SVG commands', [
+          op.id,
+        ]);
+        return undefined;
+      }
+      box = parsed;
+      break;
+    }
+    default:
+      // Connectors and widget expansion use rendered geometry.
+      return undefined;
+  }
+  return { box, estimated: false };
+}
+
+function reportFootprint(
+  object: LiveObject,
+  live: ReadonlyMap<string, LiveObject>,
+  report: Report,
+) {
+  const { op, footprint } = object;
+  if (!footprint) return;
+  const { box, estimated } = footprint;
+  const { x, y, width, height } = box;
+  if (![x, y, width, height, x + width, y + height].every(Number.isFinite)) {
+    report(CODE.GEOMETRY_INVALID, 'drawing extent must be finite', [op.id]);
+    return;
+  }
+  if (x < 0 || y < 0 || x + width > BOARD_WIDTH) {
+    report(
+      CODE.OUT_OF_BOUNDS,
+      'drawing extends beyond the board width or above its origin',
+      [op.id],
+      estimated ? 'warning' : 'error',
+    );
+  }
+  if (isTextDrawing(op)) {
+    const anchorX = op.x + (object.dx ?? 0);
+    const anchorY = op.y + (object.dy ?? 0);
+    if (anchorX < 0 || anchorX > BOARD_WIDTH || anchorY < 0) {
+      report(CODE.OUT_OF_BOUNDS, 'declared text anchor is outside the board', [op.id]);
+    }
+    for (const other of live.values()) {
+      if (other.uncertain || other.op.id === op.id || !other.footprint || !isTextDrawing(other.op))
+        continue;
+      const prior = other.footprint.box;
+      const dx = Math.min(x + width, prior.x + prior.width) - Math.max(x, prior.x);
+      const dy = Math.min(y + height, prior.y + prior.height) - Math.max(y, prior.y);
+      if (
+        dx >= MATERIAL_OVERLAP_PX.x &&
+        dy >= MATERIAL_OVERLAP_PX.y &&
+        dx * dy > MIN_OVERLAP_AREA_PX
+      ) {
+        report(
+          CODE.LAYOUT_OVERLAP,
+          'declared text placement may overlap another drawing',
+          [other.op.id, op.id],
+          'warning',
+        );
+      }
+    }
+  }
+}
+
+function liveReference(
+  id: string,
+  live: ReadonlyMap<string, LiveObject>,
+  report: Report,
+): LiveObject | undefined {
+  const object = live.get(id);
+  if (!object || object.op.op === 'widget') {
+    report(CODE.REFERENCE_NOT_LIVE, 'reference does not name a live target for this operation', [
+      id,
+    ]);
+    return undefined;
+  }
+  if (object.uncertain) {
+    report(CODE.REFERENCE_UNVERIFIABLE, 'regional erasure left this target’s liveness unverified', [
+      id,
+    ]);
+    return undefined;
+  }
+  return object;
+}
+
+function eraseRegion(
+  region: WhiteboardRegion,
+  live: Map<string, LiveObject>,
+  removed: Set<string>,
+  uncertain: Set<string>,
+  report: Report,
+): void {
+  const right = region.x + region.w;
+  const bottom = region.y + region.h;
+  if (region.w <= 0 || region.h <= 0 || !Number.isFinite(right) || !Number.isFinite(bottom)) {
+    report(CODE.GEOMETRY_INVALID, 'erase region needs positive dimensions and finite extent');
+    return;
+  }
+  for (const [id, { footprint }] of live) {
+    if (!footprint || footprint.estimated) {
+      uncertain.add(id);
+      continue;
+    }
+    const { x, y, width, height } = footprint.box;
+    const cx = x + width / 2;
+    const cy = y + height / 2;
+    if (cx >= region.x && cx <= right && cy >= region.y && cy <= bottom) removed.add(id);
+  }
+}
+
+function erase(
+  op: Extract<WhiteboardOp, { op: 'erase' }>,
+  live: Map<string, LiveObject>,
+  report: Report,
+) {
+  if ('all' in op) {
+    if (op.all !== true) {
+      report(CODE.GEOMETRY_INVALID, 'erase all must be true');
+      return;
+    }
+    live.clear();
+    return;
+  }
+
+  const removed = new Set<string>();
+  const uncertain = new Set<string>();
+  if ('ids' in op) {
+    for (const id of new Set(op.ids)) if (liveReference(id, live, report)) removed.add(id);
+  } else {
+    eraseRegion(op.region, live, removed, uncertain, report);
+  }
+
+  // Runtime connectors only name earlier drawings. One authored pass
+  // propagates the erasure or uncertainty to every dependent connector.
+  for (const [id, { op: drawing }] of live) {
+    if (drawing.op !== 'connector') continue;
+    if (removed.has(drawing.from) || removed.has(drawing.to)) removed.add(id);
+    else if (uncertain.has(drawing.from) || uncertain.has(drawing.to)) uncertain.add(id);
+  }
+  for (const id of removed) live.delete(id);
+  for (const id of uncertain) {
+    const object = live.get(id);
+    if (object) live.set(id, { ...object, uncertain: true });
+  }
+}
+
+function transform(
+  op: Extract<WhiteboardOp, { op: 'transform' }>,
+  live: Map<string, LiveObject>,
+  report: Report,
+) {
+  const target = liveReference(op.target, live, report);
+  if (!target) return;
+  if (op.latex !== undefined && strictTexError(op.latex) === 'TEX_PARSE_ERROR') {
+    report(CODE.EQUATION_SYNTAX, 'the replacement equation cannot be parsed', [op.target]);
+    return;
+  }
+  if (op.kind === 'geometric') {
+    const dx = op.dx ?? 0;
+    const dy = op.dy ?? 0;
+    const moved = { ...target, dx: (target.dx ?? 0) + dx, dy: (target.dy ?? 0) + dy };
+    if (!Number.isFinite(moved.dx) || !Number.isFinite(moved.dy)) {
+      report(CODE.GEOMETRY_INVALID, 'cumulative transform offsets must be finite', [op.target]);
+      return;
+    }
+    if (target.footprint) {
+      const { box } = target.footprint;
+      moved.footprint = { ...target.footprint, box: { ...box, x: box.x + dx, y: box.y + dy } };
+    }
+    reportFootprint(moved, live, report);
+    live.set(op.target, moved);
+    return;
+  }
+
+  const position = {
+    id: op.target,
+    x: ('x' in target.op ? target.op.x + (target.dx ?? 0) : target.footprint?.box.x) ?? 0,
+    y: ('y' in target.op ? target.op.y + (target.dy ?? 0) : target.footprint?.box.y) ?? 0,
+    ...('size' in target.op ? { size: target.op.size } : {}),
+    ...('anchor' in target.op ? { anchor: target.op.anchor } : {}),
+  };
+  const replacement: TextDrawing =
+    op.latex !== undefined
+      ? { ...position, op: 'equation', latex: op.latex }
+      : { ...position, op: 'write', text: op.text! };
+  const updated = {
+    op: replacement,
+    ...('x' in target.op || target.footprint
+      ? { footprint: declaredFootprint(replacement, report) }
+      : {}),
+  };
+  reportFootprint(updated, live, report);
+  live.set(op.target, updated);
+}
+
+function applyOp(
+  op: WhiteboardOp,
+  live: Map<string, LiveObject>,
+  widgets: Map<string, WhiteboardWidgetOp>,
+  report: Report,
+): void {
+  if (op.op === 'refer') {
+    for (const id of new Set(op.ids)) liveReference(id, live, report);
+    return;
+  }
+  if (op.op === 'erase') return erase(op, live, report);
+  if (op.op === 'transform') return transform(op, live, report);
+
+  if (!op.id.trim()) {
+    report(CODE.OBJECT_ID_INVALID, 'drawing ID must not be blank', [op.id]);
+    return;
+  }
+  const prior = live.get(op.id);
+  const previousWidget = widgets.get(op.id);
+  const isSameWidget = op.op === 'widget' && previousWidget?.kind === op.kind;
+  if (prior?.uncertain && !isSameWidget) {
+    report(CODE.REFERENCE_UNVERIFIABLE, 'regional erasure left this ID’s availability unverified', [
+      op.id,
+    ]);
+    return;
+  }
+  if ((prior || previousWidget) && !isSameWidget) {
+    report(
+      CODE.DUPLICATE_OBJECT_ID,
+      'drawing ID already belongs to a live object or retained widget',
+      [op.id],
+    );
+    return;
+  }
+  if (
+    [...widgets.keys()].some((id) => op.id.startsWith(`${id}.`)) ||
+    (op.op === 'widget' && [...live.keys()].some((id) => id.startsWith(`${op.id}.`)))
+  ) {
+    report(CODE.DUPLICATE_OBJECT_ID, 'drawing ID overlaps the runtime widget child namespace', [
+      op.id,
+    ]);
+    return;
+  }
+
+  if (op.op === 'widget') {
+    const problem = widgetParameterError(op);
+    if (problem) {
+      report(CODE.WIDGET_INVALID, problem, [op.id]);
+      return;
+    }
+    const updated = { ...op, params: { ...previousWidget?.params, ...op.params } };
+    widgets.set(op.id, updated);
+    live.set(op.id, { op: updated });
+    return;
+  }
+  if (op.op === 'connector') {
+    const from = liveReference(op.from, live, report);
+    const to = liveReference(op.to, live, report);
+    if (!from || !to) return;
+  }
+  if (op.op === 'equation' && strictTexError(op.latex) === 'TEX_PARSE_ERROR') {
+    report(CODE.EQUATION_SYNTAX, 'the equation cannot be parsed', [op.id]);
+    return;
+  }
+
+  const footprint = declaredFootprint(op, report);
+  const drawing = { op, footprint };
+  reportFootprint(drawing, live, report);
+  if (footprint || op.op === 'connector') live.set(op.id, drawing);
+}
+
+function episodeIdOf(content: unknown): string | null {
+  const id = (content as { program?: { episodeId?: unknown } } | null)?.program?.episodeId;
+  return typeof id === 'string' ? id : null;
+}
+
+/**
+ * Check authored technical behavior against the ordered predecessor programs
+ * supplied by the caller. No drawing is changed, and layout estimates are
+ * advisory until the renderer can report measured ink.
+ */
+export function checkWhiteboardEpisode(
+  content: unknown,
+  options: { predecessors?: readonly WhiteboardEpisodeContent[] } = {},
+): WhiteboardCheckerResult {
+  const findings: WhiteboardCheckerFinding[] = [];
+  const live = new Map<string, LiveObject>();
+  const widgets = new Map<string, WhiteboardWidgetOp>();
+  const seenEpisodes = new Set<string>();
+
+  for (const candidate of [...(options.predecessors ?? []), content]) {
+    const episodeId = episodeIdOf(candidate);
+    const shapeIssues = whiteboardEpisodeIssues(candidate);
+    if (shapeIssues.length) {
+      for (const { path, message } of shapeIssues) {
+        findings.push({ code: CODE.CONTENT_INVALID, severity: 'error', episodeId, path, message });
+      }
+      break;
+    }
+    const { program } = candidate as WhiteboardEpisodeContent;
+    if (seenEpisodes.has(program.episodeId)) {
+      findings.push({
+        code: CODE.DUPLICATE_EPISODE_ID,
+        severity: 'error',
+        episodeId,
+        path: '/program/episodeId',
+        message: 'episode ID is repeated in the authored sequence',
+      });
+      break;
+    }
+    seenEpisodes.add(program.episodeId);
+
+    for (const [stepIndex, step] of program.steps.entries()) {
+      const sentences = new Map(
+        step.sentences.map((sentence, index) => [sentence.id, { index, text: sentence.text }]),
+      );
+      let priorCue: { sentence: number; start: number; end: number } | undefined;
+      for (const [opIndex, op] of step.ops.entries()) {
+        const path = `/program/steps/${stepIndex}/ops/${opIndex}`;
+        const report: Report = (code, message, objectIds, severity = 'error') => {
+          if (severity === 'warning' && candidate !== content) return;
+          findings.push({
+            code,
+            severity,
+            episodeId,
+            path,
+            message,
+            ...(objectIds ? { objectIds } : {}),
+          });
+        };
+        if (op.cue) {
+          const sentence = sentences.get(op.cue.sentenceId)!;
+          const span = whiteboardCueSpans(sentence.text, op.cue.text)[
+            (op.cue.occurrence ?? 1) - 1
+          ]!;
+          if (
+            priorCue &&
+            (priorCue.sentence > sentence.index ||
+              (priorCue.sentence === sentence.index &&
+                (span.start < priorCue.start || span.end < priorCue.end)))
+          )
+            report(CODE.NARRATION_ORDER, 'cue precedes the prior authored cue in the narration');
+          priorCue = { sentence: sentence.index, ...span };
+        }
+        applyOp(op, live, widgets, report);
+      }
+    }
+    if (candidate !== content && findings.some(({ severity }) => severity === 'error')) break;
+  }
+
+  return {
+    verdict: findings.some(({ severity }) => severity === 'error') ? 'fail' : 'pass',
+    findings,
+  };
+}

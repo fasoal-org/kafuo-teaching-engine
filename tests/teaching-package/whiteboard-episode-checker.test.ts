@@ -1,0 +1,232 @@
+import type { WhiteboardEpisodeContent, WhiteboardOp } from '@openmaic/dsl';
+import { describe, expect, it } from 'vitest';
+
+import { checkWhiteboardEpisode } from '@/lib/server/teaching-package/whiteboard-episode/checker';
+import { WHITEBOARD_CHECKER_CODES as CODE } from '@/lib/server/teaching-package/whiteboard-episode/checker-codes';
+
+function episode(
+  episodeId: string,
+  ops: WhiteboardOp[],
+  text = 'نكتب المعادلة ثم نراجعها.',
+): WhiteboardEpisodeContent {
+  return {
+    type: 'whiteboard-episode',
+    formatVersion: 1,
+    program: {
+      episodeId,
+      title: 'درس تجريبي',
+      lang: 'ar-SA',
+      steps: [{ id: 's1', title: 'Step', say: text, sentences: [{ id: 'sentence', text }], ops }],
+    },
+  };
+}
+
+const equation = (id: string, latex: string, x: number, y: number): WhiteboardOp => ({
+  op: 'equation',
+  id,
+  latex,
+  x,
+  y,
+});
+
+const rect = (id: string, x: number, y: number): WhiteboardOp => ({
+  op: 'rect',
+  id,
+  x,
+  y,
+  w: 50,
+  h: 40,
+});
+
+describe('whiteboard episode technical checker', () => {
+  it('passes a wrong slope equation with technically clean notation', () => {
+    // With slope 2 and point (1, 5), the correct intercept is 3.
+    const content = episode('wrong-slope', [equation('solution', 'y = 2x + 8', 240, 145)]);
+    expect(checkWhiteboardEpisode(content)).toEqual({ verdict: 'pass', findings: [] });
+  });
+
+  it('reports crowded but correct equations as an advisory layout finding and keeps every op', () => {
+    const content = episode('crowded', [
+      equation('original', 'y = 2x + 1', 200, 170),
+      equation('equivalent', '2x - y = -1', 206, 173),
+    ]);
+    const original = JSON.stringify(content);
+    const result = checkWhiteboardEpisode(content);
+    expect(result).toMatchObject({
+      verdict: 'pass',
+      findings: [
+        { code: CODE.LAYOUT_OVERLAP, severity: 'warning', objectIds: ['original', 'equivalent'] },
+      ],
+    });
+    expect(JSON.stringify(content)).toBe(original);
+    expect(checkWhiteboardEpisode(content)).toEqual(result);
+  });
+
+  it('passes distinct equations using the same variables at separate board positions', () => {
+    const content = episode('same-variables', [
+      equation('first', 'y = 2x + 1', 200, 170),
+      equation('second', 'y = -3x + 4', 720, 170),
+    ]);
+    expect(checkWhiteboardEpisode(content)).toEqual({ verdict: 'pass', findings: [] });
+  });
+
+  it('uses live authored predecessors and rejects invented, forward, and erased references', () => {
+    const predecessor = episode('previous', [rect('known', 120, 180)]);
+    const current = episode('current', [{ op: 'refer', ids: ['known'] }]);
+    expect(checkWhiteboardEpisode(current, { predecessors: [predecessor] }).verdict).toBe('pass');
+    expect(checkWhiteboardEpisode(current).findings).toMatchObject([
+      { code: CODE.REFERENCE_NOT_LIVE, episodeId: 'current', objectIds: ['known'] },
+    ]);
+
+    const forward = episode('forward', [{ op: 'refer', ids: ['later'] }, rect('later', 120, 180)]);
+    expect(checkWhiteboardEpisode(forward).findings).toMatchObject([
+      { code: CODE.REFERENCE_NOT_LIVE, path: '/program/steps/0/ops/0', objectIds: ['later'] },
+    ]);
+    const cleared = episode('cleared', [{ op: 'erase', all: true }]);
+    expect(
+      checkWhiteboardEpisode(current, { predecessors: [predecessor, cleared] }).findings,
+    ).toMatchObject([{ code: CODE.REFERENCE_NOT_LIVE, objectIds: ['known'] }]);
+  });
+
+  it('refuses duplicate live IDs and permits a new authored object after definite erasure', () => {
+    const duplicate = episode('duplicate', [rect('symbol', 100, 100), rect('symbol', 250, 100)]);
+    expect(checkWhiteboardEpisode(duplicate).findings).toMatchObject([
+      { code: CODE.DUPLICATE_OBJECT_ID, objectIds: ['symbol'] },
+    ]);
+    const reuse = episode('reuse', [
+      rect('symbol', 100, 100),
+      { op: 'erase', ids: ['symbol'] },
+      rect('symbol', 250, 100),
+    ]);
+    expect(checkWhiteboardEpisode(reuse).verdict).toBe('pass');
+  });
+
+  it('cascades explicit and definite regional erasure through authored connectors', () => {
+    const reference = episode('erasures', [
+      rect('a', 100, 100),
+      rect('b', 500, 100),
+      rect('c', 800, 100),
+      { op: 'connector', id: 'ab', from: 'a', to: 'b' },
+      { op: 'connector', id: 'next', from: 'ab', to: 'c' },
+      { op: 'erase', region: { x: 90, y: 90, w: 90, h: 80 } },
+      { op: 'refer', ids: ['a', 'ab', 'next'] },
+    ]);
+
+    const result = checkWhiteboardEpisode(reference);
+    expect(result.verdict).toBe('fail');
+    expect(result.findings).toMatchObject(
+      ['a', 'ab', 'next'].map((id) => ({ code: CODE.REFERENCE_NOT_LIVE, objectIds: [id] })),
+    );
+  });
+
+  it('does not assert liveness after regional erase of text with only estimated ink', () => {
+    const content = episode('possibly-erased', [
+      { op: 'write', id: 'annotation', x: 100, y: 120, size: 42, text: 'علامة' },
+      { op: 'erase', region: { x: 80, y: 100, w: 80, h: 80 } },
+      { op: 'refer', ids: ['annotation'] },
+      { op: 'write', id: 'annotation', x: 120, y: 320, text: 'تعليق' },
+    ]);
+    expect(checkWhiteboardEpisode(content).findings).toMatchObject([
+      { code: CODE.REFERENCE_UNVERIFIABLE, objectIds: ['annotation'] },
+      { code: CODE.REFERENCE_UNVERIFIABLE, objectIds: ['annotation'] },
+    ]);
+  });
+
+  it('finds invalid geometry, command syntax and off-board transforms without capping vertical growth', () => {
+    const content = episode('geometry', [
+      { op: 'rect', id: 'negative', x: 100, y: 120, w: -3, h: 12 },
+      { op: 'path', id: 'relative', d: 'M 60 72 l 81 93' },
+      { op: 'path', id: 'no-ink', d: 'M 100 100' },
+      { op: 'path', id: 'valid-path', d: 'M 110 1080 H 160 V 1140 Q 190 1200 205 1280' },
+      rect('move', 1400, 1180),
+      { op: 'transform', target: 'move', kind: 'geometric', dx: 190 },
+    ]);
+    expect(checkWhiteboardEpisode(content).findings).toMatchObject([
+      { code: CODE.GEOMETRY_INVALID, objectIds: ['negative'] },
+      { code: CODE.PATH_INVALID, objectIds: ['relative'] },
+      { code: CODE.PATH_INVALID, objectIds: ['no-ink'] },
+      { code: CODE.OUT_OF_BOUNDS, objectIds: ['move'], severity: 'error' },
+    ]);
+  });
+
+  it('validates widget author fields while allowing same-kind partial updates', () => {
+    const content = episode('widgets', [
+      {
+        op: 'widget',
+        kind: 'supply-demand',
+        id: 'supply',
+        params: { demandShift: 2, show: ['axes', 'demand', 'supply', 'equilibrium'] },
+        // Shape is sound. Academic correctness of the directional answer is separate.
+        expect: { price: 'down', quantity: 'down' },
+      },
+      { op: 'widget', kind: 'supply-demand', id: 'supply', params: { interactive: 'none' } },
+      { op: 'widget', kind: 'seasons', id: 'earth', params: { position: 'summer-solstice' } },
+    ]);
+    expect(checkWhiteboardEpisode(content)).toEqual({ verdict: 'pass', findings: [] });
+
+    const invalid = episode('bad-widget', [
+      { op: 'widget', kind: 'supply-demand', id: 'shift', params: { demandShift: 10 } },
+      { op: 'widget', kind: 'seasons', id: 'position', params: { position: 'invalid' } },
+      { op: 'widget', kind: 'seasons', id: 'format', expect: { north: 0 } },
+      { op: 'widget', kind: 'supply-demand', id: 'internal', params: { answered: true } },
+    ]);
+    expect(checkWhiteboardEpisode(invalid).findings).toMatchObject(
+      ['shift', 'position', 'format', 'internal'].map((id) => ({
+        code: CODE.WIDGET_INVALID,
+        objectIds: [id],
+      })),
+    );
+  });
+
+  it('refuses a widget kind change, an invented widget child and unsupported root erase', () => {
+    const content = episode('widget-liveness', [
+      { op: 'widget', kind: 'seasons', id: 'orbit' },
+      rect('orbit.invented', 600, 120),
+      { op: 'refer', ids: ['orbit.invented', 'orbit'] },
+      { op: 'erase', ids: ['orbit'] },
+      { op: 'widget', kind: 'supply-demand', id: 'orbit' },
+    ]);
+    expect(checkWhiteboardEpisode(content).findings).toMatchObject([
+      { code: CODE.DUPLICATE_OBJECT_ID, objectIds: ['orbit.invented'] },
+      { code: CODE.REFERENCE_NOT_LIVE, objectIds: ['orbit.invented'] },
+      { code: CODE.REFERENCE_NOT_LIVE, objectIds: ['orbit'] },
+      { code: CODE.REFERENCE_NOT_LIVE, objectIds: ['orbit'] },
+      { code: CODE.DUPLICATE_OBJECT_ID, objectIds: ['orbit'] },
+    ]);
+  });
+
+  it('rejects backwards authored cue occurrences using the same whole-word Arabic rule as C1', () => {
+    const content = episode(
+      'cue-order',
+      [
+        {
+          ...rect('later', 100, 100),
+          cue: { sentenceId: 'sentence', text: 'نربط', occurrence: 2 },
+        },
+        { ...rect('earlier', 420, 100), cue: { sentenceId: 'sentence', text: 'نربط' } },
+      ],
+      'نربط الطرف الأول ونربط الطرف الثاني.',
+    );
+    expect(checkWhiteboardEpisode(content).findings).toMatchObject([
+      { code: CODE.NARRATION_ORDER, path: '/program/steps/0/ops/1' },
+    ]);
+  });
+
+  it('leaves malformed C1 narration and TeX syntax as technical failures', () => {
+    const malformed = episode('narration', []);
+    malformed.program.steps[0]!.say = 'Enough words for the wrong narration.';
+    expect(checkWhiteboardEpisode(malformed).findings).toMatchObject([
+      { code: CODE.CONTENT_INVALID, path: '/program/steps/0/say' },
+    ]);
+    expect(
+      checkWhiteboardEpisode(episode('bad-tex', [equation('math', '\\frac{', 100, 100)])).findings,
+    ).toMatchObject([{ code: CODE.EQUATION_SYNTAX, objectIds: ['math'] }]);
+  });
+
+  it('refuses to reuse the same episode as its own predecessor', () => {
+    const same = episode('same', []);
+    expect(checkWhiteboardEpisode(same, { predecessors: [same] }).findings).toMatchObject([
+      { code: CODE.DUPLICATE_EPISODE_ID, path: '/program/episodeId' },
+    ]);
+  });
+});
