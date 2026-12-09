@@ -30,10 +30,13 @@ import {
   nextVersionNumber,
   readActiveVersion,
   readApprovedVersion,
+  readStageReferences,
   readVersion,
   readVersionForUpdate,
+  recordComparisonCandidate,
   relinkVersionStage,
   updateVersionStatus,
+  type ComparisonCandidate,
 } from '@/lib/persistence/teaching-package';
 import { tombstoneStageMeta } from '@/lib/persistence/stage-meta';
 import { createLogger } from '@/lib/logger';
@@ -1786,43 +1789,35 @@ export async function createInitialVersion(
   return created;
 }
 
+/** Verify a candidate's mode and freeze the exact Stage revision on the caller's lock. */
+export async function comparisonStageRevision(
+  tx: Queryable,
+  stageId: string,
+  teachingMode: ComparisonCandidate['teachingMode'],
+): Promise<number> {
+  const { rows } = await tx.query<{ teaching_mode: string | null; has_native_scene: boolean }>(
+    `SELECT data->>'teachingMode' AS teaching_mode, EXISTS(
+       SELECT 1 FROM document_scenes WHERE stage_id = $1 AND data->>'type' = 'whiteboard-episode'
+     ) AS has_native_scene FROM document_stages WHERE id = $1`,
+    [stageId],
+  );
+  const stage = rows[0];
+  if (
+    !stage ||
+    (stage.teaching_mode !== null && stage.teaching_mode !== teachingMode) ||
+    (stage.has_native_scene && teachingMode !== 'whiteboard') ||
+    (teachingMode === 'whiteboard' && stage.teaching_mode === null && !stage.has_native_scene)
+  ) {
+    throw new TeachingPackageError('STALE_STATE', 'the Stage does not match its comparison mode');
+  }
+  return (await readStageFreshnessManifest(stageId, tx)).rev;
+}
+
 /**
- * Relink a draft/rejected version onto a completed regeneration's new Stage
- * (§5, internal): same version id, same version number (BR-051), and the
- * previous Stage is RETIRED.
- *
- * ## One version, one live Stage
- *
- * A draft version has exactly one live Stage. Regeneration replaces it: the
- * version keeps its identity and moves onto the new Stage, and the Stage it
- * came from is soft-deleted in the SAME transaction as the relink, so no
- * moment exists in which the version's old Stage is still readable,
- * previewable or editable. An earlier revision kept it as a guard-locked
- * "displaced" Stage; that left two live Stages per version and is what this
- * replaces.
- *
- * The soft delete is the repository's canonical one — `tombstoneStageMeta`,
- * exactly what `OwnerBoundDocumentStore.deleteDocument` performs. Scenes need
- * no separate cascade: the store's ownership fence refuses every non-delete
- * operation on a tombstoned Stage, and its read path maps that refusal to
- * `null`, so `loadDocument` and `getScene` both stop answering for the old
- * Stage and its scenes together.
- *
- * `releaseStageRetention` is what lets the tombstone stand: the stage guard
- * protects any Stage an attempt row still retains, so the retention claim is
- * lifted first. The attempt rows themselves are kept, `stage_id` and
- * `produced_stage_id` included — lineage and audit history are not rewritten,
- * they simply stop conferring liveness.
- *
- * Status: regeneration always yields an editable `draft`. A `rejected` version
- * that regenerates successfully returns to `draft`, and the `stage_replaced`
- * event records that transition in its own `fromStatus`/`toStatus` — no new
- * event type, so the event vocabulary and its CHECK constraint are unchanged.
- *
- * Returns the retired Stage id so the caller can remove its media directory
- * AFTER the commit. That deletion is deliberately not part of this
- * transaction: a filesystem removal inside a transaction that later rolls back
- * would destroy the media of a Stage that is still live.
+ * Relink the same draft/rejected version to its successful regeneration.
+ * The outgoing Stage can remain live only as the separately fenced comparison
+ * candidate. The displaced attempt keeps its lineage and releases its reachability.
+ * The caller may remove retired Stages' media only after this transaction commits.
  */
 export async function replaceStageAfterRegeneration(
   tx: Queryable,
@@ -1831,9 +1826,17 @@ export async function replaceStageAfterRegeneration(
     version: TeachingPackageVersion;
     stageId: string;
     now: number;
+    comparison?: {
+      teachingMode: ComparisonCandidate['teachingMode'];
+      existing: ComparisonCandidate[];
+    };
   },
-): Promise<{ previousStageId: string; retiredStageId: string | null }> {
-  const { attempt, version, stageId, now } = input;
+): Promise<{
+  previousStageId: string;
+  retiredStageId: string | null;
+  retiredComparisonStageId: string | null;
+}> {
+  const { attempt, version, stageId, now, comparison } = input;
   if (version.status !== 'draft' && version.status !== 'rejected') {
     throw new TeachingPackageError(
       'INVALID_TRANSITION',
@@ -1841,6 +1844,32 @@ export async function replaceStageAfterRegeneration(
     );
   }
   const previousStageId = version.currentStageId;
+  const displaced = new Set<string>();
+  if (previousStageId !== stageId) displaced.add(previousStageId);
+  if (comparison) {
+    const { teachingMode, existing } = comparison;
+    const previousMode = version.teachingMode ?? 'slide';
+    const previousRevision = await comparisonStageRevision(tx, previousStageId, previousMode);
+    const previousCandidate = existing.find((candidate) => candidate.teachingMode === previousMode);
+    if (
+      teachingMode !== previousMode &&
+      (!previousCandidate || previousCandidate.stageId === previousStageId)
+    ) {
+      // Save the outgoing Stage before relinking and keep it independently of any attempt.
+      await recordComparisonCandidate(tx, version, {
+        teachingMode: previousMode,
+        stageId: previousStageId,
+        revision: previousRevision,
+      });
+      displaced.delete(previousStageId);
+    }
+    const replacedCandidate = existing.find((candidate) => candidate.teachingMode === teachingMode);
+    if (replacedCandidate && replacedCandidate.stageId !== stageId) {
+      displaced.add(replacedCandidate.stageId);
+    }
+    const revision = await comparisonStageRevision(tx, stageId, teachingMode);
+    await recordComparisonCandidate(tx, version, { teachingMode, stageId, revision });
+  }
   await relinkVersionStage(tx, version.id, {
     stageId,
     attemptId: attempt.id,
@@ -1853,14 +1882,19 @@ export async function replaceStageAfterRegeneration(
   if (version.currentAttemptId) {
     await markAttemptDisplaced(tx, version.currentAttemptId, now);
   }
-  // Defensive: a regeneration that somehow produced the Stage the version is
-  // already on must not tombstone the Stage it just linked. Nothing in the
-  // current flow can reach this (the runner reserves a fresh Stage id), which
-  // is precisely why it is cheap to refuse rather than to reason about.
-  const retiredStageId = previousStageId === stageId ? null : previousStageId;
-  if (retiredStageId) {
-    await releaseStageRetention(tx, retiredStageId, now);
+  if (previousStageId !== stageId) await releaseStageRetention(tx, previousStageId, now);
+  const retiredStageIds: string[] = [];
+  for (const retiredStageId of displaced) {
+    // A replaced candidate referenced by another version may be pinned by learners.
+    // Retiring the comparison metadata has no effect on that version's assets.
+    if (comparison && (await readStageReferences(tx, retiredStageId)).versions.length > 0) {
+      continue;
+    }
+    if (retiredStageId !== previousStageId) {
+      await releaseStageRetention(tx, retiredStageId, now);
+    }
     await tombstoneStageMeta(tx, retiredStageId);
+    retiredStageIds.push(retiredStageId);
   }
   await appendEvent(tx, {
     versionId: version.id,
@@ -1871,7 +1905,11 @@ export async function replaceStageAfterRegeneration(
     data: { previousStageId, newStageId: stageId, attemptId: attempt.id },
     createdAt: now,
   });
-  return { previousStageId, retiredStageId };
+  return {
+    previousStageId,
+    retiredStageId: retiredStageIds.includes(previousStageId) ? previousStageId : null,
+    retiredComparisonStageId: retiredStageIds.find((id) => id !== previousStageId) ?? null,
+  };
 }
 
 // Re-exported for the generation module's completion transaction, which runs

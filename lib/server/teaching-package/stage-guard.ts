@@ -14,7 +14,10 @@
  */
 import type { Queryable } from '@openmaic/storage/document/pg';
 
-import { readStageReferences } from '@/lib/persistence/teaching-package';
+import {
+  readStageReferences,
+  stageIsArchivedComparisonCandidate,
+} from '@/lib/persistence/teaching-package';
 import { TeachingPackageStageLockedError } from '@/lib/server/teaching-package/errors';
 import { enqueueSceneChanged } from '@/lib/server/teaching-package/scene-webhook-events';
 import type { TeachingPackageStatus } from '@/lib/types/teaching-package';
@@ -39,7 +42,7 @@ function isEditableStatus(status: TeachingPackageStatus): boolean {
  * Assert that the Stage may take this operation.
  *
  * 1. `scope === 'library'` → allowed (folder membership is not Stage content).
- * 2. Unreferenced by any version and not a retained displaced Stage → allowed
+ * 2. Unreferenced by any version, attempt or archived candidate → allowed
  *    (ordinary non-package Stage, or a displaced Stage already released by the
  *    retention policy; existing behavior).
  * 3. `delete` on a version-referenced or retained-displaced Stage → refused
@@ -62,7 +65,13 @@ export async function assertStageWritable(
 
   const references = await readStageReferences(queryable, op.stageId);
   const { versions, retainedDisplaced } = references;
-  if (versions.length === 0 && !retainedDisplaced) return none;
+  if (
+    versions.length === 0 &&
+    !retainedDisplaced &&
+    !(await stageIsArchivedComparisonCandidate(queryable, op.stageId))
+  ) {
+    return none;
+  }
 
   if (op.mode === 'delete') {
     throw new TeachingPackageStageLockedError(op.stageId, 'package-owned');
@@ -76,9 +85,9 @@ export async function assertStageWritable(
   // An attempt row also retains the Stage that was successfully promoted to a
   // version's current working slot. That Stage is not displaced: while its
   // referencing version is editable, normal reviewer edits must remain
-  // allowed. The attempt-only protection applies only after the Stage is no
-  // longer referenced by any version.
-  if (versions.length === 0 && retainedDisplaced) {
+  // allowed. The attempt or archived-candidate protection applies after the
+  // Stage is no longer referenced by any version.
+  if (versions.length === 0) {
     throw new TeachingPackageStageLockedError(op.stageId, 'displaced');
   }
   // Every referencing version is editable here (a locked one threw above).
