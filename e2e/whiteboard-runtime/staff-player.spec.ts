@@ -21,7 +21,9 @@ function fixtureBundle() {
           "const esbuild = vite('esbuild');",
           'const result = await esbuild.build({',
           "entryPoints: ['e2e/whiteboard-runtime/staff-player.fixture.tsx'], bundle: true, write: false, jsx: 'automatic',",
-          "alias: { '@openmaic/dsl': './packages/@openmaic/dsl/src/index.ts' },",
+          "plugins: [{ name: 'dsl-source', setup(build) {",
+          "  build.onResolve({ filter: /^@openmaic\\/dsl$/ }, () => ({ path: process.cwd() + '/packages/@openmaic/dsl/src/index.ts' }));",
+          '}}],',
           "define: { 'process.env.NODE_ENV': '\"production\"' },",
           '});',
           'process.stdout.write(JSON.stringify({ ...getRuntimeDocument(), script: result.outputFiles[0].text }));',
@@ -290,11 +292,112 @@ test('serializes pending scopes and ignores a stale opaque iframe acknowledgment
   expect(denied).toEqual([]);
 });
 
+function failureDiagnostics(page: Page) {
+  const logs: string[] = [];
+  page.on('console', (message) => {
+    if (message.type() === 'warning' && message.text().includes('whiteboard_episode_failure')) {
+      logs.push(message.text());
+    }
+  });
+  return logs;
+}
+
+test('retires a timed-out prior delivery and ignores its late acknowledgment', async ({ page }) => {
+  const diagnostics = failureDiagnostics(page);
+  await page.clock.install();
+  await page.addInitScript(() => {
+    let held: MessageEvent | undefined;
+    let replaying = false;
+    window.addEventListener(
+      'message',
+      (event) => {
+        if (
+          !replaying &&
+          event.origin === 'null' &&
+          event.data?.channel === 'kafuo-whiteboard' &&
+          event.data.kind === 'loaded' &&
+          event.data.episodeIds.at(-1) === 'episode-2'
+        ) {
+          held = event;
+          event.stopImmediatePropagation();
+        }
+      },
+      true,
+    );
+    Object.assign(window, {
+      whiteboardWaitingOnPrior: () => Boolean(held),
+      whiteboardReplayPrior() {
+        if (!held) throw new Error('expected prior delivery acknowledgment');
+        replaying = true;
+        window.dispatchEvent(
+          new MessageEvent('message', {
+            origin: held.origin,
+            source: held.source,
+            data: held.data,
+          }),
+        );
+      },
+    });
+  });
+  const denied = await openFixture(page, undefined, 0);
+  const host = previewHost(page);
+  await expect(host).toHaveAttribute('data-whiteboard-host', 'ready');
+  await selectPreview(page, 1);
+  await expect.poll(() => page.evaluate('window.whiteboardWaitingOnPrior()')).toBe(true);
+  await selectPreview(page, 2);
+  await expect(host).toHaveAttribute('data-whiteboard-host', 'loading');
+  await expect(page.locator('iframe')).toBeHidden();
+  await page.clock.fastForward(8_001);
+  await expect(host).toHaveAttribute('data-whiteboard-host', 'ready');
+  const prefix = await previewInk(page).innerHTML();
+  await page.evaluate('window.whiteboardReplayPrior()');
+  await expect(host).toHaveAttribute('data-whiteboard-host', 'ready');
+  expect(await previewInk(page).innerHTML()).toBe(prefix);
+  expect(prefix).toContain('data-id="example"');
+  expect(prefix).not.toContain('data-id="redrawn"');
+  expect(await playedAudio(page)).toEqual([]);
+  expect(diagnostics).toEqual([]);
+  expect(denied).toEqual([]);
+});
+
+test('times out an inert bootstrap without releasing any board state', async ({ page }) => {
+  const diagnostics = failureDiagnostics(page);
+  await page.clock.install();
+  await page.addInitScript(() => {
+    window.addEventListener(
+      'message',
+      (event) => {
+        if (
+          event.origin === 'null' &&
+          event.data?.channel === 'kafuo-whiteboard' &&
+          event.data.kind === 'ready'
+        ) {
+          event.stopImmediatePropagation();
+        }
+      },
+      true,
+    );
+  });
+  const denied = await openFixture(page);
+  await expect(previewHost(page)).toHaveAttribute('data-whiteboard-host', 'loading');
+  await expect(page.locator('iframe')).toBeAttached();
+  await expect(page.locator('iframe')).toBeHidden();
+  await page.clock.fastForward(8_001);
+  await expect(page.getByRole('status')).toHaveText('The whiteboard is unavailable.');
+  await expect(page.locator('iframe')).toHaveCount(0);
+  expect(diagnostics).toHaveLength(1);
+  expect(diagnostics[0]).toContain('"code":"bootstrap_timeout"');
+  expect(denied).toEqual([]);
+});
+
 test('shows unavailable for an invalid artifact while local fixture narration continues', async ({
   page,
 }) => {
+  const diagnostics = failureDiagnostics(page);
   const denied = await openFixture(page, 'digest');
   await expect(page.getByRole('status')).toHaveText('The whiteboard is unavailable.');
+  expect(diagnostics).toHaveLength(1);
+  expect(diagnostics[0]).toContain('"code":"artifact_invalid"');
   await expect(page.locator('iframe')).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Finished board' })).toHaveCount(0);
   await page.getByRole('button', { name: 'Play', exact: true }).click();
@@ -306,18 +409,81 @@ test('shows unavailable for an invalid artifact while local fixture narration co
 test('removes the board on a renderer error, keeps narration and recovers on a new preview delivery', async ({
   page,
 }) => {
+  const diagnostics = failureDiagnostics(page);
   const denied = await openFixture(page, 'raster');
-  await expect(page.locator('[data-whiteboard-host]')).toHaveAttribute(
-    'data-whiteboard-host',
-    'ready',
-  );
+  await expect(previewHost(page)).toHaveAttribute('data-whiteboard-host', 'ready');
+  await previewInk(page).evaluate((ink) => {
+    const futureInk = '[data-id="second"], [data-id="held-answer"]';
+    new MutationObserver((records) => {
+      for (const { addedNodes } of records) {
+        for (const node of addedNodes) {
+          if (
+            node instanceof Element &&
+            (node.matches(futureInk) || node.querySelector(futureInk))
+          ) {
+            window.parent.postMessage({ observedFutureInk: true }, '*');
+          }
+        }
+      }
+    }).observe(ink, { childList: true, subtree: true });
+  });
+  await page.evaluate(() => {
+    const frame = document.querySelector('iframe')!;
+    const retired = frame.contentWindow!;
+    const observations: Array<{ concealed: boolean; inert: boolean; attached: boolean }> = [];
+    let lateInk = false;
+    window.addEventListener('message', (event) => {
+      if (event.source !== retired || event.origin !== 'null') return;
+      if (event.data?.observedFutureInk) lateInk = true;
+      if (event.data?.channel === 'kafuo-whiteboard' && event.data.kind === 'error') {
+        observations.push({
+          concealed: frame.style.visibility === 'hidden',
+          inert: frame.inert,
+          attached: frame.isConnected,
+        });
+      }
+    });
+    Object.assign(window, {
+      whiteboardFailureProbe: () => ({ observations, lateInk }),
+      retiredWhiteboardError: () => {
+        dispatchEvent(
+          new MessageEvent('message', {
+            source: retired,
+            origin: 'null',
+            data: {
+              channel: 'kafuo-whiteboard',
+              v: 1,
+              kind: 'error',
+              code: 'sentence_failed',
+              message: 'secret held answer',
+            },
+          }),
+        );
+      },
+    });
+  });
   await page.getByRole('button', { name: 'Play', exact: true }).click();
   await expect(page.getByRole('status')).toHaveText('The whiteboard is unavailable.');
   await expect(page.locator('iframe')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Finished board' })).toHaveCount(0);
+  expect(await page.evaluate('window.whiteboardFailureProbe()')).toEqual({
+    observations: [{ concealed: true, inert: true, attached: true }],
+    lateInk: false,
+  });
+  expect(diagnostics).toHaveLength(1);
+  expect(diagnostics[0]).toContain('"code":"sentence_failed"');
+  expect(diagnostics[0]).toContain('"sceneId":"scene"');
+  expect(diagnostics[0]).not.toContain('unreleased-raster');
   await expect(page.locator('body')).toHaveAttribute('data-speech', 'second');
+  await expect(page.locator('body')).toHaveAttribute('data-mode', 'finished');
+  await expect(page.locator('iframe')).toHaveCount(0);
+
   await page.evaluate('window.recoverWhiteboardFixture()');
   await expect(previewHost(page)).toHaveAttribute('data-whiteboard-host', 'ready');
+  await page.evaluate('window.retiredWhiteboardError()');
+  await expect(previewHost(page)).toHaveAttribute('data-whiteboard-host', 'ready');
   await expect(previewInk(page).locator(':scope > g')).toHaveCount(0);
+  expect(diagnostics).toHaveLength(1);
   expect(await playedAudio(page)).toEqual(['local-narration']);
   expect(denied).toEqual([]);
 });

@@ -12,6 +12,12 @@ import {
 import type { WhiteboardWebRuntimeArtifact } from '@/lib/playback/whiteboard-episode-bridge';
 import type { WhiteboardEvidenceReply } from '@/lib/whiteboard/whiteboard-evidence-capture';
 import { useI18n } from '@/lib/hooks/use-i18n';
+import {
+  reportWhiteboardEpisodeFailure,
+  whiteboardRuntimeFailure,
+  type WhiteboardEpisodeFailureCode,
+  type WhiteboardEpisodeFailureScope,
+} from '@/lib/whiteboard/whiteboard-episode-failure';
 
 export const WHITEBOARD_IFRAME_SANDBOX = 'allow-scripts';
 export type WhiteboardRuntimeCameraMessage = Extract<
@@ -70,6 +76,7 @@ interface WhiteboardRuntimeHostProps {
   readonly artifact: WhiteboardWebRuntimeArtifact;
   readonly episode: WhiteboardBridgeEpisode;
   readonly predecessors?: readonly WhiteboardBridgeEpisode[];
+  readonly failureScope: WhiteboardEpisodeFailureScope;
   readonly onTransport: (transport: ((message: WhiteboardHostMessage) => void) | null) => void;
   readonly onLoaded: () => void;
   readonly onPainted: (sentenceId: string | null) => void;
@@ -112,7 +119,14 @@ interface PreviewDelivery {
 export function WhiteboardRuntimeHost(props: WhiteboardRuntimeHostProps) {
   const { artifact, episode, predecessors } = props;
   const { t } = useI18n();
-  const [html, setHtml] = useState<string | null>(null);
+  const { html: artifactHtml, sha256 } = artifact;
+  const [verified, setVerified] = useState<{
+    html: string;
+    sha256: string;
+    document: string;
+  } | null>(null);
+  const html =
+    verified?.html === artifactHtml && verified.sha256 === sha256 ? verified.document : null;
   const [phase, setPhase] = useState<'loading' | 'ready' | 'failed'>('loading');
   const [frameRevision, setFrameRevision] = useState(0);
   const delivery = useMemo(() => {
@@ -125,10 +139,23 @@ export function WhiteboardRuntimeHost(props: WhiteboardRuntimeHostProps) {
   const desired = useRef(delivery);
   const deliver = useRef<((next: PreviewDelivery) => void) | null>(null);
   const failedDelivery = useRef<string | null>(null);
+  const invalidDelivery = useRef<WhiteboardEpisodeFailureScope | null>(null);
   useLayoutEffect(() => {
     latest.current = props;
     desired.current = delivery;
-    if (!delivery) return;
+    if (!delivery) {
+      const scope = props.failureScope;
+      if (
+        invalidDelivery.current?.sceneId !== scope.sceneId ||
+        invalidDelivery.current?.stageId !== scope.stageId ||
+        invalidDelivery.current?.episodeId !== scope.episodeId
+      ) {
+        invalidDelivery.current = scope;
+        reportWhiteboardEpisodeFailure('invalid_delivery', scope);
+      }
+      return;
+    }
+    invalidDelivery.current = null;
     if (failedDelivery.current && failedDelivery.current !== delivery.key) {
       failedDelivery.current = null;
       setPhase('loading');
@@ -139,22 +166,36 @@ export function WhiteboardRuntimeHost(props: WhiteboardRuntimeHostProps) {
   }, [props, delivery]);
 
   useEffect(() => {
-    let live = true;
-    verifyWhiteboardRuntimeArtifact(artifact).then(
+    let pending = true;
+    setPhase('loading');
+    const finishVerification = () => {
+      if (!pending) return false;
+      pending = false;
+      clearTimeout(timeout);
+      return true;
+    };
+    const reject = (code: 'artifact_invalid' | 'artifact_verification_timeout') => {
+      if (!finishVerification()) return;
+      setPhase('failed');
+      reportWhiteboardEpisodeFailure(code, latest.current.failureScope);
+    };
+    const timeout = setTimeout(() => reject('artifact_verification_timeout'), DOCUMENT_TIMEOUT_MS);
+    verifyWhiteboardRuntimeArtifact({ html: artifactHtml, sha256 }).then(
       (document) => {
-        if (live) setHtml(document);
+        if (finishVerification()) setVerified({ html: artifactHtml, sha256, document });
       },
-      () => {
-        if (live) setPhase('failed');
-      },
+      () => reject('artifact_invalid'),
     );
     return () => {
-      live = false;
+      finishVerification();
     };
-  }, [artifact]);
+  }, [artifactHtml, sha256]);
 
   useLayoutEffect(() => {
     if (!html || !available) return;
+    const element = frame.current;
+    const frameWindow = element?.contentWindow;
+    if (!element || !frameWindow) return;
     let state: 'booting' | 'idle' | 'failed' = 'booting';
     let inFlight: PreviewDelivery | null = null;
     let attached: PreviewDelivery | null = null;
@@ -166,22 +207,48 @@ export function WhiteboardRuntimeHost(props: WhiteboardRuntimeHostProps) {
       capture: WhiteboardRuntimeEvidenceCapture;
     } | null = null;
     let timeout: ReturnType<typeof setTimeout>;
-    const send = (message: WhiteboardHostMessage) => {
-      frame.current?.contentWindow?.postMessage(message, '*');
+    const conceal = () => {
+      element.style.visibility = 'hidden';
+      element.inert = true;
     };
-    const fail = () => {
+    const retire = () => {
+      if (state === 'failed') return;
       state = 'failed';
-      failedDelivery.current = desired.current?.key ?? null;
+      // Stop exposing the previous surface before React commits its removal.
+      conceal();
+      pendingCapture = null;
+      inFlight = null;
+      attached = null;
       clearTimeout(timeout);
       latest.current.onTransport(null);
+    };
+    const fail = (code: WhiteboardEpisodeFailureCode) => {
+      if (state === 'failed') return;
+      failedDelivery.current = desired.current?.key ?? null;
+      retire();
       setPhase('failed');
+      reportWhiteboardEpisodeFailure(code, latest.current.failureScope);
+    };
+    const send = (message: WhiteboardHostMessage) => {
+      try {
+        frameWindow.postMessage(message, '*');
+      } catch {
+        fail('transport_failed');
+      }
+    };
+    const restartFrame = () => {
+      retire();
+      setFrameRevision((revision) => revision + 1);
     };
     const publish = () => {
       const current = desired.current;
       if (state !== 'idle' || inFlight || !current || attached?.key === current.key) return;
       clearTimeout(timeout);
       inFlight = current;
-      timeout = setTimeout(fail, DOCUMENT_TIMEOUT_MS);
+      timeout = setTimeout(() => {
+        if (current.key === desired.current?.key) fail('load_timeout');
+        else restartFrame();
+      }, DOCUMENT_TIMEOUT_MS);
       send(current.load);
     };
     const requestEvidence = () => {
@@ -202,22 +269,22 @@ export function WhiteboardRuntimeHost(props: WhiteboardRuntimeHostProps) {
         return;
       }
       pendingCapture = null;
+      conceal();
       latest.current.onTransport(null);
       setPhase('loading');
       publish();
     };
     deliver.current = update;
+    conceal();
     setPhase('loading');
-    timeout = setTimeout(fail, DOCUMENT_TIMEOUT_MS);
-    const receive = (event: MessageEvent) => {
-      const message = whiteboardRuntimeReply(frame.current?.contentWindow ?? null, event);
-      if (!message || state === 'failed') return;
+    timeout = setTimeout(() => fail('bootstrap_timeout'), DOCUMENT_TIMEOUT_MS);
+    const handle = (message: WhiteboardRuntimeMessage) => {
       if (message.kind === 'ready' && state === 'booting') {
         state = 'idle';
         publish();
       } else if (message.kind === 'loaded' && inFlight) {
         if (!whiteboardLoadAcknowledged(inFlight.load, message.episodeIds)) {
-          fail();
+          fail('load_ack_mismatch');
           return;
         }
         clearTimeout(timeout);
@@ -233,8 +300,10 @@ export function WhiteboardRuntimeHost(props: WhiteboardRuntimeHostProps) {
         latest.current.onTransport((outgoing) => {
           if (state === 'idle' && !inFlight && desired.current?.key === scope.key) send(outgoing);
         });
-        latest.current.onLoaded();
+        element.style.removeProperty('visibility');
+        element.inert = false;
         setPhase('ready');
+        latest.current.onLoaded();
         requestEvidence();
       } else if (message.kind === 'evidence') {
         if (
@@ -268,26 +337,39 @@ export function WhiteboardRuntimeHost(props: WhiteboardRuntimeHostProps) {
       ) {
         latest.current.onCameraMessage?.(message);
       } else if (message.kind === 'error') {
-        if (message.code === 'evidence_failed' || message.code === 'evidence_invalid') {
+        const code = whiteboardRuntimeFailure(message.code);
+        if (!code) {
           pendingCapture = null;
           return;
         }
-        if (message.code === 'load_failed' && inFlight && inFlight.key !== desired.current?.key) {
-          inFlight = null;
-          attached = null;
-          publish();
-        } else {
-          fail();
+        if (code === 'load_failed' && inFlight && inFlight.key !== desired.current?.key) {
+          restartFrame();
+          return;
         }
+        // Playback cannot be sent for a pending delivery. Its errors can only
+        // belong to the previously attached, already hidden surface.
+        if ((code === 'seek_failed' || code === 'sentence_failed') && inFlight) return;
+        fail(code);
       }
     };
+    const receive = (event: MessageEvent) => {
+      if (state === 'failed') return;
+      const message = whiteboardRuntimeReply(frameWindow, event);
+      if (!message) return;
+      try {
+        handle(message);
+      } catch {
+        fail('host_render_failed');
+      }
+    };
+    const documentError = () => fail('document_error');
+    element.addEventListener('error', documentError);
     window.addEventListener('message', receive);
     return () => {
-      state = 'failed';
-      clearTimeout(timeout);
+      retire();
+      element.removeEventListener('error', documentError);
       window.removeEventListener('message', receive);
       deliver.current = null;
-      latest.current.onTransport(null);
     };
   }, [html, available, frameRevision]);
 

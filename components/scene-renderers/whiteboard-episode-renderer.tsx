@@ -33,6 +33,10 @@ import {
   postWhiteboardEvidence,
   type WhiteboardEvidenceScope,
 } from '@/lib/whiteboard/post-whiteboard-evidence';
+import {
+  reportWhiteboardEpisodeFailure,
+  type WhiteboardEpisodeFailureScope,
+} from '@/lib/whiteboard/whiteboard-episode-failure';
 import { WhiteboardRuntimeHost } from './WhiteboardRuntimeHost';
 import { Button } from '@/components/ui/button';
 import {
@@ -88,6 +92,25 @@ export function WhiteboardEpisodeRenderer({ scene }: { readonly scene: Whiteboar
     [scene, context?.run],
   );
   const validRun = context?.run && episode && validateWhiteboardWebRun(episode, context.run);
+  const inputFailure = !context
+    ? null
+    : !episode
+      ? 'invalid_episode'
+      : context.run && !validRun
+        ? 'invalid_run'
+        : validRun && !context.artifact
+          ? 'artifact_missing'
+          : null;
+  const episodeId = episode?.episodeId;
+  useEffect(() => {
+    if (inputFailure) {
+      reportWhiteboardEpisodeFailure(inputFailure, {
+        stageId: scene.stageId,
+        sceneId: scene.id,
+        episodeId,
+      });
+    }
+  }, [inputFailure, scene.stageId, scene.id, episodeId]);
   if (!context || !episode || !validRun) {
     const empty =
       episode &&
@@ -103,6 +126,7 @@ export function WhiteboardEpisodeRenderer({ scene }: { readonly scene: Whiteboar
       key={scene.stageId}
       episode={episode}
       context={context}
+      failureScope={{ stageId: scene.stageId, sceneId: scene.id, episodeId: episode.episodeId }}
       evidenceScope={
         context.evidenceScope?.sceneId === scene.id &&
         context.evidenceScope.stageId === scene.stageId
@@ -117,11 +141,13 @@ export function WhiteboardEpisodeRenderer({ scene }: { readonly scene: Whiteboar
 function EpisodePlayer({
   context,
   episode,
+  failureScope,
   evidenceScope,
   rtl,
 }: {
   readonly context: WhiteboardEpisodePlaybackContextValue;
   readonly episode: WhiteboardBridgeEpisode;
+  readonly failureScope: WhiteboardEpisodeFailureScope;
   readonly evidenceScope?: WhiteboardEvidenceScope;
   readonly rtl: boolean;
 }) {
@@ -186,6 +212,7 @@ function EpisodePlayer({
           artifact={context.artifact}
           episode={episode}
           predecessors={context.predecessors}
+          failureScope={failureScope}
           evidenceCapture={
             evidenceScope
               ? {
@@ -202,9 +229,10 @@ function EpisodePlayer({
           }
           onTransport={(send) => {
             transport.current = send;
-            if (!send) {
-              camera.current?.dispose();
+            if (!send && camera.current) {
+              camera.current.dispose();
               camera.current = null;
+              setView({ top: 0, maxTop: 0 });
             }
           }}
           onLoaded={() => {

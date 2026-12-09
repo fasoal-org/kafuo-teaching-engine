@@ -9,6 +9,10 @@ import {
   WHITEBOARD_IFRAME_SANDBOX,
 } from '@/components/scene-renderers/WhiteboardRuntimeHost';
 import {
+  reportWhiteboardEpisodeFailure,
+  whiteboardRuntimeFailure,
+} from '@/lib/whiteboard/whiteboard-episode-failure';
+import {
   createWhiteboardWebPlayer,
   validateWhiteboardWebRun,
   type WhiteboardWebAudio,
@@ -103,6 +107,37 @@ function harness(canFinish = true) {
 }
 
 afterEach(() => vi.useRealTimers());
+
+describe('whiteboard failure diagnostics', () => {
+  it('logs only a bounded identity and an allowlisted failure code', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const runtimeReply = whiteboardRuntimeMessage('error', {
+        code: 'unexpected-provider-error',
+        message: 'held answer and raw untrusted markup',
+      });
+      expect(whiteboardRuntimeFailure('sentence_failed')).toBe('sentence_failed');
+      expect(whiteboardRuntimeFailure('evidence_failed')).toBeNull();
+      expect(whiteboardRuntimeFailure('evidence_invalid')).toBeNull();
+      const code = whiteboardRuntimeFailure(runtimeReply.code);
+      expect(code).toBe('runtime_error');
+      reportWhiteboardEpisodeFailure(code!, {
+        stageId: 'staff-preview-42',
+        sceneId: 'held answer and raw untrusted markup',
+        episodeId: 'x'.repeat(129),
+      });
+      const line = warn.mock.calls[0]?.[0] as string;
+      expect(line).toContain('"event":"whiteboard_episode_failure"');
+      expect(line).toContain('"code":"runtime_error"');
+      expect(line).toContain('"stageId":"staff-preview-42"');
+      for (const unexpected of [runtimeReply.message, runtimeReply.code, 'sceneId', 'episodeId']) {
+        expect(line).not.toContain(unexpected);
+      }
+    } finally {
+      warn.mockRestore();
+    }
+  });
+});
 
 describe('whiteboard Web transport', () => {
   it('accepts the exact acknowledged predecessor order and rejects partial or extra scopes', () => {
