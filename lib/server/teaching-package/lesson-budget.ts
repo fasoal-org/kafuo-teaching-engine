@@ -21,6 +21,7 @@ import {
   type LessonBudgetLimits,
   type MeterSceneInput,
 } from '@/lib/server/speech/narration-style-meter';
+import { isTeachingScene } from '@/lib/server/teaching-package/teaching-scene';
 import { planAttemptQuizCount } from '@/lib/server/teaching-package/attempt-quizzes';
 import {
   isDevelopmentTeachingModel,
@@ -63,6 +64,7 @@ export const LESSON_BUDGET_MAX_SLIDE_WORDS = 220;
 export interface LessonBudgetSnapshotMetrics {
   sceneCount: number;
   slideCount: number;
+  whiteboardEpisodeCount?: number;
   quizCount: number;
   explanationWords: number;
   solutionWords: number;
@@ -145,9 +147,8 @@ export function evaluatePlanBudget(
   maxScenes: number = LESSON_BUDGET_MAX_SCENES,
 ): PlanBudgetEvaluation {
   const sceneCount = outlines.length;
-  // Rough pre-narration estimate: ~120 words/slide (1 min/slide) for non-quiz scenes.
-  const slideCount = outlines.filter((o) => o.type === 'slide').length;
-  const estimatedExplanationMinutes = slideCount;
+  // Apply the existing one-minute planning estimate to each teaching scene.
+  const estimatedExplanationMinutes = outlines.filter(isTeachingScene).length;
   if (sceneCount <= maxScenes) {
     return {
       sceneCount,
@@ -186,6 +187,9 @@ export function evaluateLessonNarrationBudget(
   const metrics: LessonBudgetSnapshotMetrics = {
     sceneCount: report.sceneCount.total,
     slideCount: report.sceneCount.slides,
+    ...(report.sceneCount.whiteboardEpisodes
+      ? { whiteboardEpisodeCount: report.sceneCount.whiteboardEpisodes }
+      : {}),
     quizCount: report.sceneCount.quizzes,
     explanationWords: report.explanation.words,
     solutionWords: report.solution.words,

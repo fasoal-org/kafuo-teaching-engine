@@ -263,6 +263,84 @@ describe('W5: g5.v13 lesson budget gates', () => {
     expect(v13Warnings[0]?.reasonRequired).toBe(true);
   });
 
+  it('uses the live native role and pinned unit evidence in the existing Submit warning', async () => {
+    const outline = {
+      ...makeSlide('native', 2, ['u1']),
+      type: 'whiteboard-episode' as const,
+      teachingRole: 'worked_example' as const,
+    };
+    const quiz = { id: 'quiz', type: 'quiz', order: 1, sourceContentUnitIds: ['u1'] };
+    const episode = {
+      id: 'episode',
+      outlineId: outline.id,
+      type: outline.type,
+      order: 2,
+      sourceContentUnitIds: ['u1'],
+      actions: [{ type: 'speech', text: 'حل '.repeat(31 * 135) }],
+    };
+    const plan = evaluatePlanBudget([outline], lessonBudgetLimits('MATH').maxScenes);
+    expect(plan).toMatchObject({
+      sceneCount: 1,
+      maxScenes: 30,
+      estimatedExplanationMinutes: 1,
+      overBudget: false,
+    });
+    const run = async (sourceContentUnitIds: string[]) => {
+      const queries: string[] = [];
+      const warnings = await lessonBudgetWarningSource({
+        gate: 'submit',
+        version: {
+          id: 'v',
+          tenantId: 't',
+          currentStageId: 'st',
+          teachingModel: {
+            key: 'g5',
+            version: 'g5.v16',
+          },
+        } as never,
+        scenes: async () => [{ ...quiz, sourceContentUnitIds }, episode] as never,
+        queryable: {
+          query: async (sql: string) => {
+            queries.push(sql);
+            if (sql.includes('FROM teaching_package_versions')) {
+              return { rows: [{ current_attempt_id: 'attempt', predecessor_version_id: null }] };
+            }
+            if (sql.includes('FROM teaching_package_generation_attempts')) {
+              return {
+                rows: [
+                  {
+                    id: 'attempt',
+                    input_snapshot: {
+                      subjectCode: 'MATH',
+                      bookStructure: {
+                        units: [{ contentUnitId: 'u1', element: 'exercise' }],
+                      },
+                    },
+                  },
+                ],
+              };
+            }
+            expect(sql).toContain('FROM document_outlines');
+            return { rows: [{ data: { outlines: [outline] } }] };
+          },
+        } as never,
+      });
+      expect(queries).toHaveLength(3);
+      return warnings;
+    };
+    expect(await run(['u1'])).toEqual([]);
+    expect(await run(['other'])).toMatchObject([
+      {
+        code: LESSON_OVER_BUDGET,
+        params: {
+          sceneCount: 2,
+          estimatedExplanationMinutes: 31,
+          durationSource: 'estimated',
+        },
+      },
+    ]);
+  });
+
   it('F3: 21-scene v13 plan produces awaiting_admin_correction diagnostic with scene count, max, and estimated minutes; 20-scene plan does not', () => {
     const outlines20 = Array.from({ length: 20 }, (_, i) => makeSlide(`s${i + 1}`, i + 1));
     const eval20 = evaluatePlanBudget(outlines20);

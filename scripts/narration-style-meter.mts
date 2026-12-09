@@ -112,6 +112,7 @@ interface RawAction {
   audioId?: string;
   audioUrl?: string;
   durationSeconds?: number;
+  audioProvenance?: unknown;
 }
 
 interface RawSceneData {
@@ -125,14 +126,16 @@ interface RawSceneData {
 
 interface RawOutline {
   id?: string;
+  teachingRole?: string;
   contentRole?: string;
   sourceContentUnitIds?: string[];
 }
 
 async function loadScenesFromDb(
-  stageIdInput?: string,
-  attemptIdInput?: string,
-  explicitMediaRoot?: string,
+  stageIdInput: string | undefined,
+  attemptIdInput: string | undefined,
+  explicitMediaRoot: string | undefined,
+  measuredSpeechDurationSeconds: MeterModule['measuredSpeechDurationSeconds'],
 ): Promise<{ stageId: string; scenes: MeterSceneInput[] }> {
   const connectionString =
     process.env.DATABASE_URL?.trim() || 'postgresql://localhost/openmaic_te_dev';
@@ -233,19 +236,20 @@ async function loadScenesFromDb(
       const outlineId = row.data?.outlineId;
       const outline = outlineId ? outlineById.get(outlineId) : undefined;
       const unitIds = row.data?.sourceContentUnitIds ?? outline?.sourceContentUnitIds ?? [];
-      const unitRoles = unitIds
-        .map((uid) => unitRoleById.get(uid))
-        .filter((r): r is string => Boolean(r));
+      const nativeEpisode = row.data?.type === 'whiteboard-episode';
+      const unitRoles = unitIds.map((uid) => unitRoleById.get(uid) ?? '');
 
       const actions: MeterActionInput[] = [];
       for (const rawAction of row.data?.actions ?? []) {
         if (rawAction?.type === 'speech') {
-          const durationSeconds = await resolveActionDurationSeconds(
-            rawAction,
-            mediaRoots,
-            assetDurationMap,
-            joinAudio,
-          );
+          const durationSeconds =
+            measuredSpeechDurationSeconds(rawAction, nativeEpisode) ??
+            (await resolveActionDurationSeconds(
+              rawAction,
+              mediaRoots,
+              assetDurationMap,
+              joinAudio,
+            ));
           actions.push({
             type: rawAction.type,
             text: rawAction.text,
@@ -263,8 +267,9 @@ async function loadScenesFromDb(
         type: row.data?.type,
         title: row.data?.title,
         contentRole: row.data?.contentRole ?? outline?.contentRole,
+        teachingRole: outline?.teachingRole,
         sourceContentUnitIds: unitIds,
-        sourceContentUnitRoles: unitRoles,
+        sourceContentUnitRoles: nativeEpisode ? unitRoles : unitRoles.filter(Boolean),
         actions,
       });
     }
@@ -309,12 +314,11 @@ async function main(): Promise<void> {
     );
   }
 
-  const { formatNarrationStyleTable, measureNarrationStyle } = await load<MeterModule>(
-    '@/lib/server/speech/narration-style-meter',
-  );
+  const { formatNarrationStyleTable, measureNarrationStyle, measuredSpeechDurationSeconds } =
+    await load<MeterModule>('@/lib/server/speech/narration-style-meter');
   const scenes = jsonPath
     ? await loadScenesFromJson(jsonPath)
-    : (await loadScenesFromDb(stageId, attemptId, mediaRoot)).scenes;
+    : (await loadScenesFromDb(stageId, attemptId, mediaRoot, measuredSpeechDurationSeconds)).scenes;
   const report = measureNarrationStyle(scenes);
 
   const jsonOnly = process.argv.includes('--json-only');

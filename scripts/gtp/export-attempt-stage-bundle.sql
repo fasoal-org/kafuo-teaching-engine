@@ -13,8 +13,20 @@ select jsonb_build_object(
   'teachingModel', jsonb_build_object('key', a.teaching_model_key, 'version', a.teaching_model_version),
   'subjectCode', coalesce(a.subject_code, a.input_snapshot ->> 'subjectCode'),
   'scenes', (
-    select coalesce(jsonb_agg(s.data order by s.scene_order, s.id), '[]'::jsonb)
+    select coalesce(jsonb_agg(
+      case when s.data ->> 'type' = 'whiteboard-episode'
+        then s.data || coalesce((
+          select jsonb_build_object('teachingRole', min(outline ->> 'teachingRole'))
+          from jsonb_array_elements(o.data -> 'outlines') outline
+          where outline ->> 'id' = s.data ->> 'outlineId'
+            and outline ->> 'type' = 'whiteboard-episode'
+          having count(*) = 1
+        ), '{}'::jsonb)
+        else s.data
+      end order by s.scene_order, s.id
+    ), '[]'::jsonb)
     from document_scenes s
+    left join document_outlines o on o.stage_id = s.stage_id
     where s.stage_id = a.produced_stage_id
   ),
   'units', (

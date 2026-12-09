@@ -93,6 +93,113 @@ describe('duration ledger — counted total against 20 minutes (non-MATH)', () =
   });
 });
 
+describe('duration ledger — native episodes', () => {
+  const provenance = {
+    fingerprint: 'recorded-audio',
+    providerId: 'test',
+    modelId: 'test',
+    voice: 'test',
+    preparedDigest: 'recorded-text',
+    measuredDurationMs: 42_000,
+    episodeSegmentMap: { durationMs: 42_000, segments: [{}, {}] },
+  };
+
+  it('counts one episode, measures each run once and keeps learner waits outside both duration totals', () => {
+    const episode = {
+      id: 'episode',
+      type: 'whiteboard-episode',
+      content: {
+        type: 'whiteboard-episode',
+        program: {
+          steps: [
+            { ops: [{ op: 'draw' }, { op: 'widget' }], cues: [{}, {}] },
+            { ops: [{ op: 'erase' }, { op: 'camera' }] },
+          ],
+        },
+      },
+      actions: [
+        { type: 'speech', text: words(135), audioProvenance: provenance },
+        { type: 'pause', resume: 'auto', durationMs: 3000 },
+        { type: 'pause', resume: 'learner', durationMs: 180_000 },
+        { type: 'speech', text: words(135), durationSeconds: 21, audioProvenance: provenance },
+      ],
+    };
+    const result = ledger([episode], {
+      teachingModel: LESSON_BUDGET_V16_TEACHING_MODEL,
+      subjectCode: 'MATH',
+    });
+    expect(result.sceneCount).toEqual({
+      total: 1,
+      slides: 0,
+      whiteboardEpisodes: 1,
+      quizzes: 0,
+      other: 0,
+      max: 30,
+      over: false,
+    });
+    expect(result.categories.whiteboardEpisodeNarration).toMatchObject({
+      counted: true,
+      scenes: 1,
+      words: 270,
+      estimatedSeconds: 120,
+      measuredSeconds: 63,
+      measuredItems: 2,
+      totalItems: 2,
+      coverage: 'full',
+    });
+    expect(result.categories.otherSceneNarration.scenes).toBe(0);
+    expect(result.categories.authoredPauses).toMatchObject({
+      counted: true,
+      scenes: 1,
+      estimatedSeconds: 3,
+      measuredSeconds: 3,
+      totalItems: 1,
+    });
+    expect(result.categories.studentPauses).toMatchObject({
+      counted: false,
+      estimatedSeconds: null,
+      measuredSeconds: null,
+      coverage: 'not-applicable',
+    });
+    expect(result.counted).toMatchObject({ estimatedMinutes: 2.05, measuredMinutes: 1.1 });
+    expect(result.legacy).toMatchObject({
+      explanationEstimatedMinutes: 2,
+      explanationMeasuredMinutes: 1.05,
+    });
+  });
+
+  it('excludes native post-attempt narration only with matching cited-unit evidence', () => {
+    const episode: LedgerSceneInput = {
+      ...slide('solve', 2),
+      type: 'whiteboard-episode',
+      teachingRole: 'worked_example',
+      sourceContentUnitIds: ['exercise-1', 'concept-1'],
+      sourceContentUnitRoles: ['exercise', 'concept'],
+    };
+    const matchingQuiz = {
+      ...quiz('quiz', 1, 'solve-attempt'),
+      sourceContentUnitIds: ['exercise-1'],
+    };
+    const result = ledger([matchingQuiz, episode]);
+    expect(result.sceneCount).toMatchObject({ total: 2, whiteboardEpisodes: 1, quizzes: 1 });
+    expect(result.categories.postAttemptSolutionNarration).toMatchObject({
+      counted: false,
+      estimatedSeconds: 120,
+      scenes: 1,
+    });
+    expect(result.counted.estimatedMinutes).toBe(1);
+    expect(result.legacy).toMatchObject({
+      explanationEstimatedMinutes: 0,
+      solutionEstimatedMinutes: 2,
+    });
+    const unrelatedQuiz = { ...matchingQuiz, sourceContentUnitIds: ['concept-1'] };
+    const isolated = ledger([unrelatedQuiz, episode]);
+    expect(isolated.categories.postAttemptSolutionNarration.estimatedSeconds).toBe(0);
+    expect(isolated.categories.whiteboardEpisodeNarration?.estimatedSeconds).toBe(120);
+    expect(isolated.legacy.explanationEstimatedMinutes).toBe(2);
+  });
+});
+
 describe('duration ledger — exclusions', () => {
   const ITEM = '1) اكتب معادلة المستقيم الذي ميله 2 ومقطعه 3.';
   const check = (
@@ -140,6 +247,25 @@ describe('duration ledger — exclusions', () => {
       ['initiative', 20],
     ]);
     expect(result.counted.limits[1]!.estimateOver).toBe(false);
+  });
+
+  it('splits a native check only at an evidenced clean speech boundary', () => {
+    const episode: LedgerSceneInput = {
+      ...check(6),
+      type: 'whiteboard-episode',
+      teachingRole: 'worked_example',
+      content: { type: 'whiteboard-episode' },
+      actions: check(6).actions?.filter((action) => action.type === 'speech'),
+    };
+    const qualified = ledger([episode], { boundaryContext: context });
+    expect(qualified.oneSlideChecks).toEqual({ clean: 1 });
+    expect(qualified.categories.oneSlideCheckSolution.estimatedSeconds).toBe(360);
+    expect(qualified.categories.whiteboardEpisodeNarration).toMatchObject({ scenes: 1 });
+    expect(qualified.counted.estimatedMinutes).toBe(1.04);
+    expect(qualified.legacy.explanationEstimatedMinutes).toBe(7.04);
+    const withoutBookEvidence = ledger([episode]);
+    expect(withoutBookEvidence.oneSlideChecks).toEqual({});
+    expect(withoutBookEvidence.counted.estimatedMinutes).toBe(7.04);
   });
 
   it('a check that is not clean is counted whole (unconfident boundary, nothing excluded)', () => {

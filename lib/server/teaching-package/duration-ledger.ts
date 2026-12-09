@@ -3,28 +3,28 @@
  * and the per-version policy table. **Reporting only** (owner DEC-01 (b)): nothing here
  * trims, refuses, pauses or warns. The pinned budget (`lesson-budget.ts`,
  * `narration-style-meter.ts`, the runner's 2 Dec estimate-based diagnostic
- * `evaluateRunnerLessonBudget`) is not called differently and not changed; the ledger only
- * reads the same scenes beside it.
+ * `evaluateRunnerLessonBudget`) applies its own policy to the same scenes.
  *
  * Categories (DEC-02 (a)), each reported separately with its estimate, its measured value
  * and its measured coverage:
- * - counted: slide narration, quiz narration, question reading, authored pauses (and the
- *   narration of interactive / PBL scenes, reported on its own line);
+ * - counted: slide and whiteboard episode narration, quiz narration, question reading,
+ *   authored pauses, and interactive / PBL narration on its own line;
  * - excluded: post-attempt solution narration (the meter's `isSolutionAfterAttemptSlide`),
  *   a one-slide check's solution after a `clean` boundary (`attempt-boundary.ts`);
  * - excluded, student-controlled, runtime only (never estimated here): student pauses,
  *   timers, response time, extensions, replay / interruption.
  *
- * Measured values come from stored audio only (`durationSeconds` per speech action, or the
- * scene's `audioDurationSeconds` when all of its speech falls in one category). A gap is a
- * gap: the measured total is `null` unless every counted item is measured, and no gap is
- * filled from the estimate. The basis stays the estimate (D10); measured is reported beside
+ * Measured values come from stored audio (`durationSeconds` per speech action, measured
+ * native run provenance, or `audioDurationSeconds` for a scene whose speech falls in one
+ * category). The measured total is `null` unless every counted item is measured. The
+ * basis stays the estimate (D10), with measured time reported beside
  * it. Scene counts are reported apart from minutes (mandatory condition 5).
  */
 import {
   isSolutionAfterAttemptSlide,
   lessonBudgetLimits,
   measureNarrationStyle,
+  measuredSpeechDurationSeconds,
   WORDS_PER_MINUTE_ESTIMATE,
   type MeterActionInput,
   type MeterSceneInput,
@@ -232,6 +232,7 @@ export function durationPolicyFor(
 
 export type DurationCategoryKey =
   | 'slideNarration'
+  | 'whiteboardEpisodeNarration'
   | 'quizNarration'
   | 'questionReading'
   | 'authoredPauses'
@@ -243,6 +244,8 @@ export type DurationCategoryKey =
   | 'responseTime'
   | 'extensions'
   | 'replayInterruption';
+
+type ExistingDurationCategoryKey = Exclude<DurationCategoryKey, 'whiteboardEpisodeNarration'>;
 
 export type DurationCoverage = 'full' | 'partial' | 'none' | 'empty' | 'not-applicable';
 
@@ -277,19 +280,22 @@ export interface DurationLedger {
   sceneCount: {
     total: number;
     slides: number;
+    whiteboardEpisodes?: number;
     quizzes: number;
     other: number;
     max: number | null;
     over: boolean | null;
   };
-  categories: Record<DurationCategoryKey, DurationLedgerCategory>;
+  categories: Record<ExistingDurationCategoryKey, DurationLedgerCategory> & {
+    whiteboardEpisodeNarration?: DurationLedgerCategory;
+  };
   counted: {
     estimatedMinutes: number;
     measuredMinutes: number | null;
     coverage: 'full' | 'partial' | 'none';
     limits: DurationLimitReading[];
   };
-  /** The pinned reading (`measureNarrationStyle`): slide speech only, solutions after an attempt out. */
+  /** The pinned narration reading, excluding solutions after an attempt. */
   legacy: {
     maxExplanationMinutes: number;
     explanationEstimatedMinutes: number;
@@ -337,6 +343,7 @@ const COUNTED: Readonly<Record<DurationCategoryKey, boolean>> = {
   responseTime: false,
   extensions: false,
   replayInterruption: false,
+  whiteboardEpisodeNarration: true,
 };
 
 const RUNTIME_ONLY: ReadonlySet<DurationCategoryKey> = new Set([
@@ -420,18 +427,37 @@ export function buildDurationLedger(input: DurationLedgerInput): DurationLedger 
   const scenes = input.scenes;
   const meterScenes = scenes as MeterSceneInput[];
   const boundaryScenes = scenes.map(boundaryInput);
+  const episodeCount = scenes.filter((scene) => scene.type === 'whiteboard-episode').length;
+  // The existing classifier works on slides. Use its speech boundary, for this report
+  // only, on native worked examples with a real book-map context.
+  const episodeBoundaries =
+    episodeCount && input.boundaryContext?.units?.length
+      ? boundaryScenes.map((scene, index) => {
+          const episode = scenes[index]!;
+          if (episode.type !== 'whiteboard-episode' || episode.teachingRole !== 'worked_example') {
+            return scene;
+          }
+          return {
+            ...scene,
+            type: 'slide',
+            content: { type: 'slide', contentRole: episode.teachingRole },
+          };
+        })
+      : boundaryScenes;
   const totals = new Map<DurationCategoryKey, Accumulator>(
-    (Object.keys(COUNTED) as DurationCategoryKey[]).map((key) => [
-      key,
-      {
-        scenes: new Set<number>(),
-        words: 0,
-        estimatedSeconds: 0,
-        measuredKnownSeconds: 0,
-        measuredItems: 0,
-        totalItems: 0,
-      },
-    ]),
+    (Object.keys(COUNTED) as DurationCategoryKey[])
+      .filter((key) => key !== 'whiteboardEpisodeNarration' || episodeCount > 0)
+      .map((key) => [
+        key,
+        {
+          scenes: new Set<number>(),
+          words: 0,
+          estimatedSeconds: 0,
+          measuredKnownSeconds: 0,
+          measuredItems: 0,
+          totalItems: 0,
+        },
+      ]),
   );
   const oneSlideChecks: Record<string, number> = {};
   let slides = 0;
@@ -440,19 +466,20 @@ export function buildDurationLedger(input: DurationLedgerInput): DurationLedger 
 
   scenes.forEach((scene, sceneIndex) => {
     const kind = scene.type === undefined || scene.type === 'slide' ? 'slide' : scene.type;
+    const nativeEpisode = kind === 'whiteboard-episode';
     if (kind === 'slide') slides += 1;
     else if (kind === 'quiz') quizzes += 1;
-    else other += 1;
+    else if (!nativeEpisode) other += 1;
 
     // Which category each speech action of this scene belongs to.
     let categoryAt: (actionIndex: number) => DurationCategoryKey;
     if (kind === 'quiz') categoryAt = () => 'quizNarration';
-    else if (kind !== 'slide') categoryAt = () => 'otherSceneNarration';
+    else if (kind !== 'slide' && !nativeEpisode) categoryAt = () => 'otherSceneNarration';
     else if (isSolutionAfterAttemptSlide(meterScenes, sceneIndex)) {
       categoryAt = () => 'postAttemptSolutionNarration';
     } else {
       const boundary = detectSceneAttemptBoundary(
-        boundaryScenes,
+        nativeEpisode ? episodeBoundaries : boundaryScenes,
         sceneIndex,
         input.boundaryContext ?? {},
       );
@@ -465,18 +492,23 @@ export function buildDurationLedger(input: DurationLedgerInput): DurationLedger 
         boundary.boundaryActionIndex !== null
           ? boundary.boundaryActionIndex
           : null;
+      const narration = nativeEpisode ? 'whiteboardEpisodeNarration' : 'slideNarration';
       categoryAt = (actionIndex) =>
-        cut !== null && actionIndex >= cut ? 'oneSlideCheckSolution' : 'slideNarration';
+        cut !== null && actionIndex >= cut ? 'oneSlideCheckSolution' : narration;
     }
 
-    const speech = speechOf(scene);
+    const speech = speechOf(scene).map(({ action, index }) => ({
+      action,
+      index,
+      measuredSeconds: measuredSpeechDurationSeconds(action, nativeEpisode),
+    }));
     const categories = new Set(speech.map(({ index }) => categoryAt(index)));
     const sceneMeasured =
       finite(scene.audioDurationSeconds) && categories.size === 1
         ? scene.audioDurationSeconds
         : null;
-    const everyActionMeasured = speech.every(({ action }) => finite(action.durationSeconds));
-    speech.forEach(({ action, index }) => {
+    const everyActionMeasured = speech.every(({ measuredSeconds }) => measuredSeconds !== null);
+    speech.forEach(({ action, index, measuredSeconds }) => {
       const key = categoryAt(index);
       const bucket = totals.get(key)!;
       const count = countWords(action.text as string);
@@ -484,9 +516,9 @@ export function buildDurationLedger(input: DurationLedgerInput): DurationLedger 
       bucket.words += count;
       bucket.estimatedSeconds += (count / WORDS_PER_MINUTE_ESTIMATE) * 60;
       bucket.totalItems += 1;
-      if (finite(action.durationSeconds)) {
+      if (measuredSeconds !== null) {
         bucket.measuredItems += 1;
-        bucket.measuredKnownSeconds += action.durationSeconds;
+        bucket.measuredKnownSeconds += measuredSeconds;
       } else if (sceneMeasured !== null) {
         // The scene's stored audio covers all of its speech, all in this one category.
         bucket.measuredItems += 1;
@@ -495,7 +527,7 @@ export function buildDurationLedger(input: DurationLedgerInput): DurationLedger 
     if (sceneMeasured !== null && !everyActionMeasured) {
       // The scene total, less what its measured actions already added.
       const actionKnown = speech.reduce(
-        (sum, { action }) => sum + (finite(action.durationSeconds) ? action.durationSeconds : 0),
+        (sum, { measuredSeconds }) => sum + (measuredSeconds ?? 0),
         0,
       );
       totals.get([...categories][0]!)!.measuredKnownSeconds += Math.max(
@@ -523,7 +555,7 @@ export function buildDurationLedger(input: DurationLedgerInput): DurationLedger 
     });
   });
 
-  const categories = {} as Record<DurationCategoryKey, DurationLedgerCategory>;
+  const categories = {} as DurationLedger['categories'];
   for (const [key, bucket] of totals) {
     const runtimeOnly = RUNTIME_ONLY.has(key);
     const coverage: DurationCoverage = runtimeOnly
@@ -572,13 +604,14 @@ export function buildDurationLedger(input: DurationLedgerInput): DurationLedger 
 
   const legacyLimits = lessonBudgetLimits(policy.subjects === 'MATH' ? 'MATH' : null);
   const legacy = measureNarrationStyle(meterScenes, legacyLimits);
-  const total = slides + quizzes + other;
+  const total = slides + episodeCount + quizzes + other;
   return {
     policy,
     basis: 'estimate',
     sceneCount: {
       total,
       slides,
+      ...(episodeCount ? { whiteboardEpisodes: episodeCount } : {}),
       quizzes,
       other,
       max: policy.maxScenes,

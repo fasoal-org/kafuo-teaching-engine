@@ -6,8 +6,7 @@
  *
  * EXPORTS_DIR holds one bundle per Stage (`export-boundary-bundle.sql`). Writes
  * `<OUTPUT_PATH>.md` and `<OUTPUT_PATH>.json`. Measured minutes appear only where the
- * exported scenes carry `durationSeconds` / `audioDurationSeconds`; a plain export has
- * none, so its measured column is `—` (never filled from the estimate).
+ * exported scenes carry measured durations or native run provenance.
  */
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -53,14 +52,17 @@ function main(argv: readonly string[]): number {
     const units = bundle.units ?? [];
     // Scene → meter shape: the unit roles the meter reads come from the book map.
     const roleOf = new Map(units.map((unit) => [String(unit.contentUnitId), unit.element ?? '']));
-    const scenes: LedgerSceneInput[] = bundle.scenes.map((scene) => ({
-      ...(scene as unknown as LedgerSceneInput),
-      contentRole: scene.content?.contentRole,
-      sourceContentUnitIds: (scene.sourceContentUnitIds ?? []).map(String),
-      sourceContentUnitRoles: (scene.sourceContentUnitIds ?? [])
-        .map((id) => roleOf.get(String(id)) ?? '')
-        .filter(Boolean),
-    }));
+    const scenes: LedgerSceneInput[] = bundle.scenes.map((scene) => {
+      const unitIds = (scene.sourceContentUnitIds ?? []).map(String);
+      const unitRoles = unitIds.map((id) => roleOf.get(id) ?? '');
+      return {
+        ...(scene as unknown as LedgerSceneInput),
+        contentRole: scene.content?.contentRole,
+        sourceContentUnitIds: unitIds,
+        sourceContentUnitRoles:
+          scene.type === 'whiteboard-episode' ? unitRoles : unitRoles.filter(Boolean),
+      };
+    });
     const ledger = buildDurationLedger({
       scenes,
       teachingModel: bundle.teachingModel ?? null,
@@ -80,16 +82,22 @@ function main(argv: readonly string[]): number {
       ledger,
     });
   }
+  const includeEpisodes = rows.some(({ ledger }) => ledger.sceneCount.whiteboardEpisodes);
+  const episodeHeading = includeEpisodes ? ' Whiteboard episode |' : '';
+  const episodeDivider = includeEpisodes ? '---|' : '';
   const lines = [
     '# DG1-WP3 duration ledger (reporting only, DEC-01 (b) / DEC-02 (a))',
     '',
-    '| Item | Stage | Policy row | Scenes (max) | Counted est. min | Counted measured min | Legacy explanation est. min | Slide | Quiz | Post-attempt sol. (excl.) | One-slide sol. (excl.) | One-slide checks | Over (est.) |',
-    '|---|---|---|---|---|---|---|---|---|---|---|---|---|',
+    `| Item | Stage | Policy row | Scenes (max) | Counted est. min | Counted measured min | Legacy explanation est. min | Slide |${episodeHeading} Quiz | Post-attempt sol. (excl.) | One-slide sol. (excl.) | One-slide checks | Over (est.) |`,
+    `|---|---|---|---|---|---|---|---|${episodeDivider}---|---|---|---|---|`,
   ];
   for (const { stageId, itemId, ledger } of rows) {
     const c = ledger.categories;
+    const episodeCell = includeEpisodes
+      ? ` ${minutes(c.whiteboardEpisodeNarration?.estimatedSeconds ?? null)} |`
+      : '';
     lines.push(
-      `| ${itemId ?? '—'} | ${stageId ?? '—'} | ${ledger.policy.id} | ${ledger.sceneCount.total} (${ledger.sceneCount.max ?? '—'}) | ${ledger.counted.estimatedMinutes} | ${ledger.counted.measuredMinutes ?? '—'} | ${ledger.legacy.explanationEstimatedMinutes} | ${minutes(c.slideNarration.estimatedSeconds)} | ${minutes(c.quizNarration.estimatedSeconds)} | ${minutes(c.postAttemptSolutionNarration.estimatedSeconds)} | ${minutes(c.oneSlideCheckSolution.estimatedSeconds)} | ${JSON.stringify(ledger.oneSlideChecks)} | ${ledger.counted.limits.map((limit) => `${limit.name} ${limit.minutes}: ${limit.estimateOver ? 'over' : 'within'}`).join('; ')} |`,
+      `| ${itemId ?? '—'} | ${stageId ?? '—'} | ${ledger.policy.id} | ${ledger.sceneCount.total} (${ledger.sceneCount.max ?? '—'}) | ${ledger.counted.estimatedMinutes} | ${ledger.counted.measuredMinutes ?? '—'} | ${ledger.legacy.explanationEstimatedMinutes} | ${minutes(c.slideNarration.estimatedSeconds)} |${episodeCell} ${minutes(c.quizNarration.estimatedSeconds)} | ${minutes(c.postAttemptSolutionNarration.estimatedSeconds)} | ${minutes(c.oneSlideCheckSolution.estimatedSeconds)} | ${JSON.stringify(ledger.oneSlideChecks)} | ${ledger.counted.limits.map((limit) => `${limit.name} ${limit.minutes}: ${limit.estimateOver ? 'over' : 'within'}`).join('; ')} |`,
     );
   }
   lines.push('');
