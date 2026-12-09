@@ -22,8 +22,10 @@ import {
   assertConfiguredTtsRouteAvailable,
   buildKafuoStartRequest,
   parseKafuoGenerationRequest,
+  resolvedTeachingModeOf,
   teachingModeEchoOf,
 } from '@/lib/server/teaching-package/kafuo-request';
+import { assertWhiteboardModelForMode } from '@/lib/server/teaching-package/development-visual-actions';
 import { assertKafuoFlowWithoutGames } from '@/lib/server/teaching-package/kafuo-game-deferral';
 import { readAttemptByRequestId } from '@/lib/persistence/teaching-package';
 import {
@@ -126,6 +128,10 @@ export async function POST(req: NextRequest) {
       // Kafuo Release 1 defers generated games: a flow that requires or allows
       // a game is refused HERE, 422 and non-retryable, before any attempt row.
       assertKafuoFlowWithoutGames(request.teachingModel, 'generate');
+      assertWhiteboardModelForMode(
+        resolvedTeachingModeOf(request.teachingMode),
+        request.teachingModel,
+      );
       // A superadmin-configured narration route (plan D-7): its provider must
       // be keyed and enabled on this server NOW, or the request is refused
       // before any attempt row. The parser already refused an unknown

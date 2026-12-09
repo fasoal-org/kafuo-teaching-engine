@@ -948,7 +948,9 @@ describe('POST /api/teaching-packages/generate', () => {
       'echoes "%s" as sent at the top level of the 202, and hands it to admission and the runner',
       async (mode) => {
         admitKeepingMode();
-        const response = await post(kafuoShapedBody({ teachingMode: mode }));
+        const candidate = kafuoShapedBody({ teachingMode: mode });
+        if (mode === 'whiteboard') candidate.teachingModel.version = 'g5.v16';
+        const response = await post(candidate);
         expect(response.status).toBe(202);
         const body = await response.json();
         // `automatic` is echoed as `automatic`, never as a resolved mode.
@@ -958,6 +960,21 @@ describe('POST /api/teaching-packages/generate', () => {
         expect(start.resolvedTeachingMode).toBe(mode === 'automatic' ? undefined : mode);
         mocks.afterCallbacks[0]!();
         expect(mocks.runGenerationAttempt.mock.calls[0]![2]).toMatchObject({ teachingMode: mode });
+      },
+    );
+
+    it.each(['g5.v15', 'g5.v17'])(
+      'refuses Whiteboard-Only on %s before creating an attempt',
+      async (version) => {
+        const candidate = kafuoShapedBody({ teachingMode: 'whiteboard' });
+        candidate.teachingModel.version = version;
+        const response = await post(candidate);
+        expect(response.status).toBe(409);
+        await expect(response.json()).resolves.toMatchObject({
+          error: { code: 'SCENE_RUNTIME_UNAVAILABLE' },
+        });
+        expect(mocks.startGenerationAttempt).not.toHaveBeenCalled();
+        expect(mocks.afterCallbacks).toHaveLength(0);
       },
     );
 
