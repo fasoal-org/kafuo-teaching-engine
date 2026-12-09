@@ -71,6 +71,9 @@ export const GRANT_COOKIE_NAME = 'teaching_package_grant';
  * unsigned link needs the access cookie like any other `/api` request.
  */
 const CLASSROOM_MEDIA_PATH = new RegExp(`^/api/classroom-media/${STAGE_ID}/(media|audio)/.+`);
+const NATIVE_STEP_AUDIO_PATH = new RegExp(
+  `^/api/classroom-media/${STAGE_ID}/audio/tts-[A-Za-z0-9_-]+\\.(mp3|wav)$`,
+);
 
 /** Whether a request may pass the `ACCESS_CODE` gate without the access cookie. */
 export function isOpenApiRequest(
@@ -84,6 +87,15 @@ export function isOpenApiRequest(
   if (method !== 'GET' && method !== 'HEAD') return false;
   if (CLASSROOM_MEDIA_PATH.test(pathname)) {
     const search = request.nextUrl.searchParams;
+    if (search.has('wbAudio')) {
+      // This only reaches the media handler. The handler checks both signatures and
+      // revalidates the current step before returning bytes or Range metadata.
+      return (
+        NATIVE_STEP_AUDIO_PATH.test(pathname) &&
+        search.size === 1 &&
+        Boolean(search.get('wbAudio')?.trim() && request.cookies.get(GRANT_COOKIE_NAME)?.value)
+      );
+    }
     return Boolean(search.get('exp') && search.get('sig'));
   }
   return (

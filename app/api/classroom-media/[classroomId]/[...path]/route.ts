@@ -1,6 +1,9 @@
-import { promises as fs, createReadStream, type ReadStream } from 'fs';
+import { constants, promises as fs, createReadStream, type ReadStream } from 'fs';
 import path from 'path';
+import { readStageFreshnessManifest } from '@openmaic/storage';
 import { NextRequest, NextResponse } from 'next/server';
+import { getServerPersistenceProvider } from '@/lib/persistence/server-provider';
+import { readVersion } from '@/lib/persistence/teaching-package';
 import { CLASSROOMS_DIR, isValidClassroomId } from '@/lib/server/classroom-storage';
 import { parseRangeHeader } from '@/lib/server/http-range';
 import { verifyAccessToken } from '@/lib/server/access-token';
@@ -20,16 +23,33 @@ import {
   requiresNativeNarrationMediaGuard,
 } from '@/lib/server/teaching-package/protected-media';
 import { readReleased } from '@/lib/server/teaching-package/learner-attempt-hold';
-import { readEditorGrants } from '@/lib/server/teaching-package/editor-grant';
+import {
+  LEARNER_HANDOFF_STATUSES,
+  readEditorGrant,
+  readEditorGrants,
+} from '@/lib/server/teaching-package/editor-grant';
 import { comparisonMediaAccess } from '@/lib/server/teaching-package/comparison-candidate';
 import { holdsLessonEditorGrant } from '@/lib/server/teaching-package/editor-grant-tenant-access';
+import { isDevelopmentTeachingModel } from '@/lib/server/teaching-package/book-coverage';
+import { isStaffPreviewGrant } from '@/lib/server/teaching-package/learner-audience';
+import { readStageScenesOn } from '@/lib/server/teaching-package/package-review-freshness';
 import { isMarkedNativeNarrationStage } from '@/lib/server/teaching-package/protected-stage-marker';
+import { deriveNativeEpisodeProgressMetadata } from '@/lib/server/teaching-package/whiteboard-episode/progress-metadata';
+import {
+  readNativeStepAudioLink,
+  stepNarrationFor,
+} from '@/lib/server/teaching-package/whiteboard-episode/step-narration';
 import {
   getKafuoIntegrationClient,
   isKafuoIntegrationConfigured,
   isKafuoIntegrationError,
 } from '@/lib/server/tutor/kafuo-integration-client';
-import { checkLearnerAccessScope, learnerDeliveryError } from '@/lib/server/tutor/learner-access';
+import {
+  checkLearnerAccessScope,
+  evaluateLearnerGrantAccess,
+  learnerDeliveryError,
+  readLearnerNativeStepCheckpoint,
+} from '@/lib/server/tutor/learner-access';
 import { getVerdictStore } from '@/lib/server/visual-compliance';
 import { checksumOfFile, isHeldChecksum } from '@/lib/server/visual-compliance/delivery-hold';
 
@@ -52,6 +72,7 @@ const MIME_TYPES: Record<string, string> = {
 const CACHE_HEADERS = { 'Cache-Control': 'public, max-age=86400, immutable' } as const;
 /** Behind ACCESS_CODE: the device may cache, a shared cache may not. */
 const GATED_CACHE_HEADERS = { 'Cache-Control': 'private, max-age=86400, immutable' } as const;
+const PRIVATE_MEDIA_HEADERS = { 'Cache-Control': 'private, no-store' } as const;
 
 /** ET-16 (c) / P2 GT-09: the refusal for a learner scope Kafuo no longer allows (fails closed), or null. */
 async function learnerScopeRefusal(
@@ -193,11 +214,177 @@ function toWebStream(stream: ReadStream): ReadableStream {
   });
 }
 
+function streamMedia(
+  req: NextRequest,
+  size: number,
+  contentType: string,
+  cacheHeaders: Record<string, string>,
+  openStream: (bounds?: { start: number; end: number }) => ReadStream,
+  rangeRefusalCache = 'no-store',
+): NextResponse {
+  const range = parseRangeHeader(req.headers.get('range'), size);
+  if (range.kind === 'unsatisfiable') {
+    // A cached 416 would poison the media URL for later valid requests.
+    return new NextResponse(null, {
+      status: 416,
+      headers: { 'Cache-Control': rangeRefusalCache, 'Content-Range': `bytes */${size}` },
+    });
+  }
+
+  const headers = { ...cacheHeaders, 'Content-Type': contentType, 'Accept-Ranges': 'bytes' };
+  const head = req.method === 'HEAD';
+  if (range.kind === 'range') {
+    return new NextResponse(
+      head ? null : toWebStream(openStream({ start: range.start, end: range.end })),
+      {
+        status: 206,
+        headers: {
+          ...headers,
+          'Content-Length': String(range.end - range.start + 1),
+          'Content-Range': `bytes ${range.start}-${range.end}/${size}`,
+        },
+      },
+    );
+  }
+  return new NextResponse(head ? null : toWebStream(openStream()), {
+    status: 200,
+    headers: { ...headers, 'Content-Length': String(size) },
+  });
+}
+
+async function nativeStepAudio(
+  req: NextRequest,
+  classroomId: string,
+  segments: string[],
+): Promise<NextResponse> {
+  const [directory, fileName] = segments;
+  const missing = () => refuse(404, 'Not found');
+  if (
+    process.env.TEACHING_ENGINE_WHITEBOARD_STAFF_PREVIEW_QUALIFIED !== 'true' ||
+    !isValidClassroomId(classroomId) ||
+    segments.length !== 2 ||
+    directory !== 'audio' ||
+    !fileName ||
+    fileName === '.' ||
+    fileName.includes('..') ||
+    fileName.includes('/') ||
+    fileName.includes('\\') ||
+    fileName.includes('\0')
+  ) {
+    return missing();
+  }
+
+  const search = req.nextUrl.searchParams;
+  const matched = readEditorGrant(req.headers, classroomId);
+  if (matched?.capability !== 'read' || !isStaffPreviewGrant(matched)) return missing();
+  const link = readNativeStepAudioLink(matched, fileName, search);
+  if (!link) return missing();
+
+  try {
+    const { pool } = await getServerPersistenceProvider(process.env.DATABASE_URL ?? '');
+    const version = await readVersion(pool, matched.versionId, { tenantId: matched.tenantId });
+    if (
+      !version ||
+      version.id !== matched.versionId ||
+      version.currentStageId !== classroomId ||
+      version.teachingMode !== 'whiteboard' ||
+      !isDevelopmentTeachingModel(version.teachingModel) ||
+      !LEARNER_HANDOFF_STATUSES.some((status) => status === version.status) ||
+      version.submittedStageRev !== link.stageRevision
+    ) {
+      return missing();
+    }
+
+    const access = await evaluateLearnerGrantAccess(matched, {
+      pool,
+      bypassCache: true,
+      teachingModelVersion: version.teachingModel.version,
+    });
+    if (access.kind !== 'allowed' || access.scope?.learningItemId !== version.learningItem.id)
+      return missing();
+    const proof = await readLearnerNativeStepCheckpoint(matched, access.scope);
+    if (
+      !proof ||
+      proof.stageId !== classroomId ||
+      proof.versionId !== version.id ||
+      proof.currentSceneId !== link.sceneId ||
+      proof.nativeEpisode.stageRevision !== link.stageRevision ||
+      proof.nativeEpisode.programDigest !== link.programDigest ||
+      proof.nativeEpisode.lastVisibleStepId !== link.stepId
+    ) {
+      return missing();
+    }
+
+    const scenes = await readStageScenesOn(pool, classroomId);
+    // Read the revision after the scenes so a newer revision cannot validate an older read.
+    const freshness = await readStageFreshnessManifest(classroomId, pool);
+    if (freshness.rev !== link.stageRevision) return missing();
+    const current = scenes.find((scene) => scene.id === link.sceneId);
+    if (!current) return missing();
+    const metadata = deriveNativeEpisodeProgressMetadata(current, {
+      stageId: classroomId,
+      stageRevision: freshness.rev,
+      submittedStageRevision: version.submittedStageRev,
+    });
+    if (
+      !metadata ||
+      metadata.episodeId !== proof.nativeEpisode.episodeId ||
+      metadata.programDigest !== link.programDigest
+    ) {
+      return missing();
+    }
+    const stepIndex = metadata.stepIds.indexOf(link.stepId);
+    const holdIndex =
+      metadata.firstUnverifiedStepId === null
+        ? metadata.stepIds.length
+        : metadata.stepIds.indexOf(metadata.firstUnverifiedStepId);
+    if (stepIndex < 0 || stepIndex >= holdIndex) return missing();
+    if (stepNarrationFor(current, link.stepId)?.fileName !== fileName) return missing();
+
+    // Trust the configured root's canonical path, but reject aliases in the Stage path.
+    const storageRoot = await fs.realpath(CLASSROOMS_DIR);
+    const expected = path.join(storageRoot, classroomId, 'audio', fileName);
+    if ((await fs.realpath(expected)) !== expected) return missing();
+    if (!readNativeStepAudioLink(matched, fileName, search)) return missing();
+    const file = await fs.open(
+      expected,
+      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+    );
+    let streaming = false;
+    try {
+      const stat = await file.stat();
+      if (!stat.isFile() || (await fs.realpath(expected)) !== expected) return missing();
+      return streamMedia(
+        req,
+        stat.size,
+        MIME_TYPES[path.extname(expected).toLowerCase()] ?? 'application/octet-stream',
+        PRIVATE_MEDIA_HEADERS,
+        (bounds) => {
+          const stream = file.createReadStream({ ...bounds, autoClose: true });
+          streaming = true;
+          return stream;
+        },
+        PRIVATE_MEDIA_HEADERS['Cache-Control'],
+      );
+    } finally {
+      if (!streaming) await file.close();
+    }
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'ENOTDIR' || code === 'ELOOP') return missing();
+    log.warn('Native step narration authorization or storage unavailable');
+    return refuse(503, 'Media temporarily unavailable; retry', 5);
+  }
+}
+
 export async function GET(
   req: NextRequest,
   { params }: { params: Promise<{ classroomId: string; path: string[] }> },
 ) {
   const { classroomId, path: pathSegments } = await params;
+  if (req.nextUrl.searchParams.has('wbAudio')) {
+    return nativeStepAudio(req, classroomId, pathSegments);
+  }
 
   // Validate classroomId
   if (!isValidClassroomId(classroomId)) {
@@ -396,46 +583,9 @@ export async function GET(
       }
     }
 
-    // Range requests enable progressive playback and seeking for hosted media
-    // (e.g. <video> streams the moov atom first, then fetches on seek).
-    const range = parseRangeHeader(req.headers.get('range'), stat.size);
-
-    if (range.kind === 'unsatisfiable') {
-      // Never cache a range error: an immutable/public 416 would poison the
-      // media URL in shared and browser caches, breaking later valid requests.
-      return new NextResponse(null, {
-        status: 416,
-        headers: {
-          'Cache-Control': 'no-store',
-          'Content-Range': `bytes */${stat.size}`,
-        },
-      });
-    }
-
-    if (range.kind === 'range') {
-      const stream = createReadStream(realPath, { start: range.start, end: range.end });
-      return new NextResponse(toWebStream(stream), {
-        status: 206,
-        headers: {
-          ...cacheHeaders,
-          'Content-Type': contentType,
-          'Content-Length': String(range.end - range.start + 1),
-          'Content-Range': `bytes ${range.start}-${range.end}/${stat.size}`,
-          'Accept-Ranges': 'bytes',
-        },
-      });
-    }
-
-    // Stream the file to avoid loading large videos into memory
-    return new NextResponse(toWebStream(createReadStream(realPath)), {
-      status: 200,
-      headers: {
-        ...cacheHeaders,
-        'Content-Type': contentType,
-        'Content-Length': String(stat.size),
-        'Accept-Ranges': 'bytes',
-      },
-    });
+    return streamMedia(req, stat.size, contentType, cacheHeaders, (bounds) =>
+      bounds ? createReadStream(realPath, bounds) : createReadStream(realPath),
+    );
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
       return NextResponse.json({ error: 'Not found' }, { status: 404 });
