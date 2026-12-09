@@ -20,6 +20,21 @@ export interface NormalizeResult {
   diagnostics: Diagnostic[];
 }
 
+/** The unsupported native marker keeps only the scene identity and position. */
+export function whiteboardVideoPlaceholder(scene: CompilerScene): CompilerScene | null {
+  if (scene.type !== 'whiteboard-episode' && scene.content?.type !== 'whiteboard-episode') {
+    return null;
+  }
+  return {
+    id: scene.id,
+    stageId: scene.stageId,
+    title: scene.title,
+    order: scene.order,
+    type: 'whiteboard-episode',
+    actions: [],
+  };
+}
+
 /**
  * Fields the later passes require. A missing one means the action can't be laid
  * on the timeline / resolved, so it is dropped with an `invalid-action`
@@ -103,7 +118,13 @@ export function normalizeScenes(scenes: readonly CompilerScene[]): NormalizeResu
       const orderDiff = (a.scene.order ?? a.inputIndex) - (b.scene.order ?? b.inputIndex);
       return orderDiff === 0 ? a.inputIndex - b.inputIndex : orderDiff;
     })
-    .map(({ scene }) => ({ ...scene, actions: validateActions(scene, diagnostics) }));
+    .map(
+      ({ scene }) =>
+        whiteboardVideoPlaceholder(scene) ?? {
+          ...scene,
+          actions: validateActions(scene, diagnostics),
+        },
+    );
 
   return { scenes: ordered, diagnostics };
 }

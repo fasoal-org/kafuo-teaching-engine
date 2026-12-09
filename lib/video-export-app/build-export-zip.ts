@@ -15,6 +15,7 @@
  * App-side / impure: reads the store + Dexie and does IO.
  */
 import { compileVideoTimeline, emitHyperframes, toSrt, toVtt } from '@/lib/video-export';
+import { whiteboardVideoPlaceholder } from '@/lib/video-export/passes/normalize';
 import { useStageStore } from '@/lib/store';
 import type { Locale } from '@/lib/i18n';
 import { withoutLectureBoard } from '@/lib/whiteboard/lecture-board-delivery';
@@ -83,17 +84,23 @@ async function compileStageIr(options: {
 }): Promise<{
   ir: ReturnType<typeof compileVideoTimeline>;
   stageName: string;
-  scenes: ReturnType<typeof useStageStore.getState>['scenes'];
+  assetScenes: ReturnType<typeof useStageStore.getState>['scenes'];
   deps: Awaited<ReturnType<typeof createVideoTimelineDeps>>;
 }> {
   const { stage, scenes: stored } = useStageStore.getState();
-  // Lecture whiteboard plan rev 4 W3 (owner D-5): the export plays the same speech
-  // without the lecture board, so every consumer below reads each scene without its
-  // `wb_*` Actions (a board-free scene is the same object).
-  const scenes = stored.map((scene) => withoutLectureBoard(scene));
-  if (!stage?.id || scenes.length === 0) {
+  if (!stage?.id || stored.length === 0) {
     throw new NoScenesError('No scenes to export');
   }
+  const assetScenes: typeof stored = [];
+  const timelineScenes = stored.map((scene) => {
+    const marker = whiteboardVideoPlaceholder(scene);
+    if (marker) return marker;
+    // Lecture whiteboard plan rev 4 W3 (owner D-5): export the narration with
+    // the `wb_*` Actions removed. A board-free scene is the same object.
+    const withoutBoard = withoutLectureBoard(scene);
+    assetScenes.push(withoutBoard);
+    return withoutBoard;
+  });
 
   const stageName = await resolveExportStageName(stage);
   const { width, height } = VIDEO_RESOLUTIONS[options.resolution];
@@ -101,12 +108,12 @@ async function compileStageIr(options: {
   const [deps, quizLayout] = await Promise.all([
     createVideoTimelineDeps({
       stage: { id: stage.id },
-      scenes,
+      scenes: assetScenes,
       skipGeometry: options.skipGeometry,
       skipInteractiveHtml: options.skipInteractiveHtml,
     }),
     createQuizLayoutProbe({
-      scenes,
+      scenes: assetScenes,
       width,
       height,
       locale: options.locale,
@@ -114,7 +121,7 @@ async function compileStageIr(options: {
     }),
   ]);
   const ir = compileVideoTimeline(
-    { stage: { id: stage.id, name: stageName }, scenes },
+    { stage: { id: stage.id, name: stageName }, scenes: timelineScenes },
     {
       timing: deps.timing,
       assets: deps.assets,
@@ -124,7 +131,7 @@ async function compileStageIr(options: {
     },
   );
 
-  return { ir, stageName, scenes, deps };
+  return { ir, stageName, assetScenes, deps };
 }
 
 /** Options for a full export-ZIP build. */
@@ -154,7 +161,7 @@ export async function buildExportZip(
   const cta = configuredVideoExportCta();
 
   // 1. DI deps (Dexie durations + asset presence + measured geometry) → 2. pure compile.
-  const { ir, stageName, scenes, deps } = await compileStageIr({
+  const { ir, stageName, assetScenes, deps } = await compileStageIr({
     resolution,
     locale,
     labels,
@@ -171,7 +178,7 @@ export async function buildExportZip(
   });
 
   // 4. collect asset bytes (slide snapshots + narration/media).
-  const { blobs, missing } = await collectVideoAssets(ir, scenes, deps.records, {
+  const { blobs, missing } = await collectVideoAssets(ir, assetScenes, deps.records, {
     frameWidth: width,
   });
 

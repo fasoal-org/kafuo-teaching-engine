@@ -79,9 +79,14 @@ describe('video export without the lecture board (D-5)', () => {
     );
     // A board-free scene is the same object.
     expect(exported[1]).toBe(plain);
-    expect(mocks.createVideoTimelineDeps.mock.calls[0]![0].scenes).toBe(exported);
-    expect(mocks.createQuizLayoutProbe.mock.calls[0]![0].scenes).toBe(exported);
-    expect(mocks.collectVideoAssets.mock.calls[0]![1]).toBe(exported);
+    for (const consumerScenes of [
+      mocks.createVideoTimelineDeps.mock.calls[0]![0].scenes,
+      mocks.createQuizLayoutProbe.mock.calls[0]![0].scenes,
+      mocks.collectVideoAssets.mock.calls[0]![1],
+    ]) {
+      expect(consumerScenes).toHaveLength(exported.length);
+      for (const [index, scene] of exported.entries()) expect(consumerScenes[index]).toBe(scene);
+    }
     expect(scenes[0]).toEqual(board);
     expect(result.lectureBoardRemoved).toBe(true);
   });
