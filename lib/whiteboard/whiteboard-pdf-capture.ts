@@ -32,7 +32,7 @@ interface CaptureRequest {
 // Runs only inside the export frame, after the verified runtime has installed its bridge.
 // Keep the adapter self-contained so canonical playback bytes and the Flutter mirror stay intact.
 function installPdfCapture(limits: typeof CAPTURE): void {
-  const frame = window as Window & {
+  const frame = window as unknown as Window & {
     __wb: {
       stepTo(stepCount: number): Promise<{ atStep: number; midStep: boolean }>;
       getBoardHeight(): number;
