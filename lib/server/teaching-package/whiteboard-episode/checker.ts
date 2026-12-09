@@ -487,6 +487,56 @@ function applyOp(
   if (footprint || op.op === 'connector') live.set(op.id, drawing);
 }
 
+function exactPaintBounds(object: LiveObject): BoardBox | null {
+  const { op, footprint, uncertain } = object;
+  if (!footprint || footprint.estimated || uncertain) return null;
+  if (op.op === 'image') return footprint.box;
+  if (op.op !== 'rect' && op.op !== 'ellipse' && (op.op !== 'line' || op.arrow)) return null;
+  const extent = (op.width || 5) / 2;
+  const { x, y, width, height } = footprint.box;
+  return { x: x - extent, y: y - extent, width: width + 2 * extent, height: height + 2 * extent };
+}
+
+function disjointPaint(a: BoardBox, b: BoardBox): boolean {
+  return a.x + a.width < b.x || b.x + b.width < a.x || a.y + a.height < b.y || b.y + b.height < a.y;
+}
+
+/** Reuse the C1 board replay to prove two adjacent rectangles cannot alter live ink. */
+export function independentWhiteboardPaint(
+  episode: WhiteboardEpisodeContent,
+  predecessors: readonly WhiteboardEpisodeContent[],
+  stepId: string,
+  opIndex: number,
+): boolean {
+  const live = new Map<string, LiveObject>();
+  const widgets = new Map<string, WhiteboardWidgetOp>();
+  const ignore: Report = () => {};
+  for (const entry of [...predecessors, episode]) {
+    for (const step of entry.program.steps) {
+      for (const [index, op] of step.ops.entries()) {
+        if (entry !== episode || step.id !== stepId || index !== opIndex) {
+          applyOp(op, live, widgets, ignore);
+          continue;
+        }
+        const next = step.ops[index + 1];
+        if (op.op !== 'rect' || next?.op !== 'rect') return false;
+        const first = exactPaintBounds({ op, footprint: declaredFootprint(op, ignore) });
+        const second = exactPaintBounds({ op: next, footprint: declaredFootprint(next, ignore) });
+        if (!first || !second || !disjointPaint(first, second)) return false;
+        for (const box of [first, second]) {
+          if (box.x < 0 || box.y < 0 || box.x + box.width > BOARD_WIDTH) return false;
+        }
+        for (const drawing of live.values()) {
+          const box = exactPaintBounds(drawing);
+          if (!box || !disjointPaint(first, box) || !disjointPaint(second, box)) return false;
+        }
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 function coverage(live: ReadonlyMap<string, LiveObject>, id: string, anchorId: string): number {
   const drawing = live.get(id);
   const anchor = live.get(anchorId);

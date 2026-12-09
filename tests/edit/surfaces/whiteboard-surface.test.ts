@@ -28,6 +28,7 @@ import {
 import { useWhiteboardEditSession } from '@/components/edit/surfaces/whiteboard/whiteboard-edit-session';
 import { EditShell } from '@/components/edit/EditShell';
 import { cueRetimeScene } from '../../fixtures/whiteboard-episode/cue-retime';
+import { orderSaveScene } from '../../fixtures/whiteboard-episode/order-save';
 
 const fixture = vi.hoisted(() => ({
   access: 'writable',
@@ -574,6 +575,33 @@ describe('registered whiteboard visual Save', () => {
       expect(serverScene.content.program.steps[0]?.ops[1]).toEqual(
         cued.content.program.steps[0]?.ops[1],
       );
+      expect(edit().history?.present).toEqual(serverScene.content);
+      expect(sceneRev('stage', native.id)).toBe(revision + 1);
+      expect(fetchSpy.mock.calls.filter(([, init]) => init?.method === 'PUT')).toHaveLength(1);
+    }, false);
+  });
+
+  it('uses the registered move and Save order controls to persist a measured adjacent exchange', async () => {
+    vi.stubGlobal('Blob', Blob);
+    vi.stubGlobal('crypto', webcrypto);
+    const source = orderSaveScene(native);
+    resetSource(source);
+    serverScene = source;
+    await withDraft(async ({ container, button }) => {
+      await vi.waitFor(() =>
+        expect(container.textContent).toContain(en.edit.whiteboard.timeline.mediaWindow),
+      );
+      await act(async () => button(en.edit.whiteboard.timeline.later).click());
+      expect(button(en.edit.whiteboard.saveVisual.action)).toBeUndefined();
+      await act(async () => {
+        button(en.edit.whiteboard.saveVisual.orderAction).click();
+        await vi.waitFor(() => expect(fixture.replaceScene).toHaveBeenCalledTimes(1));
+      });
+      expect(container.textContent).toContain(en.edit.whiteboard.saveVisual.saved);
+      const ops = serverScene.content.program.steps[0]!.ops;
+      const before = source.content.program.steps[0]!.ops;
+      expect(ops).toEqual([before[1], before[0], before[2]]);
+      expect(serverScene.actions).toEqual(source.actions);
       expect(edit().history?.present).toEqual(serverScene.content);
       expect(sceneRev('stage', native.id)).toBe(revision + 1);
       expect(fetchSpy.mock.calls.filter(([, init]) => init?.method === 'PUT')).toHaveLength(1);

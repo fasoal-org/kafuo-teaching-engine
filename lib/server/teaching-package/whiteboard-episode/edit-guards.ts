@@ -5,6 +5,10 @@ import {
   verifyWhiteboardCueRetime,
   whiteboardCueRetimeDelta,
 } from '@/components/edit/surfaces/whiteboard/timeline/durable-cue-retime';
+import {
+  verifyWhiteboardAdjacentOrder,
+  whiteboardAdjacentOrderDelta,
+} from '@/components/edit/surfaces/whiteboard/timeline/durable-order';
 import type { AppDocumentOutline, AppStage } from '@/lib/document-store/persistence-types';
 import { whiteboardVisualDelta } from '@/lib/edit/whiteboard-episode-properties';
 import type { AppScene } from '@/lib/types/stage';
@@ -258,29 +262,43 @@ export function whiteboardDraftEditFence(
           );
         }
         if (retainsContent) continue;
-        const retime =
-          operation.sceneId === previous.id
-            ? whiteboardCueRetimeDelta(previous.content, next.content)
+        const singleScene = operation.sceneId === previous.id;
+        const retime = singleScene
+          ? whiteboardCueRetimeDelta(previous.content, next.content)
+          : null;
+        const order =
+          singleScene && !retime
+            ? whiteboardAdjacentOrderDelta(previous.content, next.content)
             : null;
-        if (retime) {
-          if (!hasRevisionPrecondition || isProtectedQuote(retime.location.operation, pins)) {
+        if (retime || order) {
+          if (
+            !hasRevisionPrecondition ||
+            (retime && isProtectedQuote(retime.location.operation, pins))
+          ) {
             invalid(
-              'This cue belongs to protected content or lacks a current revision.',
+              'This sequence edit touches protected content or lacks a current revision.',
               previous.id,
             );
           }
-          const predecessors = before.scenes
-            .slice(0, index)
-            .flatMap(({ content }) => (content.type === 'whiteboard-episode' ? [content] : []));
-          const timing = await verifyWhiteboardCueRetime(
-            previous,
-            next.content,
-            retime,
-            predecessors,
-          );
+          const episodes = (scenes: readonly AppScene[]) =>
+            scenes.flatMap(({ content }) =>
+              content.type === 'whiteboard-episode' ? [content] : [],
+            );
+          const predecessors = episodes(before.scenes.slice(0, index));
+          const timing = retime
+            ? await verifyWhiteboardCueRetime(previous, next.content, retime, predecessors)
+            : await verifyWhiteboardAdjacentOrder(
+                previous,
+                next.content,
+                order!,
+                predecessors,
+                episodes(before.scenes.slice(index + 1)),
+              );
           if (!timing) {
             invalid(
-              'This cue does not preserve the measured run and its other board windows.',
+              retime
+                ? 'This cue does not preserve the measured run and its other board windows.'
+                : 'This reorder does not preserve independent drawings and their measured windows.',
               previous.id,
             );
           }
@@ -293,7 +311,10 @@ export function whiteboardDraftEditFence(
             );
           } catch (error) {
             if (!(error instanceof WhiteboardParticipationError)) throw error;
-            invalid('This cue does not preserve the saved participation boundaries.', previous.id);
+            invalid(
+              'This sequence edit does not preserve the saved participation boundaries.',
+              previous.id,
+            );
           }
         } else {
           assertVisualChanges(previous.content, next.content, pins, previous.id, editedDrawings);

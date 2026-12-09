@@ -505,6 +505,7 @@
       "saveVisual": {
         "action": "保存更改",
         "timingAction": "保存提示时序",
+        "orderAction": "保存绘制顺序",
         "reload": "放弃草稿并重新加载",
         "saving": "正在保存白板…",
         "reloading": "正在重新加载已保存的白板…",

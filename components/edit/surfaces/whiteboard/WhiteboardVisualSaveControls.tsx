@@ -9,6 +9,7 @@ import {
   type WhiteboardSaveOutcome,
 } from '@/lib/edit/whiteboard-visual-save';
 import { useI18n } from '@/lib/hooks/use-i18n';
+import { whiteboardAdjacentOrderDelta } from './timeline/durable-order';
 import { whiteboardCueRetimeDelta } from './timeline/durable-cue-retime';
 import type { WhiteboardEditScene } from './whiteboard-edit-properties';
 import { useWhiteboardEditSession } from './whiteboard-edit-session';
@@ -39,7 +40,9 @@ export function WhiteboardVisualSaveControls({
   const delta = whiteboardVisualDelta(source.content, history.present);
   const draft = history.present;
   const retime = delta.kind !== 'visual' && whiteboardCueRetimeDelta(source.content, draft);
-  const changed = delta.kind === 'visual' ? delta.changes.length > 0 : Boolean(retime);
+  const order =
+    delta.kind !== 'visual' && !retime && whiteboardAdjacentOrderDelta(source.content, draft);
+  const changed = delta.kind === 'visual' ? delta.changes.length > 0 : Boolean(retime || order);
 
   const status = result?.source === source ? result.status : undefined;
   const busy = status === 'saving' || status === 'reloading';
@@ -54,13 +57,13 @@ export function WhiteboardVisualSaveControls({
       ? status
       : needsReload
         ? 'stale'
-        : delta.kind !== 'visual' && !retime
+        : delta.kind !== 'visual' && !retime && !order
           ? 'unsupported'
           : status === 'saved' && changed
             ? undefined
             : status;
 
-  async function run(kind: 'save' | 'save-timing' | 'reload') {
+  async function run(kind: 'save' | 'save-sequence' | 'reload') {
     if (busy || locked || (kind !== 'reload' && (needsReload || !changed))) return;
     // The handle works only on this draft, and never on a newly mounted or changed draft.
     const active = () => {
@@ -94,12 +97,14 @@ export function WhiteboardVisualSaveControls({
           type="button"
           className={actionClass}
           disabled={locked || busy || needsReload || !changed}
-          onClick={() => void run(retime ? 'save-timing' : 'save')}
+          onClick={() => void run(retime || order ? 'save-sequence' : 'save')}
         >
           {t(
             retime
               ? 'edit.whiteboard.saveVisual.timingAction'
-              : 'edit.whiteboard.saveVisual.action',
+              : order
+                ? 'edit.whiteboard.saveVisual.orderAction'
+                : 'edit.whiteboard.saveVisual.action',
           )}
         </button>
         {needsReload && (

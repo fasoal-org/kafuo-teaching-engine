@@ -69,6 +69,7 @@ import { makeScene, type AppScene } from '@/lib/types/stage';
 import type { SceneOutline } from '@/lib/types/generation';
 import { makeDocument, makeOutline, makeSlideScene } from '../agent-runtime/_stage-fixtures';
 import { cueRetimeScene, moveFixtureCue } from '../fixtures/whiteboard-episode/cue-retime';
+import { orderSaveScene, swapFixtureOrder } from '../fixtures/whiteboard-episode/order-save';
 import { ensureDocumentSchema, ensureStageMetaSchema } from './helpers';
 
 const stageId = 'whiteboard-review';
@@ -596,24 +597,26 @@ it('reviews a mixed saved package and sends native SCI-02 candidates to the exis
   }
 });
 
+type NativeReviewEdit = 'visual' | 'cue timing' | 'drawing order';
+
 describe('native review lifecycle', () => {
   let fixtureCount = 0;
 
   async function withSavedPackage(
     run: (fixture: Awaited<ReturnType<typeof seed>>) => Promise<void>,
-    cueTiming = false,
+    edit: NativeReviewEdit = 'visual',
   ) {
     const db = new PGlite();
     await db.waitReady;
     try {
-      await run(await seed(db, cueTiming));
+      await run(await seed(db, edit));
     } finally {
       vi.unstubAllEnvs();
       await db.close();
     }
   }
 
-  async function seed(db: PGlite, cueTiming: boolean) {
+  async function seed(db: PGlite, edit: NativeReviewEdit) {
     const query = db.query.bind(db);
     const pool = {
       query,
@@ -640,8 +643,11 @@ describe('native review lifecycle', () => {
       validateScene: validateAppScene,
       validateStage: validateAppStage,
     });
-    const firstScene =
-      cueTiming && lead.type === 'whiteboard-episode' ? cueRetimeScene(lead, 'shared-axis') : lead;
+    let firstScene = lead;
+    if (lead.type === 'whiteboard-episode') {
+      if (edit === 'cue timing') firstScene = cueRetimeScene(lead, 'shared-axis');
+      if (edit === 'drawing order') firstScene = orderSaveScene(lead, 'shared-axis');
+    }
     const doc = makeDocument(
       stageId,
       'Native lifecycle',
@@ -802,7 +808,7 @@ describe('native review lifecycle', () => {
     );
   });
 
-  it.each(['visual', 'cue timing'] as const)(
+  it.each(['visual', 'cue timing', 'drawing order'] as const)(
     'refuses an old verdict and render capture after a signed %s edit',
     async (kind) => {
       await withSavedPackage(
@@ -822,7 +828,12 @@ describe('native review lifecycle', () => {
           expect(historicalCapture).not.toBeNull();
           const saved = await store.getScene(stageId, lead.id);
           if (saved?.type !== 'whiteboard-episode') throw new Error('Missing native fixture');
-          const candidate = kind === 'cue timing' ? moveFixtureCue(saved) : saved;
+          const candidate =
+            kind === 'cue timing'
+              ? moveFixtureCue(saved)
+              : kind === 'drawing order'
+                ? swapFixtureOrder(saved)
+                : saved;
           if (kind === 'visual') {
             Object.assign(candidate.content.program.steps[0]!.ops[0]!, { y1: 110, y2: 110 });
           }
@@ -874,7 +885,7 @@ describe('native review lifecycle', () => {
           });
           expect((await version()).status).toBe('in_review');
         },
-        kind === 'cue timing',
+        kind,
       );
     },
   );

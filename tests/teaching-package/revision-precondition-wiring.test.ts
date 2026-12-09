@@ -33,6 +33,11 @@ import type { AppScene } from '@/lib/types/stage';
 import type { AppDocumentOutline, AppStage } from '@/lib/document-store/persistence-types';
 import { makeDocument, makeOutline, makeSlideScene } from '../agent-runtime/_stage-fixtures';
 import { cueRetimeScene, moveFixtureCue } from '../fixtures/whiteboard-episode/cue-retime';
+import {
+  orderSaveScene,
+  swapFixtureOrder,
+  type OrderCase,
+} from '../fixtures/whiteboard-episode/order-save';
 import { whiteboardEpisodeScene } from '../fixtures/whiteboard-episode/episode-scene';
 
 /**
@@ -293,16 +298,17 @@ describe('revision preconditions across the HTTP boundary', () => {
     expect((await store.getScene(STAGE, 'scene-1'))?.title).not.toBe('unbound');
   });
 
-  async function loadWhiteboard(includeQuiz = false, retime?: { neighbor?: boolean }) {
+  async function loadWhiteboard(
+    includeQuiz = false,
+    retime?: { neighbor?: boolean; order?: OrderCase },
+  ) {
     const { doc, lead: original, tail } = nativeFixture();
-    const lead = retime
-      ? cueRetimeScene(original, 'target', {
-          ...retime,
-          retainedFigures: original.content.program.steps[0]!.ops.filter(
-            ({ op }) => op === 'image',
-          ),
-        })
-      : original;
+    const figures = original.content.program.steps[0]!.ops.filter(({ op }) => op === 'image');
+    const lead = retime?.order
+      ? orderSaveScene(original, 'target', retime.order, figures[0])
+      : retime
+        ? cueRetimeScene(original, 'target', { ...retime, retainedFigures: figures })
+        : original;
     doc.scenes[0] = lead;
     if (includeQuiz) {
       doc.scenes.push({
@@ -424,6 +430,70 @@ describe('revision preconditions across the HTTP boundary', () => {
     });
     expect(await persistedState()).toEqual(before);
   });
+
+  it('saves two independent rectangles through CAS and reloads exchanged windows without moving a third', async () => {
+    const { lead, tail } = await loadWhiteboard(false, { order: 'independent' });
+    const stale = stageSceneRevs(STAGE)!;
+    const measured = (await readWhiteboardDraftTiming(lead))!;
+    const windows = (scene: NativeScene) => {
+      const { timeline } = buildWhiteboardEpisodeTimeline(scene.content, measured.timeMap, {
+        actions: scene.actions,
+      });
+      const byId = Object.fromEntries(
+        timeline.entries.map(({ stepId, opIndex, ...window }) => {
+          const op = scene.content.program.steps.find(({ id }) => id === stepId)!.ops[opIndex]!;
+          return ['id' in op ? op.id : '', window];
+        }),
+      );
+      return { byId, participation: timeline.participation };
+    };
+    const original = windows(lead);
+    const edited = swapFixtureOrder(lead);
+
+    await store.putScene(STAGE, edited);
+    const reloaded = await store.getScene(STAGE, lead.id);
+    if (reloaded?.type !== 'whiteboard-episode') throw new Error('Missing committed native scene');
+    expect(reloaded).toEqual(edited);
+    expect(reloaded.actions).toEqual(lead.actions);
+    expect((await readWhiteboardDraftTiming(reloaded))?.timeMap).toEqual(measured.timeMap);
+    const after = windows(reloaded);
+    expect(after.byId['order-left']).toEqual(original.byId['order-right']);
+    expect(after.byId['order-right']).toEqual(original.byId['order-left']);
+    expect(after.byId['target']).toEqual(original.byId['target']);
+    expect(after.byId['held-stroke']).toEqual(original.byId['held-stroke']);
+    expect(after.byId['figure']).toEqual(original.byId['figure']);
+    expect(after.participation).toEqual(original.participation);
+    expect(after.participation).toMatchObject([{ actionId: 'hold', runBoundary: 1, atMs: 1100 }]);
+    expect(await store.getScene(STAGE, tail.id)).toEqual(tail);
+
+    const accepted = await persistedState();
+    bindStageSceneRevs(STAGE, stale);
+    await expect(store.putScene(STAGE, lead)).rejects.toMatchObject({
+      status: 409,
+      code: 'SCENE_REVISION_CONFLICT',
+    });
+    expect(await persistedState()).toEqual(accepted);
+  });
+
+  it.each(['held', 'cross-sentence', 'references', 'protected overlap', 'mixed'] as const)(
+    'rolls back an ineligible durable order save (%s)',
+    async (variant) => {
+      const { lead } = await loadWhiteboard(false, { order: variant });
+      const before = await persistedState();
+      const edited = swapFixtureOrder(lead);
+      if (variant === 'mixed') {
+        const other = edited.content.program.steps[0]!.ops.find(
+          (op) => op.op === 'rect' && op.id === 'target',
+        )!;
+        Object.assign(other, { y: 320 });
+      }
+      await expect(store.putScene(STAGE, edited)).rejects.toMatchObject({
+        status: 422,
+        code: 'WHITEBOARD_EDIT_REFUSED',
+      });
+      expect(await persistedState()).toEqual(before);
+    },
+  );
 
   it('keeps unchanged native episodes and their source outline in a whole-document save', async () => {
     const { document, lead, tail } = await loadWhiteboard();

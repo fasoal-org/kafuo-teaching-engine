@@ -6,6 +6,10 @@ import {
   verifyWhiteboardCueRetime,
   whiteboardCueRetimeDelta,
 } from '@/components/edit/surfaces/whiteboard/timeline/durable-cue-retime';
+import {
+  verifyWhiteboardAdjacentOrder,
+  whiteboardAdjacentOrderDelta,
+} from '@/components/edit/surfaces/whiteboard/timeline/durable-order';
 import type { AppStage } from '@/lib/document-store/persistence-types';
 import { getDocumentStore } from '@/lib/document-store/store';
 import { validateAppScene, validateAppStage } from '@/lib/document-store/validators';
@@ -97,7 +101,7 @@ function exactSceneRevision(
 export async function commitWhiteboardDraft(
   source: NativeScene,
   anchor: WhiteboardSaveAnchor,
-  mode: { kind: 'save' | 'save-timing'; draft: WhiteboardEpisodeContent } | { kind: 'reload' },
+  mode: { kind: 'save' | 'save-sequence'; draft: WhiteboardEpisodeContent } | { kind: 'reload' },
   isDraftCurrent: () => boolean,
 ): Promise<WhiteboardSaveOutcome> {
   const { stageId, sceneId, loadToken, revision } = anchor;
@@ -125,8 +129,12 @@ export async function commitWhiteboardDraft(
     if (delta.kind !== 'visual' || !delta.changes.length) return { kind: 'unsupported' };
   }
   const retime =
-    mode.kind === 'save-timing' ? whiteboardCueRetimeDelta(source.content, mode.draft) : null;
-  if (mode.kind === 'save-timing' && !retime) return { kind: 'unsupported' };
+    mode.kind === 'save-sequence' ? whiteboardCueRetimeDelta(source.content, mode.draft) : null;
+  const order =
+    mode.kind === 'save-sequence' && !retime
+      ? whiteboardAdjacentOrderDelta(source.content, mode.draft)
+      : null;
+  if (mode.kind === 'save-sequence' && !retime && !order) return { kind: 'unsupported' };
   if (
     isStageEditingLocked(stageId) ||
     isStageWritesHeld(stageId) ||
@@ -151,16 +159,24 @@ export async function commitWhiteboardDraft(
       revision !== undefined &&
       sceneRev(stageId, sceneId) === revision;
     if (mode.kind !== 'reload' && !originalIsCurrent()) return { kind: 'stale' };
-    if (mode.kind === 'save-timing' && retime) {
+    if (mode.kind === 'save-sequence') {
       const scenes = [...useStageStore.getState().scenes].sort(
         (left, right) => left.order - right.order,
       );
       const at = scenes.indexOf(source);
-      const predecessors = scenes
-        .slice(0, at)
-        .flatMap(({ content }) => (content.type === 'whiteboard-episode' ? [content] : []));
-      const timing =
-        at >= 0 && (await verifyWhiteboardCueRetime(source, mode.draft, retime, predecessors));
+      if (at < 0) return { kind: 'stale' };
+      const episodes = (scope: AppScene[]) =>
+        scope.flatMap(({ content }) => (content.type === 'whiteboard-episode' ? [content] : []));
+      const predecessors = episodes(scenes.slice(0, at));
+      const timing = retime
+        ? await verifyWhiteboardCueRetime(source, mode.draft, retime, predecessors)
+        : await verifyWhiteboardAdjacentOrder(
+            source,
+            mode.draft,
+            order!,
+            predecessors,
+            episodes(scenes.slice(at + 1)),
+          );
       if (!live()) return { kind: 'inactive' };
       if (!timing) return { kind: 'unsupported' };
     }

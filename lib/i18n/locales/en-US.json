@@ -505,6 +505,7 @@
       "saveVisual": {
         "action": "Save changes",
         "timingAction": "Save cue timing",
+        "orderAction": "Save drawing order",
         "reload": "Discard draft and reload",
         "saving": "Saving the board…",
         "reloading": "Reloading the saved board…",
