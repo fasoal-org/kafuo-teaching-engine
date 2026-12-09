@@ -2,8 +2,16 @@
 import { PGlite } from '@electric-sql/pglite';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ensureTeachingModelAttemptsSchema } from '@/lib/persistence/teaching-model-attempts';
-import { observeMediaCall, ensureGenerationUsageSchema } from '@/lib/persistence/generation-usage';
-import { queryConsumptionReport, type ReportFilter } from '@/lib/server/consumption/report';
+import {
+  observeMediaCall,
+  ensureGenerationUsageSchema,
+  finishGenerationUsage,
+} from '@/lib/persistence/generation-usage';
+import {
+  queryAttemptVoiceUsage,
+  queryConsumptionReport,
+  type ReportFilter,
+} from '@/lib/server/consumption/report';
 import { authenticateServiceRequest } from '@/lib/server/teaching-package/service-auth';
 
 const db = new PGlite();
@@ -48,7 +56,7 @@ async function attempt(id: string, tenant: string, patch: Record<string, unknown
 
 beforeAll(async () => {
   await ensureTeachingModelAttemptsSchema(db);
-  await db.exec(`CREATE TABLE teaching_package_generation_attempts (id text PRIMARY KEY,tenant_id text,version_id text);
+  await db.exec(`CREATE TABLE teaching_package_generation_attempts (id text PRIMARY KEY,tenant_id text,version_id text,input_snapshot jsonb);
     CREATE TABLE tutor_help_sessions (id text PRIMARY KEY,tenant_id text,version_id text);
     CREATE TABLE teaching_package_versions (id text PRIMARY KEY,tenant_id text,learning_item_id text);`);
   await ensureGenerationUsageSchema(db);
@@ -170,6 +178,131 @@ describe('consumption read projection', () => {
     expect(Number((tts.totals as Record<string, unknown>).characters)).toBe(123);
     expect((tts.totals as Record<string, unknown>).input_tokens).toBeNull();
   });
+  it('rolls up actual partial voice usage by exact attempt and concrete mode', async () => {
+    await db.exec(`
+      INSERT INTO teaching_package_generation_attempts (id,tenant_id,version_id,input_snapshot) VALUES
+        ('wb-a','voice-owner','v-wb','{"resolvedTeachingMode":"whiteboard","requirementPreview":"hidden"}'),
+        ('wb-b','voice-owner','v-wb','{"resolvedTeachingMode":"whiteboard"}'),
+        ('slides','voice-owner','v-slides','{"resolvedTeachingMode":"slide"}'),
+        ('unresolved','voice-owner','v-old','{"teachingMode":"whiteboard","resolvedTeachingMode":"automatic"}'),
+        ('cross-tenant','other-owner','v-wb','{"resolvedTeachingMode":"whiteboard"}');
+    `);
+    async function event(
+      id: string,
+      attemptId: string,
+      {
+        tenant = 'voice-owner',
+        seconds,
+        retry = false,
+        status = 'succeeded',
+        feature = 'lesson_narration',
+        category = 'production',
+        at = 600,
+      }: {
+        tenant?: string;
+        seconds?: number;
+        retry?: boolean;
+        status?: string;
+        feature?: string;
+        category?: string;
+        at?: number;
+      } = {},
+    ) {
+      await db.query(
+        `INSERT INTO generation_usage_events
+          (id,tenant_id,created_at,category,feature,provider,request_id,generation_attempt_id,characters,retry)
+          VALUES ($1,$2,$3,$4,$5,'fixture-provider',$6,$7,80,$8)`,
+        [id, tenant, at, category, feature, 'one-run', attemptId, retry],
+      );
+      await finishGenerationUsage({ id, pool: db }, status, {
+        ...(seconds !== undefined ? { seconds } : {}),
+        inputTokens: 12,
+      });
+    }
+    await event('voice-partial', 'wb-a', { seconds: 0.125, status: 'unusable_output' });
+    await event('voice-retry', 'wb-a', { seconds: 1.25, retry: true });
+    await event('voice-measurement-missing', 'wb-a', {
+      seconds: Number.NaN,
+      status: 'provider_error',
+    });
+    await event('voice-slide', 'slides', { seconds: 4 });
+    await event('voice-unresolved', 'unresolved');
+    await event('voice-outside-window', 'wb-b', { seconds: 100, at: 1000 });
+    await event('voice-runtime', 'wb-b', {
+      seconds: 100,
+      category: 'runtime',
+      feature: 'dynamic_tts',
+    });
+    await event('voice-image', 'wb-b', { seconds: 100, feature: 'package_image' });
+    await event('voice-mismatched-event-tenant', 'wb-b', { tenant: 'other-owner', seconds: 100 });
+    await event('voice-mismatched-attempt-tenant', 'cross-tenant', { seconds: 100 });
+
+    const { attempts, byTeachingMode } = await queryAttemptVoiceUsage(db, {
+      tenant_id: 'voice-owner',
+      since: 100,
+      until: 1000,
+      attempt_ids: ['wb-a', 'wb-a', 'wb-b', 'slides', 'unresolved', 'cross-tenant', 'missing'],
+    });
+    expect(attempts.map((row) => row.generation_attempt_id)).toEqual([
+      'slides',
+      'unresolved',
+      'wb-a',
+      'wb-b',
+    ]);
+    expect(attempts[0]).toMatchObject({
+      teaching_mode: 'slide',
+      provider_calls: 1,
+      measured_calls: 1,
+    });
+    expect(attempts[1]).toMatchObject({
+      teaching_mode: null,
+      provider_calls: 1,
+      measured_calls: 0,
+      seconds: null,
+    });
+    expect(attempts[2]).toMatchObject({
+      teaching_mode: 'whiteboard',
+      provider_calls: 3,
+      succeeded_calls: 1,
+      retries: 1,
+      measured_calls: 2,
+      recorded_cost_usd: null,
+    });
+    expect(Number(attempts[2]?.seconds)).toBe(1.375);
+    expect(Number(attempts[2]?.characters)).toBe(240);
+    expect(Number(attempts[2]?.input_tokens)).toBe(36);
+    expect(attempts[3]).toMatchObject({
+      teaching_mode: 'whiteboard',
+      provider_calls: 0,
+      seconds: null,
+    });
+    expect(byTeachingMode.map(({ teaching_mode }) => teaching_mode)).toEqual([
+      'slide',
+      'whiteboard',
+      null,
+    ]);
+    expect(byTeachingMode[1]).not.toHaveProperty('generation_attempt_id');
+    expect(Number(byTeachingMode[1]?.seconds)).toBe(1.375);
+    expect(Number(byTeachingMode[0]?.seconds)).toBe(4);
+    expect(byTeachingMode[2]?.seconds).toBeNull();
+    for (const row of [...attempts, ...byTeachingMode]) {
+      expect(row).not.toHaveProperty('input_snapshot');
+      expect(row).not.toHaveProperty('requirementPreview');
+    }
+
+    const legacy = await queryConsumptionReport(db, { ...filter, mode: 'records' });
+    expect(legacy.records).toHaveLength(5);
+    expect(legacy.records?.find((row) => row.id === 'engine:usage:narration')).toMatchObject({
+      seconds: null,
+      cost_usd: null,
+      usage_basis: 'submitted_quantity',
+    });
+    for (const row of legacy.records ?? []) {
+      expect(row).not.toHaveProperty('teaching_mode');
+      expect(row).not.toHaveProperty('generation_attempt_id');
+    }
+  });
+
   it('requires service credential independently of browser access', () => {
     expect(() => authenticateServiceRequest({ headers: new Headers() })).toThrow();
   });

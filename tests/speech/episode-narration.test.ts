@@ -15,7 +15,15 @@ import { planEpisodeSentenceSegments } from '@/lib/server/speech/narration-synth
 import type { Scene } from '@/lib/types/stage';
 import type { LegacySpeechAction } from '@/lib/types/action';
 
-const generateTTS = vi.hoisted(() => vi.fn());
+const { generateTTS, startUsage, finishUsage } = vi.hoisted(() => ({
+  generateTTS: vi.fn(),
+  startUsage: vi.fn(async () => ({ id: 'observed-provider-call' })),
+  finishUsage: vi.fn(async () => {}),
+}));
+vi.mock('@/lib/persistence/generation-usage', () => ({
+  startGenerationUsage: startUsage,
+  finishGenerationUsage: finishUsage,
+}));
 vi.mock('@/lib/audio/tts-providers', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/audio/tts-providers')>()),
   generateTTS,
@@ -190,6 +198,8 @@ describe('TC-04 episode narration assets', () => {
     vi.stubEnv('OPENMAIC_CLASSROOMS_DIR', root);
     vi.stubEnv('SCIENTIFIC_TTS_MODE', 'off');
     vi.stubEnv('TTS_BATCH_START_GAP_MS', '0');
+    startUsage.mockClear();
+    finishUsage.mockClear();
     generateTTS.mockReset().mockImplementation(async (_config: unknown, text: string) => ({
       audio: sentenceWav(text.startsWith('The answer') ? 5_000 : text.charCodeAt(0)),
       format: 'wav',
@@ -254,11 +264,26 @@ describe('TC-04 episode narration assets', () => {
   it('only synthesizes the edited sentence and keeps the release-bounded neighbor asset', async () => {
     const { generateTTSForClassroom } = await import('@/lib/server/classroom-media-generation');
     const previous = heldEpisode();
-    await generateTTSForClassroom([previous], 'lesson-1', 'http://test');
+    const usageScope = { tenantId: 'tenant', generationAttemptId: 'attempt' };
+    await generateTTSForClassroom([previous], 'lesson-1', 'http://test', { usageScope });
+    expect(startUsage).toHaveBeenCalledTimes(3);
+    expect(finishUsage).toHaveBeenCalledTimes(3);
     generateTTS.mockClear();
+    startUsage.mockClear();
+    finishUsage.mockClear();
 
     const edited = heldEpisode('Inspect the line.');
-    const result = await generateTTSForClassroom([edited], 'lesson-1', 'http://test');
+    const result = await generateTTSForClassroom([edited], 'lesson-1', 'http://test', {
+      usageScope,
+    });
+    expect(startUsage).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ scope: usageScope }),
+    );
+    expect(finishUsage).toHaveBeenCalledExactlyOnceWith(
+      { id: 'observed-provider-call' },
+      'succeeded',
+      { seconds: 0.001 },
+    );
     expect(generateTTS.mock.calls.map(([, text]) => text)).toEqual(['Inspect the line.']);
     expect(result).toMatchObject({ generated: 1, reused: 1, failed: 0 });
     expect(speechOf(edited)[0]!.audioUrl).not.toBe(speechOf(previous)[0]!.audioUrl);

@@ -10,6 +10,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   generate: vi.fn(),
   usage: vi.fn(),
+  startUsage: vi.fn(async () => ({ id: 'usage-observation' })),
+  finishUsage: vi.fn<typeof import('@/lib/persistence/generation-usage').finishGenerationUsage>(
+    async () => {},
+  ),
   info: vi.fn(),
   warn: vi.fn(),
 }));
@@ -23,6 +27,10 @@ vi.mock('@/lib/audio/tts-providers', async (importOriginal) => ({
   generateTTS: mocks.generate,
 }));
 vi.mock('@/lib/server/usage-storage', () => ({ recordGenerationUsage: mocks.usage }));
+vi.mock('@/lib/persistence/generation-usage', () => ({
+  startGenerationUsage: mocks.startUsage,
+  finishGenerationUsage: mocks.finishUsage,
+}));
 
 import { readSpeechConfig } from '@/lib/server/speech/config';
 import {
@@ -69,6 +77,8 @@ let root: string;
 beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), 'satts-'));
   mocks.usage.mockReset();
+  mocks.startUsage.mockClear();
+  mocks.finishUsage.mockClear();
   mocks.generate.mockReset().mockImplementation(async (_config: unknown, text: string) => ({
     audio: mp3For(text),
     format: 'mp3',
@@ -205,11 +215,24 @@ describe('synthesizeNarration — governed scientific path', () => {
     const text = Array.from({ length: 30 }, (_, i) => `ثم نحسب x^{${i}} + y_${i} في الخطوة`).join(
       '، ',
     );
-    const { outcome } = await run({ id: 'long', type: 'speech', text }, ON_EXPERIMENTAL);
+    const { outcome } = await run({ id: 'long', type: 'speech', text }, ON_EXPERIMENTAL, {
+      measureSegments: true,
+    });
     expect(mocks.generate.mock.calls.length).toBeGreaterThan(1);
     for (const [, sent] of mocks.generate.mock.calls)
       expect((sent as string).length).toBeLessThanOrEqual(600);
     expect(outcome.provenance?.segments).toBe(mocks.generate.mock.calls.length);
+    expect(mocks.startUsage).toHaveBeenCalledTimes(mocks.generate.mock.calls.length);
+    expect(mocks.finishUsage).toHaveBeenCalledTimes(mocks.generate.mock.calls.length);
+    const seconds = mocks.finishUsage.mock.calls.map(([_row, status, usage]) => {
+      expect(status).toBe('succeeded');
+      expect(usage).toMatchObject({ inputTokens: 100, outputTokens: 200 });
+      return usage?.seconds ?? 0;
+    });
+    expect(seconds).toEqual(outcome.audio?.segmentDurationsSeconds);
+    expect(seconds.reduce((sum, value) => sum + value, 0)).toBeCloseTo(
+      outcome.audio!.durationSeconds!,
+    );
     expect(await readdir(join(root, 'stage-1', 'audio'))).toHaveLength(1);
   });
 
@@ -227,6 +250,17 @@ describe('synthesizeNarration — governed scientific path', () => {
       error: { code: 'SATTS_E_PROVIDER_INCOMPLETE' },
     });
     expect(action).toEqual({ id: 'a1', type: 'speech', text: 'نحسب x²' });
+    expect(mocks.startUsage).toHaveBeenNthCalledWith(1, expect.objectContaining({ retry: false }));
+    expect(mocks.startUsage).toHaveBeenNthCalledWith(2, expect.objectContaining({ retry: true }));
+    expect(mocks.finishUsage).toHaveBeenCalledTimes(2);
+    for (const at of [1, 2]) {
+      expect(mocks.finishUsage).toHaveBeenNthCalledWith(
+        at,
+        { id: 'usage-observation' },
+        'unusable_output',
+        { seconds: expect.any(Number) },
+      );
+    }
     await expect(readdir(join(root, 'stage-1', 'audio'))).rejects.toThrow();
   });
 
@@ -248,6 +282,32 @@ describe('synthesizeNarration — governed scientific path', () => {
     });
     expect(outcome.outcome).toBe('generated');
     expect(mocks.generate).toHaveBeenCalledTimes(2);
+    expect(mocks.finishUsage).toHaveBeenNthCalledWith(
+      1,
+      { id: 'usage-observation' },
+      'provider_error',
+      undefined,
+    );
+    expect(mocks.finishUsage).toHaveBeenNthCalledWith(
+      2,
+      { id: 'usage-observation' },
+      'succeeded',
+      expect.objectContaining({ seconds: expect.any(Number) }),
+    );
+  });
+
+  it('leaves seconds unavailable when provider bytes cannot be measured', async () => {
+    mocks.generate.mockResolvedValueOnce({ audio: new Uint8Array([1, 2, 3]), format: 'ogg' });
+    const { outcome } = await run(
+      { id: 'opaque-audio', type: 'speech', text: 'نحسب الناتج الآن.' },
+      { SCIENTIFIC_TTS_MODE: 'off' },
+    );
+    expect(outcome.audio?.durationSeconds).toBeNull();
+    expect(mocks.finishUsage).toHaveBeenCalledExactlyOnceWith(
+      { id: 'usage-observation' },
+      'succeeded',
+      undefined,
+    );
   });
 });
 

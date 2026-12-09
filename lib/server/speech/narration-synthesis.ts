@@ -552,6 +552,8 @@ export async function synthesizeNarration(req: SynthesisRequest): Promise<Synthe
   };
 
   const parts: Uint8Array[] = [];
+  const segmentDurationsSeconds: number[] | undefined = req.measureSegments ? [] : undefined;
+  const measurePaidNarration = req.recordUsage && req.entry === 'batch';
   let format: string = profile.responseFormat ?? 'mp3';
   let inputTokens = 0;
   let outputTokens = 0;
@@ -578,29 +580,40 @@ export async function synthesizeNarration(req: SynthesisRequest): Promise<Synthe
           })
         : null;
       let providerCompleted = false;
-      let reportedUsage: { inputTokens: number; outputTokens: number } | undefined;
+      let observedUsage: Parameters<typeof finishGenerationUsage>[2];
       try {
         const result = await generateTTS(config, segment.text);
         providerCompleted = true;
-        reportedUsage = result.usage;
+        observedUsage = result.usage;
         format = result.format || format;
+        const measuredSeconds =
+          profile.governed || req.measureSegments || measurePaidNarration
+            ? audioDurationSeconds(result.audio, format)
+            : null;
+        const measurable =
+          measuredSeconds !== null && Number.isFinite(measuredSeconds) && measuredSeconds > 0;
+        if (measurePaidNarration && measurable) {
+          observedUsage = { ...observedUsage, seconds: measuredSeconds };
+        }
         if (governedStream && result.completed === false) {
           throw new NarrationSynthesisError(
             'SATTS_E_PROVIDER_INCOMPLETE',
             'stream ended without speech.audio.done',
           );
         }
-        if (profile.governed) {
-          const { durationSeconds } = joinAudio([result.audio], format);
-          if (durationSeconds !== null && durationSeconds < spokenLetters(segment.text) / 16) {
-            throw new NarrationSynthesisError(
-              'SATTS_E_PROVIDER_TRUNCATED',
-              `audio ${durationSeconds.toFixed(1)}s is implausibly short for the segment`,
-            );
-          }
+        if (
+          profile.governed &&
+          measuredSeconds !== null &&
+          measuredSeconds < spokenLetters(segment.text) / 16
+        ) {
+          throw new NarrationSynthesisError(
+            'SATTS_E_PROVIDER_TRUNCATED',
+            `audio ${measuredSeconds.toFixed(1)}s is implausibly short for the segment`,
+          );
         }
-        await finishGenerationUsage(usageEvent, 'succeeded', reportedUsage);
+        await finishGenerationUsage(usageEvent, 'succeeded', observedUsage);
         parts.push(result.audio);
+        if (measurable) segmentDurationsSeconds?.push(measuredSeconds);
         preparedChars += segment.text.length;
         if (result.usage) {
           inputTokens += result.usage.inputTokens;
@@ -643,7 +656,7 @@ export async function synthesizeNarration(req: SynthesisRequest): Promise<Synthe
         await finishGenerationUsage(
           usageEvent,
           providerCompleted ? 'unusable_output' : 'provider_error',
-          reportedUsage,
+          observedUsage,
         );
         if (req.signal?.aborted) throw error;
         if (error instanceof TTSRateLimitError) req.onRateLimit?.(error);
@@ -678,17 +691,8 @@ export async function synthesizeNarration(req: SynthesisRequest): Promise<Synthe
     throw error;
   }
 
-  let segmentDurationsSeconds: number[] | undefined;
-  if (req.measureSegments) {
-    const durations = parts.map((part) => audioDurationSeconds(part, format));
-    if (
-      !durations.every(
-        (value): value is number => value !== null && value > 0 && Number.isFinite(value),
-      )
-    ) {
-      return fail('SATTS_E_JOIN_FAILED', 'a narration segment has no measurable duration');
-    }
-    segmentDurationsSeconds = durations;
+  if (segmentDurationsSeconds && segmentDurationsSeconds.length !== parts.length) {
+    return fail('SATTS_E_JOIN_FAILED', 'a narration segment has no measurable duration');
   }
   const provenance = narrationProvenance(plan, profile, req.action, req.reason, preparedChars);
 
