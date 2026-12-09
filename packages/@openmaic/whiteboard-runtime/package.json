@@ -1,0 +1,33 @@
+{
+  "name": "@openmaic/whiteboard-runtime",
+  "version": "0.1.0",
+  "description": "The Whiteboard Teaching Mode runtime: the Whiteboard AI Tutor player (MIT) vendored byte-for-byte at a pinned commit with a checksum manifest, an ordered patch set, and a build that inlines one self-contained HTML document.",
+  "type": "module",
+  "files": [
+    "vendor",
+    "patches",
+    "scripts",
+    "UPSTREAM.md",
+    "LICENSE"
+  ],
+  "sideEffects": false,
+  "scripts": {
+    "test": "vitest run"
+  },
+  "keywords": [
+    "maic",
+    "whiteboard",
+    "runtime",
+    "svg"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/fasoal-org/kafuo-teaching-engine",
+    "directory": "packages/@openmaic/whiteboard-runtime"
+  },
+  "publishConfig": {
+    "registry": "https://registry.npmjs.org",
+    "access": "public"
+  }
+}
