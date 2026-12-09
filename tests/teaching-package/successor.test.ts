@@ -342,7 +342,7 @@ describe('createSuccessor', () => {
       versionId: wbV1,
       actorRef: 'actor-1',
     });
-    expect(wbV2).not.toHaveProperty('teachingMode');
+    expect(wbV2.teachingMode).toBe('whiteboard');
     expect(await readStoredTeachingMode(wbV2.id)).toBe('whiteboard');
     expect((await store.loadDocument(wbV2.currentStageId))?.stage.teachingMode).toBe('whiteboard');
 
@@ -362,6 +362,7 @@ describe('createSuccessor', () => {
       versionId: wbV2.id,
       actorRef: 'actor-1',
     });
+    expect(wbV3.teachingMode).toBe('whiteboard');
     expect(await readStoredTeachingMode(wbV3.id)).toBe('whiteboard');
 
     // Slide source -> successor inherits 'slide'.
@@ -373,6 +374,7 @@ describe('createSuccessor', () => {
       versionId: slideV1,
       actorRef: 'actor-1',
     });
+    expect(slideV2.teachingMode).toBe('slide');
     expect(await readStoredTeachingMode(slideV2.id)).toBe('slide');
 
     // Legacy source (NULL teaching_mode, no stage.teachingMode) -> successor stays NULL, stage has no key.
@@ -390,6 +392,23 @@ describe('createSuccessor', () => {
     const legacyClonedStage = (await store.loadDocument(legacyV2.currentStageId))?.stage;
     expect(legacyClonedStage).toBeDefined();
     expect('teachingMode' in legacyClonedStage!).toBe(false);
+
+    await submitForReview(txPool(), {
+      tenantId: 'tenant-test',
+      versionId: legacyV2.id,
+      actorRef: 'actor-1',
+    });
+    const { rows } = await pool.query(
+      `SELECT payload FROM teaching_package_webhook_deliveries
+        WHERE event_type = 'teaching_package.status_changed'`,
+    );
+    const versions = rows.map((row) => (row as { payload: { version: unknown } }).payload.version);
+    expect(versions).toContainEqual(
+      expect.objectContaining({ id: wbV2.id, status: 'approved', teachingMode: 'whiteboard' }),
+    );
+    const legacyStatus = versions.find((version) => (version as { id: string }).id === legacyV2.id);
+    expect(legacyStatus).toMatchObject({ id: legacyV2.id, status: 'in_review' });
+    expect(legacyStatus).not.toHaveProperty('teachingMode');
   });
 
   it('uses the next version number after a discard, and chains v2 → v3', async () => {

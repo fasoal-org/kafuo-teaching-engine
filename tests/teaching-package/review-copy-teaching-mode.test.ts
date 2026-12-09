@@ -120,7 +120,7 @@ describe('createReviewCopy teaching_mode inheritance (R1-04)', () => {
       actorRef: 'staff-1',
     });
 
-    expect(copy).not.toHaveProperty('teachingMode');
+    expect(copy.teachingMode).toBe('whiteboard');
     expect(await readStoredTeachingMode(copy.id)).toBe('whiteboard');
     expect(await readStoredTeachingMode(source.versionId)).toBe('whiteboard');
     expect((await store().loadDocument(copy.currentStageId))?.stage.teachingMode).toBe(
@@ -139,6 +139,7 @@ describe('createReviewCopy teaching_mode inheritance (R1-04)', () => {
       actorRef: 'staff-1',
     });
 
+    expect(copy.teachingMode).toBe('slide');
     expect(await readStoredTeachingMode(copy.id)).toBe('slide');
     expect((await store().loadDocument(copy.currentStageId))?.stage.teachingMode).toBe('slide');
   });
