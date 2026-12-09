@@ -153,17 +153,37 @@ export function processConditionalBlocks(
   );
 }
 
+const WHITEBOARD_OUTLINE_SECTION = '\n<!-- whiteboard-outline -->\n';
+
+/** The Planner stores its two modes in parallel sections of the same template. */
+function selectOutlineSection(
+  source: string,
+  promptId: PromptId,
+  whiteboardPlanner: boolean,
+): string {
+  if (promptId !== 'requirements-to-outlines') return source;
+  const boundary = source.indexOf(WHITEBOARD_OUTLINE_SECTION);
+  if (!whiteboardPlanner) return boundary === -1 ? source : source.slice(0, boundary);
+  if (boundary === -1) throw new Error('Whiteboard outline template section not found');
+  return source.slice(boundary + WHITEBOARD_OUTLINE_SECTION.length);
+}
+
 /** Load a prompt by ID. */
 export function loadPrompt(
   promptId: PromptId,
   promptsDir: string = DEFAULT_PROMPTS_DIR,
+  whiteboardPlanner = false,
 ): LoadedPrompt | null {
   const promptDir = join(promptsDir, 'templates', promptId);
   const systemPath = join(promptDir, 'system.md');
   let systemPrompt: string;
 
   try {
-    systemPrompt = readFileSync(systemPath, 'utf-8').trim();
+    systemPrompt = selectOutlineSection(
+      readFileSync(systemPath, 'utf-8'),
+      promptId,
+      whiteboardPlanner,
+    ).trim();
   } catch (error) {
     if (isMissingFileError(error)) return null;
     throw error;
@@ -173,7 +193,11 @@ export function loadPrompt(
   const userPath = join(promptDir, 'user.md');
   let userPromptTemplate = '';
   try {
-    userPromptTemplate = readFileSync(userPath, 'utf-8').trim();
+    userPromptTemplate = selectOutlineSection(
+      readFileSync(userPath, 'utf-8'),
+      promptId,
+      whiteboardPlanner,
+    ).trim();
   } catch (error) {
     // user.md is optional, but only when it is genuinely absent.
     if (!isMissingFileError(error)) throw error;
@@ -220,7 +244,7 @@ export function buildPrompt(
   variables: Record<string, unknown>,
   promptsDir: string = DEFAULT_PROMPTS_DIR,
 ): { system: string; user: string } | null {
-  const prompt = loadPrompt(promptId, promptsDir);
+  const prompt = loadPrompt(promptId, promptsDir, variables.whiteboardPlanner === true);
   if (!prompt) return null;
   const resolvedVariables = applyPromptVariableDefaults(promptId, variables);
 

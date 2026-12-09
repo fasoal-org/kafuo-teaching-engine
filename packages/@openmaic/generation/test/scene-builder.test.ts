@@ -87,7 +87,9 @@ describe('buildCompleteScene — Teaching Skills carrier (Module 2 W9)', () => {
     return { ...base, ...(teachingSkills !== undefined && { teachingSkills }) };
   }
 
-  function contentOf(type: SceneOutline['type']): GeneratedSceneContent {
+  function contentOf(
+    type: Exclude<SceneOutline['type'], 'whiteboard-episode'>,
+  ): GeneratedSceneContent {
     switch (type) {
       case 'slide':
         return { elements: [], background: { type: 'color', color: '#fff' } } as never;

@@ -38,7 +38,7 @@ function outline(type: SceneOutline['type'], teachingStage?: TeachingStageRef): 
   };
 }
 
-function content(type: SceneOutline['type']): GeneratedSceneContent {
+function content(type: Exclude<SceneOutline['type'], 'whiteboard-episode'>): GeneratedSceneContent {
   switch (type) {
     case 'slide':
       return { elements: [], background: { type: 'color', color: '#fff' } } as never;
