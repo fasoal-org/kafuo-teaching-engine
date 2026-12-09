@@ -60,7 +60,7 @@ async function serveDocuments(context: BrowserContext) {
         `import { buildDocument, readManifest } from './packages/@openmaic/whiteboard-runtime/scripts/build-document.mjs';
        process.stdout.write(JSON.stringify({html: buildDocument().html, paths: readManifest().map(({path}) => path)}));`,
       ],
-      { encoding: 'utf8' },
+      { encoding: 'utf8', maxBuffer: 4 * 1024 * 1024 },
     ),
   ));
   const { html, paths } = bundle;

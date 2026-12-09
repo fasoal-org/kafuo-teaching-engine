@@ -1,6 +1,6 @@
 --- a/player/index.html
 +++ b/player/index.html
-@@ -190,7 +190,8 @@
+@@ -193,7 +193,8 @@
 
  /* ───────── building board objects ───────── */
  let clipN=0;
@@ -10,7 +10,7 @@
  function mkHead(g,p,len,end,col,w,hide){
    const a=end==='end'?p.getPointAtLength(len):p.getPointAtLength(0);
    const b=end==='end'?p.getPointAtLength(Math.max(0,len-5)):p.getPointAtLength(Math.min(len,5));
-@@ -208,7 +209,10 @@
+@@ -211,7 +212,10 @@
    if(opts.dash){p.setAttribute('stroke-dasharray','12 10');if(hide)p.style.opacity=0;}
    else if(hide){p.setAttribute('stroke-dasharray',len+2);p.setAttribute('stroke-dashoffset',len+2);}
    if(opts.arrow&&len>0){(opts.arrow==='both'?['end','start']:['end']).forEach(e=>s.heads.push(mkHead(g,p,len,e,col,w,hide)));}
@@ -22,7 +22,7 @@
    o.strokes.push(s);
    return s;
  }
-@@ -243,11 +247,15 @@
+@@ -290,11 +294,15 @@
      addStroke(o,d,col,w,{fill:op.fill,dash:op.dash,arrow:op.arrow},hide);
    }
    // bounding box: measured box for text, sampled points for strokes
@@ -40,7 +40,7 @@
    return o;
  }
  function eraseTargets(op,map){
-@@ -353,7 +361,24 @@
+@@ -467,7 +475,24 @@
  /* ───────── loading scripts ───────── */
  let INDEX=[],S=null,cursor=0;
  const HOST_SCRIPTS=new Map();
@@ -52,7 +52,7 @@
 +  // Include painted arrowheads and the reach of rounded stroke caps and joins.
 +  const bounds=o.g.getBBox();
 +  const strokeRadius=o.strokes.reduce((radius,s)=>Math.max(radius,s.w/2),0);
-+  const bottom=bounds.y+bounds.height+strokeRadius;
++  const bottom=bounds.y+bounds.height+strokeRadius+(o.dy||0);
 +  if(!Number.isFinite(bottom))return;
 +  if(RECONSTRUCTING)RECONSTRUCTING.height=Math.max(RECONSTRUCTING.height,bottom);
 +  else BOARD_HEIGHT=Math.max(BOARD_HEIGHT,bottom);
@@ -66,7 +66,7 @@
  let DRAWN_STEP=-1;
  const DRAWN_OPS=new Set();
  async function fetchJSON(){throw new Error('Network fetches are disabled in the whiteboard runtime');}
-@@ -461,7 +486,7 @@
+@@ -575,7 +600,7 @@
  };
 
  /* ───────── linter (deterministic rules, no model self-assessment) ───────── */
@@ -75,7 +75,7 @@
    const hold=$('#meas');hold.innerHTML='';
    const present=new Map(),out={hard:[],soft:[]},seen=new Set();
    const add=(lvl,code,si,msg,ids,src)=>{if(src==='base')return;out[lvl].push({code,step:si+1,msg,ids:(ids||[]).filter(Boolean)});};
-@@ -490,7 +515,7 @@
+@@ -612,7 +637,7 @@
        if(op.op==='write'&&(op.size||40)<24)add('soft','SMALL_TEXT',si,`${op.id}: font size ${op.size} is small (< 24)`,[op.id],src);
        if(o.strokes.some(s=>s.len<=0))add('hard','EMPTY_PATH',si,`${op.id} draws nothing (invalid path)`,[op.id],src);
        const b=o.bb;
@@ -84,7 +84,7 @@
          add('hard','OUT_OF_BOARD',si,`${op.id} leaves the board (x ${Math.round(b.x)}–${Math.round(b.x+b.w)}, y ${Math.round(b.y)}–${Math.round(b.y+b.h)})`,[op.id],src);
        for(const p of present.values()){
          if(p===o)continue;
-@@ -568,7 +593,8 @@
+@@ -690,7 +715,8 @@
  function boardSVG(cap){
    // cap = {w, title, say}: adds a caption bar under the board (used for the README animations)
    const pen=$('#pen'),penS=(pen.style.display==='none')?'':'<g transform="'+pen.getAttribute('transform')+'">'+pen.innerHTML+'</g>';
@@ -94,7 +94,7 @@
    let extra='';
    if(cap){
      const lines=wrapText(cap.say,104).slice(0,2);
-@@ -576,7 +602,8 @@
+@@ -698,7 +724,8 @@
        '<text x="36" y="944" font-family="Segoe UI,Arial,sans-serif" font-size="27" font-weight="700" fill="#9fd9b6">'+xmlEsc(cap.title)+'</text>'+
        lines.map((ln,i)=>'<text x="36" y="'+(986+i*38)+'" font-family="Segoe UI,Arial,sans-serif" font-size="28" fill="#f2f4f3">'+xmlEsc(ln)+'</text>').join('');
    }
@@ -104,7 +104,7 @@
  }
  async function svgToPNG(svg,w,h){
    const img=new Image();
-@@ -723,8 +750,8 @@
+@@ -847,8 +874,8 @@
    const hitVisibility=hit.getAttribute('visibility');
    const previousInstant=INSTANT;
    RECONSTRUCTING=keepPrevious
@@ -115,7 +115,7 @@
    if(!keepPrevious)previousLayer.setAttribute('visibility','hidden');
    hit.setAttribute('visibility','hidden');
    layer=mk('g',{visibility:'hidden','aria-hidden':'true'},null);
-@@ -754,6 +781,8 @@
+@@ -878,6 +905,8 @@
      previousLayer.remove();previousDefs.remove();
      layer.id='layer';defs.id='defs';
      layer.removeAttribute('visibility');layer.removeAttribute('aria-hidden');
@@ -124,7 +124,7 @@
      committed=true;
    }finally{
      if(!committed){
-@@ -844,7 +873,7 @@
+@@ -968,7 +997,7 @@
        allSteps.push({...st,episodeId:ep.episodeId,src:isPred?'base':(delivered.length>1?'cont':'main')});
      }
    }
@@ -133,7 +133,7 @@
    const hold=$('#meas');hold.innerHTML='';
    const present=new Map(),simWidgets=new Map(),snapshots=[];
    try{
-@@ -921,7 +950,7 @@
+@@ -1052,7 +1081,7 @@
    setPaused:(flag)=>{paused=!!flag;HOST_CLOCK?.clock.setPaused(paused);syncBtn();},
    setSpeed:(rate)=>{speed=rate;HOST_CLOCK?.clock.setRate(rate);},
    setReducedMotion:(flag)=>{REDUCED_MOTION=!!flag;},

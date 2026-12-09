@@ -306,7 +306,7 @@ function inlineElement(element, path, content) {
   if (element === 'style' && (lower.includes('</style') || lower.includes('@import'))) {
     throw new Error(`${path} contains "</style" or "@import" and cannot be inlined`);
   }
-  if (element === 'style' && lower.includes('url(')) {
+  if (element === 'style' && lower.includes('url(') && path !== ARABIC_FONT_PATH) {
     throw new Error(`${path} references a url() and cannot be inlined`);
   }
   return `<${element}>${content}</${element}>`;
@@ -361,6 +361,111 @@ function buildRuntimeHelper(filename, attach) {
   return script;
 }
 
+const ARABIC_FONT_PATH = 'assets/fonts/PlaypenSansArabic[wght].ttf';
+const KATEX_PATH = 'assets/katex/katex.min.js';
+const EXTENSION_SOURCE_PATH = 'src/ext/cues.ts';
+
+/** @param {string} path @param {string} expected */
+function verifiedAsset(path, expected) {
+  const bytes = readFileSync(join(PACKAGE_ROOT, path));
+  if (sha256(bytes) !== expected)
+    throw new Error(`Whiteboard runtime asset checksum mismatch: ${path}`);
+  return bytes;
+}
+
+function buildWhiteboardExtensions() {
+  const modules = ['cues', 'equation', 'table', 'connector', 'transform', 'image'];
+  const sources = modules.map((name) => {
+    const ts = readFileSync(join(SRC_DIRECTORY, 'ext', name + '.ts'), 'utf8');
+    return stripTypeScriptTypes(ts, { mode: 'strip' }).replace(/^export (?=function\b)/gm, '');
+  });
+  const script = [
+    '(function(){',
+    "'use strict';",
+    ...sources,
+    'const fontReady = document.fonts.load(\'400 40px "Playpen Sans Arabic"\', "العربية").then((faces) => {',
+    '  if (!faces.length) throw new Error("Whiteboard Arabic font unavailable");',
+    '});',
+    'void fontReady.catch(() => {});',
+    'window.__wb.setExtensionDriver({',
+    '  fontReady,',
+    '  textLayout: whiteboardTextLayout, arabicRuns: whiteboardArabicRuns,',
+    '  unseenReference: whiteboardForeignReference, replacement: whiteboardTransformReplacement,',
+    '  builders: { equation: drawWhiteboardEquation, table: drawWhiteboardTable,',
+    '    connector: drawWhiteboardConnector, image: drawWhiteboardImage },',
+    '});',
+    '})();',
+  ].join('\n');
+  new Function(script);
+  return script;
+}
+
+/** @param {string} page */
+function extensionResources(page) {
+  const fontTag = '<link rel="stylesheet" href="kafuo-arabic-font.css">';
+  const katexTag = '<script src="kafuo-katex.js"></script>';
+  const extensionTag = '<script src="kafuo-extensions.js"></script>';
+  const tags = [fontTag, katexTag, extensionTag];
+  if (!tags.some((tag) => page.includes(tag))) return { resources: [], licenses: '' };
+  for (const tag of tags) {
+    const at = page.indexOf(tag);
+    if (at < 0 || page.indexOf(tag, at + 1) >= 0) {
+      throw new Error(`${PAGE_PATH} must contain ${tag} exactly once with the extensions`);
+    }
+  }
+  const font = verifiedAsset(
+    ARABIC_FONT_PATH,
+    '31122f11b6aa8a36a283f95797663a575afffbe2d52b69e496f3a2440942a226',
+  );
+  const fontLicense = verifiedAsset(
+    'assets/fonts/OFL.txt',
+    '59440310cc2c539b53c835306f74ac8c01f1ece58bf4c65e556fca275b80a730',
+  );
+  const katex = verifiedAsset(
+    KATEX_PATH,
+    '1b68624f8f96870496011de546fad33805b112e1e1c0f7fa675ede6baa47136c',
+  );
+  const katexLicense = verifiedAsset(
+    'assets/katex/LICENSE',
+    '766ccc1f306c885aa45542a9846bbd0a505b27a0374f146778171c2254ce18e3',
+  );
+  const fontCss =
+    '@font-face{font-family:"Playpen Sans Arabic";font-style:normal;font-weight:400;font-display:block;src:url(data:font/ttf;base64,' +
+    font.toString('base64') +
+    ') format("truetype")}';
+  return {
+    resources: [
+      {
+        tag: fontTag,
+        at: page.indexOf(fontTag),
+        path: ARABIC_FONT_PATH,
+        element: 'style',
+        content: fontCss,
+      },
+      {
+        tag: katexTag,
+        at: page.indexOf(katexTag),
+        path: KATEX_PATH,
+        element: 'script',
+        content: katex.toString('utf8'),
+      },
+      {
+        tag: extensionTag,
+        at: page.indexOf(extensionTag),
+        path: EXTENSION_SOURCE_PATH,
+        element: 'script',
+        content: buildWhiteboardExtensions(),
+      },
+    ],
+    licenses: (
+      '\n\nPlaypen Sans Arabic license:\n' +
+      fontLicense +
+      '\n\nKaTeX license:\n' +
+      katexLicense
+    ).replace(/-(?=-)/g, '- '),
+  };
+}
+
 /**
  * Builds the runtime document.
  * @param {{ patches?: Patch[] }} [options] `patches` replaces the contents of `patches/`
@@ -390,6 +495,9 @@ export function buildDocument(options = {}) {
 
   const hasBridge = page.includes(BRIDGE_TAG);
   const inlined = INLINED_RESOURCES.map((resource) => resource.path);
+  const extensions = extensionResources(page);
+  located.push(...extensions.resources);
+  inlined.push(...extensions.resources.map((resource) => resource.path));
   const helpers = [
     {
       tag: CLOCK_TAG,
@@ -455,7 +563,8 @@ export function buildDocument(options = {}) {
   const license = pristine.get('LICENSE');
   if (license === undefined) throw new Error('the upstream LICENSE is not vendored');
   const patchNames = patches.map((patch) => patch.name);
-  const html = DOCTYPE + notice(license, patchNames) + body.slice(DOCTYPE.length);
+  const html =
+    DOCTYPE + notice(license + extensions.licenses, patchNames) + body.slice(DOCTYPE.length);
   if (hasBridge) inlined.push('src/host-protocol.ts', 'src/bridge.ts');
   return {
     html,

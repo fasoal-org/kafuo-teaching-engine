@@ -417,7 +417,7 @@ describe('R1-09: nested payload validation, allowlist cloning and bounds', () =>
             text: 'Solve x^2 = 4',
             size: 36,
             color: 'ink',
-            anchor: 'start',
+            anchor: 'end',
             underline: true,
             groupId: 'wbg_1',
             cue: { sentenceId: 's-1', text: 'First', occurrence: 1 },
@@ -436,7 +436,7 @@ describe('R1-09: nested payload validation, allowlist cloning and bounds', () =>
           },
           { op: 'ellipse', id: 'e1', cx: 50, cy: 50, rx: 20, ry: 10, rotate: 15 },
           { op: 'path', id: 'p1', d: 'M 0 0 L 10 10 Z', color: 'green', arrow: true },
-          { op: 'equation', id: 'eq1', x: 100, y: 120, latex: 'x = \\pm 2', anchor: 'middle' },
+          { op: 'equation', id: 'eq1', x: 100, y: 120, latex: 'x = \\pm 2', anchor: 'end' },
           {
             op: 'table',
             id: 'tb1',

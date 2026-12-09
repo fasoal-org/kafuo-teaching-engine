@@ -13,6 +13,7 @@
     "src",
     "vendor",
     "patches",
+    "assets",
     "scripts",
     "UPSTREAM.md",
     "LICENSE"

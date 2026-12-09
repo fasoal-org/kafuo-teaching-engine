@@ -92,7 +92,7 @@ export interface WhiteboardBridgeCue {
 
 /** Allowed colour names on board ops. */
 export type WhiteboardBridgeColor = 'ink' | 'blue' | 'red' | 'green' | 'gray' | 'sun';
-export type WhiteboardBridgeTextAnchor = 'start' | 'middle';
+export type WhiteboardBridgeTextAnchor = 'start' | 'middle' | 'end';
 export type WhiteboardBridgeArrow = boolean | 'both';
 export type WhiteboardBridgeTransformKind =
   | 'equivalence'
@@ -486,6 +486,7 @@ const BRIDGE_COLORS: ReadonlySet<unknown> = new Set<WhiteboardBridgeColor>([
 const BRIDGE_ANCHORS: ReadonlySet<unknown> = new Set<WhiteboardBridgeTextAnchor>([
   'start',
   'middle',
+  'end',
 ]);
 const BRIDGE_TRANSFORM_KINDS: ReadonlySet<unknown> = new Set<WhiteboardBridgeTransformKind>([
   'equivalence',
