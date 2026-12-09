@@ -37,6 +37,28 @@ describe('scene-content vocational gate', () => {
     }
   });
 
+  test('refuses native episode input before resolving or calling a model', async () => {
+    const { POST } = await import('@/app/api/generate/scene-content/route');
+    const response = await POST(
+      mockRequest({
+        id: 'episode-1',
+        type: 'whiteboard-episode',
+        title: 'Slope',
+        description: 'Introduce slope.',
+        keyPoints: ['rise and run'],
+        order: 1,
+      }),
+    );
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({
+      success: false,
+      errorCode: 'SCENE_RUNTIME_UNAVAILABLE',
+    });
+    expect(resolveModelFromRequestMock).not.toHaveBeenCalled();
+    expect(callLLMMock).not.toHaveBeenCalled();
+  });
+
   test('flag off direct/replayed procedural-skill outline is downgraded before content generation', async () => {
     vi.resetModules();
     process.env[VOCATIONAL_FLAG] = 'false';

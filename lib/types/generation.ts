@@ -5,6 +5,7 @@
  * Stage 2: Scene Outlines → Full Scenes (slide/quiz/interactive/pbl with actions)
  */
 
+import type { SceneOutline as PlannerSceneOutline } from '@openmaic/generation';
 import type { ActionType } from './action';
 import type { MediaGenerationRequest } from '@/lib/media/types';
 
@@ -157,9 +158,18 @@ export interface WidgetOutline {
 import type { SceneTeachingSkills, TeachingStageRef } from '@/lib/types/teaching-package';
 import type { SlideAssistance, SlideContentKind, SlideContentRole, SlideType } from '@openmaic/dsl';
 
-export interface SceneOutline {
+export interface SceneOutline extends Pick<
+  PlannerSceneOutline,
+  | 'type'
+  | 'teachingRole'
+  | 'narrationBeats'
+  | 'boardNeeds'
+  | 'cameraNeeds'
+  | 'sourceFigureIds'
+  | 'predecessorEpisodeIds'
+  | 'transition'
+> {
   id: string;
-  type: 'slide' | 'quiz' | 'interactive' | 'pbl';
   title: string;
   description: string; // 1-2 sentences describing the purpose
   keyPoints: string[]; // 3-5 core key points

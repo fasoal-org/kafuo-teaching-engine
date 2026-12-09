@@ -130,3 +130,31 @@ Never return a bare array. {{languageDirectiveKeysRule}}
 ## Protected quotes (copy exactly, never explain) / النصوص المحمية (تُنقل حرفيًا ولا تُشرح)
 
 {{sacredQuotesText}}{{/if}}
+
+<!-- whiteboard-outline -->
+
+## Lesson Request
+
+{{requirement}}
+
+{{userProfile}}
+
+## Approved Source Material and Context
+
+{{pdfContent}}
+
+### Approved source figures
+
+{{availableImages}}
+
+### Supporting reference
+
+{{researchContext}}
+
+{{teacherContext}}
+
+{{#if hasSacredTextPolicy}}### Protected quotes
+
+{{sacredQuotesText}}
+
+{{/if}}Plan the lesson in book order using the Teaching Model Flow and the native episode contract. Return the ordered plan as one JSON object.

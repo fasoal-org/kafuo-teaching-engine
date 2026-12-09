@@ -20,6 +20,7 @@ import {
   isSlideContentRole,
   isSlideType,
   type SlideContentRole,
+  type StageTeachingMode,
   type SlideType,
 } from '@openmaic/dsl';
 import { sortDocumentImagesForVision } from './outline-formatters.js';
@@ -199,15 +200,40 @@ export function parseTeachingScenePolicy(raw: unknown, where: string): TeachingS
 // ---------------------------------------------------------------------------
 
 /** The policy as one compact line for the outline prompt's flow table. */
-export function describeScenePolicy(policy: TeachingScenePolicy): string {
-  const parts = [`type: ${policy.sceneTypes.join(' or ')}`];
+function flowSceneTypes(policy: TeachingScenePolicy, teachingMode?: StageTeachingMode) {
+  return policy.sceneTypes.map((type) =>
+    type === 'slide' && teachingMode === 'whiteboard' ? 'whiteboard-episode' : type,
+  );
+}
+
+export function describeScenePolicy(
+  policy: TeachingScenePolicy,
+  teachingMode?: StageTeachingMode,
+): string {
+  const whiteboard = teachingMode === 'whiteboard';
+  const parts = [`type: ${flowSceneTypes(policy, teachingMode).join(' or ')}`];
   if (policy.widgetTypes?.length) parts.push(`widgetType: ${policy.widgetTypes.join(' or ')}`);
-  if (policy.slideTypes?.length) parts.push(`slideType: ${policy.slideTypes.join(' or ')}`);
+  if (!whiteboard && policy.slideTypes?.length)
+    parts.push(`slideType: ${policy.slideTypes.join(' or ')}`);
   if (policy.contentRoles?.length) {
-    parts.push(`contentRole: one of ${policy.contentRoles.join(', ')}`);
+    parts.push(
+      `${whiteboard ? 'teachingRole' : 'contentRole'}: one of ${policy.contentRoles.join(', ')}`,
+    );
   }
-  if (policy.visual === 'required') parts.push('visual: required (image or native)');
-  if (policy.visual === 'source_grounded') parts.push('visual: textbook-grounded (required)');
+  if (policy.visual === 'required') {
+    parts.push(
+      whiteboard
+        ? 'boardNeeds: meaningful board use required'
+        : 'visual: required (image or native)',
+    );
+  }
+  if (policy.visual === 'source_grounded') {
+    parts.push(
+      whiteboard
+        ? 'boardNeeds: board use grounded in the textbook'
+        : 'visual: textbook-grounded (required)',
+    );
+  }
   parts.push(`outlines: ${policy.cardinality === 'exactly_one' ? 'exactly one' : 'one or more'}`);
   return parts.join(' | ');
 }
@@ -492,8 +518,8 @@ export function normalizeSourceGroundedVisuals(
 // Flow diagnostics (admin-correctable)
 // ---------------------------------------------------------------------------
 
-function sceneTypesPhrase(policy: TeachingScenePolicy): string {
-  const types = policy.sceneTypes
+function sceneTypesPhrase(policy: TeachingScenePolicy, teachingMode?: StageTeachingMode): string {
+  const types = flowSceneTypes(policy, teachingMode)
     .map((type) =>
       type === 'interactive' && policy.widgetTypes?.length === 1
         ? `interactive ${policy.widgetTypes[0]}`
@@ -522,7 +548,10 @@ export function teachingFlowDiagnostics(
   outlines: readonly SceneOutline[],
   flow: readonly TeachingFlowEntry[],
   sourceImages: readonly PdfImage[] = [],
-  options: { learnerFirstVisuals?: LearnerFirstVisualOptions } = {},
+  options: {
+    learnerFirstVisuals?: LearnerFirstVisualOptions;
+    teachingMode?: StageTeachingMode;
+  } = {},
 ): OutlineDiagnostic[] {
   const v10 = options.learnerFirstVisuals;
   const diagnostics: OutlineDiagnostic[] = [];
@@ -610,13 +639,14 @@ export function teachingFlowDiagnostics(
     if (!policy) continue;
     const at = { ...base, flowIndex: position.flowIndex, stage: entry.stage };
 
-    if (!policy.sceneTypes.includes(outline.type as TeachingSceneType)) {
+    const sceneTypes = flowSceneTypes(policy, options.teachingMode);
+    if (!sceneTypes.some((type) => type === outline.type)) {
       diagnostics.push({
         ...at,
         code: 'SCENE_TYPE_NOT_ALLOWED',
         field: 'type',
-        allowedValues: [...policy.sceneTypes],
-        message: `${label} covers ${entry.stage} but has type ${JSON.stringify(outline.type)}; this stage requires ${sceneTypesPhrase(policy)}`,
+        allowedValues: sceneTypes,
+        message: `${label} covers ${entry.stage} but has type ${JSON.stringify(outline.type)}; this stage requires ${sceneTypesPhrase(policy, options.teachingMode)}`,
       });
       continue;
     }
@@ -632,6 +662,30 @@ export function teachingFlowDiagnostics(
         allowedValues: [...policy.widgetTypes],
         message: `${label} covers ${entry.stage} but has widgetType ${JSON.stringify(outline.widgetType ?? null)}; this stage requires ${sceneTypesPhrase(policy)}`,
       });
+    }
+    if (outline.type === 'whiteboard-episode') {
+      if (
+        policy.contentRoles &&
+        isSlideContentRole(outline.teachingRole) &&
+        !policy.contentRoles.includes(outline.teachingRole)
+      ) {
+        diagnostics.push({
+          ...at,
+          code: 'TEACHING_ROLE_NOT_ALLOWED',
+          field: 'teachingRole',
+          allowedValues: [...policy.contentRoles],
+          message: `${label} covers ${entry.stage} with teachingRole ${JSON.stringify(outline.teachingRole)}, which this position does not allow; choose one of: ${policy.contentRoles.join(', ')}`,
+        });
+      }
+      if (policy.visual && !outline.boardNeeds?.length) {
+        diagnostics.push({
+          ...at,
+          code: 'BOARD_NEEDS_REQUIRED',
+          field: 'boardNeeds',
+          message: `${label} covers ${entry.stage}, which requires planned board work`,
+        });
+      }
+      continue;
     }
     if (outline.type !== 'slide') continue;
 

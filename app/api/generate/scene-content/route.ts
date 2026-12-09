@@ -107,6 +107,13 @@ export async function POST(req: NextRequest) {
     }
 
     const outline: SceneOutline = { ...rawOutline };
+    if (outline.type === 'whiteboard-episode') {
+      return apiError(
+        'SCENE_RUNTIME_UNAVAILABLE',
+        400,
+        'Whiteboard episodes require the native teaching pipeline.',
+      );
+    }
     const sceneTextDirection = isTextDirection(stageInfo?.textDirection)
       ? stageInfo.textDirection
       : resolveTextDirection(stageInfo?.language);

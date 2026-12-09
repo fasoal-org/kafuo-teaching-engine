@@ -60,6 +60,13 @@ interface OutlinesEditorProps {
 
 const SCENE_TYPES: SceneType[] = ['slide', 'quiz', 'interactive', 'pbl'];
 
+const SLIDE_THEME = {
+  chip: 'bg-blue-50 text-blue-600 dark:bg-blue-500/10 dark:text-blue-300',
+  chipHover: 'hover:bg-blue-100/80 dark:hover:bg-blue-500/15',
+  accent: 'bg-blue-500',
+  dot: 'bg-blue-400',
+};
+
 const TYPE_THEME: Record<
   SceneType,
   {
@@ -69,12 +76,8 @@ const TYPE_THEME: Record<
     dot: string;
   }
 > = {
-  slide: {
-    chip: 'bg-blue-50 text-blue-600 dark:bg-blue-500/10 dark:text-blue-300',
-    chipHover: 'hover:bg-blue-100/80 dark:hover:bg-blue-500/15',
-    accent: 'bg-blue-500',
-    dot: 'bg-blue-400',
-  },
+  slide: SLIDE_THEME,
+  'whiteboard-episode': SLIDE_THEME,
   quiz: {
     chip: 'bg-purple-50 text-purple-600 dark:bg-purple-500/10 dark:text-purple-300',
     chipHover: 'hover:bg-purple-100/80 dark:hover:bg-purple-500/15',

@@ -1,0 +1,26 @@
+## Lesson Request
+
+Teach the book section on equations of straight lines in Saudi Arabic.
+
+
+
+## Approved Source Material and Context
+
+[[CONTENT_UNIT id=opener order=1 role=LESSON_OPENER]] لماذا يمثل الخط المستقيم ميلًا ثابتًا؟
+[[CONTENT_UNIT id=slope order=2 role=INSTRUCTIONAL]] ميل المستقيم هو نسبة التغير الرأسي إلى الأفقي.
+[[CONTENT_UNIT id=example order=3 role=INSTRUCTIONAL]] المثال: أوجد ميل المستقيم المار بنقطتين.
+[[CONTENT_UNIT id=practice order=4 role=EXERCISE]] جرّب إيجاد ميل المستقيم بين النقطتين.
+[[CONTENT_UNIT id=check order=5 role=EXERCISE]] تحقق من فهمك: احسب الميل ثم فسّر إشارته.
+[[CONTENT_UNIT id=objective order=6 role=INSTRUCTIONAL]] الهدف: ربط إشارة الميل باتجاه المستقيم.
+
+### Approved source figures
+
+- **approved-slope-diagram**: from PDF page 1 | Content Units: slope | The approved diagram shows the rise and run.
+
+### Supporting reference
+
+None
+
+
+
+Plan the lesson in book order using the Teaching Model Flow and the native episode contract. Return the ordered plan as one JSON object.
