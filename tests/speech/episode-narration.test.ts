@@ -1,4 +1,4 @@
-import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { NextRequest } from 'next/server';
@@ -268,6 +268,14 @@ describe('TC-04 episode narration assets', () => {
   it('joins each run and never includes the held answer bytes in the pre-hold asset', async () => {
     const { generateTTSForClassroom } = await import('@/lib/server/classroom-media-generation');
     const scene = heldEpisode();
+    const audioDir = join(root, 'lesson-1', 'audio');
+    generateTTS.mockImplementationOnce(async (_config, text: string) => {
+      const marker = await lstat(join(root, 'lesson-1', '.native-narration-protected'));
+      expect(marker.isFile()).toBe(true);
+      expect(marker.mode & 0o777).toBe(0o600);
+      expect(await readdir(audioDir)).toEqual([]);
+      return { audio: sentenceWav(text.charCodeAt(0)), format: 'wav' };
+    });
     const result = await generateTTSForClassroom([scene], 'lesson-1', 'http://test');
     expect(result).toMatchObject({ generated: 2, failed: 0 });
     expect(generateTTS.mock.calls.map(([, text]) => text)).toEqual([
@@ -277,7 +285,6 @@ describe('TC-04 episode narration assets', () => {
     ]);
     expect(scene.actions?.map(({ type }) => type)).toEqual(['speech', 'activity', 'speech']);
     const [before, after] = speechOf(scene);
-    const audioDir = join(root, 'lesson-1', 'audio');
     expect(await readdir(audioDir)).toHaveLength(2);
     const beforeBytes = await readFile(join(audioDir, basename(before!.audioUrl!)));
     const afterBytes = await readFile(join(audioDir, basename(after!.audioUrl!)));
@@ -313,6 +320,23 @@ describe('TC-04 episode narration assets', () => {
         })
       ).status,
     ).toBe(404);
+  });
+
+  it('refuses native publication before synthesis when its marker cannot be recorded', async () => {
+    const { generateTTSForClassroom } = await import('@/lib/server/classroom-media-generation');
+    const { markProtectedStage } =
+      await import('@/lib/server/teaching-package/protected-stage-marker');
+    await mkdir(join(root, 'lesson-1', '.native-narration-protected'), { recursive: true });
+    await markProtectedStage('lesson-1');
+    const scene = heldEpisode();
+    await expect(generateTTSForClassroom([scene], 'lesson-1', 'http://test')).rejects.toMatchObject(
+      {
+        code: 'EEXIST',
+      },
+    );
+    expect(generateTTS).not.toHaveBeenCalled();
+    expect(startUsage).not.toHaveBeenCalled();
+    expect(await readdir(join(root, 'lesson-1', 'audio'))).toEqual([]);
   });
 
   it('only synthesizes the edited sentence and keeps the release-bounded neighbor asset', async () => {

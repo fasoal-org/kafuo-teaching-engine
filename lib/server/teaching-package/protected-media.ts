@@ -48,6 +48,7 @@ import {
   type StageReleaseContext,
 } from '@/lib/server/teaching-package/learner-attempt-hold';
 import {
+  isMarkedNativeNarrationStage,
   isMarkedProtectedStage,
   markProtectedStage,
 } from '@/lib/server/teaching-package/protected-stage-marker';
@@ -122,6 +123,7 @@ export async function requiresNativeNarrationMediaGuard(
   mediaStageId: string,
   signingVersion?: { versionId: string; tenantId: string },
 ): Promise<boolean> {
+  if (await isMarkedNativeNarrationStage(mediaStageId)) return true;
   if (!process.env.DATABASE_URL) return false;
   const { TEACHING_PACKAGE_STAGE_OWNER } = await import('@/lib/server/teaching-package/owner');
   const { rows } = await (

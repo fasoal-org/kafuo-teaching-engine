@@ -24,14 +24,15 @@ import { CLASSROOMS_DIR, isValidClassroomId } from '@/lib/server/classroom-stora
 
 const MARKER_FILE = '.attempt-protected.json';
 const MARKER_BODY = '{"newContent":true}\n';
+const NATIVE_NARRATION_MARKER_FILE = '.native-narration-protected';
 
-function markerPath(stageId: string): string | null {
-  return isValidClassroomId(stageId) ? path.join(CLASSROOMS_DIR, stageId, MARKER_FILE) : null;
+function markerPath(stageId: string, name: string): string | null {
+  return isValidClassroomId(stageId) ? path.join(CLASSROOMS_DIR, stageId, name) : null;
 }
 
 /** Records that `stageId` carries new content. Best effort; never throws. */
 export async function markProtectedStage(stageId: string): Promise<void> {
-  const file = markerPath(stageId);
+  const file = markerPath(stageId, MARKER_FILE);
   if (!file) return;
   try {
     await fs.writeFile(file, MARKER_BODY, { flag: 'wx' });
@@ -42,12 +43,42 @@ export async function markProtectedStage(stageId: string): Promise<void> {
 
 /** `true` when `stageId` was classified as new content (or the marker cannot be read). */
 export async function isMarkedProtectedStage(stageId: string): Promise<boolean> {
-  const file = markerPath(stageId);
+  const file = markerPath(stageId, MARKER_FILE);
   if (!file) return false;
   try {
     return (await fs.readFile(file, 'utf8')) === MARKER_BODY;
   } catch (error) {
     const code = (error as NodeJS.ErrnoException | null)?.code;
     return code !== 'ENOENT' && code !== 'ENOTDIR';
+  }
+}
+
+/** Native audio publication requires a private Stage marker, even before the Stage is saved. */
+export async function markNativeNarrationStage(stageId: string): Promise<void> {
+  const file = markerPath(stageId, NATIVE_NARRATION_MARKER_FILE);
+  if (!file) throw new Error('Invalid native narration Stage ID');
+  try {
+    // Presence is the signal, so concurrent writers can rely on the exclusive creation.
+    await fs.writeFile(file, '', { flag: 'wx', mode: 0o600 });
+  } catch (error) {
+    if (
+      (error as NodeJS.ErrnoException | null)?.code !== 'EEXIST' ||
+      !(await fs.lstat(file)).isFile()
+    ) {
+      throw error;
+    }
+  }
+}
+
+/** An absent marker permits the persisted classification. Read errors leave audio unavailable. */
+export async function isMarkedNativeNarrationStage(stageId: string): Promise<boolean> {
+  const file = markerPath(stageId, NATIVE_NARRATION_MARKER_FILE);
+  if (!file) throw new Error('Invalid native narration Stage ID');
+  try {
+    await fs.lstat(file);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') return false;
+    throw error;
   }
 }

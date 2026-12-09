@@ -68,6 +68,7 @@ import { screenVisualWithDefaults, type ImageTextPolicy } from '@/lib/server/vis
 import { applyImagePromptPolicy } from '@/lib/server/visual-compliance/prompt-policy';
 import { VOXCPM_AUTO_VOICE_ID, VOXCPM_TTS_PROVIDER_ID } from '@/lib/audio/voxcpm';
 import { withMeasuredDuration } from '@/lib/server/teaching-package/development-visual-actions';
+import { markNativeNarrationStage } from '@/lib/server/teaching-package/protected-stage-marker';
 import {
   createConcurrencyLimiter,
   createStartSpacer,
@@ -531,6 +532,9 @@ export async function generateTTSForClassroom(
 ): Promise<ClassroomTtsSummary | void> {
   const audioDir = path.join(CLASSROOMS_DIR, classroomId, 'audio');
   await ensureDir(audioDir);
+  if (scenes.some((scene) => scene.content?.type === 'whiteboard-episode')) {
+    await markNativeNarrationStage(classroomId);
+  }
 
   // Teaching Engine TTS route (from the Stage's language and subject): when it
   // matches, its provider/model/voice are authoritative and an unavailable

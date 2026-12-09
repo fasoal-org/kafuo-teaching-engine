@@ -9,7 +9,14 @@
  * keeps the signed media links. The access cookie and a deployment without
  * `ACCESS_CODE` behave as before.
  */
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  promises as fs,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -550,6 +557,86 @@ describe('D-O1-1 / D-O1-2: the teacher editor grant on stage-meta and classroom-
       studentRef: 'test-student',
       learningItemId: lessonId,
       learningItemType: 'lesson',
+    });
+
+    it('guards native audio before Stage persistence with the ordinary gate open', async () => {
+      vi.stubEnv('DATABASE_URL', '');
+      vi.stubEnv('ACCESS_CODE', '');
+      const { markNativeNarrationStage } =
+        await import('@/lib/server/teaching-package/protected-stage-marker');
+      const stageId = nextId('unpersisted');
+      const dir = join(mediaDir, stageId, 'audio');
+      mkdirSync(dir, { recursive: true });
+      // Two producers can agree on the same marker through exclusive creation.
+      await Promise.all([markNativeNarrationStage(stageId), markNativeNarrationStage(stageId)]);
+      writeFileSync(join(dir, 'tts_a1.mp3'), 'native-audio');
+
+      const refused = await media(audioUrl(stageId), undefined, 'bytes=100-');
+      expect(refused.status).toBe(404);
+      expect(refused.headers.get('content-range')).toBeNull();
+      expect(refused.headers.get('cache-control')).toBe('no-store');
+      expect(await refused.json()).toEqual({ error: 'Not found' });
+      const markerUrl = `/api/classroom-media/${stageId}/.native-narration-protected`;
+      expect((await media(markerUrl)).status).toBe(404);
+
+      const ordinaryId = nextId('ordinary');
+      const ordinaryDir = join(mediaDir, ordinaryId, 'audio');
+      mkdirSync(ordinaryDir, { recursive: true });
+      writeFileSync(join(ordinaryDir, 'tts_a1.mp3'), 'ordinary-audio');
+      const ordinary = await media(audioUrl(ordinaryId), undefined, 'bytes=0-2');
+      expect(ordinary.status).toBe(206);
+      expect(ordinary.headers.get('cache-control')).toBe('public, max-age=86400, immutable');
+      expect(await ordinary.text()).toBe('ord');
+    });
+
+    it('rechecks the marker when audio appears after the request began', async () => {
+      vi.stubEnv('DATABASE_URL', '');
+      vi.stubEnv('ACCESS_CODE', '');
+      const { markNativeNarrationStage } =
+        await import('@/lib/server/teaching-package/protected-stage-marker');
+      const stageId = nextId('publishing');
+      const dir = join(mediaDir, stageId, 'audio');
+      const file = join(dir, 'tts_a1.mp3');
+      mkdirSync(dir, { recursive: true });
+      const realpath = fs.realpath.bind(fs);
+      const publish = vi.spyOn(fs, 'realpath').mockImplementationOnce(async () => {
+        await markNativeNarrationStage(stageId);
+        await fs.writeFile(file, 'native-audio');
+        return realpath(file);
+      });
+      try {
+        const response = await media(audioUrl(stageId), undefined, 'bytes=0-2');
+        expect(publish).toHaveBeenCalledExactlyOnceWith(file);
+        expect(response.status).toBe(404);
+        expect(response.headers.get('content-range')).toBeNull();
+        expect(response.headers.get('cache-control')).toBe('no-store');
+      } finally {
+        publish.mockRestore();
+      }
+    });
+
+    it('refuses the audio request if the marker lookup fails', async () => {
+      vi.stubEnv('DATABASE_URL', '');
+      vi.stubEnv('ACCESS_CODE', '');
+      const stageId = nextId('unreadable');
+      const dir = join(mediaDir, stageId, 'audio');
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, 'tts_a1.mp3'), 'native-audio');
+      const lookup = vi
+        .spyOn(fs, 'lstat')
+        .mockRejectedValueOnce(Object.assign(new Error('I/O error'), { code: 'EIO' }));
+      try {
+        const response = await media(audioUrl(stageId), undefined, 'bytes=0-2');
+        expect(lookup).toHaveBeenCalledExactlyOnceWith(
+          join(mediaDir, stageId, '.native-narration-protected'),
+        );
+        expect(response.status).toBe(503);
+        expect(response.headers.get('content-range')).toBeNull();
+        expect(response.headers.get('cache-control')).toBe('no-store');
+        expect(response.headers.get('retry-after')).toBe('5');
+      } finally {
+        lookup.mockRestore();
+      }
     });
 
     it('withholds orphan audio on a known native Stage before range handling', async () => {

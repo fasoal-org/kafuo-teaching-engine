@@ -23,6 +23,7 @@ import { readReleased } from '@/lib/server/teaching-package/learner-attempt-hold
 import { readEditorGrants } from '@/lib/server/teaching-package/editor-grant';
 import { comparisonMediaAccess } from '@/lib/server/teaching-package/comparison-candidate';
 import { holdsLessonEditorGrant } from '@/lib/server/teaching-package/editor-grant-tenant-access';
+import { isMarkedNativeNarrationStage } from '@/lib/server/teaching-package/protected-stage-marker';
 import {
   getKafuoIntegrationClient,
   isKafuoIntegrationConfigured,
@@ -229,6 +230,8 @@ export async function GET(
     return refuse(503, 'Media temporarily unavailable; retry', 5);
   }
   if (comparisonAccess === 'refused') return refuse(404, 'Not found');
+  const canReadNativeNarration = async () =>
+    comparisonAccess !== 'ordinary' || (await holdsLessonEditorGrant(req.headers, classroomId));
 
   const signed = readClassroomMediaSignature({
     classroomId,
@@ -249,11 +252,7 @@ export async function GET(
     } catch {
       return refuse(503, 'Media temporarily unavailable; retry', 5);
     }
-    if (
-      nativeNarration &&
-      comparisonAccess === 'ordinary' &&
-      !(await holdsLessonEditorGrant(req.headers, classroomId))
-    ) {
+    if (nativeNarration && !(await canReadNativeNarration())) {
       return refuse(404, 'Not found');
     }
   }
@@ -357,6 +356,18 @@ export async function GET(
     const stat = await fs.stat(realPath);
     if (!stat.isFile()) {
       return NextResponse.json({ error: 'Not found' }, { status: 404 });
+    }
+
+    if (subDir === 'audio' && !nativeNarration) {
+      // A producer may have published this file after the early classification.
+      try {
+        nativeNarration = await isMarkedNativeNarrationStage(classroomId);
+      } catch {
+        return refuse(503, 'Media temporarily unavailable; retry', 5);
+      }
+      if (nativeNarration && !(await canReadNativeNarration())) {
+        return refuse(404, 'Not found');
+      }
     }
 
     const ext = path.extname(realPath).toLowerCase();
