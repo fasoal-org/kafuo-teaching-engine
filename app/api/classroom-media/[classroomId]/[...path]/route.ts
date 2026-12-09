@@ -3,6 +3,7 @@ import path from 'path';
 import { NextRequest, NextResponse } from 'next/server';
 import { CLASSROOMS_DIR, isValidClassroomId } from '@/lib/server/classroom-storage';
 import { parseRangeHeader } from '@/lib/server/http-range';
+import { verifyAccessToken } from '@/lib/server/access-token';
 import { createLogger } from '@/lib/logger';
 import {
   type ClassroomMediaSignature,
@@ -19,6 +20,7 @@ import {
 } from '@/lib/server/teaching-package/protected-media';
 import { readReleased } from '@/lib/server/teaching-package/learner-attempt-hold';
 import { readEditorGrants } from '@/lib/server/teaching-package/editor-grant';
+import { comparisonMediaAccess } from '@/lib/server/teaching-package/comparison-candidate';
 import { holdsLessonEditorGrant } from '@/lib/server/teaching-package/editor-grant-tenant-access';
 import {
   getKafuoIntegrationClient,
@@ -112,9 +114,14 @@ async function heldMediaRefusal(input: {
   classificationFault: boolean;
   stageHeld: HeldMediaClassification | undefined;
   versionHeld: HeldMediaClassification | null;
+  comparisonPreview: boolean;
 }): Promise<NextResponse | null> {
   const { signed } = input;
-  if (await holdsLessonEditorGrant(input.req.headers, input.classroomId)) return null;
+  if (
+    input.comparisonPreview ||
+    (await holdsLessonEditorGrant(input.req.headers, input.classroomId))
+  )
+    return null;
   if (signed.kind === 'none' || signed.kind === 'v1') {
     return refuse(401, 'Media link expired or invalid');
   }
@@ -207,6 +214,21 @@ export async function GET(
     return NextResponse.json({ error: 'Invalid path' }, { status: 404 });
   }
 
+  const accessCode = process.env.ACCESS_CODE;
+  const accessCookie = req.cookies.get('openmaic_access')?.value;
+  let comparisonAccess: Awaited<ReturnType<typeof comparisonMediaAccess>>;
+  try {
+    comparisonAccess = await comparisonMediaAccess(
+      req.headers,
+      classroomId,
+      pathSegments,
+      !accessCode || Boolean(accessCookie && verifyAccessToken(accessCookie, accessCode)),
+    );
+  } catch {
+    return refuse(503, 'Media temporarily unavailable; retry', 5);
+  }
+  if (comparisonAccess === 'refused') return refuse(404, 'Not found');
+
   // GTP DG1-WP3 T6 (D6 c, condition 3): a file a held scene references needs more than the
   // ACCESS_CODE gate, WHATEVER `ACCESS_CODE` says, and is never cached publicly or immutably.
   // Review N2 (R-292): only a Stage with NEW content is enforced. Every other classroom is
@@ -215,7 +237,6 @@ export async function GET(
   // (rule 4: a predecessor Stage's file a held scene references); a classification fault on
   // a Stage known to carry new content, or of a v3 link's version, makes the requested file
   // protected (rule 5); a protected file is served only by `heldMediaRefusal` (rules 2–3).
-  const accessCode = process.env.ACCESS_CODE;
   const signed = readClassroomMediaSignature({
     classroomId,
     segments: pathSegments,
@@ -262,6 +283,7 @@ export async function GET(
       classificationFault,
       stageHeld,
       versionHeld,
+      comparisonPreview: comparisonAccess === 'preview',
     });
     if (refused) return refused;
   }
@@ -269,10 +291,10 @@ export async function GET(
   // ACCESS_CODE gate: a read needs the browser's access cookie (admins) or a
   // link signed at learner delivery (the mobile player, which sends no
   // credential). Without ACCESS_CODE the read stays open, as before.
-  if (accessCode && !protectedFile) {
+  if (accessCode && !protectedFile && comparisonAccess === 'ordinary') {
     let access = readGatedClassroomMediaAccess({
       accessCode,
-      accessCookie: req.cookies.get('openmaic_access')?.value,
+      accessCookie,
       classroomId,
       segments: pathSegments,
       searchParams: req.nextUrl.searchParams,
@@ -326,17 +348,20 @@ export async function GET(
     // verdict is not served to learners: 404 unless the request holds a `write`
     // grant for this Stage (an editor remediating it), and then never with the
     // public, immutable cache header.
-    let cacheHeaders: Record<string, string> = protectedFile
-      ? { 'Cache-Control': 'private, no-store' }
-      : accessCode
-        ? GATED_CACHE_HEADERS
-        : CACHE_HEADERS;
+    let cacheHeaders: Record<string, string> =
+      protectedFile || comparisonAccess !== 'ordinary'
+        ? { 'Cache-Control': 'private, no-store' }
+        : accessCode
+          ? GATED_CACHE_HEADERS
+          : CACHE_HEADERS;
     if (subDir === 'media' && contentType.startsWith('image/')) {
       const checksum = await checksumOfFile(realPath);
       if (checksum && (await isHeldChecksum(await getVerdictStore(), checksum))) {
-        const canEdit = readEditorGrants(req.headers).some(
-          (grant) => grant.stageId === classroomId && grant.capability === 'write',
-        );
+        const canEdit =
+          comparisonAccess === 'ordinary' &&
+          readEditorGrants(req.headers).some(
+            (grant) => grant.stageId === classroomId && grant.capability === 'write',
+          );
         if (!canEdit) return NextResponse.json({ error: 'Not found' }, { status: 404 });
         cacheHeaders = { 'Cache-Control': 'private, no-store' };
       }

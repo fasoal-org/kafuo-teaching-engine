@@ -96,6 +96,33 @@ async function handoffToken(response: Response): Promise<string> {
   return new URL(body.url, 'http://te.test').searchParams.get('token')!;
 }
 
+it.each([
+  { purpose: 'edit', capability: 'write', comparisonRevision: 4 },
+  { purpose: 'learner', capability: 'read', comparisonRevision: 4 },
+  { purpose: 'preview', capability: 'write', comparisonRevision: 4 },
+  { purpose: 'preview', capability: 'read', comparisonRevision: -1 },
+  { purpose: 'preview', capability: 'read', comparisonRevision: '4' },
+])(
+  'rejects invalid signed comparison claims: $purpose $capability $comparisonRevision',
+  (claim) => {
+    const identity = {
+      v: 1,
+      tenantId: 'tenant-c',
+      versionId: 'tpv-gtp11-claims',
+      stageId: 'stage-claims',
+      exp: Date.now() + 60_000,
+    };
+    expect(
+      verifyEditorHandoffToken(
+        encodeSigned({ ...identity, ...claim, kind: 'handoff', nonce: 'x' }),
+      ),
+    ).toBeNull();
+    const token = encodeSigned({ ...identity, ...claim, kind: 'grant', learnerKey: 'tp:test' });
+    const cookie = `teaching_package_grant=${encodeURIComponent(JSON.stringify([token]))}`;
+    expect(readEditorGrants(new Headers({ cookie }))).toEqual([]);
+  },
+);
+
 /** The grant the redeem's Set-Cookie carries, read back through the real verifier. */
 function redeemedGrant(response: Response) {
   const cookie = response.headers

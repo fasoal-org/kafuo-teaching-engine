@@ -20,6 +20,10 @@ import { NextResponse } from 'next/server';
 import { isTeachingPackageApiConfigured } from '@/lib/config/feature-flags';
 import { getTeachingPackageVersion } from '@/lib/server/teaching-package/resolve';
 import {
+  parseComparisonPreview,
+  requireComparisonPreview,
+} from '@/lib/server/teaching-package/comparison-candidate';
+import {
   LEARNER_HANDOFF_STATUSES,
   mintEditorHandoffToken,
   STAFF_PREVIEW_AUDIENCE,
@@ -90,6 +94,13 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
         'mode must be "edit", "preview" or "learner"',
       );
     }
+    if (body.comparisonCandidate !== undefined && mode !== 'preview') {
+      throw new TeachingPackageError('INVALID_REQUEST', 'a comparison candidate is preview-only');
+    }
+    const comparisonCandidate =
+      body.comparisonCandidate === undefined
+        ? undefined
+        : parseComparisonPreview(body.comparisonCandidate);
     const learnerRef = body.learnerRef;
     if (
       learnerRef !== undefined &&
@@ -142,12 +153,16 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       );
     }
     const capability = mode === 'edit' ? 'write' : 'read';
+    if (comparisonCandidate)
+      await requireComparisonPreview(tenantId, version.id, comparisonCandidate);
+    const stageId = comparisonCandidate?.stageId ?? version.currentStageId;
     const { token, expiresAt } = mintEditorHandoffToken({
       tenantId: version.tenantId,
       versionId: version.id,
-      stageId: version.currentStageId,
+      stageId,
       capability,
       purpose: mode,
+      ...(comparisonCandidate ? { comparisonRevision: comparisonCandidate.revision } : {}),
       ...(mode === 'learner' && typeof learnerRef === 'string' ? { learnerRef } : {}),
       ...(student ? { student } : {}),
       ...(audience ? { audience } : {}),
@@ -160,8 +175,9 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     return NextResponse.json({
       url: `/api/teaching-packages/editor-handoff?token=${encodeURIComponent(token)}`,
       expiresAt,
-      stageId: version.currentStageId,
+      stageId,
       capability,
+      ...(comparisonCandidate ? { comparisonCandidate } : {}),
     });
   } catch (error) {
     const mapped = teachingPackageErrorResponse(error);

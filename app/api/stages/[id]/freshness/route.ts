@@ -28,6 +28,7 @@ import { isAgentRuntimeConfigured } from '@/lib/config/feature-flags';
 import { resolveRequestOwnerId } from '@/lib/server/agent-runtime/owner';
 import { getOwnerScopedDocumentStore } from '@/lib/server/agent-runtime/owner-scoped-documents';
 import { ownerNotFound } from '@/lib/server/agent-runtime/route-response';
+import { isArchivedComparisonStage } from '@/lib/server/teaching-package/comparison-candidate';
 
 export const runtime = 'nodejs';
 // Self-hosted `next start` ignores maxDuration; Vercel's adapter can still use
@@ -55,7 +56,9 @@ export async function GET(req: NextRequest, { params }: Params) {
   // owner cookie the same way every response of this family does.
   const store = await getOwnerScopedDocumentStore(ownerId);
   const initial = await store.readFreshnessManifest(stageId);
-  if (!initial) return ownerNotFound(responseHeaders);
+  if (!initial || (await isArchivedComparisonStage(stageId))) {
+    return ownerNotFound(responseHeaders);
+  }
 
   const encoder = new TextEncoder();
   let pollTimer: ReturnType<typeof setTimeout> | null = null;
@@ -97,6 +100,14 @@ export async function GET(req: NextRequest, { params }: Params) {
         let rev = 0;
         try {
           const manifest = await store.readFreshnessManifest(stageId);
+          if (await isArchivedComparisonStage(stageId)) {
+            if (!closed) {
+              closed = true;
+              clearTimers();
+              controller.close();
+            }
+            return;
+          }
           rev = manifest ? manifest.rev : 0;
         } catch {
           // Fall through to the rev-0 frame.
@@ -128,6 +139,7 @@ export async function GET(req: NextRequest, { params }: Params) {
       // Reconnect hint + the first frame of the stream.
       write(`retry: ${STAGE_FRESHNESS_RETRY_MS}\n\n`);
       await emitFreshness();
+      if (closed) return;
 
       heartbeatTimer = setInterval(() => {
         if (closed) return;

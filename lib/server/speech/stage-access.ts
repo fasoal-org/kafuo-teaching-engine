@@ -41,13 +41,14 @@ export async function loadStageForSpeech(
         import('@/lib/server/agent-runtime/owner-scoped-documents'),
       ]);
     const { pool } = await getServerPersistenceProvider(url);
+    const { stageBelongsToTenant, stageIsArchivedComparisonCandidate } =
+      await import('@/lib/persistence/teaching-package');
 
     let ownerForStore: string | null = null;
     let access: SpeechStageAccess['access'] | null = null;
 
     const grant = readEditorGrant(request.headers as Headers, stageId);
     if (grant) {
-      const { stageBelongsToTenant } = await import('@/lib/persistence/teaching-package');
       const belongs = await stageBelongsToTenant(pool, grant.stageId, grant.tenantId);
       if (belongs) {
         const learner = grant.purpose === 'learner';
@@ -83,7 +84,7 @@ export async function loadStageForSpeech(
             await import('@/lib/server/teaching-package/speech-stage')
           ).loadGrantedPackageStageDocument(stageId)
         : await (await getOwnerScopedDocumentStore(ownerForStore)).loadDocument(stageId);
-    if (!document) return null;
+    if (!document || (await stageIsArchivedComparisonCandidate(pool, stageId))) return null;
     const stage = document.stage as AppStage;
     return {
       stage: {

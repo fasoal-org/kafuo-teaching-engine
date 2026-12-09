@@ -27,6 +27,7 @@ import {
   verifyEditorHandoffToken,
 } from '@/lib/server/teaching-package/editor-grant';
 import { getTeachingPackageVersionByToken } from '@/lib/server/teaching-package/resolve';
+import { requireComparisonPreview } from '@/lib/server/teaching-package/comparison-candidate';
 import { TeachingPackageError } from '@/lib/server/teaching-package/errors';
 import { teachingPackageErrorResponse } from '@/lib/server/teaching-package/route-helpers';
 import { describeErrorSafely } from '@/lib/server/teaching-package/safe-error';
@@ -80,7 +81,12 @@ export async function GET(req: NextRequest) {
         `the version is now ${version.status} and cannot be opened for a learner`,
       );
     }
-    if (version.currentStageId !== payload.stageId) {
+    if (payload.comparisonRevision !== undefined) {
+      await requireComparisonPreview(version.tenantId, version.id, {
+        stageId: payload.stageId,
+        revision: payload.comparisonRevision,
+      });
+    } else if (version.currentStageId !== payload.stageId) {
       throw new TeachingPackageError(
         'STALE_STATE',
         'the version’s stage changed after this handoff was minted',
@@ -90,8 +96,11 @@ export async function GET(req: NextRequest) {
     const { payload: grant, token: grantToken } = buildEditorGrantPayload({
       tenantId: version.tenantId,
       versionId: version.id,
-      stageId: version.currentStageId,
+      stageId: payload.stageId,
       capability: payload.capability,
+      ...(payload.comparisonRevision !== undefined
+        ? { comparisonRevision: payload.comparisonRevision }
+        : {}),
       ...(payload.purpose === 'learner' && payload.learnerRef
         ? { learnerRef: payload.learnerRef }
         : {}),

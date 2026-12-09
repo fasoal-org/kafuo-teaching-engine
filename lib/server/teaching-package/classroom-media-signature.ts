@@ -145,6 +145,30 @@ function decodeSegments(encodedPath: string): string[] | null {
   }
 }
 
+/** Whether stored content contains the same classroom file the route will serve. */
+export function hasClassroomMediaReference(
+  content: unknown,
+  classroomId: string,
+  segments: readonly string[],
+): boolean {
+  const canonicalPath = (parts: readonly string[]) =>
+    parts.filter((part) => part !== '' && part !== '.').join('/');
+  const expected = canonicalPath(segments);
+  const contains = (value: unknown): boolean => {
+    if (typeof value === 'string') {
+      for (const [, id, encoded] of value.matchAll(MEDIA_REFERENCE)) {
+        if (id !== classroomId) continue;
+        const path = decodeSegments(encoded!);
+        if (path && canonicalPath(path) === expected) return true;
+      }
+    } else if (value !== null && typeof value === 'object') {
+      return Object.values(value).some(contains);
+    }
+    return false;
+  };
+  return contains(content);
+}
+
 /** Sign every classroom-media reference in one string. */
 function signString(
   value: string,

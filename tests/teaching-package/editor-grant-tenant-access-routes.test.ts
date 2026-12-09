@@ -17,13 +17,22 @@ import { randomUUID } from 'node:crypto';
 import { PGlite } from '@electric-sql/pglite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
+import { readStageFreshnessManifest } from '@openmaic/storage';
 
 import { validateAppScene, validateAppStage } from '@/lib/document-store/validators';
 import { createOwnerBoundDocumentStore } from '@/lib/persistence/owner-bound-document-store';
 import { ensureDocumentSchema, ensureStageMetaSchema } from '@/tests/teaching-package/helpers';
-import { ensureTeachingPackageSchema, insertVersion } from '@/lib/persistence/teaching-package';
+import {
+  ensureTeachingPackageSchema,
+  insertVersion,
+  readVersion,
+  recordComparisonCandidate,
+} from '@/lib/persistence/teaching-package';
 import { createAccessToken } from '@/lib/server/access-token';
-import { buildEditorGrantPayload } from '@/lib/server/teaching-package/editor-grant';
+import {
+  buildEditorGrantPayload,
+  readEditorGrants,
+} from '@/lib/server/teaching-package/editor-grant';
 import { signLearnerMediaUrls } from '@/lib/server/teaching-package/classroom-media-signature';
 import { TEACHING_PACKAGE_STAGE_OWNER } from '@/lib/server/teaching-package/owner';
 import { teachingPackageStageGuardFence } from '@/lib/server/teaching-package/stage-guard';
@@ -89,6 +98,25 @@ describe('D-O1-1 / D-O1-2: the teacher editor grant on stage-meta and classroom-
     vi.unstubAllEnvs();
   });
 
+  async function saveStageDocument(stageId: string, includeHeldImage = false): Promise<void> {
+    const scene = makeSlideScene(`${stageId}-s0`, stageId, 0);
+    scene.actions = [{ type: 'speech', id: 'a1', text: 'Narration', audioId: audioUrl(stageId) }];
+    if (includeHeldImage) {
+      (scene.content as { canvas: { elements: unknown[] } }).canvas.elements.push({
+        id: 'held-image',
+        type: 'image',
+        src: `/api/classroom-media/${stageId}/media/held.png`,
+      });
+    }
+    await createOwnerBoundDocumentStore<AppScene, AppStage>({
+      pool,
+      ownerId: TEACHING_PACKAGE_STAGE_OWNER,
+      validateScene: validateAppScene,
+      validateStage: validateAppStage,
+      mutationFence: teachingPackageStageGuardFence(),
+    }).saveDocument(makeDocument(stageId, 'D-O1', [scene]));
+  }
+
   /** A tenant's draft Stage: the document, its version, and one audio file. */
   /** A tenant's Stage of one lesson (a fresh lesson unless `lessonId` is given). */
   async function seedStage(
@@ -97,18 +125,13 @@ describe('D-O1-1 / D-O1-2: the teacher editor grant on stage-meta and classroom-
       lessonId?: string;
       version?: number;
       status?: 'draft' | 'approved' | 'superseded';
+      includeHeldImage?: boolean;
     } = {},
   ): Promise<{ stageId: string; versionId: string; lessonId: string }> {
     const tenantId = options.tenantId ?? TENANT;
     const lessonId = options.lessonId ?? nextId('li');
     const stageId = nextId('stage');
-    await createOwnerBoundDocumentStore<AppScene, AppStage>({
-      pool,
-      ownerId: TEACHING_PACKAGE_STAGE_OWNER,
-      validateScene: validateAppScene,
-      validateStage: validateAppStage,
-      mutationFence: teachingPackageStageGuardFence(),
-    }).saveDocument(makeDocument(stageId, 'D-O1', [makeSlideScene(`${stageId}-s0`, stageId, 0)]));
+    await saveStageDocument(stageId, options.includeHeldImage);
     const versionId = nextId('tpv');
     await insertVersion(qp(), {
       id: versionId,
@@ -205,6 +228,179 @@ describe('D-O1-1 / D-O1-2: the teacher editor grant on stage-meta and classroom-
   }
 
   const audioUrl = (stageId: string) => `/api/classroom-media/${stageId}/audio/tts_a1.mp3`;
+
+  it('binds archived comparison reads to the exact signed Stage revision through mint and redemption', async () => {
+    vi.stubEnv('OPENMAIC_AGENT_RUNTIME_ENABLED', 'true');
+    vi.stubEnv('PERSISTENCE_DEV_TOKEN', 'comparison-test-dev-token');
+    const { stageId, versionId } = await seedStage({ includeHeldImage: true });
+    const currentStageId = nextId('stage');
+    await saveStageDocument(currentStageId);
+    await pool.query('UPDATE teaching_package_versions SET current_stage_id = $1 WHERE id = $2', [
+      currentStageId,
+      versionId,
+    ]);
+    const version = (await readVersion(qp(), versionId, { tenantId: TENANT }))!;
+    const revision = (await readStageFreshnessManifest(stageId, qp())).rev;
+    await recordComparisonCandidate(qp(), version, { teachingMode: 'slide', stageId, revision });
+
+    const { POST: mint } = await import('@/app/api/teaching-packages/[id]/editor-handoff/route');
+    const { GET: redeem } = await import('@/app/api/teaching-packages/editor-handoff/route');
+    const requestHandoff = (mode: string, selector = { stageId, revision }, tenantId = TENANT) =>
+      mint(
+        new NextRequest(`http://te.test/api/teaching-packages/${versionId}/editor-handoff`, {
+          method: 'POST',
+          headers: { authorization: 'Bearer do1-grant-key', 'content-type': 'application/json' },
+          body: JSON.stringify({
+            tenantContext: { tenantId },
+            actorRef: 'test-actor',
+            mode,
+            comparisonCandidate: selector,
+          }),
+        }),
+        { params: Promise.resolve({ id: versionId }) },
+      );
+    expect((await requestHandoff('edit')).status).toBe(400);
+    expect((await requestHandoff('learner')).status).toBe(400);
+    expect((await requestHandoff('preview', { stageId: currentStageId, revision })).status).toBe(
+      409,
+    );
+    expect((await requestHandoff('preview', { stageId, revision }, OTHER_TENANT)).status).toBe(404);
+    const mintResponse = await requestHandoff('preview');
+    expect(mintResponse.status).toBe(200);
+    const minted = await mintResponse.json();
+    expect(minted).toMatchObject({
+      stageId,
+      capability: 'read',
+      comparisonCandidate: { stageId, revision },
+    });
+    const redeemRequest = new NextRequest(new URL(minted.url, 'http://te.test'), {
+      headers: { accept: 'application/json' },
+    });
+    const redeemed = await redeem(redeemRequest);
+    expect(redeemed.status).toBe(200);
+    const cookie = redeemed.headers
+      .getSetCookie()
+      .find((entry) => entry.startsWith('teaching_package_grant='))!
+      .split(';')[0]!;
+    expect(readEditorGrants(new Headers({ cookie }))[0]).toMatchObject({
+      stageId,
+      capability: 'read',
+      purpose: 'preview',
+      comparisonRevision: revision,
+    });
+    const { handlePersistenceRequest } = await import('@/app/api/persistence/[...path]/route');
+    const documentUrl = `http://te.test/api/persistence/documents/${stageId}`;
+    const requestDocument = (cookie?: string, authorization?: string) =>
+      handlePersistenceRequest(
+        new Request(documentUrl, {
+          headers: { ...(cookie ? { cookie } : {}), ...(authorization ? { authorization } : {}) },
+        }),
+      );
+    const doc = await requestDocument(cookie);
+    expect(doc.status).toBe(200);
+    expect(await doc.json()).toMatchObject({ stage: { id: stageId } });
+    expect(doc.headers.get('cache-control')).toBe('private, no-store');
+    const write = await handlePersistenceRequest(
+      new Request(documentUrl, { method: 'DELETE', headers: { cookie } }),
+    );
+    expect(write.status).toBe(403);
+    const meta = await stageMeta(stageId, cookie);
+    expect(meta.status).toBe(200);
+    expect(await meta.json()).toMatchObject({ isOwner: false });
+    const file = await media(audioUrl(stageId), cookie);
+    expect(file.status).toBe(200);
+    expect(file.headers.get('cache-control')).toBe('private, no-store');
+    expect(await file.text()).toBe('mp3-bytes');
+
+    const retiredEdit = grantCookie(grantToken(stageId, versionId, { purpose: 'edit' }));
+    const heldBytes = Buffer.from('confirmed held image');
+    mkdirSync(join(mediaDir, stageId, 'media'));
+    writeFileSync(join(mediaDir, stageId, 'media', 'held.png'), heldBytes);
+    const { getVerdictStore } = await import('@/lib/server/visual-compliance');
+    const { resolveMoeBrandProfile } = await import('@/lib/server/visual-compliance/brand-profile');
+    const { visualChecksum } = await import('@/lib/server/visual-compliance/screen-visual');
+    await (
+      await getVerdictStore()
+    ).put({
+      profileId: resolveMoeBrandProfile().id,
+      checksum: visualChecksum(heldBytes),
+      verdict: 'rejected',
+      reasons: ['operator-confirmed'],
+      method: 'operator',
+      screenedAt: 1,
+      confirmedBy: 'operator:test',
+    });
+    const comparisonToken = JSON.parse(decodeURIComponent(cookie.split('=')[1]!))[0] as string;
+    const mixed = grantCookie(comparisonToken, grantToken(stageId, versionId, { purpose: 'edit' }));
+    expect((await media(`/api/classroom-media/${stageId}/media/held.png`, mixed)).status).toBe(404);
+    const devAuth = 'Bearer comparison-test-dev-token';
+    const { GET: getRawStage } = await import('@/app/api/stages/[id]/route');
+    const { GET: getRawScenes } = await import('@/app/api/stages/[id]/scenes/route');
+    const rawParams = { params: Promise.resolve({ id: stageId }) };
+    expect(
+      (
+        await getRawStage(
+          new NextRequest(`http://te.test/api/stages/${stageId}`, { headers: { cookie } }),
+          rawParams,
+        )
+      ).status,
+    ).toBe(404);
+    expect(
+      (
+        await getRawScenes(
+          new NextRequest(`http://te.test/api/stages/${stageId}/scenes?ids=${stageId}-s0`, {
+            headers: { cookie },
+          }),
+          rawParams,
+        )
+      ).status,
+    ).toBe(404);
+    vi.stubEnv('ACCESS_CODE', '');
+    expect((await requestDocument(retiredEdit, devAuth)).status).toBe(404);
+    expect((await requestDocument(undefined, devAuth)).status).toBe(404);
+    expect((await stageMeta(stageId, retiredEdit)).status).toBe(404);
+    expect((await media(audioUrl(stageId), retiredEdit)).status).toBe(404);
+    expect((await media(audioUrl(stageId))).status).toBe(404);
+
+    await pool.query('UPDATE document_stage_revision SET rev = rev + 1 WHERE stage_id = $1', [
+      stageId,
+    ]);
+    expect((await redeem(redeemRequest)).status).toBe(409);
+    expect((await requestDocument(cookie, devAuth)).status).toBe(404);
+    expect((await stageMeta(stageId, cookie)).status).toBe(404);
+    expect((await media(audioUrl(stageId), cookie)).status).toBe(404);
+  });
+
+  it('honors an active comparison only at its exact revision and leaves the ordinary edit grant usable', async () => {
+    const { stageId, versionId } = await seedStage();
+    const version = (await readVersion(qp(), versionId, { tenantId: TENANT }))!;
+    const revision = (await readStageFreshnessManifest(stageId, qp())).rev;
+    await recordComparisonCandidate(qp(), version, { teachingMode: 'slide', stageId, revision });
+    const comparisonCookie = grantCookie(
+      buildEditorGrantPayload({
+        tenantId: TENANT,
+        versionId,
+        stageId,
+        capability: 'read',
+        purpose: 'preview',
+        comparisonRevision: revision,
+      }).token,
+    );
+    const editCookie = grantCookie(grantToken(stageId, versionId, { purpose: 'edit' }));
+    const preview = await stageMeta(stageId, comparisonCookie);
+    expect(preview.status).toBe(200);
+    expect(await preview.json()).toMatchObject({ isOwner: false });
+
+    await pool.query('UPDATE document_stage_revision SET rev = rev + 1 WHERE stage_id = $1', [
+      stageId,
+    ]);
+    vi.stubEnv('ACCESS_CODE', '');
+    expect((await stageMeta(stageId, comparisonCookie)).status).toBe(404);
+    expect((await media(audioUrl(stageId), comparisonCookie)).status).toBe(404);
+    const edit = await stageMeta(stageId, editCookie);
+    expect(edit.status).toBe(200);
+    expect(await edit.json()).toMatchObject({ isOwner: true });
+  });
 
   describe('GET /api/stage-meta/:id (D-O1-2)', () => {
     it('answers a teacher edit grant with isOwner true, and a preview grant read-only', async () => {
@@ -340,6 +536,93 @@ describe('D-O1-1 / D-O1-2: the teacher editor grant on stage-meta and classroom-
       const successor = await seedStage({ lessonId: first.lessonId, version: 2 });
       return { first, successor };
     }
+
+    it('grants an archived successor preview only the exact referenced file of its approved origin', async () => {
+      const approved = await seedStage({ status: 'approved' });
+      const { createSuccessor } = await import('@/lib/server/teaching-package/lifecycle');
+      const clone = await createSuccessor(qp(), {
+        versionId: approved.versionId,
+        tenantId: TENANT,
+        actorRef: 'teacher',
+      });
+      const revision = (await readStageFreshnessManifest(clone.currentStageId, qp())).rev;
+      const activeStage = nextId('stage');
+      await saveStageDocument(activeStage);
+      await pool.query('UPDATE teaching_package_versions SET current_stage_id = $1 WHERE id = $2', [
+        activeStage,
+        clone.id,
+      ]);
+      await recordComparisonCandidate(qp(), clone, {
+        teachingMode: 'slide',
+        stageId: clone.currentStageId,
+        revision,
+      });
+      const exact = grantCookie(
+        buildEditorGrantPayload({
+          tenantId: TENANT,
+          versionId: clone.id,
+          stageId: clone.currentStageId,
+          capability: 'read',
+          purpose: 'preview',
+          comparisonRevision: revision,
+        }).token,
+      );
+      writeFileSync(join(mediaDir, approved.stageId, 'audio', 'unreferenced.mp3'), 'unreferenced');
+      expect(
+        (await media(`/api/classroom-media/${approved.stageId}/audio/unreferenced.mp3`, exact))
+          .status,
+      ).toBe(401);
+      const referenced = await media(audioUrl(approved.stageId), exact);
+      expect(referenced.status).toBe(200);
+      expect(await referenced.text()).toBe('mp3-bytes');
+      expect(referenced.headers.get('cache-control')).toBe('private, no-store');
+      const ordinary = grantCookie(grantToken(activeStage, clone.id, { purpose: 'edit' }));
+      const unchanged = await media(audioUrl(approved.stageId), ordinary);
+      expect(unchanged.status).toBe(200);
+      expect(await unchanged.text()).toBe('mp3-bytes');
+    });
+
+    it('preserves referenced archived audio for an authorized isolated review copy', async () => {
+      const origin = await seedStage();
+      const { createReviewCopy } = await import('@/lib/server/teaching-package/review-copy');
+      const copy = await createReviewCopy(qp(), {
+        versionId: origin.versionId,
+        tenantId: TENANT,
+        actorRef: 'reviewer',
+      });
+      const activeStage = nextId('stage');
+      await saveStageDocument(activeStage);
+      await pool.query('UPDATE teaching_package_versions SET current_stage_id = $1 WHERE id = $2', [
+        activeStage,
+        origin.versionId,
+      ]);
+      const version = (await readVersion(qp(), origin.versionId, { tenantId: TENANT }))!;
+      await recordComparisonCandidate(qp(), version, {
+        teachingMode: 'slide',
+        stageId: origin.stageId,
+        revision: (await readStageFreshnessManifest(origin.stageId, qp())).rev,
+      });
+      const cookie = grantCookie(
+        grantToken(copy.currentStageId, copy.id, {
+          purpose: 'preview',
+          capability: 'read',
+        }),
+      );
+      const authorizedCookie = `${cookie}; ${accessCookie()}`;
+      expect((await media(audioUrl(origin.stageId), cookie)).status).toBe(404);
+      const file = await media(audioUrl(origin.stageId), authorizedCookie);
+      expect(file.status).toBe(200);
+      expect(await file.text()).toBe('mp3-bytes');
+      writeFileSync(join(mediaDir, origin.stageId, 'audio', 'unreferenced.mp3'), 'unreferenced');
+      expect(
+        (
+          await media(
+            `/api/classroom-media/${origin.stageId}/audio/unreferenced.mp3`,
+            authorizedCookie,
+          )
+        ).status,
+      ).toBe(404);
+    });
 
     it('serves Stage A media to an edit or preview grant for the successor Stage B', async () => {
       const { first, successor } = await seedLessonWithSuccessor();

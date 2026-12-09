@@ -36,6 +36,10 @@ export type EditorGrantCapability = 'read' | 'write';
  */
 export type EditorHandoffPurpose = 'edit' | 'preview' | 'learner';
 
+export function isComparisonRevision(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
 /** Versions a learner handoff may open: the approved one and pinned history. */
 export const LEARNER_HANDOFF_STATUSES = ['approved', 'superseded'] as const;
 
@@ -60,6 +64,7 @@ export interface EditorHandoffPayload {
   nonce: string;
   exp: number;
   purpose?: EditorHandoffPurpose;
+  comparisonRevision?: number;
   /**
    * Opaque learner reference (learner handoffs only). Kafuo sends an HMAC of its own
    * session identity — never a raw student id — so the runtime sandbox key stays
@@ -103,6 +108,7 @@ export interface EditorGrantPayload {
    * grants minted before the field existed → treated as not-learner.
    */
   purpose?: EditorHandoffPurpose;
+  comparisonRevision?: number;
   /** Learner context carried from the handoff (see `EditorHandoffPayload.student`). */
   student?: LearnerStudentContext;
   /**
@@ -127,6 +133,7 @@ export interface VerifiedEditorGrant {
   learnerKey: string;
   exp: number;
   purpose?: EditorHandoffPurpose;
+  comparisonRevision?: number;
   /** Present only on learner grants minted with the Kafuo R1 student context. */
   student?: LearnerStudentContext;
   /** GTP fix-plan V1.1 A1: present only on a learner grant of a registered staff test-student. */
@@ -147,6 +154,24 @@ const HANDOFF_TTL_MS = 5 * 60 * 1000;
 const DEFAULT_SESSION_SECONDS = 28800; // 8h
 const MAX_GRANT_ENTRIES = 5;
 
+function hasValidComparisonClaim(
+  payload: Pick<
+    EditorHandoffPayload,
+    'stageId' | 'versionId' | 'purpose' | 'capability' | 'comparisonRevision'
+  >,
+): boolean {
+  return (
+    payload.comparisonRevision === undefined ||
+    (payload.purpose === 'preview' &&
+      payload.capability === 'read' &&
+      typeof payload.stageId === 'string' &&
+      payload.stageId.length > 0 &&
+      typeof payload.versionId === 'string' &&
+      payload.versionId.length > 0 &&
+      isComparisonRevision(payload.comparisonRevision))
+  );
+}
+
 export function editorSessionSeconds(): number {
   const raw = Number(process.env.TEACHING_PACKAGE_EDITOR_SESSION_SECONDS);
   return Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : DEFAULT_SESSION_SECONDS;
@@ -165,6 +190,7 @@ export function mintEditorHandoffToken(input: {
   stageId: string;
   capability: EditorGrantCapability;
   purpose?: EditorHandoffPurpose;
+  comparisonRevision?: number;
   learnerRef?: string;
   /** Learner handoffs only (contracts §3.2); ignored for other purposes. */
   student?: LearnerStudentContext;
@@ -186,6 +212,9 @@ export function mintEditorHandoffToken(input: {
     nonce: randomBytes(12).toString('base64url'),
     exp: expiresAt,
     ...(input.purpose ? { purpose: input.purpose } : {}),
+    ...(input.comparisonRevision !== undefined
+      ? { comparisonRevision: input.comparisonRevision }
+      : {}),
     ...(input.learnerRef ? { learnerRef: input.learnerRef } : {}),
     ...(input.purpose === 'learner' && input.student ? { student: input.student } : {}),
     ...(input.purpose === 'learner' && input.audience === STAFF_PREVIEW_AUDIENCE
@@ -229,6 +258,7 @@ export function verifyEditorHandoffToken(token: string): EditorHandoffPayload | 
   if (!payload || payload.v !== 1 || payload.kind !== 'handoff') return null;
   if (typeof payload.exp !== 'number' || payload.exp < Date.now()) return null;
   if (typeof payload.tenantId !== 'string' || payload.tenantId === '') return null;
+  if (!hasValidComparisonClaim(payload)) return null;
   if (payload.student !== undefined && !isLearnerStudentContext(payload.student)) return null;
   // A1b: an audience is only ever the one known value, on a learner handoff.
   if (
@@ -246,6 +276,7 @@ function grantFromPayload(payload: EditorGrantPayload): VerifiedEditorGrant | nu
   if (typeof payload.exp !== 'number' || payload.exp < Date.now()) return null;
   if (typeof payload.stageId !== 'string' || typeof payload.learnerKey !== 'string') return null;
   if (typeof payload.tenantId !== 'string' || payload.tenantId === '') return null;
+  if (!hasValidComparisonClaim(payload)) return null;
   return {
     tenantId: payload.tenantId,
     versionId: payload.versionId,
@@ -255,6 +286,9 @@ function grantFromPayload(payload: EditorGrantPayload): VerifiedEditorGrant | nu
     exp: payload.exp,
     ...(payload.purpose === 'edit' || payload.purpose === 'preview' || payload.purpose === 'learner'
       ? { purpose: payload.purpose }
+      : {}),
+    ...(payload.comparisonRevision !== undefined
+      ? { comparisonRevision: payload.comparisonRevision }
       : {}),
     // Only a structurally complete block is surfaced: a grant with a partial
     // or malformed one behaves exactly like a grant without it.
@@ -284,6 +318,7 @@ export function buildEditorGrantPayload(input: {
   learnerRef?: string;
   /** The handoff's purpose, carried onto the grant (see `EditorGrantPayload.purpose`). */
   purpose?: EditorHandoffPurpose;
+  comparisonRevision?: number;
   /** The handoff's learner context, carried onto the grant (learner purpose only). */
   student?: LearnerStudentContext;
   /** A1: the handoff's audience, carried onto the grant (learner purpose only). */
@@ -305,6 +340,9 @@ export function buildEditorGrantPayload(input: {
       : `tp:${randomBytes(12).toString('base64url')}`,
     exp: now + editorSessionSeconds() * 1000,
     ...(input.purpose ? { purpose: input.purpose } : {}),
+    ...(input.comparisonRevision !== undefined
+      ? { comparisonRevision: input.comparisonRevision }
+      : {}),
     ...(input.purpose === 'learner' && input.student ? { student: input.student } : {}),
     ...(input.purpose === 'learner' && input.audience === STAFF_PREVIEW_AUDIENCE
       ? { audience: STAFF_PREVIEW_AUDIENCE }
@@ -427,9 +465,19 @@ export function readEditorGrants(headers: Headers): VerifiedEditorGrant[] {
   return grants;
 }
 
-/** The valid grant entry for one Stage, if any. Never throws. */
-export function readEditorGrant(headers: Headers, stageId: string): VerifiedEditorGrant | null {
-  return readEditorGrants(headers).find((grant) => grant.stageId === stageId) ?? null;
+/** Ordinary editor routes do not accept the comparison-only proof. Never throws. */
+export function readEditorGrant(
+  headers: Headers,
+  stageId: string,
+  options: { allowComparison?: boolean } = {},
+): VerifiedEditorGrant | null {
+  return (
+    readEditorGrants(headers).find(
+      (grant) =>
+        grant.stageId === stageId &&
+        (options.allowComparison || grant.comparisonRevision === undefined),
+    ) ?? null
+  );
 }
 
 /**

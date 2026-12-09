@@ -24,6 +24,7 @@ import {
   type PersistencePoolFactory,
 } from '@/lib/persistence/server-provider';
 import { readStageMeta } from '@/lib/persistence/stage-meta';
+import { stageIsArchivedComparisonCandidate } from '@/lib/persistence/teaching-package';
 import { APP_RUNTIME_PAYLOAD_VALIDATORS } from '@/lib/runtime/payload-validators';
 import { withRequestOwnerId } from '@/lib/server/agent-runtime/with-owner';
 import {
@@ -53,6 +54,7 @@ import {
   type VerifiedEditorGrant,
 } from '@/lib/server/teaching-package/editor-grant';
 import { signLearnerMediaUrls } from '@/lib/server/teaching-package/classroom-media-signature';
+import { editorGrantCoversStage } from '@/lib/server/teaching-package/comparison-candidate';
 import { hasAccessCookieOrNoGate } from '@/lib/server/teaching-package/editor-grant-tenant-access';
 import {
   evaluateLearnerGrantAccess,
@@ -528,12 +530,22 @@ async function evaluateEditorGrant(
     // The grant must belong to the Stage's tenant (plan §4.4.5): a Stage A
     // grant never authorizes Stage B documents, and a cross-tenant grant
     // behaves exactly like an absent one.
-    const { stageBelongsToTenant } = await import('@/lib/persistence/teaching-package');
     const { pool } = await getServerPersistenceProvider(connectionString, deps.poolFactory);
-    const belongs = await stageBelongsToTenant(pool, grant.stageId, grant.tenantId).catch(
-      () => false,
-    );
-    if (!belongs) return { covered: false };
+    const belongs = await editorGrantCoversStage(pool, grant).catch(() => false);
+    if (!belongs) {
+      return grant.comparisonRevision === undefined
+        ? { covered: false }
+        : {
+            covered: true,
+            mode: 'documents',
+            grant,
+            refusal: {
+              status: 404,
+              code: 'DOCUMENT_NOT_FOUND',
+              message: '@openmaic/storage: document not found',
+            },
+          };
+    }
     const method = request.method.toUpperCase();
     const mutating = method !== 'GET' && method !== 'HEAD';
     if (mutating && grant.capability === 'read') {
@@ -641,11 +653,8 @@ async function evaluateEditorGrant(
     }
     const grant = grants.find((candidate) => candidate.stageId === scope.stageId);
     if (grant) {
-      const { stageBelongsToTenant } = await import('@/lib/persistence/teaching-package');
       const { pool } = await getServerPersistenceProvider(connectionString, deps.poolFactory);
-      const belongs = await stageBelongsToTenant(pool, grant.stageId, grant.tenantId).catch(
-        () => false,
-      );
+      const belongs = await editorGrantCoversStage(pool, grant).catch(() => false);
       if (!belongs) {
         return {
           covered: true,
@@ -682,7 +691,9 @@ async function evaluateEditorGrant(
     // access cookie, allocation needs a WRITE editing grant (not learner, not
     // preview) and a read needs a non-learner grant; a learner grant keeps the
     // middleware's answer.
-    const teacher = grants.find((candidate) => candidate.purpose !== 'learner');
+    const teacher = grants.find(
+      (candidate) => candidate.purpose !== 'learner' && candidate.comparisonRevision === undefined,
+    );
     const writer = grants.find(
       (candidate) =>
         candidate.capability === 'write' &&
@@ -913,7 +924,7 @@ export async function handlePersistenceRequest(
           ? lectureBoardValidationFence()
           : undefined;
 
-      const response =
+      let response =
         access === 'not-found'
           ? jsonError(404, 'DOCUMENT_NOT_FOUND', '@openmaic/storage: document not found')
           : await runNodeHandler(
@@ -933,6 +944,25 @@ export async function handlePersistenceRequest(
               ),
               request,
             );
+      if (response.ok && action.kind === 'read') {
+        const { pool } = await getServerPersistenceProvider(connectionString, deps.poolFactory);
+        const comparisonGrant =
+          delegated &&
+          grantEvaluation.covered &&
+          grantEvaluation.mode === 'documents' &&
+          grantEvaluation.grant.comparisonRevision !== undefined
+            ? grantEvaluation.grant
+            : null;
+        // Recheck after reading the bytes. A revision can change while a current
+        // comparison is loading, and an ordinary read cannot follow a relink
+        // onto a newly archived Stage even with the development token.
+        const allowed = comparisonGrant
+          ? await editorGrantCoversStage(pool, comparisonGrant)
+          : !(await stageIsArchivedComparisonCandidate(pool, action.stageId));
+        if (!allowed) {
+          response = jsonError(404, 'DOCUMENT_NOT_FOUND', '@openmaic/storage: document not found');
+        }
+      }
       if (authorityState.refusal) {
         // As the precondition below: the fence recorded its refusal before throwing (the
         // write was rolled back); the storage handler's generic answer is replaced.

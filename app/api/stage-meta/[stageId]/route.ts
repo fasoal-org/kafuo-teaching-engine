@@ -27,6 +27,7 @@ import { NextResponse } from 'next/server';
 import { isServerPersistenceConfigured } from '@/lib/config/feature-flags';
 import { resolveStageAccess } from '@/lib/server/stage-access';
 import { withRequestOwnerId } from '@/lib/server/agent-runtime/with-owner';
+import { comparisonStageRequestAllowed } from '@/lib/server/teaching-package/comparison-candidate';
 import {
   browserLearnerRef,
   readEditorGrant,
@@ -120,10 +121,15 @@ export async function GET(req: NextRequest, { params }: Params) {
   // Refused exactly like an absent Stage, before any owner is resolved, so no
   // cookie is minted and existence stays hidden.
   const accessCode = process.env.ACCESS_CODE;
+  const comparisonAccess = await comparisonStageRequestAllowed(req.headers, stageId).catch(
+    () => false,
+  );
   if (
-    accessCode &&
-    !hasValidAccessCookie(req.cookies.get('openmaic_access')?.value, accessCode) &&
-    !(await holdsTenantEditorGrant(req.headers, stageId))
+    comparisonAccess === false ||
+    (comparisonAccess === null &&
+      accessCode &&
+      !hasValidAccessCookie(req.cookies.get('openmaic_access')?.value, accessCode) &&
+      !(await holdsTenantEditorGrant(req.headers, stageId)))
   ) {
     return NextResponse.json(
       { error: 'not_found' },
@@ -146,8 +152,8 @@ export async function GET(req: NextRequest, { params }: Params) {
       // scope inside its write transactions). A Stage-scoped Editor grant
       // counts too — but only its `write` capability: a `read` grant leaves
       // the classroom read-only, so preview stays read-only in the UI.
-      const editorGrant = readEditorGrant(req.headers, stageId);
-      let editorWriteCounts = editorGrant?.capability === 'write';
+      const editorGrant = readEditorGrant(req.headers, stageId, { allowComparison: true });
+      let editorWriteCounts = comparisonAccess === null && editorGrant?.capability === 'write';
       if (editorWriteCounts) {
         // A write grant counts only for the Stage's own tenant (plan §4.4.5).
         const { stageBelongsToTenant } = await import('@/lib/persistence/teaching-package');
@@ -159,7 +165,8 @@ export async function GET(req: NextRequest, { params }: Params) {
           editorWriteCounts = false;
         }
       }
-      const isOwner = access.ownerId === ownerId || editorWriteCounts;
+      const isOwner =
+        comparisonAccess === null && (access.ownerId === ownerId || editorWriteCounts);
       // Expandable whiteboard (plan §4.14): asked after every other fact is settled, and it
       // cannot throw, so a failed lookup leaves the answer below exactly as it was.
       const expandableBoardRuntime = await selectsExpandableBoardRuntime(editorGrant, stageId);

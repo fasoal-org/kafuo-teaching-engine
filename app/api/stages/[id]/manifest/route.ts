@@ -20,6 +20,7 @@ import { isAgentRuntimeConfigured } from '@/lib/config/feature-flags';
 import { getOwnerScopedDocumentStore } from '@/lib/server/agent-runtime/owner-scoped-documents';
 import { ownerJson, ownerNotFound } from '@/lib/server/agent-runtime/route-response';
 import { withRequestOwnerId } from '@/lib/server/agent-runtime/with-owner';
+import { isArchivedComparisonStage } from '@/lib/server/teaching-package/comparison-candidate';
 
 export const runtime = 'nodejs';
 
@@ -32,7 +33,7 @@ export async function GET(req: NextRequest, { params }: Params) {
     const { id } = await params;
     const store = await getOwnerScopedDocumentStore(ownerId);
     const manifest = await store.readFreshnessManifest(id);
-    if (!manifest) return ownerNotFound(responseHeaders);
+    if (!manifest || (await isArchivedComparisonStage(id))) return ownerNotFound(responseHeaders);
     return ownerJson(manifest, 200, responseHeaders);
   });
 }
