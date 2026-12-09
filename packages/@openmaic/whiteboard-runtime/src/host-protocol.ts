@@ -25,9 +25,11 @@
  * - PPD-07 (the approved rate set): `rate` carries any finite positive rate; which rates a
  *   host offers is the host's.
  *
- * The board program inside `load` is the C1 contract (`@openmaic/dsl` `WhiteboardProgram`),
- * already checked by that contract where it is written. The bridge checks its identity and
- * shape only, so this package keeps no dependency on the DSL.
+ * The board program inside `load` is the C1 contract (`@openmaic/dsl` `WhiteboardProgram`) and
+ * its optional timeline is the C2 contract (`WhiteboardTimeline`), already checked where they are
+ * written. The bridge validates and bounds every nested payload by shape — reconstructing each
+ * object and array through an allowlist so no raw, unbounded or prototype-polluting payload crosses
+ * the boundary — while keeping no dependency on `@openmaic/dsl`.
  *
  * Pure and dependency-free. The Flutter bridge (WB-FL02) applies the same rules.
  */
@@ -39,6 +41,32 @@ export const WHITEBOARD_BRIDGE_VERSION = 1;
 export const WHITEBOARD_BRIDGE_ID_MAX = 256;
 /** Free text (an error message, a lint message) is cut to this many characters. */
 export const WHITEBOARD_BRIDGE_TEXT_MAX = 1000;
+/** Upper bound on program text strings (titles, narration, op text, TeX, SVG paths). */
+export const WHITEBOARD_BRIDGE_PROGRAM_TEXT_MAX = 16_384;
+/** Upper bound on strings inside bounded JSON payloads (widget events, widget params, state). */
+export const WHITEBOARD_BRIDGE_JSON_STRING_MAX = 4_096;
+
+/** Structural collection bounds enforced on every message crossing the bridge. */
+export const WHITEBOARD_BRIDGE_MAX_EPISODES = 64;
+export const WHITEBOARD_BRIDGE_MAX_STEPS = 256;
+export const WHITEBOARD_BRIDGE_MAX_SENTENCES = 512;
+export const WHITEBOARD_BRIDGE_MAX_OPS = 512;
+export const WHITEBOARD_BRIDGE_MAX_IDS = 256;
+export const WHITEBOARD_BRIDGE_MAX_TIMELINE_ENTRIES = 8_192;
+export const WHITEBOARD_BRIDGE_MAX_BOXES = 4_096;
+export const WHITEBOARD_BRIDGE_MAX_SNAPSHOTS = 256;
+export const WHITEBOARD_BRIDGE_MAX_LINT_ENTRIES = 1_024;
+export const WHITEBOARD_BRIDGE_MAX_WIDGETS = 128;
+export const WHITEBOARD_BRIDGE_MAX_STUDENT_EVENTS = 128;
+export const WHITEBOARD_BRIDGE_MAX_TABLE_ROWS = 64;
+export const WHITEBOARD_BRIDGE_MAX_TABLE_COLS = 32;
+export const WHITEBOARD_BRIDGE_MAX_DELIVERY_KEYS = 32;
+
+/** Recursive bounds enforced on arbitrary JSON payloads (widget values, widget params/state). */
+export const WHITEBOARD_BRIDGE_JSON_MAX_DEPTH = 6;
+export const WHITEBOARD_BRIDGE_JSON_MAX_KEYS = 64;
+export const WHITEBOARD_BRIDGE_JSON_MAX_ARRAY = 256;
+export const WHITEBOARD_BRIDGE_JSON_MAX_NODES = 512;
 
 interface Envelope<K extends string> {
   channel: typeof WHITEBOARD_BRIDGE_CHANNEL;
@@ -46,13 +74,196 @@ interface Envelope<K extends string> {
   kind: K;
 }
 
+/** A bounded, plain JSON data value carried across the bridge. */
+export type WhiteboardJsonValue =
+  | null
+  | boolean
+  | number
+  | string
+  | WhiteboardJsonValue[]
+  | { [key: string]: WhiteboardJsonValue };
+
+/** A word-anchored cue on an op. */
+export interface WhiteboardBridgeCue {
+  sentenceId: string;
+  text: string;
+  occurrence?: number;
+}
+
+/** Allowed colour names on board ops. */
+export type WhiteboardBridgeColor = 'ink' | 'blue' | 'red' | 'green' | 'gray' | 'sun';
+export type WhiteboardBridgeTextAnchor = 'start' | 'middle';
+export type WhiteboardBridgeArrow = boolean | 'both';
+export type WhiteboardBridgeTransformKind =
+  | 'equivalence'
+  | 'approximation'
+  | 'representation'
+  | 'geometric';
+export type WhiteboardBridgeConnectorRelation = 'causal' | 'logical' | 'spatial' | 'procedural';
+
+interface BridgeOpBase {
+  cue?: WhiteboardBridgeCue;
+}
+
+interface BridgeObjectOpBase extends BridgeOpBase {
+  id: string;
+  groupId?: string;
+}
+
+/** One validated board program op, matching the C1 contract by shape. */
+export type WhiteboardBridgeOp =
+  | (BridgeObjectOpBase & {
+      op: 'write';
+      x: number;
+      y: number;
+      text: string;
+      size?: number;
+      color?: WhiteboardBridgeColor;
+      anchor?: WhiteboardBridgeTextAnchor;
+      underline?: boolean;
+    })
+  | (BridgeObjectOpBase & {
+      op: 'line';
+      x1: number;
+      y1: number;
+      x2: number;
+      y2: number;
+      color?: WhiteboardBridgeColor;
+      width?: number;
+      arrow?: WhiteboardBridgeArrow;
+      dash?: boolean;
+    })
+  | (BridgeObjectOpBase & {
+      op: 'rect';
+      x: number;
+      y: number;
+      w: number;
+      h: number;
+      color?: WhiteboardBridgeColor;
+      width?: number;
+      fill?: WhiteboardBridgeColor;
+    })
+  | (BridgeObjectOpBase & {
+      op: 'ellipse';
+      cx: number;
+      cy: number;
+      rx: number;
+      ry: number;
+      rotate?: number;
+      color?: WhiteboardBridgeColor;
+      width?: number;
+      fill?: WhiteboardBridgeColor;
+    })
+  | (BridgeObjectOpBase & {
+      op: 'path';
+      d: string;
+      color?: WhiteboardBridgeColor;
+      width?: number;
+      fill?: WhiteboardBridgeColor;
+      arrow?: WhiteboardBridgeArrow;
+      dash?: boolean;
+    })
+  | (BridgeOpBase & { op: 'erase' } & (
+        | { ids: string[] }
+        | { region: { x: number; y: number; w: number; h: number } }
+        | { all: true }
+      ))
+  | (BridgeObjectOpBase & {
+      op: 'widget';
+      kind: string;
+      params?: Record<string, unknown>;
+      expect?: Record<string, unknown>;
+    })
+  | (BridgeObjectOpBase & {
+      op: 'equation';
+      x: number;
+      y: number;
+      latex: string;
+      size?: number;
+      color?: WhiteboardBridgeColor;
+      anchor?: WhiteboardBridgeTextAnchor;
+    })
+  | (BridgeObjectOpBase & {
+      op: 'table';
+      x: number;
+      y: number;
+      rows: string[][];
+      size?: number;
+      color?: WhiteboardBridgeColor;
+    })
+  | (BridgeObjectOpBase & {
+      op: 'connector';
+      from: string;
+      to: string;
+      relation?: WhiteboardBridgeConnectorRelation;
+      label?: string;
+      color?: WhiteboardBridgeColor;
+      width?: number;
+      arrow?: WhiteboardBridgeArrow;
+      dash?: boolean;
+    })
+  | (BridgeOpBase & {
+      op: 'transform';
+      target: string;
+      kind: WhiteboardBridgeTransformKind;
+      text?: string;
+      latex?: string;
+      dx?: number;
+      dy?: number;
+    })
+  | (BridgeObjectOpBase & {
+      op: 'image';
+      x: number;
+      y: number;
+      w: number;
+      h: number;
+      src: string;
+      alt?: string;
+    })
+  | (BridgeOpBase & {
+      op: 'refer';
+      ids: string[];
+    });
+
+/** One narration sentence of a step on the bridge. */
+export interface WhiteboardBridgeSentence {
+  id: string;
+  text: string;
+  delivery?: Record<string, string | number | boolean>;
+}
+
+/** One step of a board program on the bridge. */
+export interface WhiteboardBridgeStep {
+  id: string;
+  title: string;
+  say: string;
+  sentences: WhiteboardBridgeSentence[];
+  ops: WhiteboardBridgeOp[];
+}
+
 /** The board program as the bridge sees it: the C1 `WhiteboardProgram`, by shape. */
 export interface WhiteboardBridgeProgram {
   episodeId: string;
   title: string;
   lang: string;
-  steps: unknown[];
-  [field: string]: unknown;
+  steps: WhiteboardBridgeStep[];
+}
+
+/** One op-timing entry of a timeline on the bridge (C2 `WhiteboardOpTimelineEntry`). */
+export interface WhiteboardBridgeTimelineEntry {
+  kind: 'op';
+  stepId: string;
+  opIndex: number;
+  sentenceId: string;
+  startMs: number;
+  endMs: number;
+}
+
+/** The episode timeline as the bridge sees it (C2 `WhiteboardTimeline`, by shape). */
+export interface WhiteboardBridgeTimeline {
+  formatVersion?: 1;
+  episodeId?: string;
+  entries: WhiteboardBridgeTimelineEntry[];
 }
 
 /** One delivered episode: its program (only the steps this reader may see) and timeline. */
@@ -60,7 +271,7 @@ export interface WhiteboardBridgeEpisode {
   episodeId: string;
   program: WhiteboardBridgeProgram;
   /** The episode's timeline (the C2 contract), when the host has one. */
-  timeline?: Record<string, unknown>;
+  timeline?: WhiteboardBridgeTimeline;
 }
 
 /** A measured box of one board object, in board units. */
@@ -86,10 +297,56 @@ export interface WhiteboardLintResult {
   soft: WhiteboardLintEntry[];
 }
 
+/** One visible board object reported by `getState()`. */
+export interface WhiteboardBoardStateObject {
+  id: string;
+  type: string;
+  bbox?: [number, number, number, number];
+  color?: string;
+  step?: number;
+  text?: string;
+  groupId?: string;
+}
+
+/** One widget entry reported by `getState()`. */
+export interface WhiteboardBoardWidgetState {
+  id: string;
+  kind: string;
+  params?: Record<string, WhiteboardJsonValue>;
+  state?: WhiteboardJsonValue;
+}
+
+/** One recorded student widget event inside `getState().student_events`. */
+export interface WhiteboardBoardStudentEvent {
+  t?: string;
+  widget?: string;
+  widgetId?: string;
+  kind: string;
+  event: string;
+  param: string;
+  from: WhiteboardJsonValue;
+  to: WhiteboardJsonValue;
+  result?: WhiteboardJsonValue;
+  state?: WhiteboardJsonValue;
+}
+
+/** Bounded snapshot of the board state (upstream `getState()` plus Kafuo cursors). */
+export interface WhiteboardBoardState {
+  script?: string | null;
+  episodeId?: string;
+  stepId?: string | null;
+  sentenceId?: string | null;
+  atStep?: number;
+  midStep?: boolean;
+  objects: WhiteboardBoardStateObject[];
+  widgets?: WhiteboardBoardWidgetState[];
+  student_events?: WhiteboardBoardStudentEvent[];
+}
+
 /** The board state at the end of one step (the upstream `getState()` there). */
 export interface WhiteboardStepSnapshot {
   stepId: string;
-  state: Record<string, unknown>;
+  state: WhiteboardBoardState;
 }
 
 /** One thing a student did with a widget (the upstream `student_events` entry). */
@@ -101,10 +358,10 @@ export interface WhiteboardWidgetEvent {
   event: string;
   /** The parameter the student changed. */
   param: string;
-  from: unknown;
-  to: unknown;
-  result?: unknown;
-  state?: unknown;
+  from: WhiteboardJsonValue;
+  to: WhiteboardJsonValue;
+  result?: WhiteboardJsonValue;
+  state?: WhiteboardJsonValue;
 }
 
 // ---------------------------------------------------------------------------
@@ -150,7 +407,7 @@ export type WhiteboardRuntimeMessage =
   /** The height of the board's content, in board units (vertical growth). */
   | (Envelope<'size'> & { height: number })
   /** The answer to `request-state`. */
-  | (Envelope<'state'> & { requestId: string; state: Record<string, unknown> })
+  | (Envelope<'state'> & { requestId: string; state: WhiteboardBoardState })
   /** The answer to `request-evidence`: measured boxes, the runtime's lint, step-end states. */
   | (Envelope<'evidence'> & {
       requestId: string;
@@ -217,8 +474,45 @@ void _runtimeKindsExhaustive;
 
 type Fields = Record<string, unknown>;
 
+const FORBIDDEN_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype']);
+const BRIDGE_COLORS: ReadonlySet<unknown> = new Set<WhiteboardBridgeColor>([
+  'ink',
+  'blue',
+  'red',
+  'green',
+  'gray',
+  'sun',
+]);
+const BRIDGE_ANCHORS: ReadonlySet<unknown> = new Set<WhiteboardBridgeTextAnchor>([
+  'start',
+  'middle',
+]);
+const BRIDGE_TRANSFORM_KINDS: ReadonlySet<unknown> = new Set<WhiteboardBridgeTransformKind>([
+  'equivalence',
+  'approximation',
+  'representation',
+  'geometric',
+]);
+const BRIDGE_CONNECTOR_RELATIONS: ReadonlySet<unknown> = new Set<WhiteboardBridgeConnectorRelation>(
+  ['causal', 'logical', 'spatial', 'procedural'],
+);
+/** A URL scheme (`https:`, `data:` …) or a protocol-relative `//`. */
+const URL_LIKE = /^(?:[A-Za-z][A-Za-z0-9+.-]*:|\/\/)/;
+/** Internal sentinel distinguishing an invalid value from a valid JSON `null`. */
+const INVALID = Symbol('invalid');
+
+function hasForbiddenOwnKey(value: Fields): boolean {
+  for (const key of Object.getOwnPropertyNames(value)) {
+    if (FORBIDDEN_KEYS.has(key)) return true;
+  }
+  return false;
+}
+
 function isPlainObject(value: unknown): value is Fields {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const proto: unknown = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null) return false;
+  return !hasForbiddenOwnKey(value as Fields);
 }
 
 function isId(value: unknown): value is string {
@@ -231,25 +525,52 @@ function isFiniteNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value);
 }
 
+function isPositiveNumber(value: unknown): value is number {
+  return isFiniteNumber(value) && value > 0;
+}
+
+function isNonNegInt(value: unknown, max = Number.MAX_SAFE_INTEGER): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= max;
+}
+
+function isPosInt(value: unknown, max = Number.MAX_SAFE_INTEGER): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 1 && value <= max;
+}
+
 function isTime(value: unknown): value is number {
   return isFiniteNumber(value) && value >= 0;
 }
 
-/** A value a structured clone carries as data: no function, symbol, bigint or non-finite number. */
-function isData(value: unknown): boolean {
-  if (value === undefined) return false;
-  if (typeof value === 'function' || typeof value === 'symbol' || typeof value === 'bigint') {
-    return false;
-  }
-  return typeof value !== 'number' || Number.isFinite(value);
+function isProgramString(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= WHITEBOARD_BRIDGE_PROGRAM_TEXT_MAX;
+}
+
+function isNonEmptyString(value: unknown, max: number): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= max;
+}
+
+function isNonBlankProgramString(value: unknown): value is string {
+  return isProgramString(value) && value.trim() !== '';
+}
+
+function isColor(value: unknown): value is WhiteboardBridgeColor {
+  return BRIDGE_COLORS.has(value);
+}
+
+function isAnchor(value: unknown): value is WhiteboardBridgeTextAnchor {
+  return BRIDGE_ANCHORS.has(value);
+}
+
+function isArrow(value: unknown): value is WhiteboardBridgeArrow {
+  return value === true || value === false || value === 'both';
 }
 
 function text(value: unknown): string | null {
   return typeof value === 'string' ? value.slice(0, WHITEBOARD_BRIDGE_TEXT_MAX) : null;
 }
 
-function ids(value: unknown): string[] | null {
-  if (!Array.isArray(value)) return null;
+function ids(value: unknown, maxLength: number): string[] | null {
+  if (!Array.isArray(value) || value.length > maxLength) return null;
   const out: string[] = [];
   // By index, so that a hole of a sparse list is read (as `undefined`) and refused.
   for (let index = 0; index < value.length; index += 1) {
@@ -260,25 +581,613 @@ function ids(value: unknown): string[] | null {
   return out;
 }
 
-function episode(value: unknown): WhiteboardBridgeEpisode | null {
-  if (!isPlainObject(value) || !isId(value.episodeId)) return null;
-  const program = value.program;
+/**
+ * Reconstructs a bounded, plain JSON value. Rejects functions, symbols, bigints, `undefined`,
+ * non-finite numbers, non-plain objects, prototype-pollution keys, sparse arrays, oversized
+ * strings/arrays/objects, excessive nesting depth and node-count blowups.
+ */
+function parseJsonValueInner(
+  value: unknown,
+  depth: number,
+  budget: { remaining: number },
+): WhiteboardJsonValue | typeof INVALID {
+  if (budget.remaining <= 0) return INVALID;
+  budget.remaining -= 1;
+
+  if (value === null || typeof value === 'boolean') return value;
+  if (typeof value === 'number') return Number.isFinite(value) ? value : INVALID;
+  if (typeof value === 'string') {
+    return value.length <= WHITEBOARD_BRIDGE_JSON_STRING_MAX ? value : INVALID;
+  }
+
+  if (Array.isArray(value)) {
+    if (
+      depth >= WHITEBOARD_BRIDGE_JSON_MAX_DEPTH ||
+      value.length > WHITEBOARD_BRIDGE_JSON_MAX_ARRAY
+    ) {
+      return INVALID;
+    }
+    const out: WhiteboardJsonValue[] = [];
+    for (let index = 0; index < value.length; index += 1) {
+      const item = parseJsonValueInner(value[index], depth + 1, budget);
+      if (item === INVALID) return INVALID;
+      out.push(item);
+    }
+    return out;
+  }
+
+  if (!isPlainObject(value)) return INVALID;
+  if (depth >= WHITEBOARD_BRIDGE_JSON_MAX_DEPTH) return INVALID;
+  const keys = Object.keys(value);
+  if (keys.length > WHITEBOARD_BRIDGE_JSON_MAX_KEYS) return INVALID;
+  const out: { [key: string]: WhiteboardJsonValue } = {};
+  for (const key of keys) {
+    if (key.length > WHITEBOARD_BRIDGE_ID_MAX || FORBIDDEN_KEYS.has(key)) return INVALID;
+    const item = parseJsonValueInner(value[key], depth + 1, budget);
+    if (item === INVALID) return INVALID;
+    out[key] = item;
+  }
+  return out;
+}
+
+function parseJsonValue(value: unknown): WhiteboardJsonValue | typeof INVALID {
+  return parseJsonValueInner(value, 0, { remaining: WHITEBOARD_BRIDGE_JSON_MAX_NODES });
+}
+
+function parseJsonObject(value: unknown): Record<string, WhiteboardJsonValue> | null {
+  if (!isPlainObject(value)) return null;
+  const parsed = parseJsonValue(value);
   if (
-    !isPlainObject(program) ||
-    program.episodeId !== value.episodeId ||
-    typeof program.title !== 'string' ||
-    !isId(program.lang) ||
-    !Array.isArray(program.steps)
+    parsed === INVALID ||
+    parsed === null ||
+    typeof parsed !== 'object' ||
+    Array.isArray(parsed)
   ) {
     return null;
   }
-  if (value.timeline !== undefined && !isPlainObject(value.timeline)) return null;
+  return parsed;
+}
+
+// ---------------------------------------------------------------------------
+// Program & timeline parsers (C1 / C2 shapes)
+// ---------------------------------------------------------------------------
+
+function parseCue(value: unknown): WhiteboardBridgeCue | null {
+  if (!isPlainObject(value)) return null;
+  if (!isId(value.sentenceId) || !isNonBlankProgramString(value.text)) return null;
+  if (value.occurrence !== undefined && !isPosInt(value.occurrence)) return null;
   return {
-    episodeId: value.episodeId,
-    program: program as WhiteboardBridgeProgram,
-    ...(value.timeline !== undefined ? { timeline: value.timeline as Fields } : {}),
+    sentenceId: value.sentenceId,
+    text: value.text,
+    ...(value.occurrence !== undefined ? { occurrence: value.occurrence } : {}),
   };
 }
+
+function parseDelivery(value: unknown): Record<string, string | number | boolean> | null {
+  if (!isPlainObject(value)) return null;
+  const keys = Object.keys(value);
+  if (keys.length > WHITEBOARD_BRIDGE_MAX_DELIVERY_KEYS) return null;
+  const out: Record<string, string | number | boolean> = {};
+  for (const key of keys) {
+    if (!isId(key) || FORBIDDEN_KEYS.has(key)) return null;
+    const direction = value[key];
+    if (typeof direction === 'string') {
+      if (direction.length > WHITEBOARD_BRIDGE_JSON_STRING_MAX) return null;
+      out[key] = direction;
+    } else if (typeof direction === 'boolean' || isFiniteNumber(direction)) {
+      out[key] = direction;
+    } else {
+      return null;
+    }
+  }
+  return out;
+}
+
+function parseSentence(value: unknown): WhiteboardBridgeSentence | null {
+  if (!isPlainObject(value)) return null;
+  if (!isId(value.id) || !isProgramString(value.text)) return null;
+  let delivery: Record<string, string | number | boolean> | undefined;
+  if (value.delivery !== undefined) {
+    const parsed = parseDelivery(value.delivery);
+    if (!parsed) return null;
+    delivery = parsed;
+  }
+  return {
+    id: value.id,
+    text: value.text,
+    ...(delivery !== undefined ? { delivery } : {}),
+  };
+}
+
+function parseTableRows(value: unknown): string[][] | null {
+  if (
+    !Array.isArray(value) ||
+    value.length === 0 ||
+    value.length > WHITEBOARD_BRIDGE_MAX_TABLE_ROWS
+  ) {
+    return null;
+  }
+  const out: string[][] = [];
+  let width: number | undefined;
+  for (let r = 0; r < value.length; r += 1) {
+    const row: unknown = value[r];
+    if (!Array.isArray(row) || row.length === 0 || row.length > WHITEBOARD_BRIDGE_MAX_TABLE_COLS) {
+      return null;
+    }
+    if (width !== undefined && row.length !== width) return null;
+    width = row.length;
+    const cells: string[] = [];
+    for (let c = 0; c < row.length; c += 1) {
+      const cell: unknown = row[c];
+      if (typeof cell !== 'string' || cell.length > WHITEBOARD_BRIDGE_JSON_STRING_MAX) return null;
+      cells.push(cell);
+    }
+    out.push(cells);
+  }
+  return out;
+}
+
+function parseOptionalObjectFields(
+  raw: Fields,
+): { cue?: WhiteboardBridgeCue; groupId?: string } | null {
+  const out: { cue?: WhiteboardBridgeCue; groupId?: string } = {};
+  if (raw.cue !== undefined) {
+    const cue = parseCue(raw.cue);
+    if (!cue) return null;
+    out.cue = cue;
+  }
+  if (raw.groupId !== undefined) {
+    if (!isId(raw.groupId)) return null;
+    out.groupId = raw.groupId;
+  }
+  return out;
+}
+
+function parseOp(raw: unknown): WhiteboardBridgeOp | null {
+  if (!isPlainObject(raw) || typeof raw.op !== 'string') return null;
+  const kind = raw.op;
+
+  let cue: WhiteboardBridgeCue | undefined;
+  if (raw.cue !== undefined) {
+    const parsedCue = parseCue(raw.cue);
+    if (!parsedCue) return null;
+    cue = parsedCue;
+  }
+
+  if (kind === 'erase') {
+    const hasIds = raw.ids !== undefined;
+    const hasRegion = raw.region !== undefined;
+    const hasAll = raw.all !== undefined;
+    if (Number(hasIds) + Number(hasRegion) + Number(hasAll) !== 1) return null;
+    if (hasIds) {
+      const list = ids(raw.ids, WHITEBOARD_BRIDGE_MAX_IDS);
+      if (!list) return null;
+      return { op: 'erase', ids: list, ...(cue ? { cue } : {}) };
+    }
+    if (hasRegion) {
+      if (!isPlainObject(raw.region)) return null;
+      const { x, y, w, h } = raw.region;
+      if (!isFiniteNumber(x) || !isFiniteNumber(y) || !isFiniteNumber(w) || !isFiniteNumber(h)) {
+        return null;
+      }
+      return { op: 'erase', region: { x, y, w, h }, ...(cue ? { cue } : {}) };
+    }
+    if (raw.all !== true) return null;
+    return { op: 'erase', all: true, ...(cue ? { cue } : {}) };
+  }
+
+  if (kind === 'transform') {
+    if (!isId(raw.target) || !BRIDGE_TRANSFORM_KINDS.has(raw.kind)) return null;
+    const tKind = raw.kind as WhiteboardBridgeTransformKind;
+    const hasText = raw.text !== undefined;
+    const hasLatex = raw.latex !== undefined;
+    const hasDx = raw.dx !== undefined;
+    const hasDy = raw.dy !== undefined;
+    if (hasText && !isNonBlankProgramString(raw.text)) return null;
+    if (hasLatex && !isNonBlankProgramString(raw.latex)) return null;
+    if (hasDx && !isFiniteNumber(raw.dx)) return null;
+    if (hasDy && !isFiniteNumber(raw.dy)) return null;
+    if (tKind === 'geometric') {
+      if (hasText || hasLatex || (!hasDx && !hasDy)) return null;
+      return {
+        op: 'transform',
+        target: raw.target,
+        kind: tKind,
+        ...(hasDx ? { dx: raw.dx as number } : {}),
+        ...(hasDy ? { dy: raw.dy as number } : {}),
+        ...(cue ? { cue } : {}),
+      };
+    }
+    if (hasDx || hasDy || hasText === hasLatex) return null;
+    return {
+      op: 'transform',
+      target: raw.target,
+      kind: tKind,
+      ...(hasText ? { text: raw.text as string } : {}),
+      ...(hasLatex ? { latex: raw.latex as string } : {}),
+      ...(cue ? { cue } : {}),
+    };
+  }
+
+  if (kind === 'refer') {
+    const list = ids(raw.ids, WHITEBOARD_BRIDGE_MAX_IDS);
+    if (!list || list.length === 0) return null;
+    return { op: 'refer', ids: list, ...(cue ? { cue } : {}) };
+  }
+
+  if (!isId(raw.id)) return null;
+  const base = parseOptionalObjectFields(raw);
+  if (!base) return null;
+
+  if (kind === 'write') {
+    if (
+      !isFiniteNumber(raw.x) ||
+      !isFiniteNumber(raw.y) ||
+      !isNonEmptyString(raw.text, WHITEBOARD_BRIDGE_PROGRAM_TEXT_MAX)
+    ) {
+      return null;
+    }
+    if (raw.size !== undefined && !isPositiveNumber(raw.size)) return null;
+    if (raw.color !== undefined && !isColor(raw.color)) return null;
+    if (raw.anchor !== undefined && !isAnchor(raw.anchor)) return null;
+    if (raw.underline !== undefined && typeof raw.underline !== 'boolean') return null;
+    return {
+      op: 'write',
+      id: raw.id,
+      x: raw.x,
+      y: raw.y,
+      text: raw.text,
+      ...(raw.size !== undefined ? { size: raw.size } : {}),
+      ...(raw.color !== undefined ? { color: raw.color } : {}),
+      ...(raw.anchor !== undefined ? { anchor: raw.anchor } : {}),
+      ...(raw.underline !== undefined ? { underline: raw.underline } : {}),
+      ...base,
+    };
+  }
+
+  if (kind === 'line') {
+    if (
+      !isFiniteNumber(raw.x1) ||
+      !isFiniteNumber(raw.y1) ||
+      !isFiniteNumber(raw.x2) ||
+      !isFiniteNumber(raw.y2)
+    ) {
+      return null;
+    }
+    if (raw.color !== undefined && !isColor(raw.color)) return null;
+    if (raw.width !== undefined && !isPositiveNumber(raw.width)) return null;
+    if (raw.arrow !== undefined && !isArrow(raw.arrow)) return null;
+    if (raw.dash !== undefined && typeof raw.dash !== 'boolean') return null;
+    return {
+      op: 'line',
+      id: raw.id,
+      x1: raw.x1,
+      y1: raw.y1,
+      x2: raw.x2,
+      y2: raw.y2,
+      ...(raw.color !== undefined ? { color: raw.color } : {}),
+      ...(raw.width !== undefined ? { width: raw.width } : {}),
+      ...(raw.arrow !== undefined ? { arrow: raw.arrow } : {}),
+      ...(raw.dash !== undefined ? { dash: raw.dash } : {}),
+      ...base,
+    };
+  }
+
+  if (kind === 'rect') {
+    if (
+      !isFiniteNumber(raw.x) ||
+      !isFiniteNumber(raw.y) ||
+      !isFiniteNumber(raw.w) ||
+      !isFiniteNumber(raw.h)
+    ) {
+      return null;
+    }
+    if (raw.color !== undefined && !isColor(raw.color)) return null;
+    if (raw.width !== undefined && !isPositiveNumber(raw.width)) return null;
+    if (raw.fill !== undefined && !isColor(raw.fill)) return null;
+    return {
+      op: 'rect',
+      id: raw.id,
+      x: raw.x,
+      y: raw.y,
+      w: raw.w,
+      h: raw.h,
+      ...(raw.color !== undefined ? { color: raw.color } : {}),
+      ...(raw.width !== undefined ? { width: raw.width } : {}),
+      ...(raw.fill !== undefined ? { fill: raw.fill } : {}),
+      ...base,
+    };
+  }
+
+  if (kind === 'ellipse') {
+    if (
+      !isFiniteNumber(raw.cx) ||
+      !isFiniteNumber(raw.cy) ||
+      !isFiniteNumber(raw.rx) ||
+      !isFiniteNumber(raw.ry)
+    ) {
+      return null;
+    }
+    if (raw.rotate !== undefined && !isFiniteNumber(raw.rotate)) return null;
+    if (raw.color !== undefined && !isColor(raw.color)) return null;
+    if (raw.width !== undefined && !isPositiveNumber(raw.width)) return null;
+    if (raw.fill !== undefined && !isColor(raw.fill)) return null;
+    return {
+      op: 'ellipse',
+      id: raw.id,
+      cx: raw.cx,
+      cy: raw.cy,
+      rx: raw.rx,
+      ry: raw.ry,
+      ...(raw.rotate !== undefined ? { rotate: raw.rotate } : {}),
+      ...(raw.color !== undefined ? { color: raw.color } : {}),
+      ...(raw.width !== undefined ? { width: raw.width } : {}),
+      ...(raw.fill !== undefined ? { fill: raw.fill } : {}),
+      ...base,
+    };
+  }
+
+  if (kind === 'path') {
+    if (!isNonEmptyString(raw.d, WHITEBOARD_BRIDGE_PROGRAM_TEXT_MAX)) return null;
+    if (raw.color !== undefined && !isColor(raw.color)) return null;
+    if (raw.width !== undefined && !isPositiveNumber(raw.width)) return null;
+    if (raw.fill !== undefined && !isColor(raw.fill)) return null;
+    if (raw.arrow !== undefined && !isArrow(raw.arrow)) return null;
+    if (raw.dash !== undefined && typeof raw.dash !== 'boolean') return null;
+    return {
+      op: 'path',
+      id: raw.id,
+      d: raw.d,
+      ...(raw.color !== undefined ? { color: raw.color } : {}),
+      ...(raw.width !== undefined ? { width: raw.width } : {}),
+      ...(raw.fill !== undefined ? { fill: raw.fill } : {}),
+      ...(raw.arrow !== undefined ? { arrow: raw.arrow } : {}),
+      ...(raw.dash !== undefined ? { dash: raw.dash } : {}),
+      ...base,
+    };
+  }
+
+  if (kind === 'widget') {
+    if (!isId(raw.kind)) return null;
+    let params: Record<string, WhiteboardJsonValue> | undefined;
+    if (raw.params !== undefined) {
+      const parsed = parseJsonObject(raw.params);
+      if (!parsed) return null;
+      params = parsed;
+    }
+    let expect: Record<string, WhiteboardJsonValue> | undefined;
+    if (raw.expect !== undefined) {
+      const parsed = parseJsonObject(raw.expect);
+      if (!parsed) return null;
+      expect = parsed;
+    }
+    return {
+      op: 'widget',
+      id: raw.id,
+      kind: raw.kind,
+      ...(params !== undefined ? { params } : {}),
+      ...(expect !== undefined ? { expect } : {}),
+      ...base,
+    };
+  }
+
+  if (kind === 'equation') {
+    if (!isFiniteNumber(raw.x) || !isFiniteNumber(raw.y) || !isNonBlankProgramString(raw.latex)) {
+      return null;
+    }
+    if (raw.size !== undefined && !isPositiveNumber(raw.size)) return null;
+    if (raw.color !== undefined && !isColor(raw.color)) return null;
+    if (raw.anchor !== undefined && !isAnchor(raw.anchor)) return null;
+    return {
+      op: 'equation',
+      id: raw.id,
+      x: raw.x,
+      y: raw.y,
+      latex: raw.latex,
+      ...(raw.size !== undefined ? { size: raw.size } : {}),
+      ...(raw.color !== undefined ? { color: raw.color } : {}),
+      ...(raw.anchor !== undefined ? { anchor: raw.anchor } : {}),
+      ...base,
+    };
+  }
+
+  if (kind === 'table') {
+    if (!isFiniteNumber(raw.x) || !isFiniteNumber(raw.y)) return null;
+    const rows = parseTableRows(raw.rows);
+    if (!rows) return null;
+    if (raw.size !== undefined && !isPositiveNumber(raw.size)) return null;
+    if (raw.color !== undefined && !isColor(raw.color)) return null;
+    return {
+      op: 'table',
+      id: raw.id,
+      x: raw.x,
+      y: raw.y,
+      rows,
+      ...(raw.size !== undefined ? { size: raw.size } : {}),
+      ...(raw.color !== undefined ? { color: raw.color } : {}),
+      ...base,
+    };
+  }
+
+  if (kind === 'connector') {
+    if (!isId(raw.from) || !isId(raw.to) || raw.from === raw.to) return null;
+    if (raw.relation !== undefined && !BRIDGE_CONNECTOR_RELATIONS.has(raw.relation)) return null;
+    if (raw.label !== undefined && !isNonBlankProgramString(raw.label)) return null;
+    if (raw.color !== undefined && !isColor(raw.color)) return null;
+    if (raw.width !== undefined && !isPositiveNumber(raw.width)) return null;
+    if (raw.arrow !== undefined && !isArrow(raw.arrow)) return null;
+    if (raw.dash !== undefined && typeof raw.dash !== 'boolean') return null;
+    return {
+      op: 'connector',
+      id: raw.id,
+      from: raw.from,
+      to: raw.to,
+      ...(raw.relation !== undefined
+        ? { relation: raw.relation as WhiteboardBridgeConnectorRelation }
+        : {}),
+      ...(raw.label !== undefined ? { label: raw.label } : {}),
+      ...(raw.color !== undefined ? { color: raw.color } : {}),
+      ...(raw.width !== undefined ? { width: raw.width } : {}),
+      ...(raw.arrow !== undefined ? { arrow: raw.arrow } : {}),
+      ...(raw.dash !== undefined ? { dash: raw.dash } : {}),
+      ...base,
+    };
+  }
+
+  if (kind === 'image') {
+    if (
+      !isFiniteNumber(raw.x) ||
+      !isFiniteNumber(raw.y) ||
+      !isPositiveNumber(raw.w) ||
+      !isPositiveNumber(raw.h) ||
+      !isId(raw.src) ||
+      URL_LIKE.test(raw.src)
+    ) {
+      return null;
+    }
+    if (raw.alt !== undefined && !isProgramString(raw.alt)) return null;
+    return {
+      op: 'image',
+      id: raw.id,
+      x: raw.x,
+      y: raw.y,
+      w: raw.w,
+      h: raw.h,
+      src: raw.src,
+      ...(raw.alt !== undefined ? { alt: raw.alt } : {}),
+      ...base,
+    };
+  }
+
+  return null;
+}
+
+function parseStep(value: unknown, seenSentenceIds: Set<string>): WhiteboardBridgeStep | null {
+  if (!isPlainObject(value)) return null;
+  if (!isId(value.id) || !isProgramString(value.title) || !isProgramString(value.say)) return null;
+  if (!Array.isArray(value.sentences) || value.sentences.length > WHITEBOARD_BRIDGE_MAX_SENTENCES) {
+    return null;
+  }
+  if (!Array.isArray(value.ops) || value.ops.length > WHITEBOARD_BRIDGE_MAX_OPS) return null;
+
+  const sentences: WhiteboardBridgeSentence[] = [];
+  for (let index = 0; index < value.sentences.length; index += 1) {
+    const parsed = parseSentence(value.sentences[index]);
+    if (!parsed || seenSentenceIds.has(parsed.id)) return null;
+    seenSentenceIds.add(parsed.id);
+    sentences.push(parsed);
+  }
+
+  const ops: WhiteboardBridgeOp[] = [];
+  for (let index = 0; index < value.ops.length; index += 1) {
+    const parsed = parseOp(value.ops[index]);
+    if (!parsed) return null;
+    ops.push(parsed);
+  }
+
+  return {
+    id: value.id,
+    title: value.title,
+    say: value.say,
+    sentences,
+    ops,
+  };
+}
+
+function parseProgram(value: unknown, expectedEpisodeId: string): WhiteboardBridgeProgram | null {
+  if (!isPlainObject(value)) return null;
+  if (
+    value.episodeId !== expectedEpisodeId ||
+    !isProgramString(value.title) ||
+    !isId(value.lang) ||
+    !Array.isArray(value.steps) ||
+    value.steps.length > WHITEBOARD_BRIDGE_MAX_STEPS
+  ) {
+    return null;
+  }
+  const steps: WhiteboardBridgeStep[] = [];
+  const seenStepIds = new Set<string>();
+  const seenSentenceIds = new Set<string>();
+  for (let index = 0; index < value.steps.length; index += 1) {
+    const parsed = parseStep(value.steps[index], seenSentenceIds);
+    if (!parsed || seenStepIds.has(parsed.id)) return null;
+    seenStepIds.add(parsed.id);
+    steps.push(parsed);
+  }
+  return {
+    episodeId: expectedEpisodeId,
+    title: value.title,
+    lang: value.lang,
+    steps,
+  };
+}
+
+function parseTimelineEntry(value: unknown): WhiteboardBridgeTimelineEntry | null {
+  if (!isPlainObject(value)) return null;
+  if (value.kind !== 'op') return null;
+  if (
+    !isId(value.stepId) ||
+    !isNonNegInt(value.opIndex, WHITEBOARD_BRIDGE_MAX_OPS - 1) ||
+    !isId(value.sentenceId) ||
+    !isTime(value.startMs) ||
+    !isTime(value.endMs) ||
+    value.endMs < value.startMs
+  ) {
+    return null;
+  }
+  return {
+    kind: 'op',
+    stepId: value.stepId,
+    opIndex: value.opIndex,
+    sentenceId: value.sentenceId,
+    startMs: value.startMs,
+    endMs: value.endMs,
+  };
+}
+
+function parseTimeline(value: unknown, expectedEpisodeId: string): WhiteboardBridgeTimeline | null {
+  if (!isPlainObject(value)) return null;
+  if (value.formatVersion !== undefined && value.formatVersion !== 1) return null;
+  if (value.episodeId !== undefined && value.episodeId !== expectedEpisodeId) return null;
+  if (
+    !Array.isArray(value.entries) ||
+    value.entries.length > WHITEBOARD_BRIDGE_MAX_TIMELINE_ENTRIES
+  ) {
+    return null;
+  }
+  const entries: WhiteboardBridgeTimelineEntry[] = [];
+  for (let index = 0; index < value.entries.length; index += 1) {
+    const parsed = parseTimelineEntry(value.entries[index]);
+    if (!parsed) return null;
+    entries.push(parsed);
+  }
+  return {
+    ...(value.formatVersion !== undefined ? { formatVersion: 1 as const } : {}),
+    ...(value.episodeId !== undefined ? { episodeId: expectedEpisodeId } : {}),
+    entries,
+  };
+}
+
+function episode(value: unknown): WhiteboardBridgeEpisode | null {
+  if (!isPlainObject(value) || !isId(value.episodeId)) return null;
+  const program = parseProgram(value.program, value.episodeId);
+  if (!program) return null;
+  let timeline: WhiteboardBridgeTimeline | undefined;
+  if (value.timeline !== undefined) {
+    const parsed = parseTimeline(value.timeline, value.episodeId);
+    if (!parsed) return null;
+    timeline = parsed;
+  }
+  return {
+    episodeId: value.episodeId,
+    program,
+    ...(timeline !== undefined ? { timeline } : {}),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Runtime state, evidence & widget-event parsers
+// ---------------------------------------------------------------------------
 
 function box(value: unknown): WhiteboardMeasuredBox | null {
   if (!isPlainObject(value) || !isId(value.id)) return null;
@@ -292,44 +1201,240 @@ function box(value: unknown): WhiteboardMeasuredBox | null {
 
 function lintEntry(value: unknown): WhiteboardLintEntry | null {
   if (!isPlainObject(value) || !isId(value.code)) return null;
-  if (!Number.isInteger(value.step) || (value.step as number) < 1) return null;
+  if (!isPosInt(value.step)) return null;
   const msg = text(value.msg);
-  const entryIds = ids(value.ids);
+  const entryIds = ids(value.ids, WHITEBOARD_BRIDGE_MAX_IDS);
   if (msg === null || entryIds === null) return null;
-  return { code: value.code, step: value.step as number, msg, ids: entryIds };
+  return { code: value.code, step: value.step, msg, ids: entryIds };
+}
+
+function lintList(value: unknown): WhiteboardLintEntry[] | null {
+  if (!Array.isArray(value) || value.length > WHITEBOARD_BRIDGE_MAX_LINT_ENTRIES) return null;
+  const out: WhiteboardLintEntry[] = [];
+  for (let index = 0; index < value.length; index += 1) {
+    const entry = lintEntry(value[index]);
+    if (!entry) return null;
+    out.push(entry);
+  }
+  return out;
 }
 
 function lint(value: unknown): WhiteboardLintResult | null {
-  if (!isPlainObject(value) || !Array.isArray(value.hard) || !Array.isArray(value.soft)) {
+  if (!isPlainObject(value)) return null;
+  const hard = lintList(value.hard);
+  const soft = lintList(value.soft);
+  if (!hard || !soft) return null;
+  return { hard, soft };
+}
+
+function parseBoardStateObject(value: unknown): WhiteboardBoardStateObject | null {
+  if (!isPlainObject(value) || !isId(value.id) || !isId(value.type)) return null;
+  let bbox: [number, number, number, number] | undefined;
+  if (value.bbox !== undefined) {
+    if (!Array.isArray(value.bbox) || value.bbox.length !== 4) return null;
+    const x: unknown = value.bbox[0];
+    const y: unknown = value.bbox[1];
+    const w: unknown = value.bbox[2];
+    const h: unknown = value.bbox[3];
+    if (
+      !isFiniteNumber(x) ||
+      !isFiniteNumber(y) ||
+      !isFiniteNumber(w) ||
+      !isFiniteNumber(h) ||
+      w < 0 ||
+      h < 0
+    ) {
+      return null;
+    }
+    bbox = [x, y, w, h];
+  }
+  if (value.color !== undefined && !isId(value.color)) return null;
+  if (
+    value.step !== undefined &&
+    !isNonNegInt(value.step, WHITEBOARD_BRIDGE_MAX_STEPS * WHITEBOARD_BRIDGE_MAX_EPISODES)
+  ) {
     return null;
   }
-  const hard = value.hard.map(lintEntry);
-  const soft = value.soft.map(lintEntry);
-  if (hard.some((entry) => entry === null) || soft.some((entry) => entry === null)) return null;
-  return { hard: hard as WhiteboardLintEntry[], soft: soft as WhiteboardLintEntry[] };
+  if (
+    value.text !== undefined &&
+    (typeof value.text !== 'string' || value.text.length > WHITEBOARD_BRIDGE_JSON_STRING_MAX)
+  ) {
+    return null;
+  }
+  if (value.groupId !== undefined && !isId(value.groupId)) return null;
+  return {
+    id: value.id,
+    type: value.type,
+    ...(bbox !== undefined ? { bbox } : {}),
+    ...(value.color !== undefined ? { color: value.color } : {}),
+    ...(value.step !== undefined ? { step: value.step } : {}),
+    ...(value.text !== undefined ? { text: value.text } : {}),
+    ...(value.groupId !== undefined ? { groupId: value.groupId } : {}),
+  };
+}
+
+function parseBoardWidgetState(value: unknown): WhiteboardBoardWidgetState | null {
+  if (!isPlainObject(value) || !isId(value.id) || !isId(value.kind)) return null;
+  let params: Record<string, WhiteboardJsonValue> | undefined;
+  if (value.params !== undefined) {
+    const parsed = parseJsonObject(value.params);
+    if (!parsed) return null;
+    params = parsed;
+  }
+  let state: WhiteboardJsonValue | undefined;
+  if (value.state !== undefined) {
+    const parsed = parseJsonValue(value.state);
+    if (parsed === INVALID) return null;
+    state = parsed;
+  }
+  return {
+    id: value.id,
+    kind: value.kind,
+    ...(params !== undefined ? { params } : {}),
+    ...(state !== undefined ? { state } : {}),
+  };
+}
+
+function parseBoardStudentEvent(value: unknown): WhiteboardBoardStudentEvent | null {
+  if (!isPlainObject(value)) return null;
+  const { t, widget, widgetId, kind, event, param, from, to, result, state } = value;
+  if (t !== undefined && !isId(t)) return null;
+  if (widget !== undefined && !isId(widget)) return null;
+  if (widgetId !== undefined && !isId(widgetId)) return null;
+  if (widget === undefined && widgetId === undefined) return null;
+  if (!isId(kind) || !isId(event) || !isId(param)) return null;
+  const parsedFrom = parseJsonValue(from);
+  const parsedTo = parseJsonValue(to);
+  if (parsedFrom === INVALID || parsedTo === INVALID) return null;
+  let parsedResult: WhiteboardJsonValue | undefined;
+  if (result !== undefined) {
+    const candidate = parseJsonValue(result);
+    if (candidate === INVALID) return null;
+    parsedResult = candidate;
+  }
+  let parsedState: WhiteboardJsonValue | undefined;
+  if (state !== undefined) {
+    const candidate = parseJsonValue(state);
+    if (candidate === INVALID) return null;
+    parsedState = candidate;
+  }
+  return {
+    ...(t !== undefined ? { t } : {}),
+    ...(widget !== undefined ? { widget } : {}),
+    ...(widgetId !== undefined ? { widgetId } : {}),
+    kind,
+    event,
+    param,
+    from: parsedFrom,
+    to: parsedTo,
+    ...(parsedResult !== undefined ? { result: parsedResult } : {}),
+    ...(parsedState !== undefined ? { state: parsedState } : {}),
+  };
+}
+
+function parseBoardState(value: unknown): WhiteboardBoardState | null {
+  if (!isPlainObject(value)) return null;
+  if (value.script !== undefined && value.script !== null && !isId(value.script)) return null;
+  if (value.episodeId !== undefined && !isId(value.episodeId)) return null;
+  if (value.stepId !== undefined && value.stepId !== null && !isId(value.stepId)) return null;
+  if (value.sentenceId !== undefined && value.sentenceId !== null && !isId(value.sentenceId)) {
+    return null;
+  }
+  if (
+    value.atStep !== undefined &&
+    !isNonNegInt(value.atStep, WHITEBOARD_BRIDGE_MAX_STEPS * WHITEBOARD_BRIDGE_MAX_EPISODES)
+  ) {
+    return null;
+  }
+  if (value.midStep !== undefined && typeof value.midStep !== 'boolean') return null;
+
+  if (!Array.isArray(value.objects) || value.objects.length > WHITEBOARD_BRIDGE_MAX_BOXES) {
+    return null;
+  }
+  const objects: WhiteboardBoardStateObject[] = [];
+  for (let index = 0; index < value.objects.length; index += 1) {
+    const obj = parseBoardStateObject(value.objects[index]);
+    if (!obj) return null;
+    objects.push(obj);
+  }
+
+  let widgets: WhiteboardBoardWidgetState[] | undefined;
+  if (value.widgets !== undefined) {
+    if (!Array.isArray(value.widgets) || value.widgets.length > WHITEBOARD_BRIDGE_MAX_WIDGETS) {
+      return null;
+    }
+    widgets = [];
+    for (let index = 0; index < value.widgets.length; index += 1) {
+      const w = parseBoardWidgetState(value.widgets[index]);
+      if (!w) return null;
+      widgets.push(w);
+    }
+  }
+
+  let studentEvents: WhiteboardBoardStudentEvent[] | undefined;
+  if (value.student_events !== undefined) {
+    if (
+      !Array.isArray(value.student_events) ||
+      value.student_events.length > WHITEBOARD_BRIDGE_MAX_STUDENT_EVENTS
+    ) {
+      return null;
+    }
+    studentEvents = [];
+    for (let index = 0; index < value.student_events.length; index += 1) {
+      const ev = parseBoardStudentEvent(value.student_events[index]);
+      if (!ev) return null;
+      studentEvents.push(ev);
+    }
+  }
+
+  return {
+    ...(value.script !== undefined ? { script: value.script } : {}),
+    ...(value.episodeId !== undefined ? { episodeId: value.episodeId } : {}),
+    ...(value.stepId !== undefined ? { stepId: value.stepId } : {}),
+    ...(value.sentenceId !== undefined ? { sentenceId: value.sentenceId } : {}),
+    ...(value.atStep !== undefined ? { atStep: value.atStep } : {}),
+    ...(value.midStep !== undefined ? { midStep: value.midStep } : {}),
+    objects,
+    ...(widgets !== undefined ? { widgets } : {}),
+    ...(studentEvents !== undefined ? { student_events: studentEvents } : {}),
+  };
 }
 
 function snapshot(value: unknown): WhiteboardStepSnapshot | null {
-  if (!isPlainObject(value) || !isId(value.stepId) || !isPlainObject(value.state)) return null;
-  return { stepId: value.stepId, state: value.state };
+  if (!isPlainObject(value) || !isId(value.stepId)) return null;
+  const state = parseBoardState(value.state);
+  if (!state) return null;
+  return { stepId: value.stepId, state };
 }
 
 function widgetEvent(value: unknown): WhiteboardWidgetEvent | null {
   if (!isPlainObject(value)) return null;
   const { widgetId, kind, event, param, from, to, result, state } = value;
   if (!isId(widgetId) || !isId(kind) || !isId(event) || !isId(param)) return null;
-  if (!isData(from) || !isData(to)) return null;
-  if (result !== undefined && !isData(result)) return null;
-  if (state !== undefined && !isData(state)) return null;
+  const parsedFrom = parseJsonValue(from);
+  const parsedTo = parseJsonValue(to);
+  if (parsedFrom === INVALID || parsedTo === INVALID) return null;
+  let parsedResult: WhiteboardJsonValue | undefined;
+  if (result !== undefined) {
+    const candidate = parseJsonValue(result);
+    if (candidate === INVALID) return null;
+    parsedResult = candidate;
+  }
+  let parsedState: WhiteboardJsonValue | undefined;
+  if (state !== undefined) {
+    const candidate = parseJsonValue(state);
+    if (candidate === INVALID) return null;
+    parsedState = candidate;
+  }
   return {
     widgetId,
     kind,
     event,
     param,
-    from,
-    to,
-    ...(result !== undefined ? { result } : {}),
-    ...(state !== undefined ? { state } : {}),
+    from: parsedFrom,
+    to: parsedTo,
+    ...(parsedResult !== undefined ? { result: parsedResult } : {}),
+    ...(parsedState !== undefined ? { state: parsedState } : {}),
   };
 }
 
@@ -338,11 +1443,19 @@ type FieldReader = (message: Fields) => Fields | null;
 
 const HOST_FIELDS: Record<WhiteboardHostMessageKind, FieldReader> = {
   load: (m) => {
-    if (!Array.isArray(m.episodes) || m.episodes.length === 0) return null;
+    if (
+      !Array.isArray(m.episodes) ||
+      m.episodes.length === 0 ||
+      m.episodes.length > WHITEBOARD_BRIDGE_MAX_EPISODES
+    ) {
+      return null;
+    }
     const episodes: WhiteboardBridgeEpisode[] = [];
-    for (const raw of m.episodes) {
-      const checked = episode(raw);
-      if (!checked || episodes.some((e) => e.episodeId === checked.episodeId)) return null;
+    const seen = new Set<string>();
+    for (let index = 0; index < m.episodes.length; index += 1) {
+      const checked = episode(m.episodes[index]);
+      if (!checked || seen.has(checked.episodeId)) return null;
+      seen.add(checked.episodeId);
       episodes.push(checked);
     }
     return { episodes };
@@ -377,8 +1490,10 @@ const HOST_FIELDS: Record<WhiteboardHostMessageKind, FieldReader> = {
 const RUNTIME_FIELDS: Record<WhiteboardRuntimeMessageKind, FieldReader> = {
   ready: () => ({}),
   loaded: (m) => {
-    const episodeIds = ids(m.episodeIds);
-    return episodeIds && episodeIds.length > 0 ? { episodeIds } : null;
+    const episodeIds = ids(m.episodeIds, WHITEBOARD_BRIDGE_MAX_EPISODES);
+    if (!episodeIds || episodeIds.length === 0) return null;
+    if (new Set(episodeIds).size !== episodeIds.length) return null;
+    return { episodeIds };
   },
   painted: (m) =>
     isId(m.episodeId) && (m.sentenceId === null || isId(m.sentenceId))
@@ -389,16 +1504,37 @@ const RUNTIME_FIELDS: Record<WhiteboardRuntimeMessageKind, FieldReader> = {
       ? { top: m.top, height: m.height }
       : null,
   size: (m) => (isFiniteNumber(m.height) && m.height > 0 ? { height: m.height } : null),
-  state: (m) =>
-    isId(m.requestId) && isPlainObject(m.state) ? { requestId: m.requestId, state: m.state } : null,
+  state: (m) => {
+    if (!isId(m.requestId)) return null;
+    const state = parseBoardState(m.state);
+    return state ? { requestId: m.requestId, state } : null;
+  },
   evidence: (m) => {
     if (!isId(m.requestId) || !isId(m.episodeId)) return null;
-    if (!Array.isArray(m.boxes) || !Array.isArray(m.snapshots)) return null;
-    const boxes = m.boxes.map(box);
-    const snapshots = m.snapshots.map(snapshot);
+    if (
+      !Array.isArray(m.boxes) ||
+      m.boxes.length > WHITEBOARD_BRIDGE_MAX_BOXES ||
+      !Array.isArray(m.snapshots) ||
+      m.snapshots.length > WHITEBOARD_BRIDGE_MAX_SNAPSHOTS
+    ) {
+      return null;
+    }
+    const boxes: WhiteboardMeasuredBox[] = [];
+    for (let index = 0; index < m.boxes.length; index += 1) {
+      const checked = box(m.boxes[index]);
+      if (!checked) return null;
+      boxes.push(checked);
+    }
     const checkedLint = lint(m.lint);
-    if (boxes.some((entry) => entry === null) || checkedLint === null) return null;
-    if (snapshots.some((entry) => entry === null)) return null;
+    if (!checkedLint) return null;
+    const snapshots: WhiteboardStepSnapshot[] = [];
+    const seenSteps = new Set<string>();
+    for (let index = 0; index < m.snapshots.length; index += 1) {
+      const checked = snapshot(m.snapshots[index]);
+      if (!checked || seenSteps.has(checked.stepId)) return null;
+      seenSteps.add(checked.stepId);
+      snapshots.push(checked);
+    }
     return {
       requestId: m.requestId,
       episodeId: m.episodeId,
