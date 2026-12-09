@@ -511,6 +511,18 @@ export function validateStage(doc: unknown): ValidationResult {
       message: `unknown speech reading mode: ${JSON.stringify(doc.speechReadingMode)} (expected "natural" or "accessible")`,
     });
   }
+  // Optional teaching mode (Whiteboard Teaching Mode plan v1.2 S1, WB-C01 / R1-07).
+  // Absent is valid (legacy stages and unresolved automatic requests).
+  if (
+    doc.teachingMode !== undefined &&
+    doc.teachingMode !== 'slide' &&
+    doc.teachingMode !== 'whiteboard'
+  ) {
+    errors.push({
+      path: '/teachingMode',
+      message: `unknown teaching mode: ${JSON.stringify(doc.teachingMode)} (expected "slide" or "whiteboard")`,
+    });
+  }
   return done(errors);
 }
 

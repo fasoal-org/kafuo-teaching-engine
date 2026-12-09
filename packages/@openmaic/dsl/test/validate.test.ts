@@ -64,6 +64,24 @@ describe('validateStage — speech metadata (subjectCode, speechReadingMode)', (
   });
 });
 
+describe('validateStage — teachingMode (R1-07)', () => {
+  const stage = { id: 's', name: 'n', createdAt: 1, updatedAt: 2 };
+
+  it('accepts an absent teachingMode (legacy stage) and both valid modes', () => {
+    expect(validateStage(stage)).toEqual({ valid: true });
+    expect(validateStage({ ...stage, teachingMode: undefined })).toEqual({ valid: true });
+    expect(validateStage({ ...stage, teachingMode: 'slide' })).toEqual({ valid: true });
+    expect(validateStage({ ...stage, teachingMode: 'whiteboard' })).toEqual({ valid: true });
+  });
+
+  it.each(['automatic', '', 'video', null, 7, {}])(
+    'rejects invalid teachingMode %j at /teachingMode',
+    (teachingMode) => {
+      expect(errors(validateStage({ ...stage, teachingMode }))).toEqual(['/teachingMode']);
+    },
+  );
+});
+
 describe('sanitizeAudioProvenance', () => {
   const provenance = {
     fingerprint: 'fp1:abc',

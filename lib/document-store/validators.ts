@@ -442,6 +442,20 @@ export const validateAppStage: StageValidator = (stage) => {
       message: '`subjectCode` must match /^[A-Z_]{2,32}$/',
     });
   }
+  const teachingModeReported =
+    !base.valid && base.errors.some((error) => error.path === '/teachingMode');
+  if (
+    value &&
+    !teachingModeReported &&
+    value.teachingMode !== undefined &&
+    value.teachingMode !== 'slide' &&
+    value.teachingMode !== 'whiteboard'
+  ) {
+    issues.push({
+      path: '/teachingMode',
+      message: `unknown teaching mode: ${JSON.stringify(value.teachingMode)} (expected "slide" or "whiteboard")`,
+    });
+  }
   if (issues.length === 0) return base;
   return base.valid
     ? { valid: false, errors: issues }

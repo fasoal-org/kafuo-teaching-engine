@@ -54,3 +54,25 @@ describe('validateAppStage — Stage.subjectCode / Stage.speechReadingMode', () 
     expect(sanitizeAudioProvenance({ fingerprint: 'x' })).toBeUndefined();
   });
 });
+
+describe('validateAppStage — Stage.teachingMode (R1-07)', () => {
+  it('accepts an absent teachingMode and both valid modes', () => {
+    expect(validateAppStage(stage)).toEqual({ valid: true });
+    expect(validateAppStage({ ...stage, teachingMode: undefined })).toEqual({ valid: true });
+    expect(validateAppStage({ ...stage, teachingMode: 'slide' })).toEqual({ valid: true });
+    expect(validateAppStage({ ...stage, teachingMode: 'whiteboard' })).toEqual({ valid: true });
+  });
+
+  it.each(['automatic', '', 'chalkboard', null, 42])(
+    'rejects invalid teachingMode %j once at /teachingMode',
+    (teachingMode) => {
+      expect(paths(validateAppStage({ ...stage, teachingMode }))).toEqual(['/teachingMode']);
+    },
+  );
+
+  it('combines teachingMode errors with app-level rules', () => {
+    expect(
+      paths(validateAppStage({ ...stage, currentSceneId: 's', teachingMode: 'automatic' })),
+    ).toEqual(['/teachingMode', '/currentSceneId']);
+  });
+});
