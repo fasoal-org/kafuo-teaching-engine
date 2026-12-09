@@ -73,7 +73,7 @@ const WIDGET_SCHEMA = {
   },
 } as const;
 
-function widgetParameterError(op: WhiteboardWidgetOp): string | undefined {
+export function widgetParameterError(op: WhiteboardWidgetOp): string | undefined {
   const schema = WIDGET_SCHEMA[op.kind];
   const accepts = (values: readonly unknown[], value: unknown) => values.includes(value);
   for (const [name, value] of Object.entries(op.params ?? {})) {
