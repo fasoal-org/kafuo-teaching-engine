@@ -1,6 +1,12 @@
 import { describe, it, expect } from 'vitest';
 import Ajv from 'ajv';
-import { BOARD_ELEMENT_ID, BOARD_GROUP_ID, validateAction } from '@openmaic/dsl';
+import {
+  BOARD_ELEMENT_ID,
+  BOARD_GROUP_ID,
+  WHITEBOARD_EPISODE_FORMAT_VERSION,
+  validateAction,
+  validateScene,
+} from '@openmaic/dsl';
 // JS codegen helper (the build-only generator); vitest/esbuild resolves it at
 // runtime and tsc infers its exports via allowJs.
 import { generateSchema } from '../scripts/gen-schema.mjs';
@@ -95,6 +101,17 @@ describe('generated JSON Schema — speech metadata', () => {
     const stage = { id: 's', name: 'n', createdAt: 1, updatedAt: 2 };
     expect(v({ ...stage, subjectCode: 'MATH', speechReadingMode: 'accessible' })).toBe(true);
     expect(v({ ...stage, speechReadingMode: 'fast' })).toBe(false);
+  });
+
+  it('Stage carries the optional teachingMode property (R1-07 / R1-06)', () => {
+    expect(stageDefs.Stage.properties).toHaveProperty('teachingMode');
+    const v = validator('Stage');
+    const stage = { id: 's', name: 'n', createdAt: 1, updatedAt: 2 };
+    expect(v(stage)).toBe(true);
+    expect(v({ ...stage, teachingMode: 'slide' })).toBe(true);
+    expect(v({ ...stage, teachingMode: 'whiteboard' })).toBe(true);
+    expect(v({ ...stage, teachingMode: 'automatic' })).toBe(false);
+    expect(v({ ...stage, teachingMode: 'video' })).toBe(false);
   });
 
   it('SpeechAction carries the optional audioProvenance property', () => {
@@ -335,6 +352,96 @@ describe('generated JSON Schema — SerializedScene', () => {
       },
     },
   };
+  const whiteboardEpisodeScene = {
+    id: 'wb-episode-1',
+    stageId: 'st',
+    type: 'whiteboard-episode',
+    title: 'Whiteboard Episode',
+    order: 4,
+    sourceContentUnitIds: ['cu-1'],
+    content: {
+      type: 'whiteboard-episode',
+      formatVersion: WHITEBOARD_EPISODE_FORMAT_VERSION,
+      program: {
+        episodeId: 'episode-1',
+        title: 'حل المعادلة',
+        lang: 'ar',
+        steps: [
+          {
+            id: 'step-1',
+            title: 'البداية',
+            say: 'نكتب المعادلة أولا.',
+            sentences: [
+              {
+                id: 's-1',
+                text: 'نكتب المعادلة أولا.',
+                delivery: { mode: 'focused', rate: 0.95, emphasis: true },
+              },
+            ],
+            ops: [
+              {
+                op: 'write',
+                id: 'w1',
+                x: 100,
+                y: 80,
+                text: 'المعادلة',
+                color: 'blue',
+                anchor: 'start',
+                underline: true,
+                groupId: 'wbg_1',
+                cue: { sentenceId: 's-1', text: 'المعادلة' },
+              },
+              { op: 'line', id: 'l1', x1: 10, y1: 20, x2: 100, y2: 20, arrow: 'both', dash: true },
+              { op: 'rect', id: 'r1', x: 10, y: 40, w: 80, h: 40, fill: 'green' },
+              { op: 'ellipse', id: 'e1', cx: 200, cy: 100, rx: 40, ry: 20, rotate: 15 },
+              { op: 'path', id: 'p1', d: 'M 0 0 L 10 10 Z', color: 'red' },
+              { op: 'equation', id: 'eq1', x: 100, y: 200, latex: 'x^2 = 4', groupId: 'wbg_2' },
+              {
+                op: 'table',
+                id: 't1',
+                x: 100,
+                y: 300,
+                rows: [
+                  ['س', 'ص'],
+                  ['1', '2'],
+                ],
+              },
+              {
+                op: 'connector',
+                id: 'c1',
+                from: 'eq1',
+                to: 't1',
+                relation: 'logical',
+                label: 'نعوض',
+              },
+              {
+                op: 'transform',
+                target: 'eq1',
+                kind: 'equivalence',
+                latex: 'x = \\pm 2',
+              },
+              {
+                op: 'image',
+                id: 'im1',
+                x: 400,
+                y: 200,
+                w: 300,
+                h: 200,
+                src: '/api/classroom-media/st/media/img-1.png',
+                alt: 'شكل',
+              },
+              { op: 'refer', ids: ['eq1', 't1'] },
+              { op: 'widget', id: 'wg1', kind: 'supply-demand', params: { shift: 1 } },
+              { op: 'erase', ids: ['l1'] },
+              { op: 'erase', region: { x: 0, y: 0, w: 100, h: 100 } },
+              { op: 'erase', all: true },
+            ],
+          },
+        ],
+      },
+    },
+    actions: [{ id: 'a1', type: 'speech', text: 'نكتب المعادلة أولا.' }],
+  };
   it('accepts a well-formed slide scene', () => {
     expect(v(slideScene)).toBe(true);
   });
@@ -446,6 +553,52 @@ describe('generated JSON Schema — SerializedScene', () => {
   });
   it('rejects a scene whose type disagrees with its content (type<->content bound)', () => {
     expect(v({ ...slideScene, type: 'quiz' })).toBe(false);
+    expect(v({ ...slideScene, type: 'whiteboard-episode' })).toBe(false);
+    expect(v({ ...whiteboardEpisodeScene, type: 'slide' })).toBe(false);
+  });
+  it('accepts a valid whiteboard-episode scene and rejects malformed ones in lockstep with validateScene (R1-06)', () => {
+    expect(v(whiteboardEpisodeScene), JSON.stringify(v.errors)).toBe(true);
+    expect(validateScene(whiteboardEpisodeScene)).toEqual({ valid: true });
+
+    const withContent = (patch: Record<string, unknown>) => ({
+      ...whiteboardEpisodeScene,
+      content: { ...whiteboardEpisodeScene.content, ...patch },
+    });
+    const withOp = (op: unknown) => ({
+      ...whiteboardEpisodeScene,
+      content: {
+        ...whiteboardEpisodeScene.content,
+        program: {
+          ...whiteboardEpisodeScene.content.program,
+          steps: [{ ...whiteboardEpisodeScene.content.program.steps[0], ops: [op] }],
+        },
+      },
+    });
+
+    const invalidCases: [string, unknown][] = [
+      ['unsupported formatVersion', withContent({ formatVersion: 2 })],
+      [
+        'missing program',
+        { ...whiteboardEpisodeScene, content: { type: 'whiteboard-episode', formatVersion: 1 } },
+      ],
+      ['unknown op kind', withOp({ op: 'polygon', id: 'x' })],
+      [
+        'invalid groupId pattern',
+        withOp({ op: 'write', id: 'w1', x: 0, y: 0, text: 'a', groupId: 'graph' }),
+      ],
+      ['unknown color', withOp({ op: 'write', id: 'w1', x: 0, y: 0, text: 'a', color: 'purple' })],
+      ['erase without target', withOp({ op: 'erase' })],
+      ['erase with two targets', withOp({ op: 'erase', ids: ['w1'], all: true })],
+      ['unknown widget kind', withOp({ op: 'widget', id: 'wg', kind: 'pendulum' })],
+      [
+        'cross-kind slide content on whiteboard-episode scene',
+        { ...whiteboardEpisodeScene, content: slideScene.content },
+      ],
+    ];
+    for (const [label, doc] of invalidCases) {
+      expect(v(doc), `schema should reject ${label}`).toBe(false);
+      expect(validateScene(doc).valid, `validateScene should reject ${label}`).toBe(false);
+    }
   });
 });
 
