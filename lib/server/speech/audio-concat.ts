@@ -210,6 +210,113 @@ export function joinWav(parts: readonly Uint8Array[]): {
   return { bytes: out, durationSeconds: dataSize / read[0]!.byteRate };
 }
 
+interface ExactPcmWav {
+  fmtStart: number;
+  dataStart: number;
+  dataSize: number;
+  sampleRate: number;
+  blockAlign: number;
+}
+
+function exactPcmWav(bytes: Uint8Array): ExactPcmWav | null {
+  const tag = (at: number) => String.fromCharCode(...bytes.subarray(at, at + 4));
+  if (bytes.length < 44 || tag(0) !== 'RIFF' || tag(8) !== 'WAVE') return null;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (view.getUint32(4, true) + 8 !== bytes.length) return null;
+
+  let fmtStart = 0;
+  let dataStart = 0;
+  let dataSize = 0;
+  let offset = 12;
+  while (offset + 8 <= bytes.length) {
+    const id = tag(offset);
+    const size = view.getUint32(offset + 4, true);
+    const start = offset + 8;
+    offset = start + size + (size % 2);
+    if (offset > bytes.length) return null;
+    if (id === 'fmt ') {
+      // PCM supports the 16-byte base layout, or WAVEFORMATEX with no extension.
+      if (fmtStart || (size !== 16 && (size !== 18 || view.getUint16(start + 16, true) !== 0)))
+        return null;
+      fmtStart = start;
+    } else if (id === 'data') {
+      if (!fmtStart || dataStart || !size) return null;
+      dataStart = start;
+      dataSize = size;
+    } else if (
+      id !== 'JUNK' &&
+      id !== 'PAD ' &&
+      id !== 'bext' &&
+      !(id === 'LIST' && size >= 4 && tag(start) === 'INFO')
+    ) {
+      // Unknown chunks can define additional sound or alternate playback semantics.
+      return null;
+    }
+  }
+  if (offset !== bytes.length || !fmtStart || !dataStart) return null;
+
+  const channels = view.getUint16(fmtStart + 2, true);
+  const sampleRate = view.getUint32(fmtStart + 4, true);
+  const byteRate = view.getUint32(fmtStart + 8, true);
+  const blockAlign = view.getUint16(fmtStart + 12, true);
+  const bits = view.getUint16(fmtStart + 14, true);
+  if (
+    view.getUint16(fmtStart, true) !== 1 ||
+    !channels ||
+    !sampleRate ||
+    ![8, 16, 24, 32].includes(bits) ||
+    blockAlign !== (channels * bits) / 8 ||
+    byteRate !== sampleRate * blockAlign ||
+    dataSize % blockAlign !== 0
+  ) {
+    return null;
+  }
+  return { fmtStart, dataStart, dataSize, sampleRate, blockAlign };
+}
+
+/** Copy only complete PCM frames in the exact authored time window into a new RIFF file. */
+export function slicePcmWav(
+  bytes: Uint8Array,
+  {
+    sourceDurationMs,
+    startMs,
+    endMs,
+  }: { sourceDurationMs: number; startMs: number; endMs: number },
+): Uint8Array | null {
+  if (
+    ![sourceDurationMs, startMs, endMs].every(Number.isFinite) ||
+    startMs < 0 ||
+    endMs <= startMs ||
+    endMs - sourceDurationMs > 1e-6
+  ) {
+    return null;
+  }
+  const wav = exactPcmWav(bytes);
+  if (!wav) return null;
+  const precise = [sourceDurationMs, startMs, endMs].map((ms) => (ms * wav.sampleRate) / 1_000);
+  const frames = precise.map(Math.round);
+  if (
+    frames.some(
+      (frame, index) => !Number.isSafeInteger(frame) || Math.abs(frame - precise[index]!) > 1e-6,
+    )
+  )
+    return null;
+  const [total, first, last] = frames.map((frame) => frame * wav.blockAlign);
+  if (total !== wav.dataSize || last! <= first! || last! > total) return null;
+
+  const size = last! - first!;
+  const out = new Uint8Array(44 + size + (size % 2));
+  out.set(bytes.subarray(0, 12));
+  out.set(bytes.subarray(wav.fmtStart - 8, wav.fmtStart + 16), 12);
+  out.set(bytes.subarray(wav.dataStart - 8, wav.dataStart), 36);
+  out.set(bytes.subarray(wav.dataStart + first!, wav.dataStart + last!), 44);
+  const view = new DataView(out.buffer);
+  view.setUint32(4, out.length - 8, true);
+  view.setUint32(16, 16, true);
+  view.setUint32(40, size, true);
+  return out;
+}
+
 /** Audio duration in seconds, or `null` when the format cannot be measured. */
 export function audioDurationSeconds(bytes: Uint8Array, format: string): number | null {
   try {
