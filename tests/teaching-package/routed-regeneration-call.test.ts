@@ -56,7 +56,7 @@ const base = {
 
 describe('createRegenerationRoute', () => {
   it('attributes every call to scene_regeneration, the producing attempt and the regeneration', async () => {
-    const execute = vi.fn(async () => ({ text: 'ok' }));
+    const execute = vi.fn(async () => ({ text: 'ok', attemptIds: [] }));
     const route = await createRegenerationRoute({ ...base, execute: execute as never });
     await expect(route.aiCallFor('scene-content:slide')('system', 'user')).resolves.toBe('ok');
     const [policy, context, params] = execute.mock.calls[0] as unknown as [
@@ -89,7 +89,7 @@ describe('createRegenerationRoute', () => {
   });
 
   it('S8-O1: names the regenerated Scene on every call', async () => {
-    const execute = vi.fn(async () => ({ text: 'ok' }));
+    const execute = vi.fn(async () => ({ text: 'ok', attemptIds: [] }));
     const route = await createRegenerationRoute({
       ...base,
       sceneId: 'scene_target',
@@ -151,7 +151,7 @@ describe('createRegenerationRoute', () => {
     expect(options.signal).toBe(controller.signal);
     expect(() => route.assertAvailable()).toThrow(expect.objectContaining({ code: 'ABORTED' }));
     // The editor's regeneration passes no signal.
-    const plainExecute = vi.fn(async () => ({ text: 'ok' }));
+    const plainExecute = vi.fn(async () => ({ text: 'ok', attemptIds: [] }));
     const plain = await createRegenerationRoute({ ...base, execute: plainExecute as never });
     await plain.aiCallFor('scene-actions')('s', 'u');
     const [, , , plainOptions] = plainExecute.mock.calls[0] as unknown as [
@@ -191,7 +191,7 @@ describe('createRegenerationRoute', () => {
 
   describe('the package’s frozen generation route (teaching-generation-model plan D-6, D-7)', () => {
     it('runs on the frozen route when the producing attempt recorded one', async () => {
-      const execute = vi.fn(async () => ({ text: 'ok' }));
+      const execute = vi.fn(async () => ({ text: 'ok', attemptIds: [] }));
       const route = await createRegenerationRoute({
         ...base,
         snapshotGenerationRoute: FROZEN,
@@ -217,7 +217,7 @@ describe('createRegenerationRoute', () => {
           'subject MATH: primary model openai:gpt-6.1-terra cannot be resolved (no API key)',
         ),
       );
-      const execute = vi.fn(async () => ({ text: 'ok' }));
+      const execute = vi.fn(async () => ({ text: 'ok', attemptIds: [] }));
       const route = await createRegenerationRoute({
         ...base,
         snapshotGenerationRoute: FROZEN,
