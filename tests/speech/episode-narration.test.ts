@@ -9,9 +9,12 @@ import {
 } from '@openmaic/dsl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readSpeechConfig } from '@/lib/server/speech/config';
+import { episodeSentenceTimeMap } from '@/lib/server/speech/episode-alignment';
 import { prepareEpisodeNarration } from '@/lib/server/speech/episode-narration';
 import { prepareNarration } from '@/lib/server/speech/prepare';
 import { planEpisodeSentenceSegments } from '@/lib/server/speech/narration-synthesis';
+import { rewriteSavedWhiteboardSentence } from '@/lib/server/teaching-package/whiteboard-episode/narration-edit';
+import { buildWhiteboardEpisodeTimeline } from '@/lib/server/teaching-package/whiteboard-episode/timeline';
 import type { Scene } from '@/lib/types/stage';
 import type { LegacySpeechAction } from '@/lib/types/action';
 
@@ -144,9 +147,10 @@ describe('prepareEpisodeNarration', () => {
   });
 });
 
-/** Synthetic 24 kHz mono WAV. One millisecond encodes this sentence's marker. */
-function sentenceWav(marker: number): Uint8Array {
-  const bytes = Buffer.alloc(44 + 48);
+/** Synthetic 24 kHz mono WAV with a repeated marker and a controlled duration. */
+function sentenceWav(marker: number, durationMs = 1): Uint8Array {
+  const dataBytes = 48 * durationMs;
+  const bytes = Buffer.alloc(44 + dataBytes);
   bytes.write('RIFF', 0);
   bytes.writeUInt32LE(bytes.length - 8, 4);
   bytes.write('WAVEfmt ', 8);
@@ -158,7 +162,7 @@ function sentenceWav(marker: number): Uint8Array {
   bytes.writeUInt16LE(2, 32);
   bytes.writeUInt16LE(16, 34);
   bytes.write('data', 36);
-  bytes.writeUInt32LE(48, 40);
+  bytes.writeUInt32LE(dataBytes, 40);
   for (let offset = 44; offset < bytes.length; offset += 2) bytes.writeInt16LE(marker, offset);
   return bytes;
 }
@@ -196,6 +200,47 @@ function heldEpisode(first = 'Look at the line.', after = 'The answer is four.')
 
 function speechOf(scene: Scene): LegacySpeechAction[] {
   return (scene.actions ?? []).filter((action) => action.type === 'speech');
+}
+
+function editableEpisode(text: string, occurrence = 1): Scene {
+  const scene = heldEpisode(text);
+  if (scene.content.type !== 'whiteboard-episode') throw new Error('Expected an episode fixture');
+  const [intro, , solution] = scene.content.program.steps;
+  intro!.ops.push(
+    {
+      op: 'write',
+      id: 'link-label',
+      text: 'Link',
+      x: 20,
+      y: 40,
+      cue: { sentenceId: 'prompt-0', text: 'link', occurrence },
+    },
+    {
+      op: 'write',
+      id: 'try-label',
+      text: 'Try',
+      x: 20,
+      y: 90,
+      cue: { sentenceId: 'prompt-1', text: 'Try' },
+    },
+  );
+  solution!.ops.push({
+    op: 'write',
+    id: 'answer-label',
+    text: 'Four',
+    x: 20,
+    y: 150,
+    cue: { sentenceId: 'solution', text: 'answer' },
+  });
+  return scene;
+}
+
+function savedTimeMap(scene: Scene) {
+  if (scene.content.type !== 'whiteboard-episode') throw new Error('Expected an episode fixture');
+  return episodeSentenceTimeMap(
+    scene.content,
+    speechOf(scene).map(({ audioProvenance }) => audioProvenance?.episodeSegmentMap),
+  );
 }
 
 describe('TC-04 episode narration assets', () => {
@@ -297,6 +342,184 @@ describe('TC-04 episode narration assets', () => {
     expect(result).toMatchObject({ generated: 1, reused: 1, failed: 0 });
     expect(speechOf(edited)[0]!.audioUrl).not.toBe(speechOf(previous)[0]!.audioUrl);
     expect(speechOf(edited)[1]!.audioUrl).toBe(speechOf(previous)[1]!.audioUrl);
+  });
+
+  it('rewrites one saved sentence, reuses its neighbors and rebuilds exact hold-relative timings', async () => {
+    const { generateTTSForClassroom } = await import('@/lib/server/classroom-media-generation');
+    const originalText = 'We link the first point.';
+    const editedText = 'Now we link both marked points carefully.';
+    const original = editableEpisode(originalText);
+    expect(await generateTTSForClassroom([original], 'lesson-1', 'http://test')).toMatchObject({
+      generated: 2,
+      failed: 0,
+    });
+    const scene: Scene = JSON.parse(JSON.stringify(original));
+    if (scene.content.type !== 'whiteboard-episode') throw new Error('Expected an episode fixture');
+    const previous = JSON.stringify(scene);
+    const beforeActions = scene.actions!;
+    const [initialRun, heldRun] = speechOf(scene);
+    const audioDir = join(root, 'lesson-1', 'audio');
+    const suffixBytes = await readFile(join(audioDir, basename(heldRun!.audioUrl!)));
+    const beforeMap = savedTimeMap(scene)!;
+    beforeMap.runs[0]!.sentences[0]!.words = [
+      { start: 3, end: 7, startMs: 0.2, endMs: 0.5, source: 'provider' },
+    ];
+    const beforeTimeline = buildWhiteboardEpisodeTimeline(scene.content, beforeMap, {
+      actions: scene.actions,
+    });
+    expect(beforeTimeline.timeline.entries[0]).toMatchObject({ startMs: 0.2, endMs: 0.5 });
+
+    const edited = rewriteSavedWhiteboardSentence(scene, {
+      stepId: 'step-1',
+      sentenceId: 'prompt-0',
+      previousText: originalText,
+      text: editedText,
+    });
+    expect(edited).toMatchObject({
+      kind: 'edited',
+      sentenceId: 'prompt-0',
+      invalidatedRunActionId: initialRun!.id,
+    });
+    expect(JSON.stringify(scene)).toBe(previous);
+    const proposed = edited.scene;
+    expect(proposed.actions?.map(({ id }) => id)).toEqual(beforeActions.map(({ id }) => id));
+    expect(proposed.actions?.[1]).toBe(beforeActions[1]);
+    expect(proposed.actions?.[2]).toBe(beforeActions[2]);
+    if (proposed.content.type !== 'whiteboard-episode')
+      throw new Error('Expected an episode fixture');
+    expect(proposed.content.program.steps[0]).toMatchObject({
+      say: editedText + ' Try this now.',
+      sentences: [
+        { id: 'prompt-0', text: editedText },
+        { id: 'prompt-1', text: 'Try this now.' },
+      ],
+      ops: scene.content.program.steps[0]!.ops,
+    });
+    const [stale] = speechOf(proposed);
+    expect(stale).toMatchObject({
+      id: initialRun!.id,
+      text: editedText + ' Try this now.',
+      audioInvalidated: true,
+    });
+    expect(stale).not.toHaveProperty('audioId');
+    expect(stale).not.toHaveProperty('audioUrl');
+    expect(stale).not.toHaveProperty('audioProvenance');
+    expect(savedTimeMap(proposed)).toBeNull();
+
+    generateTTS.mockClear().mockImplementation(async () => ({
+      audio: sentenceWav(7_000, 3),
+      format: 'wav',
+    }));
+    expect(await generateTTSForClassroom([proposed], 'lesson-1', 'http://test')).toMatchObject({
+      generated: 1,
+      reused: 1,
+      failed: 0,
+    });
+    expect(generateTTS.mock.calls.map(([, text]) => text)).toEqual([editedText]);
+    const [currentRun, currentHeldRun] = speechOf(proposed);
+    expect(currentRun?.audioUrl).not.toBe(initialRun?.audioUrl);
+    expect(currentRun).not.toHaveProperty('audioInvalidated');
+    expect(currentHeldRun?.audioUrl).toBe(heldRun?.audioUrl);
+    expect(currentHeldRun?.audioProvenance?.fingerprint).toBe(
+      heldRun?.audioProvenance?.fingerprint,
+    );
+    expect(proposed.actions?.[1]).toBe(beforeActions[1]);
+    expect(await readFile(join(audioDir, basename(currentHeldRun!.audioUrl!)))).toEqual(
+      suffixBytes,
+    );
+    const currentBytes = await readFile(join(audioDir, basename(currentRun!.audioUrl!)));
+    expect(currentBytes.readInt16LE(44)).toBe(7_000);
+    expect(currentBytes.readInt16LE(44 + 3 * 48)).toBe('T'.charCodeAt(0));
+
+    const repairedMap = savedTimeMap(proposed)!;
+    expect(repairedMap.runs[1]).toEqual(beforeMap.runs[1]);
+    const after = buildWhiteboardEpisodeTimeline(proposed.content, repairedMap, {
+      actions: proposed.actions,
+    });
+    expect(after.timeline.entries).toEqual([
+      { kind: 'op', stepId: 'step-1', opIndex: 0, sentenceId: 'prompt-0', startMs: 0, endMs: 3 },
+      { kind: 'op', stepId: 'step-1', opIndex: 1, sentenceId: 'prompt-1', startMs: 3, endMs: 4 },
+      beforeTimeline.timeline.entries[2],
+    ]);
+    expect(after.timeline.participation).toEqual([
+      { kind: 'activity', actionId: 'attempt', runBoundary: 1, atMs: 4 },
+    ]);
+    expect(after.unresolvedWordCues).toContainEqual(
+      expect.objectContaining({
+        sentenceId: 'prompt-0',
+        reason: 'word_timing_unavailable',
+        sentenceTimingSource: 'segment',
+      }),
+    );
+  });
+
+  it('keeps no-op identity and refuses a stale sentence or unverified saved run', async () => {
+    const { generateTTSForClassroom } = await import('@/lib/server/classroom-media-generation');
+    const originalText = 'We link the first point.';
+    const scene = editableEpisode(originalText);
+    await generateTTSForClassroom([scene], 'lesson-1', 'http://test');
+    const edit = {
+      stepId: 'step-1',
+      sentenceId: 'prompt-0',
+      previousText: originalText,
+      text: originalText,
+    };
+    expect(rewriteSavedWhiteboardSentence(scene, edit).scene).toBe(scene);
+    expect(() =>
+      rewriteSavedWhiteboardSentence(scene, { ...edit, previousText: 'Stale text.' }),
+    ).toThrow(expect.objectContaining({ code: 'stale_sentence' }));
+    expect(() => rewriteSavedWhiteboardSentence(scene, { ...edit, stepId: 'step-3' })).toThrow(
+      expect.objectContaining({ code: 'stale_sentence' }),
+    );
+    const stale = structuredClone(scene);
+    speechOf(stale)[0]!.audioProvenance!.originalDigest = 'stale';
+    expect(() => rewriteSavedWhiteboardSentence(stale, edit)).toThrow(
+      expect.objectContaining({ code: 'unverified_saved_run' }),
+    );
+    expect(generateTTS).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([
+    ['We join the first point.', 'cue_changed'],
+    ['We link and link the first point.', 'cue_changed'],
+    ['[whispers] We link the first point.', 'delivery_cue_leak'],
+    ['We link the first point: ﴿قل هو الله أحد﴾.', 'protected_source'],
+  ])('refuses a speech edit with an unsafe result (%s)', async (text, code) => {
+    const { generateTTSForClassroom } = await import('@/lib/server/classroom-media-generation');
+    const originalText = 'We link the first point.';
+    const scene = editableEpisode(originalText);
+    await generateTTSForClassroom([scene], 'lesson-1', 'http://test');
+    const previous = JSON.stringify(scene);
+    expect(() =>
+      rewriteSavedWhiteboardSentence(scene, {
+        stepId: 'step-1',
+        sentenceId: 'prompt-0',
+        previousText: originalText,
+        text,
+      }),
+    ).toThrow(expect.objectContaining({ code }));
+    expect(generateTTS).toHaveBeenCalledTimes(3);
+    expect(JSON.stringify(scene)).toBe(previous);
+  });
+
+  it('preserves a repeated authored occurrence on an unchanged side of the edit', async () => {
+    const { generateTTSForClassroom } = await import('@/lib/server/classroom-media-generation');
+    const originalText = 'We link this point, and then link there.';
+    const scene = editableEpisode(originalText, 2);
+    await generateTTSForClassroom([scene], 'lesson-1', 'http://test');
+    const edit = { stepId: 'step-1', sentenceId: 'prompt-0', previousText: originalText };
+    expect(
+      rewriteSavedWhiteboardSentence(scene, {
+        ...edit,
+        text: 'We link these two points, and then link there.',
+      }).kind,
+    ).toBe('edited');
+    expect(() =>
+      rewriteSavedWhiteboardSentence(scene, {
+        ...edit,
+        text: 'We link this point; here we link another one.',
+      }),
+    ).toThrow(expect.objectContaining({ code: 'cue_changed' }));
   });
 
   it.each([
