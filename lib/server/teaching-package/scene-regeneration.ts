@@ -107,6 +107,7 @@ import {
   recordSceneRegenerationRefusal,
   recordSceneRegenerationRoute,
   restoreSceneRegeneration,
+  type NativeReviewRegenerationLease,
   startSceneRegeneration,
   type SceneRegeneration,
 } from '@/lib/server/teaching-package/scene-regeneration-store';
@@ -450,6 +451,16 @@ export type SceneRegenerationResponse =
       body: { regenerationId: string; status: 'running'; replayed: true; sceneId: string };
     };
 
+/** Internal pre-commit seam for an in-memory academic review of a native draft edit. */
+export interface NativeReviewRegenerationCandidate {
+  scene: AppScene;
+  previous: AppScene;
+  scenes: readonly AppScene[];
+  dependentSceneIds: readonly string[];
+  scientificIssueReports: readonly ScientificIssueReportInput[];
+  unchanged: boolean;
+}
+
 export interface SceneRegenerationDeps {
   pool: ConnectableQueryable;
   now?: () => number;
@@ -499,6 +510,12 @@ export interface SceneRegenerationDeps {
    */
   existingFindings?: readonly StoredFinding[];
   existingReviewId?: string | null;
+  /** Native-only: a rejected pre-commit review never reaches the Stage write. */
+  nativeReview?: {
+    expectedStageRev: number;
+    lease: NativeReviewRegenerationLease;
+    verify: (candidate: NativeReviewRegenerationCandidate) => Promise<void>;
+  };
 }
 
 function documentStore(pool: ConnectableQueryable) {
@@ -589,6 +606,15 @@ export async function regenerateSlideScene(
   }
   if (!stageDocument) {
     throw new TeachingPackageError('STAGE_NOT_LIVE', 'the package stage is not live');
+  }
+  if (
+    deps.nativeReview &&
+    (nativeStageRev !== deps.nativeReview.expectedStageRev || version.status !== 'draft')
+  ) {
+    throw new TeachingPackageError(
+      'SCENE_CHANGED_DURING_REGENERATION',
+      'The native repair no longer has the exact reviewed draft',
+    );
   }
   const stage = stageDocument.stage;
   const snapshot = retained?.inputSnapshot as
@@ -1107,6 +1133,16 @@ export async function regenerateSlideScene(
         );
       }
     }
+    if (deps.nativeReview) {
+      await deps.nativeReview.verify({
+        scene: candidate,
+        previous: row.previousScene,
+        scenes,
+        dependentSceneIds,
+        scientificIssueReports: candidateReports,
+        unchanged: unchangedNative,
+      });
+    }
     // The generator only guarantees SOME authorized visual: an added image that did not
     // reach the canvas is a failed op, never a "done" without the image.
     if (addedImagePath && !slideShowsVisual(candidate, addedImagePath)) {
@@ -1181,6 +1217,7 @@ export async function regenerateSlideScene(
                 stageRev: nativeStageRev,
                 unchanged: unchangedNative,
                 dependentSceneIds,
+                ...(deps.nativeReview ? { reviewLease: deps.nativeReview.lease } : {}),
               },
             }
           : {}),

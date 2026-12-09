@@ -697,6 +697,11 @@ export async function recordSceneRegenerationRefusal(
 // T2 — commit
 // ---------------------------------------------------------------------------
 
+export interface NativeReviewRegenerationLease {
+  reviewId: string;
+  workerId: string;
+}
+
 export interface RegenerationCommitContext {
   regenerationId: string;
   attemptToken: string;
@@ -709,6 +714,7 @@ export interface RegenerationCommitContext {
     stageRev: number;
     unchanged: boolean;
     dependentSceneIds: readonly string[];
+    reviewLease?: NativeReviewRegenerationLease;
   };
   actorRef: string;
   reason: string;
@@ -789,6 +795,34 @@ export function regenerationCommitFence(
           'SCENE_CHANGED_DURING_REGENERATION',
           'The whiteboard stage changed while the episode was being regenerated',
         );
+      }
+      const reviewLease = context.native?.reviewLease;
+      if (reviewLease) {
+        if (versionStatus !== 'draft') {
+          throw new TeachingPackageStageLockedError(context.stageId, versionStatus);
+        }
+        // The Stage/version and regeneration row are already locked. Keep the exact
+        // review lease locked through this scene and its dependent writes as well.
+        const { rows } = await queryable.query(
+          `SELECT id FROM teaching_package_reviews
+            WHERE id = $1 AND lease_owner = $2 AND tenant_id = $3
+              AND version_id = $4 AND stage_id = $5 AND status = 'running' AND lease_until > $6
+            FOR UPDATE`,
+          [
+            reviewLease.reviewId,
+            reviewLease.workerId,
+            context.tenantId,
+            context.versionId,
+            context.stageId,
+            clock(),
+          ],
+        );
+        if (rows.length !== 1) {
+          throw new TeachingPackageError(
+            'REGENERATION_LEASE_LOST',
+            'The native repair no longer holds its review lease',
+          );
+        }
       }
       const rev = await readSceneRev(queryable, context.stageId, context.sceneId);
       if (rev !== context.baseSceneRev) {
