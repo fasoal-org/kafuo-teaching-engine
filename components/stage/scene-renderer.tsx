@@ -51,6 +51,10 @@ export function SceneRenderer({ scene, mode }: SceneRendererProps) {
       case 'pbl':
         if (scene.content.type !== 'pbl') return <div>Invalid PBL content</div>;
         return <PBLRenderer content={scene.content} mode={mode} sceneId={scene.id} />;
+      case 'whiteboard-episode':
+        // WB-C04: explicit until the runtime host renders a board program (WB-RT05). Reads
+        // nothing of the content, so a learner read's refusal marker shows the same.
+        return <div>Whiteboard episode playback is not yet supported</div>;
       default:
         return <div>Unknown scene type</div>;
     }
