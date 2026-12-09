@@ -35,6 +35,7 @@ import { createLogger } from '@/lib/logger';
 import { readVersion } from '@/lib/persistence/teaching-package';
 import { allowsDevelopmentVisualActions } from '@/lib/server/teaching-package/development-visual-actions';
 import {
+  isLearnerSessionRef,
   STAFF_PREVIEW_AUDIENCE,
   type VerifiedEditorGrant,
 } from '@/lib/server/teaching-package/editor-grant';
@@ -46,8 +47,10 @@ import {
   isKafuoIntegrationConfigured,
   isKafuoIntegrationError,
   isKafuoUnreachableError,
+  learnerSceneCheckpointOf,
   type LearnerAccessCheckRequest,
   type LearnerAccessCheckResult,
+  type LearnerSceneCheckpoint,
 } from '@/lib/server/tutor/kafuo-integration-client';
 
 const log = createLogger('TutorLearnerAccess');
@@ -270,6 +273,52 @@ export async function checkLearnerAccessScope(
     }),
   );
   return { kind: 'denied', reason: result.reason };
+}
+
+/** Read the current scene boundary for a signed staff-preview session, freshly on each use. */
+export async function readLearnerSceneCheckpoint(
+  grant: VerifiedEditorGrant,
+  scope: LearnerAccessScope | null,
+  deps: Pick<LearnerAccessDeps, 'client' | 'configured'> = {},
+): Promise<LearnerSceneCheckpoint | null> {
+  if (
+    grant.purpose !== 'learner' ||
+    grant.audience !== STAFF_PREVIEW_AUDIENCE ||
+    grant.capability !== 'read' ||
+    !isLearnerSessionRef(grant.learnerRef) ||
+    !scope ||
+    scope.tenantId !== grant.tenantId ||
+    scope.studentRef !== grant.student?.studentRef ||
+    scope.versionId !== grant.versionId ||
+    !grant.versionId ||
+    !grant.stageId ||
+    !isConfigured(deps)
+  ) {
+    return null;
+  }
+
+  try {
+    const result = await (deps.client ?? getKafuoIntegrationClient()).checkLearnerAccess({
+      tenantId: scope.tenantId,
+      studentRef: scope.studentRef,
+      learningItemId: scope.learningItemId,
+      learningItemType: scope.learningItemType,
+      versionId: grant.versionId,
+      checkpoint: { kind: 'scene-v1', stageId: grant.stageId, learnerRef: grant.learnerRef },
+    });
+    return result.allowed
+      ? learnerSceneCheckpointOf(result.checkpoint, grant.stageId, grant.versionId)
+      : null;
+  } catch (error) {
+    log.warn(
+      JSON.stringify({
+        event: 'tutor.learner_scene_checkpoint_unavailable',
+        error: describeErrorSafely(error).name,
+        status: isKafuoIntegrationError(error) ? error.status : null,
+      }),
+    );
+    return null;
+  }
 }
 
 async function learningItemOf(

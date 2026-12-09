@@ -192,10 +192,22 @@ export interface LearnerAccessCheckRequest {
   learningItemType: string | null;
   /** GTP V1.1 P1/P2 (GT-09): pinned Teaching Engine version for live staff-preview check. */
   versionId?: string | null;
+  checkpoint?: { kind: 'scene-v1'; stageId: string; learnerRef: string };
+}
+
+/** Only the ordered scene prefix is owned by Kafuo. This is not a native step cursor. */
+export interface LearnerSceneCheckpoint {
+  readonly kind: 'scene-v1';
+  readonly stageId: string;
+  readonly versionId: string;
+  readonly currentSceneId: string;
+  readonly previousSceneIds: readonly string[];
 }
 
 /** `reason` is Kafuo's lesson-gate code (the meter refusal vocabulary). */
-export type LearnerAccessCheckResult = { allowed: true } | { allowed: false; reason: string };
+export type LearnerAccessCheckResult =
+  | { allowed: true; checkpoint?: LearnerSceneCheckpoint }
+  | { allowed: false; reason: string };
 
 /** GTP DG1-WP3 T6: one held activity the TE asks the backend about. */
 export interface ActivityReleaseQuery {
@@ -683,6 +695,42 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+function isCheckpointSceneId(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= 200 && /^[^\s\p{Cc}]+$/u.test(value);
+}
+
+export function learnerSceneCheckpointOf(
+  value: unknown,
+  stageId: string,
+  versionId: string,
+): LearnerSceneCheckpoint | null {
+  if (
+    !isRecord(value) ||
+    value.kind !== 'scene-v1' ||
+    value.stageId !== stageId ||
+    value.versionId !== versionId ||
+    !isCheckpointSceneId(value.currentSceneId) ||
+    !Array.isArray(value.previousSceneIds) ||
+    value.previousSceneIds.length > 512
+  ) {
+    return null;
+  }
+  const seen = new Set([value.currentSceneId]);
+  const previousSceneIds: string[] = [];
+  for (const sceneId of value.previousSceneIds) {
+    if (!isCheckpointSceneId(sceneId) || seen.has(sceneId)) return null;
+    seen.add(sceneId);
+    previousSceneIds.push(sceneId);
+  }
+  return {
+    kind: 'scene-v1',
+    stageId,
+    versionId,
+    currentSceneId: value.currentSceneId,
+    previousSceneIds,
+  };
+}
+
 function errorCodeOf(body: unknown): string | null {
   if (!isRecord(body)) return null;
   const error = body.error;
@@ -962,24 +1010,33 @@ export class KafuoIntegrationClient {
    * `KafuoUnreachableError`.
    */
   async checkLearnerAccess(request: LearnerAccessCheckRequest): Promise<LearnerAccessCheckResult> {
-    const payload =
-      typeof request.versionId === 'string' && request.versionId !== ''
+    const versionId = typeof request.versionId === 'string' ? request.versionId : undefined;
+    const checkpoint = request.checkpoint;
+    const payload = {
+      tenantId: request.tenantId,
+      studentRef: request.studentRef,
+      learningItemId: request.learningItemId,
+      learningItemType: request.learningItemType,
+      ...(versionId ? { versionId } : {}),
+      ...(checkpoint
         ? {
-            tenantId: request.tenantId,
-            studentRef: request.studentRef,
-            learningItemId: request.learningItemId,
-            learningItemType: request.learningItemType,
-            versionId: request.versionId,
+            checkpoint: {
+              kind: checkpoint.kind,
+              stageId: checkpoint.stageId,
+              learnerRef: checkpoint.learnerRef,
+            },
           }
-        : {
-            tenantId: request.tenantId,
-            studentRef: request.studentRef,
-            learningItemId: request.learningItemId,
-            learningItemType: request.learningItemType,
-          };
+        : {}),
+    };
     const { status, body } = await this.post('/learner-access/check', payload);
     if (status === 200 && isRecord(body) && typeof body.allowed === 'boolean') {
-      if (body.allowed) return { allowed: true };
+      if (body.allowed) {
+        const verified =
+          versionId && checkpoint
+            ? learnerSceneCheckpointOf(body.checkpoint, checkpoint.stageId, versionId)
+            : null;
+        return verified ? { allowed: true, checkpoint: verified } : { allowed: true };
+      }
       const reason = body.reason;
       return {
         allowed: false,

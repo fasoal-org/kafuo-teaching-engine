@@ -327,6 +327,60 @@ describe('grounding search (contracts §2.1)', () => {
 });
 
 // GTP DG5 T5 (d-6): the three signed learner-stage calls (C3–C5).
+describe('learner-access scene checkpoint', () => {
+  const scope = {
+    tenantId: '1',
+    studentRef: 'abcdefghijklmnopqrstuvwx',
+    learningItemId: 'item-7',
+    learningItemType: 'lesson',
+    versionId: 'tpv-7',
+  };
+  const request = {
+    ...scope,
+    checkpoint: { kind: 'scene-v1', stageId: 'stage-7', learnerRef: 'opaque-session-ref-7' },
+  } as const;
+  const checkpoint = {
+    kind: 'scene-v1',
+    stageId: 'stage-7',
+    versionId: 'tpv-7',
+    currentSceneId: 'sc-3',
+    previousSceneIds: ['sc-1', 'sc-2'],
+  } as const;
+
+  it('signs the same exact opt-in payload and returns only the verified checkpoint', async () => {
+    const api = stub(() =>
+      json(200, { allowed: true, reason: null, checkpoint: { ...checkpoint, internal: 'unused' } }),
+    );
+    expect(await client(api.fetchImpl).checkLearnerAccess(request)).toEqual({
+      allowed: true,
+      checkpoint,
+    });
+    const { url, init } = api.captured[0]!;
+    const body = String(init.body);
+    const headers = init.headers as Record<string, string>;
+    expect(url).toBe(`${BASE}/learner-access/check`);
+    expect(JSON.parse(body)).toEqual(request);
+    expect(headers['X-Teaching-Engine-Signature']).toBe(
+      signWebhookDelivery(SECRET, headers['X-Teaching-Engine-Timestamp'], body),
+    );
+    expect(await client(api.fetchImpl).checkLearnerAccess(scope)).toEqual({ allowed: true });
+    expect(JSON.parse(String(api.captured[1]!.init.body))).toEqual(scope);
+  });
+
+  it.each([
+    undefined,
+    { ...checkpoint, stageId: 'different' },
+    { ...checkpoint, versionId: 'different' },
+    { ...checkpoint, currentSceneId: ' ' },
+    { ...checkpoint, previousSceneIds: ['sc-1', 'sc-1'] },
+    { ...checkpoint, previousSceneIds: ['sc-3'] },
+    { ...checkpoint, previousSceneIds: Array.from({ length: 513 }, (_, i) => `past-${i}`) },
+  ])('withholds a missing or malformed checkpoint %#', async (answer) => {
+    const api = stub(() => json(200, { allowed: true, reason: null, checkpoint: answer }));
+    expect(await client(api.fetchImpl).checkLearnerAccess(request)).toEqual({ allowed: true });
+  });
+});
+
 describe('learner-stage calls (C3–C5)', () => {
   const SCOPE = {
     tenantId: '1',

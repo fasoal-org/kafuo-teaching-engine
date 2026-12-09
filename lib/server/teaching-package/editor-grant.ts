@@ -109,6 +109,8 @@ export interface EditorGrantPayload {
    */
   purpose?: EditorHandoffPurpose;
   comparisonRevision?: number;
+  /** Backend's opaque Teaching Session reference, for live staff-preview checkpoints only. */
+  learnerRef?: string;
   /** Learner context carried from the handoff (see `EditorHandoffPayload.student`). */
   student?: LearnerStudentContext;
   /**
@@ -134,6 +136,8 @@ export interface VerifiedEditorGrant {
   exp: number;
   purpose?: EditorHandoffPurpose;
   comparisonRevision?: number;
+  /** Verified staff-preview reference, distinct from the browser runtime's learner key. */
+  learnerRef?: string;
   /** Present only on learner grants minted with the Kafuo R1 student context. */
   student?: LearnerStudentContext;
   /** GTP fix-plan V1.1 A1: present only on a learner grant of a registered staff test-student. */
@@ -143,6 +147,10 @@ export interface VerifiedEditorGrant {
 }
 
 const MAX_TEACHING_MODEL_VERSION_CHARS = 64;
+
+export function isLearnerSessionRef(value: unknown): value is string {
+  return typeof value === 'string' && /^[A-Za-z0-9_-]{16,128}$/.test(value);
+}
 
 function isTeachingModelClaim(value: unknown): value is string {
   return (
@@ -300,6 +308,12 @@ function grantFromPayload(payload: EditorGrantPayload): VerifiedEditorGrant | nu
     ...(payload.purpose === 'learner' && payload.audience === STAFF_PREVIEW_AUDIENCE
       ? { audience: STAFF_PREVIEW_AUDIENCE }
       : {}),
+    ...(payload.purpose === 'learner' &&
+    payload.audience === STAFF_PREVIEW_AUDIENCE &&
+    payload.capability === 'read' &&
+    isLearnerSessionRef(payload.learnerRef)
+      ? { learnerRef: payload.learnerRef }
+      : {}),
     // A2: only a well-formed claim, only on a learner grant; anything else reads as absent
     // (no claim ⇒ the answer-free reply on a version-read fault).
     ...(payload.purpose === 'learner' && isTeachingModelClaim(payload.teachingModelVersion)
@@ -346,6 +360,12 @@ export function buildEditorGrantPayload(input: {
     ...(input.purpose === 'learner' && input.student ? { student: input.student } : {}),
     ...(input.purpose === 'learner' && input.audience === STAFF_PREVIEW_AUDIENCE
       ? { audience: STAFF_PREVIEW_AUDIENCE }
+      : {}),
+    ...(input.purpose === 'learner' &&
+    input.audience === STAFF_PREVIEW_AUDIENCE &&
+    input.capability === 'read' &&
+    isLearnerSessionRef(input.learnerRef)
+      ? { learnerRef: input.learnerRef }
       : {}),
     ...(input.purpose === 'learner' && isTeachingModelClaim(input.teachingModelVersion)
       ? { teachingModelVersion: input.teachingModelVersion }
