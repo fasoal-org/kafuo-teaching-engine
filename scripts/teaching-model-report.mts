@@ -1,13 +1,14 @@
 /**
  * Teaching-model accounting report (Kafuo R1 plan §9.1, P8).
  *
- * Reads ONLY the ledger and the meter outbox in `DATABASE_URL` and prints,
+ * The ordinary report reads the ledger and meter finalize outbox in `DATABASE_URL` and prints,
  * per aggregate, a completeness line, cost per turn / conversation / student /
  * subject / model, generation cost per version / attempt, fallback rate by
  * subject and model (incl. `unusable_output`), TTFT / total latency
  * percentiles by model / role / capability, Help spend by origin, budget
  * breaches, the outbox counts with the oldest pending age, and lists every
- * incomplete ledger row and every conflict / terminal_failed finalize.
+ * incomplete ledger row and every conflict / terminal_failed finalize. Paired mode also reads
+ * package attempt, review and correction records plus narration usage to compare two attempts.
  *
  * Usage:
  *   pnpm tsx scripts/teaching-model-report.mts [--since 2026-09-01] [--until 2026-10-01] [--tenant 1] [--json]
@@ -27,8 +28,10 @@ type ReportModule = typeof import('@/lib/server/teaching-model/report');
 
 const USAGE = `Usage: pnpm tsx scripts/teaching-model-report.mts [options]
 
-Reads ONLY the teaching-model ledger and the meter finalize outbox in DATABASE_URL
-and prints the accounting report (Kafuo R1 plan §9.1, P8).
+Both reports use DATABASE_URL for read-only queries. The accounting report
+(Kafuo R1 plan §9.1, P8) reads the teaching-model ledger and meter finalize
+outbox. Paired mode reads the ledger, package generation attempts, reviews,
+scene corrections and narration usage.
 
 Options:
   --since <iso>    include rows started at or after this ISO date/time
