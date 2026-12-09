@@ -389,6 +389,46 @@ describe('createWhiteboardBridge', () => {
     expect(adapter.playSentence).not.toHaveBeenCalled();
     expect(adapter.seekTo).toHaveBeenCalledWith('ep-1', null);
   });
+
+  it('acknowledges only the latest seek and ignores the replaced state request', async () => {
+    const { adapter } = makeFakeRuntime();
+    const emitted: WhiteboardRuntimeMessage[] = [];
+    const bridge = createWhiteboardBridge(adapter, { send: (message) => emitted.push(message) });
+    await bridge.receive(whiteboardHostMessage('load', { episodes: [EPISODE] }));
+    let completeOldSeek!: (value: { height: number }) => void;
+    adapter.seekTo = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise<{ height: number }>((resolve) => {
+            completeOldSeek = resolve;
+          }),
+      )
+      .mockResolvedValue({ height: 900 });
+    adapter.cancelPlayback = vi.fn(() => completeOldSeek?.({ height: 999 }));
+
+    const oldSeek = bridge.receive(
+      whiteboardHostMessage('seek', {
+        episodeId: 'ep-1',
+        sentenceId: 's-1',
+      }),
+    );
+    const staleState = bridge.receive(whiteboardHostMessage('request-state', { requestId: 'old' }));
+    await Promise.resolve();
+    const newSeek = bridge.receive(
+      whiteboardHostMessage('seek', {
+        episodeId: 'ep-1',
+        sentenceId: null,
+      }),
+    );
+    await Promise.all([oldSeek, staleState, newSeek]);
+
+    expect(adapter.getState).not.toHaveBeenCalled();
+    expect(emitted.filter(({ kind }) => kind === 'painted')).toMatchObject([
+      { episodeId: 'ep-1', sentenceId: null },
+    ]);
+    expect(emitted).not.toContainEqual(expect.objectContaining({ kind: 'size', height: 999 }));
+  });
 });
 
 describe('attachWhiteboardBridge transports', () => {

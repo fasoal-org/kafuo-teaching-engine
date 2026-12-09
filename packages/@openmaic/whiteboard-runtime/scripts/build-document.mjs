@@ -56,6 +56,7 @@ export const INLINED_RESOURCES = [
 /** Optional bridge script placeholder inserted by patch 010 and replaced in place by the compiled bridge. */
 export const BRIDGE_TAG = '<script src="kafuo-bridge.js"></script>';
 const CLOCK_TAG = '<script src="kafuo-clock.js"></script>';
+const STATE_TAG = '<script src="kafuo-state.js"></script>';
 
 const PACKAGE_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const VENDOR_DIRECTORY = join(PACKAGE_ROOT, 'vendor', 'upstream');
@@ -346,20 +347,16 @@ function buildBridgeScript() {
   return bundled;
 }
 
-/** @returns {string} */
-function buildClockScript() {
-  const source = readFileSync(join(SRC_DIRECTORY, 'clock.ts'), 'utf8');
-  const clockJs = stripTypeScriptTypes(source, { mode: 'strip' }).replace(
+/** @param {string} filename @param {string} attach @returns {string} */
+function buildRuntimeHelper(filename, attach) {
+  const source = readFileSync(join(SRC_DIRECTORY, filename), 'utf8');
+  const scriptJs = stripTypeScriptTypes(source, { mode: 'strip' }).replace(
     /^export (?=function\b)/gm,
     '',
   );
-  const script = [
-    '(function () {',
-    "'use strict';",
-    clockJs.trimEnd(),
-    'window.__wb.setClockDriver(createWhiteboardClock(), computeOpWindowScale, estimateOpUpstreamMs);',
-    '})();',
-  ].join('\n');
+  const script = ['(function () {', "'use strict';", scriptJs.trimEnd(), attach, '})();'].join(
+    '\n',
+  );
   new Function(script);
   return script;
 }
@@ -392,19 +389,36 @@ export function buildDocument(options = {}) {
   });
 
   const hasBridge = page.includes(BRIDGE_TAG);
-  const hasClock = page.includes(CLOCK_TAG);
-  if (hasClock) {
-    const at = page.indexOf(CLOCK_TAG);
-    if (page.indexOf(CLOCK_TAG, at + 1) >= 0) {
-      throw new Error(`${PAGE_PATH} must contain ${CLOCK_TAG} at most once`);
-    }
-    located.push({
+  const inlined = INLINED_RESOURCES.map((resource) => resource.path);
+  const helpers = [
+    {
       tag: CLOCK_TAG,
-      path: 'src/clock.ts',
+      filename: 'clock.ts',
+      attach:
+        'window.__wb.setClockDriver(createWhiteboardClock(), computeOpWindowScale, estimateOpUpstreamMs);',
+    },
+    {
+      tag: STATE_TAG,
+      filename: 'state.ts',
+      attach:
+        'window.__wb.setStateDriver({ deliveredWhiteboardEpisodePrefix, locateWhiteboardSentenceBoundary, whiteboardOpSentenceId });',
+    },
+  ];
+  for (const { tag, filename, attach } of helpers) {
+    const at = page.indexOf(tag);
+    if (at < 0) continue;
+    if (page.indexOf(tag, at + 1) >= 0) {
+      throw new Error(`${PAGE_PATH} must contain ${tag} at most once`);
+    }
+    const path = `src/${filename}`;
+    located.push({
+      tag,
+      path,
       element: 'script',
       at,
-      content: buildClockScript(),
+      content: buildRuntimeHelper(filename, attach),
     });
+    inlined.push(path);
   }
   if (hasBridge) {
     const at = page.indexOf(BRIDGE_TAG);
@@ -442,8 +456,6 @@ export function buildDocument(options = {}) {
   if (license === undefined) throw new Error('the upstream LICENSE is not vendored');
   const patchNames = patches.map((patch) => patch.name);
   const html = DOCTYPE + notice(license, patchNames) + body.slice(DOCTYPE.length);
-  const inlined = INLINED_RESOURCES.map((resource) => resource.path);
-  if (hasClock) inlined.push('src/clock.ts');
   if (hasBridge) inlined.push('src/host-protocol.ts', 'src/bridge.ts');
   return {
     html,

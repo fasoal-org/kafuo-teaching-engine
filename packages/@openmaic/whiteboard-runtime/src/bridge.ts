@@ -123,6 +123,8 @@ export function createWhiteboardBridge(
   let deliveredEpisodeIds = new Set<string>();
   let lastClock: { episodeId: string; episodeTimeMs: number } | null = null;
   let playbackGeneration = 0;
+  let deliveryGeneration = 0;
+  let loading = false;
   let queue: Promise<void> = Promise.resolve();
 
   const syncClock = (episodeId: string, episodeTimeMs: number): void => {
@@ -188,31 +190,42 @@ export function createWhiteboardBridge(
     if (checked) transport.send(checked);
   });
 
-  const handleParsed = async (msg: WhiteboardHostMessage, generation: number): Promise<void> => {
+  const handleParsed = async (
+    msg: WhiteboardHostMessage,
+    generation: number,
+    delivery: number,
+  ): Promise<void> => {
     if (disposed) return;
 
     switch (msg.kind) {
       case 'load': {
+        if (delivery !== deliveryGeneration) return;
+        loading = true;
         try {
           const result = await runtime.loadEpisodes(msg.episodes);
+          if (delivery !== deliveryGeneration) return;
           loadedEpisodeIds = [...result.episodeIds];
           activeEpisodeId = loadedEpisodeIds[loadedEpisodeIds.length - 1] ?? null;
           lastClock = null;
           emit(whiteboardRuntimeMessage('loaded', { episodeIds: loadedEpisodeIds }));
           emitSize(result.height);
         } catch (err) {
-          emitError('load_failed', errorMessageOf(err));
+          if (delivery === deliveryGeneration) emitError('load_failed', errorMessageOf(err));
+        } finally {
+          loading = false;
         }
         break;
       }
 
       case 'seek': {
+        if (generation !== playbackGeneration) return;
         if (!loadedEpisodeIds.includes(msg.episodeId)) {
           emitError('unknown_episode', `Episode ${msg.episodeId} is not loaded`);
           return;
         }
         try {
           const result = await runtime.seekTo(msg.episodeId, msg.sentenceId);
+          if (generation !== playbackGeneration) return;
           activeEpisodeId = msg.episodeId;
           lastClock = null;
           emit(
@@ -223,7 +236,7 @@ export function createWhiteboardBridge(
           );
           emitSize(result.height);
         } catch (err) {
-          emitError('seek_failed', errorMessageOf(err));
+          if (generation === playbackGeneration) emitError('seek_failed', errorMessageOf(err));
         }
         break;
       }
@@ -289,6 +302,7 @@ export function createWhiteboardBridge(
       }
 
       case 'request-state': {
+        if (generation !== playbackGeneration) return;
         try {
           const rawState = runtime.getState();
           const normalized = normalizeStateForBridge(rawState, activeEpisodeId);
@@ -311,6 +325,7 @@ export function createWhiteboardBridge(
       }
 
       case 'request-evidence': {
+        if (generation !== playbackGeneration) return;
         if (!loadedEpisodeIds.includes(msg.episodeId)) {
           emitError('unknown_episode', `Episode ${msg.episodeId} is not loaded`);
           return;
@@ -364,23 +379,31 @@ export function createWhiteboardBridge(
         msg.kind === 'resume' ||
         msg.kind === 'rate'
       ) {
-        return handleParsed(msg, playbackGeneration);
+        return handleParsed(msg, playbackGeneration, deliveryGeneration);
       }
       if (msg.kind === 'load') {
         deliveredEpisodeIds = new Set(msg.episodes.map(({ episodeId }) => episodeId));
-      }
-      if (msg.kind === 'load' || (msg.kind === 'seek' && deliveredEpisodeIds.has(msg.episodeId))) {
+        loadedEpisodeIds = [];
+        activeEpisodeId = null;
+        lastClock = null;
+        deliveryGeneration += 1;
         playbackGeneration += 1;
         runtime.cancelPlayback?.();
+      } else if (msg.kind === 'seek' && deliveredEpisodeIds.has(msg.episodeId)) {
+        playbackGeneration += 1;
+        // The requested seek needs the load's delivered prefix to finish first.
+        if (!loading) runtime.cancelPlayback?.();
       }
       const generation = playbackGeneration;
-      const next = queue.then(() => handleParsed(msg, generation));
+      const delivery = deliveryGeneration;
+      const next = queue.then(() => handleParsed(msg, generation, delivery));
       queue = next.catch(() => {});
       return next;
     },
     dispose() {
       disposed = true;
       playbackGeneration += 1;
+      deliveryGeneration += 1;
       runtime.cancelPlayback?.();
     },
     getLastClock() {

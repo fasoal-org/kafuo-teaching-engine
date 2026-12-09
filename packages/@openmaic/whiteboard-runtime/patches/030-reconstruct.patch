@@ -1,0 +1,242 @@
+--- a/player/index.html
++++ b/player/index.html
+@@ -114,7 +114,7 @@
+ COLORS.sun='#d98f00';   // widget-only extra colour (the sun)
+ const FONT="'Ink Free','Segoe Print','KaiTi','STKaiti','Microsoft YaHei',cursive";
+ const $=s=>document.querySelector(s);
+-const layer=$('#layer'), defs=$('#defs');
++let layer=$('#layer'), defs=$('#defs');
+ const LABELS={
+  'pdf-export':['PDF preview ↗','PDF 预览 ↗'],
+  'play':['▶ Play','▶ 播放'], 'badge':['Checking…','正在检查…'],
+@@ -310,7 +310,7 @@
+ }
+
+ /* ───────── board state ───────── */
+-const objs=new Map();
++let objs=new Map();
+ function resetBoard(){
+   TOKEN++;runningFlag=false;inStep=false;finished=false;stepOnce=false;
+   HOST_CLOCK?.clock.notify();
+@@ -668,6 +668,8 @@
+ /* ───────── host-injected playback & bridge hooks (patch 010) ───────── */
+ let _widgetEventListener=null;
+ let _lastWidgetEventCount=0;
++let HOST_STATE=null;
++let RECONSTRUCTING=null;
+ if(typeof renderEvents==='function'){
+   const _origRenderEvents=renderEvents;
+   renderEvents=function(){
+@@ -681,31 +683,10 @@
+     }
+   };
+ }
+-function opSentenceId(step,opIndex,timeline){
+-  const ops=step.ops||[];
+-  const op=ops[opIndex];
+-  if(op&&op.cue&&typeof op.cue.sentenceId==='string')return op.cue.sentenceId;
+-  if(timeline&&Array.isArray(timeline.entries)){
+-    const entry=timeline.entries.find(e=>e.stepId===step.id&&e.opIndex===opIndex);
+-    if(entry)return entry.sentenceId;
+-  }
+-  const sents=step.sentences||[];
+-  return sents.length>0?sents[0].id:null;
+-}
+ function locateSentence(episodeId,sentenceId){
+-  const epIndex=HOST_EPISODES.findIndex(e=>e.episodeId===episodeId);
+-  if(epIndex<0)throw new Error('Unknown episode: '+episodeId);
+-  let stepOffset=0;
+-  for(let k=0;k<epIndex;k++)stepOffset+=(HOST_EPISODES[k].program.steps||[]).length;
+-  const ep=HOST_EPISODES[epIndex];
+-  if(sentenceId===null)return {epIndex,ep,stepIdx:stepOffset,sentIdx:-1};
+-  const epSteps=ep.program.steps||[];
+-  for(let i=0;i<epSteps.length;i++){
+-    const sents=epSteps[i].sentences||[];
+-    const sentIdx=sents.findIndex(s=>s.id===sentenceId);
+-    if(sentIdx>=0)return {epIndex,ep,stepIdx:stepOffset+i,sentIdx};
+-  }
+-  throw new Error('Unknown sentence: '+sentenceId);
++  const boundary=HOST_STATE.locateWhiteboardSentenceBoundary(HOST_EPISODES,episodeId,sentenceId);
++  if(!boundary)throw new Error('Unknown delivered episode or sentence');
++  return boundary;
+ }
+ async function loadEpisodes(episodes){
+   HOST_EPISODES=episodes.slice();
+@@ -729,57 +710,94 @@
+   }
+   const last=episodes[episodes.length-1];
+   S={entry:{id:last.episodeId,title:last.program.title},question:last.program.title,steps,atStep,cont:atStep>0};
+-  await prepareBoard();
++  await reconstructPrefix(locateSentence(last.episodeId,null),false);
++  $('#stitle').textContent=atStep?tr(`Board shown up to step ${atStep}; the continuation plays next`,`已显示前 ${atStep} 步的白板，接下来播放续讲`):'';
++  $('#say').textContent='';
+   return {episodeIds:episodes.map(e=>e.episodeId),height:BOARD_HEIGHT};
+ }
+-async function seekTo(episodeId,sentenceId){
+-  if(!S)throw new Error('No episodes loaded');
+-  const loc=locateSentence(episodeId,sentenceId);
+-  HOST_CLOCK?.clock.reset(episodeId);
++// Stage in attached hidden SVG groups, since text and path measurement need a live SVG.
++// A seek keeps the previous frame visible. A replacement delivery hides it immediately.
++async function reconstructPrefix(boundary,keepPrevious){
++  if(RECONSTRUCTING)throw new Error('Board reconstruction is already running');
++  const previousLayer=layer,previousDefs=defs,previousObjects=objs,hit=$('#hit');
++  const hitVisibility=hit.getAttribute('visibility');
++  const previousInstant=INSTANT;
++  RECONSTRUCTING=keepPrevious
++    ? {state:getState(),svg:boardSVG(),objs}
++    : {state:{script:null,atStep:0,midStep:false,objects:[]},svg:'',objs:new Map()};
++  if(!keepPrevious)previousLayer.setAttribute('visibility','hidden');
++  hit.setAttribute('visibility','hidden');
++  layer=mk('g',{visibility:'hidden','aria-hidden':'true'},null);
++  defs=mk('defs',{},null);
++  previousLayer.after(layer);
++  previousDefs.after(defs);
++  objs=new Map();
+   resetBoard();
+   cursor=0;
+   DRAWN_STEP=-1;
+   DRAWN_OPS.clear();
+   const tok=TOKEN;
+   INSTANT=true;
++  let committed=false;
+   try{
+-    for(let i=0;i<loc.stepIdx;i++)for(const op of S.steps[i].ops||[])await doOp(op,i+1,tok);
+-    cursor=loc.stepIdx;
+-    if(sentenceId!==null&&loc.sentIdx>0){
+-      DRAWN_STEP=loc.stepIdx;
+-      const st=S.steps[loc.stepIdx],sents=st.sentences||[],ops=st.ops||[];
+-      for(let oi=0;oi<ops.length;oi++){
+-        const sid=opSentenceId(st,oi,loc.ep.timeline);
+-        const pos=sents.findIndex(s=>s.id===sid);
+-        if(pos>=0&&pos<loc.sentIdx){await doOp(ops[oi],loc.stepIdx+1,tok);DRAWN_OPS.add(oi);}
++    for(let i=0;i<boundary.stepIndex;i++)for(const op of S.steps[i].ops||[])await doOp(op,i+1,tok);
++    cursor=boundary.stepIndex;
++    if(boundary.prefixOpIndices.length){
++      DRAWN_STEP=boundary.stepIndex;
++      const ops=S.steps[boundary.stepIndex].ops;
++      for(const index of boundary.prefixOpIndices){
++        await doOp(ops[index],boundary.stepIndex+1,tok);
++        DRAWN_OPS.add(index);
+       }
+     }
+-  }finally{INSTANT=false;}
++    if(tok!==TOKEN)throw CANCEL;
++    previousLayer.remove();previousDefs.remove();
++    layer.id='layer';defs.id='defs';
++    layer.removeAttribute('visibility');layer.removeAttribute('aria-hidden');
++    committed=true;
++  }finally{
++    if(!committed){
++      layer.remove();defs.remove();
++      layer=previousLayer;defs=previousDefs;objs=previousObjects;
++      // A partially replayed board and its widget state are never observable.
++      resetBoard();cursor=0;DRAWN_STEP=-1;DRAWN_OPS.clear();
++      previousLayer.removeAttribute('visibility');
++    }
++    if(hitVisibility===null)hit.removeAttribute('visibility');else hit.setAttribute('visibility',hitVisibility);
++    INSTANT=previousInstant;
++    RECONSTRUCTING=null;
++  }
+   renderChips();syncBtn();
++}
++async function seekTo(episodeId,sentenceId){
++  if(!S)throw new Error('No episodes loaded');
++  const boundary=locateSentence(episodeId,sentenceId);
++  HOST_CLOCK?.clock.reset(episodeId);
++  await reconstructPrefix(boundary,true);
+   return {height:BOARD_HEIGHT};
+ }
+ async function playSentence(episodeId,sentenceId,reducedMotion){
+   if(!S)throw new Error('No episodes loaded');
+   const loc=locateSentence(episodeId,sentenceId);
+-  const st=S.steps[loc.stepIdx],sents=st.sentences||[],ops=st.ops||[];
+-  if(DRAWN_STEP!==loc.stepIdx){DRAWN_STEP=loc.stepIdx;DRAWN_OPS.clear();}
++  const st=S.steps[loc.stepIndex],sents=st.sentences||[],ops=st.ops||[];
++  if(DRAWN_STEP!==loc.stepIndex){DRAWN_STEP=loc.stepIndex;DRAWN_OPS.clear();}
+   const tok=TOKEN,prevInstant=INSTANT,pending=[];
+   inStep=true;
+   if(reducedMotion||REDUCED_MOTION)INSTANT=true;
+   try{
+     for(let oi=0;oi<ops.length;oi++){
+       if(DRAWN_OPS.has(oi))continue;
+-      if(opSentenceId(st,oi,loc.ep.timeline)===sentenceId){
++      if(HOST_STATE.whiteboardOpSentenceId(st,oi,loc.episode.timeline)===sentenceId){
+         const window=!CAP&&HOST_CLOCK?.clock.getOpWindow(episodeId,st.id,oi);
+         if(window&&window.sentenceId===sentenceId){
+           const op=ops[oi];
+           await HOST_CLOCK.clock.waitUntil(window.startMs,()=>tok!==TOKEN,CANCEL,frame);
+           DRAWN_OPS.add(oi);
+           if(INSTANT){
+-            await doOp(op,loc.stepIdx+1,tok);
++            await doOp(op,loc.stepIndex+1,tok);
+           }else{
+             const timing=HOST_CLOCK.scale(window,HOST_CLOCK.estimate(op),speed);
+-            const drawing=doOp(op,loc.stepIdx+1,tok,timing);
++            const drawing=doOp(op,loc.stepIndex+1,tok,timing);
+             // Attach a handler now while the loop waits for other start times.
+             void drawing.catch(()=>{});
+             pending.push(drawing);
+@@ -787,13 +805,13 @@
+           continue;
+         }
+         DRAWN_OPS.add(oi);
+-        await doOp(ops[oi],loc.stepIdx+1,tok);
++        await doOp(ops[oi],loc.stepIndex+1,tok);
+       }
+     }
+     if(pending.length)await Promise.all(pending);
+     if(tok!==TOKEN)throw CANCEL;
+-    if(loc.sentIdx===sents.length-1){
+-      cursor=Math.max(cursor,loc.stepIdx+1);
++    if(loc.sentenceIndex===sents.length-1){
++      cursor=Math.max(cursor,loc.stepIndex+1);
+       DRAWN_OPS.clear();DRAWN_STEP=-1;
+     }
+   }finally{INSTANT=prevInstant;inStep=false;}
+@@ -817,13 +835,13 @@
+   return getState();
+ }
+ function collectEvidence(episodeId){
+-  const epIndex=HOST_EPISODES.findIndex(e=>e.episodeId===episodeId);
+-  if(epIndex<0)throw new Error('Unknown episode: '+episodeId);
++  const delivered=HOST_STATE.deliveredWhiteboardEpisodePrefix(HOST_EPISODES,episodeId);
++  if(!delivered)throw new Error('Unknown episode: '+episodeId);
+   const allSteps=[];
+-  for(let idx=0;idx<=epIndex;idx++){
+-    const ep=HOST_EPISODES[idx],isPred=idx<epIndex;
++  for(const ep of delivered){
++    const isPred=ep.episodeId!==episodeId;
+     for(const st of ep.program.steps||[]){
+-      allSteps.push({...st,episodeId:ep.episodeId,src:isPred?'base':(epIndex>0?'cont':'main')});
++      allSteps.push({...st,episodeId:ep.episodeId,src:isPred?'base':(delivered.length>1?'cont':'main')});
+     }
+   }
+   const lint=lintSim(allSteps);
+@@ -893,7 +911,10 @@
+ document.body.classList.add('boardonly');$('#wrap').style.padding='0 28px 36px';
+ setLoading(false);
+ window.__ready=true;
+-window.__wb={loadEntry,lintAll,getState,loadSteps,boardSVG,prepareBoard,lintSim,loadEpisodes,seekTo,playSentence,stepTo,collectEvidence,
++window.__wb={loadEntry,lintAll,loadSteps,prepareBoard,lintSim,loadEpisodes,seekTo,playSentence,stepTo,collectEvidence,
++  getState:()=>RECONSTRUCTING?RECONSTRUCTING.state:getState(),
++  boardSVG:(cap)=>RECONSTRUCTING?RECONSTRUCTING.svg:boardSVG(cap),
++  setStateDriver:(driver)=>{HOST_STATE=driver;},
+   setClockDriver:(clock,scale,estimate)=>{HOST_CLOCK={clock,scale,estimate};},
+   syncClock:(episodeId,episodeTimeMs)=>{HOST_CLOCK?.clock.sync(episodeId,episodeTimeMs);},
+   cancelPlayback:()=>{TOKEN++;HOST_CLOCK?.clock.reset();},
+@@ -903,12 +924,13 @@
+   setView:(top,height)=>{VIEW_BAND={top,height};},
+   getBoardHeight:()=>BOARD_HEIGHT,
+   onWidgetEvent:(cb)=>{_widgetEventListener=cb;},
+-  get S(){return S;},objs,finishNow:()=>$('#finish').click(),
++  get S(){return S;},get objs(){return RECONSTRUCTING?RECONSTRUCTING.objs:objs;},finishNow:()=>$('#finish').click(),
+   lintRuns,renderRuns,renderFromFile,lintToFile,loadRun,finishBoard,saveFile,captureRun,lessonSnapshots,
+   get view(){return {...VIEW_BAND};},get reducedMotion(){return REDUCED_MOTION;},
+   get error(){return LOAD_ERROR;},get playback(){return {cursor,paused,running:runningFlag,speed};},get ready(){return !!window.__ready;}};
+ </script>
+ <script src="kafuo-clock.js"></script>
++<script src="kafuo-state.js"></script>
+ <script src="kafuo-bridge.js"></script>
+ </body>
+ </html>
