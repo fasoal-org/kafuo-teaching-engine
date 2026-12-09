@@ -51,11 +51,14 @@ export function authorizedWhiteboardPdfExport({
       !projected ||
       projected.episodeId !== original.episodeId ||
       (id !== sceneId && projected.steps.length !== original.steps.length) ||
-      projected.steps.some(
-        (step, index) =>
-          step.id !== original.steps[index]?.id ||
-          step.ops.some(({ op }) => op === 'widget' || op === 'image'),
-      )
+      projected.steps.some((step, index) => {
+        const authored = original.steps[index];
+        return (
+          step.id !== authored?.id ||
+          authored.ops.some(({ op }) => op === 'widget') ||
+          step.ops.some(({ op }) => op === 'widget' || op === 'image')
+        );
+      })
     )
       return null;
     episodes.push({ episodeId: projected.episodeId, program: projected });

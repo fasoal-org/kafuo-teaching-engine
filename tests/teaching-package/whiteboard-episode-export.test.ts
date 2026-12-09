@@ -5,7 +5,10 @@ import {
   WHITEBOARD_EPISODE_CAPABILITY,
   whiteboardRuntimeCapability,
 } from '@/lib/delivery/whiteboard-episode-capability';
-import { authorizedWhiteboardStateExport } from '@/lib/server/teaching-package/whiteboard-episode/export';
+import {
+  authorizedWhiteboardPdfExport,
+  authorizedWhiteboardStateExport,
+} from '@/lib/server/teaching-package/whiteboard-episode/export';
 import { projectWhiteboardEpisodeForLearner } from '@/lib/server/teaching-package/whiteboard-episode/learner-projection';
 import { whiteboardEvidenceInput } from '@/lib/server/teaching-package/whiteboard-episode/rendered-evidence';
 import { makeScene } from '@/lib/types/stage';
@@ -159,5 +162,22 @@ describe('WB-DL03 authorized native state export', () => {
     const swapped = fixture();
     swapped.evidence.snapshots.reverse();
     expect(authorizedWhiteboardStateExport(swapped)).toBeNull();
+  });
+});
+
+describe('WB-DL03 PDF export projection', () => {
+  it('binds the visible replay to the runtime and revision and refuses visible widgets', () => {
+    const input = fixture();
+    const first = authorizedWhiteboardPdfExport({ ...input, stageRevision: 1 });
+    const revised = authorizedWhiteboardPdfExport({ ...input, stageRevision: 2 });
+    expect(first?.stepIds).toEqual(['step-one']);
+    expect(first?.runtimeSha256).toBe(runtimeSha256);
+    expect(first?.exportDigest).not.toBe(revised?.exportDigest);
+    expect(JSON.stringify(first)).not.toMatch(
+      /GUIDE_SECRET|LATER_INK|ARBITRARY_CAPTURE_COPY|WIDGET_SECRET/,
+    );
+    const visible = input.programs.get('current')!.steps[0]!;
+    visible.ops.push({ op: 'widget', id: 'widget', kind: 'supply-demand' });
+    expect(authorizedWhiteboardPdfExport({ ...input, stageRevision: 1 })).toBeNull();
   });
 });
