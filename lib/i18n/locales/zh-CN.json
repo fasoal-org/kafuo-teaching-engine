@@ -954,6 +954,17 @@
     }
   },
   "whiteboard": {
+    "episodeTitle": "教学白板",
+    "episodeLoading": "正在加载白板…",
+    "episodeUnavailable": "白板不可用。",
+    "episodeAudioUnavailable": "讲解录音不可用。",
+    "episodeEmpty": "本段没有白板内容。",
+    "episodePlay": "播放",
+    "episodePause": "暂停",
+    "episodeNext": "下一步",
+    "episodeRestart": "重新开始",
+    "episodeFinish": "查看完成的白板",
+    "episodeAuto": "自动继续",
     "title": "互动白板",
     "open": "打开白板",
     "clear": "清空白板",

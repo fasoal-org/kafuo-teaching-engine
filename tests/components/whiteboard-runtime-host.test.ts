@@ -1,0 +1,221 @@
+import { createHash } from 'node:crypto';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  verifyWhiteboardRuntimeArtifact,
+  whiteboardRuntimeReply,
+  WHITEBOARD_IFRAME_SANDBOX,
+} from '@/components/scene-renderers/WhiteboardRuntimeHost';
+import {
+  createWhiteboardWebPlayer,
+  validateWhiteboardWebRun,
+  type WhiteboardWebAudio,
+  type WhiteboardWebNarrationRun,
+} from '@/lib/playback/whiteboard-episode-bridge';
+import {
+  whiteboardRuntimeMessage,
+  type WhiteboardBridgeEpisode,
+  type WhiteboardHostMessage,
+} from '@/packages/@openmaic/whiteboard-runtime/src/host-protocol';
+
+const timeline = {
+  entries: [
+    { kind: 'op' as const, stepId: 'first', opIndex: 0, sentenceId: 'a', startMs: 20, endMs: 80 },
+    { kind: 'op' as const, stepId: 'next', opIndex: 0, sentenceId: 'b', startMs: 110, endMs: 180 },
+  ],
+};
+const episode: WhiteboardBridgeEpisode = {
+  episodeId: 'ep',
+  program: {
+    episodeId: 'ep',
+    title: 'Preview',
+    lang: 'en',
+    steps: [
+      ['first', 'a'],
+      ['next', 'b'],
+    ].map(([id, sentenceId]) => ({
+      id: id!,
+      title: id!,
+      say: sentenceId!,
+      sentences: [{ id: sentenceId!, text: sentenceId! }],
+      ops: [{ op: 'line', id: 'line-' + id, x1: 10, y1: 20, x2: 40, y2: 20 }],
+    })),
+  },
+  timeline,
+};
+const run: WhiteboardWebNarrationRun = {
+  audioId: 'authorized-audio',
+  timeline,
+  windows: [
+    { sentenceId: 'a', startMs: 0, endMs: 100 },
+    { sentenceId: 'b', startMs: 100, endMs: 200 },
+  ],
+  canFinish: true,
+};
+
+function harness(canFinish = true) {
+  let media = 0;
+  let playing = false;
+  const sent: WhiteboardHostMessage[] = [];
+  const onAudioFailure = vi.fn();
+  const audio: WhiteboardWebAudio = {
+    play: vi.fn(async () => {
+      playing = true;
+      return true;
+    }),
+    onEnded: vi.fn(),
+    seek: vi.fn((at) => {
+      media = at;
+      return true;
+    }),
+    pause: vi.fn(() => {
+      playing = false;
+    }),
+    resume: vi.fn(() => {
+      playing = true;
+    }),
+    stop: vi.fn(() => {
+      playing = false;
+      media = 0;
+    }),
+    isPlaying: () => playing,
+    getCurrentTime: () => media,
+  };
+  const player = createWhiteboardWebPlayer({
+    audio,
+    episode,
+    run: { ...run, canFinish },
+    send: (message) => sent.push(message),
+    onPlayback: vi.fn(),
+    onAudioFailure,
+  });
+  return {
+    player,
+    sent,
+    audio,
+    onAudioFailure,
+    mediaAt: (at: number) => {
+      media = at;
+    },
+  };
+}
+
+afterEach(() => vi.useRealTimers());
+
+describe('whiteboard Web transport', () => {
+  it('verifies canonical bytes before adding its no-network iframe policy', async () => {
+    const html = '<!DOCTYPE html>\n<html><head></head><body></body></html>';
+    const sha256 = createHash('sha256').update(html).digest('hex');
+    const protectedHtml = await verifyWhiteboardRuntimeArtifact({ html, sha256 });
+    expect(protectedHtml).toContain("connect-src 'none'");
+    expect(protectedHtml).toContain('font-src data:');
+    expect(protectedHtml.replace(/<meta [^>]+>/, '')).toBe(html);
+    expect(WHITEBOARD_IFRAME_SANDBOX).toBe('allow-scripts');
+    await expect(verifyWhiteboardRuntimeArtifact({ html: html + 'x', sha256 })).rejects.toThrow(
+      'artifact mismatch',
+    );
+  });
+
+  it('requires the owning opaque-origin iframe and a valid runtime message', () => {
+    const frame = {} as Window;
+    const ready = whiteboardRuntimeMessage('ready', {});
+    expect(whiteboardRuntimeReply(frame, { source: frame, origin: 'null', data: ready })).toEqual(
+      ready,
+    );
+    expect(
+      whiteboardRuntimeReply(frame, { source: {} as Window, origin: 'null', data: ready }),
+    ).toBeNull();
+    expect(
+      whiteboardRuntimeReply(frame, { source: frame, origin: 'https://host', data: ready }),
+    ).toBeNull();
+    expect(
+      whiteboardRuntimeReply(frame, { source: frame, origin: 'null', data: { ...ready, v: 3 } }),
+    ).toBeNull();
+  });
+});
+
+describe('authorized episode playback', () => {
+  it('refuses a run that is missing a delivered sentence or misaligns a drawing', () => {
+    expect(validateWhiteboardWebRun(episode, run)).toBe(true);
+    expect(validateWhiteboardWebRun(episode, { ...run, windows: run.windows.slice(0, 1) })).toBe(
+      false,
+    );
+    expect(
+      validateWhiteboardWebRun(episode, {
+        ...run,
+        windows: [{ sentenceId: 'a', startMs: 30, endMs: 100 }, run.windows[1]!],
+      }),
+    ).toBe(false);
+  });
+
+  it('uses the audio clock for play, pause, resume, next and restart', async () => {
+    vi.useFakeTimers();
+    const { player, sent, audio } = harness();
+    player.playPause();
+    await Promise.resolve();
+    expect(sent).toContainEqual(expect.objectContaining({ kind: 'sentence', sentenceId: 'a' }));
+    player.playPause();
+    expect(player.mode).toBe('paused');
+    expect(sent.at(-1)).toMatchObject({ kind: 'pause' });
+    player.playPause();
+    expect(player.mode).toBe('playing');
+    expect(audio.resume).toHaveBeenCalledOnce();
+    player.next();
+    await Promise.resolve();
+    expect(sent).toContainEqual(expect.objectContaining({ kind: 'seek', sentenceId: 'b' }));
+    expect(sent.at(-1)).toMatchObject({ kind: 'sentence', sentenceId: 'b', episodeTimeMs: 100 });
+    player.restart();
+    await Promise.resolve();
+    expect(sent.at(-1)).toMatchObject({ kind: 'sentence', sentenceId: 'a' });
+    player.destroy();
+  });
+
+  it('pauses before drawing the next step in manual mode and leaves finish fenced', async () => {
+    vi.useFakeTimers();
+    const { player, sent, mediaAt } = harness(false);
+    player.setAuto(false);
+    player.playPause();
+    await Promise.resolve();
+    mediaAt(100);
+    vi.advanceTimersByTime(50);
+    expect(player.mode).toBe('paused');
+    expect(sent).not.toContainEqual(expect.objectContaining({ kind: 'sentence', sentenceId: 'b' }));
+    player.finish();
+    expect(player.mode).toBe('paused');
+    player.destroy();
+  });
+
+  it('finishes only the authorized run and restores reduced motion after its final paint', () => {
+    const { player, sent, audio } = harness();
+    player.finish();
+    expect(player.mode).toBe('finished');
+    expect(sent).toEqual([
+      expect.objectContaining({ kind: 'pause' }),
+      expect.objectContaining({ kind: 'seek', sentenceId: null }),
+      expect.objectContaining({ kind: 'motion', reduced: true }),
+      expect.objectContaining({ kind: 'resume' }),
+      expect.objectContaining({ kind: 'sentence', sentenceId: 'a', episodeTimeMs: 100 }),
+      expect.objectContaining({ kind: 'sentence', sentenceId: 'b', episodeTimeMs: 200 }),
+    ]);
+    expect(audio.play).not.toHaveBeenCalled();
+    player.painted('a');
+    expect(sent.at(-1)).toMatchObject({ kind: 'sentence', sentenceId: 'b' });
+    player.painted('b');
+    expect(sent.at(-1)).toMatchObject({ kind: 'motion', reduced: false });
+    player.destroy();
+  });
+
+  it('keeps narrating without a board transport and fences late audio starts', async () => {
+    const { player, sent, audio } = harness();
+    let finishOpening: (started: boolean) => void = () => {};
+    vi.mocked(audio.play).mockReturnValueOnce(
+      new Promise((resolve) => {
+        finishOpening = resolve;
+      }),
+    );
+    player.playPause();
+    player.destroy();
+    finishOpening(true);
+    await Promise.resolve();
+    expect(sent.map(({ kind }) => kind)).toEqual(['pause', 'seek', 'pause']);
+  });
+});

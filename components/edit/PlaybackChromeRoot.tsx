@@ -25,6 +25,12 @@ import { ActivityPanel } from '@/components/scene-renderers/activity-panel';
 import { authoredRecheckIdOf } from '@/lib/interaction/activity';
 import { AuthoredPausePanel } from '@/components/scene-renderers/authored-pause-panel';
 import { HeldScenePanel } from '@/components/scene-renderers/held-scene-panel';
+import { WhiteboardEpisodePlaybackContext } from '@/components/scene-renderers/whiteboard-episode-renderer';
+import type {
+  WhiteboardWebNarrationRun,
+  WhiteboardWebPlayer,
+  WhiteboardWebRuntimeArtifact,
+} from '@/lib/playback/whiteboard-episode-bridge';
 import {
   isLearnerDeliveryStage,
   lectureBoardRuntimeFor,
@@ -165,6 +171,11 @@ interface PlaybackChromeRootProps {
   readonly hideHeaderGlobalControls?: boolean;
   readonly hideHeaderCourseActions?: boolean;
   readonly onInteractivePickerChange?: (state: PlaybackInteractivePickerState | null) => void;
+  /** Supplied only by the trusted preview/bootstrap owner, outside the stored Scene. */
+  readonly whiteboardPreview?: {
+    readonly artifact?: WhiteboardWebRuntimeArtifact;
+    readonly runForScene: (sceneId: string) => WhiteboardWebNarrationRun | undefined;
+  };
 }
 
 /**
@@ -187,6 +198,7 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
       hideHeaderGlobalControls,
       hideHeaderCourseActions,
       onInteractivePickerChange,
+      whiteboardPreview,
     },
     ref,
   ) {
@@ -261,6 +273,12 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
     // solution"; its activity outcomes go to the backend. Every other viewer: unchanged.
     const learnerStageId = stage?.id ?? currentScene?.stageId ?? '';
     const learnerDelivery = learnerStageId !== '' && isLearnerDeliveryStage(learnerStageId);
+    const nativeRun =
+      currentScene?.type === 'whiteboard-episode' && !learnerDelivery
+        ? whiteboardPreview?.runForScene(currentScene.id)
+        : undefined;
+    const nativePlayerRef = useRef<WhiteboardWebPlayer | null>(null);
+    const [nativeAudio] = useState(createAudioPlayer);
     // GTP fix-plan V1.1 B-review minor 5: the ended pauses survive a reload resume (the tab's
     // session storage, per Stage); a scene whose kept narration ended counts as ended too.
     const pauseStageIdRef = useRef(learnerStageId);
@@ -801,6 +819,7 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
       ref,
       () => ({
         teardown: async () => {
+          nativePlayerRef.current?.destroy();
           await chatAreaRef.current?.endActiveSession();
           if (discussionAbortRef.current) {
             discussionAbortRef.current.abort();
@@ -1020,6 +1039,7 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
         // handoff `currentScene` is null while a pending auto-start legitimately
         // waits for the next generated scene to materialize.
         const hasPlayableActions =
+          !nativeRun &&
           !!currentScene?.actions &&
           (currentScene.actions.length > 0 || currentScene.type === 'slide');
         if (!currentScene || !hasPlayableActions) {
@@ -1029,6 +1049,10 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
           engineRef.current = null;
           setEngineMode('idle');
           activeSceneIdRef.current = currentSceneId;
+          if (nativeRun && autoStartRef.current) {
+            autoStartRef.current = false;
+            nativePlayerRef.current?.restart();
+          }
 
           return;
         }
@@ -1369,7 +1393,7 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
         cancelled = true;
       };
       // eslint-disable-next-line react-hooks/exhaustive-deps -- Only re-run when scene changes, functions are stable refs
-    }, [currentScene]);
+    }, [currentScene, nativeRun]);
 
     // Cleanup on unmount
     useEffect(() => {
@@ -1386,6 +1410,7 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
           engineRef.current.stop();
         }
         audioPlayer.destroy();
+        nativeAudio.destroy();
         if (discussionAbortRef.current) {
           discussionAbortRef.current.abort();
         }
@@ -1399,24 +1424,27 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
     // Sync mute state from settings store to audioPlayer
     useEffect(() => {
       audioPlayerRef.current.setMuted(ttsMuted);
-    }, [ttsMuted]);
+      nativeAudio.setMuted(ttsMuted);
+    }, [nativeAudio, ttsMuted]);
 
     // Sync volume from settings store to audioPlayer
     const ttsVolume = useSettingsStore((s) => s.ttsVolume);
     useEffect(() => {
       if (!ttsMuted) {
         audioPlayerRef.current.setVolume(ttsVolume);
+        nativeAudio.setVolume(ttsVolume);
       }
-    }, [ttsVolume, ttsMuted]);
+    }, [nativeAudio, ttsVolume, ttsMuted]);
 
     // Sync playback speed to audio player (for live-updating current audio)
     const playbackSpeed = useSettingsStore((s) => s.playbackSpeed);
     useEffect(() => {
       audioPlayerRef.current.setPlaybackRate(playbackSpeed);
+      nativeAudio.setPlaybackRate(playbackSpeed);
       // GTP V1.1 E2: running effect caps, reading timers and landing drawings follow the
       // new speed in media time (also while paused).
       engineRef.current?.setPlaybackSpeed(playbackSpeed || 1);
-    }, [playbackSpeed]);
+    }, [nativeAudio, playbackSpeed]);
 
     /**
      * Handle discussion SSE — POST /api/chat and push events to engine
@@ -1539,6 +1567,10 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
 
     // play/pause toggle
     const handlePlayPause = useCallback(async () => {
+      if (nativePlayerRef.current) {
+        nativePlayerRef.current.playPause();
+        return;
+      }
       const engine = engineRef.current;
       if (!engine) return;
 
@@ -1986,7 +2018,7 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
       return `calc(100% - ${headerHeight + roundtableHeight}px)`;
     })();
 
-    return (
+    const playbackChrome = (
       <div
         ref={stageRef}
         className={cn(
@@ -2327,6 +2359,7 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
                     }
                   }
                   // Also pause playback engine
+                  nativePlayerRef.current?.pause();
                   if (engineRef.current && (engineMode === 'playing' || engineMode === 'live')) {
                     engineRef.current.pause();
                   }
@@ -2507,6 +2540,27 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
           </AlertDialogContent>
         </AlertDialog>
       </div>
+    );
+    if (!nativeRun) return playbackChrome;
+    return (
+      <WhiteboardEpisodePlaybackContext.Provider
+        value={{
+          artifact: whiteboardPreview?.artifact,
+          run: nativeRun,
+          audio: nativeAudio,
+          rate: playbackSpeed || 1,
+          register: (player) => {
+            nativePlayerRef.current = player;
+          },
+          onPlayback: (nativeMode) => {
+            setEngineMode(nativeMode === 'finished' ? 'idle' : nativeMode);
+            setPlaybackCompleted(nativeMode === 'finished');
+          },
+          onSpeech: setLectureSpeech,
+        }}
+      >
+        {playbackChrome}
+      </WhiteboardEpisodePlaybackContext.Provider>
     );
   },
 );

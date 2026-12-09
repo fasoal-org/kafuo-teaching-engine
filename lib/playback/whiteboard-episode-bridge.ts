@@ -21,6 +21,7 @@
 import {
   parseWhiteboardHostMessage,
   whiteboardHostMessage,
+  type WhiteboardBridgeEpisode,
   type WhiteboardHostMessage,
 } from '@/packages/@openmaic/whiteboard-runtime/src/host-protocol';
 
@@ -535,3 +536,283 @@ export function createWhiteboardTimingProbe(readMediaTimeMs: () => number): Whit
     },
   };
 }
+
+/** Only the trusted caller of the Web player supplies this artifact. */
+export interface WhiteboardWebRuntimeArtifact {
+  readonly html: string;
+  readonly sha256: string;
+}
+
+export interface WhiteboardWebSentenceWindow {
+  readonly sentenceId: string;
+  readonly startMs: number;
+  readonly endMs: number;
+}
+
+/** An already authorized narration run. Its last boundary may lead to a hold. */
+export interface WhiteboardWebNarrationRun {
+  readonly audioId: string;
+  readonly timeline: NonNullable<WhiteboardBridgeEpisode['timeline']>;
+  readonly windows: readonly WhiteboardWebSentenceWindow[];
+  readonly canFinish: boolean;
+}
+
+export interface WhiteboardWebPlayerOptions {
+  readonly episode: WhiteboardBridgeEpisode;
+  readonly run: WhiteboardWebNarrationRun;
+  readonly audio: WhiteboardWebAudio;
+  readonly send: (message: WhiteboardHostMessage) => void;
+  readonly onPlayback: (mode: WhiteboardWebPlaybackMode) => void;
+  readonly onSentence?: (sentenceId: string, text: string) => void;
+  readonly onAudioFailure: () => void;
+}
+
+export interface WhiteboardWebAudio extends WhiteboardClockSource {
+  play(audioId: string): Promise<boolean>;
+  onEnded(callback: () => void): void;
+  seek(timeMs: number): boolean;
+  pause(): void;
+  resume(): void;
+  stop(): void;
+}
+
+export type WhiteboardWebPlaybackMode = 'idle' | 'playing' | 'paused' | 'finished';
+
+/** Validate exact episode/sentence identity and authored order before giving a document media. */
+export function validateWhiteboardWebRun(
+  episode: WhiteboardBridgeEpisode,
+  run: WhiteboardWebNarrationRun,
+): boolean {
+  if (!run.audioId || !run.windows.length || !episode.timeline) return false;
+  const sentences = episode.program.steps.flatMap(({ sentences }) => sentences);
+  if (episode.program.steps.some(({ sentences, ops }) => !sentences.length && ops.length > 0)) {
+    // C3 v1 has no forward command for a drawing in a silent step.
+    return false;
+  }
+  const byId = new Map(run.windows.map((window) => [window.sentenceId, window]));
+  if (
+    byId.size !== sentences.length ||
+    run.windows.length !== sentences.length ||
+    (episode.timeline.episodeId !== undefined && episode.timeline.episodeId !== episode.episodeId)
+  ) {
+    return false;
+  }
+  let previousEnd = 0;
+  for (const [index, window] of run.windows.entries()) {
+    if (
+      sentences[index]?.id !== window.sentenceId ||
+      !Number.isFinite(window.startMs) ||
+      !Number.isFinite(window.endMs) ||
+      window.startMs < previousEnd ||
+      window.endMs <= window.startMs
+    ) {
+      return false;
+    }
+    previousEnd = window.endMs;
+  }
+  return episode.timeline.entries.every((entry) => {
+    const window = byId.get(entry.sentenceId);
+    return window && entry.startMs >= window.startMs && entry.endMs <= window.endMs;
+  });
+}
+
+/** Playback is audio-led. Visual acknowledgments and failures never block narration. */
+export function createWhiteboardWebPlayer(options: WhiteboardWebPlayerOptions) {
+  const { audio, episode, run, send, onPlayback, onSentence, onAudioFailure } = options;
+  const clock = createWhiteboardClockBridge({ clock: audio, episodeId: episode.episodeId, send });
+  const sentences = new Map(
+    episode.program.steps.flatMap(({ sentences }) => sentences.map(({ id, text }) => [id, text])),
+  );
+  const stepOf = new Map(
+    episode.program.steps.flatMap(({ id, sentences }) => sentences.map((s) => [s.id, id])),
+  );
+  let mode: WhiteboardWebPlaybackMode = 'idle';
+  let generation = 0;
+  let active = false;
+  let disposed = false;
+  let nextIndex = 0;
+  let awaitingIndex = 0;
+  let lastPlayed = -1;
+  let playThrough = true;
+  let reduced = false;
+  let finishing: string | null = null;
+  let interval: ReturnType<typeof setInterval> | undefined;
+
+  const setMode = (next: WhiteboardWebPlaybackMode) => {
+    mode = next;
+    onPlayback(next);
+  };
+  const stopTicker = () => {
+    if (interval === undefined) return;
+    clearInterval(interval);
+    interval = undefined;
+  };
+  const stop = () => {
+    ++generation;
+    active = false;
+    stopTicker();
+    audio.stop();
+    clock.emitPause();
+  };
+  const emitDue = (mediaMs: number) => {
+    while (nextIndex < run.windows.length && run.windows[nextIndex]!.startMs <= mediaMs) {
+      const window = run.windows[nextIndex]!;
+      const previous = run.windows[lastPlayed];
+      if (
+        !playThrough &&
+        previous &&
+        stepOf.get(window.sentenceId) !== stepOf.get(previous.sentenceId)
+      ) {
+        audio.pause();
+        stopTicker();
+        clock.emitClock();
+        clock.emitPause();
+        awaitingIndex = nextIndex;
+        setMode('paused');
+        return;
+      }
+      lastPlayed = nextIndex++;
+      onSentence?.(window.sentenceId, sentences.get(window.sentenceId) ?? '');
+      clock.emitSentence(window.sentenceId, mediaMs);
+    }
+  };
+  const tick = () => {
+    if (mode !== 'playing' || !active || !audio.isPlaying()) return;
+    const reading = clock.emitClock();
+    if (reading) emitDue(reading.episodeTimeMs);
+  };
+  const start = async (index: number) => {
+    if (disposed || !run.windows[index]) return;
+    stop();
+    finishing = null;
+    const token = generation;
+    const window = run.windows[index]!;
+    nextIndex = index;
+    awaitingIndex = index;
+    lastPlayed = -1;
+    if (index === 0) clock.emitSeek(null);
+    else clock.emitSeek(window.sentenceId);
+    setMode('playing');
+    audio.onEnded(() => {
+      if (disposed || generation !== token) return;
+      // The decoded media clock may no longer be readable when ended fires.
+      const finalTime = audio.getCurrentTime();
+      if (finalTime > 0 && mode === 'playing') {
+        clock.emitClock();
+        emitDue(finalTime);
+      }
+      active = false;
+      stopTicker();
+      if (mode === 'playing') setMode('finished');
+    });
+    try {
+      const began = await audio.play(run.audioId);
+      if (disposed || generation !== token || mode !== 'playing') return;
+      if (!began || !audio.seek(window.startMs)) throw new Error('Audio unavailable');
+      active = true;
+      clock.emitResume();
+      clock.emitRate(audio.getPlaybackRate?.() ?? 1);
+      tick();
+      interval = setInterval(tick, WHITEBOARD_CLOCK_DEFAULT_INTERVAL_MS);
+    } catch {
+      if (disposed || generation !== token) return;
+      stop();
+      setMode('idle');
+      onAudioFailure();
+    }
+  };
+
+  return {
+    get mode() {
+      return mode;
+    },
+    playPause() {
+      if (disposed) return;
+      if (mode === 'playing') {
+        // An unresolved play is fenced just like a replaced scene.
+        if (!active) stop();
+        else {
+          audio.pause();
+          stopTicker();
+          clock.emitPause();
+        }
+        setMode('paused');
+      } else if (mode === 'paused' && active && awaitingIndex < nextIndex) {
+        audio.resume();
+        clock.emitResume();
+        setMode('playing');
+        interval = setInterval(tick, WHITEBOARD_CLOCK_DEFAULT_INTERVAL_MS);
+      } else {
+        void start(mode === 'paused' ? awaitingIndex : 0);
+      }
+    },
+    pause() {
+      if (mode === 'playing') this.playPause();
+    },
+    next() {
+      const current = mode === 'playing' ? Math.max(lastPlayed, awaitingIndex) : lastPlayed;
+      const currentStep = stepOf.get(run.windows[current]?.sentenceId ?? '');
+      const index = run.windows.findIndex(
+        (window, i) => i > current && stepOf.get(window.sentenceId) !== currentStep,
+      );
+      if (index >= 0) void start(index);
+    },
+    restart() {
+      void start(0);
+    },
+    setAuto(enabled: boolean) {
+      playThrough = enabled;
+    },
+    setReducedMotion(value: boolean) {
+      reduced = value;
+      if (!finishing) send(whiteboardHostMessage('motion', { reduced }));
+    },
+    setRate(rate: number) {
+      clock.emitRate(rate);
+    },
+    finish() {
+      if (disposed || !run.canFinish) return;
+      stop();
+      const finalWindow = run.windows.at(-1)!;
+      finishing = finalWindow.sentenceId;
+      clock.emitSeek(null);
+      send(whiteboardHostMessage('motion', { reduced: true }));
+      send(buildResumeMessage());
+      for (const window of run.windows) clock.emitSentence(window.sentenceId, window.endMs);
+      nextIndex = run.windows.length;
+      awaitingIndex = nextIndex;
+      lastPlayed = nextIndex - 1;
+      setMode('finished');
+    },
+    painted(sentenceId: string | null) {
+      if (finishing === null || finishing !== sentenceId) return;
+      finishing = null;
+      send(whiteboardHostMessage('motion', { reduced }));
+    },
+    reattachBoard() {
+      if (finishing !== null) {
+        this.finish();
+        return;
+      }
+      send(whiteboardHostMessage('motion', { reduced }));
+      clock.emitRate(audio.getPlaybackRate?.() ?? 1);
+      const last = run.windows[lastPlayed];
+      if (last) {
+        clock.emitSeek(last.sentenceId);
+        const mediaMs = mode === 'finished' ? last.endMs : clock.readClock().episodeTimeMs;
+        if (mode === 'playing') clock.emitResume();
+        else send(buildResumeMessage());
+        clock.emitSentence(last.sentenceId, Math.max(last.startMs, mediaMs));
+        if (mode !== 'playing') clock.emitPause();
+      }
+    },
+    destroy() {
+      if (disposed) return;
+      stop();
+      disposed = true;
+      clock.destroy();
+    },
+  };
+}
+
+export type WhiteboardWebPlayer = ReturnType<typeof createWhiteboardWebPlayer>;

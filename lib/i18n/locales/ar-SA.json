@@ -954,6 +954,17 @@
     }
   },
   "whiteboard": {
+    "episodeTitle": "سبورة الشرح",
+    "episodeLoading": "جارٍ تحميل السبورة…",
+    "episodeUnavailable": "السبورة غير متاحة.",
+    "episodeAudioUnavailable": "التسجيل الصوتي غير متاح.",
+    "episodeEmpty": "لا يوجد محتوى على السبورة في هذا الجزء.",
+    "episodePlay": "تشغيل",
+    "episodePause": "إيقاف مؤقت",
+    "episodeNext": "الخطوة التالية",
+    "episodeRestart": "البدء من جديد",
+    "episodeFinish": "عرض السبورة المكتملة",
+    "episodeAuto": "انتقال تلقائي",
     "title": "السبورة التفاعلية",
     "open": "فتح السبورة",
     "clear": "مسح السبورة",

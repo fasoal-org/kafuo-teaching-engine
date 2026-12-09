@@ -954,6 +954,17 @@
     }
   },
   "whiteboard": {
+    "episodeTitle": "Teaching whiteboard",
+    "episodeLoading": "Loading the whiteboard…",
+    "episodeUnavailable": "The whiteboard is unavailable.",
+    "episodeAudioUnavailable": "The narration is unavailable.",
+    "episodeEmpty": "This episode has no whiteboard content.",
+    "episodePlay": "Play",
+    "episodePause": "Pause",
+    "episodeNext": "Next step",
+    "episodeRestart": "Restart",
+    "episodeFinish": "Finished board",
+    "episodeAuto": "Auto-advance",
     "title": "Interactive Whiteboard",
     "open": "Open Whiteboard",
     "clear": "Clear Whiteboard",

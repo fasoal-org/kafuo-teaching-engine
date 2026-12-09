@@ -7,6 +7,7 @@ import { QuizView } from '../scene-renderers/quiz-view';
 import { BankQuizView } from '../scene-renderers/bank-quiz-view';
 import { InteractiveRenderer } from '../scene-renderers/interactive-renderer';
 import { PBLRenderer } from '../scene-renderers/pbl-renderer';
+import { WhiteboardEpisodeRenderer } from '../scene-renderers/whiteboard-episode-renderer';
 
 interface SceneRendererProps {
   readonly scene: Scene;
@@ -52,9 +53,7 @@ export function SceneRenderer({ scene, mode }: SceneRendererProps) {
         if (scene.content.type !== 'pbl') return <div>Invalid PBL content</div>;
         return <PBLRenderer content={scene.content} mode={mode} sceneId={scene.id} />;
       case 'whiteboard-episode':
-        // WB-C04: explicit until the runtime host renders a board program (WB-RT05). Reads
-        // nothing of the content, so a learner read's refusal marker shows the same.
-        return <div>Whiteboard episode playback is not yet supported</div>;
+        return <WhiteboardEpisodeRenderer key={scene.id} scene={scene} />;
       default:
         return <div>Unknown scene type</div>;
     }
