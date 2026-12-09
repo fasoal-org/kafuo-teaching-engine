@@ -31,6 +31,7 @@ export * from './table-direction.js';
 export * from './interactive.js';
 export * from './pbl.js';
 export * from './whiteboard-episode.js';
+export * from './whiteboard-timeline.js';
 export * from './action.js';
 export * from './board-metrics.js';
 export * from './board-connector.js';
