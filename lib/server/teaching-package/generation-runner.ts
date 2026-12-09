@@ -100,6 +100,7 @@ import { readCheckpointByAttemptId } from '@/lib/persistence/generation-checkpoi
 import { readAttemptById } from '@/lib/persistence/teaching-package';
 import { getOwnerScopedDocumentStore } from '@/lib/server/agent-runtime/owner-scoped-documents';
 import { TEACHING_PACKAGE_STAGE_OWNER } from '@/lib/server/teaching-package/owner';
+import { assertWhiteboardModelForMode } from '@/lib/server/teaching-package/development-visual-actions';
 import {
   essentialContentUnitIds,
   findUncoveredContentUnits,
@@ -508,12 +509,7 @@ async function runKafuoAttempt(
   resume: GenerationCheckpoint | null = null,
 ): Promise<void> {
   const teachingMode = resolvedTeachingModeOf(kafuo.teachingMode);
-  if (teachingMode === 'whiteboard' && !isDevelopmentTeachingModel(kafuo.teachingModel)) {
-    throw new TeachingPackageError(
-      'SCENE_RUNTIME_UNAVAILABLE',
-      'Whiteboard-Only generation requires the development Teaching Model',
-    );
-  }
+  assertWhiteboardModelForMode(teachingMode, kafuo.teachingModel);
   // Kafuo Release 1 defers generated games. The generate and resume routes
   // refuse a game-bearing flow first; re-asserted here so no path reaches
   // generation with one. A refusal fails the attempt with its own code.
