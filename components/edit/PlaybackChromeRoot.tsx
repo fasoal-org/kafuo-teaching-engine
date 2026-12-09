@@ -31,6 +31,7 @@ import type {
   WhiteboardWebPlayer,
   WhiteboardWebRuntimeArtifact,
 } from '@/lib/playback/whiteboard-episode-bridge';
+import type { WhiteboardBridgeEpisode } from '@/packages/@openmaic/whiteboard-runtime/src/host-protocol';
 import {
   isLearnerDeliveryStage,
   lectureBoardRuntimeFor,
@@ -175,6 +176,9 @@ interface PlaybackChromeRootProps {
   readonly whiteboardPreview?: {
     readonly artifact?: WhiteboardWebRuntimeArtifact;
     readonly runForScene: (sceneId: string) => WhiteboardWebNarrationRun | undefined;
+    readonly predecessorsForScene?: (
+      sceneId: string,
+    ) => readonly WhiteboardBridgeEpisode[] | undefined;
   };
 }
 
@@ -2547,6 +2551,9 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
         value={{
           artifact: whiteboardPreview?.artifact,
           run: nativeRun,
+          predecessors: currentScene
+            ? whiteboardPreview?.predecessorsForScene?.(currentScene.id)
+            : undefined,
           audio: nativeAudio,
           rate: playbackSpeed || 1,
           register: (player) => {

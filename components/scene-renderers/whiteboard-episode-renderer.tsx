@@ -36,6 +36,7 @@ export type WhiteboardEpisodeScene = Extract<Scene, { type: 'whiteboard-episode'
 export interface WhiteboardEpisodePlaybackContextValue {
   readonly artifact?: WhiteboardWebRuntimeArtifact;
   readonly run: WhiteboardWebNarrationRun | undefined;
+  readonly predecessors?: readonly WhiteboardBridgeEpisode[];
   readonly audio: WhiteboardWebAudio;
   readonly rate: number;
   readonly register: (player: WhiteboardWebPlayer | null) => void;
@@ -88,7 +89,7 @@ export function WhiteboardEpisodeRenderer({ scene }: { readonly scene: Whiteboar
   }
   return (
     <EpisodePlayer
-      key={scene.id}
+      key={scene.stageId}
       episode={episode}
       context={context}
       rtl={localeDirection(locale) === 'rtl'}
@@ -118,8 +119,11 @@ function EpisodePlayer({
   const reduced = useReducedMotion() === true;
   const { run, audio } = context;
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!run) return;
+    setAudioFailed(false);
+    setAuto(true);
+    setMode('idle');
     const controller = createWhiteboardWebPlayer({
       episode,
       run,
@@ -155,6 +159,7 @@ function EpisodePlayer({
           key={context.artifact.sha256}
           artifact={context.artifact}
           episode={episode}
+          predecessors={context.predecessors}
           onTransport={(send) => {
             transport.current = send;
           }}

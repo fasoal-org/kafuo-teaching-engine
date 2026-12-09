@@ -2,6 +2,8 @@ import { createHash } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   verifyWhiteboardRuntimeArtifact,
+  whiteboardLoadAcknowledged,
+  whiteboardPreviewLoad,
   whiteboardRuntimeReply,
   WHITEBOARD_IFRAME_SANDBOX,
 } from '@/components/scene-renderers/WhiteboardRuntimeHost';
@@ -102,6 +104,27 @@ function harness(canFinish = true) {
 afterEach(() => vi.useRealTimers());
 
 describe('whiteboard Web transport', () => {
+  it('accepts the exact acknowledged predecessor order and rejects partial or extra scopes', () => {
+    const prior = {
+      ...episode,
+      episodeId: 'prior',
+      program: { ...episode.program, episodeId: 'prior' },
+    };
+    const load = whiteboardPreviewLoad(episode, [prior])!;
+    expect(load.episodes).toEqual([prior, episode]);
+    expect(whiteboardLoadAcknowledged(load, ['prior', 'ep'])).toBe(true);
+    expect(whiteboardLoadAcknowledged(load, ['ep', 'prior'])).toBe(false);
+    expect(whiteboardLoadAcknowledged(load, ['ep'])).toBe(false);
+    expect(whiteboardLoadAcknowledged(load, ['prior', 'ep', 'later'])).toBe(false);
+  });
+
+  it('refuses a duplicate or malformed authorized predecessor without falling back to one episode', () => {
+    expect(whiteboardPreviewLoad(episode, [episode])).toBeNull();
+    expect(
+      whiteboardPreviewLoad(episode, [{ ...episode, episodeId: 'not-the-program-id' }]),
+    ).toBeNull();
+  });
+
   it('verifies canonical bytes before adding its no-network iframe policy', async () => {
     const html = '<!DOCTYPE html>\n<html><head></head><body></body></html>';
     const sha256 = createHash('sha256').update(html).digest('hex');

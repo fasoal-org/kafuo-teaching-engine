@@ -53,7 +53,7 @@ export function SceneRenderer({ scene, mode }: SceneRendererProps) {
         if (scene.content.type !== 'pbl') return <div>Invalid PBL content</div>;
         return <PBLRenderer content={scene.content} mode={mode} sceneId={scene.id} />;
       case 'whiteboard-episode':
-        return <WhiteboardEpisodeRenderer key={scene.id} scene={scene} />;
+        return <WhiteboardEpisodeRenderer key={scene.stageId} scene={scene} />;
       default:
         return <div>Unknown scene type</div>;
     }

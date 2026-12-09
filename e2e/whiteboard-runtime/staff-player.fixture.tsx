@@ -1,4 +1,4 @@
-import { createRoot } from 'react-dom/client';
+import { createRoot, type Root } from 'react-dom/client';
 import '@/lib/i18n/config';
 import { I18nProvider } from '@/lib/hooks/use-i18n';
 import {
@@ -11,6 +11,8 @@ import type {
   WhiteboardWebNarrationRun,
   WhiteboardWebRuntimeArtifact,
 } from '@/lib/playback/whiteboard-episode-bridge';
+import type { WhiteboardOp, WhiteboardProgram } from '@openmaic/dsl';
+import type { WhiteboardBridgeEpisode } from '@/packages/@openmaic/whiteboard-runtime/src/host-protocol';
 
 function wavFixture(durationMs: number): string {
   const rate = 8000;
@@ -94,8 +96,10 @@ const run: WhiteboardWebNarrationRun = {
 
 const media = new Audio(wavFixture(1500));
 media.muted = true;
+const playedAudioIds: string[] = [];
 const audio: WhiteboardWebAudio = {
-  async play() {
+  async play(audioId) {
+    playedAudioIds.push(audioId);
     await media.play();
     return true;
   },
@@ -121,8 +125,142 @@ const audio: WhiteboardWebAudio = {
   getPlaybackRate: () => media.playbackRate,
 };
 
+function preview(
+  root: Root,
+  artifact: WhiteboardWebRuntimeArtifact,
+  source: WhiteboardEpisodeScene,
+  narration: WhiteboardWebNarrationRun,
+  predecessors?: readonly WhiteboardBridgeEpisode[],
+) {
+  document.body.dataset.previewEpisode = source.content.program.episodeId;
+  root.render(
+    <I18nProvider>
+      <WhiteboardEpisodePlaybackContext.Provider
+        value={{
+          artifact,
+          run: narration,
+          predecessors,
+          audio,
+          rate: 1,
+          register: () => {},
+          onPlayback: (mode) => {
+            document.body.dataset.mode = mode;
+          },
+          onSpeech: (speech) => {
+            document.body.dataset.speech = speech;
+          },
+        }}
+      >
+        <WhiteboardEpisodeRenderer scene={source} />
+      </WhiteboardEpisodePlaybackContext.Provider>
+    </I18nProvider>,
+  );
+}
+
+function nativeEpisode(
+  episodeId: string,
+  authored: readonly { text: string; ops: WhiteboardOp[] }[],
+) {
+  const steps: WhiteboardProgram['steps'] = authored.map(({ text, ops }, index) => ({
+    id: episodeId + '-step-' + index,
+    title: text,
+    say: text,
+    sentences: [{ id: episodeId + '-sentence-' + index, text }],
+    ops,
+  }));
+  const program = { episodeId, lang: 'en', title: episodeId, steps };
+  const windows = steps.map((step, index) => ({
+    sentenceId: step.sentences[0]!.id,
+    startMs: 750 * index,
+    endMs: 750 * (index + 1),
+  }));
+  const narration: WhiteboardWebNarrationRun = {
+    audioId: 'local-' + episodeId,
+    windows,
+    canFinish: true,
+    timeline: {
+      entries: steps.flatMap(({ id, ops }, index) =>
+        ops.map((_, opIndex) => ({
+          kind: 'op' as const,
+          stepId: id,
+          opIndex,
+          sentenceId: windows[index]!.sentenceId,
+          startMs: windows[index]!.startMs + 80 + opIndex * 100,
+          endMs: windows[index]!.startMs + 150 + opIndex * 100,
+        })),
+      ),
+    },
+  };
+  const source: WhiteboardEpisodeScene = {
+    ...scene,
+    id: episodeId + '-scene',
+    stageId: 'continuous-preview',
+    content: { type: 'whiteboard-episode', formatVersion: 1, program },
+  };
+  return { source, narration, predecessor: { episodeId, program } };
+}
+
+const axis: WhiteboardOp = {
+  op: 'line',
+  id: 'axis',
+  x1: 100,
+  x2: 400,
+  y1: 100,
+  y2: 100,
+};
+const continuous = [
+  nativeEpisode('episode-1', [
+    {
+      text: 'Draw the axis and its temporary mark.',
+      ops: [axis, { ...axis, id: 'temporary', y1: 180, y2: 180 }],
+    },
+  ]),
+  nativeEpisode('episode-2', [
+    {
+      text: 'Keep the axis, remove the temporary mark and draw an example.',
+      ops: [
+        { op: 'refer', ids: ['axis'] },
+        { op: 'erase', ids: ['temporary'] },
+        { ...axis, id: 'example', y1: 240, y2: 240 },
+      ],
+    },
+  ]),
+  nativeEpisode('episode-3', [
+    {
+      text: 'Move the axis and refer to the example.',
+      ops: [
+        { op: 'refer', ids: ['axis', 'example'] },
+        { op: 'transform', target: 'axis', kind: 'geometric', dx: 80, dy: 20 },
+      ],
+    },
+    {
+      text: 'Clear the board and draw the final line.',
+      ops: [
+        { op: 'erase', all: true },
+        { ...axis, id: 'redrawn' },
+      ],
+    },
+  ]),
+];
+
 Object.assign(window, {
   fixtureMedia: media,
+  fixturePlayedAudio: playedAudioIds,
+  mountContinuousWhiteboardFixture(artifact: WhiteboardWebRuntimeArtifact, index: number) {
+    const root = createRoot(document.getElementById('fixture')!);
+    function select(next: number, stageId?: string) {
+      const { source, narration } = continuous[next]!;
+      preview(
+        root,
+        artifact,
+        stageId ? { ...source, stageId } : source,
+        narration,
+        continuous.slice(0, next).map((item) => item.predecessor),
+      );
+    }
+    Object.assign(window, { selectWhiteboardFixture: select });
+    select(index);
+  },
   mountWhiteboardFixture(artifact: WhiteboardWebRuntimeArtifact, fault?: 'digest' | 'raster') {
     const root = createRoot(document.getElementById('fixture')!);
     const source = structuredClone(scene);
@@ -137,26 +275,9 @@ Object.assign(window, {
         src: 'unreleased-raster',
       };
     }
-    root.render(
-      <I18nProvider>
-        <WhiteboardEpisodePlaybackContext.Provider
-          value={{
-            artifact,
-            run: { ...run, canFinish: fault === undefined },
-            audio,
-            rate: 1,
-            register: () => {},
-            onPlayback: (mode) => {
-              document.body.dataset.mode = mode;
-            },
-            onSpeech: (speech) => {
-              document.body.dataset.speech = speech;
-            },
-          }}
-        >
-          <WhiteboardEpisodeRenderer scene={source} />
-        </WhiteboardEpisodePlaybackContext.Provider>
-      </I18nProvider>,
-    );
+    Object.assign(window, {
+      recoverWhiteboardFixture: () => preview(root, artifact, scene, run),
+    });
+    preview(root, artifact, source, { ...run, canFinish: fault === undefined });
   },
 });

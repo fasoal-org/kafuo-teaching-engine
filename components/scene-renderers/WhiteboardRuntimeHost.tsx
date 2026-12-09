@@ -56,25 +56,65 @@ export function whiteboardRuntimeReply(
 interface WhiteboardRuntimeHostProps {
   readonly artifact: WhiteboardWebRuntimeArtifact;
   readonly episode: WhiteboardBridgeEpisode;
+  readonly predecessors?: readonly WhiteboardBridgeEpisode[];
   readonly onTransport: (transport: ((message: WhiteboardHostMessage) => void) | null) => void;
   readonly onLoaded: () => void;
   readonly onPainted: (sentenceId: string | null) => void;
 }
 
+type LoadMessage = Extract<WhiteboardHostMessage, { kind: 'load' }>;
+
+/** The trusted preview supplies earlier episodes in authored order. */
+export function whiteboardPreviewLoad(
+  episode: WhiteboardBridgeEpisode,
+  predecessors?: readonly WhiteboardBridgeEpisode[],
+): LoadMessage | null {
+  const load = parseWhiteboardHostMessage(
+    whiteboardHostMessage('load', { episodes: [...(predecessors ?? []), episode] }),
+  );
+  return load?.kind === 'load' ? load : null;
+}
+
+export function whiteboardLoadAcknowledged(load: LoadMessage, episodeIds: readonly string[]) {
+  return (
+    episodeIds.length === load.episodes.length &&
+    load.episodes.every(({ episodeId }, index) => episodeIds[index] === episodeId)
+  );
+}
+
+interface PreviewDelivery {
+  readonly load: LoadMessage;
+  readonly key: string;
+}
+
 export function WhiteboardRuntimeHost(props: WhiteboardRuntimeHostProps) {
-  const { artifact, episode } = props;
+  const { artifact, episode, predecessors } = props;
   const { t } = useI18n();
   const [html, setHtml] = useState<string | null>(null);
   const [phase, setPhase] = useState<'loading' | 'ready' | 'failed'>('loading');
-  const load = useMemo(
-    () => parseWhiteboardHostMessage(whiteboardHostMessage('load', { episodes: [episode] })),
-    [episode],
-  );
+  const [frameRevision, setFrameRevision] = useState(0);
+  const delivery = useMemo(() => {
+    const load = whiteboardPreviewLoad(episode, predecessors);
+    return load && { load, key: JSON.stringify(load) };
+  }, [episode, predecessors]);
+  const available = delivery !== null;
   const frame = useRef<HTMLIFrameElement>(null);
   const latest = useRef(props);
+  const desired = useRef(delivery);
+  const deliver = useRef<((next: PreviewDelivery) => void) | null>(null);
+  const failedDelivery = useRef<string | null>(null);
   useLayoutEffect(() => {
     latest.current = props;
-  }, [props]);
+    desired.current = delivery;
+    if (!delivery) return;
+    if (failedDelivery.current && failedDelivery.current !== delivery.key) {
+      failedDelivery.current = null;
+      setPhase('loading');
+      setFrameRevision((revision) => revision + 1);
+    } else {
+      deliver.current?.(delivery);
+    }
+  }, [props, delivery]);
 
   useEffect(() => {
     let live = true;
@@ -92,57 +132,100 @@ export function WhiteboardRuntimeHost(props: WhiteboardRuntimeHostProps) {
   }, [artifact]);
 
   useLayoutEffect(() => {
-    if (!html || !load) return;
-    let state: 'ready' | 'loaded' | 'playing' | 'failed' = 'ready';
+    if (!html || !available) return;
+    let state: 'booting' | 'idle' | 'failed' = 'booting';
+    let inFlight: PreviewDelivery | null = null;
+    let attached: PreviewDelivery | null = null;
+    let timeout: ReturnType<typeof setTimeout>;
     const send = (message: WhiteboardHostMessage) => {
       frame.current?.contentWindow?.postMessage(message, '*');
     };
     const fail = () => {
       state = 'failed';
+      failedDelivery.current = desired.current?.key ?? null;
       clearTimeout(timeout);
       latest.current.onTransport(null);
       setPhase('failed');
     };
-    const timeout = setTimeout(fail, DOCUMENT_TIMEOUT_MS);
+    const publish = () => {
+      const current = desired.current;
+      if (state !== 'idle' || inFlight || !current || attached?.key === current.key) return;
+      clearTimeout(timeout);
+      inFlight = current;
+      timeout = setTimeout(fail, DOCUMENT_TIMEOUT_MS);
+      send(current.load);
+    };
+    const update = (next: PreviewDelivery) => {
+      if (state === 'failed' || (!inFlight && next.key === attached?.key)) return;
+      latest.current.onTransport(null);
+      setPhase('loading');
+      publish();
+    };
+    deliver.current = update;
+    setPhase('loading');
+    timeout = setTimeout(fail, DOCUMENT_TIMEOUT_MS);
     const receive = (event: MessageEvent) => {
       const message = whiteboardRuntimeReply(frame.current?.contentWindow ?? null, event);
       if (!message || state === 'failed') return;
-      if (message.kind === 'ready' && state === 'ready') {
-        state = 'loaded';
-        send(load);
-      } else if (message.kind === 'loaded' && state === 'loaded') {
-        if (message.episodeIds.length !== 1 || message.episodeIds[0] !== episode.episodeId) {
+      if (message.kind === 'ready' && state === 'booting') {
+        state = 'idle';
+        publish();
+      } else if (message.kind === 'loaded' && inFlight) {
+        if (!whiteboardLoadAcknowledged(inFlight.load, message.episodeIds)) {
           fail();
           return;
         }
-        state = 'playing';
         clearTimeout(timeout);
-        latest.current.onTransport(send);
+        attached = inFlight;
+        inFlight = null;
+        // A selection can change while the opaque iframe is rebuilding. Only the
+        // latest exact delivery may expose transport or notify its audio player.
+        if (attached.key !== desired.current?.key) {
+          publish();
+          return;
+        }
+        const scope = attached;
+        latest.current.onTransport((outgoing) => {
+          if (state === 'idle' && !inFlight && desired.current?.key === scope.key) send(outgoing);
+        });
         latest.current.onLoaded();
         setPhase('ready');
       } else if (
         message.kind === 'painted' &&
-        state === 'playing' &&
-        message.episodeId === episode.episodeId
+        attached &&
+        !inFlight &&
+        attached.key === desired.current?.key &&
+        message.episodeId === latest.current.episode.episodeId
       ) {
         latest.current.onPainted(message.sentenceId);
-      } else if (message.kind === 'error') fail();
+      } else if (message.kind === 'error') {
+        if (message.code === 'load_failed' && inFlight && inFlight.key !== desired.current?.key) {
+          inFlight = null;
+          attached = null;
+          publish();
+        } else {
+          fail();
+        }
+      }
     };
     window.addEventListener('message', receive);
     return () => {
+      state = 'failed';
       clearTimeout(timeout);
       window.removeEventListener('message', receive);
+      deliver.current = null;
       latest.current.onTransport(null);
     };
-  }, [episode.episodeId, html, load]);
+  }, [html, available, frameRevision]);
 
-  if (!load) return <div role="status">{t('whiteboard.episodeUnavailable')}</div>;
+  if (!available) return <div role="status">{t('whiteboard.episodeUnavailable')}</div>;
   return (
     <div className="relative min-h-0 flex-1" data-whiteboard-host={phase}>
       {phase === 'loading' && <div role="status">{t('whiteboard.episodeLoading')}</div>}
       {phase === 'failed' && <div role="status">{t('whiteboard.episodeUnavailable')}</div>}
       {html && phase !== 'failed' && (
         <iframe
+          key={frameRevision}
           ref={frame}
           title={t('whiteboard.episodeTitle')}
           srcDoc={html}
