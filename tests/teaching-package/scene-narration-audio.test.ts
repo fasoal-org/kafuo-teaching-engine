@@ -20,6 +20,7 @@ import {
 } from '@/lib/server/teaching-package/scene-narration-audio';
 import type { SpeechAction } from '@/lib/types/action';
 import type { AppScene, Scene } from '@/lib/types/stage';
+import { whiteboardEpisodeScene } from '../fixtures/whiteboard-episode/episode-scene';
 
 vi.mock('@/lib/logger', () => ({
   createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
@@ -161,6 +162,32 @@ beforeEach(() => {
 });
 
 describe('regenerateSceneNarrationAudio', () => {
+  it.each([false, true])(
+    'refuses native audio repair before the Stage read, including with audio=%s',
+    async (hasAudio) => {
+      const scene = whiteboardEpisodeScene('native', GRANT.stageId, 1);
+      if (hasAudio)
+        scene.actions![0] = {
+          ...scene.actions![0]!,
+          type: 'speech',
+          text: 'نكتب المعادلة الأولى.',
+          audioId: 'already-voiced',
+        };
+      const before = structuredClone(scene);
+      storeState.live = { scene, rev: 7 };
+      const synthesize = synthesizer();
+      const loadStage = vi.fn(async () => stage);
+      const { value, writes } = deps({ synthesize, loadStage });
+      await expect(regenerateSceneNarrationAudio(GRANT, scene.id, value)).rejects.toMatchObject({
+        code: 'SCENE_TYPE_NOT_EDITABLE',
+      });
+      expect(loadStage).not.toHaveBeenCalled();
+      expect(synthesize).not.toHaveBeenCalled();
+      expect(writes).toEqual([]);
+      expect(storeState.live).toEqual({ scene: before, rev: 7 });
+    },
+  );
+
   it('voices the missing line with the package storage rule, removes the mark and keeps the scene aligned', async () => {
     const pre = quiz([{ ...line('a1'), audioInvalidated: true }]);
     storeState.live = { scene: pre, rev: 7 };

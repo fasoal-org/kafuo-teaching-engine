@@ -222,6 +222,16 @@ export async function writeSceneAtRev(
   return rev;
 }
 
+/** The legacy audio repair accepts ordinary Scenes with per-Action narration. */
+export function assertNarrationAudioTarget(scene: Pick<AppScene, 'type'>): void {
+  if (scene.type === 'whiteboard-episode') {
+    throw new TeachingPackageError(
+      'SCENE_TYPE_NOT_EDITABLE',
+      'Targeted narration audio repair is unavailable for whiteboard episodes',
+    );
+  }
+}
+
 /**
  * Synthesize the missing narration audio of one Scene and save it. Throws
  * `TeachingPackageError` / `TeachingPackageStageLockedError` for every refusal.
@@ -250,6 +260,7 @@ export async function regenerateSceneNarrationAudio(
   }
   const live = await readLiveScene(pool, grant.stageId, sceneId);
   if (!live) throw new TeachingPackageError('SCENE_NOT_FOUND', 'the slide was not found');
+  assertNarrationAudioTarget(live.scene);
   const stage = await (deps.loadStage ?? loadStageFromStore)(pool, grant.stageId);
   if (!stage) throw new TeachingPackageError('STAGE_NOT_LIVE', 'the package stage is not live');
 
