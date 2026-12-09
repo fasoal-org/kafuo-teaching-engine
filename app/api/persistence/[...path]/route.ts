@@ -131,7 +131,11 @@ import {
   type WhiteboardLearnerPosition,
 } from '@/lib/server/teaching-package/whiteboard-episode/learner-projection';
 import { deriveNativeEpisodeProgressMetadata } from '@/lib/server/teaching-package/whiteboard-episode/progress-metadata';
-import { authorizedWhiteboardStateExport } from '@/lib/server/teaching-package/whiteboard-episode/export';
+import {
+  authorizedWhiteboardPdfExport,
+  authorizedWhiteboardStateExport,
+} from '@/lib/server/teaching-package/whiteboard-episode/export';
+import { WHITEBOARD_PDF_QUERY } from '@/lib/whiteboard/whiteboard-pdf-contract';
 import {
   signNativeStepAudio,
   stepNarrationPlaybackFor,
@@ -762,32 +766,35 @@ export async function handlePersistenceRequest(
   deps: PersistenceRequestDeps = {},
 ): Promise<Response> {
   const path = routeRelativePath(request);
-  const stateExport = new URL(request.url).searchParams.getAll('whiteboardState');
-  const exportWhiteboardState = stateExport.length > 0;
+  const query = new URL(request.url).searchParams;
+  const stateExport = query.getAll('whiteboardState');
+  const pdfExport = query.getAll(WHITEBOARD_PDF_QUERY);
+  const whiteboardExport = stateExport.length ? 'state' : pdfExport.length ? 'pdf' : null;
+  const exportValues = [...stateExport, ...pdfExport];
   const connectionString = process.env.DATABASE_URL;
   if (
-    exportWhiteboardState &&
-    (stateExport.length !== 1 ||
-      stateExport[0] !== '1' ||
+    whiteboardExport &&
+    (exportValues.length !== 1 ||
+      exportValues[0] !== '1' ||
       request.method !== 'GET' ||
       !/^\/documents\/[^/]+\/scenes\/[^/]+$/.test(path) ||
       process.env.TEACHING_ENGINE_WHITEBOARD_STAFF_PREVIEW_QUALIFIED !== 'true' ||
       !connectionString)
   )
-    return whiteboardStateRefusal();
+    return whiteboardExportRefusal(whiteboardExport);
   if (!connectionString) {
     return jsonError(404, 'PERSISTENCE_NOT_CONFIGURED', 'server persistence not configured');
   }
 
   const grantEvaluation = await evaluateEditorGrant(request, path, deps, connectionString);
   if (
-    exportWhiteboardState &&
+    whiteboardExport &&
     (!grantEvaluation.covered ||
       grantEvaluation.refusal ||
       grantEvaluation.mode !== 'documents' ||
       !isStaffPreviewGrant(grantEvaluation.grant))
   )
-    return whiteboardStateRefusal();
+    return whiteboardExportRefusal(whiteboardExport);
 
   if (!process.env.PERSISTENCE_DEV_TOKEN && !grantEvaluation.covered) {
     return jsonError(
@@ -1158,7 +1165,7 @@ export async function handlePersistenceRequest(
                 getServerPersistenceProvider(connectionString, deps.poolFactory).then(
                   ({ pool }) => pool,
                 ),
-              exportWhiteboardState,
+              whiteboardExport,
             )
           : response;
       for (const [name, value] of responseHeaders.entries()) overlaid.headers.append(name, value);
@@ -1275,9 +1282,16 @@ interface AuthorizedWhiteboardNarration {
   };
 }
 
-function whiteboardStateRefusal(): Response {
+type WhiteboardExportKind = 'state' | 'pdf';
+
+function whiteboardExportRefusal(kind: WhiteboardExportKind): Response {
   return Response.json(
-    { error: { code: 'WHITEBOARD_STATE_NOT_AVAILABLE', message: 'Board state unavailable' } },
+    {
+      error:
+        kind === 'state'
+          ? { code: 'WHITEBOARD_STATE_NOT_AVAILABLE', message: 'Board state unavailable' }
+          : { code: 'WHITEBOARD_PDF_NOT_AVAILABLE', message: 'Board PDF unavailable' },
+    },
     { status: 404, headers: { 'Cache-Control': 'private, no-store' } },
   );
 }
@@ -1289,12 +1303,13 @@ async function staffPreviewWhiteboardDelivery(
   heldSceneIds: readonly string[],
   capabilities: ReadonlySet<string>,
   getPool: () => Promise<Queryable>,
-  exportWhiteboardState: boolean,
+  whiteboardExport: WhiteboardExportKind | null,
 ): Promise<
   | {
       programs: ReturnType<typeof authorizedWhiteboardSceneProjections>;
       narration?: AuthorizedWhiteboardNarration;
       state?: ReturnType<typeof authorizedWhiteboardStateExport>;
+      pdf?: ReturnType<typeof authorizedWhiteboardPdfExport>;
     }
   | undefined
 > {
@@ -1373,7 +1388,7 @@ async function staffPreviewWhiteboardDelivery(
       }
     }
     let sourceStepOpIndices: readonly number[] | undefined;
-    const projectionBody = exportWhiteboardState
+    const projectionBody = whiteboardExport
       ? { scenes: scenes.map((scene) => (scene.id === body.id ? body : scene)) }
       : body;
     const programs = authorizedWhiteboardSceneProjections(
@@ -1400,16 +1415,20 @@ async function staffPreviewWhiteboardDelivery(
     if (!currentScene || !currentProof) return { programs };
     const program = programs.get(currentScene.id);
 
-    if (exportWhiteboardState) {
+    if (whiteboardExport) {
+      const exportInput = {
+        stageId: grant.stageId,
+        stageRevision: freshness.rev,
+        sceneId: currentScene.id,
+        scenes,
+        runtimeSha256: runtime,
+        programs,
+      };
       return {
         programs,
-        state: authorizedWhiteboardStateExport({
-          stageId: grant.stageId,
-          sceneId: currentScene.id,
-          scenes,
-          runtimeSha256: runtime,
-          programs,
-        }),
+        ...(whiteboardExport === 'state'
+          ? { state: authorizedWhiteboardStateExport(exportInput) }
+          : { pdf: authorizedWhiteboardPdfExport(exportInput) }),
       };
     }
 
@@ -1498,16 +1517,17 @@ async function withLearnerDelivery(
    */
   learnerRead: AuthorizedLearnerRead | null,
   getPool: () => Promise<Queryable>,
-  exportWhiteboardState: boolean,
+  whiteboardExport: WhiteboardExportKind | null,
 ): Promise<Response> {
   if (!response.ok || !response.headers.get('content-type')?.includes('application/json')) {
-    return exportWhiteboardState ? whiteboardStateRefusal() : response;
+    return whiteboardExport ? whiteboardExportRefusal(whiteboardExport) : response;
   }
   const body: unknown = await response
     .clone()
     .json()
     .catch(() => undefined);
-  if (body === undefined) return exportWhiteboardState ? whiteboardStateRefusal() : response;
+  if (body === undefined)
+    return whiteboardExport ? whiteboardExportRefusal(whiteboardExport) : response;
   let delivered = body;
   if (learner && typeof body === 'object' && body !== null && 'outline' in body) {
     const { outline: _planner, ...learnerDocument } = body as Record<string, unknown>;
@@ -1535,7 +1555,7 @@ async function withLearnerDelivery(
     } catch (error) {
       // Review M1: the held set could not be computed; never deliver what it might hold.
       if (error instanceof AttemptHoldUnavailable) {
-        if (exportWhiteboardState) return whiteboardStateRefusal();
+        if (whiteboardExport) return whiteboardExportRefusal(whiteboardExport);
         return Response.json(
           {
             success: false,
@@ -1559,11 +1579,16 @@ async function withLearnerDelivery(
           heldSceneIds,
           capabilities,
           getPool,
-          exportWhiteboardState,
+          whiteboardExport,
         )
       : undefined;
-  if (exportWhiteboardState) {
-    if (!whiteboardDelivery?.state) return whiteboardStateRefusal();
+  if (whiteboardExport === 'pdf') {
+    return whiteboardDelivery?.pdf
+      ? Response.json(whiteboardDelivery.pdf, { headers: { 'Cache-Control': 'private, no-store' } })
+      : whiteboardExportRefusal('pdf');
+  }
+  if (whiteboardExport === 'state') {
+    if (!whiteboardDelivery?.state) return whiteboardExportRefusal('state');
     return Response.json(whiteboardDelivery.state, {
       headers: {
         'Cache-Control': 'private, no-store',

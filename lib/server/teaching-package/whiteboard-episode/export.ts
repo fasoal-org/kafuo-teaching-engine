@@ -1,11 +1,13 @@
 import { canonicalJson } from '@/lib/server/teaching-package/package-review-input';
 import type { AppScene } from '@/lib/types/stage';
+import type { WhiteboardPdfExport } from '@/lib/whiteboard/whiteboard-pdf-contract';
 import type {
   WhiteboardBoardStateObject,
   WhiteboardBridgeOp,
   WhiteboardBridgeProgram,
 } from '@/packages/@openmaic/whiteboard-runtime/src/host-protocol';
-import { whiteboardEvidenceInput } from './rendered-evidence';
+import { sha256Hex } from '@/lib/server/speech/delivery-instructions';
+import { currentWhiteboardRenderedEvidence, whiteboardEvidenceInput } from './rendered-evidence';
 
 export interface WhiteboardStateExport {
   formatVersion: 1;
@@ -23,6 +25,59 @@ interface StateExportInput {
   runtimeSha256: string;
   /** Exact programs delivered by the live DL01 projection. */
   programs: ReadonlyMap<string, WhiteboardBridgeProgram>;
+}
+
+/** Pass the signed program prefix to the PDF renderer without exposing author captures. */
+export function authorizedWhiteboardPdfExport({
+  stageId,
+  stageRevision,
+  sceneId,
+  scenes,
+  runtimeSha256,
+  programs,
+}: StateExportInput & { stageRevision: number }): WhiteboardPdfExport | null {
+  const scene = scenes.find(({ id }) => id === sceneId);
+  const program = programs.get(sceneId);
+  if (!scene || !program?.steps.length) return null;
+  const input = whiteboardEvidenceInput(stageId, sceneId, scenes, runtimeSha256);
+  const evidence = currentWhiteboardRenderedEvidence(stageId, scene, scenes, runtimeSha256);
+  if (!input || !evidence) return null;
+
+  const episodes = [];
+  for (const { id, content } of input.prefix) {
+    const projected = programs.get(id);
+    const original = content.program;
+    if (
+      !projected ||
+      projected.episodeId !== original.episodeId ||
+      (id !== sceneId && projected.steps.length !== original.steps.length) ||
+      projected.steps.some(
+        (step, index) =>
+          step.id !== original.steps[index]?.id ||
+          step.ops.some(({ op }) => op === 'widget' || op === 'image'),
+      )
+    )
+      return null;
+    episodes.push({ episodeId: projected.episodeId, program: projected });
+  }
+
+  const stepIds = program.steps.map(({ id }) => id);
+  if (stepIds.some((id, index) => id !== evidence.snapshots[index]?.stepId)) return null;
+  const formatVersion = 1;
+  const { episodeId } = program;
+  const projection = {
+    formatVersion,
+    stageId,
+    sceneId,
+    episodeId,
+    runtimeSha256,
+    stepIds,
+    episodes,
+  };
+  return {
+    ...projection,
+    exportDigest: sha256Hex(canonicalJson({ ...projection, stageRevision })),
+  };
 }
 
 /** Compare the mutations that can change geometry or visibility in the export. */

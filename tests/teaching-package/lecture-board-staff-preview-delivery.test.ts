@@ -1232,6 +1232,73 @@ describe('WB-DL01 signed Staff Preview scene checkpoint projection', () => {
     await expectRefused(requestState());
   });
 
+  it('WB-DL03 PDF gives the capture only the two authorized steps and denies revoked reads', async () => {
+    const { cookie, caps, stageRevision, current } = await nativeFixture(
+      undefined,
+      true,
+      (scene) => {
+        const held = 'توقف هنا';
+        scene.content.program.steps.push({
+          id: 'step-pdf-held',
+          title: 'PDF_PRIVATE_HELD_TITLE',
+          say: held,
+          sentences: [{ id: 'pdf-held-sentence', text: held }],
+          ops: [{ op: 'write', id: 'pdf-held-answer', text: 'PDF_PRIVATE_ANSWER', x: 25, y: 120 }],
+        });
+        scene.actions = [
+          {
+            id: 'speech-current',
+            type: 'speech',
+            text: scene.content.program.steps.map(({ say }) => say).join(' '),
+          },
+        ];
+      },
+      true,
+    );
+    const path = `/documents/${target.stageId}/scenes/current?whiteboardPdf=1`;
+    const readPdf = () => read(path, cookie, caps);
+    await acceptNarrationStep(current, stageRevision, 'step-current');
+    vi.stubEnv(gate, 'false');
+    expect((await readPdf()).status).toBe(404);
+    vi.stubEnv(gate, 'true');
+    expect((await read(path, '', caps)).status).toBe(404);
+    const first = await readPdf();
+    expect(first.status).toBe(200);
+    const firstProjection = await first.json();
+    expect(firstProjection.stepIds).toEqual(['step-current']);
+
+    await acceptNarrationStep(current, stageRevision, 'step-current-next');
+    const second = await readPdf();
+    expect(second.status).toBe(200);
+    expect(second.headers.get('cache-control')).toBe('private, no-store');
+    const text = await second.text();
+    expect(text).not.toMatch(
+      /pdf-held|PDF_PRIVATE|DL01_PRIVATE_ASSET|DL01_PRIVATE_VOICE|DL01_PRIVATE_FUTURE|\b(audioUrl|visualValidation|answers)\b/,
+    );
+    const projection = JSON.parse(text);
+    expect(projection).toMatchObject({
+      formatVersion: 1,
+      stageId: target.stageId,
+      sceneId: current.id,
+      episodeId: 'current',
+      stepIds: ['step-current', 'step-current-next'],
+    });
+    expect(projection.episodes.map(({ episodeId }: { episodeId: string }) => episodeId)).toEqual([
+      'previous',
+      'current',
+    ]);
+    expect(projection.exportDigest).toMatch(/^[a-f0-9]{64}$/);
+    expect(projection.exportDigest).not.toBe(firstProjection.exportDigest);
+    expect((await (await readPdf()).json()).exportDigest).toBe(projection.exportDigest);
+
+    await acceptNarrationStep(current, stageRevision, 'step-pdf-held');
+    expect((await (await readPdf()).json()).stepIds).toEqual(projection.stepIds);
+    kafuo.answer = { allowed: false, reason: 'paid_ended_lesson_locked' };
+    const revoked = await readPdf();
+    expect(revoked.status).toBe(404);
+    expect(revoked.headers.get('cache-control')).toBe('private, no-store');
+  });
+
   it('defaults closed and withholds incompatible, unavailable or stale reads', async () => {
     const { cookie, caps } = await nativeFixture();
     vi.stubEnv(gate, '');
