@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 
 import { PGlite } from '@electric-sql/pglite';
 import { type SpeechAction, type WhiteboardEpisodeContent, type WhiteboardOp } from '@openmaic/dsl';
+import { readStageFreshnessManifest } from '@openmaic/storage';
 import type { ConnectableQueryable } from '@openmaic/storage/server/reference';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -12,8 +13,17 @@ import {
   ensureTeachingPackageSchema,
   insertAttempt,
   insertVersion,
+  listReviewEvents,
+  readVersion,
   upsertContentUnits,
 } from '@/lib/persistence/teaching-package';
+import { WHITEBOARD_PREDECESSOR_CHANGED } from '@/lib/server/teaching-package/definition-verbatim-guard';
+import { resolveVersionWarnings } from '@/lib/server/teaching-package/gate-warning-sources';
+import type {
+  ResolvedWarning,
+  WarningAcceptanceRef,
+} from '@/lib/server/teaching-package/gate-warnings';
+import { approve, submitForReview } from '@/lib/server/teaching-package/lifecycle';
 import { LESSON_BUDGET_V16_TEACHING_MODEL } from '@/lib/server/teaching-package/book-coverage';
 import { TEACHING_PACKAGE_STAGE_OWNER } from '@/lib/server/teaching-package/owner';
 import {
@@ -25,7 +35,11 @@ import {
   slideInputDigest,
 } from '@/lib/server/teaching-package/package-review-input';
 import { renderSlidesBlock } from '@/lib/server/teaching-package/package-review-prompt';
-import { insertQueuedReview } from '@/lib/server/teaching-package/package-review-store';
+import {
+  claimReview,
+  finishReview,
+  insertQueuedReview,
+} from '@/lib/server/teaching-package/package-review-store';
 import {
   loadWhiteboardAcademicReviewSnapshot,
   runPackageReview,
@@ -35,6 +49,10 @@ import {
   persistScientificIssueReports,
 } from '@/lib/server/teaching-package/scientific-issue-reports';
 import { whiteboardEvidenceInput } from '@/lib/server/teaching-package/whiteboard-episode/rendered-evidence';
+import {
+  WHITEBOARD_RENDER_DEFECT,
+  WHITEBOARD_RENDER_EVIDENCE_MISSING,
+} from '@/lib/server/teaching-package/whiteboard-episode/warning-source';
 import type { WhiteboardAcademicReviewContext } from '@/lib/server/teaching-package/whiteboard-episode/review-projection';
 import { makeScene, type AppScene } from '@/lib/types/stage';
 import type { SceneOutline } from '@/lib/types/generation';
@@ -564,4 +582,303 @@ it('reviews a mixed saved package and sends native SCI-02 candidates to the exis
   } finally {
     await db.close();
   }
+});
+
+describe('native review lifecycle', () => {
+  let fixtureCount = 0;
+
+  async function withSavedPackage(
+    run: (fixture: Awaited<ReturnType<typeof seed>>) => Promise<void>,
+  ) {
+    const db = new PGlite();
+    await db.waitReady;
+    try {
+      await run(await seed(db));
+    } finally {
+      vi.unstubAllEnvs();
+      await db.close();
+    }
+  }
+
+  async function seed(db: PGlite) {
+    const query = db.query.bind(db);
+    const pool = {
+      query,
+      connect: async () => ({ query, release() {} }),
+    } as unknown as ConnectableQueryable;
+    await ensureDocumentSchema(pool);
+    await ensureStageMetaSchema(pool);
+    await ensureTeachingPackageSchema(pool);
+    const native = episode(
+      'target',
+      2,
+      [{ op: 'refer', ids: ['shared-axis'] }],
+      [action('target')],
+    );
+    const marked = {
+      ...native,
+      generationIssues: [
+        { code: WHITEBOARD_PREDECESSOR_CHANGED, message: 'Review the earlier board edit.' },
+      ],
+    };
+    const store = createOwnerBoundDocumentStore<AppScene, AppStage>({
+      pool: pool as never,
+      ownerId: TEACHING_PACKAGE_STAGE_OWNER,
+      validateScene: validateAppScene,
+      validateStage: validateAppStage,
+    });
+    const doc = makeDocument(
+      stageId,
+      'Native lifecycle',
+      [lead, marked, quiz()],
+      reviewContext([lead, native]).outline ?? undefined,
+    );
+    await store.saveDocument({
+      ...doc,
+      stage: { ...doc.stage, teachingMode: 'whiteboard', language: 'en', subjectCode: 'MATH' },
+    });
+    const versionId = 'v-lifecycle';
+    const attemptId = 'attempt-lifecycle';
+    const tenantId = 'lifecycle-tenant';
+    const aggregate = {
+      tenantId,
+      learningItem: { type: 'lesson' as const, id: 'native-lifecycle' },
+    };
+    const teachingModel = LESSON_BUDGET_V16_TEACHING_MODEL;
+    await insertVersion(pool, {
+      id: versionId,
+      aggregate,
+      version: 1,
+      status: 'draft',
+      currentStageId: stageId,
+      currentAttemptId: attemptId,
+      teachingModel,
+      teachingMode: 'whiteboard',
+      now: 1,
+    });
+    await insertAttempt(pool, {
+      id: attemptId,
+      aggregate,
+      versionId,
+      kind: 'initial',
+      status: 'succeeded',
+      requestedByActorRef: 'fixture',
+      teachingModel,
+      inputSnapshot: { lessonTitle: 'Slope' } as never,
+      now: 1,
+    });
+    const { getServerPersistenceProvider } = await import('@/lib/persistence/server-provider');
+    vi.stubEnv('DATABASE_URL', `postgres://whiteboard-lifecycle-ck04-${++fixtureCount}`);
+    await getServerPersistenceProvider(process.env.DATABASE_URL!, () => pool as never);
+    const command = { tenantId, versionId, actorRef: 'author' };
+    const version = async () => (await readVersion(pool, versionId, { tenantId }))!;
+    const snapshot = async () => (await loadWhiteboardAcademicReviewSnapshot(pool, stageId))!;
+    const manifest = () => readStageFreshnessManifest(stageId, pool);
+    let reviewNumber = 0;
+    async function beginReview() {
+      const id = `review-ck04-${++reviewNumber}`;
+      await insertQueuedReview(pool, {
+        id,
+        aggregate,
+        versionId,
+        attemptId: `${attemptId}-${reviewNumber}`,
+        stageId,
+        subjectCode: 'MATH',
+        now: 10 + reviewNumber,
+      });
+      return id;
+    }
+    async function finish(id: string, oldRuntime?: string) {
+      const { rev, scenes, context } = await snapshot();
+      const baseline = reviewBaselineOf(
+        scenes,
+        oldRuntime ? { ...context, runtimeSha256: oldRuntime } : context,
+      );
+      const worker = 'lifecycle-fixture';
+      expect(
+        await claimReview(pool, id, { workerId: worker, now: 200, leaseMs: 1000 }),
+      ).not.toBeNull();
+      await finishReview(
+        pool,
+        id,
+        worker,
+        {
+          status: 'passed',
+          reviewedStageRev: rev,
+          reviewedStageDigest: baseline.digest,
+          reviewBaseline: baseline,
+        },
+        300 + reviewNumber,
+      );
+      return baseline;
+    }
+    async function capture(defect = false) {
+      const { rev, scenes, context } = await snapshot();
+      const runtime = context.runtimeSha256!;
+      for (const scene of scenes.filter(({ type }) => type === 'whiteboard-episode')) {
+        const input = whiteboardEvidenceInput(stageId, scene.id, scenes, runtime)!;
+        await store.putScene(stageId, {
+          ...scene,
+          visualValidation: {
+            whiteboardEpisode: {
+              inputDigest: input.inputDigest,
+              runtimeSha256: runtime,
+              captureStageRev: rev,
+              captureSceneRev: 1,
+              boxes: [],
+              lint: {
+                hard: [],
+                soft:
+                  defect && scene.id === 'target'
+                    ? [{ code: 'OVERLAP', step: 1, ids: ['shared-axis'] }]
+                    : [],
+              },
+              snapshots: [],
+            },
+          },
+        });
+      }
+    }
+    const warnings = async (acceptances: readonly WarningAcceptanceRef[] = []) =>
+      resolveVersionWarnings(pool, await version(), acceptances);
+    return {
+      pool,
+      store,
+      command,
+      version,
+      manifest,
+      beginReview,
+      finish,
+      capture,
+      warnings,
+    };
+  }
+
+  function acceptance({ code, accepterRole, scope }: ResolvedWarning): WarningAcceptanceRef {
+    return { acceptanceId: `accepted-${accepterRole}-${code}`, code, accepterRole, scope };
+  }
+
+  it('refuses Submit and Approve for an equal-revision review of another runtime', async () => {
+    await withSavedPackage(
+      async ({ pool, command, manifest, version, beginReview, finish, capture }) => {
+        await capture();
+        await finish(await beginReview(), '0'.repeat(64));
+        const rev = (await manifest())!.rev;
+        await expect(submitForReview(pool, command)).rejects.toMatchObject({
+          code: 'PACKAGE_REVIEW_STALE',
+          details: { reviewedStageRev: rev, currentRev: rev },
+        });
+        expect((await version()).status).toBe('draft');
+        await finish(await beginReview());
+        await expect(submitForReview(pool, command)).resolves.toMatchObject({
+          status: 'in_review',
+          submittedStageRev: rev,
+        });
+        await finish(await beginReview(), '0'.repeat(64));
+        await expect(approve(pool, command)).rejects.toMatchObject({
+          code: 'PACKAGE_REVIEW_STALE',
+          details: { reviewedStageRev: rev, currentRev: rev },
+        });
+        expect((await version()).status).toBe('in_review');
+        expect(
+          (await listReviewEvents(pool, command.versionId)).map(({ eventType }) => eventType),
+        ).toEqual(['submitted_for_review']);
+      },
+    );
+  });
+
+  it('settles a predecessor warning only when a finished review matches its particular episode', async () => {
+    await withSavedPackage(
+      async ({ pool, store, command, beginReview, finish, capture, manifest, warnings }) => {
+        await capture();
+        const prior = await beginReview();
+        const markedWarnings = async (accepted: readonly WarningAcceptanceRef[] = []) =>
+          (await warnings(accepted)).filter(({ code }) => code === WHITEBOARD_PREDECESSOR_CHANGED);
+        const queued = await markedWarnings();
+        expect(queued.map(({ gate, accepted }) => ({ gate, accepted }))).toEqual([
+          { gate: 'submit', accepted: false },
+          { gate: 'approve', accepted: false },
+        ]);
+        expect(await markedWarnings([acceptance(queued[0]!)])).toMatchObject([
+          { accepted: true },
+          { accepted: false },
+        ]);
+        const beforeReview = await manifest();
+        await finish(prior);
+        expect(await markedWarnings()).toEqual([]);
+        expect(await manifest()).toEqual(beforeReview);
+        expect((await store.getScene(stageId, 'target'))?.generationIssues).toContainEqual(
+          expect.objectContaining({ code: WHITEBOARD_PREDECESSOR_CHANGED }),
+        );
+        await store.putScene(stageId, { ...quiz(), title: 'Unrelated quiz revision' });
+        expect(await markedWarnings()).toEqual([]);
+        await store.putScene(
+          stageId,
+          changeOp(lead, 0, (op) => {
+            if (op.op === 'line') op.x2 += 8;
+          }),
+        );
+        await capture();
+        const updated = await markedWarnings([acceptance(queued[0]!)]);
+        expect(updated).toHaveLength(2);
+        expect(updated[0]).toMatchObject({ accepted: false });
+        expect(updated[0]!.scope.digest).not.toBe(queued[0]!.scope.digest);
+        await expect(submitForReview(pool, command)).rejects.toMatchObject({
+          code: 'PACKAGE_REVIEW_STALE',
+        });
+        const beforeRereview = await manifest();
+        await finish(await beginReview());
+        expect(await markedWarnings()).toEqual([]);
+        expect(await manifest()).toEqual(beforeRereview);
+      },
+    );
+  });
+
+  it('requires native capture while allowing scoped acceptance of a measured render defect', async () => {
+    await withSavedPackage(
+      async ({ pool, store, command, beginReview, finish, capture, warnings }) => {
+        const missing = (await warnings()).filter(
+          ({ gate, code }) => gate === 'submit' && code === WHITEBOARD_RENDER_EVIDENCE_MISSING,
+        );
+        expect(missing).toHaveLength(2);
+        await expect(
+          submitForReview(pool, { ...command, acceptedWarnings: missing.map(acceptance) }),
+        ).rejects.toMatchObject({
+          code: 'SCENE_RUNTIME_UNAVAILABLE',
+          details: { reason: WHITEBOARD_RENDER_EVIDENCE_MISSING, sceneIds: ['lead', 'target'] },
+        });
+        await capture();
+        await store.putScene(
+          stageId,
+          changeOp(lead, 0, (op) => {
+            if (op.op === 'line') op.x2 += 8;
+          }),
+        );
+        await expect(submitForReview(pool, command)).rejects.toMatchObject({
+          code: 'SCENE_RUNTIME_UNAVAILABLE',
+          details: { reason: WHITEBOARD_RENDER_EVIDENCE_MISSING, sceneIds: ['lead', 'target'] },
+        });
+        await capture(true);
+        await finish(await beginReview());
+        const defect = (await warnings()).filter(({ code }) => code === WHITEBOARD_RENDER_DEFECT);
+        expect(defect.map(({ gate, accepterRole }) => [gate, accepterRole])).toEqual([
+          ['submit', 'teacher'],
+          ['approve', 'reviewer'],
+        ]);
+        await expect(submitForReview(pool, command)).rejects.toMatchObject({
+          code: 'WARNING_ACCEPTANCE_REQUIRED',
+        });
+        const [teacher, reviewer] = defect.map(acceptance);
+        await expect(
+          submitForReview(pool, { ...command, acceptedWarnings: [teacher!] }),
+        ).resolves.toMatchObject({ status: 'in_review' });
+        await expect(
+          approve(pool, { ...command, acceptedWarnings: [teacher!] }),
+        ).rejects.toMatchObject({ code: 'WARNING_ACCEPTANCE_REQUIRED' });
+        await expect(
+          approve(pool, { ...command, acceptedWarnings: [reviewer!] }),
+        ).resolves.toMatchObject({ status: 'approved' });
+      },
+    );
+  });
 });

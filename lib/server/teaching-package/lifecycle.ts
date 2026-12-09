@@ -45,6 +45,7 @@ import {
 } from '@/lib/server/teaching-package/package-review-freshness';
 import { refuseUnacceptedGateWarnings } from '@/lib/server/teaching-package/gate-warning-sources';
 import type { WarningAcceptanceRef } from '@/lib/server/teaching-package/gate-warnings';
+import { refuseMissingWhiteboardRenderedEvidence } from '@/lib/server/teaching-package/whiteboard-episode/warning-source';
 import { describeErrorSafely } from '@/lib/server/teaching-package/safe-error';
 import { TEACHING_PACKAGE_STAGE_OWNER } from '@/lib/server/teaching-package/owner';
 import { getOwnerScopedDocumentStore } from '@/lib/server/agent-runtime/owner-scoped-documents';
@@ -798,12 +799,15 @@ async function prepareSubmitValidation(
   // Owner, 28 Nov 2026 (the code does not have the last word): last of all, the warnings a
   // person may accept. Every refusal above is a hard one and comes first; only a package
   // with nothing else wrong reaches its warnings. The same point in `submitBlockers`.
-  await refuseUnacceptedGateWarnings(
-    pool as unknown as Queryable,
-    'submit',
-    version,
-    acceptedWarnings,
-  );
+  // Native warnings are resolved with the exact review inputs under the Stage lock.
+  if (version.teachingMode !== 'whiteboard') {
+    await refuseUnacceptedGateWarnings(
+      pool as unknown as Queryable,
+      'submit',
+      version,
+      acceptedWarnings,
+    );
+  }
   // The revision the proof is tied to. Read through the same store so the read
   // stays owner-scoped; the transaction re-reads it and refuses a mismatch.
   const manifest = await store.readFreshnessManifest(version.currentStageId);
@@ -1082,16 +1086,20 @@ export async function submitBlockers(
     await collect(() => enforceGovernedSkillGate(document.scenes, flow, version, pool));
   }
   // The same point as Submit's `prepareSubmitValidation`, last of all.
-  await collect(() =>
+  const gateWarnings = () =>
     refuseUnacceptedGateWarnings(
       pool as unknown as Queryable,
       'submit',
       version,
       options.acceptedWarnings,
-    ),
-  );
+    );
+  if (version.teachingMode !== 'whiteboard') await collect(gateWarnings);
   await collect(stageMetaLive);
   await collect(reviewFresh);
+  if (version.teachingMode === 'whiteboard' && document) {
+    await collect(() => refuseMissingWhiteboardRenderedEvidence(version, document.scenes));
+    await collect(gateWarnings);
+  }
   return blockers;
 }
 
@@ -1266,12 +1274,17 @@ export async function submitForReview(
         await refuseStaleReview(tx, locked, currentRev);
         // SCI-02 (29 Nov 2026): after the stale-review check so the teacher sees
         // PACKAGE_REVIEW_STALE first when a fresh review can settle the report.
+        const scenes = await readStageScenesOn(tx, locked.currentStageId);
         await refuseUnverifiedScientificIssueReports(tx, {
           tenantId: locked.tenantId,
           versionId: locked.id,
           stageId: locked.currentStageId,
-          scenes: await readStageScenesOn(tx, locked.currentStageId),
+          scenes,
         });
+        if (locked.teachingMode === 'whiteboard') {
+          await refuseMissingWhiteboardRenderedEvidence(locked, scenes);
+          await refuseUnacceptedGateWarnings(tx, 'submit', locked, command.acceptedWarnings);
+        }
         const updated = await updateVersionStatus(tx, locked.id, {
           status: 'in_review',
           submittedAt: now,
@@ -1461,12 +1474,14 @@ export async function approve(
     // A-34, the defence on the TE side of Approve: the same stale-verdict rule as submit.
     await refuseStaleReview(tx, locked, currentRev);
     // SCI-02 (29 Nov 2026): after stale-review, reading slides on `tx` (never the document store).
+    const scenes = await readStageScenesOn(tx, locked.currentStageId);
     await refuseUnverifiedScientificIssueReports(tx, {
       tenantId: locked.tenantId,
       versionId: locked.id,
       stageId: locked.currentStageId,
-      scenes: await readStageScenesOn(tx, locked.currentStageId),
+      scenes,
     });
+    await refuseMissingWhiteboardRenderedEvidence(locked, scenes);
     // Owner, 28 Nov 2026: the warnings a person may accept, after every hard refusal, so
     // the approval never turns on them before the Stage is the submitted one and reviewed.
     await refuseUnacceptedGateWarnings(tx, 'approve', locked, command.acceptedWarnings);

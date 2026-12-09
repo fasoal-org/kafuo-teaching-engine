@@ -73,8 +73,10 @@ import {
 } from '@/lib/server/teaching-model/reviewer-policy';
 import { currentWorkerId } from '@/lib/server/teaching-model/worker-id';
 import { TEACHING_PACKAGE_STAGE_OWNER } from '@/lib/server/teaching-package/owner';
-import { whiteboardEvidenceRuntimeHash } from '@/lib/server/teaching-package/whiteboard-episode/rendered-evidence';
-import type { WhiteboardAcademicReviewContext } from '@/lib/server/teaching-package/whiteboard-episode/review-projection';
+import {
+  whiteboardAcademicReviewContext,
+  type WhiteboardAcademicReviewContext,
+} from '@/lib/server/teaching-package/whiteboard-episode/review-projection';
 import { scenePlayPositions } from '@/lib/server/teaching-package/scene-position';
 import {
   judgedUnitIds,
@@ -383,13 +385,7 @@ export async function loadWhiteboardAcademicReviewSnapshot(
   return {
     rev: after,
     scenes: document.scenes,
-    context: {
-      stageId,
-      runtimeSha256: await whiteboardEvidenceRuntimeHash().catch(() => null),
-      outline: Array.isArray((document.outline as AppDocumentOutline | undefined)?.outlines)
-        ? (document.outline as AppDocumentOutline)
-        : null,
-    },
+    context: await whiteboardAcademicReviewContext(stageId, document.outline),
   };
 }
 

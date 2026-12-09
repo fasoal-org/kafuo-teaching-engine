@@ -1,15 +1,26 @@
 import { isDevelopmentTeachingModel } from '@/lib/server/teaching-package/book-coverage';
+import { WHITEBOARD_PREDECESSOR_CHANGED } from '@/lib/server/teaching-package/definition-verbatim-guard';
+import { TeachingPackageError } from '@/lib/server/teaching-package/errors';
 import type { WarningContext } from '@/lib/server/teaching-package/gate-warning-sources';
 import {
   boardRenderScopeDigest,
   slideScopeDigest,
   type GateWarning,
 } from '@/lib/server/teaching-package/gate-warnings';
+import {
+  isFinishedVerdict,
+  readWhiteboardReviewContextOn,
+} from '@/lib/server/teaching-package/package-review-freshness';
+import { slideInputDigest } from '@/lib/server/teaching-package/package-review-input';
+import { readStageReview } from '@/lib/server/teaching-package/package-review-store';
 import { scenePlayPositions } from '@/lib/server/teaching-package/scene-position';
 import {
+  currentWhiteboardRenderedEvidence,
   whiteboardEvidenceInput,
   whiteboardEvidenceRuntimeHash,
 } from '@/lib/server/teaching-package/whiteboard-episode/rendered-evidence';
+import type { AppScene } from '@/lib/types/stage';
+import type { TeachingPackageVersion } from '@/lib/types/teaching-package';
 
 export const WHITEBOARD_RENDER_EVIDENCE_MISSING = 'WHITEBOARD_RENDER_EVIDENCE_MISSING';
 export const WHITEBOARD_RENDER_DEFECT = 'WHITEBOARD_RENDER_DEFECT';
@@ -85,4 +96,86 @@ export async function whiteboardRenderedEvidenceWarnings(
     });
   }
   return warnings;
+}
+
+/** Missing capture requires a preview. Measured render findings still use warning acceptance. */
+export async function refuseMissingWhiteboardRenderedEvidence(
+  version: Pick<TeachingPackageVersion, 'teachingMode' | 'currentStageId'>,
+  scenes: readonly AppScene[],
+): Promise<void> {
+  if (version.teachingMode !== 'whiteboard') return;
+  const native = scenes.filter(({ type }) => type === 'whiteboard-episode');
+  if (native.length === 0) return;
+  const runtime = await whiteboardEvidenceRuntimeHash().catch(() => null);
+  const missing = native.filter(
+    (scene) =>
+      !runtime ||
+      !currentWhiteboardRenderedEvidence(version.currentStageId, scene, scenes, runtime),
+  );
+  if (missing.length === 0) return;
+  throw new TeachingPackageError(
+    'SCENE_RUNTIME_UNAVAILABLE',
+    'Open the authoring preview of every affected whiteboard episode to capture current rendered evidence.',
+    { reason: WHITEBOARD_RENDER_EVIDENCE_MISSING, sceneIds: missing.map(({ id }) => id) },
+  );
+}
+
+/** A finished review resolves a predecessor advisory only for the exact episode input it read. */
+export async function whiteboardPredecessorWarnings({
+  gate,
+  version,
+  scenes: loadScenes,
+  queryable,
+}: WarningContext): Promise<GateWarning[]> {
+  if (version.teachingMode !== 'whiteboard' || !isDevelopmentTeachingModel(version.teachingModel))
+    return [];
+  const scenes = await loadScenes();
+  const marked = scenes.filter(
+    (scene) =>
+      scene.type === 'whiteboard-episode' &&
+      scene.generationIssues?.some(({ code }) => code === WHITEBOARD_PREDECESSOR_CHANGED),
+  );
+  if (marked.length === 0) return [];
+  const stageId = version.currentStageId;
+  const context = await readWhiteboardReviewContextOn(queryable, stageId);
+  if (!context) return [];
+  const review = await readStageReview(queryable, {
+    tenantId: version.tenantId,
+    versionId: version.id,
+    stageId,
+  });
+  const baseline =
+    context.runtimeSha256 &&
+    review &&
+    isFinishedVerdict(review.status) &&
+    review.reviewedStageRev !== null &&
+    review.reviewBaseline?.digest === review.reviewedStageDigest
+      ? review.reviewBaseline
+      : null;
+  const positions = scenePlayPositions(scenes);
+  return marked.flatMap((scene) => {
+    const digest = slideInputDigest(scene, context, scenes);
+    if (baseline?.slides[scene.id] === digest) return [];
+    const position = positions.get(scene.id) ?? 1;
+    const title = scene.title ?? '';
+    return [
+      {
+        code: WHITEBOARD_PREDECESSOR_CHANGED,
+        gate,
+        scope: {
+          kind: 'slides',
+          sceneIds: [scene.id],
+          unitIds: [],
+          digest,
+          key: `${scene.id}:whiteboard-predecessor`,
+        },
+        messageKey: 'teachingPackage.warnings.whiteboardPredecessorChanged',
+        message: `Review whiteboard episode ${position} ("${title}") against the changed earlier board.`,
+        params: { position, title },
+        scenes: [{ id: scene.id, position, title: scene.title ?? null }],
+        accepterRole: gate === 'approve' ? 'reviewer' : 'teacher',
+        reasonRequired: true,
+      },
+    ];
+  });
 }

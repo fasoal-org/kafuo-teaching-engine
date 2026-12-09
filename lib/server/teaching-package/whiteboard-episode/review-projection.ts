@@ -16,7 +16,10 @@ import { episodeSentenceTimeMap } from '@/lib/server/speech/episode-alignment';
 import { citedContentUnitIds } from '@/lib/server/teaching-package/content-unit-coverage';
 import { canonicalJson } from '@/lib/server/teaching-package/package-review-input';
 import { boardEvidence } from '@/lib/server/teaching-package/whiteboard-episode/edit';
-import { currentWhiteboardRenderedEvidence } from '@/lib/server/teaching-package/whiteboard-episode/rendered-evidence';
+import {
+  currentWhiteboardRenderedEvidence,
+  whiteboardEvidenceRuntimeHash,
+} from '@/lib/server/teaching-package/whiteboard-episode/rendered-evidence';
 import type { AppScene, SceneWhiteboardRenderedEvidence } from '@/lib/types/stage';
 import type { SourceVisualManifestEntry } from '@/lib/types/teaching-package';
 
@@ -24,6 +27,19 @@ export interface WhiteboardAcademicReviewContext {
   readonly stageId: string;
   readonly runtimeSha256: string | null;
   readonly outline: AppDocumentOutline | null;
+}
+
+/** The same trusted scope is used by the review worker and the lifecycle read. */
+export async function whiteboardAcademicReviewContext(
+  stageId: string,
+  outline: unknown,
+): Promise<WhiteboardAcademicReviewContext> {
+  const plan = outline as AppDocumentOutline | undefined;
+  return {
+    stageId,
+    runtimeSha256: await whiteboardEvidenceRuntimeHash().catch(() => null),
+    outline: plan && Array.isArray(plan.outlines) ? plan : null,
+  };
 }
 
 type NativeCapture =

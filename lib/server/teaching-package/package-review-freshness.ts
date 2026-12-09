@@ -10,7 +10,9 @@
  * - A verdict is stale only when what the reviewer would SEE changed (A-34b): the same
  *   revision is fresh at once; a revision that moved is fresh when the live Stage's
  *   review input is unchanged (an editor auto-height pass, a save that changed nothing),
- *   and stale when it is not (a text edit, a reordered, added or deleted slide).
+ *   and stale when it is not (a text edit, a reordered, added or deleted slide). A native
+ *   episode always compares its full review input because the runtime can change between
+ *   deployments without incrementing the document revision.
  * - A row with no revision or no digest (from before A-34, or one whose Stage changed
  *   under its run) is stale: fail closed.
  * - Submit and Approve refuse `PACKAGE_REVIEW_STALE`; Regenerate flagged asks one fresh
@@ -44,7 +46,17 @@ import {
   type StoredFix,
 } from '@/lib/server/teaching-package/package-review-store';
 import { hasPendingScientificIssueReportAfter } from '@/lib/server/teaching-package/scientific-issue-reports';
+import {
+  whiteboardAcademicReviewContext,
+  type WhiteboardAcademicReviewContext,
+} from '@/lib/server/teaching-package/whiteboard-episode/review-projection';
 import type { AppScene } from '@/lib/types/stage';
+import type { TeachingPackageVersion } from '@/lib/types/teaching-package';
+
+type ReviewVersion = Pick<
+  TeachingPackageVersion,
+  'id' | 'tenantId' | 'currentStageId' | 'teachingMode'
+>;
 
 /** The finished verdicts a Stage revision belongs to. */
 const VERDICT_STATUSES: ReadonlySet<PackageReview['status']> = new Set([
@@ -79,6 +91,24 @@ export async function readStageScenesOn(tx: Queryable, stageId: string): Promise
   );
 }
 
+/** Native review source scope, read on the existing connection under the caller's fence. */
+export async function readWhiteboardReviewContextOn(
+  tx: Queryable,
+  stageId: string,
+): Promise<WhiteboardAcademicReviewContext | null> {
+  const { rows } = await tx.query<{ teaching_mode: unknown; outline: unknown }>(
+    `SELECT stage.data->>'teachingMode' AS teaching_mode, outline.data AS outline
+       FROM document_stages stage
+       LEFT JOIN document_outlines outline ON outline.stage_id = stage.id
+      WHERE stage.id = $1`,
+    [stageId],
+  );
+  const row = rows[0];
+  if (row?.teaching_mode !== 'whiteboard') return null;
+  const outline = typeof row.outline === 'string' ? JSON.parse(row.outline) : row.outline;
+  return whiteboardAcademicReviewContext(stageId, outline);
+}
+
 /**
  * SCI-02 (29 Nov 2026): shared staleness check used by Submit, Approve, and
  * Regenerate flagged. A finished verdict is stale when either:
@@ -91,20 +121,28 @@ export async function isReviewStaleOn(
   tx: Queryable,
   review: Pick<PackageReview, 'status' | 'reviewedStageRev' | 'reviewedStageDigest' | 'reviewedAt'>,
   currentRev: number,
-  version: { id: string; tenantId: string; currentStageId: string },
+  version: ReviewVersion,
 ): Promise<boolean> {
   if (!VERDICT_STATUSES.has(review.status)) return false;
-  let cachedScenes: AppScene[] | null = null;
-  const loadScenes = async (): Promise<AppScene[]> => {
-    cachedScenes ??= await readStageScenesOn(tx, version.currentStageId);
-    return cachedScenes;
-  };
-  const inputStale = await reviewIsStale(review, currentRev, async () =>
-    reviewInputDigest(await loadScenes()),
-  );
-  if (inputStale) return true;
+  if (review.reviewedStageRev === null || review.reviewedStageDigest === null) return true;
+  const scenes = await readStageScenesOn(tx, version.currentStageId).catch((error: unknown) => {
+    if (version.teachingMode === 'whiteboard' || review.reviewedStageRev !== currentRev)
+      throw error;
+    // Keep the legacy equal-revision path's best-effort SCI-02 read.
+    return null;
+  });
+  if (!scenes) return false;
+  if (scenes.some(({ type }) => type === 'whiteboard-episode')) {
+    const context = await readWhiteboardReviewContextOn(tx, version.currentStageId);
+    if (
+      !context?.runtimeSha256 ||
+      reviewInputDigest(scenes, context) !== review.reviewedStageDigest
+    )
+      return true;
+  } else if (await reviewIsStale(review, currentRev, async () => reviewInputDigest(scenes))) {
+    return true;
+  }
   try {
-    const scenes = await loadScenes();
     return await hasPendingScientificIssueReportAfter(tx, {
       tenantId: version.tenantId,
       versionId: version.id,
@@ -216,7 +254,7 @@ async function refuseOpenIntentFindings(
  */
 export async function refuseStaleReview(
   tx: Queryable,
-  version: { id: string; tenantId: string; currentStageId: string; status: string },
+  version: ReviewVersion & { status: string },
   currentRev: number,
 ): Promise<void> {
   const review = await readStageReview(tx, {
@@ -234,11 +272,17 @@ export async function refuseStaleReview(
   // in review (an Approve) takes Start Edit first, since a press asks again only for a
   // draft or a rejected version.
   const inReview = version.status === 'in_review';
+  const earlier =
+    version.teachingMode === 'whiteboard'
+      ? 'the AI review is of an earlier version of this whiteboard lesson'
+      : 'the AI review is of an earlier version of these slides';
+  const again =
+    version.teachingMode === 'whiteboard'
+      ? 'press Regenerate flagged to review it again'
+      : 'press Regenerate flagged to review them again';
   throw new TeachingPackageError(
     'PACKAGE_REVIEW_STALE',
-    inReview
-      ? 'the AI review is of an earlier version of these slides; start an edit, press Regenerate flagged to review them again, then submit'
-      : 'the AI review is of an earlier version of these slides; press Regenerate flagged to review them again',
+    inReview ? `${earlier}; start an edit, ${again}, then submit` : `${earlier}; ${again}`,
     {
       reviewedStageRev: review.reviewedStageRev,
       currentRev,
