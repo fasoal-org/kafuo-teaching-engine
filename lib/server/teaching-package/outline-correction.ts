@@ -31,6 +31,13 @@ import {
   type TeachingScenePolicy,
 } from '@openmaic/generation';
 
+import { teachingFigureIdsOf, teachingRoleOf } from '@/lib/server/teaching-package/teaching-scene';
+import {
+  buildEpisodeDependencyGraph,
+  WHITEBOARD_EPISODE_DEPENDENCY_INVALID,
+  WhiteboardEpisodeDependencyError,
+} from '@/lib/server/teaching-package/whiteboard-episode/dependencies';
+
 import {
   ATTEMPT_MAX_QUESTIONS,
   ATTEMPT_OUTLINE_SUFFIX,
@@ -384,7 +391,11 @@ export function diagnoseCandidateOutlines(
     });
   }
 
-  const analysis = analyzeOutlines(hasInjectedAttempts ? plannedInput : outlines, {
+  const planned = hasInjectedAttempts ? plannedInput : outlines;
+  const whiteboard = planned.some((outline) => outline.type === 'whiteboard-episode');
+  const graphDiagnostics = whiteboard ? episodeDependencyDiagnostics(planned) : [];
+  const analysis = analyzeOutlines(planned, {
+    ...(whiteboard ? { teachingMode: 'whiteboard' as const } : {}),
     teachingFlow: context.flow,
     sourceImages: context.sourceImages,
     // Correction exists only for Kafuo attempts: Kafuo Release 1 defers games,
@@ -417,6 +428,7 @@ export function diagnoseCandidateOutlines(
       repairs: analysis.repairs,
       blocking: [
         ...blockingOutlineDiagnostics(analysis),
+        ...graphDiagnostics,
         ...appOutlineDiagnostics(normalized, context),
         ...(budgetDiagnostic ? [budgetDiagnostic] : []),
       ],
@@ -445,11 +457,31 @@ export function diagnoseCandidateOutlines(
     repairs: remapOutlineIndex(analysis.repairs, plannedIndices),
     blocking: [
       ...remapOutlineIndex(blockingOutlineDiagnostics(analysis), plannedIndices),
+      ...remapOutlineIndex(graphDiagnostics, plannedIndices),
       ...remapOutlineIndex(appDiagnostics, plannedIndices),
       ...attemptQuizConsistencyDiagnostics(ordered, plannedIds),
       ...(budgetDiagnostic ? [budgetDiagnostic] : []),
     ],
   };
+}
+
+function episodeDependencyDiagnostics(outlines: readonly SceneOutline[]): OutlineDiagnostic[] {
+  try {
+    buildEpisodeDependencyGraph(outlines);
+    return [];
+  } catch (error) {
+    if (!(error instanceof WhiteboardEpisodeDependencyError)) throw error;
+    const outlineIndex = outlines.findIndex((outline) => outline.id === error.episodeId);
+    return [
+      {
+        code: error.code,
+        disposition: 'admin_correctable',
+        ...(outlineIndex >= 0 ? { outlineIndex, outlineId: outlines[outlineIndex]!.id } : {}),
+        field: 'predecessorEpisodeIds',
+        message: error.message,
+      },
+    ];
+  }
 }
 
 /**
@@ -645,6 +677,7 @@ export function diagnosticKey(diagnostic: OutlineDiagnostic): string {
  * fixed with remove / move / teaching stage instead.
  */
 const NOT_IGNORABLE_CODES: ReadonlySet<string> = new Set([
+  WHITEBOARD_EPISODE_DEPENDENCY_INVALID,
   'TEACHING_STAGE_MISSING',
   'TEACHING_STAGE_MISMATCH',
   'TEACHING_STAGE_INVALID',
@@ -874,21 +907,32 @@ function setField(
   const clear = value === null;
   switch (field) {
     case 'contentRole':
-      if (!clear && !(SLIDE_CONTENT_ROLES as readonly unknown[]).includes(value)) {
+      if (
+        (!clear || outline.type === 'whiteboard-episode') &&
+        !(SLIDE_CONTENT_ROLES as readonly unknown[]).includes(value)
+      ) {
         invalid(`contentRole must be one of: ${SLIDE_CONTENT_ROLES.join(', ')}`);
+      }
+      if (outline.type === 'whiteboard-episode') {
+        next.teachingRole = value as SceneOutline['teachingRole'];
+        return next;
       }
       break;
     case 'contentKind':
+      if (outline.type === 'whiteboard-episode') invalid('contentKind is a slide field');
       if (!clear && !(SLIDE_CONTENT_KINDS as readonly unknown[]).includes(value)) {
         invalid(`contentKind must be one of: ${SLIDE_CONTENT_KINDS.join(', ')} (or null)`);
       }
       break;
     case 'slideType':
+      if (outline.type === 'whiteboard-episode') invalid('slideType is a slide field');
       if (!clear && !(SLIDE_TYPES as readonly unknown[]).includes(value)) {
         invalid(`slideType must be one of: ${SLIDE_TYPES.join(', ')}`);
       }
       break;
     case 'type':
+      if (outline.type === 'whiteboard-episode')
+        invalid('a native episode cannot be changed to a legacy scene type');
       if (clear || !(SCENE_TYPES as readonly unknown[]).includes(value)) {
         invalid(`type must be one of: ${SCENE_TYPES.join(', ')}`);
       }
@@ -933,6 +977,30 @@ function setField(
       return next;
     }
     case 'suggestedImageIds': {
+      if (outline.type === 'whiteboard-episode') {
+        if (clear) {
+          delete next.sourceFigureIds;
+          return next;
+        }
+        const ids = stringList(value, 'suggestedImageIds', 10);
+        const units = new Set(outline.sourceContentUnitIds?.map(String));
+        const approved = new Set(
+          context.sourceRefs.sourceImages
+            .filter(
+              (image) =>
+                !image.sourceContentUnitIds?.length ||
+                image.sourceContentUnitIds.some((id) => units.has(String(id))),
+            )
+            .map((image) => image.id),
+        );
+        if (ids.some((id) => !approved.has(id))) {
+          invalid(
+            'suggestedImageIds may only name approved source figures from this episode’s Content Units',
+          );
+        }
+        next.sourceFigureIds = ids;
+        return next;
+      }
       if (clear) {
         delete next.suggestedImageIds;
         return next;
@@ -952,6 +1020,7 @@ function setField(
       return next;
     }
     case 'visualPlan': {
+      if (outline.type === 'whiteboard-episode') invalid('visualPlan is a slide field');
       if (clear) {
         delete next.visualPlan;
         return next;
@@ -1078,6 +1147,11 @@ export function applyCorrectionOperations(
       }
     }
     if (operation.op === 'insert_book_slide') {
+      if (next[position]?.type === 'whiteboard-episode') {
+        invalid(
+          'insert_book_slide requires a slide anchor; the native episode must be repaired as an episode',
+        );
+      }
       const gap = insertableBookGaps(next, context.bookStructure, context.flow).find(
         (candidate) =>
           candidate.unit.contentUnitId === operation.unitId &&
@@ -1106,6 +1180,13 @@ export function applyCorrectionOperations(
     }
     next[position] = setField(next[position]!, operation.field, operation.value, context);
   }
+  if (outlines.some((outline) => outline.type === 'whiteboard-episode')) {
+    const [issue] = episodeDependencyDiagnostics(next);
+    if (issue) invalid(issue.message, { code: issue.code });
+    if (!next.some((outline) => outline.type === 'whiteboard-episode')) {
+      invalid('the last whiteboard episode cannot be removed');
+    }
+  }
   return next.map((outline, index) => ({ ...outline, order: index + 1 }));
 }
 
@@ -1122,7 +1203,12 @@ export function insertableBookGaps(
   flow: readonly TeachingFlowEntry[],
 ): BookCoverageGap[] {
   return findBookCoverageGaps(outlines, book).filter((gap) => {
-    if (gap.kind !== 'missing_solution' || gap.anchorIndex === undefined) return false;
+    if (
+      gap.kind !== 'missing_solution' ||
+      gap.anchorIndex === undefined ||
+      outlines[gap.anchorIndex]?.type === 'whiteboard-episode'
+    )
+      return false;
     const roles = anchorPolicy(outlines[gap.anchorIndex], flow)?.contentRoles;
     return !roles || roles.includes('worked_example');
   });
@@ -1176,7 +1262,7 @@ function solutionContent(
   const unitId = gap.unit.contentUnitId;
   const tryIt = outlines.find(
     (outline) =>
-      outline.contentRole === 'check_understanding' &&
+      teachingRoleOf(outline) === 'check_understanding' &&
       (outline.sourceContentUnitIds ?? []).some((id) => String(id) === unitId),
   );
   const keyPoints = (tryIt?.keyPoints ?? []).filter((point) => {
@@ -1208,9 +1294,7 @@ function insertedBookSlide(
   const shownElsewhere =
     context.bookStructure?.teacherParity === true &&
     gap.itemLabel !== undefined &&
-    outlines.some((outline) =>
-      (outline.suggestedImageIds ?? []).some((id) => unitImages.includes(id)),
-    );
+    outlines.some((outline) => teachingFigureIdsOf(outline).some((id) => unitImages.includes(id)));
   const linked = shownElsewhere ? [] : unitImages;
   // A position that requires a visual gets a native diagram when no textbook
   // visual belongs to the check (the resume plans its teaching note).
@@ -1411,12 +1495,15 @@ export function buildCorrectionView(
       keyPoints: outline.keyPoints,
       type: outline.type,
       slideType: outline.slideType ?? null,
-      contentRole: outline.contentRole ?? null,
+      contentRole: teachingRoleOf(outline) ?? null,
       contentKind: outline.contentKind ?? null,
       teachingStage: outline.teachingStage ?? null,
       sourceContentUnitIds: outline.sourceContentUnitIds ?? null,
       visualPlan: outline.visualPlan ?? null,
-      suggestedImageIds: outline.suggestedImageIds ?? null,
+      suggestedImageIds:
+        (outline.type === 'whiteboard-episode'
+          ? outline.sourceFigureIds
+          : outline.suggestedImageIds) ?? null,
       widgetType: outline.widgetType ?? null,
       teachingSkills: outline.teachingSkills ?? null,
       editable: checkpoint.phase === 'outline' || pending.has(outline.id),

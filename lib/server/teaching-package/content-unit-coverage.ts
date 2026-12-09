@@ -8,10 +8,11 @@
  *   `id === scene.outlineId` — never matched by order, numeric ids read as
  *   strings. Help itself is not touched; parity is tested.
  * - Coverage is computed on read, never stored. A unit is covered when a live
- *   SLIDE cites it; other Scene types are reported separately.
+ *   teaching scene cites it; other Scene types are reported separately.
  * - Positions are anchors (`afterSceneId` / `beforeSceneId`), not numbers.
  *   A stage is identified by `(key, flowIndex)`, never the key alone.
  */
+import { isSlideContentRole } from '@openmaic/dsl';
 import {
   scenePolicyFor,
   type OutlineDiagnostic,
@@ -24,6 +25,7 @@ import type { ContentUnitRow } from '@/lib/persistence/teaching-package';
 import { outlineFromScene } from '@/lib/server/agent-runtime/generation-tools';
 import { NON_INSTRUCTIONAL_UNIT_ROLES } from '@/lib/server/teaching-package/content-units';
 import { NON_TEACHING_SLIDE_ROLES } from '@/lib/server/teaching-package/outline-grounding';
+import { isTeachingScene } from '@/lib/server/teaching-package/teaching-scene';
 import type { TeachingFlowEntry, TeachingStageRef } from '@/lib/types/teaching-package';
 import type { AppScene, Scene } from '@/lib/types/stage';
 
@@ -31,6 +33,25 @@ import type { AppScene, Scene } from '@/lib/types/stage';
 export const MAX_INSERTION_UNITS = 3;
 
 type OutlineRecord = Pick<AppDocumentOutline, 'outlines'> | null | undefined;
+
+/** Look up the Scene's own plan entry by identity. */
+function ownOutlineEntry(
+  scene: Pick<AppScene, 'outlineId'>,
+  outline: OutlineRecord,
+):
+  | { id: string; type?: unknown; teachingRole?: unknown; sourceContentUnitIds?: unknown }
+  | undefined {
+  const outlineId = scene.outlineId;
+  if (typeof outlineId !== 'string' || outlineId === '') return undefined;
+  const outlines = (outline as { outlines?: unknown } | null | undefined)?.outlines;
+  if (!Array.isArray(outlines)) return undefined;
+  return outlines.find(
+    (candidate): candidate is { id: string; sourceContentUnitIds?: unknown } =>
+      typeof candidate === 'object' &&
+      candidate !== null &&
+      (candidate as { id?: unknown }).id === outlineId,
+  );
+}
 
 /** The Content Units a Scene cites — Help's rule, byte for byte in behaviour. */
 export function citedContentUnitIds(
@@ -42,16 +63,7 @@ export function citedContentUnitIds(
       (id): id is string => typeof id === 'string' && id !== '',
     );
   }
-  const outlineId = scene.outlineId;
-  if (typeof outlineId !== 'string' || outlineId === '') return [];
-  const outlines = (outline as { outlines?: unknown } | null | undefined)?.outlines;
-  if (!Array.isArray(outlines)) return [];
-  const entry = outlines.find(
-    (candidate): candidate is { id: string; sourceContentUnitIds?: unknown } =>
-      typeof candidate === 'object' &&
-      candidate !== null &&
-      (candidate as { id?: unknown }).id === outlineId,
-  );
+  const entry = ownOutlineEntry(scene, outline);
   const ids = entry?.sourceContentUnitIds;
   if (!Array.isArray(ids)) return [];
   return ids
@@ -91,6 +103,18 @@ export function isTeachingSlide(scene: Pick<AppScene, 'type' | 'content'>): bool
   return !(typeof role === 'string' && NON_TEACHING_SLIDE_ROLES.has(role));
 }
 
+/** Count native coverage only when the episode has its own authored teaching role. */
+function isTeachingCitation(scene: AppScene, outline: OutlineRecord): boolean {
+  if (!isTeachingScene(scene)) return false;
+  if (scene.type === 'slide') return isTeachingSlide(scene);
+  const entry = ownOutlineEntry(scene, outline);
+  return (
+    entry?.type === 'whiteboard-episode' &&
+    isSlideContentRole(entry.teachingRole) &&
+    !NON_TEACHING_SLIDE_ROLES.has(entry.teachingRole)
+  );
+}
+
 /**
  * Sections the generated plan left untaught (`gapUnitIds`) and the slides
  * "Generate slide" built (`insertedSlideUnits`: Scene id → its lesson parts).
@@ -111,7 +135,7 @@ function citationsByUnit(
   const slidesByUnit = new Map<string, string[]>();
   const othersByUnit = new Map<string, string[]>();
   for (const scene of orderedScenes(scenes)) {
-    const teaching = isTeachingSlide(scene);
+    const teaching = isTeachingCitation(scene, outline);
     const generatedFor = gaps?.insertedSlideUnits.get(scene.id) ?? [];
     for (const unitId of new Set(citedContentUnitIds(scene, outline))) {
       const counts = teaching && (!gaps?.gapUnitIds.has(unitId) || generatedFor.includes(unitId));

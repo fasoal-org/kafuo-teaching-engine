@@ -53,6 +53,11 @@
  *    `anchor`, `checks`); `cited` keeps it. A forward reference, a unit taught only on the
  *    mixed slide, a check and an exercise are none, so each keeps its finding.
  */
+import {
+  isTeachingScene,
+  isWhiteboardOpening,
+  teachingRoleOf,
+} from '@/lib/server/teaching-package/teaching-scene';
 import type { OutlineDiagnostic } from '@openmaic/generation';
 import {
   exercisesAfterSummaryInBook,
@@ -530,7 +535,11 @@ export function placementOf(
   map: BookPartMap,
   taughtAlone?: ReadonlySet<string>,
 ): SlidePlacement | null {
-  if (outline.type !== 'slide' || STRUCTURAL_SLIDE_TYPES.has(String(outline.slideType ?? ''))) {
+  if (
+    !isTeachingScene(outline) ||
+    isWhiteboardOpening(outline) ||
+    (outline.type === 'slide' && STRUCTURAL_SLIDE_TYPES.has(String(outline.slideType ?? '')))
+  ) {
     return null;
   }
   const cited = (outline.sourceContentUnitIds ?? [])
@@ -595,7 +604,7 @@ export function isBlockTail(
   next: SceneOutline | undefined,
   map: BookPartMap,
 ): boolean {
-  if (outline.slideType === 'end' || outline.contentRole === 'summary') return true;
+  if (outline.slideType === 'end' || teachingRoleOf(outline) === 'summary') return true;
   if (solvesExercises(outline, map)) return true;
   // The «تمارين» transition opens the exercises block.
   return isExercisesTransition(outline, next, map);
@@ -619,7 +628,7 @@ function tailPlacement(
   if (outline.slideType === 'end') {
     return { flowIndex: own, group: 2, key: 3, rank: 1, tie: index, sub: 0 };
   }
-  if (outline.contentRole === 'summary') {
+  if (teachingRoleOf(outline) === 'summary') {
     return {
       flowIndex: own,
       group: 2,
@@ -739,7 +748,7 @@ export function findBookOrderDiagnostics(
           },
         );
       } else {
-        const tryIt = outline.contentRole === 'check_understanding';
+        const tryIt = teachingRoleOf(outline) === 'check_understanding';
         const key = anchor.position;
         const rank = tryIt ? 0 : 1;
         for (const before of seen) {
@@ -773,7 +782,7 @@ export function findBookOrderDiagnostics(
           }
         }
       }
-      seen.push({ index, place, tryIt: outline.contentRole === 'check_understanding' });
+      seen.push({ index, place, tryIt: teachingRoleOf(outline) === 'check_understanding' });
     });
   }
   return diagnostics;
@@ -861,7 +870,7 @@ export function placeOutlinesByBookPart(
         flowIndex: teaching.flowIndex,
         group: 1,
         key: teaching.key,
-        rank: outline.contentRole === 'check_understanding' ? 0 : 1,
+        rank: teachingRoleOf(outline) === 'check_understanding' ? 0 : 1,
         tie: index,
         sub: 0,
       };

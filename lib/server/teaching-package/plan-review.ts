@@ -29,6 +29,7 @@
  *
  * Nothing here mutates its input or logs lesson text or model text: counts and codes.
  */
+import { teachingRoleOf } from '@/lib/server/teaching-package/teaching-scene';
 import {
   WIDGET_TYPE_PROHIBITED,
   type AICallFn,
@@ -248,13 +249,15 @@ function solutionSlidesOf(
   if (unit.element === 'try_it') {
     const tryIt = outlines.findIndex(
       (outline) =>
-        teaches(outline) && outline.contentRole === 'check_understanding' && cites(outline, unitId),
+        teaches(outline) &&
+        teachingRoleOf(outline) === 'check_understanding' &&
+        cites(outline, unitId),
     );
     return outlines.filter(
       (outline, index) =>
         index > tryIt &&
         teaches(outline) &&
-        outline.contentRole === 'worked_example' &&
+        teachingRoleOf(outline) === 'worked_example' &&
         cites(outline, unitId),
     );
   }
@@ -747,7 +750,12 @@ function applyReviewOps(
         draft({ op: 'insert_book_slide', outlineId: next[to]!.id, to, reason: shaped.reason }),
       );
     } else {
-      const field = op.field;
+      const field =
+        working[index]!.type === 'whiteboard-episode' && op.field === 'contentRole'
+          ? 'teachingRole'
+          : working[index]!.type === 'whiteboard-episode' && op.field === 'suggestedImageIds'
+            ? 'sourceFigureIds'
+            : op.field;
       const from = (working[index] as unknown as Record<string, unknown>)[field];
       const to = (next[index] as unknown as Record<string, unknown>)[field];
       if (sameValue(from, to)) {
@@ -984,7 +992,10 @@ export async function reviewPlan(
   const quotes =
     context.sacredQuotes ??
     context.units.flatMap((unit) => detectSacredQuotes({ id: unit.id, normalizedText: unit.text }));
-  const system = buildPlanReviewSystemPrompt(context.sacredMode ?? 'full');
+  const system = buildPlanReviewSystemPrompt(
+    context.sacredMode ?? 'full',
+    current.some((outline) => outline.type === 'whiteboard-episode'),
+  );
   let feedback: string[] = [];
 
   for (let round = 1; round <= PLAN_REVIEW_ROUNDS && open.length > 0; round += 1) {

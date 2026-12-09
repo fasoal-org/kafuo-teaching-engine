@@ -358,6 +358,27 @@ describe('POST /api/teaching-packages/generate', () => {
       },
     );
 
+    it.each(['slide', 'whiteboard'] as const)(
+      'refuses deferred games before starting a %s attempt',
+      async (teachingMode) => {
+        const response = await post(
+          kafuoShapedBody({
+            teachingMode,
+            teachingModel: {
+              key: 'g5',
+              version: 'g5.v5',
+              flow: [{ stage: 'lesson_introduction', instructions: 'Introduce once.' }, gameEntry],
+            },
+          }),
+        );
+        expect(response.status).toBe(422);
+        expect((await response.json()).error.code).toBe('GAME_GENERATION_DEFERRED');
+        expect(mocks.startGenerationAttempt).not.toHaveBeenCalled();
+        expect(mocks.runGenerationAttempt).not.toHaveBeenCalled();
+        expect(mocks.afterCallbacks).toHaveLength(0);
+      },
+    );
+
     it('accepts a game-free flow (g5.v6 shape)', async () => {
       mocks.startGenerationAttempt.mockResolvedValue({
         attempt: attempt(),

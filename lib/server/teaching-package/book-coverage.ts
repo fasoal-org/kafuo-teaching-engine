@@ -20,6 +20,12 @@
  * detectable hidden-step types. A g5.v7 attempt — new, resumed or corrected —
  * never carries the mark, so it is checked exactly as before.
  */
+import { isSlideContentRole } from '@openmaic/dsl';
+import {
+  isTeachingScene,
+  isWhiteboardOpening,
+  teachingRoleOf,
+} from '@/lib/server/teaching-package/teaching-scene';
 import {
   hasIntentTags,
   hiddenStepCatalogue,
@@ -479,7 +485,7 @@ export function resolveSacredExerciseUnitIds(
           isSacredExerciseScene(
             {
               id: outline.id,
-              content: { contentRole: outline.contentRole },
+              content: { contentRole: teachingRoleOf(outline) },
               teachingStage: outline.teachingStage,
             } as Parameters<typeof isSacredExerciseScene>[0],
             {},
@@ -622,7 +628,12 @@ function cites(outline: SceneOutline, unitId: string): boolean {
 
 /** A teaching slide: a slide that is not a cover, contents, transition or end slide. */
 export function teaches(outline: SceneOutline): boolean {
-  return outline.type === 'slide' && !STRUCTURAL_SLIDE_TYPES.has(String(outline.slideType ?? ''));
+  return (
+    isTeachingScene(outline) &&
+    (outline.type === 'whiteboard-episode'
+      ? isSlideContentRole(outline.teachingRole) && !isWhiteboardOpening(outline)
+      : !STRUCTURAL_SLIDE_TYPES.has(String(outline.slideType ?? '')))
+  );
 }
 
 function describe(unit: { contentUnitId: string; kind: string | null; partIndex?: number }) {
@@ -731,9 +742,9 @@ export function findBookCoverageGaps(
   // D2 (28 Nov 2026): a summary unit (`SECTION_SUMMARY`, etc.) IS satisfied by a summary
   // slide that cites it, so the coverage repair never inserts a duplicate teaching slide.
   const sideNoteNotTaughtOn = (outline: SceneOutline, unit: KafuoBookStructureUnit): boolean =>
-    outline.contentRole === 'orientation' ||
-    (outline.contentRole === 'summary' && !isSummaryUnit(unit)) ||
-    (outline.contentRole === 'check_understanding' &&
+    teachingRoleOf(outline) === 'orientation' ||
+    (teachingRoleOf(outline) === 'summary' && !isSummaryUnit(unit)) ||
+    (teachingRoleOf(outline) === 'check_understanding' &&
       !(unit.attachesToUnitId !== undefined && cites(outline, unit.attachesToUnitId)));
   // g5.v13 (owner, 2 Dec 2026): the closing summary slide covers the book's summary box even
   // when the planner gives it the `end` slide type (lesson 349: SECTION_SUMMARY 6777 was cited
@@ -743,8 +754,8 @@ export function findBookCoverageGaps(
     unit: KafuoBookStructureUnit,
   ): boolean =>
     book.lessonBudget === true &&
-    outline.type === 'slide' &&
-    outline.contentRole === 'summary' &&
+    isTeachingScene(outline) &&
+    teachingRoleOf(outline) === 'summary' &&
     isSummaryUnit(unit);
   const taughtOn = (outline: SceneOutline, unit: KafuoBookStructureUnit): boolean =>
     (teaches(outline) || summarySlideCoversSummaryUnit(outline, unit)) &&
@@ -752,8 +763,8 @@ export function findBookCoverageGaps(
     !(
       checkIds !== null &&
       isIdeaUnit(unit) &&
-      (outline.contentRole === 'orientation' ||
-        (outline.contentRole === 'summary' && !isSummaryUnit(unit)) ||
+      (teachingRoleOf(outline) === 'orientation' ||
+        (teachingRoleOf(outline) === 'summary' && !isSummaryUnit(unit)) ||
         citedIds(outline).some((id) => checkIds.has(id)))
     ) &&
     !(checkIds !== null && unit.element === 'supporting' && sideNoteNotTaughtOn(outline, unit));
@@ -794,7 +805,7 @@ export function findBookCoverageGaps(
     const tryIt = outlines.findIndex(
       (outline) =>
         teaches(outline) &&
-        outline.contentRole === 'check_understanding' &&
+        teachingRoleOf(outline) === 'check_understanding' &&
         cites(outline, unit.contentUnitId),
     );
     if (tryIt < 0) {
@@ -805,7 +816,7 @@ export function findBookCoverageGaps(
         const solutionIdx = outlines.findIndex(
           (outline) =>
             teaches(outline) &&
-            outline.contentRole === 'worked_example' &&
+            teachingRoleOf(outline) === 'worked_example' &&
             cites(outline, unit.contentUnitId),
         );
         if (solutionIdx >= 0) {
@@ -849,7 +860,7 @@ export function findBookCoverageGaps(
       .some(
         (outline) =>
           teaches(outline) &&
-          outline.contentRole === 'worked_example' &&
+          teachingRoleOf(outline) === 'worked_example' &&
           cites(outline, unit.contentUnitId),
       );
     if (early) {
@@ -864,7 +875,7 @@ export function findBookCoverageGaps(
       .some(
         (outline) =>
           teaches(outline) &&
-          outline.contentRole === 'worked_example' &&
+          teachingRoleOf(outline) === 'worked_example' &&
           cites(outline, unit.contentUnitId),
       );
     if (!solved) {
@@ -943,7 +954,7 @@ export function missingExampleGaps(
   );
   const ownSlide = (outline: SceneOutline) =>
     teaches(outline) &&
-    outline.contentRole !== 'check_understanding' &&
+    teachingRoleOf(outline) !== 'check_understanding' &&
     !(outline.sourceContentUnitIds ?? []).some((id) => checks.has(String(id)));
   const gaps: BookCoverageGap[] = [];
   book.units.forEach((unit, position) => {
@@ -955,7 +966,7 @@ export function missingExampleGaps(
       ? outlines.findIndex(
           (outline) =>
             teaches(outline) &&
-            outline.contentRole === 'check_understanding' &&
+            teachingRoleOf(outline) === 'check_understanding' &&
             cites(outline, check.contentUnitId),
         )
       : -1;
@@ -989,7 +1000,7 @@ export function missingExampleGaps(
 }
 
 function isSolutionOf(outline: SceneOutline, unitId: string): boolean {
-  return teaches(outline) && outline.contentRole === 'worked_example' && cites(outline, unitId);
+  return teaches(outline) && teachingRoleOf(outline) === 'worked_example' && cites(outline, unitId);
 }
 
 function sameStage(a: SceneOutline | undefined, b: SceneOutline | undefined): boolean {
@@ -1132,13 +1143,13 @@ export function examplesTaughtTwice(
       const citesAny = (ids: ReadonlySet<string>) =>
         (outline.sourceContentUnitIds ?? []).some((id) => ids.has(String(id)));
       if (citesAny(checkIds) || citesAny(exerciseIds)) return;
-      if (outline.contentRole === 'check_understanding') {
+      if (teachingRoleOf(outline) === 'check_understanding') {
         // The «جرّب» repeat: it teaches the example and checks nothing of its own.
         // Without a check in the book this is the "one similar item" slide: kept.
         if (checkId !== undefined) repeats.push(index);
         return;
       }
-      if (outline.contentRole === 'worked_example') {
+      if (teachingRoleOf(outline) === 'worked_example') {
         if (firstIndex === undefined) firstIndex = index;
         else repeats.push(index);
       }
@@ -1167,7 +1178,7 @@ export function duplicateSolutionSlides(
     const tryIt = outlines.findIndex(
       (outline) =>
         teaches(outline) &&
-        outline.contentRole === 'check_understanding' &&
+        teachingRoleOf(outline) === 'check_understanding' &&
         cites(outline, unit.contentUnitId),
     );
     const indexes: number[] = [];
@@ -1209,7 +1220,10 @@ export function mergedCheckSlides(
     if (!teaches(outline)) return;
     const ids = citedIds(outline);
     if (ids.some((id) => exercises.has(id))) return;
-    if (outline.contentRole !== 'check_understanding' && outline.contentRole !== 'worked_example') {
+    if (
+      teachingRoleOf(outline) !== 'check_understanding' &&
+      teachingRoleOf(outline) !== 'worked_example'
+    ) {
       return;
     }
     const checks = book.units.filter((unit) => isCheck(unit) && ids.includes(unit.contentUnitId));
@@ -1251,8 +1265,8 @@ export function ideasMergedSlides(
   outlines.forEach((outline, index) => {
     if (
       !teaches(outline) ||
-      outline.contentRole === 'summary' ||
-      outline.contentRole === 'orientation'
+      teachingRoleOf(outline) === 'summary' ||
+      teachingRoleOf(outline) === 'orientation'
     ) {
       return;
     }
@@ -1699,7 +1713,7 @@ function teacherParityDiagnostics(
     outlines,
     (outline) =>
       teaches(outline) &&
-      outline.contentRole !== 'summary' &&
+      teachingRoleOf(outline) !== 'summary' &&
       !(outline.sourceContentUnitIds ?? []).some((id) => exerciseIds.has(String(id))) &&
       book.units.some(
         (unit) =>
@@ -1709,7 +1723,7 @@ function teacherParityDiagnostics(
           cites(outline, unit.contentUnitId),
       ),
   );
-  const summary = lastIndexWhere(outlines, (outline) => outline.contentRole === 'summary');
+  const summary = lastIndexWhere(outlines, (outline) => teachingRoleOf(outline) === 'summary');
   const allowAfterSummary =
     book.bookPartPlacement === true && exercisesAfterSummaryInBook(book, cited);
   const firstExercise = exerciseSlides[0];
@@ -1770,7 +1784,7 @@ function teacherParityDiagnostics(
       const tryIt = outlines.findIndex(
         (outline) =>
           teaches(outline) &&
-          outline.contentRole === 'check_understanding' &&
+          teachingRoleOf(outline) === 'check_understanding' &&
           cites(outline, unit.contentUnitId),
       );
       solutions = outlines.filter(
@@ -2464,7 +2478,7 @@ export function bookPartPlacementWarnings(
       (outline) => teaches(outline) && cites(outline, unit.contentUnitId),
     );
     const first = outlines[index];
-    if (!first || first.contentRole !== 'explanation' || first.contentKind === 'definition') {
+    if (!first || teachingRoleOf(first) !== 'explanation' || first.contentKind === 'definition') {
       continue;
     }
     warnings.push({
@@ -2532,7 +2546,7 @@ export function bookPartPlacementWarnings(
       });
     }
   }
-  if (!outlines.some((outline) => outline.contentRole === 'summary')) {
+  if (!outlines.some((outline) => teachingRoleOf(outline) === 'summary')) {
     warnings.push({
       code: NO_CLOSING_SUMMARY,
       message: 'the plan has no closing summary slide',

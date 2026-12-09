@@ -94,6 +94,31 @@ describe('citedContentUnitIds — Help parity (F8)', () => {
 });
 
 describe('coverage (slides only)', () => {
+  it('takes the native teaching role from the scene’s own outline by identity', () => {
+    const outlines = {
+      outlines: [
+        { id: 'episode-good', type: 'whiteboard-episode', teachingRole: 'worked_example' },
+        { id: 'episode-check', type: 'whiteboard-episode', teachingRole: 'check_understanding' },
+      ],
+    } as never;
+    const native = (id: string, outlineId: string, order: number) =>
+      scene(id, order, { type: 'whiteboard-episode', outlineId, sourceContentUnitIds: ['cu_1'] });
+    const result = computeContentUnitCoverage(
+      [unit('cu_1', 1)],
+      [
+        native('good', 'episode-good', 1),
+        native('check', 'episode-check', 2),
+        native('unknown', 'wrong-id', 3),
+      ],
+      outlines,
+    );
+    expect(result[0]).toMatchObject({
+      covered: true,
+      coveredBySlideIds: ['good'],
+      citedByOtherSceneIds: ['check', 'unknown'],
+    });
+  });
+
   it('a unit cited only by a quiz is uncovered and reported separately', () => {
     const coverage = computeContentUnitCoverage(
       [unit('cu_1', 1), unit('cu_2', 2), unit('cu_ref', 3, 'REFERENCE')],

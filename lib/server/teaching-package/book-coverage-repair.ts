@@ -13,6 +13,12 @@
  * The planner's instruction is written here, never by the model, and names
  * only the role and the unit. Lesson text is never logged.
  */
+import type { StageTeachingMode } from '@openmaic/dsl';
+import {
+  isTeachingScene,
+  teachingFigureIdsOf,
+  teachingRoleOf,
+} from '@/lib/server/teaching-package/teaching-scene';
 import { scenePolicyFor, type AICallFn, type OutlineDiagnostic } from '@openmaic/generation';
 
 import { createLogger } from '@/lib/logger';
@@ -60,6 +66,11 @@ import {
   type PlannerSkillOption,
   type PlannerUnit,
 } from '@/lib/server/teaching-package/plan-inserted-slide';
+import { planInsertedBookEpisode } from '@/lib/server/teaching-package/plan-inserted-book-episode';
+import {
+  buildEpisodeDependencyGraph,
+  WhiteboardEpisodeDependencyError,
+} from '@/lib/server/teaching-package/whiteboard-episode/dependencies';
 import { withoutSacredItems } from '@/lib/server/teaching-package/sacred-text';
 
 import type { SceneOutline } from '@/lib/types/generation';
@@ -71,6 +82,7 @@ const log = createLogger('BookCoverageRepair');
 export const BOOK_COVERAGE_REPAIR_ROUNDS = 2;
 
 export interface BookCoverageRepairContext {
+  teachingMode?: StageTeachingMode;
   book: CoverageBookStructure;
   flow: readonly TeachingFlowEntry[];
   /** The retained source units the outline prompt read, with their text. */
@@ -340,7 +352,7 @@ function placeAnchorlessTeaching(
   const idsWhere = (predicate: (unit: BookCoverageGap['unit'], index: number) => boolean) =>
     new Set(book.units.filter(predicate).map((unit) => String(unit.contentUnitId)));
   const citesAny = (outline: SceneOutline, ids: ReadonlySet<string>) =>
-    outline.type === 'slide' &&
+    isTeachingScene(outline) &&
     (outline.sourceContentUnitIds ?? []).some((id) => ids.has(String(id)));
   const later = idsWhere((unit, index) => index > position && unit.partIndex === part);
   const partIds = idsWhere((unit) => unit.partIndex === part);
@@ -416,6 +428,36 @@ const TEACHER_PARITY_FINDINGS: ReadonlySet<string> = new Set([
 ]);
 
 /** The most key points a merged solution slide keeps (its points join, never drop). */
+/** Episode metadata from the same-format outlines, in their existing teaching order. */
+function mergeEpisodeMetadata(group: readonly SceneOutline[]): Partial<SceneOutline> {
+  if (group[0]?.type !== 'whiteboard-episode') return {};
+  const ids = new Set(group.map((outline) => outline.id));
+  return {
+    narrationBeats: group.flatMap((outline) => outline.narrationBeats ?? []),
+    boardNeeds: group.flatMap((outline) => outline.boardNeeds ?? []),
+    cameraNeeds: group.flatMap((outline) => outline.cameraNeeds ?? []),
+    predecessorEpisodeIds: [
+      ...new Set(group.flatMap((outline) => outline.predecessorEpisodeIds ?? [])),
+    ].filter((id) => !ids.has(id)),
+    sourceFigureIds: [...new Set(group.flatMap(teachingFigureIdsOf))],
+    transition: group.at(-1)?.transition,
+  };
+}
+
+function canCombineTeachingPlans(group: readonly SceneOutline[]): boolean {
+  const family = group[0]?.type;
+  if (group.some((outline) => outline.type !== family)) return false;
+  if (family !== 'whiteboard-episode') return true;
+  return group.every(
+    (outline) =>
+      Boolean(outline.teachingRole) &&
+      Boolean(outline.narrationBeats?.length) &&
+      Array.isArray(outline.boardNeeds) &&
+      Array.isArray(outline.cameraNeeds) &&
+      Array.isArray(outline.predecessorEpisodeIds),
+  );
+}
+
 const MERGED_SOLUTION_MAX_POINTS = 8;
 
 /**
@@ -449,7 +491,7 @@ export function dropExamplesTaughtTwice(
     )?.contentUnitId;
     if (checkId === undefined || tryItAfter.has(checkId)) continue;
     const repeat = group.indexes.find(
-      (index) => outlines[index]!.contentRole === 'check_understanding',
+      (index) => teachingRoleOf(outlines[index]!) === 'check_understanding',
     );
     if (repeat === undefined) continue;
     let before = repeat - 1;
@@ -480,7 +522,9 @@ export function mergeDuplicateSolutions(
       .map((unit) => String(unit.contentUnitId)),
   );
   for (;;) {
-    const group = duplicateSolutionSlides(current, book)[0];
+    const group = duplicateSolutionSlides(current, book).find(({ indexes }) =>
+      canCombineTeachingPlans(indexes.map((index) => current[index]!)),
+    );
     if (!group) break;
     // Lesson 2-5 (17 Nov 2026, g5.v11 `examplesKept`): a slide that teaches ANOTHER book example (not the
     // check's own paired one) and also cites the check is that example's slide, never a
@@ -536,8 +580,9 @@ export function mergeDuplicateSolutions(
         [kept, ...others].flatMap((outline) => outline.sourceContentUnitIds ?? []),
       ),
       keyPoints: spreadOverPoints(keyPoints, MERGED_SOLUTION_MAX_POINTS),
-      ...(images.length > 0 ? { suggestedImageIds: images } : {}),
-      ...(plans.length > 0
+      ...mergeEpisodeMetadata([kept, ...others]),
+      ...(kept.type === 'slide' && images.length > 0 ? { suggestedImageIds: images } : {}),
+      ...(kept.type === 'slide' && plans.length > 0
         ? {
             imagePlans: plans.filter(
               (plan, i) => plans.findIndex((p) => p.imageId === plan.imageId) === i,
@@ -599,7 +644,8 @@ export function mergeExerciseSlides(
     if (slide === undefined || units.some((id) => slideOf.get(id) !== slide)) return unchanged;
     groups[slide]!.push(outline);
   }
-  if (groups.some((group) => group.length === 0)) return unchanged;
+  if (groups.some((group) => group.length === 0 || !canCombineTeachingPlans(group)))
+    return unchanged;
   // The merged titles follow the lesson's digits (item 195 titles: «تمارين ١–٢»).
   const arabicDigits = /[٠-٩]/.test(indexes.map((index) => outlines[index]!.title ?? '').join(''));
   const numeral = (n: number) =>
@@ -611,6 +657,7 @@ export function mergeExerciseSlides(
       ...first!,
       title: `تمارين (${numeral(slide + 1)})`,
       sourceContentUnitIds: unique,
+      ...mergeEpisodeMetadata(group),
       keyPoints: spreadOverPoints(
         group.flatMap((o) => [o.title, ...(o.keyPoints ?? [])].filter(Boolean)),
         MERGED_EXERCISE_MAX_POINTS,
@@ -690,7 +737,7 @@ function tryItOfCheck(
   first: boolean,
   outlines: readonly SceneOutline[],
   context: BookCoverageRepairContext,
-): SceneOutline {
+): SceneOutline | null {
   const unitId = check.contentUnitId;
   const source = context.units.find((unit) => unit.id === unitId);
   const lines = (source?.text ?? '')
@@ -725,6 +772,28 @@ function tryItOfCheck(
       : false;
   const { suggestedImageIds: _ids, imagePlans: _plans, visualPlan: _plan, ...rest } = merged;
   const note = teachingNoteFrom({ title, keyPoints, description });
+  if (merged.type === 'whiteboard-episode') {
+    if (lines.length === 0 || !canCombineTeachingPlans([merged])) return null;
+    const figures = teachingFigureIdsOf(merged).filter((id) => own.has(id));
+    return {
+      ...rest,
+      id: first ? merged.id : freshId(outlines, `${merged.id}-check-${unitId}`),
+      teachingRole: 'check_understanding',
+      title,
+      keyPoints,
+      description: 'Set this book check for an independent attempt.',
+      sourceContentUnitIds: [unitId],
+      narrationBeats: lines,
+      boardNeeds:
+        visualRequired || figures.length > 0
+          ? ['Present only the approved check prompt, givens and figures.']
+          : [],
+      cameraNeeds: [],
+      predecessorEpisodeIds: first ? [...merged.predecessorEpisodeIds!] : [],
+      sourceFigureIds: figures,
+      transition: undefined,
+    };
+  }
   return {
     ...rest,
     id: first ? merged.id : freshId(outlines, `${merged.id}-check-${unitId}`),
@@ -777,14 +846,19 @@ export function splitMergedChecks(
       return;
     }
     // A slide that solves several checks (or a merged check slide on MATH v13 one-slide checks).
-    if (outline.contentRole !== 'check_understanding' || book.oneSlideChecks === true) {
+    if (teachingRoleOf(outline) !== 'check_understanding' || book.oneSlideChecks === true) {
       removed += 1;
       return;
     }
-    group.units.forEach((check, at) => {
-      if (at > 0) split += 1;
-      result.push(tryItOfCheck(outline, check, at === 0, outlines, context));
-    });
+    const checks = group.units.map((check, at) =>
+      tryItOfCheck(outline, check, at === 0, outlines, context),
+    );
+    if (checks.some((check) => !check)) {
+      result.push(outline);
+      return;
+    }
+    for (const check of checks) if (check) result.push(check);
+    split += checks.length - 1;
   });
   return {
     outlines: result.map((outline, at) => ({ ...outline, order: at + 1 })),
@@ -881,10 +955,10 @@ export function placeExercisesBlock(
   let lastTaught = -1;
   let summary = -1;
   remaining.forEach((outline, index) => {
-    if (outline.contentRole === 'summary') summary = index;
+    if (teachingRoleOf(outline) === 'summary') summary = index;
     if (
       teaches(outline) &&
-      outline.contentRole !== 'summary' &&
+      teachingRoleOf(outline) !== 'summary' &&
       book.units.some(
         (unit) =>
           unit.partIndex !== undefined &&
@@ -963,7 +1037,7 @@ export function dropTitleOnlyTransitions(
         if (
           droppedExercisesTransition &&
           !titledFirstExercise &&
-          outline.type === 'slide' &&
+          isTeachingScene(outline) &&
           (outline.sourceContentUnitIds ?? []).some((id) => exerciseIds.has(String(id)))
         ) {
           titledFirstExercise = true;
@@ -993,7 +1067,11 @@ export async function repairBookCoverageGaps(
   options: { examples?: boolean; factGaps?: readonly PlacedGap[] } = {},
 ): Promise<BookCoverageRepairResult> {
   let outlines = [...candidate];
+  const whiteboard = context.teachingMode === 'whiteboard';
   let open = [...blocking];
+  if (!whiteboard && candidate.some((outline) => outline.type === 'whiteboard-episode')) {
+    return { outlines, blocking: open, inserted: 0, restructured: 0 };
+  }
   let inserted = 0;
   let restructured = 0;
   // 21 Nov 2026: a check whose «جرّب» repeat was dropped gets its try-it in that place.
@@ -1045,6 +1123,15 @@ export async function repairBookCoverageGaps(
     const before = new Set(blocking.map((issue) => issue.code));
     const expected = bookParts ? BOOK_PART_EXPECTED : TEACHER_PARITY_FINDINGS;
     const accept = (next: readonly SceneOutline[]) => {
+      if (whiteboard) {
+        if (!next.some((outline) => outline.type === 'whiteboard-episode')) return false;
+        try {
+          buildEpisodeDependencyGraph(next);
+        } catch (error) {
+          if (error instanceof WhiteboardEpisodeDependencyError) return false;
+          throw error;
+        }
+      }
       const diagnosed = context.diagnose(
         next.map((outline, index) => ({ ...outline, order: index + 1 })),
       );
@@ -1153,8 +1240,8 @@ export async function repairBookCoverageGaps(
             const summaryId = String(gap.unit.contentUnitId);
             return !outlines.some(
               (o) =>
-                o.type === 'slide' &&
-                o.contentRole === 'summary' &&
+                isTeachingScene(o) &&
+                teachingRoleOf(o) === 'summary' &&
                 (o.sourceContentUnitIds ?? []).some((id) => String(id) === summaryId),
             );
           })
@@ -1195,7 +1282,7 @@ export async function repairBookCoverageGaps(
           const ids = (next.sourceContentUnitIds ?? []).map(String);
           return (
             teaches(next) &&
-            next.contentRole === 'worked_example' &&
+            teachingRoleOf(next) === 'worked_example' &&
             ids.includes(gap.unit.contentUnitId) &&
             !ids.some((id) => exerciseIds.has(id))
           );
@@ -1238,9 +1325,15 @@ export async function repairBookCoverageGaps(
       // a placed teaching gap takes the stage of the slide it goes before.
       const stageSlide =
         gap.stageFromIndex !== undefined ? (outlines[gap.stageFromIndex] ?? anchor) : anchor;
+      if (
+        !whiteboard &&
+        (stageSlide.type === 'whiteboard-episode' || anchor.type === 'whiteboard-episode')
+      ) {
+        return null;
+      }
       const stage = stageSlide.teachingStage;
       const flowEntry = stage ? context.flow[stage.flowIndex] : undefined;
-      if (!stage || !flowEntry) return null;
+      if (!stage || !flowEntry || (whiteboard && flowEntry.stage !== stage.key)) return null;
       const unitId = gap.unit.contentUnitId;
       const unitIds = gap.citeUnitIds?.length ? [...gap.citeUnitIds] : [unitId];
       const contextIds = [...unitIds, gap.unit.pairedExampleUnitId].filter(
@@ -1254,6 +1347,14 @@ export async function repairBookCoverageGaps(
       const oneSlideChecks = context.book.oneSlideChecks === true;
       const role = roleFor(gap, oneSlideChecks);
       const policy = flowEntry.stage === stage.key ? scenePolicyFor(flowEntry) : undefined;
+      if (
+        whiteboard &&
+        policy &&
+        (!policy.sceneTypes.includes('slide') ||
+          policy.cardinality === 'exactly_one' ||
+          (policy.contentRoles && !policy.contentRoles.some((allowed) => allowed === role)))
+      )
+        return null;
       const unitVisuals = context.visuals.filter((visual) =>
         (visual.sourceContentUnitIds ?? []).some((id) => unitIds.includes(String(id))),
       );
@@ -1263,26 +1364,35 @@ export async function repairBookCoverageGaps(
         context.book.teacherParity === true &&
         gap.itemLabel !== undefined &&
         outlines.some((outline) =>
-          (outline.suggestedImageIds ?? []).some((id) =>
-            unitVisuals.some((visual) => visual.id === id),
-          ),
+          teachingFigureIdsOf(outline).some((id) => unitVisuals.some((visual) => visual.id === id)),
         );
       const linked = shownElsewhere ? [] : unitVisuals;
       const check = (planned: SceneOutline): PlanCheck => {
         const messages: string[] = [];
-        if (planned.contentRole !== role || planned.slideType !== 'content') {
+        if (whiteboard) {
+          if (planned.type !== 'whiteboard-episode' || teachingRoleOf(planned) !== role) {
+            messages.push(`the episode must have teachingRole ${role}`);
+          }
+        } else if (planned.contentRole !== role || planned.slideType !== 'content') {
           messages.push(`the slide must be a content slide with contentRole ${role}`);
         }
         // Owner, 22 Nov 2026: the unit's own textbook visual is known, so a slide that
         // leaves it out gets it from the server, with its teaching note, instead of
         // failing the slide (lesson 227: the planner left out the image twice).
-        const selected = new Set(planned.suggestedImageIds ?? []);
+        const selected = new Set(teachingFigureIdsOf(planned));
         const outline =
           linked.length > 0 && !linked.some((visual) => selected.has(visual.id))
             ? withLinkedVisual(planned, linked[0]!)
             : planned;
+        if (whiteboard && policy?.visual && !outline.boardNeeds?.length) {
+          messages.push('the Flow position requires meaningful board work');
+        }
         // An inserted slide must never block on its own visual plan (lesson 318).
-        if (outline.visualPlan?.mode === 'native' && !isTeachingNote(outline.visualPlan.diagram)) {
+        if (
+          !whiteboard &&
+          outline.visualPlan?.mode === 'native' &&
+          !isTeachingNote(outline.visualPlan.diagram)
+        ) {
           messages.push(
             'a "native" visualPlan must carry "diagram": { "shows", "teachingPoint" } (both non-empty)',
           );
@@ -1293,7 +1403,10 @@ export async function repairBookCoverageGaps(
       };
       // A check's items share kind, unit and anchor: the item keeps ids distinct.
       const outlineId = `${anchor.id}-book-${gap.kind}-${unitId}${gap.itemLabel ? `-${gap.itemLabel}` : ''}-r${round}`;
-      const result = await (context.plan ?? planInsertedSlide)({
+      const instruction = instructionFor(gap, context.book.teacherParity === true, oneSlideChecks);
+      const result = await (
+        context.plan ?? (whiteboard ? planInsertedBookEpisode : planInsertedSlide)
+      )({
         units,
         unitIds,
         flowEntry,
@@ -1313,7 +1426,12 @@ export async function repairBookCoverageGaps(
           ...(visual.width !== undefined ? { width: visual.width } : {}),
           ...(visual.height !== undefined ? { height: visual.height } : {}),
         })),
-        instruction: instructionFor(gap, context.book.teacherParity === true, oneSlideChecks),
+        instruction: whiteboard
+          ? instruction
+              .replace(/\bslides?\b/g, 'episode')
+              .replace(/\bcontentRole\b/g, 'teachingRole')
+              .replace(/, contentKind definition/g, '')
+          : instruction,
         // Owner, 7 Dec 2026: on the checked board the planner decides the whiteboard.
         ...(context.book.boardPlan ? { boardPlan: true } : {}),
         outlineId,
@@ -1339,7 +1457,7 @@ export async function repairBookCoverageGaps(
       }
       // g5.v8: a check's try-it or solution slide is built from the book itself
       // when the planner fails, so the run never pauses on it (lessons 314/315/318).
-      if (context.book.teacherParity !== true) return null;
+      if (whiteboard || context.book.teacherParity !== true) return null;
       if (
         gap.kind !== 'missing_try_it' &&
         gap.kind !== 'missing_solution' &&
@@ -1386,6 +1504,13 @@ export function withLinkedVisual(
   const title = typeof outline.title === 'string' ? outline.title.trim() : '';
   const shows = visual.description?.trim() || title || 'صورة الكتاب لهذا الجزء';
   const teachingPoint = firstPoint?.trim() || title || shows;
+  if (outline.type === 'whiteboard-episode') {
+    return {
+      ...outline,
+      sourceFigureIds: [...new Set([...(outline.sourceFigureIds ?? []), visual.id])],
+      boardNeeds: [...(outline.boardNeeds ?? []), `${shows}: ${teachingPoint}`],
+    };
+  }
   return {
     ...outline,
     suggestedImageIds: [visual.id],
@@ -1526,7 +1651,7 @@ function bookCheckSlide(input: {
     const tryIt =
       input.outlines.find(
         (outline) =>
-          outline.contentRole === 'check_understanding' &&
+          teachingRoleOf(outline) === 'check_understanding' &&
           (outline.sourceContentUnitIds ?? []).some((id) => String(id) === unitId),
       ) ?? anchor;
     const label = gap.itemLabel;

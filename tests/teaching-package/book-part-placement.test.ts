@@ -135,6 +135,43 @@ const ids = (outlines: readonly SceneOutline[]) => outlines.map((outline) => out
 const stages = (outlines: readonly SceneOutline[]) =>
   Object.fromEntries(outlines.map((outline) => [outline.id, outline.teachingStage?.flowIndex]));
 
+it('places native episodes in the same book order as equivalent teaching slides', () => {
+  const slides = [
+    slide('opener', 0, ['p1-kc'], { slideType: 'cover', contentRole: 'orientation' }),
+    slide('part-3', 1, ['p3-kc']),
+    slide('part-1', 3, ['p1-kc']),
+    quiz('objective-1', 2),
+    slide('part-2', 3, ['p2-kc']),
+    quiz('objective-2', 4),
+    slide('part-4', 5, ['p4-kc']),
+    quiz('objective-3', 6),
+  ];
+  const episodes: SceneOutline[] = slides.map((row) => {
+    if (row.type !== 'slide') return row;
+    const { slideType: _slideType, contentRole, ...outline } = row;
+    return {
+      ...outline,
+      type: 'whiteboard-episode',
+      teachingRole: contentRole,
+      narrationBeats: ['Explain this book element.'],
+      boardNeeds: [],
+      cameraNeeds: [],
+      predecessorEpisodeIds: [],
+    };
+  });
+  const bookMap = map();
+  const legacy = placeOutlinesByBookPart(slides, bookMap, FLOW);
+  const native = placeOutlinesByBookPart(episodes, bookMap, FLOW);
+  if (!legacy || !native) throw new Error('expected a placeable book plan in both modes');
+  expect(ids(native.outlines)).toEqual(ids(legacy.outlines));
+  expect(stages(native.outlines)).toEqual(stages(legacy.outlines));
+  expect(native.outlines.find((outline) => outline.id === 'part-3')).toMatchObject({
+    type: 'whiteboard-episode',
+    teachingRole: 'explanation',
+    teachingStage: stage(3),
+  });
+});
+
 describe('buildBookPartMap', () => {
   it('maps every part, in book order, to the objective block that owns it', () => {
     const built = map();

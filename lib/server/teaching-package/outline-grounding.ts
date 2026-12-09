@@ -13,9 +13,11 @@
  * response that was ungrounded in its first outline still cost a full
  * generation (~5 minutes) before anyone found out.
  */
+import { isSlideContentRole } from '@openmaic/dsl';
 import { createLogger } from '@/lib/logger';
 import { retainableUnitText } from '@/lib/server/teaching-package/content-units';
 import type { NormalizedLessonManifest } from '@/lib/server/teaching-package/normalized-content-resource';
+import { isTeachingScene, teachingRoleOf } from '@/lib/server/teaching-package/teaching-scene';
 import type { SceneOutline } from '@/lib/types/generation';
 import type { KafuoBookStructure } from '@/lib/types/teaching-package';
 
@@ -131,8 +133,10 @@ export function findUncoveredContentUnits(
 ): string[] {
   const taught = new Set<string>();
   for (const outline of outlines) {
-    if (outline.type !== 'slide') continue;
-    if (outline.contentRole && NON_TEACHING_SLIDE_ROLES.has(outline.contentRole)) continue;
+    if (!isTeachingScene(outline)) continue;
+    const role = teachingRoleOf(outline);
+    if (outline.type === 'whiteboard-episode' && !isSlideContentRole(role)) continue;
+    if (role && NON_TEACHING_SLIDE_ROLES.has(role)) continue;
     for (const id of outline.sourceContentUnitIds ?? []) taught.add(asKey(id));
   }
   return essentialIds.filter((id) => !taught.has(asKey(id)));
