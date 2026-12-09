@@ -50,6 +50,7 @@ import {
 } from '@/lib/server/teaching-package/whiteboard-episode/dependencies';
 import { makeScene, resolveTextDirection, type AppScene } from '@/lib/types/stage';
 import type { SourceVisualManifestEntry, TeachingModelLineage } from '@/lib/types/teaching-package';
+import { retainsMeasuredObservationForLineColor } from './held-style-repair';
 
 interface NativeSceneWriterInput {
   outline: SceneOutline;
@@ -387,12 +388,23 @@ export async function writeEditedWhiteboardEpisode(input: NativeSceneWriterInput
       scientificIssueReports: answer.scientificIssueReports,
     };
   }
+  let heldStyleSource: Extract<AppScene, { type: 'whiteboard-episode' }> | undefined;
   if (previous?.actions?.some(({ type }) => type !== 'speech')) {
-    throw unavailable(
-      'This episode contains a saved interaction or pause that the native edit cannot safely rewrite',
-    );
-  }
-  if (
+    if (
+      previous.type !== 'whiteboard-episode' ||
+      previous.stageId !== stage.id ||
+      previous.id !== input.sceneId ||
+      previous.outlineId !== safe.id ||
+      canonicalJson(previous.sourceContentUnitIds ?? []) !==
+        canonicalJson(safe.sourceContentUnitIds ?? []) ||
+      !(await retainsMeasuredObservationForLineColor(previous, answer.content))
+    ) {
+      throw unavailable(
+        'This episode contains a saved interaction or pause that the native edit cannot safely rewrite',
+      );
+    }
+    heldStyleSource = previous;
+  } else if (
     previous?.content.type === 'whiteboard-episode' &&
     previous.actions?.length === 1 &&
     previous.actions[0]?.type === 'speech' &&
@@ -407,23 +419,40 @@ export async function writeEditedWhiteboardEpisode(input: NativeSceneWriterInput
     ...sceneIssues,
     ...checked.findings.map(({ code, message }) => ({ code, message })),
   ];
-  const scene = makeScene(
-    {
-      id: input.sceneId,
-      stageId: stage.id,
-      outlineId: safe.id,
-      title: previous?.title ?? safe.title,
-      order: safe.order,
-      actions,
-      createdAt: previous?.createdAt ?? now,
+  let scene: AppScene;
+  if (heldStyleSource) {
+    // The visual change invalidates the prior capture and alignment evidence.
+    const {
+      visualValidation: _capture,
+      alignmentBaseline: _alignment,
+      generationIssues: _issues,
+      ...authored
+    } = heldStyleSource;
+    scene = {
+      ...authored,
+      content: answer.content,
       updatedAt: now,
-      ...(safe.teachingStage && { teachingStage: safe.teachingStage }),
-      ...(safe.teachingSkills && { teachingSkills: safe.teachingSkills }),
-      ...(safe.sourceContentUnitIds && { sourceContentUnitIds: [...safe.sourceContentUnitIds] }),
       ...(generationIssues.length && { generationIssues }),
-    },
-    answer.content,
-  ) as AppScene;
+    };
+  } else {
+    scene = makeScene(
+      {
+        id: input.sceneId,
+        stageId: stage.id,
+        outlineId: safe.id,
+        title: previous?.title ?? safe.title,
+        order: safe.order,
+        actions,
+        createdAt: previous?.createdAt ?? now,
+        updatedAt: now,
+        ...(safe.teachingStage && { teachingStage: safe.teachingStage }),
+        ...(safe.teachingSkills && { teachingSkills: safe.teachingSkills }),
+        ...(safe.sourceContentUnitIds && { sourceContentUnitIds: [...safe.sourceContentUnitIds] }),
+        ...(generationIssues.length && { generationIssues }),
+      },
+      answer.content,
+    ) as AppScene;
+  }
   // Building fresh Actions discards any audio, timing and provenance for the pre-image.
   // The native audio pipeline will replace these with measured run assets when available.
   const issues = stageHasNarrationAudio(input.scenes)

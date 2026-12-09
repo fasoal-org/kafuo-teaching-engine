@@ -1,5 +1,9 @@
 import { setFakeRoutedModelReply } from '../fixtures/whiteboard-episode/fake-routed-model';
 
+import { createHash } from 'node:crypto';
+import { mkdtemp, readFile, rm, unlink } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
 import type { ConnectableQueryable } from '@openmaic/storage/server/reference';
 import type { SceneOutline } from '@openmaic/generation';
@@ -31,11 +35,27 @@ import {
   restoreSlideScene,
 } from '@/lib/server/teaching-package/scene-regeneration';
 import { teachingPackageStageGuardFence } from '@/lib/server/teaching-package/stage-guard';
+import { episodeSentenceTimeMap } from '@/lib/server/speech/episode-alignment';
+import { episodeRunFingerprint } from '@/lib/server/speech/fingerprint';
+import { writeNarrationAudio } from '@/lib/server/speech/narration-audio-store';
+import { buildWhiteboardEpisodeTimeline } from '@/lib/server/teaching-package/whiteboard-episode/timeline';
+import type { LegacySpeechAction } from '@/lib/types/action';
 import { makeScene, type AppScene } from '@/lib/types/stage';
 import type { TeachingFlowEntry } from '@/lib/types/teaching-package';
 import { ensureDocumentSchema, ensureStageMetaSchema } from './helpers';
 import { makeDocument, makeOutline } from '../agent-runtime/_stage-fixtures';
 import { requireWhiteboardLedger } from '../fixtures/whiteboard-episode/ledger-trace';
+
+const media = vi.hoisted(() => ({ root: '' }));
+vi.mock('@/lib/server/classroom-storage', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/server/classroom-storage')>();
+  return {
+    ...actual,
+    get CLASSROOMS_DIR() {
+      return media.root || actual.CLASSROOMS_DIR;
+    },
+  };
+});
 
 const id = 'whiteboard-edit-stage';
 const versionId = 'whiteboard-edit-version';
@@ -142,6 +162,127 @@ const other = scene(
   independent,
   episode('other-line', 'Look at the separate line.', [write('other-line')]),
 );
+
+function measuredPcm(durationMs: number, sample: number): Buffer {
+  const size = durationMs * 48;
+  const audio = Buffer.alloc(44 + size);
+  audio.write('RIFF', 0);
+  audio.writeUInt32LE(audio.length - 8, 4);
+  audio.write('WAVEfmt ', 8);
+  audio.writeUInt32LE(16, 16);
+  audio.writeUInt16LE(1, 20);
+  audio.writeUInt16LE(1, 22);
+  audio.writeUInt32LE(24_000, 24);
+  audio.writeUInt32LE(48_000, 28);
+  audio.writeUInt16LE(2, 32);
+  audio.writeUInt16LE(16, 34);
+  audio.write('data', 36);
+  audio.writeUInt32LE(size, 40);
+  for (let offset = 44; offset < audio.length; offset += 2) audio.writeInt16LE(sample, offset);
+  return audio;
+}
+
+async function measuredAction(
+  actionId: string,
+  sentenceId: string,
+  text: string,
+  durationMs: number,
+  sample: number,
+) {
+  const bytes = measuredPcm(durationMs, sample);
+  const originalDigest = createHash('sha256').update(text).digest('hex');
+  const fingerprint = episodeRunFingerprint([
+    {
+      sentenceId,
+      fingerprint: 'fixture-sentence-' + sentenceId,
+      audioDigest: createHash('sha256').update(bytes).digest('hex'),
+    },
+  ]);
+  const ref = await writeNarrationAudio({
+    stageId: id,
+    actionId,
+    fingerprint,
+    bytes,
+    format: 'wav',
+    rootDir: media.root,
+  });
+  const action: LegacySpeechAction = {
+    id: actionId,
+    type: 'speech',
+    text,
+    audioId: 'tts_s1_' + actionId,
+    audioUrl: ref.relativeUrl,
+    audioProvenance: {
+      fingerprint,
+      policyVersion: null,
+      originalDigest,
+      responseFormat: 'wav',
+      providerId: 'fixture',
+      modelId: 'recorded',
+      voice: 'fixture',
+      speed: 1,
+      preparedDigest: originalDigest,
+      preparedChars: text.length,
+      originalChars: text.length,
+      segments: 1,
+      warningCount: 0,
+      generatedAt: '2026-12-09T00:00:00Z',
+      reason: 'initial',
+      measuredDurationMs: durationMs,
+      episodeSegmentMap: {
+        durationMs,
+        segments: [{ startMs: 0, endMs: durationMs, sentenceIds: [sentenceId] }],
+      },
+    },
+  };
+  return { action, bytes, path: join(media.root, id, ref.subPath) };
+}
+
+async function measuredObservation() {
+  media.root = await mkdtemp(join(tmpdir(), 'wbtm-held-style-'));
+  const heldText = 'Now look at the second line.';
+  const original = episode('axis', axisSpeech, [write('axis-line')]);
+  original.program.steps.push({
+    id: 'following-step',
+    title: 'Return to the lines',
+    say: heldText,
+    sentences: [{ id: 'following-sentence', text: heldText }],
+    ops: [{ op: 'line', id: 'following-line', x1: 30, y1: 160, x2: 190, y2: 160 }],
+  });
+  const before = await measuredAction('before-observation', 'sentence', axisSpeech, 420, 900);
+  const after = await measuredAction(
+    'after-observation',
+    'following-sentence',
+    heldText,
+    680,
+    4_000,
+  );
+  const held: Extract<AppScene, { type: 'whiteboard-episode' }> = {
+    ...axis,
+    type: 'whiteboard-episode',
+    content: original,
+    actions: [
+      before.action,
+      {
+        type: 'pause',
+        id: 'observation',
+        purpose: 'observation',
+        resume: 'auto',
+        durationMs: 1200,
+      },
+      after.action,
+    ],
+  };
+  return { held, before, after };
+}
+
+function changeLineColor(content: WhiteboardEpisodeContent, stepIndex = 0) {
+  const edited = structuredClone(content);
+  const op = edited.program.steps[stepIndex]!.ops[0]!;
+  if (op.op !== 'line') throw new Error('Expected a saved line');
+  op.color = 'blue';
+  return edited;
+}
 
 const regenerateRequest = {
   instruction: 'Explain the line clearly.',
@@ -297,6 +438,10 @@ describe('Whiteboard-Only scene editing through the authorized services', () => 
       }
     } finally {
       await db.close();
+      if (media.root) {
+        await rm(media.root, { recursive: true, force: true });
+        media.root = '';
+      }
     }
   });
 
@@ -469,6 +614,100 @@ describe('Whiteboard-Only scene editing through the authorized services', () => 
       regenerate(() => episode('axis', changedSpeech, [write('axis-line')])),
     ).rejects.toMatchObject({ code: 'SCENE_RUNTIME_UNAVAILABLE' });
     expect(await store.loadDocument(id)).toEqual(before);
+  });
+
+  it('keeps both measured assets and the original pause when the Writer changes one pre-hold line color', async () => {
+    const { held, before, after } = await measuredObservation();
+    await store.putScene(id, held);
+    const stored = (await store.loadDocument(id))!.scenes[0]!;
+    const baseRev = await sceneRevision(axis.id);
+    const unrelatedRev = await sceneRevision(other.id);
+    const candidate = changeLineColor(held.content);
+    const result = await regenerate(() => candidate);
+    expect(result.status).toBe(200);
+    const { scenes } = (await store.loadDocument(id))!;
+    expect(scenes[0]).toMatchObject({
+      content: candidate,
+      actions: stored.actions,
+      sourceContentUnitIds: held.sourceContentUnitIds,
+    });
+    expect(scenes[0]?.actions).toEqual(stored.actions);
+    const map = episodeSentenceTimeMap(held.content, [
+      before.action.audioProvenance?.episodeSegmentMap,
+      after.action.audioProvenance?.episodeSegmentMap,
+    ])!;
+    const timeline = buildWhiteboardEpisodeTimeline(candidate, map, {
+      actions: scenes[0]?.actions,
+    });
+    expect(timeline).toEqual(
+      buildWhiteboardEpisodeTimeline(held.content, map, { actions: held.actions }),
+    );
+    expect(timeline.timeline.participation).toEqual([
+      { kind: 'pause', actionId: 'observation', runBoundary: 1, atMs: 420 },
+    ]);
+    expect(timeline.timeline.entries).toEqual([
+      { kind: 'op', stepId: 'step', opIndex: 0, sentenceId: 'sentence', startMs: 0, endMs: 420 },
+      {
+        kind: 'op',
+        stepId: 'following-step',
+        opIndex: 0,
+        sentenceId: 'following-sentence',
+        startMs: 0,
+        endMs: 680,
+      },
+    ]);
+    expect(await readFile(before.path)).toEqual(before.bytes);
+    expect(await readFile(after.path)).toEqual(after.bytes);
+    expect(await sceneRevision(axis.id)).toBeGreaterThan(baseRev!);
+    expect(await sceneRevision(other.id)).toBe(unrelatedRev);
+    expect(scenes[1]?.generationIssues).toContainEqual(
+      expect.objectContaining({ code: WHITEBOARD_PREDECESSOR_CHANGED }),
+    );
+    expect(voice).not.toHaveBeenCalled();
+    expect(stages).toEqual(['scene-actions']);
+  });
+
+  it.each([
+    'held color',
+    'geometry',
+    'missing asset',
+    'stale provenance',
+    'unresolved cue',
+    'graded activity',
+  ])('refuses %s without changing an existing measured observation episode', async (problem) => {
+    const { held, before } = await measuredObservation();
+    const candidate = changeLineColor(held.content, problem === 'held color' ? 1 : 0);
+    if (problem === 'geometry') {
+      const line = candidate.program.steps[0]!.ops[0]!;
+      if (line.op === 'line') line.x2 += 20;
+    } else if (problem === 'missing asset') {
+      await unlink(before.path);
+    } else if (problem === 'stale provenance') {
+      before.action.audioProvenance!.originalDigest = '0'.repeat(64);
+    } else if (problem === 'unresolved cue') {
+      const cue = { sentenceId: 'sentence', text: 'line' };
+      held.content.program.steps[0]!.ops[0]!.cue = cue;
+      candidate.program.steps[0]!.ops[0]!.cue = cue;
+    } else if (problem === 'graded activity') {
+      held.actions![1] = {
+        type: 'activity',
+        id: 'observation',
+        pattern: 'understanding_check',
+        prompt: 'How many lines did you see?',
+        inputType: 'numeric',
+        evaluation: 'deterministic',
+        key: { kind: 'numeric', value: '1' },
+        authority: { source: 'calculation' },
+      };
+    }
+    await store.putScene(id, held);
+    const stored = await store.loadDocument(id);
+    await expect(regenerate(() => candidate)).rejects.toMatchObject({
+      code: 'SCENE_RUNTIME_UNAVAILABLE',
+    });
+    expect(await store.loadDocument(id)).toEqual(stored);
+    expect(voice).not.toHaveBeenCalled();
+    expect(stages).toEqual(['scene-actions']);
   });
 
   it('rejects a native replacement after even a different episode changes during the Writer call', async () => {
