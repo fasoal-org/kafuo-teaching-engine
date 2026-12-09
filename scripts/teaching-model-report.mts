@@ -11,6 +11,7 @@
  *
  * Usage:
  *   pnpm tsx scripts/teaching-model-report.mts [--since 2026-09-01] [--until 2026-10-01] [--tenant 1] [--json]
+ *   pnpm tsx scripts/teaching-model-report.mts --paired --tenant ID --attempt A --attempt B --since ISO --until ISO [--json]
  *   pnpm tsx scripts/teaching-model-report.mts --help
  */
 import { Pool } from 'pg';
@@ -33,6 +34,9 @@ Options:
   --since <iso>    include rows started at or after this ISO date/time
   --until <iso>    include rows started before this ISO date/time
   --tenant <id>    restrict to one Kafuo tenant id
+  --paired         compare two same-lesson attempts with opposite recorded modes
+                   requires --tenant, --since, --until and exactly two --attempt options
+  --attempt <id>   select one producing attempt in paired mode
   --json           print the report as JSON instead of text
   --help, -h       print this usage and exit (no database needed)
 
@@ -63,14 +67,38 @@ async function main(): Promise<void> {
     process.stdout.write(USAGE);
     return;
   }
+  const args = process.argv.slice(2);
+  const reports = await load<ReportModule>('@/lib/server/teaching-model/report');
+  const paired = reports.parsePairedReportArgs(args);
   const connectionString = process.env.DATABASE_URL ?? '';
   if (!connectionString) throw new Error('DATABASE_URL is required');
+  if (paired) {
+    const pool = new Pool({ connectionString });
+    try {
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+        const report = await reports.buildPairedTeachingModelReport(client, paired);
+        await client.query('COMMIT');
+        const result = paired.json
+          ? JSON.stringify(report, null, 2)
+          : reports.renderPairedTeachingModelReport(report);
+        process.stdout.write(`${result}\n`);
+      } catch (error) {
+        await client.query('ROLLBACK').catch(() => {});
+        throw error;
+      } finally {
+        client.release();
+      }
+    } finally {
+      await pool.end().catch(() => {});
+    }
+    return;
+  }
   const since = epochSeconds(arg('since'), 'since');
   const until = epochSeconds(arg('until'), 'until');
   const tenantId = arg('tenant');
-  const { buildTeachingModelReport, renderTeachingModelReport } = await load<ReportModule>(
-    '@/lib/server/teaching-model/report',
-  );
+  const { buildTeachingModelReport, renderTeachingModelReport } = reports;
   const pool = new Pool({ connectionString });
   try {
     const report = await buildTeachingModelReport(pool, {
