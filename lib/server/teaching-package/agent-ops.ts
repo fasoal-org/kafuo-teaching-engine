@@ -113,7 +113,10 @@ import {
   readSceneInsertionByKey,
   type SceneInsertion,
 } from '@/lib/server/teaching-package/scene-insertion-store';
-import { regenerateSceneNarrationAudio } from '@/lib/server/teaching-package/scene-narration-audio';
+import {
+  assertNarrationAudioTarget,
+  regenerateSceneNarrationAudio,
+} from '@/lib/server/teaching-package/scene-narration-audio';
 import {
   bookPartBlocksFor,
   parseSceneRegenerationRequest,
@@ -981,6 +984,11 @@ async function narrationOp(
   }
   await assertStageRevision(context, expectedRevision);
   const grant = grantOf(context);
+  const readNarrationTarget = async () => {
+    const live = await readLiveScene(context.pool as never, grant.stageId, sceneId);
+    if (live) assertNarrationAudioTarget(live.scene);
+    return live;
+  };
   if (context.dryRun) {
     assertEditable(context.version);
     const now = (context.now ?? Date.now)();
@@ -991,7 +999,7 @@ async function narrationOp(
         'this slide is being regenerated; try the audio again when it finishes',
       );
     }
-    const live = await readLiveScene(context.pool as never, grant.stageId, sceneId);
+    const live = await readNarrationTarget();
     if (!live) throw new TeachingPackageError('SCENE_NOT_FOUND', 'the slide was not found');
     const gap = narrationAudioGap(live.scene);
     return {
@@ -1007,6 +1015,8 @@ async function narrationOp(
   }
   const clock = context.now ?? Date.now;
   if (recordKey) {
+    // Refuse the native target before claiming an operation that cannot repair it.
+    await readNarrationTarget();
     const claimed = await claimNarration(context.pool as never, {
       tenantId: context.tenantId,
       versionId: context.version.id,
