@@ -5,6 +5,7 @@ import {
 } from '@openmaic/dsl';
 
 import { isValidClassroomId } from '@/lib/server/classroom-storage';
+import { sha256Hex } from '@/lib/server/speech/delivery-instructions';
 import { episodeSentenceTimeMap } from '@/lib/server/speech/episode-alignment';
 import { narrationAudioFileName } from '@/lib/server/speech/narration-audio-store';
 import { isLearnerSessionRef, type VerifiedEditorGrant } from '../editor-grant';
@@ -20,8 +21,16 @@ export interface ExistingStepNarration {
   sentences: readonly Omit<WhiteboardSentenceTiming, 'words'>[];
 }
 
-/** Pin the whole existing run to one authored step with its original measured windows. */
-export function stepNarrationFor(scene: AppScene, stepId: string): ExistingStepNarration | null {
+export interface StepNarrationPlan extends ExistingStepNarration {
+  sourceFileName: string;
+  format: 'wav' | 'mp3';
+  sourceDurationMs: number;
+  startMs: number;
+  endMs: number;
+}
+
+/** Locate one contiguous authored step inside a measured, pre-hold run. */
+export function stepNarrationPlanFor(scene: AppScene, stepId: string): StepNarrationPlan | null {
   if (scene.type !== 'whiteboard-episode' || !isWhiteboardEpisodeContent(scene.content))
     return null;
   const { content } = scene;
@@ -43,14 +52,24 @@ export function stepNarrationFor(scene: AppScene, stepId: string): ExistingStepN
   );
   if (!map) return null;
 
-  const index = map.runs.findIndex(
-    ({ sentences }) =>
-      sentences.length === step.sentences.length &&
-      sentences.every(({ sentenceId }, offset) => sentenceId === step.sentences[offset]?.id),
+  const firstId = step.sentences[0]!.id;
+  const index = map.runs.findIndex(({ sentences }) =>
+    sentences.some(({ sentenceId }) => sentenceId === firstId),
   );
   const run = map.runs[index];
   const action = speech[index];
   if (!run || !action || run.sentences.at(-1)?.endMs !== run.durationMs) return null;
+  const start = run.sentences.findIndex(({ sentenceId }) => sentenceId === firstId);
+  const windows = run.sentences.slice(start, start + step.sentences.length);
+  if (
+    windows.length !== step.sentences.length ||
+    windows.some(
+      ({ sentenceId, startMs }, offset) =>
+        sentenceId !== step.sentences[offset]?.id ||
+        (offset > 0 && startMs !== windows[offset - 1]?.endMs),
+    )
+  )
+    return null;
   try {
     const { participation } = projectWhiteboardEpisodeParticipation(content, map, actions);
     if (participation.some(({ runBoundary }) => runBoundary <= index)) return null;
@@ -67,7 +86,7 @@ export function stepNarrationFor(scene: AppScene, stepId: string): ExistingStepN
     !isValidClassroomId(scene.stageId)
   )
     return null;
-  const fileName = narrationAudioFileName(action.id, provenance.fingerprint, format);
+  const sourceFileName = narrationAudioFileName(action.id, provenance.fingerprint, format);
   const audioUrl = (action as { audioUrl?: unknown }).audioUrl;
   if (typeof audioUrl !== 'string') return null;
   try {
@@ -76,23 +95,55 @@ export function stepNarrationFor(scene: AppScene, stepId: string): ExistingStepN
       (url.protocol !== 'https:' && url.protocol !== 'http:') ||
       url.search ||
       url.hash ||
-      url.pathname !== audioPath(scene.stageId, fileName)
+      url.pathname !== audioPath(scene.stageId, sourceFileName)
     )
       return null;
   } catch {
     return null;
   }
+  const startMs = windows[0]!.startMs;
+  const endMs = windows.at(-1)!.endMs;
+  const whole = startMs === 0 && endMs === run.durationMs;
+  // The source run is immutable; a changed run or window gets a different name.
+  const clipId = whole
+    ? null
+    : sha256Hex(
+        JSON.stringify([
+          'whiteboard-step-clip-v1',
+          scene.stageId,
+          scene.id,
+          stepId,
+          sourceFileName,
+          provenance.fingerprint,
+          run.durationMs,
+          startMs,
+          endMs,
+        ]),
+      );
   return {
-    fileName,
+    fileName: clipId ? `tts-step-${clipId}.${format}` : sourceFileName,
+    sourceFileName,
+    format,
+    sourceDurationMs: run.durationMs,
+    startMs,
+    endMs,
     stepId,
-    durationMs: run.durationMs,
-    sentences: run.sentences.map(({ sentenceId, startMs, endMs, source }) => ({
-      sentenceId,
-      startMs,
-      endMs,
-      source,
+    durationMs: endMs - startMs,
+    sentences: windows.map((window) => ({
+      sentenceId: window.sentenceId,
+      startMs: window.startMs - startMs,
+      endMs: window.endMs - startMs,
+      source: window.source,
     })),
   };
+}
+
+/** The initial delivery only accepts a step whose file already ends at its boundary. */
+export function stepNarrationFor(scene: AppScene, stepId: string): ExistingStepNarration | null {
+  const plan = stepNarrationPlanFor(scene, stepId);
+  if (!plan || plan.fileName !== plan.sourceFileName) return null;
+  const { fileName, durationMs, sentences } = plan;
+  return { fileName, stepId, durationMs, sentences };
 }
 
 interface NativeStepAudioPin {

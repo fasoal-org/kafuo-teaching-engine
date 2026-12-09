@@ -7,7 +7,7 @@ import type { VerifiedEditorGrant } from '@/lib/server/teaching-package/editor-g
 import {
   readNativeStepAudioLink,
   signNativeStepAudio,
-  stepNarrationFor,
+  stepNarrationPlanFor,
 } from '@/lib/server/teaching-package/whiteboard-episode/step-narration';
 import { whiteboardEpisodeScene } from '../fixtures/whiteboard-episode/episode-scene';
 
@@ -16,7 +16,7 @@ const fileName = narrationAudioFileName('speech', fingerprint, 'wav');
 
 afterEach(() => vi.unstubAllEnvs());
 
-it('uses an entire measured step file and excludes a file spanning two steps', () => {
+it('reuses a whole step and plans separate, zero-based clips inside a measured run', () => {
   const scene = whiteboardEpisodeScene('scene', 'stage', 0);
   if (scene.type !== 'whiteboard-episode') throw new Error('Expected a whiteboard episode');
   const step = scene.content.program.steps[0]!;
@@ -52,8 +52,13 @@ it('uses an entire measured step file and excludes a file spanning two steps', (
     },
   };
   scene.actions = [speech];
-  expect(stepNarrationFor(scene, step.id)).toEqual({
+  expect(stepNarrationPlanFor(scene, step.id)).toEqual({
     fileName,
+    sourceFileName: fileName,
+    format: 'wav',
+    sourceDurationMs: 400,
+    startMs: 0,
+    endMs: 400,
     stepId: step.id,
     durationMs: 400,
     sentences: [{ sentenceId: sentence.id, startMs: 0, endMs: 400, source: 'segment' }],
@@ -72,8 +77,23 @@ it('uses an entire measured step file and excludes a file spanning two steps', (
   const segments = speech.audioProvenance!.episodeSegmentMap!;
   segments.durationMs = 800;
   segments.segments.push({ startMs: 400, endMs: 800, sentenceIds: [next.id] });
-  expect(stepNarrationFor(scene, step.id)).toBeNull();
-  expect(stepNarrationFor(scene, 'next-step')).toBeNull();
+  const firstClip = stepNarrationPlanFor(scene, step.id);
+  const secondClip = stepNarrationPlanFor(scene, 'next-step');
+  expect(firstClip).toMatchObject({
+    sourceFileName: fileName,
+    startMs: 0,
+    endMs: 400,
+    durationMs: 400,
+    sentences: [{ sentenceId: sentence.id, startMs: 0, endMs: 400 }],
+  });
+  expect(secondClip).toMatchObject({
+    sourceFileName: fileName,
+    startMs: 400,
+    endMs: 800,
+    durationMs: 400,
+    sentences: [{ sentenceId: next.id, startMs: 0, endMs: 400 }],
+  });
+  expect(new Set([fileName, firstClip!.fileName, secondClip!.fileName]).size).toBe(3);
 });
 
 it('binds the signed link to the same staff session and exact file', () => {
