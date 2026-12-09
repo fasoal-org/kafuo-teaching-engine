@@ -20,10 +20,14 @@ const mocks = vi.hoisted(() => ({
   editorGrant: vi.fn(async () => false),
 }));
 
-vi.mock('fs', () => ({
-  promises: { realpath: mocks.realpath, stat: mocks.stat },
-  createReadStream: mocks.createReadStream,
-}));
+vi.mock('fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('fs')>();
+  return {
+    ...actual,
+    promises: { ...actual.promises, realpath: mocks.realpath, stat: mocks.stat },
+    createReadStream: mocks.createReadStream,
+  };
+});
 vi.mock('@/lib/logger', () => ({
   createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
 }));
