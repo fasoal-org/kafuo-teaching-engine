@@ -10,9 +10,13 @@ import {
   type GenerateClassroomInput,
 } from '@/lib/server/classroom-generation';
 import { getServerPersistenceProvider } from '@/lib/persistence/server-provider';
-import type { TeachingModelAttemptRow } from '@/lib/persistence/teaching-model-attempts';
+import { factsDroppedByWriter } from '@/lib/server/teaching-package/book-fact-coverage';
 import { LESSON_BUDGET_V16_TEACHING_MODEL } from '@/lib/server/teaching-package/book-coverage';
 import { resolveSubjectModelPolicy } from '@/lib/server/teaching-model/resolve-policy';
+import {
+  readWhiteboardLedger,
+  requireWhiteboardLedger,
+} from '../fixtures/whiteboard-episode/ledger-trace';
 
 const callLLM = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/ai/llm', () => ({ callLLM, streamLLM: vi.fn() }));
@@ -36,6 +40,8 @@ vi.mock('@/lib/server/resolve-model', async () => {
     },
   };
 });
+
+const ledgerScope = { tenantId: 'tenant-fixture', attemptId: 'attempt-fixture' };
 
 const flow: NonNullable<GenerateClassroomInput['teachingFlow']> = [
   {
@@ -189,12 +195,14 @@ describe('governed Whiteboard-Only episode pipeline', () => {
   let persist: ReturnType<typeof vi.fn<ClassroomPersistenceSink['persist']>>;
   let persistence: ClassroomPersistenceSink;
   let providerStages: string[];
+  let generationRun: number;
 
   beforeEach(async () => {
     vi.unstubAllEnvs();
     vi.stubEnv('DATABASE_URL', 'postgres://whiteboard-pipeline-' + randomUUID());
     vi.stubEnv('ASSET_S3_BUCKET', '');
     providerStages = [];
+    generationRun = 0;
     callLLM.mockReset();
     callLLM.mockImplementation(
       async (params: { messages: { content: string }[] }, stage: string) => {
@@ -233,9 +241,23 @@ describe('governed Whiteboard-Only episode pipeline', () => {
     };
   });
 
-  afterEach(async () => {
-    await db.close();
-    vi.unstubAllEnvs();
+  afterEach(async ({ task }) => {
+    try {
+      const rows = await requireWhiteboardLedger(db, ledgerScope, task.name);
+      for (const row of rows) {
+        expect(row).toMatchObject({
+          capability: 'package_generation',
+          version_id: null,
+          scene_regeneration_id: null,
+          scene_insertion_id: null,
+        });
+        expect(row.generation_run).toBeGreaterThanOrEqual(1);
+        expect(row.generation_run).toBeLessThanOrEqual(generationRun);
+      }
+    } finally {
+      await db.close();
+      vi.unstubAllEnvs();
+    }
   });
 
   async function run(
@@ -254,9 +276,9 @@ describe('governed Whiteboard-Only episode pipeline', () => {
         governed,
         modelPolicy,
         attribution: {
-          tenantId: 'tenant-fixture',
-          generationAttemptId: 'attempt-fixture',
-          generationRun: 1,
+          tenantId: ledgerScope.tenantId,
+          generationAttemptId: ledgerScope.attemptId,
+          generationRun: ++generationRun,
           learningItemType: 'lesson',
           learningItemId: 'lesson-fixture',
         },
@@ -266,13 +288,7 @@ describe('governed Whiteboard-Only episode pipeline', () => {
     );
   }
 
-  async function ledger() {
-    return (
-      await db.query<TeachingModelAttemptRow>(
-        'SELECT * FROM teaching_model_attempts ORDER BY started_at, attempt_index',
-      )
-    ).rows;
-  }
+  const ledger = () => readWhiteboardLedger(db);
 
   it('uses the native Planner and the routed Writer, with the same stored serial fold at both pool sizes', async () => {
     const observed: unknown[] = [];
@@ -292,7 +308,7 @@ describe('governed Whiteboard-Only episode pipeline', () => {
       expect(providerStages.filter((name) => name === 'scene-outlines-stream')).toHaveLength(1);
       expect(providerStages.filter((name) => name === 'scene-content:quiz')).toHaveLength(1);
       expect(providerStages).not.toContain('scene-content:slide');
-      const rows = await ledger();
+      const rows = (await ledger()).filter((row) => row.generation_run === generationRun);
       for (const scene of [scenes[0]!, scenes[2]!]) {
         const rowsForScene = rows.filter((row) => row.scene_id === scene.id);
         expect(rowsForScene.map((row) => row.stage)).toEqual(['scene-actions']);
@@ -348,6 +364,9 @@ describe('governed Whiteboard-Only episode pipeline', () => {
     expect(scenes[0]?.actions).toEqual(axis.actions);
     expect(scenes[2]?.actions).toMatchObject([{ type: 'speech', text: secondSpeech }]);
     expect(providerStages).toEqual(['scene-actions']);
+    expect((await ledger()).filter(({ generation_run }) => generation_run === 2)).toMatchObject([
+      { stage: 'scene-actions', scene_id: scenes[2]!.id, outcome: 'succeeded' },
+    ]);
   });
 
   it('overlaps independent Writer calls with identical prompts and commits in plan order', async () => {
@@ -398,7 +417,7 @@ describe('governed Whiteboard-Only episode pipeline', () => {
       expect(finished[0]).toBe(concurrency === '1' ? 'grid-left' : 'grid-right');
       expect(scenes.map(({ outlineId }) => outlineId)).toEqual(outlines.map(({ id }) => id));
       expect(prompts.get('grid-right')).not.toContain('grid-left-line');
-      const rows = await ledger();
+      const rows = (await ledger()).filter((row) => row.generation_run === generationRun);
       for (const scene of scenes.filter(({ outlineId }) =>
         independentEpisodeIds.includes(outlineId ?? ''),
       )) {
@@ -523,5 +542,158 @@ describe('governed Whiteboard-Only episode pipeline', () => {
       SPEECH_REGISTER_MAX_ATTEMPTS,
     );
     expect(persist).not.toHaveBeenCalled();
+  });
+
+  it('leaves written-fact repair on its own legacy path when the governed plan is native', async () => {
+    const outlines = plan();
+    const native = outlines[2]!;
+    const factText = 'The experiment happened in 1998';
+    native.keyPoints = [factText];
+    native.sourceContentUnitIds = ['book-scale'];
+    const writtenFactUnits: NonNullable<GenerateClassroomInput['writtenFactUnits']> = [
+      {
+        unit: {
+          contentUnitId: 'book-scale',
+          kind: 'KEY_CONCEPT',
+          element: 'key_concept',
+          required: true,
+          partIndex: 0,
+        },
+        facts: [
+          {
+            kind: 'year',
+            text: '1998',
+            aliases: [],
+            key: 'year-1998',
+            groupIndex: 0,
+            sentence: factText,
+            examinable: true,
+            match: { type: 'year', value: '1998' },
+          },
+        ],
+      },
+    ];
+    // The corresponding written-slide fixture would qualify for its one legacy repair.
+    const slideControl = { ...native, type: 'slide' as const, contentRole: 'explanation' as const };
+    expect(
+      factsDroppedByWriter(
+        slideControl,
+        {
+          id: native.id,
+          outlineId: native.id,
+          title: native.title,
+          sourceContentUnitIds: native.sourceContentUnitIds,
+          content: { type: 'slide', contentRole: 'explanation', elements: [] },
+        },
+        writtenFactUnits,
+      ),
+    ).toHaveLength(1);
+    const result = await run(
+      { writtenFactUnits, sourceUnits: [{ id: 'book-scale', text: factText }] },
+      {
+        resumeOutlines: {
+          outlines,
+          courseTitle: 'Coordinate axes',
+          languageDirective: 'Use English.',
+        },
+      },
+    );
+    const scene = result.scenes.find(({ outlineId }) => outlineId === native.id)!;
+    expect(scene.type).toBe('whiteboard-episode');
+    expect(JSON.stringify(scene.content)).not.toContain('1998');
+    expect((await ledger()).filter(({ scene_id }) => scene_id === scene.id)).toMatchObject([
+      { stage: 'scene-actions', outcome: 'succeeded' },
+    ]);
+    expect(result.outlines.find(({ id }) => id === native.id)?.writtenFactsDropped).toBeUndefined();
+  });
+
+  it('retries an unapproved figure reference only through the Whiteboard Writer', async () => {
+    const outlines = plan();
+    const regularReply = callLLM.getMockImplementation()!;
+    let axisCalls = 0;
+    callLLM.mockImplementation(
+      async (params: { messages: { content: string }[] }, stage: string) => {
+        const result = await regularReply(params, stage);
+        if (stage !== 'scene-actions' || !params.messages[1]?.content.includes('Episode ID: axis'))
+          return result;
+        axisCalls += 1;
+        if (axisCalls !== 1) return result;
+        const episode = writerContent('axis');
+        const missingSource = {
+          op: 'image',
+          id: 'unavailable-figure',
+          x: 10,
+          y: 10,
+          w: 150,
+          h: 100,
+          src: '/api/classroom-media/fixture-stage/media/unavailable-figure.png',
+        };
+        return {
+          ...result,
+          text: JSON.stringify({
+            ...episode,
+            program: {
+              ...episode.program,
+              steps: [{ ...episode.program.steps[0], ops: [missingSource] }],
+            },
+          }),
+        };
+      },
+    );
+    const result = await run(
+      {},
+      {
+        resumeOutlines: {
+          outlines,
+          courseTitle: 'Coordinate axes',
+          languageDirective: 'Use English.',
+        },
+      },
+    );
+    const axis = result.scenes[0]!;
+    expect(axis.type).toBe('whiteboard-episode');
+    expect(JSON.stringify(axis.content)).not.toContain('unavailable-figure');
+    expect(axisCalls).toBe(2);
+    expect(
+      (await ledger()).filter(({ scene_id }) => scene_id === axis.id).map(({ stage }) => stage),
+    ).toEqual(['scene-actions', 'scene-actions']);
+  });
+
+  it('records a failed Writer provider attempt with no slide fallback', async () => {
+    const regularReply = callLLM.getMockImplementation()!;
+    callLLM.mockImplementation(
+      async (params: { messages: { content: string }[] }, stage: string) => {
+        if (stage === 'scene-actions' && params.messages[1]?.content.includes('Episode ID: axis')) {
+          providerStages.push(stage);
+          throw Object.assign(new Error('Fixture request rejected'), { statusCode: 400 });
+        }
+        return regularReply(params, stage);
+      },
+    );
+    await expect(run()).rejects.toMatchObject({ code: 'TEACHING_MODEL_UNAVAILABLE' });
+    expect(persist).not.toHaveBeenCalled();
+    expect((await ledger()).filter(({ stage }) => stage === 'scene-actions')).toMatchObject([
+      { generation_run: 1, scene_id: expect.any(String), outcome: 'request_rejected' },
+    ]);
+  });
+
+  it('fails the SQL trace when an actual attempt row is changed to the slide stage', async () => {
+    await run();
+    const row = (await ledger()).find(({ stage }) => stage === 'scene-actions')!;
+    await db.query('UPDATE teaching_model_attempts SET stage = $2 WHERE id = $1', [
+      row.id,
+      'scene-content:slide',
+    ]);
+    try {
+      await expect(requireWhiteboardLedger(db, ledgerScope)).rejects.toThrow(
+        'unexpected scene-content:slide ledger row',
+      );
+      expect(providerStages).not.toContain('scene-content:slide');
+    } finally {
+      await db.query('UPDATE teaching_model_attempts SET stage = $2 WHERE id = $1', [
+        row.id,
+        row.stage,
+      ]);
+    }
   });
 });

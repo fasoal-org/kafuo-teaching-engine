@@ -1,3 +1,5 @@
+import { setFakeRoutedModelReply } from '../fixtures/whiteboard-episode/fake-routed-model';
+
 import { PGlite } from '@electric-sql/pglite';
 import type { ConnectableQueryable } from '@openmaic/storage/server/reference';
 import type { SceneOutline } from '@openmaic/generation';
@@ -6,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { AppDocumentOutline, AppStage } from '@/lib/document-store/persistence-types';
 import { validateAppScene, validateAppStage } from '@/lib/document-store/validators';
+import { ensureTeachingModelAttemptsSchema } from '@/lib/persistence/teaching-model-attempts';
 import { createOwnerBoundDocumentStore } from '@/lib/persistence/owner-bound-document-store';
 import {
   ensureTeachingPackageSchema,
@@ -20,6 +23,8 @@ import {
   WHITEBOARD_PREDECESSOR_CHANGED,
 } from '@/lib/server/teaching-package/definition-verbatim-guard';
 import { TEACHING_PACKAGE_STAGE_OWNER } from '@/lib/server/teaching-package/owner';
+import { createInsertionRoute } from '@/lib/server/teaching-package/routed-insertion-call';
+import { createRegenerationRoute } from '@/lib/server/teaching-package/routed-regeneration-call';
 import { insertGeneratedSlide } from '@/lib/server/teaching-package/scene-insertion';
 import {
   regenerateSlideScene,
@@ -30,6 +35,7 @@ import { makeScene, type AppScene } from '@/lib/types/stage';
 import type { TeachingFlowEntry } from '@/lib/types/teaching-package';
 import { ensureDocumentSchema, ensureStageMetaSchema } from './helpers';
 import { makeDocument, makeOutline } from '../agent-runtime/_stage-fixtures';
+import { requireWhiteboardLedger } from '../fixtures/whiteboard-episode/ledger-trace';
 
 const id = 'whiteboard-edit-stage';
 const versionId = 'whiteboard-edit-version';
@@ -171,6 +177,7 @@ describe('Whiteboard-Only scene editing through the authorized services', () => 
     await ensureDocumentSchema(pool);
     await ensureStageMetaSchema(pool);
     await ensureTeachingPackageSchema(pool);
+    await ensureTeachingModelAttemptsSchema(pool);
     store = createOwnerBoundDocumentStore<AppScene, AppStage>({
       pool: pool as never,
       ownerId: TEACHING_PACKAGE_STAGE_OWNER,
@@ -199,6 +206,7 @@ describe('Whiteboard-Only scene editing through the authorized services', () => 
       currentStageId: id,
       currentAttemptId: attemptId,
       teachingModel,
+      teachingMode: 'whiteboard',
       now: 1,
     });
     await insertAttempt(pool, {
@@ -249,46 +257,85 @@ describe('Whiteboard-Only scene editing through the authorized services', () => 
     voice.mockClear();
   });
 
-  afterEach(async () => {
-    await db.close();
+  afterEach(async ({ task }) => {
+    try {
+      const rows = await requireWhiteboardLedger(pool, { tenantId, attemptId }, task.name);
+      expect(rows.map(({ stage }) => stage).sort()).toEqual([...stages].sort());
+      const regenerations = (
+        await db.query<{ id: string; scene_id: string }>(
+          'SELECT id, scene_id FROM teaching_package_scene_regenerations',
+        )
+      ).rows;
+      const insertions = (
+        await db.query<{ id: string; new_outline_id: string }>(
+          'SELECT id, new_outline_id FROM teaching_package_scene_insertions',
+        )
+      ).rows;
+      for (const row of rows) {
+        expect(row).toMatchObject({ version_id: versionId, generation_run: null });
+        if (row.capability === 'scene_regeneration') {
+          expect(row).toMatchObject({
+            stage: 'scene-actions',
+            scene_id: axis.id,
+            scene_insertion_id: null,
+          });
+          expect(regenerations).toContainEqual({
+            id: row.scene_regeneration_id,
+            scene_id: row.scene_id,
+          });
+        } else {
+          expect(row).toMatchObject({
+            capability: 'scene_insertion',
+            scene_id: null,
+            scene_regeneration_id: null,
+          });
+          expect(insertions).toContainEqual({
+            id: row.scene_insertion_id,
+            new_outline_id: insertionId,
+          });
+        }
+      }
+    } finally {
+      await db.close();
+    }
   });
 
-  function route(reply: (stage: string, user: string) => unknown | Promise<unknown>) {
-    return async () => ({
-      description: { test: true },
-      assertAvailable() {},
-      aiCallFor: (stage: string) => async (_system: string, user: string) => {
-        stages.push(stage);
-        expect(user).not.toContain('Internal audit reason');
-        expect(user).not.toContain('Internal insertion audit reason');
-        return JSON.stringify(await reply(stage, user));
-      },
+  type Reply = (stage: string, user: string) => unknown | Promise<unknown>;
+
+  function setReply(reply: Reply) {
+    setFakeRoutedModelReply((stage, user) => {
+      stages.push(stage);
+      expect(user).not.toContain('Internal audit reason');
+      expect(user).not.toContain('Internal insertion audit reason');
+      return reply(stage, user);
     });
   }
 
-  function regenerate(reply: Parameters<typeof route>[0]) {
+  function regenerate(reply: Reply) {
+    setReply(reply);
     return regenerateSlideScene(grant, axis.id, regenerateRequest, {
       pool,
-      createRoute: route(reply),
+      createRoute: (input) => createRegenerationRoute({ ...input, mode: 'enforced' }),
       voice,
     });
   }
 
-  function insert(writer: Parameters<typeof route>[0]) {
+  function insert(writer: Reply) {
+    setReply((stage, user) => {
+      if (stage === 'scene-outlines-stream') {
+        const minted = user.match(/Set id to "(ins_[^"]+)"/)?.[1];
+        expect(minted).toBeTruthy();
+        insertionId = minted!;
+        expect(user).toContain('Approved new source');
+        expect(user).not.toContain('Approved dependent source');
+        return { outlines: [plan(insertionId, 2, ['u-new'], ['axis'])] };
+      }
+      return writer(stage, user);
+    });
     return insertGeneratedSlide(grant, insertRequest, {
       pool,
       voice,
-      createRoute: route((stage, user) => {
-        if (stage === 'scene-outlines-stream') {
-          const minted = user.match(/Set id to "(ins_[^"]+)"/)?.[1];
-          expect(minted).toBeTruthy();
-          insertionId = minted!;
-          expect(user).toContain('Approved new source');
-          expect(user).not.toContain('Approved dependent source');
-          return { outlines: [plan(insertionId, 2, ['u-new'], ['axis'])] };
-        }
-        return writer(stage, user);
-      }),
+      createRoute: (input) => createInsertionRoute({ ...input, mode: 'enforced' }),
     });
   }
 
@@ -469,7 +516,16 @@ describe('Whiteboard-Only scene editing through the authorized services', () => 
     expect(result.status).toBe(200);
     expect(stages).toEqual(['scene-outlines-stream', 'scene-actions']);
     expect(voice).not.toHaveBeenCalled();
+    const inserted = result.body.insertion;
+    const ledger = await requireWhiteboardLedger(pool, { tenantId, attemptId });
+    expect(ledger.map(({ scene_insertion_id }) => scene_insertion_id)).toEqual([
+      inserted.insertionId,
+      inserted.insertionId,
+    ]);
     const live = await store.loadDocument(id);
+    expect(live!.scenes.find(({ outlineId }) => outlineId === insertionId)?.id).toBe(
+      inserted.newSceneId,
+    );
     expect(live!.scenes.map(({ outlineId }) => outlineId)).toEqual([
       'axis',
       insertionId,

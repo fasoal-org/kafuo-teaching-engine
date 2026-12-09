@@ -1,3 +1,5 @@
+import { setFakeRoutedModelReply } from '../fixtures/whiteboard-episode/fake-routed-model';
+
 import { PGlite } from '@electric-sql/pglite';
 import type { WhiteboardEpisodeContent } from '@openmaic/dsl';
 import type { SceneOutline } from '@openmaic/generation';
@@ -7,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { AppStage } from '@/lib/document-store/persistence-types';
 import { validateAppScene, validateAppStage } from '@/lib/document-store/validators';
+import { ensureTeachingModelAttemptsSchema } from '@/lib/persistence/teaching-model-attempts';
 import { createOwnerBoundDocumentStore } from '@/lib/persistence/owner-bound-document-store';
 import {
   ensureTeachingPackageSchema,
@@ -33,6 +36,7 @@ import {
   regenerateSlideScene,
   type SceneRegenerationDeps,
 } from '@/lib/server/teaching-package/scene-regeneration';
+import { createRegenerationRoute } from '@/lib/server/teaching-package/routed-regeneration-call';
 import { teachingPackageStageGuardFence } from '@/lib/server/teaching-package/stage-guard';
 import { createNativePackageReviewFixLoop } from '@/lib/server/teaching-package/whiteboard-episode/review-repair';
 import { refuseMissingWhiteboardRenderedEvidence } from '@/lib/server/teaching-package/whiteboard-episode/warning-source';
@@ -40,6 +44,7 @@ import { makeScene, type AppScene } from '@/lib/types/stage';
 import type { TeachingFlowEntry } from '@/lib/types/teaching-package';
 import { makeDocument, makeOutline } from '../agent-runtime/_stage-fixtures';
 import { ensureDocumentSchema, ensureStageMetaSchema } from './helpers';
+import { requireWhiteboardLedger } from '../fixtures/whiteboard-episode/ledger-trace';
 
 const stageId = 'whiteboard-review-repair';
 const sceneId = 'slope-scene';
@@ -169,6 +174,7 @@ describe('native academic review repair against the saved draft', () => {
     await ensureDocumentSchema(pool);
     await ensureStageMetaSchema(pool);
     await ensureTeachingPackageSchema(pool);
+    await ensureTeachingModelAttemptsSchema(pool);
     store = createOwnerBoundDocumentStore<AppScene, AppStage>({
       pool: pool as never,
       ownerId: TEACHING_PACKAGE_STAGE_OWNER,
@@ -257,11 +263,35 @@ describe('native academic review repair against the saved draft', () => {
     legacyFix.mockClear();
   });
 
-  afterEach(async () => {
-    expect(voice).not.toHaveBeenCalled();
-    expect(legacyFix).not.toHaveBeenCalled();
-    expect(writerStages.every((stage) => stage === 'scene-actions')).toBe(true);
-    await db.close();
+  afterEach(async ({ task }) => {
+    try {
+      expect(voice).not.toHaveBeenCalled();
+      expect(legacyFix).not.toHaveBeenCalled();
+      expect(writerStages.every((stage) => stage === 'scene-actions')).toBe(true);
+      const rows = await requireWhiteboardLedger(pool, { tenantId, attemptId }, task.name);
+      expect(rows.map(({ stage }) => stage)).toEqual(writerStages);
+      const regenerations = (
+        await db.query<{ id: string; scene_id: string; actor_ref: string }>(
+          'SELECT id, scene_id, actor_ref FROM teaching_package_scene_regenerations',
+        )
+      ).rows;
+      for (const row of rows) {
+        expect(row).toMatchObject({
+          capability: 'scene_regeneration',
+          version_id: versionId,
+          generation_run: null,
+          scene_id: sceneId,
+          scene_insertion_id: null,
+        });
+        expect(regenerations).toContainEqual({
+          id: row.scene_regeneration_id,
+          scene_id: sceneId,
+          actor_ref: 'system:package-reviewer',
+        });
+      }
+    } finally {
+      await db.close();
+    }
   });
 
   const manifest = () => readStageFreshnessManifest(stageId, pool);
@@ -276,21 +306,18 @@ describe('native academic review repair against the saved draft', () => {
     afterProgress?: () => Promise<void>;
     workerId?: string;
   }) {
-    const createRoute: SceneRegenerationDeps['createRoute'] = async () => ({
-      description: { test: true },
-      assertAvailable() {},
-      aiCallFor: (stage) => async (_system, user) => {
-        writerStages.push(stage);
-        writerNotes.push(user);
-        return JSON.stringify(options.writer?.(writerStages.length) ?? episode('y=2x+3'));
-      },
+    let attempts = 0;
+    setFakeRoutedModelReply((stage, user) => {
+      writerStages.push(stage);
+      writerNotes.push(user);
+      return options.writer?.(++attempts) ?? episode('y=2x+3');
     });
     const nativeFixLoop = createNativePackageReviewFixLoop({
       regenerate: (grant, sceneId, request, deps) => {
         const nativeReview = deps.nativeReview!;
         return regenerateSlideScene(grant, sceneId, request, {
           ...deps,
-          createRoute,
+          createRoute: (input) => createRegenerationRoute({ ...input, mode: 'enforced' }),
           voice,
           nativeReview: {
             ...nativeReview,
