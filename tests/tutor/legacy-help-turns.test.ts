@@ -11,7 +11,8 @@ import {
   readAttempt,
   type TeachingModelAttemptRow,
 } from '@/lib/persistence/teaching-model-attempts';
-import { readVersionScene } from '@/lib/server/teaching-package/learner-scene';
+import { WHITEBOARD_EPISODE_LEARNER_REFUSAL } from '@/lib/server/teaching-package/learner-quiz-delivery';
+import { readLearnerScene, readVersionScene } from '@/lib/server/teaching-package/learner-scene';
 import { TEACHING_PACKAGE_STAGE_OWNER } from '@/lib/server/teaching-package/owner';
 import { renderSceneText } from '@/lib/server/teaching-package/question-generation';
 import { BASE_RATE_CARD } from '@/lib/server/teaching-model/rate-card';
@@ -24,6 +25,10 @@ import { HELP_QUESTION_TEXT } from '@/lib/server/tutor/tutor-rules';
 import type { AppScene } from '@/lib/types/stage';
 
 import { makeDocument, makeSlideScene } from '../agent-runtime/_stage-fixtures';
+import {
+  EPISODE_PRIVATE_STRINGS,
+  whiteboardEpisodeScene,
+} from '../fixtures/whiteboard-episode/episode-scene';
 import { createTutorPool, ok, RecordingPool, STUDENT_REF, T0_MS } from './tutor-test-harness';
 
 /**
@@ -933,6 +938,76 @@ describe('Help grounding of a quiz slide (O-3)', () => {
       // Other callers are unchanged: question generation still reads the explanation.
       expect(renderSceneText(scene)).toContain(`Explanation: ${ANALYSIS}`);
       expect(renderSceneText(scene)).not.toContain('ANSWER-MARK');
+    } finally {
+      await pool.end();
+    }
+  });
+
+  // WB-C04 (A0-2): a learner's Help gets nothing of a whiteboard episode until the
+  // per-episode projection exists (WB-DL01); a slide beside it grounds exactly as before.
+  it('a stored whiteboard episode gives Help an empty text and the learner refusal; a slide beside it is unchanged', async () => {
+    const pool = await createTutorPool([], { packageSchema: true });
+    try {
+      const store = createOwnerBoundDocumentStore<AppScene, AppStage>({
+        pool: pool as never,
+        ownerId: TEACHING_PACKAGE_STAGE_OWNER,
+        validateScene: validateAppScene,
+        validateStage: validateAppStage,
+      });
+      const stageId = 'stage-episode';
+      const slide = {
+        ...makeSlideScene('scene-slide', stageId, 1, 'الشرح'),
+        actions: [{ id: 'sp-slide', type: 'speech', text: 'نشرح المعادلة قبل الحل.' }],
+      } as AppScene;
+      const episode = whiteboardEpisodeScene('scene-episode', stageId, 2);
+      await store.saveDocument(makeDocument(stageId, 'المعادلات', [slide, episode]));
+      await insertVersion(pool as never, {
+        id: 'tpv-episode',
+        aggregate: { tenantId: '1', learningItem: { type: 'lesson', id: 'li-episode' } },
+        version: 1,
+        status: 'approved',
+        currentStageId: stageId,
+        currentAttemptId: null,
+        teachingModel: { key: 'g5', version: 'g5.v1' },
+        now: 1,
+      });
+      const deps = {
+        pool: pool as never,
+        loadStageDocument: (id: string) => store.loadDocument(id),
+      };
+      const pair = { versionId: 'tpv-episode', stageId };
+
+      const stageHelp = await readLearnerScene(
+        deps,
+        { tenantId: '1', ...pair },
+        { ...pair, sceneId: 'scene-episode' },
+      );
+      const helpCard = await readVersionScene(deps, {
+        tenantId: '1',
+        versionId: 'tpv-episode',
+        sceneId: 'scene-episode',
+      });
+      for (const read of [stageHelp, helpCard]) {
+        expect(read.sceneText).toBe('');
+        expect(read.sceneTitle).toBe('Episode 1');
+        expect(read.scene.content).toEqual(WHITEBOARD_EPISODE_LEARNER_REFUSAL);
+        expect(read.scene).not.toHaveProperty('actions');
+        const json = JSON.stringify({ scene: read.scene, text: read.sceneText });
+        for (const secret of EPISODE_PRIVATE_STRINGS) expect(json).not.toContain(secret);
+      }
+
+      // Every other scene type takes the existing path: the stored scene and its full text.
+      const slideRead = await readLearnerScene(
+        deps,
+        { tenantId: '1', ...pair },
+        { ...pair, sceneId: 'scene-slide' },
+      );
+      const storedSlide = (await store.loadDocument(stageId))!.scenes.find(
+        (entry) => entry.id === 'scene-slide',
+      )!;
+      expect(slideRead.scene).toEqual(storedSlide);
+      expect(slideRead.sceneText).toBe(renderSceneText(storedSlide, { quizAnalysis: false }));
+      expect(slideRead.sceneText).toContain('نشرح المعادلة قبل الحل.');
     } finally {
       await pool.end();
     }

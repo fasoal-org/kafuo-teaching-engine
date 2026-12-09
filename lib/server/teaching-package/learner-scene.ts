@@ -20,6 +20,7 @@ import {
   type VerifiedEditorGrant,
 } from '@/lib/server/teaching-package/editor-grant';
 import { TeachingPackageError } from '@/lib/server/teaching-package/errors';
+import { sanitizeLearnerDelivery } from '@/lib/server/teaching-package/learner-quiz-delivery';
 import { TEACHING_PACKAGE_STAGE_OWNER } from '@/lib/server/teaching-package/owner';
 import { renderSceneText } from '@/lib/server/teaching-package/question-generation';
 import type { AppScene } from '@/lib/types/stage';
@@ -102,6 +103,20 @@ export async function readLearnerScene(
   if (!document) throw notFound();
   const scene = (document.scenes as AppScene[]).find((entry) => entry.id === input.sceneId);
   if (!scene) throw notFound();
+  // WB-C04 (A0-2): a whiteboard episode gives a learner's Help nothing of its content or
+  // narration until the per-episode projection exists (WB-DL01): the scene is the learner
+  // read's refusal (`WHITEBOARD_EPISODE_LEARNER_REFUSAL`, "not yet supported") and its text
+  // is empty. No hold runs on it. Every other scene type takes the path below, unchanged.
+  const contentType = (scene as { content?: { type?: unknown } }).content?.type;
+  if (scene.type === 'whiteboard-episode' || contentType === 'whiteboard-episode') {
+    return {
+      version,
+      document,
+      scene: sanitizeLearnerDelivery(scene) as AppScene,
+      sceneTitle: typeof scene.title === 'string' ? scene.title : '',
+      sceneText: '',
+    };
+  }
   const stageSubjectCode = (document as { stage?: { subjectCode?: unknown } }).stage?.subjectCode;
   const shown = deps.hold
     ? await deps.hold(
