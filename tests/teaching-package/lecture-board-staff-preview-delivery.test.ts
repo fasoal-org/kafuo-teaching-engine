@@ -557,7 +557,7 @@ describe('WB-DL01 signed Staff Preview scene checkpoint projection', () => {
   };
   const gate = 'TEACHING_ENGINE_WHITEBOARD_STAFF_PREVIEW_QUALIFIED';
 
-  async function nativeFixture(includesEarlierQuiz = false) {
+  async function nativeFixture(quizPlacement?: 'before-first' | 'between-episodes') {
     const { whiteboardEvidenceInput, whiteboardEvidenceRuntimeHash } =
       await import('@/lib/server/teaching-package/whiteboard-episode/rendered-evidence');
     const runtimeSha256 = await whiteboardEvidenceRuntimeHash();
@@ -598,27 +598,39 @@ describe('WB-DL01 signed Staff Preview scene checkpoint projection', () => {
         },
       },
     });
+    const betweenEpisodes = quizPlacement === 'between-episodes';
     const previous = nativeScene('previous', 1, 'Completed board evidence.');
-    const current = nativeScene('current', 2, 'DL01_PRIVATE_CURRENT');
-    const future = nativeScene('future', 3, 'DL01_PRIVATE_FUTURE');
+    const current = nativeScene('current', betweenEpisodes ? 3 : 2, 'DL01_PRIVATE_CURRENT');
+    const future = nativeScene('future', betweenEpisodes ? 4 : 3, 'DL01_PRIVATE_FUTURE');
+    const quiz = {
+      ...quizScene(target.stageId),
+      order: betweenEpisodes ? 2 : 0,
+      outlineId: 'dl01-exercise-attempt',
+      sourceContentUnitIds: ['native-exercise'],
+    };
+    if (betweenEpisodes) current.sourceContentUnitIds = ['native-exercise'];
     const scenes = [
-      ...(includesEarlierQuiz ? [{ ...quizScene(target.stageId), order: 0 }] : []),
+      ...(quizPlacement === 'before-first' ? [quiz] : []),
       previous,
+      ...(betweenEpisodes ? [quiz] : []),
       current,
       future,
     ];
-    const input = whiteboardEvidenceInput(target.stageId, previous.id, scenes, runtimeSha256)!;
-    previous.visualValidation = {
-      whiteboardEpisode: {
-        inputDigest: input.inputDigest,
-        runtimeSha256,
-        captureStageRev: 1,
-        captureSceneRev: 1,
-        boxes: [],
-        lint: { hard: [], soft: [] },
-        snapshots: [],
-      },
-    };
+    // Qualify both episodes so the protected one cannot be refused because of missing evidence.
+    for (const scene of betweenEpisodes ? [previous, current] : [previous]) {
+      const input = whiteboardEvidenceInput(target.stageId, scene.id, scenes, runtimeSha256)!;
+      scene.visualValidation = {
+        whiteboardEpisode: {
+          inputDigest: input.inputDigest,
+          runtimeSha256,
+          captureStageRev: 1,
+          captureSceneRev: 1,
+          boxes: [],
+          lint: { hard: [], soft: [] },
+          snapshots: [],
+        },
+      };
+    }
     const store = createOwnerBoundDocumentStore<AppScene, AppStage>({
       pool: pool as never,
       ownerId: TEACHING_PACKAGE_STAGE_OWNER,
@@ -650,8 +662,8 @@ describe('WB-DL01 signed Staff Preview scene checkpoint projection', () => {
       kind: 'scene-v1',
       stageId: target.stageId,
       versionId: target.versionId,
-      currentSceneId: current.id,
-      previousSceneIds: [previous.id],
+      currentSceneId: betweenEpisodes ? future.id : current.id,
+      previousSceneIds: betweenEpisodes ? [previous.id, current.id] : [previous.id],
     };
     return {
       cookie,
@@ -719,7 +731,7 @@ describe('WB-DL01 signed Staff Preview scene checkpoint projection', () => {
   });
 
   it('withholds scenes beyond a quiz without release proof, preserving the author read', async () => {
-    const { cookie, caps } = await nativeFixture(true);
+    const { cookie, caps } = await nativeFixture('before-first');
     vi.stubEnv(gate, 'true');
     const preview = await readScene(target, 'previous', cookie, caps);
     expect(await preview.json()).toMatchObject({ content: WHITEBOARD_EPISODE_LEARNER_REFUSAL });
@@ -730,6 +742,46 @@ describe('WB-DL01 signed Staff Preview scene checkpoint projection', () => {
       caps,
     );
     expect(await authors.text()).toContain('DL01_PRIVATE_VOICE');
+  });
+
+  it('WB-AS02 keeps the prior board and quiz prompt while the checkpoint cannot release the next episode', async () => {
+    const { cookie, caps } = await nativeFixture('between-episodes');
+    vi.stubEnv(gate, 'true');
+    const document = await readDocument(target, cookie, caps);
+    expect(document.status).toBe(200);
+    const text = await document.text();
+    expect(text).not.toContain(QUIZ_KEY);
+    expect(text).not.toContain('DL01_PRIVATE_CURRENT');
+    const { scenes } = JSON.parse(text);
+    expect(scenes).toMatchObject([
+      { id: 'previous', content: { program: { episodeId: 'previous' } } },
+      { id: 'scene-quiz', content: { type: 'quiz', questions: [{ question: 'Pick one' }] } },
+      { id: 'current', content: WHITEBOARD_EPISODE_LEARNER_REFUSAL },
+      { id: 'future', content: WHITEBOARD_EPISODE_LEARNER_REFUSAL },
+    ]);
+    expect(scenes[1].content.questions).toEqual([
+      {
+        id: 'q-1',
+        type: 'single',
+        question: 'Pick one',
+        points: 1,
+        options: [
+          { label: 'Alpha', value: 'A' },
+          { label: 'Beta', value: 'B' },
+        ],
+      },
+    ]);
+
+    for (const [id, expected] of [
+      ['previous', scenes[0]],
+      ['scene-quiz', scenes[1]],
+      ['current', scenes[2]],
+    ]) {
+      const single = await readScene(target, id, cookie, caps);
+      expect(single.status).toBe(200);
+      expect(await single.json()).toEqual(expected);
+    }
+    expect(kafuo.checkpointReads).toHaveLength(3);
   });
 });
 
