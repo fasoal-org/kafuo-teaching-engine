@@ -2715,9 +2715,8 @@ async function runKafuoAttempt(
         const meterInput = result.scenes.map((scene, idx) => {
           const outline = scene.outlineId ? outlineById.get(scene.outlineId) : undefined;
           const unitIds = scene.sourceContentUnitIds ?? outline?.sourceContentUnitIds ?? [];
-          const unitRoles = unitIds
-            .map((id) => unitRolesByUnitId.get(String(id)))
-            .filter((r): r is string => Boolean(r));
+          const unitRoles = unitIds.map((id) => unitRolesByUnitId.get(String(id)) ?? '');
+          const nativeEpisode = scene.type === 'whiteboard-episode';
           return {
             id: scene.id,
             outlineId: scene.outlineId,
@@ -2727,12 +2726,14 @@ async function runKafuoAttempt(
             contentRole:
               (scene.content as { contentRole?: string } | undefined)?.contentRole ??
               outline?.contentRole,
+            teachingRole: outline?.teachingRole,
             sourceContentUnitIds: unitIds,
-            sourceContentUnitRoles: unitRoles,
+            sourceContentUnitRoles: nativeEpisode ? unitRoles : unitRoles.filter(Boolean),
             audioDurationSeconds: result.sceneAudioDurationsSeconds?.[scene.id] ?? null,
             actions: (scene.actions ?? []).map((a) => ({
               type: a.type,
               text: (a as { text?: string }).text,
+              ...(nativeEpisode && a.type === 'speech' ? { audioProvenance: a.audioProvenance } : {}),
             })),
           };
         });
@@ -3025,12 +3026,10 @@ export function evaluateRunnerLessonBudget(
   const estimatedOnlyInput = meterInput.map(
     ({ audioDurationSeconds: _ignored, actions, ...rest }) => ({
       ...rest,
-      actions: actions?.map((action) => {
-        const { durationSeconds: _ignoredActionDur, ...actionRest } = action as typeof action & {
-          durationSeconds?: number | null;
-        };
-        return actionRest;
-      }),
+      actions: actions?.map(
+        ({ durationSeconds: _ignoredActionDuration, audioProvenance: _ignoredProvenance, ...action }) =>
+          action,
+      ),
     }),
   );
   const estimatedEval = evaluateLessonNarrationBudget(estimatedOnlyInput, caps);
