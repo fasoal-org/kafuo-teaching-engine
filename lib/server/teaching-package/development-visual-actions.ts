@@ -22,7 +22,7 @@
  * - The last step, for every version: a `wb_refer` or a `groupId` the write boundary would
  *   refuse is removed (`screenBoardContract`), so a model's slip never fails a scene.
  */
-import { boardContractIssues, isActionType } from '@openmaic/dsl';
+import { boardContractIssues, isActionType, type StageTeachingMode } from '@openmaic/dsl';
 
 import { placeAuthoredCues } from '@/lib/choreography/authored-cues';
 import {
@@ -30,7 +30,11 @@ import {
   projectActionsFor,
 } from '@/lib/delivery/visual-action-compatibility';
 import { createLogger } from '@/lib/logger';
-import { LESSON_BUDGET_V16_TEACHING_MODEL } from '@/lib/server/teaching-package/book-coverage';
+import {
+  isDevelopmentTeachingModel,
+  LESSON_BUDGET_V16_TEACHING_MODEL,
+} from '@/lib/server/teaching-package/book-coverage';
+import { TeachingPackageError } from '@/lib/server/teaching-package/errors';
 import {
   sacredSpeechCutRefusal,
   type SacredQuote,
@@ -49,6 +53,18 @@ type ModelLike = { key?: string; version?: string | null } | null | undefined;
 export function allowsDevelopmentVisualActions(model: ModelLike): boolean {
   const version = model?.version;
   return typeof version === 'string' && DEVELOPMENT_VISUAL_MODEL_VERSIONS.has(version);
+}
+
+/** Whiteboard-Only uses the approved development lineage for qualification and review. */
+export function assertWhiteboardModelForMode(
+  mode: StageTeachingMode | null | undefined,
+  model: ModelLike,
+): void {
+  if (mode !== 'whiteboard' || isDevelopmentTeachingModel(model)) return;
+  throw new TeachingPackageError(
+    'SCENE_RUNTIME_UNAVAILABLE',
+    'Whiteboard-Only requires the g5.v16 Teaching Model',
+  );
 }
 
 /** WP6-T1: the TTS batch records `audioProvenance.measuredDurationMs` for this version. */

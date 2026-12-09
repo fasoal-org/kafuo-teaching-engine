@@ -50,7 +50,10 @@ import { TEACHING_PACKAGE_STAGE_OWNER } from '@/lib/server/teaching-package/owne
 import { getOwnerScopedDocumentStore } from '@/lib/server/agent-runtime/owner-scoped-documents';
 import { cloneStageForSuccessor } from '@/lib/server/teaching-package/stage-clone';
 import { refuseReviewCopy } from '@/lib/server/teaching-package/review-copy-item';
-import { allowsDevelopmentVisualActions } from '@/lib/server/teaching-package/development-visual-actions';
+import {
+  allowsDevelopmentVisualActions,
+  assertWhiteboardModelForMode,
+} from '@/lib/server/teaching-package/development-visual-actions';
 import {
   droppedCheckQuizPositions,
   type ExactFlowViolation,
@@ -1208,6 +1211,7 @@ export async function submitForReview(
         if (locked.status !== 'draft' && locked.status !== 'rejected') {
           throw invalidTransition(locked.status, 'submit for review');
         }
+        assertWhiteboardModelForMode(locked.teachingMode, locked.teachingModel);
         await lockStageMetaLive(tx, locked.currentStageId);
         // Authoritative re-reads, all on `tx` — nothing below takes a second
         // connection while this transaction holds the aggregate lock.
@@ -1407,6 +1411,7 @@ export async function approve(
   // these are the submitted scenes. Any other status keeps its own refusal.
   const approving = await readVersion(pool, command.versionId, { tenantId: command.tenantId });
   if (approving && approving.status === 'in_review') {
+    assertWhiteboardModelForMode(approving.teachingMode, approving.teachingModel);
     await refuseStageWithGenerationIssues(pool, approving);
   }
   // GTP fix-plan V1.1 A3 rule 7 / P2 GT-02c: a new g5.v16 approval durably persists its
@@ -1436,6 +1441,7 @@ export async function approve(
     if (locked.status !== 'in_review') {
       throw invalidTransition(locked.status, 'approve');
     }
+    assertWhiteboardModelForMode(locked.teachingMode, locked.teachingModel);
     await lockStageMetaLive(tx, locked.currentStageId);
     if (locked.submittedStageRev === null) {
       throw new TeachingPackageError(

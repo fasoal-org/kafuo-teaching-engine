@@ -693,6 +693,27 @@ describe('teaching package lifecycle', () => {
   });
 
   describe('approve', () => {
+    it.each(['draft', 'in_review'] as const)(
+      'keeps an unsupported Whiteboard-Only version in %s',
+      async (status) => {
+        const { versionId } = await seedVersion({ status });
+        await pool.query('UPDATE teaching_package_versions SET teaching_mode = $1 WHERE id = $2', [
+          'whiteboard',
+          versionId,
+        ]);
+        const run = status === 'draft' ? submitForReview : approve;
+        await expect(
+          run(tx(), { tenantId: 'tenant-test', versionId, actorRef: 'actor-1' }),
+        ).rejects.toMatchObject({ code: 'SCENE_RUNTIME_UNAVAILABLE' });
+        await expect(
+          readVersion(qp(), versionId, { tenantId: 'tenant-test' }),
+        ).resolves.toMatchObject({
+          status,
+        });
+        expect(await listReviewEvents(qp(), versionId)).toEqual([]);
+      },
+    );
+
     it('approves an unchanged submitted version with no predecessor', async () => {
       const { versionId } = await seedVersion({ status: 'draft' });
       await submitForReview(tx(), { tenantId: 'tenant-test', versionId, actorRef: 'actor-1' });

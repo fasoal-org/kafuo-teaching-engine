@@ -15,6 +15,10 @@
  */
 import type { Queryable } from '@openmaic/storage/document/pg';
 
+import {
+  WHITEBOARD_EPISODE_CAPABILITY,
+  WHITEBOARD_RUNTIME_CAPABILITY_PREFIX,
+} from '@/lib/delivery/whiteboard-episode-capability';
 import { readVersion } from '@/lib/persistence/teaching-package';
 import { allowsDevelopmentVisualActions } from '@/lib/server/teaching-package/development-visual-actions';
 import {
@@ -80,6 +84,7 @@ export function requireLearnerAudience(
  * Vertical expandable whiteboard (plan §4.10): `lecture_board_v1` joins the list, so it too
  * is dropped for every other version and for a version that could not be resolved, before
  * the delivery predicate below reads the set.
+ * WB-C07 applies the same version scope to the native episode and runtime declarations.
  */
 export const DEVELOPMENT_ONLY_LEARNER_CAPABILITIES: readonly string[] = [
   'reveal_v1',
@@ -92,12 +97,13 @@ export function learnerDeliveryCapabilities(
   teachingModelVersion: string | null | undefined,
 ): ReadonlySet<string> {
   if (allowsDevelopmentVisualActions({ version: teachingModelVersion ?? null })) return declared;
-  if (!DEVELOPMENT_ONLY_LEARNER_CAPABILITIES.some((token) => declared.has(token))) {
-    return declared;
-  }
-  return new Set(
-    [...declared].filter((token) => !DEVELOPMENT_ONLY_LEARNER_CAPABILITIES.includes(token)),
+  const eligible = [...declared].filter(
+    (token) =>
+      !DEVELOPMENT_ONLY_LEARNER_CAPABILITIES.includes(token) &&
+      token !== WHITEBOARD_EPISODE_CAPABILITY &&
+      !token.startsWith(WHITEBOARD_RUNTIME_CAPABILITY_PREFIX),
   );
+  return eligible.length === declared.size ? declared : new Set(eligible);
 }
 
 /**
