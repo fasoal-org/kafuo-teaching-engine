@@ -12,6 +12,7 @@ import {
   normalizeScene,
   validateScene,
   validateWhiteboardEpisodeContent,
+  whiteboardCueSpans,
   whiteboardEpisodeIssues,
   whiteboardOpError,
   type Action,
@@ -1167,6 +1168,32 @@ describe('the board program — refusals', () => {
       ],
     });
     expect(issuesOf(twice)).toEqual([]);
+  });
+
+  it('counts whole authored cue words with attached Arabic proclitics', () => {
+    const say = 'نربطها، نربط، ونربط، فَنربط، سينربط.';
+    const matchedWords = whiteboardCueSpans(say, 'نربط').map(({ start, end }) =>
+      say.slice(start, end),
+    );
+    expect(matchedWords).toEqual(['نربط', 'ونربط', 'فَنربط']);
+
+    const cueAt = (occurrence: number) =>
+      withStep({
+        say,
+        sentences: [{ id: 's-1', text: say }],
+        ops: [{ ...W, cue: { sentenceId: 's-1', text: 'نربط', occurrence } }],
+      });
+    expect(issuesOf(cueAt(3))).toEqual([]);
+    expect(issuesOf(cueAt(4))).toMatchObject([{ path: '/program/steps/0/ops/0/cue/text' }]);
+  });
+
+  it('recognizes article and preposition combinations and keeps Latin anchors literal', () => {
+    const say = 'المعادلة وبالمعادلة كالمعادلة وللمعادلة معادلتنا';
+    expect(
+      whiteboardCueSpans(say, 'معادلة').map(({ start, end }) => say.slice(start, end)),
+    ).toEqual(['المعادلة', 'وبالمعادلة', 'كالمعادلة', 'وللمعادلة']);
+    expect(whiteboardCueSpans('x+y, x-y, xx+y', 'x+y')).toEqual([{ start: 0, end: 3 }]);
+    expect(whiteboardCueSpans('prefix fix fixable', 'fix')).toEqual([{ start: 7, end: 10 }]);
   });
 
   it('leaves object references and object-id reuse to the Checker', () => {

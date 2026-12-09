@@ -288,7 +288,8 @@ export type WhiteboardVoiceDelivery = Record<string, string | number | boolean>;
 /**
  * A word-anchored cue (any op): the op starts when the narration reaches the
  * `occurrence`-th appearance (1-based, default 1) of `text` in the sentence `sentenceId`
- * of the same step. An op with no cue is placed by the timeline within its step.
+ * of the same step. Match whole words, including Arabic words with an attached
+ * proclitic. An op with no cue is placed by the timeline within its step.
  */
 export interface WhiteboardCue {
   sentenceId: string;
@@ -811,9 +812,30 @@ function requireText(
   return false;
 }
 
-/** How many times `part` occurs in `text`, without overlaps. */
-function occurrencesOf(text: string, part: string): number {
-  return text.split(part).length - 1;
+const CUE_WORD_CHARACTER = String.raw`\p{L}\p{M}\p{N}\p{Pc}\u200C\u200D`;
+// A conjunction, then a preposition, then the article. The article contracts
+// after ل, as in للمعادلة. Marks on the attached letters stay in the match.
+const ARABIC_CUE_PREFIX = String.raw`(?:[وف]\p{M}*)?(?:(?:[بك]\p{M}*)?(?:ا\p{M}*ل\p{M}*)?|ل\p{M}*(?:ل\p{M}*)?)`;
+
+/** Find non-overlapping authored cue matches in UTF-16 sentence offsets. */
+export function whiteboardCueSpans(
+  sentence: string,
+  anchor: string,
+): Array<{ start: number; end: number }> {
+  if (!anchor.trim()) return [];
+
+  const literal = anchor.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const startsWithArabicLetter = /^\p{Script=Arabic}/u.test(anchor) && /^\p{L}/u.test(anchor);
+  const prefix = startsWithArabicLetter ? ARABIC_CUE_PREFIX : '';
+  const expression = new RegExp(
+    `(^|[^${CUE_WORD_CHARACTER}])(${prefix}${literal})(?![${CUE_WORD_CHARACTER}])`,
+    'gu',
+  );
+
+  return Array.from(sentence.matchAll(expression), (match) => {
+    const start = match.index + match[1].length;
+    return { start, end: start + match[2].length };
+  });
 }
 
 function checkDelivery(value: unknown, path: string, issues: WhiteboardEpisodeIssue[]): void {
@@ -921,7 +943,7 @@ function checkStep(
         path: `${opPath}/cue/sentenceId`,
         message: 'a cue names a sentence of its own step',
       });
-    } else if (occurrencesOf(text, cue.text) < (cue.occurrence ?? 1)) {
+    } else if (whiteboardCueSpans(text, cue.text).length < (cue.occurrence ?? 1)) {
       issues.push({
         path: `${opPath}/cue/text`,
         message: 'the cue text does not occur in its sentence as often as `occurrence` asks',
