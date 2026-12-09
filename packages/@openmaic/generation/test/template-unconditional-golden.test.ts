@@ -54,8 +54,12 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
-import { interpolateVariables, loadSnippet, SLIDE_TEACHING_WORDING } from '../src/prompts/loader';
-import type { SnippetId } from '../src/prompts/types';
+import {
+  interpolateVariables,
+  loadSnippet,
+  SLIDE_TEACHING_WORDING,
+} from '../src/prompts/loader.js';
+import type { SnippetId } from '../src/prompts/types.js';
 
 const PKG_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const GOLDEN_DIR = join(PKG_ROOT, 'test', 'template-unconditional-golden');

@@ -3,17 +3,17 @@
  * action prompts carry no Chinese examples; the forbidden speaker labels and stage
  * directions are shown with Arabic examples.
  */
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { loadPrompt } from '@openmaic/generation';
 import { describe, expect, it } from 'vitest';
 
-const TEMPLATES = join(__dirname, '..', 'templates');
 const CJK = /[　-〿㐀-䶿一-鿿＀-￯]/u;
 
 describe('action prompts have no Chinese examples', () => {
-  for (const name of ['slide-actions', 'quiz-actions', 'pbl-actions']) {
+  for (const name of ['slide-actions', 'quiz-actions', 'pbl-actions'] as const) {
     it(`${name}/system.md`, () => {
-      const text = readFileSync(join(TEMPLATES, name, 'system.md'), 'utf8');
+      const prompt = loadPrompt(name);
+      expect(prompt).not.toBeNull();
+      const text = prompt!.systemPrompt;
       expect(CJK.test(text)).toBe(false);
       expect(text).toContain('«(الطالب): …»');
       expect(text).toContain('«(بفضول)»');
