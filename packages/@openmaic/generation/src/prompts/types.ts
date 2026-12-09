@@ -14,6 +14,7 @@ export type PromptId =
   | 'visualization3d-content'
   | 'procedural-skill-content'
   | 'slide-actions'
+  | 'whiteboard-episode'
   | 'slide-assistance'
   | 'quiz-actions'
   | 'interactive-actions'
@@ -42,6 +43,9 @@ export type SnippetId =
   | 'teaching-continuity'
   | 'teaching-pacing'
   | 'teaching-self-review'
+  | 'whiteboard-protocol-v1'
+  | 'whiteboard-protocol-v1.1-widgets'
+  | 'whiteboard-kafuo-visual'
   /** GTP DG5 W1: in-slide participation (activity, pause) on the development version. */
   | 'slide-participation-v16'
   /**

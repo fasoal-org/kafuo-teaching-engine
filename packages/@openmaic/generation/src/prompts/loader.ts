@@ -74,6 +74,15 @@ const PROMPT_VARIABLE_DEFAULTS = {
     legacySpokenScriptRule: true,
     legacyNarratorIdentity: true,
   },
+  'whiteboard-episode': {
+    teachingSurface: 'whiteboard',
+    teachingUnit: 'episode',
+    teachingContinuityUnit: 'episode',
+    teachingFocusCheck: 'refers to the board object it is speaking about',
+    legacyArabicRegisterRule: true,
+    legacySpokenScriptRule: true,
+    legacyNarratorIdentity: true,
+  },
   'pbl-actions': {
     projectSummary:
       '(No generated milestones are available; introduce the project topic without inventing any.)',
@@ -126,7 +135,7 @@ export function processSnippets(
   template: string,
   promptsDir: string = DEFAULT_PROMPTS_DIR,
 ): string {
-  return template.replace(/\{\{snippet:(\w[\w-]*)\}\}/g, (_, snippetId) => {
+  return template.replace(/\{\{snippet:(\w[\w.-]*)\}\}/g, (_, snippetId) => {
     return loadSnippet(snippetId as SnippetId, promptsDir);
   });
 }
