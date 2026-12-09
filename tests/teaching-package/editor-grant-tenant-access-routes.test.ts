@@ -39,6 +39,7 @@ import { teachingPackageStageGuardFence } from '@/lib/server/teaching-package/st
 import type { AppScene } from '@/lib/types/stage';
 import type { AppStage } from '@/lib/document-store/persistence-types';
 import { makeDocument, makeSlideScene } from '../agent-runtime/_stage-fixtures';
+import { whiteboardEpisodeScene } from '../fixtures/whiteboard-episode/episode-scene';
 
 const CODE = 'd-o1-access-code';
 const TENANT = 'tenant-test';
@@ -98,9 +99,23 @@ describe('D-O1-1 / D-O1-2: the teacher editor grant on stage-meta and classroom-
     vi.unstubAllEnvs();
   });
 
-  async function saveStageDocument(stageId: string, includeHeldImage = false): Promise<void> {
-    const scene = makeSlideScene(`${stageId}-s0`, stageId, 0);
-    scene.actions = [{ type: 'speech', id: 'a1', text: 'Narration', audioId: audioUrl(stageId) }];
+  async function saveStageDocument(
+    stageId: string,
+    includeHeldImage = false,
+    native = false,
+  ): Promise<void> {
+    const sceneId = `${stageId}-s0`;
+    const scene = native
+      ? whiteboardEpisodeScene(sceneId, stageId, 0)
+      : makeSlideScene(sceneId, stageId, 0);
+    scene.actions = [
+      {
+        type: 'speech',
+        id: 'a1',
+        text: native ? 'نكتب المعادلة الأولى.' : 'Narration',
+        audioId: audioUrl(stageId),
+      },
+    ];
     if (includeHeldImage) {
       (scene.content as { canvas: { elements: unknown[] } }).canvas.elements.push({
         id: 'held-image',
@@ -213,10 +228,10 @@ describe('D-O1-1 / D-O1-2: the teacher editor grant on stage-meta and classroom-
     return GET(request, { params: Promise.resolve({ stageId }) });
   }
 
-  async function media(url: string, cookie?: string): Promise<Response> {
+  async function media(url: string, cookie?: string, range?: string): Promise<Response> {
     const { GET } = await import('@/app/api/classroom-media/[classroomId]/[...path]/route');
     const request = new NextRequest(new URL(url, 'http://te.test'), {
-      headers: cookie ? { cookie } : {},
+      headers: { ...(cookie ? { cookie } : {}), ...(range ? { range } : {}) },
     });
     const [, , , classroomId, ...segments] = request.nextUrl.pathname.split('/');
     return GET(request, {
@@ -526,6 +541,134 @@ describe('D-O1-1 / D-O1-2: the teacher editor grant on stage-meta and classroom-
       const open = await media(audioUrl(stageId));
       expect(open.status).toBe(200);
       expect(open.headers.get('cache-control')).toBe('public, max-age=86400, immutable');
+    });
+  });
+
+  describe('WB-DL02 native narration media boundary', () => {
+    const learnerScope = (lessonId: string) => ({
+      tenantId: TENANT,
+      studentRef: 'test-student',
+      learningItemId: lessonId,
+      learningItemType: 'lesson',
+    });
+
+    it('withholds orphan audio on a known native Stage before range handling', async () => {
+      const { stageId, versionId, lessonId } = await seedStage();
+      const orphanUrl = `/api/classroom-media/${stageId}/audio/orphan.mp3`;
+      const aliasUrl = orphanUrl.replace('/audio/', '/audio//');
+      writeFileSync(join(mediaDir, stageId, 'audio', 'orphan.mp3'), 'orphan-bytes');
+      expect((await media(orphanUrl, accessCookie(), 'bytes=100-')).status).toBe(416);
+      await pool.query(
+        `UPDATE teaching_package_versions SET teaching_mode = 'whiteboard' WHERE id = $1`,
+        [versionId],
+      );
+
+      const expires = Math.floor(Date.now() / 1000) + 3600;
+      const scope = learnerScope(lessonId);
+      const learner = grantCookie(
+        grantToken(stageId, versionId, { purpose: 'learner', capability: 'read' }),
+      );
+      const requests = [
+        { url: orphanUrl, cookie: undefined },
+        { url: aliasUrl, cookie: accessCookie() },
+        { url: signLearnerMediaUrls(orphanUrl, expires), cookie: undefined },
+        { url: signLearnerMediaUrls(orphanUrl, expires, scope), cookie: learner },
+        { url: signLearnerMediaUrls(orphanUrl, expires, scope, versionId), cookie: learner },
+      ];
+      for (const { url, cookie } of requests) {
+        const response = await media(url, cookie, 'bytes=100-');
+        expect(response.status).toBe(404);
+        expect(response.headers.get('content-range')).toBeNull();
+        expect(response.headers.get('cache-control')).toBe('no-store');
+        expect(await response.json()).toEqual({ error: 'Not found' });
+      }
+
+      vi.stubEnv('ACCESS_CODE', '');
+      expect((await media(aliasUrl, undefined, 'bytes=0-2')).status).toBe(404);
+      const author = grantCookie(grantToken(stageId, versionId, { purpose: 'edit' }));
+      const authorized = await media(aliasUrl, author, 'bytes=0-2');
+      expect(authorized.status).toBe(206);
+      expect(authorized.headers.get('cache-control')).toBe('private, no-store');
+      expect(authorized.headers.get('content-range')).toBe('bytes 0-2/12');
+      expect(await authorized.text()).toBe('orp');
+    });
+
+    it('uses the saved native scene and requires the exact comparison revision for ranges', async () => {
+      const { stageId, versionId } = await seedStage();
+      await saveStageDocument(stageId, false, true);
+      const version = (await readVersion(qp(), versionId, { tenantId: TENANT }))!;
+      const revision = (await readStageFreshnessManifest(stageId, qp())).rev;
+      await recordComparisonCandidate(qp(), version, {
+        teachingMode: 'whiteboard',
+        stageId,
+        revision,
+      });
+
+      const comparison = (comparisonRevision: number) =>
+        grantCookie(
+          buildEditorGrantPayload({
+            tenantId: TENANT,
+            versionId,
+            stageId,
+            capability: 'read',
+            purpose: 'preview',
+            comparisonRevision,
+          }).token,
+        );
+      expect((await media(audioUrl(stageId), accessCookie(), 'bytes=0-2')).status).toBe(404);
+      expect((await media(audioUrl(stageId), comparison(revision + 1), 'bytes=0-2')).status).toBe(
+        404,
+      );
+      const authorized = await media(audioUrl(stageId), comparison(revision), 'bytes=0-2');
+      expect(authorized.status).toBe(206);
+      expect(authorized.headers.get('cache-control')).toBe('private, no-store');
+      expect(await authorized.text()).toBe('mp3');
+    });
+
+    it('checks the persisted Stage mode of the signing version for inherited audio only', async () => {
+      const source = await seedStage({ status: 'approved' });
+      const native = await seedStage({ lessonId: source.lessonId, version: 2 });
+      await pool.query(
+        `UPDATE document_stages SET data = data || '{"teachingMode":"whiteboard"}'::jsonb WHERE id = $1`,
+        [native.stageId],
+      );
+      const expires = Math.floor(Date.now() / 1000) + 3600;
+      const signed = signLearnerMediaUrls(
+        audioUrl(source.stageId),
+        expires,
+        learnerScope(source.lessonId),
+        native.versionId,
+      );
+      vi.stubEnv('ACCESS_CODE', '');
+      expect(signed).toContain(`&vid=${native.versionId}&sig=`);
+      const guarded = await media(signed, undefined, 'bytes=0-2');
+      expect(guarded.status).toBe(404);
+      expect(guarded.headers.get('content-range')).toBeNull();
+
+      const slide = await media(audioUrl(source.stageId), undefined, 'bytes=0-2');
+      expect(slide.status).toBe(206);
+      expect(slide.headers.get('cache-control')).toBe('public, max-age=86400, immutable');
+      expect(await slide.text()).toBe('mp3');
+      mkdirSync(join(mediaDir, native.stageId, 'media'));
+      writeFileSync(join(mediaDir, native.stageId, 'media', 'example.png'), 'image-bytes');
+      const image = await media(`/api/classroom-media/${native.stageId}/media/example.png`);
+      expect(image.status).toBe(200);
+      expect(image.headers.get('cache-control')).toBe('public, max-age=86400, immutable');
+      expect(await image.text()).toBe('image-bytes');
+    });
+
+    it('refuses audio with a retryable response when the classifier cannot establish its type', async () => {
+      const { stageId } = await seedStage();
+      const query = pool.query.bind(pool);
+      vi.spyOn(pool, 'query').mockImplementation((statement, parameters) => {
+        if (!statement.includes('AS native')) return query(statement, parameters);
+        return query('SELECT NULL AS native');
+      });
+      const response = await media(audioUrl(stageId), accessCookie(), 'bytes=0-2');
+      expect(response.status).toBe(503);
+      expect(response.headers.get('retry-after')).toBe('5');
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(response.headers.get('content-range')).toBeNull();
     });
   });
 

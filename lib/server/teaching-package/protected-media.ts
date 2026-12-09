@@ -112,6 +112,55 @@ async function pool() {
   return (await getServerPersistenceProvider(process.env.DATABASE_URL ?? '')).pool;
 }
 
+/**
+ * Native narration needs its own delivery proof. Classify the physical audio Stage
+ * (including unreferenced files), plus the exact signing version for carried media.
+ * Read this separately from the cached legacy hold set so a stale absence cannot
+ * authorize audio from a Stage that now stores a whiteboard episode.
+ */
+export async function requiresNativeNarrationMediaGuard(
+  mediaStageId: string,
+  signingVersion?: { versionId: string; tenantId: string },
+): Promise<boolean> {
+  if (!process.env.DATABASE_URL) return false;
+  const { TEACHING_PACKAGE_STAGE_OWNER } = await import('@/lib/server/teaching-package/owner');
+  const { rows } = await (
+    await pool()
+  ).query<{ native: boolean }>(
+    `WITH relevant_versions AS (
+       SELECT current_stage_id, teaching_mode
+       FROM teaching_package_versions
+       WHERE current_stage_id = $1 OR (id = $2 AND tenant_id = $3)
+     )
+     SELECT (
+       EXISTS (SELECT 1 FROM relevant_versions WHERE teaching_mode = 'whiteboard')
+       OR EXISTS (
+         SELECT 1
+         FROM document_stages stage JOIN stage_meta meta ON meta.stage_id = stage.id
+         WHERE meta.owner_id = $4
+           AND (stage.id = $1 OR stage.id IN (SELECT current_stage_id FROM relevant_versions))
+           AND (
+             stage.data->>'teachingMode' = 'whiteboard'
+             OR EXISTS (
+               SELECT 1 FROM document_scenes scene
+               WHERE scene.stage_id = stage.id AND scene.data->>'type' = 'whiteboard-episode'
+             )
+           )
+       )
+     ) AS native`,
+    [
+      mediaStageId,
+      signingVersion?.versionId ?? null,
+      signingVersion?.tenantId ?? null,
+      TEACHING_PACKAGE_STAGE_OWNER,
+    ],
+  );
+  const native = rows[0]?.native;
+  if (typeof native !== 'boolean')
+    throw new Error('Native narration media classification unavailable');
+  return native;
+}
+
 async function defaultLoad(stageId: string): Promise<ProtectedStageSource | null> {
   const { getOwnerScopedDocumentStore } =
     await import('@/lib/server/agent-runtime/owner-scoped-documents');

@@ -17,6 +17,7 @@ import {
   mediaFileKey,
   ProtectedMediaUnknown,
   protectedMediaClassificationOfStage,
+  requiresNativeNarrationMediaGuard,
 } from '@/lib/server/teaching-package/protected-media';
 import { readReleased } from '@/lib/server/teaching-package/learner-attempt-hold';
 import { readEditorGrants } from '@/lib/server/teaching-package/editor-grant';
@@ -229,19 +230,36 @@ export async function GET(
   }
   if (comparisonAccess === 'refused') return refuse(404, 'Not found');
 
-  // GTP DG1-WP3 T6 (D6 c, condition 3): a file a held scene references needs more than the
-  // ACCESS_CODE gate, WHATEVER `ACCESS_CODE` says, and is never cached publicly or immutably.
-  // Review N2 (R-292): only a Stage with NEW content is enforced. Every other classroom is
-  // served exactly as before, whatever fails (DEC-04, A3 rule 8).
-  // GTP fix-plan V1.1 A3: the set is the Stage's AND, for a v3 link, the signing version's
-  // (rule 4: a predecessor Stage's file a held scene references); a classification fault on
-  // a Stage known to carry new content, or of a v3 link's version, makes the requested file
-  // protected (rule 5); a protected file is served only by `heldMediaRefusal` (rules 2–3).
   const signed = readClassroomMediaSignature({
     classroomId,
     segments: pathSegments,
     searchParams: new URL(req.url).searchParams,
   });
+  let nativeNarration = false;
+  if (subDir === 'audio') {
+    // Native run authorization is unavailable. A fresh result is required before any
+    // audio read, since a failed lookup cannot establish that the ordinary gate applies.
+    try {
+      nativeNarration = await requiresNativeNarrationMediaGuard(
+        classroomId,
+        signed.kind === 'v3'
+          ? { versionId: signed.versionId, tenantId: signed.scope.tenantId }
+          : undefined,
+      );
+    } catch {
+      return refuse(503, 'Media temporarily unavailable; retry', 5);
+    }
+    if (
+      nativeNarration &&
+      comparisonAccess === 'ordinary' &&
+      !(await holdsLessonEditorGrant(req.headers, classroomId))
+    ) {
+      return refuse(404, 'Not found');
+    }
+  }
+
+  // GTP fix-plan V1.1 A3: the legacy hold set uses the physical Stage and, for a v3 link,
+  // the signing version (rule 4). Classification faults protect files under rule 5.
   const fileKey = mediaFileKey(classroomId, pathSegments);
   let protectedFile = false;
   let classificationFault = false;
@@ -291,7 +309,7 @@ export async function GET(
   // ACCESS_CODE gate: a read needs the browser's access cookie (admins) or a
   // link signed at learner delivery (the mobile player, which sends no
   // credential). Without ACCESS_CODE the read stays open, as before.
-  if (accessCode && !protectedFile && comparisonAccess === 'ordinary') {
+  if (accessCode && !nativeNarration && !protectedFile && comparisonAccess === 'ordinary') {
     let access = readGatedClassroomMediaAccess({
       accessCode,
       accessCookie,
@@ -349,7 +367,7 @@ export async function GET(
     // grant for this Stage (an editor remediating it), and then never with the
     // public, immutable cache header.
     let cacheHeaders: Record<string, string> =
-      protectedFile || comparisonAccess !== 'ordinary'
+      nativeNarration || protectedFile || comparisonAccess !== 'ordinary'
         ? { 'Cache-Control': 'private, no-store' }
         : accessCode
           ? GATED_CACHE_HEADERS
