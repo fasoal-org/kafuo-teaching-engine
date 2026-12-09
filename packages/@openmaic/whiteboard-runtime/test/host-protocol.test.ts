@@ -278,6 +278,22 @@ describe('host → runtime fields', () => {
 });
 
 describe('runtime → host fields', () => {
+  it.each(['state', 'evidence'] as const)(
+    'round-trips rendered program text up to the write limit in %s',
+    (kind) => {
+      const messageWithText = (text: string) => {
+        const state = { objects: [{ id: 'text-1', type: 'write', text }] };
+        return kind === 'state'
+          ? runtime('state', { state })
+          : runtime('evidence', { snapshots: [{ stepId: 'step-1', state }] });
+      };
+      const text = 'ع'.repeat(WHITEBOARD_BRIDGE_PROGRAM_TEXT_MAX);
+      const exact = messageWithText(text);
+      expect(parseWhiteboardRuntimeMessage(exact)).toEqual(exact);
+      expect(parseWhiteboardRuntimeMessage(messageWithText(`${text}ع`))).toBeNull();
+    },
+  );
+
   it.each([
     ['loaded with no episode', runtime('loaded', { episodeIds: [] })],
     ['loaded with a numeric id', runtime('loaded', { episodeIds: ['ep-1', 2] })],

@@ -1255,12 +1255,8 @@ function parseBoardStateObject(value: unknown): WhiteboardBoardStateObject | nul
   ) {
     return null;
   }
-  if (
-    value.text !== undefined &&
-    (typeof value.text !== 'string' || value.text.length > WHITEBOARD_BRIDGE_JSON_STRING_MAX)
-  ) {
-    return null;
-  }
+  // The renderer copies authored text here, so use the same bound as the program.
+  if (value.text !== undefined && !isProgramString(value.text)) return null;
   if (value.groupId !== undefined && !isId(value.groupId)) return null;
   return {
     id: value.id,
