@@ -1,0 +1,58 @@
+--- a/player/index.html
++++ b/player/index.html
+@@ -43,6 +43,13 @@
+ #hit{pointer-events:none}body.canDrag #hit{pointer-events:auto}.whit{cursor:grab}.whit:active{cursor:grabbing}
+ svg#board{touch-action:none}
+ #fb{margin-top:6px;font-size:15px;line-height:1.5;min-height:22px}#fb.ok{color:#1d6a35}#fb.bad{color:#9b1c1c}
++.boardonly #frame{position:relative}
++.boardonly #frame>#fb{
++  position:absolute;z-index:1;inset-inline:12px;bottom:12px;
++  margin:0;padding:8px 12px;background:#fbfbfa;border:1px solid #d6dccf;border-radius:8px;
++  overflow-wrap:anywhere;pointer-events:none;
++}
++.boardonly #frame>#fb:empty{display:none}
+ #events{display:none;margin-top:12px;background:#fff;border-radius:10px;padding:10px 14px;font-size:13px;box-shadow:0 1px 4px #0002}
+ #events pre{margin:6px 0 0;max-height:190px;overflow:auto;font:12px Consolas,monospace;white-space:pre-wrap}
+ .boardonly #top,.boardonly #panel,.boardonly .hint,.boardonly #lint,.boardonly #report,.boardonly #statebox{display:none}
+@@ -71,6 +78,7 @@
+       <g id="hit"></g>
+       <g id="pen" style="display:none"><g transform="rotate(-35)"><rect x="2" y="-5" width="46" height="10" rx="3" fill="#333"/></g><circle r="3.5" fill="#333"/></g>
+     </svg>
++    <div id="fb" role="status"></div>
+   </div>
+
+   <div id="panel">
+@@ -78,7 +86,6 @@
+       <div id="q"></div>
+       <div id="stitle"></div>
+       <div id="say"></div>
+-      <div id="fb"></div>
+     </div>
+     <div id="chips"></div>
+   </div>
+@@ -929,9 +936,16 @@
+   await reconstructPrefix(boundary,true);
+   return {height:BOARD_HEIGHT};
+ }
++function dismissWidgetFeedback(){
++  WD=null;
++  const feedback=$('#fb');
++  feedback.textContent='';
++  feedback.className='';
++}
+ async function playSentence(episodeId,sentenceId,reducedMotion){
+   if(!S)throw new Error('No episodes loaded');
+   const loc=locateSentence(episodeId,sentenceId);
++  dismissWidgetFeedback();
+   const st=S.steps[loc.stepIndex],sents=st.sentences||[],ops=st.ops||[];
+   if(DRAWN_STEP!==loc.stepIndex){DRAWN_STEP=loc.stepIndex;DRAWN_OPS.clear();}
+   const tok=TOKEN,prevInstant=INSTANT,pending=[];
+@@ -1077,7 +1091,7 @@
+   setRasterResolver:(resolve)=>{NEXT_RASTER=typeof resolve==='function'?resolve:null;},
+   setClockDriver:(clock,scale,estimate)=>{HOST_CLOCK={clock,scale,estimate};},
+   syncClock:(episodeId,episodeTimeMs)=>{HOST_CLOCK?.clock.sync(episodeId,episodeTimeMs);},
+-  cancelPlayback:()=>{TOKEN++;HOST_CLOCK?.clock.reset();},
++  cancelPlayback:()=>{TOKEN++;HOST_CLOCK?.clock.reset();dismissWidgetFeedback();},
+   setPaused:(flag)=>{paused=!!flag;HOST_CLOCK?.clock.setPaused(paused);syncBtn();},
+   setSpeed:(rate)=>{speed=rate;HOST_CLOCK?.clock.setRate(rate);},
+   setReducedMotion:(flag)=>{REDUCED_MOTION=!!flag;},
