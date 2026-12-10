@@ -1,5 +1,6 @@
 import type { AppScene } from '@/lib/types/stage';
 import type { VerifiedEditorGrant } from '@/lib/server/teaching-package/editor-grant';
+import { activityHeldAnswers } from '@/lib/server/teaching-package/learner-attempt-hold';
 import {
   deriveNativeEpisodeProgressMetadata,
   verifyNativeSentenceCursor,
@@ -13,6 +14,7 @@ import {
   readLearnerNativeSentenceCheckpoint,
   type LearnerAccessScope,
 } from '@/lib/server/tutor/learner-access';
+import type { HeldAnswer } from './held-answer-guard';
 
 /** A signed audio pin identifies the observed sentence; it does not authorize its egress. */
 export function observedWhiteboardSentencePin(
@@ -98,7 +100,7 @@ export async function readObservedWhiteboardSentence(
   grant: VerifiedEditorGrant,
   scope: LearnerAccessScope | null,
   deps: Parameters<typeof readLearnerNativeStepCheckpoint>[2] = {},
-): Promise<string | null> {
+): Promise<{ text: string; heldAnswers?: HeldAnswer[] } | null> {
   const pin = observedWhiteboardSentencePin(observation, scene, stageRevision, grant);
   if (!pin) return null;
   const sentenceProof = pin.sentenceCursor
@@ -119,5 +121,13 @@ export async function readObservedWhiteboardSentence(
         sentenceProof.nativeEpisode.activeHoldActionId !== pin.sentenceCursor.activeHoldActionId))
   )
     return null;
-  return pin.sentenceText;
+  const activeHoldActionId = sentenceProof?.nativeEpisode.activeHoldActionId;
+  if (!activeHoldActionId) return { text: pin.sentenceText };
+
+  // Only the action named by the live checkpoint contributes answers. Pauses have none.
+  const actions = scene.actions?.filter(({ id }) => id === activeHoldActionId);
+  return {
+    text: pin.sentenceText,
+    heldAnswers: actions?.length === 1 ? activityHeldAnswers({ actions }) : [],
+  };
 }

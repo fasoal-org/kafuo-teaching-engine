@@ -535,7 +535,7 @@ export async function readLegacyHelpSlide(
       scene.version.learningItem.type !== lesson.learningItemType
     )
       return unreadableSlide();
-    const text = await readObservedWhiteboardSentence(
+    const observed = await readObservedWhiteboardSentence(
       observation,
       original,
       scene.version.submittedStageRev,
@@ -565,7 +565,14 @@ export async function readLegacyHelpSlide(
         learningItemType: lesson.learningItemType,
       },
     ).catch(() => null);
-    return text ? { sceneTitle: '', sceneText: text, observedWhiteboard: true } : unreadableSlide();
+    return observed?.text
+      ? {
+          sceneTitle: '',
+          sceneText: observed.text,
+          observedWhiteboard: true,
+          ...(observed.heldAnswers && { heldAnswers: observed.heldAnswers }),
+        }
+      : unreadableSlide();
   }
   const held = heldAnswers as HeldAnswer[] | null;
   return {

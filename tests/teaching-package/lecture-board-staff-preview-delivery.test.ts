@@ -949,6 +949,53 @@ describe('WB-DL01 signed Staff Preview scene checkpoint projection', () => {
       expect((await fetchNarration(oldUrl, cookie)).status).toBe(206);
       expect((await fetchNarration(after.audioUrl, cookie)).status).toBe(404);
       expect(JSON.stringify(await (await read(caps)).json())).not.toContain(laterSentence.text);
+      const { readEditorGrant } = await import('@/lib/server/teaching-package/editor-grant');
+      const { readObservedWhiteboardSentence } =
+        await import('@/lib/server/tutor/whiteboard-observed-sentence');
+      const headers = new Headers({ cookie });
+      const grant = readEditorGrant(headers, target.stageId)!;
+      const scope = {
+        tenantId: grant.tenantId,
+        studentRef: grant.student!.studentRef,
+        versionId: grant.versionId,
+        learningItemId: 'dl01',
+        learningItemType: 'lesson' as const,
+      };
+      const heldObservation = { audioUrl: oldUrl, sentenceId: firstSentence.id };
+      expect(
+        await readObservedWhiteboardSentence(
+          heldObservation,
+          current,
+          stageRevision,
+          grant,
+          scope,
+        ),
+      ).toEqual({
+        text: firstSentence.text,
+        heldAnswers: expect.arrayContaining([
+          expect.objectContaining({ answer: { type: 'number', value: widget ? 2 : 7 } }),
+        ]),
+      });
+
+      const { resolvePiProtection } = await import('@/lib/server/tutor/pi-held-answer');
+      const piProtection = await resolvePiProtection(
+        headers,
+        { stage: { id: target.stageId, language: 'ar' }, currentSceneId: current.id },
+        async () => ({ pool, loadStageDocument: async () => ({ scenes: [current] }) }) as never,
+        {
+          teachingModelVersion: 'g5.v16',
+          failed: false,
+          version: {
+            id: target.versionId,
+            currentStageId: target.stageId,
+            status: 'approved',
+            submittedStageRev: stageRevision,
+          },
+        },
+        heldObservation,
+      );
+      expect(piProtection.observedWhiteboard?.sentence).toBe(firstSentence.text);
+      expect(piProtection.guard?.check(`الناتج هو ${widget ? 2 : 7}.`)).toBe(true);
 
       if (widget) {
         const { program, narration } = limited.content;
@@ -999,6 +1046,15 @@ describe('WB-DL01 signed Staff Preview scene checkpoint projection', () => {
         },
       });
       expect(resumed.content.narration).not.toHaveProperty('activeHold');
+      expect(
+        await readObservedWhiteboardSentence(
+          { audioUrl: resumed.content.narration.audioUrl, sentenceId: laterSentence.id },
+          current,
+          stageRevision,
+          grant,
+          scope,
+        ),
+      ).toEqual({ text: laterSentence.text });
       expect((await fetchNarration(resumed.content.narration.audioUrl, cookie)).status).toBe(206);
       expect((await fetchNarration(oldUrl, cookie)).status).toBe(404);
       if (widget) {
@@ -1904,7 +1960,7 @@ describe('WB-DL01 signed Staff Preview scene checkpoint projection', () => {
       };
       expect(
         await readObservedWhiteboardSentence(observed, current, stageRevision, grant, scope),
-      ).toBe(firstSentence.text);
+      ).toEqual({ text: firstSentence.text });
       const { readVersion } = await import('@/lib/persistence/teaching-package');
       const version = await readVersion(pool as never, grant.versionId, {
         tenantId: grant.tenantId,

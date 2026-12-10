@@ -446,7 +446,7 @@ export async function runHelpTurn(deps: TutorRuntimeDeps, input: HelpTurnInput):
     const refusal = learnerHelpError({ kind: 'unavailable', reason: 'not_configured' });
     if (refusal) throw refusal;
   }
-  let observedText: string | null = null;
+  let observed: Awaited<ReturnType<typeof readObservedWhiteboardSentence>> = null;
   if (kafuoClient || integrationConfigured) {
     const access = await evaluateLearnerGrantAccess(grant, {
       pool: deps.pool,
@@ -461,7 +461,7 @@ export async function runHelpTurn(deps: TutorRuntimeDeps, input: HelpTurnInput):
       ? anchor.document.scenes.find((stored) => stored.id === scene.id)
       : undefined;
     if (original && access.kind === 'allowed' && input.whiteboardObservation)
-      observedText = await readObservedWhiteboardSentence(
+      observed = await readObservedWhiteboardSentence(
         input.whiteboardObservation,
         original,
         version.submittedStageRev,
@@ -486,6 +486,8 @@ export async function runHelpTurn(deps: TutorRuntimeDeps, input: HelpTurnInput):
   // An authorized step is a delivery ceiling. The client's stepRef does not prove
   // that its renderer finished painting a sentence.
   const academic = academicBlockOf(grant);
+  const observedText = observed?.text;
+  const heldAnswers = observed?.heldAnswers;
   const prepare = whiteboard
     ? async (): Promise<PreparedTurn> => ({
         academic: observedText ? academic : null,
@@ -500,7 +502,11 @@ export async function runHelpTurn(deps: TutorRuntimeDeps, input: HelpTurnInput):
           : { mode: 'insufficient' },
         history: { turns: [] },
         helpMode: true,
-        ...(observedText ? {} : { replyGuard: answerFreeReplyGuard }),
+        ...(!observedText || (heldAnswers && heldAnswers.length === 0)
+          ? { replyGuard: answerFreeReplyGuard }
+          : heldAnswers
+            ? { replyGuard: heldAnswerReplyGuard(heldAnswers, [observedText]) }
+            : {}),
         audit: {
           assessment: {
             rule: observedText ? 'whiteboard_frame_observed' : 'whiteboard_frame_unproven',

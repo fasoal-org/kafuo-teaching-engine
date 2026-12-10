@@ -311,6 +311,60 @@ describe('POST /api/teaching-model/help-turns', () => {
     });
   });
 
+  it('G2-01 replaces a computed answer from a held native observation', async () => {
+    const learnerScene = await import('@/lib/server/teaching-package/learner-scene');
+    const observation = await import('@/lib/server/tutor/whiteboard-observed-sentence');
+    const scene = whiteboardEpisodeScene('scene-episode', 'stage-episode', 1);
+    const document = makeDocument(scene.stageId, 'المعادلات', [scene]);
+    const readScene = vi.spyOn(learnerScene, 'readVersionScene').mockResolvedValue({
+      scene,
+      document,
+      sceneTitle: scene.title,
+      sceneText: '',
+      version: {
+        id: 'tpv-episode',
+        currentStageId: scene.stageId,
+        submittedStageRev: 1,
+        learningItem: { type: 'lesson', id: '77' },
+        teachingModel: { version: 'g5.v16' },
+      },
+    } as Awaited<ReturnType<typeof readVersionScene>>);
+    const readObservation = vi.spyOn(observation, 'readObservedWhiteboardSentence');
+    readObservation
+      .mockResolvedValueOnce({
+        text: 'نجمع العددين.',
+        heldAnswers: [{ answer: { type: 'number', value: 7 }, bookText: 'احسب 3 + 4' }],
+      })
+      .mockResolvedValueOnce({ text: 'نجمع العددين.' });
+    const answer = 'الناتج هو 7.';
+    mocks.callLLM.mockResolvedValue(ok(answer));
+    const helpScope = {
+      kind: 'help_card',
+      slide: { versionId: 'tpv-episode', sceneId: scene.id },
+      whiteboardObservation: {
+        audioUrl: '/authorized-audio',
+        sentenceId: 'visible',
+        learnerRef: 'signed-staff-learning-session',
+      },
+    };
+    try {
+      const held = await post(body({ turnId: 'native-help-held', helpScope }));
+      expect(held.status).toBe(200);
+      expect(await held.json()).toMatchObject({
+        text: HELD_ANSWER_REPLY_AR,
+        safety: { reason: 'held_answer' },
+      });
+
+      const open = await post(body({ turnId: 'native-help-released', helpScope }));
+      expect(open.status).toBe(200);
+      expect(await open.json()).toMatchObject({ text: answer });
+      expect(mocks.callLLM).toHaveBeenCalledTimes(2);
+    } finally {
+      readScene.mockRestore();
+      readObservation.mockRestore();
+    }
+  });
+
   it('Primary 429 → Fallback with two origin=kafuo_backend ledger rows', async () => {
     mocks.callLLM
       .mockRejectedValueOnce(apiError(429))

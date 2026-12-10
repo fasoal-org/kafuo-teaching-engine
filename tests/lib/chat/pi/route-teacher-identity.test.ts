@@ -7,13 +7,24 @@
  */
 import type { NextRequest } from 'next/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  answerFreeReplyGuard,
+  heldAnswerReplyGuard,
+  HELD_ANSWER_REPLY_AR,
+} from '@/lib/server/tutor/held-answer-guard';
 
 const mocks = vi.hoisted(() => ({
   grants: [] as unknown[],
   readVersion: vi.fn(),
   runPiDirectorLoop: vi.fn(),
+  resolvePiProtection: vi.fn(),
+  callLLM: vi.fn(),
 }));
 
+vi.mock('@/lib/ai/llm', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/ai/llm')>()),
+  callLLM: mocks.callLLM,
+}));
 vi.mock('@/lib/config/feature-flags', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/config/feature-flags')>()),
   isPiChatEnabled: () => true,
@@ -31,7 +42,7 @@ vi.mock('@/lib/server/resolve-model', () => ({
 vi.mock('@/lib/chat/pi/director-loop', () => ({ runPiDirectorLoop: mocks.runPiDirectorLoop }));
 vi.mock('@/lib/server/tutor/pi-held-answer', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/server/tutor/pi-held-answer')>()),
-  resolvePiProtection: async () => ({ guard: null }),
+  resolvePiProtection: mocks.resolvePiProtection,
 }));
 vi.mock('@/lib/server/teaching-package/editor-grant', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/server/teaching-package/editor-grant')>()),
@@ -106,9 +117,57 @@ const version = (teachingModelVersion: string) => ({
 beforeEach(async () => {
   mocks.grants = [GRANT];
   mocks.readVersion.mockReset();
+  mocks.resolvePiProtection.mockReset().mockResolvedValue({ guard: null });
+  mocks.callLLM.mockReset();
   // Challenge fix 3: the Teaching Model is cached per version; each case starts cold.
   const { clearPiStageModelCacheForTests } = await import('@/lib/server/tutor/pi-teaching-model');
   clearPiStageModelCacheForTests();
+});
+
+it('G2-01 checks the buffered native Pi reply before emitting any text', async () => {
+  mocks.readVersion.mockResolvedValue(version('g5.v16'));
+  const observedWhiteboard = { sentence: 'نجمع العددين.', language: 'ar' };
+  mocks.resolvePiProtection
+    .mockResolvedValueOnce({
+      observedWhiteboard,
+      guard: {
+        language: 'ar',
+        check: heldAnswerReplyGuard(
+          [{ answer: { type: 'number', value: 7 }, bookText: 'احسب 3 + 4' }],
+          [observedWhiteboard.sentence],
+        ),
+      },
+    })
+    .mockResolvedValueOnce({
+      observedWhiteboard,
+      guard: { language: 'ar', check: answerFreeReplyGuard },
+    })
+    .mockResolvedValueOnce({ observedWhiteboard, guard: null });
+  const text = 'الناتج هو 7.';
+  mocks.callLLM.mockResolvedValue({ text });
+  const { POST } = await import('@/app/api/chat/pi/route');
+  const ask = async () => {
+    const response = await POST(
+      new Request('http://localhost/api/chat/pi', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body()),
+      }) as unknown as NextRequest,
+    );
+    expect(response.status).toBe(200);
+    return response.text();
+  };
+
+  const held = await ask();
+  expect(held).toContain(HELD_ANSWER_REPLY_AR);
+  expect(held).not.toContain(text);
+  expect(mocks.callLLM).toHaveBeenCalledTimes(1);
+
+  expect(await ask()).toContain(HELD_ANSWER_REPLY_AR);
+  expect(mocks.callLLM).toHaveBeenCalledTimes(1);
+
+  expect(await ask()).toContain(text);
+  expect(mocks.callLLM).toHaveBeenCalledTimes(2);
 });
 
 describe('GT-12: Pi teacher identity from the server-resolved Stage Teaching Model', () => {

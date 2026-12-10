@@ -224,7 +224,7 @@ export async function resolvePiProtection(
         (scene) => scene?.id === storeState.currentSceneId,
       );
       if (original && whiteboardObservation && isKafuoIntegrationConfigured()) {
-        const sentence = await readObservedWhiteboardSentence(
+        const observed = await readObservedWhiteboardSentence(
           whiteboardObservation,
           original,
           stageModel.version?.submittedStageRev ?? null,
@@ -232,7 +232,20 @@ export async function resolvePiProtection(
           access.scope,
           { ...(kafuoClient ? { client: kafuoClient } : {}) },
         ).catch(() => null);
-        if (sentence) return { guard: null, observedWhiteboard: { sentence, language } };
+        if (observed?.text) {
+          const { text: sentence, heldAnswers } = observed;
+          return {
+            guard: heldAnswers
+              ? {
+                  check: heldAnswers.length
+                    ? heldAnswerReplyGuard(heldAnswers, [sentence])
+                    : answerFreeReplyGuard,
+                  language,
+                }
+              : null,
+            observedWhiteboard: { sentence, language },
+          };
+        }
       }
       return isKafuoIntegrationConfigured()
         ? { guard: null, unprovenWhiteboardLanguage: language }
