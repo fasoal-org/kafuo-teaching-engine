@@ -305,6 +305,7 @@ function SignedWhiteboardFixture() {
         value={{
           artifact,
           run: delivery.run,
+          rasters: delivery.rasters,
           teachingMode: 'whiteboard',
           audio: signedAudio,
           rate: 1,

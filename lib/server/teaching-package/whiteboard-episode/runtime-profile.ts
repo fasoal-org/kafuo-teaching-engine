@@ -2,14 +2,15 @@ import type { AppScene } from '@/lib/types/stage';
 
 /** Use a single runtime for the ordered programs of a saved Stage. */
 export async function whiteboardRuntimeDocumentForScenes(scenes: readonly AppScene[]) {
-  const usesEffects = scenes.some(
-    (scene) =>
-      scene.content?.type === 'whiteboard-episode' &&
-      scene.content.program?.steps.some((step) =>
-        step.ops.some(({ op }) => op === 'spotlight' || op === 'laser'),
-      ),
+  const ops = scenes.flatMap(({ content }) =>
+    content?.type === 'whiteboard-episode'
+      ? (content.program?.steps.flatMap((step) => step.ops) ?? [])
+      : [],
   );
   const { getRuntimeDocument } =
     await import('@/packages/@openmaic/whiteboard-runtime/scripts/build-document.mjs');
-  return usesEffects ? getRuntimeDocument('native-effects') : getRuntimeDocument();
+  if (ops.some(({ op }) => op === 'image')) return getRuntimeDocument('native-rasters');
+  if (ops.some(({ op }) => op === 'spotlight' || op === 'laser'))
+    return getRuntimeDocument('native-effects');
+  return getRuntimeDocument();
 }

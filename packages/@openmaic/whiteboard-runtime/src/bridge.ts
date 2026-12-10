@@ -24,6 +24,9 @@ import {
   type WhiteboardRuntimeMessage,
   type WhiteboardStepSnapshot,
 } from './host-protocol';
+// native-rasters:begin
+import { decodeWhiteboardRasterBytes, type WhiteboardBridgeRaster } from './host-protocol';
+// native-rasters:end
 
 type CameraCue = Omit<
   Extract<WhiteboardRuntimeMessage, { kind: 'camera-cue' }>,
@@ -57,6 +60,13 @@ export interface WhiteboardRuntimeAdapter {
   getBoardHeight(): number;
   onWidgetEvent(listener: (rawEvent: Record<string, unknown>) => void): void;
   setCameraCueListener?(listener: ((cue: CameraCue) => void) | null, maxBoxes: number): void;
+  // native-rasters:begin
+  setRasterResolver?(
+    resolve: (
+      ref: string,
+    ) => { mime: WhiteboardBridgeRaster['mime']; bytes: Uint8Array } | undefined,
+  ): void;
+  // native-rasters:end
 }
 
 export interface WhiteboardBridgeTransport {
@@ -216,6 +226,24 @@ export function createWhiteboardBridge(
         if (delivery !== deliveryGeneration) return;
         loading = true;
         try {
+          // native-rasters:begin
+          if (runtime.setRasterResolver) {
+            const rasters = new Map<
+              string,
+              { mime: WhiteboardBridgeRaster['mime']; bytes: Uint8Array }
+            >();
+            for (const { rasters: attachments } of msg.episodes) {
+              for (const raster of attachments ?? []) {
+                if (!rasters.has(raster.ref))
+                  rasters.set(raster.ref, {
+                    mime: raster.mime,
+                    bytes: decodeWhiteboardRasterBytes(raster),
+                  });
+              }
+            }
+            runtime.setRasterResolver((ref) => rasters.get(ref));
+          }
+          // native-rasters:end
           const result = await runtime.loadEpisodes(msg.episodes);
           if (delivery !== deliveryGeneration) return;
           loadedEpisodeIds = [...result.episodeIds];

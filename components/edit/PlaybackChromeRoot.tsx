@@ -2614,6 +2614,7 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
               ? whiteboardPreview?.evidenceScopeForScene?.(currentScene.id)
               : undefined,
           run: nativeRun,
+          rasters: signedStep?.rasters,
           predecessors:
             comparison?.predecessors ??
             (!signedStep && currentScene

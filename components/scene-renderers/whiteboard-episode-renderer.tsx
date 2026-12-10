@@ -28,6 +28,7 @@ import {
   parseWhiteboardHostMessage,
   whiteboardHostMessage,
   type WhiteboardBridgeEpisode,
+  type WhiteboardBridgeRaster,
   type WhiteboardHostMessage,
 } from '@/packages/@openmaic/whiteboard-runtime/src/host-protocol';
 import { useI18n } from '@/lib/hooks/use-i18n';
@@ -72,6 +73,7 @@ export interface WhiteboardEpisodePlaybackContextValue {
   readonly teachingMode: Stage['teachingMode'];
   readonly teachingModel?: TeachingModelLineage;
   readonly predecessors?: readonly WhiteboardBridgeEpisode[];
+  readonly rasters?: readonly WhiteboardBridgeRaster[];
   readonly followCamera?: boolean;
   readonly evidenceScope?: WhiteboardEvidenceScope;
   readonly pdfExport?: { readonly learnerKey: string };
@@ -88,6 +90,7 @@ export const WhiteboardEpisodePlaybackContext =
 export function whiteboardEpisodeForWeb(
   scene: WhiteboardEpisodeScene,
   run: WhiteboardWebNarrationRun | undefined,
+  rasters?: readonly WhiteboardBridgeRaster[],
 ): WhiteboardBridgeEpisode | null {
   const content = scene.content;
   if (content?.type !== 'whiteboard-episode' || content.formatVersion !== 1 || !content.program) {
@@ -100,6 +103,7 @@ export function whiteboardEpisodeForWeb(
           episodeId: content.program.episodeId,
           program: content.program,
           timeline: run?.timeline,
+          ...(rasters !== undefined ? { rasters: [...rasters] } : {}),
         },
       ],
     }),
@@ -152,8 +156,8 @@ export function WhiteboardEpisodeRenderer({ scene }: { readonly scene: Whiteboar
   const controls = useWhiteboardPlayerControls();
   const context = useContext(WhiteboardEpisodePlaybackContext);
   const episode = useMemo(
-    () => whiteboardEpisodeForWeb(scene, context?.run),
-    [scene, context?.run],
+    () => whiteboardEpisodeForWeb(scene, context?.run, context?.rasters),
+    [scene, context?.run, context?.rasters],
   );
   const profile = whiteboardEpisodePlaybackProfile(
     context?.teachingMode,

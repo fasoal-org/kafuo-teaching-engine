@@ -1,12 +1,16 @@
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { expect, test, type Page } from '@playwright/test';
 import { renderComparisonView } from '../../components/compare/comparison-view';
 
 const origin = 'http://127.0.0.1:39127';
-let bundle: { html: string; sha256: string; script: string } | undefined;
+type FixtureBundle = { html: string; sha256: string; script: string };
+const bundles = new Map<string, FixtureBundle>();
 
-function fixtureBundle() {
-  return (bundle ??= JSON.parse(
+function fixtureBundle(profile = 'default') {
+  const cached = bundles.get(profile);
+  if (cached) return cached;
+  const bundle = JSON.parse(
     execFileSync(
       process.execPath,
       [
@@ -27,12 +31,15 @@ function fixtureBundle() {
           '}}],',
           "define: { 'process.env.NODE_ENV': '\"production\"' },",
           '});',
-          'process.stdout.write(JSON.stringify({ ...getRuntimeDocument(), script: result.outputFiles[0].text }));',
+          'process.stdout.write(JSON.stringify({ ...getRuntimeDocument(process.argv[1]), script: result.outputFiles[0].text }));',
         ].join('\n'),
+        profile,
       ],
       { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 },
     ),
-  ));
+  ) as FixtureBundle;
+  bundles.set(profile, bundle);
+  return bundle;
 }
 
 async function openFixture(
@@ -348,6 +355,158 @@ test('drives native markup with decoded local audio through the sandbox and Kafu
   await expect(board.locator('#layer > g')).toHaveCount(2);
   await expect(page.locator('body')).toHaveAttribute('data-mode', 'finished');
   expect(denied).toEqual([]);
+});
+
+test('paints verified inline rasters from the signed step without requesting a raster URL', async ({
+  page,
+}) => {
+  const { html, sha256, script } = fixtureBundle('native-rasters');
+  const scenePath = '/api/persistence/documents/preview/scenes/scene';
+  const audioPath = `/api/classroom-media/preview/audio/tts-step-1.wav?wbAudio=clip1.${'a'.repeat(64)}`;
+  const png =
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+  const imageDigest = createHash('sha256').update(Buffer.from(png, 'base64')).digest('hex');
+  const unexpected: string[] = [];
+  let valid = true;
+  let clip: Buffer | undefined;
+  await page.context().addCookies([
+    {
+      name: 'teaching_package_grant',
+      value: 'signed-fixture-grant',
+      domain: new URL(origin).hostname,
+      path: '/api',
+      httpOnly: true,
+    },
+  ]);
+  await page.route('**/*', (route) => {
+    const url = new URL(route.request().url());
+    if (url.href === origin + '/')
+      return route.fulfill({
+        contentType: 'text/html',
+        body: '<!doctype html><main id="fixture"></main><script src="/fixture.js"></script>',
+      });
+    if (url.href === origin + '/fixture.js')
+      return route.fulfill({ contentType: 'text/javascript', body: script });
+    if (url.href === origin + '/api/teaching-packages/whiteboard-runtime/preview')
+      return route.fulfill({
+        contentType: 'text/plain',
+        headers: { 'x-kafuo-whiteboard-runtime-sha256': sha256 },
+        body: html,
+      });
+    if (url.href === origin + scenePath) {
+      expect(route.request().headers()['x-kafuo-client-capabilities']).toContain(
+        `whiteboard_runtime_sha256:${sha256}`,
+      );
+      return route.fulfill({
+        json: {
+          id: 'scene',
+          stageId: 'preview',
+          type: 'whiteboard-episode',
+          title: 'الصورة',
+          order: 0,
+          content: {
+            type: 'whiteboard-episode',
+            formatVersion: 1,
+            program: {
+              episodeId: 'episode',
+              title: 'الصورة',
+              lang: 'ar',
+              steps: [
+                {
+                  id: 'step',
+                  title: 'الصورة',
+                  say: 'نقرأ الصورة.',
+                  sentences: [{ id: 'spoken', text: 'نقرأ الصورة.' }],
+                  ops: [
+                    {
+                      op: 'image',
+                      id: 'approved-raster',
+                      src: 'src-1',
+                      x: 100,
+                      y: 150,
+                      w: 320,
+                      h: 300,
+                    },
+                  ],
+                },
+              ],
+            },
+            rasters: [
+              {
+                ref: 'src-1',
+                mime: 'image/png',
+                sha256: valid ? imageDigest : '0'.repeat(64),
+                base64: png,
+              },
+            ],
+            narration: {
+              stepId: 'step',
+              audioUrl: audioPath,
+              durationMs: 1000,
+              sentences: [{ sentenceId: 'spoken', startMs: 0, endMs: 1000 }],
+              timeline: {
+                formatVersion: 1,
+                episodeId: 'episode',
+                entries: [
+                  {
+                    kind: 'op',
+                    stepId: 'step',
+                    opIndex: 0,
+                    sentenceId: 'spoken',
+                    startMs: 100,
+                    endMs: 700,
+                  },
+                ],
+              },
+            },
+          },
+        },
+      });
+    }
+    if (url.href === origin + audioPath && clip)
+      return route.fulfill({
+        status: 206,
+        contentType: 'audio/wav',
+        body: clip,
+        headers: { 'content-range': `bytes 0-${clip.length - 1}/${clip.length}` },
+      });
+    unexpected.push(url.href);
+    return route.abort();
+  });
+  await page.goto(origin + '/');
+  const audio = await page.evaluate(() => {
+    localStorage.setItem('locale', 'en-US');
+    document.cookie = 'teaching_package_learner_key=tp:fixture-learner; Path=/';
+    const fixture = window as unknown as {
+      signedWhiteboardFixtureWav: (durationMs: number, frequency: number) => string;
+      mountSignedWhiteboardFixture: () => void;
+    };
+    fixture.mountSignedWhiteboardFixture();
+    return fixture.signedWhiteboardFixtureWav(1000, 440).split(',')[1]!;
+  });
+  clip = Buffer.from(audio, 'base64');
+  await expect(page.locator('[data-whiteboard-host]')).toHaveAttribute(
+    'data-whiteboard-host',
+    'ready',
+  );
+  await page.getByRole('button', { name: 'Play', exact: true }).click();
+  const raster = page.frameLocator('iframe').locator('[data-id="approved-raster"] image');
+  await expect(raster).toBeVisible();
+  await expect(raster).toHaveAttribute('href', `data:image/png;base64,${png}`);
+  expect(
+    await raster.evaluate(async (element) => {
+      const image = new Image();
+      image.src = element.getAttribute('href')!;
+      await image.decode();
+      return [image.naturalWidth, image.naturalHeight];
+    }),
+  ).toEqual([1, 1]);
+  valid = false;
+  const invalid = page.waitForResponse(origin + scenePath);
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await invalid;
+  await expect(page.locator('iframe')).toHaveCount(0);
+  expect(unexpected).toEqual([]);
 });
 
 const previewHost = (page: Page) => page.locator('[data-whiteboard-host]');

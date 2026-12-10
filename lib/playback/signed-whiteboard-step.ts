@@ -9,10 +9,13 @@ import {
 import { readGrantLearnerKeyCookie } from '@/lib/persistence/grant-session';
 import type { Scene } from '@/lib/types/stage';
 import {
+  decodeWhiteboardRasterBytes,
   parseWhiteboardHostMessage,
   WHITEBOARD_BRIDGE_CHANNEL,
   WHITEBOARD_BRIDGE_VERSION,
+  type WhiteboardBridgeRaster,
 } from '@/packages/@openmaic/whiteboard-runtime/src/host-protocol';
+import { whiteboardRasterSignature } from '@/packages/@openmaic/whiteboard-runtime/src/ext/image';
 import { CLIENT_CAPABILITIES_HEADER, TE_WEB_DOCUMENT_CAPABILITIES } from './attempt-hold';
 import {
   validateWhiteboardWebRun,
@@ -26,6 +29,7 @@ type WhiteboardScene = Extract<Scene, { type: 'whiteboard-episode' }>;
 interface SignedWhiteboardStep {
   scene: WhiteboardScene;
   run: WhiteboardWebNarrationRun;
+  rasters?: WhiteboardBridgeRaster[];
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -41,11 +45,21 @@ function signedAudioStage(url: unknown): string | undefined {
     : undefined;
 }
 
-function parseSignedWhiteboardStep(
+async function verifyRaster(raster: WhiteboardBridgeRaster): Promise<boolean> {
+  const bytes = decodeWhiteboardRasterBytes(raster);
+  if (!whiteboardRasterSignature(raster.mime, bytes)) return false;
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  const actual = Array.from(new Uint8Array(digest), (byte) =>
+    byte.toString(16).padStart(2, '0'),
+  ).join('');
+  return actual === raster.sha256;
+}
+
+async function parseSignedWhiteboardStep(
   input: unknown,
   stageId: string,
   sceneId: string,
-): SignedWhiteboardStep | null {
+): Promise<SignedWhiteboardStep | null> {
   if (
     !isObject(input) ||
     input.id !== sceneId ||
@@ -58,7 +72,7 @@ function parseSignedWhiteboardStep(
     return null;
 
   const { content } = input;
-  const { program, narration } = content;
+  const { program, narration, rasters } = content;
   if (
     content.type !== 'whiteboard-episode' ||
     content.formatVersion !== 1 ||
@@ -79,7 +93,14 @@ function parseSignedWhiteboardStep(
     channel: WHITEBOARD_BRIDGE_CHANNEL,
     v: WHITEBOARD_BRIDGE_VERSION,
     kind: 'load',
-    episodes: [{ episodeId: program.episodeId, program, timeline: narration.timeline }],
+    episodes: [
+      {
+        episodeId: program.episodeId,
+        program,
+        timeline: narration.timeline,
+        ...(rasters !== undefined ? { rasters } : {}),
+      },
+    ],
   });
   const episode = loaded?.kind === 'load' ? loaded.episodes[0] : undefined;
   const timeline = episode?.timeline;
@@ -108,6 +129,8 @@ function parseSignedWhiteboardStep(
 
   const run = { audioId: narration.audioUrl, stepId: step.id, timeline, windows, canFinish: false };
   if (!validateWhiteboardWebRun(episode, run)) return null;
+  if (episode.rasters && !(await Promise.all(episode.rasters.map(verifyRaster))).every(Boolean))
+    return null;
 
   // Keep the authorized program local to playback. Never persist it or route it through
   // ordinary Speech playback, which uses the authored media pool and legacy fallback.
@@ -124,7 +147,7 @@ function parseSignedWhiteboardStep(
     },
     actions: [],
   };
-  return { scene, run };
+  return { scene, run, ...(episode.rasters !== undefined ? { rasters: episode.rasters } : {}) };
 }
 
 const RUNTIME_DIGEST_HEADER = 'x-kafuo-whiteboard-runtime-sha256';
@@ -225,7 +248,7 @@ export function useSignedWhiteboardStep(
           });
           if (response.ok) {
             body = await response.text();
-            delivery = parseSignedWhiteboardStep(JSON.parse(body), stageId, sceneId);
+            delivery = await parseSignedWhiteboardStep(JSON.parse(body), stageId, sceneId);
           }
         } catch {
           // A missing or malformed signed read cannot produce playable media.

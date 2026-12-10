@@ -275,8 +275,103 @@ export interface WhiteboardBridgeEpisode {
   program: WhiteboardBridgeProgram;
   /** The episode's timeline (the C2 contract), when the host has one. */
   timeline?: WhiteboardBridgeTimeline;
+  // native-rasters:begin
+  /** Inline bytes bound to the exact logical image refs in this delivery. */
+  rasters?: WhiteboardBridgeRaster[];
+  // native-rasters:end
 }
 
+// native-rasters:begin
+export interface WhiteboardBridgeRaster {
+  ref: string;
+  mime: 'image/png' | 'image/jpeg' | 'image/webp';
+  sha256: string;
+  base64: string;
+}
+
+const MAX_RASTER_COUNT = 8;
+const MAX_RASTER_BYTES = 1_000_000;
+const MAX_RASTER_LOAD_BYTES = 2_000_000;
+const MAX_RASTER_BASE64 = Math.ceil(MAX_RASTER_BYTES / 3) * 4;
+const RASTER_REF = /^[A-Za-z0-9_-]{1,128}$/u;
+const RASTER_MIMES = new Set<unknown>(['image/png', 'image/jpeg', 'image/webp']);
+
+function rasterByteLength(value: string): number {
+  return (value.length / 4) * 3 - (value.endsWith('==') ? 2 : value.endsWith('=') ? 1 : 0);
+}
+
+function rasterRefs(program: WhiteboardBridgeProgram): Set<string> {
+  const refs = new Set<string>();
+  for (const { ops } of program.steps) {
+    for (const op of ops) if (op.op === 'image') refs.add(op.src);
+  }
+  return refs;
+}
+
+function parseRasters(
+  value: unknown,
+  program: WhiteboardBridgeProgram,
+): WhiteboardBridgeRaster[] | null {
+  if (!Array.isArray(value) || value.length > MAX_RASTER_COUNT) return null;
+  const refs = rasterRefs(program);
+  const rasters: WhiteboardBridgeRaster[] = [];
+  for (const item of value) {
+    if (!isPlainObject(item) || Object.keys(item).length !== 4) return null;
+    const { ref, mime, sha256, base64 } = item;
+    if (
+      typeof ref !== 'string' ||
+      !RASTER_REF.test(ref) ||
+      !refs.delete(ref) ||
+      !RASTER_MIMES.has(mime) ||
+      typeof sha256 !== 'string' ||
+      !/^[0-9a-f]{64}$/u.test(sha256) ||
+      typeof base64 !== 'string' ||
+      base64.length === 0 ||
+      base64.length > MAX_RASTER_BASE64 ||
+      base64.length % 4 !== 0 ||
+      !/^[A-Za-z0-9+/]+={0,2}$/u.test(base64) ||
+      rasterByteLength(base64) > MAX_RASTER_BYTES
+    ) {
+      return null;
+    }
+    rasters.push({ ref, mime: mime as WhiteboardBridgeRaster['mime'], sha256, base64 });
+  }
+  return refs.size === 0 ? rasters : null;
+}
+
+function validRasterLoad(episodes: WhiteboardBridgeEpisode[]): boolean {
+  if (episodes.every(({ rasters }) => rasters === undefined)) return true;
+  let count = 0;
+  let bytes = 0;
+  const byRef = new Map<string, WhiteboardBridgeRaster>();
+  for (const { program, rasters } of episodes) {
+    if (rasters === undefined && rasterRefs(program).size) return false;
+    for (const raster of rasters ?? []) {
+      count++;
+      bytes += rasterByteLength(raster.base64);
+      if (count > MAX_RASTER_COUNT || bytes > MAX_RASTER_LOAD_BYTES) return false;
+      const prior = byRef.get(raster.ref);
+      if (
+        prior &&
+        (prior.mime !== raster.mime ||
+          prior.sha256 !== raster.sha256 ||
+          prior.base64 !== raster.base64)
+      )
+        return false;
+      byRef.set(raster.ref, raster);
+    }
+  }
+  return true;
+}
+
+/** Accepts only a raster already checked by parseWhiteboardHostMessage. */
+export function decodeWhiteboardRasterBytes(
+  raster: WhiteboardBridgeRaster,
+): Uint8Array<ArrayBuffer> {
+  const binary = atob(raster.base64);
+  return Uint8Array.from(binary, (byte) => byte.charCodeAt(0));
+}
+// native-rasters:end
 /** A measured box of one board object, in board units. */
 export interface WhiteboardMeasuredBox {
   id: string;
@@ -1202,10 +1297,17 @@ function episode(value: unknown): WhiteboardBridgeEpisode | null {
     if (!parsed) return null;
     timeline = parsed;
   }
+  // native-rasters:begin
+  const rasters = value.rasters === undefined ? undefined : parseRasters(value.rasters, program);
+  if (rasters === null) return null;
+  // native-rasters:end
   return {
     episodeId: value.episodeId,
     program,
     ...(timeline !== undefined ? { timeline } : {}),
+    // native-rasters:begin
+    ...(rasters !== undefined ? { rasters } : {}),
+    // native-rasters:end
   };
 }
 
@@ -1491,6 +1593,9 @@ const HOST_FIELDS: Record<WhiteboardHostMessageKind, FieldReader> = {
       seen.add(checked.episodeId);
       episodes.push(checked);
     }
+    // native-rasters:begin
+    if (!validRasterLoad(episodes)) return null;
+    // native-rasters:end
     return { episodes };
   },
   seek: (m) =>

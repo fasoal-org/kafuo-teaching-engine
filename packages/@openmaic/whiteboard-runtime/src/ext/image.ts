@@ -3,7 +3,7 @@ import type { WhiteboardExtensionDrawing, WhiteboardRasterMime } from './types';
 
 const MAX_RASTER_BYTES = 5 * 1024 * 1024;
 
-function whiteboardRasterSignature(mime: WhiteboardRasterMime, bytes: Uint8Array): boolean {
+export function whiteboardRasterSignature(mime: WhiteboardRasterMime, bytes: Uint8Array): boolean {
   if (mime === 'image/png') {
     return [137, 80, 78, 71, 13, 10, 26, 10].every((byte, i) => bytes[i] === byte);
   }

@@ -318,10 +318,20 @@ function inlineElement(element, path, content) {
  * Node's built-in type stripper, so the self-contained runtime document has zero external imports
  * and shares the exact R1-09 host-protocol validators.
  * @param {boolean} nativeEffects
+ * @param {boolean} nativeRasters
  * @returns {string}
  */
-function buildBridgeScript(nativeEffects) {
-  const source = readFileSync(join(SRC_DIRECTORY, 'host-protocol.ts'), 'utf8');
+function buildBridgeScript(nativeEffects, nativeRasters) {
+  const readSource = (name) => {
+    const source = readFileSync(join(SRC_DIRECTORY, name), 'utf8');
+    return nativeRasters
+      ? source
+      : source.replace(
+          /^[ \t]*\/\/ native-rasters:begin\n[\s\S]*?^[ \t]*\/\/ native-rasters:end\n/gm,
+          '',
+        );
+  };
+  const source = readSource('host-protocol.ts');
   // The type stripper preserves source whitespace. Remove the entire extension
   // ranges before compilation so approved legacy artifacts can keep their exact SHA.
   const protocolTs = nativeEffects
@@ -330,7 +340,7 @@ function buildBridgeScript(nativeEffects) {
         /^[ \t]*\/\/ native-effects:begin\n[\s\S]*?^[ \t]*\/\/ native-effects:end\n/gm,
         '',
       );
-  const bridgeTs = readFileSync(join(SRC_DIRECTORY, 'bridge.ts'), 'utf8');
+  const bridgeTs = readSource('bridge.ts');
 
   const protocolJs = stripTypeScriptTypes(protocolTs, { mode: 'strip' }).replace(
     /^export (?=(?:const|let|var|function|async function)\b)/gm,
@@ -478,14 +488,15 @@ function extensionResources(page) {
 
 /**
  * Builds the runtime document.
- * @param {{ patches?: Patch[], nativeEffects?: boolean }} [options] `patches` replaces the contents of `patches/`
+ * @param {{ patches?: Patch[], nativeEffects?: boolean, nativeRasters?: boolean }} [options] `patches` replaces the contents of `patches/`
  *   (used by the tests to exercise ordering and refusal without writing patch files).
  * @returns {BuiltDocument}
  */
 export function buildDocument(options = {}) {
   const pristine = readVendoredFiles();
   const files = new Map(pristine);
-  const nativeEffects = options.nativeEffects === true;
+  const nativeRasters = options.nativeRasters === true;
+  const nativeEffects = nativeRasters || options.nativeEffects === true;
   const patches = orderPatches(
     options.patches ??
       readPatchDirectory().filter(({ name }) => nativeEffects || name !== NATIVE_EFFECTS_PATCH),
@@ -552,7 +563,7 @@ export function buildDocument(options = {}) {
       path: 'src/bridge.ts',
       element: 'script',
       at,
-      content: buildBridgeScript(nativeEffects),
+      content: buildBridgeScript(nativeEffects, nativeRasters),
     });
   }
   located.sort((a, b) => a.at - b.at);
@@ -592,13 +603,20 @@ export function buildDocument(options = {}) {
 let cachedRuntimeDocument = null;
 /** @type {BuiltDocument | null} */
 let cachedNativeEffectsDocument = null;
+/** @type {BuiltDocument | null} */
+let cachedNativeRastersDocument = null;
 
 /**
  * Returns the cached approved runtime profile.
- * @param {'default' | 'native-effects'} [profile]
+ * @param {'default' | 'native-effects' | 'native-rasters'} [profile]
  * @returns {BuiltDocument}
  */
 export function getRuntimeDocument(profile = 'default') {
+  if (profile === 'native-rasters') {
+    if (!cachedNativeRastersDocument)
+      cachedNativeRastersDocument = buildDocument({ nativeRasters: true });
+    return cachedNativeRastersDocument;
+  }
   if (profile === 'native-effects') {
     if (!cachedNativeEffectsDocument)
       cachedNativeEffectsDocument = buildDocument({ nativeEffects: true });

@@ -205,6 +205,40 @@ describe('dropped messages', () => {
 });
 
 describe('host → runtime fields', () => {
+  it('bounds protected rasters across the load and matches every attachment to its own program', () => {
+    const raster = { ref: 'src-1', mime: 'image/png', sha256: 'a'.repeat(64), base64: 'AA==' };
+    const episode = (episodeId: string, rasters: unknown) => ({
+      episodeId,
+      program: {
+        ...PROGRAM,
+        episodeId,
+        steps: [
+          {
+            ...PROGRAM.steps[0],
+            ops: [{ op: 'image', id: 'image', src: 'src-1', x: 100, y: 150, w: 80, h: 60 }],
+          },
+        ],
+      },
+      rasters,
+    });
+    const load = (...episodes: unknown[]) => parseWhiteboardHostMessage(host('load', { episodes }));
+    expect(load(episode('a', [raster]), episode('b', [raster]))?.kind).toBe('load');
+    expect(load(episode('a', undefined), episode('b', undefined))?.kind).toBe('load');
+    expect(load(episode('a', [raster]), episode('b', undefined))).toBeNull();
+    expect(load(episode('a', [raster]), episode('b', [{ ...raster, base64: 'AQ==' }]))).toBeNull();
+    expect(load(episode('a', [{ ...raster, ref: 'unrelated' }]))).toBeNull();
+    expect(load(episode('a', [{ ...raster, ref: '/api/classroom-media/private' }]))).toBeNull();
+    expect(load(episode('a', [{ ...raster, mime: 'image/svg+xml' }]))).toBeNull();
+    expect(load(episode('a', [{ ...raster, base64: 'data:image/png;base64,AA==' }]))).toBeNull();
+    expect(load(episode('a', [raster, raster]))).toBeNull();
+    expect(
+      load(episode('a', [{ ...raster, base64: Buffer.alloc(1_000_001).toString('base64') }])),
+    ).toBeNull();
+    const big = { ...raster, base64: Buffer.alloc(1_000_000).toString('base64') };
+    expect(load(episode('a', [big]), episode('b', [big]))?.kind).toBe('load');
+    expect(load(episode('a', [big]), episode('b', [big]), episode('c', [big]))).toBeNull();
+  });
+
   const longId = 'x'.repeat(WHITEBOARD_BRIDGE_ID_MAX + 1);
 
   it.each([
