@@ -186,10 +186,16 @@ test('comparison panes keep their runtime, ink and decoded audio controls indepe
   expect(await time(left)).toBe(leftPaused);
 });
 
-test('plays just the signed current step and rechecks the server at the end of each clip', async ({
+test('plays just the signed current step and rechecks the server at the end of each clip', ({
   page,
-}) => {
+}) => exerciseSignedStep(page));
+
+test('W2-06 replays only the authorized signed step when the board cannot load', ({ page }) =>
+  exerciseSignedStep(page, true));
+
+async function exerciseSignedStep(page: Page, failedRuntime = false) {
   const { html, sha256, script } = fixtureBundle();
+  const diagnostics = failureDiagnostics(page);
   const scenePath = '/api/persistence/documents/preview/scenes/scene';
   const audioUrl = (step: number) =>
     `/api/classroom-media/preview/audio/tts-step-${step}.wav?wbAudio=clip${step}.${'a'.repeat(64)}`;
@@ -222,7 +228,7 @@ test('plays just the signed current step and rechecks the server at the end of e
       return route.fulfill({
         contentType: 'text/plain',
         headers: { 'x-kafuo-whiteboard-runtime-sha256': sha256 },
-        body: html,
+        body: failedRuntime ? html + '\n' : html,
       });
     }
     if (url.origin === origin && url.pathname === scenePath && scene) {
@@ -323,6 +329,26 @@ test('plays just the signed current step and rechecks the server at the end of e
   const first = board.locator('[data-id="first"] path');
   const second = board.locator('[data-id="second"] path');
   const play = page.getByRole('button', { name: 'Play', exact: true });
+  if (failedRuntime) {
+    await expect(page.getByRole('status')).toHaveText('The whiteboard is unavailable.');
+    expect(diagnostics).toHaveLength(1);
+    expect(diagnostics[0]).toContain('"code":"artifact_invalid"');
+    await expect(page.locator('iframe, img[src^="data:image/png"]')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Finished board' })).toHaveCount(0);
+    expect(requestedAudio).toEqual([]);
+    await play.click();
+    await expect(page.locator('body')).toHaveAttribute('data-mode', 'finished');
+    await page.getByRole('button', { name: 'Restart', exact: true }).click();
+    await expect(page.locator('body')).toHaveAttribute('data-mode', 'finished');
+    await expect(page.locator('body')).not.toHaveAttribute('data-observed-sentence', /.+/);
+    await expect(page.locator('[data-signed-step]')).toHaveAttribute(
+      'data-signed-step',
+      'step-first',
+    );
+    expect(requestedAudio).toEqual([audioUrl(1), audioUrl(1)]);
+    return;
+  }
+
   await expect(host).toHaveAttribute('data-whiteboard-host', 'ready');
   expect(requestedAudio).toEqual([]);
   const held = page.waitForResponse(origin + scenePath);
@@ -379,13 +405,16 @@ test('plays just the signed current step and rechecks the server at the end of e
     'ready',
   );
   await expect(page.locator('img[src^="data:image/png"]')).toHaveCount(0);
-});
+}
 
-for (const mode of ['pause', 'activity', 'comparison'] as const) {
+for (const mode of ['pause', 'activity', 'comparison', 'runtime failure'] as const) {
+  const failedRuntime = mode === 'runtime failure';
   const title =
     mode === 'comparison'
       ? 'staff comparison opens the next measured run only after Play is pressed at its hold'
-      : `author playback opens the next measured run only after its authored ${mode}`;
+      : failedRuntime
+        ? 'W2-06 keeps author narration and its authored pause after the board fails'
+        : `author playback opens the next measured run only after its authored ${mode}`;
   test(title, async ({ page }) => {
     const pageErrors: string[] = [];
     page.on('pageerror', (error) => pageErrors.push(error.message));
@@ -398,7 +427,7 @@ for (const mode of ['pause', 'activity', 'comparison'] as const) {
     const played: string[] = [];
     const durationMs = 650;
     const ids = ['first', 'second'];
-    const kind = mode === 'pause' ? 'pause' : 'activity';
+    const kind = mode === 'pause' || failedRuntime ? 'pause' : 'activity';
     const hold =
       kind === 'pause'
         ? { id: 'reflect', type: kind, purpose: 'observation', resume: 'learner' }
@@ -511,6 +540,12 @@ for (const mode of ['pause', 'activity', 'comparison'] as const) {
       'data-whiteboard-host',
       'ready',
     );
+    if (failedRuntime) {
+      await page.locator('[data-whiteboard-host] iframe').dispatchEvent('error');
+      await expect(page.getByRole('status')).toHaveText('The whiteboard is unavailable.');
+      await expect(page.locator('iframe')).toHaveCount(0);
+      await expect(page.getByRole('button', { name: 'Restart', exact: true })).toBeEnabled();
+    }
     await page.getByRole('button', { name: 'Play', exact: true }).click();
     const activityPanel = page.getByTestId('dg5-activity-panel');
     const holdControl = comparison
@@ -529,13 +564,17 @@ for (const mode of ['pause', 'activity', 'comparison'] as const) {
       await activityPanel.getByRole('button', { name: 'Submit', exact: true }).click();
       await expect(activityPanel).toHaveAttribute('data-phase', 'evaluated');
     }
-    await expect(board.locator('[data-id="first"]')).toBeAttached();
-    await expect(board.locator('[data-id="second"]')).toHaveCount(0);
+    if (!failedRuntime) {
+      await expect(board.locator('[data-id="first"]')).toBeAttached();
+      await expect(board.locator('[data-id="second"]')).toHaveCount(0);
+    }
     expect(requestedRuns).toEqual(['0']);
     expect(played).toEqual([makeRun(0).audioId]);
     await holdControl.click();
-    await expect(board.locator('[data-id="first"]')).toBeAttached();
-    await expect(board.locator('[data-id="second"]')).toBeAttached();
+    if (!failedRuntime) {
+      await expect(board.locator('[data-id="first"]')).toBeAttached();
+      await expect(board.locator('[data-id="second"]')).toBeAttached();
+    }
     await expect(page.locator('body')).toHaveAttribute('data-mode', 'finished');
     expect(requestedRuns).toEqual(['0', '1']);
     expect(played).toEqual(ids.map((_id, index) => makeRun(index).audioId));

@@ -341,9 +341,20 @@ function EpisodePlayer({
     player.current?.setRate(rate);
   }, [rate]);
   const reduced = useReducedMotion() === true;
-  const { run, audio, authorPlayback } = context;
+  const { run, audio, authorPlayback, artifact, predecessors } = context;
+  const delivery = useMemo(
+    () => ({ artifact, episode, predecessors }),
+    [artifact, episode, predecessors],
+  );
+  const [failedDelivery, setFailedDelivery] = useState<typeof delivery | null>(null);
   const fallback = still && still.run === run ? still.bands : null;
   const restrictedControls = run?.stepId !== undefined || authorPlayback !== undefined;
+  const waitingForBoard =
+    restrictedControls &&
+    !attached &&
+    !fallback &&
+    artifact !== undefined &&
+    failedDelivery !== delivery;
   const learnerKey = context.pdfExport?.learnerKey;
   useLayoutEffect(() => {
     completedStep.current = null;
@@ -420,7 +431,15 @@ function EpisodePlayer({
       {fallback ? (
         <div className="min-h-0 flex-1 overflow-auto">
           <div className="sticky top-0 z-10 flex justify-start p-2">
-            <Button type="button" variant="secondary" size="sm" onClick={() => setStill(null)}>
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={() => {
+                setFailedDelivery(null);
+                setStill(null);
+              }}
+            >
               {t('common.retry')}
             </Button>
           </div>
@@ -466,6 +485,7 @@ function EpisodePlayer({
             }
           }}
           onLoaded={() => {
+            setFailedDelivery(null);
             const send = transport.current;
             if (send && context.followCamera) {
               const contents = [...(context.predecessors ?? []), episode].map(({ program }) => ({
@@ -498,7 +518,16 @@ function EpisodePlayer({
             player.current?.painted(sentenceId);
             context.onWidgetPainted?.();
           }}
-          onFailure={run?.stepId ? recover : undefined}
+          onFailure={
+            restrictedControls
+              ? () => {
+                  // The media controller still has only its authorized run. Keep local
+                  // audio controls available without registering an unavailable board.
+                  setFailedDelivery(delivery);
+                  if (run?.stepId) recover();
+                }
+              : undefined
+          }
           onWidgetTransport={context.onWidgetTransport}
           onWidgetEvent={context.onWidgetEvent}
           onObservedSentence={
@@ -527,7 +556,7 @@ function EpisodePlayer({
           variant="secondary"
           size="sm"
           onClick={playPause}
-          disabled={restrictedControls && !attached && !fallback}
+          disabled={waitingForBoard}
         >
           {t(mode === 'playing' ? 'whiteboard.episodePause' : 'whiteboard.episodePlay')}
         </Button>
@@ -552,7 +581,7 @@ function EpisodePlayer({
           variant="ghost"
           size="sm"
           onClick={() => player.current?.restart()}
-          disabled={restrictedControls && !attached && !fallback}
+          disabled={waitingForBoard}
         >
           {t('whiteboard.episodeRestart')}
         </Button>

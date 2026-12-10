@@ -169,6 +169,7 @@ export function WhiteboardRuntimeHost(props: WhiteboardRuntimeHostProps) {
         invalidDelivery.current?.episodeId !== scope.episodeId
       ) {
         invalidDelivery.current = scope;
+        props.onFailure?.();
         reportWhiteboardEpisodeFailure('invalid_delivery', scope);
       }
       return;
