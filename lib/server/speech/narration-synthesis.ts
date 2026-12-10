@@ -43,7 +43,7 @@ import { recordGenerationUsage } from '@/lib/server/usage-storage';
 import { joinAudio, audioDurationSeconds, AudioConcatError } from './audio-concat';
 import type { SpeechConfig } from './config';
 import { deliveryDigest, sha256Hex } from './delivery-instructions';
-import { probeEpisodeAudioRun } from './episode-alignment';
+import { matchesEpisodeAudioDuration, probeEpisodeAudioRun } from './episode-alignment';
 import type { PreparedEpisodeSentence } from './episode-narration';
 import { computeFingerprint, episodeRunFingerprint, fingerprintPrefix } from './fingerprint';
 import {
@@ -796,12 +796,24 @@ export async function synthesizeEpisodeNarrationRun(input: {
     });
     const audio = outcome.audio;
     if (outcome.error) throw new NarrationSynthesisError(outcome.error.code, outcome.error.message);
-    if (!audio?.segmentDurationsSeconds || (audio.format !== 'mp3' && audio.format !== 'wav'))
+    if (!audio?.segmentDurationsSeconds || (audio.format !== 'mp3' && audio.format !== 'wav')) {
       throw new AudioConcatError('episode narration requires measurable MP3 or WAV audio');
+    }
+    const durations = audio.segmentDurationsSeconds;
+    if (
+      durations.length !== plan.segments.length ||
+      !durations.every((seconds) => Number.isFinite(seconds) && seconds > 0) ||
+      !matchesEpisodeAudioDuration(
+        audio,
+        durations.reduce((total, seconds) => total + seconds, 0),
+      )
+    ) {
+      throw new AudioConcatError('episode sentence duration does not match the audio');
+    }
     const entry: EpisodeSentenceAudio = {
       bytes: audio.bytes,
       format: audio.format,
-      segmentDurationsSeconds: audio.segmentDurationsSeconds,
+      segmentDurationsSeconds: durations,
     };
     await writeEpisodeSentenceAudio(input.stageId, plan.fingerprint, entry);
     sentenceAudio.push(entry);

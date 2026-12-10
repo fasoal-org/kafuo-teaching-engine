@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { WhiteboardEpisodeContent, WhiteboardSegmentMap } from '@openmaic/dsl';
 import { describe, expect, it, vi } from 'vitest';
+import { resolveTeachingTtsRoute } from '@/lib/audio/teaching-tts-routing';
 import { readSpeechConfig } from '@/lib/server/speech/config';
 import {
   episodeSentenceTimeMap,
@@ -115,59 +116,94 @@ describe('measured episode sentence timing', () => {
     ).toBeNull();
   });
 
-  it('returns measured sentence timing from the single episode synthesis path', async () => {
-    const temporaryRoot = await mkdtemp(join(tmpdir(), 'episode-time-map-'));
-    vi.stubEnv('OPENMAIC_CLASSROOMS_DIR', temporaryRoot);
-    vi.resetModules();
-    try {
-      const { synthesizeEpisodeNarrationRun } =
-        await import('@/lib/server/speech/narration-synthesis');
-      const config = readSpeechConfig({ SCIENTIFIC_TTS_MODE: 'off' });
-      const sentences = await prepareEpisodeNarration(episode.program, {
-        stage: null,
-        config,
-        fallback: {
-          providerId: 'qwen-tts',
-          modelId: 'qwen3-tts-flash',
-          voice: 'fixture-voice',
-          speed: 1,
-        },
-        route: null,
-      });
-      const synthesizeSentence = vi.fn(async (request: SynthesisRequest) => ({
-        outcome: 'generated' as const,
-        reason: request.reason,
-        path: request.plan.path,
-        audio: {
-          bytes: wav(9),
-          format: 'wav',
-          durationSeconds: 0.009,
-          segmentDurationsSeconds: [0.009],
-        },
-        warnings: [],
-        usage: { segments: 1, preparedChars: request.action.text.length },
-      }));
-      const { timeMapRun, provenance } = await synthesizeEpisodeNarrationRun({
-        action: { id: 'separate-answer', type: 'speech', text: sentences[1]!.context.originalText },
-        stageId: 'stage-1',
-        sentences: sentences.slice(1),
-        config,
-        synthesizeSentence,
-      });
-      expect(synthesizeSentence).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({
-          measureSegments: true,
-          persist: { kind: 'none' },
-        }),
-      );
-      expect(provenance.episodeSegmentMap).toEqual(afterHold);
-      expect(timeMapRun).toEqual({
-        ...afterHold,
-        sentences: [{ sentenceId: 'answer', startMs: 0, endMs: 9, source: 'segment' }],
-      });
-    } finally {
-      vi.unstubAllEnvs();
-      await rm(temporaryRoot, { recursive: true, force: true });
-    }
-  });
+  it.each([
+    ['en', 'MATH', 'openai-tts'],
+    ['ar-SA', 'CHEMISTRY', 'cartesia-tts'],
+    ['ar-SA', 'MATH', 'qwen-tts'],
+    ['ar-SA', 'UNKNOWN', 'fallback'],
+  ])(
+    'uses the single synthesis entry and probes %s %s (%s)',
+    async (language, subjectCode, expected) => {
+      const route = resolveTeachingTtsRoute({ language, subjectCode });
+      expect(route?.providerId ?? 'fallback').toBe(expected);
+      const temporaryRoot = await mkdtemp(join(tmpdir(), 'episode-time-map-'));
+      vi.stubEnv('OPENMAIC_CLASSROOMS_DIR', temporaryRoot);
+      vi.resetModules();
+      try {
+        const { synthesizeEpisodeNarrationRun } =
+          await import('@/lib/server/speech/narration-synthesis');
+        const config = readSpeechConfig({ SCIENTIFIC_TTS_MODE: 'off' });
+        const sentences = await prepareEpisodeNarration(episode.program, {
+          stage: null,
+          config,
+          fallback: {
+            providerId: route?.providerId ?? 'qwen-tts',
+            modelId: route?.modelId ?? 'qwen3-tts-flash',
+            voice: 'fixture-voice',
+            speed: 1,
+          },
+          route: null,
+        });
+        const synthesizeSentence = vi.fn(async (request: SynthesisRequest) => ({
+          outcome: 'generated' as const,
+          reason: request.reason,
+          path: request.plan.path,
+          audio: {
+            bytes: wav(9),
+            format: 'wav',
+            durationSeconds: 0.009,
+            segmentDurationsSeconds: [0.009],
+          },
+          warnings: [],
+          usage: { segments: 1, preparedChars: request.action.text.length },
+        }));
+        const input = {
+          action: {
+            id: 'separate-answer',
+            type: 'speech' as const,
+            text: sentences[1]!.context.originalText,
+          },
+          stageId: 'stage-1',
+          sentences: sentences.slice(1),
+          config,
+          synthesizeSentence,
+        };
+        const { timeMapRun, provenance } = await synthesizeEpisodeNarrationRun(input);
+        expect(synthesizeSentence).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            measureSegments: true,
+            persist: { kind: 'none' },
+          }),
+        );
+        expect(provenance.episodeSegmentMap).toEqual(afterHold);
+        expect(timeMapRun).toEqual({
+          ...afterHold,
+          sentences: [{ sentenceId: 'answer', startMs: 0, endMs: 9, source: 'segment' }],
+        });
+
+        synthesizeSentence.mockImplementationOnce(async (request) => ({
+          outcome: 'generated',
+          reason: request.reason,
+          path: request.plan.path,
+          audio: {
+            bytes: wav(9),
+            format: 'wav',
+            durationSeconds: 0.009,
+            segmentDurationsSeconds: [0.004],
+          },
+          warnings: [],
+          usage: { segments: 1, preparedChars: request.action.text.length },
+        }));
+        await expect(synthesizeEpisodeNarrationRun({ ...input, stageId: 'drift' })).rejects.toThrow(
+          'episode sentence duration does not match the audio',
+        );
+        await expect(
+          synthesizeEpisodeNarrationRun({ ...input, stageId: 'drift' }),
+        ).resolves.toMatchObject({ timeMapRun });
+      } finally {
+        vi.unstubAllEnvs();
+        await rm(temporaryRoot, { recursive: true, force: true });
+      }
+    },
+  );
 });

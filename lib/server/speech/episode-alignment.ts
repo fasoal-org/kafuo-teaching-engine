@@ -10,6 +10,25 @@ import {
 import { audioDurationSeconds } from './audio-concat';
 
 /**
+ * Provider-neutral offline probe for an emitted clip on any routed or fallback
+ * voice. The tolerance allows rounding when duration sums cross container joins.
+ */
+export function matchesEpisodeAudioDuration(
+  audio: { bytes: Uint8Array; format: string },
+  expectedSeconds: number,
+): boolean {
+  const measuredSeconds = audioDurationSeconds(audio.bytes, audio.format);
+  return (
+    Number.isFinite(expectedSeconds) &&
+    expectedSeconds > 0 &&
+    measuredSeconds !== null &&
+    Number.isFinite(measuredSeconds) &&
+    measuredSeconds > 0 &&
+    Math.abs(measuredSeconds - expectedSeconds) <= 1e-6
+  );
+}
+
+/**
  * AU02 renders each provider segment from a single authored sentence. Consecutive
  * parts of one sentence give a measured clip window, which can include silence.
  * A segment shared by several sentences has no measured interior boundary.
@@ -51,17 +70,7 @@ export function probeEpisodeAudioRun(input: {
 }): WhiteboardAudioRun | null {
   const run = sentenceRunFromSegments(input.segmentMap);
   if (!run) return null;
-  const durationSeconds = audioDurationSeconds(input.bytes, input.format);
-  // Container measurements can round differently from sums of their part durations.
-  if (
-    durationSeconds === null ||
-    !Number.isFinite(durationSeconds) ||
-    durationSeconds <= 0 ||
-    Math.abs(durationSeconds * 1000 - run.durationMs) > 0.001
-  ) {
-    return null;
-  }
-  return run;
+  return matchesEpisodeAudioDuration(input, run.durationMs / 1000) ? run : null;
 }
 
 /** Assemble persisted AU02 maps in play order without combining separate hold-bounded runs. */
