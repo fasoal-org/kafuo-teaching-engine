@@ -1418,6 +1418,8 @@ async function staffPreviewWhiteboardDelivery(
   if (
     process.env.TEACHING_ENGINE_WHITEBOARD_STAFF_PREVIEW_QUALIFIED !== 'true' ||
     !authorization ||
+    authorization.grant.purpose !== 'learner' ||
+    authorization.grant.capability !== 'read' ||
     !scope ||
     !isStaffPreviewGrant(authorization.grant) ||
     !allowsDevelopmentVisualActions({ version: authorization.teachingModelVersion }) ||
