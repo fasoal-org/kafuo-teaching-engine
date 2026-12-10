@@ -10,6 +10,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
  * exactly today's behaviour on every path — document read, per-scene read, Help (both
  * paths), media — including when the context read, the Stage load or the database fails."
  *
+ * The 10 December 2026 owner decision updates the media invariant: Wave 2 pre-checks
+ * run on each request and a database fault returns 503.
+ *
  * Every path is driven through its real wiring (the persistence route's hold inputs, the TE
  * Help anchor, the backend Help card's slide reader, the media route over the real
  * protected-media module); only the storage, the backend client and the file system are
@@ -41,6 +44,7 @@ const state = vi.hoisted(() => ({
   /** The retained run's subject (N3: `null` = the run has none). */
   runSubject: 'MATH' as string | null,
   calls: { context: 0, releases: 0, access: 0, query: 0 },
+  query: vi.fn<(sql: string) => unknown>(),
   /** GTP DG5 T4: the retained run's teacher guide (null on every earlier case). */
   guide: null as unknown,
   /** GTP DG5 T4: calls of the held-answer reply guard. */
@@ -143,11 +147,11 @@ vi.mock('@/lib/server/agent-runtime/owner-scoped-documents', () => ({
 vi.mock('@/lib/persistence/server-provider', () => ({
   getServerPersistenceProvider: async () => ({
     pool: {
-      query: async () => {
+      query: state.query.mockImplementation(async () => {
         state.calls.query += 1;
         if (state.fault === 'db') throw new Error('db down');
         return { rows: [{ id: VERSION, tenant_id: TENANT }] };
-      },
+      }),
     },
   }),
 }));
@@ -618,21 +622,31 @@ describe("invariant: legacy client + no new content = today's behaviour on every
         expect(state.guardCalls).toBe(0);
       });
 
-      it('media (N2): every file served as before (public, immutable; no signature asked)', async () => {
+      it('media (N2): unsigned, immutable when available; fail closed on lookup faults', async () => {
         reset(fault, EXISTING);
         for (const file of ['tts-s-sol-abc.mp3', 'tts-e1-abc.mp3']) {
           const res = await media(file);
-          if (fault === 'stage-load') {
+          if (fault === 'db') {
+            expect(res.status).toBe(503);
+            expect(res.headers.get('Cache-Control')).toBe('no-store');
+            expect(res.headers.get('Retry-After')).toBe('5');
+          } else if (fault === 'stage-load') {
             // GTP V1.1 P2 (GT-02a): a cold document-store fault on an unclassified Stage
             // fails closed (401 unsigned / 503 signed), never serving openly.
             expect(res.status).toBe(401);
+            expect(res.headers.get('Cache-Control')).toBe('no-store');
+            expect(res.headers.get('Retry-After')).toBeNull();
           } else {
             expect(res.status).toBe(200);
             expect(res.headers.get('Cache-Control')).toBe('public, max-age=86400, immutable');
           }
         }
         expect(state.calls.context).toBe(0);
-        expect(state.calls.query).toBe(0);
+        // Owner decision (10 Dec 2026): comparisonMediaAccess (WB-BE05 e126b59c) reads
+        // the archived candidate and Stage meta per request. The first read stops a DB fault.
+        // requiresNativeNarrationMediaGuard (WB-DL02 86488d5b) is for audio and source rasters;
+        // these requests use /media/*.mp3, so that pre-check adds no reads here.
+        expect(state.calls.query).toBe(fault === 'db' ? 2 : 4);
       });
     });
   }
@@ -948,7 +962,12 @@ describe('GT-02: protected scene and media delivery fail closed on new content',
 
   it('media: a version-resolution failure on new content is never "nothing protected"', async () => {
     reset('db', GENERATED);
-    expect((await media('tts-s-sol-abc.mp3')).status).toBe(401);
+    const res = await media('tts-s-sol-abc.mp3');
+    expect(res.status).toBe(503);
+    expect(res.headers.get('Cache-Control')).toBe('no-store');
+    expect(res.headers.get('Retry-After')).toBe('5');
+    expect(state.calls.context).toBe(0);
+    expect(state.calls.query).toBe(1);
   });
 
   it('media: an aliased spelling of a held file is the same protected file', async () => {
@@ -1911,17 +1930,33 @@ describe('A3: held media is released media; old links and the access cookie neve
 
   it('rule 6: an empty set of a new-content Stage is never cached; invalidation drops a cached set', async () => {
     const paused = { ...explain, actions: [...explain.actions, { id: 'p1', type: 'pause' }] };
+    const holdSetReads = () =>
+      state.query.mock.calls.filter(([sql]) =>
+        /SELECT id, tenant_id FROM teaching_package_versions\s+WHERE current_stage_id = \$1 ORDER BY id LIMIT 1/.test(
+          sql,
+        ),
+      ).length;
+
+    // Each /media request adds two comparison pre-check reads, independently of the hold cache.
     reset('none', [paused]);
+    state.query.mockClear();
     expect((await media(OPEN)).status).toBe(200);
+    expect(holdSetReads()).toBe(1);
     expect((await media(OPEN)).status).toBe(200);
-    expect(state.calls.query).toBe(2);
+    expect(state.calls.query).toBe(6);
+    expect(holdSetReads()).toBe(2);
+
     reset('none', GENERATED);
-    await media(OPEN);
-    await media(OPEN);
-    expect(state.calls.query).toBe(1);
+    state.query.mockClear();
+    expect((await media(OPEN)).status).toBe(200);
+    expect(holdSetReads()).toBe(1);
+    expect((await media(OPEN)).status).toBe(200);
+    expect(state.calls.query).toBe(5);
+    expect(holdSetReads()).toBe(1);
     invalidateProtectedMedia();
-    await media(OPEN);
-    expect(state.calls.query).toBe(2);
+    expect((await media(OPEN)).status).toBe(200);
+    expect(state.calls.query).toBe(8);
+    expect(holdSetReads()).toBe(2);
   });
 
   it('rule 7: an approval records the classification; the v3 path reads it first', async () => {
