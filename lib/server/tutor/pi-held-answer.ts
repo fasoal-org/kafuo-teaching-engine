@@ -34,6 +34,7 @@ import {
   isNewContentStage,
   type StageReleaseContext,
 } from '@/lib/server/teaching-package/learner-attempt-hold';
+import { isNativeWhiteboardScene } from '@/lib/server/teaching-package/learner-scene';
 import { TEACHING_PACKAGE_STAGE_OWNER } from '@/lib/server/teaching-package/owner';
 import { renderSceneText } from '@/lib/server/teaching-package/question-generation';
 import { isVerifiedLearnerGrant, type VerifiedLearnerGrant } from '@/lib/server/tutor/guards';
@@ -84,6 +85,8 @@ export interface PiProtection {
    * unavailable. The route answers 503 before any model call.
    */
   unavailable?: boolean;
+  /** Pi reads course-wide context. A native Stage without a proven frame uses a fixed reply. */
+  unprovenWhiteboardLanguage?: 'ar' | 'en';
 }
 
 type PiStoreState = { stage?: unknown; scenes?: unknown; currentSceneId?: string | null };
@@ -213,6 +216,11 @@ export async function resolvePiProtection(
     if (access.kind === 'unavailable') return { guard: null, unavailable: true };
     // The Stage the grant pins (version, tenant, learner statuses re-checked).
     const document = await readLearnerStageDocument(deps, grant, stageModel.version, stageId);
+    if (document.scenes.some(isNativeWhiteboardScene)) {
+      return isKafuoIntegrationConfigured()
+        ? { guard: null, unprovenWhiteboardLanguage: language }
+        : { guard: null, unavailable: true };
+    }
     let context: StageReleaseContext | null = null;
     const stageSubjectCode = (document as { stage?: { subjectCode?: unknown } }).stage?.subjectCode;
     const projected = await applyLearnerAttemptHold(

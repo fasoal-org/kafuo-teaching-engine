@@ -5,6 +5,7 @@
  * chain as a single server-side pi agent loop.
  */
 
+import { randomUUID } from 'node:crypto';
 import { NextRequest } from 'next/server';
 import { isProviderKeyRequired } from '@/lib/ai/providers';
 import {
@@ -30,7 +31,7 @@ import type { SendEvent } from '@/lib/chat/pi/types';
 import { resolveModel } from '@/lib/server/resolve-model';
 import { apiError } from '@/lib/server/api-response';
 import type { ThinkingConfig } from '@/lib/types/provider';
-import type { StatelessChatRequest } from '@/lib/types/chat';
+import type { StatelessChatRequest, StatelessEvent } from '@/lib/types/chat';
 import { resolveClassroomWebSearchConfig } from '@/lib/server/web-search-config';
 import { authenticatePersistenceHeaders } from '@/lib/persistence/server-auth';
 import { getServerPersistenceProvider } from '@/lib/persistence/server-provider';
@@ -45,6 +46,25 @@ import {
 const log = createLogger('Pi Chat API');
 
 export const maxDuration = 300;
+
+function whiteboardHelpWithoutModel(
+  agent: ReturnType<typeof resolveAgentConfigs>[number],
+  language: 'ar' | 'en',
+): Response {
+  const messageId = randomUUID();
+  const events: StatelessEvent[] = [
+    {
+      type: 'agent_start',
+      data: { messageId, agentId: agent.id, agentName: agent.name },
+    },
+    { type: 'text_delta', data: { content: heldAnswerReply(language), messageId } },
+    { type: 'agent_end', data: { messageId, agentId: agent.id } },
+    { type: 'done', data: { totalAgents: 1, totalActions: 0, agentHadContent: true } },
+  ];
+  return new Response(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(''), {
+    headers: { 'Content-Type': 'text/event-stream', 'Cache-Control': 'private, no-store' },
+  });
+}
 
 export async function POST(req: NextRequest) {
   if (!isPiChatEnabled()) {
@@ -100,27 +120,6 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const {
-      model: languageModel,
-      apiKey: resolvedApiKey,
-      providerId,
-      modelInfo,
-      thinkingConfig: resolvedThinkingConfig,
-    } = await resolveModel({
-      modelString: body.model,
-      stage: 'chat-adapter',
-      apiKey: body.apiKey,
-      baseUrl: body.baseUrl,
-      providerType: body.providerType,
-      // Let resolveModel arbitrate thinking too: a routed chat-adapter's thinking
-      // wins, an unrouted one honors this client thinking (see resolve-model.ts).
-      thinkingConfig: body.thinkingConfig ?? body.thinking,
-    });
-
-    if (isProviderKeyRequired(providerId) && !resolvedApiKey) {
-      return apiError('MISSING_API_KEY', 401, 'API Key is required');
-    }
-
     const agentConfigs = resolveAgentConfigs(body);
     const resolvedAgentIds = new Set(agentConfigs.map((agent) => agent.id));
     const unresolvedAgentIds = agentIds.filter((id) => !resolvedAgentIds.has(id));
@@ -139,16 +138,6 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const signal = req.signal;
-    const abortController = new AbortController();
-    signal.addEventListener('abort', () => abortController.abort(), { once: true });
-
-    const { readable, writable } = new TransformStream();
-    const writer = writable.getWriter();
-
-    const writeEvent: SendEvent = async (event) => {
-      await writer.write(encoder.encode(`data: ${JSON.stringify(event)}\n\n`));
-    };
     // GTP remediation GT-12: the teacher identity follows the Stage's authoritative Teaching
     // Model, resolved here; a client-supplied version is never used. The same read decides
     // the held-answer protection below (no second version read).
@@ -185,6 +174,38 @@ export async function POST(req: NextRequest) {
         'the learner access check could not be completed; try again shortly',
       );
     }
+    if (protection.unprovenWhiteboardLanguage) {
+      return whiteboardHelpWithoutModel(agentConfigs[0], protection.unprovenWhiteboardLanguage);
+    }
+
+    const {
+      model: languageModel,
+      apiKey: resolvedApiKey,
+      providerId,
+      modelInfo,
+      thinkingConfig: resolvedThinkingConfig,
+    } = await resolveModel({
+      modelString: body.model,
+      stage: 'chat-adapter',
+      apiKey: body.apiKey,
+      baseUrl: body.baseUrl,
+      providerType: body.providerType,
+      // Let resolveModel arbitrate thinking too: a routed chat-adapter's thinking
+      // wins, an unrouted one honors this client thinking (see resolve-model.ts).
+      thinkingConfig: body.thinkingConfig ?? body.thinking,
+    });
+    if (isProviderKeyRequired(providerId) && !resolvedApiKey) {
+      return apiError('MISSING_API_KEY', 401, 'API Key is required');
+    }
+
+    const signal = req.signal;
+    const abortController = new AbortController();
+    signal.addEventListener('abort', () => abortController.abort(), { once: true });
+    const { readable, writable } = new TransformStream();
+    const writer = writable.getWriter();
+    const writeEvent: SendEvent = async (event) => {
+      await writer.write(encoder.encode(`data: ${JSON.stringify(event)}\n\n`));
+    };
     if (protection.heldScenes) {
       body.storeState.scenes = withServerHeldScenes(body.storeState.scenes, protection.heldScenes);
     }

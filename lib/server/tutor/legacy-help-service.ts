@@ -64,6 +64,7 @@ import {
   isKafuoIntegrationConfigured,
 } from '@/lib/server/tutor/kafuo-integration-client';
 import {
+  isNativeWhiteboardScene,
   readVersionScene,
   type LearnerSceneDeps,
 } from '@/lib/server/teaching-package/learner-scene';
@@ -497,6 +498,7 @@ export async function readLegacyHelpSlide(
     },
     { tenantId: request.tenantId, versionId: slide.versionId, sceneId: slide.sceneId },
   );
+  if (isNativeWhiteboardScene(scene.scene)) return unreadableSlide();
   const held = heldAnswers as HeldAnswer[] | null;
   return {
     sceneTitle: scene.sceneTitle,

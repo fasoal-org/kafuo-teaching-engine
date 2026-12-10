@@ -36,6 +36,7 @@ import {
   requireLearnerAudience,
 } from '@/lib/server/teaching-package/learner-audience';
 import {
+  isNativeWhiteboardScene,
   readLearnerScene,
   type LearnerScene,
   type LearnerSceneDeps,
@@ -253,7 +254,7 @@ export async function resolveHelpAnchor(
   );
   const held = heldAnswers as HeldAnswer[] | null;
   // GTP fix-plan V1.1 A2: an empty list still marks the anchor held (answer-free help).
-  if (held) rememberHeldAnswers(anchor, held);
+  if (held || isNativeWhiteboardScene(anchor.scene)) rememberHeldAnswers(anchor, held ?? []);
   return anchor;
 }
 
@@ -433,17 +434,24 @@ export async function runHelpTurn(deps: TutorRuntimeDeps, input: HelpTurnInput):
   // --- anchor: grant → pinned version → Stage → Scene ---------------------------
   const anchor = await resolveHelpAnchor(deps, grant, input);
   const { version, scene } = anchor;
+  const unprovenWhiteboard = isNativeWhiteboardScene(scene);
   // GTP V1.1 P2 (GT-09): active staff-preview / learner access re-validation before any
   // grounding read or model call (revoked staff-preview learner gets non-enumerating 404).
   const kafuoClient =
     deps.kafuo && typeof deps.kafuo.checkLearnerAccess === 'function' ? deps.kafuo : undefined;
-  if (kafuoClient || isKafuoIntegrationConfigured()) {
+  const integrationConfigured = isKafuoIntegrationConfigured();
+  if (unprovenWhiteboard && !integrationConfigured) {
+    const refusal = learnerHelpError({ kind: 'unavailable', reason: 'not_configured' });
+    if (refusal) throw refusal;
+  }
+  if (kafuoClient || integrationConfigured) {
     const accessRefusal = learnerHelpError(
       await evaluateLearnerGrantAccess(grant, {
         pool: deps.pool,
         ...(kafuoClient ? { client: kafuoClient } : {}),
         now: deps.now,
         teachingModelVersion: version.teachingModel?.version ?? null,
+        ...(unprovenWhiteboard ? { bypassCache: true } : {}),
       }),
     );
     if (accessRefusal) throw accessRefusal;
@@ -461,48 +469,19 @@ export async function runHelpTurn(deps: TutorRuntimeDeps, input: HelpTurnInput):
   }
   const policy = await resolveSubjectModelPolicy(subjectCode);
 
-  // --- Scene → Content Units through the pinned version's lineage (§8.3) -----------
-  const citedIds = citedContentUnitIds(anchor);
-  if (citedIds.length === 0) {
-    throw new TeachingPackageError(
-      'HELP_GROUNDING_UNAVAILABLE',
-      'this Scene has no Content Unit binding; Scene evidence cannot be established',
-    );
-  }
-  const lineage = await readContentUnitsForVersion(deps.pool, version.id, citedIds, {
-    tenantId: grant.tenantId,
-  });
-  const lineageStatus = lineage.lineageStatus;
-  if (lineageStatus === 'unavailable' || lineage.units.length === 0) {
-    throw new TeachingPackageError(
-      'HELP_GROUNDING_UNAVAILABLE',
-      'the Scene’s Content Units are not available for the pinned version',
-      { lineageStatus },
-    );
-  }
-  // Candidates in CITED order (the resolver returns manifest order).
-  const byId = new Map(lineage.units.map((unit) => [unit.unitId, unit]));
-  const candidates: HelpUnitCandidate[] = [];
-  for (const id of citedIds) {
-    const unit = byId.get(id);
-    if (unit)
-      candidates.push({ unitId: unit.unitId, title: unit.title, text: unit.normalizedText });
-  }
-
-  // --- selection under UNIT_CHAR_CAP + the Scene-scope rule (HLP-02/04) -------------
-  const scope = assessSceneScope({
-    question: text,
-    sceneTitle: anchor.sceneTitle,
-    visibleStepText: anchor.sceneText,
-    units: candidates,
-  });
-  const selection = selectHelpUnits({
-    candidates,
-    question: text,
-    sceneTitle: anchor.sceneTitle,
-    visibleStepText: anchor.sceneText,
-    cap: UNIT_CHAR_CAP,
-  });
+  // An authorized step is a delivery ceiling. The client's stepRef does not prove
+  // that its renderer finished painting a sentence.
+  const academic = academicBlockOf(grant);
+  const prepare = unprovenWhiteboard
+    ? async (): Promise<PreparedTurn> => ({
+        academic: null,
+        grounding: { mode: 'insufficient' },
+        history: { turns: [] },
+        helpMode: true,
+        replyGuard: answerFreeReplyGuard,
+        audit: { assessment: { rule: 'whiteboard_frame_unproven' }, units: [], totalChars: 0 },
+      })
+    : await prepareGroundedHelp(deps, { anchor, academic, text, stepRef, intentHint });
 
   // --- the session: one per (version, stage, scene, learner) anchor ------------------
   const session = await upsertHelpSession(deps.pool, {
@@ -517,7 +496,6 @@ export async function runHelpTurn(deps: TutorRuntimeDeps, input: HelpTurnInput):
     now: deps.now() / 1000,
   });
 
-  const academic = academicBlockOf(grant);
   return runTutorTurn(
     {
       store: HELP_SESSION_TURN_STORE,
@@ -529,7 +507,7 @@ export async function runHelpTurn(deps: TutorRuntimeDeps, input: HelpTurnInput):
       text,
       localeHint: grant.student.localeHint ?? null,
       academicLanguage: academic.academicLanguage,
-      stepRef,
+      stepRef: unprovenWhiteboard ? null : stepRef,
       intentHint,
       // ET-34: the learning item is named as such; `lessonId` is the deprecated
       // alias Kafuo read before W2-C3 (it always carried this item id).
@@ -545,20 +523,66 @@ export async function runHelpTurn(deps: TutorRuntimeDeps, input: HelpTurnInput):
         learningItemId: version.learningItem.id,
       },
       requestSignal: input.requestSignal,
-      prepare: (ctx) =>
-        prepareHelpTurn(ctx, {
-          academic,
-          anchor,
-          candidates,
-          selection,
-          scope,
-          lineage: { status: lineageStatus, resolvedAttemptId: lineage.resolvedAttemptId },
-          stepRef,
-          intentHint,
-        }),
+      prepare,
     },
     deps,
   );
+}
+
+async function prepareGroundedHelp(
+  deps: TutorRuntimeDeps,
+  input: Pick<HelpPrepareInput, 'anchor' | 'academic' | 'stepRef' | 'intentHint'> & {
+    text: string;
+  },
+): Promise<(ctx: PrepareContext) => Promise<PreparedTurn>> {
+  const { anchor, text } = input;
+  const citedIds = citedContentUnitIds(anchor);
+  if (citedIds.length === 0) {
+    throw new TeachingPackageError(
+      'HELP_GROUNDING_UNAVAILABLE',
+      'this Scene has no Content Unit binding; Scene evidence cannot be established',
+    );
+  }
+  const lineage = await readContentUnitsForVersion(deps.pool, anchor.version.id, citedIds, {
+    tenantId: anchor.version.tenantId,
+  });
+  const lineageStatus = lineage.lineageStatus;
+  if (lineageStatus === 'unavailable' || lineage.units.length === 0) {
+    throw new TeachingPackageError(
+      'HELP_GROUNDING_UNAVAILABLE',
+      'the Scene’s Content Units are not available for the pinned version',
+      { lineageStatus },
+    );
+  }
+  // Keep the cited order. The resolver returns the units in manifest order.
+  const byId = new Map(lineage.units.map((unit) => [unit.unitId, unit]));
+  const candidates: HelpUnitCandidate[] = [];
+  for (const id of citedIds) {
+    const unit = byId.get(id);
+    if (unit)
+      candidates.push({ unitId: unit.unitId, title: unit.title, text: unit.normalizedText });
+  }
+  const scope = assessSceneScope({
+    question: text,
+    sceneTitle: anchor.sceneTitle,
+    visibleStepText: anchor.sceneText,
+    units: candidates,
+  });
+  const selection = selectHelpUnits({
+    candidates,
+    question: text,
+    sceneTitle: anchor.sceneTitle,
+    visibleStepText: anchor.sceneText,
+    cap: UNIT_CHAR_CAP,
+  });
+  return (ctx) =>
+    prepareHelpTurn(ctx, {
+      ...input,
+      candidates,
+      selection,
+      scope,
+      lineage: { status: lineageStatus, resolvedAttemptId: lineage.resolvedAttemptId },
+    });
 }
 
 // ---------------------------------------------------------------------------

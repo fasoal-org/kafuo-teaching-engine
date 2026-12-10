@@ -20,7 +20,10 @@ import {
   type VerifiedEditorGrant,
 } from '@/lib/server/teaching-package/editor-grant';
 import { TeachingPackageError } from '@/lib/server/teaching-package/errors';
-import { sanitizeLearnerDelivery } from '@/lib/server/teaching-package/learner-quiz-delivery';
+import {
+  isRecord,
+  sanitizeLearnerDelivery,
+} from '@/lib/server/teaching-package/learner-quiz-delivery';
 import { TEACHING_PACKAGE_STAGE_OWNER } from '@/lib/server/teaching-package/owner';
 import { renderSceneText } from '@/lib/server/teaching-package/question-generation';
 import type { AppScene } from '@/lib/types/stage';
@@ -73,6 +76,14 @@ function notFound(): TeachingPackageError {
   return new TeachingPackageError('NOT_FOUND', 'no Help anchor for this version and stage');
 }
 
+export function isNativeWhiteboardScene(scene: unknown): boolean {
+  return (
+    isRecord(scene) &&
+    (scene.type === 'whiteboard-episode' ||
+      (isRecord(scene.content) && scene.content.type === 'whiteboard-episode'))
+  );
+}
+
 async function loadDocument(deps: LearnerSceneDeps, stageId: string): Promise<AppDocument | null> {
   if (deps.loadStageDocument) return deps.loadStageDocument(stageId);
   const store = await getOwnerScopedDocumentStore(TEACHING_PACKAGE_STAGE_OWNER);
@@ -103,12 +114,9 @@ export async function readLearnerScene(
   if (!document) throw notFound();
   const scene = (document.scenes as AppScene[]).find((entry) => entry.id === input.sceneId);
   if (!scene) throw notFound();
-  // WB-C04 (A0-2): a whiteboard episode gives a learner's Help nothing of its content or
-  // narration until the per-episode projection exists (WB-DL01): the scene is the learner
-  // read's refusal (`WHITEBOARD_EPISODE_LEARNER_REFUSAL`, "not yet supported") and its text
-  // is empty. No hold runs on it. Every other scene type takes the path below, unchanged.
-  const contentType = (scene as { content?: { type?: unknown } }).content?.type;
-  if (scene.type === 'whiteboard-episode' || contentType === 'whiteboard-episode') {
+  // WB-AS03: the learner's authorized step does not prove what was painted. Until Help
+  // can verify a completed frame, return the learner refusal with no board text.
+  if (isNativeWhiteboardScene(scene)) {
     return {
       version,
       document,
