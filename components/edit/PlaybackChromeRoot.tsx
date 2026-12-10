@@ -27,6 +27,11 @@ import { AuthoredPausePanel } from '@/components/scene-renderers/authored-pause-
 import { HeldScenePanel } from '@/components/scene-renderers/held-scene-panel';
 import { WhiteboardEpisodePlaybackContext } from '@/components/scene-renderers/whiteboard-episode-renderer';
 import {
+  useComparisonWhiteboardPreview,
+  type WhiteboardComparisonSelection,
+} from '@/lib/playback/comparison-whiteboard-preview';
+import {
+  createComparisonWhiteboardAudio,
   createSignedStepAudio,
   useSignedWhiteboardRuntime,
   useSignedWhiteboardStep,
@@ -178,6 +183,7 @@ interface PlaybackChromeRootProps {
   readonly hideHeaderGlobalControls?: boolean;
   readonly hideHeaderCourseActions?: boolean;
   readonly onInteractivePickerChange?: (state: PlaybackInteractivePickerState | null) => void;
+  readonly comparisonWhiteboard?: WhiteboardComparisonSelection;
   /** Supplied only by the trusted preview/bootstrap owner, outside the stored Scene. */
   readonly whiteboardPreview?: {
     readonly artifact?: WhiteboardWebRuntimeArtifact;
@@ -213,6 +219,7 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
       hideHeaderCourseActions,
       onInteractivePickerChange,
       whiteboardPreview,
+      comparisonWhiteboard,
     },
     ref,
   ) {
@@ -300,14 +307,24 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
       signedSceneId,
       stageLearnerKeyNow,
     );
+    const comparingEpisode = Boolean(
+      comparisonWhiteboard && !learnerDelivery && currentScene?.type === 'whiteboard-episode',
+    );
+    const comparison = useComparisonWhiteboardPreview(
+      comparingEpisode ? comparisonWhiteboard : undefined,
+      learnerStageId,
+      comparingEpisode ? (currentScene?.id ?? '') : '',
+    );
     const nativeRun =
       signedStep?.run ??
-      (currentScene?.type === 'whiteboard-episode' && !learnerDelivery
+      comparison?.run ??
+      (currentScene?.type === 'whiteboard-episode' && !learnerDelivery && !comparingEpisode
         ? whiteboardPreview?.runForScene(currentScene.id)
         : undefined);
     const nativePlayerRef = useRef<WhiteboardWebPlayer | null>(null);
     const [nativeAudio] = useState(createAudioPlayer);
     const [signedAudio] = useState(createSignedStepAudio);
+    const [comparisonAudio] = useState(createComparisonWhiteboardAudio);
     // GTP fix-plan V1.1 B-review minor 5: the ended pauses survive a reload resume (the tab's
     // session storage, per Stage); a scene whose kept narration ended counts as ended too.
     const pauseStageIdRef = useRef(learnerStageId);
@@ -1069,6 +1086,7 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
         const hasPlayableActions =
           !nativeRun &&
           !signedSceneId &&
+          !comparingEpisode &&
           !!currentScene?.actions &&
           (currentScene.actions.length > 0 || currentScene.type === 'slide');
         if (!currentScene || !hasPlayableActions) {
@@ -1422,7 +1440,7 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
         cancelled = true;
       };
       // eslint-disable-next-line react-hooks/exhaustive-deps -- Only re-run when scene changes, functions are stable refs
-    }, [currentScene, nativeRun, signedSceneId]);
+    }, [currentScene, nativeRun, signedSceneId, comparingEpisode]);
 
     // Cleanup on unmount
     useEffect(() => {
@@ -1441,6 +1459,7 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
         audioPlayer.destroy();
         nativeAudio.destroy();
         signedAudio.stop();
+        comparisonAudio.stop();
         if (discussionAbortRef.current) {
           discussionAbortRef.current.abort();
         }
@@ -1456,7 +1475,8 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
       audioPlayerRef.current.setMuted(ttsMuted);
       nativeAudio.setMuted(ttsMuted);
       signedAudio.setMuted(ttsMuted);
-    }, [nativeAudio, signedAudio, ttsMuted]);
+      comparisonAudio.setMuted(ttsMuted);
+    }, [nativeAudio, signedAudio, comparisonAudio, ttsMuted]);
 
     // Sync volume from settings store to audioPlayer
     const ttsVolume = useSettingsStore((s) => s.ttsVolume);
@@ -1465,8 +1485,9 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
         audioPlayerRef.current.setVolume(ttsVolume);
         nativeAudio.setVolume(ttsVolume);
         signedAudio.setVolume(ttsVolume);
+        comparisonAudio.setVolume(ttsVolume);
       }
-    }, [nativeAudio, signedAudio, ttsVolume, ttsMuted]);
+    }, [nativeAudio, signedAudio, comparisonAudio, ttsVolume, ttsMuted]);
 
     // Sync playback speed to audio player (for live-updating current audio)
     const playbackSpeed = useSettingsStore((s) => s.playbackSpeed);
@@ -2098,7 +2119,7 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
             suppressHydrationWarning
           >
             <CanvasArea
-              currentScene={signedStep?.scene ?? currentScene}
+              currentScene={signedStep?.scene ?? comparison?.scene ?? currentScene}
               currentSceneIndex={currentSceneIndex}
               scenesCount={totalScenesCount}
               mode={mode}
@@ -2581,20 +2602,24 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
     return (
       <WhiteboardEpisodePlaybackContext.Provider
         value={{
-          artifact: signedStep || pdfExport ? signedArtifact : whiteboardPreview?.artifact,
+          artifact:
+            signedStep || pdfExport
+              ? signedArtifact
+              : (comparison?.artifact ?? whiteboardPreview?.artifact),
           teachingMode: stage?.teachingMode ?? 'whiteboard',
-          teachingModel: whiteboardPreview?.teachingModel,
-          followCamera: signedStep ? false : whiteboardPreview?.followCamera,
+          teachingModel: comparison?.teachingModel ?? whiteboardPreview?.teachingModel,
+          followCamera: signedStep || comparison ? false : whiteboardPreview?.followCamera,
           evidenceScope:
-            !signedStep && currentScene
+            !signedStep && !comparison && currentScene
               ? whiteboardPreview?.evidenceScopeForScene?.(currentScene.id)
               : undefined,
           run: nativeRun,
           predecessors:
-            !signedStep && currentScene
+            comparison?.predecessors ??
+            (!signedStep && currentScene
               ? whiteboardPreview?.predecessorsForScene?.(currentScene.id)
-              : undefined,
-          audio: signedStep ? signedAudio : nativeAudio,
+              : undefined),
+          audio: signedStep ? signedAudio : comparison ? comparisonAudio : nativeAudio,
           pdfExport,
           rate: playbackSpeed || 1,
           register: (player) => {

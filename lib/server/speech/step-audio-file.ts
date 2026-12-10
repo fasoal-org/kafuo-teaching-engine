@@ -6,6 +6,7 @@ import { CLASSROOMS_DIR, isValidClassroomId } from '@/lib/server/classroom-stora
 import { markNativeNarrationStage } from '@/lib/server/teaching-package/protected-stage-marker';
 import type { StepNarrationPlan } from '@/lib/server/teaching-package/whiteboard-episode/step-narration';
 import { audioDurationSeconds, slicePcmWav } from './audio-concat';
+import { probeEpisodeAudioRun } from './episode-alignment';
 import { reassembleRecordedMp3Step } from './step-mp3';
 
 const MAX_AUDIO_BYTES = 32 * 1024 * 1024;
@@ -103,6 +104,23 @@ export async function matchNativeNarrationFile(
     if (!publish) return (await readAudioFile(target))?.equals(bytes) ?? false;
     await markNativeNarrationStage(stageId);
     return await publishStepAudio(audioRoot, target, bytes);
+  } catch {
+    return false;
+  }
+}
+
+/** Verify a saved whole run without materializing bytes or authorizing a media read. */
+export async function verifyNativeNarrationRun(
+  stageId: string,
+  fileName: string,
+  segmentMap: unknown,
+): Promise<boolean> {
+  const format = SOURCE_AUDIO_NAME.exec(fileName)?.[1];
+  if (!isValidClassroomId(stageId) || !format || STEP_AUDIO_NAME.test(fileName)) return false;
+  try {
+    const root = await fs.realpath(CLASSROOMS_DIR);
+    const bytes = await readAudioFile(path.join(root, stageId, 'audio', fileName));
+    return bytes !== null && probeEpisodeAudioRun({ bytes, format, segmentMap }) !== null;
   } catch {
     return false;
   }

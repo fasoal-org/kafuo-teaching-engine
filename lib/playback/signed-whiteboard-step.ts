@@ -251,6 +251,21 @@ export function useSignedWhiteboardStep(
 
 /** Keep signed media out of the shared asset pool and its legacy URL fallback. */
 export function createSignedStepAudio() {
+  return createProtectedWhiteboardAudio((url) => signedAudioStage(url) !== undefined);
+}
+
+/** Distinct from signed learner clips. Revalidate against the exact comparison grant at media GET. */
+export function comparisonWhiteboardAudioStage(url: string): string | undefined {
+  return /^\/api\/classroom-media\/([A-Za-z0-9_-]{1,200})\/audio\/tts-[A-Za-z0-9_-]+\.(?:wav|mp3)$/.exec(
+    url,
+  )?.[1];
+}
+
+export function createComparisonWhiteboardAudio() {
+  return createProtectedWhiteboardAudio((url) => comparisonWhiteboardAudioStage(url) !== undefined);
+}
+
+function createProtectedWhiteboardAudio(validUrl: (url: string) => boolean) {
   let media: HTMLAudioElement | undefined;
   let ended: (() => void) | undefined;
   let rate = 1;
@@ -259,7 +274,7 @@ export function createSignedStepAudio() {
   const audio = {
     async play(url: string) {
       audio.stop();
-      if (!signedAudioStage(url)) return false;
+      if (!validUrl(url)) return false;
       const next = new Audio();
       media = next;
       const onEnded = ended;
