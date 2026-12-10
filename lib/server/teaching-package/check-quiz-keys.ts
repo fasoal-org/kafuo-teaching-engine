@@ -66,8 +66,7 @@ import { equal, readExactNumber, type AnswerKey } from '@/lib/math-evaluator';
 /** Why a single-scene regeneration of a check quiz with no verifiable key is refused. */
 export const CHECK_QUIZ_KEY_UNVERIFIED = 'CHECK_QUIZ_KEY_UNVERIFIED';
 
-/** g5.v12 (fact coverage F-W4): a check quiz tests no printed fact of this unit. */
-export const QUIZ_UNIT_NOT_TESTED = 'QUIZ_UNIT_NOT_TESTED';
+export { QUIZ_UNIT_NOT_TESTED } from '@/lib/server/teaching-package/quiz-unit-check-id';
 
 /** The flow stage whose quiz the question bank imports. */
 const CHECK_QUIZ_STAGE = 'outcome_check_understanding';

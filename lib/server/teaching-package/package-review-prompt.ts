@@ -11,7 +11,7 @@
  * unknown check, or targets a slide that was not sent is `unusable_output`,
  * which the executor answers with the fallback route.
  */
-import { QUIZ_UNIT_NOT_TESTED } from '@/lib/server/teaching-package/check-quiz-keys';
+import { QUIZ_UNIT_NOT_TESTED } from '@/lib/server/teaching-package/quiz-unit-check-id';
 import type {
   ReviewBookUnit,
   ReviewSlide,
