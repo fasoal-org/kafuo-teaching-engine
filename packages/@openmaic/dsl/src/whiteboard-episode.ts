@@ -496,11 +496,10 @@ export interface WhiteboardReferOp extends WhiteboardOpBase {
 }
 
 /** A transient effect on an object already visible on the board. */
-export interface WhiteboardNativeEffectOp {
-  op: 'spotlight' | 'laser';
+export type WhiteboardNativeEffectOp = {
   target: string;
   cue: WhiteboardCue;
-}
+} & ({ op: 'spotlight' } | { op: 'laser' });
 
 /** Every op of a board program. */
 export type WhiteboardOp =
