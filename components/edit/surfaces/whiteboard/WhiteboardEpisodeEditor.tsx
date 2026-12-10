@@ -7,6 +7,7 @@ import { useI18n } from '@/lib/hooks/use-i18n';
 import {
   findWhiteboardEditObject,
   isEditableWhiteboardOperation,
+  whiteboardEditObjectId,
   whiteboardObjectProperties,
   whiteboardPropertyKind,
   whiteboardPropertyValue,
@@ -26,6 +27,14 @@ const toggleValues = ['true', 'false'] as const;
 const arrowValues = [...toggleValues, 'both'] as const;
 
 function propertyInputValue(property: WhiteboardEditProperty, text: string) {
+  if (property === 'rows') {
+    try {
+      return JSON.parse(text) as unknown;
+    } catch {
+      return undefined;
+    }
+  }
+  if (property === 'label' && text === '') return undefined;
   if (whiteboardPropertyKind(property) === 'text') return text;
   if (text === '') return undefined;
   switch (whiteboardPropertyKind(property)) {
@@ -61,7 +70,7 @@ function PropertyInput({
             : null;
   const common = {
     name: property,
-    defaultValue: value === undefined ? '' : String(value),
+    defaultValue: Array.isArray(value) ? JSON.stringify(value) : String(value ?? ''),
     className: controlClass,
   };
   return (
@@ -76,8 +85,13 @@ function PropertyInput({
             </option>
           ))}
         </select>
-      ) : kind === 'text' ? (
-        <textarea {...common} rows={2} required dir={property === 'latex' ? 'ltr' : 'auto'} />
+      ) : kind === 'text' || kind === 'rows' ? (
+        <textarea
+          {...common}
+          rows={2}
+          required={property !== 'label'}
+          dir={property === 'latex' || property === 'd' ? 'ltr' : 'auto'}
+        />
       ) : (
         <input {...common} type="number" step="any" dir="ltr" />
       )}
@@ -181,7 +195,7 @@ export function WhiteboardEpisodeEditor() {
               {items.map(({ step, op, opIndex }) => {
                 const selected =
                   selection?.stepId === step.id &&
-                  selection.objectId === op.id &&
+                  selection.objectId === whiteboardEditObjectId(op) &&
                   selection.opIndex === opIndex;
                 return (
                   <button
@@ -190,11 +204,13 @@ export function WhiteboardEpisodeEditor() {
                     type="button"
                     aria-pressed={selected}
                     disabled={disabled}
-                    onClick={() => select({ stepId: step.id, objectId: op.id, opIndex })}
+                    onClick={() =>
+                      select({ stepId: step.id, objectId: whiteboardEditObjectId(op), opIndex })
+                    }
                   >
                     <span className="block truncate">{step.title}</span>
                     <span className="block truncate text-muted-foreground">
-                      {t('edit.whiteboard.operation.' + op.op)} · {op.id}
+                      {t('edit.whiteboard.operation.' + op.op)} · {whiteboardEditObjectId(op)}
                     </span>
                   </button>
                 );

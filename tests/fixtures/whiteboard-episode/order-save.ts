@@ -5,6 +5,7 @@ import { cueRetimeScene } from './cue-retime';
 type NativeScene = Extract<AppScene, { type: 'whiteboard-episode' }>;
 export type OrderCase =
   | 'independent'
+  | 'mixed shapes'
   | 'held'
   | 'cross-sentence'
   | 'references'
@@ -27,7 +28,10 @@ export function orderSaveScene(
     w: 50,
     h: 40,
   };
-  const b: WhiteboardOp = { op: 'rect', id: 'order-right', x: 300, y: 120, w: 50, h: 40 };
+  const b: WhiteboardOp =
+    variant === 'mixed shapes'
+      ? { op: 'ellipse', id: 'order-right', cx: 325, cy: 140, rx: 26, ry: 18, fill: 'blue' }
+      : { op: 'rect', id: 'order-right', x: 300, y: 120, w: 50, h: 40 };
   const third: WhiteboardOp = { op: 'rect', id: thirdId, x: 700, y: 200, w: 80, h: 50 };
   const initial: WhiteboardOp[] = figure ? [figure] : [];
   if (variant !== 'held') initial.push(a, b);

@@ -519,6 +519,13 @@
         "reload-failed": "无法重新加载已保存的白板。你的草稿仍然保留。"
       },
       "property": {
+        "dx": "水平偏移",
+        "dy": "垂直偏移",
+        "d": "SVG 路径命令",
+        "rows": "表格行（JSON）",
+        "from": "起始对象 ID",
+        "to": "结束对象 ID",
+        "label": "标签",
         "text": "文本",
         "latex": "公式（TeX）",
         "x": "水平位置",
@@ -584,6 +591,7 @@
         }
       },
       "operation": {
+        "transform": "变换",
         "write": "文本",
         "equation": "公式",
         "line": "直线",

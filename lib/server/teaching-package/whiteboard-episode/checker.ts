@@ -505,7 +505,7 @@ function disjointPaint(a: BoardBox, b: BoardBox): boolean {
   return a.x + a.width < b.x || b.x + b.width < a.x || a.y + a.height < b.y || b.y + b.height < a.y;
 }
 
-/** Reuse the C1 board replay to prove two adjacent rectangles cannot alter live ink. */
+/** Reuse the C1 board replay to prove two adjacent drawings cannot alter live ink. */
 export function independentWhiteboardPaint(
   episode: WhiteboardEpisodeContent,
   predecessors: readonly WhiteboardEpisodeContent[],
@@ -523,7 +523,11 @@ export function independentWhiteboardPaint(
           continue;
         }
         const next = step.ops[index + 1];
-        if (op.op !== 'rect' || next?.op !== 'rect') return false;
+        const measurable = (
+          entry: WhiteboardOp | undefined,
+        ): entry is Extract<Drawing, { op: 'rect' | 'ellipse' | 'line' }> =>
+          entry?.op === 'rect' || entry?.op === 'ellipse' || entry?.op === 'line';
+        if (!measurable(op) || !measurable(next)) return false;
         const first = exactPaintBounds({ op, footprint: declaredFootprint(op, ignore) });
         const second = exactPaintBounds({ op: next, footprint: declaredFootprint(next, ignore) });
         if (!first || !second || !disjointPaint(first, second)) return false;

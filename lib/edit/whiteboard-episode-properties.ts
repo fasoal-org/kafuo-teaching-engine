@@ -11,9 +11,10 @@ const properties = {
   line: ['x1', 'y1', 'x2', 'y2', ...lineStyle],
   rect: ['x', 'y', 'w', 'h', ...fillStyle],
   ellipse: ['cx', 'cy', 'rx', 'ry', 'rotate', ...fillStyle],
-  path: [...lineStyle, 'fill'],
-  table: ['x', 'y', 'size', 'color'],
-  connector: lineStyle,
+  path: ['d', ...lineStyle, 'fill'],
+  table: ['rows', 'x', 'y', 'size', 'color'],
+  connector: ['from', 'to', 'label', ...lineStyle],
+  transform: ['dx', 'dy', 'text', 'latex'],
 } as const;
 
 type EditableKind = keyof typeof properties;
@@ -23,6 +24,10 @@ export type EditableWhiteboardOperation = Extract<WhiteboardOp, { op: EditableKi
 export function whiteboardObjectProperties(
   operation: EditableWhiteboardOperation,
 ): readonly WhiteboardEditProperty[] {
+  if (operation.op === 'transform') {
+    if (operation.kind === 'geometric') return ['dx', 'dy'];
+    return operation.latex === undefined ? ['text'] : ['latex'];
+  }
   return properties[operation.op];
 }
 

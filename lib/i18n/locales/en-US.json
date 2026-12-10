@@ -522,6 +522,13 @@
         "reload-failed": "The saved board could not be reloaded. Your draft is still here."
       },
       "property": {
+        "dx": "Horizontal offset",
+        "dy": "Vertical offset",
+        "d": "SVG path commands",
+        "rows": "Table rows (JSON)",
+        "from": "Start object ID",
+        "to": "End object ID",
+        "label": "Label",
         "text": "Text",
         "latex": "Equation (TeX)",
         "x": "X position",
@@ -587,6 +594,7 @@
         }
       },
       "operation": {
+        "transform": "Transform",
         "write": "Text",
         "equation": "Equation",
         "line": "Line",

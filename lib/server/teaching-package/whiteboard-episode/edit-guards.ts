@@ -173,6 +173,7 @@ function assertVisualChanges(
   pins: ReturnType<typeof readSacredQuotePins>,
   sceneId: string,
   editedDrawings: Set<string>,
+  protectedDrawings: ReadonlySet<string>,
 ): void {
   const delta = whiteboardVisualDelta(before, after);
   if (delta.kind === 'episode') {
@@ -190,14 +191,22 @@ function assertVisualChanges(
       invalid('This edit changes a whiteboard drawing that carries a protected quote.', sceneId);
     }
     if (
-      oldOp.op === 'equation' &&
-      newOp.op === 'equation' &&
+      (oldOp.op === 'equation' || oldOp.op === 'transform') &&
+      (newOp.op === 'equation' || newOp.op === 'transform') &&
+      typeof newOp.latex === 'string' &&
       oldOp.latex !== newOp.latex &&
       (isIncompleteBoardTex(newOp.latex) || strictTexError(newOp.latex))
     ) {
       invalid('This edit contains an invalid whiteboard equation.', sceneId);
     }
-    if ('id' in oldOp) editedDrawings.add(oldOp.id);
+    if (oldOp.op === 'transform') {
+      if (protectedDrawings.has(oldOp.target)) {
+        invalid('This edit changes a transform of protected source material.', sceneId);
+      }
+      editedDrawings.add(oldOp.target);
+    } else if ('id' in oldOp) {
+      editedDrawings.add(oldOp.id);
+    }
   }
 }
 
@@ -247,6 +256,17 @@ export function whiteboardDraftEditFence(
       const pins = readSacredQuotePins(before.header.outline?.sacredQuotes);
       const edited: AppScene[] = [];
       const editedDrawings = new Set<string>();
+      const protectedDrawings = new Set(
+        before.scenes.flatMap(({ content }) =>
+          content.type === 'whiteboard-episode'
+            ? content.program.steps.flatMap(({ ops }) =>
+                ops.flatMap((op) =>
+                  'id' in op && (op.op === 'image' || isProtectedQuote(op, pins)) ? [op.id] : [],
+                ),
+              )
+            : [],
+        ),
+      );
       let companionEdit: string | undefined;
       for (const [index, previous] of before.scenes.entries()) {
         const next = settled[index]!;
@@ -279,16 +299,18 @@ export function whiteboardDraftEditFence(
             ? whiteboardCameraTargetDelta(previous.content, next.content)
             : null;
         if (retime || order || camera) {
-          const movedWidget = retime?.location.operation;
+          const retimedOperation = retime?.location.operation;
           if (
             !hasRevisionPrecondition ||
             (retime && isProtectedQuote(retime.location.operation, pins)) ||
-            (movedWidget?.op === 'widget' &&
+            (retimedOperation?.op === 'transform' &&
+              protectedDrawings.has(retimedOperation.target)) ||
+            (retimedOperation?.op === 'widget' &&
               before.scenes.some((scene) =>
                 scene.actions?.some(
                   (action) =>
                     action.type === 'activity' &&
-                    action.whiteboardWidgetInput?.widgetId === movedWidget.id,
+                    action.whiteboardWidgetInput?.widgetId === retimedOperation.id,
                 ),
               ))
           ) {
@@ -316,7 +338,7 @@ export function whiteboardDraftEditFence(
           if (!timing) {
             invalid(
               camera
-                ? 'This Camera target is not a measured, already drawn independent rectangle.'
+                ? 'This Camera target requires a measured, already drawn independent shape.'
                 : retime
                   ? 'This cue does not preserve the measured run and its other board windows.'
                   : 'This reorder does not preserve independent drawings and their measured windows.',
@@ -338,7 +360,14 @@ export function whiteboardDraftEditFence(
             );
           }
         } else {
-          assertVisualChanges(previous.content, next.content, pins, previous.id, editedDrawings);
+          assertVisualChanges(
+            previous.content,
+            next.content,
+            pins,
+            previous.id,
+            editedDrawings,
+            protectedDrawings,
+          );
         }
         edited.push(next);
       }
@@ -394,15 +423,6 @@ export function whiteboardDraftEditFence(
       const episodes = (scenes: readonly AppScene[]) =>
         scenes.flatMap(({ content }) => (content.type === 'whiteboard-episode' ? [content] : []));
       const previous = episodes(before.scenes);
-      const protectedDrawings = new Set(
-        previous.flatMap(({ program }) =>
-          program.steps.flatMap(({ ops }) =>
-            ops.flatMap((op) =>
-              'id' in op && (op.op === 'image' || isProtectedQuote(op, pins)) ? [op.id] : [],
-            ),
-          ),
-        ),
-      );
       if (
         expandsProtectedAnchorCoverage(
           previous,

@@ -1,3 +1,4 @@
+import { isEqual } from 'lodash';
 import {
   WHITEBOARD_COLORS,
   WHITEBOARD_TEXT_ANCHORS,
@@ -32,15 +33,32 @@ export interface WhiteboardObjectSelection {
   readonly opIndex: number;
 }
 
-type FieldValue = string | number | boolean | undefined;
+type FieldValue = string | string[][] | number | boolean | undefined;
 type NumericField = Exclude<
   WhiteboardEditProperty,
-  'text' | 'latex' | 'color' | 'fill' | 'anchor' | 'arrow' | 'dash' | 'underline'
+  | 'text'
+  | 'latex'
+  | 'd'
+  | 'rows'
+  | 'from'
+  | 'to'
+  | 'label'
+  | 'color'
+  | 'fill'
+  | 'anchor'
+  | 'arrow'
+  | 'dash'
+  | 'underline'
 >;
 export type WhiteboardPropertiesEdit = Partial<
   Record<NumericField, number | undefined> & {
     text: string;
     latex: string;
+    d: string;
+    rows: string[][];
+    from: string;
+    to: string;
+    label: string | undefined;
     color: (typeof WHITEBOARD_COLORS)[number] | undefined;
     fill: (typeof WHITEBOARD_COLORS)[number] | undefined;
     anchor: (typeof WHITEBOARD_TEXT_ANCHORS)[number] | undefined;
@@ -50,13 +68,19 @@ export type WhiteboardPropertiesEdit = Partial<
   }
 >;
 
-type FieldKind = 'text' | 'number' | 'color' | 'anchor' | 'toggle' | 'arrow';
+type FieldKind = 'text' | 'rows' | 'number' | 'color' | 'anchor' | 'toggle' | 'arrow';
 
 export function whiteboardPropertyKind(property: WhiteboardEditProperty): FieldKind {
   switch (property) {
     case 'text':
     case 'latex':
+    case 'd':
+    case 'from':
+    case 'to':
+    case 'label':
       return 'text';
+    case 'rows':
+      return 'rows';
     case 'color':
     case 'fill':
       return 'color';
@@ -74,7 +98,15 @@ export function whiteboardPropertyKind(property: WhiteboardEditProperty): FieldK
 
 function acceptedValue(property: WhiteboardEditProperty, value: FieldValue): boolean {
   const kind = whiteboardPropertyKind(property);
-  if (kind === 'text') return typeof value === 'string';
+  if (kind === 'text') {
+    return typeof value === 'string' || (property === 'label' && value === undefined);
+  }
+  if (kind === 'rows') {
+    return (
+      Array.isArray(value) &&
+      value.every((row) => Array.isArray(row) && row.every((cell) => typeof cell === 'string'))
+    );
+  }
   if (value === undefined) return true;
   switch (kind) {
     case 'number':
@@ -97,13 +129,21 @@ export function whiteboardPropertyValue(
   return (operation as unknown as Record<string, FieldValue>)[property];
 }
 
+export function whiteboardEditObjectId(operation: EditableWhiteboardOperation): string {
+  return operation.op === 'transform' ? operation.target : operation.id;
+}
+
 export function findWhiteboardEditObject(
   content: WhiteboardEpisodeContent,
   selection: WhiteboardObjectSelection,
 ): EditableWhiteboardOperation | undefined {
   const step = content.program.steps.find(({ id }) => id === selection.stepId);
   const op = step?.ops[selection.opIndex];
-  return op && isEditableWhiteboardOperation(op) && op.id === selection.objectId ? op : undefined;
+  return op &&
+    isEditableWhiteboardOperation(op) &&
+    whiteboardEditObjectId(op) === selection.objectId
+    ? op
+    : undefined;
 }
 
 type EditResult =
@@ -144,7 +184,7 @@ export function applyWhiteboardProperties(
   for (const [property, value] of Object.entries(changes)) {
     if (!allowed.includes(property) || !acceptedValue(property as WhiteboardEditProperty, value))
       return { ok: false, reason: 'invalid' };
-    if (Object.is(fields[property], value)) continue;
+    if (isEqual(fields[property], value)) continue;
     changed = true;
     if (value === undefined) delete fields[property];
     else fields[property] = value;
@@ -165,10 +205,10 @@ export function applyWhiteboardProperties(
   const next = { ...content, program };
   if (
     !isValidWhiteboardDraft(scene, next, predecessors) ||
-    (candidate.op === 'equation' &&
-      operation.op === 'equation' &&
-      candidate.latex !== operation.latex &&
-      (isIncompleteBoardTex(candidate.latex) || strictTexError(candidate.latex)))
+    (typeof fields.latex === 'string' &&
+      (operation.op === 'equation' || operation.op === 'transform') &&
+      fields.latex !== operation.latex &&
+      (isIncompleteBoardTex(fields.latex) || strictTexError(fields.latex)))
   ) {
     return { ok: false, reason: 'invalid' };
   }

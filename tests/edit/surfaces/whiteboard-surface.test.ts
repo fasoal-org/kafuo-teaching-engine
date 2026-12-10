@@ -333,6 +333,40 @@ describe('Whiteboard-Only draft surface', () => {
     expect(native.content.program.steps[0]?.ops[0]).toMatchObject({ text: 'The board' });
   });
 
+  it('edits paths, table contents and connector references through the checked object surface', () => {
+    const source = nativeScene('extended', [
+      { op: 'path', id: 'shape', d: 'M 100 100 L 200 200' },
+      { op: 'rect', id: 'box', x: 400, y: 190, w: 80, h: 100 },
+      { op: 'table', id: 'data', x: 80, y: 410, rows: [['Header'], ['Value']] },
+      { op: 'connector', id: 'join', from: 'shape', to: 'box' },
+      { op: 'transform', target: 'box', kind: 'geometric', dx: 2, dy: 3 },
+    ]);
+    for (const [opIndex, objectId, change] of [
+      [0, 'shape', { d: 'M 105 100 L 205 200' }],
+      [2, 'data', { rows: [['Heading'], ['New value']] }],
+      [3, 'join', { from: 'data', label: 'Link' }],
+      [4, 'box', { dx: 10, dy: 12 }],
+    ] as [number, string, WhiteboardPropertiesEdit][]) {
+      const selected = { stepId: 'step-extended', objectId, opIndex };
+      const result = applyWhiteboardProperties(source, source.content, selected, change);
+      expect(result).toMatchObject({ ok: true });
+      if (result.ok) {
+        expect(result.content.program.steps[0]?.ops[opIndex]).toMatchObject(change);
+        expect(result.content.program.steps[0]?.sentences).toEqual(
+          source.content.program.steps[0]?.sentences,
+        );
+      }
+    }
+    expect(
+      applyWhiteboardProperties(
+        source,
+        source.content,
+        { stepId: 'step-extended', objectId: 'join', opIndex: 3 },
+        { from: 'unresolved' },
+      ),
+    ).toEqual({ ok: false, reason: 'invalid' });
+  });
+
   it('requires existing authored references to resolve in the active predecessor prefix', () => {
     const predecessor = nativeScene(
       'before',
@@ -691,7 +725,7 @@ describe('registered whiteboard visual Save', () => {
     }, false);
   });
 
-  it('offers the first measured narration run after a leading pause and excludes later holds', async () => {
+  it('offers measured narration from the authorized saved draft on both sides of a hold', async () => {
     const source = orderSaveScene(native);
     const leadingPause = {
       id: 'leading-pause',
@@ -709,6 +743,7 @@ describe('registered whiteboard visual Save', () => {
       expect([...(sentences?.options ?? [])].map(({ value }) => value)).toEqual([
         'first',
         'second',
+        'held',
       ]);
       expect(button(en.edit.whiteboard.saveVisual.narrationAction).matches(':disabled')).toBe(
         false,

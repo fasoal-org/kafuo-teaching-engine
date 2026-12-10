@@ -65,7 +65,7 @@ function keepsMeasuredRuns(
   );
 }
 
-/** Existing plain rectangles known to have finished drawing before this reference. */
+/** Existing shapes known to have finished drawing before this reference. */
 export function whiteboardCameraTargets(
   content: WhiteboardEpisodeContent,
   { stepId, opIndex, operation }: WhiteboardSequenceLocation,
@@ -97,9 +97,8 @@ export function whiteboardCameraTargets(
     } else if ('id' in op) {
       const window = stepWindows.get(index);
       if (
-        op.op === 'rect' &&
+        (op.op === 'rect' || op.op === 'ellipse' || (op.op === 'line' && !op.arrow)) &&
         !op.groupId &&
-        !op.fill &&
         window &&
         measuredRunIndex(timing, window.sentenceId) === run &&
         window.startMs < window.endMs &&

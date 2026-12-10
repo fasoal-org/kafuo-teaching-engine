@@ -11,15 +11,20 @@ import {
 } from './draft-timing';
 import { applyWhiteboardSequenceChange, type WhiteboardSequenceLocation } from './sequence-edits';
 
-type Rectangle = Extract<WhiteboardOp, { op: 'rect' }>;
+type IndependentDrawing = Extract<WhiteboardOp, { op: 'rect' | 'ellipse' | 'line' }>;
 
 interface AdjacentSwap {
   location: WhiteboardSequenceLocation;
-  rectangles: readonly [Rectangle, Rectangle];
+  drawings: readonly [IndependentDrawing, IndependentDrawing];
 }
 
-function independentRectangle(op: WhiteboardOp | undefined): op is Rectangle {
-  return op?.op === 'rect' && !op.fill && !op.cue && !op.groupId;
+function independentDrawing(op: WhiteboardOp | undefined): op is IndependentDrawing {
+  return Boolean(
+    op &&
+    !op.cue &&
+    (op.op === 'rect' || op.op === 'ellipse' || (op.op === 'line' && !op.arrow)) &&
+    !op.groupId,
+  );
 }
 
 /** Match an exact adjacent exchange without changing any stored drawing, step or sentence. */
@@ -35,8 +40,8 @@ export function whiteboardAdjacentOrderDelta(
     const first = original?.ops[at];
     const second = original?.ops[at + 1];
     if (
-      !independentRectangle(first) ||
-      !independentRectangle(second) ||
+      !independentDrawing(first) ||
+      !independentDrawing(second) ||
       first.id === second.id ||
       !isEqual(step.ops[at], second) ||
       !isEqual(step.ops[at + 1], first)
@@ -46,7 +51,7 @@ export function whiteboardAdjacentOrderDelta(
     [ops[at], ops[at + 1]] = [first, second];
     result = {
       location: { stepId: step.id, opIndex: at, operation: first },
-      rectangles: [first, second],
+      drawings: [first, second],
     };
     return { ...step, ops };
   });
@@ -85,7 +90,7 @@ export async function verifyWhiteboardAdjacentOrder(
   if (!timing || !step || !firstSentence) return null;
   const run = measuredRunIndex(timing, firstSentence.id);
   if (run < 0 || step.sentences.some(({ id }) => measuredRunIndex(timing, id) !== run)) return null;
-  const ids = new Set(swap.rectangles.map(({ id }) => id));
+  const ids = new Set(swap.drawings.map(({ id }) => id));
   for (const episode of [...predecessors, source.content, ...successors]) {
     for (const { id, ops } of episode.program.steps) {
       for (const [opIndex, op] of ops.entries()) {

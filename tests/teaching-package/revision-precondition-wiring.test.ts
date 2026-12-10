@@ -424,6 +424,24 @@ describe('revision preconditions across the HTTP boundary', () => {
     expect(await persistedState()).toEqual(accepted);
   });
 
+  it('saves a new spoken reference within the same measured sentence without changing its timing', async () => {
+    const { lead } = await loadWhiteboard(false, {});
+    const before = (await readWhiteboardDraftTiming(lead))!;
+    const edited = structuredClone(lead);
+    const operation = edited.content.program.steps[0]!.ops[0]!;
+    const cue = operation.cue!;
+    const sentence = edited.content.program.steps[0]!.sentences.find(
+      ({ id }) => id === cue.sentenceId,
+    )!;
+    expect(sentence.text).toBe('Draw the marked line.');
+    operation.cue = { sentenceId: sentence.id, text: 'Draw' };
+    await store.putScene(STAGE, edited);
+    const saved = await store.getScene(STAGE, lead.id);
+    expect(saved).toEqual(edited);
+    if (saved?.type !== 'whiteboard-episode') throw new Error('Expected an episode');
+    expect((await readWhiteboardDraftTiming(saved))?.timeMap).toEqual(before.timeMap);
+  });
+
   it('persists the same measured cue word for one display-only widget update through signed CAS', async () => {
     const { lead, tail } = await loadWhiteboard(false, { widget: true });
     const before = await persistedState();
@@ -487,8 +505,8 @@ describe('revision preconditions across the HTTP boundary', () => {
     expect(await persistedState()).toEqual(before);
   });
 
-  it.each(['independent', 'held'] as const)(
-    'saves two independent rectangles without changing the measured holds (%s)',
+  it.each(['independent', 'held', 'mixed shapes'] as const)(
+    'saves two independent drawings without changing the measured holds (%s)',
     async (order) => {
       const { lead, tail } = await loadWhiteboard(false, { order });
       const stale = stageSceneRevs(STAGE)!;
