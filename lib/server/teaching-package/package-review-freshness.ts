@@ -95,6 +95,7 @@ export async function readStageScenesOn(tx: Queryable, stageId: string): Promise
 export async function readWhiteboardReviewContextOn(
   tx: Queryable,
   stageId: string,
+  scenes: readonly AppScene[],
 ): Promise<WhiteboardAcademicReviewContext | null> {
   const { rows } = await tx.query<{ teaching_mode: unknown; outline: unknown }>(
     `SELECT stage.data->>'teachingMode' AS teaching_mode, outline.data AS outline
@@ -106,7 +107,7 @@ export async function readWhiteboardReviewContextOn(
   const row = rows[0];
   if (row?.teaching_mode !== 'whiteboard') return null;
   const outline = typeof row.outline === 'string' ? JSON.parse(row.outline) : row.outline;
-  return whiteboardAcademicReviewContext(stageId, outline);
+  return whiteboardAcademicReviewContext(stageId, outline, scenes);
 }
 
 /**
@@ -133,7 +134,7 @@ export async function isReviewStaleOn(
   });
   if (!scenes) return false;
   if (scenes.some(({ type }) => type === 'whiteboard-episode')) {
-    const context = await readWhiteboardReviewContextOn(tx, version.currentStageId);
+    const context = await readWhiteboardReviewContextOn(tx, version.currentStageId, scenes);
     if (
       !context?.runtimeSha256 ||
       reviewInputDigest(scenes, context) !== review.reviewedStageDigest

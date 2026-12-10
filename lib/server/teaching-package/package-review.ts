@@ -391,7 +391,7 @@ export async function loadWhiteboardAcademicReviewSnapshot(
   return {
     rev: after,
     scenes: document.scenes,
-    context: await whiteboardAcademicReviewContext(stageId, document.outline),
+    context: await whiteboardAcademicReviewContext(stageId, document.outline, document.scenes),
   };
 }
 

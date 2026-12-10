@@ -1,6 +1,10 @@
+import { getServerPersistenceProvider } from '@/lib/persistence/server-provider';
 import { isValidClassroomId } from '@/lib/server/classroom-storage';
+import { editorGrantCoversStage } from '@/lib/server/teaching-package/comparison-candidate';
 import { readEditorGrant } from '@/lib/server/teaching-package/editor-grant';
 import { isStaffPreviewGrant } from '@/lib/server/teaching-package/learner-audience';
+import { readStageScenesOn } from '@/lib/server/teaching-package/package-review-freshness';
+import { whiteboardRuntimeDocumentForScenes } from '@/lib/server/teaching-package/whiteboard-episode/runtime-profile';
 
 export const runtime = 'nodejs';
 const PRIVATE_HEADERS = { 'Cache-Control': 'private, no-store' } as const;
@@ -20,9 +24,12 @@ export async function GET(request: Request, context: { params: Promise<{ stageId
     return new Response(null, { status: 404, headers: PRIVATE_HEADERS });
 
   try {
-    const { getRuntimeDocument } =
-      await import('@/packages/@openmaic/whiteboard-runtime/scripts/build-document.mjs');
-    const { html, sha256 } = getRuntimeDocument();
+    const { pool } = await getServerPersistenceProvider(process.env.DATABASE_URL ?? '');
+    if (!(await editorGrantCoversStage(pool, grant))) {
+      return new Response(null, { status: 404, headers: PRIVATE_HEADERS });
+    }
+    const scenes = await readStageScenesOn(pool, grant.stageId);
+    const { html, sha256 } = await whiteboardRuntimeDocumentForScenes(scenes);
     if (Buffer.byteLength(html, 'utf8') > MAX_ARTIFACT_BYTES) throw new Error('Artifact too large');
     return new Response(html, {
       headers: {

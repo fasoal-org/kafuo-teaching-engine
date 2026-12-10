@@ -33,11 +33,12 @@ export interface WhiteboardAcademicReviewContext {
 export async function whiteboardAcademicReviewContext(
   stageId: string,
   outline: unknown,
+  scenes: readonly AppScene[],
 ): Promise<WhiteboardAcademicReviewContext> {
   const plan = outline as AppDocumentOutline | undefined;
   return {
     stageId,
-    runtimeSha256: await whiteboardEvidenceRuntimeHash().catch(() => null),
+    runtimeSha256: await whiteboardEvidenceRuntimeHash(scenes).catch(() => null),
     outline: plan && Array.isArray(plan.outlines) ? plan : null,
   };
 }

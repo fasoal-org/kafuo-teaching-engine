@@ -1,0 +1,36 @@
+import { describe, expect, it } from 'vitest';
+
+import { whiteboardRuntimeDocumentForScenes } from '@/lib/server/teaching-package/whiteboard-episode/runtime-profile';
+import type { AppScene } from '@/lib/types/stage';
+
+const existingDigest = '015d2440d21924d0d3ba4abd77cba9b843777d1e17c83e85b557a9a428ef3ac0';
+
+function episodeWith(...ops: { op: string }[]) {
+  return {
+    type: 'whiteboard-episode',
+    content: { type: 'whiteboard-episode', program: { steps: [{ ops }] } },
+  } as unknown as AppScene;
+}
+
+describe('Whiteboard runtime negotiated from the exact Stage', () => {
+  it('keeps the previously reviewed artifact for an existing Stage', async () => {
+    const document = await whiteboardRuntimeDocumentForScenes([
+      episodeWith({ op: 'write' }, { op: 'refer' }),
+    ]);
+    expect(document.sha256).toBe(existingDigest);
+    expect(Buffer.byteLength(document.html, 'utf8')).toBe(1477593);
+  });
+
+  it.each(['spotlight', 'laser'])(
+    'selects the extended artifact for %s in any native episode',
+    async (op) => {
+      const original = await whiteboardRuntimeDocumentForScenes([episodeWith({ op: 'write' })]);
+      const enhanced = await whiteboardRuntimeDocumentForScenes([
+        episodeWith({ op: 'write' }),
+        episodeWith({ op }),
+      ]);
+      expect(enhanced.sha256).not.toBe(original.sha256);
+      expect(enhanced.html).not.toBe(original.html);
+    },
+  );
+});

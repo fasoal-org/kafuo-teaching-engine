@@ -1346,10 +1346,8 @@ async function staffPreviewWhiteboardDelivery(
     if (!checkpoint) return undefined;
     const freshness = await readStageFreshnessManifest(grant.stageId, pool);
     if (freshness.rev !== version.submittedStageRev) return undefined;
-    const [scenes, runtime] = await Promise.all([
-      readStageScenesOn(pool, grant.stageId),
-      whiteboardEvidenceRuntimeHash(),
-    ]);
+    const scenes = await readStageScenesOn(pool, grant.stageId);
+    const runtime = await whiteboardEvidenceRuntimeHash(scenes);
     const byId = new Map(scenes.map((scene) => [scene.id, scene] as const));
     let currentProof: { position: WhiteboardLearnerPosition; programDigest: string } | undefined;
     const currentScene = byId.get(checkpoint.currentSceneId);

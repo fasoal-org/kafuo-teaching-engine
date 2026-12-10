@@ -14,6 +14,7 @@ import type { VerifiedEditorGrant } from '@/lib/server/teaching-package/editor-g
 import { readStageScenesOn } from '@/lib/server/teaching-package/package-review-freshness';
 import type { AppScene } from '@/lib/types/stage';
 import { whiteboardEvidenceInput } from './rendered-evidence';
+import { whiteboardRuntimeDocumentForScenes } from './runtime-profile';
 import { buildWhiteboardEpisodeTimeline } from './timeline';
 
 async function readComparisonModel(pool: Queryable, grant: VerifiedEditorGrant) {
@@ -103,9 +104,7 @@ export async function readNativeWhiteboardComparison(
     return null;
   }
   if (!run) return null;
-  const { getRuntimeDocument } =
-    await import('@/packages/@openmaic/whiteboard-runtime/scripts/build-document.mjs');
-  const { html, sha256 } = getRuntimeDocument();
+  const { html, sha256 } = await whiteboardRuntimeDocumentForScenes(scenes);
   if (Buffer.byteLength(html, 'utf8') > 3 * 1024 * 1024) return null;
   const input = whiteboardEvidenceInput(grant.stageId, sceneId, scenes, sha256);
   if (!input) return null;

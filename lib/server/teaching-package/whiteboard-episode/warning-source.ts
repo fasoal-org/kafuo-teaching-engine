@@ -43,7 +43,7 @@ export async function whiteboardRenderedEvidenceWarnings(
     [stageId],
   );
   if (rows[0]?.teaching_mode !== 'whiteboard') return [];
-  const runtimeSha256 = await whiteboardEvidenceRuntimeHash();
+  const runtimeSha256 = await whiteboardEvidenceRuntimeHash(scenes);
   const positions = scenePlayPositions(scenes);
   const warnings: GateWarning[] = [];
   for (const scene of native) {
@@ -106,7 +106,7 @@ export async function refuseMissingWhiteboardRenderedEvidence(
   if (version.teachingMode !== 'whiteboard') return;
   const native = scenes.filter(({ type }) => type === 'whiteboard-episode');
   if (native.length === 0) return;
-  const runtime = await whiteboardEvidenceRuntimeHash().catch(() => null);
+  const runtime = await whiteboardEvidenceRuntimeHash(scenes).catch(() => null);
   const missing = native.filter(
     (scene) =>
       !runtime ||

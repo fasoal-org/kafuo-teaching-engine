@@ -27,6 +27,7 @@ import {
   type WhiteboardEvidenceCaptureBody,
   type WhiteboardEvidenceReply,
 } from '@/lib/whiteboard/whiteboard-evidence-capture';
+import { whiteboardRuntimeDocumentForScenes } from './runtime-profile';
 
 const RUNTIME_HASH = /^[0-9a-f]{64}$/;
 const DELIVERY_DIGEST = /^sha256:[0-9a-f]{64}$/;
@@ -47,10 +48,8 @@ function stale(): TeachingPackageError {
 }
 
 /** The production pin is from the same built artifact embedded in the preview. */
-export async function whiteboardEvidenceRuntimeHash(): Promise<string> {
-  const { RUNTIME_DOCUMENT_SHA256 } =
-    await import('@/packages/@openmaic/whiteboard-runtime/scripts/build-document.mjs');
-  return RUNTIME_DOCUMENT_SHA256;
+export async function whiteboardEvidenceRuntimeHash(scenes: readonly AppScene[]): Promise<string> {
+  return (await whiteboardRuntimeDocumentForScenes(scenes)).sha256;
 }
 
 /** Apply the wire-byte bound while reading, including requests without Content-Length. */
@@ -313,8 +312,6 @@ export async function saveWhiteboardRenderedEvidence(
   if (grant.capability !== 'write' || grant.purpose === 'preview' || grant.purpose === 'learner') {
     throw new TeachingPackageError('READ_ONLY_GRANT', 'An authoring write grant is required');
   }
-  const runtimeSha256 = await whiteboardEvidenceRuntimeHash();
-  if (capture.runtimeSha256 !== runtimeSha256) throw stale();
   return nodePostgresTransaction(pool)(async (queryable) => {
     const stageId = grant.stageId;
     const metadata = await queryable.query<{ owner_id: string; deleted_at: unknown }>(
@@ -358,6 +355,8 @@ export async function saveWhiteboardRenderedEvidence(
     const existing = freshness.scenes.find(({ id }) => id === sceneId);
     if (freshness.rev !== capture.stageRev || existing?.rev !== capture.sceneRev) throw stale();
     const scenes = await readStageScenesOn(queryable, stageId);
+    const runtimeSha256 = await whiteboardEvidenceRuntimeHash(scenes);
+    if (capture.runtimeSha256 !== runtimeSha256) throw stale();
     const input = whiteboardEvidenceInput(stageId, sceneId, scenes, runtimeSha256);
     if (
       !input ||
