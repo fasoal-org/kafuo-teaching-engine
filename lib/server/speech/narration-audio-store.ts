@@ -11,6 +11,8 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 
 import { CLASSROOMS_DIR } from '@/lib/server/classroom-storage';
+import { audioDurationSeconds } from './audio-concat';
+
 import { matchesEpisodeAudioDuration } from './episode-alignment';
 import { fingerprintPrefix } from './fingerprint';
 
