@@ -22,8 +22,8 @@
  * is what the same client sent before this phase, and what any client that cannot play a
  * board still sends.
  */
-import { randomUUID } from 'node:crypto';
-import { mkdtemp, realpath, rm } from 'node:fs/promises';
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -37,7 +37,11 @@ import {
   whiteboardRuntimeCapability,
 } from '@/lib/delivery/whiteboard-episode-capability';
 import { validateAppScene, validateAppStage } from '@/lib/document-store/validators';
-import type { AppDocument, AppStage } from '@/lib/document-store/persistence-types';
+import type {
+  AppDocument,
+  AppDocumentOutline,
+  AppStage,
+} from '@/lib/document-store/persistence-types';
 import { createOwnerBoundDocumentStore } from '@/lib/persistence/owner-bound-document-store';
 import {
   insertAttempt,
@@ -581,10 +585,10 @@ describe('WB-DL01 signed Staff Preview scene checkpoint projection', () => {
     withStepProgress = false,
     configureCurrent?: (scene: Extract<AppScene, { type: 'whiteboard-episode' }>) => void,
     withStateSnapshots = false,
+    outline?: AppDocumentOutline,
   ) {
     const { whiteboardEvidenceInput, whiteboardEvidenceRuntimeHash } =
       await import('@/lib/server/teaching-package/whiteboard-episode/rendered-evidence');
-    const runtimeSha256 = await whiteboardEvidenceRuntimeHash();
     const nativeScene = (id: string, order: number, text: string): AppScene => ({
       ...makeSlideScene(id, target.stageId, order, `Board ${order}`),
       outlineId: id,
@@ -659,6 +663,7 @@ describe('WB-DL01 signed Staff Preview scene checkpoint projection', () => {
       current,
       future,
     ];
+    const runtimeSha256 = await whiteboardEvidenceRuntimeHash(scenes);
     // Qualify both episodes so the protected one cannot be refused because of missing evidence.
     for (const scene of betweenEpisodes || withStepProgress ? [previous, current] : [previous]) {
       const input = whiteboardEvidenceInput(target.stageId, scene.id, scenes, runtimeSha256)!;
@@ -703,7 +708,7 @@ describe('WB-DL01 signed Staff Preview scene checkpoint projection', () => {
       validateStage: validateAppStage,
       mutationFence: teachingPackageStageGuardFence(),
     });
-    const doc = makeDocument(target.stageId, 'Native Staff Preview', scenes);
+    const doc = makeDocument(target.stageId, 'Native Staff Preview', scenes, outline);
     await store.saveDocument({ ...doc, stage: { ...doc.stage, teachingMode: 'whiteboard' } });
     await insertVersion(pool as never, {
       id: target.versionId,
@@ -942,6 +947,168 @@ describe('WB-DL01 signed Staff Preview scene checkpoint projection', () => {
       kafuo.nativeStepCheckpoint = invalid;
       const withheld = await readScene(target, 'current', cookie, caps);
       expect(await withheld.json()).toMatchObject({ content: WHITEBOARD_EPISODE_LEARNER_REFUSAL });
+    }
+  });
+
+  it('WB-DL01 delivers only approved exact rasters in the signed prefix and protects the raw paths', async () => {
+    const classroomsDir = await realpath(await mkdtemp(join(tmpdir(), 'dl01-native-rasters-')));
+    try {
+      vi.stubEnv('OPENMAIC_CLASSROOMS_DIR', classroomsDir);
+      vi.stubEnv('ACCESS_CODE', '');
+      vi.stubEnv(gate, 'true');
+      const png = Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+NMd4AAAAASUVORK5CYII=',
+        'base64',
+      );
+      const originalBytes = new Uint8Array(png.buffer, png.byteOffset, png.byteLength);
+      const makeFigure = (number: number, sourceUnit = 'u-source') => {
+        const bytes = new Uint8Array(originalBytes.length + (number === 1 ? 0 : 1));
+        bytes.set(originalBytes);
+        if (number !== 1) bytes[originalBytes.length] = number;
+        const sha256 = createHash('sha256').update(bytes).digest('hex');
+        const file = `src_${number}_${sha256.slice(0, 8)}.png`;
+        return {
+          bytes,
+          file,
+          source: {
+            id: `src-${number}`,
+            servingPath: `/api/classroom-media/${target.stageId}/media/${file}`,
+            sha256,
+            mimeType: 'image/png',
+            pageNumber: 1,
+            contentResourceId: 'source-book',
+            contentRevisionId: 'book-revision-1',
+            sourceContentUnitIds: [sourceUnit],
+          },
+        };
+      };
+      const allowed = makeFigure(1);
+      const unresolved = makeFigure(2);
+      const mismatch = makeFigure(3);
+      const unrelated = makeFigure(4, 'u-unrelated');
+      const later = makeFigure(5);
+      const figures = [allowed, unresolved, mismatch, unrelated, later];
+      const storedMedia = join(classroomsDir, target.stageId, 'media');
+      await mkdir(storedMedia, { recursive: true });
+      for (const { file, bytes } of figures) {
+        await writeFile(join(storedMedia, file), file === mismatch.file ? originalBytes : bytes);
+      }
+      const legacyMedia = join(classroomsDir, PINNED.stageId, 'media');
+      await mkdir(legacyMedia, { recursive: true });
+      await writeFile(join(legacyMedia, allowed.file), originalBytes);
+      const { getVerdictStore } = await import('@/lib/server/visual-compliance');
+      const { resolveMoeBrandProfile } =
+        await import('@/lib/server/visual-compliance/brand-profile');
+      const store = await getVerdictStore();
+      for (const { source } of figures) {
+        await store.put({
+          profileId: resolveMoeBrandProfile().id,
+          checksum: source.sha256,
+          verdict: source === unresolved.source ? 'unresolved' : 'approved',
+          reasons: [],
+          method: 'operator',
+          screenedAt: 1,
+        });
+      }
+      const outline: AppDocumentOutline = {
+        requirement: 'Signed textbook figure checkout',
+        generationComplete: true,
+        createdAt: 1,
+        updatedAt: 1,
+        outlines: [
+          {
+            id: 'current',
+            type: 'whiteboard-episode',
+            order: 2,
+            title: 'Planned book figures',
+            description: 'Only the cited book unit may supply images',
+            keyPoints: [],
+            sourceFigureIds: figures.map(({ source }) => source.id),
+            sourceContentUnitIds: ['u-source'],
+          },
+        ],
+        sourceVisuals: figures.map(({ source }) => source),
+      };
+      const { cookie, caps, stageRevision, current } = await nativeFixture(
+        undefined,
+        true,
+        (scene) => {
+          scene.sourceContentUnitIds = ['u-source'];
+          const [first, second] = scene.content.program.steps;
+          const rasterOp = ({ source }: typeof allowed) => ({
+            op: 'image' as const,
+            id: `image-${source.id}`,
+            x: 20,
+            y: 70,
+            w: 100,
+            h: 40,
+            src: source.servingPath,
+          });
+          first.ops.push(...figures.slice(0, -1).map(rasterOp));
+          second.ops.push(rasterOp(later));
+        },
+        false,
+        outline,
+      );
+      await acceptNarrationStep(current, stageRevision, 'step-current');
+      const expectedRaster = {
+        ref: allowed.source.id,
+        mime: 'image/png',
+        sha256: allowed.source.sha256,
+        base64: png.toString('base64'),
+      };
+      const expectedImage = expect.objectContaining({
+        op: 'image',
+        id: 'image-src-1',
+        src: 'src-1',
+      });
+      const signedScene = await readScene(target, current.id, cookie, caps);
+      expect(signedScene.status).toBe(200);
+      expect(signedScene.headers.get('cache-control')).toBe('private, no-store');
+      const text = await signedScene.text();
+      const content = JSON.parse(text).content;
+      expect(content.rasters).toEqual([expectedRaster]);
+      expect(content.program.steps).toHaveLength(1);
+      expect(
+        content.program.steps[0].ops.filter(({ op }: { op: string }) => op === 'image'),
+      ).toEqual([expectedImage]);
+      for (const figure of figures) expect(text).not.toContain(figure.source.servingPath);
+      for (const figure of figures.slice(1)) expect(text).not.toContain(figure.source.sha256);
+      const full = await readDocument(target, cookie, caps);
+      expect(full.headers.get('cache-control')).toBe('private, no-store');
+      expect(
+        (await full.json()).scenes.find(({ id }: { id: string }) => id === current.id).content,
+      ).toEqual(content);
+
+      const withoutRuntime = await readScene(target, current.id, cookie, SCENE_TODAY);
+      expect((await withoutRuntime.json()).content).toEqual(WHITEBOARD_EPISODE_LEARNER_REFUSAL);
+      expect((await fetchNarration(allowed.source.servingPath, '', null)).status).toBe(404);
+      expect((await fetchNarration(later.source.servingPath, cookie, null)).status).toBe(404);
+      const author = grantCookie(mintAuthoringGrant(target));
+      const authorizedRaw = await fetchNarration(allowed.source.servingPath, author, null);
+      expect(authorizedRaw.status).toBe(200);
+      expect(authorizedRaw.headers.get('cache-control')).toBe('private, no-store');
+      expect(Buffer.from(await authorizedRaw.arrayBuffer())).toEqual(png);
+      const legacy = await fetchNarration(
+        `/api/classroom-media/${PINNED.stageId}/media/${allowed.file}`,
+        '',
+        null,
+      );
+      expect(legacy.status).toBe(200);
+      expect(legacy.headers.get('cache-control')).toContain('public');
+
+      await acceptNarrationStep(current, stageRevision, 'step-current-next');
+      const advanced = await readScene(target, current.id, cookie, caps);
+      expect(
+        (await advanced.json()).content.rasters.map(({ ref }: { ref: string }) => ref),
+      ).toEqual(['src-1', 'src-5']);
+      kafuo.answer = { allowed: false, reason: 'staff_preview_only' };
+      const revoked = await readScene(target, current.id, cookie, caps);
+      expect(revoked.status).toBe(404);
+      expect(await revoked.text()).not.toContain(expectedRaster.base64);
+      expect((await fetchNarration(allowed.source.servingPath, cookie, null)).status).toBe(404);
+    } finally {
+      await rm(classroomsDir, { recursive: true, force: true });
     }
   });
 

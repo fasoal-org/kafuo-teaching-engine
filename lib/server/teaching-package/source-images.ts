@@ -29,8 +29,16 @@ const MIME_TO_EXTENSION: Record<string, string> = {
   'image/gif': 'gif',
 };
 
+export function isMaterializedSourceRasterPath(segments: readonly string[]): boolean {
+  return (
+    segments.length === 2 &&
+    segments[0] === 'media' &&
+    /^src_\d+_[0-9a-f]{8}\.(?:png|jpg|webp)$/i.test(segments[1] ?? '')
+  );
+}
+
 /** Magic-byte signatures; the declared MIME must match the actual bytes. */
-function detectImageMime(bytes: Buffer): string | null {
+export function detectImageMime(bytes: Buffer): string | null {
   if (bytes.length < 12) return null;
   if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
     return 'image/png';

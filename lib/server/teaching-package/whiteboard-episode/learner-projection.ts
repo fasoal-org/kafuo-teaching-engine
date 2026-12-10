@@ -29,6 +29,8 @@ interface WhiteboardLearnerProjectionOptions {
   readonly acceptedRuntimeDigests: readonly string[];
   /** The exact scene source references that passed the authorized compliance read. */
   readonly allowedImageRefs: ReadonlySet<string>;
+  /** Wire references for source paths. The caller owns the corresponding verified bytes. */
+  readonly imageRefs?: ReadonlyMap<string, string>;
   /** Object IDs already disclosed by an earlier authorized board prefix, if supplied. */
   readonly predecessorObjectIds?: ReadonlySet<string>;
 }
@@ -45,10 +47,16 @@ function learnerOp(
   op: WhiteboardOp,
   disclosed: Set<string>,
   allowedImageRefs: ReadonlySet<string>,
+  imageRefs?: ReadonlyMap<string, string>,
 ): WhiteboardOp | undefined {
-  if (op.op === 'image' && !allowedImageRefs.has(op.src)) {
-    disclosed.delete(op.id);
-    return undefined;
+  if (op.op === 'image') {
+    const ref = imageRefs?.get(op.src) ?? (allowedImageRefs.has(op.src) ? op.src : undefined);
+    if (!ref) {
+      disclosed.delete(op.id);
+      return undefined;
+    }
+    disclosed.add(op.id);
+    return { ...op, src: ref };
   }
   if (op.op === 'transform' && !disclosed.has(op.target)) return undefined;
   if ((op.op === 'spotlight' || op.op === 'laser') && !disclosed.has(op.target)) return undefined;
@@ -111,7 +119,7 @@ export function projectWhiteboardEpisodeForLearner(
     say: step.say,
     sentences: step.sentences.map(({ id, text }) => ({ id, text })),
     ops: step.ops.flatMap((op, sourceIndex) => {
-      const projected = learnerOp(op, disclosed, options.allowedImageRefs);
+      const projected = learnerOp(op, disclosed, options.allowedImageRefs, options.imageRefs);
       if (!projected) return [];
       if (index === count - 1) sourceStepOpIndices.push(sourceIndex);
       return projected;
@@ -141,6 +149,7 @@ interface ScopedSceneProjectionOptions {
   readonly currentPosition?: WhiteboardLearnerPosition;
   readonly capabilities: ReadonlySet<string>;
   readonly runtimeDigestFor: (sceneId: string) => string | null;
+  readonly imageRefsFor?: (sceneId: string) => ReadonlyMap<string, string> | undefined;
 }
 
 function orderedScenes(stageId: string, values: readonly unknown[]) {
@@ -270,8 +279,8 @@ export function authorizedWhiteboardSceneProjections(
       position,
       capabilities: options.capabilities,
       acceptedRuntimeDigests: [runtimeDigest],
-      // The authorized native raster source mapping is separate from scene-v1.
       allowedImageRefs: new Set(),
+      imageRefs: options.imageRefsFor?.(delivered.id),
     });
     if ('episode' in projected) {
       const { program } = projected.episode;

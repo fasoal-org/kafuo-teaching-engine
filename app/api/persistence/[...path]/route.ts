@@ -132,6 +132,10 @@ import {
 } from '@/lib/server/teaching-package/whiteboard-episode/learner-projection';
 import { deriveNativeEpisodeProgressMetadata } from '@/lib/server/teaching-package/whiteboard-episode/progress-metadata';
 import {
+  readLearnerRasters,
+  type WhiteboardLearnerRaster,
+} from '@/lib/server/teaching-package/whiteboard-episode/learner-rasters';
+import {
   authorizedWhiteboardPdfExport,
   authorizedWhiteboardStateExport,
 } from '@/lib/server/teaching-package/whiteboard-episode/export';
@@ -1307,6 +1311,7 @@ async function staffPreviewWhiteboardDelivery(
 ): Promise<
   | {
       programs: ReturnType<typeof authorizedWhiteboardSceneProjections>;
+      rasters?: ReadonlyMap<string, readonly WhiteboardLearnerRaster[]>;
       narration?: AuthorizedWhiteboardNarration;
       state?: ReturnType<typeof authorizedWhiteboardStateExport>;
       pdf?: ReturnType<typeof authorizedWhiteboardPdfExport>;
@@ -1389,28 +1394,63 @@ async function staffPreviewWhiteboardDelivery(
     const projectionBody = whiteboardExport
       ? { scenes: scenes.map((scene) => (scene.id === body.id ? body : scene)) }
       : body;
-    const programs = authorizedWhiteboardSceneProjections(
+    const projection = {
+      stageId: grant.stageId,
+      versionId: version.id,
+      checkpoint,
+      scenes,
+      heldSceneIds,
+      currentPosition: currentProof?.position,
+      capabilities,
+      runtimeDigestFor: (sceneId: string) => {
+        const scene = byId.get(sceneId);
+        return scene && currentWhiteboardRenderedEvidence(grant.stageId, scene, scenes, runtime)
+          ? runtime
+          : null;
+      },
+    };
+    const rememberIndices = (indices: readonly number[]) => {
+      sourceStepOpIndices = indices;
+    };
+    let programs = authorizedWhiteboardSceneProjections(
       projectionBody,
-      {
-        stageId: grant.stageId,
-        versionId: version.id,
-        checkpoint,
-        scenes,
-        heldSceneIds,
-        currentPosition: currentProof?.position,
-        capabilities,
-        runtimeDigestFor: (sceneId) => {
-          const scene = byId.get(sceneId);
-          return scene && currentWhiteboardRenderedEvidence(grant.stageId, scene, scenes, runtime)
-            ? runtime
-            : null;
-        },
-      },
-      (indices) => {
-        sourceStepOpIndices = indices;
-      },
+      projection,
+      rememberIndices,
     );
-    if (!currentScene || !currentProof) return { programs };
+    const rasters = new Map<string, readonly WhiteboardLearnerRaster[]>();
+    if (!whiteboardExport && programs.size) {
+      const sources = await readLearnerRasters(pool, grant.stageId, runtime, scenes, programs);
+      if (
+        sources.size &&
+        (await readStageFreshnessManifest(grant.stageId, pool)).rev === freshness.rev
+      ) {
+        sourceStepOpIndices = undefined;
+        programs = authorizedWhiteboardSceneProjections(
+          projectionBody,
+          {
+            ...projection,
+            imageRefsFor: (sceneId) =>
+              new Map(
+                [...(sources.get(sceneId) ?? [])].map(([path, raster]) => [path, raster.ref]),
+              ),
+          },
+          rememberIndices,
+        );
+        for (const [sceneId, program] of programs) {
+          const used = new Set(
+            program.steps.flatMap(({ ops }) =>
+              ops.flatMap((op) => (op.op === 'image' ? [op.src] : [])),
+            ),
+          );
+          const assets = [...(sources.get(sceneId)?.values() ?? [])].filter(({ ref }) =>
+            used.has(ref),
+          );
+          if (assets.length) rasters.set(sceneId, assets);
+        }
+      }
+    }
+    const delivery = { programs, ...(rasters.size ? { rasters } : {}) };
+    if (!currentScene || !currentProof) return delivery;
     const program = programs.get(currentScene.id);
 
     if (whiteboardExport) {
@@ -1431,12 +1471,12 @@ async function staffPreviewWhiteboardDelivery(
     }
 
     const stepId = currentProof.position.lastVisibleStepId;
-    if (program?.steps.at(-1)?.id !== stepId || !sourceStepOpIndices) return { programs };
+    if (program?.steps.at(-1)?.id !== stepId || !sourceStepOpIndices) return delivery;
 
     try {
       const playback = stepNarrationPlaybackFor(currentScene, stepId, sourceStepOpIndices);
       if (!playback || !(await prepareStepNarration(grant.stageId, playback.plan))) {
-        return { programs };
+        return delivery;
       }
       const { plan, timeline } = playback;
       const audioUrl = signNativeStepAudio(
@@ -1449,9 +1489,9 @@ async function staffPreviewWhiteboardDelivery(
         },
         plan.fileName,
       );
-      if (!audioUrl) return { programs };
+      if (!audioUrl) return delivery;
       return {
-        programs,
+        ...delivery,
         narration: {
           stageId: grant.stageId,
           sceneId: currentScene.id,
@@ -1467,12 +1507,33 @@ async function staffPreviewWhiteboardDelivery(
       };
     } catch {
       // The approved board remains available when its audio cannot be issued.
-      return { programs };
+      return delivery;
     }
   } catch {
     // An unavailable checkpoint, revision, or pinned runtime leaves WB-C04 in force.
     return undefined;
   }
+}
+
+function withWhiteboardRasters(
+  body: unknown,
+  rasters: ReadonlyMap<string, readonly WhiteboardLearnerRaster[]>,
+): unknown {
+  if (!isRecord(body)) return body;
+  function attach(scene: unknown): unknown {
+    if (
+      !isRecord(scene) ||
+      scene.type !== 'whiteboard-episode' ||
+      typeof scene.id !== 'string' ||
+      !isRecord(scene.content) ||
+      scene.content.type !== 'whiteboard-episode' ||
+      !isRecord(scene.content.program)
+    )
+      return scene;
+    const assets = rasters.get(scene.id);
+    return assets ? { ...scene, content: { ...scene.content, rasters: assets } } : scene;
+  }
+  return Array.isArray(body.scenes) ? { ...body, scenes: body.scenes.map(attach) } : attach(body);
 }
 
 /** Attach only to the same projected scene in the two persistence GET shapes. */
@@ -1650,6 +1711,9 @@ async function withLearnerDelivery(
   if (whiteboardDelivery?.narration) {
     overlaid = withWhiteboardStepNarration(overlaid, whiteboardDelivery.narration);
   }
+  if (whiteboardDelivery?.rasters) {
+    overlaid = withWhiteboardRasters(overlaid, whiteboardDelivery.rasters);
+  }
   // Expandable whiteboard (plan §4.10, §4.14): the decision that kept the board also names
   // the session's player runtime, on this same response. Set only here, on a projected 2xx
   // body: a refusal, a hold that could not be computed and every other read carry no such
@@ -1661,6 +1725,7 @@ async function withLearnerDelivery(
   const headers = new Headers(response.headers);
   headers.delete('content-length');
   headers.delete('etag');
+  if (whiteboardDelivery?.rasters) headers.set('cache-control', 'private, no-store');
   setLectureBoardRuntime(headers, boardRead);
   return new Response(JSON.stringify(overlaid), { status: response.status, headers });
 }

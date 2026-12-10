@@ -33,6 +33,7 @@ import { holdsLessonEditorGrant } from '@/lib/server/teaching-package/editor-gra
 import { isDevelopmentTeachingModel } from '@/lib/server/teaching-package/book-coverage';
 import { isStaffPreviewGrant } from '@/lib/server/teaching-package/learner-audience';
 import { readStageScenesOn } from '@/lib/server/teaching-package/package-review-freshness';
+import { isMaterializedSourceRasterPath } from '@/lib/server/teaching-package/source-images';
 import { isMarkedNativeNarrationStage } from '@/lib/server/teaching-package/protected-stage-marker';
 import { deriveNativeEpisodeProgressMetadata } from '@/lib/server/teaching-package/whiteboard-episode/progress-metadata';
 import {
@@ -417,8 +418,19 @@ export async function GET(
     return refuse(503, 'Media temporarily unavailable; retry', 5);
   }
   if (comparisonAccess === 'refused') return refuse(404, 'Not found');
-  const canReadNativeNarration = async () =>
+  const canReadNativeMedia = async () =>
     comparisonAccess !== 'ordinary' || (await holdsLessonEditorGrant(req.headers, classroomId));
+
+  const normalizedSegments = path.normalize(joined).split(path.sep);
+  let nativeRaster = false;
+  if (isMaterializedSourceRasterPath(normalizedSegments)) {
+    try {
+      nativeRaster = await requiresNativeNarrationMediaGuard(classroomId);
+      if (nativeRaster && !(await canReadNativeMedia())) return refuse(404, 'Not found');
+    } catch {
+      return refuse(503, 'Media temporarily unavailable; retry', 5);
+    }
+  }
 
   const signed = readClassroomMediaSignature({
     classroomId,
@@ -439,7 +451,7 @@ export async function GET(
     } catch {
       return refuse(503, 'Media temporarily unavailable; retry', 5);
     }
-    if (nativeNarration && !(await canReadNativeNarration())) {
+    if (nativeNarration && !(await canReadNativeMedia())) {
       return refuse(404, 'Not found');
     }
   }
@@ -495,7 +507,13 @@ export async function GET(
   // ACCESS_CODE gate: a read needs the browser's access cookie (admins) or a
   // link signed at learner delivery (the mobile player, which sends no
   // credential). Without ACCESS_CODE the read stays open, as before.
-  if (accessCode && !nativeNarration && !protectedFile && comparisonAccess === 'ordinary') {
+  if (
+    accessCode &&
+    !nativeNarration &&
+    !nativeRaster &&
+    !protectedFile &&
+    comparisonAccess === 'ordinary'
+  ) {
     let access = readGatedClassroomMediaAccess({
       accessCode,
       accessCookie,
@@ -552,8 +570,21 @@ export async function GET(
       } catch {
         return refuse(503, 'Media temporarily unavailable; retry', 5);
       }
-      if (nativeNarration && !(await canReadNativeNarration())) {
+      if (nativeNarration && !(await canReadNativeMedia())) {
         return refuse(404, 'Not found');
+      }
+    }
+
+    // An alias inside this Stage may resolve to a protected source image even when its own
+    // requested name did not have the source-image form.
+    if (subDir === 'media' && !nativeRaster && realPath !== filePath) {
+      try {
+        if (isMaterializedSourceRasterPath(path.relative(resolvedBase, realPath).split(path.sep))) {
+          nativeRaster = await requiresNativeNarrationMediaGuard(classroomId);
+          if (nativeRaster && !(await canReadNativeMedia())) return refuse(404, 'Not found');
+        }
+      } catch {
+        return refuse(503, 'Media temporarily unavailable; retry', 5);
       }
     }
 
@@ -565,7 +596,7 @@ export async function GET(
     // grant for this Stage (an editor remediating it), and then never with the
     // public, immutable cache header.
     let cacheHeaders: Record<string, string> =
-      nativeNarration || protectedFile || comparisonAccess !== 'ordinary'
+      nativeNarration || nativeRaster || protectedFile || comparisonAccess !== 'ordinary'
         ? { 'Cache-Control': 'private, no-store' }
         : accessCode
           ? GATED_CACHE_HEADERS

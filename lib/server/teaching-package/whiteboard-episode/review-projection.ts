@@ -108,7 +108,7 @@ function digest(value: unknown): string {
   return createHash('sha256').update(canonicalJson(value)).digest('hex');
 }
 
-function approvedFigures(
+export function approvedWhiteboardSourceFigures(
   scene: AppScene,
   context: WhiteboardAcademicReviewContext | undefined,
 ): SourceVisualManifestEntry[] {
@@ -247,14 +247,14 @@ export function whiteboardAcademicProjection(
       continue;
     predecessors.set(earlier.content.program.episodeId, earlier.content);
     foldWhiteboardWriterBoard(board, earlier.content.program);
-    for (const figure of approvedFigures(earlier, scope))
+    for (const figure of approvedWhiteboardSourceFigures(earlier, scope))
       knownFigures.set(figure.servingPath, figure);
   }
   const rawReads = JSON.parse(boardEvidence(content, board)) as unknown[];
   const materialReads = rawReads.flatMap((read, operationIndex) =>
     read === null ? [] : [{ operationIndex, reads: reviewedBoardReference(read, knownFigures) }],
   );
-  const ownFigures = approvedFigures(scene, scope);
+  const ownFigures = approvedWhiteboardSourceFigures(scene, scope);
   const ownFigureRefs = new Map(ownFigures.map((figure) => [figure.servingPath, figure]));
   const plan = scope?.outline?.outlines.find(
     (entry) => entry.id === scene.outlineId && entry.type === 'whiteboard-episode',
