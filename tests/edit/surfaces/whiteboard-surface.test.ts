@@ -608,6 +608,49 @@ describe('registered whiteboard visual Save', () => {
     }, false);
   });
 
+  it('saves a Camera retarget from the sequence panel and reads the accepted revision', async () => {
+    vi.stubGlobal('Blob', Blob);
+    vi.stubGlobal('crypto', webcrypto);
+    const source = orderSaveScene(native, 'target', 'references');
+    resetSource(source);
+    serverScene = source;
+    await withDraft(async ({ container, button, save }) => {
+      await vi.waitFor(() =>
+        expect(container.textContent).toContain(en.edit.whiteboard.timeline.mediaWindow),
+      );
+      const operation = [...container.querySelectorAll('label')]
+        .find(({ textContent }) => textContent?.startsWith(en.edit.whiteboard.timeline.operation))
+        ?.querySelector('select');
+      expect(operation).toBeInstanceOf(HTMLSelectElement);
+      const reference = source.content.program.steps[0]!.ops.findIndex(({ op }) => op === 'refer');
+      await act(async () => {
+        operation!.value = String(reference);
+        operation!.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+      const target = container.querySelector<HTMLSelectElement>('select[name="target"]')!;
+      expect(target.value).toBe('order-left');
+      target.value = 'order-right';
+      await act(async () => button(en.edit.whiteboard.timeline.applyCameraTarget).click());
+      expect(button(en.edit.whiteboard.saveVisual.action).disabled).toBe(false);
+
+      await save();
+      await act(async () =>
+        vi.waitFor(() =>
+          expect(fixture.replaceScene).toHaveBeenCalledWith('stage', serverScene, revision + 1),
+        ),
+      );
+
+      expect(serverScene.content.program.steps[0]?.ops[reference]).toEqual({
+        op: 'refer',
+        ids: ['order-right'],
+      });
+      expect(serverScene.actions).toEqual(source.actions);
+      expect(edit().history?.present).toEqual(serverScene.content);
+      expect(sceneRev('stage', native.id)).toBe(revision + 1);
+      expect(fetchSpy.mock.calls.filter(([, init]) => init?.method === 'PUT')).toHaveLength(1);
+    }, false);
+  });
+
   it('saves narration from the registered editor and adopts the confirmed revision', async () => {
     const source = orderSaveScene(native);
     resetSource(source);

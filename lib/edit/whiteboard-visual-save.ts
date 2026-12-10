@@ -3,6 +3,10 @@ import { HttpDocumentStore, HttpDocumentStoreError } from '@openmaic/storage';
 import { isEqual } from 'lodash';
 
 import {
+  verifyWhiteboardCameraTarget,
+  whiteboardCameraTargetDelta,
+} from '@/components/edit/surfaces/whiteboard/timeline/durable-camera-target';
+import {
   verifyWhiteboardCueRetime,
   whiteboardCueRetimeDelta,
 } from '@/components/edit/surfaces/whiteboard/timeline/durable-cue-retime';
@@ -143,7 +147,11 @@ export async function commitWhiteboardDraft(
     mode.kind === 'save-sequence' && !retime
       ? whiteboardAdjacentOrderDelta(source.content, mode.draft)
       : null;
-  if (mode.kind === 'save-sequence' && !retime && !order) return { kind: 'unsupported' };
+  const camera =
+    mode.kind === 'save-sequence' && !retime && !order
+      ? whiteboardCameraTargetDelta(source.content, mode.draft)
+      : null;
+  if (mode.kind === 'save-sequence' && !retime && !order && !camera) return { kind: 'unsupported' };
   if (
     isStageEditingLocked(stageId) ||
     isStageWritesHeld(stageId) ||
@@ -179,13 +187,15 @@ export async function commitWhiteboardDraft(
       const predecessors = episodes(scenes.slice(0, at));
       const timing = retime
         ? await verifyWhiteboardCueRetime(source, mode.draft, retime, predecessors)
-        : await verifyWhiteboardAdjacentOrder(
-            source,
-            mode.draft,
-            order!,
-            predecessors,
-            episodes(scenes.slice(at + 1)),
-          );
+        : camera
+          ? await verifyWhiteboardCameraTarget(source, mode.draft, camera, predecessors)
+          : await verifyWhiteboardAdjacentOrder(
+              source,
+              mode.draft,
+              order!,
+              predecessors,
+              episodes(scenes.slice(at + 1)),
+            );
       if (!live()) return { kind: 'inactive' };
       if (!timing) return { kind: 'unsupported' };
     }

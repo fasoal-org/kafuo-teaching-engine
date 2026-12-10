@@ -9,6 +9,7 @@ import {
   type WhiteboardSaveOutcome,
 } from '@/lib/edit/whiteboard-visual-save';
 import { useI18n } from '@/lib/hooks/use-i18n';
+import { whiteboardCameraTargetDelta } from './timeline/durable-camera-target';
 import { whiteboardAdjacentOrderDelta } from './timeline/durable-order';
 import { whiteboardCueRetimeDelta } from './timeline/durable-cue-retime';
 import type { WhiteboardEditScene } from './whiteboard-edit-properties';
@@ -43,7 +44,13 @@ export function WhiteboardVisualSaveControls({
   const retime = delta.kind !== 'visual' && whiteboardCueRetimeDelta(source.content, draft);
   const order =
     delta.kind !== 'visual' && !retime && whiteboardAdjacentOrderDelta(source.content, draft);
-  const changed = delta.kind === 'visual' ? delta.changes.length > 0 : Boolean(retime || order);
+  const camera =
+    delta.kind !== 'visual' &&
+    !retime &&
+    !order &&
+    whiteboardCameraTargetDelta(source.content, draft);
+  const sequenceChanged = Boolean(retime || order || camera);
+  const changed = delta.kind === 'visual' ? delta.changes.length > 0 : sequenceChanged;
   const first = source.actions?.[0];
   const measuredSentences = new Set(
     first?.type === 'speech' && !first.audioInvalidated
@@ -70,7 +77,7 @@ export function WhiteboardVisualSaveControls({
       ? status
       : needsReload
         ? 'stale'
-        : delta.kind !== 'visual' && !retime && !order
+        : delta.kind !== 'visual' && !sequenceChanged
           ? 'unsupported'
           : status === 'saved' && changed
             ? undefined
@@ -136,7 +143,7 @@ export function WhiteboardVisualSaveControls({
           type="button"
           className={actionClass}
           disabled={locked || busy || needsReload || !changed}
-          onClick={() => void run({ kind: retime || order ? 'save-sequence' : 'save', draft })}
+          onClick={() => void run({ kind: sequenceChanged ? 'save-sequence' : 'save', draft })}
         >
           {t(
             retime
