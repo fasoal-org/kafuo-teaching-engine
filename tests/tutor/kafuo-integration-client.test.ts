@@ -387,6 +387,51 @@ describe('signed native advance', () => {
       );
     }
   });
+
+  it('G2-11 accepts same-version timer responses only for the exact auto pause', async () => {
+    const waiting = {
+      ...checkpoint,
+      nativeEpisode: {
+        ...checkpoint.nativeEpisode,
+        lastVisibleStepId: null,
+        lastVisibleSentenceId: null,
+        activeHoldActionId: 'pause-1',
+        cursorVersion: request.expectedVersion,
+        activePauseResume: 'auto',
+        autoPauseRemainingMs: 750,
+      },
+    };
+    const arrive = { ...request, activeHoldActionId: 'pause-1', autoPause: 'arrive' as const };
+    const api = stub(() => json(200, { checkpoint: waiting }));
+    await expect(client(api.fetchImpl).advanceLearnerNativeEpisode(arrive)).resolves.toEqual(
+      waiting,
+    );
+    expect(JSON.parse(String(api.captured[0]!.init.body))).toEqual(arrive);
+    await expect(
+      client(api.fetchImpl).advanceLearnerNativeEpisode({ ...arrive, autoPause: 'resume' }),
+    ).resolves.toEqual(waiting);
+    await expect(
+      client(api.fetchImpl).advanceLearnerNativeEpisode({ ...arrive, activeHoldActionId: 'other' }),
+    ).rejects.toBeInstanceOf(KafuoIntegrationError);
+    const invalid = stub(() =>
+      json(200, {
+        checkpoint: {
+          ...waiting,
+          nativeEpisode: { ...waiting.nativeEpisode, autoPauseRemainingMs: -1 },
+        },
+      }),
+    );
+    await expect(
+      client(invalid.fetchImpl).advanceLearnerNativeEpisode(arrive),
+    ).rejects.toBeInstanceOf(KafuoIntegrationError);
+    const released = stub(() => json(200, { checkpoint }));
+    await expect(
+      client(released.fetchImpl).advanceLearnerNativeEpisode(arrive),
+    ).rejects.toBeInstanceOf(KafuoIntegrationError);
+    await expect(
+      client(released.fetchImpl).advanceLearnerNativeEpisode({ ...arrive, autoPause: 'resume' }),
+    ).resolves.toEqual(checkpoint);
+  });
 });
 
 describe('learner-access scene checkpoint', () => {

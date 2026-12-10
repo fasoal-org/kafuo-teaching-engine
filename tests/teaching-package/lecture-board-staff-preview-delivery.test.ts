@@ -882,6 +882,87 @@ describe('WB-DL01 signed Staff Preview scene checkpoint projection', () => {
     return GET(request, { params: Promise.resolve({ classroomId: classroomId!, path }) });
   }
 
+  it('G2-11 returns only exact pause controls before the first sentence', async () => {
+    vi.stubEnv(gate, 'true');
+    const { cookie, caps, current, stageRevision } = await nativeFixture(
+      undefined,
+      true,
+      (scene) => {
+        scene.actions = [
+          {
+            id: 'lead-pause',
+            type: 'pause',
+            purpose: 'thinking',
+            resume: 'auto',
+            durationMs: 1000,
+          },
+          measuredStepRun('leading-run', firstSentence, laterSentence).action,
+        ];
+      },
+    );
+    const base = await acceptNarrationStep(current, stageRevision, 'step-current');
+    const { deriveNativeEpisodeProgressMetadata } =
+      await import('@/lib/server/teaching-package/whiteboard-episode/progress-metadata');
+    expect(
+      deriveNativeEpisodeProgressMetadata(current, {
+        stageId: target.stageId,
+        stageRevision,
+        submittedStageRevision: stageRevision,
+      })?.sentenceHolds,
+    ).toEqual([
+      {
+        actionId: 'lead-pause',
+        kind: 'pause',
+        afterSentenceId: null,
+        resume: 'auto',
+        durationMs: 1000,
+      },
+    ]);
+    const checkpoint: LearnerNativeSentenceCheckpoint = {
+      ...base,
+      kind: 'native-step-v2',
+      nativeEpisode: {
+        ...base.nativeEpisode,
+        lastVisibleStepId: null,
+        lastVisibleSentenceId: null,
+        activeHoldActionId: 'lead-pause',
+        activePauseResume: 'auto',
+        autoPauseRemainingMs: null,
+        cursorVersion: 2,
+      },
+    };
+    kafuo.nativeStepCheckpoint = checkpoint;
+    const declared = `${caps},${WHITEBOARD_SENTENCE_HOLD_CAPABILITY}`;
+    const held = await readScene(target, current.id, cookie, declared);
+    expect(held.status).toBe(200);
+    expect(held.headers.get('cache-control')).toBe('private, no-store');
+    expect((await held.json()).content).toEqual({
+      ...WHITEBOARD_EPISODE_LEARNER_REFUSAL,
+      pauseHold: {
+        versionId: target.versionId,
+        cursorVersion: 2,
+        autoPauseRemainingMs: null,
+        action: { id: 'lead-pause', type: 'pause', purpose: 'thinking', resume: 'auto' },
+      },
+    });
+    const absent = await readScene(target, current.id, cookie, caps);
+    expect((await absent.json()).content).toEqual(WHITEBOARD_EPISODE_LEARNER_REFUSAL);
+    const wrongRuntime = await readScene(
+      target,
+      current.id,
+      cookie,
+      `${WHITEBOARD_EPISODE_CAPABILITY},${WHITEBOARD_SENTENCE_HOLD_CAPABILITY}`,
+    );
+    expect((await wrongRuntime.json()).content).toEqual(WHITEBOARD_EPISODE_LEARNER_REFUSAL);
+    kafuo.nativeStepCheckpoint = {
+      ...checkpoint,
+      nativeEpisode: { ...checkpoint.nativeEpisode, activeHoldActionId: 'wrong' },
+    };
+    expect((await (await readScene(target, current.id, cookie, declared)).json()).content).toEqual(
+      WHITEBOARD_EPISODE_LEARNER_REFUSAL,
+    );
+  });
+
   it.each(['WB-AS01', 'WB-WG02'])('%s projects only the authorized same-step hold and narration', async (feature) => {
     const mediaRoot = await realpath(await mkdtemp(join(tmpdir(), 'as01-sentence-prefix-')));
     try {

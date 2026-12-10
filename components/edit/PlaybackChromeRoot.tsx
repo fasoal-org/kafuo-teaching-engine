@@ -42,6 +42,9 @@ import {
 import {
   createComparisonWhiteboardAudio,
   createSignedStepAudio,
+  requestSignedWhiteboardAdvance,
+  signedWhiteboardPauseReached,
+  startSignedWhiteboardAutoPause,
   useSignedWhiteboardRuntime,
   useSignedWhiteboardStep,
 } from '@/lib/playback/signed-whiteboard-step';
@@ -51,7 +54,6 @@ import type {
   WhiteboardWebRuntimeArtifact,
 } from '@/lib/playback/whiteboard-episode-bridge';
 import type { WhiteboardEvidenceScope } from '@/lib/whiteboard/post-whiteboard-evidence';
-import { WHITEBOARD_SENTENCE_HOLD_CAPABILITY } from '@/lib/delivery/whiteboard-episode-capability';
 import {
   whiteboardHostMessage,
   type WhiteboardBridgeEpisode,
@@ -316,12 +318,11 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
       learnerStageId,
       signedSceneId ? stageLearnerKeyNow : null,
     );
-    const { delivery: signedStep, recheck: recheckSignedStep } = useSignedWhiteboardStep(
-      signedArtifact,
-      learnerStageId,
-      signedSceneId,
-      stageLearnerKeyNow,
-    );
+    const {
+      delivery: signedStep,
+      leadingPause,
+      recheck: recheckSignedStep,
+    } = useSignedWhiteboardStep(signedArtifact, learnerStageId, signedSceneId, stageLearnerKeyNow);
     const comparingEpisode = Boolean(
       comparisonWhiteboard && !learnerDelivery && currentScene?.type === 'whiteboard-episode',
     );
@@ -353,6 +354,79 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
       audioUrl: string;
       sentenceId: string;
     } | null>(null);
+    const [finishedSignedAudio, setFinishedSignedAudio] = useState<string | null>(null);
+    const [paintedSignedSentence, setPaintedSignedSentence] = useState<string | null>(null);
+    const pauseStep =
+      signedStep?.position && signedStep.activeHold?.kind === 'pause'
+        ? signedStep.activeHold
+        : null;
+    const signedPause =
+      leadingPause ??
+      (signedStep?.position && pauseStep
+        ? {
+            stageId: signedStep.scene.stageId,
+            sceneId: signedStep.scene.id,
+            position: signedStep.position,
+            action: pauseStep.action,
+            autoPauseRemainingMs: pauseStep.autoPauseRemainingMs,
+          }
+        : null);
+    const pauseReceipt =
+      pauseStep && signedStep?.position
+        ? JSON.stringify([
+            stageLearnerKeyNow,
+            signedStep.run.audioId,
+            signedStep.position.lastVisibleSentenceId,
+          ])
+        : null;
+    const reachedPause = signedWhiteboardPauseReached(
+      Boolean(leadingPause),
+      pauseReceipt,
+      finishedSignedAudio,
+      paintedSignedSentence,
+    );
+    const visibleSignedPause =
+      signedPause && (reachedPause || signedPause.autoPauseRemainingMs !== null)
+        ? signedPause
+        : null;
+    const shownPause = visibleSignedPause
+      ? { ...visibleSignedPause.action, sceneId: visibleSignedPause.sceneId }
+      : authoredPause;
+    const automaticPause = visibleSignedPause?.action.resume === 'auto' ? visibleSignedPause : null;
+    const automaticPauseKey =
+      automaticPause &&
+      stageLearnerKeyNow &&
+      JSON.stringify([
+        stageLearnerKeyNow,
+        automaticPause.stageId,
+        automaticPause.sceneId,
+        automaticPause.position.versionId,
+        automaticPause.position.cursorVersion,
+        automaticPause.action.id,
+      ]);
+    const latestAutomaticPause = useRef({
+      automaticPause,
+      reachedPause,
+      stageLearnerKeyNow,
+      recheckSignedStep,
+    });
+    latestAutomaticPause.current = {
+      automaticPause,
+      reachedPause,
+      stageLearnerKeyNow,
+      recheckSignedStep,
+    };
+    useEffect(() => {
+      const { automaticPause, reachedPause, stageLearnerKeyNow, recheckSignedStep } =
+        latestAutomaticPause.current;
+      if (automaticPauseKey && automaticPause && stageLearnerKeyNow)
+        return startSignedWhiteboardAutoPause(
+          automaticPause,
+          stageLearnerKeyNow,
+          reachedPause,
+          () => void recheckSignedStep(),
+        );
+    }, [automaticPauseKey]);
     const nativeHold = useRef<{
       actionId: string;
       resume: (options?: { recheck?: boolean }) => void;
@@ -364,31 +438,45 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
       pending: boolean;
     } | null>(null);
     const advanceSignedBoard = async (afterActivity = false) => {
-      const presented = signedStep;
-      if (!presented?.position || !stageLearnerKeyNow || signedAdvance.current?.pending) return;
-      const { stageId, id: sceneId } = presented.scene;
+      const presented = signedStep?.position
+        ? {
+            stageId: signedStep.scene.stageId,
+            sceneId: signedStep.scene.id,
+            position: signedStep.position,
+            actionId: signedStep.activeHold?.action.id ?? null,
+          }
+        : leadingPause
+          ? { ...leadingPause, actionId: leadingPause.action.id }
+          : null;
+      if (!presented || !stageLearnerKeyNow || signedAdvance.current?.pending) return;
+      const { stageId, sceneId } = presented;
       const sameScene = () => {
         const state = useStageStore.getState();
         return state.stage?.id === stageId && state.currentSceneId === sceneId;
       };
-      const fresh = afterActivity ? await recheckSignedStep() : presented;
+      const rechecked = afterActivity ? await recheckSignedStep() : null;
       if (
-        !fresh?.position ||
         !sameScene() ||
-        fresh.scene.stageId !== stageId ||
-        fresh.scene.id !== sceneId ||
-        fresh.position.versionId !== presented.position.versionId ||
-        fresh.position.lastVisibleSentenceId !== presented.position.lastVisibleSentenceId ||
-        (afterActivity && fresh.activeHold)
+        (afterActivity &&
+          (!signedStep?.position ||
+            !rechecked?.position ||
+            rechecked.scene.stageId !== stageId ||
+            rechecked.scene.id !== sceneId ||
+            rechecked.position.versionId !== presented.position.versionId ||
+            rechecked.position.lastVisibleSentenceId !==
+              signedStep.position.lastVisibleSentenceId ||
+            rechecked.activeHold))
       )
         return;
+      const position = afterActivity ? rechecked!.position! : presented.position;
+      const actionId = afterActivity ? null : presented.actionId;
       const partition = JSON.stringify([
         stageLearnerKeyNow,
         stageId,
         sceneId,
-        fresh.position.versionId,
-        fresh.position.cursorVersion,
-        fresh.activeHold?.action.id ?? null,
+        position.versionId,
+        position.cursorVersion,
+        actionId,
       ]);
       if (signedAdvance.current?.pending) return;
       const command =
@@ -398,31 +486,21 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
       signedAdvance.current = command;
       command.pending = true;
       try {
-        const response = await fetch('/api/teaching-packages/learner-native-advance', {
-          method: 'POST',
-          credentials: 'same-origin',
-          cache: 'no-store',
-          redirect: 'error',
-          headers: {
-            'content-type': 'application/json',
-            'x-kafuo-client-capabilities': WHITEBOARD_SENTENCE_HOLD_CAPABILITY,
-          },
-          body: JSON.stringify({
-            stageId,
-            sceneId,
-            learnerKey: stageLearnerKeyNow,
-            versionId: fresh.position.versionId,
-            expectedVersion: fresh.position.cursorVersion,
-            idempotencyKey: command.idempotencyKey,
-            activeHoldActionId: fresh.activeHold?.action.id ?? null,
-          }),
+        const response = await requestSignedWhiteboardAdvance({
+          stageId,
+          sceneId,
+          learnerKey: stageLearnerKeyNow,
+          versionId: position.versionId,
+          expectedVersion: position.cursorVersion,
+          idempotencyKey: command.idempotencyKey,
+          activeHoldActionId: actionId,
         });
         if (!sameScene()) return;
         if (!response.ok) {
           if (response.status === 409) void recheckSignedStep();
           return;
         }
-        if (nativeHold.current?.signedAudioUrl === presented.run.audioId) {
+        if (signedStep && nativeHold.current?.signedAudioUrl === signedStep.run.audioId) {
           const { actionId } = nativeHold.current;
           nativeHold.current = null;
           setActiveActivity((event) => (event?.id === actionId ? null : event));
@@ -2510,17 +2588,25 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
                   : {})}
               />
             )}
-            {mode === 'playback' && !activeActivity && authoredPause && (
+            {mode === 'playback' && !activeActivity && shownPause && (
               <AuthoredPausePanel
-                pause={authoredPause}
-                onContinue={() => {
-                  const hold = nativeHold.current;
-                  if (hold?.actionId === authoredPause.id) hold.resume();
-                  else engineRef.current?.continueAfterPause();
-                }}
+                pause={shownPause}
+                onContinue={
+                  automaticPause
+                    ? undefined
+                    : () => {
+                        if (visibleSignedPause) {
+                          void advanceSignedBoard();
+                          return;
+                        }
+                        const hold = nativeHold.current;
+                        if (hold?.actionId === shownPause.id) hold.resume();
+                        else engineRef.current?.continueAfterPause();
+                      }
+                }
               />
             )}
-            {mode === 'playback' && !activeActivity && !authoredPause && attemptRelease.held && (
+            {mode === 'playback' && !activeActivity && !shownPause && attemptRelease.held && (
               <HeldScenePanel
                 key={`${stageLearnerKeyNow ?? ''}:${attemptRelease.held.activityId}`}
                 held={attemptRelease.held}
@@ -2872,53 +2958,55 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
           onPlayback: (nativeMode) => {
             setEngineMode(nativeMode === 'finished' ? 'idle' : nativeMode);
             setPlaybackCompleted(nativeMode === 'finished');
-            if (signedStep && nativeMode === 'finished' && signedStep.activeHold) {
-              const { action, kind } = signedStep.activeHold;
+            if (pauseReceipt)
+              setFinishedSignedAudio(nativeMode === 'finished' ? pauseReceipt : null);
+            if (
+              signedStep &&
+              nativeMode === 'finished' &&
+              signedStep.activeHold?.kind === 'activity'
+            ) {
+              const { action, widgetInput } = signedStep.activeHold;
               nativeHold.current = {
                 actionId: action.id,
                 signedAudioUrl: signedStep.run.audioId,
-                resume: () => void advanceSignedBoard(kind === 'activity'),
+                resume: () => void advanceSignedBoard(true),
               };
-              if (signedStep.activeHold.kind === 'activity') {
-                const { widgetInput } = signedStep.activeHold;
-                const {
-                  stageId,
-                  id: sceneId,
-                  content: { program },
-                } = signedStep.scene;
-                const input =
-                  widgetInput && signedStep.position
-                    ? bindWidgetInput(
-                        {
-                          stageId,
-                          versionId: signedStep.position.versionId,
-                          sceneId,
-                          episodeId: program.episodeId,
-                          activityId: action.id,
-                          widgetInstanceRef: JSON.stringify([
-                            program.steps.findIndex(({ id }) => id === widgetInput.stepId),
-                            widgetInput.opIndex,
-                          ]),
-                        },
-                        widgetInput,
-                      )
-                    : undefined;
-                setWidgetDraftInput(input);
-                setActiveActivity({
-                  sceneId,
-                  id: action.id,
-                  action: {
-                    ...signedStep.activeHold.action,
-                    ...(widgetInput && {
-                      whiteboardWidgetInput: {
-                        stepId: widgetInput.stepId,
-                        widgetId: widgetInput.widgetId,
+              const {
+                stageId,
+                id: sceneId,
+                content: { program },
+              } = signedStep.scene;
+              const input =
+                widgetInput && signedStep.position
+                  ? bindWidgetInput(
+                      {
+                        stageId,
+                        versionId: signedStep.position.versionId,
+                        sceneId,
+                        episodeId: program.episodeId,
+                        activityId: action.id,
+                        widgetInstanceRef: JSON.stringify([
+                          program.steps.findIndex(({ id }) => id === widgetInput.stepId),
+                          widgetInput.opIndex,
+                        ]),
                       },
-                    }),
-                  },
-                });
-              } else
-                setAuthoredPause({ ...signedStep.activeHold.action, sceneId: signedStep.scene.id });
+                      widgetInput,
+                    )
+                  : undefined;
+              setWidgetDraftInput(input);
+              setActiveActivity({
+                sceneId,
+                id: action.id,
+                action: {
+                  ...signedStep.activeHold.action,
+                  ...(widgetInput && {
+                    whiteboardWidgetInput: {
+                      stepId: widgetInput.stepId,
+                      widgetId: widgetInput.widgetId,
+                    },
+                  }),
+                },
+              });
             } else if (signedStep && nativeMode === 'finished' && !signedStep.position) {
               void recheckSignedStep();
             }
@@ -2963,6 +3051,10 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
               : undefined,
           onObservedSentence: signedStep
             ? (sentenceId) => {
+                if (pauseReceipt)
+                  setPaintedSignedSentence(
+                    sentenceId === signedStep.position?.lastVisibleSentenceId ? pauseReceipt : null,
+                  );
                 visibleWhiteboardSentence.current = sentenceId
                   ? {
                       stageId: signedStep.scene.stageId,

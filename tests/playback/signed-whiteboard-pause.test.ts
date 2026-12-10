@@ -1,0 +1,131 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import {
+  parseLeadingWhiteboardPause,
+  signedWhiteboardPauseReached,
+  startSignedWhiteboardAutoPause,
+  type SignedWhiteboardPause,
+} from '@/lib/playback/signed-whiteboard-step';
+
+vi.mock('@/lib/persistence/grant-session', () => ({
+  readGrantLearnerKeyCookie: () => 'tp:learner',
+}));
+
+const pause: SignedWhiteboardPause = {
+  stageId: 'stage',
+  sceneId: 'scene',
+  position: { versionId: 'version', cursorVersion: 3 },
+  action: { id: 'pause', type: 'pause', purpose: 'thinking', resume: 'auto' },
+  autoPauseRemainingMs: null,
+};
+
+function response(cursorVersion: number, autoPauseRemainingMs: number | null) {
+  return Response.json({
+    checkpoint: {
+      kind: 'native-step-v2',
+      stageId: pause.stageId,
+      currentSceneId: pause.sceneId,
+      versionId: pause.position.versionId,
+      nativeEpisode: {
+        cursorVersion,
+        activeHoldActionId: cursorVersion === 3 ? pause.action.id : null,
+        activePauseResume: cursorVersion === 3 ? 'auto' : undefined,
+        autoPauseRemainingMs,
+      },
+    },
+  });
+}
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+describe('G2-11 protected native pauses', () => {
+  it('needs the exact audio and paint receipts and waits for a newer server cursor', async () => {
+    vi.useFakeTimers();
+    const send = vi
+      .fn()
+      .mockResolvedValueOnce(response(3, 600))
+      .mockResolvedValueOnce(response(3, 200))
+      .mockResolvedValueOnce(response(4, null));
+    vi.stubGlobal('fetch', send);
+    const recheck = vi.fn();
+
+    const reachedWithWrongPaint = signedWhiteboardPauseReached(
+      false,
+      'cursor-3',
+      'cursor-3',
+      'cursor-2',
+    );
+    const stopUnready = startSignedWhiteboardAutoPause(
+      pause,
+      'tp:learner',
+      reachedWithWrongPaint,
+      recheck,
+    );
+    expect(send).not.toHaveBeenCalled();
+    stopUnready();
+    const reached = signedWhiteboardPauseReached(false, 'cursor-3', 'cursor-3', 'cursor-3');
+    const stop = startSignedWhiteboardAutoPause(pause, 'tp:learner', reached, recheck);
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(JSON.parse(send.mock.calls[0]![1].body)).toMatchObject({
+      stageId: 'stage',
+      sceneId: 'scene',
+      learnerKey: 'tp:learner',
+      versionId: 'version',
+      expectedVersion: 3,
+      activeHoldActionId: 'pause',
+      autoPause: 'arrive',
+    });
+    await vi.advanceTimersByTimeAsync(599);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(recheck).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(recheck).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(send).toHaveBeenCalledTimes(3);
+    const commands = send.mock.calls.map(([, init]) => JSON.parse(init.body));
+    expect(commands.map(({ autoPause }) => autoPause)).toEqual(['arrive', 'resume', 'resume']);
+    expect(new Set(commands.map(({ idempotencyKey }) => idempotencyKey)).size).toBe(3);
+    expect(recheck).toHaveBeenCalledTimes(1);
+    stop();
+  });
+
+  it('recognizes a signed leading control with no program or audio and cancels on detach', async () => {
+    vi.useFakeTimers();
+    const send = vi.fn().mockResolvedValueOnce(response(3, 1000));
+    vi.stubGlobal('fetch', send);
+    const content = {
+      type: 'whiteboard-episode',
+      unavailable: 'not_yet_supported',
+      pauseHold: { ...pause.position, action: pause.action, autoPauseRemainingMs: null },
+    };
+    const input = { stageId: 'stage', id: 'scene', type: 'whiteboard-episode', content };
+    const leading = parseLeadingWhiteboardPause(input, 'stage', 'scene');
+    expect(leading).toEqual(pause);
+    expect(parseLeadingWhiteboardPause(input, 'stage', 'different-scene')).toBeNull();
+    expect(
+      parseLeadingWhiteboardPause(
+        { ...input, content: { ...content, narration: {} } },
+        'stage',
+        'scene',
+      ),
+    ).toBeNull();
+    const recheck = vi.fn();
+    const stop = startSignedWhiteboardAutoPause(
+      leading!,
+      'tp:learner',
+      signedWhiteboardPauseReached(true, null, null, null),
+      recheck,
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    expect(send).toHaveBeenCalledTimes(1);
+    stop();
+    await vi.advanceTimersByTimeAsync(1200);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(recheck).not.toHaveBeenCalled();
+  });
+});

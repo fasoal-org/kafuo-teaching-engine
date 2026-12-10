@@ -26,6 +26,7 @@
  * The `fetch` implementation is injectable so tests assert the exact bytes
  * signed and answer canned statuses without a network.
  */
+import { MAX_PAUSE_MS } from '@/lib/choreography/pause';
 import { parseMisconceptionSignal, type MisconceptionSignal } from '@/lib/interaction/adaptation';
 import type { BindableBankQuestion } from '@/lib/server/teaching-package/activity-key-authority';
 import {
@@ -223,6 +224,8 @@ export interface LearnerNativeSentenceCheckpoint extends Omit<
     readonly lastVisibleSentenceId: string | null;
     readonly activeHoldActionId: string | null;
     readonly cursorVersion?: number;
+    readonly activePauseResume?: 'auto' | 'learner';
+    readonly autoPauseRemainingMs?: number | null;
   };
 }
 
@@ -283,6 +286,7 @@ export interface LearnerNativeAdvanceRequest extends LearnerStageScope {
   expectedVersion: number;
   idempotencyKey: string;
   activeHoldActionId: string | null;
+  autoPause?: 'arrive' | 'resume';
 }
 
 /** `POST /learner-activity-releases` (C4): the student's "show solution". */
@@ -796,7 +800,13 @@ export function learnerCheckpointOf(
     lastVisibleStepId: native.lastVisibleStepId,
   };
   if (kind === 'native-step-v1') return { kind, ...scene, nativeEpisode };
-  const { lastVisibleSentenceId, activeHoldActionId, cursorVersion } = native;
+  const {
+    lastVisibleSentenceId,
+    activeHoldActionId,
+    cursorVersion,
+    activePauseResume,
+    autoPauseRemainingMs,
+  } = native;
   if (
     (lastVisibleSentenceId !== null && !isCheckpointStepId(lastVisibleSentenceId)) ||
     (activeHoldActionId !== null && !isCheckpointStepId(activeHoldActionId)) ||
@@ -804,7 +814,17 @@ export function learnerCheckpointOf(
     (cursorVersion !== undefined &&
       (typeof cursorVersion !== 'number' ||
         !Number.isSafeInteger(cursorVersion) ||
-        cursorVersion < 0))
+        cursorVersion < 0)) ||
+    (activePauseResume !== undefined &&
+      (activeHoldActionId === null ||
+        (activePauseResume !== 'auto' && activePauseResume !== 'learner'))) ||
+    (autoPauseRemainingMs !== undefined &&
+      autoPauseRemainingMs !== null &&
+      (activePauseResume !== 'auto' ||
+        typeof autoPauseRemainingMs !== 'number' ||
+        !Number.isSafeInteger(autoPauseRemainingMs) ||
+        autoPauseRemainingMs < 0 ||
+        autoPauseRemainingMs > MAX_PAUSE_MS))
   )
     return null;
   return {
@@ -815,6 +835,8 @@ export function learnerCheckpointOf(
       lastVisibleSentenceId,
       activeHoldActionId,
       ...(cursorVersion !== undefined && { cursorVersion }),
+      ...(activePauseResume !== undefined && { activePauseResume }),
+      ...(activePauseResume === 'auto' && { autoPauseRemainingMs: autoPauseRemainingMs ?? null }),
     },
   };
 }
@@ -1149,14 +1171,21 @@ export class KafuoIntegrationClient {
         request.versionId,
         'native-step-v2',
       );
-      if (
-        checkpoint?.kind === 'native-step-v2' &&
-        checkpoint.currentSceneId === request.sceneId &&
-        checkpoint.nativeEpisode.cursorVersion !== undefined &&
-        checkpoint.nativeEpisode.cursorVersion > request.expectedVersion &&
-        checkpoint.nativeEpisode.lastVisibleSentenceId !== null
-      )
-        return checkpoint;
+      if (checkpoint?.kind === 'native-step-v2' && checkpoint.currentSceneId === request.sceneId) {
+        const position = checkpoint.nativeEpisode;
+        const waiting =
+          request.autoPause !== undefined &&
+          position.cursorVersion === request.expectedVersion &&
+          position.activeHoldActionId === request.activeHoldActionId &&
+          position.activePauseResume === 'auto' &&
+          position.autoPauseRemainingMs != null;
+        const advanced =
+          request.autoPause !== 'arrive' &&
+          position.cursorVersion !== undefined &&
+          position.cursorVersion > request.expectedVersion &&
+          (position.lastVisibleSentenceId !== null || position.activePauseResume !== undefined);
+        if (waiting || advanced) return checkpoint;
+      }
     }
     throw new KafuoIntegrationError(
       `Kafuo learner native advance failed with HTTP ${status}`,

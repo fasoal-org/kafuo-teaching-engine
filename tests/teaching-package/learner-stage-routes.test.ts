@@ -295,7 +295,7 @@ describe('signed native advance route', () => {
     activeHoldActionId: null,
   };
   const checkpoint = {
-    kind: 'native-step-v2',
+    kind: 'native-step-v2' as const,
     stageId: STAGE,
     versionId: VERSION,
     currentSceneId: body.sceneId,
@@ -360,6 +360,27 @@ describe('signed native advance route', () => {
     const disabled = await advance();
     expect(disabled.status).toBe(404);
     expect(disabled.headers.get('cache-control')).toBe('no-store');
+    expect(mocks.advanceLearnerNativeEpisode).not.toHaveBeenCalled();
+  });
+
+  it('G2-11 forwards arrive and resume only for an exact active automatic pause', async () => {
+    for (const autoPause of ['arrive', 'resume'] as const) {
+      expect((await advance({ ...body, autoPause, activeHoldActionId: 'pause-1' })).status).toBe(
+        200,
+      );
+      expect(mocks.advanceLearnerNativeEpisode).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          learnerRef,
+          autoPause,
+          activeHoldActionId: 'pause-1',
+        }),
+      );
+    }
+    mocks.advanceLearnerNativeEpisode.mockClear();
+    expect((await advance({ ...body, autoPause: 'arrive' })).status).toBe(400);
+    expect(
+      (await advance({ ...body, autoPause: 'finish', activeHoldActionId: 'pause-1' })).status,
+    ).toBe(400);
     expect(mocks.advanceLearnerNativeEpisode).not.toHaveBeenCalled();
   });
 

@@ -15,7 +15,7 @@ export function AuthoredPausePanel({
   onContinue,
 }: {
   pause: AuthoredPauseEvent;
-  onContinue: () => void;
+  onContinue?: () => void;
 }) {
   const { t } = useI18n();
   return (
@@ -29,13 +29,15 @@ export function AuthoredPausePanel({
       <span className="text-xs text-gray-700 dark:text-gray-200">
         {t(`activity.pause.${pause.purpose}`)}
       </span>
-      <button
-        type="button"
-        onClick={onContinue}
-        className="rounded-full bg-violet-600 px-3 py-1 text-xs font-medium text-white hover:bg-violet-700"
-      >
-        {t('activity.continue')}
-      </button>
+      {onContinue && (
+        <button
+          type="button"
+          onClick={onContinue}
+          className="rounded-full bg-violet-600 px-3 py-1 text-xs font-medium text-white hover:bg-violet-700"
+        >
+          {t('activity.continue')}
+        </button>
+      )}
     </div>
   );
 }

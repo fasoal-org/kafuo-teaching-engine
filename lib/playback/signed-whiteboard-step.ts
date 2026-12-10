@@ -1,7 +1,9 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { PAUSE_PURPOSES } from '@openmaic/dsl';
 import type { ActivityAction, PauseAction } from '@openmaic/dsl';
+import { MAX_PAUSE_MS } from '@/lib/choreography/pause';
 import {
   isWhiteboardRuntimeDigest,
   WHITEBOARD_EPISODE_CAPABILITY,
@@ -32,24 +34,114 @@ interface SignedWhiteboardStep {
   scene: WhiteboardScene;
   run: WhiteboardWebNarrationRun;
   rasters?: WhiteboardBridgeRaster[];
-  position?: {
-    lastVisibleSentenceId: string;
-    cursorVersion: number;
-    versionId: string;
-  };
+  position?: SignedWhiteboardPosition & { lastVisibleSentenceId: string };
   activeHold?: SignedWhiteboardHold;
 }
 
 type SignedWhiteboardHold =
-  | { kind: 'pause'; action: PauseAction }
+  | { kind: 'pause'; action: PauseAction; autoPauseRemainingMs: number | null }
   | {
       kind: 'activity';
       action: ActivityAction;
       widgetInput?: { stepId: string; widgetId: string; opIndex: number };
     };
 
+interface SignedWhiteboardPosition {
+  cursorVersion: number;
+  versionId: string;
+}
+
+export interface SignedWhiteboardPause {
+  stageId: string;
+  sceneId: string;
+  position: SignedWhiteboardPosition;
+  action: PauseAction;
+  autoPauseRemainingMs: number | null;
+}
+
+export function signedWhiteboardPauseReached(
+  leading: boolean,
+  expectedReceipt: string | null,
+  audioReceipt: string | null,
+  paintReceipt: string | null,
+): boolean {
+  return (
+    leading ||
+    (expectedReceipt !== null &&
+      audioReceipt === expectedReceipt &&
+      paintReceipt === expectedReceipt)
+  );
+}
+
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isPauseRemaining(value: unknown): value is number {
+  return (
+    typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= MAX_PAUSE_MS
+  );
+}
+
+function parsePause(
+  action: Record<string, unknown>,
+  remaining: unknown,
+): Extract<SignedWhiteboardHold, { kind: 'pause' }> | null {
+  if (
+    typeof action.id !== 'string' ||
+    !action.id ||
+    action.type !== 'pause' ||
+    !PAUSE_PURPOSES.some((purpose) => purpose === action.purpose) ||
+    (action.resume !== 'learner' && action.resume !== 'auto') ||
+    (remaining != null && (action.resume !== 'auto' || !isPauseRemaining(remaining)))
+  )
+    return null;
+  return {
+    kind: 'pause',
+    action: action as unknown as PauseAction,
+    autoPauseRemainingMs: remaining ?? null,
+  };
+}
+
+export function parseLeadingWhiteboardPause(
+  input: unknown,
+  stageId: string,
+  sceneId: string,
+): SignedWhiteboardPause | null {
+  if (
+    !isObject(input) ||
+    input.stageId !== stageId ||
+    input.id !== sceneId ||
+    input.type !== 'whiteboard-episode' ||
+    !isObject(input.content) ||
+    input.content.type !== 'whiteboard-episode' ||
+    input.content.unavailable !== 'not_yet_supported' ||
+    'program' in input.content ||
+    'narration' in input.content ||
+    'rasters' in input.content
+  )
+    return null;
+  const hold = input.content.pauseHold;
+  if (
+    !isObject(hold) ||
+    !isObject(hold.action) ||
+    typeof hold.versionId !== 'string' ||
+    !hold.versionId ||
+    typeof hold.cursorVersion !== 'number' ||
+    !Number.isSafeInteger(hold.cursorVersion) ||
+    hold.cursorVersion < 1
+  )
+    return null;
+  const pause = parsePause(hold.action, hold.autoPauseRemainingMs);
+  return pause
+    ? {
+        stageId,
+        sceneId,
+        position: { versionId: hold.versionId, cursorVersion: hold.cursorVersion },
+        action: pause.action,
+        autoPauseRemainingMs: pause.autoPauseRemainingMs,
+      }
+    : null;
 }
 
 const SIGNED_AUDIO_PATH =
@@ -185,12 +277,10 @@ async function parseSignedWhiteboardStep(
       )
         return null;
       const { action } = hold;
-      if (
-        hold.kind === 'pause' &&
-        action.type === 'pause' &&
-        (action.resume === 'learner' || action.resume === 'auto')
-      ) {
-        activeHold = { kind: 'pause', action: action as unknown as PauseAction };
+      if (hold.kind === 'pause') {
+        const pause = parsePause(action, hold.autoPauseRemainingMs);
+        if (!pause) return null;
+        activeHold = pause;
       } else if (
         hold.kind === 'activity' &&
         action.type === 'activity' &&
@@ -310,6 +400,7 @@ export function useSignedWhiteboardStep(
     partition: string;
     body: string;
     delivery: SignedWhiteboardStep | null;
+    leadingPause: SignedWhiteboardPause | null;
   } | null>(null);
   const [selection, setSelection] = useState(partition);
   const reload = useRef<(() => Promise<SignedWhiteboardStep | null>) | null>(null);
@@ -335,6 +426,7 @@ export function useSignedWhiteboardStep(
       const route = `/api/persistence/documents/${encodeURIComponent(stageId)}/scenes/${encodeURIComponent(sceneId)}`;
       let body = '';
       let delivery: SignedWhiteboardStep | null = null;
+      let leadingPause: SignedWhiteboardPause | null = null;
       try {
         const response = await fetch(route, {
           headers: {
@@ -353,7 +445,9 @@ export function useSignedWhiteboardStep(
         });
         if (response.ok) {
           body = await response.text();
-          delivery = await parseSignedWhiteboardStep(JSON.parse(body), stageId, sceneId);
+          const value: unknown = JSON.parse(body);
+          delivery = await parseSignedWhiteboardStep(value, stageId, sceneId);
+          if (!delivery) leadingPause = parseLeadingWhiteboardPause(value, stageId, sceneId);
         }
       } catch {
         // A missing or malformed signed read cannot produce playable media.
@@ -366,7 +460,7 @@ export function useSignedWhiteboardStep(
       setLoaded((previous) =>
         previous?.partition === partition && previous.body === body
           ? previous
-          : { partition, body, delivery },
+          : { partition, body, delivery, leadingPause },
       );
       return delivery;
     };
@@ -381,7 +475,117 @@ export function useSignedWhiteboardStep(
   }, [partition, digest, learnerKey, sceneId, stageId]);
   return {
     delivery: loaded && loaded.partition === partition ? loaded.delivery : null,
+    leadingPause: loaded && loaded.partition === partition ? loaded.leadingPause : null,
     recheck,
+  };
+}
+
+interface SignedWhiteboardAdvance {
+  stageId: string;
+  sceneId: string;
+  versionId: string;
+  learnerKey: string;
+  expectedVersion: number;
+  idempotencyKey: string;
+  activeHoldActionId: string | null;
+  autoPause?: 'arrive' | 'resume';
+}
+
+export function requestSignedWhiteboardAdvance(
+  body: SignedWhiteboardAdvance,
+  signal?: AbortSignal,
+) {
+  return fetch('/api/teaching-packages/learner-native-advance', {
+    method: 'POST',
+    credentials: 'same-origin',
+    cache: 'no-store',
+    redirect: 'error',
+    signal,
+    headers: {
+      'content-type': 'application/json',
+      [CLIENT_CAPABILITIES_HEADER]: WHITEBOARD_SENTENCE_HOLD_CAPABILITY,
+    },
+    body: JSON.stringify(body),
+  });
+}
+
+/** Poll an already reached pause; the server alone moves the cursor. */
+export function startSignedWhiteboardAutoPause(
+  pause: SignedWhiteboardPause,
+  learnerKey: string,
+  reached: boolean,
+  recheck: () => void,
+): () => void {
+  if (pause.action.resume !== 'auto' || (!reached && pause.autoPauseRemainingMs === null))
+    return () => {};
+  const request = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const current = () => !request.signal.aborted && readGrantLearnerKeyCookie() === learnerKey;
+  const resume = (remaining: number) =>
+    (timer = setTimeout(
+      () => void command('resume', crypto.randomUUID()),
+      Math.max(100, remaining),
+    ));
+  const command = async (operation: 'arrive' | 'resume', key: string) => {
+    if (!current()) return;
+    try {
+      const response = await requestSignedWhiteboardAdvance(
+        {
+          stageId: pause.stageId,
+          sceneId: pause.sceneId,
+          versionId: pause.position.versionId,
+          expectedVersion: pause.position.cursorVersion,
+          learnerKey,
+          activeHoldActionId: pause.action.id,
+          idempotencyKey: key,
+          autoPause: operation,
+        },
+        request.signal,
+      );
+      if (!current()) return;
+      if (!response.ok) {
+        if (response.status >= 500) throw new Error('Learner pause temporarily unavailable');
+        recheck();
+        return;
+      }
+      const body: unknown = await response.json();
+      if (!current()) return;
+      const checkpoint = isObject(body) ? body.checkpoint : null;
+      if (
+        !isObject(checkpoint) ||
+        checkpoint.kind !== 'native-step-v2' ||
+        checkpoint.versionId !== pause.position.versionId ||
+        checkpoint.stageId !== pause.stageId ||
+        checkpoint.currentSceneId !== pause.sceneId ||
+        !isObject(checkpoint.nativeEpisode)
+      )
+        return;
+      const position = checkpoint.nativeEpisode;
+      if (
+        operation === 'resume' &&
+        typeof position.cursorVersion === 'number' &&
+        Number.isSafeInteger(position.cursorVersion) &&
+        position.cursorVersion > pause.position.cursorVersion
+      ) {
+        recheck();
+      } else if (
+        position.cursorVersion === pause.position.cursorVersion &&
+        position.activeHoldActionId === pause.action.id &&
+        position.activePauseResume === 'auto' &&
+        isPauseRemaining(position.autoPauseRemainingMs)
+      ) {
+        resume(position.autoPauseRemainingMs);
+      }
+    } catch {
+      // Retry the same idempotent command after a lost response.
+      if (current()) timer = setTimeout(() => void command(operation, key), 1000);
+    }
+  };
+  if (pause.autoPauseRemainingMs === null) void command('arrive', crypto.randomUUID());
+  else resume(pause.autoPauseRemainingMs);
+  return () => {
+    request.abort();
+    clearTimeout(timer);
   };
 }
 

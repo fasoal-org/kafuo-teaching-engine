@@ -23,6 +23,7 @@ const REQUEST_FIELDS = new Set([
   'expectedVersion',
   'idempotencyKey',
   'activeHoldActionId',
+  'autoPause',
 ]);
 
 export async function POST(req: NextRequest) {
@@ -44,7 +45,7 @@ async function advance({ body, grant, scope, stageId }: LearnerStageContext) {
   if (Object.keys(body).some((key) => !REQUEST_FIELDS.has(key)))
     throw new TeachingPackageError('INVALID_REQUEST', 'unexpected native advance field');
 
-  const { expectedVersion } = body;
+  const { expectedVersion, autoPause } = body;
   const idempotencyKey = optionalId(body.idempotencyKey, 'idempotencyKey');
   const activeHoldActionId =
     body.activeHoldActionId === null
@@ -55,7 +56,9 @@ async function advance({ body, grant, scope, stageId }: LearnerStageContext) {
     !Number.isSafeInteger(expectedVersion) ||
     expectedVersion < 1 ||
     !idempotencyKey ||
-    activeHoldActionId === undefined
+    activeHoldActionId === undefined ||
+    (autoPause !== undefined &&
+      (activeHoldActionId === null || (autoPause !== 'arrive' && autoPause !== 'resume')))
   )
     throw new TeachingPackageError('INVALID_REQUEST', 'invalid native advance cursor');
 
@@ -66,6 +69,7 @@ async function advance({ body, grant, scope, stageId }: LearnerStageContext) {
     expectedVersion,
     idempotencyKey,
     activeHoldActionId,
+    ...(autoPause !== undefined && { autoPause }),
   });
   return { checkpoint };
 }

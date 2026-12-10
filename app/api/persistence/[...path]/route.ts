@@ -8,9 +8,11 @@ import {
 } from '@openmaic/storage/server';
 
 import { readStageFreshnessManifest } from '@openmaic/storage';
+import type { PauseAction } from '@openmaic/dsl';
 import {
   WHITEBOARD_EPISODE_CAPABILITY,
   WHITEBOARD_SENTENCE_HOLD_CAPABILITY,
+  whiteboardRuntimeCapability,
 } from '@/lib/delivery/whiteboard-episode-capability';
 import { validateAppScene, validateAppStage } from '@/lib/document-store/validators';
 import { resolveAssetCollectionGraceMs } from '@/lib/persistence/asset-collection-grace';
@@ -1374,7 +1376,19 @@ interface AuthorizedWhiteboardNarration {
       kind: 'activity' | 'pause';
       action: Record<string, unknown>;
       widgetInput?: { stepId: string; widgetId: string; opIndex: number };
+      autoPauseRemainingMs?: number | null;
     };
+  };
+}
+
+interface AuthorizedLeadingWhiteboardPause {
+  stageId: string;
+  sceneId: string;
+  value: {
+    versionId: string;
+    cursorVersion: number;
+    action: Pick<PauseAction, 'id' | 'type' | 'purpose' | 'resume'>;
+    autoPauseRemainingMs?: number | null;
   };
 }
 
@@ -1408,6 +1422,7 @@ async function staffPreviewWhiteboardDelivery(
       programs: ReturnType<typeof authorizedWhiteboardSceneProjections>;
       rasters?: ReadonlyMap<string, readonly WhiteboardLearnerRaster[]>;
       narration?: AuthorizedWhiteboardNarration;
+      leadingPause?: AuthorizedLeadingWhiteboardPause;
       state?: ReturnType<typeof authorizedWhiteboardStateExport>;
       pdf?: ReturnType<typeof authorizedWhiteboardPdfExport>;
       fallback?: Awaited<ReturnType<typeof authorizedLearnerRendition>>;
@@ -1458,8 +1473,10 @@ async function staffPreviewWhiteboardDelivery(
           programDigest: string;
           sentenceCursor?: VerifiedNativeSentenceCursor;
           cursorVersion?: number;
+          autoPauseRemainingMs?: number | null;
         }
       | undefined;
+    let leadingPause: AuthorizedLeadingWhiteboardPause | undefined;
     const currentScene = byId.get(checkpoint.currentSceneId);
     if (
       currentScene?.type === 'whiteboard-episode' &&
@@ -1485,35 +1502,80 @@ async function staffPreviewWhiteboardDelivery(
           proof.previousSceneIds.every((id, index) => id === checkpoint.previousSceneIds[index]) &&
           position?.episodeId === metadata.episodeId &&
           position.stageRevision === metadata.stageRevision &&
-          position.programDigest === metadata.programDigest &&
-          position.lastVisibleStepId !== null &&
-          metadata.stepIds.includes(position.lastVisibleStepId)
+          position.programDigest === metadata.programDigest
         ) {
-          const sentenceCursor =
-            sentences && verifyNativeSentenceCursor(metadata, sentences.nativeEpisode);
-          const allowedOpIndices =
-            sentenceCursor &&
-            nativeSentencePrefixOpIndices(currentScene, position.lastVisibleStepId, sentenceCursor);
-          if (!sentences || (sentenceCursor && allowedOpIndices)) {
-            currentProof = {
-              position: {
-                episodeId: position.episodeId,
-                lastVisibleStepId: position.lastVisibleStepId,
-                firstHeldStepId: sentenceCursor ? null : metadata.firstUnverifiedStepId,
-                ...(sentenceCursor &&
-                  allowedOpIndices && {
-                    sentenceBoundary: {
-                      lastVisibleSentenceId: sentenceCursor.lastVisibleSentenceId,
-                      allowedOpIndices,
-                    },
+          if (position.lastVisibleStepId === null) {
+            const initial = sentences?.nativeEpisode;
+            const pending = metadata.sentenceHolds?.find(
+              ({ actionId, afterSentenceId }) =>
+                actionId === initial?.activeHoldActionId && afterSentenceId === null,
+            );
+            const action = currentScene.actions?.find(({ id }) => id === pending?.actionId);
+            if (
+              !whiteboardExport &&
+              initial?.lastVisibleSentenceId === null &&
+              initial.cursorVersion !== undefined &&
+              initial.cursorVersion > 0 &&
+              pending?.kind === 'pause' &&
+              pending.resume === initial.activePauseResume &&
+              action?.type === 'pause' &&
+              action.resume === pending.resume &&
+              !heldSceneIds.includes(currentScene.id) &&
+              capabilities.has(whiteboardRuntimeCapability(runtime)) &&
+              currentWhiteboardRenderedEvidence(grant.stageId, currentScene, scenes, runtime)
+            ) {
+              leadingPause = {
+                stageId: grant.stageId,
+                sceneId: currentScene.id,
+                value: {
+                  versionId: version.id,
+                  cursorVersion: initial.cursorVersion,
+                  action: {
+                    id: action.id,
+                    type: 'pause',
+                    purpose: action.purpose,
+                    resume: action.resume,
+                  },
+                  ...(action.resume === 'auto' && {
+                    autoPauseRemainingMs: initial.autoPauseRemainingMs ?? null,
                   }),
-              },
-              programDigest: metadata.programDigest,
-              ...(sentenceCursor && {
+                },
+              };
+            }
+          } else if (metadata.stepIds.includes(position.lastVisibleStepId)) {
+            const sentenceCursor =
+              sentences && verifyNativeSentenceCursor(metadata, sentences.nativeEpisode);
+            const allowedOpIndices =
+              sentenceCursor &&
+              nativeSentencePrefixOpIndices(
+                currentScene,
+                position.lastVisibleStepId,
                 sentenceCursor,
-                cursorVersion: sentences?.nativeEpisode.cursorVersion,
-              }),
-            };
+              );
+            if (!sentences || (sentenceCursor && allowedOpIndices)) {
+              currentProof = {
+                position: {
+                  episodeId: position.episodeId,
+                  lastVisibleStepId: position.lastVisibleStepId,
+                  firstHeldStepId: sentenceCursor ? null : metadata.firstUnverifiedStepId,
+                  ...(sentenceCursor &&
+                    allowedOpIndices && {
+                      sentenceBoundary: {
+                        lastVisibleSentenceId: sentenceCursor.lastVisibleSentenceId,
+                        allowedOpIndices,
+                      },
+                    }),
+                },
+                programDigest: metadata.programDigest,
+                ...(sentenceCursor && {
+                  sentenceCursor,
+                  cursorVersion: sentences?.nativeEpisode.cursorVersion,
+                  ...(sentences?.nativeEpisode.activePauseResume === 'auto' && {
+                    autoPauseRemainingMs: sentences.nativeEpisode.autoPauseRemainingMs ?? null,
+                  }),
+                }),
+              };
+            }
           }
         }
       }
@@ -1593,7 +1655,11 @@ async function staffPreviewWhiteboardDelivery(
         }
       }
     }
-    const delivery = { programs, ...(rasters.size ? { rasters } : {}) };
+    const delivery = {
+      programs,
+      ...(rasters.size ? { rasters } : {}),
+      ...(leadingPause && { leadingPause }),
+    };
     if (!currentScene || !currentProof) return delivery;
     const program = programs.get(currentScene.id);
 
@@ -1632,7 +1698,10 @@ async function staffPreviewWhiteboardDelivery(
           previousSceneIds: checkpoint.previousSceneIds,
           observation: completion,
           ...(currentProof.sentenceCursor && {
-            sentenceCheckpoint: { cursor: currentProof.sentenceCursor, version: currentProof.cursorVersion },
+            sentenceCheckpoint: {
+              cursor: currentProof.sentenceCursor,
+              version: currentProof.cursorVersion,
+            },
           }),
         }));
       return { programs, fallback };
@@ -1685,7 +1754,13 @@ async function staffPreviewWhiteboardDelivery(
       let activeHold: AuthorizedWhiteboardNarration['value']['activeHold'];
       if (holdAction?.type === 'pause') {
         const { id, purpose, resume, durationMs } = holdAction;
-        activeHold = { kind: 'pause', action: { id, type: 'pause', purpose, resume, durationMs } };
+        activeHold = {
+          kind: 'pause',
+          action: { id, type: 'pause', purpose, resume, durationMs },
+          ...(resume === 'auto' && {
+            autoPauseRemainingMs: currentProof.autoPauseRemainingMs ?? null,
+          }),
+        };
       } else if (isActivityAction(holdAction)) {
         const {
           help: _withheldHelp,
@@ -1784,6 +1859,28 @@ function withWhiteboardStepNarration(
     const lastStep: unknown = scene.content.program.steps.at(-1);
     if (!isRecord(lastStep) || lastStep.id !== narration.value.stepId) return scene;
     return { ...scene, content: { ...scene.content, narration: narration.value } };
+  }
+  return Array.isArray(body.scenes) ? { ...body, scenes: body.scenes.map(attach) } : attach(body);
+}
+
+/** A leading pause authorizes only its controls, before the first sentence. */
+function withLeadingWhiteboardPause(
+  body: unknown,
+  pause: AuthorizedLeadingWhiteboardPause,
+): unknown {
+  if (!isRecord(body)) return body;
+  function attach(scene: unknown): unknown {
+    if (
+      !isRecord(scene) ||
+      scene.id !== pause.sceneId ||
+      scene.stageId !== pause.stageId ||
+      scene.type !== 'whiteboard-episode' ||
+      !isRecord(scene.content) ||
+      scene.content.type !== 'whiteboard-episode' ||
+      scene.content.unavailable !== 'not_yet_supported'
+    )
+      return scene;
+    return { ...scene, content: { ...scene.content, pauseHold: pause.value } };
   }
   return Array.isArray(body.scenes) ? { ...body, scenes: body.scenes.map(attach) } : attach(body);
 }
@@ -1945,6 +2042,9 @@ async function withLearnerDelivery(
   if (whiteboardDelivery?.narration) {
     overlaid = withWhiteboardStepNarration(overlaid, whiteboardDelivery.narration);
   }
+  if (whiteboardDelivery?.leadingPause) {
+    overlaid = withLeadingWhiteboardPause(overlaid, whiteboardDelivery.leadingPause);
+  }
   if (whiteboardDelivery?.rasters) {
     overlaid = withWhiteboardRasters(overlaid, whiteboardDelivery.rasters);
   }
@@ -1959,7 +2059,8 @@ async function withLearnerDelivery(
   const headers = new Headers(response.headers);
   headers.delete('content-length');
   headers.delete('etag');
-  if (whiteboardDelivery?.rasters) headers.set('cache-control', 'private, no-store');
+  if (whiteboardDelivery?.rasters || whiteboardDelivery?.leadingPause)
+    headers.set('cache-control', 'private, no-store');
   setLectureBoardRuntime(headers, boardRead);
   return new Response(JSON.stringify(overlaid), { status: response.status, headers });
 }
