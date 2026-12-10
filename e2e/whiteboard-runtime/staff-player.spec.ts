@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { expect, test, type Page } from '@playwright/test';
+import { renderComparisonView } from '../../components/compare/comparison-view';
 
 const origin = 'http://127.0.0.1:39127';
 let bundle: { html: string; sha256: string; script: string } | undefined;
@@ -91,6 +92,92 @@ async function openFixture(
 }
 
 test.use({ locale: 'en-US', contextOptions: { reducedMotion: 'reduce' } });
+
+test('comparison panes keep their runtime, ink and decoded audio controls independent', async ({
+  page,
+}) => {
+  const { html, sha256, script } = fixtureBundle();
+  const galleryPath = '/api/teaching-packages/compare';
+  const panes = [
+    {
+      teachingMode: 'slide',
+      versionId: 'v1',
+      versionNumber: 1,
+      stageId: 'candidate-a',
+      revision: 4,
+    },
+    {
+      teachingMode: 'whiteboard',
+      versionId: 'v1',
+      versionNumber: 1,
+      stageId: 'candidate-b',
+      revision: 7,
+    },
+  ] as const;
+  await page.route('**/*', (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === galleryPath) {
+      return route.fulfill({
+        contentType: 'text/html',
+        body: renderComparisonView(
+          panes.map((candidate) => ({ candidate, review: null })),
+          'en',
+        ),
+      });
+    }
+    if (path === '/fixture.js') {
+      return route.fulfill({ contentType: 'text/javascript', body: script });
+    }
+    if (panes.some(({ stageId }) => path === `/classroom/${stageId}`)) {
+      return route.fulfill({
+        contentType: 'text/html',
+        body: '<!doctype html><main id="fixture"></main><script src="/fixture.js"></script>',
+      });
+    }
+    return route.abort();
+  });
+
+  await page.goto(origin + galleryPath);
+  const frames = await Promise.all(
+    panes.map(async ({ stageId }) => {
+      const iframe = await page.locator(`iframe[src^="/classroom/${stageId}"]`).elementHandle();
+      const frame = await iframe!.contentFrame();
+      expect(frame).not.toBeNull();
+      await frame!.waitForFunction(() => 'mountWhiteboardFixture' in window);
+      await frame!.evaluate(
+        (artifact) =>
+          (
+            window as unknown as {
+              mountWhiteboardFixture: (runtime: { html: string; sha256: string }) => void;
+            }
+          ).mountWhiteboardFixture(artifact),
+        { html, sha256 },
+      );
+      await expect(frame!.locator('[data-whiteboard-host]')).toHaveAttribute(
+        'data-whiteboard-host',
+        'ready',
+      );
+      return frame!;
+    }),
+  );
+  const [left, right] = frames;
+  const ink = (frame: (typeof frames)[number]) =>
+    frame.frameLocator('[data-whiteboard-host] iframe').locator('[data-id="first"]');
+  const time = (frame: (typeof frames)[number]) =>
+    frame.evaluate(
+      () => (window as unknown as { fixtureMedia: HTMLAudioElement }).fixtureMedia.currentTime,
+    );
+  await left.getByRole('button', { name: 'Play', exact: true }).click();
+  await expect(ink(left)).toBeAttached();
+  await expect(ink(right)).toHaveCount(0);
+  expect(await time(right)).toBe(0);
+  await left.getByRole('button', { name: 'Pause', exact: true }).click();
+  const leftPaused = await time(left);
+  await right.getByRole('button', { name: 'Play', exact: true }).click();
+  await expect(ink(right)).toBeAttached();
+  await expect.poll(() => time(right)).toBeGreaterThan(0);
+  expect(await time(left)).toBe(leftPaused);
+});
 
 test('plays just the signed current step and replays the board after authorized step refresh', async ({
   page,

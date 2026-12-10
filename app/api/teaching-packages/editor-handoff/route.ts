@@ -37,6 +37,12 @@ export const runtime = 'nodejs';
 export async function GET(req: NextRequest) {
   if (!isTeachingPackageApiConfigured()) return new Response('Not found', { status: 404 });
   try {
+    const comparison = req.nextUrl.searchParams.get('comparison');
+    if (comparison !== null) {
+      const { finishComparisonHandoff } =
+        await import('@/lib/server/teaching-package/comparison-handoff');
+      return await finishComparisonHandoff(req, comparison);
+    }
     const token = req.nextUrl.searchParams.get('token') ?? '';
     const payload = verifyEditorHandoffToken(token);
     if (!payload) {
@@ -166,5 +172,22 @@ export async function GET(req: NextRequest) {
       { error: { code: 'INTERNAL_ERROR', message: 'failed to redeem editor handoff' } },
       { status: 500 },
     );
+  }
+}
+
+export async function POST(req: NextRequest) {
+  if (!isTeachingPackageApiConfigured()) return new Response('Not found', { status: 404 });
+  try {
+    const { startComparisonHandoff } =
+      await import('@/lib/server/teaching-package/comparison-handoff');
+    return await startComparisonHandoff(req);
+  } catch (error) {
+    const mapped = teachingPackageErrorResponse(error);
+    if (mapped) return mapped;
+    console.error('TeachingPackages internal error', JSON.stringify(describeErrorSafely(error)));
+    return new Response('Comparison unavailable', {
+      status: 503,
+      headers: { 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' },
+    });
   }
 }
