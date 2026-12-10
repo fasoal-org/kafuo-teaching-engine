@@ -363,6 +363,42 @@ describe('signed native advance route', () => {
     expect(mocks.advanceLearnerNativeEpisode).not.toHaveBeenCalled();
   });
 
+  it('G2-13 accepts the same signed session reference for advance and the new live checkpoint', async () => {
+    const ref = 'legacy-native-session-reference-fixture';
+    const { readLearnerNativeSentenceCheckpoint } = await import('@/lib/server/tutor/learner-access');
+    const grant = {
+      ...GRANT,
+      learnerRef: ref,
+    } as Parameters<typeof readLearnerNativeSentenceCheckpoint>[0];
+    const scope = { ...SCOPE, versionId: VERSION };
+    mocks.grants = [grant];
+    let saved = {
+      ...checkpoint,
+      nativeEpisode: {
+        ...checkpoint.nativeEpisode,
+        lastVisibleSentenceId: 'sentence-1',
+        cursorVersion: 3,
+      },
+    };
+    const checkLearnerAccess = vi.fn(async () => ({ allowed: true as const, checkpoint: saved }));
+    const deps = { configured: true, client: { checkLearnerAccess } };
+    const read = () => readLearnerNativeSentenceCheckpoint(grant, scope, deps);
+    expect((await read())?.nativeEpisode.lastVisibleSentenceId).toBe('sentence-1');
+    mocks.advanceLearnerNativeEpisode.mockImplementationOnce(async ({ learnerRef }) => {
+      expect(learnerRef).toBe(ref);
+      saved = checkpoint;
+      return saved;
+    });
+    const response = await advance();
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ checkpoint });
+    expect(await read()).toEqual(checkpoint);
+    expect(checkLearnerAccess).toHaveBeenLastCalledWith({
+      ...scope,
+      checkpoint: { kind: 'native-step-v2', stageId: STAGE, learnerRef: ref },
+    });
+  });
+
   it('preserves compare-and-swap refusals and treats a Backend outage as retryable', async () => {
     for (const code of ['teaching_session_stale_version', 'teaching_session_idempotency_conflict', 'teaching_transition_not_allowed']) {
       mocks.advanceLearnerNativeEpisode.mockRejectedValueOnce(new KafuoIntegrationError('private', 409, code));

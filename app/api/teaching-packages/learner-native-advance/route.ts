@@ -38,7 +38,7 @@ export async function POST(req: NextRequest) {
 
 async function advance({ body, grant, scope, stageId }: LearnerStageContext) {
   const { learnerRef } = grant;
-  if (!isLearnerSessionRef(learnerRef) || learnerRef.length !== 32)
+  if (!isLearnerSessionRef(learnerRef))
     throw new TeachingPackageError('NOT_FOUND', 'no native learner session for this stage');
 
   if (Object.keys(body).some((key) => !REQUEST_FIELDS.has(key)))
