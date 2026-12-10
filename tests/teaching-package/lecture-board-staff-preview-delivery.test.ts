@@ -268,13 +268,29 @@ function expectNoVerdict(text: string): void {
   }
 }
 const QUIZ_KEY = 'the-secret-quiz-explanation';
+const ORDINARY_MEDIA_FILE = 'signed-ordinary-figure.png';
 
-const boardScene = (stageId: string): AppScene =>
-  ({
-    ...makeSlideScene('scene-board', stageId, 2, 'Board'),
+const boardScene = (stageId: string): AppScene => {
+  const scene = makeSlideScene('scene-board', stageId, 2, 'Board');
+  if (stageId === V16.stageId && scene.content.type === 'slide') {
+    scene.content.canvas.elements.push({
+      type: 'image',
+      id: 'ordinary-figure',
+      left: 0,
+      top: 0,
+      width: 20,
+      height: 20,
+      rotate: 0,
+      fixedRatio: true,
+      src: `/api/classroom-media/${stageId}/media/${ORDINARY_MEDIA_FILE}`,
+    });
+  }
+  return {
+    ...scene,
     actions: BOARD_ACTIONS,
     visualValidation: VERDICT,
-  }) as unknown as AppScene;
+  } as unknown as AppScene;
+};
 
 const quizScene = (stageId: string): AppScene =>
   ({
@@ -2362,6 +2378,63 @@ describe('WB-DL01 signed Staff Preview scene checkpoint projection', () => {
     }
     expect(kafuo.checkpointReads.filter(({ kind }) => kind === 'scene-v1')).toHaveLength(3);
   });
+});
+
+it('G2-02 rechecks the issued ordinary v3 media link after access is revoked or unavailable', async () => {
+  const directory = await realpath(await mkdtemp(join(tmpdir(), 'g2-ordinary-media-')));
+  try {
+    configureIntegration();
+    vi.stubEnv('OPENMAIC_CLASSROOMS_DIR', directory);
+    vi.stubEnv('ACCESS_CODE', 'ordinary-media-test-access');
+    const segments = ['media', ORDINARY_MEDIA_FILE];
+    const stageMedia = join(directory, V16.stageId, 'media');
+    await mkdir(stageMedia, { recursive: true });
+    const image = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+NMd4AAAAASUVORK5CYII=',
+      'base64',
+    );
+    await writeFile(join(stageMedia, ORDINARY_MEDIA_FILE), image);
+    const document = await readDocument(V16, staffPreview(V16), DOCUMENT_WITH_BOARD);
+    expect(document.status).toBe(200);
+    const board = (await document.json()).scenes.find(
+      ({ id }: { id: string }) => id === 'scene-board',
+    );
+    const issued = new URL(board.content.canvas.elements[0].src, 'http://localhost');
+    const { readClassroomMediaSignature } =
+      await import('@/lib/server/teaching-package/classroom-media-signature');
+    expect(
+      readClassroomMediaSignature({
+        classroomId: V16.stageId,
+        segments,
+        searchParams: issued.searchParams,
+      }),
+    ).toMatchObject({ kind: 'v3', versionId: V16.versionId });
+
+    const { GET } = await import('@/app/api/classroom-media/[classroomId]/[...path]/route');
+    // Only the issued learner link travels with the request. There is no admin access cookie.
+    const fetchOrdinary = () =>
+      GET(new NextRequest(issued), {
+        params: Promise.resolve({ classroomId: V16.stageId, path: segments }),
+      });
+    const allowed = await fetchOrdinary();
+    expect(allowed.status).toBe(200);
+    expect(Buffer.from(await allowed.arrayBuffer())).toEqual(image);
+
+    const { KafuoUnreachableError } = await import('@/lib/server/tutor/kafuo-integration-client');
+    for (const [answer, status, code] of [
+      [{ allowed: false, reason: 'paid_ended_lesson_locked' }, 403, 'LEARNER_ACCESS_REVOKED'],
+      [new KafuoUnreachableError('unavailable'), 503, 'LEARNER_ACCESS_UNAVAILABLE'],
+    ] as const) {
+      kafuo.answer = answer;
+      const denied = await fetchOrdinary();
+      expect(denied.status).toBe(status);
+      expect(denied.headers.get('cache-control')).toBe('no-store');
+      expect(denied.headers.get('content-range')).toBeNull();
+      expect(await denied.json()).toMatchObject({ error: { code } });
+    }
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
 });
 
 describe('all four conditions: the board is delivered, with the runtime header', () => {
