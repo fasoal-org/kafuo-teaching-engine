@@ -11,6 +11,7 @@ import {
   type WhiteboardProgramSentence,
 } from '@openmaic/dsl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { AppStage } from '@/lib/document-store/persistence-types';
 import { readSpeechConfig } from '@/lib/server/speech/config';
 import { episodeSentenceTimeMap } from '@/lib/server/speech/episode-alignment';
 import { prepareEpisodeNarration } from '@/lib/server/speech/episode-narration';
@@ -18,7 +19,7 @@ import { prepareNarration } from '@/lib/server/speech/prepare';
 import { planEpisodeSentenceSegments } from '@/lib/server/speech/narration-synthesis';
 import { rewriteSavedWhiteboardSentence } from '@/lib/server/teaching-package/whiteboard-episode/narration-edit';
 import { buildWhiteboardEpisodeTimeline } from '@/lib/server/teaching-package/whiteboard-episode/timeline';
-import type { Scene } from '@/lib/types/stage';
+import type { AppScene, Scene } from '@/lib/types/stage';
 import type { LegacySpeechAction } from '@/lib/types/action';
 import { makeDocument } from '../agent-runtime/_stage-fixtures';
 
@@ -302,7 +303,7 @@ describe('TC-04 episode narration assets', () => {
         end: async () => {},
       } as never;
       await getServerPersistenceProvider(process.env.DATABASE_URL!, () => pool);
-      const store = createOwnerBoundDocumentStore({
+      const store = createOwnerBoundDocumentStore<AppScene, AppStage>({
         pool,
         ownerId: TEACHING_PACKAGE_STAGE_OWNER,
         validateScene: validateAppScene,
