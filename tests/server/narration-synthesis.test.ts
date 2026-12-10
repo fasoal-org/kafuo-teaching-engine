@@ -258,7 +258,7 @@ describe('synthesizeNarration — governed scientific path', () => {
         at,
         { id: 'usage-observation' },
         'unusable_output',
-        { seconds: expect.any(Number) },
+        { seconds: expect.any(Number), providerWorkMs: expect.any(Number) },
       );
     }
     await expect(readdir(join(root, 'stage-1', 'audio'))).rejects.toThrow();
@@ -286,13 +286,13 @@ describe('synthesizeNarration — governed scientific path', () => {
       1,
       { id: 'usage-observation' },
       'provider_error',
-      undefined,
+      { providerWorkMs: expect.any(Number) },
     );
     expect(mocks.finishUsage).toHaveBeenNthCalledWith(
       2,
       { id: 'usage-observation' },
       'succeeded',
-      expect.objectContaining({ seconds: expect.any(Number) }),
+      expect.objectContaining({ seconds: expect.any(Number), providerWorkMs: expect.any(Number) }),
     );
   });
 
@@ -306,7 +306,7 @@ describe('synthesizeNarration — governed scientific path', () => {
     expect(mocks.finishUsage).toHaveBeenCalledExactlyOnceWith(
       { id: 'usage-observation' },
       'succeeded',
-      undefined,
+      { providerWorkMs: expect.any(Number) },
     );
   });
 });

@@ -16,6 +16,9 @@ export const GENERATION_USAGE_SCHEMA = `CREATE TABLE IF NOT EXISTS generation_us
 export async function ensureGenerationUsageSchema(db: Queryable) {
   await db.query(GENERATION_USAGE_SCHEMA);
   await db.query(
+    'ALTER TABLE generation_usage_events ADD COLUMN IF NOT EXISTS provider_work_ms double precision',
+  );
+  await db.query(
     'CREATE INDEX IF NOT EXISTS generation_usage_tenant_time_idx ON generation_usage_events (tenant_id, created_at, id)',
   );
 }
@@ -115,15 +118,22 @@ export async function startGenerationUsage(input: StartUsage): Promise<UsageObse
 export async function finishGenerationUsage(
   event: Awaited<ReturnType<typeof startGenerationUsage>>,
   status: string,
-  usage?: { inputTokens?: number; outputTokens?: number; seconds?: number },
+  usage?: {
+    inputTokens?: number;
+    outputTokens?: number;
+    seconds?: number;
+    providerWorkMs?: number;
+  },
   model?: string | null,
 ) {
   if (!event) return;
   try {
     const seconds = usage?.seconds;
+    const providerWorkMs = usage?.providerWorkMs;
     await event.pool.query(
       `UPDATE generation_usage_events SET status=$2,accounting_status='complete',
-        input_tokens=$3,output_tokens=$4,model=COALESCE($5,model),seconds=COALESCE($6,seconds)
+        input_tokens=$3,output_tokens=$4,model=COALESCE($5,model),seconds=COALESCE($6,seconds),
+        provider_work_ms=COALESCE($7,provider_work_ms)
         WHERE id=$1`,
       [
         event.id,
@@ -132,6 +142,9 @@ export async function finishGenerationUsage(
         usage?.outputTokens ?? null,
         model ?? null,
         typeof seconds === 'number' && Number.isFinite(seconds) && seconds > 0 ? seconds : null,
+        typeof providerWorkMs === 'number' && Number.isFinite(providerWorkMs) && providerWorkMs >= 0
+          ? providerWorkMs
+          : null,
       ],
     );
   } catch {

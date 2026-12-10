@@ -193,6 +193,7 @@ describe('consumption read projection', () => {
       {
         tenant = 'voice-owner',
         seconds,
+        providerWorkMs,
         retry = false,
         status = 'succeeded',
         feature = 'lesson_narration',
@@ -201,6 +202,7 @@ describe('consumption read projection', () => {
       }: {
         tenant?: string;
         seconds?: number;
+        providerWorkMs?: number;
         retry?: boolean;
         status?: string;
         feature?: string;
@@ -216,18 +218,24 @@ describe('consumption read projection', () => {
       );
       await finishGenerationUsage({ id, pool: db }, status, {
         ...(seconds !== undefined ? { seconds } : {}),
+        providerWorkMs,
         inputTokens: 12,
       });
     }
-    await event('voice-partial', 'wb-a', { seconds: 0.125, status: 'unusable_output' });
-    await event('voice-retry', 'wb-a', { seconds: 1.25, retry: true });
+    await event('voice-partial', 'wb-a', {
+      seconds: 0.125,
+      providerWorkMs: 120,
+      status: 'unusable_output',
+    });
+    await event('voice-retry', 'wb-a', { seconds: 1.25, providerWorkMs: 0, retry: true });
     await event('voice-measurement-missing', 'wb-a', {
       seconds: Number.NaN,
+      providerWorkMs: -100,
       status: 'provider_error',
     });
     await event('voice-slide', 'slides', { seconds: 4 });
     await event('voice-unresolved', 'unresolved');
-    await event('voice-outside-window', 'wb-b', { seconds: 100, at: 1000 });
+    await event('voice-outside-window', 'wb-b', { seconds: 100, providerWorkMs: 100, at: 1000 });
     await event('voice-runtime', 'wb-b', {
       seconds: 100,
       category: 'runtime',
@@ -253,6 +261,8 @@ describe('consumption read projection', () => {
       teaching_mode: 'slide',
       provider_calls: 1,
       measured_calls: 1,
+      timed_calls: 0,
+      provider_work_ms: null,
     });
     expect(attempts[1]).toMatchObject({
       teaching_mode: null,
@@ -266,6 +276,8 @@ describe('consumption read projection', () => {
       succeeded_calls: 1,
       retries: 1,
       measured_calls: 2,
+      timed_calls: 2,
+      provider_work_ms: 120,
       recorded_cost_usd: null,
     });
     expect(Number(attempts[2]?.seconds)).toBe(1.375);
@@ -275,6 +287,8 @@ describe('consumption read projection', () => {
       teaching_mode: 'whiteboard',
       provider_calls: 0,
       seconds: null,
+      timed_calls: 0,
+      provider_work_ms: null,
     });
     expect(byTeachingMode.map(({ teaching_mode }) => teaching_mode)).toEqual([
       'slide',
@@ -283,6 +297,7 @@ describe('consumption read projection', () => {
     ]);
     expect(byTeachingMode[1]).not.toHaveProperty('generation_attempt_id');
     expect(Number(byTeachingMode[1]?.seconds)).toBe(1.375);
+    expect(byTeachingMode[1]).toMatchObject({ timed_calls: 2, provider_work_ms: 120 });
     expect(Number(byTeachingMode[0]?.seconds)).toBe(4);
     expect(byTeachingMode[2]?.seconds).toBeNull();
     for (const row of [...attempts, ...byTeachingMode]) {

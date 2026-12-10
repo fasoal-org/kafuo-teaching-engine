@@ -513,7 +513,7 @@ describe('TC-04 episode narration assets', () => {
     expect(finishUsage).toHaveBeenCalledExactlyOnceWith(
       { id: 'observed-provider-call' },
       'succeeded',
-      { seconds: 0.001 },
+      { seconds: 0.001, providerWorkMs: expect.any(Number) },
     );
     expect(generateTTS.mock.calls.map(([, text]) => text)).toEqual(['Inspect the line.']);
     expect(result).toMatchObject({ generated: 1, reused: 1, failed: 0 });

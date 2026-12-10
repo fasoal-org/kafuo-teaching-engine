@@ -174,6 +174,8 @@ export type VoiceUsageTotal = {
   failed_calls: number;
   incomplete_calls: number;
   measured_calls: number;
+  timed_calls: number;
+  provider_work_ms: number | null;
   /** Sum of measured provider output; compare measured_calls with provider_calls for coverage. */
   seconds: string | number | null;
   characters: string | number | null;
@@ -208,6 +210,7 @@ export async function queryAttemptVoiceUsage(
        count(u.id) FILTER (WHERE u.status<>'succeeded' AND u.accounting_status='complete')::int AS failed_calls,
        count(u.id) FILTER (WHERE u.accounting_status<>'complete')::int AS incomplete_calls,
        count(u.seconds)::int AS measured_calls,
+       count(u.provider_work_ms)::int AS timed_calls, sum(u.provider_work_ms) AS provider_work_ms,
        sum(u.seconds) AS seconds, sum(u.characters) AS characters,
        sum(u.input_tokens) AS input_tokens, sum(u.output_tokens) AS output_tokens,
        NULL::numeric AS recorded_cost_usd

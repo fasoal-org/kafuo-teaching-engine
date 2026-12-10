@@ -143,7 +143,7 @@ interface PairedModeReport {
   };
   voice: AttemptVoiceUsageTotal;
   audioReuse: null;
-  voiceProviderWorkMs: null;
+  voiceProviderWorkMs: number | null;
   combinedUsd: null;
 }
 
@@ -279,7 +279,7 @@ export async function buildPairedTeachingModelReport(
       },
       voice: spoken,
       audioReuse: null,
-      voiceProviderWorkMs: null,
+      voiceProviderWorkMs: spoken.provider_work_ms,
       combinedUsd: null,
     };
   };
@@ -332,7 +332,8 @@ export function renderPairedTeachingModelReport(report: PairedTeachingModelRepor
     lines.push(
       '',
       `Recorded voice coverage includes ${voice.provider_calls} calls, ${voice.succeeded_calls} successful, ${voice.failed_calls} failed, ${voice.incomplete_calls} incomplete and ${voice.retries} retries. Measured output is ${shown(voice.seconds)} audio seconds across ${voice.measured_calls} calls, with ${shown(voice.characters)} submitted characters and ${shown(voice.input_tokens)}/${shown(voice.output_tokens)} input/output tokens.`,
-      'Voice billing, voice provider work time and audio reuse counts are unavailable from this ledger.',
+      `Voice provider work is ${shown(attempt.voiceProviderWorkMs)} ms over ${voice.timed_calls}/${voice.provider_calls} timed rows. Parallel calls can overlap.`,
+      'Voice billing and audio reuse counts are unavailable from this ledger.',
     );
   }
   return lines.join('\n');

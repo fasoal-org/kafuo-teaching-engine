@@ -314,12 +314,13 @@ describe('tenant-scoped paired teaching-model report', () => {
     await ledger('outside-window', 'whiteboard', { startedAt: 2_000 }, {}, { cost_usd: '9.99' });
     await ledger('unrelated-help', 'whiteboard', { capability: 'help' }, {}, { cost_usd: '9.99' });
 
-    await voice('native-voice-ok', {});
+    await voice('native-voice-ok', { provider_work_ms: 100 });
     await voice('native-voice-failed', {
       status: 'provider_error',
       retry: true,
       seconds: '0.25',
       characters: 51,
+      provider_work_ms: 250,
     });
     await voice('native-voice-started', {
       status: 'started',
@@ -355,7 +356,7 @@ describe('tenant-scoped paired teaching-model report', () => {
         elapsed: { queuedToFinishMs: 109900, lastClaimToFinishMs: 9900 },
         combinedUsd: null,
         audioReuse: null,
-        voiceProviderWorkMs: null,
+        voiceProviderWorkMs: 350,
         model: {
           totals: {
             attempts: 6,
@@ -389,6 +390,7 @@ describe('tenant-scoped paired teaching-model report', () => {
           failed_calls: 1,
           incomplete_calls: 1,
           measured_calls: 2,
+          timed_calls: 2,
           retries: 1,
           recorded_cost_usd: null,
         },
@@ -411,6 +413,7 @@ describe('tenant-scoped paired teaching-model report', () => {
     expect(markdown).toContain('Combined USD and the paired cost verdict are unavailable');
     expect(markdown).toContain('830 ms over 5/6 timed rows');
     expect(markdown).toContain('1.50 audio seconds');
+    expect(markdown).toContain('Voice provider work is 350 ms over 2/3 timed rows');
     expect(markdown).not.toContain('private instruction');
     if (process.env.WBTM_EF02_TRACE === '1') {
       process.stdout.write('WB-EF02 ' + JSON.stringify({ report, markdown }) + '\n');
@@ -437,8 +440,10 @@ describe('tenant-scoped paired teaching-model report', () => {
     expect(report.whiteboard.voice).toMatchObject({
       provider_calls: 0,
       seconds: null,
+      timed_calls: 0,
       recorded_cost_usd: null,
     });
+    expect(report.whiteboard.voiceProviderWorkMs).toBeNull();
     expect(report.slide.combinedUsd).toBeNull();
   });
 

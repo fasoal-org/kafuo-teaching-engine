@@ -581,10 +581,14 @@ export async function synthesizeNarration(req: SynthesisRequest): Promise<Synthe
         : null;
       let providerCompleted = false;
       let observedUsage: Parameters<typeof finishGenerationUsage>[2];
+      const providerStartedAt = performance.now();
       try {
         const result = await generateTTS(config, segment.text);
         providerCompleted = true;
-        observedUsage = result.usage;
+        observedUsage = {
+          ...result.usage,
+          providerWorkMs: Math.round(performance.now() - providerStartedAt),
+        };
         format = result.format || format;
         const measuredSeconds =
           profile.governed || req.measureSegments || measurePaidNarration
@@ -656,7 +660,7 @@ export async function synthesizeNarration(req: SynthesisRequest): Promise<Synthe
         await finishGenerationUsage(
           usageEvent,
           providerCompleted ? 'unusable_output' : 'provider_error',
-          observedUsage,
+          observedUsage ?? { providerWorkMs: Math.round(performance.now() - providerStartedAt) },
         );
         if (req.signal?.aborted) throw error;
         if (error instanceof TTSRateLimitError) req.onRateLimit?.(error);
