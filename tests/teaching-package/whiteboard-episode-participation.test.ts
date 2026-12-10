@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { whiteboardTimelineIssues } from '@openmaic/dsl';
+import { ACTIVITY_PATTERNS, whiteboardTimelineIssues } from '@openmaic/dsl';
 import type {
   Action,
   ActivityAction,
@@ -405,6 +405,54 @@ describe('Whiteboard-Only participation projection', () => {
       expect(participation).toEqual([
         { kind: 'activity', actionId: id, runBoundary: 1, atMs: 1100 },
       ]);
+    },
+  );
+
+  it.each(ACTIVITY_PATTERNS)(
+    'binds %s to the same saved action and submit path in both teaching modes',
+    (pattern) => {
+      const acknowledged = ['prediction', 'self_explanation', 'reflection'].includes(pattern);
+      const id = 'activity-' + pattern;
+      const task: ActivityAction = acknowledged
+        ? {
+            id,
+            type: 'activity',
+            pattern,
+            prompt: activity.prompt,
+            inputType: 'free_text',
+            evaluation: 'ack',
+          }
+        : { ...activity, id, pattern };
+      const { participation } = project(first, task, second);
+      expect(participation).toEqual([
+        { kind: 'activity', actionId: task.id, runBoundary: 1, atMs: 1100 },
+      ]);
+      const answer = reduceActivity(startActivity(task, 0), { type: 'edit', draft: '5' });
+      expect(answer).toMatchObject({ phase: 'answering', response: null, evaluation: null });
+      const pending = reduceActivity(answer, { type: 'submit', now: 1 });
+      const scene = { id: 'scene', actions: [{ ...task }] };
+      const board = gradeActivityInScenes(
+        [{ ...scene, type: 'whiteboard-episode' }],
+        scene.id,
+        task.id,
+        pending.response,
+        false,
+      );
+      const slide = gradeActivityInScenes(
+        [{ ...scene, type: 'slide' }],
+        scene.id,
+        task.id,
+        pending.response,
+        false,
+      );
+      expect(board).toEqual(slide);
+      expect(board.result).toMatchObject({
+        status: acknowledged ? 'acknowledged' : 'correct',
+        evidenceClass: 'formative',
+      });
+      const ended = reduceActivity(pending, { type: 'evaluated', result: board.result });
+      expect(ended).toMatchObject({ activityId: task.id, phase: 'evaluated', response: '5' });
+      expect(reduceActivity(ended, { type: 'submit', now: 2 })).toBe(ended);
     },
   );
 
