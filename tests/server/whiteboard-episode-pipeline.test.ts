@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
+import { readFile, realpath, rm } from 'node:fs/promises';
+import { join } from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { SceneOutline } from '@openmaic/generation';
 import {
@@ -9,6 +11,8 @@ import {
   type ClassroomPersistenceSink,
   type GenerateClassroomInput,
 } from '@/lib/server/classroom-generation';
+import { narrationAudioFileName } from '@/lib/server/speech/narration-audio-store';
+import { probeEpisodeAudioRun } from '@/lib/server/speech/episode-alignment';
 import { getServerPersistenceProvider } from '@/lib/persistence/server-provider';
 import { factsDroppedByWriter } from '@/lib/server/teaching-package/book-fact-coverage';
 import { LESSON_BUDGET_V16_TEACHING_MODEL } from '@/lib/server/teaching-package/book-coverage';
@@ -17,6 +21,32 @@ import {
   readWhiteboardLedger,
   requireWhiteboardLedger,
 } from '../fixtures/whiteboard-episode/ledger-trace';
+
+const fixture = await vi.hoisted(async () => {
+  const { mkdtempSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const storage = mkdtempSync(join(tmpdir(), 'whiteboard-evaluation-fixture-'));
+  const previousStorage = process.env.OPENMAIC_CLASSROOMS_DIR;
+  process.env.OPENMAIC_CLASSROOMS_DIR = storage;
+  return { storage, previousStorage, generateTTS: vi.fn() };
+});
+afterAll(async () => {
+  await rm(fixture.storage, { recursive: true, force: true });
+  if (fixture.previousStorage === undefined) delete process.env.OPENMAIC_CLASSROOMS_DIR;
+  else process.env.OPENMAIC_CLASSROOMS_DIR = fixture.previousStorage;
+});
+vi.mock('@/lib/audio/tts-providers', async (original) => ({
+  ...(await original<typeof import('@/lib/audio/tts-providers')>()),
+  generateTTS: fixture.generateTTS,
+}));
+vi.mock('@/lib/server/provider-config', async (original) => ({
+  ...(await original<typeof import('@/lib/server/provider-config')>()),
+  getServerTTSProviders: () => ({ 'openai-tts': { disabled: false } }),
+  resolveTTSApiKey: () => 'fixture-voice-key',
+  resolveTTSBaseUrl: () => undefined,
+}));
+vi.mock('@/lib/server/usage-storage', () => ({ recordGenerationUsage: vi.fn() }));
 
 const callLLM = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/ai/llm', () => ({ callLLM, streamLLM: vi.fn() }));
@@ -326,6 +356,58 @@ describe('governed Whiteboard-Only episode pipeline', () => {
       );
     }
     expect(observed[0]).toEqual(observed[1]);
+  });
+
+  it('prepares measured evaluation audio in the isolated stage and ledger with fake routing', async () => {
+    // Decode an exact one-second PCM recording through the normal synthesis path.
+    const clip = Buffer.alloc(44 + 16_000);
+    clip.write('RIFF', 0);
+    clip.writeUInt32LE(clip.length - 8, 4);
+    clip.write('WAVEfmt ', 8);
+    clip.writeUInt32LE(16, 16);
+    clip.writeUInt16LE(1, 20);
+    clip.writeUInt16LE(1, 22);
+    clip.writeUInt32LE(8000, 24);
+    clip.writeUInt32LE(16_000, 28);
+    clip.writeUInt16LE(2, 32);
+    clip.writeUInt16LE(16, 34);
+    clip.write('data', 36);
+    clip.writeUInt32LE(clip.length - 44, 40);
+    fixture.generateTTS.mockReset().mockResolvedValue({ audio: clip, format: 'wav' });
+
+    const unexpectedRequest = vi.fn(() =>
+      Promise.reject(new Error('local fixture cannot call the network')),
+    );
+    vi.stubGlobal('fetch', unexpectedRequest);
+    try {
+      const produced = await run({ enableTTS: true });
+      expect(produced.stage.teachingMode).toBe('whiteboard');
+      const boards = produced.scenes.filter((scene) => scene.content.type === 'whiteboard-episode');
+      expect(boards).toHaveLength(2);
+      const root = await realpath(fixture.storage);
+      for (const scene of boards) {
+        const speech = scene.actions?.find((action) => action.type === 'speech');
+        expect(speech?.audioId).toBeTruthy();
+        const provenance = speech?.audioProvenance;
+        expect(provenance?.responseFormat).toBe('wav');
+        const filename = narrationAudioFileName(speech!.id, provenance!.fingerprint, 'wav');
+        expect(filename).toMatch(/^[\w-]+\.wav$/);
+        const file = await realpath(join(root, produced.stage.id, 'audio', filename));
+        expect(file.startsWith(join(root, produced.stage.id, 'audio') + '/')).toBe(true);
+        const measured = probeEpisodeAudioRun({
+          bytes: await readFile(file),
+          format: 'wav',
+          segmentMap: speech!.audioProvenance?.episodeSegmentMap,
+        });
+        expect(measured?.durationMs).toBeGreaterThanOrEqual(1000);
+        expect(measured?.sentences[0]).toMatchObject({ startMs: 0, source: 'segment' });
+      }
+      expect(fixture.generateTTS).toHaveBeenCalled();
+      expect(unexpectedRequest).not.toHaveBeenCalled();
+      expect((await ledger()).some(({ stage }) => stage === 'scene-content:slide')).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('keeps a retained short hold between speech actions and a separate quiz before the next Writer commit', async () => {
