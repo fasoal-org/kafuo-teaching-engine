@@ -40,6 +40,18 @@ function unavailable(): never {
   );
 }
 
+/** Leading participation stays in the draft. Measure the first speech run after that prefix. */
+function repairStepNarrationPlanFor(
+  scene: Extract<AppScene, { type: 'whiteboard-episode' }>,
+  stepId: string,
+) {
+  const firstSpeech = scene.actions?.findIndex(({ type }) => type === 'speech') ?? -1;
+  return stepNarrationPlanFor(
+    firstSpeech > 0 ? { ...scene, actions: scene.actions?.slice(firstSpeech) } : scene,
+    stepId,
+  );
+}
+
 /** Prove the original run and reuse exact cached neighbors before publishing a revision. */
 export async function rebuildCachedWhiteboardNarration(
   scene: Extract<AppScene, { type: 'whiteboard-episode' }>,
@@ -48,7 +60,7 @@ export async function rebuildCachedWhiteboardNarration(
   sourceQuotes: readonly SacredQuote[],
   usageScope?: UsageScope,
 ): Promise<AppScene> {
-  const previousStep = stepNarrationPlanFor(scene, edit.stepId);
+  const previousStep = repairStepNarrationPlanFor(scene, edit.stepId);
   if (!previousStep) unavailable();
 
   const proposal = (() => {
@@ -113,10 +125,12 @@ export async function rebuildCachedWhiteboardNarration(
       },
       actionSpeed: action.speed,
     });
+    const plans = sentences.map(planEpisodeSentenceSegments);
+    if (plans.some(({ plan }) => plan.blocking)) unavailable();
     return synthesizeEpisodeNarrationRun({
       stageId: scene.stageId,
       action,
-      sentences: sentences.map(planEpisodeSentenceSegments),
+      sentences: plans,
       config,
       usageScope,
       synthesizeSentence: async (request) => {
@@ -131,6 +145,19 @@ export async function rebuildCachedWhiteboardNarration(
   };
 
   try {
+    // The AU02 segment maps locate sentences only. New synthesis on this path
+    // cannot provide the word windows required by cues in the run.
+    const savedMap = episodeSentenceTimeMap(
+      content,
+      scene.actions?.flatMap((action) =>
+        action.type === 'speech' ? [action.audioProvenance?.episodeSegmentMap] : [],
+      ) ?? [],
+    );
+    if (!savedMap) unavailable();
+    const preflight = buildWhiteboardEpisodeTimeline(content, savedMap);
+    if (preflight.unresolvedWordCues.some(({ sentenceId }) => sentenceIds.has(sentenceId)))
+      unavailable();
+
     const prior = await rebuild(scene.content, original);
     if (
       prior.provenance.fingerprint !== originalProvenance.fingerprint ||
@@ -164,12 +191,10 @@ export async function rebuildCachedWhiteboardNarration(
       ),
     );
     if (!map) unavailable();
-    const timing = buildWhiteboardEpisodeTimeline(content, map, { actions: nextActions });
-    if (timing.unresolvedWordCues.some(({ sentenceId }) => sentenceIds.has(sentenceId)))
-      unavailable();
+    buildWhiteboardEpisodeTimeline(content, map, { actions: nextActions });
 
-    const candidate: AppScene = { ...scene, content, actions: nextActions };
-    if (!stepNarrationPlanFor(candidate, edit.stepId)) unavailable();
+    const candidate = { ...scene, content, actions: nextActions };
+    if (!repairStepNarrationPlanFor(candidate, edit.stepId)) unavailable();
     if (!(await matchNativeNarrationFile(scene.stageId, fileName, next.bytes, true))) unavailable();
     return candidate;
   } catch {

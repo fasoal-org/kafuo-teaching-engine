@@ -241,6 +241,22 @@ function editableEpisode(text: string, occurrence = 1): Scene {
   return scene;
 }
 
+function repairStage(stage: AppStage): AppStage {
+  return {
+    ...stage,
+    teachingMode: 'whiteboard',
+    language: 'en',
+    ttsRoute: {
+      routeId: 'configured',
+      providerId: 'openai-tts',
+      voiceId: 'alloy',
+      modelId: 'gpt-4o-mini-tts',
+      language: 'en',
+      settingKey: 'teaching_tts.route.MATH',
+    },
+  };
+}
+
 function savedTimeMap(scene: Scene) {
   if (scene.content.type !== 'whiteboard-episode') throw new Error('Expected an episode fixture');
   return episodeSentenceTimeMap(
@@ -316,19 +332,7 @@ describe('TC-04 episode narration assets', () => {
         throw new Error('Missing episode fixture');
       original.outlineId = original.content.program.episodeId;
       const draft = makeDocument(original.stageId, 'Cached repair', [original]);
-      draft.stage = {
-        ...draft.stage,
-        teachingMode: 'whiteboard',
-        language: 'en',
-        ttsRoute: {
-          routeId: 'configured',
-          providerId: 'openai-tts',
-          voiceId: 'alloy',
-          modelId: 'gpt-4o-mini-tts',
-          language: 'en',
-          settingKey: 'teaching_tts.route.MATH',
-        },
-      };
+      draft.stage = repairStage(draft.stage);
       generateTTS.mockImplementation(async (_config: unknown, text: string) => ({
         audio: sentenceWav(text.charCodeAt(0), text === 'Try this now.' ? 2 : 1),
         format: 'wav',
@@ -476,6 +480,97 @@ describe('TC-04 episode narration assets', () => {
     } finally {
       await db.close();
     }
+  });
+
+  it('W2-05 refuses a word-cued repair before synthesizing or writing cache or media', async () => {
+    const [{ generateTTSForClassroom }, { rebuildCachedWhiteboardNarration }] = await Promise.all([
+      import('@/lib/server/classroom-media-generation'),
+      import('@/lib/server/teaching-package/whiteboard-episode/cached-narration-repair'),
+    ]);
+    const originalText = 'We link the first point.';
+    const scene = editableEpisode(originalText);
+    if (scene.type !== 'whiteboard-episode') throw new Error('Expected an episode fixture');
+    const stage = repairStage(makeDocument(scene.stageId, 'Cued repair').stage);
+    expect(
+      await generateTTSForClassroom([scene], scene.stageId, 'http://test', { stage }),
+    ).toMatchObject({ generated: 2, failed: 0 });
+    const snapshot = async (directory: string) => {
+      const dir = join(root, scene.stageId, directory);
+      return Promise.all(
+        (await readdir(dir)).sort().map(async (file) => [file, await readFile(join(dir, file))]),
+      );
+    };
+    const cacheBefore = await snapshot('episode-sentence-audio');
+    const audioBefore = await snapshot('audio');
+    generateTTS.mockClear();
+    startUsage.mockClear();
+
+    await expect(
+      rebuildCachedWhiteboardNarration(
+        scene,
+        stage,
+        {
+          stageRevision: 1,
+          sceneRevision: 1,
+          stepId: 'step-1',
+          sentenceId: 'prompt-0',
+          previousText: originalText,
+          text: 'We link both points carefully.',
+          allowSynthesis: true,
+        },
+        [],
+      ),
+    ).rejects.toMatchObject({ code: 'NARRATION_AUDIO_UNAVAILABLE' });
+
+    expect(generateTTS).not.toHaveBeenCalled();
+    expect(startUsage).not.toHaveBeenCalled();
+    expect(await snapshot('episode-sentence-audio')).toEqual(cacheBefore);
+    expect(await snapshot('audio')).toEqual(audioBefore);
+  });
+
+  it('W2-05 repairs the first speech run after a leading pause and still refuses later speech', async () => {
+    const [{ generateTTSForClassroom }, { rebuildCachedWhiteboardNarration }] = await Promise.all([
+      import('@/lib/server/classroom-media-generation'),
+      import('@/lib/server/teaching-package/whiteboard-episode/cached-narration-repair'),
+    ]);
+    const scene = heldEpisode();
+    if (scene.type !== 'whiteboard-episode') throw new Error('Expected an episode fixture');
+    const leadingPause = {
+      type: 'pause',
+      id: 'leading-pause',
+      purpose: 'observation',
+      resume: 'learner',
+    } as const;
+    scene.actions?.unshift(leadingPause);
+    const stage = repairStage(makeDocument(scene.stageId, 'Leading pause').stage);
+    expect(
+      await generateTTSForClassroom([scene], scene.stageId, 'http://test', { stage }),
+    ).toMatchObject({ generated: 2, failed: 0 });
+    generateTTS.mockClear();
+    const edit = {
+      stageRevision: 1,
+      sceneRevision: 1,
+      stepId: 'step-1',
+      sentenceId: 'prompt-0',
+      previousText: 'Look at the line.',
+      text: 'Inspect the line carefully.',
+      allowSynthesis: true,
+    };
+    await expect(
+      rebuildCachedWhiteboardNarration(
+        scene,
+        stage,
+        { ...edit, stepId: 'step-3', sentenceId: 'solution', previousText: 'The answer is four.' },
+        [],
+      ),
+    ).rejects.toMatchObject({ code: 'NARRATION_AUDIO_UNAVAILABLE' });
+    expect(generateTTS).not.toHaveBeenCalled();
+
+    const repaired = await rebuildCachedWhiteboardNarration(scene, stage, edit, []);
+    expect(repaired.actions?.[0]).toEqual(leadingPause);
+    expect(speechOf(repaired)[0]?.text).toBe('Inspect the line carefully. Try this now.');
+    expect(speechOf(repaired)[1]).toEqual(speechOf(scene)[1]);
+    expect(generateTTS.mock.calls.map(([, text]) => text)).toEqual([edit.text]);
   });
 
   it('joins each run and never includes the held answer bytes in the pre-hold asset', async () => {
