@@ -165,7 +165,7 @@ interface ScopedSceneProjectionOptions {
   readonly heldSceneIds: readonly string[];
   /** Exact current-scene proof, verified against the same approved program by the caller. */
   readonly currentPosition?: WhiteboardLearnerPosition;
-  /** Preceding native holds verified by the same fresh v2 checkpoint. */
+  /** Preceding scenes with valid static hold metadata. The Backend v2 cursor cannot pass an unreleased hold. */
   readonly verifiedNativePredecessors?: ReadonlySet<string>;
   readonly capabilities: ReadonlySet<string>;
   readonly runtimeDigestFor: (sceneId: string) => string | null;

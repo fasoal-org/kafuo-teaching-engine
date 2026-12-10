@@ -617,6 +617,7 @@ describe('WB-DL01 signed Staff Preview scene checkpoint projection', () => {
     configureCurrent?: (scene: Extract<AppScene, { type: 'whiteboard-episode' }>) => void,
     withStateSnapshots = false,
     outline?: AppDocumentOutline,
+    configurePrevious?: (scene: Extract<AppScene, { type: 'whiteboard-episode' }>) => void,
   ) {
     const { whiteboardEvidenceInput, whiteboardEvidenceRuntimeHash } =
       await import('@/lib/server/teaching-package/whiteboard-episode/rendered-evidence');
@@ -659,6 +660,7 @@ describe('WB-DL01 signed Staff Preview scene checkpoint projection', () => {
     });
     const betweenEpisodes = quizPlacement === 'between-episodes';
     const previous = nativeScene('previous', 1, 'Completed board evidence.');
+    if (previous.type === 'whiteboard-episode') configurePrevious?.(previous);
     const current = nativeScene('current', betweenEpisodes ? 3 : 2, 'DL01_PRIVATE_CURRENT');
     if (withStepProgress && current.content.type === 'whiteboard-episode') {
       current.content.program.steps.push({
@@ -1655,6 +1657,105 @@ describe('WB-DL01 signed Staff Preview scene checkpoint projection', () => {
       ),
     ).toBe(true);
     expect(kafuo.checkpointReads.filter(({ kind }) => kind === 'scene-v1')).toHaveLength(3);
+  });
+
+  it('G2-03 delivers a prior held episode in full only after the live v2 checkpoint lists it', async () => {
+    const priorFirst = { id: 'sentence-previous', text: 'Completed board evidence.' };
+    const priorLast = { id: 'sentence-previous-after', text: 'Previous episode released ink.' };
+    const holdId = 'previous-activity';
+    const { deriveNativeEpisodeProgressMetadata } =
+      await import('@/lib/server/teaching-package/whiteboard-episode/progress-metadata');
+    let previous!: AppScene;
+    const { cookie, caps, stageRevision, current } = await nativeFixture(
+      undefined,
+      true,
+      (scene) => {
+        scene.actions = [measuredStepRun('g2-current', firstSentence, laterSentence).action];
+      },
+      false,
+      undefined,
+      (scene) => {
+        previous = scene;
+        const step = scene.content.program.steps[0]!;
+        step.sentences = [priorFirst, priorLast];
+        step.say = `${priorFirst.text} ${priorLast.text}`;
+        step.ops.push({ op: 'write', id: 'released-ink', text: priorLast.text, x: 20, y: 100 });
+        scene.actions = [
+          measuredStepRun('g2-prior-first', priorFirst).action,
+          {
+            id: holdId,
+            type: 'activity',
+            pattern: 'independent_application',
+            prompt: 'احسب ٣ + ٤',
+            inputType: 'numeric',
+            evaluation: 'deterministic',
+            key: { kind: 'numeric', value: '7' },
+            authority: { source: 'calculation' },
+          },
+          measuredStepRun('g2-prior-last', priorLast).action,
+        ];
+      },
+    );
+    vi.stubEnv(gate, 'true');
+    const read = () =>
+      readDocument(target, cookie, `${caps},${WHITEBOARD_SENTENCE_HOLD_CAPABILITY}`);
+    const position = (
+      scene: AppScene,
+      stepId: string,
+      sentenceId: string,
+      activeHoldActionId: string | null,
+      previousSceneIds: string[],
+    ) => {
+      const metadata = deriveNativeEpisodeProgressMetadata(scene, {
+        stageId: target.stageId,
+        stageRevision,
+        submittedStageRevision: stageRevision,
+        sentenceContinuation: true,
+      })!;
+      if (scene.id === previous.id) {
+        expect(metadata.sentenceHolds).toEqual([
+          expect.objectContaining({ kind: 'activity', actionId: holdId }),
+        ]);
+        expect(metadata.firstUnverifiedSentenceId).toBeNull();
+      }
+      kafuo.checkpoint = { ...kafuo.checkpoint!, currentSceneId: scene.id, previousSceneIds };
+      kafuo.nativeStepCheckpoint = {
+        ...kafuo.checkpoint,
+        kind: 'native-step-v2',
+        nativeEpisode: {
+          episodeId: metadata.episodeId,
+          stageRevision,
+          programDigest: metadata.programDigest,
+          lastVisibleStepId: stepId,
+          lastVisibleSentenceId: sentenceId,
+          activeHoldActionId,
+          cursorVersion: 3,
+        },
+      };
+    };
+
+    position(previous, 'step-previous', priorFirst.id, holdId, []);
+    const held = await read();
+    expect(held.status).toBe(200);
+    const heldBytes = await held.text();
+    expect(heldBytes).toContain(priorFirst.text);
+    expect(heldBytes).not.toContain(priorLast.text);
+
+    position(current, 'step-current', firstSentence.id, null, []);
+    const missing = await read();
+    expect(missing.status).toBe(200);
+    expect(await missing.text()).not.toContain(priorLast.text);
+
+    position(current, 'step-current', firstSentence.id, null, [previous.id]);
+    const passed = await read();
+    expect(passed.status).toBe(200);
+    const completed = (await passed.json()).scenes.find(
+      ({ id }: { id: string }) => id === previous.id,
+    );
+    expect(completed.content.program.steps[0].sentences).toEqual([priorFirst, priorLast]);
+    expect(completed.content.program.steps[0].ops).toContainEqual(
+      expect.objectContaining({ id: 'released-ink', text: priorLast.text }),
+    );
   });
 
   it.each([
