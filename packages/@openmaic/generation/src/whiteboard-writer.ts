@@ -86,15 +86,20 @@ export async function writeWhiteboardEpisode(
   const roleGuidance = [
     episodeGuidance(outline),
     options.predecessorBoard?.some((object) => object.needsMeasurement)
-      ? 'A region erase may have removed objects marked needsMeasurement. Do not refer to or transform those objects.'
+      ? 'A region erase may have removed objects marked needsMeasurement. Do not use those objects as visual targets.'
       : '',
-  ].filter(Boolean).join('\n\n');
+  ]
+    .filter(Boolean)
+    .join('\n\n');
   const narrationPoints = [...(outline.narrationBeats ?? []), ...(outline.narrationPoints ?? [])];
   const learnerFirst = learnerFirstNarrationVars(options.learnerFirst, outline.teachingRole);
   if (typeof learnerFirst.learnerFirstNarrationRules === 'string') {
     learnerFirst.learnerFirstNarrationRules = learnerFirst.learnerFirstNarrationRules
-      .replaceAll('spotlighting its element id', 'using a `refer` operation at its narration cue')
-      .replaceAll('spotlight it', 'reference its live object ID with `refer` at its narration cue')
+      .replaceAll(
+        'spotlighting its element id',
+        'using a `spotlight` on its live board object at its narration cue',
+      )
+      .replaceAll('spotlight it', 'use `spotlight` on its live board object at its narration cue')
       .replace(/\bslide\b/g, 'episode');
   }
   const prompt = buildPrompt(PROMPT_IDS.WHITEBOARD_EPISODE, {

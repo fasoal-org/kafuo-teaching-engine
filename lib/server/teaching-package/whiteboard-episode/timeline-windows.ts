@@ -15,6 +15,7 @@ import {
   type WhiteboardTimelineIssue,
   type WhiteboardTimingSource,
 } from '@openmaic/dsl';
+import { LASER_MAX_MS } from '@/lib/choreography/effect-lifetime';
 
 export const WHITEBOARD_TIMELINE_BUILD_INVALID = 'WHITEBOARD_TIMELINE_BUILD_INVALID';
 
@@ -201,8 +202,21 @@ export function buildWhiteboardEpisodeWindows(
       const windows = placeSentenceOps(timing, assigned);
       assigned.forEach(({ opIndex, measured }, index) => {
         const location = { stepId: step.id, opIndex, sentenceId };
-        entries.push({ kind: 'op', ...location, ...windows[index]! });
-        if (step.ops[opIndex]!.cue && !measured) {
+        const op = step.ops[opIndex]!;
+        const window = windows[index]!;
+        if (op.op === 'spotlight' || op.op === 'laser') {
+          // Precise effects wait for a measured anchor. Retain the zero-length entry so
+          // op indices stay stable and other ink can still use sentence-level timing.
+          const endMs = !measured
+            ? window.startMs
+            : op.op === 'laser'
+              ? Math.min(timing.endMs, window.startMs + LASER_MAX_MS)
+              : timing.endMs;
+          entries.push({ kind: 'op', ...location, startMs: window.startMs, endMs });
+        } else {
+          entries.push({ kind: 'op', ...location, ...window });
+        }
+        if (op.cue && !measured) {
           unresolvedWordCues.push({
             ...location,
             reason: 'word_timing_unavailable',

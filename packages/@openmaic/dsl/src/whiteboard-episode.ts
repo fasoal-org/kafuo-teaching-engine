@@ -158,7 +158,9 @@ export type WhiteboardExtensionOpKind =
   | 'connector'
   | 'transform'
   | 'image'
-  | 'refer';
+  | 'refer'
+  | 'spotlight'
+  | 'laser';
 
 /** Every {@link WhiteboardExtensionOpKind}. */
 export const WHITEBOARD_EXTENSION_OP_KINDS = [
@@ -168,6 +170,8 @@ export const WHITEBOARD_EXTENSION_OP_KINDS = [
   'transform',
   'image',
   'refer',
+  'spotlight',
+  'laser',
 ] as const satisfies readonly WhiteboardExtensionOpKind[];
 
 type _ExtensionOpKindsExhaustive = [WhiteboardExtensionOpKind] extends [
@@ -491,6 +495,13 @@ export interface WhiteboardReferOp extends WhiteboardOpBase {
   ids: string[];
 }
 
+/** A transient effect on an object already visible on the board. */
+export interface WhiteboardNativeEffectOp {
+  op: 'spotlight' | 'laser';
+  target: string;
+  cue: WhiteboardCue;
+}
+
 /** Every op of a board program. */
 export type WhiteboardOp =
   | WhiteboardWriteOp
@@ -505,7 +516,8 @@ export type WhiteboardOp =
   | WhiteboardConnectorOp
   | WhiteboardTransformOp
   | WhiteboardImageOp
-  | WhiteboardReferOp;
+  | WhiteboardReferOp
+  | WhiteboardNativeEffectOp;
 
 type _OpUnionExhaustive = [WhiteboardOp['op']] extends [WhiteboardOpKind]
   ? [WhiteboardOpKind] extends [WhiteboardOp['op']]
@@ -693,6 +705,13 @@ function tableRowsError(rows: unknown): string | null {
 
 /** The Kafuo extension ops. Messages follow the upstream wording. */
 function extensionOpError(op: Fields, kind: WhiteboardExtensionOpKind): string | null {
+  if (kind === 'spotlight' || kind === 'laser') {
+    if (Object.keys(op).some((key) => !['op', 'target', 'cue'].includes(key)))
+      return 'an effect accepts only its target and narration cue';
+    if (!nonEmptyText(op.target)) return 'an effect needs a live object target';
+    if (op.cue === undefined) return 'an effect needs a narration cue';
+    return null;
+  }
   if (kind === 'transform') return transformError(op);
   if (kind === 'refer') return referError(op);
   if (typeof op.id !== 'string' || !op.id) return 'missing id';

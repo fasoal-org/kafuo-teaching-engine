@@ -379,6 +379,19 @@ describe('the clock patch', () => {
     expect(getRuntimeDocument().html).toBe(built.html);
     expect(buildDocument().sha256).toBe(built.sha256);
   });
+
+  it('keeps the existing approval pin while building the distinct native effects profile', () => {
+    const baseline = getRuntimeDocument();
+    const effects = getRuntimeDocument('native-effects');
+    expect(baseline.sha256).toBe(
+      '015d2440d21924d0d3ba4abd77cba9b843777d1e17c83e85b557a9a428ef3ac0',
+    );
+    expect(baseline.html).not.toContain('id="native-spotlight"');
+    expect(effects.html).toContain('id="native-spotlight"');
+    expect(effects.html).toContain('id="native-laser"');
+    expect(effects.sha256).not.toBe(baseline.sha256);
+    expect(effects.patches.at(-1)).toBe('070-native-effects.patch');
+  });
 });
 
 describe('patch application', () => {

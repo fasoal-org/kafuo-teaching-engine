@@ -757,6 +757,7 @@ interface PlacedOp {
   run: number;
   startMs: number;
   endMs: number;
+  isEffect: boolean;
   path: string;
 }
 
@@ -852,6 +853,7 @@ function checkOpEntry(
     run: window.run,
     startMs: startMs as number,
     endMs: endMs as number,
+    isEffect: op?.op === 'spotlight' || op?.op === 'laser',
     path,
   };
 }
@@ -988,21 +990,29 @@ export function whiteboardTimelineIssues(
   }
 
   ordered.sort((a, b) => a.step - b.step || a.op - b.op);
-  for (let k = 1; k < ordered.length; k += 1) {
-    const prior = ordered[k - 1];
-    const current = ordered[k];
-    if (earlier(current.run, current.startMs, prior.run, prior.startMs)) {
+  let prior: PlacedOp | undefined;
+  let priorBoardOp: PlacedOp | undefined;
+  for (const current of ordered) {
+    if (prior && earlier(current.run, current.startMs, prior.run, prior.startMs)) {
       issues.push({
         path: `${current.path}/startMs`,
         message: 'op order broken: this op starts before the op authored before it',
       });
     }
-    if (earlier(current.run, current.endMs, prior.run, prior.endMs)) {
-      issues.push({
-        path: `${current.path}/endMs`,
-        message: 'op order broken: this op ends before the op authored before it ends',
-      });
+    // Temporary effects can overlap ordinary ink and can finish independently.
+    if (!current.isEffect) {
+      if (
+        priorBoardOp &&
+        earlier(current.run, current.endMs, priorBoardOp.run, priorBoardOp.endMs)
+      ) {
+        issues.push({
+          path: `${current.path}/endMs`,
+          message: 'op order broken: this op ends before the op authored before it ends',
+        });
+      }
+      priorBoardOp = current;
     }
+    prior = current;
   }
   return issues;
 }

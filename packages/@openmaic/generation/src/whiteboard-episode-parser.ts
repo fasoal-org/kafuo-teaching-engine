@@ -67,6 +67,8 @@ const OP_FIELDS = {
   transform: ['target', 'kind', 'text', 'latex', 'dx', 'dy'],
   image: ['id', 'x', 'y', 'w', 'h', 'src', 'alt'],
   refer: ['ids'],
+  spotlight: ['target'],
+  laser: ['target'],
 } as const satisfies Record<WhiteboardOpKind, readonly string[]>;
 
 function invalid(path: string, detail: string): never {

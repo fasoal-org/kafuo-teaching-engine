@@ -69,6 +69,39 @@ function episode(ops: WhiteboardOp[] = []): WhiteboardEpisodeContent {
 }
 
 describe('native learner projection', () => {
+  it('removes a pointing effect when its target was withheld or already erased', () => {
+    const cue = { sentenceId: 'start', text: 'Draw' };
+    const input = episode([
+      { op: 'rect', id: 'present', x: 20, y: 20, w: 20, h: 20 },
+      { op: 'image', id: 'withheld-target', x: 50, y: 20, w: 20, h: 20, src: withheld },
+      { op: 'spotlight', target: 'present', cue },
+      { op: 'laser', target: 'withheld-target', cue },
+      { op: 'erase', ids: ['present'] },
+      { op: 'laser', target: 'present', cue },
+    ]);
+    const projected = projectWhiteboardEpisodeForLearner(input, {
+      ...options,
+      position: { ...position, lastVisibleStepId: 'prompt' },
+    });
+    expect(projected).toMatchObject({
+      sourceStepOpIndices: [0, 2, 4],
+      episode: {
+        program: {
+          steps: [
+            {
+              ops: [
+                { op: 'rect', id: 'present' },
+                { op: 'spotlight', target: 'present' },
+                { op: 'erase', ids: ['present'] },
+              ],
+            },
+          ],
+        },
+      },
+    });
+    expect(JSON.stringify(projected)).not.toContain('withheld-target');
+  });
+
   it('intersects a verified step with the first active hold and omits the entire protected suffix', () => {
     const result = projectWhiteboardEpisodeForLearner(episode(), {
       ...options,

@@ -65,6 +65,39 @@ function timestamp(
 }
 
 describe('whiteboard episode op timeline', () => {
+  it('holds a measured spotlight through its sentence, caps the laser, and keeps unmeasured effects invisible', () => {
+    const content = episode(
+      step(
+        'step',
+        [{ id: 'spoken', text: 'نقرأ الشكل' }],
+        [
+          write('object'),
+          { op: 'spotlight', target: 'object', cue: { sentenceId: 'spoken', text: 'نقرأ' } },
+          { op: 'laser', target: 'object', cue: { sentenceId: 'spoken', text: 'الشكل' } },
+        ],
+      ),
+    );
+    const timing = timeMap(content, [['spoken', 6000]]);
+    timing.runs[0]!.sentences[0]!.words = [
+      timestamp(0, 'نقرأ', 500, 1200),
+      timestamp(5, 'الشكل', 1400, 2000),
+    ];
+    const { timeline, unresolvedWordCues } = buildWhiteboardEpisodeTimeline(content, timing);
+    expect(timeline.entries.slice(1).map(({ startMs, endMs }) => [startMs, endMs])).toEqual([
+      [500, 6000],
+      [1400, 3900],
+    ]);
+    expect(unresolvedWordCues).toEqual([]);
+    const unresolved = buildWhiteboardEpisodeTimeline(
+      content,
+      timeMap(content, [['spoken', 6000]]),
+    );
+    expect(
+      unresolved.timeline.entries.slice(1).every(({ startMs, endMs }) => startMs === endMs),
+    ).toBe(true);
+    expect(unresolved.unresolvedWordCues.map(({ opIndex }) => opIndex)).toEqual([1, 2]);
+  });
+
   it('distributes authored ops deterministically within the actual sentence and hold-bounded run clocks', () => {
     const content = episode(
       step(

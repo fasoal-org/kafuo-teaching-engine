@@ -220,6 +220,9 @@ export type WhiteboardBridgeOp =
       src: string;
       alt?: string;
     })
+  // native-effects:begin
+  | (BridgeOpBase & { op: 'spotlight' | 'laser'; target: string })
+  // native-effects:end
   | (BridgeOpBase & {
       op: 'refer';
       ids: string[];
@@ -828,6 +831,13 @@ function parseOp(raw: unknown): WhiteboardBridgeOp | null {
     if (!list || list.length === 0) return null;
     return { op: 'refer', ids: list, ...(cue ? { cue } : {}) };
   }
+  // native-effects:begin
+  if (kind === 'spotlight' || kind === 'laser') {
+    if (!isId(raw.target) || Object.keys(raw).some((key) => !['op', 'target', 'cue'].includes(key)))
+      return null;
+    return { op: kind, target: raw.target, ...(cue ? { cue } : {}) };
+  }
+  // native-effects:end
 
   if (!isId(raw.id)) return null;
   const base = parseOptionalObjectFields(raw);

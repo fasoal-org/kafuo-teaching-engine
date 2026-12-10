@@ -51,6 +51,7 @@ function learnerOp(
     return undefined;
   }
   if (op.op === 'transform' && !disclosed.has(op.target)) return undefined;
+  if ((op.op === 'spotlight' || op.op === 'laser') && !disclosed.has(op.target)) return undefined;
   if (op.op === 'connector' && (!disclosed.has(op.from) || !disclosed.has(op.to))) {
     disclosed.delete(op.id);
     return undefined;

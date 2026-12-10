@@ -315,7 +315,8 @@ const INHERITED_NAMES: [string, unknown, string][] = [
 describe('whiteboardOpError — the pinned upstream rules', () => {
   it.each(UPSTREAM_REJECTIONS)('rejects %s, with the upstream message', (_name, op, message) => {
     expect(upstreamValidateOp(op)).toBe(message);
-    const nativeMessage = message === 'anchor must be start or middle' ? message + ' or end' : message;
+    const nativeMessage =
+      message === 'anchor must be start or middle' ? message + ' or end' : message;
     expect(whiteboardOpError(op)).toBe(nativeMessage);
   });
 
@@ -771,6 +772,8 @@ const STEP_2: WhiteboardProgramStep = {
     { op: 'transform', target: 'title', kind: 'representation', text: 'التحليل' },
     { op: 'transform', target: 'img1', kind: 'geometric', dx: 0, dy: 1200 },
     { op: 'refer', ids: ['eq1', 't1'], cue: { sentenceId: 's-4', text: 'العاملين' } },
+    { op: 'spotlight', target: 'eq1', cue: { sentenceId: 's-4', text: 'العاملين' } },
+    { op: 'laser', target: 't1', cue: { sentenceId: 's-4', text: 'معا' } },
     { op: 'erase', ids: ['l1'] },
     // An erased id may be drawn again (upstream: "you may erase or rewrite").
     { op: 'line', id: 'l1', x1: 60, y1: 2400, x2: 1540, y2: 2400 },
@@ -1394,6 +1397,8 @@ describe('the type surface', () => {
       'transform',
       'image',
       'refer',
+      'spotlight',
+      'laser',
     ]);
     expect([...WHITEBOARD_COLORS]).toEqual(['ink', 'blue', 'red', 'green', 'gray', 'sun']);
     expect([...WHITEBOARD_WIDGET_KINDS]).toEqual(['supply-demand', 'seasons']);

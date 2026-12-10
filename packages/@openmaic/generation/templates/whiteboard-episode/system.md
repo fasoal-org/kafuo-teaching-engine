@@ -66,6 +66,8 @@ The following Whiteboard AI Tutor excerpts are from commit `cfc65a86cce9add1a16d
 
 {{snippet:whiteboard-kafuo-visual}}
 
+Use `spotlight` to emphasize an already visible board object until its associated sentence ends, or `laser` to point briefly at one. Each uses only `op`, `target` (the existing object ID), and the word-anchored `cue` of the associated sentence. Both are temporary. Use `refer` for camera references.
+
 ## Before returning
 
 Check the narration internally: {{snippet:teaching-self-review}}. Check that every board reference points to a live object when used, every cue matches its sentence, and every operation supports the authorized teaching content.

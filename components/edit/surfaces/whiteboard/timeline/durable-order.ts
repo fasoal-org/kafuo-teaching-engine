@@ -64,6 +64,8 @@ function usesSwappedIdentity(op: WhiteboardOp, ids: ReadonlySet<string>): boolea
     case 'connector':
       return ids.has(op.from) || ids.has(op.to);
     case 'transform':
+    case 'spotlight':
+    case 'laser':
       return ids.has(op.target);
     default:
       return 'id' in op && ids.has(op.id);

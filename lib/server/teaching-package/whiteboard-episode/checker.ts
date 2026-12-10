@@ -426,6 +426,10 @@ function applyOp(
     for (const id of new Set(op.ids)) liveReference(id, live, report);
     return;
   }
+  if (op.op === 'spotlight' || op.op === 'laser') {
+    liveReference(op.target, live, report);
+    return;
+  }
   if (op.op === 'erase') return erase(op, live, report);
   if (op.op === 'transform') return transform(op, live, report);
 

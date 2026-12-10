@@ -41,28 +41,36 @@ export const fixtures = [
   ...readIndex('scenarios/index.json').scripts,
   ...readIndex('scenarios/interactive.json').scripts,
 ];
-let documents: { html: string; paths: string[] } | undefined;
+type RuntimeProfile = 'default' | 'native-effects';
+const documents = new Map<RuntimeProfile, { html: string; paths: string[] }>();
 
 function digest(svg: string): string {
   return createHash('sha256').update(svg).digest('hex');
 }
 
-export async function serveDocuments(context: BrowserContext) {
+export async function serveDocuments(context: BrowserContext, profile: RuntimeProfile = 'default') {
   // Launch the production ESM build with Node. Playwright's test compiler
   // otherwise transforms this .mjs import as part of the CommonJS spec.
-  const bundle: NonNullable<typeof documents> = (documents ??= JSON.parse(
-    execFileSync(
-      process.execPath,
-      [
-        '--no-warnings',
-        '--input-type=module',
-        '-e',
-        `import { buildDocument, readManifest } from './packages/@openmaic/whiteboard-runtime/scripts/build-document.mjs';
-       process.stdout.write(JSON.stringify({html: buildDocument().html, paths: readManifest().map(({path}) => path)}));`,
-      ],
-      { encoding: 'utf8', maxBuffer: 4 * 1024 * 1024 },
-    ),
-  ));
+  if (!documents.has(profile)) {
+    documents.set(
+      profile,
+      JSON.parse(
+        execFileSync(
+          process.execPath,
+          [
+            '--no-warnings',
+            '--input-type=module',
+            '-e',
+            `import { getRuntimeDocument, readManifest } from './packages/@openmaic/whiteboard-runtime/scripts/build-document.mjs';
+         process.stdout.write(JSON.stringify({html: getRuntimeDocument(process.argv[1]).html, paths: readManifest().map(({path}) => path)}));`,
+            profile,
+          ],
+          { encoding: 'utf8', maxBuffer: 4 * 1024 * 1024 },
+        ),
+      ),
+    );
+  }
+  const bundle = documents.get(profile)!;
   const { html, paths } = bundle;
   const vendoredPaths = new Set(paths);
   for (const fixture of fixtures) expect(vendoredPaths.has(fixture.file)).toBe(true);

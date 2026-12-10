@@ -239,7 +239,8 @@ function checkedEvidence(input: EvidenceInput, evidence: WhiteboardEvidenceReply
           referenceIds.add(op.from);
           referenceIds.add(op.to);
         }
-        if (op.op === 'transform') referenceIds.add(op.target);
+        if (op.op === 'transform' || op.op === 'spotlight' || op.op === 'laser')
+          referenceIds.add(op.target);
       }
       if (!targetEpisode) continue;
       const snapshot = evidence.snapshots[index]!;

@@ -65,6 +65,7 @@ const SRC_DIRECTORY = join(PACKAGE_ROOT, 'src');
 const DOCTYPE = '<!DOCTYPE html>\n';
 const PATCH_NAME = /^(\d{3})-[a-z0-9]+(?:[.-][a-z0-9]+)*\.patch$/;
 const MANIFEST_ROW = /^\| `([^`]+)` \| (\d+) \| `([0-9a-f]{64})` \| `([0-9a-f]{40})` \|$/;
+const NATIVE_EFFECTS_PATCH = '070-native-effects.patch';
 
 /** @param {string | Buffer} data */
 function sha256(data) {
@@ -316,10 +317,19 @@ function inlineElement(element, path, content) {
  * Compiles `src/host-protocol.ts` and `src/bridge.ts` into one classic IIFE script using only
  * Node's built-in type stripper, so the self-contained runtime document has zero external imports
  * and shares the exact R1-09 host-protocol validators.
+ * @param {boolean} nativeEffects
  * @returns {string}
  */
-function buildBridgeScript() {
-  const protocolTs = readFileSync(join(SRC_DIRECTORY, 'host-protocol.ts'), 'utf8');
+function buildBridgeScript(nativeEffects) {
+  const source = readFileSync(join(SRC_DIRECTORY, 'host-protocol.ts'), 'utf8');
+  // The type stripper preserves source whitespace. Remove the entire extension
+  // ranges before compilation so approved legacy artifacts can keep their exact SHA.
+  const protocolTs = nativeEffects
+    ? source
+    : source.replace(
+        /^[ \t]*\/\/ native-effects:begin\n[\s\S]*?^[ \t]*\/\/ native-effects:end\n/gm,
+        '',
+      );
   const bridgeTs = readFileSync(join(SRC_DIRECTORY, 'bridge.ts'), 'utf8');
 
   const protocolJs = stripTypeScriptTypes(protocolTs, { mode: 'strip' }).replace(
@@ -468,14 +478,18 @@ function extensionResources(page) {
 
 /**
  * Builds the runtime document.
- * @param {{ patches?: Patch[] }} [options] `patches` replaces the contents of `patches/`
+ * @param {{ patches?: Patch[], nativeEffects?: boolean }} [options] `patches` replaces the contents of `patches/`
  *   (used by the tests to exercise ordering and refusal without writing patch files).
  * @returns {BuiltDocument}
  */
 export function buildDocument(options = {}) {
   const pristine = readVendoredFiles();
   const files = new Map(pristine);
-  const patches = orderPatches(options.patches ?? readPatchDirectory());
+  const nativeEffects = options.nativeEffects === true;
+  const patches = orderPatches(
+    options.patches ??
+      readPatchDirectory().filter(({ name }) => nativeEffects || name !== NATIVE_EFFECTS_PATCH),
+  );
   for (const patch of patches) applyPatch(files, patch);
 
   const page = files.get(PAGE_PATH);
@@ -538,7 +552,7 @@ export function buildDocument(options = {}) {
       path: 'src/bridge.ts',
       element: 'script',
       at,
-      content: buildBridgeScript(),
+      content: buildBridgeScript(nativeEffects),
     });
   }
   located.sort((a, b) => a.at - b.at);
@@ -576,12 +590,20 @@ export function buildDocument(options = {}) {
 
 /** @type {BuiltDocument | null} */
 let cachedRuntimeDocument = null;
+/** @type {BuiltDocument | null} */
+let cachedNativeEffectsDocument = null;
 
 /**
- * Returns the cached default runtime document built from `patches/`.
+ * Returns the cached approved runtime profile.
+ * @param {'default' | 'native-effects'} [profile]
  * @returns {BuiltDocument}
  */
-export function getRuntimeDocument() {
+export function getRuntimeDocument(profile = 'default') {
+  if (profile === 'native-effects') {
+    if (!cachedNativeEffectsDocument)
+      cachedNativeEffectsDocument = buildDocument({ nativeEffects: true });
+    return cachedNativeEffectsDocument;
+  }
   if (!cachedRuntimeDocument) cachedRuntimeDocument = buildDocument();
   return cachedRuntimeDocument;
 }

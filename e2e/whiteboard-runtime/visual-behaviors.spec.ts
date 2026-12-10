@@ -53,6 +53,111 @@ async function openBoard(
 
 const ink = (page: Page, id: string) => page.locator(`#layer > [data-id="${id}"]`);
 
+test('native Spotlight and Laser follow their independent media windows and never become ink', async ({
+  page,
+  context,
+}) => {
+  const episodeId = 'native-effects';
+  await serveDocuments(context, 'native-effects');
+  const sentence = 'نقرأ الشكل معًا';
+  await openRuntime(page, {
+    episodeId,
+    lang: 'ar',
+    atStep: 0,
+    steps: [{ title: sentence, say: sentence, ops: [] }],
+  });
+  const episode: WhiteboardBridgeEpisode = {
+    episodeId,
+    program: {
+      episodeId,
+      lang: 'ar',
+      title: sentence,
+      steps: [
+        {
+          id: 'point',
+          title: sentence,
+          say: sentence,
+          sentences: [{ id: 'spoken', text: sentence }],
+          ops: [
+            { op: 'rect', id: 'existing', x: 200, y: 300, w: 60, h: 80 },
+            { op: 'spotlight', target: 'existing' },
+            { op: 'laser', target: 'existing' },
+          ],
+        },
+        {
+          id: 'erase',
+          title: sentence,
+          say: sentence,
+          sentences: [{ id: 'next', text: sentence }],
+          ops: [
+            { op: 'erase', ids: ['existing'] },
+            { op: 'laser', target: 'existing' },
+          ],
+        },
+      ],
+    },
+    timeline: {
+      formatVersion: 1,
+      episodeId,
+      entries: [
+        { kind: 'op', stepId: 'point', opIndex: 0, sentenceId: 'spoken', startMs: 0, endMs: 100 },
+        {
+          kind: 'op',
+          stepId: 'point',
+          opIndex: 1,
+          sentenceId: 'spoken',
+          startMs: 100,
+          endMs: 4200,
+        },
+        {
+          kind: 'op',
+          stepId: 'point',
+          opIndex: 2,
+          sentenceId: 'spoken',
+          startMs: 200,
+          endMs: 2700,
+        },
+        { kind: 'op', stepId: 'erase', opIndex: 0, sentenceId: 'next', startMs: 4200, endMs: 4300 },
+        { kind: 'op', stepId: 'erase', opIndex: 1, sentenceId: 'next', startMs: 4400, endMs: 4600 },
+      ],
+    },
+  };
+  expect(await send(page, 'load', { episodes: [episode] })).toContainEqual(
+    expect.objectContaining({ kind: 'loaded', episodeIds: [episodeId] }),
+  );
+  await send(page, 'motion', { reduced: true });
+  const spotlight = page.locator('#native-spotlight');
+  const laser = page.locator('#native-laser');
+  const clock = (episodeTimeMs: number) => send(page, 'clock', { episodeId, episodeTimeMs });
+  const paint = async (sentenceId: string, episodeTimeMs: number) => {
+    expect(await send(page, 'sentence', { episodeId, sentenceId, episodeTimeMs })).toContainEqual(
+      expect.objectContaining({ kind: 'painted', sentenceId }),
+    );
+  };
+  await paint('spoken', 200);
+  await send(page, 'pause', {});
+  await expect(spotlight).toBeVisible();
+  await expect(laser).toHaveAttribute('cx', '230');
+  await expect(laser).toHaveAttribute('cy', '340');
+  const snapshot = await page.evaluate('window.__wb.boardSVG()');
+  expect(snapshot).not.toMatch(/native-spotlight|native-laser|#15212a/);
+  await expect(page.locator('#layer [data-id]')).toHaveCount(1);
+  await clock(2699);
+  await expect(laser).toBeVisible();
+  await clock(2700);
+  await expect(laser).toBeHidden();
+  await expect(spotlight).toBeVisible();
+  await clock(4200);
+  await expect(spotlight).toBeHidden();
+  await send(page, 'resume', {});
+  await paint('next', 4500);
+  await expect(laser).toBeHidden();
+  await expect(ink(page, 'existing')).toHaveCount(0);
+  await send(page, 'seek', { episodeId, sentenceId: 'spoken' });
+  await expect(spotlight).toBeHidden();
+  await expect(laser).toBeHidden();
+});
+
 test('selectively reveals Arabic work at each sentence boundary of one step', async ({
   page,
   context,

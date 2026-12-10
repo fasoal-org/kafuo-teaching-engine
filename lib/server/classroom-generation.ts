@@ -540,6 +540,9 @@ function projectWhiteboardNarration(result: ParsedWhiteboardEpisode): {
       if (op.op === 'refer') {
         for (const id of op.ids) actions.push({ type: 'laser', elementId: id });
       }
+      if (op.op === 'spotlight' || op.op === 'laser') {
+        actions.push({ type: 'laser', elementId: op.target });
+      }
       if (!('id' in op)) continue;
       if (op.cue) actions.push({ type: 'laser', elementId: op.id });
       switch (op.op) {

@@ -150,6 +150,8 @@ function operationEvidence(op: WhiteboardOp, board: WriterBoard, updated: Writer
     case 'connector':
       return [referenceEvidence(op.from, board), referenceEvidence(op.to, board)];
     case 'transform':
+    case 'spotlight':
+    case 'laser':
       return referenceEvidence(op.target, board);
     case 'widget':
       // An update of a live widget uses its existing parameters.

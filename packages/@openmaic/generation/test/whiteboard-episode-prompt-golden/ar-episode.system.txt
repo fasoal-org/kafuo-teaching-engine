@@ -314,6 +314,8 @@ Return a single JSON object with `"type": "whiteboard-episode"`, `"formatVersion
 
 For a word-anchored operation, supply `cue: { sentenceId, text, occurrence? }`. Select a sentence from the same step and use its spoken term as the anchor. Match whole words, including an Arabic word with an attached proclitic. Count matching occurrences from one in sentence order and omit `occurrence` for the first match. Choose the intended occurrence when the term repeats. An operation without a cue can be timed by the engine within its step. The engine owns all audio timestamps and durations.
 
+Use `spotlight` to emphasize an already visible board object until its associated sentence ends, or `laser` to point briefly at one. Each uses only `op`, `target` (the existing object ID), and the word-anchored `cue` of the associated sentence. Both are temporary. Use `refer` for camera references.
+
 ## Before returning
 
 Check the narration internally: it is accurate, explains meaning and reasoning, teaches clearly, continues from the earlier episodes, goes deeper where the content is hard, says notation correctly, refers to the board object it is speaking about, does not repeat itself, and never gives away an answer the learner must find. Check that every board reference points to a live object when used, every cue matches its sentence, and every operation supports the authorized teaching content.
