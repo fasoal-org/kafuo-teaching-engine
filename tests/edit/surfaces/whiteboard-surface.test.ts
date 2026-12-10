@@ -691,6 +691,31 @@ describe('registered whiteboard visual Save', () => {
     }, false);
   });
 
+  it('offers the first measured narration run after a leading pause and excludes later holds', async () => {
+    const source = orderSaveScene(native);
+    const leadingPause = {
+      id: 'leading-pause',
+      type: 'pause',
+      purpose: 'observation',
+      resume: 'learner',
+    } as const;
+    source.actions = [leadingPause, ...source.actions!];
+    resetSource(source);
+    serverScene = source;
+
+    await withDraft(async ({ container, button }) => {
+      const form = container.querySelector('textarea[name="narration"]')?.closest('form');
+      const sentences = form?.querySelector('select');
+      expect([...(sentences?.options ?? [])].map(({ value }) => value)).toEqual([
+        'first',
+        'second',
+      ]);
+      expect(button(en.edit.whiteboard.saveVisual.narrationAction).matches(':disabled')).toBe(
+        false,
+      );
+    }, false);
+  });
+
   it('retains the draft on a server refusal without an optimistic write or reread', async () => {
     serverPut = () => refusal(422, 'WHITEBOARD_EDIT_REFUSED');
     await withDraft(async ({ container, save }) => {

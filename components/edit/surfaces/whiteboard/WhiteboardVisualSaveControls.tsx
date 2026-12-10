@@ -51,10 +51,12 @@ export function WhiteboardVisualSaveControls({
     whiteboardCameraTargetDelta(source.content, draft);
   const sequenceChanged = Boolean(retime || order || camera);
   const changed = delta.kind === 'visual' ? delta.changes.length > 0 : sequenceChanged;
-  const first = source.actions?.[0];
+  const firstSpeech = source.actions?.find((action) => action.type === 'speech');
   const measuredSentences = new Set(
-    first?.type === 'speech' && !first.audioInvalidated
-      ? first.audioProvenance?.episodeSegmentMap?.segments.flatMap(({ sentenceIds }) => sentenceIds)
+    firstSpeech && !firstSpeech.audioInvalidated
+      ? firstSpeech.audioProvenance?.episodeSegmentMap?.segments.flatMap(
+          ({ sentenceIds }) => sentenceIds,
+        )
       : [],
   );
   const sentences = source.content.program.steps.flatMap((step) =>
