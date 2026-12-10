@@ -31,7 +31,6 @@ import {
 } from '@/lib/persistence/legacy-help-turns';
 import { readCalibration } from '@/lib/persistence/teaching-model-attempts';
 import { readVersion } from '@/lib/persistence/teaching-package';
-import { allowsDevelopmentVisualActions } from '@/lib/server/teaching-package/development-visual-actions';
 import { TeachingPackageError } from '@/lib/server/teaching-package/errors';
 import { describeErrorSafely } from '@/lib/server/teaching-package/safe-error';
 import {
@@ -54,6 +53,7 @@ import {
   type SafetyRecord,
 } from '@/lib/server/tutor/experiment-guard';
 import { identityReply, namesProvider } from '@/lib/server/tutor/identity-guard';
+import { isPinnedLegacyHelpVersion } from '@/lib/server/tutor/pinned-legacy-help-version';
 import {
   cachedStageReleaseContext,
   helpSceneHold,
@@ -622,8 +622,7 @@ async function isConfirmedPinnedLegacySlide(
       return false;
     }
   }
-  if (!info || !info.stageId) return false;
-  if (allowsDevelopmentVisualActions({ version: info.teachingModelVersion })) return false;
+  if (!info?.stageId || !isPinnedLegacyHelpVersion(info.teachingModelVersion)) return false;
   const known = deps.knownNewContent ?? isMarkedProtectedStage;
   if (await known(info.stageId).catch(() => true)) return false;
   return true;

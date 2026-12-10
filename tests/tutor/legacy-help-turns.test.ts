@@ -796,6 +796,79 @@ describe('POST /api/teaching-model/help-turns', () => {
     expect(mocks.callLLM).toHaveBeenCalledTimes(0);
   });
 
+  it.each([
+    { name: 'unknown', modelVersion: 'g5.v99', pinned: false },
+    { name: 'null', modelVersion: null, pinned: false },
+    { name: 'empty', modelVersion: '', pinned: false },
+    { name: 'g5.v12', modelVersion: 'g5.v12', pinned: true },
+  ])('W2-01 keeps book-unit fallback limited to pinned versions ($name)', async (version) => {
+    const { setLegacyHelpDepsForTests } = await import('@/app/api/teaching-model/help-turns/route');
+    const versionId = `tpv-w2-01-${version.name}`;
+    const query = vi.fn(async (text: string, params?: unknown[]) => {
+      if (text.includes('FROM teaching_package_versions')) {
+        expect(params).toEqual([versionId, '1']);
+        return {
+          rows: [
+            {
+              id: versionId,
+              tenant_id: '1',
+              current_stage_id: `stage-${versionId}`,
+              teaching_model_key: 'g5',
+              teaching_model_version: version.modelVersion,
+            },
+          ],
+        };
+      }
+      return pool.query(text, params);
+    });
+    setLegacyHelpDepsForTests({
+      queryable: { query, connect: pool.connect.bind(pool) } as never,
+      now,
+      workerId: 'host:1:test',
+      executor: {
+        rateCard: BASE_RATE_CARD,
+        completionRetryDelaysMs: [0, 0, 0],
+        idFactory: () => `tma-${++ids}`,
+      },
+      loadSlide: async ({ sceneId }) => {
+        if (sceneId === 'scene-fault') throw new Error('slide read failed');
+        return null;
+      },
+      knownNewContent: async () => false,
+    });
+    const bookReply = 'لاحظ العلاقة بين القوة والتسارع.';
+    mocks.callLLM.mockResolvedValue(ok(bookReply));
+
+    for (const sceneId of ['scene-miss', 'scene-fault']) {
+      const response = await post(
+        body({
+          turnId: `op:w2-01-${version.name}-${sceneId}`,
+          helpScope: {
+            kind: 'help_card',
+            label: 'تحقق',
+            cardKey: sceneId,
+            stepNumber: null,
+            intent: 'give_hint',
+            slide: { versionId, sceneId },
+            intentHint: 'hint',
+          },
+        }),
+      );
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toMatchObject(
+        version.pinned
+          ? { text: bookReply, groundingMode: 'scene' }
+          : { text: HELD_ANSWER_REPLY_AR, groundingMode: 'insufficient', attemptIds: [] },
+      );
+    }
+
+    expect(query).toHaveBeenCalledWith(expect.stringContaining('FROM teaching_package_versions'), [
+      versionId,
+      '1',
+    ]);
+    expect(mocks.callLLM).toHaveBeenCalledTimes(version.pinned ? 2 : 0);
+  });
+
   it('rejects a malformed slide anchor or an unknown intent hint', async () => {
     const bad = (helpScope: Record<string, unknown>) =>
       post(

@@ -50,6 +50,7 @@ import {
   isKafuoIntegrationConfigured,
 } from '@/lib/server/tutor/kafuo-integration-client';
 import { evaluateLearnerGrantAccess } from '@/lib/server/tutor/learner-access';
+import { isPinnedLegacyHelpVersion } from '@/lib/server/tutor/pinned-legacy-help-version';
 import { readObservedWhiteboardSentence } from '@/lib/server/tutor/whiteboard-observed-sentence';
 import { resolvePiStageModel, type PiStageModel } from '@/lib/server/tutor/pi-teaching-model';
 import type { TutorRuntimeDeps } from '@/lib/server/tutor/runtime-deps';
@@ -106,11 +107,10 @@ const FAIL_CLOSED = (language: 'ar' | 'en'): PiReplyGuard => ({ check: () => tru
  *   round-3 fix 4); several → the fixed-reply guard when any grant's version is g5.v16 or
  *   unknown, else none (round-3 fix 4: each model through the cache).
  * - The version read failed (GTP fix-plan V1.1 A2, owner ruling A2-Q): the grant's signed
- *   Teaching Model claim decides (else a cached version): g5.v16 or no claim at all → the
- *   fixed-reply guard (never fail open); a pinned claim → no guard (DEC-04). The client
- *   snapshot never decides.
- * - No such version (a true not-found): no guard.
- * - A pinned version (any but g5.v16): no guard and no further read (DEC-04).
+ *   Teaching Model claim decides (else a cached version): a known pinned claim keeps the
+ *   existing behavior (DEC-04). All other versions use the fixed reply.
+ * - Missing or unknown version: the fixed-reply guard.
+ * - A known pinned version: no guard and no further read (DEC-04).
  * - g5.v16: the Stage is read and projected server-side with the learner read's own hold
  *   (`applyLearnerAttemptHold`, release reads honoured): every held scene comes back in its
  *   withheld view, and while any scene is held the request gets the guard over the answers
@@ -157,11 +157,7 @@ export async function resolvePiProtection(
         // grant when the requested stageId matches none of the grants, fail closed to
         // answer-free assistance; only when every grant is a positively confirmed pinned
         // version does it stay unguarded.
-        if (
-          model.missing ||
-          !model.teachingModelVersion ||
-          allowsDevelopmentVisualActions({ version: model.teachingModelVersion })
-        ) {
+        if (model.missing || !isPinnedLegacyHelpVersion(model.teachingModelVersion)) {
           return { guard: FAIL_CLOSED(language) };
         }
       }
@@ -186,13 +182,10 @@ export async function resolvePiProtection(
     return { guard: null, refused: true };
   }
   if (stageModel.failed) {
-    // Owner ruling A2-Q (never fail open): a g5.v16 claim, or no claim at all (a grant minted
-    // before A2 with nothing cached), gets the answer-free reply. A pinned claim keeps today's
-    // behaviour (no guard), so a pinned Stage is not answered with the fixed reply on every
-    // turn during a database fault (DEC-04). The former snapshot residual is closed.
-    return !effectiveModel || allowsDevelopmentVisualActions({ version: effectiveModel })
-      ? { guard: FAIL_CLOSED(language) }
-      : { guard: null };
+    // Only a known pinned legacy claim keeps regular assistance during a version read fault.
+    return isPinnedLegacyHelpVersion(effectiveModel)
+      ? { guard: null }
+      : { guard: FAIL_CLOSED(language) };
   }
   // GTP V1.1 P2 (GT-01a): missing version row or missing teachingModel.version fails closed
   // to answer-free assistance, never unrestricted delivery.
@@ -200,7 +193,9 @@ export async function resolvePiProtection(
     return { guard: FAIL_CLOSED(language) };
   }
   if (!allowsDevelopmentVisualActions({ version: stageModel.teachingModelVersion })) {
-    return { guard: null };
+    return isPinnedLegacyHelpVersion(stageModel.teachingModelVersion)
+      ? { guard: null }
+      : { guard: FAIL_CLOSED(language) };
   }
   try {
     const deps = await resolveDeps();

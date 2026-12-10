@@ -1042,10 +1042,20 @@ describe('GT-02: protected scene and media delivery fail closed on new content',
     state.fault = 'none';
     vi.mocked(readVersion).mockRejectedValueOnce(new Error('db down'));
     expect(await resolveLegacyHelpSlide(request, deps)).toEqual(ANSWER_FREE);
-    // A legacy (never marked) Stage under the same faults: today's fallback (no slide).
+    // A known pinned, unmarked Stage keeps the book-unit fallback through the same faults.
     await rm(CLASSROOMS_ROOT, { recursive: true, force: true });
     await mkdir(stageDir, { recursive: true });
     reset('stage-load', EXISTING);
+    const pinnedVersion = {
+      id: VERSION,
+      tenantId: TENANT,
+      status: 'approved',
+      currentStageId: STAGE,
+      teachingModel: { key: 'g5', version: 'g5.v12' },
+    } as never;
+    vi.mocked(readVersion)
+      .mockResolvedValueOnce(pinnedVersion)
+      .mockResolvedValueOnce(pinnedVersion);
     expect(await resolveLegacyHelpSlide(request, deps)).toBeNull();
     reset('none', EXISTING);
     vi.mocked(readVersion).mockRejectedValueOnce(new Error('db down'));

@@ -159,6 +159,99 @@ describe('P2 GT-01a: Pi missing-authority, version-mismatch, and NOT_FOUND fail 
     expect(protection.guard?.check('أي رد من النموذج')).toBe(true);
   });
 
+  function versionRow(target: GrantTarget, teachingModelVersion: string | null) {
+    return {
+      id: target.versionId,
+      tenant_id: target.tenantId,
+      current_stage_id: target.stageId,
+      status: 'approved',
+      submitted_stage_rev: null,
+      teaching_model_key: 'g5',
+      teaching_model_version: teachingModelVersion,
+    };
+  }
+
+  it.each([
+    { version: 'g5.v99', answerFree: true },
+    { version: null, answerFree: true },
+    { version: '', answerFree: true },
+    { version: 'g5.v12', answerFree: false },
+  ])(
+    'W2-01 applies the Pi answer-free policy to version $version on a successful read',
+    async ({ version, answerFree }) => {
+      const headers = grantHeaders([mintLearnerGrant(PINNED_TARGET)]);
+      const storeState = { stage: { id: PINNED_TARGET.stageId, language: 'en' } };
+      const resolveDeps = async () =>
+        ({
+          pool: { query: vi.fn(async () => ({ rows: [versionRow(PINNED_TARGET, version)] })) },
+        }) as never;
+
+      const model = await resolvePiStageModel(headers, storeState.stage, resolveDeps);
+      expect(model.failed).toBe(false);
+      const protection = await resolvePiProtection(headers, storeState, resolveDeps, model);
+      expect(protection.refused).toBeFalsy();
+      expect(protection.guard === null).toBe(!answerFree);
+      expect(protection.guard?.check('A sample model reply.') ?? false).toBe(answerFree);
+    },
+  );
+
+  it.each([
+    { claim: 'g5.v99', answerFree: true },
+    { claim: undefined, answerFree: true },
+    { claim: 'g5.v12', answerFree: false },
+  ])(
+    'W2-01 applies the Pi answer-free policy to signed claim $claim on a read fault',
+    async ({ claim, answerFree }) => {
+      const headers = grantHeaders([
+        mintStaffPreviewGrant(PINNED_TARGET, { teachingModelVersion: claim }),
+      ]);
+      const storeState = { stage: { id: PINNED_TARGET.stageId, language: 'en' } };
+      const resolveDeps = async () =>
+        ({ pool: { query: vi.fn().mockRejectedValue(new Error('fixture read failed')) } }) as never;
+
+      const model = await resolvePiStageModel(headers, storeState.stage, resolveDeps);
+      expect(model.failed).toBe(true);
+      expect(model.teachingModelVersion).toBe(claim);
+      const protection = await resolvePiProtection(headers, storeState, resolveDeps, model);
+      expect(protection.refused).toBeFalsy();
+      expect(protection.guard === null).toBe(!answerFree);
+      expect(protection.guard?.check('A sample model reply.') ?? false).toBe(answerFree);
+    },
+  );
+
+  it.each([
+    { otherVersion: 'g5.v99', answerFree: true },
+    { otherVersion: 'g5.v12', answerFree: false },
+  ])(
+    'W2-01 requires pinned versions for every verified grant when no Stage matches ($otherVersion)',
+    async ({ otherVersion, answerFree }) => {
+      const other = { ...PINNED_TARGET, stageId: 'stage-p2-other', versionId: 'tpv-p2-other' };
+      const headers = grantHeaders([mintLearnerGrant(PINNED_TARGET), mintLearnerGrant(other)]);
+      const resolveDeps = async () =>
+        ({
+          pool: {
+            query: vi.fn(async (_sql: string, [id]: unknown[]) => ({
+              rows: [
+                id === other.versionId
+                  ? versionRow(other, otherVersion)
+                  : versionRow(PINNED_TARGET, 'g5.v12'),
+              ],
+            })),
+          },
+        }) as never;
+
+      const protection = await resolvePiProtection(
+        headers,
+        { stage: { id: 'stage-p2-unmatched', language: 'en' } },
+        resolveDeps,
+        { failed: false },
+      );
+      expect(protection.refused).toBeFalsy();
+      expect(protection.guard === null).toBe(!answerFree);
+      expect(protection.guard?.check('A sample model reply.') ?? false).toBe(answerFree);
+    },
+  );
+
   it('g5.v16 grant with mismatched currentStageId (NOT_FOUND) fails closed to answer-free guard', async () => {
     const token = mintStaffPreviewGrant(V16_TARGET).token;
     const headers = grantHeaders([token]);
