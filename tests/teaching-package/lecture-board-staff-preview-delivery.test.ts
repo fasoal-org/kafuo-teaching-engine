@@ -1074,6 +1074,14 @@ describe('WB-DL01 signed Staff Preview scene checkpoint projection', () => {
         ),
       ).toEqual({ text: laterSentence.text });
       expect((await fetchNarration(resumed.content.narration.audioUrl, cookie)).status).toBe(206);
+      const released = kafuo.nativeStepCheckpoint;
+      // Reuse the URL issued at a legitimately released position while the live position is held.
+      kafuo.nativeStepCheckpoint = proof;
+      const stillHeld = await fetchNarration(resumed.content.narration.audioUrl, cookie);
+      expect(stillHeld.status).toBe(404);
+      expect(stillHeld.headers.get('cache-control')).toBe('no-store');
+      expect(stillHeld.headers.get('content-range')).toBeNull();
+      kafuo.nativeStepCheckpoint = released;
       expect((await fetchNarration(oldUrl, cookie)).status).toBe(404);
       if (widget) {
         expect(JSON.stringify(resumed)).toContain(releasedText);
@@ -2206,8 +2214,8 @@ describe('WB-DL01 signed Staff Preview scene checkpoint projection', () => {
       });
       expect(saved.relativeUrl).toBe(mixed.audioUrl);
 
-      const assertDenied = async (url: string) => {
-        const refused = await fetchNarration(url, cookie);
+      const assertDenied = async (url: string, requestCookie = cookie) => {
+        const refused = await fetchNarration(url, requestCookie);
         expect(refused.status).toBe(404);
         expect(refused.headers.get('cache-control')).toBe('no-store');
         expect(refused.headers.get('content-range')).toBeNull();
@@ -2249,6 +2257,43 @@ describe('WB-DL01 signed Staff Preview scene checkpoint projection', () => {
       const firstLink = new URL(firstUrl, 'http://localhost');
       expect(firstLink.pathname).not.toBe(mixed.audioUrl);
       await assertClip(firstUrl, firstBytes);
+      const start = firstBytes.length - 2;
+      const partial = await fetchNarration(
+        firstUrl,
+        cookie,
+        `bytes=${start}-${combined.length - 1}`,
+      );
+      expect(partial.status).toBe(206);
+      expect(partial.headers.get('content-range')).toBe(
+        `bytes ${start}-${firstBytes.length - 1}/${firstBytes.length}`,
+      );
+      expect(Buffer.from(await partial.arrayBuffer())).toEqual(firstBytes.subarray(start));
+      vi.stubEnv(gate, 'false');
+      await assertDenied(firstUrl);
+      vi.stubEnv(gate, 'true');
+
+      await pool.query(
+        'UPDATE teaching_package_versions SET submitted_stage_rev = $2 WHERE id = $1',
+        [target.versionId, stageRevision + 1],
+      );
+      await assertDenied(firstUrl);
+      await pool.query(
+        'UPDATE teaching_package_versions SET submitted_stage_rev = $2 WHERE id = $1',
+        [target.versionId, stageRevision],
+      );
+
+      const { readEditorGrant } = await import('@/lib/server/teaching-package/editor-grant');
+      const originalGrant = readEditorGrant(new Headers({ cookie }), target.stageId)!;
+      await assertDenied(firstUrl, staffPreview(target));
+      await assertDenied(
+        firstUrl,
+        grantCookie(
+          mintStaffPreviewGrant(V16, {
+            learnerRef: originalGrant.learnerRef,
+            student: originalGrant.student!,
+          }),
+        ),
+      );
       await assertDenied(mixed.audioUrl);
       await assertDenied(`${mixed.audioUrl}${firstLink.search}`);
 
