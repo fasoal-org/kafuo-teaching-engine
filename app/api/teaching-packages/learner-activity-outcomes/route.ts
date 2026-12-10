@@ -61,6 +61,7 @@ async function recordOutcome(ctx: LearnerStageContext): Promise<unknown> {
   const attemptId = optionalId(ctx.body.attemptId, 'attemptId');
   return getKafuoIntegrationClient().recordActivityOutcome({
     ...ctx.scope,
+    ...(ctx.grant.learnerRef && { learnerRef: ctx.grant.learnerRef }),
     activityId,
     outcome: outcome as 'answered' | 'timed_out' | 'skipped',
     ...(outcome === 'answered' && typeof response === 'string' ? { response } : {}),

@@ -5,6 +5,7 @@ import type {
   ActivityAction,
   SpeechAction,
   WhiteboardEpisodeContent,
+  WhiteboardOp,
   WhiteboardTimeMap,
 } from '@openmaic/dsl';
 import {
@@ -128,7 +129,87 @@ function project(...actions: Action[]) {
   return projectWhiteboardEpisodeParticipation(content, timeMap, actions);
 }
 
+const widget: WhiteboardOp = { op: 'widget', id: 'demand', kind: 'supply-demand' };
+const widgetActivity: ActivityAction = {
+  ...activity,
+  prompt: 'أدخل مقدار تحرك منحنى الطلب.',
+  key: { kind: 'numeric', value: '1' },
+  whiteboardWidgetInput: { stepId: 'step', widgetId: 'demand' },
+};
+
+function contentWithOps(...ops: WhiteboardOp[]): WhiteboardEpisodeContent {
+  return {
+    ...content,
+    program: { ...content.program, steps: [{ ...content.program.steps[0]!, ops }] },
+  };
+}
+
 describe('Whiteboard-Only participation projection', () => {
+  it('exposes only the authored widget position at its completed numeric hold', () => {
+    const board = contentWithOps(widget);
+    const options = { actions: [first, widgetActivity, second] };
+    const { timeline } = buildWhiteboardEpisodeTimeline(board, timeMap, options);
+    expect(timeline.participation).toEqual([
+      {
+        kind: 'activity',
+        actionId: widgetActivity.id,
+        runBoundary: 1,
+        atMs: 1100,
+        widgetInput: { stepId: 'step', widgetId: 'demand', opIndex: 0 },
+      },
+    ]);
+    expect(
+      projectWhiteboardEpisodeParticipation(board, timeMap, options.actions).participation,
+    ).toEqual(timeline.participation);
+    expect(whiteboardTimelineIssues(timeline, board, timeMap)).toEqual([]);
+    const bridge = parseWhiteboardHostMessage(
+      whiteboardHostMessage('load', {
+        episodes: [{ episodeId: content.program.episodeId, program: board.program, timeline }],
+      }),
+    );
+    expect(bridge).not.toBeNull();
+    expect(JSON.stringify(bridge)).not.toMatch(/widgetInput|take-part|TEACHER_ONLY/);
+  });
+
+  it.each([
+    { label: 'future widget', ops: [{ ...widget, cue: { sentenceId: 'move', text: 'Move' } }] },
+    { label: 'duplicate widget', ops: [widget, { ...widget }] },
+    { label: 'removed widget', ops: [widget, { op: 'erase', ids: ['demand.d'] }] },
+    {
+      label: 'unknown regional erasure',
+      ops: [widget, { op: 'erase', region: { x: 0, y: 0, w: 50, h: 50 } }],
+    },
+    { label: 'wrong widget kind', ops: [{ ...widget, kind: 'seasons' }] },
+    { label: 'hidden curve', ops: [{ ...widget, params: { show: ['axes'] } }] },
+    { label: 'local grading widget', ops: [{ ...widget, params: { ask: 'equilibrium' } }] },
+  ] satisfies { label: string; ops: WhiteboardOp[] }[])('refuses $label', ({ ops }) => {
+    expect(() =>
+      buildWhiteboardEpisodeTimeline(contentWithOps(...ops), timeMap, {
+        actions: [first, widgetActivity, second],
+      }),
+    ).toThrow(expect.objectContaining({ code: WHITEBOARD_PARTICIPATION_INVALID }));
+  });
+
+  it('never guesses a widget or accepts a nonnumeric or unscored activity', () => {
+    const board = contentWithOps(widget);
+    for (const rejected of [
+      { ...widgetActivity, whiteboardWidgetInput: { stepId: 'step', widgetId: 'another' } },
+      {
+        ...widgetActivity,
+        inputType: 'free_text' as const,
+        evaluation: 'graded' as const,
+        key: undefined,
+      },
+      { ...widgetActivity, authority: undefined },
+    ]) {
+      expect(() =>
+        buildWhiteboardEpisodeTimeline(board, timeMap, {
+          actions: [first, rejected, second],
+        }),
+      ).toThrow(expect.objectContaining({ code: WHITEBOARD_PARTICIPATION_INVALID }));
+    }
+  });
+
   it('adds optional C2 participation from the Actions without changing op-only construction', () => {
     const unchanged = buildWhiteboardEpisodeTimeline(content, timeMap);
     const actions = [first, pause, activity, second];

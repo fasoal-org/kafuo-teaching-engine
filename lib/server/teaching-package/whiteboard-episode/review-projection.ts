@@ -11,7 +11,6 @@ import {
 import type { WhiteboardWriterBoardObject } from '@openmaic/generation';
 
 import type { AppDocumentOutline } from '@/lib/document-store/persistence-types';
-import { foldWhiteboardWriterBoard } from '@/lib/server/classroom-generation';
 import { episodeSentenceTimeMap } from '@/lib/server/speech/episode-alignment';
 import { citedContentUnitIds } from '@/lib/server/teaching-package/content-unit-coverage';
 import { canonicalJson } from '@/lib/server/teaching-package/package-review-input';
@@ -50,6 +49,12 @@ type NativeCapture =
     }
   | { state: 'unqualified' };
 
+interface PredecessorReviewScope {
+  episodeId: string;
+  authoredDigest: string | null;
+  boardContextDigest?: string;
+}
+
 export interface WhiteboardAcademicProjection {
   episodeId: string;
   language: string;
@@ -63,7 +68,8 @@ export interface WhiteboardAcademicProjection {
   }>;
   boardReferences: unknown[];
   boardReferenceDigest: string;
-  declaredPredecessors: Array<{ episodeId: string; authoredDigest: string | null }>;
+  declaredPredecessors: PredecessorReviewScope[];
+  prerequisiteQuizOutlineIds?: string[];
   sourceFigures: Array<{
     id: string;
     sha256: string;
@@ -240,13 +246,30 @@ export function whiteboardAcademicProjection(
     .filter((candidate) => candidate.stageId === scene.stageId && candidate.order < scene.order)
     .sort((a, b) => a.order - b.order || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   const board = new Map<string, WhiteboardWriterBoardObject>();
-  const predecessors = new Map<string, WhiteboardEpisodeContent>();
+  const predecessorScopes = new Map<string, PredecessorReviewScope>();
+  const plans = new Map(
+    scope?.outline?.outlines
+      .filter((entry) => entry.type === 'whiteboard-episode')
+      .map((entry) => [entry.id, entry]),
+  );
+  const declaredFor = (outlineId: string | undefined) =>
+    (outlineId ? (plans.get(outlineId)?.predecessorEpisodeIds ?? []) : []).map(
+      (episodeId) => predecessorScopes.get(episodeId) ?? { episodeId, authoredDigest: null },
+    );
   const knownFigures = new Map<string, SourceVisualManifestEntry>();
   for (const earlier of before) {
     if (earlier.type !== 'whiteboard-episode' || !isWhiteboardEpisodeContent(earlier.content))
       continue;
-    predecessors.set(earlier.content.program.episodeId, earlier.content);
-    foldWhiteboardWriterBoard(board, earlier.content.program);
+    const { episodeId } = earlier.content.program;
+    const declared = declaredFor(earlier.outlineId);
+    // The same replay used by edit invalidation also captures implicit board reads.
+    const reads = JSON.parse(boardEvidence(earlier.content, board)) as unknown[];
+    const hasBoardContext = declared.length > 0 || reads.some((read) => read !== null);
+    predecessorScopes.set(episodeId, {
+      episodeId,
+      authoredDigest: digest(earlier.content),
+      ...(hasBoardContext ? { boardContextDigest: digest({ declared, reads }) } : {}),
+    });
     for (const figure of approvedWhiteboardSourceFigures(earlier, scope))
       knownFigures.set(figure.servingPath, figure);
   }
@@ -256,9 +279,6 @@ export function whiteboardAcademicProjection(
   );
   const ownFigures = approvedWhiteboardSourceFigures(scene, scope);
   const ownFigureRefs = new Map(ownFigures.map((figure) => [figure.servingPath, figure]));
-  const plan = scope?.outline?.outlines.find(
-    (entry) => entry.id === scene.outlineId && entry.type === 'whiteboard-episode',
-  );
   const runtimeSha256 = scope?.runtimeSha256 ?? null;
   const measured = runtimeSha256
     ? currentWhiteboardRenderedEvidence(scene.stageId, scene, scenes, runtimeSha256)
@@ -268,10 +288,10 @@ export function whiteboardAcademicProjection(
     const { captureStageRev: _stage, captureSceneRev: _scene, ...artifact } = measured;
     rendered = { state: 'current', artifact };
   }
-  const declaredPredecessors = (plan?.predecessorEpisodeIds ?? []).map((episodeId) => {
-    const prior = predecessors.get(episodeId);
-    return { episodeId, authoredDigest: prior ? digest(prior) : null };
-  });
+  const declaredPredecessors = declaredFor(scene.outlineId);
+  const prerequisiteQuizOutlineIds = scene.outlineId
+    ? plans.get(scene.outlineId)?.prerequisiteQuizOutlineIds
+    : undefined;
   const widgetKinds = new Set<string>(
     program.steps.flatMap(({ ops }) => ops.flatMap((op) => (op.op === 'widget' ? [op.kind] : []))),
   );
@@ -294,6 +314,7 @@ export function whiteboardAcademicProjection(
     boardReferences: materialReads,
     boardReferenceDigest: digest(rawReads),
     declaredPredecessors,
+    ...(prerequisiteQuizOutlineIds?.length ? { prerequisiteQuizOutlineIds } : {}),
     sourceFigures: ownFigures.map(({ id, sha256, contentRevisionId, sourceContentUnitIds }) => ({
       id,
       sha256,

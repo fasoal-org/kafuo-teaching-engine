@@ -49,6 +49,7 @@ export async function POST(req: NextRequest) {
         // GTP DG1-WP3 T6 (D7): a capable client's held scenes ground Help withheld.
         attemptReleaseCapable: declaresAttemptRelease(request.headers),
         stepRef: body.stepRef,
+        whiteboardObservation: body.whiteboardObservation,
         clientMessageId: body.clientMessageId,
         text: body.text,
         intentHint: body.intentHint,

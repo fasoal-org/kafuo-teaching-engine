@@ -2,6 +2,10 @@ import type { Queryable } from '@openmaic/storage/document/pg';
 import type { WhiteboardEpisodeContent, WhiteboardOp } from '@openmaic/dsl';
 
 import {
+  verifyWhiteboardCameraTarget,
+  whiteboardCameraTargetDelta,
+} from '@/components/edit/surfaces/whiteboard/timeline/durable-camera-target';
+import {
   verifyWhiteboardCueRetime,
   whiteboardCueRetimeDelta,
 } from '@/components/edit/surfaces/whiteboard/timeline/durable-cue-retime';
@@ -270,10 +274,23 @@ export function whiteboardDraftEditFence(
           singleScene && !retime
             ? whiteboardAdjacentOrderDelta(previous.content, next.content)
             : null;
-        if (retime || order) {
+        const camera =
+          singleScene && !retime && !order
+            ? whiteboardCameraTargetDelta(previous.content, next.content)
+            : null;
+        if (retime || order || camera) {
+          const movedWidget = retime?.location.operation;
           if (
             !hasRevisionPrecondition ||
-            (retime && isProtectedQuote(retime.location.operation, pins))
+            (retime && isProtectedQuote(retime.location.operation, pins)) ||
+            (movedWidget?.op === 'widget' &&
+              before.scenes.some((scene) =>
+                scene.actions?.some(
+                  (action) =>
+                    action.type === 'activity' &&
+                    action.whiteboardWidgetInput?.widgetId === movedWidget.id,
+                ),
+              ))
           ) {
             invalid(
               'This sequence edit touches protected content or lacks a current revision.',
@@ -285,20 +302,24 @@ export function whiteboardDraftEditFence(
               content.type === 'whiteboard-episode' ? [content] : [],
             );
           const predecessors = episodes(before.scenes.slice(0, index));
-          const timing = retime
-            ? await verifyWhiteboardCueRetime(previous, next.content, retime, predecessors)
-            : await verifyWhiteboardAdjacentOrder(
-                previous,
-                next.content,
-                order!,
-                predecessors,
-                episodes(before.scenes.slice(index + 1)),
-              );
+          const timing = camera
+            ? await verifyWhiteboardCameraTarget(previous, next.content, camera, predecessors)
+            : retime
+              ? await verifyWhiteboardCueRetime(previous, next.content, retime, predecessors)
+              : await verifyWhiteboardAdjacentOrder(
+                  previous,
+                  next.content,
+                  order!,
+                  predecessors,
+                  episodes(before.scenes.slice(index + 1)),
+                );
           if (!timing) {
             invalid(
-              retime
-                ? 'This cue does not preserve the measured run and its other board windows.'
-                : 'This reorder does not preserve independent drawings and their measured windows.',
+              camera
+                ? 'This Camera target is not a measured, already drawn independent rectangle.'
+                : retime
+                  ? 'This cue does not preserve the measured run and its other board windows.'
+                  : 'This reorder does not preserve independent drawings and their measured windows.',
               previous.id,
             );
           }

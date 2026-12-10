@@ -60,6 +60,11 @@ export interface WhiteboardRuntimeAdapter {
   getBoardHeight(): number;
   onWidgetEvent(listener: (rawEvent: Record<string, unknown>) => void): void;
   setCameraCueListener?(listener: ((cue: CameraCue) => void) | null, maxBoxes: number): void;
+  // widget-input:begin
+  restoreWidgetInput?(
+    message: Extract<WhiteboardHostMessage, { kind: 'restore-widget-input' }>,
+  ): Promise<void>;
+  // widget-input:end
   // native-rasters:begin
   setRasterResolver?(
     resolve: (
@@ -143,6 +148,9 @@ export function createWhiteboardBridge(
   let playbackGeneration = 0;
   let deliveryGeneration = 0;
   let loading = false;
+  // widget-input:begin
+  let widgetInputPaused = false;
+  // widget-input:end
   let cameraScope: { episodeId: string; requestId: string } | null = null;
   let queue: Promise<void> = Promise.resolve();
 
@@ -315,11 +323,17 @@ export function createWhiteboardBridge(
       }
 
       case 'pause': {
+        // widget-input:begin
+        widgetInputPaused = true;
+        // widget-input:end
         runtime.setPaused(true);
         break;
       }
 
       case 'resume': {
+        // widget-input:begin
+        widgetInputPaused = false;
+        // widget-input:end
         runtime.setPaused(false);
         break;
       }
@@ -402,6 +416,27 @@ export function createWhiteboardBridge(
         break;
       }
 
+      // widget-input:begin
+      case 'restore-widget-input': {
+        if (
+          generation !== playbackGeneration ||
+          delivery !== deliveryGeneration ||
+          loading ||
+          !widgetInputPaused ||
+          msg.episodeId !== activeEpisodeId
+        ) {
+          break;
+        }
+        const step = deliveredEpisodes
+          .get(msg.episodeId)
+          ?.program.steps.find(({ id }) => id === msg.stepId);
+        const op = step?.ops[msg.opIndex];
+        if (op?.op === 'widget' && op.kind === 'supply-demand' && op.id === msg.widgetId) {
+          await runtime.restoreWidgetInput?.(msg);
+        }
+        break;
+      }
+      // widget-input:end
       case 'request-evidence': {
         if (generation !== playbackGeneration) return;
         if (!loadedEpisodeIds.includes(msg.episodeId)) {
@@ -462,6 +497,9 @@ export function createWhiteboardBridge(
         return handleParsed(msg, playbackGeneration, deliveryGeneration);
       }
       if (msg.kind === 'load') {
+        // widget-input:begin
+        widgetInputPaused = false;
+        // widget-input:end
         clearCamera();
         deliveredEpisodes = new Map(msg.episodes.map((episode) => [episode.episodeId, episode]));
         loadedEpisodeIds = [];
@@ -471,6 +509,9 @@ export function createWhiteboardBridge(
         playbackGeneration += 1;
         runtime.cancelPlayback?.();
       } else if (msg.kind === 'seek' && deliveredEpisodes.has(msg.episodeId)) {
+        // widget-input:begin
+        widgetInputPaused = false;
+        // widget-input:end
         clearCamera();
         playbackGeneration += 1;
         // The requested seek needs the load's delivered prefix to finish first.

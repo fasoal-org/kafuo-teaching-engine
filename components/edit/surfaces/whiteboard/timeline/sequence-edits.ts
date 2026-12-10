@@ -1,4 +1,5 @@
 import type { WhiteboardCue, WhiteboardEpisodeContent, WhiteboardOp } from '@openmaic/dsl';
+import { isEqual } from 'lodash';
 import { isValidWhiteboardDraft, type WhiteboardEditScene } from '../whiteboard-edit-properties';
 import {
   measuredRunIndex,
@@ -15,7 +16,8 @@ export interface WhiteboardSequenceLocation {
 
 export type WhiteboardSequenceChange =
   | { readonly kind: 'move'; readonly direction: -1 | 1 }
-  | { readonly kind: 'cue'; readonly cue: WhiteboardCue };
+  | { readonly kind: 'cue'; readonly cue: WhiteboardCue }
+  | { readonly kind: 'camera-target'; readonly targetId: string };
 
 export type WhiteboardSequenceFailure = 'sequence' | 'timing';
 
@@ -63,6 +65,97 @@ function keepsMeasuredRuns(
   );
 }
 
+/** Existing plain rectangles known to have finished drawing before this reference. */
+export function whiteboardCameraTargets(
+  content: WhiteboardEpisodeContent,
+  { stepId, opIndex, operation }: WhiteboardSequenceLocation,
+  timing: WhiteboardDraftTiming,
+): string[] {
+  const step = content.program.steps.find(({ id }) => id === stepId);
+  if (
+    !step ||
+    step.ops[opIndex] !== operation ||
+    operation.op !== 'refer' ||
+    operation.ids.length !== 1
+  )
+    return [];
+  const windows = whiteboardDraftWindows(content, timing)?.timeline.entries ?? [];
+  const stepWindows = new Map(
+    windows.filter((entry) => entry.stepId === stepId).map((entry) => [entry.opIndex, entry]),
+  );
+  const reference = stepWindows.get(opIndex);
+  if (!reference) return [];
+  const run = measuredRunIndex(timing, reference.sentenceId);
+  if (run < 0) return [];
+  const targets = new Set<string>();
+  for (const [index, op] of step.ops.slice(0, opIndex).entries()) {
+    if (op.op === 'erase') {
+      if ('ids' in op) op.ids.forEach((id) => targets.delete(id));
+      else targets.clear();
+    } else if (op.op === 'transform') {
+      targets.delete(op.target);
+    } else if ('id' in op) {
+      const window = stepWindows.get(index);
+      if (
+        op.op === 'rect' &&
+        !op.groupId &&
+        !op.fill &&
+        window &&
+        measuredRunIndex(timing, window.sentenceId) === run &&
+        window.startMs < window.endMs &&
+        window.endMs <= reference.startMs
+      ) {
+        targets.add(op.id);
+      } else {
+        targets.delete(op.id);
+      }
+    }
+  }
+  return targets.has(operation.ids[0]!) ? [...targets] : [];
+}
+
+export function widgetCueRetimeEligible(
+  source: WhiteboardEditScene,
+  content: WhiteboardEpisodeContent,
+  { stepId, opIndex, operation }: WhiteboardSequenceLocation,
+): boolean {
+  if (
+    operation.op !== 'widget' ||
+    !operation.cue ||
+    operation.groupId ||
+    operation.expect ||
+    operation.params?.ask ||
+    (operation.params?.interactive !== undefined && operation.params.interactive !== 'none') ||
+    source.actions?.some(
+      (action) =>
+        action.type === 'activity' && action.whiteboardWidgetInput?.widgetId === operation.id,
+    )
+  )
+    return false;
+  const stepIndex = content.program.steps.findIndex(({ id }) => id === stepId);
+  if (stepIndex < 0) return false;
+  const preceding = [
+    ...content.program.steps.slice(0, stepIndex).flatMap(({ ops }) => ops),
+    ...content.program.steps[stepIndex]!.ops.slice(0, opIndex),
+  ];
+  const initial = preceding.findLastIndex((op) => op.op === 'widget' && op.id === operation.id);
+  const prior = preceding[initial];
+  if (
+    prior?.op !== 'widget' ||
+    prior.kind !== operation.kind ||
+    prior.groupId ||
+    prior.expect ||
+    prior.params?.ask ||
+    prior.params?.interactive !== 'none'
+  )
+    return false;
+  const owns = (id: string) => id === operation.id || id.startsWith(`${operation.id}.`);
+  return preceding.slice(initial + 1).every((op) => {
+    if (op.op !== 'erase') return true;
+    return 'ids' in op && !op.ids.some(owns);
+  });
+}
+
 export function applyWhiteboardSequenceChange(
   source: WhiteboardEditScene,
   content: WhiteboardEpisodeContent,
@@ -100,10 +193,26 @@ export function applyWhiteboardSequenceChange(
 
     ops[opIndex] = adjacent;
     ops[destination] = operation;
+  } else if (change.kind === 'camera-target') {
+    if (!timing) return { ok: false, reason: 'timing' };
+    if (
+      operation.op !== 'refer' ||
+      !whiteboardCameraTargets(content, location, timing).includes(change.targetId)
+    )
+      return { ok: false, reason: 'sequence' };
+    if (operation.ids[0] === change.targetId) return { ok: true, content };
+    ops[opIndex] = { ...operation, ids: [change.targetId] };
   } else {
     const before = operation.cue;
     const after = change.cue;
     if (!before || !timing) return { ok: false, reason: 'timing' };
+    if (
+      operation.op === 'widget' &&
+      (!widgetCueRetimeEligible(source, content, location) ||
+        before.text !== after.text ||
+        (before.occurrence ?? 1) !== (after.occurrence ?? 1))
+    )
+      return { ok: false, reason: 'sequence' };
     if (
       before.sentenceId === after.sentenceId &&
       before.text === after.text &&
@@ -131,5 +240,12 @@ export function applyWhiteboardSequenceChange(
   if (!isValidWhiteboardDraft(source, next, predecessors)) return { ok: false, reason: 'sequence' };
   if (timing && !keepsMeasuredRuns(content, next, timing, location, destination))
     return { ok: false, reason: 'timing' };
+  if (timing && change.kind === 'cue' && operation.op === 'widget') {
+    const otherWindows = (value: WhiteboardEpisodeContent) =>
+      whiteboardDraftWindows(value, timing)?.timeline.entries.filter(
+        (entry) => entry.stepId !== stepId || entry.opIndex !== opIndex,
+      );
+    if (!isEqual(otherWindows(content), otherWindows(next))) return { ok: false, reason: 'timing' };
+  }
   return { ok: true, content: next };
 }

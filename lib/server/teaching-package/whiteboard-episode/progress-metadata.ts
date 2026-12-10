@@ -9,8 +9,11 @@ import {
 import { sha256Hex } from '@/lib/server/speech/delivery-instructions';
 import { episodeSentenceTimeMap } from '@/lib/server/speech/episode-alignment';
 import { isStrongAttemptCue } from '@/lib/server/teaching-package/attempt-boundary';
+import { releaseEventsFor } from '@/lib/server/teaching-package/attempt-release';
 import { canonicalJson } from '@/lib/server/teaching-package/package-review-input';
 import type { AppScene } from '@/lib/types/stage';
+import type { LearnerNativeSentenceCheckpoint } from '@/lib/server/tutor/kafuo-integration-client';
+import type { VerifiedNativeSentenceCursor } from './step-narration';
 import {
   WHITEBOARD_BRIDGE_ID_MAX,
   WHITEBOARD_BRIDGE_MAX_STEPS,
@@ -24,12 +27,76 @@ export interface NativeEpisodeProgressMetadata {
   readonly stepIds: readonly string[];
   /** The first step excluded by the authored episode's conservative hold ceiling. */
   readonly firstUnverifiedStepId: string | null;
+  /** Quiz scenes explicitly linked in the same approved Stage. Backend verifies the attempt. */
+  readonly prerequisiteQuizSceneIds?: readonly string[];
+  readonly sentenceSpans?: readonly { stepId: string; sentenceIds: readonly string[] }[];
+  readonly sentenceHolds?: readonly NativeSentenceHold[];
+  readonly firstUnverifiedSentenceId?: string | null;
 }
+
+type NativeSentenceHold = {
+  actionId: string;
+  afterSentenceId: string | null;
+} & (
+  | { kind: 'activity'; release: 'verified_attempt' }
+  | { kind: 'pause'; resume: 'learner' | 'auto'; durationMs?: number }
+);
 
 export interface NativeEpisodeRevisionPin {
   readonly stageId: string;
   readonly stageRevision: number;
   readonly submittedStageRevision: number | null;
+  readonly sentenceContinuation?: boolean;
+}
+
+export function hasNativeParticipation(scenes: readonly AppScene[]): boolean {
+  return scenes.some(
+    (scene) =>
+      scene.type === 'whiteboard-episode' &&
+      scene.actions?.some(({ type }) => type === 'pause' || type === 'activity'),
+  );
+}
+
+/** Check the Backend's current cursor against the exact saved sentence and hold identities. */
+export function verifyNativeSentenceCursor(
+  metadata: NativeEpisodeProgressMetadata,
+  position: LearnerNativeSentenceCheckpoint['nativeEpisode'],
+): VerifiedNativeSentenceCursor | null {
+  const {
+    episodeId,
+    stageRevision,
+    programDigest,
+    lastVisibleStepId,
+    lastVisibleSentenceId,
+    activeHoldActionId,
+  } = position;
+  const { sentenceSpans, sentenceHolds, firstUnverifiedSentenceId } = metadata;
+  if (
+    episodeId !== metadata.episodeId ||
+    stageRevision !== metadata.stageRevision ||
+    programDigest !== metadata.programDigest ||
+    !lastVisibleStepId ||
+    !lastVisibleSentenceId ||
+    !sentenceSpans ||
+    !sentenceHolds ||
+    !sentenceSpans
+      .find(({ stepId }) => stepId === lastVisibleStepId)
+      ?.sentenceIds.includes(lastVisibleSentenceId) ||
+    (activeHoldActionId !== null &&
+      !sentenceHolds.some(
+        ({ actionId, afterSentenceId }) =>
+          actionId === activeHoldActionId && afterSentenceId === lastVisibleSentenceId,
+      ))
+  )
+    return null;
+  const ids = sentenceSpans.flatMap(({ sentenceIds }) => sentenceIds);
+  if (
+    firstUnverifiedSentenceId !== null &&
+    (firstUnverifiedSentenceId === undefined ||
+      ids.indexOf(lastVisibleSentenceId) >= ids.indexOf(firstUnverifiedSentenceId))
+  )
+    return null;
+  return { lastVisibleSentenceId, activeHoldActionId };
 }
 
 function boundedId(id: string): boolean {
@@ -142,6 +209,102 @@ function firstUnverifiedStep(
   return steps[Math.min(cue < 0 ? steps.length : cue, hold)]?.id ?? null;
 }
 
+function sentenceProgress(
+  scene: Extract<AppScene, { type: 'whiteboard-episode' }>,
+  sentenceContinuation: boolean,
+) {
+  const { actions, content } = scene;
+  if (
+    !actions?.length ||
+    (!sentenceContinuation && !hasNativeParticipation([scene])) ||
+    actions.some(({ type }) => type !== 'speech' && type !== 'activity' && type !== 'pause') ||
+    'attemptBoundary' in scene
+  )
+    return undefined;
+  const sentenceSpans = content.program.steps.map(({ id, sentences }) => ({
+    stepId: id,
+    sentenceIds: sentences.map(({ id }) => id),
+  }));
+  const ordered = content.program.steps.flatMap(({ sentences }) => sentences);
+  if (
+    sentenceSpans.some(({ sentenceIds }) => sentenceIds.length === 0) ||
+    ordered.length > 4096 ||
+    ordered.some(({ id }) => !boundedId(id))
+  )
+    return undefined;
+  const speech = actions.filter((action) => action.type === 'speech');
+  const timeMap = episodeSentenceTimeMap(content, speech.map(measuredSegments));
+  if (!timeMap) return undefined;
+  const byId = new Map(actions.map((action) => [action.id, action]));
+  try {
+    const { timeline, unresolvedWordCues } = buildWhiteboardEpisodeTimeline(content, timeMap, {
+      actions,
+    });
+    if (unresolvedWordCues.length) return undefined;
+    const byBoundary = [0];
+    for (const run of timeMap.runs) {
+      byBoundary.push(byBoundary.at(-1)! + run.sentences.length);
+    }
+
+    const sentenceHolds: NativeSentenceHold[] = [];
+    const firstCue = ordered.findIndex(({ text }) => isStrongAttemptCue(text));
+    let hardStop = firstCue === -1 ? ordered.length : firstCue;
+    if (
+      isStrongAttemptCue(
+        ordered
+          .slice(0, hardStop)
+          .map(({ text }) => text)
+          .join(' '),
+      )
+    )
+      return undefined;
+    for (const hold of timeline.participation ?? []) {
+      const boundary = byBoundary[hold.runBoundary]!;
+      if (boundary > hardStop) break;
+      const action = byId.get(hold.actionId);
+      if (!action || !boundedId(action.id)) return undefined;
+      const afterSentenceId = ordered[boundary - 1]?.id ?? null;
+      if (action.type === 'pause') {
+        sentenceHolds.push({
+          actionId: action.id,
+          afterSentenceId,
+          kind: 'pause',
+          resume: action.resume,
+          ...(action.durationMs !== undefined ? { durationMs: action.durationMs } : {}),
+        });
+      } else if (
+        action.type === 'activity' &&
+        action.pattern === 'independent_application' &&
+        action.evaluation !== 'ack' &&
+        action.authority &&
+        !action.conditional &&
+        !action.practice &&
+        !action.unvalidated &&
+        releaseEventsFor('independent_attempt', null).includes('verified_attempt')
+      ) {
+        // The existing grader re-verifies the stored authority. An unrecorded or
+        // ungradable result never satisfies this boundary.
+        sentenceHolds.push({
+          actionId: action.id,
+          afterSentenceId,
+          kind: 'activity',
+          release: 'verified_attempt',
+        });
+      } else {
+        hardStop = Math.min(boundary, ordered.length - 1);
+        break;
+      }
+    }
+    return {
+      sentenceSpans,
+      sentenceHolds,
+      firstUnverifiedSentenceId: ordered[hardStop]?.id ?? null,
+    };
+  } catch {
+    return undefined;
+  }
+}
+
 /** Immutable authoring metadata. Per-session step and quiz release proof is Backend-owned. */
 export function deriveNativeEpisodeProgressMetadata(
   scene: AppScene,
@@ -179,5 +342,6 @@ export function deriveNativeEpisodeProgressMetadata(
     programDigest: sha256Hex(canonicalJson(program)),
     stepIds,
     firstUnverifiedStepId: firstUnverifiedStep(scene),
+    ...sentenceProgress(scene, pin.sentenceContinuation === true),
   };
 }

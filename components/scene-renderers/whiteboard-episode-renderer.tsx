@@ -22,8 +22,13 @@ import {
   type WhiteboardWebNarrationRun,
   type WhiteboardWebPlaybackMode,
   type WhiteboardWebPlayer,
+  type WhiteboardWebPlayerOptions,
   type WhiteboardWebRuntimeArtifact,
 } from '@/lib/playback/whiteboard-episode-bridge';
+import {
+  createWhiteboardAuthorPlayer,
+  type WhiteboardAuthorPlayback,
+} from '@/lib/playback/whiteboard-author-player';
 import {
   parseWhiteboardHostMessage,
   whiteboardHostMessage,
@@ -53,8 +58,16 @@ import {
   reportWhiteboardEpisodeFailure,
   type WhiteboardEpisodeFailureScope,
 } from '@/lib/whiteboard/whiteboard-episode-failure';
-import { WhiteboardRuntimeHost } from './WhiteboardRuntimeHost';
+import {
+  WhiteboardRuntimeHost,
+  type WhiteboardWidgetEvent,
+  type WhiteboardWidgetTransport,
+} from './WhiteboardRuntimeHost';
 import { Button } from '@/components/ui/button';
+import {
+  fetchWhiteboardFallback,
+  type CompletedWhiteboardStep,
+} from '@/lib/playback/whiteboard-fallback';
 import { captureWhiteboardPdf } from '@/lib/whiteboard/whiteboard-pdf-capture';
 import {
   downloadWhiteboardPdf,
@@ -76,12 +89,18 @@ export interface WhiteboardEpisodePlaybackContextValue {
   readonly rasters?: readonly WhiteboardBridgeRaster[];
   readonly followCamera?: boolean;
   readonly evidenceScope?: WhiteboardEvidenceScope;
+  readonly authorPlayback?: WhiteboardAuthorPlayback;
   readonly pdfExport?: { readonly learnerKey: string };
   readonly audio: WhiteboardWebAudio;
   readonly rate: number;
   readonly register: (player: WhiteboardWebPlayer | null) => void;
   readonly onPlayback: (mode: WhiteboardWebPlaybackMode) => void;
   readonly onSpeech: (text: string) => void;
+  readonly onObservedSentence?: (sentenceId: string | null) => void;
+  readonly onWidgetTransport?: (transport: WhiteboardWidgetTransport | null) => void;
+  readonly onWidgetPainted?: () => void;
+  readonly onAdvanceStep?: () => void;
+  readonly onWidgetEvent?: (message: WhiteboardWidgetEvent, deliveryRef: object) => void;
 }
 
 export const WhiteboardEpisodePlaybackContext =
@@ -307,6 +326,12 @@ function EpisodePlayer({
   const [mode, setMode] = useState<WhiteboardWebPlaybackMode>('idle');
   const [audioFailed, setAudioFailed] = useState(false);
   const [attached, setAttached] = useState(false);
+  const [still, setStill] = useState<{
+    run: WhiteboardWebNarrationRun | undefined;
+    bands: NonNullable<Awaited<ReturnType<typeof fetchWhiteboardFallback>>>;
+  } | null>(null);
+  const fallbackRequest = useRef<AbortController | null>(null);
+  const completedStep = useRef<CompletedWhiteboardStep | null>(null);
   const [auto, setAuto] = useState(true);
   const [selectedRate, setSelectedRate] = useState<WhiteboardEpisodePlaybackRate>();
   const rate = whiteboardEpisodePlaybackRate(profile, selectedRate ?? context.rate);
@@ -316,14 +341,43 @@ function EpisodePlayer({
     player.current?.setRate(rate);
   }, [rate]);
   const reduced = useReducedMotion() === true;
-  const { run, audio } = context;
+  const { run, audio, authorPlayback } = context;
+  const fallback = still && still.run === run ? still.bands : null;
+  const restrictedControls = run?.stepId !== undefined || authorPlayback !== undefined;
+  const learnerKey = context.pdfExport?.learnerKey;
+  useLayoutEffect(() => {
+    completedStep.current = null;
+    return () => fallbackRequest.current?.abort();
+  }, [failureScope.sceneId, failureScope.stageId, learnerKey]);
+  useLayoutEffect(() => () => fallbackRequest.current?.abort(), [run]);
+
+  const recover = () => {
+    const evidence = completedStep.current;
+    if (!evidence || !learnerKey || !context.artifact) return;
+    fallbackRequest.current?.abort();
+    const request = new AbortController();
+    fallbackRequest.current = request;
+    void fetchWhiteboardFallback(
+      failureScope.stageId,
+      failureScope.sceneId,
+      learnerKey,
+      context.artifact.sha256,
+      evidence,
+      request.signal,
+    ).then(
+      (bands) => {
+        if (!request.signal.aborted && bands) setStill({ run, bands });
+      },
+      () => {},
+    );
+  };
 
   useLayoutEffect(() => {
     if (!run) return;
     setAudioFailed(false);
     setAuto(true);
     setMode('idle');
-    const controller = createWhiteboardWebPlayer({
+    const options: WhiteboardWebPlayerOptions = {
       episode,
       run,
       audio,
@@ -341,15 +395,19 @@ function EpisodePlayer({
       onSentence: (_id, text) => latest.current.onSpeech(text),
       onClockReading: ({ episodeTimeMs }) => camera.current?.tick(episodeTimeMs),
       onAudioFailure: () => setAudioFailed(true),
-    });
+    };
+    const controller = authorPlayback
+      ? createWhiteboardAuthorPlayer(options, authorPlayback)
+      : createWhiteboardWebPlayer(options);
     player.current = controller;
-    if (run.stepId === undefined) latest.current.register(controller);
+    if (!restrictedControls) latest.current.register(controller);
+    else if (transport.current) latest.current.register(controller);
     return () => {
       controller.destroy();
       latest.current.register(null);
       player.current = null;
     };
-  }, [audio, episode, profile, run]);
+  }, [audio, authorPlayback, episode, profile, restrictedControls, run]);
 
   useEffect(() => player.current?.setReducedMotion(reduced), [reduced, episode]);
 
@@ -359,7 +417,26 @@ function EpisodePlayer({
   };
   return (
     <div className="flex h-full flex-col" lang={displayLocale} dir={localeDirection(displayLocale)}>
-      {context.artifact ? (
+      {fallback ? (
+        <div className="min-h-0 flex-1 overflow-auto">
+          <div className="sticky top-0 z-10 flex justify-start p-2">
+            <Button type="button" variant="secondary" size="sm" onClick={() => setStill(null)}>
+              {t('common.retry')}
+            </Button>
+          </div>
+          {fallback.map((band, index) => (
+            // eslint-disable-next-line @next/next/no-img-element -- Exact signed PNG, no public URL
+            <img
+              key={band.top}
+              alt={index === 0 ? t('whiteboard.episodeTitle') : ''}
+              width={band.width}
+              height={band.height}
+              className="block h-auto w-full"
+              src={`data:image/png;base64,${band.pngBase64}`}
+            />
+          ))}
+        </div>
+      ) : context.artifact ? (
         <WhiteboardRuntimeHost
           key={context.artifact.sha256}
           artifact={context.artifact}
@@ -372,18 +449,13 @@ function EpisodePlayer({
               ? {
                   key: JSON.stringify(evidenceScope),
                   post: (episodes, evidence) =>
-                    postWhiteboardEvidence(
-                      evidenceScope,
-                      context.artifact!.sha256,
-                      episodes,
-                      evidence,
-                    ),
+                    postWhiteboardEvidence(evidenceScope, context.artifact!, episodes, evidence),
                 }
               : undefined
           }
           onTransport={(send) => {
             transport.current = send;
-            if (!send && run?.stepId !== undefined) {
+            if (!send && restrictedControls) {
               setAttached(false);
               latest.current.register(null);
             }
@@ -412,7 +484,7 @@ function EpisodePlayer({
               }
             }
             player.current?.reattachBoard();
-            if (run?.stepId !== undefined) {
+            if (restrictedControls) {
               setAttached(true);
               latest.current.register(player.current);
             }
@@ -422,7 +494,26 @@ function EpisodePlayer({
             else if (message.kind === 'view-painted') camera.current?.painted(message);
             else camera.current?.cue(message);
           }}
-          onPainted={(sentenceId) => player.current?.painted(sentenceId)}
+          onPainted={(sentenceId) => {
+            player.current?.painted(sentenceId);
+            context.onWidgetPainted?.();
+          }}
+          onFailure={run?.stepId ? recover : undefined}
+          onWidgetTransport={context.onWidgetTransport}
+          onWidgetEvent={context.onWidgetEvent}
+          onObservedSentence={
+            context.onObservedSentence
+              ? (sentenceId) => {
+                  if (run?.stepId && sentenceId && run.windows.at(-1)?.sentenceId === sentenceId)
+                    completedStep.current = {
+                      stepId: run.stepId,
+                      audioUrl: run.audioId,
+                      sentenceId,
+                    };
+                  context.onObservedSentence?.(sentenceId);
+                }
+              : undefined
+          }
         />
       ) : (
         <div role="status" className="flex-1">
@@ -436,11 +527,11 @@ function EpisodePlayer({
           variant="secondary"
           size="sm"
           onClick={playPause}
-          disabled={run?.stepId !== undefined && !attached}
+          disabled={restrictedControls && !attached && !fallback}
         >
           {t(mode === 'playing' ? 'whiteboard.episodePause' : 'whiteboard.episodePlay')}
         </Button>
-        {run?.stepId === undefined && (
+        {!restrictedControls && (
           <Button
             type="button"
             variant="ghost"
@@ -451,22 +542,27 @@ function EpisodePlayer({
             {t('whiteboard.episodeNext')}
           </Button>
         )}
+        {mode === 'finished' && context.onAdvanceStep && (
+          <Button type="button" variant="ghost" size="sm" onClick={context.onAdvanceStep}>
+            {t('whiteboard.episodeNext')}
+          </Button>
+        )}
         <Button
           type="button"
           variant="ghost"
           size="sm"
           onClick={() => player.current?.restart()}
-          disabled={run?.stepId !== undefined && !attached}
+          disabled={restrictedControls && !attached && !fallback}
         >
           {t('whiteboard.episodeRestart')}
         </Button>
-        {run?.canFinish && run.stepId === undefined && (
+        {run?.canFinish && !restrictedControls && (
           <Button type="button" variant="ghost" size="sm" onClick={() => player.current?.finish()}>
             {t('whiteboard.episodeFinish')}
           </Button>
         )}
         {pdfButton}
-        {run?.stepId === undefined && (
+        {!restrictedControls && (
           <label className="flex items-center gap-1 text-sm">
             <input
               type="checkbox"

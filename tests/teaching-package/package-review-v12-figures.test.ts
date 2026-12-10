@@ -471,7 +471,7 @@ describe('RV-1: callPackageReviewer sends the figures on g5.v12 only', () => {
       usage: null,
       switched: null,
     });
-    await callPackageReviewer({
+    const result = await callPackageReviewer({
       review: review as never,
       units: [{ id: '6758', title: null, role: null, text: 'x' }],
       slides: [],
@@ -479,10 +479,11 @@ describe('RV-1: callPackageReviewer sends the figures on g5.v12 only', () => {
       figures: [FIG_A, FIG_B],
       ...request,
     });
-    return mocks.runReviewerCall.mock.calls.at(-1)![0] as {
+    const sent = mocks.runReviewerCall.mock.calls.at(-1)![0] as {
       system: string;
       images?: Array<{ label: string; data: string; mediaType: string }>;
     };
+    return { ...sent, reviewedRenditionDigests: result.reviewedRenditionDigests };
   }
 
   it('g5.v12: its rubric, and each figure after its label (the heading on the first)', async () => {
@@ -506,6 +507,21 @@ describe('RV-1: callPackageReviewer sends the figures on g5.v12 only', () => {
     const sent = await call('g5.v11');
     expect(sent.system).toBe(PACKAGE_REVIEW_SYSTEM_V11);
     expect(sent.images).toBeUndefined();
+  });
+
+  it('WB-CM06 attaches verified board bands to the existing native reviewer call only', async () => {
+    const pack = {
+      digest: 'a'.repeat(64),
+      images: [
+        { label: 'End of the first board step', data: 'CCCC', mediaType: 'image/png' as const },
+      ],
+    };
+    const sent = await call('g5.v16', { renditionPacks: [pack] });
+    expect(sent.images?.slice(-1)).toEqual(pack.images);
+    expect(sent.reviewedRenditionDigests).toEqual([pack.digest]);
+    const legacy = await call('g5.v12', { renditionPacks: [pack] });
+    expect(legacy.images?.some(({ label }) => label === pack.images[0]!.label)).toBe(false);
+    expect(legacy.reviewedRenditionDigests).toBeUndefined();
   });
 });
 

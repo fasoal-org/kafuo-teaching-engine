@@ -269,6 +269,7 @@ async function assertEditableWhiteboardGrant(queryable: Queryable, grant: Regene
       'SCENE_TYPE_NOT_EDITABLE',
       'A current whiteboard draft is required.',
     );
+  return version;
 }
 
 async function assertNarrationStageRevision(
@@ -287,7 +288,7 @@ export async function repairWhiteboardSentenceAudio(
   edit: CachedNarrationRepair,
   pool: ConnectableQueryable,
 ): Promise<NarrationAudioRegenerationResult> {
-  await assertEditableWhiteboardGrant(pool, grant);
+  const version = await assertEditableWhiteboardGrant(pool, grant);
   await assertNarrationStageRevision(pool, grant.stageId, edit.stageRevision);
   const running = await listRunningSceneRegenerations(pool, grant.stageId, Date.now());
   if (running.some((entry) => entry.sceneId === sceneId))
@@ -322,6 +323,12 @@ export async function repairWhiteboardSentenceAudio(
     doc.stage,
     edit,
     sourceQuotes,
+    {
+      tenantId: grant.tenantId,
+      learningItemId: version.learningItem.id,
+      versionId: grant.versionId,
+      generationAttemptId: version.currentAttemptId ?? undefined,
+    },
   );
   if (repaired === live.scene)
     return { sceneId, scene: live.scene, rev: live.rev, generated: 0, missing: 0 };

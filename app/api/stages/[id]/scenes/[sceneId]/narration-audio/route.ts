@@ -4,7 +4,7 @@
  *
  * Synthesizes the spoken lines that have no audio with the Stage's TTS route
  * and saves the Scene: `{ sceneId, scene, rev, generated, missing }`. A body
- * selects an exact native sentence revision using only pre-existing audio.
+ * selects an exact native sentence revision. The caller can explicitly request new audio.
  * The Stage, version and tenant come from the write Editor grant. The run
  * ignores `req.signal`: a client disconnect never cancels a paid synthesis
  * half-way.
@@ -36,6 +36,7 @@ const cachedRepair = z
     sentenceId: z.string().min(1).max(256),
     previousText: z.string().min(1).max(6000),
     text: z.string().min(1).max(6000),
+    allowSynthesis: z.boolean().optional(),
   })
   .strict();
 

@@ -8,7 +8,10 @@ import {
 } from '@openmaic/storage/server';
 
 import { readStageFreshnessManifest } from '@openmaic/storage';
-import { WHITEBOARD_EPISODE_CAPABILITY } from '@/lib/delivery/whiteboard-episode-capability';
+import {
+  WHITEBOARD_EPISODE_CAPABILITY,
+  WHITEBOARD_SENTENCE_HOLD_CAPABILITY,
+} from '@/lib/delivery/whiteboard-episode-capability';
 import { validateAppScene, validateAppStage } from '@/lib/document-store/validators';
 import { resolveAssetCollectionGraceMs } from '@/lib/persistence/asset-collection-grace';
 import {
@@ -58,6 +61,7 @@ import {
   deriveDocumentStageId,
   deriveRuntimeScope,
   LEARNER_HANDOFF_STATUSES,
+  readEditorGrant,
   readEditorGrants,
   type VerifiedEditorGrant,
 } from '@/lib/server/teaching-package/editor-grant';
@@ -67,6 +71,7 @@ import { hasAccessCookieOrNoGate } from '@/lib/server/teaching-package/editor-gr
 import {
   evaluateLearnerGrantAccess,
   learnerDeliveryError,
+  readLearnerNativeSentenceCheckpoint,
   readLearnerNativeStepCheckpoint,
   readLearnerSceneCheckpoint,
   type LearnerAccessScope,
@@ -120,6 +125,8 @@ import {
   type RevisionPreconditionState,
 } from '@/lib/server/teaching-package/revision-precondition-fence';
 import { teachingPackageErrorResponse } from '@/lib/server/teaching-package/route-helpers';
+import { isActivityAction, learnerActivityAction } from '@/lib/delivery/interactive-compatibility';
+import { readNativeWhiteboardAuthorPreview } from '@/lib/server/teaching-package/whiteboard-episode/comparison-preview';
 import {
   currentWhiteboardRenderedEvidence,
   readWhiteboardEvidenceCapture,
@@ -130,7 +137,11 @@ import {
   authorizedWhiteboardSceneProjections,
   type WhiteboardLearnerPosition,
 } from '@/lib/server/teaching-package/whiteboard-episode/learner-projection';
-import { deriveNativeEpisodeProgressMetadata } from '@/lib/server/teaching-package/whiteboard-episode/progress-metadata';
+import {
+  deriveNativeEpisodeProgressMetadata,
+  hasNativeParticipation,
+  verifyNativeSentenceCursor,
+} from '@/lib/server/teaching-package/whiteboard-episode/progress-metadata';
 import {
   readLearnerRasters,
   type WhiteboardLearnerRaster,
@@ -140,9 +151,16 @@ import {
   authorizedWhiteboardStateExport,
 } from '@/lib/server/teaching-package/whiteboard-episode/export';
 import { WHITEBOARD_PDF_QUERY } from '@/lib/whiteboard/whiteboard-pdf-contract';
+import { WHITEBOARD_FALLBACK_QUERY } from '@/lib/whiteboard/whiteboard-fallback-contract';
 import {
+  authorizedLearnerRendition,
+  readWhiteboardCompletionHeader,
+} from '@/lib/server/teaching-package/whiteboard-episode/learner-rendition';
+import {
+  nativeSentencePrefixOpIndices,
   signNativeStepAudio,
   stepNarrationPlaybackFor,
+  type VerifiedNativeSentenceCursor,
 } from '@/lib/server/teaching-package/whiteboard-episode/step-narration';
 import { prepareStepNarration } from '@/lib/server/speech/step-audio-file';
 import { whiteboardEvidenceAuthoringFence } from '@/lib/server/teaching-package/whiteboard-episode/authoring-evidence-fence';
@@ -773,13 +791,72 @@ export async function handlePersistenceRequest(
   const query = new URL(request.url).searchParams;
   const stateExport = query.getAll('whiteboardState');
   const pdfExport = query.getAll(WHITEBOARD_PDF_QUERY);
-  const whiteboardExport = stateExport.length ? 'state' : pdfExport.length ? 'pdf' : null;
-  const exportValues = [...stateExport, ...pdfExport];
+  const fallbackExport = query.getAll(WHITEBOARD_FALLBACK_QUERY);
+  const whiteboardExport = fallbackExport.length
+    ? 'fallback'
+    : stateExport.length
+      ? 'state'
+      : pdfExport.length
+        ? 'pdf'
+        : null;
+  const completion =
+    whiteboardExport === 'fallback' ? readWhiteboardCompletionHeader(request.headers) : null;
+  const exportValues = [...stateExport, ...pdfExport, ...fallbackExport];
   const connectionString = process.env.DATABASE_URL;
+  if (query.has('whiteboardAuthorPreview')) {
+    const headers = { 'Cache-Control': 'private, no-store' };
+    const unavailable = () => new Response(null, { status: 404, headers });
+    const preview = query.getAll('whiteboardAuthorPreview');
+    const revisions = query.getAll('revision');
+    const revision = Number(revisions[0]);
+    const runs = query.getAll('run');
+    const runIndex = runs.length === 1 ? Number(runs[0]) : undefined;
+    const action = parseDocumentAction(request.method, path);
+    if (
+      preview.length !== 1 ||
+      preview[0] !== '1' ||
+      revisions.length !== 1 ||
+      !/^\d+$/.test(revisions[0]!) ||
+      !Number.isSafeInteger(revision) ||
+      query.size !== 2 + runs.length ||
+      runs.length > 1 ||
+      (runIndex !== undefined && (!/^\d+$/.test(runs[0]!) || !Number.isSafeInteger(runIndex))) ||
+      whiteboardExport ||
+      !connectionString ||
+      action.kind !== 'read' ||
+      !/^\/documents\/[^/]+\/scenes\/[^/]+$/.test(path)
+    )
+      return unavailable();
+
+    const grant = readEditorGrant(request.headers, action.stageId);
+    if (
+      !grant ||
+      grant.capability !== 'write' ||
+      grant.purpose === 'preview' ||
+      grant.purpose === 'learner'
+    )
+      return unavailable();
+
+    try {
+      const { pool } = await getServerPersistenceProvider(connectionString, deps.poolFactory);
+      const sceneId = decodeURIComponent(path.split('/')[4]!);
+      const result = await readNativeWhiteboardAuthorPreview(
+        pool,
+        grant,
+        sceneId,
+        revision,
+        runIndex,
+      );
+      return result ? Response.json(result, { headers }) : unavailable();
+    } catch {
+      return new Response(null, { status: 503, headers });
+    }
+  }
   if (
     whiteboardExport &&
     (exportValues.length !== 1 ||
       exportValues[0] !== '1' ||
+      (whiteboardExport === 'fallback' && !completion) ||
       request.method !== 'GET' ||
       !/^\/documents\/[^/]+\/scenes\/[^/]+$/.test(path) ||
       process.env.TEACHING_ENGINE_WHITEBOARD_STAFF_PREVIEW_QUALIFIED !== 'true' ||
@@ -790,7 +867,12 @@ export async function handlePersistenceRequest(
     return jsonError(404, 'PERSISTENCE_NOT_CONFIGURED', 'server persistence not configured');
   }
 
-  const grantEvaluation = await evaluateEditorGrant(request, path, deps, connectionString);
+  const grantEvaluation = await evaluateEditorGrant(request, path, deps, connectionString).catch(
+    (error: unknown) => {
+      if (whiteboardExport === 'fallback') return { covered: false } as const;
+      throw error;
+    },
+  );
   if (
     whiteboardExport &&
     (!grantEvaluation.covered ||
@@ -1170,6 +1252,7 @@ export async function handlePersistenceRequest(
                   ({ pool }) => pool,
                 ),
               whiteboardExport,
+              completion,
             )
           : response;
       for (const [name, value] of responseHeaders.entries()) overlaid.headers.append(name, value);
@@ -1187,6 +1270,7 @@ export async function handlePersistenceRequest(
       return overlaid;
     } catch (error) {
       console.error('Embedded persistence route initialization failed', error);
+      if (whiteboardExport === 'fallback') return whiteboardExportRefusal('fallback');
       const response = jsonError(
         500,
         'PERSISTENCE_INIT_FAILED',
@@ -1283,18 +1367,28 @@ interface AuthorizedWhiteboardNarration {
   > & {
     audioUrl: string;
     timeline: NonNullable<ReturnType<typeof stepNarrationPlaybackFor>>['timeline'];
+    lastVisibleSentenceId?: string;
+    cursorVersion?: number;
+    versionId?: string;
+    activeHold?: {
+      kind: 'activity' | 'pause';
+      action: Record<string, unknown>;
+      widgetInput?: { stepId: string; widgetId: string; opIndex: number };
+    };
   };
 }
 
-type WhiteboardExportKind = 'state' | 'pdf';
+type WhiteboardExportKind = 'state' | 'pdf' | 'fallback';
 
 function whiteboardExportRefusal(kind: WhiteboardExportKind): Response {
   return Response.json(
     {
       error:
-        kind === 'state'
-          ? { code: 'WHITEBOARD_STATE_NOT_AVAILABLE', message: 'Board state unavailable' }
-          : { code: 'WHITEBOARD_PDF_NOT_AVAILABLE', message: 'Board PDF unavailable' },
+        kind === 'fallback'
+          ? { code: 'WHITEBOARD_FALLBACK_NOT_AVAILABLE', message: 'Board still unavailable' }
+          : kind === 'state'
+            ? { code: 'WHITEBOARD_STATE_NOT_AVAILABLE', message: 'Board state unavailable' }
+            : { code: 'WHITEBOARD_PDF_NOT_AVAILABLE', message: 'Board PDF unavailable' },
     },
     { status: 404, headers: { 'Cache-Control': 'private, no-store' } },
   );
@@ -1308,6 +1402,7 @@ async function staffPreviewWhiteboardDelivery(
   capabilities: ReadonlySet<string>,
   getPool: () => Promise<Queryable>,
   whiteboardExport: WhiteboardExportKind | null,
+  completion: object | null,
 ): Promise<
   | {
       programs: ReturnType<typeof authorizedWhiteboardSceneProjections>;
@@ -1315,6 +1410,7 @@ async function staffPreviewWhiteboardDelivery(
       narration?: AuthorizedWhiteboardNarration;
       state?: ReturnType<typeof authorizedWhiteboardStateExport>;
       pdf?: ReturnType<typeof authorizedWhiteboardPdfExport>;
+      fallback?: Awaited<ReturnType<typeof authorizedLearnerRendition>>;
     }
   | undefined
 > {
@@ -1354,7 +1450,14 @@ async function staffPreviewWhiteboardDelivery(
     const scenes = await readStageScenesOn(pool, grant.stageId);
     const runtime = await whiteboardEvidenceRuntimeHash(scenes);
     const byId = new Map(scenes.map((scene) => [scene.id, scene] as const));
-    let currentProof: { position: WhiteboardLearnerPosition; programDigest: string } | undefined;
+    let currentProof:
+      | {
+          position: WhiteboardLearnerPosition;
+          programDigest: string;
+          sentenceCursor?: VerifiedNativeSentenceCursor;
+          cursorVersion?: number;
+        }
+      | undefined;
     const currentScene = byId.get(checkpoint.currentSceneId);
     if (
       currentScene?.type === 'whiteboard-episode' &&
@@ -1364,9 +1467,14 @@ async function staffPreviewWhiteboardDelivery(
         stageId: grant.stageId,
         stageRevision: freshness.rev,
         submittedStageRevision: version.submittedStageRev,
+        sentenceContinuation: hasNativeParticipation(scenes),
       });
       if (metadata) {
-        const proof = await readLearnerNativeStepCheckpoint(grant, scope);
+        const sentences =
+          metadata.sentenceSpans && capabilities.has(WHITEBOARD_SENTENCE_HOLD_CAPABILITY)
+            ? await readLearnerNativeSentenceCheckpoint(grant, scope)
+            : null;
+        const proof = sentences ?? (await readLearnerNativeStepCheckpoint(grant, scope));
         const position = proof?.nativeEpisode;
         if (
           proof &&
@@ -1379,14 +1487,32 @@ async function staffPreviewWhiteboardDelivery(
           position.lastVisibleStepId !== null &&
           metadata.stepIds.includes(position.lastVisibleStepId)
         ) {
-          currentProof = {
-            position: {
-              episodeId: position.episodeId,
-              lastVisibleStepId: position.lastVisibleStepId,
-              firstHeldStepId: metadata.firstUnverifiedStepId,
-            },
-            programDigest: metadata.programDigest,
-          };
+          const sentenceCursor =
+            sentences && verifyNativeSentenceCursor(metadata, sentences.nativeEpisode);
+          const allowedOpIndices =
+            sentenceCursor &&
+            nativeSentencePrefixOpIndices(currentScene, position.lastVisibleStepId, sentenceCursor);
+          if (!sentences || (sentenceCursor && allowedOpIndices)) {
+            currentProof = {
+              position: {
+                episodeId: position.episodeId,
+                lastVisibleStepId: position.lastVisibleStepId,
+                firstHeldStepId: sentenceCursor ? null : metadata.firstUnverifiedStepId,
+                ...(sentenceCursor &&
+                  allowedOpIndices && {
+                    sentenceBoundary: {
+                      lastVisibleSentenceId: sentenceCursor.lastVisibleSentenceId,
+                      allowedOpIndices,
+                    },
+                  }),
+              },
+              programDigest: metadata.programDigest,
+              ...(sentenceCursor && {
+                sentenceCursor,
+                cursorVersion: sentences?.nativeEpisode.cursorVersion,
+              }),
+            };
+          }
         }
       }
     }
@@ -1394,6 +1520,21 @@ async function staffPreviewWhiteboardDelivery(
     const projectionBody = whiteboardExport
       ? { scenes: scenes.map((scene) => (scene.id === body.id ? body : scene)) }
       : body;
+    const verifiedNativePredecessors = new Set<string>();
+    if (currentProof?.sentenceCursor) {
+      for (const previousId of checkpoint.previousSceneIds) {
+        const previous = byId.get(previousId);
+        if (!previous) continue;
+        const metadata = deriveNativeEpisodeProgressMetadata(previous, {
+          stageId: grant.stageId,
+          stageRevision: freshness.rev,
+          submittedStageRevision: version.submittedStageRev,
+        });
+        if (metadata?.sentenceHolds?.length && metadata.firstUnverifiedSentenceId === null) {
+          verifiedNativePredecessors.add(previousId);
+        }
+      }
+    }
     const projection = {
       stageId: grant.stageId,
       versionId: version.id,
@@ -1401,6 +1542,7 @@ async function staffPreviewWhiteboardDelivery(
       scenes,
       heldSceneIds,
       currentPosition: currentProof?.position,
+      verifiedNativePredecessors,
       capabilities,
       runtimeDigestFor: (sceneId: string) => {
         const scene = byId.get(sceneId);
@@ -1453,6 +1595,47 @@ async function staffPreviewWhiteboardDelivery(
     if (!currentScene || !currentProof) return delivery;
     const program = programs.get(currentScene.id);
 
+    // Existing fallback and state captures are reviewed at authored step ends.
+    const endsAtSentence = currentProof.sentenceCursor?.lastVisibleSentenceId;
+    if (
+      whiteboardExport &&
+      endsAtSentence &&
+      currentScene.type === 'whiteboard-episode' &&
+      currentScene.content.program.steps
+        .find(({ id }) => id === currentProof.position.lastVisibleStepId)
+        ?.sentences.at(-1)?.id !== endsAtSentence
+    )
+      return delivery;
+
+    if (whiteboardExport === 'fallback') {
+      const fallback =
+        completion &&
+        (await authorizedLearnerRendition({
+          pool,
+          grant,
+          scope,
+          version,
+          stageRevision: freshness.rev,
+          scene: currentScene,
+          scenes,
+          runtimeSha256: runtime,
+          programs,
+          projectImageRefs: (refs) =>
+            authorizedWhiteboardSceneProjections(projectionBody, {
+              ...projection,
+              imageRefsFor: (sceneId) => refs.get(sceneId),
+            }),
+          position: currentProof.position,
+          programDigest: currentProof.programDigest,
+          previousSceneIds: checkpoint.previousSceneIds,
+          observation: completion,
+          ...(currentProof.sentenceCursor && {
+            sentenceCheckpoint: { cursor: currentProof.sentenceCursor, version: currentProof.cursorVersion },
+          }),
+        }));
+      return { programs, fallback };
+    }
+
     if (whiteboardExport) {
       const exportInput = {
         stageId: grant.stageId,
@@ -1474,11 +1657,16 @@ async function staffPreviewWhiteboardDelivery(
     if (program?.steps.at(-1)?.id !== stepId || !sourceStepOpIndices) return delivery;
 
     try {
-      const playback = stepNarrationPlaybackFor(currentScene, stepId, sourceStepOpIndices);
+      const playback = stepNarrationPlaybackFor(
+        currentScene,
+        stepId,
+        sourceStepOpIndices,
+        currentProof.sentenceCursor,
+      );
       if (!playback || !(await prepareStepNarration(grant.stageId, playback.plan))) {
         return delivery;
       }
-      const { plan, timeline } = playback;
+      const { plan, timeline, hold } = playback;
       const audioUrl = signNativeStepAudio(
         grant,
         {
@@ -1486,10 +1674,39 @@ async function staffPreviewWhiteboardDelivery(
           stepId,
           stageRevision: freshness.rev,
           programDigest: currentProof.programDigest,
+          ...(currentProof.sentenceCursor && { sentenceCursor: currentProof.sentenceCursor }),
         },
         plan.fileName,
       );
       if (!audioUrl) return delivery;
+      const holdAction = hold && currentScene.actions?.find(({ id }) => id === hold.actionId);
+      let activeHold: AuthorizedWhiteboardNarration['value']['activeHold'];
+      if (holdAction?.type === 'pause') {
+        const { id, purpose, resume, durationMs } = holdAction;
+        activeHold = { kind: 'pause', action: { id, type: 'pause', purpose, resume, durationMs } };
+      } else if (isActivityAction(holdAction)) {
+        const {
+          help: _withheldHelp,
+          title: _withheldTitle,
+          ...action
+        } = learnerActivityAction(holdAction);
+        const input = hold?.widgetInput;
+        const widgetStep = input && program.steps.find(({ id }) => id === input.stepId);
+        const opIndex =
+          input &&
+          widgetStep?.ops.findIndex((op) => op.op === 'widget' && op.id === input.widgetId);
+        if (input && (opIndex === undefined || opIndex < 0)) return delivery;
+        activeHold = {
+          kind: 'activity',
+          action,
+          ...(input &&
+            opIndex !== undefined &&
+            opIndex >= 0 && {
+              widgetInput: { stepId: input.stepId, widgetId: input.widgetId, opIndex },
+            }),
+        };
+      }
+      if (hold && !activeHold) return delivery;
       return {
         ...delivery,
         narration: {
@@ -1502,6 +1719,12 @@ async function staffPreviewWhiteboardDelivery(
             durationMs: plan.durationMs,
             sentences: plan.sentences,
             timeline,
+            ...(endsAtSentence && { lastVisibleSentenceId: endsAtSentence }),
+            ...(endsAtSentence && { versionId: version.id }),
+            ...(currentProof.cursorVersion !== undefined && {
+              cursorVersion: currentProof.cursorVersion,
+            }),
+            ...(activeHold && { activeHold }),
           },
         },
       };
@@ -1577,6 +1800,7 @@ async function withLearnerDelivery(
   learnerRead: AuthorizedLearnerRead | null,
   getPool: () => Promise<Queryable>,
   whiteboardExport: WhiteboardExportKind | null,
+  completion: object | null,
 ): Promise<Response> {
   if (!response.ok || !response.headers.get('content-type')?.includes('application/json')) {
     return whiteboardExport ? whiteboardExportRefusal(whiteboardExport) : response;
@@ -1639,8 +1863,16 @@ async function withLearnerDelivery(
           capabilities,
           getPool,
           whiteboardExport,
+          completion,
         )
       : undefined;
+  if (whiteboardExport === 'fallback') {
+    return whiteboardDelivery?.fallback
+      ? Response.json(whiteboardDelivery.fallback, {
+          headers: { 'Cache-Control': 'private, no-store' },
+        })
+      : whiteboardExportRefusal('fallback');
+  }
   if (whiteboardExport === 'pdf') {
     return whiteboardDelivery?.pdf
       ? Response.json(whiteboardDelivery.pdf, { headers: { 'Cache-Control': 'private, no-store' } })

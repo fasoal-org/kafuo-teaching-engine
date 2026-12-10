@@ -283,6 +283,7 @@ describe('TC-04 episode narration assets', () => {
       { TEACHING_PACKAGE_STAGE_OWNER },
       { buildEditorGrantPayload, grantCookieValueForRedeem },
       { POST },
+      { handlePersistenceRequest },
     ] = await Promise.all([
       import('@/lib/server/classroom-media-generation'),
       import('@/lib/persistence/server-provider'),
@@ -292,6 +293,7 @@ describe('TC-04 episode narration assets', () => {
       import('@/lib/server/teaching-package/owner'),
       import('@/lib/server/teaching-package/editor-grant'),
       import('@/app/api/stages/[id]/scenes/[sceneId]/narration-audio/route'),
+      import('@/app/api/persistence/[...path]/route'),
     ]);
     const db = new PGlite();
     try {
@@ -310,6 +312,9 @@ describe('TC-04 episode narration assets', () => {
         validateStage: validateAppStage,
       });
       const original = heldEpisode();
+      if (original.content.type !== 'whiteboard-episode')
+        throw new Error('Missing episode fixture');
+      original.outlineId = original.content.program.episodeId;
       const draft = makeDocument(original.stageId, 'Cached repair', [original]);
       draft.stage = {
         ...draft.stage,
@@ -362,14 +367,14 @@ describe('TC-04 episode narration assets', () => {
         capability: 'write',
       }).token;
       const cookie = grantCookieValueForRedeem(new Headers(), token, original.stageId);
-      const post = (text = edit.text) =>
+      const post = (text = edit.text, changes: Record<string, unknown> = {}) =>
         POST(
           new NextRequest(
             `http://test/api/stages/${original.stageId}/scenes/${original.id}/narration-audio`,
             {
               method: 'POST',
               headers: { cookie: `teaching_package_grant=${encodeURIComponent(cookie)}` },
-              body: JSON.stringify({ ...edit, text }),
+              body: JSON.stringify({ ...edit, text, ...changes }),
             },
           ),
           { params: Promise.resolve({ id: original.stageId, sceneId: original.id }) },
@@ -412,8 +417,62 @@ describe('TC-04 episode narration assets', () => {
       expect(sameHeld).toEqual(held);
       expect(await readFile(audioPath)).toEqual(expectedBytes);
       expect((await store.loadDocument(original.stageId))?.scenes[0]).toEqual(result.scene);
+
+      const saved = await readStageFreshnessManifest(original.stageId, pool);
+      const preview = (revision: number, run?: number) => {
+        const query = new URLSearchParams({
+          whiteboardAuthorPreview: '1',
+          revision: String(revision),
+        });
+        if (run !== undefined) query.set('run', String(run));
+        return handlePersistenceRequest(
+          new Request(
+            `http://test/api/persistence/documents/${original.stageId}/scenes/${original.id}?${query}`,
+            {
+              headers: { cookie: `teaching_package_grant=${encodeURIComponent(cookie)}` },
+            },
+          ),
+          { poolFactory: () => pool as never },
+        );
+      };
+      expect((await preview(manifest.rev)).status).toBe(404);
+      const playback = await preview(saved.rev);
+      expect(playback.status).toBe(200);
+      const body = await playback.json();
+      expect(body.run).toMatchObject({ audioId: revised?.audioUrl, canFinish: false });
+      expect(body.participation.timeline.participation).toMatchObject([
+        { kind: 'activity', runBoundary: 1, atMs: 4 },
+      ]);
+      const heldPath = new URL(held!.audioUrl!, 'http://test').pathname;
+      expect(JSON.stringify(body)).not.toContain(heldPath);
+      const continuation = await preview(saved.rev, 1);
+      expect(continuation.status).toBe(200);
+      expect(await continuation.json()).toMatchObject({ run: { audioId: heldPath } });
       expect((await post()).status).toBe(409);
       expect(generateTTS).not.toHaveBeenCalled();
+
+      const generate = {
+        allowSynthesis: true,
+        stageRevision: saved.rev,
+        sceneRevision: result.rev,
+        previousText: edit.text,
+      };
+      expect((await post('The answer is four.', generate)).status).toBe(503);
+      expect(generateTTS).not.toHaveBeenCalled();
+      const fresh = await post('Inspect the line carefully.', generate);
+      const freshResult = await fresh.json();
+      expect(fresh.status, JSON.stringify(freshResult)).toBe(200);
+      const [freshSpeech, untouched] = speechOf(freshResult.scene);
+      expect(freshSpeech.text).toBe('Inspect the line carefully. Try this now.');
+      expect(untouched).toEqual(held);
+      expect(generateTTS.mock.calls.map(([, text]) => text)).toEqual([
+        'Inspect the line carefully.',
+      ]);
+      const final = await readStageFreshnessManifest(original.stageId, pool);
+      expect(await (await preview(final.rev)).json()).toMatchObject({
+        run: { audioId: freshSpeech.audioUrl, canFinish: false },
+        participation: { timeline: { participation: [{ kind: 'activity', runBoundary: 1 }] } },
+      });
     } finally {
       await db.close();
     }

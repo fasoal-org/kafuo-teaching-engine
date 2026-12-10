@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, type FormEvent } from 'react';
 import { whiteboardVisualDelta } from '@/lib/edit/whiteboard-episode-properties';
 import {
   commitWhiteboardDraft,
@@ -28,6 +28,7 @@ export function WhiteboardVisualSaveControls({
   const { t } = useI18n();
   const { source, history, saveAnchor } = useWhiteboardEditSession();
   const [result, setResult] = useState<{ source: WhiteboardEditScene; status: SaveStatus }>();
+  const [sentenceChoice, setSentenceChoice] = useState('');
   if (
     !whiteboardSaveIsAvailable() ||
     !source ||
@@ -43,6 +44,18 @@ export function WhiteboardVisualSaveControls({
   const order =
     delta.kind !== 'visual' && !retime && whiteboardAdjacentOrderDelta(source.content, draft);
   const changed = delta.kind === 'visual' ? delta.changes.length > 0 : Boolean(retime || order);
+  const first = source.actions?.[0];
+  const measuredSentences = new Set(
+    first?.type === 'speech' && !first.audioInvalidated
+      ? first.audioProvenance?.episodeSegmentMap?.segments.flatMap(({ sentenceIds }) => sentenceIds)
+      : [],
+  );
+  const sentences = source.content.program.steps.flatMap((step) =>
+    step.sentences.every(({ id }) => measuredSentences.has(id))
+      ? step.sentences.map(({ id, text }) => ({ stepId: step.id, id, text }))
+      : [],
+  );
+  const sentence = sentences.find(({ id }) => id === sentenceChoice) ?? sentences[0];
 
   const status = result?.source === source ? result.status : undefined;
   const busy = status === 'saving' || status === 'reloading';
@@ -63,21 +76,33 @@ export function WhiteboardVisualSaveControls({
             ? undefined
             : status;
 
-  async function run(kind: 'save' | 'save-sequence' | 'reload') {
-    if (busy || locked || (kind !== 'reload' && (needsReload || !changed))) return;
+  async function run(mode: Parameters<typeof commitWhiteboardDraft>[2]) {
+    const { kind } = mode;
+    if (
+      busy ||
+      locked ||
+      (kind !== 'reload' && needsReload) ||
+      (kind === 'save-narration'
+        ? changed || delta.kind !== 'visual'
+        : kind !== 'reload' && !changed)
+    )
+      return;
     // The handle works only on this draft, and never on a newly mounted or changed draft.
     const active = () => {
       const session = useWhiteboardEditSession.getState();
       return session.saveAnchor === saveAnchor && session.history?.present === draft;
     };
     setResult({ source: source!, status: kind === 'reload' ? 'reloading' : 'saving' });
-    const outcome = await commitWhiteboardDraft(
-      source!,
-      saveAnchor!,
-      kind === 'reload' ? { kind } : { kind, draft },
-      active,
-    );
-    if (!active()) return;
+    const outcome = await commitWhiteboardDraft(source!, saveAnchor!, mode, active);
+    if (!active()) {
+      if (
+        (outcome.kind === 'saved' || outcome.kind === 'reloaded') &&
+        isSameWhiteboardSaveTarget(saveAnchor, outcome.scene) &&
+        useWhiteboardEditSession.getState().source === outcome.scene
+      )
+        setResult({ source: outcome.scene, status: outcome.kind });
+      return;
+    }
     if (outcome.kind === 'inactive') {
       setResult(undefined);
       return;
@@ -90,6 +115,20 @@ export function WhiteboardVisualSaveControls({
     }
   }
 
+  function saveNarration(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!sentence) return;
+    const text = String(new FormData(event.currentTarget).get('narration') ?? '').trim();
+    if (!text || text === sentence.text) return;
+    void run({
+      kind: 'save-narration',
+      stepId: sentence.stepId,
+      sentenceId: sentence.id,
+      previousText: sentence.text,
+      text,
+    });
+  }
+
   return (
     <div className="space-y-2">
       <div className="flex flex-wrap gap-2">
@@ -97,7 +136,7 @@ export function WhiteboardVisualSaveControls({
           type="button"
           className={actionClass}
           disabled={locked || busy || needsReload || !changed}
-          onClick={() => void run(retime || order ? 'save-sequence' : 'save')}
+          onClick={() => void run({ kind: retime || order ? 'save-sequence' : 'save', draft })}
         >
           {t(
             retime
@@ -112,12 +151,53 @@ export function WhiteboardVisualSaveControls({
             type="button"
             className={actionClass}
             disabled={locked || busy}
-            onClick={() => void run('reload')}
+            onClick={() => void run({ kind: 'reload' })}
           >
             {t('edit.whiteboard.saveVisual.reload')}
           </button>
         )}
       </div>
+      {sentence && (
+        <form onSubmit={saveNarration}>
+          <fieldset
+            className="space-y-2"
+            disabled={locked || busy || needsReload || changed || delta.kind !== 'visual'}
+          >
+            <legend className="mb-2 text-sm font-medium">
+              {t('edit.whiteboard.saveVisual.narration')}
+            </legend>
+            <label className="block space-y-1 text-sm">
+              <span>{t('edit.whiteboard.timeline.sentence')}</span>
+              <select
+                value={sentence.id}
+                onChange={(event) => setSentenceChoice(event.target.value)}
+                className="block w-full rounded-md border border-input bg-background px-2 py-1.5"
+              >
+                {sentences.map(({ id, text }) => (
+                  <option key={id} value={id} dir="auto">
+                    {text}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="block space-y-1 text-sm">
+              <span>{t('edit.whiteboard.saveVisual.narrationText')}</span>
+              <textarea
+                name="narration"
+                key={`${sentence.id}:${sentence.text}`}
+                defaultValue={sentence.text}
+                dir="auto"
+                required
+                maxLength={6000}
+                className="block w-full rounded-md border border-input bg-background px-2 py-1.5"
+              />
+            </label>
+            <button type="submit" className={actionClass}>
+              {t('edit.whiteboard.saveVisual.narrationAction')}
+            </button>
+          </fieldset>
+        </form>
+      )}
       {message && (
         <p
           className="text-sm"

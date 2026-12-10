@@ -95,6 +95,7 @@ import {
 } from '@/lib/interaction/adaptation';
 import { feedbackFor, recognitionFor, type RecognitionEvidence } from '@/lib/interaction/feedback';
 import { checkTypedInput } from '@/lib/interaction/typed-answers';
+import type { WhiteboardWidgetDraftInput } from '@/lib/playback/whiteboard-widget-draft';
 import { TypedAnswerField } from './typed-answer-field';
 
 const TICK_MS = 250;
@@ -118,6 +119,8 @@ function formatClock(ms: number): string {
 }
 
 interface ActivityPanelProps {
+  /** Only a trusted native host supplies an input for an authorized visible activity. */
+  widgetDraftInput?: WhiteboardWidgetDraftInput;
   /**
    * GTP fix-plan V1.1 B2 (M03): the Stage learner grant's own key (stage-meta), bound at
    * mount: every outcome of this panel carries it (the server refuses another learner's) and
@@ -221,6 +224,7 @@ export function ActivityPanel(props: ActivityPanelProps) {
 }
 
 function ActivityPanelBody({
+  widgetDraftInput,
   event,
   stageId,
   lecturePaused,
@@ -507,6 +511,27 @@ function ActivityPanelBody({
     [event.sceneId, partition, stageId],
   );
 
+  const requiresWidget = action.whiteboardWidgetInput !== undefined;
+  const widgetInput =
+    action.whiteboardWidgetInput?.widgetId === widgetDraftInput?.scope.widgetId &&
+    widgetDraftInput?.scope.stageId === stageId &&
+    widgetDraftInput.scope.sceneId === sceneId &&
+    widgetDraftInput.scope.activityId === action.id
+      ? widgetDraftInput
+      : undefined;
+  useEffect(() => {
+    return widgetInput?.subscribe(({ response, snapshot }) => {
+      if (isLearnerBindingCurrent(binding)) {
+        dispatch({ type: 'edit', draft: response, widgetDraft: snapshot });
+      }
+    });
+  }, [binding, dispatch, widgetInput]);
+  useEffect(() => {
+    if (state.phase === 'answering' && isLearnerBindingCurrent(binding)) {
+      widgetInput?.restore(state.widgetDraft);
+    }
+  }, [binding, state.phase, state.widgetDraft, widgetInput]);
+
   // The timer runs only while the lecture plays (pause, question, reload: stopped).
   useEffect(() => {
     // Applied from a task (not synchronously in the effect body): the lecture mode is an
@@ -557,6 +582,7 @@ function ActivityPanelBody({
     action.inputType === 'true_false';
   const submittable =
     state.phase === 'answering' &&
+    (requiresWidget ? widgetInput?.matches(state.widgetDraft) === true : !state.widgetDraft) &&
     (action.inputType === 'numeric' || action.inputType === 'math_expression'
       ? // C-review m10: an activity (g5.v16 only) reads as its `gtp11` key does.
         checkTypedInput(action.inputType, state.draft, { gtp11: true }) === 'readable'
@@ -1074,7 +1100,7 @@ function ActivityPanelBody({
   );
 
   const submit = () => {
-    if (!submittable) return;
+    if (!submittable || (widgetInput && !widgetInput.matches(state.widgetDraft))) return;
     const draft = state.draft;
     const prior = ledgerRef.current;
     setReasked(false);
@@ -1446,9 +1472,19 @@ function ActivityPanelBody({
           ) : typed ? (
             <TypedAnswerField
               type={action.inputType as 'numeric' | 'math_expression' | 'true_false'}
-              value={state.draft}
-              onChange={(draft) => dispatch({ type: 'edit', draft })}
-              disabled={state.phase !== 'answering'}
+              value={
+                state.widgetDraft && !widgetInput?.preservesDraft(state.widgetDraft)
+                  ? ''
+                  : state.draft
+              }
+              onChange={(draft) => {
+                if (requiresWidget && !widgetInput?.isConnected()) return;
+                const candidate = widgetInput?.fromNumeric(draft);
+                dispatch({ type: 'edit', draft, widgetDraft: candidate?.snapshot });
+              }}
+              disabled={
+                state.phase !== 'answering' || (requiresWidget && !widgetInput?.isConnected())
+              }
               unit={
                 (action as { expectedUnit?: string }).expectedUnit ??
                 (action.key?.kind === 'numeric' ? action.key.unit : undefined)

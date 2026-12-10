@@ -15,6 +15,8 @@ export interface WhiteboardDerivedRenditionScope {
   readonly deliveryDigest: string;
   /** Binds the stills to the exact narration track and hold schedule the review read. */
   readonly narrationDigest: string;
+  /** Per-step source-figure proof, scoped to pixels which can already be visible. */
+  readonly rasterStepDigests?: readonly string[];
 }
 
 export interface WhiteboardDerivedRenditionBand {
@@ -58,6 +60,7 @@ function scopeIdentity(scope: WhiteboardDerivedRenditionScope) {
     scope.inputDigest,
     scope.deliveryDigest,
     scope.narrationDigest,
+    ...(scope.rasterStepDigests ? [scope.rasterStepDigests] : []),
   ];
 }
 
@@ -80,6 +83,10 @@ export function whiteboardDerivedRenditionDigest(
     !SHA256.test(scope.inputDigest) ||
     !DELIVERY_DIGEST.test(scope.deliveryDigest) ||
     !SHA256.test(scope.narrationDigest) ||
+    (scope.rasterStepDigests !== undefined &&
+      (!Array.isArray(scope.rasterStepDigests) ||
+        scope.rasterStepDigests.length !== steps.length ||
+        scope.rasterStepDigests.some((digest) => !DELIVERY_DIGEST.test(digest)))) ||
     steps.length === 0
   )
     return null;

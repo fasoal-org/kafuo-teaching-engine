@@ -484,6 +484,16 @@ export type WhiteboardHostMessage =
   | (Envelope<'view'> & { top: number; height: number; requestId?: string })
   /** Opt in to live cue geometry for the active, delivered episode. */
   | (Envelope<'camera-follow'> & { episodeId: string; requestId: string })
+  // widget-input:begin
+  /** Restore a draft scalar on an exact painted instance. No grading or Widget Event. */
+  | (Envelope<'restore-widget-input'> & {
+      episodeId: string;
+      stepId: string;
+      opIndex: number;
+      widgetId: string;
+      value: number;
+    })
+  // widget-input:end
   /** Reduced motion: final states without animation, with the same holds. */
   | (Envelope<'motion'> & { reduced: boolean })
   /** Ask for the board state (bounded to what was delivered). */
@@ -544,6 +554,9 @@ export const WHITEBOARD_HOST_MESSAGE_KINDS = [
   'rate',
   'view',
   'camera-follow',
+  // widget-input:begin
+  'restore-widget-input',
+  // widget-input:end
   'motion',
   'request-state',
   'request-evidence',
@@ -1618,6 +1631,23 @@ const HOST_FIELDS: Record<WhiteboardHostMessageKind, FieldReader> = {
     isId(m.episodeId) && isId(m.requestId)
       ? { episodeId: m.episodeId, requestId: m.requestId }
       : null,
+  // widget-input:begin
+  'restore-widget-input': (m) => {
+    const { episodeId, stepId, opIndex, widgetId, value } = m;
+    if (
+      !isId(episodeId) ||
+      !isId(stepId) ||
+      !isNonNegInt(opIndex, WHITEBOARD_BRIDGE_MAX_OPS - 1) ||
+      !isId(widgetId) ||
+      !isFiniteNumber(value) ||
+      value < -3 ||
+      value > 3
+    ) {
+      return null;
+    }
+    return { episodeId, stepId, opIndex, widgetId, value };
+  },
+  // widget-input:end
   motion: (m) => (typeof m.reduced === 'boolean' ? { reduced: m.reduced } : null),
   'request-state': (m) => (isId(m.requestId) ? { requestId: m.requestId } : null),
   'request-evidence': (m) =>

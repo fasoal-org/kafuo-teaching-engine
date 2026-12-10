@@ -19,15 +19,18 @@ export async function GET(
   const query = new URL(request.url).searchParams;
   const version = query.get('version');
   const revision = query.get('revision');
+  const namedRun = query.get('run');
+  const runIndex = namedRun === null ? undefined : Number(namedRun);
   if (
     !ID.test(stageId) ||
     !ID.test(sceneId) ||
-    query.size !== 2 ||
+    query.size !== (namedRun === null ? 2 : 3) ||
     !version ||
     !ID.test(version) ||
     !revision ||
     !/^\d+$/.test(revision) ||
-    !isComparisonRevision(Number(revision))
+    !isComparisonRevision(Number(revision)) ||
+    (namedRun !== null && (!/^\d+$/.test(namedRun) || !Number.isSafeInteger(runIndex)))
   )
     return unavailable();
 
@@ -42,7 +45,7 @@ export async function GET(
   if (!grant) return unavailable();
   try {
     const { pool } = await getServerPersistenceProvider(process.env.DATABASE_URL ?? '');
-    const input = await readNativeWhiteboardComparison(pool, grant, sceneId);
+    const input = await readNativeWhiteboardComparison(pool, grant, sceneId, runIndex);
     return input ? Response.json(input, { headers: PRIVATE_HEADERS }) : unavailable();
   } catch (error) {
     console.error('Whiteboard comparison read failed', JSON.stringify(describeErrorSafely(error)));

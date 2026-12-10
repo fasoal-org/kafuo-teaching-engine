@@ -214,7 +214,22 @@ export interface LearnerNativeStepCheckpoint extends Omit<LearnerSceneCheckpoint
   };
 }
 
-export type LearnerCheckpoint = LearnerSceneCheckpoint | LearnerNativeStepCheckpoint;
+export interface LearnerNativeSentenceCheckpoint extends Omit<
+  LearnerNativeStepCheckpoint,
+  'kind' | 'nativeEpisode'
+> {
+  readonly kind: 'native-step-v2';
+  readonly nativeEpisode: LearnerNativeStepCheckpoint['nativeEpisode'] & {
+    readonly lastVisibleSentenceId: string | null;
+    readonly activeHoldActionId: string | null;
+    readonly cursorVersion?: number;
+  };
+}
+
+export type LearnerCheckpoint =
+  | LearnerSceneCheckpoint
+  | LearnerNativeStepCheckpoint
+  | LearnerNativeSentenceCheckpoint;
 
 /** `reason` is Kafuo's lesson-gate code (the meter refusal vocabulary). */
 export type LearnerAccessCheckResult =
@@ -261,6 +276,15 @@ export interface LearnerStageScope {
   sceneId: string;
 }
 
+/** Advance from the exact version and active hold of the signed learner session. */
+export interface LearnerNativeAdvanceRequest extends LearnerStageScope {
+  stageId: string;
+  learnerRef: string;
+  expectedVersion: number;
+  idempotencyKey: string;
+  activeHoldActionId: string | null;
+}
+
 /** `POST /learner-activity-releases` (C4): the student's "show solution". */
 export interface ShowSolutionRequest extends LearnerStageScope {
   /** `"{class}:{scene}"`. */
@@ -297,6 +321,7 @@ export interface ActivityPauseResult {
 /** `POST /learner-activity-outcomes` (C3): one in-slide activity outcome. */
 export interface ActivityOutcomeRequest extends LearnerStageScope {
   activityId: string;
+  learnerRef?: string;
   outcome: 'answered' | 'timed_out' | 'skipped';
   response?: string;
   submissionKey?: string;
@@ -764,14 +789,32 @@ export function learnerCheckpointOf(
     (native.lastVisibleStepId !== null && !isCheckpointStepId(native.lastVisibleStepId))
   )
     return null;
+  const nativeEpisode = {
+    episodeId: native.episodeId,
+    stageRevision: native.stageRevision,
+    programDigest: native.programDigest,
+    lastVisibleStepId: native.lastVisibleStepId,
+  };
+  if (kind === 'native-step-v1') return { kind, ...scene, nativeEpisode };
+  const { lastVisibleSentenceId, activeHoldActionId, cursorVersion } = native;
+  if (
+    (lastVisibleSentenceId !== null && !isCheckpointStepId(lastVisibleSentenceId)) ||
+    (activeHoldActionId !== null && !isCheckpointStepId(activeHoldActionId)) ||
+    (nativeEpisode.lastVisibleStepId === null) !== (lastVisibleSentenceId === null) ||
+    (cursorVersion !== undefined &&
+      (typeof cursorVersion !== 'number' ||
+        !Number.isSafeInteger(cursorVersion) ||
+        cursorVersion < 0))
+  )
+    return null;
   return {
     kind,
     ...scene,
     nativeEpisode: {
-      episodeId: native.episodeId,
-      stageRevision: native.stageRevision,
-      programDigest: native.programDigest,
-      lastVisibleStepId: native.lastVisibleStepId,
+      ...nativeEpisode,
+      lastVisibleSentenceId,
+      activeHoldActionId,
+      ...(cursorVersion !== undefined && { cursorVersion }),
     },
   };
 }
@@ -1090,6 +1133,33 @@ export class KafuoIntegrationClient {
     }
     throw new KafuoIntegrationError(
       `Kafuo learner access check refused with HTTP ${status}`,
+      status,
+      errorCodeOf(body),
+    );
+  }
+
+  async advanceLearnerNativeEpisode(
+    request: LearnerNativeAdvanceRequest,
+  ): Promise<LearnerNativeSentenceCheckpoint> {
+    const { status, body } = await this.post('/learner-native-advance', request);
+    if (status === 200 && isRecord(body)) {
+      const checkpoint = learnerCheckpointOf(
+        body.checkpoint,
+        request.stageId,
+        request.versionId,
+        'native-step-v2',
+      );
+      if (
+        checkpoint?.kind === 'native-step-v2' &&
+        checkpoint.currentSceneId === request.sceneId &&
+        checkpoint.nativeEpisode.cursorVersion !== undefined &&
+        checkpoint.nativeEpisode.cursorVersion > request.expectedVersion &&
+        checkpoint.nativeEpisode.lastVisibleSentenceId !== null
+      )
+        return checkpoint;
+    }
+    throw new KafuoIntegrationError(
+      `Kafuo learner native advance failed with HTTP ${status}`,
       status,
       errorCodeOf(body),
     );

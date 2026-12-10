@@ -218,6 +218,8 @@ export interface WhiteboardParticipationEntry {
   runBoundary: number;
   /** End of the preceding run on its own media clock, or zero at the initial boundary. */
   atMs: number;
+  /** Host-only location of the exact widget the activity was authored to read. */
+  widgetInput?: { stepId: string; widgetId: string; opIndex: number };
 }
 
 /**
@@ -861,6 +863,7 @@ function checkOpEntry(
 function checkParticipationEntries(
   value: unknown,
   timeMap: WhiteboardTimeMap,
+  content: WhiteboardEpisodeContent,
   issues: WhiteboardTimelineIssue[],
 ): void {
   if (value === undefined) return;
@@ -876,7 +879,7 @@ function checkParticipationEntries(
       issues.push({ path, message: 'participation entry must be an object' });
       continue;
     }
-    const { kind, actionId, runBoundary, atMs } = entry;
+    const { kind, actionId, runBoundary, atMs, widgetInput } = entry;
     if (kind !== 'pause' && kind !== 'activity') {
       issues.push({ path: `${path}/kind`, message: 'expected an authored pause or activity' });
     }
@@ -886,9 +889,32 @@ function checkParticipationEntries(
       seen.add(actionId);
     }
     if (
-      Object.keys(entry).some((key) => !['kind', 'actionId', 'runBoundary', 'atMs'].includes(key))
+      Object.keys(entry).some(
+        (key) => !['kind', 'actionId', 'runBoundary', 'atMs', 'widgetInput'].includes(key),
+      )
     ) {
       issues.push({ path, message: 'participation carries only Action identity and placement' });
+    }
+    if (widgetInput !== undefined) {
+      const step = isPlainObject(widgetInput)
+        ? content.program.steps.find(({ id }) => id === widgetInput.stepId)
+        : undefined;
+      const op =
+        isPlainObject(widgetInput) &&
+        typeof widgetInput.opIndex === 'number' &&
+        Number.isSafeInteger(widgetInput.opIndex)
+          ? step?.ops[widgetInput.opIndex]
+          : undefined;
+      if (
+        kind !== 'activity' ||
+        !isPlainObject(widgetInput) ||
+        Object.keys(widgetInput).length !== 3 ||
+        op?.op !== 'widget' ||
+        op.kind !== 'supply-demand' ||
+        op.id !== widgetInput.widgetId
+      ) {
+        issues.push({ path: `${path}/widgetInput`, message: 'expected the exact activity widget' });
+      }
     }
     if (
       typeof runBoundary !== 'number' ||
@@ -945,7 +971,7 @@ export function whiteboardTimelineIssues(
   const issues: WhiteboardTimelineIssue[] = [];
   checkFormatVersion(timeline, WHITEBOARD_TIMELINE_FORMAT_VERSION, 'timeline', issues);
   checkEpisodeId(timeline, episode.program.episodeId, issues);
-  checkParticipationEntries(timeline.participation, timeMap as WhiteboardTimeMap, issues);
+  checkParticipationEntries(timeline.participation, timeMap as WhiteboardTimeMap, episode, issues);
   const entries = timeline.entries;
   if (!Array.isArray(entries)) {
     issues.push({ path: '/entries', message: 'expected array `entries`' });

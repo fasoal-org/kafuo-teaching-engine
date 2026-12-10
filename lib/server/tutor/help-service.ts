@@ -65,6 +65,7 @@ import {
 } from '@/lib/server/tutor/conversation-service';
 import type { VerifiedLearnerGrant } from '@/lib/server/tutor/guards';
 import { evaluateLearnerGrantAccess, learnerHelpError } from '@/lib/server/tutor/learner-access';
+import { readObservedWhiteboardSentence } from '@/lib/server/tutor/whiteboard-observed-sentence';
 import {
   assessSceneScope,
   selectHelpUnits,
@@ -357,6 +358,7 @@ function citedContentUnitIds({ scene, document }: LearnerScene): string[] {
 export interface HelpTurnInput extends HelpAnchorInput {
   grant: VerifiedLearnerGrant;
   stepRef?: unknown;
+  whiteboardObservation?: unknown;
   clientMessageId: unknown;
   text: unknown;
   intentHint?: unknown;
@@ -434,27 +436,39 @@ export async function runHelpTurn(deps: TutorRuntimeDeps, input: HelpTurnInput):
   // --- anchor: grant → pinned version → Stage → Scene ---------------------------
   const anchor = await resolveHelpAnchor(deps, grant, input);
   const { version, scene } = anchor;
-  const unprovenWhiteboard = isNativeWhiteboardScene(scene);
+  const whiteboard = isNativeWhiteboardScene(scene);
   // GTP V1.1 P2 (GT-09): active staff-preview / learner access re-validation before any
   // grounding read or model call (revoked staff-preview learner gets non-enumerating 404).
   const kafuoClient =
     deps.kafuo && typeof deps.kafuo.checkLearnerAccess === 'function' ? deps.kafuo : undefined;
   const integrationConfigured = isKafuoIntegrationConfigured();
-  if (unprovenWhiteboard && !integrationConfigured) {
+  if (whiteboard && !integrationConfigured) {
     const refusal = learnerHelpError({ kind: 'unavailable', reason: 'not_configured' });
     if (refusal) throw refusal;
   }
+  let observedText: string | null = null;
   if (kafuoClient || integrationConfigured) {
-    const accessRefusal = learnerHelpError(
-      await evaluateLearnerGrantAccess(grant, {
-        pool: deps.pool,
-        ...(kafuoClient ? { client: kafuoClient } : {}),
-        now: deps.now,
-        teachingModelVersion: version.teachingModel?.version ?? null,
-        ...(unprovenWhiteboard ? { bypassCache: true } : {}),
-      }),
-    );
+    const access = await evaluateLearnerGrantAccess(grant, {
+      pool: deps.pool,
+      ...(kafuoClient ? { client: kafuoClient } : {}),
+      now: deps.now,
+      teachingModelVersion: version.teachingModel?.version ?? null,
+      ...(whiteboard ? { bypassCache: true } : {}),
+    });
+    const accessRefusal = learnerHelpError(access);
     if (accessRefusal) throw accessRefusal;
+    const original = whiteboard
+      ? anchor.document.scenes.find((stored) => stored.id === scene.id)
+      : undefined;
+    if (original && access.kind === 'allowed' && input.whiteboardObservation)
+      observedText = await readObservedWhiteboardSentence(
+        input.whiteboardObservation,
+        original,
+        version.submittedStageRev,
+        grant,
+        access.scope,
+        { ...(kafuoClient ? { client: kafuoClient } : {}) },
+      ).catch(() => null);
   }
   const sceneId = scene.id;
 
@@ -472,14 +486,28 @@ export async function runHelpTurn(deps: TutorRuntimeDeps, input: HelpTurnInput):
   // An authorized step is a delivery ceiling. The client's stepRef does not prove
   // that its renderer finished painting a sentence.
   const academic = academicBlockOf(grant);
-  const prepare = unprovenWhiteboard
+  const prepare = whiteboard
     ? async (): Promise<PreparedTurn> => ({
-        academic: null,
-        grounding: { mode: 'insufficient' },
+        academic: observedText ? academic : null,
+        grounding: observedText
+          ? {
+              mode: 'scene',
+              sceneTitle: null,
+              sceneText: observedText,
+              units: [],
+              coverage: 'partial',
+            }
+          : { mode: 'insufficient' },
         history: { turns: [] },
         helpMode: true,
-        replyGuard: answerFreeReplyGuard,
-        audit: { assessment: { rule: 'whiteboard_frame_unproven' }, units: [], totalChars: 0 },
+        ...(observedText ? {} : { replyGuard: answerFreeReplyGuard }),
+        audit: {
+          assessment: {
+            rule: observedText ? 'whiteboard_frame_observed' : 'whiteboard_frame_unproven',
+          },
+          units: [],
+          totalChars: observedText?.length ?? 0,
+        },
       })
     : await prepareGroundedHelp(deps, { anchor, academic, text, stepRef, intentHint });
 
@@ -507,7 +535,7 @@ export async function runHelpTurn(deps: TutorRuntimeDeps, input: HelpTurnInput):
       text,
       localeHint: grant.student.localeHint ?? null,
       academicLanguage: academic.academicLanguage,
-      stepRef: unprovenWhiteboard ? null : stepRef,
+      stepRef: whiteboard ? null : stepRef,
       intentHint,
       // ET-34: the learning item is named as such; `lessonId` is the deprecated
       // alias Kafuo read before W2-C3 (it always carried this item id).

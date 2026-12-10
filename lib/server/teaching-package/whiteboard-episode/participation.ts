@@ -3,6 +3,7 @@ import {
   isWhiteboardTimeMap,
   type Action,
   type WhiteboardEpisodeContent,
+  type WhiteboardOpTimelineEntry,
   type WhiteboardParticipationEntry,
   type WhiteboardTimeMap,
 } from '@openmaic/dsl';
@@ -12,6 +13,8 @@ import {
   pauseStructureProblems,
 } from '@/lib/interaction/activity';
 import { sha256Hex } from '@/lib/server/speech/delivery-instructions';
+import { buildWhiteboardEpisodeWindows } from './timeline-windows';
+import { resolveWhiteboardWidgetActivityInput } from './widget-activity-binding';
 
 export const WHITEBOARD_PARTICIPATION_INVALID = 'WHITEBOARD_PARTICIPATION_INVALID';
 
@@ -51,6 +54,7 @@ export function projectWhiteboardEpisodeParticipation(
   content: WhiteboardEpisodeContent,
   timeMap: WhiteboardTimeMap,
   actions: readonly Action[],
+  entries?: readonly WhiteboardOpTimelineEntry[],
 ): WhiteboardEpisodeParticipation {
   if (!isWhiteboardTimeMap(timeMap, content)) {
     throw new WhiteboardParticipationError('The episode time map is invalid');
@@ -62,6 +66,7 @@ export function projectWhiteboardEpisodeParticipation(
   const runs: WhiteboardParticipationRun[] = [];
   const participation: WhiteboardParticipationEntry[] = [];
   let episodeOffsetMs = 0;
+  let widgetWindows = entries;
 
   for (const [index, action] of actions.entries()) {
     if (typeof action.id !== 'string' || !action.id.trim() || seen.has(action.id)) {
@@ -123,12 +128,30 @@ export function projectWhiteboardEpisodeParticipation(
     if (issues.length) {
       throw new WhiteboardParticipationError('The participation Action is invalid', action.id);
     }
-    participation.push({
+    const entry: WhiteboardParticipationEntry = {
       kind: action.type,
       actionId: action.id,
       runBoundary: runs.length,
       atMs: runs.at(-1)?.durationMs ?? 0,
-    });
+    };
+    if (action.type === 'activity' && action.whiteboardWidgetInput !== undefined) {
+      widgetWindows ??= buildWhiteboardEpisodeWindows(content, timeMap).timeline.entries;
+      const input = resolveWhiteboardWidgetActivityInput(
+        action,
+        content,
+        timeMap,
+        widgetWindows,
+        entry.runBoundary,
+      );
+      if (!input) {
+        throw new WhiteboardParticipationError(
+          'The activity does not bind an exact demand-shift widget before its hold',
+          action.id,
+        );
+      }
+      entry.widgetInput = input;
+    }
+    participation.push(entry);
   }
 
   if (runs.length !== timeMap.runs.length) {

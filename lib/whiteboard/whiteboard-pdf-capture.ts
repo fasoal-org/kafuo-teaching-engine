@@ -5,12 +5,15 @@ import type {
   WhiteboardPdfExport,
   WhiteboardPdfStepCapture,
 } from '@/lib/whiteboard/whiteboard-pdf-contract';
+import { whiteboardRenditionWidget } from '@/lib/whiteboard/whiteboard-rendition-widget';
 import {
+  decodeWhiteboardRasterBytes,
   parseWhiteboardHostMessage,
   whiteboardHostMessage,
   type WhiteboardHostMessage,
   type WhiteboardRuntimeMessage,
 } from '@/packages/@openmaic/whiteboard-runtime/src/host-protocol';
+import { whiteboardRasterSignature } from '@/packages/@openmaic/whiteboard-runtime/src/ext/image';
 
 const CAPTURE = {
   channel: 'kafuo-whiteboard-pdf',
@@ -167,6 +170,7 @@ function installPdfCapture(limits: typeof CAPTURE): void {
 function validCaptures(
   value: unknown,
   stepIds: readonly string[],
+  maxEncodedBytes: number,
 ): value is WhiteboardPdfStepCapture[] {
   if (!Array.isArray(value) || value.length !== stepIds.length) return false;
   let totalBands = 0;
@@ -196,16 +200,41 @@ function validCaptures(
       bottom += band.height;
       totalBands++;
       encodedBytes += band.pngBase64.length;
-      if (totalBands > CAPTURE.maxBands || encodedBytes > CAPTURE.maxEncodedBytes) return false;
+      if (totalBands > CAPTURE.maxBands || encodedBytes > maxEncodedBytes) return false;
     }
     return bottom === step.boardHeight;
   });
 }
 
-export async function captureWhiteboardPdf(
+type CaptureSource = Pick<
+  WhiteboardPdfExport,
+  'formatVersion' | 'runtimeSha256' | 'episodeId' | 'stepIds' | 'episodes'
+>;
+
+export function captureWhiteboardPdf(
   artifact: WhiteboardWebRuntimeArtifact,
-  source: WhiteboardPdfExport,
+  source: CaptureSource,
   signal: AbortSignal,
+): Promise<readonly WhiteboardPdfStepCapture[]> {
+  return captureWhiteboardSteps(artifact, source, signal, CAPTURE.maxEncodedBytes, false);
+}
+
+/** Capture the authorized author snapshot, including exact, inline source rasters. */
+export function captureWhiteboardRendition(
+  artifact: WhiteboardWebRuntimeArtifact,
+  source: CaptureSource,
+  signal: AbortSignal,
+  maxEncodedBytes: number,
+): Promise<readonly WhiteboardPdfStepCapture[]> {
+  return captureWhiteboardSteps(artifact, source, signal, maxEncodedBytes, true);
+}
+
+async function captureWhiteboardSteps(
+  artifact: WhiteboardWebRuntimeArtifact,
+  source: CaptureSource,
+  signal: AbortSignal,
+  maxEncodedBytes: number,
+  allowRenditionAssets: boolean,
 ): Promise<readonly WhiteboardPdfStepCapture[]> {
   signal.throwIfAborted();
   const load = parseWhiteboardHostMessage(
@@ -221,15 +250,38 @@ export async function captureWhiteboardPdf(
     source.stepIds.length > CAPTURE.maxBands ||
     active.program.steps.length !== source.stepIds.length ||
     !active.program.steps.every(({ id }, index) => id === source.stepIds[index]) ||
-    load.episodes.some(({ program }) =>
-      program.steps.some(({ ops }) => ops.some(({ op }) => op === 'image' || op === 'widget')),
+    load.episodes.some(({ program, rasters }) =>
+      program.steps.some(({ ops }) =>
+        ops.some(
+          (op) =>
+            (op.op === 'widget' && (!allowRenditionAssets || !whiteboardRenditionWidget(op))) ||
+            (op.op === 'image' &&
+              (!allowRenditionAssets || !rasters?.some(({ ref }) => ref === op.src))),
+        ),
+      ),
     )
   )
     throw new Error('Invalid Whiteboard capture request');
 
+  for (const episode of load.episodes) {
+    for (const raster of episode.rasters ?? []) {
+      const bytes = decodeWhiteboardRasterBytes(raster);
+      if (!whiteboardRasterSignature(raster.mime, bytes)) throw new Error('Invalid capture raster');
+      const digest = await crypto.subtle.digest('SHA-256', bytes);
+      const checksum = Array.from(new Uint8Array(digest), (byte) =>
+        byte.toString(16).padStart(2, '0'),
+      ).join('');
+      if (checksum !== raster.sha256) throw new Error('Capture raster checksum mismatch');
+    }
+  }
+
   const verified = await verifyWhiteboardRuntimeArtifact(artifact);
   signal.throwIfAborted();
-  const script = '(' + installPdfCapture.toString() + ')(' + JSON.stringify(CAPTURE) + ');';
+  const limits = {
+    ...CAPTURE,
+    maxEncodedBytes: Math.min(maxEncodedBytes, CAPTURE.maxEncodedBytes),
+  };
+  const script = '(' + installPdfCapture.toString() + ')(' + JSON.stringify(limits) + ');';
   const end = verified.lastIndexOf('</body>');
   if (end < 0 || /<\/script/i.test(script)) throw new Error('Invalid capture document');
   const frame = document.createElement('iframe');
@@ -241,11 +293,24 @@ export async function captureWhiteboardPdf(
   frame.srcdoc = verified.slice(0, end) + '<script>' + script + '</script>' + verified.slice(end);
 
   return new Promise((resolve, reject) => {
+    const captureLoad = {
+      ...load,
+      episodes: load.episodes.map((episode) => ({
+        ...episode,
+        program: {
+          ...episode.program,
+          steps: episode.program.steps.map((step) => ({
+            ...step,
+            ops: step.ops.map((op) => (op.op === 'widget' ? whiteboardRenditionWidget(op)! : op)),
+          })),
+        },
+      })),
+    };
     const request: CaptureRequest = {
       channel: CAPTURE.channel,
       kind: 'capture',
       requestId: crypto.randomUUID(),
-      load,
+      load: captureLoad,
       stepIds: source.stepIds,
     };
     const cleanup = () => {
@@ -268,7 +333,10 @@ export async function captureWhiteboardPdf(
       )
         return;
       cleanup();
-      if (reply.kind === 'captured' && validCaptures(reply.captures, request.stepIds))
+      if (
+        reply.kind === 'captured' &&
+        validCaptures(reply.captures, request.stepIds, limits.maxEncodedBytes)
+      )
         resolve(reply.captures);
       else reject(new Error('Whiteboard capture unavailable'));
     };

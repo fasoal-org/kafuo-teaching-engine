@@ -41,7 +41,7 @@ export const fixtures = [
   ...readIndex('scenarios/index.json').scripts,
   ...readIndex('scenarios/interactive.json').scripts,
 ];
-type RuntimeProfile = 'default' | 'native-effects';
+type RuntimeProfile = 'default' | 'native-effects' | 'native-widget-input';
 const documents = new Map<RuntimeProfile, { html: string; paths: string[] }>();
 
 function digest(svg: string): string {

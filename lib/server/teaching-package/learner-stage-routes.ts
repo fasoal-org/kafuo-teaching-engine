@@ -84,6 +84,10 @@ export const LEARNER_STAGE_CONTRACT_CODES: ReadonlySet<string> = new Set([
   'teaching_activity_release_rejected',
   'teaching_activity_release_key_conflict',
   'teaching_activity_pause_not_ended',
+  // Native sentence progression uses the Teaching Session compare-and-swap contract.
+  'teaching_session_stale_version',
+  'teaching_session_idempotency_conflict',
+  'teaching_transition_not_allowed',
 ]);
 
 /** P3: a refusal outside the contract, under its own status. */

@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
 import type { ConnectableQueryable } from '@openmaic/storage/server/reference';
+import { readStageFreshnessManifest } from '@openmaic/storage';
 import type { SceneOutline } from '@openmaic/generation';
 import type { WhiteboardEpisodeContent, WhiteboardOp } from '@openmaic/dsl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -39,6 +40,7 @@ import { episodeSentenceTimeMap } from '@/lib/server/speech/episode-alignment';
 import { episodeRunFingerprint } from '@/lib/server/speech/fingerprint';
 import { writeNarrationAudio } from '@/lib/server/speech/narration-audio-store';
 import { buildWhiteboardEpisodeTimeline } from '@/lib/server/teaching-package/whiteboard-episode/timeline';
+import { readNativeWhiteboardAuthorPreview } from '@/lib/server/teaching-package/whiteboard-episode/comparison-preview';
 import type { LegacySpeechAction } from '@/lib/types/action';
 import { makeScene, type AppScene } from '@/lib/types/stage';
 import type { TeachingFlowEntry } from '@/lib/types/teaching-package';
@@ -658,6 +660,25 @@ describe('Whiteboard-Only scene editing through the authorized services', () => 
     ]);
     expect(await readFile(before.path)).toEqual(before.bytes);
     expect(await readFile(after.path)).toEqual(after.bytes);
+    const { rev } = await readStageFreshnessManifest(id, pool);
+    const author = {
+      ...grant,
+      capability: 'write',
+      purpose: 'edit',
+      exp: Date.now() + 60_000,
+    } as const;
+    const preview = await readNativeWhiteboardAuthorPreview(pool, author, axis.id, rev);
+    expect(preview).toMatchObject({
+      run: { audioId: before.action.audioUrl, canFinish: false },
+      participation: { speechActionIds: [before.action.id, after.action.id] },
+    });
+    expect(JSON.stringify(preview)).not.toContain(after.action.audioUrl);
+    const continuation = await readNativeWhiteboardAuthorPreview(pool, author, axis.id, rev, 1);
+    expect(continuation).toMatchObject({
+      runIndex: 1,
+      speechActionId: after.action.id,
+      run: { audioId: after.action.audioUrl },
+    });
     expect(await sceneRevision(axis.id)).toBeGreaterThan(baseRev!);
     expect(await sceneRevision(other.id)).toBe(unrelatedRev);
     expect(scenes[1]?.generationIssues).toContainEqual(
@@ -665,6 +686,57 @@ describe('Whiteboard-Only scene editing through the authorized services', () => 
     );
     expect(voice).not.toHaveBeenCalled();
     expect(stages).toEqual(['scene-actions']);
+  });
+
+  it('opens the exact widget-bound activity in saved author preview with later audio withheld', async () => {
+    const { held, before, after } = await measuredObservation();
+    const step = held.content.program.steps[0]!;
+    step.ops.push({ op: 'widget', id: 'demand', kind: 'supply-demand' });
+    held.actions = [
+      before.action,
+      {
+        id: 'observe-demand',
+        type: 'activity',
+        pattern: 'understanding_check',
+        evaluation: 'deterministic',
+        inputType: 'numeric',
+        prompt: 'How far did the demand curve move?',
+        key: { kind: 'numeric', value: '2' },
+        authority: { source: 'calculation' },
+        whiteboardWidgetInput: { stepId: step.id, widgetId: 'demand' },
+      },
+      after.action,
+    ];
+    await store.putScene(id, held);
+    const { rev } = await readStageFreshnessManifest(id, pool);
+    const author = {
+      ...grant,
+      capability: 'write',
+      purpose: 'edit',
+      exp: Date.now() + 60_000,
+    } as const;
+    const preview = await readNativeWhiteboardAuthorPreview(pool, author, axis.id, rev);
+    expect(preview).toMatchObject({
+      versionId,
+      run: { audioId: before.action.audioUrl, canFinish: false },
+      participation: {
+        timeline: {
+          participation: [
+            {
+              actionId: 'observe-demand',
+              widgetInput: { stepId: step.id, widgetId: 'demand', opIndex: 1 },
+            },
+          ],
+        },
+      },
+    });
+    expect(JSON.stringify(preview)).not.toContain(after.action.audioUrl);
+    await expect(
+      readNativeWhiteboardAuthorPreview(pool, author, axis.id, rev - 1),
+    ).resolves.toBeNull();
+    await expect(
+      readNativeWhiteboardAuthorPreview(pool, { ...author, capability: 'read' }, axis.id, rev),
+    ).resolves.toBeNull();
   });
 
   it.each([

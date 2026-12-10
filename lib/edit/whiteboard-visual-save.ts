@@ -101,7 +101,16 @@ function exactSceneRevision(
 export async function commitWhiteboardDraft(
   source: NativeScene,
   anchor: WhiteboardSaveAnchor,
-  mode: { kind: 'save' | 'save-sequence'; draft: WhiteboardEpisodeContent } | { kind: 'reload' },
+  mode:
+    | { kind: 'save' | 'save-sequence'; draft: WhiteboardEpisodeContent }
+    | {
+        kind: 'save-narration';
+        stepId: string;
+        sentenceId: string;
+        previousText: string;
+        text: string;
+      }
+    | { kind: 'reload' },
   isDraftCurrent: () => boolean,
 ): Promise<WhiteboardSaveOutcome> {
   const { stageId, sceneId, loadToken, revision } = anchor;
@@ -182,6 +191,7 @@ export async function commitWhiteboardDraft(
     }
 
     let acceptedRevision: number | undefined;
+    let repaired: NativeScene | undefined;
     const documents = getDocumentStore({
       store: new HttpDocumentStore<AppScene, AppStage>({
         baseUrl: '/api/persistence',
@@ -218,9 +228,47 @@ export async function commitWhiteboardDraft(
       }),
     });
 
-    if (mode.kind !== 'reload') {
+    if (mode.kind === 'save-narration') {
+      const manifest = await fetchSceneRevisions(stageId);
+      if (!live()) return { kind: 'inactive' };
+      if (!manifest || exactSceneRevision(manifest, sceneId) !== revision || !originalIsCurrent()) {
+        return { kind: 'stale' };
+      }
+      const headers = await getPersistenceRequestHeaders();
+      if (!live() || !originalIsCurrent() || !isStageDocumentDurable(stageId))
+        return { kind: 'inactive' };
+      sent = true;
+      const endpoint = `/api/stages/${encodeURIComponent(stageId)}/scenes/${encodeURIComponent(sceneId)}/narration-audio`;
+      const response = await fetch(endpoint, {
+        method: 'POST',
+        credentials: 'same-origin',
+        cache: 'no-store',
+        redirect: 'error',
+        headers: { ...headers, 'content-type': 'application/json' },
+        body: JSON.stringify({
+          stageRevision: manifest.rev,
+          sceneRevision: revision,
+          stepId: mode.stepId,
+          sentenceId: mode.sentenceId,
+          previousText: mode.previousText,
+          text: mode.text,
+          allowSynthesis: true,
+        }),
+      });
+      if (!live()) return { kind: 'inactive' };
+      if (!response.ok) {
+        return { kind: response.status === 409 ? 'stale' : 'refused' };
+      }
+      const body: { scene?: AppScene; rev?: number } = await response.json();
+      if (body.scene?.type !== 'whiteboard-episode' || typeof body.rev !== 'number')
+        return { kind: 'unconfirmed' };
+      repaired = body.scene;
+      acceptedRevision = body.rev;
+    } else if (mode.kind !== 'reload') {
       await documents.putScene(stageId, { ...source, content: mode.draft, updatedAt: Date.now() });
       if (!live()) return { kind: 'inactive' };
+    }
+    if (mode.kind !== 'reload') {
       if (
         acceptedRevision === undefined ||
         revision === undefined ||
@@ -248,7 +296,10 @@ export async function commitWhiteboardDraft(
       scene.stageId !== stageId ||
       scene.id !== sceneId ||
       !validateAppScene(scene).valid ||
-      (mode.kind !== 'reload' && !isEqual(scene.content, mode.draft))
+      ((mode.kind === 'save' || mode.kind === 'save-sequence') &&
+        !isEqual(scene.content, mode.draft)) ||
+      (mode.kind === 'save-narration' &&
+        (!isEqual(scene.content, repaired?.content) || !isEqual(scene.actions, repaired?.actions)))
     ) {
       return { kind: failed };
     }

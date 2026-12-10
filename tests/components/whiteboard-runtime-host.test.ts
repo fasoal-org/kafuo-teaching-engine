@@ -216,6 +216,56 @@ describe('whiteboard Web transport', () => {
 });
 
 describe('authorized episode playback', () => {
+  it('starts a signed same-step continuation after restoring only earlier authorized ink', async () => {
+    const [first, last] = episode.program.steps;
+    const current = {
+      ...first!,
+      sentences: [...first!.sentences, ...last!.sentences],
+      ops: [...first!.ops, ...last!.ops],
+    };
+    const continuationTimeline = {
+      entries: [
+        { ...timeline.entries[0]!, startMs: 0, endMs: 0 },
+        { ...timeline.entries[1]!, stepId: current.id, opIndex: 1, startMs: 10, endMs: 80 },
+      ],
+    };
+    const authorized = {
+      ...episode,
+      program: { ...episode.program, steps: [current] },
+      timeline: continuationTimeline,
+    };
+    const continuation = {
+      audioId: 'authorized-next-clip',
+      stepId: current.id,
+      startSentenceId: 'b',
+      canFinish: false,
+      timeline: continuationTimeline,
+      windows: [{ sentenceId: 'b', startMs: 0, endMs: 100 }],
+    };
+    expect(validateWhiteboardWebRun(authorized, continuation)).toBe(true);
+    expect(
+      validateWhiteboardWebRun(authorized, {
+        ...continuation,
+        startSentenceId: 'a',
+        windows: [{ sentenceId: 'a', startMs: 0, endMs: 100 }],
+      }),
+    ).toBe(false);
+    expect(
+      validateWhiteboardWebRun(
+        {
+          ...authorized,
+          timeline: {
+            entries: [
+              { ...continuationTimeline.entries[0]!, endMs: 5 },
+              continuationTimeline.entries[1]!,
+            ],
+          },
+        },
+        continuation,
+      ),
+    ).toBe(false);
+  });
+
   it('refuses a run that is missing a delivered sentence or misaligns a drawing', () => {
     expect(validateWhiteboardWebRun(episode, run)).toBe(true);
     expect(validateWhiteboardWebRun(episode, { ...run, windows: run.windows.slice(0, 1) })).toBe(

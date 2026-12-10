@@ -1,5 +1,7 @@
 import type { SpeechAction, WhiteboardEpisodeContent } from '@openmaic/dsl';
 
+import type { UsageScope } from '@/lib/persistence/generation-usage';
+import { processProviderLimiter } from '@/lib/server/classroom-media-generation';
 import { readSpeechConfig } from '@/lib/server/speech/config';
 import { episodeSentenceTimeMap } from '@/lib/server/speech/episode-alignment';
 import { prepareEpisodeNarration } from '@/lib/server/speech/episode-narration';
@@ -7,6 +9,7 @@ import { narrationAudioFileName } from '@/lib/server/speech/narration-audio-stor
 import {
   planEpisodeSentenceSegments,
   synthesizeEpisodeNarrationRun,
+  synthesizeNarration,
 } from '@/lib/server/speech/narration-synthesis';
 import { matchNativeNarrationFile } from '@/lib/server/speech/step-audio-file';
 import { teachingRouteForStage } from '@/lib/server/speech/teaching-route';
@@ -27,6 +30,7 @@ export interface CachedNarrationRepair {
   sentenceId: string;
   previousText: string;
   text: string;
+  allowSynthesis?: boolean;
 }
 
 function unavailable(): never {
@@ -36,12 +40,13 @@ function unavailable(): never {
   );
 }
 
-/** Use AU02's Stage-local cache only, and prove the original run before publishing a revision. */
+/** Prove the original run and reuse exact cached neighbors before publishing a revision. */
 export async function rebuildCachedWhiteboardNarration(
   scene: Extract<AppScene, { type: 'whiteboard-episode' }>,
   stage: AppStage,
   edit: CachedNarrationRepair,
   sourceQuotes: readonly SacredQuote[],
+  usageScope?: UsageScope,
 ): Promise<AppScene> {
   const previousStep = stepNarrationPlanFor(scene, edit.stepId);
   if (!previousStep) unavailable();
@@ -74,19 +79,19 @@ export async function rebuildCachedWhiteboardNarration(
   const sentenceIds = new Set(
     originalProvenance.episodeSegmentMap.segments.flatMap(({ sentenceIds: ids }) => ids),
   );
-  // AU02 caches by Stage and fingerprint, without a scene or hold label. The
-  // original measured run must already contain the replacement text.
-  if (
-    !scene.content.program.steps.some(({ sentences }) =>
-      sentences.some(({ id, text }) => sentenceIds.has(id) && text === edit.text),
-    )
-  )
-    unavailable();
+  const existingSentences = scene.content.program.steps.flatMap(({ sentences }) => sentences);
+  const originalReplacement = existingSentences.filter(({ text }) => text === edit.text);
+  const inSameRun = originalReplacement.some(({ id }) => sentenceIds.has(id));
+  if (!inSameRun && (!edit.allowSynthesis || originalReplacement.length)) unavailable();
 
   const route = teachingRouteForStage(stage);
   if (!route) unavailable();
   const config = readSpeechConfig();
-  const rebuild = async (episode: WhiteboardEpisodeContent, action: SpeechAction) => {
+  const rebuild = async (
+    episode: WhiteboardEpisodeContent,
+    action: SpeechAction,
+    allowSynthesis = false,
+  ) => {
     const program = {
       ...episode.program,
       steps: episode.program.steps.flatMap((step) => {
@@ -113,7 +118,15 @@ export async function rebuildCachedWhiteboardNarration(
       action,
       sentences: sentences.map(planEpisodeSentenceSegments),
       config,
-      synthesizeSentence: async () => unavailable(),
+      usageScope,
+      synthesizeSentence: async (request) => {
+        if (!allowSynthesis || request.action.id !== edit.sentenceId) unavailable();
+        const id = request.profile.providerId;
+        const limiter = processProviderLimiter(id, config.providerBatchConcurrency[id]);
+        return limiter
+          ? limiter.run(() => synthesizeNarration(request))
+          : synthesizeNarration(request);
+      },
     });
   };
 
@@ -134,7 +147,7 @@ export async function rebuildCachedWhiteboardNarration(
       unavailable();
     }
 
-    const next = await rebuild(content, revised);
+    const next = await rebuild(content, revised, edit.allowSynthesis === true);
     const fileName = narrationAudioFileName(revised.id, next.provenance.fingerprint, next.format);
     const { audioInvalidated: _invalidation, ...speech } = revised;
     const current: LegacySpeechAction = {

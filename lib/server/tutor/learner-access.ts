@@ -51,6 +51,7 @@ import {
   type LearnerAccessCheckRequest,
   type LearnerAccessCheckResult,
   type LearnerCheckpoint,
+  type LearnerNativeSentenceCheckpoint,
   type LearnerNativeStepCheckpoint,
   type LearnerSceneCheckpoint,
 } from '@/lib/server/tutor/kafuo-integration-client';
@@ -295,6 +296,15 @@ export async function readLearnerNativeStepCheckpoint(
 ): Promise<LearnerNativeStepCheckpoint | null> {
   const checkpoint = await readLearnerCheckpoint(grant, scope, 'native-step-v1', deps);
   return checkpoint?.kind === 'native-step-v1' ? checkpoint : null;
+}
+
+export async function readLearnerNativeSentenceCheckpoint(
+  grant: VerifiedEditorGrant,
+  scope: LearnerAccessScope | null,
+  deps: Pick<LearnerAccessDeps, 'client' | 'configured'> = {},
+): Promise<LearnerNativeSentenceCheckpoint | null> {
+  const checkpoint = await readLearnerCheckpoint(grant, scope, 'native-step-v2', deps);
+  return checkpoint?.kind === 'native-step-v2' ? checkpoint : null;
 }
 
 async function readLearnerCheckpoint(

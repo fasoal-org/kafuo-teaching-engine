@@ -26,6 +26,7 @@
 import type { ActivityAction } from '@openmaic/dsl';
 
 import type { ActivityEvaluationResult } from '@/lib/interaction/activity';
+import type { WhiteboardWidgetDraftSnapshot } from '@/lib/playback/whiteboard-widget-draft';
 
 export type ActivityPhase =
   | 'answering'
@@ -53,6 +54,8 @@ export interface ActivityRuntimeState {
   phase: ActivityPhase;
   /** What the learner typed or chose; kept across interruptions and reloads (WP5-T3). */
   draft: string;
+  /** Same-attempt widget input scope. The graded response remains `draft`. */
+  widgetDraft?: WhiteboardWidgetDraftSnapshot;
   timer: ActivityTimerState | null;
   /** The help rungs opened, in order. */
   helpShown: HelpRung[];
@@ -64,7 +67,7 @@ export interface ActivityRuntimeState {
 }
 
 export type ActivityRuntimeEvent =
-  | { type: 'edit'; draft: string }
+  | { type: 'edit'; draft: string; widgetDraft?: WhiteboardWidgetDraftSnapshot }
   | { type: 'tick'; now: number }
   | { type: 'stopTimer'; now: number }
   | { type: 'startTimer'; now: number }
@@ -148,8 +151,15 @@ export function reduceActivity(
 ): ActivityRuntimeState {
   const answering = state.phase === 'answering';
   switch (event.type) {
-    case 'edit':
-      return answering && event.draft !== state.draft ? { ...state, draft: event.draft } : state;
+    case 'edit': {
+      if (!answering || (event.draft === state.draft && event.widgetDraft === state.widgetDraft)) {
+        return state;
+      }
+      const next = { ...state, draft: event.draft };
+      if (event.widgetDraft) next.widgetDraft = event.widgetDraft;
+      else delete next.widgetDraft;
+      return next;
+    }
     case 'tick': {
       if (!answering || !state.timer || state.timer.since === null) return state;
       if (remainingMs(state.timer, event.now) > 0) return state;

@@ -79,22 +79,12 @@ export async function verifyWhiteboardAdjacentOrder(
   predecessors: readonly WhiteboardEpisodeContent[],
   successors: readonly WhiteboardEpisodeContent[],
 ): Promise<WhiteboardDraftTiming | null> {
-  const actions = source.actions ?? [];
-  const firstRun = actions.findIndex(({ type }) => type === 'speech');
-  if (
-    firstRun < 0 ||
-    actions.slice(0, firstRun).some(({ type }) => type === 'pause' || type === 'activity')
-  ) {
-    return null;
-  }
   const timing = await readWhiteboardDraftTiming(source);
   const step = source.content.program.steps.find(({ id }) => id === swap.location.stepId);
-  if (
-    !timing ||
-    !step?.sentences.length ||
-    step.sentences.some(({ id }) => measuredRunIndex(timing, id) !== 0)
-  )
-    return null;
+  const firstSentence = step?.sentences[0];
+  if (!timing || !step || !firstSentence) return null;
+  const run = measuredRunIndex(timing, firstSentence.id);
+  if (run < 0 || step.sentences.some(({ id }) => measuredRunIndex(timing, id) !== run)) return null;
   const ids = new Set(swap.rectangles.map(({ id }) => id));
   for (const episode of [...predecessors, source.content, ...successors]) {
     for (const { id, ops } of episode.program.steps) {

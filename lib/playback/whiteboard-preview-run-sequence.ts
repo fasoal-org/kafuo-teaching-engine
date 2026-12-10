@@ -1,5 +1,7 @@
 import {
   isWhiteboardTimeline,
+  type ActivityAction,
+  type PauseAction,
   type WhiteboardEpisodeContent,
   type WhiteboardParticipationEntry,
   type WhiteboardSentenceTiming,
@@ -28,6 +30,13 @@ export interface WhiteboardPreviewRunRequest extends PreviewRun {
   readonly identity: WhiteboardPreviewPlaybackIdentity;
 }
 
+export interface WhiteboardAuthorParticipation {
+  readonly timeMap: WhiteboardTimeMap;
+  readonly timeline: WhiteboardTimeline;
+  readonly speechActionIds: readonly string[];
+  readonly actions: readonly (PauseAction | ActivityAction)[];
+}
+
 interface AuthorizedPreviewRun {
   readonly identity: WhiteboardPreviewPlaybackIdentity;
   readonly runIndex: number;
@@ -51,7 +60,10 @@ interface WhiteboardPreviewRunSequenceOptions {
   /** Ordered speech Action ids from the trusted AU02 participation projection. */
   readonly speechActionIds: readonly string[];
   /** Opens the current authorized asset; the sequence holds no future asset locators. */
-  readonly openRun: (request: WhiteboardPreviewRunRequest) => Promise<AuthorizedPreviewRun | null>;
+  readonly openRun: (
+    request: WhiteboardPreviewRunRequest,
+    signal: AbortSignal,
+  ) => Promise<AuthorizedPreviewRun | null>;
   readonly playRun: (
     request: WhiteboardPreviewRunRequest,
     audioId: string,
@@ -59,6 +71,7 @@ interface WhiteboardPreviewRunSequenceOptions {
   ) => () => void;
   /** The preview host applies the existing pause timer, activity outcome and recheck rules. */
   readonly onHold: (hold: WhiteboardPreviewHold) => void;
+  readonly onState?: (state: SequenceState) => void;
 }
 
 type SequenceState = 'idle' | 'loading' | 'playing' | 'held' | 'finished' | 'failed' | 'disposed';
@@ -133,10 +146,17 @@ export function createWhiteboardPreviewRunSequence(options: WhiteboardPreviewRun
   let state: SequenceState = 'idle';
   let generation = 0;
   let stopPlayer: (() => void) | undefined;
+  let opening: AbortController | undefined;
+  function setState(next: SequenceState) {
+    state = next;
+    options.onState?.(next);
+  }
 
   function stop(next: SequenceState) {
     generation += 1;
-    state = next;
+    opening?.abort();
+    opening = undefined;
+    setState(next);
     const cleanup = stopPlayer;
     stopPlayer = undefined;
     cleanup?.();
@@ -150,11 +170,14 @@ export function createWhiteboardPreviewRunSequence(options: WhiteboardPreviewRun
   }
 
   async function open(run: PreviewRun, token: number) {
-    state = 'loading';
+    setState('loading');
     const request = Object.freeze({ identity, ...run });
+    const aborter = new AbortController();
+    opening = aborter;
     try {
-      const asset = await options.openRun(request);
+      const asset = await options.openRun(request, aborter.signal);
       if (!isCurrent(token)) return;
+      opening = undefined;
       if (
         !asset ||
         !sameIdentity(asset.identity, identity) ||
@@ -165,7 +188,7 @@ export function createWhiteboardPreviewRunSequence(options: WhiteboardPreviewRun
         stop('failed');
         return;
       }
-      state = 'playing';
+      setState('playing');
       const cleanup = options.playRun(request, asset.audioId, {
         ended: () =>
           queueMicrotask(() => {
@@ -191,7 +214,7 @@ export function createWhiteboardPreviewRunSequence(options: WhiteboardPreviewRun
     if (!isCurrent(token)) return;
     const entry = holds[completedHolds];
     if (entry && entry.runBoundary === completedRuns) {
-      state = 'held';
+      setState('held');
       try {
         options.onHold({
           identity,
@@ -210,7 +233,7 @@ export function createWhiteboardPreviewRunSequence(options: WhiteboardPreviewRun
     }
     const run = runs[completedRuns];
     if (run) void open(run, token);
-    else state = 'finished';
+    else setState('finished');
   }
 
   return {

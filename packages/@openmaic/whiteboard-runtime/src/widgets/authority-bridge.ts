@@ -117,7 +117,22 @@ export function createWidgetActivityBridge(
     };
   }
 
+  function draftForSameAttempt(snapshot: unknown): WidgetCandidate | null {
+    const current = currentBinding();
+    if (
+      !current ||
+      !sameScope(current.scope, scope) ||
+      !isRecord(snapshot) ||
+      !sameScope(snapshot.scope, scope)
+    ) {
+      return null;
+    }
+    return candidate(snapshot.value);
+  }
+
   return {
+    isConnected: isCurrent,
+    draftForSameAttempt,
     /** Call with a parsed message from the host's verified frame. */
     fromWidget(message: WhiteboardRuntimeMessage, source: object): WidgetCandidate | null {
       if (
@@ -144,10 +159,7 @@ export function createWidgetActivityBridge(
     },
     /** Rebuild a draft candidate for the exact same attempt and authored widget instance. */
     restore(snapshot: unknown): WidgetCandidate | null {
-      if (!isCurrent() || !isRecord(snapshot) || !sameScope(snapshot.scope, scope)) {
-        return null;
-      }
-      return candidate(snapshot.value);
+      return isCurrent() ? draftForSameAttempt(snapshot) : null;
     },
   };
 }

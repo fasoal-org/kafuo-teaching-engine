@@ -21,6 +21,10 @@ export interface WhiteboardLearnerPosition {
   readonly episodeId: string;
   readonly lastVisibleStepId: string;
   readonly firstHeldStepId: string | null;
+  readonly sentenceBoundary?: {
+    readonly lastVisibleSentenceId: string;
+    readonly allowedOpIndices: ReadonlySet<number>;
+  };
 }
 
 interface WhiteboardLearnerProjectionOptions {
@@ -110,21 +114,35 @@ export function projectWhiteboardEpisodeForLearner(
       : program.steps.findIndex(({ id }) => id === position.firstHeldStepId);
   const count = Math.min(visible + 1, held);
   if (count <= 0) return unavailable;
+  const boundary = position.sentenceBoundary;
+  const last = program.steps[count - 1]!;
+  const lastSentence = boundary
+    ? last.sentences.findIndex(({ id }) => id === boundary.lastVisibleSentenceId)
+    : last.sentences.length - 1;
+  if (boundary && (count !== visible + 1 || lastSentence < 0)) return unavailable;
 
   const disclosed = new Set(options.predecessorObjectIds);
   const sourceStepOpIndices: number[] = [];
-  const steps = program.steps.slice(0, count).map((step, index) => ({
-    id: step.id,
-    title: step.title,
-    say: step.say,
-    sentences: step.sentences.map(({ id, text }) => ({ id, text })),
-    ops: step.ops.flatMap((op, sourceIndex) => {
-      const projected = learnerOp(op, disclosed, options.allowedImageRefs, options.imageRefs);
-      if (!projected) return [];
-      if (index === count - 1) sourceStepOpIndices.push(sourceIndex);
-      return projected;
-    }),
-  }));
+  const steps = program.steps.slice(0, count).map((step, index) => {
+    const isLast = index === count - 1;
+    const partial = isLast && lastSentence < step.sentences.length - 1;
+    const sentences = (partial ? step.sentences.slice(0, lastSentence + 1) : step.sentences).map(
+      ({ id, text }) => ({ id, text }),
+    );
+    return {
+      id: step.id,
+      title: partial ? sentences[0]!.text : step.title,
+      say: partial ? sentences.map(({ text }) => text).join(' ') : step.say,
+      sentences,
+      ops: step.ops.flatMap((op, sourceIndex) => {
+        if (isLast && boundary && !boundary.allowedOpIndices.has(sourceIndex)) return [];
+        const projected = learnerOp(op, disclosed, options.allowedImageRefs, options.imageRefs);
+        if (!projected) return [];
+        if (isLast) sourceStepOpIndices.push(sourceIndex);
+        return projected;
+      }),
+    };
+  });
   const delivery = parseWhiteboardHostMessage(
     whiteboardHostMessage('load', {
       episodes: [{ episodeId: program.episodeId, program: { ...program, steps } }],
@@ -147,6 +165,8 @@ interface ScopedSceneProjectionOptions {
   readonly heldSceneIds: readonly string[];
   /** Exact current-scene proof, verified against the same approved program by the caller. */
   readonly currentPosition?: WhiteboardLearnerPosition;
+  /** Preceding native holds verified by the same fresh v2 checkpoint. */
+  readonly verifiedNativePredecessors?: ReadonlySet<string>;
   readonly capabilities: ReadonlySet<string>;
   readonly runtimeDigestFor: (sceneId: string) => string | null;
   readonly imageRefsFor?: (sceneId: string) => ReadonlyMap<string, string> | undefined;
@@ -239,7 +259,10 @@ export function authorizedWhiteboardSceneProjections(
   });
   let firstUnverifiedOrder = current.order;
   for (const [id, { order, scene }] of scenes) {
-    if (heldIds.has(id) || hasUnverifiedBoundary(scene)) {
+    if (
+      heldIds.has(id) ||
+      (hasUnverifiedBoundary(scene) && !options.verifiedNativePredecessors?.has(id))
+    ) {
       firstUnverifiedOrder = Math.min(firstUnverifiedOrder, order);
     }
   }

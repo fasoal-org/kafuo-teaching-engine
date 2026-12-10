@@ -18,9 +18,10 @@ export function buildWhiteboardEpisodeTimeline(
   timeMap: WhiteboardTimeMap,
   options: { actions?: readonly Action[] } = {},
 ): WhiteboardEpisodeTimelineBuild {
-  return buildWhiteboardEpisodeWindows(content, timeMap, () =>
+  return buildWhiteboardEpisodeWindows(content, timeMap, (entries) =>
     options.actions?.some(({ type }) => type === 'pause' || type === 'activity')
-      ? projectWhiteboardEpisodeParticipation(content, timeMap, options.actions).participation
+      ? projectWhiteboardEpisodeParticipation(content, timeMap, options.actions, entries)
+          .participation
       : undefined,
   );
 }

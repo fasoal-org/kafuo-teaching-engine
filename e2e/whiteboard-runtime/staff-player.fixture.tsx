@@ -1,12 +1,21 @@
 import { createRoot, type Root } from 'react-dom/client';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
+  comparisonWhiteboardPlayback,
+  openAuthorWhiteboardRun,
+  useAuthorWhiteboardPreview,
+  useComparisonWhiteboardPreview,
+} from '@/lib/playback/comparison-whiteboard-preview';
+import {
+  createComparisonWhiteboardAudio,
   createSignedStepAudio,
   useSignedWhiteboardRuntime,
   useSignedWhiteboardStep,
 } from '@/lib/playback/signed-whiteboard-step';
+import type { WhiteboardAuthorPlayback } from '@/lib/playback/whiteboard-author-player';
 import '@/lib/i18n/config';
 import { I18nProvider } from '@/lib/hooks/use-i18n';
+import { ActivityPanel } from '@/components/scene-renderers/activity-panel';
 import {
   WhiteboardEpisodePlaybackContext,
   WhiteboardEpisodeRenderer,
@@ -17,7 +26,7 @@ import type {
   WhiteboardWebNarrationRun,
   WhiteboardWebRuntimeArtifact,
 } from '@/lib/playback/whiteboard-episode-bridge';
-import type { WhiteboardOp, WhiteboardProgram } from '@openmaic/dsl';
+import type { ActivityAction, WhiteboardOp, WhiteboardProgram } from '@openmaic/dsl';
 import type { WhiteboardBridgeEpisode } from '@/packages/@openmaic/whiteboard-runtime/src/host-protocol';
 
 function wavFixture(durationMs: number, frequency = 440): string {
@@ -296,7 +305,12 @@ const cameraRun = {
 
 function SignedWhiteboardFixture() {
   const artifact = useSignedWhiteboardRuntime('preview', 'tp:fixture-learner');
-  const delivery = useSignedWhiteboardStep(artifact, 'preview', 'scene', 'tp:fixture-learner');
+  const { delivery, recheck } = useSignedWhiteboardStep(
+    artifact,
+    'preview',
+    'scene',
+    'tp:fixture-learner',
+  );
   const [signedAudio] = useState(createSignedStepAudio);
   if (!delivery) return null;
   return (
@@ -308,7 +322,68 @@ function SignedWhiteboardFixture() {
           rasters: delivery.rasters,
           teachingMode: 'whiteboard',
           audio: signedAudio,
+          pdfExport: { learnerKey: 'tp:fixture-learner' },
           rate: 1,
+          register: () => {},
+          onPlayback: (mode) => {
+            document.body.dataset.mode = mode;
+            if (mode === 'finished') recheck();
+          },
+          onSpeech: () => {},
+          onObservedSentence: (sentenceId) => {
+            if (sentenceId) document.body.dataset.observedSentence = sentenceId;
+            else delete document.body.dataset.observedSentence;
+          },
+        }}
+      >
+        <div data-signed-step={delivery.run.stepId}>
+          <WhiteboardEpisodeRenderer scene={delivery.scene} />
+        </div>
+      </WhiteboardEpisodePlaybackContext.Provider>
+    </I18nProvider>
+  );
+}
+
+const comparisonSelection = { version: 'fixture-version', revision: '3' };
+
+function AuthorWhiteboardFixture({ comparison = false }: { comparison?: boolean }) {
+  const author = useAuthorWhiteboardPreview(comparison ? null : scene);
+  const compared = useComparisonWhiteboardPreview(
+    comparison ? comparisonSelection : undefined,
+    scene.stageId,
+    scene.id,
+  );
+  const preview = compared ?? author;
+  const [audio] = useState(createComparisonWhiteboardAudio);
+  const [hold, setHold] = useState<{
+    activity?: ActivityAction;
+    resume: (options?: { recheck?: boolean }) => void;
+  } | null>(null);
+  const authorPlayback = useMemo<WhiteboardAuthorPlayback | undefined>(() => {
+    if (compared) return comparisonWhiteboardPlayback(compared, comparisonSelection);
+    if (!author?.participation) return undefined;
+    return {
+      scope: author.evidenceScope,
+      openRun: (request, signal) => openAuthorWhiteboardRun(author.evidenceScope, request, signal),
+      plan: author.participation,
+      content: author.scene.content,
+      presentHold(action, proceed) {
+        setHold({ activity: action.type === 'activity' ? action : undefined, resume: proceed });
+        return () => setHold(null);
+      },
+    };
+  }, [author, compared]);
+  if (!preview) return null;
+  return (
+    <I18nProvider>
+      <WhiteboardEpisodePlaybackContext.Provider
+        value={{
+          artifact: preview.artifact,
+          run: preview.run,
+          teachingMode: 'whiteboard',
+          audio,
+          rate: 1,
+          authorPlayback,
           register: () => {},
           onPlayback: (mode) => {
             document.body.dataset.mode = mode;
@@ -316,7 +391,17 @@ function SignedWhiteboardFixture() {
           onSpeech: () => {},
         }}
       >
-        <WhiteboardEpisodeRenderer scene={delivery.scene} />
+        <WhiteboardEpisodeRenderer scene={preview.scene} />
+        {hold?.activity && (
+          <ActivityPanel
+            event={{ sceneId: scene.id, id: hold.activity.id, action: hold.activity }}
+            stageId={scene.stageId}
+            learnerKey={null}
+            lecturePaused
+            onDone={(_activityId, options) => hold.resume(options)}
+          />
+        )}
+        {hold && !hold.activity && <button onClick={() => hold.resume()}>Continue hold</button>}
       </WhiteboardEpisodePlaybackContext.Provider>
     </I18nProvider>
   );
@@ -325,6 +410,11 @@ function SignedWhiteboardFixture() {
 Object.assign(window, {
   mountSignedWhiteboardFixture() {
     createRoot(document.getElementById('fixture')!).render(<SignedWhiteboardFixture />);
+  },
+  mountAuthorWhiteboardFixture(comparison = false) {
+    createRoot(document.getElementById('fixture')!).render(
+      <AuthorWhiteboardFixture comparison={comparison} />,
+    );
   },
   signedWhiteboardFixtureScene: scene,
   signedWhiteboardFixtureWav: wavFixture,

@@ -383,6 +383,28 @@ describe('native academic review projection', () => {
     expect(sceneEditDigest(cue)).not.toBe(sceneEditDigest(target));
   });
 
+  it('binds an episode review to the earlier board context of its declared predecessor', () => {
+    const followUp = episode('follow-up', 3, [
+      { op: 'rect', id: 'local-box', x: 30, y: 80, w: 60, h: 80 },
+    ]);
+    const scenes = [lead, target, followUp, independent];
+    const context = reviewContext(scenes);
+    context.outline!.outlines.find(({ id }) => id === followUp.outlineId)!.predecessorEpisodeIds = [
+      target.id,
+    ];
+    const shiftedLead = changeOp(lead, 0, (op) => {
+      if (op.op === 'line') op.x1 += 10;
+    });
+    const revised = [shiftedLead, target, followUp, independent];
+
+    expect(slideInputDigest(followUp, context, revised)).not.toBe(
+      slideInputDigest(followUp, context, scenes),
+    );
+    expect(slideInputDigest(independent, context, revised)).toBe(
+      slideInputDigest(independent, context, scenes),
+    );
+  });
+
   it('marks stale or missing evidence and unverified voice windows unqualified', () => {
     const evidence = captured([lead, target]);
     const moved = changeOp(lead, 0, (op) => {

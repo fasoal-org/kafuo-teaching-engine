@@ -17,8 +17,8 @@
  *     two-write ledger protocol as the Free Chat path with
  *     `capability='help'`, `origin='kafuo_backend'`, stage `help-turn` or
  *     `help-card` by `helpScope.kind`,
- *   - NEVER calls Kafuo (no reserve, no finalize, no grounding search): the
- *     Backend meters in-process. Nothing here imports the integration client.
+ *   - leaves metering and grounding search to the Backend. A native Whiteboard
+ *     observation requires a read-only check of the current learner checkpoint.
  */
 import { createLogger } from '@/lib/logger';
 import {
@@ -59,6 +59,12 @@ import {
   helpSceneHold,
 } from '@/lib/server/teaching-package/learner-attempt-hold';
 import { isMarkedProtectedStage } from '@/lib/server/teaching-package/protected-stage-marker';
+import {
+  isLearnerSessionRef,
+  STAFF_PREVIEW_AUDIENCE,
+} from '@/lib/server/teaching-package/editor-grant';
+import { readObservedWhiteboardSentence } from '@/lib/server/tutor/whiteboard-observed-sentence';
+import type { AppScene } from '@/lib/types/stage';
 import {
   getKafuoIntegrationClient,
   isKafuoIntegrationConfigured,
@@ -139,6 +145,7 @@ export interface LegacyHelpTurnRequest {
     intent: string | null;
     /** The runner's committed slide (slides mode): the pinned version and its Scene id. */
     slide: { versionId: string; sceneId: string } | null;
+    whiteboardObservation?: { audioUrl: string; sentenceId: string; learnerRef: string };
     intentHint: HelpIntentHint | null;
     /** The question the student is on (C-5): stem + choice strings only, never the answer. */
     question: HelpQuestionInput | null;
@@ -255,6 +262,20 @@ export function parseLegacyHelpTurnRequest(body: Record<string, unknown>): Legac
   if (intentHint !== undefined && intentHint !== null && !isHelpIntentHint(intentHint)) {
     throw invalid('helpScope.intentHint must be one of explain, simplify, hint, check_answer');
   }
+  const observation = body.helpScope.whiteboardObservation;
+  const validObservation =
+    isRecord(observation) &&
+    typeof observation.audioUrl === 'string' &&
+    observation.audioUrl.length <= 4600 &&
+    typeof observation.sentenceId === 'string' &&
+    observation.sentenceId.length <= 200 &&
+    isLearnerSessionRef(observation.learnerRef)
+      ? {
+          audioUrl: observation.audioUrl,
+          sentenceId: observation.sentenceId,
+          learnerRef: observation.learnerRef,
+        }
+      : undefined;
   const helpScope: LegacyHelpTurnRequest['helpScope'] = {
     kind,
     label: optionalString(body.helpScope.label, 'helpScope.label'),
@@ -262,6 +283,7 @@ export function parseLegacyHelpTurnRequest(body: Record<string, unknown>): Legac
     stepNumber: typeof stepNumber === 'number' ? stepNumber : null,
     intent: optionalString(body.helpScope.intent, 'helpScope.intent'),
     slide,
+    ...(validObservation ? { whiteboardObservation: validObservation } : {}),
     intentHint: isHelpIntentHint(intentHint) ? intentHint : null,
     question: parseHelpQuestion(body.helpScope.question),
   };
@@ -397,6 +419,7 @@ export interface LegacyHelpSlide {
    * fault path). The reply is the answer-free one, with no model call.
    */
   unreadable?: true;
+  observedWhiteboard?: true;
 }
 
 function unreadableSlide(): LegacyHelpSlide {
@@ -448,7 +471,8 @@ export function clearLegacyHelpSlideMemoForTests(): void {
  * invariant test.
  */
 export async function readLegacyHelpSlide(
-  request: Pick<LegacyHelpTurnRequest, 'tenantId' | 'studentRef' | 'lesson' | 'helpScope'>,
+  request: Pick<LegacyHelpTurnRequest, 'tenantId' | 'studentRef' | 'lesson' | 'helpScope'> &
+    Partial<Pick<LegacyHelpTurnRequest, 'academic' | 'subject'>>,
   pool: LearnerSceneDeps['pool'],
 ): Promise<LegacyHelpSlide> {
   const slide = request.helpScope.slide;
@@ -498,7 +522,51 @@ export async function readLegacyHelpSlide(
     },
     { tenantId: request.tenantId, versionId: slide.versionId, sceneId: slide.sceneId },
   );
-  if (isNativeWhiteboardScene(scene.scene)) return unreadableSlide();
+  if (isNativeWhiteboardScene(scene.scene)) {
+    const observation = request.helpScope.whiteboardObservation;
+    const original = (scene.document.scenes as AppScene[]).find(({ id }) => id === slide.sceneId);
+    if (
+      !observation ||
+      !original ||
+      !lesson ||
+      !request.academic ||
+      !request.subject ||
+      scene.version.learningItem.id !== lesson.learningItemId ||
+      scene.version.learningItem.type !== lesson.learningItemType
+    )
+      return unreadableSlide();
+    const text = await readObservedWhiteboardSentence(
+      observation,
+      original,
+      scene.version.submittedStageRev,
+      {
+        // Only the service-authenticated Backend supplies this active session ref.
+        purpose: 'learner',
+        capability: 'read',
+        audience: STAFF_PREVIEW_AUDIENCE,
+        tenantId: request.tenantId,
+        stageId: scene.version.currentStageId,
+        versionId: scene.version.id,
+        learnerKey: observation.learnerRef,
+        learnerRef: observation.learnerRef,
+        exp: Number.MAX_SAFE_INTEGER,
+        student: {
+          studentRef: request.studentRef,
+          academic: request.academic,
+          subject: request.subject,
+          entitlements: { help: true },
+        },
+      },
+      {
+        tenantId: request.tenantId,
+        versionId: scene.version.id,
+        studentRef: request.studentRef,
+        learningItemId: lesson.learningItemId,
+        learningItemType: lesson.learningItemType,
+      },
+    ).catch(() => null);
+    return text ? { sceneTitle: '', sceneText: text, observedWhiteboard: true } : unreadableSlide();
+  }
   const held = heldAnswers as HeldAnswer[] | null;
   return {
     sceneTitle: scene.sceneTitle,
@@ -761,7 +829,7 @@ export async function runLegacyHelpTurn(
           budget: noCallBudget,
         };
   }
-  const units = request.grounding.units.map((unit) => ({
+  const units = (slide?.observedWhiteboard ? [] : request.grounding.units).map((unit) => ({
     title: unit.title,
     text: unit.text,
     ...(request.grounding.truncated ? { truncated: true } : {}),
@@ -772,7 +840,9 @@ export async function runLegacyHelpTurn(
           // The runner's committed slide is what the student is looking at: its visible text
           // anchors the card, and the request's units (if any) stay the fact source behind it.
           mode: 'scene',
-          sceneTitle: slide.sceneTitle || request.helpScope.label || sceneTitle,
+          sceneTitle: slide.observedWhiteboard
+            ? null
+            : slide.sceneTitle || request.helpScope.label || sceneTitle,
           sceneText: slide.sceneText,
           units,
         }
@@ -801,7 +871,7 @@ export async function runLegacyHelpTurn(
     assembled = assembleTutorPrompt({
       academic,
       grounding,
-      history: { turns: request.history },
+      history: { turns: slide?.observedWhiteboard ? [] : request.history },
       message: request.message,
       policy,
       counters: { proxyRatio },
@@ -812,7 +882,7 @@ export async function runLegacyHelpTurn(
         intentHint: request.helpScope.intentHint,
       },
       helpMode: true,
-      helpQuestion: request.helpScope.question,
+      helpQuestion: slide?.observedWhiteboard ? null : request.helpScope.question,
     });
   } catch (error) {
     if (error instanceof TeachingPackageError) await fail(error.code);

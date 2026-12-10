@@ -27,7 +27,12 @@ export function whiteboardCueRetimeDelta(
     const originalStep = before.program.steps[stepIndex];
     const ops = step.ops.map((operation, opIndex): WhiteboardOp => {
       const original = originalStep?.ops[opIndex];
-      if (retime || !original || !isEditableWhiteboardOperation(original)) return operation;
+      if (
+        retime ||
+        !original ||
+        (!isEditableWhiteboardOperation(original) && original.op !== 'widget')
+      )
+        return operation;
       const cue = original.cue;
       const next = operation.cue;
       if (

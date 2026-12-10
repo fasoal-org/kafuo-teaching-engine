@@ -300,7 +300,7 @@ describe('revision preconditions across the HTTP boundary', () => {
 
   async function loadWhiteboard(
     includeQuiz = false,
-    retime?: { neighbor?: boolean; order?: OrderCase },
+    retime?: { neighbor?: boolean; order?: OrderCase; widget?: boolean },
   ) {
     const { doc, lead: original, tail } = nativeFixture();
     const figures = original.content.program.steps[0]!.ops.filter(({ op }) => op === 'image');
@@ -309,6 +309,33 @@ describe('revision preconditions across the HTTP boundary', () => {
       : retime
         ? cueRetimeScene(original, 'target', { ...retime, retainedFigures: figures })
         : original;
+    if (retime?.widget) {
+      const steps = lead.content.program.steps;
+      const step = steps[0]!;
+      const drawing = step.ops[0]!;
+      step.ops[0] = {
+        op: 'widget',
+        id: 'curve',
+        kind: 'supply-demand',
+        params: { demandShift: 1 },
+        cue: drawing.cue,
+      };
+      steps.unshift({
+        id: 'setup',
+        title: 'Initial board',
+        say: '',
+        sentences: [],
+        ops: [
+          { op: 'rect', id: 'target', x: 100, y: 200, w: 50, h: 40 },
+          {
+            op: 'widget',
+            id: 'curve',
+            kind: 'supply-demand',
+            params: { interactive: 'none', show: ['axes', 'demand'] },
+          },
+        ],
+      });
+    }
     doc.scenes[0] = lead;
     if (includeQuiz) {
       doc.scenes.push({
@@ -405,6 +432,43 @@ describe('revision preconditions across the HTTP boundary', () => {
     expect(await persistedState()).toEqual(accepted);
   });
 
+  it('persists the same measured cue word for one display-only widget update through signed CAS', async () => {
+    const { lead, tail } = await loadWhiteboard(false, { widget: true });
+    const before = await persistedState();
+    const edited = structuredClone(lead);
+    const update = edited.content.program.steps[1]!.ops[0]!;
+    if (update.op !== 'widget' || !update.cue) throw new Error('Missing widget cue');
+    update.cue.sentenceId = 'second';
+
+    const changedParameters = structuredClone(edited);
+    Object.assign(changedParameters.content.program.steps[1]!.ops[0]!, {
+      params: { demandShift: 2 },
+    });
+    await expect(store.putScene(STAGE, changedParameters)).rejects.toMatchObject({
+      status: 422,
+      code: 'WHITEBOARD_EDIT_REFUSED',
+    });
+    expect(await persistedState()).toEqual(before);
+
+    await store.putScene(STAGE, edited);
+    const saved = await store.getScene(STAGE, lead.id);
+    if (saved?.type !== 'whiteboard-episode') throw new Error('Missing committed episode');
+    expect(saved).toEqual(edited);
+    expect(saved.actions).toEqual(lead.actions);
+    expect(await store.getScene(STAGE, tail.id)).toEqual(tail);
+    const timing = (await readWhiteboardDraftTiming(saved))!;
+    const measure = (scene: NativeScene) =>
+      buildWhiteboardEpisodeTimeline(scene.content, timing.timeMap, { actions: scene.actions })
+        .timeline;
+    expect(measure(saved).entries[0]).toMatchObject({
+      sentenceId: 'second',
+      startMs: 420,
+      endMs: 1100,
+    });
+    expect(measure(saved).entries.slice(1)).toEqual(measure(lead).entries.slice(1));
+    expect(measure(saved).participation).toEqual(measure(lead).participation);
+  });
+
   it.each([
     'across the hold',
     'with a shifted neighbor',
@@ -431,51 +495,55 @@ describe('revision preconditions across the HTTP boundary', () => {
     expect(await persistedState()).toEqual(before);
   });
 
-  it('saves two independent rectangles through CAS and reloads exchanged windows without moving a third', async () => {
-    const { lead, tail } = await loadWhiteboard(false, { order: 'independent' });
-    const stale = stageSceneRevs(STAGE)!;
-    const measured = (await readWhiteboardDraftTiming(lead))!;
-    const windows = (scene: NativeScene) => {
-      const { timeline } = buildWhiteboardEpisodeTimeline(scene.content, measured.timeMap, {
-        actions: scene.actions,
+  it.each(['independent', 'held'] as const)(
+    'saves two independent rectangles without changing the measured holds (%s)',
+    async (order) => {
+      const { lead, tail } = await loadWhiteboard(false, { order });
+      const stale = stageSceneRevs(STAGE)!;
+      const measured = (await readWhiteboardDraftTiming(lead))!;
+      const windows = (scene: NativeScene) => {
+        const { timeline } = buildWhiteboardEpisodeTimeline(scene.content, measured.timeMap, {
+          actions: scene.actions,
+        });
+        const byId = Object.fromEntries(
+          timeline.entries.map(({ stepId, opIndex, ...window }) => {
+            const op = scene.content.program.steps.find(({ id }) => id === stepId)!.ops[opIndex]!;
+            return ['id' in op ? op.id : '', window];
+          }),
+        );
+        return { byId, participation: timeline.participation };
+      };
+      const original = windows(lead);
+      const edited = swapFixtureOrder(lead);
+
+      await store.putScene(STAGE, edited);
+      const reloaded = await store.getScene(STAGE, lead.id);
+      if (reloaded?.type !== 'whiteboard-episode')
+        throw new Error('Missing committed native scene');
+      expect(reloaded).toEqual(edited);
+      expect(reloaded.actions).toEqual(lead.actions);
+      expect((await readWhiteboardDraftTiming(reloaded))?.timeMap).toEqual(measured.timeMap);
+      const after = windows(reloaded);
+      expect(after.byId['order-left']).toEqual(original.byId['order-right']);
+      expect(after.byId['order-right']).toEqual(original.byId['order-left']);
+      expect(after.byId['target']).toEqual(original.byId['target']);
+      expect(after.byId['held-stroke']).toEqual(original.byId['held-stroke']);
+      expect(after.byId['figure']).toEqual(original.byId['figure']);
+      expect(after.participation).toEqual(original.participation);
+      expect(after.participation).toMatchObject([{ actionId: 'hold', runBoundary: 1, atMs: 1100 }]);
+      expect(await store.getScene(STAGE, tail.id)).toEqual(tail);
+
+      const accepted = await persistedState();
+      bindStageSceneRevs(STAGE, stale);
+      await expect(store.putScene(STAGE, lead)).rejects.toMatchObject({
+        status: 409,
+        code: 'SCENE_REVISION_CONFLICT',
       });
-      const byId = Object.fromEntries(
-        timeline.entries.map(({ stepId, opIndex, ...window }) => {
-          const op = scene.content.program.steps.find(({ id }) => id === stepId)!.ops[opIndex]!;
-          return ['id' in op ? op.id : '', window];
-        }),
-      );
-      return { byId, participation: timeline.participation };
-    };
-    const original = windows(lead);
-    const edited = swapFixtureOrder(lead);
+      expect(await persistedState()).toEqual(accepted);
+    },
+  );
 
-    await store.putScene(STAGE, edited);
-    const reloaded = await store.getScene(STAGE, lead.id);
-    if (reloaded?.type !== 'whiteboard-episode') throw new Error('Missing committed native scene');
-    expect(reloaded).toEqual(edited);
-    expect(reloaded.actions).toEqual(lead.actions);
-    expect((await readWhiteboardDraftTiming(reloaded))?.timeMap).toEqual(measured.timeMap);
-    const after = windows(reloaded);
-    expect(after.byId['order-left']).toEqual(original.byId['order-right']);
-    expect(after.byId['order-right']).toEqual(original.byId['order-left']);
-    expect(after.byId['target']).toEqual(original.byId['target']);
-    expect(after.byId['held-stroke']).toEqual(original.byId['held-stroke']);
-    expect(after.byId['figure']).toEqual(original.byId['figure']);
-    expect(after.participation).toEqual(original.participation);
-    expect(after.participation).toMatchObject([{ actionId: 'hold', runBoundary: 1, atMs: 1100 }]);
-    expect(await store.getScene(STAGE, tail.id)).toEqual(tail);
-
-    const accepted = await persistedState();
-    bindStageSceneRevs(STAGE, stale);
-    await expect(store.putScene(STAGE, lead)).rejects.toMatchObject({
-      status: 409,
-      code: 'SCENE_REVISION_CONFLICT',
-    });
-    expect(await persistedState()).toEqual(accepted);
-  });
-
-  it.each(['held', 'cross-sentence', 'references', 'protected overlap', 'mixed'] as const)(
+  it.each(['cross-sentence', 'references', 'protected overlap', 'mixed'] as const)(
     'rolls back an ineligible durable order save (%s)',
     async (variant) => {
       const { lead } = await loadWhiteboard(false, { order: variant });
@@ -494,6 +562,36 @@ describe('revision preconditions across the HTTP boundary', () => {
       expect(await persistedState()).toEqual(before);
     },
   );
+
+  it('saves and reloads one measured Camera target without altering audio, participation, or a companion scene', async () => {
+    const { lead, tail } = await loadWhiteboard(false, { order: 'references' });
+    const before = await persistedState();
+    const timing = (await readWhiteboardDraftTiming(lead))!;
+    const build = (scene: NativeScene) =>
+      buildWhiteboardEpisodeTimeline(scene.content, timing.timeMap, { actions: scene.actions });
+    const propose = (id: string) => {
+      const edited = structuredClone(lead);
+      const target = edited.content.program.steps[0]!.ops.find((op) => op.op === 'refer');
+      if (!target) throw new Error('Missing test Camera reference');
+      target.ids = [id];
+      return edited;
+    };
+    for (const id of ['held-stroke', 'figure', 'missing']) {
+      await expect(store.putScene(STAGE, propose(id))).rejects.toMatchObject({
+        status: 422,
+        code: 'WHITEBOARD_EDIT_REFUSED',
+      });
+      expect(await persistedState()).toEqual(before);
+    }
+    const candidate = propose('order-right');
+    await store.putScene(STAGE, candidate);
+    const reloaded = await store.getScene(STAGE, lead.id);
+    if (reloaded?.type !== 'whiteboard-episode') throw new Error('Missing committed native scene');
+    expect(reloaded).toEqual(candidate);
+    expect(reloaded.actions).toEqual(lead.actions);
+    expect(build(reloaded)).toEqual(build(lead));
+    expect(await store.getScene(STAGE, tail.id)).toEqual(tail);
+  });
 
   it('keeps unchanged native episodes and their source outline in a whole-document save', async () => {
     const { document, lead, tail } = await loadWhiteboard();

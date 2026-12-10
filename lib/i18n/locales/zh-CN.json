@@ -569,6 +569,8 @@
         "phrase": "锚定短语",
         "occurrence": "短语出现次数",
         "applyCue": "将提示应用到草稿",
+        "cameraTarget": "镜头目标",
+        "applyCameraTarget": "应用镜头目标",
         "mediaWindow": "计算的媒体时间窗：{{start}}–{{end}} 毫秒",
         "wordTimingPending": "此音频的词级时序仍待确认。",
         "measurementPending": "编辑此提示需要已测量的旁白时序。",

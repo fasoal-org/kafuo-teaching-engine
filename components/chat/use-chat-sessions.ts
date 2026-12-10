@@ -12,6 +12,7 @@ import {
   type DirectorState,
   type PiSessionBoundaryContext,
   type StatelessEvent,
+  type StatelessChatRequest,
   type ElementReference,
 } from '@/lib/types/chat';
 import type { DiscussionRequest } from '@/components/roundtable';
@@ -167,10 +168,12 @@ export type ChatRequestTemplate = {
   webSearchModelId?: string;
   baiduSubSources?: BaiduSubSources;
   elementReference?: ElementReference;
+  whiteboardObservation?: StatelessChatRequest['whiteboardObservation'];
 };
 
 export interface ChatMessageSendOptions {
   elementReference?: ElementReference;
+  whiteboardObservation?: StatelessChatRequest['whiteboardObservation'];
   onResponseAccepted?: (response: Response) => void;
 }
 
@@ -1900,6 +1903,9 @@ export function useChatSessions(options: UseChatSessionsOptions = {}) {
             thinkingConfig: mc.thinkingConfig,
             directorState: existingSession?.directorState,
             ...(options.elementReference ? { elementReference: options.elementReference } : {}),
+            ...(options.whiteboardObservation
+              ? { whiteboardObservation: options.whiteboardObservation }
+              : {}),
           },
           controller,
           sessionType,

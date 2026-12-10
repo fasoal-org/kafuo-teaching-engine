@@ -559,6 +559,8 @@ export interface WhiteboardWebNarrationRun {
   readonly audioId: string;
   /** A signed clip plays only the last authorized step of the delivered prefix. */
   readonly stepId?: string;
+  /** A measured author run or the signed suffix following a participation hold. */
+  readonly startSentenceId?: string;
   readonly timeline: NonNullable<WhiteboardBridgeEpisode['timeline']>;
   readonly windows: readonly WhiteboardWebSentenceWindow[];
   readonly canFinish: boolean;
@@ -598,7 +600,21 @@ export function validateWhiteboardWebRun(
   const steps = run.stepId === undefined ? episode.program.steps : episode.program.steps.slice(-1);
   const current = steps.at(-1);
   if (run.stepId !== undefined && current?.id !== run.stepId) return false;
-  const sentences = steps.flatMap((step) => step.sentences);
+  const programSentences = steps.flatMap((step) => step.sentences);
+  const startIndex =
+    run.startSentenceId === undefined
+      ? 0
+      : programSentences.findIndex(({ id }) => id === run.startSentenceId);
+  if (
+    startIndex < 0 ||
+    (run.startSentenceId !== undefined && run.canFinish) ||
+    (run.stepId !== undefined && startIndex + run.windows.length !== programSentences.length)
+  )
+    return false;
+  const sentences =
+    run.startSentenceId === undefined
+      ? programSentences
+      : programSentences.slice(startIndex, startIndex + run.windows.length);
   if (steps.some(({ sentences, ops }) => !sentences.length && ops.length > 0)) {
     // C3 v1 has no forward command for a drawing in a silent step.
     return false;
@@ -625,9 +641,16 @@ export function validateWhiteboardWebRun(
     previousEnd = window.endMs;
   }
   const stepOps = new Set<number>();
+  const precedingSentences = new Set(programSentences.slice(0, startIndex).map(({ id }) => id));
   const valid = episode.timeline.entries.every((entry) => {
     const window = byId.get(entry.sentenceId);
-    if (!window || entry.startMs < window.startMs || entry.endMs > window.endMs) return false;
+    if (!window && run.startSentenceId !== undefined && run.stepId === undefined) return true;
+    if (
+      window
+        ? entry.startMs < window.startMs || entry.endMs > window.endMs
+        : !precedingSentences.has(entry.sentenceId) || entry.startMs !== 0 || entry.endMs !== 0
+    )
+      return false;
     if (run.stepId === undefined) return true;
     const op = current?.ops[entry.opIndex];
     if (
@@ -724,7 +747,11 @@ export function createWhiteboardWebPlayer(options: WhiteboardWebPlayerOptions) {
     nextIndex = index;
     awaitingIndex = index;
     lastPlayed = -1;
-    clock.emitSeek(index === 0 && run.stepId === undefined ? null : window.sentenceId);
+    clock.emitSeek(
+      index === 0 && run.stepId === undefined && run.startSentenceId === undefined
+        ? null
+        : window.sentenceId,
+    );
     setMode('playing');
     audio.onEnded(() => {
       if (disposed || generation !== token) return;
@@ -841,7 +868,7 @@ export function createWhiteboardWebPlayer(options: WhiteboardWebPlayerOptions) {
         else send(buildResumeMessage());
         clock.emitSentence(last.sentenceId, Math.max(last.startMs, mediaMs));
         if (mode !== 'playing') clock.emitPause();
-      } else if (run.stepId !== undefined) {
+      } else if (run.stepId !== undefined || run.startSentenceId !== undefined) {
         clock.emitSeek(run.windows[0]!.sentenceId);
       }
     },

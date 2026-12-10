@@ -178,12 +178,12 @@ function placeSentenceOps(
 export function buildWhiteboardEpisodeWindows(
   content: WhiteboardEpisodeContent,
   timeMap: WhiteboardTimeMap,
-  resolveParticipation?: () => WhiteboardParticipationEntry[] | undefined,
+  resolveParticipation?: (
+    entries: readonly WhiteboardOpTimelineEntry[],
+  ) => WhiteboardParticipationEntry[] | undefined,
 ): WhiteboardEpisodeTimelineBuild {
   const inputIssues = whiteboardTimeMapIssues(timeMap, content);
   if (inputIssues.length) throw new WhiteboardTimelineBuildError('time-map', inputIssues);
-
-  const participation = resolveParticipation?.();
 
   const timings = new Map<string, WhiteboardSentenceTiming>();
   for (const run of timeMap.runs) {
@@ -231,8 +231,9 @@ export function buildWhiteboardEpisodeWindows(
     formatVersion: WHITEBOARD_TIMELINE_FORMAT_VERSION,
     episodeId: content.program.episodeId,
     entries,
-    ...(participation ? { participation } : {}),
   };
+  const participation = resolveParticipation?.(entries);
+  if (participation) timeline.participation = participation;
   const timelineIssues = whiteboardTimelineIssues(timeline, content, timeMap);
   if (timelineIssues.length) throw new WhiteboardTimelineBuildError('timeline', timelineIssues);
   return { timeline, unresolvedWordCues };

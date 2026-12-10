@@ -34,6 +34,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   WHITEBOARD_EPISODE_CAPABILITY,
+  WHITEBOARD_SENTENCE_HOLD_CAPABILITY,
   whiteboardRuntimeCapability,
 } from '@/lib/delivery/whiteboard-episode-capability';
 import { validateAppScene, validateAppStage } from '@/lib/document-store/validators';
@@ -60,6 +61,7 @@ import { teachingPackageStageGuardFence } from '@/lib/server/teaching-package/st
 import { WHITEBOARD_EPISODE_LEARNER_REFUSAL } from '@/lib/server/teaching-package/learner-quiz-delivery';
 import type {
   LearnerCheckpoint,
+  LearnerNativeSentenceCheckpoint,
   LearnerNativeStepCheckpoint,
   LearnerSceneCheckpoint,
 } from '@/lib/server/tutor/kafuo-integration-client';
@@ -82,7 +84,10 @@ const kafuo = vi.hoisted(() => ({
   released: false,
   releaseReads: 0,
   checkpoint: null as LearnerSceneCheckpoint | null,
-  nativeStepCheckpoint: null as LearnerNativeStepCheckpoint | null,
+  nativeStepCheckpoint: null as
+    | LearnerNativeStepCheckpoint
+    | LearnerNativeSentenceCheckpoint
+    | null,
   checkpointReads: [] as Array<{
     kind: LearnerCheckpoint['kind'];
     stageId: string;
@@ -90,6 +95,16 @@ const kafuo = vi.hoisted(() => ({
   }>,
 }));
 const faults = vi.hoisted(() => ({ versionRead: false, retainedRun: false }));
+
+vi.mock('@/lib/server/classroom-storage', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/server/classroom-storage')>();
+  return {
+    ...actual,
+    get CLASSROOMS_DIR() {
+      return process.env.OPENMAIC_CLASSROOMS_DIR ?? actual.CLASSROOMS_DIR;
+    },
+  };
+});
 
 vi.mock('@/lib/server/tutor/kafuo-integration-client', async (importOriginal) => {
   const actual =
@@ -849,6 +864,693 @@ describe('WB-DL01 signed Staff Preview scene checkpoint projection', () => {
     return GET(request, { params: Promise.resolve({ classroomId: classroomId!, path }) });
   }
 
+  it.each(['WB-AS01', 'WB-WG02'])('%s projects only the authorized same-step hold and narration', async (feature) => {
+    const mediaRoot = await realpath(await mkdtemp(join(tmpdir(), 'as01-sentence-prefix-')));
+    try {
+      vi.stubEnv('OPENMAIC_CLASSROOMS_DIR', mediaRoot);
+      vi.stubEnv(gate, 'true');
+      const widget = feature === 'WB-WG02';
+      const prompt = widget ? 'احسب ٣ - ١' : 'احسب ٣ + ٤';
+      const releasedText = 'WG02_HELD_TRANSFORM_RESULT';
+      const before = measuredStepRun('as01-before-activity', firstSentence);
+      const after = measuredStepRun('as01-after-activity', laterSentence);
+      const { cookie, caps, current, stageRevision } = await nativeFixture(
+        undefined,
+        true,
+        (scene) => {
+          const [step, tail] = scene.content.program.steps;
+          scene.content.program.steps = [
+            {
+              ...step!,
+              title: 'DL01_UNAUTHORIZED_NEXT_TITLE',
+              say: [firstSentence.text, laterSentence.text].join(' '),
+              sentences: [firstSentence, laterSentence],
+              ops: widget ? [
+                step!.ops[1]!,
+                {
+                  op: 'widget', id: 'demand', kind: 'supply-demand',
+                  params: { demandShift: 0, interactive: 'curves' },
+                  expect: { price: 'same', quantity: 'same' },
+                },
+                step!.ops[0]!,
+                tail!.ops[0]!,
+                { op: 'transform', target: 'ink-current', kind: 'equivalence', text: releasedText },
+              ] : [step!.ops[0]!, tail!.ops[0]!],
+            },
+          ];
+          scene.actions = [
+            before.action,
+            {
+              id: 'prove-addition',
+              type: 'activity',
+              pattern: 'independent_application',
+              prompt,
+              inputType: 'numeric',
+              evaluation: 'deterministic',
+              key: { kind: 'numeric', value: widget ? '2' : '7' },
+              authority: { source: 'calculation' },
+              help: { explanation: 'AS01_HELD_EXPLANATION' },
+              ...(widget && { whiteboardWidgetInput: { stepId: 'step-current', widgetId: 'demand' } }),
+            },
+            after.action,
+          ];
+        },
+        widget,
+      );
+      const directory = join(mediaRoot, target.stageId, 'audio');
+      await mkdir(directory, { recursive: true });
+      await writeFile(join(directory, before.fileName), fixtureWav(before.durationMs, 71));
+      await writeFile(join(directory, after.fileName), fixtureWav(after.durationMs, 193));
+      const base = await acceptNarrationStep(current, stageRevision, 'step-current');
+      const proof: LearnerNativeSentenceCheckpoint = {
+        ...base,
+        kind: 'native-step-v2',
+        nativeEpisode: {
+          ...base.nativeEpisode,
+          lastVisibleSentenceId: firstSentence.id,
+          activeHoldActionId: 'prove-addition',
+          cursorVersion: 2,
+        },
+      };
+      kafuo.nativeStepCheckpoint = proof;
+      const read = (capabilities = `${caps},${WHITEBOARD_SENTENCE_HOLD_CAPABILITY}`, query = '') =>
+        readScene(target, current.id + query, cookie, capabilities);
+      const response = await read();
+      expect(response.status).toBe(200);
+      const limited = await response.json();
+      expect(limited.content.narration).toMatchObject({
+        stepId: 'step-current',
+        lastVisibleSentenceId: firstSentence.id,
+        activeHold: { kind: 'activity', action: { id: 'prove-addition', prompt } },
+        sentences: [{ sentenceId: firstSentence.id }],
+      });
+      expect(JSON.stringify(limited)).not.toMatch(/DL01_UNAUTHORIZED|AS01_HELD_EXPLANATION|"key"/);
+      const oldUrl = limited.content.narration.audioUrl;
+      expect((await fetchNarration(oldUrl, cookie)).status).toBe(206);
+      expect((await fetchNarration(after.audioUrl, cookie)).status).toBe(404);
+      expect(JSON.stringify(await (await read(caps)).json())).not.toContain(laterSentence.text);
+
+      if (widget) {
+        const { program, narration } = limited.content;
+        expect(program.steps[0].ops).toEqual([
+          expect.objectContaining({ op: 'widget', id: 'demand', kind: 'supply-demand' }),
+          expect.objectContaining({ op: 'write', id: 'ink-current' }),
+        ]);
+        expect(narration.activeHold.widgetInput).toEqual({
+          stepId: 'step-current', widgetId: 'demand', opIndex: 0,
+        });
+        expect(JSON.stringify(limited)).not.toMatch(/"expect"|"authority"|WG02_HELD_TRANSFORM_RESULT/);
+        expect((await read(undefined, '?whiteboardState=1')).status).toBe(404);
+        expect((await read(undefined, '?whiteboardPdf=1')).status).toBe(404);
+
+        // A released activity no longer grants a widget input at the same viewing cursor.
+        kafuo.nativeStepCheckpoint = {
+          ...proof,
+          nativeEpisode: { ...proof.nativeEpisode, activeHoldActionId: null },
+        };
+        const cleared = await (await read()).json();
+        expect(cleared.content.narration).not.toHaveProperty('activeHold');
+        expect(cleared.content.program.steps[0].sentences).toEqual([firstSentence]);
+        expect((await read(undefined, '?whiteboardState=1')).status).toBe(404);
+      }
+
+      kafuo.nativeStepCheckpoint = {
+        ...proof,
+        nativeEpisode: {
+          ...proof.nativeEpisode,
+          lastVisibleSentenceId: laterSentence.id,
+          activeHoldActionId: null,
+          cursorVersion: 3,
+        },
+      };
+      const resumed = await (await read()).json();
+      expect(resumed.content.program.steps[0].sentences).toEqual([firstSentence, laterSentence]);
+      expect(resumed.content.narration).toMatchObject({
+        stepId: 'step-current',
+        lastVisibleSentenceId: laterSentence.id,
+        sentences: [{ sentenceId: laterSentence.id }],
+        timeline: {
+          entries: [
+            { sentenceId: firstSentence.id, startMs: 0, endMs: 0 },
+            ...(widget ? [{ sentenceId: firstSentence.id, startMs: 0, endMs: 0 }] : []),
+            { sentenceId: laterSentence.id },
+            ...(widget ? [{ sentenceId: laterSentence.id }] : []),
+          ],
+        },
+      });
+      expect(resumed.content.narration).not.toHaveProperty('activeHold');
+      expect((await fetchNarration(resumed.content.narration.audioUrl, cookie)).status).toBe(206);
+      expect((await fetchNarration(oldUrl, cookie)).status).toBe(404);
+      if (widget) {
+        expect(JSON.stringify(resumed)).toContain(releasedText);
+        const state = await read(undefined, '?whiteboardState=1');
+        expect(state.status).toBe(200);
+        const exported = await state.json();
+        expect(exported.objects).toContainEqual(expect.objectContaining({ id: 'ink-current', text: releasedText }));
+        expect(JSON.stringify(exported)).not.toMatch(/demandShift|widgetInput|"widgets"/);
+      }
+    } finally {
+      await rm(mediaRoot, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['plain', 'raster', 'widget'])('WB-CM06 serves one reviewed completed still under the same signed prefix only (%s)', async (kind) => {
+    const hasRaster = kind === 'raster';
+    const widget = kind === 'widget';
+    const mediaRoot = await realpath(await mkdtemp(join(tmpdir(), 'cm06-fallback-')));
+    try {
+      vi.stubEnv('OPENMAIC_CLASSROOMS_DIR', mediaRoot);
+      vi.stubEnv('ACCESS_CODE', '');
+      vi.stubEnv(gate, 'true');
+      const {
+        readReviewRenditionCapture,
+        saveWhiteboardRenderedEvidence,
+        whiteboardEvidenceInput,
+        whiteboardEvidenceRuntimeHash,
+      } = await import('@/lib/server/teaching-package/whiteboard-episode/rendered-evidence');
+      const { writeNarrationAudio } = await import('@/lib/server/speech/narration-audio-store');
+      const { whiteboardDerivedRenditionDigest } =
+        await import('@/lib/server/teaching-package/whiteboard-episode/derived-rendition');
+      const { whiteboardEvidenceDeliveryDigest } =
+        await import('@/lib/whiteboard/whiteboard-evidence-capture');
+      const { whiteboardRuntimeMessage } =
+        await import('@/packages/@openmaic/whiteboard-runtime/src/host-protocol');
+      const { claimReview, finishReview, insertQueuedReview } =
+        await import('@/lib/server/teaching-package/package-review-store');
+      const { reviewBaselineOf } =
+        await import('@/lib/server/teaching-package/package-review-input');
+      const { loadWhiteboardAcademicReviewSnapshot } =
+        await import('@/lib/server/teaching-package/package-review');
+      const { handlePersistenceRequest } = await import('@/app/api/persistence/[...path]/route');
+      const { default: sharp } = await import('sharp');
+      const sourceImage = hasRaster ? await sharp({create: {
+        width: 16, height: 16, channels: 3, background: '#484',
+      }}).png().toBuffer() : null;
+      const sourceDigest = sourceImage ? createHash('sha256').update(sourceImage).digest('hex') : '';
+      const sourceFile = `src_1_${sourceDigest.slice(0, 8)}.png`;
+      const sourcePath = `/api/classroom-media/${target.stageId}/media/${sourceFile}`;
+      const sourceRef = 'src-1';
+      const raster = sourceImage && { ref: sourceRef, mime: 'image/png' as const, sha256: sourceDigest, base64: sourceImage.toString('base64') };
+      const setRasterVerdict = async (verdict: 'approved' | 'unresolved') => {
+        const { getVerdictStore } = await import('@/lib/server/visual-compliance');
+        const { resolveMoeBrandProfile } = await import('@/lib/server/visual-compliance/brand-profile');
+        const verdicts = await getVerdictStore();
+        await verdicts.put({profileId: resolveMoeBrandProfile().id, checksum: sourceDigest,
+          verdict, reasons: [], method: 'operator', screenedAt: 1});
+      };
+      const holdSentence = { id: 'cm06-held-sentence', text: 'Answer after the activity.' };
+      const run = measuredStepRun('cm06-allowed-run', firstSentence, laterSentence);
+      const held = measuredStepRun('cm06-held-run', holdSentence);
+      const steps = [firstSentence, laterSentence, holdSentence].map((sentence, index) => ({
+        id: `cm06-step-${index}`,
+        title: sentence.text,
+        say: sentence.text,
+        sentences: [sentence],
+        ops: [
+          ...(hasRaster && index === 1 ? [{op: 'image' as const, id: 'cm06-raster', src: sourcePath,
+            x: 20, y: 150, w: 200, h: 200}] : []),
+          ...(widget && index === 1 ? [{
+            op: 'widget' as const, id: 'cm06-demand', kind: 'supply-demand' as const,
+            params: { show: ['axes', 'demand', 'supply'], demandShift: 0, interactive: 'curves' },
+            expect: { price: 'same', quantity: 'same' },
+          }] : []),
+          {
+            op: 'write' as const,
+            id: `cm06-ink-${index}`,
+            text: sentence.text,
+            x: 30,
+            y: 50 + index * 50,
+          },
+        ],
+      }));
+      const current: Extract<AppScene, { type: 'whiteboard-episode' }> = {
+        ...makeSlideScene('cm06-board', target.stageId, 0, 'Reviewed fallback'),
+        outlineId: 'cm06-board',
+        type: 'whiteboard-episode',
+        ...(hasRaster && { sourceContentUnitIds: ['u-source'] }),
+        actions: [
+          run.action,
+          widget ? {
+            id: 'hold', type: 'activity', pattern: 'independent_application',
+            prompt: 'احسب ٣ - ١', inputType: 'numeric', evaluation: 'deterministic',
+            key: { kind: 'numeric', value: '2' }, authority: { source: 'calculation' },
+            whiteboardWidgetInput: { stepId: steps[1]!.id, widgetId: 'cm06-demand' },
+          } : { id: 'hold', type: 'pause', purpose: 'observation', resume: 'auto', durationMs: 1000 },
+          held.action,
+        ],
+        content: {
+          type: 'whiteboard-episode',
+          formatVersion: 1,
+          program: { episodeId: 'cm06-board', title: 'Reviewed fallback', lang: 'ar', steps },
+        },
+      };
+      const aggregate = {
+        tenantId: target.tenantId,
+        learningItem: { type: 'lesson' as const, id: 'dl01' },
+      };
+      const teachingModel = { key: 'g5', version: 'g5.v16' } as const;
+      const store = createOwnerBoundDocumentStore<AppScene, AppStage>({
+        pool: pool as never,
+        ownerId: TEACHING_PACKAGE_STAGE_OWNER,
+        validateScene: validateAppScene,
+        validateStage: validateAppStage,
+      });
+      const outline = {
+        requirement: 'Approved source figure', generationComplete: true,
+        createdAt: 1, updatedAt: 1,
+        outlines: [{ id: current.id, type: 'whiteboard-episode', order: 0,
+          title: current.title, description: 'Approved source figure', keyPoints: [],
+          sourceContentUnitIds: ['u-source'], sourceFigureIds: [sourceRef] }],
+        sourceVisuals: [{ id: sourceRef, servingPath: sourcePath, sha256: sourceDigest,
+          mimeType: 'image/png', pageNumber: 1, contentResourceId: 'source-book',
+          contentRevisionId: 'book-revision-1', sourceContentUnitIds: ['u-source'] }],
+      };
+      const document = makeDocument(target.stageId, current.title, [current],
+        hasRaster ? outline as unknown as AppDocumentOutline : undefined);
+      await store.saveDocument({
+        ...document,
+        stage: { ...document.stage, teachingMode: 'whiteboard' },
+      });
+      await insertVersion(pool as never, {
+        id: target.versionId,
+        aggregate,
+        version: 1,
+        status: 'draft',
+        currentStageId: target.stageId,
+        teachingMode: 'whiteboard',
+        teachingModel,
+        now: 1,
+      });
+      for (const track of [run, held])
+        await writeNarrationAudio({
+          rootDir: mediaRoot,
+          stageId: target.stageId,
+          actionId: track.action.id,
+          fingerprint: track.fingerprint,
+          format: 'wav',
+          bytes: fixtureWav(track.durationMs, 1000),
+        });
+      const before = await readStageFreshnessManifest(target.stageId, pool as never);
+      const runtime = await whiteboardEvidenceRuntimeHash([current]);
+      const inputs = whiteboardEvidenceInput(target.stageId, current.id, [current], runtime)!;
+      let authorDelivery = inputs.delivery;
+      if (sourceImage) {
+        const directory = join(mediaRoot, target.stageId, 'media');
+        await mkdir(directory, { recursive: true });
+        await writeFile(join(directory, sourceFile), sourceImage);
+        await setRasterVerdict('approved');
+        const preview = await readScene(target, `${current.id}?whiteboardAuthorPreview=1&revision=${before.rev}`,
+          grantCookie(mintAuthoringGrant(target, { purpose: 'edit' })));
+        expect(preview.status).toBe(200);
+        expect(preview.headers.get('cache-control')).toBe('private, no-store');
+        const payload = await preview.json();
+        expect(payload.rasters).toEqual([raster]);
+        expect(payload.scene.content.program.steps[1].ops[0].src).toBe(sourceRef);
+        expect(JSON.stringify(payload)).not.toContain(sourcePath);
+        authorDelivery = [{ episodeId: current.id, program: payload.scene.content.program, rasters: payload.rasters }];
+      }
+      const rendition = await Promise.all(
+        steps.map(async ({ id }, index) => ({
+          stepId: id,
+          boardHeight: 900,
+          bands: [
+            {
+              top: 0,
+              width: 1600,
+              height: 900,
+              pngBase64: (
+                await sharp({
+                  create: {
+                    width: 1600,
+                    height: 900,
+                    channels: 3,
+                    background: ['#eee', '#484', '#f33'][index]!,
+                  },
+                })
+                  .png()
+                  .toBuffer()
+              ).toString('base64'),
+            },
+          ],
+        })),
+      );
+      const saved = await saveWhiteboardRenderedEvidence(
+        pool as never,
+        {
+          ...target,
+          purpose: 'edit',
+          capability: 'write',
+        },
+        current.id,
+        {
+          stageRev: before.rev,
+          sceneRev: before.scenes[0]!.rev,
+          runtimeSha256: runtime,
+          deliveryDigest: await whiteboardEvidenceDeliveryDigest(authorDelivery),
+          evidence: whiteboardRuntimeMessage('evidence', {
+            requestId: 'cm06-fixture',
+            episodeId: current.id,
+            boxes: [],
+            lint: { hard: [], soft: [] },
+            snapshots: steps.map(({ id }, index) => ({
+              stepId: id,
+              state: {
+                script: current.id,
+                episodeId: current.id,
+                stepId: id,
+                atStep: index + 1,
+                midStep: false,
+                student_events: [],
+                objects: [],
+              },
+            })),
+          }),
+          rendition,
+        },
+      );
+      const snapshot = (await loadWhiteboardAcademicReviewSnapshot(pool as never, target.stageId))!;
+      const manifest = snapshot.scenes[0]!.visualValidation!.whiteboardEpisode!.rendition!;
+      if (hasRaster) {
+        expect(manifest.scope.rasterStepDigests).toHaveLength(steps.length);
+        expect(await readReviewRenditionCapture(pool as never, manifest, snapshot.scenes)).toEqual(rendition);
+      }
+      const reviewBaseline = reviewBaselineOf(snapshot.scenes, snapshot.context);
+      const reviewId = await insertQueuedReview(pool as never, {
+        id: 'cm06-reviewed',
+        aggregate,
+        versionId: target.versionId,
+        attemptId: 'cm06-review-attempt',
+        stageId: target.stageId,
+        subjectCode: null,
+        now: 1,
+      });
+      await claimReview(pool as never, reviewId, { workerId: 'fixture', now: 2, leaseMs: 1000 });
+      await finishReview(
+        pool as never,
+        reviewId,
+        'fixture',
+        {
+          status: 'passed',
+          reviewedStageRev: saved.stageRev,
+          reviewedStageDigest: reviewBaseline.digest,
+          reviewBaseline: {
+            ...reviewBaseline,
+            renditionDigests: [whiteboardDerivedRenditionDigest(manifest)!],
+          },
+        },
+        3,
+      );
+      await pool.query(
+        `UPDATE teaching_package_versions SET status = 'approved', submitted_stage_rev = $2 WHERE id = $1`,
+        [target.versionId, saved.stageRev],
+      );
+      configureIntegration();
+      kafuo.checkpoint = {
+        kind: 'scene-v1',
+        stageId: target.stageId,
+        versionId: target.versionId,
+        currentSceneId: current.id,
+        previousSceneIds: [],
+      };
+      const staff = grantCookie(
+        mintStaffPreviewGrant(target, { learnerRef: 'signed-staff-learning-session' }),
+      );
+      const caps = [WHITEBOARD_EPISODE_CAPABILITY, whiteboardRuntimeCapability(runtime),
+        ...(widget ? [WHITEBOARD_SENTENCE_HOLD_CAPABILITY] : [])].join(',');
+      const authorize = async (index: number, rev = saved.stageRev) => {
+        const base = await acceptNarrationStep(current, rev, steps[index]!.id);
+        if (widget) kafuo.nativeStepCheckpoint = {
+          ...base, kind: 'native-step-v2', nativeEpisode: {
+            ...base.nativeEpisode,
+            lastVisibleSentenceId: steps[index]!.sentences[0]!.id,
+            activeHoldActionId: index === 1 ? 'hold' : null,
+            cursorVersion: index + 1,
+          },
+        };
+      };
+      const still = (audioUrl: string, sentenceId: string, cookie = staff) =>
+        handlePersistenceRequest(
+          new Request(
+            `http://localhost/api/persistence/documents/${target.stageId}/scenes/${current.id}?whiteboardFallback=1`,
+            {
+              headers: {
+                cookie,
+                'x-kafuo-client-capabilities': caps,
+                'x-kafuo-whiteboard-completion': JSON.stringify({ audioUrl, sentenceId }),
+              },
+            },
+          ),
+          { poolFactory: () => pool as never },
+        );
+      await authorize(0);
+      const first = await (await readScene(target, current.id, staff, caps)).json();
+      const firstAudio = first.content.narration.audioUrl;
+      const initial = await still(firstAudio, firstSentence.id);
+      expect(initial.status).toBe(200);
+      expect(initial.headers.get('cache-control')).toBe('private, no-store');
+      expect(await initial.json()).toEqual(rendition[0]);
+      expect((await still(firstAudio, laterSentence.id)).status).toBe(404);
+      const another = grantCookie(
+        mintStaffPreviewGrant(target, { learnerRef: 'other-staff-learning-session' }),
+      );
+      expect((await still(firstAudio, firstSentence.id, another)).status).toBe(404);
+
+      await authorize(1);
+      const afterAdvance = await still(firstAudio, firstSentence.id);
+      expect(afterAdvance.status).toBe(200);
+      expect(await afterAdvance.json()).toEqual(rendition[0]);
+      expect((await fetchNarration(firstAudio, staff)).status).toBe(404);
+      if (hasRaster) {
+        const second = await (await readScene(target, current.id, staff, caps)).json();
+        const secondAudio = second.content.narration.audioUrl;
+        expect(second.content.rasters).toEqual([raster]);
+        expect(await (await still(secondAudio, laterSentence.id)).json()).toEqual(rendition[1]);
+        await setRasterVerdict('unresolved');
+        expect(await readReviewRenditionCapture(pool as never, manifest, snapshot.scenes)).toBeNull();
+        expect((await still(secondAudio, laterSentence.id)).status).toBe(404);
+        expect(await (await still(firstAudio, firstSentence.id)).json()).toEqual(rendition[0]);
+      }
+      if (widget) {
+        const second = await (await readScene(target, current.id, staff, caps)).json();
+        const { audioUrl, activeHold } = second.content.narration;
+        expect(activeHold.widgetInput).toEqual({ stepId: steps[1]!.id, widgetId: 'cm06-demand', opIndex: 0 });
+        expect(second.content.program.steps).toHaveLength(2);
+        expect(JSON.stringify(second)).not.toMatch(/Answer after the activity|"expect"|"key"/);
+        expect(await (await still(audioUrl, laterSentence.id)).json()).toEqual(rendition[1]);
+        expect((await still(audioUrl, holdSentence.id)).status).toBe(404);
+        expect((await fetchNarration(held.audioUrl, staff)).status).toBe(404);
+      } else {
+        const heldProof = await acceptNarrationStep(current, saved.stageRev, steps[2]!.id);
+        expect((await still(firstAudio, firstSentence.id)).status).toBe(200);
+        const { readEditorGrant } = await import('@/lib/server/teaching-package/editor-grant');
+        const { signNativeStepAudio } =
+          await import('@/lib/server/teaching-package/whiteboard-episode/step-narration');
+        const heldAudio = signNativeStepAudio(
+          readEditorGrant(new Headers({ cookie: staff }), target.stageId)!,
+          {
+            sceneId: current.id,
+            stepId: steps[2]!.id,
+            stageRevision: saved.stageRev,
+            programDigest: heldProof.nativeEpisode.programDigest,
+          },
+          held.fileName,
+        );
+        expect(heldAudio).toBeTruthy();
+        expect((await still(heldAudio!, holdSentence.id)).status).toBe(404);
+      }
+
+      await authorize(1, saved.stageRev + 1);
+      expect((await still(firstAudio, firstSentence.id)).status).toBe(404);
+      await authorize(1);
+      await pool.query(
+        `UPDATE teaching_package_reviews SET review_baseline = review_baseline - 'renditionDigests' WHERE id = $1`,
+        [reviewId],
+      );
+      expect((await still(firstAudio, firstSentence.id)).status).toBe(404);
+    } finally {
+      await rm(mediaRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('WB-RT05 previews a measured saved draft only with its current author write grant', async () => {
+    const mediaRoot = await realpath(await mkdtemp(join(tmpdir(), 'rt05-author-preview-')));
+    try {
+      vi.stubEnv('OPENMAIC_CLASSROOMS_DIR', mediaRoot);
+      vi.stubEnv('ACCESS_CODE', '');
+      const recorded = measuredStepRun('author-preview-run', firstSentence, laterSentence);
+      const scene: Extract<AppScene, { type: 'whiteboard-episode' }> = {
+        ...makeSlideScene('author-board', target.stageId, 0, 'السبورة'),
+        outlineId: 'author-board',
+        type: 'whiteboard-episode',
+        actions: [recorded.action],
+        content: {
+          type: 'whiteboard-episode',
+          formatVersion: 1,
+          program: {
+            episodeId: 'author-board',
+            title: 'السبورة',
+            lang: 'ar',
+            steps: [firstSentence, laterSentence].map(({ id, text }, index) => ({
+              id: `author-step-${index}`,
+              title: text,
+              say: text,
+              sentences: [{ id, text }],
+              ops: [{ op: 'write', id: `author-ink-${index}`, text, x: 20, y: 40 }],
+            })),
+          },
+        },
+      };
+      const store = createOwnerBoundDocumentStore<AppScene, AppStage>({
+        pool: pool as never,
+        ownerId: TEACHING_PACKAGE_STAGE_OWNER,
+        validateScene: validateAppScene,
+        validateStage: validateAppStage,
+        mutationFence: teachingPackageStageGuardFence(),
+      });
+      const draft = makeDocument(target.stageId, 'Author saved draft', [scene]);
+      await store.saveDocument({ ...draft, stage: { ...draft.stage, teachingMode: 'whiteboard' } });
+      await insertVersion(pool as never, {
+        id: target.versionId,
+        aggregate: { tenantId: target.tenantId, learningItem: { type: 'lesson', id: 'rt05' } },
+        version: 1,
+        status: 'draft',
+        currentStageId: target.stageId,
+        teachingMode: 'whiteboard',
+        teachingModel: { key: 'g5', version: 'g5.v16' },
+        now: 1,
+      });
+      const { rev } = await readStageFreshnessManifest(target.stageId, pool as never);
+      const author = grantCookie(mintAuthoringGrant(target, { purpose: 'edit' }));
+      const url = `${scene.id}?whiteboardAuthorPreview=1&revision=${rev}`;
+      const assertUnavailable = async (sceneUrl: string, cookie: string) => {
+        const response = await readScene(target, sceneUrl, cookie);
+        expect(response.status).toBe(404);
+        expect(response.headers.get('cache-control')).toBe('private, no-store');
+        expect(await response.text()).toBe('');
+      };
+
+      await assertUnavailable(url, author); // A timing map alone can't play missing audio.
+      const { writeNarrationAudio } = await import('@/lib/server/speech/narration-audio-store');
+      const bytes = fixtureWav(recorded.durationMs, 1000);
+      await writeNarrationAudio({
+        rootDir: mediaRoot,
+        stageId: target.stageId,
+        actionId: recorded.action.id,
+        fingerprint: recorded.fingerprint,
+        format: 'wav',
+        bytes,
+      });
+
+      const response = await readScene(target, url, author);
+      expect(response.status).toBe(200);
+      expect(response.headers.get('cache-control')).toBe('private, no-store');
+      const json = await response.json();
+      expect(json).toMatchObject({
+        scene: { id: scene.id, stageId: scene.stageId, actions: [] },
+        artifact: { html: expect.any(String), sha256: expect.stringMatching(/^[a-f0-9]{64}$/) },
+        teachingModel: { key: 'g5', version: 'g5.v16' },
+        run: {
+          audioId: recorded.audioUrl,
+          canFinish: true,
+          windows: [
+            { sentenceId: firstSentence.id, startMs: 0, endMs: sentenceDurationMs },
+            {
+              sentenceId: laterSentence.id,
+              startMs: sentenceDurationMs,
+              endMs: recorded.durationMs,
+            },
+          ],
+        },
+        predecessors: [],
+      });
+      expect((await fetchNarration(recorded.audioUrl, author)).status).toBe(206);
+      expect((await fetchNarration(recorded.audioUrl, '')).status).toBe(404);
+      await assertUnavailable(url, '');
+      await assertUnavailable(url, grantCookie(mintAuthoringGrant(target)));
+      await assertUnavailable(url, grantCookie(mintStaffPreviewGrant(target)));
+      await assertUnavailable(
+        url,
+        grantCookie(mintAuthoringGrant({ ...target, tenantId: 'other' }, { purpose: 'edit' })),
+      );
+      await assertUnavailable(`${scene.id}?whiteboardAuthorPreview=1&revision=${rev + 1}`, author);
+      const assertUnsupported = async (unsupported: typeof scene) => {
+        await store.putScene(target.stageId, unsupported);
+        const fresh = await readStageFreshnessManifest(target.stageId, pool as never);
+        await assertUnavailable(
+          `${scene.id}?whiteboardAuthorPreview=1&revision=${fresh.rev}`,
+          author,
+        );
+      };
+      const firstRun = measuredStepRun('author-observe', firstSentence);
+      const secondRun = measuredStepRun('author-explain', laterSentence);
+      const hold = {
+        id: 'observe',
+        type: 'pause',
+        purpose: 'observation',
+        resume: 'auto',
+        durationMs: 1000,
+      } as const;
+      await store.putScene(target.stageId, {
+        ...scene,
+        actions: [firstRun.action, hold, secondRun.action],
+      });
+      const held = await readStageFreshnessManifest(target.stageId, pool as never);
+      const heldUrl = `${scene.id}?whiteboardAuthorPreview=1&revision=${held.rev}`;
+      for (const clip of [firstRun, secondRun])
+        await writeNarrationAudio({
+          rootDir: mediaRoot,
+          stageId: target.stageId,
+          actionId: clip.action.id,
+          fingerprint: clip.fingerprint,
+          format: 'wav',
+          bytes: fixtureWav(clip.durationMs, 1000),
+        });
+      const authorRun = await readScene(target, heldUrl, author);
+      expect(authorRun.status).toBe(200);
+      const plan = await authorRun.json();
+      expect(plan).toMatchObject({
+        run: { audioId: firstRun.audioUrl, startSentenceId: firstSentence.id, canFinish: false },
+        participation: {
+          speechActionIds: [firstRun.action.id, secondRun.action.id],
+          actions: [hold],
+          timeline: { participation: [{ kind: 'pause', actionId: hold.id, runBoundary: 1 }] },
+        },
+      });
+      expect(JSON.stringify(plan)).not.toContain(secondRun.audioUrl);
+      const next = await readScene(target, `${heldUrl}&run=1`, author);
+      expect(next.status).toBe(200);
+      expect(await next.json()).toMatchObject({
+        runIndex: 1,
+        speechActionId: secondRun.action.id,
+        run: { audioId: secondRun.audioUrl, startSentenceId: laterSentence.id, canFinish: false },
+      });
+      await assertUnavailable(`${heldUrl}&run=1`, grantCookie(mintStaffPreviewGrant(target)));
+      await assertUnavailable(`${heldUrl}&run=2`, author);
+      const picture = structuredClone(scene);
+      picture.content.program.steps[0]!.ops.push({
+        op: 'image',
+        id: 'protected-book-image',
+        src: 'fixture-image',
+        x: 20,
+        y: 80,
+        w: 100,
+        h: 60,
+      });
+      await assertUnsupported(picture);
+      await store.putScene(target.stageId, scene);
+      const restored = await readStageFreshnessManifest(target.stageId, pool as never);
+      await pool.query("UPDATE teaching_package_versions SET status = 'approved' WHERE id = $1", [
+        target.versionId,
+      ]);
+      await assertUnavailable(
+        `${scene.id}?whiteboardAuthorPreview=1&revision=${restored.rev}`,
+        author,
+      );
+    } finally {
+      await rm(mediaRoot, { recursive: true, force: true });
+    }
+  });
+
   it('discloses only completed scene program data on both protected GET shapes', async () => {
     const { cookie, caps, learnerRef } = await nativeFixture();
     vi.stubEnv(gate, 'true');
@@ -1188,12 +1890,73 @@ describe('WB-DL01 signed Staff Preview scene checkpoint projection', () => {
       expect(scenes[1]).toEqual(projected);
       expect(scenes[2].content).toEqual(WHITEBOARD_EPISODE_LEARNER_REFUSAL);
 
+      const { readEditorGrant } = await import('@/lib/server/teaching-package/editor-grant');
+      const { readObservedWhiteboardSentence } =
+        await import('@/lib/server/tutor/whiteboard-observed-sentence');
+      const grant = readEditorGrant(new Headers({ cookie }), target.stageId)!;
+      const observed = { audioUrl, sentenceId: firstSentence.id };
+      const scope = {
+        tenantId: grant.tenantId,
+        studentRef: grant.student!.studentRef,
+        versionId: grant.versionId,
+        learningItemId: 'signed-fixture',
+        learningItemType: 'lesson' as const,
+      };
+      expect(
+        await readObservedWhiteboardSentence(observed, current, stageRevision, grant, scope),
+      ).toBe(firstSentence.text);
+      const { readVersion } = await import('@/lib/persistence/teaching-package');
+      const version = await readVersion(pool as never, grant.versionId, {
+        tenantId: grant.tenantId,
+      });
+      const { readLegacyHelpSlide } = await import('@/lib/server/tutor/legacy-help-service');
+      const help = {
+        tenantId: grant.tenantId,
+        studentRef: grant.student!.studentRef,
+        academic: grant.student!.academic,
+        subject: grant.student!.subject,
+        lesson: {
+          learningItemType: version!.learningItem.type,
+          learningItemId: version!.learningItem.id,
+          title: 'Arabic Whiteboard',
+        },
+        helpScope: {
+          kind: 'help_card' as const,
+          label: null,
+          cardKey: current.id,
+          stepNumber: null,
+          intent: null,
+          slide: { versionId: grant.versionId, sceneId: current.id },
+          intentHint: null,
+          question: null,
+          whiteboardObservation: { ...observed, learnerRef: grant.learnerRef! },
+        },
+      };
+      expect(await readLegacyHelpSlide(help, pool as never)).toEqual({
+        sceneTitle: '',
+        sceneText: firstSentence.text,
+        observedWhiteboard: true,
+      });
+      expect(
+        await readObservedWhiteboardSentence(
+          { ...observed, sentenceId: laterSentence.id },
+          current,
+          stageRevision,
+          grant,
+          scope,
+        ),
+      ).toBeNull();
+
       await acceptNarrationStep(current, stageRevision, 'step-current-next');
       const clipped = await (await readScene(target, 'current', cookie, caps)).json();
       expect(clipped.content.program.steps.map(({ id }: { id: string }) => id)).toEqual([
         'step-current',
       ]);
       expect(clipped.content).not.toHaveProperty('narration');
+      expect(
+        await readObservedWhiteboardSentence(observed, current, stageRevision, grant, scope),
+      ).toBeNull();
+      expect(await readLegacyHelpSlide(help, pool as never)).toMatchObject({ unreadable: true });
       kafuo.nativeStepCheckpoint = proof;
 
       const playback = await fetchNarration(audioUrl, cookie);

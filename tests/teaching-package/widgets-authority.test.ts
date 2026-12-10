@@ -13,6 +13,13 @@ import {
   type VisibleWidgetActivity,
   type WidgetActivityScope,
 } from '@/packages/@openmaic/whiteboard-runtime/src/widgets/authority-bridge';
+import {
+  persistableActivityState,
+  reduceActivity,
+  restoreActivityState,
+  startActivity,
+} from '@/lib/interaction/activity-runtime';
+import { createWhiteboardWidgetDraftInput } from '@/lib/playback/whiteboard-widget-draft';
 
 const scope: WidgetActivityScope = {
   stageId: 'stage-preview',
@@ -97,6 +104,66 @@ function fixture() {
 }
 
 describe('widget activity candidate through the existing grader', () => {
+  it('restores the journal draft only for the same attempt in a fresh verified frame', () => {
+    let current: VisibleWidgetActivity = { scope, deliveryRef: {}, visible: true };
+    let rendered: number | null = null;
+    const bind = () =>
+      createWhiteboardWidgetDraftInput(
+        current,
+        () => current,
+        (value) => {
+          rendered = value;
+        },
+      );
+    let draft = startActivity(action, 0);
+    const input = bind();
+    const unsubscribe = input.subscribe(({ response, snapshot }) => {
+      draft = reduceActivity(draft, { type: 'edit', draft: response, widgetDraft: snapshot });
+    });
+    input.receive(drag(2), {});
+    expect(draft.draft).toBe('');
+    input.receive(drag(2), current.deliveryRef);
+    expect(draft).toMatchObject({ draft: '2', response: null, phase: 'answering' });
+    expect(input.fromNumeric('٢')).toEqual({ response: '2', snapshot: draft.widgetDraft });
+    expect(input.fromNumeric('٢ متر')).toBeNull();
+    expect(input.fromNumeric('4')).toBeNull();
+    expect(input.fromNumeric('1,2')).toBeNull();
+    const saved = JSON.parse(JSON.stringify(persistableActivityState(draft, 120)));
+    const restored = restoreActivityState(saved, action.id)!;
+    unsubscribe();
+
+    current = { ...current, visible: false };
+    expect(input.preservesDraft(restored.widgetDraft)).toBe(true);
+    expect(input.matches(restored.widgetDraft)).toBe(false);
+    expect(input.fromNumeric('1')).toBeNull();
+    input.restore(restored.widgetDraft);
+    expect(rendered).toBeNull();
+
+    current = { ...current, deliveryRef: {}, visible: true };
+    const reloaded = bind();
+    input.restore(restored.widgetDraft);
+    expect(rendered).toBeNull();
+    reloaded.restore(restored.widgetDraft);
+    expect(rendered).toBe(2);
+    rendered = null;
+    reloaded.onPainted();
+    expect(rendered).toBe(2);
+    expect(grade(restored.draft).result.status).toBe('incorrect');
+
+    for (const changed of [
+      { attemptRef: 'another-attempt' },
+      { widgetInstanceRef: 'new-revision' },
+    ]) {
+      rendered = null;
+      current = { ...current, scope: { ...scope, ...changed }, deliveryRef: {} };
+      const replacement = bind();
+      replacement.restore(restored.widgetDraft);
+      expect(replacement.matches(restored.widgetDraft)).toBe(false);
+      expect(replacement.preservesDraft(restored.widgetDraft)).toBe(false);
+      expect(rendered).toBeNull();
+    }
+  });
+
   it.each([
     [1, false, 'correct'],
     [0, true, 'incorrect'],

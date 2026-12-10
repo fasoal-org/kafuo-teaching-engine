@@ -195,7 +195,12 @@ export function outlineEpisodeDiagnostics(
     'predecessorEpisodeIds',
     'sourceFigureIds',
   ] as const;
-  const episodeFields = ['teachingRole', ...listFields, 'transition'] as const;
+  const episodeFields = [
+    'teachingRole',
+    ...listFields,
+    'prerequisiteQuizOutlineIds',
+    'transition',
+  ] as const;
   const approvedFigures = sourceImages && new Map(sourceImages.map((image) => [image.id, image]));
   const idCounts = new Map<string, number>();
   if (outlines.some((outline) => outline.type === 'whiteboard-episode')) {
@@ -203,6 +208,11 @@ export function outlineEpisodeDiagnostics(
       idCounts.set(outline.id, (idCounts.get(outline.id) ?? 0) + 1);
     }
   }
+  const quizPositions = new Map(
+    outlines.flatMap((outline, index) =>
+      outline.type === 'quiz' ? [[outline.id, index] as const] : [],
+    ),
+  );
   for (const [outlineIndex, outline] of outlines.entries()) {
     const episode = outline.type === 'whiteboard-episode';
     const report = (field: string, message: string, allowedValues?: string[]) => {
@@ -266,6 +276,22 @@ export function outlineEpisodeDiagnostics(
       ) {
         report(field, `${field} must be unique`);
       }
+    }
+    const quizIds = outline.prerequisiteQuizOutlineIds;
+    if (
+      quizIds !== undefined &&
+      (!Array.isArray(quizIds) ||
+        quizIds.length > 64 ||
+        new Set(quizIds).size !== quizIds.length ||
+        quizIds.some(
+          (id) =>
+            typeof id !== 'string' ||
+            !id.trim() ||
+            idCounts.get(id) !== 1 ||
+            (quizPositions.get(id) ?? Infinity) >= outlineIndex,
+        ))
+    ) {
+      report('prerequisiteQuizOutlineIds', 'use unique stable IDs of earlier quiz outlines only');
     }
     if (approvedFigures && Array.isArray(outline.sourceFigureIds)) {
       for (const id of outline.sourceFigureIds) {

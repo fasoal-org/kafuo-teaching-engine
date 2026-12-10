@@ -306,6 +306,8 @@ export interface SceneWhiteboardRenderedEvidence {
   /** Revisions of the stored input before the evidence write advanced them. */
   captureStageRev: number;
   captureSceneRev: number;
+  /** Fingerprints only. The corresponding PNG bytes stay in private Stage storage. */
+  rendition?: import('@/lib/server/teaching-package/whiteboard-episode/derived-rendition').WhiteboardDerivedRendition;
   boxes: import('@/packages/@openmaic/whiteboard-runtime/src/host-protocol').WhiteboardMeasuredBox[];
   lint: Record<
     'hard' | 'soft',

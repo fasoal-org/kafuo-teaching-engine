@@ -12,6 +12,10 @@ import {
 import type { WhiteboardWebRuntimeArtifact } from '@/lib/playback/whiteboard-episode-bridge';
 import type { WhiteboardEvidenceReply } from '@/lib/whiteboard/whiteboard-evidence-capture';
 import {
+  observeVerifiedWhiteboardDocument,
+  readWhiteboardSentenceObservation,
+} from '@/lib/whiteboard/whiteboard-sentence-observation';
+import {
   reportWhiteboardEpisodeFailure,
   whiteboardRuntimeFailure,
   type WhiteboardEpisodeFailureCode,
@@ -23,6 +27,11 @@ export type WhiteboardRuntimeCameraMessage = Extract<
   WhiteboardRuntimeMessage,
   { kind: 'camera-cue' | 'view-painted' | 'size' }
 >;
+export type WhiteboardWidgetTransport = {
+  readonly deliveryRef: object;
+  readonly send: (message: WhiteboardHostMessage) => void;
+};
+export type WhiteboardWidgetEvent = Extract<WhiteboardRuntimeMessage, { kind: 'widget-event' }>;
 const DOCUMENT_TIMEOUT_MS = 8000;
 const RUNTIME_POLICY = [
   "default-src 'none'",
@@ -80,7 +89,11 @@ interface WhiteboardRuntimeHostProps {
   readonly onTransport: (transport: ((message: WhiteboardHostMessage) => void) | null) => void;
   readonly onLoaded: () => void;
   readonly onPainted: (sentenceId: string | null) => void;
+  readonly onObservedSentence?: (sentenceId: string | null) => void;
+  readonly onFailure?: () => void;
   readonly onCameraMessage?: (message: WhiteboardRuntimeCameraMessage) => void;
+  readonly onWidgetTransport?: (transport: WhiteboardWidgetTransport | null) => void;
+  readonly onWidgetEvent?: (message: WhiteboardWidgetEvent, deliveryRef: object) => void;
   readonly evidenceCapture?: WhiteboardRuntimeEvidenceCapture;
 }
 
@@ -124,8 +137,14 @@ export function WhiteboardRuntimeHost(props: WhiteboardRuntimeHostProps) {
     sha256: string;
     document: string;
   } | null>(null);
-  const html =
+  const observed = Boolean(props.onObservedSentence);
+  const verifiedHtml =
     verified?.html === artifactHtml && verified.sha256 === sha256 ? verified.document : null;
+  const html = useMemo(
+    () =>
+      verifiedHtml && observed ? observeVerifiedWhiteboardDocument(verifiedHtml) : verifiedHtml,
+    [observed, verifiedHtml],
+  );
   const [phase, setPhase] = useState<'loading' | 'ready' | 'failed'>('loading');
   const [frameRevision, setFrameRevision] = useState(0);
   const delivery = useMemo(() => {
@@ -176,6 +195,7 @@ export function WhiteboardRuntimeHost(props: WhiteboardRuntimeHostProps) {
     const reject = (code: 'artifact_invalid' | 'artifact_verification_timeout') => {
       if (!finishVerification()) return;
       setPhase('failed');
+      latest.current.onFailure?.();
       reportWhiteboardEpisodeFailure(code, latest.current.failureScope);
     };
     const timeout = setTimeout(() => reject('artifact_verification_timeout'), DOCUMENT_TIMEOUT_MS);
@@ -199,6 +219,11 @@ export function WhiteboardRuntimeHost(props: WhiteboardRuntimeHostProps) {
     let inFlight: PreviewDelivery | null = null;
     let attached: PreviewDelivery | null = null;
     let captureAttemptKey: string | null = null;
+    const sentenceTickets = new Map<string, { episodeId: string; sentenceId: string }>();
+    const resetObservation = () => {
+      sentenceTickets.clear();
+      latest.current.onObservedSentence?.(null);
+    };
     let pendingCapture: {
       requestId: string;
       episodeId: string;
@@ -213,6 +238,7 @@ export function WhiteboardRuntimeHost(props: WhiteboardRuntimeHostProps) {
     const retire = () => {
       if (state === 'failed') return;
       state = 'failed';
+      resetObservation();
       // Stop exposing the previous surface before React commits its removal.
       conceal();
       pendingCapture = null;
@@ -220,17 +246,27 @@ export function WhiteboardRuntimeHost(props: WhiteboardRuntimeHostProps) {
       attached = null;
       clearTimeout(timeout);
       latest.current.onTransport(null);
+      latest.current.onWidgetTransport?.(null);
     };
     const fail = (code: WhiteboardEpisodeFailureCode) => {
       if (state === 'failed') return;
       failedDelivery.current = desired.current?.key ?? null;
       retire();
       setPhase('failed');
+      latest.current.onFailure?.();
       reportWhiteboardEpisodeFailure(code, latest.current.failureScope);
     };
     const send = (message: WhiteboardHostMessage) => {
       try {
-        frameWindow.postMessage(message, '*');
+        if (message.kind === 'load' || message.kind === 'seek') resetObservation();
+        if (message.kind === 'sentence' && observed) {
+          const ticket = crypto.randomUUID();
+          sentenceTickets.set(ticket, {
+            episodeId: message.episodeId,
+            sentenceId: message.sentenceId,
+          });
+          frameWindow.postMessage({ ...message, observationTicket: ticket }, '*');
+        } else frameWindow.postMessage(message, '*');
       } catch {
         fail('transport_failed');
       }
@@ -270,6 +306,7 @@ export function WhiteboardRuntimeHost(props: WhiteboardRuntimeHostProps) {
       pendingCapture = null;
       conceal();
       latest.current.onTransport(null);
+      latest.current.onWidgetTransport?.(null);
       setPhase('loading');
       publish();
     };
@@ -296,9 +333,11 @@ export function WhiteboardRuntimeHost(props: WhiteboardRuntimeHostProps) {
           return;
         }
         const scope = attached;
-        latest.current.onTransport((outgoing) => {
+        const transport = (outgoing: WhiteboardHostMessage) => {
           if (state === 'idle' && !inFlight && desired.current?.key === scope.key) send(outgoing);
-        });
+        };
+        latest.current.onTransport(transport);
+        latest.current.onWidgetTransport?.({ deliveryRef: scope, send: transport });
         element.style.removeProperty('visibility');
         element.inert = false;
         setPhase('ready');
@@ -327,6 +366,14 @@ export function WhiteboardRuntimeHost(props: WhiteboardRuntimeHostProps) {
       ) {
         latest.current.onPainted(message.sentenceId);
       } else if (
+        message.kind === 'widget-event' &&
+        attached &&
+        !inFlight &&
+        attached.key === desired.current?.key &&
+        message.episodeId === latest.current.episode.episodeId
+      ) {
+        latest.current.onWidgetEvent?.(message, attached);
+      } else if (
         attached &&
         attached.key === desired.current?.key &&
         !inFlight &&
@@ -353,6 +400,26 @@ export function WhiteboardRuntimeHost(props: WhiteboardRuntimeHostProps) {
     };
     const receive = (event: MessageEvent) => {
       if (state === 'failed') return;
+      if (
+        observed &&
+        event.source === frameWindow &&
+        event.origin === 'null' &&
+        attached &&
+        attached.key === desired.current?.key &&
+        !inFlight
+      ) {
+        const observedSentence = readWhiteboardSentenceObservation(event.data);
+        if (observedSentence) {
+          const pending = sentenceTickets.get(observedSentence.ticket);
+          sentenceTickets.delete(observedSentence.ticket);
+          if (
+            pending?.episodeId === observedSentence.episodeId &&
+            pending.sentenceId === observedSentence.sentenceId
+          )
+            latest.current.onObservedSentence?.(observedSentence.sentenceId);
+          return;
+        }
+      }
       const message = whiteboardRuntimeReply(frameWindow, event);
       if (!message) return;
       try {
@@ -370,7 +437,7 @@ export function WhiteboardRuntimeHost(props: WhiteboardRuntimeHostProps) {
       window.removeEventListener('message', receive);
       deliver.current = null;
     };
-  }, [html, available, frameRevision]);
+  }, [html, available, frameRevision, observed]);
 
   if (!available) return <div role="status">{t('whiteboard.episodeUnavailable')}</div>;
   return (

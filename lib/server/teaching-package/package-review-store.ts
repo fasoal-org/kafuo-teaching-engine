@@ -157,6 +157,8 @@ export interface ReviewBaseline {
   sequence: string[];
   /** Each slide's `slideInputDigest`, by id. */
   slides: Record<string, string>;
+  /** Complete native still packs actually supplied with a successful review answer. */
+  renditionDigests?: string[];
 }
 
 function baselineOf(value: unknown): ReviewBaseline | null {
@@ -176,6 +178,11 @@ function baselineOf(value: unknown): ReviewBaseline | null {
     digest: raw.digest,
     sequence: raw.sequence.map(String),
     slides: raw.slides as Record<string, string>,
+    ...(Array.isArray(raw.renditionDigests) && {
+      renditionDigests: raw.renditionDigests.filter(
+        (digest): digest is string => typeof digest === 'string' && /^[a-f0-9]{64}$/.test(digest),
+      ),
+    }),
   };
 }
 

@@ -167,6 +167,7 @@ export interface SceneOutline extends Pick<
   | 'cameraNeeds'
   | 'sourceFigureIds'
   | 'predecessorEpisodeIds'
+  | 'prerequisiteQuizOutlineIds'
   | 'transition'
 > {
   id: string;

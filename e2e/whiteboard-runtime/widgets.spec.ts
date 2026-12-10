@@ -1,5 +1,4 @@
 import { expect, test, type BrowserContext, type Page } from '@playwright/test';
-
 import {
   expectParity,
   installCapture,
@@ -24,6 +23,72 @@ type EventTrace = {
 };
 type WidgetState = { id: string; state: Record<string, unknown> };
 type Snapshot = { state: { widgets: WidgetState[]; student_events: EventTrace[] } };
+
+test('restores only the exact painted demand-shift instance on a paused board', async ({
+  page,
+}) => {
+  const episodeId = 'episode-widget-input';
+  const stepId = 'step-1';
+  const widgetId = 'demand';
+  await serveDocuments(page.context(), 'native-widget-input');
+  await openRuntime(page, {
+    episodeId,
+    lang: 'en',
+    atStep: 0,
+    steps: [
+      {
+        title: 'Demand curve',
+        say: 'Move the demand curve.',
+        ops: [{ op: 'widget', id: widgetId, kind: 'supply-demand' }],
+      },
+    ],
+  });
+  await send(page, 'motion', { reduced: true });
+  const restore = { episodeId, stepId, widgetId, opIndex: 0, value: 2 };
+  const restoreInput = (fields = {}) =>
+    send(page, 'restore-widget-input', { ...restore, ...fields });
+  const state = () =>
+    page.evaluate(() => {
+      const frame = window as unknown as {
+        __wb: {
+          getState(): {
+            widgets: Array<{ params: { demandShift: number } }>;
+            student_events: unknown[];
+          };
+        };
+      };
+      const { widgets, student_events } = frame.__wb.getState();
+      return { shift: widgets[0]?.params.demandShift ?? null, events: student_events.length };
+    });
+
+  await send(page, 'pause', {});
+  await restoreInput();
+  expect(await state()).toEqual({ shift: null, events: 0 });
+  await send(page, 'sentence', { episodeId, sentenceId: 'sentence-1', episodeTimeMs: 0 });
+  const curve = page.locator('[data-id="demand.d"]');
+  await expect(curve).toBeVisible();
+  const before = await curve.evaluate((element) => element.innerHTML);
+  for (const fields of [
+    { opIndex: 1 },
+    { stepId: 'future' },
+    { widgetId: 'other' },
+    { value: 4 },
+  ]) {
+    await restoreInput(fields);
+  }
+  expect(await state()).toEqual({ shift: 0, events: 0 });
+  await restoreInput();
+  expect(await state()).toEqual({ shift: 2, events: 0 });
+  expect(await curve.evaluate((element) => element.innerHTML)).not.toEqual(before);
+
+  await send(page, 'resume', {});
+  await restoreInput({ value: 1 });
+  expect(await state()).toEqual({ shift: 2, events: 0 });
+  await send(page, 'seek', { episodeId, sentenceId: null });
+  await send(page, 'pause', {});
+  await restoreInput();
+  expect(await state()).toEqual({ shift: null, events: 0 });
+});
 
 const installInteractionTrace = `(() => {
   const handles = renderHandles;

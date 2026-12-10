@@ -319,11 +319,14 @@ function inlineElement(element, path, content) {
  * and shares the exact R1-09 host-protocol validators.
  * @param {boolean} nativeEffects
  * @param {boolean} nativeRasters
+ * @param {boolean} widgetInput
  * @returns {string}
  */
-function buildBridgeScript(nativeEffects, nativeRasters) {
+function buildBridgeScript(nativeEffects, nativeRasters, widgetInput) {
   const readSource = (name) => {
-    const source = readFileSync(join(SRC_DIRECTORY, name), 'utf8');
+    let source = readFileSync(join(SRC_DIRECTORY, name), 'utf8');
+    if (!widgetInput)
+      source = source.replace(/^[ \t]*\/\/ widget-input:begin\n[\s\S]*?^[ \t]*\/\/ widget-input:end\n/gm, '');
     return nativeRasters
       ? source
       : source.replace(
@@ -355,6 +358,7 @@ function buildBridgeScript(nativeEffects, nativeRasters) {
     "'use strict';",
     protocolJs.trimEnd(),
     bridgeJs.trimEnd(),
+    ...(widgetInput ? [readFileSync(join(SRC_DIRECTORY, 'widget-input-restore.js'), 'utf8').trimEnd()] : []),
     "if (typeof window !== 'undefined' && window.__wb) {",
     '  attachWhiteboardBridge(window, window.__wb);',
     '}',
@@ -488,7 +492,7 @@ function extensionResources(page) {
 
 /**
  * Builds the runtime document.
- * @param {{ patches?: Patch[], nativeEffects?: boolean, nativeRasters?: boolean }} [options] `patches` replaces the contents of `patches/`
+ * @param {{ patches?: Patch[], nativeEffects?: boolean, nativeRasters?: boolean, widgetInput?: boolean }} [options] `patches` replaces the contents of `patches/`
  *   (used by the tests to exercise ordering and refusal without writing patch files).
  * @returns {BuiltDocument}
  */
@@ -563,7 +567,7 @@ export function buildDocument(options = {}) {
       path: 'src/bridge.ts',
       element: 'script',
       at,
-      content: buildBridgeScript(nativeEffects, nativeRasters),
+      content: buildBridgeScript(nativeEffects, nativeRasters, options.widgetInput === true),
     });
   }
   located.sort((a, b) => a.at - b.at);
@@ -605,13 +609,20 @@ let cachedRuntimeDocument = null;
 let cachedNativeEffectsDocument = null;
 /** @type {BuiltDocument | null} */
 let cachedNativeRastersDocument = null;
+/** @type {BuiltDocument | null} */
+let cachedNativeWidgetInputDocument = null;
 
 /**
  * Returns the cached approved runtime profile.
- * @param {'default' | 'native-effects' | 'native-rasters'} [profile]
+ * @param {'default' | 'native-effects' | 'native-rasters' | 'native-widget-input'} [profile]
  * @returns {BuiltDocument}
  */
 export function getRuntimeDocument(profile = 'default') {
+  if (profile === 'native-widget-input') {
+    if (!cachedNativeWidgetInputDocument)
+      cachedNativeWidgetInputDocument = buildDocument({ nativeRasters: true, widgetInput: true });
+    return cachedNativeWidgetInputDocument;
+  }
   if (profile === 'native-rasters') {
     if (!cachedNativeRastersDocument)
       cachedNativeRastersDocument = buildDocument({ nativeRasters: true });

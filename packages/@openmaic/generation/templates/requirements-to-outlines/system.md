@@ -569,6 +569,7 @@ For each teaching episode return:
 | `boardNeeds` | List of what to build, retain, update or erase and what each visual conveys. Use an empty list when the episode needs no board work. |
 | `cameraNeeds` | List of existing or planned board content the camera should bring into view and when it serves the explanation. Use an empty list when no change of focus is needed. |
 | `predecessorEpisodeIds` | Unique IDs of earlier episodes whose live board state this episode specifically needs. Use an empty list when it has no such dependencies. |
+| `prerequisiteQuizOutlineIds` | Unique IDs of earlier quiz outlines the learner must submit before this episode opens. Declare a link only for an authored quiz gate. Omit this list when there is no such gate. |
 | `transition` | Optional educational bridge to the next episode. |
 
 Order the array as students will encounter it. Narration beats, individual drawings and camera moves belong within their episode. New work should leave the established board readable and use more vertical space when needed. Note which earlier work is carried forward. Choose figures only from the approved source images. If you select any, list their exact image IDs in `sourceFigureIds` and explain each figure's purpose in `boardNeeds`. Keep required formulas, working, labels and symbols in the board plan, and preserve the approved numerical values and scientific notation.

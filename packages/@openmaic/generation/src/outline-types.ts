@@ -318,6 +318,8 @@ export interface SceneOutline {
    * plans supply an empty list when there are no predecessors.
    */
   predecessorEpisodeIds?: string[];
+  /** Earlier quiz outlines whose recorded attempt is required before this episode opens. */
+  prerequisiteQuizOutlineIds?: string[];
   /** Optional educational bridge to the next episode. */
   transition?: string;
   teachingObjective?: string;

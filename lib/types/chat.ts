@@ -370,6 +370,8 @@ export interface StatelessChatRequest {
   };
   /** Optional Pi-only, identity-only reference to one classroom component. */
   elementReference?: ElementReference;
+  /** Player observation. A signed audio URL binds it to the current delivered step. */
+  whiteboardObservation?: { audioUrl: string; sentenceId: string };
   /** Agent configuration */
   config: {
     agentIds: string[];

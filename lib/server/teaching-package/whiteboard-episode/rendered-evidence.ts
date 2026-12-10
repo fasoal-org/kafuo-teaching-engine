@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 
-import { isWhiteboardEpisodeContent } from '@openmaic/dsl';
+import { isWhiteboardEpisodeContent, sanitizeAudioProvenance } from '@openmaic/dsl';
 import { readStageFreshnessManifest } from '@openmaic/storage';
+import type { Queryable } from '@openmaic/storage/document/pg';
 import {
   nodePostgresTransaction,
   type ConnectableQueryable,
@@ -20,13 +21,35 @@ import { TEACHING_PACKAGE_STAGE_OWNER } from '@/lib/server/teaching-package/owne
 import { readStageScenesOn } from '@/lib/server/teaching-package/package-review-freshness';
 import { canonicalJson } from '@/lib/server/teaching-package/package-review-input';
 import { assertStageWritable } from '@/lib/server/teaching-package/stage-guard';
+import { episodeSentenceTimeMap } from '@/lib/server/speech/episode-alignment';
+import { narrationAudioFileName } from '@/lib/server/speech/narration-audio-store';
+import { verifyNativeNarrationRun } from '@/lib/server/speech/step-audio-file';
 import type { AppScene, SceneWhiteboardRenderedEvidence } from '@/lib/types/stage';
+import type { LegacySpeechAction } from '@/lib/types/action';
 import {
   MAX_WHITEBOARD_EVIDENCE_BYTES,
+  MAX_WHITEBOARD_RENDITION_CAPTURE_BYTES,
   whiteboardEvidenceDeliveryDigest,
   type WhiteboardEvidenceCaptureBody,
   type WhiteboardEvidenceReply,
 } from '@/lib/whiteboard/whiteboard-evidence-capture';
+import { whiteboardRenditionWidget } from '@/lib/whiteboard/whiteboard-rendition-widget';
+import {
+  whiteboardDerivedRenditionDigest,
+  type WhiteboardDerivedRendition,
+} from './derived-rendition';
+import { projectWhiteboardEpisodeParticipation } from './participation';
+import {
+  parseRenditionCapture,
+  readRenditionCapture,
+  renditionManifest,
+  storeRenditionCapture,
+} from './rendition-capture';
+import {
+  readRenditionRasterDelivery,
+  whiteboardProgramHasRaster,
+  whiteboardRenditionRasterStepDigest,
+} from './rendition-rasters';
 import { whiteboardRuntimeDocumentForScenes } from './runtime-profile';
 
 const RUNTIME_HASH = /^[0-9a-f]{64}$/;
@@ -68,7 +91,7 @@ export async function readWhiteboardEvidenceCapture(
       const chunk = await stream.read();
       if (chunk.done) break;
       bytes += chunk.value.byteLength;
-      if (bytes > MAX_WHITEBOARD_EVIDENCE_BYTES) {
+      if (bytes > MAX_WHITEBOARD_EVIDENCE_BYTES + MAX_WHITEBOARD_RENDITION_CAPTURE_BYTES + 32) {
         await stream.cancel().catch(() => {});
         throw invalid('The rendered evidence is too large');
       }
@@ -87,7 +110,10 @@ export async function readWhiteboardEvidenceCapture(
   } catch {
     throw invalid('The rendered evidence is not JSON');
   }
-  return parseWhiteboardEvidenceCapture(raw);
+  const capture = parseWhiteboardEvidenceCapture(raw);
+  if (!capture.rendition && bytes > MAX_WHITEBOARD_EVIDENCE_BYTES)
+    throw invalid('The rendered evidence is too large');
+  return capture;
 }
 
 export function parseWhiteboardEvidenceCapture(raw: unknown): WhiteboardEvidenceCaptureBody {
@@ -95,15 +121,22 @@ export function parseWhiteboardEvidenceCapture(raw: unknown): WhiteboardEvidence
     throw invalid('The evidence must be an object');
   const fields = Object.keys(raw);
   if (
-    fields.length !== 5 ||
+    (fields.length !== 5 && fields.length !== 6) ||
     fields.some(
       (field) =>
-        !['stageRev', 'sceneRev', 'runtimeSha256', 'deliveryDigest', 'evidence'].includes(field),
+        ![
+          'stageRev',
+          'sceneRev',
+          'runtimeSha256',
+          'deliveryDigest',
+          'evidence',
+          'rendition',
+        ].includes(field),
     )
   ) {
     throw invalid('The evidence capture has unexpected fields');
   }
-  const { stageRev, sceneRev, runtimeSha256, deliveryDigest, evidence } = raw as Record<
+  const { stageRev, sceneRev, runtimeSha256, deliveryDigest, evidence, rendition } = raw as Record<
     string,
     unknown
   >;
@@ -119,7 +152,26 @@ export function parseWhiteboardEvidenceCapture(raw: unknown): WhiteboardEvidence
   }
   const parsed = parseWhiteboardRuntimeMessage(evidence);
   if (parsed?.kind !== 'evidence') throw invalid('The runtime evidence is invalid');
-  return { stageRev, sceneRev, runtimeSha256, deliveryDigest, evidence: parsed };
+  if (
+    Buffer.byteLength(
+      JSON.stringify({ stageRev, sceneRev, runtimeSha256, deliveryDigest, evidence }),
+    ) > MAX_WHITEBOARD_EVIDENCE_BYTES
+  )
+    throw invalid('The rendered evidence is too large');
+  if (rendition === undefined)
+    return { stageRev, sceneRev, runtimeSha256, deliveryDigest, evidence: parsed };
+  if (Buffer.byteLength(JSON.stringify(rendition)) > MAX_WHITEBOARD_RENDITION_CAPTURE_BYTES)
+    throw invalid('The whiteboard rendition is too large');
+  const capture = parseRenditionCapture(rendition);
+  if (!capture) throw invalid('The whiteboard rendition bands are invalid');
+  return {
+    stageRev,
+    sceneRev,
+    runtimeSha256,
+    deliveryDigest,
+    evidence: parsed,
+    rendition: capture,
+  };
 }
 
 interface EvidenceInput {
@@ -180,6 +232,37 @@ export function whiteboardEvidenceInput(
   return { prefix, inputDigest, delivery: load.episodes };
 }
 
+/** Review may attach this exact private still only while its approved figure inputs still match. */
+export async function readReviewRenditionCapture(
+  pool: Queryable,
+  rendition: WhiteboardDerivedRendition,
+  scenes: readonly AppScene[],
+) {
+  const { scope } = rendition;
+  if (scope.rasterStepDigests) {
+    const input = whiteboardEvidenceInput(
+      scope.stageId,
+      scope.sceneId,
+      scenes,
+      scope.runtimeSha256,
+    );
+    if (input?.inputDigest !== scope.inputDigest) return null;
+    const delivery = await readRenditionRasterDelivery(
+      pool,
+      scope.stageId,
+      scope.runtimeSha256,
+      scenes,
+      input.prefix.map(({ id }, index) => ({ id, episode: input.delivery[index]! })),
+    );
+    if (
+      !delivery ||
+      (await whiteboardEvidenceDeliveryDigest(delivery.episodes)) !== scope.deliveryDigest
+    )
+      return null;
+  }
+  return readRenditionCapture(rendition);
+}
+
 export function currentWhiteboardRenderedEvidence(
   stageId: string,
   scene: AppScene,
@@ -189,7 +272,87 @@ export function currentWhiteboardRenderedEvidence(
   const record = scene.visualValidation?.whiteboardEpisode;
   if (!record || record.runtimeSha256 !== runtimeSha256) return null;
   const input = whiteboardEvidenceInput(stageId, scene.id, scenes, runtimeSha256);
-  return input?.inputDigest === record.inputDigest ? record : null;
+  if (input?.inputDigest !== record.inputDigest) return null;
+  if (record.rendition && !renditionMatches(record.rendition, scene, input, runtimeSha256)) {
+    const { rendition: _stale, ...current } = record;
+    return current;
+  }
+  return record;
+}
+
+function renditionNarration(scene: AppScene) {
+  if (scene.type !== 'whiteboard-episode' || !isWhiteboardEpisodeContent(scene.content))
+    return null;
+  const actions = scene.actions ?? [];
+  const speech = actions.filter((action): action is LegacySpeechAction => action.type === 'speech');
+  const sources = [];
+  for (const action of speech) {
+    const provenance = sanitizeAudioProvenance(action.audioProvenance);
+    const format = provenance?.responseFormat;
+    const segmentMap = provenance?.episodeSegmentMap;
+    if (
+      action.audioInvalidated ||
+      !action.audioId ||
+      !provenance ||
+      !segmentMap ||
+      provenance.measuredDurationMs !== segmentMap.durationMs ||
+      !/^fp1:[A-Za-z0-9_-]{43}$/.test(provenance.fingerprint) ||
+      (format !== 'mp3' && format !== 'wav')
+    )
+      return null;
+    const fileName = narrationAudioFileName(action.id, provenance.fingerprint, format);
+    const url = `/api/classroom-media/${scene.stageId}/audio/${fileName}`;
+    if (!action.audioUrl) return null;
+    try {
+      const stored = new URL(action.audioUrl, 'https://rendition.invalid');
+      if (
+        !['http:', 'https:'].includes(stored.protocol) ||
+        stored.pathname !== url ||
+        stored.search ||
+        stored.hash
+      )
+        return null;
+    } catch {
+      return null;
+    }
+    sources.push({ id: action.id, asset: action.audioId, fileName, provenance, segmentMap });
+  }
+  if (!sources.length) return null;
+  const timeMap = episodeSentenceTimeMap(
+    scene.content,
+    sources.map(({ segmentMap }) => segmentMap),
+  );
+  if (!timeMap) return null;
+  try {
+    const { participation } = projectWhiteboardEpisodeParticipation(
+      scene.content,
+      timeMap,
+      actions,
+    );
+    const digest = createHash('sha256')
+      .update(canonicalJson({ sources, participation }))
+      .digest('hex');
+    return { digest, sources };
+  } catch {
+    return null;
+  }
+}
+
+function renditionMatches(
+  rendition: NonNullable<SceneWhiteboardRenderedEvidence['rendition']>,
+  scene: AppScene,
+  input: EvidenceInput,
+  runtimeSha256: string,
+) {
+  const { scope } = rendition;
+  return (
+    scope.stageId === scene.stageId &&
+    scope.sceneId === scene.id &&
+    scope.runtimeSha256 === runtimeSha256 &&
+    scope.inputDigest === input.inputDigest &&
+    scope.narrationDigest === renditionNarration(scene)?.digest &&
+    whiteboardDerivedRenditionDigest(rendition) !== null
+  );
 }
 
 function assertUniqueIds(rows: readonly { id: string }[]): void {
@@ -360,18 +523,91 @@ export async function saveWhiteboardRenderedEvidence(
     const runtimeSha256 = await whiteboardEvidenceRuntimeHash(scenes);
     if (capture.runtimeSha256 !== runtimeSha256) throw stale();
     const input = whiteboardEvidenceInput(stageId, sceneId, scenes, runtimeSha256);
+    if (!input) throw stale();
+    const rawDeliveryDigest = await whiteboardEvidenceDeliveryDigest(input.delivery);
+    const hasRasters = input.delivery.some(whiteboardProgramHasRaster);
+    const rasterDelivery =
+      hasRasters && (capture.rendition || rawDeliveryDigest !== capture.deliveryDigest)
+        ? await readRenditionRasterDelivery(
+            queryable,
+            stageId,
+            runtimeSha256,
+            scenes,
+            input.prefix.map(({ id }, index) => ({ id, episode: input.delivery[index]! })),
+          )
+        : null;
     if (
-      !input ||
-      (await whiteboardEvidenceDeliveryDigest(input.delivery)) !== capture.deliveryDigest
+      (hasRasters && capture.rendition && !rasterDelivery) ||
+      (rasterDelivery
+        ? await whiteboardEvidenceDeliveryDigest(rasterDelivery.episodes)
+        : rawDeliveryDigest) !== capture.deliveryDigest
     )
       throw stale();
     const scene = scenes.find(({ id }) => id === sceneId)!;
     const measured = checkedEvidence(input, capture.evidence);
     const previous = scene.visualValidation?.whiteboardEpisode;
+    let rendition = previous?.rendition;
+    if (rendition && !renditionMatches(rendition, scene, input, runtimeSha256))
+      rendition = undefined;
+    if (capture.rendition) {
+      const bands = parseRenditionCapture(capture.rendition);
+      const narration = renditionNarration(scene);
+      if (
+        !bands ||
+        !narration ||
+        bands.length !== measured.snapshots.length ||
+        bands.some(({ stepId }, index) => stepId !== measured.snapshots[index]?.stepId) ||
+        input.delivery.some(({ program }) =>
+          program.steps.some(({ ops }) =>
+            ops.some((op) => op.op === 'widget' && !whiteboardRenditionWidget(op)),
+          ),
+        )
+      )
+        throw invalid('The rendition must match every measured step and its recorded narration');
+      for (const { fileName, segmentMap } of narration.sources) {
+        if (
+          !(await verifyNativeNarrationRun(
+            stageId,
+            fileName,
+            segmentMap,
+            process.env.OPENMAIC_CLASSROOMS_DIR,
+          ))
+        )
+          throw invalid('The measured rendition narration is unavailable');
+      }
+      const candidate = renditionManifest(
+        {
+          stageId,
+          stageRev: capture.stageRev,
+          sceneId,
+          sceneRev: capture.sceneRev,
+          episodeId: capture.evidence.episodeId,
+          inputDigest: input.inputDigest,
+          runtimeSha256,
+          deliveryDigest: capture.deliveryDigest,
+          narrationDigest: narration.digest,
+          ...(rasterDelivery && {
+            rasterStepDigests: await Promise.all(
+              bands.map((_, index) =>
+                whiteboardRenditionRasterStepDigest(rasterDelivery.episodes, index + 1),
+              ),
+            ),
+          }),
+        },
+        bands,
+      );
+      const exact =
+        rendition &&
+        rendition.scope.deliveryDigest === candidate.scope.deliveryDigest &&
+        canonicalJson(rendition.steps) === canonicalJson(candidate.steps)
+          ? rendition
+          : candidate;
+      if (await storeRenditionCapture(exact, bands)) rendition = exact;
+    }
     if (
       previous?.inputDigest === input.inputDigest &&
-      canonicalJson([previous.boxes, previous.lint, previous.snapshots]) ===
-        canonicalJson([measured.boxes, measured.lint, measured.snapshots])
+      canonicalJson([previous.boxes, previous.lint, previous.snapshots, previous.rendition]) ===
+        canonicalJson([measured.boxes, measured.lint, measured.snapshots, rendition])
     ) {
       return { inputDigest: input.inputDigest, sceneRev: existing.rev, stageRev: freshness.rev };
     }
@@ -381,6 +617,7 @@ export async function saveWhiteboardRenderedEvidence(
       captureStageRev: capture.stageRev,
       captureSceneRev: capture.sceneRev,
       ...measured,
+      ...(rendition && { rendition }),
     };
     const stored = JSON.stringify(record);
     if (Buffer.byteLength(stored) > MAX_WHITEBOARD_EVIDENCE_BYTES)

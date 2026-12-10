@@ -23,6 +23,7 @@
 
 /** The client renders board program format 1. A format change gets a new token. */
 export const WHITEBOARD_EPISODE_CAPABILITY = 'whiteboard_episode_v1';
+export const WHITEBOARD_SENTENCE_HOLD_CAPABILITY = 'whiteboard_sentence_hold_v1';
 
 /** The prefix of the runtime digest token; the lowercase hex SHA-256 follows it. */
 export const WHITEBOARD_RUNTIME_CAPABILITY_PREFIX = 'whiteboard_runtime_sha256:';

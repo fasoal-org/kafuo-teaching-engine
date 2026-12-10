@@ -16,6 +16,7 @@ import {
 } from '@/components/edit/surfaces/whiteboard/timeline/draft-timing';
 import {
   applyWhiteboardSequenceChange,
+  whiteboardCameraTargets,
   type WhiteboardSequenceChange,
 } from '@/components/edit/surfaces/whiteboard/timeline/sequence-edits';
 
@@ -201,6 +202,40 @@ describe('native whiteboard sequence draft', () => {
     expect(apply(widget, 0, later)).toEqual({ ok: false, reason: 'sequence' });
   });
 
+  it('retargets the existing Camera cue to a drawn rectangle and keeps the measured windows', async () => {
+    const upcoming = { ...right, id: 'upcoming' };
+    const source = scene([left, right, { op: 'refer', ids: ['left'] }, upcoming]);
+    const timing = (await readWhiteboardDraftTiming(source))!;
+    const location = select(source, 2);
+    expect(whiteboardCameraTargets(source.content, location, timing)).toEqual(['left', 'right']);
+    const applyTarget = (targetId: string) =>
+      applyWhiteboardSequenceChange(
+        source,
+        source.content,
+        location,
+        { kind: 'camera-target', targetId },
+        [],
+        timing,
+      );
+    expect(applyTarget('upcoming')).toEqual({ ok: false, reason: 'sequence' });
+    const change = applyTarget('right');
+    if (!change.ok) throw new Error('Camera retarget rejected');
+    expect(opsOf(change.content)).toEqual([left, right, { op: 'refer', ids: ['right'] }, upcoming]);
+    expect(whiteboardDraftWindows(change.content, timing)).toEqual(
+      whiteboardDraftWindows(source.content, timing),
+    );
+    const erased = scene([
+      left,
+      right,
+      { op: 'erase', ids: ['right'] },
+      { op: 'refer', ids: ['left'] },
+    ]);
+    const erasedTiming = (await readWhiteboardDraftTiming(erased))!;
+    expect(whiteboardCameraTargets(erased.content, select(erased, 3), erasedTiming)).toEqual([
+      'left',
+    ]);
+  });
+
   it('rebuilds a changed existing cue from the same measured narration with no invented word timing', async () => {
     const source = scene([pointed]);
     const timing = (await readWhiteboardDraftTiming(source))!;
@@ -295,6 +330,88 @@ describe('native whiteboard sequence draft', () => {
         await readWhiteboardDraftTiming(unanchored),
       ),
     ).toEqual({ ok: false, reason: 'timing' });
+  });
+
+  it('offers sentence-only timing on the registered editor for a display-only widget update', async () => {
+    const update = {
+      op: 'widget',
+      id: 'curve',
+      kind: 'supply-demand',
+      params: { demandShift: 1 },
+      cue: { sentenceId: 'first', text: 'caption' },
+    } satisfies WhiteboardOp;
+    const source = scene([update]);
+    source.content.program.steps.unshift({
+      id: 'widget-setup',
+      title: 'Widget setup',
+      say: '',
+      sentences: [],
+      ops: [{ ...update, cue: undefined, params: { interactive: 'none' } }],
+    });
+    const location = { stepId: 'step', opIndex: 0, operation: update };
+    const bound = {
+      ...source,
+      actions: [
+        audio,
+        {
+          id: 'bound-attempt',
+          type: 'activity',
+          prompt: 'How far did the demand curve move?',
+          pattern: 'independent_application',
+          inputType: 'numeric',
+          evaluation: 'deterministic',
+          authority: { source: 'calculation' },
+          key: { kind: 'numeric', value: '1' },
+          whiteboardWidgetInput: { stepId: 'step', widgetId: 'curve' },
+        },
+      ],
+    } satisfies WhiteboardEditScene;
+    expect(
+      applyWhiteboardSequenceChange(
+        bound,
+        bound.content,
+        location,
+        retime,
+        [],
+        await readWhiteboardDraftTiming(bound),
+      ),
+    ).toEqual({ ok: false, reason: 'sequence' });
+
+    app.scene = source;
+    await preloadEditor();
+    const surface = sceneEditorRegistry.resolve('whiteboard-episode')!;
+    const container = document.createElement('div');
+    document.body.append(container);
+    const mounted = createRoot(container);
+    try {
+      await act(async () =>
+        mounted.render(
+          createElement(WorkbenchPanelProvider, null, createElement(surface.SurfaceComponent)),
+        ),
+      );
+      const stepPicker = container.querySelector<HTMLSelectElement>('select')!;
+      await act(async () => {
+        stepPicker.value = 'step';
+        stepPicker.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+      await vi.waitFor(() =>
+        expect(container.querySelector('select[name="sentence"]')).not.toBeNull(),
+      );
+      expect(container.querySelector('input[name="phrase"]')).toBeNull();
+      const sentencePicker = container.querySelector<HTMLSelectElement>('select[name="sentence"]')!;
+      sentencePicker.value = 'second';
+      const submit = [...container.querySelectorAll('button')].find(
+        (button) => button.textContent === 'edit.whiteboard.timeline.applyCue',
+      )!;
+      await act(async () => submit.click());
+      expect(state().history?.present.program.steps[1]?.ops[0]).toEqual({
+        ...update,
+        cue: { ...update.cue, sentenceId: 'second' },
+      });
+    } finally {
+      await act(async () => mounted.unmount());
+      container.remove();
+    }
   });
 
   it('opens via preload and edits the sequence, cue and local history in the registered workspace', async () => {

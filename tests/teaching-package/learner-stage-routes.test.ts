@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   showSolution: vi.fn(),
   recordActivityOutcome: vi.fn(),
   gradeLearnerStageQuiz: vi.fn(),
+  advanceLearnerNativeEpisode: vi.fn(),
   /** GTP fix-plan V1.1 B3 harness addition: the K3 read by submission key. */
   readLearnerSubmission: vi.fn(),
   readLearnerScene: vi.fn(),
@@ -51,6 +52,7 @@ vi.mock('@/lib/server/tutor/kafuo-integration-client', async (importOriginal) =>
     showSolution: mocks.showSolution,
     recordActivityOutcome: mocks.recordActivityOutcome,
     gradeLearnerStageQuiz: mocks.gradeLearnerStageQuiz,
+    advanceLearnerNativeEpisode: mocks.advanceLearnerNativeEpisode,
     readLearnerSubmission: mocks.readLearnerSubmission,
   }),
 }));
@@ -281,6 +283,99 @@ describe('GT-09: admission is server-side, by the pinned version (new content on
   });
 });
 afterEach(() => errorSpy.mockRestore());
+
+describe('signed native advance route', () => {
+  const gate = 'TEACHING_ENGINE_WHITEBOARD_STAFF_PREVIEW_QUALIFIED';
+  const learnerRef = 'n'.repeat(32);
+  const body = {
+    stageId: STAGE,
+    sceneId: 'scene-native',
+    expectedVersion: 3,
+    idempotencyKey: 'native-advance-3',
+    activeHoldActionId: null,
+  };
+  const checkpoint = {
+    kind: 'native-step-v2',
+    stageId: STAGE,
+    versionId: VERSION,
+    currentSceneId: body.sceneId,
+    previousSceneIds: [],
+    nativeEpisode: {
+      episodeId: 'episode-2',
+      stageRevision: 5,
+      programDigest: 'a'.repeat(64),
+      lastVisibleStepId: 'step-1',
+      lastVisibleSentenceId: 'sentence-2',
+      activeHoldActionId: null,
+      cursorVersion: 4,
+    },
+  };
+
+  async function advance(payload: unknown = body, capability: string | null = 'whiteboard_sentence_hold_v1') {
+    const { POST } = await import('@/app/api/teaching-packages/learner-native-advance/route');
+    return POST(request('learner-native-advance', payload, capability));
+  }
+
+  beforeEach(() => {
+    vi.stubEnv(gate, 'true');
+    mocks.grants = [{ ...GRANT, learnerRef }];
+    mocks.advanceLearnerNativeEpisode.mockReset().mockResolvedValue(checkpoint);
+  });
+
+  afterEach(() => vi.unstubAllEnvs());
+
+  it('derives the signed Backend scope from the grant and sends the nullable hold', async () => {
+    const response = await advance();
+    expect(response.status).toBe(200);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(await response.json()).toEqual({ checkpoint });
+    expect(mocks.advanceLearnerNativeEpisode).toHaveBeenCalledExactlyOnceWith({
+      ...body,
+      tenantId: SCOPE.tenantId,
+      learningItemId: SCOPE.learningItemId,
+      versionId: VERSION,
+      studentRef: SCOPE.studentRef,
+      learnerRef,
+    });
+    await advance({ ...body, activeHoldActionId: 'hold-2' });
+    expect(mocks.advanceLearnerNativeEpisode).toHaveBeenLastCalledWith(expect.objectContaining({
+      activeHoldActionId: 'hold-2',
+    }));
+  });
+
+  it('refuses legacy clients, grant substitution and unscoped requests before forwarding', async () => {
+    expect((await advance(body, null)).status).toBe(400);
+    expect((await advance({ ...body, activeHoldActionId: undefined })).status).toBe(400);
+    expect((await advance({ ...body, expectedVersion: 0 })).status).toBe(400);
+    expect((await advance({ ...body, idempotencyKey: '' })).status).toBe(400);
+    expect((await advance({ ...body, learnerRef: 'forged' })).status).toBe(400);
+    expect((await advance({ ...body, stageId: 'other-stage' })).status).toBe(404);
+    expect((await advance({ ...body, versionId: 'other-version' })).status).toBe(404);
+    expect((await advance({ ...body, learnerKey: 'other-learner' })).status).toBe(409);
+    mocks.grants = [{ ...GRANT, learnerRef, audience: 'learner' }];
+    expect((await advance()).status).toBe(404);
+    mocks.grants = [GRANT];
+    expect((await advance()).status).toBe(404);
+    vi.stubEnv(gate, 'false');
+    const disabled = await advance();
+    expect(disabled.status).toBe(404);
+    expect(disabled.headers.get('cache-control')).toBe('no-store');
+    expect(mocks.advanceLearnerNativeEpisode).not.toHaveBeenCalled();
+  });
+
+  it('preserves compare-and-swap refusals and treats a Backend outage as retryable', async () => {
+    for (const code of ['teaching_session_stale_version', 'teaching_session_idempotency_conflict', 'teaching_transition_not_allowed']) {
+      mocks.advanceLearnerNativeEpisode.mockRejectedValueOnce(new KafuoIntegrationError('private', 409, code));
+      const response = await advance();
+      expect(response.status).toBe(409);
+      expect(await response.json()).toEqual({ error: { code, retryable: false } });
+    }
+    mocks.advanceLearnerNativeEpisode.mockRejectedValueOnce(new KafuoUnreachableError('down'));
+    const unavailable = await advance();
+    expect(unavailable.status).toBe(503);
+    expect(await unavailable.json()).toEqual({ error: { code: 'learner_stage_unavailable', retryable: true } });
+  });
+});
 
 describe('learner-activity-releases (C4)', () => {
   const body = {

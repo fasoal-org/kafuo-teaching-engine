@@ -393,7 +393,7 @@ export type ClassroomTtsStage = Pick<
  */
 const processProviderLimiters = new Map<string, ReturnType<typeof createConcurrencyLimiter>>();
 
-function processProviderLimiter(providerId: string, cap: number | undefined) {
+export function processProviderLimiter(providerId: string, cap: number | undefined) {
   if (!cap) return null;
   const key = `${providerId}:${cap}`;
   let limiter = processProviderLimiters.get(key);

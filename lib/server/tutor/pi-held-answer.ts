@@ -50,6 +50,7 @@ import {
   isKafuoIntegrationConfigured,
 } from '@/lib/server/tutor/kafuo-integration-client';
 import { evaluateLearnerGrantAccess } from '@/lib/server/tutor/learner-access';
+import { readObservedWhiteboardSentence } from '@/lib/server/tutor/whiteboard-observed-sentence';
 import { resolvePiStageModel, type PiStageModel } from '@/lib/server/tutor/pi-teaching-model';
 import type { TutorRuntimeDeps } from '@/lib/server/tutor/runtime-deps';
 import type { AppScene } from '@/lib/types/stage';
@@ -87,6 +88,7 @@ export interface PiProtection {
   unavailable?: boolean;
   /** Pi reads course-wide context. A native Stage without a proven frame uses a fixed reply. */
   unprovenWhiteboardLanguage?: 'ar' | 'en';
+  observedWhiteboard?: { sentence: string; language: 'ar' | 'en' };
 }
 
 type PiStoreState = { stage?: unknown; scenes?: unknown; currentSceneId?: string | null };
@@ -124,6 +126,7 @@ export async function resolvePiProtection(
   storeState: PiStoreState,
   resolveDeps: () => Promise<TutorRuntimeDeps>,
   stageModel?: PiStageModel,
+  whiteboardObservation?: unknown,
 ): Promise<PiProtection> {
   if (!stageModel) return { guard: await legacyPiReplyGuard(headers, storeState, resolveDeps) };
   if (!isTeachingPackageApiConfigured()) return { guard: null };
@@ -217,6 +220,20 @@ export async function resolvePiProtection(
     // The Stage the grant pins (version, tenant, learner statuses re-checked).
     const document = await readLearnerStageDocument(deps, grant, stageModel.version, stageId);
     if (document.scenes.some(isNativeWhiteboardScene)) {
+      const original = (document.scenes as AppScene[]).find(
+        (scene) => scene?.id === storeState.currentSceneId,
+      );
+      if (original && whiteboardObservation && isKafuoIntegrationConfigured()) {
+        const sentence = await readObservedWhiteboardSentence(
+          whiteboardObservation,
+          original,
+          stageModel.version?.submittedStageRev ?? null,
+          grant,
+          access.scope,
+          { ...(kafuoClient ? { client: kafuoClient } : {}) },
+        ).catch(() => null);
+        if (sentence) return { guard: null, observedWhiteboard: { sentence, language } };
+      }
       return isKafuoIntegrationConfigured()
         ? { guard: null, unprovenWhiteboardLanguage: language }
         : { guard: null, unavailable: true };

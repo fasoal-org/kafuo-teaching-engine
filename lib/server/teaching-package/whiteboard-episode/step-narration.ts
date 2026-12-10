@@ -1,6 +1,7 @@
 import {
   isWhiteboardEpisodeContent,
   sanitizeAudioProvenance,
+  type WhiteboardParticipationEntry,
   type WhiteboardSentenceTiming,
 } from '@openmaic/dsl';
 
@@ -30,12 +31,21 @@ export interface StepNarrationPlan extends ExistingStepNarration {
   endMs: number;
 }
 
-/** Locate one contiguous authored step inside a measured, pre-hold run. */
-export function stepNarrationPlanFor(scene: AppScene, stepId: string): StepNarrationPlan | null {
-  return measuredStepFor(scene, stepId)?.plan ?? null;
+export interface VerifiedNativeSentenceCursor {
+  readonly lastVisibleSentenceId: string;
+  readonly activeHoldActionId: string | null;
 }
 
-function measuredStepFor(scene: AppScene, stepId: string) {
+/** Locate one contiguous authored step inside a measured, pre-hold run. */
+export function stepNarrationPlanFor(
+  scene: AppScene,
+  stepId: string,
+  cursor?: VerifiedNativeSentenceCursor,
+): StepNarrationPlan | null {
+  return measuredStepFor(scene, stepId, cursor)?.plan ?? null;
+}
+
+function measuredStepFor(scene: AppScene, stepId: string, cursor?: VerifiedNativeSentenceCursor) {
   if (scene.type !== 'whiteboard-episode' || !isWhiteboardEpisodeContent(scene.content))
     return null;
   const { content } = scene;
@@ -57,27 +67,38 @@ function measuredStepFor(scene: AppScene, stepId: string) {
   );
   if (!map) return null;
 
-  const firstId = step.sentences[0]!.id;
+  const endId = cursor?.lastVisibleSentenceId ?? step.sentences.at(-1)!.id;
+  const endIndex = step.sentences.findIndex(({ id }) => id === endId);
+  if (endIndex < 0) return null;
+  const authorizedSentences = step.sentences.slice(0, endIndex + 1);
+  const anchor = cursor ? endId : step.sentences[0]!.id;
   const index = map.runs.findIndex(({ sentences }) =>
-    sentences.some(({ sentenceId }) => sentenceId === firstId),
+    sentences.some(({ sentenceId }) => sentenceId === anchor),
   );
   const run = map.runs[index];
   const action = speech[index];
   if (!run || !action || run.sentences.at(-1)?.endMs !== run.durationMs) return null;
-  const start = run.sentences.findIndex(({ sentenceId }) => sentenceId === firstId);
-  const windows = run.sentences.slice(start, start + step.sentences.length);
+  const runIds = new Set(run.sentences.map(({ sentenceId }) => sentenceId));
+  const clipSentences = cursor
+    ? authorizedSentences.filter(({ id }) => runIds.has(id))
+    : authorizedSentences;
+  const start = run.sentences.findIndex(({ sentenceId }) => sentenceId === clipSentences[0]?.id);
+  const windows = run.sentences.slice(start, start + clipSentences.length);
   if (
-    windows.length !== step.sentences.length ||
+    clipSentences.length === 0 ||
+    windows.length !== clipSentences.length ||
+    windows.at(-1)?.sentenceId !== endId ||
     windows.some(
       ({ sentenceId, startMs }, offset) =>
-        sentenceId !== step.sentences[offset]?.id ||
+        sentenceId !== clipSentences[offset]?.id ||
         (offset > 0 && startMs !== windows[offset - 1]?.endMs),
     )
   )
     return null;
+  let participation: WhiteboardParticipationEntry[];
   try {
-    const { participation } = projectWhiteboardEpisodeParticipation(content, map, actions);
-    if (participation.some(({ runBoundary }) => runBoundary <= index)) return null;
+    ({ participation } = projectWhiteboardEpisodeParticipation(content, map, actions));
+    if (!cursor && participation.some(({ runBoundary }) => runBoundary <= index)) return null;
   } catch {
     return null;
   }
@@ -141,7 +162,26 @@ function measuredStepFor(scene: AppScene, stepId: string) {
       source: window.source,
     })),
   };
-  return { plan, content, map };
+  return { plan, content, map, authorizedSentences, participation };
+}
+
+/** Match the projected last step's ink to the original C2 sentence assignments. */
+export function nativeSentencePrefixOpIndices(
+  scene: AppScene,
+  stepId: string,
+  cursor: VerifiedNativeSentenceCursor,
+): ReadonlySet<number> | null {
+  const measured = measuredStepFor(scene, stepId, cursor);
+  if (!measured) return null;
+  const { content, map, authorizedSentences } = measured;
+  const { timeline, unresolvedWordCues } = buildWhiteboardEpisodeWindows(content, map);
+  if (unresolvedWordCues.some((cue) => cue.stepId === stepId)) return null;
+  const sentenceIds = new Set(authorizedSentences.map(({ id }) => id));
+  return new Set(
+    timeline.entries.flatMap((entry) =>
+      entry.stepId === stepId && sentenceIds.has(entry.sentenceId) ? [entry.opIndex] : [],
+    ),
+  );
 }
 
 /** Project the original AU04 op windows onto the allowed step and its clip clock. */
@@ -149,26 +189,34 @@ export function stepNarrationPlaybackFor(
   scene: AppScene,
   stepId: string,
   sourceStepOpIndices: readonly number[],
+  cursor?: VerifiedNativeSentenceCursor,
 ) {
-  const measured = measuredStepFor(scene, stepId);
+  const measured = measuredStepFor(scene, stepId, cursor);
   if (!measured) return null;
-  const { plan, content, map } = measured;
+  const { plan, content, map, participation } = measured;
   const { timeline } = buildWhiteboardEpisodeWindows(content, map);
   const deliveredIndices = new Map(sourceStepOpIndices.map((source, index) => [source, index]));
+  const clipSentences = new Set(plan.sentences.map(({ sentenceId }) => sentenceId));
   const entries = timeline.entries.flatMap((entry) => {
     const opIndex = deliveredIndices.get(entry.opIndex);
     if (entry.stepId !== stepId || opIndex === undefined) return [];
+    // The earlier authorized run's ops replay instantly at seek. Only the current
+    // clip's sentences are paced by its audio clock.
+    const usesClip = clipSentences.has(entry.sentenceId);
     return {
       ...entry,
       opIndex,
-      startMs: entry.startMs - plan.startMs,
-      endMs: entry.endMs - plan.startMs,
+      startMs: usesClip ? entry.startMs - plan.startMs : 0,
+      endMs: usesClip ? entry.endMs - plan.startMs : 0,
     };
   });
   if (entries.length !== sourceStepOpIndices.length) return null;
   return {
     plan,
     timeline: { formatVersion: timeline.formatVersion, episodeId: timeline.episodeId, entries },
+    hold: cursor?.activeHoldActionId
+      ? participation.find(({ actionId }) => actionId === cursor.activeHoldActionId)
+      : undefined,
   };
 }
 
@@ -177,6 +225,7 @@ interface NativeStepAudioPin {
   stepId: string;
   stageRevision: number;
   programDigest: string;
+  sentenceCursor?: VerifiedNativeSentenceCursor;
 }
 
 interface NativeStepAudioToken extends NativeStepAudioPin {
@@ -271,6 +320,22 @@ export function readNativeStepAudioLink(
     !/^[0-9a-f]{64}$/.test(decoded.programDigest)
   )
     return null;
-  const { sceneId, stepId, stageRevision, programDigest } = decoded;
-  return { sceneId, stepId, stageRevision, programDigest };
+  const { sceneId, stepId, stageRevision, programDigest, sentenceCursor } = decoded;
+  if (
+    sentenceCursor !== undefined &&
+    (!sentenceCursor ||
+      typeof sentenceCursor.lastVisibleSentenceId !== 'string' ||
+      !sentenceCursor.lastVisibleSentenceId ||
+      (sentenceCursor.activeHoldActionId !== null &&
+        (typeof sentenceCursor.activeHoldActionId !== 'string' ||
+          !sentenceCursor.activeHoldActionId)))
+  )
+    return null;
+  return {
+    sceneId,
+    stepId,
+    stageRevision,
+    programDigest,
+    ...(sentenceCursor && { sentenceCursor }),
+  };
 }

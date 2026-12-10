@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import sharp from 'sharp';
 import {
   whiteboardHostMessage,
   type WhiteboardBridgeEpisode,
@@ -267,12 +268,8 @@ test('qualifies isolated step snapshots and raster fidelity on the exact authori
   expect(requests).toEqual([]);
 });
 
-test('downloads two authorized PDF steps with Arabic, a fraction and a tall board', async ({
-  page,
-  context,
-}, testInfo) => {
-  const origin = 'http://127.0.0.1:39128';
-  const bundle = JSON.parse(
+function captureFixtureBundle(profile = 'default') {
+  return JSON.parse(
     execFileSync(
       process.execPath,
       [
@@ -286,16 +283,25 @@ test('downloads two authorized PDF steps with Arabic, a fraction and a tall boar
           "const vite = createRequire(createRequire(root.resolve('vitest/package.json')).resolve('vite/package.json'));",
           "const esbuild = vite('esbuild');",
           'const result = await esbuild.build({',
-          "stdin: { contents: \"export { captureWhiteboardPdf } from './lib/whiteboard/whiteboard-pdf-capture'; export { downloadWhiteboardPdf } from './lib/whiteboard/whiteboard-pdf-download';\", resolveDir: process.cwd() },",
+          "stdin: { contents: \"export { captureWhiteboardPdf, captureWhiteboardRendition } from './lib/whiteboard/whiteboard-pdf-capture'; export { downloadWhiteboardPdf } from './lib/whiteboard/whiteboard-pdf-download';\", resolveDir: process.cwd() },",
           "bundle: true, write: false, jsx: 'automatic', format: 'iife', globalName: 'WhiteboardPdfFixture', minify: true, target: 'es2022',",
           "define: { 'process.env.NODE_ENV': '\"production\"' },",
           '});',
-          'process.stdout.write(JSON.stringify({ ...getRuntimeDocument(), script: result.outputFiles[0].text }));',
+          'process.stdout.write(JSON.stringify({ ...getRuntimeDocument(process.argv[1]), script: result.outputFiles[0].text }));',
         ].join('\n'),
+        profile,
       ],
       { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 },
     ),
   ) as { html: string; sha256: string; script: string };
+}
+
+test('downloads two authorized PDF steps with Arabic, a fraction and a tall board', async ({
+  page,
+  context,
+}, testInfo) => {
+  const origin = 'http://127.0.0.1:39128';
+  const bundle = captureFixtureBundle();
   const source = {
     formatVersion: 1,
     stageId: 'stage',
@@ -439,4 +445,202 @@ test('downloads two authorized PDF steps with Arabic, a fraction and a tall boar
     JSON.stringify({ source, captures: captured, colorCounts, liveInk: referenceInk, capturedInk }),
   );
   await testInfo.attach('bounded capture proof', { path: proof, contentType: 'application/json' });
+});
+
+test('captures a verified source raster only after its whiteboard step', async ({ page }) => {
+  const origin = 'http://127.0.0.1:39128';
+  const { html, sha256, script } = captureFixtureBundle('native-rasters');
+  const image = await sharp({
+    create: {
+      width: 16,
+      height: 16,
+      channels: 3,
+      background: '#e00038',
+    },
+  })
+    .png()
+    .toBuffer();
+  const figure = episode('figure', [
+    { text: 'نبدأ', ops: [{ op: 'line', id: 'axis', x1: 100, y1: 700, x2: 400, y2: 700 }] },
+    {
+      text: 'نقرأ الشكل',
+      ops: [{ op: 'image', id: 'figure', src: 'src-1', x: 100, y: 150, w: 200, h: 200 }],
+    },
+  ]);
+  figure.rasters = [
+    {
+      ref: 'src-1',
+      mime: 'image/png',
+      sha256: createHash('sha256').update(image).digest('hex'),
+      base64: image.toString('base64'),
+    },
+  ];
+  const unexpected: string[] = [];
+  await page.route('**/*', (route) => {
+    const url = route.request().url();
+    if (url === origin + '/')
+      return route.fulfill({
+        contentType: 'text/html',
+        body: '<!doctype html><script src="/fixture.js"></script>',
+      });
+    if (url === origin + '/fixture.js')
+      return route.fulfill({ contentType: 'text/javascript', body: script });
+    unexpected.push(url);
+    return route.abort();
+  });
+  await page.goto(origin + '/');
+  const { captured, pdfRejected, missingRejected, checksumRejected } = await page.evaluate(
+    async ({ artifact, figure }) => {
+      const { captureWhiteboardRendition, captureWhiteboardPdf } = (
+        window as unknown as {
+          WhiteboardPdfFixture: typeof import('../../lib/whiteboard/whiteboard-pdf-capture');
+        }
+      ).WhiteboardPdfFixture;
+      const source = {
+        formatVersion: 1 as const,
+        runtimeSha256: artifact.sha256,
+        episodeId: figure.episodeId,
+        stepIds: figure.program.steps.map(({ id }) => id),
+        episodes: [figure],
+      };
+      const signal = new AbortController().signal;
+      const cap = 2 * 1024 * 1024;
+      const withRasters = (rasters?: WhiteboardBridgeEpisode['rasters']) => ({
+        ...source,
+        episodes: [{ ...figure, rasters }],
+      });
+      const rejected = (request: Promise<unknown>) =>
+        request.then(
+          () => false,
+          () => true,
+        );
+      return {
+        captured: await captureWhiteboardRendition(artifact, source, signal, cap),
+        pdfRejected: await rejected(captureWhiteboardPdf(artifact, source, signal)),
+        missingRejected: await rejected(
+          captureWhiteboardRendition(artifact, withRasters(), signal, cap),
+        ),
+        checksumRejected: await rejected(
+          captureWhiteboardRendition(
+            artifact,
+            withRasters([{ ...figure.rasters![0]!, sha256: '0'.repeat(64) }]),
+            signal,
+            cap,
+          ),
+        ),
+      };
+    },
+    { artifact: { html, sha256 }, figure },
+  );
+  const centerPixel = ({ bands }: (typeof captured)[number]) =>
+    sharp(Buffer.from(bands[0]!.pngBase64, 'base64'))
+      .extract({ left: 200, top: 250, width: 1, height: 1 })
+      .removeAlpha()
+      .raw()
+      .toBuffer();
+  expect(await centerPixel(captured[0]!)).toEqual(Buffer.from([251, 251, 250]));
+  expect(await centerPixel(captured[1]!)).toEqual(Buffer.from([224, 0, 56]));
+  expect([pdfRejected, missingRejected, checksumRejected]).toEqual([true, true, true]);
+  expect(unexpected).toEqual([]);
+});
+
+test('captures an authored widget chart without a prompt or learner response state', async ({
+  page,
+}) => {
+  const origin = 'http://127.0.0.1:39128';
+  const { html, sha256, script } = captureFixtureBundle();
+  const authored = episode('demand', [
+    {
+      text: 'نقرأ المنحنى',
+      ops: [
+        {
+          op: 'widget',
+          id: 'market',
+          kind: 'supply-demand',
+          params: { show: ['axes', 'demand', 'supply'], demandShift: 0, interactive: 'curves' },
+          expect: { price: 'same', quantity: 'same' },
+        },
+      ],
+    },
+    {
+      text: 'نكتب الملاحظة',
+      ops: [{ op: 'rect', id: 'later-ink', x: 100, y: 50, w: 100, h: 40, fill: 'blue' }],
+    },
+  ]);
+  const unexpected: string[] = [];
+  await page.route('**/*', (route) => {
+    const url = route.request().url();
+    if (url === origin + '/')
+      return route.fulfill({
+        contentType: 'text/html',
+        body: '<!doctype html><script src="/fixture.js"></script>',
+      });
+    if (url === origin + '/fixture.js')
+      return route.fulfill({ contentType: 'text/javascript', body: script });
+    unexpected.push(url);
+    return route.abort();
+  });
+  await page.goto(origin + '/');
+  const { captures, same, refused } = await page.evaluate(
+    async ({ artifact, authored }) => {
+      const { captureWhiteboardRendition, captureWhiteboardPdf } = (
+        window as unknown as {
+          WhiteboardPdfFixture: typeof import('../../lib/whiteboard/whiteboard-pdf-capture');
+        }
+      ).WhiteboardPdfFixture;
+      const source = {
+        formatVersion: 1 as const,
+        runtimeSha256: artifact.sha256,
+        episodeId: authored.episodeId,
+        stepIds: authored.program.steps.map(({ id }) => id),
+        episodes: [authored],
+      };
+      const signal = new AbortController().signal;
+      const capture = () => captureWhiteboardRendition(artifact, source, signal, 2 * 1024 * 1024);
+      const widget = authored.program.steps[0]!.ops[0]!;
+      if (widget.op !== 'widget') throw new Error('Expected the authored chart');
+      const captures = await capture();
+      widget.expect = { price: 'up', quantity: 'down' };
+      const changedKey = await capture();
+      const same = JSON.stringify(captures) === JSON.stringify(changedKey);
+      const rejected = (result: Promise<unknown>) =>
+        result.then(
+          () => false,
+          () => true,
+        );
+      const refused = [await rejected(captureWhiteboardPdf(artifact, source, signal))];
+      const safeParams = widget.params;
+      for (const fields of [
+        { ask: 'equilibrium' },
+        { answered: true },
+        { show: ['demand', 'readout'] },
+      ]) {
+        widget.params = { ...safeParams, ...fields };
+        refused.push(await rejected(capture()));
+      }
+      return { captures, same, refused };
+    },
+    { artifact: { html, sha256 }, authored },
+  );
+  const image = (index: number) =>
+    sharp(Buffer.from(captures[index]!.bands[0]!.pngBase64, 'base64')).removeAlpha();
+  const ink = await image(0)
+    .extract({ left: 450, top: 346, width: 20, height: 22 })
+    .raw()
+    .toBuffer();
+  const red = [...ink].some(
+    (r, index) => index % 3 === 0 && r > 144 && ink[index + 1]! < 120 && ink[index + 2]! < 120,
+  );
+  expect(red).toBe(true);
+  expect(
+    await image(0).extract({ left: 140, top: 70, width: 1, height: 1 }).raw().toBuffer(),
+  ).toEqual(Buffer.from([251, 251, 250]));
+  const later = await image(1)
+    .extract({ left: 140, top: 70, width: 1, height: 1 })
+    .raw()
+    .toBuffer();
+  expect(later[2]).toBeGreaterThan(later[0]!);
+  expect(same).toBe(true);
+  expect(refused).toEqual([true, true, true, true]);
+  expect(unexpected).toEqual([]);
 });

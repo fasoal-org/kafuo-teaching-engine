@@ -1,10 +1,18 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import { isWhiteboardTimeline } from '@openmaic/dsl';
 
 import { isWhiteboardRuntimeDigest } from '@/lib/delivery/whiteboard-episode-capability';
 import { comparisonWhiteboardAudioStage } from '@/lib/playback/signed-whiteboard-step';
+import { fetchSceneRevisions } from '@/lib/persistence/scene-revision-registry';
 import type { Scene } from '@/lib/types/stage';
+import type { WhiteboardEvidenceScope } from '@/lib/whiteboard/post-whiteboard-evidence';
+import type { WhiteboardAuthorPlayback } from './whiteboard-author-player';
+import type {
+  WhiteboardAuthorParticipation,
+  WhiteboardPreviewRunRequest,
+} from './whiteboard-preview-run-sequence';
 import {
   parseWhiteboardHostMessage,
   WHITEBOARD_BRIDGE_CHANNEL,
@@ -19,15 +27,24 @@ import {
 export type WhiteboardComparisonSelection = { version: string; revision: string };
 type WhiteboardScene = Extract<Scene, { type: 'whiteboard-episode' }>;
 
-function comparisonPreview(value: unknown, stageId: string, sceneId: string) {
+function parseStaffWhiteboardPreview(
+  value: unknown,
+  stageId: string,
+  sceneId: string,
+  author = false,
+) {
   const data = value as {
     scene?: WhiteboardScene;
     artifact?: WhiteboardWebRuntimeArtifact;
     teachingModel?: { key?: unknown; version?: unknown };
     run?: WhiteboardWebNarrationRun;
     predecessors?: unknown[];
+    rasters?: unknown;
+    participation?: WhiteboardAuthorParticipation;
+    versionId?: unknown;
   } | null;
-  const { scene, artifact, run, predecessors, teachingModel } = data ?? {};
+  const { scene, artifact, run, predecessors, teachingModel, participation, versionId } =
+    data ?? {};
   if (
     scene?.id !== sceneId ||
     scene.stageId !== stageId ||
@@ -40,9 +57,24 @@ function comparisonPreview(value: unknown, stageId: string, sceneId: string) {
     typeof run?.audioId !== 'string' ||
     comparisonWhiteboardAudioStage(run.audioId) !== stageId ||
     run.stepId !== undefined ||
-    run.canFinish !== true ||
+    (participation === undefined
+      ? run.canFinish !== true || run.startSentenceId !== undefined
+      : run.canFinish !== false || typeof run.startSentenceId !== 'string') ||
     !Array.isArray(run.windows) ||
     !Array.isArray(predecessors)
+  )
+    return null;
+
+  if (
+    participation &&
+    (!isWhiteboardTimeline(participation.timeline, scene.content, participation.timeMap) ||
+      !Array.isArray(participation.speechActionIds) ||
+      !Array.isArray(participation.actions) ||
+      !participation.timeline.participation?.length ||
+      participation.timeline.participation.some(
+        ({ actionId, kind }) =>
+          !participation.actions.some((action) => action.id === actionId && action.type === kind),
+      ))
   )
     return null;
 
@@ -51,7 +83,15 @@ function comparisonPreview(value: unknown, stageId: string, sceneId: string) {
     channel: WHITEBOARD_BRIDGE_CHANNEL,
     v: WHITEBOARD_BRIDGE_VERSION,
     kind: 'load',
-    episodes: [...predecessors, { episodeId: program?.episodeId, program, timeline: run.timeline }],
+    episodes: [
+      ...predecessors,
+      {
+        episodeId: program?.episodeId,
+        program,
+        timeline: run.timeline,
+        ...(author && data?.rasters !== undefined && { rasters: data.rasters }),
+      },
+    ],
   });
   const episode = load?.kind === 'load' ? load.episodes.at(-1) : undefined;
   if (
@@ -67,6 +107,9 @@ function comparisonPreview(value: unknown, stageId: string, sceneId: string) {
     teachingModel: { key: teachingModel.key, version: teachingModel.version },
     run,
     predecessors: load.episodes.slice(0, -1),
+    rasters: author ? episode.rasters : undefined,
+    participation,
+    versionId: author && typeof versionId === 'string' ? versionId : undefined,
   };
 }
 
@@ -83,7 +126,7 @@ export function useComparisonWhiteboardPreview(
   const revision = selection?.revision;
   const [loaded, setLoaded] = useState<{
     partition: string;
-    preview: ReturnType<typeof comparisonPreview>;
+    preview: ReturnType<typeof parseStaffWhiteboardPreview>;
   } | null>(null);
   const [lastPartition, setLastPartition] = useState(partition);
   if (lastPartition !== partition) {
@@ -101,7 +144,7 @@ export function useComparisonWhiteboardPreview(
       const query = new URLSearchParams({ version, revision });
       const route = `/api/teaching-packages/whiteboard-comparison/${encodeURIComponent(stageId)}/${encodeURIComponent(sceneId)}`;
       void (async () => {
-        let preview: ReturnType<typeof comparisonPreview> = null;
+        let preview: ReturnType<typeof parseStaffWhiteboardPreview> = null;
         try {
           const response = await fetch(`${route}?${query}`, {
             signal: request.signal,
@@ -109,7 +152,8 @@ export function useComparisonWhiteboardPreview(
             cache: 'no-store',
             redirect: 'error',
           });
-          if (response.ok) preview = comparisonPreview(await response.json(), stageId, sceneId);
+          if (response.ok)
+            preview = parseStaffWhiteboardPreview(await response.json(), stageId, sceneId);
         } catch {
           // No legacy fallback for a comparison without the exact measured run.
         }
@@ -131,4 +175,172 @@ export function useComparisonWhiteboardPreview(
     };
   }, [partition, revision, sceneId, stageId, version]);
   return loaded && loaded.partition === partition ? loaded.preview : null;
+}
+
+export function useAuthorWhiteboardPreview(scene: WhiteboardScene | null) {
+  const [loaded, setLoaded] = useState<{
+    source: WhiteboardScene;
+    revision: number | undefined;
+    preview:
+      | (NonNullable<ReturnType<typeof parseStaffWhiteboardPreview>> & {
+          evidenceScope: WhiteboardEvidenceScope;
+        })
+      | null;
+  } | null>(null);
+  const [selected, setSelected] = useState(scene);
+  if (selected !== scene) {
+    setSelected(scene);
+    setLoaded(null);
+  }
+
+  useEffect(() => {
+    if (!scene) return;
+    const { stageId, id: sceneId } = scene;
+    let active: AbortController | undefined;
+    const load = () => {
+      active?.abort();
+      const request = new AbortController();
+      active = request;
+      const read: typeof fetch = (input, init) =>
+        fetch(input, { ...init, signal: request.signal, redirect: 'error' });
+      void (async () => {
+        let revision: number | undefined;
+        let preview: NonNullable<typeof loaded>['preview'] = null;
+        try {
+          const saved = await fetchSceneRevisions(stageId, read);
+          const savedScene = saved?.scenes.find(({ id }) => id === sceneId);
+          if (saved && savedScene) {
+            revision = saved.rev;
+            const query = new URLSearchParams({
+              whiteboardAuthorPreview: '1',
+              revision: String(revision),
+            });
+            const route = `/api/persistence/documents/${encodeURIComponent(stageId)}/scenes/${encodeURIComponent(sceneId)}`;
+            const response = await read(`${route}?${query}`, {
+              credentials: 'same-origin',
+              cache: 'no-store',
+            });
+            if (response.ok) {
+              const parsed = parseStaffWhiteboardPreview(
+                await response.json(),
+                stageId,
+                sceneId,
+                true,
+              );
+              if (parsed)
+                preview = {
+                  ...parsed,
+                  evidenceScope: {
+                    stageId,
+                    sceneId,
+                    stageRev: saved.rev,
+                    sceneRev: savedScene.rev,
+                  },
+                };
+            }
+          }
+        } catch {
+          // The editor has no preview until the exact saved document and its media are verified.
+        }
+        if (!request.signal.aborted)
+          setLoaded((previous) =>
+            previous?.source === scene &&
+            previous.revision === revision &&
+            previous.preview?.artifact.sha256 === preview?.artifact.sha256
+              ? previous
+              : { source: scene, revision, preview },
+          );
+      })();
+    };
+    load();
+    window.addEventListener('focus', load);
+    return () => {
+      window.removeEventListener('focus', load);
+      active?.abort();
+    };
+  }, [scene]);
+  return loaded?.source === scene ? loaded.preview : null;
+}
+
+export async function openAuthorWhiteboardRun(
+  scope: WhiteboardEvidenceScope,
+  request: WhiteboardPreviewRunRequest,
+  signal: AbortSignal,
+) {
+  const { stageId, sceneId, stageRev } = scope;
+  const { identity, runIndex } = request;
+  if (stageId !== identity.stageId || sceneId !== identity.sceneId) return null;
+  const query = new URLSearchParams({
+    whiteboardAuthorPreview: '1',
+    revision: String(stageRev),
+    run: String(runIndex),
+  });
+  const route = `/api/persistence/documents/${encodeURIComponent(stageId)}/scenes/${encodeURIComponent(sceneId)}`;
+  return openPreviewRun(route, query, request, signal);
+}
+
+export function openComparisonWhiteboardRun(
+  selection: WhiteboardComparisonSelection,
+  request: WhiteboardPreviewRunRequest,
+  signal: AbortSignal,
+) {
+  const { stageId, sceneId } = request.identity;
+  const query = new URLSearchParams({ ...selection, run: String(request.runIndex) });
+  const route = `/api/teaching-packages/whiteboard-comparison/${encodeURIComponent(stageId)}/${encodeURIComponent(sceneId)}`;
+  return openPreviewRun(route, query, request, signal);
+}
+
+/** Staff can continue a held clip with Play inside the current comparison pane. */
+export function comparisonWhiteboardPlayback(
+  preview: NonNullable<ReturnType<typeof parseStaffWhiteboardPreview>>,
+  selection: WhiteboardComparisonSelection,
+): WhiteboardAuthorPlayback | undefined {
+  const { scene, participation } = preview;
+  if (!participation) return undefined;
+  return {
+    content: scene.content,
+    scope: { stageId: scene.stageId, sceneId: scene.id },
+    plan: participation,
+    openRun: (request, signal) => openComparisonWhiteboardRun(selection, request, signal),
+    resumeHoldOnPlay: true,
+    presentHold: () => () => {},
+  };
+}
+
+async function openPreviewRun(
+  route: string,
+  query: URLSearchParams,
+  request: WhiteboardPreviewRunRequest,
+  signal: AbortSignal,
+) {
+  const { identity, runIndex, speechActionId } = request;
+  const response = await fetch(`${route}?${query}`, {
+    credentials: 'same-origin',
+    cache: 'no-store',
+    redirect: 'error',
+    signal,
+  });
+  if (!response.ok) return null;
+  const saved = await response.json();
+  const run = saved?.run as WhiteboardWebNarrationRun | undefined;
+  if (
+    saved?.runIndex !== runIndex ||
+    saved?.speechActionId !== speechActionId ||
+    typeof run?.audioId !== 'string' ||
+    comparisonWhiteboardAudioStage(run.audioId) !== identity.stageId ||
+    run.timeline?.episodeId !== identity.episodeId ||
+    run.startSentenceId !== request.windows[0]?.sentenceId ||
+    !Array.isArray(run.windows) ||
+    run.windows.length !== request.windows.length ||
+    request.windows.some((window, index) => {
+      const received = run.windows[index];
+      return (
+        received?.sentenceId !== window.sentenceId ||
+        received.startMs !== window.startMs ||
+        received.endMs !== window.endMs
+      );
+    })
+  )
+    return null;
+  return { identity, runIndex, speechActionId, audioId: run.audioId };
 }

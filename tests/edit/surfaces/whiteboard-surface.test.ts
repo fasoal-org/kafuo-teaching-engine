@@ -608,6 +608,46 @@ describe('registered whiteboard visual Save', () => {
     }, false);
   });
 
+  it('saves narration from the registered editor and adopts the confirmed revision', async () => {
+    const source = orderSaveScene(native);
+    resetSource(source);
+    serverScene = source;
+    const before = source.content.program.steps[0]!.sentences[0]!;
+    const text = 'Inspect the two rectangles.';
+    const endpoint = '/api/stages/stage/scenes/native/narration-audio';
+    const originalFetch = fetchSpy.getMockImplementation()!;
+    fetchSpy.mockImplementation(async (path: string, init?: RequestInit) => {
+      if (path !== endpoint) return originalFetch(path, init);
+      if (init?.method !== 'POST') throw new Error('Expected a narration POST');
+      expect(new Headers(init.headers).get('x-learner-key')).toBe('tp:visual-save-fixture');
+      expect(JSON.parse(init.body as string)).toEqual({
+        stageRevision: revision,
+        sceneRevision: revision,
+        stepId: source.content.program.steps[0]!.id,
+        sentenceId: before.id,
+        previousText: before.text,
+        text,
+        allowSynthesis: true,
+      });
+      serverScene = structuredClone(source);
+      serverScene.content.program.steps[0]!.sentences[0]!.text = text;
+      serverScene.content.program.steps[0]!.say = text;
+      serverRev += 1;
+      return Response.json({ rev: serverRev, scene: serverScene });
+    });
+    await withDraft(async ({ container, button }) => {
+      container.querySelector<HTMLTextAreaElement>('textarea[name="narration"]')!.value = text;
+      await act(async () => {
+        button(en.edit.whiteboard.saveVisual.narrationAction).click();
+        await vi.waitFor(() => expect(fixture.replaceScene).toHaveBeenCalledTimes(1));
+      });
+      expect(container.textContent).toContain(en.edit.whiteboard.saveVisual.saved);
+      expect(edit().history?.present.program.steps[0]?.sentences[0]?.text).toBe(text);
+      expect(sceneRev('stage', native.id)).toBe(revision + 1);
+      expect(fetchSpy.mock.calls.filter(([path]) => path === endpoint)).toHaveLength(1);
+    }, false);
+  });
+
   it('retains the draft on a server refusal without an optimistic write or reread', async () => {
     serverPut = () => refusal(422, 'WHITEBOARD_EDIT_REFUSED');
     await withDraft(async ({ container, save }) => {

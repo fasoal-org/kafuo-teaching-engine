@@ -294,6 +294,7 @@ function outlineRow(outline: SceneOutline, index: number): Record<string, unknow
           ['boardNeeds', outline.boardNeeds],
           ['cameraNeeds', outline.cameraNeeds],
           ['predecessorEpisodeIds', outline.predecessorEpisodeIds],
+          ['prerequisiteQuizOutlineIds', outline.prerequisiteQuizOutlineIds],
           ['transition', outline.transition],
           ['teachingStage', outline.teachingStage],
           ['sourceContentUnitIds', outline.sourceContentUnitIds],

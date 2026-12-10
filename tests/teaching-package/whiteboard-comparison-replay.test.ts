@@ -146,8 +146,8 @@ describe('exact-author native comparison replay', () => {
     await fs.rm(root, { recursive: true, force: true });
   });
 
-  function request(grant = signed, selected = revision) {
-    const url = `https://example.test/whiteboard-comparison?version=${target.versionId}&revision=${selected}`;
+  function request(grant = signed, selected = revision, run?: number) {
+    const url = `https://example.test/whiteboard-comparison?version=${target.versionId}&revision=${selected}${run === undefined ? '' : `&run=${run}`}`;
     return GET(new Request(url, { headers: { cookie: grantCookie(grant) } }), {
       params: Promise.resolve({ stageId: target.stageId, sceneId }),
     });
@@ -204,6 +204,80 @@ describe('exact-author native comparison replay', () => {
     expect((await request()).status).toBe(404);
     scene.actions = [action, { ...action, id: 'second-run' }];
     expect((await request()).status).toBe(404);
+  });
+
+  it('opens measured runs lazily at an authored hold under the exact staff comparison revision', async () => {
+    if (scene.type !== 'whiteboard-episode') throw new Error('Expected native content');
+    const step = scene.content.program.steps[0]!;
+    const after = { id: 'comparison-after-hold', text: 'نواصل الشرح.' };
+    step.sentences = [...step.sentences, after];
+    step.say = step.sentences.map(({ text }) => text).join(' ');
+    const first = scene.actions![0]!;
+    if (first.type !== 'speech' || !first.audioProvenance?.episodeSegmentMap)
+      throw new Error('Expected recorded comparison run');
+    const { narrationAudioFileName } = await import('@/lib/server/speech/narration-audio-store');
+    const secondFile = narrationAudioFileName('second-run', fingerprint, 'wav');
+    const secondRecording = path.join(root, target.stageId, 'audio', secondFile);
+    const secondPath = `/api/classroom-media/${target.stageId}/audio/${secondFile}`;
+    const digest = createHash('sha256').update(after.text).digest('hex');
+    const second = {
+      ...first,
+      id: 'second-run',
+      text: after.text,
+      audioId: 'second-voice',
+      audioUrl: secondPath,
+      audioProvenance: {
+        ...first.audioProvenance,
+        originalDigest: digest,
+        preparedDigest: digest,
+        originalChars: after.text.length,
+        preparedChars: after.text.length,
+        episodeSegmentMap: {
+          durationMs: 400,
+          segments: [{ startMs: 0, endMs: 400, sentenceIds: [after.id] }],
+        },
+      },
+    };
+    scene.actions = [
+      first,
+      {
+        id: 'arithmetic',
+        type: 'activity',
+        pattern: 'independent_application',
+        inputType: 'numeric',
+        evaluation: 'deterministic',
+        prompt: 'احسب ٣ + ٢',
+        key: { kind: 'numeric', value: '5' },
+        authority: { source: 'calculation' },
+      },
+      second,
+    ];
+    const initial = await request();
+    expect(initial.status).toBe(200);
+    const initialText = await initial.text();
+    expect(initialText).not.toContain(secondPath);
+    expect(JSON.parse(initialText)).toMatchObject({
+      run: { audioId: pathname, canFinish: false, startSentenceId: 'sentence-wb-1' },
+      participation: {
+        speechActionIds: ['speech', 'second-run'],
+        timeline: { participation: [{ kind: 'activity', actionId: 'arithmetic', runBoundary: 1 }] },
+        actions: [{ id: 'arithmetic', type: 'activity', prompt: 'احسب ٣ + ٢' }],
+      },
+    });
+    expect(JSON.parse(initialText).participation.actions[0]).not.toHaveProperty('key');
+    expect((await request(signed, revision, 1)).status).toBe(404);
+    await fs.writeFile(secondRecording, recording());
+    expect((await request(mintStaffPreviewGrant(target), revision, 1)).status).toBe(404);
+    expect((await request(signed, revision + 1, 1)).status).toBe(404);
+    const resumed = await request(signed, revision, 1);
+    expect(resumed.status).toBe(200);
+    expect(resumed.headers.get('Cache-Control')).toBe('private, no-store');
+    expect(await resumed.json()).toEqual({
+      runIndex: 1,
+      speechActionId: 'second-run',
+      run: expect.objectContaining({ audioId: secondPath, startSentenceId: after.id }),
+    });
+    expect((await request(signed, revision, 2)).status).toBe(404);
   });
 
   it('does not substitute a sentence-level estimate for a precise authored word cue', async () => {

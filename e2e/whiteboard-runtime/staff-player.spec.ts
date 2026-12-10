@@ -59,7 +59,7 @@ async function openFixture(
       });
     }
     if (url === origin + '/fixture.js') {
-      return route.fulfill({ contentType: 'text/javascript', body: script });
+      return route.fulfill({ contentType: 'text/javascript; charset=utf-8', body: script });
     }
     denied.push(url);
     return route.abort();
@@ -133,7 +133,7 @@ test('comparison panes keep their runtime, ink and decoded audio controls indepe
       });
     }
     if (path === '/fixture.js') {
-      return route.fulfill({ contentType: 'text/javascript', body: script });
+      return route.fulfill({ contentType: 'text/javascript; charset=utf-8', body: script });
     }
     if (panes.some(({ stageId }) => path === `/classroom/${stageId}`)) {
       return route.fulfill({
@@ -186,7 +186,7 @@ test('comparison panes keep their runtime, ink and decoded audio controls indepe
   expect(await time(left)).toBe(leftPaused);
 });
 
-test('plays just the signed current step and replays the board after authorized step refresh', async ({
+test('plays just the signed current step and rechecks the server at the end of each clip', async ({
   page,
 }) => {
   const { html, sha256, script } = fixtureBundle();
@@ -215,7 +215,7 @@ test('plays just the signed current step and replays the board after authorized 
       });
     }
     if (url.href === origin + '/fixture.js') {
-      return route.fulfill({ contentType: 'text/javascript', body: script });
+      return route.fulfill({ contentType: 'text/javascript; charset=utf-8', body: script });
     }
     if (url.href === origin + '/api/teaching-packages/whiteboard-runtime/preview') {
       expect(route.request().headers()['x-learner-key']).toBe('tp:fixture-learner');
@@ -227,6 +227,27 @@ test('plays just the signed current step and replays the board after authorized 
     }
     if (url.origin === origin && url.pathname === scenePath && scene) {
       expect(route.request().headers()['x-learner-key']).toBe('tp:fixture-learner');
+      if (url.searchParams.get('whiteboardFallback') === '1') {
+        expect(JSON.parse(route.request().headers()['x-kafuo-whiteboard-completion']!)).toEqual({
+          audioUrl: audioUrl(2),
+          sentenceId: 'second',
+        });
+        return route.fulfill({
+          json: {
+            stepId: 'step-second',
+            boardHeight: 1,
+            bands: [
+              {
+                top: 0,
+                width: 1600,
+                height: 1,
+                pngBase64:
+                  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a11sAAAAASUVORK5CYII=',
+              },
+            ],
+          },
+        });
+      }
       expect(route.request().headers()['x-kafuo-client-capabilities']).toContain(
         `whiteboard_runtime_sha256:${sha256}`,
       );
@@ -304,25 +325,222 @@ test('plays just the signed current step and replays the board after authorized 
   const play = page.getByRole('button', { name: 'Play', exact: true });
   await expect(host).toHaveAttribute('data-whiteboard-host', 'ready');
   expect(requestedAudio).toEqual([]);
+  const held = page.waitForResponse(origin + scenePath);
+  await expect(page.locator('body')).not.toHaveAttribute('data-observed-sentence', /.+/);
   await play.click();
   await expect(first).toBeAttached();
   await expect(second).toHaveCount(0);
   await expect(page.locator('body')).toHaveAttribute('data-mode', 'finished');
+  await expect(page.locator('body')).toHaveAttribute('data-observed-sentence', 'first');
+  await held;
   expect(requestedAudio).toEqual([audioUrl(1)]);
+  await expect(second).toHaveCount(0);
 
-  authorizedStep = 2;
   const refreshed = page.waitForResponse(origin + scenePath);
-  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  const replayed = page.waitForResponse(origin + audioUrl(1));
+  await play.click();
+  expect((await replayed).status()).toBe(206);
+  authorizedStep = 2;
+  await expect(second).toHaveCount(0);
   await refreshed;
+  await expect(page.locator('[data-signed-step]')).toHaveAttribute(
+    'data-signed-step',
+    'step-second',
+  );
+  await expect(page.locator('body')).not.toHaveAttribute('data-observed-sentence', /.+/);
   await expect(first).toBeAttached();
   await expect(second).toHaveCount(0);
-  expect(requestedAudio).toEqual([audioUrl(1)]);
+  expect(requestedAudio).toEqual([audioUrl(1), audioUrl(1)]);
   await play.click();
   await expect(first).toBeAttached();
   await expect(second).toBeAttached();
   await expect(page.locator('body')).toHaveAttribute('data-mode', 'finished');
-  expect(requestedAudio).toEqual([audioUrl(1), audioUrl(2)]);
+  expect(requestedAudio).toEqual([audioUrl(1), audioUrl(1), audioUrl(2)]);
+  await expect(page.locator('body')).toHaveAttribute('data-observed-sentence', 'second');
+  await page
+    .frames()
+    .at(-1)!
+    .evaluate(() =>
+      parent.postMessage(
+        {
+          channel: 'kafuo-whiteboard',
+          v: 1,
+          kind: 'error',
+          code: 'sentence_failed',
+          message: 'Fixture rendering failure',
+        },
+        '*',
+      ),
+    );
+  await expect(page.locator('img[src^="data:image/png"]')).toBeVisible();
+  await page.getByRole('button', { name: 'Retry', exact: true }).click();
+  await expect(page.locator('[data-whiteboard-host]')).toHaveAttribute(
+    'data-whiteboard-host',
+    'ready',
+  );
+  await expect(page.locator('img[src^="data:image/png"]')).toHaveCount(0);
 });
+
+for (const mode of ['pause', 'activity', 'comparison'] as const) {
+  const title =
+    mode === 'comparison'
+      ? 'staff comparison opens the next measured run only after Play is pressed at its hold'
+      : `author playback opens the next measured run only after its authored ${mode}`;
+  test(title, async ({ page }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (error) => pageErrors.push(error.message));
+    const { html, sha256, script } = fixtureBundle();
+    const comparison = mode === 'comparison';
+    const path = comparison
+      ? '/api/teaching-packages/whiteboard-comparison/preview/scene'
+      : '/api/persistence/documents/preview/scenes/scene';
+    const requestedRuns: string[] = [];
+    const played: string[] = [];
+    const durationMs = 650;
+    const ids = ['first', 'second'];
+    const kind = mode === 'pause' ? 'pause' : 'activity';
+    const hold =
+      kind === 'pause'
+        ? { id: 'reflect', type: kind, purpose: 'observation', resume: 'learner' }
+        : {
+            id: 'reflect',
+            type: kind,
+            pattern: 'understanding_check',
+            prompt: 'What is 1 + 1?',
+            inputType: 'numeric',
+            evaluation: 'deterministic',
+            key: { kind: 'numeric', value: '2' },
+            authority: { source: 'calculation' },
+          };
+    const windows = ids.map((sentenceId) => ({ sentenceId, startMs: 0, endMs: durationMs }));
+    const timeline = {
+      formatVersion: 1,
+      episodeId: 'episode',
+      entries: ids.map((sentenceId) => ({
+        kind: 'op',
+        stepId: `step-${sentenceId}`,
+        opIndex: 0,
+        sentenceId,
+        startMs: 100,
+        endMs: 500,
+      })),
+      participation: [{ kind, actionId: hold.id, runBoundary: 1, atMs: durationMs }],
+    };
+    const timeMap = {
+      formatVersion: 1,
+      episodeId: 'episode',
+      runs: windows.map((window) => ({
+        durationMs,
+        segments: [{ startMs: 0, endMs: durationMs, sentenceIds: [window.sentenceId] }],
+        sentences: [{ ...window, source: 'segment' }],
+      })),
+    };
+    const makeRun = (index: number) => ({
+      audioId: `/api/classroom-media/preview/audio/tts-${ids[index]}.wav`,
+      startSentenceId: ids[index],
+      canFinish: false,
+      timeline,
+      windows: [windows[index]],
+    });
+    let scene: unknown;
+    let bytes: Buffer;
+    await page.route('**/*', async (route) => {
+      const url = new URL(route.request().url());
+      if (url.pathname === '/')
+        return route.fulfill({
+          contentType: 'text/html',
+          body: '<!doctype html><main id="fixture"></main><script src="/fixture.js"></script>',
+        });
+      if (url.pathname === '/fixture.js')
+        return route.fulfill({ contentType: 'text/javascript; charset=utf-8', body: script });
+      if (url.pathname === '/api/stages/preview/scene-revisions')
+        return route.fulfill({ json: { rev: 3, scenes: [{ id: 'scene', order: 0, rev: 2 }] } });
+      if (url.pathname === path) {
+        expect(url.searchParams.get('revision')).toBe('3');
+        if (comparison) expect(url.searchParams.get('version')).toBe('fixture-version');
+        const selected = url.searchParams.get('run');
+        if (selected !== null) {
+          requestedRuns.push(selected);
+          return route.fulfill({
+            json: {
+              runIndex: Number(selected),
+              speechActionId: ids[Number(selected)],
+              run: makeRun(Number(selected)),
+            },
+          });
+        }
+        return route.fulfill({
+          json: {
+            artifact: { html, sha256 },
+            scene,
+            run: makeRun(0),
+            predecessors: [],
+            teachingModel: { key: 'g5', version: 'g5.v16' },
+            participation: { timeMap, timeline, speechActionIds: ids, actions: [hold] },
+          },
+        });
+      }
+      if (url.pathname === makeRun(0).audioId || url.pathname === makeRun(1).audioId) {
+        played.push(url.pathname);
+        return route.fulfill({ contentType: 'audio/wav', body: bytes });
+      }
+      return route.abort();
+    });
+    await page.goto(origin + '/');
+    expect(pageErrors).toEqual([]);
+    const input = await page.evaluate((duration) => {
+      localStorage.setItem('locale', 'en-US');
+      const hooks = window as unknown as {
+        signedWhiteboardFixtureScene: unknown;
+        signedWhiteboardFixtureWav: (ms: number) => string;
+      };
+      return {
+        scene: hooks.signedWhiteboardFixtureScene,
+        base64: hooks.signedWhiteboardFixtureWav(duration).split(',')[1]!,
+      };
+    }, durationMs);
+    scene = input.scene;
+    bytes = Buffer.from(input.base64, 'base64');
+    await page.evaluate((comparison) => {
+      (
+        window as unknown as { mountAuthorWhiteboardFixture: (comparison: boolean) => void }
+      ).mountAuthorWhiteboardFixture(comparison);
+    }, comparison);
+    const board = page.frameLocator('[data-whiteboard-host] iframe');
+    await expect(page.locator('[data-whiteboard-host]')).toHaveAttribute(
+      'data-whiteboard-host',
+      'ready',
+    );
+    await page.getByRole('button', { name: 'Play', exact: true }).click();
+    const activityPanel = page.getByTestId('dg5-activity-panel');
+    const holdControl = comparison
+      ? page.getByRole('button', { name: 'Play', exact: true })
+      : kind === 'pause'
+        ? page.getByRole('button', { name: 'Continue hold' })
+        : activityPanel.getByRole('button', { name: 'Continue', exact: true });
+    if (comparison) {
+      await expect(page.locator('body')).toHaveAttribute('data-mode', 'paused');
+      await expect(activityPanel).toHaveCount(0);
+    } else if (kind === 'pause') await expect(holdControl).toBeVisible();
+    else {
+      await expect(activityPanel).toHaveAttribute('data-phase', 'answering');
+      await activityPanel.getByRole('textbox').fill('2');
+      await expect(activityPanel).toHaveAttribute('data-phase', 'answering');
+      await activityPanel.getByRole('button', { name: 'Submit', exact: true }).click();
+      await expect(activityPanel).toHaveAttribute('data-phase', 'evaluated');
+    }
+    await expect(board.locator('[data-id="first"]')).toBeAttached();
+    await expect(board.locator('[data-id="second"]')).toHaveCount(0);
+    expect(requestedRuns).toEqual(['0']);
+    expect(played).toEqual([makeRun(0).audioId]);
+    await holdControl.click();
+    await expect(board.locator('[data-id="first"]')).toBeAttached();
+    await expect(board.locator('[data-id="second"]')).toBeAttached();
+    await expect(page.locator('body')).toHaveAttribute('data-mode', 'finished');
+    expect(requestedRuns).toEqual(['0', '1']);
+    expect(played).toEqual(ids.map((_id, index) => makeRun(index).audioId));
+  });
+}
 
 test('drives native markup with decoded local audio through the sandbox and Kafuo controls', async ({
   page,
@@ -386,7 +604,7 @@ test('paints verified inline rasters from the signed step without requesting a r
         body: '<!doctype html><main id="fixture"></main><script src="/fixture.js"></script>',
       });
     if (url.href === origin + '/fixture.js')
-      return route.fulfill({ contentType: 'text/javascript', body: script });
+      return route.fulfill({ contentType: 'text/javascript; charset=utf-8', body: script });
     if (url.href === origin + '/api/teaching-packages/whiteboard-runtime/preview')
       return route.fulfill({
         contentType: 'text/plain',

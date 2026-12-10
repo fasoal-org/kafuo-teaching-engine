@@ -38,7 +38,12 @@ export interface PiStageModel {
    */
   missing?: boolean;
   /** The version row this was read from (reused by the Pi protection: no second read). */
-  version?: { id: string; currentStageId: string | null; status: string };
+  version?: {
+    id: string;
+    currentStageId: string | null;
+    status: string;
+    submittedStageRev?: number;
+  };
 }
 
 /**
@@ -120,6 +125,9 @@ export async function resolvePiStageModel(
           id: version.id,
           currentStageId: version.currentStageId ?? null,
           status: version.status,
+          ...(typeof version.submittedStageRev === 'number'
+            ? { submittedStageRev: version.submittedStageRev }
+            : {}),
         },
       };
     }

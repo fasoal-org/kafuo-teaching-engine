@@ -14,7 +14,11 @@ import {
   whiteboardDraftWindows,
   type WhiteboardDraftTiming,
 } from './draft-timing';
-import type { WhiteboardSequenceChange } from './sequence-edits';
+import {
+  whiteboardCameraTargets,
+  widgetCueRetimeEligible,
+  type WhiteboardSequenceChange,
+} from './sequence-edits';
 
 const controlClass = 'block w-full rounded-md border border-input bg-background px-2 py-1.5';
 const actionClass = 'rounded-md border border-input px-3 py-1.5 disabled:opacity-50';
@@ -43,11 +47,13 @@ function CueForm({
   sentences,
   onApply,
   disabled,
+  timingOnly = false,
 }: {
   readonly cue: NonNullable<WhiteboardOp['cue']>;
   readonly sentences: WhiteboardProgramStep['sentences'];
   readonly onApply: (change: WhiteboardSequenceChange) => void;
   readonly disabled: boolean;
+  readonly timingOnly?: boolean;
 }) {
   const { t } = useI18n();
   const submit = (event: FormEvent<HTMLFormElement>) => {
@@ -58,9 +64,8 @@ function CueForm({
     onApply({
       kind: 'cue',
       cue: {
+        ...(timingOnly ? cue : { text: String(form.get('phrase')), occurrence }),
         sentenceId: String(form.get('sentence')),
-        text: String(form.get('phrase')),
-        occurrence,
       },
     });
   };
@@ -78,30 +83,32 @@ function CueForm({
             ))}
           </select>
         </label>
-        <div className="grid gap-3 sm:grid-cols-2">
-          <label className="space-y-1 text-sm">
-            <span>{t('edit.whiteboard.timeline.phrase')}</span>
-            <input
-              name="phrase"
-              className={controlClass}
-              dir="auto"
-              defaultValue={cue.text}
-              required
-            />
-          </label>
-          <label className="space-y-1 text-sm">
-            <span>{t('edit.whiteboard.timeline.occurrence')}</span>
-            <input
-              name="occurrence"
-              className={controlClass}
-              type="number"
-              min={1}
-              step={1}
-              defaultValue={cue.occurrence ?? 1}
-              required
-            />
-          </label>
-        </div>
+        {!timingOnly && (
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="space-y-1 text-sm">
+              <span>{t('edit.whiteboard.timeline.phrase')}</span>
+              <input
+                name="phrase"
+                className={controlClass}
+                dir="auto"
+                defaultValue={cue.text}
+                required
+              />
+            </label>
+            <label className="space-y-1 text-sm">
+              <span>{t('edit.whiteboard.timeline.occurrence')}</span>
+              <input
+                name="occurrence"
+                className={controlClass}
+                type="number"
+                min={1}
+                step={1}
+                defaultValue={cue.occurrence ?? 1}
+                required
+              />
+            </label>
+          </div>
+        )}
         <button type="submit" className={actionClass}>
           {t('edit.whiteboard.timeline.applyCue')}
         </button>
@@ -149,6 +156,13 @@ export function WhiteboardSequencePanel({
     timing && run >= 0
       ? step.sentences.filter(({ id }) => measuredRunIndex(timing, id) === run)
       : [];
+  const cameraTargets =
+    op?.op === 'refer' && timing
+      ? whiteboardCameraTargets(content, { stepId: step.id, opIndex, operation: op }, timing)
+      : [];
+  const showCue =
+    op?.op !== 'widget' ||
+    widgetCueRetimeEligible(source, content, { stepId: step.id, opIndex, operation: op });
 
   return (
     <section
@@ -232,16 +246,47 @@ export function WhiteboardSequencePanel({
           {t('edit.whiteboard.timeline.wordTimingPending')}
         </p>
       )}
-      {op?.cue && sentences.length > 0 && (
+      {op?.op === 'refer' && cameraTargets.length > 1 && (
+        <form
+          key={JSON.stringify([step.id, opIndex, op.ids])}
+          onSubmit={(event) => {
+            event.preventDefault();
+            const targetId = new FormData(event.currentTarget).get('target');
+            if (typeof targetId === 'string') change({ kind: 'camera-target', targetId });
+          }}
+          className="space-y-2"
+        >
+          <label className="block space-y-1 text-sm">
+            <span>{t('edit.whiteboard.timeline.cameraTarget')}</span>
+            <select
+              name="target"
+              defaultValue={op.ids[0]}
+              disabled={disabled}
+              className={controlClass}
+            >
+              {cameraTargets.map((id) => (
+                <option key={id} value={id}>
+                  {id}
+                </option>
+              ))}
+            </select>
+          </label>
+          <button type="submit" className={actionClass} disabled={disabled}>
+            {t('edit.whiteboard.timeline.applyCameraTarget')}
+          </button>
+        </form>
+      )}
+      {showCue && op?.cue && sentences.length > 0 && (
         <CueForm
           key={JSON.stringify([step.id, opIndex, op.cue])}
           cue={op.cue}
           sentences={sentences}
           onApply={change}
           disabled={disabled}
+          timingOnly={op.op === 'widget'}
         />
       )}
-      {op?.cue && sentences.length === 0 && (
+      {showCue && op?.cue && sentences.length === 0 && (
         <p className="text-sm text-muted-foreground">
           {t('edit.whiteboard.timeline.measurementPending')}
         </p>

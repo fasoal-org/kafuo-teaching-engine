@@ -35,7 +35,10 @@ import { isStaffPreviewGrant } from '@/lib/server/teaching-package/learner-audie
 import { readStageScenesOn } from '@/lib/server/teaching-package/package-review-freshness';
 import { isMaterializedSourceRasterPath } from '@/lib/server/teaching-package/source-images';
 import { isMarkedNativeNarrationStage } from '@/lib/server/teaching-package/protected-stage-marker';
-import { deriveNativeEpisodeProgressMetadata } from '@/lib/server/teaching-package/whiteboard-episode/progress-metadata';
+import {
+  deriveNativeEpisodeProgressMetadata,
+  verifyNativeSentenceCursor,
+} from '@/lib/server/teaching-package/whiteboard-episode/progress-metadata';
 import {
   readNativeStepAudioLink,
   stepNarrationPlanFor,
@@ -49,6 +52,7 @@ import {
   checkLearnerAccessScope,
   evaluateLearnerGrantAccess,
   learnerDeliveryError,
+  readLearnerNativeSentenceCheckpoint,
   readLearnerNativeStepCheckpoint,
 } from '@/lib/server/tutor/learner-access';
 import { getVerdictStore } from '@/lib/server/visual-compliance';
@@ -303,7 +307,12 @@ async function nativeStepAudio(
     });
     if (access.kind !== 'allowed' || access.scope?.learningItemId !== version.learningItem.id)
       return missing();
-    const proof = await readLearnerNativeStepCheckpoint(matched, access.scope);
+    const sentences = link.sentenceCursor
+      ? await readLearnerNativeSentenceCheckpoint(matched, access.scope)
+      : null;
+    const proof = link.sentenceCursor
+      ? sentences
+      : await readLearnerNativeStepCheckpoint(matched, access.scope);
     if (
       !proof ||
       proof.stageId !== classroomId ||
@@ -326,6 +335,7 @@ async function nativeStepAudio(
       stageId: classroomId,
       stageRevision: freshness.rev,
       submittedStageRevision: version.submittedStageRev,
+      sentenceContinuation: link.sentenceCursor !== undefined,
     });
     if (
       !metadata ||
@@ -339,8 +349,16 @@ async function nativeStepAudio(
       metadata.firstUnverifiedStepId === null
         ? metadata.stepIds.length
         : metadata.stepIds.indexOf(metadata.firstUnverifiedStepId);
-    if (stepIndex < 0 || stepIndex >= holdIndex) return missing();
-    if (stepNarrationPlanFor(current, link.stepId)?.fileName !== fileName) return missing();
+    const cursor = sentences && verifyNativeSentenceCursor(metadata, sentences.nativeEpisode);
+    if (link.sentenceCursor) {
+      if (
+        cursor?.lastVisibleSentenceId !== link.sentenceCursor.lastVisibleSentenceId ||
+        cursor.activeHoldActionId !== link.sentenceCursor.activeHoldActionId
+      )
+        return missing();
+    } else if (stepIndex < 0 || stepIndex >= holdIndex) return missing();
+    if (stepNarrationPlanFor(current, link.stepId, cursor ?? undefined)?.fileName !== fileName)
+      return missing();
 
     // Trust the configured root's canonical path, but reject aliases in the Stage path.
     const storageRoot = await fs.realpath(CLASSROOMS_DIR);

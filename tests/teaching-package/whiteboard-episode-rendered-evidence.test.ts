@@ -1,24 +1,41 @@
 import { randomUUID } from 'node:crypto';
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
 import type { WhiteboardEpisodeContent, WhiteboardProgram } from '@openmaic/dsl';
 import { readStageFreshnessManifest } from '@openmaic/storage';
 import type { ConnectableQueryable } from '@openmaic/storage/server/reference';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import sharp from 'sharp';
 
 import type { AppStage } from '@/lib/document-store/persistence-types';
 import { validateAppScene, validateAppStage } from '@/lib/document-store/validators';
 import { createOwnerBoundDocumentStore } from '@/lib/persistence/owner-bound-document-store';
 import {
   ensureTeachingPackageSchema,
+  insertAttempt,
   insertVersion,
   readVersionById,
+  upsertContentUnits,
 } from '@/lib/persistence/teaching-package';
 import { LESSON_BUDGET_V16_TEACHING_MODEL } from '@/lib/server/teaching-package/book-coverage';
 import { WARNING_SOURCES } from '@/lib/server/teaching-package/gate-warning-sources';
 import { TEACHING_PACKAGE_STAGE_OWNER } from '@/lib/server/teaching-package/owner';
 import { readStageScenesOn } from '@/lib/server/teaching-package/package-review-freshness';
+import { runPackageReview } from '@/lib/server/teaching-package/package-review';
+import { reviewInputDigest } from '@/lib/server/teaching-package/package-review-input';
+import { insertQueuedReview } from '@/lib/server/teaching-package/package-review-store';
+import { sha256Hex } from '@/lib/server/speech/delivery-instructions';
+import {
+  narrationAudioFileName,
+  writeNarrationAudio,
+} from '@/lib/server/speech/narration-audio-store';
 import { teachingPackageStageGuardFence } from '@/lib/server/teaching-package/stage-guard';
 import { whiteboardEvidenceAuthoringFence } from '@/lib/server/teaching-package/whiteboard-episode/authoring-evidence-fence';
+import { whiteboardDerivedRenditionDigest } from '@/lib/server/teaching-package/whiteboard-episode/derived-rendition';
+import { whiteboardAcademicReviewContext } from '@/lib/server/teaching-package/whiteboard-episode/review-projection';
+import { readRenditionCapture } from '@/lib/server/teaching-package/whiteboard-episode/rendition-capture';
 import {
   currentWhiteboardRenderedEvidence,
   readWhiteboardEvidenceCapture,
@@ -32,6 +49,7 @@ import {
   WHITEBOARD_RENDER_EVIDENCE_MISSING,
 } from '@/lib/server/teaching-package/whiteboard-episode/warning-source';
 import { makeScene, type AppScene } from '@/lib/types/stage';
+import type { LegacySpeechAction } from '@/lib/types/action';
 import {
   MAX_WHITEBOARD_EVIDENCE_BYTES,
   whiteboardEvidenceDeliveryDigest,
@@ -388,6 +406,216 @@ describe('native authoring rendered evidence and freshness', () => {
         }),
       ),
     ).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+  });
+
+  it('WB-CM06 binds exact PNG bands privately to the saved draft and measured narration', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'cm06-author-rendition-'));
+    vi.stubEnv('OPENMAIC_CLASSROOMS_DIR', root);
+    try {
+      const text = 'Read the marked line.';
+      const fingerprint = 'fp1:' + 'A'.repeat(43);
+      const id = 'recorded-speech';
+      const audioUrl = `/api/classroom-media/${stageId}/audio/${narrationAudioFileName(id, fingerprint, 'wav')}`;
+      const action: LegacySpeechAction = {
+        type: 'speech',
+        id,
+        text,
+        audioId: audioUrl,
+        audioUrl,
+        audioProvenance: {
+          fingerprint,
+          policyVersion: null,
+          originalDigest: sha256Hex(text),
+          preparedDigest: sha256Hex(text),
+          providerId: 'fixture',
+          modelId: 'recorded',
+          voice: 'fixture',
+          speed: 1,
+          responseFormat: 'wav',
+          segments: 1,
+          preparedChars: text.length,
+          originalChars: text.length,
+          warningCount: 0,
+          generatedAt: '2026-12-10T00:00:00Z',
+          reason: 'initial',
+          measuredDurationMs: 400,
+          episodeSegmentMap: {
+            durationMs: 400,
+            segments: [{ startMs: 0, endMs: 400, sentenceIds: ['target-sentence'] }],
+          },
+        },
+      };
+      const scene = { ...target, actions: [action] };
+      await store.putScene(stageId, scene);
+      const png = await sharp({
+        create: { width: 1600, height: 900, channels: 3, background: '#ffffff' },
+      })
+        .png()
+        .toBuffer();
+      const rendition = [
+        {
+          stepId: 'target-step',
+          boardHeight: 900,
+          bands: [{ top: 0, width: 1600, height: 900, pngBase64: png.toString('base64') }],
+        },
+      ];
+      await saveWhiteboardRenderedEvidence(pool, grant, target.id, await capture());
+      const digest = async () => {
+        const scenes = await readStageScenesOn(pool, stageId);
+        return reviewInputDigest(
+          scenes,
+          await whiteboardAcademicReviewContext(stageId, null, scenes),
+        );
+      };
+      const before = await digest();
+      const proof = { ...(await capture()), rendition };
+      await expect(
+        saveWhiteboardRenderedEvidence(pool, grant, target.id, proof),
+      ).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+
+      const pcm = Buffer.alloc(44 + 400 * 48);
+      pcm.write('RIFF');
+      pcm.writeUInt32LE(pcm.length - 8, 4);
+      pcm.write('WAVEfmt ', 8);
+      pcm.writeUInt32LE(16, 16);
+      pcm.writeUInt16LE(1, 20);
+      pcm.writeUInt16LE(1, 22);
+      pcm.writeUInt32LE(24000, 24);
+      pcm.writeUInt32LE(48000, 28);
+      pcm.writeUInt16LE(2, 32);
+      pcm.writeUInt16LE(16, 34);
+      pcm.write('data', 36);
+      pcm.writeUInt32LE(pcm.length - 44, 40);
+      await writeNarrationAudio({
+        rootDir: root,
+        stageId,
+        actionId: id,
+        fingerprint,
+        format: 'wav',
+        bytes: pcm,
+      });
+
+      const incoming = await readWhiteboardEvidenceCapture(
+        new Request('http://localhost', {
+          method: 'PUT',
+          body: JSON.stringify(proof),
+        }),
+      );
+      const saved = await saveWhiteboardRenderedEvidence(pool, grant, target.id, incoming);
+      const manifest = (await fresh())?.rendition;
+      expect(manifest?.scope).toMatchObject({
+        stageId,
+        stageRev: proof.stageRev,
+        sceneRev: proof.sceneRev,
+        runtimeSha256: proof.runtimeSha256,
+        deliveryDigest: proof.deliveryDigest,
+      });
+      expect(manifest?.scope.narrationDigest).toMatch(/^[a-f0-9]{64}$/);
+      const file = `${whiteboardDerivedRenditionDigest(manifest!)}.json`;
+      const privateDirectory = join(root, stageId, 'whiteboard-renditions');
+      expect(await readdir(privateDirectory)).toEqual([file]);
+      expect(JSON.parse(await readFile(join(privateDirectory, file), 'utf-8'))).toEqual(rendition);
+      expect(JSON.stringify(await store.getScene(stageId, target.id))).not.toContain(
+        rendition[0]!.bands[0]!.pngBase64,
+      );
+      expect(await digest()).not.toBe(before);
+      expect(
+        await saveWhiteboardRenderedEvidence(pool, grant, target.id, {
+          ...(await capture()),
+          rendition,
+        }),
+      ).toEqual(saved);
+      expect(await readdir(privateDirectory)).toEqual([file]);
+      await expect(
+        saveWhiteboardRenderedEvidence(pool, grant, target.id, proof),
+      ).rejects.toMatchObject({ code: 'STALE_STATE' });
+
+      const review = async (expectedPack: boolean) => {
+        const attemptId = randomUUID();
+        const aggregate = {
+          tenantId: grant.tenantId,
+          learningItem: { type: 'lesson' as const, id: 'evidence' },
+        };
+        await insertAttempt(pool, {
+          id: attemptId,
+          aggregate,
+          versionId: grant.versionId,
+          kind: 'initial',
+          status: 'succeeded',
+          requestedByActorRef: 'fixture',
+          teachingModel: LESSON_BUDGET_V16_TEACHING_MODEL,
+          inputSnapshot: { lessonTitle: 'Line' } as never,
+          now: 1,
+        });
+        await upsertContentUnits(pool, {
+          tenantId: grant.tenantId,
+          attemptId,
+          units: [
+            { unitId: 'u1', orderIndex: 1, role: 'concept', title: 'Line', normalizedText: text },
+          ],
+        });
+        const reviewId = await insertQueuedReview(pool, {
+          id: randomUUID(),
+          aggregate,
+          versionId: grant.versionId,
+          attemptId,
+          stageId,
+          subjectCode: 'MATH',
+          now: 1,
+        });
+        return runPackageReview(reviewId, {
+          pool,
+          workerId: 'fixture',
+          loadFigures: async () => ({ figures: [], unreadable: [] }),
+          callReviewer: async ({ renditionPacks }) => {
+            if (expectedPack)
+              expect(renditionPacks).toEqual([
+                {
+                  digest: whiteboardDerivedRenditionDigest(manifest!),
+                  images: [
+                    {
+                      label: expect.stringContaining('target-step'),
+                      data: png.toString('base64'),
+                      mediaType: 'image/png',
+                    },
+                  ],
+                },
+              ]);
+            else expect(renditionPacks).toBeUndefined();
+            return {
+              answer: { summary: 'Pass', findings: [] },
+              call: { provider: 'openai', modelString: 'fixture', usage: null },
+              reviewedRenditionDigests: renditionPacks?.map(({ digest }) => digest),
+            };
+          },
+        });
+      };
+
+      expect(await readRenditionCapture(manifest!)).toEqual(rendition);
+      expect(await review(true)).toMatchObject({
+        status: 'passed',
+        reviewedStageRev: saved.stageRev,
+        reviewBaseline: { renditionDigests: [whiteboardDerivedRenditionDigest(manifest!)] },
+      });
+      const substituted = structuredClone(rendition);
+      const substitutedPng = await sharp({
+        create: { width: 1600, height: 900, channels: 3, background: '#ff0000' },
+      })
+        .png()
+        .toBuffer();
+      substituted[0]!.bands[0]!.pngBase64 = substitutedPng.toString('base64');
+      await writeFile(join(privateDirectory, file), JSON.stringify(substituted));
+      expect(await readRenditionCapture(manifest!)).toBeNull();
+      const incomplete = await review(false);
+      expect(incomplete?.status).toBe('passed');
+      expect(incomplete?.reviewBaseline?.renditionDigests).toBeUndefined();
+
+      await store.putScene(stageId, { ...scene, actions: [{ ...action, audioInvalidated: true }] });
+      expect((await fresh())?.rendition).toBeUndefined();
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   it('rejects forged evidence on an ordinary scene save and keeps only the server copy until authored content changes', async () => {

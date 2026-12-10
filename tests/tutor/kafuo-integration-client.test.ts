@@ -327,6 +327,68 @@ describe('grounding search (contracts §2.1)', () => {
 });
 
 // GTP DG5 T5 (d-6): the three signed learner-stage calls (C3–C5).
+describe('signed native advance', () => {
+  const request = {
+    tenantId: '1',
+    learningItemId: '7',
+    versionId: 'tpv-7',
+    studentRef: 'abcdefghijklmnopqrstuvwx',
+    stageId: 'stage-7',
+    sceneId: 'scene-2',
+    learnerRef: 'n'.repeat(32),
+    expectedVersion: 3,
+    idempotencyKey: 'native-advance-3',
+    activeHoldActionId: null,
+  };
+  const checkpoint = {
+    kind: 'native-step-v2',
+    stageId: request.stageId,
+    versionId: request.versionId,
+    currentSceneId: request.sceneId,
+    previousSceneIds: ['scene-1'],
+    nativeEpisode: {
+      episodeId: 'episode-2',
+      stageRevision: 5,
+      programDigest: 'a'.repeat(64),
+      lastVisibleStepId: 'step-2',
+      lastVisibleSentenceId: 'sentence-3',
+      activeHoldActionId: null,
+      cursorVersion: 4,
+    },
+  };
+
+  it('signs the exact payload including a null hold and returns the scoped checkpoint', async () => {
+    const api = stub(() => json(200, {
+      checkpoint: { ...checkpoint, learnerRef: request.learnerRef, draft: 'private' },
+    }));
+    expect(await client(api.fetchImpl).advanceLearnerNativeEpisode(request)).toEqual(checkpoint);
+    const { url, init } = api.captured[0]!;
+    const { body } = init;
+    const timestamp = String(Math.floor(NOW_MS / 1000));
+    expect(url).toBe(`${BASE}/learner-native-advance`);
+    expect(JSON.parse(String(body))).toEqual(request);
+    expect((init.headers as Record<string, string>)['X-Teaching-Engine-Signature']).toBe(
+      `v1=${createHmac('sha256', SECRET).update(`${timestamp}.${body}`).digest('hex')}`,
+    );
+  });
+
+  it('rejects another scope, a legacy checkpoint or an unchanged version', async () => {
+    for (const untrusted of [
+      { ...checkpoint, stageId: 'other-stage' },
+      { ...checkpoint, versionId: 'other-version' },
+      { ...checkpoint, currentSceneId: 'another-scene' },
+      { ...checkpoint, kind: 'native-step-v1' },
+      { ...checkpoint, nativeEpisode: { ...checkpoint.nativeEpisode, cursorVersion: 3 } },
+      { ...checkpoint, nativeEpisode: { ...checkpoint.nativeEpisode, cursorVersion: undefined } },
+    ]) {
+      const api = stub(() => json(200, { checkpoint: untrusted }));
+      await expect(client(api.fetchImpl).advanceLearnerNativeEpisode(request)).rejects.toBeInstanceOf(
+        KafuoIntegrationError,
+      );
+    }
+  });
+});
+
 describe('learner-access scene checkpoint', () => {
   const scope = {
     tenantId: '1',

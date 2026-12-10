@@ -27,6 +27,7 @@
 import { readStageFreshnessManifest } from '@openmaic/storage';
 import type { Queryable } from '@openmaic/storage/document/pg';
 
+import type { AppDocumentOutline } from '@/lib/document-store/persistence-types';
 import { readRetainedVersionContext, readVersion } from '@/lib/persistence/teaching-package';
 import { getOwnerScopedDocumentStore } from '@/lib/server/agent-runtime/owner-scoped-documents';
 import { isDevelopmentTeachingModel } from '@/lib/server/teaching-package/book-coverage';
@@ -35,6 +36,7 @@ import { TeachingPackageError } from '@/lib/server/teaching-package/errors';
 import { TEACHING_PACKAGE_STAGE_OWNER } from '@/lib/server/teaching-package/owner';
 import {
   deriveNativeEpisodeProgressMetadata,
+  hasNativeParticipation,
   type NativeEpisodeProgressMetadata,
   type NativeEpisodeRevisionPin,
 } from '@/lib/server/teaching-package/whiteboard-episode/progress-metadata';
@@ -83,13 +85,30 @@ function hasSpeech(scene: AppScene): boolean {
 export function projectOutlineScenes(
   scenes: AppScene[],
   nativePin?: NativeEpisodeRevisionPin,
+  plan?: AppDocumentOutline['outlines'],
 ): OutlineScene[] {
+  const sentencePin =
+    nativePin && hasNativeParticipation(scenes)
+      ? { ...nativePin, sentenceContinuation: true }
+      : nativePin;
   return [...scenes]
     .sort((a, b) => a.order - b.order)
     .map((scene) => {
       const content = (scene as { content?: { type?: string; contentRole?: unknown } }).content;
       const stage = scene.teachingStage;
-      const nativeEpisode = nativePin && deriveNativeEpisodeProgressMetadata(scene, nativePin);
+      let nativeEpisode = sentencePin && deriveNativeEpisodeProgressMetadata(scene, sentencePin);
+      if (nativeEpisode && plan) {
+        const targetOutlines = plan.filter(({ id }) => id === scene.outlineId);
+        const quizOutlines = targetOutlines[0]?.prerequisiteQuizOutlineIds;
+        if (targetOutlines.length > 1) {
+          nativeEpisode = null;
+        } else if (quizOutlines !== undefined) {
+          const quizSceneIds = resolveNativePrerequisiteQuizzes(scene, quizOutlines, plan, scenes);
+          if (!quizSceneIds) nativeEpisode = null;
+          else if (quizSceneIds.length)
+            nativeEpisode = { ...nativeEpisode, prerequisiteQuizSceneIds: quizSceneIds };
+        }
+      }
       return {
         sceneId: scene.id,
         order: scene.order,
@@ -105,6 +124,42 @@ export function projectOutlineScenes(
         ...(nativeEpisode ? { nativeEpisode } : {}),
       };
     });
+}
+
+function resolveNativePrerequisiteQuizzes(
+  target: AppScene,
+  quizOutlineIds: unknown,
+  plan: AppDocumentOutline['outlines'],
+  scenes: readonly AppScene[],
+): string[] | null {
+  if (
+    !Array.isArray(quizOutlineIds) ||
+    quizOutlineIds.length > 64 ||
+    new Set(quizOutlineIds).size !== quizOutlineIds.length
+  ) {
+    return null;
+  }
+
+  const quizSceneIds: string[] = [];
+  for (const id of quizOutlineIds) {
+    if (typeof id !== 'string' || !id.trim()) return null;
+    const declared = plan.filter((outline) => outline.id === id);
+    if (declared.length !== 1 || declared[0]?.type !== 'quiz') return null;
+    const matching = scenes.filter((scene) => scene.outlineId === id);
+    const quiz = matching[0];
+    if (
+      matching.length !== 1 ||
+      quiz?.type !== 'quiz' ||
+      quiz.content?.type !== 'quiz' ||
+      quiz.stageId !== target.stageId ||
+      quiz.order >= target.order ||
+      scenes.filter(({ id }) => id === quiz.id).length !== 1
+    ) {
+      return null;
+    }
+    quizSceneIds.push(quiz.id);
+  }
+  return quizSceneIds;
 }
 
 /** One quiz Scene of an approved version, WITH its answer keys (server to server only). */
@@ -231,6 +286,7 @@ export async function readApprovedOutline(
     tenantId: request.tenantId,
   });
   const scenes = document.scenes as AppScene[];
+  const outline = document.outline as AppDocumentOutline | undefined;
   let nativePin: NativeEpisodeRevisionPin | undefined;
   if (
     process.env.TEACHING_ENGINE_WHITEBOARD_STAFF_PREVIEW_QUALIFIED === 'true' &&
@@ -261,6 +317,10 @@ export async function readApprovedOutline(
       (entry) => entry.objectiveRef,
     ),
     flowStages: (context?.inputSnapshot.teachingFlow ?? []).map((entry) => entry.stage),
-    scenes: projectOutlineScenes(scenes, nativePin),
+    scenes: projectOutlineScenes(
+      scenes,
+      nativePin,
+      Array.isArray(outline?.outlines) ? outline.outlines : undefined,
+    ),
   };
 }

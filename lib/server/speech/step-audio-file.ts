@@ -114,11 +114,12 @@ export async function verifyNativeNarrationRun(
   stageId: string,
   fileName: string,
   segmentMap: unknown,
+  rootDir = CLASSROOMS_DIR,
 ): Promise<boolean> {
   const format = SOURCE_AUDIO_NAME.exec(fileName)?.[1];
   if (!isValidClassroomId(stageId) || !format || STEP_AUDIO_NAME.test(fileName)) return false;
   try {
-    const root = await fs.realpath(CLASSROOMS_DIR);
+    const root = await fs.realpath(rootDir);
     const bytes = await readAudioFile(path.join(root, stageId, 'audio', fileName));
     return bytes !== null && probeEpisodeAudioRun({ bytes, format, segmentMap }) !== null;
   } catch {
