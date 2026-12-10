@@ -1,5 +1,6 @@
 import { NextRequest } from 'next/server';
 import { beforeEach, expect, it, vi } from 'vitest';
+import { GET as readVersionReviews } from '@/app/api/teaching-packages/[id]/reviews/route';
 import { GET as viewComparison } from '@/app/api/teaching-packages/compare/route';
 import {
   GET as finishHandoff,
@@ -32,10 +33,11 @@ const fixture = vi.hoisted(() => ({
   matches: vi.fn(),
   staleReview: vi.fn(),
   review: vi.fn(),
+  query: vi.fn(),
 }));
 
 vi.mock('@/lib/persistence/server-provider', () => ({
-  getServerPersistenceProvider: async () => ({ pool: {} }),
+  getServerPersistenceProvider: async () => ({ pool: { query: fixture.query } }),
 }));
 vi.mock('@/lib/persistence/teaching-package', () => ({
   readVersion: async () => ({ tenantId: 'test-tenant', learningItem: { type: 'lesson', id: '1' } }),
@@ -47,6 +49,13 @@ vi.mock('@/lib/server/teaching-package/comparison-candidate', () => ({
 vi.mock('@/lib/server/teaching-package/package-review-freshness', () => ({
   isFinishedVerdict: (status: string) => status === 'passed',
   isReviewStaleOn: fixture.staleReview,
+}));
+vi.mock('@/lib/server/teaching-package/resolve', () => ({
+  getTeachingPackageVersion: async (id: string, { tenantId }: { tenantId: string }) => ({
+    id,
+    tenantId,
+    learningItem: { type: 'lesson', id: '1' },
+  }),
 }));
 vi.mock('@/lib/server/teaching-package/package-review-store', () => ({
   readStageReview: fixture.review,
@@ -98,6 +107,7 @@ beforeEach(() => {
   fixture.matches.mockReset().mockResolvedValue(true);
   fixture.staleReview.mockReset().mockResolvedValue(false);
   fixture.review.mockReset().mockResolvedValue(null);
+  fixture.query.mockReset().mockResolvedValue({ rows: [] });
 });
 
 it('combines only the exact signed pair and preserves unrelated browser grants', async () => {
@@ -143,6 +153,17 @@ it('combines only the exact signed pair and preserves unrelated browser grants',
       costUsd: 123,
     })
     .mockResolvedValueOnce({ status: 'passed', reviewedStageRev: 4, summary: 'old summary' });
+  fixture.query.mockImplementation(async (sql: string, params: unknown[]) => {
+    if (sql.includes('teaching_package_review_events') && params[1] === 'slide-a') {
+      expect(params).toEqual(['tpv-one', 'slide-a', '3']);
+      return { rows: [{ reason: null, comment: 'Checked <source>' }] };
+    }
+    if (sql.includes('teaching_package_generation_attempts') && params[2] === 'slide-a') {
+      expect(params).toEqual([tenantId, 'tpv-one', 'slide-a']);
+      return { rows: [{ duration_ms: 3400, recorded_model_usd: '0.24' }] };
+    }
+    return { rows: [] };
+  });
   const page = await viewComparison(new NextRequest(base + viewer, { headers }));
   expect(page.status).toBe(200);
   expect(page.headers.get('cache-control')).toBe('private, no-store');
@@ -155,6 +176,10 @@ it('combines only the exact signed pair and preserves unrelated browser grants',
   expect(html).toContain('Review unavailable for this revision');
   expect(html).not.toContain('old summary');
   expect(html).not.toContain('123');
+  expect(html).toContain('Checked &lt;source&gt;');
+  expect(html).toContain('<dd>3.4</dd>');
+  expect(html).toContain('<dd>0.24</dd>');
+  expect(html).toContain('Total billed cost</dt><dd>Unavailable</dd>');
   expect((await viewComparison(new NextRequest(base + viewer))).status).toBe(404);
   fixture.matches.mockResolvedValue(false);
   expect((await viewComparison(new NextRequest(base + viewer, { headers }))).status).toBe(404);
@@ -181,4 +206,24 @@ it('refuses wrong, stale, mixed-scope and same-Stage handoffs before issuing gra
   const refused = await finish(submitted, bootstrap);
   expect(refused.status).toBe(404);
   expect(sentCookie(refused, 'teaching_package_grant=')).toBeUndefined();
+});
+
+it('returns only the exact review verdict to the configured internal service', async () => {
+  const path =
+    '/api/teaching-packages/tpv-one/reviews?tenantId=test-tenant&comparisonStageId=slide-a&comparisonRevision=3';
+  const params = { params: Promise.resolve({ id: 'tpv-one' }) };
+  const get = (url: string, authorization?: string) =>
+    readVersionReviews(
+      new NextRequest(base + url, { headers: authorization ? { authorization } : undefined }),
+      params,
+    );
+  const auth = 'Bearer fl05-comparison-test-secret';
+  expect((await get(path)).status).toBe(401);
+  expect((await get(path.replace('Revision=3', 'Revision=4'), auth)).status).toBe(404);
+  fixture.review.mockResolvedValue({ status: 'passed', reviewedStageRev: 3, summary: 'private' });
+  const exact = await get(path, auth);
+  expect(exact.headers.get('cache-control')).toBe('no-store');
+  expect(await exact.json()).toEqual({ reviewVerdict: 'passed' });
+  fixture.staleReview.mockResolvedValue(true);
+  expect(await (await get(path, auth)).json()).toEqual({ reviewVerdict: null });
 });

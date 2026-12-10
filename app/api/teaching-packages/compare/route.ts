@@ -4,6 +4,7 @@ import { isTeachingPackageApiConfigured } from '@/lib/config/feature-flags';
 import {
   comparisonProof,
   parseComparisonSelection,
+  readComparisonEvidence,
   readExactComparisonReview,
   resolveComparisonPair,
   serializeComparisonSelection,
@@ -41,10 +42,13 @@ export async function GET(request: NextRequest): Promise<Response> {
     const candidates = await resolveComparisonPair([leftProof, rightProof]);
     if (!candidates) return refused();
     const panels = await Promise.all(
-      candidates.map(async (candidate) => ({
-        candidate,
-        review: await readExactComparisonReview(leftProof.tenantId, candidate).catch(() => null),
-      })),
+      candidates.map(async (candidate) => {
+        const [review, evidence] = await Promise.all([
+          readExactComparisonReview(leftProof.tenantId, candidate).catch(() => null),
+          readComparisonEvidence(leftProof.tenantId, candidate).catch(() => null),
+        ]);
+        return { candidate, review, evidence };
+      }),
     );
     const language = request.headers.get('accept-language')?.split(',')[0]?.trim();
     const locale = language && /^ar(?:-|$)/i.test(language) ? 'ar' : 'en';

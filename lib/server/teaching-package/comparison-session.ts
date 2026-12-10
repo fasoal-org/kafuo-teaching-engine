@@ -1,3 +1,4 @@
+import type { Queryable } from '@openmaic/storage/document/pg';
 import {
   readComparisonCandidates,
   readVersion,
@@ -101,6 +102,14 @@ export async function resolveComparisonPair([left, right]: readonly [
 
 export async function readExactComparisonReview(tenantId: string, candidate: ComparisonCandidate) {
   const { pool } = await getServerPersistenceProvider(process.env.DATABASE_URL ?? '');
+  return readExactComparisonReviewOn(pool, tenantId, candidate);
+}
+
+export async function readExactComparisonReviewOn(
+  pool: Queryable,
+  tenantId: string,
+  candidate: ComparisonCandidate,
+) {
   const review = await readStageReview(pool, {
     tenantId,
     versionId: candidate.versionId,
@@ -121,4 +130,39 @@ export async function readExactComparisonReview(tenantId: string, candidate: Com
   }
   const { status, summary, counts } = packageReviewWire(review);
   return { status, summary, counts };
+}
+
+export async function readComparisonEvidence(tenantId: string, candidate: ComparisonCandidate) {
+  const { pool } = await getServerPersistenceProvider(process.env.DATABASE_URL ?? '');
+  const [notes, attempts] = await Promise.all([
+    pool.query<{ reason: string | null; comment: string | null }>(
+      `SELECT reason, comment FROM teaching_package_review_events
+        WHERE version_id = $1 AND data->'comparisonSnapshot'->>'stageId' = $2
+          AND data->'comparisonSnapshot'->>'revision' = $3
+          AND event_type IN ('approved', 'rejected')
+          AND (reason IS NOT NULL OR comment IS NOT NULL)
+        ORDER BY id DESC LIMIT 5`,
+      [candidate.versionId, candidate.stageId, String(candidate.revision)],
+    ),
+    pool.query<{ duration_ms: number | null; recorded_model_usd: string | null }>(
+      `SELECT CASE WHEN a.completed_at >= a.started_at THEN a.completed_at - a.started_at END AS duration_ms,
+              (SELECT sum(m.cost_usd)::text FROM teaching_model_attempts m
+                WHERE m.generation_attempt_id = a.id AND m.tenant_id = a.tenant_id
+                  AND m.accounting_status = 'complete'
+                  AND m.cost_basis = 'full' AND m.capability = 'package_generation') AS recorded_model_usd
+          FROM teaching_package_generation_attempts a
+        WHERE a.tenant_id = $1 AND a.version_id = $2 AND a.produced_stage_id = $3
+          AND a.status = 'succeeded'
+        LIMIT 2`,
+      [tenantId, candidate.versionId, candidate.stageId],
+    ),
+  ]);
+  const attempt = attempts.rows.length === 1 ? attempts.rows[0] : undefined;
+  return {
+    notes: notes.rows.flatMap(({ reason, comment }) =>
+      [reason, comment].flatMap((value) => (value?.trim() ? [value.trim().slice(0, 4000)] : [])),
+    ),
+    durationMs: attempt?.duration_ms ?? null,
+    recordedModelUsd: attempt?.recorded_model_usd ?? null,
+  };
 }

@@ -1,7 +1,11 @@
 import type { ComparisonCandidate } from '@/lib/persistence/teaching-package';
-import type { readExactComparisonReview } from '@/lib/server/teaching-package/comparison-session';
+import type {
+  readComparisonEvidence,
+  readExactComparisonReview,
+} from '@/lib/server/teaching-package/comparison-session';
 
 type Review = Awaited<ReturnType<typeof readExactComparisonReview>>;
+type Evidence = Awaited<ReturnType<typeof readComparisonEvidence>>;
 
 const TEXT = {
   en: {
@@ -12,6 +16,12 @@ const TEXT = {
     passed: 'Passed',
     fixed: 'Fixed',
     needs_teacher: 'Needs teacher review',
+    notes: 'Reviewer notes',
+    notesUnavailable: 'No notes recorded for this revision.',
+    generationSeconds: 'Generation time (seconds)',
+    modelCost: 'Recorded generation model cost (USD)',
+    billedCost: 'Total billed cost',
+    metricUnavailable: 'Unavailable',
     findings: 'Findings',
     open: 'Open',
     resolved: 'Resolved',
@@ -24,6 +34,12 @@ const TEXT = {
     passed: 'اجتازت المراجعة',
     fixed: 'تم الإصلاح',
     needs_teacher: 'تحتاج مراجعة المعلّم',
+    notes: 'ملاحظات المراجع',
+    notesUnavailable: 'لا توجد ملاحظات محفوظة لهذه النسخة.',
+    generationSeconds: 'مدة التوليد (ثانية)',
+    modelCost: 'تكلفة نموذج التوليد المسجّلة (دولار أمريكي)',
+    billedCost: 'التكلفة الإجمالية حسب الفاتورة',
+    metricUnavailable: 'غير متاح',
     findings: 'الملاحظات',
     open: 'مفتوحة',
     resolved: 'تم حلها',
@@ -39,11 +55,14 @@ function escape(value: string): string {
 }
 
 export function renderComparisonView(
-  panels: readonly { candidate: ComparisonCandidate; review: Review }[],
+  panels: readonly { candidate: ComparisonCandidate; review: Review; evidence?: Evidence | null }[],
   locale: 'ar' | 'en',
 ): string {
   const text = TEXT[locale];
-  const sections = panels.map(({ candidate, review }) => {
+  const formatNumber = new Intl.NumberFormat(locale, { maximumFractionDigits: 6 });
+  const metric = (value: number | null) =>
+    value !== null && Number.isFinite(value) ? formatNumber.format(value) : text.metricUnavailable;
+  const sections = panels.map(({ candidate, review, evidence }) => {
     const name = text[candidate.teachingMode];
     const classroom = `/classroom/${encodeURIComponent(candidate.stageId)}`;
     const query = new URLSearchParams({
@@ -58,11 +77,21 @@ export function renderComparisonView(
       review?.status === 'needs_teacher'
         ? text[review.status]
         : text.unavailable;
+    const notes = evidence?.notes ?? [];
+    const duration = evidence?.durationMs != null ? evidence.durationMs / 1000 : null;
+    const modelCost = evidence?.recordedModelUsd != null ? Number(evidence.recordedModelUsd) : null;
     return `<section aria-label="${name}">
       <h2>${name}</h2>
       <p>${reviewLabel}</p>
       ${review ? `<p>${text.findings} ${review.counts.findings} · ${text.open} ${review.counts.open} · ${text.resolved} ${review.counts.fixed}</p>` : ''}
       ${review?.summary ? `<p>${escape(review.summary)}</p>` : ''}
+      <h3>${text.notes}</h3>
+      ${notes.length ? `<ul>${notes.map((note) => `<li>${escape(note)}</li>`).join('')}</ul>` : `<p>${text.notesUnavailable}</p>`}
+      <dl>
+        <dt>${text.generationSeconds}</dt><dd>${metric(duration)}</dd>
+        <dt>${text.modelCost}</dt><dd>${metric(modelCost)}</dd>
+        <dt>${text.billedCost}</dt><dd>${text.metricUnavailable}</dd>
+      </dl>
       <iframe title="${name}" src="${escape(location)}" referrerpolicy="no-referrer"></iframe>
     </section>`;
   });

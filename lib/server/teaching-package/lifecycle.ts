@@ -1404,6 +1404,16 @@ export async function reject(
       actorRef,
       reason,
       comment: command.comment ?? null,
+      ...(locked.teachingMode && locked.submittedStageRev !== null
+        ? {
+            data: {
+              comparisonSnapshot: {
+                stageId: locked.currentStageId,
+                revision: locked.submittedStageRev,
+              },
+            },
+          }
+        : {}),
       createdAt: now,
     });
     await emitStatusChanged(tx, updated!, locked.status, actorRef, now);
@@ -1531,6 +1541,15 @@ export async function approve(
         approvedAt: now,
         now,
       });
+      const comparisonSnapshot = locked.teachingMode
+        ? { stageId: locked.currentStageId, revision: currentRev }
+        : null;
+      const protection =
+        attemptProtection?.stageId === locked.currentStageId ? attemptProtection : null;
+      const eventData = {
+        ...(protection ? { attemptProtection: protection } : {}),
+        ...(comparisonSnapshot ? { comparisonSnapshot } : {}),
+      };
       await appendEvent(tx, {
         versionId: locked.id,
         eventType: 'approved',
@@ -1539,9 +1558,7 @@ export async function approve(
         actorRef,
         comment: command.comment ?? null,
         relatedVersionId: predecessor && predecessor.id !== locked.id ? predecessor.id : null,
-        ...(attemptProtection && attemptProtection.stageId === locked.currentStageId
-          ? { data: { attemptProtection } }
-          : {}),
+        data: protection || comparisonSnapshot ? eventData : null,
         createdAt: now,
       });
       await emitStatusChanged(tx, updated!, 'in_review', actorRef, now);
