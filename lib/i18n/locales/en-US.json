@@ -575,7 +575,6 @@
         "cameraTarget": "Camera target",
         "applyCameraTarget": "Apply camera target",
         "mediaWindow": "Calculated media window: {{start}}–{{end}} ms",
-        "wordTimingPending": "Word-level timing is pending for this audio.",
         "measurementPending": "Measured narration is required to edit this cue.",
         "sequence": "This change would break the authored board or cue order.",
         "timing": "This change needs measured timing within the same narration run.",

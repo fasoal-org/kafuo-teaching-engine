@@ -739,48 +739,40 @@ describe('Whiteboard-Only scene editing through the authorized services', () => 
     ).resolves.toBeNull();
   });
 
-  it.each([
-    'held color',
-    'geometry',
-    'missing asset',
-    'stale provenance',
-    'unresolved cue',
-    'graded activity',
-  ])('refuses %s without changing an existing measured observation episode', async (problem) => {
-    const { held, before } = await measuredObservation();
-    const candidate = changeLineColor(held.content, problem === 'held color' ? 1 : 0);
-    if (problem === 'geometry') {
-      const line = candidate.program.steps[0]!.ops[0]!;
-      if (line.op === 'line') line.x2 += 20;
-    } else if (problem === 'missing asset') {
-      await unlink(before.path);
-    } else if (problem === 'stale provenance') {
-      before.action.audioProvenance!.originalDigest = '0'.repeat(64);
-    } else if (problem === 'unresolved cue') {
-      const cue = { sentenceId: 'sentence', text: 'line' };
-      held.content.program.steps[0]!.ops[0]!.cue = cue;
-      candidate.program.steps[0]!.ops[0]!.cue = cue;
-    } else if (problem === 'graded activity') {
-      held.actions![1] = {
-        type: 'activity',
-        id: 'observation',
-        pattern: 'understanding_check',
-        prompt: 'How many lines did you see?',
-        inputType: 'numeric',
-        evaluation: 'deterministic',
-        key: { kind: 'numeric', value: '1' },
-        authority: { source: 'calculation' },
-      };
-    }
-    await store.putScene(id, held);
-    const stored = await store.loadDocument(id);
-    await expect(regenerate(() => candidate)).rejects.toMatchObject({
-      code: 'SCENE_RUNTIME_UNAVAILABLE',
-    });
-    expect(await store.loadDocument(id)).toEqual(stored);
-    expect(voice).not.toHaveBeenCalled();
-    expect(stages).toEqual(['scene-actions']);
-  });
+  it.each(['held color', 'geometry', 'missing asset', 'stale provenance', 'graded activity'])(
+    'refuses %s without changing an existing measured observation episode',
+    async (problem) => {
+      const { held, before } = await measuredObservation();
+      const candidate = changeLineColor(held.content, problem === 'held color' ? 1 : 0);
+      if (problem === 'geometry') {
+        const line = candidate.program.steps[0]!.ops[0]!;
+        if (line.op === 'line') line.x2 += 20;
+      } else if (problem === 'missing asset') {
+        await unlink(before.path);
+      } else if (problem === 'stale provenance') {
+        before.action.audioProvenance!.originalDigest = '0'.repeat(64);
+      } else if (problem === 'graded activity') {
+        held.actions![1] = {
+          type: 'activity',
+          id: 'observation',
+          pattern: 'understanding_check',
+          prompt: 'How many lines did you see?',
+          inputType: 'numeric',
+          evaluation: 'deterministic',
+          key: { kind: 'numeric', value: '1' },
+          authority: { source: 'calculation' },
+        };
+      }
+      await store.putScene(id, held);
+      const stored = await store.loadDocument(id);
+      await expect(regenerate(() => candidate)).rejects.toMatchObject({
+        code: 'SCENE_RUNTIME_UNAVAILABLE',
+      });
+      expect(await store.loadDocument(id)).toEqual(stored);
+      expect(voice).not.toHaveBeenCalled();
+      expect(stages).toEqual(['scene-actions']);
+    },
+  );
 
   it('rejects a native replacement after even a different episode changes during the Writer call', async () => {
     await expect(

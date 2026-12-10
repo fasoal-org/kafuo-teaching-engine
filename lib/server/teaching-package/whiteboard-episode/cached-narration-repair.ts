@@ -145,8 +145,7 @@ export async function rebuildCachedWhiteboardNarration(
   };
 
   try {
-    // The AU02 segment maps locate sentences only. New synthesis on this path
-    // cannot provide the word windows required by cues in the run.
+    // Validate the sentence schedule before reading or synthesizing any clips.
     const savedMap = episodeSentenceTimeMap(
       content,
       scene.actions?.flatMap((action) =>
@@ -154,9 +153,7 @@ export async function rebuildCachedWhiteboardNarration(
       ) ?? [],
     );
     if (!savedMap) unavailable();
-    const preflight = buildWhiteboardEpisodeTimeline(content, savedMap);
-    if (preflight.unresolvedWordCues.some(({ sentenceId }) => sentenceIds.has(sentenceId)))
-      unavailable();
+    buildWhiteboardEpisodeTimeline(content, savedMap);
 
     const prior = await rebuild(scene.content, original);
     if (

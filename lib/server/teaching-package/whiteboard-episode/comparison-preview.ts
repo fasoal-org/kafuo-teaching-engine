@@ -58,10 +58,9 @@ function savedNarration(scene: AppScene) {
     }),
   );
   if (!timeMap) return null;
-  const { timeline, unresolvedWordCues } = buildWhiteboardEpisodeTimeline(scene.content, timeMap, {
+  const { timeline } = buildWhiteboardEpisodeTimeline(scene.content, timeMap, {
     actions,
   });
-  if (unresolvedWordCues.length) return null;
   return { speech, timeMap, timeline };
 }
 

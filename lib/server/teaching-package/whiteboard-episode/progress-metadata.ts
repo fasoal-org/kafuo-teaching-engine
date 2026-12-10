@@ -133,7 +133,7 @@ function countStepsBeforeHold(
   const timeMap = episodeSentenceTimeMap(content, speech.map(measuredSegments));
   if (!timeMap) return 0;
   try {
-    const { timeline, unresolvedWordCues } = buildWhiteboardEpisodeTimeline(content, timeMap, {
+    const { timeline } = buildWhiteboardEpisodeTimeline(content, timeMap, {
       actions,
     });
     const hold = timeline.participation?.[0];
@@ -144,14 +144,11 @@ function countStepsBeforeHold(
         .slice(0, hold.runBoundary)
         .flatMap(({ sentences }) => sentences.map(({ sentenceId }) => sentenceId)),
     );
-    const unresolvedSteps = new Set(unresolvedWordCues.map(({ stepId }) => stepId));
     const { steps } = content.program;
     const unverified = steps.findIndex(
-      ({ id, sentences }) =>
+      ({ sentences }) =>
         // Silent steps have no measured placement relative to the hold.
-        !sentences.length ||
-        sentences.some(({ id }) => !precedingSentences.has(id)) ||
-        unresolvedSteps.has(id),
+        !sentences.length || sentences.some(({ id }) => !precedingSentences.has(id)),
     );
     // A terminal hold still needs proof before the Backend may complete this episode.
     return unverified < 0 ? steps.length - 1 : unverified;
@@ -237,10 +234,9 @@ function sentenceProgress(
   if (!timeMap) return undefined;
   const byId = new Map(actions.map((action) => [action.id, action]));
   try {
-    const { timeline, unresolvedWordCues } = buildWhiteboardEpisodeTimeline(content, timeMap, {
+    const { timeline } = buildWhiteboardEpisodeTimeline(content, timeMap, {
       actions,
     });
-    if (unresolvedWordCues.length) return undefined;
     const byBoundary = [0];
     for (const run of timeMap.runs) {
       byBoundary.push(byBoundary.at(-1)! + run.sentences.length);

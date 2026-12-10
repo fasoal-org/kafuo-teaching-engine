@@ -5,14 +5,12 @@ import {
   type WhiteboardOp,
   type WhiteboardProgramStep,
   type WhiteboardTimeMap,
-  type WhiteboardWordTiming,
 } from '@openmaic/dsl';
 import { describe, expect, it } from 'vitest';
 
 import { episodeSentenceTimeMap } from '@/lib/server/speech/episode-alignment';
 import {
   buildWhiteboardEpisodeTimeline,
-  WHITEBOARD_TIMELINE_BUILD_INVALID,
   WhiteboardTimelineBuildError,
 } from '@/lib/server/teaching-package/whiteboard-episode/timeline';
 
@@ -54,18 +52,8 @@ function timeMap(
   return map;
 }
 
-function timestamp(
-  start: number,
-  text: string,
-  startMs: number,
-  endMs: number,
-  source: WhiteboardWordTiming['source'] = 'alignment',
-): WhiteboardWordTiming {
-  return { start, end: start + text.length, startMs, endMs, source };
-}
-
 describe('whiteboard episode op timeline', () => {
-  it('holds a measured spotlight through its sentence, caps the laser, and keeps unmeasured effects invisible', () => {
+  it('schedules Spotlight and Laser in the authored sentence in ink order', () => {
     const content = episode(
       step(
         'step',
@@ -74,28 +62,24 @@ describe('whiteboard episode op timeline', () => {
           write('object'),
           { op: 'spotlight', target: 'object', cue: { sentenceId: 'spoken', text: 'نقرأ' } },
           { op: 'laser', target: 'object', cue: { sentenceId: 'spoken', text: 'الشكل' } },
+          write('after'),
         ],
       ),
     );
-    const timing = timeMap(content, [['spoken', 6000]]);
-    timing.runs[0]!.sentences[0]!.words = [
-      timestamp(0, 'نقرأ', 500, 1200),
-      timestamp(5, 'الشكل', 1400, 2000),
-    ];
-    const { timeline, unresolvedWordCues } = buildWhiteboardEpisodeTimeline(content, timing);
-    expect(timeline.entries.slice(1).map(({ startMs, endMs }) => [startMs, endMs])).toEqual([
-      [500, 6000],
-      [1400, 3900],
+    const timing = timeMap(content, [['spoken', 12000]]);
+    const { timeline } = buildWhiteboardEpisodeTimeline(content, timing);
+    expect(timeline.entries.map(({ startMs, endMs }) => [startMs, endMs])).toEqual([
+      [0, 3000],
+      [3000, 12000],
+      [6000, 8500],
+      [9000, 12000],
     ]);
-    expect(unresolvedWordCues).toEqual([]);
-    const unresolved = buildWhiteboardEpisodeTimeline(
+
+    const shortSentence = buildWhiteboardEpisodeTimeline(
       content,
-      timeMap(content, [['spoken', 6000]]),
+      timeMap(content, [['spoken', 3000]]),
     );
-    expect(
-      unresolved.timeline.entries.slice(1).every(({ startMs, endMs }) => startMs === endMs),
-    ).toBe(true);
-    expect(unresolved.unresolvedWordCues.map(({ opIndex }) => opIndex)).toEqual([1, 2]);
+    expect(shortSentence.timeline.entries[2]).toMatchObject({ startMs: 1500, endMs: 3000 });
   });
 
   it('distributes authored ops deterministically within the actual sentence and hold-bounded run clocks', () => {
@@ -141,11 +125,10 @@ describe('whiteboard episode op timeline', () => {
         endMs: 226.25,
       },
     ]);
-    expect(result.unresolvedWordCues).toEqual([]);
     expect(whiteboardTimelineIssues(result.timeline, content, map)).toEqual([]);
   });
 
-  it('uses the authored second whole-word occurrence including its attached Arabic conjunction', () => {
+  it('uses authored operation order even if a compatible stored map contains word evidence', () => {
     const text = 'نربط فكرتين، ونربط النتيجة.';
     const content = episode(
       step(
@@ -159,144 +142,17 @@ describe('whiteboard episode op timeline', () => {
       ),
     );
     const map = timeMap(content, [['spoken', 900]]);
-    map.runs[0]!.sentences[0]!.words = [
-      timestamp(0, 'نربط', 26, 178),
-      timestamp(text.indexOf('ونربط'), 'ونربط', 515.125, 677.25),
-    ];
-    const result = buildWhiteboardEpisodeTimeline(content, map);
-    expect(result.timeline.entries.map(({ startMs, endMs }) => [startMs, endMs])).toEqual([
-      [0, 515.125],
-      [515.125, 677.25],
-      [677.25, 900],
-    ]);
-    expect(result.unresolvedWordCues).toEqual([]);
-  });
-
-  it('uses the first and last timestamps of a completely measured phrase with a separately timed clitic', () => {
-    const text = 'الآن ونربط الناتج مباشرة.';
-    const content = episode(
-      step(
-        's',
-        [{ id: 'spoken', text }],
-        [write('phrase', { sentenceId: 'spoken', text: 'نربط الناتج' })],
-      ),
-    );
-    const map = timeMap(content, [['spoken', 1000]]);
+    const expected = buildWhiteboardEpisodeTimeline(content, map);
     const start = text.indexOf('ونربط');
     map.runs[0]!.sentences[0]!.words = [
-      timestamp(start, 'و', 100, 123),
-      timestamp(start + 1, 'نربط', 123, 334),
-      timestamp(text.indexOf('الناتج'), 'الناتج', 346, 613, 'provider'),
+      { start, end: start + 'ونربط'.length, startMs: 515.125, endMs: 677.25, source: 'alignment' },
     ];
-    const result = buildWhiteboardEpisodeTimeline(content, map);
-    expect(result.timeline.entries[0]).toMatchObject({ startMs: 100, endMs: 613 });
-    expect(result.unresolvedWordCues).toEqual([]);
-  });
-
-  it.each(['missing', 'approximate', 'segment', 'stem only', 'zero window'] as const)(
-    'keeps sentence timing and marks %s word evidence as unresolved',
-    (evidence) => {
-      const text = 'ثم ونربط الناتج.';
-      const content = episode(
-        step(
-          's',
-          [{ id: 'spoken', text }],
-          [write('before'), write('cue', { sentenceId: 'spoken', text: 'نربط' })],
-        ),
-      );
-      const map = timeMap(content, [['spoken', 750]]);
-      const start = text.indexOf('ونربط');
-      const words: WhiteboardWordTiming[] =
-        evidence === 'missing'
-          ? []
-          : evidence === 'approximate'
-            ? [timestamp(start, 'ونربط', 99, 155, 'approximate')]
-            : evidence === 'segment'
-              ? [timestamp(start, 'ونربط', 0, 750, 'segment')]
-              : evidence === 'stem only'
-                ? [timestamp(start + 1, 'نربط', 99, 155)]
-                : [timestamp(start, 'ونربط', 99, 99)];
-      if (words.length) map.runs[0]!.sentences[0]!.words = words;
-
-      const result = buildWhiteboardEpisodeTimeline(content, map);
-      expect(result.timeline.entries[1]).toEqual({
-        kind: 'op',
-        stepId: 's',
-        opIndex: 1,
-        sentenceId: 'spoken',
-        startMs: 375,
-        endMs: 750,
-      });
-      expect(result.unresolvedWordCues).toEqual([
-        {
-          stepId: 's',
-          opIndex: 1,
-          sentenceId: 'spoken',
-          reason: 'word_timing_unavailable',
-          sentenceTimingSource: 'segment',
-        },
-      ]);
-    },
-  );
-
-  it('places intervening untimed ops in the intersection of overlapping exact phrase windows', () => {
-    const text = 'نرسم شكلًا ملونًا';
-    const content = episode(
-      step(
-        's',
-        [{ id: 'spoken', text }],
-        [
-          write('first', { sentenceId: 'spoken', text: 'نرسم شكلًا' }),
-          write('intermediate'),
-          write('second', { sentenceId: 'spoken', text: 'شكلًا ملونًا' }),
-        ],
-      ),
-    );
-    const map = timeMap(content, [['spoken', 800]]);
-    map.runs[0]!.sentences[0]!.words = [
-      timestamp(0, 'نرسم', 10, 140),
-      timestamp(text.indexOf('شكلًا'), 'شكلًا', 155, 424),
-      timestamp(text.indexOf('ملونًا'), 'ملونًا', 431, 712),
-    ];
-
-    const { timeline } = buildWhiteboardEpisodeTimeline(content, map);
-    expect(timeline.entries.map(({ startMs, endMs }) => [startMs, endMs])).toEqual([
-      [10, 424],
-      [155, 424],
-      [155, 712],
+    expect(buildWhiteboardEpisodeTimeline(content, map)).toEqual(expected);
+    expect(expected.timeline.entries.map(({ startMs, endMs }) => [startMs, endMs])).toEqual([
+      [0, 300],
+      [300, 600],
+      [600, 900],
     ]);
-    expect(whiteboardTimelineIssues(timeline, content, map)).toEqual([]);
-  });
-
-  it('refuses exact cue order that would require moving the measured times', () => {
-    const text = 'نربط طرفين ونربط مثالًا.';
-    const content = episode(
-      step(
-        's',
-        [{ id: 'spoken', text }],
-        [
-          write('later', { sentenceId: 'spoken', text: 'نربط', occurrence: 2 }),
-          write('earlier', { sentenceId: 'spoken', text: 'نربط' }),
-        ],
-      ),
-    );
-    const map = timeMap(content, [['spoken', 800]]);
-    map.runs[0]!.sentences[0]!.words = [
-      timestamp(0, 'نربط', 10, 140),
-      timestamp(text.indexOf('ونربط'), 'ونربط', 431, 712),
-    ];
-    expect(() => buildWhiteboardEpisodeTimeline(content, map)).toThrow(
-      expect.objectContaining({
-        code: WHITEBOARD_TIMELINE_BUILD_INVALID,
-        stage: 'timeline',
-        issues: expect.arrayContaining([
-          expect.objectContaining({
-            path: '/entries/1/startMs',
-            message: expect.stringContaining('op order broken'),
-          }),
-        ]),
-      }),
-    );
   });
 
   it('refuses a cue on an earlier sentence after a later cue across a hold', () => {
@@ -326,7 +182,6 @@ describe('whiteboard episode op timeline', () => {
     const content = episode(step('silent', [], [write('board-mark')]));
     const result = buildWhiteboardEpisodeTimeline(content, timeMap(content));
     expect(result.timeline.entries).toEqual([]);
-    expect(result.unresolvedWordCues).toEqual([]);
   });
 
   it('refuses a missing sentence window before building any op timings', () => {

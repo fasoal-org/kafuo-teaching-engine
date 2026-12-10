@@ -260,9 +260,6 @@ describe('native whiteboard sequence draft', () => {
       startMs: 420,
       endMs: 1100,
     });
-    expect(windows?.unresolvedWordCues).toMatchObject([
-      { sentenceId: 'second', reason: 'word_timing_unavailable' },
-    ]);
     expect(whiteboardDraftWindows(result.content, timing)).toEqual(windows);
     expect(timing.timeMap.runs[0]?.segments).toEqual(measured.segments);
     expect(source.actions?.[0]).toBe(audio);

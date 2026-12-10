@@ -482,7 +482,7 @@ describe('TC-04 episode narration assets', () => {
     }
   });
 
-  it('W2-05 refuses a word-cued repair before synthesizing or writing cache or media', async () => {
+  it('refuses sentence repair before synthesis when the saved cue would be detached', async () => {
     const [{ generateTTSForClassroom }, { rebuildCachedWhiteboardNarration }] = await Promise.all([
       import('@/lib/server/classroom-media-generation'),
       import('@/lib/server/teaching-package/whiteboard-episode/cached-narration-repair'),
@@ -515,12 +515,12 @@ describe('TC-04 episode narration assets', () => {
           stepId: 'step-1',
           sentenceId: 'prompt-0',
           previousText: originalText,
-          text: 'We link both points carefully.',
+          text: 'We join both points carefully.',
           allowSynthesis: true,
         },
         [],
       ),
-    ).rejects.toMatchObject({ code: 'NARRATION_AUDIO_UNAVAILABLE' });
+    ).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
 
     expect(generateTTS).not.toHaveBeenCalled();
     expect(startUsage).not.toHaveBeenCalled();
@@ -693,13 +693,10 @@ describe('TC-04 episode narration assets', () => {
     const audioDir = join(root, 'lesson-1', 'audio');
     const suffixBytes = await readFile(join(audioDir, basename(heldRun!.audioUrl!)));
     const beforeMap = savedTimeMap(scene)!;
-    beforeMap.runs[0]!.sentences[0]!.words = [
-      { start: 3, end: 7, startMs: 0.2, endMs: 0.5, source: 'provider' },
-    ];
     const beforeTimeline = buildWhiteboardEpisodeTimeline(scene.content, beforeMap, {
       actions: scene.actions,
     });
-    expect(beforeTimeline.timeline.entries[0]).toMatchObject({ startMs: 0.2, endMs: 0.5 });
+    expect(beforeTimeline.timeline.entries[0]).toMatchObject({ startMs: 0, endMs: 1 });
 
     const edited = rewriteSavedWhiteboardSentence(scene, {
       stepId: 'step-1',
@@ -776,13 +773,6 @@ describe('TC-04 episode narration assets', () => {
     expect(after.timeline.participation).toEqual([
       { kind: 'activity', actionId: 'attempt', runBoundary: 1, atMs: 4 },
     ]);
-    expect(after.unresolvedWordCues).toContainEqual(
-      expect.objectContaining({
-        sentenceId: 'prompt-0',
-        reason: 'word_timing_unavailable',
-        sentenceTimingSource: 'segment',
-      }),
-    );
   });
 
   it('keeps no-op identity and refuses a stale sentence or unverified saved run', async () => {

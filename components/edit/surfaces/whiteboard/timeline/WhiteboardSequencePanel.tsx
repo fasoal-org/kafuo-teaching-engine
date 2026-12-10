@@ -148,9 +148,6 @@ export function WhiteboardSequencePanel({
   const window = windows?.timeline.entries.find(
     (entry) => entry.stepId === step.id && entry.opIndex === opIndex,
   );
-  const unverified = windows?.unresolvedWordCues.some(
-    (entry) => entry.stepId === step.id && entry.opIndex === opIndex,
-  );
   const run = op?.cue && timing ? measuredRunIndex(timing, op.cue.sentenceId) : -1;
   const sentences =
     timing && run >= 0
@@ -239,11 +236,6 @@ export function WhiteboardSequencePanel({
             start: Math.round(window.startMs),
             end: Math.round(window.endMs),
           })}
-        </p>
-      )}
-      {unverified && (
-        <p className="text-sm text-muted-foreground">
-          {t('edit.whiteboard.timeline.wordTimingPending')}
         </p>
       )}
       {op?.op === 'refer' && cameraTargets.length > 1 && (

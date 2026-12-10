@@ -177,7 +177,7 @@ describe('immutable native episode progression metadata', () => {
     );
   });
 
-  it('keeps initial and terminal holds conservative and stops before an unverified word cue', () => {
+  it('keeps initial and terminal holds conservative and recognizes a measured sentence cue', () => {
     const narration = speech('all', first, second);
     expect(
       deriveNativeEpisodeProgressMetadata(scene([observation, narration]), pin)
@@ -189,6 +189,6 @@ describe('immutable native episode progression metadata', () => {
     ).toBe('step-2');
     const cued = scene([speech('lead', first), observation, speech('tail', second)]);
     cued.content.program.steps[0]!.ops[0]!.cue = { sentenceId: first.id, text: first.text };
-    expect(deriveNativeEpisodeProgressMetadata(cued, pin)?.firstUnverifiedStepId).toBe('step-1');
+    expect(deriveNativeEpisodeProgressMetadata(cued, pin)?.firstUnverifiedStepId).toBe('step-2');
   });
 });

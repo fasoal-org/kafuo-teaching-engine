@@ -174,8 +174,7 @@ export function nativeSentencePrefixOpIndices(
   const measured = measuredStepFor(scene, stepId, cursor);
   if (!measured) return null;
   const { content, map, authorizedSentences } = measured;
-  const { timeline, unresolvedWordCues } = buildWhiteboardEpisodeWindows(content, map);
-  if (unresolvedWordCues.some((cue) => cue.stepId === stepId)) return null;
+  const { timeline } = buildWhiteboardEpisodeWindows(content, map);
   const sentenceIds = new Set(authorizedSentences.map(({ id }) => id));
   return new Set(
     timeline.entries.flatMap((entry) =>

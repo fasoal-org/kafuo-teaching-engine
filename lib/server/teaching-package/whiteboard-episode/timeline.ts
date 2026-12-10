@@ -8,7 +8,6 @@ import {
 export {
   WHITEBOARD_TIMELINE_BUILD_INVALID,
   WhiteboardTimelineBuildError,
-  type UnresolvedWhiteboardWordCue,
   type WhiteboardEpisodeTimelineBuild,
 } from './timeline-windows';
 

@@ -136,12 +136,7 @@ export async function retainsMeasuredObservationForLineColor(
       (count, { ops }) => count + ops.length,
       0,
     );
-    if (
-      before.timeline.entries.length !== opCount ||
-      before.unresolvedWordCues.length ||
-      !same(before, after)
-    )
-      return false;
+    if (before.timeline.entries.length !== opCount || !same(before, after)) return false;
 
     const firstRun = timeMap.runs[0]!;
     const boundary = before.timeline.participation;

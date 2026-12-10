@@ -406,23 +406,15 @@ describe('revision preconditions across the HTTP boundary', () => {
     expect(await store.getScene(STAGE, tail.id)).toEqual(tail);
     const timing = (await readWhiteboardDraftTiming(saved))!;
     expect(timing.timeMap).toEqual(oldTiming.timeMap);
-    const { timeline, unresolvedWordCues } = buildWhiteboardEpisodeTimeline(
-      saved.content,
-      timing.timeMap,
-      { actions: saved.actions },
-    );
+    const { timeline } = buildWhiteboardEpisodeTimeline(saved.content, timing.timeMap, {
+      actions: saved.actions,
+    });
     expect(timeline.entries[0]).toMatchObject({ sentenceId: 'second', startMs: 420, endMs: 1100 });
     expect(timeline.entries[1]).toEqual(old.timeline.entries[1]);
     expect(timeline.participation).toEqual(old.timeline.participation);
     expect(timeline.participation).toMatchObject([
       { actionId: 'hold', runBoundary: 1, atMs: 1100 },
     ]);
-    expect(unresolvedWordCues).toContainEqual(
-      expect.objectContaining({
-        sentenceId: 'second',
-        reason: 'word_timing_unavailable',
-      }),
-    );
     const accepted = await persistedState();
     bindStageSceneRevs(STAGE, stale);
     await expect(store.putScene(STAGE, lead)).rejects.toMatchObject({

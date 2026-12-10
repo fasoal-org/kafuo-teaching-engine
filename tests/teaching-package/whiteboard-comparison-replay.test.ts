@@ -280,10 +280,21 @@ describe('exact-author native comparison replay', () => {
     expect((await request(signed, revision, 2)).status).toBe(404);
   });
 
-  it('does not substitute a sentence-level estimate for a precise authored word cue', async () => {
+  it('plays an authored visual reference in its measured sentence on the pinned revision', async () => {
     if (scene.type !== 'whiteboard-episode') throw new Error('Expected native content');
     const step = scene.content.program.steps[0]!;
-    step.ops[0]!.cue = { sentenceId: step.sentences[0]!.id, text: 'المعادلة' };
-    expect((await request()).status).toBe(404);
+    const { id: sentenceId } = step.sentences[0]!;
+    step.ops[0]!.cue = { sentenceId, text: 'المعادلة' };
+    const response = await request();
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      run: {
+        timeline: {
+          entries: expect.arrayContaining([
+            expect.objectContaining({ sentenceId, opIndex: 0, startMs: 0, endMs: 200 }),
+          ]),
+        },
+      },
+    });
   });
 });
