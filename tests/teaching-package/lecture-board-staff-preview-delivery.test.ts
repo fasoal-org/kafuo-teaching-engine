@@ -1862,7 +1862,8 @@ describe('WB-DL01 signed Staff Preview scene checkpoint projection', () => {
       const mismatch = makeFigure(3);
       const unrelated = makeFigure(4, 'u-unrelated');
       const later = makeFigure(5);
-      const figures = [allowed, unresolved, mismatch, unrelated, later];
+      const rejected = makeFigure(6);
+      const figures = [allowed, unresolved, mismatch, unrelated, rejected, later];
       const storedMedia = join(classroomsDir, target.stageId, 'media');
       await mkdir(storedMedia, { recursive: true });
       for (const { file, bytes } of figures) {
@@ -1879,7 +1880,12 @@ describe('WB-DL01 signed Staff Preview scene checkpoint projection', () => {
         await store.put({
           profileId: resolveMoeBrandProfile().id,
           checksum: source.sha256,
-          verdict: source === unresolved.source ? 'unresolved' : 'approved',
+          verdict:
+            source === rejected.source
+              ? 'rejected'
+              : source === unresolved.source
+                ? 'unresolved'
+                : 'approved',
           reasons: [],
           method: 'operator',
           screenedAt: 1,
@@ -1944,6 +1950,9 @@ describe('WB-DL01 signed Staff Preview scene checkpoint projection', () => {
       const content = JSON.parse(text).content;
       expect(content.rasters).toEqual([expectedRaster]);
       expect(content.program.steps).toHaveLength(1);
+      expect(content.program.steps[0].ops).not.toContainEqual(
+        expect.objectContaining({ id: 'image-src-6' }),
+      );
       expect(
         content.program.steps[0].ops.filter(({ op }: { op: string }) => op === 'image'),
       ).toEqual([expectedImage]);

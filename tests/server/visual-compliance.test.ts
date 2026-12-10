@@ -192,6 +192,35 @@ describe('delivery boundary and gates (T-09, T-15)', () => {
     expect(await applyComplianceOverlay(clean, store)).toBe(clean);
   });
 
+  it('G2-06 blanks a held native image op without changing other ops or the stored board', async () => {
+    const store = new MemoryVerdictStore();
+    await store.put({
+      profileId: DEFAULT_MOE_BRAND_PROFILE.id,
+      checksum: visualChecksum(BYTES),
+      verdict: 'rejected',
+      reasons: ['MOE mark detected'],
+      method: 'vision',
+      screenedAt: 1,
+    });
+    const ops = [
+      { op: 'image', id: 'held', src: held },
+      { op: 'image', id: 'fine', src: fine },
+      { op: 'write', id: 'text', text: 'Visible sentence' },
+    ];
+    const scene = {
+      id: 'native',
+      type: 'whiteboard-episode',
+      content: { type: 'whiteboard-episode', program: { steps: [{ id: 'step', ops }] } },
+    };
+    const served = await applyComplianceOverlay({ scenes: [scene] }, store);
+    expect(served.scenes[0]!.content.program.steps[0]!.ops).toEqual([
+      { op: 'image', id: 'held', src: '' },
+      ops[1],
+      ops[2],
+    ]);
+    expect(ops[0]!.src).toBe(held);
+  });
+
   it('the submit gate blocks an unscreenable or unapproved image, and passes an approved one', async () => {
     const approve = vi.fn(async () => ({ verdict: 'approved' }) as never);
     const withhold = vi.fn(

@@ -64,7 +64,7 @@ type Json = Record<string, unknown>;
 const isRecord = (value: unknown): value is Json =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
-/** Every image element of a document / scene / scene-list payload. */
+/** Every slide image and native image op in a document / scene / scene-list payload. */
 function* imageElements(payload: unknown): Generator<Json> {
   if (Array.isArray(payload)) {
     for (const item of payload) yield* imageElements(item);
@@ -74,6 +74,18 @@ function* imageElements(payload: unknown): Generator<Json> {
   if (payload.type === 'image' && typeof payload.src === 'string') {
     yield payload;
     return;
+  }
+  if (
+    payload.type === 'whiteboard-episode' &&
+    isRecord(payload.program) &&
+    Array.isArray(payload.program.steps)
+  ) {
+    for (const step of payload.program.steps) {
+      if (!isRecord(step) || !Array.isArray(step.ops)) continue;
+      for (const op of step.ops) {
+        if (isRecord(op) && op.op === 'image' && typeof op.src === 'string') yield op;
+      }
+    }
   }
   for (const key of ['scenes', 'content', 'canvas', 'elements', 'scene']) {
     if (key in payload) yield* imageElements(payload[key]);
