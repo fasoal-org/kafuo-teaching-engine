@@ -148,22 +148,14 @@ async function savedPreview(
   const hasBoundWidget = narration.timeline.participation?.some(({ widgetInput }) => widgetInput);
   if (
     mode === 'author' &&
-    (scenes
-      .slice(0, scenes.indexOf(source))
-      .some(
-        (scene) =>
-          scene.type === 'quiz' ||
-          scene.actions?.some(({ type }) => type === 'pause' || type === 'activity'),
-      ) ||
-      input.delivery.some(({ episodeId, program }) =>
-        program.steps.some(({ ops }) =>
-          ops.some(
-            ({ op }) =>
-              op === 'widget' &&
-              (!hasBoundWidget || episodeId !== source.content.program.episodeId),
-          ),
+    input.delivery.some(({ episodeId, program }) =>
+      program.steps.some(({ ops }) =>
+        ops.some(
+          ({ op }) =>
+            op === 'widget' && (!hasBoundWidget || episodeId !== source.content.program.episodeId),
         ),
-      ))
+      ),
+    )
   )
     return null;
   let delivery = input.delivery;

@@ -528,7 +528,7 @@ describe('TC-04 episode narration assets', () => {
     expect(await snapshot('audio')).toEqual(audioBefore);
   });
 
-  it('W2-05 repairs the first speech run after a leading pause and still refuses later speech', async () => {
+  it('repairs narration on either side of a hold without resynthesizing the other run', async () => {
     const [{ generateTTSForClassroom }, { rebuildCachedWhiteboardNarration }] = await Promise.all([
       import('@/lib/server/classroom-media-generation'),
       import('@/lib/server/teaching-package/whiteboard-episode/cached-narration-repair'),
@@ -556,15 +556,18 @@ describe('TC-04 episode narration assets', () => {
       text: 'Inspect the line carefully.',
       allowSynthesis: true,
     };
-    await expect(
-      rebuildCachedWhiteboardNarration(
-        scene,
-        stage,
-        { ...edit, stepId: 'step-3', sentenceId: 'solution', previousText: 'The answer is four.' },
-        [],
-      ),
-    ).rejects.toMatchObject({ code: 'NARRATION_AUDIO_UNAVAILABLE' });
-    expect(generateTTS).not.toHaveBeenCalled();
+    const later = {
+      ...edit,
+      stepId: 'step-3',
+      sentenceId: 'solution',
+      previousText: 'The answer is four.',
+      text: 'The result is four.',
+    };
+    const laterRepaired = await rebuildCachedWhiteboardNarration(scene, stage, later, []);
+    expect(speechOf(laterRepaired)[0]).toEqual(speechOf(scene)[0]);
+    expect(speechOf(laterRepaired)[1]?.text).toBe(later.text);
+    expect(generateTTS.mock.calls.map(([, text]) => text)).toEqual([later.text]);
+    generateTTS.mockClear();
 
     const repaired = await rebuildCachedWhiteboardNarration(scene, stage, edit, []);
     expect(repaired.actions?.[0]).toEqual(leadingPause);

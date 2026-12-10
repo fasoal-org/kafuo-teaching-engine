@@ -40,16 +40,18 @@ function unavailable(): never {
   );
 }
 
-/** Leading participation stays in the draft. Measure the first speech run after that prefix. */
-function repairStepNarrationPlanFor(
+/**
+ * A write-authorized repair selects one sentence in its current saved run.
+ * Learner delivery still requires the Backend's authorized cursor.
+ */
+function repairSentenceNarrationPlanFor(
   scene: Extract<AppScene, { type: 'whiteboard-episode' }>,
-  stepId: string,
+  { stepId, sentenceId }: CachedNarrationRepair,
 ) {
-  const firstSpeech = scene.actions?.findIndex(({ type }) => type === 'speech') ?? -1;
-  return stepNarrationPlanFor(
-    firstSpeech > 0 ? { ...scene, actions: scene.actions?.slice(firstSpeech) } : scene,
-    stepId,
-  );
+  return stepNarrationPlanFor(scene, stepId, {
+    lastVisibleSentenceId: sentenceId,
+    activeHoldActionId: null,
+  });
 }
 
 /** Prove the original run and reuse exact cached neighbors before publishing a revision. */
@@ -60,7 +62,7 @@ export async function rebuildCachedWhiteboardNarration(
   sourceQuotes: readonly SacredQuote[],
   usageScope?: UsageScope,
 ): Promise<AppScene> {
-  const previousStep = repairStepNarrationPlanFor(scene, edit.stepId);
+  const previousStep = repairSentenceNarrationPlanFor(scene, edit);
   if (!previousStep) unavailable();
 
   const proposal = (() => {
@@ -191,7 +193,7 @@ export async function rebuildCachedWhiteboardNarration(
     buildWhiteboardEpisodeTimeline(content, map, { actions: nextActions });
 
     const candidate = { ...scene, content, actions: nextActions };
-    if (!repairStepNarrationPlanFor(candidate, edit.stepId)) unavailable();
+    if (!repairSentenceNarrationPlanFor(candidate, edit)) unavailable();
     if (!(await matchNativeNarrationFile(scene.stageId, fileName, next.bytes, true))) unavailable();
     return candidate;
   } catch {

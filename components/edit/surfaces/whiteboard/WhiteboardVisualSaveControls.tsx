@@ -51,18 +51,19 @@ export function WhiteboardVisualSaveControls({
     whiteboardCameraTargetDelta(source.content, draft);
   const sequenceChanged = Boolean(retime || order || camera);
   const changed = delta.kind === 'visual' ? delta.changes.length > 0 : sequenceChanged;
-  const firstSpeech = source.actions?.find((action) => action.type === 'speech');
   const measuredSentences = new Set(
-    firstSpeech && !firstSpeech.audioInvalidated
-      ? firstSpeech.audioProvenance?.episodeSegmentMap?.segments.flatMap(
-          ({ sentenceIds }) => sentenceIds,
-        )
-      : [],
+    source.actions?.flatMap((action) =>
+      action.type === 'speech' && !action.audioInvalidated
+        ? (action.audioProvenance?.episodeSegmentMap?.segments.flatMap(
+            ({ sentenceIds }) => sentenceIds,
+          ) ?? [])
+        : [],
+    ),
   );
   const sentences = source.content.program.steps.flatMap((step) =>
-    step.sentences.every(({ id }) => measuredSentences.has(id))
-      ? step.sentences.map(({ id, text }) => ({ stepId: step.id, id, text }))
-      : [],
+    step.sentences
+      .filter(({ id }) => measuredSentences.has(id))
+      .map(({ id, text }) => ({ stepId: step.id, id, text })),
   );
   const sentence = sentences.find(({ id }) => id === sentenceChoice) ?? sentences[0];
 
