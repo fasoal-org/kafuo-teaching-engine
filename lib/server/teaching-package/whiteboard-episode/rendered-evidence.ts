@@ -48,7 +48,9 @@ function stale(): TeachingPackageError {
 }
 
 /** The production pin is from the same built artifact embedded in the preview. */
-export async function whiteboardEvidenceRuntimeHash(scenes: readonly AppScene[]): Promise<string> {
+export async function whiteboardEvidenceRuntimeHash(
+  scenes: readonly AppScene[] = [],
+): Promise<string> {
   return (await whiteboardRuntimeDocumentForScenes(scenes)).sha256;
 }
 

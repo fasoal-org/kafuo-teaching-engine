@@ -137,7 +137,7 @@ export async function whiteboardPredecessorWarnings({
   );
   if (marked.length === 0) return [];
   const stageId = version.currentStageId;
-  const context = await readWhiteboardReviewContextOn(queryable, stageId);
+  const context = await readWhiteboardReviewContextOn(queryable, stageId, scenes);
   if (!context) return [];
   const review = await readStageReview(queryable, {
     tenantId: version.tenantId,
