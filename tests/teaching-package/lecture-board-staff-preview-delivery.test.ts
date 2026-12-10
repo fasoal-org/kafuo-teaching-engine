@@ -1863,7 +1863,12 @@ describe('WB-DL01 signed Staff Preview scene checkpoint projection', () => {
       const unrelated = makeFigure(4, 'u-unrelated');
       const later = makeFigure(5);
       const rejected = makeFigure(6);
-      const figures = [allowed, unresolved, mismatch, unrelated, rejected, later];
+      const guide = makeFigure(7);
+      const answerFigure = {
+        ...guide,
+        source: { ...guide.source, sourceRole: 'answer_figure' as const },
+      };
+      const figures = [allowed, unresolved, mismatch, unrelated, rejected, answerFigure, later];
       const storedMedia = join(classroomsDir, target.stageId, 'media');
       await mkdir(storedMedia, { recursive: true });
       for (const { file, bytes } of figures) {
@@ -1952,6 +1957,9 @@ describe('WB-DL01 signed Staff Preview scene checkpoint projection', () => {
       expect(content.program.steps).toHaveLength(1);
       expect(content.program.steps[0].ops).not.toContainEqual(
         expect.objectContaining({ id: 'image-src-6' }),
+      );
+      expect(content.program.steps[0].ops).not.toContainEqual(
+        expect.objectContaining({ id: 'image-src-7' }),
       );
       expect(
         content.program.steps[0].ops.filter(({ op }: { op: string }) => op === 'image'),

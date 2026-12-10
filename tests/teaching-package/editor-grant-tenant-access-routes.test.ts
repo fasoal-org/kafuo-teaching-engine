@@ -680,6 +680,29 @@ describe('D-O1-1 / D-O1-2: the teacher editor grant on stage-meta and classroom-
       expect(await authorized.text()).toBe('orp');
     });
 
+    it('G2-07 protects materialized guide and GIF names on a native Stage', async () => {
+      const { stageId, versionId } = await seedStage();
+      const dir = join(mediaDir, stageId, 'media');
+      mkdirSync(dir);
+      const files = ['guide_1_01234567.png', 'src_2_01234567.gif', 'guide_3_01234567.gif'];
+      for (const file of files) writeFileSync(join(dir, file), 'fixture-media');
+      vi.stubEnv('ACCESS_CODE', '');
+      // Show this filename partition is specific to a native Stage.
+      const url = (file: string) => `/api/classroom-media/${stageId}/media/${file}`;
+      expect((await media(url(files[0]!))).status).toBe(200);
+      await pool.query(
+        "UPDATE teaching_package_versions SET teaching_mode = 'whiteboard' WHERE id = $1",
+        [versionId],
+      );
+      for (const file of files) {
+        const denied = await media(url(file));
+        expect(denied.status).toBe(404);
+        expect(denied.headers.get('cache-control')).toBe('no-store');
+      }
+      const author = grantCookie(grantToken(stageId, versionId, { purpose: 'edit' }));
+      expect((await media(url(files[0]!), author)).status).toBe(200);
+    });
+
     it('uses the saved native scene and requires the exact comparison revision for ranges', async () => {
       const { stageId, versionId } = await seedStage();
       await saveStageDocument(stageId, false, true);

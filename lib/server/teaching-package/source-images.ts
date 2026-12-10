@@ -33,7 +33,7 @@ export function isMaterializedSourceRasterPath(segments: readonly string[]): boo
   return (
     segments.length === 2 &&
     segments[0] === 'media' &&
-    /^src_\d+_[0-9a-f]{8}\.(?:png|jpg|webp)$/i.test(segments[1] ?? '')
+    /^(?:src|guide)_\d+_[0-9a-f]{8}\.(?:png|jpg|webp|gif)$/i.test(segments[1] ?? '')
   );
 }
 
