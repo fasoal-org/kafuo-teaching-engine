@@ -350,6 +350,78 @@ describe('completed native scenes at a Staff Preview checkpoint', () => {
     }
   });
 
+  it('carries the measured board into the next signed episode and preserves an earlier erase', () => {
+    const { first, second, current, options } = setup();
+    first.content.program.steps[0]!.ops = [
+      { op: 'rect', id: 'previous-target', x: 1, y: 2, w: 30, h: 30 },
+      { op: 'rect', id: 'erased-target', x: 45, y: 2, w: 30, h: 30 },
+      { op: 'erase', ids: ['erased-target'] },
+    ];
+    second.content.program.steps[0]!.ops = [];
+    const step = current.content.program.steps[0]!;
+    const cue = { sentenceId: step.sentences[0]!.id, text: step.sentences[0]!.text };
+    step.ops = [
+      { op: 'rect', id: 'new-target', x: 90, y: 2, w: 30, h: 30 },
+      { op: 'refer', ids: ['previous-target', 'erased-target'] },
+      { op: 'spotlight', target: 'previous-target', cue },
+      { op: 'laser', target: 'previous-target', cue },
+      { op: 'connector', id: 'cross-episode', from: 'previous-target', to: 'new-target' },
+      { op: 'transform', target: 'previous-target', kind: 'geometric', dx: 3 },
+    ];
+    const result = authorizedWhiteboardSceneProjections(current, {
+      ...options,
+      includePredecessors: true,
+      currentPosition: {
+        episodeId: current.id,
+        lastVisibleStepId: step.id,
+        firstHeldStepId: null,
+      },
+    });
+    expect([...result.keys()]).toEqual([first.id, second.id, current.id]);
+    expect(result.get(first.id)?.steps[0]!.ops.at(-1)).toEqual({
+      op: 'erase',
+      ids: ['erased-target'],
+    });
+    expect(result.get(current.id)?.steps[0]!.ops).toEqual([
+      { op: 'rect', id: 'new-target', x: 90, y: 2, w: 30, h: 30 },
+      { op: 'refer', ids: ['previous-target'] },
+      { op: 'spotlight', target: 'previous-target' },
+      { op: 'laser', target: 'previous-target' },
+      { op: 'connector', id: 'cross-episode', from: 'previous-target', to: 'new-target' },
+      { op: 'transform', target: 'previous-target', kind: 'geometric', dx: 3 },
+    ]);
+  });
+
+  it('adds no drawings from a held predecessor or future scene to the signed board', () => {
+    const { first, second, current, future, options } = setup();
+    first.content.program.steps[0]!.ops = [
+      { op: 'rect', id: 'previous-target', x: 1, y: 2, w: 30, h: 30 },
+    ];
+    second.content.program.steps[0]!.ops = [
+      { op: 'rect', id: 'held-target', x: 30, y: 2, w: 30, h: 30 },
+    ];
+    future.content.program.steps[0]!.ops = [
+      { op: 'rect', id: 'later-target', x: 60, y: 2, w: 30, h: 30 },
+    ];
+    const heldSecond = { ...second, attemptBoundary: {} };
+    const step = current.content.program.steps[0]!;
+    step.ops = [{ op: 'refer', ids: ['previous-target', 'held-target', 'later-target'] }];
+    const result = authorizedWhiteboardSceneProjections(current, {
+      ...options,
+      scenes: [first, heldSecond, current, future],
+      includePredecessors: true,
+      currentPosition: {
+        episodeId: current.id,
+        lastVisibleStepId: step.id,
+        firstHeldStepId: null,
+      },
+    });
+    expect([...result.keys()]).toEqual([first.id, current.id]);
+    expect(result.get(current.id)?.steps[0]!.ops).toEqual([
+      { op: 'refer', ids: ['previous-target'] },
+    ]);
+  });
+
   it('stops before any unverified participation or preceding quiz even if the cursor advanced', () => {
     const base = setup();
     expect([

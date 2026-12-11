@@ -44,6 +44,7 @@ type WhiteboardLearnerProjection =
       episode: WhiteboardBridgeEpisode;
       runtimeDigest: string;
       sourceStepOpIndices: readonly number[];
+      disclosedObjectIds: ReadonlySet<string>;
     }
   | typeof WHITEBOARD_EPISODE_LEARNER_REFUSAL;
 
@@ -153,6 +154,7 @@ export function projectWhiteboardEpisodeForLearner(
     episode: delivery.episodes[0],
     runtimeDigest: runtime.runtimeDigest,
     sourceStepOpIndices,
+    disclosedObjectIds: disclosed,
   };
 }
 
@@ -167,6 +169,8 @@ interface ScopedSceneProjectionOptions {
   readonly currentPosition?: WhiteboardLearnerPosition;
   /** Preceding scenes with valid static hold metadata. The Backend v2 cursor cannot pass an unreleased hold. */
   readonly verifiedNativePredecessors?: ReadonlySet<string>;
+  /** Include completed boards with an exact read of the current playable episode. */
+  readonly includePredecessors?: boolean;
   readonly capabilities: ReadonlySet<string>;
   readonly runtimeDigestFor: (sceneId: string) => string | null;
   readonly imageRefsFor?: (sceneId: string) => ReadonlyMap<string, string> | undefined;
@@ -267,25 +271,31 @@ export function authorizedWhiteboardSceneProjections(
     }
   }
 
-  const previousIds = new Set(checkpoint.previousSceneIds);
   const responseScenes: unknown[] = Array.isArray(body.scenes) ? body.scenes : [body];
+  const requested = new Set<string>();
   for (const delivered of responseScenes) {
     if (!isRecord(delivered) || typeof delivered.id !== 'string') continue;
     const candidate = scenes.get(delivered.id);
-    if (
-      !candidate ||
-      candidate.scene.type !== 'whiteboard-episode' ||
-      delivered.type !== 'whiteboard-episode' ||
-      !isWhiteboardEpisodeContent(candidate.scene.content) ||
-      canonicalJson(delivered) !== canonicalJson(candidate.scene)
-    )
-      continue;
+    if (candidate && canonicalJson(delivered) === canonicalJson(candidate.scene))
+      requested.add(delivered.id);
+  }
+  const includePredecessors =
+    options.includePredecessors &&
+    options.currentPosition &&
+    !currentHasLegacyHold &&
+    requested.has(checkpoint.currentSceneId);
 
-    const { content } = candidate.scene;
+  let disclosed: ReadonlySet<string> = new Set();
+  for (const id of [...checkpoint.previousSceneIds, checkpoint.currentSceneId]) {
+    const candidate = scenes.get(id)!;
+    const content = candidate.scene.content;
+    if (candidate.scene.type !== 'whiteboard-episode' || !isWhiteboardEpisodeContent(content))
+      continue;
+    const isCurrent = id === checkpoint.currentSceneId;
     let position: WhiteboardLearnerPosition | undefined;
-    if (delivered.id === checkpoint.currentSceneId && !currentHasLegacyHold) {
+    if (isCurrent && requested.has(id) && !currentHasLegacyHold) {
       position = options.currentPosition;
-    } else if (previousIds.has(delivered.id) && candidate.order < firstUnverifiedOrder) {
+    } else if (!isCurrent && candidate.order < firstUnverifiedOrder) {
       const lastStep = content.program.steps.at(-1);
       if (lastStep) {
         position = {
@@ -296,21 +306,24 @@ export function authorizedWhiteboardSceneProjections(
       }
     }
     if (!position) continue;
-    const runtimeDigest = options.runtimeDigestFor(delivered.id);
+    const runtimeDigest = options.runtimeDigestFor(id);
     if (!runtimeDigest) continue;
     const projected = projectWhiteboardEpisodeForLearner(content, {
       position,
       capabilities: options.capabilities,
       acceptedRuntimeDigests: [runtimeDigest],
       allowedImageRefs: new Set(),
-      imageRefs: options.imageRefsFor?.(delivered.id),
+      imageRefs: options.imageRefsFor?.(id),
+      predecessorObjectIds: disclosed,
     });
     if ('episode' in projected) {
       const { program } = projected.episode;
-      if (delivered.id === checkpoint.currentSceneId) {
+      disclosed = projected.disclosedObjectIds;
+      if (isCurrent) {
         onCurrentProjection?.(projected.sourceStepOpIndices);
       }
-      projections.set(delivered.id, {
+      if (!requested.has(id) && !includePredecessors) continue;
+      projections.set(id, {
         ...program,
         steps: program.steps.map((step) => ({
           ...step,

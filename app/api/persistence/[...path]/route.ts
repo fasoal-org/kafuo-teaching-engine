@@ -148,6 +148,7 @@ import {
   readLearnerRasters,
   type WhiteboardLearnerRaster,
 } from '@/lib/server/teaching-package/whiteboard-episode/learner-rasters';
+import type { WhiteboardBridgeEpisode } from '@/packages/@openmaic/whiteboard-runtime/src/host-protocol';
 import {
   authorizedWhiteboardPdfExport,
   authorizedWhiteboardStateExport,
@@ -1363,6 +1364,7 @@ interface AuthorizedWhiteboardNarration {
   stageId: string;
   sceneId: string;
   episodeId: string;
+  predecessors: WhiteboardBridgeEpisode[];
   value: Pick<
     NonNullable<ReturnType<typeof stepNarrationPlaybackFor>>['plan'],
     'stepId' | 'durationMs' | 'sentences'
@@ -1607,6 +1609,7 @@ async function staffPreviewWhiteboardDelivery(
       heldSceneIds,
       currentPosition: currentProof?.position,
       verifiedNativePredecessors,
+      includePredecessors: !whiteboardExport,
       capabilities,
       runtimeDigestFor: (sceneId: string) => {
         const scene = byId.get(sceneId);
@@ -1784,12 +1787,25 @@ async function staffPreviewWhiteboardDelivery(
         };
       }
       if (hold && !activeHold) return delivery;
+      const predecessors = checkpoint.previousSceneIds.flatMap((id) => {
+        const previous = programs.get(id);
+        if (!previous) return [];
+        const assets = rasters.get(id);
+        return [
+          {
+            episodeId: previous.episodeId,
+            program: previous,
+            ...(assets && { rasters: [...assets] }),
+          },
+        ];
+      });
       return {
         ...delivery,
         narration: {
           stageId: grant.stageId,
           sceneId: currentScene.id,
           episodeId: currentProof.position.episodeId,
+          predecessors,
           value: {
             stepId,
             audioUrl,
@@ -1858,7 +1874,14 @@ function withWhiteboardStepNarration(
       return scene;
     const lastStep: unknown = scene.content.program.steps.at(-1);
     if (!isRecord(lastStep) || lastStep.id !== narration.value.stepId) return scene;
-    return { ...scene, content: { ...scene.content, narration: narration.value } };
+    return {
+      ...scene,
+      content: {
+        ...scene.content,
+        narration: narration.value,
+        ...(narration.predecessors.length && { predecessors: narration.predecessors }),
+      },
+    };
   }
   return Array.isArray(body.scenes) ? { ...body, scenes: body.scenes.map(attach) } : attach(body);
 }

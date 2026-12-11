@@ -2945,10 +2945,9 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
           run: nativeRun,
           rasters: signedStep?.rasters ?? authorPreview?.rasters,
           predecessors:
+            signedStep?.predecessors ??
             staffPreview?.predecessors ??
-            (!signedStep && currentScene
-              ? whiteboardPreview?.predecessorsForScene?.(currentScene.id)
-              : undefined),
+            (currentScene ? whiteboardPreview?.predecessorsForScene?.(currentScene.id) : undefined),
           audio: signedStep ? signedAudio : staffPreview ? comparisonAudio : nativeAudio,
           pdfExport,
           rate: playbackSpeed || 1,

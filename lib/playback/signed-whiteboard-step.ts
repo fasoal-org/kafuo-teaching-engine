@@ -17,6 +17,7 @@ import {
   parseWhiteboardHostMessage,
   WHITEBOARD_BRIDGE_CHANNEL,
   WHITEBOARD_BRIDGE_VERSION,
+  type WhiteboardBridgeEpisode,
   type WhiteboardBridgeRaster,
 } from '@/packages/@openmaic/whiteboard-runtime/src/host-protocol';
 import { whiteboardRasterSignature } from '@/packages/@openmaic/whiteboard-runtime/src/ext/image';
@@ -33,6 +34,7 @@ type WhiteboardScene = Extract<Scene, { type: 'whiteboard-episode' }>;
 interface SignedWhiteboardStep {
   scene: WhiteboardScene;
   run: WhiteboardWebNarrationRun;
+  predecessors: WhiteboardBridgeEpisode[];
   rasters?: WhiteboardBridgeRaster[];
   position?: SignedWhiteboardPosition & { lastVisibleSentenceId: string };
   activeHold?: SignedWhiteboardHold;
@@ -118,6 +120,7 @@ export function parseLeadingWhiteboardPause(
     input.content.unavailable !== 'not_yet_supported' ||
     'program' in input.content ||
     'narration' in input.content ||
+    'predecessors' in input.content ||
     'rasters' in input.content
   )
     return null;
@@ -181,6 +184,7 @@ async function parseSignedWhiteboardStep(
 
   const { content } = input;
   const { program, narration, rasters } = content;
+  const predecessors = content.predecessors === undefined ? [] : content.predecessors;
   if (
     content.type !== 'whiteboard-episode' ||
     content.formatVersion !== 1 ||
@@ -190,6 +194,8 @@ async function parseSignedWhiteboardStep(
     typeof narration.audioUrl !== 'string' ||
     signedAudioStage(narration.audioUrl) !== stageId ||
     typeof narration.stepId !== 'string' ||
+    !Array.isArray(predecessors) ||
+    predecessors.some((board) => !isObject(board) || 'timeline' in board) ||
     !Array.isArray(narration.sentences) ||
     !isObject(narration.timeline) ||
     narration.timeline.formatVersion !== 1 ||
@@ -202,6 +208,7 @@ async function parseSignedWhiteboardStep(
     v: WHITEBOARD_BRIDGE_VERSION,
     kind: 'load',
     episodes: [
+      ...predecessors,
       {
         episodeId: program.episodeId,
         program,
@@ -210,7 +217,8 @@ async function parseSignedWhiteboardStep(
       },
     ],
   });
-  const episode = loaded?.kind === 'load' ? loaded.episodes[0] : undefined;
+  if (loaded?.kind !== 'load') return null;
+  const episode = loaded.episodes.at(-1);
   const timeline = episode?.timeline;
   const step = episode?.program.steps.at(-1);
   if (
@@ -248,8 +256,8 @@ async function parseSignedWhiteboardStep(
     }),
   };
   if (!validateWhiteboardWebRun(episode, run)) return null;
-  if (episode.rasters && !(await Promise.all(episode.rasters.map(verifyRaster))).every(Boolean))
-    return null;
+  const assets = loaded.episodes.flatMap((board) => board.rasters ?? []);
+  if (!(await Promise.all(assets.map(verifyRaster))).every(Boolean)) return null;
 
   let position: SignedWhiteboardStep['position'];
   let activeHold: SignedWhiteboardHold | undefined;
@@ -337,6 +345,7 @@ async function parseSignedWhiteboardStep(
   return {
     scene,
     run,
+    predecessors: loaded.episodes.slice(0, -1),
     position,
     activeHold,
     ...(episode.rasters !== undefined ? { rasters: episode.rasters } : {}),
