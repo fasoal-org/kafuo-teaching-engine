@@ -53,7 +53,11 @@ vi.mock('@/lib/server/provider-config', async (original) => ({
 vi.mock('@/lib/server/usage-storage', () => ({ recordGenerationUsage: vi.fn() }));
 
 const callLLM = vi.hoisted(() => vi.fn());
-vi.mock('@/lib/ai/llm', () => ({ callLLM, streamLLM: vi.fn() }));
+vi.mock('@/lib/ai/llm', async (original) => ({
+  ...(await original<typeof import('@/lib/ai/llm')>()),
+  callLLM,
+  streamLLM: vi.fn(),
+}));
 vi.mock('@/lib/ai/providers', async (original) => ({
   ...(await original<typeof import('@/lib/ai/providers')>()),
   isProviderKeyRequired: () => false,
@@ -323,6 +327,7 @@ describe('governed Whiteboard-Only episode pipeline', () => {
   }
 
   const ledger = () => readWhiteboardLedger(db);
+  const modelReservationMicros = 100_000;
 
   async function seedSpendLimit(limitMicros: number) {
     const { primary } = await resolveSubjectModelPolicy('MATH');
@@ -330,7 +335,8 @@ describe('governed Whiteboard-Only episode pipeline', () => {
       evaluationId: 'isolated-episode-fixture',
       limitMicros,
       requestBoundsMicros: {
-        [JSON.stringify(['model', primary.providerId, primary.modelString])]: 1,
+        [JSON.stringify(['model', primary.providerId, primary.modelString])]:
+          modelReservationMicros,
         [JSON.stringify(['tts', 'openai-tts', 'gpt-4o-mini-tts', 'alloy'])]: 1,
       },
     });
@@ -427,8 +433,12 @@ describe('governed Whiteboard-Only episode pipeline', () => {
     );
     vi.stubGlobal('fetch', unexpectedRequest);
     try {
-      const guarded = await seedSpendLimit(100);
+      const guarded = await seedSpendLimit(100 * modelReservationMicros);
       const produced = await guarded(() => run({ enableTTS: true }));
+      expect(callLLM.mock.calls[0]?.[0]).toMatchObject({
+        providerOptions: { openai: { serviceTier: 'default' } },
+      });
+      expect(callLLM.mock.calls[0]?.[3]).toEqual({ mode: 'enabled', effort: 'low' });
       expect(produced.stage.teachingMode).toBe('whiteboard');
       const boards = produced.scenes.filter((scene) => scene.content.type === 'whiteboard-episode');
       expect(boards).toHaveLength(2);
@@ -459,7 +469,8 @@ describe('governed Whiteboard-Only episode pipeline', () => {
       );
       expect(await spendState()).toMatchObject({
         stopped: null,
-        reservedMicros: providerStages.length + fixture.generateTTS.mock.calls.length,
+        reservedMicros:
+          providerStages.length * modelReservationMicros + fixture.generateTTS.mock.calls.length,
       });
       expect(unexpectedRequest).not.toHaveBeenCalled();
       expect((await ledger()).some(({ stage }) => stage === 'scene-content:slide')).toBe(false);
@@ -469,12 +480,15 @@ describe('governed Whiteboard-Only episode pipeline', () => {
   });
 
   it('stops the real generation entry at its cumulative cap and leaves the classroom unsaved', async () => {
-    const guarded = await seedSpendLimit(1);
+    const guarded = await seedSpendLimit(modelReservationMicros);
     await expect(guarded(() => run())).rejects.toThrow();
 
     expect(providerStages).toEqual(['scene-outlines-stream']);
     expect(persist).not.toHaveBeenCalled();
-    expect(await spendState()).toMatchObject({ reservedMicros: 1, stopped: 'limit_exceeded' });
+    expect(await spendState()).toMatchObject({
+      reservedMicros: modelReservationMicros,
+      stopped: 'limit_exceeded',
+    });
     await expect(guarded(() => run())).rejects.toMatchObject({ reason: 'limit_exceeded' });
     expect(providerStages).toHaveLength(1);
   });

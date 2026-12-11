@@ -17,8 +17,9 @@
  * Budget assertion (contracts §0 H1): ONLY for the conversational
  * capabilities (`free_chat`, `help`), the final messages are re-counted with
  * the target's counter; over the effective cap → `budget_assertion_failed`
- * on the started row and `BudgetAssertionError`, no provider call. Generation
- * calls are never budget-asserted and their budget columns stay NULL.
+ * on the started row and `BudgetAssertionError`, no provider call. Ordinary
+ * generation keeps those columns NULL. Lesson 214 checks the request's
+ * maximum charge separately before reserving spend.
  *
  * Accounting: the started row failing to insert (after one retry) means NO
  * provider call and `AccountingUnavailableError`. The completion goes through
@@ -59,6 +60,7 @@ import {
   type Classification,
   type FinishReason,
 } from '@/lib/server/teaching-model/classify-failure';
+import { evaluationModelRequestMicros } from '@/lib/server/teaching-model/evaluation-request-cost';
 import { enqueueLedgerCompletion } from '@/lib/server/teaching-model/ledger-retry-queue';
 import { loadRateCard, type RateCard } from '@/lib/server/teaching-model/rate-card';
 import { checkStructuredOutput, isRenderableText } from '@/lib/server/teaching-model/renderability';
@@ -69,6 +71,7 @@ import type {
 import { currentWorkerId } from '@/lib/server/teaching-model/worker-id';
 import {
   assertEvaluationSpendNotStopped,
+  evaluationSpendGuardRequired,
   reserveEvaluationDispatch,
   withReservedEvaluationModel,
 } from '@/lib/server/teaching-package/evaluation-spend';
@@ -604,6 +607,19 @@ function nativeStructuredOutput(
  */
 function providerParams(plan: CallPlan, abortSignal: AbortSignal): ProviderCallParams {
   const { params, target } = plan;
+  // The evaluation prices Standard processing. Do not inherit an OpenAI
+  // project's automatic service tier for the isolated run.
+  const standardEvaluationTier =
+    target.providerId === 'openai' && evaluationSpendGuardRequired()
+      ? {
+          providerOptions: {
+            openai: {
+              ...resolveThinkingProviderOptions(target.model, target.thinking)?.openai,
+              serviceTier: 'default',
+            },
+          },
+        }
+      : {};
   const settings = {
     model: target.model,
     ...systemParam(params.system, plan),
@@ -611,6 +627,7 @@ function providerParams(plan: CallPlan, abortSignal: AbortSignal): ProviderCallP
     maxRetries: 0,
     abortSignal,
     ...nativeStructuredOutput(params, target),
+    ...standardEvaluationTier,
   };
   return params.messages
     ? { ...settings, messages: params.messages }
@@ -980,11 +997,13 @@ async function execute(
       ctx.association.kind === 'generation'
         ? { tenantId: ctx.tenantId, attemptId: ctx.association.generationAttemptId }
         : undefined;
-    const auditedTransport = target.providerId === 'openai' || target.providerId === 'anthropic';
+    const evaluation = evaluationSpendGuardRequired();
+    const minimumMicros = evaluation ? evaluationModelRequestMicros(target, params) : 0;
     const dispatch = await reserveEvaluationDispatch(
       scope,
       attemptId,
-      auditedTransport ? ['model', target.providerId, target.modelString] : undefined,
+      minimumMicros === null ? undefined : ['model', target.providerId, target.modelString],
+      minimumMicros ?? 0,
     );
     await startRow(
       deps,
