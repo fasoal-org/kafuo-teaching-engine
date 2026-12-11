@@ -277,7 +277,7 @@ def child_environments(config, backend_source, engine_source, lane, provider_env
         NEXT_TELEMETRY_DISABLED="1",
         DATABASE_URL=config["engineDatabaseUrl"],
         REDIS_URL=config["redisUrl"],
-        TEACHING_ENGINE_WEBHOOK_URL=f"{BACKEND_ORIGIN}/api/v2/internal/teaching-engine/webhook",
+        TEACHING_ENGINE_WEBHOOK_URL=f"{BACKEND_ORIGIN}/api/v2/integrations/teaching-engine/webhooks",
         TEACHING_ENGINE_ALLOW_INSECURE_LOCAL_WEBHOOK="true",
         TEACHING_PACKAGE_ALLOW_HTTP_PDF="true",
         TEACHING_SUBJECT_ROUTING="enforced",
