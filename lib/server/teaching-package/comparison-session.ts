@@ -5,6 +5,8 @@ import {
   type ComparisonCandidate,
 } from '@/lib/persistence/teaching-package';
 import { getServerPersistenceProvider } from '@/lib/persistence/server-provider';
+import { queryAttemptVoiceUsage } from '@/lib/server/consumption/report';
+import { readTeachingAttemptModelLedger } from '@/lib/server/teaching-model/paired-report';
 import { matchesComparisonPreview } from '@/lib/server/teaching-package/comparison-candidate';
 import {
   isComparisonRevision,
@@ -144,12 +146,9 @@ export async function readComparisonEvidence(tenantId: string, candidate: Compar
         ORDER BY id DESC LIMIT 5`,
       [candidate.versionId, candidate.stageId, String(candidate.revision)],
     ),
-    pool.query<{ duration_ms: number | null; recorded_model_usd: string | null }>(
-      `SELECT CASE WHEN a.completed_at >= a.started_at THEN a.completed_at - a.started_at END AS duration_ms,
-              (SELECT sum(m.cost_usd)::text FROM teaching_model_attempts m
-                WHERE m.generation_attempt_id = a.id AND m.tenant_id = a.tenant_id
-                  AND m.accounting_status = 'complete'
-                  AND m.cost_basis = 'full' AND m.capability = 'package_generation') AS recorded_model_usd
+    pool.query<{ id: string; duration_ms: number | null }>(
+      `SELECT a.id,
+              CASE WHEN a.completed_at >= a.started_at THEN a.completed_at - a.started_at END AS duration_ms
           FROM teaching_package_generation_attempts a
         WHERE a.tenant_id = $1 AND a.version_id = $2 AND a.produced_stage_id = $3
           AND a.status = 'succeeded'
@@ -158,11 +157,35 @@ export async function readComparisonEvidence(tenantId: string, candidate: Compar
     ),
   ]);
   const attempt = attempts.rows.length === 1 ? attempts.rows[0] : undefined;
+  const attemptIds = attempt ? [attempt.id] : [];
+  const since = 0;
+  const until = Number.MAX_SAFE_INTEGER;
+  const [models, spoken] = attempt
+    ? await Promise.all([
+        readTeachingAttemptModelLedger(pool, { tenantId, attemptIds, since, until }).catch(
+          () => [],
+        ),
+        queryAttemptVoiceUsage(pool, {
+          tenant_id: tenantId,
+          attempt_ids: attemptIds,
+          since,
+          until,
+        }),
+      ])
+    : ([[], null] as const);
+  const phaseCost = (phase: 'generation' | 'review' | 'corrections') =>
+    models.find((row) => row.phase === phase && row.stage === null)?.recordedModelUsd ?? null;
   return {
     notes: notes.rows.flatMap(({ reason, comment }) =>
       [reason, comment].flatMap((value) => (value?.trim() ? [value.trim().slice(0, 4000)] : [])),
     ),
     durationMs: attempt?.duration_ms ?? null,
-    recordedModelUsd: attempt?.recorded_model_usd ?? null,
+    recordedModelUsd: models.find((row) => row.phase === null)?.recordedModelUsd ?? null,
+    modelPhases: {
+      generation: phaseCost('generation'),
+      review: phaseCost('review'),
+      corrections: phaseCost('corrections'),
+    },
+    voice: spoken?.attempts[0] ?? null,
   };
 }

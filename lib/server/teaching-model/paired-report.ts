@@ -215,6 +215,20 @@ GROUP BY GROUPING SETS ((producing_attempt_id), (producing_attempt_id, phase), (
 HAVING GROUPING(phase) = 1 OR count(id) > 0
 ORDER BY producing_attempt_id, phase NULLS FIRST, stage NULLS FIRST`;
 
+/** Shared phase totals for exact producing attempts in a tenant. */
+export async function readTeachingAttemptModelLedger(
+  db: Queryable,
+  filter: Omit<PairedReportFilter, 'attemptIds'> & { attemptIds: readonly string[] },
+) {
+  const { rows } = await db.query<ModelRow>(MODEL_ROWS_SQL, [
+    filter.tenantId,
+    filter.since,
+    filter.until,
+    filter.attemptIds,
+  ]);
+  return rows;
+}
+
 function elapsed(start: number | null, end: number | null): number | null {
   return start !== null && end !== null && end >= start ? end - start : null;
 }
@@ -241,7 +255,7 @@ export async function buildPairedTeachingModelReport(
   if (!slide || !whiteboard)
     throw new Error('The attempts must record opposite resolved teaching modes.');
 
-  const { rows } = await db.query<ModelRow>(MODEL_ROWS_SQL, [tenantId, since, until, attemptIds]);
+  const rows = await readTeachingAttemptModelLedger(db, filter);
   const voice = await queryAttemptVoiceUsage(db, {
     tenant_id: tenantId,
     attempt_ids: attemptIds,

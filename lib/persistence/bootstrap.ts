@@ -19,6 +19,7 @@ import {
 } from '@/lib/media/asset-pool-config';
 import { assertRuntimeStorageConfigurable, configureRuntimeStorage } from '@/lib/runtime/config';
 import { getLearnerKey } from '@/lib/runtime/learner-key';
+import { comparisonPaneStageId, fetchStageMeta } from '@/lib/classroom/stage-meta-client';
 import { readGrantLearnerKeyCookie } from '@/lib/persistence/grant-session';
 import {
   CLIENT_CAPABILITIES_HEADER,
@@ -32,6 +33,25 @@ import {
 
 let deviceKv: BrowserKVStore | undefined;
 let learnerKeyPromise: Promise<string> | undefined;
+let comparisonLearner: { stageId: string; key: Promise<string> } | undefined;
+
+function getComparisonLearnerKey(stageId: string): Promise<string> {
+  if (comparisonLearner?.stageId === stageId) return comparisonLearner.key;
+
+  const pending = fetchStageMeta(stageId)
+    .then((result) => {
+      if (result.outcome !== 'found' || !result.meta.comparisonLearnerKey)
+        throw new Error('The comparison Stage access could not be established');
+      return result.meta.comparisonLearnerKey;
+    })
+    .catch((error) => {
+      // A transient failure may be retried, but never borrows the other pane's hint.
+      if (comparisonLearner?.key === pending) comparisonLearner = undefined;
+      throw error;
+    });
+  comparisonLearner = { stageId, key: pending };
+  return pending;
+}
 
 export function isBrowserPersistenceEnabled(): boolean {
   return typeof window !== 'undefined' && process.env.NEXT_PUBLIC_PERSISTENCE === '1';
@@ -41,6 +61,9 @@ export function getPersistenceLearnerKey(): Promise<string> {
   if (!isBrowserPersistenceEnabled()) {
     return Promise.reject(new Error('Browser persistence is not enabled'));
   }
+  const comparisonStageId = comparisonPaneStageId(window.location, window.parent !== window);
+  if (comparisonStageId) return getComparisonLearnerKey(comparisonStageId);
+
   // A grant session runs in its own `tp:<nonce>` sandbox, separate from any
   // real learner partition and from this device's own partition.
   const grantLearnerKey = readGrantLearnerKeyCookie();

@@ -19,7 +19,13 @@ const TEXT = {
     notes: 'Reviewer notes',
     notesUnavailable: 'No notes recorded for this revision.',
     generationSeconds: 'Generation time (seconds)',
-    modelCost: 'Recorded generation model cost (USD)',
+    modelCost: 'Recorded model cost (USD)',
+    generationModelCost: 'Generation model cost (USD)',
+    reviewModelCost: 'Review model cost (USD)',
+    correctionModelCost: 'Correction model cost (USD)',
+    voiceCost: 'Recorded voice cost (USD)',
+    voiceCalls: 'Recorded voice calls',
+    voiceSeconds: 'Measured voice output (seconds)',
     billedCost: 'Total billed cost',
     metricUnavailable: 'Unavailable',
     findings: 'Findings',
@@ -37,7 +43,13 @@ const TEXT = {
     notes: 'ملاحظات المراجع',
     notesUnavailable: 'لا توجد ملاحظات محفوظة لهذه النسخة.',
     generationSeconds: 'مدة التوليد (ثانية)',
-    modelCost: 'تكلفة نموذج التوليد المسجّلة (دولار أمريكي)',
+    modelCost: 'تكلفة النماذج المسجّلة (دولار أمريكي)',
+    generationModelCost: 'تكلفة نموذج التوليد (دولار أمريكي)',
+    reviewModelCost: 'تكلفة نموذج المراجعة (دولار أمريكي)',
+    correctionModelCost: 'تكلفة نموذج التصحيح (دولار أمريكي)',
+    voiceCost: 'تكلفة الصوت المسجّلة (دولار أمريكي)',
+    voiceCalls: 'استدعاءات الصوت المسجّلة',
+    voiceSeconds: 'مدة الصوت المقاسة (ثانية)',
     billedCost: 'التكلفة الإجمالية حسب الفاتورة',
     metricUnavailable: 'غير متاح',
     findings: 'الملاحظات',
@@ -60,8 +72,10 @@ export function renderComparisonView(
 ): string {
   const text = TEXT[locale];
   const formatNumber = new Intl.NumberFormat(locale, { maximumFractionDigits: 6 });
-  const metric = (value: number | null) =>
-    value !== null && Number.isFinite(value) ? formatNumber.format(value) : text.metricUnavailable;
+  const metric = (value: number | string | null | undefined) =>
+    value != null && Number.isFinite(Number(value))
+      ? formatNumber.format(Number(value))
+      : text.metricUnavailable;
   const sections = panels.map(({ candidate, review, evidence }) => {
     const name = text[candidate.teachingMode];
     const classroom = `/classroom/${encodeURIComponent(candidate.stageId)}`;
@@ -70,7 +84,7 @@ export function renderComparisonView(
       comparisonVersion: candidate.versionId,
       comparisonRevision: String(candidate.revision),
     });
-    const location = candidate.teachingMode === 'whiteboard' ? `${classroom}?${query}` : classroom;
+    const location = `${classroom}?${query}`;
     const reviewLabel =
       review?.status === 'passed' ||
       review?.status === 'fixed' ||
@@ -79,7 +93,6 @@ export function renderComparisonView(
         : text.unavailable;
     const notes = evidence?.notes ?? [];
     const duration = evidence?.durationMs != null ? evidence.durationMs / 1000 : null;
-    const modelCost = evidence?.recordedModelUsd != null ? Number(evidence.recordedModelUsd) : null;
     return `<section aria-label="${name}">
       <h2>${name}</h2>
       <p>${reviewLabel}</p>
@@ -89,7 +102,13 @@ export function renderComparisonView(
       ${notes.length ? `<ul>${notes.map((note) => `<li>${escape(note)}</li>`).join('')}</ul>` : `<p>${text.notesUnavailable}</p>`}
       <dl>
         <dt>${text.generationSeconds}</dt><dd>${metric(duration)}</dd>
-        <dt>${text.modelCost}</dt><dd>${metric(modelCost)}</dd>
+        <dt>${text.modelCost}</dt><dd>${metric(evidence?.recordedModelUsd)}</dd>
+        <dt>${text.generationModelCost}</dt><dd>${metric(evidence?.modelPhases.generation)}</dd>
+        <dt>${text.reviewModelCost}</dt><dd>${metric(evidence?.modelPhases.review)}</dd>
+        <dt>${text.correctionModelCost}</dt><dd>${metric(evidence?.modelPhases.corrections)}</dd>
+        <dt>${text.voiceCost}</dt><dd>${metric(evidence?.voice?.recorded_cost_usd)}</dd>
+        <dt>${text.voiceCalls}</dt><dd>${metric(evidence?.voice?.provider_calls)}</dd>
+        <dt>${text.voiceSeconds}</dt><dd>${metric(evidence?.voice?.seconds)}</dd>
         <dt>${text.billedCost}</dt><dd>${text.metricUnavailable}</dd>
       </dl>
       <iframe title="${name}" src="${escape(location)}" referrerpolicy="no-referrer"></iframe>

@@ -185,6 +185,11 @@ export async function GET(req: NextRequest, { params }: Params) {
           // mount and send it with every learner post; the server refuses a mismatch. A
           // partition name, never a credential. Only for a learner grant.
           ...(editorGrant?.purpose === 'learner' ? { learnerKey: editorGrant.learnerKey } : {}),
+          // A comparison page can have two distinct preview-grant partitions
+          // in one browser. The exact validated Stage supplies its own key.
+          ...(comparisonAccess === true && editorGrant?.comparisonRevision !== undefined
+            ? { comparisonLearnerKey: editorGrant.learnerKey }
+            : {}),
           // GTP fix-plan V1.1 B-review Major 2: the opaque learner reference (one per student
           // and tenant, across lessons); the browser purges a partition only when it differs.
           ...(editorGrant?.purpose === 'learner' && editorGrant.student

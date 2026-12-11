@@ -24,6 +24,8 @@ export interface StageMetaView {
   learnerDelivery?: boolean;
   /** GTP fix-plan V1.1 B2: the Stage learner grant's own learner key; `null` otherwise. */
   learnerKey?: string | null;
+  /** The exact comparison preview partition. Absent on ordinary Stage reads. */
+  comparisonLearnerKey?: string;
   /**
    * GTP fix-plan V1.1 B-review Major 2: the opaque learner reference (one per student across
    * lessons); `null` otherwise. Decides only whether another partition is another learner's.
@@ -76,6 +78,10 @@ export async function fetchStageMeta(
           body.learnerDelivery === true && typeof body.learnerKey === 'string'
             ? body.learnerKey
             : null,
+        ...(typeof body.comparisonLearnerKey === 'string' &&
+        /^tp:[A-Za-z0-9_-]{1,128}$/.test(body.comparisonLearnerKey)
+          ? { comparisonLearnerKey: body.comparisonLearnerKey }
+          : {}),
         learnerRef:
           body.learnerDelivery === true && typeof body.learnerRef === 'string'
             ? body.learnerRef
@@ -92,4 +98,14 @@ export async function fetchStageMeta(
     console.warn(`Stage meta fetch failed for ${stageId}`, error);
     return { outcome: 'unavailable' };
   }
+}
+
+/** A comparison marker selects the Stage lookup only within a classroom pane. */
+export function comparisonPaneStageId(
+  location: Pick<Location, 'pathname' | 'search'>,
+  embedded: boolean,
+): string | undefined {
+  if (!embedded || new URLSearchParams(location.search).get('comparisonPreview') !== '1')
+    return undefined;
+  return /^\/classroom\/([A-Za-z0-9_-]{1,200})\/?$/.exec(location.pathname)?.[1];
 }

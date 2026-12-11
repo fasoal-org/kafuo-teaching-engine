@@ -20,6 +20,7 @@ const mocks = vi.hoisted(() => ({
   versionRows: [] as Array<Record<string, unknown>>,
   versionReads: [] as unknown[][],
   versionReadFails: false,
+  exactComparison: false,
   // The first word of every statement the pool was given, and how often a connection (a
   // transaction's) was taken from it.
   statements: [] as string[],
@@ -44,6 +45,9 @@ vi.mock('@/lib/persistence/server-provider', () => ({
         if (text.includes('LEFT JOIN stage_meta')) {
           if (!mocks.accessRow) return { rows: [] };
           return { rows: [mocks.accessRow] };
+        }
+        if (text.includes('FROM teaching_package_comparison_candidates c')) {
+          return { rows: [{ matches: mocks.exactComparison }] };
         }
         if (text.includes('teaching_package_versions')) {
           mocks.versionReads.push(values);
@@ -104,6 +108,7 @@ beforeEach(() => {
   mocks.versionRows = [];
   mocks.versionReads = [];
   mocks.versionReadFails = false;
+  mocks.exactComparison = false;
   mocks.statements = [];
   mocks.connections = 0;
 });
@@ -185,6 +190,43 @@ describe('GET /api/stage-meta/[stageId]', () => {
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toMatchObject({ isOwner: false });
     vi.unstubAllEnvs();
+  });
+
+  it('returns a comparison partition only for an exact live comparison grant', async () => {
+    vi.stubEnv('TEACHING_ENGINE_SERVICE_KEY', 'stage-meta-grant-key');
+    vi.stubEnv('DATABASE_URL', 'postgres://isolated-test-with-mocked-pool');
+    const { payload, token } = buildEditorGrantPayload({
+      tenantId: 'tenant-grant',
+      versionId: 'tpv-1',
+      stageId: STAGE_ID,
+      capability: 'read',
+      purpose: 'preview',
+      comparisonRevision: 3,
+    });
+    const cookie =
+      'teaching_package_grant=' +
+      encodeURIComponent(grantCookieValueForRedeem(new Headers(), token, STAGE_ID));
+    const get = () =>
+      getStageMeta(
+        new NextRequest('http://localhost/api/stage-meta/' + STAGE_ID, { headers: { cookie } }),
+        stageMetaParams(STAGE_ID),
+      );
+    try {
+      expect((await get()).status).toBe(404);
+      mocks.exactComparison = true;
+      const allowed = await get();
+      expect(allowed.status).toBe(200);
+      expect(allowed.headers.get('cache-control')).toContain('no-store');
+      const meta = await allowed.json();
+      expect(meta).toMatchObject({
+        isOwner: false,
+        learnerDelivery: false,
+        comparisonLearnerKey: payload.learnerKey,
+      });
+      expect(meta).not.toHaveProperty('learnerKey');
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   // GTP fix-plan V1.1 B2 (M03): the Stage grant's own learner key, for a learner grant only.

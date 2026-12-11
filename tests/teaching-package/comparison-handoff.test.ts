@@ -1,5 +1,6 @@
 import { NextRequest } from 'next/server';
 import { beforeEach, expect, it, vi } from 'vitest';
+import { getPersistenceRequestHeaders } from '@/lib/persistence/bootstrap';
 import { GET as readVersionReviews } from '@/app/api/teaching-packages/[id]/reviews/route';
 import { GET as viewComparison } from '@/app/api/teaching-packages/compare/route';
 import {
@@ -160,7 +161,32 @@ it('combines only the exact signed pair and preserves unrelated browser grants',
     }
     if (sql.includes('teaching_package_generation_attempts') && params[2] === 'slide-a') {
       expect(params).toEqual([tenantId, 'tpv-one', 'slide-a']);
-      return { rows: [{ duration_ms: 3400, recorded_model_usd: '0.24' }] };
+      return { rows: [{ id: 'slide-producing-attempt', duration_ms: 3400 }] };
+    }
+    if (sql.includes('FROM work')) {
+      expect(params).toEqual([tenantId, 0, Number.MAX_SAFE_INTEGER, ['slide-producing-attempt']]);
+      return {
+        rows: [
+          { phase: null, stage: null, recordedModelUsd: '0.42' },
+          { phase: 'generation', stage: null, recordedModelUsd: '0.24' },
+          { phase: 'review', stage: null, recordedModelUsd: '0.11' },
+          { phase: 'corrections', stage: null, recordedModelUsd: '0.07' },
+        ],
+      };
+    }
+    if (sql.includes('LEFT JOIN generation_usage_events')) {
+      expect(params).toEqual([tenantId, 0, Number.MAX_SAFE_INTEGER, ['slide-producing-attempt']]);
+      return {
+        rows: [
+          {
+            generation_attempt_id: 'slide-producing-attempt',
+            teaching_mode: 'slide',
+            provider_calls: 3,
+            seconds: '10.5',
+            recorded_cost_usd: null,
+          },
+        ],
+      };
     }
     return { rows: [] };
   });
@@ -168,7 +194,9 @@ it('combines only the exact signed pair and preserves unrelated browser grants',
   expect(page.status).toBe(200);
   expect(page.headers.get('cache-control')).toBe('private, no-store');
   const html = await page.text();
-  expect(html).toContain('<iframe title="Slides" src="/classroom/slide-a"');
+  expect(html).toContain(
+    '<iframe title="Slides" src="/classroom/slide-a?comparisonPreview=1&amp;comparisonVersion=tpv-one&amp;comparisonRevision=3"',
+  );
   expect(html).toContain(
     '<iframe title="Whiteboard" src="/classroom/board-b?comparisonPreview=1&amp;comparisonVersion=tpv-one&amp;comparisonRevision=5"',
   );
@@ -178,11 +206,65 @@ it('combines only the exact signed pair and preserves unrelated browser grants',
   expect(html).not.toContain('123');
   expect(html).toContain('Checked &lt;source&gt;');
   expect(html).toContain('<dd>3.4</dd>');
-  expect(html).toContain('<dd>0.24</dd>');
+  expect(html).toContain('Recorded model cost (USD)</dt><dd>0.42</dd>');
+  expect(html).toContain('Generation model cost (USD)</dt><dd>0.24</dd>');
+  expect(html).toContain('Review model cost (USD)</dt><dd>0.11</dd>');
+  expect(html).toContain('Correction model cost (USD)</dt><dd>0.07</dd>');
+  expect(html).toContain('Recorded voice cost (USD)</dt><dd>Unavailable</dd>');
+  expect(html).toContain('Recorded voice calls</dt><dd>3</dd>');
+  expect(html).toContain('Measured voice output (seconds)</dt><dd>10.5</dd>');
   expect(html).toContain('Total billed cost</dt><dd>Unavailable</dd>');
   expect((await viewComparison(new NextRequest(base + viewer))).status).toBe(404);
   fixture.matches.mockResolvedValue(false);
   expect((await viewComparison(new NextRequest(base + viewer, { headers }))).status).toBe(404);
+});
+
+it('binds each comparison chat and runtime header to its own Stage key', async () => {
+  const response = vi.fn(async (path: string) => {
+    if (path === '/api/stage-meta/slide-a') {
+      return Response.json({ comparisonLearnerKey: 'tp:slide-preview' });
+    }
+    if (path === '/api/stage-meta/board-b') {
+      return Response.json({ comparisonLearnerKey: 'tp:board-preview' });
+    }
+    return new Response(null, { status: 404 });
+  });
+  const page = (id: string, search = '?comparisonPreview=1') => ({
+    location: { pathname: '/classroom/' + id, search },
+    parent: {} as object,
+  });
+  vi.stubEnv('NEXT_PUBLIC_PERSISTENCE', '1');
+  vi.stubGlobal('document', { cookie: 'teaching_package_learner_key=tp%3Abrowser-hint' });
+  vi.stubGlobal('fetch', response);
+  try {
+    vi.stubGlobal('window', page('slide-a'));
+    await expect(getPersistenceRequestHeaders()).resolves.toMatchObject({
+      'x-learner-key': 'tp:slide-preview',
+    });
+    await expect(getPersistenceRequestHeaders()).resolves.toMatchObject({
+      'x-learner-key': 'tp:slide-preview',
+    });
+    expect(response).toHaveBeenCalledTimes(1);
+
+    vi.stubGlobal('window', page('board-b'));
+    await expect(getPersistenceRequestHeaders()).resolves.toMatchObject({
+      'x-learner-key': 'tp:board-preview',
+    });
+
+    vi.stubGlobal('window', page('wrong-stage'));
+    await expect(getPersistenceRequestHeaders()).rejects.toThrow('Stage access');
+
+    const ordinary = page('slide-a');
+    ordinary.parent = ordinary;
+    vi.stubGlobal('window', ordinary);
+    await expect(getPersistenceRequestHeaders()).resolves.toMatchObject({
+      'x-learner-key': 'tp:browser-hint',
+    });
+    expect(response).toHaveBeenCalledTimes(3);
+  } finally {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+  }
 });
 
 it('refuses wrong, stale, mixed-scope and same-Stage handoffs before issuing grants', async () => {
