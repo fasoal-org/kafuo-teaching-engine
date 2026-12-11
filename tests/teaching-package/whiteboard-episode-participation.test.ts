@@ -1,18 +1,26 @@
 import { describe, expect, it } from 'vitest';
-import { ACTIVITY_PATTERNS, whiteboardTimelineIssues } from '@openmaic/dsl';
+import { ACTIVITY_INPUT_TYPES, ACTIVITY_PATTERNS, whiteboardTimelineIssues } from '@openmaic/dsl';
 import type {
   Action,
   ActivityAction,
+  ActivityInputType,
+  ActivityKey,
+  ActivityOption,
+  ActivityPattern,
   SpeechAction,
   WhiteboardEpisodeContent,
   WhiteboardOp,
   WhiteboardTimeMap,
 } from '@openmaic/dsl';
+import { ACK_ONLY_PATTERNS } from '@/lib/interaction/activity';
 import {
   canExtend,
   expiryRelease,
+  outcomeClassOf,
+  persistableActivityState,
   reduceActivity,
   remainingMs,
+  restoreActivityState,
   startActivity,
 } from '@/lib/interaction/activity-runtime';
 import { feedbackFor } from '@/lib/interaction/feedback';
@@ -20,6 +28,8 @@ import {
   parseWhiteboardHostMessage,
   whiteboardHostMessage,
 } from '@/packages/@openmaic/whiteboard-runtime/src/host-protocol';
+import { createWhiteboardPreviewRunSequence } from '@/lib/playback/whiteboard-preview-run-sequence';
+import type { BindableBankQuestion } from '@/lib/server/teaching-package/activity-key-authority';
 import { gradeActivityInScenes } from '@/lib/server/teaching-package/learner-activity';
 import { sha256Hex } from '@/lib/server/speech/delivery-instructions';
 import {
@@ -124,6 +134,79 @@ const activity: ActivityAction = {
   timer: { durationMs: 10_000, extensionMs: 5_000, maxExtensions: 1 },
   help: { hint: 'USE_APPROVED_SOURCE', explanation: 'TEACHER_ONLY_EXPLANATION' },
 };
+
+type InputFixture = {
+  prompt: string;
+  response: string;
+  key: ActivityKey;
+  answer: BindableBankQuestion['answer'];
+  options?: ActivityOption[];
+};
+
+const inputs: Record<ActivityInputType, InputFixture> = {
+  choice: {
+    prompt: 'اختر ناتج 6 × 7.',
+    response: 'B',
+    key: { kind: 'choice', values: ['B'] },
+    answer: { type: 'choice', value: 'B' },
+    options: [
+      { label: '36', value: 'A' },
+      { label: '42', value: 'B' },
+    ],
+  },
+  true_false: {
+    prompt: 'هل للمربع أربعة أضلاع متساوية؟',
+    response: 'true',
+    key: { kind: 'true_false', value: true },
+    answer: { type: 'bool', value: true },
+  },
+  numeric: {
+    prompt: 'كم ناتج 15 ÷ 3؟',
+    response: '5',
+    key: { kind: 'numeric', value: '5' },
+    answer: { type: 'number', value: 5 },
+  },
+  math_expression: {
+    prompt: 'اكتب عبارة تمثل مجموع ضعف عدد وواحد.',
+    response: '2x + 1',
+    key: { kind: 'math_expression', expression: '2x+1' },
+    answer: { type: 'text', value: '2x+1' },
+  },
+  free_text: {
+    prompt: 'ما اسم الشكل الذي له ثلاثة أضلاع؟',
+    response: 'مثلث',
+    key: { kind: 'text', accepted: ['مثلث'] },
+    answer: { type: 'text', value: 'مثلث' },
+  },
+};
+
+function participationFixture(pattern: ActivityPattern, inputType: ActivityInputType) {
+  const { prompt, response, key, answer, options } = inputs[inputType];
+  const acknowledged = ACK_ONLY_PATTERNS.has(pattern);
+  const questionId = ACTIVITY_INPUT_TYPES.indexOf(inputType) + 1;
+  const bankItem: BindableBankQuestion = {
+    questionId,
+    rowVersion: 1,
+    prompt,
+    kind: key.kind,
+    answer,
+    ...(options ? { options: options.map(({ value, label }) => ({ letter: value, label })) } : {}),
+  };
+  const task: ActivityAction = {
+    id: `activity-${pattern}-${inputType}`,
+    type: 'activity',
+    pattern,
+    inputType,
+    prompt,
+    timer: activity.timer,
+    evaluation: acknowledged ? 'ack' : 'deterministic',
+    ...(options ? { options } : {}),
+    ...(acknowledged
+      ? {}
+      : { key, authority: { source: 'bank', questionId, rowVersion: bankItem.rowVersion } }),
+  };
+  return { task, response, acknowledged, evidence: { bankItems: [bankItem] } };
+}
 
 function project(...actions: Action[]) {
   return projectWhiteboardEpisodeParticipation(content, timeMap, actions);
@@ -356,105 +439,53 @@ describe('Whiteboard-Only participation projection', () => {
     }
   });
 
-  it.each([
-    [
-      'choice',
-      {
-        pattern: 'prediction',
-        options: [
-          { label: 'Left', value: 'L' },
-          { label: 'Right', value: 'R' },
-        ],
-      },
-      'L',
-    ],
-    ['true_false', { pattern: 'prediction' }, 'true'],
-    [
-      'numeric',
-      {
-        pattern: 'understanding_check',
-        evaluation: 'deterministic',
-        key: { kind: 'numeric', value: '5' },
-        authority: { source: 'calculation' },
-      },
-      '5',
-    ],
-    ['math_expression', { pattern: 'self_explanation' }, '2x + 1'],
-    ['free_text', { pattern: 'reflection' }, 'My notes'],
-  ] as [ActivityAction['inputType'], Partial<ActivityAction>, string][])(
-    'uses existing formative authority and feedback for %s without giving the timeline a key',
-    (inputType, overrides, response) => {
-      const task: ActivityAction = {
-        id: 'type-case',
-        type: 'activity',
-        inputType,
-        evaluation: 'ack',
-        prompt: 'كم ناتج 15 ÷ 3؟',
-        pattern: 'understanding_check',
-        ...overrides,
-      };
-      const { participation } = project(first, task, second);
-      const id = participation[0]!.actionId;
-      const existingScene = { id: 'scene', type: 'whiteboard-episode', actions: [{ ...task }] };
-      const { result } = gradeActivityInScenes([existingScene], 'scene', id, response, false);
-      const expected = task.evaluation === 'ack' ? 'acknowledged' : 'correct';
-      expect(result).toMatchObject({ status: expected, evidenceClass: 'formative' });
-      expect(feedbackFor('answered', result.status, task.pattern).evidenceNoteKey).toBe(
-        'activity.evidence.formative',
-      );
-      expect(participation).toEqual([
-        { kind: 'activity', actionId: id, runBoundary: 1, atMs: 1100 },
-      ]);
-    },
-  );
+  it.each(
+    ACTIVITY_PATTERNS.flatMap((pattern) =>
+      ACTIVITY_INPUT_TYPES.map((inputType) => ({ pattern, inputType })),
+    ),
+  )('shares slide grading and feedback for $pattern with $inputType', ({ pattern, inputType }) => {
+    const { task, response, acknowledged, evidence } = participationFixture(pattern, inputType);
+    expect(project(first, task, second).participation).toEqual([
+      { kind: 'activity', actionId: task.id, runBoundary: 1, atMs: 1100 },
+    ]);
+    const drafting = reduceActivity(startActivity(task, 0), { type: 'edit', draft: response });
+    expect(drafting).toMatchObject({ phase: 'answering', response: null, evaluation: null });
+    const pending = reduceActivity(drafting, { type: 'submit', now: 1 });
+    expect(pending.response).toBe(response);
 
-  it.each(ACTIVITY_PATTERNS)(
-    'binds %s to the same saved action and submit path in both teaching modes',
-    (pattern) => {
-      const acknowledged = ['prediction', 'self_explanation', 'reflection'].includes(pattern);
-      const id = 'activity-' + pattern;
-      const task: ActivityAction = acknowledged
-        ? {
-            id,
-            type: 'activity',
-            pattern,
-            prompt: activity.prompt,
-            inputType: 'free_text',
-            evaluation: 'ack',
-          }
-        : { ...activity, id, pattern };
-      const { participation } = project(first, task, second);
-      expect(participation).toEqual([
-        { kind: 'activity', actionId: task.id, runBoundary: 1, atMs: 1100 },
-      ]);
-      const answer = reduceActivity(startActivity(task, 0), { type: 'edit', draft: '5' });
-      expect(answer).toMatchObject({ phase: 'answering', response: null, evaluation: null });
-      const pending = reduceActivity(answer, { type: 'submit', now: 1 });
-      const scene = { id: 'scene', actions: [{ ...task }] };
-      const board = gradeActivityInScenes(
-        [{ ...scene, type: 'whiteboard-episode' }],
-        scene.id,
+    const grade = (type: 'slide' | 'whiteboard-episode', authority = evidence) =>
+      gradeActivityInScenes(
+        [{ id: 'scene', type, actions: [task] }],
+        'scene',
         task.id,
         pending.response,
         false,
+        {},
+        authority,
       );
-      const slide = gradeActivityInScenes(
-        [{ ...scene, type: 'slide' }],
-        scene.id,
-        task.id,
-        pending.response,
-        false,
-      );
-      expect(board).toEqual(slide);
-      expect(board.result).toMatchObject({
-        status: acknowledged ? 'acknowledged' : 'correct',
-        evidenceClass: 'formative',
-      });
-      const ended = reduceActivity(pending, { type: 'evaluated', result: board.result });
-      expect(ended).toMatchObject({ activityId: task.id, phase: 'evaluated', response: '5' });
-      expect(reduceActivity(ended, { type: 'submit', now: 2 })).toBe(ended);
-    },
-  );
+    const board = grade('whiteboard-episode');
+    expect(board).toEqual(grade('slide'));
+    expect(board.result).toMatchObject({
+      status: acknowledged ? 'acknowledged' : 'correct',
+      evidenceClass: 'formative',
+    });
+    if (!acknowledged) {
+      const staleEvidence = {
+        bankItems: evidence.bankItems.map((item) => ({ ...item, rowVersion: 2 })),
+      };
+      const stale = grade('whiteboard-episode', staleEvidence);
+      expect(stale).toEqual(grade('slide', staleEvidence));
+      expect(stale.result.status).toBe('not_gradable');
+    }
+    const feedback = feedbackFor('answered', board.result.status, pattern);
+    expect(feedback.evidenceNoteKey).toBe('activity.evidence.formative');
+    if (pattern === 'prediction') expect(feedback.showExplanation).toBe(false);
+
+    const ended = reduceActivity(pending, { type: 'evaluated', result: board.result });
+    expect(ended).toMatchObject({ activityId: task.id, phase: 'evaluated', response });
+    expect(outcomeClassOf(ended)).toBe('answered');
+    expect(reduceActivity(ended, { type: 'submit', now: 2 })).toBe(ended);
+  });
 
   it('keeps a typed answer without verified authority ungraded', () => {
     const task = { ...activity, authority: undefined };
@@ -468,20 +499,110 @@ describe('Whiteboard-Only participation projection', () => {
     );
   });
 
-  it('retains the existing more-time, timeout and reset behavior at an authored hold', () => {
-    const hold = project(first, activity, second).participation[0]!;
-    expect(hold.actionId).toBe(activity.id);
-    let state = startActivity(activity, 0);
-    state = reduceActivity(state, { type: 'edit', draft: '4' });
-    expect(canExtend(state)).toBe(true);
-    state = reduceActivity(state, { type: 'extend', now: 4000 });
-    expect(state.draft).toBe('4');
-    expect(canExtend(state)).toBe(false);
-    expect(remainingMs(state.timer!, 4000)).toBe(11_000);
-    state = reduceActivity(state, { type: 'tick', now: 15_000 });
-    expect(state).toMatchObject({ phase: 'timed_out', response: null, evaluation: null });
-    expect(expiryRelease(['verified_attempt'])).toEqual({ autoRelease: false, offer: null });
-    expect(startActivity(activity, 15_000)).toMatchObject({ phase: 'answering', draft: '' });
-    expect(project(first, activity, second).participation[0]).toEqual(hold);
-  });
+  it.each(ACTIVITY_INPUT_TYPES)(
+    'extends, times out, resets and resumes the player for %s',
+    async (inputType) => {
+      const { task, response, evidence } = participationFixture('understanding_check', inputType);
+      const identity = {
+        stageId: 'stage',
+        sceneId: 'scene',
+        episodeId: content.program.episodeId,
+        playbackAttemptId: 'preview',
+      };
+      const { timeline } = buildWhiteboardEpisodeTimeline(content, timeMap, {
+        actions: [first, task, second],
+      });
+      type Options = Parameters<typeof createWhiteboardPreviewRunSequence>[0];
+      const holds: Parameters<Options['onHold']>[0][] = [];
+      const played: { runIndex: number; ended: () => void }[] = [];
+      const opened: string[] = [];
+      const player = createWhiteboardPreviewRunSequence({
+        identity,
+        currentIdentity: () => identity,
+        content,
+        timeMap,
+        timeline,
+        speechActionIds: [first.id, second.id],
+        openRun: async ({ runIndex, speechActionId }) => {
+          opened.push(speechActionId);
+          return { identity, runIndex, speechActionId, audioId: 'audio-' + speechActionId };
+        },
+        playRun: ({ runIndex }, _audioId, { ended }) => {
+          played.push({ runIndex, ended });
+          return () => {};
+        },
+        onHold: (hold) => holds.push(hold),
+      });
+
+      try {
+        player.start();
+        await Promise.resolve();
+        played[0]!.ended();
+        await Promise.resolve();
+        expect(player.state).toBe('held');
+        expect(holds[0]?.entry).toEqual({
+          kind: 'activity',
+          actionId: task.id,
+          runBoundary: 1,
+          atMs: 1100,
+        });
+
+        let state = reduceActivity(startActivity(task, 0), { type: 'edit', draft: response });
+        expect(canExtend(state)).toBe(true);
+        state = reduceActivity(state, { type: 'extend', now: 4000 });
+        expect(state.draft).toBe(response);
+        expect(canExtend(state)).toBe(false);
+        expect(remainingMs(state.timer!, 4000)).toBe(11_000);
+        const saved = persistableActivityState(state, 5000);
+        const restored = restoreActivityState(saved, task.id);
+        expect(restored).toMatchObject({
+          draft: response,
+          phase: 'answering',
+          timer: { since: null, remainingMs: 10_000 },
+        });
+        state = reduceActivity(state, { type: 'tick', now: 15_000 });
+        expect(state).toMatchObject({ phase: 'timed_out', response: null, evaluation: null });
+        expect(outcomeClassOf(state)).toBe('timed_out');
+        expect(expiryRelease(['verified_attempt'])).toEqual({ autoRelease: false, offer: null });
+        expect(opened).toEqual([first.id]);
+
+        player.reset();
+        expect(holds[0]!.resume()).toBe(false);
+        await Promise.resolve();
+        played[1]!.ended();
+        await Promise.resolve();
+        expect(player.state).toBe('held');
+        expect(holds[1]?.entry).toEqual(holds[0]?.entry);
+        const reset = startActivity(task, 15_000);
+        expect(reset).toMatchObject({ phase: 'answering', draft: '', response: null });
+        expect(canExtend(reset)).toBe(true);
+
+        const drafted = reduceActivity(reset, { type: 'edit', draft: response });
+        const pending = reduceActivity(drafted, { type: 'submit', now: 15_001 });
+        expect(opened).toEqual([first.id, first.id]);
+        const { result } = gradeActivityInScenes(
+          [{ id: 'scene', type: 'whiteboard-episode', actions: [task] }],
+          'scene',
+          task.id,
+          pending.response,
+          false,
+          {},
+          evidence,
+        );
+        expect(result.status).toBe('correct');
+        const evaluated = reduceActivity(pending, { type: 'evaluated', result });
+        expect(outcomeClassOf(evaluated)).toBe('answered');
+        expect(holds[1]!.resume()).toBe(true);
+        expect(holds[1]!.resume()).toBe(false);
+        await Promise.resolve();
+        expect(opened).toEqual([first.id, first.id, second.id]);
+        expect(played.map(({ runIndex }) => runIndex)).toEqual([0, 0, 1]);
+        played[2]!.ended();
+        await Promise.resolve();
+        expect(player.state).toBe('finished');
+      } finally {
+        player.destroy();
+      }
+    },
+  );
 });
