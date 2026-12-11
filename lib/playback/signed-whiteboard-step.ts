@@ -195,7 +195,7 @@ async function parseSignedWhiteboardStep(
     signedAudioStage(narration.audioUrl) !== stageId ||
     typeof narration.stepId !== 'string' ||
     !Array.isArray(predecessors) ||
-    predecessors.some((board) => !isObject(board) || 'timeline' in board) ||
+    predecessors.some((board) => !isObject(board) || 'timeline' in board || 'narration' in board) ||
     !Array.isArray(narration.sentences) ||
     !isObject(narration.timeline) ||
     narration.timeline.formatVersion !== 1 ||
@@ -218,11 +218,21 @@ async function parseSignedWhiteboardStep(
     ],
   });
   if (loaded?.kind !== 'load') return null;
+  const loadedPredecessors = loaded.episodes.slice(0, -1);
+  if (
+    loadedPredecessors.some(({ program }) =>
+      program.steps.some(({ ops }) => ops.some(({ cue }) => cue !== undefined)),
+    )
+  )
+    return null;
   const episode = loaded.episodes.at(-1);
   const timeline = episode?.timeline;
   const step = episode?.program.steps.at(-1);
   if (
     !episode ||
+    episode.program.steps.some(({ ops, sentences }) =>
+      ops.some(({ cue }) => cue && !sentences.some(({ id }) => id === cue.sentenceId)),
+    ) ||
     !timeline ||
     step?.id !== narration.stepId ||
     (narration.lastVisibleSentenceId === undefined
@@ -345,7 +355,7 @@ async function parseSignedWhiteboardStep(
   return {
     scene,
     run,
-    predecessors: loaded.episodes.slice(0, -1),
+    predecessors: loadedPredecessors,
     position,
     activeHold,
     ...(episode.rasters !== undefined ? { rasters: episode.rasters } : {}),

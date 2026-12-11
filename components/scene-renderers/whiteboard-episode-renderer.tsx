@@ -488,7 +488,16 @@ function EpisodePlayer({
             setFailedDelivery(null);
             const send = transport.current;
             if (send && context.followCamera) {
-              const contents = [...(context.predecessors ?? []), episode].map(({ program }) => ({
+              // Replay boards carry no authored cues. Their transient effects do not change
+              // Camera geometry and need no place in the authored-program validation.
+              const previous = (context.predecessors ?? []).map(({ program }) => ({
+                ...program,
+                steps: program.steps.map((step) => ({
+                  ...step,
+                  ops: step.ops.filter(({ op }) => op !== 'spotlight' && op !== 'laser'),
+                })),
+              }));
+              const contents = [...previous, episode.program].map((program) => ({
                 type: 'whiteboard-episode',
                 formatVersion: WHITEBOARD_EPISODE_FORMAT_VERSION,
                 program,

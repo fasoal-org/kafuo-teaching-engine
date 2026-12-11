@@ -1610,6 +1610,7 @@ async function staffPreviewWhiteboardDelivery(
       currentPosition: currentProof?.position,
       verifiedNativePredecessors,
       includePredecessors: !whiteboardExport,
+      includeCurrentCues: !whiteboardExport,
       capabilities,
       runtimeDigestFor: (sceneId: string) => {
         const scene = byId.get(sceneId);

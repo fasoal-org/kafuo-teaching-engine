@@ -175,6 +175,8 @@ interface ScopedSceneProjectionOptions {
   readonly verifiedNativePredecessors?: ReadonlySet<string>;
   /** Include completed boards with an exact read of the current playable episode. */
   readonly includePredecessors?: boolean;
+  /** The signed current episode can follow cues to its delivered sentences. */
+  readonly includeCurrentCues?: boolean;
   readonly capabilities: ReadonlySet<string>;
   readonly runtimeDigestFor: (sceneId: string) => string | null;
   readonly imageRefsFor?: (sceneId: string) => ReadonlyMap<string, string> | undefined;
@@ -346,10 +348,18 @@ export function authorizedWhiteboardSceneProjections(
       if (!deliver) continue;
       projections.set(id, {
         ...program,
-        steps: program.steps.map((step) => ({
-          ...step,
-          ops: step.ops.map(({ cue: _cue, ...drawing }) => drawing),
-        })),
+        steps: program.steps.map((step) => {
+          const cueSentences =
+            isCurrent && options.includeCurrentCues
+              ? new Set(step.sentences.map(({ id }) => id))
+              : undefined;
+          return {
+            ...step,
+            ops: step.ops.map(({ cue, ...drawing }) =>
+              cue && cueSentences?.has(cue.sentenceId) ? { ...drawing, cue } : drawing,
+            ),
+          };
+        }),
       });
     }
   }

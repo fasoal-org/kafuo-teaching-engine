@@ -334,6 +334,58 @@ describe('completed native scenes at a Staff Preview checkpoint', () => {
     ).toMatchObject({ content: WHITEBOARD_EPISODE_LEARNER_REFUSAL });
   });
 
+  it('keeps only current signed cues to delivered sentences and withholds the held suffix', () => {
+    const { body, options, first, second, current, future } = setup();
+    const step = current.content.program.steps[0]!;
+    const delivered = { id: 'visible-sentence', text: 'This drawing is visible.' };
+    const held = { id: 'held-sentence', text: 'HELD_SENTENCE_TEXT' };
+    const cue = { sentenceId: delivered.id, text: 'drawing' };
+    const heldCue = { sentenceId: held.id, text: held.text };
+    step.say = `${delivered.text} ${held.text}`;
+    step.sentences = [delivered, held];
+    step.ops = [
+      { op: 'rect', id: 'taught-rect', x: 10, y: 20, w: 30, h: 40, cue },
+      { op: 'rect', id: 'authorized-uncued', x: 50, y: 20, w: 30, h: 40, cue: heldCue },
+      { op: 'write', id: 'held-drawing', x: 90, y: 20, text: 'HELD_INK', cue: heldCue },
+    ];
+    current.content.program.steps.push({
+      id: 'held-step',
+      title: 'HELD_STEP',
+      say: 'HELD_STEP_NARRATION',
+      sentences: [{ id: 'held-step-sentence', text: 'HELD_STEP_NARRATION' }],
+      ops: [{ op: 'rect', id: 'held-step-rect', x: 10, y: 20, w: 30, h: 40 }],
+    });
+    const result = authorizedWhiteboardSceneProjections(body, {
+      ...options,
+      includePredecessors: true,
+      includeCurrentCues: true,
+      currentPosition: {
+        episodeId: current.id,
+        lastVisibleStepId: step.id,
+        firstHeldStepId: 'held-step',
+        sentenceBoundary: {
+          lastVisibleSentenceId: delivered.id,
+          allowedOpIndices: new Set([0, 1]),
+        },
+      },
+    });
+    expect([...result.keys()]).toEqual([first.id, second.id, current.id]);
+    expect(result.has(future.id)).toBe(false);
+    expect(JSON.stringify([result.get(first.id), result.get(second.id)])).not.toContain('"cue"');
+    expect(result.get(current.id)?.steps).toEqual([
+      expect.objectContaining({
+        sentences: [delivered],
+        ops: [
+          expect.objectContaining({ op: 'rect', id: 'taught-rect', cue }),
+          { op: 'rect', id: 'authorized-uncued', x: 50, y: 20, w: 30, h: 40 },
+        ],
+      }),
+    ]);
+    expect(JSON.stringify(sanitizeLearnerDelivery(body, result))).not.toMatch(
+      /HELD_|held-sentence|held-drawing|held-step|FUTURE_PRIVATE_NARRATION/,
+    );
+  });
+
   it('refuses duplicate, out-of-order, unknown or foreign checkpoint positions', () => {
     const { body, options } = setup();
     const { checkpoint } = options;
