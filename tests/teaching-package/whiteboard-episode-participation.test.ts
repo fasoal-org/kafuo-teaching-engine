@@ -455,7 +455,7 @@ describe('Whiteboard-Only participation projection', () => {
 
     const grade = (type: 'slide' | 'whiteboard-episode', authority = evidence) =>
       gradeActivityInScenes(
-        [{ id: 'scene', type, actions: [task] }],
+        [{ id: 'scene', type, actions: [{ ...task }] }],
         'scene',
         task.id,
         pending.response,
@@ -581,7 +581,7 @@ describe('Whiteboard-Only participation projection', () => {
         const pending = reduceActivity(drafted, { type: 'submit', now: 15_001 });
         expect(opened).toEqual([first.id, first.id]);
         const { result } = gradeActivityInScenes(
-          [{ id: 'scene', type: 'whiteboard-episode', actions: [task] }],
+          [{ id: 'scene', type: 'whiteboard-episode', actions: [{ ...task }] }],
           'scene',
           task.id,
           pending.response,
