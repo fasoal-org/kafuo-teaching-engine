@@ -209,6 +209,57 @@ describe('legacy document migration', () => {
     ).resolves.toEqual({ document: null, readOnlyLegacy: false });
   });
 
+  test('admits only the exact signed whiteboard placeholder without migrating it', async () => {
+    const scene = {
+      id: 'scene-1',
+      stageId: 'stage-1',
+      type: 'whiteboard-episode',
+      title: 'Board',
+      order: 0,
+      content: { type: 'whiteboard-episode', unavailable: 'not_yet_supported' },
+    };
+    const document = {
+      dslVersion: DSL_VERSION,
+      stage: { id: 'stage-1', name: 'Signed', createdAt: 100, updatedAt: 200 },
+      scenes: [scene],
+    };
+    const fetch = vi.fn(async () => Response.json(document));
+    const documentStore = new HttpDocumentStore<AppScene>({
+      baseUrl: 'https://documents.test',
+      fetch,
+      validateScene: validateAppScene,
+      validateStage: validateAppStage,
+    });
+    const legacyStore = legacy(snapshot());
+    const convertAssetRefs = vi.fn();
+    const deps = {
+      store: documentStore,
+      legacyStore,
+      convertAssetRefs,
+      kv: new MemoryKv(),
+      lockManager: lockManager(),
+    };
+    const signed = { signedDocumentRead: true };
+
+    await expect(accessDocument('stage-1', deps)).rejects.toThrow('invalid scene');
+    await expect(accessDocument('stage-1', deps, signed)).resolves.toEqual({
+      document,
+      readOnlyLegacy: false,
+    });
+    const write = vi.fn();
+    await expect(mutateDocument('stage-1', write, deps)).rejects.toThrow('invalid scene');
+    fetch.mockResolvedValueOnce(
+      Response.json({
+        ...document,
+        scenes: [{ ...scene, content: { ...scene.content, program: {} } }],
+      }),
+    );
+    await expect(accessDocument('stage-1', deps, signed)).rejects.toThrow('invalid scene');
+    expect(legacyStore.read).not.toHaveBeenCalled();
+    expect(convertAssetRefs).not.toHaveBeenCalled();
+    expect(write).not.toHaveBeenCalled();
+  });
+
   test('migrates, canonicalizes, verifies, and records device state', async () => {
     const idb = new IDBFactory();
     const documentStore = store(idb);

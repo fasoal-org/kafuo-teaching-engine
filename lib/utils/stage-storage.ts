@@ -123,7 +123,9 @@ async function accessDocumentWithSceneRevs(stageId: string): Promise<{
   }
   for (let attempt = 0; attempt < LOAD_SANDWICH_ATTEMPTS; attempt += 1) {
     const before = await fetchSceneRevisions(stageId);
-    const access = await accessDocument(stageId);
+    // A signed learner document can carry only a whiteboard scene's identity.
+    // The player redeems its real content through the authorized per-scene read.
+    const access = await accessDocument(stageId, {}, { signedDocumentRead: true });
     // No grant for this Stage in this tab: nothing to bind (its writes are
     // not grant-delegated).
     if (!before) return { access };
