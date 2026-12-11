@@ -32,7 +32,7 @@ const equation = (id: string, latex: string, x: number, y: number): WhiteboardOp
   y,
 });
 
-const rect = (id: string, x: number, y: number): WhiteboardOp => ({
+const rect = (id: string, x: number, y: number): Extract<WhiteboardOp, { op: 'rect' }> => ({
   op: 'rect',
   id,
   x,
@@ -70,7 +70,7 @@ describe('independent Whiteboard paint for editor reorder', () => {
       title,
       { op: 'equation', id: 'equation', x: 120, y: 70, size: 18, latex: '\\frac{2}{3}=x' },
       { op: 'table', id: 'table', x: 20, y: 150, size: 20, rows: [['قيمة', '2']] },
-      { op: 'path', id: 'path', d: 'M 170 100 Q 200 120 230 100', width: 12, arrow: 'end' },
+      { op: 'path', id: 'path', d: 'M 170 100 Q 200 120 230 100', width: 12, arrow: true },
       rect('end', 400, 155),
       { op: 'connector', id: 'edge', from: 'path', to: 'end', label: 'relates' },
     ];
@@ -92,7 +92,7 @@ describe('independent Whiteboard paint for editor reorder', () => {
       [{ ...title, y: 280 }],
       [equation('equation', 'x + 2 = 4', 60, 295)],
       [{ op: 'table', id: 'table', x: 85, y: 300, rows: [['value']] }],
-      [{ op: 'path', id: 'path', d: 'M 150 272 H 100', width: 10, arrow: 'end' }],
+      [{ op: 'path', id: 'path', d: 'M 150 272 H 100', width: 10, arrow: true }],
       [
         rect('top', 125, 220),
         rect('bottom', 125, 390),
