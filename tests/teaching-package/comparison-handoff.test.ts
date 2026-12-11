@@ -154,6 +154,7 @@ it('combines only the exact signed pair and preserves unrelated browser grants',
       costUsd: 123,
     })
     .mockResolvedValueOnce({ status: 'passed', reviewedStageRev: 4, summary: 'old summary' });
+  let voiceUnavailable = false;
   fixture.query.mockImplementation(async (sql: string, params: unknown[]) => {
     if (sql.includes('teaching_package_review_events') && params[1] === 'slide-a') {
       expect(params).toEqual(['tpv-one', 'slide-a', '3']);
@@ -175,6 +176,7 @@ it('combines only the exact signed pair and preserves unrelated browser grants',
       };
     }
     if (sql.includes('LEFT JOIN generation_usage_events')) {
+      if (voiceUnavailable) throw new Error('voice data unavailable');
       expect(params).toEqual([tenantId, 0, Number.MAX_SAFE_INTEGER, ['slide-producing-attempt']]);
       return {
         rows: [
@@ -214,6 +216,15 @@ it('combines only the exact signed pair and preserves unrelated browser grants',
   expect(html).toContain('Recorded voice calls</dt><dd>3</dd>');
   expect(html).toContain('Measured voice output (seconds)</dt><dd>10.5</dd>');
   expect(html).toContain('Total billed cost</dt><dd>Unavailable</dd>');
+  voiceUnavailable = true;
+  const degraded = await viewComparison(new NextRequest(base + viewer, { headers }));
+  expect(degraded.status).toBe(200);
+  const withoutVoice = await degraded.text();
+  expect(withoutVoice).toContain('Checked &lt;source&gt;');
+  expect(withoutVoice).toContain('<dd>3.4</dd>');
+  expect(withoutVoice).toContain('Recorded model cost (USD)</dt><dd>0.42</dd>');
+  expect(withoutVoice).toContain('Recorded voice calls</dt><dd>Unavailable</dd>');
+
   expect((await viewComparison(new NextRequest(base + viewer))).status).toBe(404);
   fixture.matches.mockResolvedValue(false);
   expect((await viewComparison(new NextRequest(base + viewer, { headers }))).status).toBe(404);

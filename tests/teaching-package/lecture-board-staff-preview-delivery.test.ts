@@ -618,6 +618,7 @@ describe('WB-DL01 signed Staff Preview scene checkpoint projection', () => {
     withStateSnapshots = false,
     outline?: AppDocumentOutline,
     configurePrevious?: (scene: Extract<AppScene, { type: 'whiteboard-episode' }>) => void,
+    configureAdditionalBoard?: (scene: Extract<AppScene, { type: 'whiteboard-episode' }>) => void,
   ) {
     const { whiteboardEvidenceInput, whiteboardEvidenceRuntimeHash } =
       await import('@/lib/server/teaching-package/whiteboard-episode/rendered-evidence');
@@ -661,7 +662,11 @@ describe('WB-DL01 signed Staff Preview scene checkpoint projection', () => {
     const betweenEpisodes = quizPlacement === 'between-episodes';
     const previous = nativeScene('previous', 1, 'Completed board evidence.');
     if (previous.type === 'whiteboard-episode') configurePrevious?.(previous);
-    const current = nativeScene('current', betweenEpisodes ? 3 : 2, 'DL01_PRIVATE_CURRENT');
+    const additional = configureAdditionalBoard
+      ? nativeScene('additional', 2, 'Additional completed board.')
+      : null;
+    if (additional?.type === 'whiteboard-episode') configureAdditionalBoard?.(additional);
+    const current = nativeScene('current', betweenEpisodes || additional ? 3 : 2, 'DL01_PRIVATE_CURRENT');
     if (withStepProgress && current.content.type === 'whiteboard-episode') {
       current.content.program.steps.push({
         id: 'step-current-next',
@@ -681,7 +686,7 @@ describe('WB-DL01 signed Staff Preview scene checkpoint projection', () => {
       ];
     }
     if (current.type === 'whiteboard-episode') configureCurrent?.(current);
-    const future = nativeScene('future', betweenEpisodes ? 4 : 3, 'DL01_PRIVATE_FUTURE');
+    const future = nativeScene('future', betweenEpisodes || additional ? 4 : 3, 'DL01_PRIVATE_FUTURE');
     const quiz = {
       ...quizScene(target.stageId),
       order: betweenEpisodes ? 2 : 0,
@@ -693,12 +698,15 @@ describe('WB-DL01 signed Staff Preview scene checkpoint projection', () => {
       ...(quizPlacement === 'before-first' ? [quiz] : []),
       previous,
       ...(betweenEpisodes ? [quiz] : []),
+      ...(additional ? [additional] : []),
       current,
       future,
     ];
     const runtimeSha256 = await whiteboardEvidenceRuntimeHash(scenes);
     // Qualify both episodes so the protected one cannot be refused because of missing evidence.
-    for (const scene of betweenEpisodes || withStepProgress ? [previous, current] : [previous]) {
+    for (const scene of betweenEpisodes || withStepProgress
+      ? [previous, ...(additional ? [additional] : []), current]
+      : [previous]) {
       const input = whiteboardEvidenceInput(target.stageId, scene.id, scenes, runtimeSha256)!;
       scene.visualValidation = {
         whiteboardEpisode: {
@@ -766,7 +774,9 @@ describe('WB-DL01 signed Staff Preview scene checkpoint projection', () => {
       stageId: target.stageId,
       versionId: target.versionId,
       currentSceneId: betweenEpisodes ? future.id : current.id,
-      previousSceneIds: betweenEpisodes ? [previous.id, current.id] : [previous.id],
+      previousSceneIds: betweenEpisodes
+        ? [previous.id, current.id]
+        : [previous.id, ...(additional ? [additional.id] : [])],
     };
     return {
       cookie,
@@ -2109,9 +2119,16 @@ describe('WB-DL01 signed Staff Preview scene checkpoint projection', () => {
       eraseLast: true,
       dropped: [17],
     },
+    {
+      name: 'image erased on the next earlier board is dropped first',
+      prior: 17,
+      priorBytes: 100,
+      eraseOnNextBoard: true,
+      dropped: [17],
+    },
   ])(
     'C-01 bounds $name while retaining current board images',
-    async ({ prior, priorBytes, eraseLast, dropped }) => {
+    async ({ prior, priorBytes, eraseLast, eraseOnNextBoard, dropped }) => {
       const classroomsDir = await realpath(await mkdtemp(join(tmpdir(), 'c01-native-rasters-')));
       try {
         vi.stubEnv('OPENMAIC_CLASSROOMS_DIR', classroomsDir);
@@ -2206,7 +2223,7 @@ describe('WB-DL01 signed Staff Preview scene checkpoint projection', () => {
             })),
           );
         };
-        const earlierFirst = `image-src-${eraseLast ? prior : 1}`;
+        const earlierFirst = `image-src-${eraseLast || eraseOnNextBoard ? prior : 1}`;
         const firstRun = measuredStepRun('c01-current', firstSentence, laterSentence);
         const { writeNarrationAudio } = await import('@/lib/server/speech/narration-audio-store');
         await writeNarrationAudio({
@@ -2247,13 +2264,21 @@ describe('WB-DL01 signed Staff Preview scene checkpoint projection', () => {
               scene.content.program.steps[0]!.ops.push({ op: 'erase', ids: [earlierFirst] });
             }
           },
+          eraseOnNextBoard
+            ? (scene) => {
+                scene.content.program.steps[0]!.ops.splice(1, 1, {
+                  op: 'erase',
+                  ids: [earlierFirst],
+                });
+              }
+            : undefined,
         );
         await acceptNarrationStep(current, stageRevision, 'step-current');
         const response = await readScene(target, current.id, cookie, caps);
         expect(response.status).toBe(200);
         const { content } = await response.json();
         expect(content.narration).toBeDefined();
-        expect(content.predecessors).toHaveLength(1);
+        expect(content.predecessors).toHaveLength(eraseOnNextBoard ? 2 : 1);
         const previous = content.predecessors[0];
         expect(previous.rasters).toHaveLength(prior - dropped.length);
         expect(previous.rasters.map(({ ref }: { ref: string }) => ref)).toEqual(

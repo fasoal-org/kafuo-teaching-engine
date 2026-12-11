@@ -102,38 +102,50 @@ async function readExactRaster(
  * asset remains on the board. The runtime erases an image when its center is in
  * the erase region, including any prior translation.
  */
-function imageVisibility(operations: readonly WhiteboardOp[]): ReadonlyMap<string, boolean> {
-  const paths = new Map<string, boolean>();
-  const images = new Map<string, { path: string; x: number; y: number }>();
-  for (const op of operations) {
-    if (op.op === 'image') {
-      paths.delete(op.src);
-      paths.set(op.src, false);
-      images.set(op.id, { path: op.src, x: op.x + op.w / 2, y: op.y + op.h / 2 });
-    } else if (op.op === 'transform') {
-      const image = images.get(op.target);
-      if (!image) continue;
-      if (op.kind === 'geometric') {
-        image.x += op.dx ?? 0;
-        image.y += op.dy ?? 0;
-      } else {
-        images.delete(op.target);
-      }
-    } else if (op.op === 'erase') {
-      if ('all' in op) images.clear();
-      if ('ids' in op) for (const id of op.ids) images.delete(id);
-      if ('region' in op) {
-        const { x, y, w, h } = op.region;
-        for (const [id, image] of images) {
-          if (image.x >= x && image.x <= x + w && image.y >= y && image.y <= y + h) {
-            images.delete(id);
+interface RasterBoardOps {
+  scene: AppScene;
+  operations: readonly WhiteboardOp[];
+}
+
+function imageVisibility(boards: readonly RasterBoardOps[]) {
+  const refsByScene = new Map<string, Map<string, boolean>>();
+  const images = new Map<
+    string,
+    { refs: Map<string, boolean>; path: string; x: number; y: number }
+  >();
+  for (const { scene, operations } of boards) {
+    const refs = new Map<string, boolean>();
+    refsByScene.set(scene.id, refs);
+    for (const op of operations) {
+      if (op.op === 'image') {
+        refs.delete(op.src);
+        refs.set(op.src, false);
+        images.set(op.id, { refs, path: op.src, x: op.x + op.w / 2, y: op.y + op.h / 2 });
+      } else if (op.op === 'transform') {
+        const image = images.get(op.target);
+        if (!image) continue;
+        if (op.kind === 'geometric') {
+          image.x += op.dx ?? 0;
+          image.y += op.dy ?? 0;
+        } else {
+          images.delete(op.target);
+        }
+      } else if (op.op === 'erase') {
+        if ('all' in op) images.clear();
+        if ('ids' in op) for (const id of op.ids) images.delete(id);
+        if ('region' in op) {
+          const { x, y, w, h } = op.region;
+          for (const [id, image] of images) {
+            if (image.x >= x && image.x <= x + w && image.y >= y && image.y <= y + h) {
+              images.delete(id);
+            }
           }
         }
       }
     }
   }
-  for (const { path } of images.values()) paths.set(path, true);
-  return paths;
+  for (const { refs, path } of images.values()) refs.set(path, true);
+  return refsByScene;
 }
 
 /** Resolve only the approved, Stage-local source figures in an already authorized prefix. */
@@ -145,7 +157,7 @@ export async function readLearnerRasters(
   programs: ReadonlyMap<string, WhiteboardBridgeProgram>,
   signedPrefix?: SignedWhiteboardRasterPrefix,
 ): Promise<RastersByScene> {
-  const requested = scenes.flatMap((scene) => {
+  const boards = scenes.flatMap((scene) => {
     const prefix = programs.get(scene.id);
     if (!prefix || !isWhiteboardEpisodeContent(scene.content)) return [];
     const steps = scene.content.program.steps.slice(0, prefix.steps.length);
@@ -153,8 +165,19 @@ export async function readLearnerRasters(
     const operations = signedPrefix
       ? (signedPrefix.sourceOps.get(scene.id) ?? [])
       : steps.flatMap(({ ops }) => ops);
-    const refs = imageVisibility(operations);
-    return refs.size ? [{ scene, refs }] : [];
+    return [{ scene, operations }];
+  });
+  const previousRefs = signedPrefix
+    ? imageVisibility(
+        boards
+          .filter(({ scene }) => scene.id !== signedPrefix.currentSceneId)
+          .sort((left, right) => left.scene.order - right.scene.order),
+      )
+    : undefined;
+  const requested = boards.flatMap((board) => {
+    const { scene } = board;
+    const refs = previousRefs?.get(scene.id) ?? imageVisibility([board]).get(scene.id);
+    return refs?.size ? [{ scene, refs }] : [];
   });
   const rasters: RastersByScene = new Map();
   if (!requested.length || !isValidClassroomId(stageId)) return rasters;

@@ -170,7 +170,7 @@ export async function readComparisonEvidence(tenantId: string, candidate: Compar
           attempt_ids: attemptIds,
           since,
           until,
-        }),
+        }).catch(() => null),
       ])
     : ([[], null] as const);
   const phaseCost = (phase: 'generation' | 'review' | 'corrections') =>
