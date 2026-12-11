@@ -211,10 +211,7 @@ function isWhiteboardScene(scene: Record<string, unknown>): boolean {
   );
 }
 
-function hasUnverifiedBoundary(scene: Record<string, unknown>): boolean {
-  // A preceding quiz can control a native solution even though the legacy hold reader
-  // classifies only slides. Scene-v1 carries no quiz-attempt proof for that relation.
-  if (scene.type === 'quiz' || scene.attemptBoundary !== undefined) return true;
+function hasUnverifiedNativeBoundary(scene: Record<string, unknown>): boolean {
   if (!isWhiteboardScene(scene)) return false;
   return (
     !isWhiteboardEpisodeContent(scene.content) ||
@@ -263,15 +260,27 @@ export function authorizedWhiteboardSceneProjections(
   }
 
   const heldIds = new Set(options.heldSceneIds);
+  const previousIds = new Set(checkpoint.previousSceneIds);
+  const gradedQuizzes = new Set(checkpoint.quizAttemptProof?.sceneIds);
+
   const currentHasLegacyHold = options.heldSceneIds.some((id) => {
     const scene = scenes.get(id);
     return !scene || scene.order <= current.order;
   });
   let firstUnverifiedOrder = current.order;
   for (const [id, { order, scene }] of scenes) {
+    const passedQuiz =
+      previousIds.has(id) &&
+      gradedQuizzes.has(id) &&
+      scene.type === 'quiz' &&
+      isRecord(scene.content) &&
+      scene.content.type === 'quiz';
+    const unverifiedQuizOrAttempt =
+      (scene.type === 'quiz' || scene.attemptBoundary !== undefined) && !passedQuiz;
     if (
       heldIds.has(id) ||
-      (hasUnverifiedBoundary(scene) && !options.verifiedNativePredecessors?.has(id))
+      unverifiedQuizOrAttempt ||
+      (hasUnverifiedNativeBoundary(scene) && !options.verifiedNativePredecessors?.has(id))
     ) {
       firstUnverifiedOrder = Math.min(firstUnverifiedOrder, order);
     }

@@ -203,9 +203,17 @@ export interface LearnerSceneCheckpoint {
   readonly versionId: string;
   readonly currentSceneId: string;
   readonly previousSceneIds: readonly string[];
+  /** Current recorded grades in this exact learner session's preceding scenes. */
+  readonly quizAttemptProof?: {
+    readonly learnerRef: string;
+    readonly sceneIds: readonly string[];
+  };
 }
 
-export interface LearnerNativeStepCheckpoint extends Omit<LearnerSceneCheckpoint, 'kind'> {
+export interface LearnerNativeStepCheckpoint extends Omit<
+  LearnerSceneCheckpoint,
+  'kind' | 'quizAttemptProof'
+> {
   readonly kind: 'native-step-v1';
   readonly nativeEpisode: {
     readonly episodeId: string;
@@ -755,6 +763,7 @@ export function learnerCheckpointOf(
   stageId: string,
   versionId: string,
   kind: LearnerCheckpoint['kind'],
+  learnerRef?: string,
 ): LearnerCheckpoint | null {
   if (
     !isRecord(value) ||
@@ -780,7 +789,30 @@ export function learnerCheckpointOf(
     currentSceneId: value.currentSceneId,
     previousSceneIds,
   };
-  if (kind === 'scene-v1') return { kind, ...scene };
+  if (kind === 'scene-v1') {
+    const proof = value.quizAttemptProof;
+    if (
+      !learnerRef ||
+      !isRecord(proof) ||
+      proof.learnerRef !== learnerRef ||
+      !Array.isArray(proof.sceneIds) ||
+      proof.sceneIds.length === 0 ||
+      proof.sceneIds.length > previousSceneIds.length ||
+      !proof.sceneIds.every(isCheckpointSceneId)
+    ) {
+      return { kind, ...scene };
+    }
+    const provided = proof.sceneIds;
+    const supplied = new Set(provided);
+    const sceneIds = previousSceneIds.filter((id) => supplied.has(id));
+    if (
+      sceneIds.length !== provided.length ||
+      sceneIds.some((id, index) => id !== provided[index])
+    ) {
+      return { kind, ...scene };
+    }
+    return { kind, ...scene, quizAttemptProof: { learnerRef, sceneIds } };
+  }
   const native = value.nativeEpisode;
   if (
     !isRecord(native) ||
@@ -1143,7 +1175,13 @@ export class KafuoIntegrationClient {
       if (body.allowed) {
         const verified =
           versionId && checkpoint
-            ? learnerCheckpointOf(body.checkpoint, checkpoint.stageId, versionId, checkpoint.kind)
+            ? learnerCheckpointOf(
+                body.checkpoint,
+                checkpoint.stageId,
+                versionId,
+                checkpoint.kind,
+                checkpoint.learnerRef,
+              )
             : null;
         return verified ? { allowed: true, checkpoint: verified } : { allowed: true };
       }

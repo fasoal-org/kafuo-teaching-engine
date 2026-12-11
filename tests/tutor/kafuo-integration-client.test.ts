@@ -487,6 +487,34 @@ describe('learner-access scene checkpoint', () => {
     expect(await client(api.fetchImpl).checkLearnerAccess(request)).toEqual({ allowed: true });
   });
 
+  it('keeps only ordered quiz-attempt proof for the exact learner session', async () => {
+    const proof = { learnerRef: request.checkpoint.learnerRef, sceneIds: ['sc-1', 'sc-2'] };
+    const answer = (quizAttemptProof: unknown) =>
+      stub(() =>
+        json(200, {
+          allowed: true,
+          checkpoint: { ...checkpoint, quizAttemptProof },
+        }),
+      );
+    expect(await client(answer(proof).fetchImpl).checkLearnerAccess(request)).toEqual({
+      allowed: true,
+      checkpoint: { ...checkpoint, quizAttemptProof: proof },
+    });
+    for (const invalid of [
+      { ...proof, learnerRef: 'other-session' },
+      { ...proof, sceneIds: ['sc-2', 'sc-1'] },
+      { ...proof, sceneIds: ['sc-1', 'sc-1'] },
+      { ...proof, sceneIds: ['sc-1', 'wrong-stage-quiz'] },
+      { ...proof, sceneIds: ['sc-3'] },
+      { ...proof, sceneIds: [] },
+    ]) {
+      expect(await client(answer(invalid).fetchImpl).checkLearnerAccess(request)).toEqual({
+        allowed: true,
+        checkpoint,
+      });
+    }
+  });
+
   it('accepts only an exact, well-formed native step opt-in', async () => {
     const stepRequest = {
       ...scope,

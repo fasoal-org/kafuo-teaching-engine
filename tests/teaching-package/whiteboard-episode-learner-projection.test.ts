@@ -14,6 +14,8 @@ import {
   projectWhiteboardEpisodeForLearner,
 } from '@/lib/server/teaching-package/whiteboard-episode/learner-projection';
 
+import { learnerCheckpointOf } from '@/lib/server/tutor/kafuo-integration-client';
+
 const runtimeDigest = 'a'.repeat(64);
 const allowed = '/api/classroom-media/lesson/media/student.png';
 const withheld = '/api/classroom-media/lesson/media/teacher-guide.png';
@@ -442,6 +444,114 @@ describe('completed native scenes at a Staff Preview checkpoint', () => {
       expect(
         authorizedWhiteboardSceneProjections({ scenes }, { ...base.options, scenes }).size,
       ).toBe(0);
+    }
+  });
+
+  it('carries boards and images across an attempted quiz only with exact learner proof', () => {
+    const { first, second, current, future, options } = setup();
+    const quiz = {
+      id: 'quiz',
+      stageId,
+      order: 2,
+      type: 'quiz',
+      content: { type: 'quiz' },
+      attemptBoundary: { state: 'recorded' },
+    };
+    second.order = 3;
+    current.order = 4;
+    future.order = 5;
+    second.content.program.steps[0]!.ops = [
+      { op: 'write', id: 'after-quiz', x: 30, y: 30, text: 'Earlier taught reasoning' },
+      { op: 'image', id: 'after-quiz-image', src: allowed, x: 50, y: 100, w: 100, h: 100 },
+    ];
+    const step = current.content.program.steps[0]!;
+    step.ops = [{ op: 'refer', ids: ['after-quiz', 'after-quiz-image'] }];
+    const learnerRef = 'learner-session-proof';
+    const prefix = {
+      ...options.checkpoint,
+      previousSceneIds: [first.id, quiz.id, second.id],
+    };
+    const verify = (proof: unknown) =>
+      learnerCheckpointOf(
+        { ...prefix, quizAttemptProof: proof },
+        stageId,
+        versionId,
+        'scene-v1',
+        learnerRef,
+      );
+    const proof = { learnerRef, sceneIds: [quiz.id] };
+    const scoped = {
+      ...options,
+      scenes: [first, quiz, second, current, future],
+      includePredecessors: true,
+      currentPosition: {
+        episodeId: current.id,
+        lastVisibleStepId: step.id,
+        firstHeldStepId: null,
+      },
+      imageRefsFor: (id: string) => (id === second.id ? new Map([[allowed, 'src-1']]) : undefined),
+    };
+    const checkpoint = verify(proof);
+    if (checkpoint?.kind !== 'scene-v1') throw Error('fixture checkpoint invalid');
+    const result = authorizedWhiteboardSceneProjections(current, { ...scoped, checkpoint });
+    expect([...result.keys()]).toEqual([first.id, second.id, current.id]);
+    expect(result.get(second.id)?.steps[0]?.ops).toContainEqual(
+      expect.objectContaining({ op: 'image', id: 'after-quiz-image', src: 'src-1' }),
+    );
+    expect(result.get(current.id)?.steps[0]?.ops).toEqual(step.ops);
+
+    for (const unverified of [
+      verify(undefined),
+      verify({ ...proof, learnerRef: 'different-learner-session' }),
+      verify({ ...proof, sceneIds: ['different-quiz'] }),
+      verify({ ...proof, sceneIds: [second.id] }),
+    ]) {
+      if (unverified?.kind !== 'scene-v1') throw Error('legacy checkpoint invalid');
+      const delivered = authorizedWhiteboardSceneProjections(current, {
+        ...scoped,
+        checkpoint: unverified,
+      });
+      expect([...delivered.keys()]).toEqual([first.id, current.id]);
+      expect(delivered.get(current.id)?.steps[0]?.ops).toEqual([]);
+    }
+    expect(
+      learnerCheckpointOf(
+        { ...prefix, stageId: 'different-stage', quizAttemptProof: proof },
+        stageId,
+        versionId,
+        'scene-v1',
+        learnerRef,
+      ),
+    ).toBeNull();
+    expect(
+      learnerCheckpointOf(
+        { ...prefix, versionId: 'different-version', quizAttemptProof: proof },
+        stageId,
+        versionId,
+        'scene-v1',
+        learnerRef,
+      ),
+    ).toBeNull();
+
+    const held = authorizedWhiteboardSceneProjections(current, {
+      ...scoped,
+      checkpoint,
+      heldSceneIds: [second.id],
+    });
+    expect(held.has(second.id)).toBe(false);
+    expect(held.has(current.id)).toBe(false);
+    for (const unresolved of [
+      { ...second, attemptBoundary: { state: 'held' } },
+      { ...second, actions: [...second.actions, { type: 'pause', id: 'unreleased' }] },
+      { ...second, actions: [{ type: 'speech', id: 'cue', text: 'قبل ما نشوف الحل' }] },
+    ]) {
+      const delivered = authorizedWhiteboardSceneProjections(current, {
+        ...scoped,
+        checkpoint,
+        scenes: [first, quiz, unresolved, current, future],
+      });
+      expect([...delivered.keys()]).toEqual([first.id, current.id]);
+      expect(delivered.get(current.id)?.steps[0]?.ops).toEqual([]);
     }
   });
 

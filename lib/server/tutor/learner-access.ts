@@ -339,7 +339,13 @@ async function readLearnerCheckpoint(
       checkpoint: { kind, stageId: grant.stageId, learnerRef: grant.learnerRef },
     });
     return result.allowed
-      ? learnerCheckpointOf(result.checkpoint, grant.stageId, grant.versionId, kind)
+      ? learnerCheckpointOf(
+          result.checkpoint,
+          grant.stageId,
+          grant.versionId,
+          kind,
+          grant.learnerRef,
+        )
       : null;
   } catch (error) {
     log.warn(
