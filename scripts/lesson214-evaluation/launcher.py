@@ -65,7 +65,7 @@ def read_config(path):
     }
     require(
         type(config) is dict
-        and expected <= set(config) <= expected | {"backendObjectStore"},
+        and expected <= set(config) <= expected | {"backendObjectStore", "reviewedHeads"},
         "Unexpected launcher configuration",
     )
     return config
@@ -146,6 +146,14 @@ def validate_config(config, *, probe):
     if probe:
         require("backendObjectStore" not in config, "Probe uses its isolated fixture source")
     else:
+        heads = config.get("reviewedHeads")
+        require(
+            type(heads) is dict
+            and set(heads) == {"engine", "backend"}
+            and all(isinstance(head, str) and re.fullmatch(r"[a-f0-9]{40}", head)
+                    for head in heads.values()),
+            "Owner launch needs the full reviewed Engine and Backend commit IDs",
+        )
         storage = config.get("backendObjectStore")
         require(
             type(storage) is dict
@@ -174,13 +182,48 @@ def validate_config(config, *, probe):
         )
 
 
-def require_no_dotenv(directory):
+def require_no_dotenv(directory, *, allow_example=True):
     require(
-        not any(
-            item.name != ".env.example" and LIVE_FILE.match(item.name)
+        not directory.exists() or not any(
+            (not allow_example or item.name != ".env.example") and LIVE_FILE.match(item.name)
             for item in directory.iterdir()
         ),
         "Launch only from a private directory without dotenv files or links",
+    )
+
+
+def require_reviewed_checkout(source, head, label):
+    def git(*args):
+        completed = subprocess.run(
+            [
+                "/usr/bin/git", "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false",
+                "-C", str(source), *args,
+            ],
+            env={"PATH": os.defpath, "GIT_OPTIONAL_LOCKS": "0"},
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+        require(completed.returncode == 0, f"Owner launch needs the reviewed {label} checkout")
+        return completed.stdout
+
+    require(
+        Path(os.fsdecode(git("rev-parse", "--show-toplevel")).rstrip("\n")).resolve() == source,
+        f"Owner launch needs the {label} repository root",
+    )
+    require(
+        git("rev-parse", "--verify", "HEAD^{commit}").strip() == head.encode(),
+        f"The {label} checkout does not match its reviewed commit",
+    )
+    # These index flags can suppress changes to tracked source in git status.
+    entries = git("ls-files", "-v", "-z").split(b"\0")
+    require(
+        not any(entry[:1] == b"S" or entry[:1].islower() for entry in entries),
+        f"The {label} checkout has hidden tracked changes or sparse paths",
+    )
+    require(
+        not git("status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=none"),
+        f"The {label} checkout has local changes",
     )
 
 
@@ -294,6 +337,7 @@ def serve(args):
     require_no_dotenv(engine_source)
     require(not any((lane / x).is_symlink() for x in ("classrooms", "backend-runtime")),
             "Do not link the isolated storage directories")
+    require_no_dotenv(lane / "backend-runtime", allow_example=False)
     provider_env = {}
     if probe:
         require(args.provider_env is None, "Probe or rehearsal cannot load provider credentials")
@@ -303,6 +347,9 @@ def serve(args):
     else:
         require(os.environ.get("WAVE3_GE_SIGNOFF") == SIGN_OFF,
                 "Owner launch needs the reviewed Lesson 214 sign-off")
+        heads = config["reviewedHeads"]
+        require_reviewed_checkout(engine_source, heads["engine"], "Engine")
+        require_reviewed_checkout(backend_source, heads["backend"], "Backend")
         require(args.provider_env is not None, "Provide an explicit owner-only private key file")
         provider_env = read_private_json(args.provider_env)
         require(
