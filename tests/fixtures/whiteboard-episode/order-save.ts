@@ -6,6 +6,8 @@ type NativeScene = Extract<AppScene, { type: 'whiteboard-episode' }>;
 export type OrderCase =
   | 'independent'
   | 'mixed shapes'
+  | 'below title'
+  | 'title overlap'
   | 'held'
   | 'cross-sentence'
   | 'references'
@@ -34,6 +36,16 @@ export function orderSaveScene(
       : { op: 'rect', id: 'order-right', x: 300, y: 120, w: 50, h: 40 };
   const third: WhiteboardOp = { op: 'rect', id: thirdId, x: 700, y: 200, w: 80, h: 50 };
   const initial: WhiteboardOp[] = figure ? [figure] : [];
+  if (variant === 'below title' || variant === 'title overlap') {
+    initial.push({
+      op: 'write',
+      id: 'board-heading',
+      x: 100,
+      y: variant === 'below title' ? 30 : 112,
+      size: 20,
+      text: 'عنوان الدرس',
+    });
+  }
   if (variant !== 'held') initial.push(a, b);
   if (variant !== 'cross-sentence') initial.push(third);
   if (variant === 'references') initial.push({ op: 'refer', ids: ['order-left'] });

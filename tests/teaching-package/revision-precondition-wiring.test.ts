@@ -505,7 +505,7 @@ describe('revision preconditions across the HTTP boundary', () => {
     expect(await persistedState()).toEqual(before);
   });
 
-  it.each(['independent', 'held', 'mixed shapes'] as const)(
+  it.each(['independent', 'held', 'mixed shapes', 'below title'] as const)(
     'saves two independent drawings without changing the measured holds (%s)',
     async (order) => {
       const { lead, tail } = await loadWhiteboard(false, { order });
@@ -553,7 +553,7 @@ describe('revision preconditions across the HTTP boundary', () => {
     },
   );
 
-  it.each(['cross-sentence', 'references', 'protected overlap', 'mixed'] as const)(
+  it.each(['cross-sentence', 'references', 'protected overlap', 'title overlap', 'mixed'] as const)(
     'rolls back an ineligible durable order save (%s)',
     async (variant) => {
       const { lead } = await loadWhiteboard(false, { order: variant });

@@ -1,7 +1,10 @@
 import type { WhiteboardEpisodeContent, WhiteboardOp } from '@openmaic/dsl';
 import { describe, expect, it } from 'vitest';
 
-import { checkWhiteboardEpisode } from '@/lib/server/teaching-package/whiteboard-episode/checker';
+import {
+  checkWhiteboardEpisode,
+  independentWhiteboardPaint,
+} from '@/lib/server/teaching-package/whiteboard-episode/checker';
 import { WHITEBOARD_CHECKER_CODES as CODE } from '@/lib/server/teaching-package/whiteboard-episode/checker-codes';
 
 function episode(
@@ -36,6 +39,75 @@ const rect = (id: string, x: number, y: number): WhiteboardOp => ({
   y,
   w: 50,
   h: 40,
+});
+
+describe('independent Whiteboard paint for editor reorder', () => {
+  const a = rect('a', 100, 300);
+  const b = rect('b', 500, 300);
+  const title: WhiteboardOp = {
+    op: 'write',
+    id: 'title',
+    x: 100,
+    y: 36,
+    text: 'عنوان الدرس',
+    anchor: 'middle',
+  };
+
+  it('moves independent shapes below a title in the same or an earlier board', () => {
+    expect(independentWhiteboardPaint(episode('same', [title, a, b]), [], 's1', 1)).toBe(true);
+    expect(
+      independentWhiteboardPaint(
+        episode('current', [a, b]),
+        [episode('previous', [title])],
+        's1',
+        0,
+      ),
+    ).toBe(true);
+  });
+
+  it('reuses bounded equation, table, curved path and connector paint away from the pair', () => {
+    const setup: WhiteboardOp[] = [
+      title,
+      { op: 'equation', id: 'equation', x: 120, y: 70, size: 18, latex: '\\frac{2}{3}=x' },
+      { op: 'table', id: 'table', x: 20, y: 150, size: 20, rows: [['قيمة', '2']] },
+      { op: 'path', id: 'path', d: 'M 170 100 Q 200 120 230 100', width: 12, arrow: 'end' },
+      rect('end', 400, 155),
+      { op: 'connector', id: 'edge', from: 'path', to: 'end', label: 'relates' },
+    ];
+    expect(
+      independentWhiteboardPaint(
+        episode('later', [
+          { ...a, y: 550 },
+          { ...b, y: 550 },
+        ]),
+        [episode('before', setup)],
+        's1',
+        0,
+      ),
+    ).toBe(true);
+  });
+
+  it('keeps paint overlap, connector rerouting and unproven text out of the reorder path', () => {
+    const overlap = [
+      [{ ...title, y: 280 }],
+      [equation('equation', 'x + 2 = 4', 60, 295)],
+      [{ op: 'table', id: 'table', x: 85, y: 300, rows: [['value']] }],
+      [{ op: 'path', id: 'path', d: 'M 150 272 H 100', width: 10, arrow: 'end' }],
+      [
+        rect('top', 125, 220),
+        rect('bottom', 125, 390),
+        { op: 'connector', id: 'edge', from: 'top', to: 'bottom' },
+      ],
+      [{ ...title, text: 'Unproven emoji size 😃' }],
+      [equation('complex', '\\rule{1em}{3em}', 60, 20)],
+      [title, { op: 'erase', region: { x: 0, y: 0, w: 20, h: 20 } }],
+    ] satisfies WhiteboardOp[][];
+    for (const ops of overlap) {
+      expect(
+        independentWhiteboardPaint(episode('current', [a, b]), [episode('previous', ops)], 's1', 0),
+      ).toBe(false);
+    }
+  });
 });
 
 describe('whiteboard episode technical checker', () => {

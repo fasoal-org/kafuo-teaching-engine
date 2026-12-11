@@ -491,14 +491,119 @@ function applyOp(
   if (footprint || op.op === 'connector') live.set(op.id, drawing);
 }
 
-function exactPaintBounds(object: LiveObject): BoardBox | null {
+function widenPaint(box: BoardBox, x: number, y = x): BoardBox {
+  return { x: box.x - x, y: box.y - y, width: box.width + 2 * x, height: box.height + 2 * y };
+}
+
+function strokeReach(width: number, arrow: unknown): number {
+  // Painted rounded caps extend half the stroke width. The runtime arrow
+  // extends another 16 + 2.2 stroke widths in an arbitrary direction.
+  return width / 2 + (arrow ? 16 + 2.2 * width : 0);
+}
+
+function supportedPaintText(value: string): boolean {
+  // The bundled Arabic and ordinary Latin typefaces are bounded generously.
+  // Other scripts or stacked combining marks can require unfamiliar fallback metrics.
+  return /^[ -~\n\u0600-\u06ff\u00a0-\u00ff×÷−–—…]+$/u.test(value) && !/\p{M}{3}/u.test(value);
+}
+
+function conservativeTextPaint(object: LiveObject & { op: TextDrawing }): BoardBox | null {
+  const { op, dx = 0, dy = 0 } = object;
+  const size = op.size ?? (op.op === 'table' ? 32 : 40);
+  if (!Number.isFinite(size) || size <= 0) return null;
+  const x = op.x + dx;
+  const y = op.y + dy;
+  if (op.op === 'table') {
+    if (
+      op.rows.some((row) =>
+        row.some((cell) => cell.includes('\n') || (cell !== '' && !supportedPaintText(cell))),
+      )
+    )
+      return null;
+    const width = op.rows[0]!.reduce((sum, _, column) => {
+      const characters = op.rows.reduce(
+        (largest, row) => Math.max(largest, Array.from(row[column]!).length),
+        0,
+      );
+      return sum + size * Math.max(2, 2 * characters + 1);
+    }, 0);
+    // The table renderer uses 1.65 em per row. Include ink spilling past cell baselines
+    // and rounded border caps, even when a cell is bold or contains a right-to-left word.
+    return widenPaint({ x, y, width, height: size * 1.65 * op.rows.length }, 2 * size);
+  }
+  if (op.op === 'equation') {
+    // A bounded subset of inline MathML has no author-controlled lengths or
+    // multiline environments. Reserve extra height for each script, fraction,
+    // and root. Complex commands stay unproven and keep the existing refusal.
+    const operators = /\\(?:frac|dfrac|tfrac|sqrt)(?![A-Za-z])|[_^]/gu;
+    const extraRows = Array.from(op.latex.matchAll(operators)).length;
+    const simple = op.latex.replace(
+      /\\(?:frac|dfrac|tfrac|sqrt|times|cdot|div|pm|le|leq|ge|geq|ne|neq|approx|pi|theta|alpha|beta|infty)(?![A-Za-z])/gu,
+      '',
+    );
+    if (!/^[A-Za-z0-9 =+\-*/.,:(){}\[\]^_<>|]*$/u.test(simple)) return null;
+    // SVG foreignObject anchors at its measured top. Use both horizontal directions
+    // so middle and end anchoring are covered as well.
+    const reach = 3 * size * Math.max(1, op.latex.length);
+    return { x: x - reach, y, width: 2 * reach, height: size * (3 + 3 * extraRows) };
+  }
+  if (!supportedPaintText(op.text)) return null;
+  const lines = op.text.split('\n');
+  const longest = lines.reduce((max, line) => Math.max(max, Array.from(line).length), 0);
+  const reach = size * (2 * longest + 1);
+  // The baseline starts at .82 em and advances 1.3 em per line. The envelope
+  // includes font overhangs and underlines in either writing direction.
+  return {
+    x: x - reach,
+    y: y - 2 * size,
+    width: 2 * reach,
+    height: size * (4 + 1.3 * (lines.length - 1)) + 4,
+  };
+}
+
+function conservativePaintBounds(
+  object: LiveObject,
+  known: ReadonlyMap<string, BoardBox>,
+): BoardBox | null {
   const { op, footprint, uncertain } = object;
-  if (!footprint || footprint.estimated || uncertain) return null;
+  if (uncertain) return null;
+  if (isTextDrawing(op)) return conservativeTextPaint({ ...object, op });
+  if (op.op === 'connector') {
+    const from = known.get(op.from);
+    const to = known.get(op.to);
+    const lineWidth = op.width ?? 5;
+    if (
+      !from ||
+      !to ||
+      !Number.isFinite(lineWidth) ||
+      lineWidth <= 0 ||
+      (op.label && (op.label.includes('\n') || !supportedPaintText(op.label)))
+    )
+      return null;
+    const right = Math.max(from.x + from.width, to.x + to.width);
+    const routedX = Math.min(1580, right + 16);
+    const x = Math.min(from.x, to.x, routedX);
+    const y = Math.min(from.y, to.y);
+    const width = Math.max(right, routedX) - x;
+    const height = Math.max(from.y + from.height, to.y + to.height) + 16 - y;
+    const stroke = strokeReach(lineWidth, op.arrow);
+    // The runtime reroutes a line beside overlapping targets and paints its
+    // optional 24px label just above the midpoint. Include fallback and overhang.
+    return widenPaint(
+      { x, y, width, height },
+      8 +
+        (op.label ? 48 * Array.from(op.label).length + 24 : 0) +
+        stroke +
+        Math.abs(object.dx ?? 0),
+      (op.label ? 56 : 0) + stroke + Math.abs(object.dy ?? 0),
+    );
+  }
+  if (!footprint || footprint.estimated) return null;
   if (op.op === 'image') return footprint.box;
-  if (op.op !== 'rect' && op.op !== 'ellipse' && (op.op !== 'line' || op.arrow)) return null;
-  const extent = (op.width || 5) / 2;
-  const { x, y, width, height } = footprint.box;
-  return { x: x - extent, y: y - extent, width: width + 2 * extent, height: height + 2 * extent };
+  if (op.op !== 'rect' && op.op !== 'ellipse' && op.op !== 'line' && op.op !== 'path') return null;
+  const width = op.width || 5;
+  if (!(width > 0) || !Number.isFinite(width)) return null;
+  return widenPaint(footprint.box, strokeReach(width, 'arrow' in op && op.arrow));
 }
 
 function disjointPaint(a: BoardBox, b: BoardBox): boolean {
@@ -528,15 +633,29 @@ export function independentWhiteboardPaint(
         ): entry is Extract<Drawing, { op: 'rect' | 'ellipse' | 'line' }> =>
           entry?.op === 'rect' || entry?.op === 'ellipse' || entry?.op === 'line';
         if (!measurable(op) || !measurable(next)) return false;
-        const first = exactPaintBounds({ op, footprint: declaredFootprint(op, ignore) });
-        const second = exactPaintBounds({ op: next, footprint: declaredFootprint(next, ignore) });
+        const known = new Map<string, BoardBox>();
+        const first = conservativePaintBounds(
+          { op, footprint: declaredFootprint(op, ignore) },
+          known,
+        );
+        const second = conservativePaintBounds(
+          { op: next, footprint: declaredFootprint(next, ignore) },
+          known,
+        );
         if (!first || !second || !disjointPaint(first, second)) return false;
         for (const box of [first, second]) {
           if (box.x < 0 || box.y < 0 || box.x + box.width > BOARD_WIDTH) return false;
         }
         for (const drawing of live.values()) {
-          const box = exactPaintBounds(drawing);
-          if (!box || !disjointPaint(first, box) || !disjointPaint(second, box)) return false;
+          const box = conservativePaintBounds(drawing, known);
+          if (
+            !box ||
+            ![box.x, box.y, box.x + box.width, box.y + box.height].every(Number.isFinite) ||
+            !disjointPaint(first, box) ||
+            !disjointPaint(second, box)
+          )
+            return false;
+          known.set(drawing.op.id, box);
         }
         return true;
       }
