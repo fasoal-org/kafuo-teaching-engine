@@ -68,6 +68,11 @@ import type {
 } from '@/lib/server/teaching-model/resolve-policy';
 import { currentWorkerId } from '@/lib/server/teaching-model/worker-id';
 import {
+  assertEvaluationSpendNotStopped,
+  reserveEvaluationDispatch,
+  withReservedEvaluationModel,
+} from '@/lib/server/teaching-package/evaluation-spend';
+import {
   budgetMessagesOf,
   countExactTokens,
   countTokens,
@@ -359,6 +364,7 @@ function sleep(ms: number): Promise<void> {
 /** Step 1: the started row. One immediate retry, then refuse — no row, no call. */
 async function startRow(
   deps: Deps,
+  id: string,
   ctx: TeachingCallContext,
   policy: ResolvedSubjectPolicy,
   target: ResolvedTarget,
@@ -366,8 +372,7 @@ async function startRow(
   budget: AttemptBudgetColumns | null,
   fallbackReason: string | null,
   startedAtMs: number,
-): Promise<string> {
-  const id = deps.newId();
+): Promise<void> {
   const row = {
     id,
     tenantId: ctx.tenantId,
@@ -392,7 +397,7 @@ async function startRow(
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
       await insertStartedAttempt(deps.queryable, row);
-      return id;
+      return;
     } catch (error) {
       lastError = error;
     }
@@ -970,8 +975,20 @@ async function execute(
     // Budget assertion first (conversational only): a refused request still
     // proves the attempt happened, so it gets a started row and a completion.
     const budget = await assertBudget(deps, ctx, target, params);
-    const attemptId = await startRow(
+    const attemptId = deps.newId();
+    const scope =
+      ctx.association.kind === 'generation'
+        ? { tenantId: ctx.tenantId, attemptId: ctx.association.generationAttemptId }
+        : undefined;
+    const auditedTransport = target.providerId === 'openai' || target.providerId === 'anthropic';
+    const dispatch = await reserveEvaluationDispatch(
+      scope,
+      attemptId,
+      auditedTransport ? ['model', target.providerId, target.modelString] : undefined,
+    );
+    await startRow(
       deps,
+      attemptId,
       ctx,
       policy,
       target,
@@ -1016,14 +1033,17 @@ async function execute(
       });
     }
 
-    const record = await run({
-      target,
-      params,
-      timeoutMs,
-      callerSignal,
-      stage: ctx.stage,
-      associationKind: ctx.association.kind,
-    });
+    const record = await withReservedEvaluationModel(dispatch, () =>
+      run({
+        target,
+        params,
+        timeoutMs,
+        callerSignal,
+        stage: ctx.stage,
+        associationKind: ctx.association.kind,
+      }),
+    );
+    await assertEvaluationSpendNotStopped();
     const succeeded = record.classification.outcome === 'succeeded';
     const refusalFallsBack =
       opts.fallbackOnRefusal === true && record.classification.outcome === 'safety_refused';

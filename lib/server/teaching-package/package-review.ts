@@ -41,6 +41,11 @@ import {
   type TransactionSource,
 } from '@/lib/persistence/owner-bound-document-store';
 import { getServerPersistenceProvider } from '@/lib/persistence/server-provider';
+import { isLesson214EvaluationLane } from '@/lib/server/teaching-package/evaluation-admission';
+import {
+  assertEvaluationSpendNotStopped,
+  withEvaluationSpendAttempt,
+} from '@/lib/server/teaching-package/evaluation-spend';
 import {
   readAttemptById,
   readContentUnitsForAttempt,
@@ -1171,7 +1176,7 @@ export async function runPackageReview(
     return end({ status: 'unavailable', errorCode });
   };
 
-  try {
+  const runClaimedReview = async () => {
     if (claimed.runAttempts > MAX_REVIEW_RUN_ATTEMPTS) {
       return await unavailable('REVIEW_ATTEMPTS_EXHAUSTED');
     }
@@ -1851,6 +1856,7 @@ export async function runPackageReview(
           verifiedRenditionDigests.push(candidate.digest);
       }
     }
+    await assertEvaluationSpendNotStopped();
     return await end({
       status: reviewStatusOf(findings),
       findings,
@@ -1867,6 +1873,15 @@ export async function runPackageReview(
           }
         : null,
     });
+  };
+
+  try {
+    return await withEvaluationSpendAttempt(
+      pool,
+      { tenantId: claimed.tenantId, attemptId: sourceAttemptId },
+      runClaimedReview,
+      { requireMarker: isLesson214EvaluationLane() },
+    );
   } catch (error) {
     // L-1: an evicted run's aborted call is not the review's failure; the
     // eviction exists so the review is resumed.

@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 
 import { callLLM } from '@/lib/ai/llm';
+import { assertEvaluationSpendNotStopped } from '@/lib/server/teaching-package/evaluation-spend';
 import { createConcurrencyLimiter, lazyBoundedMap } from '@/lib/utils/concurrency';
 import { createStageAPI } from '@/lib/api/stage-api';
 import { generateId } from '@/lib/api/stage-api-defaults';
@@ -5542,6 +5543,7 @@ export async function generateClassroom(
       markNarrationAudioGaps(store, freshScenes);
     }
 
+    await assertEvaluationSpendNotStopped();
     await options.onProgress?.({
       step: 'persisting',
       progress: 98,

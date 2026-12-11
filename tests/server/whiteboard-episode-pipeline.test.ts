@@ -14,6 +14,10 @@ import {
 import { narrationAudioFileName } from '@/lib/server/speech/narration-audio-store';
 import { probeEpisodeAudioRun } from '@/lib/server/speech/episode-alignment';
 import { getServerPersistenceProvider } from '@/lib/persistence/server-provider';
+import {
+  createEvaluationSpendState,
+  withEvaluationSpendAttempt,
+} from '@/lib/server/teaching-package/evaluation-spend';
 import { factsDroppedByWriter } from '@/lib/server/teaching-package/book-fact-coverage';
 import { LESSON_BUDGET_V16_TEACHING_MODEL } from '@/lib/server/teaching-package/book-coverage';
 import { resolveSubjectModelPolicy } from '@/lib/server/teaching-model/resolve-policy';
@@ -320,6 +324,49 @@ describe('governed Whiteboard-Only episode pipeline', () => {
 
   const ledger = () => readWhiteboardLedger(db);
 
+  async function seedSpendLimit(limitMicros: number) {
+    const { primary } = await resolveSubjectModelPolicy('MATH');
+    const state = createEvaluationSpendState({
+      evaluationId: 'isolated-episode-fixture',
+      limitMicros,
+      requestBoundsMicros: {
+        [JSON.stringify(['model', primary.providerId, primary.modelString])]: 1,
+        [JSON.stringify(['tts', 'openai-tts', 'gpt-4o-mini-tts', 'alloy'])]: 1,
+      },
+    });
+    await db.query(
+      `INSERT INTO teaching_package_generation_attempts
+         (id, tenant_id, learning_item_type, learning_item_id, kind, status,
+          requested_by_actor_ref, teaching_model_key, teaching_model_version, input_snapshot, created_at)
+       VALUES ($1, $2, 'lesson', 'lesson-fixture', 'initial', 'running',
+               'fixture-owner', 'g5', 'v16', $3::jsonb, 0)`,
+      [ledgerScope.attemptId, ledgerScope.tenantId, JSON.stringify({ evaluationSpend: state })],
+    );
+    // PGlite emulates one connection. Serialize BEGIN/COMMIT so concurrent fixture work
+    // cannot share a transaction; the separate PostgreSQL rehearsal exercises real locking.
+    let available = Promise.resolve();
+    const spendPool = {
+      query: db.query.bind(db),
+      connect: async () => {
+        const preceding = available;
+        const lease = Promise.withResolvers<void>();
+        available = lease.promise;
+        await preceding;
+        return { query: db.query.bind(db), release: lease.resolve };
+      },
+    };
+    return <T>(work: () => Promise<T>) => withEvaluationSpendAttempt(spendPool, ledgerScope, work);
+  }
+
+  async function spendState() {
+    const { rows } = await db.query<{ spend: ReturnType<typeof createEvaluationSpendState> }>(
+      `SELECT input_snapshot -> 'evaluationSpend' AS spend
+         FROM teaching_package_generation_attempts WHERE id = $1`,
+      [ledgerScope.attemptId],
+    );
+    return rows[0]!.spend;
+  }
+
   it('uses the native Planner and the routed Writer, with the same stored serial fold at both pool sizes', async () => {
     const observed: unknown[] = [];
     for (const concurrency of ['1', '4']) {
@@ -380,7 +427,8 @@ describe('governed Whiteboard-Only episode pipeline', () => {
     );
     vi.stubGlobal('fetch', unexpectedRequest);
     try {
-      const produced = await run({ enableTTS: true });
+      const guarded = await seedSpendLimit(100);
+      const produced = await guarded(() => run({ enableTTS: true }));
       expect(produced.stage.teachingMode).toBe('whiteboard');
       const boards = produced.scenes.filter((scene) => scene.content.type === 'whiteboard-episode');
       expect(boards).toHaveLength(2);
@@ -403,11 +451,32 @@ describe('governed Whiteboard-Only episode pipeline', () => {
         expect(measured?.sentences[0]).toMatchObject({ startMs: 0, source: 'segment' });
       }
       expect(fixture.generateTTS).toHaveBeenCalled();
+      for (const call of fixture.generateTTS.mock.calls) {
+        expect(call[2]).toMatchObject({ route: ['tts', 'openai-tts', 'gpt-4o-mini-tts', 'alloy'] });
+      }
+      expect(providerStages.slice().sort()).toEqual(
+        (await ledger()).map(({ stage }) => stage).sort(),
+      );
+      expect(await spendState()).toMatchObject({
+        stopped: null,
+        reservedMicros: providerStages.length + fixture.generateTTS.mock.calls.length,
+      });
       expect(unexpectedRequest).not.toHaveBeenCalled();
       expect((await ledger()).some(({ stage }) => stage === 'scene-content:slide')).toBe(false);
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it('stops the real generation entry at its cumulative cap and leaves the classroom unsaved', async () => {
+    const guarded = await seedSpendLimit(1);
+    await expect(guarded(() => run())).rejects.toThrow();
+
+    expect(providerStages).toEqual(['scene-outlines-stream']);
+    expect(persist).not.toHaveBeenCalled();
+    expect(await spendState()).toMatchObject({ reservedMicros: 1, stopped: 'limit_exceeded' });
+    await expect(guarded(() => run())).rejects.toMatchObject({ reason: 'limit_exceeded' });
+    expect(providerStages).toHaveLength(1);
   });
 
   it('keeps a retained short hold between speech actions and a separate quiz before the next Writer commit', async () => {

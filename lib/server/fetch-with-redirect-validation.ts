@@ -16,6 +16,7 @@
  * were a real response, and there is no unvalidated fallback.
  */
 import { validateUrlForSSRF } from '@/lib/server/ssrf-guard';
+import { claimEvaluationModelTransport } from '@/lib/server/teaching-package/evaluation-spend';
 
 export const MAX_REDIRECT_HOPS = 5;
 
@@ -114,6 +115,9 @@ export async function fetchWithRedirectValidation(
   init?: RequestInit,
 ): Promise<Response> {
   let currentUrl = requestUrlString(input);
+  if (claimEvaluationModelTransport(currentUrl)) {
+    return fetch(currentUrl, { ...init, redirect: 'error' });
+  }
   // init of the hop about to be issued; credential headers may be removed
   // from it before a cross-origin hop, never mutating the caller's init.
   let hopInit: RequestInit | undefined = init;

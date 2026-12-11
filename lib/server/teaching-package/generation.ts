@@ -20,6 +20,8 @@ import {
   nodePostgresTransaction,
   type ConnectableQueryable,
 } from '@openmaic/storage/server/reference';
+import { lesson214EvaluationPin } from '@/lib/server/teaching-package/evaluation-admission';
+import { createEvaluationSpendState } from '@/lib/server/teaching-package/evaluation-spend';
 
 import {
   insertAttempt,
@@ -330,7 +332,11 @@ export async function startGenerationAttempt(
   request: StartGenerationAttemptRequest,
 ): Promise<GenerationAdmission> {
   validateStartRequest(request);
-  const snapshot = toGenerationInputSnapshot(request);
+  const evaluation = lesson214EvaluationPin(request);
+  const snapshot = {
+    ...toGenerationInputSnapshot(request),
+    ...(evaluation ? { evaluationSpend: createEvaluationSpendState(evaluation) } : {}),
+  };
   const aggregate = aggregateOf(request);
   const kind = request.versionId ? 'regeneration' : 'initial';
 
@@ -376,6 +382,25 @@ export async function startGenerationAttempt(
       await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [
         itemLockKey(aggregate),
       ]);
+
+      if (evaluation) {
+        // This database is reserved for one producing attempt, even if it fails.
+        const previous = await tx.query<{ request_id: string | null; guarded: boolean }>(
+          `SELECT request_id, input_snapshot ? 'evaluationSpend' AS guarded
+             FROM teaching_package_generation_attempts
+            WHERE tenant_id = $1 AND learning_item_type = $2 AND learning_item_id = $3`,
+          [aggregate.tenantId, aggregate.learningItem.type, aggregate.learningItem.id],
+        );
+        if (
+          previous.rows.length > 1 ||
+          previous.rows.some((row) => !row.guarded || row.request_id !== request.requestId)
+        ) {
+          throw new TeachingPackageError(
+            'IDEMPOTENCY_CONFLICT',
+            'The isolated Lesson 214 evaluation already has a producing attempt',
+          );
+        }
+      }
 
       // Idempotency: the same requestId returns the existing attempt (digest
       // enforced for Kafuo requests). A replay, never an insert.

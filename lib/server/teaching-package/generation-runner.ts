@@ -263,7 +263,16 @@ import type {
 } from '@/lib/types/teaching-package';
 import type { SceneOutline } from '@/lib/types/generation';
 import type { GenerationExecutionInput } from '@/lib/types/teaching-package';
-import type { ConnectableQueryable } from '@openmaic/storage/server/reference';
+import {
+  nodePostgresTransaction,
+  type ConnectableQueryable,
+} from '@openmaic/storage/server/reference';
+import { isLesson214EvaluationLane } from '@/lib/server/teaching-package/evaluation-admission';
+import {
+  assertEvaluationSpendNotStopped,
+  assertNoUnguardedEvaluationDispatch,
+  withEvaluationSpendAttempt,
+} from '@/lib/server/teaching-package/evaluation-spend';
 
 const log = createLogger('TeachingPackageGeneration');
 const runningAttempts = new Map<string, Promise<void>>();
@@ -279,24 +288,25 @@ async function runnerPool() {
   return pool;
 }
 
-/** Patch the one runner-writable snapshot key set: pdf/visual summary. */
+/** Serialize updates with provider reservations, and keep the budget key private. */
 async function patchSnapshot(
   pool: ConnectableQueryable,
   attemptId: string,
   patch: (snapshot: Record<string, unknown>) => Record<string, unknown>,
 ): Promise<void> {
-  const current = await pool.query<{ input_snapshot: Record<string, unknown> }>(
-    `SELECT input_snapshot FROM teaching_package_generation_attempts WHERE id = $1`,
-    [attemptId],
-  );
-  const snapshot = current.rows[0]?.input_snapshot;
-  if (!snapshot) return;
-  await pool.query(
-    `UPDATE teaching_package_generation_attempts
-        SET input_snapshot = $2::jsonb
-      WHERE id = $1`,
-    [attemptId, JSON.stringify(patch(snapshot))],
-  );
+  await nodePostgresTransaction(pool)(async (tx) => {
+    const current = await tx.query<{ input_snapshot: Record<string, unknown> }>(
+      `SELECT input_snapshot FROM teaching_package_generation_attempts WHERE id = $1 FOR UPDATE`,
+      [attemptId],
+    );
+    const stored = current.rows[0]?.input_snapshot;
+    if (!stored) return;
+    const { evaluationSpend, ...snapshot } = stored;
+    await tx.query(
+      `UPDATE teaching_package_generation_attempts SET input_snapshot = $2::jsonb WHERE id = $1`,
+      [attemptId, JSON.stringify({ ...patch(snapshot), evaluationSpend })],
+    );
+  });
 }
 
 /**
@@ -2778,6 +2788,7 @@ async function runKafuoAttempt(
       // binding queues the package review in the same transaction; the
       // in-process review sweep runs it after this attempt is done, so the
       // review never holds a generation slot or races the stale reclaim.
+      await assertEvaluationSpendNotStopped();
       const completedAttempt = await completeGenerationAttempt(pool, attemptId, result.id, {
         review: { subjectCode: kafuo.subjectCode ?? null },
       });
@@ -2815,6 +2826,14 @@ async function runKafuoAttempt(
       }
       return;
     } catch (error) {
+      // Some inner repair and narration operations handle errors locally. A
+      // stopped budget still settles this run as terminal after compensation.
+      try {
+        await assertEvaluationSpendNotStopped();
+      } catch (budgetError) {
+        await compensateRun(pool, reservedStageId);
+        throw budgetError;
+      }
       if (isGenerationCorrectionRequired(error)) {
         // The candidate needs a person, not a re-roll: nothing was reserved, so
         // there is nothing to compensate. The attempt pauses (or, if it is no
@@ -2965,20 +2984,33 @@ export function runGenerationAttempt(
             return;
           }
         }
-        await runKafuoAttempt(attemptId, kafuo, pool, reportProgress, checkpoint);
+        await withEvaluationSpendAttempt(
+          pool,
+          { tenantId: claimed.tenantId, attemptId },
+          () => runKafuoAttempt(attemptId, kafuo, pool, reportProgress, checkpoint),
+          { requireMarker: isLesson214EvaluationLane() },
+        );
         return;
       }
 
       // Legacy path: `execution` is the caller's generation object passed
       // through unchanged, and `baseUrl = ''` keeps every stored media
       // reference origin-independent.
-      const result = await generateClassroom(execution, {
-        baseUrl: '',
-        onProgress: (progress) => {
-          void reportProgress(progress);
+      const result = await withEvaluationSpendAttempt(
+        pool,
+        { tenantId: claimed.tenantId, attemptId },
+        () => {
+          assertNoUnguardedEvaluationDispatch();
+          return generateClassroom(execution, {
+            baseUrl: '',
+            onProgress: (progress) => {
+              void reportProgress(progress);
+            },
+            persistence: createTeachingPackagePersistenceSink(attemptId),
+          });
         },
-        persistence: createTeachingPackagePersistenceSink(attemptId),
-      });
+        { requireMarker: isLesson214EvaluationLane() },
+      );
 
       await completeGenerationAttempt(pool, attemptId, result.id);
     } catch (error) {

@@ -1575,10 +1575,18 @@ function attemptSnapshotOf(raw: unknown): GenerationInputSnapshot {
       },
     };
   }
-  if (!snapshot || typeof snapshot !== 'object' || !('outlineAnswerDiagnostics' in snapshot)) {
+  if (
+    !snapshot ||
+    typeof snapshot !== 'object' ||
+    !('outlineAnswerDiagnostics' in snapshot || 'evaluationSpend' in snapshot)
+  ) {
     return snapshot;
   }
-  const { outlineAnswerDiagnostics: _diagnosisOnly, ...record } = snapshot;
+  const {
+    outlineAnswerDiagnostics: _diagnosisOnly,
+    evaluationSpend: _internalBudget,
+    ...record
+  } = snapshot as GenerationInputSnapshot & { evaluationSpend?: unknown };
   return record as GenerationInputSnapshot;
 }
 
@@ -2541,7 +2549,8 @@ export async function readRetainedVersionContext(
     if (!row) return null;
     if (row.current_attempt_id) {
       const attempt = await queryable.query<Record<string, unknown>>(
-        `SELECT a.id, a.input_snapshot, c.text AS source_text, c.truncated AS source_truncated
+        `SELECT a.id, a.input_snapshot - 'evaluationSpend' AS input_snapshot,
+                c.text AS source_text, c.truncated AS source_truncated
            FROM teaching_package_generation_attempts a
            LEFT JOIN teaching_package_source_contexts c
              ON c.attempt_id = a.id AND c.tenant_id = a.tenant_id

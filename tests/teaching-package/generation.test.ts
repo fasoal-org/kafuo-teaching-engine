@@ -240,6 +240,78 @@ describe('teaching package generation', () => {
   }
 
   describe('initial generation', () => {
+    it('binds the isolated evaluation to one pinned command and keeps its spend state private', async () => {
+      const { startGenerationAttempt } = await import('@/lib/server/teaching-package/generation');
+      const requestDigest = 'a'.repeat(64);
+      vi.stubEnv('DATABASE_URL', 'postgresql://unused@127.0.0.1:1/openmaic_wave3_lesson214');
+      vi.stubEnv('ASSET_S3_BUCKET', '');
+      vi.stubEnv('WAVE3_LESSON214_EVALUATION', undefined);
+
+      const request = {
+        tenantId: '7',
+        learningItem: { type: 'lesson' as const, id: '214' },
+        teachingModel: { key: 'g5', version: 'g5.v16' },
+        generation: {
+          requirement: 'Teach one lesson',
+          enableTTS: true,
+          agentMode: 'default' as const,
+        },
+        actorRef: '5',
+        requestId: 'fixture-command',
+        requestDigest,
+        contentResource: { id: 'approved-resource', mimeType: 'application/pdf' },
+        teachingSkillsContract: 'teaching_skills.v1',
+        teachingMode: 'whiteboard' as const,
+        resolvedTeachingMode: 'whiteboard' as const,
+      };
+
+      await expect(startGenerationAttempt(qp(), request)).rejects.toMatchObject({
+        code: 'INTEGRATION_NOT_CONFIGURED',
+      });
+      vi.stubEnv(
+        'WAVE3_LESSON214_EVALUATION',
+        JSON.stringify({
+          requestDigest,
+          actorRef: '5',
+          limitMicros: 8,
+          requestBoundsMicros: {
+            '["model","fixture","fixture:model"]': 3,
+            '["tts","fixture","fixture-model","fixture-voice"]': 2,
+          },
+        }),
+      );
+      await expect(
+        startGenerationAttempt(qp(), { ...request, actorRef: '6' }),
+      ).rejects.toMatchObject({
+        code: 'INVALID_REQUEST',
+      });
+      await expect(
+        startGenerationAttempt(qp(), { ...request, requestDigest: 'b'.repeat(64) }),
+      ).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+
+      const { attempt, created } = await startGenerationAttempt(qp(), request);
+      expect(created).toBe(true);
+      expect(attempt.inputSnapshot).not.toHaveProperty('evaluationSpend');
+      const { rows } = await pool.query(
+        `SELECT input_snapshot ? 'evaluationSpend' AS guarded
+           FROM teaching_package_generation_attempts WHERE id = $1`,
+        [attempt.id],
+      );
+      expect(rows).toEqual([{ guarded: true }]);
+      const replay = await startGenerationAttempt(qp(), request);
+      expect(replay).toMatchObject({ attempt: { id: attempt.id }, created: false });
+
+      await pool.query(
+        `UPDATE teaching_package_generation_attempts SET status = 'failed' WHERE id = $1`,
+        [attempt.id],
+      );
+      await expect(
+        startGenerationAttempt(qp(), { ...request, requestId: 'new-command' }),
+      ).rejects.toMatchObject({
+        code: 'IDEMPOTENCY_CONFLICT',
+      });
+    });
+
     it('writes the concrete mode to the version read and generation webhook for each Stage binding', async () => {
       const { readAttempt, readVersion } = await import('@/lib/persistence/teaching-package');
       const request = baseRequest({

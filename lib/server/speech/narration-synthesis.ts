@@ -19,6 +19,7 @@ import { createHash } from 'node:crypto';
 import type { WhiteboardAudioRun } from '@openmaic/dsl';
 import { getEncoding, type Tiktoken } from 'js-tiktoken';
 
+import { isQwenCloneVoice, QWEN_INTL_BASE_URL, TTS_PROVIDERS } from '@/lib/audio/constants';
 import {
   generateTTS,
   TTSInvalidResponseError,
@@ -39,6 +40,12 @@ import {
   type SpeechAudioProvenance,
 } from '@/lib/types/action';
 import { persistClassroomMediaBytes } from '@/lib/server/classroom-media-bytes';
+import {
+  evaluationSpendGuardRequired,
+  reserveEvaluationDispatch,
+  type EvaluationDispatchPermit,
+  type EvaluationSpendRoute,
+} from '@/lib/server/teaching-package/evaluation-spend';
 import { recordGenerationUsage } from '@/lib/server/usage-storage';
 import { joinAudio, audioDurationSeconds, AudioConcatError } from './audio-concat';
 import type { SpeechConfig } from './config';
@@ -499,6 +506,21 @@ function narrationProvenance(
   };
 }
 
+function boundedSpeechRoute(config: TTSModelConfig): EvaluationSpendRoute | undefined {
+  if (!config.modelId) return;
+  const base = config.baseUrl?.trim().replace(/\/+$/, '');
+  if (
+    (config.providerId === 'openai-tts' &&
+      (!base || base === TTS_PROVIDERS['openai-tts'].defaultBaseUrl)) ||
+    (config.providerId === 'qwen-tts' &&
+      config.modelId === 'qwen-audio-3.0-tts-plus' &&
+      !isQwenCloneVoice(config.voice) &&
+      (!base || base === QWEN_INTL_BASE_URL || base === TTS_PROVIDERS['qwen-tts'].defaultBaseUrl))
+  ) {
+    return ['tts', config.providerId, config.modelId, config.voice];
+  }
+}
+
 export async function synthesizeNarration(req: SynthesisRequest): Promise<SynthesisOutcome> {
   const startedAt = Date.now();
   const { plan, profile } = req;
@@ -561,11 +583,29 @@ export async function synthesizeNarration(req: SynthesisRequest): Promise<Synthe
   let preparedChars = 0;
 
   const usageRequestId = randomUUID();
+  const evaluation = evaluationSpendGuardRequired();
+  const evaluationRoute = evaluation ? boundedSpeechRoute(config) : undefined;
+  const evaluationScope = req.usageScope?.generationAttemptId
+    ? { tenantId: req.usageScope.tenantId, attemptId: req.usageScope.generationAttemptId }
+    : undefined;
   for (const segment of plan.segments) {
     let usageAttempt = 0;
     let completionRetry = true;
     let transientLeft = attempts - 1;
     for (;;) {
+      let dispatch: EvaluationDispatchPermit | undefined;
+      // The international Plus endpoint bills 20 USD micros per input character.
+      // UTF-8 bytes bound Unicode character counting even for Arabic text.
+      if (evaluation) {
+        const qwenInputMicros =
+          evaluationRoute?.[1] === 'qwen-tts' ? Buffer.byteLength(segment.text, 'utf8') * 20 : 0;
+        dispatch = await reserveEvaluationDispatch(
+          evaluationScope,
+          `tts-${randomUUID()}`,
+          evaluationRoute,
+          qwenInputMicros,
+        );
+      }
       const usageEvent = req.recordUsage
         ? await startGenerationUsage({
             scope: req.usageScope,
@@ -583,7 +623,9 @@ export async function synthesizeNarration(req: SynthesisRequest): Promise<Synthe
       let observedUsage: Parameters<typeof finishGenerationUsage>[2];
       const providerStartedAt = performance.now();
       try {
-        const result = await generateTTS(config, segment.text);
+        const result = evaluation
+          ? await generateTTS(config, segment.text, dispatch)
+          : await generateTTS(config, segment.text);
         providerCompleted = true;
         observedUsage = {
           ...result.usage,

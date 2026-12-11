@@ -205,6 +205,50 @@ describe('executeTeachingCall / executeTeachingStream', () => {
     await pool.end();
   });
 
+  it('reserves the failed primary and stops before dispatching an over-cap fallback', async () => {
+    const { createEvaluationSpendState, withEvaluationSpendAttempt } =
+      await import('@/lib/server/teaching-package/evaluation-spend');
+    const fallback = {
+      ...policy.primary,
+      role: 'fallback' as const,
+      modelString: 'openai:fixture-fallback',
+    };
+    const state = createEvaluationSpendState({
+      evaluationId: 'isolated-model-retry',
+      limitMicros: 10,
+      requestBoundsMicros: {
+        [JSON.stringify(['model', policy.primary.providerId, policy.primary.modelString])]: 7,
+        [JSON.stringify(['model', fallback.providerId, fallback.modelString])]: 5,
+      },
+    });
+    const scope = {
+      tenantId: generationCtx.tenantId,
+      attemptId: generationCtx.association.generationAttemptId,
+    };
+    await pool.db.exec(`CREATE TABLE teaching_package_generation_attempts
+      (id text, tenant_id text, input_snapshot jsonb)`);
+    await pool.query(
+      'INSERT INTO teaching_package_generation_attempts VALUES ($1, $2, $3::jsonb)',
+      [scope.attemptId, scope.tenantId, JSON.stringify({ evaluationSpend: state })],
+    );
+    const spendPool = {
+      query: pool.query.bind(pool),
+      connect: async () => ({ query: pool.query.bind(pool), release() {} }),
+    };
+    mocks.callLLM.mockRejectedValueOnce(apiError(429));
+    await expect(
+      withEvaluationSpendAttempt(spendPool, scope, () =>
+        execute.executeTeachingCall({ ...policy, fallback }, generationCtx, SMALL, opts()),
+      ),
+    ).rejects.toMatchObject({ reason: 'limit_exceeded' });
+    expect(mocks.callLLM).toHaveBeenCalledTimes(1);
+    expect(await readAttempt(pool, 'tma-2')).toBeNull();
+    const { rows } = await pool.query<{ spend: ReturnType<typeof createEvaluationSpendState> }>(
+      `SELECT input_snapshot -> 'evaluationSpend' AS spend FROM teaching_package_generation_attempts`,
+    );
+    expect(rows[0]?.spend).toMatchObject({ reservedMicros: 7, stopped: 'limit_exceeded' });
+  });
+
   it('primary 429 → fallback: two rows sharing turn_id, maxRetries 0, per-target thinking, primary_failure_ms', async () => {
     mocks.callLLM
       .mockImplementationOnce(async () => {

@@ -5,6 +5,7 @@
 import { mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { PGlite } from '@electric-sql/pglite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
@@ -40,6 +41,10 @@ import {
   type SynthesisRequest,
 } from '@/lib/server/speech/narration-synthesis';
 import { prepareNarration } from '@/lib/server/speech/prepare';
+import {
+  createEvaluationSpendState,
+  withEvaluationSpendAttempt,
+} from '@/lib/server/teaching-package/evaluation-spend';
 import type { SpeechAction } from '@/lib/types/action';
 
 /** Synthetic MPEG-2 L3 24 kHz mono frames long enough to pass the plausibility check. */
@@ -123,6 +128,72 @@ async function run(
   });
   return { outcome, prepared, config };
 }
+
+describe('lesson 214 voice spend stop', () => {
+  const action: SpeechAction = { id: 'a1', type: 'speech', text: 'نحسب x²' };
+
+  it('refuses a direct narration call without a producing attempt in the isolation lane', async () => {
+    vi.stubEnv('DATABASE_URL', 'postgresql://unused@127.0.0.1:1/openmaic_wave3_lesson214');
+    try {
+      await expect(run(action)).rejects.toMatchObject({ reason: 'scope_invalid' });
+      expect(mocks.generate).not.toHaveBeenCalled();
+      expect(mocks.startUsage).not.toHaveBeenCalled();
+      const transport = vi.fn();
+      vi.stubGlobal('fetch', transport);
+      const { generateTTS } = await vi.importActual<typeof import('@/lib/audio/tts-providers')>(
+        '@/lib/audio/tts-providers',
+      );
+      await expect(
+        generateTTS({ ...fallback, providerId: 'openai-tts' }, action.text),
+      ).rejects.toMatchObject({ reason: 'scope_invalid' });
+      expect(transport).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('keeps a failed provider charge reserved and refuses the retry before dispatch', async () => {
+    const db = new PGlite();
+    try {
+      const pool = {
+        query: db.query.bind(db),
+        connect: async () => ({ query: db.query.bind(db), release() {} }),
+      };
+      const scope = { tenantId: 'fixture-tenant', attemptId: 'fixture-attempt' };
+      const state = createEvaluationSpendState({
+        evaluationId: 'isolated-tts-retry',
+        limitMicros: 10,
+        requestBoundsMicros: {
+          [JSON.stringify(['tts', ON.TTS_AR_PROVIDER, ON.TTS_AR_MODEL, ON.TTS_AR_VOICE])]: 7,
+        },
+      });
+      await db.exec(`CREATE TABLE teaching_package_generation_attempts
+        (id text, tenant_id text, input_snapshot jsonb)`);
+      await db.query(
+        'INSERT INTO teaching_package_generation_attempts VALUES ($1, $2, $3::jsonb)',
+        [scope.attemptId, scope.tenantId, JSON.stringify({ evaluationSpend: state })],
+      );
+      mocks.generate.mockRejectedValueOnce(new Error('provider returned 503'));
+
+      await expect(
+        withEvaluationSpendAttempt(pool, scope, () =>
+          run(action, ON, {
+            transientAttempts: 2,
+            usageScope: { tenantId: scope.tenantId, generationAttemptId: scope.attemptId },
+          }),
+        ),
+      ).rejects.toMatchObject({ reason: 'limit_exceeded' });
+      expect(mocks.generate).toHaveBeenCalledTimes(1);
+      const { rows } = await db.query<{ spend: { reservedMicros: number; stopped: unknown } }>(
+        `SELECT input_snapshot -> 'evaluationSpend' AS spend FROM teaching_package_generation_attempts`,
+      );
+      expect(rows[0]?.spend).toMatchObject({ reservedMicros: 7, stopped: 'limit_exceeded' });
+    } finally {
+      await db.close();
+    }
+  });
+});
 
 describe('O-4 readiness gate (upgrade plan P3)', () => {
   it('while the policy is not approved, production sends the narration as authored', async () => {
