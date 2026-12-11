@@ -17,7 +17,7 @@ interface CueRetime {
   after: WhiteboardCue;
 }
 
-/** Identify one authored reference change without changing the operation itself. */
+/** Identify one existing drawing cue whose words and occurrence stay exact. */
 export function whiteboardCueRetimeDelta(
   before: WhiteboardEpisodeContent,
   after: WhiteboardEpisodeContent,
@@ -38,11 +38,9 @@ export function whiteboardCueRetimeDelta(
       if (
         !cue ||
         !next ||
-        isEqual(cue, next) ||
-        (original.op === 'widget' &&
-          (cue.sentenceId === next.sentenceId ||
-            cue.text !== next.text ||
-            (cue.occurrence ?? 1) !== (next.occurrence ?? 1)))
+        cue.sentenceId === next.sentenceId ||
+        cue.text !== next.text ||
+        (cue.occurrence ?? 1) !== (next.occurrence ?? 1)
       )
         return operation;
       retime = {
@@ -96,6 +94,7 @@ export async function verifyWhiteboardCueRetime(
     newWindow.sentenceId !== retime.after.sentenceId ||
     newWindow.endMs <= newWindow.startMs ||
     oldWindow.endMs <= oldWindow.startMs ||
+    isEqual([oldWindow.startMs, oldWindow.endMs], [newWindow.startMs, newWindow.endMs]) ||
     !isEqual(
       before.filter((entry) => !matches(entry)),
       after.filter((entry) => !matches(entry)),

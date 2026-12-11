@@ -424,9 +424,9 @@ describe('revision preconditions across the HTTP boundary', () => {
     expect(await persistedState()).toEqual(accepted);
   });
 
-  it('saves a new spoken reference within the same measured sentence without changing its timing', async () => {
+  it('refuses a new spoken reference within the same measured sentence', async () => {
     const { lead } = await loadWhiteboard(false, {});
-    const before = (await readWhiteboardDraftTiming(lead))!;
+    const before = await persistedState();
     const edited = structuredClone(lead);
     const operation = edited.content.program.steps[0]!.ops[0]!;
     const cue = operation.cue!;
@@ -435,11 +435,11 @@ describe('revision preconditions across the HTTP boundary', () => {
     )!;
     expect(sentence.text).toBe('Draw the marked line.');
     operation.cue = { sentenceId: sentence.id, text: 'Draw' };
-    await store.putScene(STAGE, edited);
-    const saved = await store.getScene(STAGE, lead.id);
-    expect(saved).toEqual(edited);
-    if (saved?.type !== 'whiteboard-episode') throw new Error('Expected an episode');
-    expect((await readWhiteboardDraftTiming(saved))?.timeMap).toEqual(before.timeMap);
+    await expect(store.putScene(STAGE, edited)).rejects.toMatchObject({
+      status: 422,
+      code: 'WHITEBOARD_EDIT_REFUSED',
+    });
+    expect(await persistedState()).toEqual(before);
   });
 
   it('persists the same measured cue word for one display-only widget update through signed CAS', async () => {
