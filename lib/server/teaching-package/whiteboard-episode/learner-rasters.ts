@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { constants, promises as fs } from 'node:fs';
 import path from 'node:path';
-import { isWhiteboardEpisodeContent } from '@openmaic/dsl';
+import { isWhiteboardEpisodeContent, type WhiteboardOp } from '@openmaic/dsl';
 import type { Queryable } from '@openmaic/storage/document/pg';
 
 import { CLASSROOMS_DIR, isValidClassroomId } from '@/lib/server/classroom-storage';
@@ -13,11 +13,10 @@ import { getVerdictStore } from '@/lib/server/visual-compliance';
 import { resolveMoeBrandProfile } from '@/lib/server/visual-compliance/brand-profile';
 import type { AppScene } from '@/lib/types/stage';
 import type { SourceVisualManifestEntry } from '@/lib/types/teaching-package';
-import type { WhiteboardBridgeProgram } from '@/packages/@openmaic/whiteboard-runtime/src/host-protocol';
-
-const MAX_IMAGES = 8;
-const MAX_IMAGE_BYTES = 1_000_000;
-const MAX_DOCUMENT_BYTES = 2_000_000;
+import {
+  WHITEBOARD_RASTER_LIMITS,
+  type WhiteboardBridgeProgram,
+} from '@/packages/@openmaic/whiteboard-runtime/src/host-protocol';
 const SHA256 = /^[a-f0-9]{64}$/;
 const SOURCE_RASTER_EXTENSIONS = {
   'image/png': 'png',
@@ -34,7 +33,17 @@ export interface WhiteboardLearnerRaster {
   readonly base64: string;
 }
 
-type RastersByScene = ReadonlyMap<string, ReadonlyMap<string, WhiteboardLearnerRaster>>;
+type RastersByScene = Map<string, Map<string, WhiteboardLearnerRaster>>;
+
+interface SignedWhiteboardRasterPrefix {
+  readonly currentSceneId: string;
+  readonly sourceOps: ReadonlyMap<string, readonly WhiteboardOp[]>;
+}
+
+interface RasterCandidate {
+  readonly sceneId: string;
+  readonly figure: SourceVisualManifestEntry;
+}
 
 function exactSourceRaster(stageId: string, figure: SourceVisualManifestEntry) {
   const source = typeof figure.id === 'string' ? /^src-(\d+)$/.exec(figure.id) : null;
@@ -66,7 +75,12 @@ async function readExactRaster(
     );
     try {
       const info = await handle.stat();
-      if (!info.isFile() || info.size <= 0 || info.size > Math.min(remaining, MAX_IMAGE_BYTES))
+      if (
+        !info.isFile() ||
+        info.size <= 0 ||
+        info.size > WHITEBOARD_RASTER_LIMITS.imageBytes ||
+        info.size > remaining
+      )
         return null;
       const data = new Uint8Array(info.size);
       if ((await handle.read(data, 0, data.length, 0)).bytesRead !== data.length) return null;
@@ -83,6 +97,45 @@ async function readExactRaster(
   }
 }
 
+/**
+ * Gather images by most recent drawing and whether at least one instance of each
+ * asset remains on the board. The runtime erases an image when its center is in
+ * the erase region, including any prior translation.
+ */
+function imageVisibility(operations: readonly WhiteboardOp[]): ReadonlyMap<string, boolean> {
+  const paths = new Map<string, boolean>();
+  const images = new Map<string, { path: string; x: number; y: number }>();
+  for (const op of operations) {
+    if (op.op === 'image') {
+      paths.delete(op.src);
+      paths.set(op.src, false);
+      images.set(op.id, { path: op.src, x: op.x + op.w / 2, y: op.y + op.h / 2 });
+    } else if (op.op === 'transform') {
+      const image = images.get(op.target);
+      if (!image) continue;
+      if (op.kind === 'geometric') {
+        image.x += op.dx ?? 0;
+        image.y += op.dy ?? 0;
+      } else {
+        images.delete(op.target);
+      }
+    } else if (op.op === 'erase') {
+      if ('all' in op) images.clear();
+      if ('ids' in op) for (const id of op.ids) images.delete(id);
+      if ('region' in op) {
+        const { x, y, w, h } = op.region;
+        for (const [id, image] of images) {
+          if (image.x >= x && image.x <= x + w && image.y >= y && image.y <= y + h) {
+            images.delete(id);
+          }
+        }
+      }
+    }
+  }
+  for (const { path } of images.values()) paths.set(path, true);
+  return paths;
+}
+
 /** Resolve only the approved, Stage-local source figures in an already authorized prefix. */
 export async function readLearnerRasters(
   pool: Queryable,
@@ -90,18 +143,20 @@ export async function readLearnerRasters(
   runtimeSha256: string,
   scenes: readonly AppScene[],
   programs: ReadonlyMap<string, WhiteboardBridgeProgram>,
+  signedPrefix?: SignedWhiteboardRasterPrefix,
 ): Promise<RastersByScene> {
   const requested = scenes.flatMap((scene) => {
     const prefix = programs.get(scene.id);
     if (!prefix || !isWhiteboardEpisodeContent(scene.content)) return [];
     const steps = scene.content.program.steps.slice(0, prefix.steps.length);
     if (steps.some((step, index) => step.id !== prefix.steps[index]?.id)) return [];
-    const refs = new Set(
-      steps.flatMap(({ ops }) => ops.flatMap((op) => (op.op === 'image' ? [op.src] : []))),
-    );
+    const operations = signedPrefix
+      ? (signedPrefix.sourceOps.get(scene.id) ?? [])
+      : steps.flatMap(({ ops }) => ops);
+    const refs = imageVisibility(operations);
     return refs.size ? [{ scene, refs }] : [];
   });
-  const rasters = new Map<string, ReadonlyMap<string, WhiteboardLearnerRaster>>();
+  const rasters: RastersByScene = new Map();
   if (!requested.length || !isValidClassroomId(stageId)) return rasters;
   try {
     const context = await readWhiteboardReviewContextOn(pool, stageId, scenes);
@@ -112,18 +167,26 @@ export async function readLearnerRasters(
     if ((await fs.realpath(mediaRoot)) !== mediaRoot) return rasters;
     const store = await getVerdictStore();
     const profileId = resolveMoeBrandProfile().id;
-    let count = 0;
-    let remaining = MAX_DOCUMENT_BYTES;
-    for (const { scene, refs } of requested) {
-      const approved = new Map<string, WhiteboardLearnerRaster>();
-      for (const figure of approvedWhiteboardSourceFigures(scene, context)) {
-        if (count >= MAX_IMAGES || remaining === 0) break;
-        if (
-          !refs.has(figure.servingPath) ||
-          manifest.filter((entry) => entry.id === figure.id).length !== 1 ||
-          manifest.filter((entry) => entry.servingPath === figure.servingPath).length !== 1
+    const candidates = requested.map(({ scene, refs }) => {
+      const figures = approvedWhiteboardSourceFigures(scene, context)
+        .filter(
+          (figure) =>
+            refs.has(figure.servingPath) &&
+            manifest.filter((entry) => entry.id === figure.id).length === 1 &&
+            manifest.filter((entry) => entry.servingPath === figure.servingPath).length === 1,
         )
-          continue;
+        .map((figure) => ({ sceneId: scene.id, figure }));
+      return { scene, refs, figures };
+    });
+    const fill = async (
+      pool: readonly RasterCandidate[],
+      limit: { count: number; bytes: number },
+      preservePriority = false,
+    ) => {
+      let count = 0;
+      let remaining = limit.bytes;
+      for (const { sceneId, figure } of pool) {
+        if (count >= limit.count || remaining === 0) break;
         const source = exactSourceRaster(stageId, figure);
         if (!source) continue;
         const verdict = await store.get(profileId, figure.sha256).catch(() => undefined);
@@ -138,20 +201,47 @@ export async function readLearnerRasters(
           source.file,
           source.mime,
           figure.sha256,
-          remaining,
+          // Validate a priority candidate before treating it as the budget boundary.
+          preservePriority ? WHITEBOARD_RASTER_LIMITS.imageBytes : remaining,
         );
         if (!bytes) continue;
+        if (bytes.length > remaining) break;
+        const approved = rasters.get(sceneId) ?? new Map();
         approved.set(figure.servingPath, {
           ref: figure.id,
           mime: source.mime,
           sha256: figure.sha256,
           base64: bytes.toString('base64'),
         });
+        rasters.set(sceneId, approved);
         remaining -= bytes.length;
         count++;
       }
-      if (approved.size) rasters.set(scene.id, approved);
+    };
+    if (!signedPrefix) {
+      // Rendered evidence and exports retain their original combined budget and order.
+      await fill(
+        candidates.flatMap(({ figures }) => figures),
+        WHITEBOARD_RASTER_LIMITS.current,
+      );
+      return rasters;
     }
+
+    const current = candidates.find(({ scene }) => scene.id === signedPrefix.currentSceneId);
+    if (current) await fill(current.figures, WHITEBOARD_RASTER_LIMITS.current);
+
+    const visible: RasterCandidate[] = [];
+    const erased: RasterCandidate[] = [];
+    for (const { refs, figures } of candidates
+      .filter(({ scene }) => scene.id !== signedPrefix.currentSceneId)
+      .sort((a, b) => b.scene.order - a.scene.order)) {
+      const byPath = new Map(figures.map((candidate) => [candidate.figure.servingPath, candidate]));
+      for (const [path, remainsVisible] of [...refs].reverse()) {
+        const candidate = byPath.get(path);
+        if (candidate) (remainsVisible ? visible : erased).push(candidate);
+      }
+    }
+    await fill([...visible, ...erased], WHITEBOARD_RASTER_LIMITS.predecessors, true);
     return rasters;
   } catch {
     // The stored board still projects without any raster authority.

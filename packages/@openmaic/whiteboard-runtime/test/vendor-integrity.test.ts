@@ -392,6 +392,14 @@ describe('the clock patch', () => {
     expect(effects.sha256).not.toBe(baseline.sha256);
     expect(effects.patches.at(-1)).toBe('070-native-effects.patch');
   });
+  it.each([
+    ['native-rasters', '21f5c28c24abfad840c2e31e0c8fcf90ae43085d1c6856e30497f038137e0d15'],
+    ['native-widget-input', '911c7b6fb61e171648914d44b1e4ccdb3476f83a8b1858ff4e700010dddc2d57'],
+  ] as const)('pins the split raster limit runtime document for %s', (profile, digest) => {
+    const built = getRuntimeDocument(profile);
+    expect(built.sha256).toBe(digest);
+    expect(createHash('sha256').update(built.html).digest('hex')).toBe(digest);
+  });
 });
 
 describe('patch application', () => {

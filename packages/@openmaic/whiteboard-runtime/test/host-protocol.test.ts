@@ -244,7 +244,52 @@ describe('host → runtime fields', () => {
     ).toBeNull();
     const big = { ...raster, base64: Buffer.alloc(1_000_000).toString('base64') };
     expect(load(episode('a', [big]), episode('b', [big]))?.kind).toBe('load');
-    expect(load(episode('a', [big]), episode('b', [big]), episode('c', [big]))).toBeNull();
+    expect(load(episode('a', [big]), episode('b', [big]), episode('c', [big]))?.kind).toBe('load');
+    expect(load(...['a', 'b', 'c', 'd', 'current'].map((id) => episode(id, [big])))?.kind).toBe(
+      'load',
+    );
+    expect(
+      load(...['a', 'b', 'c', 'd', 'e', 'current'].map((id) => episode(id, [big]))),
+    ).toBeNull();
+  });
+
+  it('separates two board groups while keeping the per-image and current limits', () => {
+    const makeEpisode = (episodeId: string, count: number, size = 1) => {
+      const rasters = Array.from({ length: count }, (_, index) => ({
+        ref: `${episodeId}-source-${index}`,
+        mime: 'image/png',
+        sha256: 'a'.repeat(64),
+        base64: Buffer.alloc(size).toString('base64'),
+      }));
+      return {
+        episodeId,
+        program: {
+          ...PROGRAM,
+          episodeId,
+          steps: [
+            {
+              ...PROGRAM.steps[0],
+              ops: rasters.map(({ ref }) => ({
+                op: 'image',
+                id: ref,
+                src: ref,
+                x: 100,
+                y: 150,
+                w: 80,
+                h: 60,
+              })),
+            },
+          ],
+        },
+        rasters,
+      };
+    };
+    const load = (...episodes: unknown[]) => parseWhiteboardHostMessage(host('load', { episodes }));
+    expect(load(makeEpisode('earlier', 10), makeEpisode('current', 5))?.kind).toBe('load');
+    expect(load(makeEpisode('earlier', 16), makeEpisode('current', 8))?.kind).toBe('load');
+    expect(load(makeEpisode('earlier', 17), makeEpisode('current', 1))).toBeNull();
+    expect(load(makeEpisode('earlier', 1), makeEpisode('current', 9))).toBeNull();
+    expect(load(makeEpisode('earlier', 10), makeEpisode('current', 3, 700_000))).toBeNull();
   });
 
   const longId = 'x'.repeat(WHITEBOARD_BRIDGE_ID_MAX + 1);

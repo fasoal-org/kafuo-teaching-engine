@@ -8,7 +8,7 @@ import {
 } from '@openmaic/storage/server';
 
 import { readStageFreshnessManifest } from '@openmaic/storage';
-import type { PauseAction } from '@openmaic/dsl';
+import type { PauseAction, WhiteboardOp } from '@openmaic/dsl';
 import {
   WHITEBOARD_EPISODE_CAPABILITY,
   WHITEBOARD_SENTENCE_HOLD_CAPABILITY,
@@ -1621,14 +1621,20 @@ async function staffPreviewWhiteboardDelivery(
     const rememberIndices = (indices: readonly number[]) => {
       sourceStepOpIndices = indices;
     };
+    const sourceOps = new Map<string, readonly WhiteboardOp[]>();
     let programs = authorizedWhiteboardSceneProjections(
       projectionBody,
-      projection,
+      whiteboardExport
+        ? projection
+        : { ...projection, onSourceOps: (id, ops) => sourceOps.set(id, ops) },
       rememberIndices,
     );
     const rasters = new Map<string, readonly WhiteboardLearnerRaster[]>();
-    if (!whiteboardExport && programs.size) {
-      const sources = await readLearnerRasters(pool, grant.stageId, runtime, scenes, programs);
+    if (!whiteboardExport && currentScene && programs.size) {
+      const sources = await readLearnerRasters(pool, grant.stageId, runtime, scenes, programs, {
+        currentSceneId: currentScene.id,
+        sourceOps,
+      });
       if (
         sources.size &&
         (await readStageFreshnessManifest(grant.stageId, pool)).rev === freshness.rev

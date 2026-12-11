@@ -2093,6 +2093,213 @@ describe('WB-DL01 signed Staff Preview scene checkpoint projection', () => {
     }
   });
 
+  it.each([
+    { name: 'ten earlier plus five current', prior: 10, priorBytes: 100, dropped: [] },
+    {
+      name: 'twenty earlier, with eight current',
+      prior: 20,
+      priorBytes: 100,
+      dropped: [1, 2, 3, 4],
+    },
+    { name: 'earlier byte limit', prior: 6, priorBytes: 1_000_000, dropped: [1, 2] },
+    {
+      name: 'erased newest image is dropped first',
+      prior: 17,
+      priorBytes: 100,
+      eraseLast: true,
+      dropped: [17],
+    },
+  ])(
+    'C-01 bounds $name while retaining current board images',
+    async ({ prior, priorBytes, eraseLast, dropped }) => {
+      const classroomsDir = await realpath(await mkdtemp(join(tmpdir(), 'c01-native-rasters-')));
+      try {
+        vi.stubEnv('OPENMAIC_CLASSROOMS_DIR', classroomsDir);
+        vi.stubEnv('ACCESS_CODE', '');
+        vi.stubEnv(gate, 'true');
+        const png = Buffer.from(
+          'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+NMd4AAAAASUVORK5CYII=',
+          'base64',
+        );
+        const makeFigure = (number: number, size: number) => {
+          const bytes = Buffer.alloc(size);
+          png.copy(bytes);
+          bytes.writeUInt16LE(number, bytes.length - 2);
+          const sha256 = createHash('sha256').update(bytes).digest('hex');
+          const file = `src_${number}_${sha256.slice(0, 8)}.png`;
+          return {
+            bytes,
+            file,
+            number,
+            source: {
+              id: `src-${number}`,
+              servingPath: `/api/classroom-media/${target.stageId}/media/${file}`,
+              sha256,
+              mimeType: 'image/png',
+              pageNumber: 1,
+              contentResourceId: 'source-book',
+              contentRevisionId: 'book-revision-1',
+              sourceContentUnitIds: ['u-source'],
+            },
+          };
+        };
+        const earlier = Array.from({ length: prior }, (_, index) =>
+          makeFigure(index + 1, priorBytes),
+        );
+        const now = Array.from({ length: prior === 20 ? 8 : 5 }, (_, index) =>
+          makeFigure(index + 101, 250_000),
+        );
+        const media = join(classroomsDir, target.stageId, 'media');
+        await mkdir(media, { recursive: true });
+        const { getVerdictStore } = await import('@/lib/server/visual-compliance');
+        const { resolveMoeBrandProfile } =
+          await import('@/lib/server/visual-compliance/brand-profile');
+        const store = await getVerdictStore();
+        for (const { file, bytes, source } of [...earlier, ...now]) {
+          await writeFile(join(media, file), bytes);
+          await store.put({
+            profileId: resolveMoeBrandProfile().id,
+            checksum: source.sha256,
+            verdict: 'approved',
+            reasons: [],
+            method: 'operator',
+            screenedAt: 1,
+          });
+        }
+        const outline: AppDocumentOutline = {
+          requirement: 'Render the signed synthetic board and its source figures',
+          generationComplete: true,
+          createdAt: 1,
+          updatedAt: 1,
+          outlines: [
+            { id: 'previous', figures: earlier },
+            { id: 'current', figures: now },
+          ].map(({ id, figures }, index) => ({
+            id,
+            type: 'whiteboard-episode',
+            order: index + 1,
+            title: id,
+            description: 'Approved synthetic images',
+            keyPoints: [],
+            sourceFigureIds: figures.map(({ source }) => source.id),
+            sourceContentUnitIds: ['u-source'],
+          })),
+          sourceVisuals: [...earlier, ...now].map(({ source }) => source),
+        };
+        const attach = (
+          scene: Extract<AppScene, { type: 'whiteboard-episode' }>,
+          figures: typeof earlier,
+        ) => {
+          scene.sourceContentUnitIds = ['u-source'];
+          const ops = scene.content.program.steps[0]!.ops;
+          ops.splice(
+            1,
+            1,
+            ...figures.map(({ source }) => ({
+              op: 'image' as const,
+              id: `image-${source.id}`,
+              x: 20,
+              y: 70,
+              w: 100,
+              h: 40,
+              src: source.servingPath,
+            })),
+          );
+        };
+        const earlierFirst = `image-src-${eraseLast ? prior : 1}`;
+        const firstRun = measuredStepRun('c01-current', firstSentence, laterSentence);
+        const { writeNarrationAudio } = await import('@/lib/server/speech/narration-audio-store');
+        await writeNarrationAudio({
+          rootDir: classroomsDir,
+          stageId: target.stageId,
+          actionId: firstRun.action.id,
+          fingerprint: firstRun.fingerprint,
+          format: 'wav',
+          bytes: fixtureWav(firstRun.durationMs, 1000),
+        });
+        const { cookie, caps, stageRevision, current } = await nativeFixture(
+          undefined,
+          true,
+          (scene) => {
+            attach(scene, now);
+            scene.actions = [firstRun.action];
+            scene.content.program.steps[0]!.ops.push(
+              { op: 'refer', ids: [earlierFirst, 'ink-previous'] },
+              {
+                op: 'spotlight',
+                target: earlierFirst,
+                cue: { sentenceId: firstSentence.id, text: firstSentence.text },
+              },
+              {
+                op: 'laser',
+                target: earlierFirst,
+                cue: { sentenceId: firstSentence.id, text: firstSentence.text },
+              },
+              { op: 'transform', target: earlierFirst, kind: 'geometric', dx: 10 },
+              { op: 'connector', id: 'current-link', from: earlierFirst, to: 'ink-current' },
+            );
+          },
+          false,
+          outline,
+          (scene) => {
+            attach(scene, earlier);
+            if (eraseLast) {
+              scene.content.program.steps[0]!.ops.push({ op: 'erase', ids: [earlierFirst] });
+            }
+          },
+        );
+        await acceptNarrationStep(current, stageRevision, 'step-current');
+        const response = await readScene(target, current.id, cookie, caps);
+        expect(response.status).toBe(200);
+        const { content } = await response.json();
+        expect(content.narration).toBeDefined();
+        expect(content.predecessors).toHaveLength(1);
+        const previous = content.predecessors[0];
+        expect(previous.rasters).toHaveLength(prior - dropped.length);
+        expect(previous.rasters.map(({ ref }: { ref: string }) => ref)).toEqual(
+          expect.arrayContaining(
+            earlier
+              .filter(({ number }) => !dropped.includes(number))
+              .map(({ source }) => source.id),
+          ),
+        );
+        expect(content.rasters.map(({ ref }: { ref: string }) => ref)).toEqual(
+          now.map(({ source }) => source.id),
+        );
+        const { parseWhiteboardHostMessage, whiteboardHostMessage } =
+          await import('@/packages/@openmaic/whiteboard-runtime/src/host-protocol');
+        const load = parseWhiteboardHostMessage(
+          whiteboardHostMessage('load', {
+            episodes: [
+              previous,
+              { episodeId: current.id, program: content.program, rasters: content.rasters },
+            ],
+          }),
+        );
+        expect(load?.kind).toBe('load');
+        const serialized = JSON.stringify({ program: content.program, previous });
+        for (const number of dropped) {
+          expect(serialized).not.toContain(`image-src-${number}"`);
+          expect(serialized).not.toContain(earlier[number - 1]!.source.sha256);
+        }
+        if (dropped.length) {
+          expect(content.program.steps[0].ops).not.toContainEqual(
+            expect.objectContaining({ id: 'current-link' }),
+          );
+          expect(content.program.steps[0].ops).toContainEqual(
+            expect.objectContaining({ op: 'refer', ids: ['ink-previous'] }),
+          );
+        } else {
+          expect(content.program.steps[0].ops).toContainEqual(
+            expect.objectContaining({ id: 'current-link' }),
+          );
+        }
+      } finally {
+        await rm(classroomsDir, { recursive: true, force: true });
+      }
+    },
+  );
+
   it('WB-DL02 issues and redeems only the single authorized current-step narration run', async () => {
     const mediaRoot = await realpath(await mkdtemp(join(tmpdir(), 'dl02-native-step-media-')));
     try {

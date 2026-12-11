@@ -289,10 +289,12 @@ export interface WhiteboardBridgeRaster {
   base64: string;
 }
 
-const MAX_RASTER_COUNT = 8;
-const MAX_RASTER_BYTES = 1_000_000;
-const MAX_RASTER_LOAD_BYTES = 2_000_000;
-const MAX_RASTER_BASE64 = Math.ceil(MAX_RASTER_BYTES / 3) * 4;
+export const WHITEBOARD_RASTER_LIMITS = {
+  imageBytes: 1_000_000,
+  current: { count: 8, bytes: 2_000_000 },
+  predecessors: { count: 16, bytes: 4_000_000 },
+} as const;
+const MAX_RASTER_BASE64 = Math.ceil(WHITEBOARD_RASTER_LIMITS.imageBytes / 3) * 4;
 const RASTER_REF = /^[A-Za-z0-9_-]{1,128}$/u;
 const RASTER_MIMES = new Set<unknown>(['image/png', 'image/jpeg', 'image/webp']);
 
@@ -312,7 +314,8 @@ function parseRasters(
   value: unknown,
   program: WhiteboardBridgeProgram,
 ): WhiteboardBridgeRaster[] | null {
-  if (!Array.isArray(value) || value.length > MAX_RASTER_COUNT) return null;
+  if (!Array.isArray(value) || value.length > WHITEBOARD_RASTER_LIMITS.predecessors.count)
+    return null;
   const refs = rasterRefs(program);
   const rasters: WhiteboardBridgeRaster[] = [];
   for (const item of value) {
@@ -330,7 +333,7 @@ function parseRasters(
       base64.length > MAX_RASTER_BASE64 ||
       base64.length % 4 !== 0 ||
       !/^[A-Za-z0-9+/]+={0,2}$/u.test(base64) ||
-      rasterByteLength(base64) > MAX_RASTER_BYTES
+      rasterByteLength(base64) > WHITEBOARD_RASTER_LIMITS.imageBytes
     ) {
       return null;
     }
@@ -344,12 +347,20 @@ function validRasterLoad(episodes: WhiteboardBridgeEpisode[]): boolean {
   let count = 0;
   let bytes = 0;
   const byRef = new Map<string, WhiteboardBridgeRaster>();
-  for (const { program, rasters } of episodes) {
+  for (const [index, { program, rasters }] of episodes.entries()) {
+    const isCurrent = index === episodes.length - 1;
+    const limit = isCurrent
+      ? WHITEBOARD_RASTER_LIMITS.current
+      : WHITEBOARD_RASTER_LIMITS.predecessors;
+    if (isCurrent) {
+      count = 0;
+      bytes = 0;
+    }
     if (rasters === undefined && rasterRefs(program).size) return false;
     for (const raster of rasters ?? []) {
       count++;
       bytes += rasterByteLength(raster.base64);
-      if (count > MAX_RASTER_COUNT || bytes > MAX_RASTER_LOAD_BYTES) return false;
+      if (count > limit.count || bytes > limit.bytes) return false;
       const prior = byRef.get(raster.ref);
       if (
         prior &&

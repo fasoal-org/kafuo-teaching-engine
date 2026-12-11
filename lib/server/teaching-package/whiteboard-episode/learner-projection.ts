@@ -96,6 +96,7 @@ function learnerOp(
 export function projectWhiteboardEpisodeForLearner(
   content: unknown,
   options: WhiteboardLearnerProjectionOptions,
+  onSourceOps?: (ops: readonly WhiteboardOp[]) => void,
 ): WhiteboardLearnerProjection {
   const { position } = options;
   const unavailable = WHITEBOARD_EPISODE_LEARNER_REFUSAL;
@@ -124,6 +125,7 @@ export function projectWhiteboardEpisodeForLearner(
 
   const disclosed = new Set(options.predecessorObjectIds);
   const sourceStepOpIndices: number[] = [];
+  const sourceOps: WhiteboardOp[] = [];
   const steps = program.steps.slice(0, count).map((step, index) => {
     const isLast = index === count - 1;
     const partial = isLast && lastSentence < step.sentences.length - 1;
@@ -137,6 +139,7 @@ export function projectWhiteboardEpisodeForLearner(
       sentences,
       ops: step.ops.flatMap((op, sourceIndex) => {
         if (isLast && boundary && !boundary.allowedOpIndices.has(sourceIndex)) return [];
+        if (onSourceOps) sourceOps.push(op);
         const projected = learnerOp(op, disclosed, options.allowedImageRefs, options.imageRefs);
         if (!projected) return [];
         if (isLast) sourceStepOpIndices.push(sourceIndex);
@@ -150,6 +153,7 @@ export function projectWhiteboardEpisodeForLearner(
     }),
   );
   if (delivery?.kind !== 'load' || !delivery.episodes[0]) return unavailable;
+  onSourceOps?.(sourceOps);
   return {
     episode: delivery.episodes[0],
     runtimeDigest: runtime.runtimeDigest,
@@ -174,6 +178,8 @@ interface ScopedSceneProjectionOptions {
   readonly capabilities: ReadonlySet<string>;
   readonly runtimeDigestFor: (sceneId: string) => string | null;
   readonly imageRefsFor?: (sceneId: string) => ReadonlyMap<string, string> | undefined;
+  /** Exact authorized source operations for the server's raster lookup. Never delivered. */
+  readonly onSourceOps?: (sceneId: string, ops: readonly WhiteboardOp[]) => void;
 }
 
 function orderedScenes(stageId: string, values: readonly unknown[]) {
@@ -308,21 +314,27 @@ export function authorizedWhiteboardSceneProjections(
     if (!position) continue;
     const runtimeDigest = options.runtimeDigestFor(id);
     if (!runtimeDigest) continue;
-    const projected = projectWhiteboardEpisodeForLearner(content, {
-      position,
-      capabilities: options.capabilities,
-      acceptedRuntimeDigests: [runtimeDigest],
-      allowedImageRefs: new Set(),
-      imageRefs: options.imageRefsFor?.(id),
-      predecessorObjectIds: disclosed,
-    });
+    const deliver = requested.has(id) || includePredecessors;
+    const onSourceOps = options.onSourceOps;
+    const projected = projectWhiteboardEpisodeForLearner(
+      content,
+      {
+        position,
+        capabilities: options.capabilities,
+        acceptedRuntimeDigests: [runtimeDigest],
+        allowedImageRefs: new Set(),
+        imageRefs: options.imageRefsFor?.(id),
+        predecessorObjectIds: disclosed,
+      },
+      deliver && onSourceOps ? (ops) => onSourceOps(id, ops) : undefined,
+    );
     if ('episode' in projected) {
       const { program } = projected.episode;
       disclosed = projected.disclosedObjectIds;
       if (isCurrent) {
         onCurrentProjection?.(projected.sourceStepOpIndices);
       }
-      if (!requested.has(id) && !includePredecessors) continue;
+      if (!deliver) continue;
       projections.set(id, {
         ...program,
         steps: program.steps.map((step) => ({
