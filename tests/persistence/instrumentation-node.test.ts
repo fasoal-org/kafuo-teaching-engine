@@ -396,7 +396,10 @@ describe('instrumentation runtime boundary', () => {
     for (const nodeOnlyApi of ['process.once', 'process.on(', 'process.exit', 'process.kill']) {
       expect(source).not.toContain(nodeOnlyApi);
     }
-    // It reaches the Node-only body the one supported way.
-    expect(source).toContain("await import('@/lib/server/instrumentation-node')");
+    // webpack must be able to prune the import while walking the Edge branch.
+    // An early return leaves the following import in its module graph.
+    expect(source).toMatch(
+      /if \(process\.env\.NEXT_RUNTIME === 'nodejs'\) \{\s*const \{ registerNodeInstrumentation \} = await import\('@\/lib\/server\/instrumentation-node'\)/,
+    );
   });
 });
